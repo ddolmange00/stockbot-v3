@@ -245,11 +245,11 @@ fn every_wired_axis_registers_its_breach() {
     world.reconcile(ACCOUNT_KR, 5, orders);
     assert_eq!(
         world.count(
-            K::Runtime,
+            K::Execd,
             "SELECT count(*) FROM execution_truth WHERE state='DIVERGED_UNKNOWN'"
         ),
         1,
-        "the runtime judged the answer divergent"
+        "execd judged the answer divergent (its truth is its own, FIX-1025 A11)"
     );
 
     // The broker names the entry under a second order id. The reducer's
@@ -334,7 +334,7 @@ fn every_wired_axis_reports_a_measured_zero() {
     world.reconcile(ACCOUNT_KR, 0, orders);
     assert_eq!(
         world.count(
-            K::Runtime,
+            K::Execd,
             "SELECT count(*) FROM execution_truth WHERE state='DIVERGED_UNKNOWN'"
         ),
         0
@@ -373,6 +373,7 @@ fn every_wired_axis_reports_a_measured_zero() {
 /// second one, an agreeing answer ends the episode, and the next disagreement
 /// counts again. A replayed frame is not an event.
 #[test]
+#[ignore = "FIX-1025 A11: execd sends the runtime no broker-truth frame, so the runtime's             divergence count has no producer; the count moves to execd with the lead's             observability wiring"]
 fn a_divergence_counts_once_per_episode() {
     let mut world = World::new();
     world.initialize(&kr());

@@ -773,7 +773,7 @@ here: every record below is one the platform already writes.
 | `ARTIFACT_CHECKSUM` | `RELEASE_BUNDLE_ARTIFACT` | the restored `ReleaseBundle` manifest | `stock-runtime` / `stock-execd` | the digest is not the one that bundle recorded, or the receipt checksums a different artifact |
 | `ACTIVE_POINTER_SWAP` | `DEPLOYMENT_ACTIVE_POINTER` | `runtime.sqlite` `active_pointer` joined to its immutable `deployment_set` row | revision | the pointer does not name the restored revision, or that revision shipped another bundle |
 | `SERVICE_RESTART_IF_REQUIRED` | `SUPERVISOR_LOCK_RECORD` | `<state-dir>/stockctl.owner.json`, written once when the supervisor took the lock | supervisor pid | no supervisor owns the directory, or it is a different one |
-| `BROKER_RECONCILE` | `EXECUTION_RECONCILE_OBSERVATION` | `execution.sqlite` `execution_reconcile` | `reconcile_id` | absent, not `MATCHED`, or still unresolved |
+| `BROKER_RECONCILE` | `EXECUTION_RECONCILE_OBSERVATION` | `execution.sqlite` `execution_reconcile` — the broker read recorded after the restore (복원 뒤 증권사 조회 기록됨, FIX-1025 A12); its verdict is not a gate | `reconcile_id` | absent, or a human handoff was never applied |
 | `READY` | `PUBLISHED_HEALTH` | `<state-dir>/health/stockctl.json` | `stockctl.json` | the document is absent, publishes no supervisor identity, or names a supervisor that does not own this directory |
 
 `READY` is the one step with no byte-stable artifact: a health document carries
@@ -1229,14 +1229,12 @@ verdict of the last pass, the last check and any failure). Without a monitor
 (the deterministic drivers) the read stays inline per sample. Restatement
 receipts (`idempotency_keys`, `EXECUTION_TRUTH`) are kept as long as acknowledged
 outbox frames (seven days) and pruned by both peers in 2,000-row chunks
-(runtime generation 13, execution generation 7). A broker answer that only
-repeats the one the runtime already holds for its pair (execd's confirmation)
-goes as a renewal, `EXECUTION_TRUTH_RENEWAL`: the new name and instants of each
-answer plus the SHA-256 of the answer repeated, up to 256 pairs a frame, sent
-once the oldest has waited 1 s or before any other frame; each pair's first
-answer after a handshake still goes in full, at once. The runtime rebuilds
-each full observation from the answer it holds and judges it as the full frame;
-an entry whose answer it does not hold refuses the frame. Empty domain
+(runtime generation 13, execution generation 7). Since FIX-1025 A11 the class's
+one frame is `BROKER_CASH`: execd's per-pair broker answers (`execution_truth`)
+are its own, and no `EXECUTION_TRUTH` or `EXECUTION_TRUTH_RENEWAL` frame, receipt
+or outbox row is made of them; the runtime judges new risk by the account's
+broker reads (`BrokerReadStatus`, FIX-1025 D2) and still takes a truth frame an
+older release left in the outbox. Empty domain
 state can be recovered locally; nonempty state requires a recovery producer:
 the Shadow runner (`--shadow-config`) states `STATE_RECOVERED` once it rebuilt
 its state from the file, and its common truth answers `CALENDAR_LOADED` and
@@ -1478,12 +1476,12 @@ pairs fresh at both execd and the runtime over five minutes.
 **Confirmations.** A restatement that only repeats the pair's `MATCHED`
 answer — same position and orders, no working order, only the name and
 instants moved — once this process has written that answer's rows, moves
-`execution_truth` and keeps its receipt (`idempotency_keys`, the request hash)
-and its frame (`ipc_outbox`, the observation in full), and writes no copy of
+`execution_truth` (no receipt and no frame, FIX-1025 A11), and writes no copy of
 the `execution_reconcile` rows already on file (pair row and settled-order
 findings). A changed answer, a divergence, a working order and the first
 answer after a restart write their rows as before, so a rollback's
-`BROKER_RECONCILE` evidence still finds a row newer than the restart. The
+`BROKER_RECONCILE` evidence (the broker read recorded after the restore,
+FIX-1025 A12) still finds a row newer than the restart. The
 counts taken after every frame read two partial indexes
 (`ix_idempotency_reconcile_requested`, `ix_reconcile_unresolved`; created by
 the DDL at open, no generation change) instead of scanning every receipt.

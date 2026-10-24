@@ -2688,9 +2688,6 @@ fn answer_truth(rig: &mut Rig, observed: i64, validity: i64) {
         .reconcile_execution(observation, time(observed))
         .expect("reconciled");
     rig.pump(observed);
-    rig.execd()
-        .flush_truth_renewals(time(observed + NS))
-        .expect("renewals flushed");
     rig.pump(observed + NS);
 }
 
@@ -2767,7 +2764,6 @@ fn truth_pumped_inside_a_tick_commits_unfenced_and_serves_the_next_tick() {
                             scope: ObservationScope::AllOrders,
                         };
                         execd.reconcile_execution(observation, time(observed))?;
-                        execd.flush_truth_renewals(time(pumped_at))?;
                     }
                     let now = time(pumped_at);
                     for frame in execd.replay(now)? {
@@ -4764,9 +4760,6 @@ fn truth_of(rig: &mut Rig, account: &str, observed: i64, validity: i64) {
         .reconcile_execution(observation, time(observed))
         .expect("reconciled");
     rig.pump(observed);
-    rig.execd()
-        .flush_truth_renewals(time(observed + NS))
-        .expect("renewals flushed");
     rig.pump(observed + NS);
 }
 

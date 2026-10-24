@@ -256,13 +256,18 @@ pub enum Wire {
     ExecutionUpdate {
         update: Box<ExecutionUpdate>,
     },
+    /// Execd → runtime: one pair's broker answer. Execd sends none since
+    /// FIX-1025 A11 (its truth is its own; the runtime judges new risk by the
+    /// account's broker reads, `BrokerCash`); the runtime still takes one an
+    /// older release left in the outbox, until B7 retires the frame.
     ExecutionTruth {
         observation: Box<ReconcileObservation>,
     },
     /// Execd → runtime: answers that each repeat the answer the runtime holds
     /// for their pair, renewed under new names and instants
     /// (`crate::execution::TruthRenewal`). A restatement like
-    /// `ExecutionTruth`, carried many to a frame.
+    /// `ExecutionTruth`, carried many to a frame; not sent since FIX-1025 A11
+    /// either.
     ExecutionTruthRenewal {
         renewal: Box<crate::execution::TruthRenewal>,
     },

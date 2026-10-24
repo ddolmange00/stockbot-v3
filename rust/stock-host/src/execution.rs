@@ -371,6 +371,9 @@ pub struct ReconcileObservation {
 /// judges it exactly as it would the full frame (`runtime_renewal`), so its
 /// truth is the one the full frames would have left; an entry whose answer the
 /// runtime does not hold is refused, never guessed.
+///
+/// Execd sends none since FIX-1025 A11 (2026-10-25); the runtime still takes
+/// one an older release left in the outbox, until B7 retires the frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TruthRenewal {

@@ -1523,10 +1523,7 @@ fn the_first_tick_reconciles_every_watched_pair_and_new_risk_becomes_admissible(
     // Second 0's four points and its opening auction (FIX-1021 A3).
     assert_eq!(report.points_admitted(), 5, "second 0 only");
     assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
-    assert_eq!(
-        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
-        Some("MATCHED")
-    );
+    assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
     let admitted = rig.enter(&instrument(), &["int-first"], PRICE);
     assert_eq!(admitted, vec!["int-first".to_string()]);
 }
@@ -1581,10 +1578,7 @@ fn a_limit_outside_the_band_its_plan_carries_is_refused_at_execds_preflight() {
         restated.reconcile_run(),
         "due at the interval: {restated:?}"
     );
-    assert_eq!(
-        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
-        Some("MATCHED")
-    );
+    assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
     let mut at = entry("int-band-at", &instrument(), PRICE, rig.account_revision());
     at.price_band = band(PRICE);
     assert_eq!(
@@ -1684,10 +1678,7 @@ fn entries_on_one_instrument_in_one_tick_all_reach_the_venue_within_the_outbox_b
     }
     // A restatement the last tick owed is made first thing on the next.
     rig.tick(&mut driver, sec(second));
-    assert_eq!(
-        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
-        Some("MATCHED")
-    );
+    assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
 }
 
 /// Drives the venue refuses enqueue nothing, so the per-tick cap is what
@@ -1846,10 +1837,7 @@ fn a_cancel_attempt_is_driven_to_the_venue_and_releases_the_reservation() {
         report.reconcile_run(),
         "the venue answered: truth is handed back"
     );
-    assert_eq!(
-        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
-        Some("MATCHED")
-    );
+    assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
     // Answered: the next tick has nothing to drive.
     assert_eq!(rig.tick(&mut driver, sec(5)).drives, 0);
 }
@@ -2096,10 +2084,7 @@ fn reconcile_follows_its_interval_and_every_venue_answer() {
     let answered = rig.tick(&mut driver, boundary + SECOND);
     assert_eq!(answered.submissions, 1);
     assert!(answered.reconcile_run(), "the venue answered for the pair");
-    assert_eq!(
-        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
-        Some("MATCHED")
-    );
+    assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
     assert!(!rig.tick(&mut driver, boundary + 2 * SECOND).reconcile_run());
 }
 
@@ -2160,10 +2145,7 @@ fn only_the_reconcile_scope_is_restated_and_a_lapsed_row_refuses_nothing() {
     assert_eq!(driver.set_demand([(ACCOUNT.to_string(), instrument())]), 1);
     let report = rig.tick(&mut driver, sec(21));
     assert_eq!((report.reconcile_scope, report.reconciled.len()), (1, 1));
-    assert_eq!(
-        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
-        Some("MATCHED")
-    );
+    assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
     assert!(admissible(&mut rig, INSTRUMENT));
     let report = rig.tick(&mut driver, sec(26));
     assert_eq!(report.reconciled.len(), 1, "every interval while demanded");
@@ -2306,9 +2288,9 @@ fn an_intent_on_a_lapsed_pair_is_driven_on_truth_made_at_its_request() {
 }
 
 /// A restatement that only repeats the pair's MATCHED answer — same position,
-/// same orders, only its name and instants moved — moves the truth and leaves
-/// its receipt and its frame, and writes no copy of the reconcile row already
-/// on file. A changed answer writes its rows again, and so does the first
+/// same orders, only its name and instants moved — moves the truth and writes
+/// no copy of the reconcile row already on file (and, FIX-1025 A11, no answer
+/// leaves a receipt or a frame). A changed answer writes its rows again, and so does the first
 /// restatement of a restarted process.
 #[test]
 fn a_repeated_matched_answer_moves_the_truth_without_copying_its_rows() {
@@ -2343,17 +2325,12 @@ fn a_repeated_matched_answer_moves_the_truth_without_copying_its_rows() {
             )
             .unwrap()
     };
-    // The first answer goes in full; a repeat is renewed, and the renewal
-    // goes out (one frame, one receipt) once it has waited its interval —
-    // here at the next tick.
-    for (second, receipts) in [(2, 1), (7, 1), (12, 2)] {
+    // The first answer writes its row; a repeat writes none.
+    for second in [2, 7, 12] {
         assert_eq!(rig.tick(&mut first, sec(second)).reconciled.len(), 1);
-        assert_eq!(rows(&rig), (1, 0, receipts), "one row, a receipt per frame");
+        assert_eq!(rows(&rig), (1, 0, 0), "one row, no receipt");
         assert_eq!(observed(&rig), sec(second), "the truth moves");
-        assert_eq!(
-            rig.truth(K::Runtime, INSTRUMENT).as_deref(),
-            Some("MATCHED")
-        );
+        assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
     }
 
     // An order fills: the answer changed, its rows are written; the next
@@ -2371,13 +2348,10 @@ fn a_repeated_matched_answer_moves_the_truth_without_copying_its_rows() {
     assert_eq!(
         (repeated.0, repeated.1, repeated.2),
         (settled.0, settled.1, settled.2),
-        "a repeat: no rows, and its renewal still waits its interval"
+        "a repeat: no rows"
     );
     assert_eq!(observed(&rig), sec(37));
-    assert_eq!(
-        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
-        Some("MATCHED")
-    );
+    assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
 
     // A restarted process writes its first answer's rows again.
     drop(first);
@@ -2463,11 +2437,8 @@ fn a_restarted_driver_never_reuses_an_observation_name_and_restores_the_book() {
         "pair order: the booked pair's tier (HELD) before the watched one's (READY)"
     );
     assert!(!rig.execd().snapshot().fenced);
-    assert_eq!(rig.truth(K::Runtime, OTHER).as_deref(), Some("MATCHED"));
-    assert_eq!(
-        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
-        Some("MATCHED")
-    );
+    assert_eq!(rig.truth(K::Execd, OTHER).as_deref(), Some("MATCHED"));
+    assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
 }
 
 /// A wall clock that steps back is never used to restate truth with an older
@@ -2852,10 +2823,7 @@ fn a_resting_limit_fills_only_once_a_print_trades_through_it_and_never_earlier()
         filled.reconcile_run(),
         "the venue answered: truth handed back"
     );
-    assert_eq!(
-        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
-        Some("MATCHED")
-    );
+    assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
     // Sealed: nothing more to ask.
     let after = rig.tick(&mut driver, sec(11));
     assert_eq!((after.polls, after.fills), (0, 0));
@@ -2922,80 +2890,6 @@ fn a_protective_market_sell_waits_for_the_hints_and_then_trades_against_the_prin
     );
     assert_eq!(fills[0].2 % 100, 0, "on the KRX grid");
     assert_eq!(rig.held(), 0, "the lot is closed");
-}
-
-/// 2026-10-13: one truth renewal frame execd could not send failed its every
-/// tick for six hours — no restatement and no drive, a protective exit's
-/// included. Renewal frames that cannot go are split, then dropped and
-/// reported; the tick goes on and a held lot's protective SELL is sent while
-/// every renewal frame is refused.
-#[test]
-fn a_renewal_that_cannot_be_sent_never_holds_up_a_protective_exit() {
-    let mut rig = Rig::new();
-    commit_rows(
-        &rig.lake,
-        &s1_partition(INSTRUMENT),
-        (0..60)
-            .map(|s| {
-                if s == 8 {
-                    bar(INSTRUMENT, 8, (PRICE, PRICE, LIMIT - 100, LIMIT), 400)
-                } else {
-                    flat(INSTRUMENT, s)
-                }
-            })
-            .collect(),
-    );
-    commit_daily(&rig.lake, history(INSTRUMENT, 21));
-    let mut driver = driver(&rig.lake);
-    rig.tick(&mut driver, sec(2));
-    rig.enter(&instrument(), &["int-lot"], LIMIT);
-    for second in 5..=9 {
-        rig.tick(&mut driver, sec(second) + 500_000_000);
-    }
-    assert_eq!(rig.order_state("int-lot"), "FILLED");
-
-    // From here on every renewal frame is refused as unsendable.
-    rig.execd().inject_renewal_faults(u32::MAX);
-    let mut dropped = Vec::new();
-    for second in 10..=25 {
-        let report = rig.tick(&mut driver, sec(second) + 500_000_000);
-        dropped.extend(
-            report
-                .reconcile_refused
-                .into_iter()
-                .filter(|refusal| refusal.reason.starts_with("TRUTH_RENEWAL_DROPPED")),
-        );
-        if !dropped.is_empty() {
-            break;
-        }
-    }
-    assert!(
-        dropped
-            .iter()
-            .all(|refusal| refusal.instrument_id == INSTRUMENT),
-        "{dropped:?}"
-    );
-    assert!(
-        !dropped.is_empty(),
-        "a repeated answer was renewed and dropped"
-    );
-
-    let revision = rig.account_revision();
-    let lot = rig.lot_revision("lot-int-lot");
-    rig.commit(
-        vec![exit("int-exit", "lot-int-lot", SHARES, None, revision, lot)],
-        Vec::new(),
-    );
-    let mut submitted = 0;
-    for second in 26..=40 {
-        submitted += rig.tick(&mut driver, sec(second) + 500_000_000).submissions;
-        if submitted > 0 {
-            break;
-        }
-    }
-    assert_eq!(submitted, 1, "the protective exit went to the venue");
-    assert_ne!(rig.order_state("int-exit"), "INTENT");
-    assert!(!rig.execd().snapshot().fenced && !rig.runtime().snapshot().fenced);
 }
 
 /// A resting DAY order expires at the session close the tape states, and only
@@ -3470,10 +3364,7 @@ fn an_order_refused_at_preflight_never_diverges_its_instrument() {
     let later = rig.tick(&mut driver, close_ns() + 11 * SECOND);
     assert!(later.reconcile_run());
     assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
-    assert_eq!(
-        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
-        Some("MATCHED")
-    );
+    assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
 }
 
 // ── the venue's account book ────────────────────────────────────────────────
@@ -4141,20 +4032,7 @@ fn a_quiet_rest_book_is_fresh_from_its_query_and_stale_past_it() {
     );
 }
 
-// ── truth renewals (OPS-2, 2026-10-03) ─────────────────────────────────────
-
-/// One pair's stored truth, every column: what the runtime must hold after a
-/// renewal is exactly what a full frame of the same answer leaves, and a full
-/// frame leaves execd's own row.
-fn truth_row(db: &Connection, instrument: &str) -> (String, String, i64, i64, String) {
-    db.query_row(
-        "SELECT observation_id,state,observed_at_ns,valid_until_ns,evidence_json FROM execution_truth \
-         WHERE account_id=?1 AND instrument_id=?2",
-        [ACCOUNT, instrument],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-    )
-    .unwrap()
-}
+// ── execd's truth is its own (FIX-1025 A11) ─────────────────────────────────
 
 /// Execd's committed truth frames, oldest first: `(kind, entries)`.
 fn truth_frames(rig: &Rig) -> Vec<(String, usize)> {
@@ -4176,215 +4054,45 @@ fn truth_frames(rig: &Rig) -> Vec<(String, usize)> {
         .collect()
 }
 
-/// A flat tape for `instruments`, a driver watching all of them.
-fn flat_rig(instruments: &[&str]) -> (Rig, ExecdDriver) {
-    let rig = Rig::new();
-    for instrument in instruments {
+/// FIX-1025 A11 (정민님 2026-10-25): execd answers every pair, first answer and
+/// repeats alike, into its own truth and reconcile rows only — no
+/// `EXECUTION_TRUTH` frame, renewal, receipt or outbox row (409,599 receipts
+/// in six days), and the runtime holds no pair's truth from execd.
+#[test]
+fn execd_answers_its_pairs_into_its_own_truth_and_sends_no_truth_frame() {
+    let mut rig = Rig::new();
+    for instrument in [INSTRUMENT, OTHER] {
         commit_rows(
             &rig.lake,
             &s1_partition(instrument),
             (0..60).map(|second| flat(instrument, second)).collect(),
         );
     }
-    let mut driver = driver(&rig.lake);
-    for instrument in instruments {
-        driver.watch(ACCOUNT, InstrumentId::new(*instrument).unwrap());
-    }
-    (rig, driver)
-}
-
-/// A repeat of the answer the runtime holds goes as a renewal: the pairs
-/// answered in the same interval share one frame, and the runtime's truth for
-/// each is, column for column, execd's — what the full frame of that answer
-/// would have left. The renewal waits at most its interval: a tick after it,
-/// it is out.
-#[test]
-fn a_repeated_answer_reaches_the_runtime_as_a_renewal_with_the_full_frames_truth() {
-    let (mut rig, mut venue) = flat_rig(&[INSTRUMENT, OTHER]);
-    rig.tick(&mut venue, sec(2));
-    assert_eq!(
-        truth_frames(&rig),
-        [
-            ("EXECUTION_TRUTH".to_string(), 1),
-            ("EXECUTION_TRUTH".to_string(), 1)
-        ],
-        "each pair's first answer in full"
-    );
-    // Both pairs repeat: renewed, not yet sent.
-    rig.tick(&mut venue, sec(7));
-    assert_eq!(truth_frames(&rig).len(), 2);
-    assert_ne!(
-        truth_row(&rig.db(K::Runtime), INSTRUMENT),
-        truth_row(&rig.db(K::Execd), INSTRUMENT),
-        "the runtime still holds the answer of second 2"
-    );
-    assert_eq!(
-        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
-        Some("MATCHED")
-    );
-    // A second on, nothing is due to be answered, and the renewal goes out.
-    let report = rig.tick(&mut venue, sec(8));
-    assert!(report.reconciled.is_empty());
-    let frames = truth_frames(&rig);
-    assert_eq!(frames.len(), 3);
-    assert_eq!(
-        frames[2],
-        ("EXECUTION_TRUTH_RENEWAL".to_string(), 2),
-        "one frame, both pairs"
-    );
+    let mut venue = driver(&rig.lake);
     for instrument in [INSTRUMENT, OTHER] {
-        let runtime = truth_row(&rig.db(K::Runtime), instrument);
-        assert_eq!(runtime, truth_row(&rig.db(K::Execd), instrument));
-        assert_eq!((runtime.1.as_str(), runtime.2), ("MATCHED", sec(7)));
+        venue.watch(ACCOUNT, InstrumentId::new(instrument).unwrap());
     }
-    assert!(!rig.runtime().snapshot().fenced && !rig.execd().snapshot().fenced);
-    assert_eq!(rig.execd().snapshot().unacked_frames, 0);
-}
-
-/// A renewal frame that cannot go is split and its halves sent apart: one
-/// refused frame of two renewals leaves two frames of one, and the runtime
-/// holds what the full frame would have left — nothing dropped, nothing
-/// fenced.
-#[test]
-fn a_refused_renewal_frame_is_split_and_its_halves_still_reach_the_runtime() {
-    let (mut rig, mut venue) = flat_rig(&[INSTRUMENT, OTHER]);
-    rig.tick(&mut venue, sec(2));
-    rig.tick(&mut venue, sec(7));
-    rig.execd().inject_renewal_faults(1);
-    let report = rig.tick(&mut venue, sec(8));
-    assert!(report.reconcile_refused.is_empty(), "{report:?}");
-    let frames = truth_frames(&rig);
-    assert_eq!(
-        frames[2..],
-        [
-            ("EXECUTION_TRUTH_RENEWAL".to_string(), 1),
-            ("EXECUTION_TRUTH_RENEWAL".to_string(), 1)
-        ],
-        "the refused frame of two went as two frames of one"
-    );
-    for instrument in [INSTRUMENT, OTHER] {
-        let runtime = truth_row(&rig.db(K::Runtime), instrument);
-        assert_eq!(runtime, truth_row(&rig.db(K::Execd), instrument));
-        assert_eq!((runtime.1.as_str(), runtime.2), ("MATCHED", sec(7)));
+    for second in [2, 7, 12, 17, 22] {
+        assert_eq!(rig.tick(&mut venue, sec(second)).reconciled.len(), 2);
     }
-    assert!(!rig.runtime().snapshot().fenced && !rig.execd().snapshot().fenced);
-}
-
-/// Recovery is the full frames' recovery. After a handshake — a restarted
-/// runtime holds its last answers as `RECOVERING` — execd answers each pair in
-/// full first, at once, and renews from there; a restarted execd has lost what
-/// it had not sent and also answers each pair in full first. A duplicate of a
-/// renewal frame changes nothing.
-#[test]
-fn renewals_recover_like_full_frames_across_restarts_and_duplicates() {
-    let (mut rig, mut venue) = flat_rig(&[INSTRUMENT]);
-    for second in [2, 7, 8] {
-        rig.tick(&mut venue, sec(second));
-    }
-    let renewal = {
-        let db = rig.db(K::Execd);
-        let bytes: Vec<u8> = db
-            .query_row(
-                "SELECT frame FROM ipc_outbox ORDER BY seq DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let header =
-            stock_ipc::FrameHeader::decode_exact(stock_ipc::Channel::Execution, &bytes).unwrap();
-        stock_ipc::Frame::new(
-            stock_ipc::Channel::Execution,
-            header.seq,
-            &bytes[stock_ipc::HEADER_BYTES..],
-        )
-        .unwrap()
-    };
-    assert!(
-        std::str::from_utf8(renewal.payload())
-            .unwrap()
-            .contains("EXECUTION_TRUTH_RENEWAL")
-    );
-    let held = truth_row(&rig.db(K::Runtime), INSTRUMENT);
-    let now = rig.step();
-    rig.runtime().receive_frame(renewal, now).unwrap();
-    assert_eq!(
-        truth_row(&rig.db(K::Runtime), INSTRUMENT),
-        held,
-        "a duplicate"
-    );
-
-    // The runtime restarts: its truth recovers as RECOVERING, and after the
-    // handshake execd's next answer goes in full, at once — no renewal waits
-    // its interval while the restarted runtime has no fresh truth.
-    drop(rig.runtime.take());
-    let now = rig.step();
-    rig.runtime = Some(
-        HostService::open(&rig.dir.0, K::Runtime, "execd-golden", now, lease(), 8_000).unwrap(),
-    );
-    let now = rig.step();
-    let hello_runtime = rig.runtime().begin_connection(now).unwrap();
-    let hello_execd = rig.execd().begin_connection(now).unwrap();
-    rig.runtime().receive_frame(hello_execd, now).unwrap();
-    rig.execd().receive_frame(hello_runtime, now).unwrap();
-    assert_eq!(
-        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
-        Some("RECOVERING")
-    );
-    rig.tick(&mut venue, sec(12));
-    assert_eq!(truth_frames(&rig).last().unwrap().0, "EXECUTION_TRUTH");
-    let runtime = truth_row(&rig.db(K::Runtime), INSTRUMENT);
-    assert_eq!(runtime, truth_row(&rig.db(K::Execd), INSTRUMENT));
-    assert_eq!((runtime.1.as_str(), runtime.2), ("MATCHED", sec(12)));
-    // From there on the repeats are renewed again.
-    for second in [17, 18] {
-        rig.tick(&mut venue, sec(second));
-    }
-    assert_eq!(
-        truth_frames(&rig).last().unwrap().0,
-        "EXECUTION_TRUTH_RENEWAL"
-    );
-    let runtime = truth_row(&rig.db(K::Runtime), INSTRUMENT);
-    assert_eq!(runtime, truth_row(&rig.db(K::Execd), INSTRUMENT));
-    assert_eq!((runtime.1.as_str(), runtime.2), ("MATCHED", sec(17)));
-
-    // Execd restarts with a renewal pending: lost, and its first answer goes in full.
-    rig.tick(&mut venue, sec(22));
-    let before = truth_frames(&rig).len();
-    drop(venue);
-    rig.restart_execd();
-    let mut restarted = driver(&rig.lake);
-    rig.tick(&mut restarted, sec(23));
-    let frames = truth_frames(&rig);
-    assert_eq!(frames.len(), before + 1);
-    assert_eq!(frames.last().unwrap().0, "EXECUTION_TRUTH");
-    let runtime = truth_row(&rig.db(K::Runtime), INSTRUMENT);
-    assert_eq!(runtime, truth_row(&rig.db(K::Execd), INSTRUMENT));
-    assert_eq!((runtime.1.as_str(), runtime.2), ("MATCHED", sec(23)));
-}
-
-/// A renewal is never applied to an answer it was not made from: a runtime
-/// whose held answer differs refuses the whole frame and keeps its truth.
-#[test]
-fn a_renewal_of_an_answer_the_runtime_does_not_hold_is_refused() {
-    let (mut rig, mut venue) = flat_rig(&[INSTRUMENT]);
-    rig.tick(&mut venue, sec(2));
-    // The answer goes missing from the runtime's file behind its back.
-    rig.db(K::Runtime)
-        .execute(
-            "UPDATE execution_truth SET evidence_json=json_set(evidence_json,'$.scope','OPEN_ORDERS') \
-             WHERE account_id=?1 AND instrument_id=?2",
-            [ACCOUNT, INSTRUMENT],
+    let receipts: i64 = rig
+        .db(K::Execd)
+        .query_row(
+            "SELECT count(*) FROM idempotency_keys WHERE outcome='EXECUTION_TRUTH'",
+            [],
+            |r| r.get(0),
         )
         .unwrap();
-    let tampered = truth_row(&rig.db(K::Runtime), INSTRUMENT);
-    let now = rig.to(sec(7));
-    venue.tick(rig.execd(), now).unwrap();
-    let now = rig.to(sec(8));
-    venue.tick(rig.execd(), now).unwrap();
-    let frames = rig.execd().replay(now).unwrap();
-    assert_eq!(frames.len(), 1, "the renewal");
-    assert!(rig.runtime().receive_frame(frames[0].clone(), now).is_err());
-    assert_eq!(truth_row(&rig.db(K::Runtime), INSTRUMENT), tampered);
+    assert_eq!((truth_frames(&rig).len(), receipts), (0, 0));
+    for instrument in [INSTRUMENT, OTHER] {
+        assert_eq!(
+            rig.truth(K::Execd, instrument).as_deref(),
+            Some("MATCHED"),
+            "{instrument}"
+        );
+        assert_eq!(rig.truth(K::Runtime, instrument), None, "{instrument}");
+    }
+    assert!(!rig.execd().snapshot().fenced);
 }
 
 // ── paper venues beside the Shadow venue ────────────────────────────────────
@@ -4527,10 +4235,7 @@ fn a_paper_venue_outage_never_takes_the_shadow_venues_readiness_down() {
         .map(|r| r.account_id.as_str())
         .collect();
     assert_eq!(answered, BTreeSet::from([ACCOUNT, PAPER]), "{report:?}");
-    assert_eq!(
-        truth_of(&rig, K::Runtime, PAPER).as_deref(),
-        Some("MATCHED")
-    );
+    assert_eq!(truth_of(&rig, K::Execd, PAPER).as_deref(), Some("MATCHED"));
 
     // A paper entry goes to the broker and is accepted.
     io.push_answer(SendAnswer::Answered {
@@ -5951,7 +5656,7 @@ mod paper_audit {
         rig.tick(&mut driver, sec(8));
         rig.tick(&mut driver, sec(9));
         assert_ne!(
-            truth_of(&rig, K::Runtime, PAPER).as_deref(),
+            truth_of(&rig, K::Execd, PAPER).as_deref(),
             Some("MATCHED"),
             "the broker's shares are not execd's"
         );
@@ -6245,7 +5950,7 @@ mod paper_audit {
         rig.tick(driver, sec(16));
     }
 
-    /// Ticks until the paper pair's truth is `MATCHED` on both sides (the
+    /// Ticks until execd's truth of the paper pair is `MATCHED` (the
     /// broker holding `held` shares), at most a minute.
     fn until_matched(
         rig: &mut Rig,
@@ -6257,15 +5962,12 @@ mod paper_audit {
         for second in 0..60 {
             io.healthy(sec(from + second), 50_000_000, held);
             rig.tick(driver, sec(from + second) + 1);
-            if paper_truth(rig, K::Runtime).as_deref() == Some("MATCHED")
-                && paper_truth(rig, K::Execd).as_deref() == Some("MATCHED")
-            {
+            if paper_truth(rig, K::Execd).as_deref() == Some("MATCHED") {
                 return;
             }
         }
         panic!(
-            "the paper pair never matched: runtime {:?}, execd {:?}",
-            paper_truth(rig, K::Runtime),
+            "the paper pair never matched: execd {:?}",
             paper_truth(rig, K::Execd)
         );
     }
@@ -7323,9 +7025,7 @@ fn a_paper_venue_whose_account_the_runtime_has_not_opened_faults_nothing() {
     let report = rig.tick(&mut driver, sec(2));
     assert_eq!(report.paper.len(), 1, "{report:?}");
     assert!(report.paper[0].cash_published, "{report:?}");
-    for kind in [K::Runtime, K::Execd] {
-        assert_eq!(truth_of(&rig, kind, PAPER).as_deref(), Some("MATCHED"));
-    }
+    assert_eq!(truth_of(&rig, K::Execd, PAPER).as_deref(), Some("MATCHED"));
     let report = rig.tick(&mut driver, sec(9));
     assert!(
         report.reconciled.iter().any(|r| r.account_id == PAPER),
@@ -7709,12 +7409,11 @@ fn a_refused_daily_row_withholds_only_its_instruments_hint() {
 /// restart budget took the stack down both days. A KIS paper answer is named by
 /// the balance answer's instant (`paper-reconcile:<account>:<instrument>:<at>`,
 /// `reconcile_paper`), so a pair answered again before the next balance repeats
-/// one observation and is renewed again. A renewal frame was named by its first
-/// entry alone: the next frame led by the same answer, with other entries
-/// behind it, took the first frame's name with another body. Each frame is now
-/// its own: both go out, and the runtime holds every pair's answer.
+/// one observation. No frame or receipt is made of an answer since FIX-1025
+/// A11: the answer on file again is that answer again — nothing moves, nothing
+/// fences.
 #[test]
-fn two_renewal_frames_led_by_one_repeated_answer_are_two_frames() {
+fn an_answer_named_again_before_the_next_balance_changes_nothing() {
     let mut rig = Rig::new();
     let third = "KR:035420";
     let answer = |instrument: &str, at: i64| ReconcileObservation {
@@ -7727,7 +7426,6 @@ fn two_renewal_frames_led_by_one_repeated_answer_are_two_frames() {
         orders: Vec::new(),
         scope: ObservationScope::OpenOrders,
     };
-    // Each pair's first answer goes in full.
     let first = rig.step().unix_ns;
     for instrument in [INSTRUMENT, OTHER, third] {
         let now = rig.step();
@@ -7736,13 +7434,9 @@ fn two_renewal_frames_led_by_one_repeated_answer_are_two_frames() {
             .unwrap();
     }
     rig.pump();
-    // The next balance answer repeats every pair: a confirmation, renewed —
-    // and, named by that one balance instant, renewed again at each re-ask.
+    // The next balance answer repeats every pair, and is asked again.
     let base = rig.step().unix_ns;
     let ms = 1_000_000_i64;
-    // The same answers again, in two renewal intervals: the first frame is led
-    // by INSTRUMENT with OTHER and the third pair behind it, the second by
-    // INSTRUMENT with OTHER alone.
     for (instrument, offset) in [
         (INSTRUMENT, 1),
         (OTHER, 2),
@@ -7756,15 +7450,11 @@ fn two_renewal_frames_led_by_one_repeated_answer_are_two_frames() {
             .unwrap_or_else(|error| panic!("{instrument} at +{offset} ms: {error:?}"));
     }
     rig.pump();
-    let renewals: Vec<usize> = truth_frames(&rig)
-        .into_iter()
-        .filter(|(kind, _)| kind == "EXECUTION_TRUTH_RENEWAL")
-        .map(|(_, entries)| entries)
-        .collect();
-    assert_eq!(renewals, [3, 2], "two renewal frames, each committed");
+    assert!(truth_frames(&rig).is_empty());
+    assert!(!rig.execd().snapshot().fenced);
     for instrument in [INSTRUMENT, OTHER, third] {
         assert_eq!(
-            rig.truth(K::Runtime, instrument).as_deref(),
+            rig.truth(K::Execd, instrument).as_deref(),
             Some("MATCHED"),
             "{instrument}"
         );
