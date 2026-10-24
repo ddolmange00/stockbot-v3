@@ -910,7 +910,8 @@ fn silent_lock(name: &str) -> (TempRoot, stock_lake::PartitionLock) {
     )
     .expect("hold the lock");
     let now = layout::now_ns().expect("clock");
-    held.heartbeat(now - 3_600_000_000_000).expect("stop beating");
+    held.heartbeat(now - 3_600_000_000_000)
+        .expect("stop beating");
     (root, held)
 }
 
@@ -926,7 +927,12 @@ fn a_silent_lock_whose_writer_is_gone_is_broken() {
         probe_gone,
     )
     .expect("a dead writer's lock is broken");
-    assert!(report.broken_lock.as_deref().is_some_and(|b| b.contains("dead-writer")));
+    assert!(
+        report
+            .broken_lock
+            .as_deref()
+            .is_some_and(|b| b.contains("dead-writer"))
+    );
     assert_eq!(report.broken_lock_reason, Some("gone"));
     assert!(matches!(held.verify(), Err(LakeError::LockLost { .. })));
 }
@@ -1048,7 +1054,10 @@ fn acquire_or_break_takes_a_dead_writers_partition() {
     assert!(lock.verify().is_ok());
     assert!(matches!(zombie.verify(), Err(LakeError::LockLost { .. })));
     drop(zombie);
-    assert!(lock.verify().is_ok(), "the zombie's drop leaves our lock alone");
+    assert!(
+        lock.verify().is_ok(),
+        "the zombie's drop leaves our lock alone"
+    );
     drop(lock);
 
     // And a live holder is still refused after the wait.

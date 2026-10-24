@@ -987,6 +987,11 @@ fn a_dead_writers_lock_does_not_stop_the_next_commit() {
     );
     assert_eq!(
         committed(root.path(), "005930"),
-        vec![normal_row(10, (70_000, 80), (70_010, 90), at(10) + 600 * MS)]
+        vec![normal_row(
+            10,
+            (70_000, 80),
+            (70_010, 90),
+            at(10) + 600 * MS
+        )]
     );
 }
