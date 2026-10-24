@@ -1750,7 +1750,7 @@ pub fn prepared_outlook(
         super::prepared::runner_holds(inputs.config, inputs.names, inst, now_us),
         || identity.clone(),
         || Ok(outlook(inputs, inst, now_ns)),
-        &not_ready,
+        not_ready,
     ) {
         Ok(answer) => answer,
         Err(_) => (

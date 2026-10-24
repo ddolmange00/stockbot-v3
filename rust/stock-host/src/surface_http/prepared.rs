@@ -513,6 +513,9 @@ fn now_us() -> i64 {
     chrono::Utc::now().timestamp_micros()
 }
 
+/// One answer as its route built it, or why it could not be built.
+type Built = Result<(Value, Vec<SourceFile>), String>;
+
 /// The three answers of one instrument, as their routes compute them.
 fn answers(
     runtime: &RuntimeConfig,
@@ -520,7 +523,7 @@ fn answers(
     names: &NameIndex,
     reads: &InstrumentReads,
     inst: &Instrument,
-) -> Vec<(Kind, Result<(Value, Vec<SourceFile>), String>)> {
+) -> Vec<(Kind, Built)> {
     let inputs = super::outlook::Inputs {
         config: runtime,
         root,
