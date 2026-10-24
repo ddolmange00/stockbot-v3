@@ -1235,23 +1235,36 @@ impl DurableExecution {
         })?)
     }
 
-    pub fn flush(&mut self) -> Result<()> {
-        // All domain/IPC effects already committed. SQLite's FULL checkpoint
-        // proves the WAL flush; a busy checkpoint is a blocked drain, not success.
+    /// The drain's flush: every domain/IPC effect is already committed, and a
+    /// FULL checkpoint moves the WAL into the database file. Whether it
+    /// completed: `false` when it stayed busy over [`FLUSH_CHECKPOINT_TRIES`]
+    /// tries (each waits the writer's busy timeout) — a reader on an older
+    /// snapshot, not damage (FIX-1025, 2026-10-25: execd fenced
+    /// `DURABLE_STATE_FAILED` on a busy checkpoint at its drain). Every commit
+    /// is already fsynced into the WAL (`Durability::Full`), so the next open
+    /// reads it whole; only a failed statement is an error.
+    pub fn flush(&mut self) -> Result<bool> {
         self.writer.write_transaction(|_| Ok(()))?;
-        self.writer.read(|conn| {
-            let (busy, log, done): (i64, i64, i64) =
-                conn.query_row("PRAGMA wal_checkpoint(FULL)", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })?;
-            if busy != 0 || log != done {
-                return Err(invalid("durable checkpoint incomplete"));
+        for _ in 0..FLUSH_CHECKPOINT_TRIES {
+            let complete = self.writer.read(|conn| {
+                let (busy, log, done): (i64, i64, i64) =
+                    conn.query_row("PRAGMA wal_checkpoint(FULL)", [], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })?;
+                Ok(busy == 0 && log == done)
+            })?;
+            if complete {
+                return Ok(true);
             }
-            Ok(())
-        })?;
-        Ok(())
+        }
+        Ok(false)
     }
 }
+
+/// How many FULL checkpoints the drain's flush tries before it takes the WAL
+/// as the flush ([`DurableExecution::flush`]); each waits the writer's busy
+/// timeout (5 s in service), so the drain waits at most 15 s on a reader.
+const FLUSH_CHECKPOINT_TRIES: u32 = 3;
 
 fn invalid(reason: &str) -> DomainError {
     DomainError::InvalidField {

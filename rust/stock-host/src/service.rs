@@ -3247,8 +3247,23 @@ impl HostService {
         }
         match step {
             ShutdownStep::FlushDurable | ShutdownStep::PersistState => {
+                // This process's own readers of the file go first: a read under
+                // way holds an older snapshot and the FULL checkpoint answers
+                // busy. The handle stays, so a sample judges its last check
+                // (stale, never fenced) until the lease goes.
+                self.quiet_background_readers();
                 let result = self.durable.flush();
-                self.storage_result(result)?;
+                if !self.storage_result(result)? {
+                    // Not damage: the WAL holds every commit, fsynced.
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "DURABLE_FLUSH_CHECKPOINT_BUSY",
+                            "service": format!("{:?}", self.fsm.kind()),
+                            "step": format!("{step:?}"),
+                        })
+                    );
+                }
             }
             ShutdownStep::ReleaseLease => {
                 // Nothing may renew what is being relinquished.
@@ -3272,6 +3287,16 @@ impl HostService {
                 .complete_step(ShutdownStep::Stop, pending, now.monotonic_ns)?;
         }
         Ok(())
+    }
+
+    /// Stops this process's background readers of its own file before the
+    /// drain's checkpoint and waits for them (their connections closed): the
+    /// integrity monitor — and the WAL keeper (F6) once it is merged, which
+    /// stops here the same way.
+    fn quiet_background_readers(&mut self) {
+        if let Some(monitor) = self.integrity.as_mut() {
+            monitor.stop_and_join();
+        }
     }
 
     /// SB-48 3(a): the orders this drain leaves working, written down for a

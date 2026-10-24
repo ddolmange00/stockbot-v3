@@ -1230,6 +1230,38 @@ fn execd_drain_ends_within_the_stop_timeout_over_unresolved_reconcile_findings()
     );
 }
 
+/// 2026-10-25 (FIX-1025): execd fenced `DURABLE_STATE_FAILED` at its drain
+/// when the FULL checkpoint answered busy. A reader holding an older snapshot
+/// — another connection's read transaction across a later commit — keeps it
+/// busy; that is not damage: the drain flushes what it can, stops, releases
+/// its lease and is not fenced.
+#[test]
+fn a_busy_checkpoint_at_the_drain_is_no_fence() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Execd, 0);
+    host.tick(now(1), Vec::new(), false).unwrap();
+    let reader = dir.db(K::Execd);
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM orders", [], |r| r.get(0))
+        .unwrap();
+    // A commit after the reader's snapshot: the checkpoint cannot pass it.
+    dir.db(K::Execd)
+        .execute(
+            "INSERT INTO execution_reconcile VALUES ('r-late','a','i',NULL,'MATCHED','{}','{}',\
+             'after the reader',0,0)",
+            [],
+        )
+        .unwrap();
+    stop(&mut host, 2);
+    let stopped = host.snapshot();
+    assert_eq!(stopped.lifecycle_state, S::Stopped);
+    assert!(!stopped.fenced, "{stopped:?}");
+    assert_eq!(stopped.fault, None);
+    reader.execute_batch("COMMIT").unwrap();
+    assert_eq!(lease_pid(&dir.db(K::Execd)), 0);
+}
+
 /// An order still open does hold the drain (the one thing a finding was
 /// counted with), and only it: once it is terminal execd stops.
 #[test]
