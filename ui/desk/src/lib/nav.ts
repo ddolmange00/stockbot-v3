@@ -71,7 +71,6 @@ export const PAGES: readonly PageDef[] = [
     short: '시스템',
     tabs: [
       { id: 'status', label: '상태' },
-      { id: 'data', label: '데이터' },
       { id: 'requests', label: '요청·알림' },
       { id: 'logs', label: '로그' },
     ],

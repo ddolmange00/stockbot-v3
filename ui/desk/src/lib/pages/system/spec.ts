@@ -3,27 +3,19 @@ import type { PageSpec } from '../types';
 
 export const SYSTEM: PageSpec = {
   status: {
-    summary: '상태 — 프로세스 토폴로지 + 부계통 램프',
+    summary: '상태판 — 프로세스 · 마지막 자료 시각 · 배치 작업 마지막 실행 · 자료 세부(FIX-1025 E14, 옛 데이터 탭을 합침)',
     stage: 6,
     zones: [
       {
-        name: '프로세스 연결도',
-        content:
-          '회로도처럼 그린 프로세스 연결도(ML-073): 대시보드 · Toss 폴러·소비자 · 러너 · Rust stock-runtime / stock-execd / stockctl / stock-surface — 선 위로 데이터 흐름 점이 움직이고 끊기면 멈춤',
-        data: '/api/ops · /api/dev/status → ui.runtime_health.v1',
-      },
-      {
-        name: '램프 행렬',
-        content: '12칸 램프 행렬(ML-076): 러너·워치독·heartbeat·시세·표면 스냅샷·계좌 동기화·스키마 세대·디스크 등',
+        name: '프로세스',
+        content: '감독기 · 러너 · 집행기 · 시세 수집기 · 증권사 조회기 · 데스크 서버 — 한 줄에 상태 · 기동 · 마지막 기록 · 재시작 · 실패',
         data: 'ui.runtime_health.v1',
-        popup: '램프 클릭 = 원인 드로어',
       },
-    ],
-  },
-  data: {
-    summary: '데이터 — 소스 건강 행렬 + 완결성. 문제만 먼저, 정상은 접힘',
-    stage: 6,
-    zones: [
+      {
+        name: '배치 작업',
+        content: '예약 작업마다 마지막 실행의 시작 · 끝 · 결과(작업 래퍼가 쓴 기록)',
+        data: '<state>/health/jobs/<task>.json(job_run.v1) → ui.data_health.v1 jobs',
+      },
       {
         name: '소스 건강 행렬',
         content: '섹션 건강(상태·as-of·blank_reason) · 신선도 위반',

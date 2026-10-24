@@ -143,8 +143,8 @@ function legacyRedirect(seg: readonly string[]): string | null {
     // 측정 전용 복기·검증 탭(FIX-1025 E8 로 지움) — 저장된 옛 주소는 셋업으로.
     if (sub === 'review') return '/auto/setups';
   }
-  // 계약 공백 탭(FIX-1025 E8 로 지움) — 저장된 옛 주소는 상태로.
-  if (head === 'system' && seg.length === 2 && sub === 'gaps') return '/system/status';
+  // 계약 공백 탭(FIX-1025 E8 로 지움) · 데이터 탭(E14 에서 상태판으로 합침) — 저장된 옛 주소는 상태로.
+  if (head === 'system' && seg.length === 2 && (sub === 'gaps' || sub === 'data')) return '/system/status';
   if (head === 'stock' && seg.length === 2 && sub === 'analysis') return '/analysis';
   return null;
 }

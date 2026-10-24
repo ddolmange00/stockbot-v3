@@ -1,60 +1,51 @@
 /**
- * 시스템 › 상태 — 회로도 램프 모델(TERDIEN 시안 SysStatus 10-19). 램프는 서버 값의 참·거짓·상태 코드에만 붙는다:
- * `ui.runtime_health.v1`(감독기·서비스·heartbeat·임대·세대·시계) + `ui.data_health.v1`(수집기 wire · lake 적재 시각).
- * 판정은 만들지 않는다 — 참·거짓이 없는 값(임대 갱신 시각·wire 재연결 수·lake 적재 시각)은 색 없는 '값' 램프(tone = info)로 그린다.
- * 시안에 있지만 계약에 없는 램프(KIS 구독 수·REST 사용량·판단 루프 지연·체결통보·화면 서버 응답·서비스 메모리/CPU)는 화면이 계약 공백으로 등록한다.
+ * 시스템 › 상태판(FIX-1025 E14) — 한 화면에 세 표: 프로세스(감독기 · 러너 · 집행기 · 시세 수집기 · 증권사 조회기 · 데스크 서버) ·
+ * 마지막 자료 시각(러너 맥박 · 시장별 일봉 적재) · 배치 작업 마지막 실행(작업 래퍼의 `job_run.v1`). 원천 = `ui.runtime_health.v1`
+ * (감독기 · 자식 · 맥박) + `ui.data_health.v1`(lake · 일봉 적재 로그 · 작업 기록). 판정은 서버 값 그대로다 — 멈춤 · 응답 기록 멈춤 ·
+ * 맥박 멈춤은 감독기 · 러너가 적은 참·거짓, 자료 시각은 시각만(신선도 판정은 러너 몫이라 색 없음), 작업 결과는 래퍼가 적은 종료 코드.
+ * 글은 한국어만 — 서비스 id · 실패 원문 · 경로 · 작업 파일 이름은 보이지 않는다(E13).
  */
-import type { DataHealthData } from '../../data/stage6';
 import type { RuntimeHealthData, ServiceRow } from '../../data/runtime';
+import { ACCOUNT_MARKETS, type DataHealthData, type JobRunRow, type JobsBlock } from '../../data/stage6';
+import { say } from '../../glossary';
+import { faultText, serviceName } from '../../shell/processCaution';
 import { adoptedDown, adoptedDownText } from '../../shell/serviceState';
 
-export type LampTone = 'ok' | 'warn' | 'muted' | 'info';
+/** 칸 색 — ok 정상 · warn 주의 · crit 멈춤 · muted 값 없음/회색 · info 값만(판정 없음). */
+export type Tone = 'ok' | 'warn' | 'crit' | 'muted' | 'info';
 
-/** 회로도 마디 — 서비스 코드(감독기 문서의 services) 또는 원천·저장소. */
-export type NodeId = 'SOURCE' | 'STOCK_STREAM' | 'LAKE' | 'STOCK_RUNTIME' | 'STOCK_EXECD' | 'STOCK_BROKER_VIEW' | 'STOCK_SURFACE' | 'STOCKCTL';
-
-export interface Lamp {
-  id: string;
-  node: NodeId;
-  label: string;
-  tone: LampTone;
-  /** 짧은 값(서버 값 그대로 또는 나이). */
-  value: string | null;
-  tip: string | null;
-}
-
-export interface CircuitNode {
-  id: NodeId;
+export interface ProcessRow {
+  key: string;
   name: string;
-  /** 보조 줄 — 실행 파일·단계(서버 값). */
-  sub: string;
-  /** 서비스 실행 중(감독기 running · 스냅샷 신선) — null = 서비스가 아니거나 모름. */
-  alive: boolean | null;
+  tone: Tone;
+  state: string;
+  /** 기동 시각(감독기 값). */
+  since: string | null;
+  /** 마지막 상태 기록 시각(감독기 값). */
+  last: string | null;
+  restarts: number | null;
+  note: string | null;
 }
 
-export const SERVICE_NODES: readonly NodeId[] = ['STOCK_STREAM', 'STOCK_RUNTIME', 'STOCK_EXECD', 'STOCK_BROKER_VIEW', 'STOCK_SURFACE'];
+export interface TimeRow {
+  key: string;
+  name: string;
+  at: string | null;
+  tone: Tone;
+  note: string | null;
+}
 
-const NODE_NAME: Record<NodeId, string> = {
-  SOURCE: 'KIS 시세·REST',
-  STOCK_STREAM: '수집기',
-  LAKE: 'lake',
-  STOCK_RUNTIME: '러너',
-  STOCK_EXECD: '집행',
-  STOCK_BROKER_VIEW: '브로커 읽기',
-  STOCK_SURFACE: '데스크',
-  STOCKCTL: '감독기',
-};
-
-const NODE_FILE: Record<NodeId, string> = {
-  SOURCE: '원천',
-  STOCK_STREAM: 'stock-stream',
-  LAKE: 'D1 · M1 Parquet',
-  STOCK_RUNTIME: 'stock-runtime',
-  STOCK_EXECD: 'stock-execd',
-  STOCK_BROKER_VIEW: 'stock-broker-view',
-  STOCK_SURFACE: 'stock-surface',
-  STOCKCTL: 'stockctl',
-};
+export interface JobRow {
+  key: string;
+  name: string;
+  tone: Tone;
+  state: string;
+  started_at: string | null;
+  finished_at: string | null;
+  /** 걸린 시간(끝 − 시작, 서버 시각의 차). */
+  took: string | null;
+  note: string | null;
+}
 
 /** 나이 "0.5초" · "42초" · "3분" · "2시간" — 서버 시각과 지금의 차. */
 export function age(iso: string | null, nowMs: number): string | null {
@@ -76,120 +67,151 @@ export function uptime(startedAt: string | null, nowMs: number): string | null {
   return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
 }
 
-function bool(value: boolean | null | undefined, good: boolean): LampTone {
-  if (value === null || value === undefined) return 'muted';
-  return value === good ? 'ok' : 'warn';
+/** 두 시각의 차 "3분 12초" · "1시간 4분" · "8초". */
+export function span(from: string | null, to: string | null): string | null {
+  if (!from || !to) return null;
+  const sec = Math.round((Date.parse(to) - Date.parse(from)) / 1000);
+  if (!Number.isFinite(sec) || sec < 0) return null;
+  if (sec < 60) return `${sec}초`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}분${sec % 60 ? ` ${sec % 60}초` : ''}`;
+  const m = Math.floor(sec / 60);
+  return `${Math.floor(m / 60)}시간${m % 60 ? ` ${m % 60}분` : ''}`;
 }
 
-export function serviceOf(d: RuntimeHealthData, id: NodeId): ServiceRow | null {
-  return d.services.find((s) => s.service === id) ?? null;
-}
+const FILE_WORD: Readonly<Record<string, string>> = {
+  MISSING: '상태 기록 파일 없음',
+  UNREADABLE: '상태 기록 파일을 읽지 못함',
+  STALE: '상태 기록이 멈춤',
+};
 
-/** 서비스 실행 램프 — 감독기 running · 스냅샷 신선. 맡은 실거래 집행의 미가동은 장애가 아니라 회색(serviceState). */
-export function runLamp(s: ServiceRow | null, node: NodeId): Lamp {
-  const id = `${node}:run`;
-  if (!s) return { id, node, label: '실행', tone: 'muted', value: null, tip: '감독기 문서에 이 서비스 행이 없음' };
-  if (adoptedDown(s)) return { id, node, label: '실행', tone: 'muted', value: '미가동', tip: adoptedDownText(s).text };
+function serviceRow(s: ServiceRow): ProcessRow {
   const sup = s.supervisor;
-  if (!sup || sup.running === null) return { id, node, label: '실행', tone: 'muted', value: null, tip: s.blank_reason ?? '감독기 실행 값 없음' };
-  if (!sup.running) return { id, node, label: '실행', tone: 'warn', value: '멈춤', tip: sup.exit_code !== null ? `종료 코드 ${sup.exit_code}` : (sup.fault ?? null) };
-  if (sup.health_stale) return { id, node, label: '실행', tone: 'warn', value: '스냅샷 낡음', tip: sup.last_snapshot_at ? `마지막 스냅샷 ${sup.last_snapshot_at}` : null };
-  return { id, node, label: '실행', tone: sup.health_stale === null ? 'muted' : 'ok', value: s.lifecycle_state, tip: sup.fault };
+  const base = {
+    key: `svc:${s.state_dir}:${s.service ?? s.file}`,
+    name: serviceName(s.service),
+    since: sup?.started_at ?? null,
+    last: sup?.last_snapshot_at ?? null,
+    restarts: sup?.restarts ?? null,
+  };
+  const fault = sup?.fault ?? s.fault;
+  const faultNote = fault ? faultText(fault, sup?.restarts ?? null) : null;
+  if (adoptedDown(s)) return { ...base, tone: 'muted', state: '미가동', note: adoptedDownText(s).text };
+  if (sup?.running === false) return { ...base, tone: 'crit', state: '멈춤', note: faultNote ?? (sup.restarts ? `재시작 ${sup.restarts}회` : null) };
+  if (!sup || sup.running === null) return { ...base, tone: 'muted', state: '실행 값 없음', note: s.blank_reason ?? '감독기가 이 자식의 실행 여부를 적지 않음' };
+  if (sup.health_stale === true) return { ...base, tone: 'warn', state: '응답 기록 멈춤', note: faultNote };
+  if (s.status !== 'OK') return { ...base, tone: 'warn', state: FILE_WORD[s.status] ?? '상태 기록 이상', note: faultNote ?? s.blank_reason };
+  return { ...base, tone: faultNote ? 'warn' : 'ok', state: '가동', note: faultNote };
 }
 
-export function alive(s: ServiceRow | null): boolean | null {
-  if (!s?.supervisor || s.supervisor.running === null) return null;
-  return s.supervisor.running && s.supervisor.health_stale !== true;
-}
-
-/** 회로도 마디(서버 서비스 행 기준) — 마디 이름·보조 줄은 고정 말 + 서버 단계 값. */
-export function circuitNodes(d: RuntimeHealthData): CircuitNode[] {
-  const sup = d.supervisors[0] ?? null;
-  const nodes: CircuitNode[] = (['SOURCE', 'STOCK_STREAM', 'LAKE', 'STOCK_RUNTIME', 'STOCK_EXECD', 'STOCK_BROKER_VIEW', 'STOCK_SURFACE', 'STOCKCTL'] as NodeId[]).map((id) => {
-    if (id === 'STOCKCTL')
-      return { id, name: NODE_NAME[id], sub: [NODE_FILE[id], sup?.phase ?? null, sup?.pid !== null && sup?.pid !== undefined ? `PID ${sup.pid}` : null].filter(Boolean).join(' · '), alive: sup ? sup.status === 'OK' && sup.fault === null : null };
-    if (id === 'SOURCE' || id === 'LAKE') return { id, name: NODE_NAME[id], sub: NODE_FILE[id], alive: null };
-    // 수명 단계는 그 마디의 '실행' 램프 값이 말한다(한 사실 한 곳).
-    return { id, name: NODE_NAME[id], sub: NODE_FILE[id], alive: alive(serviceOf(d, id)) };
-  });
-  return nodes;
-}
-
-/** 회로도 램프 전부(서버 값만). `data` = ui.data_health.v1(없으면 그 램프는 회색 + 사유). */
-export function circuitLamps(d: RuntimeHealthData, data: DataHealthData | null, nowMs: number): Lamp[] {
-  const lamps: Lamp[] = [];
-  const runtime = serviceOf(d, 'STOCK_RUNTIME');
-  const sup = d.supervisors[0] ?? null;
-
-  // 감독기
-  lamps.push(
-    sup
-      ? { id: 'STOCKCTL:doc', node: 'STOCKCTL', label: '감독', tone: sup.status === 'OK' && sup.fault === null ? 'ok' : 'warn', value: sup.phase, tip: sup.fault ?? sup.blank_reason }
-      : { id: 'STOCKCTL:doc', node: 'STOCKCTL', label: '감독', tone: 'muted', value: null, tip: '러너 상태 폴더가 지정되지 않음' },
-  );
-
-  // 수집기
-  lamps.push(runLamp(serviceOf(d, 'STOCK_STREAM'), 'STOCK_STREAM'));
-  const col = data?.collector.rows[0] ?? null;
-  const wire = col && col.wire && typeof col.wire === 'object' ? (col.wire as Record<string, unknown>) : null;
-  const n = (k: string) => (wire && typeof wire[k] === 'number' ? (wire[k] as number) : null);
-  lamps.push(
-    wire
-      ? { id: 'STOCK_STREAM:wire', node: 'STOCK_STREAM', label: '연결', tone: 'info', value: `재연결 ${n('reconnects') ?? '?'} · 거부 ${n('refused') ?? '?'}`, tip: col?.collector_state ? `수집기 ${col.collector_state}` : null }
-      : { id: 'STOCK_STREAM:wire', node: 'STOCK_STREAM', label: '연결', tone: 'muted', value: null, tip: data === null ? '데이터 건강 모델을 아직 받지 못함' : (data.collector.blank_reason ?? col?.blank_reason ?? '수집기 wire 값 없음') },
-  );
-
-  // lake 적재(시장별 마지막 커밋 시각 — 신선도 판정은 러너 몫이라 색 없음)
-  for (const m of ['KR', 'US'] as const) {
-    const lake = data?.lake.markets[m] ?? null;
-    lamps.push(
-      lake && lake.status === 'OK'
-        ? { id: `LAKE:${m}`, node: 'LAKE', label: m === 'KR' ? '국장 적재' : '미장 적재', tone: 'info', value: age(lake.committed_at, nowMs), tip: lake.latest_date ? `마지막 거래일 ${lake.latest_date}` : null }
-        : { id: `LAKE:${m}`, node: 'LAKE', label: m === 'KR' ? '국장 적재' : '미장 적재', tone: lake ? 'warn' : 'muted', value: lake?.status ?? null, tip: lake?.blank_reason ?? (data === null ? '데이터 건강 모델을 아직 받지 못함' : null) },
-    );
+/** 프로세스 표 — 감독기 줄(배포 폴더마다) 뒤에 그 감독기의 자식 줄. 맡는다고 적었는데 줄이 없는 자식은 "상태 기록 없음". */
+export function processRows(d: RuntimeHealthData): ProcessRow[] {
+  const rows: ProcessRow[] = [];
+  for (const sup of d.supervisors) {
+    const phase = sup.phase ? say('supervisorPhase', sup.phase) : null;
+    const down = sup.phase === 'FAILED' || sup.phase === 'STOPPED' || sup.fault !== null;
+    rows.push({
+      key: `sup:${sup.state_dir}`,
+      name: '감독기',
+      tone: sup.status !== 'OK' ? 'warn' : down ? 'crit' : phase ? 'ok' : 'muted',
+      state: sup.status !== 'OK' ? (FILE_WORD[sup.status] ?? '상태 기록 이상') : (phase ?? '단계 값 없음'),
+      since: sup.started_at,
+      last: sup.observed_at,
+      restarts: null,
+      note: sup.fault ? faultText(sup.fault, null) : sup.blank_reason,
+    });
+    for (const s of d.services.filter((x) => x.state_dir === sup.state_dir)) rows.push(serviceRow(s));
+    for (const id of sup.services ?? []) {
+      if (!d.services.some((s) => s.state_dir === sup.state_dir && s.service === id)) {
+        rows.push({ key: `svc:${sup.state_dir}:${id}:absent`, name: serviceName(id), tone: 'muted', state: '상태 기록 없음', since: null, last: null, restarts: null, note: '감독기가 맡은 자식인데 데스크가 그 상태를 받지 못함' });
+      }
+    }
   }
-
-  // 러너
-  lamps.push(runLamp(runtime, 'STOCK_RUNTIME'));
-  const hb = d.heartbeats?.[0] ?? null;
-  lamps.push(
-    hb
-      ? { id: 'STOCK_RUNTIME:hb', node: 'STOCK_RUNTIME', label: '맥박', tone: hb.status === 'LIVE' ? 'ok' : hb.status === 'STALE' ? 'warn' : 'muted', value: hb.age_sec !== null ? `${hb.age_sec}초` : hb.status, tip: hb.blank_reason ?? (hb.sequence !== null ? `순번 ${hb.sequence}` : null) }
-      : { id: 'STOCK_RUNTIME:hb', node: 'STOCK_RUNTIME', label: '맥박', tone: 'muted', value: null, tip: d.heartbeats === null ? '서버가 heartbeat 표를 싣지 않음' : '러너 heartbeat 행 없음' },
-  );
-  const gens = d.generations;
-  const gensOk = gens.filter((g) => g.status === 'OK').length;
-  lamps.push({ id: 'STOCK_RUNTIME:gen', node: 'STOCK_RUNTIME', label: '세대', tone: gens.length === 0 ? 'muted' : gensOk === gens.length ? 'ok' : 'warn', value: gens.length ? `${gensOk}/${gens.length}` : null, tip: gens.map((g) => `${g.db} ${g.generation ?? '?'}/${g.expected_generation}`).join(' · ') || null });
-  const lease = d.leases.find((l) => l.writer === 'STOCK_RUNTIME') ?? d.leases[0] ?? null;
-  lamps.push({ id: 'STOCK_RUNTIME:lease', node: 'STOCK_RUNTIME', label: '쓰기 임대', tone: lease ? 'info' : 'muted', value: lease ? age(lease.heartbeat_at, nowMs) : null, tip: lease ? `${lease.db} · ${lease.writer} · PID ${lease.pid}` : '쓰기 임대 행 없음' });
-  const clock = runtime?.clock ?? null;
-  lamps.push({ id: 'STOCK_RUNTIME:clock', node: 'STOCK_RUNTIME', label: '시계', tone: bool(clock?.healthy, true), value: clock?.status ?? null, tip: clock ? [clock.offset_ns !== null ? `차 ${(clock.offset_ns / 1e6).toFixed(3)}ms` : null, clock.skew_budget_ns !== null ? `허용 ${(clock.skew_budget_ns / 1e6).toFixed(0)}ms` : null, clock.sync_fault].filter(Boolean).join(' · ') || null : '러너 시계 값 없음' });
-
-  // 집행
-  const execd = serviceOf(d, 'STOCK_EXECD');
-  lamps.push(runLamp(execd, 'STOCK_EXECD'));
-  lamps.push({ id: 'STOCK_EXECD:conn', node: 'STOCK_EXECD', label: 'execd 연결', tone: bool(runtime?.execution_connected, true), value: null, tip: '러너 스냅샷 execution_connected' });
-  lamps.push({ id: 'STOCK_EXECD:host', node: 'STOCK_EXECD', label: '호스트 안전', tone: bool(runtime?.host_safety_verified, true), value: null, tip: '러너 스냅샷 host_safety_verified' });
-  lamps.push({ id: 'STOCK_EXECD:risk', node: 'STOCK_EXECD', label: '신규 위험 차단', tone: bool(runtime?.new_risk_blocked, false), value: runtime?.new_risk_blocked === true ? '켜짐' : runtime?.new_risk_blocked === false ? '꺼짐' : null, tip: '켜짐 = 새 진입을 받지 않음(보호 청산은 계속)' });
-
-  // 브로커
-  lamps.push(runLamp(serviceOf(d, 'STOCK_BROKER_VIEW'), 'STOCK_BROKER_VIEW'));
-  lamps.push({ id: 'STOCK_BROKER_VIEW:truth', node: 'STOCK_BROKER_VIEW', label: '브로커 진실', tone: bool(runtime?.broker_truth_healthy, true), value: null, tip: '러너 스냅샷 broker_truth_healthy' });
-
-  // 데스크
-  lamps.push(runLamp(serviceOf(d, 'STOCK_SURFACE'), 'STOCK_SURFACE'));
-  return lamps;
+  // 감독기 줄이 없는 배포 폴더의 자식(감독기 문서 없음)도 빠뜨리지 않는다.
+  const dirs = new Set(d.supervisors.map((s) => s.state_dir));
+  for (const s of d.services.filter((x) => !dirs.has(x.state_dir))) rows.push(serviceRow(s));
+  return rows;
 }
 
-/** 요약 줄 숫자 — 판정 가능한 램프(ok·warn) 중 ok 수. 회색·값 램프는 세지 않는다. */
-export function lampScore(lamps: readonly Lamp[]): { ok: number; judged: number; warn: Lamp[] } {
-  const judged = lamps.filter((l) => l.tone === 'ok' || l.tone === 'warn');
-  return { ok: judged.filter((l) => l.tone === 'ok').length, judged: judged.length, warn: judged.filter((l) => l.tone === 'warn') };
+const MARKET_WORD = { KR: '국장', US: '미장' } as const;
+
+/** 마지막 자료 시각 — 시각만 싣는다. 색은 서버 판정(맥박 LIVE/STALE · 적재 종료 코드 · 파티션 상태)이 있을 때만. */
+export function timeRows(d: RuntimeHealthData, data: DataHealthData | null): TimeRow[] {
+  const rows: TimeRow[] = [];
+  for (const hb of d.heartbeats ?? []) {
+    rows.push({
+      key: `hb:${hb.state_dir}`,
+      name: '러너 맥박',
+      at: hb.sent_at,
+      tone: hb.status === 'LIVE' ? 'ok' : hb.status === 'STALE' ? 'crit' : 'muted',
+      note: hb.status === 'STALE' ? '러너 맥박 멈춤' : hb.status === 'MISSING' ? '러너가 이 배포 폴더에서 기동된 적 없음' : hb.blank_reason,
+    });
+  }
+  if (d.heartbeats === null) rows.push({ key: 'hb', name: '러너 맥박', at: null, tone: 'muted', note: '이 서버 판본은 러너 맥박을 싣지 않음' });
+  for (const m of ACCOUNT_MARKETS) {
+    const lake = data?.lake.markets[m] ?? null;
+    rows.push({
+      key: `lake:${m}`,
+      name: `${MARKET_WORD[m]} 일봉 저장`,
+      at: lake?.status === 'OK' ? lake.committed_at : null,
+      tone: lake === null ? 'muted' : lake.status === 'OK' ? 'info' : 'warn',
+      note:
+        lake === null
+          ? '자료 상태를 아직 받지 못함'
+          : lake.status === 'OK'
+            ? lake.latest_date
+              ? `마지막 거래일 ${lake.latest_date}`
+              : null
+            : (lake.blank_reason ?? say('status', lake.status)),
+    });
+    const g = data?.ingest.markets[m] ?? null;
+    rows.push({
+      key: `ingest:${m}`,
+      name: `${MARKET_WORD[m]} 일봉 적재 작업`,
+      at: g ? (g.finished_at ?? g.started_at) : null,
+      tone: g === null ? 'muted' : g.unfinished ? 'warn' : g.exit === null ? 'muted' : g.exit === 0 ? 'ok' : 'crit',
+      note:
+        g === null
+          ? '자료 상태를 아직 받지 못함'
+          : g.unfinished
+            ? '시작 뒤 끝난 기록 없음'
+            : g.exit === null
+              ? (g.blank_reason ?? '적재 기록 없음')
+              : g.exit === 0
+                ? '정상 끝남'
+                : `실패 — 종료 코드 ${g.exit}`,
+    });
+  }
+  return rows;
 }
 
-/** 두 마디 사이 선에 흐름 점을 그릴까 — 양 끝 서비스가 모두 살아 있을 때만(원천·lake 는 끝 하나만 본다). 끊기면 멈춤. */
-export function flowing(nodes: readonly CircuitNode[], a: NodeId, b: NodeId): boolean {
-  const pick = (id: NodeId) => nodes.find((n) => n.id === id)?.alive ?? null;
-  const ends = [a, b].filter((id) => id !== 'SOURCE' && id !== 'LAKE').map(pick);
-  return ends.length > 0 && ends.every((x) => x === true);
+const JOB_ORDER: Record<string, number> = { FAILED: 0, UNREADABLE: 1, RUNNING: 2, SUCCEEDED: 3 };
+
+function jobRow(r: JobRunRow, i: number): JobRow {
+  const key = `job:${r.state_dir}:${r.file}`;
+  if (r.status === 'UNREADABLE') return { key, name: r.label ?? `읽지 못한 작업 기록 ${i + 1}`, tone: 'warn', state: '기록을 읽지 못함', started_at: null, finished_at: null, took: null, note: r.blank_reason };
+  const name = r.label ?? '이름 없는 작업';
+  if (r.state === 'RUNNING') return { key, name, tone: 'muted', state: '실행 중', started_at: r.started_at, finished_at: null, took: null, note: r.finished_at_blank_reason };
+  if (r.state === 'FAILED') return { key, name, tone: 'crit', state: `실패 — 종료 코드 ${r.exit_code}`, started_at: r.started_at, finished_at: r.finished_at, took: span(r.started_at, r.finished_at), note: null };
+  return { key, name, tone: 'ok', state: '정상 끝남', started_at: r.started_at, finished_at: r.finished_at, took: span(r.started_at, r.finished_at), note: null };
+}
+
+/** 배치 작업 표 — 실패 · 읽지 못한 기록이 먼저, 그다음 실행 중 · 정상(같은 줄은 이름 순). */
+export function jobRows(jobs: JobsBlock): JobRow[] {
+  let unreadable = 0;
+  return jobs.rows
+    .map((r) => ({ r, order: JOB_ORDER[r.status === 'UNREADABLE' ? 'UNREADABLE' : (r.state ?? 'UNREADABLE')] ?? 1 }))
+    .sort((a, b) => a.order - b.order || (a.r.label ?? '').localeCompare(b.r.label ?? '', 'ko'))
+    .map(({ r }) => jobRow(r, r.status === 'UNREADABLE' ? unreadable++ : 0));
+}
+
+/** 요약 줄 — 프로세스 가동 수 · 멈춤 이름 · 배치 실패 수(서버 값의 셈). */
+export function boardSummary(procs: readonly ProcessRow[], jobs: readonly JobRow[]): { up: number; total: number; down: string[]; jobsFailed: number; jobsBroken: number } {
+  const judged = procs.filter((p) => p.tone !== 'muted');
+  return {
+    up: judged.filter((p) => p.tone === 'ok').length,
+    total: judged.length,
+    down: procs.filter((p) => p.tone === 'crit').map((p) => `${p.name} ${p.state}`),
+    jobsFailed: jobs.filter((j) => j.tone === 'crit').length,
+    jobsBroken: jobs.filter((j) => j.state === '기록을 읽지 못함').length,
+  };
 }

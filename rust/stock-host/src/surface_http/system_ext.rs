@@ -42,6 +42,20 @@
 //!   seven days' results. Nothing is judged here — the job's gates are the verdict. v3
 //!   adds the result `SKIPPED_UNJUDGEABLE` (a day passed over because its directory copy
 //!   was replaced) with its `cause` / `cause_detail`, and `skipped_days` on later reports.
+//! * **batch jobs** — `<state-dir>/health/jobs/<task>.json` (FIX-1025 E14), one file per
+//!   scheduled task, replaced whole (temp file + rename) by the task wrapper at start and at end:
+//!
+//!   ```json
+//!   {"schema_version": "job_run.v1", "task": "STOCK Data desk_collect",
+//!    "label": "데스크 자료 수집", "started_at": "2026-10-25T07:00:00+09:00",
+//!    "finished_at": "2026-10-25T07:03:12+09:00", "exit_code": 0}
+//!   ```
+//!
+//!   `task` is the scheduler's name, `label` the Korean name the page shows; instants carry an
+//!   offset; at start `finished_at` and `exit_code` are both `null`, at end both set. The row's
+//!   `state` is `RUNNING` (no end yet) / `SUCCEEDED` (exit 0) / `FAILED`; a record that breaks
+//!   the shape is an `UNREADABLE` row with a Korean `blank_reason` and the producer's words in
+//!   `error`, and a missing directory, an unlistable one and an empty one each say so.
 //! * **break verification** — `data/state/break_verification/<M>.pending.count.json`
 //!   (`stock-analysis pending-breaks`, the daily 22:30 task; owner 2026-10-10: a US
 //!   one-day move the ledger does not explain is flagged pending and checked per symbol,
@@ -63,7 +77,7 @@ use stock_domain::market::MarketId;
 use stock_lake::layout;
 use stock_stream::pipeline::{BARS_DATASET, CommittedBars, read_committed_bars_within};
 
-use crate::legacy_import::py::{parse_iso_text, rfc3339_micros};
+use crate::legacy_import::py::{fromisoformat_utc, parse_iso_text, rfc3339_micros};
 use crate::legacy_import::{FileMeta, Importer, Outcome, SourceStatus, is_contention};
 use crate::supervisor::stack::attestation_detail;
 
@@ -93,8 +107,13 @@ const SYMBOL_MASTER_DAILY_RECENT: usize = 7;
 pub const BREAK_VERIFICATION_REL: &str = "data/state/break_verification";
 /// The Python fence's state root (`legacy_retirement.authority_root`).
 pub const AUTHORITY_ROOT_REL: &str = "data/state";
+/// `job_run.v1` — one scheduled task's last run (`<state-dir>/health/jobs/<task>.json`).
+pub const JOB_RUN: &str = "job_run.v1";
+/// Job records listed per state directory (147 scheduled tasks on 10-25).
+const JOBS_MAX: usize = 400;
+/// Largest job record read; one record is a few hundred bytes.
+const JOB_FILE_MAX_BYTES: u64 = 64 * 1024;
 /// Lines of a log tail.
-pub const TAIL_LINES: usize = 200;
 /// Bytes read from a log's end for its tail.
 pub const TAIL_BYTES: u64 = 64 * 1024;
 /// Largest D1 generation held while summarising it.
@@ -1624,6 +1643,222 @@ pub fn break_verification_brief(reader: &SystemReader) -> Value {
     json!({"markets": markets, "blank_reason": full["blank_reason"]})
 }
 
+// ── batch jobs' last runs (FIX-1025 E14) ────────────────────────────────────
+
+/// What a `job_run.v1` record is missing or gets wrong: the Korean sentence the page shows and
+/// the producer's own words (the parse error, the value it read) for the record's `error`.
+type JobFault = (&'static str, String);
+
+fn job_instant(o: &Map<String, Value>, key: &str) -> Result<Option<i64>, ()> {
+    match o.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => match fromisoformat_utc(text) {
+            Some((us, true)) => Ok(Some(us)),
+            _ => Err(()),
+        },
+        Some(_) => Err(()),
+    }
+}
+
+fn job_text<'a>(o: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    o.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+/// One `job_run.v1` record, checked whole; the served row's fields beside `file` / `state_dir`.
+fn parse_job_run(bytes: &[u8]) -> Result<Map<String, Value>, JobFault> {
+    let body: Value = serde_json::from_slice(bytes)
+        .map_err(|error| ("작업 기록을 읽지 못함 — 글 형식이 깨짐", error.to_string()))?;
+    let Some(o) = body.as_object() else {
+        return Err(("작업 기록을 읽지 못함 — 기록 한 건의 모양이 아님", body.to_string()));
+    };
+    let schema = o.get("schema_version").cloned().unwrap_or(Value::Null);
+    if schema.as_str() != Some(JOB_RUN) {
+        return Err((
+            "작업 기록의 판이 데스크가 읽는 판과 다름",
+            format!("schema_version={schema}"),
+        ));
+    }
+    let task = job_text(o, "task").ok_or(("작업 기록에 작업 이름이 없음", String::new()))?;
+    let label = job_text(o, "label").ok_or(("작업 기록에 화면 이름이 없음", String::new()))?;
+    let started = job_instant(o, "started_at")
+        .ok()
+        .flatten()
+        .ok_or((
+            "작업 기록의 시작 시각이 없거나 시간대가 없음",
+            format!("started_at={}", o.get("started_at").unwrap_or(&Value::Null)),
+        ))?;
+    let finished = job_instant(o, "finished_at").map_err(|()| {
+        (
+            "작업 기록의 끝난 시각을 읽지 못함 — 시간대가 없거나 시각이 아님",
+            format!("finished_at={}", o.get("finished_at").unwrap_or(&Value::Null)),
+        )
+    })?;
+    let exit_code = match o.get("exit_code") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_i64().ok_or((
+            "작업 기록의 종료 코드가 정수가 아님",
+            format!("exit_code={value}"),
+        ))?),
+    };
+    if finished.is_some() != exit_code.is_some() {
+        return Err((
+            "작업 기록의 끝난 시각과 종료 코드 중 하나만 있음",
+            format!("finished_at={finished:?} exit_code={exit_code:?}"),
+        ));
+    }
+    if finished.is_some_and(|end| end < started) {
+        return Err(("작업 기록의 끝난 시각이 시작 시각보다 앞섬", String::new()));
+    }
+    let state = match exit_code {
+        None => "RUNNING",
+        Some(0) => "SUCCEEDED",
+        Some(_) => "FAILED",
+    };
+    let mut row = Map::new();
+    row.insert("status".into(), json!("OK"));
+    row.insert("task".into(), json!(task));
+    row.insert("label".into(), json!(label));
+    row.insert("state".into(), json!(state));
+    row.insert("started_at".into(), at_us(Some(started)));
+    row.insert("finished_at".into(), at_us(finished));
+    row.insert("exit_code".into(), json!(exit_code));
+    if finished.is_none() {
+        let why = "아직 끝난 기록 없음 — 시작 뒤 작업 래퍼가 끝을 쓰지 않음(실행 중이거나 도중에 죽음)";
+        row.insert("finished_at_blank_reason".into(), json!(why));
+        row.insert("exit_code_blank_reason".into(), json!(why));
+    }
+    row.insert("blank_reason".into(), Value::Null);
+    Ok(row)
+}
+
+fn is_job_run(name: &str) -> bool {
+    name.ends_with(".json") && !name.starts_with('.')
+}
+
+/// One state directory's `health/jobs`: the directory's own state and its records' rows.
+fn job_dir(state_dir: &Path) -> (SourceFile, Vec<Value>) {
+    let dir = crate::supervisor::health::directory(state_dir).join("jobs");
+    let path = dir.display().to_string();
+    let source = |status: SourceStatus, reason: Option<&str>| SourceFile {
+        name: "job_runs",
+        path: path.clone(),
+        mtime: None,
+        status,
+        blank_reason: reason.map(str::to_string),
+    };
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (
+                source(
+                    SourceStatus::Missing,
+                    Some("배치 작업 기록 폴더 없음 — 작업 래퍼가 아직 실행 기록을 쓰지 않음"),
+                ),
+                Vec::new(),
+            );
+        }
+        Err(error) if is_contention(&error) => {
+            return (
+                source(
+                    SourceStatus::Unreadable,
+                    Some("배치 작업 기록 폴더가 잠겨 이번에 읽지 못함 — 다음 갱신에 다시 읽음"),
+                ),
+                Vec::new(),
+            );
+        }
+        Err(_) => {
+            return (
+                source(
+                    SourceStatus::Unreadable,
+                    Some("배치 작업 기록 폴더를 열지 못함 — 권한 또는 경로 문제"),
+                ),
+                Vec::new(),
+            );
+        }
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| is_job_run(name))
+        .collect();
+    names.sort();
+    let mut rows = Vec::new();
+    for name in names.into_iter().take(JOBS_MAX) {
+        let file = dir.join(&name);
+        let read = match std::fs::metadata(&file) {
+            Ok(meta) if meta.len() > JOB_FILE_MAX_BYTES => Err((
+                "작업 기록이 너무 큼 — 기록 한 건이 아님",
+                format!("{} bytes", meta.len()),
+            )),
+            Ok(_) => std::fs::read(&file).map_err(|error| {
+                if is_contention(&error) {
+                    ("작업 기록이 쓰는 중이라 이번에 읽지 못함 — 다음 갱신에 다시 읽음", error.to_string())
+                } else {
+                    ("작업 기록 파일을 열지 못함", error.to_string())
+                }
+            }),
+            Err(error) => Err(("작업 기록 파일을 열지 못함", error.to_string())),
+        };
+        let mut row = match read.and_then(|bytes| parse_job_run(&bytes)) {
+            Ok(row) => row,
+            Err((text, error)) => {
+                let mut row = Map::new();
+                row.insert("status".into(), json!("UNREADABLE"));
+                for key in ["task", "label", "state", "started_at", "finished_at", "exit_code"] {
+                    row.insert(key.into(), Value::Null);
+                }
+                row.insert("blank_reason".into(), json!(text));
+                row.insert("error".into(), json!(error));
+                row
+            }
+        };
+        row.insert("file".into(), json!(name));
+        row.insert("state_dir".into(), json!(state_dir.display().to_string()));
+        rows.push(Value::Object(row));
+    }
+    let reason = rows
+        .is_empty()
+        .then_some("배치 작업 기록 폴더는 있으나 실행 기록 파일이 없음");
+    (source(SourceStatus::Ok, reason), rows)
+}
+
+/// The batch jobs' last runs across the deployments (`<state-dir>/health/jobs/<task>.json`,
+/// `job_run.v1`): each record as the task wrapper wrote it, plus whether each directory was
+/// found. A handful of small files, read whole at each build.
+pub fn jobs_block(state_dirs: &[PathBuf]) -> (Value, Vec<SourceFile>) {
+    let mut dirs = Vec::new();
+    let mut rows = Vec::new();
+    let mut files = Vec::new();
+    for state_dir in state_dirs {
+        let (file, found) = job_dir(state_dir);
+        dirs.push(json!({
+            "state_dir": state_dir.display().to_string(),
+            "status": file.status.code(),
+            "blank_reason": file.blank_reason,
+        }));
+        rows.extend(found);
+        files.push(file);
+    }
+    let blank_reason = if state_dirs.is_empty() {
+        Some("러너 상태 폴더가 지정되지 않음 — 배치 작업 기록을 찾을 곳이 없음".to_string())
+    } else if rows.is_empty() {
+        files
+            .iter()
+            .filter_map(|file| file.blank_reason.clone())
+            .reduce(|a, b| if a == b { a } else { format!("{a} · {b}") })
+    } else {
+        None
+    };
+    (
+        json!({"dirs": dirs, "rows": rows, "blank_reason": blank_reason}),
+        files,
+    )
+}
+
 /// `ui.data_health.v1`.
 pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRead) -> ModelOutput {
     let mut files = vec![
@@ -1672,6 +1907,8 @@ pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRea
             file.name == "health_stockctl" || file.path.ends_with("stock-stream.json")
         }),
     );
+    let (jobs, job_files) = jobs_block(&read.config.state_dirs);
+    files.extend(job_files);
     let gaps = vec![
         gap(
             "rust_logs",
@@ -1691,6 +1928,7 @@ pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRea
         "completeness": completeness_block(reader),
         "symbol_master_daily": symbol_master_daily_block(reader),
         "break_verification": break_verification(reader),
+        "jobs": jobs,
         // The runner's junk-filter census (G2 strategy audit M11, `JUNK_HEALTH`): a warning when
         // half the verdicts judged no rule — the alert centre's `junk_filter` line reads the same.
         "junk_filter": super::runtime::alert_feed::junk_health_block(
@@ -1796,5 +2034,77 @@ mod tests {
             Some(("US", "2026-09-25"))
         );
         assert_eq!(ingest_log_key("XX-2026-09-25.log"), None);
+    }
+
+    fn job(extra: Value) -> Result<Map<String, Value>, JobFault> {
+        let mut body = json!({
+            "schema_version": JOB_RUN, "task": "STOCK Data desk_collect", "label": "데스크 자료 수집",
+            "started_at": "2026-10-25T07:00:00+09:00",
+            "finished_at": "2026-10-25T07:03:12+09:00", "exit_code": 0,
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        parse_job_run(body.to_string().as_bytes())
+    }
+
+    #[test]
+    fn a_job_record_is_read_as_the_wrapper_wrote_it() {
+        let done = job(json!({})).unwrap();
+        assert_eq!(done["state"], "SUCCEEDED");
+        assert_eq!(done["started_at"], "2026-10-24T22:00:00.000000Z");
+        assert_eq!(done["exit_code"], 0);
+        assert_eq!(job(json!({"exit_code": 2})).unwrap()["state"], "FAILED");
+        let running = job(json!({"finished_at": null, "exit_code": null})).unwrap();
+        assert_eq!(running["state"], "RUNNING");
+        assert!(running["finished_at"].is_null());
+        assert!(running["finished_at_blank_reason"].is_string());
+        assert!(blank::reasonless_nulls(&Value::Object(running)).is_empty());
+    }
+
+    #[test]
+    fn a_broken_job_record_says_what_is_wrong_in_korean() {
+        for (extra, words) in [
+            (json!({"schema_version": "job_run.v0"}), "판이"),
+            (json!({"label": ""}), "화면 이름"),
+            (json!({"task": null}), "작업 이름"),
+            (json!({"started_at": "2026-10-25T07:00:00"}), "시간대"),
+            (json!({"exit_code": null}), "하나만"),
+            (json!({"exit_code": "0"}), "정수"),
+            (json!({"finished_at": "2026-10-25T06:00:00+09:00"}), "앞섬"),
+        ] {
+            let (text, _) = job(extra.clone()).unwrap_err();
+            assert!(text.contains(words), "{extra}: {text}");
+            assert!(!text.contains("job_run") && !text.contains("exit_code"), "{text}");
+        }
+        assert!(parse_job_run(b"{not json").unwrap_err().0.contains("깨짐"));
+    }
+
+    #[test]
+    fn job_directories_tell_absent_empty_and_broken_apart() {
+        let root = std::env::temp_dir().join(format!("f25-jobs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (absent, rows) = jobs_block(std::slice::from_ref(&root));
+        assert_eq!(absent["dirs"][0]["status"], "MISSING");
+        assert!(absent["blank_reason"].as_str().unwrap().contains("폴더 없음"));
+        assert!(rows[0].blank_reason.is_some());
+        let jobs = root.join("health").join("jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        let (empty, _) = jobs_block(std::slice::from_ref(&root));
+        assert_eq!(empty["dirs"][0]["status"], "OK");
+        assert!(empty["blank_reason"].as_str().unwrap().contains("파일이 없음"));
+        std::fs::write(jobs.join("a.json"), b"{").unwrap();
+        std::fs::write(jobs.join(".b.json.tmp"), b"{").unwrap();
+        let (broken, _) = jobs_block(std::slice::from_ref(&root));
+        let rows = broken["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "temp files are not records");
+        assert_eq!(rows[0]["status"], "UNREADABLE");
+        assert!(rows[0]["error"].is_string());
+        assert!(broken["blank_reason"].is_null());
+        assert!(blank::reasonless_nulls(&broken).is_empty(), "{broken}");
+        let (none, files) = jobs_block(&[]);
+        assert!(none["blank_reason"].as_str().unwrap().contains("상태 폴더"));
+        assert!(files.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

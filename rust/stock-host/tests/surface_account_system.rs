@@ -1133,6 +1133,20 @@ fn system_repo() -> (Temp, Temp) {
             "services": ["STOCK_RUNTIME", "STOCK_EXECD", "STOCK_SURFACE", "STOCK_STREAM"], "fault": null,
         }),
     );
+    // Batch jobs' last runs (FIX-1025 E14): one finished, one still running, one broken.
+    state.json(
+        "health/jobs/STOCK Data ingest_daily KR.json",
+        &json!({"schema_version": "job_run.v1", "task": "STOCK Data ingest_daily KR",
+                "label": "국장 일봉 적재", "started_at": "2026-09-25T07:00:00+09:00",
+                "finished_at": "2026-09-25T07:04:30+09:00", "exit_code": 0}),
+    );
+    state.json(
+        "health/jobs/STOCK Data desk_sections.json",
+        &json!({"schema_version": "job_run.v1", "task": "STOCK Data desk_sections",
+                "label": "데스크 구획 갱신", "started_at": "2026-09-25T14:55:00+09:00",
+                "finished_at": null, "exit_code": null}),
+    );
+    state.write("health/jobs/STOCK Data broken.json", "{\"schema_version\": \"job_run.v1\"");
     state.json(
         "health/stock-stream.json",
         &json!({
@@ -1199,6 +1213,18 @@ fn golden_data_health_and_log_tail() {
     );
 
     let d = &data.data;
+    // Batch jobs (FIX-1025 E14): records in name order, each state as the wrapper wrote it.
+    let jobs: Vec<(&str, &str)> = d["jobs"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["status"].as_str().unwrap(), row["state"].as_str().unwrap_or("")))
+        .collect();
+    assert_eq!(
+        jobs,
+        [("UNREADABLE", ""), ("OK", "RUNNING"), ("OK", "SUCCEEDED")]
+    );
+    assert_eq!(d["jobs"]["dirs"][0]["status"], "OK");
     let kr = &d["lake"]["markets"]["KR"];
     assert_eq!(kr["latest_date"], "2026-09-24");
     assert_eq!(kr["latest_instruments"], 1);
