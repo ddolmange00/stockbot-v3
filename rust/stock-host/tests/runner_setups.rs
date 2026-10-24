@@ -1594,14 +1594,10 @@ impl Rig {
         }
     }
 
-    /// [`Rig::reconcile_flat`] again once truth is already `MATCHED`: an
-    /// unchanged answer is a renewal, which execd sends once the oldest has
-    /// waited a second — flushed at `at` + 1 s.
+    /// [`Rig::reconcile_flat`] again once truth is already `MATCHED`, pumped
+    /// a second on.
     fn renew_flat(&mut self, at: i64) {
         self.reconcile_flat(at);
-        self.execd()
-            .flush_truth_renewals(time(at + NS))
-            .expect("renewals flushed");
         self.pump(at + NS);
     }
 
@@ -3984,11 +3980,7 @@ fn a_better_ranked_candidate_near_its_line_holds_its_whole_plan_until_it_trigger
 
     // The better one's bar in its band: its truth answered again, it triggers first.
     rig.pump(day(9, 15, 1) + 100 * MS);
-    // An unchanged answer is a renewal: flushed a second after it.
     rig.reconcile_on(OTHER, 0, day(9, 29, 0));
-    rig.execd()
-        .flush_truth_renewals(time(day(9, 29, 1)))
-        .expect("renewals flushed");
     rig.pump(day(9, 29, 1));
     let second = rig.tick(day(9, 30, 1));
     assert_eq!(

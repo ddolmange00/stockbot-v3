@@ -120,10 +120,9 @@ pub(super) struct DurableExecution {
     /// Execd: the `(account, instrument)` pairs whose current `MATCHED`
     /// episode this process has already written its reconcile rows for. A
     /// restatement that only repeats that answer is then a confirmation: it
-    /// moves the truth's freshness, writes no copy of rows already on file and
-    /// reaches the runtime as a renewal (`reconcile_with`, `renew`). A process's
-    /// own memory, so the first reconcile after a restart writes its rows
-    /// again.
+    /// moves the truth's freshness and writes no copy of rows already on file
+    /// (`reconcile_with`). A process's own memory, so the first reconcile
+    /// after a restart writes its rows again.
     recorded: BTreeSet<(String, String)>,
     /// The file this writer owns; the integrity monitor opens its own
     /// read-only connection on it (`service::integrity`).
@@ -134,27 +133,6 @@ pub(super) struct DurableExecution {
     /// When (unix ns) retained restatement receipts were last pruned; `0` = not
     /// yet this process.
     last_receipt_prune_ns: i64,
-    /// Execd: the renewals not yet sent, the newest per pair
-    /// (`chain::DurableExecution::renew`), and when (monotonic ns) the oldest
-    /// of them was made. A process's own memory: a renewal lost with the
-    /// process only leaves the runtime's answer to age, and a restarted execd
-    /// sends every pair's first answer in full (`recorded` starts empty).
-    renewals: BTreeMap<(String, String), crate::execution::RenewedTruth>,
-    renewals_since_mono: Option<i64>,
-    /// Execd: the renewals a frame could not carry and that were dropped after
-    /// splitting (`chain::DurableExecution::send_renewals`), `(account,
-    /// instrument, why)`, until the driver reports them
-    /// (`HostService::take_renewal_drops`).
-    renewal_drops: Vec<(String, String, String)>,
-    /// Execd: renewal frames still to be refused on purpose — the test seam
-    /// of a renewal frame that cannot be sent (`HostService::inject_renewal_faults`).
-    renewal_faults: u32,
-    /// Execd: the pairs whose current answer went to the runtime in a full
-    /// frame since the last handshake (`connect`). Only these are renewed: the
-    /// first answer after a (re)connect — a restarted runtime holds its truth
-    /// as `RECOVERING` until one arrives — goes in full, at once, as it always
-    /// did.
-    held: BTreeSet<(String, String)>,
     /// Runtime: the OPS-15 counts of what this process's commits and receipts
     /// decided (`observability::HostTally`). A process's own memory, which is
     /// what a sample run is (one run per boot).
@@ -308,11 +286,6 @@ impl DurableExecution {
             path,
             boot_integrity,
             last_receipt_prune_ns: 0,
-            renewals: BTreeMap::new(),
-            renewals_since_mono: None,
-            renewal_drops: Vec::new(),
-            renewal_faults: 0,
-            held: BTreeSet::new(),
             tally: crate::observability::HostTally::default(),
             share_actions: None,
             live_accounts: BTreeSet::new(),
@@ -648,14 +621,6 @@ impl DurableExecution {
             )
         })?;
         self.adopt_on(link, staged);
-        // A new peer process may be on the other end: every pair's next
-        // answer goes in full, and nothing renewed for the old one is sent.
-        // (Execd's own memory: the runtime's live link has none.)
-        if link == Link::Primary {
-            self.held.clear();
-            self.renewals.clear();
-            self.renewals_since_mono = None;
-        }
         Ok(())
     }
 
@@ -1019,7 +984,8 @@ impl DurableExecution {
                     conn.query_row("SELECT (SELECT count(*) FROM open_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')) + (SELECT count(*) FROM pending_buys)", [], |r| r.get(0))?,
                     conn.query_row("SELECT count(*) FROM capital_reservations WHERE state NOT IN ('REJECT','COMMITTED','RELEASED','EXPIRED')", [], |r| r.get(0))?),
                 ServiceKind::Execd => (
-                    conn.query_row("SELECT (SELECT count(*) FROM orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')) + (SELECT count(*) FROM execution_reconcile WHERE resolved_at_ns IS NULL)", [], |r| r.get(0))?, 0),
+                    // A reconcile finding is evidence, not work (FIX-1025 A1): only orders count.
+                    conn.query_row("SELECT count(*) FROM orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')", [], |r| r.get(0))?, 0),
                 ServiceKind::Surface => return Err(invalid("unsupported service")),
             };
             // Both execution links' (the runtime's live link, §9-5): a drain
@@ -1051,8 +1017,11 @@ impl DurableExecution {
     /// the lot) and, once `cancel_window_over`, a `PENDING_CANCEL` the broker
     /// has not answered — nor, in the runtime, the reservations of the buys so
     /// left (kept, never released, just not waited on). A sell in
-    /// `UNKNOWN_RECOVERY`, an unresolved reconcile, a buy still working, an
-    /// order not yet sent and a pending buy still hold the drain.
+    /// `UNKNOWN_RECOVERY`, a buy still working, an order not yet sent and a
+    /// pending buy still hold the drain. A reconcile finding never does
+    /// (FIX-1025 A1, 2026-10-25): it is evidence of a past answer, not an
+    /// order in flight — four unresolved position rows with no order held
+    /// the 10-25 stop past `stop_timeout_ms`.
     ///
     /// One working sell is not left at once (safety audit #6 MED-2, lead
     /// 2026-10-15): a live account's take-profit touch order (`HUMAN_TP`, its
@@ -1102,9 +1071,8 @@ impl DurableExecution {
                 ),
                 ServiceKind::Execd => {
                     let held: u32 = conn.query_row(
-                        "SELECT (SELECT count(*) FROM orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') \
-                         AND NOT ((side='SELL' AND state IN ('SUBMITTED','ACK','PARTIAL')) OR (state='PENDING_CANCEL' AND ?1=1))) \
-                         + (SELECT count(*) FROM execution_reconcile WHERE resolved_at_ns IS NULL)",
+                        "SELECT count(*) FROM orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') \
+                         AND NOT ((side='SELL' AND state IN ('SUBMITTED','ACK','PARTIAL')) OR (state='PENDING_CANCEL' AND ?1=1))",
                         [over],
                         |r| r.get(0),
                     )?;

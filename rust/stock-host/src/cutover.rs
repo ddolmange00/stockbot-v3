@@ -972,7 +972,12 @@ pub struct ActiveDeployment {
     pub reason: String,
 }
 
-/// One `execution.sqlite::execution_reconcile` row.
+/// One `execution.sqlite::execution_reconcile` row: the broker read execd
+/// recorded after the restore — what `BROKER_RECONCILE` proves (FIX-1025 A12,
+/// 정민님 2026-10-25: the step is "복원 뒤 증권사 조회 기록됨", not the broker
+/// agreeing with the book). Only the row's fixed columns: its verdict and
+/// resolution move after the step (a finding resolved later), and a record
+/// that moved would refuse a receipt that was true when written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReconcileObservationRecord {
     /// `execution_reconcile.reconcile_id`.
@@ -983,12 +988,9 @@ pub struct ReconcileObservationRecord {
     pub instrument_id: String,
     /// `execution_reconcile.order_id`, NULL for a position-level observation.
     pub order_id: Option<String>,
-    /// `execution_reconcile.state`; only `MATCHED` proves the step ran.
-    pub state: String,
-    /// `execution_reconcile.opened_at_ns`.
+    /// `execution_reconcile.opened_at_ns`: when the read was recorded — the
+    /// step's completion.
     pub opened_at_ns: i64,
-    /// `execution_reconcile.resolved_at_ns`, NULL while unresolved.
-    pub resolved_at_ns: Option<i64>,
 }
 
 /// The identity a published health document carries for as long as one
@@ -1143,7 +1145,8 @@ impl RollbackEvidence {
         ))
     }
 
-    /// `BROKER_RECONCILE` from the observation row the reconcile wrote.
+    /// `BROKER_RECONCILE` from the row of the broker read execd recorded after
+    /// the restore.
     ///
     /// # Errors
     ///
@@ -1282,7 +1285,7 @@ struct ObservedRecord {
     /// SHA-256 of the record's canonical rendering.
     digest: String,
     /// When the record says the step itself completed: the drain command's
-    /// `applied_at_ns`, the reconcile's `resolved_at_ns`. §3's order is read
+    /// `applied_at_ns`, the broker read's `opened_at_ns`. §3's order is read
     /// from these, never from the evidence object's own `produced_at_ns`
     /// (GPT-AUTO-CHECK 0068 P0-1).
     completed_at_ns: Option<i64>,
@@ -1455,59 +1458,28 @@ fn observed_record(
             let connection = open_state_database(
                 &crate::deploy::execd_state_dir(state_directory).join("execution.sqlite"),
             )?;
-            let row: (String, String, Option<String>, String, i64, Option<i64>) = connection
+            let row: (String, String, Option<String>, i64) = connection
                 .query_row(
-                    "SELECT account_id,instrument_id,order_id,state,opened_at_ns,resolved_at_ns \
+                    "SELECT account_id,instrument_id,order_id,opened_at_ns \
                      FROM execution_reconcile WHERE reconcile_id=?1",
                     [source.reference.as_str()],
-                    |row| {
-                        Ok((
-                            row.get(0)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                            row.get(5)?,
-                        ))
-                    },
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .map_err(
-                    |_| "rollback BROKER_RECONCILE names no reconcile observation on this host",
+                    |_| "rollback BROKER_RECONCILE names no broker read recorded on this host",
                 )?;
             let observation = ReconcileObservationRecord {
                 reconcile_id: source.reference.clone(),
                 account_id: row.0,
                 instrument_id: row.1,
                 order_id: row.2,
-                state: row.3,
-                opened_at_ns: row.4,
-                resolved_at_ns: row.5,
+                opened_at_ns: row.3,
             };
-            let Some(resolved_at_ns) = observation
-                .resolved_at_ns
-                .filter(|_| observation.state == "MATCHED")
-            else {
-                return Err("rollback BROKER_RECONCILE names an unresolved broker observation");
-            };
-            // One matched row is one instrument of one account. The step is the
-            // admission gate the reconcile exists for (GPT-AUTO-CHECK 0068
-            // P0-2): no broker finding left unresolved, no account/instrument
-            // truth other than MATCHED, and no human handoff that never reached
-            // the execution service.
-            let unclear: i64 = connection
-                .query_row(
-                    "SELECT (SELECT count(*) FROM execution_reconcile \
-                             WHERE resolved_at_ns IS NULL) \
-                          + (SELECT count(*) FROM execution_truth WHERE state <> 'MATCHED')",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(|_| "rollback BROKER_RECONCILE could not read the broker truth")?;
-            if unclear != 0 {
-                return Err(
-                    "rollback BROKER_RECONCILE leaves an unresolved broker finding or unmatched truth",
-                );
-            }
+            // The step is the broker read recorded after the restore (FIX-1025
+            // A12): what the broker said is the broker's truth and execd's to
+            // follow, not a gate on the rollback — a finding or a divergence
+            // left open no longer holds the restored platform NOT READY. A human
+            // handoff that never reached the execution service still does.
             let runtime = open_state_database(&state_directory.join("runtime.sqlite"))?;
             let unhandled: i64 = runtime
                 .query_row(
@@ -1523,7 +1495,7 @@ fn observed_record(
             }
             Ok(ObservedRecord {
                 digest: record_digest(&observation).map_err(unrenderable)?,
-                completed_at_ns: Some(resolved_at_ns),
+                completed_at_ns: Some(observation.opened_at_ns),
                 exists_since_ns: None,
             })
         }

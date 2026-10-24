@@ -14,10 +14,23 @@
 //!   revise/cancel — a cancel or a sell ahead of any buy still queued), a
 //!   queued query (a notice approval key, a daily-orders page set), then —
 //!   when [`ServiceConfig::refresh_every`] has passed — one account refresh
-//!   (KR: balance, then buying power; US: the balance of NASD, NYSE and AMEX,
-//!   the present balance, then buying power — [`ServiceConfig::market`]),
-//!   whose answers are kept as the [`AccountCache`] the caller reads. The caller's per-instrument questions
-//!   are answered from that cache; they never become KIS calls.
+//!   (KR: balance, buying power, then today's orders; US: the balance of NASD,
+//!   NYSE and AMEX, the present balance, buying power, then today's orders —
+//!   [`ServiceConfig::market`]), whose answers are kept as the
+//!   [`AccountCache`] the caller reads. The caller's per-instrument questions
+//!   are answered from that cache; they never become KIS calls. Today's orders
+//!   (KR `VTTC0081R`, US `VTTS3035R`, the market's local date) are the
+//!   broker's open-orders read: a row with `rmn_qty`/`nccs_qty` above zero
+//!   still works (FIX-1025 A5). Each read's last failure is kept beside it
+//!   ([`AccountCache::balance_failed`], [`AccountCache::orders_failed`]).
+//!
+//!   The cache keeps, per answer, the one before the newest too, and the
+//!   caller reads it **as of** an instant ([`PaperService::account_cache_at`]):
+//!   the newest answer received at or before it. An execd tick reads its
+//!   clock first and the cache seconds later; with only the newest answer
+//!   kept, an answer that landed in between hid the one before it and the
+//!   tick saw none (FIX-1025 E6: KR 주문가능현금 `MISSING: no buying-power
+//!   answer yet` on about one status line in five, 10-22..24).
 //!
 //!   A query never holds an order past one call: between the pages of a
 //!   balance or a daily-orders query, and before any retry, a queued order
@@ -85,8 +98,9 @@ pub struct ServiceConfig {
     /// ([`crate::net::KisPaperClient::with_market`]).
     pub market: PaperMarket,
     /// How often the account cache is refreshed when no order waits (`[U]`:
-    /// paper allows one REST call a second; a KR refresh is two calls, a US
-    /// one five — three balances, the present balance, the buying power).
+    /// paper allows one REST call a second; a KR refresh is three calls, a US
+    /// one six — three balances, the present balance, the buying power — and
+    /// today's orders in both).
     pub refresh_every: Duration,
     /// The product and price the buying-power query (`VTTC8908R` KR,
     /// `VTTS3007R` US) is asked with; `None` asks no buying power at all.
@@ -195,8 +209,66 @@ pub struct AccountCache {
     pub us_present_balance: Option<Stamped<UsPresentBalance>>,
     /// 주식일별주문체결조회 for one trade date (`YYYYMMDD`), the latest asked.
     pub daily_ccld: Option<Stamped<(String, DailyCcld)>>,
+    /// Today's order rows (the market's local date, `YYYYMMDD`), read every
+    /// refresh (module doc): the broker's open-orders read.
+    pub today_orders: Option<Stamped<(String, DailyCcld)>>,
+    /// The last balance read that failed (fixed reason), cleared by the next
+    /// that answers: `None` = the latest balance read answered.
+    pub balance_failed: Option<Stamped<String>>,
+    /// The last today's-orders read that failed, cleared by the next that
+    /// answers.
+    pub orders_failed: Option<Stamped<String>>,
     /// The last query failure (fixed reason, no account identity).
     pub last_error: Option<Stamped<String>>,
+}
+
+impl AccountCache {
+    /// The cache as of `now_ns` (module doc, FIX-1025 E6): each answer the
+    /// newest of `self` (the newest received) and `prior` (the one before it)
+    /// received at or before `now_ns`; none when both are later. The failure
+    /// marks are the newest at or before `now_ns` too.
+    pub fn as_of(&self, prior: &AccountCache, now_ns: i64) -> AccountCache {
+        fn pick<T: Clone>(
+            latest: &Option<Stamped<T>>,
+            prior: &Option<Stamped<T>>,
+            now_ns: i64,
+        ) -> Option<Stamped<T>> {
+            [latest, prior]
+                .into_iter()
+                .flatten()
+                .find(|answer| answer.at_ns <= now_ns)
+                .cloned()
+        }
+        AccountCache {
+            balance: pick(&self.balance, &prior.balance, now_ns),
+            buying_power: pick(&self.buying_power, &prior.buying_power, now_ns),
+            us_buying_power: pick(&self.us_buying_power, &prior.us_buying_power, now_ns),
+            us_present_balance: pick(&self.us_present_balance, &prior.us_present_balance, now_ns),
+            daily_ccld: pick(&self.daily_ccld, &prior.daily_ccld, now_ns),
+            today_orders: pick(&self.today_orders, &prior.today_orders, now_ns),
+            balance_failed: self
+                .balance_failed
+                .clone()
+                .filter(|failed| failed.at_ns <= now_ns),
+            orders_failed: self
+                .orders_failed
+                .clone()
+                .filter(|failed| failed.at_ns <= now_ns),
+            last_error: self.last_error.clone(),
+        }
+    }
+}
+
+/// Puts `value` in `latest`, the answer it replaces in `prior`
+/// ([`AccountCache::as_of`]).
+pub(crate) fn put<T>(
+    latest: &mut Option<Stamped<T>>,
+    prior: &mut Option<Stamped<T>>,
+    value: Stamped<T>,
+) {
+    if let Some(replaced) = latest.replace(value) {
+        *prior = Some(replaced);
+    }
 }
 
 /// The notice channel's state.
@@ -350,6 +422,8 @@ struct State {
     orders: VecDeque<OrderJob>,
     queries: VecDeque<Query>,
     cache: AccountCache,
+    /// Per answer, the one [`State::cache`] replaced (`AccountCache::as_of`).
+    prior: AccountCache,
     notices: VecDeque<StampedNotice>,
     status: NoticeStatus,
     late: Vec<LateAnswer>,
@@ -573,6 +647,13 @@ impl PaperService {
         lock(&self.shared.state).cache.clone()
     }
 
+    /// The account answers as of `now_ns` ([`AccountCache::as_of`]): what a
+    /// caller deciding at `now_ns` may use.
+    pub fn account_cache_at(&self, now_ns: i64) -> AccountCache {
+        let state = lock(&self.shared.state);
+        state.cache.as_of(&state.prior, now_ns)
+    }
+
     /// Asks for the daily orders of `trade_date` (`YYYYMMDD`) at the worker's
     /// next free turn; the answer lands in [`AccountCache::daily_ccld`]. A
     /// request already queued for the date is not queued twice.
@@ -699,10 +780,15 @@ async fn worker(shared: Arc<Shared>, mut client: KisPaperClient, config: Service
                     let mut state = lock(&shared.state);
                     match answer {
                         Ok(ccld) => {
-                            state.cache.daily_ccld = Some(Stamped {
-                                value: (date, ccld),
-                                at_ns,
-                            });
+                            let state = &mut *state;
+                            put(
+                                &mut state.cache.daily_ccld,
+                                &mut state.prior.daily_ccld,
+                                Stamped {
+                                    value: (date, ccld),
+                                    at_ns,
+                                },
+                            );
                         }
                         // Gave way to an order: asked again right after it.
                         Err(KisError::Preempted { .. }) => {
@@ -779,27 +865,17 @@ fn deliver(shared: &Shared, job: &OrderJob, answer: Result<OrderOutcome, String>
 /// started over right after the order, module doc). A failed answer keeps the
 /// previous one in the cache (a US balance is whole only when NASD, NYSE and
 /// AMEX all answered, `KisPaperClient::inquire_us_balance`), its error in
-/// `last_error`.
+/// `last_error` — and, for the balance and today's orders, in their own
+/// failure mark until the next answer.
 async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceConfig) -> bool {
     let balance = client.inquire_balance().await;
-    let at_ns = now_ns();
-    {
-        let mut state = lock(&shared.state);
-        match balance {
-            Ok(balance) => {
-                state.cache.balance = Some(Stamped {
-                    value: balance,
-                    at_ns,
-                });
-            }
-            Err(KisError::Preempted { .. }) => return false,
-            Err(error) => {
-                state.cache.last_error = Some(Stamped {
-                    value: error.to_string(),
-                    at_ns,
-                });
-            }
-        }
+    if !keep(
+        shared,
+        balance,
+        |cache| &mut cache.balance,
+        Some(balance_mark as Mark),
+    ) {
+        return false;
     }
     // An order that arrived meanwhile goes before the next query.
     if order_waiting(shared) {
@@ -807,22 +883,23 @@ async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceC
     }
     if config.market == PaperMarket::Us {
         let present = client.inquire_us_present_balance().await;
-        if !keep(shared, present, |cache, value| {
-            cache.us_present_balance = Some(value);
-        }) {
+        if !keep(
+            shared,
+            present,
+            |cache| &mut cache.us_present_balance,
+            NO_MARK,
+        ) {
             return false;
         }
         if order_waiting(shared) {
             return false;
         }
     }
-    match &config.buying_power_probe {
+    let answered = match &config.buying_power_probe {
         None => true,
         Some(BuyingPowerProbe::Kr { pdno, won }) => {
             let power = client.inquire_buying_power(pdno, *won).await;
-            keep(shared, power, |cache, value| {
-                cache.buying_power = Some(value)
-            })
+            keep(shared, power, |cache| &mut cache.buying_power, NO_MARK)
         }
         Some(BuyingPowerProbe::Us {
             exchange,
@@ -832,31 +909,79 @@ async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceC
             let power = client
                 .inquire_us_buying_power(*exchange, symbol, *price)
                 .await;
-            keep(shared, power, |cache, value| {
-                cache.us_buying_power = Some(value);
-            })
+            keep(shared, power, |cache| &mut cache.us_buying_power, NO_MARK)
         }
+    };
+    if !answered || order_waiting(shared) {
+        return false;
     }
+    // Today's orders: the broker's open-orders read (module doc).
+    let Some(today) = config.market.local_date(now_ns()) else {
+        return true;
+    };
+    let orders = client
+        .inquire_daily_ccld(&today, &today)
+        .await
+        .map(|rows| (today, rows));
+    keep(
+        shared,
+        orders,
+        |cache| &mut cache.today_orders,
+        Some(orders_mark as Mark),
+    )
 }
 
-/// Puts one query's answer in the cache (`put`), or its error in
-/// `last_error` (the previous answer stays); `false` when an order preempted
-/// it.
+/// [`AccountCache::balance_failed`].
+fn balance_mark(cache: &mut AccountCache) -> &mut Option<Stamped<String>> {
+    &mut cache.balance_failed
+}
+
+/// [`AccountCache::orders_failed`].
+fn orders_mark(cache: &mut AccountCache) -> &mut Option<Stamped<String>> {
+    &mut cache.orders_failed
+}
+
+/// The slot of one answer in the cache.
+type CacheSlot<T> = fn(&mut AccountCache) -> &mut Option<Stamped<T>>;
+/// The failure mark of a read ([`AccountCache::balance_failed`]).
+type Mark = fn(&mut AccountCache) -> &mut Option<Stamped<String>>;
+/// A read with no failure mark of its own.
+const NO_MARK: Option<Mark> = None;
+
+/// Puts one query's answer in its `slot` (the answer it replaces kept as
+/// prior, [`AccountCache::as_of`]) and clears its failure `mark`, or puts its
+/// error in `last_error` and the `mark` (the previous answer stays); `false`
+/// when an order preempted it.
 fn keep<T>(
     shared: &Shared,
     answer: Result<T, KisError>,
-    put: impl FnOnce(&mut AccountCache, Stamped<T>),
+    slot: CacheSlot<T>,
+    mark: Option<Mark>,
 ) -> bool {
     let at_ns = now_ns();
     let mut state = lock(&shared.state);
+    let state = &mut *state;
     match answer {
-        Ok(value) => put(&mut state.cache, Stamped { value, at_ns }),
+        Ok(value) => {
+            put(
+                slot(&mut state.cache),
+                slot(&mut state.prior),
+                Stamped { value, at_ns },
+            );
+            if let Some(mark) = mark {
+                *mark(&mut state.cache) = None;
+            }
+        }
         Err(KisError::Preempted { .. }) => return false,
         Err(error) => {
-            state.cache.last_error = Some(Stamped {
+            let failed = Stamped {
                 value: error.to_string(),
                 at_ns,
-            });
+            };
+            if let Some(mark) = mark {
+                *mark(&mut state.cache) = Some(failed.clone());
+            }
+            state.cache.last_error = Some(failed);
         }
     }
     true

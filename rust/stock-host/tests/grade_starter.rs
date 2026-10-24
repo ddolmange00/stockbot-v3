@@ -2166,16 +2166,10 @@ fn ladder_ex_session(split: bool) -> (Vec<String>, Vec<AddBlocks>) {
     let before_open = local(m, ex, 8, 0);
     let report = rig.tick(before_open);
     blocks.push(report.add_blocks.clone());
-    // The ex session's own answer, the same holding restated at 09:04 (a renewal, flushed a
-    // second on): FIX-1021 A1 admits an add on truth under five minutes old at its decision,
+    // The ex session's own answer, the same holding restated at 09:04: FIX-1021 A1 admits an add on truth under five minutes old at its decision,
     // so the evening's answer no longer carries the 09:05 add. Both arms get it alike.
     let renewed = ex_open + 4 * MINUTE;
     rig.reconcile_held(held, renewed, ex_open + HOUR);
-    rig.execd
-        .as_mut()
-        .expect("execd")
-        .flush_truth_renewals(time(renewed + NS))
-        .expect("renewals flushed");
     rig.pump(renewed + NS);
     for at in [ex_open + 5 * MINUTE + NS, ex_open + 6 * MINUTE + NS] {
         let report = rig.tick(at);

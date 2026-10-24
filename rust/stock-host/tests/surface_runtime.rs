@@ -1766,8 +1766,13 @@ fn paper_status(
                     as_of_ns: as_of,
                     held_instruments: Some(1),
                     total_eval: Some(Money::new(total, 0).unwrap()),
+                    fees_today: None,
+                    buy_amount_today: None,
+                    sell_amount_today: None,
+                    account_totals: std::collections::BTreeMap::new(),
                     holdings: Vec::new(),
                 }),
+                reads: None,
             }
         }),
         notices_connected: Some(true),

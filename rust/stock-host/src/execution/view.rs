@@ -82,7 +82,9 @@ impl KillView {
 /// A new BUY is admissible only when `notional + fee_budget <= cash_available`
 /// minus what earlier BUYs of the same tick reserve, the kill is neither engaged
 /// nor unreadable, the account is not paused, the clock is healthy, the host is
-/// not draining, and the instrument is in [`CapitalView::fresh_instruments`].
+/// not draining, and the instrument is in [`CapitalView::fresh_instruments`] —
+/// every instrument of the account while its broker reads are fresh, none while
+/// they are not (FIX-1025 D2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CapitalView {
     /// Account id.
@@ -126,9 +128,13 @@ pub struct CapitalView {
     pub clock_blocks_new_risk: bool,
     /// The host is draining or stopped: only protective exits are admitted.
     pub draining: bool,
-    /// Instruments whose broker truth is `MATCHED` and valid at the view's
-    /// instant — the same rule `reserve` applies (`fresh`). New risk in any
-    /// other instrument is refused.
+    /// The instruments new risk may be taken in at the view's instant
+    /// (FIX-1025 D2, 정민님 2026-10-25): every instrument the account may be
+    /// asked about — a candidate not closed, an open lot, a working order, a
+    /// pair with a broker row — while the account's broker reads (balance and
+    /// open orders) are fresh, and none while they are not
+    /// (`HostService::capital_view`). No instrument's own broker row admits or
+    /// refuses it.
     pub fresh_instruments: BTreeSet<String>,
     /// The account's broker truth row of every instrument it has one for,
     /// valid or not, as `execution_truth` stamps it — only the wording of a
@@ -140,6 +146,14 @@ pub struct CapitalView {
     /// claims an answer is missing.
     #[serde(skip)]
     pub broker_truth: Option<BTreeMap<String, BrokerTruthStamp>>,
+    /// The broker's own account total (총평가금액, KR `tot_evlu_amt` of a fresh
+    /// balance answer; FIX-1025 A9) at the account's money scale, when execd
+    /// stated one (`Wire::BrokerCash`): the sizing denominator in place of the
+    /// ledger's composition. `None` for a Shadow account, before a fresh
+    /// balance, and for the US account (no total of a verified currency is read
+    /// yet, A4). Not part of the view's wire shape.
+    #[serde(skip)]
+    pub broker_equity: Option<Money>,
     /// Instruments this account already holds an open lot in or has a live
     /// BUY order for (the duplicate-position gate).
     pub occupied_instruments: BTreeSet<String>,
