@@ -11,7 +11,6 @@
   import type { OwnerRequestItem } from '../../data/contracts';
   import { ago, kstStamp } from '../../format';
   import { now } from '../../now.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Term from '../../widgets/Term.svelte';
 
   let { item, open = $bindable(false), blankReason = null }: { item: OwnerRequestItem | null; open?: boolean; blankReason?: string | null } = $props();
@@ -46,10 +45,6 @@
 
 <dialog bind:this={dlg} class="rq" aria-labelledby="rq-title" {onclose} {onpointerdown}>
   {#if item}
-    {#if open}
-      <ContractGap field="P-12 조치 요청 › 사유 · 방법 · 근거 · 대상 · 요청자" reason="ui.safety.v1 owner_requests.items = id · title · severity · since 만" />
-      <ContractGap field="P-12 조치 요청 › 처리 · 반려 · 요청 만들기" reason="요청 원장 쓰기(처리·반려·새 요청) 계약 없음" />
-    {/if}
     <header class="hd">
       <h2 id="rq-title">{item.title ?? '제목 없음'}</h2>
       <span class="m mu id">{item.id ?? 'id 없음'}</span>

@@ -7,7 +7,7 @@
    * - 검색식 13: 통과 · 탈락 지점(관문) · 판정 못 함(처음 관문) — 이름·관문은 사전.
    * - 발견 태그: `candidate_tag` 행(발견 뒤 한 번 기록) — 가족별 있는 태그와 판정 못 한 태그(접어 둠), 상태와 까닭.
    * - 자본 순위: 셋업 쌍의 배포 고정 우선순위 표 자리(계획기 `plan::rank_of` 그대로) 또는 서버 사유.
-   * 값·판정을 만들지 않는다: 코드는 사전 말, 문장은 서버·생산자 원문, 서버가 이 칸을 아직 내지 않으면 계약 공백(ContractGap)으로만.
+   * 값·판정을 만들지 않는다: 코드는 사전 말, 문장은 서버·생산자 원문, 서버가 이 칸을 아직 내지 않으면 그 칸을 그리지 않는다.
    */
   import type { CandidateGrade, ScreenerReading } from '../../data/candidateGrade';
   import type { CandidateTags, CapitalRank, RuntimeMarket } from '../../data/runtime';
@@ -15,7 +15,6 @@
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { reasonTerm, type ReasonRefLike } from '../../reasons.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
   import Term from '../../widgets/Term.svelte';
   import { barDay, capText, causeText, priceText, rsText, scanText, scoreText, screenerText, sectorText, tagGroups, tagText, trendText } from '../../pages/discover/view';
@@ -49,9 +48,7 @@
 </script>
 
 <!-- 등급 · 화면 -->
-{#if grade === null}
-  <ContractGap field="러너 후보 서랍 · 등급·화면" reason="이 서버 응답에 칸이 없음 — 서버 갱신 전 응답" />
-{:else}
+{#if grade !== null}
   <h3>
     등급 · 화면
     <span class="dim">러너 평가 문서</span>
@@ -166,9 +163,7 @@
 {/if}
 
 <!-- 발견 태그 -->
-{#if tags === null}
-  <ContractGap field="러너 후보 서랍 · 발견 태그" reason="이 서버 응답에 칸이 없음 — 서버 갱신 전 응답" />
-{:else}
+{#if tags !== null}
   <h3>발견 태그 <span class="dim">발견 뒤 한 번 기록 · 측정용(가중 0)</span></h3>
   {#if tags.cause}
     {@const c = cause(tags.cause)}
@@ -204,9 +199,7 @@
 {/if}
 
 <!-- 자본 순위 -->
-{#if rank === null}
-  <ContractGap field="러너 후보 서랍 · 자본 순위" reason="이 서버 응답에 칸이 없음 — 서버 갱신 전 응답" />
-{:else}
+{#if rank !== null}
   <h3>자본 순위 <span class="dim">배포가 고정한 셋업 우선순위 표 · 계획기와 같은 읽기(1 = 먼저)</span></h3>
   <p class="sub">
     {#if rank.rank !== null}<b class="tnum">{rank.rank}위</b>{:else}<span class="dim">{rank.rank_blank_reason ?? '순위 없음 — 서버가 사유를 싣지 않음'}</span>{/if}

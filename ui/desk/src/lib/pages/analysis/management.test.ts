@@ -67,6 +67,6 @@ describe('관리 칸', () => {
 
   it('CVD 못 쓴 까닭 — 쉼표로 이은 코드와 원문 꼬리', () => {
     expect(bandWhyText('CVD_FLOW_UNREADABLE:disk,CVD_SIDE_MIXED')).toBe('체결 흐름을 읽지 못함(disk) · 그 봉 안에 근사 방향 분이 섞임');
-    expect(bandWhyText('CVD_NEW_CAUSE')).toBe('CVD_NEW_CAUSE');
+    expect(bandWhyText('CVD_NEW_CAUSE')).toBe('설명이 아직 없는 값');
   });
 });

@@ -19,7 +19,6 @@
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
   import Term from '../../../widgets/Term.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
-  import RowDefects from '../RowDefects.svelte';
   import TopicBody from '../TopicBody.svelte';
   import type { ZoneLine } from '../view';
   import { gradeCell } from '../../discover/view';
@@ -113,7 +112,6 @@
               <p class="foot">
                 최근 발굴 먼저{r.rows_total_count !== null && r.rows !== null ? ` · ${r.rows.length}/${r.rows_total_count}` : ''}
               </p>
-              <RowDefects defects={c.row_defects} />
             {/if}
           {/snippet}
         </TopicBody>

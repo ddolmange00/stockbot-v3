@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
-   * 시스템 · 데이터 — plan/UI.md §5.6 · §20 `ui.data_health.v1` · TERDIEN 시안 SysData(10-19). 옛 `/api/progress` data_health(실측 36초) 대신 서버가 틱마다
+   * 시스템 › 상태판의 자료 세부(FIX-1025 E14 에서 옛 데이터 탭을 상태판 아래로 합침) — plan/UI.md §5.6 · §20 `ui.data_health.v1` · TERDIEN 시안 SysData(10-19).
+   * 경로 · 파티션 이름 · 스키마 판 · 로그 파일 이름은 보이지 않는다(E13). 옛 `/api/progress` data_health(실측 36초) 대신 서버가 틱마다
    * 물질화한 모델을 WS invalidate 로 받는다(요청 때 조립 0). 요약 한 줄 → lake(시장별 표) → 일 적재 작업(시장별 표) → 수집기 · 시계 · 매매 권한
    * → 내보내기 구획 건강(문제만, 정상은 접힘) → 판단 축 완전성(국장·미장 나란히) → 잡주 거르개 · 종목 마스터.
    * 판정은 만들지 않는다 — D1 신선도는 러너 몫(서버가 null + 사유), 완결성 낡음 판정은 달력이 필요해 서버가 null + 사유.
@@ -12,9 +13,9 @@
   import { ago, kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
+  import { faultText } from '../../shell/processCaution';
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Term from '../../widgets/Term.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import ValueView from '../brief/ValueView.svelte';
@@ -132,11 +133,6 @@
       })
       .sort((a, b) => a.worst - b.worst || a.id.localeCompare(b.id))}
 
-    <ContractGap field="D1 신선도 판정" reason={d.lake.freshness_blank_reason ?? '러너 몫'} />
-    <ContractGap field="시스템 › 데이터 › 수집기 구독 수 · 초당 틱 · 지연 분위 · M1 봉 마감" reason="ui.data_health.v1 collector = 수명·커밋 행·wire 재연결 수(시장별 구독·틱·지연 칸 없음)" />
-    <ContractGap field="시스템 › 데이터 › 일 적재 예약 작업 목록(예약·다음 실행·소요)" reason="ui.data_health.v1 ingest = 시장별 일봉 적재 로그만(예약 작업 표 없음)" />
-    <ContractGap field="시스템 › 데이터 › lake 구획 크기 · 파티션 수" reason="ui.data_health.v1 lake = 시장별 D1 파티션 하나(구획별 크기·파티션 수 없음)" />
-    {#each d.gaps as g (g.field)}<ContractGap field={g.field === 'rust_logs' ? 'Rust 서비스 로그' : g.field === 'lake_freshness' ? 'D1 신선도' : g.field} reason={g.reason} />{/each}
 
     <p class="sum">
       <span class="dot {badSections.length || lakeOk.length < ACCOUNT_MARKETS.length ? 'warn' : 'ok'}" aria-hidden="true"></span>
@@ -147,29 +143,26 @@
     </p>
 
     <section class="sec" aria-label="lake">
-      <h2 class="sh">lake D1 <span class="mu m">{d.lake.root}</span></h2>
+      <h2 class="sh">일봉 저장소</h2>
       <div class="tw">
         <table class="t">
-          <thead><tr><th>시장</th><th>파티션</th><th>최신 세션</th><th class="r">행</th><th class="r">종목</th><th class="r">세대</th><th>스키마</th><th>커밋</th><th class="r">전체 행</th><th>검증</th></tr></thead>
+          <thead><tr><th>시장</th><th>최신 세션</th><th class="r">행</th><th class="r">종목</th><th class="r">세대</th><th>저장 시각</th><th class="r">전체 행</th><th>검증</th></tr></thead>
           <tbody>
             {#each ACCOUNT_MARKETS as m (m)}
               {@const l = d.lake.markets[m]}
               {#if l.status === 'OK'}
                 <tr>
                   <td>{WORD[m]}</td>
-                  <td class="m">{l.partition ?? ''}</td>
                   <td class="m">{l.latest_date ?? ''}</td>
                   <td class="r m">{l.latest_rows ?? ''}</td>
                   <td class="r m">{l.latest_instruments ?? ''}</td>
                   <td class="r m">{l.generation ?? ''}</td>
-                  <td class="m mu">{l.schema_version ?? ''}</td>
                   <td class="m">{stamp(l.committed_at)}</td>
                   <td class="r m">{l.rows ?? ''}</td>
-                  <td class:wn={!!l.malformed_lineage || l.quarantined.length > 0} class="m">격리 {l.quarantined.length} · 계보 불일치 {l.malformed_lineage ?? '?'}</td>
+                  <td class:wn={!!l.malformed_lineage || l.quarantined.length > 0} class="m">격리 {l.quarantined.length} · 계보 불일치 {l.malformed_lineage ?? '값 없음'}</td>
                 </tr>
-                {#each l.quarantined as q (q)}<tr class="sub"><td></td><td colspan="9" class="m wn wrap">{q}</td></tr>{/each}
               {:else}
-                <tr><td>{WORD[m]}</td><td colspan="9" class="wn wrap"><Term domain="status" code={l.status} /> — {reasonText(l.blank_reason, l.status)}</td></tr>
+                <tr><td>{WORD[m]}</td><td colspan="7" class="wn wrap"><Term domain="status" code={l.status} /> — {reasonText(l.blank_reason, l.status)}</td></tr>
               {/if}
             {/each}
           </tbody>
@@ -206,35 +199,33 @@
     </section>
 
     <section class="sec" aria-label="일 적재 작업">
-      <h2 class="sh">일봉 적재 작업 <span class="mu m">{d.ingest.dir}</span></h2>
+      <h2 class="sh">일봉 적재 작업</h2>
       <div class="tw">
         <table class="t">
-          <thead><tr><th>시장</th><th>로그</th><th>시작</th><th>끝</th><th>결과</th><th>적재 범위</th><th class="r">로그 수</th></tr></thead>
+          <thead><tr><th>시장</th><th>시작</th><th>끝</th><th>결과</th><th>적재 범위</th><th class="r">로그 수</th></tr></thead>
           <tbody>
             {#each ACCOUNT_MARKETS as m (m)}
               {@const g = d.ingest.markets[m]}
               {@const sum = ingestSummary(g.results)}
               <tr>
                 <td>{WORD[m]}</td>
-                <td class="m">{g.latest_file ?? ''}</td>
                 <td class="m">{g.started_at ? kstStamp(g.started_at, now.minute) : ''}</td>
                 <td class="m">{g.finished_at ? kstStamp(g.finished_at, now.minute) : ''}</td>
                 <td class="m" class:wn={(g.exit !== null && g.exit !== 0) || !!g.unfinished}>{g.unfinished ? '시작 뒤 끝남 줄 없음' : g.exit === null ? '' : g.exit === 0 ? '정상(0)' : `종료 코드 ${g.exit}`}</td>
-                <td class="wrap" use:tip={g.last_line}>{#if sum}{md(sum.first)} ~ {md(sum.last)} · {sum.days}일 — 새로 {sum.loaded} · 이미 있음 {sum.skipped}{#if sum.failed} · <span class="wn">실패 {sum.failed}</span>{/if}{:else if g.last_line}<span class="m mu">{g.last_line}</span>{/if}</td>
+                <td class="wrap">{#if sum}{md(sum.first)} ~ {md(sum.last)} · {sum.days}일 — 새로 {sum.loaded} · 이미 있음 {sum.skipped}{#if sum.failed} · <span class="wn">실패 {sum.failed}</span>{/if}{:else if g.last_line}<span class="mu">끝 줄은 있으나 날짜별 결과 없음</span>{/if}</td>
                 <td class="r m">{g.files.length}</td>
               </tr>
-              {#if g.blank_reason}<tr class="sub"><td></td><td colspan="6" class="mu wrap">{g.blank_reason}</td></tr>{/if}
+              {#if g.blank_reason}<tr class="sub"><td></td><td colspan="5" class="mu wrap">{g.blank_reason}</td></tr>{/if}
             {/each}
           </tbody>
         </table>
       </div>
       {#each ACCOUNT_MARKETS as m (m)}
         {@const g = d.ingest.markets[m]}
-        {#if g.results !== null || g.files.length > 1}
+        {#if g.results !== null}
           <details class="more">
-            <summary>{WORD[m]} 날짜별 결과 · 최근 로그 {g.files.length}개</summary>
-            {#if g.results !== null}<ValueView value={g.results} />{/if}
-            <ul class="files">{#each g.files as f (f.file)}<li class="m">{f.file} · {f.bytes ?? '?'}B · {f.modified_at ? kstStamp(f.modified_at, now.minute) : ''}</li>{/each}</ul>
+            <summary>{WORD[m]} 날짜별 결과</summary>
+            <ValueView value={g.results} />
           </details>
         {/if}
       {/each}
@@ -245,13 +236,13 @@
         {#each d.collector.rows as c (c.state_dir)}
           {@const sup = c.supervisor as Record<string, unknown> | null}
           {@const wire = c.wire && typeof c.wire === 'object' ? (c.wire as Record<string, unknown>) : null}
-          <h2 class="sh"><span class="dot {sup?.running === true && sup?.health_stale !== true ? 'ok' : sup?.running === false ? 'warn' : ''}" aria-hidden="true"></span>수집기 <span class="mu m">stock-stream{typeof sup?.pid === 'number' ? ` ${sup.pid}` : ''}</span></h2>
+          <h2 class="sh"><span class="dot {sup?.running === true && sup?.health_stale !== true ? 'ok' : sup?.running === false ? 'warn' : ''}" aria-hidden="true"></span>시세 수집기</h2>
           <dl class="kv">
-            <dt>상태</dt><dd><Term domain="collector" code={c.collector_state} empty="판정 없음" /> · 수명 <Term domain="lifecycle" code={c.lifecycle_state} /> · 문서 <span class="m">{c.status}</span></dd>
+            <dt>상태</dt><dd><Term domain="collector" code={c.collector_state} empty="판정 없음" /> · 수명 <Term domain="lifecycle" code={c.lifecycle_state} /> · 상태 기록 <Term domain="status" code={c.status} /></dd>
             <dt>커밋 행</dt><dd class="m">봉 {c.rows_committed ?? '?'} · 호가 {c.quote_rows_committed ?? '?'}</dd>
             {#if wire}<dt>연결</dt><dd class="m">재연결 {String(wire.reconnects ?? '?')} · 거부 {String(wire.refused ?? '?')} · 대기 {String(wire.pending ?? '?')} · 보유 {String(wire.held ?? '?')}</dd>{/if}
             {#if typeof sup?.restarts === 'number'}<dt>재기동</dt><dd class="m">{sup.restarts}</dd>{/if}
-            {#if c.fault}<dt>결함</dt><dd class="wn">{c.fault}</dd>{/if}
+            {#if c.fault}<dt>결함</dt><dd class="wn">{faultText(c.fault, typeof sup?.restarts === 'number' ? sup.restarts : null)}</dd>{/if}
             {#if c.blank_reason}<dt>사유</dt><dd class="mu">{c.blank_reason}</dd>{/if}
           </dl>
           <details class="more">
@@ -283,7 +274,6 @@
         <h2 class="sh">매매 권한 <span class="mu">legacy 울타리</span></h2>
         <dl class="kv">
           <dt>울타리</dt><dd><Term domain="fence" code={a.fence} empty={a.fence_blank_reason ? '판정 값 없음' : `판정 값 없음 — ${NO_REASON}`} />{#if a.fence_blank_reason} <span class="mu">· {a.fence_blank_reason}</span>{/if}</dd>
-          <dt>권한 폴더</dt><dd class="m mu">{a.root}</dd>
           <dt>Rust 표지</dt><dd>{a.rust_marker.present === false ? '없음' : a.rust_marker.present ? '있음' : `값 없음${a.rust_marker.blank_reason ? '' : ` — ${NO_REASON}`}`}{#if a.rust_marker.valid === false}<span class="wn"> · 형식 불일치</span>{/if}{#if a.rust_marker.state_directory} · <span class="m">{a.rust_marker.state_directory}</span>{/if}{#if a.rust_marker.blank_reason}<span class="mu"> · {a.rust_marker.blank_reason}</span>{/if}</dd>
           {#each a.sqlite_artifacts as x (x.name)}<dt class="m">{x.name}</dt><dd>{x.present === false ? '없음' : x.present ? '있음' : `값 없음 — ${NO_REASON}`}</dd>{/each}
           <dt>legacy 기록</dt>
@@ -336,9 +326,7 @@
       <h2 class="sh">판단 축 완전성 <span class="mu">{#each ACCOUNT_MARKETS as m, i (m)}{@const r = d.completeness.markets[m].report}{i ? ' · ' : ''}{WORD[m]} {r ? `산출 ${stamp(r.generated_at)} · 관측 세션 ${r.window.sessions_observed.join(', ') || '0'}` : (d.completeness.markets[m].blank_reason ?? '리포트 없음')}{/each}</span></h2>
       {#each ACCOUNT_MARKETS as m (m)}
         {@const r = d.completeness.markets[m].report}
-        {#each r?.axes_without_producer ?? [] as ax (ax)}<ContractGap field="{WORD[m]} 판단 축 {ax}" reason="생산자 없는 축(data_completeness 리포트)" />{/each}
         {#if r?.errors}<p class="blank wn">{WORD[m]} 리포트 오류 {r.errors}</p>{/if}
-        {#if d.completeness.markets[m].status_blank_reason}<ContractGap field="리포트 낡음 판정" reason={d.completeness.markets[m].status_blank_reason ?? ''} />{/if}
       {/each}
       {#if rows.length}
         <div class="tw">
@@ -394,7 +382,6 @@
     <section class="sec" aria-label="잡주 거르개 판정 건강">
       <h2 class="sh">잡주 거르개 판정 건강</h2>
       {#if !d.junk_filter}
-        <ContractGap field="잡주 거르개 판정 건강" reason="이 서버 판본이 러너의 거르개 판정 건강을 싣지 않음" />
         <p class="blank">이 서버 판본에 없음</p>
       {:else}
         {@const jf = d.junk_filter}
@@ -418,9 +405,8 @@
     </section>
 
     <section class="sec" aria-label="종목 마스터 일일 갱신">
-      <h2 class="sh">종목 마스터 일일 갱신 <span class="mu">미장{#if d.symbol_master_daily} · {d.symbol_master_daily.dir}{/if}</span></h2>
+      <h2 class="sh">종목 마스터 일일 갱신 <span class="mu">미장</span></h2>
       {#if !d.symbol_master_daily}
-        <ContractGap field="종목 마스터 일일 갱신" reason="이 서버 판본이 보고서를 싣지 않음" />
         <p class="blank">이 서버 판본에 없음</p>
       {:else}
         {@const sm = d.symbol_master_daily}
@@ -508,14 +494,6 @@
   }
   .more summary {
     cursor: pointer;
-    color: var(--ink2);
-  }
-  .files {
-    margin: 4px 0 0;
-    padding: 0;
-    list-style: none;
-    display: grid;
-    gap: 2px;
     color: var(--ink2);
   }
   .bar {

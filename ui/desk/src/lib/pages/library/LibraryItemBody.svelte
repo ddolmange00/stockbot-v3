@@ -7,7 +7,6 @@
   import type { KnowledgeItem, ReportRecord } from '../../data/atlas';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Term from '../../widgets/Term.svelte';
 
   /** `roomy` = 자료실 읽기 칸(본문 16px · 넓은 줄 간격). 서랍은 기본(13px). */
@@ -16,8 +15,6 @@
 
 <div class="body" class:roomy>
 {#if record}
-    <ContractGap field="P-13 › 현재가 대비 · 이전 목표가" reason="ui.report_library.v1 에 현재가·이전 목표가 칸 없음" />
-    <ContractGap field="P-13 › 추정 실적 표 · 쪽 표기 · 연결 지식" reason="리포트 요약에 표·쪽 위치·지식 연결 칸 없음" />
     <div class="meta">
       <div><b>종목</b><span>{#if record.symbol}{record.name ?? record.symbol} <span class="m mu">{record.symbol}</span>{:else}<span class="mu">{record.symbol_blank_reason ?? '종목 미매칭'}</span>{/if} <span class="mu"><Term domain="symbolConfidence" code={record.symbol_confidence} /></span></span></div>
       <div><b>종류</b><span><Term domain="docKind" code={record.doc_kind} /></span></div>

@@ -3,7 +3,6 @@
    * 서브탭 자리표시 — 명세(§5)의 영역 배치(12열 폭 그대로), 연결 단계(§13).
    * 값·수치를 만들지 않는다: 영역 칸에는 명세 문구만 있고, 데이터 칸은 연결될 조회 모델 이름이다.
    */
-  import ContractGap from '../widgets/state/ContractGap.svelte';
   import Unsupported from '../widgets/state/Unsupported.svelte';
   import { STAGES } from './stages';
   import type { SubtabSpec, ZoneSpec } from './types';
@@ -50,13 +49,10 @@
     {/each}
   </ol>
 
-  {#if spec.unsupported?.length || spec.gaps?.length || spec.notes?.length}
+  {#if spec.unsupported?.length || spec.notes?.length}
     <div class="extra">
       {#each spec.unsupported ?? [] as u (u.reason)}
         <Unsupported market={u.market} reason={u.reason} />
-      {/each}
-      {#each spec.gaps ?? [] as g (g.field)}
-        <ContractGap field={g.field} reason={g.reason} />
       {/each}
       {#if spec.notes?.length}
         <ul class="notes">

@@ -47,7 +47,7 @@
   <div class="sv"><LoadingNote label="지금 값" verb="계산 중" since={values.since} /></div>
 {:else if values?.status === 'failed'}
   <p class="sv err">
-    <span use:tip={`${values.error.message} · 원 코드 ${values.error.code}`}>지금 값 — {values.error.code === 'TIMEOUT' ? '응답 없음' : values.error.message}</span>
+    <span use:tip={values.error.message}>지금 값 — {values.error.code === 'TIMEOUT' ? '응답 없음' : values.error.message}</span>
     <button type="button" class="act" onclick={onretry}>다시 시도</button>
   </p>
 {:else if view && parts && (!partsEmpty(parts) || digest)}
@@ -55,7 +55,7 @@
     <p class="head">
       지금 값 · {kstHm(view.as_of, now.minute)} 기준
       {#if values?.status === 'ready' && values.refreshError}
-        <span class="mark" use:tip={`${values.refreshError.message} · 원 코드 ${values.refreshError.code} — 직전 값을 보임`}>· 갱신 실패</span>
+        <span class="mark" use:tip={`${values.refreshError.message} — 직전 값을 보임`}>· 갱신 실패</span>
         <button type="button" class="act" onclick={onretry}>다시 시도</button>
       {:else if values?.status === 'ready' && values.refreshing}
         <span class="mark" use:tip={'새 분석 세대를 받는 중 — 받을 때까지 직전 값을 보임'}>· 갱신 중</span>

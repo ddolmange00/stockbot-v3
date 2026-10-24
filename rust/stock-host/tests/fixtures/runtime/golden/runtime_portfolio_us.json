@@ -63,111 +63,17 @@
       "sleeve_cost_total": "0",
       "sleeves_match_deployed": true
     },
-    "attribution": {
-      "account_realized_pnl": "0.00",
-      "accrued_fee": "0.00",
-      "by_instrument": [],
-      "instrument_count": 0,
-      "ledger_realized_total": "0",
-      "open_fee_basis": "0.00",
-      "reconciled": true,
-      "reconciled_blank_reason": null,
-      "truncated": false
-    },
     "blank_reason": null,
-    "gaps": [
-      {
-        "field": "equity_curve",
-        "reason": "세션 마감 NAV 점 없음 — 곡선은 세션 봉인 장부(원가·실현 기준)",
-        "zone": "P2"
-      },
-      {
-        "field": "sleeve_targets",
-        "reason": "러너 배포 설정(shadow_config.v1)에 목표 비중 항목 없음",
-        "zone": "P3"
-      },
-      {
-        "field": "sector_allocation",
-        "reason": "러너에 종목 → 섹터 귀속 없음",
-        "zone": "P3"
-      },
-      {
-        "field": "top_up_allocation",
-        "reason": "입금·충전 배분 계획 생산자 없음",
-        "zone": "P3"
-      },
-      {
-        "field": "tax_split",
-        "reason": "러너 체결 기록의 fee 는 수수료·세금 한 값",
-        "zone": "P6"
-      },
-      {
-        "field": "benchmark_race",
-        "reason": "legacy `/api/portfolio` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P2"
-      },
-      {
-        "field": "sleeve_discipline",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P5"
-      },
-      {
-        "field": "placement_rationale",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P5"
-      },
-      {
-        "field": "build_plan_status",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P5"
-      },
-      {
-        "field": "market_scope",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P5"
-      },
-      {
-        "field": "transition_triggers",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P5"
-      },
-      {
-        "field": "pre_event_positioning",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P5"
-      }
-    ],
+    "broker_holdings": {
+      "account_id": "US-ACCT-1",
+      "as_of": null,
+      "blank_reason": "execd 상태 파일에 이 계좌 없음 — 모의 계좌가 아니거나 execd 미기동",
+      "rows": [],
+      "source_tr": null,
+      "status": "NOT_DECLARED"
+    },
     "holdings": [],
     "market": "US",
-    "nav_history": {
-      "basis": "SESSION_CLOSE",
-      "blank_reason": "세션 마감 NAV 점 없음 — 러너가 세션 마감부터 다음 개장 사이에 돌 때 기록한다(봉인 세션 0개의 장부는 sessions 에 있다)",
-      "drawdown": {
-        "basis": "FLOW_ADJUSTED_BOOK_AT_COST",
-        "blank_reason": "세션 마감 NAV 점 없음 — 표본 0 은 낙폭을 내지 않음",
-        "max_drawdown": null,
-        "max_drawdown_bp": null,
-        "peak_session": null,
-        "points": 0,
-        "rule": "closed_lot_aggregates.v1",
-        "trough_session": null
-      },
-      "not_recorded_rule": "세션 마감부터 다음 개장 사이에 러너가 돌지 않은 세션은 점이 없다 — 기록되지 않은 것이지 장부가 없다는 뜻이 아니다(그 세션의 봉인 장부는 sessions 에 있다)",
-      "points": [],
-      "rule": "runtime_nav_point.v1",
-      "total_count": 0,
-      "truncated": false,
-      "valuation_drawdown": {
-        "basis": "FLOW_ADJUSTED_VALUATION_NAV",
-        "blank_reason": "세션 마감 NAV 점 없음 — 표본 0 은 낙폭을 내지 않음",
-        "max_drawdown": null,
-        "max_drawdown_bp": null,
-        "peak_session": null,
-        "points": 0,
-        "rule": "closed_lot_aggregates.v1",
-        "trough_session": null
-      }
-    },
     "risk_budget": {
       "at_stop_risk": "0.00",
       "at_stop_risk_bp": 0,
@@ -198,24 +104,6 @@
       "used_bp": 0
     },
     "row_defects": [],
-    "sessions": {
-      "drawdown": {
-        "basis": "SEALED_BOOK_AT_COST",
-        "blank_reason": "봉인 세션 없음 — 표본 0 은 낙폭을 내지 않음",
-        "max_drawdown": null,
-        "max_drawdown_bp": null,
-        "peak_run_id": null,
-        "peak_sealed_at": null,
-        "points": 0,
-        "rule": "closed_lot_aggregates.v1",
-        "trough_run_id": null,
-        "trough_sealed_at": null
-      },
-      "rows": [],
-      "sealed_in_rows": 0,
-      "total_count": 0,
-      "truncated": false
-    },
     "valuation": {
       "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
       "book_at_cost": null,

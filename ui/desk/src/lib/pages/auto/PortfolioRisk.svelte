@@ -206,11 +206,6 @@
       {/if}
     </div>
 
-    {#if d.row_defects.length}
-      <ul class="excl">
-        {#each d.row_defects as r (r.table + r.key)}<li>{r.key} — {r.reason}</li>{/each}
-      </ul>
-    {/if}
   {/if}
 </Section>
 

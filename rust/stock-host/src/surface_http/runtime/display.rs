@@ -654,8 +654,8 @@ pub fn combined(read: &RuntimeRead, fx: &Value) -> Value {
         let scale = ks.max(converted_scale);
         let total = widen(k, ks, scale)?.checked_add(widen(converted, converted_scale, scale)?)?;
         Some((
-            super::review::decimal128(converted, converted_scale),
-            super::review::decimal128(total, scale),
+            super::portfolio::decimal128(converted, converted_scale),
+            super::portfolio::decimal128(total, scale),
         ))
     })();
     let fx_stale = fx.get("status").and_then(Value::as_str) == Some("STALE");

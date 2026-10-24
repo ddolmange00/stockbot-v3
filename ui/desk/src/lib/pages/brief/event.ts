@@ -129,9 +129,9 @@ export function directionLines(direction: JsonObject | null, reaction: EventReac
     if (stanceLabel) {
       const measure = conf !== null ? ` (확신도 ${conf.toFixed(2)}${bar !== null ? ` · 기준 ${bar.toFixed(2)}` : ''})` : '';
       const why = textIn(direction, 'stance_reason');
-      out.push(stance ? `${stanceLabel} · ${noun} ${stance}${measure}` : `${stanceLabel} · ${noun} 없음${why ? ` — ${why}` : ''}`);
+      out.push(stance ? `${stanceLabel} · ${noun} ${say('stance', stance)}${measure}` : `${stanceLabel} · ${noun} 없음${why ? ` — ${why}` : ''}`);
     } else if (stance) {
-      out.push(`${noun} ${stance}`);
+      out.push(`${noun} ${say('stance', stance)}`);
     }
     const evidence = Object.hasOwn(direction, 'stance_evidence') ? direction.stance_evidence : null;
     if (evidence !== null && evidence !== undefined) {
@@ -142,7 +142,7 @@ export function directionLines(direction: JsonObject | null, reaction: EventReac
   }
   const confirmation = (direction ? textIn(direction, 'confirmation') : null) ?? reaction?.confirmation ?? null;
   // 판정 문구가 이미 "반응"을 담는 경우가 많아("긍정 반응 확인") 머리말은 "판정" — "반응 반응 관측 안 됨" 같은 겹말을 피한다.
-  if (confirmation) out.push(`판정 ${say('confirmation', confirmation, confirmation)}`);
+  if (confirmation) out.push(`판정 ${say('confirmation', confirmation)}`);
   if (reaction !== null) {
     out.push(...reaction.axis_rows.map((a) => `반응 축 ${axisLine(a)}`));
     if (reaction.blank_reason) out.push(`반응 관측 불가 — ${reaction.blank_reason}`);

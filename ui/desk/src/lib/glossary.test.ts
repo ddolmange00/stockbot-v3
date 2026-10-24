@@ -2,7 +2,7 @@
  * 코드 → 화면 말 사전 — 아는 코드는 한국어, 모르는 코드는 원문 그대로(숨기지 않는다), `KIND:detail` 은 앞부분만 옮긴다.
  */
 import { describe, expect, it } from 'vitest';
-import { codeText, codeTip, say, term } from './glossary';
+import { UNKNOWN_TERM, codeText, say, term } from './glossary';
 
 describe('term · say', () => {
   it('아는 코드 = 한국어 + 원 코드 보존', () => {
@@ -11,18 +11,19 @@ describe('term · say', () => {
     expect(say('basis', 'LATEST_COMPLETED_KR_SESSION')).toBe('직전에 끝난 국장 세션');
   });
 
-  it('모르는 코드 = 원문 그대로(known false) — 툴팁이 용어집에 아직 없는 코드라고 말한다', () => {
+  it('모르는 코드 = known false · 화면 말은 코드 글자 없이 "설명이 아직 없는 값"(FIX-1025 E13), 사람 말은 그대로', () => {
     const t = term('strategy', 'NEW_PLAYBOOK');
     expect(t).toEqual({ text: 'NEW_PLAYBOOK', code: 'NEW_PLAYBOOK', known: false });
-    expect(codeTip(t)).toBe('용어집에 아직 없는 코드 — 생산자 원문 NEW_PLAYBOOK');
-    expect(codeTip(term('lane', 'READY'))).toBe('원 코드 READY');
+    expect(say('strategy', 'NEW_PLAYBOOK')).toBe(UNKNOWN_TERM);
+    expect(say('strategy', '서버가 적은 한국어 사유')).toBe('서버가 적은 한국어 사유');
+    expect(say('strategy', null)).toBe('—');
+    expect(say('playbook', 'S04')).toBe('스윙 돌파(S04)');
   });
 
   it('KIND:detail — 경보 꼬리(구획 이름)는 구획 사전으로, 모르는 꼬리는 원문', () => {
     expect(say('alert', 'SECTION_BROKEN:instrument_workspaces')).toBe('구획 손상 · 종목 작업공간');
     expect(say('alert', 'DATA_STALE:watchlist_news')).toBe('데이터 지연 · 관심종목 뉴스');
     expect(say('alert', 'SECTION_BROKEN:new_section')).toBe('구획 손상 · new_section');
-    expect(codeTip(term('alert', 'DATA_STALE:watchlist_news'))).toBe('원 코드 DATA_STALE:watchlist_news');
   });
 
   it('러너 전략 id = 패키지 이름 — 새 패키지(S12 · S13 · S14)도 이름으로, 원 코드 보존', () => {

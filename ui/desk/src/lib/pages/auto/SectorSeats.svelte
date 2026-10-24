@@ -12,7 +12,6 @@
   import { tip } from '../../shell/tooltip.svelte';
   import Condition from '../../widgets/Condition.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Section from './Section.svelte';
 
@@ -73,11 +72,6 @@
       </p>
       <p class="cond"><Condition text={capped[0].missing_condition ?? ''} short /></p>
     {/if}
-    <ContractGap
-      field="섹터 · 보유 상한(상한 값 · 주문 대기 · 빈 자리 · 섹터별 열린 후보)"
-      reason="러너 계획기가 상한을 미진입 조건 SECTOR_HOLD_CAP{'{'}sector,held{'}'} 로만 냄 — ui.runtime_auto.v1 · ui.portfolio_risk.v1 에 섹터별 상한 · 주문 대기 · 열린 후보 칸 없음"
-      compact
-    />
   {/if}
 </Section>
 

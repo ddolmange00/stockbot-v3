@@ -198,7 +198,7 @@ fn in_session(state: Option<&str>) -> bool {
 }
 
 /// Where the collector's intraday datasets are: its lake and bucket count as the deployment names
-/// them (the runner's own book source, `runtime::measure::quotes_lake`) — `basis`
+/// them (the runner's own book source, [`quotes_lake`]) — `basis`
 /// `SHADOW_CONFIG` — or, without a deployment, the repository's default (`DEFAULT`, and `note`
 /// says so). Read by this panel and the chart's CVD (`chart::cvd`).
 pub struct FlowLake {
@@ -212,22 +212,47 @@ pub struct FlowLake {
     pub note: Option<String>,
 }
 
+/// The deployment's quotes lake and its bucket count (`runner.quotes` of the first
+/// `--shadow-config`, source `LAKE`), or why none is named.
+fn quotes_lake(
+    config: &crate::surface_http::runtime::RuntimeConfig,
+) -> Result<(std::path::PathBuf, u16), String> {
+    let path = config
+        .shadow_configs
+        .first()
+        .ok_or_else(|| "배포 설정(--shadow-config)이 없어 quotes lake 경로가 정해지지 않음".to_string())?;
+    let doc: serde_json::Value = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| format!("배포 설정 {} 를 읽지 못함", path.display()))?;
+    let quotes = &doc["runner"]["quotes"];
+    match (
+        quotes["source"].as_str(),
+        quotes["lake_root"].as_str(),
+        quotes["buckets"]
+            .as_u64()
+            .and_then(|b| u16::try_from(b).ok()),
+    ) {
+        (Some("LAKE"), Some(root), Some(buckets)) => Ok((std::path::PathBuf::from(root), buckets)),
+        _ => Err("배포 설정이 quotes lake(runner.quotes, source LAKE)를 지정하지 않음".to_string()),
+    }
+}
+
 /// [`FlowLake`] of the deployment `store` serves.
 pub(crate) fn flow_lake(store: &Store) -> FlowLake {
-    match crate::surface_http::runtime::measure::quotes_lake(store.runtime_config()) {
+    match quotes_lake(store.runtime_config()) {
         Ok((root, buckets)) => FlowLake {
             root,
             buckets,
             basis: "SHADOW_CONFIG",
             note: None,
         },
-        Err(gap) => FlowLake {
+        Err(why) => FlowLake {
             root: store.instrument().root().join(LAKE_REL),
             buckets: INTRADAY_DEFAULT_BUCKETS,
             basis: "DEFAULT",
             note: Some(format!(
-                "{} — 저장소 기본 lake({LAKE_REL})와 기본 버킷 {INTRADAY_DEFAULT_BUCKETS} 을 가정",
-                gap.detail
+                "{why} — 저장소 기본 lake({LAKE_REL})와 기본 버킷 {INTRADAY_DEFAULT_BUCKETS} 을 가정"
             )),
         },
     }

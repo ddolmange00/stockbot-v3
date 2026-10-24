@@ -2,7 +2,7 @@
   /**
    * 자동매매 스위치(정민님 2026-10-21) — 주문 계좌(모의 · 실거래) 하나에 컨트롤 하나: 자동매매 ON / OFF.
    * - 상태와 까닭은 서버 값에서 고른다(`autoSwitch.ts`): 킬 · 일시정지 = 러너 제어 판독(`ui.human_command.v1` 계좌 줄), 실거래 승인 =
-   *   집행의 판독(`ui.runtime_live_accounts.v1`), 하루 손실 한도 = 러너 관측의 사유 문장(`ui.runtime_observations.v1`).
+   *   집행의 판독(`ui.runtime_live_accounts.v1`).
    * - OFF = 한 번 누름(위험 축소, 정해진 사유). ON = 밀어서 확정 — 킬 해제 → (실거래 켜기) → 재개를 차례로 보낸다. 실거래 계좌의 ON 은
    *   사유를 직접 적고 1회 · 하루 상한을 보인 뒤에만.
    * - 보낼 수 있나는 단계마다 서버 판정(`allowed`)만 본다. 데스크는 킬을 걸지 않는다(킬 = 러너 · stockctl).
@@ -10,13 +10,12 @@
   import { onDestroy } from 'svelte';
   import { reasonText } from '../blank';
   import { commandDesk } from '../data/commands.svelte';
-  import { observationsDesk } from '../data/observations.svelte';
   import { say } from '../glossary';
   import { approvalOf } from '../pages/auto/live';
   import { liveAccounts } from '../pages/auto/liveAccounts.svelte';
   import { MARKET_WORD, moneyText } from '../pages/auto/view';
   import type { SwitchKind } from '../data/commands';
-  import { holdOf, offStep, onSteps, switchView, type LiveApproval } from './autoSwitch';
+  import { offStep, onSteps, switchView, type LiveApproval } from './autoSwitch';
   import CommandReceipt from './CommandReceipt.svelte';
   import SlideConfirm from './SlideConfirm.svelte';
   import { SwitchRun } from './switchRun.svelte';
@@ -37,21 +36,14 @@
 
   $effect(() => commandDesk.demand(`switch-${accountId}`));
   $effect(() => {
-    if (market) return observationsDesk.demand(`switch-${accountId}`, market);
-  });
-  $effect(() => {
     if (lane === 'LIVE') return liveAccounts.demand(`switch-${accountId}`);
   });
 
-  const obs = $derived(market ? observationsDesk.slots[market] : null);
   const liveAcct = $derived(lane === 'LIVE' ? (liveAccounts.model?.data.accounts.find((a) => a.account_id === accountId) ?? null) : null);
   const approval = $derived<LiveApproval>(lane === 'LIVE' ? (liveAcct ? approvalOf(liveAcct) : 'NOT_REPORTED') : null);
-  const receipts = $derived([...(data?.recent ?? []), ...commandDesk.session]);
-  const hold = $derived(holdOf(accountId, obs?.data?.now?.accounts ?? null, receipts));
-  const holdRead = $derived(!!obs?.data?.now?.accounts);
-  const view = $derived(acct ? switchView(acct, approval, hold, holdRead) : null);
-  // ON 을 보일 때: 꺼짐, 또는 한도 정지를 아직 모름(재개는 정지가 없어도 받는다).
-  const canOn = $derived(view?.on === false || view?.unread === true);
+  const view = $derived(acct ? switchView(acct, approval) : null);
+  // ON 을 보일 때 = 꺼짐.
+  const canOn = $derived(view?.on === false);
 
   let run = $state.raw<SwitchRun | null>(null);
   let arming = $state(false);
@@ -70,7 +62,7 @@
     return { allowed: cs.kind === 'ready', why: cs.kind === 'ready' ? null : '명령 표면 최신 판독 실패 — 다시 읽는 중' };
   }
 
-  const steps = $derived(acct ? onSteps(acct, approval, hold, holdRead) : []);
+  const steps = $derived(acct ? onSteps(acct, approval) : []);
   const offGate = $derived(acct ? rowOf(offStep(acct)) : rowOf('PAUSE_NEW_RISK'));
   const onGate = $derived.by(() => {
     if (lane === 'LIVE' && !liveAccounts.model)
@@ -109,11 +101,11 @@
       <b>{showMarket && market ? `${MARKET_WORD[market]} ` : ''}{lane ? LANE_WORD[lane] : '계좌'}</b>
       <span class="mono">{accountId}</span>
     </span>
-    <span class="state" class:warn={view?.on === null}>자동매매 {view === null ? '—' : view.on === null ? (view.unread ? '확인 중' : '판독 불가') : view.on ? 'ON' : 'OFF'}</span>
+    <span class="state" class:warn={view?.on === null}>자동매매 {view === null ? '—' : view.on === null ? '판독 불가' : view.on ? 'ON' : 'OFF'}</span>
     {#if view && view.why.length}
-      <span class="why" use:tip={hold ? hold.detail : null}>{view.why.join(' · ')}</span>
+      <span class="why">{view.why.join(' · ')}</span>
     {/if}
-    {#if view?.on === true || (view?.unread === true && view.on === null)}
+    {#if view?.on === true}
       <button type="button" class="btn" aria-disabled={!offGate.allowed || busy} use:tip={offGate.why} onclick={off}>OFF</button>
     {/if}
     {#if canOn}
@@ -126,9 +118,6 @@
     <p class="note">OFF — {offGate.why}</p>
   {:else if canOn && !onGate.allowed && onGate.why && !busy}
     <p class="note">ON — {onGate.why}</p>
-  {/if}
-  {#if obs?.error}
-    <p class="note">러너 관측을 읽지 못함 — 하루 손실 한도 정지 여부를 이 줄에 싣지 못함 ({obs.error.message})</p>
   {/if}
 
   {#if arming && canOn}

@@ -15,7 +15,6 @@
   import SkKeyValues from '../../../widgets/skeleton/SkKeyValues.svelte';
   import { say } from '../../../glossary';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
-  import RowDefects from '../RowDefects.svelte';
   import TopicBody from '../TopicBody.svelte';
   import { sourcesLine, stateLine, type ZoneLine } from '../view';
   import { tip } from '../../../shell/tooltip.svelte';
@@ -165,7 +164,6 @@
               </li>
             {/each}
           </ul>
-          <RowDefects defects={env.data.row_defects} prefixes={['$.data.external']} />
         </div>
       {/snippet}
     </TopicBody>

@@ -31,6 +31,12 @@
   import Section from './Section.svelte';
   import { MARKET_WORD, moneyText } from './view';
 
+  /** 증권사 주문번호(`toss:<번호>` 의 번호) — 증권사 앱에서 찾을 수 있는 값만 보인다, 이름이 정해지기 전이면 그렇게 말한다(FIX-1025 E13). */
+  function orderNo(id: string | null): string {
+    if (!id) return '주문번호 아직 없음';
+    return `주문번호 ${id.slice(id.indexOf(':') + 1)}`;
+  }
+
   $effect(() => liveAccounts.demand('auto-live'));
 
   const model = $derived(liveAccounts.model);
@@ -81,8 +87,8 @@
         {@const fs = data.forced_stop}
         <p class="warn">
           실거래 집행이 증권사에 주문을 남긴 채 강제로 멈춤{#if fs.forced_at} · {kstStamp(fs.forced_at)}{/if}{#if fs.forced_by} · {fs.forced_by}{/if} —
-          {#if fs.working_buys}남았을 수 있는 매수 {fs.working_buys.length}건{#if fs.working_buys.length}({fs.working_buys.map((b) => b.order_id ?? b.intent_id).join(', ')}){/if}{:else}남은 매수를 읽지 못함{#if fs.unknown_reason} — {fs.unknown_reason}{/if}{/if}
-          · {#if fs.working_touch_orders}남았을 수 있는 익절 주문 {fs.working_touch_orders.length}건{#if fs.working_touch_orders.length}({fs.working_touch_orders.map((t) => t.order_id ?? t.intent_id).join(', ')}) — 그 로트의 예비 손절이 줄어 있음{/if}{:else}남은 익절 주문을 읽지 못함{#if fs.touch_unknown_reason} — {fs.touch_unknown_reason}{/if}{/if}{#if fs.backup_restore_pending && fs.backup_restore_pending.length}
+          {#if fs.working_buys}남았을 수 있는 매수 {fs.working_buys.length}건{#if fs.working_buys.length}({fs.working_buys.map((b) => orderNo(b.order_id)).join(', ')}){/if}{:else}남은 매수를 읽지 못함{#if fs.unknown_reason} — {fs.unknown_reason}{/if}{/if}
+          · {#if fs.working_touch_orders}남았을 수 있는 익절 주문 {fs.working_touch_orders.length}건{#if fs.working_touch_orders.length}({fs.working_touch_orders.map((t) => orderNo(t.order_id)).join(', ')}) — 그 로트의 예비 손절이 줄어 있음{/if}{:else}남은 익절 주문을 읽지 못함{#if fs.touch_unknown_reason} — {fs.touch_unknown_reason}{/if}{/if}{#if fs.backup_restore_pending && fs.backup_restore_pending.length}
             · 예비 손절을 다시 걸지 못한 종목 <span use:tip={backupRestoreTip(fs.backup_restore_pending)}>{fs.backup_restore_pending.map(backupRestoreText).join(', ')}</span> — 다음 기동까지 그 로트에 예비 손절이 없거나 줄어 있음{/if}.
           증권사 화면에서 확인한다. 다음 기동이 한 번 알리고 이 기록을 치운다.
         </p>
@@ -155,14 +161,14 @@
               {#if a.working_buys && a.working_buys.length > 0}
                 <ul class="items" aria-label="증권사에 남았을 수 있는 매수">
                   {#each a.working_buys as b (b.intent_id)}
-                    <li class:warn={b.cancel_sent}><span class="mono">{b.order_id ?? b.intent_id}</span> · {WORKING_BUY_WORD[b.state] ?? '집행이 새로 적은 상태'}{b.cancel_sent ? ' · 취소 나감' : ''}</li>
+                    <li class:warn={b.cancel_sent}><span class="tnum">{orderNo(b.order_id)}</span> · {WORKING_BUY_WORD[b.state] ?? '집행이 새로 적은 상태'}{b.cancel_sent ? ' · 취소 나감' : ''}</li>
                   {/each}
                 </ul>
               {/if}
               {#if a.working_touch_orders && a.working_touch_orders.length > 0}
                 <ul class="items" aria-label="증권사에 남았을 수 있는 익절 주문">
                   {#each a.working_touch_orders as t (t.intent_id)}
-                    <li class:warn={t.cancel_sent}>익절 주문 · <span class="mono">{t.order_id ?? t.intent_id}</span> · {WORKING_BUY_WORD[t.state] ?? '집행이 새로 적은 상태'}{t.cancel_sent ? ' · 취소 나감' : ''}</li>
+                    <li class:warn={t.cancel_sent}>익절 주문 · <span class="tnum">{orderNo(t.order_id)}</span> · {WORKING_BUY_WORD[t.state] ?? '집행이 새로 적은 상태'}{t.cancel_sent ? ' · 취소 나감' : ''}</li>
                   {/each}
                 </ul>
               {/if}
@@ -172,7 +178,7 @@
                     {@const l = backupOutcomeLine(o)}
                     {@const failed = o.outcome === 'FAILED' && o.detail.reason ? conditionView(o.detail.reason, ['exec']) : null}
                     <li class:warn={o.outcome === 'VANISHED' || o.outcome === 'SOLD_OUTSIDE_BOOK' || o.outcome === 'FAILED'}>
-                      <span use:tip={!l.known ? `집행 원문 ${o.outcome}` : failed && !failed.known ? `실패 까닭 원문 ${o.detail.reason}` : null}>예비 손절 · {l.text}</span>{#if failed?.known}<span class="dim" use:tip={failed.tip}> — {failed.text}</span>{/if}
+                      <span>예비 손절 · {l.text}</span>{#if failed?.known}<span class="dim" use:tip={failed.tip}> — {failed.text}</span>{/if}
                     </li>
                   {/each}
                 </ul>

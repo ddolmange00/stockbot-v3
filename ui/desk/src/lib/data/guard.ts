@@ -201,7 +201,10 @@ export function lenientList<T>(
       rows.push(parse(item, `${path}[${i}]`));
     } catch (e) {
       if (!(e instanceof ContractError)) throw e;
-      sink.push({ list: path, index: i, id: idOf(item), reason: e.message });
+      const defect = { list: path, index: i, id: idOf(item), reason: e.message };
+      sink.push(defect);
+      // 사용자 화면에는 결함 행 사유(경로 · 코드)를 그리지 않는다(FIX-1025 E13) — 개발자 콘솔에만 남긴다.
+      console.warn('[desk] 계약에 맞지 않아 뺀 행', defect);
     }
   });
   return rows;
