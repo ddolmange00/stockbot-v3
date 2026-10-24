@@ -878,10 +878,13 @@ mod service_tests {
         mock.token_ok();
         mock.push(tr::INQUIRE_BALANCE_PATH, json(200, BALANCE));
         mock.push(tr::INQUIRE_PSBL_ORDER_PATH, json(200, POWER));
+        // The refresh's last read: today's orders, none (an unscripted path answers 500, which
+        // the client retries — the order lane would wait behind it).
+        mock.push(tr::INQUIRE_DAILY_CCLD_PATH, json(200, NO_ROWS));
         let service =
             PaperService::spawn(client_for(mock, "1", None), None, config()).expect("service");
         // The first refresh runs at start; wait for it so the order lane is free — its last
-        // read is today's orders (answered, or failed on this mock's empty reply).
+        // read is today's orders.
         for _ in 0..200 {
             let cache = service.account_cache();
             if cache.buying_power.is_some()
@@ -915,6 +918,9 @@ mod service_tests {
         assert_eq!(mock.requests_to(tr::INQUIRE_PSBL_ORDER_PATH).len(), 1);
         drop(service);
     }
+
+    /// Today's orders with no row.
+    const NO_ROWS: &str = r#"{"rt_cd":"0","msg_cd":"20310000","msg1":"x","ctx_area_fk100":"","ctx_area_nk100":"","output1":[],"output2":{"tot_ord_qty":"0","tot_ccld_qty":"0","tot_ccld_amt":"0","prsm_tlex_smtl":"0","pchs_avg_pric":"0"}}"#;
 
     const TODAY_ROWS: &str = r#"{"rt_cd":"0","msg_cd":"20310000","msg1":"x","ctx_area_fk100":"","ctx_area_nk100":"","output1":[{"odno":"0000032811","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"4","rmn_qty":"6"}],"output2":{"tot_ord_qty":"10","tot_ccld_qty":"4","tot_ccld_amt":"280000","prsm_tlex_smtl":"39","pchs_avg_pric":"70000"}}"#;
 

@@ -5375,7 +5375,7 @@ fn a_paper_kill_keeps_the_paper_lots_protective_exit() {
 /// FIX-1025 D2 (정민님 2026-10-25): the paper account's broker reads stale — execd states the
 /// balance and the open orders last answered 40 s before the breach, past their 30 s bound —
 /// hold the account's new risk `BROKER_READ_STALE` and never its lot's protective exit: the stop
-/// touched, the paper lot's exit is admitted beside the Shadow lot's, and execd sends it.
+/// touched, the paper lot's exit is admitted beside the Shadow lot's and handed to execd.
 #[test]
 fn stale_broker_reads_hold_new_risk_and_never_the_paper_lots_protective_exit() {
     let lake = lake();
@@ -5438,31 +5438,25 @@ fn stale_broker_reads_hold_new_risk_and_never_the_paper_lots_protective_exit() {
     );
     let admitted = &breach.receipt.as_ref().expect("committed").admitted;
     let lot = stock_host::composition::plan::entry_lot_id(&candidate(), trigger_at());
-    let exit = admitted
-        .iter()
-        .find(|id| id.starts_with(&format!("pm:{lot}#{PAPER}:")))
-        .unwrap_or_else(|| panic!("the paper lot's exit goes out on stale reads: {admitted:?}"))
-        .clone();
+    assert!(
+        admitted
+            .iter()
+            .any(|id| id.starts_with(&format!("pm:{lot}#{PAPER}:"))),
+        "the paper lot's exit goes out on stale reads: {admitted:?}"
+    );
     assert!(
         admitted
             .iter()
             .any(|id| id.starts_with(&format!("pm:{lot}:")) && !id.contains('#')),
         "{admitted:?}"
     );
+    // execd sends it on stale reads: `execd_driver.rs`
+    // `stale_broker_reads_refuse_a_buy_and_send_the_protective_sell` (the KIS paper venue).
     rig.pump(breach_at + 100 * MS);
-    let mut broker = PaperBroker(stock_host::execution::BrokerSubmitOutcome::Accepted {
-        broker_order_id: stock_position::OrderId::new("0000032372").unwrap(),
-        msg_cd: "40600000".to_owned(),
-        broker_org_no: Some("00950".to_owned()),
-    });
-    drive_paper(&mut rig, &exit, &mut broker, breach_at + 200 * MS);
-    assert_eq!(
-        rig.execd_strings(&format!(
-            "SELECT state FROM orders WHERE intent_id='{exit}'"
-        )),
-        ["ACK"],
-        "the protective sell is sent"
+    let modes = rig.execd_strings(
+        "SELECT execution_mode || ' ' || side FROM orders WHERE intent_id LIKE 'pm:%'          ORDER BY execution_mode",
     );
+    assert_eq!(modes, ["PAPER SELL", "SHADOW SELL"], "handed to execd");
 }
 
 // ── a paper ledger opened by the broker's cash (`plan/LIVE.md` LIVE-13 U5c) ──
@@ -6749,21 +6743,15 @@ fn a_persons_entry_waits_on_new_risk_not_ready_and_its_ttl_refuses_it_with_that_
     assert_eq!(persons_orders(&rig), 0, "the refusal issues nothing");
 }
 
-/// Audit #4 HIGH-1 (lead 6e 10-15): a person's `NEW_ENTRY` on an instrument whose broker truth is
-/// not `MATCHED` and valid — the popup's usual name, with no lot and no candidate, that no
-/// reconcile has answered — waits for it instead of having the commit refuse the tick. The
-/// deciding tick commits, issues nothing and states the wait (`HUMAN_ORDER_BLOCKED`,
-/// `NEW_RISK_NOT_READY: TRUTH_…` naming the instrument); the HOT demand claims the instrument
-/// `PENDING_ORDER` for `HUMAN_MANUAL` (an order about to be placed, FIX-1021 §2-5), which has execd
-/// reconcile it with the working orders. Once the truth is fresh, the next deciding tick issues
-/// the order (`HUMAN_ORDER_ISSUED`), the wait is gone, and the claim stays `PENDING_ORDER`: the
-/// lot's working entry's. No tick is refused.
+/// FIX-1025 D2 (정민님 2026-10-25): a person's `NEW_ENTRY` on an instrument no reconcile has
+/// answered no longer waits for the pair's broker truth (Audit #4 HIGH-1 held it
+/// `NEW_RISK_NOT_READY: TRUTH_…` until one came): the account's broker reads are the one rule, and
+/// the deciding tick issues the order (`HUMAN_ORDER_ISSUED`) with no wait stated; the HOT demand
+/// claims the instrument `PENDING_ORDER` for the lot's working entry. No tick is refused.
 #[test]
-fn a_persons_entry_waits_for_fresh_broker_truth_and_is_issued_once_it_arrives() {
+fn a_persons_entry_is_issued_without_waiting_for_the_pairs_broker_truth() {
     use stock_host::composition::hot_set::HotSetPublisher;
-    use stock_host::composition::human::{
-        HUMAN_MANUAL, HUMAN_ORDER_BLOCKED, HUMAN_ORDER_ISSUED, NEW_RISK_NOT_READY,
-    };
+    use stock_host::composition::human::{HUMAN_MANUAL, HUMAN_ORDER_ISSUED};
     use stock_stream::hot_demand::{DemandReason, HotDemandDocument};
 
     const WAITING: &str = "cmd_person_truth";
@@ -6780,72 +6768,13 @@ fn a_persons_entry_waits_for_fresh_broker_truth_and_is_issued_once_it_arrives() 
         rig.tick(at);
     }
 
-    // 09:05, a deciding tick: no broker truth of the instrument answers.
-    let waits_at = day(9, 5, 0);
+    // 09:05, a deciding tick: no broker truth of the instrument answers, and none is needed.
+    let issued_at = day(9, 5, 0);
     person_entry(&rig, WAITING, day(9, 10, 0));
-    let report = rig.tick(waits_at);
-    assert!(
-        report.refused.is_none(),
-        "the tick is not refused: {:?}\n{}",
-        report.refused,
-        explain(&rig)
-    );
-    assert!(
-        !report.exits_first && !report.catching_up,
-        "a deciding tick: {report:?}"
-    );
-    assert_eq!(
-        rig.count(&format!(
-            "SELECT count(*) FROM human_handoff_resolutions WHERE command_id = '{WAITING}'"
-        )),
-        0,
-        "not resolved: {report:?}"
-    );
-    let waits = rig
-        .runtime()
-        .human_handoff_waits()
-        .expect("the waits are read");
-    let wait = waits
-        .get(WAITING)
-        .expect("the tick states what it waits on");
-    assert_eq!(wait.code, HUMAN_ORDER_BLOCKED, "{wait:?}");
-    assert!(
-        wait.cause
-            .starts_with(&format!("{NEW_RISK_NOT_READY}: TRUTH_"))
-            && wait
-                .cause
-                .contains(&format!("broker truth of {INSTRUMENT} is not MATCHED")),
-        "the instrument's broker truth, in the planner's words: {wait:?}"
-    );
-    assert_eq!(persons_orders(&rig), 0, "nothing is issued while it waits");
-
-    // The HOT demand claims the instrument for the person's order.
-    let dir = Temp::new();
-    let mut publisher = HotSetPublisher::new(&dir.0, "runner-golden");
-    let mut claims = |rig: &mut Rig, at: i64| -> Vec<(DemandReason, Option<String>)> {
-        assert_eq!(publisher.publish(rig.runner(), at), None);
-        HotDemandDocument::read(&dir.0)
-            .expect("readable")
-            .expect("written")
-            .entries
-            .into_iter()
-            .filter(|entry| entry.instrument_id == INSTRUMENT)
-            .map(|entry| (entry.reason, entry.strategy_id))
-            .collect()
-    };
-    assert!(
-        claims(&mut rig, waits_at + MS)
-            .contains(&(DemandReason::PendingOrder, Some(HUMAN_MANUAL.to_owned()))),
-        "the person's order is claimed PENDING_ORDER"
-    );
-
-    // 09:06: execd's answer is on record; the next deciding tick issues the order.
-    let issued_at = day(9, 6, 0);
-    rig.reconcile(0, Vec::new(), issued_at - NS / 2);
     let report = rig.tick(issued_at);
     assert!(
         report.refused.is_none(),
-        "{:?}\n{}",
+        "the tick is not refused: {:?}\n{}",
         report.refused,
         explain(&rig)
     );
@@ -6868,17 +6797,29 @@ fn a_persons_entry_waits_for_fresh_broker_truth_and_is_issued_once_it_arrives() 
         std::slice::from_ref(&issued.cause),
         "the person's buy: {report:?}"
     );
+    assert_eq!(persons_orders(&rig), 1);
     assert!(
         rig.runtime()
             .human_handoff_waits()
             .expect("the waits are read")
             .is_empty(),
-        "the wait is gone with its resolution"
+        "no wait is stated"
     );
-    let after = claims(&mut rig, issued_at + MS);
+
+    let dir = Temp::new();
+    let mut publisher = HotSetPublisher::new(&dir.0, "runner-golden");
+    assert_eq!(publisher.publish(rig.runner(), issued_at + MS), None);
+    let claims: Vec<(DemandReason, Option<String>)> = HotDemandDocument::read(&dir.0)
+        .expect("readable")
+        .expect("written")
+        .entries
+        .into_iter()
+        .filter(|entry| entry.instrument_id == INSTRUMENT)
+        .map(|entry| (entry.reason, entry.strategy_id))
+        .collect();
     assert!(
-        after.contains(&(DemandReason::PendingOrder, Some(HUMAN_MANUAL.to_owned()))),
-        "the lot's working entry claims it now: {after:?}"
+        claims.contains(&(DemandReason::PendingOrder, Some(HUMAN_MANUAL.to_owned()))),
+        "the lot's working entry claims it: {claims:?}"
     );
 }
 

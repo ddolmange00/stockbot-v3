@@ -5293,9 +5293,9 @@ mod paper_audit {
     /// it stays queued, never `REJECTED` — while the held lot's protective
     /// SELL goes out as under a kill; the tick states why apart from a kill
     /// (`KILL_SOURCE_UNREADABLE`), and once the switch reads clear the switch
-    /// holds the BUY no longer — it is judged on its own (here refused on the
-    /// pair's broker truth while the exit works the instrument: its state or its
-    /// age, never an ownership block — FIX-1021 A2).
+    /// holds the BUY no longer — it is judged on its own (here sent: no pair's
+    /// broker truth refuses it while the exit works the instrument, FIX-1025
+    /// D2).
     #[test]
     fn a_kill_switch_that_does_not_read_holds_the_buy_and_still_sends_the_exit() {
         let (mut rig, io, mut driver) = acked("paper-held-u", "0000032420", Some("00950"));
@@ -5387,10 +5387,11 @@ mod paper_audit {
         assert_eq!(io.state().sent.len(), 2);
 
         // The switch reads clear: it no longer holds the BUY, which is judged
-        // on its own — and refused on the pair's broker truth while the held
-        // lot's protective exit works the instrument (`RECONCILE_PENDING` or
-        // `TRUTH_STALE`, never `OWNERSHIP_BLOCKED`), never for the switch.
+        // on its own — and, the account's broker reads fresh, sent (FIX-1025
+        // D2: no pair's broker truth refuses it while the held lot's exit
+        // works the instrument), never refused for the switch.
         driver.set_kill_source(&killed(&[]));
+        io.push_answer(accepted("0000032422", Some("00950")));
         let after = rig.tick(&mut driver, sec(11));
         assert!(
             !after
@@ -5401,13 +5402,7 @@ mod paper_audit {
             after.faults
         );
         let events = events_of(&rig, "paper-new-u");
-        assert_eq!(rig.order_state("paper-new-u"), "REJECTED", "{events:?}");
-        assert!(
-            events.iter().any(|event| {
-                event.contains("RECONCILE_PENDING") || event.contains("TRUTH_STALE")
-            }),
-            "{events:?}"
-        );
+        assert_eq!(rig.order_state("paper-new-u"), "ACK", "{events:?}");
         assert!(
             !events
                 .iter()
@@ -5418,7 +5413,7 @@ mod paper_audit {
             !events.iter().any(|event| event.contains("KILL")),
             "{events:?}"
         );
-        assert_eq!(io.state().sent.len(), 2);
+        assert_eq!(io.state().sent.len(), 3);
     }
 
     // ── LIVE-5 / LIVE-12 rows the 2026-10-11 audit found untested ──────────

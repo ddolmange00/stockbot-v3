@@ -418,7 +418,10 @@ fn capital_view_matches_the_reserve_arithmetic_including_live_buys() {
     assert_eq!(opened.kill, KillView::Absent, "no control row is no kill");
     assert!(!opened.paused && !opened.clock_blocks_new_risk && !opened.draining);
     assert!(!opened.blocks_new_risk());
-    assert!(opened.fresh_instruments.is_empty(), "no broker truth yet");
+    assert!(
+        opened.fresh_instruments.is_empty(),
+        "nothing of the account names the instrument yet"
+    );
     assert!(opened.registered_intents.is_empty());
     assert_eq!(opened.account_revision, world.account_revision(ACCOUNT_KR));
     balanced(&opened);
@@ -477,7 +480,10 @@ fn capital_view_matches_the_reserve_arithmetic_including_live_buys() {
         partial.cash_available,
         money(OPENING - 4 * PRICE - 20 - (6 * PRICE + FEE))
     );
-    assert!(partial.fresh_instruments.is_empty());
+    assert!(
+        partial.fresh_instruments.contains(&key),
+        "a fill no longer lapses the instrument's new risk (FIX-1025 D2)"
+    );
     balanced(&partial);
 
     let lots = world.runtime().open_lots(&kr()).unwrap();
