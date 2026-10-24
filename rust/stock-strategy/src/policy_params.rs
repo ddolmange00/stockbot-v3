@@ -119,7 +119,7 @@
 //! [`X_MODEL_SCENARIO_FACTORY`](crate::registry::policy::X_MODEL_SCENARIO_FACTORY)
 //! or the setups' `SETUP_SCENARIO_FACTORY_V1` (both read
 //! `hard_stop_cushion_atr` to place `H`) — its tranche policy
-//! [`X_MODEL_TRANCHE`] and its loss definition [`X_MODEL_LOSS_DEFINITION`] —
+//! one of [`X_MODEL_TRANCHES`] and its loss definition [`X_MODEL_LOSS_DEFINITION`] —
 //! and none of them may be pinned without it. `SWING_PM_V1`/`V2` packages
 //! read, expand and fingerprint as before.
 //!
@@ -223,7 +223,7 @@
 //!
 //! The §4-1 model is one unit: [`PositionGrammar::SwingV3`] (or
 //! [`PositionGrammar::SwingLadder`]) ⇔ exactly one scenario factory, one of
-//! [`X_MODEL_SCENARIO_FACTORIES`] ⇔ the tranche policy [`X_MODEL_TRANCHE`] ⇔
+//! [`X_MODEL_SCENARIO_FACTORIES`] ⇔ one of the tranche policies [`X_MODEL_TRANCHES`] ⇔
 //! the loss definition [`X_MODEL_LOSS_DEFINITION`] — all of them or none, else
 //! [`CompileError::PolicyIncompatible`] on the axis that breaks it
 //! (`scenario.policy_refs`, `capital_policy.tranche_policy_ref`,
@@ -258,7 +258,7 @@ use crate::expand::NONE_SENTINEL;
 use crate::ir::{NormalizedStrategyIr, OpenSection, RawCapitalPolicy, ResolvedPackage};
 use crate::registry::policy::{
     PolicyKind, PolicyRef, PolicySpec, X_MODEL_LOSS_DEFINITION, X_MODEL_SCENARIO_FACTORIES,
-    X_MODEL_TRANCHE,
+    X_MODEL_TRANCHES,
 };
 use crate::schema::render;
 
@@ -2287,18 +2287,26 @@ fn check_x_model(package: &ResolvedPackage, grammar: PositionGrammar) -> Result<
             factory_text(),
         );
     }
-    for (path, id) in [
-        ("capital_policy.tranche_policy_ref", X_MODEL_TRANCHE),
+    let tranches = X_MODEL_TRANCHES.join(" or ");
+    for (path, ids, expected) in [
+        (
+            "capital_policy.tranche_policy_ref",
+            &X_MODEL_TRANCHES[..],
+            tranches.as_str(),
+        ),
         (
             "capital_policy.loss_definition_ref",
+            &[X_MODEL_LOSS_DEFINITION][..],
             X_MODEL_LOSS_DEFINITION,
         ),
     ] {
         let actual = pinned(path);
-        let is_x = actual.as_ref().is_some_and(|pin| pin.id == id);
+        let is_x = actual
+            .as_ref()
+            .is_some_and(|pin| ids.contains(&pin.id.as_str()));
         let text = actual.map_or_else(|| NONE_SENTINEL.to_owned(), |pin| pin.pin());
         if want && !is_x {
-            return incompatible(path, id, text);
+            return incompatible(path, expected, text);
         }
         if !want && is_x {
             return incompatible(path, "a policy other than the SWING_PM_V3 model's", text);

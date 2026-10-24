@@ -60,6 +60,7 @@ fn active(sources: &[&str]) -> ActiveSet {
         .collect();
     ActiveSet {
         revision: 1,
+        held: Default::default(),
         members,
     }
 }

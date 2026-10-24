@@ -253,7 +253,7 @@ use stock_strategy::lifecycle::{
     trigger_level,
 };
 use stock_strategy::lifecycle::{
-    LegPlan, MomAtrSource, MomEntry, MomStop, MomentumAnchor, PlaybookScenario,
+    LegPlan, MomAtrSource, MomEntry, MomStop, MomentumAnchor, PlaybookScenario, weekly_stop_rule,
 };
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
@@ -373,6 +373,10 @@ fn scenario_note(
     );
     if let Some(source) = v2.mom_atr_source {
         detail.push_str(&format!(" atr_source={}", source.code()));
+    }
+    // FIX-1025 H1: the weekly stop rule could not judge its 1.5 W1 ATR bound (recorded only).
+    if v2.weekly_atr_unknown {
+        detail.push_str(" weekly_atr=UNKNOWN");
     }
     ScenarioNote {
         candidate: record.id().clone(),
@@ -1759,6 +1763,7 @@ fn compose_setup(
             market: view.market,
             last_price: last.bar.close(),
             atr_14: atr,
+            atr_w1: weekly_atr(ir, bars, instrument, daily.bar, calendar, atr.price_scale()),
             source: V2Source::Setup {
                 entry: live.entry,
                 invalidation: live.invalidation,
@@ -1917,6 +1922,28 @@ fn read_atr(view: &TruthView, price_scale: u8, faults: &mut Vec<PlanFault>) -> O
             None
         }
     }
+}
+
+/// FIX-1025 H1: the W1 ATR14 of `instrument` for a package on the weekly stop rule
+/// ([`weekly_stop_rule`]) — over the weekly bars that began before the week of `daily`
+/// ([`weeks_before`]: no week still forming enters), at the D1 ATR's `scale`. `None` for a package
+/// off the rule (not read), fewer than 15 such weeks, a week the calendar cannot place, or another
+/// scale — the factory records it unknown, never a refusal.
+pub(crate) fn weekly_atr(
+    ir: &NormalizedStrategyIr,
+    bars: &BarStore,
+    instrument: &str,
+    daily: &Bar,
+    calendar: &dyn MarketCalendar,
+    scale: u8,
+) -> Option<AtrValue> {
+    if !weekly_stop_rule(ir) {
+        return None;
+    }
+    let weeks = held_bars(bars, instrument, Timeframe::W1)?;
+    let weeks = weeks_before(weeks, daily, calendar, calendar.market())?;
+    let atr = wilder_atr(weeks, 14).ok()??;
+    (atr.price_scale() == scale).then_some(atr)
 }
 
 /// Every completed bar the store holds for the lane, oldest first; `None`
@@ -2303,6 +2330,8 @@ fn compose_momentum(
         market,
         last_price: last.bar.close(),
         atr_14,
+        // FIX-1025 H1: `PB-MOM` keeps its anchor's stop — no weekly bound to read.
+        atr_w1: None,
         source: V2Source::Momentum(anchor),
         levels: LevelInput::Absent,
     };

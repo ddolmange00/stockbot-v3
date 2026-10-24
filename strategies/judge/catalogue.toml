@@ -939,6 +939,12 @@ owner = "de"
 note = "no ladder rung planned, working or cancel-pending (ladder_legs_done; design M6)"
 
 [[predicate]]
+name = "price_over_entry_plus_1atr"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 H4: the price strictly over the lot's average plus one D1 ATR14 (the bar's daily ATR, else the ATR frozen at the entry) - with legs_done, what lets a stop raise land inside the planned legs' band. No ATR on the lot's scale = not over (skip): the raise waits; it gates a raise, never an exit"
+
+[[predicate]]
 name = "trail_swing_low_known"
 unknown = "skip"
 owner = "de"
@@ -1594,7 +1600,7 @@ note = "no EXIT_BY_AVG decided, kill clear, the latest closing judgement not bro
 name = "rung_rearmable"
 unknown = "skip"
 owner = "de"
-note = "nothing bought, the trigger over the stop, sent on an earlier trading day, its DAY order ended Cancelled at or after that day's session end with no cancel asked here, or withdrawn LEG_WINDOW_CLOSED (rearm_legs)"
+note = "nothing bought, the trigger over the stop, sent on an earlier trading day, its DAY order ended Cancelled at or after that day's session end with no cancel asked here, or withdrawn LEG_WINDOW_CLOSED by an older binary (rearm_legs; FIX-1025 H3: a leg rests through the close)"
 
 [[predicate]]
 name = "first_planned_leg"

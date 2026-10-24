@@ -19,10 +19,19 @@
 # returns on qty <= 0 before it computes holding = qty > 0, and expired needs NOT holding
 # (manage.rs 11726-11733, 11760-11765; map J). Before the first fill the candidate's
 # HorizonExpired bounds the plan; once holding, legs leave by structure only.
+#
+# Removed on purpose (FIX-1025 H3, lead 10-25, 정민님 O3 "다리는 시나리오가 살아 있는 동안"): w4
+# (LEG_WINDOW_CLOSED - every resting leg withdrawn a minute before the regular session's end, lead
+# 46 decision 2's guard against the closing call's single price filling a leg under X). A leg now
+# rests through the close; its DAY order ends with the session and l7 re-arms it the next session
+# at its price and size while the scenario is valid (rung_rearmable: ended at or after the session
+# end, no cancel asked). It leaves on the scenario's invalidation, the lot's end, an H touch (the
+# stop rising to it: l8/l8c) or - C4 - the price standing over one ATR above it. A leg withdrawn
+# LEG_WINDOW_CLOSED by an older binary stays re-armable.
 
 [table]
 machine = "ladder"
-version = "ladder.2026-10-22.1"
+version = "ladder.2026-10-25.1"
 events = ["mark_rearm", "mark", "main_trigger", "main_sent", "pyramid_armed", "candidate_closed", "drain", "clock"]
 
 # ── a print (ladder_mark_step, ladder_step, rearm_legs) ─────────────────────────
@@ -270,14 +279,6 @@ event = "clock"
 when = "(rung_is_main OR rung_is_entry) AND entry_unfilled_window_passed"
 do = ["cancel(ENTRY_UNFILLED_CANCELLED)"]
 code = "ENTRY_UNFILLED_CANCELLED"
-
-[[row]]
-id = "w4"
-state = ["Working"]
-event = "clock"
-when = "rung_is_leg AND NOT add_window_open"
-do = ["cancel(LEG_WINDOW_CLOSED)"]
-code = "LEG_WINDOW_CLOSED"
 
 [[row]]
 id = "default"

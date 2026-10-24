@@ -324,6 +324,29 @@ fn a_half_declared_model_is_refused_on_its_axis() {
         assert_ne!(source, *S04_1_2_0);
         assert_eq!(axis_of(&source), axis, "{to}");
     }
+    // FIX-1025 H2: the V2 ladder is the model's tranche too — 1.3.0 on it compiles, 1.2.0 on it
+    // is refused on the tranche axis.
+    let on_v2 = S04_1_3_0.replacen(
+        "\"SWING_INVALIDATION_LADDER_V1\"",
+        "\"SWING_INVALIDATION_LADDER_V2\"",
+        1,
+    );
+    assert_ne!(on_v2, *S04_1_3_0);
+    let ir = compiled(&on_v2).frozen.ir;
+    assert_eq!(
+        ir.policy_refs["SWING_INVALIDATION_LADDER_V2"].version,
+        "1.0.0"
+    );
+    assert_eq!(
+        LadderGeometry::of_tranche("SWING_INVALIDATION_LADDER_V2"),
+        Some(LadderGeometry::V2)
+    );
+    let v2_alone = S04_1_2_0.replacen(
+        "\"SWING_STARTER_LADDER_V1\"",
+        "\"SWING_INVALIDATION_LADDER_V2\"",
+        1,
+    );
+    assert_eq!(axis_of(&v2_alone), "capital_policy.tranche_policy_ref");
 }
 
 // ------------------------------------------------------------- the factory
@@ -513,6 +536,24 @@ fn ladder(
     supports: &[i128],
     atr: Option<i128>,
 ) -> Result<stock_strategy::swing_ladder::InvalidationLadder, LadderRefusal> {
+    ladder_on(
+        LadderGeometry::V1,
+        (starter, main, x, h),
+        budget,
+        cap,
+        supports,
+        atr,
+    )
+}
+
+fn ladder_on(
+    geometry: LadderGeometry,
+    (starter, main, x, h): (i64, Option<i64>, i64, i64),
+    budget: i128,
+    cap: i128,
+    supports: &[i128],
+    atr: Option<i128>,
+) -> Result<stock_strategy::swing_ladder::InvalidationLadder, LadderRefusal> {
     plan_invalidation_ladder(&InvalidationLadderInput {
         market: MarketId::Kr,
         starter_limit: px(starter),
@@ -524,8 +565,106 @@ fn ladder(
         order_cap: None,
         supports_below: supports,
         atr,
-        geometry: LadderGeometry::V1,
+        geometry,
     })
+}
+
+/// FIX-1025 H2 (`SWING_INVALIDATION_LADDER_V2`, APA 10-23): starter 49,800, main 51,500, X 46,000,
+/// H 45,500, supports 49,500 (0.3 ATR under the starter), 49,000 and 48,000, ATR 1,000, 1R
+/// 100,000, cap 4,000,000.
+///
+/// V1 takes the near 49,500 (`max(49,500, 49,300)`) — the leg the average already sits on. V2:
+/// leg1 = the nearest support at least 750 under 49,800 = 49,000; leg2 = the nearest at least 750
+/// under 49,000 = 48,000 (structure both). Four tranches with the main → weights 1 · 1 · 1 · 1 (the
+/// entry 2 : 1 : 1). p − H = 4,300 · 6,000 · 3,500 · 2,500, D = 16,300, S = 198,300, cap × D / S =
+/// 328,794 > 1R → B' = 100,000; q = floor(100,000 / 16,300) = 6 each; Σ qᵢ (pᵢ − H) = 97,800 ≤ 1R.
+#[test]
+fn the_v2_legs_stand_clear_of_the_tranche_above_and_the_entry_carries_half() {
+    let lines = (49_800, Some(51_500), 46_000, 45_500);
+    let supports = [49_500, 49_000, 48_000];
+    let v1 = ladder_on(
+        LadderGeometry::V1,
+        lines,
+        100_000,
+        4_000_000,
+        &supports,
+        Some(1_000),
+    )
+    .expect("V1 plans");
+    assert_eq!(v1.legs[0].price, px(49_500), "V1: the nearer support wins");
+    let plan = ladder_on(
+        LadderGeometry::V2,
+        lines,
+        100_000,
+        4_000_000,
+        &supports,
+        Some(1_000),
+    )
+    .expect("V2 plans");
+    assert_eq!(plan.starter_qty, 6);
+    assert_eq!(plan.main, Some(tranche(51_500, 6)));
+    assert_eq!(plan.legs, [tranche(49_000, 6), tranche(48_000, 6)]);
+    assert_eq!(
+        plan.leg_sources,
+        [LegSource::Structure, LegSource::Structure]
+    );
+    assert_eq!(plan.planned_risk, 97_800);
+    assert_eq!((plan.planned_qty, plan.planned_notional), (24, 1_189_800));
+    let entry = plan.starter_qty + plan.main.as_ref().map_or(0, |main| main.qty);
+    assert_eq!(
+        (entry, plan.legs[0].qty, plan.legs[1].qty),
+        (12, 6, 6),
+        "2:1:1"
+    );
+}
+
+/// FIX-1025 H2: no support at all — V1 lays no leg (ATR alone never invents one); V2 lays both on
+/// the ATR: leg1 = 49,800 − 1,000 = 48,800, leg2 = min(49,800 − 2,000, 48,800 − 750) = 47,800.
+/// No main → weights 2 · 1 · 1: p − H = 4,300 · 3,300 · 2,300, D = 14,200, S = 196,200, B' =
+/// 100,000; q = floor(200,000 / 14,200) = 14 · floor(100,000 / 14,200) = 7 · 7 (non-increasing);
+/// Σ qᵢ (pᵢ − H) = 60,200 + 23,100 + 16,100 = 99,400 ≤ 1R.
+#[test]
+fn the_v2_ladder_without_a_support_lays_its_legs_on_the_atr() {
+    let lines = (49_800, None, 46_000, 45_500);
+    let v1 = ladder_on(
+        LadderGeometry::V1,
+        lines,
+        100_000,
+        4_000_000,
+        &[],
+        Some(1_000),
+    )
+    .expect("V1: the starter alone");
+    assert!(v1.legs.is_empty());
+    let plan = ladder_on(
+        LadderGeometry::V2,
+        lines,
+        100_000,
+        4_000_000,
+        &[],
+        Some(1_000),
+    )
+    .expect("V2 plans");
+    assert_eq!(plan.starter_qty, 14);
+    assert_eq!(plan.main, None);
+    assert_eq!(plan.legs, [tranche(48_800, 7), tranche(47_800, 7)]);
+    assert_eq!(plan.leg_sources, [LegSource::Atr, LegSource::Atr]);
+    assert_eq!(plan.planned_risk, 99_400);
+    assert_eq!((plan.planned_qty, plan.planned_notional), (28, 1_373_400));
+    // A leg the ATR puts at or under X is not placed: X 48,000 keeps leg1 48,800 only, the
+    // starter 2 : the leg 1.
+    let shallow = ladder_on(
+        LadderGeometry::V2,
+        (49_800, None, 48_000, 47_500),
+        100_000,
+        4_000_000,
+        &[],
+        Some(1_000),
+    )
+    .expect("one leg");
+    assert_eq!(shallow.legs.len(), 1);
+    assert_eq!(shallow.legs[0].price, px(48_800));
+    assert!(shallow.starter_qty >= 2 * shallow.legs[0].qty);
 }
 
 fn tranche(price: i64, qty: i64) -> PlannedTranche {

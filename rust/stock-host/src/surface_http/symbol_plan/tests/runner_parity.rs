@@ -69,6 +69,7 @@ fn active(source: &str) -> ActiveSet {
     let verified = load_spkg(&artifacts.spkg_pb, &ctx).expect("the artifact proves its source");
     ActiveSet {
         revision: 1,
+        held: Default::default(),
         members: BTreeMap::from([(
             "S04_SWING_BREAKOUT".to_owned(),
             ActiveMember {

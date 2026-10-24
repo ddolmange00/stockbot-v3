@@ -763,6 +763,10 @@ fn guards(
 /// high-water mark and the latest Family per instrument.
 pub struct ScanRuntime {
     packages: BTreeMap<String, Package>,
+    /// The older versions the set holds `NO_NEW` beside a member ([`ActiveSet::held`], FIX-1025
+    /// C6(c)), by strategy then version: their open candidates — a held lot's among them — keep
+    /// their own package, idle (TTL only, as any `NO_NEW` package), while the member discovers.
+    held: BTreeMap<String, BTreeMap<String, Package>>,
     not_ready: BTreeMap<String, String>,
     candidates: CandidateRegistry,
     issued_seq: u64,
@@ -782,7 +786,9 @@ pub struct ScanRuntime {
 
 impl ScanRuntime {
     /// Loads the active set (module doc, "Packages"). A package that cannot
-    /// load or decide is isolated as not ready; it never fails the others.
+    /// load or decide is isolated as not ready; it never fails the others. A
+    /// held version's refusal is named `<strategy>@<version>`, so it never
+    /// stands for its strategy's member.
     pub fn new(
         active: &ActiveSet,
         capabilities: &CapabilityRegistry,
@@ -802,9 +808,28 @@ impl ScanRuntime {
                 }
             }
         }
+        let mut held: BTreeMap<String, BTreeMap<String, Package>> = BTreeMap::new();
+        for member in active.held.values() {
+            let identity = &member.verified.compiled.frozen.ir.identity;
+            let name = format!("{}@{}", identity.strategy_id, identity.version);
+            match load(&identity.strategy_id, member, capabilities) {
+                Ok(package) => {
+                    if let Readiness::NotReady(reason) = &package.readiness {
+                        not_ready.insert(name, reason.clone());
+                    }
+                    held.entry(identity.strategy_id.clone())
+                        .or_default()
+                        .insert(identity.version.clone(), package);
+                }
+                Err(reason) => {
+                    not_ready.insert(name, reason);
+                }
+            }
+        }
         let judgment = Judgment::boot().map_err(|error| ScanError::Judgment(error.to_string()))?;
         Ok(ScanRuntime {
             packages,
+            held,
             not_ready,
             candidates: CandidateRegistry::new(),
             issued_seq: 0,
@@ -1417,13 +1442,14 @@ impl ScanRuntime {
         at: Pit4,
         cursor: &mut u64,
     ) -> Result<Vec<PackagePlan>, ScanError> {
-        let mut groups: BTreeMap<&str, Vec<&CandidateRecord>> = BTreeMap::new();
+        // By strategy and version: a held version's candidates are planned on their own package.
+        let mut groups: BTreeMap<(&str, &str), Vec<&CandidateRecord>> = BTreeMap::new();
         for record in self.candidates.open_for_instrument(&view.instrument) {
             if self.parked.contains(record.id().as_str()) {
                 continue;
             }
             groups
-                .entry(record.id().strategy_id())
+                .entry((record.id().strategy_id(), record.id().strategy_version()))
                 .or_default()
                 .push(record);
         }
@@ -1435,7 +1461,7 @@ impl ScanRuntime {
             families: &self.families,
         };
         let mut planned = Vec::with_capacity(groups.len());
-        for (strategy_id, records) in groups {
+        for ((strategy_id, _), records) in groups {
             let package = self.package_of(records[0].id())?;
             planned.push(plan_package(
                 &self.judgment,
@@ -1535,11 +1561,17 @@ impl ScanRuntime {
         Ok(())
     }
 
-    /// The loaded package a candidate belongs to, at the candidate's version.
+    /// The loaded package a candidate belongs to, at the candidate's version: its strategy's
+    /// member, or a version the set holds beside it.
     fn package_of(&self, candidate: &CandidateId) -> Result<&Package, ScanError> {
         self.packages
             .get(candidate.strategy_id())
             .filter(|package| package.ir.identity.version == candidate.strategy_version())
+            .or_else(|| {
+                self.held
+                    .get(candidate.strategy_id())
+                    .and_then(|versions| versions.get(candidate.strategy_version()))
+            })
             .ok_or_else(|| ScanError::OrphanCandidate {
                 candidate_id: candidate.as_str().to_string(),
             })

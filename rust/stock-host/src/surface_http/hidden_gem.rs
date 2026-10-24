@@ -270,6 +270,7 @@ fn judge_charts(
     // registry's (≥ the chart's 252 sessions).
     let none = ActiveSet {
         revision: 0,
+        held: Default::default(),
         members: BTreeMap::new(),
     };
     let mut readings = BTreeMap::new();
