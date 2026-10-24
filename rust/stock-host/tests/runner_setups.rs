@@ -2794,9 +2794,10 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
     });
     let mut rig = Rig::new(&lake.0, fixture);
     rig.boot(day(8, 55, 0));
-    // Before entry: no seat in the planning pass (FIX-1025 D2 places a waiting pair's entry on
-    // its scenario tick, broker truth or not) — the break meets a pair with nothing ordered.
-    rig.runner().set_resting_policy(scan_path_grades());
+    // FIX-1025 D2: no pair waits for broker truth, so the pair's T4 limit rests at `E` on the
+    // 09:02:01 tick (before D2 it waited there for truth); the close below ends the unfilled DAY
+    // order and the pair waits again — the break meets it before any entry.
+    let mut placed = Vec::new();
     for at in [
         day(9, 0, 1),
         day(9, 0, 2),
@@ -2804,9 +2805,11 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
         day(9, 2, 1),
         day(9, 3, 0),
     ] {
-        let report = rig.tick(at);
-        assert!(admitted_all(&report).is_empty(), "nothing ordered: {report:?}");
+        placed.extend(admitted_all(&rig.tick(at)));
     }
+    assert_eq!(placed.len(), 1, "one resting entry: {placed:?}");
+    let entry = placed[0].clone();
+    assert!(entry.starts_with(&format!("buy:{}@", pick.candidate())), "{entry}");
     let scenario = |rig: &mut Rig| {
         let found = rig
             .runner()
@@ -2820,6 +2823,18 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
     let attached = scenario(&mut rig);
     assert_eq!(attached.revision(), 1);
     assert!(attached.coordinates().support().is_none());
+    rig.pump(day(9, 3, 0) + 100 * MS);
+    let mut venue = Resting::until(day(15, 30, 0));
+    rig.drive(&entry, &mut venue, day(9, 3, 0) + 200 * MS);
+    rig.drive(&entry, &mut venue, day(15, 30, 0));
+    assert_eq!(rig.order_state(&entry), OrderState::Cancelled);
+    rig.tick(day(15, 30, 1));
+    assert_eq!(
+        rig.entry_of(&pick.candidate()),
+        Some(EntryState::Watch),
+        "the unfilled DAY order ended: {}",
+        explain(&rig)
+    );
 
     // The next session opens before its own D1 bar (received at 16:05) exists, so nothing is
     // judged; the tick keeps the runtime's lease, which a 48-hour jump lets lapse (three missed
