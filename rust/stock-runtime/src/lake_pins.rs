@@ -21,14 +21,12 @@
 //! generations are all archived is emitted as an explicit empty entry — that is
 //! a decision, and it is not the same fact as an absent entry.
 //!
-//! **Reads not yet registered.** A trial is registered when its run seals, but
-//! the run read its generations hours earlier; a GC in between would delete
-//! data the trial is about to name (GPT-AUTO-CHECK 0065-B P0-1). The runner's
-//! durable carry — the newest `runner_journal` entry, committed in the same
-//! `runtime.sqlite` and read under the same retention lock — names every lake
-//! generation an open run has read. Those ids are pinned as *in-flight reads*
-//! ([`LakePinEvidence::from_rows`]) from the first commit after the read until
-//! the run's trial takes them over, and no capsule releases them.
+//! **No reads in flight.** The runner's journal carry used to name the lake
+//! generations an open run had read before its trial registered, and they were
+//! pinned as in-flight reads. The runner journals nothing since FIX-1025 (B3),
+//! so the evidence is the registry and its capsules alone (B5): what no trial
+//! names is kept only by the collector GC's reader grace and retention windows
+//! (`stock-stream` `lake_gc`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
@@ -163,10 +161,6 @@ pub struct LakePinEvidence {
     schema_version: String,
     trials: Vec<TrialSpec>,
     capsules: Vec<ReproCapsule>,
-    /// Canonical generation ids an open run has read and not yet registered
-    /// (module doc, "Reads not yet registered"). Absent on the wire = none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    in_flight: Vec<String>,
 }
 
 impl LakePinEvidence {
@@ -176,14 +170,7 @@ impl LakePinEvidence {
             schema_version: LAKE_PIN_EVIDENCE_SCHEMA.into(),
             trials: registry.iter().map(|(_, spec)| spec.clone()).collect(),
             capsules,
-            in_flight: Vec::new(),
         }
-    }
-
-    /// Generation ids open runs have read but not yet registered, pinned
-    /// alongside the registry's.
-    pub fn in_flight(&self) -> &[String] {
-        &self.in_flight
     }
 
     /// Reads a complete snapshot back out of the durable registry
@@ -194,17 +181,9 @@ impl LakePinEvidence {
     /// refusal for the whole snapshot. Skipping it would silently unpin the
     /// generations that trial read, which is how pinned data gets collected.
     ///
-    /// The runner's newest carry (`rows.runner_carry`) contributes its reads:
-    /// every string in it that claims the `lake_generation.v1` schema is an
-    /// in-flight read. The walk is shape-agnostic on purpose — the carry's
-    /// layout belongs to the runner, and a generation the runner holds anywhere
-    /// in it is one it may still register. A string that claims the schema but
-    /// is not a canonical id refuses the snapshot rather than being skipped.
-    ///
     /// # Errors
     /// Rejects any trial or capsule document that is not a valid current
-    /// [`TrialSpec`] / [`ReproCapsule`], and a carry that is not JSON or holds a
-    /// malformed generation id.
+    /// [`TrialSpec`] / [`ReproCapsule`].
     pub fn from_rows(rows: &EvidenceRows) -> Result<LakePinEvidence, LakePinsError> {
         let mut trials = Vec::with_capacity(rows.trials.len());
         for document in &rows.trials {
@@ -214,16 +193,10 @@ impl LakePinEvidence {
         for document in &rows.capsules {
             capsules.push(serde_json::from_str::<ReproCapsule>(document)?);
         }
-        let mut in_flight = BTreeSet::new();
-        if let Some(carry) = &rows.runner_carry {
-            let carry: serde_json::Value = serde_json::from_str(carry)?;
-            generation_ids_in(&carry, &mut in_flight)?;
-        }
         Ok(LakePinEvidence {
             schema_version: LAKE_PIN_EVIDENCE_SCHEMA.into(),
             trials,
             capsules,
-            in_flight: in_flight.into_iter().collect(),
         })
     }
 
@@ -239,43 +212,8 @@ impl LakePinEvidence {
         for trial in &self.trials {
             registry.register(trial.clone());
         }
-        produce_lake_pins_with_reads(&registry, &self.capsules, &self.in_flight)
+        produce_from_registry(&registry, &self.capsules)
     }
-}
-
-/// The prefix every canonical `lake_generation.v1` id starts with — the
-/// serialization order of [`GenerationWire`], which [`LakeGenerationRef::parse`]
-/// enforces.
-const GENERATION_ID_PREFIX: &str = "{\"schema_version\":\"lake_generation.v1\"";
-
-/// Collects every canonical generation id anywhere in `value`.
-fn generation_ids_in(
-    value: &serde_json::Value,
-    found: &mut BTreeSet<String>,
-) -> Result<(), LakePinsError> {
-    match value {
-        serde_json::Value::String(text) if text.starts_with(GENERATION_ID_PREFIX) => {
-            LakeGenerationRef::parse(text)?;
-            found.insert(text.clone());
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                generation_ids_in(item, found)?;
-            }
-        }
-        serde_json::Value::Object(fields) => {
-            for (key, item) in fields {
-                // A set of ids serialized as map keys is still a set of reads.
-                if key.starts_with(GENERATION_ID_PREFIX) {
-                    LakeGenerationRef::parse(key)?;
-                    found.insert(key.clone());
-                }
-                generation_ids_in(item, found)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -410,25 +348,20 @@ pub fn produce_lake_pins(
             "empty trial registry is not evidence of unpinned partitions",
         ));
     }
-    produce_lake_pins_with_reads(registry, capsules, &[])
+    produce_from_registry(registry, capsules)
 }
 
-/// [`produce_lake_pins`] plus the generations open runs have read and not yet
-/// registered (module doc, "Reads not yet registered"). Every in-flight id is
-/// pinned unconditionally — no trial names it yet, so no capsule can release
-/// it — and its partition is reported, so a partition only an open run has
-/// read is protected rather than unknown.
+/// [`produce_lake_pins`] without its refusal of an empty registry: the producer
+/// of a snapshot read whole from the durable store ([`LakePinEvidence::produce`]).
 ///
 /// # Errors
-/// As [`produce_lake_pins`], plus a malformed in-flight id or one whose
-/// partition is a case alias of another.
-pub fn produce_lake_pins_with_reads(
+/// As [`produce_lake_pins`].
+fn produce_from_registry(
     registry: &TrialRegistry,
     capsules: &[ReproCapsule],
-    in_flight: &[String],
 ) -> Result<LakePins, LakePinsError> {
     // An empty registry read whole from the durable store (`LakePinEvidence`)
-    // is the answer "no trial read anything": only the in-flight reads pin.
+    // is the answer "no trial read anything": nothing is pinned.
     // The typed `produce_lake_pins` keeps refusing an empty registry
     // (정민님 2026-10-23: a Shadow-less paper runner registers no trial, and the
     // refusal kept every superseded US S1/M1 generation — 67 GB in one session).
@@ -559,25 +492,6 @@ pub fn produce_lake_pins_with_reads(
             entry.insert(generation);
         }
     }
-    let mut reads: BTreeSet<&str> = BTreeSet::new();
-    for id in in_flight {
-        let reference = LakeGenerationRef::parse(id)?.0;
-        let path = (reference.dataset.clone(), reference.partition.clone());
-        let folded = (
-            reference.dataset.to_ascii_lowercase(),
-            reference.partition.to_ascii_lowercase(),
-        );
-        if portable_paths
-            .insert(folded, path.clone())
-            .is_some_and(|seen| seen != path)
-        {
-            return Err(refuse("conflicting case aliases for one lake partition"));
-        }
-        pins.entry(path)
-            .or_default()
-            .insert(reference.generation.get());
-        reads.insert(id.as_str());
-    }
     let document = PinRegistry {
         schema_version: LAKE_PINS_SCHEMA.into(),
         entries: pins
@@ -590,24 +504,12 @@ pub fn produce_lake_pins_with_reads(
             .collect(),
     };
     let capsule_evidence: Vec<_> = capsule_evidence.into_values().collect();
-    // In-flight reads join the binding only when there are any, so a snapshot
-    // without them keeps the digest it always had.
-    let binding = if reads.is_empty() {
-        serde_json::to_vec(&(
-            "lake_pins_binding.v1",
-            &document,
-            trial_evidence,
-            capsule_evidence,
-        ))?
-    } else {
-        serde_json::to_vec(&(
-            "lake_pins_binding.v1",
-            &document,
-            trial_evidence,
-            capsule_evidence,
-            ("in_flight", reads),
-        ))?
-    };
+    let binding = serde_json::to_vec(&(
+        "lake_pins_binding.v1",
+        &document,
+        trial_evidence,
+        capsule_evidence,
+    ))?;
     Ok(LakePins {
         registry: document,
         binding_sha256: hex::encode(Sha256::digest(binding)),

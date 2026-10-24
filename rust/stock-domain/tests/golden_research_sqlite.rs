@@ -562,7 +562,7 @@ fn an_unmigrated_file_with_unchanged_evidence_tables_is_read_by_the_compatible_l
     stamp(10);
     rusqlite::Connection::open(scratch.path())
         .expect("open")
-        .execute_batch("ALTER TABLE runner_journal ADD COLUMN extra TEXT")
+        .execute_batch("ALTER TABLE repro_capsules ADD COLUMN extra TEXT")
         .expect("alter");
     refused("an evidence table laid out differently");
 
