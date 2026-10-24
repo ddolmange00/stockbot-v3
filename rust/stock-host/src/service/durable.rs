@@ -717,7 +717,8 @@ impl DurableExecution {
         }
         let deleted = self.writer.write_transaction(|tx| {
             let truths = prune_truth_receipts(tx, cutoff, RECEIPT_PRUNE_CHUNK)?;
-            let left = RECEIPT_PRUNE_CHUNK.saturating_sub(u32::try_from(truths).unwrap_or(u32::MAX));
+            let left =
+                RECEIPT_PRUNE_CHUNK.saturating_sub(u32::try_from(truths).unwrap_or(u32::MAX));
             Ok(truths + prune_chain_receipts(tx, cutoff, left)?)
         })?;
         if deleted < RECEIPT_PRUNE_CHUNK as usize {
@@ -1382,7 +1383,8 @@ fn prune_chain_receipts(
     cutoff_ns: i64,
     limit: u32,
 ) -> std::result::Result<usize, DomainError> {
-    const TERMINAL: &str = "json_extract(i.record_json,'$.state') IN ('FILLED','CANCELLED','REJECTED')";
+    const TERMINAL: &str =
+        "json_extract(i.record_json,'$.state') IN ('FILLED','CANCELLED','REJECTED')";
     let mut deleted = 0_usize;
     for (class, order_of) in [
         // The intent id is the rest of the key.

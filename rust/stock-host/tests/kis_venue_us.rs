@@ -523,6 +523,59 @@ fn us_cash_is_read_from_the_us_answers_in_dollars_at_four_places() {
     assert_eq!(cash.quality, Quality::Missing);
 }
 
+/// FIX-1025 A10: each balance row names the runner's instrument its product code is — a class
+/// share as KIS spells it (`BRK/B`) is `US:BRK.B` — a code of no declared instrument names none
+/// (so the answer states no zero for anyone), and an instrument execd sent an order for at or
+/// after the answer is listed `active_after`: no holding of it is claimed from that answer.
+#[test]
+fn balance_rows_name_their_instrument_and_a_send_since_the_answer_claims_none() {
+    let io = FakeIo::default();
+    io.healthy_us(AT, "10000.00", "10000.00", "AAPL", 84);
+    {
+        let mut state = io.state();
+        let rows = &mut state.cache.balance.as_mut().unwrap().value.holdings;
+        let mut class = rows[0].clone();
+        class.pdno = "BRK/B".to_string();
+        class.hldg_qty = Some(2);
+        let mut other = rows[0].clone();
+        other.pdno = "TSLA".to_string();
+        rows.push(class);
+        rows.push(other);
+    }
+    let mut venue = us_paper_venue(&io, ACCOUNT_US, &[(AAPL, "NASD")], &["AAPL", "BRK.B"]);
+    let balance = venue.cash_observation(AT + 1_000_000_000).balance.unwrap();
+    let named: Vec<_> = balance
+        .holdings
+        .iter()
+        .map(|row| (row.symbol.as_str(), row.instrument_id.as_deref()))
+        .collect();
+    assert_eq!(
+        named,
+        vec![
+            ("AAPL", Some(AAPL)),
+            ("BRK/B", Some("US:BRK.B")),
+            ("TSLA", None)
+        ]
+    );
+    assert_eq!(balance.holding_qty(AAPL), Some(84));
+    assert_eq!(balance.holding_qty("US:BRK.B"), Some(2));
+    assert_eq!(
+        balance.holding_qty(KO),
+        None,
+        "a row naming no declared instrument: the answer cannot say KO is none"
+    );
+    assert!(balance.active_after.is_empty());
+
+    let order = limit_buy("us-buy-a10", 3, "187.23");
+    venue.admit(&order, Purpose::Add).unwrap();
+    io.push_answer(accepted("0030138299"));
+    let _ = venue.submit(&order, AT + 2_000_000_000);
+    let balance = venue.cash_observation(AT + 3_000_000_000).balance.unwrap();
+    assert_eq!(balance.active_after, vec![AAPL.to_string()]);
+    assert_eq!(balance.holding_qty(AAPL), None, "sent since the answer");
+    assert_eq!(balance.holding_qty("US:BRK.B"), Some(2));
+}
+
 /// FIX-1025 A4/A5: the US present balance's account block (`VTRP6504R` `output3`) travels
 /// verbatim — its currency is not stated by the official example, so it is no dollar total —
 /// the day's bought and sold dollars are today's order rows' `ft_ccld_amt3` by side, and the
