@@ -1,8 +1,14 @@
 /** 시스템 › 상태판(FIX-1025 E14) — 프로세스 · 마지막 자료 시각 · 배치 작업 줄은 서버 값 그대로, 글에 코드 없음. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { fixtureTopic } from '../../fixtures/index';
+import { parseDataHealth } from '../../data/stage6';
 import type { RuntimeHealthData } from '../../data/runtime';
 import type { DataHealthData, JobsBlock } from '../../data/stage6';
 import { age, boardSummary, jobRows, processRows, span, timeRows, uptime } from './status';
+
+vi.hoisted(() => {
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined, removeItem: () => undefined });
+});
 
 const NOW = Date.parse('2026-10-19T09:45:47Z');
 
@@ -147,6 +153,18 @@ describe('배치 작업', () => {
     for (const r of rows) expect(`${r.name} ${r.state} ${r.note ?? ''}`).not.toMatch(CODE);
     const sum = boardSummary([], rows);
     expect([sum.jobsFailed, sum.jobsBroken]).toEqual([1, 1]);
+  });
+});
+
+describe('배치 작업 — Rust 생산자 골든', () => {
+  it('작업 기록 셋(깨짐 · 실행 중 · 정상)이 가드를 지나 그대로 줄이 된다', () => {
+    const jobs = parseDataHealth(fixtureTopic('a', 'systemData')).data.jobs!;
+    expect(jobs.dirs.map((d) => d.status)).toEqual(['OK']);
+    expect(jobRows(jobs).map((r) => [r.name, r.state])).toEqual([
+      ['읽지 못한 작업 기록 1', '기록을 읽지 못함'],
+      ['데스크 구획 갱신', '실행 중'],
+      ['국장 일봉 적재', '정상 끝남'],
+    ]);
   });
 });
 

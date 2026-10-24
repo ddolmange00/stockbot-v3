@@ -1146,7 +1146,10 @@ fn system_repo() -> (Temp, Temp) {
                 "label": "데스크 구획 갱신", "started_at": "2026-09-25T14:55:00+09:00",
                 "finished_at": null, "exit_code": null}),
     );
-    state.write("health/jobs/STOCK Data broken.json", "{\"schema_version\": \"job_run.v1\"");
+    state.write(
+        "health/jobs/STOCK Data broken.json",
+        "{\"schema_version\": \"job_run.v1\"",
+    );
     state.json(
         "health/stock-stream.json",
         &json!({
@@ -1218,7 +1221,12 @@ fn golden_data_health_and_log_tail() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|row| (row["status"].as_str().unwrap(), row["state"].as_str().unwrap_or("")))
+        .map(|row| {
+            (
+                row["status"].as_str().unwrap(),
+                row["state"].as_str().unwrap_or(""),
+            )
+        })
         .collect();
     assert_eq!(
         jobs,

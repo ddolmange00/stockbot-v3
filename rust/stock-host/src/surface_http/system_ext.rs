@@ -1673,7 +1673,10 @@ fn parse_job_run(bytes: &[u8]) -> Result<Map<String, Value>, JobFault> {
     let body: Value = serde_json::from_slice(bytes)
         .map_err(|error| ("작업 기록을 읽지 못함 — 글 형식이 깨짐", error.to_string()))?;
     let Some(o) = body.as_object() else {
-        return Err(("작업 기록을 읽지 못함 — 기록 한 건의 모양이 아님", body.to_string()));
+        return Err((
+            "작업 기록을 읽지 못함 — 기록 한 건의 모양이 아님",
+            body.to_string(),
+        ));
     };
     let schema = o.get("schema_version").cloned().unwrap_or(Value::Null);
     if schema.as_str() != Some(JOB_RUN) {
@@ -1684,17 +1687,17 @@ fn parse_job_run(bytes: &[u8]) -> Result<Map<String, Value>, JobFault> {
     }
     let task = job_text(o, "task").ok_or(("작업 기록에 작업 이름이 없음", String::new()))?;
     let label = job_text(o, "label").ok_or(("작업 기록에 화면 이름이 없음", String::new()))?;
-    let started = job_instant(o, "started_at")
-        .ok()
-        .flatten()
-        .ok_or((
-            "작업 기록의 시작 시각이 없거나 시간대가 없음",
-            format!("started_at={}", o.get("started_at").unwrap_or(&Value::Null)),
-        ))?;
+    let started = job_instant(o, "started_at").ok().flatten().ok_or((
+        "작업 기록의 시작 시각이 없거나 시간대가 없음",
+        format!("started_at={}", o.get("started_at").unwrap_or(&Value::Null)),
+    ))?;
     let finished = job_instant(o, "finished_at").map_err(|()| {
         (
             "작업 기록의 끝난 시각을 읽지 못함 — 시간대가 없거나 시각이 아님",
-            format!("finished_at={}", o.get("finished_at").unwrap_or(&Value::Null)),
+            format!(
+                "finished_at={}",
+                o.get("finished_at").unwrap_or(&Value::Null)
+            ),
         )
     })?;
     let exit_code = match o.get("exit_code") {
@@ -1727,7 +1730,8 @@ fn parse_job_run(bytes: &[u8]) -> Result<Map<String, Value>, JobFault> {
     row.insert("finished_at".into(), at_us(finished));
     row.insert("exit_code".into(), json!(exit_code));
     if finished.is_none() {
-        let why = "아직 끝난 기록 없음 — 시작 뒤 작업 래퍼가 끝을 쓰지 않음(실행 중이거나 도중에 죽음)";
+        let why =
+            "아직 끝난 기록 없음 — 시작 뒤 작업 래퍼가 끝을 쓰지 않음(실행 중이거나 도중에 죽음)";
         row.insert("finished_at_blank_reason".into(), json!(why));
         row.insert("exit_code_blank_reason".into(), json!(why));
     }
@@ -1797,7 +1801,10 @@ fn job_dir(state_dir: &Path) -> (SourceFile, Vec<Value>) {
             )),
             Ok(_) => std::fs::read(&file).map_err(|error| {
                 if is_contention(&error) {
-                    ("작업 기록이 쓰는 중이라 이번에 읽지 못함 — 다음 갱신에 다시 읽음", error.to_string())
+                    (
+                        "작업 기록이 쓰는 중이라 이번에 읽지 못함 — 다음 갱신에 다시 읽음",
+                        error.to_string(),
+                    )
                 } else {
                     ("작업 기록 파일을 열지 못함", error.to_string())
                 }
@@ -1809,7 +1816,14 @@ fn job_dir(state_dir: &Path) -> (SourceFile, Vec<Value>) {
             Err((text, error)) => {
                 let mut row = Map::new();
                 row.insert("status".into(), json!("UNREADABLE"));
-                for key in ["task", "label", "state", "started_at", "finished_at", "exit_code"] {
+                for key in [
+                    "task",
+                    "label",
+                    "state",
+                    "started_at",
+                    "finished_at",
+                    "exit_code",
+                ] {
                     row.insert(key.into(), Value::Null);
                 }
                 row.insert("blank_reason".into(), json!(text));
@@ -2076,7 +2090,10 @@ mod tests {
         ] {
             let (text, _) = job(extra.clone()).unwrap_err();
             assert!(text.contains(words), "{extra}: {text}");
-            assert!(!text.contains("job_run") && !text.contains("exit_code"), "{text}");
+            assert!(
+                !text.contains("job_run") && !text.contains("exit_code"),
+                "{text}"
+            );
         }
         assert!(parse_job_run(b"{not json").unwrap_err().0.contains("깨짐"));
     }
@@ -2087,13 +2104,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let (absent, rows) = jobs_block(std::slice::from_ref(&root));
         assert_eq!(absent["dirs"][0]["status"], "MISSING");
-        assert!(absent["blank_reason"].as_str().unwrap().contains("폴더 없음"));
+        assert!(
+            absent["blank_reason"]
+                .as_str()
+                .unwrap()
+                .contains("폴더 없음")
+        );
         assert!(rows[0].blank_reason.is_some());
         let jobs = root.join("health").join("jobs");
         std::fs::create_dir_all(&jobs).unwrap();
         let (empty, _) = jobs_block(std::slice::from_ref(&root));
         assert_eq!(empty["dirs"][0]["status"], "OK");
-        assert!(empty["blank_reason"].as_str().unwrap().contains("파일이 없음"));
+        assert!(
+            empty["blank_reason"]
+                .as_str()
+                .unwrap()
+                .contains("파일이 없음")
+        );
         std::fs::write(jobs.join("a.json"), b"{").unwrap();
         std::fs::write(jobs.join(".b.json.tmp"), b"{").unwrap();
         let (broken, _) = jobs_block(std::slice::from_ref(&root));
