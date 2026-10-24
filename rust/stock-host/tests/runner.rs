@@ -3382,8 +3382,8 @@ fn the_run_is_sealed_when_its_session_is_over() {
     assert_eq!(late.sealed.len(), 1);
     assert_eq!(late.trials.len(), 1);
     assert_eq!(rig.runner().run_of(ACCOUNT), None);
-    let next = rig.tick(day(15, 41, 0));
-    assert!(next.receipt.is_some(), "the carry forgets the sealed run");
+    // No carry holds the sealed run (FIX-1025 B3): a tick with nothing to apply commits nothing.
+    rig.tick(day(15, 41, 0));
     assert_eq!(
         rig.runner().run_of(ACCOUNT),
         None,
