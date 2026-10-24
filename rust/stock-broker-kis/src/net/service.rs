@@ -931,7 +931,7 @@ fn orders_mark(cache: &mut AccountCache) -> &mut Option<Stamped<String>> {
 }
 
 /// The slot of one answer in the cache.
-type Slot<T> = fn(&mut AccountCache) -> &mut Option<Stamped<T>>;
+type CacheSlot<T> = fn(&mut AccountCache) -> &mut Option<Stamped<T>>;
 /// The failure mark of a read ([`AccountCache::balance_failed`]).
 type Mark = fn(&mut AccountCache) -> &mut Option<Stamped<String>>;
 /// A read with no failure mark of its own.
@@ -941,7 +941,12 @@ const NO_MARK: Option<Mark> = None;
 /// prior, [`AccountCache::as_of`]) and clears its failure `mark`, or puts its
 /// error in `last_error` and the `mark` (the previous answer stays); `false`
 /// when an order preempted it.
-fn keep<T>(shared: &Shared, answer: Result<T, KisError>, slot: Slot<T>, mark: Option<Mark>) -> bool {
+fn keep<T>(
+    shared: &Shared,
+    answer: Result<T, KisError>,
+    slot: CacheSlot<T>,
+    mark: Option<Mark>,
+) -> bool {
     let at_ns = now_ns();
     let mut state = lock(&shared.state);
     let state = &mut *state;
