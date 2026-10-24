@@ -882,13 +882,17 @@ impl Managed {
     }
 
     /// Gives a child that owns no execution state its budget back and makes
-    /// its restart due now; the restart itself is the ordinary one in
-    /// [`Supervisor::supervise_children`] (counted, backoff after its next exit).
-    fn rearm(&mut self) {
+    /// its restart due after `backoff` (`restart_backoff_ms`: a child that died
+    /// may still hold its writer lease until the TTL runs out); the restart
+    /// itself is the ordinary one in [`Supervisor::supervise_children`]. The
+    /// fault that spent the budget is cleared — `STOCKCTL_CHILD_REARMED` /
+    /// `STOCKCTL_RESTART_REQUESTED` already said it.
+    fn rearm(&mut self, backoff: Duration) {
         self.exhausted = false;
         self.exhausted_at_ns = None;
         self.restarts = 0;
-        self.restart_at = Some(Instant::now());
+        self.fault = None;
+        self.restart_at = Some(Instant::now() + backoff);
     }
 
     /// This child's line in `stockctl.json`'s `degraded_children` while the
@@ -1704,7 +1708,7 @@ impl Supervisor {
                         "fault": service.fault,
                     })
                 );
-                service.rearm();
+                service.rearm(backoff);
             }
             // An adopted execd: brought back by running its task again, under
             // the same budget. For the live execd a spent budget only stops
@@ -1867,7 +1871,8 @@ impl Supervisor {
     /// ([`restart_request_path`], FIX-1025 F5) while serving: one restart of a
     /// child that owns no execution state, without restarting the stack. Up, it
     /// is sent `STOP` with its budget given back, and the ordinary restart path
-    /// brings it back; down or exhausted, it is re-armed and started now. A
+    /// brings it back; down or exhausted, it is re-armed (started after the
+    /// restart backoff). A
     /// request for execd or the runtime is removed and refused: those restart
     /// only by an operator's command. The file's text (who asked) is logged,
     /// never interpreted; the file is removed before anything is done, so one
@@ -1878,6 +1883,7 @@ impl Supervisor {
         }
         let state_dir = self.state_dir.clone();
         let booted_ns = self.started_at_ns;
+        let backoff = Duration::from_millis(self.config.restart_backoff_ms);
         for service in &mut self.services {
             let path = restart_request_path(&state_dir, service.child);
             let Ok(body) = std::fs::read_to_string(&path) else {
@@ -1943,7 +1949,7 @@ impl Supervisor {
                 service.restarts = 0;
                 service.send(&Request::Stop);
             } else {
-                service.rearm();
+                service.rearm(backoff);
             }
         }
     }
@@ -3075,11 +3081,18 @@ mod tests {
         assert_eq!(degraded.exhausted_at_ns, Some(now - rest_ns - 1));
 
         let surface = &mut supervisor.services[2];
-        surface.rearm();
+        surface.fault = Some("STOCK_SURFACE exited".to_owned());
+        surface.rearm(Duration::from_millis(31_000));
         assert!(!surface.exhausted);
         assert_eq!(surface.exhausted_at_ns, None);
         assert_eq!(surface.restarts, 0);
-        assert!(surface.restart_at.is_some_and(|at| at <= Instant::now()));
+        assert_eq!(surface.fault, None);
+        assert!(
+            surface
+                .restart_at
+                .is_some_and(|at| at > Instant::now() + Duration::from_secs(30)),
+            "the lease backoff is kept"
+        );
         supervisor.release();
     }
 
