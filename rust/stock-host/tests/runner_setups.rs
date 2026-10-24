@@ -2553,7 +2553,7 @@ fn d3_ladder_fixed_at_discovery_never_adds_below() {
 /// 9 600 with the scenario's ATR read back from its cushion (X 9 500 − H
 /// 9 300 = 0.5 ATR → ATR 400): 9 600 is 100 under 9 700, nearer than 0.5 ATR,
 /// so it goes; money 2:1 on the two left (the planner's `PROFILE_LADDER_WEIGHTS` 2:1:1 over the
-/// package's declared 1:2:2, lead 2026-10-22), sized by L = 4 % of the base × the card's grade
+/// package's declared 1:2:2, lead 2026-10-22; 정민님 2026-10-25 "1차 비중은 2:1:1"), sized by L = 4 % of the base × the card's grade
 /// step (score rule .8: the fixture's readings score C, × 0.75 = 3 %), under
 /// the profile's 30 % notional cap (which binds at this narrow stop); the plan
 /// is frozen DECLARED_RISING, the entry buys the most, and nothing is added

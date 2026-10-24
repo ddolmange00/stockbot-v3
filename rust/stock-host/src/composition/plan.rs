@@ -134,7 +134,9 @@
 //! A pair a `SWING_PM_V5` ladder profile governs in the account's market
 //! (`plan/impl/STR-31-setups.md` v1.15 §4 'C3 profile', 정민님 2026-10-12 —
 //! first C3 in KR) is sized by [`size_profile_ladder`] instead: the same
-//! prices, money weights (C3 1:2:2, quantities rising downwards), the planned
+//! prices, money weights (2:1:1, leg 1 the largest — [`PROFILE_LADDER_WEIGHTS`],
+//! 정민님 2026-10-25 "1차 비중은 2:1:1"; the packages' declared 1:2:2 is replaced
+//! here), the planned
 //! loss `L` = the base × `loss_pct` in place of the 1R — no §5-3 axis, no
 //! reward/risk, no macro dial — within the profile's notional cap and ADV 1 %,
 //! gate 4 at the profile's stop-width cap. The ATR of the leg-gap rule is the
@@ -5572,9 +5574,10 @@ fn size_profile_ladder(
 
 /// The profile ladder's money per leg, top to bottom (lead 2026-10-22, 정민님 '이기면 조금, 지면
 /// 크게'): 2:1:1 — leg 1 carries the most, so a price that runs without pulling back has the
-/// larger part bought. It replaces the packages' declared 1:2:2 in the planner (the packages
-/// keep their text and version: S04/S12 own open lots); a package declaring fewer legs keeps its
-/// count.
+/// larger part bought (정민님 2026-10-25 "1차 비중은 2:1:1", FIX-1025 O5). It replaces the
+/// packages' declared 1:2:2 in the planner (the packages keep their text and version: S04/S12
+/// own open lots; their next versions declare `[2, 1, 1]`, FIX-1025 C6(d)); a package declaring
+/// fewer legs keeps its count.
 pub const PROFILE_LADDER_WEIGHTS: [u32; 3] = [2, 1, 1];
 
 /// [`PROFILE_LADDER_WEIGHTS`] cut to the legs `declared` states.

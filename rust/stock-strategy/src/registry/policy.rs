@@ -1370,7 +1370,8 @@ fn swing_pm_v5_defaults() -> Vec<(&'static str, toml::Value)> {
         // 첫 적용 C3 (정민님 "첫 적용은 C3"), 국장만(리드 결정 7).
         ("ladder_profile_pairs", texts(&["C3_SMA50_FIRST_TOUCH:T4"])),
         ("ladder_profile_markets", texts(&["KR"])),
-        // 정민님 "-15프로쯤에 물량 두배로 2차매수" → 금액 1:2:2.
+        // 정민님 "-15프로쯤에 물량 두배로 2차매수" → 금액 1:2:2 (the V5 default, frozen: the
+        // planner sizes 2:1:1 whatever is declared — host `PROFILE_LADDER_WEIGHTS`, 2026-10-25).
         (
             "ladder_profile_amount_weights",
             toml::Value::Array(vec![integer(1), integer(2), integer(2)]),

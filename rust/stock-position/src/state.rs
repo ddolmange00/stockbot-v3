@@ -1593,7 +1593,8 @@ pub struct PlannedLadder {
 /// `STRATEGY.md` §4-1/§5-2 hold the ladder to non-increasing quantities (a
 /// deeper leg never buys more). A ladder profile (`STRATEGY.md` §4-1 사다리
 /// 프로필, `plan/impl/STR-31-setups.md` v1.15 — 정민님 2026-10-12, C3 money
-/// 1:2:2) buys more on the way down by design, every price, quantity and the
+/// 1:2:2 then; the planner sizes 2:1:1 since 10-22, 정민님 2026-10-25) may buy more on
+/// the way down by design, every price, quantity and the
 /// planned loss fixed before the first fill; its plan is frozen
 /// `DeclaredRising`, which skips the quantity-order check **only** — prices
 /// still strictly descend and the committed risk stays within the frozen

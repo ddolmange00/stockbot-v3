@@ -116,7 +116,10 @@
 //!
 //! A pair a `SWING_PM_V5` ladder profile governs (정민님 2026-10-12, first C3
 //! in KR) buys the same prices as the setup ladder, but by **money weights**
-//! (C3 = 1:2:2, the lower legs the larger) and sized by a **planned loss L**
+//! (the profile's `amount_weights`; the host planner sizes every profile ladder 2:1:1 — leg 1
+//! the largest, `PROFILE_LADDER_WEIGHTS`, 정민님 2026-10-25 — whatever a package declares; the
+//! packages' `[1, 2, 2]` of 10-12, the lower legs the larger, move in their next versions) and
+//! sized by a **planned loss L**
 //! instead of the 1R:
 //!
 //! ```text
