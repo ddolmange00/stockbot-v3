@@ -113,6 +113,28 @@ CREATE TRIGGER IF NOT EXISTS deployment_member_no_delete
   BEFORE DELETE ON deployment_member
   BEGIN SELECT RAISE(ABORT, 'deployment_member is immutable'); END;
 
+-- Older versions a revision keeps loaded beside a strategy's member, each `NO_NEW`
+-- (FIX-1025 C6(c), owner 2026-10-25): a version that still owns open lots or
+-- candidates when its strategy is re-versioned manages them on its own rules and
+-- discovers nothing, while the member — the version new work uses — takes the new
+-- entries. A held row names a package of the same strategy as one of the
+-- revision's members, never the member's own package (`stock_domain::sqlite::
+-- registry::activate_cas` refuses otherwise). Additive and empty until the first
+-- such revision: it joins the generation in place, the DDL running on every open.
+CREATE TABLE IF NOT EXISTS deployment_held (
+  revision      INTEGER NOT NULL REFERENCES deployment_set (revision),
+  strategy_id   TEXT    NOT NULL,
+  package_id    TEXT    NOT NULL REFERENCES package_record (package_id),
+  PRIMARY KEY (revision, package_id)
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS deployment_held_no_update
+  BEFORE UPDATE ON deployment_held
+  BEGIN SELECT RAISE(ABORT, 'deployment_held is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS deployment_held_no_delete
+  BEFORE DELETE ON deployment_held
+  BEGIN SELECT RAISE(ABORT, 'deployment_held is immutable'); END;
+
 -- The only mutable row in this file. Moving it is the activation; that single
 -- UPDATE is the compare-and-swap. Its absence means nothing has ever been
 -- activated, which is a distinguishable fact and not revision 0.

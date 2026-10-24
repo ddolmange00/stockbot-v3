@@ -2718,6 +2718,7 @@ fn a_paper_status_line_is_written_on_a_change_and_the_file_at_every_read() {
             quality: stock_domain::quality::Quality::Healthy,
             reason: None,
             balance: None,
+            reads: None,
         };
         observation.balance = Some(
             serde_json::from_value(json!({

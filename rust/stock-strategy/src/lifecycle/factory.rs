@@ -543,6 +543,16 @@ pub enum FactoryRefusal {
         hard_stop: Price,
         cap_ppm: u32,
     },
+    /// V2 under the weekly stop rule (FIX-1025 H1): `E − H` is wider than 1.5 W1 ATR (`bound`) —
+    /// "위험 대비 자리 아님", no entry.
+    #[error(
+        "stop beyond the weekly range: the entry {entry:?} lies more than {bound:?} (1.5 W1 ATR) above the hard stop {hard_stop:?}"
+    )]
+    StopBeyondWeeklyRange {
+        entry: Price,
+        hard_stop: Price,
+        bound: Price,
+    },
     /// The calendar does not know every day up to the target trading day.
     #[error(
         "the calendar does not know every day up to the 5th trading day after the creation at {created_at_ns}"
@@ -585,6 +595,7 @@ impl FactoryRefusal {
             Self::DegenerateStop { .. } => "DEGENERATE_STOP",
             Self::SetupNotLive { .. } => "SETUP_NOT_LIVE",
             Self::StopTooWide { .. } => "STOP_TOO_WIDE",
+            Self::StopBeyondWeeklyRange { .. } => "SCENARIO_STOP_BEYOND_WEEKLY_RANGE",
             Self::CalendarUnknown { .. } => "CALENDAR_UNKNOWN",
             Self::V2SourceMismatch { .. } => "V2_SOURCE_MISMATCH",
             Self::UnsupportedPlaybook { .. } => "UNSUPPORTED_PLAYBOOK",

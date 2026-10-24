@@ -401,6 +401,8 @@ pub(crate) fn desk_patterns(
             market,
             last_price,
             atr_14,
+            // FIX-1025 H1: no W1 ATR read here (a weekly-rule package's bound is recorded unknown).
+            atr_w1: None,
             source: V2Source::Setup {
                 entry,
                 invalidation,

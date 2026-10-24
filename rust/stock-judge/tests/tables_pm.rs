@@ -94,6 +94,8 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
             ("held_brk_setup_fired", pattern("FFFFFFFFFTT")),
             // FLOW-1018 §1-7 '프로필': every playbook lot here is a swing lot.
             ("profile_swing", pattern("FFFTFTTTTTT")),
+            // FIX-1025 H4: every lot here has its legs done (the support raise may fire).
+            ("legs_done", pattern(all)),
             ("profile_day", pattern("FFFFFFFFFFF")),
             (
                 "d1_close",
@@ -397,6 +399,7 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
 /// | profile_swing | F | F | F | T | T | F | T |
 /// | pm_variant_mom | T | F | F | F | F | F | F |
 /// | legs_done | T | T | F | T | T | — | — |
+/// | price_over_entry_plus_1atr | F | F | T | F | F | — | — |
 /// | trail_swing_low_known | T | T | F | F | F | — | — |
 /// | day_trail_started | F | T | F | — | — | — | — |
 /// | day_structure_over_be | F | T | F | — | — | — | — |
@@ -427,6 +430,7 @@ fn the_profile_rows_follow_the_traced_subjects() {
             ("profile_swing", pattern("FFFTTFT")),
             ("pm_variant_mom", pattern("TFFFFFF")),
             ("legs_done", pattern("TTFTT--")),
+            ("price_over_entry_plus_1atr", pattern("FFTFF--")),
             ("trail_swing_low_known", pattern("TTFFF--")),
             ("day_trail_started", pattern("FTF----")),
             ("day_structure_over_be", pattern("FTF----")),
@@ -496,4 +500,79 @@ fn the_profile_rows_follow_the_traced_subjects() {
     // 6: the same add on a swing lot - asked.
     assert_eq!(independent_rows(&out[6]), ["b5_pull"]);
     assert!(out[6].refusals.is_empty());
+}
+
+/// FIX-1025 H4 (정민님 2026-10-25, APA 10-23): a raise that can land inside the planned legs'
+/// band waits until the legs are done or the price stands one D1 ATR over the average.
+///
+/// | atom | 0 day | 1 day | 2 swing | 3 swing | 4 support | 5 support |
+/// |---|---|---|---|---|---|---|
+/// | profile_day / profile_swing | T / F | T / F | F / T | F / T | F / T | F / T |
+/// | legs_done | F | F | F | F | F | T |
+/// | price_over_entry_plus_1atr | F | T | F | T | F | F |
+/// | trail_swing_low_known · day_structure_over_be | T · T | T · T | — | — | — | — |
+/// | day_surge_seen · day_climax_seen | T · T | T · T | — | — | — | — |
+/// | band_breakout_floor_known | — | — | T | T | — | — |
+/// | the support-confirmed true break-even | — | — | — | — | T | T |
+#[test]
+fn a_raise_into_the_unfilled_legs_waits_for_the_legs_or_one_atr() {
+    let catalogue = catalogue();
+    let table = Table::<Pm>::load(PM, &catalogue, &Spelled).expect("pm");
+    let subjects: Vec<Subject<Pm>> = (0..6)
+        .map(|_| Subject {
+            state: PmState::Live,
+            event: Some("bar".to_owned()),
+        })
+        .collect();
+    let support = "----TT";
+    let columns = ColumnInput::new(
+        6,
+        [
+            ("playbook_lot", pattern("TTTTTT")),
+            ("human_manual_lot", pattern("FFFFFF")),
+            ("pb_risk_defined", pattern("TTTTTT")),
+            ("profile_day", pattern("TTFFFF")),
+            ("profile_swing", pattern("FFTTTT")),
+            ("pm_variant_mom", pattern("FFFFFF")),
+            ("legs_done", pattern("FFFFFT")),
+            ("price_over_entry_plus_1atr", pattern("FTFTFF")),
+            ("trail_swing_low_known", pattern("TT----")),
+            ("day_structure_over_be", pattern("TT----")),
+            ("day_trail_started", pattern("FF----")),
+            ("day_surge_seen", pattern("TT----")),
+            ("day_climax_seen", pattern("TT----")),
+            ("band_breakout_floor_known", pattern("--TT--")),
+            ("tp1_guard_or_waived", pattern("--FF--")),
+            ("protected_zone_frozen", pattern(support)),
+            ("m5_reclaim_protected", pattern(support)),
+            ("zone_raise_gt_stop", pattern(support)),
+            ("zone_raise_ge_true_be", pattern(support)),
+            (
+                "trigger_close",
+                Column::Number(vec![None, None, None, None, num(105), num(105)]),
+            ),
+            (
+                "protected_zone_hi",
+                Column::Number(vec![None, None, None, None, num(102), num(102)]),
+            ),
+        ],
+    )
+    .expect("columns");
+    let input = MatrixInput {
+        columns,
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &table.predicates()).expect("atoms");
+    let out = decide_batch(&table, &subjects, &atoms).expect("decided");
+    // 0: a day lot, legs unfilled, the price under one ATR over the average: the break-evens and
+    // the climax low wait.
+    assert!(independent_rows(&out[0]).is_empty(), "{:?}", out[0]);
+    // 1: the same lot one ATR up: they raise.
+    assert_eq!(independent_rows(&out[1]), ["b8be", "b8s", "b10d"]);
+    // 2/3: a swing lot's band floor - waits, then raises.
+    assert!(independent_rows(&out[2]).is_empty(), "{:?}", out[2]);
+    assert_eq!(independent_rows(&out[3]), ["b9_band"]);
+    // 4/5: the support-confirmed break-even - waits with legs unfilled, raises once they are done.
+    assert!(independent_rows(&out[4]).is_empty(), "{:?}", out[4]);
+    assert_eq!(independent_rows(&out[5]), ["b1s_true"]);
 }

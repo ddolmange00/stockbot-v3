@@ -34,7 +34,8 @@
 //!   has open lots (`open_positions`, `qty_raw <> 0`, or a lot its management
 //!   still holds — `position_state` not `CLOSED`, an entry still working before
 //!   its first fill) or open candidates (`candidate_record`,
-//!   `state <> 'CLOSED'`) is [`PackagesError::OpenOwners`];
+//!   `state <> 'CLOSED'`) on a package the proposed set no longer loads — its
+//!   member or a version it holds beside it — is [`PackagesError::OpenOwners`];
 //! * a package that any revision ever deployed as `RETIRED` cannot be deployed
 //!   `ACTIVE` or `NO_NEW` again ([`PackagesError::RetiredTerminal`]): `RETIRED`
 //!   is terminal (IMP-30 §6, `migrations/registry.sql`), and a new version is a
@@ -50,19 +51,21 @@
 //! strategy, scenario and PM version it entered under; an open candidate
 //! keeps its pin and lifecycle — a new package is never applied to it
 //! silently, and `NO_NEW` still expires it (`plan/S8.md` "상태 있는 모듈은 어떤
-//! 시점에 교체 가능한가"). This registry deploys one package per strategy and
-//! refuses to re-version a strategy that still owns open candidates or lots
-//! (the membership gates above), so the handover it supports is the drain:
+//! 시점에 교체 가능한가"). A revision deploys one package per strategy as its
+//! member — the version new work uses — and may hold older versions of it
+//! `NO_NEW` beside an `ACTIVE` member (FIX-1025 C6(c), owner 2026-10-25), so a
+//! strategy that still owns open lots or candidates hands over in one revision:
 //!
 //! 1. register the new version (`register`);
-//! 2. the old version `NO_NEW` (`activate <strategy>@<old>=NO_NEW …`): it
-//!    discovers nothing, its candidates expire at their Horizon, its lots run
-//!    to their exits on their own pins;
-//! 3. the runtime runs until [`handover`] shows nothing of the strategy open;
-//! 4. the new version `ACTIVE` (`activate <strategy>@<new> …`), admitted then.
+//! 2. `activate <strategy>@<old>=NO_NEW <strategy>@<new> …`: the new version
+//!    takes the new entries; the old one, held, discovers nothing, its
+//!    candidates expire at their Horizon and its lots run to their exits on
+//!    their own pins and rules;
+//! 3. once [`handover`] shows the held version owns nothing
+//!    ([`HandoverReport::held`]), a later activation leaves it out.
 //!
 //! When the old version owns open candidates and no lot, [`supersede`] is the
-//! shorter path — the explicit event `plan/S8.md` allows for an open
+//! other path — the explicit event `plan/S8.md` allows for an open
 //! candidate, which 대표님 chose on 2026-10-05 for S04 1.3.0 before the first
 //! start. Each open candidate of the old version closes `SUPERSEDED` through
 //! the lifecycle kernel's own transition ([`CandidateRegistry::close`]),
@@ -72,11 +75,9 @@
 //! candidates. Then step 4. A lot is never superseded: it stays on the
 //! version it entered under, so a strategy with an open lot drains.
 //!
-//! [`handover`] states where a deployment stands on these paths. Two others
-//! the canon names are not built and are 대표님's to decide
-//! ([`HandoverReport::owner_decisions`]): the old version `NO_NEW` beside the
-//! new one `ACTIVE` in one set (new discoveries during the drain — a change
-//! to the one-package-per-strategy contract), and an open candidate carried
+//! [`handover`] states where a deployment stands on these paths. One other
+//! the canon names is not built and is 대표님's to decide
+//! ([`HandoverReport::owner_decisions`]): an open candidate carried
 //! over to the new pin with its thesis kept (re-pinned after its thesis,
 //! expiry and reservations are checked). It reads the file at this build's
 //! generation only ([`PackagesError::SchemaGeneration`] otherwise): a runtime
@@ -184,12 +185,21 @@ const OPEN_LOTS: &str = "SELECT count(*) FROM (\
       WHERE json_extract(state_json, '$.pin.management_owner_strategy') = ?1 \
         AND json_extract(state_json, '$.phase') IS NOT 'CLOSED')";
 
-/// Open candidates of one strategy, of any version: `candidate_record` rows that
-/// are not `CLOSED` (a closed candidate is final and cannot be revived).
-const OPEN_CANDIDATES: &str =
-    "SELECT count(*) FROM candidate_record WHERE strategy_id = ?1 AND state <> 'CLOSED'";
+/// The lots [`OPEN_LOTS`] counts, each row with the package hash its pin names (`NULL` when
+/// the managed row's pin names none): a lot held in both tables answers twice.
+const OPEN_LOT_PINS: &str = "SELECT position_id, package_hash FROM open_positions \
+      WHERE management_owner_strategy = ?1 AND qty_raw <> 0 \
+     UNION ALL \
+     SELECT position_id, json_extract(state_json, '$.pin.package_hash') FROM position_state \
+      WHERE json_extract(state_json, '$.pin.management_owner_strategy') = ?1 \
+        AND json_extract(state_json, '$.phase') IS NOT 'CLOSED'";
 
-/// [`OPEN_CANDIDATES`] by pinned version, state and entry state, with the
+/// Open candidates of one strategy (`candidate_record` rows that are not `CLOSED` — a closed
+/// candidate is final and cannot be revived), by the version they are pinned to.
+const OPEN_CANDIDATE_VERSIONS: &str = "SELECT strategy_version, count(*) FROM candidate_record \
+     WHERE strategy_id = ?1 AND state <> 'CLOSED' GROUP BY strategy_version";
+
+/// A strategy's open candidates by pinned version, state and entry state, with the
 /// oldest discovery of each group.
 const OPEN_CANDIDATE_GROUPS: &str = "SELECT strategy_version, state, coalesce(entry_state, ''), \
      count(*), min(created_at_ns) FROM candidate_record WHERE strategy_id = ?1 \
@@ -569,9 +579,14 @@ pub struct MemberView {
     pub state: String,
     /// Content address of the deployed package.
     pub package_hash: String,
+    /// An older version the revision holds `NO_NEW` beside its strategy's member (FIX-1025
+    /// C6(c)); printed only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
-/// One deployment revision and its members, in `strategy_id` order.
+/// One deployment revision and its members, in `strategy_id` order, then the versions it holds
+/// beside them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DeploymentView {
     /// The revision.
@@ -615,6 +630,9 @@ pub struct HandoverReport {
     pub active_revision: Option<u64>,
     /// The strategy's member of it, when it has one.
     pub current: Option<MemberView>,
+    /// The older versions of the strategy the revision holds `NO_NEW` beside its member, each
+    /// with what it still owns: one that owns nothing can leave the set.
+    pub held: Vec<HeldVersion>,
     /// The strategy's open candidates, any version.
     pub open_candidates: Vec<OpenCandidateGroup>,
     /// The strategy's open lots.
@@ -629,6 +647,19 @@ pub struct HandoverReport {
     pub alternatives: Vec<String>,
     /// What the canon leaves to 대표님 (module doc).
     pub owner_decisions: Vec<String>,
+}
+
+/// One older version a revision holds beside its strategy's member ([`HandoverReport::held`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HeldVersion {
+    /// `strategy_id@version`.
+    pub strategy: String,
+    /// Content address of the held package.
+    pub package_hash: String,
+    /// Open lots pinned to it.
+    pub open_lots: u64,
+    /// Open candidates pinned to its version.
+    pub open_candidates: u64,
 }
 
 /// Whether [`register`] wrote a package or found it already recorded.
@@ -880,12 +911,14 @@ pub fn activate(
             "activate needs at least one <strategy_id>@<version>[=STATE]".to_owned(),
         ));
     }
+    // One package per strategy, or an older version held NO_NEW beside an ACTIVE one: the
+    // draft decides the pairing (`DeploymentSetDraft::insert`).
     let mut named = BTreeSet::new();
     for member in members {
-        if !named.insert(member.package.strategy_id.as_str()) {
+        if !named.insert(&member.package) {
             return Err(PackagesError::Usage(format!(
-                "{} is named twice; the set deploys one package per strategy",
-                member.package.strategy_id
+                "{} is named twice",
+                member.package
             )));
         }
     }
@@ -902,6 +935,7 @@ pub fn activate(
                 version: member.package.version.clone(),
                 package_id: record.package_id,
                 state: store::runtime_state_code(member.state).to_owned(),
+                held: false,
             });
             verified.push((package, member.state));
         }
@@ -942,7 +976,7 @@ pub fn list(state_dir: &Path) -> Result<ListReport, PackagesError> {
 }
 
 /// Reads, without claiming anything, what stands between the active set and
-/// `target` for its strategy and the drain's next steps (module doc,
+/// `target` for its strategy and the handover's next steps (module doc,
 /// "Handing a strategy to a new version"). A running platform can be read.
 pub fn handover(state_dir: &Path, target: &PackageRef) -> Result<HandoverReport, PackagesError> {
     let conn = inspect(&existing_database(state_dir)?)?;
@@ -956,7 +990,7 @@ pub fn handover(state_dir: &Path, target: &PackageRef) -> Result<HandoverReport,
     };
     let current = members
         .iter()
-        .find(|member| member.strategy_id == target.strategy_id);
+        .find(|member| member.strategy_id == target.strategy_id && !member.held);
     let open_candidates = {
         let mut statement = conn.prepare(OPEN_CANDIDATE_GROUPS).map_err(storage)?;
         let rows = statement
@@ -974,15 +1008,48 @@ pub fn handover(state_dir: &Path, target: &PackageRef) -> Result<HandoverReport,
     };
     let open_lots = count(&conn, OPEN_LOTS, &target.strategy_id)?;
     let candidates: u64 = open_candidates.iter().map(|group| group.count).sum();
+    let lots = lots_by_package(&conn, &target.strategy_id)?;
+    let held: Vec<HeldVersion> = members
+        .iter()
+        .filter(|member| member.strategy_id == target.strategy_id && member.held)
+        .map(|member| HeldVersion {
+            strategy: format!("{}@{}", member.strategy_id, member.version),
+            package_hash: member.package_id.clone(),
+            open_lots: lots
+                .get(&Some(member.package_id.clone()))
+                .copied()
+                .unwrap_or(0),
+            open_candidates: open_candidates
+                .iter()
+                .filter(|group| group.version == member.version)
+                .map(|group| group.count)
+                .sum(),
+        })
+        .collect();
     let others: Vec<String> = members
         .iter()
         .filter(|member| member.strategy_id != target.strategy_id)
         .map(|member| format!("{}@{}={}", member.strategy_id, member.version, member.state))
         .collect();
-    let set = |member: String| {
-        let mut tokens = vec![member];
-        tokens.extend(others.iter().cloned());
-        tokens.join(" ")
+    // The target's own held versions stay in a proposed set while they still own something.
+    // What the member's own version owns: the strategy's open lots and candidates less the
+    // held versions' (a lot whose pin names no package counts as the member's).
+    let own_lots = open_lots.saturating_sub(held.iter().map(|version| version.open_lots).sum());
+    let own_candidates =
+        candidates.saturating_sub(held.iter().map(|version| version.open_candidates).sum());
+    let keep: Vec<String> = held
+        .iter()
+        .filter(|version| {
+            version.strategy != target.to_string()
+                && (version.open_lots != 0 || version.open_candidates != 0)
+        })
+        .map(|version| format!("{}=NO_NEW", version.strategy))
+        .collect();
+    let set = |tokens: Vec<String>| {
+        let mut all = tokens;
+        all.extend(keep.iter().cloned());
+        all.extend(others.iter().cloned());
+        all.join(" ")
     };
     let revision = active.unwrap_or(0);
     let mut blocked_by = Vec::new();
@@ -1001,50 +1068,47 @@ pub fn handover(state_dir: &Path, target: &PackageRef) -> Result<HandoverReport,
                 member.state
             ));
         }
-        Some(member) if candidates > 0 || open_lots > 0 => {
+        Some(member) if own_candidates > 0 || own_lots > 0 => {
             blocked_by.push(format!(
-                "OPEN_OWNERS: {}@{} still owns {candidates} open candidate(s) and {open_lots} open lot(s)",
+                "OPEN_OWNERS: {}@{} still owns {own_candidates} open candidate(s) and {own_lots} \
+                 open lot(s) — {target} alone would leave them without their package",
                 member.strategy_id, member.version
             ));
-            if member.state != store::runtime_state_code(RuntimeState::NoNew) {
-                steps.push(format!(
-                    "stockctl packages activate <state-dir> {} --expected-revision {revision}  \
-                     (the old version NO_NEW: no new discovery; what is open runs out on its pin)",
-                    set(format!("{}@{}=NO_NEW", member.strategy_id, member.version))
-                ));
-            }
             steps.push(format!(
-                "run the runtime until `stockctl packages handover` shows no open candidate (each \
-                 expires at its Horizon) and no open lot of {} — a runtime start is 대표님's \
-                 approval",
-                member.strategy_id
+                "stockctl packages activate <state-dir> {} --expected-revision {revision}  (the old \
+                 version held NO_NEW beside the new one: what it owns keeps its rules and it \
+                 discovers nothing; {target} takes the new entries)",
+                set(vec![
+                    format!("{}@{}=NO_NEW", member.strategy_id, member.version),
+                    target.to_string(),
+                ])
             ));
-            steps.push(format!(
-                "stockctl packages activate <state-dir> {} --expected-revision <the revision then>",
-                set(target.to_string())
-            ));
-            if open_lots == 0
-                && open_candidates
-                    .iter()
-                    .all(|group| group.version == member.version)
+            let kept: BTreeSet<&str> = held
+                .iter()
+                .filter_map(|version| version.strategy.split_once('@').map(|(_, v)| v))
+                .collect();
+            if own_lots == 0
+                && open_candidates.iter().all(|group| {
+                    group.version == member.version || kept.contains(group.version.as_str())
+                })
             {
                 alternatives.push(format!(
                     "stockctl packages supersede <state-dir> {}@{} --by {}, then stockctl \
                      packages activate <state-dir> {} --expected-revision {revision}  (no lot is \
-                     open: the {candidates} open candidate(s) close SUPERSEDED, linked to \
+                     open: the {own_candidates} open candidate(s) close SUPERSEDED, linked to \
                      {target}, which discovers its own; refused while one has an entry past its \
                      trigger or the runtime holds a working order)",
                     member.strategy_id,
                     member.version,
                     target.version,
-                    set(target.to_string())
+                    set(vec![target.to_string()])
                 ));
             }
         }
         _ => {
             steps.push(format!(
                 "stockctl packages activate <state-dir> {} --expected-revision {revision}",
-                set(target.to_string())
+                set(vec![target.to_string()])
             ));
         }
     }
@@ -1056,20 +1120,19 @@ pub fn handover(state_dir: &Path, target: &PackageRef) -> Result<HandoverReport,
             strategy: format!("{}@{}", member.strategy_id, member.version),
             state: member.state.clone(),
             package_hash: member.package_id.clone(),
+            held: false,
         }),
+        held,
         open_candidates,
         open_lots,
         blocked_by,
         steps,
         alternatives,
         owner_decisions: vec![
-            "NOT_READY: the old version NO_NEW beside the new one ACTIVE in one set (new \
-             discoveries during the drain) — the registry deploys one package per strategy"
-                .to_owned(),
             "NOT_READY: an open candidate carried over to the new pin with its thesis kept \
              (re-pinned after its thesis, expiry and reservations are checked — plan/S8.md) — \
-             `supersede` closes the old version's open candidates SUPERSEDED instead, and the \
-             new version discovers its own"
+             the old version held NO_NEW keeps its candidates on its own pin until they expire, \
+             or `supersede` closes them SUPERSEDED, and the new version discovers its own"
                 .to_owned(),
         ],
     })
@@ -1307,12 +1370,14 @@ enum Plan {
     },
 }
 
-/// One member of a revision, joined to its registered row.
+/// One member of a revision — or a version it holds beside one — joined to its registered row.
 struct Deployed {
     strategy_id: String,
     version: String,
     package_id: String,
     state: String,
+    /// Held `NO_NEW` beside the strategy's member ([`registry::held_of`]).
+    held: bool,
 }
 
 /// Reads the host clock for this module.
@@ -1529,10 +1594,10 @@ fn current_members(
 
 /// The membership gates: what the move from `current` to `proposed` would
 /// strand or revive.
-fn membership(
+fn membership<'a>(
     conn: &Connection,
-    current: &[Deployed],
-    proposed: &[Deployed],
+    current: &'a [Deployed],
+    proposed: &'a [Deployed],
 ) -> Result<(), PackagesError> {
     let retired = store::runtime_state_code(RuntimeState::Retired);
     for member in proposed.iter().filter(|member| member.state != retired) {
@@ -1553,23 +1618,55 @@ fn membership(
             });
         }
     }
-    for held in current {
-        let change = match proposed
-            .iter()
-            .find(|member| member.strategy_id == held.strategy_id)
-        {
-            None => "is dropped by the proposed set".to_owned(),
-            Some(member) if member.package_id != held.package_id => format!(
+    // A strategy whose loaded packages change keeps every open lot and candidate on a package
+    // the proposed set still loads — its member or a version it holds beside it (FIX-1025
+    // C6(c)); a lot whose pin names no package (or one the set no longer loads) is stranded.
+    let strategies: BTreeSet<&str> = current.iter().map(|m| m.strategy_id.as_str()).collect();
+    for strategy_id in strategies {
+        let loaded = |set: &[Deployed]| -> BTreeSet<String> {
+            set.iter()
+                .filter(|member| member.strategy_id == strategy_id)
+                .map(|member| member.package_id.clone())
+                .collect()
+        };
+        let (before, after) = (loaded(current), loaded(proposed));
+        if before == after {
+            continue;
+        }
+        // The version new work uses: a proposed set names the held one too, unmarked, so the
+        // `ACTIVE` one of two is the member.
+        let active = store::runtime_state_code(RuntimeState::Active);
+        let member_of = |set: &'a [Deployed]| {
+            set.iter()
+                .filter(|member| member.strategy_id == strategy_id && !member.held)
+                .max_by_key(|member| member.state == active)
+        };
+        let change = match (member_of(current), member_of(proposed)) {
+            (_, None) => "is dropped by the proposed set".to_owned(),
+            (Some(held), Some(member)) if member.package_id != held.package_id => format!(
                 "is re-versioned by the proposed set from {} to {}",
                 held.version, member.version
             ),
-            Some(_) => continue,
+            _ => "loses a version it held by the proposed set".to_owned(),
         };
-        let open_lots = count(conn, OPEN_LOTS, &held.strategy_id)?;
-        let open_candidates = count(conn, OPEN_CANDIDATES, &held.strategy_id)?;
+        let versions: BTreeSet<&str> = proposed
+            .iter()
+            .filter(|member| member.strategy_id == strategy_id)
+            .map(|member| member.version.as_str())
+            .collect();
+        let open_lots: u64 = lots_by_package(conn, strategy_id)?
+            .into_iter()
+            .filter(|(hash, _)| hash.as_ref().is_none_or(|hash| !after.contains(hash)))
+            .map(|(_, lots)| lots)
+            .sum();
+        let open_candidates: u64 = candidates_by_version(conn, strategy_id)?
+            .into_iter()
+            .filter(|(version, _)| !versions.contains(version.as_str()))
+            .map(|(_, open)| open)
+            .sum();
         if open_lots != 0 || open_candidates != 0 {
             return Err(PackagesError::OpenOwners {
-                strategy_id: held.strategy_id.clone(),
+                strategy_id: strategy_id.to_owned(),
                 change,
                 open_lots,
                 open_candidates,
@@ -1577,6 +1674,62 @@ fn membership(
         }
     }
     Ok(())
+}
+
+/// A strategy's open lots ([`OPEN_LOTS`]) by the package their pin names: `None` for a lot
+/// whose pin names none, or whose two rows name two (it belongs to no package for certain).
+fn lots_by_package(
+    conn: &Connection,
+    strategy_id: &str,
+) -> Result<BTreeMap<Option<String>, u64>, PackagesError> {
+    let mut statement = conn.prepare(OPEN_LOT_PINS).map_err(storage)?;
+    let rows = statement
+        .query_map(params![strategy_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
+        .map_err(storage)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage)?;
+    let mut pins: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for (position_id, hash) in rows {
+        match pins.entry(position_id) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(hash);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                if *slot.get() != hash {
+                    slot.insert(None);
+                }
+            }
+        }
+    }
+    let mut lots = BTreeMap::new();
+    for pin in pins.into_values() {
+        *lots.entry(pin).or_insert(0_u64) += 1;
+    }
+    Ok(lots)
+}
+
+/// A strategy's open candidates ([`OPEN_CANDIDATE_VERSIONS`]) by the version they are pinned to.
+fn candidates_by_version(
+    conn: &Connection,
+    strategy_id: &str,
+) -> Result<BTreeMap<String, u64>, PackagesError> {
+    let mut statement = conn.prepare(OPEN_CANDIDATE_VERSIONS).map_err(storage)?;
+    let rows = statement
+        .query_map(params![strategy_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(storage)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage)?;
+    rows.into_iter()
+        .map(|(version, open)| {
+            u64::try_from(open)
+                .map(|open| (version, open))
+                .map_err(|_| PackagesError::Storage(DomainError::NumericOverflow))
+        })
+        .collect()
 }
 
 /// One `count(*)` of `sql` for `strategy_id`.
@@ -1855,7 +2008,8 @@ fn refused(error: RegistryError) -> PackagesError {
     }
 }
 
-/// The members of `revision`, each joined to its registered row.
+/// The members of `revision`, then the versions it holds beside them, each joined to its
+/// registered row.
 ///
 /// A revision that was never activated is [`PackagesError::UnknownRevision`];
 /// a member whose package is not registered, or is registered for another
@@ -1887,8 +2041,33 @@ fn deployed(conn: &Connection, revision: u64) -> Result<Vec<Deployed>, PackagesE
                 version: record.version,
                 package_id: member.package_id,
                 state: member.runtime_state,
+                held: false,
             })
         })
+        .chain(
+            registry::held_of(conn, revision)
+                .map_err(PackagesError::Storage)?
+                .into_iter()
+                .map(|row| -> Result<Deployed, PackagesError> {
+                    let record = registry::package_record(conn, &row.package_id)
+                        .map_err(PackagesError::Storage)?
+                        .filter(|record| record.strategy_id == row.strategy_id)
+                        .ok_or_else(|| PackagesError::Corrupt {
+                            reason: format!(
+                                "revision {revision} holds package {} for {}, and no package of \
+                                 that strategy is registered under that id",
+                                row.package_id, row.strategy_id
+                            ),
+                        })?;
+                    Ok(Deployed {
+                        strategy_id: row.strategy_id,
+                        version: record.version,
+                        package_id: row.package_id,
+                        state: store::runtime_state_code(RuntimeState::NoNew).to_owned(),
+                        held: true,
+                    })
+                }),
+        )
         .collect()
 }
 
@@ -1915,6 +2094,7 @@ fn view(revision: u64, members: &[Deployed]) -> DeploymentView {
                 strategy: format!("{}@{}", member.strategy_id, member.version),
                 state: member.state.clone(),
                 package_hash: member.package_id.clone(),
+                held: member.held,
             })
             .collect(),
     }

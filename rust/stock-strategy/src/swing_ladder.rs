@@ -76,6 +76,24 @@
 //! rest and is sized alone on its third; the starter alone at 0 is no plan
 //! ```
 //!
+//! **`SWING_INVALIDATION_LADDER_V2`** (FIX-1025 H2, 정민님 2026-10-25 "분할 개념이 없다", APA 10-23:
+//! its second leg sat 0.12 ATR under the average, the nearest support winning V1's `max`): the same
+//! plan on [`LadderGeometry::V2`] — the legs are the supports **clear of** the tranche above
+//! ([`LegRule::ClearOfAbove`]), and the entry carries half the shares:
+//!
+//! ```text
+//! leg1        = the nearest support at least 0.75 ATR under the anchor, else anchor − 1.0 ATR
+//! leg2        = the nearest support at least 0.75 ATR under leg1, else min(anchor − 2.0 ATR, leg1 − 0.75 ATR)
+//!               no support at all: both legs on the ATR (the fallback is the design, not a refusal)
+//! weights     = the entry (the starter and the main) 2 : leg 1 : leg 1 — 1 each with the main
+//!               (four tranches), starter 2 · legs 1 without it; starter 1 · main 2 with no leg;
+//!               the starter alone on a third of B'                                          [U]
+//! ```
+//!
+//! Every other line of the plan — `X < leg`, the tick grid, `B'`, the caps, a leg ≤ the tranche
+//! above, the drops — is V1's, so `Σ qᵢ (pᵢ − H) ≤ 1R` holds as below. V1 stays for the packages
+//! that pin it (their lots keep their own rules, FIX-1025 C6(c)).
+//!
 //! So `Σ qᵢ (pᵢ − H) ≤ Σ wᵢ B' (pᵢ − H) / D = B' ≤ 1R` — the plan's worst case
 //! with **every** tranche filled at its price and stopped at `H` is at most
 //! 1R, whatever order they fill in; equivalently the 1R denominator is the
@@ -195,6 +213,32 @@ pub struct LadderGeometry {
     pub retrace_mid_ppm: i128,
     /// The impulse retrace that invalidates the setup (`_LADDER_RETRACE_INVALID = 0.67`).
     pub retrace_invalid_ppm: i128,
+    /// How a leg is chosen from the supports ([`LegRule`]).
+    pub rule: LegRule,
+    /// How the §4-1 plan weighs its tranches ([`TrancheWeights`]).
+    pub weights: TrancheWeights,
+}
+
+/// How [`place_ladder`] chooses a leg.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LegRule {
+    /// V1 (`place_dynamic_ladder`): `max(the k-th support, anchor − k × ATR)` — the nearer wins;
+    /// legs closer than `min_gap` are no ladder.
+    NearestOrAtr,
+    /// V2 (FIX-1025 H2): the nearest support at least `min_gap` ATR under the tranche above, else
+    /// `anchor − k × ATR` (no deeper than `min_gap` under the leg above); no third leg, no impulse.
+    ClearOfAbove,
+}
+
+/// The §4-1 plan's tranche weights ([`plan_invalidation_ladder`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TrancheWeights {
+    /// V1: equal with up to three; starter 3 · main 2 · legs 2 with four; starter 1 · main 2.
+    StarterThird,
+    /// V2 (정민님 2026-10-25, 2:1:1): the entry — the starter and the main — 2 : each leg 1.
+    EntryHalf,
 }
 
 impl LadderGeometry {
@@ -206,7 +250,33 @@ impl LadderGeometry {
         min_gap_ppm: 250_000,
         retrace_mid_ppm: 590_000,
         retrace_invalid_ppm: 670_000,
+        rule: LegRule::NearestOrAtr,
+        weights: TrancheWeights::StarterThird,
     };
+
+    /// `SWING_INVALIDATION_LADDER_V2` (FIX-1025 H2, module doc): the fallback legs at 1.0 and 2.0
+    /// D1 ATR under the anchor, every leg at least 0.75 ATR under the tranche above, 2:1:1.
+    /// `k3` and the retraces are unread ([`LegRule::ClearOfAbove`] has no third leg or impulse).
+    pub const V2: LadderGeometry = LadderGeometry {
+        k1_ppm: 1_000_000,
+        k2_ppm: 2_000_000,
+        k3_ppm: 0,
+        min_gap_ppm: 750_000,
+        retrace_mid_ppm: 590_000,
+        retrace_invalid_ppm: 670_000,
+        rule: LegRule::ClearOfAbove,
+        weights: TrancheWeights::EntryHalf,
+    };
+
+    /// The geometry of the §4-1 tranche policy `id` (`registry::policy::X_MODEL_TRANCHE` = V1,
+    /// `X_MODEL_TRANCHE_V2` = V2); `None` for another id.
+    pub fn of_tranche(id: &str) -> Option<LadderGeometry> {
+        match id {
+            crate::registry::policy::X_MODEL_TRANCHE => Some(LadderGeometry::V1),
+            crate::registry::policy::X_MODEL_TRANCHE_V2 => Some(LadderGeometry::V2),
+            _ => None,
+        }
+    }
 }
 
 /// What fixed a leg's price.
@@ -254,7 +324,8 @@ pub struct Placement {
 /// `atr` and `impulse` (`(swing_hi, swing_lo)`) are raw prices of one scale.
 /// `None` is the legacy honest-None: no anchor, no ATR, no basis for a leg,
 /// legs out of order, an invalidation at or above leg2, or a gap below the
-/// minimum.
+/// minimum. On [`LadderGeometry::V2`] ([`LegRule::ClearOfAbove`]) only no anchor or no ATR is
+/// `None`: the ATR places a leg no support does.
 pub fn place_ladder(
     anchor: i128,
     supports_below: &[i128],
@@ -276,6 +347,9 @@ pub fn place_ladder(
         .map(|level| level * PPM)
         .collect();
     below.sort_unstable_by(|left, right| right.cmp(left));
+    if geometry.rule == LegRule::ClearOfAbove {
+        return Some(place_clear_of_above(a, &below, atr, geometry));
+    }
     if below.is_empty() && impulse.is_none() {
         return None;
     }
@@ -340,6 +414,37 @@ pub fn place_ladder(
         leg3,
         invalidation,
     })
+}
+
+/// [`LegRule::ClearOfAbove`] (module doc, `SWING_INVALIDATION_LADDER_V2`): `a` the anchor and
+/// `below` the supports under it (nearest first), as `raw × PPM`. leg1 = the nearest support at
+/// least `min_gap × ATR` under the anchor, else `a − k1 × ATR`; leg2 = the nearest support at
+/// least `min_gap × ATR` under leg1, else `min(a − k2 × ATR, leg1 − min_gap × ATR)`. A leg at or
+/// under zero is the caller's to drop (it is at or under `X`).
+fn place_clear_of_above(
+    a: Level,
+    below: &[Level],
+    atr: i128,
+    geometry: &LadderGeometry,
+) -> Placement {
+    let gap = geometry.min_gap_ppm * atr;
+    let clear = |above: Level| below.iter().copied().find(|level| above - level >= gap);
+    let (leg1, leg1_source) = match clear(a) {
+        Some(level) => (level, LegSource::Structure),
+        None => (a - geometry.k1_ppm * atr, LegSource::Atr),
+    };
+    let (leg2, leg2_source) = match clear(leg1) {
+        Some(level) => (level, LegSource::Structure),
+        None => ((a - geometry.k2_ppm * atr).min(leg1 - gap), LegSource::Atr),
+    };
+    Placement {
+        leg1,
+        leg1_source,
+        leg2,
+        leg2_source,
+        leg3: None,
+        invalidation: None,
+    }
 }
 
 /// The side from which the thesis expects price to reach its anchor
@@ -674,10 +779,18 @@ pub struct InvalidationLadderInput<'a> {
     pub geometry: LadderGeometry,
 }
 
-/// The §4-1 weights of `n` tranches (starter first): equal with up to three,
-/// the starter a third of the shares with four; the starter and the main with
-/// no leg are a third and two thirds.
-fn tranche_weights(n: usize, with_main: bool) -> Vec<i128> {
+/// The §4-1 weights of `n` tranches (starter first), by `weights`: V1 equal with up to three, the
+/// starter a third of the shares with four; V2 the entry (the starter and the main) 2 and each leg
+/// 1. Either way the starter and the main with no leg are a third and two thirds.
+fn tranche_weights(n: usize, with_main: bool, weights: TrancheWeights) -> Vec<i128> {
+    if weights == TrancheWeights::EntryHalf && n >= 2 && !(n == 2 && with_main) {
+        if with_main {
+            return vec![1; n];
+        }
+        let mut out = vec![2];
+        out.extend(std::iter::repeat_n(1, n - 1));
+        return out;
+    }
     if n >= 4 {
         let mut weights = vec![3];
         weights.extend(std::iter::repeat_n(2, n - 1));
@@ -746,7 +859,7 @@ pub fn plan_invalidation_ladder(
             prices.push(main);
         }
         prices.extend(legs.iter().map(|(price, _)| *price));
-        let weights = tranche_weights(prices.len(), with_main);
+        let weights = tranche_weights(prices.len(), with_main, input.geometry.weights);
         let d: i128 = weights.iter().zip(&prices).map(|(w, p)| w * (p - h)).sum();
         let s: i128 = weights.iter().zip(&prices).map(|(w, p)| w * p).sum();
         let budget = input.budget_1r.min(input.notional_cap.max(0) * d / s);

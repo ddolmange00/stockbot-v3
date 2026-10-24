@@ -432,6 +432,118 @@ fn a_first_activation_publishes_one_revision_and_its_members() {
     );
 }
 
+/// The S04 fixture at another version: the same strategy, a different package.
+static S04_NEXT: LazyLock<String> = LazyLock::new(|| {
+    let next = S04.replacen("version = \"1.0.0\"", "version = \"1.1.0\"", 1);
+    assert_ne!(next, *S04, "the fixture states its version");
+    next
+});
+
+/// FIX-1025 C6(c): an older version is held `NO_NEW` beside the strategy's `ACTIVE` member —
+/// in either insertion order — the load reads both back verified, a rollback re-selects the
+/// pair, and every other pairing of two versions is refused as one package per strategy was
+/// before (two `ACTIVE`, two `NO_NEW`, a `RETIRED` beside one, the same package twice).
+#[test]
+fn an_older_version_is_held_no_new_beside_the_active_one() {
+    let scratch = Scratch::new("activate-held");
+    let mut db = scratch.open();
+    let registries = Registries::new();
+    let ctx = registries.context();
+    let owned = Owned::none();
+    let old = register_fixture(&mut db, &S04);
+    let new = register_fixture(&mut db, &S04_NEXT);
+    assert_ne!(old, new);
+
+    for (first, second) in [
+        (RuntimeState::Active, RuntimeState::Active),
+        (RuntimeState::NoNew, RuntimeState::NoNew),
+        (RuntimeState::Active, RuntimeState::Retired),
+        (RuntimeState::Retired, RuntimeState::Active),
+    ] {
+        let mut draft = DeploymentSetDraft::new(ctx, &owned);
+        draft
+            .insert(verified(&S04, &ctx), first)
+            .expect("the first version enters");
+        match draft.insert(verified(&S04_NEXT, &ctx), second) {
+            Err(RegistryError::NotReady { reason, .. }) => assert!(
+                reason.contains("already deploys a package for this strategy"),
+                "{first:?} + {second:?}: {reason}"
+            ),
+            other => panic!("{first:?} + {second:?} must be refused, got {other:?}"),
+        }
+    }
+    let mut twice = DeploymentSetDraft::new(ctx, &owned);
+    twice
+        .insert(verified(&S04, &ctx), RuntimeState::Active)
+        .expect("enters");
+    assert!(matches!(
+        twice.insert(verified(&S04, &ctx), RuntimeState::NoNew),
+        Err(RegistryError::NotReady { .. })
+    ));
+
+    let mut draft = DeploymentSetDraft::new(ctx, &owned);
+    draft
+        .insert(verified(&S04, &ctx), RuntimeState::Active)
+        .expect("the old version alone");
+    let first = store::activate(&mut db, None, draft, AT_NS, ACTOR, "old").expect("activates");
+
+    // The old version first, NO_NEW; the new one then takes the member's place.
+    let mut draft = DeploymentSetDraft::new(ctx, &owned);
+    draft
+        .insert(verified(&S04, &ctx), RuntimeState::NoNew)
+        .expect("old NO_NEW");
+    draft
+        .insert(verified(&S04_NEXT, &ctx), RuntimeState::Active)
+        .expect("new ACTIVE beside it");
+    let second = store::activate(&mut db, Some(first), draft, AT_NS, ACTOR, "handover")
+        .expect("the pair activates");
+    let active = store::load_active(&db, &ctx)
+        .expect("readable")
+        .expect("active");
+    assert_eq!(active.revision, second);
+    assert_eq!(active.members.len(), 1);
+    let member = &active.members["S04_SWING_BREAKOUT"];
+    assert_eq!(member.package_id, new);
+    assert_eq!(member.runtime_state, RuntimeState::Active);
+    assert_eq!(active.held.len(), 1);
+    assert_eq!(active.held[&old].runtime_state, RuntimeState::NoNew);
+    assert_eq!(active.held[&old].verified.compiled.package_hash, old);
+    assert_eq!(active.loaded().count(), 2);
+    assert_eq!(count(&db, "deployment_held"), 1);
+
+    // The other insertion order makes the same revision rows.
+    let mut draft = DeploymentSetDraft::new(ctx, &owned);
+    draft
+        .insert(verified(&S04_NEXT, &ctx), RuntimeState::Active)
+        .expect("new ACTIVE");
+    draft
+        .insert(verified(&S04, &ctx), RuntimeState::NoNew)
+        .expect("old held");
+    let third =
+        store::activate(&mut db, Some(second), draft, AT_NS, ACTOR, "again").expect("activates");
+    let again = store::load_active(&db, &ctx)
+        .expect("readable")
+        .expect("active");
+    assert_eq!(again.members["S04_SWING_BREAKOUT"].package_id, new);
+    assert_eq!(again.held.keys().collect::<Vec<_>>(), [&old]);
+
+    // A rollback to the old version alone drops the held row; one back to the pair restores it.
+    let back = store::rollback_to(&mut db, Some(third), first, ctx, &owned, AT_NS, ACTOR)
+        .expect("rolls back");
+    let alone = store::load_active(&db, &ctx)
+        .expect("readable")
+        .expect("active");
+    assert_eq!(alone.members["S04_SWING_BREAKOUT"].package_id, old);
+    assert!(alone.held.is_empty());
+    store::rollback_to(&mut db, Some(back), second, ctx, &owned, AT_NS, ACTOR)
+        .expect("rolls forward to the pair");
+    let pair = store::load_active(&db, &ctx)
+        .expect("readable")
+        .expect("active");
+    assert_eq!(pair.members["S04_SWING_BREAKOUT"].package_id, new);
+    assert_eq!(pair.held.keys().collect::<Vec<_>>(), [&old]);
+}
+
 /// The state vocabulary the draft writes is the one the DDL's `CHECK` accepts.
 /// Two files naming the same three strings is exactly how they drift, so the
 /// mapping is compared instead of restated.
@@ -702,6 +814,7 @@ fn a_rollback_to_a_revision_whose_bytes_no_longer_verify_is_refused() {
                     package_id: forged_id,
                     runtime_state: runtime_state_code(RuntimeState::Active).to_string(),
                 }],
+                held: Vec::new(),
             },
         )
     })

@@ -553,6 +553,7 @@ impl Case {
             mode: ExecutionMode::Shadow,
             active: ActiveSet {
                 revision: 1,
+                held: Default::default(),
                 members: BTreeMap::from([(S04.to_string(), member(S04, None))]),
             },
             account: account(10_000_000, 0, &[]),

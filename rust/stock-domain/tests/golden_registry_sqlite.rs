@@ -17,7 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use stock_domain::error::DomainError;
 use stock_domain::sqlite::registry::{
-    self, DeploymentDraftRow, DeploymentMemberRow, PackageRecordRow, ResearchEventRow,
+    self, DeploymentDraftRow, DeploymentHeldRow, DeploymentMemberRow, PackageRecordRow,
+    ResearchEventRow,
 };
 use stock_domain::sqlite::{self, WriterConnection, WriterId};
 
@@ -94,6 +95,14 @@ fn draft(reason: &str, members: Vec<DeploymentMemberRow>) -> DeploymentDraftRow 
         config_hash: None,
         release_bundle_id: None,
         members,
+        held: Vec::new(),
+    }
+}
+
+fn held(strategy_id: &str, package_id: &str) -> DeploymentHeldRow {
+    DeploymentHeldRow {
+        strategy_id: strategy_id.to_string(),
+        package_id: package_id.to_string(),
     }
 }
 
@@ -554,6 +563,7 @@ fn the_registry_tables_are_declared_strict_on_a_current_file() {
             "package_research_event",
             "deployment_set",
             "deployment_member",
+            "deployment_held",
             "active_pointer",
         ] {
             let (found, strict): (i64, i64) = conn.query_row(
@@ -726,4 +736,117 @@ fn a_reopened_database_reads_back_the_same_active_set() {
             *expected
         );
     }
+}
+
+/// ⑫ A revision can hold an older version of a strategy `NO_NEW` beside its member (FIX-1025
+/// C6(c)): the held row is written with the revision, read back in order, as immutable as the
+/// member, and refused when it names no member's strategy, the member's own package or a
+/// package of another strategy — each refusal leaving the previous revision active.
+#[test]
+fn a_revision_holds_an_older_version_beside_its_member() {
+    let scratch = Scratch::new("held");
+    let mut db = scratch.open();
+    register(
+        &mut db,
+        &package("PKG-OLD", "S04_SWING_BREAKOUT", "1.8.0", 0x01),
+    );
+    register(
+        &mut db,
+        &package("PKG-NEW", "S04_SWING_BREAKOUT", "1.9.0", 0x02),
+    );
+    register(
+        &mut db,
+        &package("PKG-ACC", "ACC_HIDDEN_GEM", "1.0.0", 0x03),
+    );
+    activate(
+        &mut db,
+        0,
+        &draft(
+            "first",
+            vec![member("S04_SWING_BREAKOUT", "PKG-OLD", "ACTIVE")],
+        ),
+    )
+    .expect("first activation");
+
+    let refusals = [
+        (
+            "no member for the strategy",
+            vec![member("ACC_HIDDEN_GEM", "PKG-ACC", "ACTIVE")],
+            vec![held("S04_SWING_BREAKOUT", "PKG-OLD")],
+        ),
+        (
+            "the member's own package",
+            vec![member("S04_SWING_BREAKOUT", "PKG-NEW", "ACTIVE")],
+            vec![held("S04_SWING_BREAKOUT", "PKG-NEW")],
+        ),
+        (
+            "another strategy's package",
+            vec![
+                member("S04_SWING_BREAKOUT", "PKG-NEW", "ACTIVE"),
+                member("ACC_HIDDEN_GEM", "PKG-ACC", "ACTIVE"),
+            ],
+            vec![held("ACC_HIDDEN_GEM", "PKG-OLD")],
+        ),
+        (
+            "the same package twice",
+            vec![member("S04_SWING_BREAKOUT", "PKG-NEW", "ACTIVE")],
+            vec![
+                held("S04_SWING_BREAKOUT", "PKG-OLD"),
+                held("S04_SWING_BREAKOUT", "PKG-OLD"),
+            ],
+        ),
+    ];
+    for (case, members, kept) in refusals {
+        let mut proposed = draft(case, members);
+        proposed.held = kept;
+        match activate(&mut db, 1, &proposed) {
+            Err(DomainError::InvalidField { field, .. }) => {
+                assert_eq!(field, "deployment_held.package_id", "{case}");
+            }
+            other => panic!("{case}: must be refused, got {other:?}"),
+        }
+        assert_eq!(
+            db.read(registry::active_revision).expect("readable"),
+            Some(1),
+            "{case}: the previous revision stays active"
+        );
+    }
+    assert_eq!(count(&db, "deployment_held"), 0);
+
+    let mut handover = draft(
+        "re-version beside the old one",
+        vec![member("S04_SWING_BREAKOUT", "PKG-NEW", "ACTIVE")],
+    );
+    handover.held = vec![held("S04_SWING_BREAKOUT", "PKG-OLD")];
+    assert_eq!(activate(&mut db, 1, &handover).expect("activation"), 2);
+    assert_eq!(
+        db.read(|conn| registry::members_of(conn, 2))
+            .expect("readable"),
+        handover.members
+    );
+    assert_eq!(
+        db.read(|conn| registry::held_of(conn, 2))
+            .expect("readable"),
+        handover.held
+    );
+    assert!(
+        db.read(|conn| registry::held_of(conn, 1))
+            .expect("readable")
+            .is_empty(),
+        "the earlier revision held nothing"
+    );
+
+    for statement in [
+        "UPDATE deployment_held SET package_id = 'PKG-NEW'",
+        "DELETE FROM deployment_held",
+    ] {
+        match db.write_transaction(|tx| {
+            tx.execute(statement, [])?;
+            Ok(())
+        }) {
+            Err(DomainError::ImmutableRecord { table }) => assert_eq!(table, "deployment_held"),
+            other => panic!("{statement} must be refused as immutable, got {other:?}"),
+        }
+    }
+    assert_eq!(count(&db, "deployment_held"), 1);
 }
