@@ -1194,9 +1194,7 @@ where
                     freshness,
                     move || runtime_version(&probe),
                     |answer| match answer {
-                        Err(Refused::Unavailable(message)) => {
-                            Some(format!("RUNTIME_READ_RETRY — {message}"))
-                        }
+                        Err(Refused::Unavailable(message)) => Some(message.clone()),
                         _ => None,
                     },
                     build,
@@ -1211,11 +1209,10 @@ where
 }
 
 /// `X-Stock-Served` (`fresh|stale|computed|uncached`) and, for a stale answer, `X-Stock-Age-Ms`
-/// (since its computation started), `X-Stock-Stale-Waited: 1` (the request waited for its
-/// recomputation, which did not land in time) and `X-Stock-Recompute-Error` (why the last
-/// recomputation gave no answer, percent-encoded UTF-8) — a kept answer is never served as
-/// current without saying so (2026-10-22: a 19-minute-old portfolio). Headers, not a body
-/// field: the body is the snapshot its `ETag` hashes, shared by every request.
+/// (since its computation started) and `X-Stock-Recompute-Error` (why the last recomputation
+/// gave no answer, in Korean, percent-encoded UTF-8) — a kept answer is never served as current
+/// without saying so (2026-10-22: a 19-minute-old portfolio). Headers, not a body field: the
+/// body is the snapshot its `ETag` hashes, shared by every request.
 fn mark_served(headers: &mut HeaderMap, served: Option<&super::read_cache::Served>) {
     use super::read_cache::Served;
     let state = match served {
@@ -1229,9 +1226,6 @@ fn mark_served(headers: &mut HeaderMap, served: Option<&super::read_cache::Serve
         if let Ok(age) = HeaderValue::from_str(&staleness.age.as_millis().to_string()) {
             headers.insert(HEADER_AGE_MS, age);
         }
-        if staleness.waited {
-            headers.insert(HEADER_STALE_WAITED, HeaderValue::from_static("1"));
-        }
         if let Some(failure) = &staleness.failure
             && let Ok(value) = HeaderValue::from_str(&percent_encode(failure))
         {
@@ -1242,7 +1236,6 @@ fn mark_served(headers: &mut HeaderMap, served: Option<&super::read_cache::Serve
 
 const HEADER_SERVED: HeaderName = HeaderName::from_static("x-stock-served");
 const HEADER_AGE_MS: HeaderName = HeaderName::from_static("x-stock-age-ms");
-const HEADER_STALE_WAITED: HeaderName = HeaderName::from_static("x-stock-stale-waited");
 const HEADER_RECOMPUTE_ERROR: HeaderName = HeaderName::from_static("x-stock-recompute-error");
 
 /// `text` as `encodeURIComponent` writes it (a header value is visible ASCII; the desk decodes
@@ -1298,9 +1291,9 @@ fn runtime_response(
 }
 
 /// How long a runner read model is kept ([`super::read_cache`], FIX-1021 B1): an answer stands
-/// at least 5 s while the runner writes and at most 30 s whatever the markers say; one not
-/// replaced for 30 s is waited for up to 6 s (under the desk's 10 s GET deadline), then served
-/// marked stale. `None` for
+/// at least 5 s while the runner writes and at most 30 s whatever the markers say; an older one
+/// is served at once, marked stale, while it recomputes in the background (FIX-1025 E20 — no
+/// request waits on a kept answer). `None` for
 /// the live account reads — they read the live execd's own book, a store the change markers do
 /// not follow — which compute on every request as before.
 fn runtime_kept_for(schema: &str) -> Option<super::read_cache::Freshness> {
@@ -1309,7 +1302,6 @@ fn runtime_kept_for(schema: &str) -> Option<super::read_cache::Freshness> {
         _ => Some(super::read_cache::Freshness {
             min_age: std::time::Duration::from_secs(5),
             max_age: std::time::Duration::from_secs(30),
-            wait: std::time::Duration::from_secs(6),
         }),
     }
 }
