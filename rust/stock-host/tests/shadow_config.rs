@@ -1735,7 +1735,6 @@ fn the_runtime_built_from_the_config_runs_a_session() {
                 serde_json::from_str::<Value>(&line).expect("a JSON line")
             }),
         })).collect::<Vec<_>>(),
-        "journaled_inputs": journal,
         "trial_spec": spec,
     });
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shadow_config");
@@ -1750,7 +1749,7 @@ fn the_runtime_built_from_the_config_runs_a_session() {
 /// The same day built from a config whose runner follows the day on a tail
 /// (`{"kind": "TAIL", …}`) rather than replaying the dated partition: the
 /// runtime reads the day's bucket partitions as the collector left them, its
-/// five prints reach the journal once each under `tail:KR`, each tick taking
+/// five prints are read once each under `tail:KR`, each tick taking
 /// the ones that became due, and the run's trial pins the partition read.
 #[test]
 fn a_tail_config_follows_the_day_the_collector_committed() {
