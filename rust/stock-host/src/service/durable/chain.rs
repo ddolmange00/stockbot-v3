@@ -24,46 +24,6 @@ use stock_runtime::lifecycle::ServiceKind;
 /// Longest reason a cancel request may carry.
 const MAX_CANCEL_REASON_BYTES: usize = 256;
 
-/// Most frames one renewal send tries ([`DurableExecution::send_renewals`]):
-/// enough to split a full batch of [`chain::MAX_RENEWED_TRUTHS`] down to the
-/// one renewal that cannot go (2 x 8 halvings + 1).
-const MAX_RENEWAL_ATTEMPTS: usize = 17;
-
-/// The pending renewals the next renewal frame carries, in key order: at most
-/// [`chain::MAX_RENEWED_TRUTHS`], and no more than the execution channel's
-/// frame takes (`MAX_FRAME_BYTES`, 64 KiB) — one entry at the least.
-///
-/// 2026-10-13: a full frame of 256 entries is ~72 KB (an entry is ~280 bytes:
-/// two ids, the observation name that repeats them, two instants and the
-/// answer digest), so staging it failed `Oversized` as
-/// `EXECUTION_TRANSPORT_FAILED`. The renewals stayed pending and every later
-/// reconcile tried the same frame again: execd's driver failed every tick from
-/// 08:16 to 14:48, no truth was restated, and the planner refused every KR
-/// entry `TRUTH_LAPSED` the whole session.
-fn renewal_batch(
-    renewals: &BTreeMap<(String, String), chain::RenewedTruth>,
-) -> Result<Vec<(String, String)>> {
-    let budget = usize::try_from(Channel::Execution.max_frame_bytes()).unwrap_or(usize::MAX);
-    // The frame with no entry: what every entry is added to, `[]` included.
-    let mut used = serde_json::to_vec(&Wire::ExecutionTruthRenewal {
-        renewal: Box::new(chain::TruthRenewal {
-            entries: Vec::new(),
-        }),
-    })?
-    .len();
-    let mut keys = Vec::new();
-    for (key, entry) in renewals.iter().take(chain::MAX_RENEWED_TRUTHS) {
-        // An entry after the first is preceded by its comma.
-        let added = serde_json::to_vec(entry)?.len() + usize::from(!keys.is_empty());
-        if !keys.is_empty() && used.saturating_add(added) > budget {
-            break;
-        }
-        used = used.saturating_add(added);
-        keys.push(key.clone());
-    }
-    Ok(keys)
-}
-
 /// How long execd leaves a cancel the venue has not answered before it asks
 /// the venue again (`PENDING_CANCEL` re-drive). `[U]` prior: one second — the
 /// REACTION p95 budget (`WAVE2_CONTRACT` §6, S-9), so an unanswered cancel is
@@ -71,21 +31,41 @@ fn renewal_batch(
 /// execd driver; to be replaced by measured venue cancel latency from Shadow.
 pub(super) const CANCEL_REDRIVE_INTERVAL_NS: i64 = 1_000_000_000;
 
+/// The hold of a new order adding risk while another send of its account,
+/// instrument and side has no broker answer (FIX-1025 A8).
+pub(super) const DUPLICATE_SEND_UNRESOLVED: &str = "DUPLICATE_HOLD: a send of this account, \
+     instrument and side has no broker answer yet - the new order waits for a read that names \
+     or clears it";
+
+/// The hold of a new order adding risk while the broker's open orders show one
+/// of its account, instrument and side working that execd does not hold
+/// (FIX-1025 A8).
+pub(super) const DUPLICATE_WORKING_UNHELD: &str = "DUPLICATE_HOLD: the broker's open orders \
+     show an order of this account, instrument and side working that execd does not hold - the \
+     new order waits until it is named or gone";
+
+/// The longest pause between two cancels of one order the broker keeps
+/// refusing (FIX-1025 A7).
+pub(super) const CANCEL_BACKOFF_CAP_NS: i64 = 60_000_000_000;
+
+/// How long after the last ask an order's cancel may be asked of the venue
+/// again, once the venue refused it `refused` times (FIX-1025 A7, 2026-10-24:
+/// 184 refusals of four US buys in 29 minutes, one a second): one second
+/// while none was refused ([`CANCEL_REDRIVE_INTERVAL_NS`]), then 1 s, 2 s,
+/// 4 s ... doubling per refusal up to [`CANCEL_BACKOFF_CAP_NS`].
+pub(super) fn cancel_interval_ns(refused: u32) -> i64 {
+    let doublings = refused.saturating_sub(1).min(16);
+    CANCEL_REDRIVE_INTERVAL_NS
+        .saturating_mul(1_i64 << doublings)
+        .min(CANCEL_BACKOFF_CAP_NS)
+}
+
 /// How long execd leaves a working order before it asks the venue again what
 /// became of it (`ExecutionAdapter::progress`). `[U]` prior: one second — the
 /// S1 bar cadence the Shadow tape advances by, so a poll sooner than that
 /// cannot find new evidence; a venue that pushes its fills instead answers
 /// every poll with nothing.
 pub(super) const PROGRESS_INTERVAL_NS: i64 = 1_000_000_000;
-
-/// How long execd holds a renewal before it sends it with the others pending
-/// (`DurableExecution::flush_renewals`). `[U]` prior: one second. It is what a
-/// renewal costs the runtime's freshness: on the 2026-10-01 copy a pair was
-/// answered every 5.05 s (median; p90 9.6 s) under a 15 s validity
-/// (`RECONCILE_VALIDITY_NS`), so the runtime's answer is at most ~1 s older at
-/// its arrival than a full frame's would have been, and ~13 answers a second
-/// (≈100 pairs) go out as one frame instead of thirteen.
-pub(super) const RENEWAL_FLUSH_NS: i64 = 1_000_000_000;
 
 /// A cancel names a valid intent and says why, briefly.
 pub(super) fn validate_cancel(intent_id: &str, reason: &str) -> Result<()> {
@@ -443,145 +423,7 @@ impl DurableExecution {
         }
     }
 
-    /// Commits `effect`, `wire`'s receipt and its frame together. Renewals
-    /// still pending go out first, in their own frame: an answer renewed
-    /// before this frame was made reaches the runtime before it, as a full
-    /// restatement would have.
-    fn enqueue_chain(
-        &mut self,
-        wire: &Wire,
-        now: Time,
-        fault: CrashPoint,
-        effect: impl FnOnce(&Transaction<'_>) -> std::result::Result<(), DomainError>,
-    ) -> Result<()> {
-        self.flush_renewals(now, true)?;
-        self.enqueue_frame(wire, now, fault, effect)
-    }
-
-    /// Queues the renewal of `observation`, an answer the runtime already
-    /// holds for its pair (`reconcile_with`, a confirmation), replacing an
-    /// older renewal of the same pair still pending, and sends what is due.
-    fn renew(&mut self, observation: &ReconcileObservation, now: Time) -> Result<()> {
-        let entry = chain::RenewedTruth::of(observation)?;
-        self.renewals.insert(
-            (
-                observation.account_id.clone(),
-                observation.instrument_id.as_str().to_owned(),
-            ),
-            entry,
-        );
-        self.renewals_since_mono.get_or_insert(now.monotonic_ns);
-        self.flush_renewals(now, false)
-    }
-
-    /// Sends pending renewals, at most [`chain::MAX_RENEWED_TRUTHS`] to a
-    /// frame and no more than fit one execution frame ([`renewal_batch`]),
-    /// once the oldest has waited [`RENEWAL_FLUSH_NS`] or that many are
-    /// pending (one frame a call; the rest stay pending), or all of them at
-    /// once when `force`d by another frame about to be enqueued — nothing
-    /// renewed before that frame may reach the runtime after it.
-    ///
-    /// A renewal never takes either of the outbox's last two slots, which stay
-    /// with frames a peer has to act on. A forced flush that would need one
-    /// drops what is still pending instead: renewals are restatements, the
-    /// runtime's answer only ages until the next, and nothing older than the
-    /// forcing frame is left to arrive after it.
-    pub fn flush_renewals(&mut self, now: Time, force: bool) -> Result<()> {
-        while !self.renewals.is_empty() {
-            let due = force
-                || self.renewals.len() >= chain::MAX_RENEWED_TRUTHS
-                || self.renewals_since_mono.is_some_and(|since| {
-                    now.monotonic_ns.saturating_sub(since) >= RENEWAL_FLUSH_NS
-                });
-            if !due {
-                return Ok(());
-            }
-            if self.counts()?.1.saturating_add(2) >= MAX_UNACKED {
-                if force {
-                    self.renewals.clear();
-                    self.renewals_since_mono = None;
-                }
-                return Ok(());
-            }
-            let keys = renewal_batch(&self.renewals)?;
-            self.send_renewals(keys, now)?;
-            self.renewals_since_mono = (!self.renewals.is_empty()).then_some(now.monotonic_ns);
-            if !force {
-                return Ok(());
-            }
-        }
-        self.renewals_since_mono = None;
-        Ok(())
-    }
-
-    /// Sends the renewals of `keys` in one frame and takes them off the
-    /// pending set. A frame refused for itself — the transport's own refusal
-    /// (`HostError::Ipc`, an oversized frame) or a contract one — is split in
-    /// two and each half tried again, at most [`MAX_RENEWAL_ATTEMPTS`] frames
-    /// in all; a renewal that still cannot go (alone, or past that bound) is
-    /// dropped and reported (`renewal_drops`). Never left pending: a renewal
-    /// is a restatement, the runtime's answer only ages until the next one,
-    /// and a renewal that cannot be sent must not hold up the next tick's
-    /// drives (2026-10-13: one unsendable frame failed execd's every tick for
-    /// six hours, protective exits included). A durable failure still ends the
-    /// call.
-    fn send_renewals(&mut self, keys: Vec<(String, String)>, now: Time) -> Result<()> {
-        let mut batches = vec![keys];
-        let mut attempts = 0_usize;
-        while let Some(batch) = batches.pop() {
-            attempts += 1;
-            let entries = batch
-                .iter()
-                .filter_map(|key| self.renewals.get(key).cloned())
-                .collect();
-            let wire = Wire::ExecutionTruthRenewal {
-                renewal: Box::new(chain::TruthRenewal { entries }),
-            };
-            let sent = if self.renewal_faults > 0 {
-                self.renewal_faults -= 1;
-                Err(HostError::Contract("injected renewal fault"))
-            } else {
-                self.enqueue_frame(&wire, now, CrashPoint::None, |_| Ok(()))
-            };
-            match sent {
-                Ok(()) => {
-                    for key in batch {
-                        self.renewals.remove(&key);
-                    }
-                }
-                Err(error @ (HostError::Ipc(_) | HostError::Contract(_))) => {
-                    if batch.len() == 1 || attempts >= MAX_RENEWAL_ATTEMPTS {
-                        let why = format!("TRUTH_RENEWAL_DROPPED: {error}");
-                        for key in batch {
-                            self.renewals.remove(&key);
-                            self.renewal_drops.push((key.0, key.1, why.clone()));
-                        }
-                    } else {
-                        let mut first = batch;
-                        let second = first.split_off(first.len() / 2);
-                        // Key order kept: the first half goes first.
-                        batches.push(second);
-                        batches.push(first);
-                    }
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
-    }
-
-    /// The renewals dropped since the last call (`send_renewals`), `(account,
-    /// instrument, why)`.
-    pub fn take_renewal_drops(&mut self) -> Vec<(String, String, String)> {
-        std::mem::take(&mut self.renewal_drops)
-    }
-
-    /// The next `frames` renewal frames are refused as unsendable: the test
-    /// seam of [`Self::send_renewals`]'s split and drop.
-    pub fn inject_renewal_faults(&mut self, frames: u32) {
-        self.renewal_faults = frames;
-    }
-
+    /// Commits `effect`, `wire`'s receipt and its frame together.
     fn enqueue_frame(
         &mut self,
         wire: &Wire,
@@ -691,7 +533,7 @@ impl DurableExecution {
             return Err(HostError::Contract(reason));
         }
         let id = request.order.intent_id().to_owned();
-        self.enqueue_chain(
+        self.enqueue_frame(
             &Wire::Intent {
                 handoff: Box::new(request.clone()),
             },
@@ -829,7 +671,7 @@ impl DurableExecution {
             occurred_at_ns,
             preflight,
         };
-        self.enqueue_chain(
+        self.enqueue_frame(
             &Wire::ExecutionUpdate {
                 update: Box::new(update.clone()),
             },
@@ -1240,11 +1082,10 @@ impl DurableExecution {
     }
 
     /// The thirteen checks of `IMP-40` §10 for `request` on the venue's
-    /// observations: execd's own broker truth for the pair as the position truth — its row's
-    /// state as the reconcile state (check 4: `DIVERGED_UNKNOWN` holds all but the protection
-    /// fallback) and its age by the one rule (`chain::fresh`, A1: `MATCHED` within five minutes;
-    /// past it, or none on record, [`PositionTruth::stale`] — said `TRUTH_STALE`, never an
-    /// ownership block: FIX-1021 A2), the lots the order trades for check 12, `paper` —
+    /// observations: the position truth of a bot-owned holding with no per-instrument reconcile
+    /// state, judged at `now` (FIX-1025 D2 — the account's broker reads admit new risk at check 2,
+    /// `BROKER_READ_STALE`; a pair's row and its age no longer do), the lots the order trades for
+    /// check 12, `paper` —
     /// the paper-venue authority, read for a `PAPER` intent only — and
     /// `approval`, the live evidence of the intent's account, read for a live
     /// intent only (`preflight_with_paper`; with `None` and
@@ -1269,18 +1110,12 @@ impl DurableExecution {
     ) -> Result<std::result::Result<PreflightPermit, PreflightDeny>> {
         let account = request.order.account_id();
         let instrument = request.order.instrument_id().as_str();
-        let (row, live_fills) = self.writer.read(|conn| {
-            let row = chain::truth_row(conn, account, instrument)?;
-            let fills = if request.mode.is_real_money() {
-                chain::live_fills(conn, account, instrument)?
-            } else {
-                None
-            };
-            Ok((row, fills))
-        })?;
-        let fresh = row.as_ref().is_some_and(|(state, observed_at_ns)| {
-            stock_features::truth_admits_new_risk(state, *observed_at_ns, now.unix_ns)
-        });
+        let live_fills = if request.mode.is_real_money() {
+            self.writer
+                .read(|conn| chain::live_fills(conn, account, instrument))?
+        } else {
+            None
+        };
         let approval = if request.mode.is_real_money() {
             match live_fills {
                 Some((scale, fills)) => {
@@ -1301,20 +1136,11 @@ impl DurableExecution {
         } else {
             approval.clone()
         };
-        // The holding is execd's own (bot-owned); what the row says is its reconcile state, and
-        // a state the vocabulary does not know is no agreement (`DIVERGED_UNKNOWN`).
-        let state = row.as_ref().map(|(state, _)| {
-            stock_domain::reconcile::ReconcileState::from_code(state)
-                .unwrap_or(stock_domain::reconcile::ReconcileState::DivergedUnknown)
-        });
-        let truth = PositionTruth::new(
-            false,
-            true,
-            state,
-            row.as_ref().map_or(now.unix_ns, |(_, observed_at_ns)| *observed_at_ns),
-        )
-        .map_err(|_| HostError::Contract("invalid position truth"))?;
-        let truth = if fresh { truth } else { truth.stale() };
+        // The holding is execd's own (bot-owned), judged at `now` with no per-instrument
+        // reconcile state (FIX-1025 D2, 정민님 2026-10-25): what admits new risk is the account's
+        // broker reads (check 2, `BROKER_READ_STALE`), never a pair's MATCHED row or its age.
+        let truth = PositionTruth::new(false, true, None, now.unix_ns)
+            .map_err(|_| HostError::Contract("invalid position truth"))?;
         // Check 12 holds the order to the revision of the lots it trades
         // (`PreflightIntent::with_lots`), not the account's.
         let intent = PreflightIntent::from_order_intent(
@@ -1403,11 +1229,17 @@ impl DurableExecution {
         let Some(open) = open else {
             return Ok(());
         };
-        let (_, record) = self.writer.read(|conn| chain::load(conn, id))?;
+        let (record, refused) = self
+            .writer
+            .read(|conn| Ok((chain::load(conn, id)?.1, refused_cancels(conn, id)?)))?;
         match record.state() {
             OrderState::Submitted | OrderState::Ack | OrderState::Partial => {
-                // A new PENDING_CANCEL episode: the venue is asked at once.
-                self.cancel_asked.remove(id);
+                // A new PENDING_CANCEL episode: the venue is asked at once —
+                // unless it refused this order's cancel before: then no sooner
+                // than the backoff after the last ask (FIX-1025 A7).
+                if refused == 0 {
+                    self.cancel_asked.remove(id);
+                }
                 self.event(
                     &format!(
                         "{id}:cancel-requested:{}:{}",
@@ -1672,9 +1504,14 @@ impl DurableExecution {
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()?;
             let mut stmt = conn.prepare("SELECT order_id FROM orders WHERE state='PENDING_CANCEL'")?;
-            let pending = stmt
+            let ids = stmt
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut pending = Vec::with_capacity(ids.len());
+            for id in ids {
+                let refused = refused_cancels(conn, &id)?;
+                pending.push((id, refused));
+            }
             // Open attempts, named by their receipts: a range of the key index
             // (every cancel receipt and nothing else sorts between the prefix
             // and the prefix with its final `:` stepped to `;`). The intent is
@@ -1726,9 +1563,9 @@ impl DurableExecution {
             }
             Ok((queue, pending))
         })?;
-        for id in pending {
+        for (id, refused) in pending {
             let due = self.cancel_asked.get(&id).is_none_or(|asked| {
-                now.monotonic_ns.saturating_sub(*asked) >= CANCEL_REDRIVE_INTERVAL_NS
+                now.monotonic_ns.saturating_sub(*asked) >= cancel_interval_ns(refused)
             });
             if due {
                 queue.insert(id);
@@ -1808,15 +1645,30 @@ impl DurableExecution {
     ) -> Result<()> {
         self.owner(ServiceKind::Execd)?;
         chain::validate_truth(&observation, now.unix_ns)?;
-        let wire = Wire::ExecutionTruth {
-            observation: Box::new(observation.clone()),
-        };
-        let identity = Self::wire_identity(&wire)?;
-        let body = serde_json::to_vec(&wire)?;
-        if self
-            .writer
-            .read(|conn| already_recorded(conn, &identity, &body))?
-        {
+        // Execd's truth is execd's own (FIX-1025 A11, 정민님 2026-10-25): no
+        // `Wire::ExecutionTruth` or renewal frame goes to the runtime, and no
+        // `EXECUTION_TRUTH` receipt or outbox row is written for one — the
+        // runtime judges new risk by the account's broker reads (D2), and an
+        // answer cost a receipt, an outbox row and a frame each (409,599
+        // receipts in six days). The answer already on file for the pair, the
+        // same name and the same evidence, is that answer again: nothing moves.
+        let evidence = chain::json(&observation)?;
+        if self.writer.read(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT 1 FROM execution_truth WHERE account_id=?1 AND instrument_id=?2 \
+                     AND observation_id=?3 AND evidence_json=?4",
+                    params![
+                        observation.account_id,
+                        observation.instrument_id.as_str(),
+                        observation.observation_id,
+                        evidence
+                    ],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some())
+        })? {
             return Ok(());
         }
         // A confirmation (module doc on `DurableExecution::recorded`): this
@@ -1826,8 +1678,7 @@ impl DurableExecution {
         // it did then — only the answer's name and instants moved — with no
         // working order the chain would replay. Every judgement below still
         // runs; a confirmation only leaves out the copies of MATCHED rows
-        // already on file, and goes to the runtime as a renewal of the answer
-        // it holds (`renew`) instead of a full frame of its own.
+        // already on file.
         let pair = (
             observation.account_id.clone(),
             observation.instrument_id.as_str().to_owned(),
@@ -2208,32 +2059,12 @@ impl DurableExecution {
                 .position_qty
                 .is_some_and(|q| q.scale() == 0 && q.raw() == expected_qty);
         let repeat = confirming && matched;
-        if repeat && self.held.contains(&pair) {
-            // A confirmation the runtime can take as a renewal: execd's truth
-            // for the pair is this very answer, and so is the runtime's — the
-            // last frame for the pair since the handshake carried it, in full
-            // or renewed, on the one ordered stream. Execd's own truth moves
-            // now, exactly as the full restatement would move it; the
-            // runtime's moves with the renewal frame (`renew`), rebuilt from
-            // the answer it holds.
-            self.writer.write_transaction(|tx| {
-                chain::store_truth(tx, &observation, true)?;
-                tx.execute("UPDATE execution_reconcile SET resolved_at_ns=?3 WHERE account_id=?1 AND instrument_id=?2 AND order_id IS NULL AND resolved_at_ns IS NULL",params![observation.account_id,observation.instrument_id.as_str(),now.unix_ns])?;
-                Ok(())
-            })?;
-            self.renew(&observation, now)?;
-            self.recorded.insert(pair);
-            return Ok(());
-        }
-        self.enqueue_chain(&wire,now,CrashPoint::None,|tx|{
+        self.writer.write_transaction(|tx|{
             chain::store_truth(tx,&observation,matched)?;
             if !repeat {tx.execute("INSERT INTO execution_reconcile VALUES (?1,?2,?3,NULL,?4,?5,?6,?7,?8,?9)",params![observation.observation_id,observation.account_id,observation.instrument_id.as_str(),if matched {"MATCHED"} else {"DIVERGED_UNKNOWN"},chain::json(&expected_qty)?,chain::json(&observation)?,divergence_note.as_deref().filter(|_| !matched).or(applied_note.as_deref()).unwrap_or("account/instrument reconcile"),now.unix_ns,if matched {Some(now.unix_ns)} else {None}])?;}
             if matched {tx.execute("UPDATE execution_reconcile SET resolved_at_ns=?3 WHERE account_id=?1 AND instrument_id=?2 AND order_id IS NULL AND resolved_at_ns IS NULL",params![observation.account_id,observation.instrument_id.as_str(),now.unix_ns])?;}
             Ok(())
         })?;
-        // `enqueue_chain` also returns early, writing nothing, for an answer
-        // it already holds: the episode is then whatever it was.
-        self.held.insert(pair.clone());
         if matched {
             self.recorded.insert(pair);
         } else {
@@ -2492,6 +2323,41 @@ impl DurableExecution {
                 now,
                 CrashPoint::None,
             );
+        }
+        // FIX-1025 A8, one order per account, instrument and side in doubt:
+        // a new order adding risk waits while another send of the same key
+        // has no broker answer (`PENDING` / `UNKNOWN`, its order not sealed)
+        // or the account's newest open-orders read shows one working that
+        // execd holds no broker identity for — until a read names it or shows
+        // it gone. Held, not refused: the intent stays and is driven again.
+        // A sell is never held here (the broker caps it at its 주문가능수량, and
+        // a protective exit is never blocked).
+        if attempt.is_none() && request.plan.purpose.is_new_risk() {
+            let order = &request.order;
+            let unresolved = self.writer.read(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT 1 FROM orders o JOIN execution_broker_submits s \
+                         ON s.intent_id=o.order_id WHERE o.account_id=?1 AND o.instrument_id=?2 \
+                         AND o.side=?3 AND o.order_id<>?4 AND s.outcome IN ('PENDING','UNKNOWN') \
+                         AND o.state NOT IN ('FILLED','CANCELLED','REJECTED') LIMIT 1",
+                        params![
+                            order.account_id(),
+                            order.instrument_id().as_str(),
+                            order.side().code(),
+                            id
+                        ],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some())
+            })?;
+            if unresolved {
+                return Err(HostError::Contract(DUPLICATE_SEND_UNRESOLVED));
+            }
+            if broker.working_unheld(order, now.unix_ns) {
+                return Err(HostError::Contract(DUPLICATE_WORKING_UNHELD));
+            }
         }
         if let Some(open) = &attempt
             && now.unix_ns.saturating_sub(open.attempt_at_ns) > BROKER_RESEND_WINDOW_NS
@@ -3136,12 +3002,16 @@ impl DurableExecution {
         now: Time,
         fault: CrashPoint,
     ) -> Result<()> {
+        let (record, refused) = self
+            .writer
+            .read(|conn| Ok((chain::load(conn, id)?.1, refused_cancels(conn, id)?)))?;
+        // One cancel, then on a refusal spaced out (FIX-1025 A7): the venue
+        // reads the order first and sends nothing when it is gone.
         if self.cancel_asked.get(id).is_some_and(|asked| {
-            now.monotonic_ns.saturating_sub(*asked) < CANCEL_REDRIVE_INTERVAL_NS
+            now.monotonic_ns.saturating_sub(*asked) < cancel_interval_ns(refused)
         }) {
             return Ok(());
         }
-        let (_, record) = self.writer.read(|conn| chain::load(conn, id))?;
         let attempt = record.revision();
         chain::crash(fault, CrashPoint::BeforeAdapter)?;
         self.cancel_asked.insert(id.to_owned(), now.monotonic_ns);
@@ -3492,7 +3362,7 @@ impl DurableExecution {
         let wire = Wire::BrokerCash {
             observation: Box::new(observation),
         };
-        self.enqueue_chain(&wire, now, CrashPoint::None, |_| Ok(()))?;
+        self.enqueue_frame(&wire, now, CrashPoint::None, |_| Ok(()))?;
         Ok(true)
     }
 
@@ -3885,8 +3755,9 @@ impl crate::service::HostService {
     }
 
     /// Execd only: whether execd's broker truth for `(account, instrument)`
-    /// is `MATCHED` and valid at `now` — the rule preflight holds a new-risk
-    /// order to (`chain::fresh`). Read-only.
+    /// is `MATCHED` and valid at `now` (`chain::fresh`) — the driver asks the
+    /// pair's answer first when it is not; preflight no longer reads it
+    /// (FIX-1025 D2). Read-only.
     pub fn execution_truth_fresh(
         &self,
         account: &str,
@@ -3908,31 +3779,6 @@ impl crate::service::HostService {
     ) -> Result<()> {
         self.guard(now)?;
         let result = self.durable.reconcile_with(observation, Some(venue), now);
-        self.storage_result(result)?;
-        self.refresh_counts_or_fence()
-    }
-
-    /// Execd: the truth renewals dropped since the last call, unsendable even
-    /// split (`DurableExecution::send_renewals`), `(account, instrument, why)`.
-    pub fn take_renewal_drops(&mut self) -> Vec<(String, String, String)> {
-        self.durable.take_renewal_drops()
-    }
-
-    /// Execd: the next `frames` renewal frames are refused as if unsendable —
-    /// a test seam for the split and drop of a renewal frame that cannot go
-    /// (2026-10-13), never set by the service itself.
-    #[doc(hidden)]
-    pub fn inject_renewal_faults(&mut self, frames: u32) {
-        self.durable.inject_renewal_faults(frames);
-    }
-
-    /// Execd: sends the truth renewals that are due
-    /// (`DurableExecution::flush_renewals`) — the driver's last step of every
-    /// tick, so a renewal waits its flush interval and no longer when no other
-    /// frame or renewal comes after it. Nothing pending, nothing done.
-    pub fn flush_truth_renewals(&mut self, now: Time) -> Result<()> {
-        self.guard(now)?;
-        let result = self.durable.flush_renewals(now, false);
         self.storage_result(result)?;
         self.refresh_counts_or_fence()
     }
@@ -4055,9 +3901,14 @@ impl crate::service::HostService {
         now: Time,
     ) -> Result<bool> {
         self.guard(now)?;
-        let result = self.durable.publish_broker_cash(observation, now);
+        let result = self.durable.publish_broker_cash(observation.clone(), now);
         let sent = self.storage_result(result)?;
         self.refresh_counts_or_fence()?;
+        // Execd keeps what it last told the runner per account: the drain's
+        // record names the age of each account's broker reads (FIX-1025 A2).
+        if sent {
+            self.note_broker_cash(observation);
+        }
         Ok(sent)
     }
 
@@ -4122,86 +3973,5 @@ impl crate::service::HostService {
     /// cached [`Self::lot_revisions`] answer is keyed on. Read-only.
     pub fn execution_event_seq(&self) -> Result<i64> {
         self.durable.execution_event_seq()
-    }
-}
-
-#[cfg(test)]
-mod renewal_tests {
-    use super::*;
-
-    fn entry(account: &str, instrument: &str, index: u32) -> chain::RenewedTruth {
-        let at = 1_791_846_977_616_226_700_i64;
-        chain::RenewedTruth {
-            account_id: account.to_owned(),
-            instrument_id: stock_domain::instrument::InstrumentId::new(instrument).unwrap(),
-            observation_id: format!("shadow-reconcile:{account}:{instrument}:{at}:{index}"),
-            observed_at_ns: at,
-            valid_until_ns: at + 15_000_000_000,
-            answer: "a".repeat(64),
-        }
-    }
-
-    /// 2026-10-13: 256 pending renewals, ~72 KB in one frame, failed to stage
-    /// every tick. Each batch now fits the execution frame, and the batches
-    /// together carry every pending renewal once, in key order.
-    #[test]
-    fn a_renewal_frame_never_exceeds_the_execution_frame() {
-        let mut pending = BTreeMap::new();
-        for (account, n) in [("KR-SHADOW-1", 700_u32), ("KIS-PAPER-KR-1", 700)] {
-            for i in 0..n {
-                let instrument = format!("{:06}", 100_000 + i);
-                pending.insert(
-                    (account.to_owned(), instrument.clone()),
-                    entry(account, &instrument, i),
-                );
-            }
-        }
-        let all: Vec<(String, String)> = pending.keys().cloned().collect();
-        let full = Wire::ExecutionTruthRenewal {
-            renewal: Box::new(chain::TruthRenewal {
-                entries: pending
-                    .values()
-                    .take(chain::MAX_RENEWED_TRUTHS)
-                    .cloned()
-                    .collect(),
-            }),
-        };
-        let cap = usize::try_from(Channel::Execution.max_frame_bytes()).unwrap();
-        assert!(
-            serde_json::to_vec(&full).unwrap().len() > cap,
-            "the case of 2026-10-13: a frame of 256 entries is over the cap"
-        );
-        let mut sent = Vec::new();
-        while !pending.is_empty() {
-            let keys = renewal_batch(&pending).unwrap();
-            assert!(!keys.is_empty() && keys.len() <= chain::MAX_RENEWED_TRUTHS);
-            let wire = Wire::ExecutionTruthRenewal {
-                renewal: Box::new(chain::TruthRenewal {
-                    entries: keys.iter().map(|key| pending[key].clone()).collect(),
-                }),
-            };
-            let body = serde_json::to_vec(&wire).unwrap();
-            assert!(body.len() <= cap, "{} > {cap}", body.len());
-            Frame::new(Channel::Execution, 1, &body).unwrap();
-            // Packed: one more entry would not have fit, or none was left.
-            if let Some(next) = pending.keys().nth(keys.len()) {
-                let mut more = keys.clone();
-                more.push(next.clone());
-                let over = Wire::ExecutionTruthRenewal {
-                    renewal: Box::new(chain::TruthRenewal {
-                        entries: more.iter().map(|key| pending[key].clone()).collect(),
-                    }),
-                };
-                assert!(
-                    keys.len() == chain::MAX_RENEWED_TRUTHS
-                        || serde_json::to_vec(&over).unwrap().len() > cap
-                );
-            }
-            for key in &keys {
-                pending.remove(key);
-            }
-            sent.extend(keys);
-        }
-        assert_eq!(sent, all);
     }
 }

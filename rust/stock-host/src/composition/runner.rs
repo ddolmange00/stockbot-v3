@@ -3439,13 +3439,21 @@ fn add_block(blocks: &mut BTreeMap<String, String>, instrument: &str, why: &str)
         .or_insert_with(|| why.to_owned());
 }
 
-/// `AccountSnapshot::capital_base` of the capital view — `cash_available +
-/// hard_reserved + Σ holdings`, each holding at its market value where
-/// `marks` has one, else at cost (lead 46 2026-10-13) — the planner's
-/// denominator (`PlanAccount::from_view_marked`), for the notional cap of an
-/// absorption add and a holding revision's legs (a pyramid add is exempt,
-/// 정민님 2026-10-21). `None` when the view cannot be stated as a snapshot.
+/// The account's capital base, for the notional cap of an absorption add and a
+/// holding revision's legs (a pyramid add is exempt, 정민님 2026-10-21): the
+/// broker's own total (총평가금액, [`CapitalView::broker_equity`], FIX-1025 A9)
+/// when execd stated one; else `AccountSnapshot::capital_base` of the view —
+/// `cash_available + hard_reserved + Σ holdings`, each holding at its market
+/// value where `marks` has one, else at cost (lead 46 2026-10-13), the
+/// planner's composition (`PlanAccount::from_view_marked`). `None` when the
+/// view cannot be stated as a snapshot.
 fn capital_base(view: &CapitalView, marks: &BTreeMap<String, MarkedHolding>) -> Option<Money> {
+    if let Some(total) = view
+        .broker_equity
+        .filter(|total| total.scale() == view.scale)
+    {
+        return Some(total);
+    }
     let mut positions = Vec::with_capacity(view.deployed_by_instrument.len());
     for (instrument, cost) in &view.deployed_by_instrument {
         let notional = marks
@@ -3543,7 +3551,11 @@ fn capital_base_doc(
         .collect();
     serde_json::json!({
         "value": value.map(|value| super::valuation::decimal(i128::from(value.raw()), value.scale())),
-        "basis": "CASH_RESERVED_HOLDINGS_AT_MARK",
+        "basis": if view.broker_equity.is_some() {
+            "BROKER_TOTAL_EVAL"
+        } else {
+            "CASH_RESERVED_HOLDINGS_AT_MARK"
+        },
         "marked": marks.len(),
         "at_cost": at_cost,
         "marks": marks,
@@ -3753,10 +3765,17 @@ fn live_account(
 
 /// A broker account's new-risk readiness this tick — a paper account's or a
 /// live one's — and its sizing cash
-/// (module doc, "Paper accounts"): the view's free cash becomes the lesser of
-/// the ledger's and the broker's orderable cash — the newest observation
-/// execd sent (`HostService::broker_cash`; a live account's over the live
-/// link). No tradable list, no observation,
+/// (module doc, "Paper accounts"): the view's free cash becomes the broker's
+/// orderable cash of the newest observation execd sent
+/// (`HostService::broker_cash`; a live account's over the live link) less the
+/// account's live BUY reservations created after that answer — the buys it
+/// cannot count yet (FIX-1025 A9: the ledger's cash is not the cash truth).
+/// KIS paper's orderable already nets a resting buy: US 2026-10-23 23:47:33
+/// KST, CAI 305 @ 30.56 sent, 주문가능외화 55,237.42 → 45,823.41 at the next
+/// answer (−9,414.01, the notional + 1.0 %) and never back while it rested; KR
+/// 10-23 09:13:04, 121600 320 @ 57,300 sent, 62,811,915 → 44,794,103
+/// (`C:\stock\logs` `PAPER_VENUE_STATUS`). No tradable list, no observation, broker reads not fresh at `now_ns`
+/// (`BROKER_READ_STALE`, FIX-1025 D2),
 /// one not usable at `now_ns` (`STALE`, `MISSING`, past its validity), or one
 /// of another market or money scale: `Err(why)`, the account's new risk
 /// `NOT_READY` and its view left as the ledger states it — never cash 0, and
@@ -3780,6 +3799,12 @@ fn paper_cash(
             account.key.market().code()
         ));
     }
+    // FIX-1025 D2: the account's new risk goes only while its broker reads — balance and open
+    // orders — are fresh (`BROKER_READ_STALE`); a venue that states none (`reads` absent) is
+    // judged by its cash alone.
+    if let Some(why) = cash.reads.and_then(|reads| reads.refusal_at(now_ns)) {
+        return Err(why);
+    }
     if !cash.usable_at(now_ns) {
         let why = cash.reason.as_deref().unwrap_or("not usable");
         return Err(if cash.quality == Quality::Healthy {
@@ -3801,9 +3826,14 @@ fn paper_cash(
             view.scale
         ));
     }
-    if orderable.raw() < view.cash_available.raw() {
-        view.cash_available = orderable;
-    }
+    let as_of = cash.as_of_ns.unwrap_or(cash.observed_at_ns);
+    let unseen = host
+        .buys_reserved_after(&account.key, as_of)
+        .map_err(|error| {
+            format!("BROKER_CASH_UNREAD: the account's buys since the answer: {error}")
+        })?;
+    view.cash_available = Money::new(orderable.raw().saturating_sub(unseen).max(0), view.scale)
+        .map_err(|error| format!("BROKER_CASH_SCALE: {error}"))?;
     Ok(())
 }
 
@@ -10656,9 +10686,14 @@ impl Runner {
                 (Ok(()), true)
             } else {
                 let cash = paper_cash(account, &mut view, host, now.unix_ns);
+                // Stale broker reads stop new risk only (FIX-1025 D2): the venue still takes
+                // orders, so a protective sell's capability wait is not held on them.
                 let capable = match &cash {
                     Ok(()) => true,
-                    Err(why) => why.starts_with("PAPER_UNIVERSE_NOT_READY"),
+                    Err(why) => {
+                        why.starts_with("PAPER_UNIVERSE_NOT_READY")
+                            || why.starts_with(crate::execution::BROKER_READ_STALE)
+                    }
                 };
                 // Audit #3 LOW-4: a live account takes new risk only while it is ON, read as
                 // the live execd reads it — OFF plans nothing new (`LIVE_OFF`, named before
@@ -18007,6 +18042,7 @@ mod daily_loss_value {
             draining: false,
             fresh_instruments: BTreeSet::new(),
             broker_truth: None,
+            broker_equity: None,
             occupied_instruments: BTreeSet::new(),
             registered_intents: BTreeSet::new(),
             kill_scopes: BTreeSet::new(),
@@ -18034,6 +18070,30 @@ mod daily_loss_value {
         let runner = BTreeMap::from([("A".to_owned(), 25_000_000_i128)]);
         assert_eq!(capital_base(&view, &marks).map(|m| m.raw()), Some(84_900_000));
         assert_eq!(loss_base(&view, &marks, &runner), Some(99_900_000));
+    }
+
+    /// FIX-1025 A9: with the broker's own total stated (총평가금액 of a fresh balance), the
+    /// capital base is that figure, whatever the ledger's cash and marks compose; without it,
+    /// the composition as before.
+    #[test]
+    fn the_capital_base_is_the_brokers_total_when_it_states_one() {
+        let mut view = ledger(60_000_000, 40_000_000, &[("A", 25_000_000)]);
+        let marks = BTreeMap::from([("A".to_owned(), marked(24_900_000))]);
+        assert_eq!(
+            capital_base(&view, &marks).map(|m| m.raw()),
+            Some(84_900_000)
+        );
+        view.broker_equity = Some(money(98_042_799));
+        assert_eq!(
+            capital_base(&view, &marks).map(|m| m.raw()),
+            Some(98_042_799)
+        );
+        // Another scale than the account's is never taken.
+        view.broker_equity = Some(Money::new(98_042_799, 2).unwrap());
+        assert_eq!(
+            capital_base(&view, &marks).map(|m| m.raw()),
+            Some(84_900_000)
+        );
     }
 
     /// The runner holds B's earlier 5 M at a 5.1 M mark while the ledger already has its 15 M:

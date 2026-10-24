@@ -65,8 +65,8 @@ use stock_host::composition::manage::HoldReason;
 use stock_host::composition::runner::{
     DailyBackfill, DailyFeed, Derivations, JsonlDecisionInputs, LakeFeed, LaneDeclaration,
     NamedSource, NoDecisionInputs, NoQuotes, PinnedBoot, QuoteSource, Runner, RunnerAccount,
-    RunnerConfig, RunnerLiveAccount, RunnerPaperAccount, TRUTH_HOLD_NS, TailFeed, TickBudget,
-    TickReport, TrialProvenance,
+    RunnerConfig, RunnerLiveAccount, RunnerPaperAccount, TailFeed, TickBudget, TickReport,
+    TrialProvenance,
 };
 use stock_host::composition::valuation::DisplayPublisher;
 use stock_host::composition::vi::{LakeVi, ViState};
@@ -2374,9 +2374,6 @@ fn answer_truth(rig: &mut Rig, observed: i64, validity: i64) {
         .reconcile_execution(observation, time(observed))
         .expect("reconciled");
     rig.pump(observed);
-    rig.execd()
-        .flush_truth_renewals(time(observed + NS))
-        .expect("renewals flushed");
     rig.pump(observed + NS);
 }
 
@@ -2453,7 +2450,6 @@ fn truth_pumped_inside_a_tick_commits_unfenced_and_serves_the_next_tick() {
                             scope: ObservationScope::AllOrders,
                         };
                         execd.reconcile_execution(observation, time(observed))?;
-                        execd.flush_truth_renewals(time(pumped_at))?;
                     }
                     let now = time(pumped_at);
                     for frame in execd.replay(now)? {
@@ -2484,79 +2480,23 @@ fn truth_pumped_inside_a_tick_commits_unfenced_and_serves_the_next_tick() {
     );
 }
 
-/// The boundary a slow tick reaches: execd restates a quiet pair every
-/// `RECONCILE_INTERVAL_NS` (5 s) and the answer counts for
-/// `RECONCILE_VALIDITY_NS` (15 s), so a decision that reads it a slow tick
-/// late (Shadow's `runner_tick` measured at p95 4 s, max 10.2 s) can read one
-/// that lapsed. Such a trigger is held `TRIGGERED` and judged again each tick
-/// (lead 46 2026-10-13, `TRUTH_HOLD_NS`) — no row while it waits; when no
-/// fresh answer comes within the hold it is refused `SAFETY_DENY` as
-/// `TRUTH_LAPSED`, the row stating the answer's own `observed_at` and
-/// `valid_until` and the decision's `now` as stamped; with no answer on
-/// record it is `TRUTH_MISSING`; an answer valid at the decision enters.
+/// FIX-1025 D2 (정민님 2026-10-25): a pair's broker row admits or holds no trigger. One older
+/// than five minutes (the reconcile loop went quiet), none on record, and one valid at the
+/// decision all enter at the trigger — no `TRUTH_HOLD_NS` wait, no `TRUTH_LAPSED` /
+/// `TRUTH_MISSING` row: the account's broker reads are the one rule, and the Shadow account has
+/// none (lead 46 2026-10-13's hold for fresh truth is retired with the per-pair rule).
 #[test]
-fn lapsed_or_missing_broker_truth_holds_the_trigger_then_refuses_it_and_says_which() {
-    // Older than `TRUTH_MAX_AGE_NS` (five minutes) at the trigger: the reconcile loop went quiet.
-    let observed = day(9, 9, 0);
-    let (_lake, mut rig, trigger, rows) =
-        trigger_on_truth(Some((observed, RECONCILE_VALIDITY_NS)), "TRUTH_LAPSED");
-    assert_eq!(trigger.entries, 0, "a lapsed answer admits no new risk");
-    assert_eq!(trigger.truth_holds, 1, "held for fresh truth");
-    assert!(rows.is_empty(), "no row while it waits: {rows:#?}");
-    let late = day(9, 15, 1) + TRUTH_HOLD_NS;
-    let last = rig.tick_with(late, BUDGET).expect("the hold's last tick");
-    assert_eq!((last.entries, last.truth_holds), (0, 0), "{last:#?}");
-    let rows = no_trade_rows(&rig, "TRUTH_LAPSED");
-    assert!(
-        !rows.is_empty(),
-        "no TRUTH_LAPSED row at the hold's end: {last:#?}"
-    );
-    assert!(
-        rows.iter().any(|row| {
-            row.contains("SAFETY_DENY")
-                && row.contains("state=MATCHED")
-                && row.contains(&format!("observed_at={observed}"))
-                && row.contains(&format!("valid_until={}", observed + RECONCILE_VALIDITY_NS))
-                && row.contains(&format!("now={late}"))
-        }),
-        "{rows:#?}"
-    );
-
-    let (_lake, mut rig, trigger, rows) = trigger_on_truth(None, "TRUTH_MISSING");
-    assert_eq!(trigger.entries, 0, "no answer admits no new risk");
-    assert!(rows.is_empty(), "{rows:#?}");
-    rig.tick_with(day(9, 15, 1) + TRUTH_HOLD_NS, BUDGET)
-        .expect("the hold's last tick");
-    let rows = no_trade_rows(&rig, "TRUTH_MISSING");
-    assert!(
-        rows.iter().any(|row| row.contains("SAFETY_DENY")),
-        "{rows:#?}"
-    );
-
-    let (_lake, _rig, trigger, _) =
-        trigger_on_truth(Some((day(9, 15, 0), RECONCILE_VALIDITY_NS)), "TRUTH_");
-    assert_eq!(trigger.entries, 1, "an answer valid at the decision enters");
-    assert_eq!(trigger.truth_holds, 0);
-}
-
-/// Lead 46 2026-10-13: a trigger refused for lapsed truth does not wait for
-/// its next trigger — the same trigger is judged again the tick after a fresh
-/// answer arrives and enters, and no refusal row is left behind.
-#[test]
-fn a_trigger_held_for_truth_enters_once_a_fresh_answer_arrives() {
-    let (_lake, mut rig, trigger, _) =
-        trigger_on_truth(Some((day(9, 9, 0), RECONCILE_VALIDITY_NS)), "TRUTH_LAPSED");
-    assert_eq!((trigger.entries, trigger.truth_holds), (0, 1));
-    answer_truth(&mut rig, day(9, 15, 2), RECONCILE_VALIDITY_NS);
-    let next = rig
-        .tick_with(day(9, 15, 3), BUDGET)
-        .expect("the tick after the answer");
-    assert_eq!(next.entries, 1, "the held trigger entered: {next:#?}");
-    assert_eq!(next.truth_holds, 0);
-    assert!(
-        no_trade_rows(&rig, "TRUTH_").is_empty(),
-        "no refusal row for a trigger that entered"
-    );
+fn a_lapsed_or_missing_broker_row_holds_no_trigger() {
+    for (truth, case) in [
+        (Some((day(9, 9, 0), RECONCILE_VALIDITY_NS)), "lapsed"),
+        (None, "missing"),
+        (Some((day(9, 15, 0), RECONCILE_VALIDITY_NS)), "valid"),
+    ] {
+        let (_lake, _rig, trigger, rows) = trigger_on_truth(truth, "TRUTH_");
+        assert_eq!(trigger.entries, 1, "{case}: {trigger:#?}");
+        assert_eq!(trigger.truth_holds, 0, "{case}");
+        assert!(rows.is_empty(), "{case}: {rows:#?}");
+    }
 }
 
 // ── X-3 VI 보류 ──────────────────────────────────────────────────────────────
@@ -4449,6 +4389,7 @@ impl Rig {
             reason: (quality != Quality::Healthy)
                 .then(|| "older than the venue's tolerance".to_owned()),
             balance: None,
+            reads: None,
         };
         assert!(
             self.execd()
@@ -4501,19 +4442,15 @@ fn truth_of(rig: &mut Rig, account: &str, observed: i64, validity: i64) {
         .reconcile_execution(observation, time(observed))
         .expect("reconciled");
     rig.pump(observed);
-    rig.execd()
-        .flush_truth_renewals(time(observed + NS))
-        .expect("renewals flushed");
     rig.pump(observed + NS);
 }
 
-/// RUNNER-LOOP-1020 A4: a paper trigger its planner refused for lapsed broker truth is not
-/// refused once and for all — while the Shadow account holds the trigger for truth, the paper
-/// account judges it again at each tick (noted `HELD_FOR_TRUTH`, no row), and enters once fresh
-/// truth is on record, under the trigger's own intent id. 2026-10-20 every paper trigger was
-/// judged once and refused.
+/// FIX-1025 D2 (정민님 2026-10-25): a pair's broker row older than five minutes no longer holds
+/// a trigger — neither the Shadow account's nor the paper account's (RUNNER-LOOP-1020 A4 held
+/// both `HELD_FOR_TRUTH` until fresh rows came): the account's broker reads admit new risk, and
+/// both accounts enter at the trigger, the paper one under the trigger's own intent id.
 #[test]
-fn a_paper_trigger_refused_for_lapsed_truth_is_judged_again_while_the_shadow_holds_it() {
+fn a_lapsed_broker_row_holds_no_trigger_on_either_account() {
     let lake = lake();
     let mut rig = Rig::with_paper(&lake.0, on_the_list());
     rig.boot(day(8, 55, 0));
@@ -4527,35 +4464,18 @@ fn a_paper_trigger_refused_for_lapsed_truth_is_judged_again_while_the_shadow_hol
     truth_of(&mut rig, PAPER, lapsed + 2 * NS, RECONCILE_VALIDITY_NS);
     rig.broker_cash(Quality::Healthy, OPENING, trigger_at() - NS / 2);
     let trigger = rig.tick(trigger_at());
-    assert_eq!(
-        trigger.truth_holds, 1,
-        "the Shadow account holds: {trigger:?}"
-    );
-    assert!(
-        trigger
-            .receipt
-            .as_ref()
-            .is_none_or(|receipt| receipt.admitted.is_empty()),
-        "nothing enters on lapsed truth: {trigger:?}"
-    );
-    let notes = format!("{:?}", trigger.account_notes);
-    assert!(notes.contains("HELD_FOR_TRUTH"), "{notes}");
-    assert!(!notes.contains("NO_TRADE"), "{notes}");
-    let fresh = trigger_at() + NS;
-    truth_of(&mut rig, ACCOUNT, fresh, RECONCILE_VALIDITY_NS);
-    truth_of(&mut rig, PAPER, fresh + 2 * NS, RECONCILE_VALIDITY_NS);
-    rig.broker_cash(Quality::Healthy, OPENING, fresh + 4 * NS);
-    let next = rig.tick(fresh + 5 * NS);
-    let receipt = next.receipt.as_ref().unwrap_or_else(|| {
+    assert_eq!(trigger.truth_holds, 0, "{trigger:?}");
+    let receipt = trigger.receipt.as_ref().unwrap_or_else(|| {
         panic!(
-            "the retry committed nothing: {next:?}
+            "the trigger committed nothing: {trigger:?}
 {}",
             explain(&rig)
         )
     });
     assert!(
         receipt.admitted.contains(&paper_entry()),
-        "the paper account enters on fresh truth: {next:?}\n{}",
+        "the paper account enters on a lapsed row: {trigger:?}
+{}",
         explain(&rig)
     );
 }
@@ -5127,6 +5047,93 @@ fn a_paper_kill_keeps_the_paper_lots_protective_exit() {
     );
 }
 
+/// FIX-1025 D2 (정민님 2026-10-25): the paper account's broker reads stale — execd states the
+/// balance and the open orders last answered 40 s before the breach, past their 30 s bound —
+/// hold the account's new risk `BROKER_READ_STALE` and never its lot's protective exit: the stop
+/// touched, the paper lot's exit is admitted beside the Shadow lot's and handed to execd.
+#[test]
+fn stale_broker_reads_hold_new_risk_and_never_the_paper_lots_protective_exit() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_trigger(&mut rig, Some(Quality::Healthy));
+    rig.pump(trigger_at() + 100 * MS);
+    let mut broker = PaperBroker(stock_host::execution::BrokerSubmitOutcome::Accepted {
+        broker_order_id: stock_position::OrderId::new("0000032371").unwrap(),
+        msg_cd: "40600000".to_owned(),
+        broker_org_no: Some("00950".to_owned()),
+    });
+    drive_paper(
+        &mut rig,
+        &paper_entry(),
+        &mut broker,
+        trigger_at() + 200 * MS,
+    );
+    let filled_at = trigger_at() + 300 * MS;
+    rig.execd()
+        .intake_execution(
+            "kis-paper-notice-1",
+            &paper_entry(),
+            stock_execution::OrderEvent::Fill {
+                fill_id: FillId::new("kis-paper:F-IN").unwrap(),
+                qty: qty(SHARES),
+                price: price(10_560),
+                fee: Money::new(10, 0).unwrap(),
+            },
+            time(filled_at),
+            CrashPoint::None,
+        )
+        .expect("the paper fill");
+    rig.pump(filled_at);
+    rig.drive(
+        &shadow_entry(),
+        &mut ScriptAdapter::filling_at("F-IN", 10_560, 10),
+        filled_at + 100 * MS,
+    );
+    rig.tick(day(9, 15, 2));
+    assert_eq!(rig.entry(), Some(EntryState::Active));
+
+    let breach_at = day(9, 20, 1);
+    let read_at = breach_at - 40 * NS;
+    let mut cash = paper_cash(Quality::Healthy, breach_at - NS, Some(Some(1)));
+    cash.reads = Some(stock_host::execution::BrokerReadStatus::new(
+        Some(read_at),
+        Some(read_at),
+        true,
+        30 * NS,
+    ));
+    rig.send_cash(cash);
+    let breach = rig.tick(breach_at);
+    let why = breach
+        .account_not_ready
+        .get(PAPER)
+        .unwrap_or_else(|| panic!("the paper account's new risk is held: {breach:?}"));
+    assert!(
+        why.starts_with("BROKER_READ_STALE: balance read 40000 ms ago"),
+        "{why}"
+    );
+    let admitted = &breach.receipt.as_ref().expect("committed").admitted;
+    let lot = stock_host::composition::plan::entry_lot_id(&candidate(), trigger_at());
+    assert!(
+        admitted
+            .iter()
+            .any(|id| id.starts_with(&format!("pm:{lot}#{PAPER}:"))),
+        "the paper lot's exit goes out on stale reads: {admitted:?}"
+    );
+    assert!(
+        admitted
+            .iter()
+            .any(|id| id.starts_with(&format!("pm:{lot}:")) && !id.contains('#')),
+        "{admitted:?}"
+    );
+    // execd sends it on stale reads: `execd_driver.rs`
+    // `stale_broker_reads_refuse_a_buy_and_send_the_protective_sell` (the KIS paper venue).
+    rig.pump(breach_at + 100 * MS);
+    let modes = rig.execd_strings(
+        "SELECT execution_mode || ' ' || side FROM orders WHERE intent_id LIKE 'pm:%'          ORDER BY execution_mode",
+    );
+    assert_eq!(modes, ["PAPER SELL", "SHADOW SELL"], "handed to execd");
+}
+
 // ── a paper ledger opened by the broker's cash (`plan/LIVE.md` LIVE-13 U5c) ──
 
 use stock_host::execution::{BrokerBalanceFacts, BrokerCashObservation};
@@ -5172,8 +5179,13 @@ fn paper_cash(quality: Quality, at: i64, held: Option<Option<u32>>) -> BrokerCas
             as_of_ns: at - NS,
             held_instruments,
             total_eval: None,
+            fees_today: None,
+            buy_amount_today: None,
+            sell_amount_today: None,
+            account_totals: std::collections::BTreeMap::new(),
             holdings: Vec::new(),
         }),
+        reads: None,
     }
 }
 
@@ -6406,21 +6418,15 @@ fn a_persons_entry_waits_on_new_risk_not_ready_and_its_ttl_refuses_it_with_that_
     assert_eq!(persons_orders(&rig), 0, "the refusal issues nothing");
 }
 
-/// Audit #4 HIGH-1 (lead 6e 10-15): a person's `NEW_ENTRY` on an instrument whose broker truth is
-/// not `MATCHED` and valid — the popup's usual name, with no lot and no candidate, that no
-/// reconcile has answered — waits for it instead of having the commit refuse the tick. The
-/// deciding tick commits, issues nothing and states the wait (`HUMAN_ORDER_BLOCKED`,
-/// `NEW_RISK_NOT_READY: TRUTH_…` naming the instrument); the HOT demand claims the instrument
-/// `PENDING_ORDER` for `HUMAN_MANUAL` (an order about to be placed, FIX-1021 §2-5), which has execd
-/// reconcile it with the working orders. Once the truth is fresh, the next deciding tick issues
-/// the order (`HUMAN_ORDER_ISSUED`), the wait is gone, and the claim stays `PENDING_ORDER`: the
-/// lot's working entry's. No tick is refused.
+/// FIX-1025 D2 (정민님 2026-10-25): a person's `NEW_ENTRY` on an instrument no reconcile has
+/// answered no longer waits for the pair's broker truth (Audit #4 HIGH-1 held it
+/// `NEW_RISK_NOT_READY: TRUTH_…` until one came): the account's broker reads are the one rule, and
+/// the deciding tick issues the order (`HUMAN_ORDER_ISSUED`) with no wait stated; the HOT demand
+/// claims the instrument `PENDING_ORDER` for the lot's working entry. No tick is refused.
 #[test]
-fn a_persons_entry_waits_for_fresh_broker_truth_and_is_issued_once_it_arrives() {
+fn a_persons_entry_is_issued_without_waiting_for_the_pairs_broker_truth() {
     use stock_host::composition::hot_set::HotSetPublisher;
-    use stock_host::composition::human::{
-        HUMAN_MANUAL, HUMAN_ORDER_BLOCKED, HUMAN_ORDER_ISSUED, NEW_RISK_NOT_READY,
-    };
+    use stock_host::composition::human::{HUMAN_MANUAL, HUMAN_ORDER_ISSUED};
     use stock_stream::hot_demand::{DemandReason, HotDemandDocument};
 
     const WAITING: &str = "cmd_person_truth";
@@ -6437,72 +6443,13 @@ fn a_persons_entry_waits_for_fresh_broker_truth_and_is_issued_once_it_arrives() 
         rig.tick(at);
     }
 
-    // 09:05, a deciding tick: no broker truth of the instrument answers.
-    let waits_at = day(9, 5, 0);
+    // 09:05, a deciding tick: no broker truth of the instrument answers, and none is needed.
+    let issued_at = day(9, 5, 0);
     person_entry(&rig, WAITING, day(9, 10, 0));
-    let report = rig.tick(waits_at);
-    assert!(
-        report.refused.is_none(),
-        "the tick is not refused: {:?}\n{}",
-        report.refused,
-        explain(&rig)
-    );
-    assert!(
-        !report.exits_first && !report.catching_up,
-        "a deciding tick: {report:?}"
-    );
-    assert_eq!(
-        rig.count(&format!(
-            "SELECT count(*) FROM human_handoff_resolutions WHERE command_id = '{WAITING}'"
-        )),
-        0,
-        "not resolved: {report:?}"
-    );
-    let waits = rig
-        .runtime()
-        .human_handoff_waits()
-        .expect("the waits are read");
-    let wait = waits
-        .get(WAITING)
-        .expect("the tick states what it waits on");
-    assert_eq!(wait.code, HUMAN_ORDER_BLOCKED, "{wait:?}");
-    assert!(
-        wait.cause
-            .starts_with(&format!("{NEW_RISK_NOT_READY}: TRUTH_"))
-            && wait
-                .cause
-                .contains(&format!("broker truth of {INSTRUMENT} is not MATCHED")),
-        "the instrument's broker truth, in the planner's words: {wait:?}"
-    );
-    assert_eq!(persons_orders(&rig), 0, "nothing is issued while it waits");
-
-    // The HOT demand claims the instrument for the person's order.
-    let dir = Temp::new();
-    let mut publisher = HotSetPublisher::new(&dir.0, "runner-golden");
-    let mut claims = |rig: &mut Rig, at: i64| -> Vec<(DemandReason, Option<String>)> {
-        assert_eq!(publisher.publish(rig.runner(), at), None);
-        HotDemandDocument::read(&dir.0)
-            .expect("readable")
-            .expect("written")
-            .entries
-            .into_iter()
-            .filter(|entry| entry.instrument_id == INSTRUMENT)
-            .map(|entry| (entry.reason, entry.strategy_id))
-            .collect()
-    };
-    assert!(
-        claims(&mut rig, waits_at + MS)
-            .contains(&(DemandReason::PendingOrder, Some(HUMAN_MANUAL.to_owned()))),
-        "the person's order is claimed PENDING_ORDER"
-    );
-
-    // 09:06: execd's answer is on record; the next deciding tick issues the order.
-    let issued_at = day(9, 6, 0);
-    rig.reconcile(0, Vec::new(), issued_at - NS / 2);
     let report = rig.tick(issued_at);
     assert!(
         report.refused.is_none(),
-        "{:?}\n{}",
+        "the tick is not refused: {:?}\n{}",
         report.refused,
         explain(&rig)
     );
@@ -6525,17 +6472,29 @@ fn a_persons_entry_waits_for_fresh_broker_truth_and_is_issued_once_it_arrives() 
         std::slice::from_ref(&issued.cause),
         "the person's buy: {report:?}"
     );
+    assert_eq!(persons_orders(&rig), 1);
     assert!(
         rig.runtime()
             .human_handoff_waits()
             .expect("the waits are read")
             .is_empty(),
-        "the wait is gone with its resolution"
+        "no wait is stated"
     );
-    let after = claims(&mut rig, issued_at + MS);
+
+    let dir = Temp::new();
+    let mut publisher = HotSetPublisher::new(&dir.0, "runner-golden");
+    assert_eq!(publisher.publish(rig.runner(), issued_at + MS), None);
+    let claims: Vec<(DemandReason, Option<String>)> = HotDemandDocument::read(&dir.0)
+        .expect("readable")
+        .expect("written")
+        .entries
+        .into_iter()
+        .filter(|entry| entry.instrument_id == INSTRUMENT)
+        .map(|entry| (entry.reason, entry.strategy_id))
+        .collect();
     assert!(
-        after.contains(&(DemandReason::PendingOrder, Some(HUMAN_MANUAL.to_owned()))),
-        "the lot's working entry claims it now: {after:?}"
+        claims.contains(&(DemandReason::PendingOrder, Some(HUMAN_MANUAL.to_owned()))),
+        "the lot's working entry claims it: {claims:?}"
     );
 }
 

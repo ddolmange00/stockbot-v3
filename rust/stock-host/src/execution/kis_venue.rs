@@ -248,6 +248,13 @@ pub trait PaperBrokerIo {
     fn submit_us_cancel(&mut self, order: UsCancelOrder, wait: Duration) -> SendAnswer;
     /// The newest account answers.
     fn account_cache(&self) -> AccountCache;
+    /// The account answers as of `now_ns`: per answer the newest received at
+    /// or before it (`stock_broker_kis::net::AccountCache::as_of`, FIX-1025 E6).
+    /// An I/O that keeps one answer per kind returns [`Self::account_cache`].
+    fn account_cache_at(&self, now_ns: i64) -> AccountCache {
+        let _ = now_ns;
+        self.account_cache()
+    }
     /// Notices received since the last drain.
     fn drain_notices(&mut self) -> Vec<StampedNotice>;
     /// The notice channel's state.
@@ -287,6 +294,10 @@ impl PaperBrokerIo for PaperService {
 
     fn account_cache(&self) -> AccountCache {
         PaperService::account_cache(self)
+    }
+
+    fn account_cache_at(&self, now_ns: i64) -> AccountCache {
+        PaperService::account_cache_at(self, now_ns)
     }
 
     fn drain_notices(&mut self) -> Vec<StampedNotice> {
@@ -955,7 +966,10 @@ pub struct KisPaperVenueConfig {
     pub money_scale: u8,
     /// How long the driver waits for a send's answer (`[U]`).
     pub submit_wait: Duration,
-    /// Past this age a cached account answer is `STALE`.
+    /// Past this age a cached account answer is `STALE` — and the account's
+    /// broker reads (balance and open orders) no longer admit new risk
+    /// (`T_fresh`, FIX-1025 A5/D2, [`crate::execution::BrokerReadStatus`]):
+    /// 30 s deployed, three of the measured US refresh cycles.
     pub cash_max_age_ns: i64,
     /// How long a cash observation may be used after the broker's answer.
     pub cash_validity_ns: i64,
@@ -1125,7 +1139,10 @@ pub struct PaperVenueStatus {
     pub reason_code: Option<&'static str>,
     /// The broker takes orders from this venue now.
     pub order_capability: bool,
-    /// Account answers fresh and the notice channel continuous: new risk may go.
+    /// New risk may go (FIX-1025 D2): the broker takes orders, the cash
+    /// answer is usable, the contest list is read, and the account's broker
+    /// reads (balance and open orders) are fresh ([`crate::execution::BrokerReadStatus`]). A
+    /// notice-channel break or a fault is listed in `degraded`, never a stop.
     pub new_risk_ready: bool,
     /// Every reason it is not.
     pub degraded: Vec<String>,
@@ -1143,9 +1160,8 @@ pub struct PaperVenueStatus {
     /// not opened.
     pub notices_connected: Option<bool>,
     /// The account truth's quality as preflight reads it
-    /// ([`KisPaperVenue::account_snapshot`]: the cash quality, `DEGRADED`
-    /// while the notices are blind, a gap awaits its rows or a fault holds);
-    /// `None` for a venue not opened.
+    /// ([`KisPaperVenue::account_snapshot`]: `HEALTHY` while the broker reads
+    /// are fresh, else `STALE`, FIX-1025 D2); `None` for a venue not opened.
     pub account_truth: Option<Quality>,
 }
 
@@ -1273,6 +1289,10 @@ pub struct KisPaperVenue {
     /// Cancels that did not leave, by intent: how many in a row, and the
     /// earliest instant the next may be tried.
     cancel_unsent: BTreeMap<String, (u32, i64)>,
+    /// When the broker last refused each order's cancel (FIX-1025 A7): the
+    /// next cancel of it goes only once an open-orders read after that
+    /// instant shows the order still working.
+    cancel_refused_at: BTreeMap<String, i64>,
     /// Faults of the venue's own bookkeeping by kind (an account answer it could not
     /// state), a fixed sentence, cleared by the next good answer.
     faults: BTreeMap<String, String>,
@@ -1377,6 +1397,7 @@ impl KisPaperVenue {
             gap: BTreeSet::new(),
             unsent: BTreeMap::new(),
             cancel_unsent: BTreeMap::new(),
+            cancel_refused_at: BTreeMap::new(),
             faults: BTreeMap::new(),
             calendar: None,
             sealed: BTreeMap::new(),
@@ -1425,24 +1446,76 @@ impl KisPaperVenue {
             MarketId::Kr => date_end_ns(trade_date),
             MarketId::Us => market_date_end_ns(MarketId::Us, trade_date),
         };
-        let Some(calendar) = &self.calendar else {
+        let Some(session_end) = self.session_end_ns(trade_date) else {
             return fallback;
         };
-        let Ok(date) = chrono::NaiveDate::parse_from_str(trade_date, "%Y%m%d") else {
-            return fallback;
-        };
-        let Ok(Some(session)) = session_interval(
-            stock_domain::arrow_schema::Timeframe::D1,
-            calendar.as_ref(),
-            date,
-        ) else {
-            return fallback;
-        };
-        let end = session.end_ns.saturating_add(PAPER_DAY_AFTER_CLOSE_NS);
+        let end = session_end.saturating_add(PAPER_DAY_AFTER_CLOSE_NS);
         match self.config.market {
             MarketId::Kr => Some(end.max(kst_instant(trade_date, PAPER_DAY_END_FLOOR_HHMMSS)?)),
             MarketId::Us => Some(end),
         }
+    }
+
+    /// The regular session's completion on the trade date `YYYYMMDD` by the
+    /// venue's calendar; `None` without a calendar or for a date it does not
+    /// know as a session.
+    fn session_end_ns(&self, trade_date: &str) -> Option<i64> {
+        let calendar = self.calendar.as_ref()?;
+        let date = chrono::NaiveDate::parse_from_str(trade_date, "%Y%m%d").ok()?;
+        session_interval(
+            stock_domain::arrow_schema::Timeframe::D1,
+            calendar.as_ref(),
+            date,
+        )
+        .ok()
+        .flatten()
+        .map(|session| session.end_ns)
+    }
+
+    /// The instant from which a `DAY` order of the trade date `YYYYMMDD` is
+    /// no longer cancelled (FIX-1025 A7): it expires at the broker by itself,
+    /// and the daily-order reconciliation seals its remainder `CANCELLED` at
+    /// [`KisPaperVenue::day_end_ns`]. The US: the regular session's
+    /// completion - KIS refused every cancel of four working US buys from
+    /// 16:00 ET on 2026-10-24 (184 refusals 05:00-05:29 KST; the refusal's
+    /// message was not stored). KR: the day's end the contest's after-close
+    /// fills run to (`[U]`, 16:00 KST at the earliest) - a cancel still means
+    /// something until then. Without a calendar, the day's end.
+    pub fn cancel_cutoff_ns(&self, trade_date: &str) -> Option<i64> {
+        match self.config.market {
+            MarketId::Us => self
+                .session_end_ns(trade_date)
+                .or_else(|| self.day_end_ns(trade_date)),
+            MarketId::Kr => self.day_end_ns(trade_date),
+        }
+    }
+
+    /// The newest of the account's order-row reads of `trade_date` received
+    /// after `since_ns` and by `now_ns` - the venue's own daily-order query
+    /// or the refresh's today's orders (FIX-1025 A5), whichever is newer.
+    fn order_rows_after(
+        &self,
+        trade_date: &str,
+        since_ns: i64,
+        now_ns: i64,
+    ) -> Option<Vec<CcldOrder>> {
+        let cache = self.io.account_cache_at(now_ns);
+        [cache.daily_ccld, cache.today_orders]
+            .into_iter()
+            .flatten()
+            .filter(|stamped| {
+                stamped.value.0 == trade_date && stamped.at_ns > since_ns && stamped.at_ns <= now_ns
+            })
+            .max_by_key(|stamped| stamped.at_ns)
+            .map(|stamped| {
+                stamped
+                    .value
+                    .1
+                    .rows
+                    .iter()
+                    .filter_map(|row| CcldOrder::of_market(self.config.market, row))
+                    .collect()
+            })
     }
 
     /// The trade date of a wall instant in the account's market
@@ -1876,7 +1949,7 @@ impl KisPaperVenue {
     /// `since_ns` (and not after `now_ns`) is held.
     fn rows_after(&self, trade_date: &str, since_ns: i64, now_ns: i64) -> Option<Vec<CcldOrder>> {
         self.io
-            .account_cache()
+            .account_cache_at(now_ns)
             .daily_ccld
             .filter(|stamped| {
                 stamped.value.0 == trade_date && stamped.at_ns > since_ns && stamped.at_ns <= now_ns
@@ -2094,6 +2167,22 @@ impl KisPaperVenue {
             anomalies.push(format!(
                 "a fill notice of {} states side {:?}",
                 order.intent_id, notice.side_code
+            ));
+            return;
+        }
+        // The record's layout is KIS's client's reading of a short paper record
+        // (`stock_broker_kis::notice` "Record width"): a fill binds only when its
+        // symbol is the order's too (KR as `005930` or `A005930`), so a record laid
+        // out otherwise is never taken for a fill. The broker's reads restate it.
+        let symbol = notice.symbol.trim();
+        if !self.product(&order.instrument).is_ok_and(|product| {
+            symbol == product
+                || self.config.market == MarketId::Kr
+                    && symbol.strip_prefix('A') == Some(product.as_str())
+        }) {
+            anomalies.push(format!(
+                "a fill notice of {} states another symbol",
+                order.intent_id
             ));
             return;
         }
@@ -2321,9 +2410,9 @@ impl KisPaperVenue {
 
     /// The account's spendable cash for preflight: the buying-power answer,
     /// less what working BUYs sent after it hold (the broker's figure may not
-    /// count them yet), and how good it is — `HEALTHY` only when the answer is
-    /// fresh and the notice channel is continuous, so a stale or blind venue
-    /// refuses new risk at check 2 and still passes a protective exit.
+    /// count them yet), and the account truth — `HEALTHY` only while the
+    /// broker reads are fresh (FIX-1025 D2), so stale reads refuse new risk at
+    /// check 2 (`BROKER_READ_STALE`) and every sell still passes.
     pub fn account_snapshot(
         &self,
         book: &[BookedOrder],
@@ -2382,22 +2471,8 @@ impl KisPaperVenue {
         .with_lot_revisions(lots);
         Ok(AccountObservation::new(
             snapshot,
-            self.account_truth(observation.quality),
+            account_truth(&observation, now_ns),
         ))
-    }
-
-    /// The account truth's quality over a cash observation of `cash`
-    /// quality: blind (no notices), fills of a past gap not yet reconciled
-    /// from the broker's rows, or a fault — the account's truth is not whole.
-    fn account_truth(&self, cash: Quality) -> Quality {
-        let notices = self.io.notice_status();
-        if cash == Quality::Healthy
-            && (!notices.connected || self.gap_pending() || !self.faults.is_empty())
-        {
-            Quality::Degraded
-        } else {
-            cash
-        }
     }
 
     /// What the account can spend, for the runner (`Wire::BrokerCash`) and
@@ -2410,7 +2485,7 @@ impl KisPaperVenue {
     /// `now_ns` is not used yet; a missing answer is `MISSING` with no figure,
     /// never a zero.
     pub fn cash_observation(&self, now_ns: i64) -> BrokerCashObservation {
-        let cache = self.io.account_cache();
+        let cache = self.io.account_cache_at(now_ns);
         let scale = self.config.money_scale;
         let market = self.paper_market();
         let money = |value: KisDecimal| {
@@ -2433,6 +2508,23 @@ impl KisPaperVenue {
                 .and_then(|present| present.value.usd_deposit()),
         }
         .and_then(money);
+        // A KR balance summary figure at the account's money scale (US: no summary).
+        let summary_figure =
+            |pick: fn(&stock_broker_kis::inquiry::BalanceSummary) -> Option<KisDecimal>| {
+                match market {
+                    PaperMarket::Kr => cache
+                        .balance
+                        .as_ref()
+                        .and_then(|balance| balance.value.summary.as_ref())
+                        .and_then(pick)
+                        .and_then(money),
+                    PaperMarket::Us => None,
+                }
+            };
+        let us_day = match market {
+            PaperMarket::Kr => None,
+            PaperMarket::Us => self.us_day_amounts(now_ns),
+        };
         // The holdings the same balance answer states, only while it is fresh:
         // a count of rows holding a positive quantity, `None` when a row's
         // quantity is unreadable (never counted as none held).
@@ -2453,17 +2545,42 @@ impl KisPaperVenue {
                         None => None,
                     }
                 }),
-                // KR `VTTC8434R` `output2[0].tot_evlu_amt` (the domestic account's own
-                // answer). The US account's balance (`VTTS3012R`, its own app key) states no
-                // total this venue reads (`[U]`): none, never a domestic field.
-                total_eval: match market {
-                    PaperMarket::Kr => balance
-                        .value
-                        .summary
+                // KR `VTTC8434R` `output2[0]`: 총평가금액 `tot_evlu_amt`, 금일제비용
+                // `thdt_tlex_amt`, 금일매수/매도금액 `thdt_buy_amt`/`thdt_sll_amt`. The US
+                // balance (`VTTS3012R`) states no total; the present balance's account block
+                // (`VTRP6504R` `output3`) does, in a currency its official example does not
+                // name (`[U]`, `inquiry::UsAccountTotals`) — carried verbatim in
+                // `account_totals`, never read as a dollar total. US bought/sold amounts are
+                // today's order rows' (`KisPaperVenue::us_day_amounts`).
+                total_eval: summary_figure(|summary| summary.tot_evlu_amt),
+                fees_today: summary_figure(|summary| summary.thdt_tlex_amt),
+                buy_amount_today: match market {
+                    PaperMarket::Kr => summary_figure(|summary| summary.thdt_buy_amt),
+                    PaperMarket::Us => us_day.map(|(bought, _)| bought),
+                },
+                sell_amount_today: match market {
+                    PaperMarket::Kr => summary_figure(|summary| summary.thdt_sll_amt),
+                    PaperMarket::Us => us_day.map(|(_, sold)| sold),
+                },
+                account_totals: match market {
+                    PaperMarket::Kr => std::collections::BTreeMap::new(),
+                    PaperMarket::Us => cache
+                        .us_present_balance
                         .as_ref()
-                        .and_then(|summary| summary.tot_evlu_amt)
-                        .and_then(money),
-                    PaperMarket::Us => None,
+                        .filter(|present| {
+                            present.at_ns <= now_ns
+                                && now_ns.saturating_sub(present.at_ns)
+                                    <= self.config.cash_max_age_ns
+                        })
+                        .and_then(|present| present.value.totals.as_ref())
+                        .map(|totals| {
+                            totals
+                                .stated()
+                                .into_iter()
+                                .map(|(name, value)| (name.to_string(), value))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 },
                 holdings: balance
                     .value
@@ -2473,6 +2590,7 @@ impl KisPaperVenue {
                     .map(|row| crate::execution::BrokerHoldingFacts {
                         symbol: row.pdno.clone(),
                         qty: row.hldg_qty,
+                        orderable_qty: row.ord_psbl_qty,
                         avg_price: row.pchs_avg_pric.map(|v| v.to_string()),
                         price: row.prpr.map(|v| v.to_string()),
                         purchase_amount: row.pchs_amt.map(|v| v.to_string()),
@@ -2557,7 +2675,63 @@ impl KisPaperVenue {
             quality,
             reason,
             balance,
+            reads: Some(self.read_status(&cache)),
         }
+    }
+
+    /// The account's two broker reads as of the cache `cache` was read at
+    /// (FIX-1025 A5): the balance, and today's order rows of the market's
+    /// date — rows of another date are no open-orders read of today.
+    fn read_status(&self, cache: &AccountCache) -> crate::execution::BrokerReadStatus {
+        let today = |at_ns: i64| self.trade_date(at_ns);
+        let orders_at_ns = cache
+            .today_orders
+            .as_ref()
+            .filter(|orders| orders.value.0 == today(orders.at_ns))
+            .map(|orders| orders.at_ns);
+        crate::execution::BrokerReadStatus::new(
+            cache.balance.as_ref().map(|balance| balance.at_ns),
+            orders_at_ns,
+            cache.balance_failed.is_none() && cache.orders_failed.is_none(),
+            self.config.cash_max_age_ns,
+        )
+    }
+
+    /// The day's bought and sold amounts of the US account as of `now_ns`:
+    /// the sums of today's order rows' `ft_ccld_amt3` (`VTTS3035R`, 체결금액)
+    /// by side (`sll_buy_dvsn_cd` `02` buy, `01` sell), at the account's money
+    /// scale. `None` without today's rows, or when a filled row's amount is
+    /// unreadable — never a partial sum.
+    fn us_day_amounts(&self, now_ns: i64) -> Option<(Money, Money)> {
+        let cache = self.io.account_cache_at(now_ns);
+        let orders = cache.today_orders?;
+        if orders.value.0 != self.trade_date(now_ns) {
+            return None;
+        }
+        let scale = self.config.money_scale;
+        let (mut bought, mut sold) = (0_i64, 0_i64);
+        for row in &orders.value.1.rows {
+            let field = |name: &str| row.fields.get(name).map(|value| value.trim());
+            let filled = field("ft_ccld_qty")
+                .and_then(stock_broker_kis::value::parse_count)
+                .unwrap_or(0);
+            if filled == 0 {
+                continue;
+            }
+            let amount = field("ft_ccld_amt3")
+                .and_then(KisDecimal::parse)
+                .and_then(|value| value.units_at(scale))
+                .filter(|raw| *raw >= 0)?;
+            match field("sll_buy_dvsn_cd") {
+                Some("02") => bought = bought.checked_add(amount)?,
+                Some("01") => sold = sold.checked_add(amount)?,
+                _ => return None,
+            }
+        }
+        Some((
+            Money::new(bought, scale).ok()?,
+            Money::new(sold, scale).ok()?,
+        ))
     }
 
     /// Whether `observation` is worth a frame to the runner: another quality
@@ -2573,9 +2747,25 @@ impl KisPaperVenue {
         match &self.published {
             None => true,
             Some(published) => {
+                let reads_ok = |cash: &BrokerCashObservation| cash.reads.map(|reads| reads.ok);
+                // The runner's copy of the reads must not lapse while they are
+                // fresh here: sent again once half its freshness is spent.
+                let reads_lapsing =
+                    observation
+                        .reads
+                        .zip(published.reads)
+                        .is_some_and(|(now, sent)| {
+                            now.fresh_until_ns > sent.fresh_until_ns
+                                && sent.fresh_until_ns.is_none_or(|until| {
+                                    until.saturating_sub(observation.observed_at_ns)
+                                        <= self.config.cash_max_age_ns / 2
+                                })
+                        });
                 published.quality != observation.quality
                     || published.orderable_cash != observation.orderable_cash
                     || published.held_instruments() != observation.held_instruments()
+                    || reads_ok(published) != reads_ok(observation)
+                    || reads_lapsing
                     || observation
                         .observed_at_ns
                         .saturating_sub(published.observed_at_ns)
@@ -2616,7 +2806,7 @@ impl KisPaperVenue {
         if working {
             return None;
         }
-        let cache = self.io.account_cache();
+        let cache = self.io.account_cache_at(now_ns);
         let balance = cache.balance.filter(|balance| balance.at_ns <= now_ns)?;
         if now_ns.saturating_sub(balance.at_ns) > self.config.cash_max_age_ns
             || self
@@ -2944,7 +3134,7 @@ impl KisPaperVenue {
         {
             return not("fill notices of the order wait for its naming");
         }
-        let cache = self.io.account_cache();
+        let cache = self.io.account_cache_at(now_ns);
         let Some(balance) = cache
             .balance
             .filter(|balance| balance.at_ns > since_ns && balance.at_ns <= now_ns)
@@ -3232,7 +3422,7 @@ impl KisPaperVenue {
                  holding's average is not this order's alone"
             ));
         }
-        let cache = self.io.account_cache();
+        let cache = self.io.account_cache_at(now_ns);
         let Some(balance) = cache
             .balance
             .filter(|balance| balance.at_ns > asked_ns && balance.at_ns <= now_ns)
@@ -3471,6 +3661,10 @@ impl KisPaperVenue {
                 cash.reason.clone().unwrap_or_default()
             ));
         }
+        let truth = account_truth(&cash, now_ns);
+        if let Some(why) = cash.reads.and_then(|reads| reads.refusal_at(now_ns)) {
+            degraded.push(why);
+        }
         let notices = self.io.notice_status();
         if let Some(refused) = &notices.refused {
             // KIS refused the notice subscribe (e.g. OPSP0017, a wrong HTS id —
@@ -3519,13 +3713,17 @@ impl KisPaperVenue {
             ));
         }
         degraded.extend(self.faults.values().cloned());
+        let new_risk_ready = capability.is_ok()
+            && cash.quality == Quality::Healthy
+            && truth == Quality::Healthy
+            && !matches!(self.universe, Some(Err(_)));
         PaperVenueStatus {
             account_id: self.config.account_id.clone(),
             venue: PaperVenue::KisPaper.code(),
             state: PAPER_VENUE_ENABLED,
             reason_code: None,
             order_capability: capability.is_ok(),
-            new_risk_ready: degraded.is_empty(),
+            new_risk_ready,
             degraded,
             universe_generation: self
                 .universe
@@ -3535,7 +3733,7 @@ impl KisPaperVenue {
             manual_intervention: self.manual.keys().cloned().collect(),
             broker_cash: self.published.clone(),
             notices_connected: Some(notices.connected),
-            account_truth: Some(self.account_truth(cash.quality)),
+            account_truth: Some(truth),
         }
     }
 
@@ -3545,6 +3743,19 @@ impl KisPaperVenue {
             OrderOutcome::AccountExpired { .. } => self.account_expired = true,
             _ => {}
         }
+    }
+}
+
+/// The account truth preflight's check 2 reads (FIX-1025 D2, 정민님 2026-10-25): `HEALTHY` while
+/// the account's broker reads — balance and open orders — are fresh at `now_ns`
+/// ([`crate::execution::BrokerReadStatus::fresh_at`]), else `STALE`. A notice-channel break, a gap awaiting its
+/// rows or a fault no longer degrade it: the reads are what the broker states, and a stale
+/// read stops new risk only.
+fn account_truth(cash: &BrokerCashObservation, now_ns: i64) -> Quality {
+    if cash.reads.is_some_and(|reads| reads.fresh_at(now_ns)) {
+        Quality::Healthy
+    } else {
+        Quality::Stale
     }
 }
 
@@ -3565,6 +3776,22 @@ struct CcldOrder {
     org_no: Option<String>,
     /// `rjct_qty` — the quantity the broker refused (`[U]` on paper).
     rjct_qty: Option<u64>,
+    /// What still works of the order: KR `rmn_qty` (잔여수량, names
+    /// `chk_inquire_daily_ccld.py:22-57`), US `nccs_qty` (미체결수량, portal
+    /// names `[U]`, `stock_broker_kis::inquiry::US_CCNL_ROW_FIELDS`).
+    rmn_qty: Option<u64>,
+}
+
+impl CcldOrder {
+    /// Whether the row's order still works at the broker (FIX-1025 A7, A8):
+    /// its stated remainder above zero, or — no remainder stated — neither
+    /// filled whole nor a cancel row.
+    fn still_working(&self) -> bool {
+        self.rmn_qty.map_or_else(
+            || self.cncl_yn != "Y" && self.tot_ccld_qty < self.ord_qty,
+            |remaining| remaining > 0,
+        )
+    }
 }
 
 impl CcldOrder {
@@ -3603,6 +3830,7 @@ impl CcldOrder {
             avg_prvs: field("ft_ccld_unpr3").and_then(|value| KisDecimal::parse(&value)),
             org_no: field("ord_gno_brno").filter(|value| !value.is_empty()),
             rjct_qty: None,
+            rmn_qty: count("nccs_qty"),
         })
     }
 
@@ -3624,6 +3852,7 @@ impl CcldOrder {
             avg_prvs: field("avg_prvs").and_then(|value| KisDecimal::parse(&value)),
             org_no: field("ord_gno_brno").filter(|value| !value.is_empty()),
             rjct_qty: count("rjct_qty"),
+            rmn_qty: count("rmn_qty"),
         })
     }
 }
@@ -3939,6 +4168,30 @@ impl BrokerAdapter for KisPaperVenue {
     fn unsent_since(&self, intent_id: &str) -> Option<i64> {
         self.unsent.get(intent_id).copied()
     }
+
+    fn working_unheld(&self, order: &OrderIntent, now_ns: i64) -> bool {
+        let Ok(product) = self.product(order.instrument_id()) else {
+            return false;
+        };
+        let trade_date = self.trade_date(now_ns);
+        let Some(rows) = self.order_rows_after(&trade_date, i64::MIN, now_ns) else {
+            return false;
+        };
+        // `sll_buy_dvsn_cd`: `02` buy, `01` sell (KR and US rows alike).
+        let side = if order.side() == Side::Buy {
+            "02"
+        } else {
+            "01"
+        };
+        rows.iter().any(|row| {
+            row.pdno == product
+                && row.side_code == side
+                && row.still_working()
+                && !self
+                    .orders
+                    .contains_key(&(trade_date.clone(), row.odno_key.clone()))
+        })
+    }
 }
 
 /// The fixed class of a cancel's not-sent reason, for an operator line that
@@ -3999,6 +4252,30 @@ impl KisPaperVenue {
                 reason: "the remainder is out of range".to_string(),
             };
         };
+        // FIX-1025 A7: past its session's end a DAY order is not cancelled - it
+        // expires by itself, and the daily-order reconciliation seals it.
+        if self
+            .cancel_cutoff_ns(&key.0)
+            .is_some_and(|cutoff| now_ns >= cutoff)
+        {
+            return BrokerCancelOutcome::Answered(Vec::new());
+        }
+        // After a refusal the order is read first: the cancel goes again only
+        // once an open-orders read after the refusal shows it still working;
+        // gone (filled whole, or no row of it), nothing is sent and the
+        // reconciliation of its rows settles it.
+        if let Some(refused_at) = self.cancel_refused_at.get(&intent_id).copied() {
+            let Some(rows) = self.order_rows_after(&key.0, refused_at, now_ns) else {
+                self.ask_ccld(&key.0, now_ns);
+                return BrokerCancelOutcome::Answered(Vec::new());
+            };
+            let working = rows
+                .iter()
+                .any(|row| row.odno_key == key.1 && row.still_working());
+            if !working {
+                return BrokerCancelOutcome::Answered(Vec::new());
+            }
+        }
         let answer = match self.config.market {
             MarketId::Kr => match self.kr_cancel(&key, &order, remaining, now_ns) {
                 Ok(Some(answer)) => answer,
@@ -4048,6 +4325,7 @@ impl KisPaperVenue {
                 self.record_refusal(&outcome, now_ns);
                 match outcome {
                     OrderOutcome::Accepted { odno, .. } => {
+                        self.cancel_refused_at.remove(&intent_id);
                         self.cancels.insert(
                             intent_id,
                             CancelEpisode {
@@ -4064,11 +4342,16 @@ impl KisPaperVenue {
                         ),
                     },
                     // The broker refused the cancel: the order still works,
-                    // and another attempt is the runner's decision.
+                    // and another attempt is the runner's decision - sent once
+                    // the next open-orders read shows the order still working
+                    // (FIX-1025 A7), execd spacing the tries out
+                    // (`chain::cancel_interval_ns`).
                     OrderOutcome::Rejected { .. }
                     | OrderOutcome::RateLimited { .. }
                     | OrderOutcome::AuthFailed { .. }
                     | OrderOutcome::AccountExpired { .. } => {
+                        self.cancel_refused_at.insert(intent_id, now_ns);
+                        self.ask_ccld(&key.0, now_ns);
                         BrokerCancelOutcome::Answered(vec![OrderEvent::CancelRejected])
                     }
                 }

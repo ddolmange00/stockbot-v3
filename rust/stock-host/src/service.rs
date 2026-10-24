@@ -256,13 +256,18 @@ pub enum Wire {
     ExecutionUpdate {
         update: Box<ExecutionUpdate>,
     },
+    /// Execd → runtime: one pair's broker answer. Execd sends none since
+    /// FIX-1025 A11 (its truth is its own; the runtime judges new risk by the
+    /// account's broker reads, `BrokerCash`); the runtime still takes one an
+    /// older release left in the outbox, until B7 retires the frame.
     ExecutionTruth {
         observation: Box<ReconcileObservation>,
     },
     /// Execd → runtime: answers that each repeat the answer the runtime holds
     /// for their pair, renewed under new names and instants
     /// (`crate::execution::TruthRenewal`). A restatement like
-    /// `ExecutionTruth`, carried many to a frame.
+    /// `ExecutionTruth`, carried many to a frame; not sent since FIX-1025 A11
+    /// either.
     ExecutionTruthRenewal {
         renewal: Box<crate::execution::TruthRenewal>,
     },
@@ -2309,17 +2314,82 @@ impl HostService {
 
     /// One account's capital and every new-risk gate, read-only
     /// ([`CapitalView`]). Never fences: a refused or failed read is returned
-    /// and the writer is untouched. `now` is the instant freshness and the clock
-    /// are judged at.
+    /// and the writer is untouched. `now` is the instant the clock and the
+    /// account's broker reads are judged at: an account execd states broker
+    /// reads for (`Wire::BrokerCash`, [`crate::execution::BrokerReadStatus`])
+    /// admits new risk in no instrument while they are not fresh (FIX-1025 D2)
+    /// — the one rule; no instrument's own broker row refuses it. While new
+    /// risk is admitted, an instrument whose row does not admit it on its own
+    /// (none, lapsed, diverged, recovering) is stamped `MATCHED` at the reads'
+    /// instant — the older of the two reads, valid to their freshness bound; a
+    /// Shadow account, which has no broker, at `now` — with no broker quantity
+    /// (`position_qty` `None`: nothing the broker stated is claimed). A row
+    /// that admits it on its own keeps its stamp and its stated quantity.
     pub fn capital_view(
         &self,
         account: &stock_execution::AccountKey,
         now: Time,
     ) -> Result<CapitalView> {
-        let mut view = self.durable.capital_view(account, now.unix_ns)?;
+        let mut view = self.durable.capital_view(account)?;
         view.clock_blocks_new_risk = self.clock_health(now).blocks_new_risk();
         view.draining = !self.fsm.state().accepts_readiness_observation();
+        // FIX-1025 A9: the broker's total of a fresh balance, at the account's scale.
+        view.broker_equity = self
+            .broker_cash(account.account_id())
+            .filter(|cash| cash.market == account.market())
+            .and_then(|cash| cash.balance.as_ref())
+            .and_then(|balance| balance.total_eval)
+            .filter(|total| total.scale() == view.scale);
+        let reads = self
+            .broker_cash(account.account_id())
+            .and_then(|cash| cash.reads);
+        let stamp = match reads {
+            Some(reads) if !reads.fresh_at(now.unix_ns) => None,
+            Some(reads) => reads
+                .balance_at_ns
+                .zip(reads.orders_at_ns)
+                .map(|(balance, orders)| balance.min(orders))
+                .zip(reads.fresh_until_ns),
+            None => Some((now.unix_ns, now.unix_ns)),
+        };
+        let Some((observed_at_ns, valid_until_ns)) = stamp else {
+            view.fresh_instruments.clear();
+            return Ok(view);
+        };
+        if let Some(rows) = view.broker_truth.as_mut() {
+            for instrument in &view.fresh_instruments {
+                let admits = rows.get(instrument).is_some_and(|row| {
+                    stock_features::truth_admits_new_risk(
+                        &row.state,
+                        row.observed_at_ns,
+                        now.unix_ns,
+                    )
+                });
+                if !admits {
+                    rows.insert(
+                        instrument.clone(),
+                        crate::execution::BrokerTruthStamp {
+                            state: "MATCHED".to_owned(),
+                            observed_at_ns,
+                            valid_until_ns,
+                            position_qty: None,
+                        },
+                    );
+                }
+            }
+        }
         Ok(view)
+    }
+
+    /// Runtime: what `account`'s live BUY reservations created after
+    /// `as_of_ns` hold — the buys a broker answer as of then cannot count yet
+    /// (FIX-1025 A9). Read-only.
+    pub fn buys_reserved_after(
+        &self,
+        account: &stock_execution::AccountKey,
+        as_of_ns: i64,
+    ) -> Result<i64> {
+        self.durable.buys_reserved_after(account, as_of_ns)
     }
 
     /// Every open lot of `account` ([`OpenLot`]), read-only.
@@ -3235,6 +3305,21 @@ impl HostService {
             protection_gaps: orders.iter().filter(|order| order.protection_gap).count(),
             orders,
             backup_restore_pending: restores,
+            broker_reads: self
+                .broker_cash
+                .values()
+                .filter_map(|cash| {
+                    let reads = cash.reads?;
+                    let age =
+                        |at: Option<i64>| at.map(|at| now.unix_ns.saturating_sub(at) / 1_000_000);
+                    Some(drain_left::BrokerReadAge {
+                        account_id: cash.account_id.clone(),
+                        balance_age_ms: age(reads.balance_at_ns),
+                        orders_age_ms: age(reads.orders_at_ns),
+                        ok: reads.ok,
+                    })
+                })
+                .collect(),
             adoption: None,
         };
         drain_left::record(&self.directory, &left, now.unix_ns);
@@ -3242,16 +3327,14 @@ impl HostService {
 
     /// Why `step` cannot complete now, named; `None` when it can.
     ///
-    /// * A step that clears pending work, and the lease release, wait for no
-    ///   outstanding order, broker finding or capital reservation — nor a live
-    ///   backup stop still to be placed again within its grace (`restores`,
-    ///   counted in `pending` and named) — and for the peer to have
-    ///   acknowledged the handoff ([`Self::unacked_handoff`]).
-    /// * Execd's reconcile, persist and release wait, once its file holds any
-    ///   state, for the broker conditions to be met — credentials, a broker
-    ///   read and a reconcile against broker truth — and a condition that is
-    ///   not met is named with its evidence, so a divergence the reconcile
-    ///   found is what the drain reports.
+    /// A step that clears pending work, and the lease release, wait for no
+    /// outstanding order or capital reservation — nor a live backup stop still
+    /// to be placed again within its grace (`restores`, counted in `pending`
+    /// and named) — and for the peer to have acknowledged the handoff
+    /// ([`Self::unacked_handoff`]). Nothing else: the broker's readiness
+    /// statements and its reconcile findings never hold a drain (FIX-1025 A2,
+    /// 2026-10-25) — what rests at the broker is the broker's, and the drain's
+    /// record names it with the last broker reads (`drain_left`).
     fn shutdown_hold_for(
         &self,
         step: ShutdownStep,
@@ -3271,8 +3354,7 @@ impl HostService {
                     )
                 };
                 return Ok(Some(format!(
-                    "PENDING_WORK: {} orders or unresolved broker findings, {} capital \
-                     reservations outstanding{restoring}",
+                    "PENDING_WORK: {} orders, {} capital reservations outstanding{restoring}",
                     pending.pending_orders, pending.capital_reservations
                 )));
             }
@@ -3280,34 +3362,6 @@ impl HostService {
             if unacked != 0 {
                 return Ok(Some(format!(
                     "UNACKED_HANDOFF: {unacked} execution frames the peer has not acknowledged"
-                )));
-            }
-        }
-        if self.fsm.kind() == ServiceKind::Execd
-            && matches!(
-                step,
-                ShutdownStep::ReconcilePendingBroker
-                    | ShutdownStep::PersistState
-                    | ShutdownStep::ReleaseLease
-            )
-            && !self.durable.empty_domain()?
-        {
-            let unmet: Vec<String> = [
-                ReadyCondition::CredentialHealth,
-                ReadyCondition::BrokerRead,
-                ReadyCondition::Reconcile,
-            ]
-            .into_iter()
-            .filter(|condition| !self.met(*condition))
-            .map(|condition| match self.evidence.statement(condition) {
-                Some(stated) => format!("{} ({})", condition.code(), stated.evidence()),
-                None => format!("{} (no statement)", condition.code()),
-            })
-            .collect();
-            if !unmet.is_empty() {
-                return Ok(Some(format!(
-                    "BROKER_RECONCILE_NOT_MET: {}",
-                    unmet.join("; ")
                 )));
             }
         }
