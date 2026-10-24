@@ -124,6 +124,7 @@ fn active() -> ActiveSet {
 fn active_of(package: &VerifiedPackage) -> ActiveSet {
     ActiveSet {
         revision: 1,
+        held: Default::default(),
         members: BTreeMap::from([(
             S04.to_owned(),
             ActiveMember {

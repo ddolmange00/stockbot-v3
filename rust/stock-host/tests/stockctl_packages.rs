@@ -695,6 +695,7 @@ fn view(revision: u64, members: &[(&str, &str, &str)]) -> DeploymentView {
                 strategy: (*strategy).to_owned(),
                 state: (*state).to_owned(),
                 package_hash: (*hash).to_owned(),
+                held: false,
             })
             .collect(),
     }
@@ -1288,12 +1289,12 @@ fn re_versioning_a_strategy_with_an_open_candidate_is_refused_until_it_closes() 
 }
 
 /// `packages handover` reads — claiming nothing — where a strategy stands on
-/// the drain the canon defines (module doc, "Handing a strategy to a new
-/// version"): while the old version owns an open candidate the re-version is
-/// `OPEN_OWNERS` and the steps are the old version `NO_NEW`, the runtime run
-/// until nothing is open, the new version; once nothing is open the step is
-/// the activation itself, which then goes through. The two paths the canon
-/// leaves to 대표님 are named, never taken.
+/// the handover the canon defines (module doc, "Handing a strategy to a new
+/// version"): while the old version owns an open candidate the re-version alone
+/// is `OPEN_OWNERS` and the step is the old version held `NO_NEW` beside the new
+/// one (FIX-1025 C6(c)), which goes through; the held version is then reported
+/// with what it still owns, and once it owns nothing the set leaves it out. The
+/// path the canon leaves to 대표님 is named, never taken.
 #[test]
 fn the_handover_report_reads_where_the_drain_stands() {
     let state = State::booted("handover");
@@ -1325,21 +1326,23 @@ fn the_handover_report_reads_where_the_drain_stands() {
         "{:?}",
         report.blocked_by
     );
-    assert_eq!(report.steps.len(), 3, "{:?}", report.steps);
+    assert_eq!(report.steps.len(), 1, "{:?}", report.steps);
     assert!(
-        report.steps[0].contains(&format!("{S04}=NO_NEW {ACC}=ACTIVE")),
+        report.steps[0].contains(&format!(
+            "activate <state-dir> {S04}=NO_NEW {S04_V2} {ACC}=ACTIVE --expected-revision 1"
+        )),
         "{}",
         report.steps[0]
     );
-    assert!(report.steps[2].contains(S04_V2), "{}", report.steps[2]);
-    // No lot is open: the candidates can be superseded instead of drained.
+    assert!(report.held.is_empty());
+    // No lot is open: the candidates can be superseded instead.
     assert_eq!(report.alternatives.len(), 1, "{:?}", report.alternatives);
     assert!(
         report.alternatives[0].contains(&format!("supersede <state-dir> {S04} --by 2.0.0")),
         "{}",
         report.alternatives[0]
     );
-    assert_eq!(report.owner_decisions.len(), 2);
+    assert_eq!(report.owner_decisions.len(), 1);
     assert!(
         report
             .owner_decisions
@@ -1351,29 +1354,34 @@ fn the_handover_report_reads_where_the_drain_stands() {
     // Read only: the pointer did not move.
     assert_eq!(active(&state).expect("active").revision, 1);
 
-    // The old version NO_NEW: the step is no longer asked for.
-    activate(&state, &format!("{S04}=NO_NEW {ACC}"), 1, 3).expect("revision 2");
+    // The step the report named goes through: the old version held beside the new one.
+    activate(&state, &format!("{S04}=NO_NEW {S04_V2} {ACC}=ACTIVE"), 1, 3)
+        .expect("the step the report named");
     let report = packages::handover(state.path(), &target).expect("read");
-    assert_eq!(report.steps.len(), 2, "{:?}", report.steps);
     assert!(
-        report.steps[0].starts_with("run the runtime"),
-        "{}",
-        report.steps[0]
+        report.blocked_by[0].starts_with("ALREADY_DEPLOYED"),
+        "{:?}",
+        report.blocked_by
+    );
+    assert_eq!(report.held.len(), 1, "{:?}", report.held);
+    assert_eq!(
+        (
+            report.held[0].strategy.as_str(),
+            report.held[0].open_lots,
+            report.held[0].open_candidates
+        ),
+        (S04, 0, 1)
     );
 
-    // Nothing open: the activation is admitted, and it goes through.
+    // Nothing open: the held version owns nothing, and the set leaves it out.
     state.close_candidate(&candidate);
     let report = packages::handover(state.path(), &target).expect("read");
-    assert!(report.blocked_by.is_empty(), "{:?}", report.blocked_by);
     assert!(report.open_candidates.is_empty());
-    assert!(report.alternatives.is_empty(), "{:?}", report.alternatives);
-    assert_eq!(report.steps.len(), 1, "{:?}", report.steps);
-    assert!(
-        report.steps[0].contains("--expected-revision 2"),
-        "{}",
-        report.steps[0]
+    assert_eq!(
+        (report.held[0].open_lots, report.held[0].open_candidates),
+        (0, 0)
     );
-    activate(&state, &format!("{S04_V2} {ACC}"), 2, 4).expect("the step the report named");
+    activate(&state, &format!("{S04_V2} {ACC}"), 2, 4).expect("the drained version leaves");
 
     // An unregistered target says so.
     let unknown = PackageRef::parse("S04_SWING_BREAKOUT@9.9.9").expect("a token");
@@ -1383,6 +1391,127 @@ fn the_handover_report_reads_where_the_drain_stands() {
         report.blocked_by[0].starts_with("TARGET_NOT_REGISTERED"),
         "{:?}",
         report.blocked_by
+    );
+}
+
+/// FIX-1025 C6(c) acceptance (owner 2026-10-25): S04 1.0.0 owns an open lot and its candidate
+/// when 2.0.0 is to take over. The re-version alone is `OPEN_OWNERS`; the old version held
+/// `NO_NEW` beside the new `ACTIVE` one is admitted, listed as held, and read back by the
+/// runtime with both packages verified — the member (new entries) at 2.0.0, the held version
+/// (the lot's rules) at 1.0.0. Two `ACTIVE` versions are refused; dropping the held version is
+/// refused while it owns the lot and admitted once it owns nothing.
+#[test]
+fn a_held_version_manages_its_lot_while_the_new_version_takes_new_entries() {
+    let state = State::booted("held");
+    let hashes = register_all(&state);
+    activate(&state, &format!("{S04} {ACC}"), 0, 2).expect("revision 1");
+    state.open_lot("KR-1:lot-s04", "S04_SWING_BREAKOUT", &hashes[S04], 7);
+    let candidate = state.open_candidate("S04_SWING_BREAKOUT", "1.0.0");
+
+    let refusal = activate(&state, &format!("{S04_V2} {ACC}"), 1, 3)
+        .expect_err("the lot would lose its package");
+    match &refusal {
+        PackagesError::OpenOwners {
+            strategy_id,
+            change,
+            open_lots,
+            open_candidates,
+        } => {
+            assert_eq!(strategy_id, "S04_SWING_BREAKOUT");
+            assert!(change.contains("from 1.0.0 to 2.0.0"), "{change}");
+            assert_eq!((*open_lots, *open_candidates), (1, 1));
+        }
+        other => panic!("expected OpenOwners, got {other:?}"),
+    }
+    let report =
+        packages::handover(state.path(), &PackageRef::parse(S04_V2).expect("token")).expect("read");
+    assert_eq!(report.open_lots, 1);
+    assert!(report.alternatives.is_empty(), "a lot is open: no supersession");
+    assert!(
+        report.steps[0].contains(&format!("{S04}=NO_NEW {S04_V2} {ACC}=ACTIVE")),
+        "{}",
+        report.steps[0]
+    );
+
+    let refusal = activate(&state, &format!("{S04} {S04_V2} {ACC}"), 1, 3)
+        .expect_err("two ACTIVE versions");
+    assert_eq!(refusal.code(), "NOT_READY", "{refusal}");
+    let refusal = activate(&state, &format!("{S04_V2} {S04_V2}=NO_NEW {ACC}"), 1, 3)
+        .expect_err("one package named twice");
+    assert_eq!(refusal.code(), "USAGE", "{refusal}");
+    assert_eq!(active(&state).expect("active").revision, 1);
+
+    let pair = activate(&state, &format!("{S04}=NO_NEW {S04_V2} {ACC}"), 1, 4)
+        .expect("the old version held beside the new one");
+    let mut expected = view(
+        2,
+        &[
+            (ACC, "ACTIVE", hashes[ACC].as_str()),
+            (S04_V2, "ACTIVE", hashes[S04_V2].as_str()),
+            (S04, "NO_NEW", hashes[S04].as_str()),
+        ],
+    );
+    expected.members[2].held = true;
+    assert_eq!(pair.active, Some(expected.clone()));
+    assert_eq!(active(&state), Some(expected.clone()));
+    assert_eq!(state.count("deployment_held"), 1);
+    let line = serde_json::to_value(&expected).expect("serializes");
+    assert_eq!(line["members"][2]["held"], true);
+    assert!(
+        line["members"][0].get("held").is_none(),
+        "a member prints as before"
+    );
+
+    let runtime = state.runtime(T0 + 5 * SECOND);
+    let ctx = packages::context(T0 + 5 * SECOND).expect("the builtin registries build");
+    let loaded = store::load_active(&runtime, &ctx)
+        .expect("the runtime verifies both versions")
+        .expect("something is active");
+    let member = &loaded.members["S04_SWING_BREAKOUT"];
+    assert_eq!(member.package_id, hashes[S04_V2]);
+    assert_eq!(member.runtime_state, RuntimeState::Active);
+    assert_eq!(member.verified.compiled.manifest.version, "2.0.0");
+    let held = &loaded.held[&hashes[S04]];
+    assert_eq!(held.runtime_state, RuntimeState::NoNew);
+    assert_eq!(held.verified.compiled.manifest.version, "1.0.0");
+    let mut managing: Vec<&str> = loaded
+        .loaded()
+        .map(|member| member.package_id.as_str())
+        .collect();
+    managing.sort_unstable();
+    let mut wanted = vec![
+        hashes[ACC].as_str(),
+        hashes[S04].as_str(),
+        hashes[S04_V2].as_str(),
+    ];
+    wanted.sort_unstable();
+    assert_eq!(managing, wanted, "management loads the lot's own version");
+    runtime.release_lease().expect("released");
+
+    let refusal = activate(&state, &format!("{S04_V2} {ACC}"), 2, 6)
+        .expect_err("the held version still owns the lot");
+    match &refusal {
+        PackagesError::OpenOwners {
+            change, open_lots, ..
+        } => {
+            assert!(change.contains("held"), "{change}");
+            assert_eq!(*open_lots, 1);
+        }
+        other => panic!("expected OpenOwners, got {other:?}"),
+    }
+    state.close_lot("KR-1:lot-s04");
+    state.close_candidate(&candidate);
+    let drained =
+        activate(&state, &format!("{S04_V2} {ACC}"), 2, 7).expect("the held version owns nothing");
+    assert_eq!(
+        drained.active,
+        Some(view(
+            3,
+            &[
+                (ACC, "ACTIVE", hashes[ACC].as_str()),
+                (S04_V2, "ACTIVE", hashes[S04_V2].as_str()),
+            ]
+        ))
     );
 }
 

@@ -809,6 +809,7 @@ impl DurableExecution {
             Ok(Some(set)) => Ok(set),
             Ok(None) => Ok(ActiveSet {
                 revision: 0,
+                held: Default::default(),
                 members: BTreeMap::new(),
             }),
             Err(RegistryError::Domain(error)) => Err(HostError::Domain(error)),

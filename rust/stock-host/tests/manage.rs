@@ -1999,6 +1999,35 @@ fn a_snapshot_whose_package_is_not_loaded_is_an_orphan() {
     assert_eq!(error.code(), "ORPHAN_LOT");
 }
 
+/// The parity package at a later version of the same strategy, its trail changed.
+static CANONICAL_NEXT: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(&substituted(
+        canonical_source(),
+        &[
+            ("version = \"1.0.0\"", "version = \"1.1.0\""),
+            ("trail_r = 1.0", "trail_r = 2.0"),
+        ],
+    ))
+});
+
+/// FIX-1025 C6(c) (owner 2026-10-25): a lot entered under one version of its strategy is
+/// managed on that version's rules after a restart that also loads a newer version of the
+/// strategy — the set holding the old one `NO_NEW` beside the new member (`ActiveSet::loaded`,
+/// what the runner's `restore_manage` hands management). It decides exactly what the runtime
+/// that loaded its version alone decides; with only the newer version it is an orphan.
+#[test]
+fn a_lot_keeps_its_own_version_when_a_newer_one_is_loaded_beside_it() {
+    let (mut alone, lot_a) = parity();
+    let (mut beside, lot_b) = parity();
+    beside.packages = vec![&*CANONICAL_NEXT, &*CANONICAL];
+    let a = script(&mut alone, &lot_a, true);
+    let b = script(&mut beside, &lot_b, true);
+    assert_eq!(a, b, "the lot decides on the version it entered under");
+    let snapshot = beside.manage.snapshot().expect("snapshot");
+    let error = ManageRuntime::restore([&*CANONICAL_NEXT], snapshot).expect_err("orphan");
+    assert_eq!(error.code(), "ORPHAN_LOT");
+}
+
 // ── 12. nothing is applied twice ────────────────────────────────────────────
 
 #[test]

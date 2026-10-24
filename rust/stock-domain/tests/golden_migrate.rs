@@ -380,6 +380,7 @@ fn a_generation_one_runtime_file_is_migrated_in_place() {
             "package_research_event",
             "deployment_set",
             "deployment_member",
+            "deployment_held",
             "active_pointer",
         ] {
             assert_eq!(count(conn, table), 0, "{table} must exist");

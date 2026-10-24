@@ -17144,14 +17144,16 @@ fn restore_scan(
 ///
 /// Only the lots of `accounts` — the accounts this runner plans: a lot of an account the
 /// deployment no longer declares (the Shadow accounts, owner 2026-10-21) stays in its rows and is
-/// never managed again; its candidate is retired at boot ([`Runner::retire_orphans`]).
+/// never managed again; its candidate is retired at boot ([`Runner::retire_orphans`]). Every
+/// package the set loads manages ([`ActiveSet::loaded`]): a lot entered under a version the set
+/// holds `NO_NEW` beside its strategy's member keeps that version's rules (FIX-1025 C6(c)).
 fn restore_manage(
     active: &ActiveSet,
     state: &RunnerState,
     accounts: &BTreeSet<String>,
 ) -> Result<ManageRuntime> {
     let mut manage = ManageRuntime::restore(
-        active.members.values().map(|member| &member.verified),
+        active.loaded().map(|member| &member.verified),
         ManageSnapshot {
             issued_seq: state.issued_seq,
             lots: state
@@ -17206,10 +17208,11 @@ pub fn derived_lane_floors(facts: &[&str]) -> Vec<(Timeframe, usize)> {
     floors
 }
 
-/// The deepest `warmup_bars` the active packages declare per bar timeframe.
+/// The deepest `warmup_bars` the loaded packages — held versions too — declare per bar
+/// timeframe.
 pub(crate) fn lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
     let mut depths: BTreeMap<&'static str, (Timeframe, usize)> = BTreeMap::new();
-    for member in active.members.values() {
+    for member in active.loaded() {
         let contract = &member.verified.compiled.frozen.ir.data_contract;
         for requirement in contract.required.iter().chain(&contract.optional) {
             let Some(timeframe) = bar_timeframe(&requirement.capability) else {
@@ -17229,12 +17232,11 @@ pub(crate) fn lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
 /// stop. `[U]` prior. A capacity, not a warmup: readiness is unchanged.
 const LADDER_INTRADAY_BARS: usize = 70;
 
-/// The intraday lanes the active `SWING_PM_V4` packages read, at
-/// [`LADDER_INTRADAY_BARS`].
+/// The intraday lanes the loaded `SWING_PM_V4` packages — a held version's lots too — read,
+/// at [`LADDER_INTRADAY_BARS`].
 fn ladder_lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
     active
-        .members
-        .values()
+        .loaded()
         .filter_map(|member| {
             match stock_strategy::position_policy_params(&member.verified.compiled.frozen.ir) {
                 Ok(stock_strategy::policy_params::PositionPolicyParams::Ladder(ladder)) => {

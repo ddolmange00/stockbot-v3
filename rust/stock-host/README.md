@@ -121,7 +121,10 @@ stored bytes (`load_spkg`) and must prove the package it was looked up as;
 the store's pins, ABI window, execution semantics and feature contract; a
 strategy the set **drops or re-versions** while it still has open lots
 (`open_positions`, `qty_raw <> 0`) or open candidates (`candidate_record`,
-`state <> 'CLOSED'`) is `OPEN_OWNERS`; a package any revision ever deployed
+`state <> 'CLOSED'`) on a package the set no longer loads is `OPEN_OWNERS` — an
+older version held `NO_NEW` beside the new `ACTIVE` one (`S04@1.8.0=NO_NEW
+S04@1.9.0`, FIX-1025 C6(c), table `deployment_held`, listed with `"held":true`)
+keeps them on its own rules while the new version takes the new entries; a package any revision ever deployed
 `RETIRED` cannot be `ACTIVE` or `NO_NEW` again (`RETIRED_TERMINAL` — register a
 new version); `RETIRED` while the strategy owns open lots is
 `RETIRE_WITH_OPEN_POSITIONS` (`packages::OpenLots`). `rollback` passes the same
@@ -129,7 +132,7 @@ gates for its target.
 
 | reason | meaning |
 |---|---|
-| `USAGE` | malformed command line (a strategy named twice included) |
+| `USAGE` | malformed command line (a package named twice included) |
 | `CLOCK` / `IDENTITY` | the host clock / the operator's Windows principal could not be read |
 | `SOURCE_UNREADABLE` / `COMPILE_REFUSED` | a source cannot be read / the compiler refused it (`<stage>/<code>` in `detail`) |
 | `RUNTIME_DB_MISSING` / `SCHEMA_GENERATION` | no `runtime.sqlite` the runtime initialised / another schema generation |

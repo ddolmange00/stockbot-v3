@@ -179,6 +179,7 @@ fn active(members: Vec<(&str, ActiveMember)>) -> ActiveSet {
     }
     ActiveSet {
         revision: 1,
+        held: Default::default(),
         members: map,
     }
 }
@@ -3311,13 +3312,29 @@ fn a_restore_keeps_loaded_packages_candidates_and_refuses_orphans() {
     let mut newer = member(&S04_PACKAGE, RuntimeState::Active);
     newer.verified.compiled.frozen.ir.identity.version = "1.1.0".to_string();
     let refused = ScanRuntime::restore(
-        &active(vec![(S04, newer)]),
+        &active(vec![(S04, newer.clone())]),
         &capability::builtin(),
         s04_alone.clone(),
     )
     .err()
     .expect("refused");
     assert_eq!(refused.code(), "ORPHAN_CANDIDATE");
+    // FIX-1025 C6(c): the same newer member with the candidate's own version held NO_NEW beside
+    // it keeps the candidate, on its own package, idle; the member is the one that steps.
+    let mut pair = active(vec![(S04, newer)]);
+    pair.held.insert(
+        S04_PACKAGE.compiled.package_hash.clone(),
+        member(&S04_PACKAGE, RuntimeState::NoNew),
+    );
+    let kept = ScanRuntime::restore(&pair, &capability::builtin(), s04_alone.clone())
+        .expect("the held version owns the candidate");
+    assert!(kept.candidates().get(&s04).expect("kept").is_open());
+    assert!(kept.not_ready().is_empty(), "{:?}", kept.not_ready());
+    let stepping: Vec<(&str, &str)> = kept
+        .stepping_packages()
+        .map(|(strategy, ir)| (strategy, ir.identity.version.as_str()))
+        .collect();
+    assert_eq!(stepping, [(S04, "1.1.0")], "only the member discovers");
 
     // A member filed under S04 whose package is another strategy.
     let broken = active(vec![(S04, member(&TWIN_PACKAGE, RuntimeState::Active))]);

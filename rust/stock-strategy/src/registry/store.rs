@@ -69,6 +69,16 @@
 //! that is a caller-supplied [`OpenPositionCount`]: the table belongs to S8 D,
 //! and inventing a query for it here would be a second definition of what an
 //! open position is.
+//!
+//! # Two versions of one strategy
+//!
+//! A revision deploys one package per strategy as its *member* — the version new work uses —
+//! and may *hold* older versions of the same strategy `NO_NEW` beside an `ACTIVE` member
+//! (FIX-1025 C6(c), owner 2026-10-25): a version that still owns open lots or candidates when
+//! the strategy is re-versioned keeps managing them on its own rules and discovers nothing,
+//! while the new one takes the new entries. [`DeploymentSetDraft::insert`] admits a second
+//! version of a strategy only as that pair; [`ActiveSet::held`] carries the held packages,
+//! verified exactly as the members are.
 
 use std::collections::BTreeMap;
 
@@ -76,7 +86,8 @@ use stock_domain::abi::ABI_VERSION;
 use stock_domain::error::DomainError;
 use stock_domain::sqlite::WriterConnection;
 use stock_domain::sqlite::registry::{
-    self, DeploymentDraftRow, DeploymentMemberRow, PackageRecordRow, ResearchEventRow,
+    self, DeploymentDraftRow, DeploymentHeldRow, DeploymentMemberRow, PackageRecordRow,
+    ResearchEventRow,
 };
 use thiserror::Error;
 
@@ -332,6 +343,9 @@ pub struct DeploymentSetDraft<'a> {
     open_positions: &'a dyn OpenPositionCount,
     feature_revision: String,
     members: BTreeMap<String, DraftMember>,
+    /// Older versions held `NO_NEW` beside their strategy's `ACTIVE` member, by `package_id`:
+    /// the strategy each implements.
+    held: BTreeMap<String, String>,
 }
 
 impl<'a> DeploymentSetDraft<'a> {
@@ -347,6 +361,7 @@ impl<'a> DeploymentSetDraft<'a> {
             open_positions,
             feature_revision: feature_revision(ctx.features),
             members: BTreeMap::new(),
+            held: BTreeMap::new(),
         }
     }
 
@@ -363,7 +378,12 @@ impl<'a> DeploymentSetDraft<'a> {
     /// (IN-0075):
     ///
     /// 1. the strategy is not already in this draft (one package per strategy
-    ///    per revision, which the table's primary key also enforces);
+    ///    per revision, which the table's primary key also enforces) — except an older
+    ///    version held `NO_NEW` beside the strategy's `ACTIVE` member (module doc, "Two
+    ///    versions of one strategy"): a `NO_NEW` package of a strategy whose member is
+    ///    `ACTIVE` is held, and an `ACTIVE` one of a strategy whose member is `NO_NEW` (and
+    ///    holds none) becomes the member and holds the other; any other pairing, and the same
+    ///    package twice, is refused;
     /// 2. `dependency_versions[compiler]` and `[engine]` equal `ctx`'s;
     /// 3. every `policy:<id>` pin exists at that exact version in
     ///    `ctx.policies` — a package frozen against a policy version this
@@ -399,11 +419,33 @@ impl<'a> DeploymentSetDraft<'a> {
             reason,
         };
 
-        if self.members.contains_key(&strategy_id) {
-            return Err(refuse(
-                "the draft already deploys a package for this strategy".to_owned(),
-            ));
-        }
+        let package_id = verified.compiled.manifest.package_id.clone();
+        let second = match self.members.get(&strategy_id) {
+            None => None,
+            Some(member)
+                if member.package_id != package_id && !self.held.contains_key(&package_id) =>
+            {
+                let holds = self.held.values().any(|held| *held == strategy_id);
+                match (member.runtime_state, runtime_state) {
+                    (RuntimeState::Active, RuntimeState::NoNew) => Some(Second::Held),
+                    (RuntimeState::NoNew, RuntimeState::Active) if !holds => {
+                        Some(Second::Member)
+                    }
+                    _ => {
+                        return Err(refuse(
+                            "the draft already deploys a package for this strategy; a second \
+                             version is held only NO_NEW beside an ACTIVE one"
+                                .to_owned(),
+                        ));
+                    }
+                }
+            }
+            Some(_) => {
+                return Err(refuse(
+                    "the draft already deploys a package for this strategy".to_owned(),
+                ));
+            }
+        };
 
         let pins = &verified.compiled.frozen.dependency_versions;
         for (key, expected) in [
@@ -455,13 +497,32 @@ impl<'a> DeploymentSetDraft<'a> {
             }
         }
 
-        self.members.insert(
-            strategy_id,
-            DraftMember {
-                package_id: verified.compiled.manifest.package_id.clone(),
-                runtime_state,
-            },
-        );
+        match second {
+            Some(Second::Held) => {
+                self.held.insert(package_id, strategy_id);
+            }
+            Some(Second::Member) => {
+                let replaced = self.members.insert(
+                    strategy_id.clone(),
+                    DraftMember {
+                        package_id,
+                        runtime_state,
+                    },
+                );
+                if let Some(old) = replaced {
+                    self.held.insert(old.package_id, strategy_id);
+                }
+            }
+            None => {
+                self.members.insert(
+                    strategy_id,
+                    DraftMember {
+                        package_id,
+                        runtime_state,
+                    },
+                );
+            }
+        }
         Ok(())
     }
 
@@ -476,6 +537,32 @@ impl<'a> DeploymentSetDraft<'a> {
             })
             .collect()
     }
+
+    /// Held packages in `(strategy_id, package_id)` order, as storage rows.
+    fn held_rows(&self) -> Vec<DeploymentHeldRow> {
+        let mut rows: Vec<DeploymentHeldRow> = self
+            .held
+            .iter()
+            .map(|(package_id, strategy_id)| DeploymentHeldRow {
+                strategy_id: strategy_id.clone(),
+                package_id: package_id.clone(),
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            (a.strategy_id.as_str(), a.package_id.as_str())
+                .cmp(&(b.strategy_id.as_str(), b.package_id.as_str()))
+        });
+        rows
+    }
+}
+
+/// How [`DeploymentSetDraft::insert`] places a second version of a strategy already in the
+/// draft.
+enum Second {
+    /// The new package is held `NO_NEW` beside the `ACTIVE` member.
+    Held,
+    /// The new `ACTIVE` package becomes the member; the `NO_NEW` one it replaces is held.
+    Member,
 }
 
 /// Activates `draft` if — and only if — `expected_revision` is still active.
@@ -519,15 +606,30 @@ pub fn activate(
     reason: &str,
 ) -> Result<u64, RegistryError> {
     let rows = draft.rows();
+    let held = draft.held_rows();
     check_registered(store, &rows, &draft.ctx, &draft.feature_revision)?;
+    check_registered(store, &held_as_members(&held), &draft.ctx, &draft.feature_revision)?;
     swap(
         store,
         expected_revision.unwrap_or(0),
         rows,
+        held,
         at_ns,
         actor,
         reason,
     )
+}
+
+/// Held rows as the `NO_NEW` members they are, for the checks and the read-back members and
+/// held packages share.
+fn held_as_members(held: &[DeploymentHeldRow]) -> Vec<DeploymentMemberRow> {
+    held.iter()
+        .map(|row| DeploymentMemberRow {
+            strategy_id: row.strategy_id.clone(),
+            package_id: row.package_id.clone(),
+            runtime_state: runtime_state_code(RuntimeState::NoNew).to_owned(),
+        })
+        .collect()
 }
 
 /// Re-selects an earlier revision by **re-activating** its membership.
@@ -567,15 +669,15 @@ pub fn rollback_to<'a>(
     actor: &str,
 ) -> Result<u64, RegistryError> {
     let rows = store.read(|conn| registry::members_of(conn, target_revision))?;
-    let restored = restore_members(
-        &|package_id| store.read(|conn| registry::package_record(conn, package_id)),
-        target_revision,
-        rows,
-        &ctx,
-    )?;
+    let held = store.read(|conn| registry::held_of(conn, target_revision))?;
+    let package_record =
+        |package_id: &str| store.read(|conn| registry::package_record(conn, package_id));
+    let restored = restore_members(&package_record, target_revision, rows, &ctx)?;
+    let restored_held =
+        restore_members(&package_record, target_revision, held_as_members(&held), &ctx)?;
 
     let mut draft = DeploymentSetDraft::new(ctx, open_positions);
-    for member in restored {
+    for member in restored.into_iter().chain(restored_held) {
         draft.insert(member.verified, member.runtime_state)?;
     }
 
@@ -608,9 +710,10 @@ pub fn load_active(
     store: &WriterConnection,
     ctx: &CompileContext<'_>,
 ) -> Result<Option<ActiveSet>, RegistryError> {
-    load_active_rows(
+    load_active_held_rows(
         || store.read(registry::active_revision),
         |revision| store.read(|conn| registry::members_of(conn, revision)),
+        |revision| store.read(|conn| registry::held_of(conn, revision)),
         &|package_id| store.read(|conn| registry::package_record(conn, package_id)),
         ctx,
     )
@@ -622,10 +725,30 @@ pub fn load_active(
 /// the surface reads the active set through a read-only connection
 /// (`registry::active_revision`, `registry::members_of`,
 /// `registry::package_record` on it) to evaluate a package's scenario rule on
-/// request, never to run it (`plan/UI.md` §17.1).
+/// request, never to run it (`plan/UI.md` §17.1). That read is of the members — the versions
+/// new work uses — so the set it returns holds no older version ([`ActiveSet::held`] empty);
+/// [`load_active_held_rows`] reads both.
 pub fn load_active_rows(
     active_revision: impl FnOnce() -> Result<Option<u64>, DomainError>,
     members_of: impl FnOnce(u64) -> Result<Vec<DeploymentMemberRow>, DomainError>,
+    package_record: &dyn Fn(&str) -> Result<Option<PackageRecordRow>, DomainError>,
+    ctx: &CompileContext<'_>,
+) -> Result<Option<ActiveSet>, RegistryError> {
+    load_active_held_rows(
+        active_revision,
+        members_of,
+        |_| Ok(Vec::new()),
+        package_record,
+        ctx,
+    )
+}
+
+/// [`load_active_rows`] with the revision's held packages too ([`ActiveSet::held`]), each
+/// verified as a member is — what [`load_active`] returns to the runtime.
+pub fn load_active_held_rows(
+    active_revision: impl FnOnce() -> Result<Option<u64>, DomainError>,
+    members_of: impl FnOnce(u64) -> Result<Vec<DeploymentMemberRow>, DomainError>,
+    held_of: impl FnOnce(u64) -> Result<Vec<DeploymentHeldRow>, DomainError>,
     package_record: &dyn Fn(&str) -> Result<Option<PackageRecordRow>, DomainError>,
     ctx: &CompileContext<'_>,
 ) -> Result<Option<ActiveSet>, RegistryError> {
@@ -649,20 +772,51 @@ pub fn load_active_rows(
         Err(err) => return Err(err.into()),
     };
 
-    let members = restore_members(package_record, revision, rows, ctx)?
-        .into_iter()
-        .map(|member| {
-            (
-                member.strategy_id,
-                ActiveMember {
-                    package_id: member.package_id,
-                    runtime_state: member.runtime_state,
-                    verified: member.verified,
-                },
-            )
-        })
-        .collect();
-    Ok(Some(ActiveSet { revision, members }))
+    let members: BTreeMap<String, ActiveMember> =
+        restore_members(package_record, revision, rows, ctx)?
+            .into_iter()
+            .map(|member| {
+                (
+                    member.strategy_id,
+                    ActiveMember {
+                        package_id: member.package_id,
+                        runtime_state: member.runtime_state,
+                        verified: member.verified,
+                    },
+                )
+            })
+            .collect();
+    let held_rows = held_of(revision)?;
+    let mut held = BTreeMap::new();
+    for member in restore_members(package_record, revision, held_as_members(&held_rows), ctx)? {
+        // The ledger's own rule (`registry::activate_cas`): a held package sits beside a member
+        // of its strategy, never as the member.
+        match members.get(&member.strategy_id) {
+            Some(owner) if owner.package_id != member.package_id => {}
+            _ => {
+                return Err(RegistryError::Corrupt {
+                    reason: format!(
+                        "revision {revision} holds package {} for {} beside no other member of \
+                         that strategy",
+                        member.package_id, member.strategy_id
+                    ),
+                });
+            }
+        }
+        held.insert(
+            member.package_id.clone(),
+            ActiveMember {
+                package_id: member.package_id,
+                runtime_state: RuntimeState::NoNew,
+                verified: member.verified,
+            },
+        );
+    }
+    Ok(Some(ActiveSet {
+        revision,
+        members,
+        held,
+    }))
 }
 
 /// One member of a stored revision, read back with its artifact re-verified.
@@ -849,12 +1003,24 @@ fn manifest_identity(manifest_json: &str) -> Result<(String, String), String> {
 }
 
 /// What the runtime is running: one immutable revision, re-verified.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ActiveSet {
     /// Revision the pointer names.
     pub revision: u64,
-    /// Members by `strategy_id`.
+    /// Members by `strategy_id`: the version of each strategy new work uses.
     pub members: BTreeMap<String, ActiveMember>,
+    /// Older versions held `NO_NEW` beside their strategy's member, by `package_id` (module
+    /// doc, "Two versions of one strategy"): they manage the lots and candidates they still
+    /// own and discover nothing.
+    pub held: BTreeMap<String, ActiveMember>,
+}
+
+impl ActiveSet {
+    /// Every package the set loads — the members, then the held versions: what manages a lot,
+    /// whichever version it entered under.
+    pub fn loaded(&self) -> impl Iterator<Item = &ActiveMember> {
+        self.members.values().chain(self.held.values())
+    }
 }
 
 /// One strategy's entry in an [`ActiveSet`].
@@ -931,6 +1097,7 @@ fn swap(
     store: &mut WriterConnection,
     expected: u64,
     members: Vec<DeploymentMemberRow>,
+    held: Vec<DeploymentHeldRow>,
     at_ns: i64,
     actor: &str,
     reason: &str,
@@ -944,6 +1111,7 @@ fn swap(
         config_hash: None,
         release_bundle_id: None,
         members,
+        held,
     };
     let revision = store.write_transaction(|tx| registry::activate_cas(tx, expected, &draft))?;
     Ok(revision)
