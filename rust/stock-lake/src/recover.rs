@@ -75,6 +75,7 @@ impl RecoveryReport {
             && self.removed_uncommitted_generations.is_empty()
             && self.removed_tombstoned_generations.is_empty()
             && self.broken_lock.is_none()
+            && self.broken_lock_reason.is_none()
     }
 }
 
