@@ -3,9 +3,9 @@
 //! filing (w1; not the lot's own entry), a working ⑥.5 add before the closing call or while the
 //! VI state is not clear (w2a, w2b), the lot's own entry and the main entry before the closing
 //! call, in a VI call in force, or still unfilled `ENTRY_UNFILLED_CANCEL_NS` after it went out
-//! (w3a-w3c, WP8), a working ladder leg before the closing call (w4). A cancel adds no risk: the
-//! clock reads no gate. A lot whose account the call has no gates for reads its instrument as
-//! unknown, as the tag did.
+//! (w3a-w3c, WP8); a working ladder leg rests through the close (w4 removed, FIX-1025 H3). A
+//! cancel adds no risk: the clock reads no gate. A lot whose account the call has no gates for
+//! reads its instrument as unknown, as the tag did.
 
 use stock_features::Sources;
 use stock_judge::machines::Ladder;

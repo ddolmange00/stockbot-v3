@@ -594,7 +594,7 @@
 //! | a ⑥.5 add | [`ADD_CLOSE_LEAD_NS`] before the regular session ends; the VI state not clear ("Pyramiding") | `ADD_WINDOW_CLOSED`, `ADD_VI_HALT` |
 //! | the lot's own entry (a single entry, a starter, a setup ladder's first tranche), the main entry | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — resting into the KR closing call auction it would fill at the call's single price, an entry in the call (review C2) — the pre-open order window keeps it for the opening auction (FIX-1021 A3); a VI call no longer withdraws it (FIX-1021: its limit caps the single price; `ENTRY_VI_HALT` stays for old records); the unfilled end returns the candidate to `WATCH` | `ENTRY_WINDOW_CLOSED` |
 //! | a trigger entry — the lot's own entry whose limit chases above `E`, a starter's main entry | [`ENTRY_UNFILLED_CANCEL_NS`] after it was sent, what is still unfilled (STR-32 WP8: a marketable limit that did not fill at its trigger is not left to fill on a later dip the trigger never confirmed; a partial fill keeps its shares, the lot is what filled) | `ENTRY_UNFILLED_CANCELLED` |
-//! | a ladder leg | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — the closing call's single price can lie below `X` (`STRATEGY.md` §4-1 "X 아래 체결 없음"); an X-model leg is re-armed the next session as a `DAY` expiry is (ladder l7), a starter lot's leg ends as at its expiry | `LEG_WINDOW_CLOSED` |
+//! | a ladder leg | never by the clock (FIX-1025 H3, 정민님 O3 10-25 "다리는 시나리오가 살아 있는 동안"): it rests through the close — a V2 plan's legs lie in `[X, E)`, so the closing call's single price fills none under `X` — its `DAY` order ends with the session and an X-model leg is re-armed the next session (ladder l7), laid again within one entry ATR of the price (l11, C4); a starter lot's leg ends at its expiry. It leaves on the scenario's end, the lot's, or the stop rising to it (l8c). `LEG_WINDOW_CLOSED` (w4, until 10-25) is read in old records only | — |
 //! | a ladder leg, the main entry, a ⑥.5 add | a 감자·유증 filing since the lot's entry ([`InstrumentGates::warn_freeze`], `STRATEGY.md` §4-1 약화 · §7-1c "불타기 동결"; the runner's add block holds every new send meanwhile, and no leg is re-armed) | `DISCLOSURE_WARN_FREEZE` |
 //!
 //! A leg resting into a VI call is not withdrawn: nothing would re-arm it the
@@ -4137,7 +4137,7 @@ struct ShortLeg {
 
 /// `ladder_leg_partial`: a profile leg's order ended part-filled.
 const LADDER_LEG_PARTIAL: &str = "ladder_leg_partial";
-/// `ladder_leg_cash_short`: a profile leg went out for what the cash paid.
+/// `ladder_leg_cash_short`: a planned leg (any plan's, FIX-1025 C5) went out for what cash paid.
 const LADDER_LEG_CASH_SHORT: &str = "ladder_leg_cash_short";
 
 /// A false flag is left out of the sidecar document.
@@ -4938,7 +4938,7 @@ impl ManageRuntime {
     /// nothing ([`LEG_TTL_EXPIRED`]). Pure: derived from the lots' durable plans each tick, so
     /// a restart reads the same reservation.
     pub fn plan_funding(&self, account_id: &str, cash: i64) -> PlanFunding {
-        let mut lots: Vec<(&ManagedLot, Option<i64>)> = self
+        let mut lots: Vec<(&ManagedLot, Option<i64>, Option<(i64, i64)>)> = self
             .book
             .lots
             .values()
@@ -14057,16 +14057,12 @@ fn emit_add(
         .copied()
         .unwrap_or(0);
     let free = i128::from(cash.raw()) - i128::from(spent) + i128::from(own_claim);
-    // STR-31 v1.15-b rule 3: a ladder profile's leg short of cash goes for
-    // the whole shares the cash pays (`AddRequested.max_qty` — the reducer
-    // only lowers its size) and is then done, noted `ladder_leg_cash_short`.
-    let profile = lot
-        .memory
-        .ladder
-        .as_ref()
-        .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
-    let capped = match (amount > free, profile, planned_index) {
-        (true, true, Some(index)) => {
+    // A planned leg (or main entry) short of cash goes for the whole shares the cash pays
+    // (`AddRequested.max_qty` — the reducer only lowers its size) and is then done, noted
+    // `ladder_leg_cash_short` (STR-31 v1.15-b rule 3 for a ladder profile's; FIX-1025 C5, D6,
+    // 정민님 O3 10-25 "돈이 모자라면 살 수 있는 만큼": every plan's).
+    let capped = match (amount > free, planned_index) {
+        (true, Some(index)) => {
             affordable_shares(free, i128::from(limit.raw()), i128::from(qty.raw()), rate)
                 .map(|shares| (index, shares))
         }
