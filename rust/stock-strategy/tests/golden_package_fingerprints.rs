@@ -16,6 +16,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use stock_strategy::ir::CompileContext;
+use stock_strategy::playbook::score::{SCORE_RULE, SCORE_RULE_V2, ScoreTables};
+use stock_strategy::playbook::story::{STORY_RULE, STORY_RULE_V2};
 use stock_strategy::{COMPILER_VERSION, ENGINE_VERSION, compile};
 
 const RECORD: &str = "tests/fixtures/package_fingerprints.v1.txt";
@@ -151,5 +153,62 @@ fn the_installed_packages_recompile_to_their_stored_fingerprints() {
             Some(stored),
             "{package}: recompiled {line}"
         );
+    }
+}
+
+/// `dir/version`'s source with `[scenario] score_policy_ref = "PLAYBOOK_SCORE_V2"` (LF).
+fn pinned_v2(package: &str) -> (String, String) {
+    let file = repo().join("strategies/packages").join(package).join("strategy.toml");
+    let source = fs::read_to_string(&file)
+        .expect("the package")
+        .replace("\r\n", "\n");
+    let pinned = source.replacen(
+        "[scenario]\n",
+        "[scenario]\nscore_policy_ref = \"PLAYBOOK_SCORE_V2\"\n",
+        1,
+    );
+    assert_ne!(pinned, source, "{package} has a [scenario] section");
+    (source, pinned)
+}
+
+/// FIX-1025 C6(b): a playbook package that pins `PLAYBOOK_SCORE_V2` is another fingerprint —
+/// its axis spells the V2 score and story rules and the pin — and reads the V2 tables; the same
+/// source without the pin spells V1's rules and reads V1. The pin beside a factory other than
+/// `SETUP_SCENARIO_FACTORY_V2` (S07's V1 factory) is refused.
+#[test]
+fn a_package_pinning_the_v2_tables_is_another_fingerprint() {
+    let context = CompileContext::builtin(COMPILER_VERSION, ENGINE_VERSION, 0)
+        .expect("the builtin registries build");
+    let (source, pinned) = pinned_v2("S04_SWING_BREAKOUT/1.8.0");
+    let base = compile(&source, &context).expect("S04 1.8.0 compiles");
+    let v2 = compile(&pinned, &context)
+        .unwrap_or_else(|error| panic!("the pinned copy compiles: {}", error.code()));
+    assert_ne!(base.fingerprint, v2.fingerprint);
+    assert_eq!(ScoreTables::of(&base.frozen.ir), ScoreTables::V1);
+    assert_eq!(ScoreTables::of(&v2.frozen.ir), ScoreTables::V2);
+    let base_axis = &base.abi.scenario_factory_version;
+    let v2_axis = &v2.abi.scenario_factory_version;
+    assert!(base_axis.contains(&format!("+{SCORE_RULE}+{STORY_RULE}")), "{base_axis}");
+    assert!(!base_axis.contains("PLAYBOOK_SCORE_V2"), "{base_axis}");
+    assert!(
+        v2_axis.ends_with(&format!(
+            "+{SCORE_RULE_V2}+{STORY_RULE_V2}+PLAYBOOK_SCORE_V2@1.0.0"
+        )),
+        "{v2_axis}"
+    );
+    assert_eq!(
+        v2.frozen
+            .dependency_versions
+            .get("policy:PLAYBOOK_SCORE_V2")
+            .map(String::as_str),
+        Some("1.0.0"),
+        "{:?}",
+        v2.frozen.dependency_versions
+    );
+
+    let (_, beside_v1) = pinned_v2("S07_EVENT_GAP_FILL/1.2.0");
+    match compile(&beside_v1, &context) {
+        Ok(_) => panic!("a score pin beside the V1 factory compiled"),
+        Err(error) => assert_eq!(error.code(), "POLICY_INCOMPATIBLE", "{error}"),
     }
 }

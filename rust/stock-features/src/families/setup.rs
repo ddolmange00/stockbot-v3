@@ -503,6 +503,7 @@ mod tests {
             anchor_observed_ns: None,
             intraday_momentum: false,
             price_tf: Timeframe::M1,
+            score_tables: stock_strategy::playbook::score::ScoreTables::V1,
         }
     }
 

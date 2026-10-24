@@ -5889,8 +5889,10 @@ impl PlaybookCard {
     /// `zone_hold_at_e` read for a table that reads it, PB-BRK's sell depth for PB-BRK
     /// (`NOT_PB_BRK` for another — the supply does not know the card's playbook).
     fn of(card: ScoreCard, supply: stock_features::ScoreSupply) -> PlaybookCard {
-        let reads_hold =
-            stock_strategy::playbook::score::table(card.playbook).is_some_and(|rows| {
+        // The card's own table set (FIX-1025 C6): its base table reads the band or not.
+        let reads_hold = stock_strategy::playbook::score::ScoreTables::of_rule(card.rule)
+            .table(card.playbook, None)
+            .is_some_and(|rows| {
                 rows.iter()
                     .any(|row| row.id == stock_strategy::playbook::score::ZONE_HOLD_AT_E)
             });
@@ -6194,7 +6196,7 @@ fn story_record(
     }
     evidence.push((
         "story_w_ppm".into(),
-        i128::from(story.context.w_story_ppm()),
+        i128::from(story.w_ppm),
         6,
     ));
     for item in &story.per_item {

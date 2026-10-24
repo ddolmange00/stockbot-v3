@@ -86,6 +86,25 @@
 //! stays as [`ScoreCard::playbook_score_ppm`]. A playbook row the story counts — [`MOVED_ROWS`]:
 //! `no_news_window` as `adverse_clear` — leaves `P` only while the story is in force and its item
 //! known ([`IndicatorStatus::CountedInStory`]): one signal is counted in one place.
+//!
+//! # Versioned table sets (FIX-1025 C6, 정민님 2026-10-25 "등급은 그 셋업이 중요하게 보는 지표 +
+//! 종목 자체 등급")
+//!
+//! The tables above are [`ScoreTables::V1`] — frozen, rule [`SCORE_RULE`] `.9`, what every
+//! package that pins no table set is scored on, so its fingerprint is the one it was stored with
+//! (`fingerprint.rs` reads the rule tokens from [`ScoreTables::of`], never a global). A package
+//! that pins [`crate::registry::policy::PLAYBOOK_SCORE_V2`] (`scenario.score_policy_ref`) is
+//! scored on [`ScoreTables::V2`], rule [`SCORE_RULE_V2`]: per playbook one table of the setup's
+//! key indicators only, the indicators at equal weight [U] (10⁶ ÷ the indicators, an indicator's
+//! weight split equally over its rows; a remainder ppm on the first) until the A·B record is
+//! measured, one table for every regime (equal weights leave a regime set nothing to move), a
+//! PB-EVT table (the catalyst's freshness — `catalyst_today` —, the event day's volume surge —
+//! `rvol_tod` — and the gap held — `vwap_position_sigma`; a news count's surge alone decides
+//! nothing, 정민님 10-18 ②, and no producer states one); `S` is the stock's own grade (story
+//! [`super::story::StoryContext::Stock`]: earnings growth and quality, the surprise, the smart
+//! money, the catalyst and the adverse filings), the same for every setup, and `w` is the table's
+//! column ([`TableV2::w_story_ppm`]: the context's weights of rule `.9`, [U]). The grade cuts,
+//! the threshold and the tiers are the same in both sets.
 
 use std::cmp::Ordering;
 
@@ -95,6 +114,72 @@ use crate::policy_params::PPM;
 /// Rule version of this module (bump on any change of a table, anchor,
 /// boundary or tier).
 pub const SCORE_RULE: &str = "playbook_score.2026-10-18.9";
+
+/// Rule version of the [`ScoreTables::V2`] set (module doc, "Versioned table sets"): the next
+/// revision of the score rule, read only by a package that pins it.
+pub const SCORE_RULE_V2: &str = "playbook_score.2026-10-25.10";
+
+/// Which table set a playbook package's cards are scored on (module doc, "Versioned table
+/// sets"): its `scenario.score_policy_ref` pin, none = [`ScoreTables::V1`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ScoreTables {
+    /// The frozen tables of rule [`SCORE_RULE`] `.9` and story rule `story::STORY_RULE`.
+    #[default]
+    V1,
+    /// The per-setup tables of rule [`SCORE_RULE_V2`] and story rule `story::STORY_RULE_V2`.
+    V2,
+}
+
+impl ScoreTables {
+    /// The set the package `ir` pins (`scenario.score_policy`); none = [`ScoreTables::V1`].
+    pub fn of(ir: &crate::ir::NormalizedStrategyIr) -> ScoreTables {
+        Self::of_pin(ir.scenario.score_policy.as_ref())
+    }
+
+    /// The set a score pin names: [`crate::registry::policy::PLAYBOOK_SCORE_V2`] = V2, none = V1
+    /// (the resolver admits no other id of the kind).
+    pub fn of_pin(pin: Option<&crate::registry::policy::PolicyRef>) -> ScoreTables {
+        match pin {
+            Some(pin) if pin.id == crate::registry::policy::PLAYBOOK_SCORE_V2 => ScoreTables::V2,
+            _ => ScoreTables::V1,
+        }
+    }
+
+    /// The set a card's [`ScoreCard::rule`] names ([`SCORE_RULE_V2`] = V2, else V1).
+    pub fn of_rule(rule: &str) -> ScoreTables {
+        if rule == SCORE_RULE_V2 {
+            ScoreTables::V2
+        } else {
+            ScoreTables::V1
+        }
+    }
+
+    /// The score rule of the set — the fingerprint's token and the card's [`ScoreCard::rule`].
+    pub const fn rule(self) -> &'static str {
+        match self {
+            ScoreTables::V1 => SCORE_RULE,
+            ScoreTables::V2 => SCORE_RULE_V2,
+        }
+    }
+
+    /// The story rule of the set — the fingerprint's token.
+    pub const fn story_rule(self) -> &'static str {
+        match self {
+            ScoreTables::V1 => super::story::STORY_RULE,
+            ScoreTables::V2 => super::story::STORY_RULE_V2,
+        }
+    }
+
+    /// The table `playbook` is scored by in `regime` under this set ([`table_in`] for V1, the
+    /// playbook's one [`TableV2`] for V2 — every playbook has one); `None` = no table (PB-EVT
+    /// under V1).
+    pub fn table(self, playbook: Playbook, regime: Option<RegimeBucket>) -> Option<&'static [Indicator]> {
+        match self {
+            ScoreTables::V1 => table_in(playbook, regime),
+            ScoreTables::V2 => Some(table_v2(playbook).rows),
+        }
+    }
+}
 
 /// Grade boundaries in ppm of score [U].
 pub const GRADE_A_MIN_PPM: u32 = 750_000;
@@ -1157,6 +1242,129 @@ pub static MOM_HIGH_VOL: [Indicator; 11] = [
     row("sector_heat", SECTOR_RS_STRENGTH, 70_000, -1.0, 1.0),
 ];
 
+/// A [`ScoreTables::V2`] table (module doc, "Versioned table sets"): its rows, summing to 10⁶,
+/// and the story's weight `w` in `C = w·S + (1 − w)·P` — the table's column.
+#[derive(Debug)]
+pub struct TableV2 {
+    /// The setup's key indicators.
+    pub rows: &'static [Indicator],
+    /// `w`, ppm [U].
+    pub w_story_ppm: u32,
+}
+
+/// PB-BRK (VCP included), V2 (FIX-1025 C6(a)): its key indicators at equal weight [U], the story's
+/// weight `w` 0.35 — rvol_tod 142_858 · base_quality 142_857 · relative_strength 142_857 · pivot_distance 142_857 · sector_heat 142_857 · trend_quality 142_857 · resistance_room 142_857.
+pub static BRK_V2: TableV2 = TableV2 {
+    rows: &[
+        band("rvol_tod", RVOL_TOD, 142_858, 1.0, 1.5, 5.0, 10.0, 300_000),
+        row("base_quality", BASE_CONTRACTIONS, 47_619, 1.0, 4.0),
+        row("base_quality", BASE_LAST_CONTRACTION_PCT, 47_619, 15.0, 3.0),
+        row("base_quality", BASE_VOLUME_DRYUP_RATIO, 47_619, 1.0, 0.4),
+        row("relative_strength", RS_3M_VS_MARKET_PP, 71_429, 0.0, 20.0),
+        row("relative_strength", HIGH52W_NEARNESS, 71_428, 0.7, 1.0),
+        row("pivot_distance", ENTRY_PIVOT_DISTANCE_PCT, 142_857, 3.0, 0.0),
+        row("sector_heat", SECTOR_RS_STRENGTH, 142_857, -1.0, 1.0),
+        row("trend_quality", TIERS_ALIGNMENT_RANK, 71_429, 0.0, 3.0),
+        row("trend_quality", TREND_W1_HH_HL, 71_428, 0.0, 1.0),
+        row("resistance_room", NEXT_RESISTANCE_R, 142_857, 1.0, 3.0),
+    ],
+    w_story_ppm: 350_000,
+};
+
+/// PB-BRK-PB (and PB-RET), V2 (FIX-1025 C6(a)): its key indicators at equal weight [U], the story's
+/// weight `w` 0.35 — pullback_depth 166_667 · breakout_volume 166_667 · relative_strength 166_667 · sector_heat 166_667 · pullback_volume_dryup 166_666 · reclaim_strength 166_666.
+pub static BRK_PB_V2: TableV2 = TableV2 {
+    rows: &[
+        row("pullback_depth", PULLBACK_DEPTH_ATR, 83_334, 2.5, 0.5),
+        row("pullback_depth", PULLBACK_HOLDS_BREAKOUT_LOW, 83_333, 0.0, 1.0),
+        row("breakout_volume", BREAKOUT_VOLUME_MULTIPLE, 166_667, 1.4, 2.0),
+        row("relative_strength", RS_3M_VS_MARKET_PP, 83_334, 0.0, 20.0),
+        row("relative_strength", RS_3M_VS_SECTOR_PP, 83_333, 0.0, 10.0),
+        row("sector_heat", SECTOR_RS_STRENGTH, 166_667, -1.0, 1.0),
+        row("pullback_volume_dryup", PULLBACK_VOLUME_RATIO, 166_666, 1.0, 0.4),
+        row("reclaim_strength", M5_RECLAIM_STRENGTH_ATR, 166_666, 0.0, 1.0),
+    ],
+    w_story_ppm: 350_000,
+};
+
+/// PB-PULL, V2 (FIX-1025 C6(a)): its key indicators at equal weight [U], the story's
+/// weight `w` 0.30 — zone_strength 166_667 · trend_quality 166_667 · pullback_volume_dryup 166_667 · relative_strength 166_667 · no_news_window 166_666 · resistance_room 166_666.
+pub static PULL_V2: TableV2 = TableV2 {
+    rows: &[
+        row("zone_strength", ZONE_EVIDENCE_COUNT, 55_556, 1.0, 4.0),
+        row("zone_strength", ZONE_TIMEFRAME_COUNT, 55_556, 1.0, 3.0),
+        row("zone_strength", ZONE_HOLD_AT_E, 55_555, 0.0, 1.0),
+        row("trend_quality", TREND_D1_HH_HL, 41_667, 0.0, 1.0),
+        band("trend_quality", TIERS_ALIGNMENT_RANK, 41_667, 0.0, 2.0, 2.0, 3.0, 500_000),
+        row("trend_quality", TREND_W1_HH_HL, 41_667, 0.0, 1.0),
+        row("trend_quality", TREND_SMA50_SLOPE_PCT, 41_666, 0.0, 5.0),
+        row("pullback_volume_dryup", PULLBACK_VOLUME_RATIO, 166_667, 1.0, 0.4),
+        row("relative_strength", RS_3M_VS_MARKET_PP, 83_334, 0.0, 20.0),
+        row("relative_strength", HIGH52W_NEARNESS, 83_333, 0.7, 1.0),
+        row("no_news_window", NO_NEWS_WINDOW, 166_666, 0.0, 1.0),
+        row("resistance_room", NEXT_RESISTANCE_R, 166_666, 1.0, 3.0),
+    ],
+    w_story_ppm: 300_000,
+};
+
+/// PB-REV, V2 (FIX-1025 C6(a)): its key indicators at equal weight [U], the story's
+/// weight `w` 0.45 — capitulation_volume 250_000 · reclaim_strength 250_000 · zone_strength 250_000 · no_news_window 250_000.
+pub static REV_V2: TableV2 = TableV2 {
+    rows: &[
+        row("capitulation_volume", CAPITULATION_VOLUME_MULTIPLE, 250_000, 1.5, 4.0),
+        row("reclaim_strength", M5_RECLAIM_STRENGTH_ATR, 250_000, 0.0, 1.0),
+        row("zone_strength", ZONE_EVIDENCE_COUNT, 125_000, 1.0, 4.0),
+        row("zone_strength", ZONE_TIMEFRAME_COUNT, 125_000, 1.0, 3.0),
+        row("no_news_window", NO_NEWS_WINDOW, 250_000, 0.0, 1.0),
+    ],
+    w_story_ppm: 450_000,
+};
+
+/// PB-MOM, V2 (FIX-1025 C6(a)): its key indicators at equal weight [U], the story's
+/// weight `w` 0.35 — catalyst 200_000 · rvol_tod 200_000 · vwap_position 200_000 · sector_leader 200_000 · sector_heat 200_000.
+pub static MOM_V2: TableV2 = TableV2 {
+    rows: &[
+        row("catalyst", CATALYST_TODAY, 200_000, 0.0, 1.0),
+        band("rvol_tod", RVOL_TOD, 200_000, 1.0, 1.5, 5.0, 10.0, 300_000),
+        row("vwap_position", VWAP_POSITION_SIGMA, 200_000, 0.0, 1.0),
+        row("sector_leader", SECTOR_LEADER_RANK, 200_000, 5.0, 1.0),
+        row("sector_heat", SECTOR_RETURN_TODAY_PCT, 100_000, 0.0, 5.0),
+        row("sector_heat", SECTOR_HOT_COUNT, 100_000, 0.0, 3.0),
+    ],
+    w_story_ppm: 350_000,
+};
+
+/// PB-EVT, V2 (FIX-1025 C6(a)): its key indicators at equal weight [U], the story's
+/// weight `w` 0.50 — catalyst 333_334 · rvol_tod 333_333 · vwap_position 333_333.
+pub static EVT_V2: TableV2 = TableV2 {
+    rows: &[
+        row("catalyst", CATALYST_TODAY, 333_334, 0.0, 1.0),
+        band("rvol_tod", RVOL_TOD, 333_333, 1.0, 1.5, 5.0, 10.0, 300_000),
+        row("vwap_position", VWAP_POSITION_SIGMA, 333_333, 0.0, 1.0),
+    ],
+    w_story_ppm: 500_000,
+};
+
+/// The [`ScoreTables::V2`] table of `playbook`: PB-RET reads PB-BRK-PB's, as under V1.
+pub fn table_v2(playbook: Playbook) -> &'static TableV2 {
+    match playbook {
+        Playbook::Brk => &BRK_V2,
+        Playbook::BrkPb | Playbook::Ret => &BRK_PB_V2,
+        Playbook::Pull => &PULL_V2,
+        Playbook::Rev => &REV_V2,
+        Playbook::Mom => &MOM_V2,
+        Playbook::Evt => &EVT_V2,
+    }
+}
+
+/// Every [`ScoreTables::V2`] table, `(playbook, table)`, for the sum and shape checks.
+pub fn all_tables_v2() -> Vec<(Playbook, &'static TableV2)> {
+    Playbook::ALL
+        .into_iter()
+        .map(|playbook| (playbook, table_v2(playbook)))
+        .collect()
+}
+
 /// The base table of `playbook` (the regime unknown); `None` for PB-EVT, which has no table
 /// (the caller keeps the base risk, tier B).
 pub fn table(playbook: Playbook) -> Option<&'static [Indicator]> {
@@ -1329,6 +1537,7 @@ pub fn group_of(id: &str) -> Option<&'static str> {
     all_tables()
         .into_iter()
         .flat_map(|(_, _, rows)| rows.iter())
+        .chain(all_tables_v2().into_iter().flat_map(|(_, table)| table.rows.iter()))
         .find(|row| row.id == id)
         .map(|row| row.group)
 }
@@ -1426,7 +1635,7 @@ pub struct IndicatorReading {
 /// the decision row records all of it).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreCard {
-    /// [`SCORE_RULE`] that produced the card.
+    /// The rule of the table set that produced the card ([`ScoreTables::rule`]).
     pub rule: &'static str,
     /// The scored playbook.
     pub playbook: Playbook,
@@ -1613,7 +1822,7 @@ pub fn score_in(
     let rows = table_in(playbook, regime)?;
     let weighed = weigh(rows, inputs, states, &[]);
     Some(card_of(
-        playbook,
+        (SCORE_RULE, playbook),
         rows,
         inputs,
         states,
@@ -1633,15 +1842,38 @@ pub type States<'a> = &'a [(&'a str, &'static str, u32)];
 pub fn score_combined(
     playbook: Playbook,
     regime: Option<RegimeBucket>,
+    readings: (Readings<'_>, States<'_>),
+    story_readings: (Readings<'_>, States<'_>),
+) -> Option<ScoreCard> {
+    score_combined_in(ScoreTables::V1, playbook, regime, readings, story_readings)
+}
+
+/// [`score_combined`] on the table set `tables` (module doc, "Versioned table sets"): under V1
+/// the playbook's context story and the regime's table; under V2 the playbook's one table and the
+/// stock's own story `S` ([`super::story::stock_story`]) at the table's `w`. The stock grade's
+/// card beside it ([`ScoreCard::grade_story`], what the trade profile is cut from) is the grade
+/// table's under both sets: the held lot's profile reads the same table (`stock-features`
+/// `held_story`). `None` when the set has no table for the playbook (PB-EVT under V1).
+pub fn score_combined_in(
+    tables: ScoreTables,
+    playbook: Playbook,
+    regime: Option<RegimeBucket>,
     (inputs, states): (Readings<'_>, States<'_>),
     (story_inputs, story_states): (Readings<'_>, States<'_>),
 ) -> Option<ScoreCard> {
-    let rows = table_in(playbook, regime)?;
-    let story = super::story::story(
-        super::story::StoryContext::of(playbook),
-        story_inputs,
-        story_states,
-    );
+    let rows = tables.table(playbook, regime)?;
+    let story = match tables {
+        ScoreTables::V1 => super::story::story(
+            super::story::StoryContext::of(playbook),
+            story_inputs,
+            story_states,
+        ),
+        ScoreTables::V2 => super::story::stock_story(
+            table_v2(playbook).w_story_ppm,
+            story_inputs,
+            story_states,
+        ),
+    };
     let grade_story = super::story::grade_story(story_inputs, story_states);
     let elsewhere: Vec<(&str, &'static str)> = MOVED_ROWS
         .iter()
@@ -1650,7 +1882,7 @@ pub fn score_combined(
         .collect();
     let weighed = weigh(rows, inputs, states, &elsewhere);
     Some(card_of(
-        playbook,
+        (tables.rule(), playbook),
         rows,
         inputs,
         states,
@@ -1662,7 +1894,7 @@ pub fn score_combined(
 /// The card of a weighed playbook table, `story` beside it (and the stock grade's card): `C` when
 /// the story is in force, `P` otherwise.
 fn card_of(
-    playbook: Playbook,
+    (rule, playbook): (&'static str, Playbook),
     rows: &[Indicator],
     inputs: &[(&str, Option<f64>)],
     states: &[(&str, &'static str, u32)],
@@ -1697,7 +1929,7 @@ fn card_of(
     unrecognized.dedup();
 
     ScoreCard {
-        rule: SCORE_RULE,
+        rule,
         playbook,
         per_indicator,
         score_ppm,

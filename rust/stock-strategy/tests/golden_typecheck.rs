@@ -566,6 +566,7 @@ fn bare_ir() -> NormalizedStrategyIr {
             }],
             policy_refs: Vec::new(),
             policy_version: "1.0.0".to_owned(),
+            score_policy: None,
         },
         entry: NormalizedEntry {
             can_arm: "level_respect".to_owned(),

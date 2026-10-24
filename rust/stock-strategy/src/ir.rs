@@ -104,6 +104,10 @@ pub struct RawScenario {
     pub invalidation: Vec<RawInvalidation>,
     pub policy_refs: Option<Vec<String>>,
     pub policy_version: String,
+    /// The playbook score tables (`ID` or `ID@VERSION`, FIX-1025 C6), as authored; stage 3 pins
+    /// it. Absent = the frozen `V1` tables (`crate::playbook::score::ScoreTables`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_policy_ref: Option<String>,
 }
 
 /// Coordinate expressions, not runtime prices. Required strings preserve the
@@ -291,6 +295,12 @@ pub struct NormalizedScenario {
     pub invalidation: Vec<RawInvalidation>,
     pub policy_refs: Vec<PolicyRef>,
     pub policy_version: String,
+    /// The exact score table pin (FIX-1025 C6, `crate::playbook::score::ScoreTables::of`):
+    /// `None` = the frozen `V1` tables. Omitted from the JSON projection when absent, so a package
+    /// without the key keeps the normalized IR — its `config_hash` and fingerprint — it had
+    /// before the slot existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_policy: Option<PolicyRef>,
 }
 
 /// Explicit absence of a guard, not an unevaluated authoring default.
