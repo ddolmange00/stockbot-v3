@@ -4698,20 +4698,45 @@ pub struct ManageRuntime {
 }
 
 /// One open lot's planned rungs as the account's plan reservation holds them (owner 2026-10-22
-/// "진입할 때 추가매수 물량까지 계산"): its conditional claim
-/// ([`PositionState::conditional_claim`] — every `PLANNED` main entry and ladder leg, pyramid
-/// adds never), whether the account's cash holds it, and why not.
+/// "진입할 때 추가매수 물량까지 계산"): its claim — every `PLANNED` main entry and ladder leg,
+/// pyramid adds never, as [`PositionState::conditional_claim`] counts them, less the legs out of
+/// the reserve's reach (FIX-1025 C4, D5: a leg more than one entry ATR under the lot's last print
+/// holds no cash until the price comes to it, [`leg_in_reserve_reach`]) — whether the account's
+/// cash holds it, and why not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LotReserve {
     /// `<account>:<lot>`.
     pub position_id: String,
-    /// The plan's unsent rungs, `Σ planned qty × planned price`, account money raw (0 for a
-    /// lot whose legs' time is over or whose claim is unreadable).
+    /// The plan's unsent rungs in reach, `Σ planned qty × planned price`, account money raw (0
+    /// for a lot whose claim is unreadable).
     pub claim: i64,
+    /// The plan's unsent legs out of reach, `Σ planned qty × planned price`: no cash held, the
+    /// leg not placed ("대기(1 ATR 밖)") until a print comes within one ATR of it.
+    pub waiting: i64,
+    /// The reach's floor the claim was judged at: the lot's last print less its entry ATR, raw on
+    /// the lot's price grid; `None` = no print or no entry ATR, every leg in reach (as before
+    /// 2026-10-25).
+    pub reach_floor: Option<i64>,
     /// The account's cash holds the claim: its planned rungs may be placed.
     pub funded: bool,
-    /// Why it is not funded: [`PLAN_UNFUNDED`], [`LEG_TTL_EXPIRED`] or [`CLAIM_UNREADABLE`].
+    /// Why it is not funded — [`PLAN_UNFUNDED`], [`LEG_TTL_EXPIRED`] or [`CLAIM_UNREADABLE`] — or,
+    /// funded with legs out of reach, [`LEG_OUT_OF_RESERVE_REACH`].
     pub why: Option<&'static str>,
+}
+
+impl LotReserve {
+    /// Whether the claim holds `rung`: an unsent main entry or ladder leg in the reach it was
+    /// judged at ([`LotReserve::reach_floor`]; a main entry always).
+    pub fn holds(&self, rung: &LadderRung) -> bool {
+        rung.status() == RungStatus::Planned
+            && match rung.kind() {
+                RungKind::Main => true,
+                RungKind::Ladder => self
+                    .reach_floor
+                    .is_none_or(|floor| rung.trigger_price().raw() >= floor),
+                _ => false,
+            }
+    }
 }
 
 /// An account's plan reservation ([`ManageRuntime::plan_funding`]): the cash it was judged
@@ -4751,6 +4776,63 @@ pub const PLAN_UNFUNDED: &str = "LOT_PLAN_UNFUNDED";
 pub const LEG_TTL_EXPIRED: &str = "LADDER_LEG_TTL_EXPIRED";
 /// The lot's claim could not be computed (an overflow): held unfunded, never placed.
 pub const CLAIM_UNREADABLE: &str = "LOT_CLAIM_UNREADABLE";
+/// FIX-1025 C4 (D5): a planned leg more than one entry ATR under the lot's last print — no cash
+/// held for it, not placed (ladder l11) until a print comes within one ATR of it.
+pub const LEG_OUT_OF_RESERVE_REACH: &str = "LOT_LEG_OUT_OF_RESERVE_REACH";
+
+/// FIX-1025 C4 (D5, 정민님 O3 "1 ATR 안에 들어올 때만 예약"): whether a leg at `trigger` is in the
+/// reserve's reach of the print `mark` — at or over `mark − atr`, `atr` the lot's entry ATR. No
+/// ATR, or one on another grid, is no reach rule: the leg rests at any distance as it did from
+/// 2026-10-22 (no new block on an unknown — the leg is the lot's plan).
+pub(crate) fn leg_in_reserve_reach(trigger: Price, mark: Price, atr: Option<Price>) -> bool {
+    match atr.filter(|atr| atr.scale() == trigger.scale() && mark.scale() == trigger.scale()) {
+        Some(atr) => trigger.raw() >= mark.raw().saturating_sub(atr.raw()),
+        None => true,
+    }
+}
+
+/// `lot`'s reach floor ([`LotReserve::reach_floor`]): its last print less its entry ATR, on its
+/// price grid; `None` without either.
+fn reserve_reach_floor(lot: &ManagedLot) -> Option<i64> {
+    let mark = lot.state.mark()?;
+    let grid = lot.state.avg_price().scale();
+    let atr = lot
+        .memory
+        .atr_at_entry
+        .filter(|atr| atr.scale() == grid && mark.scale() == grid)?;
+    Some(mark.raw().saturating_sub(atr.raw()))
+}
+
+/// `lot`'s claim in reach and out of it ([`LotReserve`]), account money raw; `None` on an
+/// overflow.
+fn reserve_claim(lot: &ManagedLot, reach_floor: Option<i64>) -> Option<(i64, i64)> {
+    let probe = LotReserve {
+        position_id: String::new(),
+        claim: 0,
+        waiting: 0,
+        reach_floor,
+        funded: false,
+        why: None,
+    };
+    let (mut held, mut waiting) = (0_i64, 0_i64);
+    for rung in lot.state.ladder().rungs() {
+        if rung.status() != RungStatus::Planned
+            || !matches!(rung.kind(), RungKind::Ladder | RungKind::Main)
+        {
+            continue;
+        }
+        let notional = rung
+            .planned_qty()
+            .raw()
+            .checked_mul(rung.trigger_price().raw())?;
+        if probe.holds(rung) {
+            held = held.checked_add(notional)?;
+        } else {
+            waiting = waiting.checked_add(notional)?;
+        }
+    }
+    Some((held, waiting))
+}
 
 
 /// A planned rung's claim: `planned qty × planned price`, account money raw (the conditional
@@ -4846,7 +4928,8 @@ impl ManageRuntime {
 
     /// `account_id`'s plan reservation at free cash `cash` (account money raw; owner
     /// 2026-10-22): every open lot of the account with a planned main entry or leg, its claim
-    /// ([`PositionState::conditional_claim`]), funded newest first while the claims fit the
+    /// ([`LotReserve`]: the legs in reach of its last print, FIX-1025 C4 — one out of reach holds
+    /// nothing, [`LEG_OUT_OF_RESERVE_REACH`]), funded newest first while the claims fit the
     /// cash — the first that does not and every older one are [`PLAN_UNFUNDED`]. A new lot is
     /// admitted only when its whole plan fits the cash the funded lots leave (the planner's
     /// `GATE_PLAN_UNFUNDED`), so a later lot never pushes an older funded one out; only lots
@@ -4866,14 +4949,17 @@ impl ManageRuntime {
                         PositionPhase::Open | PositionPhase::Reducing
                     )
             })
-            .filter_map(|lot| match lot.state.conditional_claim() {
-                Ok(claim) if claim.raw() > 0 => Some((lot, Some(claim.raw()))),
-                Ok(_) => None,
-                Err(_) => Some((lot, None)),
+            .filter_map(|lot| {
+                let floor = reserve_reach_floor(lot);
+                match reserve_claim(lot, floor) {
+                    Some((0, 0)) => None,
+                    Some(claim) => Some((lot, floor, Some(claim))),
+                    None => Some((lot, floor, None)),
+                }
             })
             .collect();
         // Newest first: a lot not yet filled, then the latest first fill.
-        lots.sort_by(|(left, _), (right, _)| {
+        lots.sort_by(|(left, ..), (right, ..)| {
             let key = |lot: &ManagedLot| {
                 (
                     lot.memory.first_fill_ns.is_some(),
@@ -4889,22 +4975,27 @@ impl ManageRuntime {
             ..PlanFunding::default()
         };
         let mut short = false;
-        for (lot, claim) in lots {
-            let (claim, funded, why) = match claim {
-                None => (0, false, Some(CLAIM_UNREADABLE)),
-                Some(claim) if !short && funding.reserved.saturating_add(claim) <= cash => {
+        for (lot, reach_floor, claim) in lots {
+            let (claim, waiting, funded, why) = match claim {
+                None => (0, 0, false, Some(CLAIM_UNREADABLE)),
+                Some((claim, waiting))
+                    if !short && funding.reserved.saturating_add(claim) <= cash =>
+                {
                     funding.reserved += claim;
-                    (claim, true, None)
+                    let why = (waiting > 0).then_some(LEG_OUT_OF_RESERVE_REACH);
+                    (claim, waiting, true, why)
                 }
-                Some(claim) => {
+                Some((claim, waiting)) => {
                     short = true;
                     funding.unfunded = funding.unfunded.saturating_add(claim);
-                    (claim, false, Some(PLAN_UNFUNDED))
+                    (claim, waiting, false, Some(PLAN_UNFUNDED))
                 }
             };
             funding.lots.push(LotReserve {
                 position_id: lot.position_id.clone(),
                 claim,
+                waiting,
+                reach_floor,
                 funded,
                 why,
             });
@@ -6621,15 +6712,14 @@ impl<'p> Work<'p> {
     /// notional goes back to the call's cash (`cash_spent` lowered), so the call's later buys —
     /// the lot's own pyramid adds among them — may use it.
     fn release_claim(&mut self, lot: &ManagedLot, index: usize) {
-        if !matches!(self.reserve_of(lot), Some(Some(line)) if line.funded) {
+        let Some(Some(line)) = self.reserve_of(lot) else {
             return;
-        }
+        };
         let Some(rung) = lot.state.ladder().rung(index) else {
             return;
         };
-        if rung.status() != RungStatus::Planned
-            || !matches!(rung.kind(), RungKind::Ladder | RungKind::Main)
-        {
+        // Only what the claim held goes back: a leg out of reach held nothing (C4).
+        if !line.funded || !line.holds(rung) {
             return;
         }
         let notional = rung_claim(rung);
@@ -13728,14 +13818,13 @@ fn emit_add(
                 },
             ));
         }
+        // A leg the claim did not hold (out of reach when it was judged, C4) is judged against
+        // the free cash alone.
         own_claim = lot
             .state
             .ladder()
             .rung(*index)
-            .filter(|rung| {
-                rung.status() == RungStatus::Planned
-                    && matches!(rung.kind(), RungKind::Ladder | RungKind::Main)
-            })
+            .filter(|rung| line.holds(rung))
             .map_or(0, rung_claim);
     }
     let ordering = work.key(

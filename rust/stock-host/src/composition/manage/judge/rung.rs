@@ -494,6 +494,15 @@ impl Family for RungCtx<'_> {
                 }))
             }),
             "rung_rearmable" => truth(|c, _| c.rearmable()),
+            // FIX-1025 C4 (D5): the leg within one entry ATR under the print — the reserve's reach
+            // (`leg_in_reserve_reach`); no entry ATR, no reach rule.
+            "leg_within_reserve_atr" => truth(|c, row| {
+                Ok(super::super::leg_in_reserve_reach(
+                    c.trigger()?,
+                    c.mark(row)?,
+                    c.lot.memory.atr_at_entry,
+                ))
+            }),
             // ladder_step's leg after the under-stop and gap write-offs: the plan's first planned
             // leg over the stop that the print did not trade through at or under the floor.
             "first_planned_leg" => truth(|c, row| {

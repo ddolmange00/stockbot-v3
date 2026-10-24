@@ -1603,6 +1603,12 @@ owner = "de"
 note = "nothing bought, the trigger over the stop, sent on an earlier trading day, its DAY order ended Cancelled at or after that day's session end with no cancel asked here, or withdrawn LEG_WINDOW_CLOSED by an older binary (rearm_legs; FIX-1025 H3: a leg rests through the close)"
 
 [[predicate]]
+name = "leg_within_reserve_atr"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 C4 (D5): the leg's trigger at or over the print less the lot's entry ATR - in the plan reservation's reach (leg_in_reserve_reach); no entry ATR is no reach rule (true). Out of reach the leg stays Planned and holds no cash"
+
+[[predicate]]
 name = "first_planned_leg"
 unknown = "skip"
 owner = "de"

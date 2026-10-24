@@ -3868,7 +3868,10 @@ fn plan_reserve(manage: &ManageRuntime, view: &mut CapitalView) -> Result<PlanFu
 
 /// The `plan_reserve` document of an account's valuation row (owner 2026-10-22), for the desk:
 /// the cash judged, what the funded plans hold, what the unfunded ones would need, the free
-/// cash new entries may use, and each lot's line.
+/// cash new entries may use, and each lot's line — with its legs out of the reserve's reach
+/// (FIX-1025 C4: `waiting`, more than one entry ATR under the last print, no cash held, the desk's
+/// "대기(1 ATR 밖)") and the reach's floor (`reach_floor`, the last print less the entry ATR on
+/// the lot's price grid; null = no reach rule).
 fn plan_reserve_doc(funding: &PlanFunding, scale: u8) -> serde_json::Value {
     let amount = |raw: i64| super::valuation::decimal(i128::from(raw), scale);
     serde_json::json!({
@@ -3879,6 +3882,8 @@ fn plan_reserve_doc(funding: &PlanFunding, scale: u8) -> serde_json::Value {
         "lots": funding.lots.iter().map(|lot| serde_json::json!({
             "position_id": lot.position_id,
             "claim": amount(lot.claim),
+            "waiting": amount(lot.waiting),
+            "reach_floor": lot.reach_floor,
             "funded": lot.funded,
             "why": lot.why,
         })).collect::<Vec<_>>(),
