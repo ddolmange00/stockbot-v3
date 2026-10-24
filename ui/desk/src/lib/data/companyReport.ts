@@ -15,7 +15,6 @@
 import {
   ContractError,
   arr,
-  date,
   fail,
   has,
   looseId,
@@ -248,16 +247,8 @@ export interface ReportModelData {
   blank_reason: string | null;
   csrf_token: string | null;
   engine: { status: Open<(typeof ENGINE_STATUSES)[number]>; model: string | null; checked_at: string | null; cause: Cause | null };
-  /** 오늘(KST) 예산 — 상한·남은 값은 워커가 설정을 알리기 전이면 null(0 이 아니다). */
-  budget: {
-    day_kst: string;
-    cap_usd: number | null;
-    spent_usd: number;
-    remaining_usd: number | null;
-    calls_today: number;
-    status: Open<(typeof BUDGET_STATUSES)[number]>;
-    price_revision: string | null;
-  };
+  /** 이번 달(KST) AI 예산(정민님 2026-10-25: 요청당 $10 · 월 $200) — 상한을 읽지 못하면 null(0 이 아니다). */
+  budget: AiBudget;
   request: ReportRequest | null;
   worker: { checked_at: string | null; silent: boolean; rss_mb: number | null; blank_reason: string | null };
   report: CompanyReport | null;
@@ -669,15 +660,7 @@ export function parseReportModelData(value: unknown, path: string): ReportModelD
       checked_at: timeOrNull(has(eo, 'checked_at', ep), `${ep}.checked_at`),
       cause: causeOrNull(has(eo, 'cause', ep), `${ep}.cause`),
     },
-    budget: {
-      day_kst: date(has(bo, 'day_kst', bp), `${bp}.day_kst`),
-      cap_usd: numOrNull(has(bo, 'cap_usd', bp), `${bp}.cap_usd`),
-      spent_usd: num(has(bo, 'spent_usd', bp), `${bp}.spent_usd`),
-      remaining_usd: numOrNull(has(bo, 'remaining_usd', bp), `${bp}.remaining_usd`),
-      calls_today: count(has(bo, 'calls_today', bp), `${bp}.calls_today`),
-      status: open(ctx, has(bo, 'status', bp), `${bp}.status`, BUDGET_STATUSES, 'budget'),
-      price_revision: strOrNull(has(bo, 'price_revision', bp), `${bp}.price_revision`),
-    },
+    budget: parseAiBudget(ctx, bo, bp),
     request: request(ctx, has(o, 'request', path), `${path}.request`),
     worker: {
       checked_at: timeOrNull(has(wo, 'checked_at', wp), `${wp}.checked_at`),
@@ -805,7 +788,7 @@ export function isActiveState(state: string): boolean {
 }
 
 /** 대기·진행 중인 요청(없으면 null). */
-export function activeRequest(d: ReportModelData | null): ReportRequest | null {
+export function activeRequest(d: { request: ReportRequest | null } | null): ReportRequest | null {
   const r = d?.request ?? null;
   return r !== null && isActiveState(r.state) ? r : null;
 }
@@ -828,7 +811,7 @@ export function failedRequest(d: ReportModelData | null): ReportRequest | null {
  * 키를 넣은 뒤 요청 한 번이 상태를 바꾸는 유일한 길), null(단추 없음).
  */
 export function reportBlocker(
-  d: ReportModelData,
+  d: Pick<ReportModelData, 'requestable' | 'blank_reason' | 'worker' | 'engine' | 'budget'>,
 ): { reason: { code: string; detail: string | null } | string; action: 'recheck' | 'ask' | null } | null {
   if (!d.requestable) return { reason: d.blank_reason ?? '이 종목은 리포트를 요청할 수 없음', action: null };
   if (d.worker.silent) return { reason: d.worker.blank_reason ?? 'REPORT_WORKER_SILENT', action: 'recheck' };
@@ -837,16 +820,7 @@ export function reportBlocker(
     const code = d.engine.status === 'NOT_CONFIGURED' ? 'REPORT_ENGINE_NOT_CONFIGURED' : 'REPORT_ENGINE_AUTH_FAILED';
     return { reason: d.engine.cause ?? { code, detail: null }, action: 'ask' };
   }
-  if (d.budget.status === 'EXHAUSTED') {
-    const cap = d.budget.cap_usd;
-    return {
-      reason: {
-        code: 'REPORT_BUDGET_EXHAUSTED',
-        detail: `오늘(${d.budget.day_kst} KST) 사용 $${d.budget.spent_usd.toFixed(2)}${cap !== null ? ` / 상한 $${cap.toFixed(2)}` : ''} — 내일(KST) 다시`,
-      },
-      action: null,
-    };
-  }
+  if (d.budget.status === 'EXHAUSTED') return { reason: { code: 'REPORT_BUDGET_EXHAUSTED', detail: budgetExhaustedText(d.budget) }, action: null };
   return null;
 }
 
@@ -899,4 +873,198 @@ export function stanceSplit(text: string, phrase: string | null): string {
 /** 검사 실패 문장인가(PASS 가 아니면 — 모르는 코드도 실패로 본다, 숨기지 않고 표지를 단다). */
 export function checkFailed(s: ReportSentence): boolean {
   return s.check.code !== 'PASS';
+}
+
+/** 이번 달(KST) AI 예산 — 리포트와 진입 조언이 함께 쓴다(서버 `budget_value`). */
+export interface AiBudget {
+  /** `YYYY-MM`. */
+  month_kst: string;
+  /** 월 한도(설정 파일, 없으면 작성기 행) — 못 읽으면 null. */
+  monthly_cap_usd: number | null;
+  /** 요청당 상한. */
+  request_cap_usd: number | null;
+  spent_usd: number;
+  remaining_usd: number | null;
+  calls_month: number;
+  status: Open<(typeof BUDGET_STATUSES)[number]>;
+  price_revision: string | null;
+}
+
+/** `budget` 블록(리포트·진입 조언 모델 공통). */
+function parseAiBudget(ctx: Ctx, bo: Record<string, unknown>, bp: string): AiBudget {
+  return {
+    month_kst: str(has(bo, 'month_kst', bp), `${bp}.month_kst`),
+    monthly_cap_usd: numOrNull(has(bo, 'monthly_cap_usd', bp), `${bp}.monthly_cap_usd`),
+    request_cap_usd: numOrNull(has(bo, 'request_cap_usd', bp), `${bp}.request_cap_usd`),
+    spent_usd: num(has(bo, 'spent_usd', bp), `${bp}.spent_usd`),
+    remaining_usd: numOrNull(has(bo, 'remaining_usd', bp), `${bp}.remaining_usd`),
+    calls_month: count(has(bo, 'calls_month', bp), `${bp}.calls_month`),
+    status: open(ctx, has(bo, 'status', bp), `${bp}.status`, BUDGET_STATUSES, 'budget'),
+    price_revision: strOrNull(has(bo, 'price_revision', bp), `${bp}.price_revision`),
+  };
+}
+
+/** 한도에 닿았을 때의 한 줄 — 이번 달 사용 · 한도 · 남은 한도(서버 값 그대로). */
+export function budgetExhaustedText(b: AiBudget): string {
+  const cap = b.monthly_cap_usd !== null ? ` / 한도 $${b.monthly_cap_usd.toFixed(2)}` : '';
+  const left = b.remaining_usd !== null ? ` — 남은 한도 $${b.remaining_usd.toFixed(2)}` : '';
+  return `이번 달(${b.month_kst} KST) 사용 $${b.spent_usd.toFixed(2)}${cap}${left} · 다음 달 1일(KST)부터 다시`;
+}
+
+/** 예산 한 줄 — 돈이 드는 단추 옆에 붙인다. */
+export function budgetLine(b: AiBudget): { text: string; tip: string } {
+  const tip = [
+    b.monthly_cap_usd !== null ? `월 한도 ${'$' + b.monthly_cap_usd.toFixed(2)}` : null,
+    b.request_cap_usd !== null ? `요청당 최대 ${'$' + b.request_cap_usd.toFixed(2)}` : null,
+    `이번 달 사용 $${b.spent_usd.toFixed(2)} · ${b.calls_month}회`,
+    `${b.month_kst} KST`,
+  ]
+    .filter((p): p is string => p !== null)
+    .join(' · ');
+  if (b.remaining_usd === null) return { text: `AI 예산 한도를 읽지 못함 — 설정 파일과 작성기 행 모두 없음 · 이번 달 ${b.calls_month}회 사용`, tip };
+  return { text: `이번 달 남은 AI 예산 $${b.remaining_usd.toFixed(2)} · ${b.calls_month}회 사용`, tip };
+}
+
+// ─────────────────────────────── AI 진입 조언(FIX-1025 E15) ───────────────────────────────
+
+export const ENTRY_OPINION_SCHEMA = 'ui.entry_opinion.v1' as const;
+export const OPINION_ROUTE = '/api/v1/instrument/opinion';
+export const OPINION_VERDICTS = ['ENTER_NOW', 'WAIT', 'SKIP'] as const;
+
+/** 저장된 조언 하나(작성기가 셋업·시나리오·수치를 읽고 쓴 것 — 서버 문장 그대로). */
+export interface EntryOpinion {
+  request_id: string;
+  verdict: Open<(typeof OPINION_VERDICTS)[number]>;
+  headline: string;
+  reasons: string[];
+  cautions: string[];
+  created_at: string;
+  facts_as_of: string | null;
+  model: string;
+  cost_usd: number;
+}
+
+export interface EntryOpinionData {
+  market: 'KR' | 'US';
+  symbol: string;
+  requestable: boolean;
+  blank_reason: string | null;
+  csrf_token: string | null;
+  engine: ReportModelData['engine'];
+  budget: AiBudget;
+  request: ReportRequest | null;
+  worker: ReportModelData['worker'];
+  opinion: EntryOpinion | null;
+  opinion_blank_reason: string | null;
+  answer: Open<(typeof ANSWERS)[number]> | null;
+  advice_only: string;
+  unknown_codes: UnknownCode[];
+}
+
+export type EntryOpinionModel = Envelope<typeof ENTRY_OPINION_SCHEMA, EntryOpinionData>;
+
+function lines(value: unknown, path: string): string[] {
+  return arr(value, path).map((v, i) => str(v, `${path}[${i}]`));
+}
+
+export function parseEntryOpinionData(value: unknown, path: string): EntryOpinionData {
+  const ctx: Ctx = { unknown: [], defects: [] };
+  const o = obj(value, path);
+  const eo = obj(has(o, 'engine', path), `${path}.engine`);
+  const ep = `${path}.engine`;
+  const wo = obj(has(o, 'worker', path), `${path}.worker`);
+  const wp = `${path}.worker`;
+  const requestable = bool(has(o, 'requestable', path), `${path}.requestable`);
+  const blank = strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`);
+  if (!requestable && blank === null) fail(`${path}.blank_reason`, '요청할 수 없으면 사유', blank);
+  const silent = bool(has(wo, 'silent', wp), `${wp}.silent`);
+  const workerBlank = strOrNull(has(wo, 'blank_reason', wp), `${wp}.blank_reason`);
+  if (silent && workerBlank === null) fail(`${wp}.blank_reason`, '응답 없는 워커면 사유', workerBlank);
+  const raw = has(o, 'opinion', path);
+  let opinion: EntryOpinion | null = null;
+  if (raw !== null) {
+    const op = `${path}.opinion`;
+    const oo = obj(raw, op);
+    opinion = {
+      request_id: str(has(oo, 'request_id', op), `${op}.request_id`),
+      verdict: open(ctx, has(oo, 'verdict', op), `${op}.verdict`, OPINION_VERDICTS, 'verdict'),
+      headline: str(has(oo, 'headline', op), `${op}.headline`),
+      reasons: lines(has(oo, 'reasons', op), `${op}.reasons`),
+      cautions: lines(has(oo, 'cautions', op), `${op}.cautions`),
+      created_at: time(has(oo, 'created_at', op), `${op}.created_at`),
+      facts_as_of: strOrNull(has(oo, 'facts_as_of', op), `${op}.facts_as_of`),
+      model: str(has(oo, 'model', op), `${op}.model`),
+      cost_usd: num(has(oo, 'cost_usd', op), `${op}.cost_usd`),
+    };
+  }
+  const opinionBlank = strOrNull(has(o, 'opinion_blank_reason', path), `${path}.opinion_blank_reason`);
+  if (opinion === null && opinionBlank === null) fail(`${path}.opinion_blank_reason`, '조언이 없으면 사유', opinionBlank);
+  const answer = has(o, 'answer', path);
+  return {
+    market: oneOf(has(o, 'market', path), `${path}.market`, ['KR', 'US'] as const),
+    symbol: str(has(o, 'symbol', path), `${path}.symbol`),
+    requestable,
+    blank_reason: blank,
+    csrf_token: strOrNull(opt(o, 'csrf_token'), `${path}.csrf_token`),
+    engine: {
+      status: open(ctx, has(eo, 'status', ep), `${ep}.status`, ENGINE_STATUSES, 'engine'),
+      model: strOrNull(has(eo, 'model', ep), `${ep}.model`),
+      checked_at: timeOrNull(has(eo, 'checked_at', ep), `${ep}.checked_at`),
+      cause: causeOrNull(has(eo, 'cause', ep), `${ep}.cause`),
+    },
+    budget: parseAiBudget(ctx, obj(has(o, 'budget', path), `${path}.budget`), `${path}.budget`),
+    request: request(ctx, has(o, 'request', path), `${path}.request`),
+    worker: {
+      checked_at: timeOrNull(has(wo, 'checked_at', wp), `${wp}.checked_at`),
+      silent,
+      rss_mb: numOrNull(has(wo, 'rss_mb', wp), `${wp}.rss_mb`),
+      blank_reason: workerBlank,
+    },
+    opinion,
+    opinion_blank_reason: opinionBlank,
+    answer: answer === null ? null : open(ctx, answer, `${path}.answer`, ANSWERS, 'answer'),
+    advice_only: str(has(o, 'advice_only', path), `${path}.advice_only`),
+    unknown_codes: ctx.unknown,
+  };
+}
+
+export function parseEntryOpinion(raw: unknown): EntryOpinionModel {
+  return parseEnvelope(raw, ENTRY_OPINION_SCHEMA, parseEntryOpinionData);
+}
+
+export function opinionPath(market: 'KR' | 'US', symbol: string): string {
+  return `${OPINION_ROUTE}?market=${market}&symbol=${encodeURIComponent(symbol)}`;
+}
+
+export function fetchEntryOpinion(market: 'KR' | 'US', symbol: string): Promise<Result<EntryOpinionModel>> {
+  return requestJson(opinionPath(market, symbol), { method: 'GET' }, parseEntryOpinion);
+}
+
+/** AI 진입 조언을 요청한다 — `token` = GET 이 준 `csrf_token`. 재시도 없음(POST). 이번 달 한도에 닿았으면 서버가 남은 한도와 함께 거절한다. */
+export function requestEntryOpinion(market: 'KR' | 'US', symbol: string, token: string): Promise<Result<EntryOpinionModel>> {
+  return requestJson(
+    OPINION_ROUTE,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Desk-Token': token },
+      body: JSON.stringify({ market, symbol }),
+    },
+    parseEntryOpinion,
+  );
+}
+
+/** 조언 판단의 화면 말. */
+export const VERDICT_WORD: Readonly<Record<(typeof OPINION_VERDICTS)[number], string>> = {
+  ENTER_NOW: '지금 들어갈 자리',
+  WAIT: '기다릴 자리',
+  SKIP: '들어가지 않을 자리',
+};
+
+/** 보일 조언 실패 — 마지막 요청이 실패·만료이고, 지금 보이는 조언보다 나중에 요청한 것일 때. */
+export function failedOpinion(d: EntryOpinionData | null): ReportRequest | null {
+  const r = d?.request ?? null;
+  if (r === null || (r.state !== 'FAILED' && r.state !== 'EXPIRED')) return null;
+  const op = d?.opinion ?? null;
+  if (op !== null && Date.parse(r.requested_at) <= Date.parse(op.created_at)) return null;
+  return r;
 }

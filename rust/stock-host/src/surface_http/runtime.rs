@@ -30,6 +30,7 @@
 //! account).
 
 pub mod alert_feed;
+pub mod broker_book;
 pub mod display;
 pub mod evidence;
 pub mod focus;
@@ -2480,9 +2481,8 @@ fn timeline_json(read: &RuntimeRead, scope: &MarketScope<'_>, names: &NameIndex)
                 "blank_reason": reason,
             });
             if row["entry_state"].is_null() {
-                row["entry_state_blank_reason"] = blank::not_applicable(
-                    "시나리오 준비(SCENARIO_READY) 전 후보 — 진입 상태 없음",
-                );
+                row["entry_state_blank_reason"] =
+                    blank::not_applicable("시나리오 준비(SCENARIO_READY) 전 후보 — 진입 상태 없음");
             }
             row
         };
@@ -2897,6 +2897,36 @@ fn account_model(
     let facts = home.and_then(|d| d.facts.as_ref());
     let exec = home.and_then(|d| d.exec.as_ref());
     let account_id = scope.account_id().unwrap_or_default().to_string();
+    // The account as the broker states it (FIX-1025 E5) — the screen's account truth, beside the
+    // selection's `broker` (the paper tab's broker fields, `insert_selection`).
+    let mut files = read.files();
+    match scope.account {
+        Some((index, account)) => {
+            let (broker, file) = broker_book::block(
+                read,
+                index,
+                market,
+                &account.account_id,
+                &account.currency,
+                names,
+            );
+            data.insert("broker_book".into(), broker);
+            data.insert("broker_book_blank_reason".into(), Value::Null);
+            files.push(file);
+        }
+        None => {
+            data.insert("broker_book".into(), Value::Null);
+            data.insert(
+                "broker_book_blank_reason".into(),
+                json!(
+                    scope
+                        .account_reason
+                        .clone()
+                        .unwrap_or_else(|| "이 시장의 계좌를 정하지 못함".to_string())
+                ),
+            );
+        }
+    }
     data.insert(
         "control".into(),
         scope.account.map_or(Value::Null, |_| {
@@ -3134,7 +3164,7 @@ fn account_model(
     data.insert("row_defects".into(), defects_json(&defects));
     ModelOutput {
         data: Value::Object(data),
-        files: read.files(),
+        files,
         volatile: &[],
     }
 }
@@ -3718,7 +3748,12 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                         Some("활성 배포 세트 없음 — stockctl packages activate 전".to_string());
                 }
                 for (strategy, package, version, state) in &facts.packages.members {
-                    members.push(json!({"state_dir": dir, "strategy_id": strategy, "package_id": package, "version": version, "runtime_state": state}));
+                    members.push(json!({"state_dir": dir, "strategy_id": strategy, "package_id": package, "version": version, "runtime_state": state, "held": false}));
+                }
+                // FIX-1025 C6(c): an older version held `NO_NEW` beside its strategy's member
+                // manages the lots it entered and takes no new entry (the ledger admits it only so).
+                for (strategy, package, version) in &facts.packages.held {
+                    members.push(json!({"state_dir": dir, "strategy_id": strategy, "package_id": package, "version": version, "runtime_state": "NO_NEW", "held": true}));
                 }
             }
             None => {

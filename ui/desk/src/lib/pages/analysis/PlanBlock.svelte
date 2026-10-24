@@ -57,6 +57,9 @@
         </span>
         {#if plan.basis.fresh === false}<Mark reason="마지막 완료 일봉이 직전 거래일보다 오래됨" tone="warn" />{/if}
       {/if}
+      {#if plan.prepared?.basis === 'PREMARKET_BATCH'}
+        <span class="k" use:tip={'러너 후보가 아닌 종목의 계획은 장전에 한 번 계산함(정민님 10-20) — 장중에는 다시 계산하지 않음'}>장전 계산{plan.prepared.computed_at ? ` ${kstStamp(plan.prepared.computed_at)}` : ''}</span>
+      {/if}
     {/if}
   </p>
   {/if}

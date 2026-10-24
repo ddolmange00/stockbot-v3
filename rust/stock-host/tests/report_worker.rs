@@ -246,7 +246,8 @@ impl Drop for Fixture {
 
 fn fixture(tag: &str, cap: f64) -> Fixture {
     let mut config = ReportConfig::load(&repo()).unwrap();
-    config.budget.daily_cap_usd = cap;
+    config.budget.request_cap_usd = cap;
+    config.budget.monthly_cap_usd = cap;
     let dir = std::env::temp_dir().join(format!(
         "report-worker-{tag}-{}-{}",
         std::process::id(),
@@ -259,7 +260,9 @@ fn fixture(tag: &str, cap: f64) -> Fixture {
         .unwrap()
         .unwrap();
     let now = stock_host::report::worker::now_us();
-    let Enqueued::Created(id) = queue::enqueue(&mut conn, "KR", "000001", now).unwrap() else {
+    let Enqueued::Created(id) =
+        queue::enqueue(&mut conn, queue::Kind::CompanyReport, "KR", "000001", now).unwrap()
+    else {
         panic!("queued");
     };
     let request = queue::next(&conn).unwrap().unwrap();

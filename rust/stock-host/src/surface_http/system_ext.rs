@@ -42,20 +42,26 @@
 //!   seven days' results. Nothing is judged here — the job's gates are the verdict. v3
 //!   adds the result `SKIPPED_UNJUDGEABLE` (a day passed over because its directory copy
 //!   was replaced) with its `cause` / `cause_detail`, and `skipped_days` on later reports.
-//! * **batch jobs** — `<state-dir>/health/jobs/<task>.json` (FIX-1025 E14), one file per
-//!   scheduled task, replaced whole (temp file + rename) by the task wrapper at start and at end:
+//! * **batch jobs** — `<state-dir>/health/jobs/<task>.json` (FIX-1025 E14), one file per job
+//!   run kind, replaced whole (temp file + rename) by `scripts/ops/data_jobs/_job_run.py`, which
+//!   `data-job.cmd` calls at the job's start and end:
 //!
 //!   ```json
-//!   {"schema_version": "job_run.v1", "task": "STOCK Data desk_collect",
-//!    "label": "데스크 자료 수집", "started_at": "2026-10-25T07:00:00+09:00",
+//!   {"schema_version": "job_run.v1", "task": "open_data.us_av_est",
+//!    "label": "공개 자료 수집 · 미장 애널리스트 추정치", "started_at": "2026-10-25T07:00:00+09:00",
 //!    "finished_at": "2026-10-25T07:03:12+09:00", "exit_code": 0}
 //!   ```
 //!
-//!   `task` is the scheduler's name, `label` the Korean name the page shows; instants carry an
-//!   offset; at start `finished_at` and `exit_code` are both `null`, at end both set. The row's
+//!   `task` (= the file name) is the job and the variant its arguments pick
+//!   (`<job>[.<phase|mode|part>][.<market>]` — the wrapper is not told the scheduler's task name,
+//!   and one task may run several jobs), `label` the Korean name the page shows; instants carry
+//!   an offset; at start `finished_at` and `exit_code` are both `null`, at end both set. The row's
 //!   `state` is `RUNNING` (no end yet) / `SUCCEEDED` (exit 0) / `FAILED`; a record that breaks
 //!   the shape is an `UNREADABLE` row with a Korean `blank_reason` and the producer's words in
-//!   `error`, and a missing directory, an unlistable one and an empty one each say so.
+//!   `error`, and a missing directory, an unlistable one and an empty one each say so. The
+//!   records are kept between builds ([`JobsCache`]): a directory whose modified time did not
+//!   move is not listed again, and a record whose size and modified time did not move is not
+//!   read again (every [`JOBS_RESCAN_US`] everything is checked anyway).
 //! * **break verification** — `data/state/break_verification/<M>.pending.count.json`
 //!   (`stock-analysis pending-breaks`, the daily 22:30 task; owner 2026-10-10: a US
 //!   one-day move the ledger does not explain is flagged pending and checked per symbol,
@@ -68,6 +74,8 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Instant, SystemTime};
 
 use chrono::{Datelike, Months, NaiveDate, TimeZone, Utc};
 use serde_json::{Map, Value, json};
@@ -113,6 +121,8 @@ pub const JOB_RUN: &str = "job_run.v1";
 const JOBS_MAX: usize = 400;
 /// Largest job record read; one record is a few hundred bytes.
 const JOB_FILE_MAX_BYTES: u64 = 64 * 1024;
+/// The kept job records are all checked again at least this often, whatever the directory says.
+pub const JOBS_RESCAN_US: u64 = 30_000_000;
 /// Lines of a log tail.
 pub const TAIL_LINES: usize = 200;
 /// Bytes read from a log's end for its tail.
@@ -725,6 +735,7 @@ pub struct SystemReader {
     runner_log: TailFile,
     discord_log: TailFile,
     ingest_tails: BTreeMap<&'static str, TailFile>,
+    jobs: JobsCache,
 }
 
 impl SystemReader {
@@ -750,6 +761,7 @@ impl SystemReader {
             ]
             .into_iter()
             .collect(),
+            jobs: JobsCache::default(),
         }
     }
 
@@ -1743,8 +1755,116 @@ fn is_job_run(name: &str) -> bool {
     name.ends_with(".json") && !name.starts_with('.')
 }
 
-/// One state directory's `health/jobs`: the directory's own state and its records' rows.
-fn job_dir(state_dir: &Path) -> (SourceFile, Vec<Value>) {
+/// One record's row, as [`parse_job_run`] reads it or as its fault says.
+fn job_row(file: &Path, len: u64) -> Map<String, Value> {
+    let read = if len > JOB_FILE_MAX_BYTES {
+        Err((
+            "작업 기록이 너무 큼 — 기록 한 건이 아님",
+            format!("{len} bytes"),
+        ))
+    } else {
+        std::fs::read(file).map_err(|error| {
+            if is_contention(&error) {
+                (
+                    "작업 기록이 쓰는 중이라 이번에 읽지 못함 — 다음 갱신에 다시 읽음",
+                    error.to_string(),
+                )
+            } else {
+                ("작업 기록 파일을 열지 못함", error.to_string())
+            }
+        })
+    };
+    match read.and_then(|bytes| parse_job_run(&bytes)) {
+        Ok(row) => row,
+        Err((text, error)) => {
+            let mut row = Map::new();
+            row.insert("status".into(), json!("UNREADABLE"));
+            for key in [
+                "task",
+                "label",
+                "state",
+                "started_at",
+                "finished_at",
+                "exit_code",
+            ] {
+                row.insert(key.into(), Value::Null);
+            }
+            row.insert("blank_reason".into(), json!(text));
+            row.insert("error".into(), json!(error));
+            row
+        }
+    }
+}
+
+/// One kept record: its size and modified time when read, and its row.
+#[derive(Debug)]
+struct KeptJob {
+    len: u64,
+    modified: Option<SystemTime>,
+    row: Value,
+}
+
+/// One state directory's kept `health/jobs`.
+#[derive(Debug, Default)]
+struct KeptDir {
+    /// The directory's modified time at the last listing (`None` = never listed or unreadable).
+    modified: Option<SystemTime>,
+    /// When it was last listed.
+    listed: Option<Instant>,
+    source: Option<SourceFile>,
+    files: BTreeMap<String, KeptJob>,
+}
+
+/// The batch jobs' records kept between builds (`ui.data_health.v1` is built every importer
+/// tick): a directory whose modified time did not move since its last listing is not listed
+/// again — the wrapper replaces a record by a rename, which moves it — and a record whose size
+/// and modified time did not move is not read again. Everything is checked again every
+/// [`JOBS_RESCAN_US`].
+#[derive(Debug, Default)]
+pub struct JobsCache {
+    dirs: Mutex<BTreeMap<PathBuf, KeptDir>>,
+}
+
+impl JobsCache {
+    /// The block over `state_dirs`, re-reading only what moved.
+    pub fn block(&self, state_dirs: &[PathBuf]) -> (Value, Vec<SourceFile>) {
+        let mut kept = self.dirs.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.retain(|dir, _| state_dirs.contains(dir));
+        let mut dirs = Vec::new();
+        let mut rows = Vec::new();
+        let mut files = Vec::new();
+        for state_dir in state_dirs {
+            let entry = kept.entry(state_dir.clone()).or_default();
+            job_dir(state_dir, entry);
+            let file = entry.source.clone().expect("job_dir sets the source");
+            dirs.push(json!({
+                "state_dir": state_dir.display().to_string(),
+                "status": file.status.code(),
+                "blank_reason": file.blank_reason,
+            }));
+            rows.extend(entry.files.values().map(|job| job.row.clone()));
+            files.push(file);
+        }
+        let blank_reason = if state_dirs.is_empty() {
+            Some("러너 상태 폴더가 지정되지 않음 — 배치 작업 기록을 찾을 곳이 없음".to_string())
+        } else if rows.is_empty() {
+            files
+                .iter()
+                .filter_map(|file| file.blank_reason.clone())
+                .reduce(|a, b| if a == b { a } else { format!("{a} · {b}") })
+        } else {
+            None
+        };
+        (
+            json!({"dirs": dirs, "rows": rows, "blank_reason": blank_reason}),
+            files,
+        )
+    }
+}
+
+/// Refreshes one state directory's kept `health/jobs`: the directory's own state and its
+/// records' rows.
+fn job_dir(state_dir: &Path, kept: &mut KeptDir) {
     let dir = crate::supervisor::health::directory(state_dir).join("jobs");
     let path = dir.display().to_string();
     let source = |status: SourceStatus, reason: Option<&str>| SourceFile {
@@ -1754,34 +1874,39 @@ fn job_dir(state_dir: &Path) -> (SourceFile, Vec<Value>) {
         status,
         blank_reason: reason.map(str::to_string),
     };
+    let modified = std::fs::metadata(&dir)
+        .and_then(|meta| meta.modified())
+        .ok();
+    let fresh = kept
+        .listed
+        .is_some_and(|at| at.elapsed().as_micros() < u128::from(JOBS_RESCAN_US));
+    if fresh && modified.is_some() && modified == kept.modified && kept.source.is_some() {
+        return;
+    }
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return (
-                source(
+        Err(error) => {
+            let (status, why) = if error.kind() == std::io::ErrorKind::NotFound {
+                (
                     SourceStatus::Missing,
-                    Some("배치 작업 기록 폴더 없음 — 작업 래퍼가 아직 실행 기록을 쓰지 않음"),
-                ),
-                Vec::new(),
-            );
-        }
-        Err(error) if is_contention(&error) => {
-            return (
-                source(
+                    "배치 작업 기록 폴더 없음 — 작업 래퍼가 아직 실행 기록을 쓰지 않음",
+                )
+            } else if is_contention(&error) {
+                (
                     SourceStatus::Unreadable,
-                    Some("배치 작업 기록 폴더가 잠겨 이번에 읽지 못함 — 다음 갱신에 다시 읽음"),
-                ),
-                Vec::new(),
-            );
-        }
-        Err(_) => {
-            return (
-                source(
+                    "배치 작업 기록 폴더가 잠겨 이번에 읽지 못함 — 다음 갱신에 다시 읽음",
+                )
+            } else {
+                (
                     SourceStatus::Unreadable,
-                    Some("배치 작업 기록 폴더를 열지 못함 — 권한 또는 경로 문제"),
-                ),
-                Vec::new(),
-            );
+                    "배치 작업 기록 폴더를 열지 못함 — 권한 또는 경로 문제",
+                )
+            };
+            kept.modified = None;
+            kept.listed = None;
+            kept.files.clear();
+            kept.source = Some(source(status, Some(why)));
+            return;
         }
     };
     let mut names: Vec<String> = entries
@@ -1791,87 +1916,50 @@ fn job_dir(state_dir: &Path) -> (SourceFile, Vec<Value>) {
         .filter(|name| is_job_run(name))
         .collect();
     names.sort();
-    let mut rows = Vec::new();
-    for name in names.into_iter().take(JOBS_MAX) {
+    names.truncate(JOBS_MAX);
+    kept.files.retain(|name, _| names.contains(name));
+    let mut contended = false;
+    for name in names {
         let file = dir.join(&name);
-        let read = match std::fs::metadata(&file) {
-            Ok(meta) if meta.len() > JOB_FILE_MAX_BYTES => Err((
-                "작업 기록이 너무 큼 — 기록 한 건이 아님",
-                format!("{} bytes", meta.len()),
-            )),
-            Ok(_) => std::fs::read(&file).map_err(|error| {
-                if is_contention(&error) {
-                    (
-                        "작업 기록이 쓰는 중이라 이번에 읽지 못함 — 다음 갱신에 다시 읽음",
-                        error.to_string(),
-                    )
-                } else {
-                    ("작업 기록 파일을 열지 못함", error.to_string())
-                }
-            }),
-            Err(error) => Err(("작업 기록 파일을 열지 못함", error.to_string())),
-        };
-        let mut row = match read.and_then(|bytes| parse_job_run(&bytes)) {
-            Ok(row) => row,
-            Err((text, error)) => {
-                let mut row = Map::new();
-                row.insert("status".into(), json!("UNREADABLE"));
-                for key in [
-                    "task",
-                    "label",
-                    "state",
-                    "started_at",
-                    "finished_at",
-                    "exit_code",
-                ] {
-                    row.insert(key.into(), Value::Null);
-                }
-                row.insert("blank_reason".into(), json!(text));
-                row.insert("error".into(), json!(error));
-                row
-            }
-        };
+        let meta = std::fs::metadata(&file).ok();
+        let len = meta.as_ref().map_or(0, std::fs::Metadata::len);
+        let file_modified = meta.as_ref().and_then(|meta| meta.modified().ok());
+        if kept.files.get(&name).is_some_and(|job| {
+            job.len == len && job.modified == file_modified && file_modified.is_some()
+        }) {
+            continue;
+        }
+        // No metadata = the read below fails too and says the file could not be opened.
+        let mut row = job_row(&file, len);
+        let unreadable = row.get("status").and_then(Value::as_str) == Some("UNREADABLE");
+        contended |= unreadable;
         row.insert("file".into(), json!(name));
         row.insert("state_dir".into(), json!(state_dir.display().to_string()));
-        rows.push(Value::Object(row));
+        kept.files.insert(
+            name,
+            KeptJob {
+                len,
+                // A record that could not be read is read again at the next build.
+                modified: if unreadable { None } else { file_modified },
+                row: Value::Object(row),
+            },
+        );
     }
-    let reason = rows
+    // A listing that met a record mid-write is listed again at the next build.
+    kept.modified = if contended { None } else { modified };
+    kept.listed = Some(Instant::now());
+    let reason = kept
+        .files
         .is_empty()
         .then_some("배치 작업 기록 폴더는 있으나 실행 기록 파일이 없음");
-    (source(SourceStatus::Ok, reason), rows)
+    kept.source = Some(source(SourceStatus::Ok, reason));
 }
 
 /// The batch jobs' last runs across the deployments (`<state-dir>/health/jobs/<task>.json`,
 /// `job_run.v1`): each record as the task wrapper wrote it, plus whether each directory was
-/// found. A handful of small files, read whole at each build.
+/// found — read whole, nothing kept (the desk builds through [`JobsCache`]).
 pub fn jobs_block(state_dirs: &[PathBuf]) -> (Value, Vec<SourceFile>) {
-    let mut dirs = Vec::new();
-    let mut rows = Vec::new();
-    let mut files = Vec::new();
-    for state_dir in state_dirs {
-        let (file, found) = job_dir(state_dir);
-        dirs.push(json!({
-            "state_dir": state_dir.display().to_string(),
-            "status": file.status.code(),
-            "blank_reason": file.blank_reason,
-        }));
-        rows.extend(found);
-        files.push(file);
-    }
-    let blank_reason = if state_dirs.is_empty() {
-        Some("러너 상태 폴더가 지정되지 않음 — 배치 작업 기록을 찾을 곳이 없음".to_string())
-    } else if rows.is_empty() {
-        files
-            .iter()
-            .filter_map(|file| file.blank_reason.clone())
-            .reduce(|a, b| if a == b { a } else { format!("{a} · {b}") })
-    } else {
-        None
-    };
-    (
-        json!({"dirs": dirs, "rows": rows, "blank_reason": blank_reason}),
-        files,
-    )
+    JobsCache::default().block(state_dirs)
 }
 
 /// `ui.data_health.v1`.
@@ -1922,7 +2010,7 @@ pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRea
             file.name == "health_stockctl" || file.path.ends_with("stock-stream.json")
         }),
     );
-    let (jobs, job_files) = jobs_block(&read.config.state_dirs);
+    let (jobs, job_files) = reader.jobs.block(&read.config.state_dirs);
     files.extend(job_files);
     let gaps = vec![
         gap(
@@ -2133,6 +2221,43 @@ mod tests {
         let (none, files) = jobs_block(&[]);
         assert!(none["blank_reason"].as_str().unwrap().contains("상태 폴더"));
         assert!(files.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kept_job_records_follow_the_wrappers_renames() {
+        let root = std::env::temp_dir().join(format!("f25-jobs-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let jobs = root.join("health").join("jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        let record = |exit: Value| {
+            json!({"schema_version": JOB_RUN, "task": "open_data.us_av_est",
+                "label": "공개 자료 수집 · 미장 애널리스트 추정치",
+                "started_at": "2026-10-25T07:00:00+09:00",
+                "finished_at": if exit.is_null() { Value::Null } else { json!("2026-10-25T07:01:00+09:00") },
+                "exit_code": exit})
+            .to_string()
+        };
+        let replace = |body: String| {
+            let tmp = jobs.join(".open_data.us_av_est.json.1.tmp");
+            std::fs::write(&tmp, body).unwrap();
+            std::fs::rename(&tmp, jobs.join("open_data.us_av_est.json")).unwrap();
+        };
+        let cache = JobsCache::default();
+        replace(record(Value::Null));
+        let (started, _) = cache.block(std::slice::from_ref(&root));
+        assert_eq!(started["rows"][0]["state"], "RUNNING");
+        let (again, _) = cache.block(std::slice::from_ref(&root));
+        assert_eq!(again, started, "nothing moved: the kept rows");
+        // The end record (the file's modified time may land on the same instant as the start's on
+        // a coarse clock: the size differs, so it is read again either way).
+        replace(record(json!(3)));
+        let (ended, _) = cache.block(std::slice::from_ref(&root));
+        assert_eq!(ended["rows"][0]["state"], "FAILED");
+        assert_eq!(ended["rows"][0]["exit_code"], 3);
+        std::fs::remove_file(jobs.join("open_data.us_av_est.json")).unwrap();
+        let (gone, _) = cache.block(std::slice::from_ref(&root));
+        assert!(gone["rows"].as_array().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

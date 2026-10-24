@@ -269,3 +269,65 @@ describe('화면 계산 — 표기와 배치만', () => {
     expect(untilText(null, at)).toBe('—');
   });
 });
+
+describe('ui.runtime_account.v1 broker_book — 계좌 = 증권사 그대로(FIX-1025 E5)', () => {
+  const book = (over: Loose = {}): Loose => ({
+    account_id: 'KR_PAPER',
+    currency: 'KRW',
+    cash: {
+      deposit: '1000000',
+      orderable_cash: '900000',
+      total_eval: null,
+      total_eval_blank_reason: { code: 'UNJUDGEABLE', text: '미장 총평가금액은 비워 둠 — 통화 미확인(0 이 아님)', input: 'x', quality: '통화 미확인' },
+      total_eval_as_of: '2026-10-25T06:00:00Z',
+      as_of: '2026-10-25T06:00:00Z',
+      quality: 'HEALTHY',
+      source_tr: 'VTTC8434R',
+      usable_now: true,
+      blank_reason: null,
+    },
+    cash_blank_reason: null,
+    holdings: [
+      { symbol: '005930', name: '삼성전자', qty: 10, orderable_qty: null, orderable_qty_blank_reason: '증권사 잔고 응답이 이 종목의 주문가능수량 를 적지 않음', avg_price: '61000', price: '62000', purchase_amount: '610000', eval_amount: '620000', pnl: '10000', pnl_rate_pct: '1.64' },
+    ],
+    holdings_blank_reason: null,
+    holdings_as_of: '2026-10-25T06:00:00Z',
+    holdings_source_tr: 'VTTC8434R',
+    day: { fees_today: '150', buy_amount_today: '610000', sell_amount_today: null, sell_amount_today_blank_reason: '집행기가 싣지 않음' },
+    venue_state: 'ENABLED',
+    file: null,
+    file_blank_reason: '없음',
+    ...over,
+  });
+
+  it('증권사 값은 글자 그대로 · 빈 칸은 null + 그 칸의 사유(0 아님)', () => {
+    const env = raw('runtimeAccountKr');
+    env.data.broker_book = book();
+    env.data.broker_book_blank_reason = null;
+    const b = parseRuntimeAccount(env).data.broker_book!;
+    expect(b.cash?.deposit).toBe('1000000');
+    expect(b.cash?.total_eval).toBeNull();
+    expect(b.cash?.total_eval_blank_reason).toContain('통화 미확인');
+    expect(b.holdings?.[0]).toMatchObject({ symbol: '005930', qty: 10, orderable_qty: null, pnl_rate_pct: '1.64' });
+    expect(b.holdings?.[0].why.orderable_qty).toContain('주문가능수량');
+    expect(b.day).toMatchObject({ fees_today: '150', sell_amount_today: null });
+    expect(b.day.why.sell_amount_today).toBe('집행기가 싣지 않음');
+  });
+
+  it('옛 서버(블록 없음) · 빈 블록 · 형식 어긋남 — 계좌 모델은 살리고 사유', () => {
+    const old = raw('runtimeAccountKr');
+    delete old.data.broker_book;
+    delete old.data.broker_book_blank_reason;
+    expect(parseRuntimeAccount(old).data.broker_book_blank_reason).toContain('옛 서버');
+    const empty = raw('runtimeAccountKr');
+    empty.data.broker_book = null;
+    empty.data.broker_book_blank_reason = '집행기 모의 거래처 상태 없음';
+    expect(parseRuntimeAccount(empty).data).toMatchObject({ broker_book: null, broker_book_blank_reason: '집행기 모의 거래처 상태 없음' });
+    const bad = raw('runtimeAccountKr');
+    bad.data.broker_book = book({ day: null });
+    bad.data.broker_book_blank_reason = null;
+    const d = parseRuntimeAccount(bad).data;
+    expect(d.broker_book).toBeNull();
+    expect(d.broker_book_blank_reason).toContain('형식이 어긋남');
+  });
+});

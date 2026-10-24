@@ -9,7 +9,7 @@
  *   로트가 여럿이면 첫 보유 로트 줄에만(같은 사실을 두 번 보이지 않는다).
  * - `ui.scenario_board.v1?rows=LOT` — 로트의 다음 주문(계획 · 걸린 사다리 다리 · 불타기 · 본진입)과 체결 전 로트의 진입 지정가까지 거리(서버 bp).
  * - 증권사 잔고 행(`holdings[].broker`, 정민님 10-22 — "주문 들어간 평단이라던가 실제 손익 그런 거 그냥 호출해서") — 그 종목을 든 로트가
- *   하나면 평단 · 평가금 · 평가손익 · 수익률을 증권사 값으로 보인다(러너 값은 툴팁). 로트가 여럿이면(증권사는 종목당 한 행) 러너 값 + 툴팁에 증권사 합.
+ *   하나면 수량 · 평단 · 평가금 · 평가손익 · 수익률을 증권사 값으로 보인다(러너 값은 툴팁). 로트가 여럿이면(증권사는 종목당 한 행) 러너 값 + 툴팁에 증권사 합.
  * 체결 전 로트(서버 `held = false`)는 손익 칸을 비운다 — 수량 0 인 로트에 평가가 실려 와도 보이지 않는다(그 값은 보유가 아니다).
  * 정렬: 보유(평가 비중 큰 순 · 비중 없으면 뒤, 같으면 서버 순서) → 체결 전 로트(서버 순서).
  */
@@ -278,7 +278,12 @@ export function holdingLines(
         nameTip: `${say('strategy', h.strategy, h.strategy)} ${h.package_version} · 누르면 로트 자세히`,
         held,
         status: statusOf(h, held),
-        qty: held ? { text: priceText(h.qty), tip: null } : { text: '', tip: '체결 전 — 보유 수량 없음' },
+        // 수량도 증권사 값(FIX-1025 E5 — 계좌 = 증권사 그대로), 러너 장부 수량은 다를 때만 툴팁.
+        qty: held
+          ? b && b.qty !== null
+            ? { text: priceText(String(b.qty)), tip: qtyNote ? `${brokerAge} · ${qtyNote}` : `${brokerAge} 보유수량` }
+            : { text: priceText(h.qty), tip: manyNote ?? (h.broker ? null : `러너 장부 수량 — 증권사 잔고 행 ${h.broker_blank_reason ?? NO_REASON}`) }
+          : { text: '', tip: '체결 전 — 보유 수량 없음' },
         price: held
           ? b && b.avg_price !== null
             ? { text: priceText(b.avg_price), tip: `${brokerAge} 평단 · 러너 장부 평단 ${priceText(h.avg_price)}`, limit: false }

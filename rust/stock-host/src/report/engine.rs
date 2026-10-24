@@ -51,8 +51,10 @@ use serde_json::{Map, Value, json};
 use stock_analysis::report::contract::CallUsage;
 use stock_stream::config::{EnvFile, SecretString};
 
-use super::config::{EngineSettings, ModelPrices, PriceTable, cost_usd};
-use super::prompt::{SYSTEM, WRITE_INSTRUCTION, output_schema};
+use super::config::{EngineSettings, ModelPrices, OpinionSettings, PriceTable, cost_usd};
+use super::prompt::{
+    OPINION_INSTRUCTION, OPINION_SYSTEM, SYSTEM, WRITE_INSTRUCTION, opinion_schema, output_schema,
+};
 
 /// The beta header of the scalar `fallbacks: "default"` form.
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
@@ -126,6 +128,28 @@ pub fn load_key(
     let key = SecretString::new(value.to_owned())
         .map_err(|_| error("REPORT_ENGINE_NOT_CONFIGURED", "키가 비어 있음"))?;
     Ok((key, shape))
+}
+
+/// What one call asks for: the system text, the output schema, the effort and the output bound —
+/// the company report's ([`Engine::report_ask`]) or the entry opinion's ([`Engine::opinion_ask`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ask<'a> {
+    /// The static system text (cached).
+    pub system: &'a str,
+    /// The structured output's schema.
+    pub schema: Value,
+    /// `output_config.effort`.
+    pub effort: &'a str,
+    /// Output tokens at most (thinking included).
+    pub max_tokens: u32,
+}
+
+/// The first user turn of an entry opinion: the facts and the instruction.
+pub fn opinion_turn(facts_text: &str) -> Value {
+    json!({"role": "user", "content": [
+        {"type": "text", "text": facts_text},
+        {"type": "text", "text": OPINION_INSTRUCTION}
+    ]})
 }
 
 /// One successful call.
@@ -452,17 +476,47 @@ impl Engine {
         &self.effort
     }
 
-    /// The request body of `messages`.
+    /// The company report's output bound.
+    pub fn max_tokens(&self) -> u32 {
+        self.max_tokens
+    }
+
+    /// The company report's ask (the configured effort and output bound).
+    pub fn report_ask(&self) -> Ask<'_> {
+        Ask {
+            system: SYSTEM,
+            schema: output_schema(),
+            effort: &self.effort,
+            max_tokens: self.max_tokens,
+        }
+    }
+
+    /// The entry opinion's ask (`config.opinion`'s effort and output bound).
+    pub fn opinion_ask<'a>(&self, settings: &'a OpinionSettings) -> Ask<'a> {
+        Ask {
+            system: OPINION_SYSTEM,
+            schema: opinion_schema(),
+            effort: &settings.effort,
+            max_tokens: settings.max_tokens,
+        }
+    }
+
+    /// The company report's request body of `messages`.
     pub fn body(&self, messages: &[Value]) -> Value {
+        self.body_for(&self.report_ask(), messages)
+    }
+
+    /// The request body of `messages` for `ask`.
+    pub fn body_for(&self, ask: &Ask<'_>, messages: &[Value]) -> Value {
         let mut body = json!({
             "model": self.model,
-            "max_tokens": self.max_tokens,
+            "max_tokens": ask.max_tokens,
             "stream": true,
-            "system": [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
+            "system": [{"type": "text", "text": ask.system, "cache_control": {"type": "ephemeral"}}],
             "messages": messages,
             "output_config": {
-                "effort": self.effort,
-                "format": {"type": "json_schema", "schema": output_schema()}
+                "effort": ask.effort,
+                "format": {"type": "json_schema", "schema": ask.schema}
             }
         });
         if self.fallback {
@@ -471,8 +525,18 @@ impl Engine {
         body
     }
 
-    /// One call (`purpose` = `WRITE` | `REWRITE`).
+    /// One company report call (`purpose` = `WRITE` | `REWRITE`).
     pub async fn call(&self, purpose: &str, messages: &[Value]) -> Result<Answer, EngineError> {
+        self.call_for(purpose, &self.report_ask(), messages).await
+    }
+
+    /// One call of `ask` (`purpose` = the ledger's `WRITE` | `REWRITE`).
+    pub async fn call_for(
+        &self,
+        purpose: &str,
+        ask: &Ask<'_>,
+        messages: &[Value],
+    ) -> Result<Answer, EngineError> {
         let mut request = self
             .http
             .post(&self.endpoint)
@@ -483,7 +547,7 @@ impl Engine {
         if self.fallback {
             request = request.header("anthropic-beta", FALLBACK_BETA);
         }
-        let sent = request.json(&self.body(messages)).send().await;
+        let sent = request.json(&self.body_for(ask, messages)).send().await;
         let mut response = sent.map_err(|e| {
             error(
                 "REPORT_API_UNREACHABLE",
@@ -561,7 +625,7 @@ impl Engine {
                     "REPORT_OUTPUT_TRUNCATED",
                     format!(
                         "출력이 max_tokens {} 에서 잘림 (thinking 포함)",
-                        self.max_tokens
+                        ask.max_tokens
                     ),
                 ));
             }
@@ -644,10 +708,16 @@ impl Engine {
     }
 }
 
-/// A rough upper estimate of a prompt's input tokens: its bytes over three (Korean text runs about
-/// one token per one to two characters of three bytes each; JSON about four bytes a token).
+/// A rough upper estimate of a company report prompt's input tokens: its bytes over three (Korean
+/// text runs about one token per one to two characters of three bytes each; JSON about four
+/// bytes a token).
 pub fn estimate_input_tokens(texts: &[&str]) -> u64 {
-    let bytes: usize = texts.iter().map(|t| t.len()).sum::<usize>() + SYSTEM.len();
+    estimate_tokens_with(SYSTEM, texts)
+}
+
+/// [`estimate_input_tokens`] under another system text.
+pub fn estimate_tokens_with(system: &str, texts: &[&str]) -> u64 {
+    let bytes: usize = texts.iter().map(|t| t.len()).sum::<usize>() + system.len();
     u64::try_from(bytes / 3 + 1).unwrap_or(u64::MAX)
 }
 

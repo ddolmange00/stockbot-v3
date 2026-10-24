@@ -200,9 +200,9 @@
     <table class="t">
       <thead><tr><th>패키지</th><th>버전</th><th>상태</th></tr></thead>
       <tbody>
-        {#each d.packages.members as m (m.state_dir + m.strategy_id)}
+        {#each d.packages.members as m (m.state_dir + m.package_id)}
           <tr>
-            <td>{say('strategy', m.strategy_id)}</td>
+            <td>{say('strategy', m.strategy_id)}{#if m.held}<span class="mu"> · 이전 버전 — 이 버전으로 산 보유분만 관리, 신규 진입 없음</span>{/if}</td>
             <td class="m">{m.version ?? '값 없음 — 배포 기록에 버전이 없음'}</td>
             <td class={m.runtime_state === 'ACTIVE' ? 'ok' : ''}><Term domain="deploymentState" code={m.runtime_state} /></td>
           </tr>
