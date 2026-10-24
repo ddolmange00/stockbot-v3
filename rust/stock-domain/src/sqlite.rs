@@ -1283,6 +1283,10 @@ pub fn migrate_file(
     Ok(())
 }
 
+/// `journal_size_limit` for every state database: the WAL file is truncated to
+/// this size whenever a checkpoint resets it.
+const WAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+
 /// The connection every state-database open starts from.
 fn connect(
     path: &Path,
@@ -1300,6 +1304,19 @@ fn connect(
         )));
     }
     conn.pragma_update(None, "synchronous", durability.code())?;
+    // A checkpoint that reaches the end of the WAL rewinds it but leaves the file
+    // at its peak size; this cuts it back (10-25: runtime.sqlite-wal at 30.8 GB).
+    // The pragma answers with the limit now in force, so it is read like journal_mode.
+    let limit: i64 = conn.query_row(
+        &format!("PRAGMA journal_size_limit = {WAL_SIZE_LIMIT_BYTES}"),
+        [],
+        |row| row.get(0),
+    )?;
+    if limit != WAL_SIZE_LIMIT_BYTES {
+        return Err(DomainError::Sqlite(format!(
+            "journal_size_limit is {limit}, expected {WAL_SIZE_LIMIT_BYTES} for {path:?}"
+        )));
+    }
     conn.pragma_update(None, "foreign_keys", "ON")?;
     // `INSERT OR REPLACE` resolves a conflict by deleting the conflicting row,
     // and SQLite fires that row's delete triggers only under this setting.

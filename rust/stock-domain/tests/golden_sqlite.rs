@@ -235,6 +235,10 @@ fn execution_is_opened_with_full_durability() {
             .read(|conn| Ok(conn.query_row("PRAGMA synchronous", [], |row| row.get(0))?))
             .expect("readable");
         assert_eq!(synchronous, expected, "{tag}");
+        let wal_limit: i64 = db
+            .read(|conn| Ok(conn.query_row("PRAGMA journal_size_limit", [], |row| row.get(0))?))
+            .expect("readable");
+        assert_eq!(wal_limit, 64 * 1024 * 1024, "{tag}: the WAL is cut back after a checkpoint");
     }
 }
 
