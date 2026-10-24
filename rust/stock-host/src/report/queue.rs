@@ -248,7 +248,15 @@ pub fn open_path(path: &Path, create: bool) -> Result<Option<Connection>, String
         .optional()
         .map_err(fail)
     };
-    if read_schema(&conn)?.as_deref() == Some(SCHEMA_V1) {
+    // A new file has no `meta` yet: nothing to move.
+    let has_meta: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(fail)?;
+    if has_meta && read_schema(&conn)?.as_deref() == Some(SCHEMA_V1) {
         migrate_v1(&conn).map_err(fail)?;
     }
     if create {
