@@ -1228,7 +1228,7 @@ DEGRADED, no fence. The snapshot carries `storage_integrity` (start, length and
 verdict of the last pass, the last check and any failure). Without a monitor
 (the deterministic drivers) the read stays inline per sample. Restatement
 receipts (`idempotency_keys`, `EXECUTION_TRUTH`) are kept as long as acknowledged
-outbox frames (seven days) and pruned by both peers in 2,000-row chunks
+outbox frames (one trading day — the last 24 hours, FIX-1025 B9) and pruned by both peers in 2,000-row chunks, the order chain's own receipts (intent, execution event, cancel) of a terminal order with them
 (runtime generation 13, execution generation 7). Since FIX-1025 A11 the class's
 one frame is `BROKER_CASH`: execd's per-pair broker answers (`execution_truth`)
 are its own, and no `EXECUTION_TRUTH` or `EXECUTION_TRUTH_RENEWAL` frame, receipt
