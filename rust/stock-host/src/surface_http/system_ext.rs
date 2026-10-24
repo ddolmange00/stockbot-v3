@@ -114,6 +114,7 @@ const JOBS_MAX: usize = 400;
 /// Largest job record read; one record is a few hundred bytes.
 const JOB_FILE_MAX_BYTES: u64 = 64 * 1024;
 /// Lines of a log tail.
+pub const TAIL_LINES: usize = 200;
 /// Bytes read from a log's end for its tail.
 pub const TAIL_BYTES: u64 = 64 * 1024;
 /// Largest D1 generation held while summarising it.
