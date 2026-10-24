@@ -59,8 +59,8 @@ use stock_data::calendar::market_tz;
 use stock_domain::sqlite::EXECUTION_SCHEMA_VERSION;
 
 use super::display::Display;
-use super::read::{self, InstrumentMap, PaperDecl};
 use super::portfolio::decimal128;
+use super::read::{self, InstrumentMap, PaperDecl};
 use super::{
     Answer, RuntimeRead, at_text, at_value, gap, join, local_date, market_id, named, named_read,
     sql_refused,
@@ -227,6 +227,11 @@ fn notional(qty: (i64, i64), price: (i64, i64)) -> Option<Exact> {
         i128::from(qty.0).checked_mul(i128::from(price.0))?,
         scale,
     ))
+}
+
+/// A money JSON (`{raw, scale}`) as its exact decimal text.
+pub(super) fn money_text(value: &Value) -> Option<String> {
+    money_of(value).map(Exact::text)
 }
 
 fn money_of(value: &Value) -> Option<Exact> {
@@ -586,14 +591,14 @@ impl Freshness {
 }
 
 /// The account's venue as execd's file states it.
-struct VenueRead {
-    json: Value,
-    entry: Option<Value>,
-    freshness: Freshness,
-    file: SourceFile,
+pub(super) struct VenueRead {
+    pub(super) json: Value,
+    pub(super) entry: Option<Value>,
+    pub(super) freshness: Freshness,
+    pub(super) file: SourceFile,
 }
 
-fn venue_read(
+pub(super) fn venue_read(
     state_dir: &Path,
     account_id: &str,
     decl: Option<&PaperDecl>,
@@ -849,7 +854,11 @@ fn venue_field_blank(entry: &Value, key: &str) -> Value {
 }
 
 /// `broker_cash` of the paper model, or why there is none.
-fn broker_cash_json(venue: &VenueRead, currency: &str, now_ns: i64) -> (Value, Option<String>) {
+pub(super) fn broker_cash_json(
+    venue: &VenueRead,
+    currency: &str,
+    now_ns: i64,
+) -> (Value, Option<String>) {
     broker_cash_of(
         venue.entry.as_ref(),
         venue.json["blank_reason"]
