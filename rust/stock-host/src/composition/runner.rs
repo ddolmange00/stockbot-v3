@@ -15352,12 +15352,30 @@ impl Runner {
                         None
                     }
                 };
+                // The broker's holding is the pair's: it confirms or derives a capital action
+                // of one lot's shares only while that lot is the pair's one open lot.
+                let single = self
+                    .manage
+                    .lots()
+                    .filter(|other| {
+                        other.account().account_id() == account
+                            && other.state().instrument_id().as_str() == instrument
+                            && !other.state().phase().is_terminal()
+                    })
+                    .count()
+                    <= 1;
                 let broker = read
                     .view
                     .broker_truth
                     .as_ref()
                     .and_then(|truth| truth.get(&instrument))
-                    .cloned();
+                    .cloned()
+                    .map(|mut stamp| {
+                        if !single {
+                            stamp.position_qty = None;
+                        }
+                        stamp
+                    });
                 facts.insert(
                     (account.clone(), instrument),
                     CorporateFacts { actions, broker },
@@ -15677,6 +15695,10 @@ impl Runner {
             // recheck MED 2 and 3: that holding less the pair's other open lots' ledgers
             // (another lot's shares are not this one's to sell), and only from an answer
             // observed since the freeze and still valid; without one, the ledger alone, said.
+            // FIX-1025 A10 (정민님 2026-10-25: the broker's holding is the answer): every lot,
+            // whatever its state, sells no more than the broker's holding of the pair less
+            // the pair's other lots' ledgers, from a broker answer still valid that states
+            // one (`HostService::capital_view`: none while the pair's orders are unsettled).
             let mut sell_ceilings: BTreeMap<String, Qty> = BTreeMap::new();
             let mut frozen_ledger_only: BTreeMap<String, String> = BTreeMap::new();
             for lot in self
@@ -15706,15 +15728,19 @@ impl Runner {
                                 .filter(|_| stamp.observed_at_ns >= boundary)
                         })
                 });
+                let others: i64 = read
+                    .lots
+                    .iter()
+                    .filter(|other| {
+                        other.instrument_id == *instrument && other.lot_id != *lot.lot_id()
+                    })
+                    .map(|other| other.qty.raw())
+                    .sum();
+                let held = stamp
+                    .filter(|stamp| stamp.valid_until_ns >= now_ns)
+                    .and_then(|stamp| stamp.position_qty)
+                    .map(|held| held.saturating_sub(others).max(0));
                 let frozen = if lot.memory().contradicted() {
-                    let others: i64 = read
-                        .lots
-                        .iter()
-                        .filter(|other| {
-                            other.instrument_id == *instrument && other.lot_id != *lot.lot_id()
-                        })
-                        .map(|other| other.qty.raw())
-                        .sum();
                     match frozen_sell_ceiling(
                         stamp,
                         others,
@@ -15730,7 +15756,7 @@ impl Runner {
                 } else {
                     None
                 };
-                let Some(broker) = provisional.into_iter().chain(frozen).min() else {
+                let Some(broker) = provisional.into_iter().chain(frozen).chain(held).min() else {
                     continue;
                 };
                 if broker >= lot.state().qty().raw() {
@@ -15787,11 +15813,24 @@ impl Runner {
                 let previous_session = (1..=14)
                     .filter_map(|back| today.checked_sub_days(chrono::Days::new(back)))
                     .find(|day| calendar.is_open_day(*day) == Some(true));
+                // The pair's holding is one lot's shares only while it is the pair's one open
+                // lot (FIX-1025 A10).
+                let single = self
+                    .manage
+                    .lots()
+                    .filter(|other| {
+                        other.account().account_id() == account
+                            && other.state().instrument_id().as_str() == instrument
+                            && !other.state().phase().is_terminal()
+                    })
+                    .count()
+                    <= 1;
                 let broker = read
                     .view
                     .broker_truth
                     .as_ref()
                     .and_then(|truth| truth.get(instrument))
+                    .filter(|_| single)
                     .and_then(|stamp| stamp.position_qty.map(|qty| (qty, stamp.observed_at_ns)));
                 corporate_watch.insert(
                     lot.lot_id().as_str().to_owned(),
@@ -17739,6 +17778,7 @@ mod frozen_ceiling {
             observed_at_ns: observed,
             valid_until_ns: valid,
             position_qty: qty,
+            market_value: None,
         }
     }
 

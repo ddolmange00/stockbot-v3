@@ -1085,6 +1085,14 @@ impl PlanAccount {
     /// 2026-10-13: the capital base is the NAV, `STRATEGY.md` §1), else its
     /// cost basis, stated [`CAPITAL_BASE_AT_COST`]. `now_ns` dates the marks'
     /// ages in the evidence.
+    ///
+    /// A broker account's values are the broker's (FIX-1025 A9/A10, 정민님
+    /// 2026-10-25): its free cash is the broker's orderable cash less the buys
+    /// since that answer (the runner's `paper_cash` sets the view's before it
+    /// reaches here), and a held instrument's exposure is the broker's own
+    /// market value of it (`BrokerTruthStamp::market_value`, an answer still
+    /// valid at `now_ns`), stated `capital_base_broker`; a mark or the cost only
+    /// where the broker states none.
     pub fn from_view_marked(
         view: &CapitalView,
         market: &PlanMarket,
@@ -1099,8 +1107,30 @@ impl PlanAccount {
         for (instrument, cost) in &view.deployed_by_instrument {
             let id = InstrumentId::new(instrument.clone())
                 .map_err(|error| account_error(error.to_string()))?;
-            let notional = match marks.get(instrument) {
-                Some(marked) if marked.value.scale() == view.scale && marked.value.raw() >= 0 => {
+            let broker = view
+                .broker_truth
+                .as_ref()
+                .and_then(|rows| rows.get(instrument))
+                .filter(|stamp| stamp.valid_until_ns >= now_ns)
+                .and_then(|stamp| {
+                    stamp
+                        .market_value
+                        .filter(|value| value.scale() == view.scale && value.raw() >= 0)
+                        .map(|value| (value, stamp.observed_at_ns))
+                });
+            let notional = match (broker, marks.get(instrument)) {
+                (Some((value, observed_at_ns)), _) => {
+                    capital_base_evidence.push(format!(
+                        "capital_base_broker:{instrument}:{}@{}:age_ns={}",
+                        value.raw(),
+                        value.scale(),
+                        now_ns.saturating_sub(observed_at_ns)
+                    ));
+                    value
+                }
+                (None, Some(marked))
+                    if marked.value.scale() == view.scale && marked.value.raw() >= 0 =>
+                {
                     capital_base_evidence.push(format!(
                         "capital_base_mark:{instrument}:{}:{}@{}:age_ns={}",
                         marked.source,
@@ -1110,14 +1140,14 @@ impl PlanAccount {
                     ));
                     marked.value
                 }
-                Some(marked) => {
+                (None, Some(marked)) => {
                     return Err(PlanError::Account(format!(
                         "{instrument}: a market value at scale {} for an account at scale {}",
                         marked.value.scale(),
                         view.scale
                     )));
                 }
-                None => {
+                (None, None) => {
                     capital_base_evidence.push(format!("{CAPITAL_BASE_AT_COST}:{instrument}"));
                     *cost
                 }

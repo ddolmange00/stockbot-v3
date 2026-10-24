@@ -305,11 +305,21 @@ impl Family for RequestCtx<'_> {
             "venue_refuses_buy_beside_sell" => truth(|c, _| Ok(c.account.opposite_buy_refused)),
             "protection_overdue" => truth(|c, _| Ok(protection_overdue(c.lot, c.now))),
             "reissue_backoff_holds" => truth(|c, _| Ok(c.backoff.is_some())),
+            // The catalogue's meaning: a provisional capital action's undelivered shares, or a
+            // frozen lot's (g7c). A plain lot's zero — the broker holding none of its shares
+            // (FIX-1025 A10) — is the sale's own hold (`BROKER_HOLDING_SHORT`, `emit_exit`).
             "sell_ceiling_zero" => truth(|c, _| {
-                Ok(c.account
-                    .sell_ceilings
-                    .get(c.lot.lot_id.as_str())
-                    .is_some_and(|ceiling| ceiling.raw() <= 0))
+                let capital_action = c
+                    .lot
+                    .state
+                    .rebases()
+                    .iter()
+                    .any(|r| r.status == stock_position::RebaseStatus::Provisional);
+                Ok((c.lot.memory.contradicted || capital_action)
+                    && c.account
+                        .sell_ceilings
+                        .get(c.lot.lot_id.as_str())
+                        .is_some_and(|ceiling| ceiling.raw() <= 0))
             }),
             "ledger_lt_qty" => truth(|c, _| Ok(c.lot.state.qty().raw() > c.ledger())),
             "ledger_le_zero" => truth(|c, _| Ok(c.lot.state.qty().raw() > 0 && c.ledger() <= 0)),

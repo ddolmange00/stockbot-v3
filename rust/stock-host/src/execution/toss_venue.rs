@@ -3226,8 +3226,10 @@ impl TossLiveVenue {
                 buy_amount_today: None,
                 sell_amount_today: None,
                 account_totals: std::collections::BTreeMap::new(),
-                // Toss holdings rows are not restated here (the paper desk reads KIS rows).
+                // Toss holdings rows are not restated here (the paper desk reads KIS rows),
+                // so no instrument's holding is claimed from this answer (FIX-1025 A10).
                 holdings: Vec::new(),
+                active_after: Vec::new(),
             });
         let power = cache
             .buying_power

@@ -119,6 +119,7 @@ fn snapshot(execution_connected: bool, pending_orders: u32, unacked: u64) -> Sna
         reconcile_requests: 0,
         storage_integrity: None,
         duplicate_orders: 0,
+        reconcile_divergences: 0,
         driver_stall: None,
         live_execution_connected: None,
     }

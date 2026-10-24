@@ -4550,6 +4550,41 @@ fn a_frozen_lots_stop_sells_no_more_than_the_broker_holds() {
     }
 }
 
+/// FIX-1025 A10 (정민님 2026-10-25: the broker's holding is the answer): any lot's protective sell
+/// asks for no more than the broker holds of it (`AccountGates::sell_ceilings`, the runner's from
+/// the broker's holding less the pair's other lots) — 60 of the books' 100 — and one the broker
+/// holds none of is held `BROKER_HOLDING_SHORT`, never sent and never read as a capital action's.
+#[test]
+fn a_lots_stop_sells_no_more_than_the_broker_holds() {
+    for (broker, want) in [(60, Some(60)), (0, None)] {
+        let (mut h, lot) = parity();
+        let t = h.at(0, "10:00:00");
+        let lot_id = h.lot(&lot).lot_id().as_str().to_owned();
+        h.account().sell_ceilings.insert(lot_id, shares(broker));
+        let breach = h.mark(INSTRUMENT, t, 1_390);
+        match want {
+            Some(qty) => {
+                let (cause, plan) = only_plan(&breach);
+                assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+                assert_eq!(sell(&plan), (Purpose::ProtectiveExit, qty, None));
+            }
+            None => {
+                assert!(plans(&breach).is_empty(), "{:?}", breach.outputs);
+                assert_eq!(
+                    held(&breach),
+                    vec![(
+                        lot.position_id.clone(),
+                        Cause::Rule(Rule::ProtectiveStop),
+                        HoldReason::BrokerHoldingShort
+                    )],
+                    "{:?}",
+                    breach.outputs
+                );
+            }
+        }
+    }
+}
+
 /// G3 8th safety recheck MED 3 (lead 10-19): a frozen lot whose broker answer cannot cap its sale
 /// (none observed since the freeze and still valid — the runner's `frozen_ledger_only`) sells at
 /// the ledger and records why, `GATE_FROZEN_SELL_LEDGER_ONLY`.
@@ -8113,6 +8148,7 @@ fn unresolved() -> ShareActions {
 /// The broker's answer for the pair: `state`, observed at `at`, holding `qty`.
 fn broker(state: &str, at: i64, qty: i64) -> BrokerTruthStamp {
     BrokerTruthStamp {
+        market_value: None,
         state: state.into(),
         observed_at_ns: at,
         valid_until_ns: at + 3_600 * NS,

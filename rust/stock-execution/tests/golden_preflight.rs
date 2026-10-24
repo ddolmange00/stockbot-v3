@@ -329,17 +329,14 @@ fn case_account_mismatch() -> Case {
     }
 }
 
-fn case_account_truth_degraded() -> Case {
+fn case_account_truth_stale() -> Case {
+    case_account_truth(Quality::Stale)
+}
+
+fn case_account_truth(quality: Quality) -> Case {
     Case {
-        broker: BrokerSnapshot::new(
-            Quality::Degraded,
-            true,
-            true,
-            InstrumentStatus::Tradable,
-            LOT,
-            NOW_NS,
-        )
-        .expect("broker"),
+        broker: BrokerSnapshot::new(quality, true, true, InstrumentStatus::Tradable, LOT, NOW_NS)
+            .expect("broker"),
         ..Case::base()
     }
 }
@@ -610,17 +607,41 @@ fn a_snapshot_for_another_market_is_denied() {
 /// FIX-1025 D2: broker reads that are not fresh stop new risk only.
 #[test]
 fn account_truth_that_is_not_healthy_denies_new_risk() {
-    let deny = case_account_truth_degraded().deny();
+    let deny = case_account_truth_stale().deny();
     assert_eq!(deny.reason, DenyReason::BrokerReadStale);
     assert_eq!(deny.reason.code(), "BROKER_READ_STALE");
     assert_eq!(deny.reason.check(), Some(CheckId::AccountTruth));
+}
+
+/// FIX-1025 (lead decision 4): a `DEGRADED` account truth is a venue condition other than
+/// its reads (Toss: the order channel down, a channel gap, a venue fault) — new risk passes,
+/// the permit shows it `BROKER_ACCOUNT_DEGRADED`; a sell carries it too.
+#[test]
+fn a_degraded_account_truth_is_shown_not_a_refusal() {
+    let buy = case_account_truth(Quality::Degraded).permit();
+    assert_eq!(
+        buy.warnings,
+        vec![stock_execution::preflight::Warn::AccountTruthDegraded]
+    );
+    assert_eq!(
+        stock_execution::preflight::Warn::AccountTruthDegraded.code(),
+        "BROKER_ACCOUNT_DEGRADED"
+    );
+    let exit = Case {
+        intent: IntentSpec::sell(Purpose::ProtectiveExit),
+        ..case_account_truth(Quality::Degraded)
+    };
+    assert_eq!(
+        exit.permit().warnings,
+        vec![stock_execution::preflight::Warn::AccountTruthDegraded]
+    );
 }
 
 #[test]
 fn account_truth_not_healthy_passes_the_protective_exit_with_its_warning() {
     let case = Case {
         intent: IntentSpec::sell(Purpose::ProtectiveExit),
-        ..case_account_truth_degraded()
+        ..case_account_truth_stale()
     };
     assert_eq!(
         case.permit().warnings,
@@ -635,7 +656,7 @@ fn account_truth_not_healthy_passes_every_sell() {
     for purpose in [Purpose::Exit, Purpose::Reduce] {
         let case = Case {
             intent: IntentSpec::sell(purpose),
-            ..case_account_truth_degraded()
+            ..case_account_truth_stale()
         };
         assert!(case.permit().warnings.is_empty(), "{}", purpose.code());
     }
@@ -1578,7 +1599,7 @@ fn the_protective_override_is_recorded_once_across_checks_2_and_8() {
     let case = Case {
         intent: IntentSpec::sell(Purpose::ProtectiveExit),
         market: market_at(SEC_NS, Quality::Missing, KillState::Clear),
-        ..case_account_truth_degraded()
+        ..case_account_truth_stale()
     };
     assert_eq!(case.permit().warnings, vec![Warn::ProtectiveOverride]);
 }
@@ -2021,7 +2042,7 @@ fn a_resting_buy_limit_keeps_every_safety_check() {
     };
     for (case, reason) in [
         (case_kill_engaged(), DenyReason::KillEngaged),
-        (case_account_truth_degraded(), DenyReason::BrokerReadStale),
+        (case_account_truth_stale(), DenyReason::BrokerReadStale),
         (
             case_truth(
                 Some(reconciling(ReconcileState::DivergedUnknown)),
@@ -2608,7 +2629,7 @@ fn the_quote_carve_out_stacks_on_the_existing_protective_carve_outs() {
     let unreadable = Case {
         intent: exit.clone(),
         quote: None,
-        ..case_account_truth_degraded()
+        ..case_account_truth_stale()
     };
     assert_eq!(
         unreadable.permit().warnings,
@@ -2706,6 +2727,7 @@ fn warn_codes_are_the_documented_vocabulary() {
             "QUOTE_ABSENT",
             "QUOTE_PAST_TOLERANCE",
             "QUOTE_UNHEALTHY",
+            "BROKER_ACCOUNT_DEGRADED",
             "LIVE_APPROVAL_RISK_REDUCING_ONLY",
         ]
     );
@@ -2948,7 +2970,7 @@ fn produced_reasons() -> Vec<DenyReason> {
         .reason,
         from_case(case_kill_engaged()),
         from_case(case_account_mismatch()),
-        from_case(case_account_truth_degraded()),
+        from_case(case_account_truth_stale()),
         from_case(case_truth(Some(external_orphan()), IntentSpec::base())),
         from_case(case_truth(None, IntentSpec::base())),
         from_case(case_truth(

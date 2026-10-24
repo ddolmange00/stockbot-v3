@@ -39,7 +39,7 @@
 //! | # | [`CheckId`] | refuses |
 //! |---|---|---|
 //! | 1 | `KILL` | new risk while the kill switch is engaged (§17) |
-//! | 2 | `ACCOUNT_TRUTH` | a snapshot for another account (always), or an order adding risk while the account truth (its broker reads, FIX-1025 D2) is not `HEALTHY` — every sell passes (`BROKER_READ_STALE`) |
+//! | 2 | `ACCOUNT_TRUTH` | a snapshot for another account (always), or an order adding risk while the account truth (its broker reads, FIX-1025 D2) is neither `HEALTHY` nor `DEGRADED` — every sell passes (`BROKER_READ_STALE`); `DEGRADED` (a venue condition other than its reads) passes, warned `BROKER_ACCOUNT_DEGRADED` |
 //! | 3 | `POSITION_TRUTH` | an order on an instrument whose ownership blocks new risk, and **every** order — protective exits included — when there is no position truth at all (§18, `STRATEGY.md` §14) |
 //! | 4 | `RECONCILE_STATE` | an order on an instrument whose open orders are not reconciled (`STRATEGY.md` §14 "UNKNOWN 에서 재발사 금지"), or whose broker truth is past its age ([`PositionTruth::stale`], `TRUTH_STALE`) — the protection fallback excepted |
 //! | 5 | `MODE_APPROVAL` | a live mode without approval evidence for its account (an order adding no risk on a held live lot excepted); a `PAPER` intent without a paper-venue authority for its account |
@@ -357,6 +357,11 @@ code_enum! {
         /// [`DenyReason::QuoteQualityNotHealthy`] for every other order
         /// (check 13).
         QuoteUnhealthy => "QUOTE_UNHEALTHY",
+        /// The account truth is `DEGRADED` — a condition of the venue other than its
+        /// reads (Toss: the realtime-order channel down, orders awaiting their row after
+        /// a channel gap, a venue fault; the venue's status names it): shown on the
+        /// permit, never a refusal (FIX-1025, lead decision 4).
+        AccountTruthDegraded => "BROKER_ACCOUNT_DEGRADED",
         /// A live order that adds no risk passed check 5 on a declared live
         /// account whose approval is off or unreadable, because the account
         /// holds a lot the live venue filled: turning an account OFF stops
@@ -1709,7 +1714,9 @@ fn check_kill(
 /// [`DenyReason::BrokerReadStale`]; every sell passes — the protective exit
 /// carrying [`Warn::ProtectiveOverride`] so the permit records what it was let
 /// through, a discretionary `Exit` or a planned `Reduce` as it is. The broker
-/// itself caps a sell at its 주문가능수량.
+/// itself caps a sell at its 주문가능수량. A `DEGRADED` truth is no read's — the
+/// venue's own condition (lead decision 4) — so every order passes it, warned
+/// [`Warn::AccountTruthDegraded`].
 fn check_account_truth(
     intent: &PreflightIntent,
     broker: &BrokerSnapshot,
@@ -1736,7 +1743,10 @@ fn check_account_truth(
             ),
         ));
     }
-    if broker.account_truth() != Quality::Healthy {
+    if broker.account_truth() == Quality::Degraded {
+        // Not a read: the venue's own condition is shown, never a refusal (lead decision 4).
+        push_once(warnings, Warn::AccountTruthDegraded);
+    } else if broker.account_truth() != Quality::Healthy {
         if intent.adds_risk() {
             return Err(PreflightDeny::new(
                 DenyReason::BrokerReadStale,
