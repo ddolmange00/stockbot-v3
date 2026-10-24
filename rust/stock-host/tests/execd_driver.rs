@@ -660,7 +660,8 @@ impl Rig {
         // Execd's truth only: the runtime holds none of execd's answers since
         // FIX-1025 A11, so the witness of a tape, its arms and fills is the
         // execd side's.
-        for kind in [K::Execd] {
+        {
+            let kind = K::Execd;
             let db = self.db(kind);
             let mut stmt = db
                 .prepare(
