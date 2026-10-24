@@ -391,6 +391,168 @@ fn the_accounts_broker_reads_and_no_rows_age_decide_the_fresh_set() {
     assert_eq!(fresh_at(&mut world, decided), (true, true), "fresh reads");
 }
 
+/// FIX-1025 A10 (정민님 2026-10-25: the broker's holding is the answer): a broker account's
+/// stamps state the holding of execd's last balance answer — the instrument's rows summed, zero
+/// when a whole answer has none of it — observed at the answer's instant, and the file's own
+/// `execution_truth` rows are not read for it. No quantity is claimed when the answer cannot
+/// say: a row without a quantity, a row naming no single instrument, execd's send or fill since
+/// (`active_after`), or the runtime's order on it working or moved at or after the answer.
+#[test]
+fn a_broker_accounts_stamps_carry_the_balance_holding_only_when_settled() {
+    use stock_host::execution::{BrokerBalanceFacts, BrokerHoldingFacts};
+    let mut world = World::new();
+    world.initialize(&kr());
+    let key = instrument().as_str().to_string();
+    let before_fill = world.now().unix_ns;
+    let mut filled = ScriptAdapter::filling("F-1");
+    world.buy("W01", "i-open", "lot-1", 10, &mut filled, 10);
+    let row = |qty: Option<u64>, instrument: Option<&str>| BrokerHoldingFacts {
+        symbol: "005930".to_owned(),
+        instrument_id: instrument.map(str::to_owned),
+        qty,
+        orderable_qty: qty,
+        avg_price: Some("70000".to_owned()),
+        price: None,
+        purchase_amount: None,
+        eval_amount: qty.map(|qty| format!("{}.00", qty * 71_000)),
+        pnl: None,
+        pnl_rate_pct: None,
+    };
+    // (the stamp's quantity, whether it is observed at the answer's instant, its value)
+    let publish = |world: &mut World,
+                   as_of: Option<i64>,
+                   holdings: Vec<BrokerHoldingFacts>,
+                   held: Option<u32>,
+                   active_after: Vec<String>| {
+        let now = world.tick();
+        let as_of = as_of.unwrap_or(now.unix_ns);
+        let cash = stock_host::execution::BrokerCashObservation {
+            account_id: ACCOUNT_KR.to_owned(),
+            market: stock_domain::market::MarketId::Kr,
+            venue: "KIS_PAPER".to_owned(),
+            orderable_cash: None,
+            deposit: None,
+            as_of_ns: None,
+            observed_at_ns: now.unix_ns,
+            valid_until_ns: now.unix_ns,
+            source_tr: "VTTC8908R".to_owned(),
+            quality: Quality::Missing,
+            reason: Some("no buying-power answer".to_owned()),
+            balance: Some(BrokerBalanceFacts {
+                source_tr: "VTTC8434R".to_owned(),
+                as_of_ns: as_of,
+                held_instruments: held,
+                total_eval: None,
+                fees_today: None,
+                buy_amount_today: None,
+                sell_amount_today: None,
+                account_totals: std::collections::BTreeMap::new(),
+                holdings,
+                active_after,
+            }),
+            reads: Some(stock_host::execution::BrokerReadStatus::new(
+                Some(as_of),
+                Some(as_of),
+                true,
+                30_000_000_000,
+            )),
+        };
+        assert!(world.execd().publish_broker_cash(cash, now).unwrap());
+        world.pump();
+        let decided = world.now();
+        let stamp = world
+            .runtime()
+            .capital_view(&kr(), decided)
+            .unwrap()
+            .broker_truth
+            .and_then(|rows| rows.get(&key).cloned())
+            .expect("an open lot's instrument is stamped");
+        assert_eq!(stamp.state, "MATCHED");
+        (
+            stamp.position_qty,
+            stamp.observed_at_ns == as_of,
+            stamp.market_value.map(|value| value.raw()),
+        )
+    };
+    let mine = Some(key.as_str());
+    assert_eq!(
+        publish(
+            &mut world,
+            Some(before_fill),
+            vec![row(Some(10), mine)],
+            Some(1),
+            Vec::new()
+        )
+        .0,
+        None,
+        "the fill moved the order after the answer"
+    );
+    assert_eq!(
+        publish(
+            &mut world,
+            None,
+            vec![row(Some(7), mine), row(Some(3), mine)],
+            Some(2),
+            Vec::new()
+        ),
+        (Some(10), true, Some(710_000)),
+        "the instrument's rows summed — shares and the broker's value — at the answer's instant"
+    );
+    assert_eq!(
+        publish(&mut world, None, Vec::new(), Some(0), Vec::new()),
+        (Some(0), true, Some(0)),
+        "a whole answer holding none of it"
+    );
+    assert_eq!(
+        publish(
+            &mut world,
+            None,
+            vec![row(Some(5), None)],
+            Some(1),
+            Vec::new()
+        )
+        .0,
+        None,
+        "a row naming no single instrument: the answer cannot say none"
+    );
+    assert_eq!(
+        publish(&mut world, None, Vec::new(), Some(1), Vec::new()).0,
+        None,
+        "a holding not restated as a row"
+    );
+    assert_eq!(
+        publish(&mut world, None, vec![row(None, mine)], None, Vec::new()).0,
+        None,
+        "a row without a quantity is not zero"
+    );
+    assert_eq!(
+        publish(
+            &mut world,
+            None,
+            vec![row(Some(10), mine)],
+            Some(1),
+            vec![key.clone()]
+        )
+        .0,
+        None,
+        "execd sent or filled on it since the answer"
+    );
+    let mut resting = ScriptAdapter::new(vec![Ok(vec![OrderEvent::Ack])]);
+    resting_buy(&mut world, "i-rest", "lot-2", &mut resting);
+    assert_eq!(
+        publish(
+            &mut world,
+            None,
+            vec![row(Some(10), mine)],
+            Some(1),
+            Vec::new()
+        )
+        .0,
+        None,
+        "an order of it still working"
+    );
+}
+
 /// The view is the reserve arithmetic: what a BUY reserves shows up as
 /// `hard_reserved` and as that instrument's pending BUY, a fill moves its shares
 /// to `deployed`, and the identity holds throughout. An account nobody opened is

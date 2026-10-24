@@ -1771,6 +1771,7 @@ fn paper_status(
                     sell_amount_today: None,
                     account_totals: std::collections::BTreeMap::new(),
                     holdings: Vec::new(),
+                    active_after: Vec::new(),
                 }),
                 reads: None,
             }

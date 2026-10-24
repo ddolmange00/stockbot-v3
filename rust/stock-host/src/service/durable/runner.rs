@@ -201,6 +201,7 @@ impl DurableExecution {
                             .and_then(|observation| observation.position_qty)
                             .filter(|qty| qty.scale() == 0)
                             .map(|qty| qty.raw()),
+                            market_value: None,
                         },
                     ))
                 })?
@@ -258,6 +259,33 @@ impl DurableExecution {
                 rusqlite::params![account.account_id(), as_of_ns],
                 |r| r.get::<_, i64>(0),
             )?)
+        })?)
+    }
+
+    /// The instruments of `account` a broker balance answer as of `as_of_ns`
+    /// may not have counted everything of (FIX-1025 A10 — the runtime's half of
+    /// the holding guard): an order still working, or one this file moved at
+    /// or after `as_of_ns` (its receipt instant — on the late side, so never
+    /// one the answer could not have seen). Read-only.
+    pub fn instruments_unsettled_since(
+        &self,
+        account: &AccountKey,
+        as_of_ns: i64,
+    ) -> Result<BTreeSet<String>> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT instrument_id FROM open_orders WHERE account_id=?1 \
+                 AND (state NOT IN ('FILLED','CANCELLED','REJECTED') OR updated_at_ns >= ?2) \
+                 UNION SELECT instrument_id FROM execution_intents \
+                 WHERE account_id=?1 AND updated_at_ns >= ?2",
+            )?;
+            let instruments = stmt
+                .query_map(rusqlite::params![account.account_id(), as_of_ns], |r| {
+                    r.get::<_, String>(0)
+                })?
+                .collect::<std::result::Result<BTreeSet<_>, _>>()?;
+            Ok(instruments)
         })?)
     }
 
