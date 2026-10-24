@@ -1019,7 +1019,8 @@ impl DurableExecution {
                     conn.query_row("SELECT (SELECT count(*) FROM open_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')) + (SELECT count(*) FROM pending_buys)", [], |r| r.get(0))?,
                     conn.query_row("SELECT count(*) FROM capital_reservations WHERE state NOT IN ('REJECT','COMMITTED','RELEASED','EXPIRED')", [], |r| r.get(0))?),
                 ServiceKind::Execd => (
-                    conn.query_row("SELECT (SELECT count(*) FROM orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')) + (SELECT count(*) FROM execution_reconcile WHERE resolved_at_ns IS NULL)", [], |r| r.get(0))?, 0),
+                    // A reconcile finding is evidence, not work (FIX-1025 A1): only orders count.
+                    conn.query_row("SELECT count(*) FROM orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')", [], |r| r.get(0))?, 0),
                 ServiceKind::Surface => return Err(invalid("unsupported service")),
             };
             // Both execution links' (the runtime's live link, §9-5): a drain
@@ -1051,8 +1052,11 @@ impl DurableExecution {
     /// the lot) and, once `cancel_window_over`, a `PENDING_CANCEL` the broker
     /// has not answered — nor, in the runtime, the reservations of the buys so
     /// left (kept, never released, just not waited on). A sell in
-    /// `UNKNOWN_RECOVERY`, an unresolved reconcile, a buy still working, an
-    /// order not yet sent and a pending buy still hold the drain.
+    /// `UNKNOWN_RECOVERY`, a buy still working, an order not yet sent and a
+    /// pending buy still hold the drain. A reconcile finding never does
+    /// (FIX-1025 A1, 2026-10-25): it is evidence of a past answer, not an
+    /// order in flight — four unresolved position rows with no order held
+    /// the 10-25 stop past `stop_timeout_ms`.
     ///
     /// One working sell is not left at once (safety audit #6 MED-2, lead
     /// 2026-10-15): a live account's take-profit touch order (`HUMAN_TP`, its
@@ -1102,9 +1106,8 @@ impl DurableExecution {
                 ),
                 ServiceKind::Execd => {
                     let held: u32 = conn.query_row(
-                        "SELECT (SELECT count(*) FROM orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') \
-                         AND NOT ((side='SELL' AND state IN ('SUBMITTED','ACK','PARTIAL')) OR (state='PENDING_CANCEL' AND ?1=1))) \
-                         + (SELECT count(*) FROM execution_reconcile WHERE resolved_at_ns IS NULL)",
+                        "SELECT count(*) FROM orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') \
+                         AND NOT ((side='SELL' AND state IN ('SUBMITTED','ACK','PARTIAL')) OR (state='PENDING_CANCEL' AND ?1=1))",
                         [over],
                         |r| r.get(0),
                     )?;

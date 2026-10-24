@@ -37,8 +37,10 @@
 //! cancel did not end within the window is left as a [`CANCEL_TIMEOUT_60S`]
 //! [`PROTECTION_GAP`] (its lot's backup stays reduced by it).
 //!
-//! Not this: the first-boot stop hang (`RECONCILE_PENDING_BROKER` with no
-//! broker statement, SB-40) has another cause and is not changed here.
+//! The broker's readiness statements and its reconcile findings never hold
+//! the drain (FIX-1025 A1/A2, 2026-10-25): that ended the first-boot stop
+//! hang (`RECONCILE_PENDING_BROKER` with no broker statement, SB-40) and the
+//! 10-25 one (four unresolved findings with no order).
 
 use std::path::Path;
 

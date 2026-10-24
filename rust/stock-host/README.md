@@ -1257,13 +1257,15 @@ owner/parent/lease predicate; no process reaper is launched.
 
 Shutdown blocks new risk first, flushes committed state, waits for durable IPC
 handoff and pending orders/reservations, then releases the lease and stops.
-Nonempty execd broker state additionally requires current credential/read/
-reconcile evidence. Missing evidence leaves DRAINING with its lease held;
-there is no forced-success timeout. An unreleased lease marks a dirty restart.
+Execd's drain waits for nothing else (FIX-1025 A1/A2, 2026-10-25): a broker
+reconcile finding is evidence, not work, and the broker's readiness
+statements do not hold a drain — what rests at the broker is the broker's and
+the drain's record (`execd_drain_left.json`) names it with the age of the
+last broker balance and open-orders read of each account. There is no
+forced-success timeout. An unreleased lease marks a dirty restart.
 What holds a step is published on the snapshot as `shutdown_hold`
-(`PENDING_WORK`, `UNACKED_HANDOFF`, or `BROKER_RECONCILE_NOT_MET` with the
-evidence of the unmet condition — a divergence the reconcile found is named
-there), and `stockctl stop` and the supervisor's stop faults repeat it. The
+(`PENDING_WORK` or `UNACKED_HANDOFF`), and `stockctl stop` and the
+supervisor's stop faults repeat it. The
 runtime drains and stops before execd, so execd's handoff wait counts every
 unacknowledged frame while the runtime is connected and, once it is gone, only
 frames that carry more than a broker-truth restatement: a restatement in flight

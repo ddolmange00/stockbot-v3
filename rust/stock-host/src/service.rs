@@ -3242,16 +3242,14 @@ impl HostService {
 
     /// Why `step` cannot complete now, named; `None` when it can.
     ///
-    /// * A step that clears pending work, and the lease release, wait for no
-    ///   outstanding order, broker finding or capital reservation — nor a live
-    ///   backup stop still to be placed again within its grace (`restores`,
-    ///   counted in `pending` and named) — and for the peer to have
-    ///   acknowledged the handoff ([`Self::unacked_handoff`]).
-    /// * Execd's reconcile, persist and release wait, once its file holds any
-    ///   state, for the broker conditions to be met — credentials, a broker
-    ///   read and a reconcile against broker truth — and a condition that is
-    ///   not met is named with its evidence, so a divergence the reconcile
-    ///   found is what the drain reports.
+    /// A step that clears pending work, and the lease release, wait for no
+    /// outstanding order or capital reservation — nor a live backup stop still
+    /// to be placed again within its grace (`restores`, counted in `pending`
+    /// and named) — and for the peer to have acknowledged the handoff
+    /// ([`Self::unacked_handoff`]). Nothing else: the broker's readiness
+    /// statements and its reconcile findings never hold a drain (FIX-1025 A2,
+    /// 2026-10-25) — what rests at the broker is the broker's, and the drain's
+    /// record names it with the last broker reads (`drain_left`).
     fn shutdown_hold_for(
         &self,
         step: ShutdownStep,
@@ -3271,8 +3269,7 @@ impl HostService {
                     )
                 };
                 return Ok(Some(format!(
-                    "PENDING_WORK: {} orders or unresolved broker findings, {} capital \
-                     reservations outstanding{restoring}",
+                    "PENDING_WORK: {} orders, {} capital reservations outstanding{restoring}",
                     pending.pending_orders, pending.capital_reservations
                 )));
             }
@@ -3280,34 +3277,6 @@ impl HostService {
             if unacked != 0 {
                 return Ok(Some(format!(
                     "UNACKED_HANDOFF: {unacked} execution frames the peer has not acknowledged"
-                )));
-            }
-        }
-        if self.fsm.kind() == ServiceKind::Execd
-            && matches!(
-                step,
-                ShutdownStep::ReconcilePendingBroker
-                    | ShutdownStep::PersistState
-                    | ShutdownStep::ReleaseLease
-            )
-            && !self.durable.empty_domain()?
-        {
-            let unmet: Vec<String> = [
-                ReadyCondition::CredentialHealth,
-                ReadyCondition::BrokerRead,
-                ReadyCondition::Reconcile,
-            ]
-            .into_iter()
-            .filter(|condition| !self.met(*condition))
-            .map(|condition| match self.evidence.statement(condition) {
-                Some(stated) => format!("{} ({})", condition.code(), stated.evidence()),
-                None => format!("{} (no statement)", condition.code()),
-            })
-            .collect();
-            if !unmet.is_empty() {
-                return Ok(Some(format!(
-                    "BROKER_RECONCILE_NOT_MET: {}",
-                    unmet.join("; ")
                 )));
             }
         }

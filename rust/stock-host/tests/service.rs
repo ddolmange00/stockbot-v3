@@ -1197,12 +1197,55 @@ fn runtime_shutdown_waits_for_pending_execution_and_outbox_handoff() {
     assert_eq!(lease_pid(&db), 0);
 }
 
+/// FIX-1025 A1/A2 acceptance (the 10-25 03:27 stop): four unresolved
+/// position-level reconcile rows — no order, expected 0 = observed 0, written
+/// `DIVERGED_UNKNOWN` only because the answer arrived after its validity
+/// (DT, PAYX, RS, RSG on US-PAPER-1) — and no broker statement at all (a
+/// first boot without one, SB-40). A finding is evidence, not work, and the
+/// broker's statements never hold a drain: execd stops within a few ticks —
+/// far inside `stop_timeout_ms` (120 s) — and the rows stay as they were.
 #[test]
-fn execd_shutdown_needs_pending_broker_safety_and_real_reconcile_evidence() {
+fn execd_drain_ends_within_the_stop_timeout_over_unresolved_reconcile_findings() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Execd, 0);
+    let db = dir.db(K::Execd);
+    for symbol in ["DT", "PAYX", "RS", "RSG"] {
+        db.execute(
+            "INSERT INTO execution_reconcile VALUES (?1,'US-PAPER-1',?2,NULL,'DIVERGED_UNKNOWN',\
+             '0','{\"position_qty\":0,\"orders\":[]}','account/instrument reconcile',0,NULL)",
+            rusqlite::params![format!("rc:{symbol}"), format!("US:{symbol}")],
+        )
+        .unwrap();
+    }
+    stop(&mut host, 1);
+    let stopped = host.snapshot();
+    assert_eq!(stopped.lifecycle_state, S::Stopped);
+    assert_eq!(stopped.shutdown_hold, None);
+    assert_eq!(lease_pid(&db), 0);
+    let stop_timeout_ns: i64 = 120_000 * 1_000_000;
+    assert!(
+        now(7).monotonic_ns - now(1).monotonic_ns < stop_timeout_ns,
+        "the drain took at most six ticks"
+    );
+    let unresolved: i64 = db
+        .query_row(
+            "SELECT count(*) FROM execution_reconcile WHERE resolved_at_ns IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unresolved, 4, "the findings are kept as evidence, untouched");
+}
+
+/// An order still open does hold the drain (the one thing a finding was
+/// counted with), and only it: once it is terminal execd stops.
+#[test]
+fn execd_drain_waits_for_an_open_order_not_for_findings() {
     let dir = Temp::new();
     let mut host = dir.open(K::Execd, 0);
     let db = dir.db(K::Execd);
     db.execute("INSERT INTO execution_reconcile VALUES ('r','a','i',NULL,'RECOVERING','{}','{}','pending',0,NULL)", []).unwrap();
+    drain_order(&db, "o-buy", "BUY", "INTENT");
     for time in 1..5 {
         host.tick(now(time), Vec::new(), true).unwrap();
     }
@@ -1210,33 +1253,13 @@ fn execd_shutdown_needs_pending_broker_safety_and_real_reconcile_evidence() {
         host.snapshot().next_shutdown_step,
         Some(ShutdownStep::ReconcilePendingBroker)
     );
-    assert!(
-        host.snapshot()
-            .shutdown_hold
-            .is_some_and(|hold| hold.starts_with("PENDING_WORK: 1 orders")),
-        "{:?}",
-        host.snapshot().shutdown_hold
-    );
-    db.execute("UPDATE execution_reconcile SET resolved_at_ns=1", [])
-        .unwrap();
-    host.tick(now(5), Vec::new(), true).unwrap();
-    assert_ne!(lease_pid(&db), 0); // resolved local row is not proof of broker truth
     assert_eq!(
         host.snapshot().shutdown_hold.as_deref(),
-        Some(
-            "BROKER_RECONCILE_NOT_MET: CREDENTIAL_HEALTH (no statement); BROKER_READ (no \
-             statement); RECONCILE (no statement)"
-        )
+        Some("PENDING_WORK: 1 orders, 0 capital reservations outstanding"),
+        "the order, not the finding"
     );
-    for time in 6..10 {
-        host.tick(
-            now(time),
-            evidence(&[C::CredentialHealth, C::BrokerRead, C::Reconcile], time),
-            true,
-        )
-        .unwrap();
-    }
-    assert_eq!(host.snapshot().lifecycle_state, S::Stopped);
+    db.execute("UPDATE orders SET state='REJECTED'", []).unwrap();
+    stop(&mut host, 5);
     assert_eq!(host.snapshot().shutdown_hold, None);
     assert_eq!(lease_pid(&db), 0);
 }
@@ -1245,11 +1268,12 @@ fn execd_shutdown_needs_pending_broker_safety_and_real_reconcile_evidence() {
 /// drain), so a broker-truth restatement execd sent as it left is never
 /// acknowledged. While the runtime is connected every unacknowledged frame
 /// holds execd's drain; once it is gone only a frame that carries more than a
-/// restatement does — an execution event — and so does a reconcile that names
-/// a divergence. With neither, execd reconciles, persists, releases its lease
-/// and stops, and the restatement stays in its outbox for the next handshake.
+/// restatement does — an execution event. A reconcile that names a divergence
+/// does not (FIX-1025 A2). With no event left, execd reconciles, persists,
+/// releases its lease and stops, and the restatement stays in its outbox for
+/// the next handshake.
 #[test]
-fn execd_drain_is_held_by_handoff_and_divergence_but_not_by_a_restatement_nobody_can_ack() {
+fn execd_drain_is_held_by_handoff_but_not_by_a_divergence_or_a_restatement_nobody_can_ack() {
     let dir = Temp::new();
     let mut runtime = dir.open(K::Runtime, 0);
     let mut execd = dir.open(K::Execd, 0);
@@ -1323,7 +1347,7 @@ fn execd_drain_is_held_by_handoff_and_divergence_but_not_by_a_restatement_nobody
     );
 
     // The event was acknowledged before the runtime left; the reconcile now
-    // names a divergence, and that is what the drain reports.
+    // names a divergence, and the drain goes on regardless.
     db.execute(
         "UPDATE ipc_outbox SET acked_at_ns=7 WHERE seq=?1",
         [2_u64.to_be_bytes().to_vec()],
@@ -1344,16 +1368,11 @@ fn execd_drain_is_held_by_handoff_and_divergence_but_not_by_a_restatement_nobody
         .unwrap(),
     );
     execd.tick(now(8), diverged, true).unwrap();
-    let hold = execd.snapshot().shutdown_hold.unwrap();
-    assert!(
-        hold.starts_with("BROKER_RECONCILE_NOT_MET: RECONCILE (SHADOW_BOOK_DIVERGED at 8"),
-        "{hold}"
-    );
-    assert!(hold.contains("execd 0 vs venue 10"), "{hold}");
-    assert_ne!(lease_pid(&db), 0);
-
     for time in 9..13 {
-        execd.tick(now(time), met(time), true).unwrap();
+        if execd.snapshot().lifecycle_state == S::Stopped {
+            break;
+        }
+        execd.tick(now(time), Vec::new(), true).unwrap();
     }
     assert_eq!(execd.snapshot().lifecycle_state, S::Stopped);
     assert_eq!(execd.snapshot().shutdown_hold, None);
