@@ -322,6 +322,37 @@ static BARS: Mutex<Option<HashMap<(MarketId, String), Held>>> = Mutex::new(None)
 /// reads it — from the cache when the deployment, the active set, the date
 /// and every `D1` generation of the market are the ones it was read under.
 /// `(history, cache hit)`.
+/// `instrument`'s completed weeks on the runner's price basis — the plan's `lanes.w1` — for a
+/// caller outside the request path (the report bundle's desk pattern block, FIX-1025 H1's weekly
+/// ATR). Empty when the lake cannot be read: the V2 factory then records the weekly ATR it lacks.
+pub(crate) fn weeks_on_basis(
+    shadow: &ShadowConfig,
+    config: &super::runtime::RuntimeConfig,
+    set: &ActiveSet,
+    market: MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> Vec<Bar> {
+    let config_path = config
+        .shadow_configs
+        .first()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let benchmark = shadow.benchmark(market).map(str::to_string);
+    match bars(
+        shadow,
+        &config_path,
+        set,
+        market,
+        instrument,
+        benchmark.as_deref(),
+        now_ns,
+    ) {
+        Ok((history, _)) => history.on_basis(instrument, market, now_ns).w1,
+        Err(_) => Vec::new(),
+    }
+}
+
 pub(super) fn bars(
     shadow: &ShadowConfig,
     config_path: &str,

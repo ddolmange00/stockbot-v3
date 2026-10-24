@@ -69,6 +69,8 @@ pub fn desk_pattern(
                 }
             }
         };
+    // The weeks the V2 factory's weekly stop rule reads (FIX-1025 H1), as the plan reads them.
+    let weeks = outlook::weeks_on_basis(&shadow, config, &set, market, symbol, now_ns);
     // The last completed D1 bar only (point in time): no live or minute price is newer here.
     let block = desk_pattern::desk_patterns(
         scan.as_ref(),
@@ -78,6 +80,7 @@ pub fn desk_pattern(
         &packages,
         levels.as_ref().map(Option::as_ref).map_err(String::as_str),
         calendar.as_ref(),
+        &weeks,
         now_ns,
     );
     Ok(pattern_facts(&block))
