@@ -33,29 +33,6 @@
 //! (`DurableExecution::open`, stage `host_integrity`): a file that fails it is
 //! never recovered into. The monitor is seeded with that result and starts its
 //! own first check at once, which judges the file after the open's writes.
-//!
-//! The same thread keeps the file's WAL ([`wal`], FIX-1025 F6/F7): a grown WAL
-//! is checkpointed (and truncated once fully checkpointed) on a connection of
-//! its own that holds no writer lease. One thread for both, so a `TRUNCATE`
-//! never overlaps a `quick_check`: a due check runs first, the keeper step
-//! after it, so the next check reads the WAL the keeper left. The check is
-//! never skipped, deferred or cut short for the WAL's sake — an unverified
-//! file refuses the host sample (`STORAGE_INTEGRITY_STALE`), which would be a
-//! new block on entries. A keeper step delays the next check by its own
-//! length only; a catch-up of tens of GB (the 30.8 GB of 10-25) could reach
-//! `max_age_ns`, so that one-time backlog is truncated with the stack stopped
-//! (install), not by the keeper.
-//!
-//! **Open at merge (lead):** `DurableExecution::flush` (drain step
-//! `FlushDurable`) fences on a `FULL` checkpoint that answers busy, and SQLite
-//! answers busy at once when another connection holds the checkpoint lock — or,
-//! after the writer's busy timeout, when a `quick_check` holds an older
-//! snapshot. This monitor is stopped only at `ReleaseLease`, after that flush.
-//! The keeper's checkpoints run only on a WAL past
-//! [`wal::TRUNCATE_ABOVE_BYTES`], but until the service stops this monitor
-//! before `FlushDurable` (or the flush retries a busy checkpoint instead of
-//! fencing), a drain that meets a keeper checkpoint fences.
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -65,8 +42,6 @@ use rusqlite::{Connection, ErrorCode, InterruptHandle, OpenFlags};
 use serde::Serialize;
 
 use super::{Clock, Time};
-
-mod wal;
 
 /// How the monitor paces itself and how old a passing check may be.
 ///
@@ -186,8 +161,6 @@ struct Shared {
     stop: Mutex<bool>,
     wake: Condvar,
     interrupt: Mutex<Option<InterruptHandle>>,
-    /// The WAL keeper's connection's interrupt, when it has one.
-    maintenance_interrupt: Mutex<Option<InterruptHandle>>,
 }
 
 /// The running monitor of one service's file.
@@ -209,29 +182,6 @@ impl IntegrityHandle {
         log: Option<&'static str>,
     ) -> std::io::Result<Self> {
         let failed = !matches!(boot.verdict, IntegrityVerdict::Pass);
-        // The keeper's connection, from the file the monitor reads (an
-        // in-memory or unnamed database has no WAL to keep).
-        let db = connection
-            .path()
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from);
-        let maintenance = db
-            .as_deref()
-            .and_then(|path| match wal::open_maintenance(path) {
-                Ok(conn) => Some(conn),
-                Err(error) => {
-                    if let Some(service) = log {
-                        eprintln!(
-                            "{}",
-                            serde_json::json!({
-                                "event": "HOST_WAL_CHECKPOINT", "service": service,
-                                "error": format!("the keeper's connection did not open: {error}"),
-                            })
-                        );
-                    }
-                    None
-                }
-            });
         let shared = Arc::new(Shared {
             state: Mutex::new(StorageIntegrity {
                 policy,
@@ -244,29 +194,12 @@ impl IntegrityHandle {
             stop: Mutex::new(false),
             wake: Condvar::new(),
             interrupt: Mutex::new(Some(connection.get_interrupt_handle())),
-            maintenance_interrupt: Mutex::new(
-                maintenance.as_ref().map(Connection::get_interrupt_handle),
-            ),
         });
         let thread = {
             let shared = Arc::clone(&shared);
             std::thread::Builder::new()
                 .name("storage-integrity".to_owned())
-                .spawn(move || {
-                    let keeper = Keeper {
-                        db,
-                        maintenance,
-                        log,
-                    };
-                    run(
-                        &connection,
-                        &keeper,
-                        &mut *probe,
-                        &mut clock,
-                        policy,
-                        &shared,
-                    );
-                })?
+                .spawn(move || run(&connection, &mut *probe, &mut clock, policy, &shared, log))?
         };
         Ok(Self {
             shared,
@@ -318,12 +251,10 @@ impl IntegrityHandle {
             *stop = true;
         }
         self.shared.wake.notify_all();
-        for slot in [&self.shared.interrupt, &self.shared.maintenance_interrupt] {
-            if let Ok(interrupt) = slot.lock()
-                && let Some(handle) = interrupt.as_ref()
-            {
-                handle.interrupt();
-            }
+        if let Ok(interrupt) = self.shared.interrupt.lock()
+            && let Some(handle) = interrupt.as_ref()
+        {
+            handle.interrupt();
         }
     }
 
@@ -346,69 +277,20 @@ impl Drop for IntegrityHandle {
 /// How soon a check that could not run (a lock) is tried again.
 const RETRY: Duration = Duration::from_secs(5);
 
-/// The WAL keeper's part of the monitor thread ([`wal`]).
-struct Keeper {
-    /// The service's file; `None` for an unnamed database.
-    db: Option<PathBuf>,
-    /// The keeper's connection ([`wal::open_maintenance`]); `None` = no keeper.
-    maintenance: Option<Connection>,
-    /// The service named on the stderr lines; `None` = silent (tests).
-    log: Option<&'static str>,
-}
-
-impl Keeper {
-    /// One keeper step, logged when it ran a checkpoint or met an error.
-    fn step(&self) {
-        let (Some(db), Some(conn)) = (self.db.as_deref(), self.maintenance.as_ref()) else {
-            return;
-        };
-        let kept = wal::keep(conn, db, wal::TRUNCATE_ABOVE_BYTES);
-        if let Some(service) = self.log
-            && (!kept.checkpoints.is_empty() || kept.error.is_some())
-        {
-            eprintln!(
-                "{}",
-                serde_json::json!({
-                    "event": "HOST_WAL_CHECKPOINT", "service": service,
-                    "wal_bytes_before": kept.wal_bytes_before,
-                    "wal_bytes_after": kept.wal_bytes_after,
-                    "checkpoints": kept.checkpoints,
-                    "error": kept.error,
-                })
-            );
-        }
-    }
-
-    fn wal_bytes(&self) -> Option<u64> {
-        self.db.as_deref().and_then(wal::wal_bytes)
-    }
-}
-
-fn stopped(shared: &Shared) -> bool {
-    *shared.stop.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 fn run(
     connection: &Connection,
-    keeper: &Keeper,
     probe: &mut dyn FnMut(&Connection) -> IntegrityVerdict,
     clock: &mut impl Clock,
     policy: IntegrityPolicy,
     shared: &Shared,
+    log: Option<&'static str>,
 ) {
     let interval = Duration::from_nanos(policy.interval_ns.unsigned_abs());
-    let keeping = keeper.maintenance.is_some();
     // The first check starts at once: it judges the file after the open's own
     // writes (IPC checkpoint, chain recovery), which the boot check preceded.
-    let mut next_check = Instant::now();
-    let mut next_keep = Instant::now();
+    let mut wait = Duration::ZERO;
     loop {
         {
-            let now = Instant::now();
-            let mut wait = next_check.saturating_duration_since(now);
-            if keeping {
-                wait = wait.min(next_keep.saturating_duration_since(now));
-            }
             let Ok(stop) = shared.stop.lock() else {
                 return;
             };
@@ -419,73 +301,59 @@ fn run(
                 return;
             }
         }
-        let check_due = Instant::now() >= next_check;
-        let keep_due = keeping && Instant::now() >= next_keep;
-        if check_due {
-            let Ok(started) = clock.sample() else {
-                next_check = Instant::now() + RETRY;
-                continue;
-            };
-            shared
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .running_since_mono_ns = Some(started.monotonic_ns);
-            let timer = Instant::now();
-            let verdict = probe(connection);
-            let check = IntegrityCheck {
-                started_mono_ns: started.monotonic_ns,
-                started_unix_ns: started.unix_ns,
-                elapsed_ns: i64::try_from(timer.elapsed().as_nanos()).unwrap_or(i64::MAX),
-                verdict,
-            };
-            // A read interrupted by the stop is not a verdict on the file.
-            if stopped(shared) {
-                return;
-            }
-            {
-                let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-                state.running_since_mono_ns = None;
-                match verdict {
-                    IntegrityVerdict::Pass => {
-                        state.last_pass = Some(check);
-                        state.last = Some(check);
-                    }
-                    IntegrityVerdict::Fail(_) => {
-                        state.last = Some(check);
-                        if state.failure.is_none() {
-                            state.failure = Some(check);
-                        }
-                        shared.failed.store(true, Ordering::Release);
-                    }
-                    IntegrityVerdict::Transient => {}
-                }
-            }
-            if let Some(service) = keeper.log {
-                eprintln!(
-                    "{}",
-                    serde_json::json!({
-                        "event": "HOST_INTEGRITY_CHECK", "service": service,
-                        "ms": check.elapsed_ns / 1_000_000, "verdict": verdict,
-                        "wal_bytes": keeper.wal_bytes(),
-                    })
-                );
-            }
-            next_check = Instant::now()
-                + match verdict {
-                    IntegrityVerdict::Pass => interval,
-                    // Nothing after a failure can un-fail the file.
-                    IntegrityVerdict::Fail(_) => return,
-                    IntegrityVerdict::Transient => RETRY,
-                };
+        let Ok(started) = clock.sample() else {
+            wait = RETRY;
+            continue;
+        };
+        shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .running_since_mono_ns = Some(started.monotonic_ns);
+        let timer = Instant::now();
+        let verdict = probe(connection);
+        let check = IntegrityCheck {
+            started_mono_ns: started.monotonic_ns,
+            started_unix_ns: started.unix_ns,
+            elapsed_ns: i64::try_from(timer.elapsed().as_nanos()).unwrap_or(i64::MAX),
+            verdict,
+        };
+        // A read interrupted by the stop is not a verdict on the file.
+        if *shared.stop.lock().unwrap_or_else(PoisonError::into_inner) {
+            return;
         }
-        // After the check: never in front of it.
-        if keep_due {
-            keeper.step();
-            next_keep = Instant::now() + wal::CHECKPOINT_EVERY;
-            if stopped(shared) {
-                return;
+        {
+            let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.running_since_mono_ns = None;
+            match verdict {
+                IntegrityVerdict::Pass => {
+                    state.last_pass = Some(check);
+                    state.last = Some(check);
+                }
+                IntegrityVerdict::Fail(_) => {
+                    state.last = Some(check);
+                    if state.failure.is_none() {
+                        state.failure = Some(check);
+                    }
+                    shared.failed.store(true, Ordering::Release);
+                }
+                IntegrityVerdict::Transient => {}
             }
+        }
+        if let Some(service) = log {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "HOST_INTEGRITY_CHECK", "service": service,
+                    "ms": check.elapsed_ns / 1_000_000, "verdict": verdict,
+                })
+            );
+        }
+        match verdict {
+            IntegrityVerdict::Pass => wait = interval,
+            // Nothing after a failure can un-fail the file.
+            IntegrityVerdict::Fail(_) => return,
+            IntegrityVerdict::Transient => wait = RETRY,
         }
     }
 }
