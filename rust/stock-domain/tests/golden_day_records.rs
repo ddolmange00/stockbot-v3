@@ -1,0 +1,383 @@
+//! Golden: the day's records (runtime generation 29, FIX-1025 B6) — the A/B
+//! candidates of a session, the C/D names, the lot notes and the broker's
+//! account at the close.
+//!
+//! Each table is written, overwritten (or refused where it is append-only)
+//! and read back after the file is closed and opened again: the same rows.
+//! Generation 29 is not the release's yet, so the file is opened with the
+//! current runtime DDL followed by [`sqlite::DAY_RECORDS_DDL`].
+
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use stock_domain::error::DomainError;
+use stock_domain::sqlite::day_records::{
+    self, AccountDay, CandidateDay, CandidateNames, LotNote, Noted, Written,
+};
+use stock_domain::sqlite::{self, WriterConnection, WriterId};
+
+const MORNING_NS: i64 = 1_790_000_000_000_000_000;
+const NOON_NS: i64 = MORNING_NS + 3 * 3_600 * 1_000_000_000;
+
+/// Session-scoped scratch file; removed on drop (with its -wal/-shm siblings).
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        Scratch(std::env::temp_dir().join(format!(
+            "stock-domain-day-records-{tag}-{}-{nanos}.sqlite",
+            std::process::id()
+        )))
+    }
+
+    fn open(&self) -> WriterConnection {
+        let ddl = format!("{}{}", sqlite::RUNTIME_DDL, sqlite::DAY_RECORDS_DDL);
+        sqlite::open_with_wal(
+            &self.0,
+            WriterId::StockRuntime,
+            &ddl,
+            sqlite::RUNTIME_SCHEMA_VERSION,
+            sqlite::durability_for(WriterId::StockRuntime),
+        )
+        .expect("runtime ddl with the day records applies")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut name = self.0.clone().into_os_string();
+            name.push(suffix);
+            let _ = std::fs::remove_file(PathBuf::from(name));
+        }
+    }
+}
+
+fn candidate(symbol: &str, grade: &str, score_ppm: u32) -> CandidateDay {
+    CandidateDay {
+        session: "2026-10-26".to_string(),
+        market: "KR".to_string(),
+        symbol: symbol.to_string(),
+        strategy: "S04".to_string(),
+        setup: "PULLBACK".to_string(),
+        grade: grade.to_string(),
+        score_ppm,
+        s_ppm: Some(640_000),
+        p_ppm: Some(720_000),
+        w_ppm: Some(300_000),
+        indicators_json: INDICATORS.to_string(),
+        scenario_json: Some(SCENARIO_1.to_string()),
+    }
+}
+
+const INDICATORS: &str = r#"[
+  {"id": "rs_3m_vs_sector_pp", "f_ppm": 810000, "weight_ppm": 200000, "status": "KNOWN"},
+  {"id": "adv", "f_ppm": null, "weight_ppm": 100000, "status": "UNKNOWN"}
+]"#;
+const SCENARIO_1: &str = r#"{"scenario_id": "sc-1", "revision": 1, "E": "71200", "X": "68900"}"#;
+const SCENARIO_2: &str = r#"{"scenario_id": "sc-1", "revision": 2, "E": "70800", "X": "68900"}"#;
+
+fn invalid_field(err: DomainError) -> String {
+    match err {
+        DomainError::InvalidField { field, .. } => field,
+        other => panic!("expected InvalidField, got {other:?}"),
+    }
+}
+
+/// An A/B candidate is inserted by the morning batch, left alone when only its
+/// score moves within the grade, rewritten when its grade or scenario changes
+/// (first write kept), refused when it is not A/B, and read back the same
+/// after a reopen.
+#[test]
+fn a_candidate_row_is_written_once_and_rewritten_only_on_a_grade_or_scenario_change() {
+    let scratch = Scratch::new("candidate");
+    let mut writer = scratch.open();
+    let first = candidate("005930", "A", 812_000);
+    let other = candidate("000660", "B", 655_000);
+    let written = writer
+        .write_transaction(|tx| {
+            Ok((
+                day_records::write_candidate_day(tx, &first, MORNING_NS)?,
+                day_records::write_candidate_day(tx, &other, MORNING_NS)?,
+                day_records::write_candidate_day(tx, &first, MORNING_NS + 1)?,
+            ))
+        })
+        .expect("written");
+    assert_eq!(
+        written,
+        (Written::Inserted, Written::Inserted, Written::Unchanged)
+    );
+
+    // The score drifts within the grade: the morning's row stays.
+    let drifted = CandidateDay {
+        score_ppm: 830_000,
+        ..first.clone()
+    };
+    assert_eq!(
+        writer
+            .write_transaction(|tx| day_records::write_candidate_day(tx, &drifted, NOON_NS))
+            .expect("drift"),
+        Written::Unchanged
+    );
+
+    // The scenario's next revision is a new record of the same candidate.
+    let revised = CandidateDay {
+        score_ppm: 790_000,
+        scenario_json: Some(SCENARIO_2.to_string()),
+        ..first.clone()
+    };
+    assert_eq!(
+        writer
+            .write_transaction(|tx| day_records::write_candidate_day(tx, &revised, NOON_NS))
+            .expect("revised"),
+        Written::Updated
+    );
+    // A rewrite cannot be dated before the first write.
+    let regraded = CandidateDay {
+        grade: "B".to_string(),
+        ..revised.clone()
+    };
+    let refused = writer
+        .write_transaction(|tx| day_records::write_candidate_day(tx, &regraded, MORNING_NS - 1))
+        .expect_err("before the first write");
+    assert_eq!(invalid_field(refused), "candidate_day.updated_ns");
+    // C and D are names only.
+    let graded_c = candidate("035720", "C", 410_000);
+    let refused = writer
+        .write_transaction(|tx| day_records::write_candidate_day(tx, &graded_c, MORNING_NS))
+        .expect_err("a C row");
+    assert_eq!(invalid_field(refused), "candidate_day.grade");
+    let not_an_array = CandidateDay {
+        indicators_json: "{}".to_string(),
+        ..candidate("035720", "A", 900_000)
+    };
+    let refused = writer
+        .write_transaction(|tx| day_records::write_candidate_day(tx, &not_an_array, MORNING_NS))
+        .expect_err("indicators not an array");
+    assert_eq!(invalid_field(refused), "candidate_day.indicators_json");
+
+    let before = writer
+        .read(|conn| day_records::candidate_days(conn, "2026-10-26", "KR"))
+        .expect("rows");
+    drop(writer);
+    let writer = scratch.open();
+    let after = writer
+        .read(|conn| day_records::candidate_days(conn, "2026-10-26", "KR"))
+        .expect("rows");
+    assert_eq!(after, before, "the reopen reads the same rows");
+    let symbols: Vec<(&str, i64, i64)> = after
+        .iter()
+        .map(|stored| (stored.row.symbol.as_str(), stored.first_seen_ns, stored.updated_ns))
+        .collect();
+    assert_eq!(
+        symbols,
+        vec![("000660", MORNING_NS, MORNING_NS), ("005930", MORNING_NS, NOON_NS)]
+    );
+    assert_eq!(after[1].row, revised, "the rewrite carries the noon card whole");
+    assert!(
+        writer
+            .read(|conn| day_records::candidate_days(conn, "2026-10-26", "US"))
+            .expect("rows")
+            .is_empty()
+    );
+}
+
+/// The C/D names are one sorted, distinct list per grade: the same set in
+/// another order writes nothing, a changed set replaces it, and the reopen
+/// reads the same lists.
+#[test]
+fn the_c_and_d_names_are_one_sorted_list_per_grade() {
+    let scratch = Scratch::new("names");
+    let mut writer = scratch.open();
+    let names = |grade: &str, symbols: &[&str]| CandidateNames {
+        session: "2026-10-26".to_string(),
+        market: "US".to_string(),
+        grade: grade.to_string(),
+        symbols: symbols.iter().map(|symbol| (*symbol).to_string()).collect(),
+    };
+    let writes = [
+        (names("C", &["NVDA", "AAPL", "NVDA"]), MORNING_NS),
+        (names("D", &["TSLA"]), MORNING_NS),
+        (names("C", &["AAPL", "NVDA"]), NOON_NS),
+        (names("D", &["TSLA", "BRK/B"]), NOON_NS),
+    ];
+    let written = writer
+        .write_transaction(|tx| {
+            writes
+                .iter()
+                .map(|(list, at_ns)| day_records::write_candidate_names(tx, list, *at_ns))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .expect("written");
+    assert_eq!(
+        written,
+        [
+            Written::Inserted,
+            Written::Inserted,
+            Written::Unchanged,
+            Written::Updated
+        ]
+    );
+    let graded_a = names("A", &["MSFT"]);
+    let refused = writer
+        .write_transaction(|tx| day_records::write_candidate_names(tx, &graded_a, NOON_NS))
+        .expect_err("A is a row, not a name");
+    assert_eq!(invalid_field(refused), "candidate_day_names.grade");
+    drop(writer);
+
+    let writer = scratch.open();
+    let stored = writer
+        .read(|conn| day_records::candidate_names(conn, "2026-10-26", "US"))
+        .expect("lists");
+    assert_eq!(
+        stored,
+        vec![names("C", &["AAPL", "NVDA"]), names("D", &["BRK/B", "TSLA"])]
+    );
+}
+
+/// A lot note is appended once: the same note again records nothing, another
+/// note in its slot is refused, a raw UPDATE is refused by the table, and the
+/// lot's notes read back oldest first after a reopen.
+#[test]
+fn a_lot_note_is_append_only() {
+    let scratch = Scratch::new("lot-note");
+    let mut writer = scratch.open();
+    let note = |kind: &str, at_ns: i64, text: &str| LotNote {
+        lot_id: "lot-KR-005930-1".to_string(),
+        account_id: "paper-kr".to_string(),
+        market: "KR".to_string(),
+        symbol: "005930".to_string(),
+        strategy: "S04".to_string(),
+        kind: kind.to_string(),
+        at_ns,
+        rule: "manage.2026-10-25.1".to_string(),
+        text: text.to_string(),
+        values_json: r#"{"stop":"69800"}"#.to_string(),
+    };
+    let entry = note("ENTRY", MORNING_NS, "눌림 지지 확인 뒤 E 체결");
+    let raise = note("STOP_RAISE", NOON_NS, "손절을 본전 위로 올림");
+    let later = note("STOP_RAISE", NOON_NS + 60_000_000_000, "구조 저점 위로 손절 상향");
+    let written = writer
+        .write_transaction(|tx| {
+            Ok((
+                day_records::record_lot_note(tx, &raise)?,
+                day_records::record_lot_note(tx, &entry)?,
+                day_records::record_lot_note(tx, &later)?,
+                day_records::record_lot_note(tx, &entry)?,
+            ))
+        })
+        .expect("noted");
+    assert_eq!(
+        written,
+        (
+            Noted::Inserted,
+            Noted::Inserted,
+            Noted::Inserted,
+            Noted::AlreadyRecorded
+        )
+    );
+    let rewritten = LotNote {
+        text: "다른 사유".to_string(),
+        ..entry.clone()
+    };
+    let refused = writer
+        .write_transaction(|tx| day_records::record_lot_note(tx, &rewritten))
+        .expect_err("another note in the slot");
+    assert_eq!(invalid_field(refused), "lot_note.at_ns");
+    let raw = writer
+        .write_transaction(|tx| {
+            tx.execute("UPDATE lot_note SET text = 'x'", [])?;
+            Ok(())
+        })
+        .expect_err("the table refuses an update");
+    assert!(
+        matches!(&raw, DomainError::ImmutableRecord { table } if table == "lot_note"),
+        "{raw:?}"
+    );
+    let unknown_kind = note("TRIM", NOON_NS, "x");
+    let refused = writer
+        .write_transaction(|tx| day_records::record_lot_note(tx, &unknown_kind))
+        .expect_err("an unknown kind");
+    assert_eq!(invalid_field(refused), "lot_note.kind");
+    drop(writer);
+
+    let writer = scratch.open();
+    let stored = writer
+        .read(|conn| day_records::lot_notes(conn, "lot-KR-005930-1"))
+        .expect("notes");
+    assert_eq!(stored, vec![entry, raise, later]);
+}
+
+/// The account's close is one row per session: the same read writes nothing,
+/// a later read replaces it, an earlier one is refused, a value the broker did
+/// not report stays NULL (never 0), and the reopen reads the same row.
+#[test]
+fn the_account_close_is_one_row_per_session_and_keeps_unreported_values_null() {
+    let scratch = Scratch::new("account");
+    let mut writer = scratch.open();
+    let close = AccountDay {
+        session: "2026-10-26".to_string(),
+        account_id: "paper-us".to_string(),
+        market: "US".to_string(),
+        currency: "USD".to_string(),
+        scale: 2,
+        total_eval_raw: 1_532_017,
+        cash_raw: 412_250,
+        orderable_raw: Some(398_000),
+        realized_pnl_raw: Some(-12_340),
+        fees_raw: None,
+        tax_raw: None,
+        nav_raw: None,
+        source: "kis.overseas.inquire_balance".to_string(),
+        as_of_ns: NOON_NS,
+    };
+    let reread = AccountDay {
+        total_eval_raw: 1_533_100,
+        as_of_ns: NOON_NS + 1_000_000_000,
+        ..close.clone()
+    };
+    let written = writer
+        .write_transaction(|tx| {
+            Ok((
+                day_records::write_account_day(tx, &close)?,
+                day_records::write_account_day(tx, &close)?,
+                day_records::write_account_day(tx, &reread)?,
+            ))
+        })
+        .expect("written");
+    assert_eq!(
+        written,
+        (Written::Inserted, Written::Unchanged, Written::Updated)
+    );
+    let refused = writer
+        .write_transaction(|tx| day_records::write_account_day(tx, &close))
+        .expect_err("an earlier read");
+    assert_eq!(invalid_field(refused), "account_day.as_of_ns");
+    let nulls: (i64, i64, i64) = writer
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*), sum(fees_raw IS NULL), sum(nav_raw IS NULL) FROM account_day",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?)
+        })
+        .expect("counts");
+    assert_eq!(nulls, (1, 1, 1));
+    drop(writer);
+
+    let writer = scratch.open();
+    let stored = writer
+        .read(|conn| day_records::account_day(conn, "2026-10-26", "paper-us", "US"))
+        .expect("row");
+    assert_eq!(stored, Some(reread));
+    assert_eq!(
+        writer
+            .read(|conn| day_records::account_day(conn, "2026-10-26", "paper-us", "KR"))
+            .expect("row"),
+        None
+    );
+}

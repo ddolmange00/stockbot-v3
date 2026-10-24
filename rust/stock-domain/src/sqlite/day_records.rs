@@ -1,0 +1,626 @@
+//! The day's records (runtime generation 29, `migrations/day_records.sql`,
+//! FIX-1025 B6): the A/B candidates of a session with their score, weights,
+//! indicators and scenario (`candidate_day`), the C/D names
+//! (`candidate_day_names`), why a lot moved (`lot_note`), and the account as
+//! the broker reported it at the close (`account_day`).
+//!
+//! **Storage layer only.** The rows are built above this crate — the card
+//! from `plan::preview_card` / the standing rank's basis, the lot note from
+//! the manage pass, the account from the broker query — and stored verbatim;
+//! this module checks shape (codes, ranges, JSON kinds), not meaning.
+//!
+//! Every write takes the tick commit's `&Transaction` and writes nothing when
+//! the stored row already says the same, so judging the morning again after a
+//! restart leaves the rows it found ([`Written::Unchanged`]).
+
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use crate::error::DomainError;
+
+/// What a write call did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// No row was in the slot; this call wrote it.
+    Inserted,
+    /// The slot held a row this call replaced.
+    Updated,
+    /// The slot already held what this call would write; nothing was written.
+    Unchanged,
+}
+
+/// `candidate_day.grade`: the grades that get a row.
+pub const CANDIDATE_DAY_GRADES: [&str; 2] = ["A", "B"];
+/// `candidate_day_names.grade`: the grades kept as names only.
+pub const CANDIDATE_NAME_GRADES: [&str; 2] = ["C", "D"];
+/// `lot_note.kind` codes.
+pub const LOT_NOTE_KINDS: [&str; 3] = ["ENTRY", "EXIT", "STOP_RAISE"];
+/// The markets these records are kept for.
+pub const MARKETS: [&str; 2] = ["KR", "US"];
+/// `account_day.currency` codes.
+pub const CURRENCIES: [&str; 2] = ["KRW", "USD"];
+
+const PPM_MAX: u32 = 1_000_000;
+
+/// One A/B candidate of a session, as written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateDay {
+    /// The session's market-local trading date, `YYYY-MM-DD`.
+    pub session: String,
+    /// `KR` or `US`.
+    pub market: String,
+    pub symbol: String,
+    pub strategy: String,
+    pub setup: String,
+    /// One of [`CANDIDATE_DAY_GRADES`].
+    pub grade: String,
+    /// The card's score `C`, ppm.
+    pub score_ppm: u32,
+    /// The story score `S`, ppm (`None` = no story beside the card).
+    pub s_ppm: Option<u32>,
+    /// The playbook score `P`, ppm.
+    pub p_ppm: Option<u32>,
+    /// The story weight `w`, ppm.
+    pub w_ppm: Option<u32>,
+    /// The card's per-indicator readings, a JSON array.
+    pub indicators_json: String,
+    /// The candidate's scenario, a JSON object (`None` = no scenario).
+    pub scenario_json: Option<String>,
+}
+
+/// A stored [`CandidateDay`] with its first and last write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredCandidateDay {
+    pub row: CandidateDay,
+    pub first_seen_ns: i64,
+    pub updated_ns: i64,
+}
+
+/// Writes `row` at `at_ns`. A new candidate is inserted; a stored one is
+/// rewritten only when its grade, setup or scenario changed (`updated_ns` =
+/// `at_ns`, `first_seen_ns` kept) — a score that moved within its grade is
+/// [`Written::Unchanged`] and the morning's values stay.
+///
+/// # Errors
+///
+/// [`DomainError::InvalidField`] for a malformed row or an `at_ns` before the
+/// stored row's first write; [`DomainError::Sqlite`] for any other SQLite
+/// failure.
+pub fn write_candidate_day(
+    tx: &Transaction<'_>,
+    row: &CandidateDay,
+    at_ns: i64,
+) -> Result<Written, DomainError> {
+    require_date(&row.session, "candidate_day.session")?;
+    require_code(&row.market, &MARKETS, "candidate_day.market")?;
+    require_text(&row.symbol, 32, "candidate_day.symbol")?;
+    require_text(&row.strategy, 128, "candidate_day.strategy")?;
+    require_text(&row.setup, 128, "candidate_day.setup")?;
+    require_code(&row.grade, &CANDIDATE_DAY_GRADES, "candidate_day.grade")?;
+    require_ppm(Some(row.score_ppm), "candidate_day.score_ppm")?;
+    require_ppm(row.s_ppm, "candidate_day.s_ppm")?;
+    require_ppm(row.p_ppm, "candidate_day.p_ppm")?;
+    require_ppm(row.w_ppm, "candidate_day.w_ppm")?;
+    require_json(&row.indicators_json, JsonKind::Array, "candidate_day.indicators_json")?;
+    if let Some(scenario) = &row.scenario_json {
+        require_json(scenario, JsonKind::Object, "candidate_day.scenario_json")?;
+    }
+    require_instant(at_ns, "candidate_day.updated_ns")?;
+
+    let stored = candidate_day(tx, &row.session, &row.market, &row.symbol, &row.strategy)?;
+    let Some(stored) = stored else {
+        tx.execute(
+            "INSERT INTO candidate_day
+               (session, market, symbol, strategy, setup, grade, score_ppm, s_ppm, p_ppm,
+                w_ppm, indicators_json, scenario_json, first_seen_ns, updated_ns)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+            params![
+                row.session,
+                row.market,
+                row.symbol,
+                row.strategy,
+                row.setup,
+                row.grade,
+                row.score_ppm,
+                row.s_ppm,
+                row.p_ppm,
+                row.w_ppm,
+                row.indicators_json,
+                row.scenario_json,
+                at_ns
+            ],
+        )?;
+        return Ok(Written::Inserted);
+    };
+    let same = stored.row.grade == row.grade
+        && stored.row.setup == row.setup
+        && stored.row.scenario_json == row.scenario_json;
+    if same {
+        return Ok(Written::Unchanged);
+    }
+    if at_ns < stored.first_seen_ns {
+        return Err(invalid(
+            "candidate_day.updated_ns",
+            "a rewrite cannot precede the row's first write",
+        ));
+    }
+    tx.execute(
+        "UPDATE candidate_day
+            SET setup = ?5, grade = ?6, score_ppm = ?7, s_ppm = ?8, p_ppm = ?9, w_ppm = ?10,
+                indicators_json = ?11, scenario_json = ?12, updated_ns = ?13
+          WHERE session = ?1 AND market = ?2 AND symbol = ?3 AND strategy = ?4",
+        params![
+            row.session,
+            row.market,
+            row.symbol,
+            row.strategy,
+            row.setup,
+            row.grade,
+            row.score_ppm,
+            row.s_ppm,
+            row.p_ppm,
+            row.w_ppm,
+            row.indicators_json,
+            row.scenario_json,
+            at_ns
+        ],
+    )?;
+    Ok(Written::Updated)
+}
+
+/// The stored candidate row in its slot, if any.
+///
+/// # Errors
+///
+/// [`DomainError::Sqlite`] when the row cannot be read.
+pub fn candidate_day(
+    conn: &Connection,
+    session: &str,
+    market: &str,
+    symbol: &str,
+    strategy: &str,
+) -> Result<Option<StoredCandidateDay>, DomainError> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "{CANDIDATE_DAY_SELECT} \
+                 WHERE session = ?1 AND market = ?2 AND symbol = ?3 AND strategy = ?4"
+            ),
+            params![session, market, symbol, strategy],
+            candidate_day_row,
+        )
+        .optional()?)
+}
+
+/// Every candidate row of `market`'s `session`, by symbol then strategy.
+///
+/// # Errors
+///
+/// [`DomainError::Sqlite`] when the rows cannot be read.
+pub fn candidate_days(
+    conn: &Connection,
+    session: &str,
+    market: &str,
+) -> Result<Vec<StoredCandidateDay>, DomainError> {
+    let mut stmt = conn.prepare(&format!(
+        "{CANDIDATE_DAY_SELECT} WHERE session = ?1 AND market = ?2 ORDER BY symbol, strategy"
+    ))?;
+    let rows = stmt.query_map(params![session, market], candidate_day_row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+const CANDIDATE_DAY_SELECT: &str = "SELECT session, market, symbol, strategy, setup, grade, \
+     score_ppm, s_ppm, p_ppm, w_ppm, indicators_json, scenario_json, first_seen_ns, updated_ns \
+     FROM candidate_day";
+
+fn candidate_day_row(sql: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCandidateDay> {
+    Ok(StoredCandidateDay {
+        row: CandidateDay {
+            session: sql.get(0)?,
+            market: sql.get(1)?,
+            symbol: sql.get(2)?,
+            strategy: sql.get(3)?,
+            setup: sql.get(4)?,
+            grade: sql.get(5)?,
+            score_ppm: sql.get(6)?,
+            s_ppm: sql.get(7)?,
+            p_ppm: sql.get(8)?,
+            w_ppm: sql.get(9)?,
+            indicators_json: sql.get(10)?,
+            scenario_json: sql.get(11)?,
+        },
+        first_seen_ns: sql.get(12)?,
+        updated_ns: sql.get(13)?,
+    })
+}
+
+/// The C or D names of a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateNames {
+    pub session: String,
+    pub market: String,
+    /// One of [`CANDIDATE_NAME_GRADES`].
+    pub grade: String,
+    /// The symbols; stored sorted and distinct whatever order they come in.
+    pub symbols: Vec<String>,
+}
+
+/// Writes the names of one grade at `at_ns`: inserted, rewritten when the set
+/// changed, [`Written::Unchanged`] when it is the stored set.
+///
+/// # Errors
+///
+/// [`DomainError::InvalidField`] for a malformed row; [`DomainError::Sqlite`]
+/// for any other SQLite failure.
+pub fn write_candidate_names(
+    tx: &Transaction<'_>,
+    names: &CandidateNames,
+    at_ns: i64,
+) -> Result<Written, DomainError> {
+    require_date(&names.session, "candidate_day_names.session")?;
+    require_code(&names.market, &MARKETS, "candidate_day_names.market")?;
+    require_code(&names.grade, &CANDIDATE_NAME_GRADES, "candidate_day_names.grade")?;
+    require_instant(at_ns, "candidate_day_names.updated_ns")?;
+    let mut symbols = names.symbols.clone();
+    for symbol in &symbols {
+        require_text(symbol, 32, "candidate_day_names.symbols_json")?;
+    }
+    symbols.sort();
+    symbols.dedup();
+    let symbols_json = serde_json::to_string(&symbols)
+        .map_err(|err| invalid("candidate_day_names.symbols_json", &err.to_string()))?;
+    let stored: Option<String> = tx
+        .query_row(
+            "SELECT symbols_json FROM candidate_day_names
+              WHERE session = ?1 AND market = ?2 AND grade = ?3",
+            params![names.session, names.market, names.grade],
+            |sql| sql.get(0),
+        )
+        .optional()?;
+    let written = match stored {
+        Some(stored) if stored == symbols_json => return Ok(Written::Unchanged),
+        Some(_) => Written::Updated,
+        None => Written::Inserted,
+    };
+    tx.execute(
+        "INSERT INTO candidate_day_names (session, market, grade, symbols_json, updated_ns)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (session, market, grade)
+         DO UPDATE SET symbols_json = excluded.symbols_json, updated_ns = excluded.updated_ns",
+        params![names.session, names.market, names.grade, symbols_json, at_ns],
+    )?;
+    Ok(written)
+}
+
+/// The C and D names of `market`'s `session`, by grade.
+///
+/// # Errors
+///
+/// [`DomainError::Sqlite`] when the rows cannot be read;
+/// [`DomainError::InvalidField`] for a stored list that is not an array of
+/// strings.
+pub fn candidate_names(
+    conn: &Connection,
+    session: &str,
+    market: &str,
+) -> Result<Vec<CandidateNames>, DomainError> {
+    let mut stmt = conn.prepare(
+        "SELECT grade, symbols_json FROM candidate_day_names
+          WHERE session = ?1 AND market = ?2 ORDER BY grade",
+    )?;
+    let rows = stmt.query_map(params![session, market], |sql| {
+        Ok((sql.get::<_, String>(0)?, sql.get::<_, String>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (grade, json) = row?;
+        let symbols: Vec<String> = serde_json::from_str(&json)
+            .map_err(|err| invalid("candidate_day_names.symbols_json", &err.to_string()))?;
+        out.push(CandidateNames {
+            session: session.to_string(),
+            market: market.to_string(),
+            grade,
+            symbols,
+        });
+    }
+    Ok(out)
+}
+
+/// One note on a lot: an entry's grounds, an exit's reason or a stop raise's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LotNote {
+    pub lot_id: String,
+    pub account_id: String,
+    pub market: String,
+    pub symbol: String,
+    pub strategy: String,
+    /// One of [`LOT_NOTE_KINDS`].
+    pub kind: String,
+    pub at_ns: i64,
+    /// The rule (and its version) that said it.
+    pub rule: String,
+    /// What it said, the lines the desk shows.
+    pub text: String,
+    /// The numbers the text cites, a JSON object (`{}` when none).
+    pub values_json: String,
+}
+
+/// What [`record_lot_note`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Noted {
+    /// The note was appended.
+    Inserted,
+    /// The identical note was already on record; nothing was written.
+    AlreadyRecorded,
+}
+
+/// Appends one lot note. The same note again is [`Noted::AlreadyRecorded`]; a
+/// different note in the same `(lot_id, kind, at_ns)` slot is refused — a note
+/// is what was said at its instant.
+///
+/// # Errors
+///
+/// [`DomainError::InvalidField`] for a malformed note or a conflicting one in
+/// its slot; [`DomainError::Sqlite`] for any other SQLite failure.
+pub fn record_lot_note(tx: &Transaction<'_>, note: &LotNote) -> Result<Noted, DomainError> {
+    require_text(&note.lot_id, 256, "lot_note.lot_id")?;
+    require_text(&note.account_id, 128, "lot_note.account_id")?;
+    require_code(&note.market, &MARKETS, "lot_note.market")?;
+    require_text(&note.symbol, 32, "lot_note.symbol")?;
+    require_text(&note.strategy, 128, "lot_note.strategy")?;
+    require_code(&note.kind, &LOT_NOTE_KINDS, "lot_note.kind")?;
+    require_instant(note.at_ns, "lot_note.at_ns")?;
+    require_text(&note.rule, 128, "lot_note.rule")?;
+    require_text(&note.text, 4000, "lot_note.text")?;
+    require_json(&note.values_json, JsonKind::Object, "lot_note.values_json")?;
+    let stored: Option<LotNote> = tx
+        .query_row(
+            &format!("{LOT_NOTE_SELECT} WHERE lot_id = ?1 AND kind = ?2 AND at_ns = ?3"),
+            params![note.lot_id, note.kind, note.at_ns],
+            lot_note_row,
+        )
+        .optional()?;
+    if let Some(stored) = stored {
+        return if stored == *note {
+            Ok(Noted::AlreadyRecorded)
+        } else {
+            Err(invalid(
+                "lot_note.at_ns",
+                "this lot already has a different note of this kind at this instant",
+            ))
+        };
+    }
+    tx.execute(
+        "INSERT INTO lot_note
+           (lot_id, account_id, market, symbol, strategy, kind, at_ns, rule, text, values_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            note.lot_id,
+            note.account_id,
+            note.market,
+            note.symbol,
+            note.strategy,
+            note.kind,
+            note.at_ns,
+            note.rule,
+            note.text,
+            note.values_json
+        ],
+    )?;
+    Ok(Noted::Inserted)
+}
+
+/// Every note of `lot_id`, oldest first (ties by kind).
+///
+/// # Errors
+///
+/// [`DomainError::Sqlite`] when the rows cannot be read.
+pub fn lot_notes(conn: &Connection, lot_id: &str) -> Result<Vec<LotNote>, DomainError> {
+    let mut stmt = conn.prepare(&format!(
+        "{LOT_NOTE_SELECT} WHERE lot_id = ?1 ORDER BY at_ns, kind"
+    ))?;
+    let rows = stmt.query_map(params![lot_id], lot_note_row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+const LOT_NOTE_SELECT: &str = "SELECT lot_id, account_id, market, symbol, strategy, kind, at_ns, \
+     rule, text, values_json FROM lot_note";
+
+fn lot_note_row(sql: &rusqlite::Row<'_>) -> rusqlite::Result<LotNote> {
+    Ok(LotNote {
+        lot_id: sql.get(0)?,
+        account_id: sql.get(1)?,
+        market: sql.get(2)?,
+        symbol: sql.get(3)?,
+        strategy: sql.get(4)?,
+        kind: sql.get(5)?,
+        at_ns: sql.get(6)?,
+        rule: sql.get(7)?,
+        text: sql.get(8)?,
+        values_json: sql.get(9)?,
+    })
+}
+
+/// The account at a session's close, as the broker reported it. Money is
+/// `raw × 10^-scale` in `currency`; `None` = the broker's answer does not
+/// carry the value (never written as 0).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountDay {
+    pub session: String,
+    pub account_id: String,
+    pub market: String,
+    /// One of [`CURRENCIES`].
+    pub currency: String,
+    pub scale: u8,
+    pub total_eval_raw: i64,
+    pub cash_raw: i64,
+    pub orderable_raw: Option<i64>,
+    pub realized_pnl_raw: Option<i64>,
+    pub fees_raw: Option<i64>,
+    pub tax_raw: Option<i64>,
+    pub nav_raw: Option<i64>,
+    /// The broker answer it came from.
+    pub source: String,
+    /// When the broker's values were as of.
+    pub as_of_ns: i64,
+}
+
+/// Writes the account's session row: inserted, replaced by a different read of
+/// the same session, [`Written::Unchanged`] when it is the stored row.
+///
+/// # Errors
+///
+/// [`DomainError::InvalidField`] for a malformed row, or a read older than the
+/// stored one (a later answer is never replaced by an earlier one);
+/// [`DomainError::Sqlite`] for any other SQLite failure.
+pub fn write_account_day(tx: &Transaction<'_>, row: &AccountDay) -> Result<Written, DomainError> {
+    require_date(&row.session, "account_day.session")?;
+    require_text(&row.account_id, 128, "account_day.account_id")?;
+    require_code(&row.market, &MARKETS, "account_day.market")?;
+    require_code(&row.currency, &CURRENCIES, "account_day.currency")?;
+    if row.scale > 18 {
+        return Err(invalid("account_day.scale", "must be 0..=18"));
+    }
+    require_text(&row.source, 128, "account_day.source")?;
+    require_instant(row.as_of_ns, "account_day.as_of_ns")?;
+    let written = match account_day(tx, &row.session, &row.account_id, &row.market)? {
+        Some(stored) if stored == *row => return Ok(Written::Unchanged),
+        Some(stored) if row.as_of_ns < stored.as_of_ns => {
+            return Err(invalid(
+                "account_day.as_of_ns",
+                "an earlier broker read cannot replace a later one",
+            ));
+        }
+        Some(_) => Written::Updated,
+        None => Written::Inserted,
+    };
+    tx.execute(
+        "INSERT INTO account_day
+           (session, account_id, market, currency, scale, total_eval_raw, cash_raw,
+            orderable_raw, realized_pnl_raw, fees_raw, tax_raw, nav_raw, source, as_of_ns)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ON CONFLICT (session, account_id, market) DO UPDATE SET
+           currency = excluded.currency, scale = excluded.scale,
+           total_eval_raw = excluded.total_eval_raw, cash_raw = excluded.cash_raw,
+           orderable_raw = excluded.orderable_raw, realized_pnl_raw = excluded.realized_pnl_raw,
+           fees_raw = excluded.fees_raw, tax_raw = excluded.tax_raw, nav_raw = excluded.nav_raw,
+           source = excluded.source, as_of_ns = excluded.as_of_ns",
+        params![
+            row.session,
+            row.account_id,
+            row.market,
+            row.currency,
+            row.scale,
+            row.total_eval_raw,
+            row.cash_raw,
+            row.orderable_raw,
+            row.realized_pnl_raw,
+            row.fees_raw,
+            row.tax_raw,
+            row.nav_raw,
+            row.source,
+            row.as_of_ns
+        ],
+    )?;
+    Ok(written)
+}
+
+/// The account's row of `session`, if any.
+///
+/// # Errors
+///
+/// [`DomainError::Sqlite`] when the row cannot be read.
+pub fn account_day(
+    conn: &Connection,
+    session: &str,
+    account_id: &str,
+    market: &str,
+) -> Result<Option<AccountDay>, DomainError> {
+    Ok(conn
+        .query_row(
+            "SELECT currency, scale, total_eval_raw, cash_raw, orderable_raw, realized_pnl_raw,
+                    fees_raw, tax_raw, nav_raw, source, as_of_ns
+               FROM account_day WHERE session = ?1 AND account_id = ?2 AND market = ?3",
+            params![session, account_id, market],
+            |sql| {
+                Ok(AccountDay {
+                    session: session.to_string(),
+                    account_id: account_id.to_string(),
+                    market: market.to_string(),
+                    currency: sql.get(0)?,
+                    scale: sql.get(1)?,
+                    total_eval_raw: sql.get(2)?,
+                    cash_raw: sql.get(3)?,
+                    orderable_raw: sql.get(4)?,
+                    realized_pnl_raw: sql.get(5)?,
+                    fees_raw: sql.get(6)?,
+                    tax_raw: sql.get(7)?,
+                    nav_raw: sql.get(8)?,
+                    source: sql.get(9)?,
+                    as_of_ns: sql.get(10)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+#[derive(Clone, Copy)]
+enum JsonKind {
+    Array,
+    Object,
+}
+
+fn require_json(value: &str, kind: JsonKind, field: &str) -> Result<(), DomainError> {
+    let parsed: serde_json::Value =
+        serde_json::from_str(value).map_err(|err| invalid(field, &err.to_string()))?;
+    match (kind, &parsed) {
+        (JsonKind::Array, serde_json::Value::Array(_))
+        | (JsonKind::Object, serde_json::Value::Object(_)) => Ok(()),
+        (JsonKind::Array, _) => Err(invalid(field, "must be a JSON array")),
+        (JsonKind::Object, _) => Err(invalid(field, "must be a JSON object")),
+    }
+}
+
+fn require_date(value: &str, field: &str) -> Result<(), DomainError> {
+    if chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").is_err() || value.len() != 10 {
+        return Err(invalid(field, "must be a YYYY-MM-DD date"));
+    }
+    Ok(())
+}
+
+fn require_code(value: &str, codes: &[&str], field: &str) -> Result<(), DomainError> {
+    if !codes.contains(&value) {
+        return Err(invalid(field, &format!("must be one of {codes:?}")));
+    }
+    Ok(())
+}
+
+fn require_text(value: &str, max: usize, field: &str) -> Result<(), DomainError> {
+    if value.trim().is_empty() {
+        return Err(invalid(field, "must not be blank"));
+    }
+    if value.chars().count() > max {
+        return Err(invalid(field, &format!("must be at most {max} characters")));
+    }
+    Ok(())
+}
+
+fn require_ppm(value: Option<u32>, field: &str) -> Result<(), DomainError> {
+    if value.is_some_and(|ppm| ppm > PPM_MAX) {
+        return Err(invalid(field, "must be 0..=1000000 ppm"));
+    }
+    Ok(())
+}
+
+fn require_instant(value: i64, field: &str) -> Result<(), DomainError> {
+    if value < 0 {
+        return Err(invalid(field, "must not be negative"));
+    }
+    Ok(())
+}
+
+fn invalid(field: &str, reason: &str) -> DomainError {
+    DomainError::InvalidField {
+        field: field.to_string(),
+        reason: reason.to_string(),
+    }
+}

@@ -68,6 +68,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::error::DomainError;
 
+pub mod day_records;
 pub mod ipc;
 pub mod migrate;
 pub mod registry;
@@ -260,6 +261,13 @@ pub const LOT_ACTIONS_DDL: &str = include_str!("../migrations/runtime_lot_action
 /// when — the link the candidate's own record has no field for.
 pub const CANDIDATE_SUPERSESSION_DDL: &str =
     include_str!("../migrations/candidate_supersession.sql");
+
+/// The day's records (`migrations/day_records.sql`, generation 29, FIX-1025 B6): the A/B
+/// candidates of a session with score, weights, indicators and scenario (`candidate_day`), the
+/// C/D names (`candidate_day_names`), why a lot moved (`lot_note`, append-only) and the broker's
+/// account at the close (`account_day`) — written by [`day_records`]. Not part of
+/// [`RUNTIME_DDL`] until generation 29 is the one the release opens.
+pub const DAY_RECORDS_DDL: &str = include_str!("../migrations/day_records.sql");
 
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
