@@ -2897,7 +2897,8 @@ fn account_model(
     let facts = home.and_then(|d| d.facts.as_ref());
     let exec = home.and_then(|d| d.exec.as_ref());
     let account_id = scope.account_id().unwrap_or_default().to_string();
-    // The account as the broker states it (FIX-1025 E5) — the screen's account truth.
+    // The account as the broker states it (FIX-1025 E5) — the screen's account truth, beside the
+    // selection's `broker` (the paper tab's broker fields, `insert_selection`).
     let mut files = read.files();
     match scope.account {
         Some((index, account)) => {
@@ -2909,14 +2910,14 @@ fn account_model(
                 &account.currency,
                 names,
             );
-            data.insert("broker".into(), broker);
-            data.insert("broker_blank_reason".into(), Value::Null);
+            data.insert("broker_book".into(), broker);
+            data.insert("broker_book_blank_reason".into(), Value::Null);
             files.push(file);
         }
         None => {
-            data.insert("broker".into(), Value::Null);
+            data.insert("broker_book".into(), Value::Null);
             data.insert(
-                "broker_blank_reason".into(),
+                "broker_book_blank_reason".into(),
                 json!(
                     scope
                         .account_reason

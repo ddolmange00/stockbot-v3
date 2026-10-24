@@ -70,11 +70,11 @@
   );
 
   const topic = $derived(market === 'KR' ? desk.runtimeAutoKr : desk.runtimeAutoUs);
-  /** 증권사가 적은 계좌(계좌 주제의 `broker`) — 없으면 null + 사유. `c` = 그 현금 · 총평가 블록. */
+  /** 증권사가 적은 계좌(계좌 주제의 `broker_book`) — 없으면 null + 사유. `c` = 그 현금 · 총평가 블록. */
   const brokerBook = $derived.by(() => {
     const a = (market === 'KR' ? desk.runtimeAccountKr : desk.runtimeAccountUs).env?.data ?? null;
     if (a === null) return { book: null, why: '계좌 주제를 받는 중' };
-    return { book: a.broker, why: a.broker ? a.broker.cash_blank_reason : a.broker_blank_reason };
+    return { book: a.broker_book, why: a.broker_book ? a.broker_book.cash_blank_reason : a.broker_book_blank_reason };
   });
   const c = $derived(brokerBook.book?.cash ?? null);
   const bk = $derived(brokerBook.book);

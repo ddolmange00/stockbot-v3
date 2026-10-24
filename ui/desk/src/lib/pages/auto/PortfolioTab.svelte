@@ -4,7 +4,7 @@
    * `ui.runtime_account.v1`(시장의 기본 계좌 = 배포가 선언한 모의 계좌, 정민님 2026-10-21 — Shadow 계좌 없음) + `ui.runtime_health.v1`
    * (전략 패키지). 장부 원문 · 브로커 쪽은 아래 PaperTab 이 같은 계좌로 그린다. 통화는 시장별로 — [합산]은 서버의 표시용 원화 환산(`combined`, 시장 띠의 USD/KRW,
    * 사이징에 쓰지 않음)을 그대로 보인다. 맨 위 계좌 판독은 증권사 그대로(FIX-1025 E5 — 계좌 주제의 `broker`: 총평가금액 · 예수금 ·
-   * 주문가능현금 · 그날 수수료 · 매수 · 매도 금액, execd 가 게시한 잔고 응답) — 화면은 더하거나 나누지 않고, 러너 장부는 계좌 진실로
+   * 주문가능현금 · 그날 수수료 · 매수 · 매도 금액, `broker_book` — execd 가 게시한 잔고 응답) — 화면은 더하거나 나누지 않고, 러너 장부는 계좌 진실로
    * 쓰지 않는다. 계좌 주제의 스냅샷이 바뀌면 다시 읽는다. 측정 전용이던 자산 곡선(P2) · 성과 귀속(P6) · 계약 공백 줄은
    * FIX-1025 E8 로 지웠다.
    * 보유 · 주문은 계좌마다 표 하나(정민님 10-22 — 셋으로 나뉘어 같은 종목을 되풀이하던 보유 · 보유 로트 · 보유별 강약을 합침): 로트 한 줄에
@@ -206,7 +206,7 @@
         {#snippet skeleton()}<SkLines lines={1} />{/snippet}
         {#snippet children(acc)}
           {@const src = sourceLine(acc.data.runtime_source)}
-          {@const bk = acc.data.broker}
+          {@const bk = acc.data.broker_book}
           {#if bk && bk.cash}
             <!-- 계좌 = 증권사 그대로(FIX-1025 E5, 정민님 10-25) — 화면은 더하거나 나누지 않는다. 러너 장부는 계좌 진실로 쓰지 않는다. -->
             {@const c = bk.cash}
@@ -232,7 +232,7 @@
             </div>
             {#if src.tone !== 'ok'}<span class="aside" use:tip={src.tip}>{src.text}</span>{/if}
           {:else}
-            <Absent what="증권사 계좌" reason={[bk ? bk.cash_blank_reason : acc.data.broker_blank_reason, `원천 ${src.text}`].filter(Boolean).join(' · ')} short={absentShort(acc.data.runtime_source)} />
+            <Absent what="증권사 계좌" reason={[bk ? bk.cash_blank_reason : acc.data.broker_book_blank_reason, `원천 ${src.text}`].filter(Boolean).join(' · ')} short={absentShort(acc.data.runtime_source)} />
           {/if}
         {/snippet}
       </TopicBody>

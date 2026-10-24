@@ -1621,9 +1621,9 @@ export interface BrokerBook {
 export interface RuntimeAccountData {
   market: RuntimeMarket;
   runtime_source: RuntimeSource;
-  /** 증권사가 적은 계좌(화면의 계좌 진실) — 없으면 null + `broker_blank_reason`. 옛 서버는 null + 사유. */
-  broker: BrokerBook | null;
-  broker_blank_reason: string | null;
+  /** 증권사가 적은 계좌(화면의 계좌 진실, 서버 `broker_book`) — 없으면 null + `broker_book_blank_reason`. 옛 서버는 null + 사유. */
+  broker_book: BrokerBook | null;
+  broker_book_blank_reason: string | null;
   account: RuntimeAccount | null;
   account_blank_reason: string | null;
   control: RuntimeControl | null;
@@ -1746,17 +1746,17 @@ function parseBrokerBookOf(value: unknown, path: string, defects: RowDefect[]): 
   };
 }
 
-/** 계좌 모델의 `broker` 블록 — 형식이 어긋나도 계좌 모델 자체는 살리고 사유를 남긴다. 옛 서버(블록 없음)는 null + 사유. */
-function parseBrokerBook(o: Obj, path: string, defects: RowDefect[]): { broker: BrokerBook | null; broker_blank_reason: string | null } {
-  const why = strOrNull(opt(o, 'broker_blank_reason') ?? null, `${path}.broker_blank_reason`);
-  if (!Object.prototype.hasOwnProperty.call(o, 'broker')) return { broker: null, broker_blank_reason: why ?? '서버가 증권사 계좌 블록을 싣지 않음 — 이 데스크보다 옛 서버' };
-  const raw = o.broker;
-  if (raw === null) return { broker: null, broker_blank_reason: why ?? '증권사 계좌 블록이 비었는데 서버가 사유를 싣지 않음' };
+/** 계좌 모델의 `broker_book` 블록 — 형식이 어긋나도 계좌 모델 자체는 살리고 사유를 남긴다. 옛 서버(블록 없음)는 null + 사유. */
+function parseBrokerBook(o: Obj, path: string, defects: RowDefect[]): { broker_book: BrokerBook | null; broker_book_blank_reason: string | null } {
+  const why = strOrNull(opt(o, 'broker_book_blank_reason') ?? null, `${path}.broker_book_blank_reason`);
+  if (!Object.prototype.hasOwnProperty.call(o, 'broker_book')) return { broker_book: null, broker_book_blank_reason: why ?? '서버가 증권사 계좌 블록을 싣지 않음 — 이 데스크보다 옛 서버' };
+  const raw = o.broker_book;
+  if (raw === null) return { broker_book: null, broker_book_blank_reason: why ?? '증권사 계좌 블록이 비었는데 서버가 사유를 싣지 않음' };
   try {
-    return { broker: parseBrokerBookOf(raw, `${path}.broker`, defects), broker_blank_reason: null };
+    return { broker_book: parseBrokerBookOf(raw, `${path}.broker_book`, defects), broker_book_blank_reason: null };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    return { broker: null, broker_blank_reason: `증권사 계좌 블록의 형식이 어긋남 — ${msg}` };
+    return { broker_book: null, broker_book_blank_reason: `증권사 계좌 블록의 형식이 어긋남 — ${msg}` };
   }
 }
 

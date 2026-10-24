@@ -1,6 +1,6 @@
 //! The account as the broker states it (FIX-1025 E5, 정민님 2026-10-25 "보유 포지션 평단, 개수,
-//! 현재가, 수익률, 평가금, 전체 시드 정확하게 불러와서 … 수수료도"): the `broker` block of
-//! `ui.runtime_account.v1`, built on the importer tick from one small file — execd's
+//! 현재가, 수익률, 평가금, 전체 시드 정확하게 불러와서 … 수수료도"): the `broker_book` block of
+//! `ui.runtime_account.v1` (beside the selection's `broker`, the paper tab's fields), built on the importer tick from one small file — execd's
 //! `paper_venue_status.json` (`venues[].broker_cash`, the cash observation execd last published
 //! to the runner, rewritten on every broker read).
 //!
@@ -38,7 +38,7 @@ const HOLDING_FIELDS: [&str; 8] = [
     "orderable_qty",
 ];
 
-/// The `broker` block of `account_id` (deployment `index`), and execd's status file as a source.
+/// The `broker_book` block of `account_id` (deployment `index`), and execd's status file as a source.
 pub fn block(
     read: &RuntimeRead,
     index: usize,

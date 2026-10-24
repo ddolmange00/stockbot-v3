@@ -270,7 +270,7 @@ describe('화면 계산 — 표기와 배치만', () => {
   });
 });
 
-describe('ui.runtime_account.v1 broker — 계좌 = 증권사 그대로(FIX-1025 E5)', () => {
+describe('ui.runtime_account.v1 broker_book — 계좌 = 증권사 그대로(FIX-1025 E5)', () => {
   const book = (over: Loose = {}): Loose => ({
     account_id: 'KR_PAPER',
     currency: 'KRW',
@@ -302,9 +302,9 @@ describe('ui.runtime_account.v1 broker — 계좌 = 증권사 그대로(FIX-1025
 
   it('증권사 값은 글자 그대로 · 빈 칸은 null + 그 칸의 사유(0 아님)', () => {
     const env = raw('runtimeAccountKr');
-    env.data.broker = book();
-    env.data.broker_blank_reason = null;
-    const b = parseRuntimeAccount(env).data.broker!;
+    env.data.broker_book = book();
+    env.data.broker_book_blank_reason = null;
+    const b = parseRuntimeAccount(env).data.broker_book!;
     expect(b.cash?.deposit).toBe('1000000');
     expect(b.cash?.total_eval).toBeNull();
     expect(b.cash?.total_eval_blank_reason).toContain('통화 미확인');
@@ -316,18 +316,18 @@ describe('ui.runtime_account.v1 broker — 계좌 = 증권사 그대로(FIX-1025
 
   it('옛 서버(블록 없음) · 빈 블록 · 형식 어긋남 — 계좌 모델은 살리고 사유', () => {
     const old = raw('runtimeAccountKr');
-    delete old.data.broker;
-    delete old.data.broker_blank_reason;
-    expect(parseRuntimeAccount(old).data.broker_blank_reason).toContain('옛 서버');
+    delete old.data.broker_book;
+    delete old.data.broker_book_blank_reason;
+    expect(parseRuntimeAccount(old).data.broker_book_blank_reason).toContain('옛 서버');
     const empty = raw('runtimeAccountKr');
-    empty.data.broker = null;
-    empty.data.broker_blank_reason = '집행기 모의 거래처 상태 없음';
-    expect(parseRuntimeAccount(empty).data).toMatchObject({ broker: null, broker_blank_reason: '집행기 모의 거래처 상태 없음' });
+    empty.data.broker_book = null;
+    empty.data.broker_book_blank_reason = '집행기 모의 거래처 상태 없음';
+    expect(parseRuntimeAccount(empty).data).toMatchObject({ broker_book: null, broker_book_blank_reason: '집행기 모의 거래처 상태 없음' });
     const bad = raw('runtimeAccountKr');
-    bad.data.broker = book({ day: null });
-    bad.data.broker_blank_reason = null;
+    bad.data.broker_book = book({ day: null });
+    bad.data.broker_book_blank_reason = null;
     const d = parseRuntimeAccount(bad).data;
-    expect(d.broker).toBeNull();
-    expect(d.broker_blank_reason).toContain('형식이 어긋남');
+    expect(d.broker_book).toBeNull();
+    expect(d.broker_book_blank_reason).toContain('형식이 어긋남');
   });
 });
