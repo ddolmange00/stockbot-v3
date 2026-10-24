@@ -900,7 +900,9 @@ pub struct BrokerCashObservation {
 /// admits an account's new risk (D2, [`BrokerReadStatus::fresh_at`]): both
 /// read, neither latest attempt failed, the older of the two no older than the
 /// venue's freshness bound (`fresh_until_ns`). A sell never reads it: its cap
-/// is the broker's 주문가능수량 ([`BrokerHoldingFacts::orderable_qty`]).
+/// is the broker's holding of the pair less the pair's other lots, while an
+/// answer states it ([`BrokerBalanceFacts::holding_qty`], FIX-1025 A10 — the
+/// runner's sell ceiling).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrokerReadStatus {

@@ -195,3 +195,12 @@ kind = "refuse"
 severity = "notice"
 measure = ["ops_alert"]
 family = "refusal"
+
+[[reason]]
+code = "BROKER_HOLDING_SHORT"
+ko = "증권사 잔고에 이 보유분 몫의 주식이 없어 매도 보류 — 있는 만큼은 판다"
+detail = "매도는 증권사 잔고가 말하는 보유 수량에서 같은 종목 다른 보유분의 장부 몫을 뺀 만큼을 넘지 않는다(신선한 잔고 답이 수량을 말할 때만). 하나도 없으면 그 매도는 보류하고, 일부만 있으면 그만큼만 판다"
+kind = "wait"
+severity = "warn"
+measure = ["pm_events", "ops_alert"]
+family = "truth"

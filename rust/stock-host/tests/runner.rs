@@ -5134,6 +5134,95 @@ fn stale_broker_reads_hold_new_risk_and_never_the_paper_lots_protective_exit() {
     assert_eq!(modes, ["PAPER SELL", "SHADOW SELL"], "handed to execd");
 }
 
+/// FIX-1025 A10 (정민님 2026-10-25: the broker's holding is the answer): the paper account's
+/// fresh balance holds 40 of the lot's 61 ledger shares — the stop touched, the paper lot's
+/// protective exit asks for the 40 the broker holds, never the ledger's 61; the Shadow lot,
+/// with no broker, sells its own.
+#[test]
+fn a_paper_lots_protective_exit_sells_no_more_than_the_broker_holds() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_trigger(&mut rig, Some(Quality::Healthy));
+    rig.pump(trigger_at() + 100 * MS);
+    let mut broker = PaperBroker(stock_host::execution::BrokerSubmitOutcome::Accepted {
+        broker_order_id: stock_position::OrderId::new("0000032371").unwrap(),
+        msg_cd: "40600000".to_owned(),
+        broker_org_no: Some("00950".to_owned()),
+    });
+    drive_paper(
+        &mut rig,
+        &paper_entry(),
+        &mut broker,
+        trigger_at() + 200 * MS,
+    );
+    let filled_at = trigger_at() + 300 * MS;
+    rig.execd()
+        .intake_execution(
+            "kis-paper-notice-1",
+            &paper_entry(),
+            stock_execution::OrderEvent::Fill {
+                fill_id: FillId::new("kis-paper:F-IN").unwrap(),
+                qty: qty(SHARES),
+                price: price(10_560),
+                fee: Money::new(10, 0).unwrap(),
+            },
+            time(filled_at),
+            CrashPoint::None,
+        )
+        .expect("the paper fill");
+    rig.pump(filled_at);
+    rig.drive(
+        &shadow_entry(),
+        &mut ScriptAdapter::filling_at("F-IN", 10_560, 10),
+        filled_at + 100 * MS,
+    );
+    rig.tick(day(9, 15, 2));
+    assert_eq!(rig.entry(), Some(EntryState::Active));
+
+    let breach_at = day(9, 20, 1);
+    let mut cash = paper_cash(Quality::Healthy, breach_at - NS, Some(Some(1)));
+    let balance = cash.balance.as_mut().expect("the balance");
+    balance.holdings.push(stock_host::execution::BrokerHoldingFacts {
+        symbol: "005930".to_owned(),
+        instrument_id: Some(INSTRUMENT.to_owned()),
+        qty: Some(40),
+        orderable_qty: Some(40),
+        avg_price: Some("10560".to_owned()),
+        price: None,
+        purchase_amount: None,
+        eval_amount: None,
+        pnl: None,
+        pnl_rate_pct: None,
+    });
+    let as_of = balance.as_of_ns;
+    cash.reads = Some(stock_host::execution::BrokerReadStatus::new(
+        Some(as_of),
+        Some(as_of),
+        true,
+        30 * NS,
+    ));
+    rig.send_cash(cash);
+    let breach = rig.tick(breach_at);
+    assert!(
+        !breach.account_not_ready.contains_key(PAPER),
+        "fresh reads: {breach:?}"
+    );
+    let lot = stock_host::composition::plan::entry_lot_id(&candidate(), trigger_at());
+    let admitted = &breach.receipt.as_ref().expect("committed").admitted;
+    assert!(
+        admitted
+            .iter()
+            .any(|id| id.starts_with(&format!("pm:{lot}#{PAPER}:"))),
+        "the paper lot's exit goes out: {admitted:?}"
+    );
+    rig.pump(breach_at + 100 * MS);
+    let sold = rig.execd_strings(
+        "SELECT execution_mode || ' ' || qty_raw FROM orders          WHERE intent_id LIKE 'pm:%' AND side='SELL' ORDER BY execution_mode",
+    );
+    assert_eq!(sold[0], "PAPER 40", "the broker's holding, not the ledger's {SHARES}: {sold:?}");
+    assert_eq!(sold.len(), 2, "{sold:?}");
+}
+
 // ── a paper ledger opened by the broker's cash (`plan/LIVE.md` LIVE-13 U5c) ──
 
 use stock_host::execution::{BrokerBalanceFacts, BrokerCashObservation};

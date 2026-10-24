@@ -882,6 +882,12 @@ pub enum HoldReason {
     /// a bonus issue's new shares arrive weeks after its ex-date).
     #[serde(rename = "CORPORATE_ACTION_PENDING")]
     CorporateActionPending,
+    /// A sell held because the broker's holding of the pair, less the pair's other lots'
+    /// ledgers, is none of the lot's shares (FIX-1025 A10, 정민님 2026-10-25: the broker's
+    /// holding is the answer) — a sell never asks for shares the broker does not hold; a
+    /// holding short of the ledger but above none is sold, at the holding.
+    #[serde(rename = "BROKER_HOLDING_SHORT")]
+    BrokerHoldingShort,
     /// A price the lot's basis cannot explain: its session opened before a capital
     /// action reached the lot (LIVE-12 3b) — outside KRX's daily limit of the prior
     /// close, the broker holding a plain ratio of the lot's shares, or a US gap shaped
@@ -1055,7 +1061,7 @@ pub enum HoldReason {
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 39] = [
+    pub const ALL: [HoldReason; 40] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -1068,6 +1074,7 @@ impl HoldReason {
         HoldReason::Draining,
         HoldReason::CorporateActionRefused,
         HoldReason::CorporateActionPending,
+        HoldReason::BrokerHoldingShort,
         HoldReason::CorporateActionSuspected,
         HoldReason::LedgerBehind,
         HoldReason::ReissueBackoff,
@@ -1112,6 +1119,7 @@ impl HoldReason {
             HoldReason::Draining => "DRAINING",
             HoldReason::CorporateActionRefused => "CORPORATE_ACTION_REFUSED",
             HoldReason::CorporateActionPending => "CORPORATE_ACTION_PENDING",
+            HoldReason::BrokerHoldingShort => "BROKER_HOLDING_SHORT",
             HoldReason::CorporateActionSuspected => "CORPORATE_ACTION_SUSPECTED",
             HoldReason::LedgerBehind => "LEDGER_BEHIND",
             HoldReason::ReissueBackoff => "REISSUE_BACKOFF",
@@ -1729,7 +1737,9 @@ pub struct AccountGates {
     /// LIVE-12): the broker's holding. Absent = no ceiling beyond the ledger. For a lot frozen
     /// on a contradiction (G3 8th F-A, safety recheck MED 2 and 3), also the broker's holding
     /// less the pair's other open lots' ledgers — from an answer observed since the freeze and
-    /// still valid only.
+    /// still valid only. For every lot (FIX-1025 A10), the broker's holding of the pair less
+    /// the other lots' ledgers, from a valid answer that states it; a sell at none of it is
+    /// held [`HoldReason::BrokerHoldingShort`].
     pub sell_ceilings: BTreeMap<String, Qty>,
     /// Lot id -> why a frozen lot's sell is capped at its ledger alone: no broker holding
     /// observed since the freeze and still valid (G3 8th safety recheck MED 3, lead 10-19). A
@@ -9193,18 +9203,30 @@ fn emit_exit(
         .map_or(i64::MAX, |ceiling| ceiling.raw());
     if ledger > 0 && ceiling <= 0 {
         // G3 8th audit A-1 F-A: a frozen lot's protective sell, the broker holding none of it.
+        let provisional = lot
+            .state
+            .rebases()
+            .iter()
+            .any(|r| r.status == stock_position::RebaseStatus::Provisional);
         let (reason, detail) = if lot.memory.contradicted {
             (
                 HoldReason::LotContradiction,
-                "the broker holds none of the shares the frozen books state",
+                "the broker holds none of the shares the frozen books state".to_owned(),
+            )
+        } else if provisional {
+            (
+                HoldReason::CorporateActionPending,
+                "the broker has not delivered the shares the capital action expects".to_owned(),
             )
         } else {
             (
-                HoldReason::CorporateActionPending,
-                "the broker has not delivered the shares the capital action expects",
+                HoldReason::BrokerHoldingShort,
+                format!(
+                    "the broker holds none of the lot's {ledger} ledger shares beyond the pair's other lots"
+                ),
             )
         };
-        hold_with(work, lot, decision.cause, reason, Some(detail.into()));
+        hold_with(work, lot, decision.cause, reason, Some(detail));
         return Ok(());
     }
     let qty = Qty::new(sell.qty.raw().min(ledger).min(ceiling), sell.qty.scale())?;
