@@ -394,12 +394,15 @@ $liveText = if ($liveVenues.Count) {
         $caps = $_.caps
         $capText = if ($caps -and $null -ne $caps.per_order_raw) { '1회 상한 raw {0} · 하루 상한 raw {1}' -f $caps.per_order_raw, $caps.daily_raw }
                    elseif ($caps -and $caps.refused_code) { '상한 못 셈 ' + $caps.refused_code } else { '상한 없음' }
-        '{0} {1} {2} 켜기 {3} · {4}' -f $_.account_id, $_.state, $_.reason_code, $_.approval, $capText
+        $blockers = @(@($_.on_blockers) | Where-Object { $_ })
+        $blockText = if ($blockers.Count) { '켜기 차단 ' + ($blockers -join ',') } else { '켜기 차단 없음' }
+        '{0} {1} {2} 켜기 {3} · {4} · {5}' -f $_.account_id, $_.state, $_.reason_code, $_.approval, $blockText, $capText
     }) -join ' / '
 } elseif (Json-Unread $liveFile) { Json-Unread $liveFile } else { '상태 파일 없음' }
-$m5b = '선언 {0}개{1} · stock-execd-live {2} · 예약 작업 {3} · {4}' -f $liveDecl.Count,
+$liveOn = @($liveVenues | Where-Object { [string]$_.approval -eq 'ON' }).Count
+$m5b = '선언 {0}개{1} · stock-execd-live {2} · 예약 작업 {3} · 켜짐 {4}/{5} · {6}' -f $liveDecl.Count,
     $(if ($sameUser) { '(같은 사용자)' } else { '' }), (Count-Proc 'stock-execd-live.exe'),
-    $(if ($liveTask) { [string]$liveTask.State } else { '없음' }), $liveText
+    $(if ($liveTask) { [string]$liveTask.State } else { '없음' }), $liveOn, $liveVenues.Count, $liveText
 $v5b = if ($liveDecl.Count -eq 0) { $PASS }
        elseif ($sameUser -and $liveTaskOn) { $FAIL }
        elseif (-not $started) { $DOWN }
@@ -407,7 +410,7 @@ $v5b = if ($liveDecl.Count -eq 0) { $PASS }
        elseif ($liveVenues.Count -eq 0) { $UNKNOWN }
        elseif (@($liveVenues | Where-Object { $_.state -ne 'ENABLED' }).Count -gt 0) { $FAIL }
        else { $PASS }
-Add-Row '5b' '실거래(토스) 집행' $v5b $m5b '선언 없으면 합격 · 선언 있으면 h 뒤 stock-execd-live 1 · 같은 사용자면 옛 예약 작업 없음 또는 사용 안 함 · 계좌마다 ENABLED(켜기는 OFF 가 기본 — 켜기는 데스크에서 정민님이) · DISABLED 면 그 사유 코드가 불합격 사유'
+Add-Row '5b' '실거래(토스) 집행' $v5b $m5b '선언 없으면 합격 · 선언 있으면 h 뒤 stock-execd-live 1 · 같은 사용자면 옛 예약 작업 없음 또는 사용 안 함 · 계좌마다 ENABLED(켜기는 OFF 가 기본 — 설치 직후 켜짐 0, 켜기는 데스크에서 정민님이; 켜기 차단 = 켜기 전에 풀려야 할 조건) · DISABLED 면 그 사유 코드가 불합격 사유'
 
 # ── 6·7·11 share sla.json ───────────────────────────────────────────────────
 
