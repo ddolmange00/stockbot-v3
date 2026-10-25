@@ -285,7 +285,16 @@ pub fn gate_names(conn: &Connection, since_ns: i64) -> Result<Vec<GateName>, Dom
 }
 
 /// `alert_event.kind` codes.
-pub const ALERT_EVENT_KINDS: [&str; 3] = ["CANDIDATE_ARMED", "SCENARIO_REVISED", "JUNK_HEALTH"];
+pub const ALERT_EVENT_KINDS: [&str; 4] = [
+    "CANDIDATE_ARMED",
+    "SCENARIO_REVISED",
+    "JUNK_HEALTH",
+    ALERT_LIVE_APPROVAL_KIND,
+];
+/// A live account's ON or OFF the runtime accepted (F25 LIVE-5): written with the runtime's
+/// receipt of the `LIVE_ENABLE` / `LIVE_DISABLE`, subject = the account, code = `ON` / `OFF`,
+/// `detail_json` its provenance.
+pub const ALERT_LIVE_APPROVAL_KIND: &str = "LIVE_APPROVAL_CHANGED";
 /// The kind whose one row a session holds, rewritten when it moves (the junk census).
 pub const ALERT_CENSUS_KIND: &str = "JUNK_HEALTH";
 

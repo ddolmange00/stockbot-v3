@@ -495,6 +495,7 @@ fn live_terms_of(entry: &Value) -> Result<crate::live_on::LiveDeclared, String> 
         venue: decl.venue,
         declaration_sha256,
         cash_validity_ns,
+        market: decl.market,
     })
 }
 

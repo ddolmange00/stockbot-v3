@@ -103,6 +103,8 @@
   }
 
   function who(row: AlertRow): string {
+    // 실거래 켜짐 · 꺼짐은 종목이 아니라 계좌의 일.
+    if (row.kind === 'LIVE_APPROVAL_CHANGED' && row.account_id) return `계좌 ${row.account_id}`;
     const parts = [row.name, row.symbol].filter((v): v is string => v !== null);
     return parts.length ? parts.join(' ') : `종목 기호 없음 — ${reasonText(row.why.symbol ?? null)}`;
   }

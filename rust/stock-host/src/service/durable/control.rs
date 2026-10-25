@@ -76,6 +76,67 @@ pub(crate) fn account_control(
     account(conn, &id)
 }
 
+/// The alert row of an accepted `LIVE_ENABLE` / `LIVE_DISABLE` (F25 LIVE-5,
+/// `alert_event` [`ALERT_LIVE_APPROVAL_KIND`]): subject the account, code `ON` / `OFF`, at the
+/// receipt's instant, in the account's market — both markets for an OFF of an account this
+/// runtime declares no longer — and its provenance in `detail_json`: the command id, the
+/// operator SID the OS stated (`actor_auth`), the command's actor, the sha256 of the request as
+/// stored beside this receipt (`human_runtime_receipts.request_json`), the venue and, for an ON,
+/// the declaration it was given for. Any other receipt writes nothing.
+fn live_approval_alert(
+    tx: &rusqlite::Transaction<'_>,
+    request: &HumanRequest,
+    receipt: &HumanReceipt,
+    live: Option<&stock_runtime::human::LiveOn>,
+) -> std::result::Result<(), DomainError> {
+    use sha2::{Digest, Sha256};
+    use stock_domain::sqlite::day_records::{self, ALERT_LIVE_APPROVAL_KIND, AlertEvent};
+    let (code, venue, declaration) = match &receipt.result {
+        Ok(HumanEffect::LiveEnable {
+            venue,
+            declaration_sha256,
+        }) => ("ON", venue, Some(declaration_sha256)),
+        Ok(HumanEffect::LiveDisable { venue }) => ("OFF", venue, None),
+        _ => return Ok(()),
+    };
+    let detail = serde_json::json!({
+        "command_id": request.command.command_id().as_str(),
+        "operator_sid": request.evidence.actor_auth().map(|auth| auth.principal()),
+        "actor": request.command.actor().as_str(),
+        "request_sha256": hex::encode(Sha256::digest(json(request)?.as_bytes())),
+        "venue": venue,
+        "declaration_sha256": declaration,
+        "market_declared": live.is_some(),
+    })
+    .to_string();
+    let markets = match live {
+        Some(live) => vec![live.market],
+        None => vec![
+            stock_domain::market::MarketId::Kr,
+            stock_domain::market::MarketId::Us,
+        ],
+    };
+    for market in markets {
+        let session =
+            crate::surface_http::runtime::local_date(market.code(), receipt.evaluated_at_ns)
+                .ok_or_else(|| invalid("the receipt's instant has no market-local date"))?;
+        day_records::write_alert_event(
+            tx,
+            &AlertEvent {
+                market: market.code().to_owned(),
+                kind: ALERT_LIVE_APPROVAL_KIND.to_owned(),
+                subject: request.account.as_str().to_owned(),
+                symbol: None,
+                session,
+                at_ns: receipt.evaluated_at_ns,
+                code: code.to_owned(),
+                detail_json: detail.clone(),
+            },
+        )?;
+    }
+    Ok(())
+}
+
 fn account(
     conn: &Connection,
     id: &AccountId,
@@ -498,6 +559,9 @@ impl DurableExecution {
                 receipt.control_after=Some(control);
             }
             tx.execute("INSERT INTO human_runtime_receipts VALUES (?1,?2,?3,?4)",params![id,request.account.as_str(),json(request)?,json(&receipt)?])?;
+            // F25 LIVE-5: an accepted ON or OFF is an alert row, in the transaction of the receipt
+            // the live execd's approval reader requires of an ON.
+            live_approval_alert(tx,request,&receipt,live)?;
             if let Ok(HumanEffect::Handoff(handoff))=&receipt.result {
                 tx.execute("INSERT INTO human_execution_handoffs(command_id,account_id,handoff_json) VALUES (?1,?2,?3)",params![id,request.account.as_str(),json(handoff)?])?;
             }

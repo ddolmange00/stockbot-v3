@@ -396,6 +396,7 @@ fn live_enable_and_disable_write_the_approval_rows_execd_reads() {
             venue: "TOSS".to_owned(),
             declaration_sha256: digest.clone(),
             cash_validity_ns: 60_000_000_000,
+            market: stock_domain::market::MarketId::Kr,
         },
     )]);
     let status_dir = temp.0.join("live-execd");
@@ -546,6 +547,42 @@ fn live_enable_and_disable_write_the_approval_rows_execd_reads() {
     );
     assert_eq!(rows(), 2);
     assert!(!reader(&digest), "OFF");
+    // F25 LIVE-5: each accepted ON and OFF is an alert row in the account's market, written with
+    // the runtime's receipt, its provenance beside it; the refused ONs wrote none.
+    let alerts: Vec<(String, String, String, i64, String)> = {
+        let conn = temp.db("runtime.sqlite");
+        let mut stmt = conn
+            .prepare(
+                "SELECT market, subject, code, at_ns, detail_json FROM alert_event \
+                 WHERE kind = 'LIVE_APPROVAL_CHANGED' ORDER BY at_ns",
+            )
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+    assert_eq!(
+        alerts
+            .iter()
+            .map(|(market, subject, code, at, _)| (market.as_str(), subject.as_str(), code.as_str(), *at))
+            .collect::<Vec<_>>(),
+        [
+            ("KR", "KR", "ON", on.evaluated_at_ns),
+            ("KR", "KR", "OFF", off.evaluated_at_ns)
+        ]
+    );
+    let on_detail: serde_json::Value = serde_json::from_str(&alerts[0].4).unwrap();
+    assert_eq!(on_detail["command_id"], "on");
+    assert_eq!(on_detail["operator_sid"], auth().principal());
+    assert_eq!(on_detail["declaration_sha256"], digest.as_str());
+    assert_eq!(on_detail["venue"], "TOSS");
+    assert_eq!(on_detail["request_sha256"].as_str().map(str::len), Some(64));
+    let off_detail: serde_json::Value = serde_json::from_str(&alerts[1].4).unwrap();
+    assert_eq!(off_detail["command_id"], "off");
+    assert!(off_detail["declaration_sha256"].is_null());
     // Neither moved an account control row.
     assert_eq!(
         count(&temp.db("runtime.sqlite"), "human_account_control"),
@@ -569,6 +606,7 @@ fn a_second_on_for_the_same_declaration_is_refused_and_a_changed_one_re_approves
                 venue: "TOSS".to_owned(),
                 declaration_sha256: digest.to_owned(),
                 cash_validity_ns: 60_000_000_000,
+                market: stock_domain::market::MarketId::Kr,
             },
         )]);
     };

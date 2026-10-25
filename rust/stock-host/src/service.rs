@@ -1242,6 +1242,7 @@ impl HostService {
         Some(stock_runtime::human::LiveOn {
             venue: declared.venue.clone(),
             declaration_sha256: declared.declaration_sha256.clone(),
+            market: declared.market,
             // An ON already in force for this declaration first, then the live execd's status.
             refused: enable
                 .then(|| {

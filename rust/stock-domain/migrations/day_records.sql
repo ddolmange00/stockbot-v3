@@ -108,14 +108,18 @@ CREATE INDEX IF NOT EXISTS candidate_day_gate_by_instant ON candidate_day_gate (
 -- candidate, code = the playbook, detail_json {revision, words}); and the
 -- junk filter's census of a session (JUNK_HEALTH, subject = market:session,
 -- code = OK or the leading cause, detail_json the counts — the one row of its
--- session, rewritten at at_ns when the census moves). Everything else the
+-- session, rewritten at at_ns when the census moves); and a live account's ON or
+-- OFF the runtime accepted (LIVE_APPROVAL_CHANGED, F25 LIVE-5: subject = the account, code =
+-- ON or OFF, detail_json its provenance - command_id, operator_sid, request_sha256, venue and,
+-- for an ON, declaration_sha256 - written in the transaction that stores the runtime's
+-- receipt, the record the live execd's approval reader requires). Everything else the
 -- alert centre shows is a fact already kept (orders, fills, lot notes, hold
 -- records, candidate closes). Written in the tick's own commit, once per
 -- instant; kept seven days (the alert window), pruned at a market's close.
 CREATE TABLE IF NOT EXISTS alert_event (
   market      TEXT    NOT NULL CHECK (market IN ('KR', 'US')),
   kind        TEXT    NOT NULL CHECK (kind IN ('CANDIDATE_ARMED', 'SCENARIO_REVISED',
-                                               'JUNK_HEALTH')),
+                                               'JUNK_HEALTH', 'LIVE_APPROVAL_CHANGED')),
   subject     TEXT    NOT NULL CHECK (length(subject) BETWEEN 1 AND 512),
   symbol      TEXT    CHECK (symbol IS NULL OR length(symbol) BETWEEN 1 AND 32),
   session     TEXT    NOT NULL CHECK (session GLOB

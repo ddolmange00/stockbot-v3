@@ -1196,6 +1196,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                                 cash_validity_ns: i64::try_from(live.cash_validity_ms)
                                     .ok()?
                                     .checked_mul(1_000_000)?,
+                                market: live.market,
                             };
                             Some((live.account_id.clone(), declared))
                         }),

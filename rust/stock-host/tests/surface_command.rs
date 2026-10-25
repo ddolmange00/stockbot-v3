@@ -2073,6 +2073,7 @@ async fn a_lots_stop_raise_goes_to_its_order_account_with_its_new_stop_alone() {
         venue: "TOSS".into(),
         declaration_sha256: "b".repeat(64),
         cash_validity_ns: 60_000_000_000,
+        market: stock_domain::market::MarketId::Kr,
     };
     let running = serve_with(&fx, live_config(&fx, &terms), Ok(PRINCIPAL)).await;
     let addr = running.addr;
@@ -2142,6 +2143,7 @@ async fn a_persons_cancel_and_correction_are_risk_increases_on_their_order_accou
         venue: "TOSS".into(),
         declaration_sha256: "b".repeat(64),
         cash_validity_ns: 60_000_000_000,
+        market: stock_domain::market::MarketId::Kr,
     };
     let order = |id: &str, kind: &str, revision: u64, payload: Option<Value>| {
         let mut body = json!({
@@ -2328,6 +2330,7 @@ async fn a_persons_entry_and_add_are_risk_increases_on_their_order_account() {
         venue: "TOSS".into(),
         declaration_sha256: "b".repeat(64),
         cash_validity_ns: 60_000_000_000,
+        market: stock_domain::market::MarketId::Kr,
     };
     let entry = |id: &str, revision: u64, payload: Value| {
         json!({
@@ -2516,6 +2519,7 @@ async fn a_persons_reduce_and_exit_pass_a_kill_a_moved_revision_and_the_health()
         venue: "TOSS".into(),
         declaration_sha256: "b".repeat(64),
         cash_validity_ns: 60_000_000_000,
+        market: stock_domain::market::MarketId::Kr,
     };
     let sell = |id: &str, kind: &str, payload: Option<Value>| {
         let mut body = json!({
@@ -2678,6 +2682,7 @@ async fn a_lots_take_profit_line_is_a_brake_on_its_order_account() {
         venue: "TOSS".into(),
         declaration_sha256: "b".repeat(64),
         cash_validity_ns: 60_000_000_000,
+        market: stock_domain::market::MarketId::Kr,
     };
     let running = serve_with(&fx, live_config(&fx, &terms), Ok(PRINCIPAL)).await;
     let addr = running.addr;
@@ -2739,6 +2744,7 @@ async fn a_lots_ticket_lines_are_one_idempotent_batch_on_its_order_account() {
         venue: "TOSS".into(),
         declaration_sha256: "b".repeat(64),
         cash_validity_ns: 60_000_000_000,
+        market: stock_domain::market::MarketId::Kr,
     };
     let running = serve_with(&fx, live_config(&fx, &terms), Ok(PRINCIPAL)).await;
     let addr = running.addr;
@@ -2844,6 +2850,7 @@ async fn a_live_account_is_turned_on_only_while_its_execd_allows_it_and_off_alwa
         venue: "TOSS".into(),
         declaration_sha256: "b".repeat(64),
         cash_validity_ns: 60_000_000_000,
+        market: stock_domain::market::MarketId::Kr,
     };
     fx.door
         .runtime

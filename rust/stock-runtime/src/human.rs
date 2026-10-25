@@ -40,6 +40,9 @@ pub struct LiveOn {
     /// The sha256 of its declaration (`LiveVenueDecl::declaration_sha256`): an ON
     /// is ON for this declaration only.
     pub declaration_sha256: String,
+    /// The account's market (`LiveVenueDecl::market`): the desk's alert centre shows its ON and
+    /// OFF there (F25 LIVE-5, `alert_event` `LIVE_APPROVAL_CHANGED`).
+    pub market: stock_domain::market::MarketId,
     /// `CODE: detail` of the first reason the account may not be turned on —
     /// the live execd's status as the host read it, deny-only (lead 6e
     /// decision 1); `None` = nothing the host read refuses it. Never read for an

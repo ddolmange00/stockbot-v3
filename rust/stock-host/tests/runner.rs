@@ -5355,6 +5355,7 @@ fn live_declared() -> stock_host::live_on::LiveDeclared {
         venue: "TOSS".to_owned(),
         declaration_sha256: "0".repeat(64),
         cash_validity_ns: 60 * NS,
+        market: stock_domain::market::MarketId::Kr,
     }
 }
 

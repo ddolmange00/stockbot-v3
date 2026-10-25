@@ -119,6 +119,8 @@ pub struct LiveDeclared {
     pub venue: String,
     /// Its declaration's sha256 (`LiveVenueDecl::declaration_sha256`).
     pub declaration_sha256: String,
+    /// Its market (`LiveVenueDecl::market`): where its ON / OFF alert is shown (F25 LIVE-5).
+    pub market: stock_domain::market::MarketId,
     /// How long its broker's cash may be used, ns (`cash_validity_ms`): past it an opened
     /// venue's status is stale, as the desk reads it.
     pub cash_validity_ns: i64,
@@ -280,6 +282,7 @@ mod tests {
             venue: "TOSS".to_owned(),
             declaration_sha256: "a".repeat(64),
             cash_validity_ns: VALIDITY,
+            market: stock_domain::market::MarketId::Kr,
         }
     }
 

@@ -18,6 +18,7 @@
 //!
 //! | tier | kind | source |
 //! |---|---|---|
+//! | ① `HOLDING_PROTECTION` | `LIVE_APPROVAL_CHANGED` | `runtime.sqlite` `alert_event` rows of kind `LIVE_APPROVAL_CHANGED` — a live account's ON or OFF the runtime accepted, written in the transaction of its receipt (`service::durable::control`, F25 LIVE-5): the account, `ON` / `OFF` at the receipt's instant (`RUNTIME_RECEIPT`), and its provenance — the command id, the operator SID the OS stated, the request's sha256 — as the row's `detail` |
 //! | ① `HOLDING_PROTECTION` | `NEAR_STOP` · `NEAR_STOP_CLEARED` | the sell-slot read model `ui.sell_slot.v1` (`analysis::sell_slot::read`, the route's own function): each stop line's `near_stop` (stop + T2.5's `NEAR_STOP_DISARM` × entry D1 ATR14 — the model's value, never a copy) against the slot's `bid`, at or under = near (the model's own rule, `TpWindow::near`) — a live state, "Near the stop line" below |
 //! | | `TP1_HALF_STOP_FILLED` | a fill of the `TP1_GUARD_STOP` sell — the guarded half's protective sale (G2-T3 M1: ① like every protective fill; its placement is a `PROTECTIVE_SELL_PLACED`) |
 //! | | `PROTECTIVE_SELL_PLACED` · `PROTECTIVE_SELL_FILLED` | `execution.sqlite` `orders` (`submitted_at_ns`) / `fills` (`occurred_at_ns`) of a PM sell (`pm:<lot>:<cause>:<ns>`) whose plan's purpose is `PROTECTIVE_EXIT` (`runtime.sqlite` `execution_intents.request_json` `$.plan.purpose`, the runner's own stamp — a sell whose purpose does not read is shown here too and says so) |
@@ -221,6 +222,8 @@ impl Tier {
 /// What a row reports (module doc table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
+    /// A live account's ON or OFF the runtime accepted (F25 LIVE-5).
+    LiveApprovalChanged,
     /// The bid came to or under a stop line's near-stop price (`ui.sell_slot.v1`).
     NearStop,
     /// The bid left the near-stop zone again.
@@ -271,7 +274,8 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, in tier order.
-    pub const ALL: [Kind; 23] = [
+    pub const ALL: [Kind; 24] = [
+        Kind::LiveApprovalChanged,
         Kind::NearStop,
         Kind::NearStopCleared,
         Kind::ProtectiveSellPlaced,
@@ -300,6 +304,7 @@ impl Kind {
     /// Contract string.
     pub const fn code(self) -> &'static str {
         match self {
+            Kind::LiveApprovalChanged => "LIVE_APPROVAL_CHANGED",
             Kind::NearStop => "NEAR_STOP",
             Kind::NearStopCleared => "NEAR_STOP_CLEARED",
             Kind::ProtectiveSellPlaced => "PROTECTIVE_SELL_PLACED",
@@ -329,7 +334,8 @@ impl Kind {
     /// The tier it is shown in.
     pub const fn tier(self) -> Tier {
         match self {
-            Kind::NearStop
+            Kind::LiveApprovalChanged
+            | Kind::NearStop
             | Kind::NearStopCleared
             | Kind::ProtectiveSellPlaced
             | Kind::ProtectiveSellFilled
@@ -355,6 +361,8 @@ impl Kind {
     }
 }
 
+/// The runtime's receipt of the command (a live account's ON / OFF).
+pub const AT_RUNTIME_RECEIPT: &str = "RUNTIME_RECEIPT";
 /// `at_basis` — what a row's `at` is.
 pub const AT_ORDER_SUBMITTED: &str = "ORDER_SUBMITTED";
 /// The broker's fill instant.
@@ -1399,6 +1407,41 @@ fn alert_event_rows(
                     strategy,
                     tone: None,
                     detail: detail["words"].as_str().map(str::to_string),
+                });
+            }
+            // F25 LIVE-5: a live account's ON or OFF, with the provenance its receipt stated.
+            day_records::ALERT_LIVE_APPROVAL_KIND => {
+                let on = event.code == "ON";
+                let account = event.subject.clone();
+                let field = |key: &str| detail[key].as_str().unwrap_or("(기록 없음)").to_string();
+                let command = field("command_id");
+                let digest = field("request_sha256");
+                let state = format!("{account}:{}@{}", event.code, event.at_ns);
+                out.rows.push(Row {
+                    kind: Kind::LiveApprovalChanged,
+                    state: state.clone(),
+                    symbol: None,
+                    instrument_id: None,
+                    account_id: Some(account.clone()),
+                    at_ns: event.at_ns,
+                    at_basis: AT_RUNTIME_RECEIPT,
+                    observed_ns: None,
+                    text: if on {
+                        format!("실거래 자동매매 켜짐 — 계좌 {account}")
+                    } else {
+                        format!("실거래 자동매매 꺼짐 — 계좌 {account}")
+                    },
+                    cause: None,
+                    source: ALERT_EVENT_SOURCE,
+                    source_id: format!("{account}:{command}"),
+                    link: Link::Symbol,
+                    strategy: None,
+                    tone: None,
+                    detail: Some(format!(
+                        "명령 {command} · 운영자 {} · 요청 지문 {}",
+                        field("operator_sid"),
+                        digest.get(..16).unwrap_or(&digest)
+                    )),
                 });
             }
             day_records::ALERT_CENSUS_KIND => {
@@ -3637,7 +3680,9 @@ mod tests {
                 market: "KR".into(),
                 kind: kind.into(),
                 subject: subject.into(),
-                symbol: (kind != day_records::ALERT_CENSUS_KIND).then(|| "KR:005930".into()),
+                symbol: (kind != day_records::ALERT_CENSUS_KIND
+                    && kind != day_records::ALERT_LIVE_APPROVAL_KIND)
+                    .then(|| "KR:005930".into()),
                 session: "2026-10-12".into(),
                 at_ns,
                 code: code.into(),
@@ -3673,6 +3718,14 @@ mod tests {
                 "OK",
                 json!({"judged": 1}),
             ),
+            event(
+                day_records::ALERT_LIVE_APPROVAL_KIND,
+                "KR-LIVE-1",
+                at + 4,
+                "ON",
+                json!({"command_id": "desk-on-1", "operator_sid": "S-1-5-21-1-2-3-1001",
+                       "request_sha256": "ab".repeat(32), "venue": "TOSS"}),
+            ),
         ];
         for row in &rows {
             conn.execute(
@@ -3690,7 +3743,26 @@ mod tests {
         assert!(out.census_read);
         assert_eq!(out.census.as_ref().map(|c| c.code.as_str()), Some("OK"));
         let kinds: Vec<Kind> = out.rows.iter().map(|r| r.kind).collect();
-        assert_eq!(kinds, vec![Kind::CandidateArmed, Kind::ScenarioRevised]);
+        assert_eq!(
+            kinds,
+            vec![
+                Kind::CandidateArmed,
+                Kind::ScenarioRevised,
+                Kind::LiveApprovalChanged
+            ]
+        );
+        // F25 LIVE-5: the ON row names its account and its provenance, tier ①.
+        let live = &out.rows[2];
+        assert_eq!(live.account_id.as_deref(), Some("KR-LIVE-1"));
+        assert_eq!(live.symbol, None);
+        assert_eq!(live.state, format!("KR-LIVE-1:ON@{}", at + 4));
+        assert_eq!(live.at_basis, AT_RUNTIME_RECEIPT);
+        assert_eq!(live.kind.tier(), Tier::HoldingProtection);
+        assert_eq!(live.text, "실거래 자동매매 켜짐 — 계좌 KR-LIVE-1");
+        assert_eq!(
+            live.detail.as_deref(),
+            Some("명령 desk-on-1 · 운영자 S-1-5-21-1-2-3-1001 · 요청 지문 abababababababab")
+        );
         assert_eq!(out.rows[0].at_ns, at);
         assert_eq!(out.rows[0].source, ALERT_EVENT_SOURCE);
         assert_eq!(out.rows[0].strategy.as_deref(), Some("S04"));
