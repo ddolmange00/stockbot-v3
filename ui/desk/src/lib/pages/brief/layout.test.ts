@@ -33,7 +33,7 @@ describe('보유(G) — 러너 원천 그대로, 없는 손익을 0 으로 만�
     const kr = marketHoldings('KR', auto('runtimeAutoKr'))!;
     expect(kr.rows.value?.map((h) => [h.name, h.qty, h.pnl])).toEqual([['삼성전자', '30', null]]);
     expect(kr.pnl.value).toBeNull();
-    expect(kr.pnl.reason).toMatch(/증권사 보유 없음/);
+    expect(kr.pnl.reason).toMatch(/증권사 총평가금액을 찾을 곳 없음/);
     expect(kr.currency).toBe('KRW');
   });
 

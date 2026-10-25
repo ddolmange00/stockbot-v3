@@ -385,7 +385,12 @@ pub(crate) fn left_from(wire: &CandidateRecordWire, day: &Day, at_ns: i64) -> Op
 }
 
 /// One list move: `(at, kind, (from, to), at_basis)`.
-pub(crate) type Moved = (i64, &'static str, (&'static str, &'static str), &'static str);
+pub(crate) type Moved = (
+    i64,
+    &'static str,
+    (&'static str, &'static str),
+    &'static str,
+);
 
 /// The moves onto and between the lists a placed candidate made from `day.moves_from` on, from
 /// the record's instants that do not drift (module doc, "moves"): the record keeps its last entry
@@ -404,7 +409,12 @@ pub(crate) fn moves_onto(
     };
     let mut out = Vec::new();
     if let Some(at) = wire.ready_at_ns.filter(|at| *at >= from) {
-        out.push((at, "WATCH_ADDED", ("NONE", List::Watch.code()), "SCENARIO_READY"));
+        out.push((
+            at,
+            "WATCH_ADDED",
+            ("NONE", List::Watch.code()),
+            "SCENARIO_READY",
+        ));
     }
     if (list, why) == (List::Watch, "LISTS_SESSION_PASSED")
         && let Some(at) = demoted_at(wire, day).filter(|at| *at >= from)
@@ -541,8 +551,8 @@ fn list_row(
             "종목명 사전",
             "이름 없음",
         ),
-        "card_session" | "card_updated_at" | "playbook" | "grade" | "c_ppm" | "p_ppm"
-        | "s_ppm" | "w_ppm"
+        "card_session" | "card_updated_at" | "playbook" | "grade" | "c_ppm" | "p_ppm" | "s_ppm"
+        | "w_ppm"
             if card.is_none() =>
         {
             no_card()
@@ -671,7 +681,10 @@ pub type Screen<'a> = &'a mut dyn FnMut(&[String]) -> Screened;
 
 /// One screen's answer: each instrument's first filter (or why it is not judged) and the screen's
 /// own problem, if any.
-pub type Screened = (BTreeMap<String, Result<FirstFilter, String>>, Option<String>);
+pub type Screened = (
+    BTreeMap<String, Result<FirstFilter, String>>,
+    Option<String>,
+);
 
 /// The lists' members by market, `(watch, candidate)` venue symbols, or why the runner's records
 /// are not read (the calendar's `WATCH` · `CANDIDATE` members).
@@ -745,7 +758,9 @@ pub(crate) fn read_runner(
             None => BTreeMap::new(),
         };
         if let Some(session) = latest("candidate_day_names")? {
-            for names_row in day_records::candidate_names(&tx, &session, market).map_err(day_refused)? {
+            for names_row in
+                day_records::candidate_names(&tx, &session, market).map_err(day_refused)?
+            {
                 out.names_cd
                     .entry(names_row.grade.clone())
                     .or_default()
@@ -1861,7 +1876,12 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
     let mut files = opened.files.clone();
     let mut sources = Vec::new();
     let (day, calendar_why) = day_of(config, market, now_ns);
-    let book = Book::new(config, &opened.instruments, Some(store.instrument()), now_ns);
+    let book = Book::new(
+        config,
+        &opened.instruments,
+        Some(store.instrument()),
+        now_ns,
+    );
     let mut screen = junk_screen(root, config, market, now_ns);
     let (runner, screen_problem) =
         read_runner(&opened, &names, (market, &day), book.display(), &mut screen)?;
@@ -2175,9 +2195,8 @@ mod tests {
                 .timestamp_nanos_opt()
                 .unwrap()
         };
-        let calendar: Arc<dyn MarketCalendar + Send + Sync> = Arc::new(
-            stock_data::calendar::us_rules::UsRuleCalendar::nyse("test").unwrap(),
-        );
+        let calendar: Arc<dyn MarketCalendar + Send + Sync> =
+            Arc::new(stock_data::calendar::us_rules::UsRuleCalendar::nyse("test").unwrap());
         let day_at = |now: i64| Day {
             now_ns: now,
             session: stock_features::sector_context::today_bounds(

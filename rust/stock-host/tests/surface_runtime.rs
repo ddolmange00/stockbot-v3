@@ -796,7 +796,13 @@ fn golden_runner_models_for_both_markets() {
     );
     let candidate = answer_golden(
         "runtime_candidate_kr",
-        runtime::candidate(&fx.config, &fx.names, Some(fx.kr_ready.as_str()), NOW_US, None),
+        runtime::candidate(
+            &fx.config,
+            &fx.names,
+            Some(fx.kr_ready.as_str()),
+            NOW_US,
+            None,
+        ),
         &state,
     );
     // FIX-1025 E8: the decision tape's links and the no-trade records are not carried.
@@ -850,15 +856,25 @@ fn golden_runner_models_for_both_markets() {
     let lot = &kr.data["positions"][0]["valuation"];
     // 30 shares × 1 020 at the live quote; the lot's cost is the journal's.
     assert_eq!(lot["market_value"], "30600");
-    assert_eq!(lot["cost_basis_source"], runtime::display::COST_BASIS_SOURCE);
+    assert_eq!(
+        lot["cost_basis_source"],
+        runtime::display::COST_BASIS_SOURCE
+    );
     // This fixture's deployment file is the instrument map alone (no boot, no accounts), so it
     // does not read: the value and the gross stand, the fee-dependent cells say the schedule is
     // what is missing — not the row.
     assert!(lot["unrealized_gross"].is_string(), "{lot}");
     assert!(lot["blank_reason"].is_null(), "{lot}");
-    for cell in ["close_fee", "unrealized_net", "close_fee_basis", "r_multiple_bp"] {
+    for cell in [
+        "close_fee",
+        "unrealized_net",
+        "close_fee_basis",
+        "r_multiple_bp",
+    ] {
         assert!(lot[cell].is_null(), "{cell}: {lot}");
-        let why = lot[format!("{cell}_blank_reason")]["text"].as_str().unwrap_or_default();
+        let why = lot[format!("{cell}_blank_reason")]["text"]
+            .as_str()
+            .unwrap_or_default();
         assert!(why.starts_with("청산 수수료 — 수수료 표"), "{cell}: {lot}");
     }
     // The account's NAV is the broker's (no execd status file in this fixture: said so).
@@ -1279,8 +1295,15 @@ fn the_declared_paper_account_is_the_default_and_account_names_another() {
     );
 
     // account=KR-PAPER-1: that account's rows only, the broker fields declared.
-    let (data, _) =
-        runtime::auto_named(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US, None).unwrap();
+    let (data, _) = runtime::auto_named(
+        &config,
+        names,
+        Some("KR"),
+        Some(PAPER_ACCOUNT),
+        NOW_US,
+        None,
+    )
+    .unwrap();
     assert_eq!(data["account_id"], PAPER_ACCOUNT);
     assert_eq!(data["account"]["account_id"], PAPER_ACCOUNT);
     assert_eq!(
@@ -1311,8 +1334,15 @@ fn the_declared_paper_account_is_the_default_and_account_names_another() {
     ] {
         assert!(!gap_fields.contains(&field), "{field} in {gap_fields:?}");
     }
-    let (data, _) =
-        runtime::account_named(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US, None).unwrap();
+    let (data, _) = runtime::account_named(
+        &config,
+        names,
+        Some("KR"),
+        Some(PAPER_ACCOUNT),
+        NOW_US,
+        None,
+    )
+    .unwrap();
     assert_eq!(data["account"]["account_id"], PAPER_ACCOUNT);
     assert_eq!(data["account"]["opening"], OPENING.to_string());
     assert_eq!(data["lots"], json!([]));
@@ -1331,7 +1361,14 @@ fn the_declared_paper_account_is_the_default_and_account_names_another() {
         Err(runtime::Refused::NotFound(_))
     ));
     assert!(matches!(
-        runtime::auto_named(&config, names, Some("US"), Some(PAPER_ACCOUNT), NOW_US, None),
+        runtime::auto_named(
+            &config,
+            names,
+            Some("US"),
+            Some(PAPER_ACCOUNT),
+            NOW_US,
+            None
+        ),
         Err(runtime::Refused::NotFound(_))
     ));
     assert!(matches!(
@@ -1392,9 +1429,15 @@ fn a_heartbeat_mode_is_not_spread_over_two_accounts_of_one_deployment() {
         "{second}"
     );
     // The undetermined account, named, is not presented as a Shadow book.
-    let (data, _) =
-        runtime::account_named(&fx.config, &fx.names, Some("KR"), Some("KR-ACCT-2"), NOW_US, None)
-            .unwrap();
+    let (data, _) = runtime::account_named(
+        &fx.config,
+        &fx.names,
+        Some("KR"),
+        Some("KR-ACCT-2"),
+        NOW_US,
+        None,
+    )
+    .unwrap();
     assert!(data["broker"].is_object(), "{}", data["broker"]);
     assert!(
         !data["gaps"]
