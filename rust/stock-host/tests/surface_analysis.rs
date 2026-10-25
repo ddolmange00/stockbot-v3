@@ -6193,3 +6193,81 @@ fn the_chart_setups_are_the_premarket_batchs() {
     assert_eq!(mini["prepared"]["basis"], "PREMARKET_BATCH", "{mini}");
     assert!(mini["items"].is_array(), "{mini}");
 }
+
+/// FIX-1025 E12 measurement (lead 2026-10-25 "full-scale runtime on a fixture of 2,000
+/// candidates"): the premarket batch over 2,000 KR names of 320 daily bars each — every name's
+/// four kinds as the scheduled job computes them, the runs row's per-kind wall time printed.
+/// Without a runner deployment the plan / outlook / scenario answers are their NOT_READY shapes
+/// (cheaper than on the installed runner); the setups judgement is the full one. Ignored: run by
+/// name (`--ignored batch_scale`) on a quiet machine.
+#[test]
+#[ignore = "measurement, not a check — run by name"]
+fn batch_scale_two_thousand_names() {
+    const NAMES: usize = 2_000;
+    const BARS: usize = 320;
+    let repo = legacy_repo::LegacyRepo::empty("analysis-batch-scale");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    // Weekdays from 2025-06-02: 320 sessions end before the KR regular-session volume date.
+    let mut days = Vec::new();
+    let mut day = NaiveDate::from_ymd_opt(2025, 6, 2).unwrap();
+    while days.len() < BARS {
+        if day.format("%u").to_string().parse::<u32>().unwrap() <= 5 {
+            days.push(day.format("%Y-%m-%d").to_string());
+        }
+        day = day.succ_opt().unwrap();
+    }
+    let mut months: std::collections::BTreeMap<String, Vec<BarRow>> = Default::default();
+    for k in 0..NAMES {
+        let symbol = format!("{:06}", 100_000 + k);
+        let drift = i64::try_from(k % 7).unwrap() * 20 + 40;
+        for (i, label) in days.iter().enumerate() {
+            let i = i64::try_from(i).unwrap();
+            let wobble = [0, 800, 1_600, 800, 0]
+                [usize::try_from((i + i64::try_from(k).unwrap()) % 5).unwrap()];
+            let close = 100_000 + i * drift + wobble;
+            months
+                .entry(label[..7].to_string())
+                .or_default()
+                .push(kr_row(&symbol, label, close, 1_000 + (i % 13) * 100));
+        }
+    }
+    let built = std::time::Instant::now();
+    for (month, rows) in months {
+        commit(&lake, &format!("market=KR/tf=D1/period={month}"), rows);
+    }
+    println!("lake written in {:?}", built.elapsed());
+    let clock = std::time::Instant::now();
+    prepare_all(root, "KR");
+    let took = clock.elapsed();
+    let conn =
+        rusqlite::Connection::open(root.join(stock_host::surface_http::prepared::DB_FILE)).unwrap();
+    let (names, answered, failed, kind_ms): (i64, i64, i64, String) = conn
+        .query_row(
+            "SELECT names, answered, failed, kind_ms FROM runs WHERE market = 'KR'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    let kept: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM prepared WHERE market = 'KR' AND kind = 'SETUPS'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    println!(
+        "desk-prepare KR: {names} names, {answered} answered, {failed} failed, {kept} setups kept, \
+         {took:?} wall ({:.1} ms a name), kind_ms {kind_ms}",
+        took.as_secs_f64() * 1_000.0 / f64::from(u32::try_from(names).unwrap())
+    );
+    assert_eq!(names, i64::try_from(NAMES).unwrap());
+}
+
+/// The premarket batch over every name of `market` below `root`, as the scheduled job runs it.
+fn prepare_all(root: &Path, market: &str) {
+    let _ = stock_host::surface_http::prepared::main(
+        ["--repo-root", root.to_str().unwrap(), "--market", market].map(String::from),
+    );
+}
