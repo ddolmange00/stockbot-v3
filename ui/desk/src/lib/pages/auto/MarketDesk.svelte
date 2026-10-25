@@ -17,7 +17,7 @@
   import { describeError, type RuntimeTopicId } from '../../data/protocol';
   import { errorText, reasonText } from '../../blank';
   import type { RuntimeMarket, TimelineRow } from '../../data/runtime';
-  import { ago, kstStamp } from '../../format';
+  import { ago, kstHm, kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
@@ -152,9 +152,9 @@
         <span class="tone-{control.tone}" use:tip={control.tip}>{MARKET_WORD[market]} {control.text}</span>
         {#if d.funnel}
           {@const f = d.funnel}
-          {#each [['CANDIDATES', '열린 후보'], ['TRIGGERED', '진입 신호'], ['ORDERS_WAITING', '주문 대기']] as [stage, word] (stage)}
+          {#each [['CANDIDATES', '봇 후보'], ['TRIGGERED', '진입 신호'], ['ORDERS_WAITING', '주문 대기']] as [stage, word] (stage)}
             {@const n = stageCount(f, stage)}
-            {#if n !== null}<span class="sep" aria-hidden="true">·</span><span>{word} <b class="tnum">{n}</b></span>{/if}
+            {#if n !== null}<span class="sep" aria-hidden="true">·</span><span>{word} <b class="tnum">{n}</b>건</span>{/if}
           {/each}
         {/if}
         {#if stopNear}<span class="sep" aria-hidden="true">·</span><span class:warn={stopNear.near}>{stopNear.name} {stopNear.text}</span>{/if}
@@ -180,7 +180,8 @@
             <span class="cell"><span class="lamp tone-pt" aria-hidden="true"></span><span class="k">운용</span><span class="v">{say('mode', safety?.mode, safetyBlank(safety?.mode_blank_reason))}{safety && orderCapabilityNote(safety).badge ? ` · ${orderCapabilityNote(safety).badge}` : ''}</span></span>
             <span class="cell"><span class="k">주문 권한</span><span class="v">{runner?.broker_write_capable === false ? '없음' : runner?.broker_write_capable === true ? '있음' : safetyBlank(runner?.blank_reason)}</span></span>
             <span class="cell"><span class="lamp tone-live" aria-hidden="true"></span><span class="k">러너 응답</span><span class="v tnum" use:tip={runner?.last_check_at ? `점검 ${kstStamp(runner.last_check_at, now.ms)}` : null}>{runner?.heartbeat_age_sec !== null && runner?.heartbeat_age_sec !== undefined ? `${runner.heartbeat_age_sec}초 전` : safetyBlank(runner?.blank_reason)}</span></span>
-            <span class="cell"><span class="k">마지막 갱신</span><span class="v tnum" use:tip={d.runtime_source.as_of ? kstStamp(d.runtime_source.as_of, now.ms) : d.runtime_source.as_of_blank_reason}>{d.runtime_source.as_of ? ago(d.runtime_source.as_of, now.ms) : '기록 없음'}</span></span>
+            <!-- 러너 틱 시각(장 밖에는 틱이 쉰다 — "1시간 전"은 고장처럼 읽혀 시각으로, 정민님 10-26). 살아 있음은 옆 '러너 응답'. -->
+            <span class="cell"><span class="k">마지막 틱</span><span class="v tnum" use:tip={d.runtime_source.as_of ? `${kstStamp(d.runtime_source.as_of, now.ms)} (${ago(d.runtime_source.as_of, now.ms)}) — 장이 열려 있지 않으면 틱이 쉰다` : d.runtime_source.as_of_blank_reason}>{d.runtime_source.as_of ? kstHm(d.runtime_source.as_of, now.ms) : '기록 없음'}</span></span>
           </button>
           <div class="cmds" aria-label="자동매매 스위치">
             {#each switchIds as id (id)}<AutoSwitch accountId={id} />{:else}{#if switchBlank}<p class="note" use:tip={switchBlank.tip}>{switchBlank.text}</p>{/if}{/each}

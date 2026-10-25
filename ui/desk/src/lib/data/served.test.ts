@@ -20,6 +20,7 @@ describe('보관본 표시(X-Stock-Served)', () => {
     );
     expect(info).toEqual({ state: 'stale', age_ms: 1_140_000, failure: '러너 DB 바쁨' });
     expect(servedLine(info)).toBe('19분 전 값 — 재계산 실패: 러너 DB 바쁨');
-    expect(servedLine(parseServed(headers({ 'X-Stock-Served': 'stale', 'X-Stock-Age-Ms': '7400' })))).toBe('7초 전 값 — 새 계산 중');
+    expect(servedLine(parseServed(headers({ 'X-Stock-Served': 'stale', 'X-Stock-Age-Ms': '7400' })))).toBeNull();
+    expect(servedLine(parseServed(headers({ 'X-Stock-Served': 'stale', 'X-Stock-Age-Ms': '74000' })))).toBe('74초 전 값 — 새 계산 중');
   });
 });

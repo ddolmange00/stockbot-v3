@@ -344,6 +344,21 @@ function distOf(r: FlowRow): Cell {
   return { text: '', tip: d?.blank_reason ?? l?.why.entry_distance_bp ?? null };
 }
 
+/**
+ * 서버 % 거리가 없는 줄(검색식 ATR 만 있는 셋업 행)의 거리 — 이 줄에 보이는 진입가와 현재가로 잰 %(러너 bp 와 같은 부호: 진입가 − 현재가,
+ * 현재가 대비). 정민님 10-26 폰 점검: 같은 화면 머리는 "진입선까지 −0.06%", 줄은 "−0.29 ATR" — 한 뜻을 두 단위로 보이지 않는다.
+ * ATR 원값은 툴팁. 두 가격 중 하나라도 없으면 원래 칸 그대로.
+ */
+export function pctDist(dist: Cell, entry: string, price: string): Cell {
+  if (!dist.text.endsWith(' ATR')) return dist;
+  const e = Number(entry.replace(/[,−]/g, (c) => (c === '−' ? '-' : '')));
+  const p = Number(price.replace(/[,−]/g, (c) => (c === '−' ? '-' : '')));
+  if (!entry || !price || !Number.isFinite(e) || !Number.isFinite(p) || p <= 0) return dist;
+  const pct = ((e - p) / p) * 100;
+  const text = `${pct > 0 ? '+' : pct < 0 ? '−' : ''}${Math.abs(pct).toFixed(2)}%`;
+  return { text, tip: `진입가 ${entry} · 현재가 ${price} · 검색식 ${dist.text}` };
+}
+
 /** 펼침 세부 — 셋업 표 · 목록 · 열린 후보가 실은 값만(없는 칸은 줄을 만들지 않는다). */
 function detailOf(r: FlowRow, nowMs: number, market: string): FlowRowView['detail'] {
   const out: FlowRowView['detail'] = [];
@@ -372,6 +387,8 @@ export function flowView(r: FlowRow, market: string, unread: { label: string; ti
   const l = r.list;
   const o = r.runner;
   const symbol = s?.symbol ?? l?.symbol ?? o?.symbol ?? null;
+  const levels = levelsOf(r, market);
+  const price = priceOf(r, nowMs, market);
   return {
     key: r.key,
     name: s?.name ?? l?.name ?? o?.name ?? symbol ?? s?.instrument_id ?? l?.instrument_id ?? o?.instrument_id ?? r.key,
@@ -382,9 +399,9 @@ export function flowView(r: FlowRow, market: string, unread: { label: string; ti
     grade: gradeOf(r),
     setup: setupOf(r),
     state: stateOf(r, unread),
-    ...levelsOf(r, market),
-    price: priceOf(r, nowMs, market),
-    dist: distOf(r),
+    ...levels,
+    price,
+    dist: pctDist(distOf(r), levels.e.text, price.text),
     lastAt: o?.last_step_at ?? l?.last_step_at ?? null,
     detail: detailOf(r, nowMs, market),
   };

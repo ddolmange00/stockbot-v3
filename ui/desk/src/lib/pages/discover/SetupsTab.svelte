@@ -266,7 +266,8 @@
   const COLS = 12;
 </script>
 
-<Section dense id="setups" title={`오늘 후보${rowsSrc && settled ? ` ${shown.length}` : ''}`} {meta}>
+<!-- 제목에 수를 두지 않는다 — 칩(전체 · 워치 · 후보)이 종목 수를 보인다(정민님 10-26: 제목 190 · 칩 후보 150 이 서로 다른 말로 읽힘). -->
+<Section dense id="setups" title="오늘 셋업" {meta}>
   <div class="bar">
     {#each FILTERS as f (f.key)}
       <label class="pick">
@@ -346,12 +347,12 @@
                   {#if v.href}<a href={router.href(v.href)} class="nm" onclick={(e) => focusRow(e, v.key)}>{v.name}</a>{:else}<span class="nm">{v.name}</span>{/if}
                   {#if v.code}<span class="code mono">{v.code}</span>{/if}
                 </td>
-                <td data-k="등급" class="grade" class:none={!v.grade.text || v.grade.text === '—'} use:tip={v.grade.tip}>{v.grade.text}</td>
-                <td data-k="셋업" class:none={!v.setup.text && g.views.length <= 1} use:tip={v.setup.tip}>
+                <td data-k="등급" class="grade ph-more" class:none={!v.grade.text || v.grade.text === '—'} use:tip={v.grade.tip}>{v.grade.text}</td>
+                <td data-k="셋업" class="su" class:none={!v.setup.text && g.views.length <= 1} use:tip={v.setup.tip}>
                   <span class="setup">{v.setup.text}</span>{#if v.setup.sub}<span class="sub">{v.setup.sub}</span>{/if}
                   {#if g.views.length > 1}<button type="button" class="more-setups" aria-expanded={isOpen} onclick={() => toggle(g.key)}>외 셋업 {g.views.length - 1}</button>{/if}
                 </td>
-                <td data-k="상태" class:none={!v.state.text}>
+                <td data-k="상태" class="st" class:none={!v.state.text}>
                   {#if v.state.code === 'ACTIVE'}
                     <a class="state on" href={router.href(portfolioPath('paper'))} use:tip={'보유 — 자세히는 포트폴리오'}>{v.state.text} →</a>
                   {:else if v.candidateId && v.state.text}
@@ -361,12 +362,12 @@
                   {/if}
                 </td>
                 <td data-k="진입" class="num tnum e" class:none={!v.e.text} class:diff={v.e.differs} use:tip={v.e.tip}>{v.e.text}</td>
-                <td data-k="무효" class="num tnum" class:none={!v.x.text} class:diff={v.x.differs} use:tip={v.x.tip}>{v.x.text}</td>
+                <td data-k="무효" class="num tnum ph-more" class:none={!v.x.text} class:diff={v.x.differs} use:tip={v.x.tip}>{v.x.text}</td>
                 <td data-k="손절" class="num tnum" class:none={!v.h.text} class:diff={v.h.differs} use:tip={v.h.tip}>{v.h.text}</td>
                 <td data-k="현재가" class="num tnum" class:none={!v.price.text} class:stale={v.price.stale} use:tip={v.price.tip}>{v.price.text}</td>
                 <td data-k="진입까지" class="num tnum dist" class:none={!v.dist.text} use:tip={v.dist.tip}>{v.dist.text}</td>
-                <td data-k="막힌 이유" class="gate" class:none={!gate || gate.text === '—' || !gate.text} class:muted={gate?.tone === 'muted'} use:tip={gate?.tip ?? null}>{gate && gate.text !== '—' ? gate.text : ''}</td>
-                <td data-k="최근" class="num tnum when" class:none={!v.lastAt} use:tip={v.lastAt ? kstStamp(v.lastAt, now.minute) : null}>{v.lastAt ? kstHm(v.lastAt, now.minute) : ''}</td>
+                <td data-k="막힌 이유" class="gate ph-more" class:none={!gate || gate.text === '—' || !gate.text} class:muted={gate?.tone === 'muted'} use:tip={gate?.tip ?? null}>{gate && gate.text !== '—' ? gate.text : ''}</td>
+                <td data-k="최근" class="num tnum when ph-more" class:none={!v.lastAt} use:tip={v.lastAt ? kstStamp(v.lastAt, now.minute) : null}>{v.lastAt ? kstHm(v.lastAt, now.minute) : ''}</td>
               </tr>
               {#if isOpen}
                 {@const br = boardRow(v.candidateId)}
@@ -859,6 +860,69 @@
       gap: 4px 12px;
       padding: 8px 0;
       border-bottom: 1px solid var(--line);
+    }
+
+    /* 종목 줄 = 요약 세 줄(정민님 10-26 "종목마다 반 화면"): 이름 / 셋업 · 상태 / 진입 · 손절 · 현재가 · 진입까지 — 이름표는 값 앞에
+       작게 한 줄로. 등급 · 무효 · 막힌 이유 · 최근 · 타이밍은 줄을 펼치면(오른쪽 ›) 보인다. */
+    tr.row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 2px 12px;
+    }
+
+    tr.row td.who {
+      flex: 0 0 100%;
+    }
+
+    tr.row td.su,
+    tr.row td.st {
+      order: 1;
+      flex: 0 1 auto;
+    }
+
+    /* 셋업 · 상태 줄 뒤에서 줄을 끊는다(가격 넷은 다음 줄). */
+    tr.row::after {
+      content: '';
+      order: 2;
+      flex: 0 0 100%;
+      height: 0;
+    }
+
+    tr.row td.e,
+    tr.row td.e ~ td {
+      order: 3;
+    }
+
+    tr.row .more-setups {
+      display: inline;
+      margin-left: 8px;
+    }
+
+    tr.row td.su::before,
+    tr.row td.st::before {
+      content: none;
+    }
+
+    tr.row td.st::before {
+      content: '·';
+      display: inline;
+      margin-right: 8px;
+      font-size: inherit;
+    }
+
+    tr.row:not(.on) td.ph-more,
+    tr.row:not(.on) td.su .sub {
+      display: none;
+    }
+
+    tr.row td[data-k]::before {
+      display: inline;
+      margin-right: 4px;
+    }
+
+    tr.row td.su .sub {
+      display: block;
     }
 
     td {

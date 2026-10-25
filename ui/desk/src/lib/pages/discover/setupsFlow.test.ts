@@ -8,7 +8,7 @@ import type { RunnerCandidateRow } from '../../data/runtime';
 import { parseSetupScreen } from '../../data/setups';
 import { fixtureSetups } from '../../fixtures';
 import { NO_FILTERS } from './setupScreen';
-import {
+import { pctDist,
   allCountText,
   chipCounts,
   chipsFromParam,
@@ -160,6 +160,11 @@ describe('셋업 표에 없는 러너 목록 행', () => {
     expect(views[1]).toMatchObject({ grade: { text: '', tip: null } });
     expect(views[3]).toMatchObject({ grade: { text: '', tip: '러너 목록 · 열린 후보 밖 — 등급은 러너 후보 행에만 있음' } });
     expect(flowView(mergeRows(kr(), lists([], []), [], true)[0], 'KR', unread, NOW).dist).toMatchObject({ text: '0.17 ATR' });
+    // 현재가가 보이면 ATR 대신 보이는 진입가 · 현재가로 잰 %(러너 bp 와 같은 부호 — 진입가가 아래면 −)
+    expect(pctDist({ text: '-0.29 ATR', tip: null }, '4,253', '4,325')).toMatchObject({ text: '−1.66%' });
+    expect(pctDist({ text: '0 ATR', tip: null }, '42,800', '42,800')).toMatchObject({ text: '0.00%' });
+    expect(pctDist({ text: '+1.40%', tip: null }, '4,253', '4,325')).toEqual({ text: '+1.40%', tip: null });
+    expect(pctDist({ text: '0.17 ATR', tip: null }, '4,253', '')).toEqual({ text: '0.17 ATR', tip: null });
   });
 
   it('거름이 걸리면 목록 행을 넣지 않는다(셋업 칸이 없어 거름을 판정할 수 없음)', () => {

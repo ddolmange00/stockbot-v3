@@ -102,23 +102,23 @@
       <b>{showMarket && market ? `${MARKET_WORD[market]} ` : ''}{lane ? LANE_WORD[lane] : '계좌'}</b>
       <span class="mono">{accountId}</span>
     </span>
-    <span class="state" class:warn={view?.on === null}>자동매매 {view === null ? '—' : view.on === null ? '판독 불가' : view.on ? 'ON' : 'OFF'}</span>
+    <span class="state" class:warn={view?.on === null}>자동매매 {view === null ? '—' : view.on === null ? '판독 불가' : view.on ? '켜짐' : '꺼짐'}</span>
     {#if view && view.why.length}
       <span class="why">{view.why.join(' · ')}</span>
     {/if}
     {#if view?.on === true}
-      <button type="button" class="btn" aria-disabled={!offGate.allowed || busy} use:tip={offGate.why} onclick={off}>OFF</button>
+      <button type="button" class="btn" aria-disabled={!offGate.allowed || busy} use:tip={offGate.why} onclick={off}>끄기</button>
     {/if}
     {#if canOn}
-      <button type="button" class="btn primary" aria-disabled={!onGate.allowed || busy} aria-expanded={arming} use:tip={onGate.why} onclick={arm}>ON</button>
+      <button type="button" class="btn primary" aria-disabled={!onGate.allowed || busy} aria-expanded={arming} use:tip={onGate.why} onclick={arm}>켜기</button>
     {/if}
   </div>
   {#if !acct && !view}
     <p class="note">{rowOf('PAUSE_NEW_RISK').why}</p>
   {:else if view?.on === true && !offGate.allowed && offGate.why}
-    <p class="note">OFF — {offGate.why}</p>
+    <p class="note">끌 수 없음 — {offGate.why}</p>
   {:else if canOn && !onGate.allowed && onGate.why && !busy}
-    <p class="note">ON — {onGate.why}</p>
+    <p class="note">켤 수 없음 — {onGate.why}</p>
   {/if}
 
   {#if arming && canOn}
@@ -131,7 +131,7 @@
         <label class="reason"><span>사유 <em>(필수)</em></span><textarea bind:value={reason} rows="2" maxlength={reasonMax}></textarea></label>
       {/if}
       <SlideConfirm
-        label={`${accountId} 자동매매 ON`}
+        label={`${accountId} 자동매매 켜기`}
         enabled={(onGate.allowed && onReason.length > 0 && !busy) || !!run}
         server={run?.server ?? null}
         onfire={() => start(steps, onReason)}

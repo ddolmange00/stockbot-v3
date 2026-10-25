@@ -60,9 +60,14 @@ export function readName(path: string): string {
   return READ_NAME[key] ?? '데스크 조회 한 곳';
 }
 
-/** "37초 전 값 — 새 계산 중" · "19분 전 값 — 재계산 실패: …" */
+/** 이보다 새 보관본은 "지난 값"으로 세지 않는다 — 서버는 매 요청 보관본을 바로 주고 뒤에서 다시 계산하므로(FIX-1025 E20) 몇 초 묵은
+ * 값에 늘 표지가 붙었다(정민님 10-26 폰: 상단 "지난 값 3" 이 항상 떠 있음). 재계산 실패는 나이와 무관하게 드러낸다. */
+export const STALE_SHOWN_MS = 60_000;
+
+/** "2분 전 값 — 새 계산 중" · "19분 전 값 — 재계산 실패: …" · 1분 안 된 보관본(실패 없음)은 null. */
 export function servedLine(info: ServedInfo | null | undefined): string | null {
   if (!info) return null;
+  if (!info.failure && info.age_ms !== null && info.age_ms < STALE_SHOWN_MS) return null;
   const sec = info.age_ms === null ? null : Math.round(info.age_ms / 1000);
   const age = sec === null ? '보관된 이전 값' : sec >= 120 ? `${Math.round(sec / 60)}분 전 값` : `${sec}초 전 값`;
   return `${age} — ${info.failure ? `재계산 실패: ${info.failure}` : '새 계산 중'}`;
