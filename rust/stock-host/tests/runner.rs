@@ -2570,12 +2570,12 @@ fn trigger_with_vi(answers: &[(u32, u32, u32, &str)]) -> (TickReport, Vec<String
     let rows = rig
         .no_trades
         .iter()
-        .cloned()
         .filter(|row| {
             ["VI_ACTIVE", "VI_RESUME_HOLD", "VI_UNKNOWN"]
                 .iter()
                 .any(|hold| row.contains(hold))
         })
+        .cloned()
         .collect();
     (trigger, rows)
 }
