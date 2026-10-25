@@ -78,8 +78,10 @@ pub(crate) fn account_control(
 
 /// The alert row of an accepted `LIVE_ENABLE` / `LIVE_DISABLE` (F25 LIVE-5,
 /// `alert_event` [`ALERT_LIVE_APPROVAL_KIND`]): subject the account, code `ON` / `OFF`, at the
-/// receipt's instant, in the account's market — both markets for an OFF of an account this
-/// runtime declares no longer — and its provenance in `detail_json`: the command id, the
+/// receipt's instant, in the account's market — for an OFF of an account this runtime declares
+/// no longer, the market of that account's last such row (KR when it has none: one row, as the
+/// table's key is `(kind, subject, at_ns)`; `market_declared` false says so) — and its provenance
+/// in `detail_json`: the command id, the
 /// operator SID the OS stated (`actor_auth`), the command's actor, the sha256 of the request as
 /// stored beside this receipt (`human_runtime_receipts.request_json`), the venue and, for an ON,
 /// the declaration it was given for. Any other receipt writes nothing.
@@ -109,31 +111,34 @@ fn live_approval_alert(
         "market_declared": live.is_some(),
     })
     .to_string();
-    let markets = match live {
-        Some(live) => vec![live.market],
-        None => vec![
-            stock_domain::market::MarketId::Kr,
-            stock_domain::market::MarketId::Us,
-        ],
+    let market = match live {
+        Some(live) => live.market.code().to_owned(),
+        None => {
+            let last: Option<String> = tx
+                .query_row(
+                    "SELECT market FROM alert_event WHERE kind = ?1 AND subject = ?2                      ORDER BY at_ns DESC LIMIT 1",
+                    rusqlite::params![ALERT_LIVE_APPROVAL_KIND, request.account.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            last.unwrap_or_else(|| stock_domain::market::MarketId::Kr.code().to_owned())
+        }
     };
-    for market in markets {
-        let session =
-            crate::surface_http::runtime::local_date(market.code(), receipt.evaluated_at_ns)
-                .ok_or_else(|| invalid("the receipt's instant has no market-local date"))?;
-        day_records::write_alert_event(
-            tx,
-            &AlertEvent {
-                market: market.code().to_owned(),
-                kind: ALERT_LIVE_APPROVAL_KIND.to_owned(),
-                subject: request.account.as_str().to_owned(),
-                symbol: None,
-                session,
-                at_ns: receipt.evaluated_at_ns,
-                code: code.to_owned(),
-                detail_json: detail.clone(),
-            },
-        )?;
-    }
+    let session = crate::surface_http::runtime::local_date(&market, receipt.evaluated_at_ns)
+        .ok_or_else(|| invalid("the receipt's instant has no market-local date"))?;
+    day_records::write_alert_event(
+        tx,
+        &AlertEvent {
+            market,
+            kind: ALERT_LIVE_APPROVAL_KIND.to_owned(),
+            subject: request.account.as_str().to_owned(),
+            symbol: None,
+            session,
+            at_ns: receipt.evaluated_at_ns,
+            code: code.to_owned(),
+            detail_json: detail,
+        },
+    )?;
     Ok(())
 }
 

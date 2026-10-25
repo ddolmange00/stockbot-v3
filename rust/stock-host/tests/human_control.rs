@@ -647,6 +647,33 @@ fn live_enable_and_disable_write_the_approval_rows_execd_reads() {
         count(&temp.db("runtime.sqlite"), "human_account_control"),
         0
     );
+    // An OFF of an account the runtime declares no longer (stock-human's door; the desk sends
+    // none) is accepted and is one alert row, in the market of the account's last one.
+    runtime.declare_live_on(std::iter::empty());
+    let mut undeclared = request(
+        "off-undeclared",
+        "KR",
+        HumanCommandKind::RiskReducing(RiskReducing::LiveDisable),
+        3,
+    );
+    undeclared.intake_revision = 0;
+    let undeclared = apply(&mut surface, &mut runtime, &undeclared, 11);
+    assert!(
+        matches!(undeclared.result, Ok(HumanEffect::LiveDisable { .. })),
+        "{undeclared:?}"
+    );
+    let (market, code, detail): (String, String, String) = temp
+        .db("runtime.sqlite")
+        .query_row(
+            "SELECT market, code, detail_json FROM alert_event              WHERE kind = 'LIVE_APPROVAL_CHANGED' AND at_ns = ?1",
+            [undeclared.evaluated_at_ns],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((market.as_str(), code.as_str()), ("KR", "OFF"));
+    let detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
+    assert_eq!(detail["command_id"], "off-undeclared");
+    assert_eq!(detail["market_declared"], false);
 }
 
 /// §9-2 (lead 6e 10-14): an ON for an account already ON for its current declaration is refused
