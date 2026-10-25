@@ -150,6 +150,18 @@ export const K200_OPTIONS = {
       { strike: 752.5, call_oi: 1500, put_oi: 50 },
     ],
   },
+  // 옵션 해석(options_chain.rs reading — 고정 규칙, 문장에 근거 숫자). 문장을 낼 수 없는 줄은 text null + 사유.
+  reading: {
+    rule: 'k200-options-reading.2026-10-25.1',
+    authority: 'EXPLANATION_ONLY',
+    front_month: '202611',
+    lines: [
+      { topic: 'PUT_CALL_OI', scope: 'FRONT_MONTH', text: '근월물(2026년 11월물) 미결제 풋/콜 0.23 — 콜 6,900 · 풋 1,600계약, 콜이 풋의 4.31배 — 콜 우위', numbers: { put_call_oi: 0.2319, call_oi: 6900, put_oi: 1600, lean: 'CALL', thin_sample: false } },
+      { topic: 'PUT_CALL_OI', scope: 'ALL_MONTHS', text: '전체 월물 미결제 풋/콜 0.30 — 콜 7,000 · 풋 2,100계약, 콜이 풋의 3.33배 — 콜 우위', numbers: { put_call_oi: 0.3, call_oi: 7000, put_oi: 2100, lean: 'CALL', thin_sample: false } },
+      { topic: 'MAX_PAIN', scope: 'FRONT_MONTH', text: '2026년 11월물 맥스페인 745 — 만기 정산가가 여기면 옵션 매수 쪽 내재가치 합이 가장 작음 · 종가 746.40 대비 −0.2%', numbers: { max_pain: 745, close: 746.4, gap_pct: -0.2, open_interest: 8500 } },
+      { topic: 'IV_SKEW', scope: 'FRONT_MONTH', text: null, text_blank_reason: '2026년 11월물 콜 750 행 IV 없음 — 그날 체결 없는 행(종가 없음 또는 거래량 0) — KRX 가 적은 IV 는 자리값이라 변동성으로 쓰지 않음', numbers: null, numbers_blank_reason: '2026년 11월물 콜 750 행 IV 없음' },
+    ],
+  },
   degraded_rows: 0,
   stale: false,
   stale_rule: 'kr_daily',

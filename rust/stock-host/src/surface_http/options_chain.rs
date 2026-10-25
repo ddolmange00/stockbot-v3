@@ -10,6 +10,25 @@
 //! | `expiries[]` | per contract month: the at-the-money strike, the call and put IV there (the ATM IV term structure, nearest month first), the strike of the largest call and put open interest, the month's two ratios | the month's series |
 //! | `chains[]` | per contract month (the nearest [`CHAIN_EXPIRIES`]): the strikes within [`CHAIN_HALF_WIDTH`] of the at-the-money strike, call and put side by side (close, volume, open interest, IV) | the index popover's table (P-08) |
 //! | `front_oi` | the nearest contract month's open interest at every strike, call and put (`rows[] {strike, call_oi, put_oi}`, strikes ascending) | the month's series — the open-interest chart |
+//! | `reading` | the block's reading in sentences ([`READING_RULE`], `authority = EXPLANATION_ONLY`): `lines[] {topic, scope, text, numbers}` — "Reading" below | the facts above |
+//!
+//! # Reading (정민님 2026-10-25 "옵션도 해석 필요")
+//!
+//! Fixed rules, no model, each sentence with the numbers it rests on; a description of the
+//! session, not a signal — the runner, the screening and every score never read it. `scope` says which
+//! figure a line is: `FRONT_MONTH` (the nearest contract month) or `ALL_MONTHS` (every monthly
+//! series) — the two put/call ratios differ (0.43 against 1.19 on 2026-10-23).
+//!
+//! | `topic` | rule |
+//! |---|---|
+//! | `PUT_CALL_OI` | Σ put OI ÷ Σ call OI of the scope, the larger side's multiple of the other (풋 우위 · 콜 우위); a call side under [`THIN_CALL_SUM`] is said to be thin |
+//! | `PUT_CALL_DIVERGENCE` | only when the front month and all months lean opposite ways: the month holding most of the side all months lean to, its share and its own ratio |
+//! | `OI_WALLS` | within [`WALL_BAND`] of the 코스피 200 close: the largest call OI above the close (read as resistance) and the largest put OI below it (read as support), the nearer strike of a tie; the month's overall largest of a side is named when it is larger |
+//! | `MAX_PAIN` | the listed strike minimising Σ call OI × max(0, S − K) + Σ put OI × max(0, K − S) over the front month (the lower of a tie); a row whose OI the source left blank stops it (never counted as 0) |
+//! | `IV_SKEW` | the traded put nearest close × (1 − [`SKEW_DISTANCE`]) against the traded call nearest close × (1 + [`SKEW_DISTANCE`]) — KRX's IV as stated (unit undocumented); the at-the-money pair beside it |
+//!
+//! A line that cannot be said is `text: null` with its cause (no close, a blank OI, an untraded
+//! row) — never a filler sentence.
 //!
 //! # A ratio over a thin month, an IV with no trade (FIX-1021 B7)
 //!
@@ -66,6 +85,12 @@ pub const CHAIN_EXPIRIES: usize = 4;
 pub const CHAIN_HALF_WIDTH: usize = 10;
 /// A put/call ratio whose call side sums under this many contracts is `thin_sample` [U].
 pub const THIN_CALL_SUM: i64 = 100;
+/// The version of the block's reading (`reading`) rules.
+pub const READING_RULE: &str = "k200-options-reading.2026-10-25.1";
+/// The open-interest walls are looked for within this fraction of the 코스피 200 close [U].
+pub const WALL_BAND: f64 = 0.10;
+/// The IV skew compares the put and the call this fraction away from the close [U].
+pub const SKEW_DISTANCE: f64 = 0.05;
 /// The attribution KRX's terms require on a screen built from its data (Art. 10③).
 pub const KRX_ATTRIBUTION: &str = "한국거래소 통계정보";
 /// A read is redone after this long even when the generation did not move (the admission grace,
@@ -489,6 +514,7 @@ pub fn summarize(observations: &[OptionObservation]) -> Value {
             "expiries": [],
             "chains": [],
             "front_oi": null,
+            "reading": null,
             "degraded_rows": 0,
         });
     };
@@ -584,16 +610,19 @@ pub fn summarize(observations: &[OptionObservation]) -> Value {
             chains.push(chain_table(month, rows, &strikes, atm, underlying_code));
         }
     }
+    let all_oi = sums(&day, |r| r.open_interest);
+    let reading = reading(&by_month, &all_oi, underlying, underlying_code);
     let mut out = json!({
         "session": session.to_string(),
         "available_at": available.map_or(Value::Null, iso),
         "underlying": underlying,
         "scope": "MONTHLY_REGULAR",
         "put_call_volume": ratio_object(&sums(&day, |r| r.volume), "거래량"),
-        "put_call_oi": ratio_object(&sums(&day, |r| r.open_interest), "미결제약정"),
+        "put_call_oi": ratio_object(&all_oi, "미결제약정"),
         "expiries": expiries,
         "chains": chains,
         "front_oi": front,
+        "reading": reading,
         "degraded_rows": day.iter().filter(|o| o.quality == "DEGRADED").count(),
     });
     if underlying.is_none() {
@@ -604,6 +633,533 @@ pub fn summarize(observations: &[OptionObservation]) -> Value {
         );
     }
     out
+}
+
+/// `202611` → `2026년 11월물`.
+fn month_text(month: &str) -> String {
+    match (month.get(..4), month.get(4..6)) {
+        (Some(year), Some(m)) => format!("{year}년 {}월물", m.trim_start_matches('0')),
+        _ => format!("{month}월물"),
+    }
+}
+
+/// `1234567` → `1,234,567` (a sign kept).
+fn thousands(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
+}
+
+/// A strike × 1000 as KRX writes it: `900`, `862.5`, `1,595`.
+fn strike_text(milli: i64) -> String {
+    let whole = thousands(milli.div_euclid(1000));
+    match milli.rem_euclid(1000) {
+        0 => whole,
+        frac => format!("{whole}.{}", format!("{frac:03}").trim_end_matches('0')),
+    }
+}
+
+/// A strike × 1000 as a number.
+#[allow(clippy::cast_precision_loss)]
+fn strike_value(milli: i64) -> f64 {
+    milli as f64 / 1000.0
+}
+
+/// `level` against `close` in percent, one decimal, signed (`+4.3%` · `−7.3%`).
+fn gap_text(level: f64, close: f64) -> (f64, String) {
+    let pct = ((level / close - 1.0) * 1000.0).round() / 10.0;
+    let text = if pct > 0.0 {
+        format!("+{pct:.1}%")
+    } else if pct < 0.0 {
+        format!("−{:.1}%", -pct)
+    } else {
+        "0.0%".to_string()
+    };
+    (pct, text)
+}
+
+/// One reading line: its sentence and the numbers it rests on, or why it has none.
+fn reading_line(topic: &str, scope: &str, said: Result<(String, Value), Value>) -> Value {
+    match said {
+        Ok((text, numbers)) => {
+            json!({"topic": topic, "scope": scope, "text": text, "numbers": numbers})
+        }
+        Err(why) => json!({
+            "topic": topic,
+            "scope": scope,
+            "text": null,
+            "text_blank_reason": why.clone(),
+            "numbers": null,
+            "numbers_blank_reason": why,
+        }),
+    }
+}
+
+/// Which side an open-interest sum leans to: `PUT` · `CALL` · `EVEN`.
+fn lean(sums: &Sums) -> &'static str {
+    match sums.put.cmp(&sums.call) {
+        std::cmp::Ordering::Greater => "PUT",
+        std::cmp::Ordering::Less => "CALL",
+        std::cmp::Ordering::Equal => "EVEN",
+    }
+}
+
+/// The put/call open-interest sentence of `scope_words` (근월물 · 전체 월물).
+#[allow(clippy::cast_precision_loss)]
+fn put_call_line(sums: &Sums, scope_words: &str) -> Result<(String, Value), Value> {
+    let Some(value) = ratio(sums.put, sums.call) else {
+        return Err(blank::unjudgeable(
+            format!("{scope_words} 콜 미결제 합이 0 — 풋/콜 비율을 낼 수 없음"),
+            "options_chain.v1 open_interest",
+            "콜 합 0",
+        ));
+    };
+    let side = match lean(sums) {
+        "PUT" => format!(
+            "풋이 콜의 {:.2}배 — 풋 우위",
+            sums.put as f64 / sums.call as f64
+        ),
+        "CALL" if sums.put > 0 => format!(
+            "콜이 풋의 {:.2}배 — 콜 우위",
+            sums.call as f64 / sums.put as f64
+        ),
+        "CALL" => "풋 미결제 0 — 콜만 쌓임".to_string(),
+        _ => "풋·콜 미결제가 같음".to_string(),
+    };
+    let thin = sums.call < THIN_CALL_SUM;
+    let caveat = if thin {
+        format!(" · 콜 {}계약뿐이라 표본이 얇음", thousands(sums.call))
+    } else {
+        String::new()
+    };
+    Ok((
+        format!(
+            "{scope_words} 미결제 풋/콜 {value:.2} — 콜 {} · 풋 {}계약, {side}{caveat}",
+            thousands(sums.call),
+            thousands(sums.put)
+        ),
+        json!({
+            "put_call_oi": value,
+            "call_oi": sums.call,
+            "put_oi": sums.put,
+            "lean": lean(sums),
+            "thin_sample": thin,
+        }),
+    ))
+}
+
+/// When the front month and all months lean opposite ways: the month holding most of the side
+/// all months lean to.
+#[allow(clippy::cast_precision_loss)]
+fn divergence_line(
+    by_month: &BTreeMap<&str, Vec<&OptionObservation>>,
+    front: &Sums,
+    all: &Sums,
+) -> Option<Value> {
+    let (front_lean, all_lean) = (lean(front), lean(all));
+    if front_lean == all_lean || front_lean == "EVEN" || all_lean == "EVEN" {
+        return None;
+    }
+    let right_put = all_lean == "PUT";
+    let (month, month_sums) = by_month
+        .iter()
+        .map(|(month, rows)| (*month, sums(rows, |r| r.open_interest)))
+        .max_by_key(|(_, s)| if right_put { s.put } else { s.call })?;
+    let (held, total, word) = if right_put {
+        (month_sums.put, all.put, "풋")
+    } else {
+        (month_sums.call, all.call, "콜")
+    };
+    let share = if total > 0 {
+        ((held as f64 / total as f64) * 1000.0).round() / 10.0
+    } else {
+        0.0
+    };
+    let month_ratio = ratio(month_sums.put, month_sums.call);
+    let ratio_words = month_ratio.map_or_else(
+        || "콜 0 — 비율 없음".to_string(),
+        |r| format!("풋/콜 {r:.2}"),
+    );
+    Some(reading_line(
+        "PUT_CALL_DIVERGENCE",
+        "ALL_MONTHS",
+        Ok((
+            format!(
+                "근월물과 전체 월물이 반대 방향 — {word} 미결제가 가장 많은 월물은 {}({word} {}계약 · 전체 {word}의 {share:.1}% · {ratio_words})",
+                month_text(month),
+                thousands(held)
+            ),
+            {
+                let mut numbers = json!({
+                    "month": month,
+                    "side": if right_put { "PUT" } else { "CALL" },
+                    "open_interest": held,
+                    "share_pct": share,
+                    "month_put_call_oi": month_ratio,
+                });
+                blank::reason_nulls(&mut numbers, |_| {
+                    blank::unjudgeable(
+                        format!("{} 콜 미결제 합이 0 — 비율을 낼 수 없음", month_text(month)),
+                        "options_chain.v1 open_interest",
+                        "콜 합 0",
+                    )
+                });
+                numbers
+            },
+        )),
+    ))
+}
+
+/// The largest open interest of `right` among `rows` whose strike passes `keep`: `(strike × 1000,
+/// open interest)`, the strike nearer `close` on a tie.
+fn wall(
+    rows: &[&OptionObservation],
+    right: &str,
+    close: f64,
+    keep: impl Fn(f64) -> bool,
+) -> Option<(i64, i64)> {
+    rows.iter()
+        .filter(|row| row.right == right && keep(strike_value(row.strike_milli)))
+        .filter_map(|row| row.open_interest.map(|oi| (row.strike_milli, oi)))
+        .filter(|(_, oi)| *oi > 0)
+        .max_by(|a, b| {
+            let da = (strike_value(a.0) - close).abs();
+            let db = (strike_value(b.0) - close).abs();
+            a.1.cmp(&b.1).then(db.total_cmp(&da))
+        })
+}
+
+/// The front month's open-interest walls within [`WALL_BAND`] of the close: the largest call
+/// above (read as resistance), the largest put below (read as support); the month's overall
+/// largest call or put when it sits outside the band is named too.
+fn walls_line(
+    month: &str,
+    rows: &[&OptionObservation],
+    close: f64,
+) -> Result<(String, Value), Value> {
+    let (low, high) = (close * (1.0 - WALL_BAND), close * (1.0 + WALL_BAND));
+    let call = wall(rows, "CALL", close, |k| k > close && k <= high);
+    let put = wall(rows, "PUT", close, |k| k < close && k >= low);
+    if call.is_none() && put.is_none() {
+        return Err(blank::unjudgeable(
+            format!(
+                "{} 종가 위·아래 {:.0}% 안에 미결제약정이 있는 행이 없음",
+                month_text(month),
+                WALL_BAND * 100.0
+            ),
+            "options_chain.v1 open_interest",
+            "미결제 없음",
+        ));
+    }
+    let side = |found: Option<(i64, i64)>, word: &str, role: &str| match found {
+        Some((strike, oi)) => {
+            let (_, gap) = gap_text(strike_value(strike), close);
+            format!(
+                "{word} {} ({}계약, {gap}) = {role}",
+                strike_text(strike),
+                thousands(oi)
+            )
+        }
+        None => format!("{word} 쪽은 띠 안에 미결제 있는 행이 없음"),
+    };
+    let mut text = format!(
+        "{} 종가 {close:.2} 위·아래 {:.0}% 안 미결제 최대 — {} · {}",
+        month_text(month),
+        WALL_BAND * 100.0,
+        side(call, "콜", "위쪽 저항으로 읽히는 자리"),
+        side(put, "풋", "아래쪽 지지로 읽히는 자리"),
+    );
+    let mut outside = Vec::new();
+    for (right, word, inside) in [("CALL", "콜", call), ("PUT", "풋", put)] {
+        let overall = wall(rows, right, close, |_| true);
+        if let Some((strike, oi)) = overall
+            && inside.is_none_or(|(_, held)| oi > held)
+        {
+            let (_, gap) = gap_text(strike_value(strike), close);
+            outside.push(format!(
+                "{word} {} ({}계약, {gap})",
+                strike_text(strike),
+                thousands(oi)
+            ));
+        }
+    }
+    if !outside.is_empty() {
+        text.push_str(&format!(
+            " · 월물 전체로는 {} 가 가장 많음",
+            outside.join(" · ")
+        ));
+    }
+    let side_value = |found: Option<(i64, i64)>| {
+        found.map_or(Value::Null, |(strike, oi)| {
+            json!({"strike": strike_value(strike), "open_interest": oi, "gap_pct": gap_text(strike_value(strike), close).0})
+        })
+    };
+    let mut numbers = json!({
+        "close": close,
+        "band_pct": WALL_BAND * 100.0,
+        "call_wall": side_value(call),
+        "put_wall": side_value(put),
+    });
+    blank::reason_nulls(&mut numbers, |key| {
+        blank::unjudgeable(
+            format!(
+                "{} 종가 위·아래 {:.0}% 안 {} 쪽에 미결제 있는 행이 없음",
+                month_text(month),
+                WALL_BAND * 100.0,
+                if key == "call_wall" { "콜" } else { "풋" }
+            ),
+            "options_chain.v1 open_interest",
+            "미결제 없음",
+        )
+    });
+    Ok((text, numbers))
+}
+
+/// The front month's max pain: the listed strike at which the options' intrinsic value at expiry,
+/// Σ call OI × max(0, S − K) + Σ put OI × max(0, K − S), is smallest (the lower strike of a tie).
+/// A row whose open interest the source left blank stops it — never counted as 0.
+#[allow(clippy::cast_precision_loss)]
+fn max_pain_line(
+    month: &str,
+    rows: &[&OptionObservation],
+    close: Option<f64>,
+) -> Result<(String, Value), Value> {
+    let blank_rows: Vec<&&OptionObservation> = rows
+        .iter()
+        .filter(|row| row.open_interest.is_none())
+        .collect();
+    if let Some(first) = blank_rows.first() {
+        let code = first.blank_code("open_interest").unwrap_or("SOURCE_BLANK");
+        return Err(blank::unjudgeable(
+            format!(
+                "{} {}개 행의 미결제약정이 비어 있어 맥스페인을 계산하지 않음 — {}",
+                month_text(month),
+                blank_rows.len(),
+                code_text(code)
+            ),
+            "options_chain.v1 open_interest",
+            code,
+        ));
+    }
+    let strikes: BTreeSet<i64> = rows.iter().map(|row| row.strike_milli).collect();
+    let pay = |settle: f64| -> f64 {
+        rows.iter()
+            .map(|row| {
+                let k = strike_value(row.strike_milli);
+                let oi = row.open_interest.unwrap_or(0) as f64;
+                if row.right == "PUT" {
+                    oi * (k - settle).max(0.0)
+                } else {
+                    oi * (settle - k).max(0.0)
+                }
+            })
+            .sum()
+    };
+    let total_oi: i64 = rows.iter().filter_map(|row| row.open_interest).sum();
+    if total_oi <= 0 {
+        return Err(blank::unjudgeable(
+            format!("{} 미결제약정 합이 0 — 맥스페인 없음", month_text(month)),
+            "options_chain.v1 open_interest",
+            "미결제 없음",
+        ));
+    }
+    let best = strikes
+        .iter()
+        .map(|strike| (*strike, pay(strike_value(*strike))))
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    let Some((strike, _)) = best else {
+        return Err(blank::unjudgeable(
+            format!("{} 행사가가 없음", month_text(month)),
+            "options_chain.v1 strike",
+            "행 없음",
+        ));
+    };
+    let level = strike_value(strike);
+    let (gap, gap_words) = match close {
+        Some(close) => {
+            let (pct, text) = gap_text(level, close);
+            (json!(pct), format!(" · 종가 {close:.2} 대비 {text}"))
+        }
+        None => (Value::Null, String::new()),
+    };
+    let mut numbers =
+        json!({"max_pain": level, "close": close, "gap_pct": gap, "open_interest": total_oi});
+    if close.is_none() {
+        let why = blank::unjudgeable(
+            "KRX 지수 응답에 코스피 200 종가가 없어 차이를 내지 않음",
+            "options_chain.v1 underlying_raw",
+            "UNDERLYING_ABSENT",
+        );
+        numbers["close_blank_reason"] = why.clone();
+        numbers["gap_pct_blank_reason"] = why;
+    }
+    Ok((
+        format!(
+            "{} 맥스페인 {} — 만기 정산가가 여기면 옵션 매수 쪽 내재가치 합이 가장 작음{gap_words}",
+            month_text(month),
+            strike_text(strike)
+        ),
+        numbers,
+    ))
+}
+
+/// The listed row of `right` nearest `level` (the lower strike of a tie).
+fn nearest<'a>(
+    rows: &[&'a OptionObservation],
+    right: &str,
+    level: f64,
+) -> Option<&'a OptionObservation> {
+    rows.iter()
+        .copied()
+        .filter(|row| row.right == right)
+        .min_by(|a, b| {
+            let da = (strike_value(a.strike_milli) - level).abs();
+            let db = (strike_value(b.strike_milli) - level).abs();
+            da.total_cmp(&db).then(a.strike_milli.cmp(&b.strike_milli))
+        })
+}
+
+/// The front month's IV skew: the put nearest close × (1 − [`SKEW_DISTANCE`]) against the call
+/// nearest close × (1 + [`SKEW_DISTANCE`]), each a traded row ([`traded_iv`]); the at-the-money
+/// pair beside it when both traded.
+fn skew_line(
+    month: &str,
+    rows: &[&OptionObservation],
+    close: f64,
+    atm: Option<i64>,
+) -> Result<(String, Value), Value> {
+    let away = SKEW_DISTANCE * 100.0;
+    let put = nearest(rows, "PUT", close * (1.0 - SKEW_DISTANCE));
+    let call = nearest(rows, "CALL", close * (1.0 + SKEW_DISTANCE));
+    let (Some(put), Some(call)) = (put, call) else {
+        return Err(blank::not_applicable(format!(
+            "{} 에 풋 또는 콜 행이 없음 — 스큐를 비교할 짝 없음",
+            month_text(month)
+        )));
+    };
+    let iv = |row: &OptionObservation, word: &str| {
+        traded_iv(row).map_err(|why| {
+            let text = why["text"].as_str().unwrap_or("IV 없음").to_string();
+            blank::unjudgeable(
+                format!(
+                    "{} {word} {} 행 IV 없음 — {text}",
+                    month_text(month),
+                    strike_text(row.strike_milli)
+                ),
+                "options_chain.v1 iv_raw",
+                why["quality"].as_str().unwrap_or("값 없음"),
+            )
+        })
+    };
+    let put_iv = iv(put, "풋")?;
+    let call_iv = iv(call, "콜")?;
+    let diff = ((put_iv - call_iv) * 10.0).round() / 10.0;
+    let lean = if diff > 0.0 {
+        format!("풋이 {diff:.1} 높음 — 하락 대비 풋이 더 비싸게 거래됨")
+    } else if diff < 0.0 {
+        format!("콜이 {:.1} 높음 — 상승 쪽 콜이 더 비싸게 거래됨", -diff)
+    } else {
+        "풋·콜 IV 같음".to_string()
+    };
+    let at = |right: &str| {
+        atm.and_then(|strike| {
+            rows.iter()
+                .find(|row| row.strike_milli == strike && row.right == right)
+        })
+        .and_then(|row| traded_iv(row).ok())
+    };
+    let atm_words = match (atm, at("CALL"), at("PUT")) {
+        (Some(strike), Some(c), Some(p)) => {
+            format!(" (등가격 {} 콜 {c:.1} · 풋 {p:.1})", strike_text(strike))
+        }
+        _ => String::new(),
+    };
+    Ok((
+        format!(
+            "{} 종가 {away:.0}% 바깥 IV(KRX 표기) — 풋 {} {put_iv:.1} · 콜 {} {call_iv:.1}: {lean}{atm_words}",
+            month_text(month),
+            strike_text(put.strike_milli),
+            strike_text(call.strike_milli)
+        ),
+        json!({
+            "distance_pct": away,
+            "put_strike": strike_value(put.strike_milli),
+            "put_iv": put_iv,
+            "call_strike": strike_value(call.strike_milli),
+            "call_iv": call_iv,
+            "put_minus_call": diff,
+        }),
+    ))
+}
+
+/// The block's reading (`reading`, [`READING_RULE`]): fixed rules over the session's facts, each
+/// sentence with the numbers it rests on — a description, not a signal (no score, nothing the
+/// runner or the screens read).
+fn reading(
+    by_month: &BTreeMap<&str, Vec<&OptionObservation>>,
+    all_oi: &Sums,
+    close: Option<f64>,
+    underlying_code: &str,
+) -> Value {
+    let Some((month, rows)) = by_month.iter().next() else {
+        return Value::Null;
+    };
+    let front_oi = sums(rows, |r| r.open_interest);
+    let no_close = || {
+        blank::unjudgeable(
+            format!(
+                "코스피 200 종가가 없어 종가 기준 줄을 쓰지 않음 — {}",
+                code_text(underlying_code)
+            ),
+            "options_chain.v1 underlying_raw",
+            underlying_code,
+        )
+    };
+    let strikes: BTreeSet<i64> = rows.iter().map(|row| row.strike_milli).collect();
+    let atm = close.and_then(|c| atm_strike(&strikes, c));
+    let front_words = format!("근월물({})", month_text(month));
+    let mut lines = vec![
+        reading_line(
+            "PUT_CALL_OI",
+            "FRONT_MONTH",
+            put_call_line(&front_oi, &front_words),
+        ),
+        reading_line(
+            "PUT_CALL_OI",
+            "ALL_MONTHS",
+            put_call_line(all_oi, "전체 월물"),
+        ),
+    ];
+    if let Some(line) = divergence_line(by_month, &front_oi, all_oi) {
+        lines.push(line);
+    }
+    lines.push(reading_line(
+        "OI_WALLS",
+        "FRONT_MONTH",
+        close.map_or_else(|| Err(no_close()), |c| walls_line(month, rows, c)),
+    ));
+    lines.push(reading_line(
+        "MAX_PAIN",
+        "FRONT_MONTH",
+        max_pain_line(month, rows, close),
+    ));
+    lines.push(reading_line(
+        "IV_SKEW",
+        "FRONT_MONTH",
+        close.map_or_else(|| Err(no_close()), |c| skew_line(month, rows, c, atm)),
+    ));
+    json!({
+        "rule": READING_RULE,
+        "authority": "EXPLANATION_ONLY",
+        "front_month": month,
+        "lines": lines,
+    })
 }
 
 /// One contract month's chain table around the at-the-money strike.
@@ -825,6 +1381,108 @@ mod tests {
         assert_eq!(rows[2]["call_oi"], json!(3_000));
         assert!(rows[2]["put_oi"].is_null());
         assert_eq!(rows[2]["put_oi_blank_reason"]["code"], "NOT_APPLICABLE");
+    }
+
+    fn line<'a>(block: &'a Value, topic: &str, scope: &str) -> &'a Value {
+        block["reading"]["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["topic"] == topic && l["scope"] == scope)
+            .unwrap_or_else(|| panic!("no {topic} {scope} line"))
+    }
+
+    /// 정민님 2026-10-25 "옵션도 해석 필요": the two put/call ratios are labelled by scope.
+    #[test]
+    fn the_reading_labels_the_front_month_and_all_months_ratios() {
+        let block = summarize(&fixture());
+        assert_eq!(block["reading"]["rule"], READING_RULE);
+        assert_eq!(block["reading"]["authority"], "EXPLANATION_ONLY");
+        let front = line(&block, "PUT_CALL_OI", "FRONT_MONTH");
+        // November: calls 900 + 3,000 + 3,000 = 6,900, puts 1,200 + 400 = 1,600.
+        assert_eq!(front["numbers"]["put_call_oi"], json!(0.2319));
+        assert_eq!(front["numbers"]["lean"], "CALL");
+        assert_eq!(
+            front["text"],
+            "근월물(2026년 11월물) 미결제 풋/콜 0.23 — 콜 6,900 · 풋 1,600계약, 콜이 풋의 4.31배 — 콜 우위"
+        );
+        let all = line(&block, "PUT_CALL_OI", "ALL_MONTHS");
+        assert_eq!(all["numbers"]["put_call_oi"], json!(0.3));
+        // Both lean to calls: no divergence line.
+        let lines = block["reading"]["lines"].as_array().unwrap();
+        assert!(lines.iter().all(|l| l["topic"] != "PUT_CALL_DIVERGENCE"));
+    }
+
+    #[test]
+    fn opposite_leans_name_the_month_that_holds_the_puts() {
+        let mut rows = fixture();
+        rows.push(obs("202612", "PUT", 740_000, 5, 20_000, Some(25.0)));
+        let block = summarize(&rows);
+        assert_eq!(
+            line(&block, "PUT_CALL_OI", "ALL_MONTHS")["numbers"]["lean"],
+            "PUT"
+        );
+        let gap = line(&block, "PUT_CALL_DIVERGENCE", "ALL_MONTHS");
+        assert_eq!(gap["numbers"]["month"], "202612");
+        // December puts 500 + 20,000 of all 22,100.
+        assert_eq!(gap["numbers"]["open_interest"], 20_500);
+        assert_eq!(gap["numbers"]["share_pct"], json!(92.8));
+        assert!(gap["text"].as_str().unwrap().contains("2026년 12월물"));
+    }
+
+    #[test]
+    fn walls_max_pain_and_skew_are_read_from_the_front_month() {
+        let block = summarize(&fixture());
+        let walls = line(&block, "OI_WALLS", "FRONT_MONTH");
+        // Calls above 746.4: 747.5 and 750 tie at 3,000 — the nearer; puts below: 745.
+        assert_eq!(walls["numbers"]["call_wall"]["strike"], json!(747.5));
+        assert_eq!(walls["numbers"]["put_wall"]["strike"], json!(745.0));
+        assert_eq!(walls["numbers"]["put_wall"]["gap_pct"], json!(-0.2));
+        // Max pain: 745 pays 400 × 2.5 = 1,000; 747.5 pays 900 × 2.5; 750 pays more.
+        let pain = line(&block, "MAX_PAIN", "FRONT_MONTH");
+        assert_eq!(pain["numbers"]["max_pain"], json!(745.0));
+        assert_eq!(pain["numbers"]["gap_pct"], json!(-0.2));
+        // The 750 call (the one nearest close × 1.05) had no trade: no skew, said why.
+        let skew = line(&block, "IV_SKEW", "FRONT_MONTH");
+        assert!(skew["text"].is_null());
+        assert_eq!(skew["text_blank_reason"]["quality"], "체결 없음");
+        let mut traded = fixture();
+        traded[4].volume = Some(7);
+        let block = summarize(&traded);
+        let skew = line(&block, "IV_SKEW", "FRONT_MONTH");
+        assert_eq!(skew["numbers"]["put_strike"], json!(745.0));
+        assert_eq!(skew["numbers"]["call_strike"], json!(750.0));
+        // put 22.0 − call 19.1
+        assert_eq!(skew["numbers"]["put_minus_call"], json!(2.9));
+        assert!(skew["text"].as_str().unwrap().contains("풋이 2.9 높음"));
+    }
+
+    #[test]
+    fn a_blank_open_interest_stops_the_max_pain_and_no_close_stops_the_walls() {
+        let mut rows = fixture();
+        rows[0].open_interest = None;
+        rows[0]
+            .null_reasons
+            .insert("open_interest".to_string(), "SOURCE_BLANK".to_string());
+        for row in &mut rows {
+            row.underlying_price = None;
+        }
+        let block = summarize(&rows);
+        let pain = line(&block, "MAX_PAIN", "FRONT_MONTH");
+        assert!(pain["text"].is_null());
+        assert_eq!(pain["text_blank_reason"]["quality"], "SOURCE_BLANK");
+        let walls = line(&block, "OI_WALLS", "FRONT_MONTH");
+        assert!(walls["text"].is_null());
+        assert_eq!(walls["text_blank_reason"]["code"], "UNJUDGEABLE");
+    }
+
+    #[test]
+    fn strikes_and_counts_are_written_as_krx_writes_them() {
+        assert_eq!(strike_text(862_500), "862.5");
+        assert_eq!(strike_text(1_595_000), "1,595");
+        assert_eq!(strike_text(747_500), "747.5");
+        assert_eq!(thousands(118_550), "118,550");
+        assert_eq!(month_text("202611"), "2026년 11월물");
     }
 
     #[test]
