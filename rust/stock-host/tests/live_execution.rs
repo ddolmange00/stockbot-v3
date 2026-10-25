@@ -564,6 +564,102 @@ fn off_refuses_new_risk_and_still_sends_a_held_live_lots_protective_sell() {
     );
 }
 
+/// LIVE-3 (safety audit M1): the broker holds the owner's 100 shares beside the lot's own 10 — a
+/// lot restated from that answer keeps its own 10 (`stock_position::attribute_broker_holding`),
+/// which is exactly what check 5 admits while OFF (`live_open`: execd's own fills). The lot's
+/// whole protective sell therefore passes OFF; it never carries the owner's shares.
+#[test]
+fn off_passes_the_lots_own_protective_sell_while_the_broker_also_holds_the_owners_shares() {
+    let mut world = World::new();
+    let buy = live_buy(&mut world, "l-own-buy", 10);
+    let mut broker = ScriptedVenue::toss_accepting("toss-order-7");
+    drive_live(&mut world, &buy, &mut broker, &on()).unwrap();
+    world.pump();
+    world.intake(
+        &buy,
+        "toss-fill-7",
+        OrderEvent::Fill {
+            fill_id: FillId::new("toss-order-7:10").unwrap(),
+            qty: qty(10),
+            price: price(PRICE),
+            fee: money(1),
+        },
+    );
+    assert_eq!(world.order_state(&buy), "FILLED");
+    // The lot's own shares as the reducer attributes the broker's 110 (the owner's 100 above).
+    let own = stock_position::PositionState::open(stock_position::PositionOpen {
+        pin: stock_domain::package::PositionPin::new(
+            "W01".to_string(),
+            "0".repeat(64),
+            "1.0.0".to_string(),
+            "scn".to_string(),
+            1,
+            "pm".to_string(),
+            "dec".to_string(),
+            "W01".to_string(),
+        )
+        .unwrap(),
+        instrument_id: instrument(),
+        qty: qty(10),
+        avg_price: price(PRICE),
+        initial_stop: Some(price(PRICE - 100)),
+        initial_risk_1r: money(1_000),
+        ladder: stock_position::PlannedLadder::new(Vec::new()).unwrap(),
+        sleeve: stock_position::Sleeve::Swing,
+        reservation: stock_position::Reservation::new(
+            stock_position::ReservationClass::HardReserved,
+            qty(0),
+            price(PRICE),
+        )
+        .unwrap(),
+        opened_at_seq: stock_domain::time::OrderingKey {
+            engine_delivery_seq: 1,
+            priority_class: 0,
+            source_seq: 1,
+            stable_id: "open".to_string(),
+        },
+        clock_ns: 1,
+    })
+    .unwrap();
+    let (attributed, _) =
+        stock_position::attribute_broker_holding(&own, qty(110), money(110 * PRICE)).unwrap();
+    assert_eq!(attributed, qty(10));
+
+    let listing = world.mirror();
+    world.reconcile(ACCOUNT_KR, 110, listing);
+    let revision = world.account_revision(ACCOUNT_KR);
+    let sell = world
+        .submit_as(
+            plan(
+                "W01",
+                "l-own-protect",
+                "lot-1",
+                &kr(),
+                Side::Sell,
+                attributed.raw(),
+                Purpose::ProtectiveExit,
+                revision,
+                0,
+                12,
+            ),
+            ExecutionMode::LimitedLive,
+        )
+        .unwrap();
+    world.pump();
+    let mut sell_broker = ScriptedVenue::toss_accepting("toss-order-8");
+    drive_live(&mut world, &sell, &mut sell_broker, &off()).unwrap();
+    world.pump();
+    assert_eq!(
+        sell_broker.sends, 1,
+        "OFF passes the lot's own protective sell"
+    );
+    let passed = event_json(&world, &sell, "PreflightPassed");
+    assert!(
+        passed.contains("LIVE_APPROVAL_RISK_REDUCING_ONLY"),
+        "{passed}"
+    );
+}
+
 // ── the runtime's second link (STAGE-BOUNDARIES §9-5) ───────────────────────
 
 /// With the live execd's link open, a declared live account's intent goes on

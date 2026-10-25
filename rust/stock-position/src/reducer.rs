@@ -495,6 +495,12 @@ fn under_order(err: PositionError, order_id: &OrderId) -> PositionError {
 /// every share the broker holds, inside the budget. A broker holding none of a lot with no buy
 /// still live closes it; one holding none while a buy works leaves it `OPEN` and empty.
 ///
+/// Only the lot's own shares are its book (LIVE-3, safety audit H1 —
+/// [`attribute_broker_holding`]): a broker holding above them is someone else's (the owner's own
+/// shares of the pair, `MANUAL_EXTERNAL`), never the lot's quantity, cost, 1R or stop size; one
+/// below them restates the book down and the lot keeps its own count, so a later answer that
+/// shows them again restates it back up to that count and no further.
+///
 /// Refused ([`PositionError::RestateRefused`], the book unchanged) while the lot is closed or in
 /// `UNKNOWN_RECOVERY`, a fill is held for reconciliation, or its working sells promise more
 /// shares than the broker holds. The same book again is no change.
@@ -531,6 +537,8 @@ fn on_broker_restated(
             "a fill is held for reconciliation",
         ));
     }
+    let broker_qty = qty;
+    let (qty, cost) = attribute_broker_holding(state, qty, cost)?;
     let promised = state
         .exit_orders()
         .values()
@@ -541,7 +549,9 @@ fn on_broker_restated(
             "working sells promise more shares than the broker holds",
         ));
     }
-    let confirmed = confirm_rebases(state, qty);
+    // A capital action is confirmed by the pair's whole holding only: a surplus of someone
+    // else's shares confirms nothing.
+    let confirmed = confirm_rebases(state, broker_qty);
     if qty == state.qty() && cost == state.cost_basis() {
         return Ok((confirmed, Vec::new(), ReasonCode::NoChange));
     }
@@ -550,11 +560,65 @@ fn on_broker_restated(
     } else {
         average(cost, qty)?
     };
-    let mut next = confirmed.with_book(qty, cost, avg);
+    let mut next = confirmed
+        .with_book(qty, cost, avg)
+        .with_own_qty(state.own_qty());
     if qty.raw() == 0 && !next.has_live_buy() {
         next = next.with_phase(PositionPhase::Closed);
     }
     Ok((next, Vec::new(), ReasonCode::BrokerRestated))
+}
+
+/// The part of a broker holding of the lot's pair that is the lot's (LIVE-3, safety audit H1):
+/// `qty` shares costing `cost` (매입금액) as the broker states the pair's holding for this lot,
+/// at most the lot's own shares ([`PositionState::own_qty`] — what its own fills and capital
+/// actions account for). Within them, the broker's holding and cost as stated (the broker is
+/// the truth of what the lot holds: fewer restate it down). Above them, the surplus is another
+/// holder's (`MANUAL_EXTERNAL`): the lot keeps its own shares at its own cost — its book's
+/// average for own shares a broker answer once restated away, the broker's average only when
+/// the book holds none to price them by. Pure; the runner states the durable ledger's book by
+/// it and the reducer takes the same.
+///
+/// # Errors
+///
+/// [`PositionError::Overflow`], or a cost out of range.
+pub fn attribute_broker_holding(
+    state: &PositionState,
+    qty: Qty,
+    cost: Money,
+) -> Result<(Qty, Money), PositionError> {
+    let own = state.own_qty();
+    if qty.scale() != own.scale() || qty.raw() <= own.raw() {
+        return Ok((qty, cost));
+    }
+    let book = state.cost_basis();
+    let (cost_raw, scale) = if state.qty() == own {
+        (i128::from(book.raw()), book.scale())
+    } else if state.qty().raw() > 0 {
+        (
+            ceil_div_i128(
+                i128::from(book.raw()) * i128::from(own.raw()),
+                i128::from(state.qty().raw()),
+            ),
+            book.scale(),
+        )
+    } else {
+        (
+            ceil_div_i128(
+                i128::from(cost.raw()) * i128::from(own.raw()),
+                i128::from(qty.raw()),
+            ),
+            cost.scale(),
+        )
+    };
+    let cost_raw =
+        i64::try_from(cost_raw).map_err(|_| PositionError::Overflow("broker_restated.own_cost"))?;
+    Ok((own, Money::new(cost_raw, scale)?))
+}
+
+/// `ceil(n / d)` for `d > 0`.
+fn ceil_div_i128(n: i128, d: i128) -> i128 {
+    n.div_euclid(d) + i128::from(n.rem_euclid(d) != 0)
 }
 
 // ── corporate actions on a held lot (plan/LIVE.md LIVE-12) ───────────────────
@@ -609,6 +673,11 @@ fn on_corporate_action(
     let (qty, cost, removed, fraction_rem) = rebased_book(qty_before, cost_before, factor)?;
     let mut next = rebase_prices(state, factor)?;
     next = next.with_book(qty, cost, average(cost, qty)?);
+    // The lot's own shares take the same action (LIVE-3).
+    if state.own_qty() != qty_before {
+        let (own, _) = factor.shares(state.own_qty().raw())?;
+        next = next.with_own_qty(Qty::new(own.max(qty.raw()), 0)?);
+    }
     let mut rebases = state.rebases().to_vec();
     rebases.push(BasisRebase {
         action_id: action_id.to_string(),
@@ -694,7 +763,16 @@ fn on_corporate_action_correction(
     rebase_preconditions(state)?;
     let (qty, cost, removed, fraction_rem) =
         rebased_book(applied.qty_before, applied.cost_before, factor)?;
-    let next = rebase_prices(state, step)?.with_book(qty, cost, average(cost, qty)?);
+    let mut next = rebase_prices(state, step)?.with_book(qty, cost, average(cost, qty)?);
+    // The lot's own shares above its book keep their share of it on the corrected basis
+    // (LIVE-3): the action's own count of them before is not recorded.
+    if state.own_qty() != state.qty() && state.qty().raw() > 0 {
+        let above = i128::from(state.own_qty().raw() - state.qty().raw()) * i128::from(qty.raw())
+            / i128::from(state.qty().raw());
+        let own = i64::try_from(i128::from(qty.raw()) + above)
+            .map_err(|_| PositionError::Overflow("corporate_action.own_qty"))?;
+        next = next.with_own_qty(Qty::new(own, 0)?);
+    }
     record.qty_factor = factor;
     record.expected_qty = qty;
     record.removed_cost = removed;
@@ -3554,6 +3632,7 @@ fn on_reconciled(
     let phase = reconciled_phase(truth.qty, &booked);
     let mut next = booked
         .with_book(truth.qty, cost_basis, truth.avg_price)
+        .with_own_qty(truth.qty)
         .with_phase(phase)
         .with_reservation(reservation);
     if truth.qty.raw() == 0 {

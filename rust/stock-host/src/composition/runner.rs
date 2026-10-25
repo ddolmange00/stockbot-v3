@@ -14613,6 +14613,39 @@ impl Runner {
                         );
                         continue;
                     }
+                    // Only the lot's own shares are its book (LIVE-3, safety audit H1): a broker
+                    // holding above them is another holder's (the owner's own, MANUAL_EXTERNAL) —
+                    // never the lot's quantity, cost, 1R or stop size. Stated, not refused.
+                    let attributed =
+                        stock_position::attribute_broker_holding(lot.state(), qty, cost);
+                    let (qty, cost) = match attributed {
+                        Ok(own) => own,
+                        Err(error) => {
+                            refuse(
+                                &mut refusals,
+                                position,
+                                format!("{instrument}: the lot's own shares: {error}"),
+                            );
+                            continue;
+                        }
+                    };
+                    let held = stamp.position_qty.unwrap_or_default();
+                    if held > qty.raw() {
+                        refusals.insert(
+                            format!("{position}:external"),
+                            (
+                                account.clone(),
+                                "BROKER_HOLDING_EXTERNAL",
+                                format!(
+                                    "{instrument}: the broker holds {held} shares, the lot's own \
+                                     fills account for {} — {} are not the lot's \
+                                     (MANUAL_EXTERNAL)",
+                                    qty.raw(),
+                                    held - qty.raw()
+                                ),
+                            ),
+                        );
+                    }
                     holdings.push((position.clone(), qty, cost));
                     if (ledger.qty, ledger.cost_basis) != (qty, cost) {
                         books.push((
