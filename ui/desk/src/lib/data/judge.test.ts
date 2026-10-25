@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import catalogue from '../../../../../strategies/judge/catalogue.toml?raw';
-import { say } from '../glossary';
+import { term } from '../glossary';
 import { freezeOf, groupJudge, parseJudgeRow, rungCounts } from './judge';
 
 // 서버 analysis/bot.rs judge_json — 로트 하나의 기계 행들(아직 고른 결정 없음: last 없음 · waiting 빈 목록).
@@ -94,6 +94,39 @@ describe('봇 판단 표(G13)', () => {
     ]);
   });
 
+  it('FIX-1025 H5 계획 다리의 예약 범위 · 수량 · 하한 — 러너가 실은 그대로, 없으면 null', () => {
+    const ladder = parseJudgeRow(
+      {
+        ...base,
+        machine: 'ladder',
+        state: 'Ladder',
+        state_args: {
+          reserve_reach_floor: 990000,
+          reach_floor: '9900.00',
+          rungs: [
+            { id: 'leg2', kind: 'LADDER', state: 'Planned', trigger: '9850.00', qty: '111', reserve_reach: 'OUT_OF_REACH' },
+            { id: 'leg3', kind: 'LADDER', state: 'Planned', trigger: '9950.00', qty: '111', reserve_reach: 'IN_REACH' },
+            { id: 'l1', kind: 'LADDER', state: 'Working', trigger: '10000.00' },
+          ],
+        },
+      },
+      '$.judge[0]',
+    );
+    expect(ladder.reach_floor).toBe('9900.00');
+    expect(ladder.rungs.map((r) => [r.id, r.reach, r.qty])).toEqual([
+      ['leg2', 'OUT_OF_REACH', '111'],
+      ['leg3', 'IN_REACH', '111'],
+      ['l1', null, null],
+    ]);
+    // 하한을 러너가 모르면(체결가 · 진입 ATR 없음) null — 화면이 계산하지 않는다.
+    const noFloor = parseJudgeRow({ ...base, machine: 'ladder', state: 'Ladder', state_args: { rungs: [] } }, '$.judge[0]');
+    expect(noFloor.reach_floor).toBeNull();
+    // 범위는 닫힌 집합 — 모르는 값은 계약 위반
+    expect(() =>
+      parseJudgeRow({ ...base, machine: 'ladder', state: 'Ladder', state_args: { rungs: [{ id: 'x', state: 'Planned', reserve_reach: 'NEAR' }] } }, '$.judge[0]'),
+    ).toThrow();
+  });
+
   it('모르는 참값은 계약 위반 — 화면이 짐작하지 않는다', () => {
     expect(() => parseJudgeRow({ ...base, machine: 'pm', state: 'Live', waiting: [{ row: 'r1', owner: 'pm', code: null, blocking: [{ atom: 'price_le_stop', truth: 'MAYBE' }] }] }, '$.judge[0]')).toThrow();
   });
@@ -101,7 +134,8 @@ describe('봇 판단 표(G13)', () => {
   it('판단 층 술어 표(catalogue.toml)의 술어마다 원자 말이 있다', () => {
     const names = [...catalogue.matchAll(/^\[\[predicate\]\]\s*name = "([^"]+)"/gm)].map((m) => m[1]);
     expect(names.length).toBeGreaterThan(250);
-    const missing = names.filter((n) => say('judgeAtom', n, '') === '');
+    // 사전에 없는 원자도 say() 는 빈 글이 아닌 자리 글을 돌려준다 — 사전에 있는지(known)로 센다.
+    const missing = names.filter((n) => term('judgeAtom', n)?.known !== true);
     expect(missing).toEqual([]);
   });
 });
