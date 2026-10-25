@@ -120,6 +120,11 @@ fn seoul_day(ns: i64) -> NaiveDate {
 /// A failed read's code in words (the screen never shows the code itself).
 fn failure_words(status: &str) -> String {
     let code = status.strip_prefix("FAILED:").unwrap_or(status);
+    // DART's own status is stored as `DISCLOSURE_DART_STATUS{status=013}`.
+    let code = code
+        .strip_prefix("DISCLOSURE_DART_STATUS{status=")
+        .and_then(|rest| rest.strip_suffix('}'))
+        .unwrap_or(code);
     match code {
         "DISCLOSURE_DART_STATEMENTS_TRANSPORT" => "DART 통신 실패(응답을 받지 못함)".to_string(),
         "020" => "DART 일일 호출 한도 초과".to_string(),
@@ -567,6 +572,15 @@ mod tests {
         );
         assert_eq!(failure_words("FAILED:020"), "DART 일일 호출 한도 초과");
         assert_eq!(failure_words("FAILED:900"), "DART 응답 오류(상태 900)");
+        // The form the collector stores (stock-filings dart_statements.rs / dart_company.rs).
+        assert_eq!(
+            failure_words("FAILED:DISCLOSURE_DART_STATUS{status=013}"),
+            "DART 응답 오류(상태 013)"
+        );
+        assert_eq!(
+            failure_words("FAILED:DISCLOSURE_DART_STATUS{status=011}"),
+            "DART 인증키 · 접근 거부"
+        );
         assert!(!failure_words("FAILED:SOMETHING_NEW").contains('_'));
     }
 }

@@ -87,7 +87,7 @@
       {/if}
 
       {#if d.s04}
-        <h3 class="sub">스윙 돌파 셋업(S04) <span class="dim">— 시장 후보 카드와 같은 계산</span></h3>
+        <h3 class="sub">스윙 돌파 셋업 <span class="dim">— 시장 후보 카드와 같은 계산</span></h3>
         <ScenarioRequestView s={d.s04} {market} />
       {/if}
 

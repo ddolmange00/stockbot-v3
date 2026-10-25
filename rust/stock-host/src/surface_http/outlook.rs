@@ -2043,7 +2043,7 @@ pub fn outlook(
     facts.push(
         "policy.intraday",
         "policy",
-        "봇의 매매 전략은 스윙(S04)과 모아가기뿐 — 단타 전략은 정본에서 폐기됨(STRATEGY §3-2b), 단타 지평 점수는 연구용 참고",
+        "봇의 매매 전략은 스윙 돌파와 모아가기뿐 — 단타 전략은 정본에서 폐기됨(STRATEGY §3-2b), 단타 지평 점수는 연구용 참고",
         None,
         "STRATEGY_CANON",
     );

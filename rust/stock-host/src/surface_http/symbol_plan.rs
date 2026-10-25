@@ -2983,7 +2983,7 @@ fn setup_wait_value(
     });
     blank::reason_nulls(&mut out, |key: &str| match key {
         "arm_price" | "chase_limit" | "chase_cap_bp" => blank::not_applicable(
-            "셋업 진입의 지정가는 러너 셋업 사다리가 정함 — 돌파(S04) 무장가·추격 상한 규칙 없음",
+            "셋업 진입의 지정가는 러너 셋업 사다리가 정함 — 돌파 셋업 무장가·추격 상한 규칙 없음",
         ),
         "nearest_resistance" => blank::not_applicable(
             "시나리오가 있으면 기다리는 자리는 진입선과 그 존 — 위 저항 존은 시나리오가 없을 때만 싣는다",

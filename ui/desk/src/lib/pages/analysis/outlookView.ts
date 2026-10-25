@@ -23,8 +23,8 @@ export function outlookLines(d: OutlookData): OutlookLines {
   const pattern = halted ? `차트 판정 보류 — ${say('scenarioVerdict', halted)}` : [say('outlookPattern', c.pattern.code) + detector, ...extra].join(' · ');
 
   const s04 = c.scenario.s04;
-  const s04Text = s04.code ? `스윙 돌파(S04) ${say('scenarioVerdict', s04.code)}${s04.state ? ` · ${say('scenarioState', s04.state)}` : ''}` : '스윙 돌파(S04) 판정 없음';
-  const scenario = halted ? '스윙 돌파(S04) 판정 보류' : `${s04Text} · ${say('outlookAcc', c.scenario.acc.code)}`;
+  const s04Text = s04.code ? `스윙 돌파 ${say('scenarioVerdict', s04.code)}${s04.state ? ` · ${say('scenarioState', s04.state)}` : ''}` : '스윙 돌파 판정 없음';
+  const scenario = halted ? '스윙 돌파 판정 보류' : `${s04Text} · ${say('outlookAcc', c.scenario.acc.code)}`;
 
   const g = c.hidden_gem;
   const gem = `${say('outlookGem', g.code)}${g.chart ? ` · 차트 조건 ${say('outlookVerdict', g.chart)}` : ''}`;
