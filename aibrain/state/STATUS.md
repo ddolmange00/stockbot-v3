@@ -5,9 +5,9 @@
 
 ## 커서
 
-현재: **[2026-10-26 04:12 — FIX-1025 릴리스 7178b50ba 설치 OK(20261026a). 러너 틱 고침(48ad109d5: 국장 재생 p50 455→44 ms·p99 1,463→454 ms·1초 넘는 틱 225→5, 부팅 1,259→414 s). 설치 중 막힌 셋 고침: 감시 스크립트 알려진 판(466e83239) · supersede 가 의도 없는 TRIGGERED 를 진행 중으로 셈(dc1b2ec19, 8 전략 1,952 후보 SUPERSEDED) · 같은 사용자 실거래 파이프 소유자 = Administrators 로 런타임 거부(7178b50ba, O:<sid>). runtime.sqlite 8.35 GB → 139 MB(v)]**
-가동: **[Shadow 가동(04:04 부팅, 실부팅 220 s) · 모의 KR/US ENABLED · 실거래 KR/US-LIVE-1 연결됨·켜기 OFF · 패키지 revision 2(S03S 1.4.0·S04 BREAKOUT 1.8.0 은 보유 lot 때문에 NO_NEW) · 첫 1시간 점검 합격 14·불합격 1(호스트 여유 1.5–2.4 GB, nonpaged 3.5 GB = 재부팅만)]**
-다음: **[장 시작 뒤 판단 입력 하위 단계(wall.tick.decision_inputs.*)로 미장 첫 판단 틱 27 s 재발 여부 확인 · 부팅 뒤 첫 틱 13–16 s(truth.derive 따라잡기) · 15분 경계 probe_daily ≤0.7 s · 점검 스크립트 2번 행이 회전된 stack.err.log 를 읽는 오판 고침 · 2 물결 남은 항목]**
+현재: **[2026-10-26 08:35 — 폰 감사 화면 수정 설치 없이 반영(280c38dcb·869467b33·c96435dc6: 개발 문구·ATR→%·종목당 세 줄·지난 값 1분·가격축 드래그·기술지표 끔). 서버 묶음 커밋, 미설치: 미장 MA/ATR/BB 단위 1e4 오류(1d0a1f974, analysis-universe.2026-10-26.1) · 셋업 · 종목 발굴 쪽 나눠 보내기(1MB 잘림 제거) · C/D 등급 숨김 · 매도≠신규 진입 · legacy 러너 패널 제거 · 기동 중/execd 신규 진입 막힘 오표시 · 임포터 alive · 목록/알림 30 s(0696f8ebb)]**
+가동: **[Shadow 가동 — 러너 07:57·08:21 OOM 사망 2회(Windows cargo 가 원인, 감독기 재기동) → 08:30 READY · 모의 KR/US ENABLED · 실거래 연결됨·켜기 OFF · 예전 백업 20261023a 7 GB 삭제(디스크 35 GB)]**
+다음: **[20:00 뒤(국장 보유 → 08–20시 설치 거부) 0696f8ebb 설치 → 미장 분석 universe·scores 재실행 → 폰 390 셋업·종목 발굴 전 행 확인 · 22:30 미장 첫 판단 틱(wall.tick.decision_inputs.*) · stack.err.log 04:04 이후 기록 멈춤(패닉 문장 유실) 조사 · 러너 가동 중 Windows cargo 금지]**
 결정 대기: **없음(10-25 답: 재생 비교 퇴역 · AI 분석 종목당 $10/월 $200 · 로컬 LLM 시스템 안정 뒤 · AGENTS §2 증권사 값 = 정답 승인).**
 
 ## backlog 요약
