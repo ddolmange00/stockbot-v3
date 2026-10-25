@@ -438,6 +438,13 @@ pub fn rows_of(report: &TickReport, places: &dyn Places) -> Vec<Observation> {
         obs.detail = Some(item.detail.clone());
         out.push(obs);
     }
+    for item in &report.broker_notes {
+        let mut obs = row("BROKER_NOTE");
+        obs.account = Some(item.account_id.clone());
+        obs.code = Some(item.code.to_string());
+        obs.detail = Some(item.detail.clone());
+        out.push(obs);
+    }
     for (account, why) in &report.account_not_ready {
         let mut obs = row("ACCOUNT_NOT_READY");
         obs.account = Some(account.clone());

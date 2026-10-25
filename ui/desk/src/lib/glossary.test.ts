@@ -17,7 +17,7 @@ describe('term · say', () => {
     expect(say('strategy', 'NEW_PLAYBOOK')).toBe(UNKNOWN_TERM);
     expect(say('strategy', '서버가 적은 한국어 사유')).toBe('서버가 적은 한국어 사유');
     expect(say('strategy', null)).toBe('—');
-    expect(say('playbook', 'S04')).toBe('스윙 돌파(S04)');
+    expect(say('playbook', 'S04')).toBe('스윙 돌파');
   });
 
   it('KIND:detail — 경보 꼬리(구획 이름)는 구획 사전으로, 모르는 꼬리는 원문', () => {
@@ -26,17 +26,17 @@ describe('term · say', () => {
     expect(say('alert', 'SECTION_BROKEN:new_section')).toBe('구획 손상 · new_section');
   });
 
-  it('러너 전략 id = 패키지 이름 — 새 패키지(S12 · S13 · S14)도 이름으로, 원 코드 보존', () => {
+  it('러너 전략 id = 패키지 이름 — 새 패키지(S12 · S13 · S14)도 이름으로 — 화면 말에 코드 없음(FIX-1025 E13), 코드는 term.code', () => {
     for (const [code, word] of [
-      ['S12_STRUCTURE_PULLBACK', '구조 눌림(S12)'],
-      ['S13_EARLY_UPTREND', '상승 초입(S13)'],
-      ['S14_ADVERSE_ABSORB', '악재 소화 반등(S14)'],
-      ['S06_SWING_TREND_FOLLOW', '스윙 추세 추종(S06)'],
+      ['S12_STRUCTURE_PULLBACK', '구조 눌림'],
+      ['S13_EARLY_UPTREND', '상승 초입'],
+      ['S14_ADVERSE_ABSORB', '악재 소화 반등'],
+      ['S06_SWING_TREND_FOLLOW', '스윙 추세 추종'],
     ] as const) {
       expect(term('strategy', code)).toEqual({ text: word, code, known: true });
     }
     // 원래의 전략 사전이 먼저.
-    expect(say('strategy', 'S04_SWING_BREAKOUT')).toBe('S04 스윙 돌파');
+    expect(say('strategy', 'S04_SWING_BREAKOUT')).toBe('스윙 돌파');
   });
 
   it('null·빈 값 = 호출자의 공백 글자', () => {

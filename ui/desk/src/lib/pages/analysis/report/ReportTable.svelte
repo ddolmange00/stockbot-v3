@@ -177,6 +177,8 @@
   function pick(id: string): void {
     picked = picked === id ? null : id;
   }
+  /** 날짜 · 날짜 범위 값(YYYY-MM-DD 또는 YYYY-MM-DD – YYYY-MM-DD, 그 밖의 글 없음) — 칸에서 줄을 바꾸지 않는다. 판정 아님, 표시 줄바꿈만. */
+  const DAY = /^\d{4}-\d{2}-\d{2}(\s*[–~-]\s*\d{4}-\d{2}-\d{2})?$/;
 </script>
 
 <figure class="rt" aria-labelledby="{uid}-title">
@@ -263,7 +265,7 @@
       {@const numeric = numericKind(k, e.unit)}
       {@const drawn = numeric ? cellNumber(e, k, currency, scale) : null}
       {@const misfit = k !== null && !unitFits(k, e.unit, market)}
-      <td class="cell {spec.cellClass(rowId, seg.colId)}" class:num={numeric}>
+      <td class="cell {spec.cellClass(rowId, seg.colId)}" class:num={numeric} class:day={DAY.test(e.display)}>
         <button
           type="button"
           class="cv"
@@ -366,8 +368,14 @@
     padding-right: 16px;
   }
 
+  /* break-word = 칸 최소 폭을 줄이지 않는다(anywhere 는 줄여서 폰에서 날짜가 "202 / 5- / 10-" 로 쪼개졌다, 10-25) — 넘치면 .scroll 이 가로로 민다. */
   .cell {
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+  }
+
+  /* 날짜 칸은 하이픈에서 끊지 않는다(폰에서 "2025- / 10-31" 로 쪼개지던 것). */
+  .cell.day {
+    white-space: nowrap;
   }
 
   /* 원문 인용 칸 — 좁은 열로 쪼개지지 않게 칸에 최소 폭, 한 줄이 너무 길지 않게 안쪽 글에 최대 폭(표 칸의 max-width 는 자동 배치가

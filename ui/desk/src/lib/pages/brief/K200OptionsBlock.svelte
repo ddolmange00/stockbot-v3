@@ -6,7 +6,10 @@
    * 표본 적은 월물 표지) → 출처 "한국거래소 통계정보"(KRX 약관 제10조③ — 이 값을 보이는 화면마다). 값 · 판정은 서버
    * (`surface_http/options_chain.rs`), 화면은 막대 높이 · 선 자리(`k200View.ts`)와 표기만. 옛 '미결제 상위 행사가' 표(K200OiTop)와 브리핑 옵션
    * 구역의 따로 그린 막대 · 스마일은 이 한 곳으로 합쳤다(같은 그림 두 번 그리지 않음). `compact` = 장중 브리핑 — 막대만.
+   * `layout = 'brief'`(2026-10-25 승인 시안 BriefPC): 두 열 격자 — 왼쪽 미결제 막대 · 월물 표, 오른쪽 IV 그림 둘(위아래) · `aside`(해석 칸).
+   * 막대 색 = 콜 빨강 · 풋 파랑(시안), 행사가가 많아도 막대 칸이 줄어들어 가로로 넘치지 않는다.
    */
+  import type { Snippet } from 'svelte';
   import { expiryText, type K200Options, type OptionRatio } from '../../data/macroPanel';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -19,11 +22,17 @@
     k,
     rule = null,
     compact = false,
+    layout = 'stack',
+    aside,
   }: {
     k: K200Options;
     rule?: string | null;
     /** 장중 브리핑 — 근월 미결제 막대만(사실 줄 · 기간구조 · 스마일 · 표 없이). */
     compact?: boolean;
+    /** 'brief' = 브리핑 두 열 격자(시안 BriefPC), 'stack' = 위아래(매크로 패널). */
+    layout?: 'stack' | 'brief';
+    /** 두 열 격자의 오른쪽 아래 칸(해석 · 풋/콜 추이) — 브리핑만. */
+    aside?: Snippet;
   } = $props();
 
   const n2 = (v: number) => v.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -44,13 +53,31 @@
   const smile = $derived(ivSmile(chain, k.underlying));
   const THIN_TIP = '콜 쪽 합이 100계약 미만 — 서버가 비율은 그대로 계산했지만 표본이 적다';
   const term = $derived(ivTerm(k.expiries));
+  /** 등가격 열 번호 — 그 이름표와 겹치는 주기 이름표는 뺀다(862.5 · 810.0 이 겹쳐 읽히던 것, 10-25). */
+  const atmIdx = $derived(bars ? bars.bars.findIndex((b) => b.atm) : -1);
+  /** 막대 칸 폭(px) — 이름표 간격을 폭에 맞춘다(이름표 하나 ≈ 64px, 폰에서 겹치던 것). */
+  let barsW = $state(0);
+  const every = $derived(bars ? Math.max(bars.labelEvery, barsW > 0 ? Math.ceil(bars.bars.length / Math.max(3, Math.floor(barsW / 64))) : 1) : 1);
+  const showLabel = (i: number, atm: boolean, every: number) =>
+    atm || (i % every === 0 && (atmIdx < 0 || Math.abs(i - atmIdx) * 2 >= Math.max(2, every)));
+  /** 월물 표의 IV 빈 사유 — 같은 사유는 한 번만(표 아래 각주), 칸에는 "IV 없음 ①" 꼴. */
+  const ivNotes = $derived.by(() => {
+    const out: string[] = [];
+    for (const e of k.expiries) {
+      const iv = ivBlank(e);
+      for (const r of [iv.both, iv.call, iv.put]) if (r !== null && !out.includes(r)) out.push(r);
+    }
+    return out;
+  });
+  const MARKS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨'];
+  const noteMark = (r: string) => MARKS[ivNotes.indexOf(r)] ?? `(${ivNotes.indexOf(r) + 1})`;
   const short = (expiry: string) => `${Number(expiry.slice(4, 6))}월물`;
   const barTip = (b: { strike: number; call: number | null; put: number | null; callWhy: string | null; putWhy: string | null; atm: boolean }) =>
     `행사가 ${strike(b.strike)}${b.atm ? ' · 등가격' : ''}\n콜 미결제 ${b.call === null ? (b.callWhy ?? '값 없음') : `${count(b.call)}계약`}\n풋 미결제 ${b.put === null ? (b.putWhy ?? '값 없음') : `${count(b.put)}계약`}`;
 </script>
 
-<div class="k200" class:compact>
-  {#if !compact}<h3 class="st">코스피200 옵션 · 월물</h3>{/if}
+<div class="k200" class:compact class:brief={layout === 'brief'}>
+  {#if !compact && layout !== 'brief'}<h3 class="st">코스피200 옵션 · 월물</h3>{/if}
   {#if k.session === null}
     <p class="dim">{k.session_blank_reason ?? '옵션 일별 행이 아직 없음'}</p>
   {:else}
@@ -84,13 +111,13 @@
       </figcaption>
       {#if bars && bars.max !== null}
         <div class="scale tnum"><span>막대 끝 = {count(bars.max)}계약(이 월물 최대)</span></div>
-        <div class="bars" style:--n={bars.bars.length} role="img" aria-label="콜 · 풋 미결제약정, 행사가 {strike(bars.bars[0].strike)}–{strike(bars.bars[bars.bars.length - 1].strike)}">
+        <div class="bars" bind:clientWidth={barsW} style:--n={bars.bars.length} role="img" aria-label="콜 · 풋 미결제약정, 행사가 {strike(bars.bars[0].strike)}–{strike(bars.bars[bars.bars.length - 1].strike)}">
           {#each bars.bars as b, i (b.strike)}
             <div class="col" class:atm={b.atm} use:tip={barTip(b)}>
               <span class="up">{#if b.callH !== null}<i class="bar call" style:height="{Math.max(1, b.callH * 100)}%"></i>{/if}</span>
               <span class="mid" aria-hidden="true"></span>
               <span class="dn">{#if b.putH !== null}<i class="bar put" style:height="{Math.max(1, b.putH * 100)}%"></i>{/if}</span>
-              <span class="lb tnum">{b.atm || i % bars.labelEvery === 0 ? strike(b.strike) : ''}</span>
+              <span class="lb tnum">{showLabel(i, b.atm, every) ? strike(b.strike) : ''}</span>
             </div>
           {/each}
           {#if bars.underlyingX !== null}<span class="spot" style:left="{bars.underlyingX * 100}%" aria-hidden="true"></span>{/if}
@@ -172,10 +199,10 @@
                   {#if e.atm_strike === null}<Mark reason={e.atm_strike_blank_reason ?? '등가격 없음'} tone="muted" label="등가격 행사가" text="—" />{:else}{strike(e.atm_strike)}{/if}
                 </td>
                 {#if iv.both !== null}
-                  <td class="why" colspan="2">{iv.both}</td>
+                  <td class="r dimc" colspan="2" use:tip={iv.both}>IV 없음 {noteMark(iv.both)}</td>
                 {:else}
-                  <td class="r tnum" class:why={iv.call !== null}>{iv.call ?? n2(e.call_iv ?? 0)}</td>
-                  <td class="r tnum" class:why={iv.put !== null}>{iv.put ?? n2(e.put_iv ?? 0)}</td>
+                  <td class="r tnum" class:dimc={iv.call !== null} use:tip={iv.call}>{iv.call !== null ? `없음 ${noteMark(iv.call)}` : n2(e.call_iv ?? 0)}</td>
+                  <td class="r tnum" class:dimc={iv.put !== null} use:tip={iv.put}>{iv.put !== null ? `없음 ${noteMark(iv.put)}` : n2(e.put_iv ?? 0)}</td>
                 {/if}
                 {#each [e.max_oi_call, e.max_oi_put] as m, i (i)}
                   <td class="r tnum">
@@ -189,8 +216,10 @@
             {/each}
           </tbody>
         </table>
+        {#each ivNotes as r (r)}<p class="foot">{noteMark(r)} {r}</p>{/each}
       </div>
     {/if}
+    {#if aside}<div class="aside">{@render aside()}</div>{/if}
   {/if}
   <p class="note" use:tip={rule}>{compact ? '그림은 전 거래일 확정 체인 · ' : ''}{k.attribution} · KRX 일별 월물 정규장(위클리·야간 제외)</p>
   {#if k.skipped_month}<p class="note warn">{k.skipped_month}</p>{/if}
@@ -201,7 +230,7 @@
     margin-top: var(--sp-16);
   }
   .st {
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
     color: var(--ink2);
     margin: 0 0 var(--sp-4);
     font-weight: 600;
@@ -211,7 +240,7 @@
     flex-wrap: wrap;
     gap: var(--sp-4) var(--sp-16);
     margin: 0 0 var(--sp-8);
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
   }
   .fact {
     display: inline-flex;
@@ -267,11 +296,10 @@
     border-radius: 2px;
   }
   .sw.call {
-    background: var(--ink2);
+    background: var(--up);
   }
   .sw.put {
-    background: var(--ink3);
-    opacity: 0.55;
+    background: var(--down);
   }
   .sw.spot {
     width: 2px;
@@ -297,8 +325,9 @@
   .bars {
     position: relative;
     display: grid;
-    grid-template-columns: repeat(var(--n), minmax(6px, 1fr));
-    gap: 2px;
+    grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+    gap: 1px;
+    min-width: 0;
     height: 168px;
     padding-bottom: 18px;
   }
@@ -342,12 +371,13 @@
     min-width: 3px;
   }
   .bar.call {
-    background: var(--ink2);
+    background: var(--up);
+    opacity: 0.75;
     border-radius: 2px 2px 0 0;
   }
   .bar.put {
-    background: var(--ink3);
-    opacity: 0.55;
+    background: var(--down);
+    opacity: 0.75;
     border-radius: 0 0 2px 2px;
   }
   .lb {
@@ -355,7 +385,7 @@
     left: 50%;
     bottom: -18px;
     transform: translateX(-50%);
-    font-size: 11px;
+    font-size: 12px;
     color: var(--ink3);
     white-space: nowrap;
   }
@@ -408,7 +438,7 @@
     left: -44px;
     width: 40px;
     text-align: right;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--ink3);
   }
   .yl.hi {
@@ -425,7 +455,7 @@
   .xl span {
     position: absolute;
     transform: translateX(-50%);
-    font-size: 11px;
+    font-size: 12px;
     color: var(--ink3);
     white-space: nowrap;
   }
@@ -442,7 +472,7 @@
   table {
     width: 100%;
     border-collapse: collapse;
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
   }
   tr {
     border-bottom: 1px solid var(--line);
@@ -450,7 +480,7 @@
   th {
     text-align: left;
     font-weight: 400;
-    padding: 3px var(--sp-8) 3px 0;
+    padding: 6px var(--sp-8) 6px 0;
     white-space: nowrap;
   }
   thead th {
@@ -458,17 +488,19 @@
     font-size: var(--fs-12);
   }
   td {
-    padding: 3px var(--sp-4);
+    padding: 6px var(--sp-4);
     white-space: nowrap;
   }
-  td.why {
-    white-space: normal;
-    max-width: 32ch;
-    font-size: var(--fs-12);
-    color: var(--ink3);
-    text-align: left;
-  }
   .qty {
+    color: var(--ink3);
+  }
+  td.dimc {
+    color: var(--ink3);
+    font-size: var(--fs-12);
+  }
+  .foot {
+    margin: 4px 0 0;
+    font-size: var(--fs-12);
     color: var(--ink3);
   }
   .thin {
@@ -490,6 +522,56 @@
   @media (max-width: 900px) {
     .charts {
       grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* 브리핑 두 열(시안 BriefPC) — 왼쪽 막대 · 표, 오른쪽 IV 그림(위아래) · 해석. 사실 줄 · 출처는 전체 폭. 표 14 · 보조 12. */
+  .k200.brief {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    gap: 16px 32px;
+    align-items: start;
+    margin-top: 0;
+  }
+  .brief .facts,
+  .brief .note {
+    grid-column: 1 / -1;
+  }
+  .brief .facts {
+    font-size: var(--fs-14);
+    margin: 0;
+  }
+  .brief figure.oi {
+    grid-column: 1;
+    margin: 0;
+  }
+  .brief .charts {
+    grid-column: 2;
+    grid-template-columns: minmax(0, 1fr);
+    margin: 0;
+  }
+  .brief .rows {
+    grid-column: 1;
+  }
+  .brief .aside {
+    grid-column: 2;
+  }
+  .brief table {
+    font-size: var(--fs-14);
+  }
+  .brief .bars {
+    height: 200px;
+  }
+  @media (max-width: 1100px) {
+    .k200.brief {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .brief figure.oi,
+    .brief .charts,
+    .brief .rows,
+    .brief .aside {
+      grid-column: 1;
+      grid-row: auto;
     }
   }
 </style>

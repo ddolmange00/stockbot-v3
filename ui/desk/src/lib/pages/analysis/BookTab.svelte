@@ -11,6 +11,8 @@
   import type { FetchError } from '../../data/protocol';
   import { kstHm } from '../../format';
   import { now } from '../../now.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
+  import { krw100m } from '../brief/view';
   import FlowDays from './FlowDays.svelte';
   import FlowIntradayPanel from './FlowIntradayPanel.svelte';
   import OrderBookPanel from './OrderBookPanel.svelte';
@@ -124,7 +126,9 @@
               </tr>
             </tbody>
           </table>
-          <p class="note">차익 · 비차익 구분 · 거래대금 비중 미제공{#if prog.net_amount_raw} · 순매수 금액 {prog.net_amount_raw}(단위 미표기){/if}</p>
+          <p class="note">
+            {#if flow?.investor.amount_unit === 'KRW' && prog.net_amount_krw !== null}<span use:tip={flow.investor.amount_unit_basis}>순매수 금액 <b class="tnum" class:up={prog.net_amount_krw > 0} class:down={prog.net_amount_krw < 0}>{krw100m(prog.net_amount_krw)}</b>{#if prog.buy_amount_krw !== null && prog.sell_amount_krw !== null} (매수 {krw100m(prog.buy_amount_krw).replace(/^\+/, '')} · 매도 {krw100m(prog.sell_amount_krw).replace(/^\+/, '')}){/if} · {prog.time} 기준</span> · {:else if prog.net_amount_raw}순매수 금액 {prog.net_amount_raw}(단위 미확인 — 서버 갱신 전) · {/if}차익 · 비차익 구분 · 거래대금 비중 미제공
+          </p>
         {:else if flow}
           <p class="note">{flow.investor.blank_reason ?? flow.investor.status_reason ?? (market === 'US' ? '미장 프로그램 매매 — 원천 없음' : '프로그램 매매 회차 없음')}</p>
         {:else}

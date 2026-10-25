@@ -120,10 +120,12 @@ pub struct Run {
     pub commits: Vec<CommitReport>,
 }
 
-/// One (day, class) read: its rows (filings, then the read row) — `None` when the run must stop
-/// before page 1 (the caller's limits) or DART stopped it at page 1.
+/// One (day, class) read of `list_url` (the job: [`LIST_URL`]): its rows (filings, then the read
+/// row) — `None` when the run must stop before page 1 (the caller's limits) or DART stopped it at
+/// page 1.
 #[allow(clippy::too_many_arguments)]
 pub async fn read_day(
+    list_url: &str,
     client: &reqwest::Client,
     key: &str,
     day: NaiveDate,
@@ -169,7 +171,7 @@ pub async fn read_day(
             ("page_no", page_no.as_str()),
             ("page_count", PAGE_COUNT),
         ];
-        match ask(client, LIST_URL, &query, None).await {
+        match ask(client, list_url, &query, None).await {
             Answer::Rows(payload) => {
                 run.pages += 1;
                 let received = now_ns();
@@ -248,13 +250,45 @@ pub async fn read_day(
     Some(rows)
 }
 
-/// Reads `plan` ([`due`]) through `client`, committing every [`FLUSH_DAYS`] days and at the end.
+/// Reads `plan` ([`due`]) through `client` from OpenDART's [`LIST_URL`], committing every
+/// [`FLUSH_DAYS`] days and at the end ([`run_at`]).
 ///
 /// # Errors
 ///
 /// The lake refused a commit (what was committed stays).
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
+    lake: &Path,
+    client: &reqwest::Client,
+    key: &str,
+    plan: &[(NaiveDate, &str)],
+    max_calls: usize,
+    deadline_ns: Option<i64>,
+    collected_ns: i64,
+    now_ns: impl Fn() -> i64,
+) -> Result<Run, String> {
+    run_at(
+        LIST_URL,
+        lake,
+        client,
+        key,
+        plan,
+        max_calls,
+        deadline_ns,
+        collected_ns,
+        now_ns,
+    )
+    .await
+}
+
+/// [`run`] against `list_url` — the tests' local OpenDART stand-in; the job reads [`LIST_URL`].
+///
+/// # Errors
+///
+/// The lake refused a commit (what was committed stays).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_at(
+    list_url: &str,
     lake: &Path,
     client: &reqwest::Client,
     key: &str,
@@ -284,6 +318,7 @@ pub async fn run(
             break;
         }
         let Some(rows) = read_day(
+            list_url,
             client,
             key,
             *day,
@@ -428,5 +463,225 @@ mod tests {
         assert_eq!(status_of(true, 151, Some(152)), INCOMPLETE);
         assert_eq!(status_of(false, 152, Some(152)), INCOMPLETE);
         assert_eq!(status_of(true, 3, None), INCOMPLETE);
+    }
+
+    /// One page of `list.json` as OpenDART answers it (two filings of 2026-10-23, KOSPI): an
+    /// earnings flash and a major-matters report — the brief's two kinds.
+    const LIST_PAGE: &str = r#"{"status":"000","message":"정상","page_no":1,"page_count":100,"total_count":2,"total_page":1,"list":[{"corp_code":"00126380","corp_name":"삼성전자","stock_code":"005930","corp_cls":"Y","report_nm":"연결재무제표기준영업(잠정)실적(공정공시)","rcept_no":"20261023800123","flr_nm":"삼성전자","rcept_dt":"20261023","rm":"유"},{"corp_code":"00164779","corp_name":"SK하이닉스","stock_code":"000660","corp_cls":"Y","report_nm":"주요사항보고서(자기주식취득결정)","rcept_no":"20261023000456","flr_nm":"SK하이닉스","rcept_dt":"20261023","rm":""}]}"#;
+
+    /// What the stand-in saw of one request: its request line and its `User-Agent`, if any.
+    type Request = (String, Option<String>);
+
+    /// The requests the stand-in saw, in order.
+    type Seen = std::sync::Arc<std::sync::Mutex<Vec<Request>>>;
+
+    /// A local stand-in for OpenDART's `list.json` as measured 2026-10-25: a request without a
+    /// `User-Agent` is answered `302 Location: /error1.html` (and so is that page — the loop every
+    /// Rust DART job hit from 10-20), a request with one gets `body`. Returns the list's URL and
+    /// what the server saw; the thread serves until the test process ends.
+    fn opendart_stand_in(body: &'static str) -> (String, Seen) {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let seen: Seen = Seen::default();
+        let log = std::sync::Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut head = Vec::new();
+                let mut buf = [0_u8; 2048];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let line = head.lines().next().unwrap_or_default().to_owned();
+                let agent = head.lines().find_map(|header| {
+                    let (name, value) = header.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("user-agent")
+                        .then(|| value.trim().to_owned())
+                });
+                let answer = if agent.is_some() {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json;charset=UTF-8\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else {
+                    "HTTP/1.1 302 Found\r\nLocation: /error1.html\r\nContent-Length: 0\r\n\
+                     Connection: close\r\n\r\n"
+                        .to_owned()
+                };
+                log.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((line, agent));
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        (format!("http://127.0.0.1:{port}/api/list.json"), seen)
+    }
+
+    /// An empty lake directory of its own under the system temp directory.
+    fn scratch_lake(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "sf-dart-filings-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&root).expect("scratch lake");
+        root
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+    }
+
+    /// Reads 2026-10-23 class `Y` through `client` from the stand-in into a scratch lake; returns
+    /// the run, the month's stored rows and what the stand-in saw.
+    fn read_through(client: &reqwest::Client, tag: &str) -> (Run, Vec<FilingRow>, Vec<Request>) {
+        let (url, seen) = opendart_stand_in(LIST_PAGE);
+        let lake = scratch_lake(tag);
+        let received = at("2026-10-26");
+        let run = runtime()
+            .block_on(run_at(
+                &url,
+                &lake,
+                client,
+                "TESTKEY",
+                &[(day("2026-10-23"), "Y")],
+                10,
+                None,
+                received,
+                || received,
+            ))
+            .expect("the lake takes the commit");
+        let rows = filings::read_month(&lake, "2026-10").expect("the stored month");
+        let _ = std::fs::remove_dir_all(&lake);
+        let seen = seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        (run, rows, seen)
+    }
+
+    /// The jobs' DART client ([`crate::transport::dart_client`]) names itself, so the stand-in
+    /// answers the list: the stored read row is `OK` with DART's count and the two filings are
+    /// stored beside it. The request carries the day, the class and the page as the module doc
+    /// states.
+    #[test]
+    fn the_dart_client_stores_the_listed_filings_beside_an_ok_read() {
+        let client = crate::transport::dart_client(std::time::Duration::from_secs(10))
+            .expect("the DART client");
+        let (run, rows, seen) = read_through(&client, "ok");
+        assert_eq!(
+            (
+                run.calls,
+                run.pages,
+                run.complete,
+                run.incomplete,
+                run.filings,
+                run.refused
+            ),
+            (1, 1, 1, 0, 2, 0),
+            "{run:?}"
+        );
+        assert!(run.failed.is_empty() && run.stopped.is_none(), "{run:?}");
+        let read: Vec<&FilingRow> = rows.iter().filter(|row| row.is_read()).collect();
+        let [read] = read.as_slice() else {
+            panic!("one read row: {rows:?}")
+        };
+        assert_eq!(read.row_key, "read|2026-10-23|Y");
+        assert_eq!(read.status.as_deref(), Some(OK));
+        assert_eq!((read.items, read.total), (Some(2), Some(2)));
+        let mut listed: Vec<(String, String)> = rows
+            .iter()
+            .filter(|row| !row.is_read())
+            .map(|row| {
+                (
+                    row.rcept_no.clone().unwrap_or_default(),
+                    row.report_nm.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        listed.sort();
+        assert_eq!(
+            listed,
+            [
+                (
+                    "20261023000456".to_owned(),
+                    "주요사항보고서(자기주식취득결정)".to_owned()
+                ),
+                (
+                    "20261023800123".to_owned(),
+                    "연결재무제표기준영업(잠정)실적(공정공시)".to_owned()
+                ),
+            ]
+        );
+        let [(line, agent)] = seen.as_slice() else {
+            panic!("one request: {seen:?}")
+        };
+        assert!(
+            agent
+                .as_deref()
+                .is_some_and(|agent| agent == crate::transport::DART_USER_AGENT),
+            "{agent:?}"
+        );
+        for part in [
+            "GET /api/list.json?",
+            "bgn_de=20261023",
+            "end_de=20261023",
+            "corp_cls=Y",
+            "page_no=1",
+            "page_count=100",
+        ] {
+            assert!(line.contains(part), "{part} in {line}");
+        }
+    }
+
+    /// The installed binary's client before F9 (no `User-Agent`, the default redirect rule)
+    /// against the same stand-in: every request is looped into `/error1.html`, and the lake keeps
+    /// only the read row `FAILED:DISCLOSURE_DART_STATEMENTS_TRANSPORT` — the rows every daily
+    /// run stored 10-19..10-24. (The retries' pauses make this test take about 30 s.)
+    #[test]
+    fn a_client_without_a_user_agent_stores_only_the_transport_failure() {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .expect("a bare client");
+        let (run, rows, seen) = read_through(&client, "loop");
+        assert_eq!(
+            (run.complete, run.incomplete, run.filings),
+            (0, 1, 0),
+            "{run:?}"
+        );
+        assert_eq!(
+            run.failed.get("DISCLOSURE_DART_STATEMENTS_TRANSPORT"),
+            Some(&1),
+            "{run:?}"
+        );
+        let [read] = rows.as_slice() else {
+            panic!("only the read row: {rows:?}")
+        };
+        assert_eq!(
+            read.status.as_deref(),
+            Some("FAILED:DISCLOSURE_DART_STATEMENTS_TRANSPORT")
+        );
+        assert_eq!((read.items, read.total), (Some(0), None));
+        assert!(seen.len() > 3, "{seen:?}");
+        assert!(seen.iter().all(|(_, agent)| agent.is_none()), "{seen:?}");
+        assert!(
+            seen.iter()
+                .any(|(line, _)| line.starts_with("GET /error1.html")),
+            "{seen:?}"
+        );
     }
 }

@@ -179,6 +179,24 @@ export interface OptionChain {
   rows_blank_reason: string | null;
 }
 
+/** 옵션 해석 한 줄(서버 `reading.lines[]` — 고정 규칙 · 문장에 근거 숫자). 문장이 없으면 text = null + 사유. */
+export interface OptionReadingLine {
+  /** PUT_CALL_OI · PUT_CALL_DIVERGENCE · OI_WALLS · MAX_PAIN · IV_SKEW. */
+  topic: string;
+  /** 어느 숫자인지 — FRONT_MONTH(근월물) · ALL_MONTHS(전체 월물). */
+  scope: string;
+  text: string | null;
+  text_blank_reason: string | null;
+}
+
+/** 옵션 해석(서버 `k200_options.reading` — options_chain.rs READING_RULE, 설명 전용 · 매매 판단에 쓰이지 않음). */
+export interface OptionReading {
+  rule: string;
+  authority: string;
+  front_month: string;
+  lines: OptionReadingLine[];
+}
+
 /** K200 옵션 구획 — KRX 일별(한국거래소 통계정보). */
 export interface K200Options {
   source: string;
@@ -202,6 +220,9 @@ export interface K200Options {
   chains: OptionChain[];
   /** 근월물 전 행사가 미결제(FIX-1021 B7). 싣지 않는 이전 서버 · 행이 없으면 null. */
   front_oi: FrontOi | null;
+  /** 옵션 해석(정민님 2026-10-25 "옵션도 해석 필요"). 싣지 않는 이전 서버 · 세션이 없으면 null + 사유. */
+  reading: OptionReading | null;
+  reading_blank_reason: string | null;
   degraded_rows: number;
   stale: boolean | null;
   stale_blank_reason: string | null;
@@ -347,6 +368,26 @@ function side(value: unknown, path: string): OptionSide {
   };
 }
 
+/** `k200_options.reading` — 서버 문장 그대로(화면은 문장을 짓지 않는다). 없으면(이전 서버 · 세션 없음) null. */
+function optionReading(value: unknown, path: string): OptionReading | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    rule: str(has(o, 'rule', path), `${path}.rule`),
+    authority: str(has(o, 'authority', path), `${path}.authority`),
+    front_month: str(has(o, 'front_month', path), `${path}.front_month`),
+    lines: list(has(o, 'lines', path), `${path}.lines`, (v, p) => {
+      const l = obj(v, p);
+      return {
+        topic: str(has(l, 'topic', p), `${p}.topic`),
+        scope: str(has(l, 'scope', p), `${p}.scope`),
+        text: strOrNull(has(l, 'text', p), `${p}.text`),
+        text_blank_reason: why(l, 'text', p),
+      };
+    }),
+  };
+}
+
 /** `data.k200_options` — 서버 계산 그대로(화면은 배치·단위 표기만). */
 export function parseK200Options(value: unknown, path: string): K200Options {
   const o = obj(value, path);
@@ -400,6 +441,8 @@ export function parseK200Options(value: unknown, path: string): K200Options {
       };
     }),
     front_oi: frontOi(opt(o, 'front_oi'), `${path}.front_oi`),
+    reading: optionReading(opt(o, 'reading'), `${path}.reading`),
+    reading_blank_reason: why(o, 'reading', path),
     degraded_rows: num(has(o, 'degraded_rows', path), `${path}.degraded_rows`),
     stale: boolOrNull(has(o, 'stale', path), `${path}.stale`),
     stale_blank_reason: why(o, 'stale', path),

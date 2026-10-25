@@ -92,6 +92,7 @@
   import { defaultSetupKey, focusIn } from './setups';
   import type { SetupItem } from '../../data/setups';
   import SummaryPanel from './SummaryPanel.svelte';
+  import Tabs from '../../widgets/Tabs.svelte';
   import { ANALYSIS_KEY_LABELS, field, levelsOf, numberText, priceText, signedPct } from './view';
 
   let { tab, market, symbol }: { tab: string; market: string | null; symbol: string | null } = $props();
@@ -746,13 +747,10 @@
   <div class="ana">
     {#if mkt && symbol}
       <!-- 위 고정 탭(v2): 스크롤해도 머리(상단 바 · 주의 띠) 밑에 붙어 따라온다. 주소가 있는 이동이라 링크 목록(aria-current). -->
-      <nav class="atabs" aria-label="종목분석 탭">
-        <ul>
-          {#each ANALYSIS_TABS as t (t.id)}
-            <li><a href={router.href(analysisPath(mkt, symbol, t.id))} aria-current={t.id === top ? 'page' : undefined}>{t.label}</a></li>
-          {/each}
-        </ul>
-      </nav>
+      <!-- 선택 표시 = 데스크 공용 탭(Tabs — 브리핑 서브탭과 같은 미끄러지는 밑줄, 2026-10-25 정민님 "선택표시 형식이 다르다"). -->
+      <div class="atabs">
+        <Tabs label="종목분석 탭" items={ANALYSIS_TABS.map((t) => ({ id: t.id, label: t.label, href: router.href(analysisPath(mkt, symbol, t.id)) }))} current={top} />
+      </div>
     {/if}
     {#if market && symbol}
       <!-- 머리(정민님 10-19 시안): 이름 · ♥ · 가격 줄 · 코드·거래소 · 섹터 칩 · 업종. 봇 이야기는 오른쪽 셋업 칸과 자동매매. -->
@@ -858,13 +856,14 @@
     <!-- 호가·체결(v2 시안 V2StockBook): 10단 호가 · 시세 / 장중 수급 · 투자자 일별 · 프로그램 — BookTab. -->
     <BookTab {live} market={mkt} flowEnv={flowNow.state.env} flowError={flowNow.state.error} flowPending={flowNow.state.pending} onflowretry={() => flowNowReq && flowNow.reload(flowNowReq)} daily={flowBody?.investor_daily ?? null} dailyBlank={flowBody?.investor_blank_reason ?? null} lastBar={lastBar} />
     {:else}
-    <div class="main">
+    <div class="main info">
         <!-- 한눈 요약(v2 시안 V2StockInfo) — 하위 탭 위, 넓은 화면 3열. 본문(재무 · 수급 · 일정)은 종목정보 탭이 열릴 때 받는다. -->
         <InfoGlance
           market={mkt}
           fin={finBody}
           flow={flowBody}
           cons={consBody}
+          active={activeSection}
           hrefs={{ fundamentals: router.href(analysisPath(mkt, symbol, 'fundamentals')), ownership: router.href(analysisPath(mkt, symbol, 'ownership')), news: router.href(analysisPath(mkt, symbol, 'news')), book: router.href(analysisPath(mkt, symbol, 'book')) }}
         >
           {#snippet pending(label: string)}
@@ -1225,33 +1224,9 @@
     top: var(--masthead-h);
     z-index: 6;
     height: var(--analysis-tabs-h);
+    --subtab-h: var(--analysis-tabs-h);
     background: var(--bg);
     border-bottom: 1px solid var(--line);
-  }
-
-  .atabs ul {
-    display: flex;
-    height: 100%;
-  }
-
-  .atabs a {
-    display: inline-flex;
-    align-items: center;
-    height: 100%;
-    padding: 0 14px;
-    font-size: var(--fs-body);
-    white-space: nowrap;
-    color: var(--ink2);
-  }
-
-  .atabs a:hover {
-    color: var(--ink);
-  }
-
-  .atabs a[aria-current='page'] {
-    color: var(--ink);
-    font-weight: 600;
-    box-shadow: inset 0 -2px 0 var(--ink);
   }
 
   /* 문서(왼쪽) + 레일(오른쪽, 페이지와 함께 올라감) — D2 C안. 좁으면 레일이 차트 아래로. */
@@ -1280,15 +1255,10 @@
     padding-top: 4px;
   }
 
-  /* 폰: 고정 탭 40px · 탭 칸 옆 여백 12 · 머리 줄 간격 좁게. */
+  /* 폰: 고정 탭 44px(누르는 자리) · 머리 줄 간격 좁게. */
   @media (max-width: 760px) {
     .ana {
-      --analysis-tabs-h: 40px;
-    }
-
-    .atabs a {
-      padding: 0 12px;
-      font-size: var(--fs-13);
+      --analysis-tabs-h: 44px;
     }
 
     .sym {
@@ -1337,12 +1307,25 @@
 
   .sections {
     display: grid;
-    gap: var(--sp-32);
+    gap: var(--sp-24);
     min-width: 0;
   }
 
+  /* 종목정보(2026-10-25 정민님 "깔끔하지만 있을 거는 다 있게") — 본문 15 · 표 14 · 보조 12 이상. 블록마다 고치지 않고 이 칸 안의
+     글자 토큰만 올린다(차트 탭 · 다른 페이지는 그대로). 부분 사이 = 위 가는 선 + 여백(상자 없음). */
+  .info {
+    --fs-11: 12px;
+    --fs-13: 14px;
+    --fs-body: 15px;
+    --fs-lead: 15px;
+    --fs-aux: 12px;
+    --fs-h2: 15px;
+  }
+
   .sub {
-    margin-top: 14px;
+    margin-top: 24px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
     font-size: var(--fs-15);
     font-weight: 600;
     color: var(--ink);
@@ -1351,6 +1334,8 @@
   /* 합친 절의 첫 부분 제목 — 절 제목 바로 아래라 위 여백 없이. 부분 사이(.part)는 스크롤 목표. */
   .sub.first {
     margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
   }
 
   .sub.part {

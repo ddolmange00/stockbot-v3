@@ -5,6 +5,7 @@
    * (서버 omitted · 스윕 대상 아님) 그 까닭을 적고, 같은 자리에 KR_SECTOR(KIS 업종지수 — 오늘 등락 · 일봉 20점)를 대신 보인다.
    * 변동성 감안 강도(등락 ÷ 20일 σ × √경과)는 서버 계산이 없어 칸 대신 원인 한 줄(화면이 σ 를 계산하지 않는다).
    * 정렬 = 오늘 등락순(값 순서만).
+   * 2026-10-25(승인 시안 Main "업종 · 11개 전부"): 행이 12개를 넘으면 강한 6 · 약한 6 만 보이고 [전체 n개]로 펼친다(값은 숨기지 않음).
    */
   import { desk } from '../../../data/client.svelte';
   import type { MacroCell, MacroPanelData } from '../../../data/macroPanel';
@@ -35,6 +36,10 @@
     return o ? o.reason : null;
   }
   const RANGE = 2.5;
+  /** 접힌 동안 보일 위 · 아래 행 수. */
+  const EDGE = 6;
+  let all = $state(false);
+  const shownRows = (rows: MacroCell[]) => (all || rows.length <= EDGE * 2 ? rows : [...rows.slice(0, EDGE), ...rows.slice(-EDGE)]);
   const barStyle = (v: number) => {
     const w = (Math.min(RANGE, Math.abs(v)) / RANGE) * 50;
     return v >= 0 ? `left: 50%; width: ${w.toFixed(1)}%` : `left: ${(50 - w).toFixed(1)}%; width: ${w.toFixed(1)}%`;
@@ -64,13 +69,16 @@
         <p class="tv-gap"><span class="tv-tag">칸 없음</span><span>{env.data.sections.find((x) => x.id === sectionId)?.blank_reason ?? '서버가 이 구획에 칸을 싣지 않음'}</span></p>
       {:else}
         <div class="tv-ox">
-          <table class="tv-tb m-fit" style="min-width: 620px">
+          <table class="tv-tb m-fit">
             <thead><tr><th>섹터</th><th class="m-hide" style="width: 30%">오늘 ±2.5%</th><th class="r">오늘</th><th class="r">전 종가 대비</th><th>20일</th></tr></thead>
             <tbody>
-              {#each rows as c (c.id)}
+              {#each shownRows(rows) as c, i (c.id)}
                 {@const t = todayOf(c)}
+                {#if !all && rows.length > EDGE * 2 && i === EDGE}
+                  <tr class="gap-row"><td colspan="5" class="tv-mut">가운데 {rows.length - EDGE * 2}개 접힘</td></tr>
+                {/if}
                 <tr>
-                  <td class="name" use:tip={`${c.id}${c.date ? ` · 종가 기준 ${c.date}` : ''}`}>{nameOf(c)}</td>
+                  <td class="name wrap" use:tip={`${c.id}${c.date ? ` · 종가 기준 ${c.date}` : ''}`}>{nameOf(c)}</td>
                   <td class="m-hide">{#if t !== null}<span class="tv-bar"><i class={t >= 0 ? 'up' : 'down'} style={barStyle(t)}></i></span>{/if}</td>
                   <td class="r" class:up={t !== null && t > 0} class:down={t !== null && t < 0} use:tip={t === null ? (c.today?.change_pct_blank_reason ?? '오늘 스윕 값 없음') : (c.today?.status_reason ?? null)}>{t === null ? '—' : pct(t)}</td>
                   <td class="r tv-sub" use:tip={c.change_pct === null ? (c.change_pct_blank_reason ?? null) : null}>{c.change_pct === null ? '—' : pct(c.change_pct)}</td>
@@ -80,6 +88,9 @@
             </tbody>
           </table>
         </div>
+        {#if rows.length > EDGE * 2}
+          <button type="button" class="all" aria-expanded={all} onclick={() => (all = !all)}>{all ? '접기' : `전체 ${rows.length}개`}</button>
+        {/if}
       {/if}
     {/snippet}
   </TopicBody>
@@ -88,5 +99,16 @@
 <style>
   .first {
     margin: 0 0 10px;
+  }
+
+  .all {
+    min-height: 36px;
+    margin-top: 4px;
+    font-size: var(--fs-14);
+    color: var(--ink2);
+  }
+
+  .all:hover {
+    color: var(--pt);
   }
 </style>

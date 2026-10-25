@@ -44,6 +44,10 @@
 
 .tv-tb .wrap {
   white-space: normal;
+  /* 한글 이름은 띄어쓰기에서만 줄을 바꾼다("의료·정 / 밀기기" 로 끊기던 것, 10-25). */
+  word-break: keep-all;
+  /* break-word = 칸 최소 폭을 줄이지 않는다(anywhere 는 줄여서 표 자동 배치가 이름 열을 글자 폭까지 좁혔다). */
+  overflow-wrap: break-word;
 }
 
 .tv-tb .name {
@@ -67,7 +71,7 @@
 
 .tv-sub {
   color: var(--ink2);
-  font-size: var(--fs-13);
+  font-size: var(--fs-14);
 }
 
 .tv-mut {
@@ -105,7 +109,7 @@
   gap: 4px 10px;
   align-items: baseline;
   margin: 8px 0 0;
-  font-size: var(--fs-13);
+  font-size: var(--fs-14);
   color: var(--ink2);
 }
 

@@ -1,10 +1,10 @@
 <script lang="ts">
   /**
-   * 보드 구획 — 머리(영문 표지 · 이름 · 연결 상태 · 이동 링크) + 몸통. 박스 없이 위 가는 선과 여백으로 나눈다.
-   * 접힌 구획은 머리 한 줄만 보이고 [펼치기]로 연다. 머리 오른쪽 문구 = 값이 오기 전에는 받을 조회 모델 이름, 값이 오면
-   * 구획 상태 한 줄(§15 state — 상태 색 · as-of · 사유). 문구는 말줄임 없이 접힌다.
-   * 상태 색은 앞의 작은 점에만 싣고 글자는 흐리게 둔다(2026-09-27 대표님 "주의 문구가 사방에 너무 많아" — 칸마다 호박 글자 없음).
-   * `lead` = 이름 바로 옆에 붙는 짧은 머리 정보(세션 요약의 세션 · 기준일 · as-of 등).
+   * 보드 구획 — 머리(이름 · 상태 한 줄 · 이동 링크) + 몸통. 상자 없이: 구획 사이는 띠(TodayBoard)의 가는 선과 여백, 구획 안은 글자 위계.
+   * 머리 = 이름(15 · 600, 객체 이름 굵기) 왼쪽, 상태 한 줄(12 · 흐림)은 오른쪽 끝(승인 시안 BriefPC). 상태 색은 앞 작은 점에만.
+   * 값이 오기 전 상태 자리 = 받을 조회 모델 이름, 값이 오면 구획 상태 한 줄(§15 state — 상태 색 · as-of · 사유, 원문은 툴팁).
+   * `folded`/`ontoggle` = 구획이 정한 접힘(머리 한 줄만). 폰(≤760px)은 그와 별개로 긴 몸통을 처음 높이까지만 보이고
+   * [자세히]로 펼친다(승인 시안 Main — 접힌 동안에도 위 행들은 보인다, 값은 숨기지 않고 펼치면 전부).
    */
   import type { Snippet } from 'svelte';
   import { router } from '../../router.svelte';
@@ -20,9 +20,10 @@
     ontoggle,
     action,
     lead,
+    phoneFold = true,
     children,
   }: {
-    id: ZoneId;
+    id: ZoneId | string;
     title: string;
     /** 값 전 = 받을 조회 모델 이름, 값 뒤 = 구획 상태 한 줄(§15 state — 상태 색 + 문장 + 원문 툴팁). */
     meta: string | ZoneLine;
@@ -33,17 +34,22 @@
     action?: { href: string; label: string };
     /** 이름 바로 옆 한 줄(작은 글씨) — 머리 정보. */
     lead?: Snippet;
+    /** 폰에서 긴 몸통을 접어 [자세히]로 펼칠지(지수 띠 · 요약처럼 늘 다 보일 구획은 끈다). */
+    phoneFold?: boolean;
     children: Snippet;
   } = $props();
 
   const line = $derived(typeof meta === 'string' ? null : meta);
+  /** 폰 접힘 높이(px) — 이보다 긴 몸통만 [자세히]가 선다. */
+  const CLIP = 300;
+  let inner = $state(0);
+  let more = $state(false);
+  const long = $derived(phoneFold && inner > CLIP + 40);
 </script>
 
 <section class="zone" class:folded aria-labelledby="zone-{id}-t" data-zone={id}>
   <header class="zh">
-    <div class="ttl">
-      <h2 id="zone-{id}-t">{title}</h2>
-    </div>
+    <h2 id="zone-{id}-t">{title}</h2>
     {#if lead}<div class="lead">{@render lead()}</div>{/if}
     {#if line}
       <span class="meta tone-{line.tone}" use:tip={line.tip}><span class="dot" aria-hidden="true"></span>{line.text}</span>
@@ -56,56 +62,57 @@
     {/if}
   </header>
   {#if !folded}
-    <div class="zb">{@render children()}</div>
+    <div class="zb" class:clip={long && !more} style:--clip="{CLIP}px">
+      <div bind:clientHeight={inner}>{@render children()}</div>
+    </div>
+    {#if long}
+      <button type="button" class="more" aria-expanded={more} onclick={() => (more = !more)}>{more ? '접기' : '자세히'}</button>
+    {/if}
   {/if}
 </section>
 
 <style>
-  /* 박스 없는 구획(2026-09-24 대표님 "박스 하나에 의존해서 … 하지 말라했다" · UIUX 규칙 "필요하거나 강조할 때만 박스") —
-     면·테두리·모서리 없이 위 가는 선 한 줄과 여백·글자 위계로 나눈다. */
   .zone {
     container-type: inline-size;
     display: grid;
     align-content: start;
     min-width: 0;
-    border-top: 1px solid var(--line);
-    padding: 12px 0 18px;
   }
 
   .zh {
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-end;
-    column-gap: 16px;
-    row-gap: 4px;
+    align-items: baseline;
+    column-gap: 8px;
+    row-gap: 2px;
     min-width: 0;
     margin-bottom: 8px;
   }
 
-  /* 제목은 줄어들 수 있다 — 긴 제목이 폰 화면 밖으로 밀려 나가지 않고 줄을 바꾼다(2026-09-28 폰 점검). */
-  .ttl {
-    display: grid;
-    gap: 4px;
+  h2 {
     flex: 0 1 auto;
     min-width: 0;
-  }
-
-  h2 {
-    font-size: var(--fs-h2);
+    font-size: 15px;
     font-weight: 600;
-    line-height: 1.35;
+    line-height: 1.4;
     color: var(--ink);
     overflow-wrap: anywhere;
   }
 
-  /* 상태 줄은 말줄임 없이 접힌다. */
-  .meta {
-    flex: 1 1 220px;
+  .lead {
+    flex: 0 1 auto;
     min-width: 0;
-    padding-bottom: 2px;
+  }
+
+  /* 상태 한 줄 = 오른쪽 끝, 말줄임 없이 접힌다. */
+  .meta {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-left: auto;
     font-size: var(--fs-12);
     line-height: 18px;
     color: var(--ink3);
+    text-align: right;
     overflow-wrap: anywhere;
   }
 
@@ -131,12 +138,6 @@
     color: var(--crit);
   }
 
-  .lead {
-    flex: 0 1 auto;
-    min-width: 0;
-    padding-bottom: 2px;
-  }
-
   .tone-muted .dot {
     color: var(--ink3);
   }
@@ -144,14 +145,10 @@
   .act,
   .fold {
     flex: none;
-    padding-bottom: 2px;
-    font-size: 12.5px;
+    font-size: var(--fs-12);
     color: var(--ink2);
     white-space: nowrap;
-    border-bottom: 1px solid transparent;
-    transition:
-      color var(--dur-hover) var(--ease),
-      border-color var(--dur-hover) var(--ease);
+    transition: color var(--dur-hover) var(--ease);
   }
 
   .act:hover,
@@ -161,5 +158,31 @@
 
   .zb {
     min-width: 0;
+  }
+
+  .more {
+    display: none;
+  }
+
+  /* 폰 = 긴 몸통은 처음 높이까지만, [자세히] 한 줄(누름 높이 44px). */
+  @media (max-width: 760px) {
+    .zb.clip {
+      max-height: var(--clip);
+      overflow: hidden;
+    }
+
+    .more {
+      display: block;
+      width: 100%;
+      min-height: 44px;
+      font-size: var(--fs-14);
+      color: var(--ink2);
+      text-align: center;
+      border-top: 1px solid var(--line);
+    }
+
+    h2 {
+      font-size: 16px;
+    }
   }
 </style>

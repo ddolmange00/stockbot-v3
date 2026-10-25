@@ -4,6 +4,8 @@
  * 색은 의미에만 쓴다: 상승 = --up(빨강) · 하락 = --down(파랑)(한국 관례) · 초록 계열 --ok 는 "시스템 정상" 전용.
  * 선·링은 클레이 --pt 하나(규약 ① 규칙 4 — 2026-10-12 보라 --accent 폐기). 선택은 잉크 + 굵기. 시작화면(스플래시)은 제 색(--splash-*)을 그대로 쓴다.
  */
+@import './motion.css';
+
 :root {
   color-scheme: dark;
   --bg: #0b0b0c;
@@ -86,7 +88,8 @@
   --dur-drawer: 180ms;
   --dur-modal: 240ms;
   --dur-flash: 600ms;
-  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* 들어오고 나감 곡선 = 모션 계약 --ease-out(motion.css)과 같은 값. */
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
   /* 시안 모션 보드(MotionTabs·Values·Tape·Overlay·Palette)와 같은 시간. 모션 줄이기 = 150ms 페이드(--dur-reduce). */
   --dur-popover: 120ms;
   --dur-page: 150ms;

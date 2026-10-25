@@ -7,7 +7,8 @@
  *
  * 규칙
  * - 모든 수 · 판정(상태 · 대량 여부 · 매수/매도 주도)은 서버 값. 화면은 단위 표기와 배치만 한다.
- * - 프로그램 금액은 KIS 원문 텍스트 그대로이고 단위가 확인되지 않았다(`amount_unit = null` + 사유) — 돈으로 보이지 않는다.
+ * - 프로그램 금액 단위 = 원(`amount_unit = 'KRW'`, 근거 `amount_unit_basis` — 서버가 저장 행으로 잼). 금액 = 서버 정수(`*_amount_krw`), 화면은 억 표기만.
+ *   옛 서버(단위 null)면 원문(`net_amount_raw`)만 — 돈으로 보이지 않는다.
  * - 체결 주도 방향(매수/매도)과 투자자 유형(외국계 · 프로그램)은 다른 축이다 — 같은 색 · 같은 줄에 섞지 않는다.
  */
 import { arr, boolOrNull, fail, has, intOrNull, list, num, numOrNull, obj, opt, parseEnvelope, str, strOrNull, timeOrNull, type Envelope, type Obj } from './guard';
@@ -41,8 +42,13 @@ export interface InvestorLine {
   net_qty_change: number | null;
   buy_qty: number | null;
   sell_qty: number | null;
-  /** 프로그램만 — KIS 원문(단위 미확인). */
+  /** 프로그램만 — KIS 원문 텍스트. */
   net_amount_raw: string | null;
+  /** 프로그램만 — 순매수 금액(원, 서버 정수). 옛 서버 = null. */
+  net_amount_krw: number | null;
+  /** 프로그램만 — 매수 · 매도 금액(원). */
+  buy_amount_krw: number | null;
+  sell_amount_krw: number | null;
 }
 
 export interface EstimatePoint {
@@ -59,6 +65,9 @@ export interface InvestorBlock extends FlowHead {
   program: InvestorLine[];
   estimate: EstimatePoint[];
   amount_unit: string | null;
+  /** 단위를 어떻게 알았는지(서버 문장). */
+  amount_unit_basis: string | null;
+  /** 옛 서버 — 단위 미확인 사유. */
   amount_unit_blank_reason: string | null;
 }
 
@@ -112,6 +121,8 @@ export interface DepthBlock extends FlowHead {
 export interface FlowSummary {
   foreign_member_net_qty: number | null;
   program_net_qty: number | null;
+  /** 마지막 회차 프로그램 순매수 금액(원). 옛 서버 = null. */
+  program_net_amount_krw: number | null;
   cttr_last: string | null;
   buy_ratio_session: string | null;
   large_buy: number | null;
@@ -169,6 +180,9 @@ function line(value: unknown, path: string): InvestorLine {
     buy_qty: sint(opt(o, 'buy_qty') ?? null, `${path}.buy_qty`),
     sell_qty: sint(opt(o, 'sell_qty') ?? null, `${path}.sell_qty`),
     net_amount_raw: s(o, 'net_amount_raw', path),
+    net_amount_krw: sint(opt(o, 'net_amount_krw') ?? null, `${path}.net_amount_krw`),
+    buy_amount_krw: sint(opt(o, 'buy_amount_krw') ?? null, `${path}.buy_amount_krw`),
+    sell_amount_krw: sint(opt(o, 'sell_amount_krw') ?? null, `${path}.sell_amount_krw`),
   };
 }
 
@@ -189,6 +203,7 @@ function investor(value: unknown, path: string): InvestorBlock {
       };
     }),
     amount_unit: s(o, 'amount_unit', path),
+    amount_unit_basis: s(o, 'amount_unit_basis', path),
     amount_unit_blank_reason: s(o, 'amount_unit_blank_reason', path),
   };
 }
@@ -281,7 +296,7 @@ function depth(value: unknown, path: string): DepthBlock {
   };
 }
 
-const SUMMARY_KEYS = ['foreign_member_net_qty', 'program_net_qty', 'cttr_last', 'buy_ratio_session', 'large_buy', 'large_sell', 'large_net'] as const;
+const SUMMARY_KEYS = ['foreign_member_net_qty', 'program_net_qty', 'program_net_amount_krw', 'cttr_last', 'buy_ratio_session', 'large_buy', 'large_sell', 'large_net'] as const;
 
 export function parseFlowIntraday(raw: unknown): FlowIntradayEnvelope {
   return parseEnvelope(raw, FLOW_INTRADAY_SCHEMA, (value, path) => {
@@ -301,6 +316,7 @@ export function parseFlowIntraday(raw: unknown): FlowIntradayEnvelope {
       summary: {
         foreign_member_net_qty: n(sm, 'foreign_member_net_qty', sp),
         program_net_qty: n(sm, 'program_net_qty', sp),
+        program_net_amount_krw: sint(opt(sm, 'program_net_amount_krw') ?? null, `${sp}.program_net_amount_krw`),
         cttr_last: s(sm, 'cttr_last', sp),
         buy_ratio_session: s(sm, 'buy_ratio_session', sp),
         large_buy: n(sm, 'large_buy', sp),

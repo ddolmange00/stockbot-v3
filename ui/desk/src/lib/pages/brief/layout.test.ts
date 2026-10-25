@@ -9,110 +9,34 @@
  */
 import { describe, expect, it } from 'vitest';
 import { parseCalendar } from '../../data/briefing';
-import { parseIndexStrip, type IndexItem } from '../../data/contracts';
 import { componentCell, fearGreedOf, fearGreedPart, parseMarketContext } from '../../data/market_context';
-import { parseRuntimeAuto, type RuntimeAutoEnvelope } from '../../data/runtime';
 import { fixtureTopic } from '../../fixtures/index';
 import { boardAreas } from './board';
 import { earningsEntries, interpValue, reactionCell, reactionTable, releaseReactionTable } from './calendar';
-import { addDecimals, combinedPnl, marketHoldings } from './holdings';
 import { DOT_LABEL, dayDotsLabel, dayItemLine, dayItems, monthDiff, monthDots } from './month';
 
-type Loose = Record<string, any>;
-
-const auto = (id: 'runtimeAutoKr' | 'runtimeAutoUs', patch?: (d: Loose) => void): RuntimeAutoEnvelope => {
-  const raw = structuredClone(fixtureTopic('a', id)) as Loose;
-  patch?.(raw.data);
-  return parseRuntimeAuto(raw);
-};
-const usdkrw = (): IndexItem => parseIndexStrip(fixtureTopic('a', 'indexStrip')).data.items.find((i) => i.key === 'USDKRW')!;
 const calendar = () => parseCalendar(fixtureTopic('a', 'calendar')).data;
 
-describe('보유(G) — 러너 원천 그대로, 없는 손익을 0 으로 만들지 않는다', () => {
-  it('골든 = 국장 보유 1(삼성전자 30주) · 골든엔 증권사 잔고 응답이 없어 보유 손익 없음 — 값 없음 + 서버 사유', () => {
-    const kr = marketHoldings('KR', auto('runtimeAutoKr'))!;
-    expect(kr.rows.value?.map((h) => [h.name, h.qty, h.pnl])).toEqual([['삼성전자', '30', null]]);
-    expect(kr.pnl.value).toBeNull();
-    expect(kr.pnl.reason).toMatch(/증권사 총평가금액을 찾을 곳 없음/);
-    expect(kr.currency).toBe('KRW');
+describe('보드 배치 — 2026-10-25 재구성(보유 없음 · 국장 전용 구획)', () => {
+  it('보유는 어느 탭에도 없다(정민님 10-25) · 지수 띠 → 요약 → 방향 근거가 맨 위', () => {
+    for (const m of ['KR', 'US'] as const) {
+      expect(boardAreas(m)).not.toContain('side');
+      expect(boardAreas(m)).not.toContain('holdings');
+      expect(boardAreas(m).slice(0, 3)).toEqual(['strip', 'summary', 'direction']);
+    }
   });
 
-  it('러너가 평가를 싣지 않으면 값 없음 + 서버 사유(0 아님)', () => {
-    const kr = marketHoldings('KR', auto('runtimeAutoKr', (d) => {
-      d.valuation = { ...d.valuation, unrealized_net: null, blank_reason: '기준가 없는 로트 1' };
-      d.positions[0].valuation = { ...d.positions[0].valuation, unrealized_net: null };
-    }))!;
-    expect(kr.pnl).toEqual({ value: null, reason: '기준가 없는 로트 1' });
-  });
-
-  it('평가 생산자가 로트마다 손익을 실으면 그 합(10진 덧셈 — 반올림 없음), 계좌 합계가 있으면 그것이 먼저', () => {
-    const us = marketHoldings('US', auto('runtimeAutoUs', (d) => {
-      d.valuation = null;
-      d.positions = [d.positions[0], { ...d.positions[0], position_id: 'US-ACCT-1:lot-us-2', lot_id: 'lot-us-2' }];
-      d.positions[0].valuation = { ...d.positions[0].valuation, unrealized_net: '12.10' };
-      d.positions[1].valuation = { ...d.positions[1].valuation, unrealized_net: '-0.3' };
-    }))!;
-    expect(us.pnl).toEqual({ value: '11.80', reason: null });
-    const withTotal = marketHoldings('US', auto('runtimeAutoUs', (d) => {
-      d.valuation = { ...d.valuation, unrealized_net: '5.00' };
-    }))!;
-    expect(withTotal.pnl).toEqual({ value: '5.00', reason: null });
-  });
-
-  it('로트 하나라도 손익이 없으면 합계를 만들지 않는다(일부 합 금지)', () => {
-    const us = marketHoldings('US', auto('runtimeAutoUs', (d) => {
-      d.valuation = null;
-      d.positions = [d.positions[0], { ...d.positions[0], position_id: 'US-ACCT-1:lot-us-2', lot_id: 'lot-us-2' }];
-      d.positions[0].valuation = { ...d.positions[0].valuation, unrealized_net: '12.10' };
-    }))!;
-    expect(us.pnl.value).toBeNull();
-  });
-
-  it('보유 0 건 = "보유 없음"(0원 아님) · 목록을 못 읽음(null) = 사유', () => {
-    const empty = marketHoldings('KR', auto('runtimeAutoKr', (d) => (d.positions = [])))!;
-    expect(empty.pnl).toEqual({ value: null, reason: '보유 없음' });
-    const unread = marketHoldings('KR', auto('runtimeAutoKr', (d) => {
-      d.positions = null;
-      d.positions_blank_reason = 'runtime.sqlite 없음';
-    }))!;
-    expect(unread.rows).toEqual({ value: null, reason: 'runtime.sqlite 없음' });
-    expect(unread.pnl.value).toBeNull();
-  });
-
-  it('통합 전체 = 국장 원 + 미장 USD × 원/달러(표시용) · 한쪽이라도 모르면 공백 · 둘 다 보유 없음이면 "보유 없음"', () => {
-    const fx = usdkrw();
-    expect(fx.value).toBe(1350.5);
-    const kr = marketHoldings('KR', auto('runtimeAutoKr', (d) => (d.valuation = { ...d.valuation, unrealized_net: '1500' })));
-    const us = marketHoldings('US', auto('runtimeAutoUs', (d) => (d.valuation = { ...d.valuation, unrealized_net: '-2.00' })));
-    expect(combinedPnl(kr, us, fx).krw).toEqual({ value: Math.round(1500 - 2 * 1350.5), reason: null });
-    const usUnknown = marketHoldings('US', auto('runtimeAutoUs', (d) => (d.valuation = null)));
-    expect(combinedPnl(kr, usUnknown, fx).krw.value).toBeNull();
-    expect(combinedPnl(kr, us, { ...fx, value: null }).krw.value).toBeNull();
-    const noneKr = marketHoldings('KR', auto('runtimeAutoKr', (d) => (d.positions = [])));
-    const noneUs = marketHoldings('US', auto('runtimeAutoUs', (d) => (d.positions = [])));
-    expect(combinedPnl(noneKr, noneUs, fx).krw).toEqual({ value: null, reason: '보유 없음' });
-    // 한쪽만 보유 0 건 = 그쪽은 정확히 0 — 환율 없이 다른 쪽만.
-    expect(combinedPnl(kr, noneUs, null).krw).toEqual({ value: 1500, reason: null });
-  });
-
-  it('10진 덧셈은 자릿수를 맞추고 부호를 지킨다', () => {
-    expect(addDecimals(['0.1', '0.2'])).toBe('0.3');
-    expect(addDecimals(['-15000', '2500.25'])).toBe('-12499.75');
-    expect(addDecimals(['-0.5', '0.25'])).toBe('-0.25');
-  });
-});
-
-describe('보드 배치 — 수급은 국장 탭에서만', () => {
-  it('미장 탭에는 수급 영역이 없고, 국장 탭은 후보 바로 뒤(TERDIEN 시안 폰 순서)', () => {
-    expect(boardAreas('US')).not.toContain('flows');
+  it('국장 전용 = 시가 갭 · 야간·외부 · K200 옵션 · 수급, 공시 · 뉴스 · 달력은 두 탭 모두', () => {
     const kr = boardAreas('KR');
-    expect(kr.indexOf('flows')).toBe(kr.indexOf('cands') + 1);
-    expect(kr).toContain('night');
-    expect(boardAreas('US')).not.toContain('night');
-  });
-
-  it('봇 칸은 없고, 한 열 순서는 요약 → 시장 → 보유(TERDIEN 시안 PhoneBrief)', () => {
-    for (const m of ['KR', 'US'] as const) expect(boardAreas(m).slice(0, 3)).toEqual(['summary', 'market', 'side']);
+    const us = boardAreas('US');
+    for (const id of ['gap', 'night', 'options', 'flows']) {
+      expect(kr).toContain(id);
+      expect(us).not.toContain(id);
+    }
+    for (const id of ['filings', 'news', 'events', 'month', 'map', 'movers', 'sectors', 'cands', 'fresh', 'interest']) {
+      expect(kr).toContain(id);
+      expect(us).toContain(id);
+    }
   });
 });
 

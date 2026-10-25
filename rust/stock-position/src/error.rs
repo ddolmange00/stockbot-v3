@@ -192,6 +192,13 @@ pub enum PositionError {
     #[error("corporate action rebase refused: {0}")]
     RebaseRefused(&'static str),
 
+    /// The broker's holding could not be taken as the lot's book (FIX-1025 A10): the lot is
+    /// closed or its broker truth unknown, a fill is held for reconciliation, or its working
+    /// sells promise more shares than the broker holds. The book stays as it was; the next
+    /// answer is judged again.
+    #[error("broker restatement refused: {0}")]
+    RestateRefused(&'static str),
+
     /// Integer arithmetic overflowed. Refused rather than wrapped.
     #[error("arithmetic overflow in {0}")]
     Overflow(&'static str),

@@ -1099,10 +1099,6 @@ fn replay_a_shadow_session() {
             ("orders", "SELECT state, count(*) FROM orders GROUP BY 1"),
             ("fills", "SELECT side, count(*) FROM fills GROUP BY 1"),
             (
-                "shadow results",
-                "SELECT arm, count(*) FROM execution_shadow_results GROUP BY 1",
-            ),
-            (
                 "outbox",
                 "SELECT channel, count(*) FROM ipc_outbox GROUP BY 1",
             ),

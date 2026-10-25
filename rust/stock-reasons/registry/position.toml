@@ -29,6 +29,13 @@ measure = ["pm_events"]
 legacy = true
 
 [[reason]]
+code = "POSITION_BROKER_RESTATED"
+ko = "증권사 보유 수량·매입금액으로 장부를 맞춤"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
 code = "FILL_APPLIED"
 ko = "체결을 장부에 반영"
 kind = "record"

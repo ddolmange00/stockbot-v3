@@ -845,21 +845,10 @@ fn scoped_flags(
     })
 }
 
-/// The HTTP client of every OpenDART call: the OS TLS (Windows schannel), not rustls. opendart.fss.or.kr
-/// accepts only TLS 1.2 with RSA key exchange (AES128-GCM-SHA256 / AES256-GCM-SHA384; every ECDHE suite
-/// and TLS 1.3 refused — measured with openssl s_client 2026-10-20), which rustls does not implement:
-/// before this every Rust DART call failed `*_TRANSPORT` (10-19 and 10-20, every subcommand).
-/// It names itself ([`stock_filings::transport::DART_USER_AGENT`]): without a `User-Agent`
-/// OpenDART redirects every request into its error page's own redirect loop (10-20..10-25 every
-/// call `kind=redirect: too many redirects`), and a loop that still happens is logged with its
-/// hop count, last status and target ([`stock_filings::transport::redirect_policy`]).
+/// The HTTP client of every OpenDART call — the library's ([`stock_filings::transport::dart_client`]:
+/// the OS TLS, the named `User-Agent`, the redirect rule), so the crate's tests run the same client.
 fn dart_client(timeout: Duration) -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .timeout(timeout)
-        .tls_backend_native()
-        .user_agent(stock_filings::transport::DART_USER_AGENT)
-        .redirect(stock_filings::transport::redirect_policy())
-        .build()
+    stock_filings::transport::dart_client(timeout)
 }
 
 /// `dart-ownership` (module doc, `stock_filings::dart_ownership`).

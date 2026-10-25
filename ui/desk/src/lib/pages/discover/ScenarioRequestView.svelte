@@ -11,8 +11,7 @@
   import Term from '../../widgets/Term.svelte';
   import { priceText } from './view';
   import StopLadder from '../auto/StopLadder.svelte';
-  import { pairOfKey } from '../../data/setups';
-  import { setupName } from '../analysis/setups';
+  import { scopeName } from '../analysis/setups';
   import { say } from '../../glossary';
 
   let { s, market }: { s: ScenarioRequest; market: 'KR' | 'US' } = $props();
@@ -24,12 +23,6 @@
 
   /** 러너가 만든 시나리오(G-01) — S04 돌파 문구·사이징·만료 규칙을 쓰지 않는다. */
   const runnerScenario = $derived(s.scenario?.kind === 'RUNNER_SCENARIO');
-  /** 셋업 범위 `D1_SETUP_<셋업>_<T>` → 셋업 이름(용어집) — 모양이 아니면 원문. */
-  function scopeName(scope: string | null): string | null {
-    if (!scope) return null;
-    const pair = pairOfKey(scope.replace(/^D1_SETUP_/, ''));
-    return pair ? setupName(pair) : scope;
-  }
 
   function detFact(facts: Readonly<Record<string, string | number | boolean | null>> | null, key: string): string {
     const v = facts?.[key];

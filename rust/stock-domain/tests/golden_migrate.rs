@@ -1052,7 +1052,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (5, 6),
             (6, 7),
             (7, 8),
-            (8, sqlite::EXECUTION_SCHEMA_VERSION)
+            (8, 9),
+            (9, sqlite::EXECUTION_SCHEMA_VERSION)
         ]
     );
 
@@ -4435,19 +4436,30 @@ fn runtime_generation_28_to_29_keeps_the_execution_cursor_and_the_last_receipt()
     }
 }
 
-// FIX-1025 B7, staged: execution generation 10 is generation 9 without
-/// `execution_shadow_results`; every kept object keeps its generation-9 text, and a file that
-/// came up from generation 1 keeps its orders, fills, reconcile rows and receipts.
+/// `execution.sqlite` generation 9 as it shipped: the live files of the generation-10 DDL with
+/// the frozen generation-9 copy of `execd_execution.sql` (the one file generation 10 changed).
+const EXECUTION_DDL_9: &str = concat!(
+    include_str!("../migrations/execution.sql"),
+    include_str!("../migrations/ipc.sql"),
+    include_str!("../migrations/execution_chain.sql"),
+    include_str!("../migrations/frozen/execd_execution_9.sql"),
+    include_str!("../migrations/ipc_retention.sql"),
+    include_str!("../migrations/receipt_retention.sql"),
+);
+
+/// FIX-1025 B7: execution generation 10 is generation 9 without `execution_shadow_results`;
+/// every kept object keeps its generation-9 text, and a file that came up from generation 1
+/// keeps its orders, fills, reconcile rows and receipts.
 #[test]
-fn execution_generation_9_to_10_staged_drops_the_shadow_results_only() {
+fn execution_generation_9_to_10_drops_the_shadow_results_only() {
     let at_9 = Scratch::new("execution-9-fresh");
-    let mut conn = fresh_file(&at_9, sqlite::EXECUTION_DDL, 9);
+    let mut conn = fresh_file(&at_9, EXECUTION_DDL_9, 9);
     let before = schema_objects(&conn);
     migrate::apply_plan(&mut conn, &[&migrate::EXECUTION_9_TO_10], 9, 10)
         .expect("generation 9 migrates");
     let migrated = schema_objects(&conn);
     let at_10 = Scratch::new("execution-10-fresh");
-    let fresh = schema_objects(&fresh_file(&at_10, sqlite::EXECUTION_DDL_10, 10));
+    let fresh = schema_objects(&fresh_file(&at_10, sqlite::EXECUTION_DDL, 10));
     assert_eq!(migrated, fresh, "the step lands the generation-10 schema");
     let gone: std::collections::BTreeSet<&str> = before
         .iter()
@@ -4484,6 +4496,6 @@ fn execution_generation_9_to_10_staged_drops_the_shadow_results_only() {
         assert_eq!(dump(&conn, table), rows, "{table} is carried");
     }
     assert!(foreign_keys_whole(&conn), "the foreign keys are whole");
-    conn.execute_batch(sqlite::EXECUTION_DDL_10)
+    conn.execute_batch(sqlite::EXECUTION_DDL)
         .expect("the generation-10 DDL runs over the migrated file");
 }

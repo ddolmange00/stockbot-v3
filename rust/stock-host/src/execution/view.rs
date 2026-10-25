@@ -184,6 +184,10 @@ pub struct BrokerTruthStamp {
     /// scale, from the same answer (FIX-1025 A10): the planner's exposure of the
     /// instrument (`PlanAccount::from_view_marked`). `None` when not stated.
     pub market_value: Option<Money>,
+    /// What the broker states that holding cost (매입금액) at the account's money scale,
+    /// from the same answer and under the same guard as `position_qty` (FIX-1025 A10):
+    /// the lot's restated cost basis. `None` when not stated.
+    pub position_cost: Option<Money>,
 }
 
 impl CapitalView {

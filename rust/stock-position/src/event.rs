@@ -14,7 +14,7 @@
 //! `SystemTime::now()` anywhere in this crate, which is what lets the
 //! `PM_PROTECTION` deadline golden be a fixture instead of a `sleep`.
 
-use stock_domain::numeric::{Price, Qty};
+use stock_domain::numeric::{Money, Price, Qty};
 use stock_domain::time::OrderingKey;
 
 use crate::intent::{Purpose, Side};
@@ -495,6 +495,18 @@ pub enum PositionEvent {
         /// Old shares.
         qty_den: i64,
     },
+    /// The broker's holding of the lot's pair (FIX-1025 A10, 정민님 2026-10-25 "보유·평단·현금의
+    /// 정답은 증권사 조회 값"): the shares and their purchase cost an answer states that no fill
+    /// of the pair is known to follow. The book takes them ([`crate::reduce_position`]).
+    BrokerRestated {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Shares the broker holds for this lot (the pair's holding less the pair's other lots).
+        qty: Qty,
+        /// What the broker states those shares cost (its purchase amount), at the lot's money
+        /// scale.
+        cost_basis: Money,
+    },
     /// A new mark and, when one is confirmed, the structural level under it.
     MarketData {
         /// Causal order.
@@ -547,6 +559,7 @@ impl PositionEvent {
             | PositionEvent::Kill { ordering, .. }
             | PositionEvent::Clock { ordering, .. }
             | PositionEvent::CorporateAction { ordering, .. }
+            | PositionEvent::BrokerRestated { ordering, .. }
             | PositionEvent::MarketData { ordering, .. } => ordering,
         }
     }
@@ -579,6 +592,7 @@ impl PositionEvent {
             PositionEvent::Kill { .. } => "KILL",
             PositionEvent::Clock { .. } => "CLOCK",
             PositionEvent::CorporateAction { .. } => "CORPORATE_ACTION",
+            PositionEvent::BrokerRestated { .. } => "BROKER_RESTATED",
             PositionEvent::MarketData { .. } => "MARKET_DATA",
         }
     }

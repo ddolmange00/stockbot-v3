@@ -4,7 +4,7 @@
  */
 import { NO_REASON } from '../../blank';
 import type { Bar } from '../../data/instrument';
-import { setupKey, type RunnerSource, type SetupBoxRole, type SetupItem, type SetupLineRole, type SetupOverlay, type SetupRunner, type SetupRunnerGate } from '../../data/setups';
+import { pairOfKey, setupKey, type RunnerSource, type SetupBoxRole, type SetupItem, type SetupLineRole, type SetupOverlay, type SetupRunner, type SetupRunnerGate } from '../../data/setups';
 import { kstStamp } from '../../format';
 import { say } from '../../glossary';
 import { numberText } from './view';
@@ -71,6 +71,13 @@ function barIndex(bars: readonly Bar[]): Map<string, number> {
 /** 셋업 이름 — `셋업 이름(타이밍 문장)`. 코드는 용어집 말로(말줄임 없음). */
 export function setupName(item: Pick<SetupItem, 'setup' | 'timing'>): string {
   return `${say('setup', item.setup, item.setup)}(${say('setupTiming', item.timing, item.timing)})`;
+}
+
+/** 러너 셋업 범위 `D1_SETUP_<셋업>_<T>` → 셋업 이름(용어집). 그 모양이 아니면 null(부르는 쪽이 원문을 툴팁에만). */
+export function scopeName(scope: string | null): string | null {
+  if (!scope) return null;
+  const pair = pairOfKey(scope.replace(/^D1_SETUP_/, ''));
+  return pair ? setupName(pair) : null;
 }
 
 // FIB = C7 의 되돌림 레벨(서버가 그린 0.5·0.786 — 비율 이름은 서버가 싣지 않아 화면도 붙이지 않음, 0.618 은 진입선 E).

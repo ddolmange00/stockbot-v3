@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import type { Bar, ChartOverlays } from '../../data/instrument';
+import type { SetupItem } from '../../data/setups';
+import { chartEvents, countByKind, declutter } from './chartEvents';
+
+const bar = (date: string, low = 100, high = 110): Bar => ({ date, time: null, open: '105', high: String(high), low: String(low), close: '106', volume: '1000', quality: 'HEALTHY' }) as unknown as Bar;
+const bars = ['2026-10-19', '2026-10-20', '2026-10-21', '2026-10-22', '2026-10-23'].map((d) => bar(d));
+
+function setup(over: Partial<SetupItem>): SetupItem {
+  return {
+    setup: 'A1', timing: 'T', fact_id: null, archetype: null, playbook: null, package: null, scope: null, state: 'READY', state_at: null, bucket: null,
+    fired: null, shaped: null, formed_at: '2026-10-21', bars_since_formed: 2, start_clipped: false, judged_at: '2026-10-23', eligibility: null,
+    eligibility_blank_reason: null, runner_gate: null, runner_gate_blank_reason: null, entry: 139400, invalidation: 134200, hard_stop: 128600, atr: null,
+    entry_dist_atr: null, lines: [], boxes: [], pivots: [], runner: null, ...over,
+  };
+}
+
+function overlays(over: Partial<ChartOverlays>): ChartOverlays {
+  return { setups: null, patterns: null, structure: null, range_52w: null, ...over } as unknown as ChartOverlays;
+}
+
+describe('chartEvents', () => {
+  it('splits live and ended setups and keeps server state words', () => {
+    const ov = overlays({
+      setups: { items: [setup({}), setup({ setup: 'B2', state: 'EXPIRED', state_at: '2026-10-22', formed_at: '2026-10-19' })] } as ChartOverlays['setups'],
+    });
+    const { events } = chartEvents({ bars, overlays: ov, marks: [], lotEvents: [], times: null, timezone: 'Asia/Seoul' });
+    const n = countByKind(events);
+    expect(n.setup).toBe(1);
+    expect(n.past).toBe(1);
+    const past = events.find((e) => e.kind === 'past')!;
+    expect(past.filled).toBe(false);
+    expect(past.ended).toBe(true);
+    expect(past.state).toBe('만료 10-22');
+    const live = events.find((e) => e.kind === 'setup')!;
+    expect(live.index).toBe(2);
+    expect(live.price).toBe(139400);
+    expect(live.lines[0]).toBe('진입 139,400 · 무효 134,200 · 손절 128,600');
+  });
+
+  it('places structure breaks at their level with direction, and the 52-week high as a star', () => {
+    const ov = overlays({
+      structure: { breaks: [{ type: 'CHOCH', depth: 'SWING', direction: 'BEAR', level: '105100', pivot_at: '2026-10-19', pivot_confirmed_at: null, at: '2026-10-20' }] } as unknown as ChartOverlays['structure'],
+      range_52w: { sessions: 252, high: '165400', high_date: '2026-10-22', low: '87700', low_date: '2026-06-26', close: null, position_pct: 65.2, blank_reason: null },
+    });
+    const { events } = chartEvents({ bars, overlays: ov, marks: [], lotEvents: [], times: null, timezone: 'Asia/Seoul' });
+    const bos = events.find((e) => e.icon === 'down')!;
+    expect(bos.title).toBe('추세 전환(CHoCH) ↓');
+    expect(bos.price).toBe(105100);
+    expect(bos.tone).toBe('down');
+    const star = events.find((e) => e.icon === 'star')!;
+    expect(star.index).toBe(3);
+    expect(star.state).toBe('지금 52주 범위의 65% 자리');
+  });
+
+  it('groups same-day disclosures into one bottom-row icon and counts unplaced facts', () => {
+    const marks = [
+      { id: 'a', date: '2026-10-21', label: '주요사항보고서' },
+      { id: 'b', date: '2026-10-21', label: '전환사채 발행', hard: true },
+      { id: 'c', date: '2025-01-02', label: '창 밖 공시' },
+    ];
+    const { events, unplaced } = chartEvents({ bars, overlays: null, marks, lotEvents: [], times: null, timezone: 'Asia/Seoul' });
+    expect(events).toHaveLength(1);
+    expect(events[0].price).toBeNull();
+    expect(events[0].title).toBe('공시 2건');
+    expect(events[0].lines).toEqual(['주요사항보고서', '전환사채 발행']);
+    expect(events[0].state).toContain('러너 공시 규칙');
+    expect(unplaced).toBe(1);
+  });
+
+  it('puts runner fills on the trading day in the market time zone', () => {
+    const lotEvents = [{ id: 'f1', kind: 'entry' as const, label: '진입', price: 138401, qty: 87, at: '2026-10-22T23:30:00Z' }];
+    const { events } = chartEvents({ bars, overlays: null, marks: [], lotEvents, times: null, timezone: 'Asia/Seoul' });
+    expect(events[0].index).toBe(4);
+    expect(events[0].icon).toBe('buy');
+    expect(events[0].title).toBe('진입 87주');
+  });
+});
+
+describe('declutter', () => {
+  it('pushes overlapping icons down in steps and leaves others alone', () => {
+    const out = declutter([{ x: 10, y: 10 }, { x: 12, y: 14 }, { x: 13, y: 12 }, { x: 80, y: 10 }]);
+    expect(out.map((p) => p.dy)).toEqual([0, 18, 36, 0]);
+  });
+});

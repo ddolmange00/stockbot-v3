@@ -33,6 +33,7 @@ pub mod lake_tail;
 pub mod lane_cause;
 pub mod latency;
 pub mod liquidity_floor;
+mod lot_notes;
 pub mod manage;
 pub mod nav_history;
 pub mod plan;
