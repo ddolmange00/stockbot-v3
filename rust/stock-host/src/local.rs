@@ -725,6 +725,8 @@ fn shadow_failure(error: HostError, stage: &str, logged: &mut Option<String>) ->
 
 // Detached stdin thread cannot hold up Ctrl-C shutdown waiting on Tokio's
 // blocking stdin pool. Input and delivery are bounded; EOF is not a stop signal.
+// The live link's key line (F25 LIVE-5, `crate::live_link`) is taken here first and never
+// forwarded or echoed; a refused one is named by its code alone.
 fn commands() -> mpsc::Receiver<Command> {
     let (send, receive) = mpsc::channel(16);
     std::thread::spawn(move || {
@@ -739,13 +741,17 @@ fn commands() -> mpsc::Receiver<Command> {
                     eprintln!("request exceeds 1048576 bytes");
                     break;
                 }
-                Ok(_) => match serde_json::from_slice::<Command>(&line) {
-                    Ok(request) => {
-                        if send.blocking_send(request).is_err() {
-                            break;
+                Ok(_) => match crate::live_link::slot().take_line(&line) {
+                    Ok(true) => {}
+                    Err(code) => eprintln!("{}", serde_json::json!({ "event": code })),
+                    Ok(false) => match serde_json::from_slice::<Command>(&line) {
+                        Ok(request) => {
+                            if send.blocking_send(request).is_err() {
+                                break;
+                            }
                         }
-                    }
-                    Err(_) => eprintln!("invalid control request"),
+                        Err(_) => eprintln!("invalid control request"),
+                    },
                 },
             }
         }
@@ -3158,23 +3164,74 @@ fn pipe_worker(
                     }
                     false
                 };
+                // F25 LIVE-5: the live link under the same-principal release is proven per
+                // boot (`crate::live_link`); said once while the key is not here yet.
+                let mut key_absent_said = false;
+                let mut server_refused_said = false;
                 while !events.is_closed() {
                     epoch += 1;
+                    let link_key = if same_principal {
+                        match crate::live_link::slot().key() {
+                            Some(key) => Some(key),
+                            None => {
+                                if !key_absent_said {
+                                    key_absent_said = true;
+                                    eprintln!(
+                                        "{}",
+                                        serde_json::json!({
+                                            "event": crate::live_link::LIVE_PIPE_KEY_ABSENT,
+                                            "detail": "stockctl has not handed this process the \
+                                                       live link's key: the live pipe is not \
+                                                       served or opened",
+                                        })
+                                    );
+                                }
+                                tokio::time::sleep(TICK).await;
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    key_absent_said = false;
                     if kind == ServiceKind::Execd {
                         match endpoint.bind(&identities, IPC_TIMEOUT_NS) {
                             Ok(mut pipe) => {
                                 // Its own thread, so an absent client never stalls core heartbeat.
                                 if pipe.connect().await.is_ok() {
-                                    serve_pipe(
-                                        &mut pipe,
-                                        epoch,
-                                        &events,
-                                        &mut commands,
-                                        &stamp,
-                                        origin,
-                                        peer.as_deref(),
-                                    )
-                                    .await;
+                                    let admitted = match link_key {
+                                        Some(key) => admit_runtime(&mut pipe, &key).await,
+                                        None => Ok(()),
+                                    };
+                                    match admitted {
+                                        Ok(()) => {
+                                            serve_pipe(
+                                                &mut pipe,
+                                                epoch,
+                                                &events,
+                                                &mut commands,
+                                                &stamp,
+                                                origin,
+                                                peer.as_deref(),
+                                            )
+                                            .await;
+                                        }
+                                        // Refused before the host saw a connection: named,
+                                        // dropped, the listener bound again.
+                                        Err((code, client_pid)) => {
+                                            eprintln!(
+                                                "{}",
+                                                serde_json::json!({
+                                                    "event": code,
+                                                    "client_pid": client_pid,
+                                                    "detail": "the live pipe's client is not the \
+                                                               runtime stockctl started, proven \
+                                                               by the live link's key; dropped",
+                                                })
+                                            );
+                                            drop(pipe);
+                                        }
+                                    }
                                 }
                             }
                             Err(_) => {
@@ -3187,16 +3244,44 @@ fn pipe_worker(
                             .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotConnected))
                             .and_then(stock_ipc::windows::pipe_owner_sid);
                         if admitted(owner) {
-                            serve_pipe(
-                                &mut pipe,
-                                epoch,
-                                &events,
-                                &mut commands,
-                                &stamp,
-                                origin,
-                                None,
-                            )
-                            .await;
+                            let proven = match link_key {
+                                Some(key) => prove_server(&mut pipe, &key).await,
+                                None => Ok(()),
+                            };
+                            match proven {
+                                Ok(()) => {
+                                    server_refused_said = false;
+                                    serve_pipe(
+                                        &mut pipe,
+                                        epoch,
+                                        &events,
+                                        &mut commands,
+                                        &stamp,
+                                        origin,
+                                        None,
+                                    )
+                                    .await;
+                                }
+                                Err(code) => {
+                                    // A server without the key, or one that refused this
+                                    // runtime: named once per episode, not reopened at the
+                                    // loop's pace.
+                                    if !server_refused_said {
+                                        server_refused_said = true;
+                                        eprintln!(
+                                            "{}",
+                                            serde_json::json!({
+                                                "event": code,
+                                                "detail": "the live pipe's server did not prove \
+                                                           the live link's key (or refused this \
+                                                           runtime); not served",
+                                            })
+                                        );
+                                    }
+                                    drop(pipe);
+                                    tokio::time::sleep(PEER_REFUSED_BACKOFF).await;
+                                }
+                            }
                         } else {
                             // A refused server is not reopened at the loop's
                             // pace: each open is a connection the other end
@@ -3214,6 +3299,75 @@ fn pipe_worker(
         events: receive,
         arrival,
     })
+}
+
+/// How long each step of the live link's proof may take ([`admit_runtime`], [`prove_server`]).
+#[cfg(windows)]
+const LINK_PROOF_DEADLINE: Duration = Duration::from_secs(2);
+
+/// The live execd's half of the live link's proof (F25 LIVE-5, `crate::live_link`): the client
+/// is the runtime stockctl named — its pid as the OS reports it and that process's start instant
+/// — and it answers the challenge under the key; then the confirmation. `Err` = the code and the
+/// client's pid when read. Nothing reaches the host before it passes.
+#[cfg(windows)]
+async fn admit_runtime(
+    pipe: &mut stock_ipc::windows::Server<stock_ipc::Execution>,
+    key: &crate::live_link::Key,
+) -> std::result::Result<(), (&'static str, Option<u32>)> {
+    use crate::live_link as link;
+    let pid = pipe
+        .peer_process_id()
+        .map_err(|_| (link::LIVE_PIPE_PEER_UNKNOWN, None))?;
+    let started = stock_process::identity(pid)
+        .ok()
+        .and_then(stock_process::Identity::start_time_ns);
+    link::judge_peer(link::slot().runtime(), pid, started).map_err(|code| (code, Some(pid)))?;
+    let unproven = |_| (link::LIVE_PIPE_PEER_UNPROVEN, Some(pid));
+    let server = link::random_32();
+    let mut answer = [0_u8; link::RESPONSE_LEN];
+    pipe.exchange_raw(&link::challenge(&server), &mut answer, LINK_PROOF_DEADLINE)
+        .await
+        .map_err(unproven)?;
+    let client = link::verify_response(key, &server, &answer)
+        .ok_or((link::LIVE_PIPE_PEER_UNPROVEN, Some(pid)))?;
+    pipe.exchange_raw(
+        &link::confirm(key, &server, &client),
+        &mut [],
+        LINK_PROOF_DEADLINE,
+    )
+    .await
+    .map_err(unproven)
+}
+
+/// The runtime's half of the live link's proof: the server's challenge answered under the key,
+/// its confirmation checked — a process of the user squatting on the pipe's name has no key.
+/// `Err` = [`crate::live_link::LIVE_PIPE_SERVER_UNPROVEN`].
+#[cfg(windows)]
+async fn prove_server(
+    pipe: &mut stock_ipc::windows::Client<stock_ipc::Execution>,
+    key: &crate::live_link::Key,
+) -> std::result::Result<(), &'static str> {
+    use crate::live_link as link;
+    let refused = |_| link::LIVE_PIPE_SERVER_UNPROVEN;
+    let mut sent = [0_u8; link::CHALLENGE_LEN];
+    pipe.exchange_raw(&[], &mut sent, LINK_PROOF_DEADLINE)
+        .await
+        .map_err(refused)?;
+    let server = link::parse_challenge(&sent).ok_or(link::LIVE_PIPE_SERVER_UNPROVEN)?;
+    let client = link::random_32();
+    let mut confirmed = [0_u8; link::CONFIRM_LEN];
+    pipe.exchange_raw(
+        &link::response(key, &server, &client),
+        &mut confirmed,
+        LINK_PROOF_DEADLINE,
+    )
+    .await
+    .map_err(refused)?;
+    if link::verify_confirm(key, &server, &client, &confirmed) {
+        Ok(())
+    } else {
+        Err(link::LIVE_PIPE_SERVER_UNPROVEN)
+    }
 }
 
 /// One whole frame within the IPC deadline, or why not.

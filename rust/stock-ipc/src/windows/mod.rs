@@ -121,6 +121,8 @@ pub struct Pipe<C: ChannelKind, P> {
     epoch: Instant,
     partial_deadline: Option<Instant>,
     half_frame_timeout: Duration,
+    /// A frame was read or written: no raw exchange any more ([`Pipe::exchange_raw`]).
+    framed: bool,
 }
 
 impl<C: ChannelKind, P> Pipe<C, P> {
@@ -131,6 +133,7 @@ impl<C: ChannelKind, P> Pipe<C, P> {
             epoch: Instant::now(),
             partial_deadline: None,
             half_frame_timeout: Duration::from_nanos(timeout_ns as u64),
+            framed: false,
         }
     }
 
@@ -155,6 +158,13 @@ impl<C: ChannelKind, P: AsRawHandle> Pipe<C, P> {
 impl<C: ChannelKind> Server<C> {
     /// Actual connected client's process token owner, independent of payloads.
     pub fn peer_user_sid(&self) -> io::Result<String> {
+        process_user_sid(Some(self.peer_process_id()?))
+    }
+
+    /// The connected client's process id, as the OS reports it
+    /// (`GetNamedPipeClientProcessId`) — OS evidence of which process is on the
+    /// other end, never a wire claim (the live link admits one runtime process).
+    pub fn peer_process_id(&self) -> io::Result<u32> {
         use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
         let handle = self
             .raw_handle()
@@ -164,7 +174,7 @@ impl<C: ChannelKind> Server<C> {
         if unsafe { GetNamedPipeClientProcessId(handle, &mut pid) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        process_user_sid(Some(pid))
+        Ok(pid)
     }
     /// Wait for a client. Error or cancellation closes this listener.
     pub async fn connect(&mut self) -> Result<(), PipeError> {
@@ -201,6 +211,54 @@ impl<C: ChannelKind> Client<C> {
     }
 }
 
+impl<C: ChannelKind, P: AsyncRead + AsyncWrite + Unpin> Pipe<C, P> {
+    /// A pre-protocol exchange on the raw connection, before any frame: writes
+    /// `send` whole, then reads exactly `reply.len()` bytes (either may be
+    /// empty), all within `deadline`. The frame decoder never sees these bytes —
+    /// the live link's peer proof runs here. Refused once a frame was read or
+    /// written, or while the decoder holds bytes. Any failure drops the
+    /// connection, as a failed frame write does.
+    pub async fn exchange_raw(
+        &mut self,
+        send: &[u8],
+        reply: &mut [u8],
+        deadline: Duration,
+    ) -> Result<(), PipeError> {
+        use tokio::io::AsyncWriteExt;
+        if self.framed || !self.decoder.buffered().is_empty() {
+            self.pipe.take();
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a raw exchange after the first frame",
+            )
+            .into());
+        }
+        let mut pipe = self
+            .pipe
+            .take()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
+        let exchanged = tokio::time::timeout(deadline, async {
+            if !send.is_empty() {
+                pipe.write_all(send).await?;
+                pipe.flush().await?;
+            }
+            if !reply.is_empty() {
+                pipe.read_exact(reply).await?;
+            }
+            Ok::<(), io::Error>(())
+        })
+        .await;
+        match exchanged {
+            Ok(Ok(())) => {
+                self.pipe = Some(pipe);
+                Ok(())
+            }
+            Ok(Err(error)) => Err(error.into()),
+            Err(_) => Err(io::Error::from(io::ErrorKind::TimedOut).into()),
+        }
+    }
+}
+
 impl<C: ChannelKind, P: AsyncRead + Unpin> Pipe<C, P> {
     /// Read one bounded chunk through the existing channel decoder. Partial
     /// frames return no events; even a silent peer hits the half-frame deadline.
@@ -214,6 +272,7 @@ impl<C: ChannelKind, P: AsyncRead + Unpin> Pipe<C, P> {
             .pipe
             .as_mut()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
+        self.framed = true;
         let mut bytes = [0; 8192];
         let read = pipe.read(&mut bytes);
         let result = match self.partial_deadline {
@@ -269,6 +328,7 @@ impl<C: ChannelKind, P: AsyncWrite + Unpin> Pipe<C, P> {
             .pipe
             .take()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
+        self.framed = true;
         crate::write::write_frame(&mut pipe, frame).await?;
         self.pipe = Some(pipe);
         Ok(())
