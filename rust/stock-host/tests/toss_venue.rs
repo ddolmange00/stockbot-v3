@@ -1763,10 +1763,11 @@ impl BackupLedger for MemLedger {
 fn broker_state(io: &ScriptIo, shares: i64, standing: Vec<TossConditional>, at: i64) {
     io.with(|s| {
         s.account.holdings = Some(Stamped {
-            value: vec![TossHolding {
-                symbol: SYMBOL.to_string(),
-                quantity: TossDec::new(shares.into(), 0),
-            }],
+            value: vec![holding(
+                SYMBOL,
+                MarketId::Kr,
+                TossDec::new(shares.into(), 0),
+            )],
             at_ns: at,
         });
         s.conditional_list = Some(Stamped {
@@ -5565,4 +5566,145 @@ fn an_orphan_cancelled_in_the_app_is_cleared_and_a_backup_placed_again() {
         "{:?}",
         status.on_blockers
     );
+}
+
+// ── LIVE-3: the holdings rows (FIX-1025 A10 on the live account) ────────────
+
+/// One `HoldingsItem` of `symbol` in `market`: `quantity` shares bought at 70,000, now 72,000,
+/// up 10.77 % (Toss states the rate as a decimal ratio).
+fn holding(symbol: &str, market: MarketId, quantity: TossDec) -> TossHolding {
+    TossHolding {
+        symbol: symbol.to_string(),
+        market: Some(market),
+        quantity,
+        average_purchase_price: TossDec::new(70_000, 0),
+        last_price: TossDec::new(72_000, 0),
+        purchase_amount: TossDec::new(210_000, 0),
+        market_value: TossDec::new(216_000, 0),
+        profit_loss: TossDec::new(6_000, 0),
+        profit_loss_rate: TossDec::new(1077, 4),
+    }
+}
+
+/// `GET /api/v1/holdings` lists the whole brokerage account: the KR account's answer counts and
+/// restates only its own market's rows (the owner's US ATOM is not a KR holding), each naming
+/// its declared instrument (a symbol of none names none), Toss's figures as stated and the
+/// rate in percent; a fractional quantity is no whole-share quantity, never truncated.
+#[test]
+fn the_kr_answer_states_its_own_markets_rows_and_names_their_instrument() {
+    let io = ScriptIo::new();
+    let venue = venue(&io, 10_000_000);
+    let at = 1_000_000_000;
+    io.with(|s| {
+        s.account.buying_power = Some(Stamped {
+            value: TossDec::new(0, 0),
+            at_ns: at,
+        });
+        s.account.holdings = Some(Stamped {
+            value: vec![
+                holding(SYMBOL, MarketId::Kr, TossDec::new(3, 0)),
+                holding("000660", MarketId::Kr, TossDec::new(2, 0)),
+                holding("ATOM", MarketId::Us, TossDec::new(4, 0)),
+            ],
+            at_ns: at,
+        });
+    });
+    let balance = venue
+        .cash_observation(at + 1)
+        .balance
+        .expect("a fresh answer");
+    assert_eq!(
+        balance.held_instruments,
+        Some(2),
+        "ATOM is the US account's"
+    );
+    let named: Vec<_> = balance
+        .holdings
+        .iter()
+        .map(|row| (row.symbol.as_str(), row.instrument_id.as_deref(), row.qty))
+        .collect();
+    assert_eq!(
+        named,
+        vec![
+            (SYMBOL, Some(instrument().as_str()), Some(3)),
+            ("000660", None, Some(2))
+        ]
+    );
+    let row = &balance.holdings[0];
+    assert_eq!(row.avg_price.as_deref(), Some("70000"));
+    assert_eq!(row.purchase_amount.as_deref(), Some("210000"));
+    assert_eq!(row.eval_amount.as_deref(), Some("216000"));
+    assert_eq!(row.pnl_rate_pct.as_deref(), Some("10.77"));
+    assert_eq!(
+        row.orderable_qty, None,
+        "the holdings state no orderable quantity"
+    );
+    assert_eq!(balance.holding_qty(instrument().as_str()), Some(3));
+    assert_eq!(
+        balance
+            .holding_cost(instrument().as_str(), 0)
+            .map(|cost| cost.raw()),
+        Some(210_000)
+    );
+    assert_eq!(
+        balance.holding_qty("KR:000001"),
+        None,
+        "a row of no declared instrument: the answer cannot say another holds none"
+    );
+
+    io.with(|s| {
+        s.account.holdings = Some(Stamped {
+            value: vec![holding(SYMBOL, MarketId::Kr, TossDec::new(35, 1))],
+            at_ns: at,
+        });
+    });
+    let balance = venue.cash_observation(at + 1).balance.unwrap();
+    assert_eq!(
+        balance.holdings[0].qty, None,
+        "3.5 shares are no whole quantity"
+    );
+    assert_eq!(balance.holding_qty(instrument().as_str()), None);
+}
+
+/// A send since the holdings answer moves no holding (lead 2026-10-25, as on the paper venue);
+/// a fill received at or after it lists the instrument `active_after`, so no holding of it is
+/// claimed from that answer until a newer one.
+#[test]
+fn a_fill_since_the_holdings_answer_claims_no_holding_a_send_does_not() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let answered = world.now().unix_ns;
+    io.with(|s| {
+        s.account.holdings = Some(Stamped {
+            value: vec![holding(SYMBOL, MarketId::Kr, TossDec::new(3, 0))],
+            at_ns: answered,
+        });
+    });
+    let id = accepted_buy(&mut world, &io, &mut venue, "t-a10");
+    let now = world.now().unix_ns;
+    let balance = venue.cash_observation(now).balance.expect("fresh");
+    assert!(
+        balance.active_after.is_empty(),
+        "{:?}",
+        balance.active_after
+    );
+    assert_eq!(balance.holding_qty(instrument().as_str()), Some(3));
+
+    let at = world.tick().unix_ns;
+    io.with(|s| {
+        s.rows
+            .push(row("ord-1", TossOrderStatus::PartialFilled, 4, at, true))
+    });
+    let polled = venue.poll(&book(&mut world), at);
+    assert_eq!(polled.fills.len(), 1, "{polled:?}");
+    let fill = polled.fills[0].clone();
+    world.intake(&fill.intent_id, &fill.event_id, fill.event);
+    assert_eq!(world.order_state(&id), "PARTIAL");
+    let balance = venue.cash_observation(at).balance.expect("fresh");
+    assert_eq!(
+        balance.active_after,
+        vec![instrument().as_str().to_string()]
+    );
+    assert_eq!(balance.holding_qty(instrument().as_str()), None);
 }

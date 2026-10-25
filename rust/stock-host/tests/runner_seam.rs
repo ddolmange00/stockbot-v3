@@ -509,6 +509,97 @@ fn a_broker_accounts_stamps_carry_the_balance_holding_only_when_settled() {
     );
 }
 
+/// LIVE-3: a venue that states a balance but keeps no periodic reads (Toss — `reads` `None`)
+/// is stamped from that balance as a KIS account is from its: the lot's pair carries the
+/// holding's shares, the broker's value and its cost (매입금액) observed at the answer's
+/// instant, valid while the cash answer is — what step 4¾ restates a lot from — and a pair the
+/// answer does not name states none. Before LIVE-3 such an account took the reads-less path
+/// (`execution_truth` rows, no cost), so its lots were never restated.
+#[test]
+fn a_reads_less_balance_stamps_the_pairs_holding_and_cost() {
+    use stock_host::execution::{BrokerBalanceFacts, BrokerHoldingFacts};
+    let mut world = World::new();
+    world.initialize(&kr());
+    let key = instrument().as_str().to_string();
+    let mut filled = ScriptAdapter::filling("F-1");
+    world.buy("W01", "i-open", "lot-1", 10, &mut filled, 10);
+    let row = |qty: u64, instrument: Option<&str>| BrokerHoldingFacts {
+        symbol: "005930".to_owned(),
+        instrument_id: instrument.map(str::to_owned),
+        qty: Some(qty),
+        orderable_qty: None,
+        avg_price: Some("70000".to_owned()),
+        price: Some("71000".to_owned()),
+        purchase_amount: Some(format!("{}", qty * 70_000)),
+        eval_amount: Some(format!("{}", qty * 71_000)),
+        pnl: None,
+        pnl_rate_pct: None,
+    };
+    let publish = |world: &mut World, holdings: Vec<BrokerHoldingFacts>, held: u32| {
+        let now = world.tick();
+        let cash = stock_host::execution::BrokerCashObservation {
+            account_id: ACCOUNT_KR.to_owned(),
+            market: stock_domain::market::MarketId::Kr,
+            venue: "TOSS".to_owned(),
+            orderable_cash: Some(money(OPENING)),
+            deposit: None,
+            as_of_ns: Some(now.unix_ns),
+            observed_at_ns: now.unix_ns,
+            valid_until_ns: now.unix_ns + 60_000_000_000,
+            source_tr: "GET /api/v1/buying-power".to_owned(),
+            quality: Quality::Healthy,
+            reason: None,
+            balance: Some(BrokerBalanceFacts {
+                source_tr: "GET /api/v1/holdings".to_owned(),
+                as_of_ns: now.unix_ns,
+                held_instruments: Some(held),
+                total_eval: None,
+                fees_today: None,
+                buy_amount_today: None,
+                sell_amount_today: None,
+                account_totals: std::collections::BTreeMap::new(),
+                holdings,
+                active_after: Vec::new(),
+                orders_read: None,
+            }),
+            reads: None,
+        };
+        assert!(world.execd().publish_broker_cash(cash, now).unwrap());
+        world.pump();
+        let decided = world.now();
+        let stamp = world
+            .runtime()
+            .capital_view(&kr(), decided)
+            .unwrap()
+            .broker_truth
+            .and_then(|rows| rows.get(&key).cloned())
+            .expect("an open lot's instrument is stamped");
+        assert_eq!(stamp.state, "MATCHED");
+        assert_eq!(stamp.valid_until_ns, now.unix_ns + 60_000_000_000);
+        (
+            stamp.position_qty,
+            stamp.position_cost.map(|cost| cost.raw()),
+            stamp.market_value.map(|value| value.raw()),
+            stamp.observed_at_ns == now.unix_ns,
+        )
+    };
+    assert_eq!(
+        publish(&mut world, vec![row(12, Some(key.as_str()))], 1),
+        (Some(12), Some(840_000), Some(852_000), true),
+        "the broker's shares, cost and value of the pair, at the answer's instant"
+    );
+    assert_eq!(
+        publish(&mut world, Vec::new(), 0),
+        (Some(0), Some(0), Some(0), true),
+        "a whole answer holding none of it"
+    );
+    assert_eq!(
+        publish(&mut world, vec![row(4, None)], 1).0,
+        None,
+        "a row of no declared instrument (an owner's own shares): the answer cannot say none"
+    );
+}
+
 /// The view is the reserve arithmetic: what a BUY reserves shows up as
 /// `hard_reserved` and as that instrument's pending BUY, a fill moves its shares
 /// to `deployed`, and the identity holds throughout. An account nobody opened is

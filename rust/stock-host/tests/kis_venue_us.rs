@@ -577,8 +577,16 @@ fn balance_rows_name_their_instrument_and_a_fill_since_the_answer_claims_none() 
         BrokerSubmitOutcome::Accepted { .. }
     ));
     let balance = venue.cash_observation(AT + 3_000_000_000).balance.unwrap();
-    assert!(balance.active_after.is_empty(), "{:?}", balance.active_after);
-    assert_eq!(balance.holding_qty(AAPL), Some(84), "a send moves no holding");
+    assert!(
+        balance.active_after.is_empty(),
+        "{:?}",
+        balance.active_after
+    );
+    assert_eq!(
+        balance.holding_qty(AAPL),
+        Some(84),
+        "a send moves no holding"
+    );
 
     // A fill received after the answer: the rows may not count it, so no AAPL holding is
     // claimed from them; the other instruments' rows still state theirs.

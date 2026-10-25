@@ -2254,6 +2254,11 @@ impl HostService {
     /// ([`crate::execution::BrokerBalanceFacts::holding_qty`]), observed at the
     /// answer's instant, unless the instrument's orders are unsettled since
     /// ([`Self::instruments_unsettled_since`]): then no quantity is claimed.
+    /// A venue that keeps no periodic reads but states a balance (Toss: its
+    /// `realtime-order` channel stands in for the open-orders read, LIVE-3)
+    /// is stamped from that balance the same way, each stamp observed at
+    /// `now` — no reads to judge, so new risk is not refused by the stamp's
+    /// age — and valid while the venue's cash answer is.
     pub fn capital_view(
         &self,
         account: &stock_execution::AccountKey,
@@ -2272,20 +2277,27 @@ impl HostService {
         let reads = self
             .broker_cash(account.account_id())
             .and_then(|cash| cash.reads);
-        let stamp = match reads {
-            Some(reads) if !reads.fresh_at(now.unix_ns) => None,
-            Some(reads) => reads
+        // A balance of this market from a venue that states no reads (Toss).
+        let balance_validity = self
+            .broker_cash(account.account_id())
+            .filter(|cash| reads.is_none() && cash.market == account.market())
+            .filter(|cash| cash.balance.is_some())
+            .map(|cash| cash.valid_until_ns);
+        let stamp = match (reads, balance_validity) {
+            (Some(reads), _) if !reads.fresh_at(now.unix_ns) => None,
+            (Some(reads), _) => reads
                 .balance_at_ns
                 .zip(reads.orders_at_ns)
                 .map(|(balance, orders)| balance.min(orders))
                 .zip(reads.fresh_until_ns),
-            None => Some((now.unix_ns, now.unix_ns)),
+            (None, Some(valid_until_ns)) => Some((now.unix_ns, valid_until_ns)),
+            (None, None) => Some((now.unix_ns, now.unix_ns)),
         };
         let Some((observed_at_ns, valid_until_ns)) = stamp else {
             view.fresh_instruments.clear();
             return Ok(view);
         };
-        if reads.is_some() {
+        if reads.is_some() || balance_validity.is_some() {
             let balance = self
                 .broker_cash(account.account_id())
                 .filter(|cash| cash.market == account.market())

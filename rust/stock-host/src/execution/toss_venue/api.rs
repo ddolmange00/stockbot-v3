@@ -898,7 +898,18 @@ async fn refresh(shared: &Shared, client: &mut Client, account_seq: i64, market:
                 .iter()
                 .map(|item| TossHolding {
                     symbol: item.symbol.clone(),
+                    market: match item.market_country {
+                        model::MarketCountry::Kr => Some(MarketId::Kr),
+                        model::MarketCountry::Us => Some(MarketId::Us),
+                        model::MarketCountry::Unknown(_) => None,
+                    },
                     quantity: dec(&item.quantity),
+                    average_purchase_price: dec(&item.average_purchase_price),
+                    last_price: dec(&item.last_price),
+                    purchase_amount: dec(&item.market_value.purchase_amount),
+                    market_value: dec(&item.market_value.amount),
+                    profit_loss: dec(&item.profit_loss.amount),
+                    profit_loss_rate: dec(&item.profit_loss.rate),
                 })
                 .collect(),
             at_ns: at,

@@ -763,13 +763,65 @@ pub struct Stamped<T> {
     pub at_ns: i64,
 }
 
-/// One holding (`HoldingsItem`): symbol and quantity.
+/// One holding (`HoldingsItem`) as Toss states it, in its currency. `GET /api/v1/holdings`
+/// lists the whole brokerage account — KR and US shares in one list — so each row carries its
+/// market and a venue reads only its own market's rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TossHolding {
     /// 종목 심볼.
     pub symbol: String,
-    /// 보유 수량.
+    /// 시장 (`marketCountry`); `None` for a code this venue does not know — a row of
+    /// neither account.
+    pub market: Option<MarketId>,
+    /// 보유 수량 (US may be fractional).
     pub quantity: TossDec,
+    /// 매수 평균가 (`averagePurchasePrice`).
+    pub average_purchase_price: TossDec,
+    /// 현재가 (`lastPrice`).
+    pub last_price: TossDec,
+    /// 매입금액 (`marketValue.purchaseAmount`).
+    pub purchase_amount: TossDec,
+    /// 시장 평가금액 (`marketValue.amount`).
+    pub market_value: TossDec,
+    /// 손익금액 (`profitLoss.amount`).
+    pub profit_loss: TossDec,
+    /// 손익률, a decimal ratio (`profitLoss.rate`: `0.1077` = 10.77 %).
+    pub profit_loss_rate: TossDec,
+}
+
+impl TossHolding {
+    /// The row as the runner's broker-holding facts state it (FIX-1025 A10): its instrument when
+    /// `instrument_id` names one, the quantity in whole shares (`None` for a fraction — never
+    /// truncated — or a negative), each figure Toss's own decimal text, the rate in percent.
+    pub fn facts(&self, instrument_id: Option<String>) -> crate::execution::BrokerHoldingFacts {
+        let qty = self
+            .quantity
+            .units_at(0)
+            .and_then(|units| u64::try_from(units).ok());
+        crate::execution::BrokerHoldingFacts {
+            symbol: self.symbol.clone(),
+            instrument_id,
+            qty,
+            // Toss's holdings state no orderable quantity (that is `sellable-quantity`).
+            orderable_qty: None,
+            avg_price: Some(self.average_purchase_price.to_text()),
+            price: Some(self.last_price.to_text()),
+            purchase_amount: Some(self.purchase_amount.to_text()),
+            eval_amount: Some(self.market_value.to_text()),
+            pnl: Some(self.profit_loss.to_text()),
+            pnl_rate_pct: ratio_as_percent(self.profit_loss_rate).map(TossDec::to_text),
+        }
+    }
+}
+
+/// `ratio × 100`, exactly (`0.1077` → `10.77`); `None` on overflow.
+fn ratio_as_percent(ratio: TossDec) -> Option<TossDec> {
+    if ratio.scale >= 2 {
+        Some(TossDec::new(ratio.units, ratio.scale - 2))
+    } else {
+        let factor = 10_i128.checked_pow(u32::from(2 - ratio.scale))?;
+        Some(TossDec::new(ratio.units.checked_mul(factor)?, 0))
+    }
 }
 
 /// The newest account answers the I/O holds.
@@ -1963,6 +2015,10 @@ pub struct TossLiveVenue {
     origins: BTreeMap<String, OrderOrigin>,
     /// Last instant an order of the instrument was sent or filled.
     activity: BTreeMap<String, i64>,
+    /// Last instant a fill of the instrument was received (FIX-1025 A10): what a holdings
+    /// answer older than it may not count ([`BrokerBalanceFacts::active_after`]) — a send alone
+    /// moves no holding (lead 2026-10-25), as on the paper venue.
+    fill_activity: BTreeMap<String, i64>,
     /// The order channel's continuity as last seen.
     continuity_seen: Option<Option<i64>>,
     /// Working orders a break in the channel may have hidden fills of.
@@ -2151,6 +2207,7 @@ impl TossLiveVenue {
             reasks: BTreeMap::new(),
             origins: BTreeMap::new(),
             activity: BTreeMap::new(),
+            fill_activity: BTreeMap::new(),
             continuity_seen: None,
             gap: BTreeSet::new(),
             manual: BTreeMap::new(),
@@ -2751,6 +2808,10 @@ impl TossLiveVenue {
                             order.instrument_id().as_str().to_string(),
                             row.received_at_ns,
                         );
+                        self.fill_activity.insert(
+                            order.instrument_id().as_str().to_string(),
+                            row.received_at_ns,
+                        );
                         poll.fills.push(LiveFill {
                             intent_id: intent.clone(),
                             event_id: format!("toss-fill:{fill_id}"),
@@ -3306,13 +3367,24 @@ impl TossLiveVenue {
     }
 
     /// What the account can spend, for the runner (`Wire::BrokerCash`) and
-    /// for preflight: `cashBuyingPower`, the holdings count when fresh, the
+    /// for preflight: `cashBuyingPower`, this market's holdings when fresh
+    /// (their count and rows — Toss lists both markets in one answer), the
     /// age and validity. A missing answer is `MISSING` with no figure, never
     /// a zero.
     pub fn cash_observation(&self, now_ns: i64) -> BrokerCashObservation {
         let cache = self.io.account();
         let scale = self.config.money_scale;
         let basis = self.cap_basis();
+        // FIX-1025 A10: each declared instrument's Toss symbol (case-blind, as `broker_held`
+        // matches), for the rows below to name their instrument by; one symbol of two
+        // instruments names neither.
+        let mut by_symbol: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for (instrument, symbol) in &self.symbols {
+            by_symbol
+                .entry(symbol.symbol().to_ascii_uppercase())
+                .and_modify(|named| *named = None)
+                .or_insert_with(|| Some(instrument.clone()));
+        }
         let balance = cache
             .holdings
             .as_ref()
@@ -3323,15 +3395,19 @@ impl TossLiveVenue {
             .map(|holdings| BrokerBalanceFacts {
                 source_tr: "GET /api/v1/holdings".to_string(),
                 as_of_ns: holdings.at_ns,
-                held_instruments: holdings.value.iter().try_fold(0_u32, |held, item| {
-                    if item.quantity.units < 0 {
-                        None
-                    } else if item.quantity.units == 0 {
-                        Some(held)
-                    } else {
-                        held.checked_add(1)
-                    }
-                }),
+                held_instruments: holdings
+                    .value
+                    .iter()
+                    .filter(|item| item.market == Some(self.config.market))
+                    .try_fold(0_u32, |held, item| {
+                        if item.quantity.units < 0 {
+                            None
+                        } else if item.quantity.units == 0 {
+                            Some(held)
+                        } else {
+                            held.checked_add(1)
+                        }
+                    }),
                 // Toss states no 총평가금액: the broker evaluation the share caps take is
                 // the buying power plus the holdings' value (`cap_basis`), both fresh.
                 total_eval: basis
@@ -3345,10 +3421,34 @@ impl TossLiveVenue {
                 buy_amount_today: None,
                 sell_amount_today: None,
                 account_totals: std::collections::BTreeMap::new(),
-                // Toss holdings rows are not restated here (the paper desk reads KIS rows),
-                // so no instrument's holding is claimed from this answer (FIX-1025 A10).
-                holdings: Vec::new(),
-                active_after: Vec::new(),
+                // FIX-1025 A10 (정민님 2026-10-25: the broker's holding is the answer): this
+                // market's rows holding a quantity, each naming its instrument — the runtime
+                // restates a lot of a pair the system already holds from them; a row of no lot
+                // (the owner's own shares, MANUAL_EXTERNAL) is shown, never adopted.
+                holdings: holdings
+                    .value
+                    .iter()
+                    .filter(|item| item.market == Some(self.config.market))
+                    .filter(|item| item.quantity.units != 0)
+                    .map(|item| {
+                        item.facts(
+                            by_symbol
+                                .get(&item.symbol.to_ascii_uppercase())
+                                .cloned()
+                                .flatten(),
+                        )
+                    })
+                    .collect(),
+                // A fill at or after the answer: its rows may not count it (a send alone moves
+                // no holding, lead 2026-10-25).
+                active_after: self
+                    .fill_activity
+                    .iter()
+                    .filter(|(_, at)| **at >= holdings.at_ns)
+                    .map(|(instrument, _)| instrument.clone())
+                    .collect(),
+                // Toss keeps no periodic today's-orders read: an order of ours not settled on
+                // the ledger leaves its pair unstated (`instruments_unsettled_since`).
                 orders_read: None,
             });
         let power = cache
@@ -3471,6 +3571,7 @@ impl TossLiveVenue {
         for item in holdings
             .value
             .iter()
+            .filter(|item| item.market == Some(self.config.market))
             .filter(|item| item.symbol.eq_ignore_ascii_case(symbol))
         {
             held = held.checked_add(item.quantity.units_at(scale)?)?;
@@ -3523,6 +3624,7 @@ impl TossLiveVenue {
         for item in holdings
             .value
             .iter()
+            .filter(|item| item.market == Some(self.config.market))
             .filter(|item| item.symbol.eq_ignore_ascii_case(symbol))
         {
             // A fractional holding is not a quantity execd's book can state.
