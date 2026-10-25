@@ -664,11 +664,7 @@
               "kind": "runtime.sqlite alert_event"
             },
             "state": "KR:000660:W01@1.0.0:base-1:DAYS:1#2",
-            "strategy": null,
-            "strategy_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "후보 줄이 아님 — 전략 이름은 후보 알림에만"
-            },
+            "strategy": "W01",
             "symbol": "000660",
             "text": "시나리오 개정 — 2번째 판",
             "tier": 3,

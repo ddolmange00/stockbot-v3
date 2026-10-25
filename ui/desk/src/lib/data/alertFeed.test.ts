@@ -82,7 +82,7 @@ describe('ui.alert_feed.v1 가드', () => {
 
   it('미장 견본 = ②③④ 줄(실행 경로가 없어 ① 없음 — ② 는 관리 기록 · 로트 메모, 국장과 같은 깊이) · 실적 일정 원천 없음은 공백 줄', () => {
     const d = parseAlertFeed(raw('alertFeedUs')).data;
-    expect(d.groups.map((g) => g.kind)).toEqual(['BREAKEVEN_MOVE', 'TP1_HALF_STOP_SET', 'CANDIDATE_DROPPED', 'LIST_WATCH_ADDED', 'FILING']);
+    expect(d.groups.map((g) => g.kind)).toEqual(['BREAKEVEN_MOVE', 'TP1_HALF_STOP_SET', 'CANDIDATE_DROPPED', 'CANDIDATE_ARMED', 'LIST_WATCH_ADDED', 'FILING']);
     expect(d.counts.HOLDING_PROTECTION.groups).toBe(0);
     expect(d.counts.HOLDING_EVENT.groups).toBe(2);
     expect(d.gaps.some((g) => g.code === 'US_EARNINGS_SOURCE')).toBe(true);
@@ -119,8 +119,8 @@ describe('그리기 보조(판정 없음)', () => {
     const totals = tierTotals([kr, us]);
     for (const t of ALERT_TIERS) expect(totals[t], t).toBe(kr.counts[t].groups + us.counts[t].groups);
     // ② = 국장 여덟(감축 체결 · 악재 공시 대응 · 불타기 · 뉴스 판정 · 본절 · TP1 절반 손절선 · 악재 공시 · 실적 하루 전) · 미장 둘(본절 · TP1 절반 손절선)
-    // ③ = 두 시장 후보 탈락 · 워치에 오름 하나씩 · ④ = 국장 공시 둘 · 국장 뉴스 판정 하나(035720 중립 → 악재) · 미장 공시 하나.
-    expect(totals).toEqual({ HOLDING_PROTECTION: 2, HOLDING_EVENT: 10, CANDIDATE: 4, INTEREST: 4 });
+    // ③ = 두 시장 후보 탈락 · 무장 · 워치에 오름 하나씩과 국장 시나리오 개정 · ④ = 국장 공시 둘 · 국장 뉴스 판정 하나(035720 중립 → 악재) · 미장 공시 하나.
+    expect(totals).toEqual({ HOLDING_PROTECTION: 2, HOLDING_EVENT: 10, CANDIDATE: 7, INTEREST: 4 });
   });
 
   it('종 숫자 = 마지막으로 본 시각 뒤의 묶음 — 기준점이 없으면 0(부팅 때 울리지 않음)', () => {

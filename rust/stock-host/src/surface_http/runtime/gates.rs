@@ -53,7 +53,10 @@ pub fn gates(config: &super::RuntimeConfig, names: &NameIndex, market: Option<&s
     let market = check_market(market)?;
     if !config.configured() {
         return Ok((
-            blank(market, "러너 상태 디렉터리가 설정되지 않음 — 러너 관문 미리보기를 읽지 않음"),
+            blank(
+                market,
+                "러너 상태 디렉터리가 설정되지 않음 — 러너 관문 미리보기를 읽지 않음",
+            ),
             Vec::new(),
         ));
     }
@@ -104,7 +107,9 @@ pub fn gates(config: &super::RuntimeConfig, names: &NameIndex, market: Option<&s
     if items.is_empty() {
         let why = match &every {
             Ok(None) => "배포 설정에서 관문 미리보기가 꺼져 있음(runner.gate_preview_every_s = 0)",
-            _ => "러너 미리보기가 이 세션에 아직 돌지 않았거나 꺼져 있음(runner.gate_preview_every_s = 0)",
+            _ => {
+                "러너 미리보기가 이 세션에 아직 돌지 않았거나 꺼져 있음(runner.gate_preview_every_s = 0)"
+            }
         };
         return Ok((
             blank(
@@ -198,7 +203,11 @@ fn latest_rows(
 }
 
 /// One previewed candidate as the runner wrote it; `None` for a row without a verdict.
-fn item(stored: &StoredCandidateDay, names: &NameIndex, instruments: &InstrumentMap) -> Option<Value> {
+fn item(
+    stored: &StoredCandidateDay,
+    names: &NameIndex,
+    instruments: &InstrumentMap,
+) -> Option<Value> {
     let gate = stored.gate.as_ref()?;
     let mut detail: Map<String, Value> = serde_json::from_str::<Value>(&gate.detail_json)
         .ok()
@@ -308,7 +317,8 @@ mod tests {
         let names = NameIndex::default();
         let instruments = InstrumentMap::default();
         assert!(
-            rows.iter().all(|row| item(row, &names, &instruments).is_none()),
+            rows.iter()
+                .all(|row| item(row, &names, &instruments).is_none()),
             "no verdict yet: no item"
         );
         let detail = json!({
