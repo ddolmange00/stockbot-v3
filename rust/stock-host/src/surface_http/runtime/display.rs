@@ -86,6 +86,14 @@ fn source_word(source: &str) -> &'static str {
     }
 }
 
+/// A mark's source in words, with its date and staleness when it is stale (the lists' quote
+/// fallback states this as its source).
+pub fn source_text(mark: &Mark) -> String {
+    mark.why
+        .clone()
+        .unwrap_or_else(|| source_word(mark.source).to_string())
+}
+
 fn missing_text(code: &str) -> String {
     match code {
         "FEE_REFUSED" => "가정 청산 수수료를 계좌 수수료표가 거부함".to_string(),
@@ -1047,9 +1055,12 @@ impl<'a> Display<'a> {
             .clone()
             .and_then(|g| g.checked_sub(fees_sum.clone()?).ok_or_else(|| "금액 계산이 정수 범위를 넘음".into()));
         let book_at_cost = widen(book.0, book.1, scale);
-        for why in [&value, &fees_sum].into_iter().filter_map(|r| r.as_ref().err()) {
-            if !reasons.contains(why) {
-                reasons.push(why.clone());
+        // With no broker answer the holdings' reason is the NAV's, said once on the row.
+        if balance.is_some() || nav_why.is_none() {
+            for why in [&value, &fees_sum].into_iter().filter_map(|r| r.as_ref().err()) {
+                if !reasons.contains(why) {
+                    reasons.push(why.clone());
+                }
             }
         }
         if let Ok(h) = &held

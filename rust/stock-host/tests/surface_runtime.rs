@@ -884,6 +884,62 @@ fn golden_runner_models_for_both_markets() {
     }
 }
 
+/// FIX-1025 (정민님 "보이는 건 빠지면 안 됨"): the watch and candidate lists are the runner's own
+/// list rule over its open candidates as generation 29 keeps them — the ready KR and US
+/// candidates (entry `WATCH`) on the watch list, their scenario's entry against the live quote,
+/// no day record for them (said so), today's move onto the list from the record's own step, the
+/// held lot's symbol; every blank with its reason.
+#[test]
+fn the_lists_are_the_runners_rule_over_its_open_candidates() {
+    let fx = fixture();
+    let now_ns = NOW_US * 1_000;
+    let kr = runtime::lists::runner_lists(&fx.config, &fx.names, "KR", now_ns, None).unwrap();
+    let ids: Vec<(&str, &str)> = kr
+        .rows
+        .iter()
+        .map(|r| (r.list, r.candidate_id.as_str()))
+        .collect();
+    assert_eq!(ids, [("WATCH", fx.kr_ready.as_str())], "{ids:?}");
+    let row = serde_json::Value::Object(kr.rows[0].row.clone());
+    assert_eq!(row["symbol"], "005930");
+    assert_eq!(row["entry_state"], "WATCH");
+    assert_eq!(row["entry"], "1050");
+    // (1 050 − 1 020) / 1 020 at the collector's live quote, floored.
+    assert_eq!(row["entry_distance_bp"], 294);
+    assert_eq!(row["score_basis"], runtime::lists::SCORE_BASIS);
+    assert!(row["grade"].is_null());
+    assert!(row["grade_blank_reason"]["text"].is_string(), "{row}");
+    // No lake read here: the screen is not judged, and says so.
+    assert_eq!(row["first_filter"], "UNJUDGED");
+    assert_eq!(row["list_reason"]["code"], "LISTS_ENTRY_WATCH");
+    // A watch entry is on the list since its scenario was ready (the record's step drifts with
+    // every evaluation; its readiness does not).
+    assert_eq!(row["since_basis"], "SCENARIO_READY");
+    assert!(row["since"].is_string(), "{row}");
+    assert!(
+        blank::reasonless_nulls(&row).is_empty(),
+        "{:?}",
+        blank::reasonless_nulls(&row)
+    );
+    let added: Vec<&str> = kr
+        .moves
+        .iter()
+        .filter(|(_, id, _, _)| id == fx.kr_ready.as_str())
+        .map(|(_, _, kind, _)| kind.as_str())
+        .collect();
+    assert_eq!(added, ["WATCH_ADDED"]);
+    for (_, _, _, json) in &kr.moves {
+        assert!(blank::reasonless_nulls(json).is_empty(), "{json}");
+    }
+    assert!(kr.held.contains("005930"));
+    // US: the same depth.
+    let us = runtime::lists::runner_lists(&fx.config, &fx.names, "US", now_ns, None).unwrap();
+    let us_ids: Vec<&str> = us.rows.iter().map(|r| r.list).collect();
+    assert_eq!(us_ids, ["WATCH"]);
+    assert_eq!(us.rows[0].row["symbol"], "AAPL");
+    assert_eq!(us.rows[0].row["entry_distance_bp"], -26);
+}
+
 // ── hostile inputs ──────────────────────────────────────────────────────────
 
 fn temp(tag: &str) -> PathBuf {

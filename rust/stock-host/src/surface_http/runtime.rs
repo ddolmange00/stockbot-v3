@@ -1849,10 +1849,6 @@ pub(super) fn interest_parts(read: &RuntimeRead, market: &str) -> (Vec<String>, 
     (held, open)
 }
 
-/// Why the calendar's `WATCH` / `CANDIDATE` filters ([`super::calendar_lists`]) have no runner
-/// list since runtime generation 29: the runner keeps no watch or candidate list table.
-pub const LISTS_RETIRED: &str = "러너 워치·후보 목록은 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 그날의 A·B 후보는 러너 일일 후보 기록";
-
 /// The venue symbols of `ids` in `market`, in order, each once and none of `known`.
 fn venue_symbols<'a>(
     read: &RuntimeRead,

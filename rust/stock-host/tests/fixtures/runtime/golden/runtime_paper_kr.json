@@ -53,7 +53,7 @@
             "value": "96000000"
           },
           "holdings_value": {
-            "blank_reason": "보유 평가 없음 — 계좌 KR-PAPER-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음; 증권사 보유 없음 — 계좌 KR-PAPER-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음",
+            "blank_reason": "보유 평가 없음 — 계좌 KR-PAPER-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음",
             "holdings_marked_stale": null,
             "published_at": null,
             "published_at_blank_reason": {

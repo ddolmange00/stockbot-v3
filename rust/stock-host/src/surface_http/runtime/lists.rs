@@ -7,32 +7,54 @@
 //! | block | source |
 //! |---|---|
 //! | `interest` | the owner's interest list — the desk's own ledger (`data/state/desk_interest.sqlite`, [`interest_list::read`], C10), in the owner's order; `ledger.status` `OK` · `MISSING` (nothing ever added) · `UNREADABLE` (its items `null` with why — never an empty list) |
-//! | `watch` · `candidate` · `moves` | none since `runtime.sqlite` generation 29 — the runner keeps no watch or candidate list and no list moves (`runner_candidate_lists` · `runner_candidate_list_events` dropped, FIX-1025 B7): each block `null` with that cause ([`super::LISTS_RETIRED`]), or the opener's reason when the file does not open |
-//! | `on` of an interest item | whether a lot holds shares of the symbol (`position_state` not `CLOSED` with a quantity — `position_row`'s held rule): `HELD` — the runner keeps no watch or candidate list to be on since generation 29 |
+//! | `watch` · `candidate` | the runner's own list rule ([`candidate_lists::place`], FLOW-1018 §1-3) over its open candidates as `runtime.sqlite` keeps them (`candidate_record` `SCENARIO_READY`, each restored by the registry's own reader): watch = entry `WATCH`, or `ARMED` in an earlier session; candidate = `TRIGGERED` · `ORDER_PENDING`, or `ARMED` in today's session (`sector_context::today_bounds` on the deployment's calendar). Generation 29 keeps no list table (`runner_candidate_lists` dropped, FIX-1025 B7): the lists are this rule applied on the read, the rule the runner published by |
+//! | a row's card | the runner's day record of the candidate (`candidate_day` of the market's latest session, keyed `(instrument, ID@VERSION)` — the runner's own restart rule): setup, grade `A`/`B`, `C` · `P` · `S` · `w` in ppm, the session and when it was last written (`card_session`, `card_updated_at`; `score_basis = CANDIDATE_DAY`). A C/D card is no row of that table — the row says so; the session's C/D names are `names_cd` |
+//! | a row's coordinates | the candidate record's scenario (entry `E`, structure floor `X`, stop `H`, expiry) and their distance to the desk's mark in bp ([`super::display::Display::distance`]: the collector's live quote, the sweep, the dated daily close) |
+//! | `first_filter` | the junk filter's verdict on the row's instrument now ([`junk_screen`]: the runner's judge on the latest completed session's daily bar, read by [`candidate_lists::first_filter`]) — `PASS` (rules not judged counted), `UNJUDGED` with why; a rule holding takes the row off both lists (display only — the candidate keeps its life) |
+//! | `since` · `last_step_at` | the record keeps its last entry step only, and a wait that stays steps it too (the scan's every evaluation), so `since` is read off the instants that do not drift: a watch entry = its scenario's readiness, where the entry begins at `WATCH` (`SCENARIO_READY` — a candidate back on watch after a refused or unfilled entry keeps it: the return is not kept); an arm moved back = the close of the session it was last judged in (`SESSION_CLOSE`, [`demoted_at`] — `null` with why when that judgement was outside a session); a candidate-list row = `null` with why (the runner keeps no arm or promotion instant). `last_step_at` = the record's last entry step (a trigger or an order is a real move; a watch or an arm, its latest evaluation) |
+//! | `moves` | today's moves (from the market-local midnight on, [`Day::moves_from`]), derived from those instants, never stored ([`moves_onto`]): `WATCH_ADDED` (a scenario ready today), `DEMOTED` (an arm judged in a session that closed today, at the close), `DROPPED` (closed today — `LISTS_CANDIDATE_CLOSED{terminal=…}` at the close; or the entry filled today — `LISTS_LOT_OPENED`, at the fill's step), each with `at_basis`; newest first, at most [`MOVES_CAP`] (the cut counted). A promotion has no instant and is no move (`gaps` `LIST_PROMOTION_INSTANT`) |
+//! | `on` of an interest item | which of the lists hold the symbol and whether a lot holds shares of it (`position_state` not `CLOSED` with a quantity — `position_row`'s held rule), in `WATCH` · `CANDIDATE` · `HELD` order |
+//! | `names_cd` | the latest session's C and D names (`candidate_day_names`, instrument ids), by grade — named, not listed |
 //! | `latest_alert` | the alert centre's own feed as it last served it ([`super::alert_feed::feed_as_served`] — the kept `ui.alert_feed.v1` answer, else built once): the symbol's group with the newest `last_at` — its kind, tier and instant |
 //! | `flags` (KR) | the runner's designation reader ([`crate::composition::runner_inputs::LakeInputs::designation`] over the `LakeInputs` the 종합 tab already holds — `analysis::observed_tags::designations`), fresh from the latest completed KR session as the universe gate reads it ([`crate::composition::universe_gate::completed_session`]); US: not applicable by market |
-//! | `quote` | the map sweep's KIS quote (`live_sweep.v1.sqlite`, [`intraday::read_for`]) — price and KIS's change rate against the previous close, judged for today's session and the sweep's staleness by the portfolio panel's own rule ([`portfolio_risk::Live::today`]); a symbol the sweep does not cover says why (the runner's display mark it fell back to is not kept since generation 29) |
+//! | `quote` | the map sweep's KIS quote (`live_sweep.v1.sqlite`, [`intraday::read_for`]) — price and KIS's change rate against the previous close, judged for today's session and the sweep's staleness by the portfolio panel's own rule ([`portfolio_risk::Live::today`]); a symbol the sweep does not cover falls back to the desk's mark ([`super::display::Book::mark_of_symbol`]: the collector's live quote, else the last completed daily close — a real, dated price, its date in the source), its change blank with why |
 //! | `latest_news` | the newest filing the alert centre's rules read for the symbol in its window (KR DART list `title_kept`, US SEC `sec_kept` or adverse — [`super::alert_feed::newest_filings`]); symbol news has no batch source (`gaps`) |
 //! | `next_event` | the published `ui.calendar.v1` — the symbol's earliest `EARNINGS` row dated today or later (KR the periodic-report pattern, US the earnings calendar) |
 //!
-//! Order: interest in the owner's order.
+//! Order: watch and candidate rows by `since` newest first, then the candidate id; interest in the
+//! owner's order; one row per candidate (two packages may list one instrument — the desk groups).
+//! The candidate list carries the rows near their line in full and counts the rest
+//! ([`super::focus`]).
 //!
-//! Nothing here is a judgement: no score, grade or rank of its own — the alerts are the feed's,
-//! the flags the runner's reader's.
+//! Every list reason is an owner `lists` code of the reason registry
+//! (`rust/stock-reasons/registry/lists.toml`), spelled as the runner's list rule states it; a blank
+//! cell carries a `blank::*` reason whose `text` is the registry's sentence and whose `cause` is the
+//! code itself, and a move's `reason` (and a row's `list_reason`) is `{code, text, args}`. A code the
+//! registry does not hold is said so and counted in `row_defects`.
+//!
+//! Nothing here is a judgement: no score, grade or rank of its own — the grades and scores are the
+//! runner's day record, the lists its rule, the alerts the feed's, the flags the runner's reader's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
+use chrono::NaiveDate;
 use serde_json::{Map, Value, json};
+use stock_data::calendar::MarketCalendar;
 use stock_data::kr_status::{Block, Designation, Notice};
 use stock_domain::market::MarketId;
+use stock_domain::sqlite::day_records::{self, StoredCandidateDay};
+use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry};
 
+use super::display::{Book, Display};
 use super::portfolio_risk::{self, Live};
-use super::read::{self, Defect};
+use super::read::{self, Defect, InstrumentMap};
 use super::{
-    Answer, LISTS_RETIRED, NANOS_PER_MICRO, Opened, Refused, at_ns, check_market, local_date,
+    Answer, NANOS_PER_MICRO, Opened, Refused, RuntimeConfig, at_ns, check_market, local_date,
     named, open_all, sql_refused,
 };
+use crate::composition::candidate_lists::{self, FirstFilter, List};
 use crate::composition::runner_inputs::DesignationReading;
 use crate::surface_http::atlas::intraday::{self, SweepSnapshot};
 use crate::surface_http::blank;
@@ -43,6 +65,9 @@ use crate::surface_http::materializer::{Model, Store};
 
 /// `ui.lists.v1`.
 pub const LISTS_MODEL: &str = "ui.lists.v1";
+/// Moves a read carries, newest first: past it the oldest go and `moves_total_count` says how
+/// many there were.
+pub const MOVES_CAP: usize = super::LIST_CAP;
 /// The lists an interest item can be on, in the order `on` states them.
 pub const ON_ORDER: [&str; 3] = ["WATCH", "CANDIDATE", "HELD"];
 
@@ -66,15 +91,168 @@ pub(crate) fn junk_words(code: &str) -> String {
         )
 }
 
+/// The registry owners a closed candidate's terminal reason is looked up under, in order.
+const TERMINAL_OWNERS: [&str; 4] = ["candidate", "entry", "no_trade", "scenario"];
+
+/// The registry's words of a candidate-machine terminal reason (`THESIS_INVALIDATED` …).
+fn terminal_words(code: &str) -> String {
+    TERMINAL_OWNERS
+        .iter()
+        .find_map(|owner| {
+            stock_reasons::Owner::from_id(owner)
+                .and_then(|owner| stock_reasons::Reason::parse(owner, code))
+        })
+        .map_or_else(
+            || format!("종결 사유 {code} — 사유 사전에 이 종결 사유의 말이 없음"),
+            |reason| reason.ko().to_string(),
+        )
+}
+
+/// A lists reason in its text form (`CODE` or `CODE{arg=…}`, as the runner's list rule states it,
+/// [`candidate_lists`]) read against the registry: the reason and its sentence with its arguments
+/// in words — a closed candidate's terminal reason (`terminal=`), the first filter's cause
+/// (`why=`), the rule that held (`rule=`) and how many rules went unjudged (`unjudged=`). `Err` =
+/// the sentence saying the code is not registered.
+pub fn lists_reason(text: &str) -> Result<(stock_reasons::ReasonRef, String), String> {
+    let owner = stock_reasons::Owner::from_id(candidate_lists::REASON_OWNER)
+        .ok_or_else(|| "사유 사전에 워치 · 후보 목록 사유 묶음(lists)이 없음".to_string())?;
+    let reason = stock_reasons::ReasonRef::parse_text(owner, text)
+        .ok_or_else(|| format!("사유 사전에 없는 목록 사유 {text}"))?;
+    let mut words = reason.reason.ko().to_string();
+    let arg = |name: &str| {
+        reason.args.get(name).and_then(|v| match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+    };
+    if let Some(terminal) = arg("terminal") {
+        words = format!("{words} — {}", terminal_words(&terminal));
+    }
+    if let Some(why) = arg("why") {
+        words = format!("{words} — {}", junk_words(&why));
+    }
+    if let Some(rule) = arg("rule") {
+        words = format!("{words} — {}", junk_words(&rule));
+    }
+    if let Some(n) = arg("unjudged") {
+        words = format!("{words} — 판정 못 한 규칙 {n}개");
+    }
+    Ok((reason, words))
+}
+
+/// The `blank::*` reason of a cell blank for the lists code `text`: the kind follows the registry
+/// row (a data gap or a rule not judged is `NOT_READY`, a contract fault `UNJUDGEABLE`, anything
+/// else `NOT_APPLICABLE`), its `text` is the registry's sentence and its `cause` the code
+/// (`{owner, code, args}`). A code the registry does not hold is `UNJUDGEABLE` saying so, and a
+/// [`Defect`] of `key`.
+pub fn reason_blank(text: &str, key: &str, defects: &mut Vec<Defect>) -> Value {
+    match lists_reason(text) {
+        Ok((reason, words)) => {
+            let code = reason.reason.code();
+            let mut out = match reason.reason.kind() {
+                stock_reasons::Kind::DataGap | stock_reasons::Kind::Unjudged => {
+                    blank::not_ready(words, None, None, "")
+                }
+                stock_reasons::Kind::Fault => {
+                    blank::unjudgeable(words, "candidate_record", "계약 위반")
+                }
+                _ => blank::not_applicable(words),
+            };
+            if let Value::Object(map) = &mut out {
+                map.insert(
+                    "cause".into(),
+                    serde_json::to_value(&reason)
+                        .unwrap_or_else(|_| json!({"owner": "lists", "code": code})),
+                );
+            }
+            out
+        }
+        Err(why) => {
+            defects.push(Defect {
+                table: "candidate_record",
+                key: key.to_string(),
+                reason: why.clone(),
+            });
+            let mut out = blank::unjudgeable(why, "stock-reasons lists", "미등록 코드");
+            if let Value::Object(map) = &mut out {
+                map.insert(
+                    "cause".into(),
+                    json!({"owner": "lists", "code": text, "args": {}}),
+                );
+            }
+            out
+        }
+    }
+}
+
+/// A move's (or a row's list) `reason`: `{code, text, args}` from the registry, or the code with
+/// the sentence that it is not registered (and a [`Defect`]).
+fn move_reason(text: &str, key: &str, defects: &mut Vec<Defect>) -> Value {
+    match lists_reason(text) {
+        Ok((reason, words)) => {
+            json!({"code": reason.reason.code(), "text": words, "args": reason.args})
+        }
+        Err(why) => {
+            defects.push(Defect {
+                table: "candidate_record",
+                key: key.to_string(),
+                reason: why.clone(),
+            });
+            json!({"code": text, "text": why, "args": {}})
+        }
+    }
+}
+
 // ── the runner's lists ───────────────────────────────────────────────────────
+
+/// One watch or candidate row before the per-symbol columns are put on it.
+#[derive(Clone, Debug)]
+pub struct ListRow {
+    /// `WATCH` or `CANDIDATE`.
+    pub list: &'static str,
+    /// Its place in the list, newest first: `since` (module doc, "since"), else the record's last
+    /// entry step, else its scenario's readiness.
+    pub order_ns: i64,
+    /// The candidate.
+    pub candidate_id: String,
+    /// Its venue symbol, when the deployment names it in the row's market.
+    pub symbol: Option<String>,
+    /// The row's cells.
+    pub row: Map<String, Value>,
+}
+
+/// One list move of today (module doc, "moves"): `(at, candidate, kind, json)`.
+pub type Move = (i64, String, String, Value);
 
 /// What the deployments' runner stores gave for one market.
 #[derive(Debug, Default)]
 pub struct Runner {
+    /// The watch and candidate rows, `since` newest first.
+    pub rows: Vec<ListRow>,
+    /// Today's moves, newest first.
+    pub moves: Vec<Move>,
+    /// Whether today's start was told (`false` = no move could be chosen).
+    pub moves_known: bool,
     /// Venue symbols a lot holds shares of.
     pub held: BTreeSet<String>,
-    /// Rows that did not read.
+    /// The latest session's C and D names (`candidate_day_names`, instrument ids), by grade.
+    pub names_cd: BTreeMap<String, Vec<String>>,
+    /// The newest instant the rows' steps and the day records were written at.
+    pub newest_ns: Option<i64>,
+    /// Rows that did not read, and codes the registry does not hold.
     pub defects: Vec<Defect>,
+}
+
+impl Runner {
+    /// The venue symbols on `list`.
+    pub fn symbols_on(&self, list: &str) -> BTreeSet<String> {
+        self.rows
+            .iter()
+            .filter(|r| r.list == list)
+            .filter_map(|r| r.symbol.clone())
+            .collect()
+    }
 }
 
 /// Which lists hold `symbol` (`ON_ORDER`): the runner's watch and candidate lists by their venue
@@ -93,18 +271,487 @@ pub fn on_lists(
         .collect()
 }
 
-/// The held symbols of `market` in every deployment `opened` read — one deferred read
-/// transaction per `runtime.sqlite`. A deployment whose database did not open is skipped (its
-/// reason is the opener's file line).
+/// The session facts a placement reads (module doc, "watch · candidate").
+#[derive(Clone)]
+pub struct Day {
+    /// The read's instant.
+    pub now_ns: i64,
+    /// Today's regular session `(open, close)` on the deployment's calendar
+    /// (`sector_context::today_bounds`, the runner's own bounds; `None` = none today, or the
+    /// calendar does not read).
+    pub session: Option<(i64, i64)>,
+    /// Moves from this instant on are read (`None` = it could not be told): the lists read
+    /// today's, from the market-local midnight; the alert feed its window's ([`Day::moving_from`]).
+    pub moves_from: Option<i64>,
+    market: MarketId,
+    calendar: Option<Arc<dyn MarketCalendar + Send + Sync>>,
+}
+
+impl Day {
+    /// The regular session `(open, close)` of the market-local day of `at_ns` on the deployment's
+    /// calendar, by the runner's own bounds (`None` = no session that day, or no calendar).
+    pub fn session_of(&self, at_ns: i64) -> Option<(i64, i64)> {
+        let calendar = self.calendar.as_deref()?;
+        stock_features::sector_context::today_bounds(calendar, self.market, at_ns)
+    }
+
+    /// The same day with its moves read from `from` on (the alert feed's window).
+    #[must_use]
+    pub fn moving_from(mut self, from: i64) -> Day {
+        self.moves_from = Some(from);
+        self
+    }
+
+    /// Whether the runner's rule had an `ARMED` record whose last step is `step` on the candidate
+    /// list at `at_ns` ([`candidate_lists::place`]: `at_ns` before its day's close, the step at or
+    /// after that day's open).
+    fn armed_listed(&self, step: Option<i64>, at_ns: i64) -> bool {
+        self.session_of(at_ns)
+            .is_some_and(|(open, close)| at_ns < close && step.is_some_and(|s| s >= open))
+    }
+}
+
+/// The session facts of `market` at `now_ns` from the deployment's calendar (`config`), and why
+/// the calendar does not read when it does not.
+pub fn day_of(config: &RuntimeConfig, market: &str, now_ns: i64) -> (Day, Option<String>) {
+    let id = market_id(market);
+    let moves_from = local_date(market, now_ns)
+        .and_then(|day| NaiveDate::parse_from_str(&day, "%Y-%m-%d").ok())
+        .and_then(|day| portfolio_risk::midnight_ns(day, id));
+    let calendar = crate::surface_http::outlook::shadow(config).and_then(|(shadow, _)| {
+        shadow
+            .market_calendar(id)
+            .ok_or_else(|| format!("배포 설정(--shadow-config)에 {market} 거래소 달력 없음"))
+    });
+    let (session, why) = match &calendar {
+        Ok(calendar) => (
+            stock_features::sector_context::today_bounds(calendar.as_ref(), id, now_ns),
+            None,
+        ),
+        Err(why) => (None, Some(why.clone())),
+    };
+    (
+        Day {
+            now_ns,
+            session,
+            moves_from,
+            market: id,
+            calendar: calendar.ok(),
+        },
+        why,
+    )
+}
+
+fn market_id(market: &str) -> MarketId {
+    if market == "US" {
+        MarketId::Us
+    } else {
+        MarketId::Kr
+    }
+}
+
+/// Where an open candidate record is, by the runner's own list rule ([`candidate_lists::place`])
+/// over the record the registry's own reader restores from its row (`Err` = it does not restore).
+pub fn place_wire(
+    wire: &CandidateRecordWire,
+    session: Option<(i64, i64)>,
+    now_ns: i64,
+) -> Result<Result<(List, &'static str), String>, String> {
+    let registry = CandidateRegistry::restore(vec![wire.clone()])
+        .map_err(|error| format!("후보 기록을 후보 기계로 다시 세우지 못함 — {error}"))?;
+    let record = registry
+        .get(&wire.id)
+        .ok_or_else(|| "다시 세운 후보 기계에 이 후보가 없음".to_string())?;
+    Ok(candidate_lists::place(record, session, now_ns))
+}
+
+/// The list a candidate was on when it left both at `at_ns` (closed, or its lot opened), by the
+/// same rule over its last entry state: `TRIGGERED` · `ORDER_PENDING` · `ACTIVE` (the order
+/// filled) and an arm judged in the session of `at_ns` = the candidate list, else the watch list.
+/// `None` = never listed (no entry state: it closed before its scenario was ready).
+pub(crate) fn left_from(wire: &CandidateRecordWire, day: &Day, at_ns: i64) -> Option<&'static str> {
+    use stock_domain::entry::EntryState;
+    match wire.entry? {
+        EntryState::Triggered | EntryState::OrderPending | EntryState::Active => {
+            Some(List::Candidate.code())
+        }
+        EntryState::Armed => Some(if day.armed_listed(wire.last_step_at_ns, at_ns) {
+            List::Candidate.code()
+        } else {
+            List::Watch.code()
+        }),
+        EntryState::Watch => Some(List::Watch.code()),
+    }
+}
+
+/// One list move: `(at, kind, (from, to), at_basis)`.
+pub(crate) type Moved = (i64, &'static str, (&'static str, &'static str), &'static str);
+
+/// The moves onto and between the lists a placed candidate made from `day.moves_from` on, from
+/// the record's instants that do not drift (module doc, "moves"): the record keeps its last entry
+/// step only, and a wait that stays steps it too (the scan's every evaluation), so a promotion —
+/// an arm judged in the session — has no instant of its own and is no move (`gaps`). What is
+/// kept: the scenario's readiness, where the entry begins at `WATCH` (`WATCH_ADDED`,
+/// `SCENARIO_READY`), and the close of the session an arm was last judged in, when that session
+/// has closed (`DEMOTED`, `SESSION_CLOSE` — [`demoted_at`]).
+pub(crate) fn moves_onto(
+    wire: &CandidateRecordWire,
+    (list, why): (List, &'static str),
+    day: &Day,
+) -> Vec<Moved> {
+    let Some(from) = day.moves_from else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(at) = wire.ready_at_ns.filter(|at| *at >= from) {
+        out.push((at, "WATCH_ADDED", ("NONE", List::Watch.code()), "SCENARIO_READY"));
+    }
+    if (list, why) == (List::Watch, "LISTS_SESSION_PASSED")
+        && let Some(at) = demoted_at(wire, day).filter(|at| *at >= from)
+    {
+        out.push((
+            at,
+            "DEMOTED",
+            (List::Candidate.code(), List::Watch.code()),
+            "SESSION_CLOSE",
+        ));
+    }
+    out
+}
+
+/// When an arm the runner's rule now places on the watch list left the candidate list: the close
+/// of the session its last step was judged in, when that step was inside the session (an `ARMED`
+/// record judged in a session is on the candidate list until its close,
+/// [`candidate_lists::place`]) and that close has passed. `None` = its last step was outside a
+/// session (since that step it was never on the candidate list), or no calendar.
+fn demoted_at(wire: &CandidateRecordWire, day: &Day) -> Option<i64> {
+    let step = wire.last_step_at_ns?;
+    let (open, close) = day.session_of(step)?;
+    (step >= open && step < close && close <= day.now_ns).then_some(close)
+}
+
+/// One `candidate_day` row keyed as the runner writes it: `(instrument id, ID@VERSION)`.
+type DayKey = (String, String);
+
+fn day_key(wire: &CandidateRecordWire, instrument_id: &str) -> DayKey {
+    (
+        instrument_id.to_string(),
+        format!("{}@{}", wire.id.strategy_id(), wire.id.strategy_version()),
+    )
+}
+
+/// One list row (module doc): the candidate's record, its scenario's levels and their distance to
+/// the mark ([`Book`]), the day record's grade and scores, its first-filter screen.
+#[allow(clippy::too_many_arguments)]
+fn list_row(
+    candidate: &read::Candidate,
+    (list, why): (List, &'static str),
+    screen: &FirstFilter,
+    day_row: Option<&StoredCandidateDay>,
+    (day, market, card_session): (&Day, &str, Option<&str>),
+    marks: Display<'_>,
+    instruments: &InstrumentMap,
+    names: &NameIndex,
+    defects: &mut Vec<Defect>,
+) -> ListRow {
+    let wire = &candidate.record;
+    let key = wire.id.as_str().to_string();
+    let symbol = instruments
+        .symbol(&candidate.instrument_id)
+        .filter(|_| instruments.market(&candidate.instrument_id) == Some(market))
+        .map(str::to_string);
+    let (name, name_reason) = named(names, Some(market), symbol.as_deref());
+    let record_row = super::candidate_row(candidate, instruments, None, names);
+    let distance = marks.distance(&record_row);
+    let scenario = &record_row["scenario"];
+    // Since when it is on this list, from the instants that do not drift (module doc, "since"):
+    // the scenario's readiness for a watch entry, the close of the session an arm was last judged
+    // in for an arm moved back; an arm's promotion is not kept.
+    let (since_ns, since_basis) = match (list, why) {
+        (List::Watch, "LISTS_SESSION_PASSED") => (demoted_at(wire, day), "SESSION_CLOSE"),
+        (List::Watch, _) => (wire.ready_at_ns, "SCENARIO_READY"),
+        (List::Candidate, _) => (None, "NOT_RECORDED"),
+    };
+    let card = day_row.map(|d| &d.row);
+    let mut row = json!({
+        "candidate_id": key,
+        "instrument_id": candidate.instrument_id,
+        "symbol": symbol,
+        "name": name,
+        "strategy_id": wire.id.strategy_id(),
+        "list": list.code(),
+        "list_reason": move_reason(why, &key, defects),
+        "entry_state": wire.entry.map(candidate_lists::entry_code),
+        "score_basis": SCORE_BASIS,
+        "card_session": card.map(|c| c.session.clone()),
+        "card_updated_at": day_row.and_then(|d| at_ns(d.updated_ns)),
+        "first_filter": screen.code(),
+        "scenario_id": scenario["scenario_id"],
+        "scenario_revision": scenario["revision"],
+        "playbook": card.map(|c| c.setup.clone()),
+        "grade": card.map(|c| c.grade.clone()),
+        "c_ppm": card.map(|c| c.score_ppm),
+        "p_ppm": card.and_then(|c| c.p_ppm),
+        "s_ppm": card.and_then(|c| c.s_ppm),
+        "w_ppm": card.and_then(|c| c.w_ppm),
+        "entry": scenario["entry"],
+        "structure_floor": scenario["structure_floor"],
+        "stop": scenario["stop"],
+        "entry_distance_bp": distance["entry"]["distance_bp"],
+        "stop_distance_bp": distance["stop"]["distance_bp"],
+        "expires_at": scenario["expiry_at"],
+        "since": since_ns.and_then(at_ns),
+        "since_basis": since_basis,
+        "last_step_at": wire.last_step_at_ns.and_then(at_ns),
+    });
+    if let (Some(why), Value::Object(map)) = (screen.reason(), &mut row) {
+        map.insert(
+            "first_filter_blank_reason".into(),
+            reason_blank(&why, &key, defects),
+        );
+    }
+    let distance_why = |leg: &str| {
+        distance[leg]["blank_reason"]
+            .as_str()
+            .or_else(|| distance["blank_reason"].as_str())
+            .map(str::to_string)
+    };
+    let no_card = || match card_session {
+        Some(session) => blank::not_applicable(format!(
+            "러너 일일 후보 기록({session})에 이 종목 · 패키지의 A·B 카드 행이 없음 — 러너는 A·B 카드만 행으로 남기고 C·D 는 이름만 남김"
+        )),
+        None => blank::not_ready(
+            "러너 일일 후보 기록에 이 시장의 행이 아직 없음 — 그날 첫 카드를 매기기 전",
+            None,
+            None,
+            "",
+        ),
+    };
+    let stop_set = scenario["stop"].is_string();
+    blank::reason_nulls(&mut row, |field: &str| match field {
+        "symbol" => blank::unjudgeable(
+            "배포 설정 종목 지도에 이 종목의 시장 기호가 없음",
+            "shadow_config instruments",
+            "기호 없음",
+        ),
+        "name" => blank::unjudgeable(
+            name_reason
+                .clone()
+                .unwrap_or_else(|| "종목명 사전에서 이름을 찾지 못함".to_string()),
+            "종목명 사전",
+            "이름 없음",
+        ),
+        "card_session" | "card_updated_at" | "playbook" | "grade" | "c_ppm" | "p_ppm"
+        | "s_ppm" | "w_ppm"
+            if card.is_none() =>
+        {
+            no_card()
+        }
+        "p_ppm" => blank::not_applicable("카드에 플레이북 점수 P 가 없음"),
+        "s_ppm" | "w_ppm" => {
+            blank::not_applicable("카드에 스토리 점수가 없음 — 스토리 없이 매긴 카드")
+        }
+        "structure_floor" => blank::not_applicable("이 시나리오는 구조 무효선 X 를 얼리지 않음"),
+        "stop" => blank::not_applicable("시나리오에 손절가 없음"),
+        "stop_distance_bp" if !stop_set => blank::not_applicable("시나리오에 손절가 없음"),
+        "expires_at" => blank::not_applicable("시나리오에 만료 시각 없음"),
+        "entry_distance_bp" => blank::unjudgeable(
+            distance_why("entry").unwrap_or_else(|| "기준가로 이 거리를 잴 수 없음".into()),
+            "기준가",
+            "값 없음",
+        ),
+        "stop_distance_bp" => blank::unjudgeable(
+            distance_why("stop").unwrap_or_else(|| "기준가로 이 거리를 잴 수 없음".into()),
+            "기준가",
+            "값 없음",
+        ),
+        "entry" | "scenario_id" | "scenario_revision" => blank::unjudgeable(
+            "목록에 오른 후보의 기록에 준비된 시나리오가 없음 — 후보 기록의 계약 위반",
+            "candidate_record",
+            "값 없음",
+        ),
+        "entry_state" => blank::unjudgeable(
+            "목록에 오른 후보의 기록에 진입 상태가 없음 — 후보 기록의 계약 위반",
+            "candidate_record",
+            "값 없음",
+        ),
+        "since" if list == List::Candidate => blank::not_ready(
+            "후보 목록에 오른 시각 — 러너가 무장 · 승급 시각을 기록하지 않음(후보 기록의 마지막 단계 시각은 대기 평가마다 바뀜, 그 시각은 last_step_at)",
+            None,
+            None,
+            "",
+        ),
+        "since" if why == "LISTS_SESSION_PASSED" => blank::not_ready(
+            "워치로 돌아온 시각 — 이 무장의 마지막 평가가 세션 밖이라 그 전 어느 세션 마감에 내려왔는지 기록으로 정하지 못함",
+            None,
+            None,
+            "",
+        ),
+        "since" => blank::not_applicable("러너 후보 기록에 시나리오 준비 시각이 없음"),
+        "last_step_at" => blank::not_applicable("러너 후보 기록에 진입 단계 시각이 없음"),
+        _ => blank::unjudgeable(
+            "기록 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+            "candidate_record",
+            "범위 밖",
+        ),
+    });
+    let Value::Object(row) = row else {
+        unreachable!("a json! object")
+    };
+    ListRow {
+        list: list.code(),
+        order_ns: since_ns
+            .or(wire.last_step_at_ns)
+            .or(wire.ready_at_ns)
+            .unwrap_or(0),
+        candidate_id: key,
+        symbol,
+        row,
+    }
+}
+
+/// One move as `moves[]` carries it (module doc, "moves").
+fn move_json(
+    candidate: &read::Candidate,
+    (at, kind, (from, to), at_basis): (i64, &str, (&str, &str), &str),
+    why: &str,
+    market: &str,
+    instruments: &InstrumentMap,
+    names: &NameIndex,
+    defects: &mut Vec<Defect>,
+) -> Move {
+    let id = candidate.record.id.as_str().to_string();
+    let symbol = instruments
+        .symbol(&candidate.instrument_id)
+        .filter(|_| instruments.market(&candidate.instrument_id) == Some(market));
+    let (name, name_reason) = named(names, Some(market), symbol);
+    let key = format!("{id}@{at}#{kind}");
+    let mut out = json!({
+        "at": at_ns(at),
+        "at_basis": at_basis,
+        "candidate_id": id,
+        "instrument_id": candidate.instrument_id,
+        "symbol": symbol,
+        "name": name,
+        "kind": kind,
+        "from_list": from,
+        "to_list": to,
+        "reason": move_reason(why, &key, defects),
+    });
+    blank::reason_nulls(&mut out, |field: &str| match field {
+        "symbol" => blank::unjudgeable(
+            "배포 설정 종목 지도에 이 종목의 시장 기호가 없음",
+            "shadow_config instruments",
+            "기호 없음",
+        ),
+        "name" => blank::unjudgeable(
+            name_reason
+                .clone()
+                .unwrap_or_else(|| "종목명 사전에서 이름을 찾지 못함".to_string()),
+            "종목명 사전",
+            "이름 없음",
+        ),
+        _ => blank::unjudgeable(
+            "기록 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+            "candidate_record",
+            "범위 밖",
+        ),
+    });
+    (at, id, kind.to_string(), out)
+}
+
+fn day_refused(error: stock_domain::error::DomainError) -> Refused {
+    Refused::Unavailable(format!("러너 일일 후보 기록을 읽지 못함 — {error}"))
+}
+
+/// The first-filter screens of `instruments` (runner instrument ids of `market`): the junk
+/// filter's verdict on each, through the lists' own rule ([`candidate_lists::first_filter`]) — a
+/// rule holding is `Err` (off both lists); the verdicts' refresh problem beside them.
+pub type Screen<'a> = &'a mut dyn FnMut(&[String]) -> Screened;
+
+/// One screen's answer: each instrument's first filter (or why it is not judged) and the screen's
+/// own problem, if any.
+pub type Screened = (BTreeMap<String, Result<FirstFilter, String>>, Option<String>);
+
+/// The lists' members by market, `(watch, candidate)` venue symbols, or why the runner's records
+/// are not read (the calendar's `WATCH` · `CANDIDATE` members).
+pub type Members = Result<BTreeMap<&'static str, (Vec<String>, Vec<String>)>, String>;
+
+/// The runner's lists of `market` in every deployment `opened` read (module doc): the open
+/// candidates placed by the runner's rule, scored by the latest session's day records, screened
+/// by `screen`, today's moves from the records' own instants, the held symbols and the latest
+/// session's C/D names — one deferred read transaction per `runtime.sqlite`. A deployment whose
+/// database did not open is skipped (its reason is the opener's file line).
 ///
 /// # Errors
 ///
 /// [`Refused::Unavailable`] for a read that failed now (a lock, a vanished file).
-pub(crate) fn read_runner(opened: &Opened, market: &str) -> Result<Runner, Refused> {
-    let mut out = Runner::default();
+#[allow(clippy::too_many_lines)]
+pub(crate) fn read_runner(
+    opened: &Opened,
+    names: &NameIndex,
+    (market, day): (&str, &Day),
+    marks: Display<'_>,
+    screen: Screen<'_>,
+) -> Result<(Runner, Option<String>), Refused> {
+    let mut out = Runner {
+        moves_known: day.moves_from.is_some(),
+        ..Runner::default()
+    };
+    let mut screen_problem = None;
+    let instruments = &opened.instruments;
+    let newer = |kept: Option<i64>, at: i64| Some(kept.map_or(at, |k| k.max(at)));
     for (_, runtime, _) in &opened.deployments {
         let Some(conn) = runtime else { continue };
         let tx = conn.unchecked_transaction().map_err(sql_refused)?;
+        let ours = |c: &read::Candidate| instruments.market(&c.instrument_id) == Some(market);
+        let ready: Vec<read::Candidate> =
+            read::lane_rows(&tx, "SCENARIO_READY", None, &mut out.defects)
+                .map_err(sql_refused)?
+                .into_iter()
+                .filter(ours)
+                .collect();
+        let closed: Vec<read::Candidate> = match day.moves_from {
+            Some(start) => read::candidate_rows(
+                &tx,
+                "SELECT candidate_id, instrument_id, record_json FROM candidate_record \
+                 WHERE state = 'CLOSED' AND ended_at_ns >= ?1 ORDER BY ended_at_ns DESC, candidate_id",
+                &[&start],
+                &mut out.defects,
+            )
+            .map_err(sql_refused)?
+            .into_iter()
+            .filter(ours)
+            .collect(),
+            None => Vec::new(),
+        };
+        // The day records of the market's latest session — the runner's own restart rule
+        // (`service::durable::runner`: what the file holds for each market's latest session).
+        let latest = |table: &str| -> Result<Option<String>, Refused> {
+            tx.query_row(
+                &format!("SELECT max(session) FROM {table} WHERE market = ?1"),
+                [market],
+                |r| r.get(0),
+            )
+            .map_err(sql_refused)
+        };
+        let card_session = latest("candidate_day")?;
+        let days: BTreeMap<DayKey, StoredCandidateDay> = match &card_session {
+            Some(session) => day_records::candidate_days(&tx, session, market)
+                .map_err(day_refused)?
+                .into_iter()
+                .map(|d| ((d.row.symbol.clone(), d.row.strategy.clone()), d))
+                .collect(),
+            None => BTreeMap::new(),
+        };
+        if let Some(session) = latest("candidate_day_names")? {
+            for names_row in day_records::candidate_names(&tx, &session, market).map_err(day_refused)? {
+                out.names_cd
+                    .entry(names_row.grade.clone())
+                    .or_default()
+                    .extend(names_row.symbols.iter().cloned());
+            }
+        }
         let positions = read::position_rows(
             &tx,
             &format!(
@@ -119,15 +766,240 @@ pub(crate) fn read_runner(opened: &Opened, market: &str) -> Result<Runner, Refus
         for p in positions {
             // `position_row`'s held rule: shares held, not an entry still waiting.
             if p.state.qty().raw() > 0
-                && opened.instruments.market(&p.instrument_id) == Some(market)
-                && let Some(symbol) = opened.instruments.symbol(&p.instrument_id)
+                && instruments.market(&p.instrument_id) == Some(market)
+                && let Some(symbol) = instruments.symbol(&p.instrument_id)
             {
                 out.held.insert(symbol.to_string());
             }
         }
+        for d in days.values() {
+            out.newest_ns = newer(out.newest_ns, d.updated_ns);
+        }
+        let mut placed = Vec::new();
+        for c in &ready {
+            match place_wire(&c.record, day.session, day.now_ns) {
+                Ok(place) => placed.push((c, place)),
+                Err(why) => out.defects.push(Defect {
+                    table: "candidate_record",
+                    key: c.record.id.as_str().to_string(),
+                    reason: why,
+                }),
+            }
+        }
+        let listed: Vec<String> = placed
+            .iter()
+            .filter(|(_, place)| place.is_ok())
+            .map(|(c, _)| c.instrument_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let (screens, problem) = screen(&listed);
+        if problem.is_some() {
+            screen_problem = problem;
+        }
+        for (c, place) in &placed {
+            match place {
+                Ok(at) => {
+                    let screened = screens
+                        .get(&c.instrument_id)
+                        .cloned()
+                        .unwrap_or_else(|| Ok(candidate_lists::first_filter_unplaced()));
+                    // FLOW-1018 §1-3: a junk rule holding takes the row off both lists — display
+                    // only, the candidate keeps its life.
+                    let Ok(screened) = screened else { continue };
+                    let row = list_row(
+                        c,
+                        *at,
+                        &screened,
+                        days.get(&day_key(&c.record, &c.instrument_id)),
+                        (day, market, card_session.as_deref()),
+                        marks,
+                        instruments,
+                        names,
+                        &mut out.defects,
+                    );
+                    out.newest_ns = newer(out.newest_ns, row.order_ns);
+                    for moved in moves_onto(&c.record, *at, day) {
+                        out.moves.push(move_json(
+                            c,
+                            moved,
+                            at.1,
+                            market,
+                            instruments,
+                            names,
+                            &mut out.defects,
+                        ));
+                    }
+                    out.rows.push(row);
+                }
+                // Off both lists because its entry filled today: the lists' drop.
+                Err(why) if why.as_str() == "LISTS_LOT_OPENED" => {
+                    let today = c
+                        .record
+                        .last_step_at_ns
+                        .filter(|at| day.moves_from.is_some_and(|start| *at >= start));
+                    if let Some((at, from)) =
+                        today.and_then(|at| Some((at, left_from(&c.record, day, at)?)))
+                    {
+                        out.moves.push(move_json(
+                            c,
+                            (at, "DROPPED", (from, "NONE"), "ENTRY_STEP"),
+                            why,
+                            market,
+                            instruments,
+                            names,
+                            &mut out.defects,
+                        ));
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        for c in &closed {
+            let Some(at) = c.record.terminal.as_ref().map(|t| t.at_ns) else {
+                continue;
+            };
+            let Some(from) = left_from(&c.record, day, at) else {
+                continue;
+            };
+            match place_wire(&c.record, day.session, day.now_ns) {
+                Ok(Err(why)) => out.moves.push(move_json(
+                    c,
+                    (at, "DROPPED", (from, "NONE"), "CANDIDATE_CLOSED"),
+                    &why,
+                    market,
+                    instruments,
+                    names,
+                    &mut out.defects,
+                )),
+                Ok(Ok(_)) => {}
+                Err(why) => out.defects.push(Defect {
+                    table: "candidate_record",
+                    key: c.record.id.as_str().to_string(),
+                    reason: why,
+                }),
+            }
+        }
     }
-    Ok(out)
+    out.rows.sort_by(|a, b| {
+        b.order_ns
+            .cmp(&a.order_ns)
+            .then_with(|| a.candidate_id.cmp(&b.candidate_id))
+    });
+    out.moves.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    for symbols in out.names_cd.values_mut() {
+        symbols.sort();
+        symbols.dedup();
+    }
+    Ok((out, screen_problem))
 }
+
+/// The lists' first-filter screen over the junk filter (module doc, "first_filter"): the runner's
+/// judge ([`crate::composition::junk_filter::judge_at`], through
+/// `analysis::observed_tags::junk_verdicts`) on the daily bar of the latest completed session
+/// (`universe_gate::completed_session`, the session the runner's screen reads), each verdict read
+/// by the lists' own rule; no calendar or no completed session = every screen not judged
+/// (`SESSION_NOT_PLACED`).
+pub fn junk_screen(
+    root: &Path,
+    config: &RuntimeConfig,
+    market: &str,
+    now_ns: i64,
+) -> impl FnMut(&[String]) -> Screened {
+    let id = market_id(market);
+    let root = root.to_path_buf();
+    let calendar = crate::surface_http::outlook::shadow(config).and_then(|(shadow, _)| {
+        shadow
+            .market_calendar(id)
+            .ok_or_else(|| format!("배포 설정(--shadow-config)에 {market} 거래소 달력 없음"))
+    });
+    move |instruments: &[String]| {
+        let unplaced = |why: String| {
+            (
+                instruments
+                    .iter()
+                    .map(|i| (i.clone(), Ok(candidate_lists::first_filter_unplaced())))
+                    .collect(),
+                Some(why),
+            )
+        };
+        let calendar = match &calendar {
+            Ok(calendar) => calendar,
+            Err(why) => return unplaced(format!("1차 거르개 기준 세션 — {why}")),
+        };
+        let Some(session) =
+            crate::composition::universe_gate::completed_session(calendar.as_ref(), now_ns)
+        else {
+            return unplaced("1차 거르개 기준 세션 — 거래소 달력에 완료된 세션 없음".into());
+        };
+        let (verdicts, problem) = crate::surface_http::analysis::observed_tags::junk_verdicts(
+            &root,
+            id,
+            instruments,
+            (session, calendar.as_ref()),
+            now_ns,
+        );
+        (
+            verdicts
+                .into_iter()
+                .map(|(instrument, verdict)| (instrument, candidate_lists::first_filter(&verdict)))
+                .collect(),
+            problem,
+        )
+    }
+}
+
+/// The runner's lists of `market` at `now_ns` as [`read`] places them (the same records, rule,
+/// day records and screen — `reads` gives the marks and the junk filter's lake; without it the
+/// marks have no daily close and every screen is not judged), without the per-symbol columns: the
+/// calendar's list membership ([`crate::surface_http::calendar_lists::Members::of`]) and the
+/// tests read this. `Err` = why the runner's records are not read.
+pub fn runner_lists(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    market: &str,
+    now_ns: i64,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
+) -> Result<Runner, String> {
+    if !config.configured() {
+        return Err("러너 상태 폴더가 지정되지 않음 — stock-surface serve --runtime-state".into());
+    }
+    let opened = open_all(config);
+    if let Some(why) = super::not_ready(&opened.files) {
+        return Err(why);
+    }
+    let (day, _) = day_of(config, market, now_ns);
+    let book = Book::new(config, &opened.instruments, reads, now_ns);
+    let unplaced = |instruments: &[String]| {
+        (
+            instruments
+                .iter()
+                .map(|i| (i.clone(), Ok(candidate_lists::first_filter_unplaced())))
+                .collect(),
+            Some("1차 거르개 — 이 조회는 lake 를 읽지 않음".to_string()),
+        )
+    };
+    let read = |screen: Screen<'_>| {
+        read_runner(&opened, names, (market, &day), book.display(), screen)
+            .map(|(runner, _)| runner)
+            .map_err(|refused| match refused {
+                Refused::Invalid(_, m) | Refused::NotFound(m) | Refused::Unavailable(m) => m,
+            })
+    };
+    match reads {
+        Some(reads) => read(&mut junk_screen(reads.root(), config, market, now_ns)),
+        None => read(&mut { unplaced }),
+    }
+}
+
+/// What a lists row's card is (`score_basis`): the runner's day record of the candidate's card
+/// (`candidate_day` — the list preview's card, or the planner's when the candidate formed and
+/// triggered in one tick, `composition::day_book`), as it last wrote it in the latest session.
+pub const SCORE_BASIS: &str = "CANDIDATE_DAY";
 
 // ── the per-symbol columns ─────────────────────────────────────────────────────
 
@@ -368,9 +1240,13 @@ pub fn flag_column(readings: Vec<(String, DesignationReading)>, problem: Option<
 
 /// `quote` of `symbol`: the sweep's KIS quote — `price`, `change_pct` (KIS's rate against the
 /// previous close, judged for today's session and the sweep's staleness by [`Live::today`]),
-/// `as_of`, `source` — else why not (the runner's display mark it fell back to is not kept since
-/// runtime generation 29).
-pub fn quote_cell(symbol: &str, market: &str, live: &Live<'_>) -> Result<Value, Value> {
+/// `as_of`, `source` — else the desk's mark `mark` (module doc, "quote"), else why not.
+pub fn quote_cell(
+    symbol: &str,
+    market: &str,
+    live: &Live<'_>,
+    mark: Option<Result<super::display::Mark, String>>,
+) -> Result<Value, Value> {
     if let Some(stock) = live.rows.stocks.get(symbol)
         && live.store_blank.is_none()
     {
@@ -402,7 +1278,7 @@ pub fn quote_cell(symbol: &str, market: &str, live: &Live<'_>) -> Result<Value, 
         });
         return Ok(cell);
     }
-    Err(live.store_blank.clone().unwrap_or_else(|| {
+    let swept_why = live.store_blank.clone().unwrap_or_else(|| {
         blank::not_ready(
             format!(
                 "시세 스윕에 {symbol} 행이 없음 — 스윕 대상(국장 지도 종목 · 미장 시총 상위 {}) 밖이거나 첫 주기 전",
@@ -412,7 +1288,36 @@ pub fn quote_cell(symbol: &str, market: &str, live: &Live<'_>) -> Result<Value, 
             None,
             "",
         )
-    }))
+    });
+    let swept_text = swept_why["text"].as_str().unwrap_or_default().to_string();
+    match mark {
+        Some(Ok(mark)) => {
+            let source = super::display::source_text(&mark);
+            let mut cell = json!({
+                "price": read::decimal(mark.price.raw(), i64::from(mark.price.scale())),
+                "change_pct": null,
+                "change_pct_blank_reason": blank::unjudgeable(
+                    format!("{source} 에는 KIS 의 전일 대비가 없음 — {swept_text}"),
+                    "기준가",
+                    "전일 대비 없음",
+                ),
+                "as_of": at_ns(mark.as_of_ns),
+                "source": {"code": mark.source, "text": source, "status": if mark.stale { "STALE" } else { "LIVE" }},
+            });
+            blank::reason_nulls(&mut cell, |_| {
+                blank::unjudgeable("기준가의 시각이 범위 밖", "기준가", "범위 밖")
+            });
+            Ok(cell)
+        }
+        Some(Err(why)) => {
+            let mut out = swept_why;
+            if let Some(text) = out.get_mut("text") {
+                *text = json!(format!("{swept_text} · {why}"));
+            }
+            Err(out)
+        }
+        None => Err(swept_why),
+    }
 }
 
 /// `latest_news` from [`super::alert_feed::newest_filings`]: `{kind: DISCLOSURE, at, title, id}`;
@@ -526,6 +1431,11 @@ pub fn event_column(calendar: Result<&Value, Value>, market: &str, today: Option
 fn gaps(market: &str) -> Vec<Value> {
     let gap = |field: &str, code: &str, reason: &str| json!({"field": field, "code": code, "reason": reason});
     let mut out = vec![
+        gap(
+            "moves",
+            "LIST_PROMOTION_INSTANT",
+            "후보 목록 승급 이동 — 러너가 무장 · 승급 시각을 기록하지 않아 이동으로 싣지 않음(후보 행은 목록에 그대로)",
+        ),
         gap(
             "latest_news",
             "SYMBOL_NEWS_BATCH",
@@ -655,8 +1565,7 @@ fn items_null(map: &Map<String, Value>) -> bool {
 }
 
 /// `ui.lists.v1`'s data from what was read (module doc): `runner_blank` = why the runner's
-/// records are not read (`NOT_READY` — the held list unknown); the watch and candidate blocks and
-/// the moves are `null` with [`LISTS_RETIRED`] (or `runner_blank`).
+/// records are not read (`NOT_READY` — the lists and the held list unknown).
 pub fn assemble(
     market: &str,
     runner: Runner,
@@ -667,9 +1576,20 @@ pub fn assemble(
     sources: Vec<Value>,
 ) -> Value {
     let mut defects = runner.defects;
-    let none = BTreeSet::new();
+    let watch_symbols = runner
+        .rows
+        .iter()
+        .filter(|r| r.list == List::Watch.code())
+        .filter_map(|r| r.symbol.clone())
+        .collect::<BTreeSet<_>>();
+    let candidate_symbols = runner
+        .rows
+        .iter()
+        .filter(|r| r.list == List::Candidate.code())
+        .filter_map(|r| r.symbol.clone())
+        .collect::<BTreeSet<_>>();
     let held = runner.held;
-    let on = |symbol: &str| on_lists(symbol, &none, &none, &held);
+    let on = |symbol: &str| on_lists(symbol, &watch_symbols, &candidate_symbols, &held);
     let on_ref: OnLists<'_> = &on;
     let not_ready = runner_blank
         .as_ref()
@@ -690,23 +1610,70 @@ pub fn assemble(
         columns,
         &mut defects,
     );
-    // No list the runner keeps since generation 29 (module doc): the blocks say why.
-    let lists_why = runner_blank
-        .clone()
-        .unwrap_or_else(|| LISTS_RETIRED.to_string());
-    let list_block = || json!({"items": null, "count": null, "blank_reason": lists_why});
+    let mut watch = Vec::new();
+    let mut candidate = Vec::new();
+    for mut row in runner.rows {
+        columns.put(&mut row.row, row.symbol.as_deref());
+        if row.list == List::Watch.code() {
+            watch.push(Value::Object(row.row));
+        } else {
+            candidate.push(Value::Object(row.row));
+        }
+    }
+    let list_block = |items: Vec<Value>| match &runner_blank {
+        Some(why) => json!({"items": null, "count": null, "blank_reason": why}),
+        None => json!({"count": items.len(), "items": items, "blank_reason": null}),
+    };
     let mut data = Map::new();
     data.insert("market".into(), json!(market));
-    data.insert("as_of".into(), Value::Null);
+    data.insert("as_of".into(), json!(runner.newest_ns.and_then(at_ns)));
     data.insert("interest".into(), interest);
-    data.insert("watch".into(), list_block());
-    data.insert("candidate".into(), list_block());
-    data.insert("moves".into(), Value::Null);
+    data.insert("watch".into(), list_block(watch));
+    data.insert("candidate".into(), list_block(candidate));
+    match (&runner_blank, runner.moves_known) {
+        (None, true) => super::capped(
+            &mut data,
+            "moves",
+            runner.moves.into_iter().map(|(_, _, _, m)| m).collect(),
+            MOVES_CAP,
+        ),
+        (Some(why), _) => {
+            data.insert("moves".into(), Value::Null);
+            data.insert(
+                "moves_blank_reason".into(),
+                blank::not_ready(why.clone(), None, None, ""),
+            );
+        }
+        (None, false) => {
+            data.insert("moves".into(), Value::Null);
+            data.insert(
+                "moves_blank_reason".into(),
+                blank::unjudgeable(
+                    "이 시장의 오늘 자정 시각을 세지 못해 오늘 이동을 고르지 못함",
+                    "시장 시간대",
+                    "값 없음",
+                ),
+            );
+        }
+    }
+    match &runner_blank {
+        None => {
+            data.insert("names_cd".into(), json!(runner.names_cd));
+        }
+        Some(why) => {
+            data.insert("names_cd".into(), Value::Null);
+            data.insert(
+                "names_cd_blank_reason".into(),
+                blank::not_ready(why.clone(), None, None, ""),
+            );
+        }
+    }
     data.insert(
-        "moves_blank_reason".into(),
-        blank::not_ready(lists_why.clone(), None, None, ""),
+        "order".into(),
+        json!(
+            "관심 = 정민님 순서 · 워치 · 후보 = 오른 시각(없으면 마지막 진입 단계 시각) 최근 순(같으면 후보 id) · 이동 = 최근 순"
+        ),
     );
-    data.insert("order".into(), json!("관심 = 정민님 순서"));
     data.insert("sources".into(), Value::Array(sources));
     data.insert("gaps".into(), Value::Array(gaps(market)));
     data.insert(
@@ -719,8 +1686,12 @@ pub fn assemble(
         ),
     );
     let mut data = Value::Object(data);
-    blank::reason_nulls(&mut data, |key| match key {
-        "as_of" => blank::not_ready(lists_why.clone(), None, None, ""),
+    let unread = runner_blank.clone();
+    blank::reason_nulls(&mut data, |key| match (key, &unread) {
+        ("as_of", Some(why)) => blank::not_ready(why.clone(), None, None, ""),
+        ("as_of", None) => blank::not_applicable(
+            "워치 · 후보 목록이 비어 있고 러너 일일 후보 기록도 없음 — 기준 시각이 없음",
+        ),
         _ => blank::not_applicable("값 없음"),
     });
     data
@@ -739,11 +1710,12 @@ fn text_of(why: &Value) -> Option<String> {
 }
 
 /// The quote column of `symbols` (module doc): one sweep read and one session judgement per
-/// request, the portfolio panel's own; a symbol the sweep does not cover says why. The setups
-/// screen reads its rows' prices through this too (`setup_screen`, FIX-1021 B4).
+/// request, the portfolio panel's own; a symbol the sweep does not cover falls back to `marks`
+/// (the desk's mark, dated). The setups screen reads its rows' prices through this too
+/// (`setup_screen`, FIX-1021 B4).
 pub(crate) fn quotes(
     store: &Store,
-    market: &str,
+    (market, marks): (&str, Option<&Book<'_>>),
     symbols: &BTreeSet<String>,
     now_ns: i64,
     files: &mut Vec<SourceFile>,
@@ -793,7 +1765,13 @@ pub(crate) fn quotes(
     Column {
         cells: symbols
             .iter()
-            .map(|symbol| (symbol.clone(), quote_cell(symbol, market, &live)))
+            .map(|symbol| {
+                let swept = live.store_blank.is_none() && live.rows.stocks.contains_key(symbol);
+                let mark = marks
+                    .filter(|_| !swept)
+                    .map(|book| book.mark_of_symbol(market, symbol));
+                (symbol.clone(), quote_cell(symbol, market, &live, mark))
+            })
             .collect(),
         otherwise: blank::unjudgeable("이 종목의 시세를 읽지 않음", "live_sweep", "읽지 않음"),
     }
@@ -882,7 +1860,24 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
     let opened = open_all(config);
     let mut files = opened.files.clone();
     let mut sources = Vec::new();
-    let runner = read_runner(&opened, market)?;
+    let (day, calendar_why) = day_of(config, market, now_ns);
+    let book = Book::new(config, &opened.instruments, Some(store.instrument()), now_ns);
+    let mut screen = junk_screen(root, config, market, now_ns);
+    let (runner, screen_problem) =
+        read_runner(&opened, &names, (market, &day), book.display(), &mut screen)?;
+    sources.push(match (&calendar_why, day.session) {
+        (Some(why), _) => source_line("calendar_session", "NOT_READY", Some(why.clone())),
+        (None, None) => source_line(
+            "calendar_session",
+            "OK",
+            Some("오늘은 이 시장의 정규 세션이 없음 — 오늘 무장한 진입이 없음".into()),
+        ),
+        (None, Some(_)) => source_line("calendar_session", "OK", None),
+    });
+    sources.push(match &screen_problem {
+        None => source_line("junk_filter", "OK", None),
+        Some(problem) => source_line("junk_filter", "PARTIAL", Some(problem.clone())),
+    });
     let runner_blank = if !config.configured() {
         Some("러너 상태 폴더가 지정되지 않음 — stock-surface serve --runtime-state".to_string())
     } else {
@@ -912,7 +1907,12 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
             _ => None,
         },
     });
-    let symbols: BTreeSet<String> = ledger.symbols(market).into_iter().collect();
+    let mut symbols: BTreeSet<String> = runner
+        .rows
+        .iter()
+        .filter_map(|r| r.symbol.clone())
+        .collect();
+    symbols.extend(ledger.symbols(market));
 
     // The alert centre's feed as it last served it (`alert_feed::feed_as_served`), else built once.
     let feed = super::alert_feed::feed_as_served(store, market, now_us);
@@ -937,7 +1937,14 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         }
     };
     let flags = flags(root, store, market, &symbols, now_ns, &mut sources);
-    let quote = quotes(store, market, &symbols, now_ns, &mut files, &mut sources);
+    let quote = quotes(
+        store,
+        (market, Some(&book)),
+        &symbols,
+        now_ns,
+        &mut files,
+        &mut sources,
+    );
     let news = news_column(super::alert_feed::newest_filings(
         root,
         market,
@@ -967,7 +1974,7 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         news,
         event,
     };
-    let data = assemble(
+    let mut data = assemble(
         market,
         runner,
         runner_blank,
@@ -976,7 +1983,27 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         &columns,
         sources,
     );
+    focus_candidates(
+        &mut data,
+        &super::focus::Focus::read(&config.state_dirs, now_ns),
+    );
     Ok((data, files))
+}
+
+/// 정민님 2026-10-22: the candidate list carries the rows near their line (or working) in full and
+/// counts the rest by why (`candidate.focus`, [`super::focus`]) — the US list held 921 rows and
+/// the envelope cut it to none, its `count` still 921. `count` stays the list's size; a list the
+/// runner did not read (`items` null) is left as it is.
+fn focus_candidates(data: &mut Value, focus: &super::focus::Focus) {
+    let Some(block) = data.get_mut("candidate").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(Value::Array(items)) = block.get_mut("items") else {
+        return;
+    };
+    let (shown, why) = focus.split(std::mem::take(items));
+    block.insert("items".into(), Value::Array(shown));
+    block.insert("focus".into(), why);
 }
 
 #[cfg(test)]
@@ -1037,9 +2064,22 @@ mod tests {
     }
 
     fn assembled(dir: &Path, ledger: &Ledger) -> Value {
-        let opened = open_all(&config(dir));
+        let config = config(dir);
+        let opened = open_all(&config);
         let names = NameIndex::default();
-        let runner = read_runner(&opened, "KR").unwrap();
+        let (day, _) = day_of(&config, "KR", NOW_NS);
+        let book = Book::new(&config, &opened.instruments, None, NOW_NS);
+        let mut screen = |instruments: &[String]| {
+            (
+                instruments
+                    .iter()
+                    .map(|i| (i.clone(), Ok(candidate_lists::first_filter_unplaced())))
+                    .collect(),
+                None,
+            )
+        };
+        let (runner, _) =
+            read_runner(&opened, &names, ("KR", &day), book.display(), &mut screen).unwrap();
         let blank_why = super::super::not_ready(&opened.files);
         let columns = Columns::blank(&blank::not_ready("시험 — 칸 원천 없음", None, None, ""));
         assemble(
@@ -1053,20 +2093,158 @@ mod tests {
         )
     }
 
-    /// Runtime generation 29 keeps no watch or candidate list and no moves: each block `null`
-    /// with that cause, never an empty list; no `null` without its reason.
+    /// One US candidate made ready at `ready` and armed at `armed`, as the registry records it.
+    fn armed_wire(ready: i64, armed: i64) -> CandidateRecordWire {
+        use stock_domain::entry::EntryState;
+        use stock_domain::numeric::Price;
+        use stock_domain::scenario::{
+            Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
+        };
+        let signal = stock_strategy::lifecycle::DiscoverySignal::new(
+            stock_domain::instrument::InstrumentId::new("US:AAPL").unwrap(),
+            "base-1",
+            Horizon::Days,
+            stock_domain::time::Pit4::new(ready - 2, ready - 2, ready - 2, ready - 2).unwrap(),
+        )
+        .unwrap();
+        let mut registry = CandidateRegistry::new();
+        let id = registry
+            .discover(
+                &signal,
+                &stock_strategy::ir::RawIdentity {
+                    strategy_id: "W01".into(),
+                    version: "1.0.0".into(),
+                },
+                stock_domain::discovery::DiscoveryAxis::Structural,
+            )
+            .unwrap()
+            .candidate_id;
+        registry
+            .advance(
+                &id,
+                stock_domain::candidate::CandidateState::Observing,
+                ready - 1,
+            )
+            .unwrap();
+        let scenario = ScenarioEnvelope::new(
+            "scn-us".into(),
+            1,
+            id.clone(),
+            Horizon::Days,
+            "돌파 뒤 눌림 확인".into(),
+            vec!["BREAKOUT_RETEST".into()],
+            ScenarioCoordinates::new(
+                Price::new(23_150, 0).unwrap(),
+                Some(Price::new(22_400, 0).unwrap()),
+                Some(Price::new(24_800, 0).unwrap()),
+                "M15 종가 돌파".into(),
+                ready + 30 * 24 * HOUR_NS,
+            )
+            .unwrap(),
+            vec![Invalidation {
+                kind: InvalidationKind::PriceStop,
+                spec: "close < 22400".into(),
+            }],
+            "S04.pm.v1".into(),
+            vec![],
+        )
+        .unwrap();
+        registry.attach_scenario(&id, scenario, ready).unwrap();
+        registry
+            .apply_entry_move(&id, EntryState::Watch, EntryState::Armed, armed)
+            .unwrap();
+        registry
+            .records()
+            .into_iter()
+            .find(|record| record.id == id)
+            .unwrap()
+    }
+
+    /// The record keeps its last entry step only and a wait steps it too, so the moves come from
+    /// the instants that do not drift: a scenario ready in the window is `WATCH_ADDED` at its
+    /// readiness; an arm last judged inside a session that has since closed went back to watch at
+    /// that close (`DEMOTED`, `SESSION_CLOSE`, also the row's `since`); an arm last judged before
+    /// the open (premarket) was never on the candidate list since — no demotion, `since` unknown.
     #[test]
-    fn the_runner_keeps_no_lists_since_generation_29() {
+    fn list_moves_come_from_the_instants_that_do_not_drift() {
+        use chrono::TimeZone;
+        let utc = |day: u32, h: u32, m: u32| {
+            chrono::Utc
+                .with_ymd_and_hms(2026, 10, day, h, m, 0)
+                .unwrap()
+                .timestamp_nanos_opt()
+                .unwrap()
+        };
+        let calendar: Arc<dyn MarketCalendar + Send + Sync> = Arc::new(
+            stock_data::calendar::us_rules::UsRuleCalendar::nyse("test").unwrap(),
+        );
+        let day_at = |now: i64| Day {
+            now_ns: now,
+            session: stock_features::sector_context::today_bounds(
+                calendar.as_ref(),
+                MarketId::Us,
+                now,
+            ),
+            moves_from: Some(utc(19, 0, 0)),
+            market: MarketId::Us,
+            calendar: Some(calendar.clone()),
+        };
+        // Wednesday 2026-10-21: ready 12:00Z, judged armed at 15:00Z (in the session); read the
+        // next morning before the open.
+        let (ready, armed) = (utc(21, 12, 0), utc(21, 15, 0));
+        let day = day_at(utc(22, 12, 0));
+        let (open, close) = day.session_of(armed).unwrap();
+        assert!(open <= armed && armed < close && close <= day.now_ns);
+        let wire = armed_wire(ready, armed);
+        let placed = place_wire(&wire, day.session, day.now_ns).unwrap().unwrap();
+        assert_eq!(placed, (List::Watch, "LISTS_SESSION_PASSED"));
+        let moves = moves_onto(&wire, placed, &day);
+        assert_eq!(
+            moves,
+            [
+                (ready, "WATCH_ADDED", ("NONE", "WATCH"), "SCENARIO_READY"),
+                (close, "DEMOTED", ("CANDIDATE", "WATCH"), "SESSION_CLOSE"),
+            ]
+        );
+        assert_eq!(demoted_at(&wire, &day), Some(close));
+        // Judged armed before Wednesday's open, read at 13:00Z (still before it): it was never on
+        // the candidate list since that judgement.
+        let premarket = armed_wire(ready, utc(21, 12, 30));
+        let day = day_at(utc(21, 13, 0));
+        let placed = place_wire(&premarket, day.session, day.now_ns)
+            .unwrap()
+            .unwrap();
+        assert_eq!(placed, (List::Watch, "LISTS_SESSION_PASSED"));
+        assert_eq!(demoted_at(&premarket, &day), None);
+        assert_eq!(
+            moves_onto(&premarket, placed, &day),
+            [(ready, "WATCH_ADDED", ("NONE", "WATCH"), "SCENARIO_READY")]
+        );
+        // In the session it is on the candidate list, and the left-from rule says so at a close
+        // inside it.
+        let day = day_at(utc(21, 16, 0));
+        assert_eq!(
+            place_wire(&wire, day.session, day.now_ns).unwrap().unwrap(),
+            (List::Candidate, "LISTS_ARMED_IN_SESSION")
+        );
+        assert_eq!(left_from(&wire, &day, utc(21, 16, 0)), Some("CANDIDATE"));
+        assert_eq!(left_from(&wire, &day, utc(22, 16, 0)), Some("WATCH"));
+    }
+
+    /// A runtime with no open candidate: both lists read and empty (a count of 0, not `null`), no
+    /// move today, no C/D names; no `null` without its reason.
+    #[test]
+    fn an_empty_runtime_has_empty_lists_not_unknown_ones() {
         let dir = scratch("lists");
         runtime_db(&dir);
         let data = assembled(&dir, &Ledger::Missing);
         assert_eq!(data["market"], "KR");
         for block in ["watch", "candidate"] {
-            assert!(data[block]["items"].is_null(), "{block}");
-            assert_eq!(data[block]["blank_reason"], LISTS_RETIRED, "{block}");
+            assert_eq!(data[block]["items"], json!([]), "{block}");
+            assert_eq!(data[block]["count"], 0, "{block}");
         }
-        assert!(data["moves"].is_null());
-        assert_eq!(data["moves_blank_reason"]["text"], LISTS_RETIRED);
+        assert_eq!(data["moves"], json!([]));
+        assert_eq!(data["names_cd"], json!({}));
         assert!(data["row_defects"].as_array().unwrap().is_empty());
         assert!(
             blank::reasonless_nulls(&data).is_empty(),
@@ -1127,7 +2305,7 @@ mod tests {
         assert_eq!(items[0]["symbol"], "035720");
         assert_eq!(items[0]["on"], json!([]));
         assert_eq!(items[1]["symbol"], "005930");
-        // No list to be on since generation 29, and no lot holds it.
+        // On no list (no open candidate) and no lot holds it.
         assert_eq!(items[1]["on"], json!([]));
         assert!(
             blank::reasonless_nulls(&read).is_empty(),

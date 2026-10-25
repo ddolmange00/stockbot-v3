@@ -390,7 +390,7 @@
     },
     "row_defects": [],
     "valuation": {
-      "blank_reason": "계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음; 증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음",
+      "blank_reason": "계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음",
       "book_at_cost": "10002890",
       "close_fees": null,
       "close_fees_blank_reason": {
