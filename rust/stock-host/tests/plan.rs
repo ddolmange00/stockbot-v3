@@ -52,14 +52,12 @@ use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable};
 use stock_host::composition::vi::{ViState, ViUnknown};
 use stock_host::execution::{
-    CapitalView, CrashPoint, KillView, ObservationScope, ReconcileObservation, RunLink, RunOpening,
-    TickCommit,
+    CapitalView, CrashPoint, KillView, ObservationScope, ReconcileObservation, TickCommit,
 };
 use stock_position::arbitration::{AccountId, AccountSnapshot, PositionExposure, SectorId};
 use stock_position::{Purpose, RungKind, Side};
 use stock_runtime::event::EventId;
 use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord};
-use stock_runtime::replay::ReplayMode;
 use stock_runtime::tape::{DecisionStep, DecisionTape, StepItem, StepKind, TapeLink};
 use stock_strategy::accumulate::Grade;
 use stock_strategy::ir::{CompileContext, RuntimeState};
@@ -4041,18 +4039,6 @@ fn the_batch_commits_through_the_host_without_fencing_it() {
         assert_eq!(plan.fee_budget, money(721));
     }
 
-    let run = "run-plan-1".to_string();
-    let mut links: Vec<RunLink> = case
-        .drafts
-        .iter()
-        .flat_map(|draft| draft.links.clone())
-        .chain(batch.links.clone())
-        .map(|link| RunLink {
-            run_id: run.clone(),
-            link,
-        })
-        .collect();
-    links.sort_by(|a, b| a.link.item.ordering().cmp(b.link.item.ordering()));
     let tick_seq = world
         .runtime()
         .runner_state()
@@ -4062,14 +4048,6 @@ fn the_batch_commits_through_the_host_without_fencing_it() {
     let commit = TickCommit {
         tick_seq,
         issued_seq: seq,
-        runs: vec![RunOpening {
-            run_id: run,
-            account_id: world::ACCOUNT_KR.to_string(),
-            replay_mode: ReplayMode::Shadow,
-            release_identity: "release-test".to_string(),
-        }],
-        links,
-        no_trades: batch.no_trades.clone(),
         allocations: batch.allocation.clone().into_iter().collect(),
         plans: batch.plans.clone(),
         ..TickCommit::default()

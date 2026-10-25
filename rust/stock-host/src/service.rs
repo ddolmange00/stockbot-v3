@@ -1010,41 +1010,14 @@ impl HostService {
         }
     }
 
-    /// OPS-15 telemetry, runtime writer only: soak samples and SLA alerts are
-    /// durable rows in runtime.sqlite (durable-before-notify), never a second
-    /// writer. Execd refuses them by contract.
-    pub fn record_soak_sample(&mut self, sample: &stock_runtime::soak::SoakSample) -> Result<()> {
-        let result = self.durable.record_sample(sample);
-        self.storage_result(result)
-    }
-    pub fn soak_samples_since(
-        &self,
-        run_id: &str,
-        from_ns: i64,
-    ) -> Result<Vec<stock_runtime::soak::SoakSample>> {
-        self.durable.samples_since(run_id, from_ns)
-    }
-    pub fn prune_soak_samples_before(&mut self, before_ns: i64) -> Result<usize> {
-        let result = self.durable.prune_samples_before(before_ns);
-        self.storage_result(result)
-    }
+    /// OPS-15 telemetry, runtime writer only: SLA alerts are durable rows in runtime.sqlite
+    /// (durable-before-notify), never a second writer. Execd refuses them by contract.
     pub fn record_alert(&mut self, record: &stock_runtime::alert::AlertRecord) -> Result<()> {
         let result = self.durable.record_alert(record);
         self.storage_result(result)
     }
     pub fn alerts(&self) -> Result<Vec<stock_runtime::alert::AlertRecord>> {
         self.durable.alerts()
-    }
-
-    /// The runner's display valuation (`runtime.sqlite` generation 10), runtime
-    /// writer only: one snapshot replaces the last in one transaction. No
-    /// decision reads it back (`composition::valuation`).
-    pub fn publish_valuation(
-        &mut self,
-        snapshot: &crate::composition::valuation::ValuationSnapshot,
-    ) -> Result<()> {
-        let result = self.durable.publish_valuation(snapshot);
-        self.storage_result(result)
     }
 
     /// Records one NAV point (`runtime_nav_point`, generation 20), runtime
@@ -1101,35 +1074,6 @@ impl HostService {
         self.storage_result(result)
     }
 
-    /// No-Trade records the forward-outcome generator can follow and has not
-    /// labelled, read-only.
-    pub fn unlabeled_no_trades(&self, since_ns: i64, limit: usize) -> Result<Vec<(String, i64)>> {
-        self.durable.unlabeled_no_trades(since_ns, limit)
-    }
-
-    /// Attaches forward outcomes, each once; returns how many were written.
-    pub fn record_no_trade_outcomes(
-        &mut self,
-        labels: &[crate::composition::valuation::NoTradeLabel],
-    ) -> Result<usize> {
-        let result = self.durable.record_no_trade_outcomes(labels);
-        self.storage_result(result)
-    }
-
-    /// The counterfactual arms already written for candidates decided at or
-    /// after `since_ns`, read-only (`composition::counterfactual`).
-    pub fn counterfactual_arms_written(
-        &self,
-        since_ns: i64,
-    ) -> Result<
-        std::collections::BTreeMap<
-            String,
-            std::collections::BTreeSet<crate::composition::counterfactual::ArmKind>,
-        >,
-    > {
-        self.durable.counterfactual_arms_written(since_ns)
-    }
-
     /// The instant execd reported each of `fill_ids` of the runtime's intents
     /// `intent_ids`, read-only; a fill not found is absent from the map.
     pub fn fill_instants(
@@ -1137,25 +1081,6 @@ impl HostService {
         intent_ids: &[String],
     ) -> Result<std::collections::BTreeMap<String, i64>> {
         self.durable.fill_instants(intent_ids)
-    }
-
-    /// Writes each decided arm once; returns how many were written. No
-    /// decision reads the table (`composition::counterfactual`).
-    pub fn record_counterfactual_arms(
-        &mut self,
-        rows: &[crate::composition::counterfactual::ArmRow],
-    ) -> Result<usize> {
-        let result = self.durable.record_counterfactual_arms(rows);
-        self.storage_result(result)
-    }
-
-    /// The candidates that already have a tag row, among those discovered at
-    /// or after `since_ns`, read-only (`composition::candidate_tags`).
-    pub fn candidate_tags_written(
-        &self,
-        since_ns: i64,
-    ) -> Result<std::collections::BTreeSet<String>> {
-        self.durable.candidate_tags_written(since_ns)
     }
 
     /// Publishes the runner's display facts (`composition::runner_facts`,
@@ -1345,26 +1270,6 @@ impl HostService {
             .share_actions_begun(account, market, instrument, now.unix_ns)
     }
 
-    /// Replaces the runner's watch and candidate lists and appends their moves (generation 28,
-    /// FLOW-1018 §1-3); no decision reads them.
-    pub fn publish_candidate_lists(
-        &mut self,
-        lists: &[stock_strategy::runner_facts::RunnerCandidateListDoc],
-        events: &[stock_strategy::runner_facts::RunnerCandidateListEventDoc],
-    ) -> Result<()> {
-        let result = self.durable.publish_candidate_lists(lists, events);
-        self.storage_result(result)
-    }
-
-    /// The lists the runner last published — a restarted display pass's start (display
-    /// continuity only).
-    pub fn published_candidate_lists(
-        &mut self,
-    ) -> Result<Vec<stock_strategy::runner_facts::RunnerCandidateListDoc>> {
-        let result = self.durable.published_candidate_lists();
-        self.storage_result(result)
-    }
-
     pub fn publish_runner_facts(
         &mut self,
         sections: &[&crate::composition::runner_facts::SectionPublication],
@@ -1375,16 +1280,6 @@ impl HostService {
         let result = self
             .durable
             .publish_runner_facts(sections, zones, floors, confluences);
-        self.storage_result(result)
-    }
-
-    /// Writes each candidate's tag row once; returns how many were written. No
-    /// decision reads the table (`composition::candidate_tags`).
-    pub fn record_candidate_tags(
-        &mut self,
-        rows: &[stock_strategy::candidate_tags::CandidateTagsDoc],
-    ) -> Result<usize> {
-        let result = self.durable.record_candidate_tags(rows);
         self.storage_result(result)
     }
 
@@ -2620,49 +2515,6 @@ impl HostService {
         self.durable.runner_state()
     }
 
-    /// Validated durable common-truth projection. Engine reconstruction is
-    /// separate; a stored projection alone is not a readiness assertion.
-    pub fn truth_checkpoint(&self) -> Result<Option<crate::composition::StoredTruthCheckpoint>> {
-        self.durable.truth_checkpoint()
-    }
-
-    /// The runner journal from `from_recorded_at_ns` on, after `after_seq`,
-    /// at most `limit` (`1..=1024`) entries in journal order — what a
-    /// restarted runner replays into common truth. Read-only; never fences.
-    pub fn runner_journal(
-        &self,
-        from_recorded_at_ns: i64,
-        after_seq: u64,
-        limit: usize,
-    ) -> Result<Vec<crate::composition::runner::JournalEntry>> {
-        self.durable
-            .runner_journal(from_recorded_at_ns, after_seq, limit)
-    }
-
-    /// The first `STEP`'s instant among the first `limit` journal entries from
-    /// `from_recorded_at_ns` on, without loading them (SB-19). Read-only;
-    /// never fences.
-    pub fn runner_journal_first_step_ns(
-        &self,
-        from_recorded_at_ns: i64,
-        limit: usize,
-    ) -> Result<Option<i64>> {
-        self.durable
-            .runner_journal_first_step_ns(from_recorded_at_ns, limit)
-    }
-
-    /// [`HostService::runner_journal`] as the stored text, undecoded.
-    /// Read-only; never fences.
-    pub fn runner_journal_raw(
-        &self,
-        from_recorded_at_ns: i64,
-        after_seq: u64,
-        limit: usize,
-    ) -> Result<Vec<crate::composition::runner::RawJournalEntry>> {
-        self.durable
-            .runner_journal_raw(from_recorded_at_ns, after_seq, limit)
-    }
-
     /// Execution frames (plans and cancels) the outbox still admits before
     /// `commit_tick` refuses a whole tick for backpressure. Read-only; never
     /// fences.
@@ -2679,22 +2531,6 @@ impl HostService {
         ctx: &stock_strategy::ir::CompileContext<'_>,
     ) -> Result<stock_strategy::registry::store::ActiveSet> {
         self.durable.active_set(ctx)
-    }
-
-    /// Closes the decision tape of `run_id` against `opening` and returns
-    /// `(causal_hash, accounting_hash)` (`IMP-70` §10, `IMP-40` §8). A run
-    /// whose stored log does not replay, or whose books do not balance against
-    /// `opening`, is refused with nothing written; a sealed run takes no more
-    /// links and cannot be sealed again.
-    pub fn seal_run(
-        &mut self,
-        run_id: &str,
-        opening: stock_runtime::tape::CapitalOpening,
-        now: Time,
-    ) -> Result<(String, String)> {
-        self.guard(now)?;
-        let result = self.durable.seal_run(run_id, &opening, now);
-        self.storage_result(result)
     }
 
     /// The runner's `STATE_RECOVERED` statement (`IMP-60` §8): it has rebuilt
@@ -2720,56 +2556,6 @@ impl HostService {
             self.fsm.observe(&self.evidence, now.monotonic_ns)?;
         }
         Ok(())
-    }
-
-    /// Registers one research trial on the runtime writer (`STRATEGY.md` §11),
-    /// idempotently by `TrialSpecHash`.
-    ///
-    /// `recorded_at_ns` is part of the registered row, so a retry repeats the
-    /// instant of the first registration. What the stored rows refuse — the
-    /// same hash under another specification or another instant — is judged
-    /// by a read before the write and returned as `HostError::Contract`: a
-    /// research registration never fences the trading writer. Only a failure
-    /// of the write itself does.
-    pub fn record_trial(
-        &mut self,
-        spec: &stock_runtime::TrialSpec,
-        recorded_at_ns: i64,
-        now: Time,
-    ) -> Result<stock_domain::sqlite::research::Recorded> {
-        self.guard(now)?;
-        let result = self.durable.record_trial(spec, recorded_at_ns);
-        self.storage_result(result)
-    }
-
-    /// Stores one reproducibility capsule against its registered trial
-    /// (`IN-0098`), idempotently by `(trial_spec_hash, replay_mode)`, under the
-    /// same retry and refusal rules as [`HostService::record_trial`]: a capsule
-    /// whose trial is not registered, or a different capsule for the same
-    /// trial and mode, is a contract refusal.
-    pub fn record_capsule(
-        &mut self,
-        capsule: &stock_runtime::ReproCapsule,
-        recorded_at_ns: i64,
-        now: Time,
-    ) -> Result<stock_domain::sqlite::research::Recorded> {
-        self.guard(now)?;
-        let result = self.durable.record_capsule(capsule, recorded_at_ns);
-        self.storage_result(result)
-    }
-
-    /// Records one research attempt row — the `RUNNING` start committed before
-    /// a research run, or its single outcome (runtime generation 18,
-    /// `plan/MEA.md` MEA-15 §1) — under the same retry and refusal rules as
-    /// [`HostService::record_trial`].
-    pub fn record_attempt(
-        &mut self,
-        row: &stock_domain::sqlite::research::AttemptRow,
-        now: Time,
-    ) -> Result<stock_domain::sqlite::research::Recorded> {
-        self.guard(now)?;
-        let result = self.durable.record_attempt(row);
-        self.storage_result(result)
     }
 
     /// Durable `IMP-80` §13 three-arm Shadow results, in intent order.

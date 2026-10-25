@@ -3,8 +3,8 @@
 //!
 //! The fixture is `support/world.rs`'s two in-process services: a KR and a US Shadow account;
 //! on KR one lot bought and sold through the whole execution path (a closed trade with a
-//! realized outcome), its session's decision run sealed by the runtime's own `seal_run`, then a
-//! second lot bought and left open under a new run with its position state. US is opened and
+//! realized outcome), then a second lot bought and left open with its position state (no
+//! decision run is sealed: runtime generation 29). US is opened and
 //! left flat: the same depth with nothing in it, stated as zero rows rather than as a missing
 //! section.
 //!
@@ -29,7 +29,7 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Money;
 use stock_domain::scenario::Horizon;
 use stock_execution::LotId;
-use stock_host::execution::{CrashPoint, PositionCommit, RunLink, RunOpening, TickCommit};
+use stock_host::execution::{CrashPoint, PositionCommit, TickCommit};
 use stock_host::legacy_import::Importer;
 use stock_host::surface_http::briefing::NameIndex;
 use stock_host::surface_http::runtime::portfolio;
@@ -39,61 +39,20 @@ use stock_position::{
     LadderStage, PlannedLadder, PositionOpen, PositionState, Purpose, Reservation,
     ReservationClass, Sleeve,
 };
-use stock_runtime::event::EventId;
-use stock_runtime::replay::ReplayMode;
-use stock_runtime::tape::{CapitalOpening, StepItem, StepKind, TapeLink};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use world::*;
 
 const EXIT: i64 = 1_100;
 const EXIT_FEE: i64 = 60;
-const SESSION_1: &str = "run:KR-ACCT-1:2023-11-15";
-const SESSION_2: &str = "run:KR-ACCT-1:2023-11-16";
 
-fn link(run_id: &str, kind: StepKind, item: &str, seq: u64, parent: Option<&str>) -> RunLink {
-    let facts = if parent.is_none() {
-        vec![EventId::new(format!("fact-{item}")).unwrap()]
-    } else {
-        Vec::new()
-    };
-    RunLink {
-        run_id: run_id.into(),
-        link: TapeLink::new(
-            parent.map(str::to_string),
-            facts,
-            StepItem::new(kind, item, "c".repeat(64), ordering(seq), Vec::new()).unwrap(),
-        ),
-    }
-}
-
-/// One tick that opens `run_id` with a two-link decision and carries `positions`.
-fn open_run(world: &mut World, run_id: &str, positions: Vec<PositionCommit>) {
-    let mut seq = world.runtime().runner_state().unwrap().issued_seq;
-    let item = format!("cand-{run_id}");
-    seq += 1;
-    let root = link(run_id, StepKind::CandidateTransition, &item, seq, None);
-    let root_id = root.link.link_id.clone();
-    seq += 1;
-    let child = link(
-        run_id,
-        StepKind::ScenarioRevision,
-        &format!("scn-{run_id}"),
-        seq,
-        Some(&root_id),
-    );
+/// One runner tick that carries `positions` (no decision run: runtime generation 29).
+fn commit_positions(world: &mut World, positions: Vec<PositionCommit>) {
+    let seq = world.runtime().runner_state().unwrap().issued_seq;
     let now = world.tick();
     let tick = TickCommit {
         tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
         issued_seq: seq,
-        journal: vec![json!({"tick": run_id})],
-        runs: vec![RunOpening {
-            run_id: run_id.into(),
-            account_id: ACCOUNT_KR.into(),
-            replay_mode: ReplayMode::Shadow,
-            release_identity: "a".repeat(64),
-        }],
-        links: vec![root, child],
         positions,
         ..TickCommit::default()
     };
@@ -148,7 +107,7 @@ fn fixture() -> Fixture {
         .initialize_execution_account(&us(), Money::new(1_500_000, 2).unwrap(), now)
         .unwrap();
 
-    // Session 1: a round trip, then the run sealed on a flat book.
+    // Session 1: a round trip, flat at its end.
     let mut entry = ScriptAdapter::filling("fill-in-1");
     world.buy("W01", "i-in-1", "lot-kr-1", 30, &mut entry, 1);
     let mut exit = ScriptAdapter::filling_at("fill-out-1", EXIT, EXIT_FEE);
@@ -161,16 +120,6 @@ fn fixture() -> Fixture {
         &mut exit,
         20,
     );
-    open_run(&mut world, SESSION_1, Vec::new());
-    let now = world.tick();
-    world
-        .runtime()
-        .seal_run(
-            SESSION_1,
-            CapitalOpening::new(i128::from(OPENING), 0, 0, 0).unwrap(),
-            now,
-        )
-        .unwrap();
 
     // Session 2: a lot bought and held, its position state and management memory (the
     // entry's stage, X 960 over H 950, the zone machine not yet judged), the run open.
@@ -185,9 +134,8 @@ fn fixture() -> Fixture {
         ("2023-11-16", "2023-11-16", 1),
     );
     memory["entry_structure_lo"] = json!(price(960));
-    open_run(
+    commit_positions(
         &mut world,
-        SESSION_2,
         vec![PositionCommit {
             position_id: format!("{ACCOUNT_KR}:lot-kr-2"),
             account_id: ACCOUNT_KR.into(),

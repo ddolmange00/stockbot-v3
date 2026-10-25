@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 use stock_data::bar::Bar;
 use stock_data::cost::{KrCostModel, UsCostModel};
 use stock_domain::candidate::CandidateId;
-use stock_domain::discovery::DiscoveryAxis;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
@@ -26,24 +25,15 @@ use stock_domain::quality::Quality;
 use stock_domain::scenario::{
     Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
 };
-use stock_domain::time::Pit4;
 use stock_execution::{FeeSchedule, LotId, PreflightQuote};
 use stock_host::composition::valuation::{
-    ForwardBar, ForwardLabel, ForwardPlan, MarkSource, NoTradeLabel, OUTCOME_GENERATOR_VERSION,
-    OUTCOME_HORIZON_SESSIONS, Observation, ValuationSnapshot, WEEK52_SESSIONS, account_row,
-    choose_mark, instrument_row, label_forward, lot_figures, lot_row, refused_plan,
+    ForwardBar, ForwardLabel, ForwardPlan, MarkSource, OUTCOME_HORIZON_SESSIONS, Observation,
+    WEEK52_SESSIONS, account_row, choose_mark, instrument_row, label_forward, lot_figures, lot_row,
+    refused_plan,
 };
-use stock_host::execution::{
-    CandidateCommit, CapitalView, CrashPoint, KillView, OpenLot, TickCommit,
-};
+use stock_host::execution::{CapitalView, KillView, OpenLot};
 use stock_host::service::HostError;
 use stock_runtime::lifecycle::ServiceKind;
-use stock_runtime::no_trade::{
-    Counterfactual, ForwardOutcome, NoTradeReason, NoTradeRecord, NoTradeRecordDraft,
-};
-use stock_runtime::trial::PackagePin;
-use stock_strategy::ir::RawIdentity;
-use stock_strategy::lifecycle::{CandidateRegistry, DiscoverySignal};
 use world::*;
 
 const SEC: i64 = 1_000_000_000;
@@ -688,205 +678,4 @@ fn the_heartbeat_is_one_row_restated_with_the_phase() {
             .write_runtime_heartbeat(1, 1, ExecutionMode::Shadow, now),
         Err(HostError::Contract(_))
     ));
-}
-
-/// A publication replaces the previous one whole: an instrument no longer in
-/// the snapshot is gone, not left behind with an old instant.
-#[test]
-fn a_publication_replaces_the_last_one_whole() {
-    let mut world = World::new();
-    let mark = |instrument: &str, at: i64| {
-        choose_mark(
-            instrument,
-            MarketId::Kr,
-            &[seen(MarkSource::Trade, 1_000, 0, at, Quality::Healthy)],
-            at,
-            TOLERANCE,
-        )
-        .unwrap()
-    };
-    let now = world.tick();
-    let snapshot = |instruments: &[&str], at: i64| ValuationSnapshot {
-        published_at_ns: at,
-        marks: instruments.iter().map(|i| mark(i, at)).collect(),
-        rows: instruments
-            .iter()
-            .map(|i| instrument_row(i, MarketId::Kr, &[], None, at))
-            .collect(),
-        unplaced: Vec::new(),
-        refusals: Vec::new(),
-    };
-    world
-        .runtime()
-        .publish_valuation(&snapshot(&["KR:005930", "KR:000660"], now.unix_ns))
-        .unwrap();
-    let later = world.tick();
-    world
-        .runtime()
-        .publish_valuation(&snapshot(&["KR:005930"], later.unix_ns))
-        .unwrap();
-    let db = runtime_db(&world);
-    let marks: Vec<(String, i64)> = db
-        .prepare("SELECT instrument_id, published_at_ns FROM runtime_mark")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap();
-    assert_eq!(marks, [("KR:005930".to_string(), later.unix_ns)]);
-    let rows: i64 = db
-        .query_row("SELECT count(*) FROM runtime_valuation", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(rows, 1);
-    assert!(!world.runtime().snapshot().fenced);
-}
-
-fn identity() -> RawIdentity {
-    RawIdentity {
-        strategy_id: "W01".into(),
-        version: "1.0.0".into(),
-    }
-}
-
-fn pit(at: i64) -> Pit4 {
-    Pit4::new(at, at, at, at).unwrap()
-}
-
-/// A forward outcome attaches to its refusal once, only after the decision;
-/// the host lists a refusal for the generator only when its candidate carried
-/// a scenario at the decision.
-#[test]
-fn a_forward_outcome_is_attached_once_and_only_after_its_decision() {
-    let mut world = World::new();
-    let t0 = BASE_NS - 6 * 3_600 * SEC;
-    let mut registry = CandidateRegistry::new();
-    let signal = |instrument: &str, at: i64| {
-        DiscoverySignal::new(
-            InstrumentId::new(instrument).unwrap(),
-            "base-1",
-            Horizon::Days,
-            pit(at),
-        )
-        .unwrap()
-    };
-    let ready = registry
-        .discover(
-            &signal("KR:005930", t0),
-            &identity(),
-            DiscoveryAxis::Structural,
-        )
-        .unwrap()
-        .candidate_id;
-    registry
-        .advance(
-            &ready,
-            stock_domain::candidate::CandidateState::Observing,
-            t0 + SEC,
-        )
-        .unwrap();
-    registry
-        .attach_scenario(&ready, scenario_at(&ready, 1, Some(9_500)), t0 + 2 * SEC)
-        .unwrap();
-    let bare = registry
-        .discover(
-            &signal("KR:000660", t0),
-            &identity(),
-            DiscoveryAxis::Structural,
-        )
-        .unwrap()
-        .candidate_id;
-    let refusal = |id: &CandidateId, instrument: &str, at: i64| {
-        NoTradeRecord::new(NoTradeRecordDraft {
-            candidate_id: id.clone(),
-            instrument_id: InstrumentId::new(instrument).unwrap(),
-            decided_at: pit(at),
-            counterfactual: Counterfactual::Policy,
-            reasons: vec![NoTradeReason::EntryNotTriggered],
-            evidence_refs: vec![format!("read_set:{at}")],
-            data_quality: Quality::Healthy,
-            strategy_package: PackagePin::new("W01", "b".repeat(64), "1.0.0").unwrap(),
-            missing_condition: Some("can_trigger".into()),
-            capital_denial: None,
-            competing_opportunity: None,
-            order_ref: None,
-        })
-        .unwrap()
-    };
-    let decided = t0 + 3 * SEC;
-    let records = registry.records();
-    let now = world.tick();
-    world
-        .runtime()
-        .commit_tick(
-            TickCommit {
-                tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
-                issued_seq: 0,
-                journal: vec![json!({"tick": 1, "source": "fixture"})],
-                candidates: records
-                    .into_iter()
-                    .map(|record| CandidateCommit {
-                        record,
-                        expected_row_version: None,
-                    })
-                    .collect(),
-                no_trades: vec![
-                    refusal(&ready, "KR:005930", decided),
-                    refusal(&bare, "KR:000660", decided),
-                ],
-                ..TickCommit::default()
-            },
-            ExecutionMode::Shadow,
-            now,
-            CrashPoint::None,
-        )
-        .unwrap();
-    let listed = world.runtime().unlabeled_no_trades(0, 100).unwrap();
-    assert_eq!(
-        listed,
-        [(ready.as_str().to_string(), decided)],
-        "only the refusal with a plan"
-    );
-
-    let label = |observed: i64| NoTradeLabel {
-        candidate_id: ready.as_str().to_string(),
-        decided_at_ns: decided,
-        generator_version: OUTCOME_GENERATOR_VERSION.to_string(),
-        labeled_at_ns: decided + 10 * SEC,
-        outcome: ForwardOutcome::new(observed, 20_000, "no_trade_forward_d1.v1 outcome=WIN")
-            .unwrap(),
-    };
-    // Observed at the decision instant: refused before anything is written,
-    // and the writer is not fenced for it.
-    assert!(matches!(
-        world.runtime().record_no_trade_outcomes(&[label(decided)]),
-        Err(HostError::Contract(_))
-    ));
-    assert!(!world.runtime().snapshot().fenced);
-    assert_eq!(
-        world
-            .runtime()
-            .record_no_trade_outcomes(&[label(decided + SEC)])
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        world
-            .runtime()
-            .record_no_trade_outcomes(&[label(decided + 2 * SEC)])
-            .unwrap(),
-        0,
-        "a label is never rewritten"
-    );
-    assert!(
-        world
-            .runtime()
-            .unlabeled_no_trades(0, 100)
-            .unwrap()
-            .is_empty()
-    );
-    let stored: String = runtime_db(&world)
-        .query_row("SELECT label_json FROM no_trade_outcome", [], |r| r.get(0))
-        .unwrap();
-    let stored: Value = serde_json::from_str(&stored).unwrap();
-    assert_eq!(stored["observed_at_ns"], decided + SEC);
 }

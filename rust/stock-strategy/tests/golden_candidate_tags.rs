@@ -1,6 +1,7 @@
-//! Golden: the candidate tag record (`candidate_tags.v1`, `runtime.sqlite` generation 15) — the
-//! vocabulary and its families, what a screen's tags are (present, undecided, absent), the
-//! document's wire shape, and the status codes the table's CHECK lists.
+//! Golden: the candidate tag record (`candidate_tags.v1`, `runtime.sqlite` generations 15–28; the
+//! table went at generation 29 and the desk computes the tags on read) — the vocabulary and its
+//! families, what a screen's tags are (present, undecided, absent), the document's wire shape, and
+//! the status codes the table's CHECK listed.
 
 use stock_data::screen::confluence::{ConfluenceZone, ScanBar};
 use stock_data::screen::rs_rating::RsRating;
@@ -510,8 +511,9 @@ fn the_document_is_the_table_s_json_authority() {
     let back: CandidateTagsDoc = serde_json::from_value(json).unwrap();
     assert_eq!(back, doc);
 
-    // The table's CHECK lists exactly these statuses.
-    let ddl = include_str!("../../stock-domain/migrations/candidate_tags.sql");
+    // The table's CHECK (generations 15–28, frozen for the migration path) lists exactly these
+    // statuses.
+    let ddl = include_str!("../../stock-domain/migrations/frozen/candidate_tags_15.sql");
     let codes: Vec<&str> = TagStatus::ALL.iter().map(|s| s.code()).collect();
     assert!(ddl.contains(&format!("status IN ('{}')", codes.join("', '"))));
     let untagged = CandidateTagsDoc::untagged(

@@ -24,18 +24,19 @@
 //!
 //! Pinned:
 //!
-//! * a restart before any rewrite takes the journal's cursor as before (no
-//!   feed restated), warms the month and holds the full lane;
+//! * every boot is a first boot (runtime generation 29 keeps no journal): a
+//!   restart before any rewrite warms the month, takes the daily feed from
+//!   its first fact again and holds the full lane;
 //! * after a generation restating every month — the same rows, and the rows
 //!   of an instrument outside the universe — which the running runner
 //!   spliced at its next probe (every `AAPL` bar below the watermark), a
 //!   restart holds exactly what a first boot at that instant holds: the `D1`
 //!   lane (all 260 bars) and the `W1` lane, the latest daily bar in common
 //!   truth, the breakout derived from it; its daily feed is taken from the
-//!   first fact (`daily:US`), and a further restart over the same lake holds
-//!   the same again. Without the restated backfill the `D1` lane holds one
-//!   bar; without the restated feed common truth holds no `D1` of `AAPL` —
-//!   the 2026-09-28 state.
+//!   first fact (`daily:US`), each fact with the source, clocks, revision and
+//!   quality the lake stored, and a further restart over the same lake holds
+//!   the same again. Nothing is decided until the feed caught up, and a
+//!   restatement the restart alone observes fakes no provider recovery.
 
 #[path = "support/world.rs"]
 mod world;
@@ -613,6 +614,9 @@ struct Rig {
     tape_from_ns: i64,
     /// How far the engine clock runs ahead of the wall clock.
     ahead_ns: i64,
+    /// Every input the ticks of this rig took, in order (`TickReport::applied`): runtime
+    /// generation 29 stores none.
+    applied: Vec<RuntimeInput>,
     dir: Temp,
 }
 
@@ -649,6 +653,7 @@ impl Rig {
             clock: Script(time(opened)),
             tape_from_ns: opened,
             ahead_ns: 0,
+            applied: Vec::new(),
             dir,
         };
         rig.open_runtime(opened);
@@ -683,81 +688,18 @@ impl Rig {
         self.runner.as_ref().expect("runner")
     }
 
-    fn assert_daily_restarted(&self) {
+    /// The boot took every daily feed from its first fact: every boot is a first boot (runtime
+    /// generation 29 keeps no journal of what an earlier runner applied), and no history read
+    /// at the boot's own instant is restated.
+    fn assert_daily_from_first_fact(&self) {
         let opened: Vec<String> = self
             .runner()
             .daily_feeds()
             .into_iter()
             .map(|(name, _)| name)
             .collect();
-        assert!(opened.iter().any(|name| name == FEED));
-        assert_eq!(
-            self.runner().restated_daily(),
-            opened,
-            "both pinned months restart after the history is restated"
-        );
-    }
-
-    /// Read the actual committed inputs, separating daily facts from calendar
-    /// closes. TickReport.inputs includes both and cannot prove re-delivery.
-    fn journal_inputs(&self, tick_seq: Option<u64>) -> Vec<RuntimeInput> {
-        let mut after = 0;
-        let mut inputs = Vec::new();
-        loop {
-            let page = self
-                .runtime
-                .as_ref()
-                .expect("runtime")
-                .runner_journal(0, after, 1024)
-                .expect("journal");
-            if page.is_empty() {
-                break;
-            }
-            for entry in page {
-                after = entry.journal_seq;
-                if entry.recorded["record"] != "STEP"
-                    || tick_seq.is_some_and(|seq| entry.recorded["tick_seq"].as_u64() != Some(seq))
-                {
-                    continue;
-                }
-                for input in entry.recorded["inputs"].as_array().expect("STEP inputs") {
-                    inputs.push(
-                        serde_json::from_value(input["input"].clone()).expect("runtime input"),
-                    );
-                }
-            }
-        }
-        self.assert_raw_journal_agrees();
-        inputs
-    }
-
-    /// SB-19: the boot's undecoded reads say what the decoded page says — the
-    /// stored text decodes to the same entries, and the first `STEP`'s instant
-    /// read by SQL is the one the page holds.
-    fn assert_raw_journal_agrees(&self) {
-        let runtime = self.runtime.as_ref().expect("runtime");
-        let decoded = runtime.runner_journal(0, 0, 1024).expect("journal");
-        let raw = runtime.runner_journal_raw(0, 0, 1024).expect("raw journal");
-        assert_eq!(decoded.len(), raw.len());
-        for (entry, text) in decoded.iter().zip(&raw) {
-            assert_eq!(
-                (entry.journal_seq, entry.recorded_at_ns),
-                (text.journal_seq, text.recorded_at_ns)
-            );
-            let value: serde_json::Value =
-                serde_json::from_str(&text.recorded_json).expect("stored text is JSON");
-            assert_eq!(entry.recorded, value);
-        }
-        let first_step = decoded
-            .iter()
-            .find(|entry| entry.recorded["record"] == "STEP")
-            .map(|entry| entry.recorded["now"]["unix_ns"].as_i64().expect("STEP now"));
-        assert_eq!(
-            runtime
-                .runner_journal_first_step_ns(0, 1024)
-                .expect("first step"),
-            first_step
-        );
+        assert!(opened.iter().any(|name| name == FEED), "{opened:?}");
+        assert!(self.runner().restated_daily().is_empty());
     }
 
     /// Boots a runner now (the wall clock), a new process when one ran
@@ -809,6 +751,7 @@ impl Rig {
             report.refused,
             report.refusals
         );
+        self.applied.extend(inputs_of(&report));
         report
     }
 
@@ -839,6 +782,7 @@ impl Rig {
             .tick(runtime, &mut self.clock, TickBudget { inputs: BUDGET })
             .unwrap_or_else(|error| panic!("the tick failed: {error:?}"));
         assert!(report.refused.is_none(), "{:?}", report.refused);
+        self.applied.extend(inputs_of(&report));
         report
     }
 
@@ -888,6 +832,16 @@ impl Rig {
                 .and_then(|fact| fact.flags.get("breakout_detected").copied()),
         }
     }
+}
+
+/// The inputs `report`'s tick took, daily facts and calendar closes alike (`TickReport::inputs`
+/// counts both and cannot prove re-delivery).
+fn inputs_of(report: &TickReport) -> Vec<RuntimeInput> {
+    report
+        .applied
+        .iter()
+        .map(|(_, _, input)| input.clone())
+        .collect()
 }
 
 #[derive(Debug, PartialEq)]
@@ -1047,7 +1001,7 @@ fn a_restart_after_the_lake_restated_the_history_holds_it() {
     let mut rig = Rig::new();
     rig.ahead_ns = next.1 - 30 * MINUTE - wall();
     let first = rig.boot_and_tick(&lake.0, &history);
-    let first_inputs = rig.journal_inputs(first.tick_seq);
+    let first_inputs = inputs_of(&first);
     assert!(first.inputs > 0, "the feed's month is delivered");
     assert!(rig.runner().restated_daily().is_empty());
     let booted = rig.held();
@@ -1059,11 +1013,11 @@ fn a_restart_after_the_lake_restated_the_history_holds_it() {
     assert_eq!(booted.latest_daily, Some(history.last_close()));
     assert_eq!(booted.breakout, Some(true), "the breakout of the last bar");
 
-    // A restart before any rewrite: the journal's cursor, nothing restated,
-    // nothing delivered again.
+    // A restart before any rewrite is a first boot: nothing restated, the
+    // feed's month delivered again.
     let before = rig.boot_and_tick(&lake.0, &history);
-    assert!(rig.runner().restated_daily().is_empty());
-    assert_eq!(before.inputs, 0, "the journal's runner applied the month");
+    rig.assert_daily_from_first_fact();
+    assert!(before.inputs > 0, "the month is delivered again");
     assert_eq!(rig.held().daily, booted.daily);
 
     // The lake restates every month: the same rows, and an instrument's the
@@ -1091,8 +1045,8 @@ fn a_restart_after_the_lake_restated_the_history_holds_it() {
     );
 
     let after = rig.boot_and_tick(&lake.0, &history);
-    rig.assert_daily_restarted();
-    let after_inputs = rig.journal_inputs(after.tick_seq);
+    rig.assert_daily_from_first_fact();
+    let after_inputs = inputs_of(&after);
     let closes = |inputs: &[RuntimeInput]| {
         inputs
             .iter()
@@ -1111,7 +1065,7 @@ fn a_restart_after_the_lake_restated_the_history_holds_it() {
         after_closes
             .iter()
             .all(|close| !first_closes.contains(close)),
-        "restatement does not apply an already journaled session close twice"
+        "restatement does not apply an already applied session close twice"
     );
     let daily = |inputs: Vec<RuntimeInput>| {
         inputs
@@ -1184,7 +1138,7 @@ fn a_restart_after_the_lake_restated_the_history_holds_it() {
 
     // And again at a further restart over the same lake.
     rig.boot_and_tick(&lake.0, &history);
-    rig.assert_daily_restarted();
+    rig.assert_daily_from_first_fact();
     assert_eq!(rig.held(), fresh.held());
 }
 
@@ -1243,7 +1197,7 @@ fn a_restated_boot_decides_nothing_until_its_feed_caught_up() {
 
     let calls: Calls = Rc::default();
     let booted = rig.reboot_with(&lake.0, &history, Box::new(Recorder(Rc::clone(&calls))));
-    rig.assert_daily_restarted();
+    rig.assert_daily_from_first_fact();
 
     // One fact a tick: every tick but the last of the feed's facts decides
     // nothing.
@@ -1341,16 +1295,17 @@ fn one_fresh_daily_observation_does_not_fake_provider_recovery() {
     restated_month_boundary_recovery(true, false, false);
 }
 
-/// A real recovery already proven in today's journal survives a rewrite.
-/// A cold boot over the same rewritten files lacks that prior proof and is
-/// covered by `one_fresh_daily_observation_does_not_fake_provider_recovery`.
+/// A restart the same day as the first boot owns no proof of the recovery the earlier process
+/// saw (runtime generation 29 keeps no journal): over a late restatement it holds what a cold
+/// boot holds — one fresh observation, no recovery faked.
 #[test]
-fn recorded_daily_recovery_survives_a_late_same_day_restatement() {
+fn a_restart_after_a_late_same_day_restatement_fakes_no_recovery() {
     restated_month_boundary_recovery(true, true, false);
 }
 
+/// A higher revision that lowers the quality is the one taken, whatever the restart held.
 #[test]
-fn a_higher_revision_quality_correction_is_not_hidden_by_recorded_recovery() {
+fn a_higher_revision_quality_correction_is_taken_at_the_restart() {
     restated_month_boundary_recovery(true, true, true);
 }
 
@@ -1401,15 +1356,13 @@ fn an_unchanged_older_daily_revision_reaches_the_running_derivation() {
     let report = rig.tick_at(commit + DAILY_PROBE_NS + NS);
     assert!(!report.catching_up);
     assert!(
-        rig.journal_inputs(report.tick_seq)
-            .iter()
-            .any(|input| matches!(
-                input,
-                RuntimeInput::Fact { fact }
-                    if fact.instrument == INSTRUMENT && fact.revision == 1
-                        && fact.occurred_at_ns == previous.2
-                        && fact.available_at_ns == commit && fact.ingested_at_ns == commit
-            )),
+        inputs_of(&report).iter().any(|input| matches!(
+            input,
+            RuntimeInput::Fact { fact }
+                if fact.instrument == INSTRUMENT && fact.revision == 1
+                    && fact.occurred_at_ns == previous.2
+                    && fact.available_at_ns == commit && fact.ingested_at_ns == commit
+        )),
         "the correction is a real recorded source receipt in this tick"
     );
     let corrected = rig
@@ -1461,7 +1414,7 @@ fn an_unchanged_older_daily_revision_reaches_the_running_derivation() {
 
 fn restated_month_boundary_recovery(
     late_commit: bool,
-    journal_same_day: bool,
+    first_boot_same_day: bool,
     degraded_revision: bool,
 ) {
     const FULL: i64 = 23_400 * NS;
@@ -1492,7 +1445,7 @@ fn restated_month_boundary_recovery(
     );
     let mut rig = Rig::new();
     // The first runner boots the evening of D and holds the month.
-    let first_boot = if journal_same_day {
+    let first_boot = if first_boot_same_day {
         s.1 - 30 * MINUTE
     } else {
         history.ingested_evening() + 10 * MINUTE
@@ -1526,10 +1479,8 @@ fn restated_month_boundary_recovery(
         }),
     );
 
-    let cold_boot = late_commit && !journal_same_day;
-    if cold_boot {
-        // A genuinely fresh state directory has no prior recovery proof.
-        // Do not confuse it with a restart that owns an earlier day's journal.
+    if late_commit && !first_boot_same_day {
+        // A fresh state directory: the restart below is a cold boot.
         rig = Rig::new();
     }
 
@@ -1539,11 +1490,7 @@ fn restated_month_boundary_recovery(
     let calls: Calls = Rc::default();
     rig.ahead_ns = s.1 + 4 * HOUR - wall();
     let booted = rig.reboot_with(&lake.0, &history, Box::new(Recorder(Rc::clone(&calls))));
-    if cold_boot {
-        assert!(rig.runner().restated_daily().is_empty());
-    } else {
-        rig.assert_daily_restarted();
-    }
+    rig.assert_daily_from_first_fact();
     let mut at = booted;
     loop {
         at += NS;
@@ -1557,7 +1504,10 @@ fn restated_month_boundary_recovery(
         .filter(|(instrument, _)| instrument == INSTRUMENT)
         .map(|(_, daily)| *daily)
         .collect();
-    let expected = (!late_commit || journal_same_day).then_some(d.2);
+    // A late restatement leaves one fresh observation at the reboot, whatever the earlier
+    // process saw: no recovery — unless its higher revision states the bar DEGRADED, a datum
+    // served as such.
+    let expected = (!late_commit || degraded_revision).then_some(d.2);
     assert_eq!(
         decided,
         [expected],
@@ -1565,7 +1515,8 @@ fn restated_month_boundary_recovery(
     );
     let previous_close = history.days[history.days.len() - 2].2;
     let observations: Vec<_> = rig
-        .journal_inputs(None)
+        .applied
+        .clone()
         .into_iter()
         .filter_map(|input| match input {
             RuntimeInput::Fact { fact }
@@ -1580,11 +1531,11 @@ fn restated_month_boundary_recovery(
         observations
             .iter()
             .any(|fact| fact.occurred_at_ns == previous_close),
-        "the prior month's last session was actually journaled with its commit clock"
+        "the prior month's last session was actually taken with its commit clock"
     );
     assert!(
         observations.iter().any(|fact| fact.occurred_at_ns == d.2),
-        "the current month's last session was actually journaled with its commit clock"
+        "the current month's last session was actually taken with its commit clock"
     );
     assert!(
         observations
@@ -1596,7 +1547,7 @@ fn restated_month_boundary_recovery(
     let held = rig.held();
     let quality = if degraded_revision {
         "Degraded"
-    } else if late_commit && !journal_same_day {
+    } else if late_commit {
         "Missing"
     } else {
         "Healthy"

@@ -2,7 +2,7 @@
 //! scan judges it (`plan/DAT.md` DAT-14, `docs/research/2026-10-08-stage1-readiness.md`
 //! §4.2) — `stock-research readiness`.
 //!
-//! [`probe`] builds what [`crate::research_run`] builds before its first tick
+//! [`probe`] builds what a research run built before its first tick
 //! — a fresh state directory with the named packages registered and
 //! activated, the runtime and execd services of a `shadow_config.v1`, the
 //! runner over its [`RunnerConfig`](crate::composition::runner::RunnerConfig)
@@ -61,9 +61,30 @@ use crate::composition::lake_daily::{AsOfRead, AsOfReads};
 use crate::composition::runner::Runner;
 use crate::composition::scan::PackageReadiness;
 use crate::packages::{self, Member};
-use crate::research_run::{ResearchRunError, Result};
 use crate::service::{Clock, HostService, Time};
 use crate::shadow_config::ShadowConfig;
+
+/// Why a probe could not be carried out.
+#[derive(Debug, thiserror::Error)]
+pub enum ProbeError {
+    /// The request, a file it names or the state directory is refused.
+    #[error("readiness request refused: {0}")]
+    Refused(String),
+    /// A file could not be read or written.
+    #[error("{path}: {error}")]
+    Io {
+        /// The file.
+        path: String,
+        /// What failed.
+        error: std::io::Error,
+    },
+    /// The host refused or failed.
+    #[error("host: {0}")]
+    Host(#[from] crate::service::HostError),
+}
+
+/// The result type of this module.
+pub type Result<T> = std::result::Result<T, ProbeError>;
 
 /// The report's schema.
 pub const REPORT_SCHEMA: &str = "package_readiness.v1";
@@ -146,12 +167,12 @@ pub struct ProbeReport {
     pub daily_history: Vec<AsOfRead>,
 }
 
-fn refused(reason: impl Into<String>) -> ResearchRunError {
-    ResearchRunError::Refused(reason.into())
+fn refused(reason: impl Into<String>) -> ProbeError {
+    ProbeError::Refused(reason.into())
 }
 
 fn host<T>(result: crate::service::Result<T>) -> Result<T> {
-    result.map_err(ResearchRunError::Host)
+    result.map_err(ProbeError::Host)
 }
 
 struct Script(Time);
@@ -239,13 +260,13 @@ fn check(request: &ProbeRequest) -> Result<()> {
 /// judges every instrument of the configuration (module doc).
 pub fn probe(request: &ProbeRequest) -> Result<ProbeReport> {
     check(request)?;
-    let bytes = fs::read(&request.shadow_config).map_err(|error| ResearchRunError::Io {
+    let bytes = fs::read(&request.shadow_config).map_err(|error| ProbeError::Io {
         path: request.shadow_config.display().to_string(),
         error,
     })?;
     let sha256 = hex::encode(Sha256::digest(&bytes));
     let state = &request.state;
-    fs::create_dir_all(state).map_err(|error| ResearchRunError::Io {
+    fs::create_dir_all(state).map_err(|error| ProbeError::Io {
         path: state.display().to_string(),
         error,
     })?;

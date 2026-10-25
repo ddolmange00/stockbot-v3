@@ -72,7 +72,6 @@ pub mod day_records;
 pub mod ipc;
 pub mod migrate;
 pub mod registry;
-pub mod research;
 
 use migrate::DbKind;
 
@@ -175,32 +174,14 @@ pub const RUNTIME_EXECUTION_DDL: &str = include_str!("../migrations/runtime_exec
 /// Execd persist-before-adapter evidence and the broker submit ledger (paper and
 /// live venues, generation 9).
 pub const EXECD_EXECUTION_DDL: &str = include_str!("../migrations/execd_execution.sql");
-/// Runtime observability: the IMP-90 soak sample series and the alert ledger.
+/// Runtime observability: the alert ledger (`plan/OPS.md` OPS-17). The IMP-90 soak series
+/// went in generation 29: the SLA window is the process's own (`stock-host` `local.rs`).
 pub const OBSERVABILITY_DDL: &str = include_str!("../migrations/observability.sql");
-/// Research evidence: the IMP-70 §1 trial registry, its lake pins and the §12
-/// reproducibility capsules — the input `lake_pins.v1` is produced from.
-pub const RESEARCH_DDL: &str = include_str!("../migrations/research.sql");
 /// Shadow runner lifecycle state: the `engine_delivery_seq` allocator, the
-/// candidate registry and per-instrument Family, the No-Trade memory, the
-/// decision tape, the runner journal, position state and committed capital
-/// allocations (`plan/S8.md` §C, `IMP-70` §8/§10/§15).
+/// candidate registry and per-instrument Family, position state and committed
+/// capital allocations (`plan/S8.md` §C, `IMP-70` §8). The No-Trade memory, the
+/// decision tape and the runner journal went in generation 29 (`plan/FIX-1025.md` B7).
 pub const LIFECYCLE_DDL: &str = include_str!("../migrations/lifecycle.sql");
-/// The runner's display valuation (`migrations/valuation.sql`, generation 10):
-/// the current mark of each tracked instrument and what it makes of the
-/// runner's own lots, scenarios, instruments and accounts. Part of
-/// [`RUNTIME_DDL`].
-pub const VALUATION_DDL: &str = include_str!("../migrations/valuation.sql");
-/// Incremental runner common-truth projection, committed with its journal.
-pub const TRUTH_CHECKPOINT_DDL: &str = include_str!("../migrations/truth_checkpoint.sql");
-/// The entry-policy counterfactual arms (`migrations/counterfactual.sql`,
-/// generation 14): an immutable observation ledger the Shadow runner writes
-/// and no decision reads (`STRATEGY.md` §15 U5).
-pub const COUNTERFACTUAL_DDL: &str = include_str!("../migrations/counterfactual.sql");
-/// The candidate tags (`migrations/candidate_tags.sql`, generation 15): what
-/// each discovered candidate's screen decided, written once by the Shadow
-/// runner's display pass and read by no decision — the input of the tag-edge
-/// measurement (`plan/MEA.md` MEA-5).
-pub const CANDIDATE_TAG_DDL: &str = include_str!("../migrations/candidate_tags.sql");
 /// The runner's display facts (`migrations/runner_facts.sql`, generation 17):
 /// the sector cross-section its §3-3 grade reads, with each instrument's
 /// sector, each instrument's latest `STRUCTURE.ZONES` fact, and the X-1 floor
@@ -217,25 +198,15 @@ pub const RUNNER_CONFLUENCE_DDL: &str =
 /// kill's contract on that scope, moved by the operator's human command with the
 /// account's control revision.
 pub const KILL_SCOPES_DDL: &str = include_str!("../migrations/kill_scopes.sql");
-/// A candidate's scenario revisions (`migrations/candidate_scenario_history.sql`, generation 25,
-/// lead 46 2026-10-13): `candidate_record`'s `$.scenario` changes only to its next revision of
-/// the same scenario, and the revision it replaces is kept, append-only.
-pub const CANDIDATE_SCENARIO_HISTORY_DDL: &str =
-    include_str!("../migrations/candidate_scenario_history.sql");
+/// A candidate's scenario rule (`migrations/candidate_scenario_rule.sql`, generation 25, lead
+/// 46 2026-10-13; generation 29 keeps the rule and no history): `candidate_record`'s
+/// `$.scenario` changes only to its next revision of the same scenario.
+pub const CANDIDATE_SCENARIO_RULE_DDL: &str =
+    include_str!("../migrations/candidate_scenario_rule.sql");
 /// The judgment layer's display (`migrations/judge_view.sql`, generation 26, judgment-layer
 /// design §14-2 G13): one row per (entity, machine) — the machine's state, memory, last chosen
 /// row and what it waits for — replaced by the tick that changes the entity, read by the desk.
 pub const JUDGE_VIEW_DDL: &str = include_str!("../migrations/judge_view.sql");
-/// The runner's watch and candidate lists (`migrations/runner_candidate_lists.sql`, generation 28,
-/// `plan/impl/FLOW-1018.md` §1-3 T1.3b): one snapshot of the lists, replaced by each publication,
-/// and the append-only record of every move on and off them — display facts no decision reads.
-pub const RUNNER_CANDIDATE_LISTS_DDL: &str =
-    include_str!("../migrations/runner_candidate_lists.sql");
-
-/// The research attempts (`migrations/research_attempt.sql`, generation 18):
-/// each execution of a registered trial, its `RUNNING` start committed before
-/// the run and its outcome after (`plan/MEA.md` MEA-15 §1).
-pub const RESEARCH_ATTEMPT_DDL: &str = include_str!("../migrations/research_attempt.sql");
 
 /// The management holds (`migrations/manage_hold_record.sql`, generation 19):
 /// one row per contiguous episode of a lot's held decision — a ladder leg the
@@ -265,9 +236,12 @@ pub const CANDIDATE_SUPERSESSION_DDL: &str =
 /// The day's records (`migrations/day_records.sql`, generation 29, FIX-1025 B6): the A/B
 /// candidates of a session with score, weights, indicators and scenario (`candidate_day`), the
 /// C/D names (`candidate_day_names`), why a lot moved (`lot_note`, append-only) and the broker's
-/// account at the close (`account_day`) — written by [`day_records`]. Not part of
-/// [`RUNTIME_DDL`] until generation 29 is the one the release opens.
+/// account at the close (`account_day`) — written by [`day_records`].
 pub const DAY_RECORDS_DDL: &str = include_str!("../migrations/day_records.sql");
+
+/// Where the runner stands in `execution_events` (`migrations/runner_cursor.sql`, generation
+/// 29, FIX-1025 B2): one row, written in the tick's commit — what the journal's carry held.
+pub const RUNNER_CURSOR_DDL: &str = include_str!("../migrations/runner_cursor.sql");
 
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
@@ -278,42 +252,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runtime_execution.sql"),
     include_str!("../migrations/runtime_control.sql"),
     include_str!("../migrations/observability.sql"),
-    include_str!("../migrations/research.sql"),
     include_str!("../migrations/lifecycle.sql"),
-    include_str!("../migrations/valuation.sql"),
-    include_str!("../migrations/ipc_retention.sql"),
-    include_str!("../migrations/truth_checkpoint.sql"),
-    include_str!("../migrations/receipt_retention.sql"),
-    include_str!("../migrations/counterfactual.sql"),
-    include_str!("../migrations/candidate_tags.sql"),
-    include_str!("../migrations/runner_facts.sql"),
-    include_str!("../migrations/candidate_supersession.sql"),
-    include_str!("../migrations/research_attempt.sql"),
-    include_str!("../migrations/manage_hold_record.sql"),
-    include_str!("../migrations/runtime_nav_point.sql"),
-    include_str!("../migrations/runtime_lot_actions.sql"),
-    include_str!("../migrations/runner_structure_confluence.sql"),
-    include_str!("../migrations/kill_scopes.sql"),
-    include_str!("../migrations/candidate_scenario_history.sql"),
-    include_str!("../migrations/judge_view.sql"),
-    include_str!("../migrations/runner_candidate_lists.sql"),
-);
-
-/// DDL for `runtime.sqlite` generation 29, **staged** (`plan/FIX-1025.md` B7): [`RUNTIME_DDL`]
-/// without the retired tables (`migrate::RUNTIME_DROP_28_TO_29`) and with the day's records
-/// ([`DAY_RECORDS_DDL`]). The files that keep some of their objects are staged under
-/// `migrations/next/` — each a cut of its live file at statement boundaries, every kept
-/// statement byte-identical — and replace their live files when generation 29 is the one the
-/// release opens; until then nothing opens a file with this DDL.
-pub const RUNTIME_DDL_29: &str = concat!(
-    include_str!("../migrations/runtime.sql"),
-    include_str!("../migrations/registry.sql"),
-    include_str!("../migrations/ipc_runtime.sql"),
-    include_str!("../migrations/execution_chain.sql"),
-    include_str!("../migrations/runtime_execution.sql"),
-    include_str!("../migrations/runtime_control.sql"),
-    include_str!("../migrations/next/observability.sql"),
-    include_str!("../migrations/next/lifecycle.sql"),
     include_str!("../migrations/ipc_retention.sql"),
     include_str!("../migrations/receipt_retention.sql"),
     include_str!("../migrations/runner_facts.sql"),
@@ -323,9 +262,10 @@ pub const RUNTIME_DDL_29: &str = concat!(
     include_str!("../migrations/runtime_lot_actions.sql"),
     include_str!("../migrations/runner_structure_confluence.sql"),
     include_str!("../migrations/kill_scopes.sql"),
-    include_str!("../migrations/next/candidate_scenario_rule.sql"),
+    include_str!("../migrations/candidate_scenario_rule.sql"),
     include_str!("../migrations/judge_view.sql"),
     include_str!("../migrations/day_records.sql"),
+    include_str!("../migrations/runner_cursor.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -361,7 +301,7 @@ pub const RUNTIME_DDL_29: &str = concat!(
 /// The same generation adds `human_handoff_resolutions`, the durable terminal
 /// fact that stops a protective handoff from claiming its lot forever (P0-2).
 ///
-/// Generation 8 adds the research evidence tables ([`RESEARCH_DDL`]): the
+/// Generation 8 adds the research evidence tables ((`research.sql`, dropped at 29)): the
 /// IMP-70 §1 trial registry, the lake addresses each trial read, and the §12
 /// reproducibility capsules. They are what
 /// `stock_runtime::lake_pins::produce_lake_pins` consumes, so before this
@@ -377,7 +317,7 @@ pub const RUNTIME_DDL_29: &str = concat!(
 /// so a restart could not continue a run. Purely additive, so the migration is
 /// the DDL itself.
 ///
-/// Generation 10 adds the runner's display valuation ([`VALUATION_DDL`]:
+/// Generation 10 adds the runner's display valuation ((`valuation.sql`, dropped at 29):
 /// `runtime_mark`, `runtime_valuation`) and the `phase` of `runtime_heartbeat`,
 /// which the runtime now writes. The tables are additive and start empty; the
 /// column is added with its `'UNKNOWN'` default, which no generation-9 row can
@@ -389,10 +329,10 @@ pub const RUNTIME_DDL_29: &str = concat!(
 /// Generation 13 adds [`RECEIPT_RETENTION_DDL`] (an index only): no receipt,
 /// frame or ACK changes meaning, and the migration deletes nothing — the
 /// expired receipts are pruned afterwards in short chunks by their owner.
-/// Generation 14 adds [`COUNTERFACTUAL_DDL`] (`counterfactual_arm`, the U5
+/// Generation 14 adds `counterfactual.sql` (dropped at 29) (`counterfactual_arm`, the U5
 /// entry-arm observation ledger): additive, empty at migration, and read by
 /// no decision — no existing table changes.
-/// Generation 15 adds [`CANDIDATE_TAG_DDL`] (`candidate_tag`, the tags each
+/// Generation 15 adds `candidate_tags.sql` (dropped at 29) (`candidate_tag`, the tags each
 /// candidate's screen decided): additive, empty at migration, read by no
 /// decision — no existing table changes.
 /// Generation 16 lets `runtime_heartbeat.execution_mode` say `PAPER`
@@ -410,7 +350,7 @@ pub const RUNTIME_DDL_29: &str = concat!(
 /// candidate an operator closed `SUPERSEDED` to the version that supersedes
 /// it) joined generation 17 in place the same way and on the same day: an
 /// additive table that starts empty, read by no decision.
-/// Generation 18 adds [`RESEARCH_ATTEMPT_DDL`] (`research_attempt`, the
+/// Generation 18 adds `research_attempt.sql` (dropped at 29) (`research_attempt`, the
 /// start and outcome of each research run of a registered trial — IMP-70 §1,
 /// `plan/MEA.md` MEA-15 §1): additive, empty at migration (no attempt is
 /// invented for the shadow trials recorded before it), read by no decision —
@@ -442,7 +382,7 @@ pub const RUNTIME_DDL_29: &str = concat!(
 /// 2026-10-13): additive, empty at migration (no scope is engaged before an operator engages
 /// it), no existing table or row changes. A generation-23 build refuses the file afterwards, so
 /// a binary rollback across it needs the pre-migration copy of `runtime.sqlite`.
-/// Generation 25 adds [`CANDIDATE_SCENARIO_HISTORY_DDL`] (c2, lead 46 2026-10-13): generation 9's
+/// Generation 25 adds `candidate_scenario_history.sql` (its history dropped at 29, [`CANDIDATE_SCENARIO_RULE_DDL`]) (c2, lead 46 2026-10-13): generation 9's
 /// `candidate_record_document_history_is_kept` refused every change of a set `$.scenario`, so the
 /// durable tick could not write a scenario revision (TRADING-PIPELINE §7-3); it is replaced by
 /// the same rule admitting the next revision of the same scenario (same `scenario_id`,
@@ -467,13 +407,24 @@ pub const RUNTIME_DDL_29: &str = concat!(
 /// added until the runtime opens the live link. A generation-26 build refuses the file
 /// afterwards, so a binary rollback across it needs the pre-migration copy of `runtime.sqlite`.
 /// Generation 28 adds the runner's watch and candidate lists (`plan/impl/FLOW-1018.md` §1-3,
-/// T1.3b, lead 10-18 — [`RUNNER_CANDIDATE_LISTS_DDL`]): `runner_candidate_lists`, one snapshot
+/// T1.3b, lead 10-18 — `runner_candidate_lists.sql`, dropped at 29): `runner_candidate_lists`, one snapshot
 /// replaced by each publication, and `runner_candidate_list_events`, append-only. Additive and
 /// empty at migration (`migrate::RUNTIME_MIGRATIONS` 27 → 28: the DDL itself, no RENAME, no CHECK
 /// widened); the runner's next display pass publishes the lists. A generation-27 build refuses
 /// the file afterwards, so a binary rollback across it needs the pre-migration copy of
 /// `runtime.sqlite`.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 28;
+/// Generation 29 stops keeping what nothing needs afterwards (정민님 2026-10-25 "사후에 필요 없는
+/// 것들 굳이 저장해둘 필요 없잖아", `plan/FIX-1025.md` B7): the runner journal and its truth
+/// checkpoint, the decision tape, the No-Trade ledger, the counterfactual arms, the candidate
+/// tags, scenario history and lists, the display valuation, the soak series and the trial
+/// evidence are dropped (`migrate::RUNTIME_DROP_28_TO_29`); `position_state` loses its
+/// no-delete rule. It adds the day's records ([`DAY_RECORDS_DDL`], empty at migration) and the
+/// runner's execution cursor ([`RUNNER_CURSOR_DDL`]), taken from the journal's newest carry
+/// before the journal goes. Every kept row stays as it is but the last tick's receipt, which
+/// loses the journal and tape counts. A generation-28 build refuses the file afterwards, so a
+/// binary rollback across it needs the pre-migration copy of `runtime.sqlite`; the deploy
+/// compacts the file right after the step (`state_db.py compact`, step v).
+pub const RUNTIME_SCHEMA_VERSION: i64 = 29;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(
@@ -485,7 +436,7 @@ pub const EXECUTION_DDL: &str = concat!(
     include_str!("../migrations/receipt_retention.sql"),
 );
 
-/// DDL for `execution.sqlite` generation 10, **staged** as [`RUNTIME_DDL_29`] is: without
+/// DDL for `execution.sqlite` generation 10, **staged** (not opened while [`EXECUTION_SCHEMA_VERSION`] is 9): without
 /// `execution_shadow_results` (`migrate::EXECUTION_DROP_9_TO_10`).
 pub const EXECUTION_DDL_10: &str = concat!(
     include_str!("../migrations/execution.sql"),

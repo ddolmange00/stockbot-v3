@@ -109,7 +109,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 use stock_domain::error::DomainError;
 use stock_runtime::alert::{
     AlertLedger, AlertPolicy, AlertRecord, Delivery, EvidenceRef, Fingerprint, RaiseOutcome,
@@ -426,15 +426,6 @@ pub const SLA_FILE: &str = "sla.json";
 /// The §2-b workload latencies are histograms and keep every observation; this
 /// window bounds only the host step.
 pub const LATENCY_WINDOW: usize = 4_096;
-
-/// Default retention horizon for [`store::prune_before`]: seven days.
-///
-/// Derived, not chosen: `stock_runtime::soak::FIVE_DAYS_NS` is the window an
-/// acceptance run must cover uninterrupted, so the series has to outlive five
-/// days of samples plus the time it takes to reduce and archive them. Seven
-/// days is the next whole week; anything shorter could delete a sample the
-/// report it belongs to still needs.
-pub const SAMPLE_RETENTION_NS: i64 = 7 * 24 * 60 * 60 * 1_000_000_000;
 
 /// A reading, or the named reason there is none. Never a zero standing in for
 /// a failure.
@@ -1849,125 +1840,14 @@ impl SlaAlerter {
 /// `runtime.sqlite`. The schema is
 /// `stock_domain::sqlite::OBSERVABILITY_DDL`.
 pub mod store {
-    use super::{
-        AlertRecord, Connection, DomainError, OptionalExtension, SoakSample, Transaction, params,
-    };
+    use super::{AlertRecord, Connection, DomainError, Transaction, params};
     use stock_runtime::alert::AlertRecordWire;
-    use stock_runtime::soak::SampleOrigin;
 
     fn invalid(error: impl std::fmt::Display) -> DomainError {
         DomainError::InvalidField {
             field: "host observability persistence".into(),
             reason: error.to_string(),
         }
-    }
-
-    const ORIGIN_RECORDED: &str = "RecordedHost";
-    const ORIGIN_FIXTURE: &str = "OfflineFixture";
-
-    const fn origin_code(origin: SampleOrigin) -> &'static str {
-        match origin {
-            SampleOrigin::RecordedHost => ORIGIN_RECORDED,
-            SampleOrigin::OfflineFixture => ORIGIN_FIXTURE,
-        }
-    }
-
-    /// Appends one measurement row.
-    ///
-    /// # Errors
-    ///
-    /// [`DomainError`] when the sample cannot be serialized, when its wall time
-    /// or monotonic time is negative, or when `(run_id, sequence)` already
-    /// exists — a second sample under one sequence number is a collector fault,
-    /// not something to overwrite.
-    pub fn record_sample(tx: &Transaction<'_>, sample: &SoakSample) -> Result<(), DomainError> {
-        if sample.wall_time_ns < 0 {
-            return Err(invalid("sample wall time precedes the epoch"));
-        }
-        let monotonic = i64::try_from(sample.monotonic_ns)
-            .map_err(|_| invalid("sample monotonic time does not fit a SQLite integer"))?;
-        let sequence = i64::try_from(sample.sequence)
-            .map_err(|_| invalid("sample sequence does not fit a SQLite integer"))?;
-        let json = serde_json::to_string(sample).map_err(invalid)?;
-        tx.execute(
-            "INSERT INTO soak_samples \
-             (run_id, sequence, wall_time_ns, monotonic_ns, origin, release_identity, boot_id, sample_json) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                sample.run_id,
-                sequence,
-                sample.wall_time_ns,
-                monotonic,
-                origin_code(sample.origin),
-                sample.release_identity,
-                sample.boot_id,
-                json
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// Every sample of `run_id` at or after `from_ns` wall time, in sequence
-    /// order — the order a window has to be in to be reduced.
-    ///
-    /// # Errors
-    ///
-    /// [`DomainError`] when a stored row cannot be parsed back into a sample,
-    /// which is state corruption rather than an empty result.
-    pub fn samples_since(
-        conn: &Connection,
-        run_id: &str,
-        from_ns: i64,
-    ) -> Result<Vec<SoakSample>, DomainError> {
-        let mut statement = conn.prepare(
-            "SELECT sample_json FROM soak_samples \
-             WHERE run_id = ?1 AND wall_time_ns >= ?2 ORDER BY sequence",
-        )?;
-        let rows = statement.query_map(params![run_id, from_ns], |row| row.get::<_, String>(0))?;
-        let mut samples = Vec::new();
-        for row in rows {
-            samples.push(serde_json::from_str(&row?).map_err(invalid)?);
-        }
-        Ok(samples)
-    }
-
-    /// The highest-sequence sample of `run_id`, or `None` for a run with none.
-    ///
-    /// Nothing in the runtime reads it today: every process boot is its own
-    /// sample series (`local.rs`), so no sequence is resumed from the store.
-    ///
-    /// # Errors
-    ///
-    /// As [`samples_since`].
-    pub fn latest_sample(
-        conn: &Connection,
-        run_id: &str,
-    ) -> Result<Option<SoakSample>, DomainError> {
-        let json: Option<String> = conn
-            .query_row(
-                "SELECT sample_json FROM soak_samples WHERE run_id = ?1 \
-                 ORDER BY sequence DESC LIMIT 1",
-                params![run_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        json.map(|json| serde_json::from_str(&json).map_err(invalid))
-            .transpose()
-    }
-
-    /// Deletes samples older than `before_ns` wall time and reports how many.
-    ///
-    /// The retention path, and the only path that deletes: the table's trigger
-    /// refuses `UPDATE`, so a pruned series can never be a rewritten one.
-    ///
-    /// # Errors
-    ///
-    /// [`DomainError`] from SQLite.
-    pub fn prune_before(tx: &Transaction<'_>, before_ns: i64) -> Result<usize, DomainError> {
-        Ok(tx.execute(
-            "DELETE FROM soak_samples WHERE wall_time_ns < ?1",
-            params![before_ns],
-        )?)
     }
 
     /// Writes one alert row, or advances the one that already carries this

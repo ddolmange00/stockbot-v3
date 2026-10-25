@@ -17,7 +17,16 @@
 -- s_ppm is the story score S, p_ppm the playbook score P, w_ppm the story
 -- weight w — NULL when the card has no story beside it, never 0. indicators_json is the card's per-indicator array
 -- (id, f_ppm, weight_ppm, status), scenario_json the candidate's scenario
--- coordinates (E/X/H …) or NULL for a candidate without one.
+-- document (its `coordinates`: entry/stop/target …) or NULL for a candidate
+-- without one. symbol is the runner's instrument id, strategy the package
+-- `ID@VERSION` (the readers — the data completeness report, the mover
+-- capture — split it there).
+--
+-- A name that falls out of A/B later in the session keeps its row as it was
+-- judged; last_grade is the grade it fell to (C or D, the latest one) and
+-- downgraded_ns the instant it first fell — both NULL while it is A/B. A
+-- name graded A/B again is a rewrite of the row (the new card, the drop
+-- cleared).
 CREATE TABLE IF NOT EXISTS candidate_day (
   session         TEXT    NOT NULL CHECK (session GLOB
                             '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),
@@ -37,6 +46,9 @@ CREATE TABLE IF NOT EXISTS candidate_day (
                                      AND json_type(scenario_json) = 'object')),
   first_seen_ns   INTEGER NOT NULL CHECK (first_seen_ns >= 0),
   updated_ns      INTEGER NOT NULL CHECK (updated_ns >= first_seen_ns),
+  last_grade      TEXT    CHECK (last_grade IS NULL OR last_grade IN ('C', 'D')),
+  downgraded_ns   INTEGER CHECK (downgraded_ns IS NULL OR downgraded_ns >= first_seen_ns),
+  CHECK ((last_grade IS NULL) = (downgraded_ns IS NULL)),
   PRIMARY KEY (session, market, symbol, strategy)
 ) STRICT;
 

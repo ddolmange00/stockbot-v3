@@ -14,28 +14,28 @@
 //!
 //! # The stages
 //!
-//! `NONE` < `CANDIDATE` < `WATCH` < `ENTRY` < `HELD`, the deepest any of the instrument's runner
-//! candidates reached in the session (its market-local date `S`), read from each `--runtime-state`
-//! directory's `runtime.sqlite` (read-only):
+//! `NONE` < `CANDIDATE` < `WATCH` < `ENTRY` < `HELD`, the deepest the runner got with the
+//! instrument in the session (its market-local date `S`), read from the day's records of each
+//! `--runtime-state` directory's `runtime.sqlite` (generation 29, read-only; FIX-1025 B6 — the
+//! candidate registry keeps only the live day, so the permanent records are the ones read):
 //!
 //! | stage | rule |
 //! |---|---|
-//! | `CANDIDATE` | a `candidate_record` alive in `S`: created by `S`'s end, not ended before its start |
-//! | `WATCH` | such a candidate whose scenario was ready (`record_json.ready_at_ns`) by `S`'s end |
-//! | `ENTRY` | an `ENTRY_PM_INTENT` tape link (`entry:` / `starter-entry:<candidate>@<ns>`) inside `S` |
-//! | `HELD` | an entry before `S`'s start whose candidate is `ACTIVE` or ended `LOT_CLOSED` at or after `S`'s start — the lot was open when the session opened (the entry decision's instant stands for the fill's: fills live in `execution.sqlite`, not read here) |
+//! | `CANDIDATE` | a C or D name of `S` (`candidate_day_names`), or an A/B row of `S` without a scenario |
+//! | `WATCH` | an A/B row of `S` (`candidate_day`) with its scenario — watched for its trigger |
+//! | `ENTRY` | a lot entered inside `S`: an `ENTRY` `lot_note`, or a `position_state` lot whose id's entry instant (`…@<ns>#<account>`) is inside `S` |
+//! | `HELD` | a lot entered before `S`'s start and not closed before it: an `ENTRY` note without an `EXIT` note before the start, or a `position_state` lot still `OPEN` |
 //!
 //! # The cause (below `ENTRY` only)
 //!
 //! | `cause_source` | when | `cause_code` |
 //! |---|---|---|
-//! | `NO_TRADE` | a candidate that got no further | its last `no_trade_reason.reason` by `S`'s end (`record_json.missing_condition` the detail); none = `NO_REFUSAL_RECORDED` — refusal rows are written only when the code changes, so the last one by the end is the one standing |
-//! | `RUNNER_OBSERVATION` | no candidate, a `runner_observations.v1` row of the instrument | `OUTSIDE_UNIVERSE:<code>` (`UNIVERSE_EXCLUDED`, or a ranking line outside the universe), `NOT_IN_FEEDS` (`NOT_IN_DAILY_FEED`) |
-//! | `SETUP_SCAN` | no candidate, no such row | the setup verdict on the bars before `S` (below) |
-//! | `RUNNER_NOT_RUNNING` | the runner left no trace in `S` (no candidate, refusal, entry or observation of the market that day) | — the session is out of the capture rate's denominator |
-//! | `RUNTIME_UNREADABLE` | no `runtime.sqlite` could be read | its status |
-//!
-//! An observation row's absence is not a fact: only a row that exists names a universe cause.
+//! | `DAY_RECORD` | a C/D name | `GRADE_NOT_ADMITTED:<grade>` — only A and B are traded |
+//! | `DAY_RECORD` | an A/B row that fell to C/D later in `S` | `GRADE_DROPPED:<grade>` |
+//! | `DAY_RECORD` | an A/B row that stayed A/B | `AB_NOT_ENTERED` — why it did not enter is not recorded (no refusal ledger since generation 29) |
+//! | `SETUP_SCAN` | not a candidate of `S` | the setup verdict on the bars before `S` (below) |
+//! | `RUNNER_NOT_RUNNING` | the runner left no record of the market in `S` (no candidate row or name, no entry note) | — the session is out of the capture rate's denominator |
+//! | `RUNTIME_UNREADABLE` | no `runtime.sqlite` could be read (or one without the day's records: `NOT_READY`) | its status |
 //!
 //! # The setup verdict (point in time)
 //!
@@ -55,18 +55,12 @@
 //! The rows are a measurement, never a runner input.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use arrow::array::{
-    Array, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch, StringArray,
-};
-use arrow::ipc::reader::StreamReader;
+use arrow::array::{BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch, StringArray};
 use chrono::{Duration, NaiveDate, TimeZone};
 use chrono_tz::Tz;
 use rusqlite::{Connection, OpenFlags, params};
-use serde_json::Value;
 use stock_data::screen::setups::{self, SetupMiss};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
@@ -86,7 +80,7 @@ use crate::table::{Cell, Table, column, opt_f64, opt_i64, opt_str};
 use crate::time::{date_label, date_of, date32, market_tz, session_date};
 
 /// The producer's rule (bump with any change of a threshold, a stage or a cause rule).
-pub const CAPTURE_RULE: &str = "mover-capture.2026-10-14.1";
+pub const CAPTURE_RULE: &str = "mover-capture.2026-10-25.1";
 /// A KR mover: the close at least this much over the previous session's, % `[U]`.
 pub const KR_THRESHOLD_PCT: f64 = 15.0;
 /// A US mover, % `[U]`.
@@ -97,16 +91,12 @@ pub const KR_LIMIT_PCT: f64 = 30.5;
 const SCAN_MONTHS: usize = 16;
 /// Calendar days of D1 read before the session for its previous close (holidays included).
 const PREVIOUS_CLOSE_DAYS: i64 = 21;
-/// The runner's observation files (`stock-host` `runner_observations`).
-const OBSERVATIONS_DIR: &str = "runner_observations";
-const OBSERVATIONS_EXT: &str = "arrows";
-const OBSERVATIONS_SCHEMA: &str = "runner_observations.v1";
-/// The runner's lifecycle tables this reads.
+/// The runner's tables this reads: the day's records and the lots.
 const RUNTIME_TABLES: [&str; 4] = [
-    "candidate_record",
-    "decision_tape_link",
-    "no_trade_reason",
-    "no_trade_record",
+    "candidate_day",
+    "candidate_day_names",
+    "lot_note",
+    "position_state",
 ];
 
 /// How far the runner got with a mover in its session (module doc, "The stages").
@@ -179,15 +169,15 @@ pub struct CaptureRow {
     pub first_rank_list: Option<String>,
     /// The deepest stage.
     pub stage: Stage,
-    /// The candidate that went deepest.
+    /// The A/B row that went deepest, `<runner instrument>:<strategy>` (none for a C/D name).
     pub candidate_id: Option<String>,
-    /// Its creation.
+    /// Its first write in the session (the batch's).
     pub candidate_at_ns: Option<i64>,
-    /// Its scenario's readiness.
+    /// Its scenario's first write in the session.
     pub watch_at_ns: Option<i64>,
-    /// The entry decision in the session.
+    /// The entry in the session.
     pub entry_at_ns: Option<i64>,
-    /// That entry's tape link.
+    /// That entry's lot.
     pub entry_intent: Option<String>,
     /// The lot held when the session opened.
     pub held_lot: Option<String>,
@@ -231,8 +221,6 @@ pub struct CaptureRun {
     pub lanes: usize,
     /// The runtime directories' status (`<dir>: OK|MISSING|NOT_READY|UNREADABLE …`).
     pub runtime_status: Vec<String>,
-    /// The observation files read (and the unreadable ones).
-    pub observation_files: Vec<String>,
 }
 
 // ── the session ─────────────────────────────────────────────────────────────
@@ -385,58 +373,56 @@ fn first_ranked(
 
 // ── the runtime ─────────────────────────────────────────────────────────────
 
+/// One A/B row of the session (`candidate_day`).
 #[derive(Clone, Debug)]
 struct CandidateFact {
+    /// `<runner instrument>:<strategy>`.
     candidate_id: String,
     runner_instrument: String,
-    created_at_ns: i64,
-    ended_at_ns: Option<i64>,
-    terminal: Option<String>,
-    entry_state: Option<String>,
-    ready_at_ns: Option<i64>,
+    first_seen_ns: i64,
+    /// The row carries a scenario.
+    scenario: bool,
+    /// The grade it fell to later in the session, if it did.
+    dropped_to: Option<String>,
 }
 
+/// One lot entered: its id, its entry instant, and when it closed (if it did).
 #[derive(Clone, Debug)]
-struct EntryFact {
-    candidate_id: String,
-    at_ns: i64,
-    link_id: String,
-}
-
-#[derive(Clone, Debug)]
-struct RefusalFact {
-    candidate_id: String,
-    decided_at_ns: i64,
-    reason: String,
-    detail: Option<String>,
+struct LotFact {
+    lot_id: String,
+    runner_instrument: String,
+    entered_at_ns: i64,
+    /// The lot is still open (`position_state` OPEN) — open at any session after its entry.
+    open_now: bool,
+    /// Its EXIT note, if any.
+    closed_at_ns: Option<i64>,
 }
 
 #[derive(Default)]
 struct RuntimeFacts {
-    /// Ticker → its candidates.
+    /// Ticker → its A/B rows of the session.
     candidates: HashMap<String, Vec<CandidateFact>>,
-    entries: Vec<EntryFact>,
-    refusals: Vec<RefusalFact>,
-    /// A candidate, refusal or entry of the market inside the session.
+    /// Ticker → its C/D grade of the session (the lower one when it is in both lists).
+    names: HashMap<String, String>,
+    /// Ticker → its lots.
+    lots: HashMap<String, Vec<LotFact>>,
+    /// A candidate row or name of the market for the session, or an entry note inside it.
     seen: bool,
     status: Vec<String>,
     read: usize,
 }
 
-/// `<candidate>@<ns>` of an `ENTRY_PM_INTENT` link id (`ENTRY_PM_INTENT:entry:<cand>@<ns>…`).
-fn entry_of_link(link_id: &str) -> Option<(String, i64)> {
-    let id = link_id.strip_prefix("ENTRY_PM_INTENT:")?;
-    let rest = id
-        .strip_prefix("starter-entry:")
-        .or_else(|| id.strip_prefix("entry:"))?;
-    let (candidate, tail) = rest.rsplit_once('@')?;
-    let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-    Some((candidate.to_owned(), digits.parse().ok()?))
+/// The entry instant a runner lot id carries: `lot:…@<ns>#<account>` (`lot:starter:…` alike).
+fn entry_of_lot(lot_id: &str) -> Option<i64> {
+    let head = lot_id.split_once('#').map_or(lot_id, |(head, _)| head);
+    let (_, tail) = head.rsplit_once('@')?;
+    tail.parse().ok()
 }
 
 fn read_runtime(
     dirs: &[PathBuf],
     market: &str,
+    session: &str,
     movers: &BTreeSet<String>,
     window: (i64, i64),
 ) -> RuntimeFacts {
@@ -447,7 +433,7 @@ fn read_runtime(
             facts.status.push(format!("{}: MISSING", dir.display()));
             continue;
         }
-        match read_one(&db, market, movers, window, &mut facts) {
+        match read_one(&db, market, session, movers, window, &mut facts) {
             Ok(()) => {
                 facts.read += 1;
                 facts.status.push(format!("{}: OK", dir.display()));
@@ -461,6 +447,7 @@ fn read_runtime(
 fn read_one(
     db: &Path,
     market: &str,
+    session: &str,
     movers: &BTreeSet<String>,
     (start, end): (i64, i64),
     facts: &mut RuntimeFacts,
@@ -484,17 +471,105 @@ fn read_one(
             return Err(format!("NOT_READY (no {table})"));
         }
     }
-    let venue_market = |instrument: &str| -> bool {
-        // The runner's ids carry the venue; KR = KRX, every other venue is US.
-        let venue = instrument.split_once(':').map_or("", |(venue, _)| venue);
-        (venue == "KRX") == (market == "KR")
-    };
     let sql = |e: rusqlite::Error| format!("UNREADABLE {e}");
-    // Candidates.
+    // The session's A/B rows.
     let mut stmt = conn
         .prepare(
-            "SELECT candidate_id, instrument_id, created_at_ns, ended_at_ns, terminal_reason, \
-             entry_state, record_json FROM candidate_record",
+            "SELECT symbol, strategy, first_seen_ns, scenario_json IS NOT NULL, last_grade \
+             FROM candidate_day WHERE market = ?1 AND session = ?2",
+        )
+        .map_err(sql)?;
+    let rows = stmt
+        .query_map(params![market, session], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, bool>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })
+        .map_err(sql)?;
+    for row in rows {
+        let (symbol, strategy, first_seen_ns, scenario, dropped_to) = row.map_err(sql)?;
+        facts.seen = true;
+        let ticker = ticker_of(&symbol);
+        if !movers.contains(&ticker) {
+            continue;
+        }
+        facts
+            .candidates
+            .entry(ticker)
+            .or_default()
+            .push(CandidateFact {
+                candidate_id: format!("{symbol}:{strategy}"),
+                runner_instrument: symbol,
+                first_seen_ns,
+                scenario,
+                dropped_to,
+            });
+    }
+    // The session's C/D names (D read after C, so a name in both keeps the lower grade).
+    let mut stmt = conn
+        .prepare(
+            "SELECT names.grade, symbol.value FROM candidate_day_names AS names \
+             JOIN json_each(names.symbols_json) AS symbol \
+             WHERE names.market = ?1 AND names.session = ?2 ORDER BY names.grade",
+        )
+        .map_err(sql)?;
+    let rows = stmt
+        .query_map(params![market, session], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(sql)?;
+    for row in rows {
+        let (grade, symbol) = row.map_err(sql)?;
+        facts.seen = true;
+        let ticker = ticker_of(&symbol);
+        if movers.contains(&ticker) {
+            facts.names.insert(ticker, grade);
+        }
+    }
+    // The lots: entry and exit notes of the market, then the lot rows (lots entered before the
+    // notes existed, and whether a lot is open now).
+    let mut stmt = conn
+        .prepare(
+            "SELECT lot_id, symbol, kind, at_ns FROM lot_note \
+             WHERE market = ?1 AND kind IN ('ENTRY', 'EXIT') ORDER BY at_ns",
+        )
+        .map_err(sql)?;
+    let rows = stmt
+        .query_map(params![market], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(sql)?;
+    let mut lots: BTreeMap<String, LotFact> = BTreeMap::new();
+    for row in rows {
+        let (lot_id, symbol, kind, at_ns) = row.map_err(sql)?;
+        if kind == "ENTRY" && (start..end).contains(&at_ns) {
+            facts.seen = true;
+        }
+        let lot = lots.entry(lot_id.clone()).or_insert_with(|| LotFact {
+            lot_id,
+            runner_instrument: symbol,
+            entered_at_ns: at_ns,
+            open_now: false,
+            closed_at_ns: None,
+        });
+        match kind.as_str() {
+            "ENTRY" => lot.entered_at_ns = lot.entered_at_ns.min(at_ns),
+            _ => lot.closed_at_ns = Some(lot.closed_at_ns.map_or(at_ns, |c| c.min(at_ns))),
+        }
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT lot_id, instrument_id, json_extract(state_json, '$.phase') = 'OPEN' \
+             FROM position_state",
         )
         .map_err(sql)?;
     let rows = stmt
@@ -502,276 +577,43 @@ fn read_one(
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, Option<i64>>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, String>(6)?,
+                row.get::<_, Option<bool>>(2)?,
             ))
         })
         .map_err(sql)?;
-    let mut ids_of_movers: BTreeSet<String> = BTreeSet::new();
     for row in rows {
-        let (candidate_id, instrument, created, ended, terminal, entry_state, record) =
-            row.map_err(sql)?;
-        if !venue_market(&instrument) {
+        let (lot_id, instrument, open) = row.map_err(sql)?;
+        // A lot row names no market; the movers of this market are the filter (a KR code and a
+        // US ticker never coincide).
+        if !movers.contains(&ticker_of(&instrument)) {
             continue;
         }
-        if (start..end).contains(&created) {
-            facts.seen = true;
-        }
-        let ticker = ticker_of(&instrument);
-        if !movers.contains(&ticker) {
+        let open = open.unwrap_or(false);
+        if let Some(lot) = lots.get_mut(&lot_id) {
+            lot.open_now = open;
             continue;
         }
-        let ready_at_ns = serde_json::from_str::<Value>(&record)
-            .ok()
-            .and_then(|doc| doc.get("ready_at_ns").and_then(Value::as_i64));
-        ids_of_movers.insert(candidate_id.clone());
-        facts
-            .candidates
-            .entry(ticker)
-            .or_default()
-            .push(CandidateFact {
-                candidate_id,
+        let Some(entered_at_ns) = entry_of_lot(&lot_id) else {
+            continue;
+        };
+        lots.insert(
+            lot_id.clone(),
+            LotFact {
+                lot_id,
                 runner_instrument: instrument,
-                created_at_ns: created,
-                ended_at_ns: ended,
-                terminal,
-                entry_state,
-                ready_at_ns,
-            });
+                entered_at_ns,
+                open_now: open,
+                closed_at_ns: None,
+            },
+        );
     }
-    // Entries.
-    let mut stmt = conn
-        .prepare("SELECT link_id FROM decision_tape_link WHERE kind = 'ENTRY_PM_INTENT'")
-        .map_err(sql)?;
-    let rows = stmt
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(sql)?;
-    for row in rows {
-        let link_id = row.map_err(sql)?;
-        let Some((candidate_id, at_ns)) = entry_of_link(&link_id) else {
-            continue;
-        };
-        let instrument = candidate_id
-            .split(':')
-            .take(2)
-            .collect::<Vec<_>>()
-            .join(":");
-        if venue_market(&instrument) && (start..end).contains(&at_ns) {
-            facts.seen = true;
+    for lot in lots.into_values() {
+        let ticker = ticker_of(&lot.runner_instrument);
+        if movers.contains(&ticker) {
+            facts.lots.entry(ticker).or_default().push(lot);
         }
-        if ids_of_movers.contains(&candidate_id) {
-            facts.entries.push(EntryFact {
-                candidate_id,
-                at_ns,
-                link_id,
-            });
-        }
-    }
-    // Refusals by the session's end.
-    let mut stmt = conn
-        .prepare(
-            "SELECT r.candidate_id, r.decided_at_ns, r.reason, n.record_json \
-             FROM no_trade_reason r JOIN no_trade_record n \
-             ON n.candidate_id = r.candidate_id AND n.decided_at_ns = r.decided_at_ns \
-             WHERE r.decided_at_ns < ?1 ORDER BY r.decided_at_ns, r.ordinal",
-        )
-        .map_err(sql)?;
-    let rows = stmt
-        .query_map(params![end], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })
-        .map_err(sql)?;
-    for row in rows {
-        let (candidate_id, decided_at_ns, reason, record) = row.map_err(sql)?;
-        if decided_at_ns >= start {
-            let instrument = candidate_id
-                .split(':')
-                .take(2)
-                .collect::<Vec<_>>()
-                .join(":");
-            if venue_market(&instrument) {
-                facts.seen = true;
-            }
-        }
-        if !ids_of_movers.contains(&candidate_id) {
-            continue;
-        }
-        let detail = serde_json::from_str::<Value>(&record).ok().and_then(|doc| {
-            doc.get("missing_condition")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
-        facts.refusals.push(RefusalFact {
-            candidate_id,
-            decided_at_ns,
-            reason,
-            detail,
-        });
     }
     Ok(())
-}
-
-// ── the observations ────────────────────────────────────────────────────────
-
-#[derive(Clone, Debug)]
-struct Observation {
-    at_ns: i64,
-    kind: String,
-    code: Option<String>,
-    detail: Option<String>,
-}
-
-/// The universe observations of the movers around the session (`UNIVERSE_EXCLUDED` up to two
-/// days before — a discovery judges the previous bar —, `RANK_OUTSIDE_UNIVERSE` inside it), and
-/// whether any row of the market was written inside the session.
-fn read_observations(
-    dirs: &[PathBuf],
-    market: &str,
-    tz: Tz,
-    session: NaiveDate,
-    movers: &BTreeSet<String>,
-    (start, end): (i64, i64),
-    run: &mut CaptureRun,
-) -> (HashMap<String, Vec<Observation>>, bool) {
-    let mut out: HashMap<String, Vec<Observation>> = HashMap::new();
-    let mut seen = false;
-    let early = start - 2 * 86_400_000_000_000;
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir.join(OBSERVATIONS_DIR)) else {
-            continue;
-        };
-        let mut files: Vec<PathBuf> = entries
-            .filter_map(std::result::Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == OBSERVATIONS_EXT))
-            .filter(|path| {
-                // The file date is KST; the session's rows lie within a day either side.
-                path.file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .and_then(|stem| stem.split('_').next())
-                    .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
-                    .is_some_and(|date| {
-                        date >= session - Duration::days(2) && date <= session + Duration::days(1)
-                    })
-            })
-            .collect();
-        files.sort();
-        for path in files {
-            let read = read_observation_file(&path).and_then(|batches| {
-                batches.iter().try_for_each(|batch| {
-                    collect_observations(
-                        batch,
-                        market,
-                        tz,
-                        session,
-                        movers,
-                        (early, start, end),
-                        &mut out,
-                        &mut seen,
-                    )
-                    .map_err(|e| e.to_string())
-                })
-            });
-            run.observation_files.push(match read {
-                Ok(()) => path.display().to_string(),
-                Err(why) => format!("{}: UNREADABLE {why}", path.display()),
-            });
-        }
-    }
-    (out, seen)
-}
-
-/// Every complete batch of one observation file (a crash's partial tail is ignored).
-fn read_observation_file(path: &Path) -> std::result::Result<Vec<RecordBatch>, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let reader = StreamReader::try_new(BufReader::new(file), None).map_err(|e| e.to_string())?;
-    if reader.schema().metadata().get("schema").map(String::as_str) != Some(OBSERVATIONS_SCHEMA) {
-        return Err(format!("not {OBSERVATIONS_SCHEMA}"));
-    }
-    let mut out = Vec::new();
-    for batch in reader {
-        match batch {
-            Ok(batch) => out.push(batch),
-            Err(_) => break,
-        }
-    }
-    Ok(out)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_observations(
-    batch: &RecordBatch,
-    market: &str,
-    tz: Tz,
-    session: NaiveDate,
-    movers: &BTreeSet<String>,
-    (early, start, end): (i64, i64, i64),
-    out: &mut HashMap<String, Vec<Observation>>,
-    seen: &mut bool,
-) -> Result<()> {
-    let at = column::<Int64Array>(batch, "at_ns")?;
-    let markets = column::<StringArray>(batch, "market")?;
-    let kinds = column::<StringArray>(batch, "kind")?;
-    let instruments = column::<StringArray>(batch, "instrument")?;
-    let codes = column::<StringArray>(batch, "code")?;
-    let details = column::<StringArray>(batch, "detail")?;
-    for i in 0..batch.num_rows() {
-        if markets.is_null(i) || markets.value(i) != market {
-            continue;
-        }
-        let at_ns = at.value(i);
-        if (start..end).contains(&at_ns)
-            && session_date(tz, at_ns).is_some_and(|day| day == session)
-        {
-            *seen = true;
-        }
-        let kind = kinds.value(i);
-        let within = match kind {
-            "UNIVERSE_EXCLUDED" => (early..end).contains(&at_ns),
-            "RANK_OUTSIDE_UNIVERSE" => (start..end).contains(&at_ns),
-            _ => false,
-        };
-        if !within || instruments.is_null(i) {
-            continue;
-        }
-        let ticker = ticker_of(instruments.value(i));
-        if !movers.contains(&ticker) {
-            continue;
-        }
-        out.entry(ticker).or_default().push(Observation {
-            at_ns,
-            kind: kind.to_owned(),
-            code: (!codes.is_null(i)).then(|| codes.value(i).to_owned()),
-            detail: (!details.is_null(i)).then(|| details.value(i).to_owned()),
-        });
-    }
-    Ok(())
-}
-
-/// The universe cause of the latest observation (module doc, "The cause").
-fn observation_cause(observations: &[Observation]) -> Option<(String, Option<String>)> {
-    let latest = observations.iter().max_by_key(|o| o.at_ns)?;
-    let code = latest.code.as_deref().unwrap_or("");
-    let cause = match latest.kind.as_str() {
-        "RANK_OUTSIDE_UNIVERSE" if code == "NOT_IN_DAILY_FEED" => "NOT_IN_FEEDS".to_owned(),
-        _ => {
-            let head = code.split(':').next().unwrap_or("");
-            if head.is_empty() {
-                format!("OUTSIDE_UNIVERSE:{}", latest.kind)
-            } else {
-                format!("OUTSIDE_UNIVERSE:{head}")
-            }
-        }
-    };
-    Some((cause, latest.detail.clone()))
 }
 
 // ── the setup verdict ───────────────────────────────────────────────────────
@@ -950,11 +792,9 @@ pub fn run(
     let movers = movers(canonical, market, day, now_ns, threshold, &mut run)?;
     let ids: BTreeSet<String> = movers.keys().cloned().collect();
     let ranked = first_ranked(canonical, market, day)?;
-    let facts = read_runtime(state_dirs, code, &ids, window);
-    let (observations, observed_session) =
-        read_observations(state_dirs, code, tz, day, &ids, window, &mut run);
+    let facts = read_runtime(state_dirs, code, &date_label(session), &ids, window);
     run.runtime_status.clone_from(&facts.status);
-    let runner_seen = facts.seen || observed_session;
+    let runner_seen = facts.seen;
     let runtime_status = if facts.status.is_empty() {
         "NO_RUNTIME_STATE_GIVEN".to_owned()
     } else {
@@ -998,56 +838,53 @@ pub fn run(
             capture_rule: CAPTURE_RULE.to_owned(),
             computed_at_ns: now_ns,
         };
-        // The deepest stage over the instrument's candidates.
-        let mut best: Option<(Stage, &CandidateFact)> = None;
-        for candidate in facts.candidates.get(id).into_iter().flatten() {
-            let alive = candidate.created_at_ns < end
-                && candidate.ended_at_ns.is_none_or(|ended| ended >= start);
-            let entries: Vec<&EntryFact> = facts
-                .entries
-                .iter()
-                .filter(|entry| entry.candidate_id == candidate.candidate_id)
-                .collect();
-            let held = entries.iter().find(|entry| {
-                entry.at_ns < start
-                    && match candidate.terminal.as_deref() {
-                        None => candidate.entry_state.as_deref() == Some("ACTIVE"),
-                        Some("LOT_CLOSED") => candidate.ended_at_ns.is_some_and(|e| e >= start),
-                        Some(_) => false,
-                    }
-            });
-            let entered = entries
-                .iter()
-                .find(|entry| (start..end).contains(&entry.at_ns));
-            let stage = if held.is_some() {
-                Stage::Held
-            } else if entered.is_some() {
-                Stage::Entry
-            } else if alive && candidate.ready_at_ns.is_some_and(|ready| ready < end) {
+        let lots = facts.lots.get(id).map_or(&[][..], Vec::as_slice);
+        let held = lots
+            .iter()
+            .filter(|lot| {
+                lot.entered_at_ns < start
+                    && (lot.open_now || lot.closed_at_ns.is_some_and(|closed| closed >= start))
+            })
+            .min_by_key(|lot| lot.entered_at_ns);
+        let entered = lots
+            .iter()
+            .filter(|lot| (start..end).contains(&lot.entered_at_ns))
+            .min_by_key(|lot| lot.entered_at_ns);
+        // The A/B row that went deepest: one with a scenario before one without.
+        let candidate = facts
+            .candidates
+            .get(id)
+            .and_then(|rows| rows.iter().max_by_key(|c| (c.scenario, -c.first_seen_ns)));
+        if let Some(lot) = held {
+            row.stage = Stage::Held;
+            row.runner_instrument = Some(lot.runner_instrument.clone());
+            row.held_lot = Some(lot.lot_id.clone());
+            row.held_since_ns = Some(lot.entered_at_ns);
+        } else if let Some(lot) = entered {
+            row.stage = Stage::Entry;
+            row.runner_instrument = Some(lot.runner_instrument.clone());
+            row.entry_at_ns = Some(lot.entered_at_ns);
+            row.entry_intent = Some(lot.lot_id.clone());
+        } else if let Some(candidate) = candidate {
+            row.stage = if candidate.scenario {
                 Stage::Watch
-            } else if alive {
-                Stage::Candidate
             } else {
-                Stage::None
+                Stage::Candidate
             };
-            if stage > best.map_or(Stage::None, |(held, _)| held) {
-                best = Some((stage, candidate));
-                row.held_lot = held.map(|entry| held_lot_of(&entry.link_id, entry));
-                row.held_since_ns = held.map(|entry| entry.at_ns);
-                row.entry_at_ns = entered.map(|entry| entry.at_ns);
-                row.entry_intent = entered.map(|entry| entry.link_id.clone());
-            }
+        } else if facts.names.contains_key(id) {
+            row.stage = Stage::Candidate;
         }
-        if let Some((stage, candidate)) = best {
-            row.stage = stage;
-            row.runner_instrument = Some(candidate.runner_instrument.clone());
+        if let Some(candidate) = candidate {
+            if row.runner_instrument.is_none() {
+                row.runner_instrument = Some(candidate.runner_instrument.clone());
+            }
             row.candidate_id = Some(candidate.candidate_id.clone());
-            row.candidate_at_ns = Some(candidate.created_at_ns);
-            row.watch_at_ns = candidate.ready_at_ns.filter(|_| stage >= Stage::Watch);
+            row.candidate_at_ns = Some(candidate.first_seen_ns);
+            row.watch_at_ns = candidate.scenario.then_some(candidate.first_seen_ns);
         }
         rows.push(row);
     }
-    // The setup verdict for every mover the runner had no live candidate of in the session.
+    // The setup verdict for every mover the runner had no candidate of in the session.
     let without: BTreeSet<String> = rows
         .iter()
         .filter(|row| row.stage == Stage::None)
@@ -1065,6 +902,10 @@ pub fn run(
             run.rows.push(row);
             continue;
         }
+        let candidate = facts
+            .candidates
+            .get(&id)
+            .and_then(|rows| rows.iter().max_by_key(|c| (c.scenario, -c.first_seen_ns)));
         if facts.read == 0 {
             row.cause_source = Some("RUNTIME_UNREADABLE".to_owned());
             row.cause_code = Some("RUNTIME_UNREADABLE".to_owned());
@@ -1073,39 +914,30 @@ pub fn run(
             row.cause_source = Some("RUNNER_NOT_RUNNING".to_owned());
             row.cause_code = Some("RUNNER_NOT_RUNNING".to_owned());
             row.cause_detail = Some(format!(
-                "{} 에 러너의 후보·거부·진입·관측 기록이 없음",
+                "{} 에 그 시장의 후보·진입 기록이 없음",
                 date_label(session)
             ));
-        } else if let Some(candidate) = &row.candidate_id {
-            let last = facts
-                .refusals
-                .iter()
-                .filter(|refusal| &refusal.candidate_id == candidate)
-                .max_by_key(|refusal| refusal.decided_at_ns);
-            row.cause_source = Some("NO_TRADE".to_owned());
-            match last {
-                Some(refusal) => {
-                    row.cause_code = Some(refusal.reason.clone());
-                    row.cause_detail = refusal.detail.clone();
+        } else if let Some(candidate) = candidate {
+            row.cause_source = Some("DAY_RECORD".to_owned());
+            match &candidate.dropped_to {
+                Some(grade) => {
+                    row.cause_code = Some(format!("GRADE_DROPPED:{grade}"));
+                    row.cause_detail = Some(format!("A·B 후보였다가 그날 {grade} 등급으로 내려감"));
                 }
                 None => {
-                    row.cause_code = Some("NO_REFUSAL_RECORDED".to_owned());
+                    row.cause_code = Some("AB_NOT_ENTERED".to_owned());
                     row.cause_detail = Some(
-                        "후보였지만 그날까지 거부 기록 없음(거부 행은 사유가 바뀔 때만 쓰임)"
+                        "A·B 후보였지만 그날 진입 없음(진입하지 않은 이유는 기록하지 않음)"
                             .to_owned(),
                     );
                 }
             }
-        } else if let Some((cause, detail)) = observations
-            .get(&id)
-            .and_then(|observations| observation_cause(observations))
-        {
-            row.cause_source = Some("RUNNER_OBSERVATION".to_owned());
-            row.cause_code = Some(cause);
-            row.cause_detail = detail;
+        } else if let Some(grade) = facts.names.get(&id) {
+            row.cause_source = Some("DAY_RECORD".to_owned());
+            row.cause_code = Some(format!("GRADE_NOT_ADMITTED:{grade}"));
+            row.cause_detail = Some(format!("{grade} 등급 후보 — A·B 만 매매"));
         }
-        // The setup verdict without a live candidate (also beside a universe or not-running
-        // cause).
+        // The setup verdict without a candidate (also beside a not-running cause).
         if row.stage == Stage::None
             && let Some(verdict) = verdicts.get(&id)
         {
@@ -1123,15 +955,6 @@ pub fn run(
         run.rows.push(row);
     }
     Ok(run)
-}
-
-/// The lot an entry link opened: `lot:<candidate>@<ns>`, a starter's `lot:starter:…`.
-fn held_lot_of(link_id: &str, entry: &EntryFact) -> String {
-    if link_id.contains(":starter-entry:") {
-        format!("lot:starter:{}@{}", entry.candidate_id, entry.at_ns)
-    } else {
-        format!("lot:{}@{}", entry.candidate_id, entry.at_ns)
-    }
 }
 
 // ── the lake ────────────────────────────────────────────────────────────────
@@ -1438,55 +1261,21 @@ mod tests {
     }
 
     #[test]
-    fn runner_ids_and_entry_links_read_back_to_the_lake_ticker() {
+    fn runner_ids_and_lot_ids_read_back_to_the_lake_ticker_and_the_entry() {
         assert_eq!(ticker_of("KRX:005930"), "005930");
         assert_eq!(ticker_of("XNYS:BRK/B"), "BRK.B");
         assert_eq!(ticker_of("AAPL"), "AAPL");
         assert_eq!(
-            entry_of_link(
-                "ENTRY_PM_INTENT:entry:KRX:005930:S04@1.6.0:A:DAYS:1@1790037001000000000"
+            entry_of_lot(
+                "lot:starter:TNL:S04_SWING_BREAKOUT@1.8.0:D1_SETUP_A6_DONCHIAN_20_T2:DAYS:1@1792604428795396900#US-PAPER-1"
             ),
-            Some((
-                "KRX:005930:S04@1.6.0:A:DAYS:1".to_owned(),
-                1_790_037_001_000_000_000
-            ))
+            Some(1_792_604_428_795_396_900)
         );
         assert_eq!(
-            entry_of_link(
-                "ENTRY_PM_INTENT:starter-entry:KRX:005930:S04@1.6.0:A:DAYS:1@1790036101000000000"
-            )
-            .map(|(_, at)| at),
-            Some(1_790_036_101_000_000_000)
+            entry_of_lot("lot:068270:HUMAN_MANUAL@1.0.0:CMD-adopt_1:DAYS:1@1792554168000000000"),
+            Some(1_792_554_168_000_000_000)
         );
-        assert_eq!(entry_of_link("CAPITAL_DECISION:capital:x@1"), None);
-    }
-
-    #[test]
-    fn the_latest_observation_names_the_universe_cause() {
-        let obs = |at: i64, kind: &str, code: &str| Observation {
-            at_ns: at,
-            kind: kind.to_owned(),
-            code: Some(code.to_owned()),
-            detail: Some("d".to_owned()),
-        };
-        assert_eq!(
-            observation_cause(&[
-                obs(1, "UNIVERSE_EXCLUDED", "BELOW_MARKET_CAP"),
-                obs(2, "RANK_OUTSIDE_UNIVERSE", "NOT_IN_DAILY_FEED"),
-            ])
-            .map(|(cause, _)| cause),
-            Some("NOT_IN_FEEDS".to_owned())
-        );
-        assert_eq!(
-            observation_cause(&[obs(
-                5,
-                "RANK_OUTSIDE_UNIVERSE",
-                "NOT_IN_DEPLOYED_UNIVERSE:2026-10"
-            )])
-            .map(|(cause, _)| cause),
-            Some("OUTSIDE_UNIVERSE:NOT_IN_DEPLOYED_UNIVERSE".to_owned())
-        );
-        assert_eq!(observation_cause(&[]), None);
+        assert_eq!(entry_of_lot("lot:no-instant#KR-PAPER-1"), None);
     }
 
     #[test]
@@ -1512,9 +1301,9 @@ mod tests {
             entry_intent: None,
             held_lot: None,
             held_since_ns: None,
-            cause_code: Some("SAFETY_DENY".into()),
-            cause_detail: Some("STOP_TOO_WIDE".into()),
-            cause_source: Some("NO_TRADE".into()),
+            cause_code: Some("AB_NOT_ENTERED".into()),
+            cause_detail: Some("x".into()),
+            cause_source: Some("DAY_RECORD".into()),
             setup_verdict: None,
             nearest_setup: None,
             nearest_timing: None,

@@ -124,7 +124,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 - `runtime_sid` 는 `C:\stock\etc\deploy.toml [identities]` 값이다(비밀 아님).
 - 확인할 것:
   - 요약 `ok = true`;
-  - stack.log 의 `PAPER_VENUE_STATUS`(state·order_capability·degraded);
+  - `C:\stock\state\paper-execd\paper_venue_status.json` 의 계좌마다(국장·미장) state·order_capability·degraded(로그 줄 `PAPER_VENUE_STATUS` 는 상태가 바뀔 때만 찍힌다);
   - `C:\stock\state\paper_account_status.json` 의 KR-PAPER-1;
   - `SHADOW_EXECD_STATE` 적체가 풀렸는지.
 - 중단되면 스크립트가 "Resume with -Step <next>" 를 찍는다. 러너가 SERVING 뒤면 그 다음 단계부터 이어 간다. stop 이 300 s 안에 안 끝나면 아무것도 띄우지 말고 리드 판단을 기다린다.

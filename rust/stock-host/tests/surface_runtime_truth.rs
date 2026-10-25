@@ -34,7 +34,7 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Money;
 use stock_domain::scenario::Horizon;
 use stock_execution::{LotId, OrderEvent};
-use stock_host::execution::{CrashPoint, PositionCommit, RunLink, RunOpening, TickCommit};
+use stock_host::execution::{CrashPoint, PositionCommit, TickCommit};
 use stock_host::surface_http::briefing::NameIndex;
 use stock_host::surface_http::runtime::{self, RuntimeConfig, RuntimeRead};
 use stock_position::{
@@ -42,12 +42,10 @@ use stock_position::{
     ReservationClass, Side, Sleeve,
 };
 use stock_runtime::event::EventId;
-use stock_runtime::replay::ReplayMode;
-use stock_runtime::tape::{StepItem, StepKind, TapeLink};
+use stock_runtime::tape::{StepItem, StepKind};
 use world::*;
 
 const OPEN_KR: i64 = 100_000;
-const RUN: &str = "run:KR-ACCT-1:2023-11-15";
 /// The poll's clock (µs): one second after the world's instants, the same
 /// KST date (2023-11-15) as every fill.
 const NOW_US: i64 = BASE_NS / 1_000 + 1_000_000;
@@ -141,42 +139,13 @@ fn held_state() -> PositionState {
     .unwrap()
 }
 
-fn link(kind: StepKind, item: &str, seq: u64, parent: Option<&str>) -> RunLink {
-    let facts = if parent.is_none() {
-        vec![EventId::new(format!("fact-{item}")).unwrap()]
-    } else {
-        Vec::new()
-    };
-    RunLink {
-        run_id: RUN.into(),
-        link: TapeLink::new(
-            parent.map(str::to_string),
-            facts,
-            StepItem::new(kind, item, "c".repeat(64), ordering(seq), Vec::new()).unwrap(),
-        ),
-    }
-}
-
-/// One tick that opens the session's run and commits `state` and `sidecar` as the held position.
+/// One tick that commits `state` and `sidecar` as the held position.
 fn commit_position_with(world: &mut World, state: PositionState, sidecar: Value) {
-    let mut seq = world.runtime().runner_state().unwrap().issued_seq;
-    seq += 1;
-    let root = link(StepKind::CandidateTransition, "cand-held", seq, None);
-    let root_id = root.link.link_id.clone();
-    seq += 1;
-    let child = link(StepKind::ScenarioRevision, "scn-held", seq, Some(&root_id));
+    let seq = world.runtime().runner_state().unwrap().issued_seq;
     let now = world.tick();
     let tick = TickCommit {
         tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
         issued_seq: seq,
-        journal: vec![json!({"tick": RUN})],
-        runs: vec![RunOpening {
-            run_id: RUN.into(),
-            account_id: ACCOUNT_KR.into(),
-            replay_mode: ReplayMode::Shadow,
-            release_identity: "a".repeat(64),
-        }],
-        links: vec![root, child],
         positions: vec![PositionCommit {
             position_id: format!("{ACCOUNT_KR}:lot-1"),
             account_id: ACCOUNT_KR.into(),

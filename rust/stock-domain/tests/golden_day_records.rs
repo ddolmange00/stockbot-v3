@@ -35,7 +35,7 @@ impl Scratch {
     }
 
     fn open(&self) -> WriterConnection {
-        let ddl = format!("{}{}", sqlite::RUNTIME_DDL, sqlite::DAY_RECORDS_DDL);
+        let ddl = sqlite::RUNTIME_DDL.to_owned();
         sqlite::open_with_wal(
             &self.0,
             WriterId::StockRuntime,
@@ -195,6 +195,90 @@ fn a_candidate_row_is_written_once_and_rewritten_only_on_a_grade_or_scenario_cha
             .read(|conn| day_records::candidate_days(conn, "2026-10-26", "US"))
             .expect("rows")
             .is_empty()
+    );
+}
+
+/// A name that falls out of A/B keeps its row as judged, with the grade it fell
+/// to and the instant of the first fall; a further fall moves only the grade, a
+/// name never judged A/B has no row to mark, and a name graded A/B again is a
+/// rewrite that clears the drop. The reopen reads the same.
+#[test]
+fn a_candidate_that_falls_out_of_a_and_b_keeps_its_row_with_the_drop() {
+    let scratch = Scratch::new("dropped");
+    let mut writer = scratch.open();
+    let judged = candidate("005930", "A", 812_000);
+    let later = NOON_NS + 1_000;
+    let marks = writer
+        .write_transaction(|tx| {
+            day_records::write_candidate_day(tx, &judged, MORNING_NS)?;
+            let mark = |tx: &rusqlite::Transaction<'_>, symbol: &str, grade: &str, at_ns: i64| {
+                day_records::mark_candidate_dropped(
+                    tx,
+                    "2026-10-26",
+                    "KR",
+                    symbol,
+                    "S04",
+                    grade,
+                    at_ns,
+                )
+            };
+            Ok((
+                mark(tx, "005930", "C", NOON_NS)?,
+                mark(tx, "005930", "C", NOON_NS + 1)?,
+                mark(tx, "005930", "D", later)?,
+                mark(tx, "035720", "D", NOON_NS)?,
+            ))
+        })
+        .expect("marked");
+    assert_eq!(
+        marks,
+        (
+            Some(Written::Updated),
+            Some(Written::Unchanged),
+            Some(Written::Updated),
+            None
+        )
+    );
+    let refused = writer
+        .write_transaction(|tx| {
+            day_records::mark_candidate_dropped(tx, "2026-10-26", "KR", "005930", "S04", "B", later)
+        })
+        .expect_err("B is not a drop");
+    assert_eq!(invalid_field(refused), "candidate_day.last_grade");
+
+    drop(writer);
+    let mut writer = scratch.open();
+    let stored = writer
+        .read(|conn| day_records::candidate_days(conn, "2026-10-26", "KR"))
+        .expect("rows");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].row, judged, "the row stays as it was judged");
+    assert_eq!(
+        (
+            stored[0].updated_ns,
+            stored[0].last_grade.as_deref(),
+            stored[0].downgraded_ns
+        ),
+        (MORNING_NS, Some("D"), Some(NOON_NS))
+    );
+
+    // Graded A again with the same card: a new judgment, the drop cleared.
+    assert_eq!(
+        writer
+            .write_transaction(|tx| day_records::write_candidate_day(tx, &judged, later + 1))
+            .expect("re-graded"),
+        Written::Updated
+    );
+    let stored = writer
+        .read(|conn| day_records::candidate_days(conn, "2026-10-26", "KR"))
+        .expect("rows");
+    assert_eq!(
+        (
+            stored[0].updated_ns,
+            stored[0].last_grade.as_deref(),
+            stored[0].downgraded_ns
+        ),
+        (later + 1, None, None)
     );
 }
 

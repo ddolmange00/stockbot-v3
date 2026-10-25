@@ -36,7 +36,7 @@ param(
     # 데이터 작업(data-job.cmd)의 data/ — 작업 로그·DART 호출 원장·lake events.
     [string]$RepoData = 'C:\Users\ddolm\orca\stockbot-v3\data',
     [string]$DeskUrl = 'http://127.0.0.1:9120',
-    [int]$NoTradeMinutes = 30,
+    [int]$EntryMinutes = 30,
     # §5.4 '세대·패키지' 행의 기대: 13개 ACTIVE(2026-10-20 설치 세트 — stockctl packages list 그대로), RETIRED 없음.
     [string[]]$ExpectActive = @('HUMAN_MANUAL@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.4.0', 'S04_SWING_BREAKOUT@1.8.0',
         'S04_SWING_RETEST@1.3.0', 'S06_SWING_TREND_FOLLOW@1.4.0', 'S07_EVENT_GAP_FILL@1.2.0',
@@ -44,9 +44,13 @@ param(
         'S11_INTRADAY_MOMENTUM@1.1.0', 'S12_STRUCTURE_PULLBACK@1.1.0', 'S13_EARLY_UPTREND@1.0.0',
         'S14_ADVERSE_ABSORB@1.0.0'),
     [string[]]$ExpectRetired = @(),
-    # The release's generations (2026-10-20 first-hour check: runtime 28; execution 9).
-    [int]$ExpectRuntimeGen = 28,
-    [int]$ExpectExecGen = 9,
+    # FIX-1025 C6(c): older versions held NO_NEW beside their strategy's ACTIVE member while they
+    # still own open lots (stockctl packages list `held: true`); empty = none expected, any held
+    # version is still listed and must be NO_NEW.
+    [string[]]$ExpectHeld = @(),
+    # The release's generations (FIX-1025 release: runtime 29; execution 10 - plan/FIX-1025.md B7).
+    [int]$ExpectRuntimeGen = 29,
+    [int]$ExpectExecGen = 10,
     # 결과 사본 — 저장소 밖(실행이 저장소에 추적 안 된 파일을 남기지 않게).
     [string]$OutDir = 'C:\stock\tmp\shadow-first-hour',
     [switch]$NoSave
@@ -288,10 +292,21 @@ if ($gen.Ok) { $genRt = $gen.Value.'runtime.sqlite'; $genEx = $gen.Value.'execut
 $plist = Invoke-Native (Join-Path $Bin 'stockctl.exe') @('packages', 'list', $stateFwd)
 $pjson = $null; try { $pjson = ($plist.Text -split "`n" | Where-Object { $_ -match '^\s*\{' } | Select-Object -Last 1) | ConvertFrom-Json } catch { }
 $members = @{}
-if ($pjson -and $pjson.ok -and $pjson.active) { foreach ($mbr in $pjson.active.members) { $members[$mbr.strategy] = $mbr.state } }
+# FIX-1025 C6(c): an older version held NO_NEW beside its strategy's ACTIVE member keeps its open
+# lots on its own rules (`held: true` in packages list) - a version the revision keeps, not an extra member.
+$held = @{}
+if ($pjson -and $pjson.ok -and $pjson.active) {
+    foreach ($mbr in $pjson.active.members) {
+        if ($mbr.held) { $held[$mbr.strategy] = $mbr.state } else { $members[$mbr.strategy] = $mbr.state }
+    }
+}
 $missing = @()
 foreach ($a in $ExpectActive) { if ($members[$a] -ne 'ACTIVE') { $missing += "$a=$($members[$a])" } }
 foreach ($r in $ExpectRetired) { if ($members[$r] -ne 'RETIRED') { $missing += "$r=$($members[$r])" } }
+foreach ($h in $ExpectHeld) { if ($held[$h] -ne 'NO_NEW') { $missing += "$h=$($held[$h]) (NO_NEW 유지 기대)" } }
+# A held version is NO_NEW or it is wrong; one the caller did not name is listed, not counted as extra.
+foreach ($h in $held.Keys) { if ($held[$h] -ne 'NO_NEW') { $missing += "$h=$($held[$h]) (유지 버전은 NO_NEW)" } }
+$keptList = @($held.Keys | Sort-Object | ForEach-Object { "$_=$($held[$_])" })
 $extra = @($members.Keys | Where-Object { ($ExpectActive -notcontains $_) -and ($ExpectRetired -notcontains $_) } | ForEach-Object { "$_=$($members[$_])" })
 $superseded = $null; $activated = $null
 if (Test-Path -LiteralPath $deployLog) {
@@ -304,38 +319,50 @@ $label = (Select-String -LiteralPath $Operator -Pattern '^corporate_action_revis
 $labelValue = if ($label) { $label.Matches[0].Groups['v'].Value } else { '?' }
 $preO = (-not $started) -and ($genRt -lt $ExpectRuntimeGen)
 if ($preO) { $missing = @("(o 전 — packages list 는 세대 $ExpectRuntimeGen 에서만 읽는다)") }
-$m3 = '세대 runtime {0} · execution {1} · packages list exit {2}{3} · 누락/틀림 [{4}] · 추가 [{5}] · supersede {6} · activate {7} · 원장 라벨 {8}' -f `
+$m3 = '세대 runtime {0} · execution {1} · packages list exit {2}{3} · 누락/틀림 [{4}] · 추가 [{5}] · 보유 lot 관리 옛 버전 [{9}] · supersede {6} · activate {7} · 원장 라벨 {8}' -f `
     $genRt, $genEx, $plist.Code, $(if ($pjson -and -not $pjson.ok) { " ($($pjson.reason))" } else { '' }), ($missing -join ', '), ($extra -join ', '),
-    $(if ($superseded) { $superseded } else { '0(줄 없음)' }), $(if ($activated) { $activated } else { '-' }), $labelValue
+    $(if ($superseded) { $superseded } else { '0(줄 없음)' }), $(if ($activated) { $activated } else { '-' }), $labelValue, ($keptList -join ', ')
 # activate 줄은 필수, supersede 줄은 열린 후보가 없으면 찍히지 않는다 = 0건(33 2026-10-12).
 $v3 = if (-not $gen.Ok) { $FAIL }
       elseif ($genRt -eq $ExpectRuntimeGen -and $genEx -eq $ExpectExecGen -and $plist.Code -eq 0 -and $missing.Count -eq 0 -and $activated) { if ($extra.Count -gt 0) { $UNKNOWN } else { $PASS } }
       elseif ($preO) { $DOWN }
       else { $FAIL }
-Add-Row '3' '세대·패키지' $v3 $m3 ("runtime $ExpectRuntimeGen · execution $ExpectExecGen · ACTIVE: " + ($ExpectActive -join ', ') + ' · RETIRED: ' + ($ExpectRetired -join ', ') + ' · o 로그 activate 필수 · supersede 줄 없으면 0건(있으면 첫 부팅 뒤 수와 같아야)')
+Add-Row '3' '세대·패키지' $v3 $m3 ("runtime $ExpectRuntimeGen · execution $ExpectExecGen · ACTIVE: " + ($ExpectActive -join ', ') + ' · RETIRED: ' + ($ExpectRetired -join ', ') + ' · NO_NEW 유지: ' + ($ExpectHeld -join ', ') + ' · o 로그 activate 필수 · supersede 줄 없으면 0건(있으면 첫 부팅 뒤 수와 같아야)')
 
 # ── 4. 모의 venue ────────────────────────────────────────────────────────────
 
 $initTxt = Join-Path $Tmp "deploy-$Stamp\deploy-init.txt"
 $warn = if (Test-Path -LiteralPath $initTxt) { @(Select-String -LiteralPath $initTxt -Pattern 'WARNING \[\[paper\]\]').Count } else { -1 }
 $paperKey = if (Test-Path -LiteralPath $ShadowConfig) { @(Select-String -LiteralPath $ShadowConfig -Pattern '"paper"' -SimpleMatch).Count } else { -1 }
-$venue = Events 'PAPER_VENUE_STATUS' | Select-Object -Last 1
+# Every declared venue from execd's status file (paper_venue_status.v1, rewritten at every broker read);
+# the PAPER_VENUE_STATUS log line is written only when a status changes (FIX-1025 B1(a)), so it is no gauge here.
+$venueFile = Join-Path $State 'paper-execd\paper_venue_status.json'
+$venueDoc = Read-Json $venueFile
+$venues = @(if ($venueDoc) { @($venueDoc.venues) | Where-Object { $_ } })
 $acctFile = Join-Path $State 'paper_account_status.json'
 $acct = Read-Json $acctFile
 # T2.3: a DISABLED venue whose account still holds a lot lists it in manual_intervention
 # (PAPER_HOLDINGS_UNPROTECTED): no protective sell can reach it - DISABLED PAPER_ENV_MISSING passes only when that list is empty.
-$unprotected = @(if ($venue) { @($venue.manual_intervention) | Where-Object { $_ } })
-$m4 = 'deploy-init WARNING [[paper]] {0} · shadow_config "paper" {1} · venue {2} · 계좌 상태 파일 {3} · 보호 없는 보유 {4}' -f $warn, $paperKey,
-    $(if ($venue) { "{0} {1} degraded=[{2}]" -f $venue.state, $venue.reason_code, ($venue.degraded -join '; ') } else { '-' }),
-    $(if ($acct) { 'schema ' + $acct.schema } elseif (Json-Unread $acctFile) { Json-Unread $acctFile } else { '없음' }),
-    $(if ($unprotected.Count -gt 0) { '{0}건 [{1}]' -f $unprotected.Count, ($unprotected -join '; ') } else { '0' })
+function Venue-Ok($v) {
+    $unprotected = @(@($v.manual_intervention) | Where-Object { $_ })
+    if ($v.state -eq 'DISABLED' -and $v.reason_code -eq 'PAPER_ENV_MISSING' -and $unprotected.Count -eq 0) { return $true }
+    return ($v.state -eq 'ENABLED' -and -not (@($v.degraded) -match 'NOT_READY'))
+}
+$venueText = if ($venues.Count) {
+    ($venues | ForEach-Object {
+        $unprotected = @(@($_.manual_intervention) | Where-Object { $_ })
+        "{0} {1} {2} degraded=[{3}] 보호 없는 보유 {4}" -f $_.account_id, $_.state, $_.reason_code, (@($_.degraded) -join '; '),
+            $(if ($unprotected.Count -gt 0) { '{0}건 [{1}]' -f $unprotected.Count, ($unprotected -join '; ') } else { '0' })
+    }) -join ' / '
+} elseif (Json-Unread $venueFile) { Json-Unread $venueFile } else { '상태 파일 없음' }
+$m4 = 'deploy-init WARNING [[paper]] {0} · shadow_config "paper" {1} · venue {2} · 계좌 상태 파일 {3}' -f $warn, $paperKey, $venueText,
+    $(if ($acct) { 'schema ' + $acct.schema } elseif (Json-Unread $acctFile) { Json-Unread $acctFile } else { '없음' })
 $v4 = if ($warn -ne 2 -or $paperKey -lt 1) { $FAIL }
       elseif (-not $started) { $DOWN }
-      elseif (-not $venue) { $UNKNOWN }
-      elseif ($venue.state -eq 'DISABLED' -and $venue.reason_code -eq 'PAPER_ENV_MISSING' -and $unprotected.Count -eq 0) { $PASS }
-      elseif ($venue.state -eq 'ENABLED' -and -not (@($venue.degraded) -match 'NOT_READY')) { $PASS }
-      else { $FAIL }
-Add-Row '4' '모의 venue' $v4 $m4 'WARNING 2 · "paper" ≥1 · 키 없으면 DISABLED PAPER_ENV_MISSING(설계) - 단 보호 없는 보유(PAPER_HOLDINGS_UNPROTECTED)가 0건일 때만 · 키 있으면 ENABLED, degraded 에 NOT_READY 없음 · 계좌 파일은 첫 틱 뒤'
+      elseif ($venues.Count -eq 0) { $UNKNOWN }
+      elseif (@($venues | Where-Object { -not (Venue-Ok $_) }).Count -gt 0) { $FAIL }
+      else { $PASS }
+Add-Row '4' '모의 venue' $v4 $m4 'WARNING 2 · "paper" ≥1 · 계좌마다(국장·미장): 키 없으면 DISABLED PAPER_ENV_MISSING(설계) - 단 보호 없는 보유(PAPER_HOLDINGS_UNPROTECTED)가 0건일 때만 · 키 있으면 ENABLED, degraded 에 NOT_READY 없음 · 계좌 파일은 첫 틱 뒤'
 
 # ── 5. 프로세스 ──────────────────────────────────────────────────────────────
 
@@ -398,23 +425,39 @@ if (-not $sla -and $slaUnread) {
 
 # ── 8. 데이터 판정 ───────────────────────────────────────────────────────────
 
+# The day's records (runtime generation 29, FIX-1025 B6): each market's newest session of A/B candidate rows and
+# C/D names, and the entry grounds written in the last $EntryMinutes minutes. The no-trade ledger is gone (B7).
 $nt = Invoke-PyJson (@'
 import json, sqlite3, time
 db = sqlite3.connect("file:@@STATE@@/runtime.sqlite?mode=ro", uri=True)
 since = time.time_ns() - @@MIN@@ * 60 * 10**9
-rows = db.execute(
-    "SELECT json_extract(record_json, '$.reasons[0]'), substr(json_extract(record_json, '$.missing_condition'), 1, 70), count(*) "
-    "FROM no_trade_record WHERE decided_at_ns > ? GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 6", (since,)).fetchall()
-total = db.execute("SELECT count(*) FROM no_trade_record WHERE decided_at_ns > ?", (since,)).fetchone()[0]
+out = {}
+for market, session in db.execute("SELECT market, max(session) FROM candidate_day GROUP BY 1").fetchall():
+    grades = dict(db.execute("SELECT grade, count(*) FROM candidate_day WHERE market = ? AND session = ? GROUP BY 1",
+                             (market, session)).fetchall())
+    out[market] = {"session": session, "A": grades.get("A", 0), "B": grades.get("B", 0)}
+for market, session, grade, n in db.execute(
+        "SELECT n.market, n.session, n.grade, json_array_length(n.symbols_json) FROM candidate_day_names n "
+        "WHERE n.session = (SELECT max(session) FROM candidate_day_names m WHERE m.market = n.market)").fetchall():
+    row = out.setdefault(market, {"session": session})
+    if row.get("session") == session:
+        row[grade] = n
+entries = dict(db.execute("SELECT market, count(*) FROM lot_note WHERE kind = 'ENTRY' AND at_ns > ? GROUP BY 1",
+                          (since,)).fetchall())
 db.close()
-print(json.dumps({"total": total, "top": [list(r) for r in rows]}))
-'@).Replace('@@STATE@@', $stateFwd).Replace('@@MIN@@', "$NoTradeMinutes")
+print(json.dumps({"markets": out, "entries": entries}))
+'@).Replace('@@STATE@@', $stateFwd).Replace('@@MIN@@', "$EntryMinutes")
 if (-not $nt.Ok) {
-    Add-Row '8' '데이터 판정' $FAIL ('조회 실패: ' + $nt.Error) "최근 $NoTradeMinutes 분 무거래 사유"
+    Add-Row '8' '후보·진입 기록' $FAIL ('조회 실패: ' + $nt.Error) "시장별 그날 A·B 후보 행 · C·D 이름 · 최근 $EntryMinutes 분 진입 근거"
 } else {
-    $top = ($nt.Value.top | Select-Object -First 4 | ForEach-Object { '{0} {1} ×{2}' -f $_[0], $_[1], $_[2] }) -join ' / '
-    $m8 = "최근 $NoTradeMinutes 분 {0}행 · {1}" -f $nt.Value.total, $(if ($top) { $top } else { '-' })
-    Add-Row '8' '데이터 판정' $(if ($started) { $UNKNOWN } else { $DOWN }) $m8 '사람이 읽는다: 장 밖이면 신규 진입 없음이 정상 · "market event … old" = 그 종목만 15분 무체결(§8) · TRUTH_LAPSED = 브로커 진실 만료'
+    $parts = foreach ($market in 'KR', 'US') {
+        $r = $nt.Value.markets.$market
+        $e = $nt.Value.entries.$market
+        if ($r) { '{0} {1} A {2} · B {3} · C {4} · D {5} · 진입 {6}' -f $market, $r.session, [int]$r.A, [int]$r.B, [int]$r.C, [int]$r.D, [int]$e }
+        else { '{0} 후보 기록 없음 · 진입 {1}' -f $market, [int]$e }
+    }
+    $m8 = ($parts -join ' / ') + " (진입 = 최근 $EntryMinutes 분)"
+    Add-Row '8' '후보·진입 기록' $(if ($started) { $UNKNOWN } else { $DOWN }) $m8 '사람이 읽는다: 장전 배치 뒤 시장마다 그날 A·B 행이 있어야 함 · 장 밖이면 진입 0 이 정상'
 }
 
 # ── 9. 입력 작업 ─────────────────────────────────────────────────────────────

@@ -432,7 +432,7 @@ use stock_domain::lake::MAX_BUCKETS;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Money;
 use stock_domain::quality::Quality;
-use stock_domain::sqlite::research::Recorded;
+
 use stock_execution::{
     AccountKey, FeeSchedule, ModelVersions, Ppm, REALISTIC_FILL_RULE_ID, StaleThresholds,
     StressProfile,
@@ -4118,8 +4118,6 @@ struct RunnerLine<'a> {
     refusals: &'a [String],
     escalations: Vec<EscalationLine<'a>>,
     candidates_closed: Vec<ClosedLine<'a>>,
-    sealed: Vec<SealedLine<'a>>,
-    trials: Vec<TrialLine<'a>>,
     /// The KR §2 universe floors computed this tick (`universe_gate.rs`):
     /// empty on every tick but the first of an anchor's.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -4180,22 +4178,6 @@ struct ClosedLine<'a> {
     evidence_refs: &'a [String],
 }
 
-#[derive(Serialize)]
-struct SealedLine<'a> {
-    run_id: &'a str,
-    account_id: &'a str,
-    causal_hash: &'a str,
-    accounting_hash: &'a str,
-}
-
-#[derive(Serialize)]
-struct TrialLine<'a> {
-    run_id: &'a str,
-    strategy_id: &'a str,
-    trial_spec_hash: &'a str,
-    recorded: &'static str,
-}
-
 /// One daily feed's generation as a structured log line
 /// (`SHADOW_DAILY_FEED`), at boot and whenever the feed is reopened: the
 /// partition and generation, the rows it hands common truth and what its
@@ -4214,16 +4196,14 @@ pub fn daily_feed_log(name: &str, provenance: &SourceProvenance) -> serde_json::
 
 /// One runner tick as a structured log line (`SHADOW_RUNNER_TICK`) when it
 /// carries what an operator acts on: a refused commit, a producer refusal, a
-/// management escalation, a closed candidate, a sealed run, a registered
-/// trial, a KR session floor set or a KR discovery the universe gate left
-/// out. `None` for a tick that carries none of them.
+/// management escalation, a closed candidate, a KR session floor set or a KR
+/// discovery the universe gate left out. `None` for a tick that carries none
+/// of them.
 pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
     if report.refused.is_none()
         && report.refusals.is_empty()
         && report.escalations.is_empty()
         && report.candidates_closed.is_empty()
-        && report.sealed.is_empty()
-        && report.trials.is_empty()
         && report.liquidity_floors.is_empty()
         && report.universe_excluded.is_empty()
         && report.watch_excluded.is_empty()
@@ -4263,29 +4243,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
                 evidence_refs: &closed.evidence_refs,
             })
             .collect(),
-        sealed: report
-            .sealed
-            .iter()
-            .map(|sealed| SealedLine {
-                run_id: &sealed.run_id,
-                account_id: &sealed.account_id,
-                causal_hash: &sealed.causal_hash,
-                accounting_hash: &sealed.accounting_hash,
-            })
-            .collect(),
-        trials: report
-            .trials
-            .iter()
-            .map(|trial| TrialLine {
-                run_id: &trial.run_id,
-                strategy_id: &trial.strategy_id,
-                trial_spec_hash: &trial.trial_spec_hash,
-                recorded: match trial.recorded {
-                    Recorded::Inserted => "INSERTED",
-                    Recorded::AlreadyRecorded => "ALREADY_RECORDED",
-                },
-            })
-            .collect(),
+
         liquidity_floors: &report.liquidity_floors,
         universe_excluded: &report.universe_excluded,
         watch_excluded: &report.watch_excluded,

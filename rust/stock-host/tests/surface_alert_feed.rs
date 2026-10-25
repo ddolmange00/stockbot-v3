@@ -53,9 +53,7 @@ use stock_domain::numeric::Money;
 use stock_domain::scenario::Horizon;
 use stock_domain::time::Pit4;
 use stock_execution::{LotId, OrderEvent};
-use stock_host::execution::{
-    CandidateCommit, CrashPoint, PositionCommit, RunLink, RunOpening, TickCommit,
-};
+use stock_host::execution::{CandidateCommit, CrashPoint, PositionCommit, TickCommit};
 use stock_host::surface_http::alert_mute::{self, Action};
 use stock_host::surface_http::blank;
 use stock_host::surface_http::briefing::NameIndex;
@@ -66,9 +64,6 @@ use stock_position::{
     FillId, LadderStage, PlannedLadder, PositionOpen, PositionState, Purpose, Reservation,
     ReservationClass, Sleeve,
 };
-use stock_runtime::event::EventId;
-use stock_runtime::replay::ReplayMode;
-use stock_runtime::tape::{StepItem, StepKind, TapeLink};
 use stock_strategy::ir::RawIdentity;
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DiscoverySignal};
 use world::*;
@@ -130,23 +125,6 @@ fn position_state(instrument: &str, qty_raw: i64, avg: i64, stop: i64) -> Positi
         clock_ns: 1_000,
     })
     .unwrap()
-}
-
-/// One tape link (`parent` = the link id it hangs under; a root names a market fact).
-fn link(run_id: &str, kind: StepKind, item: &str, seq: u64, parent: Option<&str>) -> RunLink {
-    let facts = if parent.is_none() {
-        vec![EventId::new(format!("fact-{item}")).unwrap()]
-    } else {
-        Vec::new()
-    };
-    RunLink {
-        run_id: run_id.into(),
-        link: TapeLink::new(
-            parent.map(str::to_string),
-            facts,
-            StepItem::new(kind, item, "c".repeat(64), ordering(seq), Vec::new()).unwrap(),
-        ),
-    }
 }
 
 fn shadow_config(dir: &Path) -> PathBuf {
@@ -383,7 +361,8 @@ fn fixture() -> Fixture {
     let mut buy = ScriptAdapter::filling("fill-kr-1");
     world.buy("W01", "i-kr-1", "lot-kr-1", 30, &mut buy, 1);
 
-    // Both markets' candidates, the runs and their links, the lots' position states.
+    // Both markets' candidates and the lots' position states (no decision tape: runtime
+    // generation 29).
     let t0 = BASE_NS - 6 * HOUR;
     let mut registry = CandidateRegistry::new();
     let kr_open = discover(&mut registry, "KR:000660", t0);
@@ -411,73 +390,15 @@ fn fixture() -> Fixture {
             expected_row_version: None,
         })
         .collect();
-    let mut seq = world.runtime().runner_state().unwrap().issued_seq;
-    let mut links = Vec::new();
-    for (run, candidate, lot, at) in [
-        ("run-kr-1", &kr_open, "lot-kr-1", t0 + 2 * HOUR),
-        ("run-us-1", &us_open, "lot-us-1", t0 + 2 * HOUR + 40),
-    ] {
-        // ③ the arm, a root of its own.
-        seq += 1;
-        links.push(link(
-            run,
-            StepKind::CandidateTransition,
-            &format!("entry-arm:{}@{at}", candidate.as_str()),
-            seq,
-            None,
-        ));
-        // ② the TP1 touch: a PM link under the lot's entry path.
-        let root_item = format!("{}@{}", candidate.as_str(), at + 1);
-        seq += 1;
-        links.push(link(
-            run,
-            StepKind::CandidateTransition,
-            &root_item,
-            seq,
-            None,
-        ));
-        let scenario_item = format!("scn-{run}@1@{}", at + 1);
-        seq += 1;
-        links.push(link(
-            run,
-            StepKind::ScenarioRevision,
-            &scenario_item,
-            seq,
-            Some(&format!("CANDIDATE_TRANSITION:{root_item}")),
-        ));
-        seq += 1;
-        links.push(link(
-            run,
-            StepKind::EntryPmIntent,
-            &format!("pm:{lot}:PM_TP1_GUARD_SET:{}", at + 2 * HOUR),
-            seq,
-            Some(&format!("SCENARIO_REVISION:{scenario_item}")),
-        ));
-    }
+    let seq = world.runtime().runner_state().unwrap().issued_seq;
     let tick = TickCommit {
         tick_seq: 0,
         issued_seq: seq,
-        journal: vec![json!({"tick": 1, "source": "fixture"})],
-        truth_checkpoint: None,
+        day: Default::default(),
+        execution_cursor: None,
         candidates,
         families: Vec::new(),
-        no_trades: Vec::new(),
         allocations: Vec::new(),
-        runs: vec![
-            RunOpening {
-                run_id: "run-kr-1".into(),
-                account_id: ACCOUNT_KR.into(),
-                replay_mode: ReplayMode::Shadow,
-                release_identity: "a".repeat(64),
-            },
-            RunOpening {
-                run_id: "run-us-1".into(),
-                account_id: ACCOUNT_US.into(),
-                replay_mode: ReplayMode::Shadow,
-                release_identity: "a".repeat(64),
-            },
-        ],
-        links,
         positions: vec![
             PositionCommit {
                 position_id: format!("{ACCOUNT_KR}:lot-kr-1"),

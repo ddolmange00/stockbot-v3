@@ -9,11 +9,13 @@
 
 * 급등 = lake D1 수정주가 보기에서 전 세션 종가 대비 KR +15 % · US +20 % 이상 [U](KR ±30 % 한도 밖은
   설명 안 된 기업행위라 제외, 보기의 단절 뒤 세션도 제외 — 사유와 함께 로그).
-* 단계 = 러너 상태 폴더 ``runtime.sqlite``(읽기 전용)의 후보 레코드·진입 결정 링크 — NONE < CANDIDATE < WATCH
-  < ENTRY < HELD. 진입 못 했으면 원인: 그날까지 마지막 no_trade 사유 · 러너 관측(유니버스 밖·피드 밖) · 장 전까지
-  봉의 셋업 판정(가장 가까운 셋업) · 그날 러너 흔적 없음(RUNNER_NOT_RUNNING — 포착률 분모에서 뺀다).
-* 출력 = 분석 lake ``mover_capture``(``market=<M>/date=<세션>``) — 데스크 측정 화면(``ui.runtime_measure.v1``
-  ``capture``)이 읽는다. 같은 내용이면 새 세대를 쓰지 않으므로 최근 ``--sessions`` 개 세션을 매번 다시 잡는다
+* 단계 = 러너 상태 폴더 ``runtime.sqlite``(읽기 전용, 세대 29)의 그날 기록 — A·B 후보 행(``candidate_day``)·
+  C·D 이름(``candidate_day_names``)·진입·청산 메모(``lot_note``)·lot 행(``position_state``) — NONE < CANDIDATE <
+  WATCH < ENTRY < HELD. 진입 못 했으면 원인: C·D 등급(GRADE_NOT_ADMITTED) · 그날 C·D 로 내려감(GRADE_DROPPED) ·
+  A·B 였지만 진입 없음(AB_NOT_ENTERED, 진입 안 한 이유는 기록하지 않음) · 후보가 아니면 장 전까지 봉의 셋업 판정
+  (가장 가까운 셋업) · 그날 그 시장 기록 없음(RUNNER_NOT_RUNNING — 포착률 분모에서 뺀다).
+* 출력 = 분석 lake ``mover_capture``(``market=<M>/date=<세션>``) — 검색식 포착률 측정(데스크 측정 화면은
+  FIX-1025 E8 에서 퇴역). 같은 내용이면 새 세대를 쓰지 않으므로 최근 ``--sessions`` 개 세션을 매번 다시 잡는다
   (늦은 일봉 정정·늦게 닫힌 후보가 반영된다).
 
 정산 = 마감 뒤 ``SETTLE_MINUTES`` 가 지난 세션만(그날 확정 일봉이 들어온 뒤). 계산기 실행 파일이 없으면(배포 전)
@@ -51,7 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sessions", type=int, default=3, help="다시 잡을 최근 정산 세션 수")
     parser.add_argument(
         "--runtime-state", action="append", default=None,
-        help=f"러너 상태 폴더(runtime.sqlite·runner_observations 를 읽기만, 여러 번 가능 · 기본 {DEFAULT_RUNTIME_STATE})",
+        help=f"러너 상태 폴더(runtime.sqlite 를 읽기만, 여러 번 가능 · 기본 {DEFAULT_RUNTIME_STATE})",
     )
     parser.add_argument("--compute-bin", default=DEFAULT_COMPUTE_BIN, help="stock-analysis 실행 파일")
     return parser

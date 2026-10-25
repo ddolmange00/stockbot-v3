@@ -36,15 +36,13 @@ use stock_execution::{
 use stock_host::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
 use stock_host::execution::{
     CancelRequest, CrashPoint, ExecutionPlan, KrOrderRouting, MarketSnapshot, ObservationScope,
-    RunLink, RunOpening, ShadowExecutionAdapter, ShadowVenue, TickCommit, UsExchange,
-    UsOrderRouting,
+    ShadowExecutionAdapter, ShadowVenue, TickCommit, UsExchange, UsOrderRouting,
 };
 use stock_host::service::{HostError, HostService, Time};
 use stock_position::{Purpose, Side};
 use stock_runtime::event::EventId;
 use stock_runtime::lifecycle::ServiceKind as K;
-use stock_runtime::replay::ReplayMode;
-use stock_runtime::tape::{DecisionStep, StepItem, StepKind, TapeLink};
+use stock_runtime::tape::{DecisionStep, StepItem, StepKind};
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
@@ -157,68 +155,18 @@ fn decision(tag: &str) -> DecisionStep {
 }
 
 /// The run this file's plans are recorded on.
-const RUN: &str = "run-shadow";
-
-/// A tick of `plans` and `cancels` as the runner commits one: numbered after
-/// the last recorded tick, carrying the engine cursor, and each plan paired on
-/// the decision tape with the `ORDER_INTENT` link of its decision (candidate
-/// root, scenario, entry intent, order intent) — the pairing
-/// `HostService::commit_tick` requires.
+/// A tick of `plans` and `cancels` as the runner commits one: numbered after the last recorded
+/// tick and carrying the engine cursor. No decision tape is kept (runtime generation 29): a plan
+/// is admitted by its intent and its idempotency key alone.
 fn tick_of(
     world: &mut World,
     plans: Vec<ExecutionPlan>,
     cancels: Vec<CancelRequest>,
 ) -> TickCommit {
-    tick_on(world, plans, cancels, (RUN, ACCOUNT))
-}
-
-/// [`tick_of`] on the decision run `run` of `account`.
-fn tick_on(
-    world: &mut World,
-    plans: Vec<ExecutionPlan>,
-    cancels: Vec<CancelRequest>,
-    (run, account): (&str, &str),
-) -> TickCommit {
     let state = world.runtime().runner_state().unwrap();
-    let mut seq = state.issued_seq;
-    let mut links = Vec::new();
-    for plan in &plans {
-        let intent = plan.intents[0].intent_id().as_str().to_string();
-        let mut parent: Option<String> = None;
-        for (kind, item) in [
-            (StepKind::CandidateTransition, format!("cand-{intent}")),
-            (StepKind::ScenarioRevision, format!("scn-{intent}")),
-            (StepKind::EntryPmIntent, format!("epi-{intent}")),
-            (StepKind::OrderIntent, intent.clone()),
-        ] {
-            seq += 1;
-            let facts = if parent.is_none() {
-                vec![EventId::new(format!("fact-{item}")).unwrap()]
-            } else {
-                Vec::new()
-            };
-            let link = TapeLink::new(
-                parent.clone(),
-                facts,
-                StepItem::new(kind, item, "c".repeat(64), ordering(seq), Vec::new()).unwrap(),
-            );
-            parent = Some(link.link_id.clone());
-            links.push(RunLink {
-                run_id: run.into(),
-                link,
-            });
-        }
-    }
     TickCommit {
         tick_seq: state.last_tick_seq + 1,
-        issued_seq: seq,
-        runs: vec![RunOpening {
-            run_id: run.into(),
-            account_id: account.into(),
-            replay_mode: ReplayMode::Shadow,
-            release_identity: "a".repeat(64),
-        }],
-        links,
+        issued_seq: state.issued_seq,
         plans,
         cancels,
         ..TickCommit::default()
@@ -2444,12 +2392,7 @@ fn a_us_order_builds_the_overseas_order_request() {
             world.lot_revision_of(US_ACCOUNT, "lot-us"),
         ),
     );
-    let tick = tick_on(
-        &mut world,
-        vec![exit],
-        Vec::new(),
-        ("run-shadow-us", US_ACCOUNT),
-    );
+    let tick = tick_of(&mut world, vec![exit], Vec::new());
     let now = world.tick();
     world
         .runtime()

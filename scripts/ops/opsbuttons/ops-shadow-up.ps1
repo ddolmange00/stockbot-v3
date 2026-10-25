@@ -228,10 +228,16 @@ try {
             }
             Start-Sleep -Seconds 10
         }
-        $paper = @(Get-StackEvents $StackLog $offset @('PAPER_VENUE_STATUS', 'PAPER_ACCOUNT_STATUS'))
-        $venue = @($paper | Where-Object { $_.Event -eq 'PAPER_VENUE_STATUS' } | Select-Object -Last 1)
-        $acct = @($paper | Where-Object { $_.Event -eq 'PAPER_ACCOUNT_STATUS' } | Select-Object -Last 1)
-        $pv = if ($venue.Count) { $d = $venue[0].Doc; "venue {0} {1} order_capability={2} degraded=[{3}]" -f $d.account_id, $d.state, $d.order_capability, ((@($d.degraded) | ForEach-Object { "$_" }) -join '; ') } else { 'venue: no PAPER_VENUE_STATUS since the start' }
+        # Every venue from execd's status file (rewritten at every broker read); the PAPER_VENUE_STATUS line is
+        # written only when a status changes (FIX-1025 B1(a)), so a quiet start leaves none to read.
+        $acct = @(Get-StackEvents $StackLog $offset @('PAPER_ACCOUNT_STATUS') | Select-Object -Last 1)
+        $venueFile = Join-Path $StateDir 'paper-execd\paper_venue_status.json'
+        $venueDoc = $null; $venueWhy = 'no paper_venue_status.json'
+        if (Test-Path -LiteralPath $venueFile) {
+            try { $venueDoc = Get-Content -LiteralPath $venueFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $venueWhy = "paper_venue_status.json unreadable: $($_.Exception.Message)" }
+        }
+        $venues = @(if ($venueDoc) { @($venueDoc.venues) | Where-Object { $_ } })
+        $pv = if ($venues.Count) { ($venues | ForEach-Object { "venue {0} {1} order_capability={2} degraded=[{3}]" -f $_.account_id, $_.state, $_.order_capability, ((@($_.degraded) | ForEach-Object { "$_" }) -join '; ') }) -join '; ' } else { "venue: $venueWhy" }
         $pa = if ($acct.Count) { $d = $acct[0].Doc; "account {0} {1} {2}" -f $d.account_id, $d.state, $d.reason_code } else { 'account: no PAPER_ACCOUNT_STATUS since the start' }
         Write-OpsLog $run $pv
         Write-OpsLog $run $pa

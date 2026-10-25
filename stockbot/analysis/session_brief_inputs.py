@@ -43,8 +43,9 @@ RUNTIME_SCHEMA_VERSION = 17
 # None touches candidate_record or position_state, so the read contract is unchanged. A runner
 # may now plan a KIS paper account beside its Shadow one (plan/LIVE.md LIVE-13 U4): that
 # account's lots are position_state rows whose lot_id ends in '#<account_id>', and this brief
-# reads the Shadow book only (_runner_rows).
-SUPPORTED_RUNTIME_SCHEMA_VERSIONS = (10, 11, 12, 13, 14, 15, 16, RUNTIME_SCHEMA_VERSION)
+# reads the Shadow book only (_runner_rows). Generation 29 (FIX-1025 B7) drops the journal, the
+# tapes and the no-trade ledger and keeps both tables as they are.
+SUPPORTED_RUNTIME_SCHEMA_VERSIONS = (10, 11, 12, 13, 14, 15, 16, RUNTIME_SCHEMA_VERSION, 29)
 
 
 @dataclass(frozen=True)

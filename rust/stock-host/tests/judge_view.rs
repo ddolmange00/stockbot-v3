@@ -271,7 +271,6 @@ fn commit(
     let tick = TickCommit {
         tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
         issued_seq,
-        journal: vec![json!({ "tick": "judge_view" })],
         positions,
         judge_view: subjects,
         ..TickCommit::default()

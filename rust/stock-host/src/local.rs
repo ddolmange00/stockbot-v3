@@ -72,8 +72,19 @@ const MID_TICK_TRANSPORT_BUDGET: Duration = Duration::from_millis(50);
 /// external clock measurement runs on the same cadence
 /// (`clock_sync::MEASUREMENT_INTERVAL_NS`).
 const SAMPLE_INTERVAL_NS: u64 = crate::clock_sync::MEASUREMENT_INTERVAL_NS.unsigned_abs();
-/// IN-0011 §18 names a 24h drift; the SLA window and the prune cadence follow it.
+/// IN-0011 §18 names a 24h drift; the SLA window follows it.
 const SLA_WINDOW_NS: i64 = 24 * 60 * 60 * 1_000_000_000;
+
+/// The runtime writer's telemetry (OPS-15): the sampler, the alerter, and this boot's soak
+/// samples of the last [`SLA_WINDOW_NS`], oldest first. The window is memory only (FIX-1025 B7:
+/// `soak_samples` is not kept): the SLA report reads one boot's series anyway (`session:boot`),
+/// so a restart starts a new window as it always did, and at one sample a measurement interval
+/// a day of samples is a few thousand.
+type Telemetry = (
+    crate::observability::Sampler,
+    crate::observability::SlaAlerter,
+    std::collections::VecDeque<stock_runtime::soak::SoakSample>,
+);
 
 struct OsClock(Instant);
 impl Clock for OsClock {
@@ -517,15 +528,7 @@ fn slow_section(kind: ServiceKind, stage: &str, started: Instant) {
 /// (`Sampler::note_stage`, stage `loop.<name>`), in the process that samples:
 /// the same `Instant` span `slow_section` / `slow_step` judge, every tick and
 /// not only past a second.
-fn loop_stage(
-    telemetry: &mut Option<(
-        crate::observability::Sampler,
-        crate::observability::SlaAlerter,
-        i64,
-    )>,
-    stage: &'static str,
-    started: Instant,
-) {
+fn loop_stage(telemetry: &mut Option<Telemetry>, stage: &'static str, started: Instant) {
     if let Some((sampler, _, _)) = telemetry.as_mut() {
         sampler.note_stage(
             stage,
@@ -1680,7 +1683,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // sequence numbers from zero, monotonic time restarts with the process, and a
     // release upgrade or host move must never refuse a boot. Alert dedup state is
     // durable and restored across boots.
-    let mut telemetry = match kind {
+    let mut telemetry: Option<Telemetry> = match kind {
         ServiceKind::Runtime => {
             let release = deployment.compatibility().release_identity;
             let boot_id = format!("{}-{}", std::process::id(), now.unix_ns);
@@ -1694,7 +1697,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             )?;
             let mut alerter = crate::observability::SlaAlerter::new();
             alerter.restore(&host.alerts()?)?;
-            Some((sampler, alerter, now.unix_ns))
+            Some((sampler, alerter, std::collections::VecDeque::new()))
         }
         ServiceKind::Execd | ServiceKind::Surface => None,
     };
@@ -1751,7 +1754,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             host.note_clock_sync(sample, &clock_sync, now);
         }
         let telemetry_started = Instant::now();
-        if let Some((sampler, alerter, last_prune_ns)) = telemetry.as_mut() {
+        if let Some((sampler, alerter, window)) = telemetry.as_mut() {
             let step_elapsed_ns =
                 u64::try_from(step_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             // The runtime's own counts and trace stages, every tick: the
@@ -1763,12 +1766,15 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 // Observation never stops trading: a failed sample is dropped and the
                 // next interval retries. A durable-state failure has already fenced
                 // the writer through `storage_result` and shows in the snapshot.
+                let from_ns = now.unix_ns - SLA_WINDOW_NS;
+                window.push_back(sample);
+                while window.front().is_some_and(|s| s.wall_time_ns < from_ns) {
+                    window.pop_front();
+                }
+                let window: &[_] = window.make_contiguous();
                 let outcome: Result<()> = (|| {
-                    host.record_soak_sample(&sample)?;
-                    let window =
-                        host.soak_samples_since(sampler.run_id(), now.unix_ns - SLA_WINDOW_NS)?;
                     let report = stock_runtime::sla::evaluate_with_producers(
-                        &window,
+                        window,
                         &stock_runtime::sla::SlaBudget::v3(),
                         &sampler.measured(),
                         &sampler.producers(),
@@ -1805,12 +1811,6 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         }
                     }
                     sampler.publish(&options.directory, &report)?;
-                    if now.unix_ns - *last_prune_ns >= SLA_WINDOW_NS {
-                        host.prune_soak_samples_before(
-                            now.unix_ns - crate::observability::SAMPLE_RETENTION_NS,
-                        )?;
-                        *last_prune_ns = now.unix_ns;
-                    }
                     Ok(())
                 })();
                 if let Err(error) = outcome {

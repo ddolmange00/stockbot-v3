@@ -49,16 +49,16 @@
 //! interval, and truth keeps the latest sample. A row committed after rows of
 //! a later receipt were emitted (another bucket's commit landing later) is
 //! emitted when it is read: late, never dropped — the one place the tail's
-//! order departs from a replay of the day's final generations, and the
-//! runner's journal records it.
+//! order departs from a replay of the day's final generations.
 //!
 //! # Restart
 //!
-//! A tail keeps no position of its own. The runner's journal records every
-//! fact taken under the tail's name, and a restarted runner hands each of
-//! today's back ([`LakeTailSource::resume`]) before the first read, so the tail
-//! continues exactly after them; a fact applied before a crash and never
-//! committed is not in the journal, and is emitted again.
+//! A tail keeps no position of its own, and no journal keeps one for it
+//! (runtime generation 29): a booting runner reads its tails at the boot instant and takes
+//! every row received by then before its first tick (`runner.rs` `Runner::seed_today`) — the
+//! lanes' tape whole, the other tape's newest row per instrument — so the first tick emits
+//! only rows received after the boot. [`LakeTailSource::resume`] marks one fact taken without
+//! emitting it.
 //!
 //! # The minute tape
 //!
@@ -67,7 +67,7 @@
 //! `bars_rest/market=<M>/tf=M1/date=<D>` (`stock_stream::tape`), each row an
 //! `OHLCV.M1` fact whose event instant is its minute's end. Nothing else
 //! changes — the same probe, order, restart and refusal rules — and the two
-//! tails of a market are two sources to the runner's journal (`tail:<M>` and
+//! tails of a market are two sources to the runner (`tail:<M>` and
 //! `tail:<M>:M1`), whose provenances name their own dataset and timeframe.
 //!
 //! # Errors
@@ -248,7 +248,7 @@ pub struct LakeTailSource {
     /// Engine instant of the last probe.
     probed_ns: Option<i64>,
     /// Per instrument, the identities `(event instant, revision)` taken on
-    /// the date — emitted, or handed back from the journal.
+    /// the date — emitted, or marked taken ([`LakeTailSource::resume`]).
     taken: BTreeMap<String, BTreeSet<(i64, u32)>>,
     /// Rows read and not emitted.
     queue: BTreeMap<Order, Queued>,
@@ -316,6 +316,11 @@ impl LakeTailSource {
         self.market
     }
 
+    /// The tape followed: `S1` (the prints) or `M1` (the REST minutes).
+    pub const fn timeframe(&self) -> Timeframe {
+        self.timeframe
+    }
+
     /// The session date whose partitions are read; `None` before the first
     /// probe.
     pub const fn date(&self) -> Option<NaiveDate> {
@@ -333,7 +338,7 @@ impl LakeTailSource {
         self.last.as_ref()
     }
 
-    /// Marks a fact the journal recorded as taken from this tail: its
+    /// Marks a fact as taken from this tail without emitting it: its
     /// identity is never queued or emitted again (module doc, "Restart").
     pub fn resume(&mut self, fact: &NormalizedFact) {
         self.taken
@@ -628,7 +633,7 @@ impl MarketSource for LakeTailSource {
     /// What the tail follows — never the bytes of one generation, which move
     /// every few seconds: the market's `S1` partitions, the route and the
     /// provider, under the row clock. Two tails of one description are one
-    /// source to the runner's journal.
+    /// source to the runner.
     fn provenance(&self) -> SourceProvenance {
         SourceProvenance {
             kind: LAKE_TAIL,

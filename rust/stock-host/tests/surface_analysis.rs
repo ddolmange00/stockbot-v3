@@ -31,7 +31,6 @@ use stock_domain::discovery::DiscoveryAxis;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::{Money, Price};
-use stock_domain::quality::Quality;
 use stock_domain::scenario::{
     Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
 };
@@ -49,8 +48,6 @@ use stock_host::surface_http::{ServeConfig, parse_bind, start};
 use stock_position::{
     PlannedLadder, PositionOpen, PositionState, Reservation, ReservationClass, Sleeve,
 };
-use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord, NoTradeRecordDraft};
-use stock_runtime::trial::PackagePin;
 use stock_strategy::ir::RawIdentity;
 use stock_strategy::lifecycle::{CandidateRegistry, DiscoverySignal};
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
@@ -418,28 +415,6 @@ fn scenario(
     .unwrap()
 }
 
-fn refusal(id: &CandidateId, instrument: &str, at_ns: i64, reason: NoTradeReason) -> NoTradeRecord {
-    NoTradeRecord::new(NoTradeRecordDraft {
-        candidate_id: id.clone(),
-        instrument_id: InstrumentId::new(instrument).unwrap(),
-        decided_at: pit(at_ns),
-        counterfactual: Counterfactual::Policy,
-        reasons: vec![reason],
-        evidence_refs: vec![format!("read_set:{at_ns}")],
-        data_quality: if reason == NoTradeReason::DataNotReady {
-            Quality::Stale
-        } else {
-            Quality::Healthy
-        },
-        strategy_package: PackagePin::new("S04", "b".repeat(64), "1.0.0").unwrap(),
-        missing_condition: Some("can_trigger".into()),
-        capital_denial: None,
-        competing_opportunity: None,
-        order_ref: None,
-    })
-    .unwrap()
-}
-
 fn position_state(instrument: &str, qty_raw: i64, avg: i64, stop: i64) -> PositionState {
     PositionState::open(PositionOpen {
         pin: pin("S04"),
@@ -541,22 +516,15 @@ fn fill_runner(world: &mut World) {
             expected_row_version: None,
         })
         .collect();
-    let decided = t0 + 5 * HOUR;
     let issued = world.runtime().runner_state().unwrap().issued_seq;
     let tick = TickCommit {
         tick_seq: 0,
         issued_seq: issued,
-        journal: vec![json!({"tick": 1, "source": "fixture"})],
+        day: Default::default(),
+        execution_cursor: None,
         candidates,
         families: Vec::new(),
-        no_trades: vec![
-            refusal(&kr_a, "005930", decided, NoTradeReason::EntryNotTriggered),
-            refusal(&us_a, "NVDA", decided + 40, NoTradeReason::DataNotReady),
-        ],
         allocations: Vec::new(),
-        runs: Vec::new(),
-        links: Vec::new(),
-        truth_checkpoint: None,
         positions: vec![PositionCommit {
             position_id: format!("{ACCOUNT_KR}:lot-kr-1"),
             account_id: ACCOUNT_KR.into(),

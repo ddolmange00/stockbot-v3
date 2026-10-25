@@ -127,9 +127,8 @@ def add_gc_arguments(parser: argparse.ArgumentParser) -> None:
         "--pin-authority-db",
         default=None,
         help=(
-            "권위 데이터베이스(runtime.sqlite) 경로. 주면 Rust 가 그 파일의 쓰기 잠금 아래에서 "
-            "trial_registry/repro_capsules 전량을 읽고 pin 판정·수거까지 한 호출로 끝낸다"
-            "(파일 인자와 동시 사용 불가)"
+            "퇴역: runtime.sqlite 세대 29 는 trial 증거(trial_registry/repro_capsules)를 두지 "
+            "않는다(FIX-1025 B7). 주면 pin 판정 없이 보존한다"
         ),
     )
     parser.add_argument(
@@ -173,11 +172,8 @@ def run_partition_gc(
 
     증거의 출처는 둘 중 하나이고, 섞지 않는다:
 
-    * `pin_authority_db` — runtime writer가 소유한 `runtime.sqlite`. Rust가 그 파일의 쓰기
-      잠금(`BEGIN IMMEDIATE`) 아래에서 `trial_registry`/`repro_capsules` 전량을 읽고 pin을
-      생산해 수거까지 **한 호출** 안에서 끝낸다. 그래서 스냅샷과 삭제 사이에 trial이
-      등록될 틈이 없다 — 등록이 먼저면 스냅샷에 들어오고, 판정이 먼저면 등록이 기다린다.
-      운영자가 등록을 멈춰 둘 필요는 없다(`plan/OPS.md` OPS-17 hidden manual step 0).
+    * `pin_authority_db` — 퇴역. `runtime.sqlite` 세대 29 는 trial 증거를 두지 않으므로
+      (FIX-1025 B7) 받으면 pin 판정 없이 보존한다(`pin_authority_retired`).
     * `pin_evidence` + `pin_binding_sha256` — 권위 소유자가 파일과 digest를 각각 전달하는 경로.
 
     Python은 어느 쪽에서도 pin을 해석하지 않는다. 증거/binding 없는 수동 pin 목록, 미지
@@ -197,34 +193,10 @@ def run_partition_gc(
         return {"error": message}
 
     if pin_authority_db is not None:
-        if pin_registry is not None or pin_evidence is not None or pin_binding_sha256 is not None:
-            return skip(
-                "pin_authority_conflict",
-                "권위 데이터베이스와 파일 증거를 동시에 받았다 — 어느 쪽이 현재인지 알 수 없어 보존한다",
-            )
-        collect = getattr(stockcore, "lake_gc_from_authority", None)
-        if collect is None:
-            return skip(
-                "pin_authority_unavailable",
-                "설치된 stockcore 에 lake_gc_from_authority 가 없다(확장 재빌드 필요) — 보존한다",
-            )
-        try:
-            report = collect(
-                str(lake_root),
-                dataset,
-                partition,
-                runtime_db=str(pin_authority_db),
-                grace_ns=grace_ns,
-                quarantine_grace_ns=QUARANTINE_RETAIN_NS,
-                now_ns=now_ns,
-            )
-        except ValueError as exc:
-            return skip("registry_invalid", str(exc), error=str(exc))
-        except (RuntimeError, OSError) as exc:
-            return failed(exc)
-        if report.get("skipped") == "no_pin_entry":
-            return skip("no_pin_entry", f"{dataset} {partition} pin 상태 불명 — 보존한다")
-        return report
+        return skip(
+            "pin_authority_retired",
+            "runtime.sqlite 세대 29 는 trial 증거를 두지 않는다(FIX-1025 B7) — 보존한다",
+        )
 
     if pin_registry is None and pin_evidence is None:
         return skip(

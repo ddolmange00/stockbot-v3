@@ -880,7 +880,7 @@ const LIFECYCLE_9: &str = include_str!("../../migrations/frozen/lifecycle_9.sql"
 const LIFECYCLE_22: &str = include_str!("../../migrations/frozen/lifecycle_22.sql");
 
 /// Generation 25's first step (c2, lead 46 2026-10-13): generation 9's rule refusing every change
-/// of a set scenario goes; [`super::CANDIDATE_SCENARIO_HISTORY_DDL`] creates its successor.
+/// of a set scenario goes; `candidate_scenario_history.sql` (generations 25 to 28) creates its successor.
 const RUNTIME_CANDIDATE_SCENARIO_RULE_24_TO_25: &str =
     "DROP TRIGGER IF EXISTS candidate_record_document_history_is_kept;\n";
 
@@ -1017,7 +1017,32 @@ const RUNNER_CANDIDATE_LISTS_28: &str =
 /// generation 10 drops `execution_shadow_results` from the file ([`EXECUTION_9_TO_10`]).
 const EXECD_EXECUTION_9: &str = include_str!("../../migrations/frozen/execd_execution_9.sql");
 
-// ── Generation 29, staged (FIX-1025 B7) ─────────────────────────────────────
+// ── Generation 29 (FIX-1025 B7) ─────────────────────────────────────────────
+
+/// Generation 29's first step (FIX-1025 B2): the runner's execution cursor, until now in the
+/// runner journal's newest entry — its `CARRY` (`stock-host` `runner.rs` `CarryState`) — goes to
+/// `runner_cursor` before the journal is dropped. A file whose journal holds no carry (a runner
+/// that never committed, or a newest entry of another kind) gets no row: its next boot starts
+/// from the lowest cursor its open lots applied, as a first boot does.
+pub const RUNTIME_RUNNER_CURSOR_28_TO_29: &str = "\
+INSERT INTO runner_cursor (id, execution_cursor, committed_at_ns)
+  SELECT 1, json_extract(recorded_json, '$.state.execution_cursor'), recorded_at_ns
+  FROM runner_journal
+  WHERE journal_seq = (SELECT max(journal_seq) FROM runner_journal)
+    AND json_extract(recorded_json, '$.record') = 'CARRY'
+    AND json_type(recorded_json, '$.state.execution_cursor') = 'integer';
+";
+
+/// The last recorded tick's receipt (`idempotency_keys`, `stock-host.runner.v1:last-tick`) loses
+/// the counts generation 29 has no table for — the journal numbers and the tape links — so the
+/// generation-29 receipt, which refuses unknown fields, reads it; its tick number, digest and
+/// every other count stay as they are.
+pub const RUNTIME_TICK_RECEIPT_28_TO_29: &str = "\
+UPDATE idempotency_keys
+  SET outcome = json_remove(outcome, '$.journal_seqs', '$.links_written', '$.links_already_recorded')
+  WHERE idempotency_key = 'stock-host.runner.v1:last-tick' AND scope = 'stock-host.runner.v1'
+    AND outcome IS NOT NULL AND json_valid(outcome);
+";
 
 /// The runtime tables generation 29 no longer keeps (정민님 2026-10-25 "사후에 필요 없는
 /// 것들 굳이 저장해둘 필요 없잖아", `plan/FIX-1025.md` B7): the runner journal and the
@@ -1053,23 +1078,59 @@ DROP TABLE IF EXISTS trial_lake_pin;
 DROP TABLE IF EXISTS trial_registry;
 ";
 
-/// `runtime.sqlite` generation 28 → 29, **staged**: not in [`RUNTIME_MIGRATIONS`] while the
-/// release opens generation 28 ([`super::RUNTIME_SCHEMA_VERSION`]). The retired tables go
-/// ([`RUNTIME_DROP_28_TO_29`]) and the day's records arrive, empty
-/// ([`super::DAY_RECORDS_DDL`]: no record is invented for a session before the generation).
-/// Every kept row stays as it is. A generation-28 build refuses the file afterwards, so a
-/// binary rollback across it needs the pre-migration copy of `runtime.sqlite`.
+/// FIX-1025 A4/A9/A10 (정민님 2026-10-25 "보유·평단·현금의 정답은 증권사 조회 값"): the account
+/// identity gains the broker's restatement term (`opening + restated = cash + reserved +
+/// deployed + fee basis − realized`) and the append-only `execution_restatements` arrive,
+/// empty. Every account row is carried verbatim with `restated_raw = 0`.
+pub const RUNTIME_RESTATED_28_TO_29: &str =
+    include_str!("../../migrations/steps/runtime_restated_28_to_29.sql");
+
+/// FIX-1025 C6(c) (정민님 2026-10-25): the older versions a revision keeps loaded `NO_NEW`
+/// beside a strategy's member (`deployment_held`, `migrations/registry.sql`), empty. The text is
+/// `registry.sql`'s, so a migrated file and a fresh one hold the same objects
+/// (`golden_migrate` compares them byte for byte).
+pub const RUNTIME_HELD_28_TO_29: &str = "\
+CREATE TABLE IF NOT EXISTS deployment_held (
+  revision      INTEGER NOT NULL REFERENCES deployment_set (revision),
+  strategy_id   TEXT    NOT NULL,
+  package_id    TEXT    NOT NULL REFERENCES package_record (package_id),
+  PRIMARY KEY (revision, package_id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS deployment_held_no_update
+  BEFORE UPDATE ON deployment_held
+  BEGIN SELECT RAISE(ABORT, 'deployment_held is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS deployment_held_no_delete
+  BEFORE DELETE ON deployment_held
+  BEGIN SELECT RAISE(ABORT, 'deployment_held is immutable'); END;
+";
+
+/// `runtime.sqlite` generation 28 → 29: the execution cursor out of the journal's carry
+/// ([`super::RUNNER_CURSOR_DDL`], [`RUNTIME_RUNNER_CURSOR_28_TO_29`]), the last tick's receipt
+/// without the retired counts ([`RUNTIME_TICK_RECEIPT_28_TO_29`]), the retired tables dropped
+/// ([`RUNTIME_DROP_28_TO_29`]), the day's records, empty ([`super::DAY_RECORDS_DDL`]: no
+/// record is invented for a session before the generation), the accounts rebuilt with the
+/// broker's restatement term ([`RUNTIME_RESTATED_28_TO_29`]) and the held versions' table,
+/// empty ([`RUNTIME_HELD_28_TO_29`]). Every other kept row stays as it is. A generation-28 build refuses the file afterwards, so a binary rollback across it needs
+/// the pre-migration copy of `runtime.sqlite`.
 pub const RUNTIME_28_TO_29: Migration = Migration {
     from: 28,
     to: 29,
-    steps: &[RUNTIME_DROP_28_TO_29, super::DAY_RECORDS_DDL],
+    steps: &[
+        super::RUNNER_CURSOR_DDL,
+        RUNTIME_RUNNER_CURSOR_28_TO_29,
+        RUNTIME_TICK_RECEIPT_28_TO_29,
+        RUNTIME_DROP_28_TO_29,
+        super::DAY_RECORDS_DDL,
+        RUNTIME_RESTATED_28_TO_29,
+        RUNTIME_HELD_28_TO_29,
+    ],
 };
 
 /// The execution table generation 10 no longer keeps: the three-arm shadow results
 /// (`plan/FIX-1025.md` B7). Its triggers go with it; `execution_reconcile` stays, read-only.
 pub const EXECUTION_DROP_9_TO_10: &str = "DROP TABLE IF EXISTS execution_shadow_results;\n";
 
-/// `execution.sqlite` generation 9 → 10, **staged** as [`RUNTIME_28_TO_29`] is.
+/// `execution.sqlite` generation 9 → 10, **staged**: not in [`EXECUTION_MIGRATIONS`] while execd writes `execution_shadow_results`.
 pub const EXECUTION_9_TO_10: Migration = Migration {
     from: 9,
     to: 10,
@@ -1302,6 +1363,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         to: 28,
         steps: &[RUNNER_CANDIDATE_LISTS_28],
     },
+    RUNTIME_28_TO_29,
 ];
 
 /// `execution.sqlite` generation 1 → 9.
