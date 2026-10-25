@@ -110,7 +110,7 @@ pub use fill_model::{
 pub use idempotency::{IDEMPOTENCY_RULE_ID, IdempotencyDisposition, IdempotencyKey};
 pub use lot::{
     CorporateActionApplied, LotApplied, LotError, LotId, LotLedger, LotRebase, LotReconcile,
-    PIN_FIELDS, PositionLot,
+    LotRestated, PIN_FIELDS, PositionLot,
 };
 pub use netting::{
     AccountKey, BrokerOrder, CancelIntent, ExecutedAllocation, IntentAttribution, IntentId,
