@@ -2373,6 +2373,7 @@ fn us_live_day(
                 venue: "TOSS".to_owned(),
                 declaration_sha256: "0".repeat(64),
                 cash_validity_ns: MINUTE,
+                market: stock_domain::market::MarketId::Us,
             },
         )]);
         runtime.read_live_approvals_from(std::sync::Arc::new(ScriptedOn(true)));
