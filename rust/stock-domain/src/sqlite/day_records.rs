@@ -422,7 +422,10 @@ pub const ALERT_KEEP_NS: i64 = 7 * 86_400 * 1_000_000_000;
 /// [`DomainError::Sqlite`] when the rows cannot be deleted.
 pub fn prune_before(tx: &Transaction<'_>, before_ns: i64) -> Result<(usize, usize), DomainError> {
     let events = tx.execute("DELETE FROM alert_event WHERE at_ns < ?1", [before_ns])?;
-    let names = tx.execute("DELETE FROM candidate_day_gate WHERE at_ns < ?1", [before_ns])?;
+    let names = tx.execute(
+        "DELETE FROM candidate_day_gate WHERE at_ns < ?1",
+        [before_ns],
+    )?;
     Ok((events, names))
 }
 

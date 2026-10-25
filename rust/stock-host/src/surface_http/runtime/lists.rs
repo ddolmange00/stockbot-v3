@@ -2287,7 +2287,10 @@ mod tests {
                 (armed, "PROMOTED", ("WATCH", "CANDIDATE"), "CANDIDATE_ARMED"),
             ]
         );
-        assert_eq!(promoted_at(List::Candidate, &day, Some(utc(21, 12, 30))), None);
+        assert_eq!(
+            promoted_at(List::Candidate, &day, Some(utc(21, 12, 30))),
+            None
+        );
         assert_eq!(promoted_at(List::Watch, &day, Some(armed)), None);
         assert_eq!(moves_onto(&wire, placed, &day, None).len(), 1);
     }

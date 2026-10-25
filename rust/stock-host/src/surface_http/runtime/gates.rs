@@ -14,6 +14,9 @@
 //! * `preview` — `null` when no row of the session carries a verdict (with `blank_reason`: no day
 //!   record of the market, or none previewed — never "nothing waits"); else:
 //!   * `session` — the market's latest session of the day records;
+//!   * `every_s` — the deployed interval (`runner.gate_preview_every_s` of the shadow config the
+//!     desk reads, absent = 15 s); `null` with why when the file turns the preview off or does not
+//!     read;
 //!   * `written_at` — the newest verdict's instant. The runner previews every `every_s` but
 //!     writes a candidate's verdict only when its codes change (the numbers of a verdict that stays
 //!     are not written again), so an item's `at` is when its verdict was judged, not when it was
@@ -38,7 +41,6 @@ use stock_domain::sqlite::day_records::{self, StoredCandidateDay};
 
 use super::read::InstrumentMap;
 use super::{Answer, at_ns, check_market, named, open_all};
-use crate::composition::gate_preview::PREVIEW_EVERY_NS;
 use crate::surface_http::briefing::NameIndex;
 
 /// `ui.runtime_gates.v1`.
@@ -56,6 +58,9 @@ pub fn gates(config: &super::RuntimeConfig, names: &NameIndex, market: Option<&s
         ));
     }
     let opened = open_all(config);
+    // The deployed interval: `Ok(None)` = the file turns the preview off.
+    let every = crate::surface_http::outlook::shadow(config)
+        .map(|(shadow, _)| shadow.gate_preview_every_ns());
     let mut items: Vec<Value> = Vec::new();
     let mut sessions: Vec<String> = Vec::new();
     let mut rows_read = 0_usize;
@@ -97,11 +102,15 @@ pub fn gates(config: &super::RuntimeConfig, names: &NameIndex, market: Option<&s
         ));
     };
     if items.is_empty() {
+        let why = match &every {
+            Ok(None) => "배포 설정에서 관문 미리보기가 꺼져 있음(runner.gate_preview_every_s = 0)",
+            _ => "러너 미리보기가 이 세션에 아직 돌지 않았거나 꺼져 있음(runner.gate_preview_every_s = 0)",
+        };
         return Ok((
             blank(
                 market,
                 &format!(
-                    "{session} 의 A·B 후보 {rows_read}개 중 관문 미리보기 판정이 기록된 후보 없음 — 러너 미리보기가 꺼져 있거나(runner.gate_preview_every_s = 0) 아직 돌지 않음"
+                    "{session} 의 A·B 후보 {rows_read}개 중 관문 미리보기 판정이 기록된 후보 없음 — {why}"
                 ),
             ),
             opened.files,
@@ -130,15 +139,31 @@ pub fn gates(config: &super::RuntimeConfig, names: &NameIndex, market: Option<&s
         .iter()
         .filter_map(|item| item["at"].as_str().map(str::to_string))
         .max();
+    let mut preview = json!({
+        "session": session,
+        "written_at": written,
+        "every_s": every.as_ref().ok().copied().flatten().map(|ns| ns / 1_000_000_000),
+        "counts": {"by_verdict": by_verdict, "by_gate": by_gate},
+        "items": items,
+    });
+    crate::surface_http::blank::reason_nulls(&mut preview, |key| match (key, &every) {
+        ("every_s", Ok(_)) => crate::surface_http::blank::not_applicable(
+            "배포 설정에서 관문 미리보기가 꺼져 있음(runner.gate_preview_every_s = 0) — 판정은 꺼지기 전 기록",
+        ),
+        ("every_s", Err(why)) => crate::surface_http::blank::unjudgeable(
+            format!("배포 설정을 읽지 못해 미리보기 박자를 모름 — {why}"),
+            "shadow_config runner.gate_preview_every_s",
+            "읽지 못함",
+        ),
+        _ => crate::surface_http::blank::unjudgeable(
+            "판정 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+            SOURCE,
+            "범위 밖",
+        ),
+    });
     let data = json!({
         "market": market,
-        "preview": {
-            "session": session,
-            "written_at": written,
-            "every_s": PREVIEW_EVERY_NS / 1_000_000_000,
-            "counts": {"by_verdict": by_verdict, "by_gate": by_gate},
-            "items": items,
-        },
+        "preview": preview,
         "blank_reason": null,
     });
     Ok((data, opened.files))

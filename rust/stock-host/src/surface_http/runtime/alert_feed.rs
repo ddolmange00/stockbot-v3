@@ -1377,6 +1377,10 @@ fn alert_event_rows(
                     continue;
                 };
                 let state = format!("{candidate}#{revision}");
+                // The strategy the candidate id names (the desk names it, as on the arm's row).
+                let strategy = stock_domain::candidate::CandidateId::parse(&candidate)
+                    .ok()
+                    .map(|id| id.strategy_id().to_string());
                 out.rows.push(Row {
                     kind: Kind::ScenarioRevised,
                     state: state.clone(),
@@ -1392,7 +1396,7 @@ fn alert_event_rows(
                     source: ALERT_EVENT_SOURCE,
                     source_id: state,
                     link: Link::Candidate(candidate),
-                    strategy: None,
+                    strategy,
                     tone: None,
                     detail: detail["words"].as_str().map(str::to_string),
                 });
@@ -1494,7 +1498,7 @@ fn census_missing(read_any: bool) -> &'static str {
     if read_any {
         "잡주 판정 실행 기록 없음(최근 7일) — 러너가 이 기간에 이 시장의 판정을 세지 않았음"
     } else {
-        "러너 기록(runtime.sqlite)을 읽지 못해 잡주 거르개 판정 건강을 모름 — 원천 줄의 사유"
+        "러너 기록(runtime.sqlite)이 아직 없거나 읽지 못해 잡주 거르개 판정 건강을 모름 — 원천 줄의 사유"
     }
 }
 
@@ -1532,12 +1536,11 @@ pub(crate) fn junk_health_block(config: &RuntimeConfig, now_ns: i64) -> Value {
     // Every store that did not open is not there yet (no runner started in that folder).
     let mut only_missing = true;
     for dir in &config.state_dirs {
-        let (db, conn) =
-            read::open_checked(
-                dir,
-                read::RUNTIME_DB,
-                stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
-            );
+        let (db, conn) = read::open_checked(
+            dir,
+            read::RUNTIME_DB,
+            stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+        );
         let Some(conn) = conn else {
             only_missing &= db.status == crate::legacy_import::SourceStatus::Missing;
             broken.push(format!(
@@ -1587,7 +1590,12 @@ pub(crate) fn junk_health_block(config: &RuntimeConfig, now_ns: i64) -> Value {
                 (false, false) => "UNREADABLE",
             },
             Some(format!(
-                "러너 알림 기록(alert_event)을 읽지 못함 — {}",
+                "{} — {}",
+                if only_missing && !read_any {
+                    "러너 알림 기록(alert_event)이 아직 없음"
+                } else {
+                    "러너 알림 기록(alert_event)을 읽지 못함"
+                },
                 broken.join("; ")
             )),
         )
@@ -3603,7 +3611,10 @@ mod tests {
         assert_eq!(junk_health_line(None, false)["status"], "UNREADABLE");
         // G2-T3 L8: a census without its state code is neither WARN nor OK.
         let unstated = census(" ", json!({"judged": 1}));
-        assert_eq!(junk_health_line(Some(&unstated), true)["status"], "UNSTATED");
+        assert_eq!(
+            junk_health_line(Some(&unstated), true)["status"],
+            "UNSTATED"
+        );
         let value = junk_health_value(Some(&unstated)).unwrap();
         assert_eq!(value["warning"], false);
         // A count the row does not carry is null with its reason, never 0.
@@ -3634,7 +3645,13 @@ mod tests {
             }
         };
         let rows = [
-            event("CANDIDATE_ARMED", "c-1", at, "S04", json!({"strategy": "S04@1.0.0"})),
+            event(
+                "CANDIDATE_ARMED",
+                "c-1",
+                at,
+                "S04",
+                json!({"strategy": "S04@1.0.0"}),
+            ),
             event(
                 "SCENARIO_REVISED",
                 "c-1",
@@ -3642,7 +3659,13 @@ mod tests {
                 "PB_V2",
                 json!({"revision": "3", "words": "E 101 revision=3"}),
             ),
-            event("SCENARIO_REVISED", "c-1", at + 2, "PB_V2", json!({"words": "no number"})),
+            event(
+                "SCENARIO_REVISED",
+                "c-1",
+                at + 2,
+                "PB_V2",
+                json!({"words": "no number"}),
+            ),
             event(
                 day_records::ALERT_CENSUS_KIND,
                 "KR:2026-10-12",
@@ -3672,7 +3695,13 @@ mod tests {
         assert_eq!(out.rows[0].source, ALERT_EVENT_SOURCE);
         assert_eq!(out.rows[0].strategy.as_deref(), Some("S04"));
         // No calendar in this config: the promotion is not claimed.
-        assert!(out.rows[0].detail.as_deref().unwrap().contains("승급 여부는 말하지 못함"));
+        assert!(
+            out.rows[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("승급 여부는 말하지 못함")
+        );
         assert_eq!(out.rows[1].state, "c-1#3");
         assert_eq!(out.rows[1].detail.as_deref(), Some("E 101 revision=3"));
         assert_eq!(out.defects.len(), 1);

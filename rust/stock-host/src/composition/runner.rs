@@ -10213,9 +10213,10 @@ impl Runner {
     fn note_gate_previews(&mut self, previews: &[GatePreview]) {
         use stock_domain::sqlite::day_records::{CandidateGate, GateVerdict};
         for preview in previews {
-            let Ok(session) =
-                session_of(self.composition.boot.calendar(preview.market), preview.at_ns)
-            else {
+            let Ok(session) = session_of(
+                self.composition.boot.calendar(preview.market),
+                preview.at_ns,
+            ) else {
                 continue;
             };
             let id = &preview.candidate_id;

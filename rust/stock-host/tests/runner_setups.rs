@@ -3456,7 +3456,11 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
          AND subject = '{}' ORDER BY at_ns",
         t2.candidate()
     );
-    assert_eq!(rig.strings(&arms), [at.to_string()], "one arm, at the 09:30 tick");
+    assert_eq!(
+        rig.strings(&arms),
+        [at.to_string()],
+        "one arm, at the 09:30 tick"
+    );
     rig.pump(at + 100 * MS);
     // Decision h: the 09:02 starter's capital decision sized the whole plan; the 09:30 order is
     // its main leg — no capital decision of its own — at the breakout cap.

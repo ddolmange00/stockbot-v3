@@ -369,9 +369,9 @@ fn reason_gate(gate: &mut Value) {
         ("detail", "EXCLUDED") => {
             blank::not_applicable("러너 제외 기록(UNIVERSE_EXCLUDED)에 상세가 기록되지 않음")
         }
-        ("strategy", "EXCLUDED") => blank::not_applicable(
-            "러너 제외 기록에 전략이 기록되지 않음 — 관문은 종목 단위",
-        ),
+        ("strategy", "EXCLUDED") => {
+            blank::not_applicable("러너 제외 기록에 전략이 기록되지 않음 — 관문은 종목 단위")
+        }
         ("strategy", _) if not_judged == SETUPS_NOT_HEALTHY => blank::not_applicable(
             "셋업 사실 품질 미달(SETUPS_NOT_HEALTHY) — 러너가 발굴에서 건너뛰어 판정한 전략 없음",
         ),
@@ -604,7 +604,13 @@ mod tests {
         let (g, why) = book.judge("KR", &ids("000157"), date("2026-10-26"));
         assert_eq!(why, None);
         assert_eq!(
-            (&g["status"], &g["code"], &g["detail"], &g["strategy"], &g["source"]),
+            (
+                &g["status"],
+                &g["code"],
+                &g["detail"],
+                &g["strategy"],
+                &g["source"]
+            ),
             (
                 &json!("EXCLUDED"),
                 &json!("DESIGNATED"),

@@ -648,13 +648,25 @@ fn fixture() -> Fixture {
             AlertEvent {
                 code: "W01".into(),
                 detail_json: json!({"strategy": "W01@1.0.0"}).to_string(),
-                ..event("KR", "CANDIDATE_ARMED", kr_open.as_str(), Some("KR:000660"), t0 + 3 * HOUR)
+                ..event(
+                    "KR",
+                    "CANDIDATE_ARMED",
+                    kr_open.as_str(),
+                    Some("KR:000660"),
+                    t0 + 3 * HOUR,
+                )
             },
             AlertEvent {
                 code: "PULLBACK".into(),
                 detail_json: json!({"revision": "2", "words": "E 1050 X 980 revision=2"})
                     .to_string(),
-                ..event("KR", "SCENARIO_REVISED", kr_open.as_str(), Some("KR:000660"), t0 + 4 * HOUR)
+                ..event(
+                    "KR",
+                    "SCENARIO_REVISED",
+                    kr_open.as_str(),
+                    Some("KR:000660"),
+                    t0 + 4 * HOUR,
+                )
             },
             AlertEvent {
                 code: "JUNK_RUN_STALE".into(),
@@ -666,7 +678,13 @@ fn fixture() -> Fixture {
             AlertEvent {
                 code: "W01".into(),
                 detail_json: json!({"strategy": "W01@1.0.0"}).to_string(),
-                ..event("US", "CANDIDATE_ARMED", us_open.as_str(), Some("US:MSFT"), t0 + 3 * HOUR + 20)
+                ..event(
+                    "US",
+                    "CANDIDATE_ARMED",
+                    us_open.as_str(),
+                    Some("US:MSFT"),
+                    t0 + 3 * HOUR + 20,
+                )
             },
         ] {
             write_alert_event(&tx, &written).unwrap();

@@ -483,10 +483,16 @@ mod tests {
         );
         book.committed();
         book.note_gate(gate("KRX:005930", "GATE_3;SAFETY_DENY", 25));
-        assert!(book.pending().gates.is_empty(), "the same codes state nothing");
+        assert!(
+            book.pending().gates.is_empty(),
+            "the same codes state nothing"
+        );
         book.note_gate(gate("KRX:005930", "PASS", 40));
         book.note_gate(gate("KRX:005930", "GATE_3;SAFETY_DENY", 55));
-        assert!(book.pending().gates.is_empty(), "moved and back before a commit");
+        assert!(
+            book.pending().gates.is_empty(),
+            "moved and back before a commit"
+        );
         book.note_gate(gate("KRX:005930", "PASS", 70));
         assert_eq!(book.pending().gates, [gate("KRX:005930", "PASS", 70)]);
 

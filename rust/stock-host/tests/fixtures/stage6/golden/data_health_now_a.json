@@ -372,17 +372,17 @@
         "KR": null,
         "KR_blank_reason": {
           "code": "NOT_READY",
-          "text": "잡주 판정 실행 기록 없음(최근 7일) — 러너가 이 기간에 판정을 세지 않았거나 판정 기록 이전 판 러너"
+          "text": "러너 기록(runtime.sqlite)을 읽지 못해 잡주 거르개 판정 건강을 모름 — 원천 줄의 사유"
         },
         "US": null,
         "US_blank_reason": {
           "code": "NOT_READY",
-          "text": "잡주 판정 실행 기록 없음(최근 7일) — 러너가 이 기간에 판정을 세지 않았거나 판정 기록 이전 판 러너"
+          "text": "러너 기록(runtime.sqlite)을 읽지 못해 잡주 거르개 판정 건강을 모름 — 원천 줄의 사유"
         }
       },
       "source": {
-        "blank_reason": "러너 관측 기록 파일 없음 — 기록기가 아직 쓰지 않았거나 이 러너가 아님(거르개 판정 건강도 없음)",
-        "name": "runner_observations",
+        "blank_reason": "러너 알림 기록(alert_event)을 읽지 못함 — <state>/runtime.sqlite — 러너 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전)",
+        "name": "runner_alerts",
         "status": "MISSING"
       }
     },

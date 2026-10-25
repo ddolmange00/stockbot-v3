@@ -4,10 +4,10 @@
     "counts": {
       "CANDIDATE": {
         "cut": 0,
-        "groups": 2,
+        "groups": 3,
         "muted": 0,
         "rank": 3,
-        "rows": 2
+        "rows": 3
       },
       "HOLDING_EVENT": {
         "cut": 0,
@@ -38,12 +38,6 @@
         "field": "PRICE_LEVEL",
         "owed_by": "T3.7 — 관심 종목의 레벨 계약, 완료봉 확인(관심 목록 C10 은 있음)",
         "reason": "가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음"
-      },
-      {
-        "code": "ARM_INSTANT",
-        "field": "CANDIDATE_ARMED",
-        "owed_by": "FIX-1025 E10 — stock-host composition/runner.rs 의 ScanOutput::Armed 가 런타임 세대 29 에서 어느 표에도 쓰이지 않음",
-        "reason": "후보 무장 · 오늘 후보 승급 알림 — 러너가 무장한 시각을 기록하지 않음(후보 기록의 마지막 단계 시각은 대기 평가마다 바뀜)"
       },
       {
         "code": "US_EARNINGS_SOURCE",
@@ -217,6 +211,60 @@
       },
       {
         "count": 1,
+        "first_at": "2023-11-14T19:13:20.000000Z",
+        "key": "CANDIDATE_ARMED:US:MSFT@US:MSFT:W01@1.0.0:base-1:DAYS:1@1699989200000000020",
+        "kind": "CANDIDATE_ARMED",
+        "last_at": "2023-11-14T19:13:20.000000Z",
+        "market": "US",
+        "members": [
+          {
+            "account_id": null,
+            "account_id_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "계좌 행이 아님 — 후보 · 공시 · 일정"
+            },
+            "at": "2023-11-14T19:13:20.000000Z",
+            "at_basis": "RUNNER_TICK",
+            "cause": null,
+            "cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 관리 원인 코드가 없는 사건"
+            },
+            "detail": "그날 세션을 거래소 달력으로 정하지 못함(휴장 또는 달력 없음) — 오늘 후보 승급 여부는 말하지 못함",
+            "instrument_id": "US:MSFT",
+            "key": "CANDIDATE_ARMED:US:MSFT:US:MSFT:W01@1.0.0:base-1:DAYS:1@1699989200000000020",
+            "kind": "CANDIDATE_ARMED",
+            "link": {
+              "drawer": "runtimeCandidate",
+              "id": "US:MSFT:W01@1.0.0:base-1:DAYS:1"
+            },
+            "market": "US",
+            "name": null,
+            "name_blank_reason": "종목명 사전에 MSFT 없음",
+            "observed_at": null,
+            "observed_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 그 틱의 커밋에 쓴 순간 — 따로 저장된 관측 시각 없음"
+            },
+            "source": {
+              "id": "US:MSFT:W01@1.0.0:base-1:DAYS:1@1699989200000000020",
+              "kind": "runtime.sqlite alert_event"
+            },
+            "state": "US:MSFT:W01@1.0.0:base-1:DAYS:1@1699989200000000020",
+            "strategy": "W01",
+            "symbol": "MSFT",
+            "text": "후보 무장 — 진입 신호 대기",
+            "tier": 3,
+            "tier_code": "CANDIDATE"
+          }
+        ],
+        "muted": false,
+        "symbol": "MSFT",
+        "tier": 3,
+        "tier_code": "CANDIDATE"
+      },
+      {
+        "count": 1,
         "first_at": "2023-11-14T18:13:20.000000Z",
         "key": "LIST_WATCH_ADDED:US:MSFT@US:MSFT:W01@1.0.0:base-1:DAYS:1:WATCH_ADDED@1699985600000000020",
         "kind": "LIST_WATCH_ADDED",
@@ -364,16 +412,16 @@
       },
       {
         "blank_reason": null,
+        "name": "runner_alerts",
+        "status": "OK"
+      },
+      {
+        "blank_reason": null,
         "name": "runtime_records",
         "status": "OK"
       },
       {
-        "blank_reason": "러너 관측 기록 파일 없음 — 시나리오 개정 알림 없음(기록기가 아직 쓰지 않았거나 이 러너가 아님)",
-        "name": "runner_observations",
-        "status": "MISSING"
-      },
-      {
-        "blank_reason": "잡주 판정 실행 기록 없음 — 러너가 이 기간에 판정을 세지 않았거나 판정 기록 이전 판 러너",
+        "blank_reason": "잡주 판정 실행 기록 없음(최근 7일) — 러너가 이 기간에 이 시장의 판정을 세지 않았음",
         "name": "junk_filter",
         "status": "MISSING"
       },

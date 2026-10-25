@@ -420,7 +420,11 @@ fn a_tick_writes_the_gate_verdicts_and_alert_instants_and_never_refuses_for_them
         },
     )
     .expect("a malformed display row never refuses the tick");
-    assert_eq!(count(&world, gate_sql), 1, "the malformed verdict was left out");
+    assert_eq!(
+        count(&world, gate_sql),
+        1,
+        "the malformed verdict was left out"
+    );
     assert_eq!(count(&world, "SELECT count(*) FROM alert_event"), 2);
 
     // The close's prune: the instants before it go.
@@ -438,5 +442,9 @@ fn a_tick_writes_the_gate_verdicts_and_alert_instants_and_never_refuses_for_them
     );
     assert_eq!(count(&world, "SELECT count(*) FROM alert_event"), 1);
     assert_eq!(count(&world, "SELECT count(*) FROM candidate_day_gate"), 0);
-    assert_eq!(count(&world, gate_sql), 1, "the card's verdict is the card's");
+    assert_eq!(
+        count(&world, gate_sql),
+        1,
+        "the card's verdict is the card's"
+    );
 }
