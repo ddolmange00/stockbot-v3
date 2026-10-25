@@ -1,0 +1,188 @@
+/*
+ * 데스크 모션 계약 — 한 곳(2026-10-25 정민님 "화면전환·선택·팝업 … 최근 모션 세련된 걸로 데스크에 실제로").
+ * 수치 = terdiendesign motion 모듈 §2 그대로. 컴포넌트는 이 변수와 아래 공용 클래스만 쓰고, 시간·곡선을 따로 적지 않는다.
+ *
+ *   곡선   들어오고 나감 --ease-out · 화면 위 이동 --ease-move · 시트·서랍 --ease-sheet · 색/hover --ease-color. UI 에 ease-in 없음.
+ *   시간   누름 --dur-press(140) · 툴팁/작은 팝오버 --dur-pop(160) · 드롭다운/펼침 줄 --dur-drop(200) · 선택 표시 이동 --dur-move(240)
+ *          · 화면 이동 --dur-nav(220) · 시트 --dur-sheet(300) · 모달 --dur-modal(240, tokens.css). UI 는 300ms 이하.
+ *   물리   scale(0) 금지 — --pop-from(0.96)에서 자란다. 팝오버는 트리거 쪽 transform-origin, 모달만 가운데. 들어온 길로 나간다.
+ *   속성   transform · opacity 만. 그림자·크기·위치 속성은 움직이지 않는다. blur 는 작게(--glass-blur).
+ *   접근성 모션 줄이기 = 움직임(이동·크기)을 빼고 투명도·색은 --dur-reduce(150)로 남긴다. 투명도 줄이기 = 유리를 불투명하게.
+ *
+ * 공용 클래스(UI-2 · 다른 화면이 그대로 쓴다):
+ *   .press          누르는 것 — :active 에서 0.97 로 줄었다 돌아온다(160ms).
+ *   .glass          기능층(시트 · 팝오버 · 고정 머리)만 — 반투명 + 작은 blur. 콘텐츠 면에 쓰지 않는다.
+ *   .m-fade         모션 줄이기에서도 투명도 전환을 남길 요소(전역 규칙이 전환을 0초로 만드는 것을 이 요소만 되돌린다).
+ *   .m-stagger > *  펼침 줄의 자식 — --i(순번)마다 --stagger-step 씩 늦게 들어온다(닫힐 때는 거꾸로).
+ * 스크립트 쪽 짝 = `lib/shell/motion.ts`(Svelte 전환 · 스프링 값 · 모션 줄이기 판정).
+ */
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-move: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-color: ease;
+
+  --dur-press: 140ms;
+  --dur-pop: 160ms;
+  --dur-drop: 200ms;
+  --dur-move: 240ms;
+  --dur-nav: 220ms;
+  --dur-sheet: 300ms;
+
+  /* 팝오버 · 펼침 줄이 시작하는 크기(0.95–0.97) · 화면 이동의 밀림 거리(8–12px) · 펼침 줄 자식 사이 지연(20–30ms). */
+  --pop-from: 0.96;
+  --nav-shift: 10px;
+  --stagger-step: 24ms;
+  --glass-blur: 14px;
+
+  /* 모션 줄이기면 아래 둘이 0/1 이 된다 — 컴포넌트는 이동 거리 · 시작 크기를 이 변수로 곱해 쓴다. */
+  --m-shift: 1;
+  --m-scale-from: var(--pop-from);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --m-shift: 0;
+    --m-scale-from: 1;
+  }
+}
+
+:root[data-motion='reduce'] {
+  --m-shift: 0;
+  --m-scale-from: 1;
+}
+
+/* 누르는 것 — 손을 대는 순간 살짝 눌린다. 전환은 transform 만(색 전환은 각 컴포넌트가 함께 적는다). */
+.press {
+  transition: transform var(--dur-press) var(--ease-out);
+}
+
+.press:active:not(:disabled):not([aria-disabled='true']) {
+  transform: scale(0.97);
+}
+
+/* 유리(기능층 전용). 투명도 줄이기 설정이면 불투명 면. */
+.glass {
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .glass {
+    background: var(--glass-strong);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* 펼침 줄 자식 — 열림: 순서대로, 닫힘: 거꾸로(--n = 자식 수). 부모에 data-open 이 붙는다. */
+.m-stagger > * {
+  transition:
+    transform var(--dur-drop) var(--ease-out),
+    opacity var(--dur-drop) var(--ease-out);
+  transition-delay: calc((var(--n, 1) - 1 - var(--i, 0)) * var(--stagger-step) * 0.5);
+}
+
+.m-stagger[data-open] > * {
+  transition-delay: calc(var(--i, 0) * var(--stagger-step));
+}
+
+/* 모션 줄이기 — 전역 규칙(base.css)이 모든 전환을 0초로 만든다. 투명도로 상태를 알려야 하는 요소만 150ms 를 되돌린다
+   (이동 · 크기는 위 --m-shift · --m-scale-from 이 이미 0 · 1 이라 움직이지 않는다). 선택자는 전역 규칙보다 구체적이어야 이긴다. */
+@media (prefers-reduced-motion: reduce) {
+  :root .m-fade,
+  :root .m-stagger > * {
+    transition-duration: var(--dur-reduce) !important;
+    transition-delay: 0s !important;
+  }
+}
+
+:root[data-motion='reduce'] .m-fade,
+:root[data-motion='reduce'] .m-stagger > * {
+  transition-duration: var(--dur-reduce) !important;
+  transition-delay: 0s !important;
+}
+
+/* ─── 화면 이동(View Transition — router.svelte.ts withTransition) ───────────────────────────────────────────────
+   머리 · 레일 · 아래 탭 바는 제 이름으로 따로 찍혀 제자리에 머문다(움직이지 않는다). 본문(page)만 이동 방향으로 --nav-shift 밀리며
+   투명도로 바뀐다 — 나가는 화면은 반대쪽으로 절반만큼 밀리며 빠르게 사라지고, 들어오는 화면은 그 방향에서 들어온다(Apple Maps 위 시트:
+   머리는 붙어 있고 목록이 밀리며 들어옴). 이름은 이동하는 동안만(html.vt-nav) 붙는다. */
+html.vt-nav #main {
+  view-transition-name: page;
+}
+
+html.vt-nav .masthead {
+  view-transition-name: masthead;
+}
+
+html.vt-nav #desk-rail {
+  view-transition-name: rail;
+}
+
+html.vt-nav .tabbar {
+  view-transition-name: tabbar;
+}
+
+::view-transition-group(masthead),
+::view-transition-group(rail),
+::view-transition-group(tabbar),
+::view-transition-old(masthead),
+::view-transition-new(masthead),
+::view-transition-old(rail),
+::view-transition-new(rail),
+::view-transition-old(tabbar),
+::view-transition-new(tabbar),
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+}
+
+::view-transition-group(page) {
+  animation-duration: var(--dur-nav);
+  animation-timing-function: var(--ease-out);
+}
+
+::view-transition-old(page) {
+  animation: vt-page-out calc(var(--dur-nav) * 0.6) var(--ease-out) both;
+}
+
+::view-transition-new(page) {
+  animation: vt-page-in var(--dur-nav) var(--ease-out) both;
+}
+
+html[data-nav-dir='back'] {
+  --nav-sign: -1;
+}
+
+html[data-nav-dir='none']::view-transition-old(page),
+html[data-nav-dir='none']::view-transition-new(page) {
+  animation: none;
+}
+
+@keyframes vt-page-out {
+  to {
+    opacity: 0;
+    transform: translateX(calc(var(--nav-shift) * -0.5 * var(--nav-sign, 1) * var(--m-shift)));
+  }
+}
+
+@keyframes vt-page-in {
+  from {
+    opacity: 0;
+    transform: translateX(calc(var(--nav-shift) * var(--nav-sign, 1) * var(--m-shift)));
+  }
+}
+
+/* 모션 줄이기 — 전역 규칙의 1ms 애니메이션을 이 두 장면만 150ms 투명도로 되돌린다(밀림은 --m-shift = 0). */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(page),
+  ::view-transition-new(page) {
+    animation-duration: var(--dur-reduce) !important;
+  }
+}
+
+:root[data-motion='reduce']::view-transition-old(page),
+:root[data-motion='reduce']::view-transition-new(page) {
+  animation-duration: var(--dur-reduce) !important;
+}
