@@ -46095,6 +46095,29 @@
     },
     {
       "owner": "position",
+      "code": "POSITION_BROKER_RESTATED",
+      "ko": "증권사 보유 수량·매입금액으로 장부를 맞춤",
+      "detail": null,
+      "kind": "record",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "position",
       "code": "FILL_APPLIED",
       "ko": "체결을 장부에 반영",
       "detail": null,

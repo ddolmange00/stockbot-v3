@@ -1759,16 +1759,14 @@ impl DurableExecution {
                 && observed.cumulative_filled == record.cumulative_filled()
                 && observed.cancelled == record.cancelled();
             let mut record = record;
-            if !settled {
-                if self.name_observed_fills(id, &prefix, &record, observed, now)? {
-                    record = self.writer.read(|conn| chain::load(conn, id))?.1;
-                    settled = record.unattributed_filled().raw() == 0
-                        && record.pending_attribution().is_empty()
-                        && record.order_id() == Some(&observed.broker_order_id)
-                        && observed.state == record.state()
-                        && observed.cumulative_filled == record.cumulative_filled()
-                        && observed.cancelled == record.cancelled();
-                }
+            if !settled && self.name_observed_fills(id, &prefix, &record, observed, now)? {
+                record = self.writer.read(|conn| chain::load(conn, id))?.1;
+                settled = record.unattributed_filled().raw() == 0
+                    && record.pending_attribution().is_empty()
+                    && record.order_id() == Some(&observed.broker_order_id)
+                    && observed.state == record.state()
+                    && observed.cumulative_filled == record.cumulative_filled()
+                    && observed.cancelled == record.cancelled();
             }
             if !settled {
                 if !record.state().is_terminal() && record.state() != OrderState::UnknownRecovery {
