@@ -22,11 +22,11 @@
 //! | `evidence.structure` | structure sources at those zones, the latest swing break | `market_structure` (observe-only, DAT-25) |
 //! | `evidence.edge` | conditional frequencies with sample size and interval | the chart's MEA-16 overlay (`chart::edge::edge_overlay`) — the instrument's own events and the committed market cross-section; observe-only, never a gate |
 //! | `stop` | the stop **as the pinned package's rule computes it** | the coordinates above — V1 scenarios: floor (`base_low`) − 0.4 ATR, at least 1.0 ATR under the entry; §4-1 scenarios: the hard stop `H = X − cushion`; this module restates the formula, it never moves the stop |
-//! | `invalidation_model` | `X`, `H`, the cushion, the close confirmation, EXIT_BY_AVG, `STOP_TOO_WIDE` on `anchor − H`, the weakening record | §4-1 packages only (`SWING_PM_V3`, "Plan models" below): `X` = the scenario's structure floor (the runner's frozen `structure_floor`, or the request evaluation's `floor`), `H` = its stop, the package's `SWING_PM_V3` keys, `manage.rs` `x_broken` for the threshold, the runner's `SCENARIO_WEAKENED` tape links of the candidate (`scan.rs` "Weakening") |
+//! | `invalidation_model` | `X`, `H`, the cushion, the close confirmation, EXIT_BY_AVG, `STOP_TOO_WIDE` on `anchor − H`, the weakening record | §4-1 packages only (`SWING_PM_V3`, "Plan models" below): `X` = the scenario's structure floor (the runner's frozen `structure_floor`, or the request evaluation's `floor`), `H` = its stop, the package's `SWING_PM_V3` keys, `manage.rs` `x_broken` for the threshold, the runner's `SCENARIO_WEAKENED` rule (its tick report only — no record since runtime generation 29, [`WEAKENING_NOT_KEPT`]) |
 //! | `ladder` | starter · main · leg 2 · leg 3 | the pinned package's plan model ("Plan models"): `SWING_3_TRANCHE_V1` = one leg, the whole 1R; `SWING_STARTER_LADDER_V1` = `stock_strategy::swing_ladder` `decide_starter`, `plan_starter_ladder`; `SWING_INVALIDATION_LADDER_V1` = `plan_invalidation_ladder` ([`x_plan`]) — on the runner's own inputs (key-level supports below the price, `FEATURE.atr_14` on the price grid), shown as the active plan or, when the active version does not plan a ladder, in the `if_active` column |
 //! | `reward` | target or none, TP rungs in R; §4-1: reward/risk on the planned average, a multiplier only | the coordinates and the package's position policy (`tp1_r`, `tp2_r`, trail) |
 //! | `against` | what the runner itself refuses on | the runner's own rules and facts, read by [`rules_value`]: an untracked instrument, a candidate pinned to a version that is not active, the grade (unknown, missing axes, not A, undecided), an ineligible Family, a stop wider than the package's cap |
-//! | `observations` | what the desk reads — not a judgement | [`OBSERVATION_CODES`]: the desk's edge statistics (small samples, an interval under one half, a trigger zone that rejects), its zones (resistance inside the chase band or before the first take-profit — STRATEGY §4-1 enters under a resistance anyway), its structure (a bearish last swing break), the runner's weakening record (not an invalidation) and stale daily bars. None moves the runner's entry, sizing or refusal |
+//! | `observations` | what the desk reads — not a judgement | [`OBSERVATION_CODES`]: the desk's edge statistics (small samples, an interval under one half, a trigger zone that rejects), its zones (resistance inside the chase band or before the first take-profit — STRATEGY §4-1 enters under a resistance anyway), its structure (a bearish last swing break) and stale daily bars (`SCENARIO_WEAKENED` stays a known code; the runner keeps no weakening record since generation 29). None moves the runner's entry, sizing or refusal |
 //!
 //! The last price is the latest completed daily close (the lake has no
 //! intraday bars), as in the scenario route; `gaps[]` says so.
@@ -377,11 +377,9 @@ pub struct RunnerView {
     /// runner holds no open one (its terminal reason is the honest "why no
     /// scenario"); `None` = none closed, or not read.
     pub closed: Option<Value>,
-    /// The candidate's grade document (`Display::candidate_grade`).
+    /// The candidate's grade document (`bot::Detailed::grades`; blank with its cause since
+    /// runtime generation 29 keeps none).
     pub grade: Option<Value>,
-    /// The candidate's `SCENARIO_WEAKENED` records (`scan.rs` "Weakening"),
-    /// RFC 3339, newest first; `None` = not read (no candidate, or no tape).
-    pub weakened: Option<Vec<String>>,
     /// The runner's session X-1 floor for the instrument
     /// (`ui.runtime_instrument.v1` `session_floor`, a published
     /// `runner_session_floor` row); `None` when it published none.
@@ -435,7 +433,6 @@ impl RunnerView {
                 .filter(|_| ready && open.is_empty())
                 .map(|row| (*row).clone()),
             grade,
-            weakened: None,
             floor: (data["session_floor"]["status"].as_str() == Some("READY"))
                 .then(|| data["session_floor"].clone()),
             open: (source["status"].as_str() == Some("READY")).then(|| {
@@ -447,20 +444,6 @@ impl RunnerView {
                     .collect()
             }),
         }
-    }
-
-    /// The chosen candidate's `SCENARIO_WEAKENED` records, from the runner's
-    /// tape read beside the candidates (candidate id → RFC 3339, newest
-    /// first). A candidate the map does not name was not read.
-    #[must_use]
-    pub fn with_weakened(mut self, weakened: &BTreeMap<String, Vec<String>>) -> Self {
-        self.weakened = self
-            .candidate
-            .as_ref()
-            .and_then(|row| row["candidate_id"].as_str())
-            .and_then(|id| weakened.get(id))
-            .cloned();
-        self
     }
 
     /// The version the candidate's package pin names (`strategy_version`).
@@ -1272,19 +1255,6 @@ fn ppm_pct(ppm: u32) -> String {
     } else {
         format!("{}.{}%", tenths / 10, tenths % 10)
     }
-}
-
-/// An RFC 3339 instant as the market's local `MM-DD HH:MM` (the text as
-/// given when it does not parse).
-fn local_at(market: MarketId, text: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(text).map_or_else(
-        |_| text.to_string(),
-        |t| {
-            t.with_timezone(&market_tz(market))
-                .format("%m-%d %H:%M")
-                .to_string()
-        },
-    )
 }
 
 /// A ppm ratio as a decimal (`500 000` → `0.5`, `1 250 000` → `1.25`).
@@ -2764,7 +2734,6 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         &items,
         last_swing_break.as_ref(),
         &reward,
-        &invalidation_model,
         fresh,
     );
     if !recompute {
@@ -4696,8 +4665,11 @@ fn reward_value(
     out
 }
 
+/// Why a runner candidate's weakening has no record (`invalidation_model.weakening`).
+pub const WEAKENING_NOT_KEPT: &str = "러너는 약화를 그 틱 보고에만 남기고 저장하지 않음(러너 기록 세대 29부터 결정 테이프 없음) — 약화 횟수·마지막 시각을 읽을 기록이 없음";
+
 /// The §4-1 block (`invalidation_model`): `X`, `H`, the cushion, the close
-/// confirmation and its exits, the width rule, the weakening record.
+/// confirmation and its exits, the width rule, the weakening (no record since generation 29).
 fn invalidation_model_value(
     input: &PlanInput<'_>,
     rules: XRules,
@@ -4728,56 +4700,24 @@ fn invalidation_model_value(
     let (confirm_status, confirm_reason) = ("READY", Value::Null);
     let width_bp = h.and_then(|h| bp(c.entry, h, c.entry));
     let too_wide = h.is_some_and(|h| x_too_wide(c.entry, h, rules.width_cap_ppm));
-    let mut weakening = match (&input.runner.weakened, input.runner.candidate.is_some()) {
-        (Some(list), true) if c.source == "RUNNER_CANDIDATE" => json!({
-            "code": "SCENARIO_WEAKENED",
-            "state": if list.is_empty() { "NOT_RECORDED" } else { "RECORDED" },
-            "count": list.len(),
-            "last_at": list.first(),
-            "below": weak_below.map(px),
-            "blank_reason": null,
-        }),
-        _ => json!({
-            "code": "SCENARIO_WEAKENED",
-            "state": null,
-            "count": null,
-            "last_at": null,
-            "below": weak_below.map(px),
-            "blank_reason": if c.source == "RUNNER_CANDIDATE" {
-                "러너 기록(결정 테이프)을 읽지 못함"
-            } else {
-                "약화 기록은 러너 후보에만 남는다 — 이 종목은 지금 러너 후보가 아님"
-            },
-        }),
-    };
-    // A read record (no read = the block's own `blank_reason`): no last time while it is empty.
-    if !weakening["state"].is_null() {
-        blank::reason_nulls(&mut weakening, |key: &str| match key {
-            "last_at" => blank::not_applicable("러너 약화 기록 없음 — 마지막 기록 시각 없음"),
-            "below" => blank::unjudgeable(
-                format!(
-                    "트리거 -{} 가격을 가격 눈금에 놓지 못함",
-                    pct_abs(TRIGGER_BREAK_BUFFER_BP)
-                ),
-                "트리거 가격",
-                "눈금 밖",
-            ),
-            _ => missing_value(key, "러너 약화 기록"),
-        });
-    }
+    // The runner's weakening is a report of its tick only: runtime generation 29 keeps no
+    // decision tape, so no record of it is read (FIX-1025 B7).
+    let weakening = json!({
+        "code": "SCENARIO_WEAKENED",
+        "state": null,
+        "count": null,
+        "last_at": null,
+        "below": weak_below.map(px),
+        "blank_reason": if c.source == "RUNNER_CANDIDATE" {
+            WEAKENING_NOT_KEPT
+        } else {
+            "약화 기록은 러너 후보에만 남는다 — 이 종목은 지금 러너 후보가 아님"
+        },
+    });
     let weak_text = format!(
-        "돌파 뒤 15분봉 종가가 {}(트리거 -{}) 미만이면 약화로 기록만 한다(무효화 아님 — 진입·2·3차 그대로){}",
+        "돌파 뒤 15분봉 종가가 {}(트리거 -{}) 미만이면 약화로 기록만 한다(무효화 아님 — 진입·2·3차 그대로)",
         weak_below.map_or("—".into(), |p| money(market, p)),
         pct_abs(TRIGGER_BREAK_BUFFER_BP),
-        match (weakening["state"].as_str(), weakening["last_at"].as_str()) {
-            (Some("RECORDED"), Some(at)) => format!(
-                " · 러너 약화 기록 {}건(마지막 {})",
-                weakening["count"],
-                local_at(market, at)
-            ),
-            (Some("NOT_RECORDED"), _) => " · 러너 약화 기록 없음".to_string(),
-            _ => String::new(),
-        }
     );
     let confirm_text = match market {
         MarketId::Kr => format!(
@@ -5116,7 +5056,6 @@ fn against_value(
     items: &[Value],
     last_break: Option<&Value>,
     reward: &Value,
-    x_model: &Value,
     fresh: Option<bool>,
 ) -> (Value, Value) {
     let market = input.market;
@@ -5145,17 +5084,6 @@ fn against_value(
             // G1: the versions are `package.pinned_version` / `package.active_version`.
             "러너 후보는 지금 활성 판본이 아닌 판본에 고정 — 러너는 이 후보로 진입하지 않음(이 계획은 그 고정 판본의 규칙, 두 판본은 package 칸)"
                 .to_string(),
-        );
-    }
-    if x_model["weakening"]["state"] == "RECORDED" {
-        push(
-            "SCENARIO_WEAKENED",
-            format!(
-                "돌파 뒤 트리거 아래로 되밀린 약화 기록 {}건(마지막 {}) — 무효화는 아님",
-                x_model["weakening"]["count"],
-                str_of(&x_model["weakening"], "last_at")
-                    .map_or("—".to_string(), |at| local_at(market, at))
-            ),
         );
     }
     if fresh == Some(false) {
@@ -5923,12 +5851,12 @@ pub fn read(
     let lanes = history.on_basis(instrument, market, now_ns);
     files.extend(lanes.file(&history.lake_root));
     parts.mark("on_basis");
-    let detailed = bot::read_detailed(inputs.config, inputs.names, inst, now_us, true);
+    let detailed = bot::read_detailed(inputs.config, inputs.names, inst, now_us);
     parts.mark("bot_read_detailed");
     let runner = match detailed {
         Ok(read) => {
             files.extend(read.files);
-            RunnerView::from_read(&read.data, &read.grades, &ids).with_weakened(&read.weakened)
+            RunnerView::from_read(&read.data, &read.grades, &ids)
         }
         Err(_) => RunnerView::unavailable(
             "UNREADABLE",

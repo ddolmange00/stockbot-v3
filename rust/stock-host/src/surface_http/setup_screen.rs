@@ -61,7 +61,7 @@ use super::envelope::SourceFile;
 use super::materializer::Store;
 use super::runtime::gate::GateBook;
 use super::runtime::lists::quotes;
-use super::runtime::read::{self as runner_read, Candidate, InstrumentMap, candidate_rows, decimal};
+use super::runtime::read::{Candidate, InstrumentMap, candidate_rows, decimal};
 use super::runtime::{Answer, Refused, RuntimeConfig, open_all};
 use super::scenario::{active_set, shadow_config};
 use crate::composition::plan::rank_of;
@@ -1293,24 +1293,14 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
     rows.retain(|row| filters.keeps(row));
     order(&mut rows);
     // Each row's price now (FIX-1021 B4): the lists' quote column over the rows' symbols — the
-    // map sweep's KIS quote, else the runner's display mark.
+    // map sweep's KIS quote.
     let mut files = Vec::new();
     let mut quote_sources = Vec::new();
     let quote = {
-        let opened = open_all(config);
-        let mut defects = Vec::new();
-        let displays: Vec<_> = opened
-            .deployments
-            .iter()
-            .filter_map(|(_, runtime, _)| runtime.as_ref())
-            .filter_map(|conn| runner_read::display_facts(conn, &mut defects).ok())
-            .collect();
         let symbols: std::collections::BTreeSet<String> =
             rows.iter().filter_map(|row| row.symbol.clone()).collect();
         quotes(
             store,
-            &displays,
-            &opened.instruments,
             market.code(),
             &symbols,
             now_ns,

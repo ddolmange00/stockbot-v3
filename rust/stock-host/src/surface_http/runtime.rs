@@ -57,8 +57,8 @@ use stock_domain::entry::EntryState;
 use stock_domain::market::MarketId;
 
 use self::read::{
-    Candidate, DbFile, Doc, ExecFacts, HealthDocs, InstrumentMap, NoTrade, Position, RuntimeFacts,
-    decimal, fixed,
+    Candidate, DbFile, Doc, ExecFacts, HealthDocs, InstrumentMap, Position, RuntimeFacts, decimal,
+    fixed,
 };
 use super::blank;
 use super::briefing::NameIndex;
@@ -92,10 +92,6 @@ pub const MARKETS: [&str; 2] = ["KR", "US"];
 pub const LIST_CAP: usize = 200;
 /// Timeline rows.
 pub const TIMELINE_CAP: usize = 100;
-/// `no_trade.recent` rows.
-pub const RECENT_NO_TRADE: usize = 50;
-/// `no_trade.dates`: the P-05 date picker's 23 days.
-pub const NO_TRADE_DATES: usize = 23;
 /// `fills` rows of the account model.
 pub const ACCOUNT_FILLS: usize = 100;
 /// `orders` rows of the account model.
@@ -704,7 +700,7 @@ impl RuntimeRead {
         let as_of = self
             .deployments
             .iter()
-            .filter_map(|d| d.facts.as_ref().and_then(|f| f.journal_at_ns))
+            .filter_map(|d| d.facts.as_ref().and_then(|f| f.tick_at_ns))
             .max();
         let as_of_reason =
             (self.config.configured() && as_of.is_none()).then(|| "러너 틱 기록 없음".to_string());
@@ -726,7 +722,7 @@ impl RuntimeRead {
                 "status": status,
                 "blank_reason": join(&reasons),
                 "as_of": at_value(as_of),
-                "as_of_basis": "RUNNER_JOURNAL",
+                "as_of_basis": "RUNNER_TICK",
                 "as_of_blank_reason": as_of_reason,
                 "deployments": deployments,
             }),
@@ -1267,39 +1263,9 @@ fn zone_band_json(band: ZoneBandView<'_>) -> Value {
     row
 }
 
-/// One no-trade record as Z6/P-05 carry it.
-pub fn no_trade_row(record: &NoTrade, read: &InstrumentMap, names: &NameIndex) -> Value {
-    let market = read.market(&record.instrument_id);
-    let symbol = read.symbol(&record.instrument_id);
-    let (name, name_reason) = named(names, market, symbol);
-    let outcome = record.outcome.as_ref().map(|(labeled, label)| {
-        json!({
-            "r_multiple_bp": label.get("r_multiple_bp"),
-            "observed_at": at_value(label.get("observed_at_ns").and_then(Value::as_i64)),
-            "labeled_at": at_ns(*labeled),
-        })
-    });
-    let mut row = json!({
-        "candidate_id": record.candidate_id,
-        "instrument_id": record.instrument_id,
-        "symbol": symbol,
-        "name": name,
-        "decided_at": at_ns(record.decided_at_ns),
-        "counterfactual": record.counterfactual,
-        "reasons": record.reasons,
-        "data_quality": record.data_quality,
-        "missing_condition": record.record.get("missing_condition"),
-        "evidence_refs": record.record.get("evidence_refs"),
-        "outcome": outcome,
-        "blank_reason": name_reason,
-    });
-    reason_no_trade(&mut row, record);
-    row
-}
-
 // ── SB-52: why a row's cell is blank ─────────────────────────────────────────
 //
-// Each row builder ([`candidate_row`], [`position_row`], [`no_trade_row`], [`fill_row`],
+// Each row builder ([`candidate_row`], [`position_row`], [`fill_row`],
 // [`lanes_json`]) puts the reason beside every blank cell it writes, read from the record
 // behind the row: a candidate's lifecycle marks say which stage it has not reached (or that it
 // ended first), a lot's stops and marks what it has not got, a no-trade record its
@@ -1474,110 +1440,6 @@ fn reason_position(row: &mut Value, position: &Position, memory_error: Option<&S
         "updated_at" => instant_blank("runtime.sqlite position_state updated_at_ns"),
         _ => column_blank(key, "runtime.sqlite position_state"),
     });
-}
-
-/// Why each blank cell of a no-trade row ([`no_trade_row`]) is blank.
-fn reason_no_trade(row: &mut Value, record: &NoTrade) {
-    let name_why = row["blank_reason"].as_str().map(str::to_string);
-    if let Some(outcome) = row.get_mut("outcome").filter(|o| o.is_object()) {
-        let label_read = record
-            .outcome
-            .as_ref()
-            .is_some_and(|(_, label)| !label.is_null());
-        blank::reason_nulls(outcome, |key| match key {
-            "r_multiple_bp" | "observed_at" if !label_read => blank::unjudgeable(
-                "결과 라벨(label_json)을 JSON 으로 읽지 못함",
-                "runtime.sqlite no_trade_outcome label_json",
-                "형식 오류",
-            ),
-            "r_multiple_bp" => blank::unjudgeable(
-                "결과 라벨(label_json)에 r_multiple_bp 칸이 없음",
-                "runtime.sqlite no_trade_outcome label_json r_multiple_bp",
-                "칸 없음",
-            ),
-            "observed_at" => blank::unjudgeable(
-                "결과 라벨(label_json)에 관측 시각(observed_at_ns)이 없거나 범위 밖",
-                "runtime.sqlite no_trade_outcome label_json observed_at_ns",
-                "칸 없음",
-            ),
-            "labeled_at" => instant_blank("runtime.sqlite no_trade_outcome labeled_at_ns"),
-            _ => column_blank(key, "runtime.sqlite no_trade_outcome"),
-        });
-    }
-    blank::reason_nulls(row, |key| match key {
-        "symbol" | "name" => name_blank(name_why.as_deref()),
-        "outcome" => blank::not_ready(
-            "결과 라벨 전 — 관찰 창이 끝나야 결과(R)가 붙음",
-            None,
-            None,
-            "",
-        ),
-        "missing_condition" if record.counterfactual == "POLICY_COUNTERFACTUAL" => {
-            blank::unjudgeable(
-                "전략 조건 반사실(POLICY_COUNTERFACTUAL)인데 기록에 빠진 조건(missing_condition)이 없음",
-                "runtime.sqlite no_trade_record record_json missing_condition",
-                "칸 없음",
-            )
-        }
-        "missing_condition" => blank::not_applicable(format!(
-            "{} 기록 — 빠진 조건(missing_condition)은 전략 조건 반사실(POLICY_COUNTERFACTUAL)에만 있음",
-            record.counterfactual
-        )),
-        "evidence_refs" => blank::unjudgeable(
-            "미진입 기록(record_json)에 근거 참조(evidence_refs)가 없음 — 계약은 이 칸을 요구함",
-            "runtime.sqlite no_trade_record record_json evidence_refs",
-            "칸 없음",
-        ),
-        "decided_at" => instant_blank("runtime.sqlite no_trade_record decided_at_ns"),
-        _ => column_blank(key, "runtime.sqlite no_trade_record"),
-    });
-}
-
-/// SB-52: the market model's ([`auto_for`]) blank cells that no row builder writes — today's
-/// no-trade count and the decision tape (the rows carry their own reasons).
-fn reason_auto(data: &mut Map<String, Value>) {
-    let candidates_blank = data
-        .get("candidates_blank_reason")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    if let Some(today) = data.get_mut("today") {
-        blank::reason_nulls(today, |key| match key {
-            "no_trade_total" => blank::unjudgeable(
-                candidates_blank
-                    .clone()
-                    .unwrap_or_else(|| "러너 후보 기록을 읽지 못함".to_string()),
-                "runtime.sqlite no_trade_record",
-                "읽지 못함",
-            ),
-            _ => column_blank(key, "ui.runtime_auto.v1 today"),
-        });
-    }
-    let Some(tape) = data.get_mut("tape").filter(|tape| tape.is_object()) else {
-        return;
-    };
-    blank::reason_nulls(tape, |key| match key {
-        "issued_seq" => blank::not_ready(
-            "엔진 순번(engine_sequence)이 아직 없음 — 러너가 첫 순번을 발급하기 전",
-            None,
-            None,
-            "",
-        ),
-        _ => column_blank(key, "runtime.sqlite engine_sequence"),
-    });
-    if let Some(Value::Array(runs)) = tape.get_mut("runs") {
-        for run in runs.iter_mut() {
-            blank::reason_nulls(run, |key| match key {
-                "sealed_at" => {
-                    blank::not_ready("테이프 실행이 아직 봉인되지 않음 — 진행 중", None, None, "")
-                }
-                "last_seq" | "last_kind" => {
-                    blank::not_applicable("이 실행에 기록된 결정 링크 없음 — 마지막 링크 없음")
-                }
-                "opened_at" => instant_blank("runtime.sqlite decision_run opened_at_ns"),
-                _ => column_blank(key, "runtime.sqlite decision_run"),
-            });
-        }
-    }
 }
 
 /// The runner's record of lot `position_id` beside its reducer (`position_state` sidecar,
@@ -1987,32 +1849,9 @@ pub(super) fn interest_parts(read: &RuntimeRead, market: &str) -> (Vec<String>, 
     (held, open)
 }
 
-/// The runner's own lists in `market` (generation 28, `runner_candidate_lists` as the poll read
-/// them — `RuntimeFacts::lists`): the watch list's venue symbols and today's candidate list's, each
-/// in candidate order and each symbol once per list (two packages may list one instrument) — the
-/// calendar's `WATCH` / `CANDIDATE` filters ([`super::calendar_lists`]) read this; the request-time
-/// lists model ([`lists`]) reads the same table through the same reader
-/// (`read::candidate_list_rows`).
-pub(super) fn list_parts(read: &RuntimeRead, market: &str) -> (Vec<String>, Vec<String>) {
-    let docs: Vec<&stock_strategy::runner_facts::RunnerCandidateListDoc> = read
-        .deployments
-        .iter()
-        .filter_map(|d| d.facts.as_ref())
-        .flat_map(|facts| facts.lists.iter())
-        .filter(|doc| doc.market == market)
-        .collect();
-    let of = |list: &str| {
-        venue_symbols(
-            read,
-            market,
-            docs.iter()
-                .filter(|doc| doc.list == list)
-                .map(|doc| doc.instrument_id.as_str()),
-            &[],
-        )
-    };
-    (of("WATCH"), of("CANDIDATE"))
-}
+/// Why the calendar's `WATCH` / `CANDIDATE` filters ([`super::calendar_lists`]) have no runner
+/// list since runtime generation 29: the runner keeps no watch or candidate list table.
+pub const LISTS_RETIRED: &str = "러너 워치·후보 목록은 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 그날의 A·B 후보는 러너 일일 후보 기록";
 
 /// The venue symbols of `ids` in `market`, in order, each once and none of `known`.
 fn venue_symbols<'a>(
@@ -2125,154 +1964,6 @@ fn unattributed_json(read: &RuntimeRead) -> Value {
         })
         .sum();
     json!({"count": count, "instruments": instruments.into_iter().collect::<Vec<_>>()})
-}
-
-fn no_trade_json(read: &RuntimeRead, market: &str, names: &NameIndex) -> Value {
-    let records: Vec<&NoTrade> = read
-        .deployments
-        .iter()
-        .filter_map(|d| d.facts.as_ref())
-        .flat_map(|f| f.no_trades.iter())
-        .filter(|r| read.market_of(&r.instrument_id) == Some(market))
-        .collect();
-    let mut by_date: BTreeMap<String, Vec<&NoTrade>> = BTreeMap::new();
-    for record in &records {
-        if let Some(date) = local_date(market, record.decided_at_ns) {
-            by_date.entry(date).or_default().push(record);
-        }
-    }
-    let dates: Vec<Value> = by_date
-        .iter()
-        .rev()
-        .take(NO_TRADE_DATES)
-        .map(|(date, list)| json!({"date": date, "total": list.len()}))
-        .collect();
-    let latest = by_date.iter().next_back();
-    let counts: Vec<Value> = NO_TRADE_REASONS
-        .iter()
-        .map(|reason| {
-            let count = latest.map_or(0, |(_, list)| {
-                list.iter()
-                    .filter(|r| r.reasons.iter().any(|x| x == reason))
-                    .count()
-            });
-            json!({"reason": reason, "count": count})
-        })
-        .collect();
-    let mut sorted = records.clone();
-    sorted.sort_by(|a, b| {
-        b.decided_at_ns
-            .cmp(&a.decided_at_ns)
-            .then_with(|| a.candidate_id.cmp(&b.candidate_id))
-    });
-    let recent: Vec<Value> = sorted
-        .iter()
-        .take(RECENT_NO_TRADE)
-        .map(|r| no_trade_row(r, &read.instruments, names))
-        .collect();
-    // Per date: the records, the candidates they name and every reason's
-    // count (a record with two reasons counts under both), newest first —
-    // the reason mix over time, not only the latest day's.
-    let by_date: Vec<Value> = by_date
-        .iter()
-        .rev()
-        .take(NO_TRADE_DATES)
-        .map(|(date, list)| {
-            let candidates: BTreeSet<&str> = list.iter().map(|r| r.candidate_id.as_str()).collect();
-            let reasons: Vec<Value> = NO_TRADE_REASONS
-                .iter()
-                .map(|reason| {
-                    json!({
-                        "reason": reason,
-                        "count": list.iter().filter(|r| r.reasons.iter().any(|x| x == reason)).count(),
-                    })
-                })
-                .collect();
-            json!({"date": date, "total": list.len(), "candidates": candidates.len(), "reasons": reasons})
-        })
-        .collect();
-    // Per candidate: its latest verdict in the window (the record the runner
-    // wrote last for it), how many verdicts it got and when the first was —
-    // "why is this name not bought" without paging the newest records.
-    let mut latest_of: BTreeMap<&str, (&NoTrade, usize, i64)> = BTreeMap::new();
-    for record in &records {
-        let entry = latest_of.entry(record.candidate_id.as_str()).or_insert((
-            record,
-            0,
-            record.decided_at_ns,
-        ));
-        entry.1 += 1;
-        entry.2 = entry.2.min(record.decided_at_ns);
-        if record.decided_at_ns > entry.0.decided_at_ns {
-            entry.0 = record;
-        }
-    }
-    let mut per_candidate: Vec<(&NoTrade, usize, i64)> = latest_of.into_values().collect();
-    per_candidate.sort_by(|a, b| {
-        b.0.decided_at_ns
-            .cmp(&a.0.decided_at_ns)
-            .then_with(|| a.0.candidate_id.cmp(&b.0.candidate_id))
-    });
-    let open_state: BTreeMap<&str, (&'static str, Option<&'static str>)> =
-        market_candidates(read, market, true)
-            .into_iter()
-            .map(|(c, _)| {
-                (
-                    c.record.id.as_str(),
-                    (c.record.state.code(), c.record.entry.map(|e| e.code())),
-                )
-            })
-            .collect();
-    let by_candidate_total = per_candidate.len();
-    let by_candidate: Vec<Value> = per_candidate
-        .iter()
-        .take(LIST_CAP)
-        .map(|(record, count, first)| {
-            let mut row = no_trade_row(record, &read.instruments, names);
-            if let Value::Object(map) = &mut row {
-                map.insert("verdicts".into(), json!(count));
-                map.insert("first_decided_at".into(), at_value(Some(*first)));
-                let open = open_state.get(record.candidate_id.as_str());
-                map.insert("open".into(), json!(open.is_some()));
-                map.insert("state".into(), json!(open.map(|(state, _)| *state)));
-                map.insert(
-                    "entry_state".into(),
-                    json!(open.and_then(|(_, entry)| *entry)),
-                );
-                match open {
-                    None => {
-                        let gone = blank::not_applicable(
-                            "열린 후보 목록에 없음 — 후보가 종료(CLOSED)됐거나 후보 기록을 읽지 못함(row_defects)",
-                        );
-                        map.insert("state_blank_reason".into(), gone.clone());
-                        map.insert("entry_state_blank_reason".into(), gone);
-                    }
-                    Some((state, None)) => {
-                        map.insert(
-                            "entry_state_blank_reason".into(),
-                            blank::not_applicable(format!(
-                                "진입 상태는 시나리오 준비(SCENARIO_READY) 후보에만 있음 — 지금 {state}"
-                            )),
-                        );
-                    }
-                    Some(_) => {}
-                }
-            }
-            row
-        })
-        .collect();
-    json!({
-        "dates": dates,
-        "date": latest.map(|(date, _)| date.clone()),
-        "counts": counts,
-        "total": latest.map_or(0, |(_, list)| list.len()),
-        "recent": recent,
-        "by_date": by_date,
-        "by_candidate": by_candidate,
-        "by_candidate_total": by_candidate_total,
-        "window_days": read::NO_TRADE_WINDOW_NS / 86_400_000_000_000,
-        "blank_reason": latest.is_none().then_some("최근 23일 미진입 기록 없음"),
-    })
 }
 
 /// The candidate funnel of `market` as far as the runner states it
@@ -2443,20 +2134,6 @@ fn timeline_json(read: &RuntimeRead, scope: &MarketScope<'_>, names: &NameIndex)
     for (candidate, _) in market_candidates(read, market, false) {
         push_candidate(candidate);
     }
-    for facts in read.deployments.iter().filter_map(|d| d.facts.as_ref()) {
-        for record in facts
-            .no_trades
-            .iter()
-            .filter(|r| read.market_of(&r.instrument_id) == Some(market))
-        {
-            let mut row = no_trade_row(record, &read.instruments, names);
-            if let Value::Object(map) = &mut row {
-                map.insert("at".into(), at_value(Some(record.decided_at_ns)));
-                map.insert("kind".into(), Value::String("NO_TRADE".into()));
-            }
-            events.push((record.decided_at_ns, 4, record.candidate_id.clone(), row));
-        }
-    }
     if let (Some(account), Some(home)) = (scope.account_id(), scope.home(read))
         && let Some(exec) = &home.exec
     {
@@ -2481,32 +2158,6 @@ fn timeline_json(read: &RuntimeRead, scope: &MarketScope<'_>, names: &NameIndex)
         .collect()
 }
 
-fn tape_json(read: &RuntimeRead, scope: &MarketScope<'_>) -> Value {
-    let (Some(account), Some(home)) = (scope.account_id(), scope.home(read)) else {
-        return Value::Null;
-    };
-    let Some(facts) = &home.facts else {
-        return Value::Null;
-    };
-    let runs: Vec<Value> = facts
-        .runs
-        .iter()
-        .filter(|run| run.account_id == account)
-        .map(|run| {
-            json!({
-                "run_id": run.run_id,
-                "replay_mode": run.replay_mode,
-                "opened_at": at_ns(run.opened_at_ns),
-                "sealed_at": at_value(run.sealed_at_ns),
-                "link_count": run.link_count,
-                "last_seq": run.last_seq,
-                "last_kind": run.last_kind,
-            })
-        })
-        .collect();
-    json!({"issued_seq": facts.issued_seq, "runs": runs})
-}
-
 /// `ui.runtime_auto.v1` for `market` and its default (paper) account.
 pub fn auto(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput {
     auto_for(read, market, None, names)
@@ -2514,9 +2165,10 @@ pub fn auto(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput 
 
 /// `ui.runtime_auto.v1` for `market` and the account `pick` (`None` = the
 /// market's default (paper) account, [`RuntimeRead::select_account`]). The
-/// candidates, lanes and no-trade records are the market's (the runtime keeps
-/// no account on a candidate); the account, control, positions, today, the
-/// timeline's fills and the tape are the selected account's.
+/// candidates and lanes are the market's (the runtime keeps no account on a
+/// candidate); the account, control, positions, today and the timeline's fills
+/// are the selected account's. Generation 29 keeps no no-trade ledger and no
+/// decision tape, so the model carries neither.
 pub fn auto_for(
     read: &RuntimeRead,
     market: &str,
@@ -2565,7 +2217,7 @@ pub fn auto_for(
     }
     match &blank {
         Some(reason) => {
-            for key in ["lanes", "waiting", "observing", "no_trade"] {
+            for key in ["lanes", "waiting", "observing"] {
                 data.insert(key.into(), Value::Null);
                 data.insert(format!("{key}_blank_reason"), Value::String(reason.clone()));
             }
@@ -2601,7 +2253,7 @@ pub fn auto_for(
                     let facts = facts_of(c);
                     let mut row =
                         candidate_row(c, &read.instruments, facts.map(|f| &f.families), names);
-                    display::decorate_candidate(&mut row, display::Display::of(facts, now_ns));
+                    display::decorate_candidate(&mut row, display::Display::new());
                     row
                 })
                 .collect();
@@ -2611,28 +2263,24 @@ pub fn auto_for(
                 .filter(|(c, _)| matches!(c.record.state.code(), "DISCOVERED" | "OBSERVING"))
                 .map(|(c, facts)| {
                     let mut row = candidate_row(c, &read.instruments, Some(&facts.families), names);
-                    display::decorate_candidate(
-                        &mut row,
-                        display::Display::of(Some(facts), now_ns),
-                    );
+                    display::decorate_candidate(&mut row, display::Display::new());
                     row
                 })
                 .collect();
             focus::insert(&mut data, "observing", observing, &focus, LIST_CAP);
-            data.insert("no_trade".into(), no_trade_json(read, market, names));
             data.insert("candidates_blank_reason".into(), Value::Null);
         }
     }
     data.insert("unattributed".into(), unattributed_json(read));
     data.insert("funnel".into(), funnel_json(read, &scope));
 
-    // Positions, today and the tape are the market account's.
+    // Positions and today are the market account's.
     match (
         scope.account,
         scope.home(read).and_then(|d| d.facts.as_ref()),
     ) {
         (Some((index, account)), Some(facts)) => {
-            let shown = display::Display::of(Some(facts), read.now_ns());
+            let shown = display::Display::new();
             let candidate_of = |id: &str| {
                 facts
                     .open
@@ -2657,11 +2305,7 @@ pub fn auto_for(
             capped(&mut data, "positions", rows, LIST_CAP);
             data.insert(
                 "risk_budget".into(),
-                truth::risk_budget_json(
-                    account,
-                    &facts.positions,
-                    shown.capital_base(&account.account_id),
-                ),
+                truth::risk_budget_json(account, &facts.positions),
             );
             data.insert(
                 "today_realized".into(),
@@ -2706,23 +2350,9 @@ pub fn auto_for(
         "timeline".into(),
         Value::Array(timeline_json(read, &scope, names)),
     );
-    let tape = tape_json(read, &scope);
-    if tape.is_null() {
-        // No account, or its deployment's runner record unread (`tape_json`).
-        let why = scope
-            .account_reason
-            .clone()
-            .unwrap_or_else(|| format!("{}을 읽지 못함", read::db_text(read::RUNTIME_DB)));
-        data.insert(
-            "tape_blank_reason".into(),
-            blank::unjudgeable(why, "runtime.sqlite decision_run", "읽지 못함"),
-        );
-    }
-    data.insert("tape".into(), tape);
     // FIX-1025 gaps sweep: notes about what this model does not carry are not gaps.
     data.insert("gaps".into(), Value::Array(Vec::new()));
     data.insert("row_defects".into(), defects_json(&defects));
-    reason_auto(&mut data);
     ModelOutput {
         data: Value::Object(data),
         files: read.files(),
@@ -2761,18 +2391,7 @@ fn today_json(read: &RuntimeRead, scope: &MarketScope<'_>) -> Value {
             .clone()
             .unwrap_or_else(|| format!("{}을 읽지 못함", read::db_text(read::EXECUTION_DB)))
     });
-    let no_trade_total = candidate_blank(read).is_none().then(|| {
-        read.deployments
-            .iter()
-            .filter_map(|d| d.facts.as_ref())
-            .flat_map(|f| f.no_trades.iter())
-            .filter(|r| {
-                read.market_of(&r.instrument_id) == Some(market)
-                    && local_date(market, r.decided_at_ns).as_deref() == Some(date.as_str())
-            })
-            .count()
-    });
-    json!({"date": date, "fills": fills, "fills_blank_reason": fills_reason, "no_trade_total": no_trade_total})
+    json!({"date": date, "fills": fills, "fills_blank_reason": fills_reason})
 }
 
 // ── ui.runtime_account.v1 ───────────────────────────────────────────────────
@@ -2908,7 +2527,7 @@ fn account_model(
     };
     match facts {
         Some(facts) if scope.account.is_some() => {
-            let shown = display::Display::of(Some(facts), read.now_ns());
+            let shown = display::Display::new();
             let lots: Vec<Value> = facts
                 .lots
                 .iter()
@@ -3964,10 +3583,10 @@ pub fn lane(
     ))
 }
 
-/// `ui.runtime_candidate.v1` (P-02); `now_us` judges the display facts' age. The decision
-/// tape's links and the no-trade records (measurement only) are not carried (FIX-1025 E8); the
-/// playbook card is still read off the candidate's tree ([`evidence::insert_score_card`]) until
-/// the runner writes it on the candidate (E11).
+/// `ui.runtime_candidate.v1` (P-02). The playbook card is the runner's day record of the name
+/// under its package (`candidate_day`, [`evidence::insert_day_card`], FIX-1025 E11); runtime
+/// generation 29 keeps no tags, no scenario valuation and no decision tape, so the grade
+/// document is blank with that cause and no tags are carried.
 pub fn candidate(
     config: &RuntimeConfig,
     names: &NameIndex,
@@ -3985,83 +3604,45 @@ pub fn candidate(
         };
         let candidate = found
             .map_err(|reason| Refused::NotFound(format!("후보 {id} 를 읽을 수 없음 — {reason}")))?;
-        let mut defects = Vec::new();
-        let (tree, cut) =
-            read::decision_tree(conn, read::TreeAnchor::Candidate(id)).map_err(sql_refused)?;
+        let defects: Vec<read::Defect> = Vec::new();
         let positions: Vec<Value> = read::position_ids_for(conn, &candidate.instrument_id)
             .map_err(sql_refused)?
             .into_iter()
             .map(|(position_id, account_id)| json!({"position_id": position_id, "account_id": account_id}))
             .collect();
         let market = opened.instruments.market(&candidate.instrument_id);
-        let shown = read::display_facts(conn, &mut defects).map_err(sql_refused)?;
         let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
-        let facts_display = display::Display::from_display(&shown, now_ns);
         let mut row = candidate_row(&candidate, &opened.instruments, None, names);
-        display::decorate_candidate(&mut row, facts_display);
-        // ③ (lead 6e 2026-10-14): the runner's own record of the candidate is its detail — what
-        // it restated on the scenario's valuation document, the tags it recorded at discovery,
-        // the capital rank of its setup pair.
-        let tags = match read::candidate_tags_of(conn, id) {
-            Ok(found) => tags_json(found),
-            Err(error) => tags_unreadable(&error.to_string()),
-        };
+        display::decorate_candidate(&mut row, display::Display::new());
         let mut data = json!({
             "market": market,
             "market_blank_reason": market.is_none().then(|| market_unmapped(&opened.instruments)),
             "candidate": row,
-            "candidate_grade": facts_display.candidate_grade(id),
-            "tags": tags,
+            "candidate_grade": display::grade_retired(),
             "capital_rank": super::setup_screen::candidate_capital_rank(config, &candidate, now_ns),
             "positions": positions,
             "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
         });
-        // §15: the playbook card of the candidate's newest capital decision (the desk's 판단 경로).
+        // §15 / E11: the runner's day card of the name under its package.
         if let Value::Object(map) = &mut data {
-            evidence::insert_score_card(map, &tree, cut);
+            let id = &candidate.record.id;
+            let strategy = format!("{}@{}", id.strategy_id(), id.strategy_version());
+            let found = match market {
+                Some(market) => {
+                    evidence::newest_day_card(conn, market, &candidate.instrument_id, &strategy)
+                }
+                None => Ok(None),
+            };
+            evidence::insert_day_card(map, found);
         }
         return Ok((data, opened.files));
     }
     Err(Refused::NotFound(format!("후보 {id} 없음")))
 }
 
-/// `tags` of `ui.runtime_candidate.v1`: the candidate's `candidate_tag` row as recorded — its
-/// status, rule, the instants it was screened at and is as of, the tags present and undecided
-/// (each `{tag, family}`) and why there are none — or `null` cells with the registry cause.
-fn tags_json(
-    found: Option<Result<stock_strategy::candidate_tags::CandidateTagsDoc, String>>,
-) -> Value {
-    match found {
-        Some(Ok(doc)) => json!({
-            "status": doc.status.code(),
-            "rule": doc.rule,
-            "screened_at": at_ns(doc.screened_at_ns),
-            "as_of_bar": at_value(doc.as_of_bar_ns),
-            "present": doc.tags,
-            "undecided": doc.undecided,
-            "why": doc.why,
-            "cause": null,
-        }),
-        Some(Err(reason)) => tags_unreadable(&reason),
-        None => json!({
-            "status": null, "rule": null, "screened_at": null, "as_of_bar": null,
-            "present": null, "undecided": null, "why": null,
-            "cause": display::desk_cause("DESK_TAGS_NOT_RECORDED"),
-        }),
-    }
-}
-
-fn tags_unreadable(error: &str) -> Value {
-    json!({
-        "status": null, "rule": null, "screened_at": null, "as_of_bar": null,
-        "present": null, "undecided": null, "why": null,
-        "cause": {"owner": "desk", "code": "DESK_TAGS_UNREADABLE", "args": {"error": error}},
-    })
-}
-
-/// `ui.runtime_position.v1` (P-03); `now_us` judges the display facts' age. The last stop
-/// raise and the playbook card are still read off the entry's decision tree
-/// ([`read::TreeAnchor::Entry`], [`evidence`]) until the runner writes them on the position (E11).
+/// `ui.runtime_position.v1` (P-03). The last stop raise is the lot's newest `lot_note`
+/// `STOP_RAISE` and the playbook card the runner's day record of the name under the lot's
+/// package (FIX-1025 E11, [`evidence`]).
 pub fn position(
     config: &RuntimeConfig,
     names: &NameIndex,
@@ -4102,21 +3683,10 @@ pub fn position(
                 Value::String(format!("{}을 읽지 못함", read::db_text(read::EXECUTION_DB))),
             ),
         };
-        let (tree, cut) = read::decision_tree(
-            conn,
-            read::TreeAnchor::Entry {
-                entry_decision_id: position.state.pin().entry_decision_id(),
-                account_id: &position.account_id,
-            },
-        )
-        .map_err(sql_refused)?;
         let mut row = position_row(&position, &opened.instruments, names);
-        let mut defects = Vec::new();
-        let shown = read::display_facts(conn, &mut defects).map_err(sql_refused)?;
-        display::decorate_position(
-            &mut row,
-            display::Display::from_display(&shown, now_us.saturating_mul(NANOS_PER_MICRO)),
-        );
+        let defects: Vec<read::Defect> = Vec::new();
+        display::decorate_position(&mut row, display::Display::new());
+        let market = opened.instruments.market(&position.instrument_id);
         if let Value::Object(map) = &mut row {
             for (key, wire) in [
                 ("ladder", "ladder"),
@@ -4141,10 +3711,24 @@ pub fn position(
                 "thesis".into(),
                 truth::thesis_json(&position, |candidate| candidate_record(conn, candidate)),
             );
-            // §15: why the stop went where it is — the lot's latest playbook raise — and the
-            // playbook card its entry was sized by.
-            evidence::insert_last_raise(map, &tree, cut);
-            evidence::insert_score_card(map, &tree, cut);
+            // §15 / E11: why the stop went where it is — the lot's latest raise note — and the
+            // runner's day card of the name under the lot's package.
+            let notes = stock_domain::sqlite::day_records::lot_notes(conn, &position.lot_id)
+                .map_err(|error| error.to_string());
+            evidence::insert_last_raise(map, notes);
+            let pin = position.state.pin();
+            let strategy = format!(
+                "{}@{}",
+                pin.management_owner_strategy(),
+                pin.package_version()
+            );
+            let found = match market {
+                Some(market) => {
+                    evidence::newest_day_card(conn, market, &position.instrument_id, &strategy)
+                }
+                None => Ok(None),
+            };
+            evidence::insert_day_card(map, found);
             // T1.7: a capital action moved the person's take-profit line or dropped a memory.
             evidence::insert_rebase_notes(map, conn, &position.position_id);
             // Owner ticket design 2026-10-19: the lot's lines with their money — the sell slot's
@@ -4156,7 +3740,6 @@ pub fn position(
                 map.insert("lines_blank_reason".into(), why);
             }
         }
-        let market = opened.instruments.market(&position.instrument_id);
         return Ok((
             json!({
                 "market": market,
@@ -4211,7 +3794,14 @@ fn position_lines(
     let calendar = shadow
         .as_ref()
         .and_then(|shadow| shadow.market_calendar(market));
-    let unit = lines::Unit::read(conn, &position.account_id, market, now_ns);
+    let unit = lines::Unit::read(
+        conn,
+        config,
+        shadow.as_deref(),
+        &position.account_id,
+        market,
+        now_ns,
+    );
     let resting = memory.take_profit_working();
     let stop_line = nearer_stop(
         false,

@@ -229,9 +229,10 @@ fn refusal_words(refusal: &FactoryRefusal) -> String {
             width(entry, hard_stop),
             text(*bound)
         ),
-        FactoryRefusal::CalendarUnknown { .. } => {
-            "거래일 달력이 만료일(5거래일 뒤)까지의 날을 모름".to_owned()
-        }
+        FactoryRefusal::CalendarUnknown { created_at_ns } => format!(
+            "배포 설정의 거래일 달력이 판정 시각({}) 뒤 5번째 거래일까지 이어지지 않아 시나리오 만료 시각을 정하지 못함 — 달력 범위를 늘려야 함",
+            crate::legacy_import::py::kst_text_or_raw(created_at_ns.div_euclid(1_000))
+        ),
         FactoryRefusal::V2SourceMismatch { .. } => {
             "플레이북이 읽는 입력과 셋업 입력이 맞지 않음".to_owned()
         }

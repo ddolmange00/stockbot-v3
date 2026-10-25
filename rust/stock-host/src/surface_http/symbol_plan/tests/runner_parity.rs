@@ -94,7 +94,7 @@ fn screen(source: &str, froze: Option<(Option<&str>, &str)>) -> Value {
     let ir = ir(source);
     let d1 = bars(&breakout_path(1), MarketId::Kr, 0, WICK);
     let now_ns = at_ns("2026-09-25", 9);
-    let runner = runner_on(&ir, MarketId::Kr, &d1, now_ns, froze, None);
+    let runner = runner_on(&ir, MarketId::Kr, &d1, now_ns, froze);
     let data = run(&Case {
         market: MarketId::Kr,
         ir: &ir,

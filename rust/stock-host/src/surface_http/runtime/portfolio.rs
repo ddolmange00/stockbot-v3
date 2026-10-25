@@ -24,8 +24,8 @@ use stock_position::PositionState;
 use super::display::{self, Display};
 use super::read::{self, Defect, Position};
 use super::{
-    Answer, NANOS_PER_MICRO, Opened, Refused, account_json, at_ns, check_market, market_word,
-    not_ready, open_all, position_row, sql_refused,
+    Answer, Opened, Refused, account_json, at_ns, check_market, market_word, not_ready, open_all,
+    position_row, sql_refused,
 };
 use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
@@ -578,7 +578,7 @@ pub fn portfolio_for(
     names: &NameIndex,
     market: Option<&str>,
     account: Option<&str>,
-    now_us: i64,
+    _now_us: i64,
 ) -> Answer {
     let market = check_market(market)?;
     let opened = open_all(config);
@@ -659,10 +659,7 @@ pub fn portfolio_for(
         "sleeve_cost_total": sleeve_total.text(),
         "sleeves_match_deployed": sleeve_total.same(deployed),
     });
-    let shown = read::display_facts(&tx, &mut defects).map_err(sql_refused)?;
-    let shown = Display::from_display(&shown, now_us.saturating_mul(NANOS_PER_MICRO));
-    // One graph read per run for every holding's tree (`read::TapeGraphs`, FIX-1021 B1).
-    let mut trees = read::TapeGraphs::new(&tx);
+    let shown = Display::new();
     let holdings: Vec<Value> = positions
         .iter()
         .map(|p| {
@@ -681,41 +678,20 @@ pub fn portfolio_for(
                     "thesis".into(),
                     super::truth::thesis_json(p, |id| super::candidate_record(&tx, id)),
                 );
-                // §15: why the stop went where it is — the lot's latest playbook raise.
-                let anchor = read::TreeAnchor::Entry {
-                    entry_decision_id: p.state.pin().entry_decision_id(),
-                    account_id: &p.account_id,
-                };
                 // T1.7: a capital action moved the person's take-profit line or dropped a memory.
                 super::evidence::insert_rebase_notes(map, &tx, &p.position_id);
-                match trees.tree(anchor) {
-                    Ok((tree, cut)) => super::evidence::insert_last_raise(map, &tree, cut),
-                    Err(error) => {
-                        map.insert("last_raise".into(), Value::Null);
-                        map.insert(
-                            "last_raise_blank_reason".into(),
-                            blank::error(
-                                "로트의 결정 트리를 읽지 못함 — 손절 상향 사유를 읽지 못함",
-                                "runtime.sqlite decision_tape_link",
-                                &error.to_string(),
-                                None,
-                            ),
-                        );
-                    }
-                }
+                // §15 / E11: why the stop went where it is — the lot's newest raise note.
+                let notes = stock_domain::sqlite::day_records::lot_notes(&tx, &p.lot_id)
+                    .map_err(|error| error.to_string());
+                super::evidence::insert_last_raise(map, notes);
             }
             row
         })
         .collect();
-    drop(trees);
     let broker_holdings = broker_holdings_json(config, &account.account_id);
     let mut holdings = holdings;
     attach_broker_rows(&mut holdings, &broker_holdings);
-    let risk_budget = super::truth::risk_budget_json(
-        account,
-        &positions,
-        shown.capital_base(&account.account_id),
-    );
+    let risk_budget = super::truth::risk_budget_json(account, &positions);
 
     tx.finish().map_err(sql_refused)?;
 

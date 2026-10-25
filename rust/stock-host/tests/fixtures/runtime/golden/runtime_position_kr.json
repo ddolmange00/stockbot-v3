@@ -125,7 +125,7 @@
       "last_raise": null,
       "last_raise_blank_reason": {
         "code": "NOT_APPLICABLE",
-        "text": "이 로트의 결정 트리에 플레이북 손절 상향(pm_reason) 링크 없음 — 아직 상향 전이거나 플레이북 관리 로트가 아님"
+        "text": "로트 기록에 이 로트의 손절 상향 행이 없음 — 손절을 올린 적이 없거나, 이 러너 빌드가 관리 단계에서 로트 기록을 아직 쓰지 않음"
       },
       "lines": null,
       "lines_blank_reason": {
@@ -187,7 +187,7 @@
       "score_card": null,
       "score_card_blank_reason": {
         "code": "NOT_APPLICABLE",
-        "text": "점수 카드를 실은 자본 결정 없음 — 아직 자본 결정 전이거나 플레이북 점수를 매기지 않는 결정"
+        "text": "러너 일일 후보 기록에 이 종목·패키지의 A·B 행이 없음 — 러너는 A·B 카드만 행으로 남김(C·D 는 이름만)"
       },
       "sidecar": {
         "atr_at_entry": null,
@@ -390,26 +390,26 @@
       },
       "updated_at": "2023-11-14T22:13:20.000000Z",
       "valuation": {
-        "blank_reason": null,
-        "close_fee": "66",
-        "close_fee_basis": "HYPOTHETICAL_FULL_CLOSE_AT_MARK",
+        "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+        "close_fee": null,
+        "close_fee_basis": null,
         "mark": {
-          "age_sec": 3.0,
-          "as_of": "2023-11-14T22:13:18.000000Z",
-          "blank_reason": null,
-          "price": "1020",
-          "published_at": "2023-11-14T22:13:20.000000Z",
-          "quality": "HEALTHY",
-          "source": "TRADE",
-          "stale": false,
-          "status": "LIVE"
+          "age_sec": null,
+          "as_of": null,
+          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+          "price": null,
+          "published_at": null,
+          "quality": null,
+          "source": null,
+          "stale": null,
+          "status": "MISSING"
         },
-        "market_value": "30600",
+        "market_value": null,
         "r_blank_reason": null,
-        "r_multiple_bp": 3226,
-        "unrealized_gross": "600",
-        "unrealized_net": "484",
-        "unrealized_net_bp_of_cost": 161
+        "r_multiple_bp": null,
+        "unrealized_gross": null,
+        "unrealized_net": null,
+        "unrealized_net_bp_of_cost": null
       },
       "x": "960",
       "zone": {

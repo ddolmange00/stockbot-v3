@@ -360,7 +360,7 @@ pub fn runner_holds(
     inst: &Instrument,
     now_us: i64,
 ) -> bool {
-    analysis::bot::read_detailed(config, names, inst, now_us, false)
+    analysis::bot::read_detailed(config, names, inst, now_us)
         .ok()
         .and_then(|read| {
             read.data

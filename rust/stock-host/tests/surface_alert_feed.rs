@@ -11,7 +11,8 @@
 //! * one `commit_tick` with both markets' candidates from the kernel's own `CandidateRegistry`
 //!   (a dropped one: `STRUCTURE_LOST`; an open one, armed — its `entry-arm:` link), a run per
 //!   account with a PM link `PM_TP1_GUARD_SET` on a lot whose `position_state` the same tick
-//!   writes: ② TP1 half stop, ③ armed and dropped;
+//!   writes: ③ dropped (runtime generation 29 keeps no decision tape, so the PM link's ② TP1 half
+//!   stop and the arm's ③ armed raise no row);
 //! * the lake's DART list (`dart_filings::commit`): an adverse title of the held `005930` (②) and
 //!   one of the open candidate `000660` (④) and one of `035720` (a dropped candidate, ④ only
 //!   through the owner's interest list); the lake's SEC lists (`sec_filings::commit`): an 8-K 3.02
@@ -601,11 +602,9 @@ fn golden_alert_feed_both_markets() {
     for (kind, count) in [
         ("PROTECTIVE_SELL_FILLED", 2),
         ("PROTECTIVE_SELL_PLACED", 1),
-        ("TP1_HALF_STOP_SET", 1),
         ("ADVERSE_FILING", 1),
         ("HELD_NEWS_TONE", 1),
         ("EARNINGS_D1", 1),
-        ("CANDIDATE_ARMED", 1),
         ("CANDIDATE_DROPPED", 1),
         ("FILING", 1),
     ] {
@@ -615,6 +614,13 @@ fn golden_alert_feed_both_markets() {
         );
     }
     assert_eq!(kr["data"]["counts"]["HOLDING_PROTECTION"]["rows"], 3);
+    // No decision tape since generation 29: no row of the kinds read off it.
+    assert!(
+        !kr_groups
+            .iter()
+            .any(|(_, k, _)| k == "TP1_HALF_STOP_SET" || k == "CANDIDATE_ARMED"),
+        "{kr_groups:?}"
+    );
     let kr_gaps = gap_codes(&kr);
     // The near-stop alert (T2.5) and the mute (C11) are in: no gap line for either.
     assert!(
@@ -708,12 +714,7 @@ fn golden_alert_feed_both_markets() {
 
     let us = golden("alert_feed_us", &fx, "US");
     let us_groups = groups(&us);
-    for kind in [
-        "TP1_HALF_STOP_SET",
-        "CANDIDATE_ARMED",
-        "CANDIDATE_DROPPED",
-        "FILING",
-    ] {
+    for kind in ["CANDIDATE_DROPPED", "FILING"] {
         assert!(
             us_groups.iter().any(|(_, k, _)| k == kind),
             "US {kind} missing: {us_groups:?}"

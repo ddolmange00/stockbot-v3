@@ -309,7 +309,7 @@
 
         <!-- 섹터 · 보유(v2) -->
         <div class="zsec">
-          <SectorSeats {market} trigger={topic.env?.snapshot_id ?? ''} latest={d.no_trade?.by_candidate ?? []} />
+          <SectorSeats {market} trigger={topic.env?.snapshot_id ?? ''} />
         </div>
 
       </div>

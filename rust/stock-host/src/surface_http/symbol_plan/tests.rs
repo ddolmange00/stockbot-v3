@@ -227,7 +227,6 @@ fn untracked() -> RunnerView {
         candidates: Some(Vec::new()),
         closed: None,
         grade: None,
-        weakened: None,
         floor: None,
         open: Some(Vec::new()),
     }
@@ -912,15 +911,13 @@ const FROZEN_H: &str = "9480";
 /// The runner's open candidate of `ir`'s version on today's evaluation of
 /// the same bars — the scenario as the runner froze it (entry, stop, the
 /// structure floor; `froze` = the `(floor, stop)` it froze on an earlier
-/// day instead), graded A with an eligible source, Family F02 — and its
-/// `SCENARIO_WEAKENED` records.
+/// day instead), graded A with an eligible source, Family F02.
 fn runner_on(
     ir: &NormalizedStrategyIr,
     market: MarketId,
     d1: &[Bar],
     now_ns: i64,
     froze: Option<(Option<&str>, &str)>,
-    weakened: Option<Vec<String>>,
 ) -> RunnerView {
     let cal = calendar(market);
     let s04 = scenario::evaluate(&Evaluation {
@@ -968,10 +965,7 @@ fn runner_on(
         "open": [row],
     });
     let grades = BTreeMap::from([(CANDIDATE.to_string(), grade)]);
-    let weakened = weakened.map_or_else(BTreeMap::new, |list| {
-        BTreeMap::from([(CANDIDATE.to_string(), list)])
-    });
-    RunnerView::from_read(&data, &grades, &["S04_SWING_BREAKOUT"]).with_weakened(&weakened)
+    RunnerView::from_read(&data, &grades, &["S04_SWING_BREAKOUT"])
 }
 
 fn raw(value: &Value) -> i64 {
@@ -986,7 +980,7 @@ fn raw(value: &Value) -> i64 {
 /// the hard stop H, X the frozen structure floor, the ladder the §4-1 kernel's
 /// (legs strictly between X and the starter, every tranche within 1R at the
 /// planned average), reward/risk a multiplier, the three invalidations judged
-/// on a held lot, the recorded weakening against, and X/H and the two bands
+/// on a held lot, the weakening without a record, and X/H and the two bands
 /// on the chart.
 #[test]
 fn kr_x_model_plans_on_x_and_h() {
@@ -1000,7 +994,6 @@ fn kr_x_model_plans_on_x_and_h() {
         &d1,
         now_ns,
         Some((Some(FROZEN_X), FROZEN_H)),
-        Some(vec!["2026-09-24T02:15:00.000000Z".to_string()]),
     );
     let row = runner.candidate.clone().unwrap();
     let data = run(&Case {
@@ -1045,8 +1038,12 @@ fn kr_x_model_plans_on_x_and_h() {
         50
     ));
     assert_eq!(model["width"]["too_wide"], false);
-    assert_eq!(model["weakening"]["state"], "RECORDED");
-    assert_eq!(model["weakening"]["count"], 1);
+    // No weakening record since runtime generation 29: the cell says so.
+    assert_eq!(model["weakening"]["state"], Value::Null);
+    assert_eq!(
+        model["weakening"]["blank_reason"],
+        super::WEAKENING_NOT_KEPT
+    );
     // The ladder: the §4-1 kernel's, legs strictly between X and the starter.
     let ladder = &data["ladder"];
     assert_eq!(ladder["model"], "X_MODEL", "{ladder:#}");
@@ -1089,12 +1086,8 @@ fn kr_x_model_plans_on_x_and_h() {
             .map(|a| a["code"].as_str().unwrap().to_string())
             .collect()
     };
-    // The runner's weakening record is an observation, not a refusal.
-    assert!(
-        codes("observations").contains(&"SCENARIO_WEAKENED".to_string()),
-        "{:?}",
-        codes("observations")
-    );
+    // No weakening record is read, so it is neither an observation nor a refusal.
+    assert!(!codes("observations").contains(&"SCENARIO_WEAKENED".to_string()));
     assert!(!codes("against").contains(&"SCENARIO_WEAKENED".to_string()));
     assert!(!codes("against").contains(&"STOP_TOO_WIDE".to_string()));
     // The chart: X and H lines, the pullback band and the cushion.
@@ -1212,7 +1205,7 @@ fn a_candidate_pinned_to_another_version_keeps_its_own_plan() {
         market: MarketId::Kr,
         ir: &old,
         d1: d1.clone(),
-        runner: runner_on(&old, MarketId::Kr, &d1, now_ns, None, None),
+        runner: runner_on(&old, MarketId::Kr, &d1, now_ns, None),
         market_edge: Ok(None),
         now_ns,
         active_version: Some("1.3.0"),
@@ -1236,7 +1229,7 @@ fn a_candidate_pinned_to_another_version_keeps_its_own_plan() {
         market: MarketId::Kr,
         ir: &new,
         d1: d1.clone(),
-        runner: runner_on(&old, MarketId::Kr, &d1, now_ns, None, None),
+        runner: runner_on(&old, MarketId::Kr, &d1, now_ns, None),
         market_edge: Ok(None),
         now_ns,
         active_version: None,

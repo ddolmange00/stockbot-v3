@@ -1296,7 +1296,8 @@ fn golden_instrument_models_for_both_markets() {
     assert_eq!(data["open"].as_array().unwrap().len(), 3);
     assert_eq!(data["closed_total_count"], 1);
     assert_eq!(data["positions"][0]["qty"], "30");
-    assert_eq!(data["no_trades"].as_array().unwrap().len(), 1);
+    // Generation 29 keeps no no-trade ledger: the model carries none.
+    assert!(data.get("no_trades").is_none());
     let us_bot = answer_golden(
         "runtime_instrument_us",
         bot::read(&fx.config, &fx.names, &us_nvda(), ANALYSIS_NOW_US),

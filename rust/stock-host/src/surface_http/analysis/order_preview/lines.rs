@@ -63,7 +63,7 @@ use stock_execution::FeeSchedule;
 use stock_position::{LadderRung, PositionPhase, PositionState, RungStatus, Side};
 
 use super::sizing::{self, FeeOf, Refusal};
-use super::{RiskUnit, human_ir, package_refusal, refusal_blank, risk_unit_from, runner_nav};
+use super::{RiskUnit, account_nav, human_ir, package_refusal, refusal_blank, risk_unit_from};
 use crate::composition::manage::{
     CancelReason, Cause, LotOrigin, ManageMemory, TicketLine, leg_rearms, line_qty, persons_rung,
     stop_lines_in_force,
@@ -110,10 +110,13 @@ impl Line {
 pub(in crate::surface_http) struct Unit(Result<RiskUnit, Refusal>);
 
 impl Unit {
-    /// The account's 1R as the order preview reads it on `conn` (the runner's `runtime.sqlite`):
-    /// the active `HUMAN_MANUAL` package's rate × the runner's NAV of `account`.
+    /// The account's 1R as the order preview reads it: the active `HUMAN_MANUAL` package's rate
+    /// on `conn` (the runner's `runtime.sqlite`) × the broker's NAV of `account` (its execd's
+    /// balance answer, on the account's lane in `shadow`).
     pub(in crate::surface_http) fn read(
         conn: &Connection,
+        config: &crate::surface_http::runtime::RuntimeConfig,
+        shadow: Option<&crate::shadow_config::ShadowConfig>,
         account: &str,
         market: MarketId,
         now_ns: i64,
@@ -121,7 +124,7 @@ impl Unit {
         let unit = human_ir(conn, now_ns)
             .map_err(|refusal| package_refusal(&refusal))
             .and_then(|ir| {
-                let nav = runner_nav(conn, account, now_ns)?;
+                let nav = account_nav(config, shadow, account, currency(market), now_ns)?;
                 risk_unit_from(&ir, nav, market, currency(market))
             });
         Unit(unit)
@@ -1276,13 +1279,13 @@ mod tests {
                 setup_type: None,
             },
             package: "HUMAN_MANUAL@1".to_string(),
-            nav: super::super::RunnerNav {
+            nav: super::super::AccountNav {
                 amount: nav_amount,
                 as_of: None,
-                basis: None,
-                at_cost: 0,
-                age_ns: 0,
+                source_tr: None,
+                age_ns: None,
                 stale: false,
+                stale_why: None,
             },
             currency: "KRW",
         }))
