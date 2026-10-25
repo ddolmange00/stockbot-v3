@@ -518,8 +518,12 @@ $BaselineCommit = '813a9277'
 # C:\stock\bin\stack-watchdog.ps1 as installed 2026-09-29 10:21 (restart-budget rule).
 $OldWatchdogSha = '1823368953bf5e30117b880deb40edb4e62789079c19e94b194bc995cc1cff53'
 # Every watchdog an earlier install put there (step f replaces any of them; anything else is a hand edit): the 09-29
-# one, and the 2026-10-04 partial run's (31dcbb640, ASCII only) - installed since, sha of that commit's file.
-$KnownWatchdogShas = @($OldWatchdogSha, '668460ea6bb8f8462276725b63cbc080288302f99cea48f5dd20239bba3bc181')
+# one, and the 2026-10-04 partial run's (31dcbb640, ASCII only) - installed since, sha of that commit's file; then the
+# desk-hold one (68f794082) and the wedged-desk restart (87c4892de, installed 2026-10-19 until F4 changed it 10-25),
+# each the commit's file as the working tree holds it (CRLF), which is what Copy-Verified installs.
+$KnownWatchdogShas = @($OldWatchdogSha, '668460ea6bb8f8462276725b63cbc080288302f99cea48f5dd20239bba3bc181',
+                       'f0f005306763af5a0e1fbfbb154e22d6261fb357b96bdb9108ad94bf9f97ad02',
+                       'a1ed2c4254e50fda210bef6d5222dee8c9962230bd2fe3ea8ad7d478a84ab1fc')
 $TaskWatchdog = @{ Path = '\STOCK\'; Name = 'STOCK Stack watchdog' }
 $TaskRunner   = 'STOCK Rust runner'
 $TaskDeskSections = @{ Path = '\STOCK\'; Name = 'STOCK Data desk_sections' }
