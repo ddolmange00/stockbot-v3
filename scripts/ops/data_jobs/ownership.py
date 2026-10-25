@@ -25,7 +25,7 @@
    ``sec_schedule13.v1``; 받기 단계 시간 상한 5분 전에 스스로 멈추고 다음 실행이 잇는다).
    키는 env 파일에서 이름으로만 읽힌다(이 job 은 읽지 않는다).
    ``--deadline-ns N``(호출자가 이 job 을 끊기 전 시각 — ``company_analysis.py`` US 사전 수집): 받기 단계마다 시간 상한 =
-   그 시각까지 남은 시간, sec-documents 는 그보다 :data:`STEP_MARGIN_S` 먼저 스스로 멈춘다. 남은 시간이
+   그 시각까지 남은 시간(생산 단계도 같다), sec-documents 는 그보다 :data:`STEP_MARGIN_S` 먼저 스스로 멈춘다. 남은 시간이
    :data:`MIN_STEP_S` 보다 짧으면 그 단계부터 시작하지 않고 부분(종료 3)으로 끝낸다 — 이 job 이 끊겨 하위 명령이
    남아 쓰는 일이 없다(10-24 17:43:18 끊긴 사전 수집의 sec-documents 가 14 분 더 ``sec_documents`` 에 썼다).
    받기가 중간에 멈춰도(종료 2) 받은 것은 남아 있으므로 생산은 돈다.
@@ -241,11 +241,19 @@ def main(
     if args.fetch_only:
         return rd.EXIT_PARTIAL if partial else rd.EXIT_OK
     for verb in (PRODUCE_REQUEST if request else PRODUCE)[args.market]:
+        limit = float(TIMEOUTS["produce"])
+        if args.deadline_ns is not None:
+            left = (args.deadline_ns - time.time_ns()) / 1_000_000_000
+            if left < MIN_STEP_S:
+                log(f"{verb}: 마감까지 {max(left, 0):.0f}s — 생산하지 않는다(다음 실행이 잇는다)")
+                return rd.EXIT_PARTIAL
+            limit = min(limit, left)
         produced = run_step(
             [args.compute_bin, verb, "--market", args.market, "--data-root", str(data_root),
              "--mode", "commit"],
             "produce",
             log,
+            timeout=limit,
         )  # fmt: skip
         if produced != 0:
             return {1: rd.EXIT_USAGE, 3: rd.EXIT_WRITE}.get(produced, rd.EXIT_SOURCE)

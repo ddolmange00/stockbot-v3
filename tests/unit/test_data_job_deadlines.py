@@ -216,6 +216,29 @@ def test_ownership_stops_at_the_callers_deadline_and_keeps_the_killed_steps_line
     assert "sec-10k: 마감" in log and "sec-documents: 마감" in log
 
 
+def test_ownership_request_produce_steps_end_before_the_callers_deadline(tmp_path, monkeypatch):
+    """A desk request (``analysis_requests.fetch_ownership``: ``--symbol``, fetch then four produce steps under a
+    900 s kill): the produce steps are bounded by the deadline too — a produce step reaching it is ended by
+    ownership.py itself, and none starts past it (10-24 one ``produce ownership`` took 127 s)."""
+    module, calls, argv, tmp = _ownership(tmp_path, monkeypatch, killed=("ownership",))
+    compute = tmp / "bin" / "stock-analysis.exe"
+    compute.write_bytes(b"")
+    request = [a for a in argv if a not in ("--fetch-only",)]
+    request = [*request[: request.index("--symbols-file")], "--symbol", "AAPL", "--compute-bin", str(compute)]
+    deadline = time.time_ns() + 840 * 1_000_000_000
+    code = module.main([*request, "--deadline-ns", str(deadline)])
+    assert code == module.rd.EXIT_SOURCE  # the produce step ended at the deadline
+    assert [c[1] for c, _ in calls] == ["sec-form4", "sec-10k", "sec-documents", "ownership"]
+    for _command, limit in calls:
+        assert 740 < limit <= 840
+    calls.clear()
+    late = time.time_ns() + 10 * 1_000_000_000  # less than MIN_STEP_S left: nothing more starts
+    assert module.main([*request, "--deadline-ns", str(late)]) == module.rd.EXIT_PARTIAL
+    assert calls == []
+    log = next((tmp / "data" / "state" / "logs" / "ownership").glob("US-*.log")).read_text(encoding="utf-8")
+    assert "ownership: 마감까지" in log and "생산하지 않는다" in log
+
+
 # ── the other drop-on-timeout sites ─────────────────────────────────────────────────────────────
 
 
@@ -335,13 +358,26 @@ def test_screen_inputs_keeps_a_killed_computes_lines(monkeypatch):
 
 
 def test_no_data_job_drops_a_killed_childs_output():
-    """The class lock: every ``except subprocess.TimeoutExpired`` in the data jobs binds the exception (its output is
-    read); a bare ``except subprocess.TimeoutExpired:`` drops what the child printed."""
+    """The class lock: every handler of ``subprocess.TimeoutExpired`` in the data jobs reads what the child printed
+    (``timed_out_lines(exc)`` in its body) — a bare ``except subprocess.TimeoutExpired:``, or one that binds the
+    exception and logs only its type name (``analysis_requests.fetch_ownership`` before), drops it."""
     offenders = []
+    checked = 0
     for path in sorted(_JOBS.glob("*.py")):
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for number, line in enumerate(lines, start=1):
             stripped = line.strip()
-            if stripped.startswith("except") and "TimeoutExpired" in stripped and " as " not in stripped:
+            if not (stripped.startswith("except") and "TimeoutExpired" in stripped):
+                continue
+            checked += 1
+            indent = len(line) - len(line.lstrip())
+            body = []
+            for following in lines[number:]:
+                if following.strip() and len(following) - len(following.lstrip()) <= indent:
+                    break
+                body.append(following)
+            if "timed_out_lines(" not in "\n".join(body):
                 offenders.append(f"{path.name}:{number}: {stripped}")
+    assert checked >= 10  # the seven sites, open_data, ownership, business_reports, statements
     assert offenders == []
 
