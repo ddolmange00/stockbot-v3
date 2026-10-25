@@ -35,7 +35,7 @@ use stock_host::execution::live_caps::{
 };
 use stock_host::execution::toss_venue::{
     BackupLedger, BackupState, BackupStop, LedgerAction, LotRebase, NoBackupLedger, Stamped,
-    TossConditional, TossConditionalRead, TossHolding,
+    TossConditional, TossConditionalRead, TossEvaluation, TossHolding,
 };
 use stock_host::execution::toss_venue::{
     BackupOutcome, LiveLotProtection, ReaskGate, TossAccountCache, TossBackupStop, TossBrokerIo,
@@ -68,6 +68,10 @@ struct Script {
     lists_asked: Vec<TossListStatus>,
     orders_asked: Vec<String>,
     lists_at: Option<i64>,
+    /// The newest whole `OPEN` list the scripted broker answers with (C1).
+    open_list: Option<Stamped<Vec<TossOrderRow>>>,
+    /// The orders of the newest `OPEN` answer that are no row (C1).
+    open_unstated: Option<Stamped<Vec<String>>>,
     channel: TossChannel,
     idempotent: bool,
     matched: Option<TossMatch>,
@@ -234,6 +238,14 @@ impl TossBrokerIo for ScriptIo {
 
     fn lists_received_at(&self) -> Option<i64> {
         self.with(|s| s.lists_at)
+    }
+
+    fn open_orders(&self) -> Option<Stamped<Vec<TossOrderRow>>> {
+        self.with(|s| s.open_list.clone())
+    }
+
+    fn open_orders_unstated(&self) -> Option<Stamped<Vec<String>>> {
+        self.with(|s| s.open_unstated.clone())
     }
 
     fn channel(&self) -> TossChannel {
@@ -1062,8 +1074,8 @@ fn share_caps_are_taken_of_the_venues_fresh_broker_evaluation() {
                 value: TossDec::new(power, 0),
                 at_ns,
             });
-            s.account.holdings_value = Some(Stamped {
-                value: TossDec::new(held, 0),
+            s.account.evaluation = Some(Stamped {
+                value: krw_evaluation(power, held),
                 at_ns,
             });
         })
@@ -1208,6 +1220,7 @@ fn a_seated_venue_dates_a_buy_by_its_journal_send() {
 
     let mut restarted = venue_caps(&io, 10_000, 10_000);
     restarted.seat(&seated, &attempts, &sent, next_day);
+    restate_seated(&mut world, &io, &mut restarted, &id, next_day);
     assert!(
         restarted
             .admit(&order_of(&next, TimeInForce::Day), Purpose::Add)
@@ -1219,6 +1232,7 @@ fn a_seated_venue_dates_a_buy_by_its_journal_send() {
     after_midnight.insert(id.clone(), next_day);
     let mut restarted = venue_caps(&io, 10_000, 10_000);
     restarted.seat(&seated, &attempts, &after_midnight, next_day);
+    restate_seated(&mut world, &io, &mut restarted, &id, next_day);
     let refused = restarted
         .admit(&order_of(&next, TimeInForce::Day), Purpose::Add)
         .unwrap_err();
@@ -1226,6 +1240,31 @@ fn a_seated_venue_dates_a_buy_by_its_journal_send() {
         refused.reason, "VENUE_DAILY_NEW_RISK_CAP",
         "the journal dates it on D+1, not its attempt on D"
     );
+}
+
+/// A seated venue holds new risk while the working order `intent` (`ord-1`) awaits its row
+/// (M2, `LIVE_ROWS_GAP_OPEN`): its `GET` row at `at` restates it and the gap closes.
+fn restate_seated(
+    world: &mut World,
+    io: &ScriptIo,
+    venue: &mut TossLiveVenue,
+    intent: &str,
+    at: i64,
+) {
+    let order = current(world, intent);
+    assert!(matches!(
+        venue.check_working(&order, at),
+        WorkingVerdict::Waiting(_)
+    ));
+    io.with(|s| {
+        s.rows
+            .push(row("ord-1", TossOrderStatus::Pending, 0, at, false))
+    });
+    venue.poll(&book(world), at);
+    assert!(matches!(
+        venue.check_working(&current(world, intent), at),
+        WorkingVerdict::Fine
+    ));
 }
 
 /// Safety audit LOW (c): a venue seated over an order execd holds in
@@ -5707,4 +5746,712 @@ fn a_fill_since_the_holdings_answer_claims_no_holding_a_send_does_not() {
         vec![instrument().as_str().to_string()]
     );
     assert_eq!(balance.holding_qty(instrument().as_str()), None);
+}
+
+// ── C1: the broker's open orders before a send (AGENTS §2, FIX-1025 A8/D2) ──
+
+/// The account's broker reads answered at `at`: buying power and holdings (none held), and the
+/// `OPEN` list `rows`.
+fn reads_at(io: &ScriptIo, rows: Vec<TossOrderRow>, at: i64) {
+    io.with(|s| {
+        s.account.buying_power = Some(Stamped {
+            value: TossDec::new(OPENING.into(), 0),
+            at_ns: at,
+        });
+        s.account.holdings = Some(Stamped {
+            value: Vec::new(),
+            at_ns: at,
+        });
+        s.account.evaluation = Some(Stamped {
+            value: krw_evaluation(OPENING.into(), 0),
+            at_ns: at,
+        });
+        s.open_list = Some(Stamped {
+            value: rows,
+            at_ns: at,
+        });
+    });
+}
+
+/// The `reason` code of the `PreflightDenied` the runtime applied for `intent` — the JSON
+/// execd records (`chain::json(&deny)`), never the bare code.
+fn denied_code(world: &mut World, intent: &str) -> Option<String> {
+    world
+        .runtime()
+        .execution_events_after(0, 1_024)
+        .unwrap()
+        .into_iter()
+        .filter(|record| record.intent_id == intent)
+        .find_map(|record| match record.event {
+            OrderEvent::PreflightDenied { reason } => {
+                let value: serde_json::Value = serde_json::from_str(&reason).ok()?;
+                value["reason"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        })
+}
+
+/// C1: a `BUY` working at Toss that this venue holds no order id for — placed in the Toss app,
+/// or sent by an execd whose state was reset — holds our `BUY` of the same symbol and side
+/// before anything leaves; our own working `BUY` does not, and a row read after the list that
+/// says it ended releases it.
+#[test]
+fn an_app_placed_working_buy_holds_our_same_side_buy() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-1".to_string())]);
+    let id = live_buy(&mut world, "t-dup-app", 10);
+    let at = world.now().unix_ns;
+    reads_at(
+        &io,
+        vec![row("app-1", TossOrderStatus::Pending, 0, at, false)],
+        at,
+    );
+    let order = current(&mut world, &id).handoff.order;
+    assert!(venue.working_unheld(&order, at));
+    let now = world.tick();
+    let mut preflight = ScriptAdapter::new(vec![Err("never simulated".into())]);
+    let held = world.execd().drive_live_execution(
+        &id,
+        &mut preflight,
+        &mut venue,
+        &on(),
+        now,
+        CrashPoint::None,
+    );
+    assert!(
+        matches!(&held, Err(error) if error.to_string().contains("DUPLICATE_HOLD")),
+        "{held:?}"
+    );
+    assert!(io.with(|s| s.creates.is_empty()), "nothing left");
+    // A SELL is never asked: the duplicate check holds new risk only.
+    let sell = limit_plan(
+        "t-dup-sell",
+        "lot-1",
+        Side::Sell,
+        5,
+        Purpose::ProtectiveExit,
+        0,
+        30,
+    );
+    assert!(!venue.working_unheld(&order_of(&sell, TimeInForce::Day), at));
+    // The app order is cancelled, as a realtime row after the list says: released.
+    let at = world.tick().unix_ns;
+    io.with(|s| {
+        s.rows
+            .push(row("app-1", TossOrderStatus::Canceled, 0, at, true))
+    });
+    venue.poll(&book(&mut world), at);
+    assert!(!venue.working_unheld(&order, at));
+    drive(&mut world, &id, &mut venue);
+    assert_eq!(world.order_state(&id), "ACK");
+    assert_eq!(io.with(|s| s.creates.len()), 1);
+    // Our own working BUY on the newest list holds no second BUY of ours.
+    let at = world.tick().unix_ns;
+    reads_at(
+        &io,
+        vec![row("ord-1", TossOrderStatus::Pending, 0, at, false)],
+        at,
+    );
+    assert!(!venue.working_unheld(&order, at));
+    // A status this build does not know counts as working.
+    reads_at(
+        &io,
+        vec![row(
+            "app-2",
+            TossOrderStatus::Unknown("NEW_CODE".to_string()),
+            0,
+            at,
+            false,
+        )],
+        at,
+    );
+    assert!(venue.working_unheld(&order, at));
+}
+
+/// C1: the `OPEN` list is asked for on a fixed period whether or not an order of ours works,
+/// apart from the `OPEN` + `CLOSED` pair an UNKNOWN waits on.
+#[test]
+fn the_open_list_is_asked_for_on_a_fixed_period_with_nothing_working() {
+    use stock_host::execution::toss_venue::OPEN_LIST_REFRESH_NS;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    venue.poll(&[], WALL_NS);
+    venue.poll(&[], WALL_NS + 1);
+    assert_eq!(io.with(|s| s.lists_asked.clone()), [TossListStatus::Open]);
+    venue.poll(&[], WALL_NS + OPEN_LIST_REFRESH_NS);
+    assert_eq!(
+        io.with(|s| s.lists_asked.clone()),
+        [TossListStatus::Open, TossListStatus::Open]
+    );
+}
+
+/// C1, D2 ("잔고·미체결 모두 T_fresh"): an `OPEN` list older than the account's freshness refuses
+/// new risk `BROKER_READ_STALE` at preflight's check 2 — published to the runner as the
+/// account's reads too — while a protective `SELL` still goes.
+#[test]
+fn a_stale_open_list_refuses_new_risk_and_never_a_protective_sell() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let id = live_buy(&mut world, "t-stale-open", 10);
+    let at = world.now().unix_ns;
+    // Fresh reads: the account truth is HEALTHY.
+    reads_at(&io, Vec::new(), at);
+    let book_now = book(&mut world);
+    let fresh = venue
+        .account_snapshot(&book_now, Default::default(), at)
+        .unwrap();
+    assert_eq!(fresh.truth(), stock_domain::quality::Quality::Healthy);
+    // The balance answers again; the OPEN list stays 61 s old (T_fresh is 60 s here).
+    let at = world.tick().unix_ns;
+    reads_at(&io, Vec::new(), at - 61_000_000_000);
+    io.with(|s| {
+        s.account.buying_power.as_mut().unwrap().at_ns = at;
+        s.account.holdings.as_mut().unwrap().at_ns = at;
+        s.account.evaluation.as_mut().unwrap().at_ns = at;
+    });
+    let stale = venue
+        .account_snapshot(&book_now, Default::default(), at)
+        .unwrap();
+    assert_eq!(stale.truth(), stock_domain::quality::Quality::Stale);
+    let cash = venue.cash_observation(at);
+    let reads = cash.reads.expect("the venue publishes its reads");
+    assert!(!reads.fresh_at(at));
+    assert!(
+        reads
+            .refusal_at(at)
+            .is_some_and(|why| why.starts_with("BROKER_READ_STALE")),
+        "{reads:?}"
+    );
+    // The BUY: refused by check 2 with the stale code, nothing sent.
+    let mut preflight = ScriptAdapter::new(vec![Err("never simulated".into())]);
+    preflight.account_truth = stale.truth();
+    let now = world.tick();
+    world
+        .execd()
+        .drive_live_execution(
+            &id,
+            &mut preflight,
+            &mut venue,
+            &on(),
+            now,
+            CrashPoint::None,
+        )
+        .unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "REJECTED");
+    assert_eq!(
+        denied_code(&mut world, &id).as_deref(),
+        Some("BROKER_READ_STALE")
+    );
+    assert!(io.with(|s| s.creates.is_empty()));
+    // A protective SELL: admitted and sent on the same stale list.
+    let sell = order_of(
+        &limit_plan(
+            "t-stale-exit",
+            "lot-1",
+            Side::Sell,
+            5,
+            Purpose::ProtectiveExit,
+            0,
+            40,
+        ),
+        TimeInForce::Day,
+    );
+    assert!(
+        venue
+            .admit_planned(&sell, Purpose::ProtectiveExit, None)
+            .is_ok()
+    );
+    assert!(!venue.working_unheld(&sell, at));
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-exit".to_string())]);
+    assert!(matches!(
+        venue.submit(&sell, at),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+}
+
+// ── M2: what the live venue's own bookkeeping cannot vouch for holds new risk ──
+
+/// M2: working orders awaiting their row after a channel gap hold new risk by their own code
+/// (`LIVE_ROWS_GAP_OPEN`) — never a protective exit — until the row restates them.
+#[test]
+fn a_channel_gap_holds_new_risk_by_its_code_and_never_an_exit() {
+    use stock_host::execution::toss_venue::LIVE_ROWS_GAP_OPEN;
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let id = accepted_buy(&mut world, &io, &mut venue, "t-gap-hold");
+    let at = world.now().unix_ns;
+    venue.poll(&book(&mut world), at);
+    io.with(|s| {
+        s.channel = TossChannel {
+            connected: true,
+            continuous_since_ns: Some(at),
+        }
+    });
+    venue.poll(&book(&mut world), at);
+    let buy = order_of(
+        &limit_plan("t-gap-buy", "lot-2", Side::Buy, 1, Purpose::Add, 0, 50),
+        TimeInForce::Day,
+    );
+    let sell = order_of(
+        &limit_plan(
+            "t-gap-exit",
+            "lot-1",
+            Side::Sell,
+            5,
+            Purpose::ProtectiveExit,
+            0,
+            51,
+        ),
+        TimeInForce::Day,
+    );
+    let refused = venue.admit(&buy, Purpose::Add).unwrap_err();
+    assert_eq!(refused.reason, LIVE_ROWS_GAP_OPEN);
+    assert!(refused.detail.contains("t-gap-hold"), "{}", refused.detail);
+    assert!(venue.admit(&sell, Purpose::ProtectiveExit).is_ok());
+    assert!(!venue.status(&book(&mut world), at).new_risk_ready);
+    // The order's GET row restates it: the gap closes, new risk goes again.
+    let at = world.tick().unix_ns;
+    let order = current(&mut world, &id);
+    assert!(matches!(
+        venue.check_working(&order, at),
+        WorkingVerdict::Waiting(_)
+    ));
+    io.with(|s| {
+        s.rows
+            .push(row("ord-1", TossOrderStatus::Pending, 0, at, false))
+    });
+    venue.poll(&book(&mut world), at);
+    let order = current(&mut world, &id);
+    assert!(matches!(
+        venue.check_working(&order, at),
+        WorkingVerdict::Fine
+    ));
+    assert!(venue.admit(&buy, Purpose::Add).is_ok());
+}
+
+/// M2: a cash observation execd refused and an account answer that cannot be stated each hold
+/// new risk by their own code; a protective exit passes both. A closed tally's fault is shown
+/// only: the daily check holds that day (`LIVE_NEW_RISK_TALLY_CLOSED`, `live_caps` goldens).
+#[test]
+fn venue_faults_hold_new_risk_by_their_codes_and_never_an_exit() {
+    use stock_host::execution::toss_venue::{
+        FAULT_ACCOUNT, FAULT_CASH, FAULT_NEW_RISK_TALLY, LIVE_ACCOUNT_UNSTATABLE,
+        LIVE_CASH_UNPUBLISHED,
+    };
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let buy = order_of(
+        &limit_plan("t-fault-buy", "lot-2", Side::Buy, 1, Purpose::Add, 0, 60),
+        TimeInForce::Day,
+    );
+    let sell = order_of(
+        &limit_plan(
+            "t-fault-exit",
+            "lot-1",
+            Side::Sell,
+            5,
+            Purpose::ProtectiveExit,
+            0,
+            61,
+        ),
+        TimeInForce::Day,
+    );
+    assert!(venue.admit(&buy, Purpose::Add).is_ok());
+    for (kind, code) in [
+        (FAULT_CASH, LIVE_CASH_UNPUBLISHED),
+        (FAULT_ACCOUNT, LIVE_ACCOUNT_UNSTATABLE),
+    ] {
+        venue.note_fault(kind, "scripted");
+        let refused = venue.admit(&buy, Purpose::Add).unwrap_err();
+        assert_eq!(refused.reason, code, "{kind}");
+        assert!(
+            venue.admit(&sell, Purpose::ProtectiveExit).is_ok(),
+            "{kind}"
+        );
+        venue.clear_fault(kind);
+        assert!(venue.admit(&buy, Purpose::Add).is_ok(), "{kind}");
+    }
+    // A fault of another kind (the backup ledger's, a closed tally's) is shown, not a hold.
+    venue.note_fault("backup_ledger", "scripted");
+    venue.note_fault(FAULT_NEW_RISK_TALLY, "scripted");
+    assert!(venue.admit(&buy, Purpose::Add).is_ok());
+}
+
+/// M2: the realtime-order channel down alone admits new risk once a fresh `OPEN` list stands —
+/// `DEGRADED`, shown, never a refusal; without a fresh list it is the stale reads' refusal.
+#[test]
+fn the_channel_down_alone_passes_on_a_fresh_open_list() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let venue = venue(&io, 10_000_000);
+    world.tick();
+    let at = world.now().unix_ns;
+    io.with(|s| s.channel = TossChannel::default());
+    reads_at(&io, Vec::new(), at);
+    let observed = venue.account_snapshot(&[], Default::default(), at).unwrap();
+    assert_eq!(observed.truth(), stock_domain::quality::Quality::Degraded);
+    let status = venue.status(&[], at);
+    assert!(status.new_risk_ready, "{:?}", status.degraded);
+    let buy = order_of(
+        &limit_plan("t-down-buy", "lot-2", Side::Buy, 1, Purpose::Add, 0, 70),
+        TimeInForce::Day,
+    );
+    assert!(venue.admit(&buy, Purpose::Add).is_ok());
+    // The OPEN list ages past T_fresh: STALE, new risk refused at check 2.
+    let later = at + 61_000_000_000;
+    io.with(|s| {
+        s.account.buying_power.as_mut().unwrap().at_ns = later;
+        s.account.holdings.as_mut().unwrap().at_ns = later;
+    });
+    let observed = venue
+        .account_snapshot(&[], Default::default(), later)
+        .unwrap();
+    assert_eq!(observed.truth(), stock_domain::quality::Quality::Stale);
+    assert!(!venue.status(&[], later).new_risk_ready);
+}
+
+// ── M3: one Toss account, one base, one shared daily tally ──────────────────
+
+/// A whole-account evaluation in won only (`cash` buying power, `held` holdings, nothing USD).
+fn krw_evaluation(cash: i128, held: i128) -> TossEvaluation {
+    TossEvaluation {
+        cash_krw: TossDec::new(cash, 0),
+        cash_usd: TossDec::new(0, 2),
+        held_krw: TossDec::new(held, 0),
+        held_usd: TossDec::new(0, 2),
+    }
+}
+
+/// The whole account answered at `at`: `evaluation`, its own currency's buying power `power`,
+/// no holdings, and Toss's USD/KRW at ₩1,400.00 when `fx`.
+fn account_at(io: &ScriptIo, evaluation: TossEvaluation, power: TossDec, fx: bool, at: i64) {
+    io.with(|s| {
+        s.account.evaluation = Some(Stamped {
+            value: evaluation,
+            at_ns: at,
+        });
+        s.account.buying_power = Some(Stamped {
+            value: power,
+            at_ns: at,
+        });
+        s.account.holdings = Some(Stamped {
+            value: Vec::new(),
+            at_ns: at,
+        });
+        s.account.usd_krw = fx.then_some(Stamped {
+            value: TossDec::new(140_000, 2),
+            at_ns: at,
+        });
+        s.open_list = Some(Stamped {
+            value: Vec::new(),
+            at_ns: at,
+        });
+    });
+}
+
+const US_SYMBOL: &str = "AAPL";
+
+fn us_instrument() -> stock_domain::instrument::InstrumentId {
+    stock_domain::instrument::InstrumentId::new("US:AAPL").unwrap()
+}
+
+/// The 30 % / 100 % share caps of 정민님 2026-10-25, on a KR venue.
+fn share_venue_kr(io: &ScriptIo) -> TossLiveVenue {
+    venue_rules(
+        io,
+        CapRule::Ratio(300_000),
+        CapRule::Ratio(1_000_000),
+        Arc::new(Approval(true)),
+    )
+}
+
+/// The same share caps on a US venue (`ACCOUNT_US`, money scale 4).
+fn share_venue_us(io: &ScriptIo) -> TossLiveVenue {
+    let config = TossLiveVenueConfig {
+        account_id: ACCOUNT_US.to_string(),
+        market: MarketId::Us,
+        money_scale: 4,
+        lot_size: 1,
+        declared: true,
+        submit_wait: Duration::from_millis(10),
+        cash_max_age_ns: 60_000_000_000,
+        cash_validity_ns: 60_000_000_000,
+        unknown_escalate_after_ns: 60_000_000_000,
+        order_notional_cap: CapRule::Ratio(300_000),
+        daily_new_risk_cap: CapRule::Ratio(1_000_000),
+        fees: PaperCostSchedule::kis_paper_us_2026("2026-01-01")
+            .unwrap()
+            .schedule()
+            .clone(),
+        backup_stop_buffer_bp: 300,
+    };
+    let mut venue = TossLiveVenue::new(config, Box::new(io.clone()), Arc::new(Approval(true)))
+        .unwrap()
+        .with_ownership(true);
+    venue
+        .declare_symbol(
+            &us_instrument(),
+            VenueSymbol::new(MarketId::Us, US_SYMBOL, 0, None).unwrap(),
+        )
+        .unwrap();
+    venue
+}
+
+/// A US `LIMIT` `BUY` of `shares` at $100.00.
+fn us_buy(intent_id: &str, shares: i64, seq: u64) -> stock_execution::OrderIntent {
+    let intent = StrategyIntent::new(
+        IntentId::new(intent_id).unwrap(),
+        StrategyId::new("W01").unwrap(),
+        pin("W01"),
+        Some(LotId::new("lot-us").unwrap()),
+        us(),
+        us_instrument(),
+        Side::Buy,
+        qty(shares),
+        Some(Price::new(10_000, 2).unwrap()),
+        ordering(seq),
+    )
+    .unwrap()
+    .with_provenance(ActionProvenance {
+        book: EconomicBook::Shadow,
+        actor: ActionActor::Auto,
+    });
+    let plan = ExecutionPlan {
+        intents: vec![intent],
+        intent_revision: 1,
+        expected_account_revision: 0,
+        expected_position_revision: 0,
+        purpose: Purpose::Add,
+        tif: TimeInForce::Day,
+        reservation_price: Price::new(10_000, 2).unwrap(),
+        fee_budget: money(FEE),
+        decision: decision(intent_id),
+        price_band: None,
+        session: Default::default(),
+    };
+    order_of(&plan, TimeInForce::Day)
+}
+
+/// A KR `LIMIT` `BUY` of `shares` at 1,000.
+fn kr_buy(intent_id: &str, shares: i64, seq: u64) -> stock_execution::OrderIntent {
+    order_of(
+        &limit_plan(intent_id, "lot-kr", Side::Buy, shares, Purpose::Add, 0, seq),
+        TimeInForce::Day,
+    )
+}
+
+/// M3: a KRW-only deposit is the whole base of the KR caps, no rate taken; a USD term counts
+/// at Toss's USD/KRW, and while it needs a rate that is missing or old, new risk is refused by
+/// its own code — the protective exit never.
+#[test]
+fn a_krw_only_deposit_caps_kr_from_the_whole_toss_account() {
+    use stock_host::execution::live_caps::{LIVE_CAP_FX_ABSENT, LIVE_CAP_FX_STALE};
+    let io = ScriptIo::new();
+    let mut venue = share_venue_kr(&io);
+    account_at(
+        &io,
+        krw_evaluation(10_000_000, 0),
+        TossDec::new(10_000_000, 0),
+        false,
+        WALL_NS,
+    );
+    venue.poll(&[], WALL_NS);
+    assert_eq!(venue.caps_now().unwrap(), (3_000_000, 10_000_000));
+    // $1,000.00 of US holdings beside it: ₩1,400,000 more at ₩1,400.
+    let with_usd = TossEvaluation {
+        held_usd: TossDec::new(100_000, 2),
+        ..krw_evaluation(10_000_000, 0)
+    };
+    account_at(&io, with_usd, TossDec::new(10_000_000, 0), true, WALL_NS);
+    assert_eq!(venue.caps_now().unwrap(), (3_420_000, 11_400_000));
+    let status = venue.status(&[], WALL_NS);
+    let caps = status.caps.expect("the caps are stated");
+    assert_eq!(caps.basis_raw, Some(11_400_000));
+    assert_eq!(caps.usd_krw.as_deref(), Some("1400"));
+    // The rate missing: refused by its code, the exit not.
+    account_at(&io, with_usd, TossDec::new(10_000_000, 0), false, WALL_NS);
+    let buy = kr_buy("t-fx-kr", 1, 80);
+    let refused = venue.admit(&buy, Purpose::Add).unwrap_err();
+    assert_eq!(refused.reason, LIVE_CAP_FX_ABSENT);
+    let exit = order_of(
+        &limit_plan(
+            "t-fx-exit",
+            "lot-1",
+            Side::Sell,
+            5,
+            Purpose::ProtectiveExit,
+            0,
+            81,
+        ),
+        TimeInForce::Day,
+    );
+    assert!(venue.admit(&exit, Purpose::ProtectiveExit).is_ok());
+    // The rate 61 s old beside a fresh round: stale, never the old rate.
+    account_at(&io, with_usd, TossDec::new(10_000_000, 0), true, WALL_NS);
+    let later = WALL_NS + 61_000_000_000;
+    io.with(|s| s.account.evaluation.as_mut().unwrap().at_ns = later);
+    venue.poll(&[], later);
+    let refused = venue.admit(&buy, Purpose::Add).unwrap_err();
+    assert_eq!(refused.reason, LIVE_CAP_FX_STALE);
+    assert!(venue.admit(&exit, Purpose::ProtectiveExit).is_ok());
+}
+
+/// M3: the US account's per-order cap is 30 % of the same whole base, in dollars at Toss's
+/// USD/KRW; with USD 0 to spend the cap still admits it — the cash check (preflight 11) is
+/// what refuses, on the USD buying power alone.
+#[test]
+fn a_us_cap_is_the_whole_base_in_dollars_at_the_rate() {
+    use stock_host::execution::live_caps::LIVE_CAP_FX_ABSENT;
+    let io = ScriptIo::new();
+    let mut venue = share_venue_us(&io);
+    account_at(
+        &io,
+        krw_evaluation(10_000_000, 0),
+        TossDec::new(0, 2),
+        true,
+        WALL_NS,
+    );
+    venue.poll(&[], WALL_NS);
+    // ₩10,000,000 / 1400 = $7,142.8571 (money scale 4); 30 % = $2,142.8571.
+    assert_eq!(venue.caps_now().unwrap(), (21_428_571, 71_428_571));
+    let buy = us_buy("t-us-cap", 10, 90);
+    assert!(
+        venue.admit(&buy, Purpose::Add).is_ok(),
+        "$1,000 is under it"
+    );
+    let observed = venue
+        .account_snapshot(&[], Default::default(), WALL_NS)
+        .unwrap();
+    assert_eq!(observed.snapshot().cash_available().raw(), 0);
+    // $3,000: over the per-order cap.
+    let refused = venue
+        .admit(&us_buy("t-us-over", 30, 91), Purpose::Add)
+        .unwrap_err();
+    assert_eq!(refused.reason, "VENUE_ORDER_NOTIONAL_CAP");
+    // A US cap with no rate: refused by its code.
+    account_at(
+        &io,
+        krw_evaluation(10_000_000, 0),
+        TossDec::new(0, 2),
+        false,
+        WALL_NS,
+    );
+    let refused = venue.admit(&buy, Purpose::Add).unwrap_err();
+    assert_eq!(refused.reason, LIVE_CAP_FX_ABSENT);
+}
+
+/// M3: KR-LIVE-1 and US-LIVE-1 of one credential share one daily tally at 100 % of the whole
+/// base, in won — once KR's sends take ₩9,000,000 of ₩10,000,000, a US $1,000 (₩1,400,000) is
+/// refused and a $500 goes; what the US sent then holds KR's next.
+#[test]
+fn the_combined_daily_tally_stops_the_second_market() {
+    let kr_io = ScriptIo::new();
+    let us_io = ScriptIo::new();
+    let mut kr = share_venue_kr(&kr_io);
+    let mut us = share_venue_us(&us_io);
+    let shared = stock_host::execution::live_caps::SharedNewRisk::default();
+    kr.share_new_risk(shared.clone());
+    us.share_new_risk(shared.clone());
+    for io in [&kr_io, &us_io] {
+        account_at(
+            io,
+            krw_evaluation(10_000_000, 0),
+            TossDec::new(10_000_000, 0),
+            true,
+            WALL_NS,
+        );
+    }
+    us_io.with(|s| {
+        s.account.buying_power = Some(Stamped {
+            value: TossDec::new(500_000, 2),
+            at_ns: WALL_NS,
+        })
+    });
+    kr.poll(&[], WALL_NS);
+    us.poll(&[], WALL_NS);
+    kr_io.with(|s| {
+        s.create_answers = vec![
+            TossSend::Accepted("kr-1".to_string()),
+            TossSend::Accepted("kr-2".to_string()),
+            TossSend::Accepted("kr-3".to_string()),
+        ]
+    });
+    // Three KR BUYs of ₩3,000,000 (each at the 30 % per-order cap).
+    for seq in 0..3_u64 {
+        let buy = kr_buy(&format!("t-kr-{seq}"), 3_000, 100 + seq);
+        kr.admit(&buy, Purpose::Add).unwrap();
+        assert!(matches!(
+            kr.submit(&buy, WALL_NS + 1),
+            BrokerSubmitOutcome::Accepted { .. }
+        ));
+    }
+    // A US $1,000 BUY: ₩9,000,000 + ₩1,400,000 is over the shared ₩10,000,000.
+    let refused = us
+        .admit(&us_buy("t-us-1", 10, 110), Purpose::Add)
+        .unwrap_err();
+    assert_eq!(refused.reason, "VENUE_DAILY_NEW_RISK_CAP");
+    assert!(refused.detail.contains(ACCOUNT_KR), "{}", refused.detail);
+    // $500 (₩700,000) fits, and goes.
+    let half = us_buy("t-us-2", 5, 111);
+    us.admit(&half, Purpose::Add).unwrap();
+    us_io.with(|s| s.create_answers = vec![TossSend::Accepted("us-1".to_string())]);
+    assert!(matches!(
+        us.submit(&half, WALL_NS + 2),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    // KR's next ₩1,000,000: ₩9,700,000 sent, over the day.
+    let refused = kr
+        .admit(&kr_buy("t-kr-9", 1_000, 120), Purpose::Add)
+        .unwrap_err();
+    assert_eq!(refused.reason, "VENUE_DAILY_NEW_RISK_CAP");
+    // ₩300,000 still fits.
+    assert!(kr.admit(&kr_buy("t-kr-10", 300, 121), Purpose::Add).is_ok());
+    let caps = kr
+        .status(&[], WALL_NS + 2)
+        .caps
+        .expect("the caps are stated");
+    assert_eq!(caps.daily_sent_raw, Some(9_700_000));
+    assert_eq!(caps.daily_shared_with, vec![ACCOUNT_US.to_string()]);
+}
+
+/// C1: an `OPEN` answer holding an order this build cannot state is not kept — the read ages
+/// and new risk is refused `BROKER_READ_STALE` — and the status names the orders that are why,
+/// not only the read's age.
+#[test]
+fn an_open_answer_with_an_unstated_order_is_named_not_only_aged() {
+    let io = ScriptIo::new();
+    let venue = venue(&io, 10_000_000);
+    let at = WALL_NS;
+    reads_at(&io, Vec::new(), at - 61_000_000_000);
+    io.with(|s| {
+        s.account.buying_power.as_mut().unwrap().at_ns = at;
+        s.account.holdings.as_mut().unwrap().at_ns = at;
+        s.open_unstated = Some(Stamped {
+            value: vec!["app-ext-1".to_string()],
+            at_ns: at,
+        });
+    });
+    let status = venue.status(&[], at);
+    assert!(!status.new_risk_ready);
+    assert!(
+        status
+            .degraded
+            .iter()
+            .any(|line| line.contains("app-ext-1") && line.contains("does not know")),
+        "{:?}",
+        status.degraded
+    );
+    assert!(
+        status
+            .degraded
+            .iter()
+            .any(|line| line.starts_with("BROKER_READ_STALE")),
+        "{:?}",
+        status.degraded
+    );
 }
