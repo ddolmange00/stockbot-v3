@@ -9967,6 +9967,32 @@ impl Runner {
         self.scan.set_parked(parked);
     }
 
+    /// FIX-1025 B6: the cards the planner judged a tick's drafts on (`PlanBatch::cards`,
+    /// `StarterBatch::cards`) into the day's records — a candidate whose scenario formed and
+    /// triggered in one tick was never a ready candidate a list preview graded
+    /// ([`Runner::refresh_list_previews`]), and it is the one that trades. Each is noted on its
+    /// candidate's record as the scan holds it now, on `market`'s session at `now_ns`; a record
+    /// the scan no longer holds, or an instant no session holds, notes nothing.
+    fn note_planned_cards<'c>(
+        &mut self,
+        market: MarketId,
+        cards: impl Iterator<Item = &'c (CandidateId, stock_strategy::playbook::score::ScoreCard)>,
+        now_ns: i64,
+    ) {
+        let Ok(session) = session_of(self.composition.boot.calendar(market), now_ns) else {
+            return;
+        };
+        let session = session.date.format("%Y-%m-%d").to_string();
+        for (candidate, card) in cards {
+            let Some(record) = self.scan.candidates().get(candidate) else {
+                continue;
+            };
+            if let Some(note) = super::day_book::note_of(&session, market, record, card) {
+                self.day_book.note(note);
+            }
+        }
+    }
+
     /// FLOW-1018 §1-3 (T1.3b): the preview scores of the scan's ready candidates, each on its
     /// instrument's latest view's facts ([`Runner::note_list_views`]; one no view of has come for
     /// yet waits for one) and computed again only when its scenario's revision, its last completed
@@ -12262,6 +12288,9 @@ impl Runner {
                     continue;
                 }
             };
+            // FIX-1025 B6: the cards this account's triggers and starters were judged on, into the
+            // day's records with the tick's own commit (`day_book.rs`).
+            self.note_planned_cards(market, batch.cards.iter().chain(&starts.cards), now_ns);
             let left = rooms.of(&account);
             *left = left.saturating_sub(batch.plans.len() + starts.grants.len());
             // What the account's planner judged of the planning pass's drafts (FIX-1021 A3/A8).
