@@ -514,14 +514,15 @@ fn every_package_pm_is_the_priority_table_s() {
 /// The STR-32 playbook versions (and PB-EVT's 1.1.0, S04 1.6.1, S06 / S09 1.2.0, the warmup-60
 /// versions S04 1.6.2, S04R 1.1.1, S03S 1.2.1, S07 / S08 / S10 1.1.1, the V6 package round's S03S /
 /// S06 / S09 1.3.0, S04 1.7.0, S04R / S07 / S08 / S10 1.2.0 and the new S12–S14 1.0.0, FIX-1021's
-/// S04 1.8.0, S04R / S10 1.3.0, S03S / S06 / S09 1.4.0 and S12 1.1.0): the runner
+/// S04 1.8.0, S04R / S10 1.3.0, S03S / S06 / S09 1.4.0 and S12 1.1.0, FIX-1025 C6(d)'s V2-pin round —
+/// S03S / S06 / S09 1.5.0, S04 1.9.0, S04R / S10 1.4.0, S07 / S08 1.3.0, S12 1.2.0, S13 / S14 1.1.0): the runner
 /// set's check above for the versions it does not list — every row's `pm` is the compiled package's PM axis (its
 /// `+playbook-pm.<rule>` suffix the PM rule in force), and the table's `pm_axes` states that
 /// axis with the package's canonical PM text. A stale row would rank its pair
 /// `priority_row_missing` only at run time.
 #[test]
 fn every_playbook_version_pm_is_the_priority_table_s() {
-    const PLAYBOOK_VERSIONS: [(&str, &str); 35] = [
+    const PLAYBOOK_VERSIONS: [(&str, &str); 46] = [
         ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
         ("S03S_SWING_PULLBACK_BUY", "1.2.1"),
         ("S04_SWING_BREAKOUT", "1.6.0"),
@@ -559,6 +560,18 @@ fn every_playbook_version_pm_is_the_priority_table_s() {
         ("S09_VALUE_PULLBACK_BUY", "1.4.0"),
         ("S10_WYCKOFF_SPRING", "1.3.0"),
         ("S12_STRUCTURE_PULLBACK", "1.1.0"),
+        // FIX-1025 C6(d): the V2-pin round (S11 1.2.0 has no pair row, as 1.1.0).
+        ("S03S_SWING_PULLBACK_BUY", "1.5.0"),
+        ("S04_SWING_BREAKOUT", "1.9.0"),
+        ("S04_SWING_RETEST", "1.4.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.5.0"),
+        ("S07_EVENT_GAP_FILL", "1.3.0"),
+        ("S08_EVENT_CONTINUATION", "1.3.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.5.0"),
+        ("S10_WYCKOFF_SPRING", "1.4.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.2.0"),
+        ("S13_EARLY_UPTREND", "1.1.0"),
+        ("S14_ADVERSE_ABSORB", "1.1.0"),
     ];
     let table: serde_json::Value =
         serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
@@ -819,6 +832,118 @@ fn the_fix_1021_versions_rest_at_e_and_require_no_intraday_lane() {
         assert_eq!(ir.discovery, was.discovery, "{name}");
         assert_eq!(ir.scenario, was.scenario, "{name}");
         assert_eq!(ir.capital_policy, was.capital_policy, "{name}");
+    }
+}
+
+/// FIX-1025 C6(d) (리드 결정 10-25 (1)–(5), 정민님 O3 · O4 · O15 · O16), version by version against
+/// its predecessor: the tranche policy is `SWING_INVALIDATION_LADDER_V2` (H2's starter-and-legs
+/// plan, H1's weekly stop rule, H4(a)'s B-grade ladder and H6's pullback-low pyramid are pinned on
+/// it), the position policy is the predecessor's with `hard_stop_cushion_atr` 0.25,
+/// `stop_width_cap_pct` 20, `pyramid_size_ratio` 1.0 and — a ladder profile — weights `[2, 1, 1]`
+/// and leg gap 0.75; `OHLCV.W1` warms up 16 weeks (was 12); a package on the V2 factory pins
+/// `PLAYBOOK_SCORE_V2`; discovery, entry, exit, execution and validation are the predecessor's.
+#[test]
+fn the_fix_1025_versions_pin_the_v2_ladder_and_its_stop() {
+    use stock_domain::capital::CapitalPolicy;
+    use stock_strategy::lifecycle::weekly_stop_rule;
+    const ROUND: [(&str, &str, &str); 12] = [
+        ("S03S_SWING_PULLBACK_BUY", "1.4.0", "1.5.0"),
+        ("S04_SWING_BREAKOUT", "1.8.0", "1.9.0"),
+        ("S04_SWING_RETEST", "1.3.0", "1.4.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.4.0", "1.5.0"),
+        ("S07_EVENT_GAP_FILL", "1.2.0", "1.3.0"),
+        ("S08_EVENT_CONTINUATION", "1.2.0", "1.3.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.4.0", "1.5.0"),
+        ("S10_WYCKOFF_SPRING", "1.3.0", "1.4.0"),
+        ("S11_INTRADAY_MOMENTUM", "1.1.0", "1.2.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.1.0", "1.2.0"),
+        ("S13_EARLY_UPTREND", "1.0.0", "1.1.0"),
+        ("S14_ADVERSE_ABSORB", "1.0.0", "1.1.0"),
+    ];
+    let context = context();
+    for (id, old, new) in ROUND {
+        let name = format!("{id}@{new}");
+        let before = compiled_in(&package_source(id, old), &context);
+        let after = compiled_in(&package_source(id, new), &context);
+        let (was, ir) = (&before.frozen.ir, &after.frozen.ir);
+        assert_eq!(ir.identity.version, new, "{name}");
+        assert!(!weekly_stop_rule(was), "{id}@{old}: V1");
+        assert!(weekly_stop_rule(ir), "{name}: the V2 pin");
+        let mut capital = was.capital_policy.clone();
+        match &mut capital {
+            CapitalPolicy::RiskBased {
+                tranche_policy_ref, ..
+            } => *tranche_policy_ref = policy::X_MODEL_TRANCHE_V2.to_owned(),
+            other => panic!("{name}: a risk-based package, not {other:?}"),
+        }
+        assert_eq!(ir.capital_policy, capital, "{name}: only the tranche pin moves");
+
+        let mut text = position_policy_params(was)
+            .expect("the predecessor's position policy")
+            .canonical_text();
+        let mut swaps = vec![
+            (";pyramid_size_ratio=500000;", ";pyramid_size_ratio=1000000;"),
+            (";hard_stop_cushion_atr=500000;", ";hard_stop_cushion_atr=250000;"),
+            (";stop_width_cap_pct=80000;", ";stop_width_cap_pct=200000;"),
+        ];
+        if text.contains(";ladder_profile_pairs=") {
+            swaps.push((
+                ";ladder_profile_amount_weights=1,2,2;",
+                ";ladder_profile_amount_weights=2,1,1;",
+            ));
+            swaps.push((
+                ";ladder_profile_min_leg_gap_atr=500000;",
+                ";ladder_profile_min_leg_gap_atr=750000;",
+            ));
+        }
+        for (from, to) in swaps {
+            assert_eq!(text.matches(from).count(), 1, "{id}@{old}: {from} in {text}");
+            text = text.replace(from, to);
+        }
+        assert_eq!(
+            position_policy_params(ir)
+                .expect("the position policy")
+                .canonical_text(),
+            text,
+            "{name}"
+        );
+        assert_ne!(
+            after.abi.pm_policy_version, before.abi.pm_policy_version,
+            "{name}: its own pm axis"
+        );
+
+        let mut contract = was.data_contract.clone();
+        for requirement in contract
+            .required
+            .iter_mut()
+            .chain(contract.optional.iter_mut())
+        {
+            if requirement.capability.0 == "OHLCV.W1" {
+                assert_eq!(requirement.warmup_bars, 12, "{id}@{old}: W1 warmup");
+                requirement.warmup_bars = 16;
+            }
+        }
+        assert_eq!(ir.data_contract, contract, "{name}: only the W1 warmup moves");
+
+        let factory_v2 = was
+            .scenario
+            .policy_refs
+            .iter()
+            .any(|pin| pin.id == policy::SETUP_SCENARIO_FACTORY_V2);
+        assert_eq!(was.scenario.score_policy, None, "{id}@{old}");
+        let mut scenario = was.scenario.clone();
+        if factory_v2 {
+            let score = ir.scenario.score_policy.as_ref().expect("the score pin");
+            assert_eq!(score.id, policy::PLAYBOOK_SCORE_V2, "{name}");
+            scenario.score_policy = ir.scenario.score_policy.clone();
+        }
+        assert_eq!(ir.scenario, scenario, "{name}");
+
+        assert_eq!(ir.discovery, was.discovery, "{name}");
+        assert_eq!(ir.entry, was.entry, "{name}");
+        assert_eq!(ir.exit_policy, was.exit_policy, "{name}");
+        assert_eq!(ir.execution_requirements, was.execution_requirements, "{name}");
+        assert_eq!(ir.validation_contract, was.validation_contract, "{name}");
     }
 }
 
