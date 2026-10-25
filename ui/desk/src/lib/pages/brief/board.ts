@@ -43,9 +43,12 @@ export const ZONES: Record<Exclude<ZoneId, V2ZoneId>, ZoneDef> = {
   J: { title: '야간·외부', model: 'ui.briefing.v1 external' },
 };
 
-/** 값이 오기 전 구획 머리 문구 — 받을 조회 모델 이름(값이 오면 구획 상태 한 줄로 바뀐다). */
-export function zoneMeta(def: ZoneDef): string {
-  return def.model;
+/**
+ * 값이 오기 전 구획 머리 문구 — 비워 둔다(2026-10-25: 조회 모델 이름 `ui.briefing.v1 …` 이 화면에 코드로 보이던 것. 받는 중 ·
+ * 조회 실패 · 형식 불일치는 구획 본문이 원인과 함께 그린다). `model` 은 코드 안 문서로만 남는다.
+ */
+export function zoneMeta(_def: ZoneDef): string {
+  return '';
 }
 
 /**

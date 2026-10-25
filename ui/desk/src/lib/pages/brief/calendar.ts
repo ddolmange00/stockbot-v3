@@ -20,7 +20,9 @@ export function kstHm(iso: string): string {
  * → 코드 → id(있는 첫 값).
  */
 export function calendarTitle(row: CalendarRow): string {
-  if (row.title) return row.title;
+  // 미국 인구조사국 행은 제목 칸에 지표 코드를 그대로 싣는다(title = code = "DURABLE_GOODS", 10-25 실측) — 그때는 사전 이름으로.
+  const titleIsCode = row.title !== null && row.title === row.code;
+  if (row.title && !titleIsCode) return row.title;
   if (row.label) return row.label;
   if (row.code) {
     const t = term('macroIndicator', row.code);

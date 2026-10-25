@@ -205,6 +205,7 @@ describe('월 달력 · 오늘 일정 · 다음 발표', () => {
 describe('캘린더 행 문구 — 받은 값 그대로(환산 없음)', () => {
   it('이름 = 제목 → 이름표 → 지표 사전 이름 → 코드 → id', () => {
     expect(calendarTitle(cal({ id: 'US:CB:DURABLE_GOODS', date: '2026-10-27', code: 'DURABLE_GOODS' }))).toBe('내구재 주문(속보)');
+    expect(calendarTitle(cal({ id: 'US:CENSUS:NEW_HOME_SALES:2026-10-27', date: '2026-10-27', code: 'NEW_HOME_SALES', title: 'NEW_HOME_SALES' }))).toBe('신규 주택 판매');
     expect(calendarTitle(cal({ id: 'X:NOPE', date: '2026-09-24', code: 'NOT_IN_GLOSSARY_XYZ' }))).toBe('NOT_IN_GLOSSARY_XYZ');
     expect(calendarTitle(cal({ id: 'US:BLS:CPI', date: '2026-09-24' }))).toBe('US:BLS:CPI');
   });

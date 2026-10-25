@@ -44,6 +44,9 @@
 
 .tv-tb .wrap {
   white-space: normal;
+  /* 한글 이름은 띄어쓰기에서만 줄을 바꾼다("의료·정 / 밀기기" 로 끊기던 것, 10-25). */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 .tv-tb .name {
