@@ -122,6 +122,14 @@ describe('ui.market_context.v1', () => {
     expect(us.latest.us_idx_vix_ovrs_nmix_prpr.stale_after_minutes).toBe(2160);
   });
 
+  it('주간 발표 규칙(us_weekly — Fed H.10 · EIA)도 받는다 — 미장 거시 행 하나가 봉투 전체(국장 공탐지수 포함)를 떨구지 않게', () => {
+    const weekly = raw();
+    weekly.data.markets.US.latest.us_idx_vix_ovrs_nmix_prpr.stale_rule = 'us_weekly';
+    const parsed = parseMarketContext(weekly);
+    expect(parsed.data.markets.US.latest.us_idx_vix_ovrs_nmix_prpr.stale_rule).toBe('us_weekly');
+    expect(fearGreedOf(parsed.data, 'KR')).not.toBeNull();
+  });
+
   it('모르는 value_kind · 비-boolean stale · 빠진 market_closed 는 계약 오류(0·기본값으로 채우지 않음)', () => {
     const badKind = raw();
     badKind.data.markets.KR.latest.kr_mkt_vkospi.value_kind = 'PERCENT';

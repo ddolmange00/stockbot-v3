@@ -15,8 +15,9 @@ export type FeatureKind = (typeof FEATURE_KINDS)[number];
 export const CONTEXT_MARKETS = ['KR', 'US'] as const;
 export type ContextMarket = (typeof CONTEXT_MARKETS)[number];
 /** 서버 나이 판정 규칙 — age = `stale_after_minutes` 분 · kr_session = 장중 15분 · 장 밖은 마지막 장 마감값 ·
- * kr_daily = 직전 거래일 종가까지 · kr_preopen = 그날 개장(09:00)까지. */
-export const STALE_RULES = ['age', 'kr_session', 'kr_daily', 'kr_preopen'] as const;
+ * kr_daily = 직전 거래일 종가까지 · kr_preopen = 그날 개장(09:00)까지 · us_weekly = 주간 발표(Fed H.10 · EIA `us_macro_*`) 12일.
+ * us_weekly 가 빠져 있던 동안(10-18 ~ 10-25) 미장 거시 행 하나가 봉투 전체를 계약 오류로 떨궈 국장 공탐지수까지 '값 없음'이었다. */
+export const STALE_RULES = ['age', 'kr_session', 'kr_daily', 'kr_preopen', 'us_weekly'] as const;
 export type StaleRule = (typeof STALE_RULES)[number];
 
 export interface FeatureValue {
