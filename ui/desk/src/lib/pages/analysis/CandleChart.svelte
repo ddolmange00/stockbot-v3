@@ -1111,7 +1111,7 @@
     for (const l of levels) line(l.price, toneColor(c, l.tone), toneStyle(l.tone));
     // v2 — 봇 레벨(진입 · 손절 · 목표 · 평단 · 2·3차 · 걸린 매도)은 오른쪽 끝에 이름 · 값 글자(상자 없음, 시안 ChartPC 오른쪽 여백 글자).
     // 이름은 종류 한 마디(진입 · 손절 · 목표 · 평단 · 분할 · 매도 주문) — 긴 출처 이름은 선에 마우스를 올린 판독 줄에서.
-    if (v2) {
+    if (textAxis) {
       const seen = new Set<string>();
       for (const l of levels) {
         const v = Number(l.price);
@@ -1128,7 +1128,7 @@
       if (it) {
         const tag = (v: number | null, color: string, name: string) => {
           if (v === null || !Number.isFinite(v)) return;
-          if (v2) {
+          if (textAxis) {
             pills.push({ key: `setup:${name}`, price: v, value: pillText(v), name: name === 'E' ? 'E 진입' : name === 'X' ? 'X 무효' : 'H 손절', fill: color, ink: color });
             return;
           }
@@ -1139,18 +1139,26 @@
         tag(it.hard_stop, c.warn, 'H');
       }
     }
-    if (v2) {
+    if (textAxis) {
       basePills = pills;
       refreshPills();
+    }
+    if (v2) {
       const sans = cssColor('--f-sans', 'sans-serif');
       calloutLayer.set([...calls, ...callouts], bars.map((b) => Number(b.high)), bars.map((b) => Number(b.low)), `500 13px ${sans}`, c.line2, (w, m) => axisPills.nameRects(w, m));
     }
   }
 
+  /**
+   * 가격축을 상자 없는 글자로(정민님 10-25 "축에 상자 가격표 없이") — 손으로 다루는 차트 전부(종목 차트 · 차트 크게). 작은 미리보기
+   * 차트(interactive 아님)는 라이브러리 마지막 값 표지 그대로.
+   */
+  const textAxis = $derived(v2 || interactive);
+
   /** v2 — 이평 · 레벨 알약(겹침 값이 바뀔 때 모은 것) + 현재가 알약(실시간 봉마다 · 남은 시간이 바뀔 때마다). */
   let basePills: AxisPillItem[] = [];
   function refreshPills() {
-    if (!v2 || !palette) return;
+    if (!textAxis || !palette) return;
     const c = palette;
     const last = bars.at(-1);
     const prev = bars.at(-2);
@@ -1479,7 +1487,7 @@
       priceLineVisible: true,
       priceLineStyle: v2 ? LineStyle.Dotted : LineStyle.Dashed,
       priceLineColor: c.ink2,
-      lastValueVisible: !v2,
+      lastValueVisible: !textAxis,
     });
     candles.attachPrimitive(bands);
     candles.attachPrimitive(zoneLayer);
@@ -1492,8 +1500,8 @@
     if (v2) {
       candles.attachPrimitive(calloutLayer);
       candles.attachPrimitive(drawLayer);
-      candles.attachPrimitive(axisPills);
     }
+    if (textAxis) candles.attachPrimitive(axisPills);
     if (volumePane) {
       // 거래량 = 가격 아래 별도 칸(트레이딩뷰처럼) — 오른쪽 축에 거래량 눈금.
       // 축 = 짧은 정수 단위(2억 · 200M), 소수 없음. 위 여백 = 칸 이름표 줄.
@@ -1652,8 +1660,8 @@
                 ? LineStyle.SparseDotted
                 : LineStyle.Dashed,
         // v2 = 축 상자 대신 오른쪽 끝 글자(refreshPills) — 상자 가격표 없음(정민님 10-25).
-        axisLabelVisible: !v2,
-        title: v2 ? '' : l.title,
+        axisLabelVisible: !textAxis,
+        title: textAxis ? '' : l.title,
       }),
     );
     refreshPills();

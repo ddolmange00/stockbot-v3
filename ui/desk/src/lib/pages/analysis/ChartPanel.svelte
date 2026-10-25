@@ -494,7 +494,8 @@
   /** 차트에 그리는 셋업 — 지난 셋업(무효 · 만료)은 [지난 셋업]이 켜졌을 때만, 살아 있는 셋업은 [셋업]이 켜졌을 때만. */
   const drawnOverlays = $derived.by(() => {
     if (!v2 || !ov?.setups?.items) return ov;
-    const items = ov.setups.items.filter((it) => (faded(it) ? groups.past : groups.setup));
+    // 고른 셋업(오른쪽 패널 · 시트에서 고름)은 묶음이 꺼져 있어도 그린다 — 지난 셋업을 골랐는데 선이 사라지지 않게.
+    const items = ov.setups.items.filter((it) => itemKey(it) === focusKey || (faded(it) ? groups.past : groups.setup));
     return items.length === ov.setups.items.length ? ov : { ...ov, setups: { ...ov.setups, items } };
   });
   const eventSet = $derived(
