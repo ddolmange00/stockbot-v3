@@ -25,6 +25,7 @@
     blockedPrerequisites,
     capsLines,
     escalationParts,
+    tossAccountTotal,
     type LiveAccount,
   } from './live';
   import { liveAccounts } from './liveAccounts.svelte';
@@ -95,6 +96,11 @@
         </p>
       {/if}
       {#each data.declaration_defects as defect (defect)}<p class="warn">{defect}</p>{/each}
+      {@const toss = tossAccountTotal(data.accounts)}
+      {#if toss}
+        <!-- F25 M3: KR · US 실거래는 토스 계좌 하나 — 전체 평가는 한 줄만(두 계좌 값을 더하지 않는다). 계좌 줄은 그 시장의 현금 · 보유. -->
+        <p class="total tnum" use:tip={'집행이 상한을 잡을 때 쓴 토스 계좌 전체(국장 · 미장 현금 + 보유 평가, 토스 환율) — 두 실거래 계좌가 같은 값을 통화만 달리 적으므로 한 번만 보인다'}>토스 계좌 전체 평가금액 {moneyText(toss.basis, toss.account.currency)}{toss.at ? ` · ${kstStamp(toss.at)} 기준` : ''}</p>
+      {/if}
       <ul class="rows">
         {#each data.accounts as a (a.account_id)}
           {@const approval = approvalOf(a)}
@@ -199,6 +205,12 @@
     margin: 0 0 var(--sp-12);
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .total {
+    margin: 0 0 var(--sp-8);
+    font-size: var(--fs-13);
+    color: var(--ink2);
   }
 
   .rows {

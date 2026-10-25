@@ -7,6 +7,7 @@ import {
   capsLines,
   liveAccountsPath,
   parseLiveAccountsModel,
+  tossAccountTotal,
 } from './live';
 
 // 서버 `runtime/live.rs` account_row 의 모양 — 칸의 빈 사유는 {code,text} 객체로 오고 가드가 문장으로 바꾼다.
@@ -200,7 +201,8 @@ describe('신규 매수 상한 — 금액 또는 토스 평가금액의 비율(�
     expect(a.cap_rule?.form).toBe('SHARE');
     expect(a.caps_now?.per_order).toBe('300000');
     const got = capsLines(a, word);
-    expect(got.rule).toBe('상한 — 토스 평가금액(현금 + 보유 평가)의 1회 30% · 하루 100%');
+    expect(got.rule).toBe('상한 — 토스 계좌 전체 평가금액(국장 · 미장 함께, 현금 + 보유 평가)의 1회 30% · 하루 100%(하루 상한은 두 시장이 나눠 씀)');
+    expect(got.now).toContain('토스 계좌 전체 평가금액 1,000,000원');
     expect(got.now).toContain('평가금액 1,000,000원');
     expect(got.now).toContain('1회 300,000원 · 오늘 남은 1,000,000원');
   });
@@ -218,5 +220,14 @@ describe('신규 매수 상한 — 금액 또는 토스 평가금액의 비율(�
   });
   it('모르는 상한 형태는 거부', () => {
     expect(() => parse({ ...share, cap_rule: { form: 'MAYBE' } })).toThrow();
+  });
+  it('토스 계좌 전체 평가는 한 줄 — 국장 계좌 값(원), 두 계좌를 더하지 않음(F25 M3)', () => {
+    const kr = parse(now({ basis: '1000000' }));
+    const us = { ...parse(now({ basis: '720.00' })), account_id: 'US-LIVE-1', market: 'US' as const, currency: 'USD' };
+    const got = tossAccountTotal([us, kr]);
+    expect(got?.account.account_id).toBe('KR-LIVE-1');
+    expect(got?.basis).toBe('1000000');
+    expect(tossAccountTotal([us])?.basis).toBe('720.00');
+    expect(tossAccountTotal([parse(account)])).toBeNull();
   });
 });
