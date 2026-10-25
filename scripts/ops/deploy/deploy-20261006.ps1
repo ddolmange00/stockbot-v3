@@ -87,9 +87,10 @@
                   execd is the runtime's own user, spawned by stockctl: no live account, no task - the same ACL pass
                   runs (every live execd input held to SYSTEM, Administrators, TrustedInstaller and the runtime's
                   writers, the broker view's token cache narrowed the same way, no grant for a live account), a live
-                  task left from before is disabled, and each [[live]] env file is read back through its security
-                  descriptor alone - a WARNING (LIVE_ENV_EXPOSED: that venue opens DISABLED) when another principal
-                  may read it or owns it, never a stop.
+                  task left from before is disabled, and each [[live]] env file not private already is scoped to
+                  SYSTEM, Administrators and the runtime's user (that one file: the broker view still reads it as that
+                  user), then read back - still exposed is a WARNING (LIVE_ENV_EXPOSED: that venue opens DISABLED),
+                  never a stop.
                   With [deployment] isolated_service_identity = true ([[live]] forces it; owner decision 7, 2026-10-15)
                   the Shadow / paper execd runs as its own account too: the same ACL pass runs with or without [[live]]
                   (the paper account - host_deployment.json's paper_identity pin, identities.execd_sid - read+execute
@@ -3191,25 +3192,42 @@ function Test-PaperEnvFiles($Ctx) {
 # The same-principal release (owner 2026-10-25): each [[live]] env file is the broker view's own Toss credential, read by
 # the runtime's user. The live execd opens a venue only when the file is private to it (live_config.rs
 # env_file_private: owner SYSTEM, Administrators or the runtime's user, and every entry that reads it, writes it or
-# re-grants access one of them) - else that venue is DISABLED LIVE_ENV_EXPOSED and Shadow runs. Read through its
-# security descriptor alone (never opened) and nothing changed - the owner's file, shared with the broker view: told
-# here as a WARNING with the command that makes it private, never a stop.
-function Test-LiveEnvFilesSamePrincipal($Ctx) {
+# re-grants access one of them) - else that venue is DISABLED LIVE_ENV_EXPOSED and Shadow runs. Scoped to that one file
+# (the folder and its other files untouched; never opened, its key never read): when it is not private already, the
+# runtime's user keeps modify (the broker view reads it as that user, the owner edits it as that user), SYSTEM and
+# Administrators full, then inheritance is removed and every other principal's explicit entry; an owner outside the
+# three becomes the runtime's user. The descriptor before is logged (icacls output) so the change can be undone by hand.
+# Read back after: still not private is a WARNING (that venue opens DISABLED), never a stop - Shadow and paper run on.
+function Set-LiveEnvFilesSamePrincipal($Ctx) {
     $ok = @('S-1-5-18', 'S-1-5-32-544', $Ctx.Runtime)
-    $hint = "icacls <file> /setowner *$($Ctx.Runtime), then icacls <file> /inheritance:r /grant:r *S-1-5-18:F *S-1-5-32-544:F *$($Ctx.Runtime):R (the broker view reads it as the same user)"
+    $state = {
+        param([string]$File)
+        $acl = Get-AclAllows $File ($AclReadMask -bor $AclWriteMask)
+        [pscustomobject]@{
+            Others = @($acl.Allows | Where-Object { $ok -notcontains $_.Sid } | ForEach-Object { $_.Sid } | Select-Object -Unique)
+            Owned = ($ok -contains $acl.Owner); Owner = $acl.Owner
+        }
+    }
     foreach ($env in @($Ctx.LiveEnvs)) {
         if (-not (Test-Path -LiteralPath $env -PathType Leaf)) {
             Log "  WARNING: ${env} does not exist: the live venue reads no Toss key there (LIVE_ENV_INVALID)"
             continue
         }
-        try { $acl = Get-AclAllows $env ($AclReadMask -bor $AclWriteMask) }
+        try { $before = & $state $env }
         catch { Log "  WARNING: ${env}: security does not read ($($_.Exception.Message))"; continue }
-        $others = @($acl.Allows | Where-Object { $ok -notcontains $_.Sid } | ForEach-Object { $_.Sid } | Select-Object -Unique)
-        $owned = $ok -contains $acl.Owner
-        if ($others.Count -eq 0 -and $owned) { Log "  live env file ${env}: private to SYSTEM, Administrators and the runtime's user"; continue }
-        Log ("  WARNING: live env file {0}: {1}{2} - the live venue opens DISABLED LIVE_ENV_EXPOSED until it is private; {3}" -f $env,
-             $(if ($others.Count) { 'readable or writable by ' + ($others -join ', ') } else { '' }),
-             $(if (-not $owned) { "$(if ($others.Count) { '; ' })owned by '$($acl.Owner)'" } else { '' }), $hint)
+        if ($before.Others.Count -eq 0 -and $before.Owned) { Log "  live env file ${env}: private to SYSTEM, Administrators and the runtime's user"; continue }
+        Log ("  live env file {0} before: {1}" -f $env, ((Invoke-Native 'icacls.exe' @($env)).Text -replace '\s+', ' ').Trim())
+        if (-not $before.Owned) { Invoke-Icacls $env @('/setowner', "*$($Ctx.Runtime)") }
+        Invoke-Icacls $env @('/grant:r', '*S-1-5-18:F', '*S-1-5-32-544:F', "*$($Ctx.Runtime):M")
+        Invoke-Icacls $env @('/inheritance:r')
+        if ($WhatIfPreference) { continue }
+        try { $mid = & $state $env } catch { Log "  WARNING: ${env}: security does not read ($($_.Exception.Message))"; continue }
+        foreach ($sid in @($mid.Others)) { Invoke-Icacls $env @('/remove:g', "*${sid}") }
+        try { $after = & $state $env } catch { Log "  WARNING: ${env}: security does not read ($($_.Exception.Message))"; continue }
+        if ($after.Others.Count -eq 0 -and $after.Owned) { Log "  live env file ${env}: now private to SYSTEM, Administrators and the runtime's user"; continue }
+        Log ("  WARNING: live env file {0}: still {1}{2} - the live venue opens DISABLED LIVE_ENV_EXPOSED until it is private" -f $env,
+             $(if ($after.Others.Count) { 'readable or writable by ' + ($after.Others -join ', ') } else { '' }),
+             $(if (-not $after.Owned) { "$(if ($after.Others.Count) { '; ' })owned by '$($after.Owner)'" } else { '' }))
     }
 }
 
@@ -3603,7 +3621,7 @@ function Step-P-LiveTask {
                 Disable-ScheduledTask -TaskPath $TaskLiveExecd.Path -TaskName $TaskLiveExecd.Name | Out-Null
             }
         }
-        Test-LiveEnvFilesSamePrincipal $ctx
+        Set-LiveEnvFilesSamePrincipal $ctx
     } elseif ($LiveDeclared) { Assert-ExecdTask $TaskLiveExecd $LiveTaskXml $liveSid $runtime ([bool]$RegisterLiveTask) '-RegisterLiveTask' }
     if ($IsolatedDeclared) { Assert-ExecdTask $TaskPaperExecd $PaperTaskXml $paperSid $runtime ([bool]$RegisterPaperTask) '-RegisterPaperTask' }
 }
