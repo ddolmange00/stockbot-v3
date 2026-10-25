@@ -24,10 +24,15 @@ const shown = (v: string): string => decimalText(v.includes('.') ? v.replace(/0+
  * 줄(`ui.runtime_instrument.v1` positions)의 손절 · TP1 guard 선을 그리지 않는다(같은 선을 두 원천에서 두 번 그리지 않게). 매도 자리가
  * 없을 때(`slots` = null — 옛 서버 · 러너 미지정 · 읽기 실패)만 보유 줄의 손절 · guard 선이 대신 선다. 평단 · TP1(guard 전 목표) ·
  * TP2 선(T2 81367459 — 그려지고 기록되지만 닿아도 팔지 않음, 강한 저항대 판단의 대상)은 매도 자리에 없는 값이라 늘 보유 줄에서.
+ *
+ * 시나리오 카드 선은 한 장만(정민님 10-25 "진입 한 번에 손절만 세 개"): 보유 중이면 카드 선을 긋지 않는다 — 차트의 손절은 그 로트의
+ * 실제 손절(매도 자리 · 보유 줄) 하나뿐이고, 진입 계획 A/B/C 의 손절 · 목표가 겹쳐 서지 않는다. 보유가 없으면 시나리오가 있는 첫 카드만.
  */
 export function levelsOf(cards: readonly ScenarioCard[], positions: readonly PositionRow[], slots: readonly SellSlot[] | null = null): Level[] {
   const out: Level[] = [];
-  for (const card of cards) {
+  const first = cards.find((card) => !!card.candidate.scenario);
+  const drawn = positions.length > 0 || !first ? [] : [first];
+  for (const card of drawn) {
     const s = card.candidate.scenario;
     if (!s) continue;
     out.push({ key: `${card.slot}:entry`, price: s.entry, label: `${card.slot} 진입 ${decimalText(s.entry)}`, tone: 'entry' });

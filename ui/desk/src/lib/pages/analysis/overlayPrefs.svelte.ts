@@ -5,7 +5,9 @@
 import { readJson, writeString } from '../../storage';
 import type { OverlayShow } from './CandleChart.svelte';
 
-const KEY = 'analysis.overlays';
+// 2026-10-25 정민님 "기술지표를 굳이 보여줄 필요가 있나": RSI · MACD 창 기본 끔 — 저장값 열쇠를 바꿔 옛 선택(켬)이 새 기본을 덮지 않게
+// 한 번 새 기본으로 시작한다(지표 단추로 다시 켤 수 있다).
+const KEY = 'analysis.overlays.v2';
 /**
  * 2026-10-03: 지지·저항은 존 상자가 기본, 옛 단일 선(스윙)은 토글로 남긴다.
  * 시장구조(구조 표식·오더블록·FVG, DAT-25 관측 전용)는 기본 꺼짐.
@@ -27,8 +29,8 @@ const DEFAULT: Required<OverlayShow> = {
   ema: false,
   patterns: false,
   setups: true,
-  rsi: true,
-  macd: true,
+  rsi: false,
+  macd: false,
   vwap: false,
   vwapBands: false,
   avwap: false,
