@@ -78,7 +78,15 @@ fn a_batch_past_its_deadline_starts_no_ticker_and_names_them_in_the_stopped_line
 fn an_unparsable_deadline_is_a_usage_error() {
     let tmp = TempDir::new("deadline-usage");
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_stock-analysis"))
-        .args(["company-us", "--market", "US", "--symbol", "AAPL", "--deadline-ns", "soon"])
+        .args([
+            "company-us",
+            "--market",
+            "US",
+            "--symbol",
+            "AAPL",
+            "--deadline-ns",
+            "soon",
+        ])
         .arg("--data-root")
         .arg(tmp.0.join("data"))
         .output()

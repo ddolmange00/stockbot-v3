@@ -442,7 +442,11 @@ fn log(message: &str) {
 
 /// `symbols[index..]` once `deadline_ns` has passed (the batch starts no further ticker), else
 /// `None`.
-fn past_deadline(deadline_ns: Option<i64>, symbols: &[String], index: usize) -> Option<Vec<String>> {
+fn past_deadline(
+    deadline_ns: Option<i64>,
+    symbols: &[String],
+    index: usize,
+) -> Option<Vec<String>> {
     deadline_ns
         .filter(|deadline| now_ns() >= *deadline)
         .map(|_| symbols[index..].to_vec())

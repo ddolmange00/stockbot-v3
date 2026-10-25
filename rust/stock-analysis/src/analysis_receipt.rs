@@ -209,8 +209,8 @@ mod tests {
     fn a_stopped_receipt_names_the_unreached_tickers_and_has_no_done_line() {
         let dir = temp("stopped");
         let path = dir.0.join("r.json");
-        let mut receipt =
-            Receipt::create(&path, crate::company_us::receipt::SCHEMA, 1, "commit").expect("create");
+        let mut receipt = Receipt::create(&path, crate::company_us::receipt::SCHEMA, 1, "commit")
+            .expect("create");
         receipt
             .document(serde_json::json!({"symbol": "AAPL", "written": "added"}))
             .expect("row");
