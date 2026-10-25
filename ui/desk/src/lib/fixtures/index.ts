@@ -280,7 +280,7 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR'
         ? wrap('ui.runtime_holding_events.v1', 'f1a0c3e5b7d91d01', runtimeHoldingEventsKr as Golden)
         : wrap('ui.runtime_holding_events.v1', 'f1a0c3e5b7d91d02', runtimeHoldingEventsUs as Golden);
-    // 정합 5 러너 게이트 미리보기 — 손으로 쓴 견본(`runtimeGates.ts`): 국장 = 거절 1 · 통과 1 · 미리보기 안 됨 1, 미장 = 기준 기록 없음(null).
+    // 정합 5 러너 게이트 미리보기 — 손으로 쓴 견본(`runtimeGates.ts`): 국장 = 거절 1 · 통과 1 · 미리보기 안 됨 1, 미장 = 그 세션에 판정이 기록된 후보 없음(null, 사유).
     case 'gates':
       return req.market === 'KR'
         ? wrap('ui.runtime_gates.v1', 'f1a0c3e5b7d91e03', RUNTIME_GATES.kr as unknown as Golden)

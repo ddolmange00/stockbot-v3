@@ -1801,7 +1801,8 @@ impl Strip<'_> {
 /// `market`'s civil date (`YYYY-MM-DD`) of a lake daily row: `kis_observe` labels the row with
 /// that date's regular-session open in the market's calendar.
 fn trade_date(market: MarketId, ts_ns: i64) -> String {
-    crate::runner_observations::local_date(market, ts_ns)
+    stock_data::calendar::local_datetime(ts_ns, stock_data::calendar::market_tz(market))
+        .date_naive()
         .format("%Y-%m-%d")
         .to_string()
 }

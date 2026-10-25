@@ -3640,7 +3640,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   alertGap: {
     PRICE_LEVEL_C10: '가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음',
     US_EARNINGS_SOURCE: '미장 실적일 알림 — 실적 발표 일정을 받아 오는 곳이 아직 없음',
-    ARM_INSTANT: '후보 무장 · 오늘 후보 승급 알림 — 러너가 무장한 시각을 기록하지 않음',
   },
   /** 알림 시각이 무엇의 시각인가(서버 `at_basis`). */
   alertAtBasis: {
@@ -3665,7 +3664,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     runner_heartbeat: '러너 가동 신호',
     execution_orders: '주문 · 체결 원장',
     runtime_records: '러너 기록(관리 결정 · 후보)',
-    runner_observations: '러너 관측 기록(셋업 개정)',
+    runner_alerts: '러너 알림 기록(무장 · 시나리오 개정 · 거르개 건강)',
     earnings_calendar: '실적 일정',
     interest_requests: '분석 · 리포트 요청 종목',
     dart_filings: 'DART 공시 목록',

@@ -4686,7 +4686,7 @@ impl ManagedLot {
         serde_json::to_value(&self.memory).map_err(|error| ManageError::Snapshot(error.to_string()))
     }
 
-    /// The lot's instrument (read by `runner_observations` to place a lot's escalation).
+    /// The lot's instrument.
     pub fn instrument(&self) -> &str {
         self.state.instrument_id().as_str()
     }

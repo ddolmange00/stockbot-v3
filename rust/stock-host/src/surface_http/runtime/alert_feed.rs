@@ -31,7 +31,8 @@
 //! | | `LOT_REBASED` | `execution_lot_actions` (a capital action applied to the lot book, LIVE-12) |
 //! | | `SELL_FILLED` | a fill of a PM sell that is not protective (take-profit, reduce, discretionary exit) |
 //! | ③ `CANDIDATE` | `CANDIDATE_DROPPED` | `candidate_record` closed for `THESIS_INVALIDATED` · `STRUCTURE_LOST` · `HORIZON_EXPIRED` · `EVIDENCE_STALE` · `GRADE_DEMOTED` (`LOT_CLOSED` and `SUPERSEDED` are not drops) |
-//! | | `SCENARIO_REVISED` | `runner_observations.v1` `SCENARIO_V2` rows of a revision (`detail` ` revision=`, `composition/runner.rs` — `candidate_scenario_history` keeps no instant) |
+//! | | `CANDIDATE_ARMED` | `runtime.sqlite` `alert_event` rows of kind `CANDIDATE_ARMED` — the runner's arm (`ScanOutput::Armed`, `composition/runner.rs`), written once at the tick that armed it (FIX-1025 E10: the candidate record keeps its last entry step only, which every wait evaluation steps); an arm judged inside the session is also its promotion onto today's candidate list (`LIST_PROMOTED`), so that move is this row's `detail`, not a second row |
+//! | | `SCENARIO_REVISED` | `runtime.sqlite` `alert_event` rows of kind `SCENARIO_REVISED` — the runner's scenario revision (its playbook code, `detail_json` `revision` and the factory's words), written at the tick that attached it (`candidate_scenario_history` keeps no instant) |
 //! | | `LIST_WATCH_ADDED` · `LIST_DEMOTED` · `LIST_DROPPED` | the lists' own moves over `candidate_record` in the window ([`super::lists::moves_onto`] · [`super::lists::left_from`] — the runner's list rule over the instants the record keeps that do not drift: a scenario ready, the close of the session an arm was last judged in, a close) — "List moves" below |
 //! | ④ `INTEREST` | `FILING` | a rule-read filing (`title_kept` · `sec_kept`) of an open candidate's symbol, one the owner asked about in the analysis / report queues' window (`analysis_request::WINDOW_HOURS`, the `interest-symbols` rule) or one in the owner's interest list (C10, [`super::super::interest_list`]), not held |
 //! | | `NEWS_TONE` | the news verdict of the same symbols moving (호재 · 악재 · 중립 — the headlines' tone counts of the recent days, `stock_analysis::news_tone`, its rule `news_tone::RULE`), from the lake's news list (`company_news.v1`) — "News tone" below |
@@ -39,14 +40,14 @@
 //! The owner's interest list (C10, the desk's own ledger) adds its symbols to ④; a ledger that
 //! does not read adds none and says so in the `interest_list` source line.
 //!
-//! # Kinds without a source since runtime generation 29
+//! # Written rows (`alert_event`, FIX-1025 E10)
 //!
-//! `CANDIDATE_ARMED` (the arm) and `LIST_PROMOTED` (onto today's candidate list) were read off the
-//! decision tape's arm link and `runner_candidate_list_events`: generation 29 keeps neither
-//! (FIX-1025 B7), and the candidate record keeps its last entry step only — a wait that stays
-//! steps it too, every evaluation — so the arm has no instant on record. No row of these kinds is
-//! raised; the `gaps` line `ARM_INSTANT` says so (owed: a written arm instant, FIX-1025 E10).
-//! The kinds stay known codes.
+//! Every row above is derived from a fact the runner and execd keep for their own work, except
+//! the instants no such fact holds: the arm, the scenario revision and the junk census. Those the
+//! runner writes itself, inside its tick's own commit and only when they move
+//! (`stock_domain::sqlite::day_records::write_alert_event`, pruned after seven days), and the
+//! feed reads those rows only ([`alert_event_rows`], the `runner_alerts` source line). A row of
+//! `LIST_PROMOTED` is not raised: the promotion is the arm's own instant, its row's `detail`.
 //!
 //! # List moves (③)
 //!
@@ -120,8 +121,9 @@
 //!
 //! # The junk filter's health (`junk_filter` line)
 //!
-//! The runner's daily census of its junk filter (`runner_observations.v1` `JUNK_HEALTH`,
-//! `composition/junk_filter.rs` `JunkHealth`, G2 strategy audit M11) is no alert row — it is the
+//! The runner's daily census of its junk filter (`runtime.sqlite` `alert_event` `JUNK_HEALTH`, one
+//! row per market and session rewritten when its counts move — `composition/junk_filter.rs`
+//! `JunkHealth`, G2 strategy audit M11) is no alert row — it is the
 //! state of a gate, not an event of a symbol: the newest census of the market in the window is the
 //! `junk_filter` source line — `OK`, `WARN` with its sentence when half the verdicts judged no rule
 //! (the filter's run missing, stale or of another rule version: discoveries pass it unjudged),
@@ -141,6 +143,7 @@ use super::super::analysis::overview::disclosure_tone;
 use stock_analysis::screen_sources::NewsEntry;
 use stock_analysis::story_inputs::{NEWS_MAX_GAP_DAYS, NEWS_RECENT_DAYS};
 use stock_data::calendar::{local_datetime, market_tz};
+use stock_domain::sqlite::day_records;
 
 use super::display::HEARTBEAT_STALE_AFTER_NS;
 use super::read::{self, InstrumentMap};
@@ -148,7 +151,6 @@ use super::{
     Answer, NANOS_PER_MICRO, RuntimeConfig, at_ns, check_market, local_date, market_id, named,
     open_all,
 };
-use crate::runner_observations::{self, Observation};
 use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
@@ -484,15 +486,6 @@ fn base_lot(lot: &str) -> &str {
     lot.split_once('#').map_or(lot, |(lot, _)| lot)
 }
 
-/// The revision a `SCENARIO_V2` note's detail names (` revision=<n>`), when it is a revision.
-fn revision_of(detail: &str) -> Option<&str> {
-    let (_, rest) = detail.split_once(" revision=")?;
-    let end = rest
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(rest.len());
-    (end > 0).then(|| &rest[..end])
-}
-
 // ── the runner's stores ────────────────────────────────────────────────────────
 
 /// `(account_id, lot_id) → (position_id, instrument_id)` of every `position_state` row (a closed
@@ -591,6 +584,10 @@ struct RunnerRead {
     defects: Vec<read::Defect>,
     /// `sources` lines.
     lines: Vec<Value>,
+    /// The market's newest junk census in the window (`alert_event` `JUNK_HEALTH`).
+    census: Option<day_records::AlertEvent>,
+    /// Whether the alert rows read (a census not there is then `MISSING`, not unknown).
+    census_read: bool,
 }
 
 /// The venue symbol of `instrument_id` when the deployment names it in `market`.
@@ -901,6 +898,7 @@ fn runner_rows(
 
     candidate_rows(&tx, instruments, market, since, &mut out)?;
     list_move_rows(&tx, instruments, (market, day, calendar_why), &mut out)?;
+    alert_event_rows(&tx, instruments, (market, day), since, &mut out);
     tx.finish()?;
     out.lines.push(source_line("runtime_records", "OK", None));
     Ok(out)
@@ -1109,7 +1107,8 @@ fn list_move_rows(
     for c in ready.iter().filter(|c| ours(c)) {
         match super::lists::place_wire(&c.record, day.session, day.now_ns) {
             Ok(Ok(placed)) => {
-                for moved in super::lists::moves_onto(&c.record, placed, day) {
+                // The promotion is the arm's own row (`CANDIDATE_ARMED`, its `detail`).
+                for moved in super::lists::moves_onto(&c.record, placed, day, None) {
                     moves.push((c, moved, placed.1.to_string()));
                 }
             }
@@ -1280,163 +1279,178 @@ fn candidate_rows(
     Ok(())
 }
 
-// ── runner observations (scenario revisions) ─────────────────────────────────────
+// ── the runner's alert instants (FIX-1025 E10) ─────────────────────────────────
 
-/// One observation file's revision notes so far and the tail that reads it on: a day that did
-/// not grow is not read again, and the day being written is read from where the last read
-/// stopped (2026-10-22: the whole 33.5 MB day was re-read on every growth, ~13 s a compute,
-/// about once a minute).
-struct FileNotes {
-    tail: runner_observations::Tail,
-    notes: Arc<Vec<Observation>>,
-}
+/// The source of the runner's written alert instants.
+const ALERT_EVENT_SOURCE: &str = "runtime.sqlite alert_event";
 
-/// `path → its notes so far`.
-type NoteCache = HashMap<PathBuf, FileNotes>;
-
-/// Whether `o` is a note the feed keeps (a scenario revision or a junk census).
-fn is_note(o: &Observation) -> bool {
-    (o.kind == "SCENARIO_V2" && o.detail.as_deref().and_then(revision_of).is_some())
-        || o.kind == JUNK_HEALTH
-}
-
-/// The notes of `path` as of now: the cached ones plus what was written since; a file shorter
-/// than what was read (rewritten) is read again from its start.
-fn file_notes<'a>(cache: &'a mut NoteCache, path: &Path, len: u64) -> &'a FileNotes {
-    let fresh = || FileNotes {
-        tail: runner_observations::Tail::new(),
-        notes: Arc::new(Vec::new()),
+/// The digits of a revision's `revision` (the runner's `revision=<n>` word).
+fn revision_digits(detail: &Value) -> Option<String> {
+    let text = match &detail["revision"] {
+        Value::String(text) => text.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
     };
-    let entry = cache.entry(path.to_path_buf()).or_insert_with(fresh);
-    if len < entry.tail.offset() {
-        *entry = fresh();
-    }
-    if len > entry.tail.offset() {
-        let more: Vec<Observation> = entry
-            .tail
-            .read_more(path)
-            .into_iter()
-            .filter(is_note)
-            .collect();
-        if !more.is_empty() {
-            let mut notes = Vec::with_capacity(entry.notes.len() + more.len());
-            notes.extend(entry.notes.iter().cloned());
-            notes.extend(more);
-            entry.notes = Arc::new(notes);
+    let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+    (!digits.is_empty()).then_some(digits)
+}
+
+/// ③'s arms and scenario revisions — the runner's written instants (`alert_event`,
+/// [`day_records::alert_events`]: the instants no other kept fact holds) — and the market's newest
+/// junk census (the `junk_filter` line, kept in [`RunnerRead::census`]). A table that does not
+/// read is the `runner_alerts` line (the other rows stand).
+fn alert_event_rows(
+    tx: &Connection,
+    instruments: &InstrumentMap,
+    (market, day): (&str, &super::lists::Day),
+    since: i64,
+    out: &mut RunnerRead,
+) {
+    let events = match day_records::alert_events(tx, market, since) {
+        Ok(events) => events,
+        Err(error) => {
+            out.lines.push(source_line(
+                "runner_alerts",
+                "UNREADABLE",
+                Some(format!(
+                    "러너 알림 기록(alert_event)을 읽지 못함 — 후보 무장 · 시나리오 개정 알림과 거르개 판정 건강 없음: {error}"
+                )),
+            ));
+            return;
         }
-    }
-    entry
-}
-
-fn note_cache() -> &'static Mutex<NoteCache> {
-    static CACHE: OnceLock<Mutex<NoteCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// The `SCENARIO_V2` revision notes and the `JUNK_HEALTH` censuses of every state directory's
-/// observation files dated from the window's first KST day, and the `sources` line.
-pub(crate) fn revision_notes(state_dirs: &[PathBuf], since: i64) -> (Vec<Observation>, Value) {
-    let first_day =
-        local_datetime(since, market_tz(stock_domain::market::MarketId::Kr)).date_naive();
-    let mut out = Vec::new();
-    let mut listed_any = false;
-    let mut broken: Vec<String> = Vec::new();
-    let mut cache = note_cache().lock().unwrap_or_else(PoisonError::into_inner);
-    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
-    for dir in state_dirs {
-        let listed = runner_observations::list_files(&dir.join(runner_observations::DIR));
-        listed_any |= !listed.is_empty();
-        for (day, path) in listed.into_iter().filter(|(day, _)| *day >= first_day) {
-            let len = std::fs::metadata(&path).map_or(0, |m| m.len());
-            seen.insert(path.clone());
-            let file = file_notes(&mut cache, &path, len);
-            if let Some(why) = file.tail.unreadable() {
-                broken.push(format!("{day} {why}"));
+    };
+    out.census_read = true;
+    for event in events {
+        let detail: Value = serde_json::from_str(&event.detail_json).unwrap_or(Value::Null);
+        let symbol = event
+            .symbol
+            .as_deref()
+            .and_then(|id| symbol_in(instruments, market, id))
+            .map(str::to_string);
+        let candidate = event.subject.clone();
+        match event.kind.as_str() {
+            "CANDIDATE_ARMED" => {
+                // The arm's promotion onto today's candidate list is the same instant when it was
+                // judged inside the session (the lists' rule, `candidate_lists::place`): one row.
+                let (text, note) = match day.session_of(event.at_ns) {
+                    Some((open, close)) if event.at_ns >= open && event.at_ns < close => (
+                        "후보 무장 — 진입 신호 대기 · 오늘 후보로 승급",
+                        "목록 워치 → 오늘 후보",
+                    ),
+                    Some(_) => (
+                        "후보 무장 — 진입 신호 대기",
+                        "세션 밖에서 무장 — 오늘 후보 목록에는 장중 첫 평가에 오름",
+                    ),
+                    None => (
+                        "후보 무장 — 진입 신호 대기",
+                        "그날 세션을 거래소 달력으로 정하지 못함(휴장 또는 달력 없음) — 오늘 후보 승급 여부는 말하지 못함",
+                    ),
+                };
+                let state = format!("{candidate}@{}", event.at_ns);
+                out.rows.push(Row {
+                    kind: Kind::CandidateArmed,
+                    state: state.clone(),
+                    symbol,
+                    instrument_id: event.symbol.clone(),
+                    account_id: None,
+                    at_ns: event.at_ns,
+                    at_basis: AT_RUNNER_TICK,
+                    observed_ns: None,
+                    text: text.to_string(),
+                    cause: None,
+                    source: ALERT_EVENT_SOURCE,
+                    source_id: state,
+                    link: Link::Candidate(candidate),
+                    strategy: Some(event.code.clone()),
+                    tone: None,
+                    detail: Some(note.to_string()),
+                });
             }
-            out.extend(file.notes.iter().filter(|o| o.at_ns >= since).cloned());
+            "SCENARIO_REVISED" => {
+                let Some(revision) = revision_digits(&detail) else {
+                    out.defects.push(read::Defect {
+                        table: "alert_event",
+                        key: format!("{candidate}@{}", event.at_ns),
+                        reason: "시나리오 개정 기록에 판 번호(revision)가 없음 — 알림에서 뺌"
+                            .to_string(),
+                    });
+                    continue;
+                };
+                let state = format!("{candidate}#{revision}");
+                out.rows.push(Row {
+                    kind: Kind::ScenarioRevised,
+                    state: state.clone(),
+                    symbol,
+                    instrument_id: event.symbol.clone(),
+                    account_id: None,
+                    at_ns: event.at_ns,
+                    at_basis: AT_RUNNER_TICK,
+                    observed_ns: None,
+                    text: format!("시나리오 개정 — {revision}번째 판"),
+                    // The playbook code and the factory's own words: evidence, not the line.
+                    cause: Some(event.code.clone()),
+                    source: ALERT_EVENT_SOURCE,
+                    source_id: state,
+                    link: Link::Candidate(candidate),
+                    strategy: None,
+                    tone: None,
+                    detail: detail["words"].as_str().map(str::to_string),
+                });
+            }
+            day_records::ALERT_CENSUS_KIND => {
+                let newer = out
+                    .census
+                    .as_ref()
+                    .is_none_or(|held| (&event.session, event.at_ns) > (&held.session, held.at_ns));
+                if newer {
+                    out.census = Some(event);
+                }
+            }
+            _ => {}
         }
     }
-    cache.retain(|path, _| seen.contains(path));
-    let line = if !listed_any {
-        source_line(
-            "runner_observations",
-            "MISSING",
-            Some("러너 관측 기록 파일 없음 — 시나리오 개정 알림 없음(기록기가 아직 쓰지 않았거나 이 러너가 아님)".into()),
-        )
-    } else if !broken.is_empty() {
-        source_line(
-            "runner_observations",
-            "UNREADABLE",
-            Some(format!(
-                "관측 파일 일부를 읽지 못함 — {}",
-                broken.join("; ")
-            )),
-        )
-    } else {
-        source_line("runner_observations", "OK", None)
-    };
-    (out, line)
+    out.lines.push(source_line("runner_alerts", "OK", None));
 }
 
 // ── junk filter health ─────────────────────────────────────────────────────────
 
-/// The observation kind of the runner's junk-filter census.
-pub const JUNK_HEALTH: &str = "JUNK_HEALTH";
-
-/// The newest `JUNK_HEALTH` census of `market` among `notes`.
-pub(crate) fn newest_junk_health(notes: &[Observation], market: &str) -> Option<Observation> {
-    notes
-        .iter()
-        .filter(|o| o.kind == JUNK_HEALTH && o.market.as_deref() == Some(market))
-        .max_by_key(|o| (o.session, o.at_ns))
-        .cloned()
-}
-
-/// A census's counts (`junk_filter::JunkHealth::detail`: `judged=… junk=… pass=… pass_partial=…
-/// unjudged=… unjudged_ppm=… [causes=CODE:n,…]`); a word that does not read is left out.
-fn junk_counts(detail: &str) -> (BTreeMap<String, i64>, Vec<(String, i64)>) {
-    let mut counts = BTreeMap::new();
-    let mut causes = Vec::new();
-    for word in detail.split_whitespace() {
-        let Some((key, value)) = word.split_once('=') else {
-            continue;
-        };
-        if key == "causes" {
-            causes.extend(value.split(',').filter_map(|pair| {
-                let (code, n) = pair.rsplit_once(':')?;
-                Some((code.to_string(), n.parse().ok()?))
-            }));
-        } else if let Ok(n) = value.parse() {
-            counts.insert(key.to_string(), n);
-        }
-    }
-    (counts, causes)
-}
-
 /// One market's census for the desk ([`junk_health_block`]): the state, the session, the counts,
-/// the unjudged share, the causes in words and the sentence; `None` = none in the window.
-pub(crate) fn junk_health_value(note: Option<&Observation>) -> Option<Value> {
-    let note = note?;
+/// the unjudged share, the causes in words and the sentence; `None` = none in the window. The
+/// census is the runner's `JUNK_HEALTH` row (`composition/junk_filter.rs` `JunkHealth`, its
+/// counts in `detail_json`).
+pub(crate) fn junk_health_value(census: Option<&day_records::AlertEvent>) -> Option<Value> {
+    let census = census?;
+    let detail: Value = serde_json::from_str(&census.detail_json).unwrap_or(Value::Null);
     // A census without its state code is no warning and no OK (G2-T3 L8): `UNSTATED`.
-    let state = note.code.clone().unwrap_or_else(|| "UNSTATED".to_string());
+    let state = if census.code.trim().is_empty() {
+        "UNSTATED".to_string()
+    } else {
+        census.code.clone()
+    };
     let unstated = state == "UNSTATED";
-    let (counts, causes) = junk_counts(note.detail.as_deref().unwrap_or_default());
-    let n = |key: &str| counts.get(key).copied();
-    let causes: Vec<Value> = causes
-        .iter()
-        .map(|(code, count)| json!({"code": code, "words": super::lists::junk_words(code), "count": count}))
-        .collect();
+    let n = |key: &str| detail[key].as_i64();
+    let causes: Vec<Value> = detail["causes"]
+        .as_object()
+        .map(|causes| {
+            causes
+                .iter()
+                .filter_map(|(code, count)| {
+                    Some(json!({"code": code, "words": super::lists::junk_words(code), "count": count.as_i64()?}))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let warning = !unstated && state != "OK";
     let share = n("unjudged_ppm").map(|ppm| format!("{:.1}%", ppm as f64 / 10_000.0));
+    let count = |key: &str| n(key).map_or_else(|| "—".into(), |v| v.to_string());
     let mut sentence = format!(
         "잡주 거르개 판정 {} — {}종목 중 걸림 {} · 통과 {} · 일부 규칙만 판정하고 통과 {} · 판정 못 함 {}{}",
-        note.session
-            .map_or_else(|| "세션 없음".to_string(), |d| d.to_string()),
-        n("judged").map_or_else(|| "—".into(), |v| v.to_string()),
-        n("junk").map_or_else(|| "—".into(), |v| v.to_string()),
-        n("pass").map_or_else(|| "—".into(), |v| v.to_string()),
-        n("pass_partial").map_or_else(|| "—".into(), |v| v.to_string()),
-        n("unjudged").map_or_else(|| "—".into(), |v| v.to_string()),
+        census.session,
+        count("judged"),
+        count("junk"),
+        count("pass"),
+        count("pass_partial"),
+        count("unjudged"),
         share
             .as_ref()
             .map_or_else(String::new, |s| format!("({s})")),
@@ -1454,8 +1468,8 @@ pub(crate) fn junk_health_value(note: Option<&Observation>) -> Option<Value> {
     let mut value = json!({
         "state": state,
         "warning": warning,
-        "session": note.session.map(|d| d.to_string()),
-        "observed_at": super::at_ns(note.at_ns),
+        "session": census.session,
+        "observed_at": super::at_ns(census.at_ns),
         "judged": n("judged"),
         "junk": n("junk"),
         "pass": n("pass"),
@@ -1468,24 +1482,30 @@ pub(crate) fn junk_health_value(note: Option<&Observation>) -> Option<Value> {
     blank::reason_nulls(&mut value, |key| {
         blank::unjudgeable(
             format!("러너의 거르개 판정 건강 기록에 {key} 값이 없거나 읽히지 않음"),
-            "runner_observations JUNK_HEALTH",
+            "runtime.sqlite alert_event JUNK_HEALTH",
             "기록 형식",
         )
     });
     Some(value)
 }
 
+/// Why a market has no census: none written in the window, or no runner record read at all.
+fn census_missing(read_any: bool) -> &'static str {
+    if read_any {
+        "잡주 판정 실행 기록 없음(최근 7일) — 러너가 이 기간에 이 시장의 판정을 세지 않았음"
+    } else {
+        "러너 기록(runtime.sqlite)을 읽지 못해 잡주 거르개 판정 건강을 모름 — 원천 줄의 사유"
+    }
+}
+
 /// The `junk_filter` source line of one market's newest census (module doc, "The junk filter's
-/// health").
-fn junk_health_line(note: &Option<Observation>) -> Value {
-    match junk_health_value(note.as_ref()) {
+/// health"); `read_any` = some deployment's alert rows read.
+fn junk_health_line(census: Option<&day_records::AlertEvent>, read_any: bool) -> Value {
+    match junk_health_value(census) {
         None => source_line(
             "junk_filter",
-            "MISSING",
-            Some(
-                "잡주 판정 실행 기록 없음 — 러너가 이 기간에 판정을 세지 않았거나 판정 기록 이전 판 러너"
-                    .into(),
-            ),
+            if read_any { "MISSING" } else { "UNREADABLE" },
+            Some(census_missing(read_any).into()),
         ),
         Some(value) if value["state"] == "UNSTATED" => source_line(
             "junk_filter",
@@ -1502,30 +1522,85 @@ fn junk_health_line(note: &Option<Observation>) -> Value {
 }
 
 /// `ui.data_health.v1` `junk_filter` (module doc, "The junk filter's health"): each market's newest
-/// census in the alert window — `null` with its reason when none was written — and the observation
-/// files' line.
-pub(crate) fn junk_health_block(state_dirs: &[PathBuf], now_ns: i64) -> Value {
-    let (notes, mut line) = revision_notes(state_dirs, now_ns - WINDOW_NS);
-    // The line's sentence is the alert centre's (scenario revisions); here it is the census's.
-    if line["status"] == "MISSING" {
-        line["blank_reason"] = json!(
-            "러너 관측 기록 파일 없음 — 기록기가 아직 쓰지 않았거나 이 러너가 아님(거르개 판정 건강도 없음)"
-        );
+/// census in the alert window from every deployment's `runtime.sqlite` — `null` with its reason
+/// when none was written — and the `runner_alerts` line.
+pub(crate) fn junk_health_block(config: &RuntimeConfig, now_ns: i64) -> Value {
+    let since = now_ns - WINDOW_NS;
+    let mut newest: BTreeMap<String, day_records::AlertEvent> = BTreeMap::new();
+    let mut broken: Vec<String> = Vec::new();
+    let mut read_any = false;
+    // Every store that did not open is not there yet (no runner started in that folder).
+    let mut only_missing = true;
+    for dir in &config.state_dirs {
+        let (db, conn) =
+            read::open_checked(
+                dir,
+                read::RUNTIME_DB,
+                stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+            );
+        let Some(conn) = conn else {
+            only_missing &= db.status == crate::legacy_import::SourceStatus::Missing;
+            broken.push(format!(
+                "{} — {}",
+                db.path.display(),
+                db.reason.unwrap_or_else(|| "열지 못함".into())
+            ));
+            continue;
+        };
+        for market in ["KR", "US"] {
+            match day_records::alert_events(&conn, market, since) {
+                Ok(events) => {
+                    read_any = true;
+                    for event in events
+                        .into_iter()
+                        .filter(|e| e.kind == day_records::ALERT_CENSUS_KIND)
+                    {
+                        let newer = newest.get(market).is_none_or(|held| {
+                            (&event.session, event.at_ns) > (&held.session, held.at_ns)
+                        });
+                        if newer {
+                            newest.insert(market.to_string(), event);
+                        }
+                    }
+                }
+                Err(error) => {
+                    only_missing = false;
+                    broken.push(format!("{} {market} — {error}", dir.display()));
+                }
+            }
+        }
     }
+    let line = if !config.configured() {
+        source_line(
+            "runner_alerts",
+            "NOT_CONFIGURED",
+            Some("러너 상태 폴더가 지정되지 않음 — stock-surface serve --runtime-state".into()),
+        )
+    } else if broken.is_empty() {
+        source_line("runner_alerts", "OK", None)
+    } else {
+        source_line(
+            "runner_alerts",
+            match (read_any, only_missing) {
+                (true, _) => "PARTIAL",
+                (false, true) => "MISSING",
+                (false, false) => "UNREADABLE",
+            },
+            Some(format!(
+                "러너 알림 기록(alert_event)을 읽지 못함 — {}",
+                broken.join("; ")
+            )),
+        )
+    };
     let mut markets = Map::new();
     for market in ["KR", "US"] {
-        let value = junk_health_value(newest_junk_health(&notes, market).as_ref());
+        let value = junk_health_value(newest.get(market));
         let missing = value.is_none();
         markets.insert(market.to_string(), value.unwrap_or(Value::Null));
         if missing {
             markets.insert(
                 format!("{market}_blank_reason"),
-                blank::not_ready(
-                    "잡주 판정 실행 기록 없음(최근 7일) — 러너가 이 기간에 판정을 세지 않았거나 판정 기록 이전 판 러너",
-                    None,
-                    None,
-                    "",
-                ),
+                blank::not_ready(census_missing(read_any), None, None, ""),
             );
         }
     }
@@ -2847,20 +2922,12 @@ fn gaps(market: &str, us_earnings: Option<String>) -> Vec<Value> {
     // on); `owed_by` is the development reference — the track and the rule — shown only as
     // evidence in the tooltip with the code.
     let gap = |field: &str, code: &str, reason: &str, owed_by: &str| json!({"field": field, "code": code, "reason": reason, "owed_by": owed_by});
-    let mut out = vec![
-        gap(
-            "PRICE_LEVEL",
-            "PRICE_LEVEL_C10",
-            "가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음",
-            "T3.7 — 관심 종목의 레벨 계약, 완료봉 확인(관심 목록 C10 은 있음)",
-        ),
-        gap(
-            "CANDIDATE_ARMED",
-            "ARM_INSTANT",
-            "후보 무장 · 오늘 후보 승급 알림 — 러너가 무장한 시각을 기록하지 않음(후보 기록의 마지막 단계 시각은 대기 평가마다 바뀜)",
-            "FIX-1025 E10 — stock-host composition/runner.rs 의 ScanOutput::Armed 가 런타임 세대 29 에서 어느 표에도 쓰이지 않음",
-        ),
-    ];
+    let mut out = vec![gap(
+        "PRICE_LEVEL",
+        "PRICE_LEVEL_C10",
+        "가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음",
+        "T3.7 — 관심 종목의 레벨 계약, 완료봉 확인(관심 목록 C10 은 있음)",
+    )];
     if market == "US"
         && let Some(why) = us_earnings
     {
@@ -2955,7 +3022,7 @@ fn observed_blank(source: &str) -> Value {
         "runtime.sqlite execution_lot_actions" => {
             "적용 시각이 곧 기록 시각 — 따로 저장된 관측 시각 없음"
         }
-        "runner_observations.v1" => "러너 틱 시각이 곧 기록 시각 — 따로 저장된 관측 시각 없음",
+        ALERT_EVENT_SOURCE => "러너가 그 틱의 커밋에 쓴 순간 — 따로 저장된 관측 시각 없음",
         _ => "일정 파일에서 계산한 날 — 관측 시각 없음",
     })
 }
@@ -3080,6 +3147,8 @@ pub fn feed(
     let mut held: BTreeSet<String> = BTreeSet::new();
     let mut candidates: BTreeSet<String> = BTreeSet::new();
     let mut blank_reason: Option<String> = None;
+    let mut census: Option<day_records::AlertEvent> = None;
+    let mut census_read = false;
     if config.configured() {
         let opened = open_all(config);
         files.extend(opened.files.iter().cloned());
@@ -3123,6 +3192,14 @@ pub fn feed(
                 now_ns,
             ) {
                 Ok(found) => {
+                    census_read |= found.census_read;
+                    if let Some(event) = found.census
+                        && census.as_ref().is_none_or(|held| {
+                            (&event.session, event.at_ns) > (&held.session, held.at_ns)
+                        })
+                    {
+                        census = Some(event);
+                    }
                     rows.extend(found.rows);
                     held.extend(found.held);
                     candidates.extend(found.candidates);
@@ -3140,43 +3217,7 @@ pub fn feed(
                 Err(error) => return Err(super::sql_refused(error)),
             }
         }
-        let (notes, line) = revision_notes(&config.state_dirs, since);
-        sources.push(line);
-        sources.push(junk_health_line(&newest_junk_health(&notes, market)));
-        for note in notes {
-            if note.market.as_deref() != Some(market) || note.kind != "SCENARIO_V2" {
-                continue;
-            }
-            let (Some(candidate), Some(detail)) = (note.subject.clone(), note.detail.clone())
-            else {
-                continue;
-            };
-            let revision = revision_of(&detail).unwrap_or_default().to_string();
-            let symbol = note
-                .instrument
-                .as_deref()
-                .and_then(|id| symbol_in(&opened.instruments, market, id))
-                .map(str::to_string);
-            rows.push(Row {
-                kind: Kind::ScenarioRevised,
-                state: format!("{candidate}#{revision}"),
-                instrument_id: note.instrument.clone(),
-                symbol,
-                account_id: None,
-                at_ns: note.at_ns,
-                at_basis: AT_RUNNER_TICK,
-                observed_ns: None,
-                text: format!("시나리오 개정 — {revision}번째 판"),
-                // The playbook code and the factory's own words: evidence, not the line.
-                cause: note.code.clone(),
-                source: "runner_observations.v1",
-                source_id: format!("{candidate}#{revision}"),
-                link: Link::Candidate(candidate),
-                strategy: None,
-                tone: None,
-                detail: Some(detail),
-            });
-        }
+        sources.push(junk_health_line(census.as_ref(), census_read));
     } else {
         let why =
             "러너 상태 폴더가 지정되지 않음 — stock-surface serve --runtime-state".to_string();
@@ -3385,69 +3426,6 @@ pub fn feed(
 mod tests {
     use super::*;
 
-    /// 2026-10-22: the day's observation file was re-read whole (33.5 MB, ~13 s) each time it
-    /// grew. Now each compute reads only what was written since the last one; the notes are the
-    /// same as one whole read.
-    #[test]
-    fn revision_notes_read_the_growing_day_from_where_they_stopped() {
-        use crate::runner_observations::{self as obs, ObservationRecorder};
-        let dir =
-            std::env::temp_dir().join(format!("stock-host-alert-notes-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // 2026-10-12 09:30 KST
-        let at: i64 = 1_791_765_000_000_000_000;
-        let note = |at_ns: i64, kind: &str, detail: &str| Observation {
-            at_ns,
-            tick_seq: Some(1),
-            market: Some("KR".to_string()),
-            session: chrono::NaiveDate::from_ymd_opt(2026, 10, 12),
-            kind: kind.to_string(),
-            account: None,
-            instrument: Some("KR:005930".to_string()),
-            subject: Some("c-1".to_string()),
-            code: None,
-            detail: Some(detail.to_string()),
-        };
-        let keep = |_: stock_domain::market::MarketId| Some(None);
-        let mut recorder = ObservationRecorder::new(&dir);
-        recorder.record_rows(
-            at,
-            vec![
-                note(at, "SCENARIO_V2", "E 100 revision=2"),
-                note(at, "FOCUS", "not a note"),
-            ],
-            &keep,
-        );
-        let (first, _) = revision_notes(std::slice::from_ref(&dir), at - 1);
-        assert_eq!(first.len(), 1);
-        recorder.record_rows(
-            at + 1,
-            vec![note(at + 1, "SCENARIO_V2", "E 101 revision=3")],
-            &keep,
-        );
-        let (second, _) = revision_notes(std::slice::from_ref(&dir), at - 1);
-        assert_eq!(second.len(), 2);
-        assert_eq!(second[1].detail.as_deref(), Some("E 101 revision=3"));
-        // the cache holds the whole file read once, its tail at the file's end
-        let files = obs::list_files(&dir.join(obs::DIR));
-        assert_eq!(files.len(), 1);
-        let path = &files[0].1;
-        let len = std::fs::metadata(path).unwrap().len();
-        {
-            let cache = note_cache().lock().unwrap();
-            assert_eq!(cache.get(path).unwrap().tail.offset(), len);
-        }
-        let whole: Vec<Observation> = obs::read_file(path)
-            .rows
-            .into_iter()
-            .filter(is_note)
-            .collect();
-        assert_eq!(second, whole);
-        drop(recorder);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     fn row(kind: Kind, symbol: &str, state: &str, at_ns: i64) -> Row {
         Row {
             kind,
@@ -3485,8 +3463,11 @@ mod tests {
         );
         assert_eq!(base_lot("lot-1#paper-kr"), "lot-1");
         assert_eq!(pm_id("entry:KR:005930@1"), None);
-        assert_eq!(revision_of("x_source=ZONE revision=3 legs=2"), Some("3"));
-        assert_eq!(revision_of("x_source=ZONE legs=2"), None);
+        assert_eq!(
+            revision_digits(&json!({"revision": "3,"})).as_deref(),
+            Some("3")
+        );
+        assert_eq!(revision_digits(&json!({"words": "legs=2"})), None);
         assert_eq!(plain(12_000_000, 6), "12");
         assert_eq!(plain(712_500, 1), "71250");
         assert_eq!(plain(7_125_050, 2), "71250.5");
@@ -3577,61 +3558,132 @@ mod tests {
         }
     }
 
-    /// The junk census: counts and causes read from the runner's words, a warning's sentence names
-    /// the leading cause in words, a census that is not there is `MISSING` — never a calm line.
+    /// The junk census: counts and causes read from the runner's row, a warning's sentence names
+    /// the leading cause in words, a census that is not there is `MISSING` (or `UNREADABLE` when
+    /// no runner record read) — never a calm line.
     #[test]
     fn junk_health_reads_the_census() {
-        let note = |code: &str, detail: &str| Observation {
+        let census = |code: &str, detail: Value| day_records::AlertEvent {
+            market: "KR".into(),
+            kind: day_records::ALERT_CENSUS_KIND.into(),
+            subject: "KR:2026-10-16".into(),
+            symbol: None,
+            session: "2026-10-16".into(),
             at_ns: 1_760_000_000_000_000_000,
-            tick_seq: None,
-            market: Some("KR".into()),
-            session: NaiveDate::from_ymd_opt(2026, 10, 16),
-            kind: JUNK_HEALTH.into(),
-            account: None,
-            instrument: None,
-            subject: None,
-            code: Some(code.into()),
-            detail: Some(detail.into()),
+            code: code.into(),
+            detail_json: detail.to_string(),
         };
-        let warn = note(
+        let warn = census(
             "JUNK_RUN_STALE",
-            "judged=40 junk=2 pass=5 pass_partial=3 unjudged=30 unjudged_ppm=750000 causes=JUNK_RUN_STALE:30",
+            json!({"judged": 40, "junk": 2, "pass": 5, "pass_partial": 3, "unjudged": 30,
+                   "unjudged_ppm": 750_000, "causes": {"JUNK_RUN_STALE": 30}}),
         );
         let value = junk_health_value(Some(&warn)).unwrap();
         assert_eq!(value["warning"], true);
         assert_eq!(value["unjudged"], 30);
+        assert_eq!(value["session"], "2026-10-16");
         assert_eq!(value["causes"][0]["count"], 30);
         let sentence = value["sentence"].as_str().unwrap();
         assert!(sentence.contains("판정 못 함 30(75.0%)"), "{sentence}");
         assert!(!sentence.contains("JUNK_"), "{sentence}");
-        assert_eq!(junk_health_line(&Some(warn))["status"], "WARN");
-        let ok = note(
+        assert_eq!(junk_health_line(Some(&warn), true)["status"], "WARN");
+        let ok = census(
             "OK",
-            "judged=40 junk=2 pass=35 pass_partial=3 unjudged=0 unjudged_ppm=0",
+            json!({"judged": 40, "junk": 2, "pass": 35, "pass_partial": 3, "unjudged": 0,
+                   "unjudged_ppm": 0, "causes": {}}),
         );
-        assert_eq!(junk_health_line(&Some(ok.clone()))["status"], "OK");
+        assert_eq!(junk_health_line(Some(&ok), true)["status"], "OK");
         assert!(
             junk_health_value(Some(&ok)).unwrap()["causes"]
                 .as_array()
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(junk_health_line(&None)["status"], "MISSING");
+        assert_eq!(junk_health_line(None, true)["status"], "MISSING");
+        assert_eq!(junk_health_line(None, false)["status"], "UNREADABLE");
         // G2-T3 L8: a census without its state code is neither WARN nor OK.
-        let mut unstated = note("OK", "judged=1");
-        unstated.code = None;
-        assert_eq!(
-            junk_health_line(&Some(unstated.clone()))["status"],
-            "UNSTATED"
-        );
-        assert_eq!(
-            junk_health_value(Some(&unstated)).unwrap()["warning"],
-            false
-        );
-        let notes = vec![ok, note("JUNK_RUN_NOT_READ", "judged=1")];
-        // The newest of the market by session, then instant; another kind or market is not one.
-        assert!(newest_junk_health(&notes, "US").is_none());
-        assert!(newest_junk_health(&notes, "KR").is_some());
+        let unstated = census(" ", json!({"judged": 1}));
+        assert_eq!(junk_health_line(Some(&unstated), true)["status"], "UNSTATED");
+        let value = junk_health_value(Some(&unstated)).unwrap();
+        assert_eq!(value["warning"], false);
+        // A count the row does not carry is null with its reason, never 0.
+        assert!(value["junk"].is_null());
+        assert!(value["junk_blank_reason"].is_object());
+    }
+
+    /// FIX-1025 E10: the runner's written arm and revision are ③ rows at their instants; an arm
+    /// judged in the session says it was promoted; a revision without its number is a defect,
+    /// never a row; the newest census is kept apart; no row of `LIST_PROMOTED`.
+    #[test]
+    fn the_runners_alert_rows_are_the_feeds_arms_and_revisions() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(stock_domain::sqlite::DAY_RECORDS_DDL)
+            .unwrap();
+        // 2026-10-12 09:30 KST
+        let at: i64 = 1_791_765_000_000_000_000;
+        let event = |kind: &str, subject: &str, at_ns: i64, code: &str, detail: Value| {
+            day_records::AlertEvent {
+                market: "KR".into(),
+                kind: kind.into(),
+                subject: subject.into(),
+                symbol: (kind != day_records::ALERT_CENSUS_KIND).then(|| "KR:005930".into()),
+                session: "2026-10-12".into(),
+                at_ns,
+                code: code.into(),
+                detail_json: detail.to_string(),
+            }
+        };
+        let rows = [
+            event("CANDIDATE_ARMED", "c-1", at, "S04", json!({"strategy": "S04@1.0.0"})),
+            event(
+                "SCENARIO_REVISED",
+                "c-1",
+                at + 1,
+                "PB_V2",
+                json!({"revision": "3", "words": "E 101 revision=3"}),
+            ),
+            event("SCENARIO_REVISED", "c-1", at + 2, "PB_V2", json!({"words": "no number"})),
+            event(
+                day_records::ALERT_CENSUS_KIND,
+                "KR:2026-10-12",
+                at + 3,
+                "OK",
+                json!({"judged": 1}),
+            ),
+        ];
+        for row in &rows {
+            conn.execute(
+                "INSERT INTO alert_event (market, kind, subject, symbol, session, at_ns, code, detail_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![row.market, row.kind, row.subject, row.symbol, row.session, row.at_ns, row.code, row.detail_json],
+            )
+            .unwrap();
+        }
+        let tx = conn.unchecked_transaction().unwrap();
+        let instruments = InstrumentMap::default();
+        let (day, _) = super::super::lists::day_of(&RuntimeConfig::default(), "KR", at + 10);
+        let mut out = RunnerRead::default();
+        alert_event_rows(&tx, &instruments, ("KR", &day), at - 1, &mut out);
+        assert!(out.census_read);
+        assert_eq!(out.census.as_ref().map(|c| c.code.as_str()), Some("OK"));
+        let kinds: Vec<Kind> = out.rows.iter().map(|r| r.kind).collect();
+        assert_eq!(kinds, vec![Kind::CandidateArmed, Kind::ScenarioRevised]);
+        assert_eq!(out.rows[0].at_ns, at);
+        assert_eq!(out.rows[0].source, ALERT_EVENT_SOURCE);
+        assert_eq!(out.rows[0].strategy.as_deref(), Some("S04"));
+        // No calendar in this config: the promotion is not claimed.
+        assert!(out.rows[0].detail.as_deref().unwrap().contains("승급 여부는 말하지 못함"));
+        assert_eq!(out.rows[1].state, "c-1#3");
+        assert_eq!(out.rows[1].detail.as_deref(), Some("E 101 revision=3"));
+        assert_eq!(out.defects.len(), 1);
+        assert_eq!(out.lines.last().unwrap()["status"], "OK");
+        // A store without the table: its line says so, nothing is invented.
+        let bare = Connection::open_in_memory().unwrap();
+        let mut out = RunnerRead::default();
+        alert_event_rows(&bare, &instruments, ("KR", &day), at - 1, &mut out);
+        assert!(out.rows.is_empty() && !out.census_read);
+        assert_eq!(out.lines[0]["status"], "UNREADABLE");
+        tx.finish().unwrap();
     }
 
     /// G2-T3 M1: the boot snapshot only seeds; after it a stop line seen for the first time that

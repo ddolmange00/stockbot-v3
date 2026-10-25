@@ -29,9 +29,8 @@ describe('ui.alert_feed.v1 가드', () => {
     expect(d.market).toBe('KR');
     expect(d.fold_window_sec).toBe(600);
     // ② 여덟 = 보유 005930 의 감축 매도 체결 · 악재 공시 대응 · 불타기 주문 · 뉴스 판정(첫 판정 악재) · 본절 손절 이동 · TP1 절반 손절선 · 악재 공시 · 실적 하루 전.
-    // ③ 둘 = 후보 탈락 · 워치에 오름(000660). ④ 셋 = 열린 후보 000660 의 공시(끔) · 관심 목록(C10)만으로 들어온 035720 의 공시와 뉴스 판정(중립 → 악재).
-    // 러너가 무장 시각을 기록하지 않아 ③ 무장 · 승급 줄은 원천이 없다(공백 줄).
-    expect(d.groups.map((g) => g.tier)).toEqual([1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 4, 4, 4]);
+    // ③ 넷 = 시나리오 개정 · 무장(러너가 쓴 순간 — 000660) · 후보 탈락 · 워치에 오름. ④ 셋 = 열린 후보 000660 의 공시(끔) · 관심 목록(C10)만으로 들어온 035720 의 공시와 뉴스 판정(중립 → 악재).
+    expect(d.groups.map((g) => g.tier)).toEqual([1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4]);
     const fills = d.groups.find((g) => g.kind === 'PROTECTIVE_SELL_FILLED');
     expect(fills?.count).toBeGreaterThanOrEqual(2);
     const at = fills?.members.map((m) => m.at ?? '') ?? [];
@@ -51,17 +50,21 @@ describe('ui.alert_feed.v1 가드', () => {
       'ADVERSE_FILING',
       'EARNINGS_D1',
       'CANDIDATE_DROPPED',
+      'CANDIDATE_ARMED',
+      'SCENARIO_REVISED',
       'LIST_WATCH_ADDED',
       'FILING',
     ] as const) {
       expect(d.groups.some((g) => g.kind === kind), kind).toBe(true);
     }
-    for (const kind of ['CANDIDATE_ARMED', 'LIST_PROMOTED'] as const) {
-      expect(d.groups.some((g) => g.kind === kind), kind).toBe(false);
-    }
-    expect(d.gaps.some((g) => g.code === 'ARM_INSTANT')).toBe(true);
-    // 거래소 달력이 없는 배포(세션 마감에 워치로 돌아간 이동은 못 읽음) · 관측 기록 없음(그래서 잡주 거르개 판정 건강 기록도 없음) · 매수 1호가를 모르는 보유(손절선 근처 상태 그대로) · 뉴스 수집이 없는 후보 000660(이름 줄) — 원인 줄로.
-    expect(sourceLines([d]).map((s) => s.name)).toEqual(['candidate_lists', 'runner_observations', 'junk_filter', 'sell_slots', 'company_news']);
+    // 승급은 무장 줄의 같은 순간(따로 줄 없음) — 달력이 없는 배포라 승급이라고 말하지 않는다.
+    expect(d.groups.some((g) => g.kind === 'LIST_PROMOTED')).toBe(false);
+    const armed = d.groups.find((g) => g.kind === 'CANDIDATE_ARMED')?.members[0];
+    expect(armed?.at_basis).toBe('RUNNER_TICK');
+    expect(armed?.link.drawer).toBe('runtimeCandidate');
+    expect(d.gaps.some((g) => g.code === 'ARM_INSTANT')).toBe(false);
+    // 거래소 달력이 없는 배포(세션 마감에 워치로 돌아간 이동은 못 읽음) · 판정의 절반 넘게 규칙을 판정 못 한 거르개(경고) · 매수 1호가를 모르는 보유(손절선 근처 상태 그대로) · 뉴스 수집이 없는 후보 000660(이름 줄) — 원인 줄로.
+    expect(sourceLines([d]).map((s) => s.name)).toEqual(['candidate_lists', 'junk_filter', 'sell_slots', 'company_news']);
   });
 
   it('C11 — 꺼 둔 ④ 묶음은 빠지지 않고 표시 · 집계된다, ①② 는 꺼지지 않는다', () => {

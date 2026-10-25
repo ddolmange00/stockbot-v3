@@ -237,8 +237,9 @@ pub fn open_path(path: PathBuf, db: &'static str, expected: i64) -> (DbFile, Opt
 /// The runner's stores' change markers (`read_cache::Version::runner`, FIX-1021 B1), per state
 /// directory in order: of `runtime.sqlite` the engine sequence, the candidate rows (their count
 /// and the sum of their versions — every rewrite moves one), the newest execution event, the
-/// newest position update, the newest open-order update, the newest day-record update and the
-/// execution cursor's commit
+/// newest position update, the newest open-order update, the newest day-record update, the
+/// execution cursor's commit, the newest gate verdict on a day row, the newest alert instant and
+/// the newest name verdict of the gate (FIX-1025 E9 · E10)
 /// (runtime generation 29 keeps no journal, tape, no-trade rows, valuation or lists); of
 /// `execution.sqlite` the newest execution event, order update and fill; and
 /// the modification times of the paper status files. A store that does not open marks `i64::MIN`
@@ -268,8 +269,11 @@ pub fn change_marks(state_dirs: &[PathBuf]) -> Vec<i64> {
                     (SELECT max(updated_at_ns) FROM position_state), \
                     (SELECT max(updated_at_ns) FROM open_orders), \
                     (SELECT max(updated_ns) FROM candidate_day), \
-                    (SELECT max(committed_at_ns) FROM runner_cursor)",
-            8,
+                    (SELECT max(committed_at_ns) FROM runner_cursor), \
+                    (SELECT max(gate_at_ns) FROM candidate_day), \
+                    (SELECT max(at_ns) FROM alert_event), \
+                    (SELECT max(at_ns) FROM candidate_day_gate)",
+            11,
             &mut out,
         );
         let (_, execution) = open_checked(dir, EXECUTION_DB, EXECUTION_SCHEMA_VERSION);
