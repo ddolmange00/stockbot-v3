@@ -20,6 +20,17 @@
 //! `DISCOVERED` candidates are not HOT: they move on the next view of any
 //! timeframe. Nothing else is — a general candidate is WARM (`STRATEGY.md` §9).
 //!
+//! # A lot that wants out (FIX-1025 D3)
+//!
+//! A held lot whose full exit works or is decided and waits to go
+//! (`ManageRuntime::lot_leaving`: `LOT_EXITING`, `PROTECTION_DUE`,
+//! `SCENARIO_EXIT`) states the tier `PRIORITY_EXIT_PENDING`: it ranks
+//! first among the held names, and the REST tape takes its book every cycle
+//! instead of at the `M15` boundary (`stock_stream::tape::TapeTarget::exit_due`)
+//! — a discretionary sell refused on a stale quote (TNL 10-23, `QUOTE_STALE`)
+//! meets a fresh book on its next try, which ends its wait
+//! (`manage::exit_backed_off`). One book a minute per such lot.
+//!
 //! # Distance to the line (FIX-1021 §2-5, 정민님 2026-10-21)
 //!
 //! The entry is a limit resting at `E`, so the socket goes to the names whose
@@ -110,7 +121,7 @@ use stock_position::PositionPhase;
 use stock_strategy::lifecycle::CandidateRecord;
 use stock_stream::hot_demand::{
     BAND_FAR, BAND_NEAR, DemandReason, HOT_DEMAND_REPUBLISH_NS, HotDemandDocument, HotDemandEntry,
-    PRIORITY_OBSERVING, PRIORITY_SCENARIO_READY, UnplacedDemand,
+    PRIORITY_EXIT_PENDING, PRIORITY_OBSERVING, PRIORITY_SCENARIO_READY, UnplacedDemand,
 };
 
 use super::manage::ManageRuntime;
@@ -396,13 +407,18 @@ pub fn demand_with(
         let key = (instrument.clone(), reason.code());
         let requested_at_ns = *first_seen.get(&key).unwrap_or(&at_ns);
         seen_now.insert(key, requested_at_ns);
+        // FIX-1025 D3 (module doc, "A lot that wants out"): its full exit works or is decided.
+        let leaving = manage
+            .lot_leaving(lot.position_id())
+            .is_some_and(|why| why != "LOT_CLOSED");
         entries.push(HotDemandEntry {
             market: lot.account().market(),
             instrument_id: instrument,
             reason,
             strategy_id: Some(lot.memory().candidate_id().strategy_id().to_string()),
             requested_at_ns,
-            priority: None,
+            priority: (reason == DemandReason::OpenPosition && leaving)
+                .then_some(PRIORITY_EXIT_PENDING),
             distance_bp: None,
             band: None,
             setup_rank: None,

@@ -3016,12 +3016,20 @@ pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec
                     DemandReason::OpenPosition | DemandReason::PendingOrder
                 )
         });
+        // FIX-1025 D3: a lot on it wants out — its book every regular cycle (`TapeTarget::exit_due`).
+        let exit_due = demands.iter().any(|demand| {
+            demand.instrument_id.as_str() == ticker
+                && demand.reason == DemandReason::OpenPosition
+                && crate::hot_demand::urgency_tier(demand.urgency)
+                    == Some(crate::hot_demand::PRIORITY_EXIT_PENDING)
+        });
         targets.push(TapeTarget {
             instrument_id: ticker.to_string(),
             us_venue,
             ws_held: granted.contains(ticker),
             book_due: !observing_only,
             held_due,
+            exit_due,
         });
     }
     targets

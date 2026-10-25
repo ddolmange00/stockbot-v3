@@ -160,6 +160,11 @@
 //! the query — not from `occurred_at_ns` (owner decision 2026-10-08, the
 //! reader `stock_host` `composition/quotes.rs` "Which clock the age is judged
 //! on"); `occurred_at_ns` stays the book's last change.
+//!
+//! A lot that wants out (FIX-1025 D3, [`TapeTarget::exit_due`]) takes its book
+//! on every regular cycle, socket or not: its discretionary sell is judged on
+//! a book at most 30 s old, and one refused on a stale quote waits for a
+//! newer one — at most one call a minute per such lot.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -1019,6 +1024,11 @@ pub struct TapeTarget {
     /// every cycle, and a US first contact in the pre-market pages back to its open
     /// (module doc, "Extended sessions"); KR: its NXT minutes are polled too (`crate::nxt`).
     pub held_due: bool,
+    /// A lot on it wants out (FIX-1025 D3, `crate::hot_demand::PRIORITY_EXIT_PENDING`): the
+    /// regular phase takes its book every cycle, not only at the `M15` boundary, and whether the
+    /// socket carries it or not — a quiet socket book ages like a lost one (module doc, "The REST
+    /// book"), and a sell refused on a stale quote is tried again on a fresh one.
+    pub exit_due: bool,
 }
 
 /// Where a target stands in the regular head and in the arrival counts
@@ -1592,7 +1602,8 @@ impl Tape {
         Ok(())
     }
 
-    /// One instrument: its book (tier REST, boundary), then its minutes.
+    /// One instrument: its book (tier REST, boundary; a lot that wants out, every regular
+    /// cycle — `TapeTarget::exit_due`), then its minutes.
     async fn poll<A: QuoteApi>(
         &mut self,
         api: &mut A,
@@ -1602,7 +1613,9 @@ impl Tape {
     ) -> Result<TapeBatch, StreamError> {
         let mut quotes = Vec::new();
         let live = self.lane_state(&target.instrument_id) == Some(LaneState::Live);
-        if self.books && boundary && !target.ws_held && target.book_due && live {
+        let book_due = (boundary && !target.ws_held && target.book_due)
+            || (target.exit_due && phase == TapePhase::Regular);
+        if self.books && book_due && live {
             match self.book(api, target).await {
                 Ok(Some(row)) => quotes.push(row),
                 Ok(None) => self.view.books_without_time += 1,
