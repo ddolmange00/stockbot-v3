@@ -70,6 +70,8 @@ struct Script {
     lists_at: Option<i64>,
     /// The newest whole `OPEN` list the scripted broker answers with (C1).
     open_list: Option<Stamped<Vec<TossOrderRow>>>,
+    /// The orders of the newest `OPEN` answer that are no row (C1).
+    open_unstated: Option<Stamped<Vec<String>>>,
     channel: TossChannel,
     idempotent: bool,
     matched: Option<TossMatch>,
@@ -240,6 +242,10 @@ impl TossBrokerIo for ScriptIo {
 
     fn open_orders(&self) -> Option<Stamped<Vec<TossOrderRow>>> {
         self.with(|s| s.open_list.clone())
+    }
+
+    fn open_orders_unstated(&self) -> Option<Stamped<Vec<String>>> {
+        self.with(|s| s.open_unstated.clone())
     }
 
     fn channel(&self) -> TossChannel {
@@ -6269,4 +6275,41 @@ fn the_combined_daily_tally_stops_the_second_market() {
         .expect("the caps are stated");
     assert_eq!(caps.daily_sent_raw, Some(9_700_000));
     assert_eq!(caps.daily_shared_with, vec![ACCOUNT_US.to_string()]);
+}
+
+/// C1: an `OPEN` answer holding an order this build cannot state is not kept — the read ages
+/// and new risk is refused `BROKER_READ_STALE` — and the status names the orders that are why,
+/// not only the read's age.
+#[test]
+fn an_open_answer_with_an_unstated_order_is_named_not_only_aged() {
+    let io = ScriptIo::new();
+    let venue = venue(&io, 10_000_000);
+    let at = WALL_NS;
+    reads_at(&io, Vec::new(), at - 61_000_000_000);
+    io.with(|s| {
+        s.account.buying_power.as_mut().unwrap().at_ns = at;
+        s.account.holdings.as_mut().unwrap().at_ns = at;
+        s.open_unstated = Some(Stamped {
+            value: vec!["app-ext-1".to_string()],
+            at_ns: at,
+        });
+    });
+    let status = venue.status(&[], at);
+    assert!(!status.new_risk_ready);
+    assert!(
+        status
+            .degraded
+            .iter()
+            .any(|line| line.contains("app-ext-1") && line.contains("does not know")),
+        "{:?}",
+        status.degraded
+    );
+    assert!(
+        status
+            .degraded
+            .iter()
+            .any(|line| line.starts_with("BROKER_READ_STALE")),
+        "{:?}",
+        status.degraded
+    );
 }

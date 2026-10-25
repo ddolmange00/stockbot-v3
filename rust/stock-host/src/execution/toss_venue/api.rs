@@ -430,6 +430,8 @@ struct State {
     closed_at: Option<i64>,
     /// The newest whole `OPEN` list, every order a row (C1).
     open_list: Option<Stamped<Vec<TossOrderRow>>>,
+    /// The orders of the newest `OPEN` answer that are no row, and when it came (C1).
+    open_unstated: Option<Stamped<Vec<String>>>,
     /// Why the service cannot send (boot failed); `None` while it can.
     broken: Option<String>,
     /// The venue asked for the `OPEN` conditional list.
@@ -738,6 +740,10 @@ impl TossBrokerIo for TossService {
         lock(&self.shared).open_list.clone()
     }
 
+    fn open_orders_unstated(&self) -> Option<Stamped<Vec<String>>> {
+        lock(&self.shared).open_unstated.clone()
+    }
+
     fn channel(&self) -> TossChannel {
         lock(&self.shared).channel
     }
@@ -996,11 +1002,20 @@ async fn read_list(shared: &Shared, client: &mut Client, account_seq: i64, statu
     // know) could be any order, so the list is not kept and the read ages (new risk is then
     // refused `BROKER_READ_STALE`, a sell is not).
     let whole = rows.len() == orders.len();
+    let unstated: Vec<String> = orders
+        .iter()
+        .filter(|order| row(order, at, false).is_none())
+        .map(|order| order.order_id.clone())
+        .collect();
     push_rows(shared, rows.iter().cloned());
     let mut state = lock(shared);
     match status {
         TossListStatus::Open => {
             state.open_at = Some(at);
+            state.open_unstated = Some(Stamped {
+                value: unstated,
+                at_ns: at,
+            });
             if whole {
                 state.open_list = Some(Stamped {
                     value: rows,

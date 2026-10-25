@@ -971,6 +971,12 @@ pub trait TossBrokerIo {
     /// ([`crate::execution::BrokerReadStatus`]) and the duplicate check
     /// ([`BrokerAdapter::working_unheld`]) stand on it (C1, FIX-1025 A8/D2).
     fn open_orders(&self) -> Option<Stamped<Vec<TossOrderRow>>>;
+    /// The orders of the newest `OPEN` answer this build could not state as a row (a side,
+    /// type or TIF code it does not know), by Toss order id, and when that answer came: why
+    /// the list was not kept (C1). Empty while the newest answer was whole.
+    fn open_orders_unstated(&self) -> Option<Stamped<Vec<String>>> {
+        None
+    }
     /// The `realtime-order` channel.
     fn channel(&self) -> TossChannel;
     /// The client's idempotency rule (`stock_broker_toss::resend_is_idempotent`).
@@ -3889,6 +3895,20 @@ impl TossLiveVenue {
         }
         if let Some(stale) = cash.reads.and_then(|reads| reads.refusal_at(now_ns)) {
             degraded.push(stale);
+        }
+        // C1: why the newest OPEN answer was not kept, when it was not — the read answers,
+        // but an order on it is one this build cannot state.
+        if let Some(unstated) = self.io.open_orders_unstated()
+            && !unstated.value.is_empty()
+        {
+            degraded.push(format!(
+                "the OPEN order list answered at {} holds {} order(s) whose side, type or time in \
+                 force this build does not know ({}): the list is not kept and new risk waits \
+                 until they end",
+                unstated.at_ns,
+                unstated.value.len(),
+                unstated.value.join(", ")
+            ));
         }
         if !channel.connected {
             degraded.push("the realtime-order channel is not connected".to_string());
