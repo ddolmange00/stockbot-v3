@@ -42,7 +42,7 @@ pub use kill_source::{
     KILL_SOURCE_UNREADABLE, KillRead, KillSource, NoKillSource, RuntimeKillReader,
 };
 pub(crate) use runtime::*;
-pub use runtime::{LotActionOutcome, unnamed_step_instants};
+pub use runtime::{LotActionOutcome, Restated, Restatement, unnamed_step_instants};
 pub(crate) use shadow_adapter::fee_at_scale;
 pub use shadow_adapter::{
     AccountObservation, ArmResults, BookReconcile, KIS_ORD_DVSN_LIMIT, KIS_ORD_DVSN_MARKET,
@@ -548,18 +548,6 @@ pub trait ExecutionAdapter {
     ) -> std::result::Result<Vec<OrderEvent>, String> {
         Ok(Vec::new())
     }
-
-    /// The `IMP-80` §9 three-arm results the last `simulate` produced for
-    /// `intent_id`, when this adapter prices arms at all.
-    ///
-    /// Separate from `simulate`'s return rather than folded into it: the chain
-    /// consumes `Vec<OrderEvent>` — the headline arm — to drive the order FSM,
-    /// and reads this to persist the other two. An adapter that answers with
-    /// scripted events produces no arm result, so the default is [`None`] and the
-    /// chain writes no `execution_shadow_results` row rather than inventing one.
-    fn shadow_results(&self, _intent_id: &str) -> Option<&ArmResults> {
-        None
-    }
 }
 pub struct PreflightInput {
     pub broker: stock_execution::BrokerSnapshot,
@@ -1025,12 +1013,43 @@ pub struct BrokerBalanceFacts {
     /// observation without them is the bytes it always was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holdings: Vec<BrokerHoldingFacts>,
-    /// The instruments execd sent an order for or received a fill of at or
-    /// after [`Self::as_of_ns`] (FIX-1025 A10) — execd's half of the guard of
-    /// [`Self::holding_qty`]: their rows may not count what has happened since,
-    /// so no quantity of theirs is claimed from this answer. Absent when empty.
+    /// The instruments execd received a fill of at or after [`Self::as_of_ns`]
+    /// (FIX-1025 A10) — execd's half of the guard of [`Self::holding_qty`]: their
+    /// rows may not count what has happened since, so no quantity of theirs is
+    /// claimed from this answer. A working order alone moves no holding (lead
+    /// 2026-10-25), so a send is not listed. Absent when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_after: Vec<String>,
+    /// The broker's own fill count of each of execd's orders in the newest
+    /// today's-orders read (FIX-1025 A10/E6) — what the runtime confirms its
+    /// ledger counts before it takes a holding row as the lot's book. Absent when
+    /// no such read is held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orders_read: Option<BrokerOrdersRead>,
+}
+
+/// One today's-orders read of the account ([`BrokerBalanceFacts::orders_read`]): when it was
+/// received and the cumulative fills the broker states of each of execd's orders in it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerOrdersRead {
+    /// When the orders answer was received (wall ns).
+    pub as_of_ns: i64,
+    /// Each of execd's orders the answer lists, by intent id: the shares the broker states
+    /// filled (`tot_ccld_qty` / `ft_ccld_qty`).
+    pub filled: Vec<BrokerOrderFilled>,
+}
+
+/// One of execd's orders in a today's-orders read ([`BrokerOrdersRead`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerOrderFilled {
+    /// The order's intent id.
+    pub intent_id: String,
+    /// Its instrument.
+    pub instrument_id: String,
+    /// The shares the broker states filled.
+    pub filled_qty: i64,
 }
 
 impl BrokerBalanceFacts {
@@ -1069,6 +1088,27 @@ impl BrokerBalanceFacts {
                     stock_broker_kis::value::KisDecimal::parse(row.eval_amount.as_deref()?)?
                         .units_at(scale)?;
                 total.checked_add(value)
+            })?;
+        stock_domain::numeric::Money::new(raw, scale).ok()
+    }
+
+    /// What the broker states the account's holding of `instrument` cost (매입금액,
+    /// `pchs_amt` / `frcr_pchs_amt1`, FIX-1025 A10) at money `scale`, under
+    /// [`Self::holding_qty`]'s guard: `None` when that says nothing, or a row's amount
+    /// is not stated or not exact at `scale`; zero for a whole answer with none of it.
+    pub fn holding_cost(
+        &self,
+        instrument: &str,
+        scale: u8,
+    ) -> Option<stock_domain::numeric::Money> {
+        let raw = self
+            .rows_of(instrument)?
+            .into_iter()
+            .try_fold(0_i64, |total, row| {
+                let cost =
+                    stock_broker_kis::value::KisDecimal::parse(row.purchase_amount.as_deref()?)?
+                        .units_at(scale)?;
+                total.checked_add(cost)
             })?;
         stock_domain::numeric::Money::new(raw, scale).ok()
     }

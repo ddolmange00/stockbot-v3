@@ -305,6 +305,47 @@ pub(crate) fn designations(
     (readings, problem)
 }
 
+/// The junk filter's verdict on each of `instruments` (runner instrument ids) of `market` for a
+/// detection on the daily bar of `session` of `calendar`, at `now_ns` — the runner's own judge
+/// ([`crate::composition::junk_filter::judge_at`]) over the `LakeInputs` this block holds for
+/// `root` (refreshed the same way) — and the refresh's problem. The lists' first-filter screen
+/// (`runtime::lists`, FLOW-1018 §1-1) reads this, as the runner's display pass did; nothing here
+/// judges of its own.
+pub(crate) fn junk_verdicts(
+    root: &Path,
+    market: MarketId,
+    instruments: &[String],
+    (session, calendar): (NaiveDate, &dyn stock_data::calendar::MarketCalendar),
+    now_ns: i64,
+) -> (
+    Vec<(String, crate::composition::junk_filter::JunkVerdict)>,
+    Option<String>,
+) {
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let held = cache
+        .entry(root.to_path_buf())
+        .or_insert_with(|| Held::new(root));
+    let problem = held.refresh(market, now_ns);
+    let verdicts = instruments
+        .iter()
+        .map(|instrument| {
+            (
+                instrument.clone(),
+                crate::composition::junk_filter::judge_at(
+                    &held.inputs,
+                    market,
+                    instrument,
+                    (session, calendar),
+                    now_ns,
+                ),
+            )
+        })
+        .collect();
+    (verdicts, problem)
+}
+
 /// The `observed_tags` block of `inst` at `now_ns` for its as-of `session`, and its
 /// `source.files` entry (module doc). Never an error of the tab: what cannot be read is a
 /// `blank_reason` (no session) or a source's `unknown` reason.

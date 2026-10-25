@@ -48,7 +48,7 @@
 //! | call | reads | feeds the reducer |
 //! |---|---|---|
 //! | [`ManageRuntime::open_entry`] | the committed entry plan and the scan's draft | `open_entry` |
-//! | [`ManageRuntime::on_execution`] | [`ExecutionFact`]s after each lot's applied cursor | fills, cancels, rejections, lost acks, reconciliations — held back while the lot's truth is unknown or its books contradicted |
+//! | [`ManageRuntime::on_execution`] | [`ExecutionFact`]s after each lot's applied cursor | fills, cancels, rejections, lost acks, reconciliations — held back while the lot's truth is unknown |
 //! | [`ManageRuntime::on_bar`] | the view's closed `entry.trigger_tf` bar, the session's activity, completed bars and the runner's [`ForecastContext`] (the exit forecast) | `Clock`, then `MarketData` under the full lattice; `PyramidRequested` for a ⑥.5 add (module doc, "Pyramiding"); under a §4-1 focus watch the close moves the focus set first ("Focus") |
 //! | [`ManageRuntime::on_mark`] | one price | `Clock`, then `MarketData` for ③ only, and only on a breach; a working ⑥.5 add at or below the average asked to cancel; under a §4-1 focus watch the print may enter a zone ("Focus") |
 //! | [`ManageRuntime::on_clock`] | the engine clock, the instrument gates | `Clock` for a lot whose `PM_PROTECTION` deadline has passed; the resting buys it withdraws are cancel requests, not reducer events ("Withdrawals") |
@@ -142,7 +142,7 @@
 //! | the host guard fenced the writer ([`ManageGates::writer_fenced`], the host's verdict passed in) | `on_bar`, `on_mark`, `on_clock` and `on_protect` refuse as a whole (`WRITER_FENCED`); `on_execution`, `on_kill` and `open_entry` take no gates — the host refuses the commit of what they return | ← | ← | ← |
 //! | outside the manage window (KR `REGULAR` + `CLOSE_AUCTION` = 09:00–15:40, US `REGULAR`) | `SESSION_CLOSED` | ← | ← | ← |
 //! | outside matching (KR after the closing auction ends at 15:30) | `SESSION_CLOSED`, the breach arms nothing; a deadline already armed stays pending for the next open | `SESSION_CLOSED` | `SESSION_CLOSED` | passes |
-//! | lot frozen on a `LOT_CONTRADICTION` ("Contradictions") | `LOT_CONTRADICTION` but a protective sell (its stop on a print, a person's protective command, the deadline), at the lesser of the ledger's and the broker's shares beyond the pair's other lots (an answer since the freeze, still valid) | ← | ← | ← |
+//! | lot whose sidecar held a freeze (before FIX-1025 A10) | restored unfrozen ("Contradictions") — no gate | ← | ← | ← |
 //! | lot in `UNKNOWN_RECOVERY` | `UNKNOWN_RECOVERY`, lattice not evaluated | ← | ← | ← |
 //! | lot `EXITING` | lattice not evaluated, nothing recorded | ← | ← | ← |
 //! | bar or mark quality not `HEALTHY`/`DEGRADED` | `DATA_NOT_ACTIONABLE`; a `STALE` breach arms the deadline, `CONFLICTED`/`UNSUPPORTED`/`MISSING` data arms nothing | ← | ← | ← |
@@ -260,7 +260,10 @@
 //! that closes the name of shares the answer counted without it is held by the
 //! reducer and promoted by restating the same answer, and one for a lot that
 //! has closed is recorded only. An answer that leaves the lot unknown is
-//! escalated `RECONCILE_UNREPRESENTABLE`.
+//! escalated `RECONCILE_UNREPRESENTABLE`. An answer the order-level books cannot state — a lot
+//! that is not unknown — holds nothing (FIX-1025 A10, 정민님 2026-10-25): its buy is read again
+//! ([`ManageRuntime::stuck_buy_intents`]), and the broker's holding row restates the lot's shares
+//! and cost at its next guarded answer ([`ManageRuntime::restate_from_broker`]).
 //!
 //! # Contradictions
 //!
@@ -294,25 +297,16 @@
 //! not frozen — its protection is never held by it. The first fault of a lot's decision is
 //! stated, a repeat at most once a minute with its count (safety recheck LOW 6): a fault that
 //! repeats never ends its episode, so it is never silenced, nor stated on every tick.
-//! A fact the books could not take — the broker contradicting them — freezes
-//! the lot, escalated `LOT_CONTRADICTION` once, with the fact and the refusal
-//! as detail. A frozen lot's books take nothing but truth: later facts are
-//! held back as for unknown truth, and every decision about it is held but a
-//! protective sell (F-A, lead 10-19 — Shadow and paper accounts keep no backup
-//! stop at the broker): the stop on a print, a person's protective command and
-//! the protection deadline still sell, at no more than the durable ledger and
-//! the broker's holding less the pair's other lots' ledgers, from an answer observed since
-//! the freeze and still valid (`AccountGates::sell_ceilings`, safety recheck MED 2 and 3) —
-//! without one the ledger alone, recorded `GATE_FROZEN_SELL_LEDGER_ONLY`; a broker holding
-//! none of it holds the sale `LOT_CONTRADICTION` (gate `g7c`, LOW 4). Such a sale's end with
-//! nothing sold — refused, denied, cancelled — is not held back (MED 1), nor that of a
-//! protective or whole-lot sale sent before the freeze (narrow recheck B): applied at once and
-//! escalated `LOT_CONTRADICTION`, so the lot leaves `EXITING` and its protection decides
-//! again. A kill still asks its working buys
-//! to cancel, in the call that froze the lot too; the reducer's latch follows
-//! once the freeze lifts. A reconciliation its books take — or, for a closed
-//! lot, one that states its own record — lifts the freeze and applies what was
-//! held back.
+//! A fact the books could not take — the broker contradicting them — is dropped the same way
+//! and stated as the lot's fault (`GATE_DECISION_FAULT`, the fact and the refusal as detail),
+//! never a freeze (FIX-1025 A10, 정민님 2026-10-25 "보유·평단·현금의 정답은 증권사 조회 값";
+//! lead decision (a) — our own ledger blocks nothing, a protective exit least of all): the lot
+//! trades on, its later facts apply as they come, and the broker's holding row restates its
+//! shares and cost at the next guarded answer ([`ManageRuntime::restate_from_broker`]). Any
+//! lot's sell asks for no more than the broker holds of it (`AccountGates::sell_ceilings`,
+//! `BROKER_HOLDING_SHORT` when it holds none). A sidecar written before this build that holds a
+//! freeze is restored unfrozen ([`ManageRuntime::restore`]); the freeze's remaining machinery (a
+//! frozen ticket, `frozen_ledger_only`, gate `g7c`) is never reached.
 //!
 //! # Cancel first, one sell at a time
 //!
@@ -2576,6 +2570,61 @@ pub struct ManageBatch {
     pub changed: Vec<String>,
     /// Intent ids of execution facts no lot owns (`IMP-40` §18: never adopted).
     pub unowned: Vec<String>,
+    /// The notes the call's facts and decisions stated of their lots (`lot_note`, FIX-1025 B4):
+    /// an entry's grounds at its first fill, an exit's reason at the close, a stop raise's.
+    pub notes: Vec<LotNoteDraft>,
+}
+
+/// What a lot note says (`lot_note.kind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NoteKind {
+    /// The entry's grounds, at its first bought share.
+    Entry,
+    /// The exit's reason, at the lot's close.
+    Exit,
+    /// A raise of the stop, at its decision.
+    StopRaise,
+}
+
+impl NoteKind {
+    /// `ENTRY`, `EXIT` or `STOP_RAISE`.
+    pub const fn code(self) -> &'static str {
+        match self {
+            NoteKind::Entry => "ENTRY",
+            NoteKind::Exit => "EXIT",
+            NoteKind::StopRaise => "STOP_RAISE",
+        }
+    }
+}
+
+/// A note on a lot, as management stated it (`lot_note`, FIX-1025 B4): what the decision tape's
+/// links said of a lot, kept once — by the fact or the decision that made it, never derived
+/// after.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LotNoteDraft {
+    /// The lot's position id.
+    pub position_id: String,
+    /// Its lot id (`lot_note.lot_id`).
+    pub lot_id: String,
+    /// Its account.
+    pub account_id: String,
+    /// Its account's market.
+    pub market: MarketId,
+    /// Its instrument.
+    pub instrument_id: String,
+    /// `<strategy>@<version>` of its pin.
+    pub strategy: String,
+    /// What it says.
+    pub kind: NoteKind,
+    /// When it was said: the fill's, the close's, or the decision's instant.
+    pub at_ns: i64,
+    /// The rule that said it: the package, a cause's code, `ENTRY_ORDER_ENDED_UNFILLED`,
+    /// `POSITION_BROKER_RESTATED`.
+    pub rule: String,
+    /// The desk's lines, Korean, no codes.
+    pub text: String,
+    /// The numbers the text cites, as decimal strings.
+    pub values: serde_json::Map<String, serde_json::Value>,
 }
 
 // ── errors ───────────────────────────────────────────────────────────────────
@@ -5098,8 +5147,12 @@ impl ManageRuntime {
                 position_id: row.position_id,
             });
         }
-        let memory: ManageMemory = serde_json::from_value(row.sidecar)
+        let mut memory: ManageMemory = serde_json::from_value(row.sidecar)
             .map_err(|error| invalid(format!("{}: {error}", row.position_id)))?;
+        // FIX-1025 A10: no lot is frozen on its books; a sidecar written before holds its freeze
+        // no longer (a fact it held back waits for its order's next answer, as before).
+        memory.contradicted = false;
+        memory.contradicted_at_ns = None;
         let account = AccountKey::new(row.account_id, memory.market)
             .map_err(|error| invalid(error.to_string()))?;
         let entry = row.state.entry().map(|entry| entry.order_id().as_str());
@@ -5457,6 +5510,84 @@ impl ManageRuntime {
             }
             Ok(())
         })
+    }
+
+    /// FIX-1025 A10 (정민님 2026-10-25 "보유·평단·현금의 정답은 증권사 조회 값"): each of
+    /// `holdings` — a lot's position id, the shares the broker holds of its pair and what it
+    /// states they cost (매입금액) — becomes the lot's book
+    /// (`PositionEvent::BrokerRestated`: the stop, the plan, the orders stay; the 1R takes the
+    /// risk the book carries over it). Which lot holds a pair's broker holding is the runner's
+    /// to judge (one lot per pair, the answer guarded — `HostService::capital_view`). A lot
+    /// that already holds that book, or that is closed, changes nothing; one the reducer
+    /// refuses — a fill held for reconciliation, its broker truth unknown, sells working for
+    /// more than the broker holds — is left as it was and named in the second list with why,
+    /// for the runner to state; every other lot proceeds. Sends nothing.
+    pub fn restate_from_broker(
+        &mut self,
+        holdings: &[(String, Qty, Money)],
+        seq: &mut u64,
+        at_ns: i64,
+    ) -> Result<(ManageBatch, Vec<(String, String)>), ManageError> {
+        let mut refused = Vec::new();
+        let batch = self.run_call(seq, Some(at_ns), false, |work| {
+            for (position_id, qty, cost) in holdings {
+                let Some(held) = work.book.lots.get(position_id) else {
+                    continue;
+                };
+                if held.state.phase().is_terminal()
+                    || (held.state.qty() == *qty && held.state.cost_basis() == *cost)
+                {
+                    continue;
+                }
+                let mut lot = work.take(position_id)?;
+                let ordering = work.key(
+                    PriorityClass::Position,
+                    0,
+                    format!("broker:{position_id}:{at_ns}"),
+                )?;
+                let event = PositionEvent::BrokerRestated {
+                    ordering,
+                    qty: *qty,
+                    cost_basis: *cost,
+                };
+                let mut trial = lot.clone();
+                match reduce(&mut trial, &event, Quality::Healthy, &HoldPolicy) {
+                    Ok(_) => lot = trial,
+                    Err(error) => refused.push((position_id.clone(), error.to_string())),
+                }
+                // A holding of none closes the lot: its close is stated as any close is.
+                let closed = close_out(work, &mut lot, None, at_ns);
+                work.put(lot);
+                closed?;
+            }
+            Ok(())
+        })?;
+        Ok((batch, refused))
+    }
+
+    /// FIX-1025 B10: drops each of `position_ids` that is closed — the lot, the orders it owned
+    /// (a later fact of one is then no lot's: `ManageBatch::unowned`), its traces and faults —
+    /// and returns the ones dropped; a lot not closed, or not held, is kept. The runner drops a
+    /// lot only once its `EXIT` note is on record, in the commit that deletes its row
+    /// (`DayRecords::pruned`).
+    pub fn forget_closed(&mut self, position_ids: &[String]) -> Vec<String> {
+        let mut dropped = Vec::new();
+        for position_id in position_ids {
+            if !self
+                .book
+                .lots
+                .get(position_id)
+                .is_some_and(|lot| lot.state.phase().is_terminal())
+            {
+                continue;
+            }
+            self.book.lots.remove(position_id);
+            self.book.intents.retain(|_, owner| owner != position_id);
+            self.traces.remove(position_id);
+            self.faults.retain(|(owner, _), _| owner != position_id);
+            dropped.push(position_id.clone());
+        }
+        dropped
     }
 
     /// Evaluates the §7-1 lattice on the view's closed `entry.trigger_tf` bar
@@ -9178,6 +9309,7 @@ fn absorb_noting(
 ) -> Result<(), ManageError> {
     let mut sell: Option<Sell> = None;
     let mut stop_to = None;
+    let mut stop_from = None;
     for intent in &transition.intents {
         match intent {
             PositionIntent::OrderIntent {
@@ -9202,7 +9334,10 @@ fn absorb_noting(
             PositionIntent::OrderIntent { .. } => {
                 return Err(ManageError::Internal("a management decision never buys"));
             }
-            PositionIntent::StopMoved { to, .. } => stop_to = Some(*to),
+            PositionIntent::StopMoved { from, to } => {
+                stop_from = *from;
+                stop_to = Some(*to);
+            }
             _ => {}
         }
     }
@@ -9214,7 +9349,10 @@ fn absorb_noting(
             hard_stop_invalidates(work, lot, decision.cause)
         }
         None => match stop_to {
-            Some(to) => emit_raise(work, lot, decision, to, raise_notes),
+            Some(to) => {
+                note_raise(work, lot, decision, stop_from, to, &raise_notes);
+                emit_raise(work, lot, decision, to, raise_notes)
+            }
             None => Ok(()),
         },
     }
@@ -10709,6 +10847,7 @@ struct Checkpoint {
     siblings: Vec<ManagedLot>,
     outputs: usize,
     links: usize,
+    notes: usize,
     cursor: u64,
     /// G3 8th safety recheck LOW 6: what the step took of the call's live-link room and of the
     /// cash and new-risk room its adds reserve — given back with the outputs it truncates.
@@ -10725,6 +10864,7 @@ impl Checkpoint {
             siblings: Vec::new(),
             outputs: work.batch.outputs.len(),
             links: work.batch.links.len(),
+            notes: work.batch.notes.len(),
             cursor: work.cursor,
             live_room_left: work.live_room_left,
             cash_spent: work.cash_spent.clone(),
@@ -10759,6 +10899,7 @@ impl Checkpoint {
         work.batch.outputs.truncate(self.outputs);
         work.batch.links.truncate(self.links);
         work.batch.link_accounts.truncate(self.links);
+        work.batch.notes.truncate(self.notes);
         work.cursor = self.cursor;
         work.live_room_left = self.live_room_left;
         work.cash_spent = self.cash_spent;
@@ -10777,9 +10918,13 @@ impl Checkpoint {
 
 /// The reducer's part of one fact, with its failure kept to this lot: when
 /// the books cannot take it, the lot's state, the call's outputs, links and
-/// sequence are as they were before the fact, and the lot is frozen on a
-/// `LOT_CONTRADICTION`. Only an exhausted sequence — the caller's, shared by
-/// every lot — refuses the call.
+/// sequence are as they were before the fact, the fact is dropped and stated
+/// as a fault ([`state_fault`], `GATE_DECISION_FAULT`: the first, then at most
+/// once a minute with the count). The lot is never frozen on it (FIX-1025 A10,
+/// 정민님 2026-10-25 — the broker's holding is the book, and it restates the
+/// lot at its next guarded answer: `ManageRuntime::restate_from_broker`; our
+/// own ledger blocks nothing). Only an exhausted sequence — the caller's,
+/// shared by every lot — refuses the call.
 fn isolated(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -10827,41 +10972,52 @@ fn contained(
         }
         Err(error) if !error.is_callers() => {
             checkpoint.restore(work, lot);
-            // A fault that repeats never reaches the `Ok` that ends its episode, so the hold's
-            // once-an-episode record would silence it for good; stating it on every tick would
-            // flood the desk (G3 8th safety recheck LOW 6, lead 10-19): the first is stated, a
-            // repeat at most once a minute with its count — never hidden.
-            let at = work.at_ns;
-            let tally = work
-                .faults
-                .entry((lot.position_id.clone(), cause.code()))
-                .or_default();
-            tally.count = tally.count.saturating_add(1);
-            let due = match (tally.stated_at_ns, at) {
-                (Some(last), Some(now)) => now.saturating_sub(last) >= FAULT_RESTATE_NS,
-                _ => true,
-            };
-            if due {
-                tally.stated_at_ns = at.or(tally.stated_at_ns);
-            }
-            let count = tally.count;
-            if due {
-                lot.memory.last_hold = None;
-                let detail = if count == 1 {
-                    format!("{what}: {error}")
-                } else {
-                    format!(
-                        "{what}: {error} ({count} faults of this decision in a row, stated at \
-                         most once a minute)"
-                    )
-                };
-                hold_with(work, lot, cause, HoldReason::DecisionFault, Some(detail));
-            } else {
-                work.held.insert(lot.position_id.clone());
-            }
+            state_fault(work, lot, cause, what, &error);
             Ok(())
         }
         result => result,
+    }
+}
+
+/// States one fault of `lot`'s books under `cause` (`GATE_DECISION_FAULT`, never a freeze):
+/// a fault that repeats never reaches the `Ok` that ends its episode, so the hold's
+/// once-an-episode record would silence it for good; stating it on every tick would flood the
+/// desk (G3 8th safety recheck LOW 6, lead 10-19): the first is stated, a repeat at most once a
+/// minute with its count — never hidden.
+fn state_fault(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    cause: Cause,
+    what: &str,
+    error: &dyn core::fmt::Display,
+) {
+    let at = work.at_ns;
+    let tally = work
+        .faults
+        .entry((lot.position_id.clone(), cause.code()))
+        .or_default();
+    tally.count = tally.count.saturating_add(1);
+    let due = match (tally.stated_at_ns, at) {
+        (Some(last), Some(now)) => now.saturating_sub(last) >= FAULT_RESTATE_NS,
+        _ => true,
+    };
+    if due {
+        tally.stated_at_ns = at.or(tally.stated_at_ns);
+    }
+    let count = tally.count;
+    if due {
+        lot.memory.last_hold = None;
+        let detail = if count == 1 {
+            format!("{what}: {error}")
+        } else {
+            format!(
+                "{what}: {error} ({count} faults of this decision in a row, stated at \
+                 most once a minute)"
+            )
+        };
+        hold_with(work, lot, cause, HoldReason::DecisionFault, Some(detail));
+    } else {
+        work.held.insert(lot.position_id.clone());
     }
 }
 
@@ -10882,26 +11038,19 @@ fn end_episode(lot: &mut ManagedLot, step: Cause) {
     }
 }
 
-/// Freezes the lot on a fact its books cannot take (module doc,
-/// "Contradictions"): recorded once per episode, with the fact and why.
+/// A fact the lot's books cannot take (module doc, "Contradictions"): dropped and stated as a
+/// fault with the fact and why ([`state_fault`], `GATE_DECISION_FAULT`) — never a freeze
+/// (FIX-1025 A10, 정민님 2026-10-25: the broker's holding is the book, and it restates the lot
+/// at its next guarded answer, `ManageRuntime::restate_from_broker`; our own ledger blocks
+/// nothing, a protective exit least of all).
 fn contradiction(work: &mut Work<'_>, lot: &mut ManagedLot, fact: &ExecutionFact, why: &str) {
-    if !lot.memory.contradicted {
-        lot.memory.contradicted_at_ns = Some(fact.occurred_at_ns);
-    }
-    let detail = format!(
-        "{} of {} ({}): {why}",
+    let what = format!(
+        "{} of {} ({}) dropped, the broker's holding restates the lot",
         event_name(&fact.event),
         fact.intent_id,
         fact.event_id
     );
-    escalate(
-        work,
-        &lot.position_id,
-        &mut lot.memory.contradicted,
-        Cause::Execution,
-        HoldReason::LotContradiction,
-        detail,
-    );
+    state_fault(work, lot, Cause::Execution, &what, &why);
 }
 
 /// An execution event's contract name, for evidence.
@@ -11283,35 +11432,27 @@ fn reconcile(
     // go) with the buy unknown and the claim untouched, and an open lot
     // without one diverges from the broker all the same — a person hears of
     // it either way (lead 46 review of eb88bf1ff).
+    // FIX-1025 A10 (정민님 2026-10-25): an answer the order-level books cannot state is no hold
+    // of ours — the broker's holding row restates the lot's shares and cost at its next guarded
+    // answer (`ManageRuntime::restate_from_broker`); the order is read again meanwhile
+    // (`reconcile_stuck`, `ManageRuntime::restate_stuck`). Broker truth an answer left unknown
+    // (`UNKNOWN_RECOVERY`) is the broker's own state, still escalated once an episode.
     let frozen = lot.state.phase() == PositionPhase::UnknownRecovery;
-    if frozen || !applied {
-        let detail = if applied {
-            format!(
-                "the reconciliation of {} left the lot unresolved",
-                answer.order
-            )
-        } else {
-            format!(
-                "the reconciliation of {} ({} filled, {} cancelled) cannot be stated in this lot's books",
-                answer.order,
-                answer.cumulative.raw(),
-                answer.cancelled.raw()
-            )
-        };
+    if frozen {
         escalate(
             work,
             &lot.position_id,
             &mut lot.memory.reconcile_stuck,
             Cause::Reconcile,
             HoldReason::ReconcileUnrepresentable,
-            detail,
+            format!(
+                "the reconciliation of {} left the lot unresolved",
+                answer.order
+            ),
         );
-        if frozen {
-            return Ok(());
-        }
-    } else {
-        lot.memory.reconcile_stuck = false;
+        return Ok(());
     }
+    lot.memory.reconcile_stuck = !applied;
     // Truth the books took lifts a freeze; an answer they could not state
     // does not.
     if applied {
@@ -11991,6 +12132,7 @@ fn settle(
     let moves = moves_candidate(work, lot);
     if bought && !lot.memory.entry.filled {
         lot.memory.entry.filled = true;
+        note_entry(work, lot, fact.occurred_at_ns)?;
         // A starter is bought while its candidate still waits for the
         // trigger (`WATCH`): the candidate is the main entry's to move.
         if !starter && moves {
@@ -12002,9 +12144,23 @@ fn settle(
     if starter {
         settle_main(work, lot);
     }
+    close_out(work, lot, Some(fact), fact.occurred_at_ns)
+}
+
+/// A lot's close, once: its candidate's last move, the outcome link of the fact that closed it
+/// (`fact`; `None` for the broker's holding restating the lot to none,
+/// [`ManageRuntime::restate_from_broker`]), its `EXIT` note at `at_ns`, and `Closed`.
+fn close_out(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: Option<&ExecutionFact>,
+    at_ns: i64,
+) -> Result<(), ManageError> {
     if lot.state.phase() != PositionPhase::Closed || lot.memory.closed {
         return Ok(());
     }
+    let starter = lot.memory.is_starter();
+    let moves = moves_candidate(work, lot);
     lot.memory.closed = true;
     if !lot.memory.entry.filled && !starter && moves {
         work.output(ManageOutput::Candidate(CandidateMove::Released {
@@ -12026,7 +12182,7 @@ fn settle(
             position_id: lot.position_id.clone(),
         }));
     }
-    if let Some(parent) = lot.memory.last_mutation_link.clone() {
+    if let (Some(parent), Some(fact)) = (lot.memory.last_mutation_link.clone(), fact) {
         let package = work.package(lot)?;
         let fingerprint = stock_domain::fingerprint::compute(
             &package.abi,
@@ -12050,10 +12206,229 @@ fn settle(
         .map_err(tape_error)?;
         work.link(&lot.account, TapeLink::new(Some(parent), Vec::new(), item));
     }
+    note_exit(work, lot, fact, at_ns, bought_any);
     work.output(ManageOutput::Closed {
         position_id: lot.position_id.clone(),
     });
     Ok(())
+}
+
+// ── lot notes (FIX-1025 B4) ──────────────────────────────────────────────────
+
+/// `raw × 10^-scale` with its whole part grouped by thousands (`10,450`, `1,234.5`) — a note's
+/// text, which the desk shows as it is.
+fn grouped(raw: i128, scale: u8) -> String {
+    let plain = super::valuation::decimal(raw, scale);
+    let (sign, digits) = plain
+        .strip_prefix('-')
+        .map_or(("", plain.as_str()), |rest| ("-", rest));
+    let (whole, fraction) = digits
+        .split_once('.')
+        .map_or((digits, None), |(w, f)| (w, Some(f)));
+    let mut out = String::with_capacity(plain.len() + whole.len() / 3);
+    for (index, digit) in whole.chars().enumerate() {
+        if index > 0 && (whole.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    match fraction {
+        Some(fraction) => format!("{sign}{out}.{fraction}"),
+        None => format!("{sign}{out}"),
+    }
+}
+
+fn price_text(price: Price) -> String {
+    grouped(i128::from(price.raw()), price.scale())
+}
+
+fn price_value(price: Price) -> serde_json::Value {
+    serde_json::Value::from(super::valuation::decimal(
+        i128::from(price.raw()),
+        price.scale(),
+    ))
+}
+
+/// The registry's Korean line of a management or exit rule's code, when it has one.
+fn rule_ko(code: &str) -> Option<&'static str> {
+    ["pm", "exit"].into_iter().find_map(|owner| {
+        stock_reasons::Owner::from_id(owner)
+            .and_then(|owner| stock_reasons::Reason::parse(owner, code))
+            .map(stock_reasons::Reason::ko)
+    })
+}
+
+/// One note of `lot` into the call's batch ([`ManageBatch::notes`]).
+fn note(
+    work: &mut Work<'_>,
+    lot: &ManagedLot,
+    kind: NoteKind,
+    at_ns: i64,
+    rule: String,
+    text: String,
+    values: serde_json::Map<String, serde_json::Value>,
+) {
+    let pin = lot.state.pin();
+    work.batch.notes.push(LotNoteDraft {
+        position_id: lot.position_id.clone(),
+        lot_id: lot.lot_id.as_str().to_owned(),
+        account_id: lot.account.account_id().to_owned(),
+        market: lot.account.market(),
+        instrument_id: lot.state.instrument_id().as_str().to_owned(),
+        strategy: format!(
+            "{}@{}",
+            pin.management_owner_strategy(),
+            pin.package_version()
+        ),
+        kind,
+        at_ns,
+        rule,
+        text,
+        values,
+    });
+}
+
+/// The `ENTRY` note at the lot's first bought share (`at_ns`, the fill's instant): the shares and
+/// average so far, the stop and the 1R it carries, the entry's target — the lines the desk shows
+/// beside the candidate's day card. The rule is the lot's package.
+fn note_entry(work: &mut Work<'_>, lot: &ManagedLot, at_ns: i64) -> Result<(), ManageError> {
+    let state = &lot.state;
+    let mut lines = vec![format!(
+        "{}주 진입 · 평균 {}",
+        grouped(i128::from(state.qty().raw()), state.qty().scale()),
+        price_text(state.avg_price())
+    )];
+    let mut values = serde_json::Map::new();
+    values.insert(
+        "qty".into(),
+        serde_json::Value::from(super::valuation::decimal(
+            i128::from(state.qty().raw()),
+            state.qty().scale(),
+        )),
+    );
+    values.insert("avg".into(), price_value(state.avg_price()));
+    if let Some(stop) = state.stop() {
+        lines.push(format!("손절 {}", price_text(stop)));
+        values.insert("stop".into(), price_value(stop));
+    }
+    let risk = state.initial_risk_1r();
+    if risk.raw() > 0 {
+        lines.push(format!(
+            "1R {}",
+            grouped(i128::from(risk.raw()), risk.scale())
+        ));
+        values.insert(
+            "risk_1r".into(),
+            serde_json::Value::from(super::valuation::decimal(
+                i128::from(risk.raw()),
+                risk.scale(),
+            )),
+        );
+    }
+    if let Some(target) = lot.memory.target_at_entry() {
+        lines.push(format!("목표 {}", price_text(target)));
+        values.insert("target".into(), price_value(target));
+    }
+    values.insert(
+        "candidate".into(),
+        serde_json::Value::from(lot.memory.candidate_id.as_str()),
+    );
+    let pin = state.pin();
+    let rule = format!("{}@{}", pin.strategy_package_id(), pin.package_version());
+    note(
+        work,
+        lot,
+        NoteKind::Entry,
+        at_ns,
+        rule,
+        lines.join("\n"),
+        values,
+    );
+    Ok(())
+}
+
+/// The `EXIT` note at the lot's close: one line, the rule that sold it — the cause of the sell
+/// that closed it, the entry that ended unfilled, the broker's holding restating it to none.
+fn note_exit(
+    work: &mut Work<'_>,
+    lot: &ManagedLot,
+    fact: Option<&ExecutionFact>,
+    at_ns: i64,
+    bought_any: bool,
+) {
+    let sold_by = fact.and_then(|fact| lot.memory.exit_cause(&fact.intent_id));
+    let (rule, line) = match (fact, sold_by) {
+        (None, _) => (
+            ReasonCode::BrokerRestated.code().to_owned(),
+            "증권사 잔고에 이 종목 보유가 없어 장부를 닫음".to_owned(),
+        ),
+        (Some(_), _) if !bought_any => (
+            ENTRY_UNFILLED.to_owned(),
+            "진입 주문이 체결 없이 끝나 보유 없이 닫음".to_owned(),
+        ),
+        (Some(_), Some(cause)) => (
+            cause.code().to_owned(),
+            rule_ko(cause.code())
+                .map_or_else(|| "보유 관리 규칙에 따른 청산".to_owned(), str::to_owned),
+        ),
+        (Some(_), None) => (
+            Cause::Execution.code().to_owned(),
+            "체결로 보유가 모두 정리됨".to_owned(),
+        ),
+    };
+    let mut values = serde_json::Map::new();
+    if let Some(fact) = fact {
+        values.insert(
+            "intent".into(),
+            serde_json::Value::from(fact.intent_id.as_str()),
+        );
+    }
+    note(
+        work,
+        lot,
+        NoteKind::Exit,
+        at_ns,
+        rule,
+        format!("청산 — {line}"),
+        values,
+    );
+}
+
+/// The `STOP_RAISE` note of a decision that raised the lot's stop from `from` to `to`, at the
+/// decision's instant: the rule is its cause, the numbers its raise cited (`level` = the new
+/// stop, as the desk reads it).
+fn note_raise(
+    work: &mut Work<'_>,
+    lot: &ManagedLot,
+    decision: &Decision<'_>,
+    from: Option<Price>,
+    to: Price,
+    cited: &[NumericObservation],
+) {
+    let why = rule_ko(decision.cause.code()).unwrap_or("보유 관리 규칙");
+    let text = match from {
+        Some(from) => format!("손절 {} → {} — {why}", price_text(from), price_text(to)),
+        None => format!("손절 {} — {why}", price_text(to)),
+    };
+    let mut values = serde_json::Map::new();
+    values.insert("level".into(), price_value(to));
+    if let Some(from) = from {
+        values.insert("from".into(), price_value(from));
+    }
+    for cited in cited {
+        values.entry(cited.label().to_owned()).or_insert_with(|| {
+            serde_json::Value::from(super::valuation::decimal(cited.raw(), cited.scale()))
+        });
+    }
+    note(
+        work,
+        lot,
+        NoteKind::StopRaise,
+        decision.at_ns,
+        decision.cause.code().to_owned(),
+        text,
+        values,
+    );
 }
 
 /// The candidate moves of a starter lot's main entry: its first fill is the

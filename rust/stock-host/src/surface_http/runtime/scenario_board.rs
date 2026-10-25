@@ -6,8 +6,9 @@
 //!
 //! * a candidate row = a `SCENARIO_READY` candidate with a scenario ([`super::read::lane_rows`]):
 //!   its frozen coordinates (`entry` E, `structure_floor` X, `stop` H, `target`), the entry
-//!   state, the wait label, the expiry, the last why-not, and the runner's display valuation of
-//!   it (`current` mark, `distance` to entry / stop / target — generation 10);
+//!   state, the wait label, the expiry, the last why-not, and its display cells (`current` mark,
+//!   `distance` to entry / stop / target — [`super::display::Book`]: the live quote, else the last
+//!   completed daily close, since runtime generation 29 keeps no runner valuation);
 //! * a lot row = a `position_state` row not `CLOSED` ([`super::position_row`]): its average,
 //!   the line X, the stop in force H (and the first one), the quantity and whether it is held,
 //!   the zone machine's support / watched band and touch, its ladder legs read through the
@@ -16,10 +17,8 @@
 //!   (mark, unrealized net, R).
 //!
 //! Rows: lots first (newest update first), then candidates in the Z4 order (expiry soonest,
-//! then id). Every value is the owner's; nothing is computed here but the selection. The display
-//! valuation (`current`, `distance`, a lot's valuation and its `entry_distance`) is not kept
-//! since runtime generation 29: those cells are blank with that cause
-//! ([`super::display::RETIRED`]).
+//! then id). Every value is the owner's; nothing is computed here but the selection and the
+//! display cells ([`super::display`]: the mark, the distances, a lot's figures at the mark).
 //!
 //! A lot also carries its TP1 guard (`tp1_guard{qty, line, order}` — the guarded half's stop, the
 //! reducer's) and its TP1 / TP2 lines (`tp_lines`, the runner's frozen `pm.tp1` machine) as
@@ -27,7 +26,7 @@
 //!
 //! The one value this board computes: a lot not held yet (its entry order resting, `held = false`)
 //! states how far its entry limit (the lot's `avg_price` until the first fill) stands from the
-//! runner's mark — `entry_distance{price, distance_bp, basis}`, `(limit − mark) × 10,000 ÷ mark`
+//! mark — `entry_distance{price, distance_bp, basis}`, `(limit − mark) × 10,000 ÷ mark`
 //! floored, the runner's own `LEVEL_MINUS_MARK_BP_OF_MARK` for a candidate's entry (the runner
 //! publishes no distance for a lot). A held lot has none (`NOT_APPLICABLE`).
 //!
@@ -39,7 +38,7 @@
 
 use serde_json::{Value, json};
 
-use super::display::{self, Display};
+use super::display;
 use super::read::{self, Defect};
 use super::{
     Answer, NANOS_PER_MICRO, Refused, candidate_row, check_market, open_all, position_row,
@@ -190,7 +189,7 @@ fn entry_distance(row: &Value) -> (Value, Value) {
                 Value::Null,
                 blank::unjudgeable(
                     format!("지정가 {limit} · 기준가 {mark} 로 거리를 잴 수 없음"),
-                    "러너 표시 평가",
+                    "기준가",
                     "값 이상",
                 ),
             ),
@@ -205,7 +204,13 @@ fn entry_distance(row: &Value) -> (Value, Value) {
         ),
         (_, None) => (
             Value::Null,
-            blank::unjudgeable(display::RETIRED, "러너 표시 평가", "세대 29 미보관"),
+            blank::unjudgeable(
+                row["valuation"]["mark"]["blank_reason"]
+                    .as_str()
+                    .unwrap_or("로트 행에 기준가 칸 없음"),
+                "기준가",
+                "값 없음",
+            ),
         ),
     }
 }
@@ -249,7 +254,7 @@ fn lot_line(row: &Value, legs: Vec<Value>) -> Value {
         "entry_distance" => distance_why.clone(),
         "zone" if !zone_why.is_null() => zone_why.clone(),
         "zone" => blank::not_applicable("존 기계 기록 없음"),
-        "current" => blank::unjudgeable(display::RETIRED, "러너 표시 평가", "세대 29 미보관"),
+        "current" => blank::unjudgeable("로트 행에 평가 칸 없음", "기준가", "값 없음"),
         "symbol" | "name" => name_reason(row),
         "tp1_guard" | "tp_lines" => row[format!("{key}_blank_reason")].clone(),
         _ => blank::unjudgeable(
@@ -282,17 +287,31 @@ pub fn read(
     rows: Option<&str>,
     now_us: i64,
 ) -> Answer {
+    read_with(config, names, market, rows, now_us, None)
+}
+
+/// [`read`] with the desk's lake reads (`reads`: the daily closes a mark falls back to,
+/// [`super::display::Book`]).
+pub fn read_with(
+    config: &super::RuntimeConfig,
+    names: &NameIndex,
+    market: Option<&str>,
+    rows: Option<&str>,
+    now_us: i64,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
+) -> Answer {
     let market = check_market(market)?;
     let (want_lots, want_candidates) = kinds(rows)?;
     let opened = open_all(config);
     let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
+    let book = super::display::Book::new(config, &opened.instruments, reads, now_ns);
     let mut defects: Vec<Defect> = Vec::new();
     let mut lots: Vec<(i64, Value)> = Vec::new();
     let mut candidates: Vec<(i64, String, Value)> = Vec::new();
     for (_, runtime, _) in &opened.deployments {
         let Some(conn) = runtime else { continue };
         let tx = conn.unchecked_transaction().map_err(sql_refused)?;
-        let shown = Display::new();
+        let shown = book.display();
         let scenarios = if want_candidates {
             read::lane_rows(&tx, "SCENARIO_READY", None, &mut defects).map_err(sql_refused)?
         } else {

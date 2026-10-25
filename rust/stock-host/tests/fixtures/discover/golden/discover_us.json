@@ -111,12 +111,8 @@
         {
           "blank_reason": null,
           "candidate_grade": {
-            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
-            "cause": {
-              "args": {},
-              "code": "DESK_SCENARIO_NOT_PUBLISHED",
-              "owner": "desk"
-            },
+            "blank_reason": "러너 일일 후보 기록의 최근 세션에 이 후보의 카드가 없음 — 아직 카드를 매기지 않음(러너는 카드 등급으로 진입을 받음)",
+            "cause": null,
             "grade": null
           },
           "candidate_id": "US:AAPL:S04@1.0.0:base-1:DAYS:1",
@@ -124,10 +120,8 @@
           "current": {
             "age_sec": null,
             "as_of": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; 직전 일봉 종가 — 이 조회는 lake 일봉을 읽지 않음",
             "price": null,
-            "published_at": null,
-            "quality": null,
             "source": null,
             "stale": null,
             "status": "MISSING"
@@ -140,7 +134,7 @@
           "discovery_axis": "STRUCTURAL",
           "distance": {
             "basis": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "후보에 준비된 시나리오가 없음 — 진입 · 손절 · 목표 수준이 없어 거리를 잴 수 없음",
             "entry": null,
             "stop": null,
             "target": null
@@ -207,15 +201,15 @@
       ],
       "runtime_source": {
         "as_of": "2023-11-14T22:13:20.000000Z",
-        "as_of_basis": "RUNNER_JOURNAL",
+        "as_of_basis": "RUNNER_TICK",
         "as_of_blank_reason": null,
         "blank_reason": null,
         "deployments": [
           {
             "execution": {
               "blank_reason": null,
-              "expected_generation": 9,
-              "generation": 9,
+              "expected_generation": 10,
+              "generation": 10,
               "status": "OK"
             },
             "markets": [
@@ -224,8 +218,8 @@
             ],
             "runtime": {
               "blank_reason": null,
-              "expected_generation": 28,
-              "generation": 28,
+              "expected_generation": 29,
+              "generation": 29,
               "status": "OK"
             },
             "state_dir": "<state>"

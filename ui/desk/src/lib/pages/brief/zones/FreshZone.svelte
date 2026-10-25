@@ -88,7 +88,7 @@
   }
 
   .s {
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
     color: var(--ink2);
     text-align: right;
   }

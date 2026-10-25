@@ -856,13 +856,14 @@
     <!-- 호가·체결(v2 시안 V2StockBook): 10단 호가 · 시세 / 장중 수급 · 투자자 일별 · 프로그램 — BookTab. -->
     <BookTab {live} market={mkt} flowEnv={flowNow.state.env} flowError={flowNow.state.error} flowPending={flowNow.state.pending} onflowretry={() => flowNowReq && flowNow.reload(flowNowReq)} daily={flowBody?.investor_daily ?? null} dailyBlank={flowBody?.investor_blank_reason ?? null} lastBar={lastBar} />
     {:else}
-    <div class="main">
+    <div class="main info">
         <!-- 한눈 요약(v2 시안 V2StockInfo) — 하위 탭 위, 넓은 화면 3열. 본문(재무 · 수급 · 일정)은 종목정보 탭이 열릴 때 받는다. -->
         <InfoGlance
           market={mkt}
           fin={finBody}
           flow={flowBody}
           cons={consBody}
+          active={activeSection}
           hrefs={{ fundamentals: router.href(analysisPath(mkt, symbol, 'fundamentals')), ownership: router.href(analysisPath(mkt, symbol, 'ownership')), news: router.href(analysisPath(mkt, symbol, 'news')), book: router.href(analysisPath(mkt, symbol, 'book')) }}
         >
           {#snippet pending(label: string)}
@@ -1306,12 +1307,25 @@
 
   .sections {
     display: grid;
-    gap: var(--sp-32);
+    gap: var(--sp-24);
     min-width: 0;
   }
 
+  /* 종목정보(2026-10-25 정민님 "깔끔하지만 있을 거는 다 있게") — 본문 15 · 표 14 · 보조 12 이상. 블록마다 고치지 않고 이 칸 안의
+     글자 토큰만 올린다(차트 탭 · 다른 페이지는 그대로). 부분 사이 = 위 가는 선 + 여백(상자 없음). */
+  .info {
+    --fs-11: 12px;
+    --fs-13: 14px;
+    --fs-body: 15px;
+    --fs-lead: 15px;
+    --fs-aux: 12px;
+    --fs-h2: 15px;
+  }
+
   .sub {
-    margin-top: 14px;
+    margin-top: 24px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
     font-size: var(--fs-15);
     font-weight: 600;
     color: var(--ink);
@@ -1320,6 +1334,8 @@
   /* 합친 절의 첫 부분 제목 — 절 제목 바로 아래라 위 여백 없이. 부분 사이(.part)는 스크롤 목표. */
   .sub.first {
     margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
   }
 
   .sub.part {

@@ -129,6 +129,22 @@ describe('candidate_grade — 등급 키의 있고 없음으로 세 모양을 �
     expect(full.screen?.causes).toEqual({ scan: null, trend_template: null, trend_state: null, market_cap: null });
   });
 
+  it('세대 29: 러너 일일 후보 기록 카드(basis 키) — 등급 A~D · 진입을 받는지 그대로', () => {
+    const card = {
+      grade: 'D', basis: 'CANDIDATE_DAY_NAMES', card_session: '2026-10-23', card_setup: null, card_score_ppm: null,
+      card_updated_at: null, starter_grade: null, admitted_grades: 'A·B', admitted_basis: 'DEPLOY', admitted_reason: null,
+      rule_version: null, a_reachable: null, axes_hit: [], axes_missing: [], playbook: null, source_eligible: null,
+      source_tags: [], blank_reason: null,
+    };
+    const g = parseCandidateGrade(card, '$');
+    if (g.kind !== 'card') throw new Error(g.kind);
+    expect([g.grade, g.basis, g.starter_grade, g.admitted_grades]).toEqual(['D', 'CANDIDATE_DAY_NAMES', null, 'A·B']);
+    const b = parseCandidateGrade({ ...card, grade: 'B', basis: 'CANDIDATE_DAY', card_setup: 'A2_BOX_BREAKOUT', card_score_ppm: 712_000, starter_grade: 'B' }, '$');
+    if (b.kind !== 'card') throw new Error(b.kind);
+    expect([b.grade, b.starter_grade, b.card_score_ppm]).toEqual(['B', 'B', 712_000]);
+    expect(contractPath(() => parseCandidateGrade({ ...card, basis: 'GUESS' }, '$'))).toBe('$.basis');
+  });
+
   it('계약 밖 등급·검색식 답은 거부(화면이 짐작하지 않는다)', () => {
     expect(contractPath(() => parseCandidateGrade({ ...structuredClone(S04), grade: 'D' }, '$'))).toBe('$.grade');
     const odd = structuredClone(SCREEN_ONLY);

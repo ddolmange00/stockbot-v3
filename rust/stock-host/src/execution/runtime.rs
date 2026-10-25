@@ -38,8 +38,7 @@ pub(crate) fn initialize_account(
         return Ok(());
     }
     tx.execute(
-        // Generation 29: the thirteenth column is restated_raw, 0 for an account just opened.
-        "INSERT INTO execution_accounts VALUES (?1,?2,?3,?4,?5,?5,0,0,0,0,0,0,0)",
+        "INSERT INTO execution_accounts (account_id,market,currency,scale,opening_raw,cash_raw,         reserved_raw,deployed_raw,open_fee_basis_raw,accrued_fee_raw,realized_pnl_raw,revision,         restated_raw) VALUES (?1,?2,?3,?4,?5,?5,0,0,0,0,0,0,0)",
         params![
             account.account_id(),
             account.market().code(),
@@ -293,7 +292,7 @@ pub(crate) fn books(
     instrument: &stock_domain::instrument::InstrumentId,
 ) -> Result<Books> {
     let mut books = BTreeMap::new();
-    let actions = lot_actions(conn, account, instrument)?;
+    let actions = lot_steps(conn, account, instrument)?;
     let mut next = 0;
     let mut stmt=conn.prepare("SELECT causal_seq,fill_id,allocator_json,price_raw,price_scale FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2 ORDER BY causal_seq")?;
     let mut rows = stmt.query(params![account, instrument.as_str()])?;
@@ -308,6 +307,116 @@ pub(crate) fn books(
     Ok(books)
 }
 
+/// What a pair's lot book replays between its lot events: a capital action
+/// (`execution_lot_actions`, LIVE-12) or a broker restatement of a lot
+/// (`execution_restatements` `LOT_BOOK` · `LOT_FEE`, generation 29, FIX-1025 A10).
+#[derive(Clone, Debug)]
+enum LotStep {
+    /// A capital action.
+    Action(LotAction),
+    /// A lot's book set to the broker's: `qty` shares at `cost` (raw, the lot's money scale).
+    Book { lot_id: LotId, qty: i64, cost: i64 },
+    /// One fill's fee on one lot moved by `delta` (raw, at `scale`).
+    Fee {
+        lot_id: LotId,
+        fill_id: FillId,
+        delta: i64,
+        scale: u8,
+    },
+}
+
+/// A [`LotStep`] and where it falls: after lot event `after`, applied at `applied_at_ns`, the
+/// table's own order last.
+#[derive(Clone, Debug)]
+struct PlacedStep {
+    after: i64,
+    applied_at_ns: i64,
+    /// Capital actions before restatements of the same instant (`Runner::tick` applies
+    /// them first), then each table's own sequence.
+    rank: (u8, i64),
+    step: LotStep,
+}
+
+/// Every step one pair's book replays between its lot events, in the order they were
+/// applied ([`PlacedStep`]): its capital actions and its broker restatements. Either table
+/// absent (an older generation, `revalue_account` as a migration repair) reads as empty.
+fn lot_steps(
+    conn: &Connection,
+    account: &str,
+    instrument: &stock_domain::instrument::InstrumentId,
+) -> Result<Vec<PlacedStep>> {
+    let mut steps: Vec<PlacedStep> = lot_actions(conn, account, instrument)?
+        .into_iter()
+        .map(|(seq, applied_at_ns, action)| PlacedStep {
+            after: action.after,
+            applied_at_ns,
+            rank: (0, seq),
+            step: LotStep::Action(action),
+        })
+        .collect();
+    if table_exists(conn, "execution_restatements")? {
+        let mut stmt = conn.prepare(
+            "SELECT restatement_seq,kind,lot_id,fill_id,qty_after,before_raw,after_raw,scale,\
+                    after_causal_seq,applied_at_ns FROM execution_restatements \
+             WHERE account_id=?1 AND instrument_id=?2 AND kind IN ('LOT_BOOK','LOT_FEE') \
+             ORDER BY restatement_seq",
+        )?;
+        let rows = stmt
+            .query_map(params![account, instrument.as_str()], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, i64>(9)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for (seq, kind, lot, fill, qty, before, after_raw, scale, after, applied_at_ns) in rows {
+            let lot_id = LotId::new(lot).map_err(invalid)?;
+            let step = match (kind.as_str(), fill, qty) {
+                ("LOT_BOOK", None, Some(qty)) => LotStep::Book {
+                    lot_id,
+                    qty,
+                    cost: after_raw,
+                },
+                ("LOT_FEE", Some(fill), None) => LotStep::Fee {
+                    lot_id,
+                    fill_id: FillId::new(fill).map_err(invalid)?,
+                    delta: after_raw
+                        .checked_sub(before)
+                        .ok_or_else(|| invalid("restatement overflow"))?,
+                    scale: u8::try_from(scale).map_err(|_| invalid("restatement scale"))?,
+                },
+                _ => return Err(invalid("a lot restatement row of no known shape")),
+            };
+            steps.push(PlacedStep {
+                after,
+                applied_at_ns,
+                rank: (1, seq),
+                step,
+            });
+        }
+    }
+    steps.sort_by_key(|placed| (placed.after, placed.applied_at_ns, placed.rank));
+    Ok(steps)
+}
+
+/// Whether `table` exists in the file.
+fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
+    let exists: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+        [table],
+        |r| r.get(0),
+    )?;
+    Ok(exists > 0)
+}
+
 /// One `execution_lot_actions` row (runtime generation 21, `plan/LIVE.md` LIVE-12).
 #[derive(Clone, Debug)]
 struct LotAction {
@@ -318,25 +427,20 @@ struct LotAction {
     factor: QtyFactor,
 }
 
-/// The capital actions of one pair, in the order they were applied. Empty when the
-/// table does not exist: `revalue_account` also runs as a migration repair at
-/// generation 7, before generation 21 created it.
+/// The capital actions of one pair, in the order they were applied, each with its row's
+/// sequence and its instant. Empty when the table does not exist: `revalue_account` also runs
+/// as a migration repair at generation 7, before generation 21 created it.
 fn lot_actions(
     conn: &Connection,
     account: &str,
     instrument: &stock_domain::instrument::InstrumentId,
-) -> Result<Vec<LotAction>> {
-    let exists: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='execution_lot_actions'",
-        [],
-        |r| r.get(0),
-    )?;
-    if exists == 0 {
+) -> Result<Vec<(i64, i64, LotAction)>> {
+    if !table_exists(conn, "execution_lot_actions")? {
         return Ok(Vec::new());
     }
     let mut stmt = conn.prepare(
-        "SELECT after_causal_seq,action_id,revision,qty_num,qty_den FROM execution_lot_actions \
-         WHERE account_id=?1 AND instrument_id=?2 ORDER BY action_seq",
+        "SELECT after_causal_seq,action_id,revision,qty_num,qty_den,action_seq,applied_at_ns \
+         FROM execution_lot_actions WHERE account_id=?1 AND instrument_id=?2 ORDER BY action_seq",
     )?;
     let rows = stmt
         .query_map(params![account, instrument.as_str()], |r| {
@@ -346,41 +450,83 @@ fn lot_actions(
                 r.get::<_, i64>(2)?,
                 r.get::<_, i64>(3)?,
                 r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)?,
             ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     rows.into_iter()
-        .map(|(after, action_id, revision, num, den)| {
-            Ok(LotAction {
-                after,
-                action_id,
-                revision: u32::try_from(revision).map_err(|_| invalid("lot action revision"))?,
-                factor: QtyFactor::new(num, den).map_err(invalid)?,
-            })
-        })
+        .map(
+            |(after, action_id, revision, num, den, seq, applied_at_ns)| {
+                Ok((
+                    seq,
+                    applied_at_ns,
+                    LotAction {
+                        after,
+                        action_id,
+                        revision: u32::try_from(revision)
+                            .map_err(|_| invalid("lot action revision"))?,
+                        factor: QtyFactor::new(num, den).map_err(invalid)?,
+                    },
+                ))
+            },
+        )
         .collect()
 }
 
-/// Applies, to every book of the pair, the actions recorded before the lot event
-/// `before` (every remaining one when `None`) — a replay in the order they happened.
+/// Applies, to the pair's books, the steps recorded before the lot event `before` (every
+/// remaining one when `None`) — a replay in the order they happened: a capital action to every
+/// book, a restatement to the book holding its lot.
 fn apply_actions_before(
     books: &mut Books,
-    actions: &[LotAction],
+    actions: &[PlacedStep],
     next: &mut usize,
     before: Option<i64>,
 ) -> Result<()> {
-    while let Some(action) = actions.get(*next) {
-        if before.is_some_and(|seq| action.after >= seq) {
+    while let Some(placed) = actions.get(*next) {
+        if before.is_some_and(|seq| placed.after >= seq) {
             break;
         }
-        for ledger in books.values_mut() {
-            ledger
-                .apply_corporate_action(&action.action_id, action.revision, action.factor)
-                .map_err(invalid)?;
+        match &placed.step {
+            LotStep::Action(action) => {
+                for ledger in books.values_mut() {
+                    ledger
+                        .apply_corporate_action(&action.action_id, action.revision, action.factor)
+                        .map_err(invalid)?;
+                }
+            }
+            LotStep::Book { lot_id, qty, cost } => {
+                let ledger = ledger_of(books, lot_id)?;
+                let scale = ledger
+                    .lot(lot_id)
+                    .map(|lot| lot.cost_basis().scale())
+                    .ok_or_else(|| invalid("a restated lot is in no book"))?;
+                ledger
+                    .restate_lot(lot_id, Qty::new(*qty, 0)?, Money::new(*cost, scale)?)
+                    .map_err(invalid)?;
+            }
+            LotStep::Fee {
+                lot_id,
+                fill_id,
+                delta,
+                scale,
+            } => {
+                ledger_of(books, lot_id)?
+                    .restate_fee(lot_id, fill_id, Money::new(*delta, *scale)?)
+                    .map_err(invalid)?;
+            }
         }
         *next += 1;
     }
     Ok(())
+}
+
+/// The book of the pair that holds `lot_id`.
+fn ledger_of<'b>(books: &'b mut Books, lot_id: &LotId) -> Result<&'b mut LotLedger> {
+    books
+        .values_mut()
+        .find(|ledger| ledger.lot(lot_id).is_some())
+        .ok_or_else(|| invalid("a restated lot is in no book"))
 }
 
 /// What [`apply_corporate_action`] did (`plan/LIVE.md` LIVE-12).
@@ -535,8 +681,9 @@ pub(crate) fn realized_by_fill(
     let mut books = BTreeMap::new();
     let mut out = Vec::new();
     // A capital action realizes nothing (the cash in lieu is not known yet): it is
-    // replayed in order, and adds no row (`plan/LIVE.md` LIVE-12).
-    let actions = lot_actions(conn, account, instrument)?;
+    // replayed in order, and adds no row (`plan/LIVE.md` LIVE-12); a broker restatement is
+    // replayed in order too (FIX-1025 A10), its realized move no fill's.
+    let actions = lot_steps(conn, account, instrument)?;
     let mut next = 0;
     let mut stmt=conn.prepare("SELECT causal_seq,fill_id,allocator_json,price_raw,price_scale FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2 ORDER BY causal_seq")?;
     let mut rows = stmt.query(params![account, instrument.as_str()])?;
@@ -1166,6 +1313,37 @@ fn update_reservation(
 /// (`GPT-AUTO-CHECK-0056` P1-1). The cumulative total is still written, as
 /// reporting evidence, to a column the identity does not read.
 fn revalue_account(tx: &Transaction<'_>, account: &str) -> Result<()> {
+    let terms = account_terms(tx, account)?;
+    write_terms(tx, account, &terms)
+}
+
+/// The account's capital terms as its lot journal, its live reservations and (generation 29)
+/// its broker restatements state them — read-only ([`revalue_account`] writes them).
+#[derive(Clone, Copy)]
+struct Terms {
+    deployed: i64,
+    reserved: i64,
+    pnl: i64,
+    open_fee_basis: i64,
+    accrued_fee: i64,
+    /// The restatements' term; `None` on a file without the column (before generation 29).
+    restated: Option<i64>,
+}
+
+impl Terms {
+    /// The free cash the identity leaves of `opening`.
+    fn cash(&self, opening: i64) -> Result<i64> {
+        opening
+            .checked_add(self.restated.unwrap_or(0))
+            .and_then(|cash| cash.checked_add(self.pnl))
+            .and_then(|cash| cash.checked_sub(self.deployed))
+            .and_then(|cash| cash.checked_sub(self.reserved))
+            .and_then(|cash| cash.checked_sub(self.open_fee_basis))
+            .ok_or_else(|| invalid("cash overflow"))
+    }
+}
+
+fn account_terms(tx: &Transaction<'_>, account: &str) -> Result<Terms> {
     let mut deployed = 0_i64;
     let mut open_fee_basis = 0_i64;
     let mut accrued_fee = 0_i64;
@@ -1203,8 +1381,628 @@ fn revalue_account(tx: &Transaction<'_>, account: &str) -> Result<()> {
         }
     }
     let reserved:i64=tx.query_row("SELECT COALESCE(sum(amount_raw),0) FROM capital_reservations WHERE account_id=?1 AND state NOT IN ('REJECT','COMMITTED','RELEASED','EXPIRED')",[account],|r|r.get(0))?;
-    tx.execute("UPDATE execution_accounts SET cash_raw=opening_raw+?4-?2-?3-?5,deployed_raw=?2,reserved_raw=?3,realized_pnl_raw=?4,open_fee_basis_raw=?5,accrued_fee_raw=?6,revision=revision+1 WHERE account_id=?1",params![account,deployed,reserved,pnl,open_fee_basis,accrued_fee])?;
+    // Generation 29 (FIX-1025 A9/A10): the broker's restatements are the identity's own term,
+    // `opening + restated = cash + reserved + deployed + fee basis − realized`. The
+    // generation-7 repair (`revalue_migrated_accounts`) runs on a file without the column.
+    let column: i64 = tx.query_row(
+        "SELECT count(*) FROM pragma_table_info('execution_accounts') WHERE name='restated_raw'",
+        [],
+        |r| r.get(0),
+    )?;
+    // The term is the restatements' own sum (FIX-1025 A10): a lot book's cost change and a
+    // cash restatement's change each move it; a fee restatement moves cash by the fee terms.
+    let restated = if column == 0 {
+        None
+    } else {
+        Some(tx.query_row(
+            "SELECT COALESCE(SUM(after_raw-before_raw),0) FROM execution_restatements \
+             WHERE account_id=?1 AND kind IN ('LOT_BOOK','CASH')",
+            [account],
+            |r| r.get::<_, i64>(0),
+        )?)
+    };
+    Ok(Terms {
+        deployed,
+        reserved,
+        pnl,
+        open_fee_basis,
+        accrued_fee,
+        restated,
+    })
+}
+
+/// Writes `terms` as `account`'s capital columns (`revision + 1`).
+fn write_terms(tx: &Transaction<'_>, account: &str, terms: &Terms) -> Result<()> {
+    let Terms {
+        deployed,
+        reserved,
+        pnl,
+        open_fee_basis,
+        accrued_fee,
+        restated,
+    } = *terms;
+    match restated {
+        None => tx.execute("UPDATE execution_accounts SET cash_raw=opening_raw+?4-?2-?3-?5,deployed_raw=?2,reserved_raw=?3,realized_pnl_raw=?4,open_fee_basis_raw=?5,accrued_fee_raw=?6,revision=revision+1 WHERE account_id=?1",params![account,deployed,reserved,pnl,open_fee_basis,accrued_fee])?,
+        Some(term) => tx.execute("UPDATE execution_accounts SET restated_raw=?7,cash_raw=opening_raw+?7+?4-?2-?3-?5,deployed_raw=?2,reserved_raw=?3,realized_pnl_raw=?4,open_fee_basis_raw=?5,accrued_fee_raw=?6,revision=revision+1 WHERE account_id=?1",params![account,deployed,reserved,pnl,open_fee_basis,accrued_fee,term])?,
+    };
     Ok(())
+}
+
+/// One broker statement the runtime's ledger takes (`execution_restatements`, generation 29,
+/// FIX-1025 A9/A10; 정민님 2026-10-25 "보유·평단·현금의 정답은 증권사 조회 값").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Restatement {
+    /// A lot's book set to the broker's holding of its pair ([`LotLedger::restate_lot`]).
+    LotBook {
+        /// The pair's instrument.
+        instrument: stock_domain::instrument::InstrumentId,
+        /// The lot.
+        lot_id: LotId,
+        /// The shares the broker holds for it.
+        qty: Qty,
+        /// What the broker states they cost (매입금액), at the lot's money scale.
+        cost_basis: Money,
+    },
+    /// One fill's fee on one lot set to its share of the broker's day of fees and tax
+    /// ([`LotLedger::restate_fee`]).
+    LotFee {
+        /// The pair's instrument.
+        instrument: stock_domain::instrument::InstrumentId,
+        /// The lot.
+        lot_id: LotId,
+        /// The fill.
+        fill_id: FillId,
+        /// Its fee on the lot after the restatement, at the lot's money scale.
+        fee: Money,
+    },
+    /// The broker's fees and tax of the account's day (KIS 잔고 `thdt_tlex_amt`) from `from_ns`
+    /// (the market's local midnight) to the answer: divided over the lots' parts of that span's
+    /// fills by notional, each a fee restatement of its fill on its lot (lead decision (c)).
+    DayFees {
+        /// The day's first instant (wall ns).
+        from_ns: i64,
+        /// The broker's total, at the account's money scale.
+        fees: Money,
+    },
+    /// The account's free cash set to the broker's orderable cash less the buys sent since
+    /// that answer.
+    Cash {
+        /// The free cash, at the account's money scale.
+        cash: Money,
+    },
+}
+
+/// What [`restate`] did with each statement handed to it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Restated {
+    /// Rows written.
+    pub written: usize,
+    /// Statements the ledger already agreed with: nothing written.
+    pub unchanged: usize,
+    /// Statements refused, with why: nothing written for them.
+    pub refused: Vec<String>,
+    /// Statements that wait for a later answer: the account moved since this one (a fill, or
+    /// for the cash any event), the cash was already restated from it or a later one, or a
+    /// fill of the day is not on a lot yet. Nothing written; not a refusal.
+    pub waited: usize,
+}
+
+/// Writes `account`'s broker statements (`execution_restatements`, append-only, one row each,
+/// in order), inside the caller's transaction: a lot's book (its `open_positions` row takes the
+/// shares and the average, `state_revision + 1`), a fill's fee, the free cash — each only where
+/// the ledger states otherwise — then the account's capital columns once. `observed_at_ns` is
+/// the broker answer's own instant, `source` the answer.
+///
+/// A statement the ledger refuses (an unknown or closed lot, a fill the lot never applied, a
+/// fee or a cost the lot cannot take, a figure off the account's scale) is reported and
+/// skipped, the others written.
+pub(crate) fn restate(
+    tx: &Transaction<'_>,
+    account: &str,
+    statements: &[Restatement],
+    observed_at_ns: i64,
+    source: &str,
+    now_ns: i64,
+) -> Result<Restated> {
+    let mut out = Restated::default();
+    let scale: Option<(u8, i64)> = tx
+        .query_row(
+            "SELECT scale,cash_raw FROM execution_accounts WHERE account_id=?1",
+            [account],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((scale, _)) = scale else {
+        return Err(invalid("capital account is not initialized"));
+    };
+    // The terms a cash statement left, while no later statement moved them.
+    let mut settled: Option<Terms> = None;
+    for statement in statements {
+        let written_before = out.written;
+        match statement {
+            Restatement::LotBook {
+                instrument,
+                lot_id,
+                qty,
+                cost_basis,
+            } => {
+                let mut books = books(tx, account, instrument)?;
+                let Ok(ledger) = ledger_of(&mut books, lot_id) else {
+                    out.refused
+                        .push(format!("{lot_id}: no book of {instrument} holds the lot"));
+                    continue;
+                };
+                match ledger.restate_lot(lot_id, *qty, *cost_basis) {
+                    Ok(stock_execution::LotRestated::Unchanged) => out.unchanged += 1,
+                    Ok(stock_execution::LotRestated::Restated {
+                        qty_before,
+                        cost_before,
+                    }) => {
+                        let after = last_lot_event(tx, account, instrument.as_str())?;
+                        tx.execute(
+                            "INSERT INTO execution_restatements (account_id,kind,instrument_id,lot_id,\
+                             qty_before,qty_after,before_raw,after_raw,scale,after_causal_seq,\
+                             observed_at_ns,applied_at_ns,source) \
+                             VALUES (?1,'LOT_BOOK',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                            params![
+                                account,
+                                instrument.as_str(),
+                                lot_id.as_str(),
+                                qty_before.raw(),
+                                qty.raw(),
+                                cost_before.raw(),
+                                cost_basis.raw(),
+                                cost_basis.scale(),
+                                after,
+                                observed_at_ns,
+                                now_ns,
+                                source
+                            ],
+                        )?;
+                        let lot = ledger
+                            .lot(lot_id)
+                            .ok_or_else(|| invalid("a restated lot left its book"))?;
+                        let changed = tx.execute(
+                            "UPDATE open_positions SET qty_raw=?2,avg_price_raw=?3,updated_at_ns=?4,\
+                             state_revision=state_revision+1 WHERE position_id=?1",
+                            params![
+                                format!("{account}:{}", lot_id.as_str()),
+                                lot.qty().raw(),
+                                lot.avg_cost().raw(),
+                                now_ns
+                            ],
+                        )?;
+                        if changed != 1 {
+                            return Err(invalid("a restated lot has no open position row"));
+                        }
+                        out.written += 1;
+                    }
+                    Err(error) => out.refused.push(format!("{lot_id}: {error}")),
+                }
+            }
+            Restatement::LotFee {
+                instrument,
+                lot_id,
+                fill_id,
+                fee,
+            } => {
+                let at = Stated {
+                    observed_at_ns,
+                    source,
+                    now_ns,
+                };
+                restate_fee(
+                    tx, account, instrument, lot_id, fill_id, *fee, &at, &mut out,
+                )?;
+            }
+            Restatement::DayFees { from_ns, fees } => {
+                if fees.scale() != scale || fees.raw() < 0 {
+                    out.refused
+                        .push("the day's fees off the account's scale or below zero".to_owned());
+                    continue;
+                }
+                // A fill since the answer is not in its total yet.
+                if moved_since(tx, account, observed_at_ns, true)? {
+                    out.waited += 1;
+                    continue;
+                }
+                let at = Stated {
+                    observed_at_ns,
+                    source,
+                    now_ns,
+                };
+                match day_fee_shares(tx, account, *from_ns, observed_at_ns, *fees)? {
+                    DayShares::Shares(shares) => {
+                        for (instrument, lot_id, fill_id, fee) in shares {
+                            restate_fee(
+                                tx,
+                                account,
+                                &instrument,
+                                &lot_id,
+                                &fill_id,
+                                fee,
+                                &at,
+                                &mut out,
+                            )?;
+                        }
+                    }
+                    DayShares::Wait => out.waited += 1,
+                    DayShares::Refused(why) => out.refused.push(why),
+                }
+            }
+            Restatement::Cash { cash } => {
+                if cash.scale() != scale || cash.raw() < 0 {
+                    out.refused
+                        .push("cash off the account's scale or below zero".to_owned());
+                    continue;
+                }
+                // One answer restates the cash once, and only while nothing has moved the
+                // account's cash or reservations since it: an answer that old would undo a
+                // fill, a release or a send the ledger already holds.
+                let last: Option<i64> = tx.query_row(
+                    "SELECT max(observed_at_ns) FROM execution_restatements \
+                     WHERE account_id=?1 AND kind='CASH'",
+                    [account],
+                    |r| r.get(0),
+                )?;
+                if last.is_some_and(|last| last >= observed_at_ns)
+                    || moved_since(tx, account, observed_at_ns, false)?
+                {
+                    out.waited += 1;
+                    continue;
+                }
+                // The free cash now, this transaction's earlier statements included — read, not
+                // written: an answer that agrees moves no revision.
+                let terms = account_terms(tx, account)?;
+                let Some(term) = terms.restated else {
+                    out.refused
+                        .push("the ledger has no restated term (before generation 29)".to_owned());
+                    continue;
+                };
+                let opening: i64 = tx.query_row(
+                    "SELECT opening_raw FROM execution_accounts WHERE account_id=?1",
+                    [account],
+                    |r| r.get(0),
+                )?;
+                let current = terms.cash(opening)?;
+                if current == cash.raw() {
+                    out.unchanged += 1;
+                    continue;
+                }
+                let Some(delta) = cash.raw().checked_sub(current) else {
+                    out.refused
+                        .push("the cash restatement overflows".to_owned());
+                    continue;
+                };
+                let after: i64 = tx.query_row(
+                    "SELECT COALESCE(max(causal_seq),0) FROM execution_lot_events WHERE account_id=?1",
+                    [account],
+                    |r| r.get(0),
+                )?;
+                tx.execute(
+                    "INSERT INTO execution_restatements (account_id,kind,before_raw,after_raw,\
+                     scale,after_causal_seq,observed_at_ns,applied_at_ns,source) \
+                     VALUES (?1,'CASH',?2,?3,?4,?5,?6,?7,?8)",
+                    params![
+                        account,
+                        current,
+                        cash.raw(),
+                        scale,
+                        after,
+                        observed_at_ns,
+                        now_ns,
+                        source
+                    ],
+                )?;
+                out.written += 1;
+                // The terms just read, with the cash's own term: the columns without a second
+                // replay of the books.
+                settled = Some(Terms {
+                    restated: Some(
+                        term.checked_add(delta)
+                            .ok_or_else(|| invalid("restated term overflow"))?,
+                    ),
+                    ..terms
+                });
+                continue;
+            }
+        }
+        // A lot or fee statement this call wrote moves the terms: replayed at the end.
+        if out.written > written_before {
+            settled = None;
+        }
+    }
+    match settled {
+        Some(terms) if out.written > 0 => write_terms(tx, account, &terms)?,
+        _ if out.written > 0 => revalue_account(tx, account)?,
+        _ => {}
+    }
+    Ok(out)
+}
+
+/// The broker answer a restatement row records: its instant, its source, and when it is written.
+struct Stated<'a> {
+    observed_at_ns: i64,
+    source: &'a str,
+    now_ns: i64,
+}
+
+/// Sets `lot_id`'s fee of `fill_id` to `fee` ([`LotLedger::restate_fee`], one `LOT_FEE` row) —
+/// unless it already is, or the lot refuses it (named in `out`).
+#[allow(clippy::too_many_arguments)]
+fn restate_fee(
+    tx: &Transaction<'_>,
+    account: &str,
+    instrument: &stock_domain::instrument::InstrumentId,
+    lot_id: &LotId,
+    fill_id: &FillId,
+    fee: Money,
+    at: &Stated<'_>,
+    out: &mut Restated,
+) -> Result<()> {
+    let mut books = books(tx, account, instrument)?;
+    let Ok(ledger) = ledger_of(&mut books, lot_id) else {
+        out.refused
+            .push(format!("{lot_id}: no book of {instrument} holds the lot"));
+        return Ok(());
+    };
+    let Some(before) = fill_fee(tx, account, ledger, lot_id, fill_id)? else {
+        out.refused
+            .push(format!("{lot_id}: the lot never applied fill {fill_id}"));
+        return Ok(());
+    };
+    if fee.scale() != before.scale() {
+        out.refused
+            .push(format!("{lot_id}: fee of {fill_id} off the lot's scale"));
+        return Ok(());
+    }
+    if fee == before {
+        out.unchanged += 1;
+        return Ok(());
+    }
+    if fee.raw() < 0 {
+        out.refused
+            .push(format!("{lot_id}: negative fee of {fill_id}"));
+        return Ok(());
+    }
+    let Some(delta) = fee.raw().checked_sub(before.raw()) else {
+        out.refused
+            .push(format!("{lot_id}: fee of {fill_id} overflows"));
+        return Ok(());
+    };
+    if let Err(error) = ledger.restate_fee(lot_id, fill_id, Money::new(delta, fee.scale())?) {
+        out.refused.push(format!("{lot_id}: {error}"));
+        return Ok(());
+    }
+    let after = last_lot_event(tx, account, instrument.as_str())?;
+    tx.execute(
+        "INSERT INTO execution_restatements (account_id,kind,instrument_id,lot_id,\
+         fill_id,before_raw,after_raw,scale,after_causal_seq,observed_at_ns,\
+         applied_at_ns,source) \
+         VALUES (?1,'LOT_FEE',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        params![
+            account,
+            instrument.as_str(),
+            lot_id.as_str(),
+            fill_id.as_str(),
+            before.raw(),
+            fee.raw(),
+            fee.scale(),
+            after,
+            at.observed_at_ns,
+            at.now_ns,
+            at.source
+        ],
+    )?;
+    out.written += 1;
+    Ok(())
+}
+
+/// Whether an execution event of `account` occurred at or after `at_ns` — a fill or a
+/// reconciliation only when `fills_only`, any event otherwise (a send, a release, a cancel move
+/// the cash and the reservations too).
+fn moved_since(tx: &Transaction<'_>, account: &str, at_ns: i64, fills_only: bool) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM execution_events e \
+         JOIN execution_intents i ON i.intent_id=e.intent_id \
+         WHERE i.account_id=?1 AND e.occurred_at_ns >= ?2 \
+         AND (?3 = 0 OR json_type(e.event_json,'$.event.Fill') IS NOT NULL \
+              OR json_type(e.event_json,'$.event.ReconcileResolved') IS NOT NULL))",
+        params![account, at_ns, i64::from(fills_only)],
+        |r| r.get(0),
+    )?)
+}
+
+/// What the broker's day of fees and tax comes to on each lot's part of each fill
+/// ([`Restatement::DayFees`]).
+enum DayShares {
+    /// Each lot's fee of each fill of the day: `(instrument, lot, fill, fee)`, summing to the
+    /// broker's total.
+    Shares(Vec<(stock_domain::instrument::InstrumentId, LotId, FillId, Money)>),
+    /// A fill of the day is not on a lot yet: its share has nowhere to go until it is.
+    Wait,
+    /// The total cannot be divided over the fills here, and why.
+    Refused(String),
+}
+
+/// `fees` — the broker's fees and tax of `account`'s day from `from_ns` to its answer at
+/// `until_ns` — divided over every lot's part of every fill of that span by notional (the
+/// fill's price × the lot's shares of it), largest remainder (earliest fill, then fill id, then
+/// lot id, first on a tie), so the parts sum to `fees` exactly (FIX-1025 A10 lead decision (c):
+/// a sell's estimated fee of 0 takes its share). The fills are the named fills execd reported
+/// (`execution_events` `Fill`, when it reported them) and the unnamed steps
+/// ([`unnamed_step_instants`], when they were seen).
+fn day_fee_shares(
+    tx: &Transaction<'_>,
+    account: &str,
+    from_ns: i64,
+    until_ns: i64,
+    fees: Money,
+) -> Result<DayShares> {
+    let mut instants: BTreeMap<String, i64> = BTreeMap::new();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT e.event_json FROM execution_events e \
+             JOIN execution_intents i ON i.intent_id=e.intent_id \
+             WHERE i.account_id=?1 AND e.occurred_at_ns >= ?2 AND e.occurred_at_ns <= ?3 \
+             AND json_type(e.event_json,'$.event.Fill') IS NOT NULL ORDER BY e.causal_seq",
+        )?;
+        let bodies = stmt
+            .query_map(params![account, from_ns, until_ns], |r| {
+                r.get::<_, String>(0)
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for body in bodies {
+            let update: ExecutionUpdate = decode(&body)?;
+            if let stock_execution::OrderEvent::Fill { fill_id, .. } = &update.event {
+                instants
+                    .entry(fill_id.as_str().to_owned())
+                    .or_insert(update.occurred_at_ns);
+            }
+        }
+    }
+    for (id, at) in unnamed_step_instants(tx, account)? {
+        if (from_ns..=until_ns).contains(&at) {
+            instants.entry(id).or_insert(at);
+        }
+    }
+    // (instant, fill, lot) → (instrument, price raw, price scale, the lot's shares of it)
+    type Part = (String, i64, u8, i64);
+    let mut parts: BTreeMap<(i64, String, String), Part> = BTreeMap::new();
+    let mut lot_event = tx.prepare(
+        "SELECT instrument_id, allocator_json, price_raw, price_scale FROM execution_lot_events \
+         WHERE account_id=?1 AND fill_id=?2",
+    )?;
+    for (fill, at) in &instants {
+        let row: Option<(String, String, i64, u8)> = lot_event
+            .query_row(params![account, fill], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .optional()?;
+        let Some((instrument, allocator, price_raw, price_scale)) = row else {
+            return Ok(DayShares::Wait);
+        };
+        let allocator: FillAllocator = decode(&allocator)?;
+        let fill_id = FillId::new(fill.clone()).map_err(invalid)?;
+        let Some(allocations) = allocator.applied(&fill_id) else {
+            return Ok(DayShares::Wait);
+        };
+        for allocation in allocations {
+            let Some(lot) = allocation.lot_id() else {
+                return Ok(DayShares::Wait);
+            };
+            let part = parts
+                .entry((*at, fill.clone(), lot.as_str().to_owned()))
+                .or_insert((instrument.clone(), price_raw, price_scale, 0));
+            part.3 = part
+                .3
+                .checked_add(allocation.allocated_qty().raw())
+                .ok_or_else(|| invalid("a fill's shares overflow"))?;
+        }
+    }
+    if parts.is_empty() {
+        return Ok(if fees.raw() == 0 {
+            DayShares::Shares(Vec::new())
+        } else {
+            DayShares::Refused(format!(
+                "the broker states {} of fees and tax for the day, and no fill of the day is here",
+                fees.raw()
+            ))
+        });
+    }
+    let top = parts.values().map(|part| part.2).max().unwrap_or(0);
+    let mut weights: Vec<i128> = Vec::with_capacity(parts.len());
+    for (_, price_raw, price_scale, qty) in parts.values() {
+        let weight = 10_i128
+            .checked_pow(u32::from(top - price_scale))
+            .and_then(|lift| i128::from(*price_raw).checked_mul(lift))
+            .and_then(|price| price.checked_mul(i128::from(*qty)))
+            .filter(|weight| *weight >= 0)
+            .ok_or_else(|| invalid("a fill's notional overflows"))?;
+        weights.push(weight);
+    }
+    let total = weights
+        .iter()
+        .try_fold(0_i128, |sum, weight| sum.checked_add(*weight))
+        .ok_or_else(|| invalid("the day's notional overflows"))?;
+    if total <= 0 {
+        return Ok(DayShares::Refused(
+            "the day's fills here carry no notional to divide the fees by".to_owned(),
+        ));
+    }
+    let f = i128::from(fees.raw());
+    let mut shares: Vec<i128> = Vec::with_capacity(weights.len());
+    let mut remainders: Vec<(i128, usize)> = Vec::with_capacity(weights.len());
+    for (index, weight) in weights.iter().enumerate() {
+        let product = f
+            .checked_mul(*weight)
+            .ok_or_else(|| invalid("the fee division overflows"))?;
+        shares.push(product / total);
+        remainders.push((product % total, index));
+    }
+    let given: i128 = shares.iter().sum();
+    let left = usize::try_from(f - given).map_err(|_| invalid("the fee remainder"))?;
+    // Largest remainder first; on a tie, the part's own order (earliest fill, fill id, lot id).
+    remainders.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    for (_, index) in remainders.into_iter().take(left) {
+        shares[index] += 1;
+    }
+    let mut out = Vec::with_capacity(parts.len());
+    for (((_, fill, lot), (instrument, ..)), share) in parts.into_iter().zip(shares) {
+        out.push((
+            stock_domain::instrument::InstrumentId::new(instrument)?,
+            LotId::new(lot).map_err(invalid)?,
+            FillId::new(fill).map_err(invalid)?,
+            Money::new(
+                i64::try_from(share).map_err(|_| invalid("a fee share overflows"))?,
+                fees.scale(),
+            )?,
+        ));
+    }
+    Ok(DayShares::Shares(out))
+}
+
+/// The pair's last lot event (`0` for none): where a restatement of it falls on a rebuild.
+fn last_lot_event(tx: &Transaction<'_>, account: &str, instrument: &str) -> Result<i64> {
+    Ok(tx.query_row(
+        "SELECT COALESCE(max(causal_seq),0) FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2",
+        params![account, instrument],
+        |r| r.get(0),
+    )?)
+}
+
+/// The fee `lot_id` carries for `fill_id` now: its last `LOT_FEE` restatement's, else the
+/// allocation's own; `None` for a fill the lot never applied.
+fn fill_fee(
+    tx: &Transaction<'_>,
+    account: &str,
+    ledger: &LotLedger,
+    lot_id: &LotId,
+    fill_id: &FillId,
+) -> Result<Option<Money>> {
+    let Some(own) = ledger.lot(lot_id).and_then(|lot| {
+        lot.actions()
+            .iter()
+            .find(|action| action.fill_id() == fill_id)
+            .map(stock_execution::VirtualFillAllocation::allocated_fee)
+    }) else {
+        return Ok(None);
+    };
+    let restated: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT after_raw,scale FROM execution_restatements WHERE account_id=?1 \
+             AND kind='LOT_FEE' AND lot_id=?2 AND fill_id=?3 ORDER BY restatement_seq DESC LIMIT 1",
+            params![account, lot_id.as_str(), fill_id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(Some(match restated {
+        Some((raw, scale)) => Money::new(
+            raw,
+            u8::try_from(scale).map_err(|_| invalid("restatement scale"))?,
+        )?,
+        None => own,
+    }))
 }
 
 /// Restates every account's derived capital columns from the lot journal.

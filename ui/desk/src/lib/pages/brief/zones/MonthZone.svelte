@@ -4,7 +4,12 @@
    * 날짜 아래 색 점(종류 = 서버 `kind` — 지표발표 · 실적발표 · 기타), 날짜를 누르면 그 날 목록 팝오버(CalendarDayPopover) →
    * [자세히 보기] = 캘린더·매크로 탭. 달 = 서버 `today_kst` 의 달(브라우저 날짜로 대신하지 않음), ‹ › 로 옮긴다.
    * 국장·미장 같은 깊이 — 국장 실적(`kr_earnings`)·지표(통계청 보도계획)와 미장 실적·지표가 같은 점으로 선다. 시장 선택으로만 거른다.
+   * 2026-10-25(승인 시안 BriefPC 띠 5): 달력 아래 다가오는 일정 줄 — 서버 `today_kst` 다음 날부터 시각순 앞 6건(시각 · 이름 · 서버 중요도).
+   * 행 → 이벤트 모달(P-06). 실적 예상치(컨센서스)가 있는 행 수도 한 줄로 밝힌다(값이 빠진 까닭은 캘린더 탭).
    */
+  import type { CalendarRow } from '../../../data/briefing';
+  import { say } from '../../../glossary';
+  import { calendarTitle, kstHm } from '../calendar';
   import { desk } from '../../../data/client.svelte';
   import { currentError } from '../../../data/protocol';
   import { now } from '../../../now.svelte';
@@ -13,7 +18,7 @@
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import { DOT_LABEL, dayDotsLabel, monthDots, type DayDots } from '../month';
-  import { WEEKDAYS, generatedLine, monthGrid, shiftMonth, sourcesLine } from '../view';
+  import { WEEKDAYS, byMarket, generatedLine, monthGrid, shiftMonth, sourcesLine } from '../view';
   import Zone from '../Zone.svelte';
 
   let { market }: { market: BriefMarket } = $props();
@@ -36,6 +41,22 @@
     const extra = `${title} ${n}건`;
     return env.data.source_states.length ? sourcesLine(env.data.source_states, now.ms, extra) : generatedLine(env.generated_at, now.ms, extra);
   });
+
+  /** 다가오는 일정 — 오늘(서버 today_kst) 뒤 날짜, 서버 날짜 · 시각순. */
+  const upcoming = $derived.by((): CalendarRow[] => {
+    const env = topic.env;
+    if (!env || !today) return [];
+    const key = (r: CalendarRow) => `${r.date ?? ''} ${r.at ?? ''}`;
+    return byMarket(env.data.rows, market)
+      .filter((r) => r.date !== null && r.date > today)
+      .sort((a, b) => key(a).localeCompare(key(b)))
+      .slice(0, 6);
+  });
+  const withExpected = $derived(topic.env ? byMarket(topic.env.data.rows, market).filter((r) => r.expected !== null).length : 0);
+  const total = $derived(topic.env ? byMarket(topic.env.data.rows, market).length : 0);
+  function openRow(row: CalendarRow) {
+    overlays.open('modal', { type: 'event', source: 'calendar', id: row.id });
+  }
 
   function openDay(event: MouseEvent, date: string) {
     overlays.open('popover', { type: 'calendarDay', date, market }, { anchor: event.currentTarget as HTMLElement });
@@ -83,10 +104,60 @@
         <span><span class="dot k-{k.toLowerCase()}" aria-hidden="true"></span>{DOT_LABEL[k]}</span>
       {/each}
     </p>
+    {#if upcoming.length > 0}
+      <ul class="next" aria-label="다가오는 일정">
+        {#each upcoming as r (r.id)}
+          <li>
+            <button type="button" class="ur" onclick={() => openRow(r)}>
+              <span class="ud tnum">{(r.date ?? '').slice(5)}{r.at ? ` ${kstHm(r.at)}` : ''}</span>
+              <span class="ut">{calendarTitle(r)}</span>
+              <span class="ui">{r.importance ? say('importance', r.importance, r.importance) : ''}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+      <p class="legend">예상치(컨센서스) 있는 행 {withExpected} / {total}</p>
+    {:else if topic.env && today}
+      <p class="legend">{today} 뒤 일정 행 0건</p>
+    {/if}
   </div>
 </Zone>
 
 <style>
+  .next {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .ur {
+    display: grid;
+    grid-template-columns: 88px minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: baseline;
+    width: 100%;
+    min-height: 32px;
+    padding: 6px 0;
+    border-top: 1px solid var(--line);
+    text-align: left;
+    font-size: var(--fs-14);
+  }
+
+  .ud,
+  .ui {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .ut {
+    overflow-wrap: anywhere;
+  }
+
+  .ur:hover .ut {
+    color: var(--pt);
+  }
+
   .mz {
     display: grid;
     gap: 8px;
@@ -102,7 +173,7 @@
 
   .mt {
     font-size: var(--fs-14);
-    font-weight: 600;
+    font-weight: 400;
     color: var(--ink);
   }
 

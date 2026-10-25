@@ -5,6 +5,9 @@
    *   두 번 그리지 않는다) + 풋/콜 거래량 20점(변동성 칸 `kr_opt_k200_put_call` 점 — 서버 피처).
    * 맥스페인 · IV 스큐(25Δ) · 미결제 전일 대비 · 미결제 풋/콜 이력 · 장중 체인은 서버 계산 · 수집이 없어 계약 공백 목록에만.
    * `compact` = 장중 — 막대만. 미장 옵션은 허용된 원천이 없어 이 구역을 그리지 않는다(TodayBoard).
+   * 2026-10-25(승인 시안 BriefPC 띠 2): 모든 단계에서 전체 폭 두 열(K200OptionsBlock layout brief) — 오른쪽 아래 = 해석 칸 · 풋/콜 20점.
+   * 해석 문장은 서버 몫이다 — `k200_options.reading.lines`(options_chain.rs 고정 규칙: 근월물 · 전체 월물 풋/콜, 미결제 벽, 맥스페인,
+   *   IV 스큐 — 문장에 근거 숫자)를 그대로 줄마다 그린다. 문장 없는 줄은 서버 사유를 흐리게(화면이 문장을 짓지 않는다).
    */
   import { desk } from '../../../data/client.svelte';
   import { cellsById, expiryText } from '../../../data/macroPanel';
@@ -30,28 +33,55 @@
   <TopicBody state={topic} topic="macroPanel">
     {#snippet skeleton()}<SkLines lines={6} />{/snippet}
     {#snippet children(env)}
-      <K200OptionsBlock k={env.data.k200_options} rule={env.data.rules.k200_options ?? null} {compact} />
-      {#if !compact}
-        {@const pc = cellsById(env.data).get('kr_opt_k200_put_call') ?? null}
-        {#if pc}
-          <div class="pc">
-            <div class="sub"><span>풋/콜 비율 · 거래량 · {pc.points.length}거래일</span>{#if pc.value !== null}<span class="tnum">{n2(pc.value)}</span>{/if}</div>
-            {#if pc.points.length >= 2}
-              <Sparkline points={pc.points} height={96} label="K200 옵션 풋/콜 거래량 비율 최근 {pc.points.length}점" />
-            {:else}
-              <p class="tv-mut">{pc.value_blank_reason ?? '점이 둘 미만'}</p>
-            {/if}
-          </div>
-        {/if}
-      {/if}
+      {@const pc = cellsById(env.data).get('kr_opt_k200_put_call') ?? null}
+      <K200OptionsBlock k={env.data.k200_options} rule={env.data.rules.k200_options ?? null} {compact} layout={compact ? 'stack' : 'brief'}>
+        {#snippet aside()}
+          {@const rd = env.data.k200_options.reading}
+          {#if rd}
+            <div class="rd">
+              {#each rd.lines as l, i (i)}
+                {#if l.text}<p>{l.text}</p>{:else}<p class="tv-mut">{l.text_blank_reason ?? '서버가 사유를 싣지 않음'}</p>{/if}
+              {/each}
+            </div>
+          {:else}
+            <p class="gap">해석 — {env.data.k200_options.reading_blank_reason ?? '이 서버 응답에 해석 칸이 없음 — 서버 갱신 전'}</p>
+          {/if}
+          {#if pc}
+            <div class="pc">
+              <div class="sub"><span>풋/콜 비율 · 거래량 · {pc.points.length}거래일</span>{#if pc.value !== null}<span class="tnum">{n2(pc.value)}</span>{/if}</div>
+              {#if pc.points.length >= 2}
+                <Sparkline points={pc.points} height={80} label="K200 옵션 풋/콜 거래량 비율 최근 {pc.points.length}점" />
+              {:else}
+                <p class="tv-mut">{pc.value_blank_reason ?? '점이 둘 미만'}</p>
+              {/if}
+            </div>
+          {/if}
+        {/snippet}
+      </K200OptionsBlock>
     {/snippet}
   </TopicBody>
 </Zone>
 
 <style>
+  .gap {
+    margin: 0 0 16px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .rd {
+    margin: 0 0 16px;
+    font-size: var(--fs-12);
+    line-height: 1.5;
+    color: var(--ink2);
+  }
+
+  .rd p {
+    margin: 0 0 4px;
+  }
+
   .pc {
-    margin-top: 18px;
-    max-width: 520px;
+    min-width: 0;
   }
 
   .sub {

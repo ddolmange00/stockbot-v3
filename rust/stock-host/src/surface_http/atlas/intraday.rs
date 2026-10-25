@@ -494,10 +494,10 @@ pub fn stock_reading(rows: &MarketRows, market: &str, symbol: &str) -> Result<Re
         .ok_or_else(|| {
             blank::unjudgeable(
                 format!(
-                    "KIS 시세 응답({tr})에 {symbol} 의 전일 대비율 칸이 없거나 숫자가 아님({})",
+                    "KIS 시세 응답에 {symbol} 의 전일 대비율 칸이 없거나 숫자가 아님({})",
                     missing_list(&row.quote.missing)
                 ),
-                "종목 스윕",
+                &format!("종목 스윕({tr})"),
                 "칸 없음",
             )
         })
@@ -1036,7 +1036,8 @@ pub fn model(
         "stock_columns": ["code", "change_bp", "price", "received_at_ms", "turnover"],
         "turnover_unit": if market == "US" { Value::Null } else { json!("KRW") },
         "turnover_blank_reason": if market == "US" {
-            json!("미장 시세 응답(HHDFS00000300)에 거래대금 칸이 없음 — 지도 넓이 '거래대금'은 국장만")
+            // The quote TR is `source.stock.tr` (a machine field); the sentence is screen text.
+            json!("미장 해외주식 현재가 응답에 거래대금 칸이 없음 — 지도 넓이 '거래대금'은 국장만")
         } else {
             Value::Null
         },

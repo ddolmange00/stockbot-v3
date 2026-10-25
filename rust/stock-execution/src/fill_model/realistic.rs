@@ -151,8 +151,8 @@ use crate::order::TimeInForce;
 ///
 /// 1. `ModelVersions::new(REALISTIC_FILL_RULE_ID, cost_model_version)`
 ///    (`crate::shadow`) → `ShadowTradeResult::fill_model_version`;
-/// 2. `stock-host`'s `ShadowVenue` carries those versions into execd's
-///    `execution_shadow_results.fill_model_version`;
+/// 2. `stock-host`'s `ShadowVenue` carries those versions into the venue's three-arm
+///    result (`ArmResults`, the process's own since execution generation 10 keeps none);
 /// 3. `stock-runtime`, which cannot depend on this crate, receives the same
 ///    string as the replay hash and capsule `fill_model_version`, the trial
 ///    `execution_model_version` and the promotion evidence

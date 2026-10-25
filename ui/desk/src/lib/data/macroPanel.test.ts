@@ -87,6 +87,20 @@ describe('ui.macro_panel.v1 가드', () => {
     expect(nov.max_oi_call.strike).toBe(747.5);
   });
 
+  it('K200 옵션 해석: 서버 문장이 그대로, 근월물 · 전체 월물을 scope 로 가르고, 문장 없는 줄은 null + 사유', () => {
+    const k = parseMacroPanel(raw()).data.k200_options;
+    const r = k.reading!;
+    expect(r.authority).toBe('EXPLANATION_ONLY');
+    expect(r.lines.filter((l) => l.topic === 'PUT_CALL_OI').map((l) => l.scope)).toEqual(['FRONT_MONTH', 'ALL_MONTHS']);
+    expect(r.lines[0].text).toMatch(/^근월물\(2026년 11월물\) 미결제 풋\/콜 0\.23/);
+    const skew = r.lines.find((l) => l.topic === 'IV_SKEW')!;
+    expect(skew.text).toBeNull();
+    expect(skew.text_blank_reason).toMatch(/체결 없는 행/);
+    const old = raw();
+    delete old.data.k200_options.reading;
+    expect(parseMacroPanel(old).data.k200_options.reading).toBeNull();
+  });
+
   it('K200 체인 표: 등가격 행 · 상장되지 않은 옆 · 가운데 없는 월물은 행 없이 사유', () => {
     const [nov, dec] = parseMacroPanel(raw()).data.k200_options.chains;
     expect(nov.rows.filter((r) => r.atm).map((r) => r.strike)).toEqual([747.5]);

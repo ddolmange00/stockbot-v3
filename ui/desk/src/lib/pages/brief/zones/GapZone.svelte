@@ -105,7 +105,7 @@
     grid-template-columns: 112px minmax(0, 1fr);
     align-items: center;
     height: var(--kv-row-h);
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
   }
 
   dt {
@@ -153,7 +153,7 @@
 
   .why {
     margin-top: 4px;
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
     line-height: 1.6;
     color: var(--ink3);
   }

@@ -469,6 +469,311 @@ fn board_amounts(market: &Value, board: &str) -> Map<String, Value> {
     out
 }
 
+/// The version of the market flow reading's rules (`investor_market.reading`).
+pub const FLOW_READING_RULE: &str = "kr-market-flow-reading.2026-10-25.1";
+/// The investors the reading reads (foreign · institution · individual), in that order.
+const READING_GROUPS: [(&str, &str); 3] = [
+    ("foreign", "외국인"),
+    ("institution", "기관"),
+    ("individual", "개인"),
+];
+/// The rule in words (`investor_market.reading.rule_text`).
+const FLOW_READING_TEXT: &str = "보드마다 최신 정산 세션의 외국인 · 기관 · 개인 순매수 금액(백만원 → 억 · 조) — 규모 = 그 금액의 절댓값 ÷ \
+    최근 20정산 세션(최신 포함) 하루 순매수 절댓값 평균 · 연속 = 최신 세션부터 같은 방향 세션 수 · 20세션 최대 = 창 안 같은 방향 중 가장 큼 · \
+    가장 크게 판 주체와 가장 크게 산 주체를 한 줄로(\"외국인 매도를 기관이 받음\") — 사실 문장, 판정 · 점수 아님";
+
+/// A million-won amount as 억 · 조 (the desk's `krw100m`): 1조 and over two decimals, 1억 and over
+/// whole 억 with separators, under 1억 two decimals; signed `+` / `−`.
+#[allow(clippy::cast_possible_truncation)]
+fn eok(million: f64) -> String {
+    let won = million * KRW_PER_MILLION;
+    let sign = if won > 0.0 {
+        "+"
+    } else if won < 0.0 {
+        "−"
+    } else {
+        ""
+    };
+    let a = won.abs();
+    let trim = |text: String| -> String {
+        if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            text
+        }
+    };
+    if a >= 1e12 {
+        format!("{sign}{}조", trim(format!("{:.2}", a / 1e12)))
+    } else if a >= 1e8 {
+        let whole = (a / 1e8).round() as i64;
+        let digits = whole.to_string();
+        let mut grouped = String::new();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                grouped.push(',');
+            }
+            grouped.push(c);
+        }
+        format!("{sign}{grouped}억")
+    } else {
+        let small = trim(format!("{:.2}", a / 1e8));
+        if small == "0" {
+            "0억".to_string()
+        } else {
+            format!("{sign}{small}억")
+        }
+    }
+}
+
+/// One investor's latest net amount against its 20 settled sessions.
+struct Investor {
+    label: &'static str,
+    group: &'static str,
+    latest: f64,
+    /// |latest| ÷ the window's mean |net|, one decimal (`None`: a row of the window lacks it).
+    scale: Option<f64>,
+    /// Sessions from the latest with the same direction.
+    streak: usize,
+    /// The latest is the largest of its direction in the window.
+    window_extreme: bool,
+    window: usize,
+}
+
+/// The investor `group`'s reading over `rows` (oldest first); `Err` = why not.
+#[allow(clippy::cast_precision_loss)]
+fn investor_reading(
+    rows: &[Value],
+    group: &'static str,
+    label: &'static str,
+) -> Result<Investor, String> {
+    let key = format!("{group}_net_value");
+    let value = |row: &Value| {
+        row.get(&key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+    };
+    let last = rows.last().ok_or("정산 행 없음")?;
+    let latest = value(last).ok_or_else(|| {
+        format!(
+            "{} 행에 {label} 순매수 금액 없음 — 0 으로 채우지 않음",
+            last.get("date").and_then(Value::as_str).unwrap_or("최신")
+        )
+    })?;
+    let window: Vec<Option<f64>> = rows.iter().map(value).collect();
+    let known: Vec<f64> = window.iter().flatten().copied().collect();
+    let scale = (known.len() == window.len() && !known.is_empty())
+        .then(|| known.iter().map(|v| v.abs()).sum::<f64>() / known.len() as f64)
+        .filter(|mean| *mean > 0.0)
+        .map(|mean| ((latest.abs() / mean) * 10.0).round() / 10.0);
+    let sign = latest.signum();
+    let streak = if latest == 0.0 {
+        0
+    } else {
+        window
+            .iter()
+            .rev()
+            .take_while(|v| v.is_some_and(|v| v != 0.0 && v.signum() == sign))
+            .count()
+    };
+    let window_extreme = latest != 0.0
+        && known
+            .iter()
+            .filter(|v| v.signum() == sign)
+            .all(|v| v.abs() <= latest.abs());
+    Ok(Investor {
+        label,
+        group,
+        latest,
+        scale,
+        streak,
+        window_extreme,
+        window: rows.len(),
+    })
+}
+
+/// `2026-10-23` → `10월 23일`.
+fn day_words(date: &str) -> String {
+    match (date.get(5..7), date.get(8..10)) {
+        (Some(m), Some(d)) => format!(
+            "{}월 {}일",
+            m.trim_start_matches('0'),
+            d.trim_start_matches('0')
+        ),
+        _ => date.to_string(),
+    }
+}
+
+/// One board's reading line: who bought and sold, the largest actor's size against its 20
+/// sessions, and who took the other side — every number from the producer's rows.
+fn board_reading(board: &Value) -> Value {
+    let name = board
+        .get("board")
+        .and_then(Value::as_str)
+        .unwrap_or("보드")
+        .to_string();
+    let rows: Vec<Value> = board
+        .get("rows")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let date = rows
+        .last()
+        .and_then(|row| row.get("date"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let mut readings = Vec::new();
+    for (group, label) in READING_GROUPS {
+        match investor_reading(&rows, group, label) {
+            Ok(reading) => readings.push(reading),
+            Err(why) => {
+                let reason = blank::unjudgeable(
+                    format!("{name} 수급 해석 없음 — {why}"),
+                    "market_investor_flow.v1 boards[].rows",
+                    "값 없음",
+                );
+                let session = if date.is_empty() {
+                    Value::Null
+                } else {
+                    json!(date)
+                };
+                let mut out = json!({
+                    "board": name, "session": session, "text": null, "investors": null,
+                });
+                blank::reason_nulls(&mut out, |_| reason.clone());
+                return out;
+            }
+        }
+    }
+    let side = |r: &Investor| {
+        if r.latest > 0.0 {
+            "순매수"
+        } else if r.latest < 0.0 {
+            "순매도"
+        } else {
+            "순매수 0"
+        }
+    };
+    let lead = readings
+        .iter()
+        .max_by(|a, b| a.latest.abs().total_cmp(&b.latest.abs()))
+        .map(|r| r.group);
+    let parts: Vec<String> = readings
+        .iter()
+        .map(|r| {
+            let mut words = format!("{} {} {}", r.label, eok(r.latest), side(r));
+            if Some(r.group) == lead {
+                let mut detail = Vec::new();
+                if let Some(scale) = r.scale {
+                    detail.push(format!("{}세션 하루 평균 규모의 {scale:.1}배", r.window));
+                }
+                if r.streak >= 2 {
+                    detail.push(format!("{}세션 연속", r.streak));
+                }
+                if r.window_extreme && r.window >= 2 {
+                    detail.push(format!("{}세션 중 가장 큰 {}", r.window, side(r)));
+                }
+                if !detail.is_empty() {
+                    words.push_str(&format!("({})", detail.join(" · ")));
+                }
+            }
+            words
+        })
+        .collect();
+    let seller = readings
+        .iter()
+        .filter(|r| r.latest < 0.0)
+        .min_by(|a, b| a.latest.total_cmp(&b.latest));
+    let buyer = readings
+        .iter()
+        .filter(|r| r.latest > 0.0)
+        .max_by(|a, b| a.latest.total_cmp(&b.latest));
+    let close = match (seller, buyer) {
+        (Some(s), Some(b)) if s.latest.abs() >= b.latest.abs() => {
+            format!("{} 매도를 {}이 받음", s.label, b.label)
+        }
+        (Some(s), Some(b)) => format!("{} 매수에 {}이 물량을 내줌", b.label, s.label),
+        (None, Some(_)) => "세 주체 모두 순매수".to_string(),
+        (Some(_), None) => "세 주체 모두 순매도".to_string(),
+        (None, None) => "세 주체 모두 순매수 0".to_string(),
+    };
+    let text = format!(
+        "{name} {} — {} — {close}",
+        day_words(&date),
+        parts.join(" · ")
+    );
+    let investors: Vec<Value> = readings
+        .iter()
+        .map(|r| {
+            let mut row = json!({
+                "group": r.group,
+                "net_value": r.latest,
+                "scale_vs_window": r.scale,
+                "streak": r.streak,
+                "window_extreme": r.window_extreme,
+                "window_sessions": r.window,
+            });
+            blank::reason_nulls(&mut row, |_| {
+                blank::unjudgeable(
+                    format!(
+                        "{name} {} 창 안에 이 투자자 금액이 빈 행이 있음 — 규모를 비교하지 않음",
+                        r.label
+                    ),
+                    "market_investor_flow.v1 boards[].rows",
+                    "값 없음",
+                )
+            });
+            row
+        })
+        .collect();
+    json!({"board": name, "session": date, "text": text, "investors": investors})
+}
+
+/// The `investor_market.reading` block: one line per board ([`FLOW_READING_RULE`]), only over a
+/// read document whose amount unit is the TR's (million won) — else `null` and why.
+fn market_reading(market: &Value) -> (Value, Option<Value>) {
+    if market.get("status").and_then(Value::as_str) != Some("OK") {
+        let why = text_of_reason(market.get("blank_reason"))
+            .unwrap_or_else(|| KR_MARKET_MISSING.to_string());
+        return (
+            Value::Null,
+            Some(blank::unjudgeable(
+                format!("시장 투자자 수급 해석 없음 — {why}"),
+                "market_investor_flow.v1",
+                "문서 없음",
+            )),
+        );
+    }
+    if market.get("value_unit").and_then(Value::as_str) != Some(MARKET_FLOW_VALUE_UNIT) {
+        let why = text_of_reason(market.get("value_unit_blank_reason"))
+            .unwrap_or_else(|| "금액 단위 없음".to_string());
+        return (
+            Value::Null,
+            Some(blank::unjudgeable(
+                format!("금액 단위를 정하지 못해 수급 해석을 쓰지 않음 — {why}"),
+                "market_investor_flow.v1 value_unit",
+                "단위 대조 불가",
+            )),
+        );
+    }
+    let boards: Vec<Value> = market
+        .get("boards")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(board_reading)
+        .collect();
+    (
+        json!({
+            "rule": FLOW_READING_RULE,
+            "rule_text": FLOW_READING_TEXT,
+            "authority": "EXPLANATION_ONLY",
+            "boards": boards,
+        }),
+        None,
+    )
+}
+
 /// A reason's sentence — a string, or a reason object's `text`.
 fn text_of_reason(reason: Option<&Value>) -> Option<String> {
     match reason? {
@@ -663,7 +968,12 @@ impl RefFiles {
         let Some(data) = output.data.as_object_mut() else {
             return;
         };
-        let market = Self::block(&self.kr_market, KR_MARKET_MISSING);
+        let mut market = Self::block(&self.kr_market, KR_MARKET_MISSING);
+        let (reading, reading_why) = market_reading(&market);
+        market["reading"] = reading;
+        if let Some(why) = reading_why {
+            market["reading_blank_reason"] = why;
+        }
         if let Some(boards) = data
             .get_mut("flows")
             .and_then(|flows| flows.get_mut("boards"))
@@ -1482,6 +1792,69 @@ pub fn instrument_extras(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn flow_rows() -> Vec<Value> {
+        let mut rows: Vec<Value> = (1..=18)
+            .map(|day| {
+                json!({"date": format!("2026-09-{day:02}"), "foreign_net_value": 5_000.0,
+                       "institution_net_value": 1_000.0, "individual_net_value": -1_000.0})
+            })
+            .collect();
+        rows.push(json!({"date": "2026-10-22", "foreign_net_value": -20_000.0,
+                         "institution_net_value": 1_000.0, "individual_net_value": -1_000.0}));
+        rows.push(
+            json!({"date": "2026-10-23", "foreign_net_value": -971_662.0,
+                         "institution_net_value": 867_704.0, "individual_net_value": 32_302.0}),
+        );
+        rows
+    }
+
+    /// 정민님 2026-10-25: 수급도 해석 — who bought and sold, the size against 20 sessions.
+    #[test]
+    fn the_flow_reading_names_the_sides_and_the_size_against_twenty_sessions() {
+        let market = json!({"status": "OK", "value_unit": MARKET_FLOW_VALUE_UNIT,
+                            "boards": [{"board": "KOSPI", "rows": flow_rows()}]});
+        let (reading, why) = market_reading(&market);
+        assert!(why.is_none());
+        assert_eq!(reading["rule"], FLOW_READING_RULE);
+        let board = &reading["boards"][0];
+        // |−971,662| ÷ ((18 × 5,000 + 20,000 + 971,662) ÷ 20) = 17.97
+        assert_eq!(board["investors"][0]["scale_vs_window"], json!(18.0));
+        assert_eq!(board["investors"][0]["streak"], 2);
+        assert_eq!(board["investors"][0]["window_extreme"], true);
+        assert_eq!(
+            board["text"],
+            "KOSPI 10월 23일 — 외국인 −9,717억 순매도(20세션 하루 평균 규모의 18.0배 · 2세션 연속 · 20세션 중 가장 큰 순매도) · 기관 +8,677억 순매수 · 개인 +323억 순매수 — 외국인 매도를 기관이 받음"
+        );
+    }
+
+    #[test]
+    fn no_flow_reading_without_the_trs_amount_unit_or_an_amount() {
+        let market = json!({"status": "OK", "value_unit": "KIS_TR_PBMN",
+                            "value_unit_blank_reason": "단위 대조 전", "boards": []});
+        let (reading, why) = market_reading(&market);
+        assert!(reading.is_null());
+        assert!(why.unwrap()["text"].as_str().unwrap().contains("금액 단위"));
+        let mut rows = flow_rows();
+        rows[19]["institution_net_value"] = Value::Null;
+        let board = board_reading(&json!({"board": "KOSDAQ", "rows": rows}));
+        assert!(board["text"].is_null());
+        assert!(
+            board["text_blank_reason"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("기관 순매수 금액 없음")
+        );
+    }
+
+    #[test]
+    fn million_won_amounts_read_as_eok_and_jo() {
+        assert_eq!(eok(-971_662.0), "−9,717억");
+        assert_eq!(eok(-2_714_000.0), "−2.71조");
+        assert_eq!(eok(25.0), "+0.25억");
+        assert_eq!(eok(-200.0), "−2억");
+        assert_eq!(eok(0.0), "0억");
+    }
 
     #[test]
     fn a_dictionary_row_without_any_name_is_left_out() {

@@ -2,7 +2,7 @@
  * 캘린더 행 표시(순수 함수) — 받은 필드를 이름표·값 문구로 옮기기만 한다(단위 환산·판정 없음).
  */
 import type { CalendarRow } from '../../data/briefing';
-import { say, type Domain } from '../../glossary';
+import { say, term, type Domain } from '../../glossary';
 import { cellReason, reasonOf } from '../../data/reason';
 import { jsonText } from './view';
 
@@ -15,9 +15,21 @@ export function kstHm(iso: string): string {
   return `${pick('hour')}:${pick('minute')}`;
 }
 
-/** 일정 이름 — 제목 → 이름표 → 코드 → id(있는 첫 값). */
+/**
+ * 일정 이름 — 제목 → 이름표 → 지표 코드의 사전 이름(macroIndicator — 설명 앞 이름만, 2026-10-25 화면에 DURABLE_GOODS 같은 코드가 보이던 것)
+ * → 코드 → id(있는 첫 값).
+ */
 export function calendarTitle(row: CalendarRow): string {
-  return row.title ?? row.label ?? row.code ?? row.id;
+  // 미국 인구조사국 행은 제목 칸에 지표 코드를 그대로 싣는다(title = code = "DURABLE_GOODS", 10-25 실측) — 그때는 사전 이름으로.
+  const titleIsCode = row.title !== null && row.title === row.code;
+  if (row.title && !titleIsCode) return row.title;
+  if (row.label) return row.label;
+  if (row.code) {
+    const t = term('macroIndicator', row.code);
+    if (t?.known) return t.text.split(' — ')[0];
+    return row.code;
+  }
+  return row.id;
 }
 
 /** 값 + 단위(값·단위 모두 원문). 값이 없으면 null. */

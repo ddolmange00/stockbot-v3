@@ -40,6 +40,7 @@
   import StopLadder from '../../pages/auto/StopLadder.svelte';
 
   import { managementLines } from '../../pages/analysis/management';
+  import { scopeName } from '../../pages/analysis/setups';
   import { overlays, type OverlayContent, type OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
 
@@ -153,7 +154,7 @@
     </header>
     {#if c.scenario}
       {@const s = c.scenario}
-      <h3>셋업 <span class="mono dim">{s.scenario_id} · 개정 {s.revision}</span></h3>
+      <h3>셋업 <span class="dim" use:tip={s.scenario_id}>{scopeName(c.structural_scope) ?? say('strategy', c.strategy_id, '셋업 이름을 용어집에서 찾지 못함')} · 개정 {s.revision}</span></h3>
       <dl class="kv">
         {#if c.current}
           {@const cur = markCell(c.current, now.ms)}

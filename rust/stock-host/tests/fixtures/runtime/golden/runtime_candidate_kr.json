@@ -5,15 +5,13 @@
       "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
       "created_at": "2023-11-14T16:13:20.000000Z",
       "current": {
-        "age_sec": null,
-        "as_of": null,
-        "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
-        "price": null,
-        "published_at": null,
-        "quality": null,
-        "source": null,
-        "stale": null,
-        "status": "MISSING"
+        "age_sec": 3.0,
+        "as_of": "2023-11-14T22:13:18.000000Z",
+        "blank_reason": null,
+        "price": "1020",
+        "source": "LIVE_QUOTE",
+        "stale": false,
+        "status": "LIVE"
       },
       "decision": null,
       "decision_blank_reason": {
@@ -22,11 +20,23 @@
       },
       "discovery_axis": "STRUCTURAL",
       "distance": {
-        "basis": null,
-        "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
-        "entry": null,
-        "stop": null,
-        "target": null
+        "basis": "LEVEL_MINUS_MARK_BP_OF_MARK",
+        "blank_reason": null,
+        "entry": {
+          "distance": "30",
+          "distance_bp": 294,
+          "price": "1050"
+        },
+        "stop": {
+          "distance": "-40",
+          "distance_bp": -393,
+          "price": "980"
+        },
+        "target": {
+          "distance": "130",
+          "distance_bp": 1274,
+          "price": "1150"
+        }
       },
       "ended_at": null,
       "ended_at_blank_reason": {
@@ -94,7 +104,7 @@
       "terminal_reason": null
     },
     "candidate_grade": {
-      "blank_reason": "러너 후보 등급 문서(시나리오 평가)는 러너 기록 세대 29부터 저장하지 않음 — 등급·점수는 러너 일일 후보 기록의 점수 카드",
+      "blank_reason": "러너 일일 후보 기록의 최근 세션에 이 후보의 카드가 없음 — 아직 카드를 매기지 않음(러너는 카드 등급으로 진입을 받음)",
       "cause": null,
       "grade": null
     },

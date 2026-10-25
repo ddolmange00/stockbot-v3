@@ -26,9 +26,17 @@
 //! | `APPLIED` | a lot command the runtime applied without an order (§9-3 `STOP_RAISE` → `HUMAN_STOP_RAISED`; `TP_LINE` → `HUMAN_TP_MOVED` / `TP_RETIRED` — cause = `<from>-><to>` in raw prices, `-` = no line, de 38b23f63c · ad3a37ca5), with `moved {from, to}` as decimals at the order account's market price scale (`null` for `-`) |
 //! | `WAITING` | not resolved: the runner holds the order back for a brake that clears by itself (`human_handoff_waits`, de 930777669 — a statement of now, gone in the transaction that resolves the handoff) — `cause` the brake, `code` what it resolves under if its time runs out still waiting, `since` / `updated_at` |
 //!
-//! An issued person's add carries no `risk_budget` since runtime generation 29: its 1R before and
-//! after were the numbers of its `ENTRY_PM_INTENT` decision link, and the generation keeps no
-//! decision tape (FIX-1025 B7).
+//! An issued person's add (`pm:<lot>:<cause>:<ns>`) carries `risk_budget {from, to, requested,
+//! settled}`: `from` and the requested `to` are its `ENTRY_PM_INTENT` item's `risk_budget_from` /
+//! `risk_budget_to` (de f29b8c378, owner-decision 9 — the add raises the lot's 1R), each at its own
+//! scale, read off the execution plan the runner handed over with the order
+//! (`execution_intents.request_json` `$.plan.decision.entry_pm_intent` — the decision prefix every
+//! plan carries; generation 29 keeps no decision tape, FIX-1025 B7). The add raises it only for
+//! what it bought (de 8d380f734), so `to` is the lot's latest `RISK_BUDGET_SETTLED` record of that
+//! add (`manage_hold_record`, cause `HUMAN_ADD`, detail `intent_id` = the add's intent — de
+//! 8ae0e5da4 — and `text` = `<from>-><to>` raw at that scale, `settled: true`) when there is one,
+//! else the requested one. Absent when the plan states none — or no longer holds the intent (a
+//! closed lot's intents are pruned with it).
 //!
 //! An order's `refusal` is its head as the runner reads it; `refusal_detail` is the venue's own
 //! code under that head when the desk words one (`composition::manage::REFUSAL_DETAIL_CODES` — the
@@ -151,6 +159,9 @@ enum Found {
     NoHandoff,
 }
 
+/// A `human_handoff_resolutions` row: resolution, cause, resolved at, code, lot.
+type Resolution = (String, String, i64, Option<String>, Option<String>);
+
 fn read_handoff(
     conn: &Connection,
     command_id: &str,
@@ -164,18 +175,18 @@ fn read_handoff(
         |r| r.get(0),
     )?;
     let sql = if has_code > 0 {
-        "SELECT resolution, cause, resolved_at_ns, code FROM human_handoff_resolutions \
+        "SELECT resolution, cause, resolved_at_ns, code, position_id FROM human_handoff_resolutions \
          WHERE command_id = ?1"
     } else {
-        "SELECT resolution, cause, resolved_at_ns, NULL FROM human_handoff_resolutions \
+        "SELECT resolution, cause, resolved_at_ns, NULL, position_id FROM human_handoff_resolutions \
          WHERE command_id = ?1"
     };
-    let row: Option<(String, String, i64, Option<String>)> = conn
+    let row: Option<Resolution> = conn
         .query_row(sql, params![command_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })
         .optional()?;
-    let Some((resolution, cause, resolved_at_ns, code)) = row else {
+    let Some((resolution, cause, resolved_at_ns, code, position_id)) = row else {
         let handed: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM human_execution_handoffs WHERE command_id = ?1)",
             params![command_id],
@@ -267,6 +278,22 @@ fn read_handoff(
             }
         }
     }
+    // A person's add raises the lot's 1R: "위험 예산 X → Y" from its PM intent's numbers.
+    if resolution == "ISSUED" && cause.starts_with("pm:") {
+        match risk_budget(conn, &cause, position_id.as_deref(), resolved_at_ns) {
+            Ok(Some(budget)) => block["risk_budget"] = budget,
+            Ok(None) => {}
+            Err(error) => {
+                block["risk_budget"] = Value::Null;
+                block["risk_budget_blank_reason"] = blank::error(
+                    "추가 매수의 위험 예산 기록을 읽지 못함",
+                    "runtime.sqlite execution_intents request_json",
+                    &error.to_string(),
+                    None,
+                );
+            }
+        }
+    }
     // A SELL the venue did not send for a BUY it must not cancel (safety audit #6 LOW-2): the
     // account's BUYs on the pair now, as the runtime holds them — the one the owner cancels.
     if let (Some(o), Some((_, Some(detail)))) = (&order, &refusal)
@@ -285,6 +312,72 @@ fn read_handoff(
         fields.remove("order_blank_reason");
     }
     Ok(Found::Resolved(block))
+}
+
+/// The 1R move of a person's add `intent_id` on lot `position_id` (module doc): its
+/// `ENTRY_PM_INTENT` item's numbers in the plan the runner handed over, the requested `to`
+/// replaced by that add's `RISK_BUDGET_SETTLED` record on the lot (matched by its `intent_id`;
+/// `resolved_at_ns` bounds it to after the add resolved); `None` without the item or its two
+/// numbers.
+fn risk_budget(
+    conn: &Connection,
+    intent_id: &str,
+    position_id: Option<&str>,
+    resolved_at_ns: i64,
+) -> rusqlite::Result<Option<Value>> {
+    let item: Option<String> = conn
+        .query_row(
+            "SELECT json_extract(request_json, '$.plan.decision.entry_pm_intent') \
+             FROM execution_intents WHERE intent_id = ?1",
+            params![intent_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(item) = item.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
+        return Ok(None);
+    };
+    let value = |label: &str| -> Option<(i64, i64)> {
+        let n = item["numeric"]
+            .as_array()?
+            .iter()
+            .find(|n| n["label"] == label)?;
+        let raw = n["raw"]
+            .as_i64()
+            .or_else(|| n["raw"].as_str().and_then(|text| text.parse().ok()))?;
+        Some((raw, n["scale"].as_i64()?))
+    };
+    let (Some((from, scale)), Some((requested, _))) =
+        (value("risk_budget_from"), value("risk_budget_to"))
+    else {
+        return Ok(None);
+    };
+    // The add ended with shares unbought: management gave their risk back (de 8d380f734).
+    let settled: Option<String> = match position_id {
+        Some(position_id) => conn
+            .query_row(
+                "SELECT detail_json FROM manage_hold_record WHERE position_id = ?1 \
+                 AND reason = 'RISK_BUDGET_SETTLED' AND cause = 'HUMAN_ADD' AND decided_at_ns >= ?2 \
+                 AND json_extract(detail_json, '$.intent_id') = ?3 \
+                 ORDER BY decided_at_ns DESC, ordinal DESC LIMIT 1",
+                params![position_id, resolved_at_ns, intent_id],
+                |r| r.get(0),
+            )
+            .optional()?,
+        None => None,
+    };
+    let settled_to = settled
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|detail| {
+            let text = detail["text"].as_str()?.to_string();
+            text.split_once("->")?.1.trim().parse::<i64>().ok()
+        });
+    Ok(Some(json!({
+        "from": read::decimal(from, scale),
+        "to": read::decimal(settled_to.unwrap_or(requested), scale),
+        "requested": read::decimal(requested, scale),
+        "settled": settled_to.is_some(),
+    })))
 }
 
 /// The `WAITING` reading of a handed-off command the runner holds back (module doc): its brake
@@ -559,7 +652,10 @@ mod tests {
             "CREATE TABLE human_execution_handoffs (command_id TEXT PRIMARY KEY);
              CREATE TABLE human_handoff_resolutions (command_id TEXT PRIMARY KEY, account_id TEXT,
                position_id TEXT, resolution TEXT, cause TEXT, resolved_at_ns INTEGER{});
-             CREATE TABLE execution_intents (intent_id TEXT PRIMARY KEY, record_json TEXT);
+             CREATE TABLE execution_intents (intent_id TEXT PRIMARY KEY, record_json TEXT,
+               request_json TEXT);
+             CREATE TABLE manage_hold_record (position_id TEXT, decided_at_ns INTEGER, ordinal INTEGER,
+               cause TEXT, reason TEXT, detail_json TEXT);
              CREATE TABLE execution_events (causal_seq INTEGER PRIMARY KEY AUTOINCREMENT,
                intent_id TEXT, event_json TEXT);
              PRAGMA user_version = {};",
@@ -701,8 +797,17 @@ mod tests {
             Some("HUMAN_TP_MOVED"),
         );
         resolve(&conn, "desk-r", "APPLIED", "1234500->-", Some("TP_RETIRED"));
-        // A person's add: no 1R move since generation 29 (no decision tape).
+        // A person's add (de f29b8c378): the plan handed over with it states the lot's 1R before
+        // and after on its PM intent item.
         intent_row(&conn, &order("pm:KR-LIVE-1:L-1:HUMAN_ADD:1"), &[]);
+        conn.execute(
+            "UPDATE execution_intents SET request_json = ?2 WHERE intent_id = ?1",
+            params![
+                "pm:KR-LIVE-1:L-1:HUMAN_ADD:1",
+                r#"{"plan":{"decision":{"entry_pm_intent":{"numeric":[{"label":"human_add_qty","raw":3,"scale":0},{"label":"risk_budget_from","raw":10000,"scale":0},{"label":"risk_budget_to","raw":18000,"scale":0}]}}}}"#
+            ],
+        )
+        .unwrap();
         resolve(
             &conn,
             "desk-add",
@@ -751,7 +856,38 @@ mod tests {
             json!({"from": "123.4500", "to": "125.0000"})
         );
         let (added, _) = reader.handoff("desk-add", false, false, Some(0));
-        assert!(added.get("risk_budget").is_none(), "{added}");
+        assert_eq!(
+            added["risk_budget"],
+            json!({"from": "10000", "to": "18000", "requested": "18000", "settled": false}),
+            "{added}"
+        );
+        // de 8d380f734: its order ended with shares unbought — the 1R settles lower; a later add's
+        // settle on the same lot is not this add's (de 8ae0e5da4: matched by intent_id).
+        Connection::open(dir.join(read::RUNTIME_DB))
+            .unwrap()
+            .execute(
+                "INSERT INTO manage_hold_record VALUES ('#KR-LIVE-1', 1800000000000000001, 0, \
+                 'HUMAN_ADD', 'RISK_BUDGET_SETTLED', \
+                 '{\"intent_id\":\"pm:KR-LIVE-1:L-1:HUMAN_ADD:1\",\"text\":\"18000->13200\"}'), \
+                 ('#KR-LIVE-1', 1800000000000000009, 0, 'HUMAN_ADD', 'RISK_BUDGET_SETTLED', \
+                 '{\"intent_id\":\"pm:KR-LIVE-1:L-1:HUMAN_ADD:2\",\"text\":\"30000->25000\"}')",
+                [],
+            )
+            .unwrap();
+        let (settled, _) = HandoffReader::open(&dir).handoff("desk-add", false, false, Some(0));
+        assert_eq!(
+            settled["risk_budget"],
+            json!({"from": "10000", "to": "13200", "requested": "18000", "settled": true}),
+            "{settled}"
+        );
+        // An issued entry (not a pm intent) carries none.
+        assert!(
+            reader
+                .handoff("desk-a", true, false, None)
+                .0
+                .get("risk_budget")
+                .is_none()
+        );
         // Retired: the line it had, none after.
         let (retired, _) = reader.handoff("desk-r", false, false, Some(4));
         assert_eq!(

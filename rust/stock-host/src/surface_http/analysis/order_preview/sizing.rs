@@ -56,11 +56,11 @@ pub const SELLABLE_UNKNOWN: &str = "SELLABLE_UNKNOWN";
 pub const NO_STOP_LINE: &str = "NO_STOP_LINE";
 /// `RISK_R`: the stop line is not below the limit — no loss per share to size on.
 pub const STOP_NOT_BELOW_PRICE: &str = "STOP_NOT_BELOW_PRICE";
-/// `RISK_R`: the account's NAV (the runner's capital base) cannot be read — no 1R.
+/// `RISK_R`: the account's NAV (the broker's 총평가금액, execd's balance answer) cannot be read —
+/// no 1R.
 pub const NAV_UNKNOWN: &str = "NAV_UNKNOWN";
-/// `RISK_R`: the runner's NAV of the account was published longer ago than the runner display's
-/// rule (`runtime::display::PUBLICATION_STALE_AFTER_NS`) — no current 1R to size on (lead
-/// decision ② 2026-10-18).
+/// `RISK_R`: the broker's NAV of the account does not pass execd's use rule (its answer is too
+/// old) — no current 1R to size on (lead decision ② 2026-10-18).
 pub const NAV_STALE: &str = "NAV_STALE";
 /// `RISK_R` is a `BUY`'s basis: a sell is asked in shares, an amount or a share of the sellable.
 pub const DESK_RISK_R_BUY_ONLY: &str = "DESK_RISK_R_BUY_ONLY";

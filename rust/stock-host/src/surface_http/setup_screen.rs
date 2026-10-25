@@ -1301,7 +1301,7 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
             rows.iter().filter_map(|row| row.symbol.clone()).collect();
         quotes(
             store,
-            market.code(),
+            (market.code(), None),
             &symbols,
             now_ns,
             &mut files,

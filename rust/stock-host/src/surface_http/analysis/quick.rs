@@ -186,7 +186,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
     let stored = layered.stored;
     let (chart_data, chart_files) = chart::read(store.instrument(), inst, MINI_BARS)?;
     parts.mark("chart");
-    let (bot_data, bot_files) = bot::read(store.runtime_config(), &names, inst, now_us)?;
+    let (bot_data, bot_files) = bot::read_with(store.runtime_config(), &names, inst, now_us, Some(store.instrument()))?;
     parts.mark("bot");
     let (name, name_reason) = overview::dictionary_name(&names, inst);
     let (rel, rel_reason, atlas_files) = related(&store.atlas(), inst);

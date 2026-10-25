@@ -28,9 +28,10 @@ describe('ui.alert_feed.v1 가드', () => {
     const d = parseAlertFeed(raw('alertFeedKr')).data;
     expect(d.market).toBe('KR');
     expect(d.fold_window_sec).toBe(600);
-    // ② 에 보유 005930 뉴스 판정(첫 판정 악재) · ④ 셋 = 열린 후보 000660 의 공시(끔) · 관심 목록(C10)만으로 들어온 035720 의 공시와 뉴스 판정(중립 → 악재).
-    // 러너 기록 세대 29부터 결정 테이프 · 후보 무장 기록이 없어 ② 1차 익절 · ③ 무장 줄은 원천이 없다.
-    expect(d.groups.map((g) => g.tier)).toEqual([1, 1, 2, 2, 2, 3, 4, 4, 4]);
+    // ② 여덟 = 보유 005930 의 감축 매도 체결 · 악재 공시 대응 · 불타기 주문 · 뉴스 판정(첫 판정 악재) · 본절 손절 이동 · TP1 절반 손절선 · 악재 공시 · 실적 하루 전.
+    // ③ 둘 = 후보 탈락 · 워치에 오름(000660). ④ 셋 = 열린 후보 000660 의 공시(끔) · 관심 목록(C10)만으로 들어온 035720 의 공시와 뉴스 판정(중립 → 악재).
+    // 러너가 무장 시각을 기록하지 않아 ③ 무장 · 승급 줄은 원천이 없다(공백 줄).
+    expect(d.groups.map((g) => g.tier)).toEqual([1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 4, 4, 4]);
     const fills = d.groups.find((g) => g.kind === 'PROTECTIVE_SELL_FILLED');
     expect(fills?.count).toBeGreaterThanOrEqual(2);
     const at = fills?.members.map((m) => m.at ?? '') ?? [];
@@ -42,14 +43,25 @@ describe('ui.alert_feed.v1 가드', () => {
     expect(placed?.observed_at).toBeNull();
     expect(placed?.why.observed_at).toContain('관측 시각 없음');
     expect(placed?.link.drawer).toBe('runtimePosition');
-    for (const kind of ['ADVERSE_FILING', 'EARNINGS_D1', 'CANDIDATE_DROPPED', 'FILING'] as const) {
+    for (const kind of [
+      'TP1_HALF_STOP_SET',
+      'BREAKEVEN_MOVE',
+      'PYRAMID_ADD',
+      'ADVERSE_ACTION',
+      'ADVERSE_FILING',
+      'EARNINGS_D1',
+      'CANDIDATE_DROPPED',
+      'LIST_WATCH_ADDED',
+      'FILING',
+    ] as const) {
       expect(d.groups.some((g) => g.kind === kind), kind).toBe(true);
     }
-    for (const kind of ['TP1_HALF_STOP_SET', 'CANDIDATE_ARMED'] as const) {
+    for (const kind of ['CANDIDATE_ARMED', 'LIST_PROMOTED'] as const) {
       expect(d.groups.some((g) => g.kind === kind), kind).toBe(false);
     }
-    // 관측 기록 없음(그래서 잡주 거르개 판정 건강 기록도 없음) · 매수 1호가를 모르는 보유(손절선 근처 상태 그대로) · 뉴스 수집이 없는 후보 000660(이름 줄) — 원인 줄로.
-    expect(sourceLines([d]).map((s) => s.name)).toEqual(['runner_observations', 'junk_filter', 'sell_slots', 'company_news']);
+    expect(d.gaps.some((g) => g.code === 'ARM_INSTANT')).toBe(true);
+    // 거래소 달력이 없는 배포(세션 마감에 워치로 돌아간 이동은 못 읽음) · 관측 기록 없음(그래서 잡주 거르개 판정 건강 기록도 없음) · 매수 1호가를 모르는 보유(손절선 근처 상태 그대로) · 뉴스 수집이 없는 후보 000660(이름 줄) — 원인 줄로.
+    expect(sourceLines([d]).map((s) => s.name)).toEqual(['candidate_lists', 'runner_observations', 'junk_filter', 'sell_slots', 'company_news']);
   });
 
   it('C11 — 꺼 둔 ④ 묶음은 빠지지 않고 표시 · 집계된다, ①② 는 꺼지지 않는다', () => {
@@ -65,11 +77,11 @@ describe('ui.alert_feed.v1 가드', () => {
     expect(unseenCount(muted, '1970-01-01T00:00:00.000000Z')).toBe(0);
   });
 
-  it('미장 견본 = ③④ 줄(실행 경로가 없어 ① 없음, 세대 29부터 결정 테이프가 없어 ② 1차 익절 · ③ 무장 없음) · 실적 일정 원천 없음은 공백 줄', () => {
+  it('미장 견본 = ②③④ 줄(실행 경로가 없어 ① 없음 — ② 는 관리 기록 · 로트 메모, 국장과 같은 깊이) · 실적 일정 원천 없음은 공백 줄', () => {
     const d = parseAlertFeed(raw('alertFeedUs')).data;
-    expect(d.groups.map((g) => g.kind)).toEqual(['CANDIDATE_DROPPED', 'FILING']);
+    expect(d.groups.map((g) => g.kind)).toEqual(['BREAKEVEN_MOVE', 'TP1_HALF_STOP_SET', 'CANDIDATE_DROPPED', 'LIST_WATCH_ADDED', 'FILING']);
     expect(d.counts.HOLDING_PROTECTION.groups).toBe(0);
-    expect(d.counts.HOLDING_EVENT.groups).toBe(0);
+    expect(d.counts.HOLDING_EVENT.groups).toBe(2);
     expect(d.gaps.some((g) => g.code === 'US_EARNINGS_SOURCE')).toBe(true);
   });
 
@@ -103,8 +115,9 @@ describe('그리기 보조(판정 없음)', () => {
     expect(merged.map((g) => g.tier)).toEqual([...merged.map((g) => g.tier)].sort((a, b) => a - b));
     const totals = tierTotals([kr, us]);
     for (const t of ALERT_TIERS) expect(totals[t], t).toBe(kr.counts[t].groups + us.counts[t].groups);
-    // ② = 국장 보유 005930 의 뉴스 판정(첫 판정 악재) · 악재 공시 · 실적 하루 전 · ③ = 두 시장 후보 탈락 하나씩 · ④ = 국장 공시 둘 · 국장 뉴스 판정 하나(035720 중립 → 악재) · 미장 공시 하나.
-    expect(totals).toEqual({ HOLDING_PROTECTION: 2, HOLDING_EVENT: 3, CANDIDATE: 2, INTEREST: 4 });
+    // ② = 국장 여덟(감축 체결 · 악재 공시 대응 · 불타기 · 뉴스 판정 · 본절 · TP1 절반 손절선 · 악재 공시 · 실적 하루 전) · 미장 둘(본절 · TP1 절반 손절선)
+    // ③ = 두 시장 후보 탈락 · 워치에 오름 하나씩 · ④ = 국장 공시 둘 · 국장 뉴스 판정 하나(035720 중립 → 악재) · 미장 공시 하나.
+    expect(totals).toEqual({ HOLDING_PROTECTION: 2, HOLDING_EVENT: 10, CANDIDATE: 4, INTEREST: 4 });
   });
 
   it('종 숫자 = 마지막으로 본 시각 뒤의 묶음 — 기준점이 없으면 0(부팅 때 울리지 않음)', () => {
@@ -117,7 +130,7 @@ describe('그리기 보조(판정 없음)', () => {
     const seen = before.sort().at(-1) ?? null;
     expect(unseenCount(merged, seen)).toBe(merged.filter((g) => !g.muted && g.last_at !== null && seen !== null && g.last_at > seen).length);
     expect(unseenCount(merged, seen)).toBeGreaterThan(0);
-    expect(merged.filter(notifies).map((g) => g.tier_code)).toEqual(['HOLDING_PROTECTION', 'HOLDING_PROTECTION', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT']);
+    expect(merged.filter(notifies).map((g) => g.tier_code)).toEqual([...Array(2).fill('HOLDING_PROTECTION'), ...Array(10).fill('HOLDING_EVENT')]);
   });
 
   it('보유 종목 뉴스 판정은 악재로 바뀐 때만 브라우저 알림 — 호재 · 중립으로의 변화는 목록에만', () => {
@@ -139,14 +152,15 @@ describe('그리기 보조(판정 없음)', () => {
       'ORDER_SUBMITTED',
       'FILL_OCCURRED',
       'PM_DECISION',
-      'CANDIDATE_DECISION',
+      'SCENARIO_READY',
+      'SESSION_CLOSE',
+      'LOT_NOTE',
       'CANDIDATE_CLOSED',
       'RUNNER_TICK',
       'LOT_ACTION_APPLIED',
       'FILING_LISTED',
       'FILING_ACCEPTED',
       'SCHEDULE_DAY',
-      'LIST_PUBLISHED',
       'NEWS_READ',
       'FEED_READ',
     ]) {

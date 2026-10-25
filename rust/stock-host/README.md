@@ -1549,9 +1549,10 @@ plan). Preflight check 12 holds an intent to the revision of each lot it trades
 An order is priced from its submission instant (the `Submitted` event's). The
 three-arm result is priced once, when the venue's answer seals the order, on
 the order's life on the tape (last touch before the submission → last fill,
-deadline, or the cancel instant), and written in the transaction of the event
-that seals it; `HostService::reconcile_venue` carries it for an order a
-reconcile seals after a restart. The table shape is unchanged. The runtime's
+deadline, or the cancel instant), and held by the venue's process only:
+execution generation 10 keeps no three-arm row (FIX-1025 B7), so a restart
+re-derives the triple of an order it restores and a reconcile seals the order
+with none written. The runtime's
 `open_positions.state_revision` counts the same fills per lot, so a manage exit
 decided on it meets the venue's figure.
 

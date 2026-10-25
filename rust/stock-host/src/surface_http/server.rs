@@ -643,18 +643,19 @@ async fn runtime_auto(
     headers: HeaderMap,
 ) -> Response {
     if names_account(&query) {
-        return runtime_read(
+        return runtime_read_with(
             state,
             query,
             headers,
             runtime::RUNTIME_AUTO,
-            |config, names, pairs, now| {
+            |store, pairs, now| {
                 runtime::auto_named(
-                    config,
-                    names,
+                    store.runtime_config(),
+                    &store.names(),
                     last(pairs, "market"),
                     last(pairs, "account"),
                     now,
+                    Some(store.instrument()),
                 )
             },
         )
@@ -672,18 +673,19 @@ async fn runtime_account(
     headers: HeaderMap,
 ) -> Response {
     if names_account(&query) {
-        return runtime_read(
+        return runtime_read_with(
             state,
             query,
             headers,
             runtime::RUNTIME_ACCOUNT,
-            |config, names, pairs, now| {
+            |store, pairs, now| {
                 runtime::account_named(
-                    config,
-                    names,
+                    store.runtime_config(),
+                    &store.names(),
                     last(pairs, "market"),
                     last(pairs, "account"),
                     now,
+                    Some(store.instrument()),
                 )
             },
         )
@@ -1346,12 +1348,20 @@ async fn runtime_candidate(
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
-    runtime_read(
+    runtime_read_with(
         state,
         query,
         headers,
         runtime::RUNTIME_CANDIDATE,
-        |config, names, pairs, now| runtime::candidate(config, names, last(pairs, "id"), now),
+        |store, pairs, now| {
+            runtime::candidate(
+                store.runtime_config(),
+                &store.names(),
+                last(pairs, "id"),
+                now,
+                Some(store.instrument()),
+            )
+        },
     )
     .await
 }
@@ -1361,12 +1371,20 @@ async fn runtime_position(
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
-    runtime_read(
+    runtime_read_with(
         state,
         query,
         headers,
         runtime::RUNTIME_POSITION,
-        |config, names, pairs, now| runtime::position(config, names, last(pairs, "id"), now),
+        |store, pairs, now| {
+            runtime::position(
+                store.runtime_config(),
+                &store.names(),
+                last(pairs, "id"),
+                now,
+                Some(store.instrument()),
+            )
+        },
     )
     .await
 }
@@ -1376,18 +1394,19 @@ async fn runtime_portfolio(
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
-    runtime_read(
+    runtime_read_with(
         state,
         query,
         headers,
         runtime::portfolio::RUNTIME_PORTFOLIO,
-        |config, names, pairs, now| {
-            runtime::portfolio::portfolio_for(
-                config,
-                names,
+        |store, pairs, now| {
+            runtime::portfolio::portfolio_reading(
+                store.runtime_config(),
+                &store.names(),
                 last(pairs, "market"),
                 last(pairs, "account"),
                 now,
+                Some(store.instrument()),
             )
         },
     )
@@ -1447,18 +1466,19 @@ async fn runtime_scenario_board(
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
-    runtime_read(
+    runtime_read_with(
         state,
         query,
         headers,
         runtime::scenario_board::SCENARIO_BOARD,
-        |config, names, pairs, now| {
-            runtime::scenario_board::read(
-                config,
-                names,
+        |store, pairs, now| {
+            runtime::scenario_board::read_with(
+                store.runtime_config(),
+                &store.names(),
                 last(pairs, "market"),
                 last(pairs, "rows"),
                 now,
+                Some(store.instrument()),
             )
         },
     )

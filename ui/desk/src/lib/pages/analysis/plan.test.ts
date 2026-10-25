@@ -53,14 +53,15 @@ describe('PlanBlock', () => {
     expect(body).toContain('3차');
   });
 
-  it('무효화 모델(1.3.0) = X·H 블록, 청산 갈래·약화는 사전 말, 계획 평단 문장은 서버 것', () => {
+  it('무효화 모델(1.3.0) = X·H 블록, 청산 갈래는 사전 말, 계획 평단 문장은 서버 것', () => {
     const plan = parse(krX as Golden);
     const body = text(html(plan));
     expect(body).toContain('무효화선 X · 하드 손절 H');
     expect(body).toContain(plan.invalidation_model?.text as string);
     expect(body).toContain('평단 아래 손절 청산');
     expect(body).toContain('평단 이상 익절·본절 청산');
-    expect(body).toContain('약화(무효화 아님)');
+    // 러너가 약화를 기록하지 않아(FIX-1025 B1) 약화 칸은 없다.
+    expect(body).not.toContain('약화(무효화 아님)');
     expect(body).toContain(plan.ladder?.x_plan?.text as string);
     expect(body).not.toMatch(/EXIT_BY_AVG|SCENARIO_WEAKENED|X_MODEL|invalidation_line_close_break/);
   });

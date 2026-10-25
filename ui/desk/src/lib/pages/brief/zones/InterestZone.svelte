@@ -95,7 +95,7 @@
 
 <style>
   .nx {
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
     margin-left: 6px;
   }
 </style>

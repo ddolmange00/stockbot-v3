@@ -144,6 +144,18 @@ describe('ui.sector_flow.v1', () => {
     expect([last.foreign_net_value, last.institution_net_value, last.individual_net_value].map((v) => krwMillion(v!))).toEqual(['+1,470억', '−280억', '−1,190억']);
   });
 
+  it('국장 시장 수급 읽기(서버 문장 · 숫자) — 누가 사고 팔았나 · 20세션 대비 규모 · 설명 전용', () => {
+    const rd = env.data.investor_market?.reading;
+    expect(rd?.rule).toBe('kr-market-flow-reading.2026-10-25.1');
+    expect(rd?.authority).toBe('EXPLANATION_ONLY');
+    expect(rd?.boards.map((b) => b.board)).toEqual(['KOSPI', 'KOSDAQ']);
+    const kospi = rd!.boards[0]!;
+    expect(kospi.session).toBe('2026-09-02');
+    expect(kospi.text).toContain('외국인 +1,470억 순매수(20세션 하루 평균 규모의 3.7배 · 2세션 연속 · 20세션 중 가장 큰 순매수)');
+    expect(kospi.text).toContain('기관 −280억 순매도 · 개인 −1,190억 순매도');
+    expect(env.data.investor_market?.reading_blank_reason).toBeNull();
+  });
+
   it('미장 섹터 = 실시간·일간 두 축을 따로(합치지 않음) · 결합 거부 사유는 원문 그대로', () => {
     expect(env.data.us_sectors.live.rows?.map((r) => r.symbol)).toEqual(['XLK', 'XLE']);
     expect(env.data.us_sectors.daily.rows?.length).toBe(2);
@@ -309,6 +321,15 @@ describe('ui.event_radar.v1', () => {
     expect(kr.filter((e) => e.market === null).map((e) => e.id)).toEqual(['FIGURE:p-high', 'FIGURE:p-medium']);
     expect(unknownMarketNote(unknownMarketCount(kr))).toBe('시장 값 없는 행 2건 — 두 탭 모두에 실림');
     expect(unknownMarketNote(unknownMarketCount(us))).toBe('시장 값 없는 행 2건 — 두 탭 모두에 실림');
+  });
+
+  it('뉴스 행 = 서버 제목 판정(종목분석 뉴스 탭 규칙) 호재 · 악재 · 중립과 그 사전 말', () => {
+    const toned = env.data.items.filter((e) => e.tone !== undefined);
+    expect(toned.length).toBe(4);
+    expect(toned.every((e) => e.type === 'NEWS')).toBe(true);
+    const good = toned.filter((e) => e.tone === 'GOOD');
+    expect(good.map((e) => e.tone_terms)).toEqual([['rally']]);
+    expect(toned.filter((e) => e.tone === 'NEUTRAL').every((e) => e.tone_terms?.length === 0)).toBe(true);
   });
 
   it('top5 에 items 에 없는 id 가 오면 계약 불일치', () => {

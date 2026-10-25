@@ -4,10 +4,6 @@
       {
         "code": "NOT_TRACKED",
         "text": "러너 유니버스 밖 종목 — 러너는 이 계획대로 매매하지 않음(같은 규칙의 분석용 계산)"
-      },
-      {
-        "code": "GRADE_UNKNOWN",
-        "text": "후보 등급 없음 — 등급 A 가 아니면 스타터를 받지 않음"
       }
     ],
     "basis": {
@@ -289,19 +285,11 @@
         },
         {
           "code": "GRADE_UNKNOWN",
-          "when": "러너가 이 종목 후보 등급을 게시하지 않음"
+          "when": "등급을 매기는 셋업 패키지인데 러너 일일 후보 기록의 최근 세션에 이 후보의 카드가 없음"
         },
         {
-          "code": "GRADE_AXES_MISSING",
-          "when": "등급 문서의 결손 축이 하나 이상"
-        },
-        {
-          "code": "GRADE_NOT_A",
-          "when": "스타터가 읽는 등급이 A 아님"
-        },
-        {
-          "code": "GRADE_UNDECIDED",
-          "when": "측정 못 한 축이 A 로 올릴 수 있어 스타터 등급 미확정"
+          "code": "DESK_GRADE_NOT_ADMITTED",
+          "when": "카드 등급이 러너 진입 등급(배포 설정, 기본 A·B) 밖"
         },
         {
           "code": "FAMILY_NOT_ELIGIBLE",
@@ -320,10 +308,6 @@
       "id": "symbol_plan.2026-10-18.1",
       "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용",
       "observations": [
-        {
-          "code": "SCENARIO_WEAKENED",
-          "when": "러너가 이 후보의 약화(돌파 뒤 트리거 아래 되밀림)를 기록함 — 무효화 아님"
-        },
         {
           "code": "BARS_STALE",
           "when": "마지막 완료 일봉 < 직전 거래일"

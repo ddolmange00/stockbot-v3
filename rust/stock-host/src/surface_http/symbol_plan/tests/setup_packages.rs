@@ -255,14 +255,16 @@ fn a_setup_factory_candidate_is_the_runners_scenario() {
             .iter()
             .any(|g| g["field"] == "ladder")
     );
-    // The S04 starter's grade refusals are not claimed for a setup pair.
-    assert!(
-        out["against"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|a| !a["code"].as_str().unwrap().starts_with("GRADE_"))
-    );
+    // FIX-1025 C2: only a `SETUP_V2` package grades its entries (`plan.rs` `ungraded`); 1.5.1's
+    // factory is the first setup factory, so with no card the runner refuses nothing for it.
+    let grade_codes: Vec<&str> = out["against"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["code"].as_str())
+        .filter(|code| code.contains("GRADE_"))
+        .collect();
+    assert!(grade_codes.is_empty(), "{}", out["against"]);
     let summary = summary_texts(&out);
     assert!(
         summary[0].starts_with("지금: 러너 셋업 시나리오 대기"),

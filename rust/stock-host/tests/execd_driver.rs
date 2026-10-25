@@ -32,7 +32,7 @@ use stock_domain::quality::Quality;
 use stock_domain::sqlite::LeasePolicy;
 use stock_domain::time::OrderingKey;
 use stock_execution::{
-    AccountKey, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, FeeSchedule, IntentId, LotId, ModelVersions,
+    AccountKey, Arm, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, FeeSchedule, IntentId, LotId, ModelVersions,
     Ppm, QuoteSnapshot, REALISTIC_FILL_RULE_ID, SessionPhase, StaleThresholds, StrategyId,
     StrategyIntent, StressProfile, TimeInForce, TradeOrigin, WARN_TIER_NS,
 };
@@ -48,7 +48,7 @@ use stock_host::execution::market_feed::{
     ShadowMarketFeed, bar_path, bar_points, phase_of,
 };
 use stock_host::execution::{
-    CancelRequest, CrashPoint, ExecutionPlan, KrOrderRouting, ObservationScope,
+    ArmResults, CancelRequest, CrashPoint, ExecutionPlan, KrOrderRouting, ObservationScope,
     ReconcileObservation, ShadowExecutionAdapter, ShadowVenue, TickCommit,
 };
 use stock_host::service::{HostService, Time};
@@ -410,6 +410,10 @@ struct Rig {
     unix_ns: i64,
     dir: Temp,
     lake: PathBuf,
+    /// The three-arm result of each of execd's orders, as the driving process's venue priced
+    /// it, taken after every tick: execution generation 10 stores none (FIX-1025 B7), so this
+    /// is the record a golden compares — what the process held, not what a restart gets back.
+    arms: BTreeMap<String, ArmResults>,
 }
 
 /// Where every rig's monotonic clock reads zero: a day before the session, so
@@ -432,6 +436,7 @@ impl Rig {
             unix_ns: start,
             dir,
             lake,
+            arms: BTreeMap::new(),
         };
         let now = rig.now();
         let mut runtime =
@@ -561,6 +566,19 @@ impl Rig {
         let now = self.to(unix_ns);
         let report = driver.tick(self.execd(), now).unwrap();
         self.pump();
+        let orders: Vec<String> = {
+            let db = self.db(K::Execd);
+            let mut stmt = db.prepare("SELECT order_id FROM orders").unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        for order in orders {
+            if let Some(arms) = driver.venue().arms(&order) {
+                self.arms.insert(order, arms.clone());
+            }
+        }
         report
     }
 
@@ -635,26 +653,7 @@ impl Rig {
             .unwrap()
             .map(Result::unwrap),
         );
-        let mut stmt = execd
-            .prepare(
-                "SELECT intent_id,arm,result_json,market_path_hash,payload_hash \
-                 FROM execution_shadow_results ORDER BY intent_id,arm",
-            )
-            .unwrap();
-        rows.extend(
-            stmt.query_map([], |r| {
-                Ok(format!(
-                    "arm {}|{}|{}|{}|{}",
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?
-                ))
-            })
-            .unwrap()
-            .map(Result::unwrap),
-        );
+        rows.extend(self.arm_rows());
         // Execd's truth only: the runtime holds none of execd's answers since
         // FIX-1025 A11, so the witness of a tape, its arms and fills is the
         // execd side's.
@@ -1714,7 +1713,7 @@ fn the_venue_prices_on_the_tape_up_to_now_and_the_arms_on_the_orders_life() {
         driver.venue().arms("int-tape").is_none(),
         "working: no triple"
     );
-    assert!(rig.arm_rows().is_empty());
+    assert!(rig.arms.is_empty());
 
     // Asked about again at 09:00:07.5, with the tape through 09:00:06.75.
     let now = sec(7) + 500_000_000;
@@ -1725,9 +1724,8 @@ fn the_venue_prices_on_the_tape_up_to_now_and_the_arms_on_the_orders_life() {
         driver.feed().last_point_ns(&instrument()),
         Some(sec(6) + POINT_OFFSETS_NS[3])
     );
-    let results = rig.execd().shadow_results().unwrap();
-    assert_eq!(results.len(), 1);
-    let arms = &results[0];
+    assert_eq!(rig.arms.len(), 1);
+    let arms = &rig.arms["int-tape"];
     assert_eq!(arms.intent_id(), "int-tape");
     assert_eq!(arms.simulated_at_ns(), submitted);
     assert_eq!(driver.venue().arms("int-tape"), Some(arms));
@@ -2320,9 +2318,9 @@ fn a_repeated_matched_answer_moves_the_truth_without_copying_its_rows() {
 
 /// A restarted execd's venue numbers its answers from one again; the driver
 /// names each by its instant, so a restart never reuses a name for other truth
-/// (which execd refuses by fencing). On its first tick the restored driver
-/// seats back the three-arm result of the sealed order — and only that one —
-/// and execd's book puts the venue's account book back exactly as it stood:
+/// (which execd refuses by fencing). On its first tick the restored driver holds
+/// no three-arm result (execution generation 10 keeps none — FIX-1025 B7), and
+/// execd's book puts the venue's account book back exactly as it stood:
 /// the cash the fill moved, the notional the resting order holds, the
 /// revision of the lot the fill opened, the resting order's submission instant.
 #[test]
@@ -2342,7 +2340,7 @@ fn a_restarted_driver_never_reuses_an_observation_name_and_restores_the_book() {
     }
     assert_eq!(rig.order_state("int-filled"), "FILLED");
     assert_eq!(rig.order_state("int-resting"), "ACK");
-    let held = first.venue().arms("int-filled").cloned().unwrap();
+    assert!(first.venue().arms("int-filled").is_some());
     assert!(first.venue().arms("int-resting").is_none());
     let book = first.venue().account(ACCOUNT).unwrap();
     let fee = rig.fees("int-filled");
@@ -2366,8 +2364,8 @@ fn a_restarted_driver_never_reuses_an_observation_name_and_restores_the_book() {
     let feed = feed_over(&rig.lake, Box::new(NoImpactHints));
     let mut restored = ExecdDriver::new(shadow_venue(), feed, &accounts()).unwrap();
     let report = rig.tick(&mut restored, sec(10) + 500_000_000);
-    assert_eq!((report.restored, report.restored_orders), (1, 2));
-    assert_eq!(restored.venue().arms("int-filled"), Some(&held));
+    assert_eq!(report.restored_orders, 2);
+    assert!(restored.venue().arms("int-filled").is_none(), "no triple comes back");
     assert!(restored.venue().arms("int-resting").is_none());
     assert_eq!(
         restored.venue().submitted_at_ns("int-resting"),
@@ -2600,29 +2598,26 @@ impl Rig {
             .collect()
     }
 
-    /// Every three-arm row execd holds, as stored.
+    /// Every three-arm result the driving processes priced ([`Rig::arms`]), one row an arm,
+    /// by intent and arm.
     fn arm_rows(&self) -> Vec<String> {
-        let db = self.db(K::Execd);
-        let mut stmt = db
-            .prepare(
-                "SELECT intent_id,arm,result_json,simulated_at_ns,market_path_hash,payload_hash \
-                 FROM execution_shadow_results ORDER BY intent_id,arm",
-            )
-            .unwrap();
-        stmt.query_map([], |r| {
-            Ok(format!(
-                "arm {}|{}|{}|{}|{}|{}",
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?
-            ))
-        })
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
+        let mut rows: Vec<String> = self
+            .arms
+            .iter()
+            .flat_map(|(intent, arms)| {
+                arms.all().into_iter().map(move |result| {
+                    format!(
+                        "arm {intent}|{}|{}|{}|{}",
+                        result.arm().code(),
+                        serde_json::to_string(result).unwrap(),
+                        arms.simulated_at_ns(),
+                        arms.market_path_hash()
+                    )
+                })
+            })
+            .collect();
+        rows.sort();
+        rows
     }
 
     /// `(broker_fill_id, qty, price)` of every fill execd booked for `intent`.
@@ -3153,7 +3148,7 @@ fn a_working_order_is_asked_about_at_most_once_per_interval() {
 /// An execd that restarts while an order rests continues exactly as the one
 /// that did not: the venue seats execd's book back — the order's plan and its
 /// submission instant — rebuilds the tape, and prices the order into the same
-/// fill, and the three arms it writes when the order seals are the same rows.
+/// fill, and the three arms it prices when the order seals are the same.
 #[test]
 fn a_restarted_execd_prices_a_resting_order_exactly_as_the_uninterrupted_one() {
     let shared = Temp::new();
@@ -3194,8 +3189,8 @@ fn a_restarted_execd_prices_a_resting_order_exactly_as_the_uninterrupted_one() {
     );
     assert_eq!(straight_arms.len(), 3);
     assert_eq!(straight_arms, restarted_arms, "the same three arms");
-    // The order was working at the restart: no triple to seat back yet.
-    assert_eq!(reports[0].restored, 0);
+    // The order was working at the restart: the restarted venue priced its triple when it
+    // sealed.
     assert_eq!(reports[0].restored_orders, 1);
     assert!(reports.iter().all(|report| report.refused.is_empty()));
 }
@@ -3653,14 +3648,11 @@ fn artifact(name: &str, reports: &[(String, DriverReport)]) {
 impl Rig {
     /// `precision_tier` of `intent`'s REALISTIC arm, once the order sealed.
     fn realistic_precision(&self, intent: &str) -> String {
-        self.db(K::Execd)
-            .query_row(
-                "SELECT json_extract(result_json, '$.precision_tier') \
-                 FROM execution_shadow_results WHERE intent_id=?1 AND arm='REALISTIC'",
-                [intent],
-                |r| r.get(0),
-            )
-            .unwrap()
+        self.arms[intent]
+            .get(Arm::Realistic)
+            .precision_tier()
+            .code()
+            .to_owned()
     }
 }
 
@@ -7067,9 +7059,14 @@ mod vi_tape {
     /// same. FIX-1025 A11 left the runtime no truth rows of execd's, and the
     /// rig's books read execd's alone (`3b3fa147…`): the same value on the
     /// tree before A11 (f3eb8d566) with only that read changed, so the tape,
-    /// arms, fills, execd's truth and the reports are the pre-A11 ones.
+    /// arms, fills, execd's truth and the reports are the pre-A11 ones. FIX-1025 B7 left execd no
+    /// three-arm row: the arms are the driving process's (`Rig::arms`, each with its simulation
+    /// instant and market path hash, no row's payload hash) and the report has no restored count
+    /// (`01a05ea3…`): the same value on the tree before B7 (9117ce93a) with its stored rows read
+    /// in that form and that count dropped, so the tape, arms, fills and reports are the pre-B7
+    /// ones.
     const CLEAR_VI_WITNESS: &str =
-        "3b3fa1479c1c6a261811cb71449da3ff339e916616476ae2c4271c6374859472";
+        "01a05ea3222d9d01759ed26274d05af543d8f9557f7a046936fbb5bebb040ed1";
 
     /// A VI lane that states no VI leaves the venue's tape, the three arms,
     /// the fills and every report byte for byte what they were before the

@@ -4,17 +4,17 @@
     "counts": {
       "CANDIDATE": {
         "cut": 0,
-        "groups": 1,
+        "groups": 2,
         "muted": 0,
         "rank": 3,
-        "rows": 1
+        "rows": 2
       },
       "HOLDING_EVENT": {
         "cut": 0,
-        "groups": 0,
+        "groups": 2,
         "muted": 0,
         "rank": 2,
-        "rows": 0
+        "rows": 2
       },
       "HOLDING_PROTECTION": {
         "cut": 0,
@@ -40,6 +40,12 @@
         "reason": "가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음"
       },
       {
+        "code": "ARM_INSTANT",
+        "field": "CANDIDATE_ARMED",
+        "owed_by": "FIX-1025 E10 — stock-host composition/runner.rs 의 ScanOutput::Armed 가 런타임 세대 29 에서 어느 표에도 쓰이지 않음",
+        "reason": "후보 무장 · 오늘 후보 승급 알림 — 러너가 무장한 시각을 기록하지 않음(후보 기록의 마지막 단계 시각은 대기 평가마다 바뀜)"
+      },
+      {
         "code": "US_EARNINGS_SOURCE",
         "field": "EARNINGS_D1",
         "owed_by": "보유 일정 실적 축: 미장 실적 발표 일정 생산자 없음",
@@ -47,6 +53,114 @@
       }
     ],
     "groups": [
+      {
+        "count": 1,
+        "first_at": "2023-11-14T20:43:20.000000Z",
+        "key": "BREAKEVEN_MOVE:US:AAPL@lot-us-1@1699994600000000000",
+        "kind": "BREAKEVEN_MOVE",
+        "last_at": "2023-11-14T20:43:20.000000Z",
+        "market": "US",
+        "members": [
+          {
+            "account_id": "US-ACCT-1",
+            "at": "2023-11-14T20:43:20.000000Z",
+            "at_basis": "LOT_NOTE",
+            "cause": "BREAKEVEN_ARM",
+            "detail": null,
+            "detail_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 따로 남긴 말이 없는 사건"
+            },
+            "instrument_id": "US:AAPL",
+            "key": "BREAKEVEN_MOVE:US:AAPL:lot-us-1@1699994600000000000",
+            "kind": "BREAKEVEN_MOVE",
+            "link": {
+              "drawer": "runtimePosition",
+              "id": "US-ACCT-1:lot-us-1"
+            },
+            "market": "US",
+            "name": null,
+            "name_blank_reason": "종목명 사전에 AAPL 없음",
+            "observed_at": null,
+            "observed_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "일정 파일에서 계산한 날 — 관측 시각 없음"
+            },
+            "source": {
+              "id": "lot-us-1@1699994600000000000",
+              "kind": "runtime.sqlite lot_note"
+            },
+            "state": "lot-us-1@1699994600000000000",
+            "strategy": null,
+            "strategy_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "후보 줄이 아님 — 전략 이름은 후보 알림에만"
+            },
+            "symbol": "AAPL",
+            "text": "손절선 본절 이동 $220.00 → $230.00",
+            "tier": 2,
+            "tier_code": "HOLDING_EVENT"
+          }
+        ],
+        "muted": false,
+        "symbol": "AAPL",
+        "tier": 2,
+        "tier_code": "HOLDING_EVENT"
+      },
+      {
+        "count": 1,
+        "first_at": "2023-11-14T20:13:20.000000Z",
+        "key": "TP1_HALF_STOP_SET:US:AAPL@US-ACCT-1:lot-us-1@1699992800000000000#0",
+        "kind": "TP1_HALF_STOP_SET",
+        "last_at": "2023-11-14T20:13:20.000000Z",
+        "market": "US",
+        "members": [
+          {
+            "account_id": "US-ACCT-1",
+            "at": "2023-11-14T20:13:20.000000Z",
+            "at_basis": "PM_DECISION",
+            "cause": "PM_TP1_GUARD_SET",
+            "detail": null,
+            "detail_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 따로 남긴 말이 없는 사건"
+            },
+            "instrument_id": "US:AAPL",
+            "key": "TP1_HALF_STOP_SET:US:AAPL:US-ACCT-1:lot-us-1@1699992800000000000#0",
+            "kind": "TP1_HALF_STOP_SET",
+            "link": {
+              "drawer": "runtimePosition",
+              "id": "US-ACCT-1:lot-us-1"
+            },
+            "market": "US",
+            "name": null,
+            "name_blank_reason": "종목명 사전에 AAPL 없음",
+            "observed_at": null,
+            "observed_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "일정 파일에서 계산한 날 — 관측 시각 없음"
+            },
+            "source": {
+              "id": "US-ACCT-1:lot-us-1@1699992800000000000#0",
+              "kind": "runtime.sqlite manage_hold_record"
+            },
+            "state": "US-ACCT-1:lot-us-1@1699992800000000000#0",
+            "strategy": null,
+            "strategy_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "후보 줄이 아님 — 전략 이름은 후보 알림에만"
+            },
+            "symbol": "AAPL",
+            "text": "TP1 도달 — 절반 수량의 손절선이 TP1 아래에 생김(닿아도 팔지 않음)",
+            "tier": 2,
+            "tier_code": "HOLDING_EVENT"
+          }
+        ],
+        "muted": false,
+        "symbol": "AAPL",
+        "tier": 2,
+        "tier_code": "HOLDING_EVENT"
+      },
       {
         "count": 1,
         "first_at": "2023-11-14T20:13:20.000000Z",
@@ -98,6 +212,60 @@
         ],
         "muted": false,
         "symbol": "AMZN",
+        "tier": 3,
+        "tier_code": "CANDIDATE"
+      },
+      {
+        "count": 1,
+        "first_at": "2023-11-14T18:13:20.000000Z",
+        "key": "LIST_WATCH_ADDED:US:MSFT@US:MSFT:W01@1.0.0:base-1:DAYS:1:WATCH_ADDED@1699985600000000020",
+        "kind": "LIST_WATCH_ADDED",
+        "last_at": "2023-11-14T18:13:20.000000Z",
+        "market": "US",
+        "members": [
+          {
+            "account_id": null,
+            "account_id_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "계좌 행이 아님 — 후보 · 공시 · 일정"
+            },
+            "at": "2023-11-14T18:13:20.000000Z",
+            "at_basis": "SCENARIO_READY",
+            "cause": null,
+            "cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 관리 원인 코드가 없는 사건"
+            },
+            "detail": "목록 목록 밖 → 워치 · 진입이 무장된 세션이 지나 워치 목록으로 돌아감",
+            "instrument_id": "US:MSFT",
+            "key": "LIST_WATCH_ADDED:US:MSFT:US:MSFT:W01@1.0.0:base-1:DAYS:1:WATCH_ADDED@1699985600000000020",
+            "kind": "LIST_WATCH_ADDED",
+            "link": {
+              "drawer": "runtimeCandidate",
+              "id": "US:MSFT:W01@1.0.0:base-1:DAYS:1"
+            },
+            "market": "US",
+            "name": null,
+            "name_blank_reason": "종목명 사전에 MSFT 없음",
+            "observed_at": null,
+            "observed_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 결정한 그 틱에 기록한 사실 — 따로 저장된 관측 시각 없음"
+            },
+            "source": {
+              "id": "US:MSFT:W01@1.0.0:base-1:DAYS:1@1699985600000000020",
+              "kind": "runtime.sqlite candidate_record"
+            },
+            "state": "US:MSFT:W01@1.0.0:base-1:DAYS:1:WATCH_ADDED@1699985600000000020",
+            "strategy": "W01",
+            "symbol": "MSFT",
+            "text": "워치에 오름 — 진입이 무장된 세션이 지나 워치 목록으로 돌아감",
+            "tier": 3,
+            "tier_code": "CANDIDATE"
+          }
+        ],
+        "muted": false,
+        "symbol": "MSFT",
         "tier": 3,
         "tier_code": "CANDIDATE"
       },
@@ -166,7 +334,7 @@
       }
     ],
     "market": "US",
-    "newest_at": "2023-11-14T20:13:20.000000Z",
+    "newest_at": "2023-11-14T20:43:20.000000Z",
     "row_defects": [],
     "sources": [
       {
@@ -178,6 +346,21 @@
         "blank_reason": null,
         "name": "execution_orders",
         "status": "OK"
+      },
+      {
+        "blank_reason": null,
+        "name": "manage_records",
+        "status": "OK"
+      },
+      {
+        "blank_reason": null,
+        "name": "lot_notes",
+        "status": "OK"
+      },
+      {
+        "blank_reason": "거래소 달력을 읽지 못해 세션 마감에 워치로 돌아간 이동은 읽지 못함 — 배포 설정 거부 — missing field `boot` at line 59 column 1",
+        "name": "candidate_lists",
+        "status": "PARTIAL"
       },
       {
         "blank_reason": null,

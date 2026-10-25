@@ -4631,7 +4631,6 @@ impl ExecdLog {
         let acted = report.drives > report.polls.saturating_sub(report.polls_answered)
             || report.fills > 0
             || !report.refused.is_empty()
-            || report.restored > 0
             || report.restored_orders > 0
             || report.feed.markers > 0
             || report.paper.iter().any(PaperTickReport::acted);

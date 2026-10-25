@@ -664,7 +664,7 @@ async fn bot_route(
         RUNTIME_INSTRUMENT,
         |store, pairs, now| {
             let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
-            bot::read(store.runtime_config(), &store.names(), &inst, now)
+            bot::read_with(store.runtime_config(), &store.names(), &inst, now, Some(store.instrument()))
         },
     )
     .await

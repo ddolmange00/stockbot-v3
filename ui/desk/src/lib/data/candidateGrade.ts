@@ -8,6 +8,8 @@
  *   빠진 축(왜) · A 가능 · 플레이북 점수와 축 · 후보 유형 · 화면(ScreenFacts) · 검색식 13 · 꿀종목 등급 · 원천 표지.
  * - `screen` — 그 밖의 패키지(de R1 74515b40d): `rule · rule_version · screen · screeners · candidate_types` 만. 등급 키가 없다 =
  *   그 패키지에 등급 규칙이 없다(화면은 "등급 규칙 없는 패키지" — 빈칸이 아니다).
+ * - `card` — 러너 기록 세대 29 부터: 러너 일일 후보 기록(`candidate_day` A·B 카드 · `candidate_day_names` C·D 이름)의 최근 세션
+ *   카드(`analysis::bot::card_grade`) — 계획기의 점수 카드 등급, 러너가 진입을 받는 등급(FIX-1025 C2). 판별 = `basis` 키.
  * - `absent` — 문서가 없거나 문서에 키가 없음: `grade: null` + 레지스트리 원인 `cause{owner, code, args}`
  *   (`DESK_SCENARIO_NOT_PUBLISHED` · `DESK_CANDIDATE_SCREEN_ABSENT` — 화면은 `reasonTerm` 으로만 옮긴다). 원인 키가 없는 옛
  *   서버 응답은 `cause: null`(그때는 서버 문장 `blank_reason`).
@@ -299,6 +301,9 @@ function parseScreener(value: unknown, path: string): ScreenerReading {
 
 export const GRADES = ['A', 'B', 'C'] as const;
 export const AXIS_OUTCOMES = ['HIT', 'MISS', 'LEGACY_MISSING', 'UNDECIDED'] as const;
+/** 러너 일일 후보 기록 카드의 등급(계획기 점수 카드 A~D). */
+export const CARD_GRADES = ['A', 'B', 'C', 'D'] as const;
+export const CARD_BASES = ['CANDIDATE_DAY', 'CANDIDATE_DAY_NAMES'] as const;
 
 /** 적중도 빗나감도 아닌 축과 그 까닭. */
 export interface MissingAxis {
@@ -389,6 +394,25 @@ export type CandidateGrade =
       blank_reason: string | null;
     }
   | {
+      kind: 'card';
+      grade: (typeof CARD_GRADES)[number];
+      /** `CANDIDATE_DAY`(A·B 카드 행) · `CANDIDATE_DAY_NAMES`(C·D 이름만). */
+      basis: (typeof CARD_BASES)[number];
+      card_session: string;
+      /** 셋업 · 점수 · 갱신 시각 — C·D 이름에는 없다(null). */
+      card_setup: string | null;
+      card_score_ppm: number | null;
+      card_updated_at: string | null;
+      /** 러너가 진입을 받는 등급이면 그 등급, 아니면 null. */
+      starter_grade: (typeof CARD_GRADES)[number] | null;
+      /** 러너 진입 등급(예: `A·B`). */
+      admitted_grades: string;
+      /** `DEPLOY`(배포 설정) · `RUNNER_DEFAULT`(배포 설정을 못 읽어 러너 기본). */
+      admitted_basis: string;
+      admitted_reason: string | null;
+      blank_reason: string | null;
+    }
+  | {
       kind: 'absent';
       /** 레지스트리 원인 — 원인 키가 없는 옛 서버면 null(그때는 `blank_reason`). */
       cause: ReasonCause | null;
@@ -412,6 +436,22 @@ export function parseCandidateGrade(value: unknown, path: string): CandidateGrad
   }
   if (o.grade === null) {
     return { kind: 'absent', cause: parseCause(opt(o, 'cause'), `${path}.cause`), blank_reason };
+  }
+  if (Object.hasOwn(o, 'basis')) {
+    return {
+      kind: 'card',
+      grade: oneOf(o.grade, `${path}.grade`, CARD_GRADES),
+      basis: oneOf(has(o, 'basis', path), `${path}.basis`, CARD_BASES),
+      card_session: str(has(o, 'card_session', path), `${path}.card_session`),
+      card_setup: strOrNull(opt(o, 'card_setup'), `${path}.card_setup`),
+      card_score_ppm: numOrNull(opt(o, 'card_score_ppm'), `${path}.card_score_ppm`),
+      card_updated_at: strOrNull(opt(o, 'card_updated_at'), `${path}.card_updated_at`),
+      starter_grade: oneOfOrNull(opt(o, 'starter_grade'), `${path}.starter_grade`, CARD_GRADES),
+      admitted_grades: str(has(o, 'admitted_grades', path), `${path}.admitted_grades`),
+      admitted_basis: str(has(o, 'admitted_basis', path), `${path}.admitted_basis`),
+      admitted_reason: strOrNull(opt(o, 'admitted_reason'), `${path}.admitted_reason`),
+      blank_reason,
+    };
   }
   return {
     kind: 'graded',
