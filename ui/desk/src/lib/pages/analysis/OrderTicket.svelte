@@ -738,7 +738,7 @@
   // 하나(바뀐 블록) + 지금 팔기(REDUCE · EXIT). 줄마다 손익 · 본절가 · 다 나가면 · 호가 단위 표는 서버(`lines` · `risk.lines` · tick_table).
   const lotQty = $derived(lot ? (qtyOf(trimDecimal(lot.qty)) ?? 0) : 0);
   const legTotal = $derived(totalQty(orderDraft.legs));
-  const LANE_LABEL: Readonly<Record<string, string>> = { PAPER: '모의계좌', LIVE: '실계좌' };
+  const LANE_LABEL: Readonly<Record<string, string>> = { PAPER: '모의계좌', LIVE: '실거래(토스)' };
   const PLAYBOOK_SHORT: Readonly<Record<string, string>> = { none: '직접', PB_PULL: '눌림목', PB_BRK: '돌파' };
   /** 고른 로트의 매도 자리 항목(`lots[]`, T2 계약) — 그 전 서버는 없음(undefined). */
   const lotEntry = $derived(lot ? mySlots.flatMap((s) => s.lots).find((l) => l.position_id === lot.position_id) : undefined);
@@ -1330,6 +1330,7 @@
             {#key slideGen}
               <SlideConfirm label={`실거래 ${verb}${orderDraft.legs.length > 1 ? ` ${orderDraft.legs.length}차` : ''} ${legTotal}주 · ${acct.account_id}`} enabled={gate.ok || !!pending?.fired} server={pending?.server ?? null} onfire={() => void fire()} />
             {/key}
+            <p class="why warn">실제 돈 — 밀면 토스로 바로 나간다</p>
           {:else}
             <button type="button" class="submit buy" aria-disabled={!!buyWarn || !gate.ok} use:tip={buyWarn ?? gate.why} onclick={() => !buyWarn && void fire()}>
               {acct ? `${LANE_LABEL[acct.lane] ?? acct.lane} ` : ''}{verb}{orderDraft.legs.length > 1 ? ` ${orderDraft.legs.length}차` : ''} {legTotal}주 보내기
@@ -1341,6 +1342,7 @@
             {#key slideGen}
               <SlideConfirm label={`실거래 보내기 · ${sellList.length}건 · ${acct.account_id}`} enabled={!batching} server={pending?.server ?? null} onfire={() => void sendSell()} />
             {/key}
+            <p class="why warn">실제 돈 — 밀면 토스로 바로 나간다</p>
           {:else}
             <button type="button" class="submit sell" aria-disabled={!sellList.length || !!sellPending || batching} use:tip={sellPending} onclick={() => void sendSell()}>
               {sellList.length ? `${acct ? `${LANE_LABEL[acct.lane] ?? acct.lane} ` : ''}보내기 · ${sellList.length}건` : '바꾼 것 없음'}
