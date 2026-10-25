@@ -2638,6 +2638,35 @@ fn reason_news(item: &mut Value, row: &Map<String, Value>, us: bool) {
     });
 }
 
+/// A headline's 호재 · 악재 · 중립 and the terms that decided it — `stock_analysis::news_tone::classify`,
+/// the rule the instrument page's news tab and the alert centre read (`news_tone::RULE`); `null`
+/// with why when the item has no headline or its market has no word table.
+fn headline_tone(market: &str, title: Option<&str>) -> (Value, Value, Option<Value>) {
+    use stock_analysis::news_tone::{Lang, classify};
+    let Some(lang) = Lang::of_market(market) else {
+        return (
+            Value::Null,
+            json!([]),
+            Some(blank::not_applicable(format!(
+                "{market} 시장 기사 — 호재·악재 단어표가 국장(한국어)·미장(영어)만 있음"
+            ))),
+        );
+    };
+    let Some(title) = title.filter(|t| !t.trim().is_empty()) else {
+        return (
+            Value::Null,
+            json!([]),
+            Some(blank::unjudgeable(
+                "기사 제목이 없어 호재·악재를 읽지 않음",
+                "뉴스 피드 title",
+                "값 없음",
+            )),
+        );
+    };
+    let verdict = classify(lang, title);
+    (json!(verdict.tone.code()), json!(verdict.terms()), None)
+}
+
 /// One news row of either market.
 struct News<'a> {
     market: &'a str,
@@ -2673,7 +2702,8 @@ fn news_item(news: News<'_>) -> Item {
     let date = at_kst_date(&at);
     let order = sort_key(&at, &Value::Null, date.as_deref());
     reasons.push("생산자 중요도 없음 · 처음 본 시각 없음");
-    let item = json!({
+    let (tone, tone_terms, tone_why) = headline_tone(market, title.as_deref());
+    let mut item = json!({
         "id": id,
         "type": "NEWS",
         "market": market,
@@ -2689,6 +2719,11 @@ fn news_item(news: News<'_>) -> Item {
         "interpretation": null,
         "provider_text": provider_text,
         "reaction": null,
+        // 호재 · 악재 · 중립 — the analysis news tab's own rule (`stock_analysis::news_tone`), read
+        // from the headline only at view time (Naver terms K1: nothing of it is kept).
+        "tone": tone,
+        "tone_terms": tone_terms,
+        "tone_rule": stock_analysis::news_tone::RULE,
         "blank_reason": format!(
             "기사 본문 미수집 — 제목·링크만(원문 기반 해석 없음){}",
             match reasons.value() {
@@ -2697,6 +2732,9 @@ fn news_item(news: News<'_>) -> Item {
             }
         ),
     });
+    if let Some(why) = tone_why {
+        item["tone_blank_reason"] = why;
+    }
     Item {
         sort_key: order,
         id,

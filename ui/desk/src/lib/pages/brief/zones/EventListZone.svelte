@@ -64,6 +64,8 @@
   /** 화면에 보일 공시 행 = 중요 행(없으면 최신 행). */
   const filingRows = $derived((important.length > 0 ? important : filings).slice(0, SHOWN));
   const noTone = $derived(news.length > 0 && news.every((e) => e.tone === undefined));
+  /** 서버 `tone`(종목분석 뉴스 탭과 같은 제목 판정 규칙 — `stock_analysis::news_tone`)의 말. */
+  const TONE_LABEL: Readonly<Record<string, string>> = { GOOD: '호재', BAD: '악재', NEUTRAL: '중립' };
 </script>
 
 <Zone id={kind === 'filing' ? 'EF' : 'EN'} {title} {meta} action={{ href: '/brief/events', label: '이벤트 전체 →' }}>
@@ -102,17 +104,22 @@
             {#each news.slice(0, SHOWN) as e (e.id)}
               <li>
                 <span class="t tnum">{when(e)}</span>
+                {#if e.tone}
+                  <span class="tone t-{e.tone}" use:tip={e.tone_terms?.length ? `제목 판정 말: ${e.tone_terms.join(' · ')}` : '판정 말 없음 — 제목에 호재 · 악재 사전 말이 없거나 같은 수'}>{TONE_LABEL[e.tone]}</span>
+                {:else}
+                  <span class="tone t-NEUTRAL" use:tip={'이 서버 응답에 제목 판정 칸이 없음 — 서버 갱신 전'}>—</span>
+                {/if}
                 <button type="button" class="tt one" onclick={() => openEvent(e)} use:tip={e.title}>{e.title ?? e.id}</button>
               </li>
             {/each}
           </ul>
-          {#if noTone}<p class="note" use:tip={news[0]?.blank_reason ?? null}>제목 · 링크만 — 브리핑 뉴스 계약에 호재 · 악재 판정 칸 없음(종목분석 뉴스 탭에만)</p>{/if}
+          {#if noTone}<p class="note" use:tip={news[0]?.blank_reason ?? null}>제목 · 링크만 — 이 서버 응답에 호재 · 악재 판정 칸이 없음(서버 갱신 전)</p>{/if}
         {/if}
         <h3 class="sub">인물 · 기관 발표</h3>
         {#if figures.length === 0}
           <p class="note">발표 행 0건</p>
         {:else}
-          <ul class="rows news">
+          <ul class="rows news fig">
             {#each figures.slice(0, 4) as e (e.id)}
               <li>
                 <span class="t tnum">{e.date ?? when(e)}</span>
@@ -146,7 +153,29 @@
   }
 
   .rows.news li {
+    grid-template-columns: 88px 32px minmax(0, 1fr);
+  }
+
+  .rows.news.fig li {
     grid-template-columns: 88px minmax(0, 1fr);
+  }
+
+  .tone {
+    font-size: var(--fs-12);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .t-GOOD {
+    color: var(--up);
+  }
+
+  .t-BAD {
+    color: var(--down);
+  }
+
+  .t-NEUTRAL {
+    color: var(--ink3);
   }
 
   .nm {
@@ -203,6 +232,10 @@
     }
 
     .rows.news li {
+      grid-template-columns: 72px 32px minmax(0, 1fr);
+    }
+
+    .rows.news.fig li {
       grid-template-columns: 72px minmax(0, 1fr);
     }
   }
