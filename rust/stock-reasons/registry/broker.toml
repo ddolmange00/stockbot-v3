@@ -236,6 +236,16 @@ args = { detail = "text?" }
 family = "truth"
 
 [[reason]]
+code = "BROKER_HOLDING_SHORT_UNCONFIRMED"
+ko = "증권사 잔고가 로트 장부보다 적게 보유 — 두 번째 답이 확인할 때까지 로트를 그대로 둠"
+detail = "체결 직후 증권사 잔고 답은 체결 전 수량을 보여 줄 수 있다. 그래서 장부보다 적은(0 포함) 잔고 답 하나로는 로트를 줄이거나 닫지 않는다. 그 답보다 10초 이상 뒤의 다른 답이 같거나 더 적은 수량을 보이고, 첫 답 이후 그 종목 체결이 없을 때만 장부를 줄인다. 그때까지 로트의 수량 · 손절 · 보호 청산은 그대로다. 바뀔 때만 한 번 적는다"
+kind = "record"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+family = "truth"
+
+[[reason]]
 code = "BROKER_FEES_NOT_STATED"
 ko = "증권사 잔고 답에 그날 수수료 · 세금 합계가 없음 — 체결마다 자체 수수료를 그대로 씀"
 detail = "증권사가 그날의 수수료와 세금 합계를 알려 주면 그 합계를 그날 체결들에 체결 금액 비율로 나눠 장부 수수료로 삼는다. 합계를 알려 주지 않는 계좌(KIS 모의 해외 등)는 체결마다 받은 자체 수수료를 그대로 쓰고, 그날 한 번 적는다"

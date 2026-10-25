@@ -2660,6 +2660,9 @@ pub struct Runner {
     /// `:ledger:<n>` — with its account and code: each is stated when new or changed
     /// (FIX-1025 A10), not on every tick it lasts.
     restate_refusals: BTreeMap<String, (String, &'static str, String)>,
+    /// Step ④¾'s first answers stating fewer shares than a lot's book, held until a second
+    /// answer confirms them (LIVE-3b, [`confirm`]).
+    holding_confirm: confirm::HoldingConfirm,
     /// The lots' notes and the accounts' session rows (FIX-1025 B4/B10, `lot_notes.rs`).
     notes: super::lot_notes::NoteBook,
     exits_first: bool,
@@ -4310,6 +4313,7 @@ impl Runner {
             pending: None,
             corporate_blocks: BTreeMap::new(),
             restate_refusals: BTreeMap::new(),
+            holding_confirm: confirm::HoldingConfirm::default(),
             notes: super::lot_notes::NoteBook::default(),
             exits_first: false,
             boot_views_due: true,
@@ -14548,6 +14552,62 @@ impl Runner {
                 }) {
                     let instrument = lot.state().instrument_id();
                     let position = lot.position_id().to_owned();
+                    // LIVE-3b: holdings lag never closes or shrinks a lot. An answer stating
+                    // fewer shares than the book (less the pair's other lots' ledgers, as the
+                    // sell ceiling reads it) is the first of two; only a later, distinct answer
+                    // stating no more, with no fill of the pair since the first, counts
+                    // (`confirm`). Until then the lot keeps its book, stop and protection.
+                    let others: i64 = read
+                        .lots
+                        .iter()
+                        .filter(|held| {
+                            held.instrument_id == *instrument && held.lot_id != *lot.lot_id()
+                        })
+                        .map(|held| held.qty.raw())
+                        .sum();
+                    let short = truth
+                        .get(instrument.as_str())
+                        .filter(|stamp| stamp.valid_until_ns >= now_ns)
+                        .and_then(|stamp| {
+                            let held = stamp.position_qty?.saturating_sub(others).max(0);
+                            Some((stamp.observed_at_ns, held))
+                        })
+                        .filter(|(_, held)| *held < lot.state().qty().raw());
+                    if let Some((as_of_ns, broker)) = short {
+                        let key = format!("{position}:short");
+                        let settled_since = |first_ns: i64| {
+                            let facts = crate::execution::BrokerBalanceFacts {
+                                as_of_ns: first_ns,
+                                ..balance.clone()
+                            };
+                            host.instruments_unsettled_since(&read.key, &facts)
+                                .is_ok_and(|unsettled| !unsettled.contains(instrument.as_str()))
+                        };
+                        if let confirm::Confirm::Held {
+                            first_as_of_ns,
+                            first_qty,
+                        } = self
+                            .holding_confirm
+                            .short(&key, as_of_ns, broker, settled_since)
+                        {
+                            refusals.insert(
+                                key,
+                                (
+                                    account.clone(),
+                                    "BROKER_HOLDING_SHORT_UNCONFIRMED",
+                                    format!(
+                                        "{instrument}: the broker's answer as of {first_as_of_ns} \
+                                         states {first_qty} shares of the lot's, its book {} — \
+                                         kept until an answer at least {} s later states no \
+                                         more, with no fill of the pair since",
+                                        lot.state().qty().raw(),
+                                        confirm::CONFIRM_AFTER_NS / 1_000_000_000
+                                    ),
+                                ),
+                            );
+                            continue;
+                        }
+                    }
                     let pair = self
                         .manage
                         .lots()
@@ -14792,6 +14852,7 @@ impl Runner {
                 }
             }
         }
+        self.holding_confirm.end_pass();
         // A refusal is stated when it is new or changed, not on every tick it lasts.
         for (key, stated) in &refusals {
             if self.restate_refusals.get(key) != Some(stated) {
@@ -15243,10 +15304,17 @@ impl Runner {
                     })
                     .map(|other| other.qty.raw())
                     .sum();
+                // LIVE-3b: a holding below the lot's book caps its sell only once a second
+                // answer confirmed it (step ④¾, `confirm`): a lagging answer never stops a
+                // protective exit short.
+                let short_confirmed = self
+                    .holding_confirm
+                    .confirmed(&format!("{}:short", lot.position_id()));
                 let held = stamp
                     .filter(|stamp| stamp.valid_until_ns >= now_ns)
                     .and_then(|stamp| stamp.position_qty)
-                    .map(|held| held.saturating_sub(others).max(0));
+                    .map(|held| held.saturating_sub(others).max(0))
+                    .filter(|held| short_confirmed || *held >= lot.state().qty().raw());
                 let frozen = if lot.memory().contradicted() {
                     match frozen_sell_ceiling(
                         stamp,
@@ -16670,6 +16738,7 @@ fn frozen_sell_ceiling(
     Ok(held.saturating_sub(others).max(0))
 }
 
+mod confirm;
 mod rank;
 mod resting;
 pub use resting::{PLAN_PER_SECTOR, RESTING_PER_SECTOR, RestingPass, RestingPolicy};
