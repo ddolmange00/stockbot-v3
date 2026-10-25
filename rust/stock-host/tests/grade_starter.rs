@@ -2262,3 +2262,245 @@ fn a_provisional_split_holds_the_starters_ladder_add_on_the_runner() {
         );
     }
 }
+
+// ── US-LIVE-1 (LIVE-3; the KR-LIVE-1 runner tests' mirror) ─────────────────
+
+/// The owner's US Toss account (정민님 2026-10-25, "입금액 비율로 자동").
+const US_LIVE: &str = "US-LIVE-1";
+
+/// An account's ON as a test states it: the runtime's ON source.
+struct ScriptedOn(bool);
+
+impl stock_host::execution::live_approval::LiveApprovalSource for ScriptedOn {
+    fn approval(
+        &self,
+        _account_id: &str,
+        _venue: stock_execution::BrokerVenue,
+    ) -> stock_host::execution::live_approval::LiveApprovalRead {
+        use stock_host::execution::live_approval::LiveApprovalRead;
+        if self.0 {
+            LiveApprovalRead::On {
+                command_id: "cmd_live_on".to_owned(),
+                actor: "test-os-principal".to_owned(),
+                approved_at_ns: 0,
+            }
+        } else {
+            LiveApprovalRead::Off {
+                command_id: None,
+                revoked_at_ns: None,
+                code: None,
+            }
+        }
+    }
+}
+
+/// The Toss venue's US cash answer as `TossLiveVenue::cash_observation` states it: `orderable`
+/// buying power and a balance whose broker evaluation is `total` (no deposit, no reads, no
+/// holding rows), observed at `at`, valid a minute; raw at the US money scale.
+fn us_live_cash(
+    orderable: i64,
+    total: i64,
+    at: i64,
+) -> stock_host::execution::BrokerCashObservation {
+    stock_host::execution::BrokerCashObservation {
+        account_id: US_LIVE.to_owned(),
+        market: MarketId::Us,
+        venue: "TOSS".to_owned(),
+        orderable_cash: Some(Money::new(orderable, US.scale).unwrap()),
+        deposit: None,
+        as_of_ns: Some(at),
+        observed_at_ns: at,
+        valid_until_ns: at + MINUTE,
+        source_tr: "GET /api/v1/buying-power".to_owned(),
+        quality: Quality::Healthy,
+        reason: None,
+        balance: Some(stock_host::execution::BrokerBalanceFacts {
+            source_tr: "GET /api/v1/holdings".to_owned(),
+            as_of_ns: at,
+            held_instruments: Some(0),
+            total_eval: Some(Money::new(total, US.scale).unwrap()),
+            fees_today: None,
+            buy_amount_today: None,
+            sell_amount_today: None,
+            account_totals: std::collections::BTreeMap::new(),
+            holdings: Vec::new(),
+            active_after: Vec::new(),
+            orders_read: None,
+        }),
+        reads: None,
+    }
+}
+
+/// The US day with [`US_LIVE`] at its deployed shape — ON, 30 % per order and 100 % a day of the
+/// broker evaluation (`CapRule::Ratio`), its ledger opened at 0 — and the Toss answer `cash`
+/// stated before the starter's ticks. Returns what the ticks admitted, their reports and the rig.
+fn us_live_day(
+    cash: impl Fn(i64) -> stock_host::execution::BrokerCashObservation,
+) -> (Vec<String>, Vec<TickReport>, Rig) {
+    use stock_host::composition::runner::RunnerLiveAccount;
+    use stock_host::execution::live_caps::CapRule;
+    let m = US;
+    let mut rig = Rig::new(m);
+    let key = AccountKey::new(US_LIVE, MarketId::Us).expect("the live account");
+    let opened = local(m, date(BREAKOUT_DAY), 19, 10);
+    rig.runtime
+        .as_mut()
+        .expect("runtime")
+        .initialize_execution_account(&key, Money::new(0, m.scale).unwrap(), time(opened))
+        .expect("the live ledger opens at the declared opening cash 0");
+    let boot = local(m, date(BREAKOUT_DAY), 19, 30);
+    rig.boot(boot);
+    {
+        let runtime = rig.runtime.as_mut().expect("runtime");
+        let runner = rig.runner.as_mut().expect("runner");
+        runner
+            .admit_live(
+                runtime,
+                RunnerLiveAccount {
+                    key,
+                    fees: m.fees(),
+                    order_notional_cap: CapRule::Ratio(300_000),
+                    daily_new_risk_cap: CapRule::Ratio(1_000_000),
+                    venue: stock_execution::BrokerVenue::Toss,
+                },
+                time(boot),
+            )
+            .expect("the live account is admitted");
+        runtime.declare_live_accounts([US_LIVE.to_owned()]);
+        runtime.declare_live_on([(
+            US_LIVE.to_owned(),
+            stock_host::live_on::LiveDeclared {
+                venue: "TOSS".to_owned(),
+                declaration_sha256: "0".repeat(64),
+                cash_validity_ns: MINUTE,
+            },
+        )]);
+        runtime.read_live_approvals_from(std::sync::Arc::new(ScriptedOn(true)));
+    }
+    rig.tick(local(m, date(BREAKOUT_DAY), 20, 0));
+    rig.leader_candidate().expect("the leader is discovered");
+    let (open, _) = session(m, date(NEXT_DAY));
+    let before = open + HOUR + 10 * NS;
+    rig.reconcile(before);
+    let observation = cash(before);
+    {
+        let execd = rig.execd.as_mut().expect("execd");
+        assert!(
+            execd
+                .publish_broker_cash(observation, time(before))
+                .expect("published")
+        );
+    }
+    rig.pump(before);
+    let mut admitted = Vec::new();
+    let mut reports = Vec::new();
+    for at in [
+        open + HOUR + 30 * NS,
+        open + HOUR + 31 * NS,
+        open + HOUR + 32 * NS,
+    ] {
+        let report = rig.tick(at);
+        if let Some(receipt) = &report.receipt {
+            admitted.extend(receipt.admitted.iter().cloned());
+        }
+        reports.push(report);
+    }
+    rig.pump(open + HOUR + 33 * NS);
+    (admitted, reports, rig)
+}
+
+/// [`US_LIVE`]'s orders execd holds, `(qty_raw, limit_price_raw)`.
+fn us_live_orders(rig: &Rig) -> Vec<(i64, i64)> {
+    let db = rusqlite::Connection::open(rig.dir.0.join("execution.sqlite")).expect("db");
+    let mut stmt = db
+        .prepare(
+            "SELECT qty_raw, limit_price_raw FROM orders WHERE account_id = ?1 ORDER BY intent_id",
+        )
+        .unwrap();
+    stmt.query_map([US_LIVE], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// US-LIVE-1 at the deployed shape plans the US leader's starter beside the Shadow account's,
+/// from the fresh Toss evaluation: once, on its own ledger, suffixed with its account, its new
+/// risk ready, and its order's notional within 30 % of the evaluation (`live_caps::cap_raw` over
+/// `view.broker_equity`) — the KR-LIVE-1 runner test (`runner.rs`
+/// `a_share_capped_live_account_plans_the_trigger_within_its_share_of_the_evaluation`) on US.
+#[test]
+fn us_live_1_plans_the_starter_within_its_share_of_the_evaluation() {
+    let evaluation = US.opening;
+    let (admitted, reports, rig) = us_live_day(|at| us_live_cash(evaluation, evaluation, at));
+    let live: Vec<&String> = admitted
+        .iter()
+        .filter(|intent| intent.starts_with("starter:") && intent.ends_with(&format!("#{US_LIVE}")))
+        .collect();
+    assert_eq!(live.len(), 1, "{admitted:?}\n{reports:?}");
+    assert!(
+        admitted
+            .iter()
+            .any(|intent| intent.starts_with("starter:") && !intent.contains('#')),
+        "the Shadow account's starter too: {admitted:?}"
+    );
+    for report in &reports {
+        assert!(
+            !report.account_not_ready.contains_key(US_LIVE),
+            "{report:?}"
+        );
+    }
+    let orders = us_live_orders(&rig);
+    let [(qty, limit)] = orders[..] else {
+        panic!("one live order: {orders:?}");
+    };
+    assert!(qty >= 1 && limit > 0, "{qty} @ {limit}");
+    let per_order = i128::from(evaluation) * 3 / 10;
+    assert!(
+        i128::from(qty) * i128::from(limit) <= per_order,
+        "{qty} x {limit} is within 30 % of the evaluation ({per_order})"
+    );
+}
+
+/// The owner's US account on 2026-10-25 (USD 2.30, the hand-bought ATOM outside the system): ON
+/// with a fresh answer of no buying power buys nothing — its new risk is ready (no refusal of
+/// the account), the starter's live request is refused by the planner's capital gate
+/// (`CAPITAL_DENY`, never an error) and no order reaches execd.
+#[test]
+fn us_live_1_with_no_cash_plans_no_buy_and_says_why() {
+    let (admitted, reports, rig) = us_live_day(|at| us_live_cash(0, 0, at));
+    assert!(
+        !admitted
+            .iter()
+            .any(|intent| intent.ends_with(&format!("#{US_LIVE}"))),
+        "{admitted:?}"
+    );
+    for report in &reports {
+        assert!(
+            !report.account_not_ready.contains_key(US_LIVE),
+            "cash 0 is not a broken read: {report:?}"
+        );
+    }
+    let said: Vec<String> = reports
+        .iter()
+        .flat_map(|report| {
+            report
+                .account_notes
+                .iter()
+                .filter(|note| note.account_id == US_LIVE)
+                .map(|note| format!("{} {}", note.code, note.detail))
+                .chain(
+                    report
+                        .skipped
+                        .iter()
+                        .filter(|skip| skip.detail.contains(US_LIVE))
+                        .map(|skip| format!("{} {}", skip.code, skip.detail)),
+                )
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(
+        said.iter().any(|why| why.contains("CAPITAL_DENY")),
+        "{said:?}\n{reports:?}"
+    );
+    assert!(us_live_orders(&rig).is_empty());
+}
