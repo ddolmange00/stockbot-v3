@@ -164,6 +164,7 @@
   import { TOOL_POINTS, pointIndex, snapPrice, type DrawPoint, type DrawTool, type Drawing } from './chartV2';
   import { orderLineAt, scaleIntent } from './chartScale';
   import { tip } from '../../shell/tooltip.svelte';
+  import Segmented from '../../widgets/Segmented.svelte';
 
   let {
     bars,
@@ -1843,10 +1844,9 @@
 
 {#snippet periodRow()}
   {#if periods.length}
-    <div class="periods" role="group" aria-label="보이는 기간">
-      {#each periods as p (p)}
-        <button type="button" class="pd" class:on={activePeriod === p} aria-pressed={activePeriod === p} onclick={() => choosePeriod(p)}>{PERIOD_LABEL[p]}</button>
-      {/each}
+    <!-- 보이는 기간 = 데스크 공용 세그먼트(미끄러지는 면 — 탭 · 세그먼트 선택 표시는 하나). 고른 기간이 없으면(직접 끌어 맞춤) 표시 없음. -->
+    <div class="periods">
+      <Segmented label="보이는 기간" options={periods.map((p) => ({ id: p, label: PERIOD_LABEL[p] }))} value={(activePeriod ?? '') as Period} onchange={(p) => choosePeriod(p as Period)} />
     </div>
   {/if}
 {/snippet}
@@ -1924,33 +1924,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-  }
-
-  .pd {
-    min-width: 44px;
-    padding: 2px 8px;
-    border: 1px solid transparent;
-    border-radius: var(--r-chip);
-    font-size: var(--fs-12);
-    color: var(--ink3);
-    transition: color var(--dur-hover) var(--ease);
-  }
-
-  .pd:hover {
-    color: var(--ink);
-  }
-
-  .pd.on {
-    color: var(--ink);
-    border-color: var(--line2);
-    background: var(--s2);
-  }
-
-  @media (pointer: coarse) {
-    .pd {
-      min-height: 40px;
-      padding: 0 10px;
-    }
   }
 
   /* 차트 안 범례(왼쪽 위) — 바탕을 살짝 깔아 봉 위에서도 읽힌다. 차트 조작(끌기·확대)은 범례 밖에서. */
