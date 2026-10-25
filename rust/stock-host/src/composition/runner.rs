@@ -1580,7 +1580,8 @@ pub struct SessionInputsRecord {
 pub struct BrokerNote {
     /// The account.
     pub account_id: String,
-    /// `BROKER_RESTATE_REFUSED` or `BROKER_FEES_NOT_STATED`.
+    /// `BROKER_RESTATE_REFUSED`, `BROKER_FEES_NOT_STATED` or `BROKER_TOTAL_NOT_STATED` (no
+    /// session row, `lot_notes.rs`).
     pub code: &'static str,
     /// What, and why.
     pub detail: String,
@@ -2307,6 +2308,9 @@ struct Gathered {
     /// The held lots whose `judge_view` statement changed this tick (generation 26, design
     /// §14-2), written with its commit ([`Runner::judge_view_changes`]).
     judge_view: Vec<JudgeViewSubject>,
+    /// What management said of its lots this tick (`ManageBatch::notes`, FIX-1025 B4), written
+    /// with its commit (`lot_note`).
+    lot_notes: Vec<super::manage::LotNoteDraft>,
 }
 
 /// What became of a person's `NEW_ENTRY` at a deciding tick ([`Runner::place_entry`]).
@@ -2645,6 +2649,8 @@ pub struct Runner {
     /// `:ledger:<n>` — with its account and code: each is stated when new or changed
     /// (FIX-1025 A10), not on every tick it lasts.
     restate_refusals: BTreeMap<String, (String, &'static str, String)>,
+    /// The lots' notes and the accounts' session rows (FIX-1025 B4/B10, `lot_notes.rs`).
+    notes: super::lot_notes::NoteBook,
     exits_first: bool,
     /// The boot's views are still to be decided on (module doc, "Boot" step
     /// 6): cleared by the first tick that decided and did not have its commit
@@ -4283,6 +4289,7 @@ impl Runner {
             pending: None,
             corporate_blocks: BTreeMap::new(),
             restate_refusals: BTreeMap::new(),
+            notes: super::lot_notes::NoteBook::default(),
             exits_first: false,
             boot_views_due: true,
             followups: BTreeSet::new(),
@@ -4321,6 +4328,9 @@ impl Runner {
         runner
             .manage
             .set_primary_accounts(primary_accounts(&runner.accounts));
+        // FIX-1025 B10: the lots the file holds closed, each noted closed (before notes, when it
+        // has no EXIT) in the first commit and dropped at a close after it (`lot_notes.rs`).
+        runner.notes = super::lot_notes::NoteBook::seed(&runner.manage, now.unix_ns);
         trace("restore");
         runner.seed_today(now, &lane_tapes, start)?;
         trace("today_seed");
@@ -5761,6 +5771,8 @@ impl Runner {
             .tick_seq
             .checked_add(1)
             .ok_or(HostError::Contract("tick numbers are exhausted"))?;
+        // The session closes this tick's inputs apply (FIX-1025 B10: closed lots go at one).
+        let closes_before = self.closes.clone();
 
         // ① ② ③ inputs, drain — the derivations included.
         self.probe_daily(now, &mut report);
@@ -6103,7 +6115,22 @@ impl Runner {
         let judge_view = self.judge_view_changes(at.decision_at_ns(), &mut report);
         wall_mark(&mut commit_from, &mut report, "tick.commit.judge_view");
         gathered.judge_view.clone_from(&judge_view);
-        let needed = self.seq != self.committed_seq
+        // FIX-1025 B4/B10 (`lot_notes.rs`): the tick's lot notes, each broker account's session
+        // row once its session closed, and the closed lots that go at a close this tick.
+        let closing: Vec<MarketId> = self
+            .closes
+            .iter()
+            .filter(|(market, close)| closes_before.get(*market) != Some(*close))
+            .filter_map(|(market, _)| MarketId::from_code(market).ok())
+            .collect();
+        let pruned = self.notes.prunable(&closing);
+        let lot_notes = self.notes.notes(&gathered.lot_notes);
+        let tick_notes = std::mem::take(&mut gathered.lot_notes);
+        let account_days = self.account_days(host, now, &mut report);
+        let needed = !lot_notes.is_empty()
+            || !account_days.is_empty()
+            || !pruned.is_empty()
+            || self.seq != self.committed_seq
             || execution_cursor != self.execution_cursor
             || !candidates.is_empty()
             || !positions.is_empty()
@@ -6127,6 +6154,9 @@ impl Runner {
                 &mut gathered,
             );
             commit.day = self.day_book.pending();
+            commit.day.lot_notes = lot_notes;
+            commit.day.account_days = account_days.clone();
+            commit.day.pruned = pruned.clone();
             report.commit_digest = Some(digest(&serde_json::to_vec(&commit)?));
             report.cancels = commit.cancels.len();
             report.commit_rows = [
@@ -6143,6 +6173,9 @@ impl Runner {
                 ("day_candidates", commit.day.candidates.len()),
                 ("day_dropped", commit.day.dropped.len()),
                 ("day_names", commit.day.names.len()),
+                ("lot_notes", commit.day.lot_notes.len()),
+                ("account_days", commit.day.account_days.len()),
+                ("pruned", commit.day.pruned.len()),
             ]
             .into_iter()
             .filter(|(_, rows)| *rows > 0)
@@ -6168,6 +6201,9 @@ impl Runner {
                     self.committed(tick_seq, &receipt, &candidates, &positions);
                     self.judge_view_committed(judge_view);
                     self.day_book.committed();
+                    // FIX-1025 B10: a closed lot whose row the commit deleted leaves the runtime.
+                    let forgotten = self.manage.forget_closed(&pruned);
+                    self.notes.committed(&tick_notes, &account_days, &forgotten);
                     self.execution_cursor = execution_cursor;
                     if decides {
                         self.pending = None;
@@ -11258,6 +11294,7 @@ impl Runner {
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) {
+        gathered.lot_notes.extend(batch.notes.iter().cloned());
         for output in batch.outputs {
             match output {
                 ManageOutput::Plan {
@@ -14148,6 +14185,58 @@ impl Runner {
                 report.refuse(stage, error.code(), &error);
             }
         }
+    }
+
+    /// Each broker account's session row due at `now` (FIX-1025 B4, `lot_notes.rs`): the
+    /// broker's balance answer of a session date whose close has passed, stated when new or
+    /// changed; an answer without the broker's total is stated once (`BROKER_TOTAL_NOT_STATED`),
+    /// never a row of zeros. A date the calendar cannot answer for has no row.
+    fn account_days(
+        &mut self,
+        host: &HostService,
+        now: Time,
+        report: &mut TickReport,
+    ) -> Vec<stock_domain::sqlite::day_records::AccountDay> {
+        let mut days = Vec::new();
+        let accounts: Vec<(String, MarketId)> = self
+            .accounts
+            .iter()
+            .filter(|account| !account.is_shadow())
+            .map(|account| (account.key.account_id().to_owned(), account.key.market()))
+            .collect();
+        for (account, market) in accounts {
+            let Some(cash) = host.broker_cash(&account) else {
+                continue;
+            };
+            let Some(balance) = cash.balance.as_ref() else {
+                continue;
+            };
+            let date = local_date(market, balance.as_of_ns);
+            let calendar = self.composition.boot.calendar(market);
+            let Ok(Some(session)) = session_on(calendar, date) else {
+                continue;
+            };
+            if now.unix_ns < session.close_ns {
+                continue;
+            }
+            match self
+                .notes
+                .account_day(cash, &date.format("%Y-%m-%d").to_string())
+            {
+                Ok(Some(row)) => days.push(row),
+                Ok(None) => {}
+                Err((fresh, why)) => {
+                    if fresh {
+                        report.broker_notes.push(BrokerNote {
+                            account_id: account.clone(),
+                            code: super::lot_notes::BROKER_TOTAL_NOT_STATED,
+                            detail: why,
+                        });
+                    }
+                }
+            }
+        }
+        days
     }
 
     /// ④¾ FIX-1025 A10 (정민님 2026-10-25 "보유·평단·현금의 정답은 증권사 조회 값"; lead decisions

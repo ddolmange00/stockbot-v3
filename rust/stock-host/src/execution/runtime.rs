@@ -1867,7 +1867,8 @@ fn day_fee_shares(
         }
     }
     // (instant, fill, lot) → (instrument, price raw, price scale, the lot's shares of it)
-    let mut parts: BTreeMap<(i64, String, String), (String, i64, u8, i64)> = BTreeMap::new();
+    type Part = (String, i64, u8, i64);
+    let mut parts: BTreeMap<(i64, String, String), Part> = BTreeMap::new();
     let mut lot_event = tx.prepare(
         "SELECT instrument_id, allocator_json, price_raw, price_scale FROM execution_lot_events \
          WHERE account_id=?1 AND fill_id=?2",

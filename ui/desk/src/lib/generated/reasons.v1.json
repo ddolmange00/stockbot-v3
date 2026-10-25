@@ -1852,6 +1852,34 @@
     },
     {
       "owner": "broker",
+      "code": "BROKER_TOTAL_NOT_STATED",
+      "ko": "증권사 잔고 답에 총평가금액이나 예수금이 없어 그날 계좌 마감 기록을 남기지 않음",
+      "detail": "장 마감 뒤 그 날짜의 증권사 잔고 답으로 계좌 마감 기록(총평가 · 예수금 · 주문가능 · 그날 수수료)을 남기는데, 답에 총평가금액이나 예수금이 없으면 0 으로 채우지 않고 기록을 비운다(KIS 모의 해외 등). 바뀔 때만 한 번 적는다",
+      "kind": "record",
+      "severity": "notice",
+      "family": "truth",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "broker",
       "code": "BROKER_ACCOUNT_DEGRADED",
       "ko": "증권사 계좌 상태 저하(실시간 주문 채널 끊김 · 채널 공백 뒤 행 대기 · 증권사 오류) — 표시만, 주문은 막지 않음",
       "detail": "조회 낡음이 아닌 증권사 쪽 상태다. 원인은 그 증권사 상태 칸이 말한다. 신규 진입도 매도도 그대로 나가고 사전검사 통과 기록에 이 표시가 붙는다",

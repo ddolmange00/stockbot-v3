@@ -1516,6 +1516,39 @@ fn write_lifecycle(
         for names in &day.names {
             day_records::write_candidate_names(tx, names, now)?;
         }
+        // FIX-1025 B4: a lot's notes, each once — never a reason to refuse the tick (a refused
+        // tick would hold its protective sells too). An ENTRY or EXIT is a lot's once; any
+        // note's slot (lot, kind, instant) is what was said then.
+        for note in &day.lot_notes {
+            let once = matches!(note.kind.as_str(), "ENTRY" | "EXIT");
+            let held: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM lot_note WHERE lot_id=?1 AND kind=?2 \
+                 AND (?3 OR at_ns=?4))",
+                rusqlite::params![note.lot_id, note.kind, once, note.at_ns],
+                |r| r.get(0),
+            )?;
+            if !held {
+                day_records::record_lot_note(tx, note)?;
+            }
+        }
+        // An account's session row: a read older than the stored one is not written.
+        for row in &day.account_days {
+            let newer = day_records::account_day(tx, &row.session, &row.account_id, &row.market)?
+                .is_none_or(|stored| stored.as_of_ns <= row.as_of_ns);
+            if newer {
+                day_records::write_account_day(tx, row)?;
+            }
+        }
+        // FIX-1025 B10: a closed lot's row goes once its EXIT note is on record.
+        for position_id in &day.pruned {
+            tx.execute(
+                "DELETE FROM position_state WHERE position_id=?1 \
+                 AND json_extract(state_json,'$.phase')='CLOSED' \
+                 AND EXISTS(SELECT 1 FROM lot_note n WHERE n.lot_id=position_state.lot_id \
+                            AND n.kind='EXIT')",
+                [position_id],
+            )?;
+        }
     }
     Ok(())
 }

@@ -71,8 +71,9 @@ use stock_host::composition::manage::{
     PROTECT_WAITING_NS, ProtectRequest, QuoteState, ViState, ViUnknown,
 };
 use stock_host::composition::manage::{
-    BandBasis, HumanAddOutcome, HumanAddRequest, HumanCancelMark, HumanCancelOutcome, LotOrigin,
-    StopRaiseOutcome, StopRaiseRequest, TpLineOutcome, TpWindow, is_take_profit_intent, tp_window,
+    BandBasis, HumanAddOutcome, HumanAddRequest, HumanCancelMark, HumanCancelOutcome, LotNoteDraft,
+    LotOrigin, NoteKind, StopRaiseOutcome, StopRaiseRequest, TpLineOutcome, TpWindow,
+    is_take_profit_intent, tp_window,
 };
 use stock_host::composition::manage::{
     CORPORATE_ACTION_UNRESOLVED, CorporateFacts, CorporateWatch, LotActionRequest, SUSPECT_WAIT_NS,
@@ -12559,4 +12560,119 @@ fn a_systems_discretionary_exit_waits_for_a_persons_buy_a_protective_one_does_no
         "the protective exit cancels the person's add: {:?}",
         breach.outputs
     );
+}
+
+// ---- FIX-1025 B4/B10: the lots' notes and dropping a closed lot ----
+
+fn notes_of(batch: &ManageBatch, kind: NoteKind) -> Vec<&LotNoteDraft> {
+    batch
+        .notes
+        .iter()
+        .filter(|note| note.kind == kind)
+        .collect()
+}
+
+/// The entry's first fill states its ENTRY note once; a raise of the stop states a STOP_RAISE
+/// note with its level; the lot's close states its EXIT note with the exit's cause.
+#[test]
+fn a_lot_states_its_entry_stop_raise_and_exit_notes() {
+    let mut h = Harness::new(&CANONICAL);
+    let lot = h.open(&CANONICAL, Open::parity("BASE"));
+    let entered = h.fill_entry(&lot);
+    let entry = notes_of(&entered, NoteKind::Entry);
+    assert_eq!(entry.len(), 1, "one ENTRY note: {:?}", entered.notes);
+    let lot_id = h.lot(&lot).lot_id().as_str().to_owned();
+    assert_eq!(entry[0].lot_id, lot_id);
+    assert_eq!(entry[0].position_id, lot.position_id);
+    assert_eq!(entry[0].market, MarketId::Kr);
+    assert!(!entry[0].text.is_empty() && !entry[0].rule.is_empty());
+
+    let at = h.at(0, "09:40:00");
+    let (raised, _) = h.stop_raise(&lot, 1_450, at);
+    let raise = notes_of(&raised, NoteKind::StopRaise);
+    assert_eq!(raise.len(), 1, "one STOP_RAISE note: {:?}", raised.notes);
+    let text = |key: &str| raise[0].values.get(key).and_then(|value| value.as_str());
+    assert_eq!(
+        text("level"),
+        Some("1450"),
+        "the desk reads the raised level as a decimal string: {:?}",
+        raise[0].values
+    );
+    assert_eq!(text("from"), Some("1400"));
+    assert!(notes_of(&raised, NoteKind::Exit).is_empty());
+
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_440);
+    let intent = intent_of(&only_plan(&breach).1);
+    h.submit(&intent, at + 1);
+    let out = h.fill(&intent, "fill-out", 100, 1_440, at + 1);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
+    let exit = notes_of(&out, NoteKind::Exit);
+    assert_eq!(exit.len(), 1, "one EXIT note: {:?}", out.notes);
+    assert_eq!(exit[0].at_ns, at + 1);
+    assert!(
+        intent.contains(&format!(":{}:", exit[0].rule)),
+        "the EXIT note's rule is the exit's cause: {} of {intent}",
+        exit[0].rule
+    );
+    assert!(
+        notes_of(&out, NoteKind::Entry).is_empty(),
+        "ENTRY is stated once"
+    );
+}
+
+/// A broker that holds none of a lot closes it, noted so (`POSITION_BROKER_RESTATED`).
+#[test]
+fn a_broker_holding_of_none_closes_the_lot_with_its_exit_note() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let scale = h.state(&lot).cost_basis().scale();
+    let (batch, refused) = h
+        .manage
+        .restate_from_broker(
+            &[(
+                lot.position_id.clone(),
+                shares(0),
+                Money::new(0, scale).expect("money"),
+            )],
+            &mut h.seq,
+            at,
+        )
+        .expect("restate");
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
+    let exit = notes_of(&batch, NoteKind::Exit);
+    assert_eq!(exit.len(), 1, "{:?}", batch.notes);
+    assert_eq!(exit[0].rule, "POSITION_BROKER_RESTATED");
+}
+
+/// `forget_closed` keeps an open lot and drops a closed one; a later fact of its order is then
+/// no lot's.
+#[test]
+fn a_forgotten_closed_lot_leaves_its_late_facts_unowned() {
+    let (mut h, lot) = parity();
+    assert!(
+        h.manage
+            .forget_closed(std::slice::from_ref(&lot.position_id))
+            .is_empty(),
+        "an open lot is kept"
+    );
+    let at = h.at(0, "10:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_390);
+    let intent = intent_of(&only_plan(&breach).1);
+    h.submit(&intent, at + 1);
+    h.fill(&intent, "fill-out", 100, 1_390, at + 1);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
+    assert_eq!(
+        h.manage
+            .forget_closed(&[lot.position_id.clone(), "absent".to_owned()]),
+        [lot.position_id.as_str()]
+    );
+    assert!(
+        h.manage
+            .lots()
+            .all(|held| held.position_id() != lot.position_id)
+    );
+    let late = h.fill(&intent, "fill-late", 1, 1_390, at + 2);
+    assert_eq!(late.unowned, [intent.as_str()]);
 }
