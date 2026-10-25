@@ -34,6 +34,9 @@ impl Drop for LocalAllocation {
 pub struct PipeIdentities {
     runtime: String,
     execd: String,
+    /// The pipe object's owner, when the descriptor names one ([`Self::for_same_principal`]);
+    /// otherwise the creating token's default owner.
+    owner: Option<String>,
 }
 
 impl PipeIdentities {
@@ -43,6 +46,7 @@ impl PipeIdentities {
         Ok(Self {
             runtime: resolve_sid(runtime)?,
             execd: resolve_sid(operator)?,
+            owner: None,
         })
     }
     /// Validate two canonical numeric SIDs using Windows parsing and account
@@ -68,7 +72,11 @@ impl PipeIdentities {
                 "execd requires a dedicated Windows identity, not a shared built-in service account",
             ));
         }
-        Ok(Self { runtime, execd })
+        Ok(Self {
+            runtime,
+            execd,
+            owner: None,
+        })
     }
 
     /// One principal on both ends: the live execd of a deployment whose owner
@@ -78,6 +86,11 @@ impl PipeIdentities {
     /// shared built-in service accounts stay refused, as for `from_sids`, and
     /// so do groups. The caller holds the release; nothing here relaxes
     /// `from_sids` for any other pipe.
+    ///
+    /// The descriptor also names that user the pipe's owner: the client checks
+    /// the owner ([`pipe_owner_sid`]), and an elevated administrator's token
+    /// would otherwise make it `BUILTIN\Administrators` (2026-10-26: the
+    /// runtime refused the live execd's pipe, `EXECUTION_PEER_REFUSED`).
     pub fn for_same_principal(sid: &str) -> io::Result<Self> {
         let sid = resolve_sid(sid)?;
         if matches!(sid.as_str(), "S-1-5-18" | "S-1-5-19" | "S-1-5-20") {
@@ -89,7 +102,8 @@ impl PipeIdentities {
         }
         Ok(Self {
             runtime: sid.clone(),
-            execd: sid,
+            execd: sid.clone(),
+            owner: Some(sid),
         })
     }
 }
@@ -170,7 +184,8 @@ pub fn pipe_client_user_sid(pipe: std::os::windows::io::RawHandle) -> io::Result
 }
 
 /// The owner of the pipe object behind a client's handle: the server's token
-/// owner when it created the instance (the pipe's SDDL sets no owner) — what a
+/// owner when it created the instance (the pipe's SDDL sets no owner, except a
+/// same-principal pipe's, which names its user) — what a
 /// client can prove of a server of **another account**, whose process it may
 /// not open. A process without restore privilege cannot set another
 /// principal as an object's owner, so a squatter's pipe names the squatter.
@@ -360,8 +375,12 @@ pub(super) struct PipeSecurity(LocalAllocation);
 
 impl PipeSecurity {
     pub(super) fn new(identities: &PipeIdentities) -> io::Result<Self> {
+        let owner = identities
+            .owner
+            .as_deref()
+            .map_or_else(String::new, |sid| format!("O:{sid}"));
         let sddl: Vec<u16> = format!(
-            "D:P(A;;GA;;;{})(A;;GA;;;{})",
+            "{owner}D:P(A;;GA;;;{})(A;;GA;;;{})",
             identities.runtime, identities.execd,
         )
         .encode_utf16()

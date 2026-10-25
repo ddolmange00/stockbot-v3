@@ -198,6 +198,25 @@ async fn the_other_ends_identity_without_opening_its_process() {
     );
 }
 
+/// A same-principal pipe (the live execd's under 정민님's release) names its user the owner,
+/// elevated or not: the runtime admits the live pipe only when its owner is that user, and an
+/// elevated administrator's default owner is `BUILTIN\Administrators` (2026-10-26 install:
+/// `EXECUTION_PEER_REFUSED`, the live link never up).
+#[tokio::test]
+async fn a_same_principal_pipe_is_owned_by_its_user() {
+    let own = support::current_user_sid().unwrap();
+    let execution = Endpoint::<Execution>::new(&namespace()).unwrap();
+    let identities = PipeIdentities::for_same_principal(&own).unwrap();
+    let mut server = execution.bind(&identities, FRAME_TIMEOUT).unwrap();
+    let client = execution.open(FRAME_TIMEOUT).unwrap();
+    timeout(TEST_TIMEOUT, server.connect())
+        .await
+        .unwrap()
+        .unwrap();
+    let owner = stock_ipc::windows::pipe_owner_sid(client.raw_handle().unwrap()).unwrap();
+    assert_eq!(owner, own);
+}
+
 #[tokio::test]
 async fn second_first_instance_is_refused() {
     let endpoint = Endpoint::<Execution>::new(&namespace()).unwrap();
