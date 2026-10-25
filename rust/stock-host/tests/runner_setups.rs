@@ -1435,6 +1435,12 @@ struct Rig {
     backfilled: Rc<RefCell<Vec<i64>>>,
     fixture: Fixture,
     dir: Temp,
+    /// The no-trade records every tick reported, in decision order, as JSON (runtime generation
+    /// 29 stores none — FIX-1025 B7, `TickReport::no_trade_rows`).
+    no_trades: Vec<String>,
+    /// The planner's links every tick reported, in issuance order — kind, parent link id and
+    /// the item as JSON (no decision tape is stored since FIX-1025 B4, `TickReport::plan_links`).
+    links: Vec<(String, Option<String>, String)>,
 }
 
 impl Rig {
@@ -1478,6 +1484,8 @@ impl Rig {
             backfilled: Rc::new(RefCell::new(Vec::new())),
             fixture,
             dir,
+            no_trades: Vec::new(),
+            links: Vec::new(),
         };
         rig.open_runtime(now);
         rig.runtime()
@@ -1539,7 +1547,34 @@ impl Rig {
             .tick(runtime, &mut self.clock, TickBudget { inputs: BUDGET })
             .unwrap_or_else(|error| panic!("the tick at {at} failed: {error:?}"));
         assert!(report.refusals.is_empty(), "{:?}", report.refusals);
+        self.no_trades.extend(
+            report
+                .no_trade_rows
+                .iter()
+                .map(|row| serde_json::to_string(row).expect("a no-trade row")),
+        );
+        self.links.extend(report.plan_links.iter().map(|link| {
+            (
+                link.item.kind().code().to_owned(),
+                link.parent.clone(),
+                serde_json::to_string(&link.item).expect("a link item"),
+            )
+        }));
         report
+    }
+
+    /// The items of the reported links of `kind`, in issuance order.
+    fn link_items(&self, kind: &str) -> Vec<String> {
+        self.links
+            .iter()
+            .filter(|(of, _, _)| of == kind)
+            .map(|(_, _, item)| item.clone())
+            .collect()
+    }
+
+    /// Every reported link's item, in issuance order.
+    fn all_link_items(&self) -> Vec<String> {
+        self.links.iter().map(|(_, _, item)| item.clone()).collect()
     }
 
     /// Moves every committed frame both ways until both outboxes are empty.
@@ -1730,7 +1765,7 @@ fn admitted(report: &TickReport) -> Option<String> {
 /// truth, for a failure message.
 fn explain(rig: &Rig) -> String {
     let records = rig.strings("SELECT record_json FROM candidate_record");
-    let rows = rig.strings("SELECT record_json FROM no_trade_record ORDER BY decided_at_ns");
+    let rows = &rig.no_trades;
     let holds = rig.strings(
         "SELECT decided_at_ns || ' ' || cause || ' ' || reason || ' ' || detail_json \
          FROM manage_hold_record ORDER BY decided_at_ns, ordinal",
@@ -1785,8 +1820,7 @@ fn starter_capital_link(rig: &Rig, id: &CandidateId, at: i64) -> (i64, BTreeMap<
 
 /// The `CAPITAL_DECISION` link whose id is `wanted`.
 fn link_by_id(rig: &Rig, wanted: &str) -> (i64, BTreeMap<String, i64>) {
-    let items =
-        rig.strings("SELECT item_json FROM decision_tape_link WHERE kind = 'CAPITAL_DECISION'");
+    let items = rig.link_items("CAPITAL_DECISION");
     let item: Value = items
         .iter()
         .map(|item| serde_json::from_str::<Value>(item).expect("an item"))
@@ -1822,10 +1856,10 @@ fn starter_at() -> i64 {
     day(9, 2, 0)
 }
 
-/// The no-trade rows the runtime stored for `id`, in decision order: each
+/// The no-trade rows the runner reported for `id`, in decision order: each
 /// one's reasons, its missing condition and its decision instant.
 fn conditions(rig: &Rig, id: &CandidateId) -> Vec<(Vec<String>, String, i64)> {
-    rig.strings("SELECT record_json FROM no_trade_record ORDER BY decided_at_ns")
+    rig.no_trades
         .iter()
         .map(|row| serde_json::from_str::<Value>(row).expect("a row"))
         .filter(|row| row["candidate_id"] == id.as_str())
@@ -2204,11 +2238,9 @@ fn t5_touch_ignores_rvol() {
 
 // ── the capital priority ────────────────────────────────────────────────────
 
-/// The engine delivery sequence of the tape link of `kind` naming `id`.
+/// The engine delivery sequence of the reported link of `kind` naming `id`.
 fn link_seq(rig: &Rig, kind: &str, id: &str) -> i64 {
-    let items = rig.strings(&format!(
-        "SELECT item_json FROM decision_tape_link WHERE kind = '{kind}'"
-    ));
+    let items = rig.link_items(kind);
     items
         .iter()
         .map(|item| serde_json::from_str::<Value>(item).expect("an item"))
@@ -2768,6 +2800,16 @@ fn c3_stop_width_30_closes_at_scenario() {
 /// when the break is judged — the revision reads the break's D1 close instead.
 #[test]
 fn an_x_broken_before_entry_revises_to_the_next_support() {
+    let (pick, fixture, lake) = x_broken_setup();
+    let mut rig = Rig::new(&lake.0, fixture);
+    rig.boot(day(8, 55, 0));
+    x_broken_continues(pick, rig);
+}
+
+/// [`an_x_broken_before_entry_revises_to_the_next_support`]'s pair, fixture and lake: S03S 1.2.0's
+/// C2 T4 on `INSTRUMENT`, two fixture-day M1 bars closing 10,300, the third morning's support band
+/// 9,000–9,200 and the next session's D1 bar closing 9,400 under X.
+fn x_broken_setup() -> (Pick, Fixture, Temp) {
     let pick = Pick {
         version: "1.2.0",
         ..Pick::s03s(INSTRUMENT, "C2_EMA21_PULLBACK", Timing::LimitAtLine)
@@ -2798,8 +2840,104 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
             }
         }
     });
+    (pick, fixture, lake)
+}
+
+/// FIX-1025 B6 (store's review, lead 2026-10-25): S03S 1.2.0's scenario on the X-broken pair forms
+/// and triggers in one tick — the tick whose M1 bar gives the V2 factory its last price attaches it
+/// and rests its T4 limit, so no list preview ever graded it — and the
+/// card the planner judged that trigger on is in the day's records with the tick's own commit.
+#[test]
+fn a_scenario_formed_and_triggered_in_one_tick_records_its_card() {
+    let (pick, fixture, lake) = x_broken_setup();
     let mut rig = Rig::new(&lake.0, fixture);
     rig.boot(day(8, 55, 0));
+    let mut formed = None;
+    let mut placed = None;
+    for at in [
+        day(9, 0, 1),
+        day(9, 0, 2),
+        day(9, 1, 1),
+        day(9, 2, 1),
+        day(9, 3, 0),
+    ] {
+        let report = rig.tick(at);
+        let attached = rig
+            .runner()
+            .scan()
+            .candidates()
+            .get(&pick.candidate())
+            .is_some_and(|record| record.scenario().is_some());
+        if attached && formed.is_none() {
+            formed = Some(at);
+        }
+        if placed.is_none() && !admitted_all(&report).is_empty() {
+            placed = Some(at);
+        }
+    }
+    assert!(placed.is_some(), "the T4 limit rests\n{}", explain(&rig));
+    assert_eq!(
+        formed, placed,
+        "the scenario forms on the tick that triggers it\n{}",
+        explain(&rig)
+    );
+    let db = rig.db(packages::RUNTIME_DATABASE);
+    let recorded: i64 = db
+        .query_row(
+            "SELECT (SELECT count(*) FROM candidate_day WHERE symbol = ?1) + \
+             (SELECT count(*) FROM candidate_day_names, json_each(symbols_json) \
+              WHERE json_each.value = ?1)",
+            [INSTRUMENT],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(recorded >= 1, "the trigger's card is in the day's records");
+}
+
+/// Store's review (lead 2026-10-25): the X-broken pair's T4 limit rests in
+/// [`an_x_broken_before_entry_revises_to_the_next_support`] although its planner card grades C
+/// because [`Rig::boot`] admits A, B and C (`scan_path_grades`) — the fixture's policy, not a
+/// second grade rule. Under the default A·B policy the same ticks place nothing: the trigger's gate
+/// refuses the C card (`GATE_GRADE_NOT_ADMITTED`), or the grade floor parks the pair first — the
+/// one set every path reads (`plan::EntryGrades`).
+#[test]
+fn the_x_broken_pairs_grade_c_card_places_nothing_under_the_default_policy() {
+    let (_, fixture, lake) = x_broken_setup();
+    let mut rig = Rig::new(&lake.0, fixture);
+    rig.boot(day(8, 55, 0));
+    rig.runner().set_resting_policy(RestingPolicy::default());
+    let mut placed = Vec::new();
+    let mut parked = false;
+    for at in [
+        day(9, 0, 1),
+        day(9, 0, 2),
+        day(9, 1, 1),
+        day(9, 2, 1),
+        day(9, 3, 0),
+    ] {
+        let report = rig.tick(at);
+        parked |= report.grade_parked > 0;
+        placed.extend(admitted_all(&report));
+    }
+    assert!(placed.is_empty(), "{placed:?}\n{}", explain(&rig));
+    let refused: Vec<&String> = rig
+        .no_trades
+        .iter()
+        .filter(|row| row.contains("GATE_GRADE_NOT_ADMITTED"))
+        .collect();
+    assert!(
+        parked || !refused.is_empty(),
+        "refused by grade or parked by it\n{}",
+        explain(&rig)
+    );
+    assert!(
+        refused.iter().all(|row| row.contains("grade C")),
+        "the card is a C: {refused:?}"
+    );
+}
+
+/// [`an_x_broken_before_entry_revises_to_the_next_support`] from the booted rig on.
+fn x_broken_continues(pick: Pick, mut rig: Rig) {
     // FIX-1025 D2: no pair waits for broker truth, so the pair's T4 limit rests at `E` on the
     // 09:02:01 tick (before D2 it waited there for truth); the close below ends the unfilled DAY
     // order and the pair waits again — the break meets it before any entry.
@@ -2934,14 +3072,11 @@ fn run_ranked(lake: &Path, table: SetupPriorityTable) -> Decided {
     let at = day(9, 15, 1);
     note(rig.tick(at));
     rig.pump(at + 100 * MS);
-    let tables = [
-        "SELECT record_json FROM candidate_record ORDER BY rowid",
-        "SELECT record_json FROM no_trade_record ORDER BY rowid",
-        "SELECT item_json FROM decision_tape_link ORDER BY rowid",
-    ]
-    .iter()
-    .map(|sql| rig.strings(sql))
-    .collect();
+    let tables = vec![
+        rig.strings("SELECT record_json FROM candidate_record ORDER BY rowid"),
+        rig.no_trades.clone(),
+        rig.all_link_items(),
+    ];
     let seqs = (
         capital_link(&rig, &c3.candidate(), at).0,
         capital_link(&rig, &d1.candidate(), at).0,
@@ -3479,24 +3614,15 @@ fn trace_of(rig: &Rig, id: &CandidateId, admitted: Vec<Vec<String>>) -> Candidat
         .map(|record| serde_json::from_str::<Value>(record).expect("a record"))
         .find(|record| record["id"] == mine);
     let rows = rig
-        .strings("SELECT record_json FROM no_trade_record ORDER BY decided_at_ns")
-        .into_iter()
+        .no_trades
+        .iter()
         .filter(|row| serde_json::from_str::<Value>(row).expect("a row")["candidate_id"] == mine)
+        .cloned()
         .collect();
-    let db = rig.db("runtime.sqlite");
-    let mut stmt = db
-        .prepare("SELECT kind, parent_link_id, item_json FROM decision_tape_link ORDER BY rowid")
-        .unwrap();
-    let links = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })
-        .unwrap()
-        .map(|row| row.expect("a link"))
+    let links = rig
+        .links
+        .iter()
+        .cloned()
         .filter_map(|(kind, parent, item)| {
             let mut item: Value = serde_json::from_str(&item).expect("an item");
             if !item["id"].as_str().is_some_and(|text| text.contains(mine)) {
@@ -3612,7 +3738,7 @@ fn s04_1_4_0_decisions_unchanged() {
     let c4_capital = format!("capital:{}@{at}", c4.candidate());
     assert!(
         beside_rig
-            .strings("SELECT item_json FROM decision_tape_link WHERE kind = 'CAPITAL_DECISION'")
+            .link_items("CAPITAL_DECISION")
             .iter()
             .any(|item| item.contains(&c4_capital)),
         "C4 decides in the shared tick\n{}",
@@ -3630,7 +3756,7 @@ fn s04_1_4_0_decisions_unchanged() {
     );
     let s04_at = format!("capital:{}@{at}", S04_BREAKOUT.candidate());
     let capital_ids: Vec<String> = beside_rig
-        .strings("SELECT item_json FROM decision_tape_link WHERE kind = 'CAPITAL_DECISION'")
+        .link_items("CAPITAL_DECISION")
         .iter()
         .map(|item| {
             let item: Value = serde_json::from_str(item).expect("an item");
@@ -3770,13 +3896,10 @@ fn the_gate_preview_never_changes_a_decision() {
     twins.tick(next_day(9, 16, 1));
 
     assert_eq!(twins.admissions, 2, "the entry and its re-arm");
-    for sql in [
-        "SELECT record_json FROM candidate_record ORDER BY rowid",
-        "SELECT record_json FROM no_trade_record ORDER BY rowid",
-        "SELECT item_json FROM decision_tape_link ORDER BY rowid",
-    ] {
-        assert_eq!(twins.on.strings(sql), twins.off.strings(sql), "{sql}");
-    }
+    let sql = "SELECT record_json FROM candidate_record ORDER BY rowid";
+    assert_eq!(twins.on.strings(sql), twins.off.strings(sql), "{sql}");
+    assert_eq!(twins.on.no_trades, twins.off.no_trades, "the no-trade rows");
+    assert_eq!(twins.on.links, twins.off.links, "the planner's links");
 
     // Ticks: 09:00:01 09:00:02 09:01 09:02 09:15:01 09:15:02 15:30:01, the
     // next session's 09:00:01 and 09:15:01, the restarted 09:16:01.

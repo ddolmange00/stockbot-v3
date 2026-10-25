@@ -68,6 +68,8 @@ code_enum! {
         CorporateActionRebased => "CORPORATE_ACTION_REBASED",
         /// A later ledger revision corrected an applied capital action (LIVE-12).
         CorporateActionCorrected => "CORPORATE_ACTION_CORRECTED",
+        /// The book was set to the broker's holding of the pair (FIX-1025 A10).
+        BrokerRestated => "POSITION_BROKER_RESTATED",
         /// A fill was applied to the book.
         FillApplied => "FILL_APPLIED",
         /// A partial fill was applied; the remainder stays reserved.

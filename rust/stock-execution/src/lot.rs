@@ -503,6 +503,20 @@ pub enum LotApplied {
     Replayed,
 }
 
+/// What [`LotLedger::restate_lot`] did (FIX-1025 A10).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LotRestated {
+    /// The lot already held the broker's book: nothing moved.
+    Unchanged,
+    /// The lot's book is now the broker's; it held this before.
+    Restated {
+        /// Shares before.
+        qty_before: Qty,
+        /// Cost basis before.
+        cost_before: Money,
+    },
+}
+
 /// A strategy-only branch anchored immediately before the first human fill.
 /// It uses the same lot arithmetic and pin as the actual path, but is never
 /// included in net holdings, reconciliation or actual-account P&L.
@@ -1284,6 +1298,141 @@ impl LotLedger {
         } else {
             CorporateActionApplied::Applied { lots }
         })
+    }
+
+    /// Sets one open lot's book to the broker's holding of its pair (FIX-1025 A10, 정민님
+    /// 2026-10-25 "보유·평단·현금의 정답은 증권사 조회 값"): `qty` shares at `cost_basis`, the
+    /// average `ceil(cost / qty)` as a fill's. Its fills, its actions, its pin, its fee basis,
+    /// its realized P&L and its capital actions stay; the caller writes the cost's change into
+    /// the account's restatement term (`restated_raw`), so the restated book moves no cash.
+    /// `qty` zero closes the lot: its cost goes, and the entry fee still attached to it is
+    /// released into its realized P&L (the fee was paid; no share is left to carry it). The
+    /// same book is [`LotRestated::Unchanged`].
+    ///
+    /// Refused, nothing moved: an unknown or closed lot, a fractional or negative `qty`, a
+    /// cost off the lot's money scale, a negative cost, or a cost that is not zero exactly when
+    /// `qty` is.
+    pub fn restate_lot(
+        &mut self,
+        lot_id: &LotId,
+        qty: Qty,
+        cost_basis: Money,
+    ) -> Result<LotRestated, LotError> {
+        let Some(index) = self.lots.iter().position(|lot| lot.lot_id == *lot_id) else {
+            return Err(LotError::UnknownLot(lot_id.clone()));
+        };
+        let lot = &self.lots[index];
+        if lot.qty.raw() == 0 {
+            return Err(LotError::InvalidField {
+                field: "restate.lot",
+                reason: "a closed lot has no book to restate",
+            });
+        }
+        if qty.scale() != 0 || qty.raw() < 0 {
+            return Err(LotError::InvalidField {
+                field: "restate.qty",
+                reason: "must be whole, non-negative shares",
+            });
+        }
+        if cost_basis.scale() != lot.cost_basis.scale() {
+            return Err(LotError::ScaleMismatch("restate.cost_basis"));
+        }
+        if cost_basis.raw() < 0 || (qty.raw() == 0) != (cost_basis.raw() == 0) {
+            return Err(LotError::InvalidField {
+                field: "restate.cost_basis",
+                reason: "must be positive for shares held and zero for none",
+            });
+        }
+        if qty == lot.qty && cost_basis == lot.cost_basis {
+            return Ok(LotRestated::Unchanged);
+        }
+        let (avg, entry_fee, realized) = if qty.raw() == 0 {
+            (
+                lot.avg_cost,
+                Money::new(0, lot.entry_fee_basis.scale())?,
+                checked_sub("restate.realized", lot.realized_pnl, lot.entry_fee_basis)?,
+            )
+        } else {
+            (
+                Price::new(ceil_div(cost_basis.raw(), qty.raw()), cost_basis.scale())?,
+                lot.entry_fee_basis,
+                lot.realized_pnl,
+            )
+        };
+        let before = (lot.qty, lot.cost_basis);
+        let lot = &mut self.lots[index];
+        lot.qty = qty;
+        lot.cost_basis = cost_basis;
+        lot.avg_cost = avg;
+        lot.entry_fee_basis = entry_fee;
+        lot.realized_pnl = realized;
+        Ok(LotRestated::Restated {
+            qty_before: before.0,
+            cost_before: before.1,
+        })
+    }
+
+    /// Moves one fill's fee on one lot by `delta` (FIX-1025 A10: the fill's share, by notional,
+    /// of the broker's fees and tax of its day, less what the lot carries for it now). A buy's
+    /// fee on a lot still holding shares moves its entry fee basis — never below zero, the rest
+    /// realized; a sell's, or a buy's on a closed lot, moves its realized P&L. The lot's total
+    /// of fees moves by `delta` either way. Refused, nothing moved: an unknown lot, a fill the
+    /// lot never applied, a delta off the lot's money scale, or a total of fees it would take
+    /// below zero.
+    pub fn restate_fee(
+        &mut self,
+        lot_id: &LotId,
+        fill_id: &FillId,
+        delta: Money,
+    ) -> Result<(), LotError> {
+        let Some(index) = self.lots.iter().position(|lot| lot.lot_id == *lot_id) else {
+            return Err(LotError::UnknownLot(lot_id.clone()));
+        };
+        let lot = &self.lots[index];
+        let Some(side) = lot
+            .actions
+            .iter()
+            .find(|action| action.fill_id() == fill_id)
+            .map(VirtualFillAllocation::side)
+        else {
+            return Err(LotError::InvalidField {
+                field: "restate.fill_id",
+                reason: "the lot never applied this fill",
+            });
+        };
+        if delta.scale() != lot.accrued_fee.scale() {
+            return Err(LotError::ScaleMismatch("restate.fee"));
+        }
+        let accrued = checked_add("restate.accrued_fee", lot.accrued_fee, delta)?;
+        if accrued.raw() < 0 {
+            return Err(LotError::InvalidField {
+                field: "restate.fee",
+                reason: "the lot's fees would fall below zero",
+            });
+        }
+        let (basis, realized) = if side == Side::Buy && lot.qty.raw() > 0 {
+            let moved = checked_add("restate.entry_fee_basis", lot.entry_fee_basis, delta)?;
+            if moved.raw() >= 0 {
+                (moved, lot.realized_pnl)
+            } else {
+                // Less fee than the basis still carries: the basis empties, and what it
+                // released before is given back to the realized P&L.
+                (
+                    Money::new(0, moved.scale())?,
+                    checked_sub("restate.realized", lot.realized_pnl, moved)?,
+                )
+            }
+        } else {
+            (
+                lot.entry_fee_basis,
+                checked_sub("restate.realized", lot.realized_pnl, delta)?,
+            )
+        };
+        let lot = &mut self.lots[index];
+        lot.accrued_fee = accrued;
+        lot.entry_fee_basis = basis;
+        lot.realized_pnl = realized;
+        Ok(())
     }
 
     /// `Σ` open lot quantity, in whole shares.

@@ -18,7 +18,9 @@ use stock_position::PositionState;
 use stock_position::arbitration::AllocationRecord;
 use stock_strategy::lifecycle::CandidateRecordWire;
 
-use stock_domain::sqlite::day_records::{CandidateDay, CandidateNames, StoredCandidateDay};
+use stock_domain::sqlite::day_records::{
+    AccountDay, CandidateDay, CandidateNames, LotNote, StoredCandidateDay,
+};
 
 use super::ExecutionPlan;
 use crate::composition::scan::FamilyFact;
@@ -207,12 +209,30 @@ pub struct DayRecords {
     /// The C/D names of a session and grade, the whole list (`candidate_day_names`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<CandidateNames>,
+    /// Notes on lots — an entry's grounds, an exit's reason, a stop raise's (`lot_note`,
+    /// FIX-1025 B4: what management stated of a lot, kept once). An `ENTRY` or `EXIT` of a lot
+    /// that already has one, or a note in a slot already written, is skipped, never a refusal.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lot_notes: Vec<LotNote>,
+    /// Broker accounts at a session's close as the broker reported them (`account_day`): a
+    /// read older than the stored one is skipped, never a refusal.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub account_days: Vec<AccountDay>,
+    /// Closed lots whose `position_state` row goes once their `EXIT` note is on record
+    /// (FIX-1025 B10): a lot not closed, or without its `EXIT` note, keeps its row.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pruned: Vec<String>,
 }
 
 impl DayRecords {
     /// Whether the tick states no day record.
     pub fn is_empty(&self) -> bool {
-        self.candidates.is_empty() && self.dropped.is_empty() && self.names.is_empty()
+        self.candidates.is_empty()
+            && self.dropped.is_empty()
+            && self.names.is_empty()
+            && self.lot_notes.is_empty()
+            && self.account_days.is_empty()
+            && self.pruned.is_empty()
     }
 }
 

@@ -2151,10 +2151,9 @@ fn a_stuck_lot_takes_its_legs_latest_answer_again() {
     };
     let unpriced = lot.fact(&leg, answer(None), kst(10, 8, 0));
     let batch = lot.exec(vec![unpriced.clone()]);
-    assert_eq!(
-        holds(&batch),
-        vec![(Cause::Reconcile, HoldReason::ReconcileUnrepresentable)]
-    );
+    // FIX-1025 A10: an answer the books cannot state holds nothing — the leg is read again,
+    // and the broker's holding restates the lot at its next guarded answer.
+    assert!(holds(&batch).is_empty(), "{:?}", batch.outputs);
     assert_eq!(lot.state().qty(), shares(111));
     assert!(lot.manage.stuck_buy_intents().contains(&leg));
 
@@ -2850,10 +2849,9 @@ fn a_restated_average_brings_a_part_priced_lot_to_every_share_the_order_filled()
     };
     let unpriced = lot.fact(&entry, whole(None), kst(10, 5, 0));
     let stuck = lot.exec(vec![unpriced]);
-    assert_eq!(
-        holds(&stuck),
-        vec![(Cause::Reconcile, HoldReason::ReconcileUnrepresentable)]
-    );
+    // FIX-1025 A10: held by nothing — read again (`stuck_buy_intents`), not escalated.
+    assert!(holds(&stuck).is_empty(), "{:?}", stuck.outputs);
+    assert!(lot.manage.stuck_buy_intents().contains(&entry));
     assert_eq!(
         lot.state().qty(),
         shares(6),

@@ -436,16 +436,6 @@ pub const EXECUTION_DDL: &str = concat!(
     include_str!("../migrations/receipt_retention.sql"),
 );
 
-/// DDL for `execution.sqlite` generation 10, **staged** (not opened while [`EXECUTION_SCHEMA_VERSION`] is 9): without
-/// `execution_shadow_results` (`migrate::EXECUTION_DROP_9_TO_10`).
-pub const EXECUTION_DDL_10: &str = concat!(
-    include_str!("../migrations/execution.sql"),
-    include_str!("../migrations/ipc.sql"),
-    include_str!("../migrations/execution_chain.sql"),
-    include_str!("../migrations/next/execd_execution.sql"),
-    include_str!("../migrations/ipc_retention.sql"),
-    include_str!("../migrations/receipt_retention.sql"),
-);
 /// Schema generation of [`EXECUTION_DDL`].
 ///
 /// Generation 2 added `PENDING_CANCEL` to the `orders.state` CHECK. A
@@ -489,7 +479,15 @@ pub const EXECUTION_DDL_10: &str = concat!(
 /// the account's ON evidence at preflight check 5. Generation 9 also holds
 /// `toss_backup_stops`, the live venue's backup-stop ledger (safety audit
 /// CRIT-1), created empty by the step's DDL.
-pub const EXECUTION_SCHEMA_VERSION: i64 = 9;
+///
+/// Generation 10 drops `execution_shadow_results` (`plan/FIX-1025.md` B7, 정민님 2026-10-25
+/// "사후에 필요 없는 것들 굳이 저장해둘 필요 없잖아"): the three-arm triple is the Shadow
+/// venue's projection only, never written (`migrate::EXECUTION_9_TO_10`); every other row is
+/// kept. The 8 → 9 step uses a frozen generation-9 copy of [`EXECD_EXECUTION_DDL`]. A
+/// generation-9 build opens a generation-10 file's tables but its execd would write the
+/// dropped table, so a binary rollback across it needs the pre-migration copy of
+/// `execution.sqlite`.
+pub const EXECUTION_SCHEMA_VERSION: i64 = 10;
 
 /// DDL for `human.sqlite`.
 pub const HUMAN_CONTROL_DDL: &str = include_str!("../migrations/human_control.sql");

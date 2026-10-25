@@ -1108,6 +1108,26 @@ impl HostService {
         self.storage_result(result)
     }
 
+    /// Runtime: takes `account`'s broker statements into its ledger (FIX-1025 A9/A10;
+    /// 정민님 2026-10-25 "보유·평단·현금의 정답은 증권사 조회 값") — a lot's book set to the
+    /// broker's holding of its pair, a fill's fee to its share of the broker's day of fees, the
+    /// free cash to the broker's orderable cash — each written as an `execution_restatements`
+    /// row only where the ledger states otherwise, the account identity kept by the rows' own
+    /// term. A statement the ledger refuses is reported and skipped; a storage failure fences.
+    pub fn restate(
+        &mut self,
+        account: &str,
+        statements: &[crate::execution::Restatement],
+        observed_at_ns: i64,
+        source: &str,
+        now_ns: i64,
+    ) -> Result<crate::execution::Restated> {
+        let result = self
+            .durable
+            .restate(account, statements, observed_at_ns, source, now_ns);
+        self.storage_result(result)
+    }
+
     /// Runtime: declares the accounts whose plans may be handed off in
     /// `LIMITED_LIVE` — the operator file's `[[live]]` entries
     /// (`plan/impl/STAGE-BOUNDARIES.md` §9-1), replacing any earlier set. A
@@ -2271,9 +2291,7 @@ impl HostService {
                 .filter(|cash| cash.market == account.market())
                 .and_then(|cash| cash.balance.as_ref());
             let unsettled = match balance {
-                Some(balance) => self
-                    .durable
-                    .instruments_unsettled_since(account, balance.as_of_ns)?,
+                Some(balance) => self.durable.instruments_unsettled_since(account, balance)?,
                 None => std::collections::BTreeSet::new(),
             };
             let rows = view
@@ -2296,6 +2314,9 @@ impl HostService {
                             market_value: settled
                                 .filter(|_| held.is_some())
                                 .and_then(|balance| balance.holding_value(instrument, view.scale)),
+                            position_cost: settled
+                                .filter(|_| held.is_some())
+                                .and_then(|balance| balance.holding_cost(instrument, view.scale)),
                         },
                     )
                 })
@@ -2321,6 +2342,7 @@ impl HostService {
                             valid_until_ns,
                             position_qty: None,
                             market_value: None,
+                            position_cost: None,
                         },
                     );
                 }
@@ -2329,15 +2351,16 @@ impl HostService {
         Ok(view)
     }
 
-    /// Runtime: the instruments of `account` a broker answer as of `as_of_ns`
-    /// may not have counted everything of — an order working, or one moved at
-    /// or after it (FIX-1025 A10). Read-only.
+    /// Runtime: the instruments of `account` whose holding the broker answer
+    /// `balance` may not state as the ledger counts it — a fill received since,
+    /// or an order the broker's newer count does not confirm (FIX-1025 A10).
+    /// Read-only.
     pub fn instruments_unsettled_since(
         &self,
         account: &stock_execution::AccountKey,
-        as_of_ns: i64,
+        balance: &crate::execution::BrokerBalanceFacts,
     ) -> Result<std::collections::BTreeSet<String>> {
-        self.durable.instruments_unsettled_since(account, as_of_ns)
+        self.durable.instruments_unsettled_since(account, balance)
     }
 
     /// Runtime: what `account`'s live BUY reservations created after
@@ -2556,15 +2579,6 @@ impl HostService {
             self.fsm.observe(&self.evidence, now.monotonic_ns)?;
         }
         Ok(())
-    }
-
-    /// Durable `IMP-80` §13 three-arm Shadow results, in intent order.
-    ///
-    /// Read-only, and the seam a restarted process uses to seat them back into an
-    /// adapter (`ShadowExecutionAdapter::restore`): the table is the authority for
-    /// the IDEAL and STRESSED arms, which no `OrderEvent` can carry.
-    pub fn shadow_results(&self) -> Result<Vec<crate::execution::ArmResults>> {
-        self.durable.shadow_results()
     }
 
     pub fn intake_execution(

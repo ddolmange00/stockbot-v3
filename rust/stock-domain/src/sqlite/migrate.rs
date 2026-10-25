@@ -1130,7 +1130,8 @@ pub const RUNTIME_28_TO_29: Migration = Migration {
 /// (`plan/FIX-1025.md` B7). Its triggers go with it; `execution_reconcile` stays, read-only.
 pub const EXECUTION_DROP_9_TO_10: &str = "DROP TABLE IF EXISTS execution_shadow_results;\n";
 
-/// `execution.sqlite` generation 9 → 10, **staged**: not in [`EXECUTION_MIGRATIONS`] while execd writes `execution_shadow_results`.
+/// `execution.sqlite` generation 9 → 10: the three-arm shadow results go
+/// ([`EXECUTION_DROP_9_TO_10`]); every other row stays as it is.
 pub const EXECUTION_9_TO_10: Migration = Migration {
     from: 9,
     to: 10,
@@ -1366,7 +1367,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     RUNTIME_28_TO_29,
 ];
 
-/// `execution.sqlite` generation 1 → 9.
+/// `execution.sqlite` generation 1 → 10.
 pub const EXECUTION_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 1,
@@ -1420,6 +1421,7 @@ pub const EXECUTION_MIGRATIONS: &[Migration] = &[
         to: 9,
         steps: &[EXECUTION_LIVE_8_TO_9, EXECD_EXECUTION_9],
     },
+    EXECUTION_9_TO_10,
 ];
 
 /// `human.sqlite` generation 1 → 2: the lease columns and nothing else.

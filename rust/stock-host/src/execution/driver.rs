@@ -11,11 +11,8 @@
 //!    that is due — never answered, [`RECONCILE_INTERVAL_NS`] since its last
 //!    answer, or left unanswered by an earlier tick — is answered from the
 //!    venue's own book (`ShadowExecutionAdapter::observe`) through
-//!    `HostService::reconcile_venue` — the `reconcile_execution` path that
-//!    writes execd's truth (its own: no frame of it goes to the runtime,
-//!    FIX-1025 A11),
-//!    with the venue's three-arm results at hand for an order the answer
-//!    seals. First, the pair of every new intent this tick is about to drive
+//!    `HostService::reconcile_execution`, which writes execd's truth (its own:
+//!    no frame of it goes to the runtime, FIX-1025 A11). First, the pair of every new intent this tick is about to drive
 //!    whose truth at execd is not fresh is answered on the intent's request.
 //! 3. **Drive.** Every intent `HostService::drive_queue` lists goes through
 //!    `HostService::drive_execution` against the venue — intents this driver has
@@ -170,9 +167,8 @@
 //! # Restart
 //!
 //! A restarted venue starts with an empty book and an empty tape. On its first
-//! tick the driver seats back the three-arm results of every sealed order
-//! (`HostService::shadow_results`), lets the feed rebuild the tape up to `now`,
-//! and seats every order execd holds with its plan, its lot attribution and its
+//! tick the driver lets the feed rebuild the tape up to `now`, and seats every
+//! order execd holds with its plan, its lot attribution and its
 //! submission instant (`HostService::execution_book`,
 //! `ShadowExecutionAdapter::restore_order`), so the venue's `ALL_ORDERS` answer
 //! names every order again, its account book adds up to what it was, and a
@@ -199,8 +195,8 @@ use super::toss_venue::{
     ReaskGate, TossLiveVenue,
 };
 use super::{
-    ArmResults, BookReconcile, CrashPoint, ExecutionAdapter, IntentHandoff, KillSource,
-    PreflightInput, ShadowExecutionAdapter,
+    BookReconcile, CrashPoint, ExecutionAdapter, IntentHandoff, KillSource, PreflightInput,
+    ShadowExecutionAdapter,
 };
 use crate::service::{HostError, HostService, Time};
 use stock_domain::execution::OrderState;
@@ -556,9 +552,6 @@ fn is_zero(count: &usize) -> bool {
 /// What one [`ExecdDriver::tick`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct DriverReport {
-    /// Three-arm results of sealed orders restored into the venue (first tick
-    /// only).
-    pub restored: usize,
     /// The tape.
     pub feed: FeedAdvance,
     /// Intents `drive_queue` listed.
@@ -947,13 +940,6 @@ impl ExecutionAdapter for Probe<'_> {
         self.seen.news = answer.as_ref().is_ok_and(|events| !events.is_empty());
         self.seen.count(&answer);
         answer
-    }
-
-    fn shadow_results(&self, intent_id: &str) -> Option<&ArmResults> {
-        self.venues
-            .venues
-            .iter()
-            .find_map(|venue| venue.adapter.shadow_results(intent_id))
     }
 }
 
@@ -1833,35 +1819,7 @@ impl ExecdDriver {
         } else {
             host.execution_book()?
         };
-        if !self.restored {
-            // Each triple goes back to the venue of its order's account; a
-            // triple of an account no venue books has no venue to go to, and
-            // that account is isolated (module doc, "Accounts no venue books").
-            let accounts: BTreeMap<&str, &str> = book
-                .iter()
-                .map(|order| {
-                    (
-                        order.handoff.order.intent_id(),
-                        order.handoff.order.account_id(),
-                    )
-                })
-                .collect();
-            for arms in host.shadow_results()? {
-                match self.venue_for_intent(&accounts, arms.intent_id()) {
-                    Ok(venue) => {
-                        self.venues.venues[venue].adapter.restore(arms)?;
-                        report.restored += 1;
-                    }
-                    Err(reason) => match accounts.get(arms.intent_id()) {
-                        Some(account) if self.route(account).is_none() => {
-                            self.isolate(account, ISOLATED_NO_VENUE);
-                        }
-                        _ => return Err(reason.into()),
-                    },
-                }
-            }
-            self.restored = true;
-        }
+        self.restored = true;
         // The after-market lane's instruments (정민님 결정 ⑦): what each
         // market's venues book — a Shadow or a paper account's orders and
         // positions — and what the runner holds (`OPEN_POSITION`, tier HELD).
@@ -2063,23 +2021,6 @@ impl ExecdDriver {
             }
         }
         Ok(report)
-    }
-
-    /// The venue of the order `intent_id` names, by its account in `accounts`
-    /// (intent → account, from execd's book) — the only venue's, for a
-    /// driver of one.
-    fn venue_for_intent(
-        &self,
-        accounts: &BTreeMap<&str, &str>,
-        intent_id: &str,
-    ) -> Result<usize, DomainError> {
-        let found = accounts
-            .get(intent_id)
-            .and_then(|account| self.venues.of_account(account));
-        found.ok_or_else(|| DomainError::InvalidField {
-            field: "shadow_results".to_string(),
-            reason: format!("{intent_id} has a three-arm result and no venue that booked it"),
-        })
     }
 
     /// Drives one intent and restates its pair when the venue answered.
@@ -2332,11 +2273,8 @@ impl ExecdDriver {
         }
         observation.observation_id = observation_id(account_id, &instrument, now.unix_ns, index);
         let observation_id = observation.observation_id.clone();
-        // Through the venue: an order this answer seals at execd (one the
-        // venue re-derived after a restart) takes the venue's three-arm result
-        // in the same transaction.
         let market = self.market_of(account_id);
-        match host.reconcile_venue(observation, &self.venues.venues[venue].adapter, now) {
+        match host.reconcile_execution(observation, now) {
             Ok(()) => {
                 if let Some(pair) = self.pairs.get_mut(key) {
                     if let (Some(market), Some(previous)) = (market, pair.reconciled_mono_ns) {

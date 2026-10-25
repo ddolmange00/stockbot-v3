@@ -68,6 +68,22 @@ impl DurableExecution {
         })?)
     }
 
+    /// Writes `account`'s broker statements in one write transaction (FIX-1025 A9/A10,
+    /// `execution::restate`).
+    pub(in crate::service) fn restate(
+        &mut self,
+        account: &str,
+        statements: &[crate::execution::Restatement],
+        observed_at_ns: i64,
+        source: &str,
+        now_ns: i64,
+    ) -> Result<crate::execution::Restated> {
+        self.runtime_seam()?;
+        Ok(self.writer.write_transaction(|tx| {
+            crate::execution::restate(tx, account, statements, observed_at_ns, source, now_ns)
+        })?)
+    }
+
     pub(super) fn runtime_seam(&self) -> Result<()> {
         if self.kind != ServiceKind::Runtime {
             return Err(HostError::Contract(
@@ -201,6 +217,7 @@ impl DurableExecution {
                             .filter(|qty| qty.scale() == 0)
                             .map(|qty| qty.raw()),
                             market_value: None,
+                            position_cost: None,
                         },
                     ))
                 })?
@@ -261,30 +278,87 @@ impl DurableExecution {
         })?)
     }
 
-    /// The instruments of `account` a broker balance answer as of `as_of_ns`
-    /// may not have counted everything of (FIX-1025 A10 — the runtime's half of
-    /// the holding guard): an order still working, or one this file moved at
-    /// or after `as_of_ns` (its receipt instant — on the late side, so never
-    /// one the answer could not have seen). Read-only.
+    /// The instruments of `account` whose holding `balance` may not state as the
+    /// runtime's ledger counts it (FIX-1025 A10 — the runtime's half of the holding
+    /// guard; lead 2026-10-25: a working order alone moves no holding, only a fill
+    /// does). An instrument is unsettled when
+    ///
+    /// * a fill of it — a `Fill`, or a `ReconcileResolved` that states the order's
+    ///   cumulative — reached this file at or after the answer's instant (its
+    ///   receipt instant, on the late side: never one the answer could not have
+    ///   seen), so the ledger may count shares the answer does not; or
+    /// * one of its orders not settled here — working, or with shares not yet named
+    ///   to a lot — is not confirmed by the broker's own count in a today's-orders
+    ///   read received at or after the answer
+    ///   ([`crate::execution::BrokerBalanceFacts::orders_read`]): the broker may have
+    ///   filled shares the answer counts and the ledger does not have yet. A working
+    ///   order the read lists at the cumulative this file holds — a resting leg
+    ///   nothing filled — holds nothing.
+    ///
+    /// Read-only.
     pub fn instruments_unsettled_since(
         &self,
         account: &AccountKey,
-        as_of_ns: i64,
+        balance: &crate::execution::BrokerBalanceFacts,
     ) -> Result<BTreeSet<String>> {
         self.runtime_seam()?;
+        let as_of_ns = balance.as_of_ns;
         Ok(self.writer.read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT instrument_id FROM open_orders WHERE account_id=?1 \
-                 AND (state NOT IN ('FILLED','CANCELLED','REJECTED') OR updated_at_ns >= ?2) \
-                 UNION SELECT instrument_id FROM execution_intents \
-                 WHERE account_id=?1 AND updated_at_ns >= ?2",
+            let mut unsettled = BTreeSet::new();
+            // A fill received since the answer: the intents moved since, each one's events.
+            let mut moved = conn.prepare(
+                "SELECT i.instrument_id FROM execution_intents i \
+                 WHERE i.account_id=?1 AND i.updated_at_ns >= ?2 AND EXISTS ( \
+                   SELECT 1 FROM execution_events e WHERE e.intent_id=i.intent_id \
+                   AND e.occurred_at_ns >= ?2 \
+                   AND (json_type(e.event_json,'$.event.Fill') IS NOT NULL \
+                        OR json_type(e.event_json,'$.event.ReconcileResolved') IS NOT NULL))",
             )?;
-            let instruments = stmt
-                .query_map(rusqlite::params![account.account_id(), as_of_ns], |r| {
-                    r.get::<_, String>(0)
+            for instrument in moved.query_map(params![account.account_id(), as_of_ns], |r| {
+                r.get::<_, String>(0)
+            })? {
+                unsettled.insert(instrument?);
+            }
+            // An order not settled here, unless the broker's newer count confirms it.
+            let confirmed: BTreeMap<&str, i64> = balance
+                .orders_read
+                .as_ref()
+                .filter(|read| read.as_of_ns >= as_of_ns)
+                .map(|read| {
+                    read.filled
+                        .iter()
+                        .map(|order| (order.intent_id.as_str(), order.filled_qty))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut open = conn.prepare(
+                "SELECT intent_id, instrument_id FROM open_orders WHERE account_id=?1 \
+                 AND state NOT IN ('FILLED','CANCELLED','REJECTED') \
+                 UNION SELECT intent_id, instrument_id FROM execution_intents \
+                 WHERE account_id=?1 \
+                 AND (CAST(json_extract(record_json,'$.unattributed_filled.raw') AS INTEGER) > 0 \
+                      OR json_array_length(json_extract(record_json,'$.pending_attribution')) > 0)",
+            )?;
+            let orders = open
+                .query_map([account.account_id()], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
                 })?
-                .collect::<std::result::Result<BTreeSet<_>, _>>()?;
-            Ok(instruments)
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            for (intent, instrument) in orders {
+                if unsettled.contains(&instrument) {
+                    continue;
+                }
+                let (_, record) = chain::load(conn, &intent)?;
+                let named = record.unattributed_filled().raw() == 0
+                    && record.pending_attribution().is_empty();
+                let counted = confirmed
+                    .get(intent.as_str())
+                    .is_some_and(|filled| *filled == record.cumulative_filled().raw());
+                if !(named && counted) {
+                    unsettled.insert(instrument);
+                }
+            }
+            Ok(unsettled)
         })?)
     }
 
@@ -775,10 +849,15 @@ fn open_lot_journal(
         open.sort_by(|a, b| a.lot_id().cmp(b.lot_id()));
         for lot in open {
             let position_id = format!("{account}:{}", lot.lot_id().as_str());
+            // The lot's revision is the fills applied to it, the one execd counts (preflight
+            // check 12): a broker restatement of its book (FIX-1025 A10) advances the row's
+            // `state_revision` with the shares it states, never the fills' count.
             let (revision, opened_at_ns): (i64, i64) = conn
                 .query_row(
-                    "SELECT state_revision,opened_at_ns FROM open_positions WHERE position_id=?1",
-                    [&position_id],
+                    "SELECT state_revision - (SELECT count(*) FROM execution_restatements r \
+                     WHERE r.account_id=?2 AND r.lot_id=?3 AND r.kind='LOT_BOOK'), opened_at_ns \
+                     FROM open_positions WHERE position_id=?1",
+                    params![&position_id, account, lot.lot_id().as_str()],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?

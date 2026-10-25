@@ -1409,6 +1409,7 @@ fn paper_status(
                     account_totals: std::collections::BTreeMap::new(),
                     holdings: Vec::new(),
                     active_after: Vec::new(),
+                    orders_read: None,
                 }),
                 reads: None,
             }

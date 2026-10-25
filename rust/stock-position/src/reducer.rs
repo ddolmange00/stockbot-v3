@@ -64,7 +64,7 @@ use crate::event::{BrokerTruth, ExitReason, PositionEvent, ReconciledOrder, Revi
 use crate::fill::{FillFacts, FillLedger, FillVerdict};
 use crate::intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
 use crate::policy::{PolicyContext, PositionPolicy};
-use crate::safety::{check_invariants_rearming, check_policy_scope, check_state_wellformed};
+use crate::safety::{check_invariants_restating, check_policy_scope, check_state_wellformed};
 use crate::state::{
     BasisRebase, ExitOrder, FillId, KillState, LadderRung, LotOrigin, OrderId, OrderProgress,
     PlannedLadder, PositionPhase, PositionState, QtyFactor, RebaseCorrection, RebaseStatus, RungId,
@@ -124,16 +124,22 @@ pub fn reduce_position(
     // Owner-decision 9: a person's add moves the 1R — up by its request when laid, down by its
     // unbought remainder when its order ends — and nothing else does.
     let budget = state.initial_risk_1r();
-    let settled = budget
+    let mut settled = budget
         .raw()
         .checked_add(state.human_budget_delta(&next)?)
         .ok_or(PositionError::Overflow("position.human_budget"))?;
+    // FIX-1025 A10: the broker's book is the lot's, and the 1R takes the risk it carries over
+    // the budget — exactly that, never less than the budget was.
+    let restated = matches!(event, PositionEvent::BrokerRestated { .. });
+    if restated {
+        settled = settled.max(next.total_committed_risk()?.raw());
+    }
     let next = if settled == next.initial_risk_1r().raw() {
         next
     } else {
         next.with_initial_risk_1r(Money::new(settled, budget.scale())?)
     };
-    check_invariants_rearming(state, &next, &intents, rearmed)?;
+    check_invariants_restating(state, &next, &intents, rearmed, restated)?;
 
     Ok(Transition {
         next,
@@ -287,6 +293,9 @@ fn apply_mechanical(
             QtyFactor::new(*qty_num, *qty_den)?,
             ordering,
         ),
+        PositionEvent::BrokerRestated {
+            qty, cost_basis, ..
+        } => on_broker_restated(state, *qty, *cost_basis),
         PositionEvent::Kill { engaged, .. } => on_kill(state, *engaged),
         PositionEvent::StopUpdateRequested { new_stop, .. } => on_stop_update(state, *new_stop),
         PositionEvent::AddRequested {
@@ -473,6 +482,79 @@ fn under_order(err: PositionError, order_id: &OrderId) -> PositionError {
         },
         other => other,
     }
+}
+
+// ── the broker's holding (FIX-1025 A10) ─────────────────────────────────────
+
+/// The broker's holding is the lot's book (정민님 2026-10-25 "보유·평단·현금의 정답은 증권사 조회
+/// 값", [`PositionEvent::BrokerRestated`]): the shares and the cost basis become the broker's,
+/// the average `ceil(cost / qty)` as a fill's. The stop, the initial stop, the ladder, the
+/// orders, the reservation, the kill latch and the pin do not move; a provisional capital action
+/// is confirmed by the broker's shares as a reconciliation confirms it. The frozen 1R takes
+/// exactly the risk the restated book carries over it ([`reduce_position`]): the stop then sells
+/// every share the broker holds, inside the budget. A broker holding none of a lot with no buy
+/// still live closes it; one holding none while a buy works leaves it `OPEN` and empty.
+///
+/// Refused ([`PositionError::RestateRefused`], the book unchanged) while the lot is closed or in
+/// `UNKNOWN_RECOVERY`, a fill is held for reconciliation, or its working sells promise more
+/// shares than the broker holds. The same book again is no change.
+fn on_broker_restated(
+    state: &PositionState,
+    qty: Qty,
+    cost: Money,
+) -> Result<Mechanical, PositionError> {
+    if state.phase().is_terminal() {
+        return Err(PositionError::RestateRefused("the lot is closed"));
+    }
+    if state.phase() == PositionPhase::UnknownRecovery {
+        return Err(PositionError::RestateRefused(
+            "broker truth of an order is unknown",
+        ));
+    }
+    if qty.scale() != 0 || qty.raw() < 0 {
+        return Err(PositionError::invalid_field(
+            "broker_restated.qty",
+            "must be a non-negative whole number of shares",
+        ));
+    }
+    if cost.scale() != state.cost_basis().scale() {
+        return Err(PositionError::ScaleMismatch("broker_restated.cost_basis"));
+    }
+    if cost.raw() < 0 || (qty.raw() == 0) != (cost.raw() == 0) {
+        return Err(PositionError::invalid_field(
+            "broker_restated.cost_basis",
+            "must be positive for shares held and zero for none",
+        ));
+    }
+    if state.pending_fills().ids().next().is_some() {
+        return Err(PositionError::RestateRefused(
+            "a fill is held for reconciliation",
+        ));
+    }
+    let promised = state
+        .exit_orders()
+        .values()
+        .try_fold(0_i64, |total, order| total.checked_add(order.outstanding_raw()))
+        .ok_or(PositionError::Overflow("broker_restated.promised"))?;
+    if promised > qty.raw() {
+        return Err(PositionError::RestateRefused(
+            "working sells promise more shares than the broker holds",
+        ));
+    }
+    let confirmed = confirm_rebases(state, qty);
+    if qty == state.qty() && cost == state.cost_basis() {
+        return Ok((confirmed, Vec::new(), ReasonCode::NoChange));
+    }
+    let avg = if qty.raw() == 0 {
+        state.avg_price()
+    } else {
+        average(cost, qty)?
+    };
+    let mut next = confirmed.with_book(qty, cost, avg);
+    if qty.raw() == 0 && !next.has_live_buy() {
+        next = next.with_phase(PositionPhase::Closed);
+    }
+    Ok((next, Vec::new(), ReasonCode::BrokerRestated))
 }
 
 // ── corporate actions on a held lot (plan/LIVE.md LIVE-12) ───────────────────

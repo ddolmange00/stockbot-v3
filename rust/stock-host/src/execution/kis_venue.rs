@@ -1264,6 +1264,10 @@ pub struct KisPaperVenue {
     cancels: BTreeMap<String, CancelEpisode>,
     /// Last instant an order of the instrument was sent or filled.
     activity: BTreeMap<String, i64>,
+    /// Last instant a fill notice of the instrument was received (FIX-1025 A10): what a
+    /// balance answer older than it may not count ([`BrokerBalanceFacts::active_after`]) — a
+    /// send alone moves no holding.
+    fill_activity: BTreeMap<String, i64>,
     /// The broker refused the token (`AUTH`): when.
     auth_failed_at_ns: Option<i64>,
     /// The broker said the paper account cannot trade (`40910000`).
@@ -1387,6 +1391,7 @@ impl KisPaperVenue {
             receipts: Vec::new(),
             cancels: BTreeMap::new(),
             activity: BTreeMap::new(),
+            fill_activity: BTreeMap::new(),
             auth_failed_at_ns: None,
             account_expired: false,
             published: None,
@@ -2237,6 +2242,10 @@ impl KisPaperVenue {
             order.instrument.as_str().to_string(),
             stamped.received_at_ns,
         );
+        self.fill_activity.insert(
+            order.instrument.as_str().to_string(),
+            stamped.received_at_ns,
+        );
         fills.push(PaperFill {
             intent_id: order.intent_id.clone(),
             event_id: format!("paper-fill:{}", fill_id.as_str()),
@@ -2527,6 +2536,36 @@ impl KisPaperVenue {
             PaperMarket::Kr => None,
             PaperMarket::Us => self.us_day_amounts(now_ns),
         };
+        // FIX-1025 A10: the broker's own fill count of each of execd's orders in today's
+        // newest orders read — what the runtime confirms its ledger by before a holding row
+        // is a lot's book (`DurableExecution::instruments_unsettled_since`). A row of an order
+        // execd did not send, or one that does not parse, is not listed.
+        let orders_read = cache
+            .today_orders
+            .as_ref()
+            .filter(|orders| {
+                orders.at_ns <= now_ns && orders.value.0 == self.trade_date(orders.at_ns)
+            })
+            .map(|orders| crate::execution::BrokerOrdersRead {
+                as_of_ns: orders.at_ns,
+                filled: orders
+                    .value
+                    .1
+                    .rows
+                    .iter()
+                    .filter_map(|row| CcldOrder::of_market(self.config.market, row))
+                    .filter_map(|row| {
+                        let order = self
+                            .orders
+                            .get(&(orders.value.0.clone(), row.odno_key.clone()))?;
+                        Some(crate::execution::BrokerOrderFilled {
+                            intent_id: order.intent_id.clone(),
+                            instrument_id: order.instrument.as_str().to_string(),
+                            filled_qty: i64::try_from(row.tot_ccld_qty).ok()?,
+                        })
+                    })
+                    .collect(),
+            });
         // FIX-1025 A10: each declared instrument's product code, for the rows below to
         // name their instrument by; one code of two instruments names neither.
         let mut by_product: BTreeMap<String, Option<String>> = BTreeMap::new();
@@ -2617,13 +2656,15 @@ impl KisPaperVenue {
                         pnl_rate_pct: row.evlu_pfls_rt.map(|v| v.to_string()),
                     })
                     .collect(),
-                // A send or fill at or after the answer: its rows may not count it.
+                // A fill at or after the answer: its rows may not count it (a send alone
+                // moves no holding, lead 2026-10-25).
                 active_after: self
-                    .activity
+                    .fill_activity
                     .iter()
                     .filter(|(_, at)| **at >= balance.at_ns)
                     .map(|(instrument, _)| instrument.clone())
                     .collect(),
+                orders_read,
             });
         // (when it arrived, the orderable figure, its field's name)
         let power: Option<(i64, Option<KisDecimal>, &str)> = match market {

@@ -1,11 +1,8 @@
-use std::collections::BTreeMap;
-
 use super::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use stock_domain::numeric::{Money, Price, Qty};
 use stock_execution::{
-    AllocationRule, Arm, BrokerFill, ExecutionEffect, FillAllocator, OrderRecord,
-    ShadowTradeResult, reduce_order,
+    AllocationRule, BrokerFill, ExecutionEffect, FillAllocator, OrderRecord, reduce_order,
 };
 use stock_position::{FillId, OrderId};
 
@@ -256,143 +253,6 @@ pub(crate) fn apply_event(
         effects: next.effects,
         lot_fills,
     }))
-}
-
-/// Writes the `IMP-80` §13 three-arm result set for one intent — once, in the
-/// transaction of the execution event that sealed the order.
-///
-/// All three rows commit in the caller's one transaction: a triple missing an arm
-/// is not a three-arm result, and a crash between two `INSERT`s must leave none
-/// rather than a headline with no counterfactual beside it.
-///
-/// `execution_shadow_results` is append-only, so a second write is resolved by
-/// comparison, not by an `UPDATE`: byte-identical rows are kept and a differing
-/// triple is refused. That is the same rule the would-submit payload follows,
-/// and for the same reason — the adapter is deterministic, so a second answer for
-/// one order's life means the evidence underneath it moved.
-pub(crate) fn insert_shadow_results(
-    tx: &Transaction<'_>,
-    intent_id: &str,
-    arms: &ArmResults,
-    payload_hash: &str,
-) -> Result<()> {
-    if arms.intent_id() != intent_id {
-        return Err(invalid("shadow result set belongs to another intent"));
-    }
-    for result in arms.all() {
-        let body = json(result)?;
-        let previous: Option<(String, i64, String)> = tx
-            .query_row(
-                "SELECT result_json,simulated_at_ns,market_path_hash \
-                 FROM execution_shadow_results WHERE intent_id=?1 AND arm=?2",
-                params![intent_id, result.arm().code()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        if let Some((stored, at_ns, path_hash)) = previous {
-            if stored != body
-                || at_ns != arms.simulated_at_ns()
-                || path_hash != arms.market_path_hash()
-            {
-                return Err(invalid("shadow arm result changed on re-drive"));
-            }
-            continue;
-        }
-        tx.execute(
-            "INSERT INTO execution_shadow_results \
-               (intent_id,arm,headline,decision_id,fill_model_version,cost_model_version,\
-                filled_qty_raw,avg_fill_raw,price_scale,fees_raw,pnl_raw,mfe_raw,mae_raw,\
-                money_scale,precision_tier,result_json,simulated_at_ns,market_path_hash,\
-                payload_hash) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
-            params![
-                intent_id,
-                result.arm().code(),
-                i64::from(result.arm() == arms.headline().arm()),
-                result.decision_id(),
-                result.fill_model_version(),
-                result.cost_model_version(),
-                result.filled_qty().raw(),
-                result.avg_fill().map(|price| price.raw()),
-                result.avg_fill().map(|price| i64::from(price.scale())),
-                result.fees().raw(),
-                result.pnl().raw(),
-                result.mfe().raw(),
-                result.mae().raw(),
-                i64::from(result.fees().scale()),
-                result.precision_tier().code(),
-                body,
-                arms.simulated_at_ns(),
-                arms.market_path_hash(),
-                payload_hash,
-            ],
-        )?;
-    }
-    Ok(())
-}
-
-/// Every durable three-arm result of a sealed order this file holds, in intent
-/// order.
-///
-/// The rows are the authority; an adapter's in-memory triple is a projection that
-/// a restart drops. A triple is written when its order seals, so only a sealed
-/// order's rows are read back — a row beside an order still working was not
-/// priced on the order's whole life. Each intent must present all three arms at
-/// one instant and one tape digest, and a set that does not is a refusal rather
-/// than a partial answer: two arms of a triple cannot be compared to each
-/// other's costs.
-pub(crate) fn shadow_results(conn: &Connection) -> Result<Vec<ArmResults>> {
-    let mut stmt = conn.prepare(
-        "SELECT r.intent_id,r.arm,r.result_json,r.simulated_at_ns,r.market_path_hash \
-         FROM execution_shadow_results r JOIN orders o ON o.order_id=r.intent_id \
-         WHERE o.state IN ('FILLED','CANCELLED','REJECTED') ORDER BY r.intent_id",
-    )?;
-    let mut grouped: BTreeMap<String, BTreeMap<String, (String, i64, String)>> = BTreeMap::new();
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?,
-            r.get::<_, String>(4)?,
-        ))
-    })?;
-    for row in rows {
-        let (intent_id, arm, body, at_ns, path_hash) = row?;
-        grouped
-            .entry(intent_id)
-            .or_default()
-            .insert(arm, (body, at_ns, path_hash));
-    }
-
-    let mut sets = Vec::with_capacity(grouped.len());
-    for (intent_id, rows) in grouped {
-        let mut triple = Vec::with_capacity(Arm::ALL.len());
-        let mut evidence: Option<(i64, String)> = None;
-        for arm in Arm::ALL {
-            let (body, at_ns, path_hash) = rows
-                .get(arm.code())
-                .ok_or_else(|| invalid(format!("{intent_id} has no {} arm result", arm.code())))?;
-            match &evidence {
-                None => evidence = Some((*at_ns, path_hash.clone())),
-                Some((seen_ns, seen_hash)) => {
-                    if seen_ns != at_ns || seen_hash != path_hash {
-                        return Err(invalid(format!(
-                            "{intent_id} arms were priced on different evidence"
-                        )));
-                    }
-                }
-            }
-            triple.push(decode::<ShadowTradeResult>(body)?);
-        }
-        let triple: [ShadowTradeResult; 3] = triple
-            .try_into()
-            .map_err(|_| invalid("a shadow result set must carry all three arms"))?;
-        let (at_ns, path_hash) =
-            evidence.ok_or_else(|| invalid("a shadow result set carries no evidence"))?;
-        sets.push(ArmResults::restore(triple, at_ns, path_hash)?);
-    }
-    Ok(sets)
 }
 
 pub(crate) fn broker_fill(record: &OrderRecord, id: &FillId) -> Result<BrokerFill> {

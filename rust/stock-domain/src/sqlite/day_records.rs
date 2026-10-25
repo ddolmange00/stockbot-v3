@@ -422,7 +422,7 @@ pub fn candidate_names(
 }
 
 /// One note on a lot: an entry's grounds, an exit's reason or a stop raise's.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct LotNote {
     pub lot_id: String,
     pub account_id: String,
@@ -544,7 +544,7 @@ fn lot_note_row(sql: &rusqlite::Row<'_>) -> rusqlite::Result<LotNote> {
 /// The account at a session's close, as the broker reported it. Money is
 /// `raw × 10^-scale` in `currency`; `None` = the broker's answer does not
 /// carry the value (never written as 0).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AccountDay {
     pub session: String,
     pub account_id: String,
