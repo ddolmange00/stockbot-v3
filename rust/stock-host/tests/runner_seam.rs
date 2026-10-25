@@ -350,7 +350,7 @@ fn the_accounts_broker_reads_and_no_rows_age_decide_the_fresh_set() {
 /// stamps state the holding of execd's last balance answer — the instrument's rows summed, zero
 /// when a whole answer has none of it — observed at the answer's instant, and the file's own
 /// `execution_truth` rows are not read for it. No quantity is claimed when the answer cannot
-/// say: a row without a quantity, a row naming no single instrument, execd's send or fill since
+/// say: a row without a quantity, a row naming no single instrument, execd's fill since
 /// (`active_after`), or the runtime's order on it working or moved at or after the answer.
 #[test]
 fn a_broker_accounts_stamps_carry_the_balance_holding_only_when_settled() {

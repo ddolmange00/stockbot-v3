@@ -1055,7 +1055,7 @@ pub struct BrokerOrderFilled {
 impl BrokerBalanceFacts {
     /// The whole shares this answer states the account holds of `instrument`
     /// (FIX-1025 A10; 정민님 2026-10-25: the broker's holding is the answer),
-    /// or `None` when the answer cannot say: execd sent or filled on it since
+    /// or `None` when the answer cannot say: execd received a fill of it since
     /// ([`Self::active_after`]), a row of it states no quantity, or — for an
     /// instrument no row names — the rows are not the whole answer (a row whose
     /// code names no single declared instrument, or not every holding restated
