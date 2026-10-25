@@ -869,7 +869,7 @@
             fin={finBody}
             flow={flowBody}
             cons={consBody}
-            active={activeSection}
+            judged={!!overviewBody?.metric_evaluations}
             hrefs={{ fundamentals: router.href(analysisPath(mkt, symbol, 'fundamentals')), ownership: router.href(analysisPath(mkt, symbol, 'ownership')), news: router.href(analysisPath(mkt, symbol, 'news')), book: router.href(analysisPath(mkt, symbol, 'book')) }}
           >
             {#snippet pending(label: string)}
