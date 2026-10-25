@@ -38,7 +38,7 @@ pub(crate) fn initialize_account(
         return Ok(());
     }
     tx.execute(
-        "INSERT INTO execution_accounts VALUES (?1,?2,?3,?4,?5,?5,0,0,0,0,0,0)",
+        "INSERT INTO execution_accounts (account_id,market,currency,scale,opening_raw,cash_raw,         reserved_raw,deployed_raw,open_fee_basis_raw,accrued_fee_raw,realized_pnl_raw,revision,         restated_raw) VALUES (?1,?2,?3,?4,?5,?5,0,0,0,0,0,0,0)",
         params![
             account.account_id(),
             account.market().code(),
@@ -1202,7 +1202,20 @@ fn revalue_account(tx: &Transaction<'_>, account: &str) -> Result<()> {
         }
     }
     let reserved:i64=tx.query_row("SELECT COALESCE(sum(amount_raw),0) FROM capital_reservations WHERE account_id=?1 AND state NOT IN ('REJECT','COMMITTED','RELEASED','EXPIRED')",[account],|r|r.get(0))?;
-    tx.execute("UPDATE execution_accounts SET cash_raw=opening_raw+?4-?2-?3-?5,deployed_raw=?2,reserved_raw=?3,realized_pnl_raw=?4,open_fee_basis_raw=?5,accrued_fee_raw=?6,revision=revision+1 WHERE account_id=?1",params![account,deployed,reserved,pnl,open_fee_basis,accrued_fee])?;
+    // Generation 29 (FIX-1025 A9/A10): the broker's restatements are the identity's own term,
+    // `opening + restated = cash + reserved + deployed + fee basis − realized`. The
+    // generation-7 repair (`revalue_migrated_accounts`) runs on a file without the column.
+    let restated: i64 = tx.query_row(
+        "SELECT count(*) FROM pragma_table_info('execution_accounts') WHERE name='restated_raw'",
+        [],
+        |r| r.get(0),
+    )?;
+    let set_cash = if restated > 0 {
+        "cash_raw=opening_raw+restated_raw+?4-?2-?3-?5"
+    } else {
+        "cash_raw=opening_raw+?4-?2-?3-?5"
+    };
+    tx.execute(&format!("UPDATE execution_accounts SET {set_cash},deployed_raw=?2,reserved_raw=?3,realized_pnl_raw=?4,open_fee_basis_raw=?5,accrued_fee_raw=?6,revision=revision+1 WHERE account_id=?1"),params![account,deployed,reserved,pnl,open_fee_basis,accrued_fee])?;
     Ok(())
 }
 
