@@ -3696,7 +3696,11 @@ fn live_pipe_namespace(namespace: &str) -> String {
 /// (module doc). Returns the warning a live deployment carries.
 fn live_identity(operator: &OperatorFile) -> Result<Option<String>> {
     // The stamp is deploy's alone, from the [deployment] release.
-    if let Some(live) = operator.live.iter().find(|live| live.same_principal.is_some()) {
+    if let Some(live) = operator
+        .live
+        .iter()
+        .find(|live| live.same_principal.is_some())
+    {
         return Err(refuse(format!(
             "[[live]] {} states same_principal: the release is [deployment] \
              live_same_principal's, stamped on every live account by deploy",

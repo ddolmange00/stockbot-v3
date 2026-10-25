@@ -59,8 +59,8 @@ use super::paper::{Freshness, StatusFile, broker_cash_of, read_status_file};
 use super::read::{InstrumentMap, decimal, fixed};
 use super::{Answer, NANOS_PER_MICRO, RuntimeConfig, at_text, at_value, gap};
 use crate::deploy::LIVE_EXECD_STATE_DIR;
-use crate::execution::live_caps::{self, CapRule};
 use crate::execution::live_approval::LiveOnBlocker;
+use crate::execution::live_caps::{self, CapRule};
 use crate::legacy_import::SourceStatus;
 use crate::live_config::{
     self, LIVE_FORCED_STOP_FILE, LIVE_FORCED_STOP_SCHEMA, LIVE_STATUS_FILE, LIVE_STATUS_SCHEMA,
@@ -477,9 +477,9 @@ fn account_row(decl: &LiveVenueDecl, file: &LiveFile, now_ns: i64) -> Value {
     });
     // Each blank cell by the status file's field it shows.
     reason_nulls(&mut row, |key| match key {
-        "order_notional_cap" | "daily_new_risk_cap" => not_applicable(
-            "상한이 토스 평가금액(현금 + 보유 평가)의 비율 — 지금 금액은 caps_now",
-        ),
+        "order_notional_cap" | "daily_new_risk_cap" => {
+            not_applicable("상한이 토스 평가금액(현금 + 보유 평가)의 비율 — 지금 금액은 caps_now")
+        }
         "caps_now" => caps_now_blank(entry, &missing),
         "venue_state" => field_blank(entry, &missing, "state"),
         "approval_since" => field_blank(entry, &missing, "approval_since_ns"),
@@ -828,10 +828,12 @@ mod tests {
         let row = account_row(
             &share,
             &loaded(
-                entry(json!({"money_scale": 4, "per_order_ppm": 300_000, "daily_ppm": 1_000_000,
+                entry(
+                    json!({"money_scale": 4, "per_order_ppm": 300_000, "daily_ppm": 1_000_000,
                     "basis_raw": 52_345_678, "basis_as_of_ns": NOW, "per_order_raw": 15_703_703,
                     "daily_raw": 52_345_678, "daily_sent_raw": 2_000_000, "refused_code": null,
-                    "refused_detail": null})),
+                    "refused_detail": null}),
+                ),
                 NOW,
             ),
             NOW,
@@ -848,9 +850,11 @@ mod tests {
         let row = account_row(
             &share,
             &loaded(
-                entry(json!({"money_scale": 0, "per_order_ppm": 300_000, "daily_ppm": 1_000_000,
+                entry(
+                    json!({"money_scale": 0, "per_order_ppm": 300_000, "daily_ppm": 1_000_000,
                     "basis_raw": 0, "basis_as_of_ns": NOW, "per_order_raw": 0, "daily_raw": 0,
-                    "daily_sent_raw": 0, "refused_code": null, "refused_detail": null})),
+                    "daily_sent_raw": 0, "refused_code": null, "refused_detail": null}),
+                ),
                 NOW,
             ),
             NOW,
@@ -861,10 +865,12 @@ mod tests {
         let row = account_row(
             &share,
             &loaded(
-                entry(json!({"money_scale": 0, "per_order_ppm": 300_000, "daily_ppm": 1_000_000,
+                entry(
+                    json!({"money_scale": 0, "per_order_ppm": 300_000, "daily_ppm": 1_000_000,
                     "basis_raw": null, "basis_as_of_ns": null, "per_order_raw": null,
                     "daily_raw": null, "daily_sent_raw": 0, "refused_code": "LIVE_CAP_BASIS_ABSENT",
-                    "refused_detail": "no broker evaluation yet"})),
+                    "refused_detail": "no broker evaluation yet"}),
+                ),
                 NOW,
             ),
             NOW,

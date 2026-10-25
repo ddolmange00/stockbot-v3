@@ -2070,10 +2070,19 @@ mod tests {
             Some((CapRule::Ratio(300_000), CapRule::Ratio(1_000_000)))
         );
         let refused = [
-            ("a zero share", LiveVenueDecl { order_notional_cap_ppm: Some(0), ..ratio_decl() }),
+            (
+                "a zero share",
+                LiveVenueDecl {
+                    order_notional_cap_ppm: Some(0),
+                    ..ratio_decl()
+                },
+            ),
             (
                 "a share over 100 %",
-                LiveVenueDecl { daily_new_risk_cap_ppm: Some(1_000_001), ..ratio_decl() },
+                LiveVenueDecl {
+                    daily_new_risk_cap_ppm: Some(1_000_001),
+                    ..ratio_decl()
+                },
             ),
             (
                 "a per-order share over the daily",
@@ -2085,7 +2094,10 @@ mod tests {
             ),
             (
                 "mixed forms",
-                LiveVenueDecl { daily_new_risk_cap_ppm: None, ..ratio_decl() },
+                LiveVenueDecl {
+                    daily_new_risk_cap_ppm: None,
+                    ..ratio_decl()
+                },
             ),
             (
                 "one cap in both forms",
@@ -2117,7 +2129,11 @@ mod tests {
             assert!(check(live).is_err(), "must be refused: {why}");
         }
         let plain = serde_json::to_value(decl()).unwrap();
-        for key in ["order_notional_cap_ppm", "daily_new_risk_cap_ppm", "same_principal"] {
+        for key in [
+            "order_notional_cap_ppm",
+            "daily_new_risk_cap_ppm",
+            "same_principal",
+        ] {
             assert!(plain.get(key).is_none(), "{key} in {plain}");
         }
         let released = LiveVenueDecl {
@@ -2132,8 +2148,11 @@ mod tests {
             decl().declaration_sha256(),
             ratio_decl().declaration_sha256(),
             released.declaration_sha256(),
-            LiveVenueDecl { order_notional_cap_ppm: Some(200_000), ..ratio_decl() }
-                .declaration_sha256(),
+            LiveVenueDecl {
+                order_notional_cap_ppm: Some(200_000),
+                ..ratio_decl()
+            }
+            .declaration_sha256(),
         ];
         let distinct: BTreeSet<_> = digests.iter().flatten().collect();
         assert_eq!(distinct.len(), 4, "{digests:?}");

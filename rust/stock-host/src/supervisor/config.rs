@@ -547,10 +547,12 @@ impl Config {
                 // Spawned as stockctl's own child (the same-principal release).
                 (None, None) => {}
                 _ => {
-                    return Err("[live_execd] task and sid come together: both (adopted through \
+                    return Err(
+                        "[live_execd] task and sid come together: both (adopted through \
                          its task, as its own account) or neither (spawned as stockctl's own \
                          child, the same-principal release)"
-                        .to_string());
+                            .to_string(),
+                    );
                 }
             }
             if live.pipe_namespace.trim().is_empty() {

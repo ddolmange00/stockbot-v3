@@ -1437,10 +1437,7 @@ fn the_live_same_principal_release_admits_one_principal_and_nothing_else() {
         .as_object_mut()
         .unwrap()
         .remove("live_same_principal");
-    document
-        .as_object_mut()
-        .unwrap()
-        .remove("live_identity");
+    document.as_object_mut().unwrap().remove("live_identity");
     let path = fixture.temp.0.join("deployment-same-exempted-only.json");
     fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
     assert!(!load(&path, K::Execd).unwrap().permits_live_credentials());

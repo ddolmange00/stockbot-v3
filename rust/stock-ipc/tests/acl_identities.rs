@@ -72,11 +72,15 @@ fn a_same_principal_pipe_takes_one_user_and_nothing_shared() {
     let user = support::current_user_sid().unwrap();
     assert!(PipeIdentities::for_same_principal(&user).is_ok());
     assert!(PipeIdentities::from_sids(&user, &user).is_err());
-    for bad in ["", "S-1-1-0", "S-1-5-32-544", "S-1-5-18", "S-1-5-19", "S-1-5-20"] {
-        assert!(
-            PipeIdentities::for_same_principal(bad).is_err(),
-            "{bad:?}"
-        );
+    for bad in [
+        "",
+        "S-1-1-0",
+        "S-1-5-32-544",
+        "S-1-5-18",
+        "S-1-5-19",
+        "S-1-5-20",
+    ] {
+        assert!(PipeIdentities::for_same_principal(bad).is_err(), "{bad:?}");
     }
 }
 

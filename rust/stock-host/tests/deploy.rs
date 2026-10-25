@@ -2880,12 +2880,15 @@ fn the_same_principal_release_runs_the_live_execd_as_the_runtimes_user() {
         assert!(error.to_string().contains(expected), "{name}: {error}");
     }
 
-    let generated = init("operator-release.toml", released + &live)
-        .unwrap_or_else(|error| panic!("{error}"));
+    let generated =
+        init("operator-release.toml", released + &live).unwrap_or_else(|error| panic!("{error}"));
     assert!(
-        generated.warnings.iter().any(|warning| warning.contains("KR-LIVE-1")
-            && warning.contains("same-principal release")
-            && warning.contains("stays OFF")),
+        generated
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("KR-LIVE-1")
+                && warning.contains("same-principal release")
+                && warning.contains("stays OFF")),
         "{:?}",
         generated.warnings
     );
@@ -2914,7 +2917,10 @@ fn the_same_principal_release_runs_the_live_execd_as_the_runtimes_user() {
     let live_execd = shadow_ctl.live_execd.as_ref().expect("[live_execd]");
     assert!(live_execd.spawned(), "{live_execd:?}");
     assert!(live_execd.sid.is_none());
-    assert!(shadow_ctl.execd_task.is_none(), "the paper execd is spawned too");
+    assert!(
+        shadow_ctl.execd_task.is_none(),
+        "the paper execd is spawned too"
+    );
     assert!(
         !world.out().join(deploy::LIVE_EXECD_TASK_FILE).exists(),
         "no task to register"
@@ -2926,8 +2932,14 @@ fn the_same_principal_release_runs_the_live_execd_as_the_runtimes_user() {
             .map(|pair| pair[1].to_owned())
     };
     assert_eq!(pair(&live_args, "--execd-role").as_deref(), Some("live"));
-    assert_eq!(pair(&live_args, "--execd-sid").as_deref(), Some(runtime_sid));
-    assert_eq!(pair(&live_args, "--runtime-sid").as_deref(), Some(runtime_sid));
+    assert_eq!(
+        pair(&live_args, "--execd-sid").as_deref(),
+        Some(runtime_sid)
+    );
+    assert_eq!(
+        pair(&live_args, "--runtime-sid").as_deref(),
+        Some(runtime_sid)
+    );
     let runtime_args = args(&shadow_ctl.runtime_args);
     assert_eq!(
         pair(&runtime_args, "--live-execd-sid").as_deref(),

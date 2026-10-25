@@ -322,11 +322,22 @@ mod tests {
     /// amount stays the amount; a basis of 0 is a cap of 0.
     #[test]
     fn a_share_cap_is_the_share_of_the_fresh_evaluation() {
-        assert_eq!(kr(CapRule::Ratio(300_000), basis(10_000_001, 0), true), Ok(3_000_000));
-        assert_eq!(kr(CapRule::Ratio(PPM), basis(10_000_001, AGE), false), Ok(10_000_001));
+        assert_eq!(
+            kr(CapRule::Ratio(300_000), basis(10_000_001, 0), true),
+            Ok(3_000_000)
+        );
+        assert_eq!(
+            kr(CapRule::Ratio(PPM), basis(10_000_001, AGE), false),
+            Ok(10_000_001)
+        );
         assert_eq!(kr(CapRule::Ratio(300_000), basis(0, 0), true), Ok(0));
         // US at money scale 4: $2.30 + $21.00 of holdings, 30 % = $6.99.
-        let us = cap_raw(CapRule::Ratio(300_000), basis(233_000, 0), at(4, MarketId::Us), true);
+        let us = cap_raw(
+            CapRule::Ratio(300_000),
+            basis(233_000, 0),
+            at(4, MarketId::Us),
+            true,
+        );
         assert_eq!(us, Ok(69_900));
         let fixed = CapRule::Fixed(Money::new(2_000_000, 0).unwrap());
         assert_eq!(kr(fixed, None, true), Ok(2_000_000));
@@ -339,9 +350,18 @@ mod tests {
         let code = |result: Result<i128, CapRefused>| result.map_err(|why| why.code);
         let share = CapRule::Ratio(300_000);
         assert_eq!(code(kr(share, None, true)), Err(LIVE_CAP_BASIS_ABSENT));
-        assert_eq!(code(kr(share, basis(1_000, AGE + 1), true)), Err(LIVE_CAP_BASIS_STALE));
-        assert_eq!(code(kr(share, basis(1_000, -1), true)), Err(LIVE_CAP_BASIS_STALE));
-        assert_eq!(code(kr(share, basis(-1, 0), true)), Err(LIVE_CAP_BASIS_UNPRICED));
+        assert_eq!(
+            code(kr(share, basis(1_000, AGE + 1), true)),
+            Err(LIVE_CAP_BASIS_STALE)
+        );
+        assert_eq!(
+            code(kr(share, basis(1_000, -1), true)),
+            Err(LIVE_CAP_BASIS_STALE)
+        );
+        assert_eq!(
+            code(kr(share, basis(-1, 0), true)),
+            Err(LIVE_CAP_BASIS_UNPRICED)
+        );
         let finer = CapRule::Fixed(Money::new(15, 1).unwrap());
         assert_eq!(code(kr(finer, None, true)), Err(LIVE_CAP_BASIS_UNPRICED));
     }

@@ -68,13 +68,13 @@ use stock_host::composition::runner::{
     TrialProvenance,
 };
 use stock_host::composition::valuation::DisplayPublisher;
-use stock_host::execution::live_caps::CapRule;
 use stock_host::composition::vi::{LakeVi, ViState};
 use stock_host::composition::{
     Admitted, BarStore, BootDocument, CalendarInput, IngestClock, KrCalendarInput, MarketSource,
     RuntimeInput, SourceError, SourceProvenance, session_revision,
 };
 use stock_host::execution::driver::RECONCILE_VALIDITY_NS;
+use stock_host::execution::live_caps::CapRule;
 use stock_host::execution::{
     CrashPoint, ObservationScope, ObservedFill, ObservedOrder, ReconcileObservation,
 };

@@ -1413,9 +1413,7 @@ impl Supervisor {
         // The live execd beside it — no gate: adopted when its control pipe
         // comes, or spawned; a red row (never a refused boot) while it is not up.
         let start_timeout = Duration::from_millis(self.config.start_timeout_ms);
-        let live_adopted = self
-            .live_execd()
-            .map(|live| live.adoption.is_some());
+        let live_adopted = self.live_execd().map(|live| live.adoption.is_some());
         match live_adopted {
             Some(true) => {
                 // Its own handed-down inventory, fresh for its own task's run.
@@ -1526,16 +1524,12 @@ impl Supervisor {
             if condition(self) {
                 return Ok(());
             }
-            if let Some(service) = self
-                .services
-                .iter()
-                .find(|s| {
-                    s.adoption.is_none()
-                        && s.gates_boot()
-                        && s.started_at_ns.is_some()
-                        && s.running.is_none()
-                })
-            {
+            if let Some(service) = self.services.iter().find(|s| {
+                s.adoption.is_none()
+                    && s.gates_boot()
+                    && s.started_at_ns.is_some()
+                    && s.running.is_none()
+            }) {
                 let message = format!(
                     "{} exited with code {:?} during boot",
                     service.child.code(),
@@ -2430,7 +2424,12 @@ mod live_spawn_tests {
         let dir = std::env::temp_dir().join(format!("live-spawn-fail-{}", std::process::id()));
         let mut managed = live(&dir, "/no/such/stock-execd-live.exe");
         managed.spawn_ungated(&dir, 5);
-        assert!(managed.fault.as_deref().is_some_and(|f| f.contains("start")));
+        assert!(
+            managed
+                .fault
+                .as_deref()
+                .is_some_and(|f| f.contains("start"))
+        );
         assert_eq!(managed.started_at_ns, Some(5));
         assert!(!managed.up());
         assert!(managed.degraded().is_some());
@@ -3190,7 +3189,11 @@ mod tests {
             service.exhausted = true;
         }
         supervisor.supervise_children().expect("serving");
-        assert_eq!(supervisor.phase, Phase::Serving, "the platform keeps serving");
+        assert_eq!(
+            supervisor.phase,
+            Phase::Serving,
+            "the platform keeps serving"
+        );
         assert!(supervisor.services[index].exhausted);
         assert!(supervisor.fault.is_none());
         supervisor.release();
