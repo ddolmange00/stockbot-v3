@@ -124,6 +124,30 @@ pub fn redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
+/// The HTTP client of every OpenDART call: the OS TLS (Windows schannel), not rustls.
+/// opendart.fss.or.kr accepts only TLS 1.2 with RSA key exchange (AES128-GCM-SHA256 /
+/// AES256-GCM-SHA384; every ECDHE suite and TLS 1.3 refused — measured with openssl s_client
+/// 2026-10-20), which rustls does not implement: before this every Rust DART call failed
+/// `*_TRANSPORT` (10-19 and 10-20, every subcommand). It names itself ([`DART_USER_AGENT`]):
+/// without a `User-Agent` OpenDART redirects every request into its error page's own redirect
+/// loop (10-20..10-25 every call `kind=redirect: too many redirects`), and a loop that still
+/// happens is logged with its hop count, last status and target ([`redirect_policy`]).
+///
+/// Here, not in the binary, so the crate's tests run the very client the jobs use
+/// (`dart_filings` tests: a server that loops a request without a `User-Agent`).
+///
+/// # Errors
+///
+/// The client could not be built (the TLS backend).
+pub fn dart_client(timeout: std::time::Duration) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .tls_backend_native()
+        .user_agent(DART_USER_AGENT)
+        .redirect(redirect_policy())
+        .build()
+}
+
 /// The failure line of `code`: `<code> kind=<kind>: <chain>`.
 pub fn line(code: &str, error: reqwest::Error) -> String {
     let (kind, chain) = describe(error);

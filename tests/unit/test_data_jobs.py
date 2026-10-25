@@ -776,7 +776,11 @@ def test_open_data_official_runs_the_rust_producer_with_the_user_agent_only(in_p
 
 def test_open_data_kr_filings_runs_the_rust_producer_with_the_dart_key_only(in_process):
     """kr_filings = ``stock-filings dart-filings`` (company_analysis KR port, lead 6e 2026-10-15): DART_API_KEY only
-    in the child's environment, never on its command line; without it the phase stops before any call."""
+    in the child's environment, never on its command line, and a ``--deadline-ns`` the job's timeout less the margin
+    away (10-19..10-24 the producer was killed at 3,600 s every run, its last reads and summary lost); without the key
+    the phase stops before any call."""
+    import time
+
     module = _load("open_data")
     key = "dart-key-value-not-printed"
     calls: list = []
@@ -784,14 +788,45 @@ def test_open_data_kr_filings_runs_the_rust_producer_with_the_dart_key_only(in_p
             "--env-file", str(in_process / "missing.env")]  # fmt: skip
     output = '{"producer": "dart-filings", "planned": 0}'
     process = {"DART_API_KEY": key}
+    before = time.time_ns()
     assert module.main(base, binary=_binary(calls, output=output), process_env=process) == 0
+    after = time.time_ns()
     [(argv, env)] = calls
-    assert argv[1:] == ["dart-filings", "--data-root", "data"]
+    assert argv[1:4] == ["dart-filings", "--data-root", "data"]
+    _, timeout_s = module.FILINGS_PHASES["kr_filings"]
+    window = int((timeout_s - module.FILINGS_MARGIN_S) * 1_000_000_000)
+    assert argv[4] == "--deadline-ns" and len(argv) == 6
+    assert before + window <= int(argv[5]) <= after + window
     assert env["DART_API_KEY"] == key and key not in " ".join(argv)
     calls.clear()
     code = module.main(base, binary=_binary(calls, output=output), process_env={})
     assert code == module.EXIT_USAGE
     assert calls == []
+
+
+def test_open_data_keeps_what_a_killed_producer_printed():
+    """A producer killed at the job's timeout: what it printed until then reaches the job log ahead of the timeout line
+    (10-19..10-24 every kr_filings run logged only ``timed out after 3600s`` — the ``*_TRANSPORT kind=…`` lines the
+    producer printed were dropped with the kill)."""
+    import time
+
+    module = _load("open_data")
+    child = (
+        "import sys, time\n"
+        'print(\'{"producer": "dart-filings", "planned": 3}\', flush=True)\n'
+        "print('DISCLOSURE_DART_STATEMENTS_TRANSPORT kind=redirect: error following redirect: too many redirects',"
+        " file=sys.stderr, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    started = time.monotonic()
+    code, output = module.run_binary([sys.executable, "-c", child], dict(os.environ), 5.0)
+    assert time.monotonic() - started < 50
+    assert code == -1
+    assert output.splitlines() == [
+        '{"producer": "dart-filings", "planned": 3}',
+        "DISCLOSURE_DART_STATEMENTS_TRANSPORT kind=redirect: error following redirect: too many redirects",
+        "timed out after 5s",
+    ]
 
 
 def test_finnhub_job_runs_the_pass_then_earnings_then_consensus_before_the_deadline(tmp_path):
