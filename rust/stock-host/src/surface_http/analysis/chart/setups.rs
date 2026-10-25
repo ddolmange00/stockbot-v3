@@ -1158,8 +1158,7 @@ fn last_bar_items(
     let mut hits: Vec<GeometryHit> =
         scan_cached(&lw.bars[w.clone()], &lw.days[w], money_floor, &context).to_vec();
     hits.sort_by_key(|g| order(&(g.hit.setup, g.hit.timing)));
-    hits
-        .into_iter()
+    hits.into_iter()
         .map(|geometry| {
             let judged = Judged {
                 reference: last,
@@ -1475,35 +1474,48 @@ pub(crate) enum SetupsSource {
 /// The judgement of `inst` kept this session: the stored one when it was judged in the market's
 /// session of `now_ns` under today's rules, else judged now ([`kept_for`]) and kept for the session
 /// — kept only when the daily index was read whole (a partial-history judgement is never kept).
-pub(crate) fn kept_now(reads: &InstrumentReads, inst: &Instrument, now_ns: i64) -> Result<Kept, String> {
+pub(crate) fn kept_now(
+    reads: &InstrumentReads,
+    inst: &Instrument,
+    now_ns: i64,
+) -> Result<Kept, String> {
     use crate::surface_http::prepared::{self, Kind};
     let now_us = now_ns / 1_000;
-    if let Ok(Some(stored)) = prepared::read(reads.root(), inst.market, &inst.symbol, Kind::Setups) {
-        if prepared::same_session(inst.market, stored.computed_at_us, now_us) {
-            if let Ok(setups) = serde_json::from_value::<KeptSetups>(stored.data) {
-                if setups.rule == SETUP_RULE && setups.overlay_rule == SETUPS_OVERLAY_RULE {
-                    return Ok(Kept {
-                        setups,
-                        computed_at_us: stored.computed_at_us,
-                        run_started_at_us: stored.run_started_at_us,
-                    });
-                }
-            }
-        }
+    if let Ok(Some(stored)) = prepared::read(reads.root(), inst.market, &inst.symbol, Kind::Setups)
+        && prepared::same_session(inst.market, stored.computed_at_us, now_us)
+        && let Ok(setups) = serde_json::from_value::<KeptSetups>(stored.data)
+        && setups.rule == SETUP_RULE
+        && setups.overlay_rule == SETUPS_OVERLAY_RULE
+    {
+        return Ok(Kept {
+            setups,
+            computed_at_us: stored.computed_at_us,
+            run_started_at_us: stored.run_started_at_us,
+        });
     }
     let whole = super::d1_whole(reads, inst.market);
     let setups = kept_for(reads, inst, now_ns)?.ok_or_else(|| {
         "판정할 일봉이 없음 — 이 종목의 레이크 일봉이 판정 창보다 짧거나 없음".to_owned()
     })?;
-    if whole.is_ok() {
-        if let Err(why) = serde_json::to_value(&setups)
+    if whole.is_ok()
+        && let Err(why) = serde_json::to_value(&setups)
             .map_err(|error| error.to_string())
             .and_then(|data| {
-                prepared::store(reads.root(), inst.market, &inst.symbol, Kind::Setups, &data, &[], now_us)
+                prepared::store(
+                    reads.root(),
+                    inst.market,
+                    &inst.symbol,
+                    Kind::Setups,
+                    &data,
+                    &[],
+                    now_us,
+                )
             })
-        {
-            eprintln!("stock-surface: {}:{} 차트 셋업을 보관하지 못함 — {why}", inst.market, inst.symbol);
-        }
+    {
+        eprintln!(
+            "stock-surface: {}:{} 차트 셋업을 보관하지 못함 — {why}",
+            inst.market, inst.symbol
+        );
     }
     Ok(Kept {
         setups,
