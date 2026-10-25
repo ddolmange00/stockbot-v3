@@ -4949,7 +4949,7 @@ fn a_lagging_holdings_answer_never_stops_the_paper_lots_exit_short() {
     );
     rig.pump(breach_at + 100 * MS);
     let sold = rig.execd_strings(
-        "SELECT qty_raw FROM orders WHERE intent_id LIKE 'pm:%' AND side='SELL' \
+        "SELECT CAST(qty_raw AS TEXT) FROM orders WHERE intent_id LIKE 'pm:%' AND side='SELL' \
          AND execution_mode='PAPER'",
     );
     assert_eq!(sold, [SHARES.to_string()], "the lot's own shares");
