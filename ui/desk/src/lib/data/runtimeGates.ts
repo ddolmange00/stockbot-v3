@@ -2,11 +2,12 @@
  * `ui.runtime_gates.v1` — 러너 게이트 미리보기 지금(정합 5): 진입을 기다리는 후보마다, 지금 트리거되면 러너 계획기의 게이트 0–5 가
  * 무엇이라 하는지 — 그 시장 기본(모의) 계좌 기준, 혼자(같은 틱의 다른 트리거 없음), 중재(게이트 6)·주문 전.
  * 생산자 = `stock-surface` `GET /api/v1/runtime/gates?market=KR|US`(요청 때 판독 — `surface_http/runtime/gates.rs`,
- * 기록 = 러너 `runner_observations.v1` 의 `GATE_PREVIEW` 행, 판정 = `composition/gate_preview.rs`).
+ * 기록 = 러너의 그날 A·B 후보 행 `candidate_day.gate_*`(FIX-1025 E9), 판정 = `composition/gate_preview.rs`).
  *
  * 규칙
- * - `preview` null = 읽은 기간에 기준 기록이 없음(모름) — 빈 `items`("기다리는 후보 없음")와 다르다. 가드는 null 을 빈 목록으로 바꾸지 않는다.
- * - 항목의 `at` = 그 판정이 마지막으로 적힌 시각. 러너는 `every_s` 마다 보지만 판정이 바뀐 것만 적고, 통과 수치는 `refresh_s` 마다 다시 적는다.
+ * - `preview` null = 그 세션에 판정이 기록된 후보가 없음(사유 = blank_reason) — 빈 `items`("기다리는 후보 없음")와 다르다. 가드는 null 을 빈 목록으로 바꾸지 않는다.
+ * - 항목의 `at` = 그 판정을 내린 시각. 러너는 `every_s` 마다 보지만 판정 코드가 바뀐 것만 적는다(같은 판정의 수치는 다시 적지 않음).
+ * - C·D 이름은 후보 행이 없어 판정도 없다(A·B 만 진입 — 관문이 등급으로 거절).
  * - 값은 러너의 말 그대로(게이트 번호 · §15 사유 · 조건 원문 · 크기 숫자). 화면은 다시 판정하지 않는다.
  */
 import {
@@ -80,20 +81,18 @@ export interface GateItem {
 }
 
 export interface GatesPreview {
-  baseline_at: string | null;
+  /** 판정을 읽은 세션(그 시장 러너 일일 후보 기록의 마지막 세션). */
+  session: string;
   written_at: string | null;
   every_s: number | null;
-  refresh_s: number | null;
   counts: { by_verdict: Record<string, number>; by_gate: Record<string, number> };
   items: GateItem[];
 }
 
 export interface GatesData {
   market: (typeof MARKETS)[number];
-  /** null = 읽은 기간에 기준 기록 없음(모름 — 사유 = blank_reason). */
+  /** null = 그 세션에 판정이 기록된 후보 없음(사유 = blank_reason). */
   preview: GatesPreview | null;
-  recorder: { at: string | null; counts: Record<string, unknown> | null } | null;
-  read: { files: number; truncated: number; unreadable: { file: string; reason: string }[] };
   blank_reason: string | null;
 }
 
@@ -167,18 +166,14 @@ export function parseRuntimeGates(raw: unknown): GatesEnvelope {
     const o = obj(value, path);
     const pRaw = has(o, 'preview', path);
     const pp = `${path}.preview`;
-    const rp = `${path}.read`;
-    const r = obj(has(o, 'read', path), rp);
-    const rec = has(o, 'recorder', path);
     let preview: GatesPreview | null = null;
     if (pRaw !== null) {
       const p = obj(pRaw, pp);
       const c = obj(has(p, 'counts', pp), `${pp}.counts`);
       preview = {
-        baseline_at: timeOrNull(has(p, 'baseline_at', pp), `${pp}.baseline_at`),
+        session: str(has(p, 'session', pp), `${pp}.session`),
         written_at: timeOrNull(has(p, 'written_at', pp), `${pp}.written_at`),
         every_s: numOrNull(opt(p, 'every_s') ?? null, `${pp}.every_s`),
-        refresh_s: numOrNull(opt(p, 'refresh_s') ?? null, `${pp}.refresh_s`),
         counts: { by_verdict: counts(opt(c, 'by_verdict'), `${pp}.counts.by_verdict`), by_gate: counts(opt(c, 'by_gate'), `${pp}.counts.by_gate`) },
         items: list(has(p, 'items', pp), `${pp}.items`, parseItem),
       };
@@ -186,25 +181,6 @@ export function parseRuntimeGates(raw: unknown): GatesEnvelope {
     return {
       market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
       preview,
-      recorder:
-        rec === null
-          ? null
-          : (() => {
-              const ro = obj(rec, `${path}.recorder`);
-              const cs = opt(ro, 'counts');
-              return {
-                at: timeOrNull(has(ro, 'at', `${path}.recorder`), `${path}.recorder.at`),
-                counts: cs !== null && typeof cs === 'object' && !Array.isArray(cs) ? (cs as Record<string, unknown>) : null,
-              };
-            })(),
-      read: {
-        files: intOrNull(has(r, 'files', rp), `${rp}.files`) ?? 0,
-        truncated: intOrNull(has(r, 'truncated', rp), `${rp}.truncated`) ?? 0,
-        unreadable: list(has(r, 'unreadable', rp), `${rp}.unreadable`, (v, p) => {
-          const u = obj(v, p);
-          return { file: str(has(u, 'file', p), `${p}.file`), reason: str(has(u, 'reason', p), `${p}.reason`) };
-        }),
-      },
       blank_reason: blankReasonRequired(o, path),
     };
   });

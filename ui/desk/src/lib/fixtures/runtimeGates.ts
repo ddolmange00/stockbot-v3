@@ -1,17 +1,16 @@
 /**
  * `ui.runtime_gates.v1` 견본 — Rust 표면(`surface_http/runtime/gates.rs`)의 답 모양 그대로(손으로 쓴 견본). Rust 골든이 생기면 그 파일로
- * 바꾼다 — 그 전까지 값 모양은 `gates.rs` 단위 테스트(`the_preview_now_is_the_runners_rows_for_the_market`)와
+ * 바꾼다 — 그 전까지 값 모양은 `gates.rs` 단위 테스트(`the_preview_is_the_day_rows_verdicts`)와
  * `gate_preview.rs` 의 `detail()` 시험이 고정한다.
- * 국장 = 대기 후보 셋: 삼성전자(자동매매 골든의 대기 후보) 게이트 3 브로커 진실 없음 · SK하이닉스 통과(중재 전 33주, 사다리 3단) ·
- * 카카오 미리보기 안 됨(재기동 뒤 대기 판단 없음). 미장 = 읽은 기간에 기준 기록 없음(null — 모름).
+ * 국장 = A·B 후보 셋: 삼성전자 게이트 3 브로커 진실 없음 · SK하이닉스 통과(중재 전 33주, 사다리 3단) ·
+ * 카카오 미리보기 안 됨(재기동 뒤 대기 판단 없음). 미장 = 그 세션에 판정이 기록된 후보 없음(null, 사유).
  */
 const kr = {
   market: 'KR',
   preview: {
-    baseline_at: '2026-10-12T00:00:05.000000Z',
+    session: '2026-10-12',
     written_at: '2026-10-12T00:31:15.000000Z',
     every_s: 15,
-    refresh_s: 600,
     counts: { by_verdict: { NOT_PREVIEWED: 1, PASS: 1, REFUSED: 1 }, by_gate: { '3': 1 } },
     items: [
       {
@@ -80,17 +79,14 @@ const kr = {
       },
     ],
   },
-  recorder: null,
-  read: { files: 1, truncated: 0, unreadable: [] },
   blank_reason: null,
 };
 
 const us = {
   market: 'US',
   preview: null,
-  recorder: null,
-  read: { files: 1, truncated: 0, unreadable: [] },
-  blank_reason: '읽은 기간에 게이트 미리보기 기준 기록 없음 — 러너가 미리보기를 아직 쓰지 않았거나 꺼져 있음',
+  blank_reason:
+    '2026-10-12 의 A·B 후보 2개 중 관문 미리보기 판정이 기록된 후보 없음 — 러너 미리보기가 꺼져 있거나(runner.gate_preview_every_s = 0) 아직 돌지 않음',
 };
 
 export const RUNTIME_GATES = {

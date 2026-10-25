@@ -3,11 +3,16 @@
 //! and the chart's setup items say as `runner_gate`, and the eligibility code
 //! [`RUNNER_GATE_EXCLUDED`]. Nothing here judges a gate: every value is a runner row.
 //!
+//! The rows are the runner's day records (runtime generation 29, FIX-1025 E9 — the
+//! `runner_observations` files are gone): `candidate_day_gate` holds each name the gate left out
+//! at a session, the candidate itself (`candidate_record`) is an admission. Read from the runner's
+//! database on each request — no file is decoded and nothing is kept between requests.
+//!
 //! For one instrument (its runner ids) and one session `as_of`:
 //!
-//! * `EXCLUDED` — a `UNIVERSE_EXCLUDED` observation (`runner_observations.v1`) of the instrument at
-//!   that session, any strategy (the gate reads the instrument, not the strategy); the newest one,
-//!   its code and detail verbatim;
+//! * `EXCLUDED` — a `UNIVERSE_EXCLUDED` verdict of the instrument at that session
+//!   (`candidate_day_gate`), any strategy (the gate reads the instrument, not the strategy); its
+//!   code and detail verbatim;
 //! * `ADMITTED` — a candidate of the instrument (any state, any rule) whose detection's session is
 //!   `as_of`: the runner keeps a detection only past the gate (`runner.rs` `gate_kr_discoveries`,
 //!   `gate_us_discoveries`);
@@ -15,32 +20,30 @@
 //! * `NOT_JUDGED` — neither: `not_judged` = [`SETUPS_NOT_HEALTHY`] when the runner recorded that
 //!   its `STRUCTURE.SETUPS` fact of the instrument at that session was below `HEALTHY` (discovery
 //!   skips such a lane; code = the fact's quality, detail verbatim — c2 2026-10-12); else
-//!   `RUNNER_BEHIND_SESSION` when the newest session the runner's rows of the market name is
-//!   before `as_of`; else `NO_SIGNAL` (no detection reached the gate);
-//! * no object — the runner's rows could not be read, or no deployment names the instrument; the
-//!   reason says which.
+//!   `RUNNER_BEHIND_SESSION` when the newest session the runner's day records of the market name
+//!   is before `as_of`; else `NO_SIGNAL` (no detection reached the gate);
+//! * no object — the runner's database could not be read, or no deployment names the instrument;
+//!   the reason says which.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::sync::Arc;
 
 use chrono::NaiveDate;
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_domain::market::MarketId;
+use stock_domain::sqlite::day_records;
 
-use super::read::candidate_rows;
+use super::read::{InstrumentMap, candidate_rows};
 use super::{RuntimeConfig, at_ns, open_all};
 use crate::legacy_import::SourceStatus;
-use crate::runner_observations::{self, DIR, Observation};
 use crate::surface_http::blank;
 
 /// The eligibility code of an instrument the runner's gate left out at the item's session.
 pub const RUNNER_GATE_EXCLUDED: &str = "RUNNER_GATE_EXCLUDED";
-/// Observation file days read (a weekend and a holiday between the session and the read).
-pub const GATE_FILE_DAYS: usize = 5;
-/// Candidate decisions read back, ns (the screen's sessions are days old at most).
+/// Candidate decisions and gate verdicts read back, ns (the screen's sessions are days old at
+/// most; the runner keeps a name verdict seven days — `day_records::ALERT_KEEP_NS`).
 const CANDIDATE_WINDOW_NS: i64 = 30 * 86_400 * 1_000_000_000;
 
 /// `runner_gate.not_judged`: the runner's newest session of the market is before the item's.
@@ -48,10 +51,14 @@ pub const RUNNER_BEHIND_SESSION: &str = "RUNNER_BEHIND_SESSION";
 /// `runner_gate.not_judged`: the runner judged the session but no detection of the instrument
 /// reached the gate.
 pub const NO_SIGNAL: &str = "NO_SIGNAL";
-/// The observation kind (and `runner_gate.not_judged`) of a lane discovery skipped because its
-/// `STRUCTURE.SETUPS` fact was below `HEALTHY` (`runner_observations.v1`, c2's row: code = the
-/// fact's quality, detail = `STRUCTURE.SETUPS <q> as of <day>: worst bar …`).
+/// The verdict kind (and `runner_gate.not_judged`) of a lane discovery skipped because its
+/// `STRUCTURE.SETUPS` fact was below `HEALTHY` (`candidate_day_gate`, code = the fact's quality,
+/// detail = `STRUCTURE.SETUPS <q> as of <day>: worst bar …`).
 pub const SETUPS_NOT_HEALTHY: &str = "SETUPS_NOT_HEALTHY";
+/// The verdict kind of a discovery the §2 gate excluded.
+const UNIVERSE_EXCLUDED: &str = "UNIVERSE_EXCLUDED";
+/// Where an exclusion or a skipped lane is read from.
+const GATE_SOURCE: &str = "runtime.sqlite candidate_day_gate";
 
 /// One gate row of an instrument at a session.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,124 +85,19 @@ pub struct GateBook {
     blank: Option<String>,
 }
 
-/// One observation file's gate rows (the two kinds [`GateBook`] reads, in written order) as last
-/// read, with the file's length and modification time then.
-type HeldFile = (u64, Option<SystemTime>, Arc<Vec<Observation>>);
-
-/// One observation file read: `(path, length, modified)`.
-type FileSeen = (PathBuf, u64, Option<SystemTime>);
-
-/// What a book was built from: every observation file read, the shadow configs (they place a
-/// runner instrument in its market) and, per deployment, the candidates in its window `(count,
-/// newest created_at_ns)` — the fields the book reads of a candidate never change once written
-/// (`candidate_record` triggers).
-type BookKey = (Vec<FileSeen>, Vec<FileSeen>, Vec<(i64, i64)>);
-
-/// A built book by the state directories it was built for, with what it was built from.
-type BookCache = Mutex<HashMap<Vec<PathBuf>, (BookKey, Arc<GateBook>, std::time::Instant)>>;
-
-/// A book younger than this is answered as it is, without reading its files or the runner's DB
-/// again: during a session the runner appends to its newest observation file every tick and opens
-/// candidates, so the key moved on nearly every call and each one decoded the whole file (42 MB on
-/// 2026-10-23) — the desk's warm-up, the quick view and the chart paid it every time.
-const BOOK_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// The gate rows of every observation file read, by path ([`gate_rows`]).
-fn file_cache() -> &'static Mutex<HashMap<PathBuf, HeldFile>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, HeldFile>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// The newest book per set of state directories ([`GateBook::load`]).
-fn book_cache() -> &'static BookCache {
-    static CACHE: OnceLock<BookCache> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// `(path, length, modified)` of `path` (zero and `None` when it cannot be read).
-fn seen(path: PathBuf) -> FileSeen {
-    let meta = std::fs::metadata(&path).ok();
-    let len = meta.as_ref().map_or(0, std::fs::Metadata::len);
-    let modified = meta.and_then(|meta| meta.modified().ok());
-    (path, len, modified)
-}
-
-/// The gate rows of each file of the newest [`GATE_FILE_DAYS`] file days under every state
-/// directory (in listing order, each file's rows in written order), the files read, and whether
-/// any directory held a file. A file is decoded again only when its length or modification time
-/// moved: the runner appends to its newest file only, and decoding every file on every chart
-/// request (2026-10-22: 180 k rows, 130 MB, one file day) held the chart's runner join 2–13 s.
-fn gate_rows(config: &RuntimeConfig) -> (Vec<Arc<Vec<Observation>>>, Vec<FileSeen>, bool) {
-    let mut listed_any = false;
-    let mut wanted: Vec<FileSeen> = Vec::new();
-    for state_dir in &config.state_dirs {
-        let listed = runner_observations::list_files(&state_dir.join(DIR));
-        listed_any |= !listed.is_empty();
-        let mut dates: Vec<_> = listed.iter().map(|(date, _)| *date).collect();
-        dates.dedup();
-        let keep: Vec<_> = dates.iter().rev().take(GATE_FILE_DAYS).copied().collect();
-        for (_, path) in listed.into_iter().filter(|(date, _)| keep.contains(date)) {
-            wanted.push(seen(path));
-        }
-    }
-    let mut cache = file_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache.retain(|path, _| wanted.iter().any(|(kept, _, _)| kept == path));
-    let mut files = Vec::new();
-    for (path, len, modified) in &wanted {
-        let held = match cache.get(path) {
-            Some((held_len, held_modified, held))
-                if held_len == len && held_modified == modified =>
-            {
-                Arc::clone(held)
-            }
-            _ => {
-                let read: Vec<Observation> = runner_observations::read_file(path)
-                    .rows
-                    .into_iter()
-                    .filter(|row| row.kind == "UNIVERSE_EXCLUDED" || row.kind == SETUPS_NOT_HEALTHY)
-                    .collect();
-                let read = Arc::new(read);
-                cache.insert(path.clone(), (*len, *modified, Arc::clone(&read)));
-                read
-            }
-        };
-        files.push(held);
-    }
-    (files, wanted, listed_any)
-}
-
 impl GateBook {
-    /// The book of `config`'s deployments: the newest [`GATE_FILE_DAYS`] observation file days and
-    /// the candidates decided within [`CANDIDATE_WINDOW_NS`] of `now_ns`. The book built last is
-    /// answered again while its files and its deployments' candidates in the window are unchanged
-    /// ([`BookKey`]).
+    /// The book of `config`'s deployments: the gate verdicts and the candidates of the
+    /// [`CANDIDATE_WINDOW_NS`] before `now_ns`, read from each runner database now.
     pub fn load(config: &RuntimeConfig, now_ns: i64) -> Arc<GateBook> {
         if !config.configured() {
             return Arc::new(GateBook::blank(
                 "러너 상태 폴더가 지정되지 않음 — 러너 관문 결과를 읽지 않음",
             ));
         }
-        let dirs = config.state_dirs.clone();
-        if let Some((_, book, built)) = book_cache()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&dirs)
-            && built.elapsed() < BOOK_MIN_AGE
-        {
-            return Arc::clone(book);
-        }
         let opened = open_all(config);
         if !opened.instruments.configured() {
             return Arc::new(GateBook::blank(
                 "배포 설정(--shadow-config) 없음 — 러너 관문 결과를 잇지 못함",
-            ));
-        }
-        let (held, files, listed_any) = gate_rows(config);
-        if !listed_any {
-            return Arc::new(GateBook::blank(
-                "러너 관측 기록 파일 없음 — 러너 관문 결과를 읽을 곳이 없음",
             ));
         }
         let unread: Vec<String> = opened
@@ -208,111 +110,106 @@ impl GateBook {
             return Arc::new(GateBook::blank(&unread.join("; ")));
         }
         let since = now_ns.saturating_sub(CANDIDATE_WINDOW_NS);
-        let mut windows = Vec::new();
+        let mut book = GateBook::default();
         for (_, runtime, _) in &opened.deployments {
             let Some(conn) = runtime else {
                 continue;
             };
-            match conn.query_row(
-                "SELECT count(*), coalesce(max(created_at_ns), 0) FROM candidate_record \
-                 WHERE created_at_ns >= ?1",
-                [since],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-            ) {
-                Ok(window) => windows.push(window),
-                Err(e) => return Arc::new(GateBook::blank(&format!("러너 DB 읽기 실패 — {e}"))),
+            if let Err(why) = book
+                .read_verdicts(conn, since)
+                .and_then(|()| book.read_admissions(conn, &opened.instruments, since))
+            {
+                return Arc::new(GateBook::blank(&why));
             }
         }
-        let configs = config.shadow_configs.iter().cloned().map(seen).collect();
-        let key: BookKey = (files, configs, windows);
-        if let Some((held_key, book, _)) = book_cache()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&dirs)
-            && *held_key == key
-        {
-            return Arc::clone(book);
-        }
-        let mut rows: Vec<&Observation> = held.iter().flat_map(|file| file.iter()).collect();
-        rows.sort_by_key(|row| row.at_ns);
-        let book = Arc::new(GateBook::build(&opened, &rows, since));
-        // A book the runner's DB could not be read for is not kept: the next request reads again.
-        if book.blank.is_none() {
-            book_cache()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(dirs, (key, Arc::clone(&book), std::time::Instant::now()));
-        }
-        book
+        Arc::new(book)
     }
 
-    /// The book of `rows` (the gate rows, by instant; a file's own order kept within one) and the
-    /// deployments' candidates created at or after `since`.
-    fn build(opened: &super::Opened, rows: &[&Observation], since: i64) -> GateBook {
-        let mut book = GateBook::default();
-        for row in rows.iter().copied() {
-            let (Some(market), Some(instrument), Some(session)) =
-                (&row.market, &row.instrument, row.session)
-            else {
+    /// The runner's gate verdicts on names that are no candidate (`candidate_day_gate`) since
+    /// `since`, and the newest session each market's day records name.
+    fn read_verdicts(&mut self, conn: &Connection, since: i64) -> Result<(), String> {
+        let names = day_records::gate_names(conn, since)
+            .map_err(|e| format!("러너 관문 기록(candidate_day_gate) 읽기 실패 — {e}"))?;
+        for name in names {
+            let Ok(session) = NaiveDate::parse_from_str(&name.session, "%Y-%m-%d") else {
                 continue;
             };
-            if row.kind == SETUPS_NOT_HEALTHY {
-                let code = row.code.clone().unwrap_or_default();
-                book.note_not_healthy(
-                    market,
-                    instrument,
+            match name.kind.as_str() {
+                UNIVERSE_EXCLUDED => self.note(
+                    &name.market,
+                    &name.symbol,
                     session,
-                    (row.at_ns, code, row.detail.clone()),
-                );
-                continue;
+                    Seen {
+                        at_ns: name.at_ns,
+                        strategy: name.strategy,
+                        excluded: Some((name.code, name.detail)),
+                    },
+                ),
+                SETUPS_NOT_HEALTHY => self.note_not_healthy(
+                    &name.market,
+                    &name.symbol,
+                    session,
+                    (name.at_ns, name.code, name.detail),
+                ),
+                _ => {}
             }
-            if row.kind != "UNIVERSE_EXCLUDED" {
-                continue;
-            }
-            book.note(
-                market,
-                instrument,
-                session,
-                Seen {
-                    at_ns: row.at_ns,
-                    strategy: row.subject.clone(),
-                    excluded: Some((row.code.clone().unwrap_or_default(), row.detail.clone())),
-                },
-            );
         }
+        // The sessions the runner judged: every session its day records name (an A/B card, a C/D
+        // name, a gate verdict).
+        let mut stmt = conn
+            .prepare(
+                "SELECT market, max(session) FROM ( \
+                   SELECT market, session FROM candidate_day \
+                   UNION ALL SELECT market, session FROM candidate_day_names \
+                   UNION ALL SELECT market, session FROM candidate_day_gate) GROUP BY market",
+            )
+            .map_err(|e| format!("러너 일일 기록 읽기 실패 — {e}"))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+            .map_err(|e| format!("러너 일일 기록 읽기 실패 — {e}"))?;
+        for (market, session) in rows {
+            if let Ok(session) = NaiveDate::parse_from_str(&session, "%Y-%m-%d") {
+                self.note_session(&market, session);
+            }
+        }
+        Ok(())
+    }
+
+    /// The deployment's candidates created at or after `since`: each an admission at its
+    /// detection's session.
+    fn read_admissions(
+        &mut self,
+        conn: &Connection,
+        instruments: &InstrumentMap,
+        since: i64,
+    ) -> Result<(), String> {
         let sql = "SELECT candidate_id, instrument_id, record_json FROM candidate_record \
                    WHERE created_at_ns >= ?1 ORDER BY created_at_ns, candidate_id";
         let mut defects = Vec::new();
-        for (_, runtime, _) in &opened.deployments {
-            let Some(conn) = runtime else {
+        let rows = candidate_rows(conn, sql, &[&since], &mut defects)
+            .map_err(|e| format!("러너 DB 읽기 실패 — {e}"))?;
+        for candidate in rows {
+            let Some(market) = instruments.market(&candidate.instrument_id) else {
                 continue;
             };
-            let rows = match candidate_rows(conn, sql, &[&since], &mut defects) {
-                Ok(rows) => rows,
-                Err(e) => return GateBook::blank(&format!("러너 DB 읽기 실패 — {e}")),
+            let Ok(id) = MarketId::from_code(market) else {
+                continue;
             };
-            for candidate in rows {
-                let Some(market) = opened.instruments.market(&candidate.instrument_id) else {
-                    continue;
-                };
-                let Ok(id) = MarketId::from_code(market) else {
-                    continue;
-                };
-                let occurred = candidate.record.created.occurred_at_ns();
-                let session = local_datetime(occurred, market_tz(id)).date_naive();
-                book.note(
-                    market,
-                    &candidate.instrument_id,
-                    session,
-                    Seen {
-                        at_ns: candidate.record.created.decision_at_ns(),
-                        strategy: Some(candidate.record.id.strategy_id().to_string()),
-                        excluded: None,
-                    },
-                );
-            }
+            let occurred = candidate.record.created.occurred_at_ns();
+            let session = local_datetime(occurred, market_tz(id)).date_naive();
+            self.note(
+                market,
+                &candidate.instrument_id,
+                session,
+                Seen {
+                    at_ns: candidate.record.created.decision_at_ns(),
+                    strategy: Some(candidate.record.id.strategy_id().to_string()),
+                    excluded: None,
+                },
+            );
         }
-        book
+        Ok(())
     }
 
     fn blank(why: &str) -> GateBook {
@@ -320,6 +217,12 @@ impl GateBook {
             blank: Some(why.to_string()),
             ..GateBook::default()
         }
+    }
+
+    /// A session the runner's records name for `market`.
+    fn note_session(&mut self, market: &str, session: NaiveDate) {
+        let latest = self.latest.entry(market.to_string()).or_insert(session);
+        *latest = (*latest).max(session);
     }
 
     fn note(&mut self, market: &str, instrument: &str, session: NaiveDate, seen: Seen) {
@@ -381,12 +284,9 @@ impl GateBook {
         let mut gate = match found {
             Some(seen) => {
                 let (status, code, detail, source) = match &seen.excluded {
-                    Some((code, detail)) => (
-                        "EXCLUDED",
-                        Some(code.clone()),
-                        detail.clone(),
-                        "runner_observations.v1",
-                    ),
+                    Some((code, detail)) => {
+                        ("EXCLUDED", Some(code.clone()), detail.clone(), GATE_SOURCE)
+                    }
                     None => ("ADMITTED", None, None, "candidate_record"),
                 };
                 json!({
@@ -418,7 +318,7 @@ impl GateBook {
                     "detail": detail,
                     "strategy": null,
                     "observed_at": at_ns(*at),
-                    "source": "runner_observations.v1",
+                    "source": GATE_SOURCE,
                     "not_judged": SETUPS_NOT_HEALTHY,
                 }),
                 None => json!({
@@ -450,7 +350,7 @@ impl GateBook {
 fn reason_gate(gate: &mut Value) {
     let status = gate["status"].as_str().unwrap_or_default().to_string();
     let not_judged = gate["not_judged"].as_str().unwrap_or_default().to_string();
-    let source = "runtime::gate::GateBook (runner_observations.v1 · candidate_record)";
+    let source = "runtime::gate::GateBook (runtime.sqlite candidate_day_gate · candidate_record)";
     blank::reason_nulls(gate, |key: &str| match (key, status.as_str()) {
         ("not_judged", _) => blank::not_applicable(format!(
             "러너 관문 기록 있음({status}) — 판정 안 된 까닭 없음"
@@ -467,16 +367,16 @@ fn reason_gate(gate: &mut Value) {
             "관문 통과(ADMITTED) — 러너가 이 세션의 검출로 후보를 열었음, 제외 코드·상세 없음",
         ),
         ("detail", "EXCLUDED") => {
-            blank::not_applicable("러너 제외 관측(UNIVERSE_EXCLUDED)에 상세가 기록되지 않음")
+            blank::not_applicable("러너 제외 기록(UNIVERSE_EXCLUDED)에 상세가 기록되지 않음")
         }
         ("strategy", "EXCLUDED") => blank::not_applicable(
-            "러너 제외 관측에 전략(subject)이 기록되지 않음 — 관문은 종목 단위",
+            "러너 제외 기록에 전략이 기록되지 않음 — 관문은 종목 단위",
         ),
         ("strategy", _) if not_judged == SETUPS_NOT_HEALTHY => blank::not_applicable(
             "셋업 사실 품질 미달(SETUPS_NOT_HEALTHY) — 러너가 발굴에서 건너뛰어 판정한 전략 없음",
         ),
         ("detail", _) if not_judged == SETUPS_NOT_HEALTHY => {
-            blank::not_applicable("품질 미달 관측에 상세가 기록되지 않음")
+            blank::not_applicable("품질 미달 기록에 상세가 기록되지 않음")
         }
         (_, "NOT_JUDGED") if not_judged == RUNNER_BEHIND_SESSION => blank::not_ready(
             format!(
@@ -614,7 +514,7 @@ mod tests {
         assert_eq!(g["status"], "EXCLUDED");
         assert_eq!(g["code"], "BELOW_LIQUIDITY", "the newer row wins");
         assert_eq!(g["detail"], "BELOW_LIQUIDITY detail");
-        assert_eq!(g["source"], "runner_observations.v1");
+        assert_eq!(g["source"], GATE_SOURCE);
         assert_eq!(gate_terms(&g, None), (true, false, None));
 
         let (g, _) = b.judge("KR", &ids("003490"), date("2026-10-08"));
@@ -661,7 +561,7 @@ mod tests {
         assert_eq!(g["not_judged"], SETUPS_NOT_HEALTHY);
         assert_eq!(g["code"], "DEGRADED");
         assert_eq!(g["detail"], text);
-        assert_eq!(g["source"], "runner_observations.v1");
+        assert_eq!(g["source"], GATE_SOURCE);
         let (exclude, admitted, reason) = gate_terms(&g, None);
         assert!(!exclude && !admitted);
         assert!(reason.is_some_and(|r| r.contains("사실 품질 미달: DEGRADED")));
@@ -673,80 +573,62 @@ mod tests {
         assert_eq!(g["not_judged"], RUNNER_BEHIND_SESSION);
     }
 
-    /// The gate rows of an observation file are decoded once and kept while the file is
-    /// unchanged; rows the runner appends are read when the file moves; other kinds are left out.
+    /// FIX-1025 E9 (consumer): the book is the runner's day records — an exclusion and a skipped
+    /// lane from `candidate_day_gate`, the runner's sessions from every day record — read from the
+    /// database as written; a session the records name with no verdict of the instrument is
+    /// `NO_SIGNAL`, a later one `RUNNER_BEHIND_SESSION`, never a blank.
     #[test]
-    fn a_files_gate_rows_are_kept_until_it_moves() {
-        /// 2026-10-12 09:30 KST.
-        const MON: i64 = 1_791_765_000_000_000_000;
-        let row = |at_ns: i64, kind: &str, instrument: &str| Observation {
+    fn the_book_reads_the_runners_gate_rows() {
+        let mut conn = Connection::open_in_memory().expect("memory");
+        conn.execute_batch(stock_domain::sqlite::DAY_RECORDS_DDL)
+            .expect("day records");
+        let tx = conn.transaction().expect("tx");
+        let name = |symbol: &str, kind: &str, code: &str, at_ns: i64| day_records::GateName {
+            session: "2026-10-26".into(),
+            market: "KR".into(),
+            symbol: symbol.into(),
+            kind: kind.into(),
+            code: code.into(),
+            detail: Some(format!("{code} as read")),
+            strategy: (kind == UNIVERSE_EXCLUDED).then(|| "S04_SWING_BREAKOUT".to_string()),
             at_ns,
-            tick_seq: Some(7),
-            market: Some("KR".to_string()),
-            session: Some(date("2026-10-12")),
-            kind: kind.to_string(),
-            account: None,
-            instrument: Some(instrument.to_string()),
-            subject: Some("S04".to_string()),
-            code: Some("BELOW_FLOOR".to_string()),
-            detail: None,
         };
-        let keep_all = |_: MarketId| Some(None);
-        let dir = std::env::temp_dir().join(format!(
-            "stock-host-gate-rows-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let config = RuntimeConfig {
-            state_dirs: vec![dir.clone()],
-            shadow_configs: Vec::new(),
-        };
-        let (none, files, listed) = gate_rows(&config);
-        assert!(
-            none.is_empty() && files.is_empty() && !listed,
-            "no file yet"
-        );
-
-        let mut recorder = runner_observations::ObservationRecorder::new(&dir);
-        recorder.record_rows(
-            MON,
-            vec![
-                row(MON, "UNIVERSE_EXCLUDED", "005930"),
-                row(MON, "ADD_BLOCK", "000660"),
-                row(MON, SETUPS_NOT_HEALTHY, "000660"),
-            ],
-            &keep_all,
-        );
-        let (first, files, listed) = gate_rows(&config);
-        assert!(listed);
-        assert_eq!(files.len(), 1);
-        assert_eq!(first.len(), 1);
+        day_records::write_gate_name(&tx, &name("000157", UNIVERSE_EXCLUDED, "DESIGNATED", 10))
+            .expect("excluded");
+        day_records::write_gate_name(&tx, &name("028300", SETUPS_NOT_HEALTHY, "DEGRADED", 20))
+            .expect("skipped");
+        tx.commit().expect("commit");
+        let mut book = GateBook::default();
+        book.read_verdicts(&conn, 0).expect("read");
+        let ids = |id: &str| vec![id.to_string()];
+        let (g, why) = book.judge("KR", &ids("000157"), date("2026-10-26"));
+        assert_eq!(why, None);
         assert_eq!(
-            first[0].iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(),
-            ["UNIVERSE_EXCLUDED", SETUPS_NOT_HEALTHY]
+            (&g["status"], &g["code"], &g["detail"], &g["strategy"], &g["source"]),
+            (
+                &json!("EXCLUDED"),
+                &json!("DESIGNATED"),
+                &json!("DESIGNATED as read"),
+                &json!("S04_SWING_BREAKOUT"),
+                &json!(GATE_SOURCE)
+            )
         );
-        let (again, _, _) = gate_rows(&config);
-        assert!(
-            Arc::ptr_eq(&first[0], &again[0]),
-            "unchanged file: kept rows"
-        );
-
-        recorder.record_rows(
-            MON + 1,
-            vec![row(MON + 1, "UNIVERSE_EXCLUDED", "000660")],
-            &keep_all,
-        );
-        let (moved, _, _) = gate_rows(&config);
-        assert!(
-            !Arc::ptr_eq(&first[0], &moved[0]),
-            "the file moved: read again"
-        );
-        assert_eq!(moved[0].len(), 3);
-        assert_eq!(moved[0][2].instrument.as_deref(), Some("000660"));
-        drop(recorder);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(gate_terms(&g, None), (true, false, None));
+        let (g, _) = book.judge("KR", &ids("028300"), date("2026-10-26"));
+        assert_eq!(g["not_judged"], SETUPS_NOT_HEALTHY);
+        assert_eq!(g["code"], "DEGRADED");
+        // No row of the instrument at a session the records name: no signal, said so.
+        let (g, _) = book.judge("KR", &ids("005930"), date("2026-10-26"));
+        assert_eq!(g["not_judged"], NO_SIGNAL);
+        assert!(crate::surface_http::blank::reasonless_nulls(&g).is_empty());
+        let (g, _) = book.judge("KR", &ids("005930"), date("2026-10-27"));
+        assert_eq!(g["not_judged"], RUNNER_BEHIND_SESSION);
+        assert!(crate::surface_http::blank::reasonless_nulls(&g).is_empty());
+        // A database without the day records (an older runner): the reason, never an empty book.
+        let old = Connection::open_in_memory().expect("memory");
+        let why = GateBook::default()
+            .read_verdicts(&old, 0)
+            .expect_err("no table");
+        assert!(why.contains("candidate_day_gate"), "{why}");
     }
 }

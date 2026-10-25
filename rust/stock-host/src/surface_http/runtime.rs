@@ -9,7 +9,7 @@
 //! | `ui.runtime_holding_events.v1` | `/api/v1/runtime/holding-events?market=` | request time ([`holding_events`]) |
 //! | `ui.alert_feed.v1` | `/api/v1/runtime/alert-feed?market=` | request time ([`alert_feed`] — the desk alert centre's state transitions, DESK-1018 C4) |
 //! | `ui.lists.v1` | `/api/v1/lists?market=` | request time ([`lists`] — the owner's interest list, the runner's watch and candidate lists and today's moves between them in one read, DESK-1018 C9) |
-//! | `ui.runtime_gates.v1` | `/api/v1/runtime/gates?market=` | request time ([`gates`] — the runner's gate preview now, `GATE_PREVIEW` rows of `runner_observations.v1`) |
+//! | `ui.runtime_gates.v1` | `/api/v1/runtime/gates?market=` | request time ([`gates`] — the runner's gate preview verdicts on its A·B candidates' day rows, `candidate_day.gate_*`, FIX-1025 E9) |
 //! | `ui.runtime_paper.v1` · `ui.runtime_paper_accounts.v1` | `/api/v1/runtime/paper?market=&account=` · `/api/v1/runtime/paper-accounts` | request time ([`paper`]) |
 //! | `ui.runtime_live_accounts.v1` | `/api/v1/runtime/live-accounts` | request time ([`live`] — the declared live accounts and the live execd's status: ON, the six ON prerequisites, the venue) |
 //! | `ui.runtime_live_book.v1` | `/api/v1/runtime/live-book?account=` | request time ([`live_book`] — one live account's holdings by lot with each lot's book, its execd's orders and fills, Toss's side of each, the backup stops, the runner's P&L; where the two sides disagree, both) |

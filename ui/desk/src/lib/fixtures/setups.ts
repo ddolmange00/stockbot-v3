@@ -91,7 +91,7 @@ export const SETUP_OVERLAY_KR = {
       eligibility_blank_reason: null,
       runner_gate: gate({
         status: 'EXCLUDED', session: '2026-08-28', runner_session: '2026-08-28', code: 'DESIGNATED', detail: 'INVEST_WARNING observed at 1791758595721750100',
-        strategy: 'S03S_SWING_PULLBACK_BUY', source: 'runner_observations.v1',
+        strategy: 'S03S_SWING_PULLBACK_BUY', source: 'runtime.sqlite candidate_day_gate',
       }),
       runner_gate_blank_reason: null,
       bucket: 'WATCH',
@@ -235,7 +235,7 @@ export const SETUP_SCREEN = {
         instrument_id: 'KR-000000005', symbol: '064290', name: '인텍플러스', fact_id: 'a2_box_breakout_t2', proximity_score: 0.5,
         entry: '5600.0000', invalidation: '5300.0000', hard_stop: '5120.0000', atr: '180.0000', entry_dist_atr: 0.6, capital_rank: 3, runner: null,
         eligibility: ['RUNNER_GATE_EXCLUDED'],
-        runner_gate: gate({ status: 'EXCLUDED', code: 'DESIGNATED', detail: 'INVEST_WARNING observed at 1791758595721750100', source: 'runner_observations.v1' }),
+        runner_gate: gate({ status: 'EXCLUDED', code: 'DESIGNATED', detail: 'INVEST_WARNING observed at 1791758595721750100', source: 'runtime.sqlite candidate_day_gate' }),
       }),
       screenRow({
         instrument_id: 'KR-000000006', symbol: '000100', name: '유한양행', setup: 'D3_DOWNTREND_SUPPORT_LADDER', timing: 'T4', fact_id: 'd3_downtrend_support_ladder_t4',

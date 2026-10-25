@@ -97,14 +97,14 @@ export function gateCell(data: GatesData | null, error: FetchError | null, candi
   return { text: gateShort(item), tone: gateTone(item), tip: gateLines(item, stamp).join('\n') };
 }
 
-/** 미리보기 머리 한 줄: 기준·마지막 기록 시각과 박자. */
+/** 미리보기 머리 한 줄: 세션 · 마지막 판정 시각과 박자. */
 export function previewMeta(data: GatesData, stamp: (at: string) => string): string {
   const p = data.preview;
-  if (!p) return data.blank_reason ?? '러너 게이트 미리보기 기준 기록 없음';
+  if (!p) return data.blank_reason ?? '러너 관문 미리보기 판정 기록 없음';
   const parts = [
-    p.written_at ? `마지막 기록 ${stamp(p.written_at)}` : null,
-    p.every_s !== null ? `${p.every_s}초마다 판정 · 바뀐 것만 기록` : null,
-    p.refresh_s !== null ? `통과 수치 ${Math.round(p.refresh_s / 60)}분마다 갱신` : null,
+    `${p.session} 세션`,
+    p.written_at ? `마지막 판정 ${stamp(p.written_at)}` : null,
+    p.every_s !== null ? `${p.every_s}초마다 판정 · 판정이 바뀔 때만 기록` : null,
   ];
   return parts.filter(Boolean).join(' · ');
 }
