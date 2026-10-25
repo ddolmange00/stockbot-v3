@@ -684,9 +684,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   source: {
     kis: 'KIS(한국투자증권)',
     yahoo: 'Yahoo Finance',
-    EQUITY_PERPETUAL_PROXY: '주식 무기한 대리',
+    EQUITY_PERPETUAL_PROXY: '주식 연동 무기한 선물',
     DEPOSITARY_RECEIPT: '예탁증서',
-    HL_HIP3_PERP: '하이퍼리퀴드 무기한',
+    HL_HIP3_PERP: '하이퍼리퀴드 무기한 선물',
   },
   judgment: {
     JUDGED: '판정됨',

@@ -22,8 +22,8 @@ export const CATALYST_LABEL: Record<string, string> = {
   EARNINGS_SURPRISE: '실적 서프라이즈',
 };
 
-/** 조건 → 화면 말. */
-export const CONDITION_LABEL: Record<GemCondition, string> = { quality: '① 실적·재무', neglect: '② 소외', catalyst: '③ 촉매', chart: '④ 차트' };
+/** 조건 → 화면 말(번호 없이 — 정민님 10-26 폰 점검). */
+export const CONDITION_LABEL: Record<GemCondition, string> = { quality: '실적·재무', neglect: '소외', catalyst: '촉매', chart: '차트' };
 
 /** 생산자 플래그 → 화면 말(그 밖의 코드는 코드 그대로 — 원문). */
 const FLAG_LABEL: Record<string, string> = {
@@ -71,6 +71,33 @@ export function verdictWord(code: string): string {
   return code === 'MET' ? '충족' : code === 'NOT_MET' ? '미충족' : '판정 불가';
 }
 
+/** 네 조건 판정을 판정별로 묶은 한 줄 — "충족 실적·재무 · 촉매 · 미충족 소외 · 차트"(서버 판정 그대로, 순서 = 충족 · 미충족 · 판정 불가). */
+export function conditionSummary(row: DiscoverRow): { word: string; labels: string[] }[] {
+  if (row.conditions === null) return [];
+  const conditions = row.conditions;
+  const order = ['MET', 'NOT_MET', 'UNKNOWN'];
+  const by = new Map<string, string[]>();
+  for (const c of ['quality', 'neglect', 'catalyst', 'chart'] as GemCondition[]) {
+    const v = order.includes(conditions[c].verdict) ? conditions[c].verdict : 'UNKNOWN';
+    by.set(v, [...(by.get(v) ?? []), CONDITION_LABEL[c]]);
+  }
+  return order.filter((v) => by.has(v)).map((v) => ({ word: verdictWord(v), labels: by.get(v)! }));
+}
+
+/** 날짜 한 칸 — `2026-10-23` · `20261023` → 올해면 `10.23`, 아니면 `2025.10.23`(원문이 날짜가 아니면 그대로). */
+export function dateWord(d: string | null, year: number = new Date().getFullYear()): string {
+  if (!d) return '—';
+  const m = /^(\d{4})-?(\d{2})-?(\d{2})$/.exec(d);
+  if (!m) return d;
+  return Number(m[1]) === year ? `${m[2]}.${m[3]}` : `${m[1]}.${m[2]}.${m[3]}`;
+}
+
+/** 백분위(0–100, 높을수록 좋음) → "상위 20%". */
+export function topShare(pct: unknown): string | null {
+  if (typeof pct !== 'number' || !Number.isFinite(pct)) return null;
+  return `상위 ${Math.max(1, Math.round(100 - pct))}%`;
+}
+
 /** 팩터 칸 한 줄: 순위 · 점수 · 시총 · 중앙 거래대금 · 종가(일자) — 생산자 원값. */
 export function factorLine(f: FactorCell, market: DiscoverMarket): string[] {
   const out = [`순위 ${countText(f.position)}`, `점수 ${scoreText(f.composite_score)}`];
@@ -81,7 +108,7 @@ export function factorLine(f: FactorCell, market: DiscoverMarket): string[] {
     if (f.market_cap_100m !== undefined) out.push(`시총 ${f.market_cap_100m === null ? '—' : moneyText(f.market_cap_100m * 1e8, 'KRW')}`);
     if (f.median_turnover_krw !== undefined) out.push(`거래대금 ${moneyText(f.median_turnover_krw ?? null, 'KRW')}`);
   }
-  out.push(`종가 ${priceText(f.close, market)}${f.close_date ? ` (${f.close_date})` : ''}`);
+  out.push(`종가 ${priceText(f.close, market)}${f.close_date ? ` (${dateWord(f.close_date)})` : ''}`);
   return out;
 }
 
@@ -93,19 +120,32 @@ export function axisPairs(f: FactorCell): { axis: string; value: unknown; pct: u
   return axes.map((axis) => ({ axis, value: values[axis] ?? null, pct: pcts[axis] ?? null }));
 }
 
-/** 근거 원천 id → 화면 말(원문 id 는 툴팁). `dart_openapi:fnlttSinglAcntAll:CFS` → `DART 연결 재무`(정민님 10-25 E13 "코드 글자 제거"). */
+/** 근거 원천 → 화면 말(원문은 툴팁). 생산자 원천 글은 "정기보고서 재무제표(…) · 2026-06-30 기말 · 제출 … · dart_openapi:…:CFS" 처럼
+ * 설명 뒤에 원천 id 가 붙는다 — id 를 찾아 `DART 연결 재무` · `SEC 재무` 로, id 가 없는 한국어 원천은 첫 토막만(정민님 10-25 E13 · 10-26). */
 export function sourceWord(src: string): string {
   const s = src.toLowerCase();
-  if (s.startsWith('dart')) return s.endsWith(':cfs') ? 'DART 연결 재무' : s.endsWith(':ofs') ? 'DART 별도 재무' : 'DART 공시';
+  if (s.includes('dart')) return s.endsWith(':cfs') ? 'DART 연결 재무' : s.endsWith(':ofs') ? 'DART 별도 재무' : 'DART 공시';
+  if (s.includes('sec_edgar') || s.includes('companyfacts') || s.startsWith('sec')) return 'SEC 재무';
+  if (s.startsWith('core_screen')) return '회사순위 표';
   if (s.startsWith('krx')) return 'KRX';
   if (s.startsWith('kis')) return 'KIS';
-  if (s.startsWith('sec') || s.includes('edgar')) return 'SEC';
   if (s.startsWith('ksd') || s.includes('seibro')) return '예탁원';
-  return src.split(/[:._]/)[0].toUpperCase();
+  if (/^[a-z0-9_:.\-]+$/.test(s)) return src.split(/[:._]/)[0].toUpperCase();
+  return src.split(' · ')[0].replace(/\s*\(.*?\)/g, '').trim();
 }
 
-/** 근거 값 — 문장 속 큰 정수 금액(원 · 달러 원값, 7자리 이상)은 억 · 조 / 달러 단위로, 주식 수 근거는 자릿수 쉼표만, 나머지 글자는 그대로. */
+/** 근거 값 — 문장 속 숫자를 읽기 쉽게: 큰 정수 금액(7자리 이상, 뒤 `KRW`·`USD` 표지 포함)은 억 · 조 / 달러 단위로,
+ * 주식 수 근거는 자릿수 쉼표, 1,000 이상 수는 쉼표(국장 소수는 반올림 · 미장은 둘째 자리). 날짜(2026-04-26)·작은 수는 그대로. */
 export function evidenceValue(value: string, part: string, market: DiscoverMarket): string {
   const shares = /주식|주수|수량|건수/.test(part);
-  return value.replace(/-?\d{7,}(?:\.\d+)?/g, (m) => (shares ? countText(Number(m)) : moneyText(Number(m), market === 'US' ? 'USD' : 'KRW')));
+  const currency = market === 'US' ? 'USD' : 'KRW';
+  return value.replace(/(?<![\d.\-])-?\d+(?:\.\d+)?(?![\d\-])(?: (KRW|USD)\b)?/g, (m, unit: string | undefined) => {
+    const n = Number(unit ? m.slice(0, -unit.length - 1) : m);
+    if (!Number.isFinite(n)) return m;
+    const big = Math.abs(n) >= 1e7 && Number.isInteger(n);
+    if (shares) return Math.abs(n) >= 1000 ? countText(Math.round(n)) : m;
+    if (big || unit) return moneyText(n, unit ?? currency);
+    if (Math.abs(n) >= 1000) return n.toLocaleString('ko-KR', { maximumFractionDigits: market === 'US' ? 2 : 0 });
+    return m;
+  });
 }

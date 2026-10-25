@@ -6,7 +6,7 @@
    * 화면은 판정·등급·그룹·판정 불가 요약을 만들지 않는다 — 서버 값을 옮기고, 그룹 거르기는 서버 행을 빼기만 한다.
    * 근거 칸 = 값 · 원천 · 기준일(꿀종목 스냅샷 기준일과 회사순위 거래일을 둘 다 맨 위에). 태그 edge 는 한 줄(검증 본문 = 복기·검증).
    */
-  import type { DiscoverMarket, DiscoverRow } from '../../data/discover';
+  import type { DiscoverMarket, DiscoverRow, DiscoverTable } from '../../data/discover';
   import { reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { kstStamp } from '../../format';
@@ -20,8 +20,7 @@
   import TopicBody from '../brief/TopicBody.svelte';
   import { discoverState as st } from './state.svelte';
   import { countText } from './view';
-  import { CATALYST_LABEL, GROUP_LABEL, evidenceLines, factorLine, flagText, rowsOf, verdictWord, axisPairs, CONDITION_LABEL, evidenceValue, sourceWord } from './discoverTable';
-  import { GEM_CONDITIONS } from '../../data/discover';
+  import { CATALYST_LABEL, GROUP_LABEL, evidenceLines, factorLine, flagText, rowsOf, axisPairs, evidenceValue, sourceWord, conditionSummary, dateWord, topShare } from './discoverTable';
 
   $effect(() => demandTopics('discover-screener', ['screener']));
 
@@ -35,6 +34,14 @@
 
   function num(value: unknown): string {
     return typeof value === 'number' && Number.isFinite(value) ? nf3.format(value) : '—';
+  }
+
+  /** 기준일 줄의 툴팁 — 스냅샷 생산 시각 · 회사순위 거래일 · 순위 수(화면 줄에는 기준일만). */
+  function asofTip(d: DiscoverTable): string | null {
+    const parts: string[] = [];
+    if (d.hidden_gem) parts.push(`꿀종목 스냅샷 ${d.hidden_gem.as_of_date ?? '—'} 마감 · 판정일 ${d.hidden_gem.decision_date ?? '—'}${d.hidden_gem.produced_at ? ` · 생산 ${kstStamp(d.hidden_gem.produced_at, now.minute)}` : ''}`);
+    if (d.core_screen) parts.push(`회사순위 거래일 ${d.core_screen.trading_date ?? '—'} · 순위 ${countText(d.core_screen.ranked_count)}/${countText(d.core_screen.universe_count)}`);
+    return parts.length ? parts.join('\n') : null;
   }
 
   function marketWord(m: DiscoverMarket): string {
@@ -101,36 +108,26 @@
               {#each d.counts.groups as [k, n], i (k)}{i > 0 ? ' · ' : ''}{GROUP_LABEL[k] ?? k} {countText(n)}{/each}
               <span class="dim"> · 등급 {#each d.counts.grades as [k, n], i (k)}{i > 0 ? ' · ' : ''}{k} {countText(n)}{/each}</span>
             </p>
-            <p class="line dim">
-              {#if d.hidden_gem}
-                꿀종목 스냅샷 {d.hidden_gem.as_of_date ?? '—'} 마감 · 판정일 {d.hidden_gem.decision_date ?? '—'}{#if d.hidden_gem.produced_at} (생산 {kstStamp(d.hidden_gem.produced_at, now.minute)}){/if}
-              {:else}
-                꿀종목 — {reasonText(d.hidden_gem_blank_reason)}
-              {/if}
-              ·
-              {#if d.core_screen}
-                회사순위 거래일 {d.core_screen.trading_date ?? '—'} · 순위 {countText(d.core_screen.ranked_count)}/{countText(d.core_screen.universe_count)}
-              {:else}
-                회사순위 — {reasonText(d.core_screen_blank_reason)}
-              {/if}
-              ·
-              {#if d.chart_batch.judged_on}
-                차트 {d.chart_batch.judged_on} 완료 일봉 {countText(d.chart_batch.instruments)}종목
-              {:else}
-                차트 — {d.chart_batch.reason ?? d.chart_batch.status}
-              {/if}
+            <!-- 2026-10-26 정민님 폰 점검: 생산 시각 · 순위 수 · 원천 id · 파일 이름 같은 개발 글은 툴팁으로, 화면 줄은 기준일과 빠진 자료만. -->
+            <p class="line dim" use:tip={asofTip(d)}>
+              {#if d.hidden_gem}{dateWord(d.hidden_gem.as_of_date)} 마감 기준{:else}꿀종목 — {reasonText(d.hidden_gem_blank_reason)}{/if}
+              {#if !d.core_screen} · 회사순위 — {reasonText(d.core_screen_blank_reason)}{/if}
+              {#if d.chart_batch.judged_on} · 차트 {dateWord(d.chart_batch.judged_on)} 일봉{:else} · 차트 — {d.chart_batch.reason ?? d.chart_batch.status}{/if}
             </p>
-            <p class="line">{d.undecided.line}</p>
-            {#if d.chart_batch.status === 'REFUSED' || d.chart_batch.failures.length}
-              <p class="note warn">차트 판정 — {d.chart_batch.reason ?? ''}{d.chart_batch.failures.join(' · ')}</p>
+            {#if d.undecided.count}
+              <p class="line dim" use:tip={d.undecided.line}>
+                판정 못 함 {countText(d.undecided.count)}종목{#if d.undecided.top_input_words}{' · '}가장 많이 빠진 자료 {d.undecided.top_input_words} {countText(d.undecided.top_input_count)}종목{/if}
+              </p>
             {/if}
-            <!-- 원천 상태 · 응답 상한은 한 줄 숫자로, 원천 id · 상태 코드 원문은 툴팁(정민님 10-25 E13 "코드 글자 제거"). -->
+            {#if d.chart_batch.status === 'REFUSED' || d.chart_batch.failures.length}
+              <p class="note warn">차트 판정 못 함 — {d.chart_batch.reason ?? ''}{d.chart_batch.failures.join(' · ')}</p>
+            {/if}
             {#if d.unsupported.length || d.sources.some((x) => x.status !== 'OK') || d.rows_truncated}
               {@const bad = d.sources.filter((x) => x.status !== 'OK')}
               <p class="note">
-                {#if d.rows_truncated}<span use:tip={'서버 응답 크기 상한 — 그룹 많은 순 앞 종목만 실림'}>{countText(d.rows_total_count)}종목 중 앞 {d.rows.length}종목</span>{/if}
-                {#if bad.length}{d.rows_truncated ? ' · ' : ''}<span use:tip={bad.map((x) => `${x.source_id} ${x.status ?? '—'}${x.detail ? ` (${x.detail})` : ''}`).join(' · ')}>일부 원천 덜 들어옴 {bad.length}곳</span>{/if}
-                {#if d.unsupported.length}{d.rows_truncated || bad.length ? ' · ' : ''}<span use:tip={d.unsupported.map(([k, why]) => `${k}: ${why}`).join(' · ')}>원천 없는 입력 {d.unsupported.length}개</span>{/if}
+                {#if d.rows_truncated}<span use:tip={'서버 응답 크기 상한 — 그룹 많은 순 앞 종목만 실림'}>{countText(d.rows_total_count)}종목 중 {d.rows.length}종목만 받음</span>{/if}
+                {#if bad.length}{d.rows_truncated ? ' · ' : ''}<span use:tip={bad.map((x) => `${x.source_id} ${x.status ?? '—'}${x.detail ? ` (${x.detail})` : ''}`).join('\n')}>일부만 들어온 자료 {[...new Set(bad.map((x) => sourceWord(x.source_id)))].join(' · ')}</span>{/if}
+                {#if d.unsupported.length}{d.rows_truncated || bad.length ? ' · ' : ''}<span use:tip={d.unsupported.map(([k, why]) => `${k}: ${why}`).join('\n')}>자료 없는 조건 {d.unsupported.length}개</span>{/if}
               </p>
             {/if}
 
@@ -158,35 +155,35 @@
                           {#if r.factor?.flags.length}<span class="sub warn">{r.factor.flags.map(flagText).join(' · ')}</span>{/if}
                         </td>
                         <td class="ev" data-l="근거">
+                          {#if r.conditions}
+                            <span class="cond">
+                              {#each conditionSummary(r) as g, i (g.word)}{i > 0 ? ' · ' : ''}<span class:dim={g.word !== '충족'}>{g.word} {g.labels.join(' · ')}</span>{/each}
+                            </span>
+                          {:else if r.reasons.conditions}
+                            <span class="sub">{r.reasons.conditions}</span>
+                          {/if}
                           {#if ev.length}
                             <ul>
                               {#each ev.slice(0, open[r.code] ? ev.length : 3) as e, i (i)}
-                                <li><span class="pt">{e.part}</span> {evidenceValue(e.value, e.part, market)}<span class="src" use:tip={e.source}> · {sourceWord(e.source)}{e.as_of ? ` · ${e.as_of}` : ''}</span></li>
+                                <li><span class="pt">{e.part}</span> {evidenceValue(e.value, e.part, market)}<span class="src" use:tip={e.source}>{' · '}{sourceWord(e.source)}{e.as_of ? ` · ${dateWord(e.as_of)}` : ''}</span></li>
                               {/each}
                             </ul>
-                            {#if ev.length > 3}
-                              <button type="button" class="more inline" onclick={() => (open[r.code] = !open[r.code])}>{open[r.code] ? '접기' : `근거 ${ev.length - 3}개 더`}</button>
-                            {/if}
-                          {/if}
-                          {#if r.conditions}
-                            <span class="sub">
-                              {#each GEM_CONDITIONS as c, i (c)}{i > 0 ? ' · ' : ''}<span use:tip={r.conditions[c].parts.map((p) => `${p.part}: ${p.value}`).join('\n') || null}>{CONDITION_LABEL[c]} {verdictWord(r.conditions[c].verdict)}</span>{/each}
-                            </span>
-                          {:else}
-                            <span class="sub">{r.reasons.conditions ?? ''}</span>
                           {/if}
                         </td>
                         <td class="num fac" data-l="회사순위">
                           {#if r.factor}
                             <span>{factorLine(r.factor, market).join(' · ')}</span>
-                            {#if r.factor.axis_values}
+                            {#if open[r.code] && r.factor.axis_values}
                               <span class="sub">
-                                {#each axisPairs(r.factor) as a, i (a.axis)}{i > 0 ? ' · ' : ''}<Term domain="factorFamily" code={a.axis} /> {num(a.value)}({share(typeof a.pct === 'number' ? a.pct / 100 : null)}){/each}
+                                {#each axisPairs(r.factor) as a, i (a.axis)}{i > 0 ? ' · ' : ''}<span use:tip={`원값 ${num(a.value)}`}><Term domain="factorFamily" code={a.axis} /> {topShare(a.pct) ?? num(a.value)}</span>{/each}
                               </span>
                             {/if}
-                            {#if r.factor.fiscal_period_end}<span class="sub">회계 {r.factor.fiscal_period_end} · 거래일 {r.factor.trading_date ?? '—'}</span>{/if}
+                            {#if open[r.code] && r.factor.fiscal_period_end}<span class="sub">재무 {dateWord(r.factor.fiscal_period_end)} 기말 · 종가 {dateWord(r.factor.trading_date)}</span>{/if}
                           {:else}
                             <span class="dim">{r.reasons.factor ?? '—'}</span>
+                          {/if}
+                          {#if ev.length > 3 || r.factor?.axis_values || r.factor?.fiscal_period_end}
+                            <button type="button" class="more inline" onclick={() => (open[r.code] = !open[r.code])}>{open[r.code] ? '접기' : '전체 보기'}</button>
                           {/if}
                         </td>
                       </tr>
@@ -201,33 +198,32 @@
               <p class="note">이 그룹에 선 종목 없음</p>
             {/if}
             {#if d.refused_files.length}
-              <p class="note warn">읽지 않은 스냅샷 파일 {#each d.refused_files as f, i (f.file)}{i > 0 ? ' · ' : ''}{f.file}: {f.reason}{/each}</p>
+              <p class="note warn" use:tip={d.refused_files.map((f) => `${f.file}: ${f.reason}`).join('\n')}>못 읽은 스냅샷 {d.refused_files.length}개</p>
             {/if}
           {:else}
             <p class="blank">{marketWord(market)} 종목 발굴 — {reasonText(m.discover_blank_reason)}</p>
           {/if}
         </Section>
 
-        <!-- 태그 edge 한 줄 -->
-        <Section id="{market}-tags" title="태그 적중 한 줄">
+        <!-- 태그 적중률 한 줄 -->
+        <Section id="{market}-tags" title="태그 적중률">
           {#if m.tag_edge}
             {@const t = m.tag_edge}
-            <p class="line">
-              {t.report_date ?? '—'} 리포트 · 태그 {countText(t.n_tags)}개(FDR 대상 {countText(t.n_tags_in_fdr_family)}) 중 유의 {countText(t.n_significant)}개
-              <span class="dim" use:tip={'생산자의 스크리닝 플래그 — 증명된 edge 가 아니다.'}>· {t.fdr_method ?? '—'} q ≤ {t.fdr_level ?? '—'}</span>
+            <p class="line" use:tip={`검정 대상 ${countText(t.n_tags_in_fdr_family)}개 · ${t.fdr_method ?? '—'} q ≤ ${t.fdr_level ?? '—'} — 생산자의 스크리닝 표지이지 증명된 우위가 아니다.`}>
+              {dateWord(t.report_date)} 기준 · 태그 {countText(t.n_tags)}개 중 통계적으로 유의 {countText(t.n_significant)}개
             </p>
             {#if t.significant.length}
               <ul class="tags">
                 {#each t.significant as s, i (s.tag ?? i)}
                   <li>
                     <Term domain="tag" code={s.tag} />
-                    <span class="dim tnum">처치 {countText(s.treat_n)} · 적중 {share(s.pooled_treat_rate)} vs 대조 {share(s.pooled_control_rate)} · q {s.q_value === null ? '—' : nf3.format(s.q_value)}</span>
+                    <span class="dim tnum" use:tip={`q ${s.q_value === null ? '—' : nf3.format(s.q_value)}`}>표본 {countText(s.treat_n)} · 적중 {share(s.pooled_treat_rate)} (태그 없는 쪽 {share(s.pooled_control_rate)})</span>
                   </li>
                 {/each}
               </ul>
             {/if}
           {:else}
-            <p class="blank">{marketWord(market)} 태그 edge — {reasonText(m.tag_edge_blank_reason)}</p>
+            <p class="blank">{marketWord(market)} 태그 적중률 — {reasonText(m.tag_edge_blank_reason)}</p>
           {/if}
         </Section>
       </div>
@@ -364,6 +360,13 @@
 
   .pt {
     color: var(--ink2);
+  }
+
+  .cond {
+    display: block;
+    margin-bottom: 2px;
+    font-size: var(--fs-13);
+    color: var(--ink);
   }
 
   .src,
