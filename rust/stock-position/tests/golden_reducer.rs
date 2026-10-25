@@ -1788,6 +1788,62 @@ fn p0_3_attributed_reconcile_settles_each_order_exactly() {
     assert!(t.next.total_committed_risk().expect("risk").raw() <= 66_000);
 }
 
+/// LIVE-3b (safety audit H1 on the recovery path): the broker's net in an unknown-order
+/// recovery is the lot's book only up to the lot's own shares. The owner also holds 1,000
+/// shares of the pair, bought cheaper: the lot keeps its 100 plus the 50 its rung bought (at
+/// the rung's limit, 98.00 — never the broker's mixed average), and the 1,000 stay the
+/// owner's (`MANUAL_EXTERNAL`), never the lot's to sell.
+#[test]
+fn live3b_unknown_recovery_keeps_the_lots_own_shares_and_not_the_owners() {
+    let ctx = ctx();
+    let mut state = apply(&two_ladder_lot(), add_event(2, 0, "o-L1"), &ctx);
+    state = apply(
+        &state,
+        PositionEvent::LostAck {
+            ordering: key(3),
+            order_id: None,
+        },
+        &ctx,
+    );
+
+    let t = step(
+        &state,
+        PositionEvent::Reconciled {
+            ordering: key(4),
+            broker_truth: BrokerTruth {
+                qty: shares(1_150),
+                avg_price: price(9_000),
+                orders: vec![ReconciledOrder {
+                    order_id: order("o-L1"),
+                    cumulative_filled: shares(50),
+                    remaining: shares(0),
+                    cancelled: shares(0),
+                    counted_fill_ids: None,
+                    restated: false,
+                }],
+            },
+        },
+        &ctx,
+    )
+    .expect("attributed reconcile");
+
+    assert_eq!(t.reason, ReasonCode::Reconciled);
+    assert_eq!(
+        t.next.qty(),
+        shares(150),
+        "the owner's 1,000 are not the lot's"
+    );
+    assert_eq!(t.next.own_qty(), shares(150));
+    assert_eq!(
+        t.next.cost_basis(),
+        money(1_490_000),
+        "100 x 100.00 + 50 x 98.00"
+    );
+    assert_eq!(t.next.avg_price(), price(9_934));
+    assert_eq!(status_of(&t.next, "L1"), RungStatus::Filled);
+    assert_eq!(t.next.phase(), PositionPhase::Open);
+}
+
 /// An allocation that does not balance is refused, not absorbed.
 #[test]
 fn p0_3_unbalanced_allocation_is_refused() {
