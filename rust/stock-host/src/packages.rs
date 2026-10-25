@@ -1202,7 +1202,9 @@ pub fn rollback(
 /// * the strategy owns no open lot ([`PackagesError::OpenLots`]);
 /// * nothing works toward an order ([`PackagesError::WorkingOrders`]): no open
 ///   candidate of the strategy, of any version, has an entry past its trigger
-///   (`TRIGGERED`, `ORDER_PENDING`, `ACTIVE`), and the runtime holds none of
+///   (`ORDER_PENDING`, `ACTIVE`, or `TRIGGERED` under a registered order
+///   intent — one no intent carries goes back to `WATCH` at the runner's
+///   boot), and the runtime holds none of
 ///   the pending work its shutdown plan drains before it releases the lease —
 ///   an order not final, a pending buy, a live capital reservation, an
 ///   unacknowledged execution frame. Orders and pending buys name no
@@ -1741,6 +1743,17 @@ fn count(conn: &Connection, sql: &str, strategy_id: &str) -> Result<u64, Package
 }
 
 /// One `count(*)` of `sql`, which takes no parameter.
+/// Every order intent the runtime registered (`execution_intents`), whatever its account.
+fn registered_intents(conn: &Connection) -> Result<BTreeSet<String>, PackagesError> {
+    let mut stmt = conn
+        .prepare("SELECT intent_id FROM execution_intents")
+        .map_err(storage)?;
+    stmt.query_map([], |row| row.get::<_, String>(0))
+        .map_err(storage)?
+        .collect::<Result<_, _>>()
+        .map_err(storage)
+}
+
 fn count_all(conn: &Connection, sql: &str) -> Result<u64, PackagesError> {
     let counted: i64 = conn.query_row(sql, [], |row| row.get(0)).map_err(storage)?;
     u64::try_from(counted).map_err(|_| PackagesError::Storage(DomainError::NumericOverflow))
@@ -1818,15 +1831,27 @@ fn plan_supersession(
         });
     }
     let (mut candidates, mut rows) = restored(conn)?;
+    let intents = registered_intents(conn)?;
     let in_flight: Vec<&str> = candidates
         .iter()
         .filter(|record| {
             record.is_open()
                 && record.id().strategy_id() == strategy_id
-                && matches!(
-                    record.entry(),
-                    Some(EntryState::Triggered | EntryState::OrderPending | EntryState::Active)
-                )
+                && match record.entry() {
+                    // A trigger no order intent carries works toward nothing: the runner's boot
+                    // sends it back to `WATCH` (`ScanRuntime::release_unplanned`, row `r1`).
+                    Some(EntryState::Triggered) => {
+                        let decided = record
+                            .last_step_at_ns()
+                            .unwrap_or(record.created().decision_at_ns());
+                        intents.contains(&crate::composition::plan::entry_intent_id(
+                            record.id(),
+                            decided,
+                        ))
+                    }
+                    Some(EntryState::OrderPending | EntryState::Active) => true,
+                    _ => false,
+                }
         })
         .map(|record| record.id().as_str())
         .collect();

@@ -2556,6 +2556,53 @@ fn supersede_is_refused_while_anything_works_toward_an_order() {
     assert_eq!(report.closed, 1);
 }
 
+/// A trigger works toward an order only under its registered order intent
+/// (`buy:<candidate>@<decided>`): without one the runner's boot sends it back
+/// to `WATCH`, and the supersession closes it; with one it refuses, nothing
+/// written (2026-10-26 install: 247 such triggers of S04_SWING_RETEST, no
+/// intent, refused the re-versioning).
+#[test]
+fn supersede_closes_a_trigger_no_order_intent_carries() {
+    let triggered_at = T0 + 6 * SECOND;
+    let trigger = |kernel: &mut Kernel, state: &State| {
+        let id = kernel.discover(S04, "KR:000660", "BASE_B", 3);
+        kernel.observe(&id, 4);
+        kernel.ready(&id, "scn-b", 5, 86_405);
+        let mut wire = kernel.wire(&id);
+        wire.entry = Some(EntryState::Triggered);
+        wire.last_step_at_ns = Some(triggered_at);
+        wire.revision = 5;
+        state.record(&wire);
+        id
+    };
+
+    let state = State::booted("supersede-trigger-intent");
+    register_all(&state);
+    activate(&state, &format!("{S04} {ACC}"), 0, 2).expect("revision 1");
+    let mut kernel = Kernel::new();
+    let held = trigger(&mut kernel, &state);
+    state
+        .raw()
+        .execute(
+            "INSERT INTO execution_intents VALUES (?1, 'KR-1', 'KR:000660', '{}', '{}', NULL, ?2)",
+            params![format!("buy:{}@{triggered_at}", held.as_str()), T0],
+        )
+        .expect("the trigger's intent");
+    let refusal = supersede(&state, S04, "2.0.0", 10).expect_err("the intent is registered");
+    assert_eq!(refusal.code(), "WORKING_ORDERS", "{refusal}");
+    assert!(refusal.to_string().contains(held.as_str()), "{refusal}");
+    assert_eq!(state.count("candidate_supersession"), 0);
+
+    let state = State::booted("supersede-trigger-unplanned");
+    register_all(&state);
+    activate(&state, &format!("{S04} {ACC}"), 0, 2).expect("revision 1");
+    let mut kernel = Kernel::new();
+    let unplanned = trigger(&mut kernel, &state);
+    let report = supersede(&state, S04, "2.0.0", 10).expect("no intent carries the trigger");
+    assert_eq!(report.closed, 1);
+    assert_eq!(state.candidate_row(unplanned.as_str()).0, "CLOSED");
+}
+
 /// The successor is a registered version of the same strategy, the superseded
 /// version is registered, and the active set deploys the strategy at one of
 /// the two; each refusal writes nothing.
