@@ -301,6 +301,22 @@ fn normalized(name: &str, section: &Value) -> Value {
     if matches!(name, "macro_release_analysis" | "public_figure_posts") {
         drop_key(&mut section, "source_note");
     }
+    // The walk-forward open-gap job (2026-10-25, `scripts/ops/data_jobs/open_gap_forecast.py`)
+    // added the target session, cutoff, band level, validation line and model block; the frozen
+    // reference predates them (checked by `files::tests` and `surface_briefing`).
+    if name == "open_gap_forecast"
+        && let Some(map) = section.as_object_mut()
+    {
+        for key in [
+            "target_session",
+            "cutoff_at",
+            "interval_level",
+            "validation_summary",
+            "model",
+        ] {
+            map.remove(key);
+        }
+    }
     // No survey-consensus source is collected since 2026-10-18 (ForexFactory's terms forbid
     // copying its calendar): the missing-consensus sentence names that; the frozen reference
     // still says the bare "설문 예상치 없음".

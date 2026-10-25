@@ -134,7 +134,10 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 /// `refresh_open_gap_forecast`: the honest blank until an approved model writes a forecast — an
-/// existing `open_gap_forecast.v1` file is reported as it is, else the blank is written.
+/// existing `open_gap_forecast.v1` file is reported as it is, else the blank is written. The
+/// writer is the pre-open data job `scripts/ops/data_jobs/open_gap_forecast.py` (walk-forward
+/// validated on lake history, `OBSERVE_ONLY`): its `OBSERVED` forecast or its measured
+/// `UNAVAILABLE_VALIDATION_FAILED` / `UNAVAILABLE_INPUT_MISSING` is kept, never overwritten here.
 ///
 /// # Errors
 ///
@@ -349,6 +352,35 @@ mod tests {
             open_gap_forecast(&state, now).expect("read"),
             AxisOutcome::new("OK", Some(1))
         );
+        let _ = std::fs::remove_dir_all(state);
+    }
+
+    /// The walk-forward job's snapshot (`open_gap_forecast.py`) — a forecast or a measured
+    /// validation failure — is reported with its own status and never replaced by the blank.
+    #[test]
+    fn the_walk_forward_snapshot_is_reported_and_kept() {
+        let state = dir("gap-wf");
+        let now = at("2026-10-25T22:45:00Z");
+        let path = state.join(OPEN_GAP_FORECAST_FILE);
+        let observed = json!({"schema": "open_gap_forecast.v1", "status": "OBSERVED",
+            "target_session": "2026-10-26", "forecast_pct": 0.277456, "interval_low": -1.47,
+            "interval_high": 2.0, "prob_gap_up": 0.6, "authority": "OBSERVE_ONLY",
+            "validation_summary": "2차 명세 C2 · 검증 250세션", "model": {"spec": "C2"}});
+        write_json(&path, &observed).expect("the job's file");
+        assert_eq!(
+            open_gap_forecast(&state, now).expect("read"),
+            AxisOutcome::new("OBSERVED", Some(1))
+        );
+        assert_eq!(read_json(&path).expect("kept"), observed);
+        let failed = json!({"schema": "open_gap_forecast.v1",
+            "status": "UNAVAILABLE_VALIDATION_FAILED", "forecast_pct": null,
+            "validation_summary": "1차 명세 C · 80% 구간 적중 64%", "authority": "OBSERVE_ONLY"});
+        write_json(&path, &failed).expect("the job's file");
+        assert_eq!(
+            open_gap_forecast(&state, now).expect("read"),
+            AxisOutcome::new("UNAVAILABLE_VALIDATION_FAILED", Some(0))
+        );
+        assert_eq!(read_json(&path).expect("kept"), failed);
         let _ = std::fs::remove_dir_all(state);
     }
 

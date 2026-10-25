@@ -149,6 +149,75 @@ export interface GapForecast {
   inputs_used: string[] | null;
   /** 뺀 입력 — 이름과 사유 원문. 구획이 없으면 null. */
   excluded_inputs: [string, unknown][] | null;
+  /** 예보 대상 국장 세션(서버 값 — walk-forward 작업 `open_gap_forecast.py`). */
+  target_session: string | null;
+  /** 구간의 수준(0.8 = 80% 구간) — 서버 값 그대로. */
+  interval_level: number | null;
+  /** 검증 한 줄(세션 수 · MAE 대 무예측 0 · 방향 적중 · 구간 적중) — 서버가 쓴 문장 그대로, 화면은 계산하지 않는다. */
+  validation_summary: string | null;
+  /** 모델 블록 요약(명세 · 추정 · 학습 세션 수 · walk-forward 창) — 서버 값 그대로. 블록이 없으면 null. */
+  model: GapModel | null;
+  /** 쓴 입력의 행(값 · 계수 · 원천 · as-of · 미장 세션) — 서버 순서 그대로. 구획이 없으면 null. */
+  inputs: GapInput[] | null;
+}
+
+export interface GapModel {
+  round: number | null;
+  spec: string | null;
+  estimator: string | null;
+  band: string | null;
+  n_train: number | null;
+  window_first: string | null;
+  window_last: string | null;
+  window_n: number | null;
+}
+
+export interface GapInput {
+  name: string;
+  feature_value: number | null;
+  weight: number | null;
+  source: string | null;
+  /** 그 입력 일봉이 lake 에 기록된 시각(원문 문자열). */
+  as_of: string | null;
+  /** 입력이 걸친 미장 세션 날짜들(원문). */
+  sessions: string[];
+}
+
+function parseGapModel(value: unknown, path: string): GapModel | null {
+  return nullableObj(value, path, (m, mp) => {
+    const w = nullableObj(opt(m, 'walk_forward_window'), `${mp}.walk_forward_window`, (wo, wp) => ({
+      first: dateOrNull(opt(wo, 'first'), `${wp}.first`),
+      last: dateOrNull(opt(wo, 'last'), `${wp}.last`),
+      n: intOrNull(opt(wo, 'n'), `${wp}.n`),
+    }));
+    return {
+      round: intOrNull(opt(m, 'round'), `${mp}.round`),
+      spec: strOrNull(opt(m, 'spec'), `${mp}.spec`),
+      estimator: strOrNull(opt(m, 'estimator'), `${mp}.estimator`),
+      band: strOrNull(opt(m, 'band'), `${mp}.band`),
+      n_train: intOrNull(opt(m, 'n_train'), `${mp}.n_train`),
+      window_first: w?.first ?? null,
+      window_last: w?.last ?? null,
+      window_n: w?.n ?? null,
+    };
+  });
+}
+
+function parseGapInputs(value: unknown, path: string): GapInput[] | null {
+  if (value === null) return null;
+  return Object.entries(obj(value, path)).map(([name, row]) => {
+    const rp = `${path}.${name}`;
+    const r = obj(row, rp);
+    const sessions = opt(r, 'sessions');
+    return {
+      name,
+      feature_value: numOrNull(opt(r, 'feature_value') ?? opt(r, 'return_pct'), `${rp}.feature_value`),
+      weight: numOrNull(opt(r, 'weight'), `${rp}.weight`),
+      source: strOrNull(opt(r, 'source'), `${rp}.source`),
+      as_of: strOrNull(opt(r, 'as_of'), `${rp}.as_of`),
+      sessions: sessions === null ? [] : arr(sessions, `${rp}.sessions`).map((d, i) => str(d, `${rp}.sessions[${i}]`)),
+    };
+  });
 }
 
 export const REPORT_KINDS = ['PREMARKET', 'INTRADAY', 'POSTMARKET'] as const;
@@ -283,6 +352,11 @@ function parseBriefingData(value: unknown, path: string): BriefingData {
       authority: strOrNull(has(g, 'authority', gp), `${gp}.authority`),
       inputs_used: inputs === null ? null : Object.keys(obj(inputs, `${gp}.inputs_used`)),
       excluded_inputs: excluded === null ? null : Object.entries(obj(excluded, `${gp}.excluded_inputs`)),
+      target_session: dateOrNull(has(g, 'target_session', gp), `${gp}.target_session`),
+      interval_level: numOrNull(has(g, 'interval_level', gp), `${gp}.interval_level`),
+      validation_summary: strOrNull(has(g, 'validation_summary', gp), `${gp}.validation_summary`),
+      model: parseGapModel(has(g, 'model', gp), `${gp}.model`),
+      inputs: parseGapInputs(inputs, `${gp}.inputs_used`),
     },
     session_briefs: parseSessionBriefs(has(o, 'session_briefs', path), `${path}.session_briefs`),
     reports: {

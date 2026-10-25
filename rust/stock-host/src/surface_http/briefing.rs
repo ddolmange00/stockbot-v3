@@ -949,6 +949,15 @@ pub fn briefing(view: &View<'_>) -> ModelOutput {
         "authority",
         "inputs_used",
         "excluded_inputs",
+        // The walk-forward job's snapshot (`scripts/ops/data_jobs/open_gap_forecast.py`): the
+        // session the forecast is for, its cutoff, the band's level, the server-written one-line
+        // validation summary and the model block (spec, fit, walk-forward metrics) — shown as
+        // written, never recomputed here or on the desk.
+        "target_session",
+        "cutoff_at",
+        "interval_level",
+        "validation_summary",
+        "model",
     ] {
         gap_block.insert(key.into(), field(gap, key));
     }
