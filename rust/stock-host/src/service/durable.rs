@@ -116,7 +116,7 @@ pub(super) struct DurableExecution {
     /// episode this process has already written its reconcile rows for. A
     /// restatement that only repeats that answer is then a confirmation: it
     /// moves the truth's freshness and writes no copy of rows already on file
-    /// (`reconcile_with`). A process's own memory, so the first reconcile
+    /// (`reconcile_observation`). A process's own memory, so the first reconcile
     /// after a restart writes its rows again.
     recorded: BTreeSet<(String, String)>,
     /// The file this writer owns; the integrity monitor opens its own

@@ -1849,9 +1849,8 @@ fn an_overdrawn_account_refuses_a_buy_and_still_sells() {
 /// An order the venue filled while execd was down — the answer was given, the
 /// process died before recording it — is re-derived by the restarted venue
 /// from execd's book, three arms included, exactly as the uninterrupted venue
-/// priced them; the reconcile that seals it at execd writes that triple in its
-/// own transaction when it goes through the venue (`reconcile_venue`). The
-/// plain reconcile, which has no venue to ask, seals the order and writes none.
+/// priced them; the reconcile seals it at execd and the triple stays the venue's
+/// own (execution generation 10 stores none — FIX-1025 B7).
 #[test]
 fn an_order_sealed_while_execd_was_down_takes_the_venues_triple_at_its_reconcile() {
     let tape = |at| {
@@ -1866,7 +1865,7 @@ fn an_order_sealed_while_execd_was_down_takes_the_venues_triple_at_its_reconcile
     twin_result.unwrap();
     let expected = twin.arms("int-crash").cloned().unwrap();
 
-    for through_venue in [true, false] {
+    {
         let mut world = World::new();
         let mut adapter = shadow_adapter();
         world.reconcile(&mut adapter);
@@ -1900,19 +1899,12 @@ fn an_order_sealed_while_execd_was_down_takes_the_venues_triple_at_its_reconcile
         let mut observation = restarted
             .observe(ACCOUNT, &instrument(), at.unix_ns, 1_000_000_000)
             .unwrap();
-        observation.observation_id = format!("after-restart:{through_venue}");
+        observation.observation_id = "after-restart".to_owned();
         let at = world.tick();
-        if through_venue {
-            world
-                .execd()
-                .reconcile_venue(observation, &restarted, at)
-                .unwrap();
-        } else {
-            world.execd().reconcile_execution(observation, at).unwrap();
-        }
+        world.execd().reconcile_execution(observation, at).unwrap();
         world.pump();
-        assert_eq!(world.order_state(&id), "FILLED", "{through_venue}");
-        assert_eq!(restarted.arms(&id), Some(&expected), "{through_venue}");
+        assert_eq!(world.order_state(&id), "FILLED");
+        assert_eq!(restarted.arms(&id), Some(&expected));
     }
 }
 

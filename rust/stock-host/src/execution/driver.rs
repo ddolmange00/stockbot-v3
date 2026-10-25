@@ -11,11 +11,8 @@
 //!    that is due — never answered, [`RECONCILE_INTERVAL_NS`] since its last
 //!    answer, or left unanswered by an earlier tick — is answered from the
 //!    venue's own book (`ShadowExecutionAdapter::observe`) through
-//!    `HostService::reconcile_venue` — the `reconcile_execution` path that
-//!    writes execd's truth (its own: no frame of it goes to the runtime,
-//!    FIX-1025 A11),
-//!    with the venue's three-arm results at hand for an order the answer
-//!    seals. First, the pair of every new intent this tick is about to drive
+//!    `HostService::reconcile_execution`, which writes execd's truth (its own:
+//!    no frame of it goes to the runtime, FIX-1025 A11). First, the pair of every new intent this tick is about to drive
 //!    whose truth at execd is not fresh is answered on the intent's request.
 //! 3. **Drive.** Every intent `HostService::drive_queue` lists goes through
 //!    `HostService::drive_execution` against the venue — intents this driver has
@@ -2276,11 +2273,8 @@ impl ExecdDriver {
         }
         observation.observation_id = observation_id(account_id, &instrument, now.unix_ns, index);
         let observation_id = observation.observation_id.clone();
-        // Through the venue: an order this answer seals at execd (one the
-        // venue re-derived after a restart) takes the venue's three-arm result
-        // in the same transaction.
         let market = self.market_of(account_id);
-        match host.reconcile_venue(observation, &self.venues.venues[venue].adapter, now) {
+        match host.reconcile_execution(observation, now) {
             Ok(()) => {
                 if let Some(pair) = self.pairs.get_mut(key) {
                     if let (Some(market), Some(previous)) = (market, pair.reconciled_mono_ns) {

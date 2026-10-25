@@ -1541,20 +1541,6 @@ impl DurableExecution {
         observation: ReconcileObservation,
         now: Time,
     ) -> Result<()> {
-        self.reconcile_with(observation, None, now)
-    }
-
-    /// [`Self::reconcile_observation`], with the venue that answered at hand:
-    /// an order this answer seals takes the three-arm result the venue priced
-    /// for it, in the transaction of the event that seals it — the one way an
-    /// order sealed while execd was not listening (a restart at an unresolved
-    /// adapter boundary) gets its triple.
-    pub(crate) fn reconcile_with(
-        &mut self,
-        observation: ReconcileObservation,
-        venue: Option<&dyn ExecutionAdapter>,
-        now: Time,
-    ) -> Result<()> {
         self.owner(ServiceKind::Execd)?;
         chain::validate_truth(&observation, now.unix_ns)?;
         // Execd's truth is execd's own (FIX-1025 A11, 정민님 2026-10-25): no
@@ -3663,22 +3649,6 @@ impl crate::service::HostService {
         now: Time,
     ) -> Result<bool> {
         self.durable.truth_fresh(account, instrument, now)
-    }
-
-    /// Execd only: `reconcile_execution` with the venue that answered at hand,
-    /// so an order the answer seals takes the three-arm result the venue priced
-    /// for it in the same transaction. A durable failure fences, exactly as
-    /// `reconcile_execution`'s does.
-    pub fn reconcile_venue(
-        &mut self,
-        observation: ReconcileObservation,
-        venue: &dyn ExecutionAdapter,
-        now: Time,
-    ) -> Result<()> {
-        self.guard(now)?;
-        let result = self.durable.reconcile_with(observation, Some(venue), now);
-        self.storage_result(result)?;
-        self.refresh_counts_or_fence()
     }
 }
 
