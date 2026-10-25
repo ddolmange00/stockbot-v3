@@ -94,6 +94,14 @@
 //! process left running past its stop is terminated after the forced-stop
 //! record is written, as the adopted one's task is ended.
 //!
+//! Its pipe's DACL then names one user, so the link is proven per boot instead
+//! (F25 LIVE-5, [`crate::live_link`]): this supervisor draws a key when it
+//! boots, writes it on the runtime's stdin and — with the pid and start instant
+//! of the runtime it spawned — on the live execd's, after every spawn of either
+//! ([`Supervisor::hand_live_link`]); the live execd serves only that runtime
+//! process, and only after a mutual challenge under the key. The key is held
+//! here, never in a [`Managed`] field, a fault, a record or a health row.
+//!
 //! # The adopted execd
 //!
 //! A deployment declaring `isolated_service_identity = true` runs execd — the
@@ -705,6 +713,40 @@ impl Managed {
         self.lifecycle_state() == Some("STOPPED") || self.exit_code == Some(0)
     }
 
+    /// Writes `line` — the live link's key (F25 LIVE-5) — on a spawned child's
+    /// stdin, under [`Managed::send`]'s guards (up, not told to stop, its pipe
+    /// not found closing). No fault or message ever quotes it: a failed write
+    /// records the error's kind alone. `false` when nothing was written (owed
+    /// again at the next pass); an adopted child is never handed one.
+    fn send_secret_line(&mut self, line: &str) -> bool {
+        if !self.up()
+            || self.adoption.is_some()
+            || self.stop_requested
+            || self.closing_write.is_some()
+        {
+            return false;
+        }
+        let Some(running) = self.running.as_mut() else {
+            return false;
+        };
+        let written = running
+            .stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| running.stdin.flush());
+        match written {
+            Ok(()) => true,
+            Err(error) => {
+                if !pipe_closing(&error) {
+                    self.fault = Some(format!(
+                        "LIVE_LINK control write failed ({:?})",
+                        error.kind()
+                    ));
+                }
+                false
+            }
+        }
+    }
+
     /// Writes one request on the child's own stdin control channel, in the
     /// vocabulary the child itself defines ([`Request`]).
     fn send(&mut self, request: &Request) {
@@ -1023,6 +1065,9 @@ pub struct Supervisor {
     handoff_written_at: Option<Instant>,
     /// The last renewal refusal said on stderr, said once.
     handoff_said: Option<String>,
+    /// The live link's per-boot key and what was handed whom (F25 LIVE-5,
+    /// [`crate::live_link`]): `Some` with a spawned live execd alone.
+    live_link: Option<(crate::live_link::Key, crate::live_link::Handed)>,
 }
 
 /// Re-publishes an unchanged document at least this often, so `observed_at_ns`
@@ -1153,6 +1198,17 @@ impl Supervisor {
                 None => services.push(managed),
             }
         }
+        // F25 LIVE-5: a spawned live execd (the same-principal release) is linked under a
+        // per-boot key; an adopted one runs as its own principal and keeps the pipe's DACL.
+        let live_link = services
+            .iter()
+            .any(|service| service.child == Child::LiveExecd && service.adoption.is_none())
+            .then(|| {
+                (
+                    crate::live_link::Key::fresh(),
+                    crate::live_link::Handed::default(),
+                )
+            });
         Ok(Supervisor {
             state_dir: state_dir.to_path_buf(),
             config,
@@ -1179,7 +1235,49 @@ impl Supervisor {
             handoff_every: None,
             handoff_written_at: None,
             handoff_said: None,
+            live_link,
         })
+    }
+
+    /// Hands the live link's key to whichever child is owed it now
+    /// ([`crate::live_link::due`]): the runtime once per process, the live execd
+    /// once per pair of its process and the runtime's — with that runtime's pid
+    /// and start instant — so a respawn of either is handed again. Called after
+    /// each boot spawn and on every serving pass. A line that cannot be written
+    /// is owed again at the next pass. Nothing without a spawned live execd.
+    fn hand_live_link(&mut self) {
+        let Supervisor {
+            live_link,
+            services,
+            ..
+        } = self;
+        let Some((key, handed)) = live_link.as_mut() else {
+            return;
+        };
+        let runtime = services.first().and_then(|runtime| {
+            let (Some(pid), Some(start_time_ns)) = (runtime.pid, runtime.start_time_ns) else {
+                return None;
+            };
+            (runtime.up() && runtime.adoption.is_none())
+                .then_some(crate::live_link::Peer { pid, start_time_ns })
+        });
+        let live_index = services
+            .iter()
+            .position(|service| service.child == Child::LiveExecd && service.adoption.is_none());
+        let live_pid = live_index.and_then(|index| {
+            let live = &services[index];
+            live.pid.filter(|_| live.up())
+        });
+        let (to_runtime, to_live) = crate::live_link::due(runtime, live_pid, handed);
+        if to_runtime && services[0].send_secret_line(&crate::live_link::line(key, None)) {
+            handed.runtime = runtime;
+        }
+        if let (true, Some(index), Some(pid), Some(runtime)) =
+            (to_live, live_index, live_pid, runtime)
+            && services[index].send_secret_line(&crate::live_link::line(key, Some(runtime)))
+        {
+            handed.live = Some((pid, runtime));
+        }
     }
 
     /// Whether a child is adopted (`[execd_task]`, `[live_execd]`): the
@@ -1405,6 +1503,8 @@ impl Supervisor {
         let state_dir = self.state_dir.clone();
         let now = now_ns()?;
         self.runtime().spawn(&state_dir, now)?;
+        // F25 LIVE-5: the live link's key first on its stdin.
+        self.hand_live_link();
         self.wait_until(deadline, "the runtime did not start serving", |s| {
             s.services[0].serving()
         })?;
@@ -1427,6 +1527,8 @@ impl Supervisor {
                 if let Some(live) = self.live_execd() {
                     live.spawn_ungated(&state_dir, now);
                 }
+                // F25 LIVE-5: its key and the runtime it serves.
+                self.hand_live_link();
             }
             None => {}
         }
@@ -1631,6 +1733,8 @@ impl Supervisor {
             self.refresh_handoff();
             self.take_restart_requests();
             self.supervise_children()?;
+            // F25 LIVE-5: a respawned runtime or live execd is handed the link again.
+            self.hand_live_link();
             self.advance_shutdown()?;
             self.request_health();
             self.publish(false);

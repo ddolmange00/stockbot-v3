@@ -3605,6 +3605,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   /** DESK-1018 C4 알림 센터 — 알림 종류(서버 `ui.alert_feed.v1` `kind`, `alert_feed.rs` `Kind::code`). */
   alertKind: {
+    LIVE_APPROVAL_CHANGED: '실거래 자동매매 켜짐 · 꺼짐',
     PROTECTIVE_SELL_PLACED: '보호 매도 제출',
     PROTECTIVE_SELL_FILLED: '보호 매도 체결',
     TP1_HALF_STOP_SET: 'TP1 도달 · 절반 손절선 생김',
@@ -3651,6 +3652,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     LOT_NOTE: '러너가 로트 메모를 쓴 시각(손절 상향 결정)',
     CANDIDATE_CLOSED: '후보 종료 시각',
     RUNNER_TICK: '러너 틱 시각',
+    RUNTIME_RECEIPT: '러너가 명령을 받아들여 기록한 시각',
     LOT_ACTION_APPLIED: '자본 변동 적용 시각',
     FILING_LISTED: '공시 목록에 처음 잡힌 시각(접수 시각은 목록에 없음)',
     FILING_ACCEPTED: 'SEC 접수 시각',
@@ -3664,7 +3666,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     runner_heartbeat: '러너 가동 신호',
     execution_orders: '주문 · 체결 원장',
     runtime_records: '러너 기록(관리 결정 · 후보)',
-    runner_alerts: '러너 알림 기록(무장 · 시나리오 개정 · 거르개 건강)',
+    runner_alerts: '러너 알림 기록(무장 · 시나리오 개정 · 거르개 건강 · 실거래 켜짐 · 꺼짐)',
     earnings_calendar: '실적 일정',
     interest_requests: '분석 · 리포트 요청 종목',
     dart_filings: 'DART 공시 목록',

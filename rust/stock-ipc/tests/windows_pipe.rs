@@ -116,6 +116,61 @@ async fn current_user_roundtrip_has_distinct_physical_channels_and_byte_mode() {
     );
 }
 
+/// F25 LIVE-5: the live link's proof rides a raw exchange before any frame —
+/// both ways, empty halves allowed, never seen by the decoder — the server
+/// reads its client's pid (this very process), and once a frame was read the
+/// raw exchange is refused and the connection dropped.
+#[tokio::test]
+async fn a_raw_exchange_runs_before_the_first_frame_and_never_after() {
+    let endpoint = Endpoint::<Execution>::new(&namespace()).unwrap();
+    let (server, client) = connected(&endpoint).await;
+    assert_eq!(server.peer_process_id().unwrap(), std::process::id());
+    let deadline = Duration::from_secs(2);
+    let serve = async move {
+        let mut server = server;
+        let mut answer = [0_u8; 4];
+        server
+            .exchange_raw(b"ping", &mut answer, deadline)
+            .await
+            .unwrap();
+        assert_eq!(&answer, b"pong");
+        server
+    };
+    let ask = async move {
+        let mut client = client;
+        let mut asked = [0_u8; 4];
+        client
+            .exchange_raw(&[], &mut asked, deadline)
+            .await
+            .unwrap();
+        assert_eq!(&asked, b"ping");
+        client
+            .exchange_raw(b"pong", &mut [], deadline)
+            .await
+            .unwrap();
+        client
+    };
+    let (mut server, mut client) = timeout(TEST_TIMEOUT, async { tokio::join!(serve, ask) })
+        .await
+        .unwrap();
+    let frame = Frame::new(Channel::Execution, 1, &[0x08, 0x01]).unwrap();
+    client.write_frame(&frame).await.unwrap();
+    assert_eq!(receive(&mut server).await, vec![DecodeEvent::Frame(frame)]);
+    assert!(server.exchange_raw(b"x", &mut [], deadline).await.is_err());
+    assert!(!server.is_open());
+    // A client that never answers: the deadline ends the exchange and the connection.
+    let endpoint = Endpoint::<Execution>::new(&namespace()).unwrap();
+    let (mut server, _silent) = connected(&endpoint).await;
+    let mut answer = [0_u8; 4];
+    assert!(
+        server
+            .exchange_raw(b"ping", &mut answer, Duration::from_millis(200))
+            .await
+            .is_err()
+    );
+    assert!(!server.is_open());
+}
+
 /// The identities of the other end of another account, as the live pipe
 /// checks them (safety audit HIGH-1): the server reads the client's by
 /// impersonation once it has read from it, the client the pipe object's owner.

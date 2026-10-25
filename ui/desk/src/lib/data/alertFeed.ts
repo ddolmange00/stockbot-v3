@@ -27,6 +27,7 @@ export type AlertTier = (typeof ALERT_TIERS)[number];
 
 /** 서버 종류 어휘(`alert_feed.rs` `Kind::code`). 모르는 종류는 계약 불일치(서버 · 화면이 같이 바뀐다). */
 export const ALERT_KINDS = [
+  'LIVE_APPROVAL_CHANGED',
   'NEAR_STOP',
   'NEAR_STOP_CLEARED',
   'PROTECTIVE_SELL_PLACED',

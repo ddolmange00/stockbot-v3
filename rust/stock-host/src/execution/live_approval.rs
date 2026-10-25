@@ -32,6 +32,52 @@
 //!
 //! No broker account number, Toss `accountSeq` or credential is read or written
 //! here: the ledger names the internal account label of the `[[live]]` entry.
+//!
+//! # An ON row is ON only with the receipts the real path writes (F25 LIVE-5)
+//!
+//! Under the owner's same-principal release (2026-10-25) any process of the user can write
+//! `human.sqlite`; the reader above accepted a bare `INSERT` of an APPLIED `human_commands` row
+//! and its ON row, the digest recomputed from the readable shadow config. An ON row now reads ON
+//! only when its command carries what the audited path writes and a bare insert does not:
+//!
+//! 1. in `human.sqlite`, the command's whole journal — intake (the request, its five `IMP-60`
+//!    axes and the OS-stated `actor_auth`), dispatch, the runtime's receipt — replayed through
+//!    the stock-surface kernel exactly as the writer verifies it (`human::applied_receipt`);
+//! 2. that request names the row's account and actor, its `actor_auth` is a Windows SID bound to
+//!    that actor, and the receipt states `LIVE_ENABLE` on the row's venue for the row's
+//!    declaration at the row's instant;
+//! 3. in `runtime.sqlite` beside it, the runtime's own receipt of that command
+//!    (`human_runtime_receipts`, immutable, written by the runtime's single writer with the
+//!    `LIVE_APPROVAL_CHANGED` alert row — `service::durable::control`) is that same request and
+//!    receipt.
+//!
+//! Anything short of it reads [`LiveApprovalRead::Unreadable`] with
+//! [`LIVE_APPROVAL_UNPROVEN`] first in the reason: not ON, new risk refused, a held lot's
+//! protective sell untouched. This makes a forged row a deliberate re-creation of two databases'
+//! journals instead of one `INSERT`, and every ON that does take effect has its alert row; it is
+//! no cryptographic boundary — a process of the user can still run `stock-human` and submit a
+//! `LIVE_ENABLE` the runtime accepts, which is the residual risk the release accepted. A command
+//! proven once is remembered (APPLIED is terminal, both tables are append-only).
+//!
+//! # The desk's door: a residual risk accepted under the release (F25 LIVE-5 d)
+//!
+//! The desk's `POST /api/v1/commands` (`surface_http::command`) refuses a connection whose
+//! owning process is not the deployment's operator SID (`Gate::check_peer`), an `Origin` other
+//! than `http://<Host>`, a body that is not `application/json`, a missing or wrong
+//! `X-Desk-Token` and a burst over its rate. Each of those keeps out a browser page of another
+//! origin or a process of another user; none keeps out a process of the operator's own user,
+//! which can `GET` the token, send any `Origin` and `POST` `LIVE_ENABLE` like the desk page does.
+//! A press-and-hold, a short-lived token or one bound to a browser cookie is the same: the script
+//! waits, fetches and replays — click safety, not proof of a person. With
+//! `--tailnet-operator` the same holds one device further: any process on the person's other
+//! tailnet device reaches the door with that login, and `LIVE_ENABLE` is not withheld from it.
+//! An operator proof a same-user script cannot produce needs something outside this user's
+//! processes: user presence checked by the OS (Windows Hello / a platform WebAuthn credential whose public key sits in a
+//! file only an elevated install can write), or a second device. Neither is cheap, so under the
+//! owner's same-principal release (2026-10-25) this is accepted as residual risk, made visible
+//! instead: every ON and OFF the runtime accepts is an alert row with its command, its operator
+//! SID and its request's digest (`alert_event` `LIVE_APPROVAL_CHANGED`, the desk's alert
+//! centre), and an ON that did not travel the audited path does not read ON (above).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -42,6 +88,10 @@ use stock_execution::{ApprovalEvidence, BrokerVenue};
 
 /// The fault code an approval ledger that does not read is stated under.
 pub const LIVE_APPROVAL_UNREADABLE: &str = "LIVE_APPROVAL_UNREADABLE";
+
+/// The first word of the reason an ON row reads unreadable under when its command does not carry
+/// the receipts the audited path writes (module doc, F25 LIVE-5).
+pub const LIVE_APPROVAL_UNPROVEN: &str = "LIVE_APPROVAL_UNPROVEN";
 
 /// The file the ledger lives in, under the state directory.
 pub const HUMAN_DB: &str = "human.sqlite";
@@ -169,6 +219,10 @@ pub struct HumanApprovalReader {
     failed: Mutex<Option<String>>,
     /// Each live account's declaration digest as this execd runs it.
     declarations: std::collections::BTreeMap<String, String>,
+    /// `runtime.sqlite` beside the ledger: the runtime's own receipts (module doc).
+    runtime_db: PathBuf,
+    /// The `LIVE_ENABLE` commands whose provenance was proven (module doc).
+    proven: Mutex<std::collections::BTreeSet<String>>,
 }
 
 /// One ledger row with its command's projection: `event, command_id, actor,
@@ -189,11 +243,18 @@ type ApprovalRow = (
 impl HumanApprovalReader {
     /// A reader of the ledger at `path`; nothing is opened yet.
     pub fn new(path: impl Into<PathBuf>) -> HumanApprovalReader {
+        let path = path.into();
+        let runtime_db = path
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .join(crate::packages::RUNTIME_DATABASE);
         HumanApprovalReader {
-            path: path.into(),
+            path,
             conn: Mutex::new(None),
             failed: Mutex::new(None),
             declarations: std::collections::BTreeMap::new(),
+            runtime_db,
+            proven: Mutex::new(std::collections::BTreeSet::new()),
         }
     }
 
@@ -332,6 +393,21 @@ impl HumanApprovalReader {
                 }
             }
             ("LIVE_ENABLE", Some(at), None) if at > 0 && !actor.trim().is_empty() => {
+                // F25 LIVE-5: ON only with the receipts the audited path writes.
+                let row = ProvenRow {
+                    account_id,
+                    venue: venue.code(),
+                    command_id: &command_id,
+                    actor: &actor,
+                    approved_at_ns: at,
+                    declaration_sha256: declared.as_deref().unwrap_or_default(),
+                };
+                if let Err(why) = self.prove(conn, &row) {
+                    return unreadable(format!(
+                        "{LIVE_APPROVAL_UNPROVEN}: the ON of {account_id} (command {command_id}) \
+                         {why} - not ON"
+                    ));
+                }
                 LiveApprovalRead::On {
                     command_id,
                     actor,
@@ -350,6 +426,39 @@ impl HumanApprovalReader {
         }
     }
 
+    /// Whether `row`'s command carries the receipts the audited path writes (module doc): its
+    /// replayed journal in the ledger ([`crate::human::applied_receipt`]), judged against the row
+    /// ([`judge_provenance`]), and the runtime's own receipt of it in `runtime.sqlite`. `Err` =
+    /// why not, a phrase that follows "the ON of … (command …)".
+    fn prove(&self, conn: &Connection, row: &ProvenRow<'_>) -> Result<(), String> {
+        if self
+            .proven
+            .lock()
+            .is_ok_and(|proven| proven.contains(row.command_id))
+        {
+            return Ok(());
+        }
+        let id = stock_surface::CommandId::new(row.command_id)
+            .map_err(|error| format!("names no valid command id ({error})"))?;
+        let (request, receipt) = crate::human::applied_receipt(conn, &id)
+            .map_err(|error| {
+                format!("has a journal in human.sqlite that does not replay ({error})")
+            })?
+            .ok_or_else(|| "has no APPLIED journal in human.sqlite".to_owned())?;
+        judge_provenance(&request, &receipt, row)?;
+        let (stored_request, stored_receipt) = runtime_receipt(&self.runtime_db, row.command_id)?;
+        if stored_request != request || stored_receipt != receipt {
+            return Err(format!(
+                "is not the request and receipt the runtime stored in {}",
+                self.runtime_db.display()
+            ));
+        }
+        if let Ok(mut proven) = self.proven.lock() {
+            proven.insert(row.command_id.to_owned());
+        }
+        Ok(())
+    }
+
     fn noted(&self, read: LiveApprovalRead) -> LiveApprovalRead {
         if let Ok(mut failed) = self.failed.lock() {
             *failed = match &read {
@@ -359,6 +468,111 @@ impl HumanApprovalReader {
         }
         read
     }
+}
+
+/// An ON row as [`HumanApprovalReader`] read it, for its proof (module doc).
+#[derive(Clone, Copy, Debug)]
+struct ProvenRow<'a> {
+    account_id: &'a str,
+    venue: &'a str,
+    command_id: &'a str,
+    actor: &'a str,
+    approved_at_ns: i64,
+    declaration_sha256: &'a str,
+}
+
+/// Whether the replayed `request` and the runtime's `receipt` are the ON `row` states (module doc
+/// step 2): the row's account and actor, an OS-stated Windows SID bound to that actor, and
+/// `LIVE_ENABLE` on the row's venue for the row's declaration at the row's instant. `Err` = what
+/// differs.
+fn judge_provenance(
+    request: &stock_runtime::human::HumanRequest,
+    receipt: &stock_runtime::human::HumanReceipt,
+    row: &ProvenRow<'_>,
+) -> Result<(), String> {
+    use stock_runtime::human::HumanEffect;
+    if request.account.as_str() != row.account_id {
+        return Err(format!(
+            "was given for account {}, not this row's",
+            request.account.as_str()
+        ));
+    }
+    if request.command.actor().as_str() != row.actor {
+        return Err("names another actor than its row".to_owned());
+    }
+    let Some(auth) = request.evidence.actor_auth() else {
+        return Err("carries no operator the OS stated (actor_auth)".to_owned());
+    };
+    if auth.method() != stock_surface::AuthMethod::WindowsSid
+        || auth.principal().trim().is_empty()
+        || auth.actor() != request.command.actor()
+    {
+        return Err("was not authenticated as its actor by a Windows SID".to_owned());
+    }
+    if receipt.evaluated_at_ns != row.approved_at_ns {
+        return Err("has a receipt of another instant than its row".to_owned());
+    }
+    match &receipt.result {
+        Ok(HumanEffect::LiveEnable {
+            venue,
+            declaration_sha256,
+        }) if venue == row.venue && declaration_sha256 == row.declaration_sha256 => Ok(()),
+        _ => Err("has a receipt that states another effect than this ON".to_owned()),
+    }
+}
+
+/// The runtime's own receipt of `command_id` in `runtime_db` (`human_runtime_receipts`), read
+/// only: the request and the receipt it stored. `Err` = why there is none to compare.
+fn runtime_receipt(
+    runtime_db: &Path,
+    command_id: &str,
+) -> Result<
+    (
+        stock_runtime::human::HumanRequest,
+        stock_runtime::human::HumanReceipt,
+    ),
+    String,
+> {
+    if !runtime_db.is_file() {
+        return Err(format!(
+            "has no runtime receipt: {} does not exist",
+            runtime_db.display()
+        ));
+    }
+    let conn = Connection::open_with_flags(
+        runtime_db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .and_then(|conn| {
+        conn.busy_timeout(std::time::Duration::from_millis(250))?;
+        conn.pragma_update(None, "query_only", true)?;
+        Ok(conn)
+    })
+    .map_err(|error| {
+        format!(
+            "has no readable runtime receipt ({}: {error})",
+            runtime_db.display()
+        )
+    })?;
+    let stored: Option<(String, String)> = conn
+        .query_row(
+            "SELECT request_json, receipt_json FROM human_runtime_receipts WHERE command_id = ?1",
+            [command_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| format!("has no readable runtime receipt ({error})"))?;
+    let Some((request, receipt)) = stored else {
+        return Err(format!(
+            "has no receipt of the runtime in {}",
+            runtime_db.display()
+        ));
+    };
+    let request = serde_json::from_str(&request)
+        .map_err(|error| format!("has a runtime request that does not parse ({error})"))?;
+    let receipt = serde_json::from_str(&receipt)
+        .map_err(|error| format!("has a runtime receipt that does not parse ({error})"))?;
+    Ok((request, receipt))
 }
 
 impl LiveApprovalSource for HumanApprovalReader {
@@ -790,6 +1004,48 @@ mod tests {
         .expect("approval row");
     }
 
+    /// A ledger that reads what the test states — the credential binding's tests judge the
+    /// binding, not the ledger (whose proof `tests/human_control.rs` drives through the real
+    /// writer and runtime).
+    #[derive(Default)]
+    struct Scripted(Mutex<Option<LiveApprovalRead>>);
+
+    impl Scripted {
+        fn set(&self, read: LiveApprovalRead) {
+            *self.0.lock().expect("script") = Some(read);
+        }
+    }
+
+    impl LiveApprovalSource for Scripted {
+        fn approval(&self, _account_id: &str, _venue: BrokerVenue) -> LiveApprovalRead {
+            self.0
+                .lock()
+                .expect("script")
+                .clone()
+                .unwrap_or(LiveApprovalRead::Off {
+                    command_id: None,
+                    revoked_at_ns: None,
+                    code: None,
+                })
+        }
+    }
+
+    fn on(command: &str, at: i64) -> LiveApprovalRead {
+        LiveApprovalRead::On {
+            command_id: command.to_owned(),
+            actor: "owner".to_owned(),
+            approved_at_ns: at,
+        }
+    }
+
+    fn off(command: &str, at: i64) -> LiveApprovalRead {
+        LiveApprovalRead::Off {
+            command_id: Some(command.to_owned()),
+            revoked_at_ns: Some(at),
+            code: None,
+        }
+    }
+
     /// The reader of `scratch`, the fixture account declared as [`DECLARED`].
     fn reader(scratch: &Scratch) -> HumanApprovalReader {
         HumanApprovalReader::in_state_dir(&scratch.0)
@@ -826,8 +1082,23 @@ mod tests {
         );
     }
 
+    /// ON evidence covers its own account only, and only with the deployment's half.
     #[test]
-    fn on_then_off_is_off_and_on_covers_only_its_account() {
+    fn on_evidence_covers_only_its_account() {
+        let read = on("CMD-ON", 100);
+        let evidence = read.evidence(ACCOUNT, true);
+        assert!(evidence.is_complete() && evidence.covers(ACCOUNT));
+        assert_eq!(evidence.approved_by(), Some("owner"));
+        assert!(!evidence.covers("KR-LIVE-2"));
+        assert!(!read.evidence(ACCOUNT, false).is_complete());
+    }
+
+    /// F25 LIVE-5: a bare ON row — an APPLIED `human_commands` row and its ON row, all a process
+    /// of the user could `INSERT` — has no replayable journal and no runtime receipt: unproven,
+    /// unreadable, never ON. The OFF after it reads OFF (an OFF needs no proof: it only stops).
+    /// The proven path is `tests/human_control.rs`'s (the real writer and runtime).
+    #[test]
+    fn a_bare_on_row_is_unproven_never_on_and_an_off_after_it_is_off() {
         let scratch = Scratch::new("on-off");
         let conn = scratch.ledger(4);
         command(&conn, "CMD-ON", "LIVE_ENABLE", "APPLIED");
@@ -835,18 +1106,22 @@ mod tests {
         let reader = reader(&scratch);
 
         let read = reader.approval(ACCOUNT, BrokerVenue::Toss);
-        assert!(read.is_on(), "{read:?}");
-        let evidence = read.evidence(ACCOUNT, true);
-        assert!(evidence.is_complete() && evidence.covers(ACCOUNT));
-        assert_eq!(evidence.approved_by(), Some("owner"));
-        assert!(!evidence.covers("KR-LIVE-2"));
+        assert!(
+            matches!(&read, LiveApprovalRead::Unreadable { reason }
+                if reason.starts_with(LIVE_APPROVAL_UNPROVEN)),
+            "{read:?}"
+        );
+        assert!(!read.evidence(ACCOUNT, true).confirm_live());
+        assert!(
+            reader
+                .unreadable()
+                .is_some_and(|why| why.starts_with(LIVE_APPROVAL_UNPROVEN))
+        );
         // Another account has no row: OFF.
         assert_eq!(
             reader.approval("US-LIVE-1", BrokerVenue::Toss).code(),
             "OFF"
         );
-        // ON without the deployment's half is no approval either.
-        assert!(!read.evidence(ACCOUNT, false).is_complete());
 
         command(&conn, "CMD-OFF", "LIVE_DISABLE", "APPLIED");
         row(&conn, ACCOUNT, "CMD-OFF", "LIVE_DISABLE", 200);
@@ -890,13 +1165,13 @@ mod tests {
         // A reader that declares no digest for the account: never ON.
         let undeclared = HumanApprovalReader::in_state_dir(&scratch.0);
         assert!(!undeclared.approval(ACCOUNT, BrokerVenue::Toss).is_on());
-        // A new ON for this declaration: ON.
+        // A new ON row for this declaration without the receipts the real path writes: never ON
+        // (F25 LIVE-5; the proven re-approval is tests/human_control.rs's).
         command(&conn, "CMD-ON-2", "LIVE_ENABLE", "APPLIED");
         row(&conn, ACCOUNT, "CMD-ON-2", "LIVE_ENABLE", 200);
-        assert!(
-            reader(&scratch)
-                .approval(ACCOUNT, BrokerVenue::Toss)
-                .is_on()
+        assert_eq!(
+            reader(&scratch).approval(ACCOUNT, BrokerVenue::Toss).code(),
+            "UNREADABLE"
         );
     }
 
@@ -934,18 +1209,16 @@ mod tests {
     /// `LIVE_ENABLE` (a new command, bound afresh). OFF binds nothing.
     #[test]
     fn an_on_first_used_under_another_credential_reads_off() {
-        let scratch = Scratch::new("credential");
         let state = Scratch::new("credential-state");
-        let conn = scratch.ledger(4);
-        let ledger: std::sync::Arc<dyn LiveApprovalSource> = std::sync::Arc::new(reader(&scratch));
+        let script = std::sync::Arc::new(Scripted::default());
+        let ledger: std::sync::Arc<dyn LiveApprovalSource> = script.clone();
         // OFF: nothing bound. (Opened at 50: the ONs below are given after.)
         let first = CredentialBoundApproval::new(std::sync::Arc::clone(&ledger), &state.0, "aaaa")
             .opened_at(50);
         assert_eq!(first.approval(ACCOUNT, BrokerVenue::Toss).code(), "OFF");
         assert!(!state.0.join(CREDENTIAL_BINDINGS_FILE).exists());
         // The first ON read binds it to this credential.
-        command(&conn, "CMD-ON", "LIVE_ENABLE", "APPLIED");
-        row(&conn, ACCOUNT, "CMD-ON", "LIVE_ENABLE", 100);
+        script.set(on("CMD-ON", 100));
         assert!(first.approval(ACCOUNT, BrokerVenue::Toss).is_on());
         assert!(state.0.join(CREDENTIAL_BINDINGS_FILE).exists());
         // A restart under the same credential: ON.
@@ -967,10 +1240,8 @@ mod tests {
         );
         assert!(!read.evidence(ACCOUNT, true).confirm_live());
         // OFF then ON again: a new command, bound to the credential in use.
-        command(&conn, "CMD-OFF", "LIVE_DISABLE", "APPLIED");
-        row(&conn, ACCOUNT, "CMD-OFF", "LIVE_DISABLE", 200);
-        command(&conn, "CMD-ON-2", "LIVE_ENABLE", "APPLIED");
-        row(&conn, ACCOUNT, "CMD-ON-2", "LIVE_ENABLE", 300);
+        script.set(off("CMD-OFF", 200));
+        script.set(on("CMD-ON-2", 300));
         assert!(swapped.approval(ACCOUNT, BrokerVenue::Toss).is_on());
         // A bindings file that does not parse is not ON.
         std::fs::write(state.0.join(CREDENTIAL_BINDINGS_FILE), b"not json")
@@ -989,14 +1260,12 @@ mod tests {
     /// and ON again, given while this execd runs, binds afresh.
     #[test]
     fn an_on_whose_binding_is_gone_reads_off_until_given_again() {
-        let scratch = Scratch::new("binding-lost");
         let state = Scratch::new("binding-lost-state");
-        let conn = scratch.ledger(4);
-        let ledger: std::sync::Arc<dyn LiveApprovalSource> = std::sync::Arc::new(reader(&scratch));
+        let script = std::sync::Arc::new(Scripted::default());
+        let ledger: std::sync::Arc<dyn LiveApprovalSource> = script.clone();
         let bindings = state.0.join(CREDENTIAL_BINDINGS_FILE);
         // Given while the first execd ran: bound.
-        command(&conn, "CMD-ON", "LIVE_ENABLE", "APPLIED");
-        row(&conn, ACCOUNT, "CMD-ON", "LIVE_ENABLE", 100);
+        script.set(on("CMD-ON", 100));
         let first = CredentialBoundApproval::new(std::sync::Arc::clone(&ledger), &state.0, "aaaa")
             .opened_at(50);
         assert!(first.approval(ACCOUNT, BrokerVenue::Toss).is_on());
@@ -1030,11 +1299,9 @@ mod tests {
                 .opened_at(200);
         assert_eq!(restarted.approval(ACCOUNT, BrokerVenue::Toss), lost);
         // The owner turns it OFF and ON again while this execd runs: bound afresh.
-        command(&conn, "CMD-OFF", "LIVE_DISABLE", "APPLIED");
-        row(&conn, ACCOUNT, "CMD-OFF", "LIVE_DISABLE", 300);
+        script.set(off("CMD-OFF", 300));
         assert_eq!(restarted.approval(ACCOUNT, BrokerVenue::Toss).code(), "OFF");
-        command(&conn, "CMD-ON-2", "LIVE_ENABLE", "APPLIED");
-        row(&conn, ACCOUNT, "CMD-ON-2", "LIVE_ENABLE", 400);
+        script.set(on("CMD-ON-2", 400));
         assert!(restarted.approval(ACCOUNT, BrokerVenue::Toss).is_on());
         let again = CredentialBoundApproval::new(ledger, &state.0, "bbbb");
         assert!(
