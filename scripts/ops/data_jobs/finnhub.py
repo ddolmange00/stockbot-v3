@@ -16,7 +16,8 @@
    hash), then ``stock-filings finnhub-earnings`` (each US instrument with a CIK a week apart). Both pace at one request
    per 1.25 s — the key's 60 a minute is shared with the desk's watchlist news and the US market brief — and start no
    request past the deadline: ``--deadline-kst`` (default 08:25) of the run's Seoul day, because the analysis lake takes
-   no writes in the KR session. A pass the deadline stopped exits 0; the next run reads the rest first.
+   no writes in the KR session, or by the fetch limit less :data:`FETCH_MARGIN_S` when that comes first. A pass the
+   deadline stopped exits 0; the next run reads the rest first.
 3. Produce: ``stock-analysis consensus --market US --mode commit`` — the reads into ``consensus.v1`` (Alpha Vantage
    estimates, Finnhub surprises and recommendation counts), when the deadline has not passed.
 
@@ -46,6 +47,9 @@ DEFAULT_DEADLINE_KST = "08:25"
 #: the Finnhub reads in order (each a stock-filings command).
 FETCH = ("finnhub-pass", "finnhub-earnings")
 TIMEOUTS = {"scope": 300, "fetch": 5400, "produce": 1800}
+#: Each fetch's ``--deadline-ns`` is at most its start + the fetch limit less this: a run that starts early (its 08:25
+#: deadline past the limit) still stops itself, commits and prints its summary instead of being killed.
+FETCH_MARGIN_S = 300
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -94,7 +98,9 @@ def run_step(command: list[str], step: str, log) -> int:
             check=False,
             timeout=TIMEOUTS[step],
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        for line in rd.timed_out_lines(exc):
+            log(line)
         log(f"{step}: 시간 초과({TIMEOUTS[step]}s)")
         return -1
     except OSError as exc:
@@ -154,8 +160,9 @@ def main(argv: list[str] | None = None, *, clock=None, step=run_step) -> int:
         )
     partial = False
     for verb in FETCH:
+        limit_ns = int(clock().timestamp() * 1_000_000_000) + int((TIMEOUTS["fetch"] - FETCH_MARGIN_S) * 1_000_000_000)
         command = [args.filings_bin, verb, "--data-root", str(data_root), "--env-file", args.env_file,
-                   "--deadline-ns", str(deadline)]  # fmt: skip
+                   "--deadline-ns", str(min(deadline, limit_ns))]  # fmt: skip
         if verb == "finnhub-pass" and symbols_file is not None:
             command += ["--symbols-file", str(symbols_file)]
         if args.max_calls:

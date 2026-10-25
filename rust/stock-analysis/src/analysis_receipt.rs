@@ -12,11 +12,13 @@
 //!   `{"kind": "document", "symbol", "error"}` (KR also `{"kind": "document", "symbol",
 //!   "not_analyzed"}` — a class share without its issuer's filings) — so the row of a stored
 //!   document never precedes its commit;
-//! * the last line `{"kind": "done", "documents", "failed"}`, only when every ticker has its row.
+//! * the last line `{"kind": "done", "documents", "failed"}`, only when every ticker has its row;
+//!   or, when the batch reached its caller's `--deadline-ns` first, `{"kind": "stopped", "reason":
+//!   "deadline", "documents", "failed", "unreached"}` — the tickers not started, in batch order.
 //!
-//! A receipt without the `done` line was cut off: the tickers without a row were not answered
-//! (`scripts/ops/data_jobs/company_analysis.py` fails their jobs as interrupted and asks for them
-//! again the same day; the rows written stand).
+//! A receipt without the `done` line was stopped or cut off: the tickers without a row were not
+//! answered (`scripts/ops/data_jobs/company_analysis.py` fails their jobs as interrupted and asks
+//! for them again the same day; the rows written stand).
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -89,6 +91,20 @@ impl Receipt {
         let documents = self.documents;
         self.line(&serde_json::json!({
             "kind": "done", "documents": documents, "failed": failed,
+        }))
+    }
+
+    /// Writes the `stopped` line instead of `done`: the batch reached its deadline before
+    /// `unreached` (not started, in batch order); `failed` of the rows written failed.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be written.
+    pub fn stop(mut self, failed: usize, unreached: &[String]) -> io::Result<()> {
+        let documents = self.documents;
+        self.line(&serde_json::json!({
+            "kind": "stopped", "reason": "deadline", "documents": documents, "failed": failed,
+            "unreached": unreached,
         }))
     }
 }
@@ -185,5 +201,29 @@ mod tests {
         let again = Receipt::create(&path, "x", 2, "commit").expect("create");
         drop(again);
         assert_eq!(lines(&path).len(), 1);
+    }
+
+    /// A batch stopped at its deadline ends with the `stopped` line naming the tickers it did
+    /// not start — never a `done` line (the caller asks for those again).
+    #[test]
+    fn a_stopped_receipt_names_the_unreached_tickers_and_has_no_done_line() {
+        let dir = temp("stopped");
+        let path = dir.0.join("r.json");
+        let mut receipt = Receipt::create(&path, crate::company_us::receipt::SCHEMA, 1, "commit")
+            .expect("create");
+        receipt
+            .document(serde_json::json!({"symbol": "AAPL", "written": "added"}))
+            .expect("row");
+        receipt
+            .stop(0, &["MSFT".to_string(), "NVDA".to_string()])
+            .expect("stop");
+        let read = lines(&path);
+        assert_eq!(read.len(), 3);
+        assert_eq!(
+            read[2],
+            serde_json::json!({"kind": "stopped", "reason": "deadline", "documents": 1,
+                               "failed": 0, "unreached": ["MSFT", "NVDA"]})
+        );
+        assert!(read.iter().all(|line| line["kind"] != "done"));
     }
 }

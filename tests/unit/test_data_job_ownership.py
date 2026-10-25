@@ -206,8 +206,13 @@ def test_an_answered_request_runs_the_ownership_job_for_its_symbol(tmp_path, mon
     monkeypatch.setattr(requests.subprocess, "run", fake_run)
     requests.fetch_ownership("KR", "005930", "env/x.env", tmp_path, lines.append)
     assert calls[0][1] == str(_JOB)
-    assert calls[0][2:] == ["--market", "KR", "--symbol", "005930", "--env-file", "env/x.env",
-                            "--data-root", str(tmp_path), "--max-calls", "50"]  # fmt: skip
+    assert calls[0][2:-2] == ["--market", "KR", "--symbol", "005930", "--env-file", "env/x.env",
+                              "--data-root", str(tmp_path), "--max-calls", "50"]  # fmt: skip
+    # ownership.py ends its steps before this job's limit (F25 report 2026-10-25: no step outlives a kill).
+    assert calls[0][-2] == "--deadline-ns"
+    left_s = (int(calls[0][-1]) - time.time_ns()) / 1e9
+    limit = requests.OWNERSHIP_TIMEOUT_SECONDS - requests.OWNERSHIP_MARGIN_S
+    assert limit - 30 < left_s <= limit
     assert lines[-1].endswith("KR:005930 ownership exit=2")
     requests.fetch_ownership("US", "AAPL", None, tmp_path, lines.append)
     assert len(calls) == 1 and "skipped" in lines[-1]
@@ -217,7 +222,7 @@ def test_an_answered_request_runs_the_ownership_job_for_its_symbol(tmp_path, mon
 
     monkeypatch.setattr(requests.subprocess, "run", timeout)
     requests.fetch_ownership("US", "AAPL", "e", tmp_path, lines.append)
-    assert lines[-1].endswith("ownership not fetched — TimeoutExpired")
+    assert lines[-1].endswith(f"ownership not fetched — timeout ({requests.OWNERSHIP_TIMEOUT_SECONDS}s)")
 
 
 def test_a_scheduled_us_run_leaves_the_10k_ledgers_to_the_market_wide_job(job):

@@ -891,7 +891,8 @@ def test_kr_company_news_job_runs_the_pass_outside_the_kr_session(tmp_path):
             "--surface-bin", str(surface), "--compute-bin", str(compute)]  # fmt: skip
     at = datetime(2026, 10, 15, 7, 10, tzinfo=UTC)  # 2026-10-15 16:10 KST
     next_open = datetime(2026, 10, 15, 23, 25, tzinfo=UTC)  # 2026-10-16 08:25 KST
-    deadline = str(int(next_open.timestamp()) * 1_000_000_000)
+    limit = int(at.timestamp()) * 1_000_000_000 + (module.TIMEOUTS["fetch"] - module.FETCH_MARGIN_S) * 1_000_000_000
+    deadline = str(min(int(next_open.timestamp()) * 1_000_000_000, limit))  # the fetch limit: 16 h before the open
     paired = [*base, "--runtime-state", "S", "--shadow-config", "C"]
     assert module.main(paired, clock=lambda: at, step=step) == 0
     assert [c[1] for c in calls] == ["prune-news", "interest-symbols", "kr-company-news"]
@@ -1929,12 +1930,14 @@ def test_company_analysis_us_steps_run_the_ownership_prefetch_then_the_assembler
     prefetch, assemble = module.live_steps("US", args, data_root=data_root, observe_dir=observe, log=lines.append)
     batch_file, receipt = tmp_path / "us_batch.txt", tmp_path / "us_batch.receipt.json"
     assert prefetch(batch_file, 2) == 0 and assemble(batch_file, receipt) == 0
-    assert calls[0][1:] == [
+    assert calls[0][1:-2] == [
         str(module.OWNERSHIP_JOB), "--market", "US", "--symbols-file", str(batch_file), "--fetch-only",
         "--env-file", "env/x.env", "--data-root", str(data_root), "--filings-bin", "bin/stock-filings.exe",
         "--max-calls", str(2 * module.PREFETCH_CALLS_PER_NAME["US"]),
     ]
-    assert calls[1] == [
+    assert calls[0][-2] == "--deadline-ns"
+    deadline = calls[1].index("--deadline-ns")
+    assert calls[1][:deadline] + calls[1][deadline + 2:] == [
         "bin/stock-analysis.exe", "company-us", "--market", "US", "--symbols-file", str(batch_file),
         "--data-root", str(data_root), "--lake-root", str(analysis_lake_dir(observe)), "--mode", "commit",
         "--json", str(receipt),
@@ -2264,9 +2267,12 @@ def test_analysis_requests_us_runs_the_prefetch_then_the_assembler_for_one_name(
                     "evidence_set_id": "e", "written": "added"}  # fmt: skip
     assert analyze("US", "NVDA", _NOW) == "analysis_n"
     assert stages == ["사전 수집(ownership.py)", "조립(company-us)"]  # where a run that dies stopped
-    assert calls[0][2:] == ["--market", "US", "--symbol", "NVDA", "--fetch-only", "--env-file", "env/x.env",
-                            "--data-root", str(data), "--filings-bin", r"C:\stock\bin\stock-filings.exe",
-                            "--max-calls", "300"]  # fmt: skip
+    assert calls[0][2:-2] == ["--market", "US", "--symbol", "NVDA", "--fetch-only", "--env-file", "env/x.env",
+                              "--data-root", str(data), "--filings-bin", r"C:\stock\bin\stock-filings.exe",
+                              "--max-calls", "300"]  # fmt: skip
+    assert calls[0][-2] == "--deadline-ns"  # ownership.py ends its steps before the request's limit
+    left_s = (int(calls[0][-1]) - __import__("time").time_ns()) / 1e9
+    assert left_s > module.OWNERSHIP_TIMEOUT_SECONDS - module.OWNERSHIP_MARGIN_S - 30
     assert calls[1][:6] == ["bin/stock-analysis.exe", "company-us", "--market", "US", "--symbol", "NVDA"]
     rows["INTC"] = {"symbol": "INTC", "written": "refused: company-us INTC: the store refused the document (x)"}
     with pytest.raises(module.AnalysisNotStored) as refused:

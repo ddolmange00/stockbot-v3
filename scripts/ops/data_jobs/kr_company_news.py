@@ -18,7 +18,7 @@
 2. ``stock-surface kr-company-news`` — each covered ticker's Naver news search once a Seoul day (the stored OpenDART
    profile's name, 100 newest items kept raw) into ``company_news.v1`` ``market=KR``. The analysis lake takes no writes
    in the KR session: a run that starts inside it (08:25~15:40 KST) reads nothing, and a pass starts no request past
-   the next 08:25 KST (``--deadline-ns``).
+   the next 08:25 KST or the fetch limit less :data:`FETCH_MARGIN_S`, whichever comes first (``--deadline-ns``).
 
 
 The Naver keys (``NAVER_CLIENT_ID`` · ``NAVER_CLIENT_SECRET``) are read by name from the producer env file by the binary —
@@ -45,6 +45,9 @@ DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
 #: The KR session the analysis lake takes no writes in (KST, start inclusive, end exclusive).
 SESSION = ((8, 25), (15, 40))
 TIMEOUTS = {"scope": 300, "fetch": 3600, "prune": 900}
+#: The pass's ``--deadline-ns`` is at most its start + the fetch limit less this — the next session is up to 16 h
+#: away, the kill 1 h: the pass stops itself, commits and prints its summary instead of being killed.
+FETCH_MARGIN_S = 300
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -102,6 +105,12 @@ def next_session_ns(now: datetime) -> int:
     return int(start.timestamp()) * 1_000_000_000
 
 
+def fetch_deadline_ns(started: datetime) -> int:
+    """The pass's stop: the next session start or the fetch limit less the margin from ``started``, the earlier."""
+    limit = int(started.timestamp()) * 1_000_000_000 + int((TIMEOUTS["fetch"] - FETCH_MARGIN_S) * 1_000_000_000)
+    return min(next_session_ns(started), limit)
+
+
 def run_step(command: list[str], step: str, log) -> int:
     """명령 한 번 — 출력은 job 로그로, 종료코드를 그대로 돌려준다(시간 초과·실행 실패 = -1)."""
     started = time.monotonic()
@@ -115,7 +124,9 @@ def run_step(command: list[str], step: str, log) -> int:
             check=False,
             timeout=TIMEOUTS[step],
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        for line in rd.timed_out_lines(exc):
+            log(line)
         log(f"{step}: 시간 초과({TIMEOUTS[step]}s)")
         return -1
     except OSError as exc:
@@ -165,7 +176,7 @@ def main(argv: list[str] | None = None, *, clock=None, step=run_step) -> int:
         )
     command = [args.surface_bin, "kr-company-news", "--data-root", str(data_root),
                "--producer-env-file", args.producer_env_file,
-               "--deadline-ns", str(next_session_ns(started))]  # fmt: skip
+               "--deadline-ns", str(fetch_deadline_ns(started))]  # fmt: skip
     if symbols_file is not None:
         command += ["--symbols-file", str(symbols_file)]
     if args.max_calls:

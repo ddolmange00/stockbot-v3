@@ -80,7 +80,9 @@ def run_compute(command: list[str], log) -> int:
             check=False,
             timeout=TIMEOUT_SECONDS,
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        for line in rd.timed_out_lines(exc):
+            log(line)
         log(f"stock-analysis {verb} 시간 초과({TIMEOUT_SECONDS}s)")
         return rd.EXIT_SOURCE
     for line in (proc.stdout + proc.stderr).splitlines():

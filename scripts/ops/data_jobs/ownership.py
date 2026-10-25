@@ -3,7 +3,7 @@
 
     python scripts/ops/data_jobs/ownership.py --market KR|US --env-file <env> [--data-root data]
         (--runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json ... | --symbol 005930
-         | --symbols-file <file>) [--fetch-only]
+         | --symbols-file <file>) [--fetch-only] [--deadline-ns N]
         [--surface-bin C:\\stock\\bin\\stock-surface.exe] [--filings-bin C:\\stock\\bin\\stock-filings.exe]
         [--compute-bin C:\\stock\\bin\\stock-analysis.exe] [--max-calls N]
 
@@ -24,6 +24,10 @@
    공급 양식 18·10-K/10-Q 4·Schedule 13D/G 40, lake ``sec_filings.v1`` 목록에서 한 번씩 → ``sec_documents.v1``·
    ``sec_schedule13.v1``; 받기 단계 시간 상한 5분 전에 스스로 멈추고 다음 실행이 잇는다).
    키는 env 파일에서 이름으로만 읽힌다(이 job 은 읽지 않는다).
+   ``--deadline-ns N``(호출자가 이 job 을 끊기 전 시각 — ``company_analysis.py`` US 사전 수집): 받기 단계마다 시간 상한 =
+   그 시각까지 남은 시간(생산 단계도 같다), sec-documents 는 그보다 :data:`STEP_MARGIN_S` 먼저 스스로 멈춘다. 남은 시간이
+   :data:`MIN_STEP_S` 보다 짧으면 그 단계부터 시작하지 않고 부분(종료 3)으로 끝낸다 — 이 job 이 끊겨 하위 명령이
+   남아 쓰는 일이 없다(10-24 17:43:18 끊긴 사전 수집의 sec-documents 가 14 분 더 ``sec_documents`` 에 썼다).
    받기가 중간에 멈춰도(종료 2) 받은 것은 남아 있으므로 생산은 돈다.
 3. 생산: ``stock-analysis ownership --mode commit`` → ``ownership.v1`` · KR 은 ``dilution --mode commit`` → ``dilution.v1`` ·
    ``risk-factors --mode commit`` → ``risk_factors.v1``. US 의 위험요소·부문·거래상대는 시장 전체 business_reports job
@@ -69,6 +73,10 @@ PRODUCE = {"KR": ("ownership", "dilution", "risk-factors"), "US": ("ownership",)
 #: 요청 한 종목(``--symbol``)의 생산: US 는 받은 10-K 를 바로 위험요소·부문·거래상대로.
 PRODUCE_REQUEST = {"KR": PRODUCE["KR"], "US": ("ownership", "risk-factors", "segments", "relations")}
 TIMEOUTS = {"scope": 300, "fetch": 3600, "produce": 1800}
+#: ``--deadline-ns`` 가 있으면 sec-documents 가 그 시각보다 이만큼 먼저 멈춘다(받은 것을 커밋하고 요약을 낼 몫).
+STEP_MARGIN_S = 60
+#: ``--deadline-ns`` 까지 이보다 덜 남았으면 다음 받기 단계를 시작하지 않는다.
+MIN_STEP_S = 30
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -88,6 +96,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--filings-bin", default=DEFAULT_FILINGS_BIN)
     parser.add_argument("--compute-bin", default=DEFAULT_COMPUTE_BIN)
     parser.add_argument("--max-calls", type=int, default=None)
+    parser.add_argument("--deadline-ns", type=int, default=None,
+                        help="호출자가 이 job 을 끊기 전 시각(UTC ns) — 받기 단계가 그 전에 끝난다")
     return parser
 
 
@@ -112,8 +122,10 @@ def widen_scope(symbols_file: Path, extra: list[str]) -> tuple[int, int]:
     return len(interest), len(added)
 
 
-def run_step(command: list[str], step: str, log) -> int:
-    """명령 한 번 — 출력은 job 로그로, 종료코드를 그대로 돌려준다(시간 초과·실행 실패 = -1)."""
+def run_step(command: list[str], step: str, log, timeout: float | None = None) -> int:
+    """명령 한 번 — 출력은 job 로그로, 종료코드를 그대로 돌려준다(시간 초과·실행 실패 = -1). ``timeout`` = 이번 상한
+    (기본 :data:`TIMEOUTS` 의 단계 상한)."""
+    limit = TIMEOUTS[step] if timeout is None else timeout
     started = time.monotonic()
     try:
         proc = subprocess.run(
@@ -123,12 +135,12 @@ def run_step(command: list[str], step: str, log) -> int:
             encoding="utf-8",
             errors="replace",
             check=False,
-            timeout=TIMEOUTS[step],
+            timeout=limit,
         )
     except subprocess.TimeoutExpired as exc:
         for line in rd.timed_out_lines(exc):
             log(line)
-        log(f"{step}: 시간 초과({TIMEOUTS[step]}s)")
+        log(f"{step}: 시간 초과({limit:.0f}s)")
         return -1
     except OSError as exc:
         log(f"{step}: 실행 실패 — {exc}")
@@ -197,6 +209,14 @@ def main(
         interest, added = widen_scope(symbols_file, stored)
         log(f"scope: 관심 {interest} + 저장 분석에서 더한 {added} = {interest + added}")
     for verb in FETCH[args.market]:
+        limit = float(TIMEOUTS["fetch"])
+        if args.deadline_ns is not None:
+            left = (args.deadline_ns - time.time_ns()) / 1_000_000_000
+            if left < MIN_STEP_S:
+                log(f"{verb}: 마감까지 {max(left, 0):.0f}s — 시작하지 않는다(다음 실행이 잇는다)")
+                partial = True
+                continue
+            limit = min(limit, left)
         command = [args.filings_bin, verb, "--data-root", str(data_root),
                    "--env-file", args.env_file, "--symbols-file", str(symbols_file)]  # fmt: skip
         if args.max_calls:
@@ -209,8 +229,10 @@ def main(
                 else scheduled
             )
             deadline_ns = time.time_ns() + budget * 1_000_000_000
+            if args.deadline_ns is not None:
+                deadline_ns = min(deadline_ns, args.deadline_ns - int(STEP_MARGIN_S * 1_000_000_000))
             command += ["--deadline-ns", str(deadline_ns)]
-        fetched = run_step(command, "fetch", log)
+        fetched = run_step(command, "fetch", log, timeout=limit)
         if fetched == 1:
             return rd.EXIT_USAGE
         if fetched == 3:
@@ -219,11 +241,19 @@ def main(
     if args.fetch_only:
         return rd.EXIT_PARTIAL if partial else rd.EXIT_OK
     for verb in (PRODUCE_REQUEST if request else PRODUCE)[args.market]:
+        limit = float(TIMEOUTS["produce"])
+        if args.deadline_ns is not None:
+            left = (args.deadline_ns - time.time_ns()) / 1_000_000_000
+            if left < MIN_STEP_S:
+                log(f"{verb}: 마감까지 {max(left, 0):.0f}s — 생산하지 않는다(다음 실행이 잇는다)")
+                return rd.EXIT_PARTIAL
+            limit = min(limit, left)
         produced = run_step(
             [args.compute_bin, verb, "--market", args.market, "--data-root", str(data_root),
              "--mode", "commit"],
             "produce",
             log,
+            timeout=limit,
         )  # fmt: skip
         if produced != 0:
             return {1: rd.EXIT_USAGE, 3: rd.EXIT_WRITE}.get(produced, rd.EXIT_SOURCE)

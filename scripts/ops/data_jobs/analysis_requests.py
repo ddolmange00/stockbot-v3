@@ -75,6 +75,7 @@ from _common import (
     producer_settings,
     single_run,
 )
+from _refdata import timed_out_lines
 
 JOB = "analysis_requests"
 #: The ownership job one answered request runs (module doc, step 4).
@@ -83,6 +84,8 @@ OWNERSHIP_JOB = Path(__file__).resolve().parent / "ownership.py"
 #: of Form 4 filings).
 OWNERSHIP_MAX_CALLS = {"KR": 50, "US": 300}
 OWNERSHIP_TIMEOUT_SECONDS = 900
+#: ``ownership.py --deadline-ns`` = this job's limit less this: its steps end before the limit (no step left running).
+OWNERSHIP_MARGIN_S = 60
 #: The scorer: ``stock-analysis scores`` (the batch job ``analysis-scores.cmd`` runs the same code).
 DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
 #: One instrument's scores read the whole market's peers (stage 1 and every stored analysis).
@@ -322,7 +325,10 @@ def score_instrument(binary: str | Path, data_root: Path, market: str, symbol: s
             check=False,
             timeout=SCORES_TIMEOUT_SECONDS,
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        for line in timed_out_lines(exc):
+            if line.strip():
+                log(f"[{JOB}] {market}:{symbol} scorer: {line}")
         return f"failed (timeout {SCORES_TIMEOUT_SECONDS}s)"
     except OSError as exc:
         return f"failed ({type(exc).__name__})"
@@ -385,7 +391,8 @@ def fetch_ownership(market: str, symbol: str, env_file: str | None, data_root: P
         return
     command = [sys.executable, str(OWNERSHIP_JOB), "--market", market, "--symbol", symbol,
                "--env-file", str(env_file), "--data-root", str(data_root),
-               "--max-calls", str(OWNERSHIP_MAX_CALLS[market])]  # fmt: skip
+               "--max-calls", str(OWNERSHIP_MAX_CALLS[market]),
+               "--deadline-ns", str(time.time_ns() + (OWNERSHIP_TIMEOUT_SECONDS - OWNERSHIP_MARGIN_S) * 1_000_000_000)]  # fmt: skip
     try:
         proc = subprocess.run(
             command,
@@ -396,7 +403,13 @@ def fetch_ownership(market: str, symbol: str, env_file: str | None, data_root: P
             check=False,
             timeout=OWNERSHIP_TIMEOUT_SECONDS,
         )
-    except (subprocess.TimeoutExpired, OSError) as exc:
+    except subprocess.TimeoutExpired as exc:
+        for line in timed_out_lines(exc):
+            if line.strip():
+                log(f"[{JOB}] {market}:{symbol} ownership: {line}")
+        log(f"[{JOB}] {market}:{symbol} ownership not fetched — timeout ({OWNERSHIP_TIMEOUT_SECONDS}s)")
+        return
+    except OSError as exc:
         log(f"[{JOB}] {market}:{symbol} ownership not fetched — {type(exc).__name__}")
         return
     log(f"[{JOB}] {market}:{symbol} ownership exit={proc.returncode}")
@@ -444,7 +457,8 @@ def assembler_analyzer(
         stage("사전 수집(ownership.py)" if market == "US" else "사전 수집(dart-documents)")
         fetched = batch.run_step(
             batch.prefetch_command(market, target, names=1, env_file=env_file,
-                                   data_root=data_root, filings_bin=batch.DEFAULT_FILINGS_BIN),
+                                   data_root=data_root, filings_bin=batch.DEFAULT_FILINGS_BIN,
+                                   deadline_ns=batch.deadline_after(OWNERSHIP_TIMEOUT_SECONDS - OWNERSHIP_MARGIN_S)),
             label=(f"[{JOB}] US:{symbol} pre-fetch (ownership.py --fetch-only)" if market == "US"
                    else f"[{JOB}] KR:{symbol} pre-fetch (stock-filings dart-documents)"),
             timeout=OWNERSHIP_TIMEOUT_SECONDS, log=log, echo=market == "KR",

@@ -92,7 +92,9 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=s
                 command_for(args, data_root, session), capture_output=True, text=True, encoding="utf-8",
                 errors="replace", check=False, timeout=TIMEOUT_SECONDS,
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            for line in rd.timed_out_lines(exc):
+                log(line)
             log(f"{session} stock-analysis capture 시간 초과({TIMEOUT_SECONDS}s)")
             worst = max(worst, rd.EXIT_SOURCE)
             continue
