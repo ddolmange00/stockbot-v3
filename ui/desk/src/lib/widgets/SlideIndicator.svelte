@@ -1,3 +1,9 @@
+<script lang="ts" module>
+  type Geo = { x: number; y: number; w: number; h: number };
+  /** 같은 탭 줄(`memory` 이름)의 마지막 자리 — 화면 이동으로 탭 줄이 새로 그려져도 옛 자리에서 새 자리로 미끄러진다(공유 기하). */
+  const lastGeo = new Map<string, Geo>();
+</script>
+
 <script lang="ts">
   /**
    * 미끄러지는 선택 표시 — 데스크의 모든 탭 · 세그먼트가 같은 하나를 쓴다(2026-10-25 정민님 "탭 선택 표시 형식이 다르다").
@@ -10,7 +16,16 @@
   import { Spring } from 'svelte/motion';
   import { reducedMotion, SPRING_INDICATOR } from '../shell/motion';
 
-  let { target, variant = 'line' }: { target: HTMLElement | null; variant?: 'line' | 'pill' } = $props();
+  let {
+    target,
+    variant = 'line',
+    memory = null,
+  }: {
+    target: HTMLElement | null;
+    variant?: 'line' | 'pill';
+    /** 탭 줄 이름 — 주면 그 줄이 다시 그려질 때 마지막 자리에서 출발한다. */
+    memory?: string | null;
+  } = $props();
 
   const geo = new Spring({ x: 0, y: 0, w: 0, h: 0 }, SPRING_INDICATOR);
   let shown = $state(false);
@@ -24,8 +39,17 @@
     }
     const next = { x: t.offsetLeft, y: t.offsetTop, w: t.offsetWidth, h: t.offsetHeight };
     if (!next.w || !next.h) return;
-    const rowChange = Math.abs(next.y - geo.target.y) > 1;
-    void geo.set(next, instant || !shown || rowChange || reducedMotion() ? { instant: true } : undefined);
+    const reduce = reducedMotion();
+    // 처음 그릴 때 — 같은 줄의 마지막 자리가 있으면(화면 이동으로 다시 그려짐) 거기서 출발해 미끄러진다.
+    const prev = !shown && memory ? lastGeo.get(memory) : undefined;
+    if (prev && !instant && !reduce && Math.abs(prev.y - next.y) <= 1 && (prev.x !== next.x || prev.w !== next.w)) {
+      void geo.set(prev, { instant: true });
+      void geo.set(next);
+    } else {
+      const rowChange = Math.abs(next.y - geo.target.y) > 1;
+      void geo.set(next, instant || !shown || rowChange || reduce ? { instant: true } : undefined);
+    }
+    if (memory) lastGeo.set(memory, next);
     shown = true;
   }
 

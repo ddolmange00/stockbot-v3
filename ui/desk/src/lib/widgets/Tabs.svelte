@@ -45,7 +45,7 @@
         {/if}
       </li>
     {/each}
-    <SlideIndicator {target} variant="line" />
+    <SlideIndicator {target} variant="line" memory={label} />
   </ul>
 </nav>
 

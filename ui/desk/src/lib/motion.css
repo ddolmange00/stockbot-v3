@@ -135,6 +135,16 @@ html.vt-nav .tabbar {
   view-transition-name: tabbar;
 }
 
+/* 공유 요소 — 누른 종목 이름(router tagShared 가 그 요소에 이름을 붙인다) → 종목분석 머리 이름. 자리 · 크기는 화면 위 이동 곡선. */
+html.vt-nav[data-vt-sym] .sym .name {
+  view-transition-name: sym-name;
+}
+
+::view-transition-group(sym-name) {
+  animation-duration: var(--dur-move);
+  animation-timing-function: var(--ease-move);
+}
+
 ::view-transition-group(masthead),
 ::view-transition-group(rail),
 ::view-transition-group(tabbar),

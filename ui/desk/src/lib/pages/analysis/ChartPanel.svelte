@@ -140,6 +140,8 @@
   let toolsOpen = $state(false);
   let toolsWrap = $state<HTMLDivElement | null>(null);
   let toolsTrigger = $state<HTMLButtonElement | null>(null);
+  /** 도구줄 폭 — 펼침 줄이 차트 칸 밖(오른쪽 패널)으로 넘지 않게. */
+  let barW = $state(0);
   function toolsOutside(e: PointerEvent) {
     if (toolsOpen && toolsWrap && !toolsWrap.contains(e.target as Node)) toolsOpen = false;
   }
@@ -608,7 +610,7 @@
 
 <div class="panel" style:min-height={!data || data.bars?.length ? `${height + 64}px` : null}>
   {#if data}
-    <div class="bar" role="toolbar" aria-label="차트 도구">
+    <div class="bar" role="toolbar" aria-label="차트 도구" bind:clientWidth={barW}>
       <!-- 봉 단위 = 데스크 공용 탭(브리핑 서브탭과 같은 미끄러지는 밑줄, 정민님 10-25 "선택표시 형식이 다르다"). 늘 보인다. -->
       <Tabs
         label="봉 단위"
@@ -627,7 +629,7 @@
             지표
             <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
           </button>
-          <div id="chart-tools" class="xrow m-fade m-stagger" role="group" aria-label="지표 · 표시" data-open={toolsOpen || undefined} inert={!toolsOpen} style:--n={toolParts.length}>
+          <div id="chart-tools" class="xrow m-fade m-stagger" role="group" aria-label="지표 · 표시" data-open={toolsOpen || undefined} inert={!toolsOpen} style:--n={toolParts.length} style:--room={barW && toolsWrap ? `${Math.max(240, barW - toolsWrap.offsetLeft - 4)}px` : null}>
             {#each toolParts as part, i (part.id)}
               <span class="xi" class:gap={part.kind === 'gap'} style:--i={i}>
                 {#if part.kind === 'ind'}
@@ -1091,7 +1093,7 @@
     align-items: center;
     gap: 4px;
     width: max-content;
-    max-width: min(880px, calc(100vw - 48px));
+    max-width: var(--room, min(880px, calc(100vw - 48px)));
     padding: 6px;
     border-radius: var(--r-panel);
     background: var(--glass-strong);
