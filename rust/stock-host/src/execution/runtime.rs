@@ -38,7 +38,8 @@ pub(crate) fn initialize_account(
         return Ok(());
     }
     tx.execute(
-        "INSERT INTO execution_accounts VALUES (?1,?2,?3,?4,?5,?5,0,0,0,0,0,0)",
+        // Generation 29: the thirteenth column is restated_raw, 0 for an account just opened.
+        "INSERT INTO execution_accounts VALUES (?1,?2,?3,?4,?5,?5,0,0,0,0,0,0,0)",
         params![
             account.account_id(),
             account.market().code(),
