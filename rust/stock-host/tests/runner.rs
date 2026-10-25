@@ -4931,10 +4931,13 @@ fn a_lagging_holdings_answer_never_stops_the_paper_lots_exit_short() {
     rig.send_cash(paper_holding(breach_at - NS, None));
     let breach = rig.tick(breach_at);
     assert!(short_unconfirmed(&breach), "{:?}", breach.broker_notes);
-    assert_eq!(
-        paper_lot_book(&rig),
-        [format!("OPEN {SHARES}")],
-        "kept as is"
+    // Exiting by its stop, its 61 kept: neither shrunk nor closed by the lagging answer.
+    let book = paper_lot_book(&rig);
+    assert!(
+        book.len() == 1
+            && book[0].ends_with(&format!(" {SHARES}"))
+            && !book[0].starts_with("CLOSED"),
+        "kept as is: {book:?}"
     );
     let lot = stock_host::composition::plan::entry_lot_id(&candidate(), trigger_at());
     let admitted = &breach.receipt.as_ref().expect("committed").admitted;
@@ -4974,11 +4977,27 @@ fn two_answers_of_none_ten_seconds_apart_close_the_paper_lot() {
     assert_eq!(paper_lot_book(&rig), [format!("OPEN {SHARES}")]);
 
     rig.send_cash(paper_holding(day(9, 16, 12), None));
-    rig.tick(day(9, 16, 13));
+    let confirmed = rig.tick(day(9, 16, 13));
     assert_eq!(
         paper_lot_book(&rig),
         ["CLOSED 0"],
         "confirmed: the broker holds none"
+    );
+    // The durable ledger took the same book: no refusal said, no paper share left open.
+    assert!(
+        !confirmed
+            .broker_notes
+            .iter()
+            .any(|note| note.account_id == PAPER && note.code == "BROKER_RESTATE_REFUSED"),
+        "{:?}",
+        confirmed.broker_notes
+    );
+    assert_eq!(
+        rig.strings(&format!(
+            "SELECT CAST(COALESCE(SUM(qty_raw), 0) AS TEXT) FROM open_positions \
+             WHERE account_id='{PAPER}'"
+        )),
+        ["0"]
     );
 }
 

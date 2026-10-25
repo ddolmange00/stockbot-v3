@@ -11,10 +11,11 @@
 //! guard already refuses a fill after its instant: its stamp then states no quantity). Until then
 //! the lot keeps its book, its stop and every protective rule.
 //!
-//! Ten seconds is two periods of the Toss account refresh (`ACCOUNT_REFRESH`, 5 s) and of KIS's
-//! daily-orders refresh (`DAILY_CCLD_REFRESH_NS`, 5 s): two answers that far apart are two reads
-//! of the broker, never one answer seen twice. In memory only: a restart starts over, which only
-//! waits longer.
+//! Ten seconds is two periods of the Toss account refresh (`ACCOUNT_REFRESH`, 5 s). Whatever a
+//! venue's cadence, the two answers are told apart by their own instants (`as_of_ns`), so one
+//! answer seen on many ticks is never two. In memory only: a restart starts over, and a pass that
+//! cannot judge the lot (its reads stale, its answer lapsed, a fill since) drops the first answer
+//! — either only waits longer.
 
 use std::collections::{BTreeMap, BTreeSet};
 
