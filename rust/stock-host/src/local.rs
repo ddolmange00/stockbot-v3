@@ -1134,9 +1134,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     booted_sha256: config.sha256().to_owned(),
                 });
             }
-            // The gate preview the observation recorder below keeps for the desk
-            // (`composition::gate_preview`, parity 5): never a decision; off when
-            // the file says `runner.gate_preview_every_s = 0`.
+            // The gate preview the candidates' day rows keep for the desk
+            // (`composition::gate_preview`, parity 5; FIX-1025 E9): never a decision;
+            // off when the file says `runner.gate_preview_every_s = 0`.
             runner.set_gate_preview(config.gate_preview()?);
             // The planning pass's selection (FIX-1021 A3, `runner.resting`).
             runner.set_resting_policy(config.resting_policy().clone());

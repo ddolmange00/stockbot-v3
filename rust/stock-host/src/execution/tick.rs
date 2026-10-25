@@ -19,7 +19,8 @@ use stock_position::arbitration::AllocationRecord;
 use stock_strategy::lifecycle::CandidateRecordWire;
 
 use stock_domain::sqlite::day_records::{
-    AccountDay, CandidateDay, CandidateNames, LotNote, StoredCandidateDay,
+    AccountDay, AlertEvent, CandidateDay, CandidateGate, CandidateNames, GateName, LotNote,
+    StoredCandidateDay,
 };
 
 use super::ExecutionPlan;
@@ -222,6 +223,23 @@ pub struct DayRecords {
     /// (FIX-1025 B10): a lot not closed, or without its `EXIT` note, keeps its row.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pruned: Vec<String>,
+    /// The gate preview's verdicts that moved (`candidate_day.gate_*`, FIX-1025 E9): written on
+    /// the candidate's day row, a slot without one writes nothing. Display only — never in the
+    /// tick's decision digest (`TickReport::commit_digest`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<CandidateGate>,
+    /// The §2 gate's verdicts on names that did not become candidates, each new or moved
+    /// (`candidate_day_gate`, E9).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gate_names: Vec<GateName>,
+    /// The runner's instants no other fact keeps — an arm, a scenario revision, the junk census
+    /// (`alert_event`, E10).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alerts: Vec<AlertEvent>,
+    /// At a market's close: the alert instants and name verdicts older than this go
+    /// (`day_records::prune_before`, the seven-day alert window).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prune_before_ns: Option<i64>,
 }
 
 impl DayRecords {
@@ -233,6 +251,10 @@ impl DayRecords {
             && self.lot_notes.is_empty()
             && self.account_days.is_empty()
             && self.pruned.is_empty()
+            && self.gates.is_empty()
+            && self.gate_names.is_empty()
+            && self.alerts.is_empty()
+            && self.prune_before_ns.is_none()
     }
 }
 

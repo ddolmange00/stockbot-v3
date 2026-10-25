@@ -334,3 +334,109 @@ fn a_closed_lot_row_goes_only_after_its_exit_note() {
     );
     assert_eq!(count(&world, "SELECT count(*) FROM position_state"), 1);
 }
+
+/// FIX-1025 E9 · E10 (the host's write): a tick's gate verdict lands on its candidate's day row
+/// (once — the same codes again write nothing), a name verdict and an alert instant are their own
+/// rows, a malformed display row is left out without refusing the tick, and the prune at a close
+/// takes what is past the alert window.
+#[test]
+fn a_tick_writes_the_gate_verdicts_and_alert_instants_and_never_refuses_for_them() {
+    use stock_domain::sqlite::day_records::{AlertEvent, CandidateGate, GateName, GateVerdict};
+    let mut world = World::new();
+    let verdict = |codes: &str, at_ns: i64| CandidateGate {
+        session: SESSION.into(),
+        market: "KR".into(),
+        symbol: "KRX:000100".into(),
+        strategy: STRATEGY.into(),
+        gate: GateVerdict {
+            verdict: "REFUSED".into(),
+            codes: codes.into(),
+            detail_json: format!(r#"{{"candidate_id":"c-1","at":{at_ns}}}"#),
+            at_ns,
+        },
+    };
+    let armed = |at_ns: i64| AlertEvent {
+        market: "KR".into(),
+        kind: "CANDIDATE_ARMED".into(),
+        subject: "c-1".into(),
+        symbol: Some("KRX:000100".into()),
+        session: SESSION.into(),
+        at_ns,
+        code: "S04_SWING_BREAKOUT".into(),
+        detail_json: "{}".into(),
+    };
+    commit(
+        &mut world,
+        DayRecords {
+            candidates: vec![card("KRX:000100", "A")],
+            gates: vec![verdict("GATE_4;RISK_LIMIT", 100)],
+            gate_names: vec![GateName {
+                session: SESSION.into(),
+                market: "KR".into(),
+                symbol: "KRX:000157".into(),
+                kind: "UNIVERSE_EXCLUDED".into(),
+                code: "BELOW_LIQUIDITY".into(),
+                detail: Some("BELOW_LIQUIDITY: turnover under the floor".into()),
+                strategy: Some("S04_SWING_BREAKOUT".into()),
+                at_ns: 100,
+            }],
+            alerts: vec![armed(100)],
+            ..DayRecords::default()
+        },
+    )
+    .expect("the display rows commit with the card");
+    let gate_sql = "SELECT count(*) FROM candidate_day WHERE symbol = 'KRX:000100' \
+                    AND gate_codes = 'GATE_4;RISK_LIMIT' AND gate_at_ns = 100";
+    assert_eq!(count(&world, gate_sql), 1);
+    assert_eq!(count(&world, "SELECT count(*) FROM candidate_day_gate"), 1);
+    assert_eq!(count(&world, "SELECT count(*) FROM alert_event"), 1);
+
+    // The same verdict, later, with other numbers: the row keeps the first.
+    commit(
+        &mut world,
+        DayRecords {
+            gates: vec![verdict("GATE_4;RISK_LIMIT", 200)],
+            alerts: vec![armed(100)],
+            ..DayRecords::default()
+        },
+    )
+    .expect("the repeat commits");
+    assert_eq!(count(&world, gate_sql), 1, "the same codes write nothing");
+    assert_eq!(count(&world, "SELECT count(*) FROM alert_event"), 1);
+
+    // A malformed display row is left out; the tick and its other rows go in.
+    commit(
+        &mut world,
+        DayRecords {
+            gates: vec![CandidateGate {
+                gate: GateVerdict {
+                    verdict: "MAYBE".into(),
+                    ..verdict("PASS", 300).gate
+                },
+                ..verdict("PASS", 300)
+            }],
+            alerts: vec![armed(300)],
+            ..DayRecords::default()
+        },
+    )
+    .expect("a malformed display row never refuses the tick");
+    assert_eq!(count(&world, gate_sql), 1, "the malformed verdict was left out");
+    assert_eq!(count(&world, "SELECT count(*) FROM alert_event"), 2);
+
+    // The close's prune: the instants before it go.
+    commit(
+        &mut world,
+        DayRecords {
+            prune_before_ns: Some(200),
+            ..DayRecords::default()
+        },
+    )
+    .expect("the prune commits");
+    assert_eq!(
+        count(&world, "SELECT count(*) FROM alert_event WHERE at_ns = 300"),
+        1
+    );
+    assert_eq!(count(&world, "SELECT count(*) FROM alert_event"), 1);
+    assert_eq!(count(&world, "SELECT count(*) FROM candidate_day_gate"), 0);
+    assert_eq!(count(&world, gate_sql), 1, "the card's verdict is the card's");
+}

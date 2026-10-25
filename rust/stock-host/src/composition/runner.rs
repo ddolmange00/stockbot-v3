@@ -1436,7 +1436,9 @@ pub struct TickReport {
     pub refusals: Vec<String>,
     /// The commit's receipt.
     pub receipt: Option<TickReceipt>,
-    /// sha256 of the tick's canonical JSON, committed or refused.
+    /// sha256 of the tick's canonical JSON, committed or refused — without the gate preview's
+    /// verdicts it carries (`DayRecords::gates`, display only), so it is the digest of what the
+    /// tick decided.
     pub commit_digest: Option<String>,
     /// The host refused the tick (`HostError::Contract`): nothing was written.
     pub refused: Option<&'static str>,
@@ -2311,6 +2313,10 @@ struct Gathered {
     /// What management said of its lots this tick (`ManageBatch::notes`, FIX-1025 B4), written
     /// with its commit (`lot_note`).
     lot_notes: Vec<super::manage::LotNoteDraft>,
+    /// The scan's instants no other fact keeps — an arm, a scenario revision (`alert_event`,
+    /// FIX-1025 E10) — written with its commit; a refused commit restores the scan, and they go
+    /// with it.
+    alerts: Vec<stock_domain::sqlite::day_records::AlertEvent>,
 }
 
 /// What became of a person's `NEW_ENTRY` at a deciding tick ([`Runner::place_entry`]).
@@ -3011,6 +3017,16 @@ fn stage_mark(
     Ok(())
 }
 
+/// The revision a scenario factory note's words name (` revision=<n>`), as written; empty when
+/// they name none.
+fn revision_number(detail: &str) -> String {
+    detail
+        .split_once(" revision=")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .unwrap_or_default()
+        .to_owned()
+}
+
 fn local_date(market: MarketId, at_ns: i64) -> NaiveDate {
     local_datetime(at_ns, market_tz(market)).date_naive()
 }
@@ -3550,7 +3566,7 @@ fn broker_free_cash(
 fn local_midnight_ns(market: MarketId, at_ns: i64) -> Option<i64> {
     use chrono::TimeZone as _;
     let tz = stock_data::calendar::market_tz(market);
-    let day = crate::runner_observations::local_date(market, at_ns);
+    let day = local_date(market, at_ns);
     tz.from_local_datetime(&day.and_hms_opt(0, 0, 0)?)
         .earliest()?
         .timestamp_nanos_opt()
@@ -5955,7 +5971,13 @@ impl Runner {
             stage_mark(clock, &mut stage_from, &mut report, "tick.decision_inputs")?;
             wall_mark(&mut wall, &mut report, "wall.tick.decision_inputs");
             match self.scan.on_timer(at, self.seq) {
-                Ok(outputs) => self.scan_outputs(outputs, &mut gathered, &mut drafts, &mut report),
+                Ok(outputs) => self.scan_outputs(
+                    outputs,
+                    at.decision_at_ns(),
+                    &mut gathered,
+                    &mut drafts,
+                    &mut report,
+                ),
                 Err(error) => report.refuse("scan.on_timer", error.code(), &error),
             }
             // FLOW-1018 §1-3: what the candidates' previews read of the views — noted before the
@@ -5966,7 +5988,13 @@ impl Runner {
             match self.scan.on_views(&decided, &self.bars, &mut seq, at) {
                 Ok(outputs) => {
                     self.seq = seq;
-                    self.scan_outputs(outputs, &mut gathered, &mut drafts, &mut report);
+                    self.scan_outputs(
+                        outputs,
+                        at.decision_at_ns(),
+                        &mut gathered,
+                        &mut drafts,
+                        &mut report,
+                    );
                 }
                 Err(error) => report.refuse("scan.on_views", error.code(), &error),
             }
@@ -6124,6 +6152,8 @@ impl Runner {
             .filter_map(|(market, _)| MarketId::from_code(market).ok())
             .collect();
         let pruned = self.notes.prunable(&closing);
+        // FIX-1025 E9: the §2 gate's verdicts of this tick on names that are no candidate.
+        self.note_gate_names(&report);
         let lot_notes = self.notes.notes(&gathered.lot_notes);
         let tick_notes = std::mem::take(&mut gathered.lot_notes);
         let account_days = self.account_days(host, now, &mut report);
@@ -6143,10 +6173,12 @@ impl Runner {
             || !gathered.human.is_empty()
             || !gathered.human_waits.is_empty()
             || !judge_view.is_empty()
+            || !gathered.alerts.is_empty()
             || self.day_book.is_pending();
         if needed {
             let (exits, entries) = (gathered.exits.len(), gathered.entries.len());
             let latencies = self.entry_latency_drafts(&gathered.entries, now.unix_ns);
+            let alerts = std::mem::take(&mut gathered.alerts);
             let mut commit = self.commit_of(
                 tick_seq,
                 (candidates.clone(), positions.clone()),
@@ -6157,7 +6189,16 @@ impl Runner {
             commit.day.lot_notes = lot_notes;
             commit.day.account_days = account_days.clone();
             commit.day.pruned = pruned.clone();
+            commit.day.alerts.extend(alerts);
+            // FIX-1025 E10: at a market's close the alert window's oldest rows go.
+            commit.day.prune_before_ns = (!closing.is_empty()).then(|| {
+                now.unix_ns
+                    .saturating_sub(stock_domain::sqlite::day_records::ALERT_KEEP_NS)
+            });
+            // The digest is the decision's: the preview's verdicts are display (TickReport).
+            let gates = std::mem::take(&mut commit.day.gates);
             report.commit_digest = Some(digest(&serde_json::to_vec(&commit)?));
+            commit.day.gates = gates;
             report.cancels = commit.cancels.len();
             report.commit_rows = [
                 ("candidates", commit.candidates.len()),
@@ -6176,6 +6217,9 @@ impl Runner {
                 ("lot_notes", commit.day.lot_notes.len()),
                 ("account_days", commit.day.account_days.len()),
                 ("pruned", commit.day.pruned.len()),
+                ("day_gates", commit.day.gates.len()),
+                ("gate_names", commit.day.gate_names.len()),
+                ("alerts", commit.day.alerts.len()),
             ]
             .into_iter()
             .filter(|(_, rows)| *rows > 0)
@@ -6269,6 +6313,7 @@ impl Runner {
         // G2 strategy audit M11: the junk filter's day census and the health it moved.
         let judged = std::mem::take(&mut report.junk_judged);
         report.junk_health = self.fold_junk_census(judged);
+        self.note_junk_census(&report.junk_health, at.decision_at_ns());
         stage_mark(clock, &mut stage_from, &mut report, "tick.commit")?;
         wall_mark(&mut wall, &mut report, "wall.tick.commit");
         // ⑧½ the gate preview (`gate_preview.rs`): after the commit, which
@@ -6276,7 +6321,10 @@ impl Runner {
         if let Some(accounts) = preview
             && report.refused.is_none()
         {
-            report.gate_preview = Some(self.preview_gates(&views, &accounts, at));
+            let previews = self.preview_gates(&views, &accounts, at);
+            // FIX-1025 E9: each verdict that moved goes on its candidate's day row.
+            self.note_gate_previews(&previews);
+            report.gate_preview = Some(previews);
             stage_mark(clock, &mut stage_from, &mut report, "tick.preview")?;
             wall_mark(&mut wall, &mut report, "wall.tick.preview");
         }
@@ -10068,6 +10116,134 @@ impl Runner {
         self.scan.set_parked(parked);
     }
 
+    /// One alert instant of `candidate` (`alert_event`, FIX-1025 E10): `None` when the runner places
+    /// the candidate's instrument in no market (it trades nowhere — the scan's refusal says so).
+    fn alert_event(
+        &self,
+        kind: &str,
+        candidate: &CandidateId,
+        at_ns: i64,
+        code: String,
+        detail: serde_json::Value,
+    ) -> Option<stock_domain::sqlite::day_records::AlertEvent> {
+        let market = *self.markets.get(candidate.instrument_id())?;
+        Some(stock_domain::sqlite::day_records::AlertEvent {
+            market: market.code().to_owned(),
+            kind: kind.to_owned(),
+            subject: candidate.as_str().to_owned(),
+            symbol: Some(candidate.instrument_id().to_owned()),
+            session: local_date(market, at_ns).format("%Y-%m-%d").to_string(),
+            at_ns,
+            code,
+            detail_json: detail.to_string(),
+        })
+    }
+
+    /// FIX-1025 E9: the §2 gates' verdicts of `report`'s tick on the names that became no
+    /// candidate — a discovery excluded, a lane skipped for its `STRUCTURE.SETUPS` fact — into the
+    /// day's records (`candidate_day_gate`), each once per code.
+    fn note_gate_names(&mut self, report: &TickReport) {
+        use stock_domain::sqlite::day_records::GateName;
+        let at_ns = report.now.unix_ns;
+        for excluded in &report.universe_excluded {
+            let Some(market) = self.markets.get(&excluded.instrument).copied() else {
+                continue;
+            };
+            self.day_book.note_gate_name(GateName {
+                session: excluded.session.format("%Y-%m-%d").to_string(),
+                market: market.code().to_owned(),
+                symbol: excluded.instrument.clone(),
+                kind: "UNIVERSE_EXCLUDED".to_owned(),
+                code: excluded.code.to_owned(),
+                detail: Some(excluded.detail.clone()),
+                strategy: Some(excluded.strategy.clone()),
+                at_ns,
+            });
+        }
+        for skipped in &report.setups_not_healthy {
+            self.day_book.note_gate_name(GateName {
+                session: skipped.session.format("%Y-%m-%d").to_string(),
+                market: skipped.market.code().to_owned(),
+                symbol: skipped.instrument.clone(),
+                kind: "SETUPS_NOT_HEALTHY".to_owned(),
+                code: skipped.quality.code().to_owned(),
+                detail: Some(skipped.detail.clone()),
+                strategy: None,
+                at_ns,
+            });
+        }
+    }
+
+    /// FIX-1025 E10: each market's junk census that moved, its session's one alert row (the
+    /// counts the desk's data health and alert centre show).
+    fn note_junk_census(&mut self, moved: &[super::junk_filter::JunkHealth], at_ns: i64) {
+        for health in moved {
+            let session = health.session.format("%Y-%m-%d").to_string();
+            let causes: serde_json::Map<String, serde_json::Value> = health
+                .causes
+                .iter()
+                .map(|(cause, n)| ((*cause).to_owned(), serde_json::Value::from(*n)))
+                .collect();
+            self.day_book
+                .note_census(stock_domain::sqlite::day_records::AlertEvent {
+                    market: health.market.code().to_owned(),
+                    kind: stock_domain::sqlite::day_records::ALERT_CENSUS_KIND.to_owned(),
+                    subject: format!("{}:{session}", health.market.code()),
+                    symbol: None,
+                    session,
+                    at_ns,
+                    code: health.state.to_owned(),
+                    detail_json: serde_json::json!({
+                        "judged": health.judged,
+                        "junk": health.junk,
+                        "pass": health.pass,
+                        "pass_partial": health.pass_partial,
+                        "unjudged": health.unjudged,
+                        "unjudged_ppm": health.unjudged_ppm,
+                        "causes": causes,
+                    })
+                    .to_string(),
+                });
+        }
+    }
+
+    /// FIX-1025 E9: the gate preview's verdicts into their candidates' day rows — the verdict's
+    /// codes, its words and numbers with the candidate and the account, at its instant — each
+    /// stated when its codes move ([`super::day_book::DayBook::note_gate`]).
+    fn note_gate_previews(&mut self, previews: &[GatePreview]) {
+        use stock_domain::sqlite::day_records::{CandidateGate, GateVerdict};
+        for preview in previews {
+            let Ok(session) =
+                session_of(self.composition.boot.calendar(preview.market), preview.at_ns)
+            else {
+                continue;
+            };
+            let id = &preview.candidate_id;
+            let mut detail = preview.detail();
+            if let Some(map) = detail.as_object_mut() {
+                map.insert("candidate_id".to_owned(), id.as_str().into());
+                map.insert("account".to_owned(), preview.account_id.clone().into());
+            }
+            let verdict = match &preview.outcome {
+                PreviewOutcome::Passes(_) => "PASS",
+                PreviewOutcome::Refused { .. } => "REFUSED",
+                PreviewOutcome::NotPreviewed { .. } => "NOT_PREVIEWED",
+            };
+            self.day_book.note_gate(CandidateGate {
+                session: session.date.format("%Y-%m-%d").to_string(),
+                market: preview.market.code().to_owned(),
+                symbol: id.instrument_id().to_owned(),
+                strategy: format!("{}@{}", id.strategy_id(), id.strategy_version()),
+                gate: GateVerdict {
+                    verdict: verdict.to_owned(),
+                    codes: preview.code(),
+                    detail_json: detail.to_string(),
+                    at_ns: preview.at_ns,
+                },
+            });
+        }
+    }
+
     /// FIX-1025 B6: the cards the planner judged a tick's drafts on (`PlanBatch::cards`,
     /// `StarterBatch::cards`) into the day's records — a candidate whose scenario formed and
     /// triggered in one tick was never a ready candidate a list preview graded
@@ -11843,7 +12019,9 @@ impl Runner {
     ) {
         for (signal, strategy) in injected.signals {
             match self.scan.on_signal(signal, &strategy) {
-                Ok(outputs) => self.scan_outputs(outputs, gathered, drafts, report),
+                Ok(outputs) => {
+                    self.scan_outputs(outputs, at.decision_at_ns(), gathered, drafts, report);
+                }
                 Err(error) => report.refuse("scan.on_signal", error.code(), &error),
             }
         }
@@ -11881,15 +12059,29 @@ impl Runner {
         for (candidate, facts, revise_at) in injected.scenario_revisions {
             match self.scan.on_scenario_revision(&candidate, facts, revise_at) {
                 Ok(super::scan::ScenarioAttach::Attached(_)) => {
-                    report.scenario_notes.extend(
-                        injected
-                            .scenario_notes
-                            .iter()
-                            .filter(|note| {
-                                note.candidate == candidate && note.detail.contains(" revision=")
-                            })
-                            .cloned(),
-                    );
+                    let revised: Vec<_> = injected
+                        .scenario_notes
+                        .iter()
+                        .filter(|note| {
+                            note.candidate == candidate && note.detail.contains(" revision=")
+                        })
+                        .cloned()
+                        .collect();
+                    // FIX-1025 E10: the revision's instant, an alert row (the scenario history
+                    // keeps no instant).
+                    for note in &revised {
+                        let revision = revision_number(&note.detail);
+                        if let Some(event) = self.alert_event(
+                            "SCENARIO_REVISED",
+                            &candidate,
+                            revise_at.decision_at_ns(),
+                            note.code.to_owned(),
+                            serde_json::json!({"revision": revision, "words": note.detail}),
+                        ) {
+                            gathered.alerts.push(event);
+                        }
+                    }
+                    report.scenario_notes.extend(revised);
                 }
                 Ok(_) => {}
                 Err(error) => report.refuse("scan.on_scenario_revision", error.code(), &error),
@@ -11916,18 +12108,21 @@ impl Runner {
                         why,
                         evidence_refs,
                     };
-                    self.scan_outputs(vec![closed], gathered, drafts, report);
+                    self.scan_outputs(vec![closed], at.decision_at_ns(), gathered, drafts, report);
                 }
-                Ok(output) => self.scan_outputs(vec![output], gathered, drafts, report),
+                Ok(output) => {
+                    self.scan_outputs(vec![output], at.decision_at_ns(), gathered, drafts, report);
+                }
                 Err(error) => report.refuse("scan.close_candidate", error.code(), &error),
             }
         }
     }
 
-    /// Sorts the scan's outputs into the tick.
+    /// Sorts the scan's outputs of the tick at `at_ns` into the tick.
     fn scan_outputs(
         &self,
         outputs: Vec<ScanOutput>,
+        at_ns: i64,
         gathered: &mut Gathered,
         drafts: &mut Vec<EntryIntentDraft>,
         report: &mut TickReport,
@@ -11936,7 +12131,8 @@ impl Runner {
         for output in outputs {
             match output {
                 ScanOutput::NoTrade(row) => gathered.no_trades.push(self.with_lane_cause(*row)),
-                // No decision tape is kept (generation 29): an armed candidate is the scan's.
+                // No decision tape is kept (generation 29): the arm's instant is an alert row
+                // (FIX-1025 E10) — the entry's WATCH → ARMED, its promotion onto today's list.
                 ScanOutput::Armed { candidate_id, .. } => {
                     if self.account_of_candidate(&candidate_id).is_none() {
                         report.refuse(
@@ -11944,6 +12140,20 @@ impl Runner {
                             "NO_ACCOUNT",
                             format!("no account trades {candidate_id}'s market"),
                         );
+                    } else if let Some(event) = self.alert_event(
+                        "CANDIDATE_ARMED",
+                        &candidate_id,
+                        at_ns,
+                        candidate_id.strategy_id().to_owned(),
+                        serde_json::json!({
+                            "strategy": format!(
+                                "{}@{}",
+                                candidate_id.strategy_id(),
+                                candidate_id.strategy_version()
+                            ),
+                        }),
+                    ) {
+                        gathered.alerts.push(event);
                     }
                 }
                 // §4-1 SCENARIO_WEAKENED: a report, never a close.
@@ -14433,7 +14643,7 @@ impl Runner {
                     }
                 },
                 None => {
-                    let day = crate::runner_observations::local_date(market, balance.as_of_ns);
+                    let day = local_date(market, balance.as_of_ns);
                     refusals.insert(
                         format!("{account}:fees"),
                         (
