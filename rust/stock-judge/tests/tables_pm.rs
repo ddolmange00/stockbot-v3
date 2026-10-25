@@ -636,7 +636,7 @@ fn a_pinned_lot_adds_on_a_confirmed_pullback_low_in_a_held_trend() {
             ("pullback_add_sized", pattern(all)),
             // The older rows' trigger and guard, all held: only the pin decides which reads them.
             ("pb_add_pullback_high_break", pattern(all)),
-                        ("pullback_high_broken", pattern(all)),
+            ("pullback_high_broken", pattern(all)),
             ("tp1_guard_or_waived", pattern(all)),
             ("pullback_since_last_add_or_tp1", pattern(all)),
             ("overheat_known", pattern(all)),

@@ -59,8 +59,7 @@ use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
     HoldReason, InstrumentGates, LEG_OUT_OF_RESERVE_REACH, LadderOrigin, ManageBatch, ManageGates,
     ManageOutput, ManageRuntime, Mark, PLAN_UNFUNDED, PlanFunding, QuoteState, StarterPlan,
-    StopRaiseOutcome,
-    StopRaiseRequest, VI_RESUME_HOLD_NS, ViState, ViUnknown,
+    StopRaiseOutcome, StopRaiseRequest, VI_RESUME_HOLD_NS, ViState, ViUnknown,
 };
 use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{

@@ -876,13 +876,19 @@ fn the_fix_1025_versions_pin_the_v2_ladder_and_its_stop() {
             } => *tranche_policy_ref = policy::X_MODEL_TRANCHE_V2.to_owned(),
             other => panic!("{name}: a risk-based package, not {other:?}"),
         }
-        assert_eq!(ir.capital_policy, capital, "{name}: only the tranche pin moves");
+        assert_eq!(
+            ir.capital_policy, capital,
+            "{name}: only the tranche pin moves"
+        );
 
         let mut text = position_policy_params(was)
             .expect("the predecessor's position policy")
             .canonical_text();
         let mut swaps = vec![
-            (";hard_stop_cushion_atr=500000;", ";hard_stop_cushion_atr=250000;"),
+            (
+                ";hard_stop_cushion_atr=500000;",
+                ";hard_stop_cushion_atr=250000;",
+            ),
             (";stop_width_cap_pct=80000;", ";stop_width_cap_pct=200000;"),
         ];
         if text.contains(";ladder_profile_pairs=") {
@@ -896,7 +902,11 @@ fn the_fix_1025_versions_pin_the_v2_ladder_and_its_stop() {
             ));
         }
         for (from, to) in swaps {
-            assert_eq!(text.matches(from).count(), 1, "{id}@{old}: {from} in {text}");
+            assert_eq!(
+                text.matches(from).count(),
+                1,
+                "{id}@{old}: {from} in {text}"
+            );
             text = text.replace(from, to);
         }
         assert_eq!(
@@ -922,7 +932,10 @@ fn the_fix_1025_versions_pin_the_v2_ladder_and_its_stop() {
                 requirement.warmup_bars = 16;
             }
         }
-        assert_eq!(ir.data_contract, contract, "{name}: only the W1 warmup moves");
+        assert_eq!(
+            ir.data_contract, contract,
+            "{name}: only the W1 warmup moves"
+        );
 
         let factory_v2 = was
             .scenario
@@ -941,7 +954,10 @@ fn the_fix_1025_versions_pin_the_v2_ladder_and_its_stop() {
         assert_eq!(ir.discovery, was.discovery, "{name}");
         assert_eq!(ir.entry, was.entry, "{name}");
         assert_eq!(ir.exit_policy, was.exit_policy, "{name}");
-        assert_eq!(ir.execution_requirements, was.execution_requirements, "{name}");
+        assert_eq!(
+            ir.execution_requirements, was.execution_requirements,
+            "{name}"
+        );
         assert_eq!(ir.validation_contract, was.validation_contract, "{name}");
     }
 }

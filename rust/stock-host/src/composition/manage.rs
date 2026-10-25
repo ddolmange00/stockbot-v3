@@ -4853,7 +4853,6 @@ fn reserve_claim(lot: &ManagedLot, reach_floor: Option<i64>) -> Option<(i64, i64
     Some((held, waiting))
 }
 
-
 /// A planned rung's claim: `planned qty × planned price`, account money raw (the conditional
 /// claim's own measure, saturating).
 fn rung_claim(rung: &LadderRung) -> i64 {

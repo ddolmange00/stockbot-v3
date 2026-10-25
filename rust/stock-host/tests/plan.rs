@@ -2990,7 +2990,13 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
     assert!(starts.allocation.is_none());
     let allocation = plans.allocation.as_ref().expect("the tick's allocation");
     assert_eq!(allocation.record.grants.len(), 2);
-    assert!(allocation.record.grants.iter().all(|grant| grant.is_granted()));
+    assert!(
+        allocation
+            .record
+            .grants
+            .iter()
+            .all(|grant| grant.is_granted())
+    );
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
 
     // The trigger's entry key the earlier: the trigger takes its 638 757, and the 5 000 left is

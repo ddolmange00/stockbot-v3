@@ -3075,7 +3075,10 @@ fn fit_in_order(
                     continue;
                 }
                 let result = &mut starters[position].1;
-                (&mut result.sized, Some((&mut result.starter, &mut result.conditional_claim)))
+                (
+                    &mut result.sized,
+                    Some((&mut result.starter, &mut result.conditional_claim)),
+                )
             }
         };
         let mut plan = match &starter {
@@ -3104,7 +3107,9 @@ fn fit_in_order(
                 // Not one share and no holder above: the arbitration's own cash denial, on the
                 // allocation's record — it takes none of the room.
                 sized.evidence.push(("plan_fits_cash".into(), 0, 0));
-                sized.evidence.push(("cash_for_entry".into(), fit.max(0), scale));
+                sized
+                    .evidence
+                    .push(("cash_for_entry".into(), fit.max(0), scale));
                 kept.push((side, entry));
                 continue;
             }
@@ -3138,7 +3143,9 @@ fn fit_in_order(
         sized
             .evidence
             .push(("plan_fits_cash".into(), i128::from(fits), 0));
-        sized.evidence.push(("cash_for_entry".into(), fit.max(0), scale));
+        sized
+            .evidence
+            .push(("cash_for_entry".into(), fit.max(0), scale));
         room = room.saturating_sub(requested);
         if best.is_none() {
             best = Some(entry.draft.candidate_id.clone());
