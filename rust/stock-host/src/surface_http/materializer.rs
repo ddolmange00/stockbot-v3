@@ -789,6 +789,8 @@ pub struct Materializer {
     macro_lists: macro_panel::Lists,
     /// The macro panel's KOSPI200 option chain reader (DESK-1018 §5.6, `options_chain.v1`).
     k200_options: super::options_chain::K200Options,
+    /// The event radar's KR DART list reader (F25 BRIEF-BE, `dart_filings.v1`).
+    kr_filings: super::brief_filings::KrFilings,
 }
 
 /// What the materializer remembers of the map sweep between ticks.
@@ -835,6 +837,7 @@ impl Materializer {
             sweep: SweepState::default(),
             macro_lists: macro_panel::Lists::new(root),
             k200_options: super::options_chain::K200Options::new(root),
+            kr_filings: super::brief_filings::KrFilings::new(root),
         }
     }
 
@@ -1048,12 +1051,17 @@ impl Materializer {
         // the break verification counts the data model reads (one reader, one parse).
         self.system.poll(now_us);
         let break_counts = system_ext::break_verification_brief(&self.system);
+        if steady_due {
+            // A month's partition is decoded again only when its generation moved.
+            self.kr_filings.refresh(now_us);
+        }
         let mut readings = None;
         let (mut built, onsets) = {
             let ctx = Context::with_memory(&self.importer, &OsProcessQuery, now_us, &self.onsets);
             let view = View::new(&ctx, &self.names)
                 .with_semantic(&semantic)
-                .with_break_verification(&break_counts);
+                .with_break_verification(&break_counts)
+                .with_kr_filings(&self.kr_filings);
             let calendar = if steady_due {
                 let (calendar, read) = super::calendar_lists::calendar(
                     &view,

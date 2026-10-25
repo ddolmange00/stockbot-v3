@@ -210,6 +210,8 @@ pub struct View<'a> {
     /// The break verification counts (`system_ext::break_verification_brief`), when the
     /// caller joins them.
     break_verification: Option<&'a Value>,
+    /// The KR market-wide DART list ([`super::brief_filings`]), when the caller joins it.
+    kr_filings: Option<&'a super::brief_filings::KrFilings>,
 }
 
 impl<'a> View<'a> {
@@ -222,7 +224,16 @@ impl<'a> View<'a> {
             today_kst: kst_date(ctx.now_us),
             semantic: None,
             break_verification: None,
+            kr_filings: None,
         }
+    }
+
+    /// The same view joining the KR DART list onto the event radar (`DISCLOSURE` items and the
+    /// `sources.kr_disclosures` line, [`super::brief_filings`]). Without it the radar keeps the
+    /// ownership-only contract.
+    pub fn with_kr_filings(mut self, filings: &'a super::brief_filings::KrFilings) -> View<'a> {
+        self.kr_filings = Some(filings);
+        self
     }
 
     /// The same view carrying the US break verification counts in the header's
@@ -2432,6 +2443,14 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
         ownership_states.push((market.source_name, market.state));
         items.extend(market.rows);
     }
+    // The KR market-wide DART list's event filings (F25 BRIEF-BE, `super::brief_filings`): back
+    // on the radar since the retired watchlist collector's left (c408342e1), with the list's own
+    // state line so an empty list says why.
+    let kr_filings = view.kr_filings.map(|filings| {
+        let (rows, state) = filings.feed(view.ctx.now_us.saturating_mul(1_000));
+        items.extend(rows.iter().map(|filed| kr_disclosure_item(view, filed)));
+        (state, filings.file())
+    });
 
     // Newest first, then type and id for a stable order; an item with no
     // time at all last.
@@ -2462,6 +2481,10 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
     });
     for (name, state) in ownership_states {
         sources[name] = state;
+    }
+    if let Some((state, list_file)) = kr_filings {
+        sources[super::brief_filings::SOURCE_NAME] = state;
+        files.push(list_file);
     }
     let mut data = json!({
         "today_kst": today,
@@ -2636,6 +2659,97 @@ fn reason_news(item: &mut Value, row: &Map<String, Value>, us: bool) {
         ),
         _ => column_blank(key, feed),
     });
+}
+
+/// A KR DART filing of the market-wide list ([`super::brief_filings`]) as a `DISCLOSURE` item:
+/// receipt day only (no instant), the company from the name dictionary (else DART's name), the
+/// kind and kernel category as its classification, the kernel's risk level as its importance
+/// ([`super::brief_filings::importance_of`]) and its severity sign as 호재 · 악재 · 중립.
+fn kr_disclosure_item(view: &View<'_>, filed: &super::brief_filings::KrFiled) -> Item {
+    let mut reasons = Reasons::default();
+    let date = filed.day.to_string();
+    let id = format!("DISC:KR:{}", filed.receipt);
+    let producer = filed.corp_name.clone().map(Value::String);
+    let (entry, reason) = view.symbol(Some("KR"), &filed.symbol, producer.as_ref());
+    reasons.extend(reason);
+    let importance = super::brief_filings::importance_of(filed.risk_level).map(str::to_string);
+    let tone = stock_analysis::news_tone::Tone::of_severity(filed.severity);
+    let order = sort_key(&Value::Null, &Value::Null, Some(&date));
+    let mut item = json!({
+        "id": id,
+        "type": "DISCLOSURE",
+        "market": "KR",
+        "at": null,
+        "seen_at": rfc3339_micros(filed.available_at_ns.div_euclid(1_000)),
+        "date": date,
+        "filed_date": date,
+        "title": filed.title,
+        "source": {"name": "DART", "url": filed.url()},
+        "importance": importance,
+        "classification": {
+            "category_label": filed.kind_label,
+            "form_label": filed.category_label,
+            "risk_level": filed.risk_level,
+        },
+        "symbols": [entry],
+        "interpretation": {
+            "what": filed.summary,
+            "key_changes": null,
+            "meaning": null,
+            "direction_risk": null,
+            "status": null,
+            "document_status": null,
+            "blank_reason": "목록 제목만 — 원문 해석은 종목분석 공시 탭(원문 추출 · 요약)",
+        },
+        "tone": tone.code(),
+        "tone_terms": [],
+        "provider_text": null,
+        "reaction": null,
+        "blank_reason": reasons.value(),
+    });
+    const LIST: &str = "dart_filings.v1 (국장 공시 목록)";
+    if let Some(interpretation) = item.get_mut("interpretation") {
+        blank::reason_nulls(interpretation, |key| match key {
+            "key_changes" | "meaning" | "document_status" => blank::not_applicable(
+                "브리핑 공시 목록은 제목만 — 원문 추출 · 요약은 종목분석 공시 탭",
+            ),
+            "direction_risk" => blank::not_applicable(
+                "방향은 호재 · 악재 칸(공시 커널 심각도 부호) — 따로 판단하지 않음",
+            ),
+            _ => not_carried("공시 목록 행 — 해석 생성 상태"),
+        });
+    }
+    blank::reason_nulls(&mut item, |key| match key {
+        "at" => {
+            blank::not_applicable("DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)")
+        }
+        "seen_at" => column_blank("available_at_ns", LIST),
+        "importance" => blank::not_applicable(
+            "공시 커널 위험 등급이 정보 수준 — 중요도를 매기지 않음(호재 · 촉매 공시는 호재 · 악재 칸이 말함)",
+        ),
+        "provider_text" => not_carried("공시 — 공급자 요약문"),
+        "reaction" => blank::not_applicable(
+            "공시 — 시장 반응 판정 대상 아님(반응 판정은 인물 원문의 통화정책·연준 분류만)",
+        ),
+        _ => column_blank(key, LIST),
+    });
+    let mut importance = importance;
+    if let Some(overlay) = view.semantic {
+        if let Some(level) =
+            semantic::apply_disclosure(&mut item, overlay.disclosure("KR", &filed.receipt))
+        {
+            importance = Some(level);
+        }
+        semantic::cap_facts(&mut item, semantic::LIST_FACTS);
+    }
+    Item {
+        sort_key: order,
+        id,
+        kind: "DISCLOSURE",
+        date: Some(filed.day.to_string()),
+        importance,
+        row: item,
+    }
 }
 
 /// A headline's 호재 · 악재 · 중립 and the terms that decided it — `stock_analysis::news_tone::classify`,

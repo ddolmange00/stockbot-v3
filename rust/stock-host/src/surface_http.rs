@@ -48,6 +48,7 @@ pub mod analysis_request;
 pub mod atlas;
 pub mod blank;
 pub mod blocking;
+pub mod brief_filings;
 pub mod briefing;
 pub mod calendar_lists;
 pub mod command;
