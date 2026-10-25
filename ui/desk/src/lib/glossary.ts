@@ -641,6 +641,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     FOREIGN_BUY: '외국인 매수 우위',
     MIXED: '혼조',
     neutral: '중립',
+    // 시장 맥락 보드 상태(market_regime.compute_kr_flow_state — 외국인 순매수 수량 20일 z ±1).
+    foreign_accum: '외국인 매집',
+    foreign_distrib: '외국인 분산',
   },
   freshness: {
     fresh: '최신',

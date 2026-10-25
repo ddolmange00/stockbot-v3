@@ -15,6 +15,8 @@ import {
   flowCum,
   jsonText,
   krw100m,
+  krwMillion,
+  kshares,
   monthDates,
   monthGrid,
   outsideDays,
@@ -219,18 +221,24 @@ describe('캘린더 행 문구 — 받은 값 그대로(환산 없음)', () => {
 });
 
 describe('표시 형식', () => {
-  it('원 → 억 표기(값은 그대로)', () => {
-    expect(krw100m(123_450_000_000)).toBe('+1,234.5억');
-    expect(krw100m(-5_000_000_000)).toBe('−50억');
+  it('원 → 억·조 표기(값은 그대로): 1조 이상 소수 둘째 · 1억 이상 억 반올림 · 1억 미만 소수 둘째(−0억 없음)', () => {
+    // 2026-10-23 KOSPI 실값(백만원 → 원): 외국인 하루 −971,662 · 20일 −27,137,909 · 기관 +867,704 · 개인 +32,302.
+    expect(krw100m(-971_662e6)).toBe('−9,717억');
+    expect(krw100m(-27_137_909e6)).toBe('−27.14조');
+    expect(krw100m(867_704e6)).toBe('+8,677억');
+    expect(krw100m(32_302e6)).toBe('+323억');
+    expect(krw100m(123_450_000_000)).toBe('+1,235억');
+    expect(krw100m(-25e6)).toBe('−0.25억');
+    expect(krw100m(-1e5)).toBe('0억');
     expect(krw100m(0)).toBe('0억');
+    expect(krwMillion(-41_302)).toBe('−413억');
+    expect(kshares(-16_318)).toBe('−16,318천주');
   });
 
-  it('검증된 주식 수(SHARES) = 만·억 단위로 줄임 · 만 미만은 그대로(정확한 값은 exact) · 검증 전·단위 없음 = 숫자 그대로', () => {
-    expect(flowCum(-9_999, 'SHARES', true)).toEqual({ text: '−9,999주', exact: '−9,999주', state: 'ok' });
-    expect(flowCum(10_000, 'SHARES', true).text).toBe('+1.0만주');
-    expect(flowCum(-123_456_789, 'SHARES', true)).toEqual({ text: '−1.2억주', exact: '−123,456,789주', state: 'ok' });
-    expect(flowCum(-123_456_789, 'SHARES', false)).toEqual({ text: '−123,456,789', exact: '−123,456,789', state: 'unverified' });
-    expect(flowCum(-123_456_789, 'SHARES', null).state).toBe('unverified');
+  it('금액 합 = 검증된 KRW 만 억 표기 · 검증 전·다른 단위 = 숫자 그대로', () => {
+    expect(flowCum(-712_046e6, 'KRW', true)).toEqual({ text: '−7,120억', exact: '−712,046,000,000원', state: 'ok' });
+    expect(flowCum(-712_046e6, 'KRW', false)).toEqual({ text: '−712,046,000,000', exact: '−712,046,000,000', state: 'unverified' });
+    expect(flowCum(-123_456_789, 'SHARES', true).state).toBe('unknown');
     expect(flowCum(0, null, null)).toEqual({ text: '0', exact: '0', state: 'unknown' });
   });
 
