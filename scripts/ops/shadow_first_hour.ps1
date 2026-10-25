@@ -377,6 +377,38 @@ $v5 = if ((Count-Proc 'stock-stream.exe') -ne 1 -or (Count-Proc 'stock-broker-vi
       else { $PASS }
 Add-Row '5' '프로세스' $v5 $m5 'stock-stream 1 · stock-broker-view 1 · 저장소 .venv python 0 (h 뒤 stockctl·runtime·execd 1)'
 
+# ── 5b. 실거래(토스) 집행 ─────────────────────────────────────────────────────
+# 정민님 2026-10-25: 토스 계좌의 국장·미장(KR-LIVE-1·US-LIVE-1)을 같은 사용자 실거래로 연결(deploy.toml live_same_principal).
+# 실거래 집행(stock-execd-live.exe)은 stockctl 의 자식으로 뜨고(예약 작업 없음), 계좌마다 켜기 전에는 OFF 다.
+# 읽는 것: shadow_config.json 의 live, state\live-execd\live_venue_status.json, 프로세스 수, 옛 실거래 예약 작업의 상태.
+$shadowDoc = Read-Json $ShadowConfig
+$liveDecl = @(if ($shadowDoc -and $shadowDoc.PSObject.Properties['live']) { @($shadowDoc.live) | Where-Object { $_ } })
+$liveFile = Join-Path $State 'live-execd\live_venue_status.json'
+$liveDoc = Read-Json $liveFile
+$liveVenues = @(if ($liveDoc) { @($liveDoc.venues) | Where-Object { $_ } })
+$liveTask = Get-ScheduledTask -TaskPath '\STOCK\' -TaskName 'STOCK Live execd' -ErrorAction SilentlyContinue
+$liveTaskOn = $liveTask -and [string]$liveTask.State -ne 'Disabled'
+$sameUser = @($liveDecl | Where-Object { $_.PSObject.Properties['same_principal'] -and $_.same_principal }).Count -gt 0
+$liveText = if ($liveVenues.Count) {
+    ($liveVenues | ForEach-Object {
+        $caps = $_.caps
+        $capText = if ($caps -and $null -ne $caps.per_order_raw) { '1회 상한 raw {0} · 하루 상한 raw {1}' -f $caps.per_order_raw, $caps.daily_raw }
+                   elseif ($caps -and $caps.refused_code) { '상한 못 셈 ' + $caps.refused_code } else { '상한 없음' }
+        '{0} {1} {2} 켜기 {3} · {4}' -f $_.account_id, $_.state, $_.reason_code, $_.approval, $capText
+    }) -join ' / '
+} elseif (Json-Unread $liveFile) { Json-Unread $liveFile } else { '상태 파일 없음' }
+$m5b = '선언 {0}개{1} · stock-execd-live {2} · 예약 작업 {3} · {4}' -f $liveDecl.Count,
+    $(if ($sameUser) { '(같은 사용자)' } else { '' }), (Count-Proc 'stock-execd-live.exe'),
+    $(if ($liveTask) { [string]$liveTask.State } else { '없음' }), $liveText
+$v5b = if ($liveDecl.Count -eq 0) { $PASS }
+       elseif ($sameUser -and $liveTaskOn) { $FAIL }
+       elseif (-not $started) { $DOWN }
+       elseif ((Count-Proc 'stock-execd-live.exe') -ne 1) { $FAIL }
+       elseif ($liveVenues.Count -eq 0) { $UNKNOWN }
+       elseif (@($liveVenues | Where-Object { $_.state -ne 'ENABLED' }).Count -gt 0) { $FAIL }
+       else { $PASS }
+Add-Row '5b' '실거래(토스) 집행' $v5b $m5b '선언 없으면 합격 · 선언 있으면 h 뒤 stock-execd-live 1 · 같은 사용자면 옛 예약 작업 없음 또는 사용 안 함 · 계좌마다 ENABLED(켜기는 OFF 가 기본 — 켜기는 데스크에서 정민님이) · DISABLED 면 그 사유 코드가 불합격 사유'
+
 # ── 6·7·11 share sla.json ───────────────────────────────────────────────────
 
 $slaPath = Join-Path $State 'health\sla.json'
