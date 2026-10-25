@@ -404,6 +404,7 @@ fn a_broker_accounts_stamps_carry_the_balance_holding_only_when_settled() {
                 account_totals: std::collections::BTreeMap::new(),
                 holdings,
                 active_after,
+                orders_read: None,
             }),
             reads: Some(stock_host::execution::BrokerReadStatus::new(
                 Some(as_of),

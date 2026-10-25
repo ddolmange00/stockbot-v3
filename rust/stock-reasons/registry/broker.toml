@@ -206,6 +206,36 @@ measure = ["pm_events", "ops_alert"]
 family = "truth"
 
 [[reason]]
+code = "BROKER_RESTATE_REFUSED"
+ko = "증권사 보유 수량 · 매입금액 · 수수료 · 주문가능 현금으로 장부를 맞추지 못함 — 장부는 그대로, 다음 잔고 답에서 다시 판단"
+detail = "증권사 잔고가 말하는 보유 수량 · 매입금액, 그날 수수료 합계, 주문가능 현금을 장부로 삼는데, 장부가 받지 못했다(체결 대조 대기 중, 걸린 매도가 증권사 보유보다 많음, 한 종목에 보유분이 둘, 단위가 다름 등). 그 부분의 장부는 그대로이고 매도 · 보호 청산은 막지 않는다. 바뀔 때만 한 번 적는다"
+kind = "record"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+family = "truth"
+
+[[reason]]
+code = "BROKER_RESTATE_NOT_WRITTEN"
+ko = "증권사 잔고로 맞춘 장부를 기록하지 못함"
+detail = "증권사 보유 수량 · 매입금액 · 주문가능 현금으로 장부를 맞추는 기록을 쓰지 못했다 — 회차는 계속되고 다음 회차가 다시 시도한다"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+family = "truth"
+
+[[reason]]
+code = "BROKER_FEES_NOT_STATED"
+ko = "증권사 잔고 답에 그날 수수료 · 세금 합계가 없음 — 체결마다 자체 수수료를 그대로 씀"
+detail = "증권사가 그날의 수수료와 세금 합계를 알려 주면 그 합계를 그날 체결들에 체결 금액 비율로 나눠 장부 수수료로 삼는다. 합계를 알려 주지 않는 계좌(KIS 모의 해외 등)는 체결마다 받은 자체 수수료를 그대로 쓰고, 그날 한 번 적는다"
+kind = "record"
+severity = "notice"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+family = "truth"
+
+[[reason]]
 code = "BROKER_ACCOUNT_DEGRADED"
 ko = "증권사 계좌 상태 저하(실시간 주문 채널 끊김 · 채널 공백 뒤 행 대기 · 증권사 오류) — 표시만, 주문은 막지 않음"
 detail = "조회 낡음이 아닌 증권사 쪽 상태다. 원인은 그 증권사 상태 칸이 말한다. 신규 진입도 매도도 그대로 나가고 사전검사 통과 기록에 이 표시가 붙는다"

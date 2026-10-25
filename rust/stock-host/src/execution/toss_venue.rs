@@ -3230,6 +3230,7 @@ impl TossLiveVenue {
                 // so no instrument's holding is claimed from this answer (FIX-1025 A10).
                 holdings: Vec::new(),
                 active_after: Vec::new(),
+                orders_read: None,
             });
         let power = cache
             .buying_power

@@ -1479,6 +1479,11 @@ pub struct TickReport {
     /// instrument off its tradable list. Never committed: the no-trade
     /// ledger is the candidate's, and the candidate is the Shadow account's.
     pub account_notes: Vec<AccountNote>,
+    /// What step ④¾ could not take from a broker account's answer this tick (FIX-1025 A10),
+    /// each when new or changed: a lot, fee or cash restatement the ledger refused
+    /// (`BROKER_RESTATE_REFUSED`), or a day the broker states no fees for
+    /// (`BROKER_FEES_NOT_STATED`). Records, never refusals: the tick and its exits go on.
+    pub broker_notes: Vec<BrokerNote>,
     /// The KR §2 universe floors computed since the last report
     /// (`universe_gate.rs`, `liquidity_floor.rs`): one per month anchor and
     /// knowable reference rows, with its lineage — the fixed fallback's
@@ -1569,6 +1574,18 @@ pub struct SessionInputsRecord {
     pub floor: Option<X1Floor>,
 }
 
+/// One thing step ④¾ could not take from a broker account's answer
+/// ([`TickReport::broker_notes`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrokerNote {
+    /// The account.
+    pub account_id: String,
+    /// `BROKER_RESTATE_REFUSED` or `BROKER_FEES_NOT_STATED`.
+    pub code: &'static str,
+    /// What, and why.
+    pub detail: String,
+}
+
 /// One thing a broker account's planning — paper or live — left undone
 /// ([`TickReport::account_notes`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1631,6 +1648,7 @@ impl TickReport {
             daily_opened: Vec::new(),
             account_not_ready: BTreeMap::new(),
             account_notes: Vec::new(),
+            broker_notes: Vec::new(),
             liquidity_floors: Vec::new(),
             universe_excluded: Vec::new(),
             watch_excluded: Vec::new(),
@@ -2623,6 +2641,10 @@ pub struct Runner {
     /// (account, instrument) -> why adds hold while a capital action of the held lot is
     /// unresolved (`plan/LIVE.md` LIVE-12), as this tick's step ④½ left it.
     corporate_blocks: BTreeMap<(String, String), String>,
+    /// What step ④¾ could not restate — by position, or `<account>:fees` · `:cash` ·
+    /// `:ledger:<n>` — with its account and code: each is stated when new or changed
+    /// (FIX-1025 A10), not on every tick it lasts.
+    restate_refusals: BTreeMap<String, (String, &'static str, String)>,
     exits_first: bool,
     /// The boot's views are still to be decided on (module doc, "Boot" step
     /// 6): cleared by the first tick that decided and did not have its commit
@@ -3485,25 +3507,47 @@ fn paper_cash(
             format!("BROKER_CASH_{}: {why}", cash.quality.code())
         });
     }
+    view.cash_available = broker_free_cash(host, &account.key, cash, view.scale)?;
+    Ok(())
+}
+
+/// The broker's free cash of `account` (FIX-1025 A9/A10): the orderable cash `cash` states less
+/// the account's live BUY reservations created after that answer — the buys it cannot count yet
+/// — never below zero, at `scale`. The view's cash ([`paper_cash`]) and the ledger's cash
+/// restatement (step ④¾) are this one figure. `Err(why)` for no orderable figure or a read of
+/// the reservations that fails.
+fn broker_free_cash(
+    host: &HostService,
+    account: &AccountKey,
+    cash: &crate::execution::BrokerCashObservation,
+    scale: u8,
+) -> std::result::Result<Money, String> {
     let Some(orderable) = cash.orderable_cash else {
         return Err("BROKER_CASH_MISSING: no orderable cash stated".to_owned());
     };
-    if orderable.scale() != view.scale {
+    if orderable.scale() != scale {
         return Err(format!(
-            "BROKER_CASH_SCALE: the broker states scale {}, the ledger {}",
-            orderable.scale(),
-            view.scale
+            "BROKER_CASH_SCALE: the broker states scale {}, the ledger {scale}",
+            orderable.scale()
         ));
     }
     let as_of = cash.as_of_ns.unwrap_or(cash.observed_at_ns);
-    let unseen = host
-        .buys_reserved_after(&account.key, as_of)
-        .map_err(|error| {
-            format!("BROKER_CASH_UNREAD: the account's buys since the answer: {error}")
-        })?;
-    view.cash_available = Money::new(orderable.raw().saturating_sub(unseen).max(0), view.scale)
-        .map_err(|error| format!("BROKER_CASH_SCALE: {error}"))?;
-    Ok(())
+    let unseen = host.buys_reserved_after(account, as_of).map_err(|error| {
+        format!("BROKER_CASH_UNREAD: the account's buys since the answer: {error}")
+    })?;
+    Money::new(orderable.raw().saturating_sub(unseen).max(0), scale)
+        .map_err(|error| format!("BROKER_CASH_SCALE: {error}"))
+}
+
+/// The first instant (wall ns) of `market`'s civil day at `at_ns` — the span a broker's day
+/// figures (금일제비용) cover. `None` for a midnight the zone skips.
+fn local_midnight_ns(market: MarketId, at_ns: i64) -> Option<i64> {
+    use chrono::TimeZone as _;
+    let tz = stock_data::calendar::market_tz(market);
+    let day = crate::runner_observations::local_date(market, at_ns);
+    tz.from_local_datetime(&day.and_hms_opt(0, 0, 0)?)
+        .earliest()?
+        .timestamp_nanos_opt()
 }
 
 /// The plan reservation (owner 2026-10-22 "진입할 때 추가매수 물량까지 계산"): the open lots'
@@ -4238,6 +4282,7 @@ impl Runner {
             backlog: VecDeque::new(),
             pending: None,
             corporate_blocks: BTreeMap::new(),
+            restate_refusals: BTreeMap::new(),
             exits_first: false,
             boot_views_due: true,
             followups: BTreeSet::new(),
@@ -5832,6 +5877,19 @@ impl Runner {
             &mut stage_from,
             &mut report,
             "tick.corporate_actions",
+        )?;
+
+        // ④¾ FIX-1025 A10: the broker's holdings are the lots' books, the reducer's and the
+        // ledger's, before any price is judged against them; a ledger that moved is read again.
+        if self.broker_restatements(host, &reads, at, &mut gathered, &mut report) {
+            reads = self.read_accounts(host, now)?;
+            self.state_plan_funding(&reads);
+        }
+        stage_mark(
+            clock,
+            &mut stage_from,
+            &mut report,
+            "tick.broker_restatements",
         )?;
 
         // ⑤ management of the lots already open, before any new risk.
@@ -14092,6 +14150,294 @@ impl Runner {
         }
     }
 
+    /// ④¾ FIX-1025 A10 (정민님 2026-10-25 "보유·평단·현금의 정답은 증권사 조회 값"; lead decisions
+    /// (a)–(c)): every broker account's ledger takes the broker's answer as its books, each part
+    /// only while the answer can state it as the ledger counts it.
+    ///
+    /// * Lots (a): a lot whose pair the broker's guarded answer states (`HostService::capital_view`:
+    ///   shares and cost, none while a fill since or an unconfirmed order may make it differ)
+    ///   takes that holding as its book — the reducer's (`ManageRuntime::restate_from_broker`) and
+    ///   the durable ledger's (an `execution_restatements` `LOT_BOOK` row), the ledger only where
+    ///   the reducer took it. One lot per pair: a pair the runner holds in two lots, or the ledger
+    ///   in another lot, is named, not restated; a lot the ledger has no fill of yet is not one.
+    /// * Fees (c): the broker's fees and tax of the day (`fees_today`) divided over the day's fills
+    ///   by notional (`LOT_FEE` rows); an answer that states none (KIS 모의 해외) leaves each fill
+    ///   its own fee, stated once a day (`BROKER_FEES_NOT_STATED`).
+    /// * Cash (b): the ledger's free cash set to the broker's orderable cash less the buys sent
+    ///   since that answer ([`broker_free_cash`], the figure the view's cash already is — a
+    ///   `CASH` row), while the broker reads are fresh and the cash usable — so the durable
+    ///   admission (`judge_orders`, `reserve`) judges the broker's cash.
+    ///
+    /// Fees and cash wait while an order of the account is not settled as of the answer
+    /// (`HostService::instruments_unsettled_since`) or anything moved since it (in the ledger's
+    /// own transaction). A refusal is stated once, until it changes. Returns whether the ledger
+    /// moved.
+    fn broker_restatements(
+        &mut self,
+        host: &mut HostService,
+        reads: &[AccountRead],
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> bool {
+        use crate::execution::Restatement;
+        let now_ns = at.decision_at_ns();
+        let mut moved = false;
+        let mut refusals: BTreeMap<String, (String, &'static str, String)> = BTreeMap::new();
+        for read in reads {
+            if read.is_shadow() {
+                continue;
+            }
+            let account = read.key.account_id().to_owned();
+            let refuse = |refusals: &mut BTreeMap<String, (String, &'static str, String)>,
+                          key: String,
+                          why: String| {
+                refusals.insert(key, (account.clone(), "BROKER_RESTATE_REFUSED", why));
+            };
+            let Some(cash) = host.broker_cash(&account).cloned() else {
+                continue;
+            };
+            let Some(balance) = cash.balance.clone() else {
+                continue;
+            };
+            let mut holdings: Vec<(String, Qty, Money)> = Vec::new();
+            let mut books: Vec<(String, Restatement)> = Vec::new();
+            if let Some(truth) = read.view.broker_truth.as_ref() {
+                for lot in self.manage.lots().filter(|lot| {
+                    lot.account().account_id() == account && !lot.state().phase().is_terminal()
+                }) {
+                    let instrument = lot.state().instrument_id();
+                    let position = lot.position_id().to_owned();
+                    let pair = self
+                        .manage
+                        .lots()
+                        .filter(|other| {
+                            other.account().account_id() == account
+                                && other.state().instrument_id() == instrument
+                                && !other.state().phase().is_terminal()
+                        })
+                        .count();
+                    let ledger: Vec<&OpenLot> = read
+                        .lots
+                        .iter()
+                        .filter(|held| held.instrument_id == *instrument)
+                        .collect();
+                    let ledger = match (pair, ledger.as_slice()) {
+                        // No fill of the lot is on the ledger yet: nothing to restate.
+                        (_, []) => continue,
+                        (1, [ledger]) if ledger.lot_id == *lot.lot_id() => *ledger,
+                        _ => {
+                            refuse(
+                                &mut refusals,
+                                position,
+                                format!(
+                                    "{instrument}: {pair} open lots here and {} on the ledger \
+                                     — one lot per pair takes the broker's holding",
+                                    ledger.len()
+                                ),
+                            );
+                            continue;
+                        }
+                    };
+                    // The guarded answer: none while it cannot state the pair (a fill since, an
+                    // unconfirmed order, a row without a quantity) — waiting, not a refusal.
+                    let Some(stamp) = truth
+                        .get(instrument.as_str())
+                        .filter(|stamp| stamp.valid_until_ns >= now_ns)
+                    else {
+                        continue;
+                    };
+                    let (Some(qty), Some(cost)) = (stamp.position_qty, stamp.position_cost) else {
+                        continue;
+                    };
+                    let qty = match Qty::new(qty, 0) {
+                        Ok(qty) => qty,
+                        Err(error) => {
+                            refuse(
+                                &mut refusals,
+                                position,
+                                format!("{instrument}: the broker's holding {qty}: {error}"),
+                            );
+                            continue;
+                        }
+                    };
+                    if cost.scale() != ledger.cost_basis.scale() {
+                        refuse(
+                            &mut refusals,
+                            position,
+                            format!(
+                                "{instrument}: the broker's cost is at scale {}, the ledger's {}",
+                                cost.scale(),
+                                ledger.cost_basis.scale()
+                            ),
+                        );
+                        continue;
+                    }
+                    holdings.push((position.clone(), qty, cost));
+                    if (ledger.qty, ledger.cost_basis) != (qty, cost) {
+                        books.push((
+                            position,
+                            Restatement::LotBook {
+                                instrument: instrument.clone(),
+                                lot_id: ledger.lot_id.clone(),
+                                qty,
+                                cost_basis: cost,
+                            },
+                        ));
+                    }
+                }
+            }
+            let mut refused: BTreeSet<String> = BTreeSet::new();
+            if !holdings.is_empty() {
+                let mut seq = self.seq;
+                let result = self.manage.restate_from_broker(&holdings, &mut seq, now_ns);
+                refused = match &result {
+                    Ok((_, refused)) => {
+                        for (position, why) in refused {
+                            refuse(&mut refusals, position.clone(), why.clone());
+                        }
+                        refused
+                            .iter()
+                            .map(|(position, _)| position.clone())
+                            .collect()
+                    }
+                    Err(_) => holdings
+                        .iter()
+                        .map(|(position, ..)| position.clone())
+                        .collect(),
+                };
+                self.manage_result(
+                    "manage.restate_from_broker",
+                    result.map(|(batch, _)| batch),
+                    seq,
+                    &account,
+                    at,
+                    gathered,
+                    report,
+                );
+            }
+            let mut statements: Vec<Restatement> = books
+                .into_iter()
+                .filter(|(position, _)| !refused.contains(position))
+                .map(|(_, statement)| statement)
+                .collect();
+            // Fees and cash: only while every order of the account is settled as of the answer.
+            let settled = |host: &HostService, as_of_ns: i64| {
+                let facts = crate::execution::BrokerBalanceFacts {
+                    as_of_ns,
+                    ..balance.clone()
+                };
+                host.instruments_unsettled_since(&read.key, &facts)
+                    .map(|unsettled| unsettled.is_empty())
+            };
+            let market = read.key.market();
+            match balance.fees_today {
+                Some(fees) => match settled(&*host, balance.as_of_ns) {
+                    Ok(true) => {
+                        if let Some(from_ns) = local_midnight_ns(market, balance.as_of_ns) {
+                            statements.push(Restatement::DayFees { from_ns, fees });
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        refuse(&mut refusals, format!("{account}:fees"), error.to_string());
+                    }
+                },
+                None => {
+                    let day = crate::runner_observations::local_date(market, balance.as_of_ns);
+                    refusals.insert(
+                        format!("{account}:fees"),
+                        (
+                            account.clone(),
+                            "BROKER_FEES_NOT_STATED",
+                            format!(
+                                "{account} {day}: the broker's answer ({}) states no fees and tax \
+                                 of the day — each fill keeps its own fee",
+                                balance.source_tr
+                            ),
+                        ),
+                    );
+                }
+            }
+            if !statements.is_empty() {
+                match host.restate(
+                    &account,
+                    &statements,
+                    balance.as_of_ns,
+                    &balance.source_tr,
+                    now_ns,
+                ) {
+                    Ok(restated) => {
+                        moved |= restated.written > 0;
+                        for (n, why) in restated.refused.into_iter().enumerate() {
+                            refuse(&mut refusals, format!("{account}:ledger:{n}"), why);
+                        }
+                    }
+                    Err(error) => {
+                        report.refuse("broker_restatements", "BROKER_RESTATE_NOT_WRITTEN", &error);
+                    }
+                }
+            }
+            // The cash, after the books and fees it is judged with.
+            let cash_reads_fresh = cash.reads.is_none_or(|reads| reads.fresh_at(now_ns));
+            if !(cash_reads_fresh && cash.usable_at(now_ns)) {
+                continue;
+            }
+            let Some(as_of_ns) = cash.as_of_ns else {
+                continue;
+            };
+            match settled(&*host, as_of_ns) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    refuse(&mut refusals, format!("{account}:cash"), error.to_string());
+                    continue;
+                }
+            }
+            let free = match broker_free_cash(host, &read.key, &cash, read.view.scale) {
+                Ok(free) => free,
+                Err(why) => {
+                    refuse(&mut refusals, format!("{account}:cash"), why);
+                    continue;
+                }
+            };
+            match host.restate(
+                &account,
+                &[Restatement::Cash { cash: free }],
+                as_of_ns,
+                &cash.source_tr,
+                now_ns,
+            ) {
+                Ok(restated) => {
+                    moved |= restated.written > 0;
+                    for why in restated.refused {
+                        refuse(&mut refusals, format!("{account}:cash"), why);
+                    }
+                }
+                Err(error) => {
+                    report.refuse("broker_restatements", "BROKER_RESTATE_NOT_WRITTEN", &error);
+                }
+            }
+        }
+        // A refusal is stated when it is new or changed, not on every tick it lasts.
+        for (key, stated) in &refusals {
+            if self.restate_refusals.get(key) != Some(stated) {
+                let (account, code, why) = stated;
+                report.broker_notes.push(BrokerNote {
+                    account_id: account.clone(),
+                    code,
+                    detail: if key.contains(':') {
+                        why.clone()
+                    } else {
+                        format!("{key}: {why}")
+                    },
+                });
+            }
+        }
+        self.restate_refusals = refusals;
+        moved
+    }
+
     /// ④½ (`plan/LIVE.md` LIVE-12): every held lot's capital actions, from the ledger
     /// the price basis read (as knowable now) and the broker's last answer for the
     /// pair — applied to the position and, through the host, to the execution lots
@@ -15967,6 +16313,7 @@ mod frozen_ceiling {
             valid_until_ns: valid,
             position_qty: qty,
             market_value: None,
+            position_cost: None,
         }
     }
 

@@ -4914,6 +4914,7 @@ fn paper_cash(quality: Quality, at: i64, held: Option<Option<u32>>) -> BrokerCas
             account_totals: std::collections::BTreeMap::new(),
             holdings: Vec::new(),
             active_after: Vec::new(),
+            orders_read: None,
         }),
         reads: None,
     }

@@ -4150,8 +4150,12 @@ fn a_closed_lot_restores_without_its_package() {
     );
 }
 
+/// FIX-1025 A10 (정민님 2026-10-25; lead decision (a)): an answer the order-level books cannot
+/// state is no hold of ours — the lot stays as it was, its buy is read again
+/// (`ManageRuntime::stuck_buy_intents`), and the broker's holding row restates its shares and
+/// cost at its next guarded answer. No `RECONCILE_UNREPRESENTABLE`.
 #[test]
-fn an_unrepresentable_reconcile_is_escalated() {
+fn an_unrepresentable_reconcile_is_read_again_not_escalated() {
     let mut h = Harness::new(&CANONICAL);
     let lot = h.open(&CANONICAL, Open::parity("UNPRICED"));
     let at = h.at(0, "09:00:02");
@@ -4181,19 +4185,12 @@ fn an_unrepresentable_reconcile_is_escalated() {
     let batch = h.exec(std::slice::from_ref(&answer));
     // SB-50: the lot holds 60 confirmed shares, so the entry's lost answer
     // left it open with the entry unknown; an answer it cannot state leaves
-    // it so — and is escalated all the same.
+    // it so — read again, not held.
     assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
     assert!(h.state(&lot).has_unknown_buy());
-    assert_eq!(
-        held(&batch),
-        vec![(
-            lot.position_id.clone(),
-            Cause::Reconcile,
-            HoldReason::ReconcileUnrepresentable
-        )],
-        "a stuck recovery is escalated"
-    );
-    // The same episode is not escalated twice.
+    assert!(held(&batch).is_empty(), "{:?}", batch.outputs);
+    assert_eq!(h.manage.stuck_buy_intents(), vec![lot.entry.clone()]);
+    // The same answer again holds nothing either.
     let again = ExecutionFact {
         causal_seq: answer.causal_seq + 1,
         event_id: "ev-again".to_owned(),
@@ -4294,10 +4291,14 @@ fn a_discretionary_exit_waits_for_the_durable_ledger_and_a_persons_reduce_it_cov
     );
 }
 
-// ── lead round: one lot's contradiction is that lot's alone ────────────────
+// ── lead round / FIX-1025 A10: one lot's contradiction is that lot's stated fault alone ──
 
+/// FIX-1025 A10 (정민님 2026-10-25 "보유·평단·현금의 정답은 증권사 조회 값"): a fill that comes after
+/// the lot closed is dropped and stated as that lot's fault (`GATE_DECISION_FAULT`), never a freeze
+/// — the other lot's fact in the same batch applies, its exit still goes, and a reconciliation
+/// that agrees with the closed books holds nothing.
 #[test]
-fn a_fill_that_contradicts_a_closed_lot_freezes_that_lot_alone() {
+fn a_fill_after_a_lot_closed_is_that_lots_stated_fault_alone() {
     let mut h = Harness::new(&CANONICAL);
     let a = h.open(&CANONICAL, Open::parity("RACEA"));
     let b = h.open(
@@ -4353,21 +4354,26 @@ fn a_fill_that_contradicts_a_closed_lot_freezes_that_lot_alone() {
         vec![(
             a.position_id.clone(),
             Cause::Execution,
-            HoldReason::LotContradiction
+            HoldReason::DecisionFault
         )]
     );
     assert_eq!(
         details(&batch),
         vec![(
-            HoldReason::LotContradiction,
+            HoldReason::DecisionFault,
             format!(
-                "FILL of {} (ev-{}): the lot closed before it",
+                "FILL of {} (ev-{}) dropped, the broker's holding restates the lot: the lot \
+                 closed before it",
                 a.entry,
                 h.causal - 1
             )
         )]
     );
-    assert!(h.lot(&a).memory().contradicted());
+    assert!(!h.lot(&a).memory().contradicted(), "no freeze");
+    assert!(
+        h.lot(&a).memory().deferred().is_empty(),
+        "nothing held back"
+    );
     assert_eq!(
         h.lot(&a).applied_cursor(),
         h.causal - 1,
@@ -4380,8 +4386,7 @@ fn a_fill_that_contradicts_a_closed_lot_freezes_that_lot_alone() {
         "and B's exit still goes out"
     );
 
-    // The broker's own answer about A's entry agrees with the closed books:
-    // the freeze lifts.
+    // The broker's own answer about A's entry agrees with the closed books: nothing is held.
     let answer = h.reconcile(
         &a.entry,
         OrderState::Cancelled,
@@ -4389,13 +4394,15 @@ fn a_fill_that_contradicts_a_closed_lot_freezes_that_lot_alone() {
         40,
         t + 6 * NS,
     );
-    let lifted = h.exec(&answer);
+    let agreed = h.exec(&answer);
     assert!(!h.lot(&a).memory().contradicted());
-    assert!(held(&lifted).is_empty());
+    assert!(held(&agreed).is_empty(), "{:?}", agreed.outputs);
 }
 
+/// FIX-1025 A10: a move held back while the lot's truth was unknown that comes after the lot
+/// closed is that lot's stated fault (`GATE_DECISION_FAULT`) — not a freeze, not a refused call.
 #[test]
-fn a_held_back_move_that_arrives_after_the_lot_closed_freezes_it_without_refusing_the_call() {
+fn a_late_held_back_move_after_the_lot_closed_is_a_stated_fault_not_a_refused_call() {
     let (mut h, lot, exit) = withdrawn_entry_then_lost_exit();
     let t = h.at(0, "10:00:02");
     let ack = h.fact(
@@ -4425,11 +4432,11 @@ fn a_held_back_move_that_arrives_after_the_lot_closed_freezes_it_without_refusin
         vec![(
             lot.position_id.clone(),
             Cause::Execution,
-            HoldReason::LotContradiction
+            HoldReason::DecisionFault
         )],
-        "escalated, not refused"
+        "stated, not refused"
     );
-    assert!(h.lot(&lot).memory().contradicted());
+    assert!(!h.lot(&lot).memory().contradicted(), "no freeze");
     h.assert_tape();
 }
 
@@ -4459,11 +4466,12 @@ fn consistent_entry(h: &mut Harness, lot: &Lot, at: i64) -> ManageBatch {
     h.exec(&answer)
 }
 
-/// G3 8th audit A-1 F-A (lead 10-19): a lot whose books the broker contradicts is frozen — its
-/// later facts held back until a reconciliation its books take — but a protective sell still goes:
-/// its stop on a print sells the whole lot (no broker holding stated, the ledger's 100).
+/// FIX-1025 A10 (정민님 2026-10-25; lead decision (a) — "our own ledger never blocks"): a fact the
+/// lot's books cannot take is dropped and stated (`GATE_DECISION_FAULT`, the fact named first),
+/// and the lot is not frozen: its books stay, nothing is held back, the kill latches at once, a
+/// breach sells the whole lot protectively, and the broker's agreeing answer holds nothing.
 #[test]
-fn a_lot_whose_books_contradict_the_broker_sells_only_protectively_until_a_consistent_reconcile() {
+fn a_fact_a_lots_books_cannot_take_is_a_stated_fault_and_the_lot_trades_on() {
     let (mut h, lot) = parity();
     let t = h.at(0, "10:00:00");
     let refused = contradicted(&mut h, &lot, t);
@@ -4473,7 +4481,7 @@ fn a_lot_whose_books_contradict_the_broker_sells_only_protectively_until_a_consi
         vec![(
             lot.position_id.clone(),
             Cause::Execution,
-            HoldReason::LotContradiction
+            HoldReason::DecisionFault
         )]
     );
     let (_, detail) = &details(&refused)[0];
@@ -4481,45 +4489,38 @@ fn a_lot_whose_books_contradict_the_broker_sells_only_protectively_until_a_consi
         detail.starts_with(&format!("CANCEL_ACK of {}", lot.entry)),
         "{detail}"
     );
-    // The frozen books take nothing but truth — not even the kill's latch,
-    // which follows once the freeze lifts; working buys would still be asked
-    // to cancel (this lot has none).
-    let killed = h.kill(t + NS / 2);
-    assert!(killed.outputs.is_empty());
-    assert_eq!(h.state(&lot).kill(), KillState::Clear);
-    // A print over the stop decides nothing but is held; a breach sells protectively.
-    let over = h.mark(INSTRUMENT, t + NS / 2 + 1, 1_450);
-    assert!(plans(&over).is_empty(), "{:?}", over.outputs);
+    assert!(!h.lot(&lot).memory().contradicted(), "no freeze");
+    assert!(
+        h.lot(&lot).memory().deferred().is_empty(),
+        "nothing held back"
+    );
+    // The kill's latch is taken at once.
+    h.kill(t + NS / 2);
+    assert_eq!(h.state(&lot).kill(), KillState::Engaged);
     let breach = h.mark(INSTRUMENT, t + NS, 1_390);
     let (cause, plan) = only_plan(&breach);
     assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
-    // Its later facts wait for the truth too.
-    let later = h.fact(&lot.entry, OrderEvent::CancelRequested, h.at(0, "10:30:02"));
-    h.exec(&[later]);
-    assert_eq!(h.lot(&lot).memory().deferred().len(), 1);
 
-    // Broker truth consistent with the books un-freezes the lot; the entry's
-    // held-back fact is superseded by it.
+    // The broker's own answer about the entry agrees with the books: nothing is held, and the
+    // protective sell already decided keeps working.
     let at = h.at(0, "10:30:03");
-    let lifted = consistent_entry(&mut h, &lot, at);
-    assert!(held(&lifted).is_empty());
-    assert!(!h.lot(&lot).memory().contradicted());
-    assert!(h.lot(&lot).memory().deferred().is_empty());
+    let agreed = consistent_entry(&mut h, &lot, at);
+    assert!(held(&agreed).is_empty(), "{:?}", agreed.outputs);
     let resumed = h.mark(INSTRUMENT, h.at(0, "10:30:04"), 1_390);
     assert!(
         plans(&resumed).is_empty(),
-        "the protective sell decided while frozen works: {:?}",
+        "the protective sell decided before works: {:?}",
         resumed.outputs
     );
 }
 
-/// G3 8th audit A-1 F-A (lead 10-19): a frozen lot's protective sell asks for no more than the
-/// broker's holding (`AccountGates::sell_ceilings`, the runner's for a contradicted lot) — 60 of
-/// the books' 100 — and one the broker holds none of is held `LOT_CONTRADICTION` by the gate's
-/// `g7c` before `g7` reads the same zero as a capital action's (safety recheck LOW 4), never sent.
+/// FIX-1025 A10: a lot with a stated fault of its books sells like any other — no more than the
+/// broker holds of it (`AccountGates::sell_ceilings`): 60 of the books' 100, and one the broker
+/// holds none of is held `BROKER_HOLDING_SHORT` (no `LOT_CONTRADICTION` of a frozen lot), never
+/// sent.
 #[test]
-fn a_frozen_lots_stop_sells_no_more_than_the_broker_holds() {
+fn a_lot_with_a_stated_fault_sells_no_more_than_the_broker_holds() {
     for (broker, want) in [(60, Some(60)), (0, None)] {
         let (mut h, lot) = parity();
         let t = h.at(0, "10:00:00");
@@ -4540,7 +4541,7 @@ fn a_frozen_lots_stop_sells_no_more_than_the_broker_holds() {
                     vec![(
                         lot.position_id.clone(),
                         Cause::Rule(Rule::ProtectiveStop),
-                        HoldReason::LotContradiction
+                        HoldReason::BrokerHoldingShort
                     )],
                     "{:?}",
                     breach.outputs
@@ -4585,11 +4586,12 @@ fn a_lots_stop_sells_no_more_than_the_broker_holds() {
     }
 }
 
-/// G3 8th safety recheck MED 3 (lead 10-19): a frozen lot whose broker answer cannot cap its sale
-/// (none observed since the freeze and still valid — the runner's `frozen_ledger_only`) sells at
-/// the ledger and records why, `GATE_FROZEN_SELL_LEDGER_ONLY`.
+/// FIX-1025 A10: a lot with a stated fault of its books is not frozen, so no frozen sale is capped
+/// at the ledger alone — with no broker answer to cap it, the protective sell is the books' 100,
+/// and a runner's leftover `frozen_ledger_only` entry for it records nothing
+/// (`GATE_FROZEN_SELL_LEDGER_ONLY` is a frozen lot's only).
 #[test]
-fn a_frozen_lots_sale_capped_at_the_ledger_alone_says_why() {
+fn a_lot_with_a_stated_fault_and_no_broker_answer_sells_its_books() {
     let (mut h, lot) = parity();
     let t = h.at(0, "10:00:00");
     contradicted(&mut h, &lot, t);
@@ -4601,32 +4603,22 @@ fn a_frozen_lots_sale_capped_at_the_ledger_alone_says_why() {
     let (cause, plan) = only_plan(&breach);
     assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
-    let recorded: Vec<&str> = breach
-        .outputs
-        .iter()
-        .filter_map(|output| match output {
-            ManageOutput::Recorded {
-                code,
-                detail: Some(detail),
-                ..
-            } if code == "GATE_FROZEN_SELL_LEDGER_ONLY" => Some(detail.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        recorded,
-        vec!["100 shares at the ledger's 100: the broker's answer lapsed at 1 (now 2)"],
+    assert!(
+        !breach.outputs.iter().any(|output| matches!(
+            output,
+            ManageOutput::Recorded { code, .. } if code == "GATE_FROZEN_SELL_LEDGER_ONLY"
+        )),
         "{:?}",
         breach.outputs
     );
 }
 
-/// G3 8th safety recheck MED 1 (lead 10-19): a frozen lot's protective sell that ends with nothing
-/// sold — refused by the venue — is taken at once, not held back for the reconciliation: the lot
-/// is not left `EXITING` on it, the end is escalated `LOT_CONTRADICTION`, and the lot's protection
-/// decides again once the protective sell's wait is over. Its fills would still wait.
+/// FIX-1025 A10: after a stated fault of its books, the lot's protective sell that ends with
+/// nothing sold — denied before it left — is taken at once like any lot's: nothing waits for a
+/// reconciliation, the lot is back `OPEN` with its shares, no `LOT_CONTRADICTION` is raised, and
+/// the exit goes again as a new intent after the reissue wait.
 #[test]
-fn a_frozen_lots_protective_sell_that_ends_unsold_is_taken_at_once() {
+fn a_protective_sell_that_ends_unsold_after_a_stated_fault_is_taken_at_once() {
     let (mut h, lot) = parity();
     let t = h.at(0, "10:00:00");
     contradicted(&mut h, &lot, t);
@@ -4634,27 +4626,27 @@ fn a_frozen_lots_protective_sell_that_ends_unsold_is_taken_at_once() {
     let first = intent_of(&only_plan(&breach).1);
     assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
     h.submit(&first, t + NS + 1);
-    let held_back = h.lot(&lot).memory().deferred().len();
-    assert_eq!(held_back, 3, "its submission waits for the truth");
-    let refused = deny_as(&mut h, &first, "HALTED", t + 2 * NS);
-    assert_eq!(
-        h.lot(&lot).memory().deferred().len(),
-        held_back,
-        "the refusal is taken, not held back"
-    );
-    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
-    assert!(h.lot(&lot).memory().contradicted(), "still frozen");
     assert!(
-        details(&refused).iter().any(|(reason, detail)| {
-            *reason == HoldReason::LotContradiction
-                && detail.contains(&first)
-                && detail.contains("ended with nothing sold (PREFLIGHT_DENIED)")
-        }),
+        h.lot(&lot).memory().deferred().is_empty(),
+        "its submission is taken, not held back"
+    );
+    let refused = deny_as(&mut h, &first, "HALTED", t + 2 * NS);
+    assert!(h.lot(&lot).memory().deferred().is_empty());
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert_eq!(h.state(&lot).qty(), shares(100));
+    assert_eq!(
+        h.lot(&lot).memory().reissue_after_ns(),
+        Some(t + 2 * NS + NS)
+    );
+    assert!(
+        !held(&refused)
+            .iter()
+            .any(|(_, _, reason)| *reason == HoldReason::LotContradiction),
         "{:?}",
         refused.outputs
     );
     let soon = h.mark(INSTRUMENT, t + 2 * NS + NS / 2, 1_389);
-    assert!(plans(&soon).is_empty(), "inside the protective sell's wait");
+    assert!(plans(&soon).is_empty(), "inside the reissue wait");
     let again = h.mark(INSTRUMENT, t + 4 * NS, 1_388);
     let (cause, plan) = only_plan(&again);
     assert!(
@@ -4668,39 +4660,34 @@ fn a_frozen_lots_protective_sell_that_ends_unsold_is_taken_at_once() {
     assert_ne!(intent_of(&plan), first, "a new sell");
 }
 
-/// G3 8th narrow recheck B (lead 10-19): a protective sell sent before the books were
-/// contradicted that ends with nothing sold while the lot is frozen is taken at once too — no
-/// reconciliation comes for an order already sealed — so the lot is not left `EXITING` on it.
+/// FIX-1025 A10: a protective sell sent before a stated fault of the lot's books that ends with
+/// nothing sold is taken at once too — the lot is not left `EXITING` on it.
 #[test]
-fn a_protective_sell_sent_before_the_freeze_that_ends_unsold_is_taken_at_once() {
+fn a_protective_sell_sent_before_a_stated_fault_that_ends_unsold_is_taken_at_once() {
     let (mut h, lot) = parity();
     let t = h.at(0, "10:00:00");
     let first = intent_of(&only_plan(&h.mark(INSTRUMENT, t, 1_390)).1);
     h.submit(&first, t + 1);
     assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
     contradicted(&mut h, &lot, t + 2);
-    assert!(h.lot(&lot).memory().contradicted());
-    let held_back = h.lot(&lot).memory().deferred().len();
+    assert!(!h.lot(&lot).memory().contradicted(), "no freeze");
     let refused = deny_as(&mut h, &first, "HALTED", t + 3);
-    assert_eq!(
-        h.lot(&lot).memory().deferred().len(),
-        held_back,
+    assert!(
+        h.lot(&lot).memory().deferred().is_empty(),
         "the refusal is taken, not held back"
     );
     assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
     assert!(
-        details(&refused).iter().any(|(reason, detail)| {
-            *reason == HoldReason::LotContradiction
-                && detail.contains(&first)
-                && detail.contains("ended with nothing sold (PREFLIGHT_DENIED)")
-        }),
+        !held(&refused)
+            .iter()
+            .any(|(_, _, reason)| *reason == HoldReason::LotContradiction),
         "{:?}",
         refused.outputs
     );
 }
 
 /// G3 8th audit A-1 F-A (lead 10-19): a deadline armed before the books were contradicted still
-/// sells when it passes — the frozen lot's protection is not held.
+/// sells when it passes (FIX-1025 A10: no lot is frozen on its books).
 #[test]
 fn a_deadline_armed_before_a_contradiction_still_sells() {
     let (mut h, lot) = parity();
@@ -4714,8 +4701,10 @@ fn a_deadline_armed_before_a_contradiction_still_sells() {
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
 }
 
+/// FIX-1025 A10: a broker answer a closed lot's books disagree with is that lot's stated fault
+/// (`GATE_DECISION_FAULT`), not a freeze and not a refused call; the closed books stay.
 #[test]
-fn a_closed_lot_the_broker_contradicts_is_frozen_not_refused() {
+fn a_closed_lot_the_broker_contradicts_is_a_stated_fault_not_refused() {
     let (mut h, lot) = parity();
     let at = h.at(0, "10:00:00");
     let exit = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
@@ -4736,10 +4725,10 @@ fn a_closed_lot_the_broker_contradicts_is_frozen_not_refused() {
         vec![(
             lot.position_id.clone(),
             Cause::Execution,
-            HoldReason::LotContradiction
+            HoldReason::DecisionFault
         )]
     );
-    assert!(h.lot(&lot).memory().contradicted());
+    assert!(!h.lot(&lot).memory().contradicted(), "no freeze");
     assert_eq!(
         h.state(&lot).phase(),
         PositionPhase::Closed,
@@ -8149,6 +8138,7 @@ fn unresolved() -> ShareActions {
 fn broker(state: &str, at: i64, qty: i64) -> BrokerTruthStamp {
     BrokerTruthStamp {
         market_value: None,
+        position_cost: None,
         state: state.into(),
         observed_at_ns: at,
         valid_until_ns: at + 3_600 * NS,
