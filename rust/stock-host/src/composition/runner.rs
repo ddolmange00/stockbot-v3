@@ -7146,6 +7146,12 @@ impl Runner {
     ) -> Result<Vec<Journaled>> {
         let mut journal = Vec::new();
         let mut halted = false;
+        // The drain's parts on the wall clock (`wall.tick.inputs.drain.*`): reading the sources'
+        // heads, picking the earliest due one, applying it to common truth (2026-10-25 scale run:
+        // the drain was ~70 % of a step and nothing said which part).
+        let mut next_ns = 0u128;
+        let mut pick_ns = 0u128;
+        let mut apply_ns = 0u128;
         while journal.len() < budget.inputs
             && !halted
             && let Some(fact) = self.backlog.pop_front()
@@ -7162,11 +7168,14 @@ impl Runner {
         }
         let mut exhausted = false;
         while journal.len() < budget.inputs && !halted {
+            let part = std::time::Instant::now();
             for slot in self.sources.values_mut() {
                 if slot.head.is_none() {
                     slot.head = slot.source.next(now).map_err(composition)?;
                 }
             }
+            next_ns += part.elapsed().as_nanos();
+            let part = std::time::Instant::now();
             // SB-40 (a): a market's pinned preceding month delivers before its
             // active daily feed, whatever their ingest instants — a month
             // re-committed after the current one (10-12 04:06, US 2026-09)
@@ -7202,6 +7211,7 @@ impl Runner {
                 })
                 .filter(|(instant, _)| *instant <= now.unix_ns)
                 .min();
+            pick_ns += part.elapsed().as_nanos();
             let Some((_, name)) = pick else {
                 exhausted = true;
                 break;
@@ -7222,7 +7232,9 @@ impl Runner {
                         .map_or(fact.available_at_ns, |mark| mark.max(fact.available_at_ns)),
                 );
             }
+            let part = std::time::Instant::now();
             let outcome = self.apply(input.clone(), now, report);
+            apply_ns += part.elapsed().as_nanos();
             halted = matches!(outcome, Outcome::Backpressured { .. });
             journal.push(Journaled {
                 source: name,
@@ -7260,6 +7272,25 @@ impl Runner {
                 });
             }
         }
+        let wall_ns = |ns: u128| u64::try_from(ns).unwrap_or(u64::MAX);
+        let count_x1e6 = |n: usize| {
+            u64::try_from(n)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(1_000_000)
+        };
+        report.stage_ns.extend([
+            ("wall.tick.inputs.drain.next", wall_ns(next_ns)),
+            ("wall.tick.inputs.drain.pick", wall_ns(pick_ns)),
+            ("wall.tick.inputs.drain.apply", wall_ns(apply_ns)),
+            (
+                "wall.tick.inputs.drain.inputs_x1e6",
+                count_x1e6(journal.len()),
+            ),
+            (
+                "wall.tick.inputs.drain.sources_x1e6",
+                count_x1e6(self.sources.len()),
+            ),
+        ]);
         Ok(journal)
     }
 

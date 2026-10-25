@@ -524,6 +524,48 @@ pub fn session_elapsed_ns(
     }
 }
 
+/// The latest instant `to` at which [`session_elapsed_ns`]`(calendar, market, from_ns, to)` is
+/// still at most `budget_ns` — the session-time deadline of something observed at `from_ns`:
+/// `session_elapsed_ns(.., to) <= budget_ns` exactly when `from_ns <= to <= deadline`.
+///
+/// It walks the sessions from `from_ns`'s local date (as [`session_elapsed_ns`] does) until their
+/// time passes the budget, so one call costs what one [`session_elapsed_ns`] to the deadline does
+/// — a caller that checks the same observation again and again keeps the deadline and compares
+/// instants (2026-10-25: the freshness sweep re-walked every lane's days on every tick, ~340 ms a
+/// tick at the US board). `None` when the calendar is another market's, a session cannot be
+/// read, the arithmetic overflows, or no deadline falls within `max_days` local dates — the
+/// caller then asks [`session_elapsed_ns`] itself.
+pub fn session_budget_end_ns(
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    from_ns: i64,
+    budget_ns: i64,
+    max_days: u32,
+) -> Option<i64> {
+    if calendar.market() != market || budget_ns < 0 {
+        return None;
+    }
+    let tz = market_tz(market);
+    let mut date = local_datetime(from_ns, tz).date_naive();
+    let mut elapsed: i64 = 0;
+    for _ in 0..max_days {
+        if let Some(interval) = session_interval(Timeframe::D1, calendar, date).ok()? {
+            let start = interval.start_ns.max(from_ns);
+            if start < interval.end_ns {
+                let length = interval.end_ns.checked_sub(start)?;
+                // Strictly past the budget inside this session: the deadline is in it. A session
+                // that ends exactly on the budget keeps the observation fresh until the next one.
+                if elapsed.checked_add(length)? > budget_ns {
+                    return start.checked_add(budget_ns.checked_sub(elapsed)?);
+                }
+                elapsed = elapsed.checked_add(length)?;
+            }
+        }
+        date = date.checked_add_days(Days::new(1))?;
+    }
+    None
+}
+
 /// How far a session has run at an instant: elapsed session time over the
 /// session's length, both in nanoseconds, with `0 <= elapsed <= length`.
 ///

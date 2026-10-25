@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
-use stock_data::intraday::session_elapsed_ns;
+use stock_data::intraday::{session_budget_end_ns, session_elapsed_ns};
 use stock_data::resample::{SessionPolicy, session_interval};
 use stock_domain::time::Clock;
 use stock_domain::{arrow_schema::Timeframe, market::MarketId, quality::Quality};
@@ -569,6 +569,8 @@ pub struct RuntimeComposition {
     /// after the boot: the hash clones and serializes the whole configuration, and every view
     /// stated it once per binding — 2026-10-20 the drain of one tick took up to 20 s.
     semantic_hash_memo: std::sync::OnceLock<String>,
+    /// Each observation's freshness deadline ([`FreshMemo`]), shared by the sweep and the views.
+    fresh_memo: FreshMemo,
 }
 
 impl RuntimeComposition {
@@ -607,6 +609,7 @@ impl RuntimeComposition {
             lane_faults: Vec::new(),
             lane_faults_dropped: 0,
             semantic_hash_memo: std::sync::OnceLock::new(),
+            fresh_memo: FreshMemo::default(),
         })
     }
 
@@ -1583,7 +1586,15 @@ impl RuntimeComposition {
     fn sweep_freshness(&mut self, now: Time) -> Result<()> {
         let bindings = route_bindings(&self.boot.config.bindings);
         for (key, lane) in &mut self.truth.lanes {
-            sweep_lane(&self.boot, &bindings, key, lane, &mut self.dirty_lanes, now)?;
+            sweep_lane(
+                &self.fresh_memo,
+                &self.boot,
+                &bindings,
+                key,
+                lane,
+                &mut self.dirty_lanes,
+                now,
+            )?;
         }
         Ok(())
     }
@@ -1594,7 +1605,15 @@ impl RuntimeComposition {
         let bindings = route_bindings(&self.boot.config.bindings);
         for key in keys {
             if let Some(lane) = self.truth.lanes.get_mut(key) {
-                sweep_lane(&self.boot, &bindings, key, lane, &mut self.dirty_lanes, now)?;
+                sweep_lane(
+                    &self.fresh_memo,
+                    &self.boot,
+                    &bindings,
+                    key,
+                    lane,
+                    &mut self.dirty_lanes,
+                    now,
+                )?;
             }
         }
         Ok(())
@@ -1811,6 +1830,7 @@ impl RuntimeComposition {
             self.dirty_lanes.insert(key.clone());
             self.moved_since_sweep.insert(key.clone());
             let fresh = within_freshness(
+                &self.fresh_memo,
                 self.boot.calendar(binding.market),
                 &binding,
                 fact.clock_ns(binding.freshness_clock),
@@ -2137,7 +2157,13 @@ impl RuntimeComposition {
                     // this one comparison rejects every future-dated datum.
                     if now_ns < fact.ingested_at_ns {
                         quality = Quality::Missing;
-                    } else if !within_freshness(calendar, binding, observed, now_ns) {
+                    } else if !within_freshness(
+                        &self.fresh_memo,
+                        calendar,
+                        binding,
+                        observed,
+                        now_ns,
+                    ) {
                         quality = worse_of(quality, Quality::Stale);
                     }
                     revision = match lane.digests.get(provider) {
@@ -2561,14 +2587,65 @@ fn derived_lane_profile(profile: &FaultProfile) -> Result<FaultProfile> {
 /// one. An age the calendar cannot measure — a day it does not know — is not
 /// fresh. Every clock this is asked about is at or before `now_ns`
 /// (`NormalizedFact::validate`, and the view rejects a later ingest first).
+///
+/// The answer comes from the observation's deadline ([`session_budget_end_ns`]), kept in `memo`
+/// per market · freshness · observed instant: the sweep asks it of every lane on every tick, and
+/// walking the sessions from each sample's day each time was ~340 ms a tick at the US board
+/// (2026-10-25 scale run). Without a deadline it measures the age itself, as before.
 fn within_freshness(
+    memo: &FreshMemo,
     calendar: &dyn MarketCalendar,
     binding: &CapabilityBinding,
     observed_ns: i64,
     now_ns: i64,
 ) -> bool {
-    session_elapsed_ns(calendar, binding.market, observed_ns, now_ns)
-        .is_some_and(|age| age <= binding.freshness_ns)
+    if observed_ns > now_ns {
+        return false;
+    }
+    match memo.deadline(calendar, binding.market, observed_ns, binding.freshness_ns) {
+        Some(deadline) => now_ns <= deadline,
+        None => session_elapsed_ns(calendar, binding.market, observed_ns, now_ns)
+            .is_some_and(|age| age <= binding.freshness_ns),
+    }
+}
+
+/// Freshness deadlines by (market, freshness, observed instant) — what [`within_freshness`]
+/// compares `now` with. One composition's calendars never change after its boot, so a deadline
+/// holds for the composition's life; the map is emptied when it grows past [`FreshMemo::CAP`]
+/// (a day of minute bars across the boards is far below it).
+#[derive(Default)]
+struct FreshMemo(
+    std::sync::Mutex<std::collections::HashMap<(&'static str, i64, i64), Option<i64>>>,
+);
+
+impl FreshMemo {
+    const CAP: usize = 1 << 20;
+    /// How many local dates a deadline is looked for past the observation's.
+    const MAX_DAYS: u32 = 400;
+
+    fn deadline(
+        &self,
+        calendar: &dyn MarketCalendar,
+        market: MarketId,
+        observed_ns: i64,
+        freshness_ns: i64,
+    ) -> Option<i64> {
+        let key = (market.code(), freshness_ns, observed_ns);
+        let mut held = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(deadline) = held.get(&key) {
+            return *deadline;
+        }
+        if held.len() >= Self::CAP {
+            held.clear();
+        }
+        let deadline =
+            session_budget_end_ns(calendar, market, observed_ns, freshness_ns, Self::MAX_DAYS);
+        held.insert(key, deadline);
+        deadline
+    }
 }
 
 /// Route → its binding, the first one the configuration lists for the route (as
@@ -2585,6 +2662,7 @@ fn route_bindings(bindings: &[CapabilityBinding]) -> BTreeMap<&str, &CapabilityB
 /// binding's freshness no longer covers at `now` charges its still healthy provider a
 /// `STALE_CACHE` fault, and the lane is dirty.
 fn sweep_lane(
+    memo: &FreshMemo,
     boot: &BootInputs,
     bindings: &BTreeMap<&str, &CapabilityBinding>,
     key: &Key,
@@ -2599,6 +2677,7 @@ fn sweep_lane(
     let calendar = boot.calendar(binding.market);
     for (provider, sample) in &lane.samples {
         if !within_freshness(
+            memo,
             calendar,
             binding,
             sample.clock_ns(binding.freshness_clock),
@@ -2606,9 +2685,11 @@ fn sweep_lane(
         ) && lane.health.health(provider)?.state() == Quality::Healthy
         {
             dirty.insert(key.clone());
-            lane.health
-                .health_mut(provider)?
-                .on_fault(&boot.profile, FaultKind::StaleCache, now.unix_ns)?;
+            lane.health.health_mut(provider)?.on_fault(
+                &boot.profile,
+                FaultKind::StaleCache,
+                now.unix_ns,
+            )?;
         }
     }
     Ok(())

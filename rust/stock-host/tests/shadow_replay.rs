@@ -907,7 +907,18 @@ fn replay_a_shadow_session() {
         let tick = runner
             .tick(&mut runtime, &mut clock, budget)
             .unwrap_or_else(|error| panic!("runner tick at {at}: {error:?}"));
-        runner_ms.push(part.elapsed().as_millis());
+        let step_ms = part.elapsed().as_millis();
+        runner_ms.push(step_ms);
+        // A step past a second says where it went (the wall stages over 100 ms).
+        if step_ms >= 1_000 {
+            let slow: Vec<String> = tick
+                .stage_ns
+                .iter()
+                .filter(|(stage, ns)| stage.starts_with("wall.") && *ns >= 100_000_000)
+                .map(|(stage, ns)| format!("{stage}={}ms", ns / 1_000_000))
+                .collect();
+            eprintln!("slow step at {at}: {step_ms} ms: {}", slow.join(" "));
+        }
         let part = std::time::Instant::now();
         for line in display.step(&mut runner, &mut runtime, now) {
             if line.contains("DISPLAY_PASS_SLOW") {
@@ -1075,10 +1086,8 @@ fn replay_a_shadow_session() {
                 "candidates",
                 "SELECT state || '/' || coalesce(entry_state,'-') || '/' || coalesce(terminal_reason,'-'), count(*) FROM candidate_record GROUP BY 1",
             ),
-            (
-                "no-trade reasons",
-                "SELECT reason, count(*) FROM no_trade_reason GROUP BY 1",
-            ),
+            // No-trade reasons are no longer kept (runtime generation 29 dropped `no_trade_*`,
+            // FIX-1025 B7); the run's `no_trades` total above counts them.
             (
                 "intents",
                 "SELECT account_id, count(*) FROM execution_intents GROUP BY 1",

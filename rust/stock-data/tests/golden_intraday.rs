@@ -27,13 +27,13 @@ use chrono::{NaiveDate, NaiveDateTime, TimeZone};
 use chrono_tz::Tz;
 use serde::Deserialize;
 use stock_data::bar::Bar;
-use stock_data::calendar::{TradingDaySet, UsRuleCalendar, market_tz};
+use stock_data::calendar::{MarketCalendar, TradingDaySet, UsRuleCalendar, market_tz};
 use stock_data::error::KernelError;
 use stock_data::intraday::SessionAdmission::{Admitted, Excluded};
 use stock_data::intraday::{
     ELAPSED_FRACTION_FLOOR_BP, RVOL_BANDS_COLD_START, RVOL_SCALE, RvolBand, RvolBands,
     SessionAccumulator, SessionFraction, profile_at, regular_session_totals, rvol_band, rvol_pace,
-    session_elapsed_fraction, session_elapsed_ns,
+    session_budget_end_ns, session_elapsed_fraction, session_elapsed_ns,
 };
 use stock_data::resample::{
     SessionInterval, SessionPolicy, SessionResampleSpec, resample_sessions,
@@ -1388,4 +1388,93 @@ fn session_checkpoint_preserves_actual_input_api_without_inventing_grid_alignmen
         traded(kst("2026-09-21", 9, 0, 1) + 13, 100, 20),
     ];
     checkpoint_tape(MarketId::Kr, Timeframe::M1, &kr(), &rows);
+}
+
+// ── session-time deadline ──────────────────────────────────────────────────
+
+/// [`session_budget_end_ns`] answers what [`session_elapsed_ns`] does: for every observation
+/// instant and budget, `elapsed(from, to) <= budget` exactly when `to <= deadline` — across
+/// nights, weekends, Chuseok (KR fixture), the US fall-back DST switch and the Thanksgiving week's
+/// early close, at the deadline itself and one nanosecond past it.
+#[test]
+fn the_session_budget_deadline_is_exactly_where_the_elapsed_time_passes_the_budget() {
+    let budgets = [
+        0,
+        NS_PER_MIN,
+        60 * NS_PER_MIN,
+        SESSION_NS,
+        35_100 * NS_PER_SEC,
+        3 * SESSION_NS + 7 * NS_PER_MIN,
+    ];
+    let (kr_calendar, us_calendar) = (kr(), nyse());
+    let cases: [(&dyn MarketCalendar, MarketId, i64, i64, i64); 2] = [
+        // KR fixture knows 09-14..=09-30: observations through 09-26, checks through 09-30.
+        (
+            &kr_calendar,
+            MarketId::Kr,
+            kst("2026-09-14", 0, 0, 0),
+            kst("2026-09-26", 0, 0, 0),
+            kst("2026-09-30", 23, 0, 0),
+        ),
+        (
+            &us_calendar,
+            MarketId::Us,
+            et("2026-10-28", 0, 0, 0),
+            et("2026-11-25", 0, 0, 0),
+            et("2026-12-04", 23, 0, 0),
+        ),
+    ];
+    let mut checked = 0usize;
+    for (calendar, market, first, last_from, last_to) in cases {
+        let mut from = first;
+        while from <= last_from {
+            for budget in budgets {
+                let deadline = session_budget_end_ns(calendar, market, from, budget, 400);
+                let mut to = from;
+                while to <= last_to {
+                    let fresh = session_elapsed_ns(calendar, market, from, to)
+                        .is_some_and(|age| age <= budget);
+                    if let Some(deadline) = deadline {
+                        assert_eq!(
+                            fresh,
+                            to <= deadline,
+                            "{market:?} from {from} budget {budget} to {to}"
+                        );
+                        checked += 1;
+                    } else {
+                        // No deadline inside the calendar's known days: the elapsed time never
+                        // passed the budget where it can be measured.
+                        assert!(
+                            !fresh || to < last_to,
+                            "{market:?} from {from} budget {budget}"
+                        );
+                    }
+                    to += 331 * NS_PER_MIN;
+                }
+                if let Some(deadline) = deadline
+                    && deadline <= last_to
+                {
+                    let at = session_elapsed_ns(calendar, market, from, deadline);
+                    assert_eq!(
+                        at,
+                        Some(budget),
+                        "{market:?} from {from} budget {budget}: elapsed at the deadline"
+                    );
+                    let past = session_elapsed_ns(calendar, market, from, deadline + 1);
+                    assert!(
+                        past.is_some_and(|age| age > budget),
+                        "{market:?} from {from} budget {budget}: one past"
+                    );
+                }
+            }
+            from += 293 * NS_PER_MIN;
+        }
+    }
+    assert!(checked > 5_000, "checked {checked}");
+    // Another market's calendar has no deadline (the caller measures the age itself).
+    let t = kst("2026-09-22", 10, 0, 0);
+    assert_eq!(
+        session_budget_end_ns(&kr(), MarketId::Us, t, NS_PER_MIN, 400),
+        None
+    );
 }
