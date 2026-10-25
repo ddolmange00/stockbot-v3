@@ -74,7 +74,8 @@
 
   const rows = $derived.by((): Row[] => {
     const items = strip.env?.data.items ?? [];
-    const markets: ('KR' | 'US')[] = [market];
+    // 두 시장 모두(승인 시안 BriefPC 지수 띠 10 — 고른 시장 묶음이 먼저).
+    const markets: ('KR' | 'US')[] = market === 'KR' ? ['KR', 'US'] : ['US', 'KR'];
     return markets.map((m) => {
       const mine = items.filter((it) => it.market === m);
       const keys = new Set(mine.map((it) => it.key));
@@ -364,7 +365,7 @@
 
   .gname {
     font-size: var(--fs-12);
-    font-weight: 600;
+    font-weight: 400;
     color: var(--ink3);
   }
 
@@ -401,7 +402,7 @@
   }
 
   .val {
-    font: 600 15px / 1.3 var(--f-mono);
+    font: 400 15px / 1.3 var(--f-mono);
     color: var(--ink);
   }
 
@@ -459,7 +460,7 @@
 
   .sval {
     grid-area: v;
-    font: 500 var(--fs-13) / 1.3 var(--f-mono);
+    font: 500 var(--fs-14) / 1.3 var(--f-mono);
     color: var(--ink2);
   }
 
@@ -551,7 +552,7 @@
   }
 
   .nv {
-    font: 500 var(--fs-13) / 1.3 var(--f-mono);
+    font: 500 var(--fs-14) / 1.3 var(--f-mono);
     color: var(--ink2);
   }
 

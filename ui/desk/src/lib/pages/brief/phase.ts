@@ -109,3 +109,45 @@ export function writeManual(market: BriefMarket, phase: BriefPhase | null, auto:
     /* 화면 설정만 — 저장 못 해도 이번 화면은 그대로 */
   }
 }
+
+/**
+ * 브리핑 머리 탭의 시장별 단계(2026-10-25 정민님 "국장 장 끝나면 국장 탭은 장마감, 미장 탭은 장전"). 국장 = 그 시장 세션 그대로
+ * (`marketPhase`). 미장 = 제 세션이 장전 · 장중이면 그대로, 아니면 국장 기준으로 — 국장이 장전 · 장중이면 지난 미장 세션의 결과(장마감),
+ * 국장이 끝났으면(주말 · 휴장 포함) 다음 미장 세션 준비(장전). 세션 미상이면 자동 단계 없음(사유 그대로).
+ */
+export function briefPhases(ms: MarketSessionData | null, blankReason: string | null = null): Record<BriefMarket, PhasePick> {
+  const kr = marketPhase(ms, 'KR', blankReason);
+  const us = marketPhase(ms, 'US', blankReason);
+  if (us.auto === null || us.auto === 'pre' || us.auto === 'live' || kr.auto === null) return { KR: kr, US: us };
+  const row = ms ? sessionRow(ms, 'US') : null;
+  if (kr.auto === 'close') return { KR: kr, US: { auto: 'pre', note: `국장 장마감 뒤 — 다음 미장 세션 준비${row ? nextText(row) : ''}` } };
+  return { KR: kr, US: { auto: 'close', note: `국장 ${PHASE_LABEL[kr.auto]} — 지난 미장 세션 결과${row ? nextText(row) : ''}` } };
+}
+
+/** 시장 현지 날짜(YYYY-MM-DD) — 다음 전환 시각의 그 시장 날짜. */
+function localDate(iso: string, timeZone: string): string | null {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return null;
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(t);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 탭 이름의 날짜(MM-DD) — 장전 = 다음 세션 날짜(다음 전환 시각의 현지 날짜), 장중 = 오늘 세션 날짜, 장마감 = 그날이 거래일이면 그 세션
+ * 날짜, 아니면(주말 · 휴장) `lastClose`(지수 띠의 그 시장 대표 지수 확정 거래일 — 서버 값). 모르면 null(날짜 없이 이름만).
+ */
+export function phaseDate(ms: MarketSessionData | null, market: BriefMarket, phase: BriefPhase | null, lastClose: string | null): string | null {
+  const row = ms ? sessionRow(ms, market) : null;
+  const md = (d: string | null) => (d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d.slice(5) : null);
+  if (phase === 'pre') return row?.next ? md(localDate(row.next.at, row.time_zone)) : null;
+  if (phase === 'live') return md(row?.session_date ?? null);
+  if (phase === 'close') {
+    if (row && row.day === 'TRADING_DAY' && row.state === 'AFTER_HOURS') return md(row.session_date);
+    if (row && row.day === 'TRADING_DAY' && row.phases.length > 0 && row.next && Date.parse(row.next.at) > Date.parse(row.phases[row.phases.length - 1].until)) return md(row.session_date);
+    return md(lastClose);
+  }
+  return null;
+}

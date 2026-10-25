@@ -27,6 +27,14 @@
   }: { market: 'KR' | 'US'; env: FlowIntradayEnvelope | null; error?: FetchError | null; pending?: boolean; onretry?: () => void } = $props();
 
   const d = $derived(env?.data ?? null);
+  /** 대량체결 테이프 — 처음 20건만, [전체 n건]으로 펼친다(2026-10-25 — 100건 넘게 펼쳐져 수급 탭이 길어지던 것). */
+  const TAPE_N = 20;
+  let tapeAll = $state(false);
+  /** 잔량 변화 열지도 — 최신 30분만, [전체 n분]으로 펼친다(같은 까닭 — 열이 수급 탭 끝까지 늘어나던 것). */
+  const HEAT_N = 30;
+  /** 원문 숫자에 자릿수 쉼표만(단위 환산 없음 — 단위는 서버가 미확인으로 보냄). 숫자 꼴이 아니면 원문 그대로. */
+  const groupRaw = (raw: string | null) => (raw === null ? '—' : /^-?\d+$/.test(raw) ? BigInt(raw).toLocaleString('ko-KR') : raw);
+  let heatAll = $state(false);
   const MKT = $derived(market === 'KR' ? '국장' : '미장');
 
   /** `HH:MM[:SS]` → 그날 분(배치 기하만). */
@@ -121,7 +129,7 @@
         <span class="fact" use:tip={d.summary.reasons.buy_ratio_session ?? d.rules.strength ?? null}><span class="k">매수 주도 비율(세션)</span><b class="tnum">{ratioText(d.summary.buy_ratio_session)}</b>{#if d.strength.direction_unverified}<Mark reason={say('flowSideSource', 'BIVL_ASVL_DELTA')} tone="muted" label="방향" />{/if}</span>
       {/if}
       <span class="fact" use:tip={d.summary.reasons.large_net ?? d.rules.large_print ?? null}><span class="k">대량 매수 − 매도</span><b class="tnum" class:up={(d.summary.large_net ?? 0) > 0} class:down={(d.summary.large_net ?? 0) < 0}>{d.summary.large_net === null ? '—' : `${d.summary.large_buy ?? 0} − ${d.summary.large_sell ?? 0}`}</b></span>
-      {#if d.session_state}<span class="k">세션 {d.session_state}</span>{/if}
+      {#if d.session_state}<span class="k">{say('priceSession', d.session_state, d.session_state)}</span>{/if}
     </p>
 
     <div class="blocks">
@@ -145,7 +153,7 @@
           {/if}
           {#if d.investor.program.length > 0}
             {@const last = d.investor.program.at(-1)}
-            <p class="line" use:tip={d.investor.amount_unit_blank_reason}>프로그램 금액(원문) <b class="tnum">{last?.net_amount_raw ?? '—'}</b> <span class="k">단위 미확인</span></p>
+            <p class="line" use:tip={d.investor.amount_unit_blank_reason}>프로그램 금액(원문) <b class="tnum">{groupRaw(last?.net_amount_raw ?? null)}</b> <span class="k">단위 미확인</span></p>
           {/if}
           {#if d.investor.estimate.length > 0}
             <p class="line">
@@ -183,8 +191,7 @@
 
       <!-- 대량체결 -->
       <div class="blk">
-        <h4 class="bt">대량체결{#if d.large_prints.date}<span class="k"> · {d.large_prints.date}</span>{/if}{#if statusMark(d.large_prints.status, d.large_prints.status_reason)}<Mark reason={statusMark(d.large_prints.status, d.large_prints.status_reason) ?? ''} tone="muted" label="대량체결" />{/if}</h4>
-        <p class="rule">{d.rules.large_print ?? ''}</p>
+        <h4 class="bt" use:tip={d.rules.large_print ?? null}>대량체결{#if d.large_prints.date}<span class="k"> · {d.large_prints.date}</span>{/if}{#if statusMark(d.large_prints.status, d.large_prints.status_reason)}<Mark reason={statusMark(d.large_prints.status, d.large_prints.status_reason) ?? ''} tone="muted" label="대량체결" />{/if}</h4>
         {#if d.large_prints.blank_reason}
           <Blank reason={d.large_prints.blank_reason} compact />
         {:else if d.large_prints.rows.length === 0}
@@ -193,7 +200,7 @@
           <table class="tape">
             <thead><tr><th>시각</th><th class="r">가격</th><th class="r">수량</th><th class="r">금액</th><th>주도</th></tr></thead>
             <tbody>
-              {#each d.large_prints.rows as r, i (i)}
+              {#each tapeAll ? d.large_prints.rows : d.large_prints.rows.slice(0, TAPE_N) as r, i (i)}
                 <tr>
                   <td class="tnum">{r.time}</td>
                   <td class="tnum r">{Number(r.price).toLocaleString('ko-KR')}</td>
@@ -204,6 +211,9 @@
               {/each}
             </tbody>
           </table>
+          {#if d.large_prints.rows.length > TAPE_N}
+            <button type="button" class="more-t" aria-expanded={tapeAll} onclick={() => (tapeAll = !tapeAll)}>{tapeAll ? '처음 20건만' : `전체 ${d.large_prints.rows.length}건`}</button>
+          {/if}
           {#if d.large_prints.cut > 0}<p class="dim">더 이른 {d.large_prints.cut}건은 싣지 않음(최신 {d.large_prints.rows.length}건)</p>{/if}
         {/if}
       </div>
@@ -222,7 +232,7 @@
                   <tr><th>분</th>{#each Array.from({ length: 10 }, (_, k) => 10 - k) as k (k)}<th class="lv">매수{k}</th>{/each}{#each Array.from({ length: 10 }, (_, k) => k + 1) as k (k)}<th class="lv">매도{k}</th>{/each}</tr>
                 </thead>
                 <tbody>
-                  {#each heatRows(d.depth.heatmap) as h (h.time)}
+                  {#each heatAll ? heatRows(d.depth.heatmap) : heatRows(d.depth.heatmap).slice(0, HEAT_N) as h (h.time)}
                     <tr>
                       <th class="tnum" use:tip={`최우선 매수 ${h.best_bid ?? '—'} · 매도 ${h.best_ask ?? '—'}`}>{h.time}</th>
                       {#each [...h.bid].reverse() as v, k (k)}<td class="hc" class:pos={(v ?? 0) > 0} class:neg={(v ?? 0) < 0} style:--a={heatTone(v)} use:tip={heatCell(v)}></td>{/each}
@@ -232,6 +242,9 @@
                 </tbody>
               </table>
             </div>
+            {#if d.depth.heatmap.length > HEAT_N}
+              <button type="button" class="more-t" aria-expanded={heatAll} onclick={() => (heatAll = !heatAll)}>{heatAll ? '최신 30분만' : `전체 ${d.depth.heatmap.length}분`}</button>
+            {/if}
             <p class="legend"><span class="k">칸 = 앞 분 대비 잔량 증감(진할수록 큼 · 늘면 빨강 · 줄면 파랑) · 단 위치 기준</span></p>
           {/if}
         {/if}
@@ -272,14 +285,13 @@
     align-items: baseline;
   }
   .k,
-  .rule,
   .legend {
     color: var(--ink3);
     font-size: var(--fs-12);
   }
   .blocks {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
     gap: var(--sp-16) var(--sp-24);
   }
   .bt {
@@ -363,6 +375,16 @@
   .tape tr {
     border-bottom: 1px solid var(--line);
   }
+  /* 칸 사이 여백 — 수량 · 금액 · 주도가 한 덩어리로 붙어 읽히던 것(10-25). */
+  .tape th,
+  .tape td {
+    padding: 2px 0 2px 8px;
+    white-space: nowrap;
+  }
+  .tape th:first-child,
+  .tape td:first-child {
+    padding-left: 0;
+  }
   .r {
     text-align: right;
   }
@@ -404,7 +426,18 @@
   }
   @media (max-width: 760px) {
     .blocks {
-      grid-template-columns: 1fr;
+      /* 1fr = minmax(auto, 1fr) 이라 호가 열지도 최소 폭(603px)까지 열이 넓어졌다 — 화면 폭에 묶는다(10-25). */
+      grid-template-columns: minmax(0, 1fr);
     }
+  }
+
+  .more-t {
+    min-height: 36px;
+    font-size: var(--fs-14);
+    color: var(--ink2);
+  }
+
+  .more-t:hover {
+    color: var(--pt);
   }
 </style>

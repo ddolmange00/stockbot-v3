@@ -199,7 +199,7 @@
     min-height: var(--kv-row-h);
     padding: 4px 0;
     cursor: pointer;
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
   }
 
   .t {
@@ -253,7 +253,7 @@
     padding: 0 0 8px;
     margin: 0;
     list-style: none;
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
     color: var(--ink2);
   }
 
@@ -273,7 +273,7 @@
   }
 
   .rows b {
-    font-weight: 600;
+    font-weight: 400;
     color: var(--ink);
   }
 

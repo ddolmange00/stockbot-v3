@@ -3,9 +3,12 @@
    * 절 탭(2026-10-19 정민님 — 한 문서 목차 대신 진짜 탭: 탭마다 그 절만 보인다) — 차트 바로 밑, 머리(상단 바 · 주의 띠) 밑에 붙어
    * 따라오고, 지금 탭에 밑줄(클레이 선, 180ms 이동). 누르면 그 절의 주소로 간다(뒤로 가기 = 앞서 본 탭). 같은 탭을 다시 누르면 그 절
    * 머리로 다시 올린다. 지금 탭 = 페이지가 주소로 정한 `active`.
+   * 2026-10-25: 선택 표시 = 데스크 공용 탭(widgets/Tabs — 브리핑 서브탭 · 종목 위 탭과 같은 미끄러지는 밑줄). 링크 이동은 앱 전역
+   * 링크 처리가 하고, 이 목차는 같은 탭을 다시 누른 경우만 가로채 그 절 머리로 다시 올린다.
    */
   import { analysisPath } from '../../../nav';
   import { router } from '../../../router.svelte';
+  import Tabs from '../../../widgets/Tabs.svelte';
   import { sectionsFor, type SectionId } from './sections';
 
   let {
@@ -45,32 +48,26 @@
     return () => io.disconnect();
   });
 
-  const current = $derived<SectionId>(active);
-  let list = $state<HTMLElement | null>(null);
-  /** 밑줄 한 개 — 지금 절 링크의 자리·폭으로 옮겨 간다(transform · width 180ms, 모션 줄이기면 즉시). */
-  let bar = $state<{ x: number; w: number } | null>(null);
+  const items = $derived(defs.map((d) => ({ id: d.id, label: d.label, href: router.href(analysisPath(market, symbol, d.id)) })));
 
+  let wrap = $state<HTMLElement | null>(null);
+  // 지금 절 탭이 목차 밖(좁은 화면 가로 스크롤)이면 목차 줄만 가로로 옮겨 보이게(페이지는 세로로 움직이지 않는다).
   $effect(() => {
-    const id = current;
-    const ul = list;
-    if (!ul || id === null) {
-      bar = null;
-      return;
-    }
-    const a = ul.querySelector<HTMLElement>(`a[data-id="${id}"]`);
-    if (!a) return;
-    bar = { x: a.offsetLeft + 10, w: Math.max(0, a.offsetWidth - 20) };
-    // 지금 절 링크가 목차 밖(좁은 화면 가로 스크롤)이면 보이게.
+    void active;
+    const ul = wrap?.querySelector('ul');
+    const a = wrap?.querySelector<HTMLElement>('a[aria-current="page"]');
+    if (!ul || !a) return;
     const left = a.offsetLeft - ul.scrollLeft;
     if (left < 0 || left + a.offsetWidth > ul.clientWidth) ul.scrollTo({ left: a.offsetLeft - 16 });
   });
 
-  function go(e: MouseEvent, id: SectionId) {
+  /** 같은 절 탭을 다시 눌렀을 때만 — 주소 이동 대신 그 절 머리로 다시 올린다(다른 탭은 앱 전역 링크 처리가 이동). */
+  function again(e: MouseEvent) {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target instanceof Element ? e.target.closest('a') : null;
+    if (!a || a.getAttribute('aria-current') !== 'page') return;
     e.preventDefault();
-    const path = analysisPath(market, symbol, id);
-    if (router.route.kind === 'page' && router.route.page === 'stock' && router.route.tab === id) onjump(id);
-    else router.navigate(path);
+    onjump(active);
   }
 </script>
 
@@ -82,14 +79,10 @@
       {#if head.changeText}<span class="mc tnum" class:up={(head.change ?? 0) > 0} class:down={(head.change ?? 0) < 0}>{head.changeText}</span>{/if}
     </p>
   {/if}
-  <ul bind:this={list}>
-    {#each defs as d (d.id)}
-      <li>
-        <a href={router.href(analysisPath(market, symbol, d.id))} data-id={d.id} aria-current={current === d.id ? 'page' : undefined} onclick={(e) => go(e, d.id)}>{d.label}</a>
-      </li>
-    {/each}
-    {#if bar}<li class="bar" aria-hidden="true" style:width="{bar.w}px" style:transform="translateX({bar.x}px)"></li>{/if}
-  </ul>
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="tl" bind:this={wrap} onclick={again}>
+    <Tabs label="종목분석 절 탭" {items} current={active} />
+  </div>
 </nav>
 
 <style>
@@ -106,7 +99,7 @@
     gap: var(--sp-16);
   }
 
-  .idx > ul {
+  .tl {
     flex: 1;
     min-width: 0;
   }
@@ -149,59 +142,4 @@
     }
   }
 
-  ul {
-    position: relative;
-    display: flex;
-    gap: 2px;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  ul::-webkit-scrollbar {
-    display: none;
-  }
-
-  a {
-    position: relative;
-    display: block;
-    white-space: nowrap;
-    padding: 10px 10px 12px;
-    font-size: var(--fs-14);
-    color: var(--ink2);
-    transition: color var(--dur-hover) var(--ease);
-  }
-
-  a:hover {
-    color: var(--ink);
-  }
-
-  a[aria-current='page'] {
-    color: var(--ink);
-    font-weight: 600;
-  }
-
-  /* 밑줄 하나 — 지금 절로 옮겨 간다. 색은 선·링 전용 클레이(--pt). */
-  .bar {
-    position: absolute;
-    left: 0;
-    bottom: 0;
-    height: 2px;
-    border-radius: 2px;
-    background: var(--pt);
-    transition:
-      transform var(--dur-drawer) var(--ease),
-      width var(--dur-drawer) var(--ease);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .bar {
-      transition: none;
-    }
-  }
-
-  a:focus-visible {
-    outline: 2px solid var(--pt);
-    outline-offset: -2px;
-    border-radius: var(--r-chip);
-  }
 </style>

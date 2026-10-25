@@ -74,6 +74,8 @@
 
   .sec {
     display: grid;
+    /* 열 = 화면 폭까지만(암묵 auto 열은 안쪽 최소 폭 — 호가 열지도 · 차트 — 만큼 넓어져 폰에서 오른쪽이 잘렸다, 10-25 390 실측 603px). */
+    grid-template-columns: minmax(0, 1fr);
     align-content: start;
     gap: 8px;
     padding-top: 12px;

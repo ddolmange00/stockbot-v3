@@ -3,6 +3,8 @@
    * 셋업 목록(정민님 10-19 확정 시안) — 종목분석 오른쪽 패널과 차트 작업면이 같이 쓴다. 일봉 차트 겹침 `overlays.setups`(서버 순서 그대로):
    * 머리 줄(판정한 날 · 뺀 봉) · 줄마다 이름 · 상태 · 형성 · E/X/H · 진입선까지 · 봇 칸(러너 연결) · 자동매매.
    * 줄을 누르면 차트가 그 셋업 도형으로 바뀐다(부모 `onpick` → `setupFocus`). 화면은 상태 · 판정 · 순위를 만들지 않는다.
+   * 2026-10-25: 끝난 셋업(무효 · 만료 — `faded`)은 아래 [지난 셋업 n] 묶음으로 접는다(차트 아이콘 줄 · 폰 시트와 같은 나눔, 기본 접힘 —
+   * 지난 셋업을 차트에서 골라 두었으면 펼친 채로).
    */
   import type { Bar } from '../../../data/instrument';
   import type { SetupItem, SetupOverlay } from '../../../data/setups';
@@ -37,10 +39,40 @@
   const head = $derived(setupHeadLine(setups, bars));
   const autoHref = $derived(router.href(autoSetupsPath(market)));
   const lv = (v: number | null) => (v === null ? '—' : numberText(v));
+  const live = $derived(items?.filter((it) => !faded(it)) ?? []);
+  const past = $derived(items?.filter((it) => faded(it)) ?? []);
+  /** null = 사용자가 아직 안 건드림(지난 셋업을 골라 두었을 때만 펼침) · 그 뒤로는 사용자 선택. */
+  let pastOpen = $state<boolean | null>(null);
+  const pastShown = $derived(pastOpen ?? past.some((it) => itemKey(it) === selected));
 </script>
 
+{#snippet row(item: SetupItem)}
+  {@const on = itemKey(item) === selected}
+  {@const live_ = !faded(item)}
+  {@const cell = setupBotCell(item, setups?.runner_source ?? null)}
+  <li>
+    <button type="button" class="pick" class:on class:past={!live_} aria-pressed={on} onclick={() => onpick(item)}>
+      <span class="r1">
+        <span class="nm" use:tip={setupName(item)}>{say('setup', item.setup, item.setup)}</span>
+        <span class="st" class:live={live_} use:tip={say('setupState', item.state, item.state)}>{SETUP_STATE_SHORT[item.state]}</span>
+        {#if setupAge(item)}<span class="age">{setupAge(item)}</span>{/if}
+      </span>
+      <span class="exh tnum">
+        <span class="tg e">E</span><span>{lv(item.entry)}</span>
+        <span class="tg x">X</span><span>{lv(item.invalidation)}</span>
+        <span class="tg h">H</span><span>{lv(item.hard_stop)}</span>
+      </span>
+      {#if item.entry_dist_atr !== null}<span class="dist tnum">진입선까지 {numberText(item.entry_dist_atr)} ATR</span>{/if}
+    </button>
+    <p class="bot">
+      <span class:on={cell.on} use:tip={cell.tip}>{cell.text}</span>
+      <a href={autoHref}>자동매매</a>
+    </p>
+  </li>
+{/snippet}
+
   <section class="blk" aria-label="셋업">
-    <div class="hd"><h2>셋업</h2>{#if items}<span class="meta tnum">{items.length}개</span>{/if}</div>
+    <div class="hd"><h2>셋업</h2>{#if items}<span class="meta tnum">{live.length}개{past.length ? ` · 지난 ${past.length}` : ''}</span>{/if}</div>
     {#if head}<p class="judged" use:tip={head.tip ?? (items === null ? (setups?.blank_reason ?? null) : null)}>{head.text}</p>{/if}
     {#if items === null}
       <!-- 판정 못 한 원인이 머리 줄에 있으면 서버 문장은 그 툴팁(같은 사실을 두 번 쓰지 않는다). -->
@@ -48,32 +80,24 @@
     {:else if items.length === 0}
       <p class="dim">셋업 없음{setups?.lookback ? ` · 최근 ${setups.lookback}봉` : ''}</p>
     {:else}
-      <ul class="list">
-        {#each items as item (itemKey(item))}
-          {@const on = itemKey(item) === selected}
-          {@const live_ = !faded(item)}
-          {@const cell = setupBotCell(item, setups?.runner_source ?? null)}
-          <li>
-            <button type="button" class="pick" class:on class:past={!live_} aria-pressed={on} onclick={() => onpick(item)}>
-              <span class="r1">
-                <span class="nm" use:tip={setupName(item)}>{say('setup', item.setup, item.setup)}</span>
-                <span class="st" class:live={live_} use:tip={say('setupState', item.state, item.state)}>{SETUP_STATE_SHORT[item.state]}</span>
-                {#if setupAge(item)}<span class="age">{setupAge(item)}</span>{/if}
-              </span>
-              <span class="exh tnum">
-                <span class="tg e">E</span><span>{lv(item.entry)}</span>
-                <span class="tg x">X</span><span>{lv(item.invalidation)}</span>
-                <span class="tg h">H</span><span>{lv(item.hard_stop)}</span>
-              </span>
-              {#if item.entry_dist_atr !== null}<span class="dist tnum">진입선까지 {numberText(item.entry_dist_atr)} ATR</span>{/if}
-            </button>
-            <p class="bot">
-              <span class:on={cell.on} use:tip={cell.tip}>{cell.text}</span>
-              <a href={autoHref}>자동매매</a>
-            </p>
-          </li>
-        {/each}
-      </ul>
+      {#if live.length > 0}
+        <ul class="list">
+          {#each live as item (itemKey(item))}{@render row(item)}{/each}
+        </ul>
+      {:else}
+        <p class="dim">살아 있는 셋업 없음</p>
+      {/if}
+      {#if past.length > 0}
+        <button type="button" class="pastt" aria-expanded={pastShown} onclick={() => (pastOpen = !pastShown)}>
+          <span class="chev" aria-hidden="true">{pastShown ? '▾' : '▸'}</span> 지난 셋업 <span class="tnum">{past.length}</span>
+          <span class="pnote">무효 · 만료</span>
+        </button>
+        {#if pastShown}
+          <ul class="list">
+            {#each past as item (itemKey(item))}{@render row(item)}{/each}
+          </ul>
+        {/if}
+      {/if}
     {/if}
   </section>
 
@@ -117,6 +141,41 @@
   .list li {
     padding: 4px 0 8px;
     border-top: 1px solid var(--line);
+  }
+
+  .pastt {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-height: 40px;
+    margin-top: 4px;
+    padding: 8px 0;
+    border-top: 1px solid var(--line);
+    background: none;
+    font: inherit;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .pastt:hover {
+    color: var(--ink);
+  }
+
+  .pastt:focus-visible {
+    outline: 2px solid var(--pt);
+    outline-offset: 1px;
+  }
+
+  .chev {
+    width: 10px;
+    color: var(--ink3);
+  }
+
+  .pnote {
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .pick {

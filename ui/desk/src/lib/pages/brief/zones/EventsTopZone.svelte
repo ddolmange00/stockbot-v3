@@ -146,7 +146,7 @@
   }
 
   .nx .k {
-    font: 500 11px / 1 var(--f-mono);
+    font: 500 12px / 1 var(--f-mono);
     color: var(--ink3);
   }
 
@@ -178,7 +178,7 @@
     padding: 8px 0;
     border-bottom: 1px solid var(--line);
     text-align: left;
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
   }
 
   .srow:hover .sx {
@@ -248,7 +248,7 @@
   }
 
   .none {
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
     color: var(--ink3);
   }
 
