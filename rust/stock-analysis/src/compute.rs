@@ -1491,13 +1491,11 @@ pub fn compute_with(inputs: &Inputs<'_>, basis: &MarketBasis) -> Result<Output> 
         let mut realized_vol = None;
         let mut vol_reason = None;
         if !bars.is_empty() {
-            let scale = series.bars[0].scale;
-            let unscale = |v: f64| v / 10f64.powi(i32::from(scale));
+            // The kernel indicators already answer in price units (`indicators::to_f64` divides by
+            // the bar scale), so nothing here scales again — a US bar (scale 4) read 1e4 too small
+            // until 2026-10-26.
             let ok = |r: std::result::Result<Option<f64>, _>| r.ok().flatten();
-            let atr = wilder_atr(&bars, 14)
-                .ok()
-                .flatten()
-                .map(|a| unscale(a.stat()));
+            let atr = wilder_atr(&bars, 14).ok().flatten().map(|a| a.stat());
             set(&table, &mut cells, "atr14", Cell::opt_f64(atr))?;
             set(
                 &table,
@@ -1506,7 +1504,7 @@ pub fn compute_with(inputs: &Inputs<'_>, basis: &MarketBasis) -> Result<Output> 
                 Cell::opt_f64(ok(wilder_rsi(&closes, 14))),
             )?;
             for window in MA_WINDOWS {
-                let value = ok(sma(&closes, window)).map(unscale);
+                let value = ok(sma(&closes, window));
                 set(
                     &table,
                     &mut cells,
@@ -1515,24 +1513,9 @@ pub fn compute_with(inputs: &Inputs<'_>, basis: &MarketBasis) -> Result<Output> 
                 )?;
             }
             if let Ok(Some((lower, mid, upper))) = bollinger_bands(&closes, 20, 2.0) {
-                set(
-                    &table,
-                    &mut cells,
-                    "bb_lower",
-                    Cell::opt_f64(Some(unscale(lower))),
-                )?;
-                set(
-                    &table,
-                    &mut cells,
-                    "bb_mid",
-                    Cell::opt_f64(Some(unscale(mid))),
-                )?;
-                set(
-                    &table,
-                    &mut cells,
-                    "bb_upper",
-                    Cell::opt_f64(Some(unscale(upper))),
-                )?;
+                set(&table, &mut cells, "bb_lower", Cell::opt_f64(Some(lower)))?;
+                set(&table, &mut cells, "bb_mid", Cell::opt_f64(Some(mid)))?;
+                set(&table, &mut cells, "bb_upper", Cell::opt_f64(Some(upper)))?;
             }
             if series.bars.len() >= RANGE_WINDOW {
                 let window = &series.bars[series.bars.len() - RANGE_WINDOW..];

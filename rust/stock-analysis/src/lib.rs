@@ -117,4 +117,6 @@ pub const WRITER_ID: &str = "stock_analysis";
 /// `2026-10-19.1`: a KOSDAQ name's beta and volatility read the lake's `KOSDAQ` composite lane as
 /// known at the run (`compute::KR_KOSDAQ_LANE`), not the desk's state file (G2-T4 LOW 7) — the same
 /// inputs may give other values, so the version moves with it (AGENTS §3).
-pub const COMPUTE_RULE_VERSION: &str = "analysis-universe.2026-10-19.1";
+/// `2026-10-26.1`: `atr14` · `sma*` · `bb_*` are stored in price units — they were divided by the
+/// bar scale twice (US 1e4 too small), which the trend and ATR axes of the scores then read.
+pub const COMPUTE_RULE_VERSION: &str = "analysis-universe.2026-10-26.1";
