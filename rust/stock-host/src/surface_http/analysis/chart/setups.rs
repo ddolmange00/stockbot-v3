@@ -1158,7 +1158,7 @@ fn last_bar_items(
     let mut hits: Vec<GeometryHit> =
         scan_cached(&lw.bars[w.clone()], &lw.days[w], money_floor, &context).to_vec();
     hits.sort_by_key(|g| order(&(g.hit.setup, g.hit.timing)));
-    let items: Vec<Value> = hits
+    hits
         .into_iter()
         .map(|geometry| {
             let judged = Judged {
