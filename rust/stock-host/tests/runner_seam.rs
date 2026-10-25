@@ -318,6 +318,7 @@ fn the_accounts_broker_reads_and_no_rows_age_decide_the_fresh_set() {
         valid_until_ns: at_ns,
         source_tr: "VTTC8908R".to_owned(),
         quality: Quality::Missing,
+        daily_new_risk_sent: None,
         reason: Some("no buying-power answer".to_owned()),
         balance: None,
         reads: Some(reads(read_at)),
@@ -392,6 +393,7 @@ fn a_broker_accounts_stamps_carry_the_balance_holding_only_when_settled() {
             valid_until_ns: now.unix_ns,
             source_tr: "VTTC8908R".to_owned(),
             quality: Quality::Missing,
+            daily_new_risk_sent: None,
             reason: Some("no buying-power answer".to_owned()),
             balance: Some(BrokerBalanceFacts {
                 source_tr: "VTTC8434R".to_owned(),
@@ -548,6 +550,7 @@ fn a_reads_less_balance_stamps_the_pairs_holding_and_cost() {
             valid_until_ns: now.unix_ns + 60_000_000_000,
             source_tr: "GET /api/v1/buying-power".to_owned(),
             quality: Quality::Healthy,
+            daily_new_risk_sent: None,
             reason: None,
             balance: Some(BrokerBalanceFacts {
                 source_tr: "GET /api/v1/holdings".to_owned(),

@@ -431,18 +431,30 @@ export function capsLines(a: LiveAccount, codeWord: (code: string) => string): {
   if (rule.form === 'AMOUNT') {
     return { rule: amounts(rule.per_order, rule.daily) ?? '상한 금액 — 서버 값 없음', now: null };
   }
-  const ruleText = `상한 — 토스 평가금액(현금 + 보유 평가)의 1회 ${rule.per_order_pct ?? '?'}% · 하루 ${rule.daily_pct ?? '?'}%`;
+  const ruleText = `상한 — 토스 계좌 전체 평가금액(국장 · 미장 함께, 현금 + 보유 평가)의 1회 ${rule.per_order_pct ?? '?'}% · 하루 ${rule.daily_pct ?? '?'}%(하루 상한은 두 시장이 나눠 씀)`;
   const c = a.caps_now;
   if (c === null) return { rule: ruleText, now: `지금 금액 — ${a.reasons.caps_now ?? '집행이 아직 적지 않음'}` };
   if (c.refused_code !== null) return { rule: ruleText, now: `지금 신규 매수 막힘 — ${codeWord(c.refused_code)}` };
   const at = c.basis_at ? ` (${kstStamp(c.basis_at)} 기준)` : '';
   if (c.basis !== null && !nonZero(c.basis)) {
-    return { rule: ruleText, now: `평가금액 ${money(c.basis)}${at} — 입금 전이라 상한 0, 신규 매수 없음(오류 아님)` };
+    return { rule: ruleText, now: `토스 계좌 전체 평가금액 ${money(c.basis)}${at} — 입금 전이라 상한 0, 신규 매수 없음(오류 아님)` };
   }
   if (c.per_order === null || c.daily_left === null) return { rule: ruleText, now: '지금 금액 — 집행이 상한 금액을 적지 않음' };
-  const basis = c.basis !== null ? `평가금액 ${money(c.basis)}${at} → ` : '';
+  const basis = c.basis !== null ? `토스 계좌 전체 평가금액 ${money(c.basis)}${at} → ` : '';
   const left = nonZero(c.daily_left) ? `오늘 남은 ${money(c.daily_left)}` : '오늘 하루 상한을 다 씀 — 오늘 신규 매수 없음';
   return { rule: ruleText, now: `${basis}1회 ${money(c.per_order)} · ${left}` };
+}
+
+/**
+ * 토스 계좌 전체 평가금액 한 줄(F25 M3 — KR-LIVE-1 · US-LIVE-1 은 토스 계좌 하나): 집행이 상한을 잡을 때 쓴 계좌 전체 평가
+ * (`caps_now.basis`, 국장 계좌면 원, 미장 계좌면 같은 계좌를 달러로) 중 국장 계좌 것을 고르고, 없으면 미장 계좌 것. 두 계좌 값을 더하지
+ * 않는다 — 같은 계좌를 두 통화로 적은 값이라 더하면 두 배. 비율 상한 계좌가 없거나 값이 없으면 null.
+ */
+export function tossAccountTotal(accounts: readonly LiveAccount[]): { account: LiveAccount; basis: string; at: string | null } | null {
+  const stated = accounts.filter((a) => a.cap_rule?.form === 'SHARE' && a.caps_now?.basis != null);
+  const pick = stated.find((a) => a.market === 'KR') ?? stated[0];
+  if (!pick || !pick.caps_now || pick.caps_now.basis === null) return null;
+  return { account: pick, basis: pick.caps_now.basis, at: pick.caps_now.basis_at };
 }
 
 /** 계좌 하나의 켜기 판정 요약 — 서버 값 그대로 고른다(새 판정을 만들지 않는다): 켜짐 · 꺼짐 · 읽지 못함 · 집행 미보고. */

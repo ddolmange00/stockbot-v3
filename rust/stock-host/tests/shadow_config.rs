@@ -2656,6 +2656,7 @@ fn a_paper_status_line_is_written_on_a_change_and_the_file_at_every_read() {
             valid_until_ns: at + 60_000_000_000,
             source_tr: "VTTC8908R".to_string(),
             quality: stock_domain::quality::Quality::Healthy,
+            daily_new_risk_sent: None,
             reason: None,
             balance: None,
             reads: None,

@@ -4047,6 +4047,7 @@ impl Rig {
             valid_until_ns: at + MINUTE,
             source_tr: "VTTC8908R".to_owned(),
             quality,
+            daily_new_risk_sent: None,
             reason: (quality != Quality::Healthy)
                 .then(|| "older than the venue's tolerance".to_owned()),
             balance: None,
@@ -4773,49 +4774,17 @@ fn stale_broker_reads_hold_new_risk_and_never_the_paper_lots_protective_exit() {
 /// FIX-1025 A10 (정민님 2026-10-25: the broker's holding is the answer): the paper account's
 /// fresh balance holds 40 of the lot's 61 ledger shares — the stop touched, the paper lot's
 /// protective exit asks for the 40 the broker holds, never the ledger's 61; the Shadow lot,
-/// with no broker, sells its own.
+/// with no broker, sells its own. LIVE-3b: the 40 count once a second answer 15 s after the
+/// first states them too (`a_lagging_holdings_answer_never_stops_the_paper_lots_exit_short`).
 #[test]
 fn a_paper_lots_protective_exit_sells_no_more_than_the_broker_holds() {
     let lake = lake();
     let mut rig = Rig::with_paper(&lake.0, on_the_list());
-    paper_trigger(&mut rig, Some(Quality::Healthy));
-    rig.pump(trigger_at() + 100 * MS);
-    let mut broker = PaperBroker(stock_host::execution::BrokerSubmitOutcome::Accepted {
-        broker_order_id: stock_position::OrderId::new("0000032371").unwrap(),
-        msg_cd: "40600000".to_owned(),
-        broker_org_no: Some("00950".to_owned()),
-    });
-    drive_paper(
-        &mut rig,
-        &paper_entry(),
-        &mut broker,
-        trigger_at() + 200 * MS,
-    );
-    let filled_at = trigger_at() + 300 * MS;
-    rig.execd()
-        .intake_execution(
-            "kis-paper-notice-1",
-            &paper_entry(),
-            stock_execution::OrderEvent::Fill {
-                fill_id: FillId::new("kis-paper:F-IN").unwrap(),
-                qty: qty(SHARES),
-                price: price(10_560),
-                fee: Money::new(10, 0).unwrap(),
-            },
-            time(filled_at),
-            CrashPoint::None,
-        )
-        .expect("the paper fill");
-    rig.pump(filled_at);
-    rig.drive(
-        &shadow_entry(),
-        &mut ScriptAdapter::filling_at("F-IN", 10_560, 10),
-        filled_at + 100 * MS,
-    );
-    rig.tick(day(9, 15, 2));
-    assert_eq!(rig.entry(), Some(EntryState::Active));
+    paper_lot_filled(&mut rig);
 
     let breach_at = day(9, 20, 1);
+    rig.send_cash(paper_holding(breach_at - 16 * NS, Some(40)));
+    rig.tick(breach_at - 15 * NS);
     let mut cash = paper_cash(Quality::Healthy, breach_at - NS, Some(Some(1)));
     let balance = cash.balance.as_mut().expect("the balance");
     balance
@@ -4864,6 +4833,200 @@ fn a_paper_lots_protective_exit_sells_no_more_than_the_broker_holds() {
     assert_eq!(sold.len(), 2, "{sold:?}");
 }
 
+// ── LIVE-3b: holdings lag never closes or shrinks a lot (lead 2026-10-25) ──────────────────
+
+/// The paper and Shadow entries of [`paper_trigger`] filled ([`SHARES`] paper shares at
+/// 105.60), the candidate `ACTIVE` at 09:15:02.
+fn paper_lot_filled(rig: &mut Rig) {
+    paper_trigger(rig, Some(Quality::Healthy));
+    rig.pump(trigger_at() + 100 * MS);
+    let mut broker = PaperBroker(stock_host::execution::BrokerSubmitOutcome::Accepted {
+        broker_order_id: stock_position::OrderId::new("0000032371").unwrap(),
+        msg_cd: "40600000".to_owned(),
+        broker_org_no: Some("00950".to_owned()),
+    });
+    drive_paper(rig, &paper_entry(), &mut broker, trigger_at() + 200 * MS);
+    let filled_at = trigger_at() + 300 * MS;
+    rig.execd()
+        .intake_execution(
+            "kis-paper-notice-1",
+            &paper_entry(),
+            stock_execution::OrderEvent::Fill {
+                fill_id: FillId::new("kis-paper:F-IN").unwrap(),
+                qty: qty(SHARES),
+                price: price(10_560),
+                fee: Money::new(10, 0).unwrap(),
+            },
+            time(filled_at),
+            CrashPoint::None,
+        )
+        .expect("the paper fill");
+    rig.pump(filled_at);
+    rig.drive(
+        &shadow_entry(),
+        &mut ScriptAdapter::filling_at("F-IN", 10_560, 10),
+        filled_at + 100 * MS,
+    );
+    rig.tick(day(9, 15, 2));
+    assert_eq!(rig.entry(), Some(EntryState::Active));
+}
+
+/// The paper account's cash observed at `at` with a whole balance answer as of `at − 1 s` and
+/// fresh reads: `held` shares of [`INSTRUMENT`] at 105.60 with their purchase amount (a
+/// restatable answer), or none of it (`None`).
+fn paper_holding(at: i64, held: Option<i64>) -> BrokerCashObservation {
+    let mut cash = paper_cash(Quality::Healthy, at, Some(Some(u32::from(held.is_some()))));
+    let balance = cash.balance.as_mut().expect("the balance");
+    if let Some(held) = held {
+        balance
+            .holdings
+            .push(stock_host::execution::BrokerHoldingFacts {
+                symbol: "005930".to_owned(),
+                instrument_id: Some(INSTRUMENT.to_owned()),
+                qty: Some(held.unsigned_abs()),
+                orderable_qty: Some(held.unsigned_abs()),
+                avg_price: Some("10560".to_owned()),
+                price: None,
+                purchase_amount: Some((held * 10_560).to_string()),
+                eval_amount: None,
+                pnl: None,
+                pnl_rate_pct: None,
+            });
+    }
+    let as_of = balance.as_of_ns;
+    cash.reads = Some(stock_host::execution::BrokerReadStatus::new(
+        Some(as_of),
+        Some(as_of),
+        true,
+        30 * NS,
+    ));
+    cash
+}
+
+/// The paper lot's phase and quantity as the runtime holds them.
+fn paper_lot_book(rig: &Rig) -> Vec<String> {
+    rig.strings(&format!(
+        "SELECT json_extract(state_json,'$.phase') || ' ' || \
+         json_extract(state_json,'$.qty.raw') FROM position_state WHERE account_id='{PAPER}'"
+    ))
+}
+
+/// Whether `report` states the paper lot's short answer unconfirmed.
+fn short_unconfirmed(report: &TickReport) -> bool {
+    report
+        .broker_notes
+        .iter()
+        .any(|note| note.account_id == PAPER && note.code == "BROKER_HOLDING_SHORT_UNCONFIRMED")
+}
+
+/// LIVE-3b: right after the fill, one balance answer still states none of the paper lot's 61
+/// shares. The lot stays open at 61, said once (`BROKER_HOLDING_SHORT_UNCONFIRMED`), and its
+/// stop still works: touched, its protective exit sells its 61 — never capped at the lagging 0.
+#[test]
+fn a_lagging_holdings_answer_never_stops_the_paper_lots_exit_short() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_lot_filled(&mut rig);
+
+    let breach_at = day(9, 20, 1);
+    rig.send_cash(paper_holding(breach_at - NS, None));
+    let breach = rig.tick(breach_at);
+    assert!(short_unconfirmed(&breach), "{:?}", breach.broker_notes);
+    // Exiting by its stop, its 61 kept: neither shrunk nor closed by the lagging answer.
+    let book = paper_lot_book(&rig);
+    assert!(
+        book.len() == 1
+            && book[0].ends_with(&format!(" {SHARES}"))
+            && !book[0].starts_with("CLOSED"),
+        "kept as is: {book:?}"
+    );
+    let lot = stock_host::composition::plan::entry_lot_id(&candidate(), trigger_at());
+    let admitted = &breach.receipt.as_ref().expect("committed").admitted;
+    assert!(
+        admitted
+            .iter()
+            .any(|id| id.starts_with(&format!("pm:{lot}#{PAPER}:"))),
+        "the stop still works: {admitted:?}"
+    );
+    rig.pump(breach_at + 100 * MS);
+    let sold = rig.execd_strings(
+        "SELECT CAST(qty_raw AS TEXT) FROM orders WHERE intent_id LIKE 'pm:%' AND side='SELL' \
+         AND execution_mode='PAPER'",
+    );
+    assert_eq!(sold, [SHARES.to_string()], "the lot's own shares");
+}
+
+/// LIVE-3b: two answers 12 s apart both state none of the paper lot's shares, and no fill of the
+/// pair came between them: the second closes the lot. The first alone kept it open.
+#[test]
+fn two_answers_of_none_ten_seconds_apart_close_the_paper_lot() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_lot_filled(&mut rig);
+
+    rig.send_cash(paper_holding(day(9, 16, 0), None));
+    let first = rig.tick(day(9, 16, 1));
+    assert!(short_unconfirmed(&first), "{:?}", first.broker_notes);
+    assert_eq!(paper_lot_book(&rig), [format!("OPEN {SHARES}")]);
+    // The same answer read again on the next tick: still one answer.
+    let again = rig.tick(day(9, 16, 2));
+    assert!(
+        !short_unconfirmed(&again),
+        "said once: {:?}",
+        again.broker_notes
+    );
+    assert_eq!(paper_lot_book(&rig), [format!("OPEN {SHARES}")]);
+
+    rig.send_cash(paper_holding(day(9, 16, 12), None));
+    let confirmed = rig.tick(day(9, 16, 13));
+    assert_eq!(
+        paper_lot_book(&rig),
+        ["CLOSED 0"],
+        "confirmed: the broker holds none"
+    );
+    // The durable ledger took the same book: no refusal said, no paper share left open.
+    assert!(
+        !confirmed
+            .broker_notes
+            .iter()
+            .any(|note| note.account_id == PAPER && note.code == "BROKER_RESTATE_REFUSED"),
+        "{:?}",
+        confirmed.broker_notes
+    );
+    assert_eq!(
+        rig.strings(&format!(
+            "SELECT CAST(COALESCE(SUM(qty_raw), 0) AS TEXT) FROM open_positions \
+             WHERE account_id='{PAPER}'"
+        )),
+        ["0"]
+    );
+}
+
+/// LIVE-3b: a lagging answer, then a correct one: no change. A later short answer is a first
+/// again — the one before the correct answer confirms nothing.
+#[test]
+fn a_lagging_answer_then_a_correct_one_changes_nothing() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_lot_filled(&mut rig);
+
+    rig.send_cash(paper_holding(day(9, 16, 0), None));
+    assert!(short_unconfirmed(&rig.tick(day(9, 16, 1))));
+    rig.send_cash(paper_holding(day(9, 16, 12), Some(SHARES)));
+    let correct = rig.tick(day(9, 16, 13));
+    assert!(!short_unconfirmed(&correct), "{:?}", correct.broker_notes);
+    assert_eq!(paper_lot_book(&rig), [format!("OPEN {SHARES}")]);
+
+    rig.send_cash(paper_holding(day(9, 16, 24), None));
+    let later = rig.tick(day(9, 16, 25));
+    assert!(
+        short_unconfirmed(&later),
+        "a new first: {:?}",
+        later.broker_notes
+    );
+    assert_eq!(paper_lot_book(&rig), [format!("OPEN {SHARES}")]);
+}
+
 // ── a paper ledger opened by the broker's cash (`plan/LIVE.md` LIVE-13 U5c) ──
 
 use stock_host::execution::{BrokerBalanceFacts, BrokerCashObservation};
@@ -4903,6 +5066,7 @@ fn paper_cash(quality: Quality, at: i64, held: Option<Option<u32>>) -> BrokerCas
         valid_until_ns: if healthy { at + MINUTE } else { at },
         source_tr: "VTTC8908R".to_owned(),
         quality,
+        daily_new_risk_sent: None,
         reason: (!healthy).then(|| "older than the venue's tolerance".to_owned()),
         balance: held.map(|held_instruments| BrokerBalanceFacts {
             source_tr: "VTTC8434R".to_owned(),
@@ -5660,6 +5824,7 @@ fn live_cash(orderable: i64, total: Option<i64>, at: i64, valid_for: i64) -> Bro
         valid_until_ns: at + valid_for,
         source_tr: "TOSS_BUYING_POWER".to_owned(),
         quality: Quality::Healthy,
+        daily_new_risk_sent: None,
         reason: None,
         balance: total.map(|total| BrokerBalanceFacts {
             source_tr: "TOSS_HOLDINGS".to_owned(),

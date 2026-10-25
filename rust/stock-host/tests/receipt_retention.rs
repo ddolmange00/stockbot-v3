@@ -156,6 +156,7 @@ fn observation(cash: i64, now: Time) -> BrokerCashObservation {
         valid_until_ns: now.unix_ns + 60_000_000_000,
         source_tr: "VTTC8908R".to_owned(),
         quality: Quality::Healthy,
+        daily_new_risk_sent: None,
         reason: None,
         balance: None,
         reads: None,

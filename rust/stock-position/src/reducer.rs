@@ -569,6 +569,76 @@ fn on_broker_restated(
     Ok((next, Vec::new(), ReasonCode::BrokerRestated))
 }
 
+/// The lot's own shares after a reconciliation booked `booked` from `before`, and what they
+/// cost (LIVE-3b): its own shares before, moved by what the allocation changed in its own
+/// orders' cumulatives — every buy (rungs, entry) up, every reduce order down. The cost is the
+/// own shares' cost before (its book's, scaled to the own shares as
+/// [`attribute_broker_holding`] does) plus each newly bought share at its order's limit (a buy
+/// fills at or under it, so the cost is never understated), and a sale takes its average
+/// share of that. Never below zero shares.
+fn own_book_after_reconcile(
+    before: &PositionState,
+    booked: &PositionState,
+) -> Result<(Qty, Money), PositionError> {
+    let overflow = || PositionError::Overflow("reconciled.own_book");
+    let rung_fills = |state: &PositionState| -> Vec<i64> {
+        state
+            .ladder()
+            .rungs()
+            .iter()
+            .map(|rung| rung.filled_qty())
+            .collect()
+    };
+    let entry_fill = |state: &PositionState| {
+        state
+            .entry()
+            .map_or(0, |entry| entry.order().cumulative_filled().raw())
+    };
+    let sold = |state: &PositionState| -> Option<i64> {
+        state
+            .exit_orders()
+            .values()
+            .try_fold(0_i64, |sum, order| sum.checked_add(order.filled().raw()))
+    };
+    let book = before.cost_basis();
+    let own_before = before.own_qty();
+    let mut own = i128::from(own_before.raw());
+    let mut cost: i128 = if before.qty() == own_before {
+        i128::from(book.raw())
+    } else if before.qty().raw() > 0 {
+        ceil_div_i128(i128::from(book.raw()) * own, i128::from(before.qty().raw()))
+    } else {
+        0
+    };
+    let (rungs_before, rungs_after) = (rung_fills(before), rung_fills(booked));
+    for (index, rung) in booked.ladder().rungs().iter().enumerate() {
+        let bought = rungs_after[index] - rungs_before.get(index).copied().unwrap_or(0);
+        own += i128::from(bought);
+        cost += i128::from(bought) * i128::from(rung.trigger_price().raw());
+    }
+    if let Some(entry) = booked.entry() {
+        let bought = entry_fill(booked) - entry_fill(before);
+        own += i128::from(bought);
+        cost += i128::from(bought) * i128::from(entry.limit_price().raw());
+    }
+    let sold = i128::from(
+        sold(booked)
+            .ok_or_else(overflow)?
+            .checked_sub(sold(before).ok_or_else(overflow)?)
+            .ok_or_else(overflow)?,
+    );
+    if sold > 0 && own > 0 {
+        let kept = (own - sold).max(0);
+        cost = ceil_div_i128(cost * kept, own);
+        own = kept;
+    } else {
+        own -= sold;
+    }
+    let own = i64::try_from(own.max(0)).map_err(|_| overflow())?;
+    let cost = i64::try_from(cost.max(0)).map_err(|_| overflow())?;
+    Ok((Qty::new(own, 0)?, Money::new(cost, book.scale())?))
+}
+
 /// The part of a broker holding of the lot's pair that is the lot's (LIVE-3, safety audit H1):
 /// `qty` shares costing `cost` (매입금액) as the broker states the pair's holding for this lot,
 /// at most the lot's own shares ([`PositionState::own_qty`] — what its own fills and capital
@@ -3325,7 +3395,9 @@ fn reconcile_buy_order(
 /// a position 40 shares smaller. That is the same rule the buy side has
 /// followed since this function existed — broker truth is the book, and the
 /// per-order allocation says who owns what, not what the total is
-/// (`STRATEGY.md` §14).
+/// (`STRATEGY.md` §14). Up to the lot's own shares (LIVE-3b, safety audit H1): a net above
+/// what the lot's own orders account for ([`own_book_after_reconcile`]) is another holder's
+/// (`MANUAL_EXTERNAL`) and the lot keeps its own shares at their own cost.
 ///
 /// A reconciled exit order's newly reported fills carry no [`FillId`], so
 /// nothing is added to [`crate::PositionState::fills`]: the shares are
@@ -3618,32 +3690,51 @@ fn on_reconciled(
             .checked_add(order.outstanding_raw())
             .ok_or(PositionError::Overflow("reconciled.exit_outstanding"))?;
     }
-    if promised > truth.qty.raw() {
+    // LIVE-3b (safety audit H1 on this path): the broker's net is the lot's book only up to
+    // the lot's own shares — what they were plus what the allocated orders' cumulatives moved
+    // them by. A holding above that is another holder's (the owner's, MANUAL_EXTERNAL): the
+    // lot keeps its own shares at its own average (the broker's only while it held none).
+    let (own, own_cost) = own_book_after_reconcile(state, &booked)?;
+    let (held, cost_basis, avg_price) = if truth.qty.raw() > own.raw() {
+        let avg = if own.raw() > 0 {
+            average(own_cost, own)?
+        } else {
+            truth.avg_price
+        };
+        (own, own_cost, avg)
+    } else {
+        (
+            truth.qty,
+            checked_mul_qty_price("reconciled.cost_basis", truth.qty, truth.avg_price)?,
+            truth.avg_price,
+        )
+    };
+    if promised > held.raw() {
         return Err(PositionError::ConservationViolated {
             order: "reconciled.exit_orders".to_string(),
             detail: format!(
-                "reduce orders are still working {promised} shares of the {} the broker reports held",
-                truth.qty.raw()
+                "reduce orders are still working {promised} shares of the {} the broker reports \
+                 held for the lot",
+                held.raw()
             ),
         });
     }
 
-    let cost_basis = checked_mul_qty_price("reconciled.cost_basis", truth.qty, truth.avg_price)?;
-    let phase = reconciled_phase(truth.qty, &booked);
+    let phase = reconciled_phase(held, &booked);
     let mut next = booked
-        .with_book(truth.qty, cost_basis, truth.avg_price)
-        .with_own_qty(truth.qty)
+        .with_book(held, cost_basis, avg_price)
+        .with_own_qty(own)
         .with_phase(phase)
         .with_reservation(reservation);
-    if truth.qty.raw() == 0 {
+    if held.raw() == 0 {
         next = next.with_protection_due(None);
     }
 
     // Broker truth may be a larger position than we believed. The stop rises to
     // keep the frozen budget rather than the budget bending to the truth.
     if state.stop().is_some()
-        && truth.qty.raw() > 0
-        && let Some(required) = next.required_stop_for(truth.qty, cost_basis, scale)?
+        && held.raw() > 0
+        && let Some(required) = next.required_stop_for(held, cost_basis, scale)?
         && let required = tick_ceil(grid, required)?
         && next.stop().is_some_and(|s| required.raw() > s.raw())
     {
