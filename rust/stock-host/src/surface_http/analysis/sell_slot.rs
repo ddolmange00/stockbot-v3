@@ -982,7 +982,7 @@ pub fn read(config: &RuntimeConfig, pairs: &[(String, String)], now_us: i64) -> 
                 .as_ref()
                 .and_then(|shadow| shadow.order_fees(account));
             let fee_fn = fees.as_ref().map(lines::fee_fn);
-            let unit = lines::Unit::read(&tx, account, market, now_ns);
+            let unit = lines::Unit::read(&tx, config, shadow.as_deref(), account, market, now_ns);
             let money = Money {
                 market,
                 fee: fee_fn.as_ref().map(|fee| fee as FeeOf<'_>),

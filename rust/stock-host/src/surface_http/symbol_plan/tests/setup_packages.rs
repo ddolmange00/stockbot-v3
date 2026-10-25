@@ -689,7 +689,6 @@ fn the_x_plan_budget_is_the_runners_rate() {
             &d1,
             now_ns,
             Some((Some(FROZEN_X), FROZEN_H)),
-            None,
         );
         let data = run(&Case {
             market: MarketId::Kr,

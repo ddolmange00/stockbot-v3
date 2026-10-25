@@ -53,7 +53,7 @@
             "value": "96000000"
           },
           "holdings_value": {
-            "blank_reason": "보유 평가 없음 — 러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "보유 평가 없음 — 러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
             "lots_without_mark": null,
             "published_at": null,
             "source": "RUNNER_VALUATION",

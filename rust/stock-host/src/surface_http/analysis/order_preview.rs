@@ -19,12 +19,13 @@
 //! stop) — the one definition the `risk` block states on a new entry; on an add the `risk`
 //! block states the whole lot's loss after it ([`sizing::lot_loss_at_stop`], owner answer
 //! 2026-10-18 evening ③) while `RISK_R` still sizes the add's own shares on this one.
-//! 1R = the account's NAV (the runner's published capital base, `runtime_valuation` ACCOUNT
-//! `capital_base` — the planner's own denominator) × the active `HUMAN_MANUAL` package's rate
+//! 1R = the account's NAV (the broker's own 총평가금액 — KIS 잔고 `tot_evlu_amt` as the account's
+//! execd last published it, `broker_cash.total_eval`, FIX-1025 B1(c): the runner's display
+//! valuation is not kept since runtime generation 29) × the active `HUMAN_MANUAL` package's rate
 //! from the runner's own function (`plan::risk_rate_ppm` through `symbol_plan::risk_rate`): the base at grade B, no grade step
-//! and no sector role (`sizing.risk_r.r_unit.rate.basis_label`). A NAV published longer ago than
-//! the runner display's own rule ([`PUBLICATION_STALE_AFTER_NS`], six missed 5 s publications)
-//! sizes nothing ([`sizing::NAV_STALE`], lead decision ②). The order door does not take
+//! and no sector role (`sizing.risk_r.r_unit.rate.basis_label`). A NAV execd's own use rule
+//! (`broker_cash.usable_now`: quality and valid-until) does not pass sizes nothing
+//! ([`sizing::NAV_STALE`], lead decision ②). The order door does not take
 //! `RISK_R` ([`basis_of`] refuses it there): the window sends the shares this preview states, as
 //! `SHARES`.
 //!
@@ -90,7 +91,6 @@ use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::materializer::Store;
 use crate::surface_http::runtime::Answer;
 use crate::surface_http::runtime::Refused;
-use crate::surface_http::runtime::display::PUBLICATION_STALE_AFTER_NS;
 use crate::surface_http::runtime::paper::{StatusFile, broker_cash_of, read_status_file};
 use crate::surface_http::runtime::read::{self as runtime_read, InstrumentMap, fixed};
 use stock_runtime::human::HumanPlaybook;
@@ -1146,7 +1146,7 @@ fn lane_of(shadow: &crate::shadow_config::ShadowConfig, account: &str) -> Option
 
 /// The paper / live account's broker cash, as its execd's status file restates it.
 fn broker_cash(
-    store: &Store,
+    config: &crate::surface_http::runtime::RuntimeConfig,
     lane: &str,
     account: &str,
     currency: &str,
@@ -1176,7 +1176,7 @@ fn broker_cash(
             );
         }
     };
-    let Some(state_dir) = store.runtime_config().state_dirs.first() else {
+    let Some(state_dir) = config.state_dirs.first() else {
         return (
             Value::Null,
             blank::unjudgeable(
@@ -1487,58 +1487,70 @@ fn package_refusal(refusal: &HumanRefusal) -> Refusal {
     }
 }
 
-/// The runner's capital base of `account` as it published it (`runtime_valuation` ACCOUNT
-/// `capital_base`, the planner's denominator) and how old it is at `now_ns` against the runner
-/// display's rule ([`PUBLICATION_STALE_AFTER_NS`]) — [`sizing::NAV_UNKNOWN`] when none reads.
-fn runner_nav(conn: &Connection, account: &str, now_ns: i64) -> Result<RunnerNav, Refusal> {
-    let unknown = |why: String| (sizing::NAV_UNKNOWN, why);
-    let row: Option<(String, i64)> = conn
-        .query_row(
-            "SELECT valuation_json, published_at_ns FROM runtime_valuation \
-             WHERE scope = 'ACCOUNT' AND subject_id = ?1",
-            [account],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(|error| {
-            unknown(format!(
-                "러너 계좌 평가(runtime_valuation)를 읽지 못함 — {error}"
-            ))
-        })?;
-    let (text, at) = row.ok_or_else(|| {
-        unknown(
-            "러너가 이 계좌의 평가(ACCOUNT)를 게시하지 않음 — 러너가 이 계좌를 돌리지 않거나 첫 평가 전"
-                .to_string(),
-        )
-    })?;
-    let doc: Value = serde_json::from_str(&text)
-        .map_err(|error| unknown(format!("러너 계좌 평가가 JSON 이 아님 — {error}")))?;
-    let base = &doc["capital_base"];
-    let amount = base["value"]
+/// The broker's NAV of `account` (module doc): the 총평가금액 of the balance answer the
+/// account's execd last published (`broker_cash.total_eval`, [`broker_cash`]), and whether
+/// execd's use rule passes now — [`sizing::NAV_UNKNOWN`] when none reads.
+fn broker_nav(
+    config: &crate::surface_http::runtime::RuntimeConfig,
+    lane: &str,
+    account: &str,
+    currency: &str,
+    now_ns: i64,
+) -> Result<AccountNav, Refusal> {
+    let (cell, why, _) = broker_cash(config, lane, account, currency, now_ns);
+    let text = |reason: &Value| {
+        reason["text"]
+            .as_str()
+            .or_else(|| reason.as_str())
+            .unwrap_or("집행 상태 파일에 브로커 잔고 없음")
+            .to_string()
+    };
+    if !cell.is_object() {
+        return Err((
+            sizing::NAV_UNKNOWN,
+            format!("증권사 총평가금액 없음 — {}", text(&why)),
+        ));
+    }
+    let amount = cell["total_eval"]
         .as_str()
         .and_then(capacity::decimal)
         .filter(|value| value.raw() > 0)
         .ok_or_else(|| {
-            unknown(
-                "러너 계좌 평가에 자본 기준(capital_base.value)이 없거나 0 이하 — 러너가 계좌 자본을 정하지 못함"
-                    .to_string(),
+            (
+                sizing::NAV_UNKNOWN,
+                format!(
+                    "증권사 총평가금액 없음 — {}",
+                    text(&cell["total_eval_blank_reason"])
+                ),
             )
         })?;
-    let age_ns = now_ns.saturating_sub(at);
-    Ok(RunnerNav {
+    let as_of = cell["total_eval_as_of"].as_str().map(str::to_owned);
+    let age_ns = as_of
+        .as_deref()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+        .and_then(|at| at.timestamp_nanos_opt())
+        .map(|at| now_ns.saturating_sub(at));
+    let stale_why = (cell["usable_now"].as_bool() != Some(true)).then(|| {
+        cell["blank_reason"]
+            .as_str()
+            .unwrap_or("execd 의 사용 규칙(품질 · 사용 기한)을 통과하지 못함")
+            .to_string()
+    });
+    Ok(AccountNav {
         amount,
-        as_of: rfc3339_micros(at.div_euclid(1_000)),
-        basis: base["basis"].as_str().map(str::to_string),
-        at_cost: base["at_cost"].as_array().map_or(0, Vec::len),
+        as_of,
+        source_tr: cell["total_eval_source_tr"].as_str().map(str::to_owned),
         age_ns,
-        stale: age_ns > PUBLICATION_STALE_AFTER_NS,
+        stale: stale_why.is_some(),
+        stale_why,
     })
 }
 
 /// The account's 1R (module doc) — the `risk` block's and `RISK_R`'s: the active `HUMAN_MANUAL`
-/// package's rate from the runner's own function, times the runner's NAV of the account.
+/// package's rate from the runner's own function, times the broker's NAV of the account.
 fn risk_unit_of(
     store: &Store,
+    lane: &str,
     account: &str,
     market: MarketId,
     currency: &'static str,
@@ -1566,7 +1578,7 @@ fn risk_unit_of(
         ));
     };
     let ir = human_ir(&conn, now_ns).map_err(|refusal| package_refusal(&refusal))?;
-    let nav = runner_nav(&conn, account, now_ns)?;
+    let nav = broker_nav(store.runtime_config(), lane, account, currency, now_ns)?;
     risk_unit_from(&ir, nav, market, currency)
 }
 
@@ -1589,7 +1601,7 @@ fn rate_refusal(gap: RiskRateGap) -> Refusal {
 /// is no setup pair, so no scope): the base at grade B, no grade step, no sector role.
 fn risk_unit_from(
     ir: &NormalizedStrategyIr,
-    nav: RunnerNav,
+    nav: AccountNav,
     market: MarketId,
     currency: &'static str,
 ) -> Result<RiskUnit, Refusal> {
@@ -1950,37 +1962,57 @@ struct RiskUnit {
     rate: RiskRate,
     /// `<strategy_id>@<version>` of the package.
     package: String,
-    /// The runner's capital base of the account.
-    nav: RunnerNav,
+    /// The broker's NAV of the account.
+    nav: AccountNav,
     currency: &'static str,
 }
 
-/// The runner's capital base of an account (`runtime_valuation` ACCOUNT `capital_base`): the
-/// planner's denominator, as the runner published it.
-#[derive(Clone, Debug)]
-struct RunnerNav {
-    amount: Fixed,
-    /// The publication's instant, RFC 3339.
-    as_of: Option<String>,
-    /// `capital_base.basis` (`CASH_RESERVED_HOLDINGS_AT_MARK`).
-    basis: Option<String>,
-    /// Holdings counted at cost (never priced).
-    at_cost: usize,
-    /// How long before the request it was published.
-    age_ns: i64,
-    /// Older than the runner display's rule ([`PUBLICATION_STALE_AFTER_NS`]): no current NAV —
-    /// `RISK_R` sizes nothing on it ([`sizing::NAV_STALE`]), the `risk` block flags it.
-    stale: bool,
+/// The broker's NAV of `account` in `shadow`'s deployment ([`broker_nav`] on the account's lane):
+/// the 1R denominator the sell slot and the position's lines read too ([`lines::Unit::read`]).
+fn account_nav(
+    config: &crate::surface_http::runtime::RuntimeConfig,
+    shadow: Option<&crate::shadow_config::ShadowConfig>,
+    account: &str,
+    currency: &str,
+    now_ns: i64,
+) -> Result<AccountNav, Refusal> {
+    let lane = shadow.and_then(|shadow| lane_of(shadow, account)).ok_or_else(|| {
+        (
+            sizing::NAV_UNKNOWN,
+            format!(
+                "계좌 {account} 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+            ),
+        )
+    })?;
+    broker_nav(config, lane, account, currency, now_ns)
 }
 
-/// [`sizing::NAV_STALE`] of `nav`: how old, against the rule.
-fn nav_stale(nav: &RunnerNav) -> Refusal {
+/// The broker's NAV of an account ([`broker_nav`]): the 총평가금액 execd last published.
+#[derive(Clone, Debug)]
+struct AccountNav {
+    amount: Fixed,
+    /// The balance answer's instant, RFC 3339.
+    as_of: Option<String>,
+    /// The balance answer's TR.
+    source_tr: Option<String>,
+    /// How long before the request the balance answer was taken.
+    age_ns: Option<i64>,
+    /// execd's use rule does not pass: no current NAV — `RISK_R` sizes nothing on it
+    /// ([`sizing::NAV_STALE`]), the `risk` block flags it.
+    stale: bool,
+    /// Why, in execd's words.
+    stale_why: Option<String>,
+}
+
+/// [`sizing::NAV_STALE`] of `nav`: why execd's use rule does not pass.
+fn nav_stale(nav: &AccountNav) -> Refusal {
     (
         sizing::NAV_STALE,
         format!(
-            "러너 계좌 평가(NAV)가 {}초 전 게시 — 러너는 5초마다 게시하고 {}초 넘은 게시는 지난 값(러너가 멈췄거나 게시가 끊김): 지난 NAV 로 R 수량을 정하지 않음",
-            nav.age_ns / 1_000_000_000,
-            PUBLICATION_STALE_AFTER_NS / 1_000_000_000
+            "증권사 총평가금액을 지금 쓸 수 없음 — {}: 지난 NAV 로 R 수량을 정하지 않음",
+            nav.stale_why
+                .as_deref()
+                .unwrap_or("execd 의 사용 규칙(품질 · 사용 기한)을 통과하지 못함")
         ),
     )
 }
@@ -2083,24 +2115,23 @@ fn unit_cells(unit: &RiskUnit) -> (Value, Value) {
     let mut nav = json!({
         "amount": fixed(unit.nav.amount),
         "currency": unit.currency,
-        "source": "RUNNER_CAPITAL_BASE",
-        "basis": unit.nav.basis,
+        "source": "EXECD_BROKER_BALANCE",
+        "basis": "BROKER_TOTAL_EVAL",
+        "source_tr": unit.nav.source_tr,
         "as_of": unit.nav.as_of,
-        "at_cost": unit.nav.at_cost,
-        "age_ms": unit.nav.age_ns.div_euclid(1_000_000),
+        "age_ms": unit.nav.age_ns.map(|ns| ns.div_euclid(1_000_000)),
         "stale": unit.nav.stale,
-        "stale_after_ms": PUBLICATION_STALE_AFTER_NS / 1_000_000,
     });
     blank::reason_nulls(&mut nav, |key| match key {
-        "basis" => blank::unjudgeable(
-            "러너 자본 기준 문서에 basis 칸이 없음",
-            "runtime_valuation ACCOUNT capital_base",
+        "source_tr" => blank::unjudgeable(
+            "execd 가 잔고 응답의 TR 을 싣지 않음",
+            "broker_cash.balance source_tr",
             "칸 없음",
         ),
         _ => blank::unjudgeable(
-            "게시 시각을 RFC 3339 로 바꾸지 못함",
-            "runtime_valuation published_at_ns",
-            "시각 거부",
+            "execd 가 잔고 응답 시각을 싣지 않았거나 RFC 3339 로 읽지 못함",
+            "broker_cash.balance as_of_ns",
+            "시각 없음",
         ),
     });
     (r_unit, nav)
@@ -2943,7 +2974,7 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         (
             stop,
             lot,
-            risk_unit_of(store, &q.account, market, currency, now_ns),
+            risk_unit_of(store, lane, &q.account, market, currency, now_ns),
         )
     } else {
         let sell = || {
@@ -3019,7 +3050,8 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
             ),
         },
     };
-    let (cash, cash_why, cash_file) = broker_cash(store, lane, &q.account, currency, now_ns);
+    let (cash, cash_why, cash_file) =
+        broker_cash(store.runtime_config(), lane, &q.account, currency, now_ns);
     let (limits, limits_why, limits_file) =
         broker_limits(store, lane, market, &inst.symbol, now_us);
     let (chase, chase_why) = if q.side == Side::Buy {
@@ -3658,23 +3690,24 @@ mod tests {
         ir
     }
 
-    /// The runner's NAV of ₩20,000,000, published a second ago.
-    fn nav() -> RunnerNav {
-        RunnerNav {
+    /// The broker's NAV of ₩20,000,000, its balance answer a second old.
+    fn nav() -> AccountNav {
+        AccountNav {
             amount: won(20_000_000),
             as_of: Some("2026-10-18T00:00:00.000000Z".to_string()),
-            basis: Some("CASH_RESERVED_HOLDINGS_AT_MARK".to_string()),
-            at_cost: 0,
-            age_ns: 1_000_000_000,
+            source_tr: Some("VTTC8434R".to_string()),
+            age_ns: Some(1_000_000_000),
             stale: false,
+            stale_why: None,
         }
     }
 
-    /// The same NAV published 31 s ago: past the runner display's rule.
-    fn old_nav() -> RunnerNav {
-        RunnerNav {
-            age_ns: 31_000_000_000,
+    /// The same NAV 31 s old, past execd's valid-until.
+    fn old_nav() -> AccountNav {
+        AccountNav {
+            age_ns: Some(31_000_000_000),
             stale: true,
+            stale_why: Some("execd 가 정한 사용 기한이 지남".to_string()),
             ..nav()
         }
     }
@@ -3762,7 +3795,7 @@ mod tests {
         assert_eq!(r["r_unit"]["grade_step_applied"], false);
         assert_eq!(r["r_unit"]["sector_role_applied"], false);
         assert_eq!(r["nav"]["amount"], "20000000");
-        assert_eq!(r["nav"]["source"], "RUNNER_CAPITAL_BASE");
+        assert_eq!(r["nav"]["source"], "EXECD_BROKER_BALANCE");
         assert_eq!(r["nav"]["stale"], false);
         assert_eq!(r["stop_source"], STOP_LINE);
         assert_eq!(r["stop_distance"], "4000");
@@ -3886,13 +3919,13 @@ mod tests {
         let no_nav = RiskRIn {
             unit: Err((
                 sizing::NAV_UNKNOWN,
-                "러너가 이 계좌의 평가를 게시하지 않음".into(),
+                "증권사 총평가금액 없음 — execd 가 신선한 잔고 응답을 싣지 않음".into(),
             )),
             ..sell.clone()
         };
         assert_eq!(cause(&no_nav, Side::Buy).0, sizing::NAV_UNKNOWN);
 
-        // Lead decision ②: a NAV past the runner display's rule sizes nothing — stated, its 1R
+        // Lead decision ②: a NAV past execd's use rule sizes nothing — stated, its 1R
         // still shown with `stale`.
         let old = RiskRIn {
             unit: risk_unit_from(&human_ir_on(None), old_nav(), MarketId::Kr, "KRW"),
@@ -3903,7 +3936,7 @@ mod tests {
         assert_eq!(cell["qty_blank_reason"]["code"], "STALE");
         assert_eq!(cell["risk_r"]["nav"]["stale"], true);
         assert_eq!(cell["risk_r"]["nav"]["age_ms"], 31_000);
-        assert_eq!(cell["risk_r"]["nav"]["stale_after_ms"], 30_000);
+        assert_eq!(cell["risk_r"]["nav"]["source"], "EXECD_BROKER_BALANCE");
     }
 
     /// The `risk` block (lead T2.6 follow-up item 1): 12 shares bought at 70,000 with the stop line

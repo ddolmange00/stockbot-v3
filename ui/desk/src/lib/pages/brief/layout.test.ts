@@ -29,10 +29,11 @@ const usdkrw = (): IndexItem => parseIndexStrip(fixtureTopic('a', 'indexStrip'))
 const calendar = () => parseCalendar(fixtureTopic('a', 'calendar')).data;
 
 describe('보유(G) — 러너 원천 그대로, 없는 손익을 0 으로 만들지 않는다', () => {
-  it('골든 = 국장 보유 1(삼성전자 30주) · 러너 계좌 평가(청산 수수료 뺀 손익)가 그대로', () => {
+  it('골든 = 국장 보유 1(삼성전자 30주) · 러너 표시 평가는 세대 29부터 없음 — 손익 값 없음 + 서버 사유', () => {
     const kr = marketHoldings('KR', auto('runtimeAutoKr'))!;
-    expect(kr.rows.value?.map((h) => [h.name, h.qty, h.pnl])).toEqual([['삼성전자', '30', '484']]);
-    expect(kr.pnl).toEqual({ value: '484', reason: null });
+    expect(kr.rows.value?.map((h) => [h.name, h.qty, h.pnl])).toEqual([['삼성전자', '30', null]]);
+    expect(kr.pnl.value).toBeNull();
+    expect(kr.pnl.reason).toMatch(/러너 기록 세대 29부터 저장하지 않음/);
     expect(kr.currency).toBe('KRW');
   });
 

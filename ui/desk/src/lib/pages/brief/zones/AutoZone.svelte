@@ -30,7 +30,6 @@
     return { tone: s.status === 'READY' ? ('ok' as const) : ('warn' as const), text: `${say('runtimeSource', s.status, s.status)} · ${at}`, tip: s.blank_reason ?? `러너 원천 ${s.status}` };
   });
   const stage = (d: RuntimeAutoData, id: string) => d.funnel?.stages.find((s) => s.stage === id) ?? null;
-  const topReasons = (d: RuntimeAutoData) => [...(d.no_trade?.counts ?? [])].sort((a, b) => b.count - a.count).slice(0, 3);
 </script>
 
 <Zone id="P" title={V2_ZONES.P.title} {meta} action={{ href: '/auto/setups', label: '자동매매 →' }}>
@@ -57,16 +56,6 @@
         <dd use:tip={d.today?.fills_blank_reason ?? null}>{#if d.today?.fills}매수 {d.today.fills.buy} · 매도 {d.today.fills.sell}{:else}—{/if}</dd>
         <dt>보유</dt>
         <dd use:tip={d.positions === null ? d.positions_blank_reason : null}>{d.positions === null ? '목록을 읽지 못함' : `${d.positions.length}종목`}</dd>
-        <dt>미진입 사유</dt>
-        <dd class="reasons">
-          {#if d.no_trade === null}
-            <span class="tv-mut">기록을 읽지 못함</span>
-          {:else if d.no_trade.total === 0}
-            <span class="tv-mut">{d.no_trade.date ? `${d.no_trade.date.slice(5)} 미진입 없음` : '기록 없음'}</span>
-          {:else}
-            {#each topReasons(d) as c (c.reason)}<span class="rs"><Term domain="noTrade" code={c.reason} /> <span class="tnum">{c.count}</span></span>{/each}
-          {/if}
-        </dd>
         {#if d.control?.kill.engaged || d.control?.paused}
           <dt>제어</dt>
           <dd class="warn">{d.control.kill.engaged ? `킬 켜짐${d.control.kill.reason ? ` — ${d.control.kill.reason}` : ''}` : '일시정지'}</dd>
@@ -112,17 +101,6 @@
   .arr {
     color: var(--line2);
     padding: 0 4px 18px;
-  }
-
-  .reasons {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 2px 12px;
-  }
-
-  .rs {
-    white-space: nowrap;
   }
 
   .warn {

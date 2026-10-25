@@ -17,8 +17,8 @@
       {
         "blank_reason": null,
         "db": "runtime.sqlite",
-        "expected_generation": 28,
-        "generation": 28,
+        "expected_generation": 29,
+        "generation": 29,
         "state_dir": "<state>",
         "status": "OK"
       },
@@ -78,7 +78,7 @@
     },
     "runtime_source": {
       "as_of": "2023-11-14T22:13:20.000000Z",
-      "as_of_basis": "RUNNER_JOURNAL",
+      "as_of_basis": "RUNNER_TICK",
       "as_of_blank_reason": null,
       "blank_reason": null,
       "deployments": [
@@ -95,8 +95,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 28,
-            "generation": 28,
+            "expected_generation": 29,
+            "generation": 29,
             "status": "OK"
           },
           "state_dir": "<state>"

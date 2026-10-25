@@ -1,390 +1,115 @@
-//! The runner's display facts (`runtime.sqlite` generation 10,
-//! `composition::valuation`) as the runner-source models carry them
-//! (`plan/UI.md` §16 · §18 · §19): the current mark of an instrument, a
-//! scenario's distances, a lot's unrealized P&L and R multiple, the 52-week
-//! range, an account's mark-to-market NAV, the heartbeat and the execution
-//! mode — and the display-only KR+US combination under a USD/KRW rate.
+//! The runner's display cells as the runner-source models carry them (`plan/UI.md` §16 · §18 ·
+//! §19): an instrument's current mark, a scenario's distances, a lot's unrealized P&L and R
+//! multiple, the 52-week range, an account's mark-to-market NAV — and the heartbeat, the
+//! execution mode and the display-only KR+US combination under a USD/KRW rate.
 //!
-//! The surface computes none of these figures. It projects the runner's
-//! documents, turns `*_ns` into RFC 3339, codes into sentences, and judges one
-//! thing of its own: **age**. The runner restates its valuation every 5 s
-//! (`PUBLISH_INTERVAL_NS`) and its heartbeat every second, so a publication
-//! older than [`PUBLICATION_STALE_AFTER_NS`] (six missed publications) or a
-//! heartbeat older than the writer lease's TTL is `STALE` — a runner that
-//! stopped leaves its last rows behind, and they must not read as current.
+//! **Runtime generation 29 keeps no display valuation** (FIX-1025 B7, 정민님 2026-10-25 "사후에
+//! 필요 없는 것들 굳이 저장해둘 필요 없잖아"): the runner's 5 s `runtime_mark` /
+//! `runtime_valuation` rows are gone, so every such cell is blank with that cause
+//! ([`RETIRED`]) — the shapes stay, the values do not, and nothing stands in for them (no lake
+//! close, no ledger at cost). An account's worth is the broker's own answer
+//! (`runtime::broker_book`, FIX-1025 E5). A candidate's grade is the runner's day record
+//! (`candidate_day`, read by its own model).
 //!
-//! The one sum the surface does make is the combined view: KR NAV (KRW) plus
-//! US NAV (USD) × the USD/KRW rate the desk's market strip already shows
-//! (`ui.index_strip.v1` `USDKRW`, `kr_night_live.usdkrw`). It is labelled
-//! display-only: the markets never share capital (`STRATEGY.md` §1), and no
-//! rate reaches a sizing path.
+//! The one sum the surface does make is the combined view: KR NAV (KRW) plus US NAV (USD) × the
+//! USD/KRW rate the desk's market strip already shows (`ui.index_strip.v1` `USDKRW`,
+//! `kr_night_live.usdkrw`). It is labelled display-only: the markets never share capital
+//! (`STRATEGY.md` §1), and no rate reaches a sizing path.
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
-use super::read::{DisplayFacts, Heartbeat, RuntimeFacts};
-use super::{RuntimeRead, at_ns, at_value, join};
-use crate::composition::valuation::MarkDoc;
+use super::read::Heartbeat;
+use super::{RuntimeRead, at_ns, join};
 use crate::legacy_import::py::kst_text_or_raw;
 
-/// A valuation publication older than this is stale (six missed 5 s
-/// publications).
+/// A capital-base publication older than this is stale (six missed 5 s publications) — the
+/// order preview's rule for a NAV it reads.
 pub const PUBLICATION_STALE_AFTER_NS: i64 = 30_000_000_000;
 /// A heartbeat older than the writer lease's TTL is stale: the lease itself
 /// may be taken over past it.
 pub const HEARTBEAT_STALE_AFTER_NS: i64 = stock_domain::sqlite::LEASE_TTL_NS;
 
+/// Why every display cell is blank since runtime generation 29 (module doc).
+pub const RETIRED: &str = "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)";
+
 fn seconds(ns: i64) -> f64 {
     ((ns as f64) / 1e8).round() / 10.0
 }
 
-fn missing_text(code: &str) -> String {
-    match code {
-        "NO_MARK" => {
-            "기준가 없음 — 러너가 이 종목의 호가·체결·완료 일봉을 하나도 갖고 있지 않음".to_string()
-        }
-        "FEE_REFUSED" => "가정 청산 수수료를 계좌 수수료표가 거부함".to_string(),
-        "ARITHMETIC" => "금액 계산이 정수 범위를 넘음".to_string(),
-        "NO_1R" => "이 로트에는 1R 이 없음(ACCUMULATE 는 R 을 쓰지 않음)".to_string(),
-        "NON_POSITIVE_1R" => "1R 이 0 이하라 R 배수를 낼 수 없음".to_string(),
-        "LOT_WITHOUT_MARK" => "기준가 없는 로트가 있어 평가 NAV 를 싣지 않음".to_string(),
-        "NO_COMPLETED_D1" => "러너 봉 저장소에 이 종목의 완료 일봉이 없음".to_string(),
-        "FLAT_RANGE" => "52주 고가와 저가가 같아 위치를 낼 수 없음".to_string(),
-        other => format!("러너 사유 {other}"),
-    }
-}
+/// The display cells of the runner-source models (module doc): each blank with [`RETIRED`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Display;
 
-fn source_word(source: &str) -> &'static str {
-    match source {
-        "BOOK_MID" => "호가 중간값",
-        "TRADE" => "최근 체결(S1)",
-        "D1_CLOSE" => "직전 완료 일봉 종가",
-        _ => "목록 밖 원천 코드",
-    }
-}
-
-/// The display facts of one deployment at one instant.
-#[derive(Clone, Copy, Debug)]
-pub struct Display<'a> {
-    facts: Option<&'a DisplayFacts>,
-    now_ns: i64,
-}
-
-impl<'a> Display<'a> {
-    /// The deployment's facts.
-    pub fn of(facts: Option<&'a RuntimeFacts>, now_ns: i64) -> Display<'a> {
-        Display {
-            facts: facts.map(|f| &f.display),
-            now_ns,
-        }
+impl Display {
+    /// The display cells.
+    pub const fn new() -> Display {
+        Display
     }
 
-    /// Straight from a read of the display tables.
-    pub fn from_display(facts: &'a DisplayFacts, now_ns: i64) -> Display<'a> {
-        Display {
-            facts: Some(facts),
-            now_ns,
-        }
-    }
-
-    /// Why nothing (or nothing current) is published, when so.
+    /// Why nothing is published.
     pub fn publication_reason(&self) -> Option<String> {
-        let Some(facts) = self.facts else {
-            return Some("러너 상태 DB 를 읽지 못해 평가를 싣지 않음".to_string());
-        };
-        match facts.published_at_ns {
-            None => Some(
-                "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)"
-                    .to_string(),
-            ),
-            Some(at) if self.now_ns.saturating_sub(at) > PUBLICATION_STALE_AFTER_NS => {
-                Some(format!(
-                    "러너 평가 게시가 {} 이후 멈춤(기준 {}초) — 러너가 멈췄을 수 있음",
-                    kst_text_or_raw(at.div_euclid(1_000)),
-                    PUBLICATION_STALE_AFTER_NS / 1_000_000_000
-                ))
-            }
-            Some(_) => None,
-        }
+        Some(RETIRED.to_string())
     }
 
-    fn valuation(&self, scope: &str, subject: &str) -> Option<&'a Map<String, Value>> {
-        self.facts?
-            .valuations
-            .get(&(scope.to_string(), subject.to_string()))
-            .and_then(Value::as_object)
-    }
-
-    /// The planner's capital base the runner published for `account_id`
-    /// (`runtime_valuation` ACCOUNT `capital_base`, lead 46 2026-10-13):
-    /// `{value, scale, basis, marked, at_cost, marks}`; `None` when the
-    /// runner published none (an older runner, or no valuation yet).
-    pub fn capital_base(&self, account_id: &str) -> Option<&'a Value> {
-        self.valuation("ACCOUNT", account_id)?
-            .get("capital_base")
-            .filter(|doc| doc.is_object())
-    }
-
-    fn mark_doc(&self, instrument: &str) -> Option<&'a MarkDoc> {
-        self.facts?.marks.get(instrument)
-    }
-
-    /// `current{price, source, as_of, age_sec, quality, stale, status,
-    /// published_at, blank_reason}` of an instrument.
-    pub fn mark(&self, instrument: &str) -> Value {
-        let publication = self.publication_reason();
-        let Some(mark) = self.mark_doc(instrument) else {
-            let reason = publication.unwrap_or_else(|| {
-                "러너가 이 종목의 기준가를 게시하지 않음 — 호가·체결·완료 일봉이 모두 없거나 추적 종목이 아님"
-                    .to_string()
-            });
-            return json!({
-                "price": null, "source": null, "as_of": null, "age_sec": null,
-                "quality": null, "stale": null, "status": "MISSING",
-                "published_at": null, "blank_reason": reason,
-            });
-        };
-        let mut reasons = Vec::new();
-        if mark.stale {
-            reasons.push(format!(
-                "{} 기준({}) — 시세 허용 {}초를 넘은 값",
-                source_word(mark.source.code()),
-                kst_text_or_raw(mark.as_of_ns.div_euclid(1_000)),
-                mark.max_age_ns / 1_000_000_000
-            ));
-        }
-        reasons.extend(publication.clone());
-        let age = self.now_ns.saturating_sub(mark.as_of_ns);
+    /// `current{price, source, as_of, age_sec, quality, stale, status, published_at,
+    /// blank_reason}` of an instrument — blank ([`RETIRED`]).
+    pub fn mark(&self, _instrument: &str) -> Value {
         json!({
-            "price": mark.price,
-            "source": mark.source.code(),
-            "as_of": at_ns(mark.as_of_ns),
-            "age_sec": seconds(age),
-            "quality": mark.quality,
-            "stale": mark.stale || publication.is_some(),
-            "status": if mark.stale || publication.is_some() { "STALE" } else { "LIVE" },
-            "published_at": at_ns(mark.published_at_ns),
-            "blank_reason": join(&reasons),
+            "price": null, "source": null, "as_of": null, "age_sec": null,
+            "quality": null, "stale": null, "status": "MISSING",
+            "published_at": null, "blank_reason": RETIRED,
         })
     }
 
-    /// `distance{entry, stop, target, basis, blank_reason}` of an open
-    /// candidate's scenario — each level `{price, distance, distance_bp}`.
-    pub fn distance(&self, candidate_id: &str) -> Value {
-        let Some(doc) = self.valuation("SCENARIO", candidate_id) else {
-            return json!({
-                "entry": null, "stop": null, "target": null, "basis": null,
-                "blank_reason": self.publication_reason().unwrap_or_else(|| {
-                    "러너가 이 후보의 시나리오 거리를 게시하지 않음 — 시나리오 전이거나 종목의 시장이 러너 시장 표에 없음".to_string()
-                }),
-            });
-        };
-        let mut reasons: Vec<String> = doc
-            .get("missing")
-            .and_then(Value::as_str)
-            .map(missing_text)
-            .into_iter()
-            .collect();
-        reasons.extend(self.publication_reason());
+    /// `distance{entry, stop, target, basis, blank_reason}` of an open candidate's scenario —
+    /// blank ([`RETIRED`]).
+    pub fn distance(&self, _candidate_id: &str) -> Value {
         json!({
-            "entry": doc.get("entry").cloned().unwrap_or(Value::Null),
-            "stop": doc.get("stop").cloned().unwrap_or(Value::Null),
-            "target": doc.get("target").cloned().unwrap_or(Value::Null),
-            "basis": doc.get("distance_basis").cloned().unwrap_or(Value::Null),
-            "blank_reason": join(&reasons),
+            "entry": null, "stop": null, "target": null, "basis": null,
+            "blank_reason": RETIRED,
         })
-    }
-
-    /// `candidate_grade` of a candidate: what the runner restated on the
-    /// scenario's valuation document (`composition/runner.rs`
-    /// `grade_document`) — for S04 the §3-3 grade, playbook score, breakdown
-    /// and sources with the screen; for every other package its `rule`,
-    /// `rule_version`, `screen`, `screeners` and `candidate_types` only (de R1
-    /// 74515b40d: the grade keys absent = no grading rule) — with
-    /// `blank_reason` = why it is stale. Without it, `grade: null` and a
-    /// registry cause (`desk.toml`): `DESK_SCENARIO_NOT_PUBLISHED` (no scenario
-    /// document) or `DESK_CANDIDATE_SCREEN_ABSENT` (a document without the
-    /// key). The surface grades nothing itself.
-    pub fn candidate_grade(&self, candidate_id: &str) -> Value {
-        let publication = self.publication_reason();
-        let found = self
-            .valuation("SCENARIO", candidate_id)
-            .map(|doc| doc.get("candidate_grade"));
-        match found {
-            Some(Some(Value::Object(doc))) => {
-                let mut doc = doc.clone();
-                doc.insert(
-                    "blank_reason".into(),
-                    publication.map_or(Value::Null, Value::String),
-                );
-                Value::Object(doc)
-            }
-            found => json!({
-                "grade": null,
-                "cause": desk_cause(if found.is_some() {
-                    "DESK_CANDIDATE_SCREEN_ABSENT"
-                } else {
-                    "DESK_SCENARIO_NOT_PUBLISHED"
-                }),
-                "blank_reason": publication.map_or(Value::Null, Value::String),
-            }),
-        }
     }
 
     /// `valuation{market_value, unrealized_gross, close_fee, unrealized_net,
-    /// unrealized_net_bp_of_cost, r_multiple_bp, close_fee_basis, mark,
-    /// r_blank_reason, blank_reason}` of a position (`<account>:<lot>`).
-    pub fn lot(&self, position_id: &str, instrument: &str) -> Value {
-        let mark = self.mark(instrument);
-        let Some(doc) = self.valuation("LOT", position_id) else {
-            return json!({
-                "market_value": null, "unrealized_gross": null, "close_fee": null,
-                "unrealized_net": null, "unrealized_net_bp_of_cost": null, "r_multiple_bp": null,
-                "close_fee_basis": null, "mark": mark, "r_blank_reason": null,
-                "blank_reason": self.publication_reason().unwrap_or_else(|| {
-                    "러너가 이 로트의 평가를 게시하지 않음 — 열린 로트가 아님(수량 0) 또는 게시 전".to_string()
-                }),
-            });
-        };
-        let field = |key: &str| doc.get(key).cloned().unwrap_or(Value::Null);
-        let mut reasons: Vec<String> = doc
-            .get("missing")
-            .and_then(Value::as_str)
-            .map(missing_text)
-            .into_iter()
-            .collect();
-        reasons.extend(self.publication_reason());
+    /// unrealized_net_bp_of_cost, r_multiple_bp, close_fee_basis, mark, r_blank_reason,
+    /// blank_reason}` of a position — blank ([`RETIRED`]).
+    pub fn lot(&self, _position_id: &str, instrument: &str) -> Value {
         json!({
-            "market_value": field("market_value"),
-            "unrealized_gross": field("unrealized_gross"),
-            "close_fee": field("close_fee"),
-            "unrealized_net": field("unrealized_net"),
-            "unrealized_net_bp_of_cost": field("unrealized_net_bp_of_cost"),
-            "r_multiple_bp": field("r_multiple_bp"),
-            "close_fee_basis": field("close_fee_basis"),
-            "mark": mark,
-            "r_blank_reason": doc.get("r_missing").and_then(Value::as_str).map(missing_text),
-            "blank_reason": join(&reasons),
+            "market_value": null, "unrealized_gross": null, "close_fee": null,
+            "unrealized_net": null, "unrealized_net_bp_of_cost": null, "r_multiple_bp": null,
+            "close_fee_basis": null, "mark": self.mark(instrument), "r_blank_reason": null,
+            "blank_reason": RETIRED,
         })
     }
 
-    /// `week52{basis, sessions, complete, from_date, to_date, high, high_date,
-    /// low, low_date, last_close, position_bp, position_blank_reason,
-    /// blank_reason}` of an instrument, from completed daily bars.
-    pub fn week52(&self, instrument: &str) -> Value {
-        let empty = |reason: String| {
-            json!({
-                "basis": null, "sessions": null, "complete": null, "from_date": null,
-                "to_date": null, "high": null, "high_date": null, "low": null, "low_date": null,
-                "last_close": null, "position_bp": null, "position_blank_reason": null,
-                "blank_reason": reason,
-            })
-        };
-        let Some(doc) = self.valuation("INSTRUMENT", instrument) else {
-            return empty(self.publication_reason().unwrap_or_else(|| {
-                "러너가 이 종목의 52주 범위를 게시하지 않음 — 러너 추적 종목이 아님".to_string()
-            }));
-        };
-        let Some(week52) = doc.get("week52").and_then(Value::as_object) else {
-            return empty(
-                doc.get("missing")
-                    .and_then(Value::as_str)
-                    .map_or_else(|| "52주 범위 없음".to_string(), missing_text),
-            );
-        };
-        let mut out = week52.clone();
-        let position_reason = week52
-            .get("position_missing")
-            .and_then(Value::as_str)
-            .map(missing_text);
-        out.remove("position_missing");
-        out.insert(
-            "position_blank_reason".into(),
-            position_reason.map_or(Value::Null, Value::String),
-        );
-        let mut reasons = Vec::new();
-        if week52.get("complete") == Some(&Value::Bool(false)) {
-            reasons.push(format!(
-                "완료 일봉 {}개 — 52주(252 세션)에 못 미침",
-                week52.get("sessions").and_then(Value::as_u64).unwrap_or(0)
-            ));
-        }
-        reasons.extend(self.publication_reason());
-        out.insert(
-            "blank_reason".into(),
-            join(&reasons).map_or(Value::Null, Value::String),
-        );
-        Value::Object(out)
+    /// `week52{…, blank_reason}` of an instrument — blank ([`RETIRED`]).
+    pub fn week52(&self, _instrument: &str) -> Value {
+        json!({
+            "basis": null, "sessions": null, "complete": null, "from_date": null,
+            "to_date": null, "high": null, "high_date": null, "low": null, "low_date": null,
+            "last_close": null, "position_bp": null, "position_blank_reason": null,
+            "blank_reason": RETIRED,
+        })
     }
 
-    /// `valuation{nav_mark, nav_after_close_fees, market_value,
-    /// unrealized_gross, unrealized_net, close_fees, unrealized_net_bp_of_book,
-    /// book_at_cost, lots, lots_marked, lots_stale_mark, lots_without_mark,
-    /// published_at, status, blank_reason}` of an account.
-    pub fn account(&self, account_id: &str) -> Value {
-        let publication = self.publication_reason();
-        let Some(doc) = self.valuation("ACCOUNT", account_id) else {
-            return json!({
-                "nav_mark": null, "nav_after_close_fees": null, "market_value": null,
-                "unrealized_gross": null, "unrealized_net": null, "close_fees": null,
-                "unrealized_net_bp_of_book": null, "book_at_cost": null, "lots": null,
-                "lots_marked": null, "lots_stale_mark": null, "lots_without_mark": null,
-                "published_at": null, "status": "MISSING",
-                "blank_reason": publication.unwrap_or_else(|| "러너가 이 계좌의 평가를 게시하지 않음".to_string()),
-            });
-        };
-        let field = |key: &str| doc.get(key).cloned().unwrap_or(Value::Null);
-        let mut reasons: Vec<String> = doc
-            .get("missing")
-            .and_then(Value::as_str)
-            .map(|code| {
-                if code == "LOT_WITHOUT_MARK" {
-                    format!(
-                        "기준가 없는 로트 {}개 — 평가 NAV 를 싣지 않음",
-                        doc.get("lots_without_mark")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0)
-                    )
-                } else {
-                    missing_text(code)
-                }
-            })
-            .into_iter()
-            .collect();
-        let stale_marks = doc
-            .get("lots_stale_mark")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        if stale_marks > 0 {
-            reasons.push(format!(
-                "허용 시간을 넘은 기준가로 평가한 로트 {stale_marks}개"
-            ));
-        }
-        reasons.extend(publication.clone());
-        let stale = publication.is_some() || stale_marks > 0;
+    /// `valuation{nav_mark, …, status, blank_reason}` of an account — blank ([`RETIRED`]; the
+    /// broker's answer is `broker_book`'s).
+    pub fn account(&self, _account_id: &str) -> Value {
         json!({
-            "nav_mark": field("nav_mark"),
-            "nav_after_close_fees": field("nav_after_close_fees"),
-            "market_value": field("market_value"),
-            "unrealized_gross": field("unrealized_gross"),
-            "unrealized_net": field("unrealized_net"),
-            "close_fees": field("close_fees"),
-            "unrealized_net_bp_of_book": field("unrealized_net_bp_of_book"),
-            "book_at_cost": field("book_at_cost"),
-            "lots": field("lots"),
-            "lots_marked": field("lots_marked"),
-            "lots_stale_mark": field("lots_stale_mark"),
-            "lots_without_mark": field("lots_without_mark"),
-            "published_at": at_value(doc.get("published_at_ns").and_then(Value::as_i64)),
-            "status": if field("nav_mark").is_null() { "MISSING" } else if stale { "STALE" } else { "LIVE" },
-            "blank_reason": join(&reasons),
+            "nav_mark": null, "nav_after_close_fees": null, "market_value": null,
+            "unrealized_gross": null, "unrealized_net": null, "close_fees": null,
+            "unrealized_net_bp_of_book": null, "book_at_cost": null, "lots": null,
+            "lots_marked": null, "lots_stale_mark": null, "lots_without_mark": null,
+            "published_at": null, "status": "MISSING",
+            "blank_reason": RETIRED,
         })
     }
 }
 
 /// Adds `current` and `distance` to a candidate row (`runtime::candidate_row`).
-pub fn decorate_candidate(row: &mut Value, display: Display<'_>) {
+pub fn decorate_candidate(row: &mut Value, display: Display) {
     let (Some(id), Some(instrument)) = (
         row.get("candidate_id")
             .and_then(Value::as_str)
@@ -401,13 +126,19 @@ pub fn decorate_candidate(row: &mut Value, display: Display<'_>) {
     }
 }
 
-/// A registry cause of the desk owner (`stock-reasons/registry/desk.toml`) without arguments.
-pub(crate) fn desk_cause(code: &str) -> Value {
-    json!({"owner": "desk", "code": code, "args": {}})
+/// Why a candidate's grade document is blank since runtime generation 29: the runner restated it
+/// on the scenario's valuation document, which is gone; the card it graded by is the day record's
+/// (`score_card`).
+pub const GRADE_RETIRED: &str = "러너 후보 등급 문서(시나리오 평가)는 러너 기록 세대 29부터 저장하지 않음 — 등급·점수는 러너 일일 후보 기록의 점수 카드";
+
+/// `candidate_grade` of a candidate since generation 29: `grade: null` and why ([`GRADE_RETIRED`];
+/// no registry cause — the sentence says it).
+pub fn grade_retired() -> Value {
+    json!({"grade": null, "cause": null, "blank_reason": GRADE_RETIRED})
 }
 
 /// Adds `valuation` to a position row (`runtime::position_row`).
-pub fn decorate_position(row: &mut Value, display: Display<'_>) {
+pub fn decorate_position(row: &mut Value, display: Display) {
     let (Some(id), Some(instrument)) = (
         row.get("position_id")
             .and_then(Value::as_str)
@@ -597,15 +328,14 @@ pub fn combined(read: &RuntimeRead, fx: &Value) -> Value {
     let mut reasons = Vec::new();
     let mut nav_stale = false;
     let mut nav = |market: &str, reasons: &mut Vec<String>| -> Option<String> {
-        let (index, account) = match read.account_of(market) {
+        let (_, account) = match read.account_of(market) {
             Ok(found) => found,
             Err(reason) => {
                 reasons.push(reason);
                 return None;
             }
         };
-        let facts = read.deployments[index].facts.as_ref();
-        let valuation = Display::of(facts, read.now_ns()).account(&account.account_id);
+        let valuation = Display::new().account(&account.account_id);
         match valuation.get("nav_mark").and_then(Value::as_str) {
             Some(nav) => {
                 if valuation.get("status").and_then(Value::as_str) == Some("STALE") {

@@ -1305,32 +1305,6 @@ export interface Lanes {
   closed_total: number;
 }
 
-/** 후보마다 창 안의 마지막 미진입 판정(서버가 후보별로 묶음). */
-export interface NoTradeLatest extends NoTradeRow {
-  /** 창 안에서 이 후보가 받은 미진입 판정 수. */
-  verdicts: number;
-  first_decided_at: string | null;
-  /** 후보가 아직 열려 있나 — 열려 있으면 지금 상태·진입 상태. */
-  open: boolean;
-  state: CandidateState | null;
-  entry_state: EntryStateCode | null;
-}
-
-export interface NoTradeBlock {
-  dates: { date: string; total: number }[];
-  date: string | null;
-  counts: { reason: NoTradeReason; count: number }[];
-  total: number;
-  recent: NoTradeRow[];
-  /** 날짜마다 기록 수 · 후보 수 · 사유별 수(새 날짜 먼저) — 옛 서버는 빈 목록. */
-  by_date: { date: string; total: number; candidates: number; reasons: { reason: NoTradeReason; count: number }[] }[];
-  /** 후보별 마지막 판정(최근 판정 먼저) — 옛 서버는 빈 목록. */
-  by_candidate: NoTradeLatest[];
-  by_candidate_total: number;
-  window_days: number | null;
-  blank_reason: string | null;
-}
-
 export const FUNNEL_STAGES = ['CANDIDATES', 'SCENARIO_READY', 'ARMED', 'TRIGGERED', 'ORDERS_WAITING', 'ORDERS_TODAY', 'FILLS_TODAY'] as const;
 export type FunnelStage = (typeof FUNNEL_STAGES)[number];
 
@@ -1357,28 +1331,6 @@ function parseFunnel(value: unknown, path: string): Funnel | null {
   }));
 }
 
-function parseNoTradeLatest(value: unknown, path: string): NoTradeLatest {
-  const o = obj(value, path);
-  return {
-    ...parseNoTradeRow(o, path),
-    verdicts: num(has(o, 'verdicts', path), `${path}.verdicts`),
-    first_decided_at: timeOrNull(has(o, 'first_decided_at', path), `${path}.first_decided_at`),
-    open: has(o, 'open', path) === true,
-    state: oneOfOrNull(has(o, 'state', path), `${path}.state`, CANDIDATE_STATES),
-    entry_state: oneOfOrNull(has(o, 'entry_state', path), `${path}.entry_state`, ENTRY_STATES),
-  };
-}
-
-export interface TapeRun {
-  run_id: string;
-  replay_mode: string;
-  opened_at: string | null;
-  sealed_at: string | null;
-  link_count: number;
-  last_seq: number | null;
-  last_kind: string | null;
-}
-
 export interface RuntimeAutoData {
   market: RuntimeMarket;
   runtime_source: RuntimeSource;
@@ -1391,7 +1343,6 @@ export interface RuntimeAutoData {
   /** 진입선 근접으로 거른 대기·관찰 — 나머지는 사유별 개수(옛 서버는 없음). */
   waiting_focus?: ListFocus;
   observing_focus?: ListFocus;
-  no_trade: NoTradeBlock | null;
   candidates_blank_reason: string | null;
   unattributed: { count: number; instruments: string[] };
   /** 후보 깔때기 — 옛 서버는 null. */
@@ -1405,9 +1356,8 @@ export interface RuntimeAutoData {
   today_realized: TodayRealized | null;
   closed_positions: number | null;
   positions_blank_reason: string | null;
-  today: { date: string; fills: { buy: number; sell: number } | null; fills_blank_reason: string | null; no_trade_total: number | null } | null;
+  today: { date: string; fills: { buy: number; sell: number } | null; fills_blank_reason: string | null } | null;
   timeline: TimelineRow[];
-  tape: { issued_seq: number | null; runs: TapeRun[] } | null;
   gaps: Gap[];
   row_defects: ServerDefect[];
   /** 가드가 뺀 형식 결함 행 · 서버가 1MB 상한으로 자른 목록. */
@@ -1452,38 +1402,6 @@ function parseAutoData(value: unknown, path: string): RuntimeAutoData {
   const o = obj(value, path);
   const defects: RowDefect[] = [];
   const cuts: ListCut[] = [];
-  const noTrade = nullableObj(has(o, 'no_trade', path), `${path}.no_trade`, (n, p) => ({
-    dates: list(has(n, 'dates', p), `${p}.dates`, (d, dp) => {
-      const dO = obj(d, dp);
-      return { date: date(has(dO, 'date', dp), `${dp}.date`), total: num(has(dO, 'total', dp), `${dp}.total`) };
-    }),
-    date: dateOrNull(has(n, 'date', p), `${p}.date`),
-    counts: list(has(n, 'counts', p), `${p}.counts`, (c, cp) => {
-      const co = obj(c, cp);
-      return { reason: oneOf(has(co, 'reason', cp), `${cp}.reason`, NO_TRADE_REASONS), count: num(has(co, 'count', cp), `${cp}.count`) };
-    }),
-    total: num(has(n, 'total', p), `${p}.total`),
-    recent: lenientList(has(n, 'recent', p), `${p}.recent`, parseNoTradeRow, defects, looseId('candidate_id')),
-    by_date:
-      opt(n, 'by_date') === null
-        ? []
-        : list(opt(n, 'by_date'), `${p}.by_date`, (d, dp) => {
-            const dO = obj(d, dp);
-            return {
-              date: date(has(dO, 'date', dp), `${dp}.date`),
-              total: num(has(dO, 'total', dp), `${dp}.total`),
-              candidates: num(has(dO, 'candidates', dp), `${dp}.candidates`),
-              reasons: list(has(dO, 'reasons', dp), `${dp}.reasons`, (c, cp) => {
-                const co = obj(c, cp);
-                return { reason: oneOf(has(co, 'reason', cp), `${cp}.reason`, NO_TRADE_REASONS), count: num(has(co, 'count', cp), `${cp}.count`) };
-              }),
-            };
-          }),
-    by_candidate: opt(n, 'by_candidate') === null ? [] : lenientList(opt(n, 'by_candidate'), `${p}.by_candidate`, parseNoTradeLatest, defects, looseId('candidate_id')),
-    by_candidate_total: numOrNull(opt(n, 'by_candidate_total'), `${p}.by_candidate_total`) ?? 0,
-    window_days: numOrNull(opt(n, 'window_days'), `${p}.window_days`),
-    blank_reason: blankReasonRequired(n, p),
-  }));
   const unattributed = obj(has(o, 'unattributed', path), `${path}.unattributed`);
   return {
     market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
@@ -1496,7 +1414,6 @@ function parseAutoData(value: unknown, path: string): RuntimeAutoData {
     observing: rowsOrNull(o, 'observing', path, parseCandidateRow, defects, cuts, 'candidate_id'),
     waiting_focus: listFocus(opt(o, 'waiting_focus'), `${path}.waiting_focus`) ?? undefined,
     observing_focus: listFocus(opt(o, 'observing_focus'), `${path}.observing_focus`) ?? undefined,
-    no_trade: noTrade,
     candidates_blank_reason: strOrNull(has(o, 'candidates_blank_reason', path), `${path}.candidates_blank_reason`),
     unattributed: {
       count: num(has(unattributed, 'count', `${path}.unattributed`), `${path}.unattributed.count`),
@@ -1516,24 +1433,8 @@ function parseAutoData(value: unknown, path: string): RuntimeAutoData {
         sell: num(has(f, 'sell', fp), `${fp}.sell`),
       })),
       fills_blank_reason: strOrNull(has(t, 'fills_blank_reason', p), `${p}.fills_blank_reason`),
-      no_trade_total: numOrNull(has(t, 'no_trade_total', p), `${p}.no_trade_total`),
     })),
     timeline: lenientList(has(o, 'timeline', path), `${path}.timeline`, parseTimelineRow, defects, looseId('candidate_id')),
-    tape: nullableObj(has(o, 'tape', path), `${path}.tape`, (t, p) => ({
-      issued_seq: numOrNull(has(t, 'issued_seq', p), `${p}.issued_seq`),
-      runs: list(has(t, 'runs', p), `${p}.runs`, (r, rp) => {
-        const ro = obj(r, rp);
-        return {
-          run_id: str(has(ro, 'run_id', rp), `${rp}.run_id`),
-          replay_mode: str(has(ro, 'replay_mode', rp), `${rp}.replay_mode`),
-          opened_at: timeOrNull(has(ro, 'opened_at', rp), `${rp}.opened_at`),
-          sealed_at: timeOrNull(has(ro, 'sealed_at', rp), `${rp}.sealed_at`),
-          link_count: num(has(ro, 'link_count', rp), `${rp}.link_count`),
-          last_seq: numOrNull(has(ro, 'last_seq', rp), `${rp}.last_seq`),
-          last_kind: strOrNull(has(ro, 'last_kind', rp), `${rp}.last_kind`),
-        };
-      }),
-    })),
     gaps: parseGaps(has(o, 'gaps', path), `${path}.gaps`),
     row_defects: parseServerDefects(has(o, 'row_defects', path), `${path}.row_defects`),
     defects,

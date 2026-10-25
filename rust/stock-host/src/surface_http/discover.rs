@@ -585,13 +585,9 @@ fn runner_block(read: &RuntimeRead, market: &str, names: &briefing::NameIndex) -
                 .map(|(c, facts)| {
                     let mut row =
                         runtime::candidate_row(c, &read.instruments, Some(&facts.families), names);
-                    let shown = Display::of(Some(facts), read.now_ns());
-                    display::decorate_candidate(&mut row, shown);
+                    display::decorate_candidate(&mut row, Display::new());
                     if let Value::Object(map) = &mut row {
-                        map.insert(
-                            "candidate_grade".into(),
-                            shown.candidate_grade(c.record.id.as_str()),
-                        );
+                        map.insert("candidate_grade".into(), display::grade_retired());
                     }
                     row
                 })
@@ -850,7 +846,10 @@ fn input_words(input: &str) -> &str {
 /// The groups `code` stands in: 꿀종목 (① and ③ met, or two conditions met),
 /// 실적·재무 우량 (①), 촉매 발생 (③, with the kinds met), 팩터 상위 (factor
 /// rank ≤ [`FACTOR_TOP`] without [`SCALE_SUSPECT`]).
-fn groups_of(evaluation: Option<&Evaluation>, core: Option<&Value>) -> (Vec<&'static str>, Vec<&'static str>) {
+fn groups_of(
+    evaluation: Option<&Evaluation>,
+    core: Option<&Value>,
+) -> (Vec<&'static str>, Vec<&'static str>) {
     let mut groups = Vec::new();
     let mut kinds = Vec::new();
     if let Some(e) = evaluation {
@@ -975,7 +974,10 @@ fn discover_block(view: &View<'_>, files: &DiscoverFiles, market: &str) -> (Valu
         Some(book) => super::hidden_gem::judge(book, &files.charts, market, now_us, &extra),
         None => Err("꿀종목 입력 폴더를 아직 읽지 않음".to_string()),
     };
-    let core_reason = latest.reason.clone().unwrap_or_else(|| CORE_MISSING.to_string());
+    let core_reason = latest
+        .reason
+        .clone()
+        .unwrap_or_else(|| CORE_MISSING.to_string());
     if core.is_none()
         && let Err(reason) = &judged
     {

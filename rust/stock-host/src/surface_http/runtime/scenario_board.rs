@@ -16,7 +16,10 @@
 //!   (mark, unrealized net, R).
 //!
 //! Rows: lots first (newest update first), then candidates in the Z4 order (expiry soonest,
-//! then id). Every value is the owner's; nothing is computed here but the selection.
+//! then id). Every value is the owner's; nothing is computed here but the selection. The display
+//! valuation (`current`, `distance`, a lot's valuation and its `entry_distance`) is not kept
+//! since runtime generation 29: those cells are blank with that cause
+//! ([`super::display::RETIRED`]).
 //!
 //! A lot also carries its TP1 guard (`tp1_guard{qty, line, order}` — the guarded half's stop, the
 //! reducer's) and its TP1 / TP2 lines (`tp_lines`, the runner's frozen `pm.tp1` machine) as
@@ -202,7 +205,7 @@ fn entry_distance(row: &Value) -> (Value, Value) {
         ),
         (_, None) => (
             Value::Null,
-            blank::unjudgeable("러너 표시 평가의 기준가 없음", "러너 표시 평가", "값 없음"),
+            blank::unjudgeable(display::RETIRED, "러너 표시 평가", "세대 29 미보관"),
         ),
     }
 }
@@ -246,9 +249,7 @@ fn lot_line(row: &Value, legs: Vec<Value>) -> Value {
         "entry_distance" => distance_why.clone(),
         "zone" if !zone_why.is_null() => zone_why.clone(),
         "zone" => blank::not_applicable("존 기계 기록 없음"),
-        "current" => {
-            blank::unjudgeable("러너 표시 평가의 기준가 없음", "러너 표시 평가", "값 없음")
-        }
+        "current" => blank::unjudgeable(display::RETIRED, "러너 표시 평가", "세대 29 미보관"),
         "symbol" | "name" => name_reason(row),
         "tp1_guard" | "tp_lines" => row[format!("{key}_blank_reason")].clone(),
         _ => blank::unjudgeable(
@@ -291,8 +292,7 @@ pub fn read(
     for (_, runtime, _) in &opened.deployments {
         let Some(conn) = runtime else { continue };
         let tx = conn.unchecked_transaction().map_err(sql_refused)?;
-        let shown = read::display_facts(&tx, &mut defects).map_err(sql_refused)?;
-        let shown = Display::from_display(&shown, now_ns);
+        let shown = Display::new();
         let scenarios = if want_candidates {
             read::lane_rows(&tx, "SCENARIO_READY", None, &mut defects).map_err(sql_refused)?
         } else {

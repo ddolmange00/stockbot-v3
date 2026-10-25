@@ -149,10 +149,6 @@
       <span>열린 후보 {d.bot.open_count ?? '—'}</span>
       <span>러너 보유 {d.bot.positions.length ? `${d.bot.positions.length}건` : '없음 — 0건'}</span>
     </p>
-    {#if d.bot.latest_no_trade}
-      {@const n = d.bot.latest_no_trade}
-      <p class="dim">최근 미진입 {n.decided_at ? kstStamp(n.decided_at, now.minute) : ''} — {n.reasons.map((x) => say('noTrade', x, x)).join(' · ')}</p>
-    {/if}
   </section>
 
   <section class="blk" aria-label="해석">

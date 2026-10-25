@@ -704,31 +704,9 @@ fn golden_runner_models_for_both_markets() {
                 "SCENARIO_READY:ACTIVE"
             ]
         );
-        assert_eq!(data["no_trade"]["counts"].as_array().unwrap().len(), 9);
-        // 2026-09-29: the latest verdict per candidate and the reason mix per
-        // date (each market's fixture has one record, on one date).
-        let by_candidate = data["no_trade"]["by_candidate"].as_array().unwrap();
-        assert_eq!(by_candidate.len(), 1, "{market}");
-        assert_eq!(data["no_trade"]["by_candidate_total"], 1);
-        assert_eq!(by_candidate[0]["verdicts"], 1);
-        assert_eq!(by_candidate[0]["open"], true, "the candidate is still open");
-        assert_eq!(by_candidate[0]["state"], "SCENARIO_READY");
-        let by_date = data["no_trade"]["by_date"].as_array().unwrap();
-        assert_eq!(by_date.len(), 1);
-        assert_eq!(by_date[0]["total"], 1);
-        assert_eq!(by_date[0]["candidates"], 1);
-        let reason = if market == "KR" {
-            "ENTRY_NOT_TRIGGERED"
-        } else {
-            "DATA_NOT_READY"
-        };
-        let counted: Vec<&Value> = by_date[0]["reasons"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|r| r["count"] != 0)
-            .collect();
-        assert_eq!(counted, vec![&json!({"reason": reason, "count": 1})]);
+        // Generation 29 keeps no no-trade ledger and no decision tape: the model carries neither.
+        assert!(data.get("no_trade").is_none(), "{market}");
+        assert!(data.get("tape").is_none(), "{market}");
         // The funnel: stage names in order, each with its basis; a later
         // stage never counts more open candidates than an earlier one.
         let stages = data["funnel"]["stages"].as_array().unwrap();
@@ -797,16 +775,11 @@ fn golden_runner_models_for_both_markets() {
     for gone in ["tape_links", "no_trades", "decision_evidence"] {
         assert!(candidate["data"].get(gone).is_none(), "{gone}");
     }
-    // ③: the runner's own record of the candidate is its detail — the tag row (recorded, or the
-    // desk's registry cause), the capital rank of its setup pair (or why there is none), and the
-    // grade or screen restated on the scenario document (or the desk's registry cause).
+    // ③: the runner's own record of the candidate is its detail — the capital rank of its setup
+    // pair (or why there is none); generation 29 keeps no tags and no grade document (blank with
+    // that cause), and the playbook card is the runner's day record (`candidate_day`, E11).
     let data = &candidate["data"];
-    assert!(
-        data["tags"]["status"].is_string()
-            || data["tags"]["cause"]["code"] == "DESK_TAGS_NOT_RECORDED",
-        "{}",
-        data["tags"]
-    );
+    assert!(data.get("tags").is_none(), "{}", data["tags"]);
     assert!(
         data["capital_rank"]["rank"].is_u64()
             || data["capital_rank"]["rank_blank_reason"].is_object(),
@@ -814,14 +787,15 @@ fn golden_runner_models_for_both_markets() {
         data["capital_rank"]
     );
     let grade = &data["candidate_grade"];
-    assert!(
-        grade.get("rule").is_some()
-            || [
-                "DESK_SCENARIO_NOT_PUBLISHED",
-                "DESK_CANDIDATE_SCREEN_ABSENT"
-            ]
-            .contains(&grade["cause"]["code"].as_str().unwrap_or_default()),
+    assert_eq!(
+        grade["blank_reason"],
+        runtime::display::GRADE_RETIRED,
         "{grade}"
+    );
+    assert!(
+        data["score_card"].is_object() || data["score_card_blank_reason"].is_object(),
+        "{}",
+        data["score_card"]
     );
     let position = answer_golden(
         "runtime_position_kr",
@@ -831,29 +805,15 @@ fn golden_runner_models_for_both_markets() {
     assert_eq!(position["data"]["position"]["qty"], "30");
     assert!(position["data"].get("decision_evidence").is_none());
 
-    // The runner's display facts, as the rows carry them (generation 10).
+    // No display valuation since generation 29: every such cell is blank with that cause.
     let kr_row = &kr.data["waiting"][0];
-    assert_eq!(kr_row["current"]["price"], "1020");
-    assert_eq!(kr_row["current"]["source"], "TRADE");
-    assert_eq!(kr_row["current"]["status"], "LIVE");
-    assert_eq!(kr_row["distance"]["entry"]["price"], "1050");
-    let us_row = &us.data["waiting"][0];
-    assert_eq!(us_row["current"]["source"], "BOOK_MID");
-    assert_eq!(
-        us_row["current"]["status"], "STALE",
-        "a 120 s book is past the 30 s tolerance"
-    );
+    assert!(kr_row["current"]["price"].is_null());
+    assert_eq!(kr_row["current"]["blank_reason"], runtime::display::RETIRED);
     let lot = &kr.data["positions"][0]["valuation"];
-    assert_eq!(lot["market_value"], "30600");
-    assert_eq!(lot["unrealized_gross"], "600");
-    assert!(lot["close_fee"].as_str().is_some_and(|fee| fee != "0"));
-    assert_eq!(kr.data["valuation"]["status"], "LIVE");
-    assert!(kr.data["valuation"]["nav_mark"].is_string());
-    assert_eq!(
-        us.data["positions"][0]["valuation"]["blank_reason"],
-        "러너가 이 로트의 평가를 게시하지 않음 — 열린 로트가 아님(수량 0) 또는 게시 전",
-        "a position_state row with no open lot has no lot valuation"
-    );
+    assert!(lot["market_value"].is_null());
+    assert_eq!(lot["blank_reason"], runtime::display::RETIRED);
+    assert_eq!(kr.data["valuation"]["status"], "MISSING");
+    assert!(kr.data["valuation"]["nav_mark"].is_null());
     let health = runtime::system(&read);
     assert_eq!(health.data["heartbeats"][0]["execution_mode"], "SHADOW");
     assert_eq!(health.data["heartbeats"][0]["status"], "LIVE");

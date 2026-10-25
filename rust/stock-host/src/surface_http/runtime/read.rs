@@ -28,19 +28,20 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 use stock_position::PositionState;
-use stock_runtime::tape::StepItem;
 use stock_strategy::lifecycle::CandidateRecordWire;
 use stock_strategy::runner_facts::{
-    RunnerCandidateListDoc, RunnerCandidateListEventDoc, RunnerConfluenceDoc, RunnerSectorRsDoc,
-    RunnerSessionFloorDoc, RunnerZoneDoc,
+    RunnerConfluenceDoc, RunnerSectorRsDoc, RunnerSessionFloorDoc, RunnerZoneDoc,
 };
 
-use crate::composition::valuation::MarkDoc;
 use crate::legacy_import::SourceStatus;
 use crate::supervisor::health::{ChildHealth, SupervisorHealth};
 
 /// `runtime.sqlite`.
 pub const RUNTIME_DB: &str = "runtime.sqlite";
+/// The runner's last-tick receipt in `idempotency_keys` (`service::durable::tick`).
+const TICK_MARK: &str = "stock-host.runner.v1:last-tick";
+/// Its scope.
+const TICK_SCOPE: &str = "stock-host.runner.v1";
 /// `execution.sqlite`.
 pub const EXECUTION_DB: &str = "execution.sqlite";
 /// `human.sqlite` (generation only — its rows are the surface's own ledger).
@@ -61,8 +62,7 @@ pub const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 /// Rows of one kind a poll reads at most (a bound, not a tuned figure): past
 /// it the newest are kept and the count says so.
 pub const ROW_CAP: usize = 2_000;
-/// The no-trade window a poll reads (the P-05 date picker's 23 days, with room).
-pub const NO_TRADE_WINDOW_NS: i64 = 32 * 24 * 3_600 * 1_000_000_000;
+
 /// How far back a closed candidate still shows on the timeline.
 pub const TIMELINE_WINDOW_NS: i64 = 3 * 24 * 3_600 * 1_000_000_000;
 
@@ -237,7 +237,8 @@ pub fn open_path(path: PathBuf, db: &'static str, expected: i64) -> (DbFile, Opt
 /// The runner's stores' change markers (`read_cache::Version::runner`, FIX-1021 B1), per state
 /// directory in order: of `runtime.sqlite` the engine sequence, the candidate rows (their count
 /// and the sum of their versions — every rewrite moves one), the newest execution event, the
-/// newest position update, the newest day-record update and the execution cursor's commit
+/// newest position update, the newest open-order update, the newest day-record update and the
+/// execution cursor's commit
 /// (runtime generation 29 keeps no journal, tape, no-trade rows, valuation or lists); of
 /// `execution.sqlite` the newest execution event, order update and fill; and
 /// the modification times of the paper status files. A store that does not open marks `i64::MIN`
@@ -265,9 +266,10 @@ pub fn change_marks(state_dirs: &[PathBuf]) -> Vec<i64> {
                     (SELECT sum(row_version) FROM candidate_record), \
                     (SELECT max(causal_seq) FROM execution_events), \
                     (SELECT max(updated_at_ns) FROM position_state), \
+                    (SELECT max(updated_at_ns) FROM open_orders), \
                     (SELECT max(updated_ns) FROM candidate_day), \
                     (SELECT max(committed_at_ns) FROM runner_cursor)",
-            7,
+            8,
             &mut out,
         );
         let (_, execution) = open_checked(dir, EXECUTION_DB, EXECUTION_SCHEMA_VERSION);
@@ -741,19 +743,6 @@ pub struct Position {
     pub sidecar: Value,
 }
 
-/// `no_trade_record` (lenient: the table's CHECKs already hold the keys).
-#[derive(Clone, Debug, PartialEq)]
-pub struct NoTrade {
-    pub candidate_id: String,
-    pub instrument_id: String,
-    pub decided_at_ns: i64,
-    pub counterfactual: String,
-    pub data_quality: String,
-    pub reasons: Vec<String>,
-    pub record: Value,
-    pub outcome: Option<(i64, Value)>,
-}
-
 /// `open_positions`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lot {
@@ -774,19 +763,6 @@ pub struct Lot {
 
 /// A runtime-side row carried as JSON (reservations, pending buys, open orders).
 pub type Row = serde_json::Map<String, Value>;
-
-/// `decision_run` + its tape's recency.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Run {
-    pub run_id: String,
-    pub account_id: String,
-    pub replay_mode: String,
-    pub opened_at_ns: i64,
-    pub sealed_at_ns: Option<i64>,
-    pub link_count: i64,
-    pub last_seq: Option<i64>,
-    pub last_kind: Option<String>,
-}
 
 /// `writer_lease`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -836,19 +812,6 @@ pub struct Heartbeat {
     pub phase: String,
 }
 
-/// The runner's display valuation (generation 10, `valuation.sql`), each
-/// document read through its owner where it has one (`MarkDoc`).
-#[derive(Clone, Debug, Default)]
-pub struct DisplayFacts {
-    /// `instrument_id → mark`.
-    pub marks: BTreeMap<String, MarkDoc>,
-    /// `(scope, subject_id) → document`.
-    pub valuations: BTreeMap<(String, String), Value>,
-    /// The publication instant the rows state (one per snapshot; the newest
-    /// when a torn read ever saw two).
-    pub published_at_ns: Option<i64>,
-}
-
 /// One instrument's place in its market's published sector cross-section
 /// (`runner_sector_member`, generation 17): the sector the runner matched it
 /// to, or why the section left it out.
@@ -895,8 +858,6 @@ pub struct OrderReading {
 /// What one poll read from `runtime.sqlite`.
 #[derive(Clone, Debug, Default)]
 pub struct RuntimeFacts {
-    /// The runner's marks and valuation (generation 10).
-    pub display: DisplayFacts,
     /// The runner's sector cross-sections (generation 17).
     pub runner: RunnerSections,
     /// This deployment's `runtime_heartbeat` row, when one was written.
@@ -913,13 +874,8 @@ pub struct RuntimeFacts {
     pub closed_counts: Vec<(String, String, i64)>,
     /// `instrument_id → (family, decision_at_ns)`.
     pub families: BTreeMap<String, (String, i64)>,
-    /// No-trade records decided within [`NO_TRADE_WINDOW_NS`] (the newest [`ROW_CAP`]).
-    pub no_trades: Vec<NoTrade>,
     /// Every `position_state` row whose phase is not CLOSED.
     pub positions: Vec<Position>,
-    /// The runner's watch and candidate lists as last published (generation 28,
-    /// [`candidate_list_rows`]): both markets, every row that validates.
-    pub lists: Vec<RunnerCandidateListDoc>,
     /// Closed positions per account.
     pub closed_positions: BTreeMap<String, i64>,
     pub lots: Vec<Lot>,
@@ -930,9 +886,9 @@ pub struct RuntimeFacts {
     /// or why its account and instrument could not be read. An open order with no entry has no
     /// execution record.
     pub order_readings: BTreeMap<String, Result<OrderReading, String>>,
-    pub runs: Vec<Run>,
-    pub issued_seq: Option<i64>,
-    pub journal_at_ns: Option<i64>,
+    /// When the runner last committed a tick (generation 29: the tick receipt's
+    /// `settled_at_ns`, `stock-host.runner.v1:last-tick` — the journal is gone).
+    pub tick_at_ns: Option<i64>,
     pub alerts: Vec<Alert>,
     pub packages: Packages,
     pub lease: Option<Lease>,
@@ -1036,27 +992,6 @@ pub fn candidate_by_id(
                     record,
                 })
                 .map_err(|error| format!("CandidateRecordWire 로 읽을 수 없음 — {error}"))
-        })
-    })
-}
-
-/// The candidate's `candidate_tag` row (`candidate_tags.v1`, runtime generation 15 — recorded once
-/// after discovery by the display publisher, `composition/candidate_tags.rs`): `None` before it is
-/// recorded, the parse error when the document is not a `CandidateTagsDoc`.
-pub fn candidate_tags_of(
-    conn: &Connection,
-    candidate_id: &str,
-) -> Sql<Option<Result<stock_strategy::candidate_tags::CandidateTagsDoc, String>>> {
-    conn.query_row(
-        "SELECT tags_json FROM candidate_tag WHERE candidate_id = ?1",
-        [candidate_id],
-        |r| r.get::<_, String>(0),
-    )
-    .optional()
-    .map(|found| {
-        found.map(|json| {
-            serde_json::from_str(&json)
-                .map_err(|error| format!("candidate_tags.v1 로 읽을 수 없음 — {error}"))
         })
     })
 }
@@ -1181,552 +1116,6 @@ pub fn position_ids_for(conn: &Connection, instrument_id: &str) -> Sql<Vec<(Stri
     let mut stmt = conn.prepare("SELECT position_id, account_id FROM position_state WHERE instrument_id = ?1 ORDER BY updated_at_ns DESC, position_id")?;
     let rows = stmt.query_map([instrument_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
-}
-
-/// The runner's watch and candidate lists (generation 28, `runner_candidate_lists`,
-/// `plan/impl/FLOW-1018.md` §1-3) of `market` (`None` = both), in candidate order: each
-/// `list_json` read as its owner's document ([`RunnerCandidateListDoc`]) and validated by it — a
-/// row that does not parse or validate is a [`Defect`], never a dropped fact.
-pub fn candidate_list_rows(
-    conn: &Connection,
-    market: Option<&str>,
-    defects: &mut Vec<Defect>,
-) -> Sql<Vec<RunnerCandidateListDoc>> {
-    let mut stmt = conn.prepare(
-        "SELECT candidate_id, list_json FROM runner_candidate_lists \
-         WHERE ?1 IS NULL OR market = ?1 ORDER BY candidate_id",
-    )?;
-    let rows = stmt.query_map([market], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (candidate_id, json) = row?;
-        let doc = serde_json::from_str::<RunnerCandidateListDoc>(&json)
-            .map_err(|error| format!("runner_candidate_lists.v1 로 읽을 수 없음 — {error}"))
-            .and_then(|doc| {
-                doc.validate()
-                    .map(|()| doc)
-                    .map_err(|rule| format!("목록 행이 문서 규칙을 어김 — {rule}"))
-            });
-        match doc {
-            Ok(doc) => out.push(doc),
-            Err(reason) => defects.push(Defect {
-                table: "runner_candidate_lists",
-                key: candidate_id,
-                reason,
-            }),
-        }
-    }
-    Ok(out)
-}
-
-/// The moves on and off the runner's lists (generation 28, `runner_candidate_list_events`) of
-/// `market` at or after `since_ns`, newest first (then by candidate): each `event_json` read as
-/// [`RunnerCandidateListEventDoc`] and validated — a row that does not is a [`Defect`].
-pub fn candidate_list_events(
-    conn: &Connection,
-    market: &str,
-    since_ns: i64,
-    defects: &mut Vec<Defect>,
-) -> Sql<Vec<RunnerCandidateListEventDoc>> {
-    let mut stmt = conn.prepare(
-        "SELECT candidate_id, at_ns, kind, event_json FROM runner_candidate_list_events \
-         WHERE market = ?1 AND at_ns >= ?2 ORDER BY at_ns DESC, candidate_id, kind",
-    )?;
-    let rows = stmt.query_map(params![market, since_ns], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-        ))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (candidate_id, at_ns, kind, json) = row?;
-        let doc = serde_json::from_str::<RunnerCandidateListEventDoc>(&json)
-            .map_err(|error| format!("runner_candidate_list_event.v1 로 읽을 수 없음 — {error}"))
-            .and_then(|doc| {
-                doc.validate()
-                    .map(|()| doc)
-                    .map_err(|rule| format!("목록 이동 행이 문서 규칙을 어김 — {rule}"))
-            });
-        match doc {
-            Ok(doc) => out.push(doc),
-            Err(reason) => defects.push(Defect {
-                table: "runner_candidate_list_events",
-                key: format!("{candidate_id}@{at_ns}#{kind}"),
-                reason,
-            }),
-        }
-    }
-    Ok(out)
-}
-
-fn no_trade_from(
-    row: (
-        String,
-        i64,
-        String,
-        String,
-        String,
-        Option<i64>,
-        Option<String>,
-    ),
-) -> Result<NoTrade, Defect> {
-    let (candidate_id, decided_at_ns, counterfactual, data_quality, json, labeled, label) = row;
-    let record: Value = serde_json::from_str(&json).map_err(|error| Defect {
-        table: "no_trade_record",
-        key: format!("{candidate_id}@{decided_at_ns}"),
-        reason: format!("record_json — {error}"),
-    })?;
-    let reasons = record
-        .get("reasons")
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let instrument_id = record
-        .get("instrument_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let outcome = match (labeled, label) {
-        (Some(at), Some(text)) => Some((at, serde_json::from_str(&text).unwrap_or(Value::Null))),
-        _ => None,
-    };
-    Ok(NoTrade {
-        candidate_id,
-        instrument_id,
-        decided_at_ns,
-        counterfactual,
-        data_quality,
-        reasons,
-        record,
-        outcome,
-    })
-}
-
-/// [`no_trade_rows`]' statement: the chosen keys, then their rows by rowid.
-fn no_trade_sql(filter: &str, limit: usize) -> String {
-    format!(
-        "SELECT r.candidate_id, r.decided_at_ns, r.counterfactual, r.data_quality, r.record_json, \
-         o.labeled_at_ns, o.label_json \
-         FROM (SELECT r.rowid AS id FROM no_trade_record r {filter} \
-               ORDER BY r.decided_at_ns DESC, r.candidate_id LIMIT {limit}) k \
-         CROSS JOIN no_trade_record r ON r.rowid = k.id \
-         LEFT JOIN no_trade_outcome o ON o.candidate_id = r.candidate_id AND o.decided_at_ns = r.decided_at_ns"
-    )
-}
-
-/// The newest `limit` no-trade records `filter` selects (over `r.candidate_id` /
-/// `r.decided_at_ns`, the primary key's columns), newest first then by candidate.
-///
-/// Keys first, rows after (FIX-1021 B1): the filter, the order and the limit run over the
-/// primary-key index alone (`candidate_id, decided_at_ns` and the rowid — a covering scan of a
-/// few MB), and only the `limit` chosen rows are then read whole by rowid. The one-statement form
-/// sorted every matching row *with* its `record_json` (60 k rows, 120 MB into a temp B-tree:
-/// 1–5 s a call on 2026-10-21, on every portfolio, review and runner poll); this reads 10 000 rows
-/// in 0.14 s and 100 in 16 ms on the same file, the same rows in the same order.
-pub(crate) fn no_trade_rows(
-    conn: &Connection,
-    filter: &str,
-    args: &[&dyn rusqlite::ToSql],
-    limit: usize,
-    defects: &mut Vec<Defect>,
-) -> Sql<Vec<NoTrade>> {
-    let sql = no_trade_sql(filter, limit);
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(args, |r| {
-        Ok((
-            r.get(0)?,
-            r.get(1)?,
-            r.get(2)?,
-            r.get(3)?,
-            r.get(4)?,
-            r.get(5)?,
-            r.get(6)?,
-        ))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        match no_trade_from(row?) {
-            Ok(record) => out.push(record),
-            Err(defect) => defects.push(defect),
-        }
-    }
-    // The join reads the chosen keys in their order; the order is stated here, not assumed.
-    out.sort_by(|a, b| {
-        b.decided_at_ns
-            .cmp(&a.decided_at_ns)
-            .then_with(|| a.candidate_id.cmp(&b.candidate_id))
-    });
-    Ok(out)
-}
-
-/// Tape links whose id starts with `prefix`, every run — a range of the `(run_id, link_id)`
-/// primary key per run, never a table scan. [`tape_links_naming`]'s `instr()` read the whole
-/// table: on 2026-10-23 the plan's weakening read (`bot::read_detailed`) took 3–20 s a symbol,
-/// up to 840 s, against a 5.3 GB `runtime.sqlite` with a 9.5 GB WAL.
-pub fn tape_link_ids_prefixed(conn: &Connection, prefix: &str) -> Sql<Vec<String>> {
-    let runs: Vec<String> = conn
-        .prepare("SELECT run_id FROM decision_run")?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<Sql<_>>()?;
-    let mut upper = prefix.to_owned();
-    upper.push(char::MAX);
-    let mut stmt = conn.prepare(
-        "SELECT link_id FROM decision_tape_link WHERE run_id = ?1 AND link_id >= ?2 AND link_id < ?3",
-    )?;
-    let mut out = Vec::new();
-    for run in &runs {
-        for link in stmt.query_map(rusqlite::params![run, prefix, upper], |r| {
-            r.get::<_, String>(0)
-        })? {
-            out.push(link?);
-        }
-    }
-    Ok(out)
-}
-
-/// Links one decision-tree read carries at most, newest first (a bound, not
-/// a tuned figure): past it the newest are kept and the read says so.
-pub const TREE_CAP: usize = 300;
-
-/// Where a decision tree is read from ([`decision_tree`]).
-#[derive(Clone, Copy, Debug)]
-pub enum TreeAnchor<'a> {
-    /// Every path a candidate's decisions opened: its `CANDIDATE_TRANSITION`
-    /// roots in every run — `<candidate_id>@<ns>`, an arm's
-    /// `entry-arm:<candidate_id>@<ns>` (`composition/scan.rs` "Tape links")
-    /// — and every link below them.
-    Candidate(&'a str),
-    /// A position's entry, in its account's runs: the entry's
-    /// `SCENARIO_REVISION` link (the parent of
-    /// `ENTRY_PM_INTENT:<entry_decision_id>`), every link above it and every
-    /// link below it — the entry with its capital decision, order, fill,
-    /// mutations and outcome, and the lot's PM decisions, whose parent is the
-    /// entry's scenario link (`composition/manage.rs` "Tape links") — and the
-    /// lot's zone revisions, each a `SCENARIO_REVISION` following the one
-    /// before it (`after`, `composition/manage.rs` `zone_revision_link`).
-    Entry {
-        entry_decision_id: &'a str,
-        account_id: &'a str,
-    },
-}
-
-/// One `decision_tape_link` row of a decision tree and its run's account:
-/// the StepItem through its owner's parse (`stock_runtime::tape::StepItem`),
-/// the market fact ids as stored. A document that does not parse is the
-/// row's reason, never a dropped link.
-#[derive(Clone, Debug)]
-pub struct TapeRow {
-    pub run_id: String,
-    pub account_id: String,
-    pub link_id: String,
-    pub parent_link_id: Option<String>,
-    pub after_link_id: Option<String>,
-    pub kind: String,
-    pub engine_delivery_seq: i64,
-    pub item: Result<StepItem, String>,
-    pub market_fact_ids: Result<Vec<String>, String>,
-}
-
-/// The decision tree at `anchor`, newest first (the tape's ordering key), at
-/// most [`TREE_CAP`] links, and whether more were there (request-time, P-02 ·
-/// P-03). One tree; a reader of several trees over one connection keeps one
-/// [`TapeGraphs`] so each run's links are read once.
-pub fn decision_tree(conn: &Connection, anchor: TreeAnchor<'_>) -> Sql<(Vec<TapeRow>, bool)> {
-    TapeGraphs::new(conn).tree(anchor)
-}
-
-/// The decision trees of one connection, each run's link graph read once (FIX-1021 B1).
-///
-/// `decision_tape_link` has no index on `parent_link_id` (its keys are `(run_id, link_id)` and the
-/// ordering key), so a recursive walk in SQL scans the run's ~100 k links once per step: one
-/// holding's tree took 5–12 s on 2026-10-21 (217 k links, 2.5 GB), and the portfolio read one
-/// per holding. Here a tree's runs are found through the `(run_id, link_id)` index, each run's
-/// graph (`link_id`, `parent_link_id`, `after_link_id`, `kind` — no item) is read once (0.45 s
-/// for 100 k links), the walk is done in memory with the same rules as before, and only the
-/// tree's own rows are read whole, by key. Nothing outlives the reader.
-pub struct TapeGraphs<'c> {
-    conn: &'c Connection,
-    graphs: BTreeMap<String, RunGraph>,
-    accounts: Option<BTreeMap<String, String>>,
-}
-
-/// One run's links as a graph: link ids sorted (an index is a position), each link's parent, its
-/// children, and the `SCENARIO_REVISION` links that follow it (`after_link_id`).
-struct RunGraph {
-    ids: Vec<String>,
-    parent: Vec<Option<u32>>,
-    children: Vec<Vec<u32>>,
-    followers: Vec<Vec<u32>>,
-}
-
-impl RunGraph {
-    fn read(conn: &Connection, run_id: &str) -> Sql<RunGraph> {
-        let mut stmt = conn.prepare(
-            "SELECT link_id, parent_link_id, after_link_id, kind FROM decision_tape_link WHERE run_id = ?1",
-        )?;
-        let mut rows = stmt
-            .query_map([run_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, String>(3)? == "SCENARIO_REVISION",
-                ))
-            })?
-            .collect::<Sql<Vec<_>>>()?;
-        rows.sort_by(|a, b| a.0.cmp(&b.0));
-        let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
-        let at = |id: &str| {
-            ids.binary_search_by(|known| known.as_str().cmp(id))
-                .ok()
-                .and_then(|i| u32::try_from(i).ok())
-        };
-        let mut parent = vec![None; ids.len()];
-        let mut children = vec![Vec::new(); ids.len()];
-        let mut followers = vec![Vec::new(); ids.len()];
-        for (i, (_, up, after, revision)) in rows.iter().enumerate() {
-            let Ok(me) = u32::try_from(i) else { break };
-            if let Some(p) = up.as_deref().and_then(at) {
-                parent[i] = Some(p);
-                children[p as usize].push(me);
-            }
-            if *revision && let Some(a) = after.as_deref().and_then(at) {
-                followers[a as usize].push(me);
-            }
-        }
-        Ok(RunGraph {
-            ids,
-            parent,
-            children,
-            followers,
-        })
-    }
-
-    fn index(&self, link_id: &str) -> Option<u32> {
-        self.ids
-            .binary_search_by(|known| known.as_str().cmp(link_id))
-            .ok()
-            .and_then(|i| u32::try_from(i).ok())
-    }
-
-    /// `from` and every link below it: children, and with `follow` the `SCENARIO_REVISION` links
-    /// that follow a link of the set (the entry tree's zone revisions).
-    fn below(&self, from: u32, follow: bool, out: &mut BTreeSet<u32>) {
-        let mut stack = vec![from];
-        while let Some(at) = stack.pop() {
-            if !out.insert(at) {
-                continue;
-            }
-            stack.extend(self.children[at as usize].iter().copied());
-            if follow {
-                stack.extend(self.followers[at as usize].iter().copied());
-            }
-        }
-    }
-
-    /// `from` and every link above it (a parent precedes its child in the run, so the walk ends;
-    /// it is bounded by the run's size all the same).
-    fn above(&self, from: u32, out: &mut BTreeSet<u32>) {
-        let mut at = Some(from);
-        for _ in 0..=self.ids.len() {
-            let Some(link) = at else { break };
-            out.insert(link);
-            at = self.parent[link as usize];
-        }
-    }
-}
-
-/// The exclusive upper bound of the link ids that start with `prefix` (its last character
-/// stepped up), for an index range; `None` when it cannot step (the read then filters alone).
-pub(crate) fn prefix_end(prefix: &str) -> Option<String> {
-    let mut chars: Vec<char> = prefix.chars().collect();
-    let last = chars.pop()?;
-    let next = char::from_u32(u32::from(last) + 1)?;
-    chars.push(next);
-    Some(chars.into_iter().collect())
-}
-
-/// The `(run_id, link_id)` of every link whose id starts with `prefix`, through the
-/// `(run_id, link_id)` index (one range per run, never a scan of the links).
-pub(crate) fn links_with_prefix(conn: &Connection, prefix: &str) -> Sql<Vec<(String, String)>> {
-    let end = prefix_end(prefix);
-    let sql = format!(
-        "SELECT r.run_id, l.link_id FROM decision_run r CROSS JOIN decision_tape_link l \
-         ON l.run_id = r.run_id AND l.link_id >= ?1{} \
-         WHERE substr(l.link_id, 1, length(?1)) = ?1",
-        if end.is_some() {
-            " AND l.link_id < ?2"
-        } else {
-            ""
-        }
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let pick = |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
-    match &end {
-        Some(end) => stmt.query_map(params![prefix, end], pick)?.collect(),
-        None => stmt.query_map(params![prefix], pick)?.collect(),
-    }
-}
-
-impl<'c> TapeGraphs<'c> {
-    /// No run read yet.
-    pub fn new(conn: &'c Connection) -> TapeGraphs<'c> {
-        TapeGraphs {
-            conn,
-            graphs: BTreeMap::new(),
-            accounts: None,
-        }
-    }
-
-    fn graph(&mut self, run_id: &str) -> Sql<&RunGraph> {
-        if !self.graphs.contains_key(run_id) {
-            let graph = RunGraph::read(self.conn, run_id)?;
-            self.graphs.insert(run_id.to_string(), graph);
-        }
-        Ok(&self.graphs[run_id])
-    }
-
-    fn account_of(&mut self, run_id: &str) -> Sql<Option<String>> {
-        if self.accounts.is_none() {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT run_id, account_id FROM decision_run")?;
-            let runs = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-                .collect::<Sql<BTreeMap<_, _>>>()?;
-            self.accounts = Some(runs);
-        }
-        Ok(self
-            .accounts
-            .as_ref()
-            .and_then(|runs| runs.get(run_id).cloned()))
-    }
-
-    /// The tree at `anchor` ([`decision_tree`]), its runs' graphs kept for the next tree.
-    pub fn tree(&mut self, anchor: TreeAnchor<'_>) -> Sql<(Vec<TapeRow>, bool)> {
-        let conn = self.conn;
-        // (run, link indices of the run's graph)
-        let mut members: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
-        match anchor {
-            // A root's id is the prefix and the decision instant's digits, nothing else: a
-            // candidate id is never matched as part of a longer one. A root and every link below
-            // it by parent (`link_id` = `kind:id`, the table's CHECK, so the prefix names the kind).
-            TreeAnchor::Candidate(candidate_id) => {
-                let mut roots: Vec<(String, String)> = Vec::new();
-                for prefix in [
-                    format!("CANDIDATE_TRANSITION:{candidate_id}@"),
-                    format!("CANDIDATE_TRANSITION:entry-arm:{candidate_id}@"),
-                ] {
-                    for (run_id, link_id) in links_with_prefix(conn, &prefix)? {
-                        let rest = &link_id[prefix.len()..];
-                        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
-                            roots.push((run_id, link_id));
-                        }
-                    }
-                }
-                for (run_id, link_id) in roots {
-                    let graph = self.graph(&run_id)?;
-                    if let Some(root) = graph.index(&link_id) {
-                        let mut found = BTreeSet::new();
-                        graph.below(root, false, &mut found);
-                        members.entry(run_id).or_default().extend(found);
-                    }
-                }
-            }
-            // The entry's parent in the account's runs, every link above it, and every link
-            // below it by parent or (a `SCENARIO_REVISION`) by `after`.
-            TreeAnchor::Entry {
-                entry_decision_id,
-                account_id,
-            } => {
-                let mut stmt = conn.prepare(
-                    "SELECT l.run_id, l.parent_link_id FROM decision_run r \
-                     CROSS JOIN decision_tape_link l ON l.run_id = r.run_id AND l.link_id = ?1 \
-                     WHERE r.account_id = ?2 AND l.parent_link_id IS NOT NULL",
-                )?;
-                let anchors = stmt
-                    .query_map(
-                        params![format!("ENTRY_PM_INTENT:{entry_decision_id}"), account_id],
-                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                    )?
-                    .collect::<Sql<Vec<_>>>()?;
-                for (run_id, link_id) in anchors {
-                    let graph = self.graph(&run_id)?;
-                    if let Some(anchor) = graph.index(&link_id) {
-                        let mut found = BTreeSet::new();
-                        graph.below(anchor, true, &mut found);
-                        graph.above(anchor, &mut found);
-                        members.entry(run_id).or_default().extend(found);
-                    }
-                }
-            }
-        }
-        // Each member read whole, by key; ordered newest first by the tape's ordering key.
-        let mut stmt = conn.prepare(
-            "SELECT link_id, parent_link_id, after_link_id, kind, engine_delivery_seq, priority_class, \
-             source_seq, stable_id, item_json, market_fact_ids_json FROM decision_tape_link \
-             WHERE run_id = ?1 AND link_id = ?2",
-        )?;
-        type Raw = ((i64, i64, i64, String), String, TapeRow, String);
-        let mut raw: Vec<Raw> = Vec::new();
-        let runs: Vec<(String, BTreeSet<u32>)> = members.into_iter().collect();
-        for (run_id, links) in runs {
-            let Some(account_id) = self.account_of(&run_id)? else {
-                continue;
-            };
-            let graph = &self.graphs[&run_id];
-            for link in links {
-                let link_id = &graph.ids[link as usize];
-                let row = stmt
-                    .query_row(params![run_id, link_id], |r| {
-                        Ok((
-                            (r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?),
-                            r.get::<_, String>(8)?,
-                            TapeRow {
-                                run_id: run_id.clone(),
-                                account_id: account_id.clone(),
-                                link_id: r.get(0)?,
-                                parent_link_id: r.get(1)?,
-                                after_link_id: r.get(2)?,
-                                kind: r.get(3)?,
-                                engine_delivery_seq: r.get(4)?,
-                                item: Err(String::new()),
-                                market_fact_ids: Ok(Vec::new()),
-                            },
-                            r.get::<_, String>(9)?,
-                        ))
-                    })
-                    .optional()?;
-                if let Some(row) = row {
-                    raw.push(row);
-                }
-            }
-        }
-        raw.sort_by(|a, b| b.0.cmp(&a.0));
-        let cut = raw.len() > TREE_CAP;
-        raw.truncate(TREE_CAP);
-        let rows = raw
-            .into_iter()
-            .map(|(_, item, mut row, facts)| {
-                row.item = serde_json::from_str::<StepItem>(&item)
-                    .map_err(|error| format!("item_json 을 결정 항목으로 읽지 못함 — {error}"));
-                row.market_fact_ids = serde_json::from_str::<Vec<String>>(&facts)
-                    .map_err(|error| format!("market_fact_ids_json 을 읽지 못함 — {error}"));
-                row
-            })
-            .collect();
-        Ok((rows, cut))
-    }
 }
 
 /// `execution_lot_events` of one account and instrument, causal order (request-time, P-03).
@@ -1929,14 +1318,6 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
             facts.families.insert(instrument, (family, at));
         }
     }
-    let window = now_ns.saturating_sub(NO_TRADE_WINDOW_NS);
-    facts.no_trades = no_trade_rows(
-        &tx,
-        "WHERE r.decided_at_ns >= ?1",
-        &[&window],
-        ROW_CAP * 5,
-        &mut defects,
-    )?;
     facts.positions = position_rows(
         &tx,
         &format!(
@@ -2048,45 +1429,16 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
             }
         }
     }
-    {
-        let mut stmt = tx.prepare(
-            "SELECT r.run_id, r.account_id, r.replay_mode, r.opened_at_ns, s.sealed_at_ns, \
-             (SELECT count(*) FROM decision_tape_link l WHERE l.run_id = r.run_id), \
-             (SELECT max(engine_delivery_seq) FROM decision_tape_link l WHERE l.run_id = r.run_id), \
-             (SELECT kind FROM decision_tape_link l WHERE l.run_id = r.run_id \
-                ORDER BY engine_delivery_seq DESC, priority_class DESC, source_seq DESC, stable_id DESC LIMIT 1) \
-             FROM decision_run r LEFT JOIN decision_tape_seal s ON s.run_id = r.run_id ORDER BY r.opened_at_ns DESC, r.run_id LIMIT 50",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(Run {
-                run_id: r.get(0)?,
-                account_id: r.get(1)?,
-                replay_mode: r.get(2)?,
-                opened_at_ns: r.get(3)?,
-                sealed_at_ns: r.get(4)?,
-                link_count: r.get(5)?,
-                last_seq: r.get(6)?,
-                last_kind: r.get(7)?,
-            })
-        })?;
-        facts.runs = rows.collect::<Sql<_>>()?;
-        facts.issued_seq = tx
-            .query_row("SELECT issued FROM engine_sequence WHERE id = 1", [], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        // The newest entry by its primary key (the journal only appends —
-        // `runner_journal_appends_only`): one index step. `max(recorded_at_ns)`
-        // has no index and scanned every entry's JSON — 0.1–0.8 s of read
-        // transaction on every poll (2026-09-29, 20 k entries).
-        facts.journal_at_ns = tx
-            .query_row(
-                "SELECT recorded_at_ns FROM runner_journal ORDER BY journal_seq DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?;
-    }
+    // The last committed tick (generation 29 keeps no journal): the tick receipt's settle instant,
+    // rewritten inside every committed tick (`service::durable::tick` `mark_tick`).
+    facts.tick_at_ns = tx
+        .query_row(
+            "SELECT settled_at_ns FROM idempotency_keys WHERE idempotency_key = ?1 AND scope = ?2",
+            params![TICK_MARK, TICK_SCOPE],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .flatten();
     {
         let mut stmt = tx.prepare(
             "SELECT alert_id, severity, state, incident_id, first_seen_ns, last_seen_ns, count, evidence_json FROM alerts \
@@ -2141,8 +1493,6 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
         }
     }
     facts.lease = lease(&tx, RUNTIME_DB)?;
-    facts.lists = candidate_list_rows(&tx, None, &mut defects)?;
-    facts.display = display_facts(&tx, &mut defects)?;
     facts.runner = runner_sections(&tx, &mut defects)?;
     facts.heartbeat = heartbeat(&tx)?;
     facts.defects = defects;
@@ -2168,63 +1518,6 @@ pub(crate) fn heartbeat(conn: &Connection) -> Sql<Option<Heartbeat>> {
         },
     )
     .optional()
-}
-
-/// The runner's published marks and valuation rows. A mark that does not
-/// parse as `MarkDoc`, or a valuation that is not a JSON object, is a
-/// [`Defect`] and left out.
-pub(crate) fn display_facts(conn: &Connection, defects: &mut Vec<Defect>) -> Sql<DisplayFacts> {
-    let mut out = DisplayFacts::default();
-    let mut stmt = conn.prepare(
-        "SELECT instrument_id, published_at_ns, mark_json FROM runtime_mark ORDER BY instrument_id",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, String>(2)?,
-        ))
-    })?;
-    for row in rows {
-        let (instrument, at, text) = row?;
-        match serde_json::from_str::<MarkDoc>(&text) {
-            Ok(mark) => {
-                out.published_at_ns = out.published_at_ns.max(Some(at));
-                out.marks.insert(instrument, mark);
-            }
-            Err(error) => defects.push(Defect {
-                table: "runtime_mark",
-                key: instrument,
-                reason: format!("MarkDoc 로 읽을 수 없음 — {error}"),
-            }),
-        }
-    }
-    let mut stmt = conn.prepare(
-        "SELECT scope, subject_id, published_at_ns, valuation_json FROM runtime_valuation ORDER BY scope, subject_id",
-    )?;
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
-            r.get::<_, String>(3)?,
-        ))
-    })?;
-    for row in rows {
-        let (scope, subject, at, text) = row?;
-        match serde_json::from_str::<Value>(&text) {
-            Ok(doc @ Value::Object(_)) => {
-                out.published_at_ns = out.published_at_ns.max(Some(at));
-                out.valuations.insert((scope, subject), doc);
-            }
-            Ok(_) | Err(_) => defects.push(Defect {
-                table: "runtime_valuation",
-                key: format!("{scope}/{subject}"),
-                reason: "문서가 JSON 객체가 아님".to_string(),
-            }),
-        }
-    }
-    Ok(out)
 }
 
 /// The runner's published sector cross-sections ([`RunnerSections`]).
@@ -2563,225 +1856,5 @@ mod tests {
         assert_eq!(decimal(-1_500_025, 2), "-15000.25");
         assert_eq!(decimal(0, 2), "0.00");
         assert_eq!(decimal(i64::MIN, 0), i64::MIN.to_string());
-    }
-
-    fn no_trade_db() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE no_trade_record (candidate_id TEXT NOT NULL, decided_at_ns INTEGER NOT NULL, \
-               counterfactual TEXT NOT NULL, data_quality TEXT NOT NULL, record_json TEXT NOT NULL, \
-               PRIMARY KEY (candidate_id, decided_at_ns)) STRICT; \
-             CREATE TABLE no_trade_outcome (candidate_id TEXT NOT NULL, decided_at_ns INTEGER NOT NULL, \
-               labeled_at_ns INTEGER NOT NULL, label_json TEXT NOT NULL, \
-               PRIMARY KEY (candidate_id, decided_at_ns)) STRICT;",
-        )
-        .unwrap();
-        conn
-    }
-
-    /// FIX-1021 B1: the window read chooses its rows over the primary-key index alone (a covering
-    /// scan, never the table with its `record_json`) and reads only the chosen rows by rowid; the
-    /// rows are the newest in the window, newest first then by candidate, at most the limit.
-    #[test]
-    fn a_no_trade_window_reads_keys_first_and_the_chosen_rows_by_rowid() {
-        let conn = no_trade_db();
-        // Inserted out of decision order: the order is the decision's, not the insert's.
-        for (id, at) in [
-            ("B", 30),
-            ("A", 10),
-            ("C", 30),
-            ("A", 20),
-            ("D", 5),
-            ("A", 40),
-        ] {
-            conn.execute(
-                "INSERT INTO no_trade_record VALUES (?1, ?2, 'POLICY_COUNTERFACTUAL', 'HEALTHY', ?3)",
-                params![
-                    id,
-                    at,
-                    format!(r#"{{"instrument_id":"KR:{id}","reasons":["X"]}}"#)
-                ],
-            )
-            .unwrap();
-        }
-        let mut defects = Vec::new();
-        let rows = no_trade_rows(
-            &conn,
-            "WHERE r.decided_at_ns >= ?1 AND r.decided_at_ns < ?2",
-            &[&10_i64, &40_i64],
-            3,
-            &mut defects,
-        )
-        .unwrap();
-        let got: Vec<(&str, i64)> = rows
-            .iter()
-            .map(|r| (r.candidate_id.as_str(), r.decided_at_ns))
-            .collect();
-        assert_eq!(got, [("B", 30), ("C", 30), ("A", 20)]);
-        assert!(defects.is_empty());
-        let sql = no_trade_sql(
-            "WHERE r.decided_at_ns >= ?1 AND r.decided_at_ns < ?2",
-            10_000,
-        );
-        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        let plan: Vec<String> = stmt
-            .query_map(params![0_i64, i64::MAX], |r| r.get::<_, String>(3))
-            .unwrap()
-            .collect::<Sql<_>>()
-            .unwrap();
-        let text = plan.join(" | ");
-        assert!(text.contains("COVERING INDEX"), "{text}");
-        assert!(text.contains("INTEGER PRIMARY KEY"), "{text}");
-        assert!(
-            !plan.iter().any(|step| step.trim() == "SCAN r"),
-            "no full scan of the records: {text}"
-        );
-    }
-
-    /// FIX-1021 B1: a decision tree read through the run graph — the candidate anchor's roots and
-    /// every link below them; the entry anchor's scenario link, every link above and below it, and
-    /// the zone revisions that follow it — newest first, capped with the cut said.
-    #[test]
-    fn decision_trees_walk_the_run_graph() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE decision_run (run_id TEXT PRIMARY KEY, account_id TEXT NOT NULL); \
-             CREATE TABLE decision_tape_link (run_id TEXT NOT NULL, link_id TEXT NOT NULL, \
-               parent_link_id TEXT, after_link_id TEXT, kind TEXT NOT NULL, \
-               engine_delivery_seq INTEGER NOT NULL, priority_class INTEGER NOT NULL, \
-               source_seq INTEGER NOT NULL, stable_id TEXT NOT NULL, item_json TEXT NOT NULL, \
-               market_fact_ids_json TEXT NOT NULL, PRIMARY KEY (run_id, link_id)); \
-             INSERT INTO decision_run VALUES ('r1', 'KR-SHADOW-1'), ('r2', 'KR-PAPER-1');",
-        )
-        .unwrap();
-        let link = |run: &str,
-                    id: &str,
-                    parent: Option<&str>,
-                    after: Option<&str>,
-                    kind: &str,
-                    seq: i64| {
-            conn.execute(
-                "INSERT INTO decision_tape_link VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?2, '{}', '[]')",
-                params![run, id, parent, after, kind, seq],
-            )
-            .unwrap();
-        };
-        let root = "CANDIDATE_TRANSITION:KR:1@100";
-        link("r1", root, None, None, "CANDIDATE_TRANSITION", 1);
-        // A longer candidate id is not this candidate's root.
-        link(
-            "r1",
-            "CANDIDATE_TRANSITION:KR:1@100x",
-            None,
-            None,
-            "CANDIDATE_TRANSITION",
-            2,
-        );
-        link(
-            "r1",
-            "SCENARIO_REVISION:S1",
-            Some(root),
-            None,
-            "SCENARIO_REVISION",
-            3,
-        );
-        link(
-            "r1",
-            "ENTRY_PM_INTENT:E1",
-            Some("SCENARIO_REVISION:S1"),
-            None,
-            "ENTRY_PM_INTENT",
-            4,
-        );
-        link(
-            "r1",
-            "ORDER_INTENT:O1",
-            Some("ENTRY_PM_INTENT:E1"),
-            None,
-            "ORDER_INTENT",
-            5,
-        );
-        link(
-            "r1",
-            "SCENARIO_REVISION:S2",
-            Some(root),
-            Some("SCENARIO_REVISION:S1"),
-            "SCENARIO_REVISION",
-            6,
-        );
-        link(
-            "r1",
-            "ENTRY_PM_INTENT:pm:E1",
-            Some("SCENARIO_REVISION:S1"),
-            None,
-            "ENTRY_PM_INTENT",
-            7,
-        );
-        // Another account's run holds the same entry id: not this account's tree.
-        link(
-            "r2",
-            "CANDIDATE_TRANSITION:KR:9@1",
-            None,
-            None,
-            "CANDIDATE_TRANSITION",
-            1,
-        );
-        link(
-            "r2",
-            "ENTRY_PM_INTENT:E1",
-            Some("CANDIDATE_TRANSITION:KR:9@1"),
-            None,
-            "ENTRY_PM_INTENT",
-            2,
-        );
-        let ids = |rows: &[TapeRow]| rows.iter().map(|r| r.link_id.clone()).collect::<Vec<_>>();
-        let mut graphs = TapeGraphs::new(&conn);
-        let (candidate, cut) = graphs.tree(TreeAnchor::Candidate("KR:1")).unwrap();
-        assert!(!cut);
-        assert_eq!(
-            ids(&candidate),
-            [
-                "ENTRY_PM_INTENT:pm:E1",
-                "SCENARIO_REVISION:S2",
-                "ORDER_INTENT:O1",
-                "ENTRY_PM_INTENT:E1",
-                "SCENARIO_REVISION:S1",
-                root,
-            ]
-        );
-        assert!(candidate.iter().all(|r| r.account_id == "KR-SHADOW-1"));
-        let (entry, _) = graphs
-            .tree(TreeAnchor::Entry {
-                entry_decision_id: "E1",
-                account_id: "KR-SHADOW-1",
-            })
-            .unwrap();
-        // The scenario link S1, above it the root, below it the entry, its order and the lot's
-        // PM decision, and S2 which follows S1.
-        assert_eq!(
-            ids(&entry),
-            [
-                "ENTRY_PM_INTENT:pm:E1",
-                "SCENARIO_REVISION:S2",
-                "ORDER_INTENT:O1",
-                "ENTRY_PM_INTENT:E1",
-                "SCENARIO_REVISION:S1",
-                root,
-            ]
-        );
-        let (paper, _) = graphs
-            .tree(TreeAnchor::Entry {
-                entry_decision_id: "E1",
-                account_id: "KR-PAPER-1",
-            })
-            .unwrap();
-        assert_eq!(
-            ids(&paper),
-            ["ENTRY_PM_INTENT:E1", "CANDIDATE_TRANSITION:KR:9@1"]
-        );
-        assert!(
-            paper.iter().all(|r| r.item.is_err()),
-            "an item that is not a StepItem says so"
-        );
     }
 }
