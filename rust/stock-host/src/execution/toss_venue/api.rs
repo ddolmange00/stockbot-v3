@@ -883,6 +883,15 @@ async fn refresh(shared: &Shared, client: &mut Client, account_seq: i64, market:
         Err(_) => {}
     }
     if let Ok(holdings) = holdings {
+        // The holdings' market value in the account's currency, of the same answer (`krw` is 0
+        // without KRW holdings, `usd` null without USD ones — read as 0, the spec's "요약 금액은
+        // 0"): with the buying power, the broker evaluation a share cap is taken of.
+        let amount = &holdings.market_value.amount;
+        let value = match market {
+            MarketId::Kr => dec(&amount.krw),
+            MarketId::Us => amount.usd.as_ref().map_or(TossDec::new(0, 0), dec),
+        };
+        state.account.holdings_value = Some(Stamped { value, at_ns: at });
         state.account.holdings = Some(Stamped {
             value: holdings
                 .items

@@ -129,12 +129,14 @@ pub struct DeploymentManifest {
 /// Whether `first` and `second` are two different numeric Windows SIDs (`S-1-…`): the rule both
 /// identity pins are held to.
 fn two_numeric_sids(first: &str, second: &str) -> bool {
-    let numeric = |sid: &str| {
-        sid.strip_prefix("S-1-").is_some_and(|rest| {
-            !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit() || c == b'-')
-        })
-    };
-    numeric(first) && numeric(second) && first != second
+    numeric_sid(first) && numeric_sid(second) && first != second
+}
+
+/// Whether `sid` is a numeric Windows SID (`S-1-…`).
+fn numeric_sid(sid: &str) -> bool {
+    sid.strip_prefix("S-1-").is_some_and(|rest| {
+        !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit() || c == b'-')
+    })
 }
 
 /// The Windows principals of an isolated deployment's Shadow / paper execd, pinned in
@@ -179,14 +181,32 @@ pub struct LiveIdentityPin {
 }
 
 impl LiveIdentityPin {
-    /// Both numeric Windows SIDs (`S-1-…`), and two different ones.
-    fn verify(&self) -> Result<()> {
+    /// Both numeric Windows SIDs (`S-1-…`), and two different ones — or, under 정민님's
+    /// recorded same-principal release (`same_principal`, `safety::LiveSamePrincipal`), one and
+    /// the same: the live execd then runs as the runtime's own user, and a pin naming another
+    /// principal beside the release is refused as a pin that releases nothing.
+    fn verify(&self, same_principal: bool) -> Result<()> {
+        if same_principal {
+            if !numeric_sid(&self.runtime_sid) || self.runtime_sid != self.live_execd_sid {
+                return Err(HostError::Contract(
+                    "deployment live_identity: under the live same-principal release the live \
+                     execd's SID is the runtime's (one numeric Windows SID)",
+                ));
+            }
+            return Ok(());
+        }
         if !two_numeric_sids(&self.runtime_sid, &self.live_execd_sid) {
             return Err(HostError::Contract(
                 "deployment live_identity: two different numeric Windows SIDs are required",
             ));
         }
         Ok(())
+    }
+
+    /// Whether the live execd runs as the runtime's own principal (the pin names one SID
+    /// twice — only a manifest recording the same-principal release loads so).
+    pub fn same_principal(&self) -> bool {
+        self.runtime_sid == self.live_execd_sid
     }
 }
 
@@ -307,7 +327,7 @@ impl Deployment {
         }
         manifest.clock_sync.verify()?;
         if let Some(pin) = &manifest.live_identity {
-            pin.verify()?;
+            pin.verify(manifest.credentials.live_same_principal.is_some())?;
         }
         if let Some(pin) = &manifest.paper_identity {
             pin.verify()?;
@@ -457,6 +477,12 @@ impl Deployment {
     /// The principals a live deployment pins ([`LiveIdentityPin`]); `None` in any other.
     pub fn live_identity_pin(&self) -> Option<&LiveIdentityPin> {
         self.manifest.live_identity.as_ref()
+    }
+
+    /// 정민님's recorded same-principal release (`credentials.live_same_principal`, the
+    /// live execd and the runtime one user); `None` in any other deployment.
+    pub fn live_same_principal(&self) -> Option<&crate::safety::LiveSamePrincipal> {
+        self.manifest.credentials.live_same_principal.as_ref()
     }
 
     /// The principals an isolated deployment pins for the Shadow / paper execd

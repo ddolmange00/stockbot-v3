@@ -1946,7 +1946,8 @@ struct SizingIn<'a> {
     quote: Result<(Fixed, i64), Value>,
     /// The runtime ledger's free cash (preflight check 11), when it reads.
     ledger_cash: Option<Capacity>,
-    /// A live account's declared largest new-risk order (`order_notional_cap`).
+    /// A live account's largest new-risk order: the declared amount, or the share of its broker
+    /// evaluation execd's admit holds it to now (`live_venue_status.json` `caps`).
     order_cap: Option<Fixed>,
     /// `RISK_R`: the multiple, the stop line and the account's 1R as [`read`] read them.
     risk_r: Option<&'a RiskRIn>,
@@ -2701,7 +2702,7 @@ fn limits_cell(input: &SizingIn<'_>) -> (Value, String) {
             .map_or(0, |sized| sized.qty);
         caps.push(json!({"code": "VENUE_ORDER_NOTIONAL_CAP", "qty_cap": qty.to_string()}));
         scope.push(
-            "실거래 주문당 상한(선언 order_notional_cap, 지정가 × 수량) — 하루 신규 위험 상한(VENUE_DAILY_NEW_RISK_CAP)은 그날 쓴 양을 집행이 세어 여기 없음",
+            "실거래 주문당 상한(선언 금액, 또는 토스 평가금액 비율을 집행이 지금 셈한 금액 · 지정가 × 수량) — 하루 신규 위험 상한은 그날 쓴 양을 집행이 세어 여기 없음",
         );
     }
     scope.push("₩1억 이상은 창의 두 번째 확인(confirm_high_value)");
@@ -2955,7 +2956,17 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         .live_venues()
         .iter()
         .find(|live| live.account_id == q.account)
-        .map(|live| live.order_notional_cap);
+        .and_then(|live| match live.cap_rules() {
+            Some((crate::execution::live_caps::CapRule::Fixed(cap), _)) => Some(cap),
+            // A share of the broker evaluation: the amount execd's admit holds it to now.
+            Some((crate::execution::live_caps::CapRule::Ratio(_), _)) => {
+                crate::surface_http::runtime::live::per_order_cap_now(
+                    store.runtime_config(),
+                    &q.account,
+                )
+            }
+            None => None,
+        });
     // The account's fee of one fill, either side at its own price — the door sizes with the same.
     let fee_at = fees.as_ref().map(|fees| {
         move |side: Side, price: Fixed, qty: i64| -> Result<Fixed, String> {

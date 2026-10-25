@@ -2822,11 +2822,14 @@ impl ShadowConfig {
             .into_iter()
             .find(|venue| venue.is_live() && venue.code() == live.venue)
             .ok_or_else(|| refuse("shadow config: a live account's venue is not a live venue"))?;
+        let (order_notional_cap, daily_new_risk_cap) = live
+            .cap_rules()
+            .ok_or_else(|| refuse("shadow config: a live account's caps are not in one form"))?;
         Ok(RunnerLiveAccount {
             key,
             fees,
-            order_notional_cap: live.order_notional_cap,
-            daily_new_risk_cap: live.daily_new_risk_cap,
+            order_notional_cap,
+            daily_new_risk_cap,
             venue,
         })
     }

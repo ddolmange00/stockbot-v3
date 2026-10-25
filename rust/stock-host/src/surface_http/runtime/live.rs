@@ -14,7 +14,7 @@
 //!   `[[live]]` declaration changed under it; `LIVE_CREDENTIAL_CHANGED`: another Toss credential
 //!   than the one the ON was first used under — turn it OFF and ON again), as the status file's
 //!   `approval_code` states it (an older execd's file has no such key: a named blank);
-//! - `prerequisites` — first the nine venue-open steps ([`OPEN_CHECKS`]) in the order
+//! - `prerequisites` — first the ten venue-open steps ([`OPEN_CHECKS`]) in the order
 //!   `live_config::live_opener` and `TossLiveOpener::open` take them: the Toss client linked, the
 //!   isolated identity declared, the execd running as its pinned principal, its inputs writable by
 //!   no principal outside the allowlist, the account's env file private, its token cache private,
@@ -56,9 +56,10 @@ use std::path::PathBuf;
 use serde_json::{Value, json};
 
 use super::paper::{Freshness, StatusFile, broker_cash_of, read_status_file};
-use super::read::{InstrumentMap, fixed};
+use super::read::{InstrumentMap, decimal, fixed};
 use super::{Answer, NANOS_PER_MICRO, RuntimeConfig, at_text, at_value, gap};
 use crate::deploy::LIVE_EXECD_STATE_DIR;
+use crate::execution::live_caps::{self, CapRule};
 use crate::execution::live_approval::LiveOnBlocker;
 use crate::legacy_import::SourceStatus;
 use crate::live_config::{
@@ -97,6 +98,26 @@ pub(super) fn live_file(config: &RuntimeConfig) -> LiveFile {
         path: first,
         read: StatusFile::Missing,
     }
+}
+
+/// The per-order cap execd's admit holds `account` to now, as its status file states it
+/// (`caps.per_order_raw` at `caps.money_scale`) — the order ticket's share-form cap; `None`
+/// while the file states none (a venue not opened, a basis not stated, an older execd).
+pub(crate) fn per_order_cap_now(
+    config: &RuntimeConfig,
+    account: &str,
+) -> Option<stock_domain::numeric::Fixed> {
+    let file = live_file(config);
+    let StatusFile::Loaded { items, .. } = &file.read else {
+        return None;
+    };
+    let caps = items
+        .iter()
+        .find(|v| v.get("account_id").and_then(Value::as_str) == Some(account))?
+        .get("caps")?;
+    let raw = caps.get("per_order_raw").and_then(Value::as_i64)?;
+    let scale = u8::try_from(caps.get("money_scale").and_then(Value::as_u64)?).ok()?;
+    stock_domain::numeric::Fixed::new(raw, scale).ok()
 }
 
 /// The source entry of the file.
@@ -174,9 +195,10 @@ fn freshness(
 /// The venue-open steps the ON panel lists before the six ON prerequisites (module doc; lead
 /// 2026-10-14, the live safety re-audit cd4a7d8c8), in the order `live_config::live_opener` and
 /// `TossLiveOpener::open` take them: a venue refused at a later step passed every earlier one.
-pub const OPEN_CHECKS: [&str; 9] = [
+pub const OPEN_CHECKS: [&str; 10] = [
     live_config::LIVE_CLIENT_ABSENT,
     live_config::LIVE_ISOLATION_REQUIRED,
+    live_config::LIVE_SAME_PRINCIPAL_UNBOUND,
     live_config::LIVE_IDENTITY_MISMATCH,
     live_config::LIVE_INPUT_WRITABLE,
     live_config::LIVE_ENV_EXPOSED,
@@ -224,7 +246,7 @@ fn open_check(entry: &Value, code: &str) -> (&'static str, Option<String>) {
     }
 }
 
-/// The ON panel's rows of one account: the nine [`OPEN_CHECKS`], then the six ON prerequisites.
+/// The ON panel's rows of one account: the ten [`OPEN_CHECKS`], then the six ON prerequisites.
 fn prerequisites(entry: Option<&Value>, missing: &str) -> Vec<Value> {
     let mut rows: Vec<Value> = OPEN_CHECKS
         .iter()
@@ -420,8 +442,10 @@ fn account_row(decl: &LiveVenueDecl, file: &LiveFile, now_ns: i64) -> Value {
         "venue": decl.venue,
         "fee_schedule": decl.fee_schedule,
         "declared_by": decl.approved_by,
-        "order_notional_cap": fixed(decl.order_notional_cap),
-        "daily_new_risk_cap": fixed(decl.daily_new_risk_cap),
+        "order_notional_cap": decl.order_notional_cap.map(fixed),
+        "daily_new_risk_cap": decl.daily_new_risk_cap.map(fixed),
+        "cap_rule": cap_rule(decl),
+        "caps_now": caps_now(entry),
         "reported": entry.is_some(),
         "venue_state": field("state"),
         "reason_code": field("reason_code"),
@@ -453,6 +477,10 @@ fn account_row(decl: &LiveVenueDecl, file: &LiveFile, now_ns: i64) -> Value {
     });
     // Each blank cell by the status file's field it shows.
     reason_nulls(&mut row, |key| match key {
+        "order_notional_cap" | "daily_new_risk_cap" => not_applicable(
+            "상한이 토스 평가금액(현금 + 보유 평가)의 비율 — 지금 금액은 caps_now",
+        ),
+        "caps_now" => caps_now_blank(entry, &missing),
         "venue_state" => field_blank(entry, &missing, "state"),
         "approval_since" => field_blank(entry, &missing, "approval_since_ns"),
         "approval_reason_code" => field_blank(entry, &missing, "approval_code"),
@@ -462,6 +490,69 @@ fn account_row(decl: &LiveVenueDecl, file: &LiveFile, now_ns: i64) -> Value {
         _ => field_blank(entry, &missing, key),
     });
     row
+}
+
+/// The account's declared cap form (정민님 2026-10-25): `AMOUNT` with the two amounts, or
+/// `SHARE` with each cap's share of the broker evaluation (ppm and percent text).
+fn cap_rule(decl: &LiveVenueDecl) -> Value {
+    match decl.cap_rules() {
+        Some((CapRule::Fixed(per_order), CapRule::Fixed(daily))) => json!({
+            "form": "AMOUNT", "per_order": fixed(per_order), "daily": fixed(daily),
+        }),
+        Some((CapRule::Ratio(per_order), CapRule::Ratio(daily))) => json!({
+            "form": "SHARE",
+            "per_order_ppm": per_order,
+            "daily_ppm": daily,
+            "per_order_pct": live_caps::ppm_text(per_order),
+            "daily_pct": live_caps::ppm_text(daily),
+        }),
+        // A validated declaration has both caps in one form.
+        _ => Value::Null,
+    }
+}
+
+/// The caps execd's admit holds the account's new risk to now (`LiveCapsStatus`), every figure
+/// a decimal string at the account's money scale: the broker evaluation a share is taken of and
+/// when it arrived, the per-order and daily caps, what today's BUYs already sent and what is
+/// left, `zero` when the cap is 0 (no deposit: every new-risk order is over it, not an error),
+/// or the code that holds every new-risk order while a cap cannot be stated. `None` before the
+/// file states it (a venue not opened, or an older execd).
+fn caps_now(entry: Option<&Value>) -> Option<Value> {
+    let caps = entry?.get("caps").filter(|caps| caps.is_object())?;
+    let scale = caps.get("money_scale").and_then(Value::as_i64)?;
+    let raw = |key: &str| caps.get(key).and_then(Value::as_i64);
+    let text = |value: Option<i64>| value.map(|raw| decimal(raw, scale));
+    let daily = raw("daily_raw");
+    let sent = raw("daily_sent_raw");
+    let left = daily
+        .zip(sent)
+        .map(|(daily, sent)| daily.saturating_sub(sent).max(0));
+    Some(json!({
+        "basis": text(raw("basis_raw")),
+        "basis_at": at_value(raw("basis_as_of_ns")),
+        "per_order": text(raw("per_order_raw")),
+        "daily": text(daily),
+        "daily_sent": text(sent),
+        "daily_left": text(left),
+        "zero": raw("per_order_raw") == Some(0) || left == Some(0),
+        "refused_code": caps.get("refused_code").cloned().unwrap_or(Value::Null),
+        "refused_detail": caps.get("refused_detail").cloned().unwrap_or(Value::Null),
+    }))
+}
+
+/// Why `caps_now` is blank.
+fn caps_now_blank(entry: Option<&Value>, missing: &str) -> Value {
+    match entry {
+        None => unjudgeable(missing, "live_venue_status.json", "계좌 없음"),
+        Some(entry) if entry.get("state").and_then(Value::as_str) != Some("ENABLED") => {
+            not_applicable("실거래 거래처가 열리지 않음 — 상한은 열린 거래처가 증권사 조회로 셈")
+        }
+        Some(_) => unjudgeable(
+            "실거래 집행 상태 파일에 지금 상한 칸이 없음 — 상한을 싣기 전 실거래 집행 빌드",
+            "live_venue_status.json",
+            "키 없음",
+        ),
+    }
 }
 
 /// The record a forced stop of the live execd left beside its status file (module doc,
@@ -640,14 +731,17 @@ mod tests {
             token_cache_dir: None,
             fee_schedule: "toss-kr-2026".into(),
             opening_cash: Fixed::new(10_000_000, 0).unwrap(),
-            order_notional_cap: Fixed::new(2_000_000, 0).unwrap(),
-            daily_new_risk_cap: Fixed::new(5_000_000, 0).unwrap(),
+            order_notional_cap: Some(Fixed::new(2_000_000, 0).unwrap()),
+            daily_new_risk_cap: Some(Fixed::new(5_000_000, 0).unwrap()),
+            order_notional_cap_ppm: None,
+            daily_new_risk_cap_ppm: None,
             approved_by: "operator".into(),
             submit_wait_ms: 5_000,
             cash_max_age_ms: 60_000,
             cash_validity_ms: 90_000,
             unknown_escalate_after_ms: 300_000,
             backup_stop_buffer_bp: 50,
+            same_principal: None,
         }
     }
 
@@ -690,6 +784,7 @@ mod tests {
             vec![
                 ("LIVE_CLIENT_ABSENT", "MET"),
                 ("LIVE_ISOLATION_REQUIRED", "MET"),
+                ("LIVE_SAME_PRINCIPAL_UNBOUND", "MET"),
                 ("LIVE_IDENTITY_MISMATCH", "MET"),
                 ("LIVE_INPUT_WRITABLE", "MET"),
                 ("LIVE_ENV_EXPOSED", "MET"),
@@ -708,8 +803,75 @@ mod tests {
         assert_eq!(row["approval"], "OFF");
         assert_eq!(row["freshness"], "FRESH");
         assert_eq!(row["order_notional_cap"], "2000000");
+        assert_eq!(row["cap_rule"]["form"], "AMOUNT");
+        assert!(row["caps_now"].is_null());
+        assert!(row["caps_now_blank_reason"].is_object());
         assert!(row["approval_since_blank_reason"].is_object());
         assert!(!row.to_string().contains("toss.env"));
+    }
+
+    /// A share-form account (정민님 2026-10-25): the declared shares, no fixed amounts (named
+    /// blank), and the caps execd states now as decimals — a 0 cap (no deposit) is `zero`, not a
+    /// refusal; a basis execd could not state carries its code.
+    #[test]
+    fn share_caps_show_the_form_and_what_execd_holds_new_risk_to_now() {
+        let mut share = decl();
+        share.currency = "USD".into();
+        share.order_notional_cap = None;
+        share.daily_new_risk_cap = None;
+        share.order_notional_cap_ppm = Some(300_000);
+        share.daily_new_risk_cap_ppm = Some(1_000_000);
+        let entry = |caps: Value| {
+            json!({"account_id": "KR-LIVE-1", "state": "ENABLED", "approval": "OFF",
+                "on_blockers": [], "caps": caps})
+        };
+        let row = account_row(
+            &share,
+            &loaded(
+                entry(json!({"money_scale": 4, "per_order_ppm": 300_000, "daily_ppm": 1_000_000,
+                    "basis_raw": 52_345_678, "basis_as_of_ns": NOW, "per_order_raw": 15_703_703,
+                    "daily_raw": 52_345_678, "daily_sent_raw": 2_000_000, "refused_code": null,
+                    "refused_detail": null})),
+                NOW,
+            ),
+            NOW,
+        );
+        assert_eq!(row["cap_rule"]["form"], "SHARE");
+        assert_eq!(row["cap_rule"]["per_order_pct"], "30");
+        assert_eq!(row["cap_rule"]["daily_pct"], "100");
+        assert!(row["order_notional_cap"].is_null());
+        assert!(row["order_notional_cap_blank_reason"].is_object());
+        assert_eq!(row["caps_now"]["basis"], "5234.5678");
+        assert_eq!(row["caps_now"]["per_order"], "1570.3703");
+        assert_eq!(row["caps_now"]["daily_left"], "5034.5678");
+        assert_eq!(row["caps_now"]["zero"], false);
+        let row = account_row(
+            &share,
+            &loaded(
+                entry(json!({"money_scale": 0, "per_order_ppm": 300_000, "daily_ppm": 1_000_000,
+                    "basis_raw": 0, "basis_as_of_ns": NOW, "per_order_raw": 0, "daily_raw": 0,
+                    "daily_sent_raw": 0, "refused_code": null, "refused_detail": null})),
+                NOW,
+            ),
+            NOW,
+        );
+        assert_eq!(row["caps_now"]["per_order"], "0");
+        assert_eq!(row["caps_now"]["zero"], true);
+        assert!(row["caps_now"]["refused_code"].is_null());
+        let row = account_row(
+            &share,
+            &loaded(
+                entry(json!({"money_scale": 0, "per_order_ppm": 300_000, "daily_ppm": 1_000_000,
+                    "basis_raw": null, "basis_as_of_ns": null, "per_order_raw": null,
+                    "daily_raw": null, "daily_sent_raw": 0, "refused_code": "LIVE_CAP_BASIS_ABSENT",
+                    "refused_detail": "no broker evaluation yet"})),
+                NOW,
+            ),
+            NOW,
+        );
+        assert_eq!(row["caps_now"]["refused_code"], "LIVE_CAP_BASIS_ABSENT");
+        assert!(row["caps_now"]["per_order"].is_null());
+        assert_eq!(row["caps_now"]["zero"], false);
     }
 
     /// The venue-open steps read how far the open got: refused at one = the earlier ones met,
@@ -723,7 +885,7 @@ mod tests {
             let entry = json!({"account_id": "KR-LIVE-1", "state": "DISABLED",
                 "reason_code": reason, "approval": "OFF", "on_blockers": []});
             let row = account_row(&decl(), &loaded(entry, NOW), NOW);
-            row["prerequisites"].as_array().unwrap()[..9]
+            row["prerequisites"].as_array().unwrap()[..10]
                 .iter()
                 .map(|p| match p["state"].as_str().unwrap() {
                     "MET" => 'M',
@@ -732,13 +894,14 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(states("LIVE_CLIENT_ABSENT"), "B--------");
-        assert_eq!(states("LIVE_INPUT_WRITABLE"), "MMMB-----");
-        assert_eq!(states("LIVE_ENV_EXPOSED"), "MMMMB----");
-        assert_eq!(states("LIVE_ENV_INVALID"), "MMMM-MB--");
-        assert_eq!(states("LIVE_TOKEN_CACHE_SPLIT"), "MMMMMMMB-");
-        assert_eq!(states("LIVE_VENUE_REFUSED"), "MMMMMMMMB");
-        assert_eq!(states("SOMETHING_ELSE"), "---------");
+        assert_eq!(states("LIVE_CLIENT_ABSENT"), "B---------");
+        assert_eq!(states("LIVE_SAME_PRINCIPAL_UNBOUND"), "MMB-------");
+        assert_eq!(states("LIVE_INPUT_WRITABLE"), "MMMMB-----");
+        assert_eq!(states("LIVE_ENV_EXPOSED"), "MMMMMB----");
+        assert_eq!(states("LIVE_ENV_INVALID"), "MMMMM-MB--");
+        assert_eq!(states("LIVE_TOKEN_CACHE_SPLIT"), "MMMMMMMMB-");
+        assert_eq!(states("LIVE_VENUE_REFUSED"), "MMMMMMMMMB");
+        assert_eq!(states("SOMETHING_ELSE"), "----------");
         let open = json!({"account_id": "KR-LIVE-1", "state": "ENABLED", "approval": "OFF",
             "on_blockers": []});
         let row = account_row(&decl(), &loaded(open, NOW), NOW);
