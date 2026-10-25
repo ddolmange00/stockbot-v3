@@ -174,15 +174,32 @@
 
 전략 추가 3스텝(카탈로그 1행·StrategySpec 1행·firewall 핀 same-commit) [코드]. 새 엔진은 격리 운영으로 표본 ≥ 30 후 승급(Mark Douglas 메커닉 원칙, aibrain).
 
-### 3-3. 후보 등급 A/B/C (전 소스 공통)
+### 3-3. 후보 등급 A/B/C/D — 셋업이 중요하게 보는 지표 + 종목 자체 등급 (정민님 O4 2026-10-25)
 
-> **2026-10-18 정정 — 지금 Rust 러너의 등급은 이 절 아래 문단의 경로가 아니다.** 플레이북 카드 하나(`stock_strategy::playbook::score`, playbook_score.2026-10-18.9)가 결합 점수 C(§3-1 10-18 항)로 A ≥ 0.75 · B ≥ 0.55 · C ≥ 0.35 · D 그 밖 [U]을 매기고, **D 는 진입하지 않는다**(진입 문턱 = C 기준 0.35, 관찰 목록에 남음 — STR-32 §0-2, 정민님 10-13). 크기는 위험 예산 × 등급 한 칸(§5-3 결정 변경 항). 아래의 `candidate_grade`·conviction 6축·등급 배수 체인은 레거시 Python(`stockbot/`) 경로의 기록이다. 종목 등급 S · A · B · C(관리 프로필용, §7-1 보정)는 스토리 점수 S 에 같은 컷(S ≥ 0.75 · A ≥ 0.55 · B ≥ 0.35 · C 그 밖)을 쓴다 [코드 `playbook::profile::STOCK_GRADE_CUTS_PPM`].
+정민님 2026-10-25: "등급은 그 셋업이 중요하게 보는 지표 + 종목 자체 등급". 카드 하나(`stock_strategy::playbook::score`)가 셋업의 핵심 지표 점수 `P` 와 종목 자체 점수 `S` 를 섞어 결합 점수 `C = w·S + (1 − w)·P` 를 내고(`S` 가 효력 = 그 커버리지 ≥ 0.5 이고 점수가 있을 때, 아니면 `C = P`), `C` 하나가 등급·위험 칸·진입 문턱·자본 순서를 정한다. 아래 표는 FIX-1025 C6(d) 새 버전 패키지가 핀한 `PLAYBOOK_SCORE_V2`(규칙 `playbook_score.2026-10-25.10`, 스토리 `STORY_RULE_V2`)다.
 
-**채점은 스캔 방식마다 다르다**(대표님 2026-09-15). 셋업이 자기 채점 규칙(축·가중·생산자 부재)을 선언하고 채점기 1개가 그것을 읽어 **플레이북 점수 0~100 + 근거 분해**를 낸다 [코드 **STR-17 완료** 2026-09-15: `strategy_spec.StrategySpec.score_axes` 선언(스윙 7행 전수·import-time 가드) → `ranking/playbook_score.score_playbook` 단일 채점기 → 후보 파일 `playbook_score`·`score_breakdown`. 축 = 돌파(베이스 형상·돌파레벨 유의성·근접·RVOL·추세성숙·주도력·매물여유·섹터RS) / 눌림(지지상태·지지두께·근접·되돌림깊이·거래량수축·추세·주도력) / 반전(과매도밴드·반전확정·지지) / 갭(갭리클레임) / 이벤트(촉매신선도·뉴스급증). 임계·정규화 상수는 전부 기존 코드값 재사용, **가중은 등가중 [U]** → 재교정 = PLAN MEA-12. 생산자 부재 축(`premarket_range`)은 스펙이 `absent` 로 선언해 분모에서 제외하고 결측 축은 `absent_data` 로 제외 — 0 강등 금지]. 종전 전 전략 공통 `context_score` 는 정렬키의 **보조축**으로 내려갔고 family 8축(항상 0.0·소비자 0)은 **삭제**됐다 [코드].
+| 셋업(플레이북) · 패키지 | 핵심 지표 `P` — 지표끼리 등가중 [U], 한 지표의 여러 행은 그 몫을 똑같이 나눔 | 스토리 가중 `w` [U] |
+|---|---|---|
+| **PB-BRK** 베이스 돌파(VCP 포함) · S04 1.9.0 · S13 1.1.0(E5) | 7 지표 × 1/7: 거래량(시간대 RVOL — 1.5–5 배가 만점, 10 배에서 0.3, 과열 감점) · 베이스 질(수축 횟수 · 마지막 수축 폭 · 거래량 마름) · 상대강도(3 개월 시장 대비 · 52 주 고점 근접) · 피벗 거리(3 % → 0) · 섹터 강도(섹터 RS) · 추세 질(TF 정렬 · 주봉 HH/HL) · 저항 여유(다음 저항까지 R 1 → 3) | 0.35 |
+| **PB-BRK-PB** 돌파 뒤 눌림 · **PB-RET** 되시험(같은 표) · S04 돌파 확정 뒤 · S04R 1.4.0 | 6 지표 × 1/6: 눌림 깊이(ATR 2.5 → 0.5 · 돌파 저점 지킴) · 돌파 거래량(1.4 → 2.0 배) · 상대강도(시장 · 섹터 대비) · 섹터 강도 · 눌림 거래량 마름(1.0 → 0.4) · 되찾기 강도(M5, ATR) | 0.35 |
+| **PB-PULL** 지지 눌림(사다리) · S03S · S06 · S09 1.5.0 · S12 1.2.0 | 6 지표 × 1/6: 지지대 세기(근거 수 · TF 수 · E 지지 유지) · 추세 질(D1 HH/HL · TF 정렬(눌림 자리가 정점) · 주봉 HH/HL · SMA50 기울기) · 눌림 거래량 마름 · 상대강도(3 개월 시장 대비 · 52 주 고점 근접) · 무소식 창(스토리가 효력이면 `S` 의 악재 없음으로 세고 `P` 에서 빠짐 — 한 신호 한 곳) · 저항 여유 | 0.30 |
+| **PB-REV** 반전 · S10 1.4.0(E1) · S14 1.1.0(F4) | 4 지표 × 1/4: 투매 거래량(1.5 → 4 배) · 되찾기 강도(M5) · 지지대 세기(근거 수 · TF 수) · 무소식 창 | 0.45 |
+| **PB-MOM** 장중 모멘텀 · S11 1.2.0 | 5 지표 × 1/5: 촉매(오늘) · 시간대 RVOL · VWAP 위치(σ) · 섹터 주도 순위 · 섹터 열기(오늘 섹터 수익 · 급등 수) | 0.35 |
+| **PB-EVT** 이벤트 · S07 1.3.0 · S08 1.3.0 | 표 = 3 지표 × 1/3: 촉매 신선도(오늘) · 이벤트 날 거래량(시간대 RVOL) · 갭 유지(VWAP 위치) — 뉴스 건수 급증 하나로는 아무것도 정하지 않는다(정민님 10-18 ②, 생산자도 없음). **단 S07 · S08 은 공장 V1(`SETUP_SCENARIO_FACTORY_V1`)이라 점수 표를 핀할 수 없고(컴파일러 `PolicyIncompatible`) 카드가 없다 — 등급 관문 밖, 기본 위험(B 칸)으로 진입** | 0.50 |
 
-결정론 `candidate_grade` 커널 [코드]: screener hit 수·candidate_types 수·support_zone_count·섹터 RS + **플레이북 점수 5축**(STR-17 — 점수 ≥ 컷이면 적중, 컷은 기존 B 컷 비율 2/4 = 50.0 [U]·env `CANDIDATE_GRADE_PLAYBOOK_SCORE_MIN`). 실측 2026-09-04 KR 219 = A 13 / B 54 / C 152(4축 시점). US 는 screener/support 축 부재로 A 도달 구조적 불가 [코드] → US 등급 축 보강은 S2 통합에서. 등급은 사이징 배수(§6)와 intent 강등(C1b: A 무변경·B IMMEDIATE→QUEUE·C 0.5×+IMMEDIATE 금지) [코드]에만 쓴다.
+| 공통 칸 | 값 | 코드 |
+|---|---|---|
+| 종목 자체 점수 `S`(모든 셋업 같음) | 4 축 × 1/4: 이익 성장 · 품질(각 1/8) · 실적 서프라이즈 · 스마트머니(상승/하락 거래량 · 큰손 순매수, 각 1/8) · 촉매 · 악재 없음(각 1/8) | `story.rs` `StoryContext::Stock`, `stock_story` |
+| 모르는 행 | 0 도 정상도 아님 — 분모에서 빠지고 커버리지(`coverage_ppm`)로 드러남. 커버리지 0.5 미만은 `coverage_low` 기록(등급을 바꾸지 않음), 아는 행이 하나도 없으면 점수 없음 → `SCORE_COVERAGE_LOW` 로 진입 거부 | `ScoreCard::scored` |
+| 등급 컷 | `C` 기준 A ≥ 0.75 · B ≥ 0.55 · C ≥ 0.35 · D 그 밖 [U] | `score.rs` |
+| 진입 | **A · B 만**(설정 `[runner] entry_grades`, 기본 A,B). C · D 카드는 관문 `g19c4` `GATE_GRADE_NOT_ADMITTED`, 공장 V2 패키지의 카드 없는 초안(표 없는 플레이북)은 `g19c5` `GATE_GRADE_UNGRADED` — 관찰 목록에는 남는다. 같은 집합을 주차 · 순위 보류(C3)와 시작 매수(`size_starter`)도 읽는다 | `strategies/judge/gate.toml`, `plan.rs` `ungraded` |
+| 크기 | 위험 예산 × 등급 한 칸: A 1.25 · B 1.00(C 0.75 · D 0.50 은 진입하지 않으니 기록만) — 크기에 닿는 길은 이 칸 하나(다른 곱수 없음) | `ScoreCard::apply_tier`, `TIER_A_PPM` |
+| 관리 프로필의 종목 등급 S/A/B/C | 별도 표(`GRADE`: 이익 성장 · 서프라이즈 · 촉매 · 테마 · 수급 · 뉴스)에 같은 컷(S ≥ 0.75 · A ≥ 0.55 · B ≥ 0.35) — 단타/스윙 프로필과 V2 핀의 B 등급 사다리(H4(a))가 읽는다 | `playbook::profile::STOCK_GRADE_CUTS_PPM` |
+| 가중 재교정 | 모든 가중 · 앵커 · `w` 는 [U] 사전등록 — A · B 기록이 플레이북마다 n ≥ 100 쌓이면 Shadow 전진 성과로 다시 정한다(바꾸면 새 규칙 · 새 패키지 버전) | §11 |
 
-진입 시점의 **확신(conviction) 등급**은 별도 **6축** 결정론 점수다 [코드 conviction.py]: confluence(+1: 지지존 ≥ 2) · rvol(+1: CONFIRMED 밴드) · trend(±1) · sector(±1) · extension(+1: 트리거 대비 ≤ 1.0% / −1: > 2.5%) · **playbook(+1: 플레이북 점수 ≥ 같은 컷 — STR-17)** → score ≥ 3 = A(risk_mult 1.5) · ≥ 1 = B(1.0) · 그 외 C(0.5). 플레이북 점수가 사이징에 닿는 경로는 **이 등급 하나**다(별도 곱수 금지 = 이중 계상 차단). **C 도 차단이 아니라 사이즈 tier**(표본 계속 생산). 시장 레짐은 여기 넣지 않는다(§3-4 곱수와 이중 계상 금지).
+이전 버전 패키지(점수 핀 없음 — 보유 lot 과 그 판으로 연 후보)는 동결된 `PLAYBOOK_SCORE_V1`(규칙 `playbook_score.2026-10-18.9`: 플레이북 × 레짐 5 × (1 + 4) 문헌 사전 가중표, `S` = 플레이북 계열 스토리)로 그대로 채점된다 — 지문이 저장값과 같다(`fingerprint.rs` 가 패키지가 핀한 표에서 규칙 토큰을 읽음, 시험 `golden_package_fingerprints`). 레거시 Python(`stockbot/`) 경로의 `candidate_grade` · conviction 6 축 · 등급 배수 체인은 Rust 러너가 읽지 않는다 — 그 기록은 이 절의 2026-10-25 이전 판(git 이력).
+
+[코드 `rust/stock-strategy/src/playbook/score.rs` `ScoreTables::V2` · `BRK_V2` · `BRK_PB_V2` · `PULL_V2` · `REV_V2` · `MOM_V2` · `EVT_V2` · `TableV2::w_story_ppm` · `score_combined` · `MOVED_ROWS`, `story.rs` `STOCK`, `registry/policy.rs` `PLAYBOOK_SCORE_V2` · 패키지 `[scenario] score_policy_ref`, 시험 `golden_setup_packages` `the_fix_1025_versions_pin_the_v2_ladder_and_its_stop`]
 
 ### 3-4. 레짐 — 필터가 아니라 스케일러
 
@@ -699,6 +716,7 @@ TP1(+1R 분할 매도)·TP2(+3R 잔량 분할 매도)(**결정 변경 2026-10-18
 |---|---|---|---|
 | 잡주 하드 거르개 J1–J8 (KR · US) | §2 | `rust/stock-analysis/src/junk.rs:63`·`:90`–`:119` · `selection.rs:539` · `rust/stock-host/src/composition/junk_filter.rs:319` · gate `g12j` · 동전주 기록만 `junk_filter.rs:353` | 10-13 '거르개는 기록만'의 예외 = 1차 필터(정민님 10-18 #1), J8 동전주 = 기록만(G2 L7 10-18) |
 | 스토리 · 결합 점수 C = w·S + (1 − w)·P · 목록 | §3-1 · §3-3 | `rust/stock-strategy/src/playbook/story.rs:49`·`:53`·`:68`·`:245` · `score.rs:97`–`:113`·`:1633` · `rust/stock-host/src/composition/candidate_lists.rs:129`·`:507` | 10-13 곱수 → 등급 한 칸 · D 진입 없음(10-13) → 점수 = C(10-18 #3), 뉴스 = 어조(10-18 ②) |
+| 셋업별 핵심 지표 표 V2 · 종목 자체 점수 S · A·B 만 진입 | §3-3 | `rust/stock-strategy/src/playbook/score.rs` `ScoreTables::V2`·`table_v2` · `story.rs` `STOCK`·`stock_story` · `registry/policy.rs` `PLAYBOOK_SCORE_V2` · 패키지 `[scenario] score_policy_ref`(C6(d) 새 버전, 공장 V1 S07 · S08 제외) · gate `g19c4`·`g19c5` · `plan.rs` `EntryGrades` | 10-13 플레이북 × 레짐 문헌 가중표(규칙 .9, 이전 버전 패키지에 동결) → 10-25 셋업별 등가중 [U] 표 하나 + 종목 자체 S(정민님 O4), 진입 A · B 만 |
 | 셋업 유형 위험 표 · 섹터 역할 | §4-1 ① · §5-3 · §6 | `rust/stock-host/src/composition/plan.rs:504`·`:551` · `rust/stock-host/src/composition/plan/role.rs:23` · `plan.rs:2163` · 12판 `risk_budget_policy_ref` | 10-12 사다리 L = NAV 4 % × 등급 → 유형 표(10-18 #4′), 패키지 선언 10-19(V6 회차) |
 | V6 패키지 회차 · US 사다리(금액 비 — 플래너 2:1:1, 10-25) | §3-2b · §4-1 ② | `rust/stock-strategy/src/policy_params.rs:202` · `strategies/packages/S03S_SWING_PULLBACK_BUY/1.3.0/strategy.toml:200`·`:227`·`:228` · S12–S14 1.0.0 | 10-12 리드 결정 7 '미장은 국장 뒤' → 10-14 parity · 10-19 `["KR", "US"]` |
 | T4 진입 보류 = 모든 T4 쌍 | §4-1 ④ | `rust/stock-host/src/composition/scan/entry.rs:342` · `rust/stock-data/src/structure/setup_entry.rs:80`·`:88` · ladder `l3` | 10-12 v1.15-b C3 만 → 10-19 V6 판 전 T4 쌍, 창 = 시간, 걸린 단일 진입은 거둠 |
