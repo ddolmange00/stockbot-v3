@@ -4805,7 +4805,7 @@ pub struct PlanFunding {
     /// What the unfunded lots' plans would have needed — no cash is held for them and their
     /// planned rungs are not placed.
     pub unfunded: i64,
-    /// Every open lot with a plan, newest first (the funding order).
+    /// Every open lot with a plan, oldest first (the funding order).
     pub lots: Vec<LotReserve>,
 }
 
@@ -4821,9 +4821,9 @@ impl PlanFunding {
     }
 }
 
-/// A lot's plan the account's cash could not hold when it was judged (the boot's existing lots
-/// past the cash, newest first): no cash is held for it and its planned rungs are not placed —
-/// nothing is sold to fund it.
+/// A lot's plan the account's cash could not hold when it was judged (the lots past the cash,
+/// oldest first — a new lot's plan before an older one's never): no cash is held for it and its
+/// planned rungs are not placed — nothing is sold to fund it.
 pub const PLAN_UNFUNDED: &str = "LOT_PLAN_UNFUNDED";
 /// Not used: legs are not withdrawn by time after the first fill (STRATEGY.md §4-1, owner
 /// 2026-10-06 — no time-based exits); kept so the registered reason code keeps its owner.
@@ -4979,13 +4979,15 @@ impl ManageRuntime {
     /// `account_id`'s plan reservation at free cash `cash` (account money raw; owner
     /// 2026-10-22): every open lot of the account with a planned main entry or leg, its claim
     /// ([`LotReserve`]: the legs in reach of its last print, FIX-1025 C4 — one out of reach holds
-    /// nothing, [`LEG_OUT_OF_RESERVE_REACH`]), funded newest first while the claims fit the
-    /// cash — the first that does not and every older one are [`PLAN_UNFUNDED`]. The planner
-    /// only records whether a new lot's whole plan fits the cash the funded lots leave
-    /// (`plan_fits_cash`, FIX-1025 C5 / D6 — no longer a refusal), so a new lot whose legs did
-    /// not all fit is funded first and an older lot's legs can go unfunded; cash that fell under
-    /// the claims does the same, and growing cash funds them again in that order. A ladder profile's legs past their time hold
-    /// nothing ([`LEG_TTL_EXPIRED`]). Pure: derived from the lots' durable plans each tick, so
+    /// nothing, [`LEG_OUT_OF_RESERVE_REACH`]), funded **oldest first** while the claims fit the
+    /// cash — the first that does not and every newer one are [`PLAN_UNFUNDED`]. 정민님's rule
+    /// (lead 2026-10-25): a lot's legs sit at real supports and stand for the scenario's life,
+    /// so a new entry never unfunds an older lot's legs. The planner only records whether a new
+    /// lot's whole plan fits the cash the funded lots leave (`plan_fits_cash`, FIX-1025 C5 / D6
+    /// — no refusal): a new lot whose legs do not fit takes what is left after every older
+    /// lot's claim, its own plan unfunded until the cash holds it. Cash that fell under the
+    /// claims unfunds the newest first, and growing cash funds them again oldest first. A
+    /// ladder profile's legs past their time hold nothing ([`LEG_TTL_EXPIRED`]). Pure: derived from the lots' durable plans each tick, so
     /// a restart reads the same reservation.
     pub fn plan_funding(&self, account_id: &str, cash: i64) -> PlanFunding {
         let mut lots: Vec<ReserveRow<'_>> = self
@@ -5008,14 +5010,10 @@ impl ManageRuntime {
                 }
             })
             .collect();
-        // Newest first: a lot not yet filled, then the latest first fill.
+        // Oldest first: the earliest first fill, then the lots not yet filled (the new ones).
         lots.sort_by(|(left, ..), (right, ..)| {
-            let key = |lot: &ManagedLot| {
-                (
-                    lot.memory.first_fill_ns.is_some(),
-                    std::cmp::Reverse(lot.memory.first_fill_ns),
-                )
-            };
+            let key =
+                |lot: &ManagedLot| (lot.memory.first_fill_ns.is_none(), lot.memory.first_fill_ns);
             key(left)
                 .cmp(&key(right))
                 .then_with(|| left.position_id.cmp(&right.position_id))
