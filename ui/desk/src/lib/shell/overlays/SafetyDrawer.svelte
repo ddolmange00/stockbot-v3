@@ -33,7 +33,8 @@
     commandDesk.state.kind === 'ready' ? commandDesk.state.env.data : commandDesk.state.kind === 'error' ? (commandDesk.state.env?.data ?? null) : null,
   );
   /** 주문 계좌(서버 순서 — 모의 먼저, 그다음 실거래) — 계좌마다 자동매매 스위치 하나. */
-  const switchIds = $derived(cmdData?.order_accounts.map((o) => o.account_id) ?? []);
+  // 실거래 계좌 스위치는 실계좌 화면에만(정민님 10-25) — 여기는 모의 계좌만.
+  const switchIds = $derived(cmdData?.order_accounts.filter((o) => o.lane !== 'LIVE').map((o) => o.account_id) ?? []);
 
   /** 이 세션의 영수증(서버 기록에 아직 없는 것) + 서버 원장 기록(human.sqlite 최신 20). */
   const history = $derived.by((): Receipt[] => {

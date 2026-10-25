@@ -7,7 +7,7 @@
    *   진입선 근처 · 셋업 보드 · 보유 · 타임라인을 합침, 행 펼침 = 가격 사다리 + 그 후보의 타임라인) → 진행 단계 → 섹터 → 오늘 판독.
    *   보유 자세히는 포트폴리오에만.
    * - 포트폴리오 = 섀도우(러너 가상 장부 §18) · 모의투자(KIS 모의 계좌) · 실계좌 TOSS(조회만) — `?a=` · `?t=`.
-   * 맨 위 = 실거래 계좌 켜기 패널(STAGE-BOUNDARIES §9-6 — 탭과 상관없이 늘 보인다: 실거래가 켜져 있는지는 어느 탭에서든 먼저 알아야 한다).
+   * 실거래 계좌 켜기 패널(STAGE-BOUNDARIES §9-6)은 포트폴리오 · 실계좌 TOSS 화면에만 있다(정민님 10-25 "실거래탭 들어갔을 때만" — PortfolioHost).
    */
   import type { DiscoverMarket } from '../../data/discover';
   import { tabPath } from '../../nav';
@@ -15,7 +15,6 @@
   import PageFrame from '../PageFrame.svelte';
   import SetupsTab from '../discover/SetupsTab.svelte';
   import { discoverState } from '../discover/state.svelte';
-  import LivePanel from './LivePanel.svelte';
   import MarketDesk from './MarketDesk.svelte';
   import PortfolioHost from './PortfolioHost.svelte';
 
@@ -29,7 +28,6 @@
 </script>
 
 <PageFrame page="auto" {tab} tabHref={(t) => tabPath('auto', t)}>
-  <LivePanel />
   <div class="body">
   <!-- 시장 — 첫 줄(요약 · 계좌 줄) 오른쪽 끝에 얹는다(시안: 하위 탭 줄 오른쪽). 폰은 제 줄. -->
   <div class="mk">

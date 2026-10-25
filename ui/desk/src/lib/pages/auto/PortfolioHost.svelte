@@ -12,6 +12,7 @@
   import Segmented from '../../widgets/Segmented.svelte';
   import ToggleChip from '../../widgets/ToggleChip.svelte';
   import TossAccount from '../account/TossAccount.svelte';
+  import LivePanel from './LivePanel.svelte';
   import PaperTab from './PaperTab.svelte';
   import PortfolioTab from './PortfolioTab.svelte';
 
@@ -53,7 +54,7 @@
   /** 계좌 줄 옆 한 줄 — 그 계좌가 무엇인지(체결 방식 · 권한). 값이 아니라 계좌 종류의 고정 설명. */
   const META: Record<PortfolioAccount, string> = {
     paper: 'KIS 모의투자 계좌 · 러너 장부와 브로커 쪽',
-    toss: 'TOSS 실계좌 잔고 조회',
+    toss: 'TOSS 실계좌 · 국장 · 미장 자동매매 스위치',
   };
 </script>
 
@@ -69,9 +70,10 @@
       }}
     />
     <span class="meta">{META[account]}</span>
-    {#if account === 'toss'}<span class="ro">조회 전용 · 주문 없음</span>{/if}
   </div>
   {#if account === 'toss'}
+    <!-- 실거래 켜기 패널(국장 · 미장 계좌 스위치)은 이 실계좌 화면에만(정민님 10-25 "실거래탭 들어갔을 때만"). -->
+    <LivePanel />
     <div class="pick">
       <Segmented
         label="실계좌 보기"
@@ -112,15 +114,4 @@
     color: var(--ink3);
   }
 
-  .ro {
-    margin-left: auto;
-    height: 24px;
-    padding: 0 8px;
-    display: inline-flex;
-    align-items: center;
-    border-radius: 4px;
-    background: var(--s2);
-    color: var(--ink2);
-    font-size: var(--fs-12);
-  }
 </style>
