@@ -176,8 +176,8 @@ def label(
         "target_history_blank_reason": None if history else "lake 에 KOSPI 완료 일봉 없음",
         "model": None,
         "model_blank_reason": (
-            f"검증된 시가 갭 모델 없음 — 개장 전 입력이 캡처된 완료 세션 {complete}/{REQUIRED_SESSIONS}. "
-            "표본이 차도 이 작업은 적합하지 않는다(특성 정의·walk-forward 검증은 모델 명세의 몫)"
+            "이 원장은 목표값 이력만 — 모델·예보는 open_gap_forecast 작업(lake 과거 미장 일봉으로 walk-forward 검증, "
+            f"learning/open_gap/KR_validation.json · state/open_gap_forecast.json). 개장 전 캡처 완료 세션 {complete}(캡처 접음)"
         ),
     }
     out = data_root / "learning" / "open_gap" / "KR_series.json"

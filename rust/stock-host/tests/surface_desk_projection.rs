@@ -276,6 +276,16 @@ fn drop_key(value: &mut Value, key: &str) {
 /// The fields whose Python spelling is platform or producer specific, made comparable: the
 /// default envelope source, the brief bodies (the projection carries their count) and the
 /// brief-store error paths (`\` on Windows Python).
+/// The keys the open-gap section gained with the walk-forward job (2026-10-25); a snapshot of
+/// the old shape projects them as `null`, the frozen Python reference has none.
+const GAP_WALK_FORWARD_KEYS: [&str; 5] = [
+    "target_session",
+    "cutoff_at",
+    "interval_level",
+    "validation_summary",
+    "model",
+];
+
 fn normalized(name: &str, section: &Value) -> Value {
     let mut section = section.clone();
     // `sector_flow` is the Rust projection's own (no Python counterpart): checked on its own.
@@ -307,13 +317,7 @@ fn normalized(name: &str, section: &Value) -> Value {
     if name == "open_gap_forecast"
         && let Some(map) = section.as_object_mut()
     {
-        for key in [
-            "target_session",
-            "cutoff_at",
-            "interval_level",
-            "validation_summary",
-            "model",
-        ] {
+        for key in GAP_WALK_FORWARD_KEYS {
             map.remove(key);
         }
     }
@@ -514,6 +518,16 @@ fn python_export(
         // missing-consensus sentence names that, the frozen reference the bare one (`normalized`).
         if name == "macro_release_analysis" {
             replace_text(&mut section, "설문 예상치 없음", CONSENSUS_SOURCE_RETIRED);
+        }
+        // The open-gap projection's walk-forward keys (`GAP_WALK_FORWARD_KEYS`): `null` for this
+        // snapshot of the old shape, as the projection writes them.
+        if name == "open_gap_forecast"
+            && let Some(map) = section.as_object_mut()
+            && map.contains_key("forecast_pct")
+        {
+            for key in GAP_WALK_FORWARD_KEYS {
+                map.insert(key.into(), Value::Null);
+            }
         }
         if !matches!(name.as_str(), "producer_roots" | "section_health")
             && let Some(map) = section.as_object_mut()
