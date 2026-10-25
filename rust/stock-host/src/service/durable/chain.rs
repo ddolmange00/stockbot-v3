@@ -2065,6 +2065,13 @@ impl DurableExecution {
             if matched {tx.execute("UPDATE execution_reconcile SET resolved_at_ns=?3 WHERE account_id=?1 AND instrument_id=?2 AND order_id IS NULL AND resolved_at_ns IS NULL",params![observation.account_id,observation.instrument_id.as_str(),now.unix_ns])?;}
             Ok(())
         })?;
+        // Execd's own verdict, counted where it is judged (FIX-1025 A11: no frame of it
+        // reaches the runtime); published on the snapshot.
+        self.tally.note_truth(
+            &observation.account_id,
+            observation.instrument_id.as_str(),
+            matched,
+        );
         if matched {
             self.recorded.insert(pair);
         } else {

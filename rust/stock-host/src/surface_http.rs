@@ -69,6 +69,7 @@ pub mod materializer;
 pub mod models;
 pub mod options_chain;
 pub mod outlook;
+pub mod prepared;
 pub mod read_cache;
 pub mod refdata;
 pub mod runtime;

@@ -3868,7 +3868,10 @@ fn plan_reserve(manage: &ManageRuntime, view: &mut CapitalView) -> Result<PlanFu
 
 /// The `plan_reserve` document of an account's valuation row (owner 2026-10-22), for the desk:
 /// the cash judged, what the funded plans hold, what the unfunded ones would need, the free
-/// cash new entries may use, and each lot's line.
+/// cash new entries may use, and each lot's line — with its legs out of the reserve's reach
+/// (FIX-1025 C4: `waiting`, more than one entry ATR under the last print, no cash held, the desk's
+/// "대기(1 ATR 밖)") and the reach's floor (`reach_floor`, the last print less the entry ATR on
+/// the lot's price grid; null = no reach rule).
 fn plan_reserve_doc(funding: &PlanFunding, scale: u8) -> serde_json::Value {
     let amount = |raw: i64| super::valuation::decimal(i128::from(raw), scale);
     serde_json::json!({
@@ -3879,6 +3882,8 @@ fn plan_reserve_doc(funding: &PlanFunding, scale: u8) -> serde_json::Value {
         "lots": funding.lots.iter().map(|lot| serde_json::json!({
             "position_id": lot.position_id,
             "claim": amount(lot.claim),
+            "waiting": amount(lot.waiting),
+            "reach_floor": lot.reach_floor,
             "funded": lot.funded,
             "why": lot.why,
         })).collect::<Vec<_>>(),
@@ -11909,7 +11914,8 @@ impl Runner {
     /// The feature layer's inputs of `instrument` at `now_ns` the gate table's state columns
     /// read (`AccountGates::sources`, an entry's `plan::GateInput::sources`): its quote and VI
     /// as the caller's quote reader answered them for its other facts, its last market event,
-    /// its KRX designation, and its disclosures (`polled`, with the SEC receipts).
+    /// its open estimate (FIX-1025 D5), its KRX designation, and its disclosures (`polled`, with
+    /// the SEC receipts).
     fn gate_sources(
         &self,
         sources: &mut Sources,
@@ -11931,6 +11937,14 @@ impl Runner {
         if let Some(at_ns) = self.market_events.get(instrument) {
             sources.set_market_event(market, instrument, *at_ns);
         }
+        // FIX-1025 D5 · D6: the instrument's estimate of its regular open as the extended book
+        // read it at its last refresh (KR the KRX opening call's expected price, the US the
+        // pre-market's last traded minute) — or why none; its freshness is the reader's rule's.
+        sources.set_open_estimate(
+            market,
+            instrument,
+            self.extended.open_estimate(market, instrument, now_ns),
+        );
         if market == MarketId::Kr {
             if let Some(vi) = vi {
                 sources.set_vi(market, instrument, vi);
@@ -15352,12 +15366,30 @@ impl Runner {
                         None
                     }
                 };
+                // The broker's holding is the pair's: it confirms or derives a capital action
+                // of one lot's shares only while that lot is the pair's one open lot.
+                let single = self
+                    .manage
+                    .lots()
+                    .filter(|other| {
+                        other.account().account_id() == account
+                            && other.state().instrument_id().as_str() == instrument
+                            && !other.state().phase().is_terminal()
+                    })
+                    .count()
+                    <= 1;
                 let broker = read
                     .view
                     .broker_truth
                     .as_ref()
                     .and_then(|truth| truth.get(&instrument))
-                    .cloned();
+                    .cloned()
+                    .map(|mut stamp| {
+                        if !single {
+                            stamp.position_qty = None;
+                        }
+                        stamp
+                    });
                 facts.insert(
                     (account.clone(), instrument),
                     CorporateFacts { actions, broker },
@@ -15677,6 +15709,10 @@ impl Runner {
             // recheck MED 2 and 3: that holding less the pair's other open lots' ledgers
             // (another lot's shares are not this one's to sell), and only from an answer
             // observed since the freeze and still valid; without one, the ledger alone, said.
+            // FIX-1025 A10 (정민님 2026-10-25: the broker's holding is the answer): every lot,
+            // whatever its state, sells no more than the broker's holding of the pair less
+            // the pair's other lots' ledgers, from a broker answer still valid that states
+            // one (`HostService::capital_view`: none while the pair's orders are unsettled).
             let mut sell_ceilings: BTreeMap<String, Qty> = BTreeMap::new();
             let mut frozen_ledger_only: BTreeMap<String, String> = BTreeMap::new();
             for lot in self
@@ -15706,15 +15742,19 @@ impl Runner {
                                 .filter(|_| stamp.observed_at_ns >= boundary)
                         })
                 });
+                let others: i64 = read
+                    .lots
+                    .iter()
+                    .filter(|other| {
+                        other.instrument_id == *instrument && other.lot_id != *lot.lot_id()
+                    })
+                    .map(|other| other.qty.raw())
+                    .sum();
+                let held = stamp
+                    .filter(|stamp| stamp.valid_until_ns >= now_ns)
+                    .and_then(|stamp| stamp.position_qty)
+                    .map(|held| held.saturating_sub(others).max(0));
                 let frozen = if lot.memory().contradicted() {
-                    let others: i64 = read
-                        .lots
-                        .iter()
-                        .filter(|other| {
-                            other.instrument_id == *instrument && other.lot_id != *lot.lot_id()
-                        })
-                        .map(|other| other.qty.raw())
-                        .sum();
                     match frozen_sell_ceiling(
                         stamp,
                         others,
@@ -15730,7 +15770,7 @@ impl Runner {
                 } else {
                     None
                 };
-                let Some(broker) = provisional.into_iter().chain(frozen).min() else {
+                let Some(broker) = provisional.into_iter().chain(frozen).chain(held).min() else {
                     continue;
                 };
                 if broker >= lot.state().qty().raw() {
@@ -15787,11 +15827,24 @@ impl Runner {
                 let previous_session = (1..=14)
                     .filter_map(|back| today.checked_sub_days(chrono::Days::new(back)))
                     .find(|day| calendar.is_open_day(*day) == Some(true));
+                // The pair's holding is one lot's shares only while it is the pair's one open
+                // lot (FIX-1025 A10).
+                let single = self
+                    .manage
+                    .lots()
+                    .filter(|other| {
+                        other.account().account_id() == account
+                            && other.state().instrument_id().as_str() == instrument
+                            && !other.state().phase().is_terminal()
+                    })
+                    .count()
+                    <= 1;
                 let broker = read
                     .view
                     .broker_truth
                     .as_ref()
                     .and_then(|truth| truth.get(instrument))
+                    .filter(|_| single)
                     .and_then(|stamp| stamp.position_qty.map(|qty| (qty, stamp.observed_at_ns)));
                 corporate_watch.insert(
                     lot.lot_id().as_str().to_owned(),
@@ -17179,14 +17232,16 @@ fn restore_scan(
 ///
 /// Only the lots of `accounts` — the accounts this runner plans: a lot of an account the
 /// deployment no longer declares (the Shadow accounts, owner 2026-10-21) stays in its rows and is
-/// never managed again; its candidate is retired at boot ([`Runner::retire_orphans`]).
+/// never managed again; its candidate is retired at boot ([`Runner::retire_orphans`]). Every
+/// package the set loads manages ([`ActiveSet::loaded`]): a lot entered under a version the set
+/// holds `NO_NEW` beside its strategy's member keeps that version's rules (FIX-1025 C6(c)).
 fn restore_manage(
     active: &ActiveSet,
     state: &RunnerState,
     accounts: &BTreeSet<String>,
 ) -> Result<ManageRuntime> {
     let mut manage = ManageRuntime::restore(
-        active.members.values().map(|member| &member.verified),
+        active.loaded().map(|member| &member.verified),
         ManageSnapshot {
             issued_seq: state.issued_seq,
             lots: state
@@ -17241,10 +17296,11 @@ pub fn derived_lane_floors(facts: &[&str]) -> Vec<(Timeframe, usize)> {
     floors
 }
 
-/// The deepest `warmup_bars` the active packages declare per bar timeframe.
+/// The deepest `warmup_bars` the loaded packages — held versions too — declare per bar
+/// timeframe.
 pub(crate) fn lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
     let mut depths: BTreeMap<&'static str, (Timeframe, usize)> = BTreeMap::new();
-    for member in active.members.values() {
+    for member in active.loaded() {
         let contract = &member.verified.compiled.frozen.ir.data_contract;
         for requirement in contract.required.iter().chain(&contract.optional) {
             let Some(timeframe) = bar_timeframe(&requirement.capability) else {
@@ -17264,12 +17320,11 @@ pub(crate) fn lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
 /// stop. `[U]` prior. A capacity, not a warmup: readiness is unchanged.
 const LADDER_INTRADAY_BARS: usize = 70;
 
-/// The intraday lanes the active `SWING_PM_V4` packages read, at
-/// [`LADDER_INTRADAY_BARS`].
+/// The intraday lanes the loaded `SWING_PM_V4` packages — a held version's lots too — read,
+/// at [`LADDER_INTRADAY_BARS`].
 fn ladder_lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
     active
-        .members
-        .values()
+        .loaded()
         .filter_map(|member| {
             match stock_strategy::position_policy_params(&member.verified.compiled.frozen.ir) {
                 Ok(stock_strategy::policy_params::PositionPolicyParams::Ladder(ladder)) => {
@@ -17737,6 +17792,7 @@ mod frozen_ceiling {
             observed_at_ns: observed,
             valid_until_ns: valid,
             position_qty: qty,
+            market_value: None,
         }
     }
 

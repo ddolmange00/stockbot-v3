@@ -212,6 +212,14 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "the D1 EMA21 to the latest completed bar (the PM switch's slow line)",
     ),
     col(
+        "ema50_d1",
+        PRICE,
+        Value,
+        "bars_d1",
+        &[],
+        "the D1 EMA50 to the latest completed bar (FIX-1025 H6: the pyramid's trend)",
+    ),
+    col(
         "trigger_close",
         PRICE,
         Value,
@@ -306,6 +314,22 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "bars_d1",
         &["atr_14"],
         "the last three completed D1 bars each wide (range >= 1.5 ATR14) and closed in their top quarter (FLOW-1018 §1-7 overheat)",
+    ),
+    col(
+        "pullback_low_d1",
+        PRICE,
+        Anchored,
+        "bars_d1",
+        &["atr_14"],
+        "FIX-1025 H6: the low of the D1 pullback since the lot's latest add (else its first fill) - the lowest low after the highest high since, at least 0.75 ATR14 under it",
+    ),
+    col(
+        "pullback_low_confirmed",
+        Bool,
+        Anchored,
+        "bars_d1",
+        &["atr_14", "ema20_d1"],
+        "FIX-1025 H6: that pullback's low confirmed on the latest completed D1 bar - the first up bar after the low closing over its previous bar's high, or the low's own bar a lower-wick rebound closing up over EMA20 or the entry line",
     ),
     col(
         "m5_reclaim_protected_failed",

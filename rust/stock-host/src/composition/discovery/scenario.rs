@@ -35,7 +35,9 @@ use stock_strategy::playbook::{self, Playbook};
 
 use super::super::manage::judge::{self, Judgment, Number, StateArm, Truth};
 use super::super::{BarStore, TruthView};
-use super::{Discovering, PlanFault, ScenarioNote, confluence_bands, read_atr, scenario_note};
+use super::{
+    Discovering, PlanFault, ScenarioNote, confluence_bands, read_atr, scenario_note, weekly_atr,
+};
 
 /// Discovery's pass.
 pub(in crate::composition) const DISCOVERY: &str = "discovery";
@@ -357,6 +359,7 @@ fn after_breakout(
         market: view.market,
         last_price: last.bar.close(),
         atr_14: atr,
+        atr_w1: weekly_atr(ir, bars, instrument, daily.bar, calendar, atr.price_scale()),
         source: V2Source::Setup {
             entry: coordinates.entry(),
             invalidation,
@@ -442,6 +445,8 @@ fn next_support(
         market: view.market,
         last_price,
         atr_14: atr,
+        // FIX-1025 H1 (lead 10-25): the support revision takes the weekly stop rule too.
+        atr_w1: weekly_atr(ir, bars, instrument, daily.bar, calendar, atr.price_scale()),
         source: V2Source::Setup {
             entry: coordinates.entry(),
             invalidation: x,

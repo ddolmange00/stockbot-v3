@@ -60,6 +60,7 @@ fn active(sources: &[&str]) -> ActiveSet {
         .collect();
     ActiveSet {
         revision: 1,
+        held: Default::default(),
         members,
     }
 }
@@ -241,8 +242,14 @@ fn a_setup_factory_candidate_is_the_runners_scenario() {
     assert_eq!(candidates[0]["structural_scope"], S04_SCOPE);
     assert_eq!(candidates[0]["scenario"]["structure_floor"], "9550");
     assert_eq!(candidates[0]["scenario"]["expired"], false);
+    // FIX-1025 gaps sweep: the setup ladder's cell says why on itself, no gaps note.
     assert!(
-        out["gaps"]
+        out["ladder"]["blank_reason"].is_string(),
+        "{}",
+        out["ladder"]
+    );
+    assert!(
+        !out["gaps"]
             .as_array()
             .unwrap()
             .iter()

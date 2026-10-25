@@ -324,6 +324,29 @@ fn a_half_declared_model_is_refused_on_its_axis() {
         assert_ne!(source, *S04_1_2_0);
         assert_eq!(axis_of(&source), axis, "{to}");
     }
+    // FIX-1025 H2: the V2 ladder is the model's tranche too — 1.3.0 on it compiles, 1.2.0 on it
+    // is refused on the tranche axis.
+    let on_v2 = S04_1_3_0.replacen(
+        "\"SWING_INVALIDATION_LADDER_V1\"",
+        "\"SWING_INVALIDATION_LADDER_V2\"",
+        1,
+    );
+    assert_ne!(on_v2, *S04_1_3_0);
+    let ir = compiled(&on_v2).frozen.ir;
+    assert_eq!(
+        ir.policy_refs["SWING_INVALIDATION_LADDER_V2"].version,
+        "1.0.0"
+    );
+    assert_eq!(
+        LadderGeometry::of_tranche("SWING_INVALIDATION_LADDER_V2"),
+        Some(LadderGeometry::V2)
+    );
+    let v2_alone = S04_1_2_0.replacen(
+        "\"SWING_STARTER_LADDER_V1\"",
+        "\"SWING_INVALIDATION_LADDER_V2\"",
+        1,
+    );
+    assert_eq!(axis_of(&v2_alone), "capital_policy.tranche_policy_ref");
 }
 
 // ------------------------------------------------------------- the factory
@@ -513,6 +536,24 @@ fn ladder(
     supports: &[i128],
     atr: Option<i128>,
 ) -> Result<stock_strategy::swing_ladder::InvalidationLadder, LadderRefusal> {
+    ladder_on(
+        LadderGeometry::V1,
+        (starter, main, x, h),
+        budget,
+        cap,
+        supports,
+        atr,
+    )
+}
+
+fn ladder_on(
+    geometry: LadderGeometry,
+    (starter, main, x, h): (i64, Option<i64>, i64, i64),
+    budget: i128,
+    cap: i128,
+    supports: &[i128],
+    atr: Option<i128>,
+) -> Result<stock_strategy::swing_ladder::InvalidationLadder, LadderRefusal> {
     plan_invalidation_ladder(&InvalidationLadderInput {
         market: MarketId::Kr,
         starter_limit: px(starter),
@@ -524,8 +565,160 @@ fn ladder(
         order_cap: None,
         supports_below: supports,
         atr,
-        geometry: LadderGeometry::V1,
+        geometry,
     })
+}
+
+/// FIX-1025 H2 (`SWING_INVALIDATION_LADDER_V2`, APA 10-23): starter 49,800, main 51,500, X 46,000,
+/// H 45,500, supports 49,500 (0.3 ATR under the starter), 49,000 and 48,000, ATR 1,000, 1R
+/// 100,000, cap 4,000,000.
+///
+/// V1 takes the near 49,500 (`max(49,500, 49,300)`) — the leg the average already sits on. V2:
+/// leg1 = the nearest support at least 750 under 49,800 = 49,000; leg2 = the nearest at least 750
+/// under 49,000 = 48,000 (structure both). The main the input gives is not planned (lead 10-25:
+/// the first fill at E carries the 2 of 2:1:1; an add above E is the pyramid's, H6) → weights
+/// starter 2 · 1 · 1. p − H = 4,300 · 3,500 · 2,500, D = 14,600, S = 196,600, cap × D / S =
+/// 297,049 > 1R → B' = 100,000; q = floor(200,000 / 14,600) = 13 · floor(100,000 / 14,600) = 6 · 6;
+/// Σ qᵢ (pᵢ − H) = 55,900 + 21,000 + 15,000 = 91,900 ≤ 1R.
+#[test]
+fn the_v2_entry_is_the_starter_at_two_and_its_legs_stand_clear_of_the_tranche_above() {
+    let lines = (49_800, Some(51_500), 46_000, 45_500);
+    let supports = [49_500, 49_000, 48_000];
+    let v1 = ladder_on(
+        LadderGeometry::V1,
+        lines,
+        100_000,
+        4_000_000,
+        &supports,
+        Some(1_000),
+    )
+    .expect("V1 plans");
+    assert_eq!(v1.legs[0].price, px(49_500), "V1: the nearer support wins");
+    let plan = ladder_on(
+        LadderGeometry::V2,
+        lines,
+        100_000,
+        4_000_000,
+        &supports,
+        Some(1_000),
+    )
+    .expect("V2 plans");
+    assert_eq!(plan.starter_qty, 13);
+    assert_eq!(plan.main, None, "no main above E on V2");
+    assert_eq!(plan.legs, [tranche(49_000, 6), tranche(48_000, 6)]);
+    assert_eq!(
+        plan.leg_sources,
+        [LegSource::Structure, LegSource::Structure]
+    );
+    assert_eq!(plan.planned_risk, 91_900);
+    assert_eq!((plan.planned_qty, plan.planned_notional), (25, 1_229_400));
+}
+
+/// FIX-1025 H2: no support at all — V1 lays no leg (ATR alone never invents one); V2 lays both on
+/// the ATR: leg1 = 49,800 − 1,000 = 48,800, leg2 = min(49,800 − 2,000, 48,800 − 750) = 47,800.
+/// No main → weights 2 · 1 · 1: p − H = 4,300 · 3,300 · 2,300, D = 14,200, S = 196,200, B' =
+/// 100,000; q = floor(200,000 / 14,200) = 14 · floor(100,000 / 14,200) = 7 · 7 (non-increasing);
+/// Σ qᵢ (pᵢ − H) = 60,200 + 23,100 + 16,100 = 99,400 ≤ 1R.
+#[test]
+fn the_v2_ladder_without_a_support_lays_its_legs_on_the_atr() {
+    let lines = (49_800, None, 46_000, 45_500);
+    let v1 = ladder_on(
+        LadderGeometry::V1,
+        lines,
+        100_000,
+        4_000_000,
+        &[],
+        Some(1_000),
+    )
+    .expect("V1: the starter alone");
+    assert!(v1.legs.is_empty());
+    let plan = ladder_on(
+        LadderGeometry::V2,
+        lines,
+        100_000,
+        4_000_000,
+        &[],
+        Some(1_000),
+    )
+    .expect("V2 plans");
+    assert_eq!(plan.starter_qty, 14);
+    assert_eq!(plan.main, None);
+    assert_eq!(plan.legs, [tranche(48_800, 7), tranche(47_800, 7)]);
+    assert_eq!(plan.leg_sources, [LegSource::Atr, LegSource::Atr]);
+    assert_eq!(plan.planned_risk, 99_400);
+    assert_eq!((plan.planned_qty, plan.planned_notional), (28, 1_373_400));
+}
+
+/// FIX-1025 H2 / lead 10-25: the legs live in `[X, E)` — the ATR fallback is held at X, and a leg
+/// that then stands nearer than 0.75 ATR to the tranche above is not laid, its weight folding into
+/// the starter. Starter 49,800, no support, ATR 1,000, 1R 100,000, cap 4,000,000. Over the three
+/// X below: both legs laid once, one leg folded once, both folded once.
+#[test]
+fn the_v2_legs_never_rest_under_x_and_a_leg_that_does_not_fit_folds_into_the_starter() {
+    // X 48,000, H 47,500: leg1 48,800; leg2 = max(min(47,800, 48,050), 48,000) = 48,000 — at X,
+    // 800 ≥ 750 under leg1, laid. Weights 2 · 1 · 1: p − H = 2,300 · 1,300 · 500, D = 6,400;
+    // q = 31 · 15 · 15; Σ = 71,300 + 19,500 + 7,500 = 98,300.
+    let at_x = ladder_on(
+        LadderGeometry::V2,
+        (49_800, None, 48_000, 47_500),
+        100_000,
+        4_000_000,
+        &[],
+        Some(1_000),
+    )
+    .expect("two legs");
+    assert_eq!(at_x.starter_qty, 31);
+    assert_eq!(at_x.legs, [tranche(48_800, 15), tranche(48_000, 15)]);
+    assert_eq!(at_x.planned_risk, 98_300);
+    // X 48,500, H 48,000: leg2 held at 48,500 is 300 under leg1 48,800 — folded. Weights 3 · 1:
+    // p − H = 1,800 · 800, D = 6,200; q = floor(300,000 / 6,200) = 48 · floor(100,000 / 6,200) =
+    // 16; Σ = 86,400 + 12,800 = 99,200.
+    let one_folded = ladder_on(
+        LadderGeometry::V2,
+        (49_800, None, 48_500, 48_000),
+        100_000,
+        4_000_000,
+        &[],
+        Some(1_000),
+    )
+    .expect("one leg");
+    assert_eq!(one_folded.starter_qty, 48);
+    assert_eq!(one_folded.legs, [tranche(48_800, 16)]);
+    assert_eq!(one_folded.leg_sources, [LegSource::Atr]);
+    assert_eq!(one_folded.planned_risk, 99_200);
+    assert!(
+        one_folded
+            .legs
+            .iter()
+            .all(|leg| leg.price.raw() >= px(48_500).raw())
+    );
+    // X 49,200, H 48,700: leg1 held at 49,200 is 600 under the starter — folded, and leg2 with it.
+    // The starter alone at weight 4 (the whole B'): D = 4 × 1,100 = 4,400, S = 199,200, cap × D /
+    // S = 88,353 < 1R → B' = 88,353; q = floor(4 × 88,353 / 4,400) = 80; Σ = 88,000.
+    let both_folded = ladder_on(
+        LadderGeometry::V2,
+        (49_800, None, 49_200, 48_700),
+        100_000,
+        4_000_000,
+        &[],
+        Some(1_000),
+    )
+    .expect("the starter alone");
+    assert_eq!(both_folded.starter_qty, 80);
+    assert!(both_folded.legs.is_empty());
+    assert_eq!(both_folded.sized_budget, 88_353);
+    assert_eq!(both_folded.planned_risk, 88_000);
+    // A support under X is never a leg: 47,000 under X 48,500 is passed over for the ATR.
+    let under_x = ladder_on(
+        LadderGeometry::V2,
+        (49_800, None, 48_500, 48_000),
+        100_000,
+        4_000_000,
+        &[47_000],
+        Some(1_000),
+    )
+    .expect("one leg");
+    assert_eq!(under_x.legs, one_folded.legs);
 }
 
 fn tranche(price: i64, qty: i64) -> PlannedTranche {

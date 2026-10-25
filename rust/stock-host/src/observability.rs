@@ -20,7 +20,7 @@
 //! | `semantic.position` / `semantic.reaction` | [`Sampler::note_position`] / [`Sampler::note_reaction`]: one latency histogram per interval of the §2-b workload durations the runner times on the engine's monotonic clock — every observation counted, none dropped |
 //! | `clock_healthy` | [`Snapshot::clock`] — the OPS-17 verdict: local wall/monotonic self-consistency AND an in-budget, current authoritative (SNTP) offset |
 //! | `counters.pm_deadline_misses` | [`HostTally`] via [`Sampler::absorb_host`]: every committed exit plan whose `ENTRY_PM_INTENT` is the manage module's `PM_PROTECTION` fallback (`pm:<lot>:PROTECTION_DEADLINE:<ns>`, the reducer's `PROTECTION_DEADLINE_MISSED`) |
-//! | `counters.reconcile_divergences` | [`HostTally`]: entries of an account/instrument pair into the runtime's own `DIVERGED_UNKNOWN` broker-truth verdict (`execution_truth`), one per episode — a pair counts again only after a `MATCHED` verdict |
+//! | `counters.reconcile_divergences` | execd's own count (`snapshot.reconcile_divergences` of `health/stock-execd.json`, same ownership rule as `duplicate_orders`, kept per execd process — FIX-1025 A11: execd's broker-truth verdicts stay in execd), plus the runtime's [`HostTally`]: entries of an account/instrument pair into a `DIVERGED_UNKNOWN` broker-truth verdict (`execution_truth`), one per episode — a pair counts again only after a `MATCHED` verdict |
 //! | `counters.restarts` | the supervisor's `restarts_total` of every child it lists (`health/stockctl.json` + `health/<child>.json`), read only when `health/stock-runtime.json` names this process |
 //! | `orphan_count` | the supervisor's `orphan_count` (`health/stockctl.json`), same ownership rule: children a previous supervisor of this directory left that are still the recorded process and that the boot reaper's own rule judges REAP — re-judged on the supervisor's health cadence, never signalled; `null` (cannot judge one) is a gap |
 //! | `counters.duplicate_orders` | [`HostTally::note_broker_identity`] in the runtime's receipts, plus execd's own count (`snapshot.duplicate_orders` of `health/stock-execd.json`, same ownership rule), kept per execd process: a broker order id presented for an intent whose record already holds another |
@@ -713,9 +713,9 @@ pub const PM_DEADLINE_PRODUCER: &str = "runtime commit: exit plans of the manage
      fallback (ENTRY_PM_INTENT pm:<lot>:PROTECTION_DEADLINE:<ns>, reducer \
      PROTECTION_DEADLINE_MISSED)";
 /// [`SlaMetric::ReconcileDivergences`]'s producer.
-pub const RECONCILE_PRODUCER: &str = "runtime broker-truth verdict (execution_truth \
-     DIVERGED_UNKNOWN), one per account/instrument episode; binary: execd's \
-     DIVERGED_KNOWN/UNKNOWN split is not visible here";
+pub const RECONCILE_PRODUCER: &str = "execd broker-truth verdict (execution_truth \
+     DIVERGED_UNKNOWN, snapshot.reconcile_divergences of health/stock-execd.json, per execd \
+     process) + the runtime's, one per account/instrument episode";
 /// [`SlaMetric::Restarts`]'s producer.
 pub const RESTARTS_PRODUCER: &str = "stockctl restarts_total of every supervised child \
      (health/stockctl.json + health/<child>.json)";
@@ -855,6 +855,12 @@ pub struct Sampler {
     orphans_available: bool,
     /// Whether the last sample read execd's duplicate count.
     execd_duplicates_available: bool,
+    /// Whether the last sample read execd's divergence count.
+    execd_divergences_available: bool,
+    /// Divergences the runtime's own tally counted ([`HostTally::reconcile_divergences`]).
+    host_divergences: u64,
+    /// Divergences each execd process published, keyed as [`Self::execd_duplicates`].
+    execd_divergences: BTreeMap<(u64, i64), u64>,
     /// Duplicate orders the runtime's own receipts counted
     /// ([`HostTally::duplicate_orders`]).
     host_duplicates: u64,
@@ -949,6 +955,9 @@ impl Sampler {
             deadlines_incomplete: false,
             orphans_available: false,
             execd_duplicates_available: false,
+            execd_divergences_available: false,
+            host_divergences: 0,
+            execd_divergences: BTreeMap::new(),
             host_duplicates: 0,
             execd_duplicates: BTreeMap::new(),
         })
@@ -1018,11 +1027,12 @@ impl Sampler {
         }
         if self.host_wired {
             measured = measured.with(SlaMetric::PmDeadlineMisses);
-            // `ReconcileDivergences` is not measured (FIX-1025 A11, 2026-10-25): execd's
-            // broker-truth verdicts stay in execd and no frame of one reaches the runtime, so
-            // the runtime's count has no producer — a gap, never a zero nobody counted. Execd's
-            // own count published on its snapshot (as `duplicate_orders`) is the producer to
-            // wire.
+            // Execd's broker-truth verdicts stay in execd (FIX-1025 A11): the count is
+            // measured only from execd's own published one, and not while a verdict of the
+            // runtime's could not be read back.
+            if self.execd_divergences_available && !self.divergences_incomplete {
+                measured = measured.with(SlaMetric::ReconcileDivergences);
+            }
             if self.execd_duplicates_available {
                 measured = measured.with(SlaMetric::DuplicateOrders);
             }
@@ -1079,6 +1089,7 @@ impl Sampler {
             .counters
             .reconcile_divergences
             .max(tally.reconcile_divergences());
+        self.host_divergences = self.host_divergences.max(tally.reconcile_divergences());
         self.divergences_incomplete = tally.read_failures() > 0;
         self.counters.execution_deadline_misses = self
             .counters
@@ -1233,7 +1244,6 @@ impl Sampler {
         if !self.host_wired {
             for axis in [
                 "pm_deadline_misses",
-                "reconcile_divergences",
                 "execution_deadline_misses",
                 "throughput",
             ] {
@@ -1250,13 +1260,10 @@ impl Sampler {
         // names the first that is missing (an incident id is the axis and the
         // sample, so a second reason in one sample would collide).
         let mut duplicates_gap = (!self.host_wired).then_some("no runtime tally absorbed");
-        if self.divergences_incomplete {
-            gap(
-                "reconcile_divergences",
-                "a committed truth verdict could not be read back",
-                &mut incidents,
-            );
-        }
+        // Divergences too: execd's count and the runtime's tally, one gap per sample.
+        let mut divergences_gap = duplicates_gap.or(self
+            .divergences_incomplete
+            .then_some("a committed truth verdict could not be read back"));
         let mut orphan_count = 0;
         match supervised(&self.state_dir) {
             Measured::Value(view) => {
@@ -1270,6 +1277,17 @@ impl Sampler {
                     Err(reason) => {
                         self.orphans_available = false;
                         gap("orphan_count", reason, &mut incidents);
+                    }
+                }
+                match view.execd_divergences {
+                    Ok((execd, count)) => {
+                        self.execd_divergences_available = true;
+                        let held = self.execd_divergences.entry(execd).or_default();
+                        *held = (*held).max(count);
+                    }
+                    Err(reason) => {
+                        self.execd_divergences_available = false;
+                        divergences_gap = divergences_gap.or(Some(reason));
                     }
                 }
                 match view.execd_duplicates {
@@ -1288,6 +1306,8 @@ impl Sampler {
                 self.restarts_available = false;
                 self.orphans_available = false;
                 self.execd_duplicates_available = false;
+                self.execd_divergences_available = false;
+                divergences_gap = divergences_gap.or(Some(reason));
                 for axis in ["restarts", "orphan_count"] {
                     gap(axis, reason, &mut incidents);
                 }
@@ -1296,6 +1316,9 @@ impl Sampler {
         }
         if let Some(reason) = duplicates_gap {
             gap("duplicate_orders", reason, &mut incidents);
+        }
+        if let Some(reason) = divergences_gap {
+            gap("reconcile_divergences", reason, &mut incidents);
         }
         // Cumulative, like every run counter: the runtime's own receipts plus
         // what every execd process of the run published.
@@ -1306,6 +1329,13 @@ impl Sampler {
                 total.saturating_add(*count)
             });
         self.counters.duplicate_orders = self.counters.duplicate_orders.max(duplicates);
+        let divergences = self
+            .execd_divergences
+            .values()
+            .fold(self.host_divergences, |total, count| {
+                total.saturating_add(*count)
+            });
+        self.counters.reconcile_divergences = self.counters.reconcile_divergences.max(divergences);
 
         let semantic = SemanticLatencies {
             position: std::mem::take(&mut self.position),
@@ -1465,6 +1495,8 @@ struct SupervisedView {
     /// Execd's process identity (pid, start time) and the `duplicate_orders`
     /// its last snapshot published, or why there is none.
     execd_duplicates: std::result::Result<((u64, i64), u64), &'static str>,
+    /// The same of `reconcile_divergences` (FIX-1025 A11).
+    execd_divergences: std::result::Result<((u64, i64), u64), &'static str>,
 }
 
 /// The supervisor's documents about the platform this process runs in.
@@ -1513,6 +1545,7 @@ fn supervised(state_dir: &Path) -> Measured<SupervisedView> {
     };
     let mut restarts = 0_u64;
     let mut execd_duplicates = Err("the supervisor lists no execd");
+    let mut execd_divergences = Err("the supervisor lists no execd");
     for service in services {
         let file = match service.as_str() {
             Some("STOCK_RUNTIME") => "stock-runtime.json",
@@ -1533,7 +1566,8 @@ fn supervised(state_dir: &Path) -> Measured<SupervisedView> {
         };
         restarts = restarts.saturating_add(child_restarts);
         if service.as_str() == Some("STOCK_EXECD") {
-            execd_duplicates = execd_count(&child);
+            execd_duplicates = execd_count(&child, "duplicate_orders");
+            execd_divergences = execd_count(&child, "reconcile_divergences");
         }
     }
     let orphan_count = match supervisor.get("orphan_count") {
@@ -1549,11 +1583,16 @@ fn supervised(state_dir: &Path) -> Measured<SupervisedView> {
         restarts,
         orphan_count,
         execd_duplicates,
+        execd_divergences,
     })
 }
 
-/// Execd's published duplicate count and the process that published it.
-fn execd_count(child: &serde_json::Value) -> std::result::Result<((u64, i64), u64), &'static str> {
+/// Execd's published count `key` (`duplicate_orders`, `reconcile_divergences`) and the
+/// process that published it.
+fn execd_count(
+    child: &serde_json::Value,
+    key: &str,
+) -> std::result::Result<((u64, i64), u64), &'static str> {
     let meta = &child["supervisor"];
     let (Some(pid), Some(start_time_ns)) = (meta["pid"].as_u64(), meta["start_time_ns"].as_i64())
     else {
@@ -1563,8 +1602,12 @@ fn execd_count(child: &serde_json::Value) -> std::result::Result<((u64, i64), u6
     if snapshot.is_null() {
         return Err("execd has published no snapshot");
     }
-    let Some(count) = snapshot["duplicate_orders"].as_u64() else {
-        return Err("execd publishes no duplicate_orders");
+    let Some(count) = snapshot[key].as_u64() else {
+        return Err(if key == "duplicate_orders" {
+            "execd publishes no duplicate_orders"
+        } else {
+            "execd publishes no reconcile_divergences"
+        });
     };
     Ok(((pid, start_time_ns), count))
 }

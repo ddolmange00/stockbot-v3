@@ -90,6 +90,7 @@ static PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
 fn active(member: ActiveMember) -> ActiveSet {
     ActiveSet {
         revision: 1,
+        held: Default::default(),
         members: BTreeMap::from([(RETEST.to_string(), member)]),
     }
 }

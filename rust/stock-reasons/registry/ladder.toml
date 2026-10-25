@@ -196,6 +196,24 @@ measure = ["pm_events"]
 family = "cancel"
 
 [[reason]]
+code = "LADDER_ENTRY_OPEN_GAP_BELOW_X"
+ko = "장 시작 전 예상 시가가 무효화선 이하 — 갭다운 시가에 체결되지 않도록 대기 진입을 거둠"
+detail = "국장은 08시 55분 예상체결가, 미장은 09시 25분(뉴욕) 프리마켓 마지막 분봉 종가로 본다. 예상가가 없거나 낡았으면 거두지 않고 기록만 한다. 후보는 관찰로 돌아간다. 매도가 아니다"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+
+[[reason]]
+code = "LADDER_ENTRY_CHASE_EXCEEDED"
+ko = "체결가가 진입선 위에 건 매수 지정가를 넘어감 — 추격하지 않고 남은 주문을 거둠"
+detail = "돌파 진입 · 본진입처럼 진입선 위로 건 주문만 해당한다. 부분 체결은 그 수량을 지키고, 체결 없으면 후보는 관찰로 돌아간다. 매도가 아니다"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+
+[[reason]]
 code = "ENTRY_VI_HALT"
 ko = "변동성 완화 장치 단일가 중 — 대기 진입을 거둠"
 kind = "decision"
@@ -213,6 +231,7 @@ severity = "info"
 measure = ["pm_events"]
 family = "cancel"
 legacy = true
+retired = { since = "2026-10-25", why = "FIX-1025 H3 — 다리는 시나리오가 살아 있는 동안 장 마감에도 걸어 둠(정민님 O3), V2 다리는 무효선(X) 위에만 있어 단일가가 X 아래로 채우지 않음, 옛 기록 읽기용(이 사유로 거둔 다리는 재무장)" }
 
 [[reason]]
 code = "ENTRY_UNFILLED_CANCELLED"

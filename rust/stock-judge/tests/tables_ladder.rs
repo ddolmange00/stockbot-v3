@@ -145,6 +145,7 @@ fn a_print_moves_the_legs_as_the_traced_rungs() {
             ("rearm_allowed", pattern("FFFFFF F FTF")),
             ("rung_rearmable", pattern("FFFFFF F FTF")),
             ("first_planned_leg", pattern("TFFFTF F FFF")),
+            ("leg_within_reserve_atr", pattern("TTTTTT F TTT")),
             (
                 "mark",
                 whole(&[
@@ -234,6 +235,50 @@ fn a_print_moves_the_legs_as_the_traced_rungs() {
     assert_eq!(chain_actions(&out[9]), ["Record(LADDER_LEG_PARTIAL)"]);
 }
 
+/// FIX-1025 C4 (D5): l11 rests the next leg only within one entry ATR under the print
+/// (`leg_within_reserve_atr`). Two lots' next planned leg at 102 under a print of 103, stop 100,
+/// floor 105: in reach it rests (l11, `ask_add(LEG)`), out of reach it stays Planned (default).
+#[test]
+fn the_next_leg_rests_only_within_one_atr_of_the_print() {
+    let catalogue = catalogue();
+    let ladder = Table::<Ladder>::load(LADDER, &catalogue, &Spelled).expect("ladder");
+    let subjects = vec![rung(RungState::Planned, "mark"); 2];
+    let tick = input(
+        2,
+        vec![
+            ("rung_is_leg", pattern("TT")),
+            ("rung_is_pyramid", pattern("FF")),
+            ("rung_is_entry", pattern("FF")),
+            ("rung_is_main", pattern("FF")),
+            ("rung_is_persons_leg", pattern("FF")),
+            ("rung_is_persons_add", pattern("FF")),
+            ("lot_terminal", pattern("FF")),
+            ("mark_before_rebase", pattern("FF")),
+            ("x_exit_decided", pattern("FF")),
+            ("ca_suspect_active", pattern("FF")),
+            ("ladder_lot", pattern("TT")),
+            ("contradicted", pattern("FF")),
+            ("lot_open_or_reducing", pattern("TT")),
+            ("lot_holds_shares", pattern("TT")),
+            ("entry_is_live", pattern("FF")),
+            ("mark_actionable", pattern("TT")),
+            ("first_planned_leg", pattern("TT")),
+            ("leg_within_reserve_atr", pattern("TF")),
+            ("mark", whole(&[Some(103); 2])),
+            ("stop", whole(&[Some(100); 2])),
+            ("avg_price", whole(&[Some(100); 2])),
+            ("leg_trigger", whole(&[Some(102); 2])),
+            ("ladder_floor", whole(&[Some(105); 2])),
+        ],
+    );
+    let atoms = AtomMatrix::build(&catalogue, &tick, &ladder.predicates()).expect("atoms");
+    let out = decide_batch(&ladder, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["l11", "default"]);
+    assert_eq!(chain_actions(&out[0]), ["AskAdd(LEG)"]);
+    assert!(chain_actions(&out[1]).is_empty(), "out of reach: Planned");
+}
+
 /// Lead int78 (10-19): a print at or under the person's highest stop line in force (their
 /// `stop`) folds every leg of theirs it came to — a planned one written off (l5f), a working one
 /// asked to cancel (l5c), a carried-over one marked never to be laid again (l5r) — while the
@@ -312,7 +357,7 @@ fn a_print_at_the_persons_highest_line_folds_their_legs() {
 /// | 8 | leg | Working | clock | warn freeze | w1 |
 /// | 9 | entry | Working | clock | warn freeze, window open | — (the entry is not frozen) |
 /// | 10 | main | Working | clock | window open, VI in force | default (FIX-1021: VI withdraws no entry) |
-/// | 11 | leg | Working | clock | session unknown | w4 |
+/// | 11 | leg | Working | clock | session unknown | default (FIX-1025 H3: a leg rests through the close) |
 /// | 12 | pyramid | Working | clock | window open, VI resuming (not clear) | w2b |
 /// | 13 | pyramid (absorption add) | Working | clock | warn freeze, window open | — (FLOW-1018 §1-5: the freeze does not withdraw it) |
 #[test]
@@ -374,14 +419,14 @@ fn the_main_the_plan_withdrawals_and_the_clock_follow_the_traced_rungs() {
     assert_eq!(
         rows,
         [
-            "l12", "l13w", "default", "p1", "p2", "p3", "l14", "l16", "w1", "default", "default", "w4",
-            "w2b", "default"
+            "l12", "l13w", "default", "p1", "p2", "p3", "l14", "l16", "w1", "default", "default",
+            "default", "w2b", "default"
         ]
     );
     assert_eq!(chain_actions(&out[0]), ["AskAdd(MAIN)"]);
     assert_eq!(chain_actions(&out[1]), ["Cancel(MAIN_WITHDRAWS_LEGS)"]);
     assert_eq!(chain_actions(&out[4]), ["Cancel(PYRAMID_WITHDRAWS_PLAN)"]);
-    assert_eq!(chain_actions(&out[11]), ["Cancel(LEG_WINDOW_CLOSED)"]);
+    assert!(chain_actions(&out[11]).is_empty(), "{:?}", out[11]);
 }
 
 /// The latch keeps the first reason: a kill on an X-model lot turns it off; a closed scenario
@@ -459,6 +504,7 @@ fn what_a_rungs_rows_wait_for_is_the_matrix_read_by_branch() {
             ("rearm_allowed", falses()),
             ("rung_rearmable", falses()),
             ("first_planned_leg", falses()),
+            ("leg_within_reserve_atr", falses()),
             ("mark", whole(&[Some(95), Some(95), Some(105)])),
             ("stop", whole(&[Some(90); 3])),
             ("avg_price", whole(&[Some(100); 3])),

@@ -383,6 +383,27 @@ owner = "8f"
 note = "the last completed D1 close"
 
 [[value]]
+name = "ema20_d1"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "the D1 EMA20 to the latest completed bar"
+
+[[value]]
+name = "ema50_d1"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "FIX-1025 H6: the D1 EMA50 to the latest completed bar (the pyramid's trend)"
+
+[[value]]
+name = "pullback_low_d1"
+kind = "feature"
+type = "number"
+owner = "8f"
+note = "FIX-1025 H6: the low of the D1 pullback since the lot's latest add (else its first fill) - the lowest low after the highest high since, at least 0.75 ATR14 under it; undefined without one"
+
+[[value]]
 name = "overheat_line"
 kind = "state"
 type = "number"
@@ -573,6 +594,55 @@ name = "add_keeps_average_under_stop"
 unknown = "skip"
 owner = "de"
 note = "FLOW-1018 §1-7 pyramid guard 5: one share or more keeps the new average at or under the stop (average_cap)"
+
+# FIX-1025 H6 (정민님 O16 "추세 유지될 거 같고 약간 눌림이 발생했고 그 눌림이 저점 같을 때 확인되면 불타기
+# ... 최대한 수익금 반납하지 않도록"): a package on the SWING_INVALIDATION_LADDER_V2 tranche pin adds
+# on a confirmed D1 pullback low in a held trend (pm b5_pb), the stop raised with the add to the low
+# less 0.25 D1 ATR; the older rows (b5_pull, b5_held_brk, b5_mom, b5_brk, zone a2b/a2r) are the
+# other packages' - their pinned meaning unchanged.
+[[predicate]]
+name = "pyramid_rule_v1"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 H6: the lot's package is not on the SWING_INVALIDATION_LADDER_V2 tranche pin - its adds are FLOW-1018 §1-7's rows"
+
+[[predicate]]
+name = "pyramid_rule_v2"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 H6: the lot's package is on the SWING_INVALIDATION_LADDER_V2 tranche pin - its add is the pullback-low pyramid (pm b5_pb)"
+
+[[predicate]]
+name = "d1_ema20_over_ema50"
+definition = "ema20_d1 > ema50_d1"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 H6 trend held: the D1 EMA20 over the D1 EMA50"
+
+[[predicate]]
+name = "d1_close_over_ema50"
+definition = "d1_close > ema50_d1"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 H6 trend held: the last completed D1 close over the D1 EMA50"
+
+[[predicate]]
+name = "pullback_low_confirmed"
+unknown = "skip"
+owner = "8f"
+note = "FIX-1025 H6: the D1 pullback's low (pullback_low_d1) confirmed on the latest completed bar, once - the first up bar after it closing over its previous bar's high, or the low's own bar a lower-wick rebound closing up off E, a breakout's pivot or EMA20"
+
+[[predicate]]
+name = "pullback_stop_keeps_average"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 H6 '수익 반납 방지': at the stop the add brings - the higher of the stop and pyramid_pullback_stop - one share or more keeps the new average at or under it (average_cap; so that stop is at or over the average too: the lot in profit)"
+
+[[predicate]]
+name = "pullback_add_sized"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 H6: the add sized at that stop (the previous leg times pyramid_size_ratio, held to the average cap) is one share or more and the stop stays under the price"
 
 [[predicate]]
 name = "wide_up_bars_3"
@@ -937,6 +1007,12 @@ name = "legs_done"
 unknown = "skip"
 owner = "de"
 note = "no ladder rung planned, working or cancel-pending (ladder_legs_done; design M6)"
+
+[[predicate]]
+name = "price_over_entry_plus_1atr"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 H4: the price strictly over the lot's average plus one D1 ATR14 (the bar's daily ATR, else the ATR frozen at the entry) - with legs_done, what lets a stop raise land inside the planned legs' band. No ATR on the lot's scale = not over (skip): the raise waits; it gates a raise, never an exit"
 
 [[predicate]]
 name = "trail_swing_low_known"
@@ -1594,7 +1670,13 @@ note = "no EXIT_BY_AVG decided, kill clear, the latest closing judgement not bro
 name = "rung_rearmable"
 unknown = "skip"
 owner = "de"
-note = "nothing bought, the trigger over the stop, sent on an earlier trading day, its DAY order ended Cancelled at or after that day's session end with no cancel asked here, or withdrawn LEG_WINDOW_CLOSED (rearm_legs)"
+note = "nothing bought, the trigger over the stop, sent on an earlier trading day, its DAY order ended Cancelled at or after that day's session end with no cancel asked here, or withdrawn LEG_WINDOW_CLOSED by an older binary (rearm_legs; FIX-1025 H3: a leg rests through the close)"
+
+[[predicate]]
+name = "leg_within_reserve_atr"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 C4 (D5): the leg's trigger at or over the print less the lot's entry ATR - in the plan reservation's reach (leg_in_reserve_reach); no entry ATR is no reach rule (true). Out of reach the leg stays Planned and holds no cash"
 
 [[predicate]]
 name = "first_planned_leg"
@@ -1981,7 +2063,7 @@ note = "the account lets a pyramid add go out with no top of book (unquoted_adds
 name = "reissue_backoff_holds"
 unknown = "skip"
 owner = "de"
-note = "a re-issue backoff still holds the sell: the lot's protective one (same date, its refusal's axis not released, no lock lifted, now before its end; backoff_holds, an expired one dropped), a person's command's own refused sell's (human_back_off), a discretionary exit's cause's (exit_back_off)"
+note = "a re-issue backoff still holds the sell: the lot's protective one (same date, its refusal's axis not released, no lock lifted, now before its end; backoff_holds, an expired one dropped), a person's command's own refused sell's (human_back_off), a discretionary exit's cause's (exit_back_off; a refusal of preflight's quote check waits only until a book newer than it, FIX-1025 D2)"
 
 [[predicate]]
 name = "add_live"
@@ -2547,6 +2629,10 @@ name = "tp1_guard_line"
 # FLOW-1018 §1-7: the overheat tighten (levels.rs overheat_tighten_level).
 [[level]]
 name = "absorb_x_less_cushion"
+
+# FIX-1025 H6: the pullback-low pyramid's stop - pullback_low_d1 less floor(0.25 D1 ATR14).
+[[level]]
+name = "pyramid_pullback_stop"
 
 [[level]]
 name = "overheat_tighten_level"

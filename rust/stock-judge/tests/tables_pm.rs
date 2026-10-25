@@ -12,7 +12,7 @@ use stock_domain::numeric::Price;
 use stock_judge::machines::{Pm, PmState};
 use stock_judge::{
     AtomMatrix, ComposeOrder, Machine, MachineDecisions, MatrixInput, RaiseContext, Subject, Table,
-    compose_add, decide_batch, settle,
+    Verb, compose_add, decide_batch, settle,
 };
 use stock_strategy::eval::{Column, ColumnInput};
 
@@ -65,6 +65,8 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
         [
             ("playbook_lot", pattern("FFFTFTTTTTT")),
             ("human_manual_lot", pattern("FFFFFFFFFFF")),
+            // FIX-1025 H6: none of these lots is on the V2 tranche pin.
+            ("pyramid_rule_v1", pattern(all)),
             ("reverse_signal_fires", pattern("TFFFFFFFFFF")),
             ("structure_raise_ready", pattern("TTFFFFFFFFF")),
             ("breakeven_raise_ready", pattern("FTFFFFFFFFF")),
@@ -94,6 +96,8 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
             ("held_brk_setup_fired", pattern("FFFFFFFFFTT")),
             // FLOW-1018 §1-7 '프로필': every playbook lot here is a swing lot.
             ("profile_swing", pattern("FFFTFTTTTTT")),
+            // FIX-1025 H4: every lot here has its legs done (the support raise may fire).
+            ("legs_done", pattern(all)),
             ("profile_day", pattern("FFFFFFFFFFF")),
             (
                 "d1_close",
@@ -319,6 +323,7 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
         [
             ("playbook_lot", pattern("TTTTTTF")),
             ("human_manual_lot", pattern("FFFFFTT")),
+            ("pyramid_rule_v1", pattern("TTTTTTT")),
             ("held_absorb_fired", pattern("TTTTTT-")),
             ("absorb_reclaim_after_trim", pattern("TTTTFT-")),
             ("adverse_trim_filled", pattern("TTFTTT-")),
@@ -397,6 +402,7 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
 /// | profile_swing | F | F | F | T | T | F | T |
 /// | pm_variant_mom | T | F | F | F | F | F | F |
 /// | legs_done | T | T | F | T | T | — | — |
+/// | price_over_entry_plus_1atr | F | F | T | F | F | — | — |
 /// | trail_swing_low_known | T | T | F | F | F | — | — |
 /// | day_trail_started | F | T | F | — | — | — | — |
 /// | day_structure_over_be | F | T | F | — | — | — | — |
@@ -422,11 +428,13 @@ fn the_profile_rows_follow_the_traced_subjects() {
         [
             ("playbook_lot", pattern("TTTTTTT")),
             ("human_manual_lot", pattern("FFFFFFF")),
+            ("pyramid_rule_v1", pattern("TTTTTTT")),
             ("pb_risk_defined", pattern("TTTTTTT")),
             ("profile_day", pattern("TTTFFTF")),
             ("profile_swing", pattern("FFFTTFT")),
             ("pm_variant_mom", pattern("TFFFFFF")),
             ("legs_done", pattern("TTFTT--")),
+            ("price_over_entry_plus_1atr", pattern("FFTFF--")),
             ("trail_swing_low_known", pattern("TTFFF--")),
             ("day_trail_started", pattern("FTF----")),
             ("day_structure_over_be", pattern("FTF----")),
@@ -496,4 +504,187 @@ fn the_profile_rows_follow_the_traced_subjects() {
     // 6: the same add on a swing lot - asked.
     assert_eq!(independent_rows(&out[6]), ["b5_pull"]);
     assert!(out[6].refusals.is_empty());
+}
+
+/// FIX-1025 H4 (정민님 2026-10-25, APA 10-23): a raise that can land inside the planned legs'
+/// band waits until the legs are done or the price stands one D1 ATR over the average.
+///
+/// | atom | 0 day | 1 day | 2 swing | 3 swing | 4 support | 5 support |
+/// |---|---|---|---|---|---|---|
+/// | profile_day / profile_swing | T / F | T / F | F / T | F / T | F / T | F / T |
+/// | legs_done | F | F | F | F | F | T |
+/// | price_over_entry_plus_1atr | F | T | F | T | F | F |
+/// | trail_swing_low_known · day_structure_over_be | T · T | T · T | — | — | — | — |
+/// | day_surge_seen · day_climax_seen | T · T | T · T | — | — | — | — |
+/// | band_breakout_floor_known | — | — | T | T | — | — |
+/// | the support-confirmed true break-even | — | — | — | — | T | T |
+#[test]
+fn a_raise_into_the_unfilled_legs_waits_for_the_legs_or_one_atr() {
+    let catalogue = catalogue();
+    let table = Table::<Pm>::load(PM, &catalogue, &Spelled).expect("pm");
+    let subjects: Vec<Subject<Pm>> = (0..6)
+        .map(|_| Subject {
+            state: PmState::Live,
+            event: Some("bar".to_owned()),
+        })
+        .collect();
+    let support = "----TT";
+    let columns = ColumnInput::new(
+        6,
+        [
+            ("playbook_lot", pattern("TTTTTT")),
+            ("human_manual_lot", pattern("FFFFFF")),
+            ("pb_risk_defined", pattern("TTTTTT")),
+            ("profile_day", pattern("TTFFFF")),
+            ("profile_swing", pattern("FFTTTT")),
+            ("pm_variant_mom", pattern("FFFFFF")),
+            ("legs_done", pattern("FFFFFT")),
+            ("price_over_entry_plus_1atr", pattern("FTFTFF")),
+            ("trail_swing_low_known", pattern("TT----")),
+            ("day_structure_over_be", pattern("TT----")),
+            ("day_trail_started", pattern("FF----")),
+            ("day_surge_seen", pattern("TT----")),
+            ("day_climax_seen", pattern("TT----")),
+            ("band_breakout_floor_known", pattern("--TT--")),
+            ("tp1_guard_or_waived", pattern("--FF--")),
+            ("protected_zone_frozen", pattern(support)),
+            ("m5_reclaim_protected", pattern(support)),
+            ("zone_raise_gt_stop", pattern(support)),
+            ("zone_raise_ge_true_be", pattern(support)),
+            (
+                "trigger_close",
+                Column::Number(vec![None, None, None, None, num(105), num(105)]),
+            ),
+            (
+                "protected_zone_hi",
+                Column::Number(vec![None, None, None, None, num(102), num(102)]),
+            ),
+        ],
+    )
+    .expect("columns");
+    let input = MatrixInput {
+        columns,
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &table.predicates()).expect("atoms");
+    let out = decide_batch(&table, &subjects, &atoms).expect("decided");
+    // 0: a day lot, legs unfilled, the price under one ATR over the average: the break-evens and
+    // the climax low wait.
+    assert!(independent_rows(&out[0]).is_empty(), "{:?}", out[0]);
+    // 1: the same lot one ATR up: they raise.
+    assert_eq!(independent_rows(&out[1]), ["b8be", "b8s", "b10d"]);
+    // 2/3: a swing lot's band floor - waits, then raises.
+    assert!(independent_rows(&out[2]).is_empty(), "{:?}", out[2]);
+    assert_eq!(independent_rows(&out[3]), ["b9_band"]);
+    // 4/5: the support-confirmed break-even - waits with legs unfilled, raises once they are done.
+    assert!(independent_rows(&out[4]).is_empty(), "{:?}", out[4]);
+    assert_eq!(independent_rows(&out[5]), ["b1s_true"]);
+}
+
+/// FIX-1025 H6 (정민님 O16): a lot on the V2 tranche pin adds on a confirmed D1 pullback low while
+/// the trend holds (`b5_pb`, the stop raised with it), each refusal named; a lot off the pin never
+/// reads the row, and the older pyramid rows never read a pinned lot.
+///
+/// | atom | 0 V2 | 1 V2 | 2 V2 | 3 V2 | 4 V1 | 5 V2 day |
+/// |---|---|---|---|---|---|---|
+/// | pyramid_rule_v1 / pyramid_rule_v2 | F / T | F / T | F / T | F / T | T / F | F / T |
+/// | pullback_low_confirmed | T | T | T | F | T | T |
+/// | profile_swing | T | T | T | T | T | F |
+/// | ema20_d1 / ema50_d1 / d1_close | 110 / 100 / 115 | 100 / 105 / 110 | 110 / 100 / 115 | 110 / 100 / 115 | 110 / 100 / 115 | 110 / 100 / 115 |
+/// | pullback_stop_keeps_average | T | T | F | T | T | T |
+/// | the older rows' guard (b5_pull) | T | T | T | T | T | T |
+#[test]
+fn a_pinned_lot_adds_on_a_confirmed_pullback_low_in_a_held_trend() {
+    let catalogue = catalogue();
+    let table = Table::<Pm>::load(PM, &catalogue, &Spelled).expect("pm");
+    let row = table
+        .rows()
+        .iter()
+        .find(|row| row.id == "b5_pb")
+        .expect("b5_pb");
+    // The stop goes with the add: raised to the pullback-low level first, then the add asked.
+    assert_eq!(row.actions[0].verb, Verb::RaiseStop);
+    assert_eq!(row.actions[0].args, ["pyramid_pullback_stop"]);
+    assert_eq!(row.actions[1].verb, Verb::AskAdd);
+    assert_eq!(row.actions[1].args, ["PM_ADD_PULLBACK_LOW"]);
+    let subjects: Vec<Subject<Pm>> = (0..6)
+        .map(|_| Subject {
+            state: PmState::Live,
+            event: Some("bar".to_owned()),
+        })
+        .collect();
+    let all = "TTTTTT";
+    let numbers = |values: [i64; 6]| Column::Number(values.into_iter().map(num).collect());
+    let columns = ColumnInput::new(
+        6,
+        [
+            ("playbook_lot", pattern(all)),
+            ("human_manual_lot", pattern("FFFFFF")),
+            ("pyramid_enabled", pattern(all)),
+            ("sleeve_swing", pattern(all)),
+            ("pyramid_rule_v1", pattern("FFFFTF")),
+            ("pyramid_rule_v2", pattern("TTTTFT")),
+            ("pullback_low_confirmed", pattern("TTTFTT")),
+            ("profile_swing", pattern("TTTTTF")),
+            ("profile_day", pattern("FFFFFT")),
+            ("adds_lt_pb_max", pattern(all)),
+            ("ema20_d1", numbers([110, 100, 110, 110, 110, 110])),
+            ("ema50_d1", numbers([100, 105, 100, 100, 100, 100])),
+            ("d1_close", numbers([115, 110, 115, 115, 115, 115])),
+            ("price_clear_of_upper_limit", pattern(all)),
+            ("pullback_stop_keeps_average", pattern("TTFTTT")),
+            ("pullback_add_sized", pattern(all)),
+            // The older rows' trigger and guard, all held: only the pin decides which reads them.
+            ("pb_add_pullback_high_break", pattern(all)),
+            ("pullback_high_broken", pattern(all)),
+            ("tp1_guard_or_waived", pattern(all)),
+            ("pullback_since_last_add_or_tp1", pattern(all)),
+            ("overheat_known", pattern(all)),
+            ("room_over_stop", pattern(all)),
+            ("stop_ge_avg", pattern(all)),
+            ("add_keeps_average_under_stop", pattern(all)),
+            ("add_qty_ge_1", pattern(all)),
+            ("projected_stop_lt_mark", pattern(all)),
+            ("overheat_line", numbers([200; 6])),
+            ("tick_rvol", numbers([2; 6])),
+            ("rvol_min", numbers([1; 6])),
+        ],
+    )
+    .expect("columns");
+    let input = MatrixInput {
+        columns,
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &table.predicates()).expect("atoms");
+    let out = decide_batch(&table, &subjects, &atoms).expect("decided");
+    // 0: the pullback-low add, alone - the pullback-high add is not a pinned lot's.
+    assert_eq!(independent_rows(&out[0]), ["b5_pb"], "{:?}", out[0]);
+    assert!(out[0].refusals.is_empty(), "{:?}", out[0].refusals);
+    // 1: EMA20 under EMA50 - the trend is not held: refused, named.
+    assert!(independent_rows(&out[1]).is_empty(), "{:?}", out[1]);
+    assert_eq!(
+        out[1].refusals,
+        [("b5_pb".to_owned(), "pyramid_trend_broken".to_owned())]
+    );
+    // 2: at the raised stop the add would lift the average over it: refused, named.
+    assert!(independent_rows(&out[2]).is_empty(), "{:?}", out[2]);
+    assert_eq!(
+        out[2].refusals,
+        [(
+            "b5_pb".to_owned(),
+            "pyramid_lifts_average_over_stop".to_owned()
+        )]
+    );
+    // 3: no confirmed low - nothing asked, nothing refused.
+    assert!(independent_rows(&out[3]).is_empty(), "{:?}", out[3]);
+    assert!(out[3].refusals.is_empty(), "{:?}", out[3].refusals);
+    // 4: a lot off the pin - its own pullback-high add, never the pullback-low one.
+    assert_eq!(independent_rows(&out[4]), ["b5_pull"], "{:?}", out[4]);
+    assert!(out[4].refusals.is_empty(), "{:?}", out[4].refusals);
+    // 5: a pinned day lot - no add, the profile named.
+    assert!(independent_rows(&out[5]).is_empty(), "{:?}", out[5]);
+    assert_eq!(
+        out[5].refusals,
+        [("b5_pb".to_owned(), "pyramid_day_profile".to_owned())]
+    );
 }

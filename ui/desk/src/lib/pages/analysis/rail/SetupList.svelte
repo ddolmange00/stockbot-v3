@@ -57,7 +57,7 @@
             <button type="button" class="pick" class:on class:past={!live_} aria-pressed={on} onclick={() => onpick(item)}>
               <span class="r1">
                 <span class="nm" use:tip={setupName(item)}>{say('setup', item.setup, item.setup)}</span>
-                <span class="st" class:live={live_} use:tip={say('setupState', item.state, item.state)}>{SETUP_STATE_SHORT[item.state]} <span class="code">{item.state}</span></span>
+                <span class="st" class:live={live_} use:tip={say('setupState', item.state, item.state)}>{SETUP_STATE_SHORT[item.state]}</span>
                 {#if setupAge(item)}<span class="age">{setupAge(item)}</span>{/if}
               </span>
               <span class="exh tnum">
@@ -175,10 +175,6 @@
     color: var(--pt);
   }
 
-  .code {
-    font-family: var(--f-mono);
-    font-weight: 500;
-  }
 
   .age {
     flex: none;

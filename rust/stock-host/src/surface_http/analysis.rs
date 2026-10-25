@@ -345,78 +345,12 @@ pub fn spawn_warm_shared(store: Arc<Store>) {
                     }
                 }
             }
-            keep_instrument_reads_warm(&store);
+            // No instrument warm loop (FIX-1025 E16): the plan, outlook and scenario of a name the
+            // runner does not hold are the premarket batch's (`prepared`), read from one file.
         });
     if let Err(why) = spawned {
         eprintln!("stock-surface: shared readers not warmed — no thread: {why}");
     }
-}
-
-/// How often [`keep_instrument_reads_warm`] reads its instruments again.
-const INSTRUMENT_WARM_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// The instrument per market the warm-up reads ([`keep_instrument_reads_warm`]).
-const WARM_INSTRUMENTS: [(&str, &str); 2] = [("KR", "005930"), ("US", "AAPL")];
-
-/// Reads one instrument per market through the instrument page's overview, quick view and plan
-/// every [`INSTRUMENT_WARM_EVERY`], forever (this thread's rest, after the start-up warm-up).
-///
-/// Their market-wide readers are rebuilt on the first request after the lake moves, and that
-/// request paid it (2026-10-22 21:17, per `SLOW_PARTS`, the first US request after a desk start:
-/// the overview's lake facts 22 s, the plan's price basis 26 s, the quick view's setups overlay
-/// 15 s; the next symbol 0.05 s, 0.06 s, 0.7 s; KR's lake facts 39 s) — past the desk's 10 s, so
-/// the page showed 응답 없음. Read here first, a request finds them built. The answers are
-/// dropped; a cache hit costs about a second a market. A read past one second is logged (a
-/// cache was cold). Never touches a request or a pool permit.
-fn keep_instrument_reads_warm(store: &Store) {
-    loop {
-        for (market, symbol) in WARM_INSTRUMENTS {
-            let Ok(inst) = instrument(Some(market), Some(symbol)) else {
-                continue;
-            };
-            let started = std::time::Instant::now();
-            warm_instrument(store, &inst);
-            let took = started.elapsed();
-            if took >= std::time::Duration::from_secs(1) {
-                eprintln!(
-                    "stock-surface: instrument reads {market} {symbol} warmed in {} ms",
-                    took.as_millis()
-                );
-            }
-        }
-        std::thread::sleep(INSTRUMENT_WARM_EVERY);
-    }
-}
-
-/// The overview (with its lake facts), the quick view and the plan of `inst`, as their routes
-/// read them; every outcome is dropped.
-fn warm_instrument(store: &Store, inst: &Instrument) {
-    let now_us = chrono::Utc::now().timestamp_micros();
-    if let Ok((mut data, mut files)) = overview::read_joined(
-        store.instrument().root(),
-        &store.names(),
-        &store.semantic(),
-        inst,
-        overview::Section::Overview,
-    ) {
-        lake_facts(
-            store.instrument(),
-            inst,
-            overview::Section::Overview,
-            now_us.saturating_mul(1_000),
-            &mut data,
-            &mut files,
-        );
-    }
-    let _ = quick::read(store, inst, now_us);
-    let root = store.instrument().root().to_path_buf();
-    let names = store.names();
-    let inputs = super::outlook::Inputs {
-        config: store.runtime_config(),
-        root: &root,
-        names: &names,
-    };
-    let _ = super::symbol_plan::read(&inputs, store.instrument(), inst, now_us);
 }
 
 /// A validated instrument request.

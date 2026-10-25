@@ -27,6 +27,56 @@
     "book_blank_reason": null,
     "broker": null,
     "broker_blank_reason": "Shadow 가상 장부 — 브로커 계좌·브로커 주문 없음",
+    "broker_book": {
+      "account_id": "KR-ACCT-1",
+      "cash": null,
+      "cash_blank_reason": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음",
+      "currency": "KRW",
+      "day": {
+        "buy_amount_today": null,
+        "buy_amount_today_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json broker_cash.balance",
+          "quality": "값 없음",
+          "text": "집행기가 신선한 잔고 응답을 싣지 않아 그날 합계도 없음"
+        },
+        "fees_today": null,
+        "fees_today_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json broker_cash.balance",
+          "quality": "값 없음",
+          "text": "집행기가 신선한 잔고 응답을 싣지 않아 그날 합계도 없음"
+        },
+        "sell_amount_today": null,
+        "sell_amount_today_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json broker_cash.balance",
+          "quality": "값 없음",
+          "text": "집행기가 신선한 잔고 응답을 싣지 않아 그날 합계도 없음"
+        }
+      },
+      "file": null,
+      "file_blank_reason": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음",
+      "holdings": null,
+      "holdings_as_of": null,
+      "holdings_as_of_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "paper_venue_status.json broker_cash.balance",
+        "quality": "값 없음",
+        "text": "집행기가 신선한 잔고 응답을 싣지 않음"
+      },
+      "holdings_blank_reason": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음",
+      "holdings_source_tr": null,
+      "holdings_source_tr_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "paper_venue_status.json broker_cash.balance",
+        "quality": "값 없음",
+        "text": "집행기가 신선한 잔고 응답을 싣지 않음"
+      },
+      "venue_state": null,
+      "venue_state_blank_reason": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+    },
+    "broker_book_blank_reason": null,
     "combined": {
       "blank_reason": "USD/KRW 없음 — 시장 띠에 USD/KRW 항목이 없음",
       "currency": "KRW",
@@ -99,20 +149,7 @@
       "status": "MISSING",
       "use": "DISPLAY_ONLY"
     },
-    "gaps": [
-      {
-        "field": "broker_account",
-        "reason": "이 장부는 Shadow 가상 장부 — 브로커 실계좌가 아니고 주문도 없음. Toss 실계좌는 계좌 페이지에 따로 있고 숫자를 섞지 않음"
-      },
-      {
-        "field": "growth_curve",
-        "reason": "입금 보정 NAV 곡선 생산자 없음 — 러너는 현재 평가만 게시(이력 없음)"
-      },
-      {
-        "field": "plan_compliance",
-        "reason": "보유 계획 준수 조회 모델 없음"
-      }
-    ],
+    "gaps": [],
     "lots": [
       {
         "avg_price": "1000",
@@ -281,6 +318,12 @@
       "name": "health_service",
       "path": "<state>/health/stock-surface.json",
       "status": "OK"
+    },
+    {
+      "blank_reason": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음",
+      "name": "paper_venue_status",
+      "path": "<state>/paper_venue_status.json",
+      "status": "MISSING"
     }
   ]
 }

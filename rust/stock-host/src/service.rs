@@ -364,6 +364,11 @@ pub struct Snapshot {
     /// sampler, so this is how its count reaches the runtime's: the supervisor
     /// publishes the snapshot verbatim in `health/stock-execd.json`.
     pub duplicate_orders: u64,
+    /// Broker-truth divergence episodes this process judged since it started
+    /// (`observability::HostTally::reconcile_divergences`): execd's verdicts
+    /// stay in execd (FIX-1025 A11), so its count reaches the runtime's sampler
+    /// the way `duplicate_orders` does.
+    pub reconcile_divergences: u64,
     /// Execd: its Shadow driver failing tick after tick
     /// ([`HostService::note_driver_step`]); absent while the driver steps.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1514,6 +1519,7 @@ impl HostService {
             reconcile_requests: self.reconcile_requests,
             storage_integrity: self.storage_integrity(),
             duplicate_orders: self.durable.tally().duplicate_orders(),
+            reconcile_divergences: self.durable.tally().reconcile_divergences(),
             driver_stall: self.driver_stall.as_ref().map(|(_, stall)| stall.clone()),
             live_execution_connected: self
                 .live_link
@@ -2323,8 +2329,16 @@ impl HostService {
     /// (none, lapsed, diverged, recovering) is stamped `MATCHED` at the reads'
     /// instant — the older of the two reads, valid to their freshness bound; a
     /// Shadow account, which has no broker, at `now` — with no broker quantity
-    /// (`position_qty` `None`: nothing the broker stated is claimed). A row
-    /// that admits it on its own keeps its stamp and its stated quantity.
+    /// (`position_qty` `None`: nothing the broker stated is claimed). A Shadow
+    /// row that admits it on its own keeps its stamp and its stated quantity.
+    ///
+    /// FIX-1025 A10 (정민님 2026-10-25: the broker's holding is the answer): a
+    /// broker account's stamps are built from execd's last balance answer alone
+    /// — the file's `execution_truth` rows are not read for it — each with the
+    /// holding the answer states of the instrument
+    /// ([`crate::execution::BrokerBalanceFacts::holding_qty`]), observed at the
+    /// answer's instant, unless the instrument's orders are unsettled since
+    /// ([`Self::instruments_unsettled_since`]): then no quantity is claimed.
     pub fn capital_view(
         &self,
         account: &stock_execution::AccountKey,
@@ -2356,6 +2370,44 @@ impl HostService {
             view.fresh_instruments.clear();
             return Ok(view);
         };
+        if reads.is_some() {
+            let balance = self
+                .broker_cash(account.account_id())
+                .filter(|cash| cash.market == account.market())
+                .and_then(|cash| cash.balance.as_ref());
+            let unsettled = match balance {
+                Some(balance) => self
+                    .durable
+                    .instruments_unsettled_since(account, balance.as_of_ns)?,
+                None => std::collections::BTreeSet::new(),
+            };
+            let rows = view
+                .fresh_instruments
+                .iter()
+                .map(|instrument| {
+                    let settled = balance.filter(|_| !unsettled.contains(instrument));
+                    let held = settled.and_then(|balance| {
+                        balance
+                            .holding_qty(instrument)
+                            .map(|qty| (qty, balance.as_of_ns))
+                    });
+                    (
+                        instrument.clone(),
+                        crate::execution::BrokerTruthStamp {
+                            state: "MATCHED".to_owned(),
+                            observed_at_ns: held.map_or(observed_at_ns, |(_, at)| at),
+                            valid_until_ns,
+                            position_qty: held.map(|(qty, _)| qty),
+                            market_value: settled
+                                .filter(|_| held.is_some())
+                                .and_then(|balance| balance.holding_value(instrument, view.scale)),
+                        },
+                    )
+                })
+                .collect();
+            view.broker_truth = Some(rows);
+            return Ok(view);
+        }
         if let Some(rows) = view.broker_truth.as_mut() {
             for instrument in &view.fresh_instruments {
                 let admits = rows.get(instrument).is_some_and(|row| {
@@ -2373,12 +2425,24 @@ impl HostService {
                             observed_at_ns,
                             valid_until_ns,
                             position_qty: None,
+                            market_value: None,
                         },
                     );
                 }
             }
         }
         Ok(view)
+    }
+
+    /// Runtime: the instruments of `account` a broker answer as of `as_of_ns`
+    /// may not have counted everything of — an order working, or one moved at
+    /// or after it (FIX-1025 A10). Read-only.
+    pub fn instruments_unsettled_since(
+        &self,
+        account: &stock_execution::AccountKey,
+        as_of_ns: i64,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        self.durable.instruments_unsettled_since(account, as_of_ns)
     }
 
     /// Runtime: what `account`'s live BUY reservations created after
@@ -3247,8 +3311,23 @@ impl HostService {
         }
         match step {
             ShutdownStep::FlushDurable | ShutdownStep::PersistState => {
+                // This process's own readers of the file go first: a read under
+                // way holds an older snapshot and the FULL checkpoint answers
+                // busy. The handle stays, so a sample judges its last check
+                // (stale, never fenced) until the lease goes.
+                self.quiet_background_readers();
                 let result = self.durable.flush();
-                self.storage_result(result)?;
+                if !self.storage_result(result)? {
+                    // Not damage: the WAL holds every commit, fsynced.
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "DURABLE_FLUSH_CHECKPOINT_BUSY",
+                            "service": format!("{:?}", self.fsm.kind()),
+                            "step": format!("{step:?}"),
+                        })
+                    );
+                }
             }
             ShutdownStep::ReleaseLease => {
                 // Nothing may renew what is being relinquished.
@@ -3272,6 +3351,15 @@ impl HostService {
                 .complete_step(ShutdownStep::Stop, pending, now.monotonic_ns)?;
         }
         Ok(())
+    }
+
+    /// Stops this process's background readers of its own file before the
+    /// drain's checkpoint and waits for them (their connections closed): the
+    /// integrity monitor, whose thread also runs the WAL keeper (F6).
+    fn quiet_background_readers(&mut self) {
+        if let Some(monitor) = self.integrity.as_mut() {
+            monitor.stop_and_join();
+        }
     }
 
     /// SB-48 3(a): the orders this drain leaves working, written down for a

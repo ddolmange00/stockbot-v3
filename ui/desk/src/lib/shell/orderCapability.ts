@@ -7,6 +7,6 @@ import type { SafetyData } from '../data/contracts';
 import { say } from '../glossary';
 
 export function orderCapabilityNote(d: Pick<SafetyData, 'mode_source' | 'order_capability'>): { badge: string | null; source: string } {
-  if (d.mode_source === 'RUST_RUNTIME') return { badge: null, source: '구 수집 작업 설정값 — 러너·execd 기록 아님(백엔드 계약 공백)' };
+  if (d.mode_source === 'RUST_RUNTIME') return { badge: null, source: '구 수집 작업 설정값 — 러너·집행기 기록이 아님' };
   return { badge: d.order_capability === 'DISABLED' ? '주문 없음' : say('capability', d.order_capability, '주문 능력 값 없음'), source: '구 export 설정값' };
 }

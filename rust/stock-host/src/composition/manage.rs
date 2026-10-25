@@ -239,7 +239,12 @@
 //! one the same exit would meet again (`NON_RETRYABLE`) waits for the lot's
 //! shares to change. The episode is escalated once (`REISSUE_BACKOFF`): at
 //! once when a person's `BUY` holds it or it parks — a person acts — else
-//! when it repeats. The protective column is never held for it.
+//! when it repeats. The protective column is never held for it. A refusal of
+//! preflight's quote check (`QUOTE_STALE`, `QUOTE_QUALITY_NOT_HEALTHY`,
+//! `QUOTE_REQUIRED`) waits for the next fresh book instead (FIX-1025 D2, TNL
+//! 10-23): the instrument's book newer than the refusal ends the wait, and
+//! the sell is judged again on it; no newer book keeps the timer. A protective
+//! sell meets no quote check (preflight exempts it), so none waits on one.
 //!
 //! # Unknown broker truth
 //!
@@ -594,7 +599,7 @@
 //! | a ⑥.5 add | [`ADD_CLOSE_LEAD_NS`] before the regular session ends; the VI state not clear ("Pyramiding") | `ADD_WINDOW_CLOSED`, `ADD_VI_HALT` |
 //! | the lot's own entry (a single entry, a starter, a setup ladder's first tranche), the main entry | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — resting into the KR closing call auction it would fill at the call's single price, an entry in the call (review C2) — the pre-open order window keeps it for the opening auction (FIX-1021 A3); a VI call no longer withdraws it (FIX-1021: its limit caps the single price; `ENTRY_VI_HALT` stays for old records); the unfilled end returns the candidate to `WATCH` | `ENTRY_WINDOW_CLOSED` |
 //! | a trigger entry — the lot's own entry whose limit chases above `E`, a starter's main entry | [`ENTRY_UNFILLED_CANCEL_NS`] after it was sent, what is still unfilled (STR-32 WP8: a marketable limit that did not fill at its trigger is not left to fill on a later dip the trigger never confirmed; a partial fill keeps its shares, the lot is what filled) | `ENTRY_UNFILLED_CANCELLED` |
-//! | a ladder leg | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — the closing call's single price can lie below `X` (`STRATEGY.md` §4-1 "X 아래 체결 없음"); an X-model leg is re-armed the next session as a `DAY` expiry is (ladder l7), a starter lot's leg ends as at its expiry | `LEG_WINDOW_CLOSED` |
+//! | a ladder leg | never by the clock (FIX-1025 H3, 정민님 O3 10-25 "다리는 시나리오가 살아 있는 동안"): it rests through the close — a V2 plan's legs lie in `[X, E)`, so the closing call's single price fills none under `X` — its `DAY` order ends with the session and an X-model leg is re-armed the next session (ladder l7), laid again within one entry ATR of the price (l11, C4); a starter lot's leg ends at its expiry. It leaves on the scenario's end, the lot's, or the stop rising to it (l8c). `LEG_WINDOW_CLOSED` (w4, until 10-25) is read in old records only | — |
 //! | a ladder leg, the main entry, a ⑥.5 add | a 감자·유증 filing since the lot's entry ([`InstrumentGates::warn_freeze`], `STRATEGY.md` §4-1 약화 · §7-1c "불타기 동결"; the runner's add block holds every new send meanwhile, and no leg is re-armed) | `DISCLOSURE_WARN_FREEZE` |
 //!
 //! A leg resting into a VI call is not withdrawn: nothing would re-arm it the
@@ -882,6 +887,12 @@ pub enum HoldReason {
     /// a bonus issue's new shares arrive weeks after its ex-date).
     #[serde(rename = "CORPORATE_ACTION_PENDING")]
     CorporateActionPending,
+    /// A sell held because the broker's holding of the pair, less the pair's other lots'
+    /// ledgers, is none of the lot's shares (FIX-1025 A10, 정민님 2026-10-25: the broker's
+    /// holding is the answer) — a sell never asks for shares the broker does not hold; a
+    /// holding short of the ledger but above none is sold, at the holding.
+    #[serde(rename = "BROKER_HOLDING_SHORT")]
+    BrokerHoldingShort,
     /// A price the lot's basis cannot explain: its session opened before a capital
     /// action reached the lot (LIVE-12 3b) — outside KRX's daily limit of the prior
     /// close, the broker holding a plain ratio of the lot's shares, or a US gap shaped
@@ -1055,7 +1066,7 @@ pub enum HoldReason {
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 39] = [
+    pub const ALL: [HoldReason; 40] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -1068,6 +1079,7 @@ impl HoldReason {
         HoldReason::Draining,
         HoldReason::CorporateActionRefused,
         HoldReason::CorporateActionPending,
+        HoldReason::BrokerHoldingShort,
         HoldReason::CorporateActionSuspected,
         HoldReason::LedgerBehind,
         HoldReason::ReissueBackoff,
@@ -1112,6 +1124,7 @@ impl HoldReason {
             HoldReason::Draining => "DRAINING",
             HoldReason::CorporateActionRefused => "CORPORATE_ACTION_REFUSED",
             HoldReason::CorporateActionPending => "CORPORATE_ACTION_PENDING",
+            HoldReason::BrokerHoldingShort => "BROKER_HOLDING_SHORT",
             HoldReason::CorporateActionSuspected => "CORPORATE_ACTION_SUSPECTED",
             HoldReason::LedgerBehind => "LEDGER_BEHIND",
             HoldReason::ReissueBackoff => "REISSUE_BACKOFF",
@@ -1591,11 +1604,25 @@ pub enum CancelReason {
     /// sell goes once the venue answers — never held behind it for the session.
     #[serde(rename = "LADDER_TP_YIELDS_TO_EXIT")]
     TpYieldsToExit,
+    /// FIX-1025 D6 (§2 D9, 정민님 O7 갭다운 보호): before the open — KR 08:55, US 09:25 ET — the
+    /// instrument's open estimate (`ExtendedTapeBook::open_estimate`: the KRX expected price, the
+    /// US pre-market's last minute) is fresh and at or under the scenario's `X`: the resting entry
+    /// that bought nothing is withdrawn so the opening auction cannot fill it into a broken
+    /// setup; its unfilled end returns the candidate to `WATCH`. No estimate, or a stale one, is
+    /// recorded and withdraws nothing. Never a sell.
+    #[serde(rename = "LADDER_ENTRY_OPEN_GAP_BELOW_X")]
+    EntryOpenGapBelowX,
+    /// FIX-1025 D7 (§2 D10): a print ran past the own limit of a working buy that chases above
+    /// `E` — the lot's own breakout entry, a starter's main entry: the remainder is cancelled
+    /// rather than left to fill on a later dip the break never confirmed; a partial fill keeps its
+    /// shares, nothing filled returns the candidate to `WATCH`. Never a sell.
+    #[serde(rename = "LADDER_ENTRY_CHASE_EXCEEDED")]
+    EntryChaseExceeded,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 32] = [
+    pub const ALL: [CancelReason; 34] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1628,6 +1655,8 @@ impl CancelReason {
         CancelReason::LegWithdrawnBelowStop,
         CancelReason::HumanTpYieldsToLeg,
         CancelReason::TpYieldsToExit,
+        CancelReason::EntryOpenGapBelowX,
+        CancelReason::EntryChaseExceeded,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1665,6 +1694,8 @@ impl CancelReason {
             CancelReason::LegWithdrawnBelowStop => "LADDER_LEG_WITHDRAWN_BELOW_STOP",
             CancelReason::HumanTpYieldsToLeg => "LADDER_HUMAN_TP_YIELDS_TO_LEG",
             CancelReason::TpYieldsToExit => "LADDER_TP_YIELDS_TO_EXIT",
+            CancelReason::EntryOpenGapBelowX => "LADDER_ENTRY_OPEN_GAP_BELOW_X",
+            CancelReason::EntryChaseExceeded => "LADDER_ENTRY_CHASE_EXCEEDED",
         }
     }
 }
@@ -1729,7 +1760,9 @@ pub struct AccountGates {
     /// LIVE-12): the broker's holding. Absent = no ceiling beyond the ledger. For a lot frozen
     /// on a contradiction (G3 8th F-A, safety recheck MED 2 and 3), also the broker's holding
     /// less the pair's other open lots' ledgers — from an answer observed since the freeze and
-    /// still valid only.
+    /// still valid only. For every lot (FIX-1025 A10), the broker's holding of the pair less
+    /// the other lots' ledgers, from a valid answer that states it; a sell at none of it is
+    /// held [`HoldReason::BrokerHoldingShort`].
     pub sell_ceilings: BTreeMap<String, Qty>,
     /// Lot id -> why a frozen lot's sell is capped at its ledger alone: no broker holding
     /// observed since the freeze and still valid (G3 8th safety recheck MED 3, lead 10-19). A
@@ -2825,6 +2858,10 @@ struct PmPackage {
     /// `SWING_PM_V4`'s structure reading (`STRATEGY.md` §7, PLAN STR-28);
     /// `None` = the package manages by an earlier grid.
     ladder: Option<LadderSpec>,
+    /// FIX-1025 (H2 · H4(a) · H6): the package's §4-1 tranche is `SWING_INVALIDATION_LADDER_V2` —
+    /// its B lots keep their legs (`ladder_waived`), its adds are the pullback-low pyramid (pm
+    /// `b5_pb`, `pyramid_rule_v2`); every earlier pin keeps its meaning (`pyramid_rule_v1`).
+    ladder_v2: bool,
 }
 
 /// How a `SWING_PM_V4` package reads structure ([`ladder_facts`]).
@@ -3082,6 +3119,7 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
         focus,
         invalidation,
         ladder,
+        ladder_v2: stock_strategy::lifecycle::weekly_stop_rule(ir),
     })
 }
 
@@ -3459,6 +3497,11 @@ struct ExitRefused {
     /// The episode was escalated — once. Absent while not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     escalated: bool,
+    /// FIX-1025 D2: the instant of a refusal of preflight's quote check (`QUOTE_STALE`,
+    /// `QUOTE_QUALITY_NOT_HEALTHY`, `QUOTE_REQUIRED`) — a book newer than it ends the wait
+    /// ([`exit_backed_off`]). Absent for every other refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quote_refused_at_ns: Option<i64>,
 }
 
 /// A recorded hold, so the same one is not recorded twice.
@@ -3604,6 +3647,15 @@ pub struct ManageMemory {
     /// absent until an add.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ladder_add_pivot_ns: Option<i64>,
+    /// FIX-1025 H6: the instant the latest pyramid add was taken — the next add's pullback counts
+    /// from it (`SubjectAnchors::pullback_from_ns`; none yet: the first fill); absent until one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_add_ns: Option<i64>,
+    /// FIX-1025 C4: the lot's latest actionable print the ladder judged (`ladder_mark_tick`) — the
+    /// plan reservation's reach is measured from it ([`reserve_reach_floor`]). Not kept across a
+    /// restart: the next print states it again, the reducer's last mark standing in meanwhile.
+    #[serde(skip)]
+    last_print: Option<Price>,
     /// A whole protective sell refused `STALE_POSITION_REVISION`, to be
     /// issued again by the next engine clock (module doc, "Re-issue
     /// backoff"); absent otherwise, so every sidecar written before it reads
@@ -4127,7 +4179,7 @@ struct ShortLeg {
 
 /// `ladder_leg_partial`: a profile leg's order ended part-filled.
 const LADDER_LEG_PARTIAL: &str = "ladder_leg_partial";
-/// `ladder_leg_cash_short`: a profile leg went out for what the cash paid.
+/// `ladder_leg_cash_short`: a planned leg (any plan's, FIX-1025 C5) went out for what cash paid.
 const LADDER_LEG_CASH_SHORT: &str = "ladder_leg_cash_short";
 
 /// A false flag is left out of the sidecar document.
@@ -4688,20 +4740,57 @@ pub struct ManageRuntime {
 }
 
 /// One open lot's planned rungs as the account's plan reservation holds them (owner 2026-10-22
-/// "진입할 때 추가매수 물량까지 계산"): its conditional claim
-/// ([`PositionState::conditional_claim`] — every `PLANNED` main entry and ladder leg, pyramid
-/// adds never), whether the account's cash holds it, and why not.
+/// "진입할 때 추가매수 물량까지 계산"): its claim — every `PLANNED` main entry and ladder leg,
+/// pyramid adds never, as [`PositionState::conditional_claim`] counts them, less the legs out of
+/// the reserve's reach (FIX-1025 C4, D5: a leg more than one entry ATR under the lot's last print
+/// holds no cash until the price comes to it, [`leg_in_reserve_reach`]) — whether the account's
+/// cash holds it, and why not.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LotReserve {
     /// `<account>:<lot>`.
     pub position_id: String,
-    /// The plan's unsent rungs, `Σ planned qty × planned price`, account money raw (0 for a
-    /// lot whose legs' time is over or whose claim is unreadable).
+    /// The plan's unsent rungs in reach, `Σ planned qty × planned price`, account money raw (0
+    /// for a lot whose claim is unreadable).
     pub claim: i64,
+    /// The plan's unsent legs out of reach, `Σ planned qty × planned price`: no cash held, the
+    /// leg not placed ("대기(1 ATR 밖)") until a print comes within one ATR of it.
+    pub waiting: i64,
+    /// The reach's floor the claim was judged at: the lot's last print less its entry ATR, raw on
+    /// the lot's price grid; `None` = no print or no entry ATR, every leg in reach (as before
+    /// 2026-10-25).
+    pub reach_floor: Option<i64>,
     /// The account's cash holds the claim: its planned rungs may be placed.
     pub funded: bool,
-    /// Why it is not funded: [`PLAN_UNFUNDED`], [`LEG_TTL_EXPIRED`] or [`CLAIM_UNREADABLE`].
+    /// Why it is not funded — [`PLAN_UNFUNDED`], [`LEG_TTL_EXPIRED`] or [`CLAIM_UNREADABLE`] — or,
+    /// funded with legs out of reach, [`LEG_OUT_OF_RESERVE_REACH`].
     pub why: Option<&'static str>,
+}
+
+impl LotReserve {
+    /// A line of no lot that judges reach alone, at `reach_floor` ([`LotReserve::holds`]).
+    pub(crate) fn probe(reach_floor: Option<i64>) -> LotReserve {
+        LotReserve {
+            position_id: String::new(),
+            claim: 0,
+            waiting: 0,
+            reach_floor,
+            funded: false,
+            why: None,
+        }
+    }
+
+    /// Whether the claim holds `rung`: an unsent main entry or ladder leg in the reach it was
+    /// judged at ([`LotReserve::reach_floor`]; a main entry always).
+    pub fn holds(&self, rung: &LadderRung) -> bool {
+        rung.status() == RungStatus::Planned
+            && match rung.kind() {
+                RungKind::Main => true,
+                RungKind::Ladder => self
+                    .reach_floor
+                    .is_none_or(|floor| rung.trigger_price().raw() >= floor),
+                _ => false,
+            }
+    }
 }
 
 /// An account's plan reservation ([`ManageRuntime::plan_funding`]): the cash it was judged
@@ -4741,7 +4830,60 @@ pub const PLAN_UNFUNDED: &str = "LOT_PLAN_UNFUNDED";
 pub const LEG_TTL_EXPIRED: &str = "LADDER_LEG_TTL_EXPIRED";
 /// The lot's claim could not be computed (an overflow): held unfunded, never placed.
 pub const CLAIM_UNREADABLE: &str = "LOT_CLAIM_UNREADABLE";
+/// FIX-1025 C4 (D5): a planned leg more than one entry ATR under the lot's last print — no cash
+/// held for it, not placed (ladder l11) until a print comes within one ATR of it.
+pub const LEG_OUT_OF_RESERVE_REACH: &str = "LOT_LEG_OUT_OF_RESERVE_REACH";
 
+/// FIX-1025 C4 (D5, 정민님 O3 "1 ATR 안에 들어올 때만 예약"): whether a leg at `trigger` is in the
+/// reserve's reach of the print `mark` — at or over `mark − atr`, `atr` the lot's entry ATR. No
+/// ATR, or one on another grid, is no reach rule: the leg rests at any distance as it did from
+/// 2026-10-22 (no new block on an unknown — the leg is the lot's plan).
+pub(crate) fn leg_in_reserve_reach(trigger: Price, mark: Price, atr: Option<Price>) -> bool {
+    match atr.filter(|atr| atr.scale() == trigger.scale() && mark.scale() == trigger.scale()) {
+        Some(atr) => trigger.raw() >= mark.raw().saturating_sub(atr.raw()),
+        None => true,
+    }
+}
+
+/// `lot`'s reach floor ([`LotReserve::reach_floor`]): its last print (the ladder's, else the
+/// reducer's last mark) less its entry ATR, on its price grid; `None` without either.
+fn reserve_reach_floor(lot: &ManagedLot) -> Option<i64> {
+    let mark = lot.memory.last_print.or(lot.state.mark())?;
+    let grid = lot.state.avg_price().scale();
+    let atr = lot
+        .memory
+        .atr_at_entry
+        .filter(|atr| atr.scale() == grid && mark.scale() == grid)?;
+    Some(mark.raw().saturating_sub(atr.raw()))
+}
+
+/// `lot`'s claim in reach and out of it ([`LotReserve`]), account money raw; `None` on an
+/// overflow.
+fn reserve_claim(lot: &ManagedLot, reach_floor: Option<i64>) -> Option<(i64, i64)> {
+    let probe = LotReserve::probe(reach_floor);
+    let (mut held, mut waiting) = (0_i64, 0_i64);
+    for rung in lot.state.ladder().rungs() {
+        if rung.status() != RungStatus::Planned
+            || !matches!(rung.kind(), RungKind::Ladder | RungKind::Main)
+        {
+            continue;
+        }
+        let notional = rung
+            .planned_qty()
+            .raw()
+            .checked_mul(rung.trigger_price().raw())?;
+        if probe.holds(rung) {
+            held = held.checked_add(notional)?;
+        } else {
+            waiting = waiting.checked_add(notional)?;
+        }
+    }
+    Some((held, waiting))
+}
+
+/// A lot in [`ManageRuntime::plan_funding`]: the lot, its reach floor ([`reserve_reach_floor`]) and
+/// its claim and waiting money ([`reserve_claim`]; `None` = unreadable).
+type ReserveRow<'a> = (&'a ManagedLot, Option<i64>, Option<(i64, i64)>);
 
 /// A planned rung's claim: `planned qty × planned price`, account money raw (the conditional
 /// claim's own measure, saturating).
@@ -4836,16 +4978,17 @@ impl ManageRuntime {
 
     /// `account_id`'s plan reservation at free cash `cash` (account money raw; owner
     /// 2026-10-22): every open lot of the account with a planned main entry or leg, its claim
-    /// ([`PositionState::conditional_claim`]), funded newest first while the claims fit the
-    /// cash — the first that does not and every older one are [`PLAN_UNFUNDED`]. A new lot is
-    /// admitted only when its whole plan fits the cash the funded lots leave (the planner's
-    /// `GATE_PLAN_UNFUNDED`), so a later lot never pushes an older funded one out; only lots
-    /// opened before the rule, or cash that fell under the claims, are unfunded, and growing
-    /// cash funds them again in that order. A ladder profile's legs past their time hold
+    /// ([`LotReserve`]: the legs in reach of its last print, FIX-1025 C4 — one out of reach holds
+    /// nothing, [`LEG_OUT_OF_RESERVE_REACH`]), funded newest first while the claims fit the
+    /// cash — the first that does not and every older one are [`PLAN_UNFUNDED`]. The planner
+    /// only records whether a new lot's whole plan fits the cash the funded lots leave
+    /// (`plan_fits_cash`, FIX-1025 C5 / D6 — no longer a refusal), so a new lot whose legs did
+    /// not all fit is funded first and an older lot's legs can go unfunded; cash that fell under
+    /// the claims does the same, and growing cash funds them again in that order. A ladder profile's legs past their time hold
     /// nothing ([`LEG_TTL_EXPIRED`]). Pure: derived from the lots' durable plans each tick, so
     /// a restart reads the same reservation.
     pub fn plan_funding(&self, account_id: &str, cash: i64) -> PlanFunding {
-        let mut lots: Vec<(&ManagedLot, Option<i64>)> = self
+        let mut lots: Vec<ReserveRow<'_>> = self
             .book
             .lots
             .values()
@@ -4856,14 +4999,17 @@ impl ManageRuntime {
                         PositionPhase::Open | PositionPhase::Reducing
                     )
             })
-            .filter_map(|lot| match lot.state.conditional_claim() {
-                Ok(claim) if claim.raw() > 0 => Some((lot, Some(claim.raw()))),
-                Ok(_) => None,
-                Err(_) => Some((lot, None)),
+            .filter_map(|lot| {
+                let floor = reserve_reach_floor(lot);
+                match reserve_claim(lot, floor) {
+                    Some((0, 0)) => None,
+                    Some(claim) => Some((lot, floor, Some(claim))),
+                    None => Some((lot, floor, None)),
+                }
             })
             .collect();
         // Newest first: a lot not yet filled, then the latest first fill.
-        lots.sort_by(|(left, _), (right, _)| {
+        lots.sort_by(|(left, ..), (right, ..)| {
             let key = |lot: &ManagedLot| {
                 (
                     lot.memory.first_fill_ns.is_some(),
@@ -4879,22 +5025,27 @@ impl ManageRuntime {
             ..PlanFunding::default()
         };
         let mut short = false;
-        for (lot, claim) in lots {
-            let (claim, funded, why) = match claim {
-                None => (0, false, Some(CLAIM_UNREADABLE)),
-                Some(claim) if !short && funding.reserved.saturating_add(claim) <= cash => {
+        for (lot, reach_floor, claim) in lots {
+            let (claim, waiting, funded, why) = match claim {
+                None => (0, 0, false, Some(CLAIM_UNREADABLE)),
+                Some((claim, waiting))
+                    if !short && funding.reserved.saturating_add(claim) <= cash =>
+                {
                     funding.reserved += claim;
-                    (claim, true, None)
+                    let why = (waiting > 0).then_some(LEG_OUT_OF_RESERVE_REACH);
+                    (claim, waiting, true, why)
                 }
-                Some(claim) => {
+                Some((claim, waiting)) => {
                     short = true;
                     funding.unfunded = funding.unfunded.saturating_add(claim);
-                    (claim, false, Some(PLAN_UNFUNDED))
+                    (claim, waiting, false, Some(PLAN_UNFUNDED))
                 }
             };
             funding.lots.push(LotReserve {
                 position_id: lot.position_id.clone(),
                 claim,
+                waiting,
+                reach_floor,
                 funded,
                 why,
             });
@@ -6611,15 +6762,14 @@ impl<'p> Work<'p> {
     /// notional goes back to the call's cash (`cash_spent` lowered), so the call's later buys —
     /// the lot's own pyramid adds among them — may use it.
     fn release_claim(&mut self, lot: &ManagedLot, index: usize) {
-        if !matches!(self.reserve_of(lot), Some(Some(line)) if line.funded) {
+        let Some(Some(line)) = self.reserve_of(lot) else {
             return;
-        }
+        };
         let Some(rung) = lot.state.ladder().rung(index) else {
             return;
         };
-        if rung.status() != RungStatus::Planned
-            || !matches!(rung.kind(), RungKind::Ladder | RungKind::Main)
-        {
+        // Only what the claim held goes back: a leg out of reach held nothing (C4).
+        if !line.funded || !line.holds(rung) {
             return;
         }
         let notional = rung_claim(rung);
@@ -9193,18 +9343,30 @@ fn emit_exit(
         .map_or(i64::MAX, |ceiling| ceiling.raw());
     if ledger > 0 && ceiling <= 0 {
         // G3 8th audit A-1 F-A: a frozen lot's protective sell, the broker holding none of it.
+        let provisional = lot
+            .state
+            .rebases()
+            .iter()
+            .any(|r| r.status == stock_position::RebaseStatus::Provisional);
         let (reason, detail) = if lot.memory.contradicted {
             (
                 HoldReason::LotContradiction,
-                "the broker holds none of the shares the frozen books state",
+                "the broker holds none of the shares the frozen books state".to_owned(),
+            )
+        } else if provisional {
+            (
+                HoldReason::CorporateActionPending,
+                "the broker has not delivered the shares the capital action expects".to_owned(),
             )
         } else {
             (
-                HoldReason::CorporateActionPending,
-                "the broker has not delivered the shares the capital action expects",
+                HoldReason::BrokerHoldingShort,
+                format!(
+                    "the broker holds none of the lot's {ledger} ledger shares beyond the pair's other lots"
+                ),
             )
         };
-        hold_with(work, lot, decision.cause, reason, Some(detail.into()));
+        hold_with(work, lot, decision.cause, reason, Some(detail));
         return Ok(());
     }
     let qty = Qty::new(sell.qty.raw().min(ledger).min(ceiling), sell.qty.scale())?;
@@ -9727,6 +9889,7 @@ fn exit_back_off(
             date,
             retry_at_ns,
             escalated: escalated || escalate,
+            quote_refused_at_ns: is_quote_refusal(refusal).then_some(at_ns),
         },
     );
     if escalate {
@@ -9771,13 +9934,40 @@ pub(super) const fn system_reduce(cause: Cause) -> bool {
 }
 
 /// The refusal a sell of the system's discretionary `cause` still waits out on `lot` at `now`
-/// ([`exit_back_off`]).
-fn exit_backed_off(lot: &ManagedLot, cause: Cause, now: i64) -> Option<String> {
+/// ([`exit_back_off`]). FIX-1025 D2 (TNL 10-23): a refusal of preflight's quote check waits for a
+/// fresh book, not for the timer — the instrument's `book` newer than the refusal ends the wait,
+/// and the sell is judged again (the gate's quote row still reads that book). No book, or none
+/// newer, keeps the timer's wait as before.
+fn exit_backed_off(
+    lot: &ManagedLot,
+    cause: Cause,
+    book: Option<PreflightQuote>,
+    now: i64,
+) -> Option<String> {
     lot.memory
         .exit_refused
         .get(cause.code())
         .filter(|refused| now < refused.retry_at_ns)
+        .filter(|refused| {
+            !refused
+                .quote_refused_at_ns
+                .zip(book)
+                .is_some_and(|(refused_at, book)| book.as_of_ns() > refused_at)
+        })
         .map(|refused| refused.refusal.clone())
+}
+
+/// Whether a recorded refusal is one of preflight's quote check (check 13): the book was stale,
+/// unhealthy or absent at preflight's own instant (FIX-1025 D2, [`exit_backed_off`]).
+fn is_quote_refusal(refusal: &str) -> bool {
+    let code = refusal_code(refusal);
+    [
+        DenyReason::QuoteStale,
+        DenyReason::QuoteQualityNotHealthy,
+        DenyReason::QuoteRequired,
+    ]
+    .iter()
+    .any(|reason| reason.code() == code)
 }
 
 /// Whether a recorded refusal is preflight's `STALE_POSITION_REVISION`.
@@ -10216,6 +10406,8 @@ fn open_lot(
         ext_unorderable: false,
         ladder_wait_sessions: 0,
         ladder_add_pivot_ns: None,
+        last_add_ns: None,
+        last_print: None,
         reissue: None,
         // A support scenario is no breakout (TRADING-PIPELINE §7-3): no breakout mark. A
         // person's PB-BRK lot breaks out of its entry `E` (§9-3 X3).
@@ -13706,14 +13898,13 @@ fn emit_add(
                 },
             ));
         }
+        // A leg the claim did not hold (out of reach when it was judged, C4) is judged against
+        // the free cash alone.
         own_claim = lot
             .state
             .ladder()
             .rung(*index)
-            .filter(|rung| {
-                rung.status() == RungStatus::Planned
-                    && matches!(rung.kind(), RungKind::Ladder | RungKind::Main)
-            })
+            .filter(|rung| line.holds(rung))
             .map_or(0, rung_claim);
     }
     let ordering = work.key(
@@ -13946,16 +14137,12 @@ fn emit_add(
         .copied()
         .unwrap_or(0);
     let free = i128::from(cash.raw()) - i128::from(spent) + i128::from(own_claim);
-    // STR-31 v1.15-b rule 3: a ladder profile's leg short of cash goes for
-    // the whole shares the cash pays (`AddRequested.max_qty` — the reducer
-    // only lowers its size) and is then done, noted `ladder_leg_cash_short`.
-    let profile = lot
-        .memory
-        .ladder
-        .as_ref()
-        .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
-    let capped = match (amount > free, profile, planned_index) {
-        (true, true, Some(index)) => {
+    // A planned leg (or main entry) short of cash goes for the whole shares the cash pays
+    // (`AddRequested.max_qty` — the reducer only lowers its size) and is then done, noted
+    // `ladder_leg_cash_short` (STR-31 v1.15-b rule 3 for a ladder profile's; FIX-1025 C5, D6,
+    // 정민님 O3 10-25 "돈이 모자라면 살 수 있는 만큼": every plan's).
+    let capped = match (amount > free, planned_index) {
+        (true, Some(index)) => {
             affordable_shares(free, i128::from(limit.raw()), i128::from(qty.raw()), rate)
                 .map(|shares| (index, shares))
         }

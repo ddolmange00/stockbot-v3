@@ -180,6 +180,10 @@ pub struct BrokerTruthStamp {
     /// The whole-share holding the broker stated in that answer (`None` = not stated
     /// or not whole shares) — what confirms a capital action (`plan/LIVE.md` LIVE-12).
     pub position_qty: Option<i64>,
+    /// The broker's own market value of that holding (평가금액) at the account's money
+    /// scale, from the same answer (FIX-1025 A10): the planner's exposure of the
+    /// instrument (`PlanAccount::from_view_marked`). `None` when not stated.
+    pub market_value: Option<Money>,
 }
 
 impl CapitalView {

@@ -294,6 +294,14 @@ same_as = "gate:STOP_TOO_WIDE"
 legacy = true
 
 [[reason]]
+code = "SCENARIO_STOP_BEYOND_WEEKLY_RANGE"
+ko = "손절 자리가 주봉 변동폭 1.5 배보다 멀다 — 위험 대비 자리가 아니어서 진입하지 않음"
+detail = "손절은 진입 아래 가장 가까운 강한 일봉·주봉 지지대 하단 아래에 둔다. 그 거리가 주봉 평균 변동폭의 1.5 배를 넘으면 시나리오를 만들지 않는다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
 code = "V2_SOURCE_MISMATCH"
 ko = "공장 판 2 입력의 출처가 플레이북과 맞지 않음"
 kind = "refuse"

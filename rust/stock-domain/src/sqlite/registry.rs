@@ -5,8 +5,10 @@
 //! * **what was compiled** — `package_record`, immutable and content-addressed;
 //! * **what research believes about it** — `package_research_event`, append-only,
 //!   because the research state moves while the package does not;
-//! * **what the runtime is running** — `deployment_set` + `deployment_member`, an
-//!   immutable revision, selected by the one mutable row `active_pointer`.
+//! * **what the runtime is running** — `deployment_set` + `deployment_member` (one package
+//!   per strategy: the version new work uses) + `deployment_held` (older versions kept
+//!   `NO_NEW` beside it for what they still own), an immutable revision, selected by the one
+//!   mutable row `active_pointer`.
 //!
 //! Activation is a compare-and-swap. [`activate_cas`] refuses unless the pointer
 //! still reads the revision the caller planned against, so a half-activated set
@@ -101,6 +103,16 @@ pub struct DeploymentMemberRow {
     pub runtime_state: String,
 }
 
+/// One `deployment_held` row: an older version a revision keeps loaded `NO_NEW` beside its
+/// strategy's member, to manage what it still owns (FIX-1025 C6(c)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeploymentHeldRow {
+    /// Strategy the held package implements — one of the revision's members.
+    pub strategy_id: String,
+    /// The held package: never the member's own.
+    pub package_id: String,
+}
+
 /// A proposed deployment revision, before it has a number.
 ///
 /// The revision is not in here on purpose: it is computed from the *observed*
@@ -120,6 +132,9 @@ pub struct DeploymentDraftRow {
     pub release_bundle_id: Option<String>,
     /// Membership, at most one entry per `strategy_id`.
     pub members: Vec<DeploymentMemberRow>,
+    /// Older versions held `NO_NEW` beside their strategy's member, at most one entry per
+    /// `package_id`.
+    pub held: Vec<DeploymentHeldRow>,
 }
 
 /// Inserts a package record, idempotently.
@@ -249,8 +264,12 @@ pub fn append_research_event(
 /// * the writer was fenced → [`DomainError::LeaseLost`] from `write_transaction`
 ///   before this function is ever called.
 ///
+/// A held row ([`DeploymentDraftRow::held`]) must name a package of a strategy the draft has a
+/// member for, other than the member's own, registered for that strategy
+/// ([`DomainError::InvalidField`] otherwise).
+///
 /// A rollback is this same call with the previous revision's
-/// [`members_of`] copied verbatim: package rows and position pins are read, never
+/// [`members_of`] and [`held_of`] copied verbatim: package rows and position pins are read, never
 /// rewritten.
 pub fn activate_cas(
     tx: &Transaction<'_>,
@@ -275,6 +294,52 @@ pub fn activate_cas(
                 field: "deployment_member.strategy_id".to_string(),
                 reason: format!("{} appears twice in one revision", member.strategy_id),
             });
+        }
+    }
+    for (index, held) in draft.held.iter().enumerate() {
+        require_non_blank(&held.strategy_id, "deployment_held.strategy_id")?;
+        require_non_blank(&held.package_id, "deployment_held.package_id")?;
+        let refuse = |reason: String| DomainError::InvalidField {
+            field: "deployment_held.package_id".to_string(),
+            reason,
+        };
+        if draft.held[..index]
+            .iter()
+            .any(|earlier| earlier.package_id == held.package_id)
+        {
+            return Err(refuse(format!(
+                "{} is held twice in one revision",
+                held.package_id
+            )));
+        }
+        match draft
+            .members
+            .iter()
+            .find(|member| member.strategy_id == held.strategy_id)
+        {
+            None => {
+                return Err(refuse(format!(
+                    "{} is held for {}, which the revision deploys no member for",
+                    held.package_id, held.strategy_id
+                )));
+            }
+            Some(member) if member.package_id == held.package_id => {
+                return Err(refuse(format!(
+                    "{} is {}'s member and cannot also be held",
+                    held.package_id, held.strategy_id
+                )));
+            }
+            Some(_) => {}
+        }
+        // A held package of another strategy would be loaded as this one's; the registered row
+        // says which strategy it implements (an unregistered one is the foreign key's refusal).
+        if let Some(record) = package_record(tx, &held.package_id)?
+            && record.strategy_id != held.strategy_id
+        {
+            return Err(refuse(format!(
+                "{} implements {}, not {}",
+                held.package_id, record.strategy_id, held.strategy_id
+            )));
         }
     }
 
@@ -311,6 +376,12 @@ pub fn activate_cas(
                 member.package_id,
                 member.runtime_state,
             ],
+        )?;
+    }
+    for held in &draft.held {
+        tx.execute(
+            "INSERT INTO deployment_held (revision, strategy_id, package_id) VALUES (?1, ?2, ?3)",
+            params![revision_sql, held.strategy_id, held.package_id],
         )?;
     }
 
@@ -395,6 +466,27 @@ pub fn members_of(
             })
         })?
         .collect::<rusqlite::Result<Vec<DeploymentMemberRow>>>()?;
+    Ok(rows)
+}
+
+/// The packages one revision holds `NO_NEW` beside its members ([`DeploymentHeldRow`]), ordered
+/// by `strategy_id` then `package_id` so a rollback draft is byte-for-byte reproducible. Empty
+/// for a revision that holds none — the revision itself is checked by [`members_of`], which every
+/// reader calls first.
+pub fn held_of(conn: &Connection, revision: u64) -> Result<Vec<DeploymentHeldRow>, DomainError> {
+    let revision_sql = as_sql_revision(revision)?;
+    let mut stmt = conn.prepare(
+        "SELECT strategy_id, package_id FROM deployment_held
+         WHERE revision = ?1 ORDER BY strategy_id, package_id",
+    )?;
+    let rows = stmt
+        .query_map(params![revision_sql], |row| {
+            Ok(DeploymentHeldRow {
+                strategy_id: row.get(0)?,
+                package_id: row.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<DeploymentHeldRow>>>()?;
     Ok(rows)
 }
 

@@ -10,6 +10,8 @@
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
   import Term from '../../widgets/Term.svelte';
   import { adoptedDown, adoptedDownText } from '../serviceState';
+  import { faultText } from '../processCaution';
+  import { say } from '../../glossary';
   import { tip } from '../tooltip.svelte';
   import { ago, kstStamp, seconds } from '../../format';
   import { now } from '../../now.svelte';
@@ -81,14 +83,16 @@
   function scopeWord(scope: string | null): string {
     return scope === 'ORDER_ACCOUNTS' ? '주문 계좌 기준 ' : '';
   }
+  /** 쓰기 임대의 DB 파일 → 화면 말(파일 이름은 보이지 않는다). */
+  const DB_WORD: Readonly<Record<string, string>> = { 'runtime.sqlite': '러너 DB', 'execution.sqlite': '집행 DB', runtime: '러너 DB', execution: '집행 DB' };
 </script>
 
 <Drawer {entry} title="운용 상태">
   {#snippet subtitle()}
     {#if d}
-      <span class="sum">{d.mode ?? '모드 —'} · 진입 {d.entry ? yesNo(d.entry.paused, '정지', '개방', d.entry.blank_reason, true) : '—'} · KILL {d.kill ? yesNo(d.kill.active, '활성', '해제', d.kill.blank_reason, true) : '—'} · 주문 능력 {d.order_capability ?? '—'}</span>
+      <span class="sum">{say('mode', d.mode, '모드 —')} · 진입 {d.entry ? yesNo(d.entry.paused, '정지', '개방', d.entry.blank_reason, true) : '—'} · KILL {d.kill ? yesNo(d.kill.active, '활성', '해제', d.kill.blank_reason, true) : '—'} · 주문 능력 {say('capability', d.order_capability)}</span>
     {/if}
-    {#if safety.env}<span class="mono gen">{kstStamp(safety.env.generated_at, now.ms)}</span>{/if}
+    {#if safety.env}<span class="gen">{kstStamp(safety.env.generated_at, now.ms)}</span>{/if}
   {/snippet}
 
   {#if safety.kind === 'error'}
@@ -107,19 +111,18 @@
   {:else}
     <h3 class="rt-h first">안전</h3>
     <dl class="kv">
-      <div><dt>모드</dt><dd class="mono">{d.mode ?? '—'}</dd></div>
-      <div><dt>env</dt><dd><span class="mono">{d.env ?? '—'}</span><span class="r">{' — '}{orderCapabilityNote(d).source}</span></dd></div>
-      <div><dt>주문 능력</dt><dd><span class="mono">{d.order_capability ?? '—'}</span>{#if d.order_capability_reason}<span class="r">{' — '}{d.order_capability_reason}</span>{/if}<span class="r">{' — '}{orderCapabilityNote(d).source}</span></dd></div>
+      <div><dt>모드</dt><dd>{say('mode', d.mode)}</dd></div>
+      <div><dt>주문 능력</dt><dd>{say('capability', d.order_capability)}{#if d.order_capability_reason}<span class="r">{' — '}{say('capability', d.order_capability_reason)}</span>{/if}<span class="r">{' — '}{orderCapabilityNote(d).source}</span></dd></div>
       <div>
         <dt>러너</dt>
         <dd>
           {#if d.runner}
-            {yesNo(d.runner.alive, '가동', '정지', d.runner.blank_reason, true)}{#if d.runner.pid !== null}{' · '}PID <span class="mono">{d.runner.pid}</span>{/if}
-            · heartbeat {d.runner.heartbeat_age_sec !== null ? seconds(d.runner.heartbeat_age_sec) : '—'} · watchdog <span class="mono">{d.runner.watchdog_verdict ?? '—'}</span>
+            {yesNo(d.runner.alive, '가동', '정지', d.runner.blank_reason, true)}
+            · 맥박 {d.runner.heartbeat_age_sec !== null ? `${seconds(d.runner.heartbeat_age_sec)} 전` : '—'} · 감시 {say('status', d.runner.watchdog_verdict)}
             · 점검 {#if d.runner.last_check_at}{kstStamp(d.runner.last_check_at, now.ms)} ({ago(d.runner.last_check_at, now.ms)}){:else}—{/if}
             {#if d.runner.blank_reason}<span class="r">{' — '}{d.runner.blank_reason}</span>{/if}
             {#each d.runner.heartbeats as h (h.state_dir)}
-              <span class="sl">러너 기록{#if h.venue_kind}({venueWord(h.venue_kind)}){/if} <span class="mono">{h.status ?? '—'}</span>{#if h.sent_at}{' · '}{kstStamp(h.sent_at, now.ms)} ({ago(h.sent_at, now.ms)}){/if}{#if h.phase}{' · '}<span class="mono">{h.phase}</span>{/if}{#if h.blank_reason}<span class="r">{' — '}{h.blank_reason}</span>{/if}</span>
+              <span class="sl">러너 기록{#if h.venue_kind}({venueWord(h.venue_kind)}){/if} {say('status', h.status)}{#if h.sent_at}{' · '}{kstStamp(h.sent_at, now.ms)} ({ago(h.sent_at, now.ms)}){/if}{#if h.phase}{' · '}{say('supervisorPhase', h.phase)}{/if}{#if h.blank_reason}<span class="r">{' — '}{h.blank_reason}</span>{/if}</span>
             {/each}
           {:else}—{/if}
         </dd>
@@ -162,8 +165,8 @@
         <dt>표면 스냅샷</dt>
         <dd>
           {#if d.surface_snapshot}
-            <span class="mono">{d.surface_snapshot.status ?? '—'}</span>
-            {#if d.surface_snapshot.as_of}· as-of {kstStamp(d.surface_snapshot.as_of, now.ms)} ({ago(d.surface_snapshot.as_of, now.ms)}){/if}
+            {say('status', d.surface_snapshot.status)}
+            {#if d.surface_snapshot.as_of}· 기준 {kstStamp(d.surface_snapshot.as_of, now.ms)} ({ago(d.surface_snapshot.as_of, now.ms)}){/if}
           {:else}—{/if}
         </dd>
       </div>
@@ -189,9 +192,9 @@
         <div>
           <dt>감독기</dt>
           <dd>
-            {#if s.phase}<Term domain="supervisorPhase" code={s.phase} />{:else}—{/if} · 문서 <span class="mono">{s.status}</span>
+            {#if s.phase}<Term domain="supervisorPhase" code={s.phase} />{:else}—{/if} · 기록 {say('status', s.status)}
             {#if s.observed_at}· {kstStamp(s.observed_at, now.ms)} ({ago(s.observed_at, now.ms)}){/if}
-            {#if s.legacy_daemon_detected}· legacy 데몬 감지{/if}
+            {#if s.legacy_daemon_detected}· 옛 매매 데몬 감지{/if}
             {#if s.blank_reason}<span class="r">{' — '}{s.blank_reason}</span>{/if}
           </dd>
         </div>
@@ -205,18 +208,18 @@
               <span class="r" use:tip={down.tip}>{down.text}</span>
             {:else}
             <Term domain="lifecycle" code={sv.lifecycle_state} empty="수명 상태 없음" />
-            · {sv.supervisor?.running === true ? '실행 중' : sv.supervisor?.running === false ? `멈춤${sv.supervisor.exit_code !== null ? `(코드 ${sv.supervisor.exit_code})` : ''}` : sv.supervisor === null ? `감독기 기록 없음${sv.blank_reason || sv.fault ? '' : ` — ${NO_REASON}`}` : `실행 여부 값 없음${sv.supervisor.fault ? ` — 감독기 결함 ${sv.supervisor.fault}` : sv.blank_reason || sv.fault ? '' : ` — ${NO_REASON}`}`}
+            · {sv.supervisor?.running === true ? '실행 중' : sv.supervisor?.running === false ? '멈춤' : sv.supervisor === null ? `감독기 기록 없음${sv.blank_reason || sv.fault ? '' : ` — ${NO_REASON}`}` : `실행 여부 값 없음${sv.supervisor.fault ? ` — ${faultText(sv.supervisor.fault, sv.supervisor.restarts ?? null)}` : sv.blank_reason || sv.fault ? '' : ` — ${NO_REASON}`}`}
             {#if sv.clock}· 시계 <Term domain="clock" code={sv.clock.status} />{/if}
             {#if sv.new_risk_blocked === true}· 신규 위험 차단{/if}
             {#if sv.broker_write_capable === false}· 브로커 쓰기 없음{/if}
-            {#if sv.fault}<span class="r">{' — 결함 '}{sv.fault}</span>{/if}
+            {#if sv.fault}<span class="r">{' — '}{faultText(sv.fault, sv.supervisor?.restarts ?? null)}</span>{/if}
             {#if sv.blank_reason}<span class="r">{' — '}{sv.blank_reason}</span>{/if}
             {/if}
           </dd>
         </div>
       {/each}
       {#each rt.leases as l (l.state_dir + l.db)}
-        <div><dt>쓰기 임대</dt><dd><span class="mono">{l.db}</span> · <Term domain="service" code={l.writer} /> · heartbeat {l.heartbeat_at ? `${kstStamp(l.heartbeat_at, now.ms)} (${ago(l.heartbeat_at, now.ms)})` : '—'}</dd></div>
+        <div><dt>쓰기 임대</dt><dd>{DB_WORD[l.db] ?? '상태 DB'} · <Term domain="service" code={l.writer} /> · 맥박 {l.heartbeat_at ? `${kstStamp(l.heartbeat_at, now.ms)} (${ago(l.heartbeat_at, now.ms)})` : '—'}</dd></div>
       {/each}
     </dl>
   {/if}

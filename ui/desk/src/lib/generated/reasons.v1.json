@@ -1738,6 +1738,53 @@
       "legacy": false
     },
     {
+      "owner": "broker",
+      "code": "BROKER_HOLDING_SHORT",
+      "ko": "증권사 잔고에 이 보유분 몫의 주식이 없어 매도 보류 — 있는 만큼은 판다",
+      "detail": "매도는 증권사 잔고가 말하는 보유 수량에서 같은 종목 다른 보유분의 장부 몫을 뺀 만큼을 넘지 않는다(신선한 잔고 답이 수량을 말할 때만). 하나도 없으면 그 매도는 보류하고, 일부만 있으면 그만큼만 판다",
+      "kind": "wait",
+      "severity": "warn",
+      "family": "truth",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events",
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "broker",
+      "code": "BROKER_ACCOUNT_DEGRADED",
+      "ko": "증권사 계좌 상태 저하(실시간 주문 채널 끊김 · 채널 공백 뒤 행 대기 · 증권사 오류) — 표시만, 주문은 막지 않음",
+      "detail": "조회 낡음이 아닌 증권사 쪽 상태다. 원인은 그 증권사 상태 칸이 말한다. 신규 진입도 매도도 그대로 나가고 사전검사 통과 기록에 이 표시가 붙는다",
+      "kind": "record",
+      "severity": "warn",
+      "family": "truth",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
       "owner": "candidate",
       "code": "WATCH_BELOW_THRESHOLD",
       "ko": "점수가 진입 문턱 아래 — 관찰 목록에 남아 다음 트리거에 다시 점수",
@@ -32526,14 +32573,18 @@
       "distinct": null,
       "markets": [],
       "market_note": null,
-      "retired": null,
+      "retired": {
+        "since": "2026-10-25",
+        "by": null,
+        "why": "FIX-1025 C5(D6) — 전체 계획 적합은 거부가 아니라 기록(plan_fits_cash)만, 첫 매수는 남은 현금으로 살 수 있는 만큼 산다(정민님 O3), 옛 기록 읽기용"
+      },
       "legacy": false
     },
     {
       "owner": "gate",
       "code": "GATE_RANK_RESERVED",
-      "ko": "자본 순위 대기 — 순위가 더 높은 대기 후보들의 계획 금액(첫 매수와 추가매수)을 떼어 두면 현금이 모자람",
-      "detail": "순위는 카드 등급, 섹터 안 종합 점수(카드 점수 50 · 섹터 대비 3개월 상대강도 30 · 거래대금 20), 점수 순이다. 진입선 가까이에서 기다리는 위 후보만 계획 금액 전체(첫 매수와 계획된 추가매수, 정민님 2026-10-22)를 잡아 두고, 그 후보가 멀어지거나 끝나거나 진입하면 풀린다",
+      "ko": "자본 순위 대기 — 순위가 더 높은 대기 후보들의 첫 매수 금액을 떼어 두면 1주도 못 삼",
+      "detail": "순위는 카드 등급, 섹터 안 종합 점수(카드 점수 50 · 섹터 대비 3개월 상대강도 30 · 거래대금 20), 점수 순이다. 진입선 가까이에서 기다리는 위 후보만 첫 매수 금액을 잡아 두고(FIX-1025 C5 — 추가매수 다리는 1 ATR 안에 들어올 때만 예약), 그 후보가 멀어지거나 끝나거나 진입하면 풀린다. 1주 이상 남으면 살 수 있는 만큼 산다",
       "kind": "refuse",
       "severity": "info",
       "family": null,
@@ -34675,7 +34726,11 @@
       "distinct": null,
       "markets": [],
       "market_note": null,
-      "retired": null,
+      "retired": {
+        "since": "2026-10-25",
+        "by": null,
+        "why": "FIX-1025 H3 — 다리는 시나리오가 살아 있는 동안 장 마감에도 걸어 둠(정민님 O3), V2 다리는 무효선(X) 위에만 있어 단일가가 X 아래로 채우지 않음, 옛 기록 읽기용(이 사유로 거둔 다리는 재무장)"
+      },
       "legacy": true
     },
     {
@@ -44118,6 +44173,52 @@
     },
     {
       "owner": "pm",
+      "code": "PM_ADD_PULLBACK_LOW",
+      "ko": "추세 중 눌림 저점 확인 — 불타기 요청(손절을 눌림 저점 − 일봉 ATR 0.25 로 함께 올림)",
+      "detail": "FIX-1025 H6(정민님 O16 10-25): 일봉 EMA20 > EMA50 · 종가 > EMA50, 직전 추가(없으면 첫 체결) 뒤 고점에서 일봉 ATR 0.75 배 이상 눌린 저점이 확인(그 뒤 첫 양봉이 직전 봉 고가 위 마감, 또는 저점 봉이 E·돌파 기준선·EMA20 에서 아래꼬리 반등 양봉). 올린 손절에서 전체 lot 이 손실이 아니게(새 평단 ≤ 손절) 직전 다리 이하로 산다",
+      "kind": "decision",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "pm",
+      "code": "PM_PYRAMID_PULLBACK_STOP",
+      "ko": "눌림 저점 불타기와 함께 손절을 눌림 저점 − 일봉 ATR 0.25 로 올림 — 올리기만",
+      "detail": null,
+      "kind": "record",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "pm",
       "code": "NO_STOP_ACCUMULATE",
       "ko": "축적 보유분 — 손절 · 상향 사다리 없음",
       "detail": null,
@@ -44796,6 +44897,29 @@
       "owner": "pm",
       "code": "pyramid_near_upper_limit",
       "ko": "불타기 거절 — 상한가 5 % 이내(KR)",
+      "detail": null,
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "pm",
+      "code": "pyramid_trend_broken",
+      "ko": "불타기 거절 — 추세 유지 아님(일봉 EMA20 ≤ EMA50, 또는 종가 ≤ EMA50)",
       "detail": null,
       "kind": "refuse",
       "severity": "info",
@@ -48307,8 +48431,8 @@
     {
       "owner": "report",
       "code": "REPORT_BUDGET_EXHAUSTED",
-      "ko": "오늘 예산이 모자람",
-      "detail": null,
+      "ko": "AI 예산 한도에 닿음",
+      "detail": "요청당 $10 또는 이번 달 $200 한도(정민님 2026-10-25) — 세부에 남은 한도",
       "kind": "refuse",
       "severity": "notice",
       "family": null,
@@ -56101,6 +56225,29 @@
       "market_note": null,
       "retired": null,
       "legacy": true
+    },
+    {
+      "owner": "scenario",
+      "code": "SCENARIO_STOP_BEYOND_WEEKLY_RANGE",
+      "ko": "손절 자리가 주봉 변동폭 1.5 배보다 멀다 — 위험 대비 자리가 아니어서 진입하지 않음",
+      "detail": "손절은 진입 아래 가장 가까운 강한 일봉·주봉 지지대 하단 아래에 둔다. 그 거리가 주봉 평균 변동폭의 1.5 배를 넘으면 시나리오를 만들지 않는다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
     },
     {
       "owner": "scenario",

@@ -107,6 +107,7 @@ fn member(package: &VerifiedPackage, state: RuntimeState) -> ActiveMember {
 fn set(member: ActiveMember) -> ActiveSet {
     ActiveSet {
         revision: 1,
+        held: Default::default(),
         members: BTreeMap::from([(S04.to_string(), member)]),
     }
 }

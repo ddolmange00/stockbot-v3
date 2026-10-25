@@ -1999,6 +1999,35 @@ fn a_snapshot_whose_package_is_not_loaded_is_an_orphan() {
     assert_eq!(error.code(), "ORPHAN_LOT");
 }
 
+/// The parity package at a later version of the same strategy, its trail changed.
+static CANONICAL_NEXT: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(&substituted(
+        canonical_source(),
+        &[
+            ("version = \"1.0.0\"", "version = \"1.1.0\""),
+            ("trail_r = 1.0", "trail_r = 2.0"),
+        ],
+    ))
+});
+
+/// FIX-1025 C6(c) (owner 2026-10-25): a lot entered under one version of its strategy is
+/// managed on that version's rules after a restart that also loads a newer version of the
+/// strategy — the set holding the old one `NO_NEW` beside the new member (`ActiveSet::loaded`,
+/// what the runner's `restore_manage` hands management). It decides exactly what the runtime
+/// that loaded its version alone decides; with only the newer version it is an orphan.
+#[test]
+fn a_lot_keeps_its_own_version_when_a_newer_one_is_loaded_beside_it() {
+    let (mut alone, lot_a) = parity();
+    let (mut beside, lot_b) = parity();
+    beside.packages = vec![&*CANONICAL_NEXT, &*CANONICAL];
+    let a = script(&mut alone, &lot_a, true);
+    let b = script(&mut beside, &lot_b, true);
+    assert_eq!(a, b, "the lot decides on the version it entered under");
+    let snapshot = beside.manage.snapshot().expect("snapshot");
+    let error = ManageRuntime::restore([&*CANONICAL_NEXT], snapshot).expect_err("orphan");
+    assert_eq!(error.code(), "ORPHAN_LOT");
+}
+
 // ── 12. nothing is applied twice ────────────────────────────────────────────
 
 #[test]
@@ -4512,6 +4541,41 @@ fn a_frozen_lots_stop_sells_no_more_than_the_broker_holds() {
                         lot.position_id.clone(),
                         Cause::Rule(Rule::ProtectiveStop),
                         HoldReason::LotContradiction
+                    )],
+                    "{:?}",
+                    breach.outputs
+                );
+            }
+        }
+    }
+}
+
+/// FIX-1025 A10 (정민님 2026-10-25: the broker's holding is the answer): any lot's protective sell
+/// asks for no more than the broker holds of it (`AccountGates::sell_ceilings`, the runner's from
+/// the broker's holding less the pair's other lots) — 60 of the books' 100 — and one the broker
+/// holds none of is held `BROKER_HOLDING_SHORT`, never sent and never read as a capital action's.
+#[test]
+fn a_lots_stop_sells_no_more_than_the_broker_holds() {
+    for (broker, want) in [(60, Some(60)), (0, None)] {
+        let (mut h, lot) = parity();
+        let t = h.at(0, "10:00:00");
+        let lot_id = h.lot(&lot).lot_id().as_str().to_owned();
+        h.account().sell_ceilings.insert(lot_id, shares(broker));
+        let breach = h.mark(INSTRUMENT, t, 1_390);
+        match want {
+            Some(qty) => {
+                let (cause, plan) = only_plan(&breach);
+                assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+                assert_eq!(sell(&plan), (Purpose::ProtectiveExit, qty, None));
+            }
+            None => {
+                assert!(plans(&breach).is_empty(), "{:?}", breach.outputs);
+                assert_eq!(
+                    held(&breach),
+                    vec![(
+                        lot.position_id.clone(),
+                        Cause::Rule(Rule::ProtectiveStop),
+                        HoldReason::BrokerHoldingShort
                     )],
                     "{:?}",
                     breach.outputs
@@ -8084,6 +8148,7 @@ fn unresolved() -> ShareActions {
 /// The broker's answer for the pair: `state`, observed at `at`, holding `qty`.
 fn broker(state: &str, at: i64, qty: i64) -> BrokerTruthStamp {
     BrokerTruthStamp {
+        market_value: None,
         state: state.into(),
         observed_at_ns: at,
         valid_until_ns: at + 3_600 * NS,
@@ -9371,15 +9436,72 @@ fn a_strong_rejection_over_the_average_is_recorded_and_sells_nothing() {
     assert_eq!(zone.last.map(|last| last.lo), Some(price(1_560)));
 }
 
+/// The story run of `session` the M7 tests hand: growth `growth` % · surprise `surprise` % · no
+/// filing · no theme · `good` good and `bad` bad headlines.
+fn story_run(
+    session: NaiveDate,
+    (growth, surprise, good, bad): (f64, f64, f64, f64),
+) -> stock_features::sources::StoryRun {
+    stock_features::sources::StoryRun {
+        session,
+        columns: BTreeMap::from([
+            ("eg_oi_yoy_pct".to_owned(), Ok(growth)),
+            ("es_surprise_pct".to_owned(), Ok(surprise)),
+            ("cf_count".to_owned(), Ok(0.0)),
+            ("tl_themes".to_owned(), Ok(0.0)),
+            (
+                "ns_tone_rule".to_owned(),
+                Ok(stock_strategy::playbook::story::NEWS_TONE_RULE_CODE as f64),
+            ),
+            ("ns_good_3d".to_owned(), Ok(good)),
+            ("ns_bad_3d".to_owned(), Ok(bad)),
+        ]),
+    }
+}
+
+/// FIX-1025 H4(a) (lead 10-25): an undecided lot whose first grade is C is decided day, once
+/// (`PM_PROFILE_DECIDED`), and its leg not filled is withdrawn — a C entry enters once without
+/// the ladder — planned, so written off (`DISCARDED`); the shares filled stay.
+#[test]
+fn an_undecided_lot_decided_day_at_c_withdraws_its_ladder_legs() {
+    let (mut h, lot) = zone_lot(&[(1_460, 50)]);
+    let band = resistance(Some(WEAK_ZONE_MILLI));
+    h.bar_with(zone_bar(1, [1_512, 1_530, 1_510, 1_525], band));
+    // Every item known, every one at its floor: shrinking earnings, a miss, three bad headlines.
+    let friday = NaiveDate::from_ymd_opt(2026, 9, 18).expect("date");
+    h.stories.insert(
+        INSTRUMENT.to_owned(),
+        story_run(friday, (-50.0, -50.0, 0.0, 3.0)),
+    );
+    h.bar_with(zone_bar(2, [1_525, 1_532, 1_515, 1_520], band));
+    let facts = h.lot(&lot).memory().profile_facts();
+    let profile = &facts["profile"];
+    assert_eq!(profile["profile"], "DAY", "{profile}");
+    assert_eq!(profile["grade"], "C", "{profile}");
+    assert!(profile.get("legs_due").is_none(), "taken: {profile}");
+    let legs: Vec<_> = h
+        .state(&lot)
+        .ladder()
+        .rungs()
+        .iter()
+        .filter(|rung| rung.kind() == stock_position::RungKind::Ladder)
+        .map(|rung| rung.status())
+        .collect();
+    assert_eq!(legs, [stock_position::RungStatus::Discarded]);
+    assert_eq!(h.state(&lot).qty(), shares(100), "the shares filled stay");
+}
+
 /// G2 strategy audit M7 (lead 10-18): a playbook lot set ungraded (no story run handed:
 /// `STORY_NOT_SUPPLIED`) is undecided — managed swing, its ladder leg kept. The first story run
 /// that grades the stock B (the grade's own table: growth +10 % · surprise +20 % · no filing · no
 /// theme · three good headlines — S = 0.34 / 0.80 = 0.425) decides it day, once
 /// (`PM_PROFILE_DECIDED`), and the leg not filled is withdrawn — planned, so written off
-/// (`DISCARDED`); the shares filled stay and are managed as a day lot. A later run changes
-/// nothing but the grade (no second decision).
+/// (`DISCARDED`): this fixture's package pins the V1 ladder, so a B entry waives the ladder as
+/// before (FIX-1025 H4(a) keeps the B ladder only on the V2 pin). A later run changes nothing but
+/// the grade (no second decision); FIX-1025 H4(c): a later run that grades nothing (no item
+/// known) keeps the grade the profile was cut from — no cause written over it.
 #[test]
-fn an_undecided_lot_decided_day_withdraws_its_ladder_legs() {
+fn an_undecided_lot_decided_day_at_b_withdraws_its_legs_and_keeps_its_grade() {
     use stock_features::sources::StoryRun;
     let (mut h, lot) = zone_lot(&[(1_460, 50)]);
     let band = resistance(Some(WEAK_ZONE_MILLI));
@@ -9400,21 +9522,7 @@ fn an_undecided_lot_decided_day_withdraws_its_ladder_legs() {
     };
     assert_eq!(legs(&h), [stock_position::RungStatus::Planned]);
 
-    let run = |session: NaiveDate| StoryRun {
-        session,
-        columns: BTreeMap::from([
-            ("eg_oi_yoy_pct".to_owned(), Ok(10.0)),
-            ("es_surprise_pct".to_owned(), Ok(20.0)),
-            ("cf_count".to_owned(), Ok(0.0)),
-            ("tl_themes".to_owned(), Ok(0.0)),
-            (
-                "ns_tone_rule".to_owned(),
-                Ok(stock_strategy::playbook::story::NEWS_TONE_RULE_CODE as f64),
-            ),
-            ("ns_good_3d".to_owned(), Ok(3.0)),
-            ("ns_bad_3d".to_owned(), Ok(0.0)),
-        ]),
-    };
+    let run = |session: NaiveDate| story_run(session, (10.0, 20.0, 3.0, 0.0));
     // The session before day 0 (Monday 09-21): Friday 09-18.
     let friday = NaiveDate::from_ymd_opt(2026, 9, 18).expect("date");
     h.stories.insert(INSTRUMENT.to_owned(), run(friday));
@@ -9440,12 +9548,19 @@ fn an_undecided_lot_decided_day_withdraws_its_ladder_legs() {
     assert_eq!(legs(&h), [stock_position::RungStatus::Discarded]);
     assert_eq!(h.state(&lot).qty(), shares(100), "the shares filled stay");
 
-    // A newer run: a grade, no second decision.
+    // A newer run (Monday 09-21's, read on day 1) that grades nothing — no item known: no second
+    // decision, the grade B stays, no cause written over it.
     h.stories.insert(
         INSTRUMENT.to_owned(),
-        run(NaiveDate::from_ymd_opt(2026, 9, 21).expect("date")),
+        StoryRun {
+            session: NaiveDate::from_ymd_opt(2026, 9, 21).expect("date"),
+            columns: BTreeMap::new(),
+        },
     );
-    let later = h.bar_with(zone_bar(3, [1_520, 1_528, 1_512, 1_518], band));
+    let later = h.bar_with(BarSpec {
+        zone: Some(band),
+        ..BarSpec::at(1, 0, [1_520, 1_528, 1_512, 1_518])
+    });
     assert!(
         later.outputs.iter().all(|output| !matches!(
             output,
@@ -9454,6 +9569,15 @@ fn an_undecided_lot_decided_day_withdraws_its_ladder_legs() {
         "{:?}",
         later.outputs
     );
+    let facts = h.lot(&lot).memory().profile_facts();
+    let profile = &facts["profile"];
+    assert_eq!(
+        profile["story_session"], 20_260_921,
+        "the run was read: {profile}"
+    );
+    assert_eq!(profile["grade"], "B", "{profile}");
+    assert!(profile.get("grade_cause").is_none(), "{profile}");
+    assert_eq!(profile["profile"], "DAY", "{profile}");
 }
 
 impl Harness {

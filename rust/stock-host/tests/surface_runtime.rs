@@ -1549,6 +1549,12 @@ fn the_declared_paper_account_is_the_default_and_account_names_another() {
         .iter()
         .filter_map(|g| g["field"].as_str())
         .collect();
+    // FIX-1025 gaps sweep: the broker cells say why on themselves, not as a gaps list.
+    assert!(
+        data["broker"]["blank_reason"].is_string(),
+        "{}",
+        data["broker"]
+    );
     for field in [
         "broker_cash",
         "broker_cash_as_of",
@@ -1556,7 +1562,7 @@ fn the_declared_paper_account_is_the_default_and_account_names_another() {
         "unknown_orders",
         "reconcile_divergence",
     ] {
-        assert!(gap_fields.contains(&field), "{field} in {gap_fields:?}");
+        assert!(!gap_fields.contains(&field), "{field} in {gap_fields:?}");
     }
     let (data, _) =
         runtime::account_named(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();
@@ -1771,6 +1777,7 @@ fn paper_status(
                     sell_amount_today: None,
                     account_totals: std::collections::BTreeMap::new(),
                     holdings: Vec::new(),
+                    active_after: Vec::new(),
                 }),
                 reads: None,
             }
@@ -2851,4 +2858,40 @@ fn the_sell_slot_states_the_lots_stop_and_its_empty_slot() {
     );
     assert_eq!(blank::reasonless_nulls(&market), Vec::<String>::new());
     assert!(sell_slot::read(&fx.config, &ask(&[("market", "JP")]), NOW_US).is_err());
+}
+
+/// FIX-1025 C6(c): the system page lists an older version the revision holds `NO_NEW` beside its
+/// strategy's member (`deployment_held`), flagged held, as well as the member itself.
+#[test]
+fn a_held_version_is_listed_beside_its_member() {
+    let fx = fixture();
+    let conn = rusqlite::Connection::open(fx.world.dir.0.join("runtime.sqlite")).unwrap();
+    conn.pragma_update(None, "foreign_keys", false).unwrap();
+    conn.execute_batch(
+        "INSERT INTO active_pointer (id, revision) VALUES (1, 3);
+         INSERT INTO deployment_member (revision, strategy_id, package_id, runtime_state)
+           VALUES (3, 'S04', 'pkg-new', 'ACTIVE');
+         INSERT INTO deployment_held (revision, strategy_id, package_id) VALUES (3, 'S04', 'pkg-old');",
+    )
+    .unwrap();
+    drop(conn);
+    let read = RuntimeRead::poll(&fx.config, NOW_US);
+    let health = runtime::system(&read);
+    let packages = &health.data["packages"];
+    assert_eq!(packages["active_revision"], 3, "{packages}");
+    let members = packages["members"].as_array().unwrap();
+    let rows: Vec<(&str, &str, bool)> = members
+        .iter()
+        .map(|m| {
+            (
+                m["package_id"].as_str().unwrap(),
+                m["runtime_state"].as_str().unwrap(),
+                m["held"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![("pkg-new", "ACTIVE", false), ("pkg-old", "NO_NEW", true)]
+    );
 }

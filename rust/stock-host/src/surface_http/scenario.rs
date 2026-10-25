@@ -150,12 +150,14 @@ async fn scenario_route(
         SCENARIO_REQUEST,
         |store, pairs, now_us| {
             let (market, instrument) = request(last(pairs, "market"), last(pairs, "instrument"))?;
-            read(
+            let names = store.names();
+            prepared_read(
+                store.instrument().root(),
                 store.runtime_config(),
-                &store.names(),
+                &names,
                 market,
                 &instrument,
-                now_us.saturating_mul(1_000),
+                now_us,
             )
         },
     )
@@ -709,6 +711,46 @@ fn price_basis_blank(key: &str, known: Option<i64>) -> Value {
 }
 
 // ── request ──────────────────────────────────────────────────────────────────
+
+/// `ui.scenario_request.v1` of `instrument` as the route serves it (FIX-1025 E12, `prepared`):
+/// computed now on the runner's candidate when the runner holds one, else the premarket batch's
+/// answer, else `NOT_READY` with why.
+pub fn prepared_read(
+    root: &std::path::Path,
+    config: &RuntimeConfig,
+    names: &super::briefing::NameIndex,
+    market: MarketId,
+    instrument: &str,
+    now_us: i64,
+) -> Answer {
+    let inst = super::analysis::Instrument {
+        market: market.code(),
+        symbol: instrument.to_string(),
+    };
+    let identity = identity(config, names, market, instrument);
+    super::prepared::serve(
+        root,
+        &inst,
+        super::prepared::Kind::Scenario,
+        super::prepared::runner_holds(config, names, &inst, now_us),
+        || identity.clone(),
+        || {
+            read(
+                config,
+                names,
+                market,
+                instrument,
+                now_us.saturating_mul(1_000),
+            )
+        },
+        |code, reason| {
+            let mut head = identity.clone();
+            head.insert("status".into(), json!("NOT_READY"));
+            head.insert("verdict".into(), json!({"code": code, "reason": reason}));
+            Value::Object(head)
+        },
+    )
+}
 
 /// `ui.scenario_request.v1` for one instrument at `now_ns`.
 pub fn read(

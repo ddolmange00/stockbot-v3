@@ -1170,6 +1170,17 @@ pub const X_MODEL_SCENARIO_FACTORIES: [&str; 3] = [
 /// (`Σ qᵢ (pᵢ − H) ≤ 1R`); no placeable leg = one 1R entry.
 pub const X_MODEL_TRANCHE: &str = "SWING_INVALIDATION_LADDER_V1";
 
+/// The §4-1 ladder of FIX-1025 H2 (정민님 2026-10-25, lead 10-25): the starter at `E` weighed 2 and
+/// up to two legs in `[X, E)` weighed 1 each, every leg at least 0.75 D1 ATR under the tranche
+/// above (a support there, else 1.0 and 2.0 ATR under `E`, held at `X`), a leg that does not fit
+/// folding its weight into the starter; no main entry above `E`
+/// (`stock_strategy::swing_ladder::plan_entry_half`).
+pub const X_MODEL_TRANCHE_V2: &str = "SWING_INVALIDATION_LADDER_V2";
+
+/// The §4-1 tranche policies a `SWING_PM_V3`…`V6` package may pin — one of them
+/// (`policy_params`, "Compatibility").
+pub const X_MODEL_TRANCHES: [&str; 2] = [X_MODEL_TRANCHE, X_MODEL_TRANCHE_V2];
+
 /// The §4-1 loss definition: 1R is lost at the hard stop `H`, measured from the
 /// planned average of every tranche (`planned avg − H`).
 pub const X_MODEL_LOSS_DEFINITION: &str = "INVALIDATION_HARD_STOP_V1";
@@ -1584,6 +1595,13 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //           stock-host composition/plan.rs, manage.rs
         //   tier A (PLAN STR-27).
         leaf(X_MODEL_TRANCHE, PolicyKind::Tranche, Tier::A),
+        // §4-1 사다리 V2 (FIX-1025 H2, 정민님 2026-10-25 "분할 개념이 없다"): the starter 2, legs
+        // 1 · 1 in [X, E) clear of the tranche above by 0.75 D1 ATR (support, else 1.0 · 2.0 ATR
+        // held at X; a leg that does not fit folds into the starter), no main above E.
+        //   canon:  STRATEGY.md §4-1 · plan/FIX-1025.md H2
+        //   rust:   stock_strategy::swing_ladder (LadderGeometry::V2), stock-host composition/plan.rs
+        //   tier A.
+        leaf(X_MODEL_TRANCHE_V2, PolicyKind::Tranche, Tier::A),
         // §4-1 1R = planned average − H.
         //   canon:  STRATEGY.md §4-1 (H "사이징 분모(1R) = 계획 평단 − H")
         //   tier A (PLAN STR-27).

@@ -174,15 +174,32 @@
 
 전략 추가 3스텝(카탈로그 1행·StrategySpec 1행·firewall 핀 same-commit) [코드]. 새 엔진은 격리 운영으로 표본 ≥ 30 후 승급(Mark Douglas 메커닉 원칙, aibrain).
 
-### 3-3. 후보 등급 A/B/C (전 소스 공통)
+### 3-3. 후보 등급 A/B/C/D — 셋업이 중요하게 보는 지표 + 종목 자체 등급 (정민님 O4 2026-10-25)
 
-> **2026-10-18 정정 — 지금 Rust 러너의 등급은 이 절 아래 문단의 경로가 아니다.** 플레이북 카드 하나(`stock_strategy::playbook::score`, playbook_score.2026-10-18.9)가 결합 점수 C(§3-1 10-18 항)로 A ≥ 0.75 · B ≥ 0.55 · C ≥ 0.35 · D 그 밖 [U]을 매기고, **D 는 진입하지 않는다**(진입 문턱 = C 기준 0.35, 관찰 목록에 남음 — STR-32 §0-2, 정민님 10-13). 크기는 위험 예산 × 등급 한 칸(§5-3 결정 변경 항). 아래의 `candidate_grade`·conviction 6축·등급 배수 체인은 레거시 Python(`stockbot/`) 경로의 기록이다. 종목 등급 S · A · B · C(관리 프로필용, §7-1 보정)는 스토리 점수 S 에 같은 컷(S ≥ 0.75 · A ≥ 0.55 · B ≥ 0.35 · C 그 밖)을 쓴다 [코드 `playbook::profile::STOCK_GRADE_CUTS_PPM`].
+정민님 2026-10-25: "등급은 그 셋업이 중요하게 보는 지표 + 종목 자체 등급". 카드 하나(`stock_strategy::playbook::score`)가 셋업의 핵심 지표 점수 `P` 와 종목 자체 점수 `S` 를 섞어 결합 점수 `C = w·S + (1 − w)·P` 를 내고(`S` 가 효력 = 그 커버리지 ≥ 0.5 이고 점수가 있을 때, 아니면 `C = P`), `C` 하나가 등급·위험 칸·진입 문턱·자본 순서를 정한다. 아래 표는 FIX-1025 C6(d) 새 버전 패키지가 핀한 `PLAYBOOK_SCORE_V2`(규칙 `playbook_score.2026-10-25.10`, 스토리 `STORY_RULE_V2`)다.
 
-**채점은 스캔 방식마다 다르다**(대표님 2026-09-15). 셋업이 자기 채점 규칙(축·가중·생산자 부재)을 선언하고 채점기 1개가 그것을 읽어 **플레이북 점수 0~100 + 근거 분해**를 낸다 [코드 **STR-17 완료** 2026-09-15: `strategy_spec.StrategySpec.score_axes` 선언(스윙 7행 전수·import-time 가드) → `ranking/playbook_score.score_playbook` 단일 채점기 → 후보 파일 `playbook_score`·`score_breakdown`. 축 = 돌파(베이스 형상·돌파레벨 유의성·근접·RVOL·추세성숙·주도력·매물여유·섹터RS) / 눌림(지지상태·지지두께·근접·되돌림깊이·거래량수축·추세·주도력) / 반전(과매도밴드·반전확정·지지) / 갭(갭리클레임) / 이벤트(촉매신선도·뉴스급증). 임계·정규화 상수는 전부 기존 코드값 재사용, **가중은 등가중 [U]** → 재교정 = PLAN MEA-12. 생산자 부재 축(`premarket_range`)은 스펙이 `absent` 로 선언해 분모에서 제외하고 결측 축은 `absent_data` 로 제외 — 0 강등 금지]. 종전 전 전략 공통 `context_score` 는 정렬키의 **보조축**으로 내려갔고 family 8축(항상 0.0·소비자 0)은 **삭제**됐다 [코드].
+| 셋업(플레이북) · 패키지 | 핵심 지표 `P` — 지표끼리 등가중 [U], 한 지표의 여러 행은 그 몫을 똑같이 나눔 | 스토리 가중 `w` [U] |
+|---|---|---|
+| **PB-BRK** 베이스 돌파(VCP 포함) · S04 1.9.0 · S13 1.1.0(E5) | 7 지표 × 1/7: 거래량(시간대 RVOL — 1.5–5 배가 만점, 10 배에서 0.3, 과열 감점) · 베이스 질(수축 횟수 · 마지막 수축 폭 · 거래량 마름) · 상대강도(3 개월 시장 대비 · 52 주 고점 근접) · 피벗 거리(3 % → 0) · 섹터 강도(섹터 RS) · 추세 질(TF 정렬 · 주봉 HH/HL) · 저항 여유(다음 저항까지 R 1 → 3) | 0.35 |
+| **PB-BRK-PB** 돌파 뒤 눌림 · **PB-RET** 되시험(같은 표) · S04 돌파 확정 뒤 · S04R 1.4.0 | 6 지표 × 1/6: 눌림 깊이(ATR 2.5 → 0.5 · 돌파 저점 지킴) · 돌파 거래량(1.4 → 2.0 배) · 상대강도(시장 · 섹터 대비) · 섹터 강도 · 눌림 거래량 마름(1.0 → 0.4) · 되찾기 강도(M5, ATR) | 0.35 |
+| **PB-PULL** 지지 눌림(사다리) · S03S · S06 · S09 1.5.0 · S12 1.2.0 | 6 지표 × 1/6: 지지대 세기(근거 수 · TF 수 · E 지지 유지) · 추세 질(D1 HH/HL · TF 정렬(눌림 자리가 정점) · 주봉 HH/HL · SMA50 기울기) · 눌림 거래량 마름 · 상대강도(3 개월 시장 대비 · 52 주 고점 근접) · 무소식 창(스토리가 효력이면 `S` 의 악재 없음으로 세고 `P` 에서 빠짐 — 한 신호 한 곳) · 저항 여유 | 0.30 |
+| **PB-REV** 반전 · S10 1.4.0(E1) · S14 1.1.0(F4) | 4 지표 × 1/4: 투매 거래량(1.5 → 4 배) · 되찾기 강도(M5) · 지지대 세기(근거 수 · TF 수) · 무소식 창 | 0.45 |
+| **PB-MOM** 장중 모멘텀 · S11 1.2.0 | 5 지표 × 1/5: 촉매(오늘) · 시간대 RVOL · VWAP 위치(σ) · 섹터 주도 순위 · 섹터 열기(오늘 섹터 수익 · 급등 수) | 0.35 |
+| **PB-EVT** 이벤트 · S07 1.3.0 · S08 1.3.0 | 표 = 3 지표 × 1/3: 촉매 신선도(오늘) · 이벤트 날 거래량(시간대 RVOL) · 갭 유지(VWAP 위치) — 뉴스 건수 급증 하나로는 아무것도 정하지 않는다(정민님 10-18 ②, 생산자도 없음). **단 S07 · S08 은 공장 V1(`SETUP_SCENARIO_FACTORY_V1`)이라 점수 표를 핀할 수 없고(컴파일러 `PolicyIncompatible`) 카드가 없다 — 등급 관문 밖, 기본 위험(B 칸)으로 진입** | 0.50 |
 
-결정론 `candidate_grade` 커널 [코드]: screener hit 수·candidate_types 수·support_zone_count·섹터 RS + **플레이북 점수 5축**(STR-17 — 점수 ≥ 컷이면 적중, 컷은 기존 B 컷 비율 2/4 = 50.0 [U]·env `CANDIDATE_GRADE_PLAYBOOK_SCORE_MIN`). 실측 2026-09-04 KR 219 = A 13 / B 54 / C 152(4축 시점). US 는 screener/support 축 부재로 A 도달 구조적 불가 [코드] → US 등급 축 보강은 S2 통합에서. 등급은 사이징 배수(§6)와 intent 강등(C1b: A 무변경·B IMMEDIATE→QUEUE·C 0.5×+IMMEDIATE 금지) [코드]에만 쓴다.
+| 공통 칸 | 값 | 코드 |
+|---|---|---|
+| 종목 자체 점수 `S`(모든 셋업 같음) | 4 축 × 1/4: 이익 성장 · 품질(각 1/8) · 실적 서프라이즈 · 스마트머니(상승/하락 거래량 · 큰손 순매수, 각 1/8) · 촉매 · 악재 없음(각 1/8) | `story.rs` `StoryContext::Stock`, `stock_story` |
+| 모르는 행 | 0 도 정상도 아님 — 분모에서 빠지고 커버리지(`coverage_ppm`)로 드러남. 커버리지 0.5 미만은 `coverage_low` 기록(등급을 바꾸지 않음), 아는 행이 하나도 없으면 점수 없음 → `SCORE_COVERAGE_LOW` 로 진입 거부 | `ScoreCard::scored` |
+| 등급 컷 | `C` 기준 A ≥ 0.75 · B ≥ 0.55 · C ≥ 0.35 · D 그 밖 [U] | `score.rs` |
+| 진입 | **A · B 만**(설정 `[runner] entry_grades`, 기본 A,B). C · D 카드는 관문 `g19c4` `GATE_GRADE_NOT_ADMITTED`, 공장 V2 패키지의 카드 없는 초안(표 없는 플레이북)은 `g19c5` `GATE_GRADE_UNGRADED` — 관찰 목록에는 남는다. 같은 집합을 주차 · 순위 보류(C3)와 시작 매수(`size_starter`)도 읽는다 | `strategies/judge/gate.toml`, `plan.rs` `ungraded` |
+| 크기 | 위험 예산 × 등급 한 칸: A 1.25 · B 1.00(C 0.75 · D 0.50 은 진입하지 않으니 기록만) — 크기에 닿는 길은 이 칸 하나(다른 곱수 없음) | `ScoreCard::apply_tier`, `TIER_A_PPM` |
+| 관리 프로필의 종목 등급 S/A/B/C | 별도 표(`GRADE`: 이익 성장 · 서프라이즈 · 촉매 · 테마 · 수급 · 뉴스)에 같은 컷(S ≥ 0.75 · A ≥ 0.55 · B ≥ 0.35) — 단타/스윙 프로필과 V2 핀의 B 등급 사다리(H4(a))가 읽는다 | `playbook::profile::STOCK_GRADE_CUTS_PPM` |
+| 가중 재교정 | 모든 가중 · 앵커 · `w` 는 [U] 사전등록 — A · B 기록이 플레이북마다 n ≥ 100 쌓이면 Shadow 전진 성과로 다시 정한다(바꾸면 새 규칙 · 새 패키지 버전) | §11 |
 
-진입 시점의 **확신(conviction) 등급**은 별도 **6축** 결정론 점수다 [코드 conviction.py]: confluence(+1: 지지존 ≥ 2) · rvol(+1: CONFIRMED 밴드) · trend(±1) · sector(±1) · extension(+1: 트리거 대비 ≤ 1.0% / −1: > 2.5%) · **playbook(+1: 플레이북 점수 ≥ 같은 컷 — STR-17)** → score ≥ 3 = A(risk_mult 1.5) · ≥ 1 = B(1.0) · 그 외 C(0.5). 플레이북 점수가 사이징에 닿는 경로는 **이 등급 하나**다(별도 곱수 금지 = 이중 계상 차단). **C 도 차단이 아니라 사이즈 tier**(표본 계속 생산). 시장 레짐은 여기 넣지 않는다(§3-4 곱수와 이중 계상 금지).
+이전 버전 패키지(점수 핀 없음 — 보유 lot 과 그 판으로 연 후보)는 동결된 `PLAYBOOK_SCORE_V1`(규칙 `playbook_score.2026-10-18.9`: 플레이북 × 레짐 5 × (1 + 4) 문헌 사전 가중표, `S` = 플레이북 계열 스토리)로 그대로 채점된다 — 지문이 저장값과 같다(`fingerprint.rs` 가 패키지가 핀한 표에서 규칙 토큰을 읽음, 시험 `golden_package_fingerprints`). 레거시 Python(`stockbot/`) 경로의 `candidate_grade` · conviction 6 축 · 등급 배수 체인은 Rust 러너가 읽지 않는다 — 그 기록은 이 절의 2026-10-25 이전 판(git 이력).
+
+[코드 `rust/stock-strategy/src/playbook/score.rs` `ScoreTables::V2` · `BRK_V2` · `BRK_PB_V2` · `PULL_V2` · `REV_V2` · `MOM_V2` · `EVT_V2` · `TableV2::w_story_ppm` · `score_combined` · `MOVED_ROWS`, `story.rs` `STOCK`, `registry/policy.rs` `PLAYBOOK_SCORE_V2` · 패키지 `[scenario] score_policy_ref`, 시험 `golden_setup_packages` `the_fix_1025_versions_pin_the_v2_ladder_and_its_stop`]
 
 ### 3-4. 레짐 — 필터가 아니라 스케일러
 
@@ -430,7 +447,24 @@ Discovery 3축 = `STRUCTURAL / QUALITY / ANOMALY`. Anomaly Radar(가격·거래�
 - **보정 10-18 — 플레이북 lot 의 관리 = 단타·스윙 두 프로필**(정민님 2026-10-18 '익절·관리 = 셋업 × 종목 등급별 두 프로필 + 강한 저항대 판단'; 설계·구현 = `plan/impl/FLOW-1018.md` §1-7 '구현 10-18 — 프로필', 위 사다리는 V4 lot 의 것): 셋업 계열 × 종목 등급(스토리 점수 S·A·B·C, 등급 없음 = 스윙)으로 프로필을 정함. 단타 = 빠른 본절(장중 확정 저점 ≥ 평단 + 비용, 장중 급등 2 ATR) · TP1 에서 로트 전체 손절을 TP1 − 0.3·ATR · 그 뒤 15분봉 확정 저점 트레일 · 급등 3분의 1 익절 · 불타기 없음. 스윙 = 지지 확인 본절만 · TP1 guard(절반) · TP1·진짜 본절 뒤 일봉 높은 저점 − 0.3 ATR 트레일 · 일봉 과열 조임(단계 3) · 불타기 가드. 두 프로필 모두 TP1·TP2 포함 위의 강한 띠(강도 ≥ 4.159)를 완료봉으로 판단(돌파 = 띠 위 종가 + 실측 CVD 또는 거래량 · 거부 = 띠 아래 복귀 또는 긴 윗꼬리 + CVD 약화 또는 거래량 감소 · 애매): 단타 거부 = 전량 익절, 스윙 돌파 = 손절을 띠 바로 아래로 · 거부 = 전량 익절 + 재매수 대기 5거래일 · 애매 = 절반 익절. TP2 자동 절반 매도 없음. 이 보정 아래의 '고정 익절(분할 매도) 없음'은 '보유 시간·고정 비율 익절 없음'으로 읽는다 — 익절은 강한 띠의 판단·TP1 선·트레일이 낸다(§7 원칙·§7-1d 문구 = 10-18 T1.10 에서 정리). [코드 프로필 `rust/stock-strategy/src/playbook/profile.rs:474` `TradeProfile` · 급등 2 ATR · 3분의 1 `profile.rs:93`·`:96` · 스윙 트레일 쿠션 `:126` · 긴 윗꼬리 · 거래량 앞 20봉 · 최소 5봉 `:130`·`:133`·`:137` · CVD 는 매수·매도 주도 체결이 봉 거래량의 50 % 이상을 덮을 때만 실측으로 읽고 아니면 거래량으로 확인 `:141` · 재매수 대기 5거래일 `:144` · 띠 판정(돌파 · 거부 · 애매) `profile.rs:709` `judge_band` · 띠 강도 문턱 `rust/stock-host/src/composition/manage.rs:7373` · TP1 선 = TP1 − 0.3·D `rust/stock-strategy/src/playbook/tp1.rs:43` · 리듀서 guard `rust/stock-position/src/event.rs:404`·`:418` · exit 행 `x3g`(guard 손절 매도) · `x11`·`x11r`(띠 거부 전량 — `x11r` = 거부로 정한 상태에서 다시 판다) · `x12`(애매 절반) · `x13`(급등 3분의 1) · PM_RULE `rust/stock-strategy/src/playbook/pm.rs:107` playbook-pm.2026-10-19.1]. **사람의 취소**(리드 결정 10-18, 2026-10-19 보강): 사람이 시스템 익절 매도(TP1 선 · 띠 거부 · 애매 절반 · 급등 3분의 1)나 악재 1/3 축소(10-19)를 취소하면 그 세션 동안 그 매도들을 다시 내지 않는다 — 손절·보호 매도는 그대로, 다음 세션 다시 판단 [코드 `rust/stock-host/src/composition/manage/profile.rs:189` `person_holds` · exit 행 조건 `NOT person_take_profit_held`]. 증권사(HTS)에서 직접 한 취소는 취소 사실만으로 판단한다 — 런타임이 요청하지 않은 세션 완료 전 취소 = 사람의 취소, 프로필 메모리 유무와 무관(10-19) [코드 `manage.rs:10515` `broker_side_cancel`]; 세션 보류를 적어 둘 프로필 메모리가 없는 lot 은 `PM_PERSON_CANCELLED_SALE` 기록만 남기고 그 몫을 다시 내지 않는다 [코드 `manage.rs:10556`].
 - **보정 10-18 — 플레이북 lot 의 본절**(FLOW §1-6): 위 단계 1(장중 본절)·1′(MFE 1.5R 폴백 본절)은 V4 lot 의 것이다. 플레이북 lot 은 'MFE 1R → 본절'을 지우고 **지지 확인 본절**(진입 뒤 지킬 존을 M5 종가가 되찾으면 손절을 존 하단 − 쿠션으로 올린다 — 그 값이 평단 + 시장 왕복 비용(KR 30 · US 60 bp, 2026-10-19 — 그 전 = 패키지 키 30 bp 하나) 이상이면 진짜 본절 `b1s_true`, 아래면 구조 올림 `b1s_struct`; 되찾기 전에 존 아래 M5 종가면 그 존은 실패로 은퇴 `b1f`) [코드 pm 행 `b1s_true`·`b1s_struct`·`b1f`(pm.toml:90·98·109) · 비용 `rust/stock-strategy/src/playbook/pm.rs:116` `round_trip_cost_bps` · 지킬 존 `rust/stock-host/src/composition/manage.rs:7586` `observe_protected_zone` · M5 되찾기 `rust/stock-features/src/families/zone.rs:196`]을 쓰며, EMA21 전환·15분봉 트레일은 진짜 본절 뒤에 시작한다(PB-MOM 제외). 단타 프로필은 여기에 빠른 본절(장중 확정 저점 ≥ 평단 + 비용, 급등 2 ATR)을 더한다(위 보정).
 
-### 7-1b. 불타기 (구조 확인 뒤에만)
+### 7-1b. 불타기 — 추세 중 눌림 저점이 확인될 때 (정민님 O16 2026-10-25)
+
+정민님 2026-10-25 05시: "불타기는 추세 파악하고 끝에서 불타는게 아니라 추세 유지될 거 같고 약간 눌림이 발생했고 그 눌림이 저점 같을 때 확인되면 불타기 … 최대한 수익금 반납하지 않도록". `SWING_INVALIDATION_LADDER_V2` 다리 핀 패키지(FIX-1025 C6(d) 새 버전)의 불타기는 아래 하나다(pm 행 `b5_pb`). 그 핀이 없는 이전 버전(보유 lot 포함)은 진입 때 고정된 의미 그대로 아래 'V1 핀' 표를 따른다.
+
+| 규칙 | 값 | 트레이더 의도 |
+|---|---|---|
+| 추세 유지 | 일봉 EMA20 > EMA50 이고 마지막 확정 일봉 종가 > EMA50 | 추세의 끝이 아니라 이어지는 중에만 키운다 |
+| 눌림 | 직전 추가(없으면 첫 체결) 뒤 확정 일봉의 최고 고가에서, 그 뒤 최저 저가까지 일봉 ATR14 × 0.75 이상 되돌림 | '약간의 눌림'을 숫자로 — 변동성에 맞춘 깊이 |
+| 눌림 저점 확인 | 최신 확정 일봉에서 한 번: 저점 뒤 첫 양봉(종가 > 시가)이 직전 봉 고가 위 마감, 또는 저점 봉 자체가 진입선 `E`·돌파 기준선·EMA20 을 찍고 그 위로 마감한 아래꼬리 반등 양봉(아래꼬리 ≥ 봉 범위의 절반) | 저점이 잡힌 걸 본 뒤에 산다 — 떨어지는 칼 아님 |
+| 손절선 | 추가와 함께 max(현재 손절, 눌림 저점 − ⌊일봉 ATR × 0.25⌋)(호가 단위 아래로) — 올리기만, 같은 봉에서 추가 판단은 올린 손절로 다시 한다 | 눌림 저점이 깨지면 나온다 |
+| 수익 반납 방지 | 그 손절에서 전체 lot 이 손실이 아니어야 함 — 새 평단 ≤ 손절(평단 상한 `average_cap`). 그래서 손절 ≥ 평단(이익 중)이 함께 성립 | 추가해도 지금까지의 이익을 잠근 채 키운다 |
+| 크기 | 그 조건을 만족하는 최대 수량, 직전 다리(첫 추가 = 추가 전 보유 전량) × `pyramid_size_ratio` 이하 — 0.5(`SWING_PM_V4` 문법 상한 = 리듀서의 '직전 다리 절반' 불변식) | 조건이 허락하는 만큼 크게, 직전 다리의 절반까지 |
+| 횟수 · 그 밖 | 플레이북 변형의 최대 3회 · KR 상한가 5 % 이내 아님 · 스윙 프로필만(단타 = 불타기 없음) · 사람 lot 아님 | — |
+| 없앤 조건 | TP1 뒤 · 직전 고점 돌파 · 과열 · 손절 위 여유 1 ATR · 거래량 | "끝에서 불타는 게 아님" — 돌파 추격·TP1 대기를 뺀다 |
+
+[코드 pm 행 `b5_pb`(`strategies/judge/pm.toml`, pm.2026-10-25.2) · 존 추가 `a2b`·`a2r` 와 `b5_pull`·`b5_held_brk`·`b5_mom`·`b5_brk` 는 `pyramid_rule_v1` 로 V1 핀 lot 만 · 피처 `pullback_low_d1`·`pullback_low_confirmed`·`ema50_d1`(`rust/stock-features/src/families/held.rs` `d1_pullback`, 깊이 `PULLBACK_DEPTH_ATR_PPM`) · 손절 레벨 `pyramid_pullback_stop`(`rust/stock-host/src/composition/manage/judge/levels.rs`, `PYRAMID_PULLBACK_STOP_ATR_PPM` `rust/stock-strategy/src/playbook/pm.rs`) · 평단 상한 검사 `pullback_stop_keeps_average`·`pullback_add_sized`(`manage/judge/lot.rs`) · 눌림 기준 시각 = `ManageMemory::last_add_ns`(추가가 나간 시각) 없으면 첫 체결 · 기록 `PM_ADD_PULLBACK_LOW`·`PM_PYRAMID_PULLBACK_STOP`·거절 `pyramid_trend_broken`]
+
+**V1 핀(이전 버전 패키지)의 불타기** — 진입 때 고정된 의미, 바꾸지 않는다:
 
 | 규칙 | 값 | 트레이더 의도 |
 |---|---|---|
@@ -682,13 +716,15 @@ TP1(+1R 분할 매도)·TP2(+3R 잔량 분할 매도)(**결정 변경 2026-10-18
 |---|---|---|---|
 | 잡주 하드 거르개 J1–J8 (KR · US) | §2 | `rust/stock-analysis/src/junk.rs:63`·`:90`–`:119` · `selection.rs:539` · `rust/stock-host/src/composition/junk_filter.rs:319` · gate `g12j` · 동전주 기록만 `junk_filter.rs:353` | 10-13 '거르개는 기록만'의 예외 = 1차 필터(정민님 10-18 #1), J8 동전주 = 기록만(G2 L7 10-18) |
 | 스토리 · 결합 점수 C = w·S + (1 − w)·P · 목록 | §3-1 · §3-3 | `rust/stock-strategy/src/playbook/story.rs:49`·`:53`·`:68`·`:245` · `score.rs:97`–`:113`·`:1633` · `rust/stock-host/src/composition/candidate_lists.rs:129`·`:507` | 10-13 곱수 → 등급 한 칸 · D 진입 없음(10-13) → 점수 = C(10-18 #3), 뉴스 = 어조(10-18 ②) |
+| 셋업별 핵심 지표 표 V2 · 종목 자체 점수 S · A·B 만 진입 | §3-3 | `rust/stock-strategy/src/playbook/score.rs` `ScoreTables::V2`·`table_v2` · `story.rs` `STOCK`·`stock_story` · `registry/policy.rs` `PLAYBOOK_SCORE_V2` · 패키지 `[scenario] score_policy_ref`(C6(d) 새 버전, 공장 V1 S07 · S08 제외) · gate `g19c4`·`g19c5` · `plan.rs` `EntryGrades` | 10-13 플레이북 × 레짐 문헌 가중표(규칙 .9, 이전 버전 패키지에 동결) → 10-25 셋업별 등가중 [U] 표 하나 + 종목 자체 S(정민님 O4), 진입 A · B 만 |
 | 셋업 유형 위험 표 · 섹터 역할 | §4-1 ① · §5-3 · §6 | `rust/stock-host/src/composition/plan.rs:504`·`:551` · `rust/stock-host/src/composition/plan/role.rs:23` · `plan.rs:2163` · 12판 `risk_budget_policy_ref` | 10-12 사다리 L = NAV 4 % × 등급 → 유형 표(10-18 #4′), 패키지 선언 10-19(V6 회차) |
 | V6 패키지 회차 · US 사다리(금액 비 — 플래너 2:1:1, 10-25) | §3-2b · §4-1 ② | `rust/stock-strategy/src/policy_params.rs:202` · `strategies/packages/S03S_SWING_PULLBACK_BUY/1.3.0/strategy.toml:200`·`:227`·`:228` · S12–S14 1.0.0 | 10-12 리드 결정 7 '미장은 국장 뒤' → 10-14 parity · 10-19 `["KR", "US"]` |
 | T4 진입 보류 = 모든 T4 쌍 | §4-1 ④ | `rust/stock-host/src/composition/scan/entry.rs:342` · `rust/stock-data/src/structure/setup_entry.rs:80`·`:88` · ladder `l3` | 10-12 v1.15-b C3 만 → 10-19 V6 판 전 T4 쌍, 창 = 시간, 걸린 단일 진입은 거둠 |
 | 악재 1/3 축소 · 흡수 반등 추가 | §7-1c · §7-1b | exit `x1r` · `rust/stock-host/src/composition/manage/judge/disclosure.rs:213` · pm `b7_absorb` · `rust/stock-position/src/event.rs:348` · 되돌림 `manage.rs:10445` | 10-06 ⑤ 전량만 → 그 밖 악재 1/3(10-18 #5), 사람 취소 = 다시 안 냄 · 못 판 몫 = 대기 뒤 다시(10-19) |
 | 지지 확인 본절 | §7-1 보정 | pm `b1s_true`·`b1s_struct`·`b1f` · `manage.rs:7586` · `rust/stock-features/src/families/zone.rs:196` · `rust/stock-strategy/src/playbook/pm.rs:116` | 10-06 1′ MFE 1.5R 폴백 본절(V4 lot 그대로) → 플레이북 lot 지지 확인(10-18), 비용 KR 30 · US 60 bp(10-19) |
 | 단타 · 스윙 두 프로필 · TP1 선 · 강한 띠(돌파 · 거부 · 애매, CVD 실측만) · 재매수 대기 5거래일 | §7 원칙 · §7-1 보정 · §7-1d | `rust/stock-strategy/src/playbook/profile.rs:474`·`:93`–`:144`·`:709` · `tp1.rs:43` · `manage.rs:7373` · exit `x3g`·`x11`·`x11r`·`x12`·`x13` · PM_RULE `pm.rs:107` | 10-06 '고정 익절 없음' · TP1/TP2 폐지 → 플레이북 lot 의 TP1 선 · 띠 판단 익절(10-18), 보유 시간 · 고정 비율 익절은 그대로 없음 |
-| 보유 중 셋업 신호 | §7-1b | pm `b5_held_brk` · `manage.rs:7324` · gate `g12a` | 10-18(FLOW §1-8) — 새 진입 아님, 같은 불타기 가드 |
+| 보유 중 셋업 신호 | §7-1b | pm `b5_held_brk` · `manage.rs:7324` · gate `g12a` | 10-18(FLOW §1-8) — 새 진입 아님, 같은 불타기 가드 · 10-25 V1 핀 lot 만(`pyramid_rule_v1`) |
+| 눌림 저점 불타기(V2 핀) | §7-1b | pm `b5_pb` · `rust/stock-features/src/families/held.rs` `d1_pullback` · `manage/judge/levels.rs` `pyramid_pullback_stop` · `manage/judge/lot.rs` `pullback_stop_keeps_average` | 10-25 정민님 O16(FIX-1025 H6) — TP1 뒤 · 고점 돌파 조건 삭제, 추세 유지 · ATR 0.75 눌림 · 저점 확인 · 손절 = 저점 − 0.25 ATR · 새 평단 ≤ 손절 |
 | 사람의 취소(ORDER_CANCEL · HTS) | §7-1 보정 · §7-1c | `rust/stock-host/src/composition/manage/profile.rs:189` · `manage.rs:10515`·`:10556` | 리드 결정 10-18(그 세션 익절 보류) · 10-19 HTS 판단 = 취소 사실만, 프로필 없는 lot = `PM_PERSON_CANCELLED_SALE` |
 | 동결 lot 보호 매도 · 체결 0 보호 매도 · 결정 오류 | §14 | gate `g1`·`g7c` · `runner.rs:16529` · `manage.rs:8680`·`:10082`·`:10567`·`:9851` | G3 8차 A-1 · safety 재확인(리드 10-19) — 이전 = 동결 lot 의 모든 판단 보류 |
 

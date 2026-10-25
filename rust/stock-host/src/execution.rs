@@ -900,7 +900,9 @@ pub struct BrokerCashObservation {
 /// admits an account's new risk (D2, [`BrokerReadStatus::fresh_at`]): both
 /// read, neither latest attempt failed, the older of the two no older than the
 /// venue's freshness bound (`fresh_until_ns`). A sell never reads it: its cap
-/// is the broker's 주문가능수량 ([`BrokerHoldingFacts::orderable_qty`]).
+/// is the broker's holding of the pair less the pair's other lots, while an
+/// answer states it ([`BrokerBalanceFacts::holding_qty`], FIX-1025 A10 — the
+/// runner's sell ceiling).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrokerReadStatus {
@@ -1023,6 +1025,75 @@ pub struct BrokerBalanceFacts {
     /// observation without them is the bytes it always was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holdings: Vec<BrokerHoldingFacts>,
+    /// The instruments execd sent an order for or received a fill of at or
+    /// after [`Self::as_of_ns`] (FIX-1025 A10) — execd's half of the guard of
+    /// [`Self::holding_qty`]: their rows may not count what has happened since,
+    /// so no quantity of theirs is claimed from this answer. Absent when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_after: Vec<String>,
+}
+
+impl BrokerBalanceFacts {
+    /// The whole shares this answer states the account holds of `instrument`
+    /// (FIX-1025 A10; 정민님 2026-10-25: the broker's holding is the answer),
+    /// or `None` when the answer cannot say: execd sent or filled on it since
+    /// ([`Self::active_after`]), a row of it states no quantity, or — for an
+    /// instrument no row names — the rows are not the whole answer (a row whose
+    /// code names no single declared instrument, or not every holding restated
+    /// as a row). Rows of the instrument are summed; none of a whole answer is
+    /// `Some(0)`. The runtime's half of the guard (its own working orders and
+    /// orders moved since) is the caller's.
+    pub fn holding_qty(&self, instrument: &str) -> Option<i64> {
+        self.rows_of(instrument)?
+            .into_iter()
+            .try_fold(0_i64, |total, row| {
+                total.checked_add(i64::try_from(row.qty?).ok()?)
+            })
+    }
+
+    /// The broker's own market value (평가금액, `evlu_amt` / `ovrs_stck_evlu_amt` —
+    /// KRW, and USD on the US account: 2026-10-25 paper answers, MNST 67 × 46.19 =
+    /// 3,094.73) of what the account holds of `instrument`, at money `scale`, under
+    /// [`Self::holding_qty`]'s guard: `None` when that says nothing, or a row's value
+    /// is not stated or not exact at `scale`; zero for a whole answer with none of it.
+    pub fn holding_value(
+        &self,
+        instrument: &str,
+        scale: u8,
+    ) -> Option<stock_domain::numeric::Money> {
+        let raw = self
+            .rows_of(instrument)?
+            .into_iter()
+            .try_fold(0_i64, |total, row| {
+                let value =
+                    stock_broker_kis::value::KisDecimal::parse(row.eval_amount.as_deref()?)?
+                        .units_at(scale)?;
+                total.checked_add(value)
+            })?;
+        stock_domain::numeric::Money::new(raw, scale).ok()
+    }
+
+    /// The rows of `instrument` when this answer can state its holding at all
+    /// ([`Self::holding_qty`]); empty = a whole answer holding none of it.
+    fn rows_of(&self, instrument: &str) -> Option<Vec<&BrokerHoldingFacts>> {
+        if self.active_after.iter().any(|active| active == instrument) {
+            return None;
+        }
+        let rows: Vec<&BrokerHoldingFacts> = self
+            .holdings
+            .iter()
+            .filter(|row| row.instrument_id.as_deref() == Some(instrument))
+            .collect();
+        if rows.is_empty() {
+            let whole = self.holdings.iter().all(|row| row.instrument_id.is_some())
+                && self
+                    .held_instruments
+                    .and_then(|held| usize::try_from(held).ok())
+                    == Some(self.holdings.len());
+            return whole.then_some(rows);
+        }
+        Some(rows)
+    }
 }
 
 /// One holding row of a broker balance answer ([`BrokerBalanceFacts::holdings`]), each figure
@@ -1034,6 +1105,12 @@ pub struct BrokerHoldingFacts {
     /// The broker's product code (`pdno` / `ovrs_pdno`; a US class share as the broker spells it,
     /// `BRK/B`).
     pub symbol: String,
+    /// The runner's instrument the row is of, as execd resolves [`Self::symbol`]
+    /// through its declared symbols (the KRX code; the US symbol in KIS spelling,
+    /// `BRK.B` = `BRK/B`) — `None` when no declared instrument, or more than one,
+    /// has that code (FIX-1025 A10). Absent when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument_id: Option<String>,
     /// 보유수량 (`hldg_qty` / `ovrs_cblc_qty`).
     pub qty: Option<u64>,
     /// 주문가능수량 (`ord_psbl_qty`): what a sell may still be sent for — the

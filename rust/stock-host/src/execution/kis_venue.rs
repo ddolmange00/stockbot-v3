@@ -808,14 +808,16 @@ fn date_end_ns(trade_date: &str) -> Option<i64> {
 }
 
 /// How long after the regular session's completion a `DAY` order of the
-/// paper account may still fill: `[U]` the contest's rules say an unfilled
-/// order may still be filled by real prints until 16:00 KST after the close
-/// (the after-close windows), so its end is judged no earlier than 30
-/// minutes past the session's completion.
+/// paper account may still fill: the contest's rules (한투모투배틀 대회규정,
+/// `vts3.koreainvestment.com/vts/#/univ/info/1`, read 2026-10-11: "미체결은
+/// 16:00 까지 체결 가능") let an unfilled order fill until 16:00 KST after the
+/// close, so its end is judged no earlier than 30 minutes past the session's
+/// completion.
 pub const PAPER_DAY_AFTER_CLOSE_NS: i64 = 30 * 60 * 1_000_000_000;
 
-/// `[U]` The earliest KST time of a trade date a `DAY` order's end is judged
-/// at, whatever the calendar says (the contest's 16:00).
+/// The earliest KST time of a trade date a `DAY` order's end is judged at,
+/// whatever the calendar says: the contest's 16:00 ([`PAPER_DAY_AFTER_CLOSE_NS`]'s
+/// rule).
 pub const PAPER_DAY_END_FLOOR_HHMMSS: &str = "160000";
 
 /// Whether an order in `state` works at the broker (sent, its fate known,
@@ -1433,7 +1435,7 @@ impl KisPaperVenue {
     /// * with a calendar, the session's completion on that date (15:30 KST,
     ///   later on a day the calendar shifts, the CSAT day) plus
     ///   [`PAPER_DAY_AFTER_CLOSE_NS`], and never before 16:00 KST of the date
-    ///   (`[U]` the contest's after-close fills);
+    ///   (the contest's after-close fills, [`PAPER_DAY_END_FLOOR_HHMMSS`]);
     /// * without one, or for a date the calendar does not know as a session,
     ///   the date's end ([`date_end_ns`]) — a later bound, never an earlier
     ///   one.
@@ -1479,8 +1481,8 @@ impl KisPaperVenue {
     /// completion - KIS refused every cancel of four working US buys from
     /// 16:00 ET on 2026-10-24 (184 refusals 05:00-05:29 KST; the refusal's
     /// message was not stored). KR: the day's end the contest's after-close
-    /// fills run to (`[U]`, 16:00 KST at the earliest) - a cancel still means
-    /// something until then. Without a calendar, the day's end.
+    /// fills run to (16:00 KST at the earliest, the contest's rules) - a cancel
+    /// still means something until then. Without a calendar, the day's end.
     pub fn cancel_cutoff_ns(&self, trade_date: &str) -> Option<i64> {
         match self.config.market {
             MarketId::Us => self
@@ -2525,6 +2527,21 @@ impl KisPaperVenue {
             PaperMarket::Kr => None,
             PaperMarket::Us => self.us_day_amounts(now_ns),
         };
+        // FIX-1025 A10: each declared instrument's product code, for the rows below to
+        // name their instrument by; one code of two instruments names neither.
+        let mut by_product: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for instrument in self.symbols.keys() {
+            let Ok(id) = InstrumentId::new(instrument.clone()) else {
+                continue;
+            };
+            let Ok(product) = self.product(&id) else {
+                continue;
+            };
+            by_product
+                .entry(product)
+                .and_modify(|named| *named = None)
+                .or_insert_with(|| Some(instrument.clone()));
+        }
         // The holdings the same balance answer states, only while it is fresh:
         // a count of rows holding a positive quantity, `None` when a row's
         // quantity is unreadable (never counted as none held).
@@ -2589,6 +2606,7 @@ impl KisPaperVenue {
                     .filter(|row| row.hldg_qty != Some(0))
                     .map(|row| crate::execution::BrokerHoldingFacts {
                         symbol: row.pdno.clone(),
+                        instrument_id: by_product.get(row.pdno.trim()).cloned().flatten(),
                         qty: row.hldg_qty,
                         orderable_qty: row.ord_psbl_qty,
                         avg_price: row.pchs_avg_pric.map(|v| v.to_string()),
@@ -2598,6 +2616,13 @@ impl KisPaperVenue {
                         pnl: row.evlu_pfls_amt.map(|v| v.to_string()),
                         pnl_rate_pct: row.evlu_pfls_rt.map(|v| v.to_string()),
                     })
+                    .collect(),
+                // A send or fill at or after the answer: its rows may not count it.
+                active_after: self
+                    .activity
+                    .iter()
+                    .filter(|(_, at)| **at >= balance.at_ns)
+                    .map(|(instrument, _)| instrument.clone())
                     .collect(),
             });
         // (when it arrived, the orderable figure, its field's name)

@@ -1,0 +1,234 @@
+# 1.4.0 (2026-10-25, FIX-1025 C6(d) — 정민님 O3·O4·O15·O16, 리드 결정 10-25 (1)–(5)): 1.3.0 과 같은 원본에서 (a) capital_policy.tranche_policy_ref SWING_INVALIDATION_LADDER_V1 → V2(H2: E 의 스타터 비중 2 · 다리 1 · 1, 다리는 [X, E) 안, 본진입 없음 · H1 주봉 손절 규칙) · (b) hard_stop_cushion_atr 0.5 → 0.25 · (c) stop_width_cap_pct 8.0 → 20.0(실제 상한 = 1.5 주봉 ATR) · (d) OHLCV.W1 warmup_bars 12 → 16(주봉 ATR14 + 1) · (e) [scenario] score_policy_ref = PLAYBOOK_SCORE_V2(C6(a): 셋업별 핵심 지표 표). 진입·발견·데이터 계약(W1 warmup 밖)은 그대로. 옛 판은 등록부에 남는다(그 판으로 연 후보·lot 은 그 판 규칙, 두 버전 레지스트리 C6(c)).
+# 1.3.0 (2026-10-21, FIX-1021 §2-2 · §2-3 · §2-5 — 정민님 10-21 'E 에 지정가 걸어 두고 무효화만 본다'): 1.2.0 과 같은 원본에서 (a) OHLCV.M15 required → optional(관리 격자·차트 — 진입 guard 는 D1 에 묶이고 M1 은 커널이 읽을 뿐, 첫 M15 봉 전 09:00~09:15 DATA_NOT_READY 의 근본 제거) · (c) [entry] 하락 가속 정정 키 accel_drop_atr = 1.0 · accel_window_s = 300 · accel_turnover_x = 3.0 [U]. 진입 규칙은 코드(playbook-entry.2026-10-21.1): 눌림·리테스트·반전·확정 돌파 뒤 눌림 = 장전부터 E 에 건 지정가(M5 확인·M1 종가 대기 없음), 돌파 = 장중 체결가 ≥ E 한 번(세션 동안 유효). 그 밖의 줄은 1.2.0 그대로. 옛 판은 등록부에 남는다(재생·그 판으로 연 후보·lot).
+# 1.2.0 (2026-10-19, FLOW-1018 §1-4 — V6 패키지 회차, T1): 1.1.1 과 같은 원본에서 위험 예산만 셋업 유형 표로(SETUP_TYPE_RISK_TIERS_V1 — E1(T3) = T-I; 0.5 % NAV 평률 대신). 그 밖의 줄은 1.1.1 그대로. 옛 판은 등록부에 남는다(재생·그 판으로 연 후보·lot), 이번 설치는 이 판만 등록하고 옛 판은 RETIRED(FLOW-1018 §0-5).
+# 1.1.1 (2026-10-14, 리드 6e · 84 실측): 1.1.0 과 같은 원본에서 OHLCV.D1 warmup_bars 260 → 60(셋업 커널 JUDGE_MIN_BARS) · OHLCV.W1 20 → 12 만 내림 — 260봉 미만 레인(신규 상장·급등주)이 scan.rs 의 CapabilityGate(warm)에서 진입 스캔째 막혔다. 나머지는 1.1.0 그대로. 1.1.0 lot·후보는 그대로 둔다.
+# S10_WYCKOFF_SPRING — Authoring Weapon Spec (STRATEGY.md §3-5 ① 층) · 셋업 패키지 (PLAN STR-31).
+#
+#   1.1.0 (2026-10-13, STR-32 WP3 — plan/impl/STR-32-playbooks.md §0-1·§2, 정민님 2026-10-13 03:0x·03:2x; 리드 46 결정 ③ 국장 전용):
+#   플레이북 판. 시나리오 = SETUP_SCENARIO_FACTORY_V2(쌍의 플레이북 변형 — X 는 셋업 X 위 폭 상한 안의 가장 깊은
+#   STRUCTURE.CONFLUENCE 지지 띠 하단 − 버퍼, 띠가 없으면 셋업 X; 눌림 T4 사다리 다리는 근거 띠에서 고정, 없으면 기하 +
+#   ladder_levels_fallback; stale·도달 범위는 기록만). 진입 = 플레이북 트리거 표(stock_data::structure::playbook_entry,
+#   정의 하나 + 확인 하나, 나머지는 결정 행 기록) — 가격 조건 entry.price_tf = M1, 확인 entry.confirm_tf = M5(M1 롤업),
+#   trigger_tf M15 는 관리 격자. 수량 = 위험 예산 × 플레이북 등급 단계(§0-2, 곱수 사슬 없음 — plan.rs 결정 h).
+#   시장별 가격 레인(리드 46 결정 ③, 33 지적 반영): KR = price_tf M1 · confirm_tf M5. US = SB-47(US M1) 전까지 trigger_tf(M15)
+#   하나로 판정한다(확인 생략, 정의 조건 하나) — 코드 규칙 playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF(규칙 버전 = 지문). M1·M5 는
+#   optional: 결손이면 그 후보만 미판정(MISSING), 패키지 전체를 막지 않는다.
+#   1.0.1 는 등록부에 남는다(재생·그 판으로 연 후보·lot 관리). 전환 = `stockctl packages handover`(step o).
+#
+#
+#   1.0.1 (2026-10-12, 결정 c — 정민님 2026-10-12): 발견 규칙 D1_SETUPS_SPRING_V1 → D1_SETUPS_SPRING_V2 = 2쌍
+#   에서 E2_FAILED_BREAKDOWN(T3) 를 뺀 것(S1 선정층 감사 `docs/research/2026-10-12-selection-audit/RESULTS.md` §1·§3 c — 같은 날 같은
+#   변동성의 무작위보다 확실히 못 고름, 민감도에서도 유지). 그 밖의 줄은 1.0.0 그대로(포지션·PM·청산·자본 정책 같음).
+#   1.0.0 는 등록부에 남는다(재생, 그 판으로 연 후보·lot 의 관리). 등록부는 전략마다 판 하나를 배포하므로 전환은
+#   `stockctl packages handover` 의 길(step o 가 따름): 열린 후보·lot 이 없으면 활성 세트에 1.0.0 대신 1.0.1 · 후보만
+#   열려 있으면 `packages supersede` 뒤 활성 · lot 이 있으면 1.0.0 NO_NEW 로 비운 뒤 활성(그동안 이 전략은 새 발굴 없음).
+#   계약 = plan/impl/STR-31-setups.md v1.14.
+#
+# 1.0.0 (2026-10-11, 정민님 2026-10-11 셋업 확장 결정 — 계약 = plan/impl/STR-31-setups.md v1.2 §2·§3·§4):
+#   플레이북 = STRATEGY.md §3-2b S10 WYCKOFF_SPRING. 발견 = 셋업 카탈로그 사실 STRUCTURE.SETUPS 의 후보 모양 쌍
+#   (READY ∧ 진입선 0.5 ATR 안 ∧ 관측 전용 아님, 계약 §1). 이 패키지의 쌍:
+#     E1_SPRING(T3)
+#   쌍마다 범위 D1_SETUP_<SETUP>_<Tn>(계약 §2) — 같은 종목의 다른 쌍은 다른 후보다.
+#   - 시나리오 = SETUP_SCENARIO_FACTORY_V1(계약 §3): X = 셋업 자신의 무효화선(틱 아래), E = 진입선(T4 틱 아래,
+#     그 외 틱 위), H = X − 0.5 ATR(V2 반올림), (E − H) > 8 % 면 시나리오 단계에서 STOP_TOO_WIDE 로 닫힌다.
+#   - 진입 = 계약 §4 커널(rule setup-entry.2026-10-11.1) — 타이밍별 발화·주문은 아래 [execution_requirements].
+#   - 관리·청산·자본 = S04_SWING_BREAKOUT@1.4.0 과 같은 정책·값(계약 §2 공통). Family 게이트 없음.
+#   - 트리거 TF = M15(계약 §2 v1.2: T1 없는 패키지) — ① 선제손절이 1.4.0 그대로(M15 × 3).
+#   - 아직 코드에 없는 이름(WP-B·C 가 등록 — 그 전엔 컴파일되지 않는 것이 정상, guard 를 컴파일되게 고치지 말 것):
+#     발견 규칙 D1_SETUPS_SPRING_V2 · 팩토리 SETUP_SCENARIO_FACTORY_V1 · 좌표 라벨 setup_entry_line ·
+#     capability STRUCTURE.SETUPS · guard 입력 setup_arm·setup_fire·setup_x_broken.
+#   - 값은 모두 [U] 사전등록. 자본 순서 = strategies/capital/setup_priority.v1.json(계약 §5, 측정 전 = 사전 순서).
+#
+# 문법 = strategies/schema/strategy_package.v1.json (필수 10절). 값 출처는 줄마다 표기한다.
+# (S)·(W) = S04_SWING_BREAKOUT@1.4.0 머리말의 두 파생 규칙 그대로: (S) max_staleness_ms = 봉 간격 x 1.5(정규장 시간),
+# (W) warmup_bars = 이 봉을 읽는 생산자가 요구하는 창. capability id 는 registry/capability.rs 에 등록된 것만 쓴다
+# (STRUCTURE.SETUPS 는 계약 §1 이 등록한다).
+
+[identity]
+strategy_id = "S10_WYCKOFF_SPRING"   # 계약 §2 패키지 이름
+version = "1.4.0"
+
+[data_contract]
+forbidden = ["BROKER_ORDER_WRITE"]   # STRATEGY.md §3-5 Capability Manifest forbidden 예시
+
+[[data_contract.required]]
+capability = "OHLCV.D1"              # 셋업 판정·ATR14·관리 2단계(일봉 HL)의 일봉 · 등록 = capability.rs OHLCV.<TF>
+timeframe = "D1"
+warmup_bars = 60                     # 규칙 (W): 셋업 커널의 판정 최소 = stock-data screen/setups.rs JUDGE_MIN_BARS 60(92307786e) — 리드 6e 2026-10-14: 60봉(신규 상장·급등주)부터 진입 스캔. 252봉 창 셋업·52주·RS 점수 행은 그보다 짧으면 원인 표지 '모름'(D1_HISTORY_SHORT, 분모 제외). 저장 용량(310봉)은 runner derived_lane_floors 가 지킨다
+max_staleness_ms = 35100000          # 규칙 (S): 정규장 390분 x 1.5
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[[data_contract.required]]
+capability = "OHLCV.W1"              # STRATEGY.md §3-5 "1D/1W Context" — discovery.context_tf 의 W1 봉(계약 §2 required data)
+timeframe = "W1"
+warmup_bars = 16                     # FIX-1025 C6(d) 리드 결정 (1): 주봉 ATR14 + 1 — H1 주봉 손절 규칙(1.5 wATR)이 읽는 주봉(이전 12). 저장 용량(20주)은 runner derived_lane_floors 가 지킨다
+max_staleness_ms = 175500000         # 규칙 (S): 정규장 5 x 390분 x 1.5
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[[data_contract.optional]]
+capability = "OHLCV.M15"             # 트리거 TF(계약 §2 v1.2) = 관리 격자(① 선제손절)·차트. FIX-1021 §2-5: optional — 진입 guard 는 M15 를 읽지 않는다(첫 M15 봉 전 09:00~09:15 DATA_NOT_READY 의 근본)
+timeframe = "M15"
+warmup_bars = 1                      # 규칙 (W): 관리가 읽는 확정봉 하나
+max_staleness_ms = 1350000           # 규칙 (S): 15분 x 1.5
+authority = "REQUIRED"
+trigger = "EVENT"                    # STRATEGY.md §3-5 "하위 TF 는 봉 마감마다 재계산"
+
+[[data_contract.required]]
+capability = "STRUCTURE.SETUPS"      # 발견·시나리오 좌표(E·X·detected_at)의 셋업 사실 · 생산자 = composition/derive.rs(계약 §1, 커널 stock-data screen/setups.rs)
+max_staleness_ms = 35100000          # 규칙 (S): D1 마감마다 재게시 = 정규장 390분 x 1.5
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[[data_contract.optional]]
+capability = "OHLCV.M1"              # STR-32 WP2 entry.price_tf — 플레이북 트리거 표의 가격 조건(완료 M1 봉). optional: 결손이면 그 후보만 미판정(MISSING), 패키지는 막지 않는다
+timeframe = "M1"
+warmup_bars = 1                      # 규칙 (W): 가격 조건이 읽는 확정봉 하나
+max_staleness_ms = 90000             # 규칙 (S): 1분 x 1.5
+authority = "REQUIRED"
+trigger = "EVENT"
+
+[[data_contract.optional]]
+capability = "OHLCV.M5"              # entry.confirm_tf 레인 — FIX-1021: 진입 확인 커널은 폐지, 관리(존 되찾기)·점수가 읽는 M5(M1 롤업). optional
+timeframe = "M5"
+warmup_bars = 2                      # 규칙 (W): reclaim·retest 가 읽는 직전 봉과 현재 봉
+max_staleness_ms = 450000            # 규칙 (S): 5분 x 1.5
+authority = "REQUIRED"
+trigger = "EVENT"
+
+[[data_contract.optional]]
+capability = "STRUCTURE.CONFLUENCE"  # STR-32 1-1 레벨 엔진(af 221b3f23) — 공장 V2 의 X·사다리 다리. 결손 = 셋업 기하(사실 없음 표지), 진입을 막지 않는다
+max_staleness_ms = 35100000          # 규칙 (S): D1 마감마다 재게시 = 정규장 390분 x 1.5
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[[data_contract.optional]]
+capability = "REGIME.COMPOSITE"      # STR-32 §0-3 4 · 가중치 문헌 §4-2: 점수표를 국면 세트(UPTREND·RANGE·DOWNTREND·HIGH_VOL)로 고른다(af derive_regime). 결손 = 기준표 + 사유 기록, 진입을 막지 않는다
+timeframe = "D1"
+warmup_bars = 1                      # 규칙 (W): 게시된 최신 D1 국면 사실 하나(레지스트리 최소 창 None — 생산자 창은 af derive_regime 이 정함)
+max_staleness_ms = 35100000          # 규칙 (S): D1 마감마다 재게시 = 정규장 390분 x 1.5
+authority = "CONFIRMATORY"           # 레지스트리 상한 CONFIRMATORY — 점수 표 선택만, 진입 originate 아님
+trigger = "SCHEDULED"
+
+[[data_contract.optional]]
+capability = "BREADTH.INTERNALS"     # 점수표 breadth_above_sma50_pct 행(af derive_regime). 결손 = 그 행만 unknown(커버리지에서 빠짐)
+timeframe = "D1"
+warmup_bars = 1                      # 규칙 (W): 게시된 최신 D1 폭 사실 하나(레지스트리 최소 창 None)
+max_staleness_ms = 35100000          # 규칙 (S): 위와 같음
+authority = "CONFIRMATORY"           # 레지스트리 상한 CONFIRMATORY
+trigger = "SCHEDULED"
+
+[data_contract.unknown_policy]
+on_required_missing = "HOLD_NEW_ENTRY"   # S04 1.4.0 과 같음. 미확인: 행동 어휘 enum 부재. 규칙 근거 = §5-1 "NA(데이터 부재) = 절대 PASS 아님"
+on_optional_missing = "DEGRADE_GRADE"    # S04 1.4.0 과 같음. 미확인: 행동 어휘 enum 부재. 규칙 근거 = §3-3 등급 스케일러
+
+[discovery]
+discovery_axis = "STRUCTURAL"        # 계약 §2: 셋업 규칙의 축(STRATEGY.md §3-5 Discovery 3축)
+primary_tf = "D1"                    # 발견 규칙의 탐지 TF = 완료 D1(계약 §1) — check_discovery_fit(policy.rs) 은 primary/context 에 그 TF 를 요구
+context_tf = ["W1"]                  # STRATEGY.md §3-5 "1D/1W Context"
+trigger_tf = ["M15"]                 # 계약 §2 v1.2 트리거 TF
+policy_ref = "D1_SETUPS_SPRING_V2"   # 계약 §2 표 — 이 패키지의 쌍을 내는 발견 규칙(DiscoveryKind::Setups, 1.0.0)
+
+[scenario]
+horizon = "DAYS"                     # 계약 §2: 셋업 규칙 horizon DAYS · STRATEGY.md §4 큐 TTL = 5 거래일
+policy_version = "1.0.0"
+entry_opportunities = ["T3_CLOSE_CONFIRM"]   # 계약 §2: 이 패키지 쌍들의 Timing::code()
+policy_refs = ["SETUP_SCENARIO_FACTORY_V2"]                    # 계약 §3 팩토리
+score_policy_ref = "PLAYBOOK_SCORE_V2" # FIX-1025 C6(a)·(d) D8(정민님 O4): 셋업별 핵심 지표 표(등가중 임시, 이벤트 표 포함)
+
+[scenario.coordinates]
+entry = "setup_entry_line"           # 계약 §2·§3: 셋업 진입선 E(T4 = 틱 아래, 그 외 = 틱 위 반올림)
+stop = "invalidation_hard_stop"      # STRATEGY.md §4-1 하드 손절 H = X − 쿠션, X = 셋업 자신의 무효화선(계약 §3)
+target = "NONE"                      # 계약 §2 — target 없음(§7 구조 손절선 사다리, rr_mult 1.0)
+wait_label = "REVERSAL_CONFIRM_WAIT" # 계약 §2 표 대기 라벨(docs/research/2026-10-04-scan-setups/README.md §1·§2 플레이북·대기 라벨). 미확인: 라벨 어휘 enum 부재
+expiry = "queue_ttl_5_trading_days"  # STRATEGY.md §4 TTL = 5 거래일(미체결 시나리오에만)
+
+# 무효화 3종 = STRATEGY.md §4-1 (X 확인 이탈 · H 터치 · 이벤트) — S04 1.4.0 과 같은 어휘. X = 셋업 자신의 무효화선(계약 §3).
+[[scenario.invalidation]]
+kind = "PRICE_STOP"
+spec = "invalidation_line_close_break"  # §4-1 확인 이탈: X 아래 종가 마감 → EXIT_BY_AVG
+
+[[scenario.invalidation]]
+kind = "PRICE_STOP"
+spec = "hard_stop_intraday_touch"       # §4-1 하드 손절: 장중 체결가 H 터치 → 보호 청산
+
+[[scenario.invalidation]]
+kind = "THESIS"
+spec = "adverse_disclosure_block"       # §4-1 이벤트 무효화 = §7-1 ⑤ block 5종 공시
+
+[entry]
+can_arm = "setup_arm"                # 계약 §4: S04 1.5.0 밖 7개 패키지의 guard
+can_trigger = "setup_fire"           # 계약 §4 표 — 이 패키지의 타이밍별 발화 조건(호스트 scan.rs 가 후보마다 계산)
+invalidate = "setup_x_broken"        # FIX-1021 §2-1: 준비 뒤 완료 D1 종가 < X × (1 − 확인 버퍼) 또는 D1·M1 저가 ≤ H → THESIS_INVALIDATED (M15 를 읽지 않음, 판정 바닥 = D1)
+trigger_tf = "M15"                   # 계약 §2 v1.2
+price_tf = "M1"                      # STR-32 WP2: 가격 조건 TF(플레이북 트리거 표) — KR. US 는 SB-47 까지 trigger_tf
+confirm_tf = "M5"                    # STR-32 WP2 확인 TF — FIX-1021: 진입은 M5 확인을 기다리지 않는다. 러너가 이 레인(M5)을 보관하는 근거로 남김(관리 존 되찾기·점수가 읽음)
+accel_drop_atr = 1.0                # FIX-1021 §2-3 (정민님 10-21 '하락 가속이면 더 좋은 자리'): E 위 1 ATR 안에서 최근 accel_window_s 하락폭 ≥ 1.0 ATR [U]
+accel_window_s = 300                # FIX-1021 §2-3: 그 창 300 초 [U] — 봉 개수 확인 없음, 판정 지연 = 체결 1건
+accel_turnover_x = 3.0              # FIX-1021 §2-3: 그 창 거래대금 ≥ 같은 시간대 평균 3배 [U] → 1차 지정가를 아래 구조 레벨(없으면 E − 0.5 ATR)로 정정, 수량·총 1R 그대로(stock-host composition/entry_accel.rs)
+# eligible_families 없음: 계약 §2 — Family v0 는 옛 돌파 검출기 둘만 안다(Family 게이트 없음).
+
+[capital_policy]
+kind = "RISK_BASED"                                 # STRATEGY.md §5-3 qty = 자본 x risk% / (entry - stop) — S04 1.4.0 과 같음(계약 §2)
+risk_budget_policy_ref = "SETUP_TYPE_RISK_TIERS_V1" # FLOW-1018 §1-4(V6 회차): 셋업 유형 표 — T-I 즉시 반응 1.5 % · T-II 지정가 단일 1.25 % · T-III 매집 사다리 1.0 %(등급 B) [U], 플레이북 등급 한 단계, 같은 틱 같은 섹터 역할(선도 x1.0 · 추종 x0.5) [U] — 한 번 찾기 · 등록 = rust/stock-strategy/src/registry/policy.rs
+tranche_policy_ref = "SWING_INVALIDATION_LADDER_V2" # FIX-1025 H2 · H1 · H4(a) · H6: E 의 스타터 비중 2 · 다리 1 · 1(다리는 [X, E) 안, 대체 자리도 X 이상, 안 들어가는 다리는 진입 몫으로), 본진입 없음 · 주봉 손절 규칙 · B 등급 사다리 · 눌림 저점 불타기의 핀
+loss_definition_ref = "INVALIDATION_HARD_STOP_V1"   # 규칙 = §4-1 "사이징 분모(1R) = 계획 평단 − H" · 등록 = rust/stock-strategy/src/registry/policy.rs
+
+# ---- 아래 4절 = open_policy_section(x-open-until "S8 C"): version + 불투명 본문. runtime 해석 금지 ----
+
+# 계약 §2: SWING_PM_V4 = S04_SWING_BREAKOUT@1.4.0 의 값 그대로 — 트리거 TF M15 라 ① 도 1.4.0 그대로(M15 × 3).
+[position_policy]
+version = "4.0.0"                    # S04 1.4.0 과 같은 관리 문법(시간·익절 rung 없음, 구조 사다리)
+policy_ref = "SWING_PM_V4"           # 등록 = rust/stock-strategy/src/registry/policy.rs (Position, 1.0.0)
+stop_rule = "RAISE_ONLY"             # STRATEGY.md §7-1c stop 불변식 "올릴 수만 있다"
+reverse_signal_min_mfe_r = 0.5       # STRATEGY.md §7-1c ③.42 역신호 유지(SWING_PM_V1 기본값 그대로)
+reverse_signal_min_axes = 2
+# §7-1b 구조 불타기 — 손절선 ≥ 평단일 때만(손실 쪽 추가가 아님, 계약 머리 리드 서명 ③)
+pyramid_max_adds = 3                 # STRATEGY.md §7-1b "≤ 3회"
+pyramid_size_ratio = 0.5             # STRATEGY.md §7-1b "직전 leg × 0.5"
+pyramid_overheat_atr = 3.0           # STRATEGY.md §7-1b ⑤ "종가 ≤ EMA20 + 3 ATR" [U]
+# §4-1 K 집중관찰 구간 — S04 1.3.0·1.4.0 값.
+focus_band_atr = 0.3
+anticipatory_observation_tf = "M15"  # = entry.trigger_tf (policy_params.rs:93) — S04 1.4.0 그대로
+anticipatory_confirm_bars = 3        # §4-1 K "M15 종가 3개" — S04 1.4.0 그대로
+anticipatory_rvol_min = 1.5
+# §4-1 무효화선 X · 하드 손절 H · 확인 이탈 · STOP_TOO_WIDE — S04 1.3.0·1.4.0 값(계약 §3 4·5단계가 같은 값을 읽는다).
+hard_stop_cushion_atr = 0.25         # FIX-1025 C6(d) 리드 결정: H = X − 0.25 × ATR(이전 0.5)
+invalidation_confirm_tf = "D1"
+invalidation_confirm_bars = 1
+invalidation_confirm_buffer_bps = 50
+stop_width_cap_pct = 20.0            # FIX-1025 C6(d) 리드 결정 (2): 바깥 한계 20 % — 실제 상한은 H1 의 1.5 주봉 ATR(정민님 O15 '손절이 너무 타이트')
+# §7-1 손절선 사다리 — 모두 [U] 사전등록(S04 1.4.0 값).
+ladder_pivot_bars = 2                # §7-1 용어 "확정 저점 = 앞 2봉·뒤 2봉"
+ladder_cushion_atr = 0.3             # §7-1 단계 2 "HL − 0.3 × ATR14"
+ladder_intraday_tf = "H1"            # §7-1 단계 1 "H1 확정 저점 … 본절까지만" — H1 봉은 러너가 V4 패키지마다 공급(runner.rs ladder_lane_depths)
+ladder_breakeven_fallback_mfe_r = 1.5  # §7-1 단계 1′ "MFE ≥ 1.5R"
+ladder_breakeven_cost_bps = 30       # §7-1 "평단 + 왕복비용"(§10 KR 왕복 약 0.3 %)
+
+[exit_policy]
+version = "2.0.0"
+policy_ref = "STRUCTURE_LADDER_V1"   # 등록 = rust/stock-strategy/src/registry/policy.rs (Exit, 1.0.0) — S04 1.4.0 과 같음
+# STRATEGY.md §7-1d 분기 우선순위(보유 시간·익절 rung 없음).
+priority_order = [
+  "EXITED",
+  "DATA_BAD_HOLD",
+  "STOP_HIT",
+  "REVERSE_SIGNAL",
+  "STRUCT_TRAIL",
+  "BREAKEVEN_ARM",
+  "PYRAMID",
+  "RESCENARIO",
+]
+
+[execution_requirements]
+version = "1.0.0"
+order_types = ["MARKET_AFTER_CONFIRM"]       # MARKET_AFTER_CONFIRM = T3, 확인 종가 다음 세션 DAY LIMIT ⌊E × 1.015⌋(계약 §4, t3_next_session). 어휘 = 컴파일러 SUPPORTED_EXECUTION_SEMANTICS(invariants.rs:76)
+chase_cap_pct = 1.5                          # 계약 §2 표 Chase = STRATEGY.md §4 추격 금지 "RECLAIM 1.5%" — 집행 상한은 발견 규칙의 entry_archetype 이 정한다(이 값은 같은 수의 문서 표기)
+cancel_on_kill = "CANCEL_ALL_RESTING_BUYS"   # ARCHITECTURE.md §5-8 "kill 발동 시 resting BUY 전량 취소"
+# 미확인: partial_fill — 부분 체결 처리 어휘 enum 부재(§5-2 갭 규칙만 문장으로 존재)
+
+[validation_contract]
+version = "1.0.0"
+metric = "NET_R"                     # STRATEGY.md §11 성과는 net 기준
+# 미확인: golden_cases — 사례 id 어휘 부재. 패키지 골든 = stock-strategy golden_setup_packages(계약 §7)

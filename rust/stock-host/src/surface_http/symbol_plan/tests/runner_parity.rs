@@ -69,6 +69,7 @@ fn active(source: &str) -> ActiveSet {
     let verified = load_spkg(&artifacts.spkg_pb, &ctx).expect("the artifact proves its source");
     ActiveSet {
         revision: 1,
+        held: Default::default(),
         members: BTreeMap::from([(
             "S04_SWING_BREAKOUT".to_owned(),
             ActiveMember {
@@ -379,8 +380,70 @@ fn the_x_model_plan_is_the_runners_starter_plan() {
 }
 
 fn assert_x_parity(data: &Value) {
+    assert_x_parity_of(S04_130, data);
+}
+
+/// S04 1.3.0 re-pinned to `SWING_INVALIDATION_LADDER_V2` (FIX-1025 H2).
+fn s04_130_v2() -> String {
+    let v2 = S04_130.replace("\r\n", "\n").replacen(
+        r#"tranche_policy_ref = "SWING_INVALIDATION_LADDER_V1""#,
+        r#"tranche_policy_ref = "SWING_INVALIDATION_LADDER_V2""#,
+        1,
+    );
+    assert!(
+        v2.contains(r#"tranche_policy_ref = "SWING_INVALIDATION_LADDER_V2""#),
+        "the tranche pin must really be replaced"
+    );
+    v2
+}
+
+/// FIX-1025 H2 on the desk: a V2-pinned package is planned on the V2 geometry through the same
+/// kernel call the runner makes — the screen's starter, main and legs are the runner's share for
+/// share, the plan is not V1's, and the share rule says V2's.
+#[test]
+fn a_v2_pinned_x_plan_is_the_runners_v2_plan() {
+    let v2 = s04_130_v2();
+    let PlanModel::XModel(rules) = plan_model(&ir(&v2)) else {
+        panic!("1.3.0 on V2 is still the X model");
+    };
+    assert_eq!(rules.geometry, LadderGeometry::V2);
+    let froze = Some((Some(FROZEN_X), FROZEN_H));
+    let on_v2 = screen(&v2, froze);
+    assert_eq!(
+        on_v2["ladder"]["refusal"],
+        Value::Null,
+        "{:#}",
+        on_v2["ladder"]
+    );
+    assert_eq!(on_v2["ladder"]["share_rule"], X_SHARE_RULE_V2);
+    assert_x_parity_of(&v2, &on_v2);
+    let on_v1 = screen(S04_130, froze);
+    assert_eq!(on_v1["ladder"]["share_rule"], X_SHARE_RULE);
+    let rungs = |data: &Value| -> Vec<(String, String, i64)> {
+        data["ladder"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["leg"].as_str().unwrap_or_default().to_owned(),
+                    r["price"].to_string(),
+                    r["qty_ref"].as_i64().unwrap_or_default(),
+                )
+            })
+            .collect()
+    };
+    assert_ne!(
+        rungs(&on_v2),
+        rungs(&on_v1),
+        "V2 must not plan V1's ladder: {:#}",
+        on_v2["ladder"]
+    );
+}
+
+fn assert_x_parity_of(source: &str, data: &Value) {
     let nav = i64::try_from(REFERENCE_NAV).unwrap();
-    let batch = runner_plan(S04_130, "1.3.0", data, nav);
+    let batch = runner_plan(source, "1.3.0", data, nav);
     let [grant] = batch.grants.as_slice() else {
         panic!("one grant: {:?}", batch.skipped);
     };

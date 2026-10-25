@@ -190,6 +190,9 @@ pub struct SubjectAnchors {
     /// FLOW-1018 §1-7: the instant a held playbook lot's next add counts its pullback from — its
     /// TP1 guard set, or its latest add's fill after that, UTC ns; `None` before the guard.
     pub pyramid_since_ns: Option<i64>,
+    /// FIX-1025 H6 (정민님 O16): the instant a held lot's next pyramid add counts its D1 pullback
+    /// from — its latest add taken, else its first fill, UTC ns (`pullback_low_d1`).
+    pub pullback_from_ns: Option<i64>,
     /// The end of the last M15 bar the zone machine judged, UTC ns.
     pub last_judged_m15_end_ns: Option<i64>,
     /// The entry's cushion `X − H`, raw at the price's scale (the zone machine's, else the entry

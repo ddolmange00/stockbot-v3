@@ -168,6 +168,7 @@ fn target(id: &str, ws_held: bool) -> TapeTarget {
         ws_held,
         book_due: true,
         held_due: false,
+        exit_due: false,
     }
 }
 
@@ -527,6 +528,7 @@ async fn us_keeps_the_regular_session_at_scale_four_and_healthy() {
             ws_held: false,
             book_due: true,
             held_due: false,
+            exit_due: false,
         }],
         false,
     )
@@ -583,6 +585,7 @@ async fn us_first_contact(session: &SessionSpec, now: i64, rows: Vec<Value>) -> 
             ws_held: false,
             book_due: true,
             held_due: false,
+            exit_due: false,
         }],
         false,
     )
@@ -644,6 +647,7 @@ async fn a_us_class_share_is_asked_for_as_kis_spells_it_and_written_as_the_instr
         ws_held: false,
         book_due: true,
         held_due: false,
+        exit_due: false,
     };
     let written = run_cycle(&mut tape, &mut api, &[target], false).await;
     assert_eq!(api.param(0, "SYMB"), "BRK/B");
@@ -663,6 +667,7 @@ fn us_target(id: &str) -> TapeTarget {
         ws_held: false,
         book_due: true,
         held_due: false,
+        exit_due: false,
     }
 }
 
@@ -1366,6 +1371,89 @@ fn an_instrument_claimed_only_while_observing_takes_no_boundary_book() {
     assert_eq!(of("000300"), Some(true), "observing beside ready");
     assert_eq!(of("000400"), Some(true), "no precedence stated");
     assert_eq!(of("000500"), Some(true), "a working order");
+}
+
+/// FIX-1025 D3: a held lot whose claim states `PRIORITY_EXIT_PENDING` (a lot that wants out) is
+/// `exit_due`; a held lot stating none, and any other claim of that tier, is not.
+#[test]
+fn a_held_lot_that_wants_out_is_exit_due() {
+    let kr = HotConfig {
+        include_nxt: false,
+        book: BookFeed::Every,
+        ..HotConfig::kr()
+    };
+    let mut hot = HotSet::new(kr, 4, 0).expect("hot set");
+    let exit = u64::from(stock_stream::hot_demand::PRIORITY_EXIT_PENDING) << 56;
+    let demand = |id: &str, reason: DemandReason, urgency: u64| Demand {
+        instrument_id: InstrumentId::new(id).expect("id"),
+        reason,
+        strategy_id: Some("S04".to_string()),
+        requested_at_ns: SECOND,
+        weight: 1,
+        urgency,
+        socket: true,
+    };
+    let demands = [
+        demand("000100", DemandReason::OpenPosition, exit | (0xFFFF << 8)),
+        demand("000200", DemandReason::OpenPosition, NO_URGENCY),
+        demand("000300", DemandReason::PendingOrder, exit),
+    ];
+    let update = hot.apply(&demands, 2 * SECOND).expect("apply");
+    let targets = tape_targets(&hot, &demands, &update);
+    let of = |id: &str| {
+        targets
+            .iter()
+            .find(|target| target.instrument_id == id)
+            .map(|target| target.exit_due)
+    };
+    assert_eq!(of("000100"), Some(true), "a lot that wants out");
+    assert_eq!(of("000200"), Some(false), "a lot that holds on");
+    assert_eq!(of("000300"), Some(false), "a working order is no lot");
+}
+
+/// FIX-1025 D3: a lot that wants out (`exit_due`) takes its book on every regular cycle — off the
+/// `M15` boundary and though the socket carries it — and no other target does.
+#[tokio::test]
+async fn a_lot_that_wants_out_takes_its_book_every_cycle() {
+    let session = kr_session();
+    let mut tape = Tape::new(session.clone(), 16, true);
+    let rest = target("000070", false);
+    let lot = TapeTarget {
+        held_due: true,
+        exit_due: true,
+        ..target("005930", true)
+    };
+    let minutes = vec![
+        kr_row("090000", [1000, 1002, 999, 1000], 100, 100_000),
+        kr_row("090100", [1000, 1001, 1000, 1001], 10, 110_010),
+    ];
+    // 09:01:02: first contact pages each lane to the open — no lane is live yet, no book.
+    let mut api = Scripted::new(at(&session, 9, 1, 2));
+    api.answer(KR_MINUTE_TR, page(minutes.clone()));
+    api.answer(KR_MINUTE_TR, page(minutes.clone()));
+    run_cycle(&mut tape, &mut api, &[rest.clone(), lot.clone()], false).await;
+    assert_eq!(api.trs(), [KR_MINUTE_TR, KR_MINUTE_TR]);
+    assert_eq!(tape.lane_state("005930"), Some(LaneState::Live));
+
+    // 09:02:02, off the boundary: the lot's book, then the minutes; none for the other.
+    let mut next = minutes;
+    next.push(kr_row("090200", [1001, 1003, 1000, 1002], 5, 115_020));
+    let book = json!({"rt_cd": "0", "output1": {
+        "askp1": "1003", "bidp1": "1002", "askp_rsqn1": "30", "bidp_rsqn1": "40",
+        "aspr_acpt_hour": "090201"
+    }});
+    let mut api = Scripted::new(at(&session, 9, 2, 2));
+    api.answer(KR_BOOK_TR, book);
+    api.answer(KR_MINUTE_TR, page(next.clone()));
+    api.answer(KR_MINUTE_TR, page(next));
+    let written = run_cycle(&mut tape, &mut api, &[rest, lot], false).await;
+    assert_eq!(api.trs(), [KR_BOOK_TR, KR_MINUTE_TR, KR_MINUTE_TR]);
+    let quotes: Vec<_> = written
+        .iter()
+        .flat_map(|batch| batch.quotes.iter().flat_map(|unit| unit.rows.clone()))
+        .collect();
+    assert_eq!(quotes.len(), 1);
+    assert_eq!(quotes[0].instrument_id, "005930");
 }
 
 /// `quotes.v2` on the REST tape: an `FHKST01010200` book carries the sums of

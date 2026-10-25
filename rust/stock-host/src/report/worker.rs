@@ -2,12 +2,15 @@
 //! resident process apart from the keyless desk. It holds no lane or cache between requests: a
 //! request's bundle is read from the lake and the read-model functions, used, and dropped.
 //!
-//! One request: `BUNDLING` (the bundle as of now) → the same bundle already written by the same
-//! model and prompt → `DONE` (reused, no call) → the key (`REPORT_ENGINE_NOT_CONFIGURED`) → the
-//! day's budget against the call's worst case (`REPORT_BUDGET_EXHAUSTED`, no call) → `WRITING` →
+//! One company report: `BUNDLING` (the bundle as of now) → the same bundle already written by the
+//! same model and prompt → `DONE` (reused, no call) → the key (`REPORT_ENGINE_NOT_CONFIGURED`) →
+//! the request's and the KST month's budget against the call's worst case
+//! (`REPORT_BUDGET_EXHAUSTED`, no call) → `WRITING` →
 //! `CHECKING` → failed sentences or missing cover items → (budget again) `REWRITING` once → the
 //! report sealed and stored → `DONE`. A failed rewrite call keeps the first draft, its failures
-//! marked. Every call is a `usage` row, whatever its outcome.
+//! marked. Every call is a `usage` row, whatever its outcome. An entry opinion request
+//! (`queue::Kind::EntryOpinion`) runs [`super::opinion::process`] under the same key, budget and
+//! ledger.
 //!
 //! The worker beats (its `worker` row's `checked_at_us`) between requests and every
 //! [`HEARTBEAT_S`] while one runs — an effort-`xhigh` call streams for minutes, and the desk calls
@@ -165,7 +168,8 @@ async fn run(args: WorkerArgs) -> ExitCode {
     };
     log(
         serde_json::json!({"report_worker": "start", "pid": std::process::id(),
-        "model": config.engine.model, "daily_cap_usd": config.budget.daily_cap_usd,
+        "model": config.engine.model, "request_cap_usd": config.budget.request_cap_usd,
+        "monthly_cap_usd": config.budget.monthly_cap_usd,
         "rss_cap_mb": config.worker.rss_cap_mb, "rss_mb": rss_mb()}),
     );
     let mut engine_status = ("UNKNOWN_YET".to_owned(), None::<String>);
@@ -237,17 +241,52 @@ fn beat(
             model: Some(config.engine.model.clone()),
             current_request_id: current.map(str::to_owned),
             rss_mb: rss_mb(),
-            daily_cap_usd: Some(config.budget.daily_cap_usd),
+            request_cap_usd: Some(config.budget.request_cap_usd),
+            monthly_cap_usd: Some(config.budget.monthly_cap_usd),
             price_revision: Some(config.prices.revision.clone()),
         },
     );
 }
 
-fn failed(code: &str, detail: impl Into<String>) -> Outcome {
+pub(super) fn failed(code: &str, detail: impl Into<String>) -> Outcome {
     Outcome::Failed {
         code: code.to_owned(),
         detail: detail.into(),
     }
+}
+
+/// The engine of `config` with the key below `root`, or the request's failure; `engine_status`
+/// follows what was found.
+fn make_engine(
+    root: &Path,
+    config: &ReportConfig,
+    engine_status: &mut (String, Option<String>),
+) -> Result<Engine, Outcome> {
+    let (key, shape) = match load_key(root, &config.engine) {
+        Ok(found) => found,
+        Err(e) => {
+            *engine_status = (
+                "NOT_CONFIGURED".to_owned(),
+                Some(format!("{}: {}", e.code, e.detail)),
+            );
+            return Err(failed(e.code, e.detail));
+        }
+    };
+    if let Err(why) = config.model_prices() {
+        return Err(failed("REPORT_ENGINE_NOT_CONFIGURED", why));
+    }
+    let engine = Engine::new(
+        &config.engine,
+        &config.engine.endpoint,
+        key,
+        shape,
+        config.prices.clone(),
+    )
+    .map_err(|e| failed(e.code, e.detail))?;
+    if engine_status.0 != "AUTH_FAILED" {
+        *engine_status = ("CONFIGURED".to_owned(), None);
+    }
+    Ok(engine)
 }
 
 async fn process(
@@ -258,6 +297,21 @@ async fn process(
     request: &Request,
     engine_status: &mut (String, Option<String>),
 ) -> Outcome {
+    if request.kind == queue::Kind::EntryOpinion {
+        let outcome = {
+            let status = &mut *engine_status;
+            super::opinion::process(root, conn, config, runtime, request, || {
+                make_engine(root, config, status)
+            })
+            .await
+        };
+        if let Outcome::Failed { code, detail } = &outcome
+            && code == "REPORT_ENGINE_AUTH_FAILED"
+        {
+            *engine_status = ("AUTH_FAILED".to_owned(), Some(format!("{code}: {detail}")));
+        }
+        return outcome;
+    }
     let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
     let advance = |state: State| queue::advance(conn, &request.request_id, state, now_us());
     if !advance(State::Bundling).unwrap_or(false) {
@@ -286,32 +340,10 @@ async fn process(
             reused: true,
         };
     }
-    let (key, shape) = match load_key(root, &config.engine) {
-        Ok(found) => found,
-        Err(e) => {
-            *engine_status = (
-                "NOT_CONFIGURED".to_owned(),
-                Some(format!("{}: {}", e.code, e.detail)),
-            );
-            return failed(e.code, e.detail);
-        }
-    };
-    if let Err(why) = config.model_prices() {
-        return failed("REPORT_ENGINE_NOT_CONFIGURED", why);
-    }
-    let engine = match Engine::new(
-        &config.engine,
-        &config.engine.endpoint,
-        key,
-        shape,
-        config.prices.clone(),
-    ) {
+    let engine = match make_engine(root, config, engine_status) {
         Ok(engine) => engine,
-        Err(e) => return failed(e.code, e.detail),
+        Err(outcome) => return outcome,
     };
-    if engine_status.0 != "AUTH_FAILED" {
-        *engine_status = ("CONFIGURED".to_owned(), None);
-    }
     let result = write_report(config, conn, &engine, &bundle, request, &advance).await;
     match &result {
         Err(e) if e.code == "REPORT_ENGINE_AUTH_FAILED" => {
@@ -335,11 +367,16 @@ async fn process(
     }
 }
 
-/// The budget left for a call of `estimate` input tokens, or the exhausted cause.
-fn budget_allows(
+/// Whether `request_id` may make a call of `estimate` input tokens and `max_tokens` output: its
+/// worst case within what the request has left of `request_cap_usd` and what the KST month has
+/// left of `monthly_cap_usd` (정민님 2026-10-25), or the exhausted cause with what is left. A
+/// ledger that does not read counts as spent.
+pub(super) fn budget_allows(
     conn: &rusqlite::Connection,
     config: &ReportConfig,
+    request_id: &str,
     estimate: u64,
+    max_tokens: u32,
 ) -> Result<(), EngineError> {
     let prices = config.model_prices().map_err(|why| EngineError {
         code: "REPORT_ENGINE_NOT_CONFIGURED",
@@ -347,24 +384,34 @@ fn budget_allows(
         http_status: None,
         usage: None,
     })?;
-    let day = queue::day_kst(now_us());
-    let (spent, calls) = queue::spent_on(conn, &day).unwrap_or((f64::INFINITY, 0));
-    let worst = worst_case_usd(&prices, estimate, config.engine.max_tokens);
-    if spent + worst > config.budget.daily_cap_usd {
-        return Err(EngineError {
-            code: "REPORT_BUDGET_EXHAUSTED",
-            detail: format!(
-                "오늘({day} KST) 사용 ${spent:.2} / 상한 ${:.2}, 호출 {calls}회 — 이번 호출 최대 ${worst:.2}",
-                config.budget.daily_cap_usd
-            ),
-            http_status: None,
-            usage: None,
-        });
+    let month = queue::month_kst(now_us());
+    let (spent, calls) = queue::spent_in_month(conn, &month).unwrap_or((f64::INFINITY, 0));
+    let mine = queue::spent_by_request(conn, request_id).unwrap_or(f64::INFINITY);
+    let worst = worst_case_usd(&prices, estimate, max_tokens);
+    let budget = &config.budget;
+    let exhausted = |detail: String| EngineError {
+        code: "REPORT_BUDGET_EXHAUSTED",
+        detail,
+        http_status: None,
+        usage: None,
+    };
+    if spent + worst > budget.monthly_cap_usd {
+        return Err(exhausted(format!(
+            "이번 달({month} KST) 사용 ${spent:.2} / 한도 ${:.2}, 호출 {calls}회 — 남은 한도 ${:.2}, 이번 호출 최대 ${worst:.2}",
+            budget.monthly_cap_usd,
+            (budget.monthly_cap_usd - spent).max(0.0)
+        )));
+    }
+    if mine + worst > budget.request_cap_usd {
+        return Err(exhausted(format!(
+            "이 요청 사용 ${mine:.2} — 이번 호출 최대 ${worst:.2} 를 더하면 요청당 상한 ${:.2} 를 넘음",
+            budget.request_cap_usd
+        )));
     }
     Ok(())
 }
 
-fn ledger(
+pub(super) fn ledger(
     conn: &rusqlite::Connection,
     request: &Request,
     n: usize,
@@ -466,7 +513,13 @@ pub async fn write_report(
         http_status: None,
         usage: None,
     })?;
-    budget_allows(conn, config, estimate_input_tokens(&[&bundle_text]))?;
+    budget_allows(
+        conn,
+        config,
+        &request.request_id,
+        estimate_input_tokens(&[&bundle_text]),
+        engine.max_tokens(),
+    )?;
     let _ = advance(State::Writing);
     let first = engine.call("WRITE", &[first_turn(&bundle_text)]).await;
     ledger(
@@ -516,7 +569,15 @@ pub async fn write_report(
     if !failures.is_empty() || !missing.is_empty() {
         let instruction = rewrite_instruction(&failures, &missing);
         let estimate = estimate_input_tokens(&[&bundle_text, &first.text, &instruction]);
-        if budget_allows(conn, config, estimate).is_ok() {
+        if budget_allows(
+            conn,
+            config,
+            &request.request_id,
+            estimate,
+            engine.max_tokens(),
+        )
+        .is_ok()
+        {
             let _ = advance(State::Rewriting);
             let turns = rewrite_turns(&bundle_text, &first.text, &instruction);
             let second = engine.call("REWRITE", &turns).await;

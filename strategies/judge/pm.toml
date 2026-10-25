@@ -35,10 +35,20 @@
 # tighten (b6_heat), a strong band broken out of (b9_band), adds under the pyramid guard. The D1
 # average switch (old b2) and the M15 trail after a true break-even (old b3) are retired: one trail
 # a profile. Both profiles: the support-confirmed raise (b1s_*) and PB-MOM's day low (b4).
+#
+# FIX-1025 H4 (정민님 2026-10-25 "손절선이 타이트 ... APA 너무 빨리 손절"): a stop raise that can land
+# inside the planned legs' band - the break-evens (b8be, b8s), the day climax (b10d), the band floor
+# (b9_band) and the support-confirmed raise (b1s_*) - waits until the ladder's legs are done or the
+# price stands one D1 ATR over the lot's average (`legs_done OR price_over_entry_plus_1atr`): before
+# that the raise would sit over an unfilled leg and l8 would fold it (APA 10-23: b10d raised the stop
+# to 49.81 over the 49.85 leg's band, sold at the next open, the legs' price came the day after).
+# Rows that already read legs_done (b3m, b3d, b3s) and the TP1-gated b6_heat are unchanged. An
+# unknown ATR is not "over" (skip): the raise waits - a raise is not a protective exit, and the
+# protective stop already standing keeps protecting.
 
 [table]
 machine = "pm"
-version = "pm.2026-10-18.6"
+version = "pm.2026-10-25.2"
 params = ["rvol_min"]
 events = ["bar"]
 
@@ -90,7 +100,7 @@ refusal_codes = { adds_lt_max = "max_adds_reached", stop_ge_avg = "stop_below_av
 id = "b1s_true"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND protected_zone_frozen AND m5_reclaim_protected AND trigger_close_gt_zone_hi AND zone_raise_gt_stop AND zone_raise_ge_true_be"
+when = "playbook_lot AND pb_risk_defined AND (legs_done OR price_over_entry_plus_1atr) AND protected_zone_frozen AND m5_reclaim_protected AND trigger_close_gt_zone_hi AND zone_raise_gt_stop AND zone_raise_ge_true_be"
 do = ["raise_stop(protected_zone_lo_less_cushion)", "emit(pm_reason)"]
 code = "BREAKEVEN_ARM"
 
@@ -98,7 +108,7 @@ code = "BREAKEVEN_ARM"
 id = "b1s_struct"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND protected_zone_frozen AND m5_reclaim_protected AND trigger_close_gt_zone_hi AND zone_raise_gt_stop AND NOT zone_raise_ge_true_be"
+when = "playbook_lot AND pb_risk_defined AND (legs_done OR price_over_entry_plus_1atr) AND protected_zone_frozen AND m5_reclaim_protected AND trigger_close_gt_zone_hi AND zone_raise_gt_stop AND NOT zone_raise_ge_true_be"
 do = ["raise_stop(protected_zone_lo_less_cushion)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
@@ -152,7 +162,7 @@ code = "STRUCTURE_BREAKEVEN"
 id = "b8be"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_day AND trail_swing_low_known AND day_structure_over_be"
+when = "playbook_lot AND pb_risk_defined AND profile_day AND (legs_done OR price_over_entry_plus_1atr) AND trail_swing_low_known AND day_structure_over_be"
 do = ["raise_stop(true_breakeven)", "emit(pm_reason)"]
 code = "BREAKEVEN_ARM"
 
@@ -163,7 +173,7 @@ code = "BREAKEVEN_ARM"
 id = "b8s"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_day AND day_surge_seen"
+when = "playbook_lot AND pb_risk_defined AND profile_day AND (legs_done OR price_over_entry_plus_1atr) AND day_surge_seen"
 do = ["raise_stop(true_breakeven)", "emit(pm_reason)"]
 code = "BREAKEVEN_ARM"
 
@@ -175,7 +185,7 @@ code = "BREAKEVEN_ARM"
 id = "b10d"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_day AND day_climax_seen"
+when = "playbook_lot AND pb_risk_defined AND profile_day AND (legs_done OR price_over_entry_plus_1atr) AND day_climax_seen"
 do = ["raise_stop(day_climax_low)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
@@ -206,7 +216,7 @@ code = "STRUCTURE_BREAKEVEN"
 id = "b9_band"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_swing AND band_breakout_floor_known"
+when = "playbook_lot AND pb_risk_defined AND profile_swing AND (legs_done OR price_over_entry_plus_1atr) AND band_breakout_floor_known"
 do = ["raise_stop(band_floor_less_cushion)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
@@ -222,7 +232,7 @@ code = "STRUCTURE_BREAKEVEN"
 id = "b5_pull"
 independent = true
 event = "bar"
-when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pb_add_pullback_high_break AND rvol_session_ge_min AND pullback_high_broken AND profile_swing AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
+when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pyramid_rule_v1 AND pb_add_pullback_high_break AND rvol_session_ge_min AND pullback_high_broken AND profile_swing AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(PM_ADD_PULLBACK_HIGH_BREAK)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
 refusal_codes = { profile_swing = "pyramid_day_profile", adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
@@ -235,7 +245,7 @@ refusal_codes = { profile_swing = "pyramid_day_profile", adds_lt_pb_max = "max_a
 id = "b5_held_brk"
 independent = true
 event = "bar"
-when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND held_brk_setup_fired AND profile_swing AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
+when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pyramid_rule_v1 AND held_brk_setup_fired AND profile_swing AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(PM_ADD_HELD_BREAKOUT_SETUP)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
 refusal_codes = { profile_swing = "pyramid_day_profile", adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
@@ -261,7 +271,7 @@ refusal_codes = { profile_swing = "absorb_add_day_profile", adds_lt_pb_max = "ma
 id = "b5_mom"
 independent = true
 event = "bar"
-when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pb_add_new_high_on_volume AND rvol_session_ge_min AND new_high_close AND profile_swing AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
+when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pyramid_rule_v1 AND pb_add_new_high_on_volume AND rvol_session_ge_min AND new_high_close AND profile_swing AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(PM_ADD_NEW_HIGH_ON_VOLUME)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
 refusal_codes = { profile_swing = "pyramid_day_profile", adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
@@ -270,10 +280,29 @@ refusal_codes = { profile_swing = "pyramid_day_profile", adds_lt_pb_max = "max_a
 id = "b5_brk"
 independent = true
 event = "bar"
-when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pb_add_breakout_pullback_reclaim AND brk_pb_reclaim_ready AND brk_pb_reclaim AND profile_swing AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
+when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pyramid_rule_v1 AND pb_add_breakout_pullback_reclaim AND brk_pb_reclaim_ready AND brk_pb_reclaim AND profile_swing AND adds_lt_pb_max AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND stop_ge_avg AND add_keeps_average_under_stop AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(PM_ADD_BREAKOUT_PULLBACK_RECLAIM)", "emit(pm_add_trigger)"]
 code = "PYRAMID"
 refusal_codes = { profile_swing = "pyramid_day_profile", adds_lt_pb_max = "max_adds_reached", stop_ge_avg = "stop_below_average", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price", tp1_guard_or_waived = "pyramid_before_tp1", pullback_since_last_add_or_tp1 = "pyramid_no_pullback", overheat_clear = "overheated", price_clear_of_upper_limit = "pyramid_near_upper_limit", room_over_stop = "pyramid_near_stop", add_keeps_average_under_stop = "pyramid_lifts_average_over_stop" }
+
+# FIX-1025 H6 (정민님 O16 10-25 "불타기는 추세 파악하고 끝에서 불타는게 아니라 추세 유지될 거 같고 약간
+# 눌림이 발생했고 그 눌림이 저점 같을 때 확인되면 불타기 ... 최대한 수익금 반납하지 않도록"): a package on
+# the SWING_INVALIDATION_LADDER_V2 tranche pin adds on a confirmed D1 pullback low while the trend
+# holds (EMA20 over EMA50, the close over EMA50) - no TP1 guard, no new-high condition (the rows
+# above stay the other packages'). The stop goes with the add to the low less floor(0.25 D1 ATR)
+# (raised only; S30 decides the add again on it), and at that stop the whole lot must not lose:
+# the add is held to the average cap there (the new average at or under it - so the lot is in
+# profit at it), at most the previous leg times pyramid_size_ratio, at most the variant's
+# max_adds, never within 5 % of the KR upper limit. A swing lot's, never a day lot's or a
+# person's.
+[[row]]
+id = "b5_pb"
+independent = true
+event = "bar"
+when = "playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND pyramid_rule_v2 AND pullback_low_confirmed AND profile_swing AND adds_lt_pb_max AND d1_ema20_over_ema50 AND d1_close_over_ema50 AND price_clear_of_upper_limit AND pullback_stop_keeps_average AND pullback_add_sized"
+do = ["raise_stop(pyramid_pullback_stop)", "ask_add(PM_ADD_PULLBACK_LOW)", "emit(pm_add_trigger)"]
+code = "PYRAMID"
+refusal_codes = { profile_swing = "pyramid_day_profile", adds_lt_pb_max = "max_adds_reached", d1_ema20_over_ema50 = "pyramid_trend_broken", d1_close_over_ema50 = "pyramid_trend_broken", price_clear_of_upper_limit = "pyramid_near_upper_limit", pullback_stop_keeps_average = "pyramid_lifts_average_over_stop", pullback_add_sized = "pyramid_add_qty_below_one" }
 
 [[row]]
 id = "default"

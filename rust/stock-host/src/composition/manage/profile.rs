@@ -93,8 +93,8 @@ use stock_strategy::playbook::profile::{
     ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, BAND_PASSED_TICKS, BandConfirm, BandEdges,
     BandVerdict, EVENT_BREAKOUT_PAIR, Graded, ProfileMark, REBUY_WATCH_SESSIONS, SetupFamily,
     StockGrade, TradeProfile, band_inside_tp1_reach, band_window_bars, cvd_delta, day_climax,
-    day_surge, decided_profile, grade_of, judge_band, lot_profile_of, promotes,
-    rebuy_support_broken, surge_base, tod_volume_confirm, volume_confirm,
+    day_surge, decided_profile, grade_of, judge_band, ladder_waived, lot_profile_of, profile_of,
+    promotes, rebuy_support_broken, surge_base, tod_volume_confirm, volume_confirm,
 };
 use stock_stream::facts::NormalizedFact;
 
@@ -931,10 +931,14 @@ pub(super) fn observe_profile(
                 kept.grade_cause = None;
                 kept.story_ppm = Some(*story_ppm);
             }
+            // FIX-1025 H4(c) (lead 10-25, TNL 10-22): a newer run that grades nothing does not
+            // wipe the grade the lot already has — the profile was cut from it and stays, so the
+            // grade it shows stays with it (an unknown value drops nothing); a lot never graded
+            // takes the newer run's cause.
             Graded::Ungraded { cause } => {
-                kept.grade = None;
-                kept.grade_cause = Some(cause.clone());
-                kept.story_ppm = None;
+                if kept.grade.is_none() {
+                    kept.grade_cause = Some(cause.clone());
+                }
             }
         }
         if promoted {
@@ -974,9 +978,15 @@ fn decide_profile(
         .as_deref()
         .is_some_and(|state| matches!(state, "Guarded" | "Lined" | "Waived"));
     let profile = decided_profile(family, grade, acted);
-    // Lead 10-18 (M7): a lot decided day enters once without its ladder, as an entry of a B or
-    // C pullback does (H1) — its legs not filled are withdrawn; the shares filled stay.
-    let legs = profile == TradeProfile::Day && has_open_legs(lot);
+    // Lead 10-18 (M7): a lot decided day on a grade whose entry waives the ladder — a B or C
+    // breakout or pullback (H1, [`ladder_waived`]) or an accumulation pair not entered at B or C —
+    // enters once without its ladder: its legs not filled are withdrawn; the shares filled stay.
+    // FIX-1025 H4(a) (lead 10-25): on the V2 ladder pin (`PmPackage::ladder_v2`) a B lot keeps
+    // its legs, as a B entry lays them; every earlier pin keeps its meaning.
+    let every_entry_split = work.package(lot).is_ok_and(|package| package.ladder_v2);
+    let waived = ladder_waived(family, Some(grade), every_entry_split)
+        || profile_of(family, Some(grade)).is_none();
+    let legs = profile == TradeProfile::Day && waived && has_open_legs(lot);
     if let Some(kept) = lot.memory.profile.as_mut() {
         kept.story_session = Some(session);
         if let Graded::Grade { grade, story_ppm } = graded {

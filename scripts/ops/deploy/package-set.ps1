@@ -476,19 +476,28 @@ function Get-OpenCandidateCount($Handover) {
 }
 
 # The activate set: every current member as it is, except a set strategy (its target ACTIVE - or, when the target is
-# the deployed package already, its state as it is: step o does not lift a NO_NEW it did not set) and a retired one
-# (RETIRED); then each set strategy no revision deploys yet, ACTIVE.
-function Get-PackageSetTokens($Members, $Targets, [string[]]$Retire) {
+# the deployed package already, its state as it is: step o does not lift a NO_NEW it did not set; a re-versioned
+# strategy that still owns an open lot also keeps its deployed version, held NO_NEW beside the target - $Hold) and a
+# retired one (RETIRED); a version the registry holds beside its strategy's member stays held (NO_NEW) unless it owns
+# nothing now ($Drop, 'strategy@version'); then each set strategy no revision deploys yet, ACTIVE.
+function Get-PackageSetTokens($Members, $Targets, [string[]]$Retire, [string[]]$Hold = @(), [string[]]$Drop = @()) {
     $tokens = New-Object System.Collections.Generic.List[string]
     $placed = @{}
     foreach ($m in @($Members)) {
         $strategy = [string]$m.strategy
         $s = $strategy.Split('@')[0]
+        if ($m.held -eq $true) {
+            if (@($Drop) -cnotcontains $strategy) { $tokens.Add(('{0}=NO_NEW' -f $strategy)) }
+            continue
+        }
         $t = @(@($Targets) | Where-Object { $_.Strategy -ceq $s })
         if ($t.Count -gt 0) {
             $placed[$s] = $true
             if ($strategy -ceq $t[0].Target) { $tokens.Add(('{0}={1}' -f $strategy, $m.state)) }
-            else { $tokens.Add(('{0}=ACTIVE' -f $t[0].Target)) }
+            else {
+                if (@($Hold) -ccontains $strategy) { $tokens.Add(('{0}=NO_NEW' -f $strategy)) }
+                $tokens.Add(('{0}=ACTIVE' -f $t[0].Target))
+            }
         } elseif (@($Retire) -ccontains $s) {
             $tokens.Add(('{0}=RETIRED' -f $strategy))
         } else {
@@ -500,16 +509,18 @@ function Get-PackageSetTokens($Members, $Targets, [string[]]$Retire) {
 }
 
 # The registry to the set in one revision (packages.rs module doc, "Handing a strategy to a new version"). Read-only
-# first: the active set, each target's handover and each retired strategy's. Stops before any write when a target's
-# deployed version (re-versioned) or a retired strategy still owns an open lot - a lot stays on the version it entered
-# under, and RETIRED is refused while one is open: the drain comes first (its runtime start is the owner's approval) -
-# or when open candidates belong to another version than the deployed one. Then one register of every unregistered
-# target (a refusal of any source writes nothing), each re-versioned strategy's open candidates closed SUPERSEDED by
-# its target (refused while an entry is past its trigger or the runtime holds a working order), every changed
-# target's handover read again (clear) and one activate - every other member as it was, the revision the one read
-# first - checked against the list read back. A failure after a supersession says the runner must not start: the old
-# versions are still the deployed ones and their candidates are closed. Returns the revisions and the members, or
-# $null under -WhatIf (each change printed instead) and when nothing could be read.
+# first: the active set, each target's handover and each retired strategy's. A target whose deployed version still
+# owns an open lot is re-versioned with that version held NO_NEW beside it (FIX-1025 C6(c), owner 2026-10-25): the lot
+# stays on the version it entered under and keeps its rules, the target takes the new entries - no supersession. A
+# version the registry holds that owns nothing now leaves the set. Stops before any write when a retired strategy
+# still owns an open lot (RETIRED is refused while one is open: the drain comes first, its runtime start is the
+# owner's approval) or when open candidates belong to a version the set does not keep. Then one register of every
+# unregistered target (a refusal of any source writes nothing), each re-versioned strategy's open candidates - when it
+# owns no lot - closed SUPERSEDED by its target (refused while an entry is past its trigger or the runtime holds a
+# working order), every changed target's handover read again (clear) and one activate - every other member as it was,
+# the revision the one read first - checked against the list read back. A failure after a supersession says the
+# runner must not start: the old versions are still the deployed ones and their candidates are closed. Returns the
+# revisions and the members, or $null under -WhatIf (each change printed instead) and when nothing could be read.
 function Invoke-PackageSetRegistry([string]$Ctl, [string]$StateDir, $Targets, [string[]]$Retire) {
     $Targets = @($Targets)
     $Retire = @($Retire | Where-Object { $_ })
@@ -518,9 +529,11 @@ function Invoke-PackageSetRegistry([string]$Ctl, [string]$StateDir, $Targets, [s
     if ($list.ok -ne $true) { return $null }
     $members = @(if ($list.active) { @($list.active.members) | Where-Object { $_ } })
     $revision = if ($list.active) { [int64]$list.active.revision } else { [int64]0 }
-    Log ("  registry revision {0}: {1}" -f $revision, $(if ($members.Count) { ($members | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state }) -join ' ' } else { '(none)' }))
+    Log ("  registry revision {0}: {1}" -f $revision, $(if ($members.Count) { ($members | ForEach-Object { '{0}={1}{2}' -f $_.strategy, $_.state, $(if ($_.held -eq $true) { ' (held)' } else { '' }) }) -join ' ' } else { '(none)' }))
 
     $plans = @()
+    $hold = New-Object System.Collections.Generic.List[string]
+    $drop = New-Object System.Collections.Generic.List[string]
     foreach ($t in $Targets) {
         $h = Invoke-PackagesCli $Ctl @('handover', $StateDir, $t.Target)
         Assert ($h.ok -eq $true) "stockctl packages handover $($t.Target): $($h.reason) $($h.detail)"
@@ -530,23 +543,47 @@ function Invoke-PackageSetRegistry([string]$Ctl, [string]$StateDir, $Targets, [s
         Log ("  handover {0}: deployed {1}{2}, open candidates {3}, open lots {4}, registered {5}" -f $t.Target,
              $(if ($current) { $current } else { '(none)' }), $(if ($h.current) { ' ' + $h.current.state } else { '' }), $candidates, $h.open_lots, $h.target_registered)
         foreach ($g in @($h.open_candidates)) { if ($g) { Log ("    open: {0} {1}{2} x{3}" -f $g.version, $g.state, $(if ($g.entry_state) { '/' + $g.entry_state } else { '' }), $g.count) } }
+        # The versions the registry holds beside this strategy's member: kept while they own something, else left out.
+        $kept = @()
+        $heldLots = [int64]0
+        $heldCandidates = [int64]0
+        foreach ($held in @($h.held)) {
+            if (-not $held) { continue }
+            $heldLots += [int64]$held.open_lots
+            $heldCandidates += [int64]$held.open_candidates
+            if ([int64]$held.open_lots -eq 0 -and [int64]$held.open_candidates -eq 0) {
+                Log "  held $($held.strategy): owns nothing now - leaves the set"
+                $drop.Add([string]$held.strategy)
+            } else {
+                Log ("  held {0}: still owns {1} open lot(s) and {2} open candidate(s) - kept NO_NEW" -f $held.strategy, $held.open_lots, $held.open_candidates)
+                $kept += ([string]$held.strategy).Split('@')[1]
+            }
+        }
+        # What the deployed version itself owns (a lot whose pin names no package counts as its).
+        $ownLots = [int64]$h.open_lots - $heldLots
+        $ownCandidates = $candidates - $heldCandidates
         $kind = if ($current -ceq $t.Target) { 'deployed' } elseif ($current) { 'reversion' } else { 'new' }
+        if ($kind -eq 'reversion' -and $ownLots -gt 0) { $kind = 'hold' }
         if ($kind -eq 'deployed') {
             if ([string]$h.current.state -cne 'ACTIVE') { Log "  WARNING $($t.Target) is deployed $($h.current.state): kept (step o does not lift a state it did not set)" }
-        } elseif ([int64]$h.open_lots -gt 0) {
-            foreach ($step in @($h.steps)) { if ($step) { Log "    drain step: $step" } }
-            Fail ("{0} still owns {1} open lot(s) and {2} open candidate(s): a lot stays on the version it entered under, so the drain comes first (steps above; the runtime start it needs is the owner's approval) - {3} is not activated, nothing in the registry was changed" -f
-                  $(if ($current) { $current } else { $t.Strategy }), $h.open_lots, $candidates, $t.Target)
-        } elseif ($candidates -gt 0) {
-            if ($kind -eq 'new') { Fail "$($t.Strategy) has $candidates open candidate(s) and no deployed version - nothing in the registry was changed" }
-            $old = $current.Split('@')[1]
-            $foreign = @(@($h.open_candidates) | Where-Object { $_ -and [string]$_.version -cne $old })
+        } elseif ($kind -eq 'hold') {
+            Log ("  {0} owns {1} open lot(s) and {2} open candidate(s): held NO_NEW beside {3} - its lots keep its rules, {3} takes the new entries" -f
+                 $current, $ownLots, $ownCandidates, $t.Target)
+            $hold.Add($current)
+        } elseif ($kind -eq 'new' -and $candidates -gt 0) {
+            Fail "$($t.Strategy) has $candidates open candidate(s) and no deployed version - nothing in the registry was changed"
+        }
+        if ($kind -eq 'hold' -or ($kind -eq 'reversion' -and $ownCandidates -gt 0)) {
+            # Every open candidate must stay on a version the set keeps: the deployed one (held, or superseded first)
+            # or a held one.
+            $versions = @($kept) + @($current.Split('@')[1])
+            $foreign = @(@($h.open_candidates) | Where-Object { $_ -and $versions -cnotcontains [string]$_.version })
             if ($foreign.Count -gt 0) {
-                Fail ("open {0} candidates of a version other than the deployed {1}: {2} - nothing in the registry was changed" -f $t.Strategy, $current,
+                Fail ("open {0} candidates of a version the set does not keep ({1}): {2} - nothing in the registry was changed" -f $t.Strategy, ($versions -join ', '),
                       (($foreign | ForEach-Object { '{0} x{1}' -f $_.version, $_.count }) -join ', '))
             }
         }
-        $plans += [pscustomobject]@{ Target = $t; Kind = $kind; Current = $current; Candidates = $candidates; Registered = [bool]$h.target_registered }
+        $plans += [pscustomobject]@{ Target = $t; Kind = $kind; Current = $current; Candidates = $ownCandidates; Registered = [bool]$h.target_registered }
     }
     $retiring = @()
     foreach ($s in $Retire) {
@@ -565,7 +602,7 @@ function Invoke-PackageSetRegistry([string]$Ctl, [string]$StateDir, $Targets, [s
         $retiring += $m[0]
     }
     $changing = @($plans | Where-Object { $_.Kind -ne 'deployed' })
-    if ($changing.Count -eq 0 -and $retiring.Count -eq 0) {
+    if ($changing.Count -eq 0 -and $retiring.Count -eq 0 -and $drop.Count -eq 0) {
         Log "  registry: every target is deployed and nothing is left to retire (revision $revision)"
         return [pscustomobject]@{ Previous = $revision; Revision = $revision; Members = @($members | ForEach-Object { '{0}={1}' -f $_.strategy, $_.state }); Changed = $false }
     }
@@ -597,7 +634,7 @@ function Invoke-PackageSetRegistry([string]$Ctl, [string]$StateDir, $Targets, [s
         }
     }
     if ($WhatIfPreference) {
-        $plan = Get-PackageSetTokens $members $Targets $Retire
+        $plan = Get-PackageSetTokens $members $Targets $Retire $hold $drop
         Log ("WHATIF: then every changed target's handover read again (clear) and stockctl packages activate {0} {1} --expected-revision {2}" -f $StateDir, ($plan -join ' '), $revision)
         return $null
     }
@@ -605,8 +642,17 @@ function Invoke-PackageSetRegistry([string]$Ctl, [string]$StateDir, $Targets, [s
         foreach ($p in $changing) {
             $h = Invoke-PackagesCli $Ctl @('handover', $StateDir, $p.Target.Target)
             Assert ($h.ok -eq $true) "stockctl packages handover $($p.Target.Target) before activate: $($h.reason) $($h.detail)"
-            $left = Get-OpenCandidateCount $h
-            Assert ($left -eq 0 -and [int64]$h.open_lots -eq 0) "before activate the handover of $($p.Target.Target) reads $left open candidate(s) and $($h.open_lots) open lot(s)"
+            if ($p.Kind -eq 'hold') {
+                # The old version stays loaded: what it owns is admitted; the target must be registered.
+                Assert ($h.target_registered -eq $true) "before activate $($p.Target.Target) is not registered"
+                continue
+            }
+            # What the deployed version itself owns must be gone; a held version keeps its own.
+            $heldLots = [int64]0; $heldCandidates = [int64]0
+            foreach ($held in @($h.held)) { if ($held) { $heldLots += [int64]$held.open_lots; $heldCandidates += [int64]$held.open_candidates } }
+            $left = (Get-OpenCandidateCount $h) - $heldCandidates
+            $lots = [int64]$h.open_lots - $heldLots
+            Assert ($left -eq 0 -and $lots -eq 0) "before activate the handover of $($p.Target.Target) reads $left open candidate(s) and $lots open lot(s) of the deployed version"
             $blocked = @(@($h.blocked_by) | Where-Object { $_ })
             Assert ($blocked.Count -eq 0) "before activate the handover of $($p.Target.Target) is blocked by: $($blocked -join '; ')"
         }
@@ -614,7 +660,7 @@ function Invoke-PackageSetRegistry([string]$Ctl, [string]$StateDir, $Targets, [s
         Assert ($now.ok -eq $true) "stockctl packages list before activate: $($now.reason) $($now.detail)"
         $nowRevision = if ($now.active) { [int64]$now.active.revision } else { [int64]0 }
         Assert ($nowRevision -eq $revision) "the active revision moved from $revision to $nowRevision while step o ran"
-        $tokens = Get-PackageSetTokens $members $Targets $Retire
+        $tokens = Get-PackageSetTokens $members $Targets $Retire $hold $drop
         Invoke-Change ("stockctl packages activate {0} {1} --expected-revision {2}" -f $StateDir, ($tokens -join ' '), $revision) {
             $act = Invoke-PackagesCli $Ctl (@('activate', $StateDir) + @($tokens) + @('--expected-revision', [string]$revision))
             Assert ($act.ok -eq $true) "stockctl packages activate: $($act.reason) $($act.detail)"

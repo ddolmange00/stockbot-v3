@@ -80,9 +80,10 @@
 //! way the deployment's registry step does it (`package-set.ps1`
 //! `Invoke-PackageSetRegistry`): each target already deployed is kept, a
 //! target that re-versions a deployed strategy first supersedes that
-//! version's open candidates (a strategy with an open lot is refused, as the
-//! deployment refuses it), the targets not yet registered are registered, and
-//! the active set — every member kept in its state, the targets `ACTIVE` —
+//! version's open candidates — or, while that version owns an open lot, keeps
+//! it held `NO_NEW` beside the target (FIX-1025 C6(c)) — a held version that
+//! owns nothing leaves the set, the targets not yet registered are registered,
+//! and the active set — every member kept in its state, the targets `ACTIVE` —
 //! is activated against the active revision. The deployment's retire list is
 //! not in the operator file: `SHADOW_REPLAY_RETIRE=<strategy_id>,…` names it
 //! (`package-set.ps1 -Retire`) — a deployed member of a listed strategy that
@@ -350,13 +351,13 @@ fn activate_base(state: &Path, from: i64) {
     let sources = deployed_sources();
     let targets = members(&sources);
     let listed = packages::list(state).expect("packages list");
-    let (revision, current): (u64, Vec<(String, String)>) = match &listed.active {
+    let (revision, current): (u64, Vec<(String, String, bool)>) = match &listed.active {
         Some(active) => (
             active.revision,
             active
                 .members
                 .iter()
-                .map(|member| (member.strategy.clone(), member.state.clone()))
+                .map(|member| (member.strategy.clone(), member.state.clone(), member.held))
                 .collect(),
         ),
         None => (0, Vec::new()),
@@ -364,6 +365,8 @@ fn activate_base(state: &Path, from: i64) {
     eprintln!("registry revision {revision}: {current:?}");
     let mut unregistered = Vec::new();
     let mut supersede = Vec::new();
+    let mut hold = BTreeSet::new();
+    let mut drained = BTreeSet::new();
     for (source, target) in sources.iter().zip(&targets) {
         let handover = packages::handover(state, &target.package).expect("packages handover");
         let candidates: u64 = handover
@@ -375,14 +378,35 @@ fn activate_base(state: &Path, from: i64) {
             .current
             .as_ref()
             .map(|member| member.strategy.clone());
+        for version in &handover.held {
+            if version.open_lots == 0 && version.open_candidates == 0 {
+                drained.insert(version.strategy.clone());
+            }
+        }
+        let own_lots = handover
+            .open_lots
+            .saturating_sub(handover.held.iter().map(|version| version.open_lots).sum());
+        let own_candidates = candidates.saturating_sub(
+            handover
+                .held
+                .iter()
+                .map(|version| version.open_candidates)
+                .sum(),
+        );
         if deployed.as_deref() != Some(target.package.to_string().as_str()) {
-            assert!(
-                handover.open_lots == 0,
-                "{}: {deployed:?} still owns {} open lot(s): the deployment drains first",
-                target.package,
-                handover.open_lots
-            );
-            if candidates > 0 {
+            if own_lots > 0 {
+                let deployed = deployed.unwrap_or_else(|| {
+                    panic!(
+                        "{}: {own_lots} open lot(s) and no deployed version",
+                        target.package
+                    )
+                });
+                eprintln!(
+                    "{deployed} owns {own_lots} open lot(s): held NO_NEW beside {}",
+                    target.package
+                );
+                hold.insert(deployed);
+            } else if own_candidates > 0 {
                 let deployed = deployed.unwrap_or_else(|| {
                     panic!(
                         "{}: {candidates} open candidate(s) and no deployed version",
@@ -422,7 +446,13 @@ fn activate_base(state: &Path, from: i64) {
         .collect();
     let mut placed = BTreeSet::new();
     let mut tokens = Vec::new();
-    for (strategy, member_state) in &current {
+    for (strategy, member_state, held) in &current {
+        if *held {
+            if !drained.contains(strategy) {
+                tokens.push(format!("{strategy}=NO_NEW"));
+            }
+            continue;
+        }
         let id = strategy.split('@').next().unwrap_or_default();
         match targets.iter().find(|t| t.package.strategy_id == id) {
             Some(target) => {
@@ -430,6 +460,9 @@ fn activate_base(state: &Path, from: i64) {
                 if *strategy == target.package.to_string() {
                     tokens.push(format!("{strategy}={member_state}"));
                 } else {
+                    if hold.contains(strategy) {
+                        tokens.push(format!("{strategy}=NO_NEW"));
+                    }
                     tokens.push(format!("{}=ACTIVE", target.package));
                 }
             }

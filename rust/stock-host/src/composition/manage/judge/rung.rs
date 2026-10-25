@@ -154,9 +154,11 @@ impl RungCtx<'_> {
         Ok(mark)
     }
 
-    /// The limit of the rung's own working order, when the lot holds it: the entry's
-    /// (`EntryOrder::limit_price`). A plan rung's sent limit is not kept on the lot (`AddRequested`
-    /// carries none; a main's is its chase limit over the rung's trigger `E`): not known here.
+    /// The limit of the rung's own order, once one was sent: the entry's
+    /// (`EntryOrder::limit_price`); a plan rung's is its trigger price — the one price the reducer
+    /// orders a taken rung at (`AddRequested` → the `BUY` at `rung.trigger_price()`), a main's
+    /// being its chase limit over `E` (`plan.rs`, the starter plan's main rung). A rung with no
+    /// order sent has none (FIX-1025 D7: read from the reducer's ledger, never a second copy).
     fn order_limit(&self) -> Cell<Price> {
         match self.rung {
             RungRef::Entry => self
@@ -165,7 +167,11 @@ impl RungCtx<'_> {
                 .entry()
                 .map(|entry| entry.limit_price())
                 .ok_or_else(|| input_missing("rung")),
-            RungRef::Plan(_) => Err(input_missing("rung")),
+            RungRef::Plan(_) => self
+                .plan_rung()
+                .filter(|rung| rung.order().is_some())
+                .map(LadderRung::trigger_price)
+                .ok_or_else(|| input_missing("rung")),
         }
     }
 
@@ -181,8 +187,9 @@ impl RungCtx<'_> {
     /// §4-1 재무장: the leg bought nothing, its trigger is over the stop, it was sent on an
     /// earlier trading day, and its `DAY` order ended `CANCELLED` at or after that day's session
     /// completion with no cancel asked here (an end before it is somebody's cancel — execd's kill
-    /// sweep, an operator, a drain) or was withdrawn before the closing call
-    /// (`LEG_WINDOW_CLOSED`, which stands in for the expiry whenever it ended).
+    /// sweep, an operator, a drain) or was withdrawn before the closing call by an older binary
+    /// (`LEG_WINDOW_CLOSED`, which stands in for the expiry whenever it ended; FIX-1025 H3 removed
+    /// the withdrawal — a leg rests through the close).
     fn rearmable(&self) -> Cell<bool> {
         let lot = self.lot;
         let Some(rung) = self.leg() else {
@@ -205,8 +212,9 @@ impl RungCtx<'_> {
 /// unfilled leg carried over to the next session is shown planned, lead decision 2): the leg
 /// bought nothing, its trigger is over the highest stop line in force, it was sent on an earlier
 /// trading day than `now`'s, and its `DAY` order ended `CANCELLED` at or after that day's session
-/// completion with no cancel asked here, or was withdrawn before the closing call
-/// (`LEG_WINDOW_CLOSED`). `None` = the session had to be read and `calendar` is none.
+/// completion with no cancel asked here, or was withdrawn before the closing call by an older
+/// binary (`LEG_WINDOW_CLOSED`, FIX-1025 H3). `None` = the session had to be read and `calendar`
+/// is none.
 pub fn leg_rearms(
     memory: &super::super::ManageMemory,
     state: &stock_position::PositionState,
@@ -492,6 +500,15 @@ impl Family for RungCtx<'_> {
                 }))
             }),
             "rung_rearmable" => truth(|c, _| c.rearmable()),
+            // FIX-1025 C4 (D5): the leg within one entry ATR under the print — the reserve's reach
+            // (`leg_in_reserve_reach`); no entry ATR, no reach rule.
+            "leg_within_reserve_atr" => truth(|c, row| {
+                Ok(super::super::leg_in_reserve_reach(
+                    c.trigger()?,
+                    c.mark(row)?,
+                    c.lot.memory.atr_at_entry,
+                ))
+            }),
             // ladder_step's leg after the under-stop and gap write-offs: the plan's first planned
             // leg over the stop that the print did not trade through at or under the floor.
             "first_planned_leg" => truth(|c, row| {
