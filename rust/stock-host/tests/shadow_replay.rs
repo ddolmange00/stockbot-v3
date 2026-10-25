@@ -855,7 +855,13 @@ fn replay_a_shadow_session() {
     if let Some(daily) = runner_config.daily.as_mut() {
         daily.read_as_of_generations(as_of.clone());
     }
-    let mut runner = Runner::boot(&mut runtime, runner_config, now).expect("the runner boots");
+    // The boot's stages on the wall clock, as the service logs them (`SHADOW_BOOT_STAGE`).
+    let mut stage_at = std::time::Instant::now();
+    let mut runner = Runner::boot_traced(&mut runtime, runner_config, now, &mut |stage| {
+        eprintln!("boot stage {stage}: {} ms", stage_at.elapsed().as_millis());
+        stage_at = std::time::Instant::now();
+    })
+    .expect("the runner boots");
     runner.place_instruments(runtime_config.instrument_markets());
     eprintln!("booted in {:?}", boot_started.elapsed());
     for read in as_of.lock().expect("as-of reads").iter() {

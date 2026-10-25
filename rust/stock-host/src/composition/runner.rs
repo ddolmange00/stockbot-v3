@@ -11779,6 +11779,8 @@ impl Runner {
         // judge (a member outside it would pass ungated: the gates read the
         // runner's markets).
         let mut books: Vec<(MarketId, super::ranks::RankBook)> = Vec::new();
+        // The parts on the wall clock (`wall.tick.decision_inputs.*`).
+        let mut wall = std::time::Instant::now();
         for market in [MarketId::Kr, MarketId::Us] {
             let mut book = self.quotes.ranks(market, at.decision_at_ns());
             let outside_universe = {
@@ -11833,6 +11835,7 @@ impl Runner {
             }
             books.push((market, book));
         }
+        wall_mark(&mut wall, report, "wall.tick.decision_inputs.ranks");
         let rest = self.rest_minutes(at.decision_at_ns());
         let injected_ranks = self.inputs.on_views_momentum(
             views,
@@ -11843,6 +11846,7 @@ impl Runner {
             &books,
             &rest,
         );
+        wall_mark(&mut wall, report, "wall.tick.decision_inputs.momentum");
         for (market, book) in books {
             match market {
                 MarketId::Kr => self.rank_book = book,
@@ -11851,6 +11855,7 @@ impl Runner {
         }
         // The watch list's names through the §2 gates, before the HOT demand is built.
         self.judge_watch(at.decision_at_ns(), report);
+        wall_mark(&mut wall, report, "wall.tick.decision_inputs.watch");
         // The sector indexes (SB-64; KR industry indexes, US index ETFs), read at the same
         // instant as the lists.
         self.sector_index_book = self
@@ -11859,6 +11864,7 @@ impl Runner {
         self.us_sector_index_book = self
             .quotes
             .sector_indexes(MarketId::Us, at.decision_at_ns());
+        wall_mark(&mut wall, report, "wall.tick.decision_inputs.sectors");
         match injected_ranks {
             Ok(mut fresh) => {
                 let faults = std::mem::take(&mut fresh.discovery_faults);
@@ -11869,6 +11875,7 @@ impl Runner {
             }
             Err(error) => report.refuse("decision_inputs", "PRODUCER_REFUSED", &error),
         }
+        wall_mark(&mut wall, report, "wall.tick.decision_inputs.gates");
         Ok(injected)
     }
 
