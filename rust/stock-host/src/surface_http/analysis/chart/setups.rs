@@ -1122,6 +1122,7 @@ fn last_bar_block(lw: &LastWindow<'_>, items: Vec<Value>) -> Value {
 /// anchors before `from` (the first mini bar) starting at it; no run is walked, so `formed_at`
 /// is null. `f4` = the instrument's adverse-filing feed, as in [`setups_overlay`]. The verdict is
 /// judged here (the unit tests' reference); the quick drawer serves the batch's ([`mini_overlay`]).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn last_bar_overlay(
     kernel: Result<KernelInput, String>,
