@@ -5652,7 +5652,8 @@ fn live_cash(orderable: i64, total: Option<i64>, at: i64, valid_for: i64) -> Bro
         market: MarketId::Kr,
         venue: "TOSS".to_owned(),
         orderable_cash: Some(Money::new(orderable, 0).unwrap()),
-        deposit: Some(Money::new(orderable, 0).unwrap()),
+        // As the Toss venue states it (`TossLiveVenue::cash_observation`): no deposit, no reads.
+        deposit: None,
         as_of_ns: Some(at),
         observed_at_ns: at,
         valid_until_ns: at + valid_for,
