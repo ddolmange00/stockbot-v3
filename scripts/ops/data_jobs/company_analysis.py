@@ -60,9 +60,12 @@ At most ``--limit`` analyses run per call.
   ``evidence_set_id``; a KR class share without its issuer's filings → FAILED
   ``PreferredShareNotAnalyzed`` (not a failure of the run); any other answer (not stored while a
   section is not assembled, refused by the store, an assembly error, a finished receipt without its
-  row) → FAILED with that answer. A receipt without its ``done`` line (the assembler timed out or
-  stopped): the rows written stand, a job without a row → FAILED ``ANALYSIS_FAILED: company-<m>
-  시간 초과/중단(<exit>)`` — *interrupted*, not today's answer: the next run of the day asks for that
+  row) → FAILED with that answer. Both steps are told when to stop (``--deadline-ns``, their
+  bound less :data:`PREFETCH_MARGIN_S` / :data:`ASSEMBLE_MARGIN_S`): ``ownership.py`` ends its own
+  steps by then, the assembler starts no name past it and ends its receipt with a ``stopped`` line.
+  A receipt without its ``done`` line (stopped, killed or crashed): the rows written stand, a job
+  without a row → FAILED ``ANALYSIS_FAILED: company-<m> 시간 초과/중단(마감 전 정지 | <exit>)`` —
+  *interrupted*, not today's answer: the next run of the day asks for that
   name again (first, under the next attempt id ``data-analyze-<m>-<S>-a<n>-<yyyymmdd>``, at most
   :data:`MAX_ATTEMPTS_PER_DAY` a name a day, each attempt counted in the daily budget). A job left
   RUNNING by a run that died before closing it (reboot, kill, low-memory reaping — any actor's: the
@@ -107,6 +110,7 @@ from _common import (
     redact,
     run_job,
 )
+from _refdata import timed_out_lines
 
 JOB = "company_analysis"
 ACTOR = "data_jobs"
@@ -128,12 +132,20 @@ OWNERSHIP_JOB = Path(__file__).resolve().parent / "ownership.py"
 #: The pre-fetch's request budget per name: US per fetch step (``analysis_requests``'s US budget),
 #: KR the 12 originals and the audit opinion with a spare.
 PREFETCH_CALLS_PER_NAME = {"KR": 14, "US": 300}
-#: Wall-time bounds of the two steps (bounds, not measurements): the US pre-fetch's
-#: ``sec-documents`` stops itself within 240 s + 60 s per further name (``ownership.py``), its
-#: Form 4 and 10-K steps and the KR ``dart-documents`` are bounded by the call budget; the
-#: assemblers read the lakes only.
+#: Wall-time bounds of the two steps. Each producer is told to stop before its bound
+#: (``--deadline-ns`` = the bound less the margin below): the US pre-fetch ``ownership.py`` ends its
+#: own steps by then (no step outlives it — 10-24 17:43:18 the killed ownership.py left its
+#: ``sec-documents`` child writing for 14 min into the assembly), the assemblers stop between names.
+#: The KR ``dart-documents`` takes no deadline (bounded by its call budget). The assemblers read the
+#: lakes only; their bound is measured — 100 names took 824-1126 s 10-19..10-21, then 14-29 s a name
+#: (median, lake commit instants) 10-22..10-24, so the 1,800 s bound cut 13 batches of 18 short.
 PREFETCH_TIMEOUT_SECONDS = {"KR": 3600, "US": 3600}
-ASSEMBLE_TIMEOUT_SECONDS = {"KR": 1800, "US": 1800}
+ASSEMBLE_TIMEOUT_SECONDS = {"KR": 3600, "US": 3600}
+#: How long before its bound the pre-fetch is told to stop (its steps' own commits and summaries).
+PREFETCH_MARGIN_S = 300
+#: How long before its bound an assembler starts no further name: one name's longest time measured
+#: (298.7 s, US 10-23 13:27 batch) with room — the name in hand finishes before the kill.
+ASSEMBLE_MARGIN_S = 360
 #: The pre-fetch exits a batch accepts: ``ownership.py`` 0 = done, 3 = partial (stopped at its
 #: deadline or a name failed); ``dart-documents`` 0 = done, 2 = partial (a fetch failed or DART
 #: stopped the run) — what was fetched stays and the next run continues.
@@ -142,6 +154,9 @@ PREFETCH_OK = {"KR": frozenset({0, 2}), "US": frozenset({0, 3})}
 STORED = frozenset({"added", "unchanged"})
 #: The job detail of a name its assembler did not answer before it was cut off (module doc).
 INTERRUPTED = tuple(f"ANALYSIS_FAILED: {command} 시간 초과/중단(" for command in ASSEMBLER.values())
+#: The cause in that detail when the assembler stopped itself at its deadline (its receipt's
+#: ``stopped`` line) rather than being killed.
+DEADLINE_STOP = "마감 전 정지"
 #: Attempts a name gets per market trading date while its batch is cut off (the first id is the
 #: day's, then ``-a2``, ``-a3``): a name the assembler cannot get past does not hold every run of
 #: the day.
@@ -517,14 +532,20 @@ class Batch(NamedTuple):
 
 def run_step(command: list[str], *, label: str, timeout: float, log, echo: bool = True) -> int:
     """One subprocess: its lines into the log under ``label`` (``echo``), its exit (-1 = timeout / not
-    started)."""
+    started). A step killed at ``timeout`` still leaves what it printed until then (``echo``) ahead of
+    the timeout line — 10-20..10-24 only ``timeout (1800s)`` reached this log, the assembler's lines
+    went with the kill."""
     started = time.monotonic()
     try:
         proc = subprocess.run(
             command, capture_output=True, text=True, encoding="utf-8", errors="replace",
             check=False, timeout=timeout,
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        if echo:
+            for line in timed_out_lines(exc):
+                if line.strip():
+                    log(f"{label}: {redact(line)}")
         log(f"{label}: timeout ({timeout:g}s)")
         return -1
     except OSError as exc:
@@ -538,56 +559,72 @@ def run_step(command: list[str], *, label: str, timeout: float, log, echo: bool 
     return proc.returncode
 
 
+def deadline_after(seconds: float) -> int:
+    """The instant ``seconds`` from now, UTC ns (a ``--deadline-ns`` value)."""
+    return time.time_ns() + int(seconds * 1_000_000_000)
+
+
 def prefetch_command(
     market: str, target: list[str], *, names: int, env_file: str | Path, data_root: Path,
-    filings_bin: str | Path,
+    filings_bin: str | Path, deadline_ns: int | None = None,
 ) -> list[str]:
     """The pre-fetch of ``target`` (``--symbols-file <f>``; US also ``--symbol <S>``): US =
     ``ownership.py`` fetch steps only (Form 4, the 10-K, the filing documents and Schedule 13D/G
-    the assembler reads); KR = ``stock-filings dart-documents`` (the originals of the disclosures
-    section's riskiest filings and the audit opinion of the latest annual report) — ``names`` x
-    :data:`PREFETCH_CALLS_PER_NAME` requests at most (per fetch step, US)."""
+    the assembler reads), ended by ``deadline_ns`` when given; KR = ``stock-filings dart-documents``
+    (the originals of the disclosures section's riskiest filings and the audit opinion of the latest
+    annual report; no deadline flag) — ``names`` x :data:`PREFETCH_CALLS_PER_NAME` requests at most
+    (per fetch step, US)."""
     calls = str(PREFETCH_CALLS_PER_NAME[market] * max(names, 1))
     if market == "KR":
         return [
             str(filings_bin), "dart-documents", "--data-root", str(data_root), "--env-file",
             str(env_file), *target, "--max-calls", calls,
         ]
-    return [
+    command = [
         sys.executable, str(OWNERSHIP_JOB), "--market", "US", *target, "--fetch-only",
         "--env-file", str(env_file), "--data-root", str(data_root), "--filings-bin", str(filings_bin),
         "--max-calls", calls,
     ]
+    if deadline_ns is not None:
+        command += ["--deadline-ns", str(deadline_ns)]
+    return command
 
 
 def assemble_command(
     market: str, compute_bin: str | Path, target: list[str], *, data_root: Path, observe_dir: Path,
-    receipt: Path,
+    receipt: Path, deadline_ns: int | None = None,
 ) -> list[str]:
     """``stock-analysis company-<m>`` for ``target``, committing into the analysis lake the desk reads
-    (``analysis_lake_dir`` — the scorer's ``--lake-root``), its receipt at ``receipt``. No
-    ``--as-of-ns``: the cutoff is the assembler's own ``now``, after the pre-fetch."""
+    (``analysis_lake_dir`` — the scorer's ``--lake-root``), its receipt at ``receipt``; with
+    ``deadline_ns`` it starts no name past that instant (the receipt's ``stopped`` line names the
+    rest). No ``--as-of-ns``: the cutoff is the assembler's own ``now``, after the pre-fetch."""
     from stockbot.shared.paths import analysis_lake_dir
 
-    return [
+    command = [
         str(compute_bin), ASSEMBLER[market], "--market", market, *target, "--data-root",
-        str(data_root), "--lake-root", str(analysis_lake_dir(observe_dir)), "--mode", "commit",
-        "--json", str(receipt),
+        str(data_root), "--lake-root", str(analysis_lake_dir(observe_dir)),
     ]
+    if deadline_ns is not None:
+        command += ["--deadline-ns", str(deadline_ns)]
+    return [*command, "--mode", "commit", "--json", str(receipt)]
 
 
 class Receipt(NamedTuple):
     """A ``company-<m> --json`` receipt as read: the rows by symbol, whether its ``done`` line was
-    written (every name answered), and what could not be read (``None`` = nothing)."""
+    written (every name answered), what could not be read (``None`` = nothing), and whether the
+    assembler stopped itself at its deadline (its ``stopped`` line: the names without a row were not
+    started)."""
 
     rows: dict[str, dict[str, Any]]
     done: bool
     note: str | None = None
+    stopped: bool = False
 
 
 def read_receipt(path: Path) -> Receipt:
     """The JSON lines of a ``company-<m> --json`` receipt (``analysis_receipt.rs``). A line that does
-    not parse (the last one, cut by a kill) is skipped and counted; no file = no rows, not done."""
+    not parse (the last one, cut by a kill) is skipped and counted; no file = no rows, not done; a
+    ``stopped`` line = the assembler's deadline stop (not done)."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -595,7 +632,7 @@ def read_receipt(path: Path) -> Receipt:
     except OSError as exc:
         return Receipt({}, False, f"receipt unreadable ({type(exc).__name__})")
     rows: dict[str, dict[str, Any]] = {}
-    done = False
+    done = stopped = False
     skipped = 0
     for line in text.splitlines():
         if not line.strip():
@@ -611,20 +648,23 @@ def read_receipt(path: Path) -> Receipt:
             rows[str(entry.get("symbol"))] = entry
         elif entry.get("kind") == "done":
             done = True
-    return Receipt(rows, done, f"{skipped} receipt lines unreadable" if skipped else None)
+        elif entry.get("kind") == "stopped":
+            stopped = True
+    return Receipt(rows, done, f"{skipped} receipt lines unreadable" if skipped else None, stopped)
 
 
 def answer(receipt: Receipt, symbol: str, exit_code: int) -> tuple[dict[str, str] | None, str, bool]:
     """``symbol``'s answer in ``receipt``: (the stored identity, "", False) · (None, why it is not
     stored, False) for a row or a finished receipt without one · (None, ``시간 초과/중단(<exit>)``,
-    True) for a name the assembler did not reach before it was cut off (interrupted)."""
+    True) for a name the assembler did not reach before it was cut off, or ``시간 초과/중단(마감 전
+    정지)`` before its deadline stop (both interrupted)."""
     row = receipt.rows.get(symbol)
     if row is not None:
         identity, reason = outcome(row)
         return identity, reason or "", False
     if receipt.done:
         return None, "no receipt row", False
-    return None, f"시간 초과/중단({exit_code})", True
+    return None, f"시간 초과/중단({DEADLINE_STOP if receipt.stopped else exit_code})", True
 
 
 def outcome(row: dict[str, Any] | None) -> tuple[dict[str, str] | None, str | None]:
@@ -706,7 +746,10 @@ def run_batch(
     read = read_receipt(receipt)
     if read.note:
         log(f"[{JOB}] {market} receipt: {read.note}")
-    if not read.done:
+    if read.stopped:
+        log(f"[{JOB}] {market} {ASSEMBLER[market]} stopped at its deadline: {len(read.rows)} of "
+            f"{len(symbols)} names answered — the rest are asked for again today")  # fmt: skip
+    elif not read.done:
         log(f"[{JOB}] {market} receipt has no done line (exit {assembled}): {len(read.rows)} of "
             f"{len(symbols)} names answered — the rest are asked for again today")  # fmt: skip
     snapshot = str(surface_snapshot_path(observe_dir))
@@ -774,6 +817,7 @@ def live_steps(market: str, args: argparse.Namespace, *, data_root: Path, observ
         command = prefetch_command(
             market, ["--symbols-file", str(symbols_file)], names=names, env_file=args.env_file,
             data_root=data_root, filings_bin=args.filings_bin,
+            deadline_ns=deadline_after(PREFETCH_TIMEOUT_SECONDS[market] - PREFETCH_MARGIN_S),
         )
         label = ("US pre-fetch (ownership.py --fetch-only)" if market == "US"
                  else "KR pre-fetch (stock-filings dart-documents)")  # fmt: skip
@@ -784,6 +828,7 @@ def live_steps(market: str, args: argparse.Namespace, *, data_root: Path, observ
         command = assemble_command(
             market, args.compute_bin, ["--symbols-file", str(symbols_file)], data_root=data_root,
             observe_dir=observe_dir, receipt=receipt,
+            deadline_ns=deadline_after(ASSEMBLE_TIMEOUT_SECONDS[market] - ASSEMBLE_MARGIN_S),
         )
         return run_step(command, label=f"[{JOB}] {market} {ASSEMBLER[market]}",
                         timeout=ASSEMBLE_TIMEOUT_SECONDS[market], log=log)
