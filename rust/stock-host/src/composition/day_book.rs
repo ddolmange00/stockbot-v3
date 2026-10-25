@@ -349,6 +349,7 @@ mod tests {
             updated_ns: 1,
             last_grade: None,
             downgraded_ns: None,
+            gate: None,
         };
         let names = CandidateNames {
             session: "2026-10-26".to_owned(),

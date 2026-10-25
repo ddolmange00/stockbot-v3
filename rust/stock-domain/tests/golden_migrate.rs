@@ -4176,10 +4176,13 @@ fn identifiers(sql: &str) -> std::collections::BTreeSet<String> {
 const RUNTIME_DDL_28: &str = include_str!("fixtures/runtime_ddl_28.sql");
 
 /// The tables generation 29 adds: the day's records, the runner's cursor, the broker's
-/// restatements (FIX-1025 A4/A9/A10) and the held versions (C6(c)).
-const NEW_TABLES_29: [&str; 7] = [
+/// restatements (FIX-1025 A4/A9/A10) and the held versions (C6(c)); the gate's verdicts of the
+/// names it left out and the runner's alert instants (E9, E10).
+const NEW_TABLES_29: [&str; 9] = [
     "candidate_day",
     "candidate_day_names",
+    "candidate_day_gate",
+    "alert_event",
     "lot_note",
     "account_day",
     "runner_cursor",

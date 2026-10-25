@@ -5,9 +5,10 @@
 //! (`manage_hold_record`, [`insert_rebase_notes`]). Rows are read by their owner's reader
 //! (`stock_domain::sqlite::day_records`) where it has one; nothing is scored here.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
-use stock_domain::sqlite::day_records::{CandidateDay, LotNote, StoredCandidateDay};
+use stock_domain::error::DomainError;
+use stock_domain::sqlite::day_records::{self, LotNote, StoredCandidateDay};
 
 use super::{at_ns, at_value};
 use crate::surface_http::blank;
@@ -22,43 +23,14 @@ fn ratio(ppm: u32) -> f64 {
 ///
 /// # Errors
 ///
-/// The SQLite error when the table does not read.
+/// The store's error when the table does not read.
 pub fn newest_day_card(
     conn: &Connection,
     market: &str,
     symbol: &str,
     strategy: &str,
-) -> rusqlite::Result<Option<StoredCandidateDay>> {
-    conn.query_row(
-        "SELECT session, market, symbol, strategy, setup, grade, score_ppm, s_ppm, p_ppm, w_ppm, \
-         indicators_json, scenario_json, first_seen_ns, updated_ns, last_grade, downgraded_ns \
-         FROM candidate_day WHERE market = ?1 AND symbol = ?2 AND strategy = ?3 \
-         ORDER BY session DESC LIMIT 1",
-        params![market, symbol, strategy],
-        |r| {
-            Ok(StoredCandidateDay {
-                row: CandidateDay {
-                    session: r.get(0)?,
-                    market: r.get(1)?,
-                    symbol: r.get(2)?,
-                    strategy: r.get(3)?,
-                    setup: r.get(4)?,
-                    grade: r.get(5)?,
-                    score_ppm: r.get(6)?,
-                    s_ppm: r.get(7)?,
-                    p_ppm: r.get(8)?,
-                    w_ppm: r.get(9)?,
-                    indicators_json: r.get(10)?,
-                    scenario_json: r.get(11)?,
-                },
-                first_seen_ns: r.get(12)?,
-                updated_ns: r.get(13)?,
-                last_grade: r.get(14)?,
-                downgraded_ns: r.get(15)?,
-            })
-        },
-    )
-    .optional()
+) -> Result<Option<StoredCandidateDay>, DomainError> {
+    day_records::newest_candidate_day(conn, market, symbol, strategy)
 }
 
 /// One card row of `indicators_json` (`composition::day_book` `indicator`) as the score card's
@@ -139,7 +111,7 @@ pub fn day_card(stored: &StoredCandidateDay) -> Value {
 /// does not read, or the runner kept no A/B row for it (a C/D card or no card keeps none).
 pub fn insert_day_card(
     map: &mut Map<String, Value>,
-    found: rusqlite::Result<Option<StoredCandidateDay>>,
+    found: Result<Option<StoredCandidateDay>, DomainError>,
 ) {
     let why = match found {
         Ok(Some(stored)) => {
