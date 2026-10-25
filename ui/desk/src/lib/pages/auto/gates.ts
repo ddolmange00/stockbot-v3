@@ -85,7 +85,7 @@ export interface GateCell {
 export function gateCell(data: GatesData | null, error: FetchError | null, candidateId: string, stamp: (at: string) => string): GateCell {
   if (error) return { text: '판독 실패', tone: 'muted', tip: `러너 게이트 미리보기를 읽지 못함 — ${describeError(error)}` };
   if (!data) return { text: '—', tone: 'muted', tip: '러너 게이트 미리보기 읽는 중' };
-  if (!data.preview) return { text: '—', tone: 'muted', tip: data.blank_reason ?? '러너 게이트 미리보기 기준 기록 없음' };
+  if (!data.preview) return { text: '—', tone: 'muted', tip: data.blank_reason ?? '러너 관문 미리보기 판정 기록 없음' };
   const item = data.preview.items.find((i) => i.candidate_id === candidateId) ?? null;
   if (!item) {
     return {
