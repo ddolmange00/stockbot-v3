@@ -2313,6 +2313,7 @@ fn us_live_cash(
         valid_until_ns: at + MINUTE,
         source_tr: "GET /api/v1/buying-power".to_owned(),
         quality: Quality::Healthy,
+        daily_new_risk_sent: None,
         reason: None,
         balance: Some(stock_host::execution::BrokerBalanceFacts {
             source_tr: "GET /api/v1/holdings".to_owned(),
@@ -2501,6 +2502,49 @@ fn us_live_1_with_no_cash_plans_no_buy_and_says_why() {
     assert!(
         said.iter().any(|why| why.contains("CAPITAL_DENY")),
         "{said:?}\n{reports:?}"
+    );
+    assert!(us_live_orders(&rig).is_empty());
+}
+
+/// F25 M3 follow-up: KR-LIVE-1 and US-LIVE-1 trade one Toss account, so the day's 100 % is one
+/// tally. The venue states it with the cash (`daily_new_risk_sent`): with nine tenths of the
+/// day already sent by the KR account, the US starter is planned within the tenth left; with
+/// all of it sent, the planner plans no US buy rather than burn one on the venue's
+/// `VENUE_DAILY_NEW_RISK_CAP`.
+#[test]
+fn us_live_1_plans_within_the_daily_room_the_kr_account_left_of_the_shared_tally() {
+    let evaluation = US.opening;
+    let tenth = evaluation / 10;
+    let (_, reports, rig) = us_live_day(|at| {
+        let mut cash = us_live_cash(evaluation, evaluation, at);
+        cash.daily_new_risk_sent = Some(Money::new(evaluation - tenth, US.scale).unwrap());
+        cash
+    });
+    for report in &reports {
+        assert!(
+            !report.account_not_ready.contains_key(US_LIVE),
+            "{report:?}"
+        );
+    }
+    let orders = us_live_orders(&rig);
+    let [(qty, limit)] = orders[..] else {
+        panic!("one live order within the room: {orders:?}");
+    };
+    assert!(
+        i128::from(qty) * i128::from(limit) <= i128::from(tenth),
+        "{qty} x {limit} fits the {tenth} the shared day leaves"
+    );
+
+    let (admitted, _, rig) = us_live_day(|at| {
+        let mut cash = us_live_cash(evaluation, evaluation, at);
+        cash.daily_new_risk_sent = Some(Money::new(evaluation, US.scale).unwrap());
+        cash
+    });
+    assert!(
+        !admitted
+            .iter()
+            .any(|intent| intent.ends_with(&format!("#{US_LIVE}"))),
+        "the shared day is spent: {admitted:?}"
     );
     assert!(us_live_orders(&rig).is_empty());
 }

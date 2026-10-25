@@ -1342,6 +1342,7 @@ fn execd_drain_is_held_by_handoff_but_not_by_a_divergence_or_a_restatement_nobod
                     valid_until_ns: now(2).unix_ns + 1_000,
                     source_tr: "VTTC8908R".into(),
                     quality: stock_domain::quality::Quality::Healthy,
+                    daily_new_risk_sent: None,
                     reason: None,
                     balance: None,
                     reads: None,

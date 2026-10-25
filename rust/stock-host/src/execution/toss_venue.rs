@@ -3798,6 +3798,11 @@ impl TossLiveVenue {
             valid_until_ns,
             source_tr: "GET /api/v1/buying-power".to_string(),
             quality,
+            // M3: the shared daily tally as this venue's admit judges it, for the planner.
+            daily_new_risk_sent: self.daily_sent(now_ns).ok().and_then(|sent| {
+                let raw = i64::try_from(sent).unwrap_or(i64::MAX);
+                Money::new(raw, self.config.money_scale).ok()
+            }),
             reason,
             balance,
             // C1: the balance and the periodic `OPEN` list — the runner holds the account's new

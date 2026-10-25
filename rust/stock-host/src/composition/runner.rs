@@ -9735,7 +9735,21 @@ impl Runner {
                         (0, 0)
                     }
                 };
-                let today = host.live_new_risk_today(account.key.account_id(), view.scale, now)?;
+                // F25 M3 follow-up: a live Toss account's daily share is one tally of every live
+                // account of its credential (KR and US together inside the 100 %). The venue
+                // states that tally with its cash (`daily_new_risk_sent`, what its admit judges);
+                // this account's own sends since the venue's answer are in its own count — the
+                // day takes whichever is more, so the planner never plans past the venue's room
+                // (`VENUE_DAILY_NEW_RISK_CAP`). Another account's send after the venue's answer
+                // is the venue's to refuse.
+                let own_today =
+                    host.live_new_risk_today(account.key.account_id(), view.scale, now)?;
+                let shared_today = cash
+                    .filter(|cash| cash.valid_until_ns >= now.unix_ns)
+                    .and_then(|cash| cash.daily_new_risk_sent)
+                    .filter(|sent| sent.scale() == view.scale)
+                    .map(|sent| i128::from(sent.raw()));
+                let today = shared_today.map_or(own_today, |shared| shared.max(own_today));
                 let left = daily_cap.saturating_sub(today).max(0);
                 let money = |raw: i128| {
                     Money::new(i64::try_from(raw).unwrap_or(i64::MAX), view.scale).map_err(|_| {

@@ -881,6 +881,16 @@ pub struct BrokerCashObservation {
     /// risk. Absent from the frame when `None` (a venue that reads neither).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads: Option<BrokerReadStatus>,
+    /// What today's new risk already takes of the account's daily cap as the venue counts it
+    /// at `observed_at_ns`, in the account's currency at its money scale (F25 M3 follow-up): a
+    /// live Toss account's daily share is one tally of every live account of its credential
+    /// (`live_caps::SharedNewRisk`), so the planner holds its daily room to this, beside its
+    /// own count of the account's sends. A day whose tally cannot be stated is `i64::MAX`.
+    /// `None` from a venue that keeps no such tally (KIS paper) or cannot state it now (a rate
+    /// missing or old); absent from the frame then, so an observation without it is the bytes
+    /// it always was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_new_risk_sent: Option<Money>,
 }
 
 /// When the account's balance and its open orders last answered, and whether

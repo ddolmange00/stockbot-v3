@@ -4047,6 +4047,7 @@ impl Rig {
             valid_until_ns: at + MINUTE,
             source_tr: "VTTC8908R".to_owned(),
             quality,
+            daily_new_risk_sent: None,
             reason: (quality != Quality::Healthy)
                 .then(|| "older than the venue's tolerance".to_owned()),
             balance: None,
@@ -5065,6 +5066,7 @@ fn paper_cash(quality: Quality, at: i64, held: Option<Option<u32>>) -> BrokerCas
         valid_until_ns: if healthy { at + MINUTE } else { at },
         source_tr: "VTTC8908R".to_owned(),
         quality,
+        daily_new_risk_sent: None,
         reason: (!healthy).then(|| "older than the venue's tolerance".to_owned()),
         balance: held.map(|held_instruments| BrokerBalanceFacts {
             source_tr: "VTTC8434R".to_owned(),
@@ -5821,6 +5823,7 @@ fn live_cash(orderable: i64, total: Option<i64>, at: i64, valid_for: i64) -> Bro
         valid_until_ns: at + valid_for,
         source_tr: "TOSS_BUYING_POWER".to_owned(),
         quality: Quality::Healthy,
+        daily_new_risk_sent: None,
         reason: None,
         balance: total.map(|total| BrokerBalanceFacts {
             source_tr: "TOSS_HOLDINGS".to_owned(),

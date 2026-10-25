@@ -1557,6 +1557,7 @@ fn paper_status(
                 valid_until_ns: now_ns + 50_000_000_000,
                 source_tr: "VTTC8908R".to_string(),
                 quality: Quality::Healthy,
+                daily_new_risk_sent: None,
                 reason: None,
                 balance: Some(stock_host::execution::BrokerBalanceFacts {
                     source_tr: "VTTC8434R".to_string(),

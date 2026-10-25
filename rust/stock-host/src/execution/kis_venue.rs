@@ -2739,6 +2739,7 @@ impl KisPaperVenue {
             valid_until_ns,
             source_tr: market.buying_power_tr().to_string(),
             quality,
+            daily_new_risk_sent: None,
             reason,
             balance,
             reads: Some(self.read_status(&cache)),
