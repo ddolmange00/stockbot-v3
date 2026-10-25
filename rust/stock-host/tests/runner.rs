@@ -5602,6 +5602,205 @@ fn a_live_account_is_refused_as_a_paper_account_is() {
     assert_eq!(runner.accounts().len(), 1, "nothing admitted");
 }
 
+/// 정민님 2026-10-25 ("입금액 비율로 자동"): [`LIVE`] at the deployed shape — 30 % per order and
+/// 100 % a day of the broker evaluation (`CapRule::Ratio`), ON — booted to just before the
+/// trigger, with the broker answer `cash` stated before it (none when `None`); returns the
+/// trigger's report.
+fn share_capped_live_trigger(rig: &mut Rig, cash: Option<BrokerCashObservation>) -> TickReport {
+    rig.runtime()
+        .initialize_execution_account(&live_key(), Money::new(0, 0).unwrap(), time(day(8, 50, 0)))
+        .expect("the live ledger opens at the declared opening cash 0");
+    rig.boot(day(8, 55, 0));
+    {
+        let runtime = rig.runtime.as_mut().expect("runtime");
+        let runner = rig.runner.as_mut().expect("runner");
+        runner
+            .admit_live(
+                runtime,
+                RunnerLiveAccount {
+                    key: live_key(),
+                    fees: fees(),
+                    order_notional_cap: CapRule::Ratio(300_000),
+                    daily_new_risk_cap: CapRule::Ratio(1_000_000),
+                    venue: stock_execution::BrokerVenue::Toss,
+                },
+                time(day(8, 55, 0)),
+            )
+            .expect("the live account is admitted");
+        runtime.declare_live_accounts([LIVE.to_owned()]);
+        runtime.declare_live_on([(LIVE.to_owned(), live_declared())]);
+        runtime.read_live_approvals_from(std::sync::Arc::new(ScriptedOn(true)));
+    }
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let before = day(9, 15, 0) + NS / 2;
+    rig.reconcile(0, Vec::new(), before);
+    rig.reconcile_account(LIVE, 0, Vec::new(), before);
+    if let Some(cash) = cash {
+        rig.send_cash(cash);
+    }
+    rig.tick(trigger_at())
+}
+
+/// The Toss venue's cash answer for [`LIVE`] observed at `at`: `orderable` buying power and,
+/// when `total` names one, a balance whose broker evaluation (buying power + holdings) is
+/// `total` — the basis a share cap is taken of. `valid_for` is how long the answer is usable.
+fn live_cash(orderable: i64, total: Option<i64>, at: i64, valid_for: i64) -> BrokerCashObservation {
+    BrokerCashObservation {
+        account_id: LIVE.to_owned(),
+        market: MarketId::Kr,
+        venue: "TOSS".to_owned(),
+        orderable_cash: Some(Money::new(orderable, 0).unwrap()),
+        deposit: Some(Money::new(orderable, 0).unwrap()),
+        as_of_ns: Some(at),
+        observed_at_ns: at,
+        valid_until_ns: at + valid_for,
+        source_tr: "TOSS_BUYING_POWER".to_owned(),
+        quality: Quality::Healthy,
+        reason: None,
+        balance: total.map(|total| BrokerBalanceFacts {
+            source_tr: "TOSS_HOLDINGS".to_owned(),
+            as_of_ns: at,
+            held_instruments: Some(0),
+            total_eval: Some(Money::new(total, 0).unwrap()),
+            fees_today: None,
+            buy_amount_today: None,
+            sell_amount_today: None,
+            account_totals: std::collections::BTreeMap::new(),
+            holdings: Vec::new(),
+            active_after: Vec::new(),
+            orders_read: None,
+        }),
+        reads: None,
+    }
+}
+
+/// The live account's orders execd holds, `(qty_raw, limit_price_raw)`.
+fn live_orders(rig: &Rig) -> Vec<(i64, i64)> {
+    let db = rig.db("execution.sqlite");
+    let mut stmt = db
+        .prepare(
+            "SELECT qty_raw, limit_price_raw FROM orders WHERE account_id = ?1 ORDER BY intent_id",
+        )
+        .unwrap();
+    stmt.query_map([LIVE], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// A share-capped live account (the deployed form) plans the trigger from the fresh broker
+/// evaluation the venue sent: its order's notional is at most 30 % of it — the same planner and
+/// clip as every account (`plan.rs` `live_clip`), the cap stated by `live_caps::cap_raw` over
+/// `view.broker_equity` (`runner.rs` `read_accounts`).
+#[test]
+fn a_share_capped_live_account_plans_the_trigger_within_its_share_of_the_evaluation() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    let before = day(9, 15, 0) + NS / 2;
+    let report = share_capped_live_trigger(
+        &mut rig,
+        Some(live_cash(OPENING, Some(OPENING), before, MINUTE)),
+    );
+    let live_entry = format!("{}#{LIVE}", shadow_entry());
+    let receipt = report.receipt.as_ref().expect("the trigger committed");
+    assert_eq!(
+        receipt.admitted,
+        vec![shadow_entry(), live_entry],
+        "{report:?}\n{}",
+        explain(&rig)
+    );
+    assert!(report.account_not_ready.is_empty(), "{report:?}");
+    rig.pump(trigger_at() + 100 * MS);
+    let orders = live_orders(&rig);
+    let [(qty, limit)] = orders[..] else {
+        panic!("one live order: {orders:?}");
+    };
+    let per_order = OPENING * 3 / 10;
+    assert!(qty >= 1 && limit > 0, "{qty} @ {limit}");
+    assert!(
+        qty * limit <= per_order,
+        "{qty} x {limit} is within 30 % of the evaluation ({per_order})"
+    );
+}
+
+/// Refusals of a share-capped live account's new risk, each with its own code — never a cap of
+/// 0 read as "nothing to buy", never an unlimited one: no broker evaluation in the venue's answer
+/// (`LIVE_CAP_BASIS_ABSENT`), no answer at all (`BROKER_CASH_ABSENT`), and an answer past its
+/// validity (`BROKER_CASH_EXPIRED`; the runner bounds the cap's own staleness,
+/// `LIVE_CAP_BASIS_STALE`, by that same validity). Each plans the Shadow account's entry alone,
+/// takes none of the live account's day and sends execd nothing.
+#[test]
+fn a_share_capped_live_account_without_a_fresh_evaluation_takes_no_new_risk() {
+    let before = day(9, 15, 0) + NS / 2;
+    let cases = [
+        (
+            "no evaluation in the answer",
+            Some(live_cash(OPENING, None, before, MINUTE)),
+            "LIVE_CAP_BASIS_ABSENT",
+        ),
+        ("no answer", None, "BROKER_CASH_ABSENT"),
+        (
+            "an answer past its validity",
+            Some(live_cash(OPENING, Some(OPENING), before, NS)),
+            "BROKER_CASH_EXPIRED",
+        ),
+    ];
+    for (why, cash, code) in cases {
+        let lake = lake();
+        let mut rig = Rig::new(&lake.0);
+        let report = share_capped_live_trigger(&mut rig, cash);
+        let receipt = report.receipt.as_ref().expect("the trigger committed");
+        assert_eq!(receipt.admitted, vec![shadow_entry()], "{why}: {report:?}");
+        let held = report
+            .account_not_ready
+            .get(LIVE)
+            .unwrap_or_else(|| panic!("{why}: new risk held: {report:?}"));
+        assert!(held.starts_with(code), "{why}: {held}");
+        assert_eq!(
+            rig.runtime()
+                .live_new_risk_today(LIVE, 0, time(trigger_at()))
+                .expect("the day's live new risk"),
+            0,
+            "{why}"
+        );
+        rig.pump(trigger_at() + 100 * MS);
+        assert!(live_orders(&rig).is_empty(), "{why}");
+    }
+}
+
+/// The owner's account on 2026-10-25 (KRW 0, nothing held in KR): ON with a fresh answer of 0
+/// buys nothing — its new risk is ready (no refusal of the account), the trigger's live request
+/// is refused by the planner's capital gate (`CAPITAL_DENY`, a planning note, never an error),
+/// and no order reaches execd.
+#[test]
+fn a_live_account_with_no_cash_plans_no_buy_and_says_why() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    let before = day(9, 15, 0) + NS / 2;
+    let report = share_capped_live_trigger(&mut rig, Some(live_cash(0, Some(0), before, MINUTE)));
+    let receipt = report.receipt.as_ref().expect("the trigger committed");
+    assert_eq!(receipt.admitted, vec![shadow_entry()], "{report:?}");
+    assert!(
+        !report.account_not_ready.contains_key(LIVE),
+        "cash 0 is not a broken read: {report:?}"
+    );
+    let notes: Vec<_> = report
+        .account_notes
+        .iter()
+        .filter(|note| note.account_id == LIVE)
+        .collect();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.code == "NO_TRADE" && note.detail.contains("CAPITAL_DENY")),
+        "{notes:?}"
+    );
+    rig.pump(trigger_at() + 100 * MS);
+    assert!(live_orders(&rig).is_empty());
+}
+
 // ── a person's orders (`plan/impl/STAGE-BOUNDARIES.md` §9-3) ────────────────
 
 /// The package of every lot a person opens (`strategies/packages/HUMAN_MANUAL`).
