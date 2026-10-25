@@ -22,11 +22,11 @@
 //! | `evidence.structure` | structure sources at those zones, the latest swing break | `market_structure` (observe-only, DAT-25) |
 //! | `evidence.edge` | conditional frequencies with sample size and interval | the chart's MEA-16 overlay (`chart::edge::edge_overlay`) — the instrument's own events and the committed market cross-section; observe-only, never a gate |
 //! | `stop` | the stop **as the pinned package's rule computes it** | the coordinates above — V1 scenarios: floor (`base_low`) − 0.4 ATR, at least 1.0 ATR under the entry; §4-1 scenarios: the hard stop `H = X − cushion`; this module restates the formula, it never moves the stop |
-//! | `invalidation_model` | `X`, `H`, the cushion, the close confirmation, EXIT_BY_AVG, `STOP_TOO_WIDE` on `anchor − H`, the weakening record | §4-1 packages only (`SWING_PM_V3`, "Plan models" below): `X` = the scenario's structure floor (the runner's frozen `structure_floor`, or the request evaluation's `floor`), `H` = its stop, the package's `SWING_PM_V3` keys, `manage.rs` `x_broken` for the threshold, the runner's `SCENARIO_WEAKENED` rule (its tick report only — no record since runtime generation 29, [`WEAKENING_NOT_KEPT`]) |
-//! | `ladder` | starter · main · leg 2 · leg 3 | the pinned package's plan model ("Plan models"): `SWING_3_TRANCHE_V1` = one leg, the whole 1R; `SWING_STARTER_LADDER_V1` = `stock_strategy::swing_ladder` `decide_starter`, `plan_starter_ladder`; `SWING_INVALIDATION_LADDER_V1` = `plan_invalidation_ladder` ([`x_plan`]) — on the runner's own inputs (key-level supports below the price, `FEATURE.atr_14` on the price grid), shown as the active plan or, when the active version does not plan a ladder, in the `if_active` column |
+//! | `invalidation_model` | `X`, `H`, the cushion, the close confirmation, EXIT_BY_AVG, `STOP_TOO_WIDE` on `anchor − H`, the weakening record | §4-1 packages only (`SWING_PM_V3`, "Plan models" below): `X` = the scenario's structure floor (the runner's frozen `structure_floor`, or the request evaluation's `floor`), `H` = its stop, the package's `SWING_PM_V3` keys, `manage.rs` `x_broken` for the threshold. No weakening cell: the runner's §4-1 `SCENARIO_WEAKENED` is a report of its tick only, and no record of it has been written since FIX-1025 B1 retired the observation recorder (dbf72be24) — runtime generation 29 keeps no decision tape either |
+//! | `ladder` | starter · main · leg 2 · leg 3 | the pinned package's plan model ("Plan models"): `SWING_3_TRANCHE_V1` = one leg, the whole 1R; `SWING_STARTER_LADDER_V1` = the runner's starter admission (the card grade, [`card_admitted`]) and `stock_strategy::swing_ladder` `decide_starter_band`, `plan_starter_ladder`; `SWING_INVALIDATION_LADDER_V1` = `plan_invalidation_ladder` ([`x_plan`]) — on the runner's own inputs (key-level supports below the price, `FEATURE.atr_14` on the price grid), shown as the active plan or, when the active version does not plan a ladder, in the `if_active` column |
 //! | `reward` | target or none, TP rungs in R; §4-1: reward/risk on the planned average, a multiplier only | the coordinates and the package's position policy (`tp1_r`, `tp2_r`, trail) |
 //! | `against` | what the runner itself refuses on | the runner's own rules and facts, read by [`rules_value`]: an untracked instrument, a candidate pinned to a version that is not active, the grade (unknown, missing axes, not A, undecided), an ineligible Family, a stop wider than the package's cap |
-//! | `observations` | what the desk reads — not a judgement | [`OBSERVATION_CODES`]: the desk's edge statistics (small samples, an interval under one half, a trigger zone that rejects), its zones (resistance inside the chase band or before the first take-profit — STRATEGY §4-1 enters under a resistance anyway), its structure (a bearish last swing break) and stale daily bars (`SCENARIO_WEAKENED` stays a known code; the runner keeps no weakening record since generation 29). None moves the runner's entry, sizing or refusal |
+//! | `observations` | what the desk reads — not a judgement | [`OBSERVATION_CODES`]: the desk's edge statistics (small samples, an interval under one half, a trigger zone that rejects), its zones (resistance inside the chase band or before the first take-profit — STRATEGY §4-1 enters under a resistance anyway), its structure (a bearish last swing break) and stale daily bars. None moves the runner's entry, sizing or refusal |
 //!
 //! The last price is the latest completed daily close (the lake has no
 //! intraday bars), as in the scenario route; `gaps[]` says so.
@@ -102,8 +102,8 @@
 //! without one, `NO_PLAN` (or `NOT_READY` when the runner's source was not
 //! read) with the runner's own reason ([`RunnerView::absent`]) — never a
 //! recomputed scenario. The S04 breakout's chase limit, arm price, Family
-//! condition, starter grade refusals and the §4-1 ladder are not stated for
-//! it: the runner prices and sizes a setup entry with its setup ladder
+//! condition and the §4-1 ladder are not stated for it (the card grade's
+//! admission is: FIX-1025 C2 admits every entry kind at it): the runner prices and sizes a setup entry with its setup ladder
 //! (`plan.rs` `plan_setup_ladder`), which this model does not restate yet —
 //! `ladder.model = SETUP_LADDER` with the gap, `gaps[]` `ladder` and
 //! `against`. The breakout recomputation path stays for the breakout
@@ -168,7 +168,7 @@ use stock_strategy::policy_params::PositionPolicyParams;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 use stock_strategy::swing_ladder::{
     ApproachSide, InvalidationLadder, InvalidationLadderInput, LadderGeometry, LadderRefusal,
-    StarterFacts, StarterGrade, StarterLadderInput, decide_starter, plan_invalidation_ladder,
+    StarterDecision, StarterLadderInput, decide_starter_band, plan_invalidation_ladder,
     plan_starter_ladder, split_quantities,
 };
 
@@ -2023,14 +2023,32 @@ fn runner_family(runner: &RunnerView) -> Option<(Family, String)> {
     Some((Family::from_code(code).ok()?, code.to_string()))
 }
 
-/// The §5-2 starter grade the runner reads from the grade document.
-fn starter_grade(grade: Option<&Value>) -> Option<StarterGrade> {
-    match grade.and_then(|g| str_of(g, "starter_grade")) {
-        Some("A") => Some(StarterGrade::A),
-        Some("B") => Some(StarterGrade::B),
-        Some("C") => Some(StarterGrade::C),
-        _ => None,
+/// Whether the runner admits the candidate's card (FIX-1025 C2, 정민님 2026-10-25 "매매 등급도
+/// A,B등급만"): the grade document is the card in the runner's day record
+/// (`analysis::bot::card_grade` — `candidate_day.grade`, the planner's `ScoreCard` grade), and
+/// its `starter_grade` is that grade when `runner.entry_grades` admits it. `plan.rs`
+/// `below_threshold` refuses every entry kind on it — a trigger's card at the gate (`g19c4`), a
+/// starter's own card in `size_starter`, a waiting candidate's in `hold_request`; the §3-3 axis
+/// grade is recorded on the starter's `CAPITAL_DECISION` only (decision h), never checked.
+/// A card is judged whatever the package; without one only a package that grades is refused
+/// (`plan.rs` `ungraded`: `graded` = its scenario factory is `SETUP_V2` —
+/// `GATE_GRADE_UNGRADED`, no score table no entry). `Err` = the refusal:
+/// `DESK_GRADE_NOT_ADMITTED` (a card the runner does not admit), `GRADE_UNKNOWN` (a grading
+/// package's candidate with no card in the latest session).
+fn card_admitted(grade: Option<&Value>, graded: bool) -> Result<(), &'static str> {
+    match grade {
+        Some(g) if g["starter_grade"].is_string() => Ok(()),
+        Some(g) if g["grade"].is_string() => Err("DESK_GRADE_NOT_ADMITTED"),
+        _ if graded => Err("GRADE_UNKNOWN"),
+        _ => Ok(()),
     }
+}
+
+/// Whether the package grades its entries (`plan.rs` `Prepared::graded`): its scenario
+/// factory is `SETUP_V2`.
+fn grades_entries(ir: &NormalizedStrategyIr) -> bool {
+    stock_strategy::lifecycle::ScenarioFactory::of(ir)
+        == Ok(stock_strategy::lifecycle::ScenarioFactory::SetupV2)
 }
 
 /// The package's guard expression in words (`CONDITION_TEXTS`).
@@ -2626,7 +2644,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
             close,
             atr.map(|(fact, _)| fact),
             family.as_ref().map(|(f, _)| *f),
-            grade_doc,
+            (grade_doc, grades_entries(input.ir)),
             &key_levels(breakout.as_ref().map_or(&[][..], |b| &b.today[..])),
         )
     });
@@ -2698,13 +2716,9 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
 
     // ── the §4-1 invalidation model ──
     let invalidation_model = match model {
-        PlanModel::XModel(rules) => invalidation_model_value(
-            input,
-            rules,
-            coords.as_ref(),
-            floor_source.as_deref(),
-            invalid_price,
-        ),
+        PlanModel::XModel(rules) => {
+            invalidation_model_value(input, rules, coords.as_ref(), floor_source.as_deref())
+        }
         _ => Value::Null,
     };
 
@@ -2737,9 +2751,9 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         fresh,
     );
     if !recompute {
-        // The grade and Family refusals restated here are the S04 starter's;
-        // a setup pair's own (its starter, priority and concurrency cap) are
-        // the runner's gate preview's — not claimed here.
+        // The Family refusal restated here is the S04 starter's; a setup
+        // pair's own (its starter, priority and concurrency cap) are the
+        // runner's gate preview's — not claimed here.
         if let Value::Array(rows) = &mut against {
             rows.retain(|row| !SETUP_UNCLAIMED.contains(&str_of(row, "code").unwrap_or("")));
         }
@@ -2852,14 +2866,8 @@ pub const SETUP_LADDER: &str = "SETUP_LADDER";
 /// Why a setup package's plan carries no ladder rows.
 const SETUP_LADDER_GAP: &str = "셋업 패키지의 진입 사다리와 지정가는 러너가 후보를 만들 때 정함 — 러너 후보 문서에 실리면 여기에 그림";
 /// The `against` codes that are the S04 starter's rules, not claimed for a
-/// setup package.
-const SETUP_UNCLAIMED: [&str; 5] = [
-    "GRADE_UNKNOWN",
-    "GRADE_AXES_MISSING",
-    "GRADE_NOT_A",
-    "GRADE_UNDECIDED",
-    "FAMILY_NOT_ELIGIBLE",
-];
+/// setup package (the card grade's admission is every entry's, FIX-1025 C2).
+const SETUP_UNCLAIMED: [&str; 1] = ["FAMILY_NOT_ELIGIBLE"];
 
 /// The wait block of a setup package's plan (module doc, "Setup packages"):
 /// the runner's entry line E and the package's arm/trigger guards as written;
@@ -3247,11 +3255,49 @@ fn grade_value(runner: &RunnerView, grade: Option<&Value>) -> Value {
         "source_tags": g["source_tags"].clone(),
         "blank_reason": g["blank_reason"].clone(),
     });
+    // Since generation 29 the document is the card in the runner's day record
+    // (`analysis::bot::card_grade`): its basis, session, setup and score beside the grade.
+    let card = g["basis"].is_string();
+    if card && let Value::Object(map) = &mut out {
+        for key in [
+            "basis",
+            "card_session",
+            "card_setup",
+            "card_score_ppm",
+            "card_updated_at",
+            "admitted_grades",
+            "admitted_basis",
+            "admitted_reason",
+        ] {
+            map.insert(key.into(), g[key].clone());
+            let why = format!("{key}_blank_reason");
+            if !g[why.as_str()].is_null() {
+                map.insert(why.clone(), g[why.as_str()].clone());
+            }
+        }
+        for key in [
+            "starter_grade",
+            "rule_version",
+            "a_reachable",
+            "source_eligible",
+        ] {
+            let why = format!("{key}_blank_reason");
+            if !g[why.as_str()].is_null() {
+                map.insert(why.clone(), g[why.as_str()].clone());
+            }
+        }
+    }
+    let report = || {
+        blank::not_applicable(
+            "§3-3 축 등급 보고서는 기록만 하고 진입 관문이 아님 — 러너 기록 세대 29부터 저장하지 않음",
+        )
+    };
     // The runner's grade report (`stock_strategy::candidate_grade`): no starter grade while the
     // undecided axes could still lift a B/C to A; no source verdict while no source holds and
     // not every source is decided against.
     let grade_word = str_of(g, "grade").unwrap_or("—").to_string();
     blank::reason_nulls(&mut out, |key: &str| match key {
+        "playbook_score" | "playbook_range" if card => report(),
         "starter_grade" if g["a_reachable"] == Value::Bool(true) => blank::unjudgeable(
             format!(
                 "스타터 등급 미확정 — 등급 {grade_word}이지만 측정 못 한 축이 A 로 올릴 수 있음"
@@ -3803,21 +3849,26 @@ fn starter_inputs(
     close: Price,
     atr_fact: Option<Fixed>,
     family: Option<Family>,
-    grade: Option<&Value>,
+    (grade, graded): (Option<&Value>, bool),
     runner_levels: &Option<KeyLevels>,
 ) -> StarterInputs {
     let band_bp = chase_archetype(family).cap_bp();
     let band_lo = scaled(c.entry, -i64::from(band_bp), RoundMode::Up)
         .and_then(|p| round_to_market_tick(market, p, RoundMode::Up).ok());
-    let decision = decide_starter(&StarterFacts {
-        grade: starter_grade(grade),
-        source_eligible: grade.and_then(|g| g["source_eligible"].as_bool()),
-        extended: None,
-        price: i128::from(close.raw()),
-        anchor: i128::from(c.entry.raw()),
-        approach: ApproachSide::Below,
-        band_bp,
-    });
+    // The runner's starter: its card admitted (C2), then the band (decision h) — the §3-3 grade,
+    // the source and the extension are recorded by the runner, never checked.
+    let decision = match card_admitted(grade, graded) {
+        Err(reason) => StarterDecision {
+            eligible: false,
+            reason,
+        },
+        Ok(()) => decide_starter_band(
+            i128::from(close.raw()),
+            i128::from(c.entry.raw()),
+            ApproachSide::Below,
+            band_bp,
+        ),
+    };
     let supports: Vec<i128> = runner_levels
         .as_ref()
         .and_then(|levels| build_structures_below(levels, Some(close), None).ok())
@@ -3892,12 +3943,12 @@ fn starter_row(
         share,
         Some("band"),
         format!(
-            "후보 등급 A·출처(꿀종목·SEPA·MEGA·스윙 품질 검색식) 충족, 가격이 트리거 아래 {} 안({}~{} 미만)이면 그때 호가로 즉시{}",
+            "가격이 트리거 아래 {} 안({}~{} 미만)이면 그때 호가로 즉시{} — 카드 등급이 러너 진입 등급(기본 A·B) 밖이면 받지 않음",
             pct_abs(i64::from(st.band_bp)),
             st.band_lo.map_or("—".into(), |p| money(market, p)),
             money(market, c.entry),
             planned_limit.map_or(String::new(), |limit| format!(
-                " — 마지막 종가 기준 {}",
+                "(마지막 종가 기준 {})",
                 money(market, limit)
             ))
         ),
@@ -4665,17 +4716,13 @@ fn reward_value(
     out
 }
 
-/// Why a runner candidate's weakening has no record (`invalidation_model.weakening`).
-pub const WEAKENING_NOT_KEPT: &str = "러너는 약화를 그 틱 보고에만 남기고 저장하지 않음(러너 기록 세대 29부터 결정 테이프 없음) — 약화 횟수·마지막 시각을 읽을 기록이 없음";
-
 /// The §4-1 block (`invalidation_model`): `X`, `H`, the cushion, the close
-/// confirmation and its exits, the width rule, the weakening (no record since generation 29).
+/// confirmation and its exits, the width rule (module doc: no weakening cell).
 fn invalidation_model_value(
     input: &PlanInput<'_>,
     rules: XRules,
     coords: Option<&Coordinates>,
     floor_source: Option<&str>,
-    weak_below: Option<Price>,
 ) -> Value {
     let market = input.market;
     let Some(c) = coords else {
@@ -4700,25 +4747,6 @@ fn invalidation_model_value(
     let (confirm_status, confirm_reason) = ("READY", Value::Null);
     let width_bp = h.and_then(|h| bp(c.entry, h, c.entry));
     let too_wide = h.is_some_and(|h| x_too_wide(c.entry, h, rules.width_cap_ppm));
-    // The runner's weakening is a report of its tick only: runtime generation 29 keeps no
-    // decision tape, so no record of it is read (FIX-1025 B7).
-    let weakening = json!({
-        "code": "SCENARIO_WEAKENED",
-        "state": null,
-        "count": null,
-        "last_at": null,
-        "below": weak_below.map(px),
-        "blank_reason": if c.source == "RUNNER_CANDIDATE" {
-            WEAKENING_NOT_KEPT
-        } else {
-            "약화 기록은 러너 후보에만 남는다 — 이 종목은 지금 러너 후보가 아님"
-        },
-    });
-    let weak_text = format!(
-        "돌파 뒤 15분봉 종가가 {}(트리거 -{}) 미만이면 약화로 기록만 한다(무효화 아님 — 진입·2·3차 그대로)",
-        weak_below.map_or("—".into(), |p| money(market, p)),
-        pct_abs(TRIGGER_BREAK_BUFFER_BP),
-    );
     let confirm_text = match market {
         MarketId::Kr => format!(
             "보유 중 종가 단일가 직전 마지막 체결가(일봉 종가 근사 — VI 로 단일가가 연장되면 연장 종료까지)가 {}(무효화선 X -{}) 미만으로 {}번 마감하면 무효 확정 → 평단 아래면 손절 청산, 평단 이상이면 익절·본절 청산(전량)",
@@ -4779,8 +4807,6 @@ fn invalidation_model_value(
             "cap_bp": rules.width_cap_ppm / 100,
             "too_wide": too_wide,
         },
-        "weakening": weakening,
-        "weakening_text": weak_text,
         "text": text,
         "blank_reason": if x.is_none() { json!("시나리오에 무효화선 X 가 없음 — 러너는 X 없는 계획을 세우지 않음") } else { Value::Null },
     });
@@ -5024,12 +5050,10 @@ fn expiry_value(market: MarketId, coords: Option<&Coordinates>, s04: &Value) -> 
 }
 
 /// The codes of the plan's `observations` — what the desk reads off its own
-/// zones, edge statistics and structure, the runner's weakening record and
-/// the bars' freshness: none is a judgement the runner makes, so none sits
+/// zones, edge statistics and structure and the bars' freshness: none is a judgement the runner makes, so none sits
 /// among `against` (the desk-vs-runner audit, 2026-10-04 §A: only the
 /// runner's own refusals are evidence against).
-pub const OBSERVATION_CODES: [&str; 9] = [
-    "SCENARIO_WEAKENED",
+pub const OBSERVATION_CODES: [&str; 8] = [
     "BARS_STALE",
     "EDGE_NO_ESTIMATE",
     "EDGE_LOW_SAMPLE",
@@ -5092,42 +5116,24 @@ fn against_value(
             "마지막 완료 일봉이 직전 거래일보다 오래됨 — 좌표가 하루 이상 늦을 수 있음".into(),
         );
     }
-    match grade {
-        None => push(
-            "GRADE_UNKNOWN",
-            "후보 등급 없음 — 등급 A 가 아니면 스타터를 받지 않음".into(),
+    // The card's admission (`card_admitted`, FIX-1025 C2): the runner's own refusal of every
+    // entry kind.
+    match card_admitted(grade, grades_entries(input.ir)) {
+        Ok(()) => {}
+        Err("DESK_GRADE_NOT_ADMITTED") => push(
+            "DESK_GRADE_NOT_ADMITTED",
+            format!(
+                "카드 등급 {} — 러너 진입 등급({}) 밖이라 진입을 받지 않음",
+                grade.and_then(|g| str_of(g, "grade")).unwrap_or("—"),
+                grade
+                    .and_then(|g| str_of(g, "admitted_grades"))
+                    .unwrap_or("A·B")
+            ),
         ),
-        Some(g) => {
-            let missing: Vec<String> = g["axes_missing"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|m| {
-                    format!(
-                        "{}({})",
-                        grade_axis_word(str_of(m, "axis").unwrap_or("")),
-                        str_of(m, "why").unwrap_or("—")
-                    )
-                })
-                .collect();
-            if !missing.is_empty() {
-                push(
-                    "GRADE_AXES_MISSING",
-                    format!("등급 결손 축 {}개 — {}", missing.len(), missing.join(" · ")),
-                );
-            }
-            match str_of(g, "starter_grade") {
-                Some("A") => {}
-                Some(other) => push(
-                    "GRADE_NOT_A",
-                    format!("후보 등급 {other} — 스타터는 등급 A 만"),
-                ),
-                None => push(
-                    "GRADE_UNDECIDED",
-                    "후보 등급 미확정(측정 못 한 축이 A 로 올릴 수 있음) — 스타터 보류".into(),
-                ),
-            }
-        }
+        Err(_) => push(
+            "GRADE_UNKNOWN",
+            "카드 등급 없음 — 점수표로 등급을 매기는 셋업 패키지는 최근 세션 카드의 등급(A·B)으로만 진입을 받음".into(),
+        ),
     }
     if let Some((f, code)) = family
         && !eligible.contains(&f.code())
@@ -5236,31 +5242,17 @@ fn against_value(
     (Value::Array(against), Value::Array(observations))
 }
 
-/// A `decide_starter` reason in words.
+/// A starter decision's reason in words (the card's admission, [`card_admitted`], or
+/// `decide_starter_band`).
 fn starter_reason_word(code: &str) -> &str {
     match code {
         "STARTER_IMMEDIATE" => "조건 충족",
-        "GRADE_UNKNOWN" => "후보 등급 없음",
-        "GRADE_INELIGIBLE" => "후보 등급 A 아님",
-        "SOURCE_UNKNOWN" => "출처 미확인",
-        "SOURCE_INELIGIBLE" => "출처 검색식 불충족",
-        "EXTENDED" => "과열",
+        "GRADE_UNKNOWN" => "카드 등급 없음",
+        "DESK_GRADE_NOT_ADMITTED" => "카드 등급이 러너 진입 등급 밖",
         "NON_POSITIVE_LEVELS" => "가격 값 이상",
         "ALREADY_CROSSED_ANCHOR" => "가격이 이미 트리거 이상",
         "THESIS_INVALIDATED_BELOW_ANCHOR" => "가격이 기준선 아래",
         "OUTSIDE_PROXIMITY_BAND" => "가격이 밴드 밖",
-        other => other,
-    }
-}
-
-/// A §3-3 grade axis code in words (the desk glossary's `gradeAxisRule` words).
-fn grade_axis_word(code: &str) -> &str {
-    match code {
-        "SCREENER_HIT" => "검색식 적중",
-        "CANDIDATE_TYPES" => "셋업 유형 겹침",
-        "SUPPORT_CONFLUENCE" => "지지 겹침",
-        "LEADERSHIP" => "주도력",
-        "PLAYBOOK_SCORE" => "플레이북 점수",
         other => other,
     }
 }
@@ -5433,17 +5425,14 @@ pub fn rules_value() -> Value {
         "id": PLAN_RULE,
         "against": [
             {"code": "NOT_TRACKED", "when": "러너 배포 설정에 이 종목이 없음"},
-            {"code": "GRADE_UNKNOWN", "when": "러너가 이 종목 후보 등급을 게시하지 않음"},
-            {"code": "GRADE_AXES_MISSING", "when": "등급 문서의 결손 축이 하나 이상"},
-            {"code": "GRADE_NOT_A", "when": "스타터가 읽는 등급이 A 아님"},
-            {"code": "GRADE_UNDECIDED", "when": "측정 못 한 축이 A 로 올릴 수 있어 스타터 등급 미확정"},
+            {"code": "GRADE_UNKNOWN", "when": "등급을 매기는 셋업 패키지인데 러너 일일 후보 기록의 최근 세션에 이 후보의 카드가 없음"},
+            {"code": "DESK_GRADE_NOT_ADMITTED", "when": "카드 등급이 러너 진입 등급(배포 설정, 기본 A·B) 밖"},
             {"code": "FAMILY_NOT_ELIGIBLE", "when": "러너가 찍은 Family 가 패키지 허용 목록 밖"},
             {"code": "STOP_TOO_WIDE", "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 무효화 모델 판본은 (트리거 − 하드 손절 H) / 트리거 > 패키지 상한 — 러너 거부 규칙과 같음"},
             {"code": "PIN_NOT_ACTIVE", "when": "러너 후보가 고정된 판본이 지금 활성 판본이 아님"},
         ],
         "against_note": "러너 자신의 거부 규칙·사실만 — 러너가 이 이유로 진입하지 않는다",
         "observations": [
-            {"code": "SCENARIO_WEAKENED", "when": "러너가 이 후보의 약화(돌파 뒤 트리거 아래 되밀림)를 기록함 — 무효화 아님"},
             {"code": "BARS_STALE", "when": "마지막 완료 일봉 < 직전 거래일"},
             {"code": "EDGE_NO_ESTIMATE", "when": "이 종목 유효 표본 < 10"},
             {"code": "EDGE_LOW_SAMPLE", "when": "이 종목 유효 표본 10~30"},
@@ -5851,7 +5840,7 @@ pub fn read(
     let lanes = history.on_basis(instrument, market, now_ns);
     files.extend(lanes.file(&history.lake_root));
     parts.mark("on_basis");
-    let detailed = bot::read_detailed(inputs.config, inputs.names, inst, now_us);
+    let detailed = bot::read_detailed(inputs.config, inputs.names, inst, now_us, None);
     parts.mark("bot_read_detailed");
     let runner = match detailed {
         Ok(read) => {

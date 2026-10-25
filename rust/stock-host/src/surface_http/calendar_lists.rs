@@ -14,7 +14,7 @@
 //! | list | members | state |
 //! |---|---|---|
 //! | `HELD` | the runner's holdings — every deployment's `open_positions` with a quantity, venue symbols, oldest first ([`super::runtime::interest_parts`], the rule the calendar's KR rows and `stock-surface interest-symbols` read) | `READY`, or `NOT_READY` while a deployment's `runtime.sqlite` is not read / no `--runtime-state` |
-//! | `CANDIDATE` · `WATCH` | the runner's own lists — none kept since `runtime.sqlite` generation 29 (`runner_candidate_lists` dropped, FIX-1025 B7) | `NOT_READY` with that cause ([`super::runtime::LISTS_RETIRED`]) — never an empty list for one the runner does not keep |
+//! | `CANDIDATE` · `WATCH` | the runner's lists as the lists read places them ([`super::runtime::lists::runner_lists`]: the runner's list rule over its open candidates, the first-filter screen — generation 29 keeps no list table), venue symbols | `READY`, or `NOT_READY` with why while the runner's records are not read |
 //! | `INTEREST` | the owner's interest list — the desk ledger's active symbols (`data/state/desk_interest.sqlite`, [`super::interest_list::read`], C10), read through [`interest_members`] | `READY` (no ledger file = nothing added = an empty list), `NOT_READY` when the ledger does not read |
 //!
 //! The KR rows the calendar carries are the held symbols, then the runner's open candidates
@@ -42,7 +42,7 @@ use super::briefing::{self, View};
 use super::envelope::{Effort, MAX_BODY_BYTES, Published, SourceFile, canonical_json};
 use super::interest_list::Ledger;
 use super::models::ModelOutput;
-use super::runtime::{LISTS_RETIRED, RuntimeRead, interest_parts};
+use super::runtime::{RuntimeRead, interest_parts};
 use crate::legacy_import::{SourceId, SourceStatus};
 
 /// The list codes a request may name, in the filter bar's order.
@@ -76,7 +76,7 @@ pub struct Members {
     /// The runner's open candidates by market (the KR rows' existing rule only — not a list).
     open: BTreeMap<&'static str, Vec<String>>,
     /// `WATCH` by market (the runner's watch list), or why the lists are not known whole
-    /// (`lists_blank`) — since runtime generation 29 always the latter ([`LISTS_RETIRED`]).
+    /// (`lists_blank`).
     watch: BTreeMap<&'static str, Vec<String>>,
     /// `CANDIDATE` by market (today's candidate list).
     candidate: BTreeMap<&'static str, Vec<String>>,
@@ -86,9 +86,12 @@ pub struct Members {
 }
 
 impl Members {
-    /// The members as `read` (the importer tick's runner read) and the interest list state them.
+    /// The members as `read` (the importer tick's runner read), the lists (`(watch, candidate)`
+    /// venue symbols by market, [`super::runtime::lists::runner_lists`], or why not) and the
+    /// interest list state them.
     pub fn of(
         read: &RuntimeRead,
+        lists: super::runtime::lists::Members,
         interest: Result<BTreeMap<String, Vec<String>>, String>,
     ) -> Members {
         let mut held = BTreeMap::new();
@@ -123,13 +126,25 @@ impl Members {
         } else {
             None
         };
+        let (watch, candidate, lists_blank) = match lists {
+            Ok(by_market) => {
+                let mut watch = BTreeMap::new();
+                let mut candidate = BTreeMap::new();
+                for (market, (w, c)) in by_market {
+                    watch.insert(market, w);
+                    candidate.insert(market, c);
+                }
+                (watch, candidate, None)
+            }
+            Err(why) => (BTreeMap::new(), BTreeMap::new(), Some(why)),
+        };
         Members {
             held,
             held_blank,
             open,
-            watch: BTreeMap::new(),
-            candidate: BTreeMap::new(),
-            lists_blank: Some(LISTS_RETIRED.to_string()),
+            watch,
+            candidate,
+            lists_blank,
             interest,
         }
     }

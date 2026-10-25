@@ -4,7 +4,7 @@
  * - 러너의 S04 규칙이 지금 무엇을·어디서 기다리는지, 그 자리의 근거(존·구조·조건부 빈도), 손절(현행 산식 값 그대로), 진입 사다리
  *   (활성 판본 · 사다리 판본 활성 시), 손익·무효화·만료·반대 근거. 문장은 서버의 코드 틀(LLM 없음), 숫자는 서버 값만.
  * - 계획 모델은 시나리오가 고정된 판본의 것(서버 `package.plan_model`): §4-1 무효화 모델 판본(S04 1.3.0~)은 무효화선 X·하드 손절 H·
- *   쿠션·종가 확인·평단 기준 청산 갈래·약화 기록(`invalidation_model`)과 계획 평단 사다리(`ladder.x_plan`)를 싣는다.
+ *   쿠션·종가 확인·평단 기준 청산 갈래(`invalidation_model`)과 계획 평단 사다리(`ladder.x_plan`)를 싣는다.
  * - 화면은 문장을 그대로 보이고 코드는 사전(glossary)으로만 옮긴다 — 판정·점수·가격을 만들지 않는다. 없는 값은 서버 사유.
  * - Worker 캐시를 거치지 않는다(요청 때 계산 — 종합 전망과 같은 무거운 조회).
  */
@@ -112,7 +112,7 @@ export interface PlanXPlan {
   text: string | null;
 }
 
-/** §4-1 무효화 모델(서버 `invalidation_model`) — X·H·쿠션·종가 확인·청산 갈래·폭 규칙·약화 기록. 값·문장은 서버 것. */
+/** §4-1 무효화 모델(서버 `invalidation_model`) — X·H·쿠션·종가 확인·청산 갈래·폭 규칙(러너가 약화를 기록하지 않아 약화 칸 없음). 값·문장은 서버 것. */
 export interface PlanInvalidationModel {
   x: string | null;
   x_source: string | null;
@@ -124,8 +124,6 @@ export interface PlanInvalidationModel {
   confirm: { tf: string | null; bars: number | null; buffer_bps: number | null; below: string | null; status: string | null; blank_reason: string | null; text: string | null };
   exits: { code: string; when: string }[];
   width: { basis: string | null; bp: number | null; cap_bp: number | null; too_wide: boolean | null };
-  weakening: { code: string | null; state: string | null; count: number | null; last_at: string | null; below: string | null; blank_reason: string | null };
-  weakening_text: string | null;
   text: string | null;
   blank_reason: string | null;
 }
@@ -182,7 +180,7 @@ export interface SymbolPlanData {
   expiry: { at: string | null; local: string | null; expired: boolean | null; text: string | null; blank_reason: string | null } | null;
   /** 러너 자신의 거부 규칙·사실만(러너가 이 이유로 진입하지 않음). */
   against: { code: string; text: string }[];
-  /** 관측(판정 아님) — 데스크의 존·통계·구조, 러너 약화 기록, 일봉 신선도. 옛 서버면 빈 목록(그때는 against 에 섞여 온다). */
+  /** 관측(판정 아님) — 데스크의 존·통계·구조, 일봉 신선도. 옛 서버면 빈 목록(그때는 against 에 섞여 온다). */
   observations: { code: string; text: string }[];
   chart: { lines: PlanChartLine[]; zones: PlanChartZone[] };
   gaps: { field: string; reason: string }[];
@@ -397,10 +395,8 @@ function invalidationModel(value: unknown, path: string): PlanInvalidationModel 
   if (!o) return null;
   const c: Obj = maybe(opt(o, 'confirm')) ?? {};
   const w: Obj = maybe(opt(o, 'width')) ?? {};
-  const k: Obj = maybe(opt(o, 'weakening')) ?? {};
   const cp = `${path}.confirm`;
   const wp = `${path}.width`;
-  const kp = `${path}.weakening`;
   return {
     x: d(o, 'x', path),
     x_source: s(o, 'x_source', path),
@@ -415,8 +411,6 @@ function invalidationModel(value: unknown, path: string): PlanInvalidationModel 
       return { code: str(has(x, 'code', p), `${p}.code`), when: str(has(x, 'when', p), `${p}.when`) };
     }),
     width: { basis: s(w, 'basis', wp), bp: n(w, 'bp', wp), cap_bp: n(w, 'cap_bp', wp), too_wide: b(w, 'too_wide') },
-    weakening: { code: s(k, 'code', kp), state: s(k, 'state', kp), count: n(k, 'count', kp), last_at: s(k, 'last_at', kp), below: d(k, 'below', kp), blank_reason: s(k, 'blank_reason', kp) },
-    weakening_text: s(o, 'weakening_text', path),
     text: s(o, 'text', path),
     blank_reason: s(o, 'blank_reason', path),
   };

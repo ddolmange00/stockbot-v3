@@ -270,16 +270,6 @@
                 <dd>{ex.when}</dd>
               </div>
             {/each}
-            {#if plan.package?.plan_model !== 'SETUP_LADDER'}
-            <!-- 약화 문장은 S04 무효화 모델의 것 — 셋업 시나리오에는 쓰지 않는다(리드 46, G-01 후속) -->
-            <div>
-              <dt><Term domain="planInvalidation" code={im.weakening.code ?? 'SCENARIO_WEAKENED'} /></dt>
-              <dd>
-                {#if im.weakening.state}<span><Term domain="planInvalidation" code={im.weakening.state} /></span>{:else if im.weakening.blank_reason}<span class="dim">{im.weakening.blank_reason}</span>{/if}
-                {#if im.weakening_text}<span class="dim">{im.weakening_text}</span>{/if}
-              </dd>
-            </div>
-            {/if}
           </dl>
         {/if}
 

@@ -2662,8 +2662,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ES: 'S&P 500 선물',
     USDKRW: '원/달러',
   },
-  /** 러너 기준가의 원천(`runtime_mark.source`). */
+  /** 기준가의 원천(세대 29: 서버가 읽을 때 고름 · 세대 28 이전: 러너 `runtime_mark.source`). */
   markSource: {
+    LIVE_QUOTE: '수집기 실시간 시세',
+    KIS_SWEEP: 'KIS 지도 시세 스윕',
     BOOK_MID: '호가 중간값',
     TRADE: '최근 체결(S1)',
     D1_CLOSE: '직전 일봉 종가',
@@ -3638,13 +3640,16 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   alertGap: {
     PRICE_LEVEL_C10: '가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음',
     US_EARNINGS_SOURCE: '미장 실적일 알림 — 실적 발표 일정을 받아 오는 곳이 아직 없음',
+    ARM_INSTANT: '후보 무장 · 오늘 후보 승급 알림 — 러너가 무장한 시각을 기록하지 않음',
   },
   /** 알림 시각이 무엇의 시각인가(서버 `at_basis`). */
   alertAtBasis: {
     ORDER_SUBMITTED: '주문 제출 시각',
     FILL_OCCURRED: '체결 시각',
     PM_DECISION: '러너 관리 결정 시각',
-    CANDIDATE_DECISION: '러너 후보 결정 시각',
+    SCENARIO_READY: '후보 시나리오가 준비된 시각(워치에 오른 시각)',
+    SESSION_CLOSE: '무장이 마지막으로 평가된 세션의 마감 시각(오늘 후보에서 워치로 내려온 시각)',
+    LOT_NOTE: '러너가 로트 메모를 쓴 시각(손절 상향 결정)',
     CANDIDATE_CLOSED: '후보 종료 시각',
     RUNNER_TICK: '러너 틱 시각',
     LOT_ACTION_APPLIED: '자본 변동 적용 시각',
@@ -3653,7 +3658,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SCHEDULE_DAY: '예정일 전날 0시(시장 현지)',
     BID_OBSERVED: '매수 1호가 관측 시각',
     FEED_READ: '알림 센터가 읽은 시각(호가 관측 시각을 읽지 못함)',
-    LIST_PUBLISHED: '러너 목록 게시 시각(1분마다 — 결정보다 최대 1분 늦음)',
     NEWS_READ: '그 종목 뉴스를 수집한 시각(그 수집으로 판정이 바뀜)',
   },
   /** 알림 센터가 읽는 원천(서버 `sources[].name`). */
@@ -3671,6 +3675,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     alert_mutes: '알림 끄기 기록',
     interest_list: '관심 목록',
     candidate_lists: '러너 목록 이동(워치 · 후보)',
+    manage_records: '러너 관리 기록(TP1 절반 손절선)',
+    lot_notes: '러너 로트 메모(본절 손절 이동)',
     company_news: '종목 뉴스 수집분(기사 제목 판정)',
     junk_filter: '잡주 거르개 판정 건강(러너)',
   },

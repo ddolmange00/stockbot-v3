@@ -10855,7 +10855,11 @@
       "distinct": null,
       "markets": [],
       "market_note": null,
-      "retired": null,
+      "retired": {
+        "since": "2026-10-25",
+        "by": null,
+        "why": "FIX-1025 C2 — 러너는 카드 등급(A·B)으로 진입을 받고 §3-3 축 등급은 기록만 함, 옛 기록 읽기용"
+      },
       "legacy": true
     },
     {
@@ -10878,7 +10882,11 @@
       "distinct": null,
       "markets": [],
       "market_note": null,
-      "retired": null,
+      "retired": {
+        "since": "2026-10-25",
+        "by": null,
+        "why": "FIX-1025 C2 — 러너는 카드 등급(A·B)으로 진입을 받고 §3-3 축 등급은 기록만 함, 옛 기록 읽기용"
+      },
       "legacy": true
     },
     {
@@ -10901,8 +10909,35 @@
       "distinct": null,
       "markets": [],
       "market_note": null,
-      "retired": null,
+      "retired": {
+        "since": "2026-10-25",
+        "by": null,
+        "why": "FIX-1025 C2 — 러너는 카드 등급(A·B)으로 진입을 받고 §3-3 축 등급은 기록만 함, 옛 기록 읽기용"
+      },
       "legacy": true
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_GRADE_NOT_ADMITTED",
+      "ko": "카드 등급이 러너 진입 등급 밖",
+      "detail": "러너는 최근 세션 카드의 등급이 배포 설정의 진입 등급(기본 A · B)일 때만 진입을 받는다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
     },
     {
       "owner": "desk",

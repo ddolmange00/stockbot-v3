@@ -26,6 +26,7 @@
 //! at request time, so a stopped importer is reported even though it can no
 //! longer publish anything itself.
 
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -812,6 +813,31 @@ const SWEEP_DEMAND_EVERY_US: i64 = stock_stream::live::sweep::SWEEP_DEMAND_RENEW
 const INTRADAY_EVERY_US: i64 = 30_000_000;
 
 impl Materializer {
+    /// The calendar's `WATCH` · `CANDIDATE` members (`calendar_lists`): the lists read's own
+    /// placement of each market's open candidates ([`super::runtime::lists::runner_lists`]), venue
+    /// symbols, or why the runner's records are not read.
+    fn calendar_lists(&self, now_us: i64) -> super::runtime::lists::Members {
+        let names = self.store.names();
+        let mut out = BTreeMap::new();
+        for market in ["KR", "US"] {
+            let runner = super::runtime::lists::runner_lists(
+                self.store.runtime_config(),
+                &names,
+                market,
+                now_us.saturating_mul(1_000),
+                Some(self.store.instrument()),
+            )?;
+            out.insert(
+                market,
+                (
+                    runner.symbols_on("WATCH").into_iter().collect(),
+                    runner.symbols_on("CANDIDATE").into_iter().collect(),
+                ),
+            );
+        }
+        Ok(out)
+    }
+
     /// A materializer over the repository at `root`; the runner PID is asked
     /// of the OS through the read-only [`OsProcessQuery`]. Nothing is read
     /// until [`Materializer::tick`].
@@ -1067,6 +1093,7 @@ impl Materializer {
                     &view,
                     &super::calendar_lists::Members::of(
                         &runtime_read,
+                        self.calendar_lists(now_us),
                         super::calendar_lists::interest_members(&self.root),
                     ),
                 );
@@ -1101,11 +1128,23 @@ impl Materializer {
             built.extend([
                 (
                     Model::DiscoverKr,
-                    discover::discover(&view, &runtime_read, &self.discover_files, "KR"),
+                    discover::discover(
+                        &view,
+                        &runtime_read,
+                        &self.discover_files,
+                        "KR",
+                        Some(self.store.instrument()),
+                    ),
                 ),
                 (
                     Model::DiscoverUs,
-                    discover::discover(&view, &runtime_read, &self.discover_files, "US"),
+                    discover::discover(
+                        &view,
+                        &runtime_read,
+                        &self.discover_files,
+                        "US",
+                        Some(self.store.instrument()),
+                    ),
                 ),
                 (
                     Model::Screener,
@@ -1153,7 +1192,13 @@ impl Materializer {
                 Model::CandidatesFull => None,
                 _ => continue,
             };
-            discover::apply_runner_candidates(output, &runtime_read, &self.names, limit);
+            discover::apply_runner_candidates(
+                output,
+                &runtime_read,
+                &self.names,
+                limit,
+                Some(self.store.instrument()),
+            );
         }
         // The briefing's per-market session briefs (§15 note 2026-09-27).
         self.session_briefs.refresh();
@@ -1176,10 +1221,14 @@ impl Materializer {
             if let (Some(auto), Some(account)) =
                 (Model::runtime_auto(market), Model::runtime_account(market))
             {
-                built.push((auto, runtime::auto(&runtime_read, market, &self.names)));
+                let reads = Some(self.store.instrument());
+                built.push((
+                    auto,
+                    runtime::auto_reading(&runtime_read, market, &self.names, reads),
+                ));
                 built.push((
                     account,
-                    runtime::account_with_fx(&runtime_read, market, &self.names, &fx),
+                    runtime::account_with_fx(&runtime_read, market, &self.names, &fx, reads),
                 ));
             }
         }

@@ -1,6 +1,6 @@
 /**
- * 러너 목록 카드의 등급(`ui.lists.v1` 워치 · 후보 행의 `grade` — 러너 `runner_candidate_lists.v1` 의 점수 카드, 트리거 전이면
- * `score_basis = PREVIEW`). 자동매매 대기 표 · 셋업 보드 · 후보 서랍이 같은 후보 id 로 이 행을 찾아 등급 글자만 옮긴다 — 등급을 새로
+ * 러너 목록 카드의 등급(`ui.lists.v1` 워치 · 후보 행의 `grade` — 세대 29부터 러너 일일 후보 기록 `candidate_day` 의 카드,
+ * `score_basis = CANDIDATE_DAY`; C·D 카드는 행이 없어 등급 칸이 서버 사유와 함께 빈다). 자동매매 대기 표 · 셋업 보드 · 후보 서랍이 같은 후보 id 로 이 행을 찾아 등급 글자만 옮긴다 — 등급을 새로
  * 매기지 않는다. 자본 결정 카드(`ui.runtime_candidate.v1` `score_card`)는 자본 결정이 난 뒤에만 있어서, 진입 전 후보(10-20 미장 전부 —
  * 공시 보류로 자본 결정 전)는 이 목록 카드가 유일한 등급이다.
  */
@@ -16,6 +16,7 @@ export interface ListGradeCell {
 }
 
 const BASIS: Record<string, string> = {
+  CANDIDATE_DAY: '러너 일일 후보 기록의 카드 — 그 세션에 A·B 로 매긴 카드(같은 등급 안에서 점수가 움직여도 아침 값 유지)',
   PREVIEW: '미리보기 카드 — 트리거 전, 알려진 값으로만 매김',
   TRIGGER: '트리거 카드',
 };

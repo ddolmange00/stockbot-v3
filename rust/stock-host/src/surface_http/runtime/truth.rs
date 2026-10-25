@@ -178,7 +178,7 @@ pub fn risk_budget_json<'p>(
     }
     let (base, basis) = (capital_base(account), "CASH_RESERVED_DEPLOYED_AT_COST");
     let mut reasons = vec![
-        "러너의 평가액 기준 자본은 러너 기록 세대 29부터 저장하지 않음 — 원장 원가 기준(현금+예약+투입)으로 표시"
+        "러너가 사이징에 쓰는 자본 기준(증권사 주문 가능 현금(응답 뒤 매수분 차감) + 예약 + 종목별 증권사 평가액)은 틱마다 세우고 저장하지 않음 — 원장 원가 기준(현금+예약+투입)으로 표시"
             .to_string(),
     ];
     if !without_1r.is_empty() {

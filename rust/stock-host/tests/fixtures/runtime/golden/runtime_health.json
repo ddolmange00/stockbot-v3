@@ -25,8 +25,8 @@
       {
         "blank_reason": null,
         "db": "execution.sqlite",
-        "expected_generation": 9,
-        "generation": 9,
+        "expected_generation": 10,
+        "generation": 10,
         "state_dir": "<state>",
         "status": "OK"
       },
@@ -85,8 +85,8 @@
         {
           "execution": {
             "blank_reason": null,
-            "expected_generation": 9,
-            "generation": 9,
+            "expected_generation": 10,
+            "generation": 10,
             "status": "OK"
           },
           "markets": [

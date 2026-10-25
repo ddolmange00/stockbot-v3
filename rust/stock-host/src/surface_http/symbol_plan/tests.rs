@@ -544,8 +544,21 @@ fn kr_live_breakout_one_tranche_with_the_ladder_if_active() {
         ladder["text"].as_str().unwrap().contains("1트랜치"),
         "{ladder:#}"
     );
-    // No grade (not a candidate): the starter is not taken now, and says why.
-    assert_eq!(ladder["if_active"]["starter"]["reason"], "GRADE_UNKNOWN");
+    // No card (not a candidate) on a package that grades nothing (`plan.rs` `ungraded`): the
+    // runner takes the starter on its band alone (FIX-1025 C2).
+    assert_eq!(
+        ladder["if_active"]["starter"]["reason"],
+        "STARTER_IMMEDIATE"
+    );
+    assert!(
+        data["against"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| !a["code"].as_str().unwrap().contains("GRADE_")),
+        "{}",
+        data["against"]
+    );
     assert!(
         data["against"]
             .as_array()
@@ -801,7 +814,8 @@ fn a_plan_with_missing_evidence_says_what_is_missing() {
         .iter()
         .map(|a| a["code"].as_str().unwrap())
         .collect();
-    assert!(codes.contains(&"GRADE_UNKNOWN"), "{codes:?}");
+    // No card on a package that grades nothing: no grade refusal (`plan.rs` `ungraded`).
+    assert!(!codes.iter().any(|c| c.contains("GRADE_")), "{codes:?}");
     for item in data["evidence"]["edge"]["items"].as_array().unwrap() {
         if item["id"] == "breakout_retest" {
             assert!(
@@ -980,7 +994,7 @@ fn raw(value: &Value) -> i64 {
 /// the hard stop H, X the frozen structure floor, the ladder the §4-1 kernel's
 /// (legs strictly between X and the starter, every tranche within 1R at the
 /// planned average), reward/risk a multiplier, the three invalidations judged
-/// on a held lot, the weakening without a record, and X/H and the two bands
+/// on a held lot, no weakening cell (no record of it is written), and X/H and the two bands
 /// on the chart.
 #[test]
 fn kr_x_model_plans_on_x_and_h() {
@@ -1038,12 +1052,9 @@ fn kr_x_model_plans_on_x_and_h() {
         50
     ));
     assert_eq!(model["width"]["too_wide"], false);
-    // No weakening record since runtime generation 29: the cell says so.
-    assert_eq!(model["weakening"]["state"], Value::Null);
-    assert_eq!(
-        model["weakening"]["blank_reason"],
-        super::WEAKENING_NOT_KEPT
-    );
+    // No weakening record is written (FIX-1025 B1): no cell for it.
+    assert!(model.get("weakening").is_none(), "{model}");
+    assert!(model.get("weakening_text").is_none(), "{model}");
     // The ladder: the §4-1 kernel's, legs strictly between X and the starter.
     let ladder = &data["ladder"];
     assert_eq!(ladder["model"], "X_MODEL", "{ladder:#}");
@@ -1160,7 +1171,7 @@ fn us_x_model_judges_the_close_at_one_fixed_instant() {
     );
     assert!(!confirm.contains("마지막 10분"), "{confirm}");
     assert_eq!(model["x_source"], "base_low");
-    assert_eq!(model["weakening"]["state"], Value::Null);
+    assert!(model.get("weakening").is_none(), "{model}");
     let close = data["invalidation"]
         .as_array()
         .unwrap()
@@ -1545,5 +1556,103 @@ fn a_plan_names_the_runners_floor_in_its_entry_sentences() {
         [
             "러너가 이 세션(2026-09-25) 하한을 정하지 못함 — 4 usable regular-session cross-sections, fewer than 10 (0 skipped)"
         ]
+    );
+}
+
+/// `plan.rs` `below_threshold` · `ungraded`: a card is judged whatever the package; with no card
+/// only a `SETUP_V2` package (S04 1.6.0) refuses — 1.3.0 (no setup factory) takes the band.
+#[test]
+fn only_a_grading_package_refuses_a_candidate_with_no_card() {
+    let v2 = ir(include_str!(
+        "../../../../../strategies/packages/S04_SWING_BREAKOUT/1.6.0/strategy.toml"
+    ));
+    assert!(super::grades_entries(&v2));
+    assert!(!super::grades_entries(&ir(S04_130)));
+    assert_eq!(super::card_admitted(None, true), Err("GRADE_UNKNOWN"));
+    assert_eq!(super::card_admitted(None, false), Ok(()));
+    let c = json!({"grade": "C", "starter_grade": null});
+    assert_eq!(
+        super::card_admitted(Some(&c), false),
+        Err("DESK_GRADE_NOT_ADMITTED")
+    );
+    let b = json!({"grade": "B", "starter_grade": "B"});
+    assert_eq!(super::card_admitted(Some(&b), true), Ok(()));
+}
+
+/// FIX-1025 C2: the starter is the runner's — its card admitted, then the band. A B card (the
+/// day record's `candidate_day.grade`, admitted by the default entry grades) is no grade refusal
+/// (the retired AND chain refused anything but A); a C card is refused `DESK_GRADE_NOT_ADMITTED`, in
+/// the starter and among `against`, the grade block naming the card and why it does not enter.
+#[test]
+fn the_starter_reads_the_runners_card_grade() {
+    let ir = ir(S04_130);
+    let d1 = bars(&breakout_path(1), MarketId::Kr, 0, WICK);
+    let now_ns = at_ns("2026-09-25", 9);
+    let card = |grade: &str, admitted: bool| {
+        let mut doc = json!({
+            "grade": grade, "basis": "CANDIDATE_DAY", "card_session": "2026-09-24",
+            "card_setup": "BREAKOUT_RETEST", "card_score_ppm": 700_000,
+            "card_updated_at": "2026-09-24T00:00:00.000000Z",
+            "starter_grade": if admitted { json!(grade) } else { Value::Null },
+            "admitted_grades": "A·B", "admitted_basis": "DEPLOY",
+            "rule_version": null, "a_reachable": null, "axes_hit": [], "axes_missing": [],
+            "playbook": null, "source_eligible": null, "source_tags": [], "blank_reason": null,
+        });
+        crate::surface_http::blank::reason_nulls(&mut doc, |key| {
+            crate::surface_http::blank::not_applicable(format!("{key} — 시험"))
+        });
+        doc
+    };
+    let plan = |doc: Value| {
+        let mut runner = runner_on(
+            &ir,
+            MarketId::Kr,
+            &d1,
+            now_ns,
+            Some((Some(FROZEN_X), FROZEN_H)),
+        );
+        runner.grade = Some(doc);
+        run(&Case {
+            market: MarketId::Kr,
+            ir: &ir,
+            d1: d1.clone(),
+            runner,
+            market_edge: Err("partition unreadable (golden)".into()),
+            now_ns,
+            active_version: None,
+        })
+    };
+    let codes = |data: &Value| -> Vec<String> {
+        data["against"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a["code"].as_str().map(str::to_string))
+            .collect()
+    };
+    let b = plan(card("B", true));
+    assert!(
+        !codes(&b).iter().any(|c| c.starts_with("GRADE_")),
+        "{:?}",
+        codes(&b)
+    );
+    let reason = b["ladder"]["starter"]["reason"].as_str().unwrap_or("");
+    assert!(!reason.starts_with("GRADE_"), "{reason}");
+    assert_eq!(b["now"]["grade"]["grade"], "B");
+    assert_eq!(b["now"]["grade"]["basis"], "CANDIDATE_DAY");
+    let c = plan(card("C", false));
+    assert!(
+        codes(&c).contains(&"DESK_GRADE_NOT_ADMITTED".to_string()),
+        "{:?}",
+        codes(&c)
+    );
+    assert_eq!(c["ladder"]["starter"]["reason"], "DESK_GRADE_NOT_ADMITTED");
+    assert_eq!(c["ladder"]["starter"]["eligible_now"], false);
+    assert_eq!(c["now"]["grade"]["grade"], "C");
+    assert!(c["now"]["grade"]["starter_grade"].is_null());
+    assert!(
+        crate::surface_http::blank::reasonless_nulls(&c["now"]["grade"]).is_empty(),
+        "{}",
+        c["now"]["grade"]
     );
 }

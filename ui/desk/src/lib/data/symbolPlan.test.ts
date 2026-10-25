@@ -122,7 +122,8 @@ describe('ui.symbol_plan.v1 — 골든 다섯', () => {
     expect(plans.gaps.now?.grade.grade).toBeNull();
     expect(plans.gaps.now?.grade.blank_reason).toBeTruthy();
     expect(plans.gaps.now?.runner.family).toBeNull();
-    expect(plans.gaps.against.map((a) => a.code)).toContain('GRADE_UNKNOWN');
+    // 등급을 매기지 않는 패키지(셋업 V2 아님)에 카드가 없으면 러너는 등급으로 거르지 않는다(FIX-1025 C2).
+    expect(plans.gaps.against.map((a) => a.code)).not.toContain('GRADE_UNKNOWN');
     // 데스크의 존·통계·구조 관측은 반대 근거가 아니라 관측(판정 아님)에 온다.
     for (const p of Object.values(plans)) {
       for (const a of p.against) expect(['EDGE_LOW_SAMPLE', 'EDGE_CI_LOW', 'RESISTANCE_BEFORE_TP1', 'RESISTANCE_IN_CHASE', 'STRUCTURE_BEAR', 'TRIGGER_ZONE_REJECTS', 'EDGE_NO_ESTIMATE']).not.toContain(a.code);

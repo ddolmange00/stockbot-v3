@@ -6,7 +6,7 @@
 //!
 //! | value | source |
 //! |---|---|
-//! | holdings · marks · NAV | `ui.runtime_portfolio.v1` of the same account ([`super::portfolio::portfolio_for`]: lot `qty`, `valuation.market_value`, `valuation.mark{price, source, as_of, status}`, account `valuation.nav_mark`) |
+//! | holdings · marks · NAV | `ui.runtime_portfolio.v1` of the same account ([`super::portfolio::portfolio_for`]): the broker's holding rows of the balance answer the NAV came with, at the desk's marks (account `valuation.holding_rows[]` `{instrument_id, symbol, qty, mark, market_value}` — AGENTS §2, the broker is the truth; [`super::display`]) and the broker's 총평가금액 (`valuation.nav_mark`). Without a broker answer the runner's open lots stand in (`qty`, `valuation.market_value`, `valuation.mark`), said by `holdings_basis` `RUNNER_LOTS` and its reason |
 //! | fills (side, qty, price, fee, instant) | the account's `LotLedger` replayed from `execution_lot_events` ([`super::portfolio::ledger`]) · the lot event's price (a named fill's own; an unnamed step's = the broker's average over the shares it counted, else the order's bound — `execution::storage::unnamed_step`) · the instant ([`super::portfolio::fill_instants`]): a named fill's execd `fills.occurred_at_ns` (`FILL_NOTICE`), an unnamed step's (`unnamed:<order>:<cumulative>`, shares a broker order row counted without a fill id — KIS paper's daily-order restatement) the instant execd observed that row (`OBSERVED_AT`: the row carries the order's time, no fill time) |
 //! | daily closes · benchmark · sector | the atlas index (lake completed `D1` closes knowable now, the benchmark registry's instrument, the map's sector group: KR the KIS industry, US the sector of `US_SECTOR_SOURCE` — `atlas::us_reference`) |
 //! | today's session and the session before it | the deployment's exchange calendar (`ShadowConfig::market_calendar`) |
@@ -23,7 +23,8 @@
 //! * `correlation` = Pearson's r of daily close-to-close returns over the last [`CORR_WINDOW`]
 //!   common sessions of a pair, `null` below [`CORR_MIN`] (`[U]`, DESK-1018 §6.1); at most
 //!   [`CORR_MAX`] holdings, largest first.
-//! * `day` = the brokers' 일간 손익 (lead 2026-10-18), per fill: the session `D` is today's
+//! * `day` = the brokers' 일간 손익 (lead 2026-10-18), per fill (execd's broker fills — a
+//!   share the broker holds that no execd fill bought, an adopted one, has no day here): the session `D` is today's
 //!   trading day (else the last completed one — a weekend shows Friday), its base = the last
 //!   completed session before `D` and that session's completed `D1` close. Shares held at the
 //!   base close are `prev_qty`; `D`'s fills run in time order — a sell takes the base shares
@@ -52,8 +53,8 @@ use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::factor::{MARKET_RISK_MIN_OBS, MARKET_RISK_WINDOW_DAYS, compute_market_risk_f64};
 use stock_domain::market::MarketId;
 
-use super::read::{self, Defect};
 use super::portfolio;
+use super::read::{self, Defect};
 use super::{Answer, Refused, sql_refused};
 use crate::legacy_import::SourceStatus;
 use crate::surface_http::atlas::AtlasIndex;
@@ -624,6 +625,81 @@ struct Held {
     mark: Value,
 }
 
+/// The book's holdings per instrument and their basis (module doc): the broker's rows at the
+/// desk's marks (`BROKER_HOLDINGS`), else the runner's open lots (`RUNNER_LOTS`).
+fn held_of(portfolio: &Value) -> (BTreeMap<String, Held>, &'static str) {
+    // The runner's open lots (their names, and the stand-in without a broker answer).
+    let lots: Vec<&Value> = portfolio["holdings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["held"].as_bool() == Some(true))
+        .collect();
+    // The broker's holding rows at the desk's marks (AGENTS §2), summed per instrument.
+    let broker_rows = portfolio["valuation"]["holding_rows"].as_array();
+    let mut held: BTreeMap<String, Held> = BTreeMap::new();
+    let basis = if let Some(rows) = broker_rows {
+        for row in rows {
+            let symbol = row["symbol"].as_str();
+            let lot = lots.iter().find(|lot| match row["instrument_id"].as_str() {
+                Some(id) => lot["instrument_id"].as_str() == Some(id),
+                None => lot["symbol"].as_str() == symbol,
+            });
+            // execd names the row's instrument; else the lot of the same symbol does, else the
+            // broker's symbol stands for it.
+            let Some(id) = row["instrument_id"]
+                .as_str()
+                .or_else(|| lot.and_then(|lot| lot["instrument_id"].as_str()))
+                .or(symbol)
+            else {
+                continue;
+            };
+            let h = held.entry(id.to_string()).or_default();
+            if h.symbol.is_none() {
+                h.symbol = lot
+                    .and_then(|lot| lot["symbol"].as_str())
+                    .or(symbol)
+                    .map(str::to_string);
+            }
+            if h.name.is_null() {
+                h.name = lot.map_or(Value::Null, |lot| lot["name"].clone());
+            }
+            h.qty += num(&row["qty"]).unwrap_or(0.0);
+            match num(&row["market_value"]) {
+                Some(mv) => h.market_value = Some(h.market_value.unwrap_or(0.0) + mv),
+                None => h.unvalued_lots += 1,
+            }
+            if h.mark.is_null() {
+                h.mark = row["mark"].clone();
+            }
+        }
+        "BROKER_HOLDINGS"
+    } else {
+        for row in &lots {
+            let Some(id) = row["instrument_id"].as_str() else {
+                continue;
+            };
+            let h = held.entry(id.to_string()).or_default();
+            if h.symbol.is_none() {
+                h.symbol = row["symbol"].as_str().map(str::to_string);
+            }
+            if h.name.is_null() {
+                h.name = row["name"].clone();
+            }
+            h.qty += num(&row["qty"]).unwrap_or(0.0);
+            match num(&row["valuation"]["market_value"]) {
+                Some(mv) => h.market_value = Some(h.market_value.unwrap_or(0.0) + mv),
+                None => h.unvalued_lots += 1,
+            }
+            if h.mark.is_null() {
+                h.mark = row["valuation"]["mark"].clone();
+            }
+        }
+        "RUNNER_LOTS"
+    };
+    (held, basis)
+}
+
 /// What the ledger read gave: fills per instrument and why there are none.
 #[derive(Default)]
 pub struct Fills {
@@ -659,31 +735,7 @@ pub fn model_of(
         MarketId::Kr
     };
     let tz = market_tz(market_id);
-    // Open lots summed per instrument.
-    let mut held: BTreeMap<String, Held> = BTreeMap::new();
-    for row in portfolio["holdings"].as_array().into_iter().flatten() {
-        if row["held"].as_bool() != Some(true) {
-            continue;
-        }
-        let Some(id) = row["instrument_id"].as_str() else {
-            continue;
-        };
-        let h = held.entry(id.to_string()).or_default();
-        if h.symbol.is_none() {
-            h.symbol = row["symbol"].as_str().map(str::to_string);
-        }
-        if h.name.is_null() {
-            h.name = row["name"].clone();
-        }
-        h.qty += num(&row["qty"]).unwrap_or(0.0);
-        match num(&row["valuation"]["market_value"]) {
-            Some(mv) => h.market_value = Some(h.market_value.unwrap_or(0.0) + mv),
-            None => h.unvalued_lots += 1,
-        }
-        if h.mark.is_null() {
-            h.mark = row["valuation"]["mark"].clone();
-        }
-    }
+    let (held, holdings_basis) = held_of(portfolio);
     let nav = num(&portfolio["valuation"]["nav_mark"]);
     let graph = if market == "US" { &index.us } else { &index.kr };
     let series = index.tree.series.get(market);
@@ -838,7 +890,11 @@ pub fn model_of(
         let Some(mv) = valued(h) else {
             excluded.push(json!({
                 "instrument_id": id, "symbol": symbol, "day": day_json(&day),
-                "reason": format!("로트 {}개의 러너 평가값(valuation.market_value) 없음 — 표시 평가 전이거나 시세 없음", h.unvalued_lots),
+                "reason": if holdings_basis == "BROKER_HOLDINGS" {
+                    format!("증권사 보유 행 {}개에 기준가가 없음 — {}", h.unvalued_lots, h.mark["blank_reason"].as_str().unwrap_or("시세 없음"))
+                } else {
+                    format!("로트 {}개의 평가값 없음 — {}", h.unvalued_lots, h.mark["blank_reason"].as_str().unwrap_or("시세 없음"))
+                },
             }));
             continue;
         };
@@ -1026,6 +1082,7 @@ pub fn model_of(
     };
     let mut summary = json!({
         "holdings": held.len(),
+        "holdings_basis": holdings_basis,
         "market_value_total": round(total_mv, 2),
         "nav": nav,
         "portfolio_beta": (beta_mv > 0.0).then(|| round(beta_dollars / beta_mv, 3)),
@@ -1048,10 +1105,25 @@ pub fn model_of(
         )
     };
     let sessions_why = sessions.as_ref().err().cloned().unwrap_or_default();
+    if holdings_basis == "RUNNER_LOTS" {
+        summary["holdings_basis_reason"] = json!(format!(
+            "증권사 보유 행이 없어 러너 보유 로트로 셈 — {}",
+            portfolio["valuation"]["holding_rows_blank_reason"]["text"]
+                .as_str()
+                .or_else(|| portfolio["valuation"]["blank_reason"].as_str())
+                .unwrap_or("계좌 평가가 없음")
+        ));
+    }
     blank::reason_nulls(&mut summary, |key: &str| match key {
         "nav" | "beta_adjusted_exposure_bp_of_nav" => blank::unjudgeable(
-            "계좌 표시 평가(valuation.nav_mark) 없음",
-            "러너 표시 평가",
+            format!(
+                "증권사 총평가금액 없음 — {}",
+                portfolio["valuation"]["nav_mark_blank_reason"]["text"]
+                    .as_str()
+                    .or_else(|| portfolio["valuation"]["blank_reason"].as_str())
+                    .unwrap_or("계좌 평가가 없음")
+            ),
+            "증권사 잔고 응답",
             "값 없음",
         ),
         "portfolio_beta" | "beta_coverage_bp" => blank::unjudgeable(
@@ -1187,12 +1259,13 @@ fn fills_of(store: &Store, market: &str, account: Option<&str>) -> Result<Fills,
 
 /// `ui.portfolio_risk.v1` of `market` (and `account`) at `now_us`.
 pub fn read(store: &Store, market: Option<&str>, account: Option<&str>, now_us: i64) -> Answer {
-    let (portfolio, mut files) = portfolio::portfolio_for(
+    let (portfolio, mut files) = portfolio::portfolio_reading(
         store.runtime_config(),
         &store.names(),
         market,
         account,
         now_us,
+        Some(store.instrument()),
     )?;
     let market = portfolio["market"].as_str().unwrap_or("KR").to_string();
     let market_id = if market == "US" {
@@ -1272,6 +1345,44 @@ mod tests {
             at_ns: Some(day * 1_000_000_000 + k),
             at_source: Some(portfolio::FillInstant::Notice),
         }
+    }
+
+    /// AGENTS §2: the book is the broker's holding rows at the desk's marks — a share the runner
+    /// holds no lot of counts, the lot's own count does not; without a broker answer the lots
+    /// stand in, said by the basis.
+    #[test]
+    fn the_book_is_the_brokers_holdings_at_the_desks_marks() {
+        let lot = |id: &str, symbol: &str, qty: &str, mv: &str| {
+            json!({"held": true, "instrument_id": id, "symbol": symbol, "name": format!("{symbol} 이름"),
+                   "qty": qty, "valuation": {"market_value": mv, "mark": {"price": "100"}}})
+        };
+        let mark = |price: &str| json!({"price": price, "source": "LIVE_QUOTE", "status": "LIVE"});
+        let portfolio = json!({
+            "holdings": [lot("KRX:005930", "005930", "3", "300")],
+            "valuation": {"holding_rows": [
+                {"instrument_id": "KRX:005930", "symbol": "005930", "qty": "5", "mark": mark("101"), "market_value": "505"},
+                {"instrument_id": null, "symbol": "000660", "qty": "2", "mark": mark("50"), "market_value": "100"},
+                {"instrument_id": "KRX:035420", "symbol": "035420", "qty": "1",
+                 "mark": {"price": null, "blank_reason": "시세 없음"}, "market_value": null},
+            ]},
+        });
+        let (held, basis) = held_of(&portfolio);
+        assert_eq!(basis, "BROKER_HOLDINGS");
+        assert_eq!(held["KRX:005930"].qty, 5.0);
+        assert_eq!(held["KRX:005930"].market_value, Some(505.0));
+        assert_eq!(held["KRX:005930"].name, "005930 이름");
+        // No instrument from execd and no lot of the symbol: the broker's symbol stands for it.
+        assert_eq!(held["000660"].market_value, Some(100.0));
+        assert_eq!(held["KRX:035420"].unvalued_lots, 1);
+
+        let without = json!({
+            "holdings": [lot("KRX:005930", "005930", "3", "300")],
+            "valuation": {"holding_rows": null},
+        });
+        let (held, basis) = held_of(&without);
+        assert_eq!(basis, "RUNNER_LOTS");
+        assert_eq!(held["KRX:005930"].qty, 3.0);
+        assert_eq!(held["KRX:005930"].market_value, Some(300.0));
     }
 
     #[test]

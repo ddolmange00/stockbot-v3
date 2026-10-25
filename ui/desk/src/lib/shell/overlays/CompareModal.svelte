@@ -75,6 +75,8 @@
                     <span class="dim">이 응답에 등급 문서 칸이 없음 — 서버 갱신 전 응답</span>
                   {:else if g.kind === 'graded'}
                     {g.grade}{#if g.axes_hit.length} · {#each g.axes_hit as a, i (a)}{i > 0 ? ', ' : ''}<Term domain="axis" code={a} />{/each}{/if}{#if g.a_reachable}<span class="dim"> · A 가능(판정 못 한 축)</span>{/if}
+                  {:else if g.kind === 'card'}
+                    {g.grade}<span class="dim"> · 러너 일일 후보 기록 카드 · {g.starter_grade ? '진입을 받음' : `진입 등급(${g.admitted_grades}) 밖`}</span>
                   {:else if g.kind === 'screen'}
                     등급 규칙 없는 패키지 <span class="dim">· 검색식 통과 {g.screeners.filter((s) => s.verdict === 'MATCH').length}/{g.screeners.length}</span>
                   {:else}

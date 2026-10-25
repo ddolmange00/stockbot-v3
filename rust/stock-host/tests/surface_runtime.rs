@@ -324,6 +324,34 @@ fn publish_display(world: &mut World) {
         .runtime()
         .write_runtime_heartbeat(4101, 7, ExecutionMode::Shadow, now)
         .unwrap();
+    // Generation 29 keeps no display valuation: the desk's marks are the collector's live quotes
+    // (`live_view.v2.sqlite`). KR:005930 printed 1 020 three seconds before the read (fresh);
+    // US:AAPL 23 210 two minutes before it (past the 30 s quote tolerance: STALE); US:MSFT none.
+    let mut store = stock_stream::live::store::LiveStore::open(&world.dir.0).unwrap();
+    let quote = |market: MarketId, symbol: &str, price: i64, at_ns: i64| {
+        stock_stream::live::store::LiveQuote {
+            market,
+            symbol: symbol.to_string(),
+            session: None,
+            venue: "J".to_string(),
+            source: stock_stream::live::store::QuoteSource::KisWs,
+            price_scale: 0,
+            facts: stock_stream::live::fetch::QuoteFacts {
+                price: Some(price),
+                quoted_at_ns: Some(at_ns),
+                ..Default::default()
+            },
+            price_received_ns: Some(at_ns),
+            book_received_ns: None,
+        }
+    };
+    let now_ns = NOW_US * 1_000;
+    for q in [
+        quote(MarketId::Kr, "005930", 1_020, now_ns - 3_000_000_000),
+        quote(MarketId::Us, "AAPL", 23_210, now_ns - 120_000_000_000),
+    ] {
+        store.write(None, Some(&q), &[]).unwrap();
+    }
 }
 
 /// The state both markets' goldens read.
@@ -768,7 +796,13 @@ fn golden_runner_models_for_both_markets() {
     );
     let candidate = answer_golden(
         "runtime_candidate_kr",
-        runtime::candidate(&fx.config, &fx.names, Some(fx.kr_ready.as_str()), NOW_US),
+        runtime::candidate(
+            &fx.config,
+            &fx.names,
+            Some(fx.kr_ready.as_str()),
+            NOW_US,
+            None,
+        ),
         &state,
     );
     // FIX-1025 E8: the decision tape's links and the no-trade records are not carried.
@@ -776,8 +810,9 @@ fn golden_runner_models_for_both_markets() {
         assert!(candidate["data"].get(gone).is_none(), "{gone}");
     }
     // ③: the runner's own record of the candidate is its detail — the capital rank of its setup
-    // pair (or why there is none); generation 29 keeps no tags and no grade document (blank with
-    // that cause), and the playbook card is the runner's day record (`candidate_day`, E11).
+    // pair (or why there is none); generation 29 keeps no tags, the grade document is the card in
+    // the runner's day record of the latest session (or why there is none), and the playbook card
+    // is the runner's day record (`candidate_day`, E11).
     let data = &candidate["data"];
     assert!(data.get("tags").is_none(), "{}", data["tags"]);
     assert!(
@@ -787,9 +822,9 @@ fn golden_runner_models_for_both_markets() {
         data["capital_rank"]
     );
     let grade = &data["candidate_grade"];
-    assert_eq!(
-        grade["blank_reason"],
-        runtime::display::GRADE_RETIRED,
+    assert!(
+        (grade["grade"].is_string() && grade["basis"].is_string())
+            || (grade["grade"].is_null() && grade["blank_reason"].is_string()),
         "{grade}"
     );
     assert!(
@@ -799,21 +834,63 @@ fn golden_runner_models_for_both_markets() {
     );
     let position = answer_golden(
         "runtime_position_kr",
-        runtime::position(&fx.config, &fx.names, Some(&fx.kr_position), NOW_US),
+        runtime::position(&fx.config, &fx.names, Some(&fx.kr_position), NOW_US, None),
         &state,
     );
     assert_eq!(position["data"]["position"]["qty"], "30");
     assert!(position["data"].get("decision_evidence").is_none());
 
-    // No display valuation since generation 29: every such cell is blank with that cause.
+    // The display cells since generation 29 (FIX-1025 E4): the mark is the collector's live
+    // quote, the distance the scenario's levels against it, the lot the runner's own figures at it.
     let kr_row = &kr.data["waiting"][0];
-    assert!(kr_row["current"]["price"].is_null());
-    assert_eq!(kr_row["current"]["blank_reason"], runtime::display::RETIRED);
+    assert_eq!(kr_row["current"]["price"], "1020");
+    assert_eq!(kr_row["current"]["source"], runtime::display::LIVE_QUOTE);
+    assert_eq!(kr_row["current"]["status"], "LIVE");
+    // (1 050 − 1 020) / 1 020 = 2.941…% → 294 bp, floored.
+    assert_eq!(kr_row["distance"]["entry"]["distance_bp"], 294);
+    let us_row = &us.data["waiting"][0];
+    assert_eq!(us_row["current"]["source"], runtime::display::LIVE_QUOTE);
+    assert_eq!(us_row["current"]["status"], "STALE");
+    assert!(us_row["current"]["blank_reason"].is_string());
+    // (23 150 − 23 210) / 23 210 = −0.2585…% → −26 bp, floored.
+    assert_eq!(us_row["distance"]["entry"]["distance_bp"], -26);
     let lot = &kr.data["positions"][0]["valuation"];
-    assert!(lot["market_value"].is_null());
-    assert_eq!(lot["blank_reason"], runtime::display::RETIRED);
-    assert_eq!(kr.data["valuation"]["status"], "MISSING");
+    // 30 shares × 1 020 at the live quote; the lot's cost is the journal's.
+    assert_eq!(lot["market_value"], "30600");
+    assert_eq!(
+        lot["cost_basis_source"],
+        runtime::display::COST_BASIS_SOURCE
+    );
+    // This fixture's deployment file is the instrument map alone (no boot, no accounts), so it
+    // does not read: the value and the gross stand, the fee-dependent cells say the schedule is
+    // what is missing — not the row.
+    assert!(lot["unrealized_gross"].is_string(), "{lot}");
+    assert!(lot["blank_reason"].is_null(), "{lot}");
+    for cell in [
+        "close_fee",
+        "unrealized_net",
+        "close_fee_basis",
+        "r_multiple_bp",
+    ] {
+        assert!(lot[cell].is_null(), "{cell}: {lot}");
+        let why = lot[format!("{cell}_blank_reason")]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(why.starts_with("청산 수수료 — 수수료 표"), "{cell}: {lot}");
+    }
+    // The account's NAV is the broker's (no execd status file in this fixture: said so).
     assert!(kr.data["valuation"]["nav_mark"].is_null());
+    assert!(kr.data["valuation"]["blank_reason"].is_string());
+    // The account's holdings are the broker's rows of that same balance answer (AGENTS §2): with no
+    // broker answer they are blank with the broker's reason, never the runner journal's sum.
+    let account = &kr.data["valuation"];
+    assert!(account["market_value"].is_null(), "{account}");
+    assert!(
+        account["market_value_blank_reason"]["text"]
+            .as_str()
+            .is_some_and(|why| why.starts_with("증권사 보유 없음 — ")),
+        "{account}"
+    );
     let health = runtime::system(&read);
     assert_eq!(health.data["heartbeats"][0]["execution_mode"], "SHADOW");
     assert_eq!(health.data["heartbeats"][0]["status"], "LIVE");
@@ -822,6 +899,62 @@ fn golden_runner_models_for_both_markets() {
         assert_ne!(gap["field"], "runtime_heartbeat");
         assert_ne!(gap["field"], "execution_mode");
     }
+}
+
+/// FIX-1025 (정민님 "보이는 건 빠지면 안 됨"): the watch and candidate lists are the runner's own
+/// list rule over its open candidates as generation 29 keeps them — the ready KR and US
+/// candidates (entry `WATCH`) on the watch list, their scenario's entry against the live quote,
+/// no day record for them (said so), today's move onto the list from the record's own step, the
+/// held lot's symbol; every blank with its reason.
+#[test]
+fn the_lists_are_the_runners_rule_over_its_open_candidates() {
+    let fx = fixture();
+    let now_ns = NOW_US * 1_000;
+    let kr = runtime::lists::runner_lists(&fx.config, &fx.names, "KR", now_ns, None).unwrap();
+    let ids: Vec<(&str, &str)> = kr
+        .rows
+        .iter()
+        .map(|r| (r.list, r.candidate_id.as_str()))
+        .collect();
+    assert_eq!(ids, [("WATCH", fx.kr_ready.as_str())], "{ids:?}");
+    let row = serde_json::Value::Object(kr.rows[0].row.clone());
+    assert_eq!(row["symbol"], "005930");
+    assert_eq!(row["entry_state"], "WATCH");
+    assert_eq!(row["entry"], "1050");
+    // (1 050 − 1 020) / 1 020 at the collector's live quote, floored.
+    assert_eq!(row["entry_distance_bp"], 294);
+    assert_eq!(row["score_basis"], runtime::lists::SCORE_BASIS);
+    assert!(row["grade"].is_null());
+    assert!(row["grade_blank_reason"]["text"].is_string(), "{row}");
+    // No lake read here: the screen is not judged, and says so.
+    assert_eq!(row["first_filter"], "UNJUDGED");
+    assert_eq!(row["list_reason"]["code"], "LISTS_ENTRY_WATCH");
+    // A watch entry is on the list since its scenario was ready (the record's step drifts with
+    // every evaluation; its readiness does not).
+    assert_eq!(row["since_basis"], "SCENARIO_READY");
+    assert!(row["since"].is_string(), "{row}");
+    assert!(
+        blank::reasonless_nulls(&row).is_empty(),
+        "{:?}",
+        blank::reasonless_nulls(&row)
+    );
+    let added: Vec<&str> = kr
+        .moves
+        .iter()
+        .filter(|(_, id, _, _)| id == fx.kr_ready.as_str())
+        .map(|(_, _, kind, _)| kind.as_str())
+        .collect();
+    assert_eq!(added, ["WATCH_ADDED"]);
+    for (_, _, _, json) in &kr.moves {
+        assert!(blank::reasonless_nulls(json).is_empty(), "{json}");
+    }
+    assert!(kr.held.contains("005930"));
+    // US: the same depth.
+    let us = runtime::lists::runner_lists(&fx.config, &fx.names, "US", now_ns, None).unwrap();
+    let us_ids: Vec<&str> = us.rows.iter().map(|r| r.list).collect();
+    assert_eq!(us_ids, ["WATCH"]);
+    assert_eq!(us.rows[0].row["symbol"], "AAPL");
+    assert_eq!(us.rows[0].row["entry_distance_bp"], -26);
 }
 
 // ── hostile inputs ──────────────────────────────────────────────────────────
@@ -1051,11 +1184,11 @@ fn request_time_reads_refuse_what_the_contract_does_not_name() {
         "INVALID_LIMIT",
     );
     assert!(matches!(
-        runtime::candidate(&fx.config, names, Some("nope"), NOW_US),
+        runtime::candidate(&fx.config, names, Some("nope"), NOW_US, None),
         Err(runtime::Refused::NotFound(_))
     ));
     assert!(matches!(
-        runtime::position(&fx.config, names, Some("nope"), NOW_US),
+        runtime::position(&fx.config, names, Some("nope"), NOW_US, None),
         Err(runtime::Refused::NotFound(_))
     ));
     let (data, _) = runtime::lane(
@@ -1163,8 +1296,15 @@ fn the_declared_paper_account_is_the_default_and_account_names_another() {
     );
 
     // account=KR-PAPER-1: that account's rows only, the broker fields declared.
-    let (data, _) =
-        runtime::auto_named(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();
+    let (data, _) = runtime::auto_named(
+        &config,
+        names,
+        Some("KR"),
+        Some(PAPER_ACCOUNT),
+        NOW_US,
+        None,
+    )
+    .unwrap();
     assert_eq!(data["account_id"], PAPER_ACCOUNT);
     assert_eq!(data["account"]["account_id"], PAPER_ACCOUNT);
     assert_eq!(
@@ -1195,8 +1335,15 @@ fn the_declared_paper_account_is_the_default_and_account_names_another() {
     ] {
         assert!(!gap_fields.contains(&field), "{field} in {gap_fields:?}");
     }
-    let (data, _) =
-        runtime::account_named(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();
+    let (data, _) = runtime::account_named(
+        &config,
+        names,
+        Some("KR"),
+        Some(PAPER_ACCOUNT),
+        NOW_US,
+        None,
+    )
+    .unwrap();
     assert_eq!(data["account"]["account_id"], PAPER_ACCOUNT);
     assert_eq!(data["account"]["opening"], OPENING.to_string());
     assert_eq!(data["lots"], json!([]));
@@ -1206,20 +1353,27 @@ fn the_declared_paper_account_is_the_default_and_account_names_another() {
     assert!(data["combined_blank_reason"].is_string());
     // account= naming the fixture's account reads its own book, as alone.
     let (data, _) =
-        runtime::account_named(&config, names, Some("KR"), Some(ACCOUNT_KR), NOW_US).unwrap();
+        runtime::account_named(&config, names, Some("KR"), Some(ACCOUNT_KR), NOW_US, None).unwrap();
     assert_eq!(data["lots"], alone_account.data["lots"]);
 
     // Unknown, other-market and empty accounts.
     assert!(matches!(
-        runtime::account_named(&config, names, Some("KR"), Some("NOPE"), NOW_US),
+        runtime::account_named(&config, names, Some("KR"), Some("NOPE"), NOW_US, None),
         Err(runtime::Refused::NotFound(_))
     ));
     assert!(matches!(
-        runtime::auto_named(&config, names, Some("US"), Some(PAPER_ACCOUNT), NOW_US),
+        runtime::auto_named(
+            &config,
+            names,
+            Some("US"),
+            Some(PAPER_ACCOUNT),
+            NOW_US,
+            None
+        ),
         Err(runtime::Refused::NotFound(_))
     ));
     assert!(matches!(
-        runtime::auto_named(&config, names, Some("KR"), Some(""), NOW_US),
+        runtime::auto_named(&config, names, Some("KR"), Some(""), NOW_US, None),
         Err(runtime::Refused::Invalid("INVALID_ACCOUNT", _))
     ));
     drop(paper);
@@ -1276,9 +1430,15 @@ fn a_heartbeat_mode_is_not_spread_over_two_accounts_of_one_deployment() {
         "{second}"
     );
     // The undetermined account, named, is not presented as a Shadow book.
-    let (data, _) =
-        runtime::account_named(&fx.config, &fx.names, Some("KR"), Some("KR-ACCT-2"), NOW_US)
-            .unwrap();
+    let (data, _) = runtime::account_named(
+        &fx.config,
+        &fx.names,
+        Some("KR"),
+        Some("KR-ACCT-2"),
+        NOW_US,
+        None,
+    )
+    .unwrap();
     assert!(data["broker"].is_object(), "{}", data["broker"]);
     assert!(
         !data["gaps"]

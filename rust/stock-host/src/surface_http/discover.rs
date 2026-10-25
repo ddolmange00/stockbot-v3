@@ -10,10 +10,11 @@
 //!
 //! * `RUNTIME` — the Rust runner's open candidates (`candidate_record`), read
 //!   through the §16 adapter ([`super::runtime`]): the runner's own discovery
-//!   list ([`runner_block`]), each row with the `candidate_grade` the runner
-//!   restated on the scenario's valuation document (`composition/runner.rs`
-//!   `grade_document`; every package's screen and screeners since de R1, the
-//!   §3-3 grade for S04 only) — projected, never computed here. A row's detail
+//!   list ([`runner_block`]), each row with its `candidate_grade`: the card
+//!   in the runner's day record of the market's latest session
+//!   (`candidate_day` · `candidate_day_names`, `analysis::bot::card_grade` —
+//!   the grade the runner admits entries at, FIX-1025 C2) — projected, never
+//!   computed here. A row's detail
 //!   is `ui.runtime_candidate.v1`.
 //! * the sources the importer does not poll ([`DiscoverFiles`]): the latest
 //!   core screen of each market — the analysis lake's `core_screen` +
@@ -44,7 +45,7 @@ use super::blank;
 use super::briefing::{self, Reasons, View, time};
 use super::envelope::SourceFile;
 use super::models::ModelOutput;
-use super::runtime::display::{self, Display};
+use super::runtime::display;
 use super::runtime::{self, RuntimeRead};
 use crate::legacy_import::rules::text;
 use crate::legacy_import::{FileMeta, SourceStatus};
@@ -554,7 +555,13 @@ fn market_counts(read: &RuntimeRead) -> Value {
 
 /// The runner's own discovery list of `market` (its open candidates, the
 /// newest discovered first) and its open lanes.
-fn runner_block(read: &RuntimeRead, market: &str, names: &briefing::NameIndex) -> Value {
+fn runner_block(
+    read: &RuntimeRead,
+    market: &str,
+    names: &briefing::NameIndex,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
+) -> Value {
+    let book = display::Book::new(&read.config, &read.instruments, reads, read.now_ns());
     let (source, status) = read.source_block(Some(market));
     let mut out = Map::new();
     out.insert("runtime_source".into(), source);
@@ -579,15 +586,31 @@ fn runner_block(read: &RuntimeRead, market: &str, names: &briefing::NameIndex) -
                     .then_with(|| a.record.id.as_str().cmp(b.record.id.as_str()))
             });
             let total = open.len();
+            // Each row's grade document: its card in the runner's day record (`bot::card_grade`).
+            let mut day = crate::surface_http::analysis::bot::DayCards::default();
+            for deployment in &read.deployments {
+                match read_runtime(&deployment.state_dir) {
+                    Ok(conn) => day.read(&conn, market, None),
+                    Err(why) => day.unread(why),
+                }
+            }
+            let admitted = crate::surface_http::analysis::bot::entry_grades(&read.config);
             let rows: Vec<Value> = open
                 .iter()
                 .take(runtime::LIST_CAP)
                 .map(|(c, facts)| {
                     let mut row =
                         runtime::candidate_row(c, &read.instruments, Some(&facts.families), names);
-                    display::decorate_candidate(&mut row, Display::new());
+                    display::decorate_candidate(&mut row, book.display());
                     if let Value::Object(map) = &mut row {
-                        map.insert("candidate_grade".into(), display::grade_retired());
+                        map.insert(
+                            "candidate_grade".into(),
+                            crate::surface_http::analysis::bot::card_grade(
+                                c,
+                                &day,
+                                (&admitted.0, admitted.1.as_deref()),
+                            ),
+                        );
                     }
                     row
                 })
@@ -608,6 +631,19 @@ fn runner_block(read: &RuntimeRead, market: &str, names: &briefing::NameIndex) -
     Value::Object(out)
 }
 
+/// A deployment's `runtime.sqlite`, read-only at its generation, or why it did not open.
+fn read_runtime(state_dir: &std::path::Path) -> Result<rusqlite::Connection, String> {
+    let (file, conn) = runtime::read::open_checked(
+        state_dir,
+        runtime::read::RUNTIME_DB,
+        stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+    );
+    conn.ok_or_else(|| {
+        file.reason
+            .unwrap_or_else(|| "러너 상태 DB 를 열지 못함".to_string())
+    })
+}
+
 /// The order of a `runner.rows` list: newest discovered first, then candidate
 /// id ([`runner_block`]) — the runner's own `created` decision instant, not a
 /// rank.
@@ -615,7 +651,7 @@ pub const RUNNER_ORDER: &str = "DISCOVERED_DESC";
 
 /// `ui.candidate_row.v1` (briefing H, plan/UI.md §15): each market's `runner`
 /// block — the runner's own open candidates ([`runner_block`]: lanes, rows
-/// with the `candidate_grade` the runner restated). `limit` (`view=top5`) keeps the first rows
+/// with their day card's `candidate_grade`). `limit` (`view=top5`) keeps the first rows
 /// of the runner's order ([`RUNNER_ORDER`]) and says how many there were;
 /// nothing is ranked or graded here.
 pub fn apply_runner_candidates(
@@ -623,9 +659,10 @@ pub fn apply_runner_candidates(
     read: &RuntimeRead,
     names: &briefing::NameIndex,
     limit: Option<usize>,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) {
     for market in runtime::MARKETS {
-        let mut block = runner_block(read, market, names);
+        let mut block = runner_block(read, market, names, reads);
         if let Value::Object(map) = &mut block {
             map.insert("order".into(), json!(RUNNER_ORDER));
             if let (Some(limit), Some(Value::Array(rows))) = (limit, map.get_mut("rows"))
@@ -773,11 +810,15 @@ pub fn discover(
     read: &RuntimeRead,
     files: &DiscoverFiles,
     market: &str,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> ModelOutput {
     let mut data = Map::new();
     data.insert("market".into(), json!(market));
     data.insert("counts".into(), market_counts(read));
-    data.insert("runner".into(), runner_block(read, market, view.names()));
+    data.insert(
+        "runner".into(),
+        runner_block(read, market, view.names(), reads),
+    );
     data.insert("core".into(), core_block(view, files, market));
     data.insert("gaps".into(), Value::Array(discover_gaps()));
     let mut out_files = super::models::symbol_files(view.importer());
