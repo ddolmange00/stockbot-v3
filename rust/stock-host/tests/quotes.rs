@@ -439,6 +439,46 @@ fn a_rest_snapshot_is_fresh_from_its_query_and_keeps_its_event_time() {
     );
 }
 
+/// FIX-1025 D3: a quiet socket book and a REST snapshot of the same unchanged book share its
+/// last-change second (`aspr_acpt_hour`, the US `dhms`) and revision; the snapshot, received
+/// later, is the answer from its receipt — fresh from its query — while the socket row alone
+/// answers before it.
+#[test]
+fn a_rest_snapshot_of_a_quiet_socket_book_is_the_later_look() {
+    let lake = Temp::new();
+    let mut writer = QuoteWriter::new(lake.root(), "host-quotes");
+    let socket = normal(SAMSUNG, 0, (70_000, 80), (70_010, 90));
+    let queried = at(40) + 40 * MS;
+    let mut rest = row(
+        SAMSUNG,
+        0,
+        queried,
+        Some((70_000, 80)),
+        Some((70_010, 90)),
+        QuoteQualityKind::Normal,
+    );
+    rest.source_id = stock_stream::tape::TAPE_SOURCE_ID.to_string();
+    commit(&mut writer, vec![socket, rest]);
+    let mut quotes = LakeQuotes::new(lake.root());
+
+    assert_eq!(
+        clocks(&mut quotes, SAMSUNG, queried - 1),
+        Some((at(0), at(0))),
+        "before the query only the socket's book is knowable, aged from its event"
+    );
+    assert_eq!(
+        clocks(&mut quotes, SAMSUNG, queried),
+        Some((queried, at(0))),
+        "the later look at the same book answers, fresh from its query"
+    );
+    // Read afresh (an earlier instant re-reads the generation): the same answer.
+    let mut fresh = LakeQuotes::new(lake.root());
+    assert_eq!(
+        clocks(&mut fresh, SAMSUNG, queried + 10 * SECOND),
+        Some((queried, at(0)))
+    );
+}
+
 // ── production path ─────────────────────────────────────────────────────────
 
 /// The recorded `H0STASP0` pack, read in place.

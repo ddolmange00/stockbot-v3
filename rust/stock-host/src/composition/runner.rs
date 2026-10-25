@@ -11909,7 +11909,8 @@ impl Runner {
     /// The feature layer's inputs of `instrument` at `now_ns` the gate table's state columns
     /// read (`AccountGates::sources`, an entry's `plan::GateInput::sources`): its quote and VI
     /// as the caller's quote reader answered them for its other facts, its last market event,
-    /// its KRX designation, and its disclosures (`polled`, with the SEC receipts).
+    /// its open estimate (FIX-1025 D5), its KRX designation, and its disclosures (`polled`, with
+    /// the SEC receipts).
     fn gate_sources(
         &self,
         sources: &mut Sources,
@@ -11931,6 +11932,14 @@ impl Runner {
         if let Some(at_ns) = self.market_events.get(instrument) {
             sources.set_market_event(market, instrument, *at_ns);
         }
+        // FIX-1025 D5 · D6: the instrument's estimate of its regular open as the extended book
+        // read it at its last refresh (KR the KRX opening call's expected price, the US the
+        // pre-market's last traded minute) — or why none; its freshness is the reader's rule's.
+        sources.set_open_estimate(
+            market,
+            instrument,
+            self.extended.open_estimate(market, instrument, now_ns),
+        );
         if market == MarketId::Kr {
             if let Some(vi) = vi {
                 sources.set_vi(market, instrument, vi);
