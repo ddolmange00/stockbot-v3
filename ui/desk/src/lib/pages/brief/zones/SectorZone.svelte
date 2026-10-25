@@ -78,7 +78,7 @@
                   <tr class="gap-row"><td colspan="5" class="tv-mut">가운데 {rows.length - EDGE * 2}개 접힘</td></tr>
                 {/if}
                 <tr>
-                  <td class="name" use:tip={`${c.id}${c.date ? ` · 종가 기준 ${c.date}` : ''}`}>{nameOf(c)}</td>
+                  <td class="name wrap" use:tip={`${c.id}${c.date ? ` · 종가 기준 ${c.date}` : ''}`}>{nameOf(c)}</td>
                   <td class="m-hide">{#if t !== null}<span class="tv-bar"><i class={t >= 0 ? 'up' : 'down'} style={barStyle(t)}></i></span>{/if}</td>
                   <td class="r" class:up={t !== null && t > 0} class:down={t !== null && t < 0} use:tip={t === null ? (c.today?.change_pct_blank_reason ?? '오늘 스윕 값 없음') : (c.today?.status_reason ?? null)}>{t === null ? '—' : pct(t)}</td>
                   <td class="r tv-sub" use:tip={c.change_pct === null ? (c.change_pct_blank_reason ?? null) : null}>{c.change_pct === null ? '—' : pct(c.change_pct)}</td>

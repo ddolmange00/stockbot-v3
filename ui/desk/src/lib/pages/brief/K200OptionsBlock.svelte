@@ -55,6 +55,9 @@
   const term = $derived(ivTerm(k.expiries));
   /** 등가격 열 번호 — 그 이름표와 겹치는 주기 이름표는 뺀다(862.5 · 810.0 이 겹쳐 읽히던 것, 10-25). */
   const atmIdx = $derived(bars ? bars.bars.findIndex((b) => b.atm) : -1);
+  /** 막대 칸 폭(px) — 이름표 간격을 폭에 맞춘다(이름표 하나 ≈ 64px, 폰에서 겹치던 것). */
+  let barsW = $state(0);
+  const every = $derived(bars ? Math.max(bars.labelEvery, barsW > 0 ? Math.ceil(bars.bars.length / Math.max(3, Math.floor(barsW / 64))) : 1) : 1);
   const showLabel = (i: number, atm: boolean, every: number) =>
     atm || (i % every === 0 && (atmIdx < 0 || Math.abs(i - atmIdx) * 2 >= Math.max(2, every)));
   /** 월물 표의 IV 빈 사유 — 같은 사유는 한 번만(표 아래 각주), 칸에는 "IV 없음 ①" 꼴. */
@@ -108,13 +111,13 @@
       </figcaption>
       {#if bars && bars.max !== null}
         <div class="scale tnum"><span>막대 끝 = {count(bars.max)}계약(이 월물 최대)</span></div>
-        <div class="bars" style:--n={bars.bars.length} role="img" aria-label="콜 · 풋 미결제약정, 행사가 {strike(bars.bars[0].strike)}–{strike(bars.bars[bars.bars.length - 1].strike)}">
+        <div class="bars" bind:clientWidth={barsW} style:--n={bars.bars.length} role="img" aria-label="콜 · 풋 미결제약정, 행사가 {strike(bars.bars[0].strike)}–{strike(bars.bars[bars.bars.length - 1].strike)}">
           {#each bars.bars as b, i (b.strike)}
             <div class="col" class:atm={b.atm} use:tip={barTip(b)}>
               <span class="up">{#if b.callH !== null}<i class="bar call" style:height="{Math.max(1, b.callH * 100)}%"></i>{/if}</span>
               <span class="mid" aria-hidden="true"></span>
               <span class="dn">{#if b.putH !== null}<i class="bar put" style:height="{Math.max(1, b.putH * 100)}%"></i>{/if}</span>
-              <span class="lb tnum">{showLabel(i, b.atm, bars.labelEvery) ? strike(b.strike) : ''}</span>
+              <span class="lb tnum">{showLabel(i, b.atm, every) ? strike(b.strike) : ''}</span>
             </div>
           {/each}
           {#if bars.underlyingX !== null}<span class="spot" style:left="{bars.underlyingX * 100}%" aria-hidden="true"></span>{/if}

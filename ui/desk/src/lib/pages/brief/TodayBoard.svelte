@@ -263,6 +263,7 @@
     .b5 > .col:last-child {
       display: flex;
       flex-direction: column;
+      align-items: stretch;
     }
 
     .col,

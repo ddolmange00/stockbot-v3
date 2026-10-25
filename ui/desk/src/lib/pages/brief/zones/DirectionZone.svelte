@@ -79,13 +79,13 @@
 
 <Zone id="K" title={phase === 'close' ? '내일 방향 · 근거' : V2_ZONES.K.title} {meta}>
   <div class="tv-ox">
-    <table class="tv-tb">
+    <table class="tv-tb m-stack">
       <thead><tr><th>근거</th><th class="r">값</th><th>변화 · 기준</th></tr></thead>
       <tbody>
         {#each rows as e (e.k)}
           <tr>
             <td>{e.k}</td>
-            <td class="r" class:up={e.chg !== null && e.chg > 0} class:down={e.chg !== null && e.chg < 0}>{e.v}</td>
+            <td class="r" data-l="값" class:up={e.chg !== null && e.chg > 0} class:down={e.chg !== null && e.chg < 0}>{e.v}</td>
             <td class="tv-sub wrap">{e.note}</td>
           </tr>
         {/each}
