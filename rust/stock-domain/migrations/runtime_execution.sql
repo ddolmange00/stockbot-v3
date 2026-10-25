@@ -74,6 +74,12 @@ CREATE INDEX IF NOT EXISTS ix_execution_lot_events_book
 --   CASH      the account's free cash set to the broker's orderable cash less the buys sent
 --             since that answer (before_raw/after_raw = the ledger's free cash). Its delta is
 --             in restated_raw.
+--   LOT_ADOPTED a holding the broker states that no lot of the system accounts for (the
+--             owner's own shares, 정민님 2026-10-25 "직접산거도 관리에 들어가게하자") taken in
+--             as a lot of its own, origin MANUAL: qty_before 0, qty_after the adopted shares,
+--             before_raw 0, after_raw their cost basis from the broker. No order and no fill
+--             stands behind it. Its cost is in restated_raw: the shares were never bought
+--             with the ledger's cash.
 --
 -- after_causal_seq is the last execution_lot_events row of the pair (0 for none, and for a
 -- CASH row the account's last) the ledger had absorbed when the row was written: a rebuild of
@@ -82,7 +88,7 @@ CREATE INDEX IF NOT EXISTS ix_execution_lot_events_book
 CREATE TABLE IF NOT EXISTS execution_restatements (
   restatement_seq INTEGER PRIMARY KEY AUTOINCREMENT,
   account_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK(kind IN ('LOT_BOOK','LOT_FEE','CASH')),
+  kind TEXT NOT NULL CHECK(kind IN ('LOT_BOOK','LOT_FEE','CASH','LOT_ADOPTED')),
   instrument_id TEXT,
   lot_id TEXT,
   fill_id TEXT,
@@ -101,7 +107,9 @@ CREATE TABLE IF NOT EXISTS execution_restatements (
   CHECK(kind <> 'LOT_BOOK' OR (fill_id IS NULL AND qty_before >= 0 AND qty_after >= 0
                                AND before_raw >= 0 AND after_raw >= 0)),
   CHECK(kind <> 'LOT_FEE' OR (fill_id IS NOT NULL AND qty_before IS NULL
-                              AND qty_after IS NULL AND before_raw >= 0 AND after_raw >= 0))
+                              AND qty_after IS NULL AND before_raw >= 0 AND after_raw >= 0)),
+  CHECK(kind <> 'LOT_ADOPTED' OR (fill_id IS NULL AND qty_before = 0 AND qty_after > 0
+                                  AND before_raw = 0 AND after_raw > 0))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_execution_restatements_pair
   ON execution_restatements(account_id, instrument_id, restatement_seq);
