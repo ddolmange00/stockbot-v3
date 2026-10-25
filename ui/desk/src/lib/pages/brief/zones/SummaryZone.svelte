@@ -169,21 +169,21 @@
 
   dd {
     margin: 0;
-    font-size: var(--fs-body);
+    font-size: 15px;
     line-height: 1.7;
     color: var(--ink2);
     text-wrap: pretty;
   }
 
   .lead dd {
-    font-size: 15px;
+    font-size: 16px;
     line-height: 1.6;
-    font-weight: 600;
+    font-weight: 400;
     color: var(--ink);
   }
 
   .note dd {
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
     color: var(--ink3);
   }
 
@@ -246,7 +246,7 @@
     list-style: none;
     display: grid;
     gap: 4px;
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
     color: var(--ink3);
   }
 
@@ -260,7 +260,7 @@
 
   .old {
     margin: 0 0 10px;
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
     color: var(--ink);
   }
 
@@ -281,8 +281,8 @@
     padding: 0 5px;
     border-radius: var(--r-tag);
     background: var(--s2);
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 12px;
+    font-weight: 400;
     color: var(--ink2);
   }
 

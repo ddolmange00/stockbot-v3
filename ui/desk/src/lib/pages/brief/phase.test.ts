@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseMarketSession } from '../../data/marketSession';
 import { fixtureTopic } from '../../fixtures/index';
-import { marketPhase } from './phase';
+import { briefPhases, marketPhase, phaseDate } from './phase';
 
 type Loose = Record<string, any>;
 const session = (v: 'a' | 'b', patch?: (d: Loose) => void) => {
@@ -54,5 +54,43 @@ describe('marketPhase — 고른 시장의 세션', () => {
       'KR',
     );
     expect(p).toEqual({ auto: null, note: '국장 세션 판정 불가 — 달력 없음' });
+  });
+});
+
+describe('briefPhases — 머리 탭 단계(국장 장 끝나면 국장 = 장마감 · 미장 = 장전)', () => {
+  const weekend = (d: Loose) => {
+    for (const m of d.markets) {
+      m.state = 'CLOSED';
+      m.day = 'WEEKEND';
+      m.day_reason = '주말 휴장';
+      m.phases = [];
+    }
+    d.markets[0].next = { at: '2026-10-25T23:00:00Z', state: 'PRE_OPEN' };
+    d.markets[1].next = { at: '2026-10-26T08:00:00Z', state: 'PRE_OPEN' };
+  };
+
+  it('국장 정규장 중 = 국장 장중 · 미장 장마감(지난 세션 결과)', () => {
+    const p = briefPhases(session('a'));
+    expect(p.KR.auto).toBe('live');
+    expect(p.US.auto).toBe('close');
+    expect(p.US.note).toContain('지난 미장 세션 결과');
+  });
+
+  it('주말 = 국장 장마감 · 미장 장전(다음 미장 세션 준비), 날짜 = 국장 마지막 거래일 · 미장 다음 세션 날짜', () => {
+    const ms = session('a', weekend);
+    const p = briefPhases(ms);
+    expect(p.KR.auto).toBe('close');
+    expect(p.US.auto).toBe('pre');
+    expect(phaseDate(ms, 'KR', 'close', '2026-10-23')).toBe('10-23');
+    expect(phaseDate(ms, 'US', 'pre', null)).toBe('10-26');
+  });
+
+  it('미장이 제 장전 · 장중이면 그대로, 세션 미상이면 자동 없음', () => {
+    const live = session('a', (d) => {
+      d.markets[0].state = 'CLOSED';
+      d.markets[1].state = 'REGULAR';
+    });
+    expect(briefPhases(live).US.auto).toBe('live');
+    expect(briefPhases(null, '연결 끊김').US.auto).toBeNull();
   });
 });

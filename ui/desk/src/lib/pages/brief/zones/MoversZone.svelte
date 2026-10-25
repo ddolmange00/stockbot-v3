@@ -148,7 +148,7 @@
   .sh {
     margin: 0 0 6px;
     font-size: var(--fs-14);
-    font-weight: 600;
+    font-weight: 400;
   }
 
   .hd {

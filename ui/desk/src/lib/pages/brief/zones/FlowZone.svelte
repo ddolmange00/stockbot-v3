@@ -13,6 +13,8 @@
    * 미장은 투자자 수급 원천이 없어(`us_flows: null`) 흐린 한 줄 — 사유는 서버 `us_flows_blank_reason`(받기 전에는 §8 패리티 문구) ·
    * FINRA 장외 공매도 거래량 비중 한 줄(`us_short_volume` — "수급 아님" 별도 축, 한계 문장은 툴팁).
    * 행 클릭 → 이벤트 탭 수급 필터는 계약 공백이라 행을 누를 수 없다(plan/UI.md §13·§15 잔여).
+   * 2026-10-25(승인 시안 BriefPC 띠 3): 투자자별 순매수는 보드마다 0 가운데 막대(외국인 · 기관 · 개인 — 막대 길이 = 그 보드 세 값 중 가장 큰
+   * 절댓값 대비, 기하만) + 금액. 해석 문장은 서버 몫인데 ui.sector_flow.v1 에 해석 칸이 없어 원인 한 줄만.
    */
   import { errorText, reasonText } from '../../../blank';
   import { desk } from '../../../data/client.svelte';
@@ -201,15 +203,32 @@
       {#if im && im.status !== 'OK'}
         <p class="unit-note">시장 투자자 순매수(정산) — {im.blank_reason ?? im.status}</p>
       {:else if im}
-        <p class="unit-note tnum" use:tip={imTip(im)}>
-          시장 투자자 순매수 {im.through_session ?? '—'} 정산 —
+        <div class="inv" use:tip={imTip(im)}>
+          <p class="inv-h">
+            투자자별 순매수 · {im.through_session ?? '—'} 정산
+            {#if !im.value_unit_verified}<span class="flag" use:tip={im.unit_note ?? '단위 미검증'}>단위 미확인</span>{/if}
+          </p>
           {#each im.boards as b, i (b.board ?? i)}
             {@const last = b.rows.at(-1) ?? null}
-            {i ? ' · ' : ''}{b.board ?? '—'}{#each INVESTORS as g (g.key)}{@const v = last ? last[g.key] : null}{' '}{g.label} <b class="amt {dir(v)}">{imAmount(im, v)}</b>{/each}
+            {@const vals = INVESTORS.map((g) => (last ? last[g.key] : null))}
+            {@const max = Math.max(0, ...vals.map((v) => (v === null ? 0 : Math.abs(v))))}
+            <p class="inv-b">{b.board ?? '—'}{#if last?.date && last.date !== im.through_session}<span class="dim"> · {last.date}</span>{/if}</p>
+            <ul class="bars">
+              {#each INVESTORS as g, k (g.key)}
+                {@const v = vals[k]}
+                {@const w = v === null || max === 0 ? 0 : (Math.abs(v) / max) * 50}
+                <li>
+                  <span class="who">{g.label}</span>
+                  <span class="track" aria-hidden="true"><span class="axis"></span>{#if v !== null && w > 0}<span class="fill {dir(v)}" style:left={v >= 0 ? '50%' : `${50 - w}%`} style:width="{w}%"></span>{/if}</span>
+                  <span class="amt tnum {dir(v)}">{imAmount(im, v)}</span>
+                </li>
+              {/each}
+            </ul>
           {/each}
-          {#if !im.value_unit_verified}<span class="flag" use:tip={im.unit_note ?? '단위 미검증'}>단위 미확인</span>{/if}
-        </p>
+          <p class="unit-note">프로그램 매매 — 이 원천(KIS 시장별 투자자매매동향)에 없음</p>
+        </div>
       {/if}
+      <p class="unit-note">해석 — 수급 해석 생산자 없음(서버 수급 모델에 해석 칸이 없음)</p>
     {/if}
     {#if market !== 'KR'}
       {@const sv = topic.env?.data.us_short_volume ?? null}
@@ -247,7 +266,7 @@
   }
 
   .en {
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
     font-weight: 600;
     color: var(--ink2);
   }
@@ -262,7 +281,7 @@
   }
 
   .us-none {
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
     color: var(--ink3);
   }
 
@@ -289,7 +308,7 @@
     text-align: left;
     white-space: nowrap;
     border-bottom: 1px solid var(--line);
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
   }
 
   thead th {
@@ -372,5 +391,76 @@
 
   .down {
     color: var(--down);
+  }
+
+  /* 투자자별 막대(시안 BriefPC) — 0 가운데, 오름 빨강 · 내림 파랑. */
+  .inv {
+    display: grid;
+    gap: 4px;
+    margin-top: 8px;
+  }
+
+  .inv-h,
+  .inv-b {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .inv-b {
+    margin-top: 4px;
+    color: var(--ink2);
+  }
+
+  .bars {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .bars li {
+    display: grid;
+    grid-template-columns: 64px minmax(0, 1fr) 96px;
+    align-items: center;
+    gap: 12px;
+    height: 30px;
+    font-size: var(--fs-14);
+  }
+
+  .track {
+    position: relative;
+    height: 10px;
+  }
+
+  .axis {
+    position: absolute;
+    left: 50%;
+    top: -6px;
+    bottom: -6px;
+    border-left: 1px solid var(--line2);
+  }
+
+  .fill {
+    position: absolute;
+    top: 0;
+    height: 10px;
+    border-radius: 2px;
+    background: var(--ink3);
+  }
+
+  .fill.up {
+    background: var(--up);
+  }
+
+  .fill.down {
+    background: var(--down);
+  }
+
+  .bars .amt {
+    text-align: right;
+  }
+
+  .dim {
+    color: var(--ink3);
   }
 </style>

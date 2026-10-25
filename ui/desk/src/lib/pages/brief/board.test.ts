@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { parseMarketSession, type MarketSessionData, type MarketSessionRow } from '../../data/marketSession';
 import { fixtureTopic } from '../../fixtures/index';
 import { parseBriefMarket } from '../../router.svelte';
-import { DEFAULT_RULE, MAP_SHAPE, SESSION_RULES, ZONES, boardBasis, sessionMarket } from './board';
+import { DEFAULT_RULE, SESSION_RULES, ZONES, boardBasis, sessionMarket } from './board';
 
 type Loose = Record<string, any>;
 
@@ -22,7 +22,7 @@ function goldenSession(variant: 'a' | 'b', patch?: { KR?: Partial<MarketSessionR
 
 describe('구획 정의 — 편집형 고정 배치(2026-09-24)', () => {
   it('구획 10개 = 이름 · 조회 모델을 모두 가진다(영문 표지 없음)', () => {
-    expect(Object.keys(ZONES)).toEqual(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J']);
+    expect(Object.keys(ZONES)).toEqual(['A', 'B', 'C', 'D', 'E', 'F', 'I', 'J']);
     for (const z of Object.values(ZONES)) {
       expect(z.title.length).toBeGreaterThan(0);
       expect(z).not.toHaveProperty('eyebrow');
@@ -30,9 +30,8 @@ describe('구획 정의 — 편집형 고정 배치(2026-09-24)', () => {
     }
   });
 
-  it('C 칸 = 시장 지도(장중) — 퇴역한 국장 섹터 RS 대신, 골격은 분류표 섹터 12행', () => {
+  it('C 칸 = 시장 지도(장중) — 퇴역한 국장 섹터 RS 대신', () => {
     expect(ZONES.C).toEqual({ title: '시장 지도', model: 'ui.atlas_intraday.v1' });
-    expect(MAP_SHAPE).toEqual({ KR: 12, US: 12 });
   });
 });
 

@@ -67,7 +67,7 @@
 
 .tv-sub {
   color: var(--ink2);
-  font-size: var(--fs-13);
+  font-size: var(--fs-14);
 }
 
 .tv-mut {
@@ -105,7 +105,7 @@
   gap: 4px 10px;
   align-items: baseline;
   margin: 8px 0 0;
-  font-size: var(--fs-13);
+  font-size: var(--fs-14);
   color: var(--ink2);
 }
 

@@ -6,7 +6,7 @@ import { reasonText } from '../../blank';
 import { sessionRow, type MarketSessionData } from '../../data/marketSession';
 import type { BriefMarket } from '../../router.svelte';
 
-export type ZoneId = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J' | V2ZoneId;
+export type ZoneId = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'I' | 'J' | V2ZoneId;
 /** v2(2026-10-21) 단계별 오늘 화면에 새로 선 구획 — 머리 이름과 원천은 `V2_ZONES`. */
 export type V2ZoneId = 'K' | 'L' | 'M' | 'N' | 'O' | 'P' | 'Q' | 'R';
 
@@ -38,8 +38,7 @@ export const ZONES: Record<Exclude<ZoneId, V2ZoneId>, ZoneDef> = {
   // 2026-09-27 대표님: 오늘 일정은 핵심 이벤트로 합치고(F), 그 자리에 이 달 달력(E), 봇 칸 대신 보유(G — 봇 상태는 상단 바).
   E: { title: '일정', model: 'ui.calendar.v1' },
   F: { title: '핵심 이벤트', model: 'ui.event_radar.v1 top5 · ui.calendar.v1 오늘' },
-  G: { title: '보유', model: 'ui.runtime_auto.v1 positions' },
-  H: { title: '후보 상위 5', model: 'ui.candidate_row.v1 top5' },
+  // G 보유 = 2026-10-25 정민님 "브리핑에 보유 넣지 마"로 뺐다(보유 = 자동매매). H 후보 상위 5 = O 러너 후보(진입선 가까운 순) 머리로 합쳤다.
   I: { title: '세션 요약', model: 'ui.briefing.v1 session_briefs' },
   J: { title: '야간·외부', model: 'ui.briefing.v1 external' },
 };
@@ -120,35 +119,27 @@ export function sessionMarket(basis: BoardBasis): BriefMarket | null {
 }
 
 /**
- * 보드 격자 영역(TodayBoard 의 이름 붙은 영역, 위→아래 · 왼→오른) — 탭마다 다른 것은 국장 탭뿐: 수급(flows — 국장 원천만,
- * 2026-09-27 대표님 "통합에서 수급 빼고 국장은 시장과 수급을 한 줄에")과 야간·외부(night — 국장 종목만).
+ * 오늘 보드 한 열 순서(2026-10-25 재구성 — 승인 시안 BriefPC 띠 순서 = 폰 한 열 순서, TodayBoard 가 이 순서로 그린다).
+ * 국장에만 서는 구획 = 시가 갭 · 야간·외부 · K200 옵션 · 수급(미장은 허용된 원천이 없음). 보유는 없다(정민님 10-25).
  */
 export function boardAreas(market: BriefMarket): string[] {
   const kr = market === 'KR';
-  // 좁은 화면(폰) 순서 = TERDIEN 시안 PhoneBrief: 요약 → 시장 → 보유 → 섹터 → 핵심 이벤트 → 시가 갭 → 후보 → 수급(국장) → 일정 → 야간(국장).
-  return ['summary', 'market', 'side', 'sectors', 'events', 'gap', 'cands', ...(kr ? ['flows'] : []), 'today', ...(kr ? ['night'] : [])];
+  return [
+    'strip',
+    'summary',
+    'direction',
+    ...(kr ? ['gap', 'night'] : []),
+    'auto',
+    ...(kr ? ['options', 'flows'] : []),
+    'cands',
+    'fresh',
+    'interest',
+    'map',
+    'movers',
+    'sectors',
+    'filings',
+    'news',
+    'events',
+    'month',
+  ];
 }
-
-/**
- * 넓은 화면 = 위 두 열 · 시장판(전체 폭) · 아래 두 열(2026-10-07 대표님 "브리핑 오른쪽이 비었다" — 크립토 데스크처럼).
- * 왼쪽 = 시장 해석(요약 · 섹터 · 이벤트 · 갭 예보), 오른쪽 = 내 상황과 일정(보유 · 달력 · 후보 · 수급 · 야간). 열마다 따로 쌓여
- * 한쪽이 짧아도 빈 행이 생기지 않는다. 시장판은 지수 칸이 많아 전체 폭(좁히면 가로로 넘친다). 좁은 화면은 `boardAreas` 순서의 한 열.
- */
-export interface BoardBands {
-  top: { main: string[]; side: string[] };
-  band: string[];
-  bottom: { main: string[]; side: string[] };
-}
-
-export function boardColumns(market: BriefMarket): BoardBands {
-  const kr = market === 'KR';
-  return {
-    top: { main: ['summary'], side: ['side', 'today'] },
-    band: ['market'],
-    // TERDIEN 시안(2026-10-19): 아래 왼쪽 = 시장 지도 · 핵심 이벤트, 오른쪽 = 시가 갭 · 후보 · 수급 · 야간·외부.
-    bottom: { main: ['sectors', 'events'], side: ['gap', 'cands', ...(kr ? ['flows', 'night'] : [])] },
-  };
-}
-
-/** C 시장 지도 생산 모양(분류표 섹터 12 — config/atlas_taxonomy.v1.json): 골격 행 수이자 섹터 목록 칸의 최소 높이(CLS 0). */
-export const MAP_SHAPE = { KR: 12, US: 12 } as const;
