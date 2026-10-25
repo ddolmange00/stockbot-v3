@@ -5851,7 +5851,7 @@ pub fn read(
     let lanes = history.on_basis(instrument, market, now_ns);
     files.extend(lanes.file(&history.lake_root));
     parts.mark("on_basis");
-    let detailed = bot::read_detailed(inputs.config, inputs.names, inst, now_us);
+    let detailed = bot::read_detailed(inputs.config, inputs.names, inst, now_us, None);
     parts.mark("bot_read_detailed");
     let runner = match detailed {
         Ok(read) => {

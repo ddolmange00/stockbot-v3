@@ -1,5 +1,5 @@
 /**
- * 러너 표시 평가(runtime.sqlite 세대 10) — 가드와 표기.
+ * 표시 평가(세대 29부터 서버가 읽을 때 만든 기준가 · 거리 · 평가 손익 · NAV) — 가드와 표기.
  * 입력은 Rust 생산자 골든(surface_runtime.rs — 러너의 평가 생산 함수로 만든 행을 실제 쓰기 경로로 게시하고
  * 읽기 전용 어댑터로 읽은 값)이다. 화면 쪽은 값을 만들지 않으므로, 여기서 보는 것은 서버 값이 그대로 건너오는지와 bp·R 표기뿐이다.
  */
@@ -11,38 +11,40 @@ import { bpText, rText, ratioText } from './valuation';
 
 const auto = (id: 'runtimeAutoKr' | 'runtimeAutoUs') => parseRuntimeAuto(structuredClone(fixtureTopic('a', id))).data;
 
-describe('생산자 골든의 러너 기준가·거리·평가 손익', () => {
-  // 러너 기록 세대 29부터 러너 표시 평가(현재가 · 거리 · 평가 손익 · NAV)를 저장하지 않는다 — 서버는 값 없이 그 사유를 싣고, 화면은 0 을 만들지 않는다.
-  const RETIRED = /러너 기록 세대 29부터 저장하지 않음/;
-
-  it('국장 — 대기 후보의 현재가 · 진입까지 거리 · 보유 평가 손익 · NAV = 값 없음 + 서버 사유', () => {
+describe('생산자 골든의 기준가·거리·평가 손익', () => {
+  // 러너 기록 세대 29부터 서버가 읽을 때 만든다 — 기준가 = 수집기 실시간 시세(허용 시간 밖이면 STALE), 거리 = 시나리오 수준 − 기준가,
+  // 로트 평가 = 로트 원장 수량 × 기준가, NAV = 증권사 총평가금액. 화면은 서버 값을 그대로 옮기고 0 을 만들지 않는다.
+  it('국장 — 대기 후보의 현재가 · 진입까지 거리 · 보유 평가액 = 서버 값, 수수료 표가 없는 칸 · NAV = 값 없음 + 서버 사유', () => {
     const kr = auto('runtimeAutoKr');
     const row = kr.waiting?.[0];
-    expect(row?.current?.price).toBeNull();
-    expect(row?.current?.status).toBe('MISSING');
-    expect(row?.current?.blank_reason).toMatch(RETIRED);
-    expect(row?.distance?.entry).toBeNull();
-    expect(row?.distance?.blank_reason).toMatch(RETIRED);
+    expect(row?.current?.price).toBe('1020');
+    expect(row?.current?.source).toBe('LIVE_QUOTE');
+    expect(row?.current?.status).toBe('LIVE');
+    expect(row?.distance?.entry?.distance_bp).toBe(294);
+    expect(bpText(row?.distance?.entry?.distance_bp ?? null)).toBe('+2.94%');
     const lot = kr.positions?.[0].valuation;
-    expect(lot?.market_value).toBeNull();
-    expect(lot?.unrealized_gross).toBeNull();
-    expect(lot?.blank_reason).toMatch(RETIRED);
+    expect(lot?.market_value).toBe('30600');
+    expect(lot?.unrealized_gross).toBe('600');
+    // 이 골든의 배포 설정은 종목 지도뿐이라 수수료 표가 없다 — 수수료가 드는 칸만 비고, 행 사유는 없다.
+    expect(lot?.unrealized_net).toBeNull();
+    expect(lot?.blank_reason).toBeNull();
+    expect(kr.valuation?.market_value).toBe('30600');
     expect(kr.valuation?.status).toBe('MISSING');
     expect(kr.valuation?.nav_mark).toBeNull();
-    expect(kr.valuation?.blank_reason).toMatch(RETIRED);
+    expect(kr.valuation?.blank_reason).toMatch(/증권사 총평가금액/);
   });
 
   it('기준가 칸 — 서버가 STALE 로 실은 값은 그대로 · 경고색(값을 만들지 않는다)', () => {
-    const cell = markCell(
-      { price: '23210', source: 'BOOK_MID', status: 'STALE', quality: null, as_of: '2023-11-14T22:11:21Z', published_at: null, age_sec: 120, stale: true, blank_reason: '120초 된 호가' },
-      Date.parse('2023-11-14T22:13:21Z'),
-    );
+    const us = auto('runtimeAutoUs');
+    const current = us.waiting?.[0].current;
+    expect(current?.price).toBe('23210');
+    expect(current?.status).toBe('STALE');
+    expect(us.waiting?.[0].distance?.entry?.distance_bp).toBe(-26);
+    const cell = markCell(current!, Date.parse('2023-11-14T22:13:21Z'));
     expect(cell.stale).toBe(true);
     expect(cell.text).toBe('23,210');
-    const us = auto('runtimeAutoUs');
-    expect(us.waiting?.[0].current?.price ?? null).toBeNull();
     expect(us.positions?.[0].valuation?.unrealized_net).toBeNull();
-    expect(us.positions?.[0].valuation?.blank_reason).toMatch(RETIRED);
+    expect(us.positions?.[0].valuation?.blank_reason).toMatch(/로트/);
   });
 
   it('계좌 모델 — 합산은 MISSING + 사유(0 이 아니다)', () => {
@@ -51,8 +53,8 @@ describe('생산자 골든의 러너 기준가·거리·평가 손익', () => {
     expect(acc.combined?.total).toBeNull();
     expect(acc.combined?.use).toBe('DISPLAY_ONLY');
     expect(acc.combined?.blank_reason).toMatch(/USD\/KRW/);
-    expect(acc.combined?.blank_reason).toMatch(RETIRED);
-    expect(acc.lots?.[0].valuation?.market_value).toBeNull();
+    expect(acc.combined?.blank_reason).toMatch(/증권사 총평가금액/);
+    expect(acc.lots?.[0].valuation?.market_value).toBe('30600');
   });
 
   it('시스템 — heartbeat 살아 있음 · 실행 모드는 러너 게시(SHADOW) · heartbeat·모드 공백 줄은 사라졌다', () => {

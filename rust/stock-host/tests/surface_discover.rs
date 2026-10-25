@@ -391,8 +391,8 @@ fn build(repo: &LegacyRepo, config: &RuntimeConfig) -> Built {
     // The ④ batch runs on its own thread: read the settled screen.
     assert!(files.charts.settle(std::time::Duration::from_secs(300)));
     Built {
-        kr: discover::discover(&view, &read, &files, "KR"),
-        us: discover::discover(&view, &read, &files, "US"),
+        kr: discover::discover(&view, &read, &files, "KR", None),
+        us: discover::discover(&view, &read, &files, "US", None),
         screener: discover::screener(&view, &files),
     }
 }
@@ -663,7 +663,7 @@ fn the_briefing_candidates_are_the_runners_own() {
     let view = View::new(&ctx, &names);
     let read = RuntimeRead::poll(&config, now_a());
     let mut top = briefing::candidates(&view, Some(2));
-    discover::apply_runner_candidates(&mut top, &read, &names, Some(2));
+    discover::apply_runner_candidates(&mut top, &read, &names, Some(2), None);
     let kr = &top.data["markets"]["KR"];
     assert_eq!(
         kr.as_object().unwrap().keys().collect::<Vec<_>>(),

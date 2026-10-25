@@ -1093,11 +1093,23 @@ impl Materializer {
             built.extend([
                 (
                     Model::DiscoverKr,
-                    discover::discover(&view, &runtime_read, &self.discover_files, "KR"),
+                    discover::discover(
+                        &view,
+                        &runtime_read,
+                        &self.discover_files,
+                        "KR",
+                        Some(self.store.instrument()),
+                    ),
                 ),
                 (
                     Model::DiscoverUs,
-                    discover::discover(&view, &runtime_read, &self.discover_files, "US"),
+                    discover::discover(
+                        &view,
+                        &runtime_read,
+                        &self.discover_files,
+                        "US",
+                        Some(self.store.instrument()),
+                    ),
                 ),
                 (
                     Model::Screener,
@@ -1145,7 +1157,13 @@ impl Materializer {
                 Model::CandidatesFull => None,
                 _ => continue,
             };
-            discover::apply_runner_candidates(output, &runtime_read, &self.names, limit);
+            discover::apply_runner_candidates(
+                output,
+                &runtime_read,
+                &self.names,
+                limit,
+                Some(self.store.instrument()),
+            );
         }
         // The briefing's per-market session briefs (§15 note 2026-09-27).
         self.session_briefs.refresh();
@@ -1168,10 +1186,14 @@ impl Materializer {
             if let (Some(auto), Some(account)) =
                 (Model::runtime_auto(market), Model::runtime_account(market))
             {
-                built.push((auto, runtime::auto(&runtime_read, market, &self.names)));
+                let reads = Some(self.store.instrument());
+                built.push((
+                    auto,
+                    runtime::auto_reading(&runtime_read, market, &self.names, reads),
+                ));
                 built.push((
                     account,
-                    runtime::account_with_fx(&runtime_read, market, &self.names, &fx),
+                    runtime::account_with_fx(&runtime_read, market, &self.names, &fx, reads),
                 ));
             }
         }

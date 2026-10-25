@@ -1969,7 +1969,7 @@ struct RiskUnit {
 
 /// The broker's NAV of `account` in `shadow`'s deployment ([`broker_nav`] on the account's lane):
 /// the 1R denominator the sell slot and the position's lines read too ([`lines::Unit::read`]).
-fn account_nav(
+pub(crate) fn account_nav(
     config: &crate::surface_http::runtime::RuntimeConfig,
     shadow: Option<&crate::shadow_config::ShadowConfig>,
     account: &str,
@@ -1989,19 +1989,19 @@ fn account_nav(
 
 /// The broker's NAV of an account ([`broker_nav`]): the 총평가금액 execd last published.
 #[derive(Clone, Debug)]
-struct AccountNav {
-    amount: Fixed,
+pub(crate) struct AccountNav {
+    pub(crate) amount: Fixed,
     /// The balance answer's instant, RFC 3339.
-    as_of: Option<String>,
+    pub(crate) as_of: Option<String>,
     /// The balance answer's TR.
-    source_tr: Option<String>,
+    pub(crate) source_tr: Option<String>,
     /// How long before the request the balance answer was taken.
-    age_ns: Option<i64>,
+    pub(crate) age_ns: Option<i64>,
     /// execd's use rule does not pass: no current NAV — `RISK_R` sizes nothing on it
     /// ([`sizing::NAV_STALE`]), the `risk` block flags it.
-    stale: bool,
+    pub(crate) stale: bool,
     /// Why, in execd's words.
-    stale_why: Option<String>,
+    pub(crate) stale_why: Option<String>,
 }
 
 /// [`sizing::NAV_STALE`] of `nav`: why execd's use rule does not pass.

@@ -10,10 +10,8 @@
           "current": {
             "age_sec": null,
             "as_of": null,
-            "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+            "blank_reason": "기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; lake 에 이 종목의 완료 일봉 없음",
             "price": null,
-            "published_at": null,
-            "quality": null,
             "source": null,
             "stale": null,
             "status": "MISSING"
@@ -25,11 +23,26 @@
           },
           "discovery_axis": "STRUCTURAL",
           "distance": {
-            "basis": null,
-            "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
-            "entry": null,
-            "stop": null,
-            "target": null
+            "basis": "LEVEL_MINUS_MARK_BP_OF_MARK",
+            "blank_reason": "기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; lake 에 이 종목의 완료 일봉 없음",
+            "entry": {
+              "blank_reason": "기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; lake 에 이 종목의 완료 일봉 없음",
+              "distance": null,
+              "distance_bp": null,
+              "price": "277000"
+            },
+            "stop": {
+              "blank_reason": "기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; lake 에 이 종목의 완료 일봉 없음",
+              "distance": null,
+              "distance_bp": null,
+              "price": "269500"
+            },
+            "target": {
+              "blank_reason": "기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; lake 에 이 종목의 완료 일봉 없음",
+              "distance": null,
+              "distance_bp": null,
+              "price": "292000"
+            }
           },
           "ended_at": null,
           "ended_at_blank_reason": {
@@ -103,10 +116,8 @@
       "current": {
         "age_sec": null,
         "as_of": null,
-        "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+        "blank_reason": "기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; lake 에 이 종목의 완료 일봉 없음",
         "price": null,
-        "published_at": null,
-        "quality": null,
         "source": null,
         "stale": null,
         "status": "MISSING"
@@ -283,22 +294,20 @@
           },
           "updated_at": "2023-11-14T22:13:20.000000Z",
           "valuation": {
-            "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+            "blank_reason": "러너 로트 장부(open_positions)에 로트 KR-ACCT-1:lot-kr-1 없음",
             "close_fee": null,
             "close_fee_basis": null,
+            "cost_basis_source": null,
             "mark": {
               "age_sec": null,
               "as_of": null,
-              "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+              "blank_reason": "기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; lake 에 이 종목의 완료 일봉 없음",
               "price": null,
-              "published_at": null,
-              "quality": null,
               "source": null,
               "stale": null,
               "status": "MISSING"
             },
             "market_value": null,
-            "r_blank_reason": null,
             "r_multiple_bp": null,
             "unrealized_gross": null,
             "unrealized_net": null,

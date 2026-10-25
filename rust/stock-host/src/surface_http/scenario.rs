@@ -823,7 +823,7 @@ pub fn read(
         symbol: instrument.to_string(),
     };
     let now_us = now_ns.div_euclid(1_000);
-    let runner = match super::analysis::bot::read_detailed(config, names, &inst, now_us) {
+    let runner = match super::analysis::bot::read_detailed(config, names, &inst, now_us, None) {
         Ok(read) => {
             files.extend(read.files);
             RunnerView::from_read(&read.data, &read.grades, &ids)

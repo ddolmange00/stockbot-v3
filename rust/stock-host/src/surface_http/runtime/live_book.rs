@@ -56,7 +56,7 @@ use serde_json::{Map, Value, json};
 use stock_broker_view::store::{ACCOUNT_FINGERPRINT_KEY, ORDERS_PULLED_KEY, Reader, StoreError};
 use stock_domain::sqlite::{EXECUTION_SCHEMA_VERSION, RUNTIME_SCHEMA_VERSION};
 
-use super::display::Display;
+use super::display::{Book, Display};
 use super::live::{backup_outcomes, live_file, source as status_source};
 use super::paper::{StatusFile, divergence};
 use super::portfolio::{self, LotView};
@@ -736,7 +736,7 @@ fn lot_json(
     lot: &read::Lot,
     ledger: &HashMap<String, LotView>,
     ledger_why: Option<&str>,
-    shown: &Display,
+    shown: &Display<'_>,
     facts: Option<&read::RuntimeFacts>,
 ) -> Value {
     let view = ledger.get(&lot.position_id);
@@ -890,7 +890,8 @@ pub fn live_book_for(
         reasons.join("; ")
     });
     let facts = home.and_then(|index| read.deployments[index].facts.as_ref());
-    let shown = Display::new();
+    let book = Book::new(config, &read.instruments, None, read.now_ns());
+    let shown = book.display();
     let mut defects: Vec<read::Defect> = Vec::new();
     let (ledger, ledger_why): (HashMap<String, LotView>, Option<String>) = match home {
         Some(index) => {

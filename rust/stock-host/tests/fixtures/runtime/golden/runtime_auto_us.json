@@ -183,10 +183,8 @@
         "current": {
           "age_sec": null,
           "as_of": null,
-          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+          "blank_reason": "기준가 없음 — 수집기 실시간 시세에 이 종목 행 없음(수집 대상 밖); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; 직전 일봉 종가 — 이 조회는 lake 일봉을 읽지 않음",
           "price": null,
-          "published_at": null,
-          "quality": null,
           "source": null,
           "stale": null,
           "status": "MISSING"
@@ -199,7 +197,7 @@
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
-          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+          "blank_reason": "후보에 준비된 시나리오가 없음 — 진입 · 손절 · 목표 수준이 없어 거리를 잴 수 없음",
           "entry": null,
           "stop": null,
           "target": null
@@ -517,22 +515,20 @@
         },
         "updated_at": "2023-11-14T22:13:20.000000Z",
         "valuation": {
-          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+          "blank_reason": "러너 로트 장부(open_positions)에 로트 US-ACCT-1:lot-us-1 없음",
           "close_fee": null,
           "close_fee_basis": null,
+          "cost_basis_source": null,
           "mark": {
             "age_sec": null,
             "as_of": null,
-            "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+            "blank_reason": "기준가 없음 — 수집기 실시간 시세에 이 종목 행 없음(수집 대상 밖); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; 직전 일봉 종가 — 이 조회는 lake 일봉을 읽지 않음",
             "price": null,
-            "published_at": null,
-            "quality": null,
             "source": null,
             "stale": null,
             "status": "MISSING"
           },
           "market_value": null,
-          "r_blank_reason": null,
           "r_multiple_bp": null,
           "unrealized_gross": null,
           "unrealized_net": null,
@@ -725,21 +721,43 @@
       ]
     },
     "valuation": {
-      "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
-      "book_at_cost": null,
-      "close_fees": null,
-      "lots": null,
-      "lots_marked": null,
-      "lots_stale_mark": null,
-      "lots_without_mark": null,
-      "market_value": null,
+      "blank_reason": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음",
+      "book_at_cost": "15000.00",
+      "close_fees": "0.00",
+      "lots": 0,
+      "lots_marked": 0,
+      "lots_stale_mark": 0,
+      "lots_without_mark": 0,
+      "market_value": "0.00",
       "nav_after_close_fees": null,
+      "nav_after_close_fees_blank_reason": {
+        "code": "NOT_READY",
+        "text": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "nav_as_of": null,
+      "nav_as_of_blank_reason": {
+        "code": "NOT_READY",
+        "text": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "nav_basis": null,
+      "nav_basis_blank_reason": {
+        "code": "NOT_READY",
+        "text": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
       "nav_mark": null,
+      "nav_mark_blank_reason": {
+        "code": "NOT_READY",
+        "text": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
       "published_at": null,
+      "published_at_blank_reason": {
+        "code": "NOT_READY",
+        "text": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
       "status": "MISSING",
-      "unrealized_gross": null,
-      "unrealized_net": null,
-      "unrealized_net_bp_of_book": null
+      "unrealized_gross": "0.00",
+      "unrealized_net": "0.00",
+      "unrealized_net_bp_of_book": 0
     },
     "waiting": [
       {
@@ -747,15 +765,13 @@
         "candidate_id": "US:AAPL:W01@1.0.0:base-1:DAYS:1",
         "created_at": "2023-11-14T16:13:20.000000Z",
         "current": {
-          "age_sec": null,
-          "as_of": null,
-          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
-          "price": null,
-          "published_at": null,
-          "quality": null,
-          "source": null,
-          "stale": null,
-          "status": "MISSING"
+          "age_sec": 120.0,
+          "as_of": "2023-11-14T22:11:21.000000Z",
+          "blank_reason": "수집기 실시간 시세 기준(2023-11-15 07:11:21 KST) — 시세 허용 30초를 넘은 값",
+          "price": "23210",
+          "source": "LIVE_QUOTE",
+          "stale": true,
+          "status": "STALE"
         },
         "decision": null,
         "decision_blank_reason": {
@@ -764,11 +780,23 @@
         },
         "discovery_axis": "STRUCTURAL",
         "distance": {
-          "basis": null,
-          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
-          "entry": null,
-          "stop": null,
-          "target": null
+          "basis": "LEVEL_MINUS_MARK_BP_OF_MARK",
+          "blank_reason": "수집기 실시간 시세 기준(2023-11-15 07:11:21 KST) — 시세 허용 30초를 넘은 값",
+          "entry": {
+            "distance": "-60",
+            "distance_bp": -26,
+            "price": "23150"
+          },
+          "stop": {
+            "distance": "-810",
+            "distance_bp": -349,
+            "price": "22400"
+          },
+          "target": {
+            "distance": "1590",
+            "distance_bp": 685,
+            "price": "24800"
+          }
         },
         "ended_at": null,
         "ended_at_blank_reason": {

@@ -1,128 +1,1004 @@
-//! The runner's display cells as the runner-source models carry them (`plan/UI.md` §16 · §18 ·
-//! §19): an instrument's current mark, a scenario's distances, a lot's unrealized P&L and R
-//! multiple, the 52-week range, an account's mark-to-market NAV — and the heartbeat, the
-//! execution mode and the display-only KR+US combination under a USD/KRW rate.
+//! The display cells of the runner-source models (`plan/UI.md` §16 · §18 · §19): an instrument's
+//! current mark, a scenario's distances, a lot's unrealized P&L and R multiple, the 52-week range,
+//! an account's NAV — and the heartbeat, the execution mode and the display-only KR+US
+//! combination under a USD/KRW rate.
 //!
-//! **Runtime generation 29 keeps no display valuation** (FIX-1025 B7, 정민님 2026-10-25 "사후에
-//! 필요 없는 것들 굳이 저장해둘 필요 없잖아"): the runner's 5 s `runtime_mark` /
-//! `runtime_valuation` rows are gone, so every such cell is blank with that cause
-//! ([`RETIRED`]) — the shapes stay, the values do not, and nothing stands in for them (no lake
-//! close, no ledger at cost). An account's worth is the broker's own answer
-//! (`runtime::broker_book`, FIX-1025 E5). A candidate's grade is the runner's day record
-//! (`candidate_day`, read by its own model).
+//! Runtime generation 29 keeps no display valuation (FIX-1025 B7: the runner's 5 s
+//! `runtime_mark` / `runtime_valuation` rows are gone). The cells are rebuilt here, on the read,
+//! from the producers that still state each fact (FIX-1025 E4, 정민님 2026-10-25 "보이는 건 빠지면
+//! 안 됨" · AGENTS §2 "보유·평단·현금의 정답은 증권사 조회 값"), one [`Book`] per answer:
 //!
-//! The one sum the surface does make is the combined view: KR NAV (KRW) plus US NAV (USD) × the
-//! USD/KRW rate the desk's market strip already shows (`ui.index_strip.v1` `USDKRW`,
-//! `kr_night_live.usdkrw`). It is labelled display-only: the markets never share capital
-//! (`STRATEGY.md` §1), and no rate reaches a sizing path.
+//! | cell | source |
+//! |---|---|
+//! | mark | the newest observation within the deployment's quote tolerance (`quote_max_age_ns`, the value the planner and preflight hold a quote to) of the collector's live quote (`live_view.v2.sqlite` `quote`, KIS WebSocket / REST — `LIVE_QUOTE`) and the map sweep's KIS quote (`live_sweep.v1.sqlite` — `KIS_SWEEP`); with none fresh, the newest of those and the last completed daily close the lake holds (`D1_CLOSE`, dated at the bar's availability, its trade date in the sentence), marked `STALE` — a weekend's mark is Friday's close, said to be Friday's close. No observation at all = no mark, and every figure that needs one says which source had nothing |
+//! | distance | the scenario's entry / stop / target (the candidate row's `scenario`) − the mark, and that in bp of the mark floored (`LEVEL_MINUS_MARK_BP_OF_MARK`, the runner's basis) |
+//! | lot | the runner's own lot figures (`composition::valuation::lot_figures`): the lot journal's shares, exact cost and entry fee still on them (`execution_lot_events` replayed by [`crate::execution::books`] — the fill cost; exec's broker restatement of a lot's shares and cost (FIX-1025 A4, `execution_restatements` `LOT_BOOK`) replays into it once `books` reads that table; `cost_basis_source` = the runner's lot journal: the broker states holdings per symbol, not per lot), `qty × mark`, the fee the account's schedule charges a hypothetical full close at the mark; the R multiple of the net figure against the lot's frozen 1R (`position_state`). Value and gross need only the lot and the mark: with no fee schedule (the deployment file does not read) they stand, and only the fee-dependent cells (close fee, net, its bp, R) say the schedule is missing |
+//! | 52-week range | the last [`WEEK52_SESSIONS`] completed daily bars the lake holds (the desk's month index), the mark's place in it |
+//! | account | NAV = the broker's 총평가금액 (execd's balance answer, `BROKER_TOTAL_EVAL` — the order preview's own reader); the lots' sums beside it (Σ value, Σ unrealized, Σ close fees) only when every open lot has a mark; `book_at_cost` = the ledger's cash + reserved + deployed + entry fees |
+//!
+//! Every ratio is basis points floored toward negative infinity; every amount is exact at the
+//! widest scale its inputs carry, as a decimal string. Nothing is a judgement: no score, no grade.
+//!
+//! The one sum the surface makes across markets is the combined view: KR NAV (KRW) plus US NAV
+//! (USD) × the USD/KRW rate the desk's market strip already shows (`ui.index_strip.v1`
+//! `USDKRW`). It is labelled display-only: the markets never share capital (`STRATEGY.md` §1),
+//! and no rate reaches a sizing path.
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Money, Price};
+use stock_execution::FeeSchedule;
+use stock_stream::live::store::LiveReader;
 
-use super::read::Heartbeat;
-use super::{RuntimeRead, at_ns, join};
+use super::read::{self, Heartbeat, InstrumentMap};
+use super::{RuntimeConfig, RuntimeRead, at_ns, join};
+use crate::composition::valuation::{decimal, lot_figures};
+use crate::execution::OpenLot;
 use crate::legacy_import::py::kst_text_or_raw;
+use crate::shadow_config::ShadowConfig;
+use crate::surface_http::analysis::InstrumentReads;
+use crate::surface_http::analysis::chart::{self, DailyClose};
+use crate::surface_http::atlas::intraday::{self, SweepSnapshot};
+use crate::surface_http::blank;
 
-/// A capital-base publication older than this is stale (six missed 5 s publications) — the
-/// order preview's rule for a NAV it reads.
-pub const PUBLICATION_STALE_AFTER_NS: i64 = 30_000_000_000;
 /// A heartbeat older than the writer lease's TTL is stale: the lease itself
 /// may be taken over past it.
 pub const HEARTBEAT_STALE_AFTER_NS: i64 = stock_domain::sqlite::LEASE_TTL_NS;
+/// The quote tolerance when the deployment's file does not read (the runner's default).
+pub const DEFAULT_QUOTE_MAX_AGE_NS: i64 = 30_000_000_000;
+/// Completed daily sessions the 52-week range spans (the runner's).
+pub const WEEK52_SESSIONS: usize = crate::composition::valuation::WEEK52_SESSIONS;
 
-/// Why every display cell is blank since runtime generation 29 (module doc).
-pub const RETIRED: &str = "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)";
+/// The collector's live quote.
+pub const LIVE_QUOTE: &str = "LIVE_QUOTE";
+/// The map sweep's KIS quote.
+pub const KIS_SWEEP: &str = "KIS_SWEEP";
+/// The last completed daily close in the lake.
+pub const D1_CLOSE: &str = "D1_CLOSE";
+/// The mark sources, in their order of preference on equal instants.
+pub const MARK_SOURCES: [&str; 3] = [LIVE_QUOTE, KIS_SWEEP, D1_CLOSE];
+/// How a scenario's distance is measured.
+pub const DISTANCE_BASIS: &str = "LEVEL_MINUS_MARK_BP_OF_MARK";
+/// What an account's NAV is.
+pub const NAV_BASIS: &str = "BROKER_TOTAL_EVAL";
 
 fn seconds(ns: i64) -> f64 {
     ((ns as f64) / 1e8).round() / 10.0
 }
 
-/// The display cells of the runner-source models (module doc): each blank with [`RETIRED`].
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Display;
+fn source_word(source: &str) -> &'static str {
+    match source {
+        LIVE_QUOTE => "수집기 실시간 시세",
+        KIS_SWEEP => "KIS 지도 시세 스윕",
+        D1_CLOSE => "직전 완료 일봉 종가",
+        _ => "목록 밖 원천",
+    }
+}
 
-impl Display {
-    /// The display cells.
-    pub const fn new() -> Display {
-        Display
+fn missing_text(code: &str) -> String {
+    match code {
+        "FEE_REFUSED" => "가정 청산 수수료를 계좌 수수료표가 거부함".to_string(),
+        "ARITHMETIC" => "금액 계산이 정수 범위를 넘음".to_string(),
+        other => format!("평가 계산 사유 {other}"),
+    }
+}
+
+fn bp(numerator: i128, denominator: i128) -> Option<i64> {
+    if denominator <= 0 {
+        return None;
+    }
+    i64::try_from(numerator.checked_mul(10_000)?.div_euclid(denominator)).ok()
+}
+
+fn widen(raw: i128, from: u8, to: u8) -> Option<i128> {
+    raw.checked_mul(10_i128.checked_pow(u32::from(to.checked_sub(from)?))?)
+}
+
+fn price_text(price: Price) -> String {
+    decimal(i128::from(price.raw()), price.scale())
+}
+
+/// One instrument's mark (module doc).
+#[derive(Clone, Debug)]
+pub struct Mark {
+    /// The price.
+    pub price: Price,
+    /// One of [`MARK_SOURCES`].
+    pub source: &'static str,
+    /// The observation's own instant.
+    pub as_of_ns: i64,
+    /// Not within the quote tolerance (or a daily close).
+    pub stale: bool,
+    /// Why it is stale, in words.
+    pub why: Option<String>,
+}
+
+/// What a lot's figures need ([`Book::lot_inputs`]).
+struct LotInputs {
+    lot: OpenLot,
+    /// The account's fee schedule, or why there is none.
+    fees: Result<FeeSchedule, String>,
+    money_scale: u8,
+    initial_risk_1r: Option<Money>,
+}
+
+/// An account's open lots, its ledger's `book_at_cost` `(raw, scale)` and its currency.
+type AccountLots = (Vec<LotInputs>, (i128, u8), String);
+
+/// One lot at its mark: value and gross from the lot and the mark alone; the close fee and the
+/// net figure from the fee schedule, or why not.
+struct Valued {
+    mark: Mark,
+    scale: u8,
+    value: i128,
+    gross: i128,
+    /// `(close_fee, unrealized_net)` at `scale`.
+    fee: Result<(i128, i128), String>,
+}
+
+/// `qty × mark` and that less the lot's cost, at the widest scale of the money, the mark and the
+/// cost — [`lot_figures`]' own scale rule and arithmetic without its fee step (the kernel takes
+/// the fee first by design: the runner never values a lot without its schedule; the desk shows
+/// the fee-free figures when the deployment file does not read).
+fn bare_figures(lot: &OpenLot, mark: Price, money_scale: u8) -> Option<(u8, i128, i128)> {
+    if lot.qty.scale() != 0 {
+        return None;
+    }
+    let scale = money_scale
+        .max(mark.scale())
+        .max(lot.cost_basis.scale())
+        .max(lot.entry_fee_basis.scale());
+    let value = widen(i128::from(mark.raw()), mark.scale(), scale)?
+        .checked_mul(i128::from(lot.qty.raw()))?;
+    let cost = widen(i128::from(lot.cost_basis.raw()), lot.cost_basis.scale(), scale)?;
+    Some((scale, value, value.checked_sub(cost)?))
+}
+
+/// One answer's view of the producers (module doc): opened once, read lazily, each instrument's
+/// mark chosen once.
+pub struct Book<'a> {
+    config: &'a RuntimeConfig,
+    instruments: &'a InstrumentMap,
+    reads: Option<&'a InstrumentReads>,
+    now_ns: i64,
+    shadow: Result<Arc<ShadowConfig>, String>,
+    live: OnceCell<Result<Option<LiveReader>, String>>,
+    sweeps: RefCell<BTreeMap<&'static str, Arc<SweepSnapshot>>>,
+    marks: RefCell<BTreeMap<String, Result<Mark, String>>>,
+    runtimes: OnceCell<Vec<Option<Connection>>>,
+}
+
+impl<'a> Book<'a> {
+    /// The producers of `config`'s deployments at `now_ns`; `reads` = the desk's lake reads (the
+    /// daily closes and the 52-week range — `None` in a read that has none, which then says so).
+    pub fn new(
+        config: &'a RuntimeConfig,
+        instruments: &'a InstrumentMap,
+        reads: Option<&'a InstrumentReads>,
+        now_ns: i64,
+    ) -> Book<'a> {
+        Book {
+            config,
+            instruments,
+            reads,
+            now_ns,
+            shadow: crate::surface_http::outlook::shadow(config).map(|(shadow, _)| shadow),
+            live: OnceCell::new(),
+            sweeps: RefCell::new(BTreeMap::new()),
+            marks: RefCell::new(BTreeMap::new()),
+            runtimes: OnceCell::new(),
+        }
     }
 
-    /// Why nothing is published.
-    pub fn publication_reason(&self) -> Option<String> {
-        Some(RETIRED.to_string())
+    /// The display cells over this book.
+    pub fn display(&self) -> Display<'_> {
+        Display { book: self }
     }
 
-    /// `current{price, source, as_of, age_sec, quality, stale, status, published_at,
-    /// blank_reason}` of an instrument — blank ([`RETIRED`]).
-    pub fn mark(&self, _instrument: &str) -> Value {
-        json!({
-            "price": null, "source": null, "as_of": null, "age_sec": null,
-            "quality": null, "stale": null, "status": "MISSING",
-            "published_at": null, "blank_reason": RETIRED,
+    /// The instant the book reads at.
+    pub fn now_ns(&self) -> i64 {
+        self.now_ns
+    }
+
+    fn tolerance_ns(&self) -> i64 {
+        self.shadow
+            .as_ref()
+            .map_or(DEFAULT_QUOTE_MAX_AGE_NS, |s| s.quote_max_age_ns())
+    }
+
+    fn live(&self) -> &Result<Option<LiveReader>, String> {
+        self.live.get_or_init(|| match self.config.state_dirs.first() {
+            None => Err("러너 상태 폴더(--runtime-state) 미지정 — 수집기 실시간 시세 파일을 찾을 곳 없음".into()),
+            Some(dir) => LiveReader::open(dir)
+                .map_err(|error| format!("수집기 실시간 시세 파일을 읽지 못함 — {error}")),
         })
     }
 
-    /// `distance{entry, stop, target, basis, blank_reason}` of an open candidate's scenario —
-    /// blank ([`RETIRED`]).
-    pub fn distance(&self, _candidate_id: &str) -> Value {
-        json!({
-            "entry": null, "stop": null, "target": null, "basis": null,
-            "blank_reason": RETIRED,
+    fn sweep(&self, market: &'static str) -> Arc<SweepSnapshot> {
+        let mut sweeps = self.sweeps.borrow_mut();
+        Arc::clone(sweeps.entry(market).or_insert_with(|| {
+            let id = if market == "US" {
+                MarketId::Us
+            } else {
+                MarketId::Kr
+            };
+            Arc::new(match self.config.state_dirs.first() {
+                Some(dir) => intraday::read_for(dir, id, self.now_ns),
+                None => SweepSnapshot {
+                    blank: Some(
+                        "러너 상태 폴더(--runtime-state) 미지정 — 시세 스윕 저장소를 찾을 곳 없음"
+                            .into(),
+                    ),
+                    ..SweepSnapshot::default()
+                },
+            })
+        }))
+    }
+
+    /// The last completed daily bars of `instrument` (at most `sessions`), or why none.
+    fn daily(&self, instrument: &str, sessions: usize) -> Result<Vec<DailyClose>, String> {
+        let (Some(market), Some(symbol)) = (
+            self.instruments.market(instrument),
+            self.instruments.symbol(instrument),
+        ) else {
+            return Err("배포 설정 종목 지도에 이 종목의 시장·기호가 없음".into());
+        };
+        self.daily_symbol(market, symbol, sessions)
+    }
+
+    fn daily_symbol(
+        &self,
+        market: &str,
+        symbol: &str,
+        sessions: usize,
+    ) -> Result<Vec<DailyClose>, String> {
+        let Some(reads) = self.reads else {
+            return Err("이 조회는 lake 일봉을 읽지 않음".into());
+        };
+        chart::daily_tail(reads, market, symbol, sessions, self.now_ns)
+    }
+
+    /// The mark of `instrument` (module doc), or why there is none.
+    pub fn mark_of(&self, instrument: &str) -> Result<Mark, String> {
+        if let Some(found) = self.marks.borrow().get(instrument) {
+            return found.clone();
+        }
+        let found = self.observe(instrument);
+        self.marks
+            .borrow_mut()
+            .insert(instrument.to_string(), found.clone());
+        found
+    }
+
+    /// The mark of the venue symbol `symbol` of `market` (module doc), or why there is none —
+    /// the lists' quote fallback, keyed by symbol.
+    pub fn mark_of_symbol(&self, market: &str, symbol: &str) -> Result<Mark, String> {
+        let key = format!("{market}|{symbol}");
+        if let Some(found) = self.marks.borrow().get(&key) {
+            return found.clone();
+        }
+        let found = self.observe_symbol(market, symbol);
+        self.marks.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn observe(&self, instrument: &str) -> Result<Mark, String> {
+        let (Some(market), Some(symbol)) = (
+            self.instruments.market(instrument),
+            self.instruments.symbol(instrument),
+        ) else {
+            return Err(
+                "배포 설정 종목 지도에 이 종목의 시장·기호가 없음 — 시세를 찾을 종목 기호가 없음"
+                    .into(),
+            );
+        };
+        self.observe_symbol(market, symbol)
+    }
+
+    fn observe_symbol(&self, market: &str, symbol: &str) -> Result<Mark, String> {
+        let (market, id): (&'static str, MarketId) = if market == "US" {
+            ("US", MarketId::Us)
+        } else {
+            ("KR", MarketId::Kr)
+        };
+        // `(source, price, as_of, trade date of a daily close)`, in preference order.
+        let mut seen: Vec<(&'static str, Price, i64, Option<String>)> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
+        match self.live() {
+            Ok(Some(reader)) => match reader.quote(id, symbol) {
+                Ok(Some(stored)) => {
+                    let quote = &stored.quote;
+                    let at = quote.facts.quoted_at_ns.or(quote.price_received_ns);
+                    match (quote.facts.price.filter(|p| *p > 0), at) {
+                        (Some(raw), Some(at)) => match Price::new(raw, quote.price_scale) {
+                            Ok(price) => seen.push((LIVE_QUOTE, price, at, None)),
+                            Err(error) => missing.push(format!(
+                                "수집기 실시간 시세의 현재가가 가격 형식이 아님 — {error}"
+                            )),
+                        },
+                        _ => missing.push("수집기 실시간 시세에 현재가 · 시각이 없음".into()),
+                    }
+                }
+                Ok(None) => missing.push("수집기 실시간 시세에 이 종목 행 없음(수집 대상 밖)".into()),
+                Err(error) => missing.push(format!("수집기 실시간 시세를 읽지 못함 — {error}")),
+            },
+            Ok(None) => missing.push("수집기 실시간 시세 파일 없음(수집기 미기동)".into()),
+            Err(why) => missing.push(why.clone()),
+        }
+        let sweep = self.sweep(market);
+        match &sweep.blank {
+            Some(why) => missing.push(format!("시세 스윕 — {why}")),
+            None => match sweep.rows(market).stocks.get(symbol) {
+                Some(stock) => match stock.quote.price.filter(|p| *p > 0) {
+                    Some(raw) => match Price::new(raw, stock.quote.price_scale) {
+                        Ok(price) => seen.push((KIS_SWEEP, price, stock.received_ns, None)),
+                        Err(error) => missing.push(format!(
+                            "시세 스윕의 현재가가 가격 형식이 아님 — {error}"
+                        )),
+                    },
+                    None => missing.push("시세 스윕 행에 현재가 없음".into()),
+                },
+                None => missing.push(format!(
+                    "시세 스윕에 이 종목 행 없음(국장 지도 종목 · 미장 시총 상위 {} 밖)",
+                    intraday::US_TOP_N
+                )),
+            },
+        }
+        match self.daily_symbol(market, symbol, 1) {
+            Ok(rows) => match rows.last() {
+                Some(last) => match Price::new(last.close, last.scale) {
+                    Ok(price) if last.close > 0 => {
+                        seen.push((D1_CLOSE, price, last.available_ns, Some(last.day.clone())));
+                    }
+                    _ => missing.push(format!("lake 일봉 {} 종가가 양수 가격이 아님", last.day)),
+                },
+                None => missing.push("lake 에 이 종목의 완료 일봉 없음".into()),
+            },
+            Err(why) => missing.push(format!("직전 일봉 종가 — {why}")),
+        }
+        let now = self.now_ns;
+        let tolerance = self.tolerance_ns();
+        let fresh = |at: i64| at <= now && now.saturating_sub(at) <= tolerance;
+        let newest = |live_only: bool| {
+            seen.iter()
+                .filter(|(source, _, at, _)| !live_only || (*source != D1_CLOSE && fresh(*at)))
+                .fold(None::<&(&'static str, Price, i64, Option<String>)>, |kept, o| match kept {
+                    Some(k) if k.2 >= o.2 => Some(k),
+                    _ => Some(o),
+                })
+        };
+        if let Some(&(source, price, at, _)) = newest(true) {
+            return Ok(Mark {
+                price,
+                source,
+                as_of_ns: at,
+                stale: false,
+                why: None,
+            });
+        }
+        let Some(&(source, price, at, ref day)) = newest(false) else {
+            return Err(format!("기준가 없음 — {}", missing.join("; ")));
+        };
+        let why = match day {
+            Some(day) => format!(
+                "{}({day}) — 수집기 실시간 시세 · 시세 스윕에 허용 {}초 안의 값 없음",
+                source_word(source),
+                tolerance / 1_000_000_000
+            ),
+            None => format!(
+                "{} 기준({}) — 시세 허용 {}초를 넘은 값",
+                source_word(source),
+                kst_text_or_raw(at.div_euclid(1_000)),
+                tolerance / 1_000_000_000
+            ),
+        };
+        Ok(Mark {
+            price,
+            source,
+            as_of_ns: at,
+            stale: true,
+            why: Some(why),
         })
     }
 
-    /// `valuation{market_value, unrealized_gross, close_fee, unrealized_net,
-    /// unrealized_net_bp_of_cost, r_multiple_bp, close_fee_basis, mark, r_blank_reason,
-    /// blank_reason}` of a position — blank ([`RETIRED`]).
-    pub fn lot(&self, _position_id: &str, instrument: &str) -> Value {
-        json!({
-            "market_value": null, "unrealized_gross": null, "close_fee": null,
-            "unrealized_net": null, "unrealized_net_bp_of_cost": null, "r_multiple_bp": null,
-            "close_fee_basis": null, "mark": self.mark(instrument), "r_blank_reason": null,
-            "blank_reason": RETIRED,
+    fn runtimes(&self) -> &[Option<Connection>] {
+        self.runtimes.get_or_init(|| {
+            self.config
+                .state_dirs
+                .iter()
+                .map(|dir| {
+                    read::open_checked(
+                        dir,
+                        read::RUNTIME_DB,
+                        stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+                    )
+                    .1
+                })
+                .collect()
         })
     }
 
-    /// `week52{…, blank_reason}` of an instrument — blank ([`RETIRED`]).
-    pub fn week52(&self, _instrument: &str) -> Value {
-        json!({
-            "basis": null, "sessions": null, "complete": null, "from_date": null,
-            "to_date": null, "high": null, "high_date": null, "low": null, "low_date": null,
-            "last_close": null, "position_bp": null, "position_blank_reason": null,
-            "blank_reason": RETIRED,
+    fn fees(&self, account_id: &str) -> Result<FeeSchedule, String> {
+        let shadow = self
+            .shadow
+            .as_ref()
+            .map_err(|why| format!("수수료 표 — {why}"))?;
+        shadow.order_fees(account_id).ok_or_else(|| {
+            format!("배포 설정에 계좌 {account_id} 의 수수료 표 없음 — 가정 청산 수수료를 셀 수 없음")
         })
     }
 
-    /// `valuation{nav_mark, …, status, blank_reason}` of an account — blank ([`RETIRED`]; the
-    /// broker's answer is `broker_book`'s).
-    pub fn account(&self, _account_id: &str) -> Value {
-        json!({
-            "nav_mark": null, "nav_after_close_fees": null, "market_value": null,
-            "unrealized_gross": null, "unrealized_net": null, "close_fees": null,
-            "unrealized_net_bp_of_book": null, "book_at_cost": null, "lots": null,
-            "lots_marked": null, "lots_stale_mark": null, "lots_without_mark": null,
-            "published_at": null, "status": "MISSING",
-            "blank_reason": RETIRED,
+    /// The lot journal's open lot `lot_id` of `account_id` in `instrument` on `conn`, or why not.
+    fn open_lot(
+        conn: &Connection,
+        account_id: &str,
+        lot_id: &str,
+        instrument: &str,
+    ) -> Result<Option<OpenLot>, String> {
+        let instrument_id = stock_domain::instrument::InstrumentId::new(instrument)
+            .map_err(|error| format!("종목 id {instrument:?} 가 형식에 맞지 않음 — {error}"))?;
+        let id = stock_execution::LotId::new(lot_id)
+            .map_err(|error| format!("로트 id {lot_id:?} 가 로트 원장 id 형식이 아님 — {error}"))?;
+        let books = crate::execution::books(conn, account_id, &instrument_id).map_err(|error| {
+            format!("로트 원장(체결 배분 기록)을 다시 세우지 못함 — {error}")
+        })?;
+        Ok(books
+            .values()
+            .find_map(|ledger| ledger.lot(&id))
+            .filter(|lot| lot.qty().raw() > 0)
+            .map(|lot| OpenLot {
+                position_id: format!("{account_id}:{lot_id}"),
+                lot_id: lot.lot_id().clone(),
+                instrument_id: instrument_id.clone(),
+                qty: lot.qty(),
+                avg_cost: lot.avg_cost(),
+                cost_basis: lot.cost_basis(),
+                entry_fee_basis: lot.entry_fee_basis(),
+                pin: lot.management_owner().clone(),
+                // Not read by the figures (the ledger's revision and opening are `open_positions`').
+                position_revision: 0,
+                opened_at_ns: 0,
+                opened_by_fill_ids: lot.opened_by_fill_ids().to_vec(),
+            }))
+    }
+
+    fn money_scale(conn: &Connection, account_id: &str) -> Result<u8, String> {
+        let scale: Option<i64> = conn
+            .query_row(
+                "SELECT scale FROM execution_accounts WHERE account_id = ?1",
+                [account_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|error| format!("러너 계좌 장부를 읽지 못함 — {error}"))?;
+        let scale = scale.ok_or_else(|| format!("러너 계좌 장부에 계좌 {account_id} 없음"))?;
+        u8::try_from(scale).map_err(|_| format!("계좌 {account_id} 의 금액 자릿수 {scale} 가 범위 밖"))
+    }
+
+    /// What lot `position_id` (`<account>:<lot>`) needs for its figures, from the deployment
+    /// whose ledger holds it.
+    fn lot_inputs(&self, position_id: &str) -> Result<LotInputs, String> {
+        let mut reasons = Vec::new();
+        for conn in self.runtimes().iter().flatten() {
+            let row: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT account_id, instrument_id FROM open_positions WHERE position_id = ?1",
+                    [position_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|error| format!("러너 로트 장부(open_positions)를 읽지 못함 — {error}"))?;
+            let Some((account_id, instrument)) = row else {
+                continue;
+            };
+            let Some(lot_id) = position_id.strip_prefix(&format!("{account_id}:")) else {
+                reasons.push(format!("로트 {position_id} 의 id 가 계좌 {account_id} 로 시작하지 않음"));
+                continue;
+            };
+            let Some(lot) = Self::open_lot(conn, &account_id, lot_id, &instrument)? else {
+                return Err("로트 원장에 이 로트의 보유 수량이 없음 — 청산된 로트이거나 진입 체결 전".into());
+            };
+            let initial_risk_1r = read::position_by_id(conn, position_id)
+                .map_err(|error| format!("러너 포지션 상태를 읽지 못함 — {error}"))?
+                .and_then(Result::ok)
+                .map(|p| p.state.initial_risk_1r())
+                .filter(|r| r.raw() > 0);
+            return Ok(LotInputs {
+                lot,
+                fees: self.fees(&account_id),
+                money_scale: Self::money_scale(conn, &account_id)?,
+                initial_risk_1r,
+            });
+        }
+        if self.runtimes().iter().all(Option::is_none) {
+            return Err("러너 기록(runtime.sqlite)을 열지 못함 — 로트 원장 없음".into());
+        }
+        Err(join(&reasons).unwrap_or_else(|| {
+            format!("러너 로트 장부(open_positions)에 로트 {position_id} 없음")
+        }))
+    }
+
+    /// Every open lot of `account_id` in the lot journal (the runner's `open_lot_journal`: each
+    /// instrument the account sent an intent for, its ledgers' lots holding shares), with what
+    /// their figures need; the ledger's `book_at_cost` and the account's currency.
+    fn account_lots(&self, account_id: &str) -> Result<AccountLots, String> {
+        for conn in self.runtimes().iter().flatten() {
+            let row: Option<(String, i64, i64, i64, i64, i64)> = conn
+                .query_row(
+                    "SELECT currency, scale, cash_raw, reserved_raw, deployed_raw, open_fee_basis_raw \
+                     FROM execution_accounts WHERE account_id = ?1",
+                    [account_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                )
+                .optional()
+                .map_err(|error| format!("러너 계좌 장부를 읽지 못함 — {error}"))?;
+            let Some((currency, scale, cash, reserved, deployed, fee_basis)) = row else {
+                continue;
+            };
+            let scale = u8::try_from(scale)
+                .map_err(|_| format!("계좌 {account_id} 의 금액 자릿수 {scale} 가 범위 밖"))?;
+            let book = i128::from(cash) + i128::from(reserved) + i128::from(deployed) + i128::from(fee_basis);
+            let instruments: Vec<String> = conn
+                .prepare(
+                    "SELECT DISTINCT instrument_id FROM execution_intents WHERE account_id = ?1 \
+                     ORDER BY instrument_id",
+                )
+                .and_then(|mut stmt| {
+                    stmt.query_map([account_id], |r| r.get::<_, String>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .map_err(|error| format!("러너 집행 의도 기록을 읽지 못함 — {error}"))?;
+            let fees = self.fees(account_id);
+            let mut lots = Vec::new();
+            for instrument in instruments {
+                let instrument_id = stock_domain::instrument::InstrumentId::new(instrument.as_str())
+                    .map_err(|error| format!("종목 id {instrument:?} 가 형식에 맞지 않음 — {error}"))?;
+                let books = crate::execution::books(conn, account_id, &instrument_id).map_err(|error| {
+                    format!("로트 원장(체결 배분 기록)을 다시 세우지 못함 — {error}")
+                })?;
+                let mut held: Vec<_> = books
+                    .values()
+                    .flat_map(|ledger| ledger.lots().iter())
+                    .filter(|lot| lot.qty().raw() > 0)
+                    .collect();
+                held.sort_by(|a, b| a.lot_id().cmp(b.lot_id()));
+                for lot in held {
+                    let position_id = format!("{account_id}:{}", lot.lot_id().as_str());
+                    let initial_risk_1r = read::position_by_id(conn, &position_id)
+                        .ok()
+                        .flatten()
+                        .and_then(Result::ok)
+                        .map(|p| p.state.initial_risk_1r())
+                        .filter(|r| r.raw() > 0);
+                    lots.push(LotInputs {
+                        lot: OpenLot {
+                            position_id,
+                            lot_id: lot.lot_id().clone(),
+                            instrument_id: instrument_id.clone(),
+                            qty: lot.qty(),
+                            avg_cost: lot.avg_cost(),
+                            cost_basis: lot.cost_basis(),
+                            entry_fee_basis: lot.entry_fee_basis(),
+                            pin: lot.management_owner().clone(),
+                            position_revision: 0,
+                            opened_at_ns: 0,
+                            opened_by_fill_ids: lot.opened_by_fill_ids().to_vec(),
+                        },
+                        fees: fees.clone(),
+                        money_scale: scale,
+                        initial_risk_1r,
+                    });
+                }
+            }
+            return Ok((lots, (book, scale), currency));
+        }
+        Err(if self.runtimes().iter().all(Option::is_none) {
+            "러너 기록(runtime.sqlite)을 열지 못함 — 계좌 장부 없음".to_string()
+        } else {
+            format!("러너 계좌 장부에 계좌 {account_id} 없음")
         })
     }
 }
 
+/// The display cells over one [`Book`].
+#[derive(Clone, Copy)]
+pub struct Display<'b> {
+    book: &'b Book<'b>,
+}
+
+fn blank_mark(why: &str) -> Value {
+    json!({
+        "price": null, "source": null, "as_of": null, "age_sec": null,
+        "stale": null, "status": "MISSING", "blank_reason": why,
+    })
+}
+
+fn blank_lot(mark: Value, why: &str) -> Value {
+    json!({
+        "market_value": null, "unrealized_gross": null, "close_fee": null,
+        "unrealized_net": null, "unrealized_net_bp_of_cost": null, "r_multiple_bp": null,
+        "close_fee_basis": null, "cost_basis_source": null, "mark": mark,
+        "blank_reason": why,
+    })
+}
+
+/// Where a lot's cost is read from (module doc, "lot").
+pub const COST_BASIS_SOURCE: &str = "RUNNER_LOT_JOURNAL";
+
+impl<'a> Display<'a> {
+    /// `current{price, source, as_of, age_sec, stale, status, blank_reason}` of an instrument
+    /// (module doc, "mark"). The runner publication's `quality` and `published_at` left with
+    /// the publication (generation 29): no source here has them, so the cells are gone.
+    pub fn mark(&self, instrument: &str) -> Value {
+        match self.book.mark_of(instrument) {
+            Err(why) => blank_mark(&why),
+            Ok(mark) => json!({
+                "price": price_text(mark.price),
+                "source": mark.source,
+                "as_of": at_ns(mark.as_of_ns),
+                "age_sec": seconds(self.book.now_ns.saturating_sub(mark.as_of_ns)),
+                "stale": mark.stale,
+                "status": if mark.stale { "STALE" } else { "LIVE" },
+                "blank_reason": mark.why,
+            }),
+        }
+    }
+
+    /// `distance{entry, stop, target, basis, blank_reason}` of a candidate row's scenario — each
+    /// level `{price, distance, distance_bp}`.
+    pub fn distance(&self, row: &Value) -> Value {
+        let scenario = &row["scenario"];
+        if !scenario.is_object() {
+            return json!({
+                "entry": null, "stop": null, "target": null, "basis": null,
+                "blank_reason": "후보에 준비된 시나리오가 없음 — 진입 · 손절 · 목표 수준이 없어 거리를 잴 수 없음",
+            });
+        }
+        let mark = row["instrument_id"]
+            .as_str()
+            .ok_or_else(|| "후보 행에 종목 id 없음".to_string())
+            .and_then(|id| self.book.mark_of(id));
+        let level = |key: &str| -> Value {
+            let Some(text) = scenario[key].as_str() else {
+                return Value::Null;
+            };
+            let distance = mark.as_ref().map_err(Clone::clone).and_then(|m| {
+                let overflow = || "수준 · 기준가 자릿수를 맞추다 범위를 넘음".to_string();
+                let (level, level_scale) = parse_decimal(text)
+                    .ok_or_else(|| format!("시나리오 수준 {text} 을 숫자로 읽지 못함"))?;
+                let scale = level_scale.max(m.price.scale());
+                let level = widen(level, level_scale, scale).ok_or_else(overflow)?;
+                let at = widen(i128::from(m.price.raw()), m.price.scale(), scale)
+                    .ok_or_else(overflow)?;
+                let diff = level.checked_sub(at).ok_or_else(overflow)?;
+                Ok((decimal(diff, scale), bp(diff, at)))
+            });
+            match distance {
+                Ok((d, Some(bp))) => json!({"price": text, "distance": d, "distance_bp": bp}),
+                Ok((d, None)) => json!({
+                    "price": text, "distance": d, "distance_bp": null,
+                    "distance_bp_blank_reason": "기준가가 0 이하이거나 bp 값이 범위를 넘음",
+                }),
+                Err(why) => json!({
+                    "price": text, "distance": null, "distance_bp": null, "blank_reason": why,
+                }),
+            }
+        };
+        json!({
+            "entry": level("entry"),
+            "stop": level("stop"),
+            "target": level("target"),
+            "basis": DISTANCE_BASIS,
+            "blank_reason": match &mark {
+                Err(why) => Some(why.clone()),
+                Ok(m) => m.why.clone(),
+            },
+        })
+    }
+
+    fn figures(&self, inputs: &LotInputs) -> Result<Valued, String> {
+        let mark = self.book.mark_of(inputs.lot.instrument_id.as_str())?;
+        let (scale, value, gross) = bare_figures(&inputs.lot, mark.price, inputs.money_scale)
+            .ok_or_else(|| missing_text("ARITHMETIC"))?;
+        let fees = match &inputs.fees {
+            Err(why) => {
+                return Ok(Valued { mark, scale, value, gross, fee: Err(why.clone()) });
+            }
+            Ok(fees) => fees,
+        };
+        Ok(
+            match lot_figures(&inputs.lot, mark.price, fees, inputs.money_scale) {
+                Ok(f) => Valued {
+                    mark,
+                    scale: f.scale,
+                    value: f.market_value,
+                    gross: f.unrealized_gross,
+                    fee: Ok((f.close_fee, f.unrealized_net)),
+                },
+                Err(code) => Valued { mark, scale, value, gross, fee: Err(missing_text(code)) },
+            },
+        )
+    }
+
+    /// `valuation{market_value, unrealized_gross, close_fee, unrealized_net,
+    /// unrealized_net_bp_of_cost, r_multiple_bp, close_fee_basis, cost_basis_source, mark,
+    /// blank_reason}` of a position (`<account>:<lot>`); a fee-dependent cell blank for the
+    /// missing fee schedule carries `<cell>_blank_reason`.
+    pub fn lot(&self, position_id: &str, instrument: &str) -> Value {
+        let mark = self.mark(instrument);
+        let inputs = match self.book.lot_inputs(position_id) {
+            Ok(inputs) => inputs,
+            Err(why) => return blank_lot(mark, &why),
+        };
+        let f = match self.figures(&inputs) {
+            Ok(f) => f,
+            Err(why) => return blank_lot(mark, &why),
+        };
+        let cost = widen(
+            i128::from(inputs.lot.cost_basis.raw()),
+            inputs.lot.cost_basis.scale(),
+            f.scale,
+        );
+        let net = f.fee.as_ref().ok().map(|(_, net)| *net);
+        let r = inputs.initial_risk_1r.and_then(|r| {
+            bp(net?, widen(i128::from(r.raw()), r.scale(), f.scale)?)
+        });
+        let fee_why = f.fee.as_ref().err().map(|why| format!("청산 수수료 — {why}"));
+        let mut out = json!({
+            "market_value": decimal(f.value, f.scale),
+            "unrealized_gross": decimal(f.gross, f.scale),
+            "close_fee": f.fee.as_ref().ok().map(|(fee, _)| decimal(*fee, f.scale)),
+            "unrealized_net": net.map(|n| decimal(n, f.scale)),
+            "unrealized_net_bp_of_cost": net.and_then(|n| bp(n, cost?)),
+            "r_multiple_bp": r,
+            "close_fee_basis": f.fee.is_ok().then_some("HYPOTHETICAL_FULL_CLOSE_AT_MARK"),
+            "cost_basis_source": COST_BASIS_SOURCE,
+            "mark": mark,
+            "blank_reason": f.mark.why,
+        });
+        blank::reason_nulls(&mut out, |field: &str| match (field, &fee_why) {
+            ("r_multiple_bp", None) if inputs.initial_risk_1r.is_none() => {
+                blank::not_applicable("이 로트에는 1R 이 없음(러너 포지션 상태의 1R 이 0)")
+            }
+            (_, Some(why)) => blank::not_ready(why.clone(), None, None, ""),
+            ("unrealized_net_bp_of_cost", None) => {
+                blank::not_applicable("로트 원가가 0 이하라 bp 로 나눌 수 없음")
+            }
+            _ => blank::not_applicable("1R 이 0 이하라 R 배수를 낼 수 없음"),
+        });
+        out
+    }
+
+    /// `week52{basis, sessions, complete, from_date, to_date, high, high_date, low, low_date,
+    /// last_close, position_bp, position_blank_reason, blank_reason}` of an instrument, from
+    /// completed daily bars.
+    pub fn week52(&self, instrument: &str) -> Value {
+        let empty = |reason: String| {
+            json!({
+                "basis": null, "sessions": null, "complete": null, "from_date": null,
+                "to_date": null, "high": null, "high_date": null, "low": null, "low_date": null,
+                "last_close": null, "position_bp": null, "position_blank_reason": null,
+                "blank_reason": reason,
+            })
+        };
+        let rows = match self.book.daily(instrument, WEEK52_SESSIONS) {
+            Ok(rows) if !rows.is_empty() => rows,
+            Ok(_) => return empty("lake 에 이 종목의 완료 일봉 없음".into()),
+            Err(why) => return empty(format!("52주 범위 — {why}")),
+        };
+        let scale = rows.iter().map(|r| r.scale).max().unwrap_or(0);
+        let at = |raw: i64, from: u8| widen(i128::from(raw), from, scale);
+        let high = rows
+            .iter()
+            .filter_map(|r| Some((at(r.high, r.scale)?, r)))
+            .fold(None::<(i128, &DailyClose)>, |kept, (v, r)| match kept {
+                Some((k, _)) if k >= v => kept,
+                _ => Some((v, r)),
+            });
+        let low = rows
+            .iter()
+            .filter_map(|r| Some((at(r.low, r.scale)?, r)))
+            .fold(None::<(i128, &DailyClose)>, |kept, (v, r)| match kept {
+                Some((k, _)) if k <= v => kept,
+                _ => Some((v, r)),
+            });
+        let (Some((h, high_row)), Some((l, low_row)), Some(first), Some(last)) =
+            (high, low, rows.first(), rows.last())
+        else {
+            return empty("일봉 고가 · 저가를 한 자릿수로 맞출 수 없음".into());
+        };
+        let mark = self.book.mark_of(instrument);
+        let position = mark.as_ref().ok().and_then(|m| {
+            let s = scale.max(m.price.scale());
+            let p = widen(i128::from(m.price.raw()), m.price.scale(), s)?;
+            bp(p.checked_sub(widen(l, scale, s)?)?, widen(h, scale, s)?.checked_sub(widen(l, scale, s)?)?)
+        });
+        let complete = rows.len() >= WEEK52_SESSIONS;
+        json!({
+            "basis": "COMPLETED_D1",
+            "sessions": rows.len(),
+            "complete": complete,
+            "from_date": first.day,
+            "to_date": last.day,
+            "high": decimal(h, scale),
+            "high_date": high_row.day,
+            "low": decimal(l, scale),
+            "low_date": low_row.day,
+            "last_close": at(last.close, last.scale).map(|c| decimal(c, scale)),
+            "position_bp": position,
+            "position_blank_reason": match (&mark, position) {
+                (_, Some(_)) => None,
+                (Err(why), None) => Some(why.clone()),
+                (Ok(_), None) => Some("52주 고가와 저가가 같아 위치를 낼 수 없음".to_string()),
+            },
+            "blank_reason": (!complete).then(|| format!(
+                "완료 일봉 {}개 — 52주({WEEK52_SESSIONS} 세션)에 못 미침",
+                rows.len()
+            )),
+        })
+    }
+
+    /// `valuation{nav_mark, nav_basis, nav_as_of, nav_after_close_fees, market_value,
+    /// unrealized_gross, unrealized_net, close_fees, unrealized_net_bp_of_book, book_at_cost,
+    /// lots, lots_marked, lots_stale_mark, lots_without_mark, published_at, status,
+    /// blank_reason}` of an account (module doc).
+    pub fn account(&self, account_id: &str) -> Value {
+        let mut reasons: Vec<String> = Vec::new();
+        let (lots, book, currency) = match self.book.account_lots(account_id) {
+            Ok(found) => found,
+            Err(why) => {
+                return json!({
+                    "nav_mark": null, "nav_basis": null, "nav_as_of": null,
+                    "nav_after_close_fees": null, "market_value": null,
+                    "unrealized_gross": null, "unrealized_net": null, "close_fees": null,
+                    "unrealized_net_bp_of_book": null, "book_at_cost": null, "lots": null,
+                    "lots_marked": null, "lots_stale_mark": null, "lots_without_mark": null,
+                    "published_at": null, "status": "MISSING", "blank_reason": why,
+                });
+            }
+        };
+        let figures: Vec<Result<Valued, String>> =
+            lots.iter().map(|inputs| self.figures(inputs)).collect();
+        let marked: Vec<&Valued> = figures.iter().filter_map(|f| f.as_ref().ok()).collect();
+        let unmarked = figures.len() - marked.len();
+        let stale = marked.iter().filter(|f| f.mark.stale).count();
+        let scale = marked
+            .iter()
+            .map(|f| f.scale)
+            .chain([book.1])
+            .max()
+            .unwrap_or(book.1);
+        let sum = |pick: &dyn Fn(&Valued) -> Option<i128>| -> Option<i128> {
+            if unmarked > 0 {
+                return None;
+            }
+            marked.iter().try_fold(0_i128, |acc, f| {
+                acc.checked_add(widen(pick(f)?, f.scale, scale)?)
+            })
+        };
+        let value = sum(&|f| Some(f.value));
+        let gross = sum(&|f| Some(f.gross));
+        let net = sum(&|f| f.fee.as_ref().ok().map(|(_, n)| *n));
+        let fees = sum(&|f| f.fee.as_ref().ok().map(|(c, _)| *c));
+        let book_at_cost = widen(book.0, book.1, scale);
+        let mut sum_why: Option<String> = None;
+        if unmarked > 0 {
+            let whys: Vec<String> = figures
+                .iter()
+                .filter_map(|f| f.as_ref().err().cloned())
+                .collect();
+            let why = format!(
+                "기준가 없는 로트 {unmarked}개 — 로트 합계(평가액 · 손익 · 청산 수수료)를 싣지 않음: {}",
+                whys.join("; ")
+            );
+            reasons.push(why.clone());
+            sum_why = Some(why);
+        }
+        let fee_why: Option<String> = marked
+            .iter()
+            .find_map(|f| f.fee.as_ref().err())
+            .map(|why| format!("청산 수수료 — {why}"))
+            .or_else(|| sum_why.clone());
+        if let (Some(why), None) = (&fee_why, &sum_why) {
+            reasons.push(why.clone());
+        }
+        if stale > 0 {
+            reasons.push(format!("허용 시간을 넘은 기준가로 평가한 로트 {stale}개"));
+        }
+        let shadow = self.book.shadow.as_ref().ok().map(Arc::as_ref);
+        let nav = crate::surface_http::analysis::order_preview::account_nav(
+            self.book.config,
+            shadow,
+            account_id,
+            &currency,
+            self.book.now_ns,
+        );
+        let nav_why = nav.as_ref().err().map(|(_, why)| why.clone());
+        let (nav_mark, nav_as_of, nav_stale) = match &nav {
+            Ok(nav) => {
+                if nav.stale {
+                    reasons.push(format!(
+                        "증권사 총평가금액이 낡음 — {}",
+                        nav.stale_why.clone().unwrap_or_else(|| "execd 사용 규칙 밖".into())
+                    ));
+                }
+                (
+                    Some(decimal(i128::from(nav.amount.raw()), nav.amount.scale())),
+                    nav.as_of.clone(),
+                    nav.stale,
+                )
+            }
+            Err((_, why)) => {
+                reasons.push(why.clone());
+                (None, None, false)
+            }
+        };
+        let after_fees = (|| {
+            let (n, ns) = parse_decimal(nav_mark.as_deref()?)?;
+            let s = ns.max(scale);
+            Some(decimal(widen(n, ns, s)?.checked_sub(widen(fees?, scale, s)?)?, s))
+        })();
+        let text = |v: Option<i128>| v.map(|v| decimal(v, scale));
+        let mut out = json!({
+            "nav_mark": nav_mark,
+            "nav_basis": nav_mark.as_ref().map(|_| NAV_BASIS),
+            "nav_as_of": nav_as_of,
+            "nav_after_close_fees": after_fees,
+            "market_value": text(value),
+            "unrealized_gross": text(gross),
+            "unrealized_net": text(net),
+            "close_fees": text(fees),
+            "unrealized_net_bp_of_book": net.and_then(|n| bp(n, book_at_cost?)),
+            "book_at_cost": text(book_at_cost),
+            "lots": figures.len(),
+            "lots_marked": marked.len(),
+            "lots_stale_mark": stale,
+            "lots_without_mark": unmarked,
+            "published_at": nav_as_of,
+            "status": if nav_mark.is_none() { "MISSING" } else if nav_stale || stale > 0 || unmarked > 0 { "STALE" } else { "LIVE" },
+            "blank_reason": join(&reasons),
+        });
+        // Each blank cell says its own input (the row's sentence joins them for the NAV line).
+        let cell = |why: &Option<String>| why.clone().map(|w| blank::not_ready(w, None, None, ""));
+        blank::reason_nulls(&mut out, |field: &str| {
+            let why = match field {
+                "nav_mark" | "nav_basis" | "nav_as_of" | "published_at" => cell(&nav_why),
+                "market_value" | "unrealized_gross" => cell(&sum_why),
+                "unrealized_net" | "close_fees" => cell(&fee_why),
+                "nav_after_close_fees" => cell(&nav_why).or_else(|| cell(&fee_why)),
+                "unrealized_net_bp_of_book" => cell(&fee_why),
+                "book_at_cost" => Some(blank::unjudgeable(
+                    "계좌 장부 금액을 한 자릿수로 맞추다 범위를 넘음",
+                    "execution_accounts",
+                    "범위 밖",
+                )),
+                _ => None,
+            };
+            why.unwrap_or_else(|| blank::not_applicable("장부 원가가 0 이하라 bp 로 나눌 수 없음"))
+        });
+        out
+    }
+}
+
 /// Adds `current` and `distance` to a candidate row (`runtime::candidate_row`).
-pub fn decorate_candidate(row: &mut Value, display: Display) {
-    let (Some(id), Some(instrument)) = (
-        row.get("candidate_id")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        row.get("instrument_id")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-    ) else {
+pub fn decorate_candidate(row: &mut Value, display: Display<'_>) {
+    let Some(instrument) = row
+        .get("instrument_id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
         return;
     };
+    let current = display.mark(&instrument);
+    let distance = display.distance(row);
     if let Value::Object(map) = row {
-        map.insert("current".into(), display.mark(&instrument));
-        map.insert("distance".into(), display.distance(&id));
+        map.insert("current".into(), current);
+        map.insert("distance".into(), distance);
     }
 }
 
@@ -138,7 +1014,7 @@ pub fn grade_retired() -> Value {
 }
 
 /// Adds `valuation` to a position row (`runtime::position_row`).
-pub fn decorate_position(row: &mut Value, display: Display) {
+pub fn decorate_position(row: &mut Value, display: Display<'_>) {
     let (Some(id), Some(instrument)) = (
         row.get("position_id")
             .and_then(Value::as_str)
@@ -265,10 +1141,6 @@ pub fn parse_decimal(text: &str) -> Option<(i128, u8)> {
     Some((if negative { -raw } else { raw }, scale))
 }
 
-fn widen(raw: i128, from: u8, to: u8) -> Option<i128> {
-    raw.checked_mul(10_i128.checked_pow(u32::from(to.checked_sub(from)?))?)
-}
-
 /// `fx{pair, rate, as_of, status, source, use, blank_reason}` from the desk's
 /// market strip (`ui.index_strip.v1` item `USDKRW`).
 pub fn fx_from_strip(strip: &Value) -> Value {
@@ -322,9 +1194,9 @@ pub fn fx_from_strip(strip: &Value) -> Value {
 }
 
 /// `combined{currency: KRW, kr_nav, us_nav, us_nav_krw, total, fx, status,
-/// use, blank_reason}` — the KR and US mark-to-market NAVs added under `fx`,
-/// for display only.
-pub fn combined(read: &RuntimeRead, fx: &Value) -> Value {
+/// use, blank_reason}` — the KR and US accounts' NAVs ([`Display::account`]: the broker's
+/// 총평가금액) added under `fx`, for display only.
+pub fn combined(read: &RuntimeRead, fx: &Value, display: Display<'_>) -> Value {
     let mut reasons = Vec::new();
     let mut nav_stale = false;
     let mut nav = |market: &str, reasons: &mut Vec<String>| -> Option<String> {
@@ -335,7 +1207,7 @@ pub fn combined(read: &RuntimeRead, fx: &Value) -> Value {
                 return None;
             }
         };
-        let valuation = Display::new().account(&account.account_id);
+        let valuation = display.account(&account.account_id);
         match valuation.get("nav_mark").and_then(Value::as_str) {
             Some(nav) => {
                 if valuation.get("status").and_then(Value::as_str) == Some("STALE") {
@@ -346,19 +1218,22 @@ pub fn combined(read: &RuntimeRead, fx: &Value) -> Value {
                         valuation
                             .get("blank_reason")
                             .and_then(Value::as_str)
-                            .unwrap_or("REASON_NOT_RECORDED: 러너 평가 블록에 blank_reason 없음")
+                            .unwrap_or("REASON_NOT_RECORDED: 계좌 평가 블록에 blank_reason 없음")
                     ));
                 }
                 Some(nav.to_string())
             }
             None => {
+                // The NAV cell's own reason (the broker's), not the row's joined sentence.
                 reasons.push(format!(
                     "{} 평가 NAV 없음 — {}",
                     super::market_word(market),
                     valuation
-                        .get("blank_reason")
+                        .get("nav_mark_blank_reason")
+                        .and_then(|why| why.get("text"))
                         .and_then(Value::as_str)
-                        .unwrap_or("REASON_NOT_RECORDED: 러너 평가 블록에 blank_reason 없음")
+                        .or_else(|| valuation.get("blank_reason").and_then(Value::as_str))
+                        .unwrap_or("REASON_NOT_RECORDED: 계좌 평가 블록에 blank_reason 없음")
                 ));
                 None
             }

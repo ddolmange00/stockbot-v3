@@ -43,7 +43,7 @@ use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
-use crate::surface_http::runtime::display::{self, Display};
+use crate::surface_http::runtime::display;
 use crate::surface_http::runtime::read::{
     Candidate, Defect, POSITION_COLUMNS, Position, candidate_rows, decimal, position_rows,
     runner_floors, runner_zones,
@@ -391,9 +391,21 @@ fn timeline(candidates: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// `ui.runtime_instrument.v1`.
+/// `ui.runtime_instrument.v1` without the desk's lake reads (the mark's daily-close fallback and
+/// the 52-week range then say so — [`read_with`]).
 pub fn read(config: &RuntimeConfig, names: &NameIndex, inst: &Instrument, now_us: i64) -> Answer {
-    read_detailed(config, names, inst, now_us).map(|read| (read.data, read.files))
+    read_with(config, names, inst, now_us, None)
+}
+
+/// `ui.runtime_instrument.v1` with the desk's lake reads (`reads`, [`display::Book`]).
+pub fn read_with(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    inst: &Instrument,
+    now_us: i64,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
+) -> Answer {
+    read_detailed(config, names, inst, now_us, reads).map(|read| (read.data, read.files))
 }
 
 /// [`read`] and, beside it, the §3-3 grade document of each open candidate
@@ -411,7 +423,8 @@ pub(crate) fn read_detailed(
     config: &RuntimeConfig,
     names: &NameIndex,
     inst: &Instrument,
-    _now_us: i64,
+    now_us: i64,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> Result<Detailed, Refused> {
     let opened = open_all(config);
     let ids = opened.instruments.ids_of(inst.market, &inst.symbol);
@@ -457,7 +470,13 @@ pub(crate) fn read_detailed(
     };
     let ready = status == "READY";
     let families = &held.families;
-    let shown = Display::new();
+    let book = display::Book::new(
+        config,
+        &opened.instruments,
+        reads,
+        now_us.saturating_mul(1_000),
+    );
+    let shown = book.display();
     let row_of = |c: &Candidate| {
         let mut row = candidate_row(c, &opened.instruments, Some(families), names);
         display::decorate_candidate(&mut row, shown);

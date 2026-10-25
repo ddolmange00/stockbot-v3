@@ -289,7 +289,7 @@ export const MARKET_WORD: Record<RuntimeMarket, string> = { KR: '국장', US: '�
  * 기준가가 없으면 서버 사유를 툴팁에 두고 칸은 "—".
  */
 /** 러너 기준가의 시각이 무엇의 시각인지(2026-10-08 대표님 결정 — REST 호가 신선도는 조회 시각, 기준가는 사건 시각 그대로). */
-const MARK_TIME: Record<string, string> = { BOOK_MID: '호가 사건 시각', TRADE: '체결 시각', D1_CLOSE: '일봉' };
+const MARK_TIME: Record<string, string> = { LIVE_QUOTE: '시세 시각', KIS_SWEEP: '스윕 수신 시각', BOOK_MID: '호가 사건 시각', TRADE: '체결 시각', D1_CLOSE: '일봉' };
 
 export function markCell(mark: MarkBlock | null, nowMs: number): { text: string; stale: boolean; tip: string | null } {
   if (mark === null) return { text: '—', stale: false, tip: '이 조회 모델에는 러너 기준가가 없음(세대 10 이전 러너)' };

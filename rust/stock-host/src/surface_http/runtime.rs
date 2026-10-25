@@ -2160,7 +2160,18 @@ fn timeline_json(read: &RuntimeRead, scope: &MarketScope<'_>, names: &NameIndex)
 
 /// `ui.runtime_auto.v1` for `market` and its default (paper) account.
 pub fn auto(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput {
-    auto_for(read, market, None, names)
+    auto_for(read, market, None, names, None)
+}
+
+/// [`auto`] with the desk's lake reads (`reads`: the daily closes a mark falls back to — the
+/// importer tick's model, [`display::Book`]).
+pub fn auto_reading(
+    read: &RuntimeRead,
+    market: &str,
+    names: &NameIndex,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
+) -> ModelOutput {
+    auto_for(read, market, None, names, reads)
 }
 
 /// `ui.runtime_auto.v1` for `market` and the account `pick` (`None` = the
@@ -2174,7 +2185,10 @@ pub fn auto_for(
     market: &str,
     pick: Option<&str>,
     names: &NameIndex,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> ModelOutput {
+    let book = display::Book::new(&read.config, &read.instruments, reads, read.now_ns());
+    let shown = book.display();
     let (source, _) = read.source_block_for(Some(market), pick);
     let scope = MarketScope::new(read, market, pick);
     let mut data = Map::new();
@@ -2253,7 +2267,7 @@ pub fn auto_for(
                     let facts = facts_of(c);
                     let mut row =
                         candidate_row(c, &read.instruments, facts.map(|f| &f.families), names);
-                    display::decorate_candidate(&mut row, display::Display::new());
+                    display::decorate_candidate(&mut row, shown);
                     row
                 })
                 .collect();
@@ -2263,7 +2277,7 @@ pub fn auto_for(
                 .filter(|(c, _)| matches!(c.record.state.code(), "DISCOVERED" | "OBSERVING"))
                 .map(|(c, facts)| {
                     let mut row = candidate_row(c, &read.instruments, Some(&facts.families), names);
-                    display::decorate_candidate(&mut row, display::Display::new());
+                    display::decorate_candidate(&mut row, shown);
                     row
                 })
                 .collect();
@@ -2280,7 +2294,6 @@ pub fn auto_for(
         scope.home(read).and_then(|d| d.facts.as_ref()),
     ) {
         (Some((index, account)), Some(facts)) => {
-            let shown = display::Display::new();
             let candidate_of = |id: &str| {
                 facts
                     .open
@@ -2399,7 +2412,7 @@ fn today_json(read: &RuntimeRead, scope: &MarketScope<'_>) -> Value {
 /// `ui.runtime_account.v1` for `market`, without a USD/KRW rate: `combined`
 /// is then `null` with its reason ([`account_with_fx`]).
 pub fn account(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput {
-    account_with_fx(read, market, names, &display::fx_from_strip(&Value::Null))
+    account_with_fx(read, market, names, &display::fx_from_strip(&Value::Null), None)
 }
 
 /// `ui.runtime_account.v1` for `market`; `fx` is the desk strip's USD/KRW
@@ -2409,8 +2422,9 @@ pub fn account_with_fx(
     market: &str,
     names: &NameIndex,
     fx: &Value,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> ModelOutput {
-    account_model(read, market, None, names, Some(fx))
+    account_model(read, market, None, names, Some(fx), reads)
 }
 
 /// `ui.runtime_account.v1` for `market` and the account `pick`
@@ -2425,7 +2439,10 @@ fn account_model(
     pick: Option<&str>,
     names: &NameIndex,
     fx: Option<&Value>,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> ModelOutput {
+    let book = display::Book::new(&read.config, &read.instruments, reads, read.now_ns());
+    let shown = book.display();
     let (source, _) = read.source_block_for(Some(market), pick);
     let scope = MarketScope::new(read, market, pick);
     let mut data = Map::new();
@@ -2527,7 +2544,6 @@ fn account_model(
     };
     match facts {
         Some(facts) if scope.account.is_some() => {
-            let shown = display::Display::new();
             let lots: Vec<Value> = facts
                 .lots
                 .iter()
@@ -2690,7 +2706,7 @@ fn account_model(
     match fx {
         Some(fx) => {
             data.insert("fx".into(), fx.clone());
-            data.insert("combined".into(), display::combined(read, fx));
+            data.insert("combined".into(), display::combined(read, fx, shown));
             data.insert("combined_blank_reason".into(), Value::Null);
         }
         None => {
@@ -3420,9 +3436,10 @@ pub fn auto_named(
     market: Option<&str>,
     account: Option<&str>,
     now_us: i64,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> Answer {
     let (read, market, account) = named_read(config, market, account, now_us)?;
-    let out = auto_for(&read, market, Some(&account), names);
+    let out = auto_for(&read, market, Some(&account), names, reads);
     Ok((out.data, out.files))
 }
 
@@ -3434,9 +3451,10 @@ pub fn account_named(
     market: Option<&str>,
     account: Option<&str>,
     now_us: i64,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> Answer {
     let (read, market, account) = named_read(config, market, account, now_us)?;
-    let out = account_model(&read, market, Some(&account), names, None);
+    let out = account_model(&read, market, Some(&account), names, None, reads);
     Ok((out.data, out.files))
 }
 
@@ -3592,6 +3610,7 @@ pub fn candidate(
     names: &NameIndex,
     id: Option<&str>,
     now_us: i64,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> Answer {
     let id = id
         .filter(|id| !id.trim().is_empty())
@@ -3613,7 +3632,8 @@ pub fn candidate(
         let market = opened.instruments.market(&candidate.instrument_id);
         let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
         let mut row = candidate_row(&candidate, &opened.instruments, None, names);
-        display::decorate_candidate(&mut row, display::Display::new());
+        let book = display::Book::new(config, &opened.instruments, reads, now_ns);
+        display::decorate_candidate(&mut row, book.display());
         let mut data = json!({
             "market": market,
             "market_blank_reason": market.is_none().then(|| market_unmapped(&opened.instruments)),
@@ -3648,6 +3668,7 @@ pub fn position(
     names: &NameIndex,
     id: Option<&str>,
     now_us: i64,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> Answer {
     let id = id
         .filter(|id| !id.trim().is_empty())
@@ -3685,7 +3706,13 @@ pub fn position(
         };
         let mut row = position_row(&position, &opened.instruments, names);
         let defects: Vec<read::Defect> = Vec::new();
-        display::decorate_position(&mut row, display::Display::new());
+        let book = display::Book::new(
+            config,
+            &opened.instruments,
+            reads,
+            now_us.saturating_mul(NANOS_PER_MICRO),
+        );
+        display::decorate_position(&mut row, book.display());
         let market = opened.instruments.market(&position.instrument_id);
         if let Value::Object(map) = &mut row {
             for (key, wire) in [

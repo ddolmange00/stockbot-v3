@@ -58,7 +58,6 @@ use serde_json::{Map, Value, json};
 use stock_data::calendar::market_tz;
 use stock_domain::sqlite::EXECUTION_SCHEMA_VERSION;
 
-use super::display::Display;
 use super::portfolio::decimal128;
 use super::read::{self, InstrumentMap, PaperDecl};
 use super::{
@@ -1304,7 +1303,7 @@ fn contest_return(
             valuation
                 .get("blank_reason")
                 .and_then(Value::as_str)
-                .unwrap_or("러너가 이 계좌의 평가를 게시하지 않음")
+                .unwrap_or("REASON_NOT_RECORDED: 계좌 평가 블록에 blank_reason 없음")
         )
     });
     let total = cash.get("total_eval").and_then(Value::as_str);
@@ -1337,10 +1336,11 @@ fn contest_return(
         },
         "holdings_value": {
             "value": held, "published_at": valuation.get("published_at").cloned().unwrap_or(Value::Null),
-            "source": "RUNNER_VALUATION",
+            "published_at_blank_reason": valuation.get("published_at_blank_reason").cloned().unwrap_or(Value::Null),
+            "source": "LOT_MARKS",
             "status": valuation.get("status").cloned().unwrap_or(Value::Null),
             "lots_without_mark": valuation.get("lots_without_mark").cloned().unwrap_or(Value::Null),
-            "source_note": "참고 — 러너가 게시한 이 계좌의 보유 평가(로트 수량×기준가), 수익률 계산에 쓰지 않음",
+            "source_note": "참고 — 이 계좌의 보유 평가(로트 원장 수량 × 기준가: 수집기 실시간 시세 · 지도 시세 스윕 · 직전 완료 일봉 종가), 수익률 계산에 쓰지 않음",
             "blank_reason": held_why,
         },
     });
@@ -1503,7 +1503,13 @@ pub fn paper_for(
                     let symbol_of =
                         |instrument: &str| read.instruments.symbol(instrument).map(str::to_string);
                     let mut contest = contest_progress(rules, &fills, &symbol_of, list);
-                    let shown = Display::new();
+                    let book = super::display::Book::new(
+                        config,
+                        &read.instruments,
+                        None,
+                        read.now_ns(),
+                    );
+                    let shown = book.display();
                     contest["return"] = contest_return(
                         rules,
                         &cash,

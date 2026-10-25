@@ -4112,6 +4112,82 @@ pub fn last_closes(
     out
 }
 
+/// One completed daily bar as the desk's marks and 52-week range read it ([`daily_tail`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DailyClose {
+    /// The market-local trade date, `YYYY-MM-DD`.
+    pub day: String,
+    /// High, low and close at `scale`.
+    pub high: i64,
+    pub low: i64,
+    pub close: i64,
+    pub scale: u8,
+    /// When the bar became knowable (the lake row's `available_ns`).
+    pub available_ns: i64,
+}
+
+/// The last `sessions` completed daily bars of `symbol` in `market` knowable at `now_ns`, oldest
+/// first — the highest revision of each day, from the month index ([`D1Index::find`], at most
+/// [`SYNC_MONTHS`] cold month decoded on the request, the rest warmed behind it). `Err` = a month
+/// the bars need is not decoded yet or does not read: the caller says so, never a shorter range
+/// that looks whole.
+pub(crate) fn daily_tail(
+    reads: &InstrumentReads,
+    market: &str,
+    symbol: &str,
+    sessions: usize,
+    now_ns: i64,
+) -> Result<Vec<DailyClose>, String> {
+    let lake = lake_root(reads.root());
+    let market = market_key(market);
+    let listing = scan(&lake, market)
+        .map_err(|error| format!("lake 일봉 폴더를 읽을 수 없음 — {error}"))?;
+    let found = reads
+        .index()
+        .find(&lake, market, symbol, &listing, sessions);
+    if !found.unread.is_empty() {
+        return Err(format!(
+            "읽지 못한 일봉 월 파티션 — {}",
+            found.unread.join("; ")
+        ));
+    }
+    if !found.pending.is_empty() {
+        reads.index().spawn_warm(lake.clone(), market);
+        return Err(format!(
+            "일봉 월 색인을 데우는 중 — {} 아직 안 읽음",
+            found.pending.join(", ")
+        ));
+    }
+    let mut by_ts: BTreeMap<i64, Row> = BTreeMap::new();
+    for (_, month) in &found.months {
+        for row in month.of(symbol) {
+            if row.available_ns > now_ns {
+                continue;
+            }
+            match by_ts.get(&row.ts_ns) {
+                Some(kept) if kept.revision >= row.revision => {}
+                _ => {
+                    by_ts.insert(row.ts_ns, row);
+                }
+            }
+        }
+    }
+    let rows: Vec<DailyClose> = by_ts
+        .values()
+        .filter_map(|row| {
+            Some(DailyClose {
+                day: local_date(market, row.ts_ns)?,
+                high: row.high,
+                low: row.low,
+                close: row.close,
+                scale: row.scale,
+                available_ns: row.available_ns,
+            })
+        })
+        .collect();
+    Ok(rows[rows.len().saturating_sub(sessions)..].to_vec())
+}
+
 /// The newest lake `M1` minute of `inst` on a trading day after `after_day` (`YYYY-MM-DD`, the
 /// judged daily bar's — a minute of that day or before is not newer than its close) knowable at
 /// `now_ns`: `(close, the minute's end)`. The `bars` dataset holds the regular session and a

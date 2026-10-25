@@ -21,7 +21,7 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::Fixed;
 use stock_position::PositionState;
 
-use super::display::{self, Display};
+use super::display;
 use super::read::{self, Defect, Position};
 use super::{
     Answer, Opened, Refused, account_json, at_ns, check_market, market_word, not_ready, open_all,
@@ -578,7 +578,20 @@ pub fn portfolio_for(
     names: &NameIndex,
     market: Option<&str>,
     account: Option<&str>,
-    _now_us: i64,
+    now_us: i64,
+) -> Answer {
+    portfolio_reading(config, names, market, account, now_us, None)
+}
+
+/// [`portfolio_for`] with the desk's lake reads (`reads`: the daily closes a mark falls back to,
+/// [`super::display::Book`]).
+pub fn portfolio_reading(
+    config: &super::RuntimeConfig,
+    names: &NameIndex,
+    market: Option<&str>,
+    account: Option<&str>,
+    now_us: i64,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> Answer {
     let market = check_market(market)?;
     let opened = open_all(config);
@@ -659,7 +672,13 @@ pub fn portfolio_for(
         "sleeve_cost_total": sleeve_total.text(),
         "sleeves_match_deployed": sleeve_total.same(deployed),
     });
-    let shown = Display::new();
+    let marks = super::display::Book::new(
+        config,
+        &opened.instruments,
+        reads,
+        now_us.saturating_mul(super::NANOS_PER_MICRO),
+    );
+    let shown = marks.display();
     let holdings: Vec<Value> = positions
         .iter()
         .map(|p| {

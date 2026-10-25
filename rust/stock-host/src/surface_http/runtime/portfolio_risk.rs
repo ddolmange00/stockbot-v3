@@ -1187,12 +1187,13 @@ fn fills_of(store: &Store, market: &str, account: Option<&str>) -> Result<Fills,
 
 /// `ui.portfolio_risk.v1` of `market` (and `account`) at `now_us`.
 pub fn read(store: &Store, market: Option<&str>, account: Option<&str>, now_us: i64) -> Answer {
-    let (portfolio, mut files) = portfolio::portfolio_for(
+    let (portfolio, mut files) = portfolio::portfolio_reading(
         store.runtime_config(),
         &store.names(),
         market,
         account,
         now_us,
+        Some(store.instrument()),
     )?;
     let market = portfolio["market"].as_str().unwrap_or("KR").to_string();
     let market_id = if market == "US" {

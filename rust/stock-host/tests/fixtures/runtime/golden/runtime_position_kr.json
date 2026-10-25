@@ -390,26 +390,44 @@
       },
       "updated_at": "2023-11-14T22:13:20.000000Z",
       "valuation": {
-        "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+        "blank_reason": null,
         "close_fee": null,
         "close_fee_basis": null,
-        "mark": {
-          "age_sec": null,
-          "as_of": null,
-          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
-          "price": null,
-          "published_at": null,
-          "quality": null,
-          "source": null,
-          "stale": null,
-          "status": "MISSING"
+        "close_fee_basis_blank_reason": {
+          "code": "NOT_READY",
+          "text": "청산 수수료 — 수수료 표 — 배포 설정 거부 — missing field `boot` at line 59 column 1"
         },
-        "market_value": null,
-        "r_blank_reason": null,
+        "close_fee_blank_reason": {
+          "code": "NOT_READY",
+          "text": "청산 수수료 — 수수료 표 — 배포 설정 거부 — missing field `boot` at line 59 column 1"
+        },
+        "cost_basis_source": "RUNNER_LOT_JOURNAL",
+        "mark": {
+          "age_sec": 3.0,
+          "as_of": "2023-11-14T22:13:18.000000Z",
+          "blank_reason": null,
+          "price": "1020",
+          "source": "LIVE_QUOTE",
+          "stale": false,
+          "status": "LIVE"
+        },
+        "market_value": "30600",
         "r_multiple_bp": null,
-        "unrealized_gross": null,
+        "r_multiple_bp_blank_reason": {
+          "code": "NOT_READY",
+          "text": "청산 수수료 — 수수료 표 — 배포 설정 거부 — missing field `boot` at line 59 column 1"
+        },
+        "unrealized_gross": "600",
         "unrealized_net": null,
-        "unrealized_net_bp_of_cost": null
+        "unrealized_net_blank_reason": {
+          "code": "NOT_READY",
+          "text": "청산 수수료 — 수수료 표 — 배포 설정 거부 — missing field `boot` at line 59 column 1"
+        },
+        "unrealized_net_bp_of_cost": null,
+        "unrealized_net_bp_of_cost_blank_reason": {
+          "code": "NOT_READY",
+          "text": "청산 수수료 — 수수료 표 — 배포 설정 거부 — missing field `boot` at line 59 column 1"
+        }
       },
       "x": "960",
       "zone": {

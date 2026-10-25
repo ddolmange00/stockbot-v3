@@ -2653,8 +2653,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ES: 'S&P 500 선물',
     USDKRW: '원/달러',
   },
-  /** 러너 기준가의 원천(`runtime_mark.source`). */
+  /** 기준가의 원천(세대 29: 서버가 읽을 때 고름 · 세대 28 이전: 러너 `runtime_mark.source`). */
   markSource: {
+    LIVE_QUOTE: '수집기 실시간 시세',
+    KIS_SWEEP: 'KIS 지도 시세 스윕',
     BOOK_MID: '호가 중간값',
     TRADE: '최근 체결(S1)',
     D1_CLOSE: '직전 일봉 종가',

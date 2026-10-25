@@ -78,7 +78,7 @@
     },
     "broker_book_blank_reason": null,
     "combined": {
-      "blank_reason": "국장 평가 NAV 없음 — 러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면); 미장 평가 NAV 없음 — 러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면); USD/KRW 없음 — 시장 띠에 USD/KRW 항목이 없음",
+      "blank_reason": "국장 평가 NAV 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음; 미장 평가 NAV 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음; USD/KRW 없음 — 시장 띠에 USD/KRW 항목이 없음",
       "currency": "KRW",
       "fx": {
         "as_of": null,
@@ -165,21 +165,43 @@
       "status": "READY"
     },
     "valuation": {
-      "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
-      "book_at_cost": null,
-      "close_fees": null,
-      "lots": null,
-      "lots_marked": null,
-      "lots_stale_mark": null,
-      "lots_without_mark": null,
-      "market_value": null,
+      "blank_reason": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음",
+      "book_at_cost": "15000.00",
+      "close_fees": "0.00",
+      "lots": 0,
+      "lots_marked": 0,
+      "lots_stale_mark": 0,
+      "lots_without_mark": 0,
+      "market_value": "0.00",
       "nav_after_close_fees": null,
+      "nav_after_close_fees_blank_reason": {
+        "code": "NOT_READY",
+        "text": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "nav_as_of": null,
+      "nav_as_of_blank_reason": {
+        "code": "NOT_READY",
+        "text": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "nav_basis": null,
+      "nav_basis_blank_reason": {
+        "code": "NOT_READY",
+        "text": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
       "nav_mark": null,
+      "nav_mark_blank_reason": {
+        "code": "NOT_READY",
+        "text": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
       "published_at": null,
+      "published_at_blank_reason": {
+        "code": "NOT_READY",
+        "text": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
       "status": "MISSING",
-      "unrealized_gross": null,
-      "unrealized_net": null,
-      "unrealized_net_bp_of_book": null
+      "unrealized_gross": "0.00",
+      "unrealized_net": "0.00",
+      "unrealized_net_bp_of_book": 0
     }
   },
   "files": [

@@ -44,7 +44,7 @@ use super::blank;
 use super::briefing::{self, Reasons, View, time};
 use super::envelope::SourceFile;
 use super::models::ModelOutput;
-use super::runtime::display::{self, Display};
+use super::runtime::display;
 use super::runtime::{self, RuntimeRead};
 use crate::legacy_import::rules::text;
 use crate::legacy_import::{FileMeta, SourceStatus};
@@ -554,7 +554,13 @@ fn market_counts(read: &RuntimeRead) -> Value {
 
 /// The runner's own discovery list of `market` (its open candidates, the
 /// newest discovered first) and its open lanes.
-fn runner_block(read: &RuntimeRead, market: &str, names: &briefing::NameIndex) -> Value {
+fn runner_block(
+    read: &RuntimeRead,
+    market: &str,
+    names: &briefing::NameIndex,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
+) -> Value {
+    let book = display::Book::new(&read.config, &read.instruments, reads, read.now_ns());
     let (source, status) = read.source_block(Some(market));
     let mut out = Map::new();
     out.insert("runtime_source".into(), source);
@@ -585,7 +591,7 @@ fn runner_block(read: &RuntimeRead, market: &str, names: &briefing::NameIndex) -
                 .map(|(c, facts)| {
                     let mut row =
                         runtime::candidate_row(c, &read.instruments, Some(&facts.families), names);
-                    display::decorate_candidate(&mut row, Display::new());
+                    display::decorate_candidate(&mut row, book.display());
                     if let Value::Object(map) = &mut row {
                         map.insert("candidate_grade".into(), display::grade_retired());
                     }
@@ -623,9 +629,10 @@ pub fn apply_runner_candidates(
     read: &RuntimeRead,
     names: &briefing::NameIndex,
     limit: Option<usize>,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) {
     for market in runtime::MARKETS {
-        let mut block = runner_block(read, market, names);
+        let mut block = runner_block(read, market, names, reads);
         if let Value::Object(map) = &mut block {
             map.insert("order".into(), json!(RUNNER_ORDER));
             if let (Some(limit), Some(Value::Array(rows))) = (limit, map.get_mut("rows"))
@@ -773,11 +780,12 @@ pub fn discover(
     read: &RuntimeRead,
     files: &DiscoverFiles,
     market: &str,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> ModelOutput {
     let mut data = Map::new();
     data.insert("market".into(), json!(market));
     data.insert("counts".into(), market_counts(read));
-    data.insert("runner".into(), runner_block(read, market, view.names()));
+    data.insert("runner".into(), runner_block(read, market, view.names(), reads));
     data.insert("core".into(), core_block(view, files, market));
     data.insert("gaps".into(), Value::Array(discover_gaps()));
     let mut out_files = super::models::symbol_files(view.importer());

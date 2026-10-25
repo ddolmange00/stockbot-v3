@@ -37,7 +37,8 @@ function decimalOrNull(value: unknown, path: string): string | null {
   return s;
 }
 
-export const MARK_SOURCES = ['BOOK_MID', 'TRADE', 'D1_CLOSE'] as const;
+/** 기준가 원천 — 세대 29부터 서버가 읽을 때 고른다(수집기 실시간 시세 · 지도 시세 스윕 · 직전 완료 일봉 종가). BOOK_MID · TRADE 는 세대 28 이전 러너의 것. */
+export const MARK_SOURCES = ['LIVE_QUOTE', 'KIS_SWEEP', 'D1_CLOSE', 'BOOK_MID', 'TRADE'] as const;
 export type MarkSource = (typeof MARK_SOURCES)[number];
 export const DISPLAY_STATUSES = ['LIVE', 'STALE', 'MISSING'] as const;
 export type DisplayStatus = (typeof DISPLAY_STATUSES)[number];
