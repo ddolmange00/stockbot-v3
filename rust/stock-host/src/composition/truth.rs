@@ -2614,9 +2614,10 @@ fn within_freshness(
 /// holds for the composition's life; the map is emptied when it grows past [`FreshMemo::CAP`]
 /// (a day of minute bars across the boards is far below it).
 #[derive(Default)]
-struct FreshMemo(
-    std::sync::Mutex<std::collections::HashMap<(&'static str, i64, i64), Option<i64>>>,
-);
+struct FreshMemo(std::sync::Mutex<std::collections::HashMap<FreshKey, Option<i64>>>);
+
+/// A [`FreshMemo`] key: the market code, the freshness and the observed instant (ns).
+type FreshKey = (&'static str, i64, i64);
 
 impl FreshMemo {
     const CAP: usize = 1 << 20;

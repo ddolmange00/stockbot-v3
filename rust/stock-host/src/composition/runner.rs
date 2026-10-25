@@ -4109,6 +4109,7 @@ impl Runner {
             .map(|account| account.key.account_id().to_owned())
             .collect();
         let manage = restore_manage(&active, &state, &planned)?;
+        trace("restore.scan_manage");
         // Where the last commit left the runner in `execution_events` (`runner_cursor`); before
         // any commit moved it, the lowest applied cursor of the position rows.
         let execution_cursor = state.execution_cursor.unwrap_or_else(|| {
@@ -4138,6 +4139,7 @@ impl Runner {
             let _reported_by_the_first_probe = book.refresh(&markets, now.unix_ns);
             grades = grades.with_references(book);
         }
+        trace("restore.references");
         // The corporate-action price basis the grade reads its lanes on
         // (`derive_basis.rs`): the ledger and the bar sources of the lake
         // root, read before today's seed grades — each seeded
@@ -4150,6 +4152,7 @@ impl Runner {
             let _reported_by_the_first_probe = basis.refresh(&markets, now.unix_ns);
             grades = grades.with_price_basis(basis);
         }
+        trace("restore.price_basis");
         // The DAT-24 inputs (`runner_inputs.rs`): read before today's
         // seed — every seeded instant reads the rows knowable then; a lake
         // that cannot be read is no row (unknown), reported by the first
@@ -4162,6 +4165,7 @@ impl Runner {
         )
         .with_analysis_lake(config.derivations.analysis_lake.clone());
         let _reported_by_the_first_probe = lake_inputs.refresh(&markets, now.unix_ns);
+        trace("restore.lake_inputs");
         // The official values beside the bars that carry none
         // (`daily_values.rs`): a lake that cannot be read is no value — a bar
         // without its own stays unofficial — reported by the first probe
@@ -4175,6 +4179,7 @@ impl Runner {
             )
         });
         grades = grades.with_daily_values(daily_values);
+        trace("restore.daily_values");
         // The US regime bases' bars (`regime_basis.rs`), which only the
         // planner's sizing reads (no derivation today's seed runs):
         // a lake that cannot be read is no bar (the basis not ready),
@@ -4196,6 +4201,7 @@ impl Runner {
                 now.unix_ns,
             );
         }
+        trace("restore.regime_basis");
         // The intraday seeds: the daily backfill's instruments per market,
         // the same lake root (`lake_intraday.rs`).
         let intraday_seeds: Vec<IntradayHistory> = match &config.lake_root {
@@ -4228,6 +4234,7 @@ impl Runner {
                 }
             }
         }
+        trace("restore.regular_sessions");
         // Before the literal: `lake_root: config.lake_root` moves it there.
         let extended = super::extended_tape::ExtendedTapeBook::from_lake(config.lake_root.clone());
         let rest_coverage =
