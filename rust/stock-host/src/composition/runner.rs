@@ -1398,6 +1398,12 @@ pub struct TickReport {
     /// The no-trade records the tick decided, in decision order: reported, never stored (runtime
     /// generation 29 keeps no no-trade row — FIX-1025 B7).
     pub no_trade_rows: Vec<NoTradeRecord>,
+    /// The planner's decision links of the tick — each planned draft's own links (its trigger's
+    /// `ENTRY_PM_INTENT` among them), then each batch's `CAPITAL_DECISION` and `ORDER_INTENT`
+    /// links, its starters' too, in issuance order, each once: reported, never stored
+    /// (runtime generation 29 keeps no decision tape — FIX-1025 B4/B7). What a sized request's
+    /// numbers were (`plan.rs` "Tape links") is read here.
+    pub plan_links: Vec<stock_runtime::tape::TapeLink>,
     /// Entry plans in the commit.
     pub entries: usize,
     /// Exit plans in the commit.
@@ -1600,6 +1606,7 @@ impl TickReport {
             applied: Vec::new(),
             no_trades: 0,
             no_trade_rows: Vec::new(),
+            plan_links: Vec::new(),
             entries: 0,
             exits: 0,
             cancels: 0,
@@ -12276,6 +12283,22 @@ impl Runner {
                 })
                 .collect();
             self.mark_pass_judged(&account, market, &mine, &refusals, now_ns);
+            // The decisions' links, reported (no tape is stored): each draft's own — its trigger's
+            // decision, which the batch's hang under — then the batch's and its starters'.
+            let mut reported: BTreeSet<String> = report
+                .plan_links
+                .iter()
+                .map(|link| link.link_id.clone())
+                .collect();
+            let drafts = mine
+                .iter()
+                .map(|draft| &draft.links)
+                .chain(starters.iter().map(|starter| &starter.draft.links));
+            for link in drafts.flatten().chain(&batch.links).chain(&starts.links) {
+                if reported.insert(link.link_id.clone()) {
+                    report.plan_links.push(link.clone());
+                }
+            }
             // One arbitration, one commit (on the triggers' batch when a trigger requested).
             gathered.allocations.extend(batch.allocation.clone());
             gathered.allocations.extend(starts.allocation.clone());
