@@ -470,7 +470,10 @@ mod tests {
     const LIST_PAGE: &str = r#"{"status":"000","message":"정상","page_no":1,"page_count":100,"total_count":2,"total_page":1,"list":[{"corp_code":"00126380","corp_name":"삼성전자","stock_code":"005930","corp_cls":"Y","report_nm":"연결재무제표기준영업(잠정)실적(공정공시)","rcept_no":"20261023800123","flr_nm":"삼성전자","rcept_dt":"20261023","rm":"유"},{"corp_code":"00164779","corp_name":"SK하이닉스","stock_code":"000660","corp_cls":"Y","report_nm":"주요사항보고서(자기주식취득결정)","rcept_no":"20261023000456","flr_nm":"SK하이닉스","rcept_dt":"20261023","rm":""}]}"#;
 
     /// What the stand-in saw of one request: its request line and its `User-Agent`, if any.
-    type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, Option<String>)>>>;
+    type Request = (String, Option<String>);
+
+    /// The requests the stand-in saw, in order.
+    type Seen = std::sync::Arc<std::sync::Mutex<Vec<Request>>>;
 
     /// A local stand-in for OpenDART's `list.json` as measured 2026-10-25: a request without a
     /// `User-Agent` is answered `302 Location: /error1.html` (and so is that page — the loop every
@@ -544,10 +547,7 @@ mod tests {
 
     /// Reads 2026-10-23 class `Y` through `client` from the stand-in into a scratch lake; returns
     /// the run, the month's stored rows and what the stand-in saw.
-    fn read_through(
-        client: &reqwest::Client,
-        tag: &str,
-    ) -> (Run, Vec<FilingRow>, Vec<(String, Option<String>)>) {
+    fn read_through(client: &reqwest::Client, tag: &str) -> (Run, Vec<FilingRow>, Vec<Request>) {
         let (url, seen) = opendart_stand_in(LIST_PAGE);
         let lake = scratch_lake(tag);
         let received = at("2026-10-26");
