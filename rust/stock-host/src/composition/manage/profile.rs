@@ -981,10 +981,9 @@ fn decide_profile(
     // Lead 10-18 (M7): a lot decided day on a grade whose entry waives the ladder — a B or C
     // breakout or pullback (H1, [`ladder_waived`]) or an accumulation pair not entered at B or C —
     // enters once without its ladder: its legs not filled are withdrawn; the shares filled stay.
-    // FIX-1025 H4(a) (lead 10-25): on the V2 ladder pin a B lot keeps its legs, as a B entry lays
-    // them; the pin reaches the managed package with phase 2 (`PmPackage`, manage.rs) — until
-    // then every lot keeps its pin's earlier meaning (`every_entry_split` false).
-    let every_entry_split = false;
+    // FIX-1025 H4(a) (lead 10-25): on the V2 ladder pin (`PmPackage::ladder_v2`) a B lot keeps
+    // its legs, as a B entry lays them; every earlier pin keeps its meaning.
+    let every_entry_split = work.package(lot).is_ok_and(|package| package.ladder_v2);
     let waived = ladder_waived(family, Some(grade), every_entry_split)
         || profile_of(family, Some(grade)).is_none();
     let legs = profile == TradeProfile::Day && waived && has_open_legs(lot);

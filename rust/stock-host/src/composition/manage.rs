@@ -2835,6 +2835,10 @@ struct PmPackage {
     /// `SWING_PM_V4`'s structure reading (`STRATEGY.md` §7, PLAN STR-28);
     /// `None` = the package manages by an earlier grid.
     ladder: Option<LadderSpec>,
+    /// FIX-1025 (H2 · H4(a) · H6): the package's §4-1 tranche is `SWING_INVALIDATION_LADDER_V2` —
+    /// its B lots keep their legs (`ladder_waived`), its adds are the pullback-low pyramid (pm
+    /// `b5_pb`, `pyramid_rule_v2`); every earlier pin keeps its meaning (`pyramid_rule_v1`).
+    ladder_v2: bool,
 }
 
 /// How a `SWING_PM_V4` package reads structure ([`ladder_facts`]).
@@ -3092,6 +3096,7 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
         focus,
         invalidation,
         ladder,
+        ladder_v2: stock_strategy::lifecycle::weekly_stop_rule(ir),
     })
 }
 
@@ -3614,6 +3619,15 @@ pub struct ManageMemory {
     /// absent until an add.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ladder_add_pivot_ns: Option<i64>,
+    /// FIX-1025 H6: the instant the latest pyramid add was taken — the next add's pullback counts
+    /// from it (`SubjectAnchors::pullback_from_ns`; none yet: the first fill); absent until one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_add_ns: Option<i64>,
+    /// FIX-1025 C4: the lot's latest actionable print the ladder judged (`ladder_mark_tick`) — the
+    /// plan reservation's reach is measured from it ([`reserve_reach_floor`]). Not kept across a
+    /// restart: the next print states it again, the reducer's last mark standing in meanwhile.
+    #[serde(skip)]
+    last_print: Option<Price>,
     /// A whole protective sell refused `STALE_POSITION_REVISION`, to be
     /// issued again by the next engine clock (module doc, "Re-issue
     /// backoff"); absent otherwise, so every sidecar written before it reads
@@ -4791,10 +4805,10 @@ pub(crate) fn leg_in_reserve_reach(trigger: Price, mark: Price, atr: Option<Pric
     }
 }
 
-/// `lot`'s reach floor ([`LotReserve::reach_floor`]): its last print less its entry ATR, on its
-/// price grid; `None` without either.
+/// `lot`'s reach floor ([`LotReserve::reach_floor`]): its last print (the ladder's, else the
+/// reducer's last mark) less its entry ATR, on its price grid; `None` without either.
 fn reserve_reach_floor(lot: &ManagedLot) -> Option<i64> {
-    let mark = lot.state.mark()?;
+    let mark = lot.memory.last_print.or(lot.state.mark())?;
     let grid = lot.state.avg_price().scale();
     let atr = lot
         .memory
@@ -10328,6 +10342,8 @@ fn open_lot(
         ext_unorderable: false,
         ladder_wait_sessions: 0,
         ladder_add_pivot_ns: None,
+        last_add_ns: None,
+        last_print: None,
         reissue: None,
         // A support scenario is no breakout (TRADING-PIPELINE §7-3): no breakout mark. A
         // person's PB-BRK lot breaks out of its entry `E` (§9-3 X3).

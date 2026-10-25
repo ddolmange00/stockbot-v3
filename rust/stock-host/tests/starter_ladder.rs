@@ -3214,15 +3214,19 @@ fn an_unfunded_lots_leg_is_held_and_a_funded_one_rests_on_its_own_claim() {
     assert_eq!(plan.intents[0].limit(), Some(price(9_850)));
     assert_eq!(lot.rung("leg2"), RungStatus::Working);
 
-    // Funded, but the fee is not there: the claim pays the shares, never more.
+    // Funded, but the fee is not there: the claim pays the shares, never more — FIX-1025 C5 (D6,
+    // 정민님 O3 "돈이 모자라면 살 수 있는 만큼"): the leg goes for the whole shares its claim of
+    // 111 × 9,850 = 1,093,350 pays with their fee — 110 (1,083,500 + fee ⌈162.525⌉ + 109 = 1,083,772;
+    // 111 would need 1,093,350 + 275) — noted `ladder_leg_cash_short`, as a ladder profile's did.
     let mut lot = Lot::starter_filled();
     reserve(&mut lot, PLAN_CLAIM);
     let short = lot.mark(9_948, kst(10, 6, 0));
-    assert!(
-        holds(&short).contains(&(Cause::LadderLeg, HoldReason::CashShort)),
-        "{:?}",
-        short.outputs
-    );
+    let plan = buy(&short);
+    assert_eq!(plan.intents[0].qty(), shares(110));
+    assert_eq!(plan.intents[0].limit(), Some(price(9_850)));
+    let read = add_read(&short);
+    assert_eq!(read["ladder_leg_cash_short"], 1);
+    assert_eq!(read["ladder_leg_planned_qty"], 111);
 }
 
 /// FIX-1025 C4 (D5, 정민님 O3 10-25): a leg more than one entry ATR (400) under the lot's last

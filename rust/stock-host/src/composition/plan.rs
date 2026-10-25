@@ -63,7 +63,7 @@
 //! | 5 | the notional cap leaves below one share | `CAPITAL_DENY` (policy) |
 //! | 5 | a new instrument of a sector in which the account already holds, is buying or sized earlier this tick [`SECTOR_HOLD_CAP`] distinct instruments (`SECTOR_HOLD_CAP{sector=…,held=…}`, before the size; an instrument of no sector is not capped) | `CAPITAL_DENY` (policy) |
 //! | 5 | the standing rank ([`PlanInput::rank`], after the size): better-ranked candidates waiting near their lines hold first tranches and the free cash less the tick's earlier requests (in the capital order) and those holds buys not one share of the request (`GATE_RANK_RESERVED{rank=…,above=…,reserved=…}`, "Capital priority"); fewer than it asks, it buys what the cash pays (`cash_clipped_from_qty`, FIX-1025 C5) | `CAPITAL_DENY` + `COMPETING_OPPORTUNITY` (policy) naming the best holder |
-//! | 5 | no holder above, and the free cash less the tick's earlier requests buys not one share (`GATE_SIZE_BELOW_MIN{requested=…,cash=…}`, FIX-1025 C5); whether the whole plan fits is recorded (`plan_fits_cash`), never refused | `CAPITAL_DENY` + `COMPETING_OPPORTUNITY` naming the best request that stands |
+//! | 6 | no holder above, and the free cash less the tick's earlier requests buys not one share: the request goes to the arbitration whole, which denies it (`INSUFFICIENT_CASH`, FIX-1025 C5); whether the whole plan fits is recorded (`plan_fits_cash`), never refused | `CAPITAL_DENY` (capital) + `COMPETING_OPPORTUNITY` naming the earlier grant |
 //! | 4T | `TARGET_WEIGHT`: no decided `HIDDEN_GEM.GRADE` | `DATA_NOT_READY` |
 //! | 4T | `TARGET_WEIGHT`: the limit cannot be placed; grade `C`; the tranche sizes below one share (`CAPITAL_DENY`), ADV 1 % leaves below one share (`LIQUIDITY_DENY`), the 10 % name cap or the 40 % sum of names above 5 % leaves none (`CAPITAL_DENY`) — see "ACCUMULATE sizing" | as named |
 //! | 4T | `TARGET_WEIGHT` sized: `ACCUMULATE_UNMANAGED` — no ACCUMULATE lot management exists yet, so the sized tranche is stated and not ordered | `SAFETY_DENY` |
@@ -3037,9 +3037,10 @@ fn rank_check(
 /// waiting candidates above it hold (their first tranches, [`rank_check`]). A first tranche the
 /// room does not hold buys the whole shares it pays (limit and fee; a setup ladder's or a
 /// starter's legs held to it, never larger than the entry), noted `cash_clipped_from_qty`; under
-/// one share it is refused — `GATE_RANK_RESERVED` when holders above take the room (naming the
-/// best of them), else `GATE_SIZE_BELOW_MIN` (naming the best request that stands) — so the
-/// refused trigger is released and fires again when cash frees. Whether the whole plan (the first
+/// one share, when holders above take the room it is refused `GATE_RANK_RESERVED` (naming the
+/// best of them), else it goes to the arbitration whole, which denies it `INSUFFICIENT_CASH`
+/// (the capital counterfactual, the earlier grant its competing opportunity) — either way the
+/// trigger is released and fires again when cash frees. Whether the whole plan (the first
 /// tranche and the legs or main entry beyond it) fits the room is a record, never a refusal
 /// (`plan_fits_cash`; `GATE_PLAN_UNFUNDED` was, until 10-25). A starter a trigger of its
 /// instrument supersedes takes nothing. Returns the refused, removed from `order`.
@@ -3077,7 +3078,7 @@ fn fit_in_order(
                 (&mut result.sized, Some((&mut result.starter, &mut result.conditional_claim)))
             }
         };
-        let plan = match &starter {
+        let mut plan = match &starter {
             Some((_, claim)) => **claim,
             None => plan_beyond(sized),
         };
@@ -3090,26 +3091,21 @@ fn fit_in_order(
             let limit = i128::from(sized.limit.raw());
             let shares = affordable_entry(fit, limit, i128::from(sized.qty), fees);
             if shares < 1 {
-                let mut refusal = match above.as_ref() {
-                    Some(above) if above.holders > 0 => {
-                        let mut refusal = entry.refusal(
-                            Gate::Liquidity,
-                            NoTradeReason::CapitalDeny,
-                            rank::condition(above, room, requested),
-                        );
-                        refusal.competing = above.first.clone().map(Box::new);
-                        refusal
-                    }
-                    _ => entry.refusal(
+                if let Some(above) = above.as_ref().filter(|above| above.holders > 0) {
+                    let mut refusal = entry.refusal(
                         Gate::Liquidity,
                         NoTradeReason::CapitalDeny,
-                        rank::below_min(requested, fit),
-                    ),
-                };
-                if refusal.competing.is_none() {
-                    refusal.competing = best.clone().map(Box::new);
+                        rank::condition(above, room, requested),
+                    );
+                    refusal.competing = above.first.clone().or_else(|| best.clone()).map(Box::new);
+                    refused.push((side, refusal));
+                    continue;
                 }
-                refused.push((side, refusal));
+                // Not one share and no holder above: the arbitration's own cash denial, on the
+                // allocation's record — it takes none of the room.
+                sized.evidence.push(("plan_fits_cash".into(), 0, 0));
+                sized.evidence.push(("cash_for_entry".into(), fit.max(0), scale));
+                kept.push((side, entry));
                 continue;
             }
             cash_clip(sized, shares, fees)?;
@@ -3124,6 +3120,7 @@ fn fit_in_order(
                     if legs > 0 {
                         sized.evidence.push(("cash_legs_clipped".into(), legs, 0));
                     }
+                    plan = *claim;
                 }
                 None => {
                     if let Some(ladder) = sized.ladder.as_mut() {
@@ -3132,6 +3129,7 @@ fn fit_in_order(
                             sized.evidence.push(("cash_legs_clipped".into(), legs, 0));
                         }
                     }
+                    plan = plan_beyond(sized);
                 }
             }
         }

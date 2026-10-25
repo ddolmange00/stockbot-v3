@@ -29,8 +29,9 @@
 //! In the capital order each request's first tranche takes the account's free cash — net of the
 //! open lots' plan reservation (the runner's `plan_reserve`) — its betters left, less the holds
 //! above it; short of it the request buys the whole shares that cash pays (`cash_clipped_from_qty`),
-//! and under one share it is refused [`RANK_RESERVED`] when holders above take the room, else
-//! [`SIZE_BELOW_MIN`]. Whether the whole plan (the legs, a starter's main entry) fits is recorded
+//! and under one share it is refused [`RANK_RESERVED`] when holders above take the room, else it
+//! goes to the arbitration whole, which denies it `INSUFFICIENT_CASH` (the capital counterfactual).
+//! Whether the whole plan (the legs, a starter's main entry) fits is recorded
 //! (`plan_fits_cash`), never a refusal (`GATE_PLAN_UNFUNDED` was until 10-25). Pyramid adds above
 //! the entry are never part of a plan. The planner drops, as it judges a draft, the holds of the
 //! tick's own drafts (one tick keeps its arbitration), of an instrument the account holds or buys,
@@ -273,18 +274,3 @@ pub(super) fn condition(above: &Above, cash: i128, requested: i128) -> String {
 
 /// The refusal's code (module doc).
 pub const RANK_RESERVED: &str = "GATE_RANK_RESERVED";
-
-/// The size refusal's condition (`GATE_SIZE_BELOW_MIN{requested=…,cash=…}`, module doc "The first
-/// tranche"): the `cash` the first tranche may take buys not one share of its `requested`.
-pub(super) fn below_min(requested: i128, cash: i128) -> String {
-    format!(
-        "{SIZE_BELOW_MIN}{{requested={requested},cash={}}}: the {cash} the open lots' plans and \
-         the tick's earlier entries leave buys not one share of the entry of {requested} — it \
-         waits for cash",
-        cash.max(0),
-    )
-}
-
-/// The size refusal's code (module doc, "The first tranche"; FIX-1025 C5 — `SIZE_BELOW_MIN` in
-/// the plan, the gate owner's prefix here).
-pub const SIZE_BELOW_MIN: &str = "GATE_SIZE_BELOW_MIN";
