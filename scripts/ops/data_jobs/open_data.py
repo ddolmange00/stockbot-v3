@@ -24,7 +24,7 @@
 | ``us_ftd`` | ``stock-filings sec-ftd`` (Rust): the ``--halves`` newest fails-to-deliver half months on the SEC list the analysis lake lacks | ``SEC_USER_AGENT`` * | Sun 06:30 KST weekly (published twice a month) |
 | ``us_filings`` | ``stock-filings sec-filings`` (Rust): every US filer's SEC submissions → analysis ``sec_filings.v1`` (every filing, all forms) + ``sec_filers.v1`` (the read: SIC, coverage) — the filers with a filing in the last ten days' daily form index since their last read, never read (the first run = the 24-month backfill, ≈ 5,900 filers), not yet held back 731 days, or read a week ago; stops itself 5 min before its ``FILINGS_PHASES`` timeout | ``SEC_USER_AGENT`` * | Tue-Sat 19:10 KST (the New York day's daily index is posted; before ``STOCK Data screen_inputs US``) |
 | ``us_relations`` | ``sampoq_sc`` then ``hp_tnic3`` then ``hp_vtnic10`` | ``SEC_USER_AGENT`` (for a ``--gvkey-map`` with CIKs) | 5th of each month 04:00 KST |
-| ``kr_filings`` | ``stock-filings dart-filings`` (Rust): the KR filings list — OpenDART ``list.json`` of every listed company, all filing types, a receipt day and class at a time, the last 450 Seoul days not yet read whole and settled (the first run = the backfill, ≈ 2,000 calls) | ``DART_API_KEY`` * | daily 19:40 KST |
+| ``kr_filings`` | ``stock-filings dart-filings`` (Rust): the KR filings list — OpenDART ``list.json`` of every listed company, all filing types, a receipt day and class at a time, the last 450 Seoul days not yet read whole and settled (the first run = the backfill, ≈ 2,000 calls); stops itself 5 min before its ``FILINGS_PHASES`` timeout | ``DART_API_KEY`` * | daily 19:55 KST (19:40 is dart_ds005 on the same key) |
 | ``kr_kofia`` | ``kofia`` credit + market funds, last 7 days | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (same portal key, separate 15094809 application) | weekdays 08:05 KST |
 | ``kr_ksd_slb`` | ``ksd_slb`` rank (5 days) + per-ISIN history | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (15157426 application) · ``KRX_OPENAPI_KEY`` | weekdays 19:50 KST |
 
@@ -106,6 +106,7 @@ from _common import (
     enter_cwd,
     run_job,
 )
+from _refdata import timed_out_lines
 
 JOB = "open_data"
 #: phase -> (collector sources in order, credential names, lock name)
@@ -150,8 +151,12 @@ REQUIRED: dict[str, tuple[tuple[str, ...], ...]] = {
     "kr_ksd_slb": (("DATA_GO_KR_API_KEY", "CUSTOMS_API_KEY"),),
 }
 LOCK_WAIT_S = 900.0
-#: How long before its timeout a self-stopping producer (``us_filings``) is told to stop.
+#: How long before its timeout a self-stopping producer (:data:`SELF_STOPPING`) is told to stop.
 FILINGS_MARGIN_S = 300.0
+#: The phases whose producer is given ``--deadline-ns`` (the job's timeout less :data:`FILINGS_MARGIN_S`): it stops,
+#: commits what it read and prints its summary instead of being killed. kr_filings 10-19..10-24 was killed at 3,600 s
+#: every run — the reads after its last 20-day commit and its closing summary were lost.
+SELF_STOPPING = ("us_filings", "kr_filings")
 DEFAULT_AV_CAP = 20
 #: us_nport's producer (Rust) and how long a run may take (up to 5 quarters of ~460 MB zips).
 DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
@@ -327,7 +332,7 @@ def filings_argv(args: argparse.Namespace) -> list[str]:
         argv += ["--windows", str(args.windows)]
     if args.phase == "us_ftd" and args.halves is not None:
         argv += ["--halves", str(args.halves)]
-    if args.phase == "us_filings":
+    if args.phase in SELF_STOPPING:
         # The producer stops itself (and commits what it read) before the job's timeout kills it.
         _, timeout_s = FILINGS_PHASES[args.phase]
         deadline = time.time_ns() + int((timeout_s - FILINGS_MARGIN_S) * 1_000_000_000)
@@ -338,7 +343,9 @@ def filings_argv(args: argparse.Namespace) -> list[str]:
 
 
 def run_binary(argv: list[str], env: Mapping[str, str], timeout_s: float) -> tuple[int, str]:
-    """One child process: (exit code, its output). A timeout or a start failure = (-1, why)."""
+    """One child process: (exit code, its output). A timeout = (-1, what it printed until then + why) — a killed
+    child's failure lines reach the job log (10-19..10-24 every kr_filings run lost its ``*_TRANSPORT kind=…`` text
+    this way: only ``timed out after 3600s`` was logged); a start failure = (-1, why)."""
     try:
         proc = subprocess.run(
             argv,
@@ -350,8 +357,9 @@ def run_binary(argv: list[str], env: Mapping[str, str], timeout_s: float) -> tup
             timeout=timeout_s,
             check=False,
         )
-    except subprocess.TimeoutExpired:
-        return -1, f"timed out after {timeout_s:.0f}s"
+    except subprocess.TimeoutExpired as exc:
+        said = timed_out_lines(exc)
+        return -1, "\n".join([*said, f"timed out after {timeout_s:.0f}s"])
     except OSError as exc:
         return -1, f"could not start: {exc}"
     return proc.returncode, proc.stdout + proc.stderr
