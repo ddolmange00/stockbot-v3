@@ -406,10 +406,7 @@ fn the_main_the_plan_withdrawals_and_the_clock_follow_the_traced_rungs() {
                     .collect(),
                 ),
             ),
-            (
-                "entry_unfilled_window_passed",
-                pattern("FFFFFF FF F FF F F F"),
-            ),
+            ("open_check_due", pattern("FFFFFF FF F FF F F F")),
         ],
     );
     let atoms = AtomMatrix::build(&catalogue, &tick, &ladder.predicates()).expect("atoms");
@@ -427,6 +424,83 @@ fn the_main_the_plan_withdrawals_and_the_clock_follow_the_traced_rungs() {
     assert_eq!(chain_actions(&out[1]), ["Cancel(MAIN_WITHDRAWS_LEGS)"]);
     assert_eq!(chain_actions(&out[4]), ["Cancel(PYRAMID_WITHDRAWS_PLAN)"]);
     assert!(chain_actions(&out[11]).is_empty(), "{:?}", out[11]);
+}
+
+/// FIX-1025 D6 (the gap-down check before the open) and D7 (the chase entry past its limit):
+///
+/// | # | rung | event | facts | row |
+/// |---|---|---|---|---|
+/// | 0 | entry | clock | due, X, estimate fresh and at or under X | w3g: cancelled |
+/// | 1 | entry | clock | due, X, estimate fresh and over X | — |
+/// | 2 | entry | clock | due, X, no fresh estimate, not noted today | w3n: recorded |
+/// | 3 | entry | clock | due, X, no fresh estimate, noted today | — |
+/// | 4 | entry | clock | not due (estimate at or under X) | — |
+/// | 5 | entry | clock | due, no X | — |
+/// | 6 | main | clock | due, X, estimate at or under X | — (the lot's own entry only) |
+/// | 7 | main | mark | a chase order, the print over its limit | w3r: cancelled |
+/// | 8 | entry | mark | a chase order, the print at its limit | l4 (the entry is live) |
+/// | 9 | entry | mark | no chase order (a starter at the ask), the print over its limit | l4 |
+/// | 10 | entry | mark | a chase order of a lot with no ladder, holding nothing, the print over it | w3r (above l2n · l4) |
+#[test]
+fn the_open_gap_and_the_chase_cancel_a_working_entry() {
+    let catalogue = catalogue();
+    let ladder = Table::<Ladder>::load(LADDER, &catalogue, &Spelled).expect("ladder");
+    let mut subjects = vec![rung(RungState::Working, "clock"); 7];
+    subjects.extend(vec![rung(RungState::Working, "mark"); 4]);
+    let tick = input(
+        11,
+        vec![
+            ("rung_is_entry", pattern("TTTTTT F F TTT")),
+            ("rung_is_main", pattern("FFFFFF T T FFF")),
+            ("rung_is_leg", pattern("FFFFFF F F FFF")),
+            ("rung_is_pyramid", pattern("FFFFFF F F FFF")),
+            ("rung_is_absorb_add", pattern("FFFFFF F F FFF")),
+            ("warn_freeze", pattern("FFFFFF F F FFF")),
+            ("add_window_open", pattern("TTTTTT T T TTT")),
+            (
+                "vi_state",
+                Column::Code(vec![Some("CLEAR".to_owned()); 11]),
+            ),
+            ("open_check_due", pattern("TTTTFT T F FFF")),
+            ("open_x_known", pattern("TTTTTF T F FFF")),
+            ("open_estimate_fresh", pattern("TTFFTT T F FFF")),
+            ("open_estimate_le_x", pattern("TF--TT T - ---")),
+            ("open_check_noted", pattern("FFFTFF F F FFF")),
+            ("lot_terminal", pattern("FFFFFF F F FFF")),
+            ("mark_before_rebase", pattern("FFFFFF F F FFF")),
+            ("x_exit_decided", pattern("FFFFFF F F FFF")),
+            ("ca_suspect_active", pattern("FFFFFF F F FFF")),
+            ("order_limit_gt_e", pattern("FFFFFF F T TFT")),
+            ("mark_actionable", pattern("TTTTTT T T TTT")),
+            ("price_gt_order_limit", pattern("FFFFFF F T FTT")),
+            ("ladder_lot", pattern("TTTTTT T T TTF")),
+            ("contradicted", pattern("FFFFFF F F FFF")),
+            ("lot_open_or_reducing", pattern("TTTTTT T T TTT")),
+            ("lot_holds_shares", pattern("TTTTTT T T FFF")),
+            ("entry_is_live", pattern("FFFFFF F F TTT")),
+        ],
+    );
+    let atoms = AtomMatrix::build(&catalogue, &tick, &ladder.predicates()).expect("atoms");
+    let out = decide_batch(&ladder, &subjects, &atoms).expect("decided");
+
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(
+        rows,
+        [
+            "w3g", "default", "w3n", "default", "default", "default", "default", "w3r", "l4",
+            "l4", "w3r"
+        ]
+    );
+    assert_eq!(
+        chain_actions(&out[0]),
+        ["Cancel(LADDER_ENTRY_OPEN_GAP_BELOW_X)"]
+    );
+    assert_eq!(
+        chain_actions(&out[2]),
+        ["Record(LADDER_OPEN_ESTIMATE_MISSING)"]
+    );
+    assert_eq!(chain_actions(&out[7]), ["Cancel(LADDER_ENTRY_CHASE_EXCEEDED)"]);
+    assert_eq!(chain_actions(&out[10]), ["Cancel(LADDER_ENTRY_CHASE_EXCEEDED)"]);
 }
 
 /// The latch keeps the first reason: a kill on an X-model lot turns it off; a closed scenario

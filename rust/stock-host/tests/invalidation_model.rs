@@ -57,6 +57,7 @@ use stock_domain::scenario::{
 };
 use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote};
+use stock_features::{OpenEstimate, OpenEstimateGap, OpenEstimateSource};
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, EntryOpening, ExecutionFact, ForecastContext,
     HoldReason, InstrumentGates, LadderOrigin, LotLinesOutcome, LotLinesRequest, ManageBatch,
@@ -1273,6 +1274,126 @@ fn an_x_close_break_before_the_starter_fills_withdraws_the_entry() {
         "{:?}",
         again.outputs
     );
+}
+
+impl Lot {
+    /// The engine clock at `at` (`ManageRuntime::on_clock`) with the instrument's open estimate
+    /// as the runner hands it (`gate_sources`; `None` = not handed) — set after the gates' inputs
+    /// are rebuilt for `at`.
+    fn clock_with(
+        &mut self,
+        at: i64,
+        estimate: Option<Result<OpenEstimate, OpenEstimateGap>>,
+    ) -> ManageBatch {
+        self.fresh(at);
+        if let Some(estimate) = estimate {
+            self.gates
+                .accounts
+                .get_mut(ACCOUNT)
+                .expect("account")
+                .sources
+                .set_open_estimate(MarketId::Kr, INSTRUMENT, estimate);
+        }
+        let batch = self
+            .manage
+            .on_clock(&self.calendar, &self.gates, &mut self.seq, pit(at))
+            .expect("on_clock");
+        self.take(batch)
+    }
+}
+
+/// The KRX opening call's expected price `raw` as of `age_ns` before `at`.
+fn krx_estimate(
+    raw: i64,
+    at: i64,
+    age_ns: i64,
+) -> Option<Result<OpenEstimate, OpenEstimateGap>> {
+    Some(Ok(OpenEstimate {
+        price: price(raw),
+        volume: Some(5_000),
+        as_of_ns: at - age_ns,
+        received_ns: at - age_ns,
+        source: OpenEstimateSource::KrxExpected,
+    }))
+}
+
+fn cancels(batch: &ManageBatch) -> Vec<(String, CancelReason)> {
+    batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Cancel {
+                intent_id, reason, ..
+            } => Some((intent_id.clone(), *reason)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn recorded(batch: &ManageBatch) -> Vec<&str> {
+    batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Recorded { code, .. } => Some(code.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// FIX-1025 D6 (§2 D9, 정민님 "갭다운 시가체결 보호"): the starter resting at 10,000 from the pre-open,
+/// its scenario's `X` 9,800 frozen with the lot. In the five minutes before the open a fresh
+/// opening-call estimate at or under `X` withdraws it `ENTRY_OPEN_GAP_BELOW_X` (at `X` too) — the
+/// candidate goes back to waiting; one over `X` keeps it; none, or one past its age limit, keeps
+/// it and is recorded once a session (`LADDER_OPEN_ESTIMATE_MISSING`); before the span (08:50)
+/// nothing is checked. Never a sell: nothing is held.
+#[test]
+fn a_fresh_open_estimate_at_or_under_x_withdraws_the_resting_entry_before_the_open() {
+    let opened = |at: i64| {
+        let mut lot = Lot::open_with(&Starter::new());
+        let starter = lot.starter.clone();
+        lot.ack(&starter, at);
+        (lot, starter)
+    };
+    let check = kst(8, 57, 0);
+
+    // At X: withdrawn.
+    let (mut lot, starter) = opened(kst(8, 31, 0));
+    assert_eq!(lot.memory().entry_structure_lo(), Some(price(X)));
+    let gap = lot.clock_with(check, krx_estimate(X, check, 30 * NS));
+    assert_eq!(
+        cancels(&gap),
+        vec![(starter, CancelReason::EntryOpenGapBelowX)]
+    );
+    assert_eq!(sells(&gap), 0, "{:?}", gap.outputs);
+
+    // Over X: it rests for the auction.
+    let (mut lot, _) = opened(kst(8, 31, 0));
+    let over = lot.clock_with(check, krx_estimate(X + 10, check, 30 * NS));
+    assert!(cancels(&over).is_empty(), "{:?}", over.outputs);
+    assert!(recorded(&over).is_empty(), "{:?}", over.outputs);
+
+    // None: recorded once a session, never withdrawn.
+    let (mut lot, _) = opened(kst(8, 31, 0));
+    let none = lot.clock_with(check, Some(Err(OpenEstimateGap::NotObserved)));
+    assert!(cancels(&none).is_empty(), "{:?}", none.outputs);
+    assert_eq!(recorded(&none), ["LADDER_OPEN_ESTIMATE_MISSING"]);
+    let again = lot.clock_with(check + MINUTE, Some(Err(OpenEstimateGap::NotObserved)));
+    assert!(cancels(&again).is_empty(), "{:?}", again.outputs);
+    assert!(recorded(&again).is_empty(), "once a session: {:?}", again.outputs);
+
+    // Stale (4 min old, under X): recorded, never acted on.
+    let (mut lot, _) = opened(kst(8, 31, 0));
+    let stale = lot.clock_with(check, krx_estimate(X - 100, check, 4 * MINUTE));
+    assert!(cancels(&stale).is_empty(), "{:?}", stale.outputs);
+    assert_eq!(recorded(&stale), ["LADDER_OPEN_ESTIMATE_MISSING"]);
+
+    // Before the span: not checked.
+    let (mut lot, _) = opened(kst(8, 31, 0));
+    let early = kst(8, 50, 0);
+    let before = lot.clock_with(early, krx_estimate(X - 100, early, 30 * NS));
+    assert!(cancels(&before).is_empty(), "{:?}", before.outputs);
+    assert!(recorded(&before).is_empty(), "{:?}", before.outputs);
 }
 
 /// A decided EXIT_BY_AVG held at a gate (the quote unusable) stays decided

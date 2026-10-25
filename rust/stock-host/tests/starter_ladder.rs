@@ -1621,70 +1621,87 @@ fn resting_entry_withdrawn_before_kr_closing_call() {
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
 }
 
-/// STR-32 WP8 (lead 46 2026-10-13): a trigger entry — the starter lot's main
-/// entry — still unfilled [`ENTRY_UNFILLED_CANCEL_NS`] after it went out is
-/// cancelled `ENTRY_UNFILLED_CANCELLED`, not a nanosecond before; a partial
-/// fill keeps its shares and the remainder is asked; a cancel whose answer is
-/// lost (`UNKNOWN_RECOVERY`) is not asked again; a restart cancels on the same
-/// clock. The starter, whose limit rests under `E`, is not a trigger entry.
+/// The main rung's limit — its trigger price, the one price the reducer orders it at.
+fn main_limit(lot: &Lot) -> i64 {
+    lot.state()
+        .ladder()
+        .rungs()
+        .iter()
+        .find(|rung| rung.kind() == RungKind::Main)
+        .expect("the main")
+        .trigger_price()
+        .raw()
+}
+
+/// FIX-1025 D7 (§2 D10, 정민님 2026-10-25): a chase entry — the starter lot's main entry, its
+/// limit above `E` — is no longer cancelled 10 s after it went out (w3c removed): it works while
+/// the price stays at or under its limit, and a print that runs past that limit cancels it
+/// `ENTRY_CHASE_EXCEEDED` (ladder w3r) — the run left without it, nothing is chased higher. A
+/// partial fill keeps its shares and the remainder is asked; a restart judges the same order
+/// (the chase entries ride in the sidecar). The starter, whose limit rests under `E`, is not a
+/// chase entry: a print over it cancels nothing.
 #[test]
-fn an_unfilled_trigger_entry_is_cancelled_ten_seconds_after_it_went_out() {
-    use stock_host::composition::manage::ENTRY_UNFILLED_CANCEL_NS;
+fn a_chase_entry_the_print_runs_past_is_cancelled_and_no_clock_cancels_it() {
     let sent = kst(11, 0, 0);
-    let due = sent + ENTRY_UNFILLED_CANCEL_NS;
 
     let mut lot = Lot::starter_filled();
     let main = rest_main(&mut lot, sent);
-    let early = clock(&mut lot, due - 1);
-    assert!(cancels(&early).is_empty(), "{:?}", early.outputs);
-    let cancelled = clock(&mut lot, due);
+    let limit = main_limit(&lot);
+    assert!(limit > TRIGGER, "the main chases above E: {limit}");
+    let later = clock(&mut lot, sent + 60 * NS);
+    assert!(cancels(&later).is_empty(), "{:?}", later.outputs);
+    let at_limit = lot.mark(limit, sent + 61 * NS);
+    assert!(cancels(&at_limit).is_empty(), "{:?}", at_limit.outputs);
+    let past = lot.mark(limit + 10, sent + 62 * NS);
     assert_eq!(
-        cancels(&cancelled),
-        vec![(main.clone(), CancelReason::EntryUnfilledCancelled)]
+        cancels(&past),
+        vec![(main.clone(), CancelReason::EntryChaseExceeded)]
     );
     // Its answer lost: the order waits for reconciliation, nothing is asked again.
-    let requested = lot.fact(&main, OrderEvent::CancelRequested, due + 1);
+    let requested = lot.fact(&main, OrderEvent::CancelRequested, sent + 63 * NS);
     lot.exec(vec![requested]);
     let lost = lot.fact(
         &main,
         OrderEvent::Unknown {
             reason: "no answer".to_owned(),
         },
-        due + 2,
+        sent + 64 * NS,
     );
     lot.exec(vec![lost]);
-    let quiet = clock(&mut lot, due + 60 * NS);
+    let quiet = lot.mark(limit + 20, sent + 65 * NS);
     assert!(cancels(&quiet).is_empty(), "{:?}", quiet.outputs);
 
     // A partial fill: the lot keeps what filled, the remainder is asked.
     let mut lot = Lot::starter_filled();
     let main = rest_main(&mut lot, sent);
+    let limit = main_limit(&lot);
     let before = lot.state().qty().raw();
     lot.fill(&main, "f-main-part", 10, TRIGGER, sent + 3 * NS);
-    let cancelled = clock(&mut lot, due);
+    let past = lot.mark(limit + 10, sent + 5 * NS);
     assert_eq!(
-        cancels(&cancelled),
-        vec![(main, CancelReason::EntryUnfilledCancelled)]
+        cancels(&past),
+        vec![(main, CancelReason::EntryChaseExceeded)]
     );
     assert_eq!(lot.state().qty(), shares(before + 10));
 
-    // A restart between the send and the clock cancels the same.
+    // A restart between the send and the print cancels the same.
     let mut lot = Lot::starter_filled();
     let main = rest_main(&mut lot, sent);
+    let limit = main_limit(&lot);
     let snapshot = lot.manage.snapshot().expect("snapshot");
     lot.manage = ManageRuntime::restore([LazyLock::force(&PACKAGE)], snapshot).expect("restore");
-    let cancelled = clock(&mut lot, due);
+    let past = lot.mark(limit + 10, sent + 5 * NS);
     assert_eq!(
-        cancels(&cancelled),
-        vec![(main, CancelReason::EntryUnfilledCancelled)]
+        cancels(&past),
+        vec![(main, CancelReason::EntryChaseExceeded)]
     );
 
-    // The starter rests under `E`: not a trigger entry, not cancelled.
+    // The starter rests under `E`: not a chase entry, a print over its limit cancels nothing.
     let mut lot = Lot::open();
     let starter = lot.starter.clone();
     lot.ack(&starter, kst(10, 0, 1));
-    let resting = clock(&mut lot, kst(10, 5, 0));
-    assert!(cancels(&resting).is_empty(), "{:?}", resting.outputs);
+    let over = lot.mark(10_100, kst(10, 5, 0));
+    assert!(cancels(&over).is_empty(), "{:?}", over.outputs);
 }
 
 /// The instrument's VI state, as the runner's gates read it.
@@ -1722,7 +1739,7 @@ fn resting_entry_stays_through_vi() {
     let mut lot = Lot::starter_filled();
     let _main = rest_main(&mut lot, kst(11, 0, 0));
     set_vi(&mut lot, ViState::Active);
-    // Inside the main's 10 s unfilled window (a breakout main chases above E).
+    // Five seconds after the main (a breakout main chases above E) went out.
     let halted = clock(&mut lot, kst(11, 0, 5));
     assert!(cancels(&halted).is_empty(), "{:?}", halted.outputs);
 }

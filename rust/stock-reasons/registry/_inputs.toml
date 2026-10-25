@@ -316,6 +316,11 @@ ko = "거래 정지 · 세션 상태"
 source = []
 
 [[input]]
+id = "open_estimate"
+ko = "장 시작 전 예상 시가"
+source = []
+
+[[input]]
 id = "structure_confluence"
 ko = "구조 합류(지지 · 저항 겹침)"
 source = ["STRUCTURE.CONFLUENCE"]

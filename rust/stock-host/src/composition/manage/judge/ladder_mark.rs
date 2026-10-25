@@ -84,6 +84,7 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
         calendar: Some(calendar),
         now,
         freeze_filings: None,
+        open_estimate: None,
     };
     let leg = Decision {
         cause: Cause::LadderLeg,

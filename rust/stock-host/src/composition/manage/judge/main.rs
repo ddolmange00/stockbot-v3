@@ -58,6 +58,7 @@ pub(in crate::composition::manage) fn main_tick(
         calendar: None,
         now,
         freeze_filings: None,
+        open_estimate: None,
     };
 
     // ── the ladder: the main rung asks its add (l12) ──
