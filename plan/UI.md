@@ -2244,9 +2244,9 @@ POST 규칙(하나라도 어기면 쓰기·전달 0):
 - **미장 투자자 유형별 수급**: 공개 원천이 없다(거래소·FINRA 미공표, 13F 는 분기·지연 보유 잔고). FINRA 장외 공매도 거래량만 별도 축.
 - **태그 edge(2026-10-04 해소)**: 러너 후보 기록이 태그를 갖게 됐고(`runtime.sqlite` 세대 15 `candidate_tag`) 측정은 Rust `stock-analysis tag-edge` 가 국장·미장 각각 그 시장 세션(lake D1 세션 라벨)·비용(국장 = legacy 측정비용, 미장 = 러너 미장 비용표)으로 한다. 배포 전에 발견된 후보는 태그가 없다(`SESSION_PASSED`).
 - **core 스크린 가격 입력**: 국장 = lake KR D1(`kr_lake_daily`, 2026-10-04 CLEAN-5 — 그 전 `market_ohlcv_history` 백필 CLI 는 퇴역, `--refresh-prices` 는 받기만 하고 무시), 미장 = lake US D1(`us_lake_daily`, CLEAN-1) · `nasdaq_screener.json`(`us_market_daily`).
-- **시가 갭 모델**: 검증된 모델 없음(`open_gap_forecast` 계약은 테스트만 부름). 이 작업은 표본을 쌓기만 한다(개장 전 캡처 60 완료 세션 ≈ 3개월). 특성 정의·walk-forward 검증은 모델 명세의 몫. HYNX 원천 심볼 미정. 데스크 `open_gap_forecast` 구획은 legacy export 그대로.
+- **시가 갭 모델(2026-10-25)**: `scripts/ops/data_jobs/open_gap_forecast.py` — lake 이력으로 walk-forward 250 세션 검증(C2: SPY 시가 갭 · SPY/QQQ/반도체 7종 장중, 최근 가중 반감기 120, 최근 20 세션 갭 크기 구간). 1차 사전 고정 명세 4개는 80% 구간 적중 64~66% 로 불합격, 2차 선언 1회로 통과(낙관 편향 가능 — 앞 구간 2024-03~2025-04 재측정 −27.0% · 76.8%). 입력은 거래소 마감+15분이 대상 세션 08:00 KST 앞일 때만, 권한 OBSERVE_ONLY. 예약 월~금 07:40. 미장 시가 갭은 앞선 시장 입력 이력 부재로 검증 기록만(`--lane US`).
 - **연계 자산("연계")**: 등록부 1건이 1차 근거 없음으로 비활성. 명세는 활성 조건(https 근거 · 확인 시각 · `ACTIVE`)만 정하고 근거 수집기를 정의하지 않는다 — 활성화는 사람의 근거 등록. `refresh_linked_ideas` 는 `series={}` 로 불러 활성 행이 생겨도 괴리 값이 비는 결함이 있다(legacy 데스크 갱신).
-- **시장 합계 장중 수급**(`FHPTJ04030000`)은 인자 의미(예제 `999`/`S001`)를 실측하지 못해 넣지 않았다. 시장 TR 수량·금액 단위도 미검증.
+- **시장 합계 장중 수급**(`FHPTJ04030000`)은 인자 의미(예제 `999`/`S001`)를 실측하지 못해 넣지 않았다. 시장 일별 TR(`FHPTJ04040000`) 단위는 2026-10-25 확정 — 금액 백만원 · 수량 천주(전 종목 합 대조 156칸).
 ## 24 해석 생산자 계약 — 공시·뉴스·일정·인물 (정본: 이 절 · 2026-09-27 producers 캠페인 P4)
 
 > 근거: 대표님 2026-09-27 "생산자 싹 코드 새로 만들고 연결" · 데스크 공백 줄(공시 "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공", 뉴스 "기사 본문 미수집 — 제목·링크만 · 생산자 중요도 없음", 일정 "생산자 중요도 미제공 · 예상치 없음", 인물 "시장 귀속 없음"). 생산자 = `stockbot.analysis.semantic`(Python · 권한 0 · `authority: EXPLANATION_ONLY`), 한 번 돌고 끝나는 작업 `scripts/ops/data_jobs/semantic_{disclosures,news,calendar,figures}.py`(저장소 venv 밖 인터프리터). 표면 = `rust/stock-host/src/surface_http/semantic.rs`(LEGACY_IMPORT · 읽기 전용 · 바뀐 파일만 다시 읽음). §15 D4(공시 방향·리스크 = null)를 이 절이 바꾼다: 공시·기사의 방향·리스크 칸은 생산자가 라벨을 붙인 **AI 설명**으로 채운다(매매 판단·입력 아님).
