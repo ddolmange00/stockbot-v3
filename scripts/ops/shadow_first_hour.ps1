@@ -44,6 +44,10 @@ param(
         'S11_INTRADAY_MOMENTUM@1.1.0', 'S12_STRUCTURE_PULLBACK@1.1.0', 'S13_EARLY_UPTREND@1.0.0',
         'S14_ADVERSE_ABSORB@1.0.0'),
     [string[]]$ExpectRetired = @(),
+    # FIX-1025 C6(c): older versions held NO_NEW beside their strategy's ACTIVE member while they
+    # still own open lots (stockctl packages list `held: true`); empty = none expected, any held
+    # version is still listed and must be NO_NEW.
+    [string[]]$ExpectHeld = @(),
     # The release's generations (FIX-1025 release: runtime 29; execution 10 - plan/FIX-1025.md B7).
     [int]$ExpectRuntimeGen = 29,
     [int]$ExpectExecGen = 10,
@@ -288,10 +292,21 @@ if ($gen.Ok) { $genRt = $gen.Value.'runtime.sqlite'; $genEx = $gen.Value.'execut
 $plist = Invoke-Native (Join-Path $Bin 'stockctl.exe') @('packages', 'list', $stateFwd)
 $pjson = $null; try { $pjson = ($plist.Text -split "`n" | Where-Object { $_ -match '^\s*\{' } | Select-Object -Last 1) | ConvertFrom-Json } catch { }
 $members = @{}
-if ($pjson -and $pjson.ok -and $pjson.active) { foreach ($mbr in $pjson.active.members) { $members[$mbr.strategy] = $mbr.state } }
+# FIX-1025 C6(c): an older version held NO_NEW beside its strategy's ACTIVE member keeps its open
+# lots on its own rules (`held: true` in packages list) - a version the revision keeps, not an extra member.
+$held = @{}
+if ($pjson -and $pjson.ok -and $pjson.active) {
+    foreach ($mbr in $pjson.active.members) {
+        if ($mbr.held) { $held[$mbr.strategy] = $mbr.state } else { $members[$mbr.strategy] = $mbr.state }
+    }
+}
 $missing = @()
 foreach ($a in $ExpectActive) { if ($members[$a] -ne 'ACTIVE') { $missing += "$a=$($members[$a])" } }
 foreach ($r in $ExpectRetired) { if ($members[$r] -ne 'RETIRED') { $missing += "$r=$($members[$r])" } }
+foreach ($h in $ExpectHeld) { if ($held[$h] -ne 'NO_NEW') { $missing += "$h=$($held[$h]) (NO_NEW 유지 기대)" } }
+# A held version is NO_NEW or it is wrong; one the caller did not name is listed, not counted as extra.
+foreach ($h in $held.Keys) { if ($held[$h] -ne 'NO_NEW') { $missing += "$h=$($held[$h]) (유지 버전은 NO_NEW)" } }
+$keptList = @($held.Keys | Sort-Object | ForEach-Object { "$_=$($held[$_])" })
 $extra = @($members.Keys | Where-Object { ($ExpectActive -notcontains $_) -and ($ExpectRetired -notcontains $_) } | ForEach-Object { "$_=$($members[$_])" })
 $superseded = $null; $activated = $null
 if (Test-Path -LiteralPath $deployLog) {
@@ -304,15 +319,15 @@ $label = (Select-String -LiteralPath $Operator -Pattern '^corporate_action_revis
 $labelValue = if ($label) { $label.Matches[0].Groups['v'].Value } else { '?' }
 $preO = (-not $started) -and ($genRt -lt $ExpectRuntimeGen)
 if ($preO) { $missing = @("(o 전 — packages list 는 세대 $ExpectRuntimeGen 에서만 읽는다)") }
-$m3 = '세대 runtime {0} · execution {1} · packages list exit {2}{3} · 누락/틀림 [{4}] · 추가 [{5}] · supersede {6} · activate {7} · 원장 라벨 {8}' -f `
+$m3 = '세대 runtime {0} · execution {1} · packages list exit {2}{3} · 누락/틀림 [{4}] · 추가 [{5}] · 보유 lot 관리 옛 버전 [{9}] · supersede {6} · activate {7} · 원장 라벨 {8}' -f `
     $genRt, $genEx, $plist.Code, $(if ($pjson -and -not $pjson.ok) { " ($($pjson.reason))" } else { '' }), ($missing -join ', '), ($extra -join ', '),
-    $(if ($superseded) { $superseded } else { '0(줄 없음)' }), $(if ($activated) { $activated } else { '-' }), $labelValue
+    $(if ($superseded) { $superseded } else { '0(줄 없음)' }), $(if ($activated) { $activated } else { '-' }), $labelValue, ($keptList -join ', ')
 # activate 줄은 필수, supersede 줄은 열린 후보가 없으면 찍히지 않는다 = 0건(33 2026-10-12).
 $v3 = if (-not $gen.Ok) { $FAIL }
       elseif ($genRt -eq $ExpectRuntimeGen -and $genEx -eq $ExpectExecGen -and $plist.Code -eq 0 -and $missing.Count -eq 0 -and $activated) { if ($extra.Count -gt 0) { $UNKNOWN } else { $PASS } }
       elseif ($preO) { $DOWN }
       else { $FAIL }
-Add-Row '3' '세대·패키지' $v3 $m3 ("runtime $ExpectRuntimeGen · execution $ExpectExecGen · ACTIVE: " + ($ExpectActive -join ', ') + ' · RETIRED: ' + ($ExpectRetired -join ', ') + ' · o 로그 activate 필수 · supersede 줄 없으면 0건(있으면 첫 부팅 뒤 수와 같아야)')
+Add-Row '3' '세대·패키지' $v3 $m3 ("runtime $ExpectRuntimeGen · execution $ExpectExecGen · ACTIVE: " + ($ExpectActive -join ', ') + ' · RETIRED: ' + ($ExpectRetired -join ', ') + ' · NO_NEW 유지: ' + ($ExpectHeld -join ', ') + ' · o 로그 activate 필수 · supersede 줄 없으면 0건(있으면 첫 부팅 뒤 수와 같아야)')
 
 # ── 4. 모의 venue ────────────────────────────────────────────────────────────
 

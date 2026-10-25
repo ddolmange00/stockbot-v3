@@ -136,14 +136,11 @@ fn runner_world() -> (World, RuntimeConfig) {
     let tick = TickCommit {
         tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
         issued_seq: seq,
-        journal: vec![json!({"tick": 1, "source": "discover-fixture"})],
-        truth_checkpoint: None, // Explicit registry fixture, no common-truth feed delta.
+        day: Default::default(),
+        execution_cursor: None,
         candidates,
         families: Vec::new(),
-        no_trades: Vec::new(),
         allocations: Vec::new(),
-        runs: Vec::new(),
-        links: Vec::new(),
         positions: Vec::new(),
         plans: Vec::new(),
         cancels: Vec::new(),

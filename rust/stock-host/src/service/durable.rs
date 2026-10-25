@@ -11,7 +11,6 @@ use stock_ipc::{
     Channel, Execution, Frame, FrameHeader, HEADER_BYTES, Handshake, Health, Session, SessionEvent,
 };
 use stock_runtime::lifecycle::{PendingWork, ServiceKind};
-use stock_runtime::tape::DecisionTape;
 
 use super::{HostError, Result, Time, Wire};
 mod backup_stops;
@@ -21,12 +20,10 @@ pub(crate) mod judge_view;
 // How long execd may send a withdrawn attempt again (`chain.rs`), read by the
 // live venue to tell an operator of a protective sell held past it (re-audit 6b).
 pub(crate) use chain::BROKER_RESEND_WINDOW_NS;
-mod research;
 mod runner;
 mod runner_facts;
 mod telemetry;
 mod tick;
-mod truth_checkpoint;
 mod valuation;
 
 const CHANNEL: ipc::Channel = ipc::Channel::Execution;
@@ -105,12 +102,6 @@ pub(super) struct DurableExecution {
     /// until it is opened — every deployment without a live account.
     live: Option<Session<Execution>>,
     kind: ServiceKind,
-    /// The committed decision tape of each open run this process has added
-    /// links to, so a tick's new links are proved against it without
-    /// replaying the stored log every tick. Replaced only after a tick
-    /// commits and dropped when the run is sealed; a fresh process starts
-    /// empty and replays a run's log the first time it touches the run.
-    tapes: BTreeMap<String, DecisionTape>,
     /// Execd: when (engine monotonic ns) the venue was last asked to cancel
     /// each order still in `PENDING_CANCEL` — the re-drive backoff
     /// (`chain::CANCEL_REDRIVE_INTERVAL_NS`). A process's own memory: a
@@ -283,7 +274,6 @@ impl DurableExecution {
             session,
             live: None,
             kind,
-            tapes: BTreeMap::new(),
             cancel_asked: BTreeMap::new(),
             progress_asked: BTreeMap::new(),
             recorded: BTreeSet::new(),
@@ -1229,14 +1219,13 @@ impl DurableExecution {
     }
 
     /// Whether this file holds no state a process has to recover before it
-    /// may act on it. For the runtime that includes the runner's generation-9
-    /// snapshot — candidates, Families, position states, an issued sequence and
-    /// runs not sealed yet — because a runner that did not restore them would
-    /// decide again what it already decided.
+    /// may act on it. For the runtime that includes the runner's rows —
+    /// candidates, Families, position states and an issued sequence — because a
+    /// runner that did not restore them would decide again what it already decided.
     pub fn empty_domain(&self) -> Result<bool> {
         Ok(self.writer.read(|conn| {
             let sql = match self.kind {
-                ServiceKind::Runtime => "SELECT (SELECT count(*) FROM open_positions) + (SELECT count(*) FROM open_orders) + (SELECT count(*) FROM capital_reservations) + (SELECT count(*) FROM pending_buys) + (SELECT count(*) FROM candidate_record) + (SELECT count(*) FROM instrument_family) + (SELECT count(*) FROM position_state) + (SELECT count(*) FROM engine_sequence) + (SELECT count(*) FROM decision_run r WHERE NOT EXISTS (SELECT 1 FROM decision_tape_seal s WHERE s.run_id=r.run_id))",
+                ServiceKind::Runtime => "SELECT (SELECT count(*) FROM open_positions) + (SELECT count(*) FROM open_orders) + (SELECT count(*) FROM capital_reservations) + (SELECT count(*) FROM pending_buys) + (SELECT count(*) FROM candidate_record) + (SELECT count(*) FROM instrument_family) + (SELECT count(*) FROM position_state) + (SELECT count(*) FROM engine_sequence)",
                 ServiceKind::Execd => "SELECT (SELECT count(*) FROM orders) + (SELECT count(*) FROM fills) + (SELECT count(*) FROM execution_reconcile)",
                 ServiceKind::Surface => return Err(invalid("unsupported service")),
             };

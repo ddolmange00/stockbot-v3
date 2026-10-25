@@ -69,14 +69,12 @@ use stock_host::composition::plan::{
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::execution::{
-    CrashPoint, ExecutionPlan, KillView, ObservationScope, ReconcileObservation, RunLink,
-    RunOpening, TickCommit,
+    CrashPoint, ExecutionPlan, KillView, ObservationScope, ReconcileObservation, TickCommit,
 };
 use stock_position::arbitration::{AccountId, AccountSnapshot};
 use stock_position::{FillId, OrderId, PositionPhase, Purpose, RungKind, RungStatus, Side};
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::event::EventId;
-use stock_runtime::replay::ReplayMode;
 use stock_runtime::tape::{DecisionStep, StepItem, StepKind, TapeLink};
 use stock_strategy::ir::{CompileContext, RuntimeState};
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry};
@@ -2296,23 +2294,14 @@ fn reconciled(world: &mut world::World) {
     world.pump();
 }
 
+/// Commits one runner tick of `plans` and `allocations`. No decision tape is kept (runtime
+/// generation 29): a plan is admitted by its intent and its idempotency key alone.
 fn commit(
     world: &mut world::World,
-    run: &str,
-    open_run: bool,
-    links: Vec<TapeLink>,
     plans: Vec<ExecutionPlan>,
     allocations: Vec<stock_host::execution::AllocationCommit>,
     issued_seq: u64,
 ) -> stock_host::execution::TickReceipt {
-    let mut links: Vec<RunLink> = links
-        .into_iter()
-        .map(|link| RunLink {
-            run_id: run.to_owned(),
-            link,
-        })
-        .collect();
-    links.sort_by(|a, b| a.link.item.ordering().cmp(b.link.item.ordering()));
     let tick_seq = world
         .runtime()
         .runner_state()
@@ -2322,17 +2311,6 @@ fn commit(
     let commit = TickCommit {
         tick_seq,
         issued_seq,
-        runs: if open_run {
-            vec![RunOpening {
-                run_id: run.to_owned(),
-                account_id: world::ACCOUNT_KR.to_owned(),
-                replay_mode: ReplayMode::Shadow,
-                release_identity: "release-test".to_owned(),
-            }]
-        } else {
-            Vec::new()
-        },
-        links,
         allocations,
         plans,
         ..TickCommit::default()
@@ -2384,9 +2362,6 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
     assert_eq!(grant.plan.fee_budget, money(139));
     let receipt = commit(
         &mut world,
-        "run-starter-1",
-        true,
-        batch.links.clone(),
         vec![grant.plan.clone()],
         batch.allocation.clone().into_iter().collect(),
         seq,
@@ -2500,17 +2475,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
     // The 30 % cap (정민님 2026-10-13): 41 shares, fee ⌈41 × 10,500 × 0.015 %⌉ + 40 = 105.
     assert_eq!(plan.intents[0].qty(), shares(41));
     assert_eq!(plan.fee_budget, money(105));
-    let mut links = trigger.links.clone();
-    links.extend(batch.links.clone());
-    let receipt = commit(
-        &mut world,
-        "run-starter-1",
-        false,
-        links,
-        vec![plan.clone()],
-        Vec::new(),
-        cursor,
-    );
+    let receipt = commit(&mut world, vec![plan.clone()], Vec::new(), cursor);
     assert_eq!(
         receipt.admitted,
         vec![plan.intents[0].intent_id().as_str().to_owned()]

@@ -296,6 +296,10 @@ def read_runner_records(
 def read_active_packages(db: Path, supported_versions: Sequence[int]) -> list[str]:
     """러너 레지스트리의 현재 배포 집합(``active_pointer`` → ``deployment_member`` ⋈ ``package_record``).
 
+    한 전략이 두 버전을 실을 수 있다(FIX-1025 C6(c)): 새 버전은 멤버, 옛 버전은
+    ``deployment_held`` 에 남아 열린 lot 만 관리한다 — 그 옛 버전은 ``ID@VERSION=NO_NEW`` 로 함께 적는다.
+    ``deployment_held`` 가 아직 없는 파일(그 표 이전 러너가 마지막으로 연 파일)은 멤버만 읽는다.
+
     ``ID@VERSION=STATE`` 목록(정렬). 읽기 전용."""
     conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=0.25)
     try:
@@ -308,6 +312,15 @@ def read_active_packages(db: Path, supported_versions: Sequence[int]) -> list[st
             "JOIN deployment_member m ON m.revision = a.revision "
             "JOIN package_record p ON p.package_id = m.package_id"
         ).fetchall()
+        has_held = conn.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'deployment_held'"
+        ).fetchone()[0]
+        if has_held:
+            rows += conn.execute(
+                "SELECT p.strategy_id, p.version, 'NO_NEW' FROM active_pointer a "
+                "JOIN deployment_held h ON h.revision = a.revision "
+                "JOIN package_record p ON p.package_id = h.package_id"
+            ).fetchall()
     finally:
         conn.close()
     return sorted(f"{sid}@{ver}={state}" for sid, ver, state in rows)

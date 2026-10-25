@@ -16,10 +16,9 @@ use serde::{Deserialize, Serialize};
 use stock_execution::LotId;
 use stock_position::PositionState;
 use stock_position::arbitration::AllocationRecord;
-use stock_runtime::no_trade::NoTradeRecord;
-use stock_runtime::replay::ReplayMode;
-use stock_runtime::tape::TapeLink;
 use stock_strategy::lifecycle::CandidateRecordWire;
+
+use stock_domain::sqlite::day_records::{CandidateDay, CandidateNames, StoredCandidateDay};
 
 use super::ExecutionPlan;
 use crate::composition::scan::FamilyFact;
@@ -67,30 +66,6 @@ pub struct AllocationCommit {
     /// The arbitration's document; non-authoritative until
     /// `Allocation::verify` replays it against its inputs.
     pub record: AllocationRecord,
-}
-
-/// A decision run opened this tick — one tape per run of one account
-/// (`IMP-70` §10). Opening the identical run again is a no-op.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct RunOpening {
-    /// The run.
-    pub run_id: String,
-    /// The account whose tape it is.
-    pub account_id: String,
-    /// `IMP-70` §9 mode, engraved on the run. The live Shadow runner records
-    /// [`ReplayMode::Shadow`].
-    pub replay_mode: ReplayMode,
-    /// The ReleaseBundle identity the run executes.
-    pub release_identity: String,
-}
-
-/// One tape link of one run.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct RunLink {
-    /// The run the link belongs to.
-    pub run_id: String,
-    /// The link, as its producer returned it (`WAVE2_CONTRACT` §2).
-    pub link: TapeLink,
 }
 
 /// A position state the tick changed, with the row version it was read at
@@ -155,9 +130,7 @@ pub struct HoldRecord {
 ///
 /// `issued_seq` is the runner's single `engine_delivery_seq` cursor after the
 /// tick (`WAVE2_CONTRACT` §1). It may not be below the stored high-water mark;
-/// equal means the tick issued no number, so it may carry no new tape link;
-/// above it is written in the same transaction, and every new link's number
-/// must lie above the old mark and at or below the new one.
+/// above it is written in the same transaction.
 ///
 /// `plans` are applied in order, and for one account they all carry the
 /// `expected_account_revision` the tick's capital view reported: the batch was
@@ -165,37 +138,27 @@ pub struct HoldRecord {
 /// that snapshot once. Every plan must already pass `ExecutionPlan::order()` and
 /// the reserve preconditions; a plan that does not is refused before any write.
 ///
-/// Tape links are recorded run by run in `OrderingKey` order, whatever order
-/// `links` lists them in: each is pushed onto its run's tape
-/// (`DecisionTape::push_link`), so its parent and its `after` are links of
-/// the run with earlier keys, stored already or new in the same tick. Every
-/// plan is paired with the `ORDER_INTENT` link whose item id is its intent id,
-/// in this tick or already recorded in an open run of the plan's account: a
-/// plan the decision tape does not show is refused.
+/// A plan is admitted by its intent id and its idempotency key alone
+/// (`plan/FIX-1025.md` D11): an intent already registered with the identical
+/// request is a retry, one with another request is refused (`chain::admission`).
+/// No decision tape is kept (runtime generation 29).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct TickCommit {
     /// The runner's tick number, at least 1.
     pub tick_seq: u64,
     /// The engine sequence high-water mark after this tick.
     pub issued_seq: u64,
-    /// What the runner journaled this tick, in order (`runner_journal`).
-    pub journal: Vec<serde_json::Value>,
-    /// Changed common-truth rows, atomic with this tick's journal. Absent
-    /// preserves the byte identity of ticks authored before this projection.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub truth_checkpoint: Option<crate::composition::TruthCheckpointDelta>,
+    /// Where the runner stands in `execution_events` after this tick
+    /// (`runner_cursor`, generation 29): written when it moved, never back.
+    /// `None` leaves the stored cursor as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_cursor: Option<u64>,
     /// Candidate records the tick changed.
     pub candidates: Vec<CandidateCommit>,
     /// The latest Family per instrument decided this tick.
     pub families: Vec<FamilyFact>,
-    /// No-trade records the tick produced, each without a forward outcome.
-    pub no_trades: Vec<NoTradeRecord>,
     /// Capital arbitrations committed this tick.
     pub allocations: Vec<AllocationCommit>,
-    /// Decision runs opened this tick.
-    pub runs: Vec<RunOpening>,
-    /// Tape links, in any order: they are recorded in `OrderingKey` order.
-    pub links: Vec<RunLink>,
     /// Position states the tick changed.
     pub positions: Vec<PositionCommit>,
     /// Execution plans to reserve and hand to execd, in arbitration order.
@@ -221,6 +184,51 @@ pub struct TickCommit {
     /// Absent while empty, so every tick authored before keeps its bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub judge_view: Vec<JudgeViewSubject>,
+    /// The day's records the tick states (FIX-1025 B6, runtime generation 29): written in this
+    /// tick's transaction, each only where it says something the stored row does not. Absent
+    /// while empty, so every tick that states none keeps its bytes.
+    #[serde(skip_serializing_if = "DayRecords::is_empty")]
+    pub day: DayRecords,
+}
+
+/// The day's records one tick states (`stock-domain/migrations/day_records.sql`, FIX-1025 B6):
+/// the session's A/B candidates with their card and scenario, the A/B names fallen to C or D, and
+/// the C/D names. The runner states a row only when it differs from what the file holds
+/// (`Runner` "Day records"); the store writes nothing for a row it already holds
+/// (`stock_domain::sqlite::day_records`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DayRecords {
+    /// A/B candidates, inserted or rewritten (`candidate_day`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<CandidateDay>,
+    /// A/B names fallen to C or D (`candidate_day.last_grade`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<CandidateDrop>,
+    /// The C/D names of a session and grade, the whole list (`candidate_day_names`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<CandidateNames>,
+}
+
+impl DayRecords {
+    /// Whether the tick states no day record.
+    pub fn is_empty(&self) -> bool {
+        self.candidates.is_empty() && self.dropped.is_empty() && self.names.is_empty()
+    }
+}
+
+/// A session's A/B candidate fallen to `grade` (C or D): its row stays as it was judged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CandidateDrop {
+    /// The session, `YYYY-MM-DD`.
+    pub session: String,
+    /// `KR` or `US`.
+    pub market: String,
+    /// The runner's instrument id.
+    pub symbol: String,
+    /// The package `ID@VERSION`.
+    pub strategy: String,
+    /// `C` or `D`.
+    pub grade: String,
 }
 
 /// What a `judge_view` row is about (runtime.sqlite generation 26, judgment-layer design §14-2).
@@ -426,16 +434,10 @@ pub struct TickReceipt {
     pub replayed: bool,
     /// The engine sequence high-water mark stored after the tick.
     pub issued_seq: u64,
-    /// The `journal_seq` of each journal entry, in order.
-    pub journal_seqs: Vec<u64>,
     /// The row version each changed candidate now has.
     pub candidate_versions: BTreeMap<String, u64>,
     /// The row version each changed position now has.
     pub position_versions: BTreeMap<String, u64>,
-    /// Tape links written by this tick.
-    pub links_written: usize,
-    /// Tape links already recorded byte for byte — an idempotent retry.
-    pub links_already_recorded: usize,
     /// Intent ids reserved and handed off by this tick, in plan order.
     pub admitted: Vec<String>,
     /// Intent ids whose identical request was already registered: an idempotent
@@ -473,24 +475,9 @@ pub struct StoredPosition {
     pub row_version: u64,
 }
 
-/// A decision run with no seal yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenRun {
-    /// The run.
-    pub run_id: String,
-    /// The account.
-    pub account_id: String,
-    /// Its mode.
-    pub replay_mode: ReplayMode,
-    /// The ReleaseBundle identity it executes.
-    pub release_identity: String,
-    /// When it was opened.
-    pub opened_at_ns: i64,
-}
-
 /// Everything a restarted runner continues from, read from `runtime.sqlite`
-/// generation 9 in one pass (`WAVE2_CONTRACT` §6 S-8: the journal is the
-/// authority, these rows are the snapshot).
+/// in one pass: the rows are the authority (generation 29 keeps no journal —
+/// the market's state comes from the lake, the account's from the broker).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RunnerState {
     /// `engine_sequence.issued`; 0 = nothing issued yet.
@@ -501,15 +488,18 @@ pub struct RunnerState {
     pub families: Vec<FamilyFact>,
     /// Every position state, closed ones included, by position id.
     pub positions: Vec<StoredPosition>,
-    /// Runs not sealed yet, by run id.
-    pub open_runs: Vec<OpenRun>,
-    /// The last journal entry's `journal_seq`, `None` when nothing was ever
-    /// journaled.
-    pub last_journal_seq: Option<u64>,
+    /// Where the runner stood in `execution_events` at its last commit that
+    /// moved it (`runner_cursor`); `None` when no commit ever did.
+    pub execution_cursor: Option<u64>,
     /// The last recorded tick's `tick_seq`; 0 when none was recorded. The next
     /// tick is numbered above it.
     pub last_tick_seq: u64,
     /// Every `judge_view` row (generation 26), by entity kind, entity id and machine: what the
     /// last commits stated, so a restarted runner writes only what changes from it.
     pub judge_view: Vec<JudgeViewRow>,
+    /// The A/B rows of each market's latest session in `candidate_day` (generation 29, FIX-1025
+    /// B6), so a restarted runner states only what changes from them.
+    pub day_candidates: Vec<StoredCandidateDay>,
+    /// The C/D lists of each market's latest session in `candidate_day_names`.
+    pub day_names: Vec<CandidateNames>,
 }

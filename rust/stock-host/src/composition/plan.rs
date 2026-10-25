@@ -654,8 +654,9 @@ impl RiskBudget {
 /// A package's 1R rate for a candidate of `scope` in `market` at grade B, ppm of the capital base
 /// — its flat rate, or its setup type's base ([`SETUP_TYPE_RISK_TIERS_V1`]: the pair's ladder and
 /// timing as its package declares them, no support scenario, no card, no sector role); `None` =
-/// not a `RISK_BASED` package with a rate here. The runner's labels read it; [`risk_rate`] is the
-/// same reading with the type.
+/// not a `RISK_BASED` package with a rate here. The symbol plan's tests read it (the runner's
+/// counterfactual labels did until FIX-1025 B7); [`risk_rate`] is the same reading with the type.
+#[cfg(test)]
 pub(crate) fn risk_rate_ppm(
     ir: &NormalizedStrategyIr,
     scope: &str,

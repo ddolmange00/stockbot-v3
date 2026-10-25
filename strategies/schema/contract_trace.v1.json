@@ -1237,31 +1237,6 @@
       ]
     },
     {
-      "id": "candidate.tags",
-      "source": "ARCH",
-      "section": "§8",
-      "quote": "러너는 발견한 후보마다 그 종목 스크린이 결정한 태그를 한 번 기록하고(`candidate_tags.v1`), 결정은 그 기록을 읽지 않는다",
-      "status": "IMPLEMENTED",
-      "symbols": [
-        {
-          "file": "src/candidate_tags.rs",
-          "pattern": "pub struct CandidateTagsDoc"
-        },
-        {
-          "file": "src/candidate_tags.rs",
-          "pattern": "pub fn screen_tags"
-        },
-        {
-          "file": "src/candidate_tags.rs",
-          "pattern": "pub fn registry"
-        }
-      ],
-      "tests": [
-        "golden_candidate_tags"
-      ],
-      "crate": "stock-strategy"
-    },
-    {
       "id": "runner.sector_rs",
       "source": "ARCH",
       "section": "§8",

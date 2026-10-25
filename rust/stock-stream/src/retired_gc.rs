@@ -6,19 +6,12 @@
 //! `stock-filings nport-quarters retire`). Its marker is the owner-approved
 //! deletion record; this pass removes its generations, `CURRENT` included,
 //! through [`stock_lake::compaction::gc_retired_plan`] /
-//! [`stock_lake::compaction::tombstone_retired_planned`], with the pins of the
-//! runtime's authority (`runtime.sqlite`), exactly as [`crate::lake_gc`] takes
-//! them:
-//!
-//! * the authority has an entry for the partition → its pinned generations
-//!   stay (a pinned retired partition is never collected);
-//! * it has **no entry** → the partition counts as unpinned. That is the
-//!   retired rule and only the retired rule: the marker records the approval,
-//!   a named read of the partition already refuses ([`stock_lake::LakeError::Retired`]),
-//!   and a generation an open run is still reading is pinned by the authority
-//!   anyway (`LakePinEvidence::produce`). Every partition that is not retired
-//!   keeps [`crate::lake_gc`]'s "unknown = keep";
-//! * no authority (`--runtime-db` absent or refused) → nothing is collected.
+//! [`stock_lake::compaction::tombstone_retired_planned`]. No pin is read: the
+//! marker records the approval, a named read of the partition already refuses
+//! ([`stock_lake::LakeError::Retired`]), and runtime generation 29 holds no
+//! trial evidence that could pin a generation (FIX-1025 B5/B7: `trial_registry`,
+//! `trial_lake_pin` and `repro_capsules` dropped). The [`PinAuthority`] a pass
+//! is handed (`--runtime-db`) is not read.
 //!
 //! Grace: [`RETIRED_GC_GRACE_NS`], the retired generation's measured from the
 //! marker's `retired_at_ns`, an older one's from its own commit.
@@ -29,18 +22,15 @@
 //! something wrote around it.
 
 use std::path::Path;
-use std::time::Duration;
 
-use stock_domain::sqlite::research::with_retention_lock_compatible;
 use stock_lake::compaction::{
     DEFAULT_MIN_GRACE_NS, GcReport, GcRequest, gc_retired_plan, tombstone_retired_planned,
 };
 use stock_lake::layout;
 use stock_lake::retire::{RetiredMarker, is_retired, read_marker};
-use stock_runtime::lake_pins::LakePinEvidence;
 
 use crate::error::StreamError;
-use crate::lake_gc::{GcMode, PinAuthority, PlanPins, plan_pins};
+use crate::lake_gc::{GcMode, PinAuthority};
 
 const SECOND_NS: i64 = 1_000_000_000;
 
@@ -62,7 +52,8 @@ pub struct RetiredPartition {
     pub marker: RetiredMarker,
 }
 
-/// How the authority answered for one partition.
+/// How a pin authority answered for one partition. None is asked since runtime generation 29
+/// (module doc): [`RetiredGc::pins`] is `None`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PinVerdict {
     /// An entry with pinned generations.
@@ -93,11 +84,11 @@ pub struct RetiredGc {
     pub bytes: u64,
     /// Kept for their grace.
     pub retained_in_grace: Vec<u64>,
-    /// Kept for a pin.
+    /// Kept for a pin (none since runtime generation 29).
     pub retained_pinned: Vec<u64>,
     /// Kept by the price-basis lineage or for an unreadable manifest.
     pub retained_other: Vec<u64>,
-    /// The authority's answer, when it was asked.
+    /// The authority's answer, when it was asked — never since runtime generation 29.
     pub pins: Option<PinVerdict>,
     /// Whether `CURRENT` is gone after the pass (apply) — the last generation
     /// collected.
@@ -239,21 +230,8 @@ fn dir_bytes(dir: &Path) -> u64 {
         .sum()
 }
 
-/// The pinned generations of `part` under `pins`, and the verdict.
-fn pinned_of(
-    pins: &stock_runtime::lake_pins::LakePins,
-    part: &RetiredPartition,
-) -> (Vec<u64>, PinVerdict) {
-    match pins.pinned(&part.dataset, &part.partition) {
-        Some([]) => (Vec::new(), PinVerdict::NonePinned),
-        Some(pinned) => (pinned.to_vec(), PinVerdict::Pinned),
-        None => (Vec::new(), PinVerdict::UnknownRetired),
-    }
-}
-
 /// Runs the pass over `parts` (after [`check_current`]): a plan touches
-/// nothing; an apply tombstones under the partition lock and `runtime.sqlite`'s
-/// retention lock with the pins read inside it, then deletes after both.
+/// nothing; an apply tombstones under the partition lock, then deletes.
 ///
 /// # Errors
 ///
@@ -263,24 +241,14 @@ pub fn run_retired(
     root: &Path,
     parts: &[RetiredPartition],
     now_ns: i64,
-    authority: &PinAuthority,
+    _authority: &PinAuthority,
     mode: GcMode,
 ) -> Result<Vec<(RetiredPartition, RetiredGc)>, StreamError> {
     check_current(root, parts)?;
-    let pins = plan_pins(authority);
     let mut results = Vec::with_capacity(parts.len());
     for part in parts {
         let mut out = RetiredGc::default();
-        let (pinned, verdict) = match &pins {
-            PlanPins::Pins(pins) => pinned_of(pins, part),
-            PlanPins::Refused(reason) => {
-                out.skipped = Some(reason.clone());
-                results.push((part.clone(), out));
-                continue;
-            }
-        };
-        out.pins = Some(verdict);
-        let plan = match gc_retired_plan(&request(root, part, now_ns, &pinned)) {
+        let plan = match gc_retired_plan(&request(root, part, now_ns, &[])) {
             Ok(plan) => plan,
             Err(error) => {
                 out.skipped = Some(format!("lake refused: {error}"));
@@ -295,19 +263,8 @@ pub fn run_retired(
             results.push((part.clone(), out));
             continue;
         }
-        let PinAuthority::Runtime(db) = authority else {
-            out.skipped = Some("no pin authority".to_string());
-            results.push((part.clone(), out));
-            continue;
-        };
-        match apply_one(root, part, now_ns, db, &plan.collected) {
-            Ok((report, bytes, verdict)) => {
-                out.pins = Some(verdict);
-                // The plan's pinned generations were never planned; the
-                // rename's are those pinned since the plan.
-                out.retained_pinned.extend(&report.retained_pinned);
-                out.retained_pinned.sort_unstable();
-                out.retained_pinned.dedup();
+        match apply_one(root, part, now_ns, &plan.collected) {
+            Ok((report, bytes)) => {
                 out.collected = report.collected;
                 out.bytes = bytes;
                 let dir = layout::partition_dir(root, &part.dataset, &part.partition)?;
@@ -320,34 +277,19 @@ pub fn run_retired(
     Ok(results)
 }
 
-/// The apply of one partition's plan: the renames under both locks, the
-/// deletion after. Returns the finished report, the bytes removed and the
-/// authority's verdict at the rename.
+/// The apply of one partition's plan: the renames under the partition lock, the deletion
+/// after. Returns the finished report and the bytes removed.
 fn apply_one(
     root: &Path,
     part: &RetiredPartition,
     now_ns: i64,
-    db: &Path,
     planned: &[u64],
-) -> Result<(GcReport, u64, PinVerdict), String> {
-    let sweep = with_retention_lock_compatible(
-        db,
-        Duration::from_millis(stock_domain::sqlite::BUSY_TIMEOUT_MS),
-        |rows| -> Result<_, String> {
-            let pins = LakePinEvidence::from_rows(rows)
-                .and_then(|evidence| evidence.produce())
-                .map_err(|error| format!("pin authority refused: {error}"))?;
-            let (pinned, verdict) = pinned_of(&pins, part);
-            tombstone_retired_planned(&request(root, part, now_ns, &pinned), planned)
-                .map(|sweep| (sweep, verdict))
-                .map_err(|error| format!("lake refused: {error}"))
-        },
-    )
-    .map_err(|error| format!("runtime db unavailable: {error}"))??;
-    let (sweep, verdict) = sweep;
+) -> Result<(GcReport, u64), String> {
+    let sweep = tombstone_retired_planned(&request(root, part, now_ns, &[]), planned)
+        .map_err(|error| format!("lake refused: {error}"))?;
     let bytes = generation_bytes(root, part, sweep.tombstoned());
     let report = sweep
         .finish()
         .map_err(|error| format!("deletion failed: {error}"))?;
-    Ok((report, bytes, verdict))
+    Ok((report, bytes))
 }

@@ -1046,13 +1046,6 @@
       "notes": "SAME_AS·상속·숨은 기본값·미해결 참조 = 0 인 완전 전개본. 구현 = rust/stock-strategy NormalizedStrategyIr (stage 7 expand_defaults 산출, stage 8~10 이 단위·판본·지문을 얹는다)."
     },
     {
-      "id": "candidate.tags",
-      "status": "IMPLEMENTED",
-      "title": "후보 태그 기록 candidate_tags.v1 (측정 입력, 결정 비참조)",
-      "source": "ARCHITECTURE.md §8 · plan/MEA.md MEA-5 · plan/STR.md STR-25",
-      "notes": "러너가 발견한 후보마다 그 종목 스크린(§3-3 등급의 생산자)이 결정한 태그와 판정 불가 태그를 한 번 기록한다 — 문서 = rust/stock-strategy candidate_tags::CandidateTagsDoc(registry = 태그→계열), 저장 = runtime.sqlite 세대 15 candidate_tag(rust/stock-domain/migrations/candidate_tags.sql, 불변·후보 기록 선행), 생산 = stock-host composition/candidate_tags.rs(표시 발행기), 소비 = stock-analysis tag_edge(측정 전용). screened_at_ns ≥ decided_at_ns 가 forward 측정의 기준 시각이다."
-    },
-    {
       "id": "runner.sector_rs",
       "status": "IMPLEMENTED",
       "title": "러너 섹터 단면 runner_sector_rs.v1 (표시 사실, 결정 비참조)",

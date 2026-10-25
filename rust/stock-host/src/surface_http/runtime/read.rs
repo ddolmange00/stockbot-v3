@@ -235,9 +235,11 @@ pub fn open_path(path: PathBuf, db: &'static str, expected: i64) -> (DbFile, Opt
 }
 
 /// The runner's stores' change markers (`read_cache::Version::runner`, FIX-1021 B1), per state
-/// directory in order: of `runtime.sqlite` the newest journal entry, tape link, no-trade record
-/// and execution event (each one step of its key), the valuation's publication, the newest
-/// position update and the lists' publication; of `execution.sqlite` the newest execution event, order update and fill; and
+/// directory in order: of `runtime.sqlite` the engine sequence, the candidate rows (their count
+/// and the sum of their versions — every rewrite moves one), the newest execution event, the
+/// newest position update, the newest day-record update and the execution cursor's commit
+/// (runtime generation 29 keeps no journal, tape, no-trade rows, valuation or lists); of
+/// `execution.sqlite` the newest execution event, order update and fill; and
 /// the modification times of the paper status files. A store that does not open marks `i64::MIN`
 /// (it appearing moves the marker); an empty table `0`.
 pub fn change_marks(state_dirs: &[PathBuf]) -> Vec<i64> {
@@ -258,13 +260,13 @@ pub fn change_marks(state_dirs: &[PathBuf]) -> Vec<i64> {
         let (_, runtime) = open_checked(dir, RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
         marks(
             runtime.as_ref(),
-            "SELECT (SELECT max(journal_seq) FROM runner_journal), \
-                    (SELECT max(rowid) FROM decision_tape_link), \
-                    (SELECT max(rowid) FROM no_trade_record), \
+            "SELECT (SELECT max(issued) FROM engine_sequence), \
+                    (SELECT count(*) FROM candidate_record), \
+                    (SELECT sum(row_version) FROM candidate_record), \
                     (SELECT max(causal_seq) FROM execution_events), \
-                    (SELECT published_at_ns FROM runtime_valuation LIMIT 1), \
                     (SELECT max(updated_at_ns) FROM position_state), \
-                    (SELECT max(published_at_ns) FROM runner_candidate_lists)",
+                    (SELECT max(updated_ns) FROM candidate_day), \
+                    (SELECT max(committed_at_ns) FROM runner_cursor)",
             7,
             &mut out,
         );

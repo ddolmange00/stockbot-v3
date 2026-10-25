@@ -41,9 +41,7 @@ use stock_domain::scenario::{
 use stock_domain::time::Pit4;
 use stock_execution::LotId;
 use stock_host::composition::scan::FamilyFact;
-use stock_host::execution::{
-    CandidateCommit, CrashPoint, PositionCommit, RunLink, RunOpening, TickCommit,
-};
+use stock_host::execution::{CandidateCommit, CrashPoint, PositionCommit, TickCommit};
 use stock_host::legacy_import::Importer;
 use stock_host::supervisor::health::{self, ChildHealth, ChildMeta, Phase, SupervisorHealth};
 use stock_host::supervisor::legacy::LegacyScan;
@@ -56,11 +54,6 @@ use stock_position::{
     EntryOpen, LadderStage, OrderId, PlannedLadder, PositionOpen, PositionState, Reservation,
     ReservationClass, Sleeve,
 };
-use stock_runtime::event::EventId;
-use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord, NoTradeRecordDraft};
-use stock_runtime::replay::ReplayMode;
-use stock_runtime::tape::{NumericObservation, StepItem, StepKind, TapeLink};
-use stock_runtime::trial::PackagePin;
 use stock_strategy::ir::RawIdentity;
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DiscoverySignal};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -138,31 +131,6 @@ fn record_of(registry: &CandidateRegistry, id: &CandidateId) -> CandidateRecordW
         .into_iter()
         .find(|record| &record.id == id)
         .unwrap()
-}
-
-fn no_trade(
-    id: &CandidateId,
-    instrument: &str,
-    at_ns: i64,
-    reason: NoTradeReason,
-    quality: Quality,
-    missing: &str,
-) -> NoTradeRecord {
-    NoTradeRecord::new(NoTradeRecordDraft {
-        candidate_id: id.clone(),
-        instrument_id: InstrumentId::new(instrument).unwrap(),
-        decided_at: pit(at_ns),
-        counterfactual: Counterfactual::Policy,
-        reasons: vec![reason],
-        evidence_refs: vec![format!("read_set:{at_ns}")],
-        data_quality: quality,
-        strategy_package: PackagePin::new("W01", "b".repeat(64), "1.0.0").unwrap(),
-        missing_condition: Some(missing.into()),
-        capital_denial: None,
-        competing_opportunity: None,
-        order_ref: None,
-    })
-    .unwrap()
 }
 
 fn position_state(instrument: &str, qty_raw: i64, avg: i64, stop: i64) -> PositionState {
@@ -243,38 +211,6 @@ fn a_lot_whose_entry_has_not_filled_is_not_held() {
             "{held}"
         );
     }
-}
-
-fn link(run_id: &str, kind: StepKind, item: &str, seq: u64, parent: Option<&str>) -> RunLink {
-    link_with(run_id, kind, item, seq, parent, Vec::new())
-}
-
-/// [`link`] carrying the named numbers the runner stamps on it.
-fn link_with(
-    run_id: &str,
-    kind: StepKind,
-    item: &str,
-    seq: u64,
-    parent: Option<&str>,
-    numbers: Vec<NumericObservation>,
-) -> RunLink {
-    let facts = if parent.is_none() {
-        vec![EventId::new(format!("fact-{item}")).unwrap()]
-    } else {
-        Vec::new()
-    };
-    RunLink {
-        run_id: run_id.into(),
-        link: TapeLink::new(
-            parent.map(str::to_string),
-            facts,
-            StepItem::new(kind, item, "c".repeat(64), ordering(seq), numbers).unwrap(),
-        ),
-    }
-}
-
-fn number(label: &str, raw: i128, scale: u8) -> NumericObservation {
-    NumericObservation::new(label, raw, scale).unwrap()
 }
 
 /// The shadow config instruments the runner maps markets from (the test
@@ -382,152 +318,12 @@ fn publish_health(world: &mut World, observed_ns: i64, runtime_running: bool) {
 /// (its scenario's distances are marked stale); US:MSFT only its last daily
 /// close. One forward outcome labels the KR refusal; the heartbeat says
 /// SHADOW.
-fn publish_display(
-    world: &mut World,
-    registry: &CandidateRegistry,
-    kr_ready: &CandidateId,
-    us_ready: &CandidateId,
-    decided: i64,
-) {
-    use stock_execution::FeeSchedule;
-    use stock_host::composition::valuation::{
-        MarkSource, NoTradeLabel, OUTCOME_GENERATOR_VERSION, Observation, ValuationSnapshot,
-        account_row, choose_mark, instrument_row, lot_row, scenario_row,
-    };
-    const SEC: i64 = 1_000_000_000;
-    const MAX_AGE: i64 = 30 * SEC;
+fn publish_display(world: &mut World) {
     let now = world.tick();
-    let at = now.unix_ns;
-    let observation = |source, raw: i64, scale: u8, as_of_ns: i64| Observation {
-        source,
-        price: Price::new(raw, scale).unwrap(),
-        as_of_ns,
-        quality: Quality::Healthy,
-    };
-    let kr_mark = choose_mark(
-        "KR:005930",
-        MarketId::Kr,
-        &[
-            observation(MarkSource::Trade, 1_020, 0, at - 2 * SEC),
-            observation(MarkSource::D1Close, 1_000, 0, at - 20 * HOUR),
-        ],
-        at,
-        MAX_AGE,
-    )
-    .unwrap();
-    let us_book = choose_mark(
-        "US:AAPL",
-        MarketId::Us,
-        &[observation(MarkSource::BookMid, 23_210, 0, at - 120 * SEC)],
-        at,
-        MAX_AGE,
-    )
-    .unwrap();
-    let us_daily = choose_mark(
-        "US:MSFT",
-        MarketId::Us,
-        &[observation(MarkSource::D1Close, 41_890, 0, at - 30 * HOUR)],
-        at,
-        MAX_AGE,
-    )
-    .unwrap();
-    let host = world.runtime();
-    let kr_fees = FeeSchedule::Kr(stock_data::cost::KrCostModel::default_2026().unwrap());
-    let mut rows = Vec::new();
-    for (key, fees) in [
-        (kr(), kr_fees.clone()),
-        (
-            us(),
-            FeeSchedule::Us(stock_data::cost::UsCostModel::default_2026().unwrap()),
-        ),
-    ] {
-        let view = host.capital_view(&key, now).unwrap();
-        let mut figures = Vec::new();
-        for lot in host.open_lots(&key).unwrap() {
-            let mark = (lot.instrument_id.as_str() == "KR:005930").then_some(&kr_mark);
-            let (row, lot_figures) = lot_row(
-                &lot,
-                key.account_id(),
-                key.market(),
-                view.scale,
-                &fees,
-                Some(money(1_500)),
-                mark,
-                at,
-            );
-            rows.push(row);
-            figures.push((lot_figures, mark.is_some_and(|m| m.stale)));
-        }
-        rows.push(account_row(&view, &figures, at));
-    }
-    for (id, market, mark) in [
-        (kr_ready, MarketId::Kr, &kr_mark),
-        (us_ready, MarketId::Us, &us_book),
-    ] {
-        let record = record_of(registry, id);
-        rows.push(scenario_row(
-            id.as_str(),
-            id.instrument_id(),
-            market,
-            record.scenario.as_ref().unwrap(),
-            Some(mark),
-            at,
-        ));
-    }
-    let bar = |day: i64, open: i64, high: i64, low: i64, close: i64| {
-        stock_data::bar::Bar::new(
-            BASE_NS - day * DAY,
-            price(open),
-            price(high),
-            price(low),
-            price(close),
-            1_000,
-        )
-        .unwrap()
-    };
-    rows.push(instrument_row(
-        "KR:005930",
-        MarketId::Kr,
-        &[
-            bar(3, 990, 1_050, 980, 1_000),
-            bar(2, 1_000, 1_080, 995, 1_060),
-            bar(1, 1_060, 1_070, 960, 1_000),
-        ],
-        Some(&kr_mark),
-        at,
-    ));
-    rows.push(instrument_row(
-        "US:AAPL",
-        MarketId::Us,
-        &[],
-        Some(&us_book),
-        at,
-    ));
-    host.publish_valuation(&ValuationSnapshot {
-        published_at_ns: at,
-        marks: vec![kr_mark, us_book, us_daily],
-        rows,
-        unplaced: Vec::new(),
-        refusals: Vec::new(),
-    })
-    .unwrap();
-    host.write_runtime_heartbeat(4101, 7, ExecutionMode::Shadow, now)
+    world
+        .runtime()
+        .write_runtime_heartbeat(4101, 7, ExecutionMode::Shadow, now)
         .unwrap();
-    let written = host
-        .record_no_trade_outcomes(&[NoTradeLabel {
-            candidate_id: kr_ready.as_str().to_owned(),
-            decided_at_ns: decided,
-            generator_version: OUTCOME_GENERATOR_VERSION.to_owned(),
-            labeled_at_ns: at,
-            outcome: stock_runtime::no_trade::ForwardOutcome::new(
-                decided + HOUR,
-                20_000,
-                "no_trade_forward_d1.v1 outcome=WIN fill=2023-11-16 exit=2023-11-17@1150 sessions=2 horizon=10 basis=GROSS_NO_FEES",
-            )
-            .unwrap(),
-        }])
-        .unwrap();
-    assert_eq!(written, 1);
 }
 
 /// The state both markets' goldens read.
@@ -636,101 +432,7 @@ fn fixture() -> Fixture {
         at: pit(at),
     };
     let decided = t0 + 3 * HOUR;
-    let mut seq = world.runtime().runner_state().unwrap().issued_seq;
-    let entry_item = format!("{}@{decided}", kr_ready.as_str());
-    let root_id = format!("CANDIDATE_TRANSITION:{entry_item}");
-    seq += 1;
-    let root = link(
-        "run-kr-1",
-        StepKind::CandidateTransition,
-        &entry_item,
-        seq,
-        None,
-    );
-    seq += 1;
-    let child = link(
-        "run-kr-1",
-        StepKind::ScenarioRevision,
-        &format!("scn-kr-1@1@{decided}"),
-        seq,
-        Some(&root_id),
-    );
-    // Under the scenario link: the entry the KR position's pin names
-    // (`dec-W01`), its capital decision with the sizing numbers
-    // `composition/plan.rs` stamps — an axis not ready and two inputs
-    // unobserved among them — its order, and a PM decision of the lot.
-    let scenario_id = format!("SCENARIO_REVISION:scn-kr-1@1@{decided}");
-    let capital_item = format!("capital:{}@{decided}", kr_ready.as_str());
-    seq += 1;
-    let entry = link(
-        "run-kr-1",
-        StepKind::EntryPmIntent,
-        "dec-W01",
-        seq,
-        Some(&scenario_id),
-    );
-    seq += 1;
-    let capital = link_with(
-        "run-kr-1",
-        StepKind::CapitalDecision,
-        &capital_item,
-        seq,
-        Some("ENTRY_PM_INTENT:dec-W01"),
-        vec![
-            number("qty", 30, 0),
-            number("limit", 1_050, 0),
-            number("requested", 31_500, 0),
-            number("granted", 31_500, 0),
-            number("budget_1r", 75_000, 0),
-            number("final_mult", 1_080_000, 6),
-            number("vol_mult", 1_200_000, 6),
-            number("regime_mult", 900_000, 6),
-            number("overheat_mult_not_ready", 1, 0),
-            number("adv_cap_qty", 4_200, 0),
-            number("spread_unobserved", 1, 0),
-            number("vi_unobserved", 1, 0),
-            // The axes' inputs and the starter's supports (the runner of
-            // 2026-10-05): vol 10 % gives vol_mult 1.2, sideways 0.9.
-            number("realized_vol_annual_pct", 100_000, 4),
-            number("regime_sideways", 1, 0),
-            number("macro_mult", 1_000_000, 6),
-            number("designation_unobserved", 1, 0),
-            number("supports_below", 0, 0),
-            number("supports_absent_no_key_levels", 1, 0),
-        ],
-    );
-    seq += 1;
-    let order = link_with(
-        "run-kr-1",
-        StepKind::OrderIntent,
-        "i-kr-1",
-        seq,
-        Some(&format!("CAPITAL_DECISION:{capital_item}")),
-        vec![
-            number("qty", 30, 0),
-            number("limit", 1_050, 0),
-            number("fee_budget", 320, 0),
-        ],
-    );
-    seq += 1;
-    let pm = link_with(
-        "run-kr-1",
-        StepKind::EntryPmIntent,
-        &format!("pm:lot-kr-1:RAISE_STOP:{}", decided + 1),
-        seq,
-        Some(&scenario_id),
-        vec![number("stop", 69_500, 0)],
-    );
-    // A later revision of the candidate's scenario: in the candidate's tree,
-    // not in the position's (the entry was judged against revision 1).
-    seq += 1;
-    let revision = link(
-        "run-kr-1",
-        StepKind::ScenarioRevision,
-        &format!("scn-kr-1@2@{}", decided + 2),
-        seq,
-        Some(&root_id),
-    );
+    let seq = world.runtime().runner_state().unwrap().issued_seq;
     let kr_position = format!("{ACCOUNT_KR}:lot-kr-1");
     // The lots' management memory: KR at its entry's stage, X 960 over H 950 (cushion 10), the
     // zone machine watching the resistance band over the price (TRADING-PIPELINE §12-1); US past
@@ -763,39 +465,14 @@ fn fixture() -> Fixture {
     let tick = TickCommit {
         tick_seq: 0,
         issued_seq: seq,
-        journal: vec![json!({"tick": 1, "source": "fixture"})],
-        truth_checkpoint: None, // Explicit display fixture without a common-truth feed delta.
+        day: Default::default(),
+        execution_cursor: None,
         candidates,
         families: vec![
             family("KR:005930", Family::F02BreakoutContinuation, t0 + HOUR),
             family("US:AAPL", Family::F04PullbackContinuation, t0 + HOUR + 40),
         ],
-        no_trades: vec![
-            no_trade(
-                &kr_ready,
-                "KR:005930",
-                decided,
-                NoTradeReason::EntryNotTriggered,
-                Quality::Healthy,
-                "can_trigger",
-            ),
-            no_trade(
-                &us_ready,
-                "US:AAPL",
-                decided + 40,
-                NoTradeReason::DataNotReady,
-                Quality::Stale,
-                "OHLCV.D1",
-            ),
-        ],
         allocations: Vec::new(),
-        runs: vec![RunOpening {
-            run_id: "run-kr-1".into(),
-            account_id: ACCOUNT_KR.into(),
-            replay_mode: ReplayMode::Shadow,
-            release_identity: "a".repeat(64),
-        }],
-        links: vec![root, child, entry, capital, order, pm, revision],
         positions: vec![
             PositionCommit {
                 position_id: kr_position.clone(),
@@ -830,7 +507,7 @@ fn fixture() -> Fixture {
         .runtime()
         .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
         .unwrap();
-    publish_display(&mut world, &registry, &kr_ready, &us_ready, decided);
+    publish_display(&mut world);
     publish_health(&mut world, BASE_NS, true);
 
     let repo = legacy_repo::LegacyRepo::full("runtime-names");
@@ -1299,29 +976,23 @@ fn the_reader_never_blocks_the_runtime_writer() {
     assert_eq!(file.status.code(), "OK");
     let conn = conn.unwrap();
     let tx = conn.unchecked_transaction().unwrap();
-    let before: i64 = tx
-        .query_row("SELECT count(*) FROM runner_journal", [], |r| r.get(0))
-        .unwrap();
+    let issued = "SELECT coalesce(max(issued), 0) FROM engine_sequence";
+    let before: i64 = tx.query_row(issued, [], |r| r.get(0)).unwrap();
     let now = fx.world.tick();
-    let issued = fx.world.runtime().runner_state().unwrap().issued_seq;
+    let stored = fx.world.runtime().runner_state().unwrap().issued_seq;
     let tick = TickCommit {
         tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
-        issued_seq: issued,
-        journal: vec![json!({"tick": 2})],
+        issued_seq: stored + 1,
         ..TickCommit::default()
     };
     fx.world
         .runtime()
         .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
         .expect("the writer commits while the reader's transaction is open");
-    let during: i64 = tx
-        .query_row("SELECT count(*) FROM runner_journal", [], |r| r.get(0))
-        .unwrap();
+    let during: i64 = tx.query_row(issued, [], |r| r.get(0)).unwrap();
     assert_eq!(during, before, "the reader keeps its snapshot");
     drop(tx);
-    let after: i64 = conn
-        .query_row("SELECT count(*) FROM runner_journal", [], |r| r.get(0))
-        .unwrap();
+    let after: i64 = conn.query_row(issued, [], |r| r.get(0)).unwrap();
     assert_eq!(after, before + 1);
     assert!(
         conn.execute("DELETE FROM engine_sequence", []).is_err(),

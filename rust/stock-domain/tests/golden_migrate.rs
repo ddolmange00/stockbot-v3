@@ -277,6 +277,17 @@ fn lifecycle_objects(conn: &Connection) -> i64 {
     lifecycle_objects_of(conn, None)
 }
 
+/// Whether `table` is gone from the file (`sqlite_master` names no table of it).
+fn absent(conn: &Connection, table: &str) -> bool {
+    conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [table],
+        |row| row.get::<_, i64>(0),
+    )
+    .expect("master")
+        == 0
+}
+
 // ---------------------------------------------------------------------------
 // ① happy path
 // ---------------------------------------------------------------------------
@@ -1022,7 +1033,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (24, 25),
             (25, 26),
             (26, 27),
-            (27, sqlite::RUNTIME_SCHEMA_VERSION)
+            (27, 28),
+            (28, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1380,7 +1392,6 @@ fn runtime_generation_8_to_9_carries_every_row() {
         usize::try_from(lifecycle_objects_of(&conn, Some("trigger"))).expect("count"),
         generation_9.matches("CREATE TRIGGER").count()
     );
-    let installed = lifecycle_objects(&conn);
     assert_eq!(
         migrate::migrate(&mut conn, DbKind::Runtime, 9, 9)
             .expect("a generation-9 file asked for generation 9")
@@ -1390,8 +1401,9 @@ fn runtime_generation_8_to_9_carries_every_row() {
 
     // The migrated file opens as the writer's own, and opens again: the DDL
     // every open applies adds nothing to a file that already has it. Opening at
-    // the current generation migrates it on: generation 25 adds one trigger on
-    // `candidate_record` (the scenario history's append, the rule replaced).
+    // the current generation migrates it on: generation 29 drops the journal, the
+    // tapes, the no-trade rows and the research evidence (FIX-1025 B7) and keeps
+    // the five lifecycle tables a restart reads.
     drop(conn);
     for _ in 0..2 {
         let db = sqlite::open_with_wal(
@@ -1403,8 +1415,8 @@ fn runtime_generation_8_to_9_carries_every_row() {
         )
         .expect("the migrated file opens");
         db.read(|conn| {
-            assert_eq!(lifecycle_objects(conn), installed + 1);
-            assert_eq!(count(conn, "trial_registry"), 1);
+            assert_eq!(lifecycle_objects_of(conn, Some("table")), 5);
+            assert!(absent(conn, "runner_journal") && absent(conn, "trial_registry"));
             Ok(())
         })
         .expect("readable");
@@ -1499,7 +1511,10 @@ fn runtime_generation_9_to_10_carries_every_row() {
     )
     .expect("the migrated file opens");
     db.read(|conn| {
-        assert_eq!(count(conn, "runtime_mark"), 0);
+        assert!(
+            absent(conn, "runtime_mark"),
+            "generation 29 drops the display valuation"
+        );
         Ok(())
     })
     .expect("readable");
@@ -2174,7 +2189,9 @@ fn runtime_generation_16_to_17_adds_the_runner_display_facts_empty() {
 /// the management holds, 20 only the NAV history).
 #[test]
 fn a_generation_17_file_from_before_the_session_floor_gains_it_on_open() {
-    let before = sqlite::RUNTIME_DDL
+    // Generation 28's DDL (the frozen copy): generation 29 dropped files the 17 → 18 step's
+    // trigger still names.
+    let before = RUNTIME_DDL_28
         .split_once("-- The X-1 floor the runner set for a session")
         .expect("the session floor closes the generation-17 DDL")
         .0;
@@ -3393,13 +3410,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (24, 25),
             (25, 26),
             (26, 27),
-            (27, sqlite::RUNTIME_SCHEMA_VERSION)
+            (27, 28),
+            (28, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 23],
+        vec![5; 24],
         "nothing is published until the whole path commits"
     );
 
@@ -3424,20 +3442,26 @@ fn common_truth_migration_preserves_the_journal_and_invents_no_observations() {
     )
     .unwrap();
     assert!(columns(&conn, "truth_checkpoint_header").is_empty());
-    migrate::migrate(
-        &mut conn,
-        DbKind::Runtime,
-        11,
-        sqlite::RUNTIME_SCHEMA_VERSION,
-    )
-    .unwrap();
-    assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
+    migrate::migrate(&mut conn, DbKind::Runtime, 11, 28).unwrap();
     assert_eq!(count(&conn, "truth_checkpoint_header"), 0);
     assert_eq!(count(&conn, "truth_checkpoint_lane"), 0);
     let recorded: String = conn
         .query_row("SELECT recorded_json FROM runner_journal", [], |r| r.get(0))
         .unwrap();
     assert_eq!(recorded, "{\"legacy\":true}");
+    // Generation 29 drops the checkpoint and the journal together (FIX-1025 B7): a journal
+    // with no carry leaves no execution cursor behind.
+    migrate::migrate(
+        &mut conn,
+        DbKind::Runtime,
+        28,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+    )
+    .unwrap();
+    assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
+    assert!(absent(&conn, "truth_checkpoint_header") && absent(&conn, "truth_checkpoint_lane"));
+    assert!(absent(&conn, "runner_journal"));
+    assert_eq!(count(&conn, "runner_cursor"), 0);
     assert_eq!(count(&conn, "open_positions"), 1);
 }
 
@@ -3482,7 +3506,7 @@ fn runtime_generation_17_to_18_adds_the_research_attempts_empty() {
         "the trials are carried"
     );
     // Idempotent: the DDL again changes nothing.
-    conn.execute_batch(sqlite::RESEARCH_ATTEMPT_DDL)
+    conn.execute_batch(include_str!("../migrations/frozen/research_attempt_18.sql"))
         .expect("the generation-18 DDL re-runs");
     assert!(dump(&conn, "research_attempt").is_empty());
 }
@@ -3937,8 +3961,10 @@ fn runtime_generation_27_to_28_adds_the_candidate_lists_empty() {
         positions,
         "the positions are carried"
     );
-    conn.execute_batch(sqlite::RUNNER_CANDIDATE_LISTS_DDL)
-        .expect("the generation-28 DDL re-runs");
+    conn.execute_batch(include_str!(
+        "../migrations/frozen/runner_candidate_lists_28.sql"
+    ))
+    .expect("the generation-28 DDL re-runs");
 
     let list = |candidate: &str, list: &str, entry: &str, basis: &str| {
         let doc = format!(
@@ -4062,8 +4088,9 @@ fn a_generation_21_file_reaches_the_current_generation_in_one_migration() {
         (21, sqlite::RUNTIME_SCHEMA_VERSION, steps)
     );
     assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
-    assert_eq!(count(&conn, "runner_candidate_lists"), 0);
-    assert_eq!(count(&conn, "runner_candidate_list_events"), 0);
+    // The lists generation 28 added went at 29 (FIX-1025 B7).
+    assert!(absent(&conn, "runner_candidate_lists"));
+    assert!(absent(&conn, "runner_candidate_list_events"));
     assert_eq!(dump(&conn, "open_positions"), positions);
     let violation = {
         let mut stmt = conn.prepare("PRAGMA foreign_key_check").expect("check");
@@ -4100,14 +4127,6 @@ const RUNTIME_RETIRED_29: [&str; 21] = [
     "repro_capsules",
     "trial_lake_pin",
     "trial_registry",
-];
-
-/// The day's records generation 29 adds (`migrations/day_records.sql`).
-const DAY_RECORD_TABLES: [&str; 4] = [
-    "candidate_day",
-    "candidate_day_names",
-    "lot_note",
-    "account_day",
 ];
 
 /// Every schema object but SQLite's own, by (type, name): its table and its `CREATE` text.
@@ -4151,36 +4170,64 @@ fn identifiers(sql: &str) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// FIX-1025 B7, staged: a fresh generation-28 file moved by the 28 → 29 step has exactly the
-/// objects — and the `CREATE` text of each — a file built from `RUNTIME_DDL_29` has, and every
-/// object both generations keep has the text it had at 28: the staged `migrations/next/` files
-/// are cuts of their live files, not rewrites.
+/// `RUNTIME_DDL` as generation 28 had it: the live files of 2026-10-25 before generation 29,
+/// concatenated in that release's order (`tests/fixtures/runtime_ddl_28.sql`).
+const RUNTIME_DDL_28: &str = include_str!("fixtures/runtime_ddl_28.sql");
+
+/// The tables generation 29 adds: the day's records, the runner's cursor, the broker's
+/// restatements (FIX-1025 A4/A9/A10) and the held versions (C6(c)).
+const NEW_TABLES_29: [&str; 7] = [
+    "candidate_day",
+    "candidate_day_names",
+    "lot_note",
+    "account_day",
+    "runner_cursor",
+    "execution_restatements",
+    "deployment_held",
+];
+
+/// The one table generation 29 rebuilds: the accounts gain the broker's restatement term
+/// (`migrations/steps/runtime_restated_28_to_29.sql`).
+const REBUILT_TABLES_29: [&str; 1] = ["execution_accounts"];
+
+/// FIX-1025 B7: a fresh generation-28 file moved by the 28 → 29 step has exactly the objects —
+/// and the `CREATE` text of each — a file built from `RUNTIME_DDL` has, and every object both
+/// generations keep has the text it had at 28: the kept files are cuts of their generation-28
+/// files, not rewrites.
 #[test]
-fn runtime_generation_29_staged_is_generation_28_without_the_retired_tables_plus_the_day_records() {
+fn runtime_generation_29_is_generation_28_without_the_retired_tables_plus_the_day_records() {
     let at_28 = Scratch::new("runtime-28-fresh");
-    let mut conn = fresh_file(&at_28, sqlite::RUNTIME_DDL, 28);
+    let mut conn = fresh_file(&at_28, RUNTIME_DDL_28, 28);
     let before = schema_objects(&conn);
     let report = migrate::apply_plan(&mut conn, &[&migrate::RUNTIME_28_TO_29], 28, 29)
         .expect("generation 28 migrates");
-    assert_eq!((report.from, report.to, report.steps_applied), (28, 29, 2));
+    assert_eq!((report.from, report.to, report.steps_applied), (28, 29, 7));
     let migrated = schema_objects(&conn);
 
     let at_29 = Scratch::new("runtime-29-fresh");
-    let fresh = schema_objects(&fresh_file(&at_29, sqlite::RUNTIME_DDL_29, 29));
+    let fresh = schema_objects(&fresh_file(&at_29, sqlite::RUNTIME_DDL, 29));
     assert_eq!(migrated, fresh, "the step lands the generation-29 schema");
 
     for ((kind, name), (table, sql)) in &fresh {
-        if DAY_RECORD_TABLES.contains(&table.as_str()) {
+        if NEW_TABLES_29.contains(&table.as_str()) {
             assert!(
                 !before.contains_key(&(kind.clone(), name.clone())),
                 "{name} is new"
             );
             continue;
         }
+        let at_28 = before
+            .get(&(kind.clone(), name.clone()))
+            .map(|(_, sql)| sql);
+        if REBUILT_TABLES_29.contains(&table.as_str()) {
+            assert!(
+                at_28.is_some_and(|old| old != sql),
+                "{kind} {name} is rebuilt"
+            );
+            continue;
+        }
         assert_eq!(
-            before
-                .get(&(kind.clone(), name.clone()))
-                .map(|(_, sql)| sql),
+            at_28,
             Some(sql),
             "{kind} {name} is generation 28's, byte for byte"
         );
@@ -4228,17 +4275,21 @@ fn runtime_generation_29_staged_is_generation_28_without_the_retired_tables_plus
     }
 }
 
-/// FIX-1025 B7, staged: a file that came up every step from generation 1 and holds rows in
-/// retired and kept tables moves 28 → 29 in one transaction: the retired tables are gone with
-/// their rows, every kept row is as it was, the day's records are there and empty, the foreign
-/// keys are whole, and the generation-29 open's DDL creates nothing the step left out.
+/// FIX-1025 B7: a file that came up every step from generation 1 and holds rows in retired and
+/// kept tables moves 28 → 29 in one transaction: the retired tables are gone with their rows,
+/// every kept row is as it was, the day's records are there and empty, the foreign keys are
+/// whole, and the generation-29 open's DDL creates nothing the step left out.
 #[test]
-fn runtime_generation_28_to_29_staged_carries_every_kept_row() {
+fn runtime_generation_28_to_29_carries_every_kept_row() {
     let scratch = Scratch::new("runtime-28-to-29");
     write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
     let mut conn = Connection::open(scratch.path()).expect("open");
-    migrate::migrate(&mut conn, DbKind::Runtime, 1, 28).expect("reach generation 28");
-    conn.execute_batch(sqlite::RUNTIME_DDL)
+    let to_28: Vec<&migrate::Migration> = migrate::RUNTIME_MIGRATIONS
+        .iter()
+        .filter(|step| step.to <= 28)
+        .collect();
+    migrate::apply_plan(&mut conn, &to_28, 1, 28).expect("reach generation 28");
+    conn.execute_batch(RUNTIME_DDL_28)
         .expect("the generation-28 open's DDL");
     conn.execute_batch(&format!(
         "INSERT INTO runner_journal (journal_seq, recorded_at_ns, recorded_json)
@@ -4249,12 +4300,17 @@ fn runtime_generation_28_to_29_staged_carries_every_kept_row() {
            VALUES (1, 1, 1, 1, '{HASH_A}', 100, 1, 0, '{{}}', '{HASH_B}');
          INSERT INTO alerts (alert_id, fingerprint, severity, incident_id, first_seen_ns,
            last_seen_ns, count, state, evidence_json)
-           VALUES ('ALERT-1', 'fp-1', 'WARN', NULL, 100, 200, 3, 'OPEN', '{{}}');"
+           VALUES ('ALERT-1', 'fp-1', 'WARN', NULL, 100, 200, 3, 'OPEN', '{{}}');
+         INSERT INTO execution_accounts VALUES
+           ('KR-CASH', 'KR', 'KRW', 0, 10000000, 7050000, 1000000, 2000000, 50000, 80000, 100000, 7),
+           ('US-CASH', 'US', 'USD', 2, 1500000, 1500000, 0, 0, 0, 0, 0, 0);"
     ))
     .expect("rows in retired and kept tables");
     let positions = dump(&conn, "open_positions");
     let alerts = dump(&conn, "alerts");
+    let accounts = dump(&conn, "execution_accounts");
     assert!(!positions.is_empty());
+    assert_eq!(accounts.len(), 2);
 
     let report = migrate::apply_plan(&mut conn, &[&migrate::RUNTIME_28_TO_29], 28, 29)
         .expect("generation 28 migrates");
@@ -4270,7 +4326,7 @@ fn runtime_generation_28_to_29_staged_carries_every_kept_row() {
             .expect("master");
         assert_eq!(present, 0, "{table} and its triggers and indexes are gone");
     }
-    for table in DAY_RECORD_TABLES {
+    for table in NEW_TABLES_29 {
         assert_eq!(count(&conn, table), 0, "{table} starts empty");
     }
     assert_eq!(
@@ -4279,10 +4335,34 @@ fn runtime_generation_28_to_29_staged_carries_every_kept_row() {
         "the positions are carried"
     );
     assert_eq!(dump(&conn, "alerts"), alerts, "the alerts are carried");
+    // The accounts are carried verbatim, each with no restatement yet: restated_raw = 0 is the
+    // last column, the twelve before it are generation 28's.
+    let rebuilt = dump(&conn, "execution_accounts");
+    assert_eq!(
+        columns(&conn, "execution_accounts")
+            .last()
+            .map(String::as_str),
+        Some("restated_raw")
+    );
+    assert_eq!(
+        rebuilt
+            .iter()
+            .map(|row| row[..row.len() - 1].to_vec())
+            .collect::<Vec<_>>(),
+        accounts,
+        "the accounts are carried"
+    );
+    assert!(
+        rebuilt
+            .iter()
+            .all(|row| row.last() == Some(&rusqlite::types::Value::Integer(0))),
+        "nothing was restated before generation 29"
+    );
+    assert_eq!(count(&conn, "execution_restatements"), 0);
     assert!(foreign_keys_whole(&conn), "the foreign keys are whole");
 
     let before = schema_objects(&conn);
-    conn.execute_batch(sqlite::RUNTIME_DDL_29)
+    conn.execute_batch(sqlite::RUNTIME_DDL)
         .expect("the generation-29 DDL runs over the migrated file");
     assert_eq!(
         schema_objects(&conn),
@@ -4290,7 +4370,7 @@ fn runtime_generation_28_to_29_staged_carries_every_kept_row() {
         "the open's DDL creates nothing the step left out"
     );
     let fresh = Scratch::new("runtime-29-fresh-keys");
-    let fresh = schema_objects(&fresh_file(&fresh, sqlite::RUNTIME_DDL_29, 29));
+    let fresh = schema_objects(&fresh_file(&fresh, sqlite::RUNTIME_DDL, 29));
     assert_eq!(
         before.keys().collect::<Vec<_>>(),
         fresh.keys().collect::<Vec<_>>(),
@@ -4298,7 +4378,64 @@ fn runtime_generation_28_to_29_staged_carries_every_kept_row() {
     );
 }
 
-/// FIX-1025 B7, staged: execution generation 10 is generation 9 without
+/// FIX-1025 B2: the 28 → 29 step takes the runner's execution cursor from the journal's newest
+/// entry when it is the runner's carry, before the journal goes; the last tick's receipt loses
+/// the journal and tape counts and keeps the rest. A newest entry that is no carry gives no row.
+#[test]
+fn runtime_generation_28_to_29_keeps_the_execution_cursor_and_the_last_receipt() {
+    let receipt = r#"{"tick_seq":41,"replayed":false,"issued_seq":9,"journal_seqs":[7,8],"candidate_versions":{},"position_versions":{},"links_written":3,"links_already_recorded":0,"admitted":["i-1"],"already_registered":[],"cancels":[]}"#;
+    for (newest, cursor) in [
+        (
+            r#"{"record":"CARRY","rule":"r","tick_seq":41,"now":{"monotonic_ns":1,"unix_ns":1},"state":{"execution_cursor":1234}}"#,
+            Some(1234_i64),
+        ),
+        (r#"{"record":"STEP","tick_seq":41}"#, None),
+    ] {
+        let at_28 = Scratch::new("runtime-28-cursor");
+        let mut conn = fresh_file(&at_28, RUNTIME_DDL_28, 28);
+        conn.execute(
+            "INSERT INTO runner_journal (journal_seq, recorded_at_ns, recorded_json) VALUES \
+             (1, 90, '{\"record\":\"STEP\"}'), (2, 100, ?1)",
+            [newest],
+        )
+        .expect("journal");
+        conn.execute(
+            "INSERT INTO idempotency_keys (idempotency_key, scope, request_hash, outcome, \
+             created_at_ns, settled_at_ns) VALUES ('stock-host.runner.v1:last-tick', \
+             'stock-host.runner.v1', ?1, ?2, 100, 100)",
+            rusqlite::params![HASH_A, receipt],
+        )
+        .expect("receipt");
+        migrate::apply_plan(&mut conn, &[&migrate::RUNTIME_28_TO_29], 28, 29)
+            .expect("generation 28 migrates");
+        let found: Option<(i64, i64)> = conn
+            .query_row(
+                "SELECT execution_cursor, committed_at_ns FROM runner_cursor WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
+        assert_eq!(found, cursor.map(|cursor| (cursor, 100)));
+        let (hash, outcome): (String, String) = conn
+            .query_row(
+                "SELECT request_hash, outcome FROM idempotency_keys \
+                 WHERE idempotency_key = 'stock-host.runner.v1:last-tick'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("the receipt stays");
+        assert_eq!(hash, HASH_A);
+        let outcome: serde_json::Value = serde_json::from_str(&outcome).expect("json");
+        assert_eq!(
+            outcome,
+            serde_json::json!({"tick_seq":41,"replayed":false,"issued_seq":9,
+                "candidate_versions":{},"position_versions":{},"admitted":["i-1"],
+                "already_registered":[],"cancels":[]})
+        );
+    }
+}
+
+// FIX-1025 B7, staged: execution generation 10 is generation 9 without
 /// `execution_shadow_results`; every kept object keeps its generation-9 text, and a file that
 /// came up from generation 1 keeps its orders, fills, reconcile rows and receipts.
 #[test]

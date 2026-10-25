@@ -14,7 +14,7 @@
 #[path = "support/world.rs"]
 mod world;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
 use stock_domain::discovery::DiscoveryAxis;
 use stock_domain::exec_mode::ExecutionMode;
@@ -22,14 +22,13 @@ use stock_domain::execution::OrderState;
 use stock_domain::family::Family;
 use stock_domain::quality::Quality;
 use stock_domain::scenario::Horizon;
-use stock_domain::sqlite::research::Recorded;
 use stock_domain::time::Pit4;
 use stock_execution::{AccountKey, LotId, OrderEvent};
 use stock_host::composition::scan::FamilyFact;
 use stock_host::execution::{
     AllocationCommit, CancelRequest, CandidateCommit, CapitalView, CrashPoint, ExecutionPlan,
     HoldRecord, HumanResolution, HumanResolutionKind, HumanWait, KillView, ObservedOrder,
-    PositionCommit, RunLink, RunOpening, RunnerState, StoredCandidate, TickCommit, TickReceipt,
+    PositionCommit, RunnerState, StoredCandidate, TickCommit, TickReceipt,
 };
 use stock_host::human::HumanStore;
 use stock_host::service::{HostError, Request};
@@ -37,16 +36,8 @@ use stock_position::{
     AccountId as ArbitrationAccount, AllocationRecord, FillId, PlannedLadder, PositionOpen,
     PositionState, Purpose, Reservation, ReservationClass, Side, Sleeve,
 };
-use stock_runtime::event::EventId;
 use stock_runtime::human::{HumanHandoff, HumanReceipt, HumanRequest, PositionControl};
 use stock_runtime::lifecycle::{ReadyCondition, ServiceKind as K, ServiceState};
-use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord, NoTradeRecordDraft};
-use stock_runtime::replay::ReplayMode;
-use stock_runtime::tape::{
-    CapitalOpening, DecisionTape, StepItem, StepKind, TapeLink, TerminalAccounting,
-};
-use stock_runtime::trial::PackagePin;
-use stock_runtime::{ReproCapsule, TrialSpec, TrialSpecHash};
 use stock_strategy::ir::RawIdentity;
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DiscoverySignal};
 use stock_surface::{
@@ -86,48 +77,14 @@ fn number(world: &World) -> u64 {
     u64::try_from(world.now().monotonic_ns + 1).unwrap()
 }
 
-/// The run every plan of this file is recorded on.
-const EXEC_RUN: &str = "run-exec";
-
-/// The decision a plan for `intent` came from, as the tape records it on
-/// `run_id`: a candidate root reading one market fact, its scenario, the entry
-/// intent and the `ORDER_INTENT` link whose item id is the intent id — the
-/// link `commit_tick` pairs the plan with. Numbered from `*seq + 1`.
-fn decision_links(run_id: &str, intent: &str, seq: &mut u64) -> Vec<RunLink> {
-    let mut parent: Option<String> = None;
-    let mut links = Vec::new();
-    for (kind, item) in [
-        (StepKind::CandidateTransition, format!("cand-{intent}")),
-        (StepKind::ScenarioRevision, format!("scn-{intent}")),
-        (StepKind::EntryPmIntent, format!("epi-{intent}")),
-        (StepKind::OrderIntent, intent.to_string()),
-    ] {
-        *seq += 1;
-        let next = link(run_id, kind, &item, *seq, parent.as_deref());
-        parent = Some(next.link.link_id.clone());
-        links.push(next);
-    }
-    links
-}
-
-/// A tick carrying `plans`, each paired with its decision on the tape
-/// ([`decision_links`]), numbered past the engine sequence the runtime holds.
+/// A tick carrying `plans`, numbered at the engine sequence the runtime holds. No decision
+/// tape is kept (runtime generation 29): a plan is admitted by its intent and its idempotency
+/// key alone.
 fn plans(world: &mut World, plans: Vec<ExecutionPlan>) -> TickCommit {
-    let mut seq = world.runtime().runner_state().unwrap().issued_seq;
-    let mut links = Vec::new();
-    for plan in &plans {
-        if let Some(intent) = plan.intents.first() {
-            links.extend(decision_links(
-                EXEC_RUN,
-                intent.intent_id().as_str(),
-                &mut seq,
-            ));
-        }
-    }
+    let seq = world.runtime().runner_state().unwrap().issued_seq;
     TickCommit {
         issued_seq: seq,
-        runs: vec![run(EXEC_RUN)],
-        links,
+        day: Default::default(),
         plans,
         ..TickCommit::default()
     }
@@ -207,9 +164,7 @@ fn footprint(world: &World) -> Vec<String> {
         "open_orders",
         "ipc_outbox",
         "idempotency_keys",
-        "runner_journal",
         "candidate_record",
-        "decision_tape_link",
     ]
     .iter()
     .map(|table| {
@@ -674,10 +629,9 @@ fn capital_view_matches_the_reserve_arithmetic_including_live_buys() {
 
 /// `CrashPoint::BeforeCommit` leaves no row, no frame and no mark. After a
 /// commit whose answer is lost (`CrashPoint::AfterCommit`) the whole tick is
-/// durable, and the identical tick handed in again — journal entries, a new
-/// candidate, a cancel and a plan — is answered with its original receipt and
-/// writes nothing at all: no second journal entry, no second cancel, no second
-/// intent. The same number with other content, a number below the last
+/// durable, and the identical tick handed in again — a new candidate, a
+/// cancel and a plan — is answered with its original receipt and writes
+/// nothing at all: no second cancel, no second intent. The same number with other content, a number below the last
 /// recorded one and the number 0 are refused.
 #[test]
 fn a_tick_commits_whole_or_not_at_all() {
@@ -754,10 +708,6 @@ fn a_tick_commits_whole_or_not_at_all() {
     let (registry, id) = discovered(100);
     let c = buy_plan(&mut world, "i-c", "lot-c", 1, 10);
     let mut late = plans(&mut world, vec![c]);
-    late.journal = vec![
-        json!({ "tick": "late", "inputs": ["fact-1"] }),
-        json!({ "tick": "late", "step": 2 }),
-    ];
     late.candidates = vec![candidate(record_of(&registry, &id), None)];
     late.cancels = cancel("i-a").cancels;
     late.tick_seq = number(&world);
@@ -780,10 +730,6 @@ fn a_tick_commits_whole_or_not_at_all() {
         ),
         1
     );
-    assert_eq!(
-        world.count(K::Runtime, "SELECT count(*) FROM runner_journal"),
-        2
-    );
 
     // The same tick again, from the successor: its receipt, and not a row.
     world.restart_runtime();
@@ -797,17 +743,16 @@ fn a_tick_commits_whole_or_not_at_all() {
         "the original receipt"
     );
     assert_eq!(retry.cancels, vec!["i-a".to_string()]);
-    assert_eq!(retry.journal_seqs, vec![1, 2]);
     assert_eq!(retry.candidate_versions[id.as_str()], 1);
     assert_eq!(
         footprint(&world),
         unchanged,
-        "the retry wrote nothing: no journal entry, no candidate, no cancel, no intent"
+        "the retry wrote nothing: no candidate, no cancel, no intent"
     );
 
     // Another tick under that number, an older number, and no number at all.
     let mut other = late.clone();
-    other.journal.push(json!({ "tick": "late", "step": 3 }));
+    other.cancels.clear();
     refused(
         commit(&mut world, other),
         "the tick number already names another tick",
@@ -844,10 +789,6 @@ fn a_tick_commits_whole_or_not_at_all() {
         ),
         1,
         "one cancel request"
-    );
-    assert_eq!(
-        world.count(K::Runtime, "SELECT count(*) FROM runner_journal"),
-        2
     );
 }
 
@@ -1026,31 +967,6 @@ fn refusals_before_the_transaction_write_nothing_and_never_fence() {
         ))
     ));
 
-    // The tape must show the plan: no ORDER_INTENT link at all, or one on a
-    // run of another account, pairs nothing.
-    refused(
-        commit(
-            &mut world,
-            TickCommit {
-                plans: vec![stale_truth.clone()],
-                ..TickCommit::default()
-            },
-        ),
-        "an execution plan has no ORDER_INTENT link on its account's decision tape",
-    );
-    let mut foreign = plans(&mut world, vec![stale_truth.clone()]);
-    for entry in &mut foreign.links {
-        entry.run_id = "run-us".into();
-    }
-    foreign.runs = vec![RunOpening {
-        account_id: ACCOUNT_US.into(),
-        ..run("run-us")
-    }];
-    refused(
-        commit(&mut world, foreign),
-        "an execution plan has no ORDER_INTENT link on its account's decision tape",
-    );
-
     let tight = stock_host::clock_sync::ClockSyncPolicy {
         max_age_ns: 1,
         ..clock_policy()
@@ -1066,10 +982,6 @@ fn refusals_before_the_transaction_write_nothing_and_never_fence() {
     assert!(view(&mut world).clock_blocks_new_risk);
 
     assert_eq!(footprint(&world)[..6], before[..6], "no row, no frame");
-    assert_eq!(
-        world.count(K::Runtime, "SELECT count(*) FROM decision_tape_link"),
-        0
-    );
     assert!(!world.runtime().snapshot().fenced);
 
     let now = world.now();
@@ -1079,18 +991,8 @@ fn refusals_before_the_transaction_write_nothing_and_never_fence() {
     let receipt = submit_tick(&mut world, vec![stale_truth]).unwrap();
     assert_eq!(receipt.admitted, vec!["i-1".to_string()]);
 
-    // A link an earlier tick recorded pairs a plan of a later one.
-    let mut seq = world.runtime().runner_state().unwrap().issued_seq;
-    let early = decision_links(EXEC_RUN, "i-2", &mut seq);
-    commit(
-        &mut world,
-        TickCommit {
-            issued_seq: seq,
-            links: early,
-            ..TickCommit::default()
-        },
-    )
-    .unwrap();
+    // A plan is admitted by its intent and its idempotency key alone (FIX-1025 D11): no
+    // decision tape pairs it.
     let later = buy_plan(&mut world, "i-2", "lot-2", 1, 20);
     let receipt = commit(
         &mut world,
@@ -2113,182 +2015,6 @@ fn the_runner_states_recovery_and_a_restart_forgets_it() {
     assert!(state_recovered_missing(&mut world));
 }
 
-// ── H6: research evidence through the runtime writer ────────────────────────
-
-const LAKE_PIN_EVIDENCE: &str =
-    include_str!("../../stock-runtime/tests/fixtures/lake_pin_evidence.json");
-
-fn trial() -> TrialSpec {
-    let fixture: Value = serde_json::from_str(LAKE_PIN_EVIDENCE).unwrap();
-    serde_json::from_value(fixture["trials"][0].clone()).unwrap()
-}
-
-fn capsule(spec: &TrialSpec) -> ReproCapsule {
-    capsule_on_tape(spec, 'd')
-}
-
-/// The capsule of `spec` whose decision tape hash is `tape` repeated.
-fn capsule_on_tape(spec: &TrialSpec, tape: char) -> ReproCapsule {
-    let fixture: Value = serde_json::from_str(LAKE_PIN_EVIDENCE).unwrap();
-    let trial = fixture["trials"][0].clone();
-    serde_json::from_value(json!({
-        "release_bundle_id": "release-1",
-        "trial_spec_hash": TrialSpecHash::derive(spec).as_str(),
-        "package_set_hash": "b".repeat(64),
-        "config_hash": "c".repeat(64),
-        "dataset_generation_ids": trial["data_generations"],
-        "dataset_restores": [],
-        "input_snapshot": "FIXED",
-        "universe_snapshot_id": trial["universe_snapshot"],
-        "calendar_revision": trial["calendar_revision"],
-        "corporate_action_revision": trial["corporate_action_revision"],
-        "fill_model_version": "fill-1",
-        "cost_model_version": trial["cost_model_version"],
-        "seed": 42,
-        "rng_algorithm_version": "chacha20.v1",
-        "stream_partition_version": "stream.v1",
-        "replay_mode": "SHADOW_REPLAY",
-        "decision_tape_hash": tape.to_string().repeat(64),
-        "terminal_accounting_hash": "e".repeat(64),
-    }))
-    .unwrap()
-}
-
-/// A trial and its capsule register on the runtime's own writer, idempotently —
-/// a retry later repeats the registration instant and is a no-op; execd has no
-/// research tables and is refused by name. What the stored rows refuse — the
-/// same hash under another instant, a capsule whose trial was never
-/// registered — is a contract refusal that writes nothing and leaves the
-/// writer unfenced.
-#[test]
-fn research_evidence_registers_through_the_runtime_writer() {
-    let mut world = World::new();
-    let spec = trial();
-    let now = world.tick();
-    let recorded_at = now.unix_ns;
-    assert!(matches!(
-        world.execd().record_trial(&spec, recorded_at, now),
-        Err(HostError::Contract(
-            "research evidence is owned by the runtime writer"
-        ))
-    ));
-    assert_eq!(
-        world
-            .runtime()
-            .record_trial(&spec, recorded_at, now)
-            .unwrap(),
-        Recorded::Inserted
-    );
-    let now = world.tick();
-    assert_eq!(
-        world
-            .runtime()
-            .record_trial(&spec, recorded_at, now)
-            .unwrap(),
-        Recorded::AlreadyRecorded,
-        "a retry at a later instant repeats the first registration's instant"
-    );
-    assert_eq!(
-        world
-            .runtime()
-            .record_capsule(&capsule(&spec), recorded_at, now)
-            .unwrap(),
-        Recorded::Inserted
-    );
-    assert_eq!(
-        world.count(K::Runtime, "SELECT count(*) FROM trial_registry"),
-        1
-    );
-    assert_eq!(
-        world.count(K::Runtime, "SELECT count(*) FROM repro_capsules"),
-        1
-    );
-    let now = world.tick();
-    assert!(
-        matches!(
-            world.runtime().record_trial(&spec, now.unix_ns, now),
-            Err(HostError::Contract(
-                "this hash already records a different specification"
-            ))
-        ),
-        "the same hash under another instant is another specification"
-    );
-    assert_eq!(
-        world.count(K::Runtime, "SELECT count(*) FROM trial_registry"),
-        1
-    );
-    assert!(!world.runtime().snapshot().fenced);
-
-    let mut orphan = World::new();
-    let now = orphan.tick();
-    assert!(matches!(
-        orphan
-            .runtime()
-            .record_capsule(&capsule(&spec), now.unix_ns, now),
-        Err(HostError::Contract(
-            "a capsule needs its trial registered first"
-        ))
-    ));
-    assert_eq!(
-        orphan.count(K::Runtime, "SELECT count(*) FROM repro_capsules"),
-        0
-    );
-    assert!(!orphan.runtime().snapshot().fenced);
-}
-
-/// S2-3: the research writer is the trading writer, and a registration it
-/// refuses must not stop trading. After a conflicting trial and a conflicting
-/// capsule the same runtime still commits a tick with a protective exit.
-#[test]
-fn a_refused_research_registration_leaves_the_trading_writer_working() {
-    let mut world = World::new();
-    world.initialize(&kr());
-    let mut entry = ScriptAdapter::filling("F-IN");
-    world.buy("W01", "i-open", "lot-1", 10, &mut entry, 10);
-
-    let spec = trial();
-    let now = world.tick();
-    let recorded_at = now.unix_ns;
-    world
-        .runtime()
-        .record_trial(&spec, recorded_at, now)
-        .unwrap();
-    world
-        .runtime()
-        .record_capsule(&capsule(&spec), recorded_at, now)
-        .unwrap();
-    let now = world.tick();
-    assert!(matches!(
-        world.runtime().record_trial(&spec, now.unix_ns, now),
-        Err(HostError::Contract(
-            "this hash already records a different specification"
-        ))
-    ));
-    assert!(matches!(
-        world
-            .runtime()
-            .record_capsule(&capsule_on_tape(&spec, 'f'), recorded_at, now),
-        Err(HostError::Contract(
-            "this trial and replay mode already record a different capsule"
-        ))
-    ));
-    assert!(!world.runtime().snapshot().fenced);
-
-    let held = world.local_qty();
-    let orders = world.mirror();
-    world.reconcile(ACCOUNT_KR, held, orders);
-    let protect = sell_plan(
-        &mut world,
-        "i-protect",
-        "lot-1",
-        10,
-        Purpose::ProtectiveExit,
-        20,
-    );
-    let receipt = submit_tick(&mut world, vec![protect]).unwrap();
-    assert_eq!(receipt.admitted, vec!["i-protect".to_string()]);
-}
-
 // ── H2: the generation-9 rows of a tick ─────────────────────────────────────
 
 /// A Pit4 whose four clocks are one instant.
@@ -2333,24 +2059,6 @@ fn candidate(record: CandidateRecordWire, expected: Option<u64>) -> CandidateCom
 }
 
 /// A POLICY refusal of `id` at `at_ns` for `reason`.
-fn no_trade(id: &CandidateId, at_ns: i64, reason: NoTradeReason) -> NoTradeRecord {
-    NoTradeRecord::new(NoTradeRecordDraft {
-        candidate_id: id.clone(),
-        instrument_id: instrument(),
-        decided_at: pit(at_ns),
-        counterfactual: Counterfactual::Policy,
-        reasons: vec![reason],
-        evidence_refs: vec![format!("read_set:{at_ns}")],
-        data_quality: Quality::Healthy,
-        strategy_package: PackagePin::new("W01", "b".repeat(64), "1.0.0").unwrap(),
-        missing_condition: Some("can_trigger".into()),
-        capital_denial: None,
-        competing_opportunity: None,
-        order_ref: None,
-    })
-    .unwrap()
-}
-
 /// A 100-share lot at 10 000 with its stop at 9 500, pinned to `strategy`.
 fn position_state(strategy: &str) -> PositionState {
     PositionState::open(PositionOpen {
@@ -2404,69 +2112,14 @@ fn allocation(allocation_id: &str, digest: char, at_ns: i64) -> AllocationCommit
     }
 }
 
-fn run(run_id: &str) -> RunOpening {
-    RunOpening {
-        run_id: run_id.into(),
-        account_id: ACCOUNT_KR.into(),
-        replay_mode: ReplayMode::Shadow,
-        release_identity: "a".repeat(64),
-    }
-}
-
-/// A link of `run_id` naming `item` as a `kind`, at engine sequence `seq`. A
-/// root reads one market fact; a child reads none of its own.
-fn link(run_id: &str, kind: StepKind, item: &str, seq: u64, parent: Option<&str>) -> RunLink {
-    let facts = if parent.is_none() {
-        vec![EventId::new(format!("fact-{item}")).unwrap()]
-    } else {
-        Vec::new()
-    };
-    RunLink {
-        run_id: run_id.into(),
-        link: TapeLink::new(
-            parent.map(str::to_string),
-            facts,
-            StepItem::new(kind, item, "c".repeat(64), ordering(seq), Vec::new()).unwrap(),
-        ),
-    }
-}
-
-const ROOT: &str = "CANDIDATE_TRANSITION:cand-1";
-
-fn root(seq: u64) -> RunLink {
-    link("run-1", StepKind::CandidateTransition, "cand-1", seq, None)
-}
-
-fn scenario(seq: u64) -> RunLink {
-    link(
-        "run-1",
-        StepKind::ScenarioRevision,
-        "scn-1",
-        seq,
-        Some(ROOT),
-    )
-}
-
-fn links(issued_seq: u64, links: Vec<RunLink>) -> TickCommit {
-    TickCommit {
-        issued_seq,
-        links,
-        ..TickCommit::default()
-    }
-}
-
 /// Row counts of every generation-9 table a tick writes.
 fn lifecycle_rows(world: &World) -> Vec<(String, i64)> {
     [
         "engine_sequence",
-        "runner_journal",
+        "runner_cursor",
         "candidate_record",
         "instrument_family",
-        "no_trade_record",
-        "no_trade_reason",
         "capital_allocation",
-        "decision_run",
-        "decision_tape_link",
         "position_state",
         "manage_hold_record",
     ]
@@ -2488,12 +2141,10 @@ fn refused_cleanly(world: &mut World, tick: TickCommit, reason: &str) {
     assert!(!world.runtime().snapshot().fenced, "{reason}: not fenced");
 }
 
-/// `WAVE2_CONTRACT` §1: one sequence cursor. It never goes back; a tick that
-/// issued no number leaves it alone and carries no new link; a new link's
-/// number lies above the stored mark and at or below the tick's. A link handed
-/// in again byte for byte is a retry, and its id under other content is not.
+/// `WAVE2_CONTRACT` §1: one sequence cursor. It never goes back, and a tick that issued no
+/// number leaves it alone.
 #[test]
-fn the_engine_sequence_only_moves_forward_and_new_links_carry_numbers_the_tick_issued() {
+fn the_engine_sequence_only_moves_forward() {
     let mut world = World::new();
     let receipt = commit(&mut world, TickCommit::default()).unwrap();
     assert_eq!(receipt.issued_seq, 0);
@@ -2503,10 +2154,12 @@ fn the_engine_sequence_only_moves_forward_and_new_links_carry_numbers_the_tick_i
         "no row is the fact 'nothing issued yet'"
     );
 
-    let mut first = links(1, vec![root(1)]);
-    first.runs = vec![run("run-1")];
+    let first = TickCommit {
+        issued_seq: 1,
+        ..TickCommit::default()
+    };
     let receipt = commit(&mut world, first).unwrap();
-    assert_eq!((receipt.issued_seq, receipt.links_written), (1, 1));
+    assert_eq!(receipt.issued_seq, 1);
     assert_eq!(world.runtime().runner_state().unwrap().issued_seq, 1);
 
     refused_cleanly(
@@ -2514,357 +2167,52 @@ fn the_engine_sequence_only_moves_forward_and_new_links_carry_numbers_the_tick_i
         TickCommit::default(),
         "the engine sequence regressed",
     );
-    refused_cleanly(
-        &mut world,
-        links(1, vec![scenario(2)]),
-        "a tape link carries a sequence number this tick did not issue",
-    );
-    refused_cleanly(
-        &mut world,
-        links(5, vec![scenario(6)]),
-        "a tape link carries a sequence number this tick did not issue",
-    );
-
-    let receipt = commit(&mut world, links(3, vec![scenario(2)])).unwrap();
-    assert_eq!((receipt.issued_seq, receipt.links_written), (3, 1));
-    let receipt = commit(&mut world, links(3, vec![scenario(2)])).unwrap();
-    assert_eq!(
-        (receipt.links_written, receipt.links_already_recorded),
-        (0, 1),
-        "the same link again is a retry, not a second link"
-    );
-    let mut changed = scenario(2);
-    changed.link.market_fact_ids = vec![EventId::new("fact-other").unwrap()];
-    refused_cleanly(
-        &mut world,
-        links(3, vec![changed]),
-        "a tape link id already records another link",
-    );
-    assert_eq!(world.runtime().runner_state().unwrap().issued_seq, 3);
-    assert_eq!(
-        world.count(K::Runtime, "SELECT count(*) FROM decision_tape_link"),
-        2
-    );
-}
-
-/// A link is held to the rules the decision tape proves when it records one
-/// (`DecisionTape::push_link`) before it is written: a stored link is never
-/// removed, and a run holding a link its tape refuses could never be sealed.
-/// The order the tick lists its links in is not one of those rules — they are
-/// recorded in `OrderingKey` order.
-#[test]
-fn tape_links_are_held_to_the_tapes_own_rules_before_they_are_written() {
-    let mut world = World::new();
-    let mut opening = links(2, vec![root(1)]);
-    opening.runs = vec![run("run-1")];
-    commit(&mut world, opening).unwrap();
-
-    refused_cleanly(
-        &mut world,
-        links(
-            3,
-            vec![link(
-                "run-2",
-                StepKind::CandidateTransition,
-                "cand-2",
-                3,
-                None,
-            )],
-        ),
-        "a tape link names a run that was never opened",
-    );
-    let mut bare = link("run-1", StepKind::CandidateTransition, "cand-2", 3, None);
-    bare.link.market_fact_ids.clear();
-    refused_cleanly(
-        &mut world,
-        links(3, vec![bare]),
-        "a root tape link names no market fact",
-    );
-    let mut misspelled = scenario(3);
-    misspelled.link.link_id = "SCENARIO_REVISION:scn-x".into();
-    refused_cleanly(
-        &mut world,
-        links(3, vec![misspelled]),
-        "a tape link id must be <KIND_CODE>:<item id> of its own item",
-    );
-    refused_cleanly(
-        &mut world,
-        links(
-            3,
-            vec![link(
-                "run-1",
-                StepKind::ScenarioRevision,
-                "scn-1",
-                3,
-                Some("CANDIDATE_TRANSITION:cand-9"),
-            )],
-        ),
-        "a tape link names a parent its run never recorded",
-    );
-    // A scenario revision may not cause a candidate transition.
-    refused_cleanly(
-        &mut world,
-        links(
-            4,
-            vec![
-                scenario(3),
-                link(
-                    "run-1",
-                    StepKind::CandidateTransition,
-                    "cand-2",
-                    4,
-                    Some("SCENARIO_REVISION:scn-1"),
-                ),
-            ],
-        ),
-        "a tape link must come after its parent in StepKind order",
-    );
-    // A fill straight under the candidate skips the scenario, the intent and
-    // the order a fill's path requires.
-    refused_cleanly(
-        &mut world,
-        links(
-            3,
-            vec![link("run-1", StepKind::Fill, "fill-1", 3, Some(ROOT))],
-        ),
-        "a tape link's path is not a decision step",
-    );
-    // A second root on the scenario's key.
-    refused_cleanly(
-        &mut world,
-        links(
-            3,
-            vec![
-                scenario(3),
-                link("run-1", StepKind::CandidateTransition, "cand-2", 3, None),
-            ],
-        ),
-        "two tape links at one causal position of a run",
-    );
-    refused_cleanly(
-        &mut world,
-        links(3, vec![scenario(3), scenario(3)]),
-        "a tape link appears twice in one tick",
-    );
-    // `after` names a link recorded before it, off its own path.
-    let mut unknown = scenario(3);
-    unknown.link = unknown.link.with_after("POSITION_MUTATION:pm-9");
-    refused_cleanly(
-        &mut world,
-        links(3, vec![unknown]),
-        "a tape link follows a link its run never recorded",
-    );
-    let mut ancestor = scenario(3);
-    ancestor.link = ancestor.link.with_after(ROOT);
-    refused_cleanly(
-        &mut world,
-        links(3, vec![ancestor]),
-        "a tape link follows one of its own ancestors",
-    );
-
-    // A child listed before its new parent: recorded in key order, it commits.
-    let receipt = commit(
-        &mut world,
-        links(
-            4,
-            vec![
-                link(
-                    "run-1",
-                    StepKind::ScenarioRevision,
-                    "scn-2",
-                    4,
-                    Some("CANDIDATE_TRANSITION:cand-2"),
-                ),
-                link("run-1", StepKind::CandidateTransition, "cand-2", 3, None),
-            ],
-        ),
-    )
-    .unwrap();
-    assert_eq!(receipt.links_written, 2);
-    assert!(!world.runtime().snapshot().fenced);
-}
-
-/// Tape v2.1 `after`: a management decision follows the latest position
-/// mutation of its position, which is not on its own path. The edge is stored
-/// beside the parent, is part of the link's identity, and is read back into
-/// the tape a fresh process replays from storage before judging its next link.
-#[test]
-fn a_link_follows_its_after_link_and_a_restarted_writer_replays_the_log() {
-    let mut world = World::new();
-    let mut opening = links(
-        6,
-        vec![
-            root(1),
-            scenario(2),
-            link(
-                "run-1",
-                StepKind::EntryPmIntent,
-                "epi-1",
-                3,
-                Some("SCENARIO_REVISION:scn-1"),
-            ),
-            link(
-                "run-1",
-                StepKind::OrderIntent,
-                "oi-1",
-                4,
-                Some("ENTRY_PM_INTENT:epi-1"),
-            ),
-            link(
-                "run-1",
-                StepKind::Fill,
-                "fill-1",
-                5,
-                Some("ORDER_INTENT:oi-1"),
-            ),
-            link(
-                "run-1",
-                StepKind::PositionMutation,
-                "pm-1",
-                6,
-                Some("FILL:fill-1"),
-            ),
-        ],
-    );
-    opening.runs = vec![run("run-1")];
-    assert_eq!(commit(&mut world, opening).unwrap().links_written, 6);
-
-    let manage = || {
-        let mut manage = link(
-            "run-1",
-            StepKind::EntryPmIntent,
-            "epi-2",
-            7,
-            Some("SCENARIO_REVISION:scn-1"),
-        );
-        manage.link = manage.link.with_after("POSITION_MUTATION:pm-1");
-        manage
+    let later = TickCommit {
+        issued_seq: 3,
+        ..TickCommit::default()
     };
-    world.restart_runtime();
-    let receipt = commit(&mut world, links(7, vec![manage()])).unwrap();
-    assert_eq!(receipt.links_written, 1);
-    let after: Option<String> = world
-        .db(K::Runtime)
-        .query_row(
-            "SELECT after_link_id FROM decision_tape_link WHERE link_id='ENTRY_PM_INTENT:epi-2'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(after.as_deref(), Some("POSITION_MUTATION:pm-1"));
-
-    let mut forgotten = manage();
-    forgotten.link.after = None;
-    refused_cleanly(
-        &mut world,
-        links(7, vec![forgotten]),
-        "a tape link id already records another link",
-    );
-    let receipt = commit(&mut world, links(7, vec![manage()])).unwrap();
-    assert_eq!(
-        (receipt.links_written, receipt.links_already_recorded),
-        (0, 1)
-    );
+    commit(&mut world, later).unwrap();
+    assert_eq!(world.runtime().runner_state().unwrap().issued_seq, 3);
 }
 
-/// The run account's scale, which a seal's opening must share.
-fn account_scale(world: &World) -> u8 {
-    world
-        .db(K::Runtime)
-        .query_row(
-            "SELECT scale FROM execution_accounts WHERE account_id=?1",
-            [ACCOUNT_KR],
-            |r| r.get(0),
-        )
-        .unwrap()
-}
-
-/// H7 (`IMP-70` §10): sealing replays the run's stored log into its tape and
-/// proves `IMP-40` §8 conservation of the run account's books against the
-/// opening, with `fees = open_fee_basis` and `realized_pnl = −realized_pnl`;
-/// the two digests are the kernel's own over the same log and books. An
-/// opening the books do not balance against is refused with nothing written,
-/// and a sealed run is final and takes no link.
+/// The execution cursor (`runner_cursor`, runtime generation 29) moves only forward: a tick
+/// carries it when it moved, a restart reads it back, and a rewind is refused before any write.
 #[test]
-fn sealing_a_run_proves_conservation_and_closes_its_tape() {
+fn the_execution_cursor_is_one_row_that_only_moves_forward() {
     let mut world = World::new();
-    world.initialize(&kr());
-    let mut entry = ScriptAdapter::filling("F-IN");
-    world.buy("W01", "i-open", "lot-1", 10, &mut entry, 10);
-    let mut exit = ScriptAdapter::filling_at("F-OUT", PRICE + 100, 24);
-    world.sell("W01", "i-trim", "lot-1", 4, Purpose::Reduce, &mut exit, 20);
-    let books = world.account(ACCOUNT_KR);
-    assert!(books.realized_pnl != 0, "{books:?}");
-    assert!(books.conserved(), "{books:?}");
-
-    let mut opening_tick = links(2, vec![root(1), scenario(2)]);
-    opening_tick.runs = vec![run("run-1")];
-    commit(&mut world, opening_tick).unwrap();
-    let scale = account_scale(&world);
-    let opening = |cash: i64| CapitalOpening::new(i128::from(cash), 0, 0, scale).unwrap();
-
-    let now = world.tick();
-    assert!(matches!(
-        world.runtime().seal_run("run-9", opening(OPENING), now),
-        Err(HostError::Contract("no such decision run"))
-    ));
-    let now = world.tick();
-    assert!(matches!(
-        world.runtime().seal_run("run-1", opening(OPENING + 1), now),
-        Err(HostError::Composition(_))
-    ));
     assert_eq!(
-        world.count(K::Runtime, "SELECT count(*) FROM decision_tape_seal"),
-        0
+        world.runtime().runner_state().unwrap().execution_cursor,
+        None
     );
-    assert!(!world.runtime().snapshot().fenced);
-
-    let now = world.tick();
-    let (causal, accounting) = world
-        .runtime()
-        .seal_run("run-1", opening(OPENING), now)
-        .unwrap();
-    let mut tape = DecisionTape::from_links(vec![root(1).link, scenario(2).link]).unwrap();
-    let terminal = TerminalAccounting::new(
-        i128::from(books.cash),
-        i128::from(books.reserved),
-        i128::from(books.deployed),
-        0,
-        i128::from(books.open_fee_basis),
-        -i128::from(books.realized_pnl),
-        scale,
-    )
-    .unwrap();
-    tape.seal(terminal, &opening(OPENING)).unwrap();
+    let at = |cursor: u64| TickCommit {
+        execution_cursor: Some(cursor),
+        ..TickCommit::default()
+    };
+    commit(&mut world, at(5)).unwrap();
     assert_eq!(
-        (causal, accounting),
-        (tape.causal_hash(), terminal.accounting_hash())
+        world.runtime().runner_state().unwrap().execution_cursor,
+        Some(5)
+    );
+    commit(&mut world, at(9)).unwrap();
+    world.restart_runtime();
+    assert_eq!(
+        world.runtime().runner_state().unwrap().execution_cursor,
+        Some(9)
     );
     assert_eq!(
-        world.count(K::Runtime, "SELECT count(*) FROM decision_tape_seal"),
+        world.count(K::Runtime, "SELECT count(*) FROM runner_cursor"),
         1
     );
-
-    let now = world.tick();
-    assert!(matches!(
-        world.runtime().seal_run("run-1", opening(OPENING), now),
-        Err(HostError::Contract("the decision run is already sealed"))
-    ));
-    refused_cleanly(
-        &mut world,
-        links(
-            3,
-            vec![link(
-                "run-1",
-                StepKind::CandidateTransition,
-                "cand-2",
-                3,
-                None,
-            )],
-        ),
-        "a sealed run takes no more links",
+    let before = lifecycle_rows(&world);
+    assert!(
+        raw_commit(&mut world, at(8)).is_err(),
+        "a rewind is refused"
     );
-    assert!(world.runtime().runner_state().unwrap().open_runs.is_empty());
+    assert_eq!(lifecycle_rows(&world), before, "nothing written");
+    assert_eq!(
+        world.runtime().runner_state().unwrap().execution_cursor,
+        Some(9)
+    );
 }
 
 /// Everything a restarted runner continues from reads back exactly as it was
@@ -2885,23 +2233,16 @@ fn runner_state_round_trips_the_generation_nine_snapshot() {
     let state = position_state("W01");
     let tick = TickCommit {
         issued_seq: 2,
-        journal: vec![json!({ "tick": 1, "inputs": ["fact-1"] })],
+        execution_cursor: Some(7),
         candidates: vec![candidate(wire.clone(), None)],
         families: vec![fact.clone()],
-        no_trades: vec![no_trade(&id, 150, NoTradeReason::EntryNotTriggered)],
         allocations: vec![allocation("alloc-1", 'd', 150)],
-        runs: vec![run("run-1")],
         positions: vec![position(state.clone(), 0, None)],
         ..TickCommit::default()
     };
     let receipt = commit(&mut world, tick).unwrap();
     assert_eq!(receipt.candidate_versions[id.as_str()], 1);
     assert_eq!(receipt.position_versions[&format!("{ACCOUNT_KR}:lot-1")], 1);
-    assert_eq!(receipt.journal_seqs, vec![1]);
-    assert_eq!(
-        world.count(K::Runtime, "SELECT count(*) FROM no_trade_reason"),
-        1
-    );
 
     let snapshot = world.runtime().runner_state().unwrap();
     assert_eq!(snapshot.issued_seq, 2);
@@ -2922,9 +2263,7 @@ fn runner_state_round_trips_the_generation_nine_snapshot() {
         ),
         (0, 1)
     );
-    assert_eq!(snapshot.open_runs.len(), 1);
-    assert_eq!(snapshot.open_runs[0].replay_mode, ReplayMode::Shadow);
-    assert_eq!(snapshot.last_journal_seq, Some(1));
+    assert_eq!(snapshot.execution_cursor, Some(7));
     CandidateRegistry::restore(
         snapshot
             .candidates
@@ -2978,9 +2317,9 @@ fn envelope(
 /// Runtime generation 25 (TRADING-PIPELINE §7-3, `CandidateRegistry::revise_scenario`): a
 /// `SCENARIO_READY` candidate's scenario moves only to its next revision of the same
 /// scenario. The commit keeps refusing a rewrite of the revision it holds, a skipped
-/// revision and another scenario's — and admits revision 2, the replaced one kept in
-/// `candidate_scenario_history` (Mac n15: the commit's own history rule still refused
-/// every revision the trigger admits, so a revision was rolled back each tick).
+/// revision and another scenario's — and admits revision 2 (Mac n15: the commit's own
+/// history rule still refused every revision the trigger admits, so a revision was rolled
+/// back each tick). The replaced revision is kept nowhere since runtime generation 29.
 #[test]
 fn a_ready_candidates_scenario_moves_only_to_its_next_revision() {
     let mut world = World::new();
@@ -3026,14 +2365,6 @@ fn a_ready_candidates_scenario_moves_only_to_its_next_revision() {
     let revised = record_of(&registry, &id);
     let receipt = commit(&mut world, only(revised)).unwrap();
     assert_eq!(receipt.candidate_versions[id.as_str()], 2);
-    assert_eq!(
-        world.count(
-            K::Runtime,
-            "SELECT count(*) FROM candidate_scenario_history WHERE revision = 1"
-        ),
-        1,
-        "the replaced revision is kept"
-    );
 }
 
 /// Every rewritable row moves by compare-and-swap and only forward; every
@@ -3049,9 +2380,7 @@ fn every_generation_nine_row_is_compare_and_swapped_or_written_once() {
         TickCommit {
             candidates: vec![candidate(first.clone(), None)],
             families: vec![family(Family::F02BreakoutContinuation, 100)],
-            no_trades: vec![no_trade(&id, 150, NoTradeReason::EntryNotTriggered)],
             allocations: vec![allocation("alloc-1", 'd', 150)],
-            runs: vec![run("run-1")],
             positions: vec![position(position_state("W01"), 3, None)],
             ..TickCommit::default()
         },
@@ -3117,28 +2446,11 @@ fn every_generation_nine_row_is_compare_and_swapped_or_written_once() {
         only(&|t| t.families = vec![family(Family::F02BreakoutContinuation, -1)]),
         "a Family decision instant may not be negative",
     );
-    refused_cleanly(
-        &mut world,
-        only(&|t| t.no_trades = vec![no_trade(&id, -1, NoTradeReason::EntryNotTriggered)]),
-        "a no-trade decision instant may not be negative",
-    );
     commit(
         &mut world,
         only(&|t| t.families = vec![family(Family::F02BreakoutContinuation, 100)]),
     )
     .unwrap();
-
-    // No-trade memory: written once; the identical record is a retry.
-    commit(
-        &mut world,
-        only(&|t| t.no_trades = vec![no_trade(&id, 150, NoTradeReason::EntryNotTriggered)]),
-    )
-    .unwrap();
-    refused_cleanly(
-        &mut world,
-        only(&|t| t.no_trades = vec![no_trade(&id, 150, NoTradeReason::FamilyMismatch)]),
-        "a no-trade record conflicts with the one on record",
-    );
 
     // Allocations: one arbitration, one commit.
     commit(
@@ -3155,16 +2467,6 @@ fn every_generation_nine_row_is_compare_and_swapped_or_written_once() {
         &mut world,
         only(&|t| t.allocations = vec![allocation("alloc-1", 'e', 150)]),
         "an allocation id already records another arbitration",
-    );
-
-    // Runs: the same run again is a no-op, another run under its id is not.
-    commit(&mut world, only(&|t| t.runs = vec![run("run-1")])).unwrap();
-    let mut other = run("run-1");
-    other.release_identity = "b".repeat(64);
-    refused_cleanly(
-        &mut world,
-        only(&|t| t.runs = vec![other.clone()]),
-        "a run id already names another run",
     );
 
     // Positions: compare-and-swap, the cursor never rewinds, the pin is frozen.
@@ -3305,8 +2607,7 @@ fn a_candidate_that_contradicts_its_identity_is_refused_before_any_write() {
 
 /// One tick is one transaction across every table: `BeforeCommit` leaves no
 /// generation-9 row, no reservation and no frame; the tick handed in by the
-/// successor process writes all of them, its plan paired with the
-/// `ORDER_INTENT` link of its decision on the tape.
+/// successor process writes all of them.
 #[test]
 fn a_full_tick_commits_every_table_or_none() {
     let mut world = World::new();
@@ -3321,10 +2622,9 @@ fn a_full_tick_commits_every_table_or_none() {
     let plan = buy_plan(&mut world, "i-new", "lot-new", 5, 3);
     let mut tick = plans(&mut world, vec![plan]);
     tick.tick_seq = number(&world);
-    tick.journal = vec![json!({ "tick": 7 })];
+    tick.execution_cursor = Some(1);
     tick.candidates = vec![candidate(record_of(&registry, &id), None)];
     tick.families = vec![family(Family::F02BreakoutContinuation, 100)];
-    tick.no_trades = vec![no_trade(&id, 150, NoTradeReason::EntryNotTriggered)];
     tick.allocations = vec![allocation("alloc-1", 'd', 150)];
     tick.positions = vec![position(position_state("W01"), 0, None)];
     tick.cancels = cancel("i-rest").cancels;
@@ -3357,12 +2657,10 @@ fn a_full_tick_commits_every_table_or_none() {
     let receipt = commit(&mut world, tick).unwrap();
     assert_eq!(receipt.admitted, vec!["i-new".to_string()]);
     assert_eq!(receipt.cancels, vec!["i-rest".to_string()]);
-    assert_eq!(receipt.journal_seqs, vec![1]);
     for ((table, rows), (_, was)) in lifecycle_rows(&world).iter().zip(&lifecycle) {
-        // The resting BUY's tick already opened the run and the sequence row.
+        // No tick of this world issued an engine number.
         let added = match table.as_str() {
-            "decision_tape_link" => 4,
-            "engine_sequence" | "decision_run" => 0,
+            "engine_sequence" => 0,
             _ => 1,
         };
         assert_eq!(rows - was, added, "{table}");

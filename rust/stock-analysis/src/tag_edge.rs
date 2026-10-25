@@ -138,6 +138,10 @@ pub const MIN_SESSION_INSTRUMENTS: usize = 100;
 pub const EDGE_LABEL: &str = "per-stock tag edge (day-stratified, FDR-controlled)";
 /// The `runtime.sqlite` generation that has `candidate_tag`.
 pub const TAG_GENERATION: i64 = 15;
+/// The `runtime.sqlite` generation that dropped `candidate_tag` (FIX-1025 B7, 정민님 2026-10-25:
+/// the A/B candidates' cards are kept in `candidate_day` instead). A file of it or later has no
+/// tag row to measure; an older file keeps its rows.
+pub const TAG_RETIRED_GENERATION: i64 = 29;
 /// Lake months read before the earliest anchor's (the reference session's margin).
 const MONTH_MARGIN: i32 = 1;
 /// The FDR family of every ungated tag (module doc, "Gated tag families").
@@ -943,6 +947,12 @@ pub fn read_tag_rows(
             Ok((generation, rows)) => {
                 source.generation = Some(generation);
                 match rows {
+                    None if generation >= TAG_RETIRED_GENERATION => {
+                        source.status = "NOT_READY";
+                        source.reason = Some(format!(
+                            "러너 기록 세대 {generation} — 후보 태그 표(candidate_tag)는 세대 {TAG_RETIRED_GENERATION} 에서 퇴역(A·B 후보 카드는 candidate_day)"
+                        ));
+                    }
                     None => {
                         source.status = "NOT_READY";
                         source.reason = Some(format!(

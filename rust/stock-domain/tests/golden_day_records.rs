@@ -35,7 +35,7 @@ impl Scratch {
     }
 
     fn open(&self) -> WriterConnection {
-        let ddl = format!("{}{}", sqlite::RUNTIME_DDL, sqlite::DAY_RECORDS_DDL);
+        let ddl = sqlite::RUNTIME_DDL.to_owned();
         sqlite::open_with_wal(
             &self.0,
             WriterId::StockRuntime,

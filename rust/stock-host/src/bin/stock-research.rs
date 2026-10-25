@@ -1,9 +1,8 @@
-//! `stock-research`: one research run of preregistered trials, and its
-//! restore (`stock_host::research_run`, `plan/MEA.md` MEA-15 §1·§7 stage 1).
+//! `stock-research`: the offline research tools. The run of preregistered trials and its
+//! restore (`research_run`, MEA-15 stage 1) went with the trial evidence in runtime generation
+//! 29 (`plan/FIX-1025.md` B7).
 //!
 //! ```text
-//! stock-research run <request.json> <out-dir>       the out-dir must not exist
-//! stock-research restore <out-dir> <fresh-dir>      the fresh-dir must not exist
 //! stock-research readiness --config <shadow_config.json> --package <strategy.toml>...
 //!     --member <id@version>... --at <RFC 3339> --state <fresh-dir>
 //!     [--market KR|US] [--lead-seconds 600] [--step-ms 1000] [--keep-state]
@@ -16,17 +15,7 @@
 //! state directory is removed afterwards unless `--keep-state`.
 //!
 //! Offline: no broker, no pipe, no supervisor; the lake and the request's
-//! files are read only, and everything written is below the two directories.
-//! The manifest (`run`) or the restore report is printed as JSON.
-//!
-//! | exit | meaning |
-//! |---|---|
-//! | 0 | every trial `SUCCEEDED` (`run`) / every capsule reproduced (`restore`) |
-//! | 2 | usage |
-//! | 3 | the run was carried out and a trial did not succeed (the manifest says why) |
-//! | 4 | the request was refused or the run could not be carried out |
-//! | 5 | `INPUTS_MOVED`: an unpinned input moved since the run (`restore`) |
-//! | 6 | `NOT_REPRODUCED` (`restore`) |
+//! files are read only, and everything written is below the state directory.
 //!
 //! `readiness` exits 0 with the report printed, 2 on usage, 4 when refused or
 //! failed.
@@ -44,17 +33,14 @@
 //! lattice on the adjusted `D1` view; `trades.parquet` and `manifest.json`
 //! under `--out`, the manifest printed. Exits 0, 2 on usage, 4 when refused.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use stock_domain::market::MarketId;
 use stock_host::readiness_probe::{self, ProbeRequest};
 use stock_host::research_l2::{self, L2Request};
-use stock_host::research_run::{self, ResearchRunError};
 
-const USAGE: &str = "usage: stock-research run <request.json> <out-dir>\n       \
-                     stock-research restore <out-dir> <fresh-dir>\n       \
-                     stock-research readiness --config <shadow_config.json> \
+const USAGE: &str = "usage: stock-research readiness --config <shadow_config.json> \
                      --package <strategy.toml>... --member <id@version>... --at <RFC 3339> \
                      --state <fresh-dir> [--market KR|US] [--lead-seconds N] [--step-ms N] \
                      [--keep-state]\n       \
@@ -303,13 +289,9 @@ fn readiness(args: &[String]) -> ExitCode {
     }
 }
 
-fn failed(error: &ResearchRunError) -> ExitCode {
+fn failed(error: &readiness_probe::ProbeError) -> ExitCode {
     eprintln!("{error}");
-    ExitCode::from(match error {
-        ResearchRunError::InputsMoved(_) => 5,
-        ResearchRunError::NotReproduced(_) => 6,
-        _ => 4,
-    })
+    ExitCode::from(4)
 }
 
 fn print(value: &impl serde::Serialize) {
@@ -322,34 +304,8 @@ fn print(value: &impl serde::Serialize) {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [command, request, out] if command == "run" => {
-            match research_run::run(Path::new(request), Path::new(out)) {
-                Ok(manifest) => {
-                    print(&manifest);
-                    if manifest
-                        .trials
-                        .iter()
-                        .all(|trial| trial.status == "SUCCEEDED")
-                    {
-                        ExitCode::SUCCESS
-                    } else {
-                        ExitCode::from(3)
-                    }
-                }
-                Err(error) => failed(&error),
-            }
-        }
         [command, rest @ ..] if command == "readiness" => readiness(rest),
         [command, rest @ ..] if command == "l2-daily" => l2_daily(rest),
-        [command, out, fresh] if command == "restore" => {
-            match research_run::restore(Path::new(out), Path::new(fresh)) {
-                Ok(report) => {
-                    print(&report);
-                    ExitCode::SUCCESS
-                }
-                Err(error) => failed(&error),
-            }
-        }
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)

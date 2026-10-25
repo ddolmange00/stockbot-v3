@@ -43,7 +43,7 @@ pub const CURRENCIES: [&str; 2] = ["KRW", "USD"];
 const PPM_MAX: u32 = 1_000_000;
 
 /// One A/B candidate of a session, as written.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct CandidateDay {
     /// The session's market-local trading date, `YYYY-MM-DD`.
     pub session: String,
@@ -300,7 +300,7 @@ fn candidate_day_row(sql: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCandidat
 }
 
 /// The C or D names of a session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct CandidateNames {
     pub session: String,
     pub market: String,

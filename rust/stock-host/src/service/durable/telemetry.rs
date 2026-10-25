@@ -19,7 +19,6 @@
 
 use stock_runtime::alert::AlertRecord;
 use stock_runtime::lifecycle::ServiceKind;
-use stock_runtime::soak::SoakSample;
 
 use super::DurableExecution;
 use crate::observability::store;
@@ -27,54 +26,6 @@ use crate::service::{HostError, Result};
 
 // Called from the runtime tick in `local.rs` through `HostService` delegations.
 impl DurableExecution {
-    /// Appends one measurement row inside the writer's own transaction.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Contract`] when the caller is not the runtime writer;
-    /// [`HostError::Domain`] when the lease has moved, when the sample cannot be
-    /// serialized, or when `(run_id, sequence)` is already on record — a second
-    /// sample under one sequence number is a collector fault and is refused
-    /// rather than overwritten.
-    pub fn record_sample(&mut self, sample: &SoakSample) -> Result<()> {
-        self.runtime_only()?;
-        self.writer
-            .write_transaction(|tx| store::record_sample(tx, sample))?;
-        Ok(())
-    }
-
-    /// Every sample of `run_id` at or after `from_ns` wall time, in sequence
-    /// order — the order `stock_runtime::soak::SoakReport::reduce` and
-    /// `stock_runtime::sla::evaluate` require.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Contract`] for a non-runtime caller; [`HostError::Domain`]
-    /// when a stored row cannot be parsed back into a sample, which is state
-    /// corruption reported as such instead of a short window.
-    pub fn samples_since(&self, run_id: &str, from_ns: i64) -> Result<Vec<SoakSample>> {
-        self.runtime_only()?;
-        Ok(self
-            .writer
-            .read(|conn| store::samples_since(conn, run_id, from_ns))?)
-    }
-
-    /// Deletes samples older than `before_ns` wall time; reports how many.
-    ///
-    /// The retention path of `OPS-17`. `UPDATE` is refused by the table's own
-    /// trigger, so pruning cannot become rewriting.
-    ///
-    /// # Errors
-    ///
-    /// [`HostError::Contract`] for a non-runtime caller; [`HostError::Domain`]
-    /// when the lease has moved or SQLite refuses the delete.
-    pub fn prune_samples_before(&mut self, before_ns: i64) -> Result<usize> {
-        self.runtime_only()?;
-        Ok(self
-            .writer
-            .write_transaction(|tx| store::prune_before(tx, before_ns))?)
-    }
-
     /// Commits one alert row before anything tries to deliver it
     /// (durable-before-notify).
     ///
