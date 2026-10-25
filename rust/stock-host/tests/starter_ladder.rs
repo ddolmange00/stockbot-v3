@@ -881,6 +881,11 @@ impl Lot {
                 order.state = OrderState::Cancelled;
             }
             OrderEvent::Unknown { .. } => order.state = OrderState::UnknownRecovery,
+            // Refused before any venue worked it: what was left of the order is cancelled.
+            OrderEvent::PreflightDenied { .. } | OrderEvent::Rejected { .. } => {
+                order.cancelled = order.qty - order.filled;
+                order.state = OrderState::Rejected;
+            }
             OrderEvent::Submitted { .. } => order.state = OrderState::Submitted,
             OrderEvent::Ack => order.state = OrderState::Ack,
             OrderEvent::ReconcileResolved {
@@ -1764,6 +1769,146 @@ fn invalidation_after_the_starter_exits_it() {
         assert_eq!(lot.rung(rung), RungStatus::Discarded, "{rung}");
     }
     assert_eq!(lot.state().phase(), PositionPhase::Exiting);
+}
+
+/// FIX-1025 D1 · D2 (TNL 10-23: the starter's invalidation exit refused `QUOTE_STALE` was never
+/// sold again): the want outlives a print while the sell works and the sell's refusal; a refusal
+/// of preflight's quote check waits for a book newer than it — an older book keeps the wait, a
+/// newer one ends it before the timer.
+#[test]
+fn a_refused_invalidation_exit_is_sold_again_on_the_next_fresh_book() {
+    let mut lot = Lot::starter_filled();
+    let batch = close_invalidated(&mut lot, kst(10, 30, 0));
+    let first = buy_or_sell(&batch).intents[0].intent_id().as_str().to_owned();
+    assert_eq!(buy_or_sell(&batch).intents[0].side(), Side::Sell);
+    let stale = |intent: &str| OrderEvent::PreflightDenied {
+        reason: format!(
+            r#"{{"reason":"QUOTE_STALE","detail":"quote 48719448900ns old for {intent}, tolerance 30000000000ns"}}"#
+        ),
+    };
+    let book_as_of = |lot: &mut Lot, as_of: i64| {
+        let book = PreflightQuote::new(
+            price(9_940),
+            price(9_950),
+            shares(1_000),
+            shares(1_000),
+            as_of,
+            Quality::Healthy,
+        )
+        .expect("quote");
+        lot.gates
+            .accounts
+            .get_mut(ACCOUNT)
+            .expect("account")
+            .instruments
+            .get_mut(INSTRUMENT)
+            .expect("instrument")
+            .book = Some(book);
+    };
+
+    // A print while the sell works decides nothing — and no longer drops the want.
+    let working = lot.mark(9_950, kst(10, 30, 5));
+    assert!(!plans_any(&working), "{:?}", working.outputs);
+
+    // Refused: the lot is open again; inside the first wait (1 s) nothing goes …
+    let refused = lot.fact(&first, stale(&first), kst(10, 30, 10));
+    lot.exec(vec![refused]);
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    let waiting = lot.mark(9_950, kst(10, 30, 10) + NS / 2);
+    assert!(!plans_any(&waiting), "{:?}", waiting.outputs);
+    // … past it the wanted exit is sold again on the print (D1).
+    let again = lot.mark(9_950, kst(10, 30, 12));
+    let second = buy_or_sell(&again).intents[0].intent_id().as_str().to_owned();
+    assert_eq!(buy_or_sell(&again).intents[0].side(), Side::Sell);
+    assert_eq!(buy_or_sell(&again).intents[0].qty(), shares(111));
+    assert_ne!(second, first);
+
+    // Refused again (a 2 s wait from 10:30:13): a book older than the refusal keeps the wait …
+    let refused = lot.fact(&second, stale(&second), kst(10, 30, 13));
+    lot.exec(vec![refused]);
+    book_as_of(&mut lot, kst(10, 30, 12) + NS / 2);
+    let older = lot.mark(9_950, kst(10, 30, 13) + NS / 2);
+    assert!(!plans_any(&older), "{:?}", older.outputs);
+    // … a book newer than it ends the wait before the timer (D2).
+    book_as_of(&mut lot, kst(10, 30, 13) + NS / 2);
+    let fresh = lot.mark(9_950, kst(10, 30, 13) + 6 * NS / 10);
+    assert_eq!(buy_or_sell(&fresh).intents[0].side(), Side::Sell);
+    assert_eq!(buy_or_sell(&fresh).intents[0].qty(), shares(111));
+}
+
+/// The scan closed the candidate invalidated at `at` (`ManageRuntime::on_candidate_closed`), the
+/// market seen then; the batch taken.
+fn close_invalidated(lot: &mut Lot, at: i64) -> ManageBatch {
+    lot.fresh(at);
+    let mut seq = lot.seq;
+    let batch = lot
+        .manage
+        .on_candidate_closed(
+            &candidate(),
+            true,
+            &[EventId::new("read_set:x").expect("evidence")],
+            Some(SessionState::Regular),
+            &lot.calendar,
+            &lot.gates,
+            &mut seq,
+            pit(at),
+        )
+        .expect("closed");
+    lot.seq = seq;
+    lot.take(batch)
+}
+
+/// FIX-1025 D3: a held lot states no tier; once its exit is wanted — working, and after the
+/// sell's refusal while it waits to go again — its claim states `PRIORITY_EXIT_PENDING`, which
+/// ranks it first among the held names and has the REST tape take its book every cycle.
+#[test]
+fn a_lot_that_wants_out_claims_its_book_first() {
+    use stock_host::composition::hot_set::demand;
+    use stock_stream::hot_demand::{DemandReason, PRIORITY_EXIT_PENDING};
+
+    let scan = stock_host::composition::scan::ScanRuntime::new(
+        &active(),
+        &stock_strategy::registry::capability::builtin(),
+    )
+    .expect("scan");
+    let tier = |lot: &Lot, at: i64| {
+        let (entries, _) = demand(
+            &scan,
+            &lot.manage,
+            &|_| Some(MarketId::Kr),
+            at,
+            &mut BTreeMap::new(),
+        );
+        entries
+            .iter()
+            .filter(|entry| entry.instrument_id == INSTRUMENT)
+            .map(|entry| (entry.reason, entry.priority))
+            .collect::<Vec<_>>()
+    };
+    let mut lot = Lot::starter_filled();
+    let at = kst(10, 30, 0);
+    assert_eq!(tier(&lot, at), [(DemandReason::OpenPosition, None)]);
+    let batch = close_invalidated(&mut lot, at);
+    let sell = buy_or_sell(&batch).intents[0].intent_id().as_str().to_owned();
+    assert_eq!(
+        tier(&lot, at),
+        [(DemandReason::OpenPosition, Some(PRIORITY_EXIT_PENDING))],
+        "the sell works"
+    );
+    let refused = lot.fact(
+        &sell,
+        OrderEvent::PreflightDenied {
+            reason: r#"{"reason":"QUOTE_STALE","detail":"stale"}"#.to_owned(),
+        },
+        kst(10, 30, 10),
+    );
+    lot.exec(vec![refused]);
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    assert_eq!(
+        tier(&lot, kst(10, 30, 10)),
+        [(DemandReason::OpenPosition, Some(PRIORITY_EXIT_PENDING))],
+        "refused, the exit still wanted"
+    );
 }
 
 /// A partial leg fill, its cancel and a lost answer: nothing is released

@@ -154,9 +154,11 @@ impl RungCtx<'_> {
         Ok(mark)
     }
 
-    /// The limit of the rung's own working order, when the lot holds it: the entry's
-    /// (`EntryOrder::limit_price`). A plan rung's sent limit is not kept on the lot (`AddRequested`
-    /// carries none; a main's is its chase limit over the rung's trigger `E`): not known here.
+    /// The limit of the rung's own order, once one was sent: the entry's
+    /// (`EntryOrder::limit_price`); a plan rung's is its trigger price — the one price the reducer
+    /// orders a taken rung at (`AddRequested` → the `BUY` at `rung.trigger_price()`), a main's
+    /// being its chase limit over `E` (`plan.rs`, the starter plan's main rung). A rung with no
+    /// order sent has none (FIX-1025 D7: read from the reducer's ledger, never a second copy).
     fn order_limit(&self) -> Cell<Price> {
         match self.rung {
             RungRef::Entry => self
@@ -165,7 +167,11 @@ impl RungCtx<'_> {
                 .entry()
                 .map(|entry| entry.limit_price())
                 .ok_or_else(|| input_missing("rung")),
-            RungRef::Plan(_) => Err(input_missing("rung")),
+            RungRef::Plan(_) => self
+                .plan_rung()
+                .filter(|rung| rung.order().is_some())
+                .map(LadderRung::trigger_price)
+                .ok_or_else(|| input_missing("rung")),
         }
     }
 

@@ -9,13 +9,14 @@
 # Events: bar (the trigger timeframe's closed bar), mark (a print), ext (an extended-session
 # observation), clock, close_window (a print of the closing judgement), disclosure, human,
 # d1_settled (the judged day's D1 close became actionable), candidate_closed.
-# StarterExitWanted is entered by x6c (candidate_closed_step) and left by x6r once a sell owns
-# the way out (retry_invalidation_exit); the anticipatory stop and the closing judgement read
-# it as Holding (bar_step and x_confirm_step do not read exit_wanted).
+# StarterExitWanted is entered by x6c (candidate_closed_step) and kept until the lot is closed
+# (FIX-1025 D1: a sell refused or ended unsold leaves it wanted, and x6 sells again on the next
+# print; while a sell works x6 reads the lot exiting and waits); the anticipatory stop and the
+# closing judgement read it as Holding (bar_step and x_confirm_step do not read exit_wanted).
 
 [table]
 machine = "exit"
-version = "exit.2026-10-19.2"
+version = "exit.2026-10-25.1"
 params = ["anticipatory_rvol_min"]
 events = ["bar", "mark", "ext", "clock", "close_window", "disclosure", "human", "d1_settled", "candidate_closed"]
 
@@ -100,7 +101,9 @@ code = "ANTICIPATORY_STOP"
 
 # A starter lot whose scenario closed invalidated leaves at the market (section 5-2): sold on
 # the event, kept wanted and tried again on each print the ladder reads (ladder_mark_step's
-# early returns are its guards) until a sell owns the way out.
+# early returns are its guards) until the lot is closed — a sell that works holds the next one
+# back (x6 reads the lot exiting), a refused or unsold one does not end the want (FIX-1025 D1,
+# TNL 10-23: its QUOTE_STALE refusal was never tried again once a print had left the state).
 [[row]]
 id = "x6c"
 state = ["Holding"]
@@ -109,13 +112,6 @@ when = "scenario_invalidated AND ladder_lot AND NOT lot_exiting_or_terminal"
 next = "StarterExitWanted"
 do = ["sell.discretionary(THESIS_INVALIDATED)"]
 code = "THESIS_INVALIDATED"
-
-[[row]]
-id = "x6r"
-state = ["StarterExitWanted"]
-event = "mark"
-when = "lot_exiting_or_terminal"
-next = "Holding"
 
 [[row]]
 id = "x6"
@@ -199,8 +195,8 @@ code = "EXIT_BY_AVG_TAKE_PROFIT"
 [[row]]
 id = "x11"
 # Holding only: a starter whose exit is wanted is already leaving whole (x6, held while a
-# corporate action is suspected or its entry is withdrawn, tried again by x6r) - a band's
-# rejection does not take that way out over it.
+# corporate action is suspected or its entry is withdrawn, tried again by x6 until the lot is
+# closed) - a band's rejection does not take that way out over it.
 state = ["Holding"]
 event = "bar"
 when = "band_reject_due AND NOT human_manual_lot AND lot_holds_shares AND NOT lot_exiting_or_terminal AND NOT ca_suspect_active AND NOT person_take_profit_held"

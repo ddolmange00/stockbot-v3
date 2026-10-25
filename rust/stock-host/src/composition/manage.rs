@@ -239,7 +239,12 @@
 //! one the same exit would meet again (`NON_RETRYABLE`) waits for the lot's
 //! shares to change. The episode is escalated once (`REISSUE_BACKOFF`): at
 //! once when a person's `BUY` holds it or it parks — a person acts — else
-//! when it repeats. The protective column is never held for it.
+//! when it repeats. The protective column is never held for it. A refusal of
+//! preflight's quote check (`QUOTE_STALE`, `QUOTE_QUALITY_NOT_HEALTHY`,
+//! `QUOTE_REQUIRED`) waits for the next fresh book instead (FIX-1025 D2, TNL
+//! 10-23): the instrument's book newer than the refusal ends the wait, and
+//! the sell is judged again on it; no newer book keeps the timer. A protective
+//! sell meets no quote check (preflight exempts it), so none waits on one.
 //!
 //! # Unknown broker truth
 //!
@@ -1599,11 +1604,25 @@ pub enum CancelReason {
     /// sell goes once the venue answers — never held behind it for the session.
     #[serde(rename = "LADDER_TP_YIELDS_TO_EXIT")]
     TpYieldsToExit,
+    /// FIX-1025 D6 (§2 D9, 정민님 O7 갭다운 보호): before the open — KR 08:55, US 09:25 ET — the
+    /// instrument's open estimate (`ExtendedTapeBook::open_estimate`: the KRX expected price, the
+    /// US pre-market's last minute) is fresh and at or under the scenario's `X`: the resting entry
+    /// that bought nothing is withdrawn so the opening auction cannot fill it into a broken
+    /// setup; its unfilled end returns the candidate to `WATCH`. No estimate, or a stale one, is
+    /// recorded and withdraws nothing. Never a sell.
+    #[serde(rename = "LADDER_ENTRY_OPEN_GAP_BELOW_X")]
+    EntryOpenGapBelowX,
+    /// FIX-1025 D7 (§2 D10): a print ran past the own limit of a working buy that chases above
+    /// `E` — the lot's own breakout entry, a starter's main entry: the remainder is cancelled
+    /// rather than left to fill on a later dip the break never confirmed; a partial fill keeps its
+    /// shares, nothing filled returns the candidate to `WATCH`. Never a sell.
+    #[serde(rename = "LADDER_ENTRY_CHASE_EXCEEDED")]
+    EntryChaseExceeded,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 32] = [
+    pub const ALL: [CancelReason; 34] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1636,6 +1655,8 @@ impl CancelReason {
         CancelReason::LegWithdrawnBelowStop,
         CancelReason::HumanTpYieldsToLeg,
         CancelReason::TpYieldsToExit,
+        CancelReason::EntryOpenGapBelowX,
+        CancelReason::EntryChaseExceeded,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1673,6 +1694,8 @@ impl CancelReason {
             CancelReason::LegWithdrawnBelowStop => "LADDER_LEG_WITHDRAWN_BELOW_STOP",
             CancelReason::HumanTpYieldsToLeg => "LADDER_HUMAN_TP_YIELDS_TO_LEG",
             CancelReason::TpYieldsToExit => "LADDER_TP_YIELDS_TO_EXIT",
+            CancelReason::EntryOpenGapBelowX => "LADDER_ENTRY_OPEN_GAP_BELOW_X",
+            CancelReason::EntryChaseExceeded => "LADDER_ENTRY_CHASE_EXCEEDED",
         }
     }
 }
@@ -3469,6 +3492,11 @@ struct ExitRefused {
     /// The episode was escalated — once. Absent while not.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     escalated: bool,
+    /// FIX-1025 D2: the instant of a refusal of preflight's quote check (`QUOTE_STALE`,
+    /// `QUOTE_QUALITY_NOT_HEALTHY`, `QUOTE_REQUIRED`) — a book newer than it ends the wait
+    /// ([`exit_backed_off`]). Absent for every other refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quote_refused_at_ns: Option<i64>,
 }
 
 /// A recorded hold, so the same one is not recorded twice.
@@ -9749,6 +9777,7 @@ fn exit_back_off(
             date,
             retry_at_ns,
             escalated: escalated || escalate,
+            quote_refused_at_ns: is_quote_refusal(refusal).then_some(at_ns),
         },
     );
     if escalate {
@@ -9793,13 +9822,40 @@ pub(super) const fn system_reduce(cause: Cause) -> bool {
 }
 
 /// The refusal a sell of the system's discretionary `cause` still waits out on `lot` at `now`
-/// ([`exit_back_off`]).
-fn exit_backed_off(lot: &ManagedLot, cause: Cause, now: i64) -> Option<String> {
+/// ([`exit_back_off`]). FIX-1025 D2 (TNL 10-23): a refusal of preflight's quote check waits for a
+/// fresh book, not for the timer — the instrument's `book` newer than the refusal ends the wait,
+/// and the sell is judged again (the gate's quote row still reads that book). No book, or none
+/// newer, keeps the timer's wait as before.
+fn exit_backed_off(
+    lot: &ManagedLot,
+    cause: Cause,
+    book: Option<PreflightQuote>,
+    now: i64,
+) -> Option<String> {
     lot.memory
         .exit_refused
         .get(cause.code())
         .filter(|refused| now < refused.retry_at_ns)
+        .filter(|refused| {
+            !refused
+                .quote_refused_at_ns
+                .zip(book)
+                .is_some_and(|(refused_at, book)| book.as_of_ns() > refused_at)
+        })
         .map(|refused| refused.refusal.clone())
+}
+
+/// Whether a recorded refusal is one of preflight's quote check (check 13): the book was stale,
+/// unhealthy or absent at preflight's own instant (FIX-1025 D2, [`exit_backed_off`]).
+fn is_quote_refusal(refusal: &str) -> bool {
+    let code = refusal_code(refusal);
+    [
+        DenyReason::QuoteStale,
+        DenyReason::QuoteQualityNotHealthy,
+        DenyReason::QuoteRequired,
+    ]
+    .iter()
+    .any(|reason| reason.code() == code)
 }
 
 /// Whether a recorded refusal is preflight's `STALE_POSITION_REVISION`.

@@ -1361,6 +1361,7 @@ mod tests {
             ws_held: false,
             book_due: !observed,
             held_due: held,
+            exit_due: false,
         }
     }
 
