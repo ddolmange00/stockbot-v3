@@ -3,8 +3,8 @@
    * 종목정보 한눈 요약(2026-10-21 정보구조 v2 · 시안 V2StockInfo) — PC 넓은 화면을 3열로: 밸류 · 실적 추세 · 재무 체력 / 수급 요약 · 주주·배당 · 다음 일정.
    * 아래 하위 탭(실적·밸류 · 사업 · 수급·주주 · 섹터 · 공시·뉴스·일정 · 분석 리포트)이 자세한 표를 가진다 — 여기는 그 탭의 블록을 줄여 같은 서버 값으로.
    * 값은 서버 본문 그대로(재무 = `financials`, 수급 · 주주 = `flow`, 일정 = `consensus`) — 화면은 판정 · 비율을 만들지 않는다.
-   * 2026-10-25(정민님 "깔끔하지만 있을 거는 다 있게"): 열린 하위 탭이 같은 블록을 전부 그리는 칸은 여기서 뺀다(같은 정보는 한 곳 —
-   * 실적·밸류 탭 = 밸류 · 실적 추세 · 재무 체력, 수급·주주 탭 = 수급 요약 · 주주·배당, 공시·뉴스·일정 탭 = 다음 일정). 다른 탭에서는 그대로.
+   * 2026-10-25(정민님 "똑같은 정보가 계속 나와"): 분석 리포트 탭에만 선다 — 다른 하위 탭 위에 서서 그 탭의 블록을 되풀이하지 않는다.
+   * 분석 리포트 탭의 지표 판정 표가 PER · PBR · 피오트로스키를 그리므로 밸류 · 재무 체력 칸은 그 탭에서 뺀다.
    */
   import type { Snippet } from 'svelte';
   import type { ConsensusBody, FinancialsBody, FlowBody } from '../../data/instrument';
@@ -39,11 +39,7 @@
     active?: string | null;
   } = $props();
   const shows = (card: 'val' | 'trend' | 'fin' | 'flow' | 'own' | 'next') =>
-    !(
-      (active === 'fundamentals' && (card === 'val' || card === 'trend' || card === 'fin')) ||
-      (active === 'ownership' && (card === 'flow' || card === 'own')) ||
-      (active === 'news' && card === 'next')
-    );
+    !(active === 'summary' && (card === 'val' || card === 'fin'));
 
   /** 실적 추세 = 최근 분기 매출 · 영업이익 · 순이익 막대(실적·밸류 탭과 같은 서버 기간 행 · 같은 그림). */
   const QUARTERS = 8;

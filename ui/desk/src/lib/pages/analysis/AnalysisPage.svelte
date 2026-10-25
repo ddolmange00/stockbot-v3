@@ -62,8 +62,6 @@
   import ChartPanel from './ChartPanel.svelte';
   import OrderTicket from './OrderTicket.svelte';
   import { chartPrefs } from './chartPrefs.svelte';
-  import FlowDays from './FlowDays.svelte';
-  import FlowIntradayPanel from './FlowIntradayPanel.svelte';
   import { FLOW_INTRADAY_POLL_MS, FLOW_INTRADAY_IDLE_POLL_MS } from '../../data/flowIntraday';
   import SummaryLines from './head/SummaryLines.svelte';
   import { PlanTracker } from './plan.svelte';
@@ -857,20 +855,7 @@
     <BookTab {live} market={mkt} flowEnv={flowNow.state.env} flowError={flowNow.state.error} flowPending={flowNow.state.pending} onflowretry={() => flowNowReq && flowNow.reload(flowNowReq)} daily={flowBody?.investor_daily ?? null} dailyBlank={flowBody?.investor_blank_reason ?? null} lastBar={lastBar} />
     {:else}
     <div class="main info">
-        <!-- 한눈 요약(v2 시안 V2StockInfo) — 하위 탭 위, 넓은 화면 3열. 본문(재무 · 수급 · 일정)은 종목정보 탭이 열릴 때 받는다. -->
-        <InfoGlance
-          market={mkt}
-          fin={finBody}
-          flow={flowBody}
-          cons={consBody}
-          active={activeSection}
-          hrefs={{ fundamentals: router.href(analysisPath(mkt, symbol, 'fundamentals')), ownership: router.href(analysisPath(mkt, symbol, 'ownership')), news: router.href(analysisPath(mkt, symbol, 'news')), book: router.href(analysisPath(mkt, symbol, 'book')) }}
-        >
-          {#snippet pending(label: string)}
-            {@const q = label === '재무' ? fin.state : label === '일정' ? cons.state : flow.state}
-            {@render bodyState(q, q.env?.data.content ? null : (q.env?.data.blank_reason ?? null), label, () => (label === '재무' ? finReq && fin.reload(finReq) : label === '일정' ? consReq && cons.reload(consReq) : flowReq && flow.reload(flowReq)))}
-          {/snippet}
-        </InfoGlance>
+        <!-- 하위 탭은 머리 바로 밑(정민님 10-25 "똑같은 정보가 계속 나와" — 한눈 요약이 모든 하위 탭 위에 서서 다른 탭의 블록을 되풀이했다). -->
         <SectionIndex market={mkt} {symbol} onjump={jump} head={foldedHead} watch={symEl} fund={fundClass !== null} active={activeSection} />
 
         <div class="sections">
@@ -878,6 +863,20 @@
           {#key `${mkt}:${symbol}`}
           <!-- 탭마다 그 절 하나만(2026-10-19 정민님) — 절은 탭이 열릴 때 그 본문을 받는다. -->
           {#if activeSection === 'summary'}
+          <!-- 한눈 요약(v2 시안 V2StockInfo)은 분석 리포트 탭에만 — 각 칸은 자기 하위 탭으로 가는 줄인 요약. -->
+          <InfoGlance
+            market={mkt}
+            fin={finBody}
+            flow={flowBody}
+            cons={consBody}
+            active={activeSection}
+            hrefs={{ fundamentals: router.href(analysisPath(mkt, symbol, 'fundamentals')), ownership: router.href(analysisPath(mkt, symbol, 'ownership')), news: router.href(analysisPath(mkt, symbol, 'news')), book: router.href(analysisPath(mkt, symbol, 'book')) }}
+          >
+            {#snippet pending(label: string)}
+              {@const q = label === '재무' ? fin.state : label === '일정' ? cons.state : flow.state}
+              {@render bodyState(q, q.env?.data.content ? null : (q.env?.data.blank_reason ?? null), label, () => (label === '재무' ? finReq && fin.reload(finReq) : label === '일정' ? consReq && cons.reload(consReq) : flowReq && flow.reload(flowReq)))}
+            {/snippet}
+          </InfoGlance>
           <LazySection id="summary" {onneed} meta={refreshMark('summary')}>
             <EntryOpinion tracker={opinion} />
             <ReportStatus tracker={report} />
@@ -933,15 +932,9 @@
           {:else if activeSection === 'ownership'}
           <LazySection id="ownership" {onneed} meta={refreshMark('ownership')}>
             <h3 class="sub first">수급·시장</h3>
-            {#if mkt}
-              <FlowIntradayPanel market={mkt} env={flowNow.state.env} error={flowNow.state.error} pending={flowNow.state.pending} onretry={() => flowNowReq && flowNow.reload(flowNowReq)} />
-            {/if}
+            <!-- 장중 수급 · 투자자 일별 · 프로그램 매매의 정본은 호가·체결 탭 하나(정민님 10-25 "똑같은 정보가 계속 나와") — 여기는 그리로 가는 한 줄. -->
+            <p class="line"><a class="more" href={router.href(analysisPath(mkt, symbol, 'book'))}>장중 수급 · 투자자 일별 · 프로그램 매매 → 호가·체결</a></p>
             <SummaryPanel market={mkt} body={overviewBody} chart={daily} rows={['trend', 'position', 'flow']} source={false} />
-            <!-- 투자자 수급은 국장만(미장은 원천이 없는 항목 — 구획 · 안내 줄 모두 두지 않는다, 정민님 10-19). -->
-            {#if mkt === 'KR'}
-              <h3 class="sub">투자자 수급</h3>
-              <FlowDays daily={flowBody?.investor_daily ?? null} blank={flowBody?.investor_blank_reason ?? null} />
-            {/if}
             {#if flowBody}
               <MarketFlowBlock body={flowBody} market={mkt} funds={funds.state} onfunds={() => document.getElementById('part-shareholder')?.scrollIntoView({ block: 'start' })} />
             {:else}
