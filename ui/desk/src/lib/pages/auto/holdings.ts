@@ -222,13 +222,17 @@ export function holdingLines(
           ? '같은 종목의 첫 보유 줄에'
           : (excluded.get(h.instrument_id) ?? '포트 위험 응답에 이 종목 없음');
     const v = h.valuation;
-    const b = held && h.broker && (h.broker.lots_of_symbol ?? 1) <= 1 ? h.broker : null;
+    // 증권사 보유가 로트 자신의 수량보다 많으면 넘는 몫은 직접 보유분 — 증권사 손익은 로트 값이 아님.
+    const external = held && h.broker && (h.broker.external_qty ?? 0) > 0 ? h.broker.external_qty : null;
+    const b = held && h.broker && (h.broker.lots_of_symbol ?? 1) <= 1 && external === null ? h.broker : null;
     const runnerNote = v?.unrealized_net ? `러너 장부 ${plus(v.unrealized_net)}${v.unrealized_net_bp_of_cost !== null ? ` · ${bpText(v.unrealized_net_bp_of_cost)}` : ''} · 평단 ${priceText(h.avg_price)}(가정 수수료 뺌)` : null;
     const qtyNote = b && b.qty !== null && String(b.qty) !== priceText(h.qty).replace(/,/g, '') ? `증권사 수량 ${b.qty}주 ≠ 러너 ${priceText(h.qty)}주` : null;
     const brokerAge = b?.as_of ? `증권사 잔고 ${kstStamp(b.as_of)} 조회` : '증권사 잔고';
     const manyNote = held && h.broker && (h.broker.lots_of_symbol ?? 1) > 1
       ? `증권사 잔고는 종목 합 — ${h.broker.lots_of_symbol}로트 · ${h.broker.qty ?? '—'}주 · 평단 ${priceText(h.broker.avg_price)} · 손익 ${h.broker.pnl ? plus(h.broker.pnl) : '—'}`
-      : null;
+      : held && h.broker && external !== null
+        ? `증권사 보유 ${h.broker.qty ?? '—'}주 중 ${external}주는 직접 보유분(자동매매 밖) — 로트는 자기 ${priceText(h.qty)}주만 관리 · 증권사 평단 ${priceText(h.broker.avg_price)} · 손익 ${h.broker.pnl ? plus(h.broker.pnl) : '—'}은 합산 값`
+        : null;
     let bc: { pnl: DirCell; pnlPct: DirCell } | null = null;
     if (b) {
       const pnlB: DirCell = b.pnl !== null

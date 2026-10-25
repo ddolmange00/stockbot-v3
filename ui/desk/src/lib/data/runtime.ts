@@ -2261,6 +2261,8 @@ export interface BrokerHolding {
   pnl_rate_pct: string | null;
   /** 같은 종목을 든 러너 lot 수 — 증권사는 종목당 한 행. */
   lots_of_symbol: number | null;
+  /** 증권사 보유 중 로트들 자신의 수량을 넘는 주식(직접 보유분) — 없거나 못 읽으면 null. */
+  external_qty: number | null;
   as_of: string | null;
 }
 
@@ -2292,6 +2294,7 @@ function parseBrokerHolding(value: unknown, path: string): BrokerHolding {
     pnl: decimalOrNull(opt(o, 'pnl'), `${path}.pnl`),
     pnl_rate_pct: decimalOrNull(opt(o, 'pnl_rate_pct'), `${path}.pnl_rate_pct`),
     lots_of_symbol: intOrNull(opt(o, 'lots_of_symbol'), `${path}.lots_of_symbol`),
+    external_qty: intOrNull(opt(o, 'external_qty'), `${path}.external_qty`),
     as_of: timeOrNull(opt(o, 'as_of'), `${path}.as_of`),
   };
 }

@@ -2428,6 +2428,10 @@ pub struct PositionState {
     unknown_buys: BTreeSet<OrderId>,
     /// The TP1 guard, once set ([`Tp1Guard`]).
     tp1_guard: Option<Tp1Guard>,
+    /// The shares the lot's own fills and capital actions account for, when a broker
+    /// restatement left the book below them (LIVE-3, [`PositionState::own_qty`]); `None` while
+    /// the book is exactly its own shares.
+    own_qty: Option<Qty>,
     last_event_seq: OrderingKey,
 }
 
@@ -2475,6 +2479,10 @@ struct PositionStateWire {
     /// bytes (the open Shadow lots restore as they were).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tp1_guard: Option<Tp1Guard>,
+    /// Absent before LIVE-3 and omitted while the book is its own shares, so a lot no broker
+    /// restatement moved below them keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own_qty: Option<Qty>,
     last_event_seq: OrderingKey,
 }
 
@@ -2505,6 +2513,7 @@ impl From<PositionState> for PositionStateWire {
             rebases: state.rebases,
             unknown_buys: state.unknown_buys,
             tp1_guard: state.tp1_guard,
+            own_qty: state.own_qty,
             last_event_seq: state.last_event_seq,
         }
     }
@@ -2539,6 +2548,7 @@ impl TryFrom<PositionStateWire> for PositionState {
             rebases: wire.rebases,
             unknown_buys: wire.unknown_buys,
             tp1_guard: wire.tp1_guard,
+            own_qty: wire.own_qty,
             last_event_seq: wire.last_event_seq,
         };
         state.check_restored()?;
@@ -2678,6 +2688,7 @@ impl PositionState {
             rebases: Vec::new(),
             unknown_buys: BTreeSet::new(),
             tp1_guard: None,
+            own_qty: None,
             last_event_seq: opened_at_seq,
         };
         crate::safety::check_state_wellformed(&state)?;
@@ -2876,6 +2887,7 @@ impl PositionState {
             rebases: Vec::new(),
             unknown_buys: BTreeSet::new(),
             tp1_guard: None,
+            own_qty: None,
             last_event_seq: opened_at_seq,
         };
         crate::safety::check_state_wellformed(&state)?;
@@ -3430,6 +3442,22 @@ impl PositionState {
         self.tp1_guard.as_ref()
     }
 
+    /// The shares this lot's own fills and capital actions account for (LIVE-3): its book,
+    /// unless a broker answer holding fewer restated it below them. What a broker holding may
+    /// attribute to the lot at most ([`crate::attribute_broker_holding`]) — never another
+    /// holder's shares of the pair (an owner's own, `MANUAL_EXTERNAL`).
+    pub fn own_qty(&self) -> Qty {
+        self.own_qty.unwrap_or(self.qty)
+    }
+
+    /// The reducer's: the lot's own shares, `None` when they are its book.
+    pub(crate) fn with_own_qty(&self, own: Qty) -> PositionState {
+        PositionState {
+            own_qty: (own != self.qty).then_some(own),
+            ..self.clone()
+        }
+    }
+
     /// The reducer's, never a policy's (`check_policy_scope`).
     pub(crate) fn with_tp1_guard(&self, tp1_guard: Option<Tp1Guard>) -> PositionState {
         PositionState {
@@ -3545,12 +3573,23 @@ impl PositionState {
     }
 
     /// Replaces the book. `cost_basis` is authoritative; `avg_price` is the
-    /// rounded view of it.
+    /// rounded view of it. The lot's own shares ([`Self::own_qty`]) move by the same
+    /// number of shares the book does — a fill's; a capital action, a broker restatement
+    /// and a reconciliation state theirs after.
     pub(crate) fn with_book(&self, qty: Qty, cost_basis: Money, avg_price: Price) -> PositionState {
+        let own_qty = self.own_qty.and_then(|own| {
+            let moved = own
+                .raw()
+                .checked_add(qty.raw().checked_sub(self.qty.raw())?)?;
+            Qty::new(moved.max(qty.raw()), qty.scale())
+                .ok()
+                .filter(|own| *own != qty)
+        });
         PositionState {
             qty,
             cost_basis,
             avg_price,
+            own_qty,
             ..self.clone()
         }
     }

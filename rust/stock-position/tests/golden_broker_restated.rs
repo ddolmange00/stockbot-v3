@@ -14,7 +14,8 @@ use stock_domain::time::{Deadline, DeadlineClass, MissPolicy, OrderingKey};
 use stock_position::{
     HoldPolicy, LadderRung, OrderId, PlannedLadder, PolicyContext, PositionError, PositionEvent,
     PositionIntent, PositionOpen, PositionPhase, PositionState, PromotionGate, Purpose, ReasonCode,
-    Reservation, ReservationClass, RungId, RungKind, Sleeve, Transition, reduce_position,
+    Reservation, ReservationClass, RungId, RungKind, Sleeve, Transition, attribute_broker_holding,
+    reduce_position,
 };
 
 const SCALE: u8 = 2;
@@ -117,31 +118,72 @@ fn restated(seq: u64, qty: i64, cost: i64) -> PositionEvent {
     }
 }
 
-/// The broker holds 20 more shares than the book, bought dearer: the book is the broker's
-/// (120 at 1,206.00 cost, average 100.50), the stop and the plan stay, and the 1R grows to the
-/// 660.00 the restated book risks to its stop — the stop sells every share the broker holds.
+/// LIVE-3 (safety audit H1): the owner holds 1,000 shares of the pair by hand and the system's
+/// lot its own 100 — the broker's 1,100 at a blended cost are not the lot's book. The lot keeps
+/// its own 100 at its own cost and 1R, the stop sells those 100 and no more (the owner's 1,000
+/// are never sold by the stop, a kill-flatten or the backup stop sized from the lot), and the
+/// attribution states the same split.
 #[test]
-fn more_shares_than_the_book_are_the_book_and_the_1r_takes_their_risk() {
-    let t = step(&lot(), restated(2, 120, 1_206_000)).expect("restated");
-    assert_eq!(t.reason, ReasonCode::BrokerRestated);
-    assert!(t.intents.is_empty(), "a restatement sends nothing");
+fn a_broker_holding_above_the_lots_own_shares_is_not_the_lots() {
+    let t = step(&lot(), restated(2, 1_100, 4_206_000)).expect("restated");
+    assert_eq!(t.reason, ReasonCode::NoChange, "the lot's own book already");
     let next = t.next;
-    assert_eq!(next.qty(), shares(120));
-    assert_eq!(next.cost_basis(), money(1_206_000));
-    assert_eq!(next.avg_price(), price(10_050));
-    assert_eq!(next.stop(), Some(price(9_500)), "the stop does not move");
-    assert_eq!(next.ladder(), lot().ladder(), "nor the plan");
-    assert_eq!(next.phase(), PositionPhase::Open);
-    // 1,206,000 − 120 × 9,500 = 66,000 over the 60,000 budget.
-    assert_eq!(next.initial_risk_1r(), money(66_000));
-    assert_eq!(next.total_committed_risk().unwrap(), money(66_000));
+    assert_eq!(next.qty(), shares(100));
+    assert_eq!(next.own_qty(), shares(100));
+    assert_eq!(next.cost_basis(), money(1_000_000));
+    assert_eq!(
+        next.initial_risk_1r(),
+        money(60_000),
+        "the 1R does not take them"
+    );
+    assert_eq!(
+        attribute_broker_holding(&lot(), shares(1_100), money(4_206_000)).unwrap(),
+        (shares(100), money(1_000_000))
+    );
+    // A sell is a promise against the lot's book (`Σ outstanding ≤ qty`): the protective exit
+    // of the lot's own 100 registers, one of the broker's 1,100 cannot.
+    let sell = |qty: i64| PositionEvent::ExitOrderSubmitted {
+        ordering: key(3),
+        order_id: OrderId::new("sell-1").expect("order id"),
+        qty: shares(qty),
+        purpose: Purpose::ProtectiveExit,
+    };
+    assert!(step(&next, sell(100)).is_ok(), "the lot's own shares");
+    assert!(
+        step(&next, sell(1_100)).is_err(),
+        "the owner's shares are never the lot's to sell"
+    );
+}
+
+/// LIVE-3: an answer holding fewer than the lot's own shares restates the book down and the lot
+/// keeps its own count; a later answer holding them again (and the owner's on top) restates it
+/// back up to that count at the book's average — never past it.
+#[test]
+fn a_restatement_below_the_own_shares_comes_back_up_to_them_and_no_further() {
+    let down = step(&lot(), restated(2, 80, 800_001)).expect("down").next;
+    assert_eq!(down.qty(), shares(80));
+    assert_eq!(down.own_qty(), shares(100), "the lot's own count is kept");
+    let up = step(&down, restated(3, 1_100, 4_206_000)).expect("up").next;
+    assert_eq!(up.qty(), shares(100));
+    // ceil(800,001 × 100 / 80) at the book's average, not the broker's blended one.
+    assert_eq!(up.cost_basis(), money(1_000_002));
+    assert_eq!(up.own_qty(), shares(100));
+    assert_eq!(up.initial_risk_1r(), money(60_000));
+    // A round trip through the wire keeps the own count.
+    let json = serde_json::to_string(&down).expect("serialize");
+    let back: PositionState = serde_json::from_str(&json).expect("restore");
+    assert_eq!(back.own_qty(), shares(100));
+    // A lot whose book is its own shares writes no own count (its bytes are what they were).
+    assert!(!serde_json::to_string(&lot()).unwrap().contains("own_qty"));
 }
 
 /// Fewer shares at their cost: the book is the broker's and the 1R stays as frozen (the risk
 /// fell, the budget never shrinks); the average rounds up from the stated cost.
 #[test]
 fn fewer_shares_than_the_book_keep_the_frozen_1r() {
-    let next = step(&lot(), restated(2, 80, 800_001)).expect("restated").next;
+    let next = step(&lot(), restated(2, 80, 800_001))
+        .expect("restated")
+        .next;
     assert_eq!(next.qty(), shares(80));
     assert_eq!(next.cost_basis(), money(800_001));
     assert_eq!(next.avg_price(), price(10_001), "ceil(800,001 / 80)");
@@ -190,7 +232,10 @@ fn a_restatement_under_the_working_sells_or_of_a_closed_lot_is_refused() {
         step(&closed, restated(3, 10, 100_000)),
         Err(PositionError::RestateRefused(_))
     ));
-    assert!(step(&lot(), restated(2, 10, 0)).is_err(), "shares need a cost");
+    assert!(
+        step(&lot(), restated(2, 10, 0)).is_err(),
+        "shares need a cost"
+    );
     assert!(
         step(
             &lot(),

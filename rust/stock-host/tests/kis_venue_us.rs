@@ -525,10 +525,11 @@ fn us_cash_is_read_from_the_us_answers_in_dollars_at_four_places() {
 
 /// FIX-1025 A10: each balance row names the runner's instrument its product code is — a class
 /// share as KIS spells it (`BRK/B`) is `US:BRK.B` — a code of no declared instrument names none
-/// (so the answer states no zero for anyone), and an instrument execd sent an order for at or
-/// after the answer is listed `active_after`: no holding of it is claimed from that answer.
+/// (so the answer states no zero for anyone), a send since the answer lists nothing (a working
+/// order alone moves no holding, lead 2026-10-25), and an instrument execd received a fill of at
+/// or after the answer is listed `active_after`: no holding of it is claimed from that answer.
 #[test]
-fn balance_rows_name_their_instrument_and_a_send_since_the_answer_claims_none() {
+fn balance_rows_name_their_instrument_and_a_fill_since_the_answer_claims_none() {
     let io = FakeIo::default();
     io.healthy_us(AT, "10000.00", "10000.00", "AAPL", 84);
     {
@@ -566,13 +567,38 @@ fn balance_rows_name_their_instrument_and_a_send_since_the_answer_claims_none() 
     );
     assert!(balance.active_after.is_empty());
 
+    // A send alone moves no holding (lead 2026-10-25, `e599f4d5f`): the working order is the
+    // runtime's half of the guard (`instruments_unsettled_since`), so execd lists nothing yet.
     let order = limit_buy("us-buy-a10", 3, "187.23");
     venue.admit(&order, Purpose::Add).unwrap();
     io.push_answer(accepted("0030138299"));
-    let _ = venue.submit(&order, AT + 2_000_000_000);
+    assert!(matches!(
+        venue.submit(&order, AT + 2_000_000_000),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
     let balance = venue.cash_observation(AT + 3_000_000_000).balance.unwrap();
+    assert!(
+        balance.active_after.is_empty(),
+        "{:?}",
+        balance.active_after
+    );
+    assert_eq!(
+        balance.holding_qty(AAPL),
+        Some(84),
+        "a send moves no holding"
+    );
+
+    // A fill received after the answer: the rows may not count it, so no AAPL holding is
+    // claimed from them; the other instruments' rows still state theirs.
+    io.push_notice(
+        us_fill_notice("0030138299", "AAPL", "02", 2, Some("187.2300"), None),
+        AT + 4_000_000_000,
+    );
+    let poll = venue.poll(AT + 5_000_000_000);
+    assert_eq!(poll.fills.len(), 1, "{:?}", poll.anomalies);
+    let balance = venue.cash_observation(AT + 6_000_000_000).balance.unwrap();
     assert_eq!(balance.active_after, vec![AAPL.to_string()]);
-    assert_eq!(balance.holding_qty(AAPL), None, "sent since the answer");
+    assert_eq!(balance.holding_qty(AAPL), None, "filled since the answer");
     assert_eq!(balance.holding_qty("US:BRK.B"), Some(2));
 }
 

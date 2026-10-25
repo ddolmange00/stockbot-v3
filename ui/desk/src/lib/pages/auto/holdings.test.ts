@@ -182,6 +182,7 @@ describe('보유 · 주문 한 표', () => {
     pnl: '70500',
     pnl_rate_pct: '3.35',
     lots_of_symbol: 1,
+    external_qty: null,
     as_of: '2026-10-16T05:12:00.000Z',
     ...over,
   });
@@ -209,6 +210,13 @@ describe('보유 · 주문 한 표', () => {
     expect(s.source).toBe('runner');
     expect(s.pnl.text).toBe('+22,000');
     expect(s.pnl.tip).toContain('증권사 잔고는 종목 합 — 2로트');
+  });
+
+  it('직접 보유분이 섞인 증권사 행 — 러너 값, 툴팁에 직접 보유 주식 수', () => {
+    const [s] = holdingLines([{ ...SAMSUNG, broker: brokerRow({ qty: 130, external_qty: 100 }), broker_blank_reason: null }], null, null, NO_WHY, NOW);
+    expect(s.source).toBe('runner');
+    expect(s.pnl.text).toBe('+22,000');
+    expect(s.pnl.tip).toContain('100주는 직접 보유분');
   });
 
   it('증권사 행 없음 — 러너 값, 평단 툴팁에 그 까닭 · 체결 전 로트는 증권사 행을 넘기지 않음', () => {

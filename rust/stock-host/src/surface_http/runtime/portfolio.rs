@@ -773,18 +773,32 @@ fn broker_holdings_json(config: &super::RuntimeConfig, account_id: &str) -> Valu
             );
         };
         let Some(rows) = balance.get("holdings").and_then(Value::as_array) else {
-            // The frame omits an empty list: none held, or an execd built before the rows.
+            // The frame omits an empty list: none held — or an answer whose count and rows
+            // disagree, named as such with the count and the answer (never a guessed cause).
             let held = balance.get("held_instruments").and_then(Value::as_u64);
-            return if held == Some(0) {
-                json!({"status": "READY", "account_id": account_id,
+            let source = balance
+                .get("source_tr")
+                .and_then(Value::as_str)
+                .unwrap_or("?");
+            return match held {
+                Some(0) => json!({"status": "READY", "account_id": account_id,
                        "source_tr": balance.get("source_tr"),
                        "as_of": balance.get("as_of_ns").and_then(Value::as_i64).map(at_ns),
-                       "rows": [], "blank_reason": null})
-            } else {
-                blank(
+                       "rows": [], "blank_reason": null}),
+                Some(count) => blank(
                     "NOT_REPORTED",
-                    "execd 가 종목별 잔고 행을 보내지 않음 — 종목별 행을 싣기 전 빌드".to_string(),
-                )
+                    format!(
+                        "증권사 응답({source})은 이 계좌 시장의 보유 {count}종목을 세었으나 \
+                         execd 가 종목별 잔고 행을 보내지 않음"
+                    ),
+                ),
+                None => blank(
+                    "NOT_REPORTED",
+                    format!(
+                        "증권사 응답({source})의 보유 수량을 셀 수 없음(음수·범위 밖 수량) — \
+                         종목별 잔고 행 없음"
+                    ),
+                ),
             };
         };
         return json!({
@@ -826,6 +840,14 @@ fn attach_broker_rows(holdings: &mut [Value], broker: &Value) {
         .iter()
         .map(|h| h["symbol"].as_str().unwrap_or_default().to_string())
         .collect();
+    // Each lot's whole shares (`qty` is the book's decimal text), `None` when unread.
+    let lot_qty: Vec<Option<i64>> = holdings
+        .iter()
+        .map(|h| match &h["qty"] {
+            Value::String(text) => text.parse::<i64>().ok(),
+            other => other.as_i64(),
+        })
+        .collect();
     for (row, symbol) in holdings.iter_mut().zip(&symbols) {
         let Value::Object(map) = row else {
             continue;
@@ -838,6 +860,14 @@ fn attach_broker_rows(holdings: &mut [Value], broker: &Value) {
             (Some(found), _) => {
                 let mut block = found.clone();
                 block["lots_of_symbol"] = json!(lots);
+                // LIVE-3 (safety audit H1): shares the broker holds above the lots' own — the
+                // owner's (MANUAL_EXTERNAL), never a lot's book; `null` when a figure is unread.
+                block["external_qty"] = found["qty"]
+                    .as_i64()
+                    .zip(lots_qty_of(&lot_qty, &symbols, symbol))
+                    .map(|(broker, own)| broker - own)
+                    .filter(|surplus| *surplus > 0)
+                    .map_or(Value::Null, |surplus| json!(surplus));
                 block["as_of"] = broker["as_of"].clone();
                 map.insert("broker".into(), block);
                 map.insert("broker_blank_reason".into(), Value::Null);
@@ -857,6 +887,15 @@ fn attach_broker_rows(holdings: &mut [Value], broker: &Value) {
             }
         }
     }
+}
+
+/// The summed shares of every lot of `symbol`, `None` when one is unread.
+fn lots_qty_of(lot_qty: &[Option<i64>], symbols: &[String], symbol: &str) -> Option<i64> {
+    symbols
+        .iter()
+        .zip(lot_qty)
+        .filter(|(s, _)| same_symbol(s, symbol))
+        .try_fold(0_i64, |total, (_, qty)| total.checked_add((*qty)?))
 }
 
 fn scale_of(account: &read::Account) -> u8 {
@@ -914,6 +953,22 @@ mod tests {
                 .unwrap()
                 .contains("이 종목 행 없음")
         );
+
+        assert!(
+            holdings[0]["broker"]["external_qty"].is_null(),
+            "a lot's shares unread"
+        );
+
+        // LIVE-3 (safety audit H1): the owner holds 100 ATOM by hand and the system's lot 10 —
+        // the broker's 110 names 100 as not the lot's.
+        let broker = json!({"status": "READY", "as_of": "2026-10-25T13:30:00Z", "blank_reason": null,
+            "rows": [{"symbol": "ATOM", "qty": 110, "avg_price": "40.10"}]});
+        let mut atom = vec![json!({"symbol": "ATOM", "qty": "10"})];
+        attach_broker_rows(&mut atom, &broker);
+        assert_eq!(atom[0]["broker"]["external_qty"], 100);
+        let mut whole = vec![json!({"symbol": "ATOM", "qty": "110"})];
+        attach_broker_rows(&mut whole, &broker);
+        assert!(whole[0]["broker"]["external_qty"].is_null());
 
         let unread = json!({"rows": [], "blank_reason": "execd 가 종목별 잔고 행을 보내지 않음"});
         let mut lots = vec![json!({"symbol": "MPC"})];
