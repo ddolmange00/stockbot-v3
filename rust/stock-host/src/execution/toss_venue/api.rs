@@ -428,6 +428,8 @@ struct State {
     channel: TossChannel,
     open_at: Option<i64>,
     closed_at: Option<i64>,
+    /// The newest whole `OPEN` list, every order a row (C1).
+    open_list: Option<Stamped<Vec<TossOrderRow>>>,
     /// Why the service cannot send (boot failed); `None` while it can.
     broken: Option<String>,
     /// The venue asked for the `OPEN` conditional list.
@@ -712,7 +714,13 @@ impl TossBrokerIo for TossService {
     }
 
     fn request_orders(&mut self, status: TossListStatus) {
-        lock(&self.shared).lists.push_back(status);
+        // One queued read per list: the periodic `OPEN` ask never piles up behind a slow
+        // worker (C1).
+        let mut state = lock(&self.shared);
+        if !state.lists.contains(&status) {
+            state.lists.push_back(status);
+        }
+        drop(state);
         self.shared.notify.notify_one();
     }
 
@@ -724,6 +732,10 @@ impl TossBrokerIo for TossService {
     fn lists_received_at(&self) -> Option<i64> {
         let state = lock(&self.shared);
         Some(state.open_at?.min(state.closed_at?))
+    }
+
+    fn open_orders(&self) -> Option<Stamped<Vec<TossOrderRow>>> {
+        lock(&self.shared).open_list.clone()
     }
 
     fn channel(&self) -> TossChannel {
@@ -930,13 +942,27 @@ async fn read_list(shared: &Shared, client: &mut Client, account_seq: i64, statu
     let Ok(orders) = read else {
         return;
     };
-    push_rows(
-        shared,
-        orders.iter().filter_map(|order| row(order, at, false)),
-    );
+    let rows: Vec<TossOrderRow> = orders
+        .iter()
+        .filter_map(|order| row(order, at, false))
+        .collect();
+    // C1: the `OPEN` list the duplicate check and the open-orders read stand on is kept only
+    // whole — an order this build cannot state as a row (a side, type or TIF code it does not
+    // know) could be any order, so the list is not kept and the read ages (new risk is then
+    // refused `BROKER_READ_STALE`, a sell is not).
+    let whole = rows.len() == orders.len();
+    push_rows(shared, rows.iter().cloned());
     let mut state = lock(shared);
     match status {
-        TossListStatus::Open => state.open_at = Some(at),
+        TossListStatus::Open => {
+            state.open_at = Some(at);
+            if whole {
+                state.open_list = Some(Stamped {
+                    value: rows,
+                    at_ns: at,
+                });
+            }
+        }
         TossListStatus::Closed => state.closed_at = Some(at),
     }
 }

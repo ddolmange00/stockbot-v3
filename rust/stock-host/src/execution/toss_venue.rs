@@ -132,6 +132,12 @@ pub const MASKED_ACCOUNT: &str = "********";
 /// works, and how often a row an order needs is asked for again (§9-4 "GET
 /// 대조(5 s)").
 pub const ROW_REFRESH_NS: i64 = 5 * 1_000_000_000;
+/// How often the account's `OPEN` order list is asked for whether or not an
+/// order of ours works (C1, FIX-1025 A8/D2): the open-orders read new risk
+/// stands on. Six reads inside the deployed 30 s `T_fresh`
+/// (`cash_max_age_ms`), one `ORDER_HISTORY` request each — far under the
+/// group's paced rate (`stock_broker_toss::pacing`).
+pub const OPEN_LIST_REFRESH_NS: i64 = 5 * 1_000_000_000;
 /// How often an UNKNOWN create is asked again under its key inside the window.
 pub const RESEND_PACE_NS: i64 = 5 * 1_000_000_000;
 /// Most same-key re-asks of one UNKNOWN create (an order, or a backup
@@ -904,6 +910,13 @@ pub trait TossBrokerIo {
     /// When both an `OPEN` and a `CLOSED` list were last received whole (the
     /// older of the two); `None` before both.
     fn lists_received_at(&self) -> Option<i64>;
+    /// The newest **whole** `OPEN` order list (`GET /api/v1/orders?status=OPEN`,
+    /// unpaged, every market of the account) and when it was received; `None`
+    /// before one. A list holding an order this build cannot state as a row
+    /// is not kept (the read then ages): the account's open-orders read
+    /// ([`crate::execution::BrokerReadStatus`]) and the duplicate check
+    /// ([`BrokerAdapter::working_unheld`]) stand on it (C1, FIX-1025 A8/D2).
+    fn open_orders(&self) -> Option<Stamped<Vec<TossOrderRow>>>;
     /// The `realtime-order` channel.
     fn channel(&self) -> TossChannel;
     /// The client's idempotency rule (`stock_broker_toss::resend_is_idempotent`).
@@ -1949,6 +1962,10 @@ pub struct TossLiveVenue {
     order_asked: BTreeMap<String, i64>,
     /// When the order lists were last asked for.
     lists_asked_ns: Option<i64>,
+    /// When the periodic `OPEN` list was last asked for ([`OPEN_LIST_REFRESH_NS`]) —
+    /// apart from `lists_asked_ns`, so the periodic read never stands in for
+    /// the `OPEN` + `CLOSED` pair an UNKNOWN waits on.
+    open_asked_ns: Option<i64>,
     /// The live execd drains: every working `BUY` is cancelled first
     /// (re-audit 4), whatever the account's ON.
     draining: bool,
@@ -2146,6 +2163,7 @@ impl TossLiveVenue {
             row_needs: BTreeMap::new(),
             order_asked: BTreeMap::new(),
             lists_asked_ns: None,
+            open_asked_ns: None,
             draining: false,
             resent: BTreeMap::new(),
             reasks: BTreeMap::new(),
@@ -2697,7 +2715,7 @@ impl TossLiveVenue {
     /// fill; a refusal of an order nothing of which filled is its `Rejected`;
     /// anything else a row must restate is marked for
     /// [`TossLiveVenue::check_working`]. Asks for the `OPEN` list every
-    /// [`ROW_REFRESH_NS`] while an order works. Nothing here writes; the
+    /// [`OPEN_LIST_REFRESH_NS`], an order working or not. Nothing here writes; the
     /// driver applies what it returns.
     pub fn poll(&mut self, book: &[BookedOrder], now_ns: i64) -> LivePoll {
         self.clock_ns = self.clock_ns.max(now_ns);
@@ -2706,14 +2724,12 @@ impl TossLiveVenue {
             self.absorb(row, &mut poll);
         }
         self.track_continuity(book);
-        let mut working = false;
         for booked in book {
             let order = &booked.handoff.order;
             let record = &booked.record;
             if order.account_id() != self.config.account_id || !working_at_broker(record.state()) {
                 continue;
             }
-            working = true;
             let intent = order.intent_id().to_string();
             let Some(id) = record
                 .order_id()
@@ -2839,13 +2855,16 @@ impl TossLiveVenue {
                 }
             }
         }
-        if working
-            && self
-                .lists_asked_ns
-                .is_none_or(|at| now_ns.saturating_sub(at) >= ROW_REFRESH_NS)
+        // C1: the `OPEN` list on a fixed period, an order of ours working or not — the
+        // account's open-orders read (`read_status`) and the duplicate check
+        // (`working_unheld`) stand on it; an order placed in the Toss app or one execd's
+        // reset state forgot is on it.
+        if self
+            .open_asked_ns
+            .is_none_or(|at| now_ns.saturating_sub(at) >= OPEN_LIST_REFRESH_NS)
         {
             self.io.request_orders(TossListStatus::Open);
-            self.lists_asked_ns = Some(now_ns);
+            self.open_asked_ns = Some(now_ns);
         }
         poll
     }
@@ -3290,11 +3309,20 @@ impl TossLiveVenue {
         .with_lot_revisions(lots);
         Ok(AccountObservation::new(
             snapshot,
-            self.account_truth(observation.quality),
+            self.account_truth(observation.quality, now_ns),
         ))
     }
 
-    fn account_truth(&self, cash: Quality) -> Quality {
+    /// The account truth preflight's check 2 reads (C1, FIX-1025 D2 — "잔고·미체결 모두
+    /// T_fresh"): `STALE` while the account's broker reads — balance and the `OPEN` list
+    /// ([`Self::read_status`]) — are not fresh at `now_ns`, which refuses new risk
+    /// (`BROKER_READ_STALE`) and passes every sell; else the cash answer's quality, and
+    /// `DEGRADED` (shown, never a refusal) while the order channel is down, the gap
+    /// rows and faults of the venue's own bookkeeping beside it.
+    fn account_truth(&self, cash: Quality, now_ns: i64) -> Quality {
+        if !self.read_status().fresh_at(now_ns) {
+            return Quality::Stale;
+        }
         let channel = self.io.channel();
         if cash == Quality::Healthy
             && (!channel.connected || !self.gap.is_empty() || !self.faults.is_empty())
@@ -3303,6 +3331,39 @@ impl TossLiveVenue {
         } else {
             cash
         }
+    }
+
+    /// The newest whole `OPEN` list while it is fresh at `now_ns`: received at or before it and
+    /// no older than `cash_max_age_ns` (`T_fresh`).
+    fn open_list_at(&self, now_ns: i64) -> Option<Stamped<Vec<TossOrderRow>>> {
+        self.io.open_orders().filter(|list| {
+            list.at_ns <= now_ns && now_ns.saturating_sub(list.at_ns) <= self.config.cash_max_age_ns
+        })
+    }
+
+    /// The account's two broker reads (C1, FIX-1025 A5/D2): the balance — the older of the
+    /// buying-power and the holdings answers — and the newest whole `OPEN` order list, each
+    /// as received, fresh for `cash_max_age_ns` (`T_fresh`) after the older. `ok` is `false`
+    /// while the broker refuses the token and no buying-power answer came since.
+    pub fn read_status(&self) -> crate::execution::BrokerReadStatus {
+        let cache = self.io.account();
+        let balance_at_ns = cache
+            .buying_power
+            .as_ref()
+            .zip(cache.holdings.as_ref())
+            .map(|(power, holdings)| power.at_ns.min(holdings.at_ns));
+        let token_ok = cache.auth_failed_at_ns.is_none_or(|failed| {
+            cache
+                .buying_power
+                .as_ref()
+                .is_some_and(|power| power.at_ns > failed)
+        });
+        crate::execution::BrokerReadStatus::new(
+            balance_at_ns,
+            self.io.open_orders().map(|list| list.at_ns),
+            token_ok,
+            self.config.cash_max_age_ns,
+        )
     }
 
     /// What the account can spend, for the runner (`Wire::BrokerCash`) and
@@ -3409,22 +3470,39 @@ impl TossLiveVenue {
             quality,
             reason,
             balance,
-            // Toss keeps no periodic open-orders read: its account truth gates
-            // new risk at preflight check 2 (`TossVenue::account_truth`).
-            reads: None,
+            // C1: the balance and the periodic `OPEN` list — the runner holds the account's new
+            // risk while they are not fresh (FIX-1025 D2), as preflight's check 2 does here.
+            reads: Some(self.read_status()),
         }
     }
 
     /// Whether `observation` is worth a frame to the runner (the paper
-    /// venue's rule): another quality or figure than the last published, or
-    /// the last one half way to the end of its validity.
+    /// venue's rule): another quality or figure than the last published, the
+    /// reads' latest attempts answering otherwise, the runner's copy of the
+    /// reads half way through their freshness while newer ones are held here
+    /// (C1 — its copy never lapses while they are fresh), or the last one half
+    /// way to the end of its validity.
     pub fn cash_due(&self, observation: &BrokerCashObservation) -> bool {
         match &self.published {
             None => true,
             Some(published) => {
+                let reads_ok = |cash: &BrokerCashObservation| cash.reads.map(|reads| reads.ok);
+                let reads_lapsing =
+                    observation
+                        .reads
+                        .zip(published.reads)
+                        .is_some_and(|(now, sent)| {
+                            now.fresh_until_ns > sent.fresh_until_ns
+                                && sent.fresh_until_ns.is_none_or(|until| {
+                                    until.saturating_sub(observation.observed_at_ns)
+                                        <= self.config.cash_max_age_ns / 2
+                                })
+                        });
                 published.quality != observation.quality
                     || published.orderable_cash != observation.orderable_cash
                     || published.held_instruments() != observation.held_instruments()
+                    || reads_ok(published) != reads_ok(observation)
+                    || reads_lapsing
                     || observation
                         .observed_at_ns
                         .saturating_sub(published.observed_at_ns)
@@ -3576,7 +3654,7 @@ impl TossLiveVenue {
         let (_, read) = self.approval_evidence();
         let capability = self.order_capability();
         let cash = self.cash_observation(now_ns);
-        let truth = self.account_truth(cash.quality);
+        let truth = self.account_truth(cash.quality, now_ns);
         let channel = self.io.channel();
         let mut degraded = Vec::new();
         if let Err(why) = &capability {
@@ -3584,6 +3662,9 @@ impl TossLiveVenue {
         }
         if let Some(reason) = &cash.reason {
             degraded.push(format!("cash: {reason}"));
+        }
+        if let Some(stale) = cash.reads.and_then(|reads| reads.refusal_at(now_ns)) {
+            degraded.push(stale);
         }
         if !channel.connected {
             degraded.push("the realtime-order channel is not connected".to_string());
@@ -4257,6 +4338,37 @@ impl BrokerAdapter for TossLiveVenue {
 
     fn unsent_since(&self, intent_id: &str) -> Option<i64> {
         self.unsent.get(intent_id).copied()
+    }
+
+    /// C1 (FIX-1025 A8, AGENTS §2 — 보내기 전 증권사 미체결 조회): the newest whole `OPEN`
+    /// list, while it is fresh, shows an order of `order`'s symbol and side still working
+    /// that this venue holds no Toss order id for — one placed in the Toss app, or one an
+    /// execd whose state was reset sent (T2.4). A row of it received after the list that
+    /// states it ended (the realtime channel, a detail read) shows it gone; a status this
+    /// build does not know counts as working. A list not fresh answers `false`: preflight's
+    /// check 2 refuses the new risk `BROKER_READ_STALE` by itself. The chain asks this of
+    /// new risk only — a sell is never held here.
+    fn working_unheld(&self, order: &OrderIntent, now_ns: i64) -> bool {
+        let Ok(symbol) = self.symbol(order.instrument_id()) else {
+            return false;
+        };
+        let Some(list) = self.open_list_at(now_ns) else {
+            return false;
+        };
+        list.value.iter().any(|row| {
+            if !row.symbol.eq_ignore_ascii_case(symbol)
+                || row.side != order.side()
+                || self.by_order_id.contains_key(&row.order_id)
+            {
+                return false;
+            }
+            let newest = self
+                .rows
+                .get(&row.order_id)
+                .filter(|held| held.received_at_ns > list.at_ns)
+                .unwrap_or(row);
+            newest.status.is_working() != Some(false)
+        })
     }
 
     fn cancel(&mut self, record: &OrderRecord, now_ns: i64) -> BrokerCancelOutcome {

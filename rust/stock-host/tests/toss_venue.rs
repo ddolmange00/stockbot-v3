@@ -68,6 +68,8 @@ struct Script {
     lists_asked: Vec<TossListStatus>,
     orders_asked: Vec<String>,
     lists_at: Option<i64>,
+    /// The newest whole `OPEN` list the scripted broker answers with (C1).
+    open_list: Option<Stamped<Vec<TossOrderRow>>>,
     channel: TossChannel,
     idempotent: bool,
     matched: Option<TossMatch>,
@@ -234,6 +236,10 @@ impl TossBrokerIo for ScriptIo {
 
     fn lists_received_at(&self) -> Option<i64> {
         self.with(|s| s.lists_at)
+    }
+
+    fn open_orders(&self) -> Option<Stamped<Vec<TossOrderRow>>> {
+        self.with(|s| s.open_list.clone())
     }
 
     fn channel(&self) -> TossChannel {
@@ -5565,4 +5571,229 @@ fn an_orphan_cancelled_in_the_app_is_cleared_and_a_backup_placed_again() {
         "{:?}",
         status.on_blockers
     );
+}
+
+// ── C1: the broker's open orders before a send (AGENTS §2, FIX-1025 A8/D2) ──
+
+/// The account's broker reads answered at `at`: buying power and holdings (none held), and the
+/// `OPEN` list `rows`.
+fn reads_at(io: &ScriptIo, rows: Vec<TossOrderRow>, at: i64) {
+    io.with(|s| {
+        s.account.buying_power = Some(Stamped {
+            value: TossDec::new(OPENING.into(), 0),
+            at_ns: at,
+        });
+        s.account.holdings = Some(Stamped {
+            value: Vec::new(),
+            at_ns: at,
+        });
+        s.account.holdings_value = Some(Stamped {
+            value: TossDec::new(0, 0),
+            at_ns: at,
+        });
+        s.open_list = Some(Stamped {
+            value: rows,
+            at_ns: at,
+        });
+    });
+}
+
+/// The `reason` code of the `PreflightDenied` the runtime applied for `intent` — the JSON
+/// execd records (`chain::json(&deny)`), never the bare code.
+fn denied_code(world: &mut World, intent: &str) -> Option<String> {
+    world
+        .runtime()
+        .execution_events_after(0, 1_024)
+        .unwrap()
+        .into_iter()
+        .filter(|record| record.intent_id == intent)
+        .find_map(|record| match record.event {
+            OrderEvent::PreflightDenied { reason } => {
+                let value: serde_json::Value = serde_json::from_str(&reason).ok()?;
+                value["reason"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        })
+}
+
+/// C1: a `BUY` working at Toss that this venue holds no order id for — placed in the Toss app,
+/// or sent by an execd whose state was reset — holds our `BUY` of the same symbol and side
+/// before anything leaves; our own working `BUY` does not, and a row read after the list that
+/// says it ended releases it.
+#[test]
+fn an_app_placed_working_buy_holds_our_same_side_buy() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-1".to_string())]);
+    let id = live_buy(&mut world, "t-dup-app", 10);
+    let at = world.now().unix_ns;
+    reads_at(
+        &io,
+        vec![row("app-1", TossOrderStatus::Pending, 0, at, false)],
+        at,
+    );
+    let order = current(&mut world, &id).handoff.order;
+    assert!(venue.working_unheld(&order, at));
+    let now = world.tick();
+    let mut preflight = ScriptAdapter::new(vec![Err("never simulated".into())]);
+    let held = world.execd().drive_live_execution(
+        &id,
+        &mut preflight,
+        &mut venue,
+        &on(),
+        now,
+        CrashPoint::None,
+    );
+    assert!(
+        matches!(&held, Err(error) if error.to_string().contains("DUPLICATE_HOLD")),
+        "{held:?}"
+    );
+    assert!(io.with(|s| s.creates.is_empty()), "nothing left");
+    // A SELL is never asked: the duplicate check holds new risk only.
+    let sell = limit_plan(
+        "t-dup-sell",
+        "lot-1",
+        Side::Sell,
+        5,
+        Purpose::ProtectiveExit,
+        0,
+        30,
+    );
+    assert!(!venue.working_unheld(&order_of(&sell, TimeInForce::Day), at));
+    // The app order is cancelled, as a realtime row after the list says: released.
+    let at = world.tick().unix_ns;
+    io.with(|s| {
+        s.rows
+            .push(row("app-1", TossOrderStatus::Canceled, 0, at, true))
+    });
+    venue.poll(&book(&mut world), at);
+    assert!(!venue.working_unheld(&order, at));
+    drive(&mut world, &id, &mut venue);
+    assert_eq!(world.order_state(&id), "ACK");
+    assert_eq!(io.with(|s| s.creates.len()), 1);
+    // Our own working BUY on the newest list holds no second BUY of ours.
+    let at = world.tick().unix_ns;
+    reads_at(
+        &io,
+        vec![row("ord-1", TossOrderStatus::Pending, 0, at, false)],
+        at,
+    );
+    assert!(!venue.working_unheld(&order, at));
+    // A status this build does not know counts as working.
+    reads_at(
+        &io,
+        vec![row(
+            "app-2",
+            TossOrderStatus::Unknown("NEW_CODE".to_string()),
+            0,
+            at,
+            false,
+        )],
+        at,
+    );
+    assert!(venue.working_unheld(&order, at));
+}
+
+/// C1: the `OPEN` list is asked for on a fixed period whether or not an order of ours works,
+/// apart from the `OPEN` + `CLOSED` pair an UNKNOWN waits on.
+#[test]
+fn the_open_list_is_asked_for_on_a_fixed_period_with_nothing_working() {
+    use stock_host::execution::toss_venue::OPEN_LIST_REFRESH_NS;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    venue.poll(&[], WALL_NS);
+    venue.poll(&[], WALL_NS + 1);
+    assert_eq!(io.with(|s| s.lists_asked.clone()), [TossListStatus::Open]);
+    venue.poll(&[], WALL_NS + OPEN_LIST_REFRESH_NS);
+    assert_eq!(
+        io.with(|s| s.lists_asked.clone()),
+        [TossListStatus::Open, TossListStatus::Open]
+    );
+}
+
+/// C1, D2 ("잔고·미체결 모두 T_fresh"): an `OPEN` list older than the account's freshness refuses
+/// new risk `BROKER_READ_STALE` at preflight's check 2 — published to the runner as the
+/// account's reads too — while a protective `SELL` still goes.
+#[test]
+fn a_stale_open_list_refuses_new_risk_and_never_a_protective_sell() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let id = live_buy(&mut world, "t-stale-open", 10);
+    let at = world.now().unix_ns;
+    // Fresh reads: the account truth is HEALTHY.
+    reads_at(&io, Vec::new(), at);
+    let book_now = book(&mut world);
+    let fresh = venue
+        .account_snapshot(&book_now, Default::default(), at)
+        .unwrap();
+    assert_eq!(fresh.truth(), stock_domain::quality::Quality::Healthy);
+    // The balance answers again; the OPEN list stays 61 s old (T_fresh is 60 s here).
+    let at = world.tick().unix_ns;
+    reads_at(&io, Vec::new(), at - 61_000_000_000);
+    io.with(|s| {
+        s.account.buying_power.as_mut().unwrap().at_ns = at;
+        s.account.holdings.as_mut().unwrap().at_ns = at;
+        s.account.holdings_value.as_mut().unwrap().at_ns = at;
+    });
+    let stale = venue
+        .account_snapshot(&book_now, Default::default(), at)
+        .unwrap();
+    assert_eq!(stale.truth(), stock_domain::quality::Quality::Stale);
+    let cash = venue.cash_observation(at);
+    let reads = cash.reads.expect("the venue publishes its reads");
+    assert!(!reads.fresh_at(at));
+    assert!(
+        reads
+            .refusal_at(at)
+            .is_some_and(|why| why.starts_with("BROKER_READ_STALE")),
+        "{reads:?}"
+    );
+    // The BUY: refused by check 2 with the stale code, nothing sent.
+    let mut preflight = ScriptAdapter::new(vec![Err("never simulated".into())]);
+    preflight.account_truth = stale.truth();
+    let now = world.tick();
+    world
+        .execd()
+        .drive_live_execution(
+            &id,
+            &mut preflight,
+            &mut venue,
+            &on(),
+            now,
+            CrashPoint::None,
+        )
+        .unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "REJECTED");
+    assert_eq!(
+        denied_code(&mut world, &id).as_deref(),
+        Some("BROKER_READ_STALE")
+    );
+    assert!(io.with(|s| s.creates.is_empty()));
+    // A protective SELL: admitted and sent on the same stale list.
+    let sell = order_of(
+        &limit_plan(
+            "t-stale-exit",
+            "lot-1",
+            Side::Sell,
+            5,
+            Purpose::ProtectiveExit,
+            0,
+            40,
+        ),
+        TimeInForce::Day,
+    );
+    assert!(
+        venue
+            .admit_planned(&sell, Purpose::ProtectiveExit, None)
+            .is_ok()
+    );
+    assert!(!venue.working_unheld(&sell, at));
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-exit".to_string())]);
+    assert!(matches!(
+        venue.submit(&sell, at),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
 }
