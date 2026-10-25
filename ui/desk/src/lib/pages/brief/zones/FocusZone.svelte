@@ -4,6 +4,8 @@
    * 셋업(플레이북) · 진입 상태 · 현재가 · 진입선 E · E까지 ATR(서버 `arm_distance_atr_ppm`) · 손절 H · 무효 X · 등급.
    * 정렬 = E까지 ATR 가까운 순(값 순서만 — 서버 값). 거리 · 등급 · 상태는 화면이 만들지 않는다.
    * 2026-10-25 재구성(승인 시안 BriefPC "러너 후보 · 진입선 가까운 순"): 모든 단계에서 선다. 옛 H 후보 상위 5(최근 발굴 순)는 여기로 합쳤다 —
+   * 폰 메인 = 진입선 가까운 6종목 한 줄씩(이름 · 셋업 · 현재가 — 시안 Main), 전체 12행은 [전체 보기] 시트. 값이 없는 칸은 비운다
+   *   (거리 · 등급 · 셋업이 없으면 그 칸을 세우지 않는다 — 10-21 공백 칸 규칙), 진입 · 손절 · 무효는 기호(E · H · X) 없이 말로.
    * 머리에 러너 열린 후보 수(ui.candidate_row.v1 러너 레인 합, 서버 값)만 남기고 같은 후보를 두 구획에 세우지 않는다(10-21 규칙).
    */
   import { desk } from '../../../data/client.svelte';
@@ -41,6 +43,16 @@
           tip: '열린 후보 = 러너 레인 합 · 오늘 후보 = 러너 후보 목록(1분마다 게시) — 거리 · 등급 · 상태는 서버 값',
         },
   );
+  /** 폰 요약 행 — 같은 종목의 후보가 여럿이면(셋업마다 한 후보) 가장 가까운 하나만. */
+  const briefRows = $derived.by(() => {
+    const seen = new Set<string>();
+    return rows.filter((r) => {
+      const key = r.symbol ?? r.instrument_id;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).slice(0, 6);
+  });
   const atr = (ppm: number | null) => (ppm === null ? null : ppm / 1_000_000);
   /** 눈금 0 · 0.5 · 1.0 · 1.5 ATR 위 점 위치(배치 기하만). */
   const dotX = (d: number) => `${(Math.max(0, Math.min(1.5, d)) / 1.5) * 100}%`;
@@ -48,12 +60,23 @@
 </script>
 
 <Zone id="O" title="러너 후보 · 진입선 가까운 순" {meta} action={{ href: '/auto/setups', label: '자동매매 › 셋업 →' }}>
+  {#snippet body(brief)}
   {#if env === null}
     {#if error}<p class="tv-gap"><span class="tv-tag">받지 못함</span><span>후보 목록 — {error}</span></p>{:else}<SkLines lines={6} />{/if}
   {:else if block === null || block.items === null}
     <p class="tv-gap"><span class="tv-tag">원천 없음</span><span>러너 후보 목록을 읽지 못함 — {block?.blank_reason ?? '서버가 사유를 싣지 않음'}</span></p>
   {:else if rows.length === 0}
     <p class="tv-mut">오늘 후보 없음 — 러너가 오늘 장중 관찰하는 종목이 없다</p>
+  {:else if brief}
+    <ul class="one">
+      {#each briefRows as r (r.candidate_id)}
+        <li>
+          <span class="nm">{#if r.symbol}<button type="button" class="link" onclick={() => router.navigate(analysisPath(market, r.symbol!))}>{r.name ?? r.symbol}</button>{:else}{r.name ?? r.instrument_id}{/if}</span>
+          {#if r.playbook}<span class="pb">{say('playbook', r.playbook, r.playbook)}</span>{/if}
+          <span class="px tnum">{r.quote ? priceText(r.quote.price) : ''}</span>
+        </li>
+      {/each}
+    </ul>
   {:else}
     <ul class="list">
       {#each rows as r (r.candidate_id)}
@@ -62,30 +85,62 @@
           <span class="nm">{#if r.symbol}<button type="button" class="link" onclick={() => router.navigate(analysisPath(market, r.symbol!))}>{r.name ?? r.symbol}</button>{:else}<span class="name" use:tip={r.why.symbol ?? null}>{r.name ?? r.instrument_id}</span>{/if}</span>
           <span class="px r tnum" use:tip={r.quote ? r.quote.source : (r.why.quote ?? null)}>{r.quote ? priceText(r.quote.price) : '—'}</span>
           <span class="dcell" use:tip={d === null ? (r.why.arm_distance_atr ?? r.why.arm_distance_atr_ppm ?? 'E까지 거리 없음') : `진입선 E ${priceText(r.entry)}까지`}>
-            {#if d === null}
-              <span class="tv-mut">거리 없음</span>
-            {:else}
+            {#if d !== null}
               <span class="dist">
                 <span class="track" aria-hidden="true"><i class="tick" style:left="33.3%"></i><i class="tick" style:left="66.6%"></i><i class="dot" class:near={d <= 0.4} class:over={d <= 0} style:left={dotX(d)}></i></span>
                 <span class="tnum" class:near={d <= 0.4}>{d <= 0 ? 'E 넘음' : `${d.toFixed(2)} ATR`}</span>
               </span>
             {/if}
           </span>
-          <span class="gr r" use:tip={r.grade === null ? (r.why.grade ?? null) : '등급(서버)'}>{r.grade ?? '—'}</span>
+          <span class="gr r" use:tip={r.grade === null ? null : '등급(서버)'}>{r.grade ?? ''}</span>
           <span class="sub">
-            <span use:tip={r.why.playbook ?? null}>{r.playbook ? say('playbook', r.playbook, r.playbook) : '셋업 없음'}</span>
-            · <span class="tv-tag {stateTone(r.entry_state)}">{say('entryState', r.entry_state, r.entry_state)}</span>
-            · <span class="tnum" use:tip={r.why.entry ?? null}>E {priceText(r.entry)}</span>
-            · <span class="tnum">손절 H {priceText(r.stop)} · 무효 X {priceText(r.structure_floor)}</span>
+            {#if r.playbook}<span>{say('playbook', r.playbook, r.playbook)}</span> · {/if}<span class="tv-tag {stateTone(r.entry_state)}">{say('entryState', r.entry_state, r.entry_state)}</span>
+            {#if r.entry !== null} · <span class="tnum">진입 {priceText(r.entry)}</span>{/if}
+            {#if r.stop !== null} · <span class="tnum">손절 {priceText(r.stop)}</span>{/if}
+            {#if r.structure_floor !== null} · <span class="tnum">무효 {priceText(r.structure_floor)}</span>{/if}
           </span>
         </li>
       {/each}
     </ul>
     <p class="tv-mut foot">눈금 0 · 0.5 · 1.0 · 1.5 ATR · 목록 {block.count ?? rows.length}종목 중 {rows.length}</p>
   {/if}
+  {/snippet}
 </Zone>
 
 <style>
+  .one {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .one li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    column-gap: 12px;
+    align-items: baseline;
+    min-height: 40px;
+    padding: 8px 0;
+    border-top: 1px solid var(--line);
+    font-size: var(--fs-14);
+  }
+
+  .one .nm {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .one .pb {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    text-align: right;
+  }
+
+  .one .px {
+    text-align: right;
+  }
+
   .list {
     display: grid;
     margin: 0;

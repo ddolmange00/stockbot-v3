@@ -144,17 +144,18 @@
       <span class="en">수급</span>
       {#if typeof meta === 'string'}<span class="em">{meta}</span>{:else}<span class="em tone-{meta.tone}" use:tip={meta.tip}>{meta.text}</span>{/if}
     </p>
-    {@render body()}
+    {@render flowBody(false)}
   </div>
 {:else}
+  <!-- 폰 메인 = 투자자별 순매수 첫 보드 막대(승인 시안 Main "수급 · 코스피"), 보드 표 · 단위 각주 · 해석은 [전체 보기] 시트. -->
   <Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle}>
-    {@render body()}
+    {#snippet body(brief)}{@render flowBody(brief)}{/snippet}
   </Zone>
 {/if}
 
-{#snippet body()}
+{#snippet flowBody(brief: boolean)}
   <div class="stack">
-    {#if market !== 'US'}
+    {#if market !== 'US' && !brief}
       <TopicBody state={topic} topic="sectorFlow">
         {#snippet skeleton()}<SkTable caption="수급 — 외국인·기관(KOSPI·KOSDAQ)" columns={[{ label: '보드' }, ...METRICS.map((m) => ({ label: m.label, align: 'end' as const }))]} rows={2} />{/snippet}
         {#snippet children(env)}
@@ -210,7 +211,7 @@
             투자자별 순매수 · {im.through_session ?? '—'} 정산
             {#if !im.value_unit_verified}<span class="flag" use:tip={im.unit_note ?? '단위 미검증'}>단위 미확인</span>{/if}
           </p>
-          {#each im.boards as b, i (b.board ?? i)}
+          {#each brief ? im.boards.slice(0, 1) : im.boards as b, i (b.board ?? i)}
             {@const last = b.rows.at(-1) ?? null}
             {@const vals = INVESTORS.map((g) => (last ? last[g.key] : null))}
             {@const max = Math.max(0, ...vals.map((v) => (v === null ? 0 : Math.abs(v))))}
@@ -227,10 +228,12 @@
               {/each}
             </ul>
           {/each}
-          <p class="unit-note">프로그램 매매 — 이 원천(KIS 시장별 투자자매매동향)에 없음</p>
+          {#if !brief}<p class="unit-note">프로그램 매매 — 이 원천(KIS 시장별 투자자매매동향)에 없음</p>{/if}
         </div>
       {/if}
-      {#if rd}
+      {#if brief}
+        <!-- 해석 · 각주는 시트에만. -->
+      {:else if rd}
         <div class="rd" use:tip={rd.rule_text}>
           {#each rd.boards as b, i (b.board + i)}
             {#if b.text}<p>{b.text}</p>{:else}<p class="unit-note">{b.board} — {b.text_blank_reason ?? '서버가 사유를 싣지 않음'}</p>{/if}

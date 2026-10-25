@@ -128,14 +128,20 @@
   const runnerLine = $derived(data ? runnerSourceLine(data) : null);
   const meta = $derived.by(() => {
     if (!data) return null;
+    // 화면 = 판정일 · 스캔 · 러너 시각 · 받은 러너 후보 수만. 규칙 · 화면 판본 번호는 툴팁(정민님 10-25 "코드 글자 제거" E13).
     const parts = [
-      data.as_of ? `판정 세션 ${data.as_of}` : '판정 세션 없음',
+      data.as_of ? `판정 ${data.as_of.slice(5)}` : '판정 없음',
       data.source.run_ts ? `스캔 ${kstStamp(data.source.run_ts, now.minute)}` : '스캔 시각 없음',
-      lists?.as_of ? `러너 게시 ${kstStamp(lists.as_of, now.minute)}` : null,
-      data.rule_version ? `규칙 ${data.rule_version}` : null,
-      data.screen_rule ? `화면 ${data.screen_rule}` : null,
+      lists?.as_of ? `러너 ${kstStamp(lists.as_of, now.minute)}` : null,
+      runnerCut ? `러너 후보 최근 ${runnerCut.shown}${runnerCut.total_count !== null ? ` / ${runnerCut.total_count}` : ''}` : null,
     ].filter(Boolean);
-    return { tone: 'muted' as const, text: parts.join(' · ') };
+    const tip = [
+      data.as_of ? `판정 세션 ${data.as_of}` : null,
+      data.rule_version ? `검색식 규칙 ${data.rule_version}` : null,
+      data.screen_rule ? `화면 규칙 ${data.screen_rule}` : null,
+      runnerCut ? `러너 열린 후보 ${runnerCut.total_count ?? '—'}건 중 최근 발견 ${runnerCut.shown}건만 서버 응답에 실림` : null,
+    ].filter(Boolean);
+    return { tone: 'muted' as const, text: parts.join(' · '), tip: tip.join(' · ') };
   });
 
   /** 러너 목록을 못 읽은 행의 칸 말 — 받는 중 · 읽지 못함(서버 사유). */
@@ -277,7 +283,6 @@
     {#if summary}<p class="summary">{summary}</p>{/if}
     {#if runnerLine}<p class="blank">{runnerLine}</p>{/if}
     {#if listsError && lists}<p class="blank">러너 목록 새로 받지 못함(지난 답) — {listsError}</p>{/if}
-    {#if runnerCut}<p class="blank">러너 열린 후보 {runnerCut.shown}{runnerCut.total_count !== null ? ` / ${runnerCut.total_count}` : ''}건만 받음 — 서버 응답 상한(최근 발견 순)</p>{/if}
     {#if shown.length === 0 && dropped.length === 0}
       {#if active}
         <p class="blank">조건에 맞는 셋업 없음 — 거름: {active}</p>
@@ -296,11 +301,11 @@
               <th scope="col" use:tip={'러너 목록 카드의 등급(트리거 전이면 미리보기) — 얼마나 크게 거는지, 진입 판정이 아님'}>등급</th>
               <th scope="col">셋업</th>
               <th scope="col" use:tip={'러너 진입 상태 — 대기 · 무장 · 발화 · 보유'}>상태</th>
-              <th scope="col" class="num" use:tip={'진입 E — 러너 값(주문이 쓰는 값), 러너 값이 없으면 검색식 값'}>E</th>
-              <th scope="col" class="num" use:tip={'무효선 X — 종가 판정'}>X</th>
-              <th scope="col" class="num" use:tip={'하드 손절 H'}>H</th>
+              <th scope="col" class="num" use:tip={'진입가 — 러너 값(주문이 쓰는 값), 러너 값이 없으면 검색식 값'}>진입</th>
+              <th scope="col" class="num" use:tip={'무효선 — 종가 판정'}>무효</th>
+              <th scope="col" class="num" use:tip={'하드 손절'}>손절</th>
               <th scope="col" class="num">현재가</th>
-              <th scope="col" class="num" use:tip={'진입가까지 — 러너 기준가 %, 러너 값이 없으면 목록 % · 검색식 ATR(서버 단위 그대로)'}>E까지</th>
+              <th scope="col" class="num" use:tip={'진입가까지 — 러너 기준가 %, 러너 값이 없으면 목록 % · 검색식 ATR(서버 단위 그대로)'}>진입까지</th>
               <th scope="col" use:tip={'러너 계획기 게이트가 지금 트리거되면 무엇이라 하는지 — 기본(모의) 계좌 기준, 중재 · 주문 전(러너 게이트 미리보기)'}>막힌 이유</th>
               <th scope="col" class="num" use:tip={'그 러너 후보의 마지막 걸음 시각'}>최근</th>
             </tr>
@@ -320,7 +325,7 @@
                   {#if v.href}<a href={router.href(v.href)} class="nm" onclick={(e) => focusRow(e, v.key)}>{v.name}</a>{:else}<span class="nm">{v.name}</span>{/if}
                   {#if v.code}<span class="code mono">{v.code}</span>{/if}
                 </td>
-                <td data-k="등급" class="grade" use:tip={v.grade.tip}>{v.grade.text}</td>
+                <td data-k="등급" class="grade" class:none={!v.grade.text || v.grade.text === '—'} use:tip={v.grade.tip}>{v.grade.text}</td>
                 <td data-k="셋업" use:tip={v.setup.tip}>
                   <span class="setup">{v.setup.text}</span>{#if v.setup.sub}<span class="sub">{v.setup.sub}</span>{/if}
                   {#if g.views.length > 1}<button type="button" class="more-setups" aria-expanded={isOpen} onclick={() => toggle(g.key)}>외 셋업 {g.views.length - 1}</button>{/if}
@@ -334,13 +339,13 @@
                     <span class="state" use:tip={v.state.tip}>{v.state.text}</span>
                   {/if}
                 </td>
-                <td data-k="E" class="num tnum e" class:diff={v.e.differs} use:tip={v.e.tip}>{v.e.text}</td>
-                <td data-k="X" class="num tnum" class:diff={v.x.differs} use:tip={v.x.tip}>{v.x.text}</td>
-                <td data-k="H" class="num tnum" class:diff={v.h.differs} use:tip={v.h.tip}>{v.h.text}</td>
+                <td data-k="진입" class="num tnum e" class:diff={v.e.differs} use:tip={v.e.tip}>{v.e.text}</td>
+                <td data-k="무효" class="num tnum" class:diff={v.x.differs} use:tip={v.x.tip}>{v.x.text}</td>
+                <td data-k="손절" class="num tnum" class:diff={v.h.differs} use:tip={v.h.tip}>{v.h.text}</td>
                 <td data-k="현재가" class="num tnum" class:stale={v.price.stale} use:tip={v.price.tip}>{v.price.text}</td>
-                <td data-k="E까지" class="num tnum dist" use:tip={v.dist.tip}>{v.dist.text}</td>
-                <td data-k="막힌 이유" class="gate" class:muted={gate?.tone === 'muted'} use:tip={gate?.tip ?? null}>{gate && gate.text !== '—' ? gate.text : ''}</td>
-                <td data-k="최근" class="num tnum when" use:tip={v.lastAt ? kstStamp(v.lastAt, now.minute) : null}>{v.lastAt ? kstHm(v.lastAt, now.minute) : ''}</td>
+                <td data-k="진입까지" class="num tnum dist" use:tip={v.dist.tip}>{v.dist.text}</td>
+                <td data-k="막힌 이유" class="gate" class:none={!gate || gate.text === '—' || !gate.text} class:muted={gate?.tone === 'muted'} use:tip={gate?.tip ?? null}>{gate && gate.text !== '—' ? gate.text : ''}</td>
+                <td data-k="최근" class="num tnum when" class:none={!v.lastAt} use:tip={v.lastAt ? kstStamp(v.lastAt, now.minute) : null}>{v.lastAt ? kstHm(v.lastAt, now.minute) : ''}</td>
               </tr>
               {#if isOpen}
                 {@const br = boardRow(v.candidateId)}
@@ -351,14 +356,14 @@
                       {#if g.views.length > 1}
                         <table class="setups" aria-label="{v.name} 셋업 {g.views.length}개">
                           <thead>
-                            <tr><th>셋업</th><th>등급</th><th>상태</th><th class="num">E</th><th class="num">X</th><th class="num">H</th><th class="num">E까지</th><th>막힌 이유</th></tr>
+                            <tr><th>셋업</th><th>등급</th><th>상태</th><th class="num">진입</th><th class="num">무효</th><th class="num">손절</th><th class="num">진입까지</th><th>막힌 이유</th></tr>
                           </thead>
                           <tbody>
                             {#each g.views as s, i (s.key)}
                               {@const sg = s.candidateId ? gateCell(gates.data, gates.error, s.candidateId, (at) => kstStamp(at, now.minute)) : null}
                               <tr class:lead={i === 0}>
                                 <td data-k="셋업" use:tip={s.setup.tip}>{s.setup.text}{#if s.setup.sub}<span class="sub">{s.setup.sub}</span>{/if}</td>
-                                <td data-k="등급" class="grade" use:tip={s.grade.tip}>{s.grade.text}</td>
+                                <td data-k="등급" class="grade" class:none={!s.grade.text || s.grade.text === '—'} use:tip={s.grade.tip}>{s.grade.text}</td>
                                 <td data-k="상태">
                                   {#if s.candidateId && s.state.text}
                                     <button type="button" class="state link" class:on={s.state.code !== null} onclick={(e) => openRunner(e, s.candidateId)} use:tip={s.state.tip ?? '후보 기록'}>{s.state.text}</button>
@@ -366,11 +371,11 @@
                                     <span class="state" use:tip={s.state.tip}>{s.state.text}</span>
                                   {/if}
                                 </td>
-                                <td data-k="E" class="num tnum" class:diff={s.e.differs} use:tip={s.e.tip}>{s.e.text}</td>
-                                <td data-k="X" class="num tnum" class:diff={s.x.differs} use:tip={s.x.tip}>{s.x.text}</td>
-                                <td data-k="H" class="num tnum" class:diff={s.h.differs} use:tip={s.h.tip}>{s.h.text}</td>
-                                <td data-k="E까지" class="num tnum dist" use:tip={s.dist.tip}>{s.dist.text}</td>
-                                <td data-k="막힌 이유" class="gate" class:muted={sg?.tone === 'muted'} use:tip={sg?.tip ?? null}>{sg && sg.text !== '—' ? sg.text : ''}</td>
+                                <td data-k="진입" class="num tnum" class:diff={s.e.differs} use:tip={s.e.tip}>{s.e.text}</td>
+                                <td data-k="무효" class="num tnum" class:diff={s.x.differs} use:tip={s.x.tip}>{s.x.text}</td>
+                                <td data-k="손절" class="num tnum" class:diff={s.h.differs} use:tip={s.h.tip}>{s.h.text}</td>
+                                <td data-k="진입까지" class="num tnum dist" use:tip={s.dist.tip}>{s.dist.text}</td>
+                                <td data-k="막힌 이유" class="gate" class:none={!sg || sg.text === '—' || !sg.text} class:muted={sg?.tone === 'muted'} use:tip={sg?.tip ?? null}>{sg && sg.text !== '—' ? sg.text : ''}</td>
                               </tr>
                             {/each}
                           </tbody>
@@ -867,6 +872,27 @@
     td.why,
     tr.more td {
       grid-column: 1 / -1;
+    }
+
+    /* 값이 없는 칸은 이름표째 뺀다(빈 '등급' · '막힌 이유' 칸 — 10-21 공백 칸 규칙). */
+    td.none {
+      display: none;
+    }
+
+    /* 거름 넷은 한 줄 가로 밀기, 요약 숫자 줄은 폰에서 뺀다(거름 선택지가 같은 수를 보인다). */
+    .bar {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+      gap: 8px 12px;
+    }
+
+    .pick {
+      flex: none;
+    }
+
+    .summary {
+      display: none;
     }
 
     td[data-k]::before {

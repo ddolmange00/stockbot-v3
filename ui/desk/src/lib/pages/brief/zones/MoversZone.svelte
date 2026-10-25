@@ -78,12 +78,32 @@
   const go = (code: string) => router.navigate(analysisPath(market, code));
 </script>
 
+<!-- 폰 메인 = 급변 4종목(승인 시안 Main), 상위 순위 표는 [전체 보기] 시트. -->
 <Zone id="Q" title={V2_ZONES.Q.title} {meta}>
+  {#snippet body(brief)}
   <TopicBody state={topic} topic={topicId}>
     {#snippet skeleton()}<SkLines lines={8} />{/snippet}
     {#snippet children(env)}
       {@const d = env.data}
       {@const sm = stockMap(d)}
+      {#if brief}
+        {#if movers(d).length === 0}
+          <p class="tv-mut">{d.blank_reason ?? '분야 급변 종목 없음'}</p>
+        {:else}
+          <table class="tv-tb">
+            <tbody>
+              {#each movers(d).slice(0, 4) as m (m.code)}
+                {@const pc = price(d, sm.get(m.code))}
+                <tr>
+                  <td><button type="button" class="link" onclick={() => go(m.code)}>{m.name}</button></td>
+                  <td class="r" class:tv-mut={pc.reason !== null}>{pc.text}</td>
+                  <td class="r" class:up={m.change_pct > 0} class:down={m.change_pct < 0}>{pct(m.change_pct)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+      {:else}
       <div class="two">
         <div>
           <h3 class="sh">급변 <span class="tv-mut">분야별 오른 · 내린 종목 · 오늘 등락 큰 순</span></h3>
@@ -134,8 +154,10 @@
           {/if}
         </div>
       </div>
+      {/if}
     {/snippet}
   </TopicBody>
+  {/snippet}
 </Zone>
 
 <style>

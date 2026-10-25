@@ -50,23 +50,30 @@
     if (!d) return V2_ZONES.N.model;
     const at = sweepAt(rowsOf(d));
     const basis = market === 'KR' ? 'KIS 업종지수' : 'SPDR 섹터 ETF';
-    return { tone: 'muted' as const, text: `${basis}${at ? ` · ${kstStamp(at, now.ms)}` : ' · 장중 스윕 값 없음'} · 오늘 등락순`, tip: '오늘 등락 = 지도 장중 스윕(서버), 20점 = 일봉 종가' };
+    const etf = market === 'KR' ? ` · TIGER 200 섹터 ETF 장중 시세 — ${krEtfOmitted(d) ?? '장중 수집 대상 아님'}` : '';
+    return { tone: 'muted' as const, text: `${basis}${at ? ` · ${kstStamp(at, now.ms)}` : ' · 장중 스윕 값 없음'} · 오늘 등락순`, tip: `오늘 등락 = 지도 장중 스윕(서버), 20점 = 일봉 종가${etf}` };
   });
 </script>
 
+<!-- 폰 메인 = 강한 · 약한 섹터 한 줄(승인 시안 Main), 표 · 20일 추이는 [전체 보기] 시트. ETF 수집 사유는 머리 상태 툴팁(본문 주의 문구 없음). -->
 <Zone id="N" title={market === 'KR' ? '섹터 강도 · 업종지수' : '섹터 강도 · SPDR 섹터 ETF 11'} {meta}>
+  {#snippet body(brief)}
   <TopicBody state={topic} topic="macroPanel">
     {#snippet skeleton()}<SkLines lines={8} />{/snippet}
     {#snippet children(env)}
       {@const rows = rowsOf(env.data)}
-      {#if market === 'KR'}
-        <p class="tv-gap first">
-          <span class="tv-tag">수집기 없음</span>
-          <span>TIGER 200 섹터 ETF 11 장중 시세 — {krEtfOmitted(env.data) ?? '장중 수집 대상 아님'} · 아래는 KIS 업종지수</span>
-        </p>
-      {/if}
       {#if rows.length === 0}
         <p class="tv-gap"><span class="tv-tag">칸 없음</span><span>{env.data.sections.find((x) => x.id === sectionId)?.blank_reason ?? '서버가 이 구획에 칸을 싣지 않음'}</span></p>
+      {:else if brief}
+        {@const ranked = rows.map((c) => ({ c, t: todayOf(c) })).filter((x): x is { c: MacroCell; t: number } => x.t !== null)}
+        {#if ranked.length >= 2}
+          <p class="tv-one">
+            강한 {#each ranked.slice(0, 2) as x, i (x.c.id)}{i ? ' · ' : ''}{nameOf(x.c)} <span class:up={x.t > 0} class:down={x.t < 0} class="tnum">{pct(x.t)}</span>{/each}
+            <br />약한 {#each ranked.slice(-2).reverse() as x, i (x.c.id)}{i ? ' · ' : ''}{nameOf(x.c)} <span class:up={x.t > 0} class:down={x.t < 0} class="tnum">{pct(x.t)}</span>{/each}
+          </p>
+        {:else}
+          <p class="tv-one">오늘 등락 값 없음</p>
+        {/if}
       {:else}
         <div class="tv-ox">
           <table class="tv-tb m-fit">
@@ -94,13 +101,10 @@
       {/if}
     {/snippet}
   </TopicBody>
+  {/snippet}
 </Zone>
 
 <style>
-  .first {
-    margin: 0 0 10px;
-  }
-
   .all {
     min-height: 36px;
     margin-top: 4px;

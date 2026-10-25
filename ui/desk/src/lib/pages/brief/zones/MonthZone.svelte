@@ -63,8 +63,11 @@
   }
 </script>
 
+<!-- 폰 메인 = 다가오는 일정 3줄(승인 시안 Main), 달력 격자는 [전체 보기] 시트 · 캘린더. -->
 <Zone id={ID} title={ZONES[ID].title} {meta} action={{ href: '/brief/calendar', label: '캘린더 →' }}>
+  {#snippet body(brief)}
   <div class="mz">
+    {#if !brief}
     <div class="mh">
       <span class="mt">{title}</span>
       <div class="nav" role="group" aria-label="달 옮기기">
@@ -104,9 +107,10 @@
         <span><span class="dot k-{k.toLowerCase()}" aria-hidden="true"></span>{DOT_LABEL[k]}</span>
       {/each}
     </p>
+    {/if}
     {#if upcoming.length > 0}
       <ul class="next" aria-label="다가오는 일정">
-        {#each upcoming as r (r.id)}
+        {#each brief ? upcoming.slice(0, 3) : upcoming as r (r.id)}
           <li>
             <button type="button" class="ur" onclick={() => openRow(r)}>
               <span class="ud tnum">{(r.date ?? '').slice(5)}{r.at ? ` ${kstHm(r.at)}` : ''}</span>
@@ -116,11 +120,12 @@
           </li>
         {/each}
       </ul>
-      <p class="legend">예상치(컨센서스) 있는 행 {withExpected} / {total}</p>
+      {#if !brief}<p class="legend">예상치(컨센서스) 있는 행 {withExpected} / {total}</p>{/if}
     {:else if topic.env && today}
       <p class="legend">{today} 뒤 일정 행 0건</p>
     {/if}
   </div>
+  {/snippet}
 </Zone>
 
 <style>

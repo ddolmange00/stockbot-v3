@@ -106,11 +106,25 @@
   }
 </script>
 
+<!-- 폰 메인 = 가장 강한 · 약한 분야 한 줄(승인 시안 Main "시장 지도 · 분야 26"), 지도 그림은 [전체 보기] 시트 · 지도 열기. -->
 <Zone id={ID} title="시장 지도 · 분야" {meta} {folded} {ontoggle} action={{ href: '/brief/map', label: '지도 열기 →' }}>
+  {#snippet body(brief)}
   <TopicBody state={topic} topic={topicId}>
     {#snippet skeleton()}<Skeleton width="100%" height="300px" />{/snippet}
     {#snippet children(env)}
       {@const d = env.data}
+      {#if brief}
+        {@const valued = d.fields.filter((f) => f.change_pct !== null && f.members > 0).sort((a, b) => (b.change_pct ?? 0) - (a.change_pct ?? 0))}
+        {#if valued.length >= 2}
+          {@const hi = valued[0]}
+          {@const lo = valued[valued.length - 1]}
+          <p class="tv-one">
+            분야 {valued.length} · 강한 {hi.name} <span class="tnum {dir(hi.change_pct)}">{fmt(hi.change_pct)}</span> · 약한 {lo.name} <span class="tnum {dir(lo.change_pct)}">{fmt(lo.change_pct)}</span>
+          </p>
+        {:else}
+          <p class="tv-one">{d.blank_reason ?? '분야 등락 값 없음'}</p>
+        {/if}
+      {:else}
       <div class="wrap">
         <p class="basis">
           <span>칸 크기 = 분야 종목 수 · 색 = 분야 등락</span>
@@ -186,8 +200,10 @@
           </div>
         {/if}
       </div>
+      {/if}
     {/snippet}
   </TopicBody>
+  {/snippet}
 </Zone>
 
 <style>

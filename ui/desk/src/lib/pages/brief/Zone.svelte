@@ -3,12 +3,16 @@
    * 보드 구획 — 머리(이름 · 상태 한 줄 · 이동 링크) + 몸통. 상자 없이: 구획 사이는 띠(TodayBoard)의 가는 선과 여백, 구획 안은 글자 위계.
    * 머리 = 이름(15 · 600, 객체 이름 굵기) 왼쪽, 상태 한 줄(12 · 흐림)은 오른쪽 끝(승인 시안 BriefPC). 상태 색은 앞 작은 점에만.
    * 값이 오기 전 상태 자리 = 받을 조회 모델 이름, 값이 오면 구획 상태 한 줄(§15 state — 상태 색 · as-of · 사유, 원문은 툴팁).
-   * `folded`/`ontoggle` = 구획이 정한 접힘(머리 한 줄만). 폰(≤760px)은 그와 별개로 긴 몸통을 처음 높이까지만 보이고
-   * [자세히]로 펼친다(승인 시안 Main — 접힌 동안에도 위 행들은 보인다, 값은 숨기지 않고 펼치면 전부).
+   * `folded`/`ontoggle` = 구획이 정한 접힘(머리 한 줄만).
+   * 폰(≤760px) = 요약 + 전체 보기(정민님 10-25 "메인 브리핑에서는 요약하고 세부 정보 팝업으로"): 몸통을 `body(brief)` 로 주는 구획은
+   * 폰에서 `body(true)`(승인 시안 Main 의 행 수 — 행은 온전히, 중간에서 자르지 않음)만 보이고, 아래 [전체 보기] 한 줄이
+   * 아래 시트(Sheet)로 `body(false)` 를 띄운다. 넓은 화면은 늘 `body(false)`. 짧은 구획은 `children` 그대로(폰도 전부).
    */
   import type { Snippet } from 'svelte';
   import { router } from '../../router.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
   import type { ZoneId } from './board';
   import type { ZoneLine } from './view';
 
@@ -20,7 +24,7 @@
     ontoggle,
     action,
     lead,
-    phoneFold = true,
+    body,
     children,
   }: {
     id: ZoneId | string;
@@ -34,17 +38,14 @@
     action?: { href: string; label: string };
     /** 이름 바로 옆 한 줄(작은 글씨) — 머리 정보. */
     lead?: Snippet;
-    /** 폰에서 긴 몸통을 접어 [자세히]로 펼칠지(지수 띠 · 요약처럼 늘 다 보일 구획은 끈다). */
-    phoneFold?: boolean;
-    children: Snippet;
+    /** 요약이 있는 몸통 — `brief` = 폰 메인(요약), 아니면 전체(넓은 화면 · 폰 시트). 주면 `children` 대신 쓴다. */
+    body?: Snippet<[boolean]>;
+    children?: Snippet;
   } = $props();
 
   const line = $derived(typeof meta === 'string' ? null : meta);
-  /** 폰 접힘 높이(px) — 이보다 긴 몸통만 [자세히]가 선다. */
-  const CLIP = 300;
-  let inner = $state(0);
-  let more = $state(false);
-  const long = $derived(phoneFold && inner > CLIP + 40);
+  const phone = $derived(viewport.narrow);
+  let sheet = $state(false);
 </script>
 
 <section class="zone" class:folded aria-labelledby="zone-{id}-t" data-zone={id}>
@@ -62,14 +63,29 @@
     {/if}
   </header>
   {#if !folded}
-    <div class="zb" class:clip={long && !more} style:--clip="{CLIP}px">
-      <div bind:clientHeight={inner}>{@render children()}</div>
+    <div class="zb">
+      {#if body}{@render body(phone)}{:else}{@render children?.()}{/if}
     </div>
-    {#if long}
-      <button type="button" class="more" aria-expanded={more} onclick={() => (more = !more)}>{more ? '접기' : '자세히'}</button>
+    {#if body && phone}
+      <button type="button" class="all press" aria-haspopup="dialog" onclick={() => (sheet = true)}>
+        {title} 전체 보기
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
+      </button>
     {/if}
   {/if}
 </section>
+
+{#if body && phone}
+  <Sheet open={sheet} onclose={() => (sheet = false)} label={title}>
+    {#snippet head()}
+      <div class="sh">
+        <h2>{title}</h2>
+        {#if line}<span class="meta tone-{line.tone}"><span class="dot" aria-hidden="true"></span>{line.text}</span>{:else}<span class="meta">{meta}</span>{/if}
+      </div>
+    {/snippet}
+    <div class="sb">{@render body(false)}</div>
+  </Sheet>
+{/if}
 
 <style>
   .zone {
@@ -160,29 +176,50 @@
     min-width: 0;
   }
 
-  .more {
-    display: none;
+  /* 폰 = 요약 아래 [전체 보기] 한 줄(누름 높이 44px, 네이버 증권 [더보기]처럼 행 아래 한 줄). */
+  .all {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    width: 100%;
+    min-height: 44px;
+    margin-top: 8px;
+    font: inherit;
+    font-size: var(--fs-14);
+    color: var(--ink2);
+    background: none;
+    border: 0;
+    border-top: 1px solid var(--line);
+    cursor: pointer;
   }
 
-  /* 폰 = 긴 몸통은 처음 높이까지만, [자세히] 한 줄(누름 높이 44px). */
+  .sh {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    padding: 0 0 4px;
+  }
+
+  .sh .meta {
+    margin-left: 0;
+    text-align: left;
+  }
+
+  .sb {
+    padding: 0 16px 24px;
+    min-width: 0;
+  }
+
   @media (max-width: 760px) {
-    .zb.clip {
-      max-height: var(--clip);
-      overflow: hidden;
-    }
-
-    .more {
-      display: block;
-      width: 100%;
-      min-height: 44px;
-      font-size: var(--fs-14);
-      color: var(--ink2);
-      text-align: center;
-      border-top: 1px solid var(--line);
-    }
-
     h2 {
       font-size: 16px;
+    }
+
+    /* 머리 옆 보조 줄(기준일 · as-of)은 폰에서 뺀다 — 세션 단계 줄이 같은 말을 한다. */
+    .lead {
+      display: none;
     }
   }
 </style>

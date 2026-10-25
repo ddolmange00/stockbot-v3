@@ -77,7 +77,20 @@
   const meta = $derived(desk.indexStrip.env ? { tone: 'muted' as const, text: `근거 ${rows.length} · 값만(판정 없음)`, tip: '지수 띠 · 시장 맥락 · 매크로 패널의 서버 값' } : V2_ZONES.K.model);
 </script>
 
+<!-- 폰 메인 = 근거 앞 네 칸(값 · 등락), 전체 표는 [전체 보기] 시트. -->
 <Zone id="K" title={phase === 'close' ? '내일 방향 · 근거' : V2_ZONES.K.title} {meta}>
+  {#snippet body(brief)}
+  {#if brief}
+    <div class="tv-tiles" style:--n="2">
+      {#each rows.slice(0, 4) as e (e.k)}
+        <div>
+          <span class="k">{e.k}</span>
+          <span class="v" class:up={e.chg !== null && e.chg > 0} class:down={e.chg !== null && e.chg < 0}>{e.v}</span>
+          {#if e.chg !== null}<span class="s">{pct(e.chg)}</span>{/if}
+        </div>
+      {/each}
+    </div>
+  {:else}
   <div class="tv-ox">
     <table class="tv-tb m-stack">
       <thead><tr><th>근거</th><th class="r">값</th><th>변화 · 기준</th></tr></thead>
@@ -92,4 +105,6 @@
       </tbody>
     </table>
   </div>
+  {/if}
+  {/snippet}
 </Zone>

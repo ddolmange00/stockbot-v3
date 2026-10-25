@@ -78,7 +78,9 @@
   const TONE_LABEL: Readonly<Record<string, string>> = { GOOD: '호재', BAD: '악재', NEUTRAL: '중립' };
 </script>
 
+<!-- 폰 메인 = 공시 5행 · 뉴스 4행(승인 시안 Main), 각주 · 인물 발표는 [전체 보기] 시트에만. -->
 <Zone id={kind === 'filing' ? 'EF' : 'EN'} {title} {meta} action={{ href: '/brief/events', label: '이벤트 전체 →' }}>
+  {#snippet body(brief)}
   <TopicBody state={topic} topic="eventRadar">
     {#snippet skeleton()}<SkLines lines={6} />{/snippet}
     {#snippet children(env)}
@@ -87,7 +89,7 @@
           <Blank reason={env.data.ownership?.by_market?.[market]?.blank_reason ?? env.data.blank_reason ?? '이 시장 공시 행 0건'} compact />
         {:else}
           <ul class="rows">
-            {#each filingRows as e (e.id)}
+            {#each brief ? filingRows.slice(0, 5) : filingRows as e (e.id)}
               {@const s = e.symbols[0] ?? null}
               {@const st = stake(e)}
               <li>
@@ -103,15 +105,15 @@
               </li>
             {/each}
           </ul>
-          {#if important.length === 0}<p class="note">서버 중요도 높음 행 0건 — 최신 {filingRows.length}건</p>{/if}
-          {#if !mine.some((e) => e.type === 'DISCLOSURE')}<p class="note">{disclosureGap(env.data.sources)}</p>{/if}
+          {#if !brief && important.length === 0}<p class="note">서버 중요도 높음 행 0건 — 최신 {filingRows.length}건</p>{/if}
+          {#if !brief && !mine.some((e) => e.type === 'DISCLOSURE')}<p class="note">{disclosureGap(env.data.sources)}</p>{/if}
         {/if}
       {:else}
         {#if news.length === 0}
           <p class="note">{market === 'KR' ? '국장' : '미장'} 뉴스 행 0건{env.data.blank_reason ? ` — ${env.data.blank_reason}` : ''}</p>
         {:else}
           <ul class="rows news">
-            {#each news.slice(0, SHOWN) as e (e.id)}
+            {#each news.slice(0, brief ? 4 : SHOWN) as e (e.id)}
               <li>
                 <span class="t tnum">{when(e)}</span>
                 {#if e.tone}
@@ -123,8 +125,9 @@
               </li>
             {/each}
           </ul>
-          {#if noTone}<p class="note" use:tip={news[0]?.blank_reason ?? null}>제목 · 링크만 — 이 서버 응답에 호재 · 악재 판정 칸이 없음(서버 갱신 전)</p>{/if}
+          {#if !brief && noTone}<p class="note" use:tip={news[0]?.blank_reason ?? null}>제목 · 링크만 — 이 서버 응답에 호재 · 악재 판정 칸이 없음(서버 갱신 전)</p>{/if}
         {/if}
+        {#if !brief}
         <h3 class="sub">인물 · 기관 발표</h3>
         {#if figures.length === 0}
           <p class="note">발표 행 0건</p>
@@ -138,9 +141,11 @@
             {/each}
           </ul>
         {/if}
+        {/if}
       {/if}
     {/snippet}
   </TopicBody>
+  {/snippet}
 </Zone>
 
 <style>

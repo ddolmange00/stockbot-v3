@@ -26,7 +26,14 @@ export const CATALYST_LABEL: Record<string, string> = {
 export const CONDITION_LABEL: Record<GemCondition, string> = { quality: '① 실적·재무', neglect: '② 소외', catalyst: '③ 촉매', chart: '④ 차트' };
 
 /** 생산자 플래그 → 화면 말(그 밖의 코드는 코드 그대로 — 원문). */
-const FLAG_LABEL: Record<string, string> = { consolidated_scale_suspect: '연결이익·시총 규모 의심' };
+const FLAG_LABEL: Record<string, string> = {
+  consolidated_scale_suspect: '연결이익·시총 규모 의심',
+  thin_liquidity: '거래 얇음',
+  stale_fiscal_vintage: '오래된 회계 기준',
+  ttm_incomplete: '최근 4분기 덜 참',
+  bp_equity_newer_than_anchor: '자본이 기준 시점보다 새것',
+  book_to_price_unavailable: 'B/P 없음',
+};
 
 export function flagText(code: string): string {
   return FLAG_LABEL[code] ?? code;
@@ -84,4 +91,21 @@ export function axisPairs(f: FactorCell): { axis: string; value: unknown; pct: u
   const pcts = f.axis_percentiles ?? {};
   const axes = [...new Set([...Object.keys(values), ...Object.keys(pcts)])].filter((k) => !k.endsWith('_blank_reason'));
   return axes.map((axis) => ({ axis, value: values[axis] ?? null, pct: pcts[axis] ?? null }));
+}
+
+/** 근거 원천 id → 화면 말(원문 id 는 툴팁). `dart_openapi:fnlttSinglAcntAll:CFS` → `DART 연결 재무`(정민님 10-25 E13 "코드 글자 제거"). */
+export function sourceWord(src: string): string {
+  const s = src.toLowerCase();
+  if (s.startsWith('dart')) return s.endsWith(':cfs') ? 'DART 연결 재무' : s.endsWith(':ofs') ? 'DART 별도 재무' : 'DART 공시';
+  if (s.startsWith('krx')) return 'KRX';
+  if (s.startsWith('kis')) return 'KIS';
+  if (s.startsWith('sec') || s.includes('edgar')) return 'SEC';
+  if (s.startsWith('ksd') || s.includes('seibro')) return '예탁원';
+  return src.split(/[:._]/)[0].toUpperCase();
+}
+
+/** 근거 값 — 문장 속 큰 정수 금액(원 · 달러 원값, 7자리 이상)은 억 · 조 / 달러 단위로, 주식 수 근거는 자릿수 쉼표만, 나머지 글자는 그대로. */
+export function evidenceValue(value: string, part: string, market: DiscoverMarket): string {
+  const shares = /주식|주수|수량|건수/.test(part);
+  return value.replace(/-?\d{7,}(?:\.\d+)?/g, (m) => (shares ? countText(Number(m)) : moneyText(Number(m), market === 'US' ? 'USD' : 'KRW')));
 }

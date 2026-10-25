@@ -20,7 +20,7 @@
   import TopicBody from '../brief/TopicBody.svelte';
   import { discoverState as st } from './state.svelte';
   import { countText } from './view';
-  import { CATALYST_LABEL, GROUP_LABEL, evidenceLines, factorLine, flagText, rowsOf, verdictWord, axisPairs, CONDITION_LABEL } from './discoverTable';
+  import { CATALYST_LABEL, GROUP_LABEL, evidenceLines, factorLine, flagText, rowsOf, verdictWord, axisPairs, CONDITION_LABEL, evidenceValue, sourceWord } from './discoverTable';
   import { GEM_CONDITIONS } from '../../data/discover';
 
   $effect(() => demandTopics('discover-screener', ['screener']));
@@ -124,16 +124,14 @@
             {#if d.chart_batch.status === 'REFUSED' || d.chart_batch.failures.length}
               <p class="note warn">차트 판정 — {d.chart_batch.reason ?? ''}{d.chart_batch.failures.join(' · ')}</p>
             {/if}
-            {#if d.unsupported.length}
-              <p class="note">원천 없는 입력 — {#each d.unsupported as [k, why], i (k)}{i > 0 ? ' · ' : ''}{k}: {why}{/each}</p>
-            {/if}
-            {#if d.sources.some((x) => x.status !== 'OK')}
-              <p class="note warn">
-                {#each d.sources.filter((x) => x.status !== 'OK') as x, i (x.source_id)}{i > 0 ? ' · ' : ''}{x.source_id} {x.status ?? '—'}{x.detail ? ` (${x.detail})` : ''}{/each}
+            <!-- 원천 상태 · 응답 상한은 한 줄 숫자로, 원천 id · 상태 코드 원문은 툴팁(정민님 10-25 E13 "코드 글자 제거"). -->
+            {#if d.unsupported.length || d.sources.some((x) => x.status !== 'OK') || d.rows_truncated}
+              {@const bad = d.sources.filter((x) => x.status !== 'OK')}
+              <p class="note">
+                {#if d.rows_truncated}<span use:tip={'서버 응답 크기 상한 — 그룹 많은 순 앞 종목만 실림'}>{countText(d.rows_total_count)}종목 중 앞 {d.rows.length}종목</span>{/if}
+                {#if bad.length}{d.rows_truncated ? ' · ' : ''}<span use:tip={bad.map((x) => `${x.source_id} ${x.status ?? '—'}${x.detail ? ` (${x.detail})` : ''}`).join(' · ')}>일부 원천 덜 들어옴 {bad.length}곳</span>{/if}
+                {#if d.unsupported.length}{d.rows_truncated || bad.length ? ' · ' : ''}<span use:tip={d.unsupported.map(([k, why]) => `${k}: ${why}`).join(' · ')}>원천 없는 입력 {d.unsupported.length}개</span>{/if}
               </p>
-            {/if}
-            {#if d.rows_truncated}
-              <p class="note warn">응답 크기 상한으로 {countText(d.rows_total_count)}종목 중 앞 {d.rows.length}종목만 받음(그룹 많은 순)</p>
             {/if}
 
             {#if rows.length}
@@ -163,7 +161,7 @@
                           {#if ev.length}
                             <ul>
                               {#each ev.slice(0, open[r.code] ? ev.length : 3) as e, i (i)}
-                                <li><span class="pt">{e.part}</span> {e.value}<span class="src"> · {e.source}{e.as_of ? ` · ${e.as_of}` : ''}</span></li>
+                                <li><span class="pt">{e.part}</span> {evidenceValue(e.value, e.part, market)}<span class="src" use:tip={e.source}> · {sourceWord(e.source)}{e.as_of ? ` · ${e.as_of}` : ''}</span></li>
                               {/each}
                             </ul>
                             {#if ev.length > 3}

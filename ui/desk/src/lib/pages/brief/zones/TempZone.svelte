@@ -185,7 +185,9 @@
   }
 </script>
 
+<!-- 폰 메인 = 대표 지수 두 칸 + 공탐지수(승인 시안 Main), 환율 · 파생 · 등락 종목 수 · VKOSPI 는 [전체 보기] 시트. -->
 <Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle}>
+  {#snippet body(brief)}
   <TopicBody state={strip} topic="indexStrip">
     {#snippet skeleton()}<div class="ghost"></div>{/snippet}
     {#snippet children(_env)}
@@ -196,7 +198,7 @@
           <div class="grp" style:--n={row.mains.length + (row.market === 'KR' ? 1 : 0) + (vk ? 1 : 0) + (k200 ? 1 : 0)}>
             <p class="gname">{MARKET_NAME[row.market]}</p>
             <div class="cells">
-              {#each row.mains as { item: it, subs } (it.key)}
+              {#each brief ? row.mains.slice(0, 2) : row.mains as { item: it, subs } (it.key)}
                 {@const dir = direction(it.change_pct)}
                 {@const w = when(it)}
                 {@const board = boardOf(row.market, it.key)}
@@ -223,7 +225,7 @@
                     </span>
                     <span class="when">{#if w.tone === 'warn'}<Mark passive tone="warn" reason={w.full} />{/if}{w.text}</span>
                   </button>
-                  {#if pre && pre.change.value !== null}
+                  {#if !brief && pre && pre.change.value !== null}
                     {@const pd = direction(pre.change.value)}
                     <p
                       class="pre"
@@ -233,7 +235,7 @@
                       <span class="pv tnum {pd ?? 'none'}">{pct(pre.change.value)}</span>
                     </p>
                   {/if}
-                  {#if br}
+                  {#if !brief && br}
                     {@const total = (br.adv ?? 0) + (br.unch ?? 0) + (br.dec ?? 0)}
                     <p class="breadth" class:dim={br.head.stale} use:tip={breadthTip(br)}>
                       <span class="bbar" role="img" aria-label="{it.label} 상승 {br.adv ?? '—'} · 보합 {br.unch ?? '—'} · 하락 {br.dec ?? '—'}">
@@ -244,7 +246,7 @@
                       <span class="bnum tnum"><span class="up">상승 {br.adv ?? '—'}</span> · <span class="down">하락 {br.dec ?? '—'}</span></span>
                     </p>
                   {/if}
-                  {#each subs as s (s.key)}
+                  {#each brief ? [] : subs as s (s.key)}
                     {@const sd = direction(s.change_pct)}
                     {@const sw = when(s)}
                     <button type="button" class="sub" class:dim={s.status === 'STALE' || s.status === 'MISSING'} data-flash={flash[s.key]} aria-label={describe(s)} use:tip={[sw.full, hint(s)].filter(Boolean).join(' · ')} onclick={(e) => open(e, s)}>
@@ -256,7 +258,7 @@
                   {/each}
                 </div>
               {/each}
-              {#if k200}
+              {#if !brief && k200}
                 <!-- v2(정민님 "코스피 · 코스닥 · K200"): 지수 띠(ui.index_strip.v1)에 K200 현물 항목이 없어 옵션 체인의 기초 종가(KRX 일별 확정)를 보인다. -->
                 <div class="cell">
                   <span class="q" use:tip={`KOSPI 200 — 지수 띠에 실시간 항목 없음(ui.index_strip.v1 항목 10에 K200 현물 없음) · 값은 K200 옵션 체인의 기초 종가 · ${k200.attribution}`}>
@@ -267,7 +269,7 @@
                   </span>
                 </div>
               {/if}
-              {#if vk && vk.value.value !== null}
+              {#if !brief && vk && vk.value.value !== null}
                 {@const vw = lakeWhen(vk)}
                 {@const vc = vk.change?.value ?? null}
                 {@const vd = direction(vc)}
@@ -314,7 +316,7 @@
                     <FearGreedGauge score={null} reason="{GAUGE_LABEL} 수집 기록 없음" />
                     <span class="when"><Mark tone="muted" text="값 없음" label={GAUGE_LABEL} reason="수집 기록 없음" /></span>
                   {/if}
-                  {#if row.gauge}
+                  {#if !brief && row.gauge}
                     {@const g = row.gauge}
                     {@const gw = when(g)}
                     <button type="button" class="night" aria-label={describe(g)} use:tip={['생산자 야간 합성(야간선물·토큰화 perp·VIX 등가 평균)', gw.full, hint(g)].filter(Boolean).join(' · ')} onclick={(e) => open(e, g)}>
@@ -331,6 +333,7 @@
       </div>
     {/snippet}
   </TopicBody>
+  {/snippet}
 </Zone>
 
 <style>
