@@ -3482,15 +3482,52 @@ fn chart_edge_reads_an_imported_history_through_the_day_it_was_received() {
 
 // ── the chart is the DAT-13 view (2026-10-10 split / seam anomaly) ──────────
 
+/// The premarket batch over `symbol` of `market` below the repo `root` (FIX-1025 E12: the
+/// chart's setups are its kept judgement), as the scheduled job runs it.
+fn prepare(root: &Path, market: &str, symbol: &str) {
+    let _ = stock_host::surface_http::prepared::main(
+        [
+            "--repo-root",
+            root.to_str().unwrap(),
+            "--market",
+            market,
+            "--symbols",
+            symbol,
+        ]
+        .map(String::from),
+    );
+}
+
+/// `answer` with its setups' `prepared` note (the batch's instants) left out — what the chart
+/// served before the setups were the batch's; the values are the batch's, judged on the same
+/// bars (the digest).
+fn without_prepared_note(mut answer: Value) -> Value {
+    if let Some(setups) = answer
+        .pointer_mut("/overlays/setups")
+        .and_then(Value::as_object_mut)
+    {
+        let note = setups.remove("prepared");
+        if let Some(note) = &note {
+            assert!(
+                note["basis"] == "PREMARKET_BATCH" && note.get("code").is_none(),
+                "served from the batch: {note}"
+            );
+        }
+    }
+    answer
+}
+
 /// The answer of `005930` at `tf` (overlays included, as the route serves it) once the month
-/// index is warm.
+/// index is warm, after the premarket batch kept its setups ([`prepare`]; the `prepared` note
+/// left out, [`without_prepared_note`]).
 fn daily_chart(root: &Path, lake: &Path, tf: chart::Tf) -> Value {
     let reads = analysis::InstrumentReads::new(root);
+    prepare(root, "KR", "005930");
     for _ in 0..200 {
         reads.index().warm(lake, "KR");
         let (data, _) = chart::read_tf(&reads, &kr_samsung(), tf, 731, false).unwrap();
         if data["completeness"] == "COMPLETE" {
-            return data;
+            return without_prepared_note(data);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -4455,6 +4492,7 @@ fn long_lane(tag: &str, factorless: bool) -> (legacy_repo::LegacyRepo, analysis:
         factorless.then_some(cut_day.as_str()),
     );
     let reads = analysis::InstrumentReads::new(&root);
+    prepare(&root, "KR", "005930");
     for _ in 0..200 {
         reads.index().warm(&lake, "KR");
         let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 10, false).unwrap();
@@ -4472,7 +4510,7 @@ fn long_lane(tag: &str, factorless: bool) -> (legacy_repo::LegacyRepo, analysis:
 /// `single_set_from_index`) — what the first page was before them; a removed cell's SB-52 reason
 /// goes with it.
 fn first_page_shape(answer: &Value) -> Value {
-    let mut out = answer.clone();
+    let mut out = without_prepared_note(answer.clone());
     let object = out.as_object_mut().unwrap();
     for key in [
         "row_ts",
@@ -6099,4 +6137,57 @@ fn the_intraday_cvd_measures_a_bar_the_socket_carried_whole() {
         bare["overlays"]["cvd"]["spans"][0]["cause"],
         "NO_FLOW_SOURCE"
     );
+}
+
+/// FIX-1025 E12 (정민님 2026-10-20 "장전 1회"): the chart's and the quick drawer's setups are the
+/// premarket batch's, never judged per request — before the batch ran, not ready with the
+/// batch's words; after it, served (`prepared.basis = PREMARKET_BATCH`) on the bars the route
+/// assembles, so the batch's lane and the route's agree on every judged input (the digest).
+#[test]
+fn the_chart_setups_are_the_premarket_batchs() {
+    let repo = legacy_repo::LegacyRepo::empty("analysis-kept-setups");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    install_series(&lake, kr_series("005930", 135, 120));
+    let reads = analysis::InstrumentReads::new(root);
+    warm(&reads, root);
+    let setups = || {
+        let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 100, false).unwrap();
+        data["overlays"]["setups"].clone()
+    };
+    let mut materializer = Materializer::new(
+        root,
+        Arc::new(Hub::default()),
+        ProcessFacts {
+            bind: "127.0.0.1:0".into(),
+            started_at_us: 0,
+            poll: Duration::from_millis(1000),
+            assets: root.join("dist"),
+            runtime: Default::default(),
+        },
+    );
+    materializer.prime();
+    let store = materializer.store();
+    let drawer = || {
+        let (drawer, _) = quick::read(&store, &kr_samsung(), ANALYSIS_NOW_US).unwrap();
+        drawer["mini_chart"]["overlays"]["setups"].clone()
+    };
+    let before = setups();
+    assert_eq!(before["prepared"]["code"], "PREPARED_NOT_READY", "{before}");
+    assert_eq!(before["items"], Value::Null, "{before}");
+    assert!(
+        before["blank_reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("장전 계산")),
+        "{before}"
+    );
+    assert_eq!(drawer()["prepared"]["code"], "PREPARED_NOT_READY");
+    prepare(root, "KR", "005930");
+    let after = setups();
+    assert_eq!(after["prepared"]["basis"], "PREMARKET_BATCH", "{after}");
+    assert!(after["items"].is_array(), "{after}");
+    let mini = drawer();
+    assert_eq!(mini["prepared"]["basis"], "PREMARKET_BATCH", "{mini}");
+    assert!(mini["items"].is_array(), "{mini}");
 }

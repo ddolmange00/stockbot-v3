@@ -2213,6 +2213,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
                 // The plan draws no setups overlay from this input.
                 kernel_volume: None,
                 f4: None,
+                setups: super::analysis::chart::setups::SetupsSource::Judge,
             },
         ),
         None => {

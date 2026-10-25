@@ -4,6 +4,19 @@
 //! lake's judgement, not a signal: nothing here ranks, sizes or orders, and no level is
 //! re-fitted (the geometry's known limits are WP-A's, `scan_with_geometry` doc).
 //!
+//! **Judged once, before the session** (FIX-1025 E12, 정민님 2026-10-20 "장전 1회"): the chart
+//! route and the quick drawer draw the premarket batch's judgement ([`KeptSetups`], `prepared`
+//! kind `SETUPS`, `stock-surface desk-prepare`) — every pair at its reference, bar positions
+//! counted back from the last judged bar — and judge nothing at request time. They draw it while
+//! the digest of every input the judgement read (each window's bars, days and judge's context,
+//! the floor, the rules, the excluded tail — [`judged_digest`]) is the one of the bars they hold
+//! now; otherwise the block is blank with `prepared.code` `PREPARED_STALE` (the bars or an input
+//! moved since the batch: the next batch draws them) or `PREPARED_NOT_READY` (the batch never ran,
+//! did not reach the name, the file unreadable), said in words. The batch judges every name with a
+//! daily lane, the runner's candidates too (the candidate carries E / X / H, not the geometry; the
+//! chart joins it per request). [`setups_overlay`] / [`last_bar_overlay`] judge in place: the
+//! batch's pass and the unit tests.
+//!
 //! **Judgement = the lake's.** Each of the last [`SETUP_LOOKBACK`] completed bars `t` is judged
 //! the way `stock-analysis scan-setups` judges a session: on the bars through `t` after the last
 //! cut of the lane's view before it, at most `SCAN_WINDOW` of them, with their session dates, and
@@ -314,22 +327,137 @@ struct Judged {
     formed: Option<usize>,
 }
 
-/// One item's JSON; anchors before `from` start at it. `mini` = the drawer's last-bar verdict
-/// ([`last_bar_overlay`]: no run walked, no runner join).
+/// One judged pair as the premarket batch keeps it (FIX-1025 E12, [`KeptSetups`]): every bar
+/// position counted back from the last judged bar — the digest pins those bars, so the positions
+/// name the same bars in any slice of the lane that ends there — and the fields that do not depend
+/// on the served bars already drawn.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct KeptItem {
+    /// `last − reference`.
+    reference_back: usize,
+    state: String,
+    /// `last − state_at`.
+    state_back: usize,
+    /// `last − formed`; `None` = the run reached the first judged bar (unknown).
+    formed_back: Option<usize>,
+    /// Identity, bucket, E / X / H / ATR, `fired`, `shaped` (as [`item`] draws them).
+    fixed: serde_json::Map<String, Value>,
+    lines: Vec<KeptLine>,
+    boxes: Vec<KeptBox>,
+    pivots: Vec<KeptPivot>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct KeptLine {
+    role: String,
+    from_back: usize,
+    from_level: f64,
+    to_back: usize,
+    to_level: f64,
+    extend: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct KeptBox {
+    role: String,
+    from_back: usize,
+    to_back: usize,
+    lo: f64,
+    hi: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct KeptPivot {
+    back: usize,
+    price: f64,
+    label: String,
+}
+
+/// `j` as kept ([`KeptItem`]), `last` = the last judged bar.
+fn kept_of(j: &Judged, last: usize, scale: u8) -> KeptItem {
+    let hit: &SetupHit = &j.geometry.hit;
+    let g = &j.geometry.geometry;
+    let back = |at: usize| last - at;
+    let fixed = json!({
+        "setup": hit.setup,
+        "timing": hit.timing.short(),
+        "fact_id": setups::fact_id(hit.setup, hit.timing),
+        "archetype": hit.archetype.code(),
+        "playbook": hit.playbook,
+        "package": null,
+        "scope": scope_of(hit.setup, hit.timing),
+        "bucket": hit.bucket.code(),
+        "fired": hit.fired,
+        // `candidate_tags::SetupFired::candidate_shaped`: READY ∧ within reach ∧ not observe-only.
+        "shaped": hit.bucket == Bucket::Ready && hit.proximity_ok() && !hit.observe_only(),
+        "entry": stat(hit.entry, scale),
+        "invalidation": stat(hit.invalidation, scale),
+        "hard_stop": stat(hit.hard_stop, scale),
+        "atr": stat(hit.atr, scale),
+        "entry_dist_atr": ratio(hit.entry_dist_atr()),
+        "runner": null,
+    });
+    let Value::Object(fixed) = fixed else {
+        unreachable!("an object literal")
+    };
+    KeptItem {
+        reference_back: back(j.reference),
+        state: j.state.code().to_owned(),
+        state_back: back(j.state_at),
+        formed_back: j.formed.map(back),
+        fixed,
+        lines: g
+            .lines
+            .iter()
+            .map(|l| KeptLine {
+                role: l.role.code().to_owned(),
+                from_back: back(j.offset + l.from.at),
+                from_level: l.from.level,
+                to_back: back(j.offset + l.to.at),
+                to_level: l.to.level,
+                extend: l.extend,
+            })
+            .collect(),
+        boxes: g
+            .boxes
+            .iter()
+            .map(|x| KeptBox {
+                role: x.role.code().to_owned(),
+                from_back: back(j.offset + x.from_at),
+                to_back: back(j.offset + x.to_at),
+                lo: x.lo.min(x.hi),
+                hi: x.lo.max(x.hi),
+            })
+            .collect(),
+        pivots: g
+            .pivots
+            .iter()
+            .map(|p| KeptPivot {
+                back: back(j.offset + p.at),
+                price: p.price,
+                label: p.label.code().to_owned(),
+            })
+            .collect(),
+    }
+}
+
+/// One item's JSON on the bars whose last judged bar is `last`; anchors before `from` start at
+/// it. `mini` = the drawer's last-bar verdict ([`last_bar_overlay`]: no run walked, no runner
+/// join).
 fn item(
-    j: &Judged,
+    k: &KeptItem,
     last: usize,
     from: usize,
     scale: u8,
     label: &dyn Fn(usize) -> Value,
     mini: bool,
 ) -> Value {
-    let hit: &SetupHit = &j.geometry.hit;
-    let g = &j.geometry.geometry;
+    let at = |back: usize| last.saturating_sub(back);
+    let formed = if mini { None } else { k.formed_back.map(at) };
     let mut clipped = false;
     let mut lines = Vec::new();
-    for l in &g.lines {
-        let (a, b) = (j.offset + l.from.at, j.offset + l.to.at);
+    for l in &k.lines {
+        let (a, b) = (at(l.from_back), at(l.to_back));
         if b < from {
             clipped = true;
             continue;
@@ -338,20 +466,20 @@ fn item(
         clipped |= start > a;
         // A straight line between its two anchors, read at the clipped start.
         let level = if b > a {
-            l.from.level + (l.to.level - l.from.level) * (start - a) as f64 / (b - a) as f64
+            l.from_level + (l.to_level - l.from_level) * (start - a) as f64 / (b - a) as f64
         } else {
-            l.from.level
+            l.from_level
         };
         lines.push(json!({
-            "role": l.role.code(),
+            "role": l.role,
             "from": {"at": label(start), "level": stat(level, scale)},
-            "to": {"at": label(b), "level": stat(l.to.level, scale)},
+            "to": {"at": label(b), "level": stat(l.to_level, scale)},
             "extend": l.extend,
         }));
     }
     let mut boxes = Vec::new();
-    for x in &g.boxes {
-        let (a, b) = (j.offset + x.from_at, j.offset + x.to_at);
+    for x in &k.boxes {
+        let (a, b) = (at(x.from_back), at(x.to_back));
         if b < from {
             clipped = true;
             continue;
@@ -359,52 +487,38 @@ fn item(
         let start = a.max(from);
         clipped |= start > a;
         boxes.push(json!({
-            "role": x.role.code(),
+            "role": x.role,
             "from_at": label(start),
             "to_at": label(b),
-            "lo": stat(x.lo.min(x.hi), scale),
-            "hi": stat(x.lo.max(x.hi), scale),
+            "lo": stat(x.lo, scale),
+            "hi": stat(x.hi, scale),
         }));
     }
     let mut pivots = Vec::new();
-    for p in &g.pivots {
-        let at = j.offset + p.at;
-        if at < from {
+    for p in &k.pivots {
+        let bar = at(p.back);
+        if bar < from {
             clipped = true;
             continue;
         }
-        pivots
-            .push(json!({"at": label(at), "price": stat(p.price, scale), "label": p.label.code()}));
+        pivots.push(json!({"at": label(bar), "price": stat(p.price, scale), "label": p.label}));
     }
-    let mut value = json!({
-        "setup": hit.setup,
-        "timing": hit.timing.short(),
-        "fact_id": setups::fact_id(hit.setup, hit.timing),
-        "archetype": hit.archetype.code(),
-        "playbook": hit.playbook,
-        "package": null,
-        "scope": scope_of(hit.setup, hit.timing),
-        "state": j.state.code(),
-        "state_at": label(j.state_at),
-        "judged_at": label(j.reference),
-        "bucket": hit.bucket.code(),
-        "fired": hit.fired,
-        // `candidate_tags::SetupFired::candidate_shaped`: READY ∧ within reach ∧ not observe-only.
-        "shaped": hit.bucket == Bucket::Ready && hit.proximity_ok() && !hit.observe_only(),
-        "formed_at": j.formed.map_or(Value::Null, label),
-        "bars_since_formed": j.formed.map_or(Value::Null, |f| json!(last - f)),
-        "start_clipped": clipped,
-        "entry": stat(hit.entry, scale),
-        "invalidation": stat(hit.invalidation, scale),
-        "hard_stop": stat(hit.hard_stop, scale),
-        "atr": stat(hit.atr, scale),
-        "entry_dist_atr": ratio(hit.entry_dist_atr()),
-        "lines": lines,
-        "boxes": boxes,
-        "pivots": pivots,
-        "runner": null,
+    let mut value = Value::Object(k.fixed.clone());
+    value["state"] = json!(if mini {
+        State::Ready.code()
+    } else {
+        k.state.as_str()
     });
-    reason_nulls(&mut value, |key: &str| item_reason(j, mini, key));
+    value["state_at"] = label(if mini { last } else { at(k.state_back) });
+    value["judged_at"] = label(at(k.reference_back));
+    value["formed_at"] = formed.map_or(Value::Null, label);
+    value["bars_since_formed"] = formed.map_or(Value::Null, |f| json!(last - f));
+    value["start_clipped"] = json!(clipped);
+    value["lines"] = json!(lines);
+    value["boxes"] = json!(boxes);
+    value["pivots"] = json!(pivots);
+    let formed_known = formed.is_some();
+    reason_nulls(&mut value, |key: &str| item_reason(formed_known, mini, key));
     value
 }
 
@@ -412,7 +526,7 @@ fn item(
 /// ([`join_runner`] restates them) or on the drawer's mini (never joined); `formed_at` /
 /// `bars_since_formed` a run reaching the first judged bar (the mini walks none) or a formation
 /// bar before the first served one (no label); a judged value that is not finite.
-fn item_reason(j: &Judged, mini: bool, key: &str) -> Value {
+fn item_reason(formed_known: bool, mini: bool, key: &str) -> Value {
     match key {
         "package" | "runner" if mini => not_applicable(
             "미니 차트는 러너 후보를 잇지 않음 — 서랍의 러너 블록이 이 종목의 후보를 보여 줌",
@@ -426,7 +540,7 @@ fn item_reason(j: &Judged, mini: bool, key: &str) -> Value {
         "formed_at" | "bars_since_formed" if mini => not_applicable(
             "미니 차트는 마지막 봉만 판정 — 성립 구간을 거슬러 보지 않아 형성 봉 없음",
         ),
-        "formed_at" | "bars_since_formed" if j.formed.is_none() => unjudgeable(
+        "formed_at" | "bars_since_formed" if !formed_known => unjudgeable(
             format!(
                 "성립 구간이 판정 창(최근 {SETUP_LOOKBACK}봉)의 첫 봉까지 이어짐 — 그 전에 성립했을 수 있어 형성 시점 미확정"
             ),
@@ -758,10 +872,35 @@ pub(crate) fn setups_overlay(
     scale: u8,
     label: &dyn Fn(usize) -> Value,
 ) -> Value {
-    let (bars, days, excluded_tail) = match inputs(tf, kernel, days) {
-        Ok(inputs) => inputs,
+    let look = match lookback(tf, kernel, days, cuts) {
+        Ok(look) => look,
         Err(blank) => return blank,
     };
+    let items = judge(&look, money_floor, f4, scale);
+    render(&look, &items, from, scale, label)
+}
+
+/// The lookback a chart judges ([`setups_overlay`]): the judged bars, their days, the excluded
+/// tail and each lookback bar's window or why it is not judged — everything before any scan.
+struct Lookback<'d> {
+    bars: Vec<Bar>,
+    days: &'d [i32],
+    excluded_tail: usize,
+    first: usize,
+    last: usize,
+    windows: Vec<Result<std::ops::RangeInclusive<usize>, SetupsUnjudged>>,
+    last_unjudged: Option<String>,
+}
+
+/// The [`Lookback`] of the chart's bars, or the blank that says why nothing is judged (no
+/// daily bars, a bar the kernel cannot read, no lookback bar judged).
+fn lookback<'d>(
+    tf: Tf,
+    kernel: Result<KernelInput, String>,
+    days: Option<&'d [i32]>,
+    cuts: &LaneCuts<'_>,
+) -> Result<Lookback<'d>, Value> {
+    let (bars, days, excluded_tail) = inputs(tf, kernel, days)?;
     let last = bars.len() - 1;
     let segments = chart_segments(&bars, days, cuts);
     let first = (last + 1).saturating_sub(SETUP_LOOKBACK);
@@ -779,8 +918,36 @@ pub(crate) fn setups_overlay(
         ));
         out["last_unjudged"] = json!(last_unjudged);
         mark_judged(&mut out, days, excluded_tail);
-        return out;
+        return Err(out);
     }
+    Ok(Lookback {
+        bars,
+        days,
+        excluded_tail,
+        first,
+        last,
+        windows,
+        last_unjudged,
+    })
+}
+
+/// Every pair the lookback's verdicts hold, at its reference (the latest judged bar holding it),
+/// latest reference first, then the `SETUP_TIMINGS` order — kept ([`KeptItem`]).
+fn judge(
+    look: &Lookback<'_>,
+    money_floor: Option<f64>,
+    f4: Option<&F4Feed>,
+    scale: u8,
+) -> Vec<KeptItem> {
+    let Lookback {
+        bars,
+        days,
+        first,
+        last,
+        windows,
+        ..
+    } = look;
+    let (first, last) = (*first, *last);
     let judged_at = |t: usize| windows[t - first].is_ok();
     // Presence: the pairs each judged bar's verdict holds.
     let held: Vec<BTreeSet<Pair>> = windows
@@ -807,11 +974,9 @@ pub(crate) fn setups_overlay(
     // Geometry once per reference bar.
     let mut by_bar: BTreeMap<usize, Vec<Pair>> = BTreeMap::new();
     for (pair, t) in &reference {
-        if *t >= from {
-            by_bar.entry(*t).or_default().push(*pair);
-        }
+        by_bar.entry(*t).or_default().push(*pair);
     }
-    let ohlcv: Vec<Ohlcv> = ohlcv_of(&bars);
+    let ohlcv: Vec<Ohlcv> = ohlcv_of(bars);
     let mut judged: Vec<Judged> = Vec::new();
     for (t, pairs) in by_bar {
         let Ok(w) = windows[t - first].clone() else {
@@ -854,21 +1019,38 @@ pub(crate) fn setups_overlay(
             .cmp(&a.reference)
             .then_with(|| order(&a.pair).cmp(&order(&b.pair)))
     });
-    let items: Vec<Value> = judged
+    judged.iter().map(|j| kept_of(j, last, scale)).collect()
+}
+
+/// The overlay of the kept `items` on the served bars `from..` (an item whose reference is
+/// before `from` is not drawn).
+fn render(
+    look: &Lookback<'_>,
+    items: &[KeptItem],
+    from: usize,
+    scale: u8,
+    label: &dyn Fn(usize) -> Value,
+) -> Value {
+    let last = look.last;
+    let items: Vec<Value> = items
         .iter()
-        .map(|j| item(j, last, from, scale, label, false))
+        .filter(|k| {
+            last.checked_sub(k.reference_back)
+                .is_some_and(|at| at >= from)
+        })
+        .map(|k| item(k, last, from, scale, label, false))
         .collect();
     let mut out = json!({
         "rule_version": SETUP_RULE,
         "overlay_rule": SETUPS_OVERLAY_RULE,
         "lookback": SETUP_LOOKBACK,
         "items": items,
-        "last_unjudged": last_unjudged,
+        "last_unjudged": look.last_unjudged,
         // SB-52: a judged last bar has no cause to name.
-        "last_unjudged_blank_reason": last_unjudged.is_none().then(last_bar_judged),
+        "last_unjudged_blank_reason": look.last_unjudged.is_none().then(last_bar_judged),
         "blank_reason": null,
     });
-    mark_judged(&mut out, days, excluded_tail);
+    mark_judged(&mut out, look.days, look.excluded_tail);
     out
 }
 
@@ -877,10 +1059,69 @@ fn last_bar_judged() -> Value {
     not_applicable("마지막 봉이 판정됨 — 판정하지 못한 까닭 없음")
 }
 
+/// The last bar's window of a chart's bars ([`last_bar_overlay`]), or the blank that says why it
+/// is not judged.
+struct LastWindow<'d> {
+    bars: Vec<Bar>,
+    days: &'d [i32],
+    excluded_tail: usize,
+    window: std::ops::RangeInclusive<usize>,
+}
+
+fn last_window<'d>(
+    kernel: Result<KernelInput, String>,
+    days: Option<&'d [i32]>,
+    cuts: &LaneCuts<'_>,
+) -> Result<LastWindow<'d>, Value> {
+    let (bars, days, excluded_tail) = match inputs(Tf::D1, kernel, days) {
+        Ok(inputs) => inputs,
+        // The mini judges its last bar only, blank or not.
+        Err(mut blank) => {
+            blank["lookback"] = json!(1);
+            return Err(blank);
+        }
+    };
+    let last = bars.len() - 1;
+    match window(&chart_segments(&bars, days, cuts), last) {
+        Ok(window) => Ok(LastWindow {
+            bars,
+            days,
+            excluded_tail,
+            window,
+        }),
+        Err(why) => {
+            let mut out = blank(&format!(
+                "{} — 가격 기준 단절(보정 안 된 끊김)·20일 넘는 공백 뒤 봉이 60봉 이상이어야 판정(레이크·러너와 같은 기준)",
+                why.code()
+            ));
+            out["lookback"] = json!(1);
+            out["last_unjudged"] = json!(why.code());
+            mark_judged(&mut out, days, excluded_tail);
+            Err(out)
+        }
+    }
+}
+
+/// The last-bar block around its `items`.
+fn last_bar_block(lw: &LastWindow<'_>, items: Vec<Value>) -> Value {
+    let mut out = json!({
+        "rule_version": SETUP_RULE,
+        "overlay_rule": SETUPS_OVERLAY_RULE,
+        "lookback": 1,
+        "items": items,
+        "last_unjudged": null,
+        "last_unjudged_blank_reason": last_bar_judged(),
+        "blank_reason": null,
+    });
+    mark_judged(&mut out, lw.days, lw.excluded_tail);
+    out
+}
+
 /// The mini chart's `setups` (`ui.symbol_quick.v1` `mini_chart.overlays.setups`, contract §6):
 /// the verdict of the last bar only — every pair it holds, `READY` — with the same item schema,
 /// anchors before `from` (the first mini bar) starting at it; no run is walked, so `formed_at`
-/// is null. `f4` = the instrument's adverse-filing feed, as in [`setups_overlay`].
+/// is null. `f4` = the instrument's adverse-filing feed, as in [`setups_overlay`]. The verdict is
+/// judged here (the unit tests' reference); the quick drawer serves the batch's ([`mini_overlay`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn last_bar_overlay(
     kernel: Result<KernelInput, String>,
@@ -892,32 +1133,16 @@ pub(crate) fn last_bar_overlay(
     scale: u8,
     label: &dyn Fn(usize) -> Value,
 ) -> Value {
-    let (bars, days, excluded_tail) = match inputs(Tf::D1, kernel, days) {
-        Ok(inputs) => inputs,
-        // The mini judges its last bar only, blank or not.
-        Err(mut blank) => {
-            blank["lookback"] = json!(1);
-            return blank;
-        }
+    let lw = match last_window(kernel, days, cuts) {
+        Ok(lw) => lw,
+        Err(blank) => return blank,
     };
-    let last = bars.len() - 1;
-    let w = match window(&chart_segments(&bars, days, cuts), last) {
-        Ok(w) => w,
-        Err(why) => {
-            let mut out = blank(&format!(
-                "{} — 가격 기준 단절(보정 안 된 끊김)·20일 넘는 공백 뒤 봉이 60봉 이상이어야 판정(레이크·러너와 같은 기준)",
-                why.code()
-            ));
-            out["lookback"] = json!(1);
-            out["last_unjudged"] = json!(why.code());
-            mark_judged(&mut out, days, excluded_tail);
-            return out;
-        }
-    };
+    let last = lw.bars.len() - 1;
+    let w = lw.window.clone();
     let offset = *w.start();
-    let context = context_of(f4, &days[w.clone()]);
+    let context = context_of(f4, &lw.days[w.clone()]);
     let mut hits: Vec<GeometryHit> =
-        scan_cached(&bars[w.clone()], &days[w], money_floor, &context).to_vec();
+        scan_cached(&lw.bars[w.clone()], &lw.days[w], money_floor, &context).to_vec();
     hits.sort_by_key(|g| order(&(g.hit.setup, g.hit.timing)));
     let items: Vec<Value> = hits
         .into_iter()
@@ -931,27 +1156,180 @@ pub(crate) fn last_bar_overlay(
                 state_at: last,
                 formed: None,
             };
-            item(&judged, last, from, scale, label, true)
+            item(
+                &kept_of(&judged, last, scale),
+                last,
+                from,
+                scale,
+                label,
+                true,
+            )
         })
         .collect();
-    let mut out = json!({
-        "rule_version": SETUP_RULE,
-        "overlay_rule": SETUPS_OVERLAY_RULE,
-        "lookback": 1,
-        "items": items,
-        "last_unjudged": null,
-        "last_unjudged_blank_reason": last_bar_judged(),
-        "blank_reason": null,
-    });
-    mark_judged(&mut out, days, excluded_tail);
-    out
+    last_bar_block(&lw, items)
+}
+
+/// An instrument's daily lane on the chart's price basis, assembled the way the chart route
+/// assembles it (`assemble_daily`, `chart_basis`, the bars after the view's last cut, the kernels'
+/// regular-session volume, the view's cuts, F4's feed as of the read) — what the quick drawer and
+/// the premarket batch judge.
+struct JudgedLane {
+    market: &'static str,
+    lake: std::path::PathBuf,
+    all: Vec<DayBar>,
+    basis: ChartBasis,
+    basis_from: usize,
+    scale: u8,
+    all_kernel_volume: Option<Vec<Option<i64>>>,
+    days: Option<Vec<i32>>,
+    cuts: Option<Vec<(i32, CensorReason)>>,
+    f4: Option<F4Feed>,
+}
+
+impl JudgedLane {
+    /// `inst`'s lane, or the blank that says why there is none.
+    fn read(
+        reads: &InstrumentReads,
+        inst: &Instrument,
+        now_ns: i64,
+        parts: &mut crate::surface_http::blocking::Parts,
+    ) -> Result<JudgedLane, Value> {
+        let lake = super::lake_root(reads.root());
+        let market = super::market_key(inst.market);
+        let Ok(listing) = super::scan(&lake, market) else {
+            return Err(blank("lake 에 이 시장 일봉 파티션 없음"));
+        };
+        parts.mark("scan");
+        let lane = super::assemble_daily(reads, &lake, market, &inst.symbol, &listing);
+        parts.mark("assemble_daily");
+        let mut all = lane.all;
+        let (basis, _) = super::chart_basis(
+            &lake,
+            market,
+            &inst.symbol,
+            &mut all,
+            &lane.bar_sources,
+            &lane.months,
+            false,
+        );
+        let basis_from = basis.overlay_from().map_or(0, |cut| {
+            all.iter()
+                .position(|bar| bar.day.as_str() >= cut.as_str())
+                .unwrap_or(all.len())
+        });
+        let Some(first) = all.get(basis_from) else {
+            return Err(blank("가격 기준 단절 뒤 봉 없음"));
+        };
+        let scale = first.row.scale;
+        // The kernels' volume of the whole lane (owner decision 2026-10-12): the setups and the
+        // floor read it; unreadable = every bar unknown, nothing judged.
+        let all_kernel_volume: Option<Vec<Option<i64>>> = all
+            .iter()
+            .map(|bar| stock_analysis::time::parse_date(&bar.day).ok())
+            .collect::<Option<Vec<i32>>>()
+            .map(|all_days| {
+                let volumes: Vec<i64> = all.iter().map(|bar| bar.row.volume).collect();
+                kernel_volume(&lake, market, &inst.symbol, &all_days, &volumes, &basis)
+                    .unwrap_or_else(|_| vec![None; all_days.len()])
+            });
+        parts.mark("basis_and_volume");
+        let days: Option<Vec<i32>> = all[basis_from..]
+            .iter()
+            .map(|bar| stock_analysis::time::parse_date(&bar.day).ok())
+            .collect();
+        let cuts = basis
+            .view
+            .as_deref()
+            .and_then(|view| view_cuts(view, &basis.days));
+        let f4 = f4_feed(reads.root(), market, &inst.symbol, now_ns);
+        parts.mark("f4_feed");
+        Ok(JudgedLane {
+            market,
+            lake,
+            all,
+            basis,
+            basis_from,
+            scale,
+            all_kernel_volume,
+            days,
+            cuts,
+            f4,
+        })
+    }
+
+    /// The bars on the basis.
+    fn on_basis(&self) -> &[DayBar] {
+        &self.all[self.basis_from..]
+    }
+
+    fn kernel(&self) -> Result<KernelInput, String> {
+        let rows: Vec<Row> = self.on_basis().iter().map(|bar| bar.row).collect();
+        kernel_input(
+            &rows,
+            self.scale,
+            self.all_kernel_volume
+                .as_deref()
+                .map(|volumes| &volumes[self.basis_from..]),
+        )
+    }
+
+    fn lane_cuts(&self) -> LaneCuts<'_> {
+        match &self.cuts {
+            Some(cuts) => LaneCuts::View(cuts),
+            None => LaneCuts::Stored {
+                kr: self.market == "KR",
+            },
+        }
+    }
+}
+
+/// [`last_bar_overlay`]'s block drawn from the kept judgement (`kept`): its items on the last bar
+/// when its last window's inputs are these bars' now, else blank with `prepared.code` and why.
+#[allow(clippy::too_many_arguments)]
+fn served_last_bar(
+    kernel: Result<KernelInput, String>,
+    days: Option<&[i32]>,
+    money_floor: Option<f64>,
+    f4: Option<&F4Feed>,
+    cuts: &LaneCuts<'_>,
+    from: usize,
+    scale: u8,
+    label: &dyn Fn(usize) -> Value,
+    kept: &Result<Kept, String>,
+) -> Value {
+    let lw = match last_window(kernel, days, cuts) {
+        Ok(lw) => lw,
+        Err(blank) => return blank,
+    };
+    let digest = last_digest(&lw, money_floor, f4);
+    match kept_match(kept, |k| k.last_digest.as_deref() == Some(digest.as_str())) {
+        Err((code, reason)) => {
+            let mut out = unserved(code, &reason, lw.days, lw.excluded_tail);
+            out["lookback"] = json!(1);
+            out
+        }
+        Ok(held) => {
+            let last = lw.bars.len() - 1;
+            let items: Vec<Value> = held
+                .setups
+                .items
+                .iter()
+                .filter(|k| k.reference_back == 0)
+                .map(|k| item(k, last, from, scale, label, true))
+                .collect();
+            let mut out = last_bar_block(&lw, items);
+            out["prepared"] = held.note();
+            out
+        }
+    }
 }
 
 /// The quick drawer's mini chart `setups` (`ui.symbol_quick.v1` `mini_chart.overlays.setups`,
-/// contract §6): the lane's daily view assembled the way the chart route assembles it
-/// (`assemble_daily`, `chart_basis`, the bars after the view's last cut), then
-/// [`last_bar_overlay`] with the last `mini_bars` bars served and F4's feed as of `now_ns`
-/// ([`f4_feed`]). The drawer draws setups only, so the rest of the overlay set is not computed;
+/// contract §6): the lane assembled as the chart route assembles it ([`JudgedLane`]), the last
+/// `mini_bars` bars served, and the last bar's verdict **as the premarket batch judged it**
+/// ([`KeptSetups`], FIX-1025 E12 — nothing is scanned here): the batch's items on the last bar
+/// when its last window's inputs are the lane's now ([`last_bar_overlay`]'s shape), else blank
+/// with why. The drawer draws setups only, so the rest of the overlay set is not computed;
 /// `runner` stays null (the drawer's runner block states the instrument's candidates).
 pub(crate) fn mini_overlay(
     reads: &InstrumentReads,
@@ -965,85 +1343,37 @@ pub(crate) fn mini_overlay(
         "setups.mini_overlay",
         format!("{}:{}", inst.market, inst.symbol),
     );
-    let lake = super::lake_root(reads.root());
-    let market = super::market_key(inst.market);
-    let Ok(listing) = super::scan(&lake, market) else {
-        return blank("lake 에 이 시장 일봉 파티션 없음");
+    let lane = match JudgedLane::read(reads, inst, now_ns, &mut parts) {
+        Ok(lane) => lane,
+        Err(blank) => return blank,
     };
-    parts.mark("scan");
-    let lane = super::assemble_daily(reads, &lake, market, &inst.symbol, &listing);
-    parts.mark("assemble_daily");
-    let mut all = lane.all;
-    let (basis, _) = super::chart_basis(
-        &lake,
-        market,
-        &inst.symbol,
-        &mut all,
-        &lane.bar_sources,
-        &lane.months,
-        false,
-    );
-    let basis_from = basis.overlay_from().map_or(0, |cut| {
-        all.iter()
-            .position(|bar| bar.day.as_str() >= cut.as_str())
-            .unwrap_or(all.len())
-    });
-    let on_basis = &all[basis_from..];
-    let Some(first) = on_basis.first() else {
-        return blank("가격 기준 단절 뒤 봉 없음");
-    };
-    let scale = first.row.scale;
-    // The kernels' volume of the whole lane (owner decision 2026-10-12): the setups and the floor
-    // read it; unreadable = every bar unknown, nothing judged.
-    let all_kernel_volume: Option<Vec<Option<i64>>> = all
+    let kept = kept_read(reads.root(), inst);
+    parts.mark("kept_setups");
+    let n = lane.on_basis().len();
+    let from = n.saturating_sub(mini_bars);
+    let labels: Vec<String> = lane.on_basis()[from..]
         .iter()
-        .map(|bar| stock_analysis::time::parse_date(&bar.day).ok())
-        .collect::<Option<Vec<i32>>>()
-        .map(|all_days| {
-            let volumes: Vec<i64> = all.iter().map(|bar| bar.row.volume).collect();
-            kernel_volume(&lake, market, &inst.symbol, &all_days, &volumes, &basis)
-                .unwrap_or_else(|_| vec![None; all_days.len()])
-        });
-    parts.mark("basis_and_volume");
-    let rows: Vec<Row> = on_basis.iter().map(|bar| bar.row).collect();
-    let days: Option<Vec<i32>> = on_basis
-        .iter()
-        .map(|bar| stock_analysis::time::parse_date(&bar.day).ok())
+        .map(|bar| bar.day.clone())
         .collect();
-    let from = rows.len().saturating_sub(mini_bars);
-    let labels: Vec<String> = on_basis[from..].iter().map(|bar| bar.day.clone()).collect();
-    let cuts = basis
-        .view
-        .as_deref()
-        .and_then(|view| view_cuts(view, &basis.days));
-    let f4 = f4_feed(reads.root(), market, &inst.symbol, now_ns);
-    parts.mark("f4_feed");
-    let mut block = last_bar_overlay(
-        kernel_input(
-            &rows,
-            scale,
-            all_kernel_volume
-                .as_deref()
-                .map(|volumes| &volumes[basis_from..]),
-        ),
-        days.as_deref(),
-        setup_money_floor(market),
-        f4.as_ref(),
-        &match &cuts {
-            Some(cuts) => LaneCuts::View(cuts),
-            None => LaneCuts::Stored { kr: market == "KR" },
-        },
+    let label = |i: usize| super::label_at(&labels, from, i);
+    let mut block = served_last_bar(
+        lane.kernel(),
+        lane.days.as_deref(),
+        setup_money_floor(lane.market),
+        lane.f4.as_ref(),
+        &lane.lane_cuts(),
         from,
-        scale,
-        &|i| super::label_at(&labels, from, i),
+        lane.scale,
+        &label,
+        &kept,
     );
     parts.mark("overlay");
     mark_lake(
         &mut block,
-        &basis,
-        &all,
-        market_id(market),
-        &lake,
+        &lane.basis,
+        &lane.all,
+        market_id(lane.market),
+        &lane.lake,
         &inst.symbol,
     );
     parts.mark("mark_lake");
@@ -1052,6 +1382,322 @@ pub(crate) fn mini_overlay(
     finish_eligibility(&mut block, &universe(config, inst), &gate);
     parts.mark("eligibility");
     block
+}
+
+// ── the premarket batch's judgement (FIX-1025 E12) ──────────────────────────────
+
+/// The setups judgement of one instrument the premarket batch keeps (`prepared` kind `SETUPS`,
+/// FIX-1025 E12, 정민님 2026-10-20 "장전 1회"): the chart's lookback judged once before the
+/// session, every pair at its reference ([`KeptItem`]), and the digests of the inputs it read —
+/// the chart route and the quick drawer draw it only while the bars and the judge's inputs they
+/// hold now are the same ([`judged_digest`]); nothing is judged at request time.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct KeptSetups {
+    rule: String,
+    overlay_rule: String,
+    /// Every lookback window's inputs and the bars after them ([`judged_digest`]).
+    digest: String,
+    /// The last bar's window only (the quick drawer's verdict); `None` = the last bar not judged.
+    last_digest: Option<String>,
+    /// The last judged bar's session (`YYYY-MM-DD`).
+    judged_through: Option<String>,
+    items: Vec<KeptItem>,
+}
+
+/// A kept judgement as read, with the batch's instants.
+#[derive(Clone, Debug)]
+pub(crate) struct Kept {
+    setups: KeptSetups,
+    computed_at_us: i64,
+    run_started_at_us: i64,
+}
+
+impl Kept {
+    /// The served block's `prepared` note.
+    fn note(&self) -> Value {
+        let at = |us: i64| {
+            chrono::DateTime::<chrono::Utc>::from_timestamp_micros(us).map_or(Value::Null, |at| {
+                json!(at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+            })
+        };
+        json!({
+            "basis": crate::surface_http::prepared::PREMARKET_BATCH,
+            "rule": crate::surface_http::prepared::PREPARED_RULE,
+            "computed_at": at(self.computed_at_us),
+            "run_started_at": at(self.run_started_at_us),
+        })
+    }
+}
+
+/// Where a chart's `setups` come from.
+#[derive(Clone, Debug)]
+pub(crate) enum SetupsSource {
+    /// Judged here — the batch's own pass and the unit tests.
+    Judge,
+    /// The batch's kept judgement of the instrument, or why none can be read, in words.
+    Kept(Result<Kept, String>),
+}
+
+/// The kept judgement of `inst` below the repo `root`, or why none, in words (the batch never ran,
+/// did not reach the instrument, the file unreadable).
+pub(crate) fn kept_read(root: &Path, inst: &Instrument) -> Result<Kept, String> {
+    use crate::surface_http::prepared::{self, Kind};
+    match prepared::read(root, inst.market, &inst.symbol, Kind::Setups) {
+        Ok(Some(stored)) => serde_json::from_value::<KeptSetups>(stored.data)
+            .map(|setups| Kept {
+                setups,
+                computed_at_us: stored.computed_at_us,
+                run_started_at_us: stored.run_started_at_us,
+            })
+            .map_err(|error| format!("장전 계산의 차트 셋업을 읽지 못함 — 형식이 다름: {error}")),
+        other => Err(prepared::missing_reason(
+            root,
+            inst.market,
+            &inst.symbol,
+            Kind::Setups,
+            other.map(|_| ()),
+        )),
+    }
+}
+
+/// The kept judgement when `same` holds for it, else the `prepared` code and why, in words.
+fn kept_match<'k>(
+    kept: &'k Result<Kept, String>,
+    same: impl Fn(&KeptSetups) -> bool,
+) -> Result<&'k Kept, (&'static str, String)> {
+    let held = kept
+        .as_ref()
+        .map_err(|why| ("PREPARED_NOT_READY", why.clone()))?;
+    if held.setups.rule != SETUP_RULE || held.setups.overlay_rule != SETUPS_OVERLAY_RULE {
+        return Err((
+            "PREPARED_STALE",
+            format!(
+                "장전 계산의 셋업 판정 규칙({} · {})이 지금 규칙({SETUP_RULE} · {SETUPS_OVERLAY_RULE})과 다름 — 다음 장전 계산에서 지금 규칙으로 판정(요청 때 다시 판정하지 않음)",
+                held.setups.rule, held.setups.overlay_rule
+            ),
+        ));
+    }
+    if !same(&held.setups) {
+        let computed = held.note()["computed_at"]
+            .as_str()
+            .unwrap_or("시각 없음")
+            .to_owned();
+        return Err((
+            "PREPARED_STALE",
+            format!(
+                "장전 계산({computed}, 판정한 마지막 봉 {}) 뒤 이 종목의 일봉·판정 입력이 바뀜 — 지금 봉으로는 다음 장전 계산에서 판정(요청 때 다시 판정하지 않음)",
+                held.setups.judged_through.as_deref().unwrap_or("없음")
+            ),
+        ));
+    }
+    Ok(held)
+}
+
+/// The blank of a block the kept judgement does not serve: `prepared.code` and why.
+fn unserved(code: &str, reason: &str, days: &[i32], excluded_tail: usize) -> Value {
+    let mut out = blank(reason);
+    out["prepared"] = json!({
+        "basis": crate::surface_http::prepared::PREMARKET_BATCH,
+        "rule": crate::surface_http::prepared::PREPARED_RULE,
+        "code": code,
+    });
+    mark_judged(&mut out, days, excluded_tail);
+    out
+}
+
+/// A `std::hash::Hasher` into SHA-256 — the digest is the same in the batch's process and the
+/// desk's whatever the build's `DefaultHasher` seeds.
+struct Sha(sha2::Sha256);
+
+impl std::hash::Hasher for Sha {
+    fn finish(&self) -> u64 {
+        0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        sha2::Digest::update(&mut self.0, bytes);
+    }
+}
+
+/// The digest of what judging the windows `windows` (`(t, window or why not)`) of `bars` (`days`,
+/// last judged bar `bars.len() − 1`) reads — every window's bars, days and judge's context (F4's
+/// adverse days, the quality gate), the money floor, the rules, the excluded tail — plus the bars
+/// `track` the states are tracked on. Positions are counted back from the last bar, so two slices
+/// of one lane that end at the same bar give the same digest.
+fn judged_digest<'w>(
+    bars: &[Bar],
+    days: &[i32],
+    excluded_tail: usize,
+    money_floor: Option<f64>,
+    f4: Option<&F4Feed>,
+    windows: impl Iterator<Item = (usize, Result<&'w std::ops::RangeInclusive<usize>, String>)>,
+    track: Option<std::ops::RangeInclusive<usize>>,
+) -> String {
+    use std::hash::Hash;
+    let mut h = Sha(<sha2::Sha256 as sha2::Digest>::new());
+    let last = bars.len() - 1;
+    SETUP_RULE.hash(&mut h);
+    SETUPS_OVERLAY_RULE.hash(&mut h);
+    money_floor.map(f64::to_bits).hash(&mut h);
+    excluded_tail.hash(&mut h);
+    for (t, w) in windows {
+        (last - t).hash(&mut h);
+        match w {
+            Ok(w) => {
+                0_u8.hash(&mut h);
+                (last - *w.start()).hash(&mut h);
+                bars[w.clone()].hash(&mut h);
+                days[w.clone()].hash(&mut h);
+                let context = context_of(f4, &days[w.clone()]);
+                context.adverse_days.hash(&mut h);
+                context.quality_ok.hash(&mut h);
+            }
+            Err(code) => {
+                1_u8.hash(&mut h);
+                code.hash(&mut h);
+            }
+        }
+    }
+    if let Some(track) = track {
+        bars[track.clone()].hash(&mut h);
+        days[track].hash(&mut h);
+    }
+    hex::encode(sha2::Digest::finalize(h.0))
+}
+
+/// [`judged_digest`] of a chart's whole lookback.
+fn lookback_digest(look: &Lookback<'_>, money_floor: Option<f64>, f4: Option<&F4Feed>) -> String {
+    judged_digest(
+        &look.bars,
+        look.days,
+        look.excluded_tail,
+        money_floor,
+        f4,
+        look.windows
+            .iter()
+            .enumerate()
+            .map(|(k, w)| (look.first + k, w.as_ref().map_err(SetupsUnjudged::code))),
+        Some(look.first..=look.last),
+    )
+}
+
+/// [`judged_digest`] of the last bar's window alone (the quick drawer's verdict).
+fn last_digest(lw: &LastWindow<'_>, money_floor: Option<f64>, f4: Option<&F4Feed>) -> String {
+    judged_digest(
+        &lw.bars,
+        lw.days,
+        lw.excluded_tail,
+        money_floor,
+        f4,
+        std::iter::once((lw.bars.len() - 1, Ok(&lw.window))),
+        None,
+    )
+}
+
+/// The chart route's `setups` ([`setups_overlay`]'s inputs): judged here for
+/// [`SetupsSource::Judge`]; for [`SetupsSource::Kept`] the batch's items drawn on the served bars
+/// when its digest is the chart's now, else blank with `prepared.code` (`PREPARED_NOT_READY`,
+/// `PREPARED_STALE`) and why — never judged at request time.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn chart_setups(
+    tf: Tf,
+    kernel: Result<KernelInput, String>,
+    days: Option<&[i32]>,
+    money_floor: Option<f64>,
+    f4: Option<&F4Feed>,
+    cuts: &LaneCuts<'_>,
+    from: usize,
+    scale: u8,
+    label: &dyn Fn(usize) -> Value,
+    source: &SetupsSource,
+) -> Value {
+    let SetupsSource::Kept(kept) = source else {
+        return setups_overlay(tf, kernel, days, money_floor, f4, cuts, from, scale, label);
+    };
+    let look = match lookback(tf, kernel, days, cuts) {
+        Ok(look) => look,
+        Err(blank) => return blank,
+    };
+    let digest = lookback_digest(&look, money_floor, f4);
+    match kept_match(kept, |k| k.digest == digest) {
+        Ok(held) => {
+            let mut out = render(&look, &held.setups.items, from, scale, label);
+            out["prepared"] = held.note();
+            out
+        }
+        Err((code, reason)) => {
+            let mut out = unserved(code, &reason, look.days, look.excluded_tail);
+            out["last_unjudged"] = json!(look.last_unjudged);
+            out
+        }
+    }
+}
+
+/// The premarket batch's judgement of `inst` (FIX-1025 E12): its lane as the chart assembles it
+/// ([`JudgedLane`]) judged over the lookback, with the digests the chart and the drawer compare.
+/// `Ok(None)` = nothing to judge (no bars, none the kernel can read, no lookback bar judged) — the
+/// chart states that blank from the bars alone.
+pub(crate) fn kept_for(
+    reads: &InstrumentReads,
+    inst: &Instrument,
+    now_ns: i64,
+) -> Result<Option<KeptSetups>, String> {
+    let mut parts = crate::surface_http::blocking::Parts::new(
+        "setups.kept_for",
+        format!("{}:{}", inst.market, inst.symbol),
+    );
+    let Ok(lane) = JudgedLane::read(reads, inst, now_ns, &mut parts) else {
+        return Ok(None);
+    };
+    let Ok(look) = lookback(
+        Tf::D1,
+        lane.kernel(),
+        lane.days.as_deref(),
+        &lane.lane_cuts(),
+    ) else {
+        return Ok(None);
+    };
+    let kept = keep(
+        &look,
+        setup_money_floor(lane.market),
+        lane.f4.as_ref(),
+        lane.scale,
+    );
+    parts.mark("judge");
+    Ok(Some(kept))
+}
+
+/// `look` judged and kept, with its digests ([`KeptSetups`]).
+fn keep(
+    look: &Lookback<'_>,
+    money_floor: Option<f64>,
+    f4: Option<&F4Feed>,
+    scale: u8,
+) -> KeptSetups {
+    let items = judge(look, money_floor, f4, scale);
+    let last_digest = look.windows.last().and_then(|w| w.as_ref().ok()).map(|w| {
+        judged_digest(
+            &look.bars,
+            look.days,
+            look.excluded_tail,
+            money_floor,
+            f4,
+            std::iter::once((look.last, Ok(w))),
+            None,
+        )
+    });
+    KeptSetups {
+        rule: SETUP_RULE.to_owned(),
+        overlay_rule: SETUPS_OVERLAY_RULE.to_owned(),
+        digest: lookback_digest(look, money_floor, f4),
+        last_digest,
+        judged_through: look
+            .days
+            .last()
+            .and_then(|day| stock_analysis::time::date_of(*day))
+            .map(|date| date.to_string()),
+        items,
+    }
 }
 
 // ── the shared last-bar verdict (the desk pattern scenario, lead 46 2026-10-13) ──────
@@ -2091,6 +2737,185 @@ mod tests {
         );
         assert_eq!(mini["items"], Value::Null);
         assert_eq!(mini["last_unjudged"], "PRICE_BREAK_UNADJUSTED:30/60");
+    }
+
+    /// The kept judgement of `bars` as the batch keeps it.
+    fn kept(bars: &[Bar], days: &[i32], cuts: &LaneCuts<'_>) -> Result<Kept, String> {
+        let look = lookback(
+            Tf::D1,
+            Ok(KernelInput::from(bars.to_vec())),
+            Some(days),
+            cuts,
+        )
+        .expect("judged");
+        let setups = keep(&look, None, None, 2);
+        // Through the file's form: the batch stores JSON.
+        let setups: KeptSetups =
+            serde_json::from_value(serde_json::to_value(&setups).unwrap()).unwrap();
+        Ok(Kept {
+            setups,
+            computed_at_us: 1_000_000,
+            run_started_at_us: 0,
+        })
+    }
+
+    fn without_note(mut v: Value) -> Value {
+        v.as_object_mut().unwrap().remove("prepared");
+        v
+    }
+
+    /// FIX-1025 E12: the chart and the drawer draw the batch's kept judgement exactly as judging
+    /// in place draws it, on any slice of the served bars (anchors clipped, items before the page
+    /// dropped); the same lane with one bar moved, or a cut moved, is stale — blank with why, never
+    /// judged again — and no kept judgement is `PREPARED_NOT_READY` with the batch's words.
+    #[test]
+    fn the_kept_judgement_draws_what_judging_in_place_draws() {
+        let (bars, days) = series(330, 0.3);
+        let held = kept(&bars, &days, &US);
+        let source = SetupsSource::Kept(held.clone());
+        for from in [0, 270, 300, 325, 329] {
+            let judged = setups_overlay(
+                Tf::D1,
+                Ok(KernelInput::from(bars.clone())),
+                Some(days.as_slice()),
+                None,
+                None,
+                &US,
+                from,
+                2,
+                &label,
+            );
+            let served = chart_setups(
+                Tf::D1,
+                Ok(KernelInput::from(bars.clone())),
+                Some(days.as_slice()),
+                None,
+                None,
+                &US,
+                from,
+                2,
+                &label,
+                &source,
+            );
+            assert_eq!(served["prepared"]["basis"], "PREMARKET_BATCH", "{served}");
+            assert_eq!(without_note(served), judged, "from {from}");
+            let judged = last_bar_overlay(
+                Ok(KernelInput::from(bars.clone())),
+                Some(days.as_slice()),
+                None,
+                None,
+                &US,
+                from,
+                2,
+                &label,
+            );
+            let served = served_last_bar(
+                Ok(KernelInput::from(bars.clone())),
+                Some(days.as_slice()),
+                None,
+                None,
+                &US,
+                from,
+                2,
+                &label,
+                &held,
+            );
+            assert_eq!(without_note(served), judged, "mini from {from}");
+        }
+        assert!(
+            !held.as_ref().unwrap().setups.items.is_empty(),
+            "the series is built to hold setups"
+        );
+        // A shorter slice of the same lane that still holds every window and ends at the same bar
+        // (the chart's single-set window against the batch's whole lane): the same digest, served.
+        let (long, long_days) = series(500, 0.3);
+        let held_long = kept(&long, &long_days, &US);
+        let short = long[100..].to_vec();
+        let short_days = long_days[100..].to_vec();
+        assert_eq!(
+            held_long.as_ref().unwrap().setups.digest,
+            kept(&short, &short_days, &US).unwrap().setups.digest
+        );
+        let on_short = chart_setups(
+            Tf::D1,
+            Ok(KernelInput::from(short)),
+            Some(short_days.as_slice()),
+            None,
+            None,
+            &US,
+            390,
+            2,
+            &label,
+            &SetupsSource::Kept(held_long),
+        );
+        assert_eq!(
+            on_short["prepared"]["basis"], "PREMARKET_BATCH",
+            "{on_short}"
+        );
+        let held = held.unwrap();
+        // One bar moved: stale, blank, said why.
+        let mut moved = bars.clone();
+        let b = moved[320];
+        moved[320] = Bar::new(
+            b.ts_ns(),
+            b.open(),
+            b.high(),
+            b.low(),
+            b.close(),
+            b.volume() + 1,
+        )
+        .unwrap();
+        let stale = chart_setups(
+            Tf::D1,
+            Ok(KernelInput::from(moved.clone())),
+            Some(days.as_slice()),
+            None,
+            None,
+            &US,
+            0,
+            2,
+            &label,
+            &SetupsSource::Kept(Ok(held.clone())),
+        );
+        assert_eq!(stale["prepared"]["code"], "PREPARED_STALE", "{stale}");
+        assert_eq!(stale["items"], Value::Null);
+        assert!(
+            stale["blank_reason"]
+                .as_str()
+                .is_some_and(|why| why.contains("다음 장전 계산")),
+            "{stale}"
+        );
+        // The last window moved too: the drawer is stale as well.
+        let mini = served_last_bar(
+            Ok(KernelInput::from(moved)),
+            Some(days.as_slice()),
+            None,
+            None,
+            &US,
+            270,
+            2,
+            &label,
+            &Ok(held),
+        );
+        assert_eq!(mini["prepared"]["code"], "PREPARED_STALE", "{mini}");
+        // None kept: not ready, in the batch's words.
+        let none = chart_setups(
+            Tf::D1,
+            Ok(KernelInput::from(bars)),
+            Some(days.as_slice()),
+            None,
+            None,
+            &US,
+            0,
+            2,
+            &label,
+            &SetupsSource::Kept(Err("국장 장전 계산이 아직 한 번도 돌지 않음".to_owned())),
+        );
+        assert_eq!(none["prepared"]["code"], "PREPARED_NOT_READY");
+        assert_eq!(
+            none["blank_reason"],
+            "국장 장전 계산이 아직 한 번도 돌지 않음"
+        );
     }
 
     #[test]
