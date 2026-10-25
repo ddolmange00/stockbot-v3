@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * 실거래 계좌 켜기 패널(STAGE-BOUNDARIES §9-6 ③ · 명세 "실거래 ON 패널") — 자동매매 페이지 맨 위, 선언된 실거래(토스) 계좌마다 한 줄:
-   * 계좌 · 시장 · 켜짐/꺼짐과 그 시각(꺼진 것으로 읽히는 까닭이 있으면 그 말) · 켜기 전제 조건 n/15(거래처를 여는 아홉 단계 + 켜기 차단
+   * 계좌 · 시장 · 켜짐/꺼짐과 그 시각(꺼진 것으로 읽히는 까닭이 있으면 그 말) · 켜기 전제 조건 n/16(거래처를 여는 열 단계 + 켜기 차단
    * 여섯) · 그 계좌의 자동매매 스위치(AutoSwitch — 정민님 2026-10-21: 계좌마다 컨트롤 하나, 실거래의 ON = 킬 해제 → 실거래 켜기 → 재개 ·
    * OFF = 실거래 끄기). 펼치면 전제 조건과 거래처 상태, 운영자에게 넘긴 주문 · 운영자 알림 · 증권사에 남은 매수 · 예비 손절 기록.
    * - 실거래 집행이 매수를 남긴 채 강제로 멈췄으면 그 기록을 맨 위에 경고로(다음 기동이 한 번 알리고 치울 때까지).
@@ -23,6 +23,7 @@
     backupRestoreText,
     backupRestoreTip,
     blockedPrerequisites,
+    capsLines,
     escalationParts,
     type LiveAccount,
   } from './live';
@@ -131,6 +132,7 @@
               <dl class="facts">
                 <div><dt>거래처</dt><dd>{a.venue_state === 'ENABLED' ? '열림' : a.venue_state === 'DISABLED' ? `열리지 않음 — ${a.reason_code ? reasonTerm({ code: a.reason_code }, ['exec']).text : reasonText(a.reasons.reason_code)}` : reasonText(a.reasons.venue_state)}</dd></div>
                 <div><dt>신규 위험</dt><dd>{a.new_risk_ready === true ? '보낼 수 있음' : a.new_risk_ready === false ? '지금은 보내지 않음' : reasonText(a.reasons.new_risk_ready)}{#if a.degraded && a.degraded.length > 0}<span class="dim" use:tip={a.degraded.join(' · ')}> · 까닭 {a.degraded.length}건</span>{/if}</dd></div>
+                <div><dt>신규 매수 상한</dt><dd>{capsLines(a, prereqWord).rule}{#if capsLines(a, prereqWord).now}<br /><span class="dim tnum">{capsLines(a, prereqWord).now}</span>{/if}</dd></div>
                 <div><dt>주문가능현금</dt><dd>{a.broker_cash?.orderable_cash ? moneyText(a.broker_cash.orderable_cash, a.currency) : reasonText(a.broker_cash_blank_reason)}</dd></div>
                 <div><dt>주문 연결</dt><dd>{a.channel_connected === true ? '연결됨' : a.channel_connected === false ? '끊김' : reasonText(a.reasons.channel_connected)}</dd></div>
                 <div><dt>예비 손절</dt><dd>{a.backup_stops === null ? reasonText(a.reasons.backup_stops) : `${a.backup_stops}건`}</dd></div>

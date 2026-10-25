@@ -2,13 +2,15 @@
  * 실거래 계좌(STAGE-BOUNDARIES §9-6 ③) — `ui.runtime_live_accounts.v1`(`/api/v1/runtime/live-accounts`).
  *
  * 배포가 선언한 실거래(토스) 계좌마다 실거래 집행이 상태 파일에 적은 것: 거래처 상태, 켜기(ON) 판독과 그 명령 · 시각, 켜기 전제
- * 조건(거래처를 여는 아홉 단계 — 집행이 여는 순서 그대로 — 다음 집행이 적은 켜기 차단 여섯: 러너가 실거래 켜기를 거부하는 목록과 같다),
+ * 조건(거래처를 여는 열 단계 — 집행이 여는 순서 그대로 — 다음 집행이 적은 켜기 차단 여섯: 러너가 실거래 켜기를 거부하는 목록과 같다),
  * 신규 위험 가능, 증권사 현금 · 응답, 예비 손절과 그 최근 결과, 운영자에게 넘긴 주문, 운영자 알림, 증권사에 남은 매수, 강제 정지 기록.
  * 화면은 판정하지 않는다: 전제 조건의 충족 여부도, 켜짐 · 꺼짐도 서버가 집행 파일에서 옮긴 값이다.
  */
 import { boolOrNull, fail, has, list, obj, oneOf, oneOfOrNull, parseEnvelope, str, strOrNull, timeOrNull, type Envelope, type Obj } from '../../data/guard';
-import { decimal } from '../../data/runtime';
+import { decimalOrNull } from '../../data/runtime';
 import { parseBrokerCash, type BrokerCash } from './paper';
+import { moneyText } from './view';
+import { kstStamp } from '../../format';
 
 export const LIVE_ACCOUNTS_SCHEMA = 'ui.runtime_live_accounts.v1';
 /** 모델 전체의 선언 상태. */
@@ -18,6 +20,38 @@ export const PREREQUISITE_STATES = ['MET', 'BLOCKED', 'NOT_JUDGED'] as const;
 /** 집행이 읽은 계좌의 켜기(사람 명령 원장의 실거래 승인). */
 export const APPROVALS = ['ON', 'OFF', 'UNREADABLE'] as const;
 export const LIVE_FRESHNESS = ['FRESH', 'STALE', 'NOT_JUDGED'] as const;
+/** 계좌 설정의 상한 형태 — 금액(AMOUNT), 또는 증권사 평가금액(현금 + 보유 평가)의 비율(SHARE). */
+export const CAP_FORMS = ['AMOUNT', 'SHARE'] as const;
+
+/** 계좌 설정의 상한(서버 `cap_rule`) — 금액이면 두 금액, 비율이면 두 비율(퍼센트 글자, 서버가 만든 그대로). */
+export interface CapRule {
+  form: (typeof CAP_FORMS)[number];
+  /** 금액 형태의 1회 · 하루 상한(10진 문자열) — 비율이면 null. */
+  per_order: string | null;
+  daily: string | null;
+  /** 비율 형태의 1회 · 하루 상한(퍼센트, `30` · `100`) — 금액이면 null. */
+  per_order_pct: string | null;
+  daily_pct: string | null;
+}
+
+/**
+ * 실거래 집행이 지금 신규 매수를 잡는 상한(서버 `caps_now`, 집행 상태 파일의 `caps` — 집행 쪽 `live_caps::cap_raw` 그대로).
+ * 금액은 모두 10진 문자열. 상한을 셀 수 없으면 금액은 null 이고 그 코드가 refused_code(사유 사전).
+ */
+export interface CapsNow {
+  /** 상한의 바탕 — 토스 평가금액(매수 가능 금액 + 보유 평가). */
+  basis: string | null;
+  basis_at: string | null;
+  per_order: string | null;
+  daily: string | null;
+  /** 오늘(한국 날짜) 이미 보낸 신규 매수. */
+  daily_sent: string | null;
+  daily_left: string | null;
+  /** 상한이 0(입금 전): 신규 매수는 모두 상한을 넘는다 — 오류가 아니다. */
+  zero: boolean;
+  refused_code: string | null;
+  refused_detail: string | null;
+}
 
 export interface Prerequisite {
   /** 레지스트리 코드(LIVE_VENUE_UNDECLARED …) — 화면 말은 사유 사전. */
@@ -79,10 +113,14 @@ export interface LiveAccount {
   venue: string;
   fee_schedule: string;
   declared_by: string;
-  /** 계좌 설정의 1회 신규 위험 상한(금액, 10진 문자열). */
-  order_notional_cap: string;
-  /** 계좌 설정의 하루 신규 위험 상한(한국 날짜 기준). */
-  daily_new_risk_cap: string;
+  /** 계좌 설정의 1회 신규 위험 상한(금액, 10진 문자열) — 상한이 평가금액 비율이면 null(지금 금액은 caps_now). */
+  order_notional_cap: string | null;
+  /** 계좌 설정의 하루 신규 위험 상한(한국 날짜 기준) — 비율이면 null. */
+  daily_new_risk_cap: string | null;
+  /** 계좌 설정의 상한 형태 — 옛 서버의 응답이면 null. */
+  cap_rule: CapRule | null;
+  /** 집행이 지금 잡는 상한 — 거래처가 열리지 않았거나 옛 집행이면 null + 빈 사유(`reasons.caps_now`). */
+  caps_now: CapsNow | null;
   /** 집행 상태 파일이 이 계좌를 적었나. */
   reported: boolean;
   venue_state: string | null;
@@ -124,7 +162,7 @@ export interface LiveAccount {
 export interface LiveAccountsData {
   status: (typeof LIVE_STATUSES)[number];
   blank_reason: string | null;
-  /** 켜기 전제 조건 코드 — 거래처를 여는 아홉 단계(집행이 여는 순서) 다음 집행의 켜기 차단 여섯, 그 순서. */
+  /** 켜기 전제 조건 코드 — 거래처를 여는 열 단계(집행이 여는 순서) 다음 집행의 켜기 차단 여섯, 그 순서. */
   prerequisites: string[];
   /** 강제 정지 기록 — 없으면 null 과 그 까닭(`reasons.forced_stop`). */
   forced_stop: ForcedStop | null;
@@ -262,6 +300,37 @@ function parsePrerequisite(value: unknown, path: string): Prerequisite {
   };
 }
 
+function parseCapRule(value: unknown, path: string): CapRule | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const opt = (k: string) => (Object.hasOwn(o, k) ? strOrNull(o[k], `${path}.${k}`) : null);
+  const form = oneOf(has(o, 'form', path), `${path}.form`, CAP_FORMS);
+  return {
+    form,
+    per_order: Object.hasOwn(o, 'per_order') ? decimalOrNull(o.per_order, `${path}.per_order`) : null,
+    daily: Object.hasOwn(o, 'daily') ? decimalOrNull(o.daily, `${path}.daily`) : null,
+    per_order_pct: opt('per_order_pct'),
+    daily_pct: opt('daily_pct'),
+  };
+}
+
+function parseCapsNow(value: unknown, path: string): CapsNow | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const d = (k: string) => decimalOrNull(has(o, k, path), `${path}.${k}`);
+  return {
+    basis: d('basis'),
+    basis_at: timeOrNull(has(o, 'basis_at', path), `${path}.basis_at`),
+    per_order: d('per_order'),
+    daily: d('daily'),
+    daily_sent: d('daily_sent'),
+    daily_left: d('daily_left'),
+    zero: boolOrNull(has(o, 'zero', path), `${path}.zero`) === true,
+    refused_code: strOrNull(has(o, 'refused_code', path), `${path}.refused_code`),
+    refused_detail: strOrNull(has(o, 'refused_detail', path), `${path}.refused_detail`),
+  };
+}
+
 function parseLiveAccount(value: unknown, path: string): LiveAccount {
   const o = obj(value, path);
   const s = (k: string) => strOrNull(has(o, k, path), `${path}.${k}`);
@@ -279,8 +348,10 @@ function parseLiveAccount(value: unknown, path: string): LiveAccount {
     venue: str(has(o, 'venue', path), `${path}.venue`),
     fee_schedule: str(has(o, 'fee_schedule', path), `${path}.fee_schedule`),
     declared_by: str(has(o, 'declared_by', path), `${path}.declared_by`),
-    order_notional_cap: decimal(has(o, 'order_notional_cap', path), `${path}.order_notional_cap`),
-    daily_new_risk_cap: decimal(has(o, 'daily_new_risk_cap', path), `${path}.daily_new_risk_cap`),
+    order_notional_cap: decimalOrNull(has(o, 'order_notional_cap', path), `${path}.order_notional_cap`),
+    daily_new_risk_cap: decimalOrNull(has(o, 'daily_new_risk_cap', path), `${path}.daily_new_risk_cap`),
+    cap_rule: parseCapRule(Object.hasOwn(o, 'cap_rule') ? o.cap_rule : null, `${path}.cap_rule`),
+    caps_now: parseCapsNow(Object.hasOwn(o, 'caps_now') ? o.caps_now : null, `${path}.caps_now`),
     reported: bool(has(o, 'reported', path), `${path}.reported`),
     venue_state: s('venue_state'),
     reason_code: s('reason_code'),
@@ -341,6 +412,37 @@ export function parseLiveAccountsModel(raw: unknown): LiveAccountsEnvelope {
 /** `ui.runtime_live_accounts.v1` 주소(인자 없음 — 선언된 실거래 계좌 전부). */
 export function liveAccountsPath(): string {
   return '/api/v1/runtime/live-accounts';
+}
+
+const nonZero = (value: string) => /[1-9]/.test(value);
+
+/**
+ * 계좌의 신규 매수 상한 두 줄 — 설정(금액, 또는 토스 평가금액의 비율)과 집행이 지금 잡는 금액. 서버 값만 옮긴다:
+ * 상한을 셀 수 없으면 그 코드의 말(`codeWord` — 사유 사전), 평가금액 0 이면 입금 전이라 신규 매수가 없다는 사실(오류 아님).
+ */
+export function capsLines(a: LiveAccount, codeWord: (code: string) => string): { rule: string; now: string | null } {
+  const money = (value: string) => moneyText(value, a.currency);
+  const amounts = (perOrder: string | null, daily: string | null) =>
+    perOrder !== null && daily !== null ? `1회 상한 ${money(perOrder)} · 하루 상한 ${money(daily)}` : null;
+  const rule = a.cap_rule;
+  if (rule === null) {
+    return { rule: amounts(a.order_notional_cap, a.daily_new_risk_cap) ?? '상한 — 서버가 상한 형태를 알리지 않음(옛 서버)', now: null };
+  }
+  if (rule.form === 'AMOUNT') {
+    return { rule: amounts(rule.per_order, rule.daily) ?? '상한 금액 — 서버 값 없음', now: null };
+  }
+  const ruleText = `상한 — 토스 평가금액(현금 + 보유 평가)의 1회 ${rule.per_order_pct ?? '?'}% · 하루 ${rule.daily_pct ?? '?'}%`;
+  const c = a.caps_now;
+  if (c === null) return { rule: ruleText, now: `지금 금액 — ${a.reasons.caps_now ?? '집행이 아직 적지 않음'}` };
+  if (c.refused_code !== null) return { rule: ruleText, now: `지금 신규 매수 막힘 — ${codeWord(c.refused_code)}` };
+  const at = c.basis_at ? ` (${kstStamp(c.basis_at)} 기준)` : '';
+  if (c.basis !== null && !nonZero(c.basis)) {
+    return { rule: ruleText, now: `평가금액 ${money(c.basis)}${at} — 입금 전이라 상한 0, 신규 매수 없음(오류 아님)` };
+  }
+  if (c.per_order === null || c.daily_left === null) return { rule: ruleText, now: '지금 금액 — 집행이 상한 금액을 적지 않음' };
+  const basis = c.basis !== null ? `평가금액 ${money(c.basis)}${at} → ` : '';
+  const left = nonZero(c.daily_left) ? `오늘 남은 ${money(c.daily_left)}` : '오늘 하루 상한을 다 씀 — 오늘 신규 매수 없음';
+  return { rule: ruleText, now: `${basis}1회 ${money(c.per_order)} · ${left}` };
 }
 
 /** 계좌 하나의 켜기 판정 요약 — 서버 값 그대로 고른다(새 판정을 만들지 않는다): 켜짐 · 꺼짐 · 읽지 못함 · 집행 미보고. */
