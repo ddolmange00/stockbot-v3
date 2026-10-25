@@ -5797,3 +5797,144 @@ fn a_stale_open_list_refuses_new_risk_and_never_a_protective_sell() {
         BrokerSubmitOutcome::Accepted { .. }
     ));
 }
+
+// ── M2: what the live venue's own bookkeeping cannot vouch for holds new risk ──
+
+/// M2: working orders awaiting their row after a channel gap hold new risk by their own code
+/// (`LIVE_ROWS_GAP_OPEN`) — never a protective exit — until the row restates them.
+#[test]
+fn a_channel_gap_holds_new_risk_by_its_code_and_never_an_exit() {
+    use stock_host::execution::toss_venue::LIVE_ROWS_GAP_OPEN;
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let id = accepted_buy(&mut world, &io, &mut venue, "t-gap-hold");
+    let at = world.now().unix_ns;
+    venue.poll(&book(&mut world), at);
+    io.with(|s| {
+        s.channel = TossChannel {
+            connected: true,
+            continuous_since_ns: Some(at),
+        }
+    });
+    venue.poll(&book(&mut world), at);
+    let buy = order_of(
+        &limit_plan("t-gap-buy", "lot-2", Side::Buy, 1, Purpose::Add, 0, 50),
+        TimeInForce::Day,
+    );
+    let sell = order_of(
+        &limit_plan(
+            "t-gap-exit",
+            "lot-1",
+            Side::Sell,
+            5,
+            Purpose::ProtectiveExit,
+            0,
+            51,
+        ),
+        TimeInForce::Day,
+    );
+    let refused = venue.admit(&buy, Purpose::Add).unwrap_err();
+    assert_eq!(refused.reason, LIVE_ROWS_GAP_OPEN);
+    assert!(refused.detail.contains("t-gap-hold"), "{}", refused.detail);
+    assert!(venue.admit(&sell, Purpose::ProtectiveExit).is_ok());
+    assert!(!venue.status(&book(&mut world), at).new_risk_ready);
+    // The order's GET row restates it: the gap closes, new risk goes again.
+    let at = world.tick().unix_ns;
+    let order = current(&mut world, &id);
+    assert!(matches!(
+        venue.check_working(&order, at),
+        WorkingVerdict::Waiting(_)
+    ));
+    io.with(|s| {
+        s.rows
+            .push(row("ord-1", TossOrderStatus::Pending, 0, at, false))
+    });
+    venue.poll(&book(&mut world), at);
+    let order = current(&mut world, &id);
+    assert!(matches!(
+        venue.check_working(&order, at),
+        WorkingVerdict::Fine
+    ));
+    assert!(venue.admit(&buy, Purpose::Add).is_ok());
+}
+
+/// M2: a cash observation execd refused, an account answer that cannot be stated and a closed
+/// tally each hold new risk by their own code; a protective exit passes every one.
+#[test]
+fn venue_faults_hold_new_risk_by_their_codes_and_never_an_exit() {
+    use stock_host::execution::toss_venue::{
+        FAULT_ACCOUNT, FAULT_CASH, FAULT_NEW_RISK_TALLY, LIVE_ACCOUNT_UNSTATABLE,
+        LIVE_CASH_UNPUBLISHED, LIVE_NEW_RISK_TALLY_CLOSED,
+    };
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let buy = order_of(
+        &limit_plan("t-fault-buy", "lot-2", Side::Buy, 1, Purpose::Add, 0, 60),
+        TimeInForce::Day,
+    );
+    let sell = order_of(
+        &limit_plan(
+            "t-fault-exit",
+            "lot-1",
+            Side::Sell,
+            5,
+            Purpose::ProtectiveExit,
+            0,
+            61,
+        ),
+        TimeInForce::Day,
+    );
+    assert!(venue.admit(&buy, Purpose::Add).is_ok());
+    for (kind, code) in [
+        (FAULT_CASH, LIVE_CASH_UNPUBLISHED),
+        (FAULT_ACCOUNT, LIVE_ACCOUNT_UNSTATABLE),
+        (FAULT_NEW_RISK_TALLY, LIVE_NEW_RISK_TALLY_CLOSED),
+    ] {
+        venue.note_fault(kind, "scripted");
+        let refused = venue.admit(&buy, Purpose::Add).unwrap_err();
+        assert_eq!(refused.reason, code, "{kind}");
+        assert!(
+            venue.admit(&sell, Purpose::ProtectiveExit).is_ok(),
+            "{kind}"
+        );
+        venue.clear_fault(kind);
+        assert!(venue.admit(&buy, Purpose::Add).is_ok(), "{kind}");
+    }
+    // A fault of another kind (the backup ledger's) is shown, not a hold.
+    venue.note_fault("backup_ledger", "scripted");
+    assert!(venue.admit(&buy, Purpose::Add).is_ok());
+}
+
+/// M2: the realtime-order channel down alone admits new risk once a fresh `OPEN` list stands —
+/// `DEGRADED`, shown, never a refusal; without a fresh list it is the stale reads' refusal.
+#[test]
+fn the_channel_down_alone_passes_on_a_fresh_open_list() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let venue = venue(&io, 10_000_000);
+    world.tick();
+    let at = world.now().unix_ns;
+    io.with(|s| s.channel = TossChannel::default());
+    reads_at(&io, Vec::new(), at);
+    let observed = venue.account_snapshot(&[], Default::default(), at).unwrap();
+    assert_eq!(observed.truth(), stock_domain::quality::Quality::Degraded);
+    let status = venue.status(&[], at);
+    assert!(status.new_risk_ready, "{:?}", status.degraded);
+    let buy = order_of(
+        &limit_plan("t-down-buy", "lot-2", Side::Buy, 1, Purpose::Add, 0, 70),
+        TimeInForce::Day,
+    );
+    assert!(venue.admit(&buy, Purpose::Add).is_ok());
+    // The OPEN list ages past T_fresh: STALE, new risk refused at check 2.
+    let later = at + 61_000_000_000;
+    io.with(|s| {
+        s.account.buying_power.as_mut().unwrap().at_ns = later;
+        s.account.holdings.as_mut().unwrap().at_ns = later;
+    });
+    let observed = venue
+        .account_snapshot(&[], Default::default(), later)
+        .unwrap();
+    assert_eq!(observed.truth(), stock_domain::quality::Quality::Stale);
+    assert!(!venue.status(&[], later).new_risk_ready);
+}

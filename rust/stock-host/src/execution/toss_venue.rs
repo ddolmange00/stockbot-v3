@@ -319,6 +319,20 @@ pub const TP_LEASE_EXPIRED: &str = "TP_LEASE_EXPIRED";
 pub const FAULT_CASH: &str = "cash";
 /// The fault an account answer the venue could not state raises.
 pub const FAULT_ACCOUNT: &str = "account";
+/// The fault a `BUY` whose notional cannot be stated raises: the day's new risk is closed.
+pub const FAULT_NEW_RISK_TALLY: &str = "new-risk-tally";
+
+/// M2 (F25): new risk is refused while working orders of the account await their broker row
+/// after a realtime-channel gap (or a restart) — what filled of them is not known.
+pub const LIVE_ROWS_GAP_OPEN: &str = "LIVE_ROWS_GAP_OPEN";
+/// M2: new risk is refused while execd refuses the account's cash observation
+/// ([`FAULT_CASH`]): the runner's copy ages.
+pub const LIVE_CASH_UNPUBLISHED: &str = "LIVE_CASH_UNPUBLISHED";
+/// M2: new risk is refused while the account's answer cannot be stated ([`FAULT_ACCOUNT`]).
+pub const LIVE_ACCOUNT_UNSTATABLE: &str = "LIVE_ACCOUNT_UNSTATABLE";
+/// M2: new risk is refused once a `BUY` whose notional cannot be stated closed the day's
+/// tally ([`FAULT_NEW_RISK_TALLY`]).
+pub const LIVE_NEW_RISK_TALLY_CLOSED: &str = "LIVE_NEW_RISK_TALLY_CLOSED";
 
 // ───────────────────────────────────────────────────────────── vocabulary
 
@@ -2430,7 +2444,7 @@ impl TossLiveVenue {
             live_caps::new_risk_notional(order, reservation, self.config.money_scale)
         {
             self.note_fault(
-                "new-risk-tally",
+                FAULT_NEW_RISK_TALLY,
                 &format!(
                     "{}: {reason} - the day's new risk is closed",
                     order.intent_id()
@@ -2724,6 +2738,15 @@ impl TossLiveVenue {
             self.absorb(row, &mut poll);
         }
         self.track_continuity(book);
+        // M2: an order no longer working at the broker awaits no row — its gap entry would
+        // hold the account's new risk for nothing.
+        self.gap.retain(|intent| {
+            book.iter().any(|booked| {
+                booked.handoff.order.intent_id() == intent
+                    && booked.handoff.order.account_id() == self.config.account_id
+                    && working_at_broker(booked.record.state())
+            })
+        });
         for booked in book {
             let order = &booked.handoff.order;
             let record = &booked.record;
@@ -3333,6 +3356,40 @@ impl TossLiveVenue {
         }
     }
 
+    /// M2 (F25): what of the venue's own bookkeeping holds the account's new risk — on this live
+    /// venue only (preflight passes a `DEGRADED` truth, lead decision 4, which the paper venue
+    /// keeps): working orders awaiting their broker row after a channel gap or a restart
+    /// ([`LIVE_ROWS_GAP_OPEN`]), a cash observation execd refused ([`LIVE_CASH_UNPUBLISHED`]), an
+    /// account answer that cannot be stated ([`LIVE_ACCOUNT_UNSTATABLE`]), a closed day's tally
+    /// ([`LIVE_NEW_RISK_TALLY_CLOSED`]). The order channel down alone holds nothing: a fresh
+    /// `OPEN` list stands for it (check 2 shows it `DEGRADED`). `None` when nothing holds. Never
+    /// asked of an order that reduces risk.
+    pub fn new_risk_hold(&self) -> Option<VenueDeny> {
+        if !self.gap.is_empty() {
+            return Some(VenueDeny::new(
+                LIVE_ROWS_GAP_OPEN,
+                format!(
+                    "{} working order(s) of the account await their broker row after a \
+                     realtime-order channel gap or a restart ({}): what filled of them is not \
+                     known yet",
+                    self.gap.len(),
+                    self.gap.iter().cloned().collect::<Vec<_>>().join(", ")
+                ),
+                false,
+            ));
+        }
+        for (kind, code) in [
+            (FAULT_CASH, LIVE_CASH_UNPUBLISHED),
+            (FAULT_ACCOUNT, LIVE_ACCOUNT_UNSTATABLE),
+            (FAULT_NEW_RISK_TALLY, LIVE_NEW_RISK_TALLY_CLOSED),
+        ] {
+            if let Some(why) = self.faults.get(kind) {
+                return Some(VenueDeny::new(code, format!("{kind}: {why}"), false));
+            }
+        }
+        None
+    }
+
     /// The newest whole `OPEN` list while it is fresh at `now_ns`: received at or before it and
     /// no older than `cash_max_age_ns` (`T_fresh`).
     fn open_list_at(&self, now_ns: i64) -> Option<Stamped<Vec<TossOrderRow>>> {
@@ -3750,7 +3807,12 @@ impl TossLiveVenue {
                 .map(LiveOnBlocker::code)
                 .collect(),
             order_capability: capability.is_ok(),
-            new_risk_ready: capability.is_ok() && truth == Quality::Healthy && read.is_on(),
+            // M2: the channel down alone (`DEGRADED`, a fresh OPEN list standing) admits new
+            // risk; a gap or a fault does not (`new_risk_hold`).
+            new_risk_ready: capability.is_ok()
+                && matches!(truth, Quality::Healthy | Quality::Degraded)
+                && self.new_risk_hold().is_none()
+                && read.is_on(),
             degraded,
             manual_intervention: self
                 .manual
@@ -4066,6 +4128,11 @@ impl BrokerAdapter for TossLiveVenue {
                 held.insert(order.intent_id().to_string(), purpose);
             }
             return Ok(());
+        }
+        // M2 (F25): a gap, a refused cash observation, an unstatable account answer or a closed
+        // tally holds new risk by its own code; the channel down alone does not.
+        if let Some(hold) = self.new_risk_hold() {
+            return Err(hold);
         }
         let notional =
             live_caps::new_risk_notional(order, reservation_price, self.config.money_scale)
