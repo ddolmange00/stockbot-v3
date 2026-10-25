@@ -2891,8 +2891,6 @@ const SETUP_UNCLAIMED: [&str; 5] = [
     "GRADE_UNDECIDED",
     "FAMILY_NOT_ELIGIBLE",
 ];
-/// Why a setup package's `against` omits the starter's grade and Family
-/// refusals.
 
 /// The wait block of a setup package's plan (module doc, "Setup packages"):
 /// the runner's entry line E and the package's arm/trigger guards as written;

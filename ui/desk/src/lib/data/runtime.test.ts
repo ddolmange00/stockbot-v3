@@ -69,7 +69,9 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
       expect(d.defects).toEqual([]);
       // 러너가 게시하지 않는 값은 서버가 공백으로 선언한다(화면이 만들지 않는다). 현재가·평가 손익은 세대 10부터
       // 러너 표시 평가(`current`·`valuation`)라 공백에서 빠졌다.
-      expect(d.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['entry_band', 'sleeve_performance']));
+      // FIX-1025 공백 정리: 생산자가 없는 칸의 안내 문장(entry_band·sleeve_performance·watchdog)은 공백에 싣지 않는다 — 그리지 않는다.
+      expect(d.gaps.map((g) => g.field)).not.toContain('entry_band');
+      expect(d.gaps.map((g) => g.field)).not.toContain('sleeve_performance');
       expect(d.gaps.map((g) => g.field)).not.toContain('current_price');
       expect(d.waiting?.[0].current).not.toBeNull();
       // 2026-10-08 러너 진실 블록: 리스크 예산 · 오늘 실현 손익 · 논지가 공백에서 빠지고 값으로 온다.

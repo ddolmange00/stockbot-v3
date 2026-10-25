@@ -265,16 +265,7 @@
         }
       }
     },
-    "gaps": [
-      {
-        "field": "rust_logs",
-        "reason": "Rust 서비스 로그 파일이 없음 — 감독기가 자식의 표준 오류를 자기 콘솔로 넘김"
-      },
-      {
-        "field": "lake_freshness",
-        "reason": "D1 신선도 판정은 러너 몫 — 러너가 게시하는 준비 조건으로 봄"
-      }
-    ],
+    "gaps": [],
     "ingest": {
       "dir": "data/state/logs/ingest_daily",
       "markets": {
