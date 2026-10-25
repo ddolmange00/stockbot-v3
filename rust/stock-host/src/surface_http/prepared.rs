@@ -659,8 +659,17 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             ],
         )
     };
-    let mut kind_ms: std::collections::BTreeMap<&'static str, u128> =
+    // Summed in µs (a name's answer often takes under 1 ms), stated in ms.
+    let mut kind_us: std::collections::BTreeMap<&'static str, u128> =
         Kind::ALL.iter().map(|kind| (kind.code(), 0)).collect();
+    let in_ms = |kind_us: &std::collections::BTreeMap<&'static str, u128>| -> Value {
+        json!(
+            kind_us
+                .iter()
+                .map(|(k, us)| (*k, us / 1_000))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        )
+    };
     if let Err(why) = record(None, 0, 0, &json!({})) {
         log(json!({"desk_prepare": "refused", "cause": why.to_string()}));
         return ExitCode::from(2);
@@ -678,7 +687,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         };
         let mut whole = true;
         for (kind, answer, took) in answers(&args.runtime, &args.root, &names, &reads, &inst) {
-            *kind_ms.entry(kind.code()).or_default() += took.as_millis();
+            *kind_us.entry(kind.code()).or_default() += took.as_micros();
             if matches!(&answer, Ok((Value::Null, _))) {
                 continue;
             }
@@ -709,7 +718,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         }
         if (i + 1) % 250 == 0 {
             log(
-                json!({"desk_prepare": "progress", "market": args.market, "done": i + 1, "of": symbols.len(), "elapsed_s": (now_us() - started) / 1_000_000, "kind_ms": kind_ms}),
+                json!({"desk_prepare": "progress", "market": args.market, "done": i + 1, "of": symbols.len(), "elapsed_s": (now_us() - started) / 1_000_000, "kind_ms": in_ms(&kind_us)}),
             );
         }
     }
@@ -731,7 +740,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         }
     }
     let finished = now_us();
-    let kind_ms = json!(kind_ms);
+    let kind_ms = in_ms(&kind_us);
     let _ = record(Some(finished), answered, failed, &kind_ms);
     let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     log(

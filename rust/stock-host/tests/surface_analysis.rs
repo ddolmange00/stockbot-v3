@@ -6250,15 +6250,18 @@ fn batch_scale_two_thousand_names() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .unwrap();
-    let kept: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM prepared WHERE market = 'KR' AND kind = 'SETUPS'",
-            [],
-            |r| r.get(0),
+    // Which kinds the fixture answered (a kind with no runner input answers nothing, keeps no row).
+    let kept: Vec<(String, i64)> = conn
+        .prepare(
+            "SELECT kind, count(*) FROM prepared WHERE market = 'KR' GROUP BY kind ORDER BY kind",
         )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
         .unwrap();
     println!(
-        "desk-prepare KR: {names} names, {answered} answered, {failed} failed, {kept} setups kept, \
+        "desk-prepare KR: {names} names, {answered} answered, {failed} failed, rows kept {kept:?}, \
          {took:?} wall ({:.1} ms a name), kind_ms {kind_ms}",
         took.as_secs_f64() * 1_000.0 / f64::from(u32::try_from(names).unwrap())
     );
