@@ -2219,6 +2219,75 @@
       "market": "KR",
       "qty_unit": "THOUSAND_SHARES",
       "qty_unit_verified": true,
+      "reading": {
+        "authority": "EXPLANATION_ONLY",
+        "boards": [
+          {
+            "board": "KOSPI",
+            "investors": [
+              {
+                "group": "foreign",
+                "net_value": 147000.0,
+                "scale_vs_window": 3.7,
+                "streak": 2,
+                "window_extreme": true,
+                "window_sessions": 20
+              },
+              {
+                "group": "institution",
+                "net_value": -28000.0,
+                "scale_vs_window": 1.7,
+                "streak": 1,
+                "window_extreme": false,
+                "window_sessions": 20
+              },
+              {
+                "group": "individual",
+                "net_value": -119000.0,
+                "scale_vs_window": 4.6,
+                "streak": 2,
+                "window_extreme": true,
+                "window_sessions": 20
+              }
+            ],
+            "session": "2026-09-02",
+            "text": "KOSPI 9월 2일 — 외국인 +1,470억 순매수(20세션 하루 평균 규모의 3.7배 · 2세션 연속 · 20세션 중 가장 큰 순매수) · 기관 −280억 순매도 · 개인 −1,190억 순매도 — 외국인 매수에 개인이 물량을 내줌"
+          },
+          {
+            "board": "KOSDAQ",
+            "investors": [
+              {
+                "group": "foreign",
+                "net_value": 147000.0,
+                "scale_vs_window": 3.7,
+                "streak": 2,
+                "window_extreme": true,
+                "window_sessions": 20
+              },
+              {
+                "group": "institution",
+                "net_value": -28000.0,
+                "scale_vs_window": 1.7,
+                "streak": 1,
+                "window_extreme": false,
+                "window_sessions": 20
+              },
+              {
+                "group": "individual",
+                "net_value": -119000.0,
+                "scale_vs_window": 4.6,
+                "streak": 2,
+                "window_extreme": true,
+                "window_sessions": 20
+              }
+            ],
+            "session": "2026-09-02",
+            "text": "KOSDAQ 9월 2일 — 외국인 +1,470억 순매수(20세션 하루 평균 규모의 3.7배 · 2세션 연속 · 20세션 중 가장 큰 순매수) · 기관 −280억 순매도 · 개인 −1,190억 순매도 — 외국인 매수에 개인이 물량을 내줌"
+          }
+        ],
+        "rule": "kr-market-flow-reading.2026-10-25.1",
+        "rule_text": "보드마다 최신 정산 세션의 외국인 · 기관 · 개인 순매수 금액(백만원 → 억 · 조) — 규모 = 그 금액의 절댓값 ÷ 최근 20정산 세션(최신 포함) 하루 순매수 절댓값 평균 · 연속 = 최신 세션부터 같은 방향 세션 수 · 20세션 최대 = 창 안 같은 방향 중 가장 큼 · 가장 크게 판 주체와 가장 크게 산 주체를 한 줄로(\"외국인 매도를 기관이 받음\") — 사실 문장, 판정 · 점수 아님"
+      },
       "source": "KIS 시장별 투자자매매동향(일별, FHPTJ04040000)",
       "status": "OK",
       "through_session": "2026-09-02",

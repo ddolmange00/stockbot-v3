@@ -48,6 +48,9 @@
         },
         "symbols": [],
         "title": "Fed holds rates, signals patience",
+        "tone": "NEUTRAL",
+        "tone_rule": "news-tone.2026-10-19.1",
+        "tone_terms": [],
         "type": "NEWS"
       },
       {
@@ -109,6 +112,11 @@
         },
         "symbols": [],
         "title": "Chipmakers rally on AI demand",
+        "tone": "GOOD",
+        "tone_rule": "news-tone.2026-10-19.1",
+        "tone_terms": [
+          "rally"
+        ],
         "type": "NEWS"
       },
       {
@@ -170,6 +178,9 @@
         },
         "symbols": [],
         "title": "코스피, 외국인 매수에 2650선 회복",
+        "tone": "NEUTRAL",
+        "tone_rule": "news-tone.2026-10-19.1",
+        "tone_terms": [],
         "type": "NEWS"
       },
       {
@@ -750,6 +761,9 @@
         },
         "symbols": [],
         "title": "원달러 환율 1350원대 등락",
+        "tone": "NEUTRAL",
+        "tone_rule": "news-tone.2026-10-19.1",
+        "tone_terms": [],
         "type": "NEWS"
       }
     ],
