@@ -194,10 +194,20 @@ def test_the_gap_pairs_with_its_own_window_and_a_passing_spec_forecasts(tmp_path
     assert doc["interval_low"] < doc["forecast_pct"] < doc["interval_high"]
     assert 0.0 <= doc["prob_gap_up"] <= 1.0
     assert model["validation"]["passed"] is True and model["walk_forward_window"]["n"] == ogf.EVAL_SESSIONS
-    assert doc["validation_summary"].startswith(f"{model['round']}차 명세 {model['spec']} · 검증 250세션")
+    assert doc["validation_summary"].startswith("과거 250세션 순차 검증(")
+    assert doc["validation_summary"].endswith(f"{model['round']}차 명세 {model['spec']}")
     spy = doc["inputs_used"]["spy_post"]
     assert spy["sessions"] == ["2025-11-28"] and spy["source"] and spy["as_of"]
     assert all(b["basis"] == "PIT" for b in spy["bars"])
+    # 데스크 규칙(모든 null 에 사유): 모델 블록·입력 행 안에는 null 이 없다(재지 않은 값은 키가 없다).
+    def nulls(value, path="$"):
+        if isinstance(value, dict):
+            return [p for k, v in value.items() for p in nulls(v, f"{path}.{k}")]
+        if isinstance(value, list):
+            return [p for i, v in enumerate(value) for p in nulls(v, f"{path}[{i}]")]
+        return [path] if value is None else []
+
+    assert nulls(doc["model"]) == [] and nulls(doc["inputs_used"]) == []
     validation = json.loads((tmp_path / "learning" / "open_gap" / "KR_validation.json").read_text(encoding="utf-8"))
     assert [r["round"] for r in validation["rounds"]] == [1, 2]
     assert {s["id"] for r in validation["rounds"] for s in r["specs"]} == {"A", "B", "C", "E", "B2", "C2", "E2"}
@@ -209,7 +219,7 @@ def test_no_forecast_when_the_walk_forward_does_not_beat_zero(tmp_path: Path) ->
     doc = _run(tmp_path, lake, NOW)
     assert doc["status"] == "UNAVAILABLE_VALIDATION_FAILED"
     assert doc["forecast_pct"] is None and doc["interval_low"] is None and doc["prob_gap_up"] is None
-    assert "walk-forward 검증 통과 명세 없음" in doc["blank_reason"]
+    assert "순차 검증을 통과한 명세 없음" in doc["blank_reason"]
     assert doc["validation_summary"] and doc["authority"] == "OBSERVE_ONLY"
 
 

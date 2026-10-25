@@ -209,12 +209,12 @@ KR_LANE = Lane(
     leader_market="US",
     leader_calendar="XNYS",
     features=(
-        Feature("spy_c2c", "c2c", ("SPY",), "SPY 정규장 종가→종가(lake US D1)"),
-        Feature("spy_pre", "pre", ("SPY",), "SPY 직전 종가→창 첫 시가(lake US D1)"),
-        Feature("spy_post", "post", ("SPY",), "SPY 창 첫 시가→마지막 종가(lake US D1)"),
-        Feature("qqq_post", "post", ("QQQ",), "QQQ 창 첫 시가→마지막 종가(lake US D1)"),
-        Feature("semis_post", "post", SEMIS, "반도체 7종 동일가중 시가→종가(lake US D1)"),
-        Feature("kospi_prev", "target_prev", (), "KOSPI 직전 세션 종가→종가(lake KR D1)"),
+        Feature("spy_c2c", "c2c", ("SPY",), "SPY 종가→종가(미장 일봉)"),
+        Feature("spy_pre", "pre", ("SPY",), "SPY 시가 갭(직전 종가→시가, 미장 일봉)"),
+        Feature("spy_post", "post", ("SPY",), "SPY 장중(시가→종가, 미장 일봉)"),
+        Feature("qqq_post", "post", ("QQQ",), "QQQ 장중(시가→종가, 미장 일봉)"),
+        Feature("semis_post", "post", SEMIS, "미 반도체 7종 장중 평균(시가→종가, 미장 일봉)"),
+        Feature("kospi_prev", "target_prev", (), "코스피 직전 세션 등락(종가→종가, 국장 일봉)"),
     ),
     specs=(
         Spec("A", ("spy_c2c",), ridge=False, live_feasible=True),
@@ -238,12 +238,12 @@ US_LANE = Lane(
     leader_market="KR",
     leader_calendar="XKRX",
     features=(
-        Feature("kospi_c2c", "c2c", ("KOSPI",), "KOSPI 종가→종가(lake KR D1)"),
-        Feature("kospi_pre", "pre", ("KOSPI",), "KOSPI 직전 종가→창 첫 시가(lake KR D1)"),
-        Feature("kospi_post", "post", ("KOSPI",), "KOSPI 시가→종가(lake KR D1)"),
-        Feature("kosdaq_post", "post", ("KOSDAQ",), "KOSDAQ 시가→종가(lake KR D1)"),
-        Feature("krsemis_post", "post", ("005930", "000660"), "삼성전자·SK하이닉스 동일가중 시가→종가(lake KR D1)"),
-        Feature("spy_prev", "target_prev", (), "SPY 직전 세션 종가→종가(lake US D1)"),
+        Feature("kospi_c2c", "c2c", ("KOSPI",), "코스피 종가→종가(국장 일봉)"),
+        Feature("kospi_pre", "pre", ("KOSPI",), "코스피 시가 갭(직전 종가→시가, 국장 일봉)"),
+        Feature("kospi_post", "post", ("KOSPI",), "코스피 장중(시가→종가, 국장 일봉)"),
+        Feature("kosdaq_post", "post", ("KOSDAQ",), "코스닥 장중(시가→종가, 국장 일봉)"),
+        Feature("krsemis_post", "post", ("005930", "000660"), "삼성전자·SK하이닉스 장중 평균(시가→종가, 국장 일봉)"),
+        Feature("spy_prev", "target_prev", (), "SPY 직전 세션 등락(종가→종가, 미장 일봉)"),
     ),
     specs=(
         Spec("A", ("kospi_c2c",), ridge=False, live_feasible=True),
@@ -632,7 +632,7 @@ def metrics(predictions: Sequence[Prediction]) -> dict[str, Any]:
         "mean_interval_width": round(sum(p.high - p.low for p in scored) / n, 6),  # type: ignore[operator]
         "passed": passed,
         "fail_reasons": [
-            *([] if mae < mae_naive else [f"MAE {mae:.3f} ≥ 무예측 0 {mae_naive:.3f}"]),
+            *([] if mae < mae_naive else [f"평균 오차 {mae:.3f}%p ≥ 무예측 {mae_naive:.3f}%p"]),
             *([] if COVERAGE_PASS[0] <= coverage <= COVERAGE_PASS[1]
               else [f"80% 구간 적중 {coverage:.1%} — 통과 범위 {COVERAGE_PASS[0]:.0%}-{COVERAGE_PASS[1]:.0%} 밖"]),
         ],
@@ -641,15 +641,18 @@ def metrics(predictions: Sequence[Prediction]) -> dict[str, Any]:
 
 def validation_summary(spec: Spec, result: Mapping[str, Any]) -> str:
     """The one line the desk shows verbatim (the UI computes nothing)."""
-    head = f"{spec.round}차 명세 {spec.id}"
+    tail = f"{spec.round}차 명세 {spec.id}"
     if not result.get("n_eval"):
-        return f"{head} — 평가 세션 없음"
+        return f"순차 검증 세션 없음 · {tail}"
     hit = result["direction_hit_rate"]
-    hit_text = f"방향 적중 {hit:.0%}(|갭|>{DIRECTION_MIN_ABS_PCT:g}% {result['direction_sessions']}세션)" if hit is not None else "방향 적중 —"
+    hit_text = (
+        f"방향 적중 {hit:.0%}(갭 {DIRECTION_MIN_ABS_PCT:g}% 초과 {result['direction_sessions']}세션)"
+        if hit is not None else "방향 적중 없음(갭 0.2% 초과 세션 없음)"
+    )
     return (
-        f"{head} · 검증 {result['n_eval']}세션({result['window_first']}~{result['window_last']}, walk-forward) · "
-        f"MAE {result['mae']:.2f}%p(무예측 0 {result['mae_naive_zero']:.2f}%p, {result['mae_vs_naive']:+.0%}) · "
-        f"{hit_text} · 80% 구간 적중 {result['interval_coverage']:.0%}"
+        f"과거 {result['n_eval']}세션 순차 검증({result['window_first']}~{result['window_last']}) · "
+        f"평균 오차 {result['mae']:.2f}%p(무예측 {result['mae_naive_zero']:.2f}%p 대비 {result['mae_vs_naive']:+.0%}) · "
+        f"{hit_text} · 80% 구간 적중 {result['interval_coverage']:.0%} · {tail}"
     )
 
 
@@ -790,6 +793,16 @@ def run(
     return rd.EXIT_OK, document
 
 
+def _compact(value: Any) -> Any:
+    """The model block without ``None`` leaves: a measurement the job did not make is absent, not a bare
+    null (the desk's every-null-has-a-reason rule applies to the top-level cells, which keep their nulls)."""
+    if isinstance(value, Mapping):
+        return {k: _compact(v) for k, v in value.items() if v is not None}
+    if isinstance(value, list):
+        return [_compact(v) for v in value if v is not None]
+    return value
+
+
 def _forecast_document(
     lane: Lane, now: datetime, target_session: date, chosen: Spec | None, best_live: Spec | None,
     results: Mapping[str, Mapping[str, Any]], spec_rows: Mapping[str, Sequence[tuple[date, float, Sequence[float]]]],
@@ -831,11 +844,11 @@ def _forecast_document(
             reasons = list(results[spec.id].get("fail_reasons") or [])
             if not spec.live_feasible:
                 reasons.append("실가동 불가(측정만)")
-            return f"{spec.id} " + (", ".join(reasons) or "통과")
+            return f"명세 {spec.id} " + (", ".join(reasons) or "통과")
 
         base["status"] = "UNAVAILABLE_VALIDATION_FAILED"
-        base["blank_reason"] = "walk-forward 검증 통과 명세 없음 — " + "; ".join(why(s) for s in lane.specs)
-        base["model"] = {"family": MODEL_FAMILY, "specs": {s.id: results[s.id] for s in lane.specs}}
+        base["blank_reason"] = "과거 세션 순차 검증을 통과한 명세 없음 — " + "; ".join(why(s) for s in lane.specs)
+        base["model"] = _compact({"family": MODEL_FAMILY, "specs": {s.id: results[s.id] for s in lane.specs}})
         return base
 
     prev_target = builder.calendars[lane.target_calendar].previous_session(target_session.isoformat()).date()
@@ -847,12 +860,13 @@ def _forecast_document(
             feature = lane.feature(name)
             value = builder.compute(feature, prev_target, target_session, live=True, now=now)
             x.append(value.value)
-            used[name] = {
+            used[name] = _compact({
                 "feature_value": round(value.value, 6), "return_pct": round(value.value, 6),
                 "source": feature.source_label, "sessions": value.sessions, "bars": value.bars,
                 "as_of": max((b["recorded_at"] for b in value.bars if b["recorded_at"]), default=None),
+                "note": None if value.bars else "창에 미장 세션 없음(휴장) — 값 0",
                 "quality": "OK", "normalization": "RAW_MODEL_FEATURE",
-            }
+            })
     except (InputMissing, LookAheadRefused) as error:
         base["status"] = "UNAVAILABLE_INPUT_MISSING"
         base["blank_reason"] = f"{target_session} 예보 입력 결손 — {error}"
@@ -881,7 +895,7 @@ def _forecast_document(
         "inputs_used": used,
         "training_end_session": rows[-1][0].isoformat(),
         "n_train": len(rows),
-        "model": {
+        "model": _compact({
             "family": MODEL_FAMILY,
             "round": chosen.round,
             "spec": chosen.id,
@@ -901,7 +915,7 @@ def _forecast_document(
                 "rule": f"확장 창 · t 앞 세션만 학습(최소 {MIN_TRAIN}) · 마지막 {EVAL_SESSIONS} 세션 평가",
             },
             "other_specs": {s.id: results[s.id] for s in lane.specs if s.id != chosen.id},
-        },
+        }),
     })
     return base
 
