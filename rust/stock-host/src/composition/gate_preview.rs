@@ -53,14 +53,17 @@
 //! The preview runs after the tick's commit, on ticks that decide and whose
 //! commit was not refused, at most once per interval of the tick's instant
 //! (`Runner::set_gate_preview`; off by default — the local runner turns it on
-//! with its observation recorder, at the interval the deployment states:
-//! `shadow_config` `runner.gate_preview_every_s`, absent = 15 s, `0` = off).
+//! at the interval the deployment states: `shadow_config`
+//! `runner.gate_preview_every_s`, absent = 15 s, `0` = off).
 //! It runs on the tick's thread between the commit and the seal, so its time
 //! delays the next tick, protective exits included: the switch turns it off
-//! without a rebuild until its cost on live data is measured. It writes nothing, takes no sequence value
-//! (its cursor is a copy) and moves no candidate: the commit cannot see it,
-//! and a tick commits the same bytes with it or without it
+//! without a rebuild until its cost on live data is measured. It takes no
+//! sequence value (its cursor is a copy) and moves no candidate: a tick decides
+//! the same with it or without it — the same decision digest
 //! (`tests/runner_setups.rs`, `the_gate_preview_never_changes_a_decision`).
+//! What it writes is display: each verdict whose codes moved goes on its A/B
+//! candidate's day row (`candidate_day.gate_*`, FIX-1025 E9) with the next
+//! commit the runner makes for another reason (`day_book.rs`).
 //! The only state it touches is its own: its reader of the book and the
 //! verdicts it carries.
 //!
@@ -71,8 +74,8 @@
 //! verdict ([`PreviewOutcome`]) quotes the planner and never judges again: the
 //! refusing gate's number (`plan.rs` `Gate::code`), the §15 reason, the worst
 //! quality read and the condition verbatim; or the sized request's numbers; or
-//! why the candidate could not be previewed. `runner_observations.rs` keeps it
-//! (`GATE_PREVIEW`) and `ui.runtime_gates.v1` serves it.
+//! why the candidate could not be previewed. The candidate's day row keeps it
+//! (`candidate_day.gate_*`) and `ui.runtime_gates.v1` serves it.
 
 use serde_json::{Value, json};
 use stock_domain::candidate::CandidateId;

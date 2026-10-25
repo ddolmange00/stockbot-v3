@@ -11,8 +11,8 @@
 //! | a row's card | the runner's day record of the candidate (`candidate_day` of the market's latest session, keyed `(instrument, ID@VERSION)` — the runner's own restart rule): setup, grade `A`/`B`, `C` · `P` · `S` · `w` in ppm, the session and when it was last written (`card_session`, `card_updated_at`; `score_basis = CANDIDATE_DAY`). A C/D card is no row of that table — the row says so; the session's C/D names are `names_cd` |
 //! | a row's coordinates | the candidate record's scenario (entry `E`, structure floor `X`, stop `H`, expiry) and their distance to the desk's mark in bp ([`super::display::Display::distance`]: the collector's live quote, the sweep, the dated daily close) |
 //! | `first_filter` | the junk filter's verdict on the row's instrument now ([`junk_screen`]: the runner's judge on the latest completed session's daily bar, read by [`candidate_lists::first_filter`]) — `PASS` (rules not judged counted), `UNJUDGED` with why; a rule holding takes the row off both lists (display only — the candidate keeps its life) |
-//! | `since` · `last_step_at` | the record keeps its last entry step only, and a wait that stays steps it too (the scan's every evaluation), so `since` is read off the instants that do not drift: a watch entry = its scenario's readiness, where the entry begins at `WATCH` (`SCENARIO_READY` — a candidate back on watch after a refused or unfilled entry keeps it: the return is not kept); an arm moved back = the close of the session it was last judged in (`SESSION_CLOSE`, [`demoted_at`] — `null` with why when that judgement was outside a session); a candidate-list row = `null` with why (the runner keeps no arm or promotion instant). `last_step_at` = the record's last entry step (a trigger or an order is a real move; a watch or an arm, its latest evaluation) |
-//! | `moves` | today's moves (from the market-local midnight on, [`Day::moves_from`]), derived from those instants, never stored ([`moves_onto`]): `WATCH_ADDED` (a scenario ready today), `DEMOTED` (an arm judged in a session that closed today, at the close), `DROPPED` (closed today — `LISTS_CANDIDATE_CLOSED{terminal=…}` at the close; or the entry filled today — `LISTS_LOT_OPENED`, at the fill's step), each with `at_basis`; newest first, at most [`MOVES_CAP`] (the cut counted). A promotion has no instant and is no move (`gaps` `LIST_PROMOTION_INSTANT`) |
+//! | `since` · `last_step_at` | the record keeps its last entry step only, and a wait that stays steps it too (the scan's every evaluation), so `since` is read off the instants that do not drift: a watch entry = its scenario's readiness, where the entry begins at `WATCH` (`SCENARIO_READY` — a candidate back on watch after a refused or unfilled entry keeps it: the return is not kept); an arm moved back = the close of the session it was last judged in (`SESSION_CLOSE`, [`demoted_at`] — `null` with why when that judgement was outside a session); a candidate-list row = the runner's arm instant when that arm was judged inside today's session (`CANDIDATE_ARMED` — `alert_event`, FIX-1025 E10: by the list rule the promotion is that instant, [`promoted_at`]), else `null` with why (an arm judged outside the session went on at its first evaluation in it, which nothing keeps). `last_step_at` = the record's last entry step (a trigger or an order is a real move; a watch or an arm, its latest evaluation) |
+//! | `moves` | today's moves (from the market-local midnight on, [`Day::moves_from`]), derived from those instants, never stored ([`moves_onto`]): `WATCH_ADDED` (a scenario ready today), `PROMOTED` (an arm judged in today's session, at the arm — `CANDIDATE_ARMED`), `DEMOTED` (an arm judged in a session that closed today, at the close), `DROPPED` (closed today — `LISTS_CANDIDATE_CLOSED{terminal=…}` at the close; or the entry filled today — `LISTS_LOT_OPENED`, at the fill's step), each with `at_basis`; newest first, at most [`MOVES_CAP`] (the cut counted). |
 //! | `on` of an interest item | which of the lists hold the symbol and whether a lot holds shares of it (`position_state` not `CLOSED` with a quantity — `position_row`'s held rule), in `WATCH` · `CANDIDATE` · `HELD` order |
 //! | `names_cd` | the latest session's C and D names (`candidate_day_names`, instrument ids), by grade — named, not listed |
 //! | `latest_alert` | the alert centre's own feed as it last served it ([`super::alert_feed::feed_as_served`] — the kept `ui.alert_feed.v1` answer, else built once): the symbol's group with the newest `last_at` — its kind, tier and instant |
@@ -392,17 +392,28 @@ pub(crate) type Moved = (
     &'static str,
 );
 
+/// When a candidate-list row went onto today's list (module doc, "since"): the runner's arm
+/// instant `armed_at` (`alert_event` `CANDIDATE_ARMED`, FIX-1025 E10) when that arm was judged
+/// inside today's session — the list rule places such an arm on the candidate list from that
+/// instant ([`candidate_lists::place`]). `None` for an arm judged outside the session (it went on
+/// at its first evaluation in the session, which nothing keeps), no arm written, or no session.
+fn promoted_at(list: List, day: &Day, armed_at: Option<i64>) -> Option<i64> {
+    let (open, close) = day.session?;
+    armed_at.filter(|at| list == List::Candidate && *at >= open && *at < close)
+}
+
 /// The moves onto and between the lists a placed candidate made from `day.moves_from` on, from
 /// the record's instants that do not drift (module doc, "moves"): the record keeps its last entry
-/// step only, and a wait that stays steps it too (the scan's every evaluation), so a promotion —
-/// an arm judged in the session — has no instant of its own and is no move (`gaps`). What is
-/// kept: the scenario's readiness, where the entry begins at `WATCH` (`WATCH_ADDED`,
-/// `SCENARIO_READY`), and the close of the session an arm was last judged in, when that session
-/// has closed (`DEMOTED`, `SESSION_CLOSE` — [`demoted_at`]).
+/// step only, and a wait that stays steps it too (the scan's every evaluation). What is kept: the
+/// scenario's readiness, where the entry begins at `WATCH` (`WATCH_ADDED`, `SCENARIO_READY`), the
+/// runner's arm judged in today's session (`PROMOTED`, `CANDIDATE_ARMED` — [`promoted_at`] over
+/// `armed_at`, the runner's written arm instant), and the close of the session an arm was last
+/// judged in, when that session has closed (`DEMOTED`, `SESSION_CLOSE` — [`demoted_at`]).
 pub(crate) fn moves_onto(
     wire: &CandidateRecordWire,
     (list, why): (List, &'static str),
     day: &Day,
+    armed_at: Option<i64>,
 ) -> Vec<Moved> {
     let Some(from) = day.moves_from else {
         return Vec::new();
@@ -414,6 +425,14 @@ pub(crate) fn moves_onto(
             "WATCH_ADDED",
             ("NONE", List::Watch.code()),
             "SCENARIO_READY",
+        ));
+    }
+    if let Some(at) = promoted_at(list, day, armed_at).filter(|at| *at >= from) {
+        out.push((
+            at,
+            "PROMOTED",
+            (List::Watch.code(), List::Candidate.code()),
+            "CANDIDATE_ARMED",
         ));
     }
     if (list, why) == (List::Watch, "LISTS_SESSION_PASSED")
@@ -458,7 +477,7 @@ fn list_row(
     (list, why): (List, &'static str),
     screen: &FirstFilter,
     day_row: Option<&StoredCandidateDay>,
-    (day, market, card_session): (&Day, &str, Option<&str>),
+    (day, market, card_session, armed_at): (&Day, &str, Option<&str>, Option<i64>),
     marks: Display<'_>,
     instruments: &InstrumentMap,
     names: &NameIndex,
@@ -476,11 +495,11 @@ fn list_row(
     let scenario = &record_row["scenario"];
     // Since when it is on this list, from the instants that do not drift (module doc, "since"):
     // the scenario's readiness for a watch entry, the close of the session an arm was last judged
-    // in for an arm moved back; an arm's promotion is not kept.
+    // in for an arm moved back, the runner's arm judged in today's session for a candidate row.
     let (since_ns, since_basis) = match (list, why) {
         (List::Watch, "LISTS_SESSION_PASSED") => (demoted_at(wire, day), "SESSION_CLOSE"),
         (List::Watch, _) => (wire.ready_at_ns, "SCENARIO_READY"),
-        (List::Candidate, _) => (None, "NOT_RECORDED"),
+        (List::Candidate, _) => (promoted_at(list, day, armed_at), "CANDIDATE_ARMED"),
     };
     let card = day_row.map(|d| &d.row);
     let mut row = json!({
@@ -587,7 +606,7 @@ fn list_row(
             "값 없음",
         ),
         "since" if list == List::Candidate => blank::not_ready(
-            "후보 목록에 오른 시각 — 러너가 무장 · 승급 시각을 기록하지 않음(후보 기록의 마지막 단계 시각은 대기 평가마다 바뀜, 그 시각은 last_step_at)",
+            "후보 목록에 오른 시각 — 오늘 세션 안에서 무장한 기록이 없음(장전 · 지난 세션에 무장하면 오늘 장중 첫 평가에 오르는데 그 시각은 기록되지 않음 · 마지막 평가 시각은 last_step_at)",
             None,
             None,
             "",
@@ -758,6 +777,17 @@ pub(crate) fn read_runner(
                 .collect(),
             None => BTreeMap::new(),
         };
+        // The runner's arm instants inside today's session (`alert_event`, FIX-1025 E10): a
+        // candidate-list row's `since` and its `PROMOTED` move; the newest arm of each candidate.
+        let armed: BTreeMap<String, i64> = match day.session {
+            Some((open, _)) => day_records::alert_events(&tx, market, open)
+                .map_err(day_refused)?
+                .into_iter()
+                .filter(|event| event.kind == "CANDIDATE_ARMED")
+                .map(|event| (event.subject, event.at_ns))
+                .collect(),
+            None => BTreeMap::new(),
+        };
         if let Some(session) = latest("candidate_day_names")? {
             for names_row in
                 day_records::candidate_names(&tx, &session, market).map_err(day_refused)?
@@ -823,19 +853,20 @@ pub(crate) fn read_runner(
                     // FLOW-1018 §1-3: a junk rule holding takes the row off both lists — display
                     // only, the candidate keeps its life.
                     let Ok(screened) = screened else { continue };
+                    let armed_at = armed.get(c.record.id.as_str()).copied();
                     let row = list_row(
                         c,
                         *at,
                         &screened,
                         days.get(&day_key(&c.record, &c.instrument_id)),
-                        (day, market, card_session.as_deref()),
+                        (day, market, card_session.as_deref(), armed_at),
                         marks,
                         instruments,
                         names,
                         &mut out.defects,
                     );
                     out.newest_ns = newer(out.newest_ns, row.order_ns);
-                    for moved in moves_onto(&c.record, *at, day) {
+                    for moved in moves_onto(&c.record, *at, day, armed_at) {
                         out.moves.push(move_json(
                             c,
                             moved,
@@ -1447,11 +1478,6 @@ pub fn event_column(calendar: Result<&Value, Value>, market: &str, today: Option
 fn gaps(market: &str) -> Vec<Value> {
     let gap = |field: &str, code: &str, reason: &str| json!({"field": field, "code": code, "reason": reason});
     let mut out = vec![
-        gap(
-            "moves",
-            "LIST_PROMOTION_INSTANT",
-            "후보 목록 승급 이동 — 러너가 무장 · 승급 시각을 기록하지 않아 이동으로 싣지 않음(후보 행은 목록에 그대로)",
-        ),
         gap(
             "latest_news",
             "SYMBOL_NEWS_BATCH",
@@ -2218,7 +2244,7 @@ mod tests {
         let wire = armed_wire(ready, armed);
         let placed = place_wire(&wire, day.session, day.now_ns).unwrap().unwrap();
         assert_eq!(placed, (List::Watch, "LISTS_SESSION_PASSED"));
-        let moves = moves_onto(&wire, placed, &day);
+        let moves = moves_onto(&wire, placed, &day, Some(armed));
         assert_eq!(
             moves,
             [
@@ -2237,7 +2263,7 @@ mod tests {
         assert_eq!(placed, (List::Watch, "LISTS_SESSION_PASSED"));
         assert_eq!(demoted_at(&premarket, &day), None);
         assert_eq!(
-            moves_onto(&premarket, placed, &day),
+            moves_onto(&premarket, placed, &day, Some(utc(21, 12, 30))),
             [(ready, "WATCH_ADDED", ("NONE", "WATCH"), "SCENARIO_READY")]
         );
         // In the session it is on the candidate list, and the left-from rule says so at a close
@@ -2249,6 +2275,24 @@ mod tests {
         );
         assert_eq!(left_from(&wire, &day, utc(21, 16, 0)), Some("CANDIDATE"));
         assert_eq!(left_from(&wire, &day, utc(22, 16, 0)), Some("WATCH"));
+        // FIX-1025 E10: the runner's written arm inside the session is the promotion — the
+        // row's `since` and a `PROMOTED` move at it; an arm judged before the open is neither,
+        // and no written arm is no move.
+        let placed = (List::Candidate, "LISTS_ARMED_IN_SESSION");
+        assert_eq!(promoted_at(List::Candidate, &day, Some(armed)), Some(armed));
+        assert_eq!(
+            moves_onto(&wire, placed, &day, Some(armed)),
+            [
+                (ready, "WATCH_ADDED", ("NONE", "WATCH"), "SCENARIO_READY"),
+                (armed, "PROMOTED", ("WATCH", "CANDIDATE"), "CANDIDATE_ARMED"),
+            ]
+        );
+        assert_eq!(
+            promoted_at(List::Candidate, &day, Some(utc(21, 12, 30))),
+            None
+        );
+        assert_eq!(promoted_at(List::Watch, &day, Some(armed)), None);
+        assert_eq!(moves_onto(&wire, placed, &day, None).len(), 1);
     }
 
     /// A runtime with no open candidate: both lists read and empty (a count of 0, not `null`), no

@@ -98,7 +98,7 @@ describe('범례 · 이름', () => {
     expect(gateNote(null, null)).toEqual({ short: null, tip: null });
     // 셋업 사실 품질 미달로 발굴에서 건너뜀(c2 관측, 02 계약 4d641bb7) — code = 사실 품질, detail = 러너 원문
     const detail = 'STRUCTURE.SETUPS DEGRADED as of 2026-10-08: worst bar 2026-09-03 DEGRADED (kr-d1 r0); 280/310 window bars below HEALTHY';
-    const skipped = gateNote({ ...a7.runner_gate!, not_judged: 'SETUPS_NOT_HEALTHY', code: 'DEGRADED', detail, source: 'runner_observations.v1', observed_at: '2026-10-12T07:39:08Z' }, null);
+    const skipped = gateNote({ ...a7.runner_gate!, not_judged: 'SETUPS_NOT_HEALTHY', code: 'DEGRADED', detail, source: 'runtime.sqlite candidate_day_gate', observed_at: '2026-10-12T07:39:08Z' }, null);
     expect(skipped.short).toBe('러너 관문 판정 없음 · 셋업 사실 품질 저하');
     expect(skipped.tip).toContain(`러너 원문: ${detail}`);
     expect(skipped.tip).toContain('러너가 이 종목을 발굴에서 건너뜀');

@@ -236,7 +236,9 @@ pub const CANDIDATE_SUPERSESSION_DDL: &str =
 /// The day's records (`migrations/day_records.sql`, generation 29, FIX-1025 B6): the A/B
 /// candidates of a session with score, weights, indicators and scenario (`candidate_day`), the
 /// C/D names (`candidate_day_names`), why a lot moved (`lot_note`, append-only) and the broker's
-/// account at the close (`account_day`) — written by [`day_records`].
+/// account at the close (`account_day`), the gate's verdicts (`candidate_day.gate_*`,
+/// `candidate_day_gate`, FIX-1025 E9) and the runner's alert instants (`alert_event`, E10) —
+/// written by [`day_records`].
 pub const DAY_RECORDS_DDL: &str = include_str!("../migrations/day_records.sql");
 
 /// Where the runner stands in `execution_events` (`migrations/runner_cursor.sql`, generation

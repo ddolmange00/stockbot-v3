@@ -20,7 +20,7 @@ describe('ui.runtime_gates.v1', () => {
     if (kr.schema !== 'ui.runtime_gates.v1') throw new Error(kr.schema);
     const p = kr.data.preview!;
     expect(p.every_s).toBe(15);
-    expect(p.refresh_s).toBe(600);
+    expect(p.session).toBe('2026-10-12');
     expect(p.counts.by_verdict).toEqual({ NOT_PREVIEWED: 1, PASS: 1, REFUSED: 1 });
     const [refused, pass, not] = p.items;
     expect(refused).toMatchObject({ verdict: 'REFUSED', gate: '3', reason: 'SAFETY_DENY', symbol: '005930', sized: null, not_previewed: null });
@@ -35,7 +35,7 @@ describe('ui.runtime_gates.v1', () => {
     expect(not.source_decided_at).toBeNull();
     const us = parseRuntimeGates(env('US'));
     expect(us.data.preview).toBeNull();
-    expect(us.data.blank_reason).toContain('기준 기록 없음');
+    expect(us.data.blank_reason).toContain('판정이 기록된 후보 없음');
   });
 
   it('모르는 판정 갈래는 null(코드는 그대로), 후보 id 가 없으면 계약 위반', () => {

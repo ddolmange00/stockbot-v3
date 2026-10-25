@@ -35,16 +35,16 @@ describe('게이트 미리보기 화면 말', () => {
     expect(gateLines(refused, stamp)[0]).toMatch(/^계획기 원문 — TRUTH_MISSING: /);
   });
 
-  it('표 칸 — 실패 · 읽는 중 · 기준 기록 없음 · 이 후보 없음 · 판정을 섞지 않는다', () => {
+  it('표 칸 — 실패 · 읽는 중 · 판정 기록 없음 · 이 후보 없음 · 판정을 섞지 않는다', () => {
     const kr = data('KR');
     const id = 'KR:005930:W01@1.0.0:base-1:DAYS:1';
     expect(gateCell(null, { status: 503, message: 'down' } as never, id, stamp).text).toBe('판독 실패');
     expect(gateCell(null, null, id, stamp)).toMatchObject({ text: '—', tip: '러너 게이트 미리보기 읽는 중' });
-    expect(gateCell(data('US'), null, id, stamp).tip).toContain('기준 기록 없음');
+    expect(gateCell(data('US'), null, id, stamp).tip).toContain('판정이 기록된 후보 없음');
     expect(gateCell(kr, null, 'KR:999999:X@1:s:DAYS:1', stamp).tip).toContain('이 후보가 없음');
     const cell = gateCell(kr, null, id, stamp);
     expect(cell).toMatchObject({ text: '종목 게이트 · 안전 거부 · 브로커 대조 기록 없음', tone: 'warn' });
     expect(cell.tip).toContain('계획기 원문 — TRUTH_MISSING');
-    expect(previewMeta(kr, stamp)).toBe('마지막 기록 00:31 · 15초마다 판정 · 바뀐 것만 기록 · 통과 수치 10분마다 갱신');
+    expect(previewMeta(kr, stamp)).toBe('2026-10-12 세션 · 마지막 판정 00:31 · 15초마다 판정 · 판정이 바뀔 때만 기록');
   });
 });

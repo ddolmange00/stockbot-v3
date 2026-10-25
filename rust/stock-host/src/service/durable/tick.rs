@@ -1539,6 +1539,28 @@ fn write_lifecycle(
                 day_records::write_account_day(tx, row)?;
             }
         }
+        // FIX-1025 E9 · E10: the gate's verdicts and the runner's alert instants — display, so a
+        // row the store refuses as malformed is left out, never a reason to refuse the tick (its
+        // protective sells go with it); a store failure is the tick's.
+        let display = |written: std::result::Result<(), DomainError>| match written {
+            Err(DomainError::InvalidField { field, reason }) => {
+                eprintln!("day record left out: {field}: {reason}");
+                Ok(())
+            }
+            other => other,
+        };
+        for gate in &day.gates {
+            display(day_records::write_candidate_gate(tx, gate).map(|_| ()))?;
+        }
+        for name in &day.gate_names {
+            display(day_records::write_gate_name(tx, name).map(|_| ()))?;
+        }
+        for event in &day.alerts {
+            display(day_records::write_alert_event(tx, event).map(|_| ()))?;
+        }
+        if let Some(before) = day.prune_before_ns {
+            day_records::prune_before(tx, before)?;
+        }
         // FIX-1025 B10: a closed lot's row goes once its EXIT note is on record.
         for position_id in &day.pruned {
             tx.execute(

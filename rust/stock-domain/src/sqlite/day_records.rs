@@ -3,7 +3,11 @@
 //! indicators and scenario (`candidate_day`, with the grade a name later fell
 //! to: [`mark_candidate_dropped`]), the C/D names
 //! (`candidate_day_names`), why a lot moved (`lot_note`), and the account as
-//! the broker reported it at the close (`account_day`).
+//! the broker reported it at the close (`account_day`); the gate's verdicts
+//! (`candidate_day.gate_*` of an A/B candidate — [`write_candidate_gate`] —,
+//! `candidate_day_gate` of a name the §2 gate left out — [`write_gate_name`])
+//! and the runner's alert instants no other fact keeps (`alert_event`,
+//! [`write_alert_event`]), FIX-1025 E9 · E10.
 //!
 //! **Storage layer only.** The rows are built above this crate — the card
 //! from `plan::preview_card` / the standing rank's basis, the lot note from
@@ -79,6 +83,355 @@ pub struct StoredCandidateDay {
     pub last_grade: Option<String>,
     /// When it first fell out of A/B; `None` while it is A/B.
     pub downgraded_ns: Option<i64>,
+    /// The gate preview's verdict of the candidate ([`write_candidate_gate`]); `None` until the
+    /// runner previewed it.
+    pub gate: Option<GateVerdict>,
+}
+
+/// `candidate_day.gate_verdict` codes.
+pub const GATE_VERDICTS: [&str; 3] = ["PASS", "REFUSED", "NOT_PREVIEWED"];
+
+/// The planner's gate preview of an A/B candidate (`candidate_day.gate_*`, FIX-1025 E9).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct GateVerdict {
+    /// One of [`GATE_VERDICTS`].
+    pub verdict: String,
+    /// The verdict without its numbers and words — what a change is judged on.
+    pub codes: String,
+    /// The verdict's words and numbers, the candidate and the account: a JSON object.
+    pub detail_json: String,
+    /// When the verdict was judged.
+    pub at_ns: i64,
+}
+
+/// The gate verdict of the candidate in a `candidate_day` slot, as the tick states it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct CandidateGate {
+    pub session: String,
+    pub market: String,
+    pub symbol: String,
+    pub strategy: String,
+    pub gate: GateVerdict,
+}
+
+/// Writes the gate verdict of the slot's candidate: `None` when the slot holds no row (a name not
+/// A/B that session — its verdict has no document), [`Written::Unchanged`] when the stored verdict
+/// has the same codes (the numbers of a verdict that stays are not a new record), else the four
+/// gate columns are replaced. The card's columns and `updated_ns` never move.
+///
+/// # Errors
+///
+/// [`DomainError::InvalidField`] for a malformed verdict; [`DomainError::Sqlite`] for any other
+/// SQLite failure.
+pub fn write_candidate_gate(
+    tx: &Transaction<'_>,
+    gate: &CandidateGate,
+) -> Result<Option<Written>, DomainError> {
+    require_date(&gate.session, "candidate_day.session")?;
+    require_code(&gate.market, &MARKETS, "candidate_day.market")?;
+    require_code(
+        &gate.gate.verdict,
+        &GATE_VERDICTS,
+        "candidate_day.gate_verdict",
+    )?;
+    require_text(&gate.gate.codes, 512, "candidate_day.gate_codes")?;
+    require_json(
+        tx,
+        &gate.gate.detail_json,
+        JsonKind::Object,
+        "candidate_day.gate_detail_json",
+    )?;
+    require_instant(gate.gate.at_ns, "candidate_day.gate_at_ns")?;
+    let stored: Option<Option<String>> = tx
+        .query_row(
+            "SELECT gate_codes FROM candidate_day
+              WHERE session = ?1 AND market = ?2 AND symbol = ?3 AND strategy = ?4",
+            params![gate.session, gate.market, gate.symbol, gate.strategy],
+            |sql| sql.get(0),
+        )
+        .optional()?;
+    let Some(stored) = stored else {
+        return Ok(None);
+    };
+    if stored.as_deref() == Some(gate.gate.codes.as_str()) {
+        return Ok(Some(Written::Unchanged));
+    }
+    tx.execute(
+        "UPDATE candidate_day
+            SET gate_verdict = ?5, gate_codes = ?6, gate_detail_json = ?7, gate_at_ns = ?8
+          WHERE session = ?1 AND market = ?2 AND symbol = ?3 AND strategy = ?4",
+        params![
+            gate.session,
+            gate.market,
+            gate.symbol,
+            gate.strategy,
+            gate.gate.verdict,
+            gate.gate.codes,
+            gate.gate.detail_json,
+            gate.gate.at_ns
+        ],
+    )?;
+    Ok(Some(if stored.is_some() {
+        Written::Updated
+    } else {
+        Written::Inserted
+    }))
+}
+
+/// `candidate_day_gate.kind` codes.
+pub const GATE_NAME_KINDS: [&str; 2] = ["UNIVERSE_EXCLUDED", "SETUPS_NOT_HEALTHY"];
+
+/// The §2 gate's verdict of a session on a name that did not become a candidate
+/// (`candidate_day_gate`, FIX-1025 E9).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct GateName {
+    pub session: String,
+    pub market: String,
+    /// The runner's instrument id.
+    pub symbol: String,
+    /// One of [`GATE_NAME_KINDS`].
+    pub kind: String,
+    /// The gate's code (an exclusion), or the fact's quality (a skipped lane).
+    pub code: String,
+    /// The gate's words, verbatim; `None` when it said none.
+    pub detail: Option<String>,
+    /// The package id the verdict was for; `None` when it named none.
+    pub strategy: Option<String>,
+    /// When it was judged.
+    pub at_ns: i64,
+}
+
+/// Writes a name's verdict: inserted the first time the session sees it, rewritten when its code
+/// moved, [`Written::Unchanged`] when the stored row has the same code (a repeat of the verdict
+/// keeps the first instant and words).
+///
+/// # Errors
+///
+/// [`DomainError::InvalidField`] for a malformed row; [`DomainError::Sqlite`] for any other SQLite
+/// failure.
+pub fn write_gate_name(tx: &Transaction<'_>, name: &GateName) -> Result<Written, DomainError> {
+    require_date(&name.session, "candidate_day_gate.session")?;
+    require_code(&name.market, &MARKETS, "candidate_day_gate.market")?;
+    require_text(&name.symbol, 32, "candidate_day_gate.symbol")?;
+    require_code(&name.kind, &GATE_NAME_KINDS, "candidate_day_gate.kind")?;
+    require_text(&name.code, 128, "candidate_day_gate.code")?;
+    // The gate's words are kept as said, cut to the column's bound; none said is NULL.
+    let detail = name
+        .detail
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| clip(text, 2000));
+    if let Some(strategy) = &name.strategy {
+        require_text(strategy, 128, "candidate_day_gate.strategy")?;
+    }
+    require_instant(name.at_ns, "candidate_day_gate.at_ns")?;
+    let stored: Option<String> = tx
+        .query_row(
+            "SELECT code FROM candidate_day_gate
+              WHERE session = ?1 AND market = ?2 AND symbol = ?3 AND kind = ?4",
+            params![name.session, name.market, name.symbol, name.kind],
+            |sql| sql.get(0),
+        )
+        .optional()?;
+    let written = match stored {
+        Some(code) if code == name.code => return Ok(Written::Unchanged),
+        Some(_) => Written::Updated,
+        None => Written::Inserted,
+    };
+    tx.execute(
+        "INSERT INTO candidate_day_gate
+           (session, market, symbol, kind, code, detail, strategy, at_ns)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT (session, market, symbol, kind) DO UPDATE SET
+           code = excluded.code, detail = excluded.detail, strategy = excluded.strategy,
+           at_ns = excluded.at_ns",
+        params![
+            name.session,
+            name.market,
+            name.symbol,
+            name.kind,
+            name.code,
+            detail,
+            name.strategy,
+            name.at_ns
+        ],
+    )?;
+    Ok(written)
+}
+
+/// Every name verdict judged at or after `since_ns`, by instant (the newest last).
+///
+/// # Errors
+///
+/// [`DomainError::Sqlite`] when the rows cannot be read.
+pub fn gate_names(conn: &Connection, since_ns: i64) -> Result<Vec<GateName>, DomainError> {
+    let mut stmt = conn.prepare(
+        "SELECT session, market, symbol, kind, code, detail, strategy, at_ns
+           FROM candidate_day_gate WHERE at_ns >= ?1 ORDER BY at_ns, market, symbol, kind",
+    )?;
+    let rows = stmt.query_map(params![since_ns], |sql| {
+        Ok(GateName {
+            session: sql.get(0)?,
+            market: sql.get(1)?,
+            symbol: sql.get(2)?,
+            kind: sql.get(3)?,
+            code: sql.get(4)?,
+            detail: sql.get(5)?,
+            strategy: sql.get(6)?,
+            at_ns: sql.get(7)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// `alert_event.kind` codes.
+pub const ALERT_EVENT_KINDS: [&str; 3] = ["CANDIDATE_ARMED", "SCENARIO_REVISED", "JUNK_HEALTH"];
+/// The kind whose one row a session holds, rewritten when it moves (the junk census).
+pub const ALERT_CENSUS_KIND: &str = "JUNK_HEALTH";
+
+/// One runner instant no other kept fact holds (`alert_event`, FIX-1025 E10).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AlertEvent {
+    pub market: String,
+    /// One of [`ALERT_EVENT_KINDS`].
+    pub kind: String,
+    /// The candidate id, or `market:session` of a census.
+    pub subject: String,
+    /// The runner's instrument id; `None` for a census.
+    pub symbol: Option<String>,
+    pub session: String,
+    pub at_ns: i64,
+    pub code: String,
+    /// A JSON object.
+    pub detail_json: String,
+}
+
+/// Writes one alert instant. An event is a slot `(kind, subject, at_ns)` written once — the same
+/// event again is [`Written::Unchanged`]; a census ([`ALERT_CENSUS_KIND`]) is its subject's one
+/// row, rewritten (at its new instant) when its code or counts moved.
+///
+/// # Errors
+///
+/// [`DomainError::InvalidField`] for a malformed row; [`DomainError::Sqlite`] for any other SQLite
+/// failure.
+pub fn write_alert_event(tx: &Transaction<'_>, event: &AlertEvent) -> Result<Written, DomainError> {
+    require_code(&event.market, &MARKETS, "alert_event.market")?;
+    require_code(&event.kind, &ALERT_EVENT_KINDS, "alert_event.kind")?;
+    require_text(&event.subject, 512, "alert_event.subject")?;
+    if let Some(symbol) = &event.symbol {
+        require_text(symbol, 32, "alert_event.symbol")?;
+    }
+    require_date(&event.session, "alert_event.session")?;
+    require_instant(event.at_ns, "alert_event.at_ns")?;
+    require_text(&event.code, 128, "alert_event.code")?;
+    require_json(
+        tx,
+        &event.detail_json,
+        JsonKind::Object,
+        "alert_event.detail_json",
+    )?;
+    if event.kind == ALERT_CENSUS_KIND {
+        let stored: Option<(String, String)> = tx
+            .query_row(
+                "SELECT code, detail_json FROM alert_event WHERE kind = ?1 AND subject = ?2",
+                params![event.kind, event.subject],
+                |sql| Ok((sql.get(0)?, sql.get(1)?)),
+            )
+            .optional()?;
+        let written = match stored {
+            Some((code, detail)) if code == event.code && detail == event.detail_json => {
+                return Ok(Written::Unchanged);
+            }
+            Some(_) => Written::Updated,
+            None => Written::Inserted,
+        };
+        tx.execute(
+            "DELETE FROM alert_event WHERE kind = ?1 AND subject = ?2",
+            params![event.kind, event.subject],
+        )?;
+        insert_alert_event(tx, event)?;
+        return Ok(written);
+    }
+    let held: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM alert_event WHERE kind = ?1 AND subject = ?2 AND at_ns = ?3)",
+        params![event.kind, event.subject, event.at_ns],
+        |sql| sql.get(0),
+    )?;
+    if held {
+        return Ok(Written::Unchanged);
+    }
+    insert_alert_event(tx, event)?;
+    Ok(Written::Inserted)
+}
+
+fn insert_alert_event(tx: &Transaction<'_>, event: &AlertEvent) -> Result<(), DomainError> {
+    tx.execute(
+        "INSERT INTO alert_event (market, kind, subject, symbol, session, at_ns, code, detail_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            event.market,
+            event.kind,
+            event.subject,
+            event.symbol,
+            event.session,
+            event.at_ns,
+            event.code,
+            event.detail_json
+        ],
+    )?;
+    Ok(())
+}
+
+/// Every alert instant of `market` at or after `since_ns`, oldest first.
+///
+/// # Errors
+///
+/// [`DomainError::Sqlite`] when the rows cannot be read.
+pub fn alert_events(
+    conn: &Connection,
+    market: &str,
+    since_ns: i64,
+) -> Result<Vec<AlertEvent>, DomainError> {
+    let mut stmt = conn.prepare(
+        "SELECT market, kind, subject, symbol, session, at_ns, code, detail_json
+           FROM alert_event WHERE market = ?1 AND at_ns >= ?2 ORDER BY at_ns, kind, subject",
+    )?;
+    let rows = stmt.query_map(params![market, since_ns], |sql| {
+        Ok(AlertEvent {
+            market: sql.get(0)?,
+            kind: sql.get(1)?,
+            subject: sql.get(2)?,
+            symbol: sql.get(3)?,
+            session: sql.get(4)?,
+            at_ns: sql.get(5)?,
+            code: sql.get(6)?,
+            detail_json: sql.get(7)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// How long the alert instants and the name verdicts are kept: the desk's alert window.
+pub const ALERT_KEEP_NS: i64 = 7 * 86_400 * 1_000_000_000;
+
+/// Deletes the alert instants and the name verdicts older than `before_ns` (the tick that sees a
+/// market's close passes `now − ALERT_KEEP_NS`); returns how many of each went.
+///
+/// # Errors
+///
+/// [`DomainError::Sqlite`] when the rows cannot be deleted.
+pub fn prune_before(tx: &Transaction<'_>, before_ns: i64) -> Result<(usize, usize), DomainError> {
+    let events = tx.execute("DELETE FROM alert_event WHERE at_ns < ?1", [before_ns])?;
+    let names = tx.execute(
+        "DELETE FROM candidate_day_gate WHERE at_ns < ?1",
+        [before_ns],
+    )?;
+    Ok((events, names))
+}
+
+/// `text` cut to at most `max` characters.
+fn clip(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
 }
 
 /// Writes `row` at `at_ns`. A new candidate is inserted; a stored one is
@@ -255,6 +608,29 @@ pub fn candidate_day(
         .optional()?)
 }
 
+/// The newest session's row of `(market, symbol, strategy)`, if any session holds one.
+///
+/// # Errors
+///
+/// [`DomainError::Sqlite`] when the row cannot be read.
+pub fn newest_candidate_day(
+    conn: &Connection,
+    market: &str,
+    symbol: &str,
+    strategy: &str,
+) -> Result<Option<StoredCandidateDay>, DomainError> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "{CANDIDATE_DAY_SELECT} WHERE market = ?1 AND symbol = ?2 AND strategy = ?3 \
+                 ORDER BY session DESC LIMIT 1"
+            ),
+            params![market, symbol, strategy],
+            candidate_day_row,
+        )
+        .optional()?)
+}
+
 /// Every candidate row of `market`'s `session`, by symbol then strategy.
 ///
 /// # Errors
@@ -274,10 +650,27 @@ pub fn candidate_days(
 
 const CANDIDATE_DAY_SELECT: &str = "SELECT session, market, symbol, strategy, setup, grade, \
      score_ppm, s_ppm, p_ppm, w_ppm, indicators_json, scenario_json, first_seen_ns, updated_ns, \
-     last_grade, downgraded_ns FROM candidate_day";
+     last_grade, downgraded_ns, gate_verdict, gate_codes, gate_detail_json, gate_at_ns \
+     FROM candidate_day";
 
 fn candidate_day_row(sql: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCandidateDay> {
+    let gate = match (
+        sql.get::<_, Option<String>>(16)?,
+        sql.get::<_, Option<String>>(17)?,
+        sql.get::<_, Option<String>>(18)?,
+        sql.get::<_, Option<i64>>(19)?,
+    ) {
+        (Some(verdict), Some(codes), Some(detail_json), Some(at_ns)) => Some(GateVerdict {
+            verdict,
+            codes,
+            detail_json,
+            at_ns,
+        }),
+        // The table's CHECK keeps the four together.
+        _ => None,
+    };
     Ok(StoredCandidateDay {
+        gate,
         row: CandidateDay {
             session: sql.get(0)?,
             market: sql.get(1)?,

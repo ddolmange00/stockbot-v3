@@ -21,13 +21,24 @@
 //! (`RunnerState::day_candidates`, `day_names`), so a restarted runner, grading the same cards
 //! again, states nothing the file already says.
 //!
+//! **The gate's verdicts and the runner's alert instants (FIX-1025 E9, E10).** The gate preview's
+//! verdict of an A/B candidate goes on its row (`candidate_day.gate_*`) when its codes move
+//! ([`DayBook::note_gate`]; a candidate with no row has no document, and its verdict waits for
+//! one). A name the §2 gate left out is its own row, once per code ([`DayBook::note_gate_name`]);
+//! the junk census of a session is its one row, stated when it moved ([`DayBook::note_census`]).
+//! These are display: they ride the next commit the runner makes for another reason and never ask
+//! for one ([`DayBook::is_pending`]) — a tick that decided nothing still commits nothing. An arm
+//! and a scenario revision are the tick's own (they go with the scan's moves, never carried past a
+//! refused commit — `Runner::scan_outputs`).
+//!
 //! Nothing here decides, and no decision reads it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use stock_domain::market::MarketId;
 use stock_domain::sqlite::day_records::{
-    CANDIDATE_DAY_GRADES, CANDIDATE_NAME_GRADES, CandidateDay, CandidateNames, StoredCandidateDay,
+    AlertEvent, CANDIDATE_DAY_GRADES, CANDIDATE_NAME_GRADES, CandidateDay, CandidateGate,
+    CandidateNames, GateName, StoredCandidateDay,
 };
 use stock_strategy::lifecycle::CandidateRecord;
 use stock_strategy::playbook::score::{IndicatorReading, IndicatorStatus, ScoreCard};
@@ -36,6 +47,9 @@ use crate::execution::{CandidateDrop, DayRecords};
 
 /// `(session, market, symbol, strategy)`: one `candidate_day` slot.
 type Slot = (String, String, String, String);
+
+/// `(session, market, symbol, kind)`: one `candidate_day_gate` slot.
+type NameSlot = (String, String, String, String);
 
 /// What the file holds of an A/B slot, as far as a rewrite is concerned.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +83,16 @@ pub(super) struct DayBook {
     /// The `(session, market, grade)` lists a name joined since the last commit.
     moved_names: BTreeSet<(String, String, String)>,
     pending: DayRecords,
+    /// The gate verdict codes the file holds of each A/B slot.
+    gates: BTreeMap<Slot, String>,
+    /// The verdicts noted since the last commit that moved, by slot (module doc).
+    moved_gates: BTreeMap<Slot, CandidateGate>,
+    /// The code each name verdict holds.
+    gate_names: BTreeMap<NameSlot, String>,
+    /// The name verdicts noted since the last commit that are new or moved, by slot.
+    moved_gate_names: BTreeMap<NameSlot, GateName>,
+    /// The junk census that moved since the last commit, the latest by subject.
+    census: BTreeMap<String, AlertEvent>,
 }
 
 impl DayBook {
@@ -91,6 +115,17 @@ impl DayBook {
                     last_grade: stored.last_grade.clone(),
                 },
             );
+            if let Some(gate) = &stored.gate {
+                book.gates.insert(
+                    (
+                        row.session.clone(),
+                        row.market.clone(),
+                        row.symbol.clone(),
+                        row.strategy.clone(),
+                    ),
+                    gate.codes.clone(),
+                );
+            }
         }
         for list in names {
             book.names
@@ -171,15 +206,59 @@ impl DayBook {
         }
     }
 
-    /// Whether the next commit states a record.
+    /// The gate preview's verdict of an A/B slot's candidate (module doc): stated when its codes
+    /// differ from the file's; a slot the book holds no row of states nothing.
+    pub(super) fn note_gate(&mut self, gate: CandidateGate) {
+        let slot = (
+            gate.session.clone(),
+            gate.market.clone(),
+            gate.symbol.clone(),
+            gate.strategy.clone(),
+        );
+        if !self.held.contains_key(&slot) {
+            return;
+        }
+        if self.gates.get(&slot) == Some(&gate.gate.codes) {
+            self.moved_gates.remove(&slot);
+            return;
+        }
+        self.moved_gates.insert(slot, gate);
+    }
+
+    /// A §2 gate verdict on a name that is no candidate: stated the first time its slot is seen and
+    /// when its code moves.
+    pub(super) fn note_gate_name(&mut self, name: GateName) {
+        let slot = (
+            name.session.clone(),
+            name.market.clone(),
+            name.symbol.clone(),
+            name.kind.clone(),
+        );
+        if self.gate_names.get(&slot) == Some(&name.code) {
+            return;
+        }
+        self.gate_names.insert(slot.clone(), name.code.clone());
+        self.moved_gate_names.insert(slot, name);
+    }
+
+    /// A session's junk census that moved: its one row, the latest state.
+    pub(super) fn note_census(&mut self, census: AlertEvent) {
+        self.census.insert(census.subject.clone(), census);
+    }
+
+    /// Whether the next commit states a record of its own (the gate's verdicts and the census do
+    /// not ask for a commit — module doc).
     pub(super) fn is_pending(&self) -> bool {
         !self.pending.is_empty() || !self.moved_names.is_empty()
     }
 
-    /// What the next commit states: the rows noted since the last commit and every list a name
-    /// joined, whole.
+    /// What the next commit states: the rows noted since the last commit, every list a name
+    /// joined, whole, and the gate verdicts that moved.
     pub(super) fn pending(&self) -> DayRecords {
         let mut records = self.pending.clone();
+        records.gates = self.moved_gates.values().cloned().collect();
+        records.gate_names = self.moved_gate_names.values().cloned().collect();
+        records.alerts = self.census.values().cloned().collect();
         for list in &self.moved_names {
             if let Some(symbols) = self.names.get(list) {
                 records.names.push(CandidateNames {
@@ -197,6 +276,11 @@ impl DayBook {
     pub(super) fn committed(&mut self) {
         self.pending = DayRecords::default();
         self.moved_names.clear();
+        self.moved_gate_names.clear();
+        self.census.clear();
+        for (slot, gate) in std::mem::take(&mut self.moved_gates) {
+            self.gates.insert(slot, gate.gate.codes);
+        }
     }
 }
 
@@ -349,6 +433,7 @@ mod tests {
             updated_ns: 1,
             last_grade: None,
             downgraded_ns: None,
+            gate: None,
         };
         let names = CandidateNames {
             session: "2026-10-26".to_owned(),
@@ -362,5 +447,105 @@ mod tests {
         assert!(!book.is_pending());
         book.note(DayNote::Row(row("A", Some("{}"))));
         assert_eq!(book.pending().candidates, [row("A", Some("{}"))]);
+    }
+
+    fn gate(symbol: &str, codes: &str, at_ns: i64) -> CandidateGate {
+        CandidateGate {
+            session: "2026-10-26".to_owned(),
+            market: "KR".to_owned(),
+            symbol: symbol.to_owned(),
+            strategy: "S04_SWING_BREAKOUT@1.5.0".to_owned(),
+            gate: stock_domain::sqlite::day_records::GateVerdict {
+                verdict: "REFUSED".to_owned(),
+                codes: codes.to_owned(),
+                detail_json: format!(r#"{{"at": {at_ns}}}"#),
+                at_ns,
+            },
+        }
+    }
+
+    /// FIX-1025 E9: a gate verdict is stated once per change of its codes — the same codes again,
+    /// at a later instant with other numbers, states nothing; a verdict that moved and came back
+    /// before a commit states nothing; a candidate with no A/B row has no document; a verdict
+    /// never asks for a commit of its own, and a restarted book holds the file's codes.
+    #[test]
+    fn a_gate_verdict_is_stated_once_per_change_and_only_on_a_row() {
+        let mut book = DayBook::default();
+        book.note(DayNote::Row(row("A", None)));
+        book.committed();
+        book.note_gate(gate("KRX:005930", "GATE_3;SAFETY_DENY", 10));
+        book.note_gate(gate("KRX:000660", "PASS", 10));
+        assert!(!book.is_pending(), "a verdict rides another commit");
+        assert_eq!(
+            book.pending().gates,
+            [gate("KRX:005930", "GATE_3;SAFETY_DENY", 10)],
+            "no row, no document"
+        );
+        book.committed();
+        book.note_gate(gate("KRX:005930", "GATE_3;SAFETY_DENY", 25));
+        assert!(
+            book.pending().gates.is_empty(),
+            "the same codes state nothing"
+        );
+        book.note_gate(gate("KRX:005930", "PASS", 40));
+        book.note_gate(gate("KRX:005930", "GATE_3;SAFETY_DENY", 55));
+        assert!(
+            book.pending().gates.is_empty(),
+            "moved and back before a commit"
+        );
+        book.note_gate(gate("KRX:005930", "PASS", 70));
+        assert_eq!(book.pending().gates, [gate("KRX:005930", "PASS", 70)]);
+
+        let stored = StoredCandidateDay {
+            row: row("A", None),
+            first_seen_ns: 1,
+            updated_ns: 1,
+            last_grade: None,
+            downgraded_ns: None,
+            gate: Some(gate("KRX:005930", "PASS", 70).gate),
+        };
+        let mut restarted = DayBook::from_rows(&[stored], &[]);
+        restarted.note_gate(gate("KRX:005930", "PASS", 90));
+        assert!(restarted.pending().is_empty(), "the file already says it");
+    }
+
+    /// FIX-1025 E9 · E10: a name the gate left out is stated once per code; a census is its
+    /// session's one pending row, the latest.
+    #[test]
+    fn a_name_verdict_once_per_code_and_a_census_its_latest() {
+        let name = |code: &str, at_ns: i64| GateName {
+            session: "2026-10-26".to_owned(),
+            market: "KR".to_owned(),
+            symbol: "KRX:000157".to_owned(),
+            kind: "UNIVERSE_EXCLUDED".to_owned(),
+            code: code.to_owned(),
+            detail: None,
+            strategy: Some("S04_SWING_BREAKOUT".to_owned()),
+            at_ns,
+        };
+        let census = |judged: u32, at_ns: i64| AlertEvent {
+            market: "KR".to_owned(),
+            kind: "JUNK_HEALTH".to_owned(),
+            subject: "KR:2026-10-26".to_owned(),
+            symbol: None,
+            session: "2026-10-26".to_owned(),
+            at_ns,
+            code: "OK".to_owned(),
+            detail_json: format!(r#"{{"judged": {judged}}}"#),
+        };
+        let mut book = DayBook::default();
+        book.note_gate_name(name("BELOW_LIQUIDITY", 1));
+        book.note_gate_name(name("BELOW_LIQUIDITY", 2));
+        book.note_census(census(3, 1));
+        book.note_census(census(4, 2));
+        assert!(!book.is_pending(), "display rides another commit");
+        let stated = book.pending();
+        assert_eq!(stated.gate_names, [name("BELOW_LIQUIDITY", 1)]);
+        assert_eq!(stated.alerts, [census(4, 2)]);
+        book.committed();
+        book.note_gate_name(name("BELOW_LIQUIDITY", 3));
+        assert!(book.pending().is_empty(), "the same code states nothing");
+        book.note_gate_name(name("DESIGNATED", 4));
+        assert_eq!(book.pending().gate_names, [name("DESIGNATED", 4)]);
     }
 }

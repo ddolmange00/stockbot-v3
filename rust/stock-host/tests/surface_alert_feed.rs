@@ -13,10 +13,14 @@
 //!   purpose `REDUCE`: ② `ADVERSE_ACTION`, its fill a ② `SELL_FILLED`);
 //! * one `commit_tick` with both markets' candidates from the kernel's own `CandidateRegistry`
 //!   (a dropped one: `STRUCTURE_LOST`; an open one whose scenario was ready in the window and then
-//!   armed — ③ `LIST_WATCH_ADDED` at its readiness, no ③ armed: generation 29 keeps no arm
-//!   instant, `gaps` `ARM_INSTANT`), and per lot management's `PM_TP1_GUARD_SET` record (②
-//!   `TP1_HALF_STOP_SET`); then per lot a `STOP_RAISE` note of rule `BREAKEVEN_ARM`
+//!   armed — ③ `LIST_WATCH_ADDED` at its readiness), and per lot management's `PM_TP1_GUARD_SET`
+//!   record (② `TP1_HALF_STOP_SET`); then per lot a `STOP_RAISE` note of rule `BREAKEVEN_ARM`
 //!   (`day_records::record_lot_note`, ② `BREAKEVEN_MOVE`); ③ dropped;
+//! * the runner's written alert instants (`day_records::write_alert_event`, FIX-1025 E10): each
+//!   open candidate's arm (③ `CANDIDATE_ARMED` — no calendar in this deployment, so the row does
+//!   not claim the promotion), KR's open candidate's scenario revision 2 (③ `SCENARIO_REVISED`)
+//!   and KR's junk census with half its verdicts unjudged (`junk_filter` `WARN`; US has none —
+//!   `MISSING`);
 //! * the lake's DART list (`dart_filings::commit`): an adverse title of the held `005930` (②) and
 //!   one of the open candidate `000660` (④) and one of `035720` (a dropped candidate, ④ only
 //!   through the owner's interest list); the lake's SEC lists (`sec_filings::commit`): an 8-K 3.02
@@ -626,6 +630,65 @@ fn fixture() -> Fixture {
             )
             .unwrap();
         }
+        // ③ the runner's written instants (FIX-1025 E10): the arms, a revision, KR's census.
+        use stock_domain::sqlite::day_records::{AlertEvent, write_alert_event};
+        let event = |market: &str, kind: &str, subject: &str, symbol: Option<&str>, at_ns: i64| {
+            AlertEvent {
+                market: market.into(),
+                kind: kind.into(),
+                subject: subject.into(),
+                symbol: symbol.map(str::to_string),
+                session: "2023-11-14".into(),
+                at_ns,
+                code: String::new(),
+                detail_json: "{}".into(),
+            }
+        };
+        for written in [
+            AlertEvent {
+                code: "W01".into(),
+                detail_json: json!({"strategy": "W01@1.0.0"}).to_string(),
+                ..event(
+                    "KR",
+                    "CANDIDATE_ARMED",
+                    kr_open.as_str(),
+                    Some("KR:000660"),
+                    t0 + 3 * HOUR,
+                )
+            },
+            AlertEvent {
+                code: "PULLBACK".into(),
+                detail_json: json!({"revision": "2", "words": "E 1050 X 980 revision=2"})
+                    .to_string(),
+                ..event(
+                    "KR",
+                    "SCENARIO_REVISED",
+                    kr_open.as_str(),
+                    Some("KR:000660"),
+                    t0 + 4 * HOUR,
+                )
+            },
+            AlertEvent {
+                code: "JUNK_RUN_STALE".into(),
+                detail_json: json!({"judged": 40, "junk": 2, "pass": 5, "pass_partial": 3,
+                    "unjudged": 30, "unjudged_ppm": 750_000, "causes": {"JUNK_RUN_STALE": 30}})
+                .to_string(),
+                ..event("KR", "JUNK_HEALTH", "KR:2023-11-14", None, BASE_NS - HOUR)
+            },
+            AlertEvent {
+                code: "W01".into(),
+                detail_json: json!({"strategy": "W01@1.0.0"}).to_string(),
+                ..event(
+                    "US",
+                    "CANDIDATE_ARMED",
+                    us_open.as_str(),
+                    Some("US:MSFT"),
+                    t0 + 3 * HOUR + 20,
+                )
+            },
+        ] {
+            write_alert_event(&tx, &written).unwrap();
+        }
         tx.commit().unwrap();
     }
     let now = world.tick();
@@ -767,6 +830,8 @@ fn golden_alert_feed_both_markets() {
         ("HELD_NEWS_TONE", 1),
         ("EARNINGS_D1", 1),
         ("CANDIDATE_DROPPED", 1),
+        ("CANDIDATE_ARMED", 1),
+        ("SCENARIO_REVISED", 1),
         ("LIST_WATCH_ADDED", 1),
         ("FILING", 1),
     ] {
@@ -776,12 +841,9 @@ fn golden_alert_feed_both_markets() {
         );
     }
     assert_eq!(kr["data"]["counts"]["HOLDING_PROTECTION"]["rows"], 3);
-    // Generation 29 keeps no arm instant: the armed 000660 raises no ③ armed and no promotion,
-    // and the gap line says so.
+    // FIX-1025 E10: the arm is the runner's written row; its promotion is no second row.
     assert!(
-        !kr_groups
-            .iter()
-            .any(|(_, k, _)| k == "CANDIDATE_ARMED" || k == "LIST_PROMOTED"),
+        !kr_groups.iter().any(|(_, k, _)| k == "LIST_PROMOTED"),
         "{kr_groups:?}"
     );
     let member = |feed: &Value, kind: &str| {
@@ -815,6 +877,21 @@ fn golden_alert_feed_both_markets() {
     let watch = member(&kr, "LIST_WATCH_ADDED");
     assert_eq!(watch["symbol"], "000660", "{watch}");
     assert_eq!(watch["at_basis"], "SCENARIO_READY", "{watch}");
+    // The runner's written instants (FIX-1025 E10): the arm at its tick — no calendar in this
+    // deployment, so the row does not claim the promotion — and the revision with its number.
+    let armed = member(&kr, "CANDIDATE_ARMED");
+    assert_eq!(armed["symbol"], "000660", "{armed}");
+    assert_eq!(armed["at_basis"], "RUNNER_TICK", "{armed}");
+    assert_eq!(armed["link"]["drawer"], "runtimeCandidate", "{armed}");
+    assert!(
+        armed["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("승급 여부는 말하지 못함")),
+        "{armed}"
+    );
+    let revised = member(&kr, "SCENARIO_REVISED");
+    assert_eq!(revised["text"], "시나리오 개정 — 2번째 판", "{revised}");
+    assert_eq!(revised["cause"], "PULLBACK", "{revised}");
     let kr_gaps = gap_codes(&kr);
     // The near-stop alert (T2.5) and the mute (C11) are in: no gap line for either.
     assert!(
@@ -823,9 +900,9 @@ fn golden_alert_feed_both_markets() {
             .any(|c| c == "NEAR_STOP_T2_5" || c == "MUTE_C11_T2_6"),
         "{kr_gaps:?}"
     );
-    // The news alert is the verdict's moves (NEWS_TONE) and the list moves are in (③): the gaps
-    // left are the interest symbols' price levels and the arm's instant.
-    assert_eq!(kr_gaps, ["PRICE_LEVEL_C10", "ARM_INSTANT"], "{kr_gaps:?}");
+    // The news alert is the verdict's moves (NEWS_TONE), the list moves and the arm are in (③):
+    // the gap left is the interest symbols' price levels.
+    assert_eq!(kr_gaps, ["PRICE_LEVEL_C10"], "{kr_gaps:?}");
     assert!(!kr_gaps.iter().any(|c| c == "US_EARNINGS_SOURCE"));
     // The muted ④ group is served, marked and counted — never dropped; ①② are never muted.
     let filing = kr["data"]["groups"]
@@ -896,6 +973,16 @@ fn golden_alert_feed_both_markets() {
     );
     assert_eq!(source(&kr, "alert_mutes")["status"], "OK");
     assert_eq!(source(&kr, "interest_list")["status"], "OK");
+    // The runner's alert rows read; KR's census warns (half its verdicts unjudged) in words.
+    assert_eq!(source(&kr, "runner_alerts")["status"], "OK", "{kr}");
+    let junk = source(&kr, "junk_filter");
+    assert_eq!(junk["status"], "WARN", "{junk}");
+    assert!(
+        junk["blank_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("판정 못 함 30(75.0%)") && !r.contains("JUNK_")),
+        "{junk}"
+    );
     // 000660 is watched with no news read: named, no verdict.
     let news_line = source(&kr, "company_news");
     assert_eq!(news_line["status"], "OK", "{news_line}");
@@ -915,6 +1002,7 @@ fn golden_alert_feed_both_markets() {
         "TP1_HALF_STOP_SET",
         "BREAKEVEN_MOVE",
         "LIST_WATCH_ADDED",
+        "CANDIDATE_ARMED",
     ] {
         assert!(
             us_groups.iter().any(|(_, k, _)| k == kind),
@@ -926,6 +1014,8 @@ fn golden_alert_feed_both_markets() {
         "손절선 본절 이동 $220.00 → $230.00"
     );
     assert!(gap_codes(&us).iter().any(|c| c == "US_EARNINGS_SOURCE"));
+    // US has no census written: the line says so, never a calm one.
+    assert_eq!(source(&us, "junk_filter")["status"], "MISSING", "{us}");
     // No US news list in this world: no news alert, and the line says so (not a calm feed).
     assert_eq!(source(&us, "company_news")["status"], "MISSING", "{us}");
     assert!(!groups(&us).iter().any(|(_, k, _)| k == "NEWS_TONE"));

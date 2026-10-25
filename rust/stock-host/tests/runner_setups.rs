@@ -3450,6 +3450,17 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
         )
     });
     assert_eq!(entry, format!("buy:{}@{at}", t2.candidate()));
+    // FIX-1025 E10: the arm's instant is its alert row, written once with the tick that armed.
+    let arms = format!(
+        "SELECT CAST(at_ns AS TEXT) FROM alert_event WHERE kind = 'CANDIDATE_ARMED' \
+         AND subject = '{}' ORDER BY at_ns",
+        t2.candidate()
+    );
+    assert_eq!(
+        rig.strings(&arms),
+        [at.to_string()],
+        "one arm, at the 09:30 tick"
+    );
     rig.pump(at + 100 * MS);
     // Decision h: the 09:02 starter's capital decision sized the whole plan; the 09:30 order is
     // its main leg — no capital decision of its own — at the breakout cap.
@@ -3898,6 +3909,19 @@ fn the_gate_preview_never_changes_a_decision() {
     assert_eq!(twins.admissions, 2, "the entry and its re-arm");
     let sql = "SELECT record_json FROM candidate_record ORDER BY rowid";
     assert_eq!(twins.on.strings(sql), twins.off.strings(sql), "{sql}");
+    // FIX-1025 E9 · E10: the runner's alert instants and the gate's name verdicts are the
+    // decisions' — the same with the preview or without it; a runner that never previews
+    // writes no verdict on a day row.
+    for sql in [
+        "SELECT kind || ' ' || subject || ' ' || at_ns || ' ' || code FROM alert_event \
+         ORDER BY at_ns, kind, subject",
+        "SELECT session || ' ' || symbol || ' ' || kind || ' ' || code FROM candidate_day_gate \
+         ORDER BY session, symbol, kind",
+    ] {
+        assert_eq!(twins.on.strings(sql), twins.off.strings(sql), "{sql}");
+    }
+    let gated = "SELECT symbol FROM candidate_day WHERE gate_codes IS NOT NULL";
+    assert!(twins.off.strings(gated).is_empty(), "off previews nothing");
     assert_eq!(twins.on.no_trades, twins.off.no_trades, "the no-trade rows");
     assert_eq!(twins.on.links, twins.off.links, "the planner's links");
 

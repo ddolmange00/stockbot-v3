@@ -149,7 +149,7 @@ describe('시스템(ui.data_health.v1 · ui.log_tail.v1) — 생산자 골든', 
         US: null,
         US_blank_reason: '잡주 거르개 판정 건강 기록이 최근 7일에 없음',
       },
-      source: { name: 'runner_observations', status: 'OK', blank_reason: null },
+      source: { name: 'runner_alerts', status: 'OK', blank_reason: null },
     };
     const jf = parseDataHealth(env).data.junk_filter;
     expect(jf?.markets.KR?.warning).toBe(true);

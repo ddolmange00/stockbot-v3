@@ -499,3 +499,171 @@ fn the_account_close_is_one_row_per_session_and_keeps_unreported_values_null() {
         None
     );
 }
+
+/// FIX-1025 E9: an A/B candidate's gate verdict is written when its codes move and only then (the
+/// numbers of a verdict that stays are not a new record), never moves the card's `updated_ns`, and
+/// a name without a row has no document to carry it. A name the gate left out is its own row,
+/// once per code. Both read back after a reopen.
+#[test]
+fn a_gate_verdict_is_written_only_when_its_codes_move() {
+    let scratch = Scratch::new("gate");
+    let mut writer = scratch.open();
+    let card = candidate("005930", "A", 812_000);
+    let verdict = |codes: &str, at_ns: i64| day_records::CandidateGate {
+        session: card.session.clone(),
+        market: card.market.clone(),
+        symbol: card.symbol.clone(),
+        strategy: card.strategy.clone(),
+        gate: day_records::GateVerdict {
+            verdict: if codes == "PASS" { "PASS" } else { "REFUSED" }.to_string(),
+            codes: codes.to_string(),
+            detail_json: format!(r#"{{"outcome": "x", "at": {at_ns}}}"#),
+            at_ns,
+        },
+    };
+    let written = writer
+        .write_transaction(|tx| {
+            day_records::write_candidate_day(tx, &card, MORNING_NS)?;
+            Ok((
+                day_records::write_candidate_gate(tx, &verdict("GATE_3;SAFETY_DENY", MORNING_NS))?,
+                day_records::write_candidate_gate(
+                    tx,
+                    &verdict("GATE_3;SAFETY_DENY", MORNING_NS + 15),
+                )?,
+                day_records::write_candidate_gate(tx, &verdict("PASS", NOON_NS))?,
+                day_records::write_candidate_gate(
+                    tx,
+                    &day_records::CandidateGate {
+                        symbol: "000660".to_string(),
+                        ..verdict("PASS", NOON_NS)
+                    },
+                )?,
+            ))
+        })
+        .expect("written");
+    assert_eq!(
+        written,
+        (
+            Some(Written::Inserted),
+            Some(Written::Unchanged),
+            Some(Written::Updated),
+            None
+        )
+    );
+    let refused = writer
+        .write_transaction(|tx| {
+            day_records::write_candidate_gate(
+                tx,
+                &day_records::CandidateGate {
+                    gate: day_records::GateVerdict {
+                        verdict: "MAYBE".to_string(),
+                        ..verdict("PASS", NOON_NS).gate
+                    },
+                    ..verdict("PASS", NOON_NS)
+                },
+            )
+        })
+        .expect_err("an unknown verdict");
+    assert_eq!(invalid_field(refused), "candidate_day.gate_verdict");
+
+    let names = |at_ns: i64, code: &str| day_records::GateName {
+        session: "2026-10-26".to_string(),
+        market: "KR".to_string(),
+        symbol: "000157".to_string(),
+        kind: "UNIVERSE_EXCLUDED".to_string(),
+        code: code.to_string(),
+        detail: Some(format!("{code}: turnover below the floor")),
+        strategy: Some("S04".to_string()),
+        at_ns,
+    };
+    let written = writer
+        .write_transaction(|tx| {
+            Ok((
+                day_records::write_gate_name(tx, &names(MORNING_NS, "BELOW_LIQUIDITY"))?,
+                day_records::write_gate_name(tx, &names(MORNING_NS + 9, "BELOW_LIQUIDITY"))?,
+                day_records::write_gate_name(tx, &names(NOON_NS, "DESIGNATED"))?,
+            ))
+        })
+        .expect("names");
+    assert_eq!(
+        written,
+        (Written::Inserted, Written::Unchanged, Written::Updated)
+    );
+    drop(writer);
+
+    let writer = scratch.open();
+    let stored = writer
+        .read(|conn| day_records::candidate_days(conn, "2026-10-26", "KR"))
+        .expect("rows");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].updated_ns, MORNING_NS, "the card did not move");
+    let gate = stored[0].gate.clone().expect("a verdict");
+    assert_eq!((gate.codes.as_str(), gate.at_ns), ("PASS", NOON_NS));
+    let read = writer
+        .read(|conn| day_records::gate_names(conn, MORNING_NS))
+        .expect("names");
+    assert_eq!(read, vec![names(NOON_NS, "DESIGNATED")]);
+}
+
+/// FIX-1025 E10: an alert instant is written once per (kind, subject, instant); a census is its
+/// session's one row, rewritten when it moves; both go at the prune past the alert window.
+#[test]
+fn an_alert_instant_is_written_once_and_a_census_is_one_row() {
+    let scratch = Scratch::new("alert");
+    let mut writer = scratch.open();
+    let armed = day_records::AlertEvent {
+        market: "KR".to_string(),
+        kind: "CANDIDATE_ARMED".to_string(),
+        subject: "cand-1".to_string(),
+        symbol: Some("005930".to_string()),
+        session: "2026-10-26".to_string(),
+        at_ns: MORNING_NS,
+        code: "S04".to_string(),
+        detail_json: "{}".to_string(),
+    };
+    let census = |at_ns: i64, judged: u32| day_records::AlertEvent {
+        market: "KR".to_string(),
+        kind: "JUNK_HEALTH".to_string(),
+        subject: "KR:2026-10-26".to_string(),
+        symbol: None,
+        session: "2026-10-26".to_string(),
+        at_ns,
+        code: "OK".to_string(),
+        detail_json: format!(r#"{{"judged": {judged}}}"#),
+    };
+    let written = writer
+        .write_transaction(|tx| {
+            Ok((
+                day_records::write_alert_event(tx, &armed)?,
+                day_records::write_alert_event(tx, &armed)?,
+                day_records::write_alert_event(tx, &census(MORNING_NS, 10))?,
+                day_records::write_alert_event(tx, &census(MORNING_NS + 5, 10))?,
+                day_records::write_alert_event(tx, &census(NOON_NS, 12))?,
+            ))
+        })
+        .expect("written");
+    assert_eq!(
+        written,
+        (
+            Written::Inserted,
+            Written::Unchanged,
+            Written::Inserted,
+            Written::Unchanged,
+            Written::Updated
+        )
+    );
+    drop(writer);
+    let mut writer = scratch.open();
+    let read = writer
+        .read(|conn| day_records::alert_events(conn, "KR", 0))
+        .expect("rows");
+    assert_eq!(read, vec![armed.clone(), census(NOON_NS, 12)]);
+    let pruned = writer
+        .write_transaction(|tx| day_records::prune_before(tx, MORNING_NS + 1))
+        .expect("pruned");
+    assert_eq!(pruned, (1, 0));
+    let read = writer
+        .read(|conn| day_records::alert_events(conn, "KR", 0))
+        .expect("rows");
+    assert_eq!(read, vec![census(NOON_NS, 12)]);
+}
