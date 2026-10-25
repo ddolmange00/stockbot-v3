@@ -428,6 +428,10 @@ struct State {
     channel: TossChannel,
     open_at: Option<i64>,
     closed_at: Option<i64>,
+    /// The newest whole `OPEN` list, every order a row (C1).
+    open_list: Option<Stamped<Vec<TossOrderRow>>>,
+    /// The orders of the newest `OPEN` answer that are no row, and when it came (C1).
+    open_unstated: Option<Stamped<Vec<String>>>,
     /// Why the service cannot send (boot failed); `None` while it can.
     broken: Option<String>,
     /// The venue asked for the `OPEN` conditional list.
@@ -712,7 +716,13 @@ impl TossBrokerIo for TossService {
     }
 
     fn request_orders(&mut self, status: TossListStatus) {
-        lock(&self.shared).lists.push_back(status);
+        // One queued read per list: the periodic `OPEN` ask never piles up behind a slow
+        // worker (C1).
+        let mut state = lock(&self.shared);
+        if !state.lists.contains(&status) {
+            state.lists.push_back(status);
+        }
+        drop(state);
         self.shared.notify.notify_one();
     }
 
@@ -724,6 +734,14 @@ impl TossBrokerIo for TossService {
     fn lists_received_at(&self) -> Option<i64> {
         let state = lock(&self.shared);
         Some(state.open_at?.min(state.closed_at?))
+    }
+
+    fn open_orders(&self) -> Option<Stamped<Vec<TossOrderRow>>> {
+        lock(&self.shared).open_list.clone()
+    }
+
+    fn open_orders_unstated(&self) -> Option<Stamped<Vec<String>>> {
+        lock(&self.shared).open_unstated.clone()
     }
 
     fn channel(&self) -> TossChannel {
@@ -868,10 +886,19 @@ async fn refresh(shared: &Shared, client: &mut Client, account_seq: i64, market:
         lock(shared).token = Some(token);
     }
     let at = now_ns();
-    let power = client.buying_power(account_seq, &currency(market)).await;
+    // M3: both currencies' buying power — the account's own is its cash check's, the two
+    // together with the holdings the whole Toss account's evaluation — and Toss's USD/KRW.
+    let own = currency(market);
+    let other = match market {
+        MarketId::Kr => model::Currency::Usd,
+        MarketId::Us => model::Currency::Krw,
+    };
+    let power = client.buying_power(account_seq, &own).await;
+    let other_power = client.buying_power(account_seq, &other).await;
     let holdings = client.holdings(account_seq, None).await;
+    let fx = usd_krw(client).await;
     let mut state = lock(shared);
-    match power {
+    match &power {
         Ok(power) => {
             state.account.buying_power = Some(Stamped {
                 value: dec(&power.cash_buying_power),
@@ -882,16 +909,34 @@ async fn refresh(shared: &Shared, client: &mut Client, account_seq: i64, market:
         Err(error) if error.is_token_rejected() => state.account.auth_failed_at_ns = Some(at),
         Err(_) => {}
     }
+    if let Ok(rate) = fx {
+        state.account.usd_krw = Some(Stamped {
+            value: dec(&rate.mid_rate),
+            at_ns: at,
+        });
+    }
     if let Ok(holdings) = holdings {
-        // The holdings' market value in the account's currency, of the same answer (`krw` is 0
-        // without KRW holdings, `usd` null without USD ones — read as 0, the spec's "요약 금액은
-        // 0"): with the buying power, the broker evaluation a share cap is taken of.
+        // The holdings' market value per currency, of the same answer (`krw` is 0 without KRW
+        // holdings, `usd` null without USD ones — read as 0, the spec's "요약 금액은 0"): with
+        // both buying powers of the same round, the whole account's evaluation (M3).
         let amount = &holdings.market_value.amount;
-        let value = match market {
-            MarketId::Kr => dec(&amount.krw),
-            MarketId::Us => amount.usd.as_ref().map_or(TossDec::new(0, 0), dec),
-        };
-        state.account.holdings_value = Some(Stamped { value, at_ns: at });
+        let held_krw = dec(&amount.krw);
+        let held_usd = amount.usd.as_ref().map_or(TossDec::new(0, 0), dec);
+        if let (Ok(power), Ok(other_power)) = (&power, &other_power) {
+            let (cash_krw, cash_usd) = match market {
+                MarketId::Kr => (power, other_power),
+                MarketId::Us => (other_power, power),
+            };
+            state.account.evaluation = Some(Stamped {
+                value: super::TossEvaluation {
+                    cash_krw: dec(&cash_krw.cash_buying_power),
+                    cash_usd: dec(&cash_usd.cash_buying_power),
+                    held_krw,
+                    held_usd,
+                },
+                at_ns: at,
+            });
+        }
         state.account.holdings = Some(Stamped {
             value: holdings
                 .items
@@ -915,6 +960,24 @@ async fn refresh(shared: &Shared, client: &mut Client, account_seq: i64, market:
             at_ns: at,
         });
     }
+}
+
+/// Toss's USD/KRW (`GET /api/v1/exchange-rate?baseCurrency=USD&quoteCurrency=KRW`, MARKET_INFO
+/// group, no account header): its 매매기준율 `midRate` is the rate the share caps state USD at
+/// (M3) — the one the broker view's capital NAV reads (lead decision 1, 2026-10-18).
+async fn usd_krw(client: &mut Client) -> Result<model::ExchangeRateResponse, TossError> {
+    let op = stock_broker_toss::endpoint::Operation::GetExchangeRate;
+    client
+        .get_result(
+            op,
+            op.path_template(),
+            None,
+            &[
+                ("baseCurrency", "USD".to_string()),
+                ("quoteCurrency", "KRW".to_string()),
+            ],
+        )
+        .await
 }
 
 async fn read_list(shared: &Shared, client: &mut Client, account_seq: i64, status: TossListStatus) {
@@ -941,13 +1004,36 @@ async fn read_list(shared: &Shared, client: &mut Client, account_seq: i64, statu
     let Ok(orders) = read else {
         return;
     };
-    push_rows(
-        shared,
-        orders.iter().filter_map(|order| row(order, at, false)),
-    );
+    let rows: Vec<TossOrderRow> = orders
+        .iter()
+        .filter_map(|order| row(order, at, false))
+        .collect();
+    // C1: the `OPEN` list the duplicate check and the open-orders read stand on is kept only
+    // whole — an order this build cannot state as a row (a side, type or TIF code it does not
+    // know) could be any order, so the list is not kept and the read ages (new risk is then
+    // refused `BROKER_READ_STALE`, a sell is not).
+    let whole = rows.len() == orders.len();
+    let unstated: Vec<String> = orders
+        .iter()
+        .filter(|order| row(order, at, false).is_none())
+        .map(|order| order.order_id.clone())
+        .collect();
+    push_rows(shared, rows.iter().cloned());
     let mut state = lock(shared);
     match status {
-        TossListStatus::Open => state.open_at = Some(at),
+        TossListStatus::Open => {
+            state.open_at = Some(at);
+            state.open_unstated = Some(Stamped {
+                value: unstated,
+                at_ns: at,
+            });
+            if whole {
+                state.open_list = Some(Stamped {
+                    value: rows,
+                    at_ns: at,
+                });
+            }
+        }
         TossListStatus::Closed => state.closed_at = Some(at),
     }
 }

@@ -826,6 +826,72 @@ args = { detail = "text?" }
 name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
 
 [[reason]]
+code = "LIVE_CAP_FX_ABSENT"
+ko = "토스 달러 환율을 아직 받지 못해 실거래 신규 매수 상한을 셀 수 없음"
+detail = "한 토스 계좌의 원화·달러 평가를 합치거나 미국 상한을 달러로 셀 때 쓰는 증권사 환율(매매기준율) — 받기 전에는 신규 매수를 보내지 않고, 위험을 줄이는 주문에는 걸지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_CAP_FX_STALE"
+ko = "토스 달러 환율이 오래되어 실거래 신규 매수 상한을 셀 수 없음"
+detail = "현금 확인 주기 안의 증권사 환율로만 셈 — 옛 환율로 짐작하지 않고, 새 조회가 오기 전에는 신규 매수를 보내지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_ROWS_GAP_OPEN"
+ko = "주문 통보가 끊긴 사이 일한 주문의 증권사 기록을 아직 받지 못해 실거래 신규 매수를 보내지 않음"
+detail = "끊긴 동안 체결된 수량이 확인되지 않음 — 그 주문의 증권사 기록이 다시 확인되면 풀림, 위험을 줄이는 주문에는 걸지 않는다"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_CASH_UNPUBLISHED"
+ko = "집행 쪽이 토스 현금 관측을 받지 않아 실거래 신규 매수를 보내지 않음"
+detail = "러너가 가진 현금 사본이 낡음 — 다음 현금 관측이 받아들여지면 풀림, 위험을 줄이는 주문에는 걸지 않는다"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_ACCOUNT_UNSTATABLE"
+ko = "토스 계좌 답을 금액으로 셀 수 없어 실거래 신규 매수를 보내지 않음"
+detail = "주문 가능 현금이나 작업 중인 매수의 금액을 계좌 금액 단위로 셀 수 없음 — 위험을 줄이는 주문에는 걸지 않는다"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_NEW_RISK_TALLY_CLOSED"
+ko = "금액을 셀 수 없는 매수가 나가 오늘 실거래 신규 위험 합계를 닫음"
+detail = "그 매수의 금액이 계좌 금액 단위로 셀 수 없음 — 그날은 신규 매수를 보내지 않고, 위험을 줄이는 주문에는 걸지 않는다"
+kind = "refuse"
+severity = "warn"
+measure = ["ops_alert"]
+family = "refusal"
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(wk/6e-livex 8177b4a66 · 6074827b1) — 형제 VENUE_* · WOULD_SUBMIT_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
 code = "BACKUP_STOP_SOLD"
 ko = "증권사 쪽 예비 손절이 집행 장부 밖에서 팔았음"
 detail = "증권사에 걸어 둔 조건 주문이 체결됨 — 대사로 보유를 맞춘 뒤 운영자가 판단한다"

@@ -526,6 +526,16 @@ pub trait LiveBrokerOpener {
         let _ = declared;
         Ok(Arc::clone(approval))
     }
+
+    /// The group of live accounts that are one Toss account to their caps (M3, F25): the
+    /// client-id fingerprint of the credential `declared` (just opened) was opened with — the
+    /// key [`token_cache_split`] holds accounts of one credential to — so they share one
+    /// evaluation base and one daily new-risk tally. `None`: the opener states none, and the
+    /// account stands alone.
+    fn credential_group(&self, declared: &LiveVenueDecl) -> Option<String> {
+        let _ = declared;
+        None
+    }
 }
 
 /// The opener of a build or a deployment that may not open a live venue:
@@ -680,6 +690,12 @@ impl LiveBrokerOpener for TossLiveOpener {
             fingerprint.clone(),
         );
         Ok(Arc::new(bound))
+    }
+
+    fn credential_group(&self, declared: &LiveVenueDecl) -> Option<String> {
+        self.opened
+            .get(&declared.account_id)
+            .map(|(fingerprint, _)| fingerprint.clone())
     }
 }
 
@@ -1360,6 +1376,9 @@ pub fn open_live_venues(
 ) -> (Vec<TossLiveVenue>, Vec<LiveVenueStatus>) {
     let mut venues = Vec::new();
     let mut disabled = Vec::new();
+    // M3: the live accounts of one Toss credential share one daily new-risk tally — in this
+    // one process, which opens every declared live venue.
+    let mut shared: BTreeMap<String, crate::execution::live_caps::SharedNewRisk> = BTreeMap::new();
     for live in declared {
         let built = inputs(live)
             .map_err(|error| LiveOpenRefused::new(LIVE_VENUE_REFUSED, error.to_string()))
@@ -1378,6 +1397,10 @@ pub fn open_live_venues(
                         LiveOpenRefused::new(LIVE_VENUE_REFUSED, error.to_string())
                     })?;
                 }
+                let group = opener
+                    .credential_group(live)
+                    .unwrap_or_else(|| format!("account:{}", live.account_id));
+                venue.share_new_risk(shared.entry(group).or_default().clone());
                 Ok(venue)
             });
         match built {
