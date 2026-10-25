@@ -2800,6 +2800,16 @@ fn c3_stop_width_30_closes_at_scenario() {
 /// when the break is judged — the revision reads the break's D1 close instead.
 #[test]
 fn an_x_broken_before_entry_revises_to_the_next_support() {
+    let (pick, fixture, lake) = x_broken_setup();
+    let mut rig = Rig::new(&lake.0, fixture);
+    rig.boot(day(8, 55, 0));
+    x_broken_continues(pick, rig);
+}
+
+/// [`an_x_broken_before_entry_revises_to_the_next_support`]'s pair, fixture and lake: S03S 1.2.0's
+/// C2 T4 on `INSTRUMENT`, two fixture-day M1 bars closing 10,300, the third morning's support band
+/// 9,000–9,200 and the next session's D1 bar closing 9,400 under X.
+fn x_broken_setup() -> (Pick, Fixture, Temp) {
     let pick = Pick {
         version: "1.2.0",
         ..Pick::s03s(INSTRUMENT, "C2_EMA21_PULLBACK", Timing::LimitAtLine)
@@ -2830,8 +2840,104 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
             }
         }
     });
+    (pick, fixture, lake)
+}
+
+/// FIX-1025 B6 (store's review, lead 2026-10-25): S03S 1.2.0's scenario on the X-broken pair forms
+/// and triggers in one tick — the tick whose M1 bar gives the V2 factory its last price attaches it
+/// and rests its T4 limit, so no list preview ever graded it — and the
+/// card the planner judged that trigger on is in the day's records with the tick's own commit.
+#[test]
+fn a_scenario_formed_and_triggered_in_one_tick_records_its_card() {
+    let (pick, fixture, lake) = x_broken_setup();
     let mut rig = Rig::new(&lake.0, fixture);
     rig.boot(day(8, 55, 0));
+    let mut formed = None;
+    let mut placed = None;
+    for at in [
+        day(9, 0, 1),
+        day(9, 0, 2),
+        day(9, 1, 1),
+        day(9, 2, 1),
+        day(9, 3, 0),
+    ] {
+        let report = rig.tick(at);
+        let attached = rig
+            .runner()
+            .scan()
+            .candidates()
+            .get(&pick.candidate())
+            .is_some_and(|record| record.scenario().is_some());
+        if attached && formed.is_none() {
+            formed = Some(at);
+        }
+        if placed.is_none() && !admitted_all(&report).is_empty() {
+            placed = Some(at);
+        }
+    }
+    assert!(placed.is_some(), "the T4 limit rests\n{}", explain(&rig));
+    assert_eq!(
+        formed, placed,
+        "the scenario forms on the tick that triggers it\n{}",
+        explain(&rig)
+    );
+    let db = rig.db(packages::RUNTIME_DATABASE);
+    let recorded: i64 = db
+        .query_row(
+            "SELECT (SELECT count(*) FROM candidate_day WHERE symbol = ?1) + \
+             (SELECT count(*) FROM candidate_day_names, json_each(symbols_json) \
+              WHERE json_each.value = ?1)",
+            [INSTRUMENT],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(recorded >= 1, "the trigger's card is in the day's records");
+}
+
+/// Store's review (lead 2026-10-25): the X-broken pair's T4 limit rests in
+/// [`an_x_broken_before_entry_revises_to_the_next_support`] although its planner card grades C
+/// because [`Rig::boot`] admits A, B and C (`scan_path_grades`) — the fixture's policy, not a
+/// second grade rule. Under the default A·B policy the same ticks place nothing: the trigger's gate
+/// refuses the C card (`GATE_GRADE_NOT_ADMITTED`), or the grade floor parks the pair first — the
+/// one set every path reads (`plan::EntryGrades`).
+#[test]
+fn the_x_broken_pairs_grade_c_card_places_nothing_under_the_default_policy() {
+    let (_, fixture, lake) = x_broken_setup();
+    let mut rig = Rig::new(&lake.0, fixture);
+    rig.boot(day(8, 55, 0));
+    rig.runner().set_resting_policy(RestingPolicy::default());
+    let mut placed = Vec::new();
+    let mut parked = false;
+    for at in [
+        day(9, 0, 1),
+        day(9, 0, 2),
+        day(9, 1, 1),
+        day(9, 2, 1),
+        day(9, 3, 0),
+    ] {
+        let report = rig.tick(at);
+        parked |= report.grade_parked > 0;
+        placed.extend(admitted_all(&report));
+    }
+    assert!(placed.is_empty(), "{placed:?}\n{}", explain(&rig));
+    let refused: Vec<&String> = rig
+        .no_trades
+        .iter()
+        .filter(|row| row.contains("GATE_GRADE_NOT_ADMITTED"))
+        .collect();
+    assert!(
+        parked || !refused.is_empty(),
+        "refused by grade or parked by it\n{}",
+        explain(&rig)
+    );
+    assert!(
+        refused.iter().all(|row| row.contains("grade C")),
+        "the card is a C: {refused:?}"
+    );
+}
+
+/// [`an_x_broken_before_entry_revises_to_the_next_support`] from the booted rig on.
+fn x_broken_continues(pick: Pick, mut rig: Rig) {
     // FIX-1025 D2: no pair waits for broker truth, so the pair's T4 limit rests at `E` on the
     // 09:02:01 tick (before D2 it waited there for truth); the close below ends the unfilled DAY
     // order and the pair waits again — the break meets it before any entry.
