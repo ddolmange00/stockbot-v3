@@ -1,11 +1,13 @@
-//! One runner tick in one `runtime.sqlite` transaction, and the seal that
-//! closes a run's decision tape (Shadow runner wave 2: `WAVE2_CONTRACT` §0 step
-//! 7, §1, §2, §3; the tables are `stock-domain/migrations/lifecycle.sql`).
+//! One runner tick in one `runtime.sqlite` transaction (Shadow runner wave 2:
+//! `WAVE2_CONTRACT` §0 step 7, §1, §3; the tables are
+//! `stock-domain/migrations/lifecycle.sql` and `runner_cursor.sql`). Generation
+//! 29 keeps no decision tape, journal or No-Trade ledger (`plan/FIX-1025.md`
+//! B3, B4, D11): a plan is admitted by its intent id and idempotency key.
 //!
 //! **A tick is judged before it is written.** Every refusal — a plan that forms
 //! no order, a reserve precondition that fails against the batch, a cancel of
 //! an order that is not working, a row whose compare-and-swap version the
-//! stored row contradicts, a link that runs backwards — is found by a read-only
+//! stored row contradicts, a cursor that runs backwards — is found by a read-only
 //! pass and returned as [`HostError::Contract`] with nothing written and the
 //! writer untouched. Only a failure *inside* the transaction reaches the
 //! durable layer, and that is a defect the host fences on like every other
@@ -13,13 +15,13 @@
 //!
 //! **A retried tick is recognised, not re-applied.** After a crash that
 //! committed, a runner may hand in rows it already wrote: an intent already
-//! registered, a no-trade record, a run, a tape link, an allocation. Each is
+//! registered, a hold, an allocation. Each is
 //! compared with the stored row byte for byte and skipped when identical; one
 //! that reuses an identity for different content is refused. The tick as a
 //! whole is recognised too: the last tick that wrote something leaves its
 //! number, digest and receipt in `idempotency_keys`, so the same tick handed
-//! in again after its commit writes nothing at all — not a second journal
-//! entry, not a second cancel — and returns its receipt. Nothing here uses
+//! in again after its commit writes nothing at all — not a second cancel — and
+//! returns its receipt. Nothing here uses
 //! `INSERT OR IGNORE` (a `BEFORE INSERT` trigger aborts even that) or
 //! `INSERT OR REPLACE` (it resolves a conflict by deleting the row, which the
 //! table's delete trigger refuses).
@@ -35,11 +37,6 @@ use stock_domain::package::PositionPin;
 use stock_domain::sqlite::ipc;
 use stock_ipc::Frame;
 use stock_position::Side;
-use stock_runtime::error::TapeError;
-use stock_runtime::event::EventId;
-use stock_runtime::tape::{
-    CapitalOpening, DecisionTape, StepItem, StepKind, TapeLink, TerminalAccounting,
-};
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, FIRST_EPOCH};
 
 use super::chain::{cancel_attempts, refused_cancels, validate_cancel};
@@ -48,8 +45,8 @@ use super::{DurableExecution, Link, MAX_UNACKED, record, stage};
 use crate::composition::scan::FamilyFact;
 use crate::execution::{
     self as chain, Admission, AllocationCommit, CancelRequest, CandidateCommit, Consumed,
-    CrashPoint, HumanResolution, HumanResolutionKind, IntentHandoff, JudgeEntityKind,
-    JudgeViewSubject, PositionCommit, RunLink, RunOpening, TickCommit, TickReceipt,
+    CrashPoint, DayRecords, HumanResolution, HumanResolutionKind, IntentHandoff, JudgeEntityKind,
+    JudgeViewSubject, PositionCommit, TickCommit, TickReceipt,
 };
 use crate::service::{HostError, Result, Time, Wire};
 
@@ -213,17 +210,11 @@ struct Writes<'a> {
     receipt: TickReceipt,
     /// The new high-water mark, and whether the row already exists.
     issued: Option<(i64, bool)>,
+    /// The execution cursor to store, and whether its row already exists.
+    cursor: Option<(i64, bool)>,
     candidates: Vec<(&'a CandidateCommit, String, Option<u64>)>,
     families: Vec<(&'a FamilyFact, String)>,
-    no_trades: Vec<(&'a stock_runtime::no_trade::NoTradeRecord, String)>,
     allocations: Vec<(&'a AllocationCommit, String)>,
-    runs: Vec<&'a RunOpening>,
-    /// New links, run by run in `OrderingKey` order, so a parent or an
-    /// `after` is inserted before the link that names it.
-    links: Vec<(&'a RunLink, String, String)>,
-    /// The tape of every run this tick adds links to, as it stands after the
-    /// tick; it replaces the committed-tape cache once the tick commits.
-    tapes: BTreeMap<String, DecisionTape>,
     positions: Vec<(&'a PositionCommit, String, String, Option<u64>)>,
     admit: Vec<&'a IntentHandoff>,
     /// Cancels to send, each with the attempt number it goes out as.
@@ -235,17 +226,17 @@ struct Writes<'a> {
     human_waits: Vec<(&'a crate::execution::HumanWait, String)>,
     /// Entities whose `judge_view` rows the tick replaces, each with its rows encoded.
     judge_view: Vec<(&'a JudgeViewSubject, Vec<judge_view::Encoded<'a>>)>,
+    /// The day's records the tick states (generation 29, FIX-1025 B6); `None` for none.
+    day: Option<&'a DayRecords>,
 }
 
 impl Writes<'_> {
     fn is_empty(&self) -> bool {
         self.issued.is_none()
+            && self.cursor.is_none()
             && self.candidates.is_empty()
             && self.families.is_empty()
-            && self.no_trades.is_empty()
             && self.allocations.is_empty()
-            && self.runs.is_empty()
-            && self.links.is_empty()
             && self.positions.is_empty()
             && self.admit.is_empty()
             && self.cancels.is_empty()
@@ -253,6 +244,7 @@ impl Writes<'_> {
             && self.human.is_empty()
             && self.human_waits.is_empty()
             && self.judge_view.is_empty()
+            && self.day.is_none()
     }
 }
 
@@ -298,8 +290,8 @@ impl DurableExecution {
     ///
     /// The read-only pass is cumulative — the second BUY of an account is
     /// judged against the cash the first reserves, a second SELL of an
-    /// instrument against the order the first opens, a link against the tape
-    /// the links before it make — so a tick that passes it commits whole.
+    /// instrument against the order the first opens — so a tick that passes it
+    /// commits whole.
     /// `CrashPoint::BeforeCommit` (or a reserve crash point) rolls the whole
     /// tick back; `CrashPoint::AfterCommit` keeps it and returns `Err`.
     ///
@@ -316,22 +308,6 @@ impl DurableExecution {
     ) -> Result<TickReceipt> {
         if let Some(receipt) = self.replayed_tick(tick, mode, account_modes)? {
             return Ok(receipt);
-        }
-        if let Some(checkpoint) = &tick.truth_checkpoint {
-            if tick.journal.is_empty() {
-                return Err(HostError::Contract(
-                    "truth checkpoint requires its tick journal anchor",
-                ));
-            }
-            self.writer.read(|conn| {
-                // Contract refusals are returned outside the writer's transaction.
-                Ok(super::truth_checkpoint::judge(
-                    conn,
-                    checkpoint,
-                    tick.tick_seq,
-                    now.unix_ns,
-                ))
-            })??;
         }
         let digest = tick_digest(tick, mode, account_modes)?;
         let mut handoffs = Vec::with_capacity(tick.plans.len());
@@ -364,9 +340,9 @@ impl DurableExecution {
                 .map_err(|_| HostError::Contract("execution mode may not submit to a broker"))?;
             handoffs.push(handoff);
         }
-        let mut writes = self
+        let writes = self
             .writer
-            .read(|conn| judge(conn, tick, &handoffs, now.unix_ns, &self.tapes))?
+            .read(|conn| judge(conn, tick, &handoffs, now.unix_ns))?
             .map_err(HostError::Contract)?;
         let frames = writes.admit.len() + writes.cancels.len();
         // Each frame's link (§9-5): a declared live account's intents and
@@ -409,7 +385,7 @@ impl DurableExecution {
             ..writes.receipt.clone()
         };
         // Nothing to write: nothing to recognise on a retry either.
-        if writes.is_empty() && tick.journal.is_empty() {
+        if writes.is_empty() {
             return Ok(receipt);
         }
         let mut staged = self.session.clone();
@@ -456,12 +432,9 @@ impl DurableExecution {
         let live_id = staged_live
             .as_ref()
             .map(|session| session.session_id().to_owned());
-        let tapes = std::mem::take(&mut writes.tapes);
         let receipt = self.writer.write_transaction(|tx| {
-            let receipt = TickReceipt {
-                journal_seqs: write_lifecycle(tx, tick, &writes, now.unix_ns)?,
-                ..receipt.clone()
-            };
+            write_lifecycle(tx, &writes, now.unix_ns)?;
+            let receipt = receipt.clone();
             let mut offsets: BTreeMap<&str, u64> = BTreeMap::new();
             for handoff in &writes.admit {
                 let offset = offsets.entry(handoff.order.account_id()).or_insert(0);
@@ -529,143 +502,17 @@ impl DurableExecution {
         if staged_live.is_some() {
             self.live = staged_live;
         }
-        self.tapes.extend(tapes);
-        // OPS-15: what this commit decided, counted only now it is durable.
+        // OPS-15: what this commit decided, counted only now it is durable (a refusal to
+        // trade is no committed row since generation 29).
         self.tally.note_committed(
             writes.admit.iter().map(|handoff| &handoff.plan),
-            tick.no_trades.len(),
+            0,
             writes.admit.iter().map(|handoff| handoff.order.intent_id()),
             now.monotonic_ns,
         );
         chain::crash(fault, CrashPoint::AfterCommit)?;
         Ok(receipt)
     }
-
-    /// Closes the decision tape of `run_id` (`IMP-70` §10) and returns its
-    /// `(causal_hash, accounting_hash)` — the two digests a `ReproCapsule`
-    /// carries.
-    ///
-    /// The run's stored log is replayed into its tape in `OrderingKey` order
-    /// (`DecisionTape::from_links`, the proof every link already passed when
-    /// its tick was judged), and the tape is sealed against `opening` with the
-    /// run account's terminal accounting read from `execution_accounts`, which
-    /// proves `IMP-40` §8 conservation (`DecisionTape::seal`). The account row
-    /// keeps the identity
-    /// `opening = cash + reserved + deployed + open_fee_basis − realized_pnl`,
-    /// so the accounting is
-    ///
-    /// ```text
-    /// cash = cash_raw  reserved = reserved_raw  deployed = deployed_raw  unsettled = 0
-    /// fees = open_fee_basis_raw  realized_pnl = −realized_pnl_raw
-    /// ```
-    ///
-    /// and `opening` must be the account's immutable opening with its declared
-    /// flows. A log that does not replay, and an opening the books do not
-    /// balance against, are refused with nothing written; a sealed run is final.
-    pub fn seal_run(
-        &mut self,
-        run_id: &str,
-        opening: &CapitalOpening,
-        now: Time,
-    ) -> Result<(String, String)> {
-        self.runtime_seam()?;
-        let found: Option<(String, bool)> = self.writer.read(|conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT account_id, EXISTS(SELECT 1 FROM decision_tape_seal s WHERE s.run_id=r.run_id) \
-                     FROM decision_run r WHERE run_id=?1",
-                    [run_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?)
-        })?;
-        let Some((account, sealed)) = found else {
-            return Err(HostError::Contract("no such decision run"));
-        };
-        if sealed {
-            return Err(HostError::Contract("the decision run is already sealed"));
-        }
-        let links = self.writer.read(|conn| run_links(conn, run_id))?;
-        let tape_error = |error: TapeError| {
-            HostError::Composition(format!("decision tape of {run_id}: {error}"))
-        };
-        let mut tape = DecisionTape::from_links(links).map_err(tape_error)?;
-        let books: Option<(u8, i64, i64, i64, i64, i64)> = self.writer.read(|conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT scale,cash_raw,reserved_raw,deployed_raw,open_fee_basis_raw,realized_pnl_raw \
-                     FROM execution_accounts WHERE account_id=?1",
-                    [&account],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
-                )
-                .optional()?)
-        })?;
-        let Some((scale, cash, reserved, deployed, fee_basis, pnl)) = books else {
-            return Err(HostError::Contract("the run's account has no capital row"));
-        };
-        let terminal = TerminalAccounting::new(
-            i128::from(cash),
-            i128::from(reserved),
-            i128::from(deployed),
-            0,
-            i128::from(fee_basis),
-            -i128::from(pnl),
-            scale,
-        )
-        .map_err(tape_error)?;
-        tape.seal(terminal, opening).map_err(tape_error)?;
-        let causal_hash = tape.causal_hash();
-        let accounting_hash = terminal.accounting_hash();
-        self.writer.write_transaction(|tx| {
-            tx.execute(
-                "INSERT INTO decision_tape_seal \
-                 (run_id, causal_hash, accounting_hash, sealed_at_ns, opening_json, terminal_json) \
-                 VALUES (?1,?2,?3,?4,?5,?6)",
-                params![
-                    run_id,
-                    causal_hash,
-                    accounting_hash,
-                    now.unix_ns,
-                    text(opening)?,
-                    text(&terminal)?
-                ],
-            )?;
-            Ok(())
-        })?;
-        // A sealed run takes no link: its tape leaves the cache of open runs.
-        self.tapes.remove(run_id);
-        Ok((causal_hash, accounting_hash))
-    }
-}
-
-/// Every link of one run, as stored, in `OrderingKey` order — the order the
-/// links were issued in, and the order `DecisionTape::from_links` replays.
-fn run_links(conn: &Connection, run_id: &str) -> std::result::Result<Vec<TapeLink>, DomainError> {
-    let mut stmt = conn.prepare(
-        "SELECT link_id, parent_link_id, after_link_id, item_json, market_fact_ids_json \
-         FROM decision_tape_link WHERE run_id=?1 \
-         ORDER BY engine_delivery_seq, priority_class, source_seq, stable_id",
-    )?;
-    stmt.query_map([run_id], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, Option<String>>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, String>(4)?,
-        ))
-    })?
-    .map(|row| {
-        let (link_id, parent, after, item, facts) = row?;
-        Ok(TapeLink {
-            link_id,
-            parent,
-            after,
-            market_fact_ids: chain::decode::<Vec<EventId>>(&facts)?,
-            item: chain::decode::<StepItem>(&item)?,
-        })
-    })
-    .collect()
 }
 
 /// The read-only pass of [`DurableExecution::commit_tick`].
@@ -674,22 +521,20 @@ fn judge<'a>(
     tick: &'a TickCommit,
     handoffs: &'a [IntentHandoff],
     now: i64,
-    tapes: &BTreeMap<String, DecisionTape>,
 ) -> Verdict<Writes<'a>> {
     for len in [
-        tick.journal.len(),
         tick.candidates.len(),
         tick.families.len(),
-        tick.no_trades.len(),
         tick.allocations.len(),
-        tick.runs.len(),
-        tick.links.len(),
         tick.positions.len(),
         tick.plans.len(),
         tick.cancels.len(),
         tick.human.len(),
         tick.human_waits.len(),
         tick.judge_view.len(),
+        tick.day.candidates.len(),
+        tick.day.dropped.len(),
+        tick.day.names.len(),
     ] {
         if len > MAX_TICK_ROWS {
             refuse!("a tick exceeds its bounded batch");
@@ -712,15 +557,35 @@ fn judge<'a>(
     }
     writes.receipt.issued_seq = tick.issued_seq;
 
+    // The execution cursor (`runner_cursor`): stored when it moved, refused when it went back.
+    if let Some(cursor) = tick.execution_cursor {
+        let Ok(cursor) = i64::try_from(cursor) else {
+            refuse!("the execution cursor exceeds the storable range");
+        };
+        let stored: Option<i64> = conn
+            .query_row(
+                "SELECT execution_cursor FROM runner_cursor WHERE id=1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match stored {
+            Some(stored) if cursor < stored => refuse!("the execution cursor may not rewind"),
+            Some(stored) if cursor == stored => {}
+            Some(_) => writes.cursor = Some((cursor, true)),
+            None => writes.cursor = Some((cursor, false)),
+        }
+    }
+
     judged!(judge_candidates(conn, tick, &mut writes));
     judged!(judge_families(conn, tick, &mut writes));
-    judged!(judge_no_trades(conn, tick, &mut writes));
     judged!(judge_holds(conn, tick, &mut writes));
     judged!(judge_allocations(conn, tick, &mut writes));
-    let opened = judged!(judge_runs(conn, tick, &mut writes));
-    judged!(judge_links(conn, tick, floor, &opened, tapes, &mut writes));
     judged!(judge_positions(conn, tick, &mut writes));
     judged!(judge_judge_view(conn, tick, &mut writes));
+    // The day's records (FIX-1025 B6): the store checks each row's shape as it writes it, and
+    // writes nothing for a row it already holds (`stock_domain::sqlite::day_records`).
+    writes.day = (!tick.day.is_empty()).then_some(&tick.day);
     judged!(judge_orders(conn, tick, handoffs, now, &mut writes));
     judged!(judge_human(conn, tick, &mut writes));
     judged!(judge_human_waits(conn, tick, &mut writes));
@@ -1173,40 +1038,6 @@ fn judge_families<'a>(
     Ok(Ok(()))
 }
 
-fn judge_no_trades<'a>(
-    conn: &Connection,
-    tick: &'a TickCommit,
-    writes: &mut Writes<'a>,
-) -> Verdict<()> {
-    let mut seen = BTreeSet::new();
-    for record in &tick.no_trades {
-        if !seen.insert((record.candidate_id().as_str(), record.decided_at_ns())) {
-            refuse!("a no-trade record appears twice in one tick");
-        }
-        // STRATEGY.md §11: the label is generated later and separately.
-        if record.decided_at_ns() < 0 {
-            refuse!("a no-trade decision instant may not be negative");
-        }
-        if record.forward_outcome().is_some() {
-            refuse!("a no-trade record is written before its forward outcome exists");
-        }
-        let json = text(record)?;
-        let stored: Option<String> = conn
-            .query_row(
-                "SELECT record_json FROM no_trade_record WHERE candidate_id=?1 AND decided_at_ns=?2",
-                params![record.candidate_id().as_str(), record.decided_at_ns()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match stored {
-            Some(stored) if stored == json => continue,
-            Some(_) => refuse!("a no-trade record conflicts with the one on record"),
-            None => writes.no_trades.push((record, json)),
-        }
-    }
-    Ok(Ok(()))
-}
-
 /// The tick's management holds: each new, or byte for byte the row on record
 /// (a retried tick); one key twice, or a key on record with other content, is
 /// refused.
@@ -1311,176 +1142,6 @@ fn judge_allocations<'a>(
     Ok(Ok(()))
 }
 
-/// Runs opened by this tick (new or re-stated), for the links that follow.
-fn judge_runs<'a>(
-    conn: &Connection,
-    tick: &'a TickCommit,
-    writes: &mut Writes<'a>,
-) -> Verdict<BTreeSet<&'a str>> {
-    let mut opened = BTreeSet::new();
-    for run in &tick.runs {
-        if run.run_id.trim().is_empty()
-            || run.account_id.trim().is_empty()
-            || run.release_identity.trim().is_empty()
-        {
-            refuse!("a run needs an id, an account and a release identity");
-        }
-        if !opened.insert(run.run_id.as_str()) {
-            refuse!("a run is opened twice in one tick");
-        }
-        let stored: Option<(String, String, String)> = conn
-            .query_row(
-                "SELECT account_id, replay_mode, release_identity FROM decision_run WHERE run_id=?1",
-                [&run.run_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        match stored {
-            Some((account, mode, release))
-                if account == run.account_id
-                    && mode == run.replay_mode.code()
-                    && release == run.release_identity => {}
-            Some(_) => refuse!("a run id already names another run"),
-            None => writes.runs.push(run),
-        }
-    }
-    Ok(Ok(opened))
-}
-
-/// The sentence a link the tape refuses is returned with — the kernel's
-/// verdict named, not re-derived. A refusal this list does not name is the
-/// path proof's (`DecisionStep::new`: a path that skips a required link, such
-/// as a fill whose parent is not an order).
-fn link_refusal(error: &TapeError) -> &'static str {
-    match error {
-        TapeError::Sealed => "a sealed run takes no more links",
-        TapeError::DuplicateLinkId(_) => "a tape link appears twice in one tick",
-        TapeError::OrderingRegression { previous, pushed } if previous == pushed => {
-            "two tape links at one causal position of a run"
-        }
-        TapeError::OrderingRegression { .. } => {
-            "a tape link does not come after the last link of its run"
-        }
-        TapeError::UnknownParent { .. } => "a tape link names a parent its run never recorded",
-        TapeError::LinkKindOrder { .. } => {
-            "a tape link must come after its parent in StepKind order"
-        }
-        TapeError::UnknownAfter { .. } => "a tape link follows a link its run never recorded",
-        TapeError::InvalidField { field, .. } if field == "tape_link.link_id" => {
-            "a tape link id must be <KIND_CODE>:<item id> of its own item"
-        }
-        TapeError::InvalidField { field, .. } if field == "tape_link.market_fact_ids" => {
-            "a root tape link names no market fact"
-        }
-        TapeError::InvalidField { field, .. } if field == "tape_link.after" => {
-            "a tape link follows one of its own ancestors"
-        }
-        _ => "a tape link's path is not a decision step",
-    }
-}
-
-/// Tape links. Each is checked against the run it names and the one sequence
-/// (`WAVE2_CONTRACT` §1: a new link's number was issued by this tick), and a
-/// link already stored byte for byte is a retry. The new links are then
-/// recorded by the kernel itself: pushed onto the run's committed tape in
-/// `OrderingKey` order — the order its stored log replays in, whatever order
-/// the tick listed them in — so every rule `DecisionTape::push_link` holds is
-/// its own verdict here, not a restatement of it. The committed tape comes
-/// from the cache of open runs, or is replayed from `decision_tape_link`
-/// (`DecisionTape::from_links`) the first time a process touches the run; a
-/// stored log that does not replay is a storage defect.
-fn judge_links<'a>(
-    conn: &Connection,
-    tick: &'a TickCommit,
-    floor: u64,
-    opened: &BTreeSet<&'a str>,
-    tapes: &BTreeMap<String, DecisionTape>,
-    writes: &mut Writes<'a>,
-) -> Verdict<()> {
-    let mut fresh: BTreeMap<&'a str, Vec<&'a RunLink>> = BTreeMap::new();
-    for entry in &tick.links {
-        let run = entry.run_id.as_str();
-        let link = &entry.link;
-        let known = opened.contains(run)
-            || conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM decision_run WHERE run_id=?1)",
-                [run],
-                |r| r.get::<_, bool>(0),
-            )?;
-        if !known {
-            refuse!("a tape link names a run that was never opened");
-        }
-        let sealed: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM decision_tape_seal WHERE run_id=?1)",
-            [run],
-            |r| r.get(0),
-        )?;
-        if sealed {
-            refuse!("a sealed run takes no more links");
-        }
-        let ordering = link.item.ordering();
-        if ordering.priority_class > 5
-            || i64::try_from(ordering.engine_delivery_seq).is_err()
-            || i64::try_from(ordering.source_seq).is_err()
-        {
-            refuse!("a tape link's ordering key is outside its storable range");
-        }
-        let stored: Option<(Option<String>, Option<String>, String, String)> = conn
-            .query_row(
-                "SELECT parent_link_id, after_link_id, item_json, market_fact_ids_json \
-                 FROM decision_tape_link WHERE run_id=?1 AND link_id=?2",
-                params![run, link.link_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        if let Some((parent, after, item, facts)) = stored {
-            if parent == link.parent
-                && after == link.after
-                && item == text(&link.item)?
-                && facts == text(&link.market_fact_ids)?
-            {
-                writes.receipt.links_already_recorded += 1;
-                continue;
-            }
-            refuse!("a tape link id already records another link");
-        }
-        if ordering.engine_delivery_seq <= floor || ordering.engine_delivery_seq > tick.issued_seq {
-            refuse!("a tape link carries a sequence number this tick did not issue");
-        }
-        fresh.entry(run).or_default().push(entry);
-    }
-    for (run, mut new) in fresh {
-        new.sort_by(|left, right| {
-            left.link
-                .item
-                .ordering()
-                .cmp(right.link.item.ordering())
-                .then_with(|| left.link.link_id.cmp(&right.link.link_id))
-        });
-        let mut tape = match tapes.get(run) {
-            Some(tape) => tape.clone(),
-            None => DecisionTape::from_links(run_links(conn, run)?).map_err(|error| {
-                chain::invalid(format!(
-                    "the stored decision tape of {run} does not replay: {error}"
-                ))
-            })?,
-        };
-        for entry in new {
-            if let Err(error) = tape.push_link(entry.link.clone()) {
-                refuse!(link_refusal(&error));
-            }
-            writes.links.push((
-                entry,
-                text(&entry.link.item)?,
-                text(&entry.link.market_fact_ids)?,
-            ));
-        }
-        writes.tapes.insert(run.to_owned(), tape);
-    }
-    writes.receipt.links_written = writes.links.len();
-    Ok(Ok(()))
-}
-
 fn judge_positions<'a>(
     conn: &Connection,
     tick: &'a TickCommit,
@@ -1554,44 +1215,8 @@ fn judge_positions<'a>(
     Ok(Ok(()))
 }
 
-/// Whether the decision tape shows `order`: an `ORDER_INTENT` link whose item
-/// id is the intent id, in a run of the order's account — new in this tick or
-/// already recorded in a run that is still open.
-fn paired(
-    conn: &Connection,
-    tick: &TickCommit,
-    order: &stock_execution::OrderIntent,
-) -> std::result::Result<bool, DomainError> {
-    let link_id = TapeLink::link_id_for(StepKind::OrderIntent, order.intent_id());
-    for entry in &tick.links {
-        if entry.link.link_id != link_id || entry.link.item.kind() != StepKind::OrderIntent {
-            continue;
-        }
-        let account = match tick.runs.iter().find(|run| run.run_id == entry.run_id) {
-            Some(run) => Some(run.account_id.clone()),
-            None => conn
-                .query_row(
-                    "SELECT account_id FROM decision_run WHERE run_id=?1",
-                    [&entry.run_id],
-                    |r| r.get::<_, String>(0),
-                )
-                .optional()?,
-        };
-        if account.as_deref() == Some(order.account_id()) {
-            return Ok(true);
-        }
-    }
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM decision_run r JOIN decision_tape_link l \
-         ON l.run_id=r.run_id AND l.link_id=?2 WHERE r.account_id=?1 \
-         AND NOT EXISTS(SELECT 1 FROM decision_tape_seal s WHERE s.run_id=r.run_id))",
-        params![order.account_id(), link_id],
-        |r| r.get(0),
-    )?)
-}
-
-/// Plans and cancels. A plan must be paired with its `ORDER_INTENT` link and
-/// pass the reserve preconditions against the batch so far. A cancel names an
+/// Plans and cancels. A plan must pass the reserve preconditions against the
+/// batch so far (its intent id and idempotency key: `chain::admission`). A cancel names an
 /// order working at the venue with no cancel attempt in flight: its attempt
 /// number is one past the attempts already sent, and a new attempt is
 /// admitted only once every earlier one came back `CancelRejected`.
@@ -1608,9 +1233,6 @@ fn judge_orders<'a>(
         let order = &handoff.order;
         if !intents.insert(order.intent_id()) {
             refuse!("an intent appears twice in one tick");
-        }
-        if !paired(conn, tick, order)? {
-            refuse!("an execution plan has no ORDER_INTENT link on its account's decision tape");
         }
         match chain::admission(conn, handoff, now, 0, &consumed)? {
             Admission::Registered => writes
@@ -1684,14 +1306,13 @@ fn judge_orders<'a>(
     Ok(Ok(()))
 }
 
-/// The lifecycle rows of one tick, inside its transaction; returns the journal
-/// numbers in entry order. Every row was judged; a failure here is a defect.
+/// The lifecycle rows of one tick, inside its transaction. Every row was
+/// judged; a failure here is a defect.
 fn write_lifecycle(
     tx: &Transaction<'_>,
-    tick: &TickCommit,
     writes: &Writes<'_>,
     now: i64,
-) -> std::result::Result<Vec<u64>, DomainError> {
+) -> std::result::Result<(), DomainError> {
     match writes.issued {
         Some((issued, true)) => {
             tx.execute("UPDATE engine_sequence SET issued=?1 WHERE id=1", [issued])?;
@@ -1704,23 +1325,21 @@ fn write_lifecycle(
         }
         None => {}
     }
-    let mut journal = Vec::with_capacity(tick.journal.len());
-    for entry in &tick.journal {
-        tx.execute(
-            "INSERT INTO runner_journal (recorded_at_ns, recorded_json) VALUES (?1, ?2)",
-            params![now, entry.to_string()],
-        )?;
-        journal.push(
-            u64::try_from(tx.last_insert_rowid())
-                .map_err(|_| chain::invalid("journal number is negative"))?,
-        );
-    }
-    if let Some(checkpoint) = &tick.truth_checkpoint {
-        let anchor = journal
-            .last()
-            .copied()
-            .ok_or_else(|| chain::invalid("truth checkpoint lost its journal anchor"))?;
-        super::truth_checkpoint::write(tx, checkpoint, tick.tick_seq, anchor)?;
+    match writes.cursor {
+        Some((cursor, true)) => {
+            tx.execute(
+                "UPDATE runner_cursor SET execution_cursor=?1, committed_at_ns=?2 WHERE id=1",
+                params![cursor, now],
+            )?;
+        }
+        Some((cursor, false)) => {
+            tx.execute(
+                "INSERT INTO runner_cursor (id, execution_cursor, committed_at_ns) \
+                 VALUES (1, ?1, ?2)",
+                params![cursor, now],
+            )?;
+        }
+        None => {}
     }
     // Every UPDATE before any INSERT: a tick that closes epoch N and discovers
     // epoch N + 1 of one identity must retire the open row before the new one
@@ -1800,31 +1419,6 @@ fn write_lifecycle(
             ],
         )?;
     }
-    for (record, json) in &writes.no_trades {
-        tx.execute(
-            "INSERT INTO no_trade_record (candidate_id, decided_at_ns, counterfactual, \
-             data_quality, record_json) VALUES (?1,?2,?3,?4,?5)",
-            params![
-                record.candidate_id().as_str(),
-                record.decided_at_ns(),
-                record.counterfactual().code(),
-                record.data_quality().code(),
-                json
-            ],
-        )?;
-        for (ordinal, reason) in record.reasons().iter().enumerate() {
-            tx.execute(
-                "INSERT INTO no_trade_reason (candidate_id, decided_at_ns, ordinal, reason) \
-                 VALUES (?1,?2,?3,?4)",
-                params![
-                    record.candidate_id().as_str(),
-                    record.decided_at_ns(),
-                    i64::try_from(ordinal).map_err(|_| chain::invalid("reason ordinal"))?,
-                    reason.code()
-                ],
-            )?;
-        }
-    }
     for (hold, detail) in &writes.holds {
         tx.execute(
             "INSERT INTO manage_hold_record (position_id, account_id, instrument_id, \
@@ -1854,43 +1448,6 @@ fn write_lifecycle(
                 commit.record.input_digest,
                 commit.record.allocation_hash,
                 json
-            ],
-        )?;
-    }
-    for run in &writes.runs {
-        tx.execute(
-            "INSERT INTO decision_run (run_id, account_id, replay_mode, release_identity, \
-             opened_at_ns) VALUES (?1,?2,?3,?4,?5)",
-            params![
-                run.run_id,
-                run.account_id,
-                run.replay_mode.code(),
-                run.release_identity,
-                now
-            ],
-        )?;
-    }
-    for (entry, item_json, facts_json) in &writes.links {
-        let item = &entry.link.item;
-        let ordering = item.ordering();
-        tx.execute(
-            "INSERT INTO decision_tape_link (run_id, link_id, parent_link_id, after_link_id, \
-             kind, engine_delivery_seq, priority_class, source_seq, stable_id, \
-             semantic_fingerprint, item_json, market_fact_ids_json) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-            params![
-                entry.run_id,
-                entry.link.link_id,
-                entry.link.parent,
-                entry.link.after,
-                item.kind().code(),
-                sql_u64(ordering.engine_delivery_seq, "link sequence")?,
-                ordering.priority_class,
-                sql_u64(ordering.source_seq, "link source sequence")?,
-                ordering.stable_id,
-                item.semantic_fingerprint(),
-                item_json,
-                facts_json
             ],
         )?;
     }
@@ -1939,5 +1496,26 @@ fn write_lifecycle(
     for (subject, rows) in &writes.judge_view {
         judge_view::replace(tx, subject, rows)?;
     }
-    Ok(journal)
+    // The day's records the tick states (FIX-1025 B6).
+    if let Some(day) = writes.day {
+        use stock_domain::sqlite::day_records;
+        for row in &day.candidates {
+            day_records::write_candidate_day(tx, row, now)?;
+        }
+        for drop in &day.dropped {
+            day_records::mark_candidate_dropped(
+                tx,
+                &drop.session,
+                &drop.market,
+                &drop.symbol,
+                &drop.strategy,
+                &drop.grade,
+                now,
+            )?;
+        }
+        for names in &day.names {
+            day_records::write_candidate_names(tx, names, now)?;
+        }
+    }
+    Ok(())
 }

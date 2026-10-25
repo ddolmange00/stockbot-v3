@@ -303,6 +303,21 @@ measure = ["pm_events"]
 legacy = true
 
 [[reason]]
+code = "PM_ADD_PULLBACK_LOW"
+ko = "추세 중 눌림 저점 확인 — 불타기 요청(손절을 눌림 저점 − 일봉 ATR 0.25 로 함께 올림)"
+detail = "FIX-1025 H6(정민님 O16 10-25): 일봉 EMA20 > EMA50 · 종가 > EMA50, 직전 추가(없으면 첫 체결) 뒤 고점에서 일봉 ATR 0.75 배 이상 눌린 저점이 확인(그 뒤 첫 양봉이 직전 봉 고가 위 마감, 또는 저점 봉이 E·돌파 기준선·EMA20 에서 아래꼬리 반등 양봉). 올린 손절에서 전체 lot 이 손실이 아니게(새 평단 ≤ 손절) 직전 다리 이하로 산다"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_PYRAMID_PULLBACK_STOP"
+ko = "눌림 저점 불타기와 함께 손절을 눌림 저점 − 일봉 ATR 0.25 로 올림 — 올리기만"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+
+[[reason]]
 code = "NO_STOP_ACCUMULATE"
 ko = "축적 보유분 — 손절 · 상향 사다리 없음"
 kind = "wait"
@@ -546,6 +561,14 @@ kind = "refuse"
 severity = "info"
 measure = ["pm_events"]
 name_exempt = "PyramidRefusal 닫힌 어휘 철자 — 형제 max_adds_reached · overheated 와 같은 소문자(FLOW-1018 §1-7)"
+
+[[reason]]
+code = "pyramid_trend_broken"
+ko = "불타기 거절 — 추세 유지 아님(일봉 EMA20 ≤ EMA50, 또는 종가 ≤ EMA50)"
+kind = "refuse"
+severity = "info"
+measure = ["pm_events"]
+name_exempt = "PyramidRefusal 닫힌 어휘 철자 — 형제 pyramid_near_upper_limit 와 같은 소문자(FIX-1025 H6)"
 
 [[reason]]
 code = "pyramid_near_stop"

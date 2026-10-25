@@ -235,9 +235,11 @@ pub fn open_path(path: PathBuf, db: &'static str, expected: i64) -> (DbFile, Opt
 }
 
 /// The runner's stores' change markers (`read_cache::Version::runner`, FIX-1021 B1), per state
-/// directory in order: of `runtime.sqlite` the newest journal entry, tape link, no-trade record
-/// and execution event (each one step of its key), the valuation's publication, the newest
-/// position update and the lists' publication; of `execution.sqlite` the newest execution event, order update and fill; and
+/// directory in order: of `runtime.sqlite` the engine sequence, the candidate rows (their count
+/// and the sum of their versions — every rewrite moves one), the newest execution event, the
+/// newest position update, the newest day-record update and the execution cursor's commit
+/// (runtime generation 29 keeps no journal, tape, no-trade rows, valuation or lists); of
+/// `execution.sqlite` the newest execution event, order update and fill; and
 /// the modification times of the paper status files. A store that does not open marks `i64::MIN`
 /// (it appearing moves the marker); an empty table `0`.
 pub fn change_marks(state_dirs: &[PathBuf]) -> Vec<i64> {
@@ -258,13 +260,13 @@ pub fn change_marks(state_dirs: &[PathBuf]) -> Vec<i64> {
         let (_, runtime) = open_checked(dir, RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
         marks(
             runtime.as_ref(),
-            "SELECT (SELECT max(journal_seq) FROM runner_journal), \
-                    (SELECT max(rowid) FROM decision_tape_link), \
-                    (SELECT max(rowid) FROM no_trade_record), \
+            "SELECT (SELECT max(issued) FROM engine_sequence), \
+                    (SELECT count(*) FROM candidate_record), \
+                    (SELECT sum(row_version) FROM candidate_record), \
                     (SELECT max(causal_seq) FROM execution_events), \
-                    (SELECT published_at_ns FROM runtime_valuation LIMIT 1), \
                     (SELECT max(updated_at_ns) FROM position_state), \
-                    (SELECT max(published_at_ns) FROM runner_candidate_lists)",
+                    (SELECT max(updated_ns) FROM candidate_day), \
+                    (SELECT max(committed_at_ns) FROM runner_cursor)",
             7,
             &mut out,
         );
@@ -815,6 +817,11 @@ pub struct Packages {
     pub active_revision: Option<i64>,
     /// `(strategy_id, package_id, version, runtime_state)`.
     pub members: Vec<(String, String, Option<String>, String)>,
+    /// `deployment_held` (FIX-1025 C6(c)): the older versions the revision keeps loaded `NO_NEW`
+    /// beside their strategy's member to manage the lots and candidates they still own —
+    /// `(strategy_id, package_id, version)`. Empty on a ledger without the table (a revision
+    /// before C6(c) holds none).
+    pub held: Vec<(String, String, Option<String>)>,
 }
 
 /// `runtime_heartbeat` (generation 10: the runtime writes it once a second
@@ -2118,6 +2125,19 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })?
                 .collect::<Sql<_>>()?;
+            let has_held: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deployment_held')",
+                [],
+                |r| r.get(0),
+            )?;
+            if has_held {
+                let mut stmt = tx.prepare(
+                    "SELECT h.strategy_id, h.package_id, p.version FROM deployment_held h                      LEFT JOIN package_record p ON p.package_id = h.package_id WHERE h.revision = ?1                      ORDER BY h.strategy_id, h.package_id",
+                )?;
+                facts.packages.held = stmt
+                    .query_map([revision], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<Sql<_>>()?;
+            }
         }
     }
     facts.lease = lease(&tx, RUNTIME_DB)?;
@@ -2402,7 +2422,11 @@ pub type FillCandidates = BTreeMap<String, Result<String, Value>>;
 /// `[starter:]<candidate>@<decided ns>` by the planner, `composition/plan.rs`) → that candidate,
 /// confirmed by its own record. Each step is one key lookup; a step that does not read is the
 /// fill's reason.
-pub fn fill_candidates(runtime: &Connection, execution: &Connection, fills: &[Fill]) -> FillCandidates {
+pub fn fill_candidates(
+    runtime: &Connection,
+    execution: &Connection,
+    fills: &[Fill],
+) -> FillCandidates {
     const INTENTS: &str = "runtime.sqlite execution_intents";
     let mut out = FillCandidates::new();
     let (Ok(mut order), Ok(mut intent), Ok(mut record)) = (
@@ -2420,9 +2444,7 @@ pub fn fill_candidates(runtime: &Connection, execution: &Connection, fills: &[Fi
             continue;
         }
         let found = (|| -> Result<String, Value> {
-            let intent_id: String = match order
-                .query_row([&fill.order_id], |r| r.get(0))
-                .optional()
+            let intent_id: String = match order.query_row([&fill.order_id], |r| r.get(0)).optional()
             {
                 Ok(Some(id)) => id,
                 Ok(None) => {

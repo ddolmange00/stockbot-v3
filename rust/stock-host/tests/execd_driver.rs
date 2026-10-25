@@ -49,15 +49,14 @@ use stock_host::execution::market_feed::{
 };
 use stock_host::execution::{
     CancelRequest, CrashPoint, ExecutionPlan, KrOrderRouting, ObservationScope,
-    ReconcileObservation, RunLink, RunOpening, ShadowExecutionAdapter, ShadowVenue, TickCommit,
+    ReconcileObservation, ShadowExecutionAdapter, ShadowVenue, TickCommit,
 };
 use stock_host::service::{HostService, Time};
 use stock_position::{Purpose, Side};
 use stock_provider::quote::QuoteQualityKind;
 use stock_runtime::event::EventId;
 use stock_runtime::lifecycle::ServiceKind as K;
-use stock_runtime::replay::ReplayMode;
-use stock_runtime::tape::{DecisionStep, StepItem, StepKind, TapeLink};
+use stock_runtime::tape::{DecisionStep, StepItem, StepKind};
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
 use stock_stream::quotes::{QuoteCommitUnit, QuoteRow, QuoteWriter, quotes_partition};
 
@@ -75,7 +74,6 @@ const FEE_BUDGET: i64 = 1_000;
 /// When a bar becomes knowable, counted from the start of its second: the
 /// second has ended and the pipeline has closed it.
 const KNOWABLE_AFTER_NS: i64 = 1_200_000_000;
-const RUN: &str = "run-execd";
 
 /// The session day every golden trades on (a Tuesday).
 fn day() -> NaiveDate {
@@ -688,53 +686,14 @@ impl Rig {
         rows
     }
 
-    /// Commits one runner tick carrying `plans` (each paired with its decision
-    /// on the tape) and `cancels`, then delivers its frames.
+    /// Commits one runner tick carrying `plans` and `cancels`, then delivers its frames. No
+    /// decision tape is kept (runtime generation 29): a plan is admitted by its intent and its
+    /// idempotency key alone.
     fn commit(&mut self, plans: Vec<ExecutionPlan>, cancels: Vec<CancelRequest>) -> Vec<String> {
         let state = self.runtime().runner_state().unwrap();
-        let mut seq = state.issued_seq;
-        let mut links = Vec::new();
-        for plan in &plans {
-            let intent = plan.intents[0].intent_id().as_str().to_string();
-            let mut parent: Option<String> = None;
-            for (kind, item) in [
-                (StepKind::CandidateTransition, format!("cand-{intent}")),
-                (StepKind::ScenarioRevision, format!("scn-{intent}")),
-                (StepKind::EntryPmIntent, format!("epi-{intent}")),
-                (StepKind::OrderIntent, intent.clone()),
-            ] {
-                seq += 1;
-                let facts = if parent.is_none() {
-                    vec![EventId::new(format!("fact-{item}")).unwrap()]
-                } else {
-                    Vec::new()
-                };
-                let link = TapeLink::new(
-                    parent.clone(),
-                    facts,
-                    StepItem::new(kind, item, "c".repeat(64), ordering(seq), Vec::new()).unwrap(),
-                );
-                parent = Some(link.link_id.clone());
-                links.push(RunLink {
-                    run_id: RUN.into(),
-                    link,
-                });
-            }
-        }
         let tick = TickCommit {
             tick_seq: state.last_tick_seq + 1,
-            issued_seq: seq,
-            runs: if plans.is_empty() {
-                Vec::new()
-            } else {
-                vec![RunOpening {
-                    run_id: RUN.into(),
-                    account_id: ACCOUNT.into(),
-                    replay_mode: ReplayMode::Shadow,
-                    release_identity: "a".repeat(64),
-                }]
-            },
-            links,
+            issued_seq: state.issued_seq,
             plans,
             cancels,
             ..TickCommit::default()

@@ -43,8 +43,7 @@
 //! No pin is read (FIX-1025 B5): the runner journals nothing and registers no
 //! trial, so no generation of these datasets is held for a run; the reader
 //! grace is the whole rule, and `runtime.sqlite` is not opened. The
-//! [`PinAuthority`] a pass is handed is not read by it — it is the retired
-//! sweep's (`retired_gc.rs`).
+//! [`PinAuthority`] a pass is handed is not read.
 //!
 //! Quarantined output is evidence and is never collected here.
 //!
@@ -122,15 +121,11 @@ use std::time::Duration;
 
 use stock_data::calendar::session::{local_datetime, market_tz};
 use stock_domain::market::MarketId;
-use stock_domain::sqlite::research::{
-    EvidenceRows, check_lake_pin_evidence_schema, export_lake_pin_evidence,
-};
 use stock_lake::compaction::{
     DEFAULT_MIN_GRACE_NS, DeferredSweep, GcLimits, GcReport, GcRequest, gc_plan,
     plan_tombstone_purge, purge_tombstones, tombstone_planned,
 };
 use stock_lake::layout;
-use stock_runtime::lake_pins::{LakePinEvidence, LakePins};
 
 use crate::error::StreamError;
 
@@ -274,8 +269,10 @@ pub fn stream_dataset(name: &str) -> Option<StreamDataset> {
         .find(|dataset| dataset.name == name)
 }
 
-/// Where trial pins come from — the retired sweep's (`retired_gc.rs`); the
-/// collector datasets' passes read none (module doc, "What is kept").
+/// What used to be the trial-pin authority (`--runtime-db`). No pass reads it:
+/// runtime generation 29 holds no trial evidence (FIX-1025 B5/B7), so the
+/// collector's datasets keep by reader grace and retention windows and the
+/// retired sweep by its marker and grace. The callers still hand it in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PinAuthority {
     /// The runtime's `runtime.sqlite`.
@@ -619,52 +616,6 @@ fn dir_bytes(dir: &Path) -> u64 {
         })
         .sum()
 }
-
-// ── pins ──────────────────────────────────────────────────────────────────────
-
-/// Pins read once for a whole plan (read-only connection) — the retired
-/// sweep's (`retired_gc.rs`).
-pub(crate) enum PlanPins {
-    /// Produced from the authority.
-    Pins(LakePins),
-    /// The authority is absent or refused; the reason is the skip.
-    Refused(String),
-}
-
-pub(crate) fn plan_pins(authority: &PinAuthority) -> PlanPins {
-    let PinAuthority::Runtime(db) = authority else {
-        return PlanPins::Refused(NO_AUTHORITY.to_string());
-    };
-    let rows = (|| -> Result<EvidenceRows, String> {
-        let conn = rusqlite::Connection::open_with_flags(
-            db,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-        )
-        .map_err(|error| error.to_string())?;
-        conn.busy_timeout(Duration::from_millis(stock_domain::sqlite::BUSY_TIMEOUT_MS))
-            .map_err(|error| error.to_string())?;
-        // One read transaction: trials, capsules and the carry of one instant.
-        conn.execute_batch("BEGIN")
-            .map_err(|error| error.to_string())?;
-        // The same generation rule as the apply's retention lock, so a dry run
-        // cannot read evidence an apply would refuse.
-        let rows = check_lake_pin_evidence_schema(&conn)
-            .and_then(|()| export_lake_pin_evidence(&conn))
-            .map_err(|error| error.to_string());
-        let _ = conn.execute_batch("COMMIT");
-        rows
-    })();
-    match rows {
-        Ok(rows) => match LakePinEvidence::from_rows(&rows).and_then(|evidence| evidence.produce())
-        {
-            Ok(pins) => PlanPins::Pins(pins),
-            Err(error) => PlanPins::Refused(format!("pin authority refused: {error}")),
-        },
-        Err(error) => PlanPins::Refused(format!("runtime db unreadable: {error}")),
-    }
-}
-
-const NO_AUTHORITY: &str = "no pin authority (--runtime-db not given)";
 
 // ── one partition ─────────────────────────────────────────────────────────────
 

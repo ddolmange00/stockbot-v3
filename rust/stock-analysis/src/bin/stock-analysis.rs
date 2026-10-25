@@ -950,12 +950,11 @@ fn capture_market(args: &Args) -> Result<(), (u8, String)> {
         }
     }
     log(&format!(
-        "capture {market} {} lanes={} movers={} excluded={} observation files={} stages={stages:?} causes={causes:?} ({:.2}s)",
+        "capture {market} {} lanes={} movers={} excluded={} stages={stages:?} causes={causes:?} ({:.2}s)",
         date_label(session),
         run.lanes,
         run.rows.len(),
         run.excluded.len(),
-        run.observation_files.len(),
         started.elapsed().as_secs_f64()
     ));
     for (id, why) in &run.excluded {
@@ -979,7 +978,7 @@ fn capture_market(args: &Args) -> Result<(), (u8, String)> {
         let doc = serde_json::json!({
             "market": market, "session": date_label(session), "rule": capture::CAPTURE_RULE,
             "lanes": run.lanes, "excluded": run.excluded, "runtime": run.runtime_status,
-            "observation_files": run.observation_files, "rows": rows,
+            "rows": rows,
         });
         std::fs::write(
             path,

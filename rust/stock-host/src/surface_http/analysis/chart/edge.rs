@@ -75,6 +75,9 @@ pub(crate) struct EdgeInput {
     /// `setup-facts` reading); `None` = no feed or not stated by this route: F4 absent
     /// `EVENTS_UNSTATED`.
     pub f4: Option<super::setups::F4Feed>,
+    /// Where the `setups` overlay comes from (FIX-1025 E12): the premarket batch's kept judgement
+    /// on the chart route, judged in place only by the batch and the unit tests.
+    pub setups: super::setups::SetupsSource,
 }
 
 /// The price basis of a daily chart's bars for the instrument's own statistics (module doc).
@@ -761,6 +764,7 @@ mod tests {
             market_stats: Ok(None),
             kernel_volume: None,
             f4: None,
+            setups: super::super::setups::SetupsSource::Judge,
         };
         let v = edge_overlay(&bars, 0, Some(&set), &input);
         assert_eq!(v["role"], "OBSERVE_ONLY");

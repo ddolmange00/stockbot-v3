@@ -17,6 +17,9 @@
    copy, one generation step at a time, then the foreign-key check and ``quick_check`` alone. One
    heavy cargo in the release profile: a debug build's bundled SQLite does not run at the
    release's speed.
+   Then ``state_db.py compact`` on each migrated copy - what the deploy's step v runs right after
+   the migration (checkpoint, VACUUM, checkpoint, quick_check): its seconds and bytes before and
+   after, logged.
 4. The copy is deleted (``shutil.rmtree``) whatever happened, and the freed size printed.
 
 Everything printed also goes to ``<log-dir>\\migrate-rehearsal-<stamp>.log``. Exit: 0 done ·
@@ -156,6 +159,31 @@ def rehearse(log: Log, work: Path, target_dir: Path, jobs: int) -> bool:
     return code == 0
 
 
+def compact(log: Log, copy: Path) -> bool:
+    """The deploy's step v over a migrated copy (``state_db.py compact``), logged."""
+    result = subprocess.run(
+        [sys.executable, str(STATE_DB), "compact", "--db", str(copy), "--wait-s", "0"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    try:
+        doc = json.loads(result.stdout)
+    except ValueError:
+        doc = {"unreadable": result.stdout.strip(), "stderr": result.stderr.strip()}
+    if result.returncode != 0:
+        log(f"compact {copy.name} exit {result.returncode}: {json.dumps(doc)}")
+        return False
+    log(
+        f"compact {copy.name}: {doc['bytes_before']:,} -> {doc['bytes_after']:,} bytes, free pages"
+        f" {doc['freelist_pages_before']:,} -> {doc['freelist_pages_after']:,}; checkpoint"
+        f" {doc['checkpoint_seconds']} s, VACUUM {doc['vacuum_seconds']} s, quick_check"
+        f" {doc['quick_check']} in {doc['quick_check_seconds']} s"
+    )
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="migrate_rehearsal.py", description=__doc__.split("\n")[0]
@@ -230,8 +258,13 @@ def main(argv: list[str] | None = None) -> int:
             )
         for name in DATABASES:
             count_rows(log, work / name)
-        if not args.counts_only and not rehearse(log, work, Path(args.target_dir), args.jobs):
-            code = 2
+        if not args.counts_only:
+            if not rehearse(log, work, Path(args.target_dir), args.jobs):
+                code = 2
+            else:
+                for name in DATABASES:
+                    if not compact(log, work / name):
+                        code = 2
     except (OSError, sqlite3.Error, ValueError) as exc:
         log(f"FAILED: {type(exc).__name__}: {exc}")
         code = 3

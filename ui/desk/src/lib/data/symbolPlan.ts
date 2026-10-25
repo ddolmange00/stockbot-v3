@@ -154,6 +154,8 @@ export interface SymbolPlanData {
   rule: string | null;
   status: PlanStatus;
   status_reason: { code: string | null; reason: string | null } | null;
+  /** 이 답을 언제 누가 계산했나(FIX-1025 E12) — 장전 계산(`PREMARKET_BATCH`, 계산 시각) 또는 러너 후보라 지금 계산(`RUNNER_LIVE`). 옛 서버는 null. */
+  prepared: { basis: string; computed_at: string | null } | null;
   basis: {
     last_trade_date: string | null;
     last_close: string | null;
@@ -213,6 +215,10 @@ export interface DeskPatternScenario {
   x_source: string | null;
   stale_breakout: boolean | null;
   entry_unreachable: boolean | null;
+  /** FIX-1025 H1: 주봉 손절 규칙(V2 사다리 패키지)의 주봉 ATR14 — 규칙 밖이거나 옛 서버면 null. */
+  weekly_atr: number | null;
+  /** 규칙 안인데 주봉 ATR 을 못 낸 이유(어떤 입력이 왜 없는지) — 커널은 거부하지 않고 기록만. */
+  weekly_atr_blank_reason: string | null;
   cause: DeskPatternCause | null;
 }
 
@@ -306,6 +312,8 @@ function deskPattern(value: unknown, path: string): DeskPattern | null {
         x_source: s(r, 'x_source', p),
         stale_breakout: b(r, 'stale_breakout'),
         entry_unreachable: b(r, 'entry_unreachable'),
+        weekly_atr: n(r, 'weekly_atr', p),
+        weekly_atr_blank_reason: s(r, 'weekly_atr_blank_reason', p),
         cause: deskCause(opt(r, 'cause'), `${p}.cause`),
       };
     }),
@@ -488,6 +496,10 @@ export function parseSymbolPlanData(value: unknown, path: string): SymbolPlanDat
     rule: s(o, 'rule', path),
     status: oneOf(has(o, 'status', path), `${path}.status`, PLAN_STATUSES),
     status_reason: reason ? { code: s(reason, 'code', path), reason: s(reason, 'reason', path) } : null,
+    prepared: (() => {
+      const pr = maybe(opt(o, 'prepared'));
+      return pr ? { basis: str(has(pr, 'basis', `${path}.prepared`), `${path}.prepared.basis`), computed_at: s(pr, 'computed_at', `${path}.prepared`) } : null;
+    })(),
     basis: basis
       ? {
           last_trade_date: s(basis, 'last_trade_date', path),

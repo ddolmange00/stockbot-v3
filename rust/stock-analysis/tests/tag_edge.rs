@@ -122,8 +122,11 @@ fn runtime_state(dir: &Path, generation: i64, docs: &[CandidateTagsDoc]) {
     )
     .unwrap();
     if generation >= tag_edge::TAG_GENERATION {
-        conn.execute_batch(stock_domain::sqlite::CANDIDATE_TAG_DDL)
-            .unwrap();
+        // The table as generations 15 to 28 had it (dropped at 29, `TAG_RETIRED_GENERATION`).
+        conn.execute_batch(include_str!(
+            "../../stock-domain/migrations/frozen/candidate_tags_15.sql"
+        ))
+        .unwrap();
     }
     for doc in docs {
         conn.execute(

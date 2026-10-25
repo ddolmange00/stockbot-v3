@@ -1,11 +1,6 @@
 {
   "data": {
-    "gaps": [
-      {
-        "field": "rust_logs",
-        "reason": "Rust 서비스 로그 파일이 없음 — 감독기가 자식의 표준 오류를 자기 콘솔로 넘김"
-      }
-    ],
+    "gaps": [],
     "line_cap": 200,
     "logs": [
       {

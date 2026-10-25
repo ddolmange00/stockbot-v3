@@ -236,10 +236,6 @@
       "disclosure_total": 4,
       "gaps": [
         {
-          "field": "week52_position",
-          "reason": "52주 위치(%) — 생산자 미제공 · 화면·표면은 계산하지 않음(고저 원값만)"
-        },
-        {
           "field": "investor_today",
           "reason": "외국인·기관 — 미장은 투자자 유형별 순매수 공개 원천 없음(거래소·FINRA 미공표) · 공매도 거래량(FINRA)은 수급·가격 탭"
         }

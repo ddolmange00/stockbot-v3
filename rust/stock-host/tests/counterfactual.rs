@@ -1,20 +1,16 @@
 //! The entry-policy counterfactual arms (`composition::counterfactual`,
 //! `STRATEGY.md` §15 U5, `runtime.sqlite` generation 14): the daily-bar fill
 //! rule, the §7-1 lattice over sessions, the three arms of one candidate, the
-//! censoring rules, the immutable ledger and the summary a reader shows.
+//! censoring rules and the summary a reader shows (the ledger went in runtime generation 29).
 //!
 //! Every expected figure is worked out by hand in the test's comment: KRW at
 //! scale 0, the 2026 KR schedule (commission 0.015 % both sides, tax 0.20 %
 //! on the sell, MARKET slippage 5 bp a side), tick 10 between 5 000 and
 //! 20 000, the canonical §7-1 thresholds.
 
-#[path = "support/world.rs"]
-mod world;
-
 use std::collections::BTreeSet;
 
 use chrono::{NaiveDate, TimeZone};
-use rusqlite::Connection;
 use serde_json::{Value, json};
 use stock_data::bar::Bar;
 use stock_data::cost::KrCostModel;
@@ -22,14 +18,11 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Money, Price};
 use stock_execution::FeeSchedule;
 use stock_host::composition::counterfactual::{
-    ARMS_GENERATOR_VERSION, ArmKind, ArmLabel, ArmLeg, ArmPlan, ArmRecord, ArmRow, ArmStatus,
-    CandidateArms, LegBasis, RunnerEntry, RunnerLot, label_arms, summarize,
+    ArmKind, ArmLabel, ArmLeg, ArmPlan, ArmRecord, ArmRow, ArmStatus, CandidateArms, LegBasis,
+    RunnerEntry, RunnerLot, label_arms, summarize,
 };
 use stock_host::composition::valuation::ForwardBar;
-use stock_host::service::HostError;
 use stock_position::StrategyParams;
-use stock_runtime::lifecycle::ServiceKind;
-use world::*;
 
 fn p(raw: i64) -> Price {
     Price::new(raw, 0).unwrap()
@@ -398,66 +391,6 @@ fn a_broken_series_or_ended_data_is_censored_without_r() {
     let immediate = row(&ended, ArmKind::Immediate);
     assert_eq!(immediate.status, ArmStatus::Censored);
     assert_eq!(immediate.doc["reason"], "DATA_ENDED");
-}
-
-// ── the ledger ──────────────────────────────────────────────────────────────
-
-/// A row is written once: a second write of the same arm is skipped, an
-/// UPDATE or DELETE is refused by the table, and a row observed at its
-/// decision is refused before the transaction without fencing the writer.
-#[test]
-fn an_arm_is_written_once_and_never_rewritten() {
-    let mut world = World::new();
-    let bars = [
-        session("2026-10-06", 10_000, 10_100, 9_950, 10_050),
-        session("2026-10-07", 9_800, 9_850, 9_650, 9_700),
-    ];
-    let labels = arms(&bars, &RunnerEntry::Waiting, kst("2026-10-05", 10, 0), None);
-    let immediate = row(&labels, ArmKind::Immediate).clone();
-    let mut early = immediate.clone();
-    early.observed_at_ns = early.decided_at_ns;
-    assert!(matches!(
-        world.runtime().record_counterfactual_arms(&[early]),
-        Err(HostError::Contract(_))
-    ));
-    assert!(!world.runtime().snapshot().fenced);
-    assert_eq!(
-        world
-            .runtime()
-            .record_counterfactual_arms(std::slice::from_ref(&immediate))
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        world
-            .runtime()
-            .record_counterfactual_arms(std::slice::from_ref(&immediate))
-            .unwrap(),
-        0
-    );
-    let written = world.runtime().counterfactual_arms_written(0).unwrap();
-    assert_eq!(
-        written.get(immediate.candidate_id.as_str()).cloned(),
-        Some(BTreeSet::from([ArmKind::Immediate]))
-    );
-    let db: Connection = world.db(ServiceKind::Runtime);
-    let (generator, status): (String, String) = db
-        .query_row(
-            "SELECT generator_version, status FROM counterfactual_arm",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(
-        (generator.as_str(), status.as_str()),
-        (ARMS_GENERATOR_VERSION, "CLOSED")
-    );
-    assert!(
-        db.execute("UPDATE counterfactual_arm SET status = 'CENSORED'", [])
-            .is_err()
-    );
-    assert!(db.execute("DELETE FROM counterfactual_arm", []).is_err());
-    assert!(!world.runtime().snapshot().fenced);
 }
 
 // ── the summary ─────────────────────────────────────────────────────────────

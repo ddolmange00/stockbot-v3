@@ -10,6 +10,7 @@
     warm     --db PATH ...              (sequential read of each file; prints MB/s)
     count    --db PATH=TABLE[,TABLE] ... (read-only open; prints {path: {table: rows}})
     checkpoint --db PATH                (read-write open of a STOPPED database: wal_checkpoint(TRUNCATE))
+    compact  --db PATH [--wait-s S]     (a STOPPED database nothing else holds open: checkpoint, VACUUM)
 
 ``backup`` uses SQLite's online backup API (``sqlite3.Connection.backup``) from a read-only
 source connection, so a reader beside it (the desk) is harmless and the copy is one consistent
@@ -41,6 +42,19 @@ file, so that file alone is the database and one rename moves it whole. Refused 
 checkpoint reports the database busy (a reader or writer is open) or a frame left uncopied.
 It prints the main file's and the ``-wal``'s SHA-256 before, the main file's after, and whether a
 ``-wal`` / ``-shm`` is left (empty) beside it.
+
+``compact`` (FIX-1025 B7: the deploy step right after the migration) gives back the pages a
+generation step freed - runtime generation 28 -> 29 drops the tape and journal tables, and on
+2026-10-25 a copy of the installed 8.35 GB file kept 1,993,477 free pages; VACUUM took it to
+179 MB in 4.4 s. Sole access first: on Windows the main file and its ``-wal`` / ``-shm`` are
+opened with no sharing allowed, which fails while ANY process holds them open - an idle reader
+too, which SQLite's own busy result would not show - and the holders are named (Restart
+Manager). Tried again every 2 s for ``--wait-s`` (default 120) seconds, then refused. Elsewhere
+only SQLite's busy result guards it. Then ``wal_checkpoint(TRUNCATE)`` (refused while busy),
+``VACUUM``, ``wal_checkpoint(TRUNCATE)`` again (no ``-wal`` bytes may be left) and
+``quick_check``; ``user_version`` must be what it was. It prints the seconds of each part and the
+bytes before and after. Refused when the disk under the file has less than twice the live pages
+plus 1 GiB free (VACUUM writes them once to its temporary copy and once through the ``-wal``).
 
 Exit: 0 ok · 1 usage/precondition refused · 2 a check failed · 3 an I/O step failed.
 Prints one JSON document on stdout. Reads no env file and no credential.
@@ -364,6 +378,194 @@ def cmd_checkpoint(args: argparse.Namespace) -> int:
     return emit(document, 0)
 
 
+GIB = 1024**3
+#: Windows ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION: another handle is open on the file.
+_HELD_ERRORS = (32, 33)
+
+
+def held_open(paths: list[Path]) -> list[str]:
+    """The files of ``paths`` some process holds open. Windows: an open that allows no sharing
+    fails while any other handle is open (an idle SQLite reader too). Elsewhere: none known."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel32.CreateFileW
+    create.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    invalid = wintypes.HANDLE(-1).value
+    generic_read, open_existing = 0x80000000, 3
+    held = []
+    for path in paths:
+        if not path.exists():
+            continue
+        handle = create(str(path), generic_read, 0, None, open_existing, 0, None)
+        if handle is None or handle == invalid:
+            error = ctypes.get_last_error()
+            if error in _HELD_ERRORS:
+                held.append(str(path))
+                continue
+            raise OSError(error, f"CreateFileW {path}: Windows error {error}")
+        kernel32.CloseHandle(handle)
+    return held
+
+
+def holders(paths: list[str]) -> list[str]:
+    """The processes holding ``paths`` as Windows Restart Manager names them ("name pid N");
+    empty when it cannot say (the refusal stands either way)."""
+    if sys.platform != "win32" or not paths:
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class UniqueProcess(ctypes.Structure):
+            _fields_ = [("pid", wintypes.DWORD), ("start", wintypes.FILETIME)]
+
+        class ProcessInfo(ctypes.Structure):
+            _fields_ = [
+                ("process", UniqueProcess),
+                ("app", wintypes.WCHAR * 256),
+                ("service", wintypes.WCHAR * 64),
+                ("app_type", wintypes.DWORD),
+                ("status", wintypes.ULONG),
+                ("session", wintypes.DWORD),
+                ("restartable", wintypes.BOOL),
+            ]
+
+        rm = ctypes.WinDLL("rstrtmgr")
+        session = wintypes.DWORD()
+        key = ctypes.create_unicode_buffer(33)
+        if rm.RmStartSession(ctypes.byref(session), 0, key) != 0:
+            return []
+        try:
+            files = (wintypes.LPCWSTR * len(paths))(*paths)
+            if rm.RmRegisterResources(session, len(paths), files, 0, None, 0, None) != 0:
+                return []
+            room = 32
+            infos = (ProcessInfo * room)()
+            needed, count, reasons = wintypes.UINT(), wintypes.UINT(room), wintypes.DWORD()
+            code = rm.RmGetList(
+                session, ctypes.byref(needed), ctypes.byref(count), infos, ctypes.byref(reasons)
+            )
+            if code == 234:  # ERROR_MORE_DATA
+                return [f"{needed.value} processes"]
+            if code != 0:
+                return []
+            return [
+                f"{infos[i].app or '?'} pid {infos[i].process.pid}"
+                for i in range(min(count.value, room))
+            ]
+        finally:
+            rm.RmEndSession(session)
+    except (OSError, AttributeError, ValueError):
+        return []
+
+
+def cmd_compact(args: argparse.Namespace) -> int:
+    path = Path(args.db)
+    if not path.is_file():
+        return emit({"refused": f"{path} is missing"}, 1)
+    wal = path.with_name(path.name + "-wal")
+    files = [path, wal, path.with_name(path.name + "-shm")]
+    started = time.monotonic()
+    deadline = started + max(args.wait_s, 0.0)
+    while True:
+        held = held_open(files)
+        if not held or time.monotonic() >= deadline:
+            break
+        time.sleep(2)
+    waited = round(time.monotonic() - started, 1)
+    if held:
+        return emit(
+            {
+                "refused": "held open by another process - stop it first (nothing was changed)",
+                "path": str(path),
+                "held": held,
+                "holders": holders(held),
+                "waited_seconds": waited,
+            },
+            1,
+        )
+    document: dict[str, object] = {
+        "path": str(path),
+        "waited_seconds": waited,
+        "bytes_before": path.stat().st_size,
+        "wal_bytes_before": wal.stat().st_size if wal.exists() else 0,
+    }
+    connection = sqlite3.connect(str(path), timeout=0, isolation_level=None)
+    try:
+        version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+        page_size = int(connection.execute("PRAGMA page_size").fetchone()[0])
+        pages = int(connection.execute("PRAGMA page_count").fetchone()[0])
+        free_pages = int(connection.execute("PRAGMA freelist_count").fetchone()[0])
+        live = (pages - free_pages) * page_size
+        disk_free = shutil.disk_usage(path.parent).free
+        document.update(
+            user_version=version,
+            journal_mode=connection.execute("PRAGMA journal_mode").fetchone()[0],
+            page_size=page_size,
+            pages_before=pages,
+            freelist_pages_before=free_pages,
+            disk_free_bytes=disk_free,
+        )
+        if disk_free < 2 * live + GIB:
+            return emit(
+                {"refused": "less than 2 x the live pages + 1 GiB free on the disk", **document}, 1
+            )
+        mark = time.monotonic()
+        busy, frames, copied = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        document["checkpoint_seconds"] = round(time.monotonic() - mark, 1)
+        if busy != 0 or (frames not in (-1, 0) and copied != frames):
+            return emit(
+                {
+                    "failed": "the first checkpoint did not complete (busy, or frames left)",
+                    **document,
+                },
+                2,
+            )
+        mark = time.monotonic()
+        connection.execute("VACUUM")
+        document["vacuum_seconds"] = round(time.monotonic() - mark, 1)
+        mark = time.monotonic()
+        busy, frames, copied = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        document["checkpoint_after_seconds"] = round(time.monotonic() - mark, 1)
+        mark = time.monotonic()
+        rows = connection.execute("PRAGMA quick_check").fetchall()
+        document["quick_check"] = (
+            "ok" if rows == [("ok",)] else "; ".join(str(row[0]) for row in rows[:10])
+        )
+        document["quick_check_seconds"] = round(time.monotonic() - mark, 1)
+        version_after = int(connection.execute("PRAGMA user_version").fetchone()[0])
+        document["pages_after"] = int(connection.execute("PRAGMA page_count").fetchone()[0])
+        document["freelist_pages_after"] = int(
+            connection.execute("PRAGMA freelist_count").fetchone()[0]
+        )
+    finally:
+        connection.close()
+    document["bytes_after"] = path.stat().st_size
+    document["wal_bytes_after"] = wal.stat().st_size if wal.exists() else 0
+    document["seconds"] = round(time.monotonic() - started, 1)
+    if busy != 0 or (frames not in (-1, 0) and copied != frames) or document["wal_bytes_after"]:
+        return emit({"failed": "the closing checkpoint left -wal bytes", **document}, 2)
+    if version_after != version:
+        return emit({"failed": f"user_version moved {version} -> {version_after}", **document}, 2)
+    if document["quick_check"] != "ok":
+        return emit({"failed": "quick_check after VACUUM failed", **document}, 2)
+    return emit(document, 0)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="state_db.py", description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -393,6 +595,11 @@ def main(argv: list[str] | None = None) -> int:
     count.add_argument("--db", action="append", required=True, help="PATH=TABLE[,TABLE...]")
     checkpoint = sub.add_parser("checkpoint")
     checkpoint.add_argument("--db", required=True)
+    compact = sub.add_parser("compact")
+    compact.add_argument("--db", required=True)
+    compact.add_argument(
+        "--wait-s", type=float, default=120.0, help="how long another holder may take to let go"
+    )
     args = parser.parse_args(argv)
     try:
         return {
@@ -403,6 +610,7 @@ def main(argv: list[str] | None = None) -> int:
             "warm": cmd_warm,
             "count": cmd_count,
             "checkpoint": cmd_checkpoint,
+            "compact": cmd_compact,
         }[args.command](args)
     except (OSError, sqlite3.Error, ValueError) as exc:
         return emit({"error": f"{type(exc).__name__}: {exc}"}, 3)

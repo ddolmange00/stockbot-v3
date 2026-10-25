@@ -62,7 +62,8 @@
 //! | 5 | ADV 1 % leaves below one share (a spread above 50 bp of the mid is stamped `spread_above_cap`, not refused — decision h) | `LIQUIDITY_DENY` |
 //! | 5 | the notional cap leaves below one share | `CAPITAL_DENY` (policy) |
 //! | 5 | a new instrument of a sector in which the account already holds, is buying or sized earlier this tick [`SECTOR_HOLD_CAP`] distinct instruments (`SECTOR_HOLD_CAP{sector=…,held=…}`, before the size; an instrument of no sector is not capped) | `CAPITAL_DENY` (policy) |
-//! | 5 | the standing rank ([`PlanInput::rank`], after the size): better-ranked candidates waiting near their lines hold first tranches and the request does not fit the free cash less the tick's earlier requests and those holds (`GATE_RANK_RESERVED{rank=…,above=…,reserved=…}`, "Capital priority") | `CAPITAL_DENY` + `COMPETING_OPPORTUNITY` (policy) naming the best holder |
+//! | 5 | the standing rank ([`PlanInput::rank`], after the size): better-ranked candidates waiting near their lines hold first tranches and the free cash less the tick's earlier requests (in the capital order) and those holds buys not one share of the request (`GATE_RANK_RESERVED{rank=…,above=…,reserved=…}`, "Capital priority"); fewer than it asks, it buys what the cash pays (`cash_clipped_from_qty`, FIX-1025 C5) | `CAPITAL_DENY` + `COMPETING_OPPORTUNITY` (policy) naming the best holder |
+//! | 6 | no holder above, and the free cash less the tick's earlier requests buys not one share: the request goes to the arbitration whole, which denies it (`INSUFFICIENT_CASH`, FIX-1025 C5); whether the whole plan fits is recorded (`plan_fits_cash`), never refused | `CAPITAL_DENY` (capital) + `COMPETING_OPPORTUNITY` naming the earlier grant |
 //! | 4T | `TARGET_WEIGHT`: no decided `HIDDEN_GEM.GRADE` | `DATA_NOT_READY` |
 //! | 4T | `TARGET_WEIGHT`: the limit cannot be placed; grade `C`; the tranche sizes below one share (`CAPITAL_DENY`), ADV 1 % leaves below one share (`LIQUIDITY_DENY`), the 10 % name cap or the 40 % sum of names above 5 % leaves none (`CAPITAL_DENY`) — see "ACCUMULATE sizing" | as named |
 //! | 4T | `TARGET_WEIGHT` sized: `ACCUMULATE_UNMANAGED` — no ACCUMULATE lot management exists yet, so the sized tranche is stated and not ordered | `SAFETY_DENY` |
@@ -186,8 +187,10 @@
 //! never reserved — `hold_request`). The holds of the tick's own drafts are the batch's (its
 //! arbitration is the one above), and a holder on an instrument the account holds or buys, or
 //! past the seats [`SECTOR_HOLD_CAP`] leaves its sector, holds nothing. A request that does not
-//! fit is refused at gate 5 after its size — `CAPITAL_DENY` + `COMPETING_OPPORTUNITY` naming the
-//! best holder, `GATE_RANK_RESERVED{rank=…,above=…,reserved=…}` — and released, so it fires again
+//! fit buys the whole shares the cash left pays (FIX-1025 C5, D6, in the capital order of both
+//! sides before gate 6); one that buys not one is refused — `CAPITAL_DENY` +
+//! `COMPETING_OPPORTUNITY` naming the best holder, `GATE_RANK_RESERVED{rank=…,above=…,reserved=…}`
+//! — and released, so it fires again
 //! once a hold frees (the holder leaves reach, closes, expires, is invalidated or enters). A
 //! granted draft the table ranks states `standing_rank`, `standing_holders_above`,
 //! `reserved_above` and `cash_after_rank` on its capital link (`capital_rank` is the setup
@@ -493,7 +496,7 @@ use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{
     INITIAL_STOP_FLOOR_ATR_PPM, InitialStop, InvalidationLadderInput, LadderGeometry,
     LadderRefusal, ProfileLadderInput, SETUP_LADDER_PAIRS, SetupLadderInput, StarterGrade,
-    StarterLadderInput, initial_stop, main_leg_qty, plan_invalidation_ladder,
+    StarterLadderInput, TrancheWeights, initial_stop, main_leg_qty, plan_invalidation_ladder,
     plan_profile_ladder_on, plan_setup_ladder_on, plan_starter_ladder,
 };
 
@@ -651,8 +654,9 @@ impl RiskBudget {
 /// A package's 1R rate for a candidate of `scope` in `market` at grade B, ppm of the capital base
 /// — its flat rate, or its setup type's base ([`SETUP_TYPE_RISK_TIERS_V1`]: the pair's ladder and
 /// timing as its package declares them, no support scenario, no card, no sector role); `None` =
-/// not a `RISK_BASED` package with a rate here. The runner's labels read it; [`risk_rate`] is the
-/// same reading with the type.
+/// not a `RISK_BASED` package with a rate here. The symbol plan's tests read it (the runner's
+/// counterfactual labels did until FIX-1025 B7); [`risk_rate`] is the same reading with the type.
+#[cfg(test)]
 pub(crate) fn risk_rate_ppm(
     ir: &NormalizedStrategyIr,
     scope: &str,
@@ -2576,13 +2580,11 @@ fn tick_roles(
     let seats = RefCell::new(tick.book.borrow().clone());
     let rank = tick.rank.cloned();
     let probe_cash = Cell::new(tick.cash.get());
-    let probe_plans = Cell::new(tick.plans.get());
     let room = Room {
         daily: &probe,
         book: &seats,
         rank: rank.as_ref(),
         cash: &probe_cash,
-        plans: &probe_plans,
     };
     let trigger = triggers
         .map(|input| {
@@ -2864,6 +2866,9 @@ pub(crate) struct Sized {
     /// A setup ladder's plan beyond its first tranche ([`size_setup_ladder`]);
     /// `None` for every other request.
     pub(crate) ladder: Option<Box<LadderSized>>,
+    /// The standing rank's holds above the request ([`rank_check`]), read in the capital order
+    /// ([`fit_in_order`]); `None` when the table does not rank it.
+    rank_above: Option<rank::Above>,
 }
 
 /// What a setup ladder adds to its [`Sized`] request (module doc, "Setup
@@ -2981,9 +2986,6 @@ struct Room<'r> {
     /// the capital order. The account's free cash is net of the open lots' plan reservation (the
     /// runner's `plan_reserve`).
     cash: &'r Cell<i128>,
-    /// What the tick's earlier requests plan beyond their first tranches ([`take_cash`]): with
-    /// `cash`, the room a request's whole plan must fit ([`rank_check`]).
-    plans: &'r Cell<i128>,
 }
 
 /// The standing rank as a tick's stages read it (module doc, "Capital priority"): the account's
@@ -2995,30 +2997,18 @@ struct RankRoom<'r> {
     tick: BTreeSet<String>,
 }
 
-/// What the standing rank made of a sized request ([`rank_check`]).
-struct Ranked {
-    above: rank::Above,
-    /// The cash the request was judged against.
-    cash_after: i128,
-}
-
-/// The standing rank's check of `entry`'s sized request of `requested` with `plan` more planned
-/// beyond it (module doc, "Capital priority"; 정민님 2026-10-21, whole plans 2026-10-22 "진입할 때
-/// 추가매수 물량까지 계산"): refused `GATE_RANK_RESERVED` when better-ranked candidates waiting
-/// near their entry lines hold anything and the request with its plan does not fit the cash —
-/// net of the open lots' plan reservation — they and the tick's earlier requests (their whole
-/// plans) leave. Whether the account's cash holds the whole plan at all is judged in the capital
-/// order before gate 6 ([`unfunded_in_order`]). `None` when the table does not rank the draft
-/// (nothing to judge, nothing stated).
+/// The standing rank of `entry`'s sized request (module doc, "Capital priority"; 정민님
+/// 2026-10-21): what the better-ranked candidates waiting near their entry lines hold above it —
+/// each its first tranche (FIX-1025 C5, D6) — and the cash, net of the open lots' plan reservation
+/// and the tick's earlier requests as the stage saw them, they leave (`cash_after`, recorded).
+/// It refuses nothing here: the capital order fits each first tranche to the cash its betters
+/// leave ([`fit_in_order`]). `None` when the table does not rank the draft.
 fn rank_check(
     entry: &Prepared<'_>,
-    (requested, plan): (i128, i128),
     account: &PlanAccount,
     room: Room<'_>,
-) -> Result<Option<Ranked>, Refusal> {
+) -> Option<(rank::Above, i128)> {
     let cash = room.cash.get();
-    let plans = room.plans.get();
-    let full = requested.saturating_add(plan);
     let above = room.rank.and_then(|rank| {
         let held = |instrument: &str| {
             account.occupied_instruments.contains(instrument)
@@ -3035,85 +3025,171 @@ fn rank_check(
             &room.book.borrow(),
         )
     });
-    let cash_after = cash
-        .saturating_sub(plans)
-        .saturating_sub(above.as_ref().map_or(0, |above| above.reserved));
-    if let Some(above) = above.as_ref()
-        && above.holders > 0
-        && full > cash_after
-    {
-        let mut refusal = entry.refusal(
-            Gate::Liquidity,
-            NoTradeReason::CapitalDeny,
-            rank::condition(above, cash, full),
-        );
-        refusal.competing = above.first.clone().map(Box::new);
-        return Err(refusal);
-    }
-    Ok(above.map(|above| Ranked { above, cash_after }))
+    above.map(|above| {
+        let cash_after = cash.saturating_sub(above.reserved);
+        (above, cash_after)
+    })
 }
 
-/// The whole plans in the capital order (정민님 2026-10-22 "진입할 때 추가매수 물량까지 계산";
-/// module doc, "Capital priority"): walking `order` — both sides' sized requests, best first —
-/// each request's first tranche and the plan beyond it (a setup ladder's legs, a starter's main
-/// entry and legs) take the account's free cash (net of the open lots' plan reservation, the
-/// runner's `plan_reserve`); a request whose whole plan does not fit what the better ones left is
-/// refused `GATE_PLAN_UNFUNDED` before gate 6 — when it or a better one plans beyond its first
-/// tranche (first tranches alone contend at gate 6, as before). A starter a trigger of its
-/// instrument supersedes takes nothing. A refusal names the best request that stands as its
-/// competing opportunity, so the refused trigger is released and fires again when cash frees.
-/// Returns the refused, removed from `order`.
-fn unfunded_in_order(
+/// The first tranches in the capital order (FIX-1025 C5, D6, 정민님 O3 10-25 "돈이 모자라면 살 수
+/// 있는 만큼"; module doc, "Capital priority"): walking `order` — both sides' sized requests, best
+/// first — each request's first tranche takes the account's free cash (net of the open lots' plan
+/// reservation, the runner's `plan_reserve`) its betters left, less what the better-ranked
+/// waiting candidates above it hold (their first tranches, [`rank_check`]). A first tranche the
+/// room does not hold buys the whole shares it pays (limit and fee; a setup ladder's or a
+/// starter's legs held to it, never larger than the entry), noted `cash_clipped_from_qty`; under
+/// one share, when holders above take the room it is refused `GATE_RANK_RESERVED` (naming the
+/// best of them), else it goes to the arbitration whole, which denies it `INSUFFICIENT_CASH`
+/// (the capital counterfactual, the earlier grant its competing opportunity) — either way the
+/// trigger is released and fires again when cash frees. Whether the whole plan (the first
+/// tranche and the legs or main entry beyond it) fits the room is a record, never a refusal
+/// (`plan_fits_cash`; `GATE_PLAN_UNFUNDED` was, until 10-25). A starter a trigger of its
+/// instrument supersedes takes nothing. Returns the refused, removed from `order`.
+fn fit_in_order(
     order: &mut Vec<(StageSide, &Prepared<'_>)>,
-    trigger: &TriggerStage<'_>,
-    starter: &StarterStage<'_>,
+    outcomes: &mut [Outcome],
+    starters: &mut [(usize, StarterSized)],
     cash: i128,
-) -> Vec<(StageSide, Refusal)> {
-    let triggered: BTreeSet<&str> = order
+    fees: &FeeSchedule,
+) -> Result<Vec<(StageSide, Refusal)>, PlanError> {
+    let triggered: BTreeSet<String> = order
         .iter()
         .filter(|(side, _)| matches!(side, StageSide::Trigger(_)))
-        .map(|(_, entry)| entry.instrument.as_str())
+        .map(|(_, entry)| entry.instrument.as_str().to_owned())
         .collect();
     let mut room = cash;
-    let mut planned: i128 = 0;
     let mut refused = Vec::new();
     let mut best: Option<CandidateId> = None;
-    order.retain(|&(side, entry)| {
-        let (requested, plan) = match side {
-            StageSide::Trigger(index) => match &trigger.outcomes[index] {
-                Outcome::Request(sized) => (i128::from(sized.requested.raw()), plan_beyond(sized)),
-                _ => return true,
+    let mut kept = Vec::with_capacity(order.len());
+    for &(side, entry) in order.iter() {
+        let (sized, starter) = match side {
+            StageSide::Trigger(index) => match &mut outcomes[index] {
+                Outcome::Request(sized) => (&mut **sized, None),
+                _ => {
+                    kept.push((side, entry));
+                    continue;
+                }
             },
             StageSide::Starter(position) => {
                 if triggered.contains(entry.instrument.as_str()) {
-                    return true;
+                    kept.push((side, entry));
+                    continue;
                 }
-                let result = &starter.sized[position].1;
+                let result = &mut starters[position].1;
                 (
-                    i128::from(result.sized.requested.raw()),
-                    result.conditional_claim,
+                    &mut result.sized,
+                    Some((&mut result.starter, &mut result.conditional_claim)),
                 )
             }
         };
-        let whole = requested.saturating_add(plan);
-        if (plan > 0 || planned > 0) && whole > room {
-            let mut refusal = entry.refusal(
-                Gate::Liquidity,
-                NoTradeReason::CapitalDeny,
-                rank::unfunded(requested, plan, room),
-            );
-            refusal.competing = best.clone().map(Box::new);
-            refused.push((side, refusal));
-            return false;
+        let mut plan = match &starter {
+            Some((_, claim)) => **claim,
+            None => plan_beyond(sized),
+        };
+        let above = sized.rank_above.clone();
+        let reserved = above.as_ref().map_or(0, |above| above.reserved);
+        let fit = room.saturating_sub(reserved);
+        let requested = i128::from(sized.requested.raw());
+        let scale = sized.requested.scale();
+        if requested > fit {
+            let limit = i128::from(sized.limit.raw());
+            let shares = affordable_entry(fit, limit, i128::from(sized.qty), fees);
+            if shares < 1 {
+                if let Some(above) = above.as_ref().filter(|above| above.holders > 0) {
+                    let mut refusal = entry.refusal(
+                        Gate::Liquidity,
+                        NoTradeReason::CapitalDeny,
+                        rank::condition(above, room, requested),
+                    );
+                    refusal.competing = above.first.clone().or_else(|| best.clone()).map(Box::new);
+                    refused.push((side, refusal));
+                    continue;
+                }
+                // Not one share and no holder above: the arbitration's own cash denial, on the
+                // allocation's record — it takes none of the room.
+                sized.evidence.push(("plan_fits_cash".into(), 0, 0));
+                sized
+                    .evidence
+                    .push(("cash_for_entry".into(), fit.max(0), scale));
+                kept.push((side, entry));
+                continue;
+            }
+            cash_clip(sized, shares, fees)?;
+            match starter {
+                Some((plan_rungs, claim)) => {
+                    let legs = clip_plan_legs(plan_rungs, sized.qty)?;
+                    *claim = plan_rungs
+                        .rungs
+                        .iter()
+                        .map(|rung| i128::from(rung.qty.raw()) * i128::from(rung.price.raw()))
+                        .sum();
+                    if legs > 0 {
+                        sized.evidence.push(("cash_legs_clipped".into(), legs, 0));
+                    }
+                    plan = *claim;
+                }
+                None => {
+                    if let Some(ladder) = sized.ladder.as_mut() {
+                        let legs = clip_plan_legs(&mut ladder.plan, sized.qty)?;
+                        if legs > 0 {
+                            sized.evidence.push(("cash_legs_clipped".into(), legs, 0));
+                        }
+                    }
+                    plan = plan_beyond(sized);
+                }
+            }
         }
-        room = room.saturating_sub(whole);
-        planned = planned.saturating_add(plan);
+        let requested = i128::from(sized.requested.raw());
+        let fits = requested.saturating_add(plan) <= fit;
+        sized
+            .evidence
+            .push(("plan_fits_cash".into(), i128::from(fits), 0));
+        sized
+            .evidence
+            .push(("cash_for_entry".into(), fit.max(0), scale));
+        room = room.saturating_sub(requested);
         if best.is_none() {
             best = Some(entry.draft.candidate_id.clone());
         }
-        true
-    });
-    refused
+        kept.push((side, entry));
+    }
+    *order = kept;
+    Ok(refused)
+}
+
+/// The whole shares of an entry of `wanted` at `limit` that `room` pays with their fee budget
+/// ([`fee_budget`]), at most `wanted`; 0 when not one.
+fn affordable_entry(room: i128, limit: i128, wanted: i128, fees: &FeeSchedule) -> i64 {
+    if limit <= 0 || room <= 0 {
+        return 0;
+    }
+    let mut shares = (room / limit).min(wanted);
+    while shares >= 1 && shares * limit + fee_budget(shares * limit, shares, fees) > room {
+        shares -= 1;
+    }
+    i64::try_from(shares.max(0)).unwrap_or(0)
+}
+
+/// `sized` held to `shares` (fewer than it asked) as the live cap holds it ([`live_clip`]): the
+/// loss scaled, the fee budget, the exposure and the request at the new size, the old size noted
+/// `cash_clipped_from_qty`.
+fn cash_clip(sized: &mut Sized, shares: i64, fees: &FeeSchedule) -> Result<(), PlanError> {
+    let scale = sized.requested.scale();
+    let money = |raw: i128| -> Result<Money, PlanError> {
+        Money::new(i64::try_from(raw).map_err(internal)?, scale).map_err(internal)
+    };
+    let before = i128::from(sized.qty);
+    let notional = i128::from(shares) * i128::from(sized.limit.raw());
+    let fee = fee_budget(notional, i128::from(shares), fees);
+    sized
+        .evidence
+        .push(("cash_clipped_from_qty".into(), before, 0));
+    sized.loss = money(i128::from(sized.loss.raw()) * i128::from(shares) / before)?;
+    sized.qty = shares;
+    sized.fee_budget = money(fee)?;
+    sized.exposure = money(notional)?;
+    sized.requested = money(notional + fee)?;
+    Ok(())
 }
 
 /// The money a sized trigger plans beyond its first tranche: its setup ladder's legs
@@ -3129,9 +3205,9 @@ fn plan_beyond(sized: &Sized) -> i128 {
     })
 }
 
-/// The standing rank and whole plan of `sized`'s request (gate 5, after the size —
-/// [`rank_check`]), `plan` the money planned beyond it: the refusal, or the request with its
-/// numbers on the capital link.
+/// The standing rank of `sized`'s request (gate 5, after the size — [`rank_check`]), `plan` the
+/// money planned beyond it: the request with its numbers on the capital link (the capital order
+/// fits it to the cash, [`fit_in_order`]).
 fn ranked_request(
     entry: &Prepared<'_>,
     mut sized: Sized,
@@ -3140,13 +3216,9 @@ fn ranked_request(
     room: Room<'_>,
 ) -> Result<Sized, Refusal> {
     let requested = sized.requested;
-    if let Some(ranked) = rank_check(entry, (i128::from(requested.raw()), plan), account, room)? {
-        rank::record(
-            &ranked.above,
-            ranked.cash_after,
-            requested.scale(),
-            &mut sized.evidence,
-        );
+    if let Some((above, cash_after)) = rank_check(entry, account, room) {
+        rank::record(&above, cash_after, requested.scale(), &mut sized.evidence);
+        sized.rank_above = Some(above);
     }
     if plan > 0 {
         sized
@@ -3156,12 +3228,11 @@ fn ranked_request(
     Ok(sized)
 }
 
-/// A request of `requested` with `plan` planned beyond it stands: the tick's later requests find
-/// its whole plan's cash taken.
-fn take_cash(requested: Money, plan: i128, room: Room<'_>) {
+/// A request of `requested` stands: the tick's later requests find its first tranche's cash
+/// taken (FIX-1025 C5: the plan beyond it holds nothing until its legs come within reach).
+fn take_cash(requested: Money, room: Room<'_>) {
     room.cash
         .set(room.cash.get().saturating_sub(i128::from(requested.raw())));
-    room.plans.set(room.plans.get().saturating_add(plan));
 }
 
 /// The tick's triggers past gate 0 (module doc, "Gates"), with the batch's capital base.
@@ -3252,7 +3323,7 @@ fn trigger_stage<'a>(
                     entry.draft.candidate_id.clone(),
                 );
                 take_seat(entry, room.book);
-                take_cash(sized.requested, plan_beyond(&sized), room);
+                take_cash(sized.requested, room);
                 if let Some(composite) = composites.get(&entry.intent_id) {
                     composite.record(&mut sized.evidence);
                 }
@@ -3357,7 +3428,7 @@ fn plan_sides(
             .collect(),
     });
     // The account's free cash (net of the open lots' plan reservation), which every request's
-    // whole plan takes from in the capital order (정민님 2026-10-22).
+    // first tranche takes from in the capital order (FIX-1025 C5).
     let cash = Cell::new(
         triggers
             .map(|input| input.account)
@@ -3366,13 +3437,11 @@ fn plan_sides(
                 i128::from(account.snapshot.cash_available().raw())
             }),
     );
-    let plans = Cell::new(0);
     let room = Room {
         daily: &daily,
         book: &book,
         rank: rank.as_ref(),
         cash: &cash,
-        plans: &plans,
     };
     // FLOW-1018 §1-4: the sector roles, before either side is staged.
     let roles = tick_roles(triggers, starters, gates, *seq, room, &composites)?;
@@ -3392,16 +3461,16 @@ fn plan_sides(
         _ => StarterStage::default(),
     };
     // The account, its limits, its budget and the instant: both sides' one.
-    let (account, limits, frame_budget, at) = match (triggers, starters) {
+    let (account, (limits, fees), frame_budget, at) = match (triggers, starters) {
         (Some(input), _) => (
             input.account,
-            &input.policy.limits,
+            (&input.policy.limits, &input.policy.fees),
             input.frame_budget,
             input.at,
         ),
         (None, Some(input)) => (
             input.account,
-            &input.policy.limits,
+            (&input.policy.limits, &input.policy.fees),
             input.frame_budget,
             input.at,
         ),
@@ -3435,13 +3504,14 @@ fn plan_sides(
                 .cmp(&capital_order(right.1, &composites))
                 .then_with(|| left.1.entry_key.cmp(&right.1.entry_key))
         });
-        // The whole plans, in the capital order (정민님 2026-10-22).
-        unfunded = unfunded_in_order(
+        // The first tranches, in the capital order (FIX-1025 C5, D6).
+        unfunded = fit_in_order(
             &mut order,
-            &trigger,
-            &starter,
+            &mut trigger.outcomes,
+            &mut starter.sized,
             i128::from(account.snapshot.cash_available().raw()),
-        );
+            fees,
+        )?;
         let triggered = order
             .iter()
             .any(|(side, _)| matches!(side, StageSide::Trigger(_)));
@@ -3497,7 +3567,8 @@ fn plan_sides(
         };
         (arbitrated, triggered)
     };
-    // The requests whose whole plan the cash does not hold: refused, never arbitrated.
+    // The requests whose first tranche the cash does not buy one share of: refused, never
+    // arbitrated.
     let mut dropped: Vec<usize> = Vec::new();
     for (side, refusal) in unfunded {
         match side {
@@ -4631,8 +4702,8 @@ fn size(
     (budget, role): (RiskBudget, role::Role),
     card: Option<&PlaybookCard>,
 ) -> Judged {
-    // A waived ladder (G2 H1: a C stock's laddered pair — B keeps it, FIX-1025 H4(a)) is a single
-    // entry at its line: T-II.
+    // A waived ladder (G2 H1: a B·C stock's laddered pair — B keeps it on the V2 ladder pin,
+    // FIX-1025 H4(a)) is a single entry at its line: T-II.
     let setup_type = if waives_ladder(entry, card) {
         SetupType::of_pair(
             entry
@@ -4694,18 +4765,26 @@ fn setup_family(entry: &Prepared<'_>, playbook: Playbook) -> SetupFamily {
 }
 
 /// G2 strategy audit H1 (lead 10-18): an entry whose package lays a ladder for its pair (the
-/// setup ladder or the market's profile) but whose stock its card grades C enters once at `E`,
-/// without the ladder — a day trade ([`ladder_waived`]; FIX-1025 H4(a), lead 10-25: a B stock
-/// keeps its ladder); recorded on the capital link (`ladder_waived_day_entry`).
+/// setup ladder or the market's profile) but whose stock its card grades B or C enters once at
+/// `E`, without the ladder — a day trade ([`ladder_waived`]; FIX-1025 H4(a), lead 10-25: a B
+/// stock keeps its ladder on a package pinning `SWING_INVALIDATION_LADDER_V2`, every earlier pin
+/// keeps its meaning); recorded on the capital link (`ladder_waived_day_entry`).
 fn waives_ladder(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> bool {
     let laid = entry
         .setup
         .as_ref()
         .is_some_and(|setup| setup.ladder || setup.profile.is_some());
+    let every_entry_split = entry
+        .usable
+        .as_ref()
+        .ok()
+        .and_then(|usable| usable.x_model)
+        .is_some_and(|x_model| x_model.geometry.weights == TrancheWeights::EntryHalf);
     laid && card.is_some_and(|card| {
         ladder_waived(
             setup_family(entry, card.card.playbook),
             entry_grade(card).grade(),
+            every_entry_split,
         )
     })
 }
@@ -5001,8 +5080,8 @@ fn size_tiered(
     (budget, risk_ppm): (RiskBudget, u32),
     card: Option<&PlaybookCard>,
 ) -> Judged {
-    // G2 strategy audit H1: a C stock's laddered pair enters once, without its ladder (B keeps
-    // it — FIX-1025 H4(a)).
+    // G2 strategy audit H1: a B·C stock's laddered pair enters once, without its ladder (B keeps
+    // it on the V2 ladder pin — FIX-1025 H4(a)).
     let waived = waives_ladder(entry, card);
     if let Some((profile, cushion_ppm)) = entry
         .setup
@@ -5201,6 +5280,7 @@ fn size_tiered(
         designation_unobserved: false,
         initial_stop: None,
         ladder: None,
+        rank_above: None,
     }))
 }
 
@@ -5398,6 +5478,7 @@ fn size_setup_ladder(
             tranches: u8::try_from(ladder.tranches.len()).map_err(internal)?,
             numbers,
         })),
+        rank_above: None,
     }))
 }
 
@@ -5617,6 +5698,7 @@ fn size_profile_ladder(
             tranches: u8::try_from(ladder.tranches.len()).map_err(internal)?,
             numbers,
         })),
+        rank_above: None,
     }))
 }
 
@@ -5736,9 +5818,9 @@ pub(in crate::composition) fn preview_card(
 /// sizing ([`trigger_size`], the full sector role: one draft has no contest), its card the
 /// preview's (`card`, no intraday rows). Gates 2–3 — the account's, the session's, the quote's,
 /// the broker truth's — are not judged: they stop a trigger now, not the candidate's claim on
-/// cash. The money is the whole plan: the first tranche's request and its setup ladder's legs
-/// (정민님 2026-10-22 "진입할 때 추가매수 물량까지 계산", reversing 2026-10-12's first tranche
-/// alone); the chase limit is placed from `E` as a trigger's is — no quote is read. Pure:
+/// cash. The money is the first tranche's request (FIX-1025 C5, D6, 정민님 O3 10-25: the legs hold
+/// nothing until they come within one ATR, reversing 2026-10-22's whole plan); the chase limit is
+/// placed from `E` as a trigger's is — no quote is read. Pure:
 /// nothing written, no sequence value taken.
 ///
 /// `Ok(Err(cause))` = it holds nothing: `RANK_FACTS_UNUSABLE` (gate 3's package or facts rows),
@@ -5804,15 +5886,9 @@ fn hold_request_with(
             entry.card.as_ref(),
             role::Role::ALONE,
         )? {
-            Ok(sized) => {
-                let plan = plan_beyond(&sized);
-                let whole = i128::from(sized.requested.raw()).saturating_add(plan);
-                Ok(Money::new(
-                    i64::try_from(whole).unwrap_or(i64::MAX),
-                    sized.requested.scale(),
-                )
-                .map_err(|error| internal(error.to_string()))?)
-            }
+            // FIX-1025 C5 (D6): a waiting candidate holds its first tranche alone — its legs hold
+            // nothing until they come within reach (C4), as an open lot's.
+            Ok(sized) => Ok(sized.requested),
             Err(_) => Err("RANK_SIZE_REFUSED"),
         },
     )
@@ -7228,7 +7304,7 @@ fn starter_stage<'a>(
             gate::Decided::Sized(mut result) => {
                 claimed.insert(entry.instrument.as_str().to_owned(), candidate.clone());
                 take_seat(entry, room.book);
-                take_cash(result.sized.requested, result.conditional_claim, room);
+                take_cash(result.sized.requested, room);
                 if let Some(composite) = composites.get(&entry.intent_id) {
                     composite.record(&mut result.sized.evidence);
                 }
@@ -7947,6 +8023,7 @@ fn size_starter_tiered(
             designation_unobserved: false,
             initial_stop: None,
             ladder: None,
+            rank_above: None,
         },
         starter: StarterPlan {
             budget_1r: money(budget)?,
@@ -8224,6 +8301,7 @@ fn size_starter_x(
             designation_unobserved: false,
             initial_stop: None,
             ladder: None,
+            rank_above: None,
         },
         starter: StarterPlan {
             budget_1r: money(budget)?,

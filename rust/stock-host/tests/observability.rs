@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use stock_domain::error::DomainError;
 use stock_domain::sqlite::{self, WriterConnection, WriterId};
 use stock_host::observability::{
-    HEALTH_DIR, LATENCY_WINDOW, Measured, OsProbe, ProcessMemory, ProcessProbe,
-    SAMPLE_RETENTION_NS, SLA_FILE, Sampler, SlaAlerter, paper_manual_intervention, store,
+    HEALTH_DIR, LATENCY_WINDOW, Measured, OsProbe, ProcessMemory, ProcessProbe, SLA_FILE, Sampler,
+    SlaAlerter, paper_manual_intervention, store,
 };
 use stock_host::service::{ClockHealth, ClockSyncStatus, ExternalClock, Snapshot, Time};
 use stock_runtime::alert::{
@@ -759,102 +759,14 @@ fn restarts_are_not_measured_until_something_counts_them() {
     }
 }
 
-/// Samples round-trip through the store byte for byte, runs do not leak into
-/// each other, a second sample under one sequence number is refused, the series
-/// cannot be rewritten, and retention prunes by wall time.
-#[test]
-fn samples_round_trip_and_prune_by_retention() {
-    let scratch = Scratch::new("store");
-    let mut writer = scratch.runtime_writer();
-
-    let samples: Vec<SoakSample> = (0..5)
-        .map(|sequence| synthetic("store-run", sequence, 100 * MIB + sequence * MIB))
-        .collect();
-    for sample in &samples {
-        writer
-            .write_transaction(|tx| store::record_sample(tx, sample))
-            .expect("append");
-    }
-
-    let restored = writer
-        .read(|conn| store::samples_since(conn, "store-run", 0))
-        .expect("read back");
-    assert_eq!(restored, samples, "the rows are the samples, byte for byte");
-
-    let tail = writer
-        .read(|conn| store::samples_since(conn, "store-run", samples[3].wall_time_ns))
-        .expect("read back the tail");
-    assert_eq!(tail.len(), 2, "wall time selects the tail inclusively");
-    assert_eq!(tail[0].sequence, 3);
-
-    let other_run = writer
-        .read(|conn| store::samples_since(conn, "another-run", 0))
-        .expect("read back another run");
-    assert!(other_run.is_empty(), "runs do not leak into each other");
-
-    let latest = writer
-        .read(|conn| store::latest_sample(conn, "store-run"))
-        .expect("latest")
-        .expect("a stored sample");
-    assert_eq!(latest.sequence, 4);
-    assert!(
-        writer
-            .read(|conn| store::latest_sample(conn, "empty-run"))
-            .expect("latest of an empty run")
-            .is_none()
-    );
-
-    // A second sample under one sequence number is refused, not overwritten.
-    let refused = writer.write_transaction(|tx| store::record_sample(tx, &samples[2]));
-    assert!(
-        matches!(refused, Err(DomainError::Sqlite(_))),
-        "duplicate (run_id, sequence): {refused:?}"
-    );
-
-    // UPDATE is refused by the table's own trigger: a measurement series is
-    // append-only even to its own writer.
-    let rewrite = writer.write_transaction(|tx| {
-        tx.execute("UPDATE soak_samples SET sample_json = '{}'", [])
-            .map_err(DomainError::from)
-    });
-    assert!(rewrite.is_err(), "soak_samples is immutable: {rewrite:?}");
-
-    let pruned = writer
-        .prune(samples[2].wall_time_ns)
-        .expect("retention deletes the head");
-    assert_eq!(pruned, 2);
-    let remaining = writer
-        .read(|conn| store::samples_since(conn, "store-run", 0))
-        .expect("read back");
-    assert_eq!(
-        remaining.iter().map(|s| s.sequence).collect::<Vec<_>>(),
-        vec![2, 3, 4]
-    );
-
-    // The default horizon is at least the five-day acceptance window.
-    assert!(SAMPLE_RETENTION_NS >= stock_runtime::soak::FIVE_DAYS_NS as i64);
-}
-
-/// A convenience so the retention assertion above reads as one call.
-trait Prune {
-    fn prune(&mut self, before_ns: i64) -> Result<usize, DomainError>;
-}
-
-impl Prune for WriterConnection {
-    fn prune(&mut self, before_ns: i64) -> Result<usize, DomainError> {
-        self.write_transaction(|tx| store::prune_before(tx, before_ns))
-    }
-}
-
 /// The observability schema belongs to `runtime.sqlite` and to no other file.
 #[test]
 fn the_observability_schema_is_the_runtime_writers_alone() {
-    assert!(sqlite::RUNTIME_DDL.contains("CREATE TABLE IF NOT EXISTS soak_samples"));
+    // `soak_samples` went in generation 29 (FIX-1025 B7): one boot's series is in memory.
+    assert!(!sqlite::RUNTIME_DDL.contains("CREATE TABLE IF NOT EXISTS soak_samples"));
     assert!(sqlite::RUNTIME_DDL.contains("CREATE TABLE IF NOT EXISTS alerts"));
-    assert!(!sqlite::EXECUTION_DDL.contains("soak_samples"));
     assert!(!sqlite::EXECUTION_DDL.contains("CREATE TABLE IF NOT EXISTS alerts"));
-    assert!(!sqlite::HUMAN_DDL.contains("soak_samples"));
-    assert_eq!(sqlite::OBSERVABILITY_DDL.matches("CREATE TABLE").count(), 2);
+    assert_eq!(sqlite::OBSERVABILITY_DDL.matches("CREATE TABLE").count(), 1);
 }
 
 // ----------------------------------------------------------------- publishing

@@ -31,7 +31,6 @@ use stock_domain::discovery::DiscoveryAxis;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::{Money, Price};
-use stock_domain::quality::Quality;
 use stock_domain::scenario::{
     Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
 };
@@ -49,8 +48,6 @@ use stock_host::surface_http::{ServeConfig, parse_bind, start};
 use stock_position::{
     PlannedLadder, PositionOpen, PositionState, Reservation, ReservationClass, Sleeve,
 };
-use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord, NoTradeRecordDraft};
-use stock_runtime::trial::PackagePin;
 use stock_strategy::ir::RawIdentity;
 use stock_strategy::lifecycle::{CandidateRegistry, DiscoverySignal};
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
@@ -418,28 +415,6 @@ fn scenario(
     .unwrap()
 }
 
-fn refusal(id: &CandidateId, instrument: &str, at_ns: i64, reason: NoTradeReason) -> NoTradeRecord {
-    NoTradeRecord::new(NoTradeRecordDraft {
-        candidate_id: id.clone(),
-        instrument_id: InstrumentId::new(instrument).unwrap(),
-        decided_at: pit(at_ns),
-        counterfactual: Counterfactual::Policy,
-        reasons: vec![reason],
-        evidence_refs: vec![format!("read_set:{at_ns}")],
-        data_quality: if reason == NoTradeReason::DataNotReady {
-            Quality::Stale
-        } else {
-            Quality::Healthy
-        },
-        strategy_package: PackagePin::new("S04", "b".repeat(64), "1.0.0").unwrap(),
-        missing_condition: Some("can_trigger".into()),
-        capital_denial: None,
-        competing_opportunity: None,
-        order_ref: None,
-    })
-    .unwrap()
-}
-
 fn position_state(instrument: &str, qty_raw: i64, avg: i64, stop: i64) -> PositionState {
     PositionState::open(PositionOpen {
         pin: pin("S04"),
@@ -541,22 +516,15 @@ fn fill_runner(world: &mut World) {
             expected_row_version: None,
         })
         .collect();
-    let decided = t0 + 5 * HOUR;
     let issued = world.runtime().runner_state().unwrap().issued_seq;
     let tick = TickCommit {
         tick_seq: 0,
         issued_seq: issued,
-        journal: vec![json!({"tick": 1, "source": "fixture"})],
+        day: Default::default(),
+        execution_cursor: None,
         candidates,
         families: Vec::new(),
-        no_trades: vec![
-            refusal(&kr_a, "005930", decided, NoTradeReason::EntryNotTriggered),
-            refusal(&us_a, "NVDA", decided + 40, NoTradeReason::DataNotReady),
-        ],
         allocations: Vec::new(),
-        runs: Vec::new(),
-        links: Vec::new(),
-        truth_checkpoint: None,
         positions: vec![PositionCommit {
             position_id: format!("{ACCOUNT_KR}:lot-kr-1"),
             account_id: ACCOUNT_KR.into(),
@@ -3482,15 +3450,52 @@ fn chart_edge_reads_an_imported_history_through_the_day_it_was_received() {
 
 // ── the chart is the DAT-13 view (2026-10-10 split / seam anomaly) ──────────
 
+/// The premarket batch over `symbol` of `market` below the repo `root` (FIX-1025 E12: the
+/// chart's setups are its kept judgement), as the scheduled job runs it.
+fn prepare(root: &Path, market: &str, symbol: &str) {
+    let _ = stock_host::surface_http::prepared::main(
+        [
+            "--repo-root",
+            root.to_str().unwrap(),
+            "--market",
+            market,
+            "--symbols",
+            symbol,
+        ]
+        .map(String::from),
+    );
+}
+
+/// `answer` with its setups' `prepared` note (the batch's instants) left out — what the chart
+/// served before the setups were the batch's; the values are the batch's, judged on the same
+/// bars (the digest).
+fn without_prepared_note(mut answer: Value) -> Value {
+    if let Some(setups) = answer
+        .pointer_mut("/overlays/setups")
+        .and_then(Value::as_object_mut)
+    {
+        let note = setups.remove("prepared");
+        if let Some(note) = &note {
+            assert!(
+                note["basis"] == "PREMARKET_BATCH" && note.get("code").is_none(),
+                "served from the batch: {note}"
+            );
+        }
+    }
+    answer
+}
+
 /// The answer of `005930` at `tf` (overlays included, as the route serves it) once the month
-/// index is warm.
+/// index is warm, after the premarket batch kept its setups ([`prepare`]; the `prepared` note
+/// left out, [`without_prepared_note`]).
 fn daily_chart(root: &Path, lake: &Path, tf: chart::Tf) -> Value {
     let reads = analysis::InstrumentReads::new(root);
+    prepare(root, "KR", "005930");
     for _ in 0..200 {
         reads.index().warm(lake, "KR");
         let (data, _) = chart::read_tf(&reads, &kr_samsung(), tf, 731, false).unwrap();
         if data["completeness"] == "COMPLETE" {
-            return data;
+            return without_prepared_note(data);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -4455,6 +4460,7 @@ fn long_lane(tag: &str, factorless: bool) -> (legacy_repo::LegacyRepo, analysis:
         factorless.then_some(cut_day.as_str()),
     );
     let reads = analysis::InstrumentReads::new(&root);
+    prepare(&root, "KR", "005930");
     for _ in 0..200 {
         reads.index().warm(&lake, "KR");
         let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 10, false).unwrap();
@@ -4472,7 +4478,7 @@ fn long_lane(tag: &str, factorless: bool) -> (legacy_repo::LegacyRepo, analysis:
 /// `single_set_from_index`) — what the first page was before them; a removed cell's SB-52 reason
 /// goes with it.
 fn first_page_shape(answer: &Value) -> Value {
-    let mut out = answer.clone();
+    let mut out = without_prepared_note(answer.clone());
     let object = out.as_object_mut().unwrap();
     for key in [
         "row_ts",
@@ -6098,5 +6104,141 @@ fn the_intraday_cvd_measures_a_bar_the_socket_carried_whole() {
     assert_eq!(
         bare["overlays"]["cvd"]["spans"][0]["cause"],
         "NO_FLOW_SOURCE"
+    );
+}
+
+/// FIX-1025 E12 (정민님 2026-10-20 "장전 1회"): the chart's and the quick drawer's setups are the
+/// premarket batch's, never judged per request — before the batch ran, not ready with the
+/// batch's words; after it, served (`prepared.basis = PREMARKET_BATCH`) on the bars the route
+/// assembles, so the batch's lane and the route's agree on every judged input (the digest).
+#[test]
+fn the_chart_setups_are_the_premarket_batchs() {
+    let repo = legacy_repo::LegacyRepo::empty("analysis-kept-setups");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    install_series(&lake, kr_series("005930", 135, 120));
+    let reads = analysis::InstrumentReads::new(root);
+    warm(&reads, root);
+    let setups = || {
+        let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 100, false).unwrap();
+        data["overlays"]["setups"].clone()
+    };
+    let mut materializer = Materializer::new(
+        root,
+        Arc::new(Hub::default()),
+        ProcessFacts {
+            bind: "127.0.0.1:0".into(),
+            started_at_us: 0,
+            poll: Duration::from_millis(1000),
+            assets: root.join("dist"),
+            runtime: Default::default(),
+        },
+    );
+    materializer.prime();
+    let store = materializer.store();
+    warm(store.instrument(), root);
+    let drawer = || {
+        let (drawer, _) = quick::read(&store, &kr_samsung(), ANALYSIS_NOW_US).unwrap();
+        drawer["mini_chart"]["overlays"]["setups"].clone()
+    };
+    let before = setups();
+    assert_eq!(before["prepared"]["code"], "PREPARED_NOT_READY", "{before}");
+    assert_eq!(before["items"], Value::Null, "{before}");
+    assert!(
+        before["blank_reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("장전 계산")),
+        "{before}"
+    );
+    let mini = drawer();
+    assert_eq!(mini["prepared"]["code"], "PREPARED_NOT_READY", "{mini}");
+    prepare(root, "KR", "005930");
+    let after = setups();
+    assert_eq!(after["prepared"]["basis"], "PREMARKET_BATCH", "{after}");
+    assert!(after["items"].is_array(), "{after}");
+    let mini = drawer();
+    assert_eq!(mini["prepared"]["basis"], "PREMARKET_BATCH", "{mini}");
+    assert!(mini["items"].is_array(), "{mini}");
+}
+
+/// FIX-1025 E12 measurement (lead 2026-10-25 "full-scale runtime on a fixture of 2,000
+/// candidates"): the premarket batch over 2,000 KR names of 320 daily bars each — every name's
+/// four kinds as the scheduled job computes them, the runs row's per-kind wall time printed.
+/// Without a runner deployment the plan / outlook / scenario answers are their NOT_READY shapes
+/// (cheaper than on the installed runner); the setups judgement is the full one. Ignored: run by
+/// name (`--ignored batch_scale`) on a quiet machine.
+#[test]
+#[ignore = "measurement, not a check — run by name"]
+fn batch_scale_two_thousand_names() {
+    const NAMES: usize = 2_000;
+    const BARS: usize = 320;
+    let repo = legacy_repo::LegacyRepo::empty("analysis-batch-scale");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    // Weekdays from 2025-06-02: 320 sessions end before the KR regular-session volume date.
+    let mut days = Vec::new();
+    let mut day = NaiveDate::from_ymd_opt(2025, 6, 2).unwrap();
+    while days.len() < BARS {
+        if day.format("%u").to_string().parse::<u32>().unwrap() <= 5 {
+            days.push(day.format("%Y-%m-%d").to_string());
+        }
+        day = day.succ_opt().unwrap();
+    }
+    let mut months: std::collections::BTreeMap<String, Vec<BarRow>> = Default::default();
+    for k in 0..NAMES {
+        let symbol = format!("{:06}", 100_000 + k);
+        let drift = i64::try_from(k % 7).unwrap() * 20 + 40;
+        for (i, label) in days.iter().enumerate() {
+            let i = i64::try_from(i).unwrap();
+            let wobble = [0, 800, 1_600, 800, 0]
+                [usize::try_from((i + i64::try_from(k).unwrap()) % 5).unwrap()];
+            let close = 100_000 + i * drift + wobble;
+            months
+                .entry(label[..7].to_string())
+                .or_default()
+                .push(kr_row(&symbol, label, close, 1_000 + (i % 13) * 100));
+        }
+    }
+    let built = std::time::Instant::now();
+    for (month, rows) in months {
+        commit(&lake, &format!("market=KR/tf=D1/period={month}"), rows);
+    }
+    println!("lake written in {:?}", built.elapsed());
+    let clock = std::time::Instant::now();
+    prepare_all(root, "KR");
+    let took = clock.elapsed();
+    let conn =
+        rusqlite::Connection::open(root.join(stock_host::surface_http::prepared::DB_FILE)).unwrap();
+    let (names, answered, failed, kind_ms): (i64, i64, i64, String) = conn
+        .query_row(
+            "SELECT names, answered, failed, kind_ms FROM runs WHERE market = 'KR'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    // Which kinds the fixture answered (a kind with no runner input answers nothing, keeps no row).
+    let kept: Vec<(String, i64)> = conn
+        .prepare(
+            "SELECT kind, count(*) FROM prepared WHERE market = 'KR' GROUP BY kind ORDER BY kind",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    println!(
+        "desk-prepare KR: {names} names, {answered} answered, {failed} failed, rows kept {kept:?}, \
+         {took:?} wall ({:.1} ms a name), kind_ms {kind_ms}",
+        took.as_secs_f64() * 1_000.0 / f64::from(u32::try_from(names).unwrap())
+    );
+    assert_eq!(names, i64::try_from(NAMES).unwrap());
+}
+
+/// The premarket batch over every name of `market` below `root`, as the scheduled job runs it.
+fn prepare_all(root: &Path, market: &str) {
+    let _ = stock_host::surface_http::prepared::main(
+        ["--repo-root", root.to_str().unwrap(), "--market", market].map(String::from),
     );
 }

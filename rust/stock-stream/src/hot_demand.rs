@@ -102,7 +102,8 @@ pub struct HotDemandEntry {
     /// rank. For a candidate, the instant it started waiting (`OBSERVING`).
     pub requested_at_ns: i64,
     /// Readiness tier inside the rank, lower first: [`PRIORITY_SCENARIO_READY`]
-    /// before [`PRIORITY_OBSERVING`]. Absent = the producer states none, and
+    /// before [`PRIORITY_OBSERVING`]; a lot that wants out states
+    /// [`PRIORITY_EXIT_PENDING`] (FIX-1025 D3). Absent = the producer states none, and
     /// the rank's FIFO decides (a document without it reads exactly as before).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u8>,
@@ -152,6 +153,11 @@ pub struct HotDemandEntry {
     pub watch_source: Option<String>,
 }
 
+/// [`HotDemandEntry::priority`] of a lot that wants out (FIX-1025 D3): its full exit works, or
+/// is decided and waits to go — first among the held names, and the REST tape takes its book
+/// every cycle (`crate::tape::TapeTarget::exit_due`), so a sell refused on a stale quote meets a
+/// fresh one on its next try.
+pub const PRIORITY_EXIT_PENDING: u8 = 0;
 /// [`HotDemandEntry::priority`] of a candidate whose scenario is ready.
 pub const PRIORITY_SCENARIO_READY: u8 = 1;
 /// [`HotDemandEntry::priority`] of a candidate still observing.

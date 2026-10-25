@@ -346,6 +346,11 @@ pub const BAND_BREAKOUT_FLOOR_CODE: &str = "PM_BAND_BREAKOUT_FLOOR";
 /// of range at least 2 M15 ATR on at least 3 × its time-of-day volume, closing over the average —
 /// raises the stop to that bar's low (pm `b10d`, `super::profile::day_climax`).
 pub const DAY_CLIMAX_CODE: &str = "PM_DAY_CLIMAX_TIGHTEN";
+/// FIX-1025 H6 (정민님 O16): the pullback-low pyramid's add (pm `b5_pb`, a package on the
+/// `SWING_INVALIDATION_LADDER_V2` tranche pin) — a confirmed D1 pullback low in a held trend.
+pub const PULLBACK_LOW_ADD_CODE: &str = "PM_ADD_PULLBACK_LOW";
+/// FIX-1025 H6: the raise that goes with it — the pullback's low less ⌊0.25 D1 ATR14⌋.
+pub const PYRAMID_PULLBACK_STOP_CODE: &str = "PM_PYRAMID_PULLBACK_STOP";
 /// FLOW-1018 §1-7 '프로필' (day): TP1 touched — the whole lot's stop to the TP1 line (`pm.tp1`
 /// `t1line`, [`super::tp1::Tp1Mark::LineSet`]'s code).
 pub const TP1_LINE_CODE: &str = "PM_TP1_LINE_SET";
@@ -357,6 +362,11 @@ pub const PYRAMID_ROOM_ATR_PPM: i64 = 1_000_000;
 /// FLOW-1018 §1-7 pyramid guard 3: no KR playbook add within this far under the day's upper
 /// limit, bp (5 %) [U].
 pub const PYRAMID_UPPER_LIMIT_BPS: i64 = 500;
+
+/// FIX-1025 H6 (정민님 O16): the pullback-low pyramid's stop — the D1 pullback's low less this
+/// much of the D1 ATR14, ppm (0.25 ATR), rounded so the stop sits lower (pm `b5_pb`,
+/// [`PYRAMID_PULLBACK_STOP_CODE`]).
+pub const PYRAMID_PULLBACK_STOP_ATR_PPM: i64 = 250_000;
 
 /// PB-BRK B2: the D1 bars after the breakout bar the follow-through is waited for [U].
 pub const B2_WINDOW_SESSIONS: usize = 3;
@@ -484,7 +494,7 @@ pub const NEXT_SUPPORT_LINK: &str = "SCENARIO_NEXT_SUPPORT";
 /// zone machine's (the desk's evidence reader lists them as the categories of `pm_reason`,
 /// `stock-host` `surface_http/runtime/evidence.rs`). `PM_BREAKEVEN_1R` and `PM_BREAKEVEN` stay
 /// for the rows rule `.4` and before wrote (no raise records them from rule `2026-10-18.1` on).
-pub const RECORD_CODES: [&str; 23] = [
+pub const RECORD_CODES: [&str; 24] = [
     "PM_BREAKEVEN_1R",
     "PM_BREAKEVEN",
     BREAKEVEN_SUPPORT_CONFIRMED_CODE,
@@ -508,6 +518,7 @@ pub const RECORD_CODES: [&str; 23] = [
     BAND_BREAKOUT_FLOOR_CODE,
     TP1_LINE_CODE,
     DAY_CLIMAX_CODE,
+    PYRAMID_PULLBACK_STOP_CODE,
 ];
 
 /// The decision record's code for a raise of `params` for `reason` (lead 46, 2026-10-13: the desk

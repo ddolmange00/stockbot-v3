@@ -265,10 +265,88 @@ async fn plan_route(
                 root: &root,
                 names: &names,
             };
-            read(&inputs, store.instrument(), &inst, now_us)
+            prepared_plan(&inputs, store.instrument(), &inst, now_us)
         },
     )
     .await
+}
+
+/// The plan of `inst` as the route serves it (FIX-1025 E12, `prepared`): computed now on the
+/// runner's candidate when the runner holds one, else the premarket batch's answer, else
+/// `NOT_READY` with why — never computed at request time for an instrument the runner does not
+/// hold.
+pub fn prepared_plan(
+    inputs: &outlook::Inputs<'_>,
+    reads: &analysis::InstrumentReads,
+    inst: &analysis::Instrument,
+    now_us: i64,
+) -> Answer {
+    let market = if inst.market == "US" {
+        MarketId::Us
+    } else {
+        MarketId::Kr
+    };
+    let mut identity = scenario::identity(inputs.config, inputs.names, market, &inst.symbol);
+    identity.insert("symbol".into(), json!(inst.symbol));
+    super::prepared::serve(
+        inputs.root,
+        inst,
+        super::prepared::Kind::Plan,
+        super::prepared::runner_holds(inputs.config, inputs.names, inst, now_us),
+        || identity.clone(),
+        || read(inputs, reads, inst, now_us),
+        |code, reason| {
+            not_ready_plan(
+                &identity,
+                &inst.symbol,
+                code,
+                super::prepared::DB_FILE,
+                reason,
+            )
+        },
+    )
+}
+
+/// The plan's `NOT_READY` answer: `code` and `reason` (what `source` could not give), every
+/// block empty with that reason.
+pub(crate) fn not_ready_plan(
+    identity: &Map<String, Value>,
+    instrument: &str,
+    code: &str,
+    source: &str,
+    reason: String,
+) -> Value {
+    let mut out = Map::new();
+    out.extend(identity.clone());
+    out.insert("symbol".into(), json!(instrument));
+    let mut data = json!({
+        "rule": PLAN_RULE,
+        "status": "NOT_READY",
+        "status_reason": {"code": code, "reason": reason},
+        "basis": null, "package": null,
+        "summary": [{"id": "now", "text": format!("지금: 계획을 세울 수 없음 — {reason}")}],
+        "now": null, "wait": null, "evidence": null, "stop": null, "invalidation_model": null, "ladder": null,
+        "reward": null, "invalidation": [], "expiry": null, "against": [], "observations": [],
+        "chart": {"lines": [], "zones": []},
+        "rules": rules_value(), "gaps": [],
+    });
+    if let Value::Object(map) = &mut data {
+        for (k, v) in out {
+            map.insert(k, v);
+        }
+    }
+    let text = format!("계획을 세울 수 없음({code}) — {reason}");
+    let why = match code {
+        "NO_SCENARIO_PACKAGE" => blank::not_applicable(text),
+        // The batch's answer is not there yet (`prepared`): not a read failure, and no code in
+        // the sentence.
+        "PREPARED_NOT_READY" | "PREPARED_RUNNER_CLOSED" => {
+            blank::not_ready(format!("계획을 세울 수 없음 — {reason}"), None, None, "")
+        }
+        _ => blank::error(text, source, &reason, None),
+    };
+    blank::reason_nulls(&mut data, |_key: &str| why.clone());
+    data
 }
 
 /// The route, merged into the server's router.
@@ -685,6 +763,21 @@ pub struct XRules {
     pub confirm_bars: u32,
     /// `invalidation_confirm_buffer_bps`.
     pub confirm_buffer_bps: u32,
+    /// The §4-1 ladder its tranche policy pins, as the runner reads it (`plan.rs`
+    /// `ladder_geometry_of`, FIX-1025 H2): `SWING_INVALIDATION_LADDER_V2` = V2 (legs clear of the
+    /// tranche above by 0.75 ATR, 2:1:1), else V1.
+    pub geometry: LadderGeometry,
+}
+
+/// The §4-1 ladder geometry `ir`'s tranche policy pins (the kernel's `LadderGeometry::of_tranche`,
+/// V1 for any other policy — the runner's `plan.rs` `ladder_geometry_of`).
+pub fn ladder_geometry_of(ir: &NormalizedStrategyIr) -> LadderGeometry {
+    match &ir.capital_policy {
+        stock_domain::capital::CapitalPolicy::RiskBased {
+            tranche_policy_ref, ..
+        } => LadderGeometry::of_tranche(tranche_policy_ref).unwrap_or(LadderGeometry::V1),
+        _ => LadderGeometry::V1,
+    }
 }
 
 /// How the pinned package plans its entry (module doc, "Plan models").
@@ -721,6 +814,7 @@ pub fn plan_model(ir: &NormalizedStrategyIr) -> PlanModel {
             confirm_tf: v3.invalidation_confirm_tf().code(),
             confirm_bars: v3.invalidation_confirm_bars(),
             confirm_buffer_bps: v3.invalidation_confirm_buffer_bps(),
+            geometry: ladder_geometry_of(ir),
         });
     }
     if plans_starter(&ir.capital_policy) {
@@ -1127,7 +1221,7 @@ pub fn x_plan(input: &XPlanInput<'_>) -> Result<XPlan, XRefusal> {
             order_cap: input.order_cap,
             supports_below: input.supports_below,
             atr: input.atr,
-            geometry: LadderGeometry::V1,
+            geometry: input.rules.geometry,
         })
         .map_err(|refusal| {
             x_refusal(
@@ -2031,24 +2125,9 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     // Module doc, "Setup packages": the scenario is the runner's own record
     // or none — never a recomputation.
     let recompute = scenario::recomputes(input.ir);
-    let mut gaps: Vec<Value> = vec![
-        gap(
-            "last_price",
-            "마지막 가격 = 마지막 완료 일봉 종가 — 러너는 15분봉 종가·실시간 호가로 판정한다(저장된 분봉 없음)",
-        ),
-        gap(
-            "quantity",
-            "수량은 러너 계좌 자본·호가·거래대금으로 발주 직전에 정함 — 계획은 비중 규칙만 싣는다",
-        ),
-    ];
-    if !recompute {
-        gaps.push(gap("ladder", SETUP_LADDER_GAP));
-    } else if matches!(plan_model(input.ir), PlanModel::XModel(_)) {
-        gaps.push(gap(
-            "x_plan",
-            "무효화 모델 계획의 비중·계획 평단은 기준 계좌(1R = 순자산 × 패키지 1R 비율(등급 B 기준), 종목당 한도 30%, 곱수 중립)로 잰 값 — 실제 수량은 러너 1R·호가·거래대금 1% 한도로 정하고 1주 미만 칸은 빠진다",
-        ));
-    }
+    // FIX-1025 gaps sweep: a gap names a missing input of a drawn cell and why (the pinned
+    // version not read, the floor without its number, the price basis unread) — no notes.
+    let mut gaps: Vec<Value> = Vec::new();
     let mut package = package_facts(input);
     parts.mark("package_facts");
     let Some(latest) = input.d1.last() else {
@@ -2119,6 +2198,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
                 // The plan draws no setups overlay from this input.
                 kernel_volume: None,
                 f4: None,
+                setups: super::analysis::chart::setups::SetupsSource::Judge,
             },
         ),
         None => {
@@ -2694,7 +2774,6 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         if let Value::Array(rows) = &mut against {
             rows.retain(|row| !SETUP_UNCLAIMED.contains(&str_of(row, "code").unwrap_or("")));
         }
-        gaps.push(gap("against", SETUP_AGAINST_GAP));
     }
 
     // ── chart ──
@@ -2802,7 +2881,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
 /// restate yet.
 pub const SETUP_LADDER: &str = "SETUP_LADDER";
 /// Why a setup package's plan carries no ladder rows.
-const SETUP_LADDER_GAP: &str = "셋업 패키지의 진입 사다리(진입선 E 첫 칸 · X 위 같은 수량 다리 · Σ 수량×(가격 − H) ≤ 1R)와 지정가는 러너 셋업 사다리 계획기가 정함 — 이 화면은 아직 그 계산을 싣지 않음(백엔드 계약 공백)";
+const SETUP_LADDER_GAP: &str = "셋업 패키지의 진입 사다리와 지정가는 러너가 후보를 만들 때 정함 — 러너 후보 문서에 실리면 여기에 그림";
 /// The `against` codes that are the S04 starter's rules, not claimed for a
 /// setup package.
 const SETUP_UNCLAIMED: [&str; 5] = [
@@ -2812,9 +2891,6 @@ const SETUP_UNCLAIMED: [&str; 5] = [
     "GRADE_UNDECIDED",
     "FAMILY_NOT_ELIGIBLE",
 ];
-/// Why a setup package's `against` omits the starter's grade and Family
-/// refusals.
-const SETUP_AGAINST_GAP: &str = "셋업 쌍의 스타터·우선순위·동시 보유 상한 거부는 러너 게이트 미리보기('러너 게이트 지금')가 판정 — 이 목록은 S04 스타터의 등급·가격 행동 유형 거부를 셋업 패키지에 적용하지 않는다";
 
 /// The wait block of a setup package's plan (module doc, "Setup packages"):
 /// the runner's entry line E and the package's arm/trigger guards as written;
@@ -3932,14 +4008,21 @@ fn ladder_value(
             "active": active, "version": version, "tranche_policy": tranche,
             "model": model.code(),
             "rows": [], "if_active": null,
-            "share_rule": if matches!(model, PlanModel::XModel(_)) { X_SHARE_RULE } else { V1_SHARE_RULE },
+            "share_rule": match model { PlanModel::XModel(rules) => x_share_rule(rules.geometry), _ => V1_SHARE_RULE },
             "text": null, "blank_reason": "시나리오가 없어 진입 사다리도 없음",
         });
     };
     match (model, x_planned) {
-        (PlanModel::XModel(_), Some(planned)) => {
-            x_ladder_value(input.market, &version, &tranche, c, chase, st, planned)
-        }
+        (PlanModel::XModel(rules), Some(planned)) => x_ladder_value(
+            input.market,
+            &version,
+            &tranche,
+            c,
+            chase,
+            st,
+            planned,
+            rules.geometry,
+        ),
         _ => v1_ladder_value(input.market, active, &version, &tranche, c, chase, st),
     }
 }
@@ -3947,8 +4030,22 @@ fn ladder_value(
 const V1_SHARE_RULE: &str = "스타터 = 계획 수량의 1/3(올림) · 2차 ≤ 스타터 · 3차 = 나머지(≤ 2차) — 세 칸 합계가 1R 계획 수량, 본진입은 스타터가 남긴 1R 잔여(2·3차와 같은 잔여의 다른 갈래), 손절은 하나";
 const X_SHARE_RULE: &str = "전 트랜치(스타터·본진입·2·3차)가 모두 체결된다고 보고 계획 평단 기준 Σ 수량×(가격 − 하드 손절 H) ≤ 1R — 비중은 트랜치 3개 이하면 균등, 4개면 3:2:2:2 · 2·3차는 무효화선 X 위·스타터 아래에만 · 2·3차 자리가 없으면 스타터 1/3 + 본진입(트리거 확인) 2/3 — 1R 전부를 스타터에 즉시 싣지 않는다(본진입 자리도 없으면 스타터만 1R 의 1/3) · 본진입 뒤에도 2·3차 유지 · 기간 안에 만료된 2·3차는 다음 거래일 같은 값으로 다시 건다(X 유지·시나리오 유효·kill 이력 없음)";
 
+/// The §4-1 share rule of the pinned ladder, in the desk's words (FIX-1025 H2 / C6(d): V2 = the
+/// starter weighed 2 and legs 1 · 1 in `[X, E)` clear of the tranche above, a leg that does not
+/// fit folding into the starter, no main above `E` — `swing_ladder::plan_entry_half`).
+fn x_share_rule(geometry: LadderGeometry) -> &'static str {
+    if geometry == LadderGeometry::V2 {
+        X_SHARE_RULE_V2
+    } else {
+        X_SHARE_RULE
+    }
+}
+
+const X_SHARE_RULE_V2: &str = "스타터(진입 자리)와 2·3차가 모두 체결된다고 보고 계획 평단 기준 Σ 수량×(가격 − 하드 손절 H) ≤ 1R — 비중은 스타터 2 : 2차 1 : 3차 1, 놓지 못한 다리의 몫은 스타터로(다리 하나면 3 : 1, 없으면 스타터 하나에 계획 전부) · 진입 위 본진입은 두지 않음(진입 위 추가는 눌림 저점이 확인된 불타기 몫) · 2차 = 진입에서 0.75 ATR 이상 아래의 가장 가까운 지지(무효화선 X 이상), 없으면 진입 − 1.0 ATR · 3차 = 2차에서 0.75 ATR 이상 아래의 가장 가까운 지지(X 이상), 없으면 진입 − 2.0 ATR 과 2차 − 0.75 ATR 중 낮은 값 · 다리는 X 아래로 가지 않음(X 에서 멈춤) · 바로 위 트랜치와 0.75 ATR 이 안 되는 다리와 그 아래 다리는 놓지 않음 · 0주가 되는 다리도 놓지 않음 · ATR 이 없으면 다리 없이 스타터 하나 · X 는 진입 아래 가장 가까운 강한 일봉·주봉 지지대, 하드 손절 H 는 그 아래(진입 − H 가 주봉 ATR 1.5 배보다 넓으면 진입하지 않음)";
+
 /// The §4-1 ladder (module doc, "The §4-1 plan"): [`x_plan`]'s tranches as
 /// shares of the plan.
+#[allow(clippy::too_many_arguments)]
 fn x_ladder_value(
     market: MarketId,
     version: &str,
@@ -3957,11 +4054,13 @@ fn x_ladder_value(
     chase: Option<Price>,
     st: &StarterInputs,
     planned: &Result<XPlan, XRefusal>,
+    geometry: LadderGeometry,
 ) -> Value {
     // The runner's trigger path when no starter was placed (`plan.rs` `size`,
     // X-model branch): one entry of the whole 1R at the chase limit. A starter
     // plan never puts the whole 1R in at once — with no ladder room it is a
     // third now and two thirds at the trigger (§4-1, STR-27 M6).
+    let v2 = geometry == LadderGeometry::V2;
     let mut single_entry = json!({
         "leg": "MAIN",
         "basis": "NO_STARTER",
@@ -3969,9 +4068,14 @@ fn x_ladder_value(
         "price_to": chase.map(px),
         "share": "1R 전부",
         "text": format!(
-            "스타터를 걸지 않았을 때만: 트리거 {} 돌파 확인으로 지정가 {}까지 본진입 한 번에 1R 전부(사다리 없음, 1주당 위험 = 지정가 − 하드 손절 H) — 스타터를 건 계획은 1R 전부를 스타터에 싣지 않는다(2·3차 자리가 없으면 스타터 1/3 + 본진입 2/3)",
+            "스타터를 걸지 않았을 때만: 트리거 {} 돌파 확인으로 지정가 {}까지 본진입 한 번에 1R 전부(사다리 없음, 1주당 위험 = 지정가 − 하드 손절 H) — {}",
             money(market, c.entry),
-            chase.map_or("—".into(), |p| money(market, p))
+            chase.map_or("—".into(), |p| money(market, p)),
+            if v2 {
+                "스타터를 건 계획은 스타터 2 : 2·3차 1 : 1 로 나눈다(놓을 다리가 없으면 스타터 하나에 계획 전부, 진입 위 본진입 없음)"
+            } else {
+                "스타터를 건 계획은 1R 전부를 스타터에 싣지 않는다(2·3차 자리가 없으면 스타터 1/3 + 본진입 2/3)"
+            }
         ),
     });
     blank::reason_nulls(&mut single_entry, |key: &str| match key {
@@ -4015,7 +4119,7 @@ fn x_ladder_value(
             "x_plan": null,
             "single_entry": single_entry,
             "if_active": null,
-            "share_rule": X_SHARE_RULE,
+            "share_rule": x_share_rule(geometry),
             "split_example": null,
             "text": text,
             "blank_reason": null,
@@ -4037,7 +4141,7 @@ fn x_ladder_value(
                 )
             }
             "x_plan" => blank::not_applicable(format!("러너 계획 규칙이 거부({code}) — {said}")),
-            _ => x_ladder_blank(key),
+            _ => x_ladder_blank(key, geometry),
         });
         return out;
     };
@@ -4093,9 +4197,10 @@ fn x_ladder_value(
                 &part_pct(i128::from(leg.qty), total_qty),
                 Some(source.code()),
                 format!(
-                    "{} 지정가 대기(스타터 체결 뒤, 무효화선 X {} 위 {}) · 체결 안 되면 다음 거래일 같은 값으로 다시 건다(X 유지·유효기간 안)",
+                    "{} 지정가 대기(스타터 체결 뒤, 무효화선 X {} {} {}) · 체결 안 되면 다음 거래일 같은 값으로 다시 건다(X 유지·유효기간 안)",
                     money(market, leg.price),
                     c.floor.map_or("—".into(), |x| money(market, x)),
+                    if v2 { "이상" } else { "위" },
                     leg_source_words(source.code())
                 ),
             ),
@@ -4116,6 +4221,10 @@ fn x_ladder_value(
     // with no main either, the starter alone on a third.
     let split = match (l.legs.is_empty(), l.main.is_some()) {
         (false, _) => "",
+        // V2 plans no main above E: no leg laid is the starter alone on the whole plan.
+        (true, false) if v2 => {
+            " — 바로 위 트랜치와 0.75 ATR 이상 떨어진 X 이상의 2·3차 자리가 없어(또는 ATR 없음 · 0주) 스타터 하나에 계획 전부(진입 위 본진입 없음)"
+        }
         (true, true) => {
             " — 무효화선 X 위·스타터 아래에 놓을 2·3차 자리가 없어 스타터 1/3 + 트리거 확인 본진입 2/3(1R 전부를 스타터에 즉시 싣지 않음)"
         }
@@ -4202,20 +4311,23 @@ fn x_ladder_value(
         "x_plan": x_plan,
         "single_entry": single_entry,
         "if_active": null,
-        "share_rule": X_SHARE_RULE,
+        "share_rule": x_share_rule(geometry),
         "split_example": null,
         "text": text,
         "blank_reason": null,
     });
-    blank::reason_nulls(&mut out, x_ladder_blank);
+    blank::reason_nulls(&mut out, |key: &str| x_ladder_blank(key, geometry));
     out
 }
 
 /// Why a cell of the §4-1 ladder is blank whatever it planned: the active version plans it (no
 /// "if active" column), its shares follow the tranche count (no 10-share split example), a plan
 /// that stands has no refusal.
-fn x_ladder_blank(key: &str) -> Value {
+fn x_ladder_blank(key: &str, geometry: LadderGeometry) -> Value {
     match key {
+        "split_example" if geometry == LadderGeometry::V2 => blank::not_applicable(
+            "무효화 모델(V2) 비중은 스타터 2 : 2·3차 1 : 1(놓지 못한 다리 몫은 스타터로) — 10주 분할 예시는 스타터 사다리 판본에만",
+        ),
         "if_active" => blank::not_applicable(
             "활성 판본이 무효화 모델로 계획함 — '활성 시' 열은 1트랜치 판본에만",
         ),
@@ -4289,6 +4401,9 @@ fn v1_ladder_value(
                     supports_below: &st.supports,
                     atr: st.atr,
                     impulse: None,
+                    // The runner's starter-ladder call site (`composition::plan`, the
+                    // SWING_STARTER_LADDER_V1 tranche) plans on V1: a V2 pin is the
+                    // invalidation model's ([`x_plan`]), never this policy's.
                     geometry: LadderGeometry::V1,
                 })
                 .map(|ladder| (limit, ladder))
@@ -5716,32 +5831,7 @@ pub fn read(
     // `source` = what could not be read (the runtime database, the deployment's config, the
     // lake); a set with no scenario package is not a read failure.
     let head = |code: &str, source: &str, reason: String| -> Value {
-        let mut out = Map::new();
-        out.extend(identity.clone());
-        out.insert("symbol".into(), json!(instrument));
-        let mut data = json!({
-            "rule": PLAN_RULE,
-            "status": "NOT_READY",
-            "status_reason": {"code": code, "reason": reason},
-            "basis": null, "package": null,
-            "summary": [{"id": "now", "text": format!("지금: 계획을 세울 수 없음 — {reason}")}],
-            "now": null, "wait": null, "evidence": null, "stop": null, "invalidation_model": null, "ladder": null,
-            "reward": null, "invalidation": [], "expiry": null, "against": [], "observations": [],
-            "chart": {"lines": [], "zones": []},
-            "rules": rules_value(), "gaps": [],
-        });
-        if let Value::Object(map) = &mut data {
-            for (k, v) in out {
-                map.insert(k, v);
-            }
-        }
-        let text = format!("계획을 세울 수 없음({code}) — {reason}");
-        let why = match code {
-            "NO_SCENARIO_PACKAGE" => blank::not_applicable(text),
-            _ => blank::error(text, source, &reason, None),
-        };
-        blank::reason_nulls(&mut data, |_key: &str| why.clone());
-        data
+        not_ready_plan(&identity, instrument, code, source, reason)
     };
     let active = scenario::active_set(inputs.config, now_ns);
     parts.mark("active_set");
@@ -5984,6 +6074,7 @@ pub fn read(
                 &packages,
                 levels.as_ref().map(Option::as_ref).map_err(String::as_str),
                 history.calendar.as_ref(),
+                &lanes.w1,
                 now_ns,
             )
         });

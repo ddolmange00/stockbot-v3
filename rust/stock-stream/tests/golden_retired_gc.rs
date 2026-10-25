@@ -1,5 +1,6 @@
 //! Golden: the retired partitions' gc (`stock_stream::retired_gc`, lead 6e
-//! 2026-10-15) on temp lakes with a scratch runtime authority.
+//! 2026-10-15) on temp lakes. No pin authority is read since runtime
+//! generation 29 (FIX-1025 B5/B7): the marker and the grace are the rule.
 //!
 //! Partitions are written by the collector's `LakeWriter` (one generation per
 //! commit); retirement is `stock_lake::retire_partition`. Commit instants are
@@ -8,29 +9,22 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use common::TempRoot;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::lake::{INTRADAY_DEFAULT_BUCKETS, bars_partition_bucketed};
 use stock_domain::market::MarketId;
-use stock_domain::sqlite::research;
-use stock_domain::sqlite::{self, WriterId};
 use stock_lake::layout;
 use stock_lake::retire::{RetireCause, RetireRequest, retire_partition};
-use stock_runtime::TrialSpec;
-use stock_runtime::lake_pins::{self, LakeGenerationRef};
 use stock_stream::lake_gc::{self, GcMode, PinAuthority};
 use stock_stream::pipeline::{BARS_DATASET, BarRow, CommitUnit, LakeWriter, SOURCE_ID};
-use stock_stream::retired_gc::{
-    PinVerdict, RETIRED_GC_GRACE_NS, RetiredGc, retired_partitions, run_retired,
-};
+use stock_stream::retired_gc::{RETIRED_GC_GRACE_NS, RetiredGc, retired_partitions, run_retired};
 
 const SECOND: i64 = 1_000_000_000;
 const DAY: &str = "2026-09-21";
 const RAW: &str = "id-scheme:raw";
-const FIXTURE: &str = include_str!("../../stock-runtime/tests/fixtures/lake_pin_evidence.json");
 const INSTRUMENTS: [&str; 8] = [
     "005930", "000660", "035420", "051910", "068270", "105560", "207940", "005380",
 ];
@@ -167,54 +161,26 @@ fn result_of<'a>(
         .1
 }
 
-/// A scratch `runtime.sqlite` with one registered trial that read
-/// `generation` of `bars/partition`.
-fn authority(root: &Path, partition: &str, generation: u64) -> PathBuf {
-    let path = root.join("runtime.sqlite");
-    let mut writer = sqlite::open_with_wal(
-        &path,
-        WriterId::StockRuntime,
-        sqlite::RUNTIME_DDL,
-        sqlite::RUNTIME_SCHEMA_VERSION,
-        sqlite::durability_for(WriterId::StockRuntime),
-    )
-    .expect("runtime ddl applies");
-    let reference = LakeGenerationRef::new(BARS_DATASET, partition, generation)
-        .and_then(|r| r.generation_id())
-        .expect("lake address");
-    let mut body: serde_json::Value = serde_json::from_str(FIXTURE).expect("fixture");
-    body["trials"][0]["trial_id"] = serde_json::json!("golden-retired-gc");
-    body["trials"][0]["data_generations"] = serde_json::json!([reference]);
-    let spec: TrialSpec = serde_json::from_value(body["trials"][0].clone()).expect("trial spec");
-    let row = lake_pins::trial_row(&spec, 1_700_000_000_000_000_000).expect("trial row");
-    writer
-        .write_transaction(|tx| research::record_trial(tx, &row))
-        .expect("trial registered");
-    writer.release_lease().expect("lease released");
-    path
-}
-
 fn now() -> i64 {
     layout::now_ns().expect("clock")
 }
 
-/// The retired rule and the live rule side by side: a retired partition the
-/// authority has no entry for is collected whole, `CURRENT` included, after
-/// its grace from the retirement; a live partition with no entry keeps
-/// `CURRENT` and loses only its superseded generations (정민님 2026-10-23); a
-/// pinned retired generation stays and keeps `CURRENT`.
+/// The retired rule and the live rule side by side: a retired partition is
+/// collected whole, `CURRENT` included, after its grace from the retirement —
+/// every retired one, since no trial pins a generation (runtime generation 29);
+/// a live partition keeps `CURRENT` and loses only its superseded generations
+/// (정민님 2026-10-23). The pin authority a caller hands in is not read.
 #[test]
-fn an_unknown_retired_partition_is_collected_and_an_unknown_live_one_keeps_current() {
+fn a_retired_partition_is_collected_and_a_live_one_keeps_current() {
     let root = TempRoot::new("retired-gc");
     let lake = root.path().join("lake");
     std::fs::create_dir_all(&lake).expect("lake");
     let parts = three_partitions(&lake);
-    let (retired, pinned_retired, live) = (&parts[0], &parts[1], &parts[2]);
+    let (retired, also_retired, live) = (&parts[0], &parts[1], &parts[2]);
     let retired_at = now();
     retire(&lake, retired, retired_at);
-    retire(&lake, pinned_retired, retired_at);
-    // The authority knows only `pinned_retired` (generation 3 read by a trial).
-    let db = PinAuthority::Runtime(authority(root.path(), pinned_retired, 3));
+    retire(&lake, also_retired, retired_at);
+    let db = PinAuthority::Runtime(root.path().join("runtime.sqlite"));
 
     let listed = retired_partitions(&lake, BARS_DATASET).expect("list");
     assert_eq!(listed.len(), 2, "{listed:?}");
@@ -230,33 +196,29 @@ fn an_unknown_retired_partition_is_collected_and_an_unknown_live_one_keeps_curre
     )
     .expect("pass");
     let early = result_of(&inside, retired);
-    assert_eq!(early.pins, Some(PinVerdict::UnknownRetired));
+    assert_eq!(early.pins, None, "no authority is asked");
     assert!(early.collected.is_empty(), "{early:?}");
     assert_eq!(early.retained_in_grace, [1, 2, 3]);
     assert!(!early.current_removed);
 
-    // Past it: the retired partition is gone, CURRENT included.
+    // Past it: both retired partitions are gone, CURRENT included.
     let past = retired_at + RETIRED_GC_GRACE_NS + SECOND;
     let before = tree(&lake);
     let plan = run_retired(&lake, &listed, past, &db, GcMode::Plan).expect("plan");
     assert_eq!(tree(&lake), before, "a plan changes nothing");
     assert_eq!(result_of(&plan, retired).collected, [1, 2, 3]);
     let done = run_retired(&lake, &listed, past, &db, GcMode::Apply).expect("apply");
-    let gone = result_of(&done, retired);
-    assert_eq!(gone.collected, [1, 2, 3]);
-    assert!(gone.current_removed);
-    assert!(generations(&lake, retired).is_empty());
-    assert!(!current_exists(&lake, retired));
-
-    // The pinned retired generation stays, and CURRENT with it.
-    let kept = result_of(&done, pinned_retired);
-    assert_eq!(kept.pins, Some(PinVerdict::Pinned));
-    assert_eq!(kept.retained_pinned, [3]);
-    assert_eq!(generations(&lake, pinned_retired), [3]);
-    assert!(current_exists(&lake, pinned_retired));
+    for part in [retired, also_retired] {
+        let gone = result_of(&done, part);
+        assert_eq!(gone.collected, [1, 2, 3], "{part}");
+        assert!(gone.retained_pinned.is_empty());
+        assert!(gone.current_removed);
+        assert!(generations(&lake, part).is_empty());
+        assert!(!current_exists(&lake, part));
+    }
 
     // The live partition: not listed as retired; the live sweep keeps its
-    // `CURRENT` — no trial read it, so only the superseded ones go.
+    // `CURRENT` and only the superseded ones go.
     assert!(listed.iter().all(|part| part.partition != *live));
     let sweep = lake_gc::run_pass(
         &lake,
@@ -290,7 +252,7 @@ fn a_moved_current_stops_the_pass_before_anything_is_collected() {
     retire(&lake, &parts[1], retired_at);
     let dir = layout::partition_dir(&lake, BARS_DATASET, &parts[1]).expect("dir");
     std::fs::write(layout::current_path(&dir), "4").expect("moved");
-    let db = PinAuthority::Runtime(authority(root.path(), &parts[2], 1));
+    let db = PinAuthority::Absent;
     let listed = retired_partitions(&lake, BARS_DATASET).expect("list");
     let past = retired_at + RETIRED_GC_GRACE_NS + SECOND;
     let err = run_retired(&lake, &listed, past, &db, GcMode::Apply).expect_err("refused");
@@ -299,8 +261,9 @@ fn a_moved_current_stops_the_pass_before_anything_is_collected() {
     assert!(current_exists(&lake, &parts[0]));
 }
 
+/// No `--runtime-db` changes nothing: the authority is not read.
 #[test]
-fn without_an_authority_nothing_is_collected() {
+fn without_an_authority_a_retired_partition_is_collected_all_the_same() {
     let root = TempRoot::new("retired-gc-absent");
     let lake = root.path().join("lake");
     std::fs::create_dir_all(&lake).expect("lake");
@@ -312,9 +275,9 @@ fn without_an_authority_nothing_is_collected() {
     let results =
         run_retired(&lake, &listed, past, &PinAuthority::Absent, GcMode::Apply).expect("pass");
     let outcome = result_of(&results, &parts[0]);
-    assert!(outcome.collected.is_empty());
-    assert!(outcome.skipped.is_some(), "{outcome:?}");
-    assert_eq!(generations(&lake, &parts[0]), [1, 2, 3]);
+    assert_eq!(outcome.collected, [1, 2, 3], "{outcome:?}");
+    assert!(outcome.skipped.is_none(), "{outcome:?}");
+    assert!(generations(&lake, &parts[0]).is_empty());
 }
 
 #[test]

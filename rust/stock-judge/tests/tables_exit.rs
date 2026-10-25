@@ -342,8 +342,10 @@ fn the_extended_table_sells_where_it_orders_and_judges_again_at_the_open_where_i
     }
 }
 
-/// The starter's invalidation exit (map C7.3) and a kept EXIT_BY_AVG once a sell owns the way
-/// out (`retry_invalidation_exit`, `retry_x_exit`: Exiting or gone → nothing):
+/// The starter's invalidation exit (map C7.3) and a kept EXIT_BY_AVG while a sell owns the way
+/// out (`retry_invalidation_exit`, `retry_x_exit`: Exiting → nothing, the decision kept — FIX-1025
+/// D1: the starter's want is no longer dropped while its sell works, so a refused sell is tried
+/// again):
 ///
 /// | # | state | event | invalidated | exiting | CA suspect | rows |
 /// |---|---|---|---|---|---|---|
@@ -351,10 +353,10 @@ fn the_extended_table_sells_where_it_orders_and_judges_again_at_the_open_where_i
 /// | 1 | Holding | candidate_closed | F | F | F | — |
 /// | 2 | StarterExitWanted | mark | — | F | F | x6 |
 /// | 3 | StarterExitWanted | mark | — | F | T | — (the ladder reads nothing on the print) |
-/// | 4 | StarterExitWanted | mark | — | T | F | x6r → Holding |
+/// | 4 | StarterExitWanted | mark | — | T | F | — (kept StarterExitWanted) |
 /// | 5 | XBrokenLoss | mark | — | T | F | — |
 #[test]
-fn the_starter_exit_is_wanted_until_a_sell_owns_the_way_out() {
+fn the_starter_exit_is_wanted_until_the_lot_is_closed() {
     let catalogue = catalogue();
     let exit = Table::<Exit>::load(EXIT, &catalogue, &Spelled).expect("exit");
     let subject = |state: ExitState, event: &str| -> Subject<Exit> {
@@ -396,10 +398,10 @@ fn the_starter_exit_is_wanted_until_a_sell_owns_the_way_out() {
     assert_eq!(chain_row(&out[1]), "default");
     assert_eq!(independent_rows(&out[2]), ["x6"]);
     assert!(independent_rows(&out[3]).is_empty());
-    assert_eq!(chain_row(&out[4]), "x6r");
+    assert_eq!(chain_row(&out[4]), "default");
     assert!(independent_rows(&out[4]).is_empty());
     if let Outcome::Decided(decision) = &out[4].chain {
-        assert_eq!(decision.next, ExitState::Holding);
+        assert_eq!(decision.next, ExitState::StarterExitWanted);
     }
     assert_eq!(chain_row(&out[5]), "default");
 }

@@ -815,6 +815,7 @@ async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
             book_due: true,
             // The manual tape writes no NXT minutes (the collector's lots and orders claim them).
             held_due: false,
+            exit_due: false,
         })
         .collect();
     tracing::info!(

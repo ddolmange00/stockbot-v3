@@ -1,7 +1,7 @@
 -- runtime.sqlite generation 28 -> 29, FIX-1025 A4/A9/A10 (staged with store's B7): the
 -- account identity gains the broker's restatement term and the restatements arrive, empty.
 -- The old table is renamed out of the way first so the new one is created under its own name
--- with the text migrations/next/runtime_execution.sql has, byte for byte (a rename of the new
+-- with the text migrations/runtime_execution.sql has, byte for byte (a rename of the new
 -- table would store a quoted name). Every row is carried verbatim with restated_raw = 0,
 -- which satisfies the new identity the moment it is written: nothing was restated before.
 ALTER TABLE execution_accounts RENAME TO execution_accounts_28;

@@ -30,6 +30,12 @@
   /** 한 칸에 보이는 기다림 갈래 수 — 나머지는 '외 n'(툴팁에 전부). */
   const WAITS_SHOWN = 2;
 
+  // FIX-1025 H5 — 계획 다리의 현금 예약 범위(러너 C4 규칙의 말, 판정은 러너 `reserve_reach`).
+  const REACH_FLOOR_TIP = '마지막 체결가 − 진입 ATR — 발동가가 이 값 이상인 계획 다리만 현금을 잡고 증권사에 걸린다';
+  const REACH_NO_FLOOR = '러너 기록에 마지막 체결가나 진입 ATR 이 없어 하한이 없음 — 러너는 이때 계획 다리 전부를 범위 안으로 보고 현금을 잡는다';
+  const REACH_OUT = '현재가에서 진입 ATR 보다 더 아래 — 현금을 잡지 않고 걸지 않음. 가격이 1 ATR 안으로 내려오면 그때 현금을 잡고 건다';
+  const REACH_IN = '현재가에서 진입 ATR 안 — 이 다리 몫 현금을 잡았고 사다리가 지정가로 건다(본 진입은 늘 범위 안)';
+
   const groups = $derived(rows ? groupJudge(rows) : []);
 
   function entityLabel(kind: string, id: string): string {
@@ -158,6 +164,13 @@
                   <td>
                     <span class:warn={r.machine === 'gate.freeze' && r.state === 'Frozen'}>{stateWord(r)}</span>
                     {#if counts.length}<span class="dim"> · {counts.map((c) => `${say('judgeState', `ladder.${c.state}`, '사전에 없는 상태')} ${c.count}`).join(' · ')}</span>{/if}
+                    {#if r.machine === 'ladder' && r.rungs.some((x) => x.reach !== null)}
+                      {#if r.reach_floor}
+                        <span class="dim tnum" use:tip={REACH_FLOOR_TIP}> · 1 ATR 하한 {r.reach_floor}</span>
+                      {:else}
+                        <span class="dim" use:tip={REACH_NO_FLOOR}> · 1 ATR 하한 없음</span>
+                      {/if}
+                    {/if}
                     {#if r.machine === 'gate.freeze' && fz?.title}<span class="dim"> · {fz.title}</span>{/if}
                   </td>
                   <td>{@render lastCell(r.last, r.last_blank_reason)}</td>
@@ -168,7 +181,7 @@
                   <tr class="rung">
                     <td class="dim" use:tip={`다리 ${rung.id}`}>└ {rung.kind ? say('judgeRungKind', rung.kind, '다리') : '다리'}</td>
                     <td>
-                      {say('judgeState', `ladder.${rung.state}`, '사전에 없는 상태')}{#if rung.trigger}<span class="dim tnum"> · 발동가 {rung.trigger}</span>{/if}
+                      {say('judgeState', `ladder.${rung.state}`, '사전에 없는 상태')}{#if rung.reach === 'OUT_OF_REACH'}<span use:tip={REACH_OUT}> · 대기(1 ATR 밖)</span>{:else if rung.reach === 'IN_REACH'}<span class="dim" use:tip={REACH_IN}> · 1 ATR 안(현금 잡음)</span>{/if}{#if rung.trigger}<span class="dim tnum"> · 발동가 {rung.trigger}</span>{/if}{#if rung.qty}<span class="dim tnum"> · {rung.qty}주</span>{/if}
                     </td>
                     <td>{@render lastCell(rung.last, rung.waiting === null ? '이 다리는 아직 판단하지 않음' : '이 다리는 아직 기본 행 밖의 결정을 고른 적 없음')}</td>
                     <td>{@render waitCell(rung.waiting)}</td>

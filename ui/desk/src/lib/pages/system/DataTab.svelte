@@ -245,10 +245,6 @@
             {#if c.fault}<dt>결함</dt><dd class="wn">{faultText(c.fault, typeof sup?.restarts === 'number' ? sup.restarts : null)}</dd>{/if}
             {#if c.blank_reason}<dt>사유</dt><dd class="mu">{c.blank_reason}</dd>{/if}
           </dl>
-          <details class="more">
-            <summary>세션 · 요구 · 연결(생산자 원문)</summary>
-            <ValueView value={{ markets: c.markets, session: c.session, next_session: c.next_session, calendar_unknown: c.calendar_unknown, demand: c.demand, hot: c.hot, wire: c.wire, supervisor: c.supervisor }} />
-          </details>
         {/each}
         {#if d.collector.rows.length === 0}<h2 class="sh">수집기</h2>{/if}
         {#if d.collector.blank_reason}<p class="blank">{d.collector.blank_reason}</p>{/if}
@@ -274,7 +270,7 @@
         <h2 class="sh">매매 권한 <span class="mu">legacy 울타리</span></h2>
         <dl class="kv">
           <dt>울타리</dt><dd><Term domain="fence" code={a.fence} empty={a.fence_blank_reason ? '판정 값 없음' : `판정 값 없음 — ${NO_REASON}`} />{#if a.fence_blank_reason} <span class="mu">· {a.fence_blank_reason}</span>{/if}</dd>
-          <dt>Rust 표지</dt><dd>{a.rust_marker.present === false ? '없음' : a.rust_marker.present ? '있음' : `값 없음${a.rust_marker.blank_reason ? '' : ` — ${NO_REASON}`}`}{#if a.rust_marker.valid === false}<span class="wn"> · 형식 불일치</span>{/if}{#if a.rust_marker.state_directory} · <span class="m">{a.rust_marker.state_directory}</span>{/if}{#if a.rust_marker.blank_reason}<span class="mu"> · {a.rust_marker.blank_reason}</span>{/if}</dd>
+          <dt>Rust 표지</dt><dd>{a.rust_marker.present === false ? '없음' : a.rust_marker.present ? '있음' : `값 없음${a.rust_marker.blank_reason ? '' : ` — ${NO_REASON}`}`}{#if a.rust_marker.valid === false}<span class="wn"> · 형식 불일치</span>{/if}{#if a.rust_marker.blank_reason}<span class="mu"> · {a.rust_marker.blank_reason}</span>{/if}</dd>
           {#each a.sqlite_artifacts as x (x.name)}<dt class="m">{x.name}</dt><dd>{x.present === false ? '없음' : x.present ? '있음' : `값 없음 — ${NO_REASON}`}</dd>{/each}
           <dt>legacy 기록</dt>
           <dd>{a.legacy_manifest.present === false ? '없음' : a.legacy_manifest.present ? '있음' : `값 없음${a.legacy_manifest.blank_reason ? '' : ` — ${NO_REASON}`}`}{#if a.legacy_manifest.present} · 모드 {a.legacy_manifest.mode ?? '?'} · 원하는 상태 {a.legacy_manifest.desired_state ?? '?'} · PID <span class="m">{a.legacy_manifest.pid ?? '?'}</span> · 세대 {a.legacy_manifest.generation ?? '?'} · 갱신 {stamp(a.legacy_manifest.updated_at)}{/if}{#if a.legacy_manifest.blank_reason}<span class="mu"> · {a.legacy_manifest.blank_reason}</span>{/if}</dd>
@@ -365,16 +361,15 @@
             {:else}
               {#each pr.packages as [ref, c] (ref)}
                 <p class="tn">
-                  <span class="m">{ref}</span> 판독 준비 <b>{c.lake_ready ?? '?'}</b>/{c.total ?? '?'}
+                  {say('strategy', ref.split('@')[0], '전략')} 판독 준비 <b>{c.lake_ready ?? '?'}</b>/{c.total ?? '?'}
                   <span class="mu">· 진입 가능 {c.entry_eligible ?? '?'} · 테이프 대기 {c.awaiting_live_tape ?? '?'} · 차단 {c.blocked ?? '?'} · 측정 못 함(탐침 미추종) {c.unknown ?? '?'}</span>
                 </p>
-                {#if c.not_ready_required.length}<p class="wn">필수 입력 미준비 — <span class="m">{c.not_ready_required.join(', ')}</span></p>{/if}
-                {#if c.degraded_optional.length}<p class="mu">선택 입력 저하 — <span class="m">{c.degraded_optional.join(', ')}</span></p>{/if}
+                {#if c.not_ready_required.length}<p class="wn">필수 입력 미준비 — {c.not_ready_required.map((x) => say('capabilityCode', x)).join(', ')}</p>{/if}
+                {#if c.degraded_optional.length}<p class="mu">선택 입력 저하 — {c.degraded_optional.map((x) => say('capabilityCode', x)).join(', ')}</p>{/if}
               {/each}
             {/if}
           </div>
         {/if}
-        {#if r?.summary}<details class="more"><summary>{WORD[m]} 요약(생산자 원문)</summary><ValueView value={r.summary} /></details>{/if}
       {/each}
     </section>
 

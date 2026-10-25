@@ -1,14 +1,12 @@
 //! `stock_analysis::capture` end to end on a synthetic canonical lake, a runner state directory
-//! (`runtime.sqlite` with the lifecycle tables it reads, one `runner_observations.v1` file) and
-//! the analysis lake it commits to (TRADING-PIPELINE §16 B).
+//! (`runtime.sqlite` with the day's records and lot rows it reads) and the analysis lake it
+//! commits to (TRADING-PIPELINE §16 B).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array};
-use arrow::datatypes::{DataType, Field, Schema};
-use arrow::ipc::writer::StreamWriter;
 use chrono::{NaiveDate, TimeZone};
 use rusqlite::{Connection, params};
 use stock_analysis::capture::{self, Stage};
@@ -117,115 +115,73 @@ fn write_bars(lake: &Path) {
     .expect("commit bars");
 }
 
-fn candidate(id: &str) -> String {
-    format!("KRX:{id}:S04_SWING_BREAKOUT@1.6.0:D1_BREAKOUT:DAYS:1")
+/// A runner lot id: `lot:<candidate>@<entry ns>#<account>`.
+fn lot(id: &str, at: i64) -> String {
+    format!("lot:{id}:S04_SWING_BREAKOUT@1.8.0:D1_BREAKOUT:DAYS:1@{at}#KR-PAPER-1")
 }
 
-/// A runner state directory: the four lifecycle tables, only the columns `capture` reads.
-/// `active_in_session` = the runner left a trace on 09-11 (an entry and a refusal).
+/// A runner state directory: the day's records and the lot rows (generation 29), only the
+/// columns `capture` reads. `active_in_session` = the runner left its records on 09-11 (the A/B
+/// rows, the C names and an entry); otherwise they are the day before's.
 fn runtime_state(dir: &Path, active_in_session: bool) {
     std::fs::create_dir_all(dir).unwrap();
     let conn = Connection::open(dir.join("runtime.sqlite")).unwrap();
     conn.execute_batch(
-        "CREATE TABLE candidate_record (candidate_id TEXT PRIMARY KEY, instrument_id TEXT NOT NULL,
-           created_at_ns INTEGER NOT NULL, ended_at_ns INTEGER, terminal_reason TEXT,
-           entry_state TEXT, record_json TEXT NOT NULL);
-         CREATE TABLE decision_tape_link (link_id TEXT PRIMARY KEY, kind TEXT NOT NULL);
-         CREATE TABLE no_trade_reason (candidate_id TEXT, decided_at_ns INTEGER, ordinal INTEGER,
-           reason TEXT);
-         CREATE TABLE no_trade_record (candidate_id TEXT, decided_at_ns INTEGER, record_json TEXT);",
+        "CREATE TABLE candidate_day (session TEXT, market TEXT, symbol TEXT, strategy TEXT,
+           first_seen_ns INTEGER, scenario_json TEXT, last_grade TEXT);
+         CREATE TABLE candidate_day_names (session TEXT, market TEXT, grade TEXT,
+           symbols_json TEXT);
+         CREATE TABLE lot_note (lot_id TEXT, market TEXT, symbol TEXT, kind TEXT, at_ns INTEGER);
+         CREATE TABLE position_state (lot_id TEXT, instrument_id TEXT, state_json TEXT);",
     )
     .unwrap();
-    let candidates: [(&str, i64, Option<&str>, i64); 3] = [
-        // 000001: discovered 09-09, scenario ready 09-10, still watching on 09-11.
-        ("000001", kst(d(9), 18, 0), Some("WATCH"), kst(d(10), 9, 30)),
-        // 000004: entered 09-10, its lot open.
-        ("000004", kst(d(8), 18, 0), Some("ACTIVE"), kst(d(9), 9, 30)),
-        // 000005: entered in the session.
-        (
-            "000005",
-            kst(d(10), 18, 0),
-            Some("ACTIVE"),
-            kst(d(10), 19, 0),
-        ),
-    ];
-    for (id, created, entry_state, ready) in candidates {
-        conn.execute(
-            "INSERT INTO candidate_record VALUES (?1, ?2, ?3, NULL, NULL, ?4, ?5)",
-            params![
-                candidate(id),
-                format!("KRX:{id}"),
-                created,
-                entry_state,
-                serde_json::json!({"ready_at_ns": ready}).to_string()
-            ],
-        )
-        .unwrap();
-    }
-    // 000005 enters in the session only when the runner is active in it (else the day before).
-    let entered = if active_in_session {
-        kst(d(11), 9, 31)
-    } else {
-        kst(d(10), 9, 31)
-    };
-    for (id, at) in [("000004", kst(d(10), 9, 31)), ("000005", entered)] {
-        conn.execute(
-            "INSERT INTO decision_tape_link VALUES (?1, 'ENTRY_PM_INTENT')",
-            params![format!("ENTRY_PM_INTENT:entry:{}@{at}", candidate(id))],
-        )
-        .unwrap();
-    }
-    let refused = if active_in_session {
-        kst(d(11), 9, 45)
-    } else {
-        kst(d(10), 9, 45)
-    };
+    let day = if active_in_session { d(11) } else { d(10) };
+    let session = day.format("%Y-%m-%d").to_string();
+    // 000001: an A row with its scenario, never entered.
     conn.execute(
-        "INSERT INTO no_trade_reason VALUES (?1, ?2, 0, 'SAFETY_DENY')",
-        params![candidate("000001"), refused],
+        "INSERT INTO candidate_day VALUES (?1, 'KR', '000001', 'S04_SWING_BREAKOUT', ?2, ?3, NULL)",
+        params![session, kst(day, 8, 30), r#"{"E": "11900"}"#],
+    )
+    .unwrap();
+    // 000003 (not a mover) and a US row: read, not reported.
+    conn.execute(
+        "INSERT INTO candidate_day VALUES (?1, 'US', '000002', 'S04_SWING_BREAKOUT', ?2, NULL, NULL)",
+        params![session, kst(day, 8, 30)],
+    )
+    .unwrap();
+    // 000002: a C name of the session.
+    conn.execute(
+        "INSERT INTO candidate_day_names VALUES (?1, 'KR', 'C', '[\"000002\", \"000003\"]')",
+        params![session],
+    )
+    .unwrap();
+    // 000004: entered 09-10 (its note), still open.
+    let held = lot("000004", kst(d(10), 9, 31));
+    conn.execute(
+        "INSERT INTO lot_note VALUES (?1, 'KR', '000004', 'ENTRY', ?2)",
+        params![held, kst(d(10), 9, 31)],
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO no_trade_record VALUES (?1, ?2, ?3)",
-        params![
-            candidate("000001"),
-            refused,
-            serde_json::json!({"missing_condition": "STOP_TOO_WIDE 18.5%"}).to_string()
-        ],
+        "INSERT INTO position_state VALUES (?1, '000004', '{\"phase\": \"OPEN\"}')",
+        params![held],
     )
     .unwrap();
-}
-
-fn observations(dir: &Path, rows: &[(i64, &str, &str, &str)]) {
-    let obs = dir.join("runner_observations");
-    std::fs::create_dir_all(&obs).unwrap();
-    let schema = Arc::new(Schema::new_with_metadata(
-        vec![
-            Field::new("at_ns", DataType::Int64, false),
-            Field::new("market", DataType::Utf8, true),
-            Field::new("kind", DataType::Utf8, false),
-            Field::new("instrument", DataType::Utf8, true),
-            Field::new("code", DataType::Utf8, true),
-            Field::new("detail", DataType::Utf8, true),
-        ],
-        HashMap::from([("schema".to_owned(), "runner_observations.v1".to_owned())]),
-    ));
-    let batch = RecordBatch::try_new(
-        schema.clone(),
-        vec![
-            Arc::new(Int64Array::from_iter_values(rows.iter().map(|r| r.0))),
-            Arc::new(StringArray::from_iter_values(rows.iter().map(|_| "KR"))),
-            Arc::new(StringArray::from_iter_values(rows.iter().map(|r| r.1))),
-            Arc::new(StringArray::from_iter_values(rows.iter().map(|r| r.2))),
-            Arc::new(StringArray::from_iter_values(rows.iter().map(|r| r.3))),
-            Arc::new(StringArray::from_iter_values(rows.iter().map(|_| "detail"))),
-        ],
+    // 000005: a lot row only (entered before the notes existed): in the session when the runner
+    // is active in it, else the day before.
+    let entered = kst(day, 9, 31);
+    conn.execute(
+        "INSERT INTO position_state VALUES (?1, '000005', '{\"phase\": \"OPEN\"}')",
+        params![lot("000005", entered)],
     )
     .unwrap();
-    let file = std::fs::File::create(obs.join("2026-09-11_1_0.arrows")).unwrap();
-    let mut writer = StreamWriter::try_new(file, &schema).unwrap();
-    writer.write(&batch).unwrap();
-    writer.finish().unwrap();
+    // 000007: entered 09-08, closed 09-09 — not held on 09-11, no other record.
+    let closed = lot("000007", kst(d(8), 9, 31));
+    conn.execute(
+        "INSERT INTO lot_note VALUES (?1, 'KR', '000007', 'ENTRY', ?2), (?1, 'KR', '000007', 'EXIT', ?3)",
+        params![closed, kst(d(8), 9, 31), kst(d(9), 10, 0)],
+    )
+    .unwrap();
 }
 
 #[test]
@@ -236,15 +192,6 @@ fn each_mover_gets_its_deepest_stage_and_the_cause_short_of_an_entry() {
     let state = tmp.0.join("state");
     write_bars(&canonical);
     runtime_state(&state, true);
-    observations(
-        &state,
-        &[(
-            kst(d(11), 8, 40),
-            "UNIVERSE_EXCLUDED",
-            "KRX:000002",
-            "BELOW_MARKET_CAP",
-        )],
-    );
     let session = date32(d(11));
     let now = kst(d(11), 20, 0);
     let run = capture::run(
@@ -274,28 +221,38 @@ fn each_mover_gets_its_deepest_stage_and_the_cause_short_of_an_entry() {
     );
     let watched = rows["000001"];
     assert_eq!(watched.stage, Stage::Watch);
-    assert_eq!(watched.cause_source.as_deref(), Some("NO_TRADE"));
-    assert_eq!(watched.cause_code.as_deref(), Some("SAFETY_DENY"));
-    assert_eq!(watched.cause_detail.as_deref(), Some("STOP_TOO_WIDE 18.5%"));
-    assert_eq!(watched.watch_at_ns, Some(kst(d(10), 9, 30)));
-    assert!((watched.change_pct - 20.0).abs() < 1e-9);
-    let excluded = rows["000002"];
-    assert_eq!(excluded.stage, Stage::None);
-    assert_eq!(excluded.cause_source.as_deref(), Some("RUNNER_OBSERVATION"));
+    assert_eq!(watched.cause_source.as_deref(), Some("DAY_RECORD"));
+    assert_eq!(watched.cause_code.as_deref(), Some("AB_NOT_ENTERED"));
     assert_eq!(
-        excluded.cause_code.as_deref(),
-        Some("OUTSIDE_UNIVERSE:BELOW_MARKET_CAP")
+        watched.candidate_id.as_deref(),
+        Some("000001:S04_SWING_BREAKOUT")
     );
+    assert_eq!(watched.watch_at_ns, Some(kst(d(11), 8, 30)));
+    assert!((watched.change_pct - 20.0).abs() < 1e-9);
+    let named = rows["000002"];
+    assert_eq!(
+        named.stage,
+        Stage::Candidate,
+        "a C name; the US row of the same code is not this market's"
+    );
+    assert_eq!(named.candidate_id, None);
+    assert_eq!(named.cause_source.as_deref(), Some("DAY_RECORD"));
+    assert_eq!(named.cause_code.as_deref(), Some("GRADE_NOT_ADMITTED:C"));
     let held = rows["000004"];
     assert_eq!(held.stage, Stage::Held);
     assert_eq!(held.cause_code, None);
     assert_eq!(
         held.held_lot.as_deref(),
-        Some(format!("lot:{}@{}", candidate("000004"), kst(d(10), 9, 31)).as_str())
+        Some(lot("000004", kst(d(10), 9, 31)).as_str())
     );
+    assert_eq!(held.held_since_ns, Some(kst(d(10), 9, 31)));
     let entered = rows["000005"];
     assert_eq!(entered.stage, Stage::Entry);
     assert_eq!(entered.entry_at_ns, Some(kst(d(11), 9, 31)));
+    assert_eq!(
+        entered.entry_intent.as_deref(),
+        Some(lot("000005", kst(d(11), 9, 31)).as_str())
+    );
     let scanned = rows["000007"];
     assert_eq!(scanned.stage, Stage::None);
     assert_eq!(scanned.cause_source.as_deref(), Some("SETUP_SCAN"));

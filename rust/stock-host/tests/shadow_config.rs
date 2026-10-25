@@ -1586,10 +1586,9 @@ fn deploy_s04(state: &Path) {
 /// the config's accounts opened, `Runner::boot` over its `RunnerConfig` (the
 /// lake feed, the daily feed, the lake daily backfill, the weekly roll-up and
 /// the session activity, the discovery planner, the lake's book) — runs the
-/// day: the
-/// daily bars, the prints, the session close and the seal, with the Shadow
-/// trial registered under the models and axes the config states. Everything
-/// asserted is left in `target/tmp/shadow_config/runtime_session.json`.
+/// day: the daily bars, the prints, the session close and the tick after it, which
+/// takes nothing. No run is sealed and no trial registered (runtime generation 29).
+/// Everything asserted is left in `target/tmp/shadow_config/runtime_session.json`.
 #[test]
 fn the_runtime_built_from_the_config_runs_a_session() {
     let deploy = Deploy::new();
@@ -1637,7 +1636,7 @@ fn the_runtime_built_from_the_config_runs_a_session() {
         ("prints", day(9, 2, 0)),
         ("later-prints", day(9, 20, 3)),
         ("close", day(15, 30, 0)),
-        ("seal", day(15, 40, 0)),
+        ("after", day(15, 40, 0)),
     ] {
         clock.0 = time(at);
         let report = runner
@@ -1662,51 +1661,11 @@ fn the_runtime_built_from_the_config_runs_a_session() {
             ("prints", 2),
             ("later-prints", 3),
             ("close", 1),
-            ("seal", 0),
+            ("after", 0),
         ],
         "the month's daily bars, the prints as they became due, the session close"
     );
 
-    let (_, seal) = ticks.last().expect("the seal tick");
-    let [sealed] = seal.sealed.as_slice() else {
-        panic!("one sealed run: {:?}", seal.sealed)
-    };
-    assert_eq!(sealed.run_id, format!("run:{ACCOUNT}:2026-09-22"));
-    let [trial] = seal.trials.as_slice() else {
-        panic!("one trial: {:?}", seal.trials)
-    };
-    assert_eq!(trial.strategy_id, S04);
-    let spec: Value = {
-        let db = Connection::open(state.0.join("runtime.sqlite")).expect("runtime.sqlite");
-        let text: String = db
-            .query_row("SELECT spec_json FROM trial_registry", [], |row| row.get(0))
-            .expect("the trial row");
-        serde_json::from_str(&text).expect("a spec")
-    };
-    assert_eq!(
-        (
-            &spec["execution_model_version"],
-            &spec["cost_model_version"],
-            &spec["universe_snapshot"],
-        ),
-        (
-            &json!(REALISTIC_FILL_RULE_ID),
-            &json!("KR-CASH-2026-01"),
-            &json!(UNIVERSE),
-        ),
-        "the trial states the venue's models and the config's axes"
-    );
-    let generations: Vec<&str> = spec["data_generations"]
-        .as_array()
-        .expect("generations")
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert!(
-        generations.iter().any(|g| g.contains("date=2026-09-22"))
-            && generations.iter().any(|g| g.contains("period=2026-09")),
-        "the prints and the daily bars the run read: {generations:?}"
-    );
     let key = AccountKey::new(ACCOUNT, MarketId::Kr).expect("key");
     let opening = runtime
         .capital_view(&key, time(day(15, 41, 0)))
@@ -1735,7 +1694,6 @@ fn the_runtime_built_from_the_config_runs_a_session() {
                 serde_json::from_str::<Value>(&line).expect("a JSON line")
             }),
         })).collect::<Vec<_>>(),
-        "trial_spec": spec,
     });
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shadow_config");
     std::fs::create_dir_all(&dir).expect("artifact directory");
@@ -1750,7 +1708,7 @@ fn the_runtime_built_from_the_config_runs_a_session() {
 /// (`{"kind": "TAIL", …}`) rather than replaying the dated partition: the
 /// runtime reads the day's bucket partitions as the collector left them, its
 /// five prints are read once each under `tail:KR`, each tick taking
-/// the ones that became due, and the run's trial pins the partition read.
+/// the ones that became due.
 #[test]
 fn a_tail_config_follows_the_day_the_collector_committed() {
     let deploy = Deploy::new();
@@ -1789,13 +1747,13 @@ fn a_tail_config_follows_the_day_the_collector_committed() {
 
     let mut clock = Script(boot_at);
     let mut inputs = Vec::new();
-    let mut seal = None;
+    let mut tailed = 0;
     for (name, at) in [
         ("daily", day(9, 0, 1)),
         ("prints", day(9, 2, 0)),
         ("later-prints", day(9, 20, 3)),
         ("close", day(15, 30, 0)),
-        ("seal", day(15, 40, 0)),
+        ("after", day(15, 40, 0)),
     ] {
         clock.0 = time(at);
         let report = runner
@@ -1808,7 +1766,11 @@ fn a_tail_config_follows_the_day_the_collector_committed() {
             report.refusals
         );
         inputs.push((name, report.inputs));
-        seal = Some(report);
+        tailed += report
+            .applied
+            .iter()
+            .filter(|(source, _, _)| source == "tail:KR")
+            .count();
     }
     assert_eq!(
         inputs,
@@ -1817,30 +1779,12 @@ fn a_tail_config_follows_the_day_the_collector_committed() {
             ("prints", 2),
             ("later-prints", 3),
             ("close", 1),
-            ("seal", 0),
+            ("after", 0),
         ],
         "the prints as they became due, as the replay of the partition gives them"
     );
 
-    let seal = seal.expect("the seal tick");
-    assert_eq!(seal.trials.len(), 1);
-    let db = Connection::open(state.0.join("runtime.sqlite")).expect("runtime.sqlite");
-    let text: String = db
-        .query_row("SELECT spec_json FROM trial_registry", [], |row| row.get(0))
-        .expect("the trial row");
-    let spec: Value = serde_json::from_str(&text).expect("a spec");
-    let generations: Vec<&str> = spec["data_generations"]
-        .as_array()
-        .expect("generations")
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert!(
-        generations
-            .iter()
-            .any(|g| g.contains(PARTITION) && g.contains("\"generation\":1")),
-        "the partition the tail read: {generations:?}"
-    );
+    assert_eq!(tailed, 5, "the five prints, each once, under the tail");
 }
 
 // ── one deployment, two markets ─────────────────────────────────────────────
@@ -2143,9 +2087,8 @@ fn us_september() -> Vec<BarRow> {
 /// KR's Monday bar, received Monday 16:05 KST, is history the boot holds;
 /// New York's date is still Monday, so its history ends Friday — and each
 /// market's daily bars arrive through its own daily feed at the first tick,
-/// under its own source; and each account's run opens at its own market's
-/// open — KR at 09:00 KST, US only at 09:30 EDT (22:30 KST) — as
-/// `run:<account>:<its date>`.
+/// under its own source (`daily:KR`, `daily:US`). No decision run is opened
+/// (runtime generation 29).
 #[test]
 fn the_runtime_runs_kr_and_us_on_their_own_session_clocks() {
     let deploy = Deploy::new();
@@ -2203,7 +2146,6 @@ fn the_runtime_runs_kr_and_us_on_their_own_session_clocks() {
     );
 
     let mut clock = Script(boot_at);
-    let mut runs = Vec::new();
     for (name, at) in [
         ("kr-open", day(9, 0, 1)),
         ("kr-close", day(15, 30, 0)),
@@ -2220,12 +2162,18 @@ fn the_runtime_runs_kr_and_us_on_their_own_session_clocks() {
             report.refused,
             report.refusals
         );
-        runs.push((
-            name,
-            runner.run_of(ACCOUNT).map(str::to_owned),
-            runner.run_of(US_ACCOUNT).map(str::to_owned),
-        ));
         if name == "kr-open" {
+            let sources: BTreeSet<&str> = report
+                .applied
+                .iter()
+                .map(|(source, _, _)| source.as_str())
+                .filter(|source| source.starts_with("daily:"))
+                .collect();
+            assert_eq!(
+                sources,
+                BTreeSet::from(["daily:KR", "daily:US"]),
+                "each market's daily bars under its own source"
+            );
             assert_eq!(
                 latest(&runner),
                 (
@@ -2236,14 +2184,6 @@ fn the_runtime_runs_kr_and_us_on_their_own_session_clocks() {
             );
         }
     }
-    let kr_run = format!("run:{ACCOUNT}:2026-09-22");
-    let us_run = format!("run:{US_ACCOUNT}:2026-09-22");
-    assert_eq!(runs[0], ("kr-open", Some(kr_run.clone()), None));
-    assert_eq!(
-        runs[2].2, None,
-        "the US account's run waits for New York's open"
-    );
-    assert_eq!(runs[3].2, Some(us_run), "and opens at it");
     assert!(!runtime.snapshot().fenced);
 }
 
@@ -3420,7 +3360,7 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
     assert!(unpinned.setup_priority().is_none());
     assert_eq!(
         read.rows().len(),
-        31 + 28 + 3 + 12 + 6 + 25 + 31 + 5 + 31,
+        31 + 28 + 3 + 12 + 6 + 25 + 31 + 5 + 31 + 36,
         "the 31 runner pairs (decision c: A4 and E2 out), their 28 rows carried into the STR-32 \
          playbook versions (PREREGISTERED), and the 3 PB-EVT rows of S07 / S08 1.1.0 under the \
          playbook PM (lead 46 C3 review 3, e5337c5d8), and S04 1.6.0's 12 rows carried into 1.6.1 \
@@ -3430,7 +3370,7 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
          and the V6 package round's 31 rows carried (FLOW-1018 §1-9, T1.9: S03S / S06 / S09 \
          1.3.0 on SWING_PM_V6, S04R / S08 1.2.0 with the T4 entry hold, S04 1.7.0 and S07 / S10 \
          1.2.0 on the setup type table) and its 5 new-pair rows (S12 C7 / C8 / D4, S13 E5, S14 F4 \
-         1.0.0, ranked 32-36), and the FIX-1021 round's 31 rows carried (resting limits at E, no setup hold: S04 1.8.0, S04R 1.3.0, S03S / S06 / S09 1.4.0, S10 1.3.0, S12 1.1.0)"
+         1.0.0, ranked 32-36), and the FIX-1021 round's 31 rows carried (resting limits at E, no setup hold: S04 1.8.0, S04R 1.3.0, S03S / S06 / S09 1.4.0, S10 1.3.0, S12 1.1.0), and FIX-1025 C6(d)'s V2-pin round's 36 rows carried (S03S / S06 / S09 1.5.0, S04 1.9.0, S04R / S10 1.4.0, S07 / S08 1.3.0, S12 1.2.0, S13 / S14 1.1.0)"
     );
     let a2 = read
         .row(

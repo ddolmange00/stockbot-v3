@@ -108,6 +108,14 @@
                   one activate, every other member as it was - a failure after a supersession says the runner must not
                   start before o is run again. RETIRED is terminal: the revision before o comes back only with -Rollback
                   (the pre-deploy database backup), not with stockctl packages rollback
+    v  compact    the state databases with nothing holding them (FIX-1025 B7): every stack process gone (60 s, as in
+                  h), then state_db.py compact on runtime.sqlite and execution.sqlite (each where Get-StateDbPath
+                  finds it) - a file any other process holds open (an idle reader too: Windows share mode) is
+                  refused after 120 s with its holders named; wal_checkpoint(TRUNCATE), VACUUM, the closing
+                  checkpoint and quick_check; the generation unchanged; seconds and bytes before / after logged. Right
+                  after o, whose first boot migrates: generation 29 drops the tape and journal tables (a copy of the
+                  installed file 2026-10-25: 8.35 GB -> 179 MB, migration 18.7 s, VACUUM 4.4 s). Left out of the
+                  install phase without -ShadowStart, as o is (no migration ran, the desk may hold the file)
     h  start      [Shadow] schtasks /run "STOCK Rust runner"; stockctl health until SERVING; HOST_OPEN_STAGE
                   host_migrate for both services; user_version = the release's generations
     i  desk-data  desk_sections_seed, one desk_sections run and one desk_collect run, the tasks "STOCK Data
@@ -126,7 +134,7 @@
 
   [Shadow] steps start the runner or make it start on its own: the owner's Shadow approval. They run only with
   -ShadowStart. Without -Step the run is the install phase - a b c d e f g p j k l; with -ShadowStart every step.
-  The Shadow phase over an installed release: -Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart - the desk is
+  The Shadow phase over an installed release: -Step b,c,g,o,v,h,i,j,k,m,n,l -StopDesk -ShadowStart - the desk is
   down while the runner boots (h refuses a desk serve process; on 09-29 execd's lease health failed under the
   desk's load) and comes back in j.
 
@@ -201,7 +209,7 @@
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    # Steps to run: a..p, or 1..16 in run order (a b c d e f g p o h i j k m n l); several allowed. Absent = the install
+    # Steps to run: a..p or v, or 1..17 in run order (a b c d e f g p o v h i j k m n l); several allowed. Absent = the install
     # phase (a b c d e f g p j k l), every step with -ShadowStart.
     [string[]]$Step = @(),
     # Release commit. Absent = HEAD of -Repo, which must be clean under rust/ and ui/desk/.
@@ -3462,6 +3470,36 @@ function Step-O-Packages {
     }
 }
 
+# Step v (FIX-1025 B7): VACUUM each state database right after o's first boot migrated it - generation 29 frees the
+# tape and journal tables' pages (2026-10-25 copy of the installed runtime.sqlite: 8.35 GB, 1,993,477 free pages;
+# VACUUM 4.4 s to 179 MB) and SQLite gives none of them back by itself. state_db.py compact refuses a file any
+# other process holds open (Windows share mode: an idle reader counts; it waits 120 s, then names the holders) and
+# checks the generation and quick_check after; nothing is changed when it refuses. Run again over a compact file it
+# only rewrites the live pages (seconds).
+function Step-V-Compact {
+    # o's first boot exits just before the next step checks (see Step-H-Start): wait up to 60 s for it.
+    $deadline = (Get-Date).AddSeconds(60)
+    while (@(Get-StackProcesses | Where-Object { -not $_.DataJob }).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+    $left = @(Get-StackProcesses | Where-Object { -not $_.DataJob })
+    Assert ($left.Count -eq 0) ("a runner/desk process is up (after 60 s): " + (($left | ForEach-Object { "$($_.Name) pid $($_.Pid)" }) -join ', ') + " - stop it, then run v again")
+    foreach ($name in $StateDbs.Keys) {
+        $path = Get-StateDbPath $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Log "  $name absent at $path - nothing to compact"; continue }
+        Invoke-Change "state_db.py compact $path (checkpoint, VACUUM, checkpoint, quick_check)" {
+            $r = Invoke-Native $VenvPy @($StateDbPy, 'compact', '--db', $path) (Join-Path $Work "compact-$name.json")
+            $doc = $null
+            try { $doc = $r.Text | ConvertFrom-Json } catch { }
+            if ($r.ExitCode -ne 0 -or -not $doc) { Fail "compact $name exit $($r.ExitCode): $($r.Text)" }
+            Log ("  {0}: {1:N0} -> {2:N0} bytes (-wal {3:N0} before), free pages {4:N0} -> {5:N0}, generation {6}" -f
+                 $name, [int64]$doc.bytes_before, [int64]$doc.bytes_after, [int64]$doc.wal_bytes_before,
+                 [int64]$doc.freelist_pages_before, [int64]$doc.freelist_pages_after, $doc.user_version)
+            Log ("  {0}: checkpoint {1} s, vacuum_seconds {2} s, closing checkpoint {3} s, quick_check {4} in {5} s; {6} s in all (waited {7} s for sole access)" -f
+                 $name, $doc.checkpoint_seconds, $doc.vacuum_seconds, $doc.checkpoint_after_seconds, $doc.quick_check,
+                 $doc.quick_check_seconds, $doc.seconds, $doc.waited_seconds)
+        }
+    }
+}
+
 function Step-H-Start {
     # Step o's first boot exits just before h checks: 2026-10-20 20:42:51 (stamp 20261020g) h refused 2 s after
     # o finished with nothing left up a minute later. Wait up to 60 s for those processes to be gone.
@@ -4018,6 +4056,7 @@ $order = [ordered]@{
     'a' = { Step-A-Build }; 'b' = { Step-B-Quiet }; 'c' = { Step-C-NoProcesses }; 'd' = { Step-D-Backup }
     'e' = { Step-E-Archive }; 'f' = { Step-F-Install }; 'g' = { Step-G-Warm }; 'p' = { Step-P-LiveTask }
     'o' = { Step-O-Packages }
+    'v' = { Step-V-Compact }
     'h' = { Step-H-Start }
     'i' = { Step-I-DeskData }; 'j' = { Step-J-Desk }; 'k' = { Step-K-WatchdogOn }; 'm' = { Step-M-ShadowInputs }
     'n' = { Step-N-LogonRunner }; 'l' = { Step-L-Summary }
@@ -4028,13 +4067,14 @@ $letters = @($order.Keys)
 $shadowSteps = @('o', 'h', 'm', 'n')
 $selected = @()
 if ($Step.Count -eq 0) {
-    # The install phase leaves out the Shadow steps and what needs a serving runner (o, h, i, m, n) unless -ShadowStart.
-    $selected = if ($ShadowStart) { $letters } else { @($letters | Where-Object { @('o', 'h', 'i', 'm', 'n') -notcontains $_ }) }
+    # The install phase leaves out the Shadow steps and what needs a serving runner (o, h, i, m, n) unless -ShadowStart,
+    # and v with o (no first boot migrated, and the desk may still hold the files).
+    $selected = if ($ShadowStart) { $letters } else { @($letters | Where-Object { @('o', 'v', 'h', 'i', 'm', 'n') -notcontains $_ }) }
 } else {
     foreach ($s in ($Step | ForEach-Object { $_ -split ',' })) {
         $k = $s.Trim().ToLowerInvariant()
         if ($k -match '^\d+$') { $n = [int]$k; if ($n -ge 1 -and $n -le $letters.Count) { $k = $letters[$n - 1] } }
-        if (-not $order.Contains($k)) { throw "unknown step '$s' (a..p, or 1..$($letters.Count) in run order $($letters -join ' '))" }
+        if (-not $order.Contains($k)) { throw "unknown step '$s' (a..p or v, or 1..$($letters.Count) in run order $($letters -join ' '))" }
         $selected += $k
     }
 }

@@ -162,12 +162,7 @@
         }
       ],
       "disclosure_total": 5,
-      "gaps": [
-        {
-          "field": "week52_position",
-          "reason": "52주 위치(%) — 생산자 미제공 · 화면·표면은 계산하지 않음(고저 원값만)"
-        }
-      ],
+      "gaps": [],
       "horizon_scores": {
         "aggregation_rule": "NO_CROSS_HORIZON_OVERALL_SCORE",
         "authority": "RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION",

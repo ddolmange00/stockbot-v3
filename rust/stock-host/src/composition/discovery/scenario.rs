@@ -445,8 +445,8 @@ fn next_support(
         market: view.market,
         last_price,
         atr_14: atr,
-        // FIX-1025 H1: the support revision's rule (`next_support_v2`) reads no weekly bound.
-        atr_w1: None,
+        // FIX-1025 H1 (lead 10-25): the support revision takes the weekly stop rule too.
+        atr_w1: weekly_atr(ir, bars, instrument, daily.bar, calendar, atr.price_scale()),
         source: V2Source::Setup {
             entry: coordinates.entry(),
             invalidation: x,

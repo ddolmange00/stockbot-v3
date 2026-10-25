@@ -277,7 +277,7 @@ pub(super) fn sell(
     // A person's command its own refused sell holds — that command only, and inside its wait it
     // lifts no park of the lot's (lead 6e 10-15, L1 · L2: `human_back_off`); the system's
     // discretionary exit and its partial sale (G3 8th audit A-2 N-1), its cause's refused sell
-    // (`exit_back_off`).
+    // (`exit_back_off`; a quote refusal's wait ends on a book newer than it, FIX-1025 D2).
     let own = match &sell.issuer {
         Issuer::Human(command, _) => human_backed_off(lot, command, under.now),
         Issuer::Machine | Issuer::Filing(_)
@@ -286,7 +286,7 @@ pub(super) fn sell(
                 SellClass::Discretionary | SellClass::Reduce
             ) =>
         {
-            exit_backed_off(lot, sell.request.cause, under.now)
+            exit_backed_off(lot, sell.request.cause, under.instrument.book, under.now)
         }
         Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) => None,
     };

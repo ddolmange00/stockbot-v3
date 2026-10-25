@@ -59,8 +59,8 @@ use stock_data::calendar::market_tz;
 use stock_domain::sqlite::EXECUTION_SCHEMA_VERSION;
 
 use super::display::Display;
-use super::read::{self, InstrumentMap, PaperDecl};
 use super::portfolio::decimal128;
+use super::read::{self, InstrumentMap, PaperDecl};
 use super::{
     Answer, RuntimeRead, at_text, at_value, gap, join, local_date, market_id, named, named_read,
     sql_refused,
@@ -227,6 +227,11 @@ fn notional(qty: (i64, i64), price: (i64, i64)) -> Option<Exact> {
         i128::from(qty.0).checked_mul(i128::from(price.0))?,
         scale,
     ))
+}
+
+/// A money JSON (`{raw, scale}`) as its exact decimal text.
+pub(super) fn money_text(value: &Value) -> Option<String> {
+    money_of(value).map(Exact::text)
 }
 
 fn money_of(value: &Value) -> Option<Exact> {
@@ -586,14 +591,14 @@ impl Freshness {
 }
 
 /// The account's venue as execd's file states it.
-struct VenueRead {
-    json: Value,
-    entry: Option<Value>,
-    freshness: Freshness,
-    file: SourceFile,
+pub(super) struct VenueRead {
+    pub(super) json: Value,
+    pub(super) entry: Option<Value>,
+    pub(super) freshness: Freshness,
+    pub(super) file: SourceFile,
 }
 
-fn venue_read(
+pub(super) fn venue_read(
     state_dir: &Path,
     account_id: &str,
     decl: Option<&PaperDecl>,
@@ -849,7 +854,11 @@ fn venue_field_blank(entry: &Value, key: &str) -> Value {
 }
 
 /// `broker_cash` of the paper model, or why there is none.
-fn broker_cash_json(venue: &VenueRead, currency: &str, now_ns: i64) -> (Value, Option<String>) {
+pub(super) fn broker_cash_json(
+    venue: &VenueRead,
+    currency: &str,
+    now_ns: i64,
+) -> (Value, Option<String>) {
     broker_cash_of(
         venue.entry.as_ref(),
         venue.json["blank_reason"]
@@ -906,9 +915,18 @@ pub(crate) fn broker_cash_of(
     let valid_until = cash.get("valid_until_ns").and_then(Value::as_i64);
     let mut reasons = Vec::new();
     if quality != Some("HEALTHY") {
+        // The quality in words (FIX-1025 E13: no codes on the screen).
+        let word = match quality {
+            Some("STALE") => "지연 — 허용 시간보다 오래된 조회",
+            Some("DEGRADED") => "품질 저하 — 조회 일부가 결손",
+            Some("MISSING") => "값 없음 — 증권사 답에 칸이 없음",
+            Some("UNSUPPORTED") => "이 거래처가 지원하지 않는 값",
+            Some("CONFLICTED") => "증권사 답끼리 값이 다름",
+            Some(_) => "정상이 아님",
+            None => "품질 칸 없음",
+        };
         reasons.push(format!(
-            "브로커 현금 품질 {}{}",
-            quality.unwrap_or("칸 없음"),
+            "브로커 현금 품질 {word}{}",
             cash.get("reason")
                 .and_then(Value::as_str)
                 .map(|r| format!(" — {r}"))

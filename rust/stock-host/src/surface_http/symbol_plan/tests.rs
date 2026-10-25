@@ -1283,6 +1283,7 @@ fn the_width_rule_and_the_plan_models_are_the_runners() {
             confirm_tf: "D1",
             confirm_bars: 1,
             confirm_buffer_bps: 50,
+            geometry: LadderGeometry::V1,
         }
     );
     let flat = risk_rate(&ir(S04_130), None, MarketId::Kr).unwrap();

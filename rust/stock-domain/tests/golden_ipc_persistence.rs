@@ -14,6 +14,19 @@ use stock_ipc::{
     PROTOCOL_VERSION, Session, SessionEvent, Telemetry, encode,
 };
 
+/// `RUNTIME_DDL` as generation 28 had it, and the generation-28 files generation 29 dropped
+/// (`tests/fixtures/runtime_ddl_28.sql`, `migrations/frozen/`): the upgrades below start from
+/// generations before 29.
+const RUNTIME_DDL_28: &str = include_str!("fixtures/runtime_ddl_28.sql");
+const RUNNER_CANDIDATE_LISTS_DDL_28: &str =
+    include_str!("../migrations/frozen/runner_candidate_lists_28.sql");
+const CANDIDATE_SCENARIO_HISTORY_DDL_28: &str =
+    include_str!("../migrations/frozen/candidate_scenario_history_25.sql");
+const RESEARCH_ATTEMPT_DDL_28: &str = include_str!("../migrations/frozen/research_attempt_18.sql");
+const CANDIDATE_TAG_DDL_28: &str = include_str!("../migrations/frozen/candidate_tags_15.sql");
+const COUNTERFACTUAL_DDL_28: &str = include_str!("../migrations/frozen/counterfactual_14.sql");
+const TRUTH_CHECKPOINT_DDL_28: &str = include_str!("../migrations/frozen/truth_checkpoint_12.sql");
+
 const WRITERS: [WriterId; 2] = [WriterId::StockRuntime, WriterId::StockExecd];
 const ID: &str = "stable-session";
 
@@ -1243,22 +1256,22 @@ fn retention_upgrade_preserves_pending_evidence_and_uses_a_bounded_seek() {
         // index), execution 5 (generation 7's receipt index follows it).
         let (previous, version) = match writer {
             WriterId::StockRuntime => (
-                sqlite::RUNTIME_DDL
-                    .strip_suffix(sqlite::RUNNER_CANDIDATE_LISTS_DDL)
+                RUNTIME_DDL_28
+                    .strip_suffix(RUNNER_CANDIDATE_LISTS_DDL_28)
                     .and_then(|ddl| ddl.strip_suffix(sqlite::JUDGE_VIEW_DDL))
-                    .and_then(|ddl| ddl.strip_suffix(sqlite::CANDIDATE_SCENARIO_HISTORY_DDL))
+                    .and_then(|ddl| ddl.strip_suffix(CANDIDATE_SCENARIO_HISTORY_DDL_28))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::KILL_SCOPES_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::RUNNER_CONFLUENCE_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::LOT_ACTIONS_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::NAV_POINT_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::MANAGE_HOLD_DDL))
-                    .and_then(|ddl| ddl.strip_suffix(sqlite::RESEARCH_ATTEMPT_DDL))
+                    .and_then(|ddl| ddl.strip_suffix(RESEARCH_ATTEMPT_DDL_28))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::CANDIDATE_SUPERSESSION_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::RUNNER_FACTS_DDL))
-                    .and_then(|ddl| ddl.strip_suffix(sqlite::CANDIDATE_TAG_DDL))
-                    .and_then(|ddl| ddl.strip_suffix(sqlite::COUNTERFACTUAL_DDL))
+                    .and_then(|ddl| ddl.strip_suffix(CANDIDATE_TAG_DDL_28))
+                    .and_then(|ddl| ddl.strip_suffix(COUNTERFACTUAL_DDL_28))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::RECEIPT_RETENTION_DDL))
-                    .and_then(|ddl| ddl.strip_suffix(sqlite::TRUTH_CHECKPOINT_DDL))
+                    .and_then(|ddl| ddl.strip_suffix(TRUTH_CHECKPOINT_DDL_28))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::IPC_RETENTION_DDL))
                     .expect("additive indexes and checkpoint tables"),
                 10,
@@ -1347,20 +1360,20 @@ fn receipt_retention_upgrade_keeps_every_receipt_and_uses_a_bounded_seek() {
         let scratch = Scratch::new();
         let (previous, version) = match writer {
             WriterId::StockRuntime => (
-                sqlite::RUNTIME_DDL
-                    .strip_suffix(sqlite::RUNNER_CANDIDATE_LISTS_DDL)
+                RUNTIME_DDL_28
+                    .strip_suffix(RUNNER_CANDIDATE_LISTS_DDL_28)
                     .and_then(|ddl| ddl.strip_suffix(sqlite::JUDGE_VIEW_DDL))
-                    .and_then(|ddl| ddl.strip_suffix(sqlite::CANDIDATE_SCENARIO_HISTORY_DDL))
+                    .and_then(|ddl| ddl.strip_suffix(CANDIDATE_SCENARIO_HISTORY_DDL_28))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::KILL_SCOPES_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::RUNNER_CONFLUENCE_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::LOT_ACTIONS_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::NAV_POINT_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::MANAGE_HOLD_DDL))
-                    .and_then(|ddl| ddl.strip_suffix(sqlite::RESEARCH_ATTEMPT_DDL))
+                    .and_then(|ddl| ddl.strip_suffix(RESEARCH_ATTEMPT_DDL_28))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::CANDIDATE_SUPERSESSION_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::RUNNER_FACTS_DDL))
-                    .and_then(|ddl| ddl.strip_suffix(sqlite::CANDIDATE_TAG_DDL))
-                    .and_then(|ddl| ddl.strip_suffix(sqlite::COUNTERFACTUAL_DDL))
+                    .and_then(|ddl| ddl.strip_suffix(CANDIDATE_TAG_DDL_28))
+                    .and_then(|ddl| ddl.strip_suffix(COUNTERFACTUAL_DDL_28))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::RECEIPT_RETENTION_DDL))
                     .expect("additive index and ledgers"),
                 12,

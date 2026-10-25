@@ -5,6 +5,7 @@
 import { NO_REASON } from '../../blank';
 import type { Bar } from '../../data/instrument';
 import { setupKey, type RunnerSource, type SetupBoxRole, type SetupItem, type SetupLineRole, type SetupOverlay, type SetupRunner, type SetupRunnerGate } from '../../data/setups';
+import { kstStamp } from '../../format';
 import { say } from '../../glossary';
 import { numberText } from './view';
 
@@ -324,5 +325,7 @@ export function setupHeadLine(ov: SetupOverlay | null | undefined, bars: readonl
   }
   const unjudged = unjudgedText(ov.last_unjudged);
   if (unjudged) parts.push(unjudged);
+  // FIX-1025 E12: 셋업은 장전에 한 번 판정한 것 — 장중에는 다시 판정하지 않는다.
+  if (ov.prepared_at) parts.push(`장전 판정 ${kstStamp(ov.prepared_at)}`);
   return parts.length ? { text: parts.join(' · '), tip: tail?.text ?? null } : null;
 }

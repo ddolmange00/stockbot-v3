@@ -9,7 +9,12 @@
 //! among its committed rows whose `pit_available_at_ns <= at_ns`, the one with
 //! the greatest `(ts_ns, revision)`: the newest book that was knowable at
 //! `at_ns`. A row received after `at_ns` is never an answer, and neither is a
-//! book from another day.
+//! book from another day. At an equal `(ts_ns, revision)` the later-received
+//! row is the answer (FIX-1025 D3): a quiet socket book and a REST snapshot of
+//! the same unchanged book share the book's last-change second (the KR
+//! snapshot's `aspr_acpt_hour`), and the snapshot — the later look — must win,
+//! or the query that was asked for a fresh book leaves the answer on the
+//! socket's old event time.
 //!
 //! | newest knowable row | answer |
 //! |---|---|
@@ -168,13 +173,15 @@ impl Held {
         held
     }
 
-    /// Takes every row knowable at `at_ns`, which is not before `asked_ns`.
+    /// Takes every row knowable at `at_ns`, which is not before `asked_ns`. Rows come in receipt
+    /// order, so at an equal `(ts_ns, revision)` the later-received one replaces the held one
+    /// (module doc, "The answer": a later look at the same book).
     fn advance(&mut self, at_ns: i64) {
         while let Some(row) = self.ahead.pop_if(|row| row.pit_available_at_ns <= at_ns) {
             if self
                 .latest
                 .as_ref()
-                .is_none_or(|held| (row.ts_ns, row.revision) > (held.ts_ns, held.revision))
+                .is_none_or(|held| (row.ts_ns, row.revision) >= (held.ts_ns, held.revision))
             {
                 self.latest = Some(row);
             }

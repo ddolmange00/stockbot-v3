@@ -1,6 +1,6 @@
 //! A print for one held lot (preservation map A.3 `mark_step`, and `ladder_mark_step`'s exit
 //! retries `retry_x_exit` · `retry_invalidation_exit`): the exit machine on the print — the
-//! deadline's fallback (x2), the stop breach (x3), a starter's invalidation exit (x6, x6r), a
+//! deadline's fallback (x2), the stop breach (x3), a starter's invalidation exit (x6), a
 //! decided EXIT_BY_AVG tried again (x8) — and its one sell through the gate. A lot whose extended
 //! session's breach its account could not order in (D6, `BreachedUnorderable`) is judged again on
 //! the first regular print that can match, not suspected: at or under the stop x3 sells on it

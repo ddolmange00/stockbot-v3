@@ -9,26 +9,25 @@
   시장별 유니버스(``instruments``) · 장중 레인 TF 와 원천 테이프(``runner.bar_lanes``) · 러너가 직접 파생하는
   사실(``runner.derivations.facts``) · 주봉 = 일봉 집계(``weekly_from_daily``) · 호가(``runner.quotes``) ·
   장중 꼬리(``runner.feeds``).
-* :func:`read_runner_records` — 러너 ``runtime.sqlite``(``mode=ro``)의 판정 기록: 그 세션에 러너가 돌았는가
-  (``decision_run``), 판정 수(``no_trade_record`` + ``ENTRY_PM_INTENT`` 링크), 판정이 막힌 필수 capability
-  (``missing_condition`` "blocked required capabilities: CAP=STATE"), 시나리오 좌표(``candidate_record``).
+* :func:`read_runner_records` — 러너 ``runtime.sqlite``(``mode=ro``, 세대 29)의 그날 기록: 그 세션에 러너가
+  돌았는가(그 시장의 ``candidate_day`` 행 또는 ``candidate_day_names`` 이름), 그 전략의 A·B 후보 수와 그 시나리오
+  좌표(``candidate_day.scenario_json``). 판정이 막힌 capability 는 더 재지 않는다 — 무거래 원장이 세대 29 에서
+  폐기됐다(``plan/FIX-1025.md`` B7).
 
 판단 권한 0: 어떤 판정도 바꾸지 않는다. 배포 계약(``rust/stock-host/src/deploy.rs`` ``plan``)의 의미를
 읽기만 한다 — 장중 레인은 KR = 분봉 테이프(``bars_rest``)·US = 체결 테이프(``S1``)에서 롤업되고, 부팅 때
 lake ``bars/tf=M1`` 이력으로 시드된다(``composition/lake_intraday.rs``). 존·돌파·세션 활동은 러너 안에서만
 계산되고 lake 산출물이 없다(``composition/derive.rs``) — 그래서 lake 로는 ``runner_derived`` 이고, 러너가
-돈 세션은 판정 기록으로 잰다.
+돈 세션은 그날 기록으로 잰다.
 """
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 import tomllib
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -49,12 +48,9 @@ TAPE_DATASET = {"S1": "bars", "M1": "bars_rest"}
 QUOTES_DATASET = "quotes"
 
 _TZ = {"KR": ZoneInfo("Asia/Seoul"), "US": ZoneInfo("America/New_York")}
-_NS = 1_000_000_000
-_BLOCKED = re.compile(r"blocked required capabilities:\s*(.+)")
-_UNDECIDABLE = re.compile(r"undecidable inputs:\s*(.+)")
-#: ``DATA_NOT_READY`` 의 시장 사건 시계 낡음("market event Nns old, new risk stops at Nns") — capability 가
-#: 아니라 테이프 나이로 막힌 판정.
-_TAPE_AGE = re.compile(r"market event \d+ns old")
+#: 그날 기록(``candidate_day`` · ``candidate_day_names``)이 있는 러너 세대(``stock_domain::sqlite`` 세대 29 —
+#: 무거래 원장·판정 테이프·저널 폐기, 그날 후보 기록 추가).
+DAY_RECORD_GENERATIONS: tuple[int, ...] = (29,)
 
 
 # ── 패키지 선언 ─────────────────────────────────────────────────────────────────────────────
@@ -224,26 +220,17 @@ def read_deployment(configs: Sequence[Path]) -> DeploymentView | None:
     )
 
 
-# ── 러너 판정 기록(runtime.sqlite, 읽기 전용) ───────────────────────────────────────────────────
+# ── 러너 그날 기록(runtime.sqlite, 읽기 전용) ───────────────────────────────────────────────────
 @dataclass
 class RunnerRecords:
-    """한 시장·창의 러너 판정 기록. 세션 날짜 = 시장 현지 날짜."""
+    """한 시장·창의 러너 그날 기록. 세션 날짜 = 시장 현지 날짜(기록의 ``session``)."""
 
-    #: 그 시장 계좌의 ``decision_run`` 이 있는 세션(러너가 돈 세션).
+    #: 그 시장의 후보 기록(A·B 행 또는 C·D 이름)이 있는 세션(러너가 돈 세션).
     observed: set[str] = field(default_factory=set)
     #: 창과 무관하게 그 시장 러너 기록의 마지막 세션.
     last_run: str | None = None
-    #: 세션 → 판정 수(``no_trade_record`` 행 + ``ENTRY_PM_INTENT`` 링크).
+    #: 세션 → 그 전략의 A·B 후보 수.
     verdicts: dict[str, int] = field(default_factory=lambda: defaultdict(int))
-    #: 세션 → capability → 막힌 판정 수(``DATA_NOT_READY`` 의 "blocked required capabilities").
-    blocked: dict[str, dict[str, int]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(int)))
-    #: 세션 → capability → 막힌 상태별 수(MISSING/STALE/DEGRADED …).
-    blocked_states: dict[str, dict[str, dict[str, int]]] = field(
-        default_factory=lambda: defaultdict(lambda: defaultdict(lambda: defaultdict(int))))
-    #: 세션 → 시장 사건 시계 낡음으로 막힌 판정 수.
-    tape_age: dict[str, int] = field(default_factory=lambda: defaultdict(int))
-    #: 세션 → 판정 불가 입력 이름 → 수("undecidable inputs").
-    undecidable: dict[str, dict[str, int]] = field(default_factory=lambda: defaultdict(lambda: defaultdict(int)))
     #: 세션 → [시나리오 수, entry·stop 좌표가 다 있는 수, entry·stop·target 이 다 있는 수].
     scenarios: dict[str, list[int]] = field(default_factory=lambda: defaultdict(lambda: [0, 0, 0]))
     #: 그 시장 계좌의 ``position_state`` 행 수(보유 관리 대상).
@@ -252,117 +239,45 @@ class RunnerRecords:
     versions: set[str] = field(default_factory=set)
 
 
-def _day(ts_ns: int, market: str) -> str:
-    return datetime.fromtimestamp(ts_ns / _NS, _TZ[market]).date().isoformat()
-
-
-def _bounds_ns(market: str, start: str, end: str) -> tuple[int, int]:
-    tz = _TZ[market]
-    lo = datetime.combine(date.fromisoformat(start), datetime.min.time(), tz)
-    hi = datetime.combine(date.fromisoformat(end) + timedelta(days=1), datetime.min.time(), tz)
-    return int(lo.timestamp()) * _NS, int(hi.timestamp()) * _NS
-
-
-def _run_day(run_id: str, opened_at_ns: int | None, market: str) -> str | None:
-    """``run:<account>:<YYYY-MM-DD>`` 의 세션 날짜(러너 run id 규약); 못 읽으면 개시 시각의 시장 날짜."""
-    tail = run_id.rsplit(":", 1)[-1]
-    try:
-        return date.fromisoformat(tail).isoformat()
-    except ValueError:
-        return _day(int(opened_at_ns), market) if opened_at_ns else None
-
-
-def parse_missing_condition(text: str) -> tuple[dict[str, str], bool, list[str]]:
-    """``missing_condition`` → (막힌 capability → 상태, 시장 사건 시계 낡음 여부, 판정 불가 입력)."""
-    caps: dict[str, str] = {}
-    undecidable: list[str] = []
-    blocked = _BLOCKED.search(text)
-    if blocked:
-        for part in blocked.group(1).split(","):
-            cap, _, state = part.strip().partition("=")
-            if cap:
-                caps[cap.strip()] = state.strip() or "UNKNOWN"
-    found = _UNDECIDABLE.search(text)
-    if found:
-        undecidable = [p.strip().partition("=")[0] for p in found.group(1).split(",") if p.strip()]
-    return caps, bool(_TAPE_AGE.search(text)), undecidable
-
-
 def read_runner_records(
     db: Path, *, market: str, start: str, end: str, strategy_id: str,
-    instruments: Mapping[str, str], accounts: Mapping[str, str], supported_versions: Sequence[int],
+    accounts: Mapping[str, str], supported_versions: Sequence[int],
 ) -> RunnerRecords:
     """한 ``runtime.sqlite`` 에서 ``market`` · ``strategy_id`` 의 창 ``start..end`` 기록을 센다(``mode=ro``).
 
-    ``instruments`` = instrument_id → 시장, ``accounts`` = account_id → 시장(둘 다 shadow config 의 귀속).
+    ``accounts`` = account_id → 시장(shadow config 의 귀속). ``candidate_day.strategy`` = 패키지 ``ID@VERSION``.
     """
     out = RunnerRecords()
     ours_accounts = {a for a, m in accounts.items() if m == market}
-    lo, hi = _bounds_ns(market, start, end)
-    tag = f":{strategy_id}@"
     conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=0.25)
     try:
         conn.execute("PRAGMA query_only = 1")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version not in supported_versions:
             raise RuntimeError(f"러너 기록 판본 {version} — 지원 {tuple(supported_versions)}")
-        run_days: dict[str, str] = {}
-        for run_id, account, opened in conn.execute("SELECT run_id, account_id, opened_at_ns FROM decision_run"):
-            if account not in ours_accounts:
-                continue
-            day = _run_day(str(run_id), opened, market)
-            if day is None:
-                continue
-            run_days[str(run_id)] = day
+        for (session,) in conn.execute(
+            "SELECT session FROM candidate_day WHERE market = ? "
+            "UNION SELECT session FROM candidate_day_names WHERE market = ?", (market, market),
+        ):
+            day = str(session)
             out.last_run = day if out.last_run is None or day > out.last_run else out.last_run
             if start <= day <= end:
                 out.observed.add(day)
-        for _cid, decided, record in conn.execute(
-            "SELECT candidate_id, decided_at_ns, record_json FROM no_trade_record "
-            "WHERE decided_at_ns >= ? AND decided_at_ns < ?", (lo, hi),
+        for session, strategy, scenario_text in conn.execute(
+            "SELECT session, strategy, scenario_json FROM candidate_day "
+            "WHERE market = ? AND session >= ? AND session <= ?", (market, start, end),
         ):
-            doc = json.loads(record)
-            if instruments.get(str(doc.get("instrument_id"))) != market:
+            package, _, package_version = str(strategy).partition("@")
+            if package != strategy_id:
                 continue
-            package = doc.get("strategy_package") or {}
-            if package.get("strategy_package_id") != strategy_id:
-                continue
-            if package.get("package_version"):
-                out.versions.add(str(package["package_version"]))
-            day = _day(int(decided), market)
+            if package_version:
+                out.versions.add(package_version)
+            day = str(session)
             out.verdicts[day] += 1
-            if "DATA_NOT_READY" not in (doc.get("reasons") or []):
+            if scenario_text is None:
                 continue
-            caps, tape_age, undecidable = parse_missing_condition(str(doc.get("missing_condition") or ""))
-            for cap, state in caps.items():
-                out.blocked[day][cap] += 1
-                out.blocked_states[day][cap][state] += 1
-            if tape_age:
-                out.tape_age[day] += 1
-            for name in undecidable:
-                out.undecidable[day][name] += 1
-        for run_id, link_id in conn.execute(
-            "SELECT run_id, link_id FROM decision_tape_link WHERE kind = 'ENTRY_PM_INTENT'"
-        ):
-            day = run_days.get(str(run_id))
-            if day is not None and start <= day <= end and tag in str(link_id):
-                out.verdicts[day] += 1
-        for instrument, version_text, record in conn.execute(
-            "SELECT instrument_id, strategy_version, record_json FROM candidate_record WHERE strategy_id = ?",
-            (strategy_id,),
-        ):
-            if instruments.get(str(instrument)) != market:
-                continue
-            doc = json.loads(record)
-            ready = doc.get("ready_at_ns")
-            scenario = doc.get("scenario")
-            if not isinstance(ready, int) or not isinstance(scenario, dict):
-                continue
-            day = _day(ready, market)
-            if not start <= day <= end:
-                continue
-            out.versions.add(str(version_text))
-            coords = scenario.get("coordinates") or {}
+            scenario = json.loads(scenario_text)
+            coords = scenario.get("coordinates") or {} if isinstance(scenario, dict) else {}
             row = out.scenarios[day]
             entry_stop = coords.get("entry") is not None and coords.get("stop") is not None
             row[0] += 1
@@ -381,6 +296,10 @@ def read_runner_records(
 def read_active_packages(db: Path, supported_versions: Sequence[int]) -> list[str]:
     """러너 레지스트리의 현재 배포 집합(``active_pointer`` → ``deployment_member`` ⋈ ``package_record``).
 
+    한 전략이 두 버전을 실을 수 있다(FIX-1025 C6(c)): 새 버전은 멤버, 옛 버전은
+    ``deployment_held`` 에 남아 열린 lot 만 관리한다 — 그 옛 버전은 ``ID@VERSION=NO_NEW`` 로 함께 적는다.
+    ``deployment_held`` 가 아직 없는 파일(그 표 이전 러너가 마지막으로 연 파일)은 멤버만 읽는다.
+
     ``ID@VERSION=STATE`` 목록(정렬). 읽기 전용."""
     conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=0.25)
     try:
@@ -393,12 +312,22 @@ def read_active_packages(db: Path, supported_versions: Sequence[int]) -> list[st
             "JOIN deployment_member m ON m.revision = a.revision "
             "JOIN package_record p ON p.package_id = m.package_id"
         ).fetchall()
+        has_held = conn.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'deployment_held'"
+        ).fetchone()[0]
+        if has_held:
+            rows += conn.execute(
+                "SELECT p.strategy_id, p.version, 'NO_NEW' FROM active_pointer a "
+                "JOIN deployment_held h ON h.revision = a.revision "
+                "JOIN package_record p ON p.package_id = h.package_id"
+            ).fetchall()
     finally:
         conn.close()
     return sorted(f"{sid}@{ver}={state}" for sid, ver, state in rows)
 
 
 __all__ = [
+    "DAY_RECORD_GENERATIONS",
     "DEFAULT_LANE_TAPE",
     "DEFAULT_PACKAGES",
     "PACKAGES_ROOT",
@@ -409,7 +338,6 @@ __all__ = [
     "Requirement",
     "RunnerRecords",
     "load_package",
-    "parse_missing_condition",
     "read_active_packages",
     "read_deployment",
     "read_runner_records",

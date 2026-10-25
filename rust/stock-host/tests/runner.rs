@@ -56,7 +56,6 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Money, Price, Qty};
 use stock_domain::quality::Quality;
 use stock_domain::scenario::Horizon;
-use stock_domain::sqlite::research::Recorded;
 use stock_domain::sqlite::{self, LeaseClock, LeasePolicy, WriterId};
 use stock_domain::time::Clock as Freshness;
 use stock_execution::{AccountKey, FeeSchedule, OrderRecord, PreflightQuote};
@@ -85,9 +84,7 @@ use stock_host::service::{
 use stock_position::FillId;
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
-use stock_runtime::lake_pins::LakeGenerationRef;
 use stock_runtime::lifecycle::{ReadyCondition, ServiceKind};
-use stock_runtime::{TrialSpec, TrialSpecHash};
 use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::config::SessionSpec;
 use stock_stream::facts::NormalizedFact;
@@ -980,6 +977,12 @@ struct Rig {
     /// The paper accounts every boot plans beside the Shadow account
     /// ([`Runner::boot_with_paper`]); none unless a test opens one.
     paper: Vec<RunnerPaperAccount>,
+    /// Every no-trade record a tick of this rig reported, as its JSON, in tick order: runtime
+    /// generation 29 stores none (`TickReport::no_trade_rows`).
+    no_trades: Vec<String>,
+    /// Every input a tick of this rig took, in order — the tick's instant and number, the
+    /// source, the input (`TickReport::applied`): what the journal recorded before generation 29.
+    applied: Vec<Value>,
     dir: Temp,
 }
 
@@ -1027,6 +1030,8 @@ impl Rig {
             display: None,
             make: config,
             paper: Vec::new(),
+            no_trades: Vec::new(),
+            applied: Vec::new(),
             dir,
         };
         rig.open_runtime(now);
@@ -1090,6 +1095,22 @@ impl Rig {
         let runtime = self.runtime.as_mut().expect("runtime");
         let runner = self.runner.as_mut().expect("runner");
         let report = runner.tick(runtime, &mut self.clock, TickBudget { inputs });
+        if let Ok(report) = &report {
+            self.no_trades.extend(
+                report
+                    .no_trade_rows
+                    .iter()
+                    .map(|row| serde_json::to_string(row).expect("a no-trade record")),
+            );
+            self.applied
+                .extend(report.applied.iter().map(|(source, index, input)| {
+                    json!({
+                        "tick_seq": report.tick_seq,
+                        "applied_at_ns": at,
+                        "journaled": {"source": source, "index": index, "input": input},
+                    })
+                }));
+        }
         if let (Ok(_), Some(display)) = (&report, self.display.as_mut()) {
             for line in display.step(runner, runtime, time(at)) {
                 assert!(
@@ -1099,17 +1120,6 @@ impl Rig {
             }
         }
         report
-    }
-
-    /// [`Runner::preregister`] of the Shadow account at `at`.
-    fn preregister(
-        &mut self,
-        specs: Vec<TrialSpec>,
-        at: i64,
-    ) -> HostResult<Vec<(TrialSpecHash, Recorded)>> {
-        let runtime = self.runtime.as_mut().expect("runtime");
-        let runner = self.runner.as_mut().expect("runner");
-        runner.preregister(runtime, ACCOUNT, specs, time(at))
     }
 
     /// One tick of the full budget; every refusal of a producer fails the
@@ -1191,6 +1201,28 @@ impl Rig {
             .unwrap()
     }
 
+    /// The no-trade records the ticks reported whose JSON contains `needle`, in tick order.
+    fn no_trades_with(&self, needle: &str) -> Vec<String> {
+        self.no_trades
+            .iter()
+            .filter(|row| row.contains(needle))
+            .cloned()
+            .collect()
+    }
+
+    /// How many of the no-trade records the ticks reported were decided at `at_ns`.
+    fn no_trades_decided_at(&self, at_ns: i64) -> usize {
+        self.no_trades
+            .iter()
+            .filter(|row| {
+                serde_json::from_str::<stock_runtime::no_trade::NoTradeRecord>(row)
+                    .expect("a no-trade record")
+                    .decided_at_ns()
+                    == at_ns
+            })
+            .count()
+    }
+
     fn strings(&self, sql: &str) -> Vec<String> {
         let db = self.db("runtime.sqlite");
         let mut stmt = db.prepare(sql).unwrap();
@@ -1269,29 +1301,16 @@ impl Rig {
         self.restart_with(at, config);
     }
 
-    /// A whole stack started again after a stop longer than this file's
-    /// lease survives (three missed twelve-hour heartbeats self-fence): execd
-    /// opened again at `at`, then [`Rig::restart_with`].
-    fn restart_stack_with(&mut self, at: i64, config: RunnerConfig) {
-        drop(self.runner.take());
-        drop(self.runtime.take());
-        drop(self.execd.take());
-        self.execd = Some(
-            HostService::open(
-                &self.dir.0,
-                ServiceKind::Execd,
-                "runner",
-                time(at),
-                lease(),
-                DAY,
-            )
-            .expect("execd opens again"),
-        );
-        self.restart_with(at, config);
-    }
-
-    /// [`Rig::restart`], the new runner booted from `config`.
-    fn restart_with(&mut self, at: i64, config: RunnerConfig) {
+    /// [`Rig::restart`], the new runner booted from `config`. The scripted decision lines go on
+    /// where the old process stopped — what the discovery planner, which keeps no position, does
+    /// by reading the candidates back (`Runner::decision_checkpoint`).
+    fn restart_with(&mut self, at: i64, mut config: RunnerConfig) {
+        if let Some(checkpoint) = self.runner.as_ref().and_then(Runner::decision_checkpoint) {
+            config
+                .inputs
+                .resume(&checkpoint)
+                .expect("the decision lines go on");
+        }
         drop(self.runner.take());
         drop(self.runtime.take());
         self.open_runtime(time(at));
@@ -1399,7 +1418,7 @@ fn admitted(reports: &[(&str, TickReport)]) -> Option<String> {
 /// and every no-trade row with its reasons and condition.
 fn explain(rig: &Rig) -> String {
     let records = rig.strings("SELECT record_json FROM candidate_record");
-    let rows = rig.strings("SELECT record_json FROM no_trade_record ORDER BY decided_at_ns");
+    let rows = &rig.no_trades;
     format!("candidates: {records:#?}\nno-trade rows: {rows:#?}")
 }
 
@@ -1411,47 +1430,16 @@ fn report<'a>(reports: &'a [(&str, TickReport)], name: &str) -> &'a TickReport {
         .1
 }
 
-fn link_kinds(rig: &Rig) -> BTreeMap<String, i64> {
-    let db = rig.db("runtime.sqlite");
-    let mut stmt = db
-        .prepare("SELECT kind, count(*) FROM decision_tape_link GROUP BY kind")
-        .unwrap();
-    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
-}
-
-/// The facts journaled from `source`, in journal order: `(occurred instant,
-/// revision)` of each.
-fn journaled_from(rig: &Rig, source: &str) -> Vec<(i64, i64)> {
-    let db = rig.db("runtime.sqlite");
-    let mut stmt = db
-        .prepare(
-            "SELECT json_extract(input.value, '$.input.fact.occurred_at_ns'), \
-                    json_extract(input.value, '$.input.fact.revision') \
-             FROM runner_journal, json_each(runner_journal.recorded_json, '$.inputs') AS input \
-             WHERE json_extract(input.value, '$.source') = ?1 \
-             ORDER BY runner_journal.journal_seq, input.key",
-        )
-        .unwrap();
-    stmt.query_map([source], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
-}
-
 // ── one session ─────────────────────────────────────────────────────────────
 
 /// The day end to end: every tick that changed something commits, and the
 /// commits carry discovery, the scenario, the trigger, the entry and its lot,
-/// the fill, the protective exit and its fill, the close and the seal — with
-/// the trial registered against the lake generations the run read. The daily
-/// history reached only the replay's start, common truth rolled the daily
-/// feed up into weeks the scan decided on, and derived the session activity
-/// from the prints.
+/// the fill, the protective exit and its fill and the close (no run is sealed
+/// and no trial registered: runtime generation 29). Common truth rolled the
+/// daily feed up into weeks the scan decided on, and derived the session
+/// activity from the prints.
 #[test]
-fn one_session_runs_from_discovery_to_the_sealed_run() {
+fn one_session_runs_from_discovery_to_the_closed_lot() {
     let lake = lake();
     let mut rig = Rig::new(&lake.0);
     let reports = session(&mut rig, Restarts::None);
@@ -1463,15 +1451,21 @@ fn one_session_runs_from_discovery_to_the_sealed_run() {
             "{name}: {:?}",
             report.escalations
         );
-        if *name != "seal" {
+        // Inputs alone commit nothing (runtime generation 29 keeps no journal): the warm-up
+        // ticks write no row; every tick that decided something commits.
+        let decided = !matches!(*name, "warm-1" | "warm-2" | "close" | "seal");
+        if decided {
             assert!(report.receipt.is_some(), "{name} committed nothing");
+        }
+        if matches!(*name, "warm-1" | "warm-2") {
+            assert!(report.receipt.is_none(), "{name} committed its inputs");
         }
     }
     assert_eq!(
         *rig.backfilled.borrow(),
         [day(8, 55, 0)],
-        "a first boot replays nothing: the daily history reaches its own instant — a \
-         generation committed since midnight is history it holds — and no later"
+        "the boot's daily history reaches its own instant — a generation committed since \
+         midnight is history it holds — and no later"
     );
     let warm = report(&reports, "warm-1");
     assert_eq!(warm.inputs, BUDGET, "the first warm-up tick is the budget");
@@ -1516,8 +1510,7 @@ fn one_session_runs_from_discovery_to_the_sealed_run() {
         "the entry's lot is opened in the entry's commit"
     );
     // The decisions read the weeks common truth rolled up from the daily feed.
-    let weekly = rig
-        .strings("SELECT record_json FROM no_trade_record WHERE record_json LIKE '%fact:kr-w1:%'");
+    let weekly = rig.no_trades_with("fact:kr-w1:");
     assert!(!weekly.is_empty(), "no decision read a rolled-up week");
 
     let filled = report(&reports, "filled");
@@ -1535,56 +1528,11 @@ fn one_session_runs_from_discovery_to_the_sealed_run() {
     assert_eq!(shares, 2 * SHARES, "the entry and the exit filled whole");
 
     let seal = report(&reports, "seal");
-    assert_eq!(seal.sealed.len(), 1);
-    assert_eq!(seal.sealed[0].account_id, ACCOUNT);
-    assert_eq!(seal.sealed[0].run_id, "run:KR-RUNNER-1:2026-09-22");
-    assert_eq!(seal.trials.len(), 1);
-    assert_eq!(seal.trials[0].recorded, Recorded::Inserted);
-    assert_eq!(rig.runner().run_of(ACCOUNT), None, "the run is sealed");
-    assert_eq!(rig.count("SELECT count(*) FROM decision_tape_seal"), 1);
-    let specs = rig.strings("SELECT spec_json FROM trial_registry");
-    let [spec] = specs.as_slice() else {
-        panic!("one trial: {specs:?}")
-    };
-    let spec: Value = serde_json::from_str(spec).expect("a spec");
-    let generations: Vec<&str> = spec["data_generations"]
-        .as_array()
-        .expect("generations")
-        .iter()
-        .map(|generation| generation.as_str().expect("a generation"))
-        .collect();
-    assert!(
-        generations.iter().any(|g| g.contains("date=2026-09-22"))
-            && generations.iter().any(|g| g.contains("period=2026-09")),
-        "the trial names the prints and the daily bars the run read: {generations:?}"
-    );
-    assert!(
-        !generations.iter().any(|g| g.contains("date=2026-09-21")),
-        "and nothing it did not read"
-    );
     assert_eq!(
-        spec["data_window"]["start_ns"],
-        json!(day(9, 0, 1)),
-        "declared when the run opened"
+        (seal.entries, seal.exits),
+        (0, 0),
+        "nothing after the close"
     );
-    assert_eq!(spec["data_window"]["end_ns"], json!(day(15, 40, 0)));
-    assert_eq!(spec["strategy_package"]["strategy_package_id"], json!(S04));
-
-    let kinds = link_kinds(&rig);
-    for kind in [
-        "CANDIDATE_TRANSITION",
-        "SCENARIO_REVISION",
-        "ENTRY_PM_INTENT",
-        "CAPITAL_DECISION",
-        "ORDER_INTENT",
-        "FILL",
-        "POSITION_MUTATION",
-        "OUTCOME",
-    ] {
-        assert!(kinds.contains_key(kind), "no {kind} link: {kinds:?}");
-    }
-    assert_eq!(kinds["ORDER_INTENT"], 2, "the entry and the exit");
-    assert_eq!(kinds["FILL"], 2, "the entry's fill and the exit's");
     assert_eq!(rig.entry(), Some(EntryState::Active));
 
     // The session activity the host derived from the served prints (the
@@ -1603,24 +1551,140 @@ fn one_session_runs_from_discovery_to_the_sealed_run() {
 
 // ── the counterfactual arms change no decision ──────────────────────────────
 
-/// Every row of every table of `file` but the display facts (`runtime_mark`,
-/// `runtime_valuation`, `runtime_heartbeat`, `no_trade_outcome`,
-/// `counterfactual_arm`) and the writer lease, as sorted text: the decision
-/// side's whole durable state.
+/// Every row of every table of `file` but the display facts (`runtime_heartbeat`
+/// and the runner's display tables) and the writer lease, as sorted text: the
+/// decision side's whole durable state.
+/// Which ticks committed, under which numbers: `(name, committed, tick_seq)` per tick.
+fn committed(reports: &[(&str, TickReport)]) -> Vec<(String, bool, Option<u64>)> {
+    reports
+        .iter()
+        .map(|(name, report)| {
+            (
+                name.to_string(),
+                report.commit_digest.is_some(),
+                report.tick_seq,
+            )
+        })
+        .collect()
+}
+
+/// What a run committed, as rows: [`decision_state`] of `runtime.sqlite` without the process's
+/// delivery numbering. No journal is kept (runtime generation 29), so a restarted process numbers
+/// the inputs it takes again from 1, the morning's in the seed's order (`Runner::seed_today`) and
+/// the daily feeds' at its first ticks: the engine delivery sequence an intent's arbitration key
+/// carries (`ordering.source_seq`) is the new process's, and so are the hashes over it — a
+/// capital allocation's id, input digest and hash, an idempotency key's request hash, an outbox
+/// frame's checksum. That number orders the decisions of one tick among themselves, and both
+/// processes deliver a tick's inputs in the same order; which intents, at which instants, for
+/// which quantities, prices, states and lots, is what the two runs must commit alike.
+fn committed_rows(rig: &Rig) -> Vec<String> {
+    /// Every run of 64 lower-case hex digits as `#`.
+    fn without_hashes(text: &str) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = String::with_capacity(text.len());
+        let mut i = 0;
+        while i < chars.len() {
+            let run = chars[i..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit() || ('a'..='f').contains(*c))
+                .count();
+            if run == 64 {
+                out.push('#');
+                i += run;
+            } else if run > 0 {
+                out.extend(&chars[i..i + run]);
+                i += run;
+            } else {
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+    /// The number after every `source_seq` key as `_`.
+    fn without_source_seq(text: &str) -> String {
+        const KEY: &str = "source_seq";
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(at) = rest.find(KEY) {
+            let (head, tail) = rest.split_at(at + KEY.len());
+            out.push_str(head);
+            let skip = tail
+                .chars()
+                .take_while(|c| matches!(*c, '\\' | '"' | ':' | ' '))
+                .count();
+            out.push_str(&tail[..skip]);
+            let digits = tail[skip..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .count();
+            if digits > 0 {
+                out.push('_');
+            }
+            rest = &tail[skip + digits..];
+        }
+        out.push_str(rest);
+        out
+    }
+    let hashed = ["capital_allocation", "idempotency_keys", "ipc_outbox"];
+    let db = rig.db("runtime.sqlite");
+    let mut rows = Vec::new();
+    for row in decision_state(rig, "runtime.sqlite") {
+        let table = row.split(':').next().unwrap_or_default().to_owned();
+        let row = if table == "ipc_outbox" {
+            row
+        } else {
+            without_source_seq(&row)
+        };
+        rows.push(
+            if hashed.contains(&table.as_str()) && table != "ipc_outbox" {
+                without_hashes(&row)
+            } else {
+                row
+            },
+        );
+    }
+    // An outbox frame: its JSON body, the binary header (length, checksum) left out.
+    rows.retain(|row| !row.starts_with("ipc_outbox:"));
+    let mut stmt = db
+        .prepare("SELECT channel, session_id, seq, frame FROM ipc_outbox ORDER BY channel, session_id, seq")
+        .unwrap();
+    let frames = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+            ))
+        })
+        .unwrap()
+        .map(|row| {
+            let (channel, session, seq, frame) = row.unwrap();
+            let body = frame
+                .iter()
+                .position(|byte| *byte == b'{')
+                .map_or_else(String::new, |at| {
+                    String::from_utf8_lossy(&frame[at..]).into_owned()
+                });
+            format!(
+                "ipc_outbox: {channel} | {session} | {seq:?} | {}",
+                without_hashes(&without_source_seq(&body))
+            )
+        })
+        .collect::<Vec<_>>();
+    rows.extend(frames);
+    rows.sort();
+    rows
+}
+
 fn decision_state(rig: &Rig, file: &str) -> Vec<String> {
-    const DISPLAY: [&str; 12] = [
-        "runtime_mark",
-        "runtime_valuation",
+    const DISPLAY: [&str; 5] = [
         "runtime_heartbeat",
-        "no_trade_outcome",
-        "counterfactual_arm",
-        "candidate_tag",
         "runner_sector_rs",
         "runner_sector_member",
         "runner_structure_zone",
         "runner_session_floor",
-        "runner_candidate_lists",
-        "runner_candidate_list_events",
     ];
     let db = rig.db(file);
     let tables: Vec<String> = {
@@ -1968,11 +2032,10 @@ fn a_restart_after_an_after_open_recollect_measures_the_session_as_the_run_did()
 /// decision tables of both state files identical, while on, the market's
 /// sector cross-section, the instruments' zones and the session's X-1 floor
 /// are published — each document as its owner validates it — and off nothing
-/// is. So are the watch and candidate lists (FLOW-1018 §1-3, generation 28):
-/// at the session's end every ready candidate whose lot is not open is on one
-/// — a `WATCH` entry on the watch list, a triggered one on the candidate list —
-/// and each published row validates, scored `PREVIEW` and `UNJUDGED` with the
-/// reasons, where its latest move put it and since that move.
+/// is. The watch and candidate lists (FLOW-1018 §1-3) are the runner's own
+/// pass, stored nowhere since generation 29: at the session's end every ready
+/// candidate whose lot is not open is on one — a `WATCH` entry on the watch
+/// list, a triggered one on the candidate list.
 #[test]
 fn the_runner_facts_change_no_decision() {
     let lake = lake_with_later_sessions();
@@ -1991,11 +2054,6 @@ fn the_runner_facts_change_no_decision() {
             "SELECT floor_json FROM runner_session_floor ORDER BY market, session, instrument_id",
         );
         let lists = (
-            rig.strings("SELECT list_json FROM runner_candidate_lists ORDER BY candidate_id"),
-            rig.strings(
-                "SELECT event_json FROM runner_candidate_list_events \
-                 ORDER BY at_ns, candidate_id, kind",
-            ),
             rig.count(
                 "SELECT count(*) FROM candidate_record WHERE state = 'SCENARIO_READY' \
                  AND entry_state IN ('WATCH', 'ARMED', 'TRIGGERED', 'ORDER_PENDING')",
@@ -2004,11 +2062,6 @@ fn the_runner_facts_change_no_decision() {
                 .as_mut()
                 .expect("runner")
                 .candidate_lists(day(15, 41, 0)),
-            rig.runtime
-                .as_mut()
-                .expect("runtime")
-                .published_candidate_lists()
-                .expect("the published rows read back"),
         );
         let state = (
             decision_state(&rig, "runtime.sqlite"),
@@ -2017,20 +2070,17 @@ fn the_runner_facts_change_no_decision() {
         (state, sections, members, zones, floors, lists)
     };
     let (with_facts, sections, members, zones, floors, lists) = run(true);
-    let (without_facts, sections_off, members_off, zones_off, floors_off, lists_off) = run(false);
+    let (without_facts, sections_off, members_off, zones_off, floors_off, _) = run(false);
     assert!(
         sections_off.is_empty()
             && members_off == 0
             && zones_off.is_empty()
-            && floors_off.is_empty()
-            && lists_off.0.is_empty()
-            && lists_off.1.is_empty(),
+            && floors_off.is_empty(),
         "off writes nothing"
     );
     {
         use stock_host::composition::candidate_lists::List;
-        use stock_strategy::runner_facts::{RunnerCandidateListDoc, RunnerCandidateListEventDoc};
-        let (rows, moves, ready, pass, read_back) = &lists;
+        let (ready, pass) = &lists;
         assert_eq!(
             pass.members.len() as i64,
             *ready,
@@ -2045,48 +2095,6 @@ fn the_runner_facts_change_no_decision() {
                 "ARMED" => {}
                 other => panic!("an entry {other} is listed: {member:?}"),
             }
-        }
-        let moves: Vec<RunnerCandidateListEventDoc> = moves
-            .iter()
-            .map(|text| serde_json::from_str(text).expect("a runner_candidate_list_event.v1"))
-            .collect();
-        for event in &moves {
-            event.validate().expect("the move validates");
-        }
-        let docs: Vec<RunnerCandidateListDoc> = rows
-            .iter()
-            .map(|text| serde_json::from_str(text).expect("a runner_candidate_lists.v1 document"))
-            .collect();
-        assert_eq!(
-            read_back, &docs,
-            "a restarted display pass reads the rows back"
-        );
-        for doc in docs {
-            doc.validate().expect("the row validates");
-            assert_eq!(
-                (doc.score_basis.as_str(), doc.first_filter.as_str()),
-                ("PREVIEW", "UNJUDGED"),
-                "{doc:?}"
-            );
-            // No junk run in the rig: the first filter is not judged, and says why (T1.1).
-            assert_eq!(
-                doc.first_filter_reason.as_deref(),
-                Some("LISTS_FIRST_FILTER_UNJUDGED{why=JUNK_RUN_NOT_READ}")
-            );
-            assert_eq!(
-                doc.arm_distance_atr_blank_reason.as_deref(),
-                Some("LISTS_ARM_DISTANCE_NOT_STATED")
-            );
-            let last = moves
-                .iter()
-                .rev()
-                .find(|event| event.candidate_id == doc.candidate_id)
-                .expect("a listed row was put there by a move");
-            assert_eq!(
-                (last.to_list.as_str(), last.at_ns),
-                (doc.list.as_str(), doc.since_ns),
-                "{doc:?}"
-            );
         }
     }
     // The session's KR floor, as its inputs were set: this world's lake holds
@@ -2303,9 +2311,7 @@ fn trigger_under(acc_inputs: Option<PathBuf>, code: &str) -> (TickReport, Vec<St
     }
     rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
     let trigger = rig.tick(day(9, 15, 1));
-    let rows = rig.strings(&format!(
-        "SELECT record_json FROM no_trade_record WHERE record_json LIKE '%{code}%'"
-    ));
+    let rows = rig.no_trades_with(code);
     (trigger, rows)
 }
 
@@ -2402,9 +2408,7 @@ fn trigger_on_truth(
 }
 
 fn no_trade_rows(rig: &Rig, code: &str) -> Vec<String> {
-    rig.strings(&format!(
-        "SELECT record_json FROM no_trade_record WHERE record_json LIKE '%{code}%'"
-    ))
+    rig.no_trades_with(code)
 }
 
 /// RUNNER-LOOP-1020 A2: the execution transport pumped inside a tick. Execd answers the
@@ -2563,8 +2567,9 @@ fn trigger_with_vi(answers: &[(u32, u32, u32, &str)]) -> (TickReport, Vec<String
     rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
     let trigger = rig.tick(day(9, 15, 1));
     let rows = rig
-        .strings("SELECT record_json FROM no_trade_record")
-        .into_iter()
+        .no_trades
+        .iter()
+        .cloned()
         .filter(|row| {
             ["VI_ACTIVE", "VI_RESUME_HOLD", "VI_UNKNOWN"]
                 .iter()
@@ -2618,7 +2623,7 @@ fn the_polled_vi_holds_no_entry() {
     }
 }
 
-// ── the display valuation (runtime.sqlite generation 10) ────────────────────
+// ── the display valuation ───────────────────────────────────────────────────
 
 /// After the entry fills (61 shares at 10 560, fee 10), the runner's display
 /// valuation over its own book and state: the mark is the book's mid, the
@@ -2628,11 +2633,10 @@ fn the_polled_vi_holds_no_entry() {
 /// the 1 385 the KR schedule would charge to close it (0.015% + 0.20% of
 /// 643 855 = 1 384.28825, rounded up); the account's NAV is its cash
 /// (10 000 000 − 644 160 − 10) + 643 855 = 9 999 685; the scenario's entry
-/// 10 550 is −5 below the mark, −5 bp. The refusal the scenario tick recorded
-/// has no session after it yet: pending, never labelled from today's bars.
-/// The host publishes it all and nothing on the decision side reads it.
+/// 10 550 is −5 below the mark, −5 bp. Nothing on the decision side reads it
+/// (it is stored nowhere since runtime generation 29).
 #[test]
-fn the_runner_values_its_own_book_at_the_mark_and_publishes_it() {
+fn the_runner_values_its_own_book_at_the_mark() {
     let lake = lake();
     let mut rig = Rig::new(&lake.0);
     morning(&mut rig, Restarts::None);
@@ -2707,24 +2711,7 @@ fn the_runner_values_its_own_book_at_the_mark_and_publishes_it() {
     let instrument = row("INSTRUMENT", INSTRUMENT);
     assert_eq!(instrument["week52"]["basis"], "COMPLETED_D1");
 
-    let pass = runner
-        .forward_labels(runtime, at.unix_ns)
-        .expect("the refusals are read");
-    assert!(pass.labels.is_empty(), "no session after today exists yet");
-    assert!(pass.pending >= 1, "{pass:?}");
-
-    rig.runtime()
-        .publish_valuation(&snapshot)
-        .expect("published");
-    assert_eq!(
-        rig.count("SELECT count(*) FROM runtime_mark"),
-        i64::try_from(snapshot.marks.len()).unwrap()
-    );
-    assert_eq!(
-        rig.count("SELECT count(*) FROM runtime_valuation"),
-        i64::try_from(snapshot.rows.len()).unwrap()
-    );
-    // The next tick decides as it would have: nothing reads the display rows.
+    // The next tick decides as it would have: nothing reads the valuation.
     let next = rig.tick(day(9, 15, 4));
     assert!(next.refused.is_none());
     assert!(!rig.runtime().snapshot().fenced);
@@ -3076,7 +3063,7 @@ fn a_refused_tick_restores_and_the_next_one_exits_first() {
     }
     let rows = |rig: &Rig| {
         [
-            "SELECT count(*) FROM decision_tape_link",
+            "SELECT coalesce(max(issued), 0) FROM engine_sequence",
             "SELECT sum(row_version) FROM position_state",
             "SELECT count(*) FROM execution_intents",
         ]
@@ -3099,11 +3086,6 @@ fn a_refused_tick_restores_and_the_next_one_exits_first() {
     );
     assert_eq!(exits.entries, 0);
     assert!(!rig.runner().exits_first());
-    assert_eq!(
-        rig.count("SELECT count(*) FROM runner_journal"),
-        0,
-        "no commit journals anything (FIX-1025 B3)"
-    );
     let family_of = |rig: &mut Rig| {
         rig.runner()
             .scan()
@@ -3123,11 +3105,14 @@ fn a_refused_tick_restores_and_the_next_one_exits_first() {
 // ── restart ─────────────────────────────────────────────────────────────────
 
 /// A runtime process dropped before the trigger and again after the entry's
-/// fill, and booted on the same directories each time, commits exactly what
-/// the uninterrupted one commits — the same tick numbers, journal, rows,
-/// links and plans, the same seal and the same trial — and holds the same
-/// derived session activity: the journal rebuilt common truth, the bar store,
-/// the weekly roll-up and the derivation of the morning.
+/// fill, and booted on the same directories each time, commits what the
+/// uninterrupted one commits — the same ticks commit, under the same numbers,
+/// the same rows and plans ([`committed_rows`]) — and holds the same derived
+/// session activity. No journal is kept (runtime
+/// generation 29): every boot is a first boot, its daily history reaching
+/// its own instant, and today's inputs read again from the lake rebuild
+/// common truth, the bar store, the weekly roll-up and the derivation of the
+/// morning before the first tick (`Runner::seed_today`).
 #[test]
 fn a_restarted_runner_commits_what_the_uninterrupted_one_commits() {
     let lake = lake();
@@ -3135,34 +3120,26 @@ fn a_restarted_runner_commits_what_the_uninterrupted_one_commits() {
     let straight = session(&mut continuous, Restarts::None);
     let mut restarted = Rig::new(&lake.0);
     let resumed = session(&mut restarted, Restarts::Twice);
-    let digests = |reports: &[(&str, TickReport)]| -> Vec<(String, Option<String>, Option<u64>)> {
-        reports
-            .iter()
-            .map(|(name, report)| {
-                (
-                    name.to_string(),
-                    report.commit_digest.clone(),
-                    report.tick_seq,
-                )
-            })
-            .collect()
-    };
-    assert_eq!(digests(&resumed), digests(&straight));
-    let sealed = |reports: &[(&str, TickReport)]| report(reports, "seal").sealed.clone();
-    assert_eq!(sealed(&resumed), sealed(&straight));
-    let trials = |reports: &[(&str, TickReport)]| report(reports, "seal").trials.clone();
-    assert_eq!(trials(&resumed), trials(&straight));
-    let first_boot = day(8, 55, 0);
+    assert_eq!(
+        committed(&resumed),
+        committed(&straight),
+        "the same ticks commit"
+    );
+    assert_eq!(
+        committed_rows(&restarted),
+        committed_rows(&continuous),
+        "the same rows and plans, but for the process's delivery numbering"
+    );
     assert_eq!(
         *restarted.backfilled.borrow(),
-        [first_boot, first_boot, first_boot],
-        "every boot backfills up to what the journal's runner held: the first boot's instant, \
-         carried in the journal"
+        // A restart boots a millisecond after its stop (`Rig::restart_with`).
+        [day(8, 55, 0), day(9, 3, 0) + MS, day(9, 16, 0) + MS],
+        "every boot is a first boot: its daily history reaches its own instant"
     );
     assert_eq!(
         restarted.activity(day(15, 40, 0)),
         continuous.activity(day(15, 40, 0)),
-        "the replay derived the morning's session activity again"
+        "the seed derived the morning's session activity again"
     );
 }
 
@@ -3258,13 +3235,8 @@ fn the_frozen_structure_level_fires_the_reverse_signal_on_the_runner_across_a_re
     let mut restarted = Rig::new(&lake.0);
     restarted.make = reverse_config;
     let restarted_day = reverse_day(&mut restarted, Restarts::Twice);
-    let digests = |reports: &[(&str, TickReport)]| -> Vec<(String, Option<String>)> {
-        reports
-            .iter()
-            .map(|(name, report)| (name.to_string(), report.commit_digest.clone()))
-            .collect()
-    };
-    assert_eq!(digests(&restarted_day), digests(&straight_day));
+    assert_eq!(committed(&restarted_day), committed(&straight_day));
+    assert_eq!(committed_rows(&restarted), committed_rows(&straight));
     assert_eq!(admitted(&restarted_day), Some(exit));
 
     let mut plain = Rig::new(&lake.0);
@@ -3287,273 +3259,6 @@ fn the_frozen_structure_level_fires_the_reverse_signal_on_the_runner_across_a_re
         sidecar["judge"]["machines"]["pm"]["values"]["entry_structure_lo"].is_null(),
         "{sidecar}"
     );
-}
-
-// ── the seal ────────────────────────────────────────────────────────────────
-
-/// The session close waits for the sources to be drained to its instant, and
-/// the run is sealed only once the session is over and its close applied:
-/// 15:39:59 is not over; 15:40 is. Nothing is discovered in this one.
-#[test]
-fn the_run_is_sealed_when_its_session_is_over() {
-    let lake = lake();
-    let mut rig = Rig::new(&lake.0);
-    let mut quiet = rig.config();
-    quiet.inputs = Box::new(NoDecisionInputs);
-    rig.boot_with(quiet, day(8, 55, 0)).expect("boots");
-    rig.tick(day(9, 0, 1));
-    assert_eq!(
-        rig.runner().run_of(ACCOUNT),
-        Some("run:KR-RUNNER-1:2026-09-22")
-    );
-    let mut closing = rig.tick(day(15, 30, 0));
-    let mut at = day(15, 30, 0);
-    while closing.inputs == BUDGET {
-        at += NS;
-        closing = rig.tick(at);
-    }
-    let early = rig.tick(day(15, 39, 59));
-    assert!(early.sealed.is_empty());
-    assert_eq!(
-        rig.runner().run_of(ACCOUNT),
-        Some("run:KR-RUNNER-1:2026-09-22")
-    );
-    let late = rig.tick(day(15, 40, 0));
-    assert_eq!(late.sealed.len(), 1);
-    assert_eq!(late.trials.len(), 1);
-    assert_eq!(rig.runner().run_of(ACCOUNT), None);
-    // No carry holds the sealed run (FIX-1025 B3): a tick with nothing to apply commits nothing.
-    rig.tick(day(15, 41, 0));
-    assert_eq!(
-        rig.runner().run_of(ACCOUNT),
-        None,
-        "no run before the next open"
-    );
-}
-
-/// runner.rs "A run left open" (lead 46, 2026-10-12): a runner stopped
-/// during its session never applies that session's close. Booted 13 days
-/// later (Monday 2026-10-05, before the open), it adopts the 09-22 run
-/// overdue and seals it at its first tick — flat, its trial registered as
-/// declared — and the 10-05 session opens a run of its own date; nothing of
-/// 10-05 is taped under 09-22.
-#[test]
-fn a_run_left_open_by_a_stop_is_sealed_at_the_first_tick_after_the_boot() {
-    let lake = lake();
-    let mut rig = quiet_rig(&lake.0);
-    rig.tick(day(9, 0, 1));
-    assert_eq!(
-        rig.runner().run_of(ACCOUNT),
-        Some("run:KR-RUNNER-1:2026-09-22")
-    );
-    // Stopped at 10:00 on 09-22; the 15:30 close is never applied. Thirteen
-    // days on, the whole stack starts again (execd included).
-    let later = date("2026-10-05");
-    let mut quiet = rig.config();
-    quiet.inputs = Box::new(NoDecisionInputs);
-    rig.restart_stack_with(kst(later, 8, 30, 0), quiet);
-    assert_eq!(
-        rig.runner().run_of(ACCOUNT),
-        Some("run:KR-RUNNER-1:2026-09-22"),
-        "adopted at the boot"
-    );
-    let first = rig.tick(kst(later, 8, 30, 1));
-    assert_eq!(first.sealed.len(), 1, "{:?}", first.refusals);
-    assert_eq!(first.sealed[0].run_id, "run:KR-RUNNER-1:2026-09-22");
-    assert_eq!(first.trials.len(), 1, "its trial, as declared");
-    assert_eq!(rig.runner().run_of(ACCOUNT), None);
-    let open = rig.tick(kst(later, 9, 0, 1));
-    assert!(open.sealed.is_empty());
-    assert_eq!(
-        rig.runner().run_of(ACCOUNT),
-        Some("run:KR-RUNNER-1:2026-10-05"),
-        "the new session's run"
-    );
-    assert_eq!(
-        rig.count(
-            "SELECT count(*) FROM decision_tape_seal WHERE run_id = 'run:KR-RUNNER-1:2026-09-22'"
-        ),
-        1
-    );
-}
-
-/// The same-day guard of "A run left open": a restart inside the run's own
-/// session adopts it as before — not overdue, not sealed — and the day's
-/// close seals it at 15:40 as any run.
-#[test]
-fn a_restart_inside_the_session_keeps_the_run_open() {
-    let lake = lake();
-    let mut rig = quiet_rig(&lake.0);
-    rig.tick(day(9, 0, 1));
-    let mut quiet = rig.config();
-    quiet.inputs = Box::new(NoDecisionInputs);
-    rig.restart_with(day(10, 0, 0), quiet);
-    let first = rig.tick(day(10, 0, 1));
-    assert!(first.sealed.is_empty());
-    assert_eq!(
-        rig.runner().run_of(ACCOUNT),
-        Some("run:KR-RUNNER-1:2026-09-22")
-    );
-    close_the_day(&mut rig);
-    let late = rig.tick(day(15, 40, 0));
-    assert_eq!(late.sealed.len(), 1);
-    assert_eq!(late.sealed[0].run_id, "run:KR-RUNNER-1:2026-09-22");
-}
-
-// ── research preregistration ────────────────────────────────────────────────
-
-/// A rig booted with no decision inputs: a quiet day, sealed at 15:40.
-fn quiet_rig(lake: &Path) -> Rig {
-    let mut rig = Rig::new(lake);
-    let mut quiet = rig.config();
-    quiet.inputs = Box::new(NoDecisionInputs);
-    rig.boot_with(quiet, day(8, 55, 0)).expect("boots");
-    rig
-}
-
-/// What the runner declares for the account from the boot to `end_ns`,
-/// pinning `pins` (the inputs as booted when `None`), as specs.
-fn research_specs(rig: &mut Rig, end_ns: i64, pins: Option<Vec<String>>) -> Vec<TrialSpec> {
-    let runner = rig.runner();
-    let pins = pins.unwrap_or_else(|| runner.input_generations(MarketId::Kr).into_iter().collect());
-    runner
-        .trial_drafts(ACCOUNT, day(8, 55, 0), end_ns, &pins)
-        .expect("the account's drafts")
-        .into_iter()
-        .map(|draft| TrialSpec::try_from(draft).expect("a whole spec"))
-        .collect()
-}
-
-/// Ticks through the close until the sources are drained to it.
-fn close_the_day(rig: &mut Rig) {
-    let mut at = day(15, 30, 0);
-    while rig.tick(at).inputs == BUDGET {
-        at += NS;
-    }
-}
-
-/// `plan/MEA.md` MEA-15 §1 (runner.rs "Research runs"): a trial preregistered
-/// before the first tick is recorded then, and the run's seal records that
-/// same trial again — no `shadow:` trial is invented beside it.
-#[test]
-fn a_preregistered_trial_is_the_one_its_sealed_run_records() {
-    let lake = lake();
-    let mut rig = quiet_rig(&lake.0);
-    let specs = research_specs(&mut rig, day(15, 40, 0), None);
-    assert_eq!(specs.len(), 1, "one trial per active package");
-    let hash = TrialSpecHash::derive(&specs[0]);
-    let recorded = rig
-        .preregister(specs.clone(), day(8, 56, 0))
-        .expect("preregistered before the run");
-    assert_eq!(recorded, vec![(hash.clone(), Recorded::Inserted)]);
-    assert_eq!(rig.count("SELECT count(*) FROM trial_registry"), 1);
-    assert!(
-        matches!(
-            rig.preregister(specs, day(8, 57, 0)),
-            Err(HostError::Contract(_))
-        ),
-        "an account is preregistered once"
-    );
-
-    rig.tick(day(9, 0, 1));
-    close_the_day(&mut rig);
-    let late = rig.tick(day(15, 40, 0));
-    assert_eq!(late.sealed.len(), 1);
-    assert_eq!(late.trials.len(), 1);
-    assert_eq!(late.trials[0].trial_spec_hash, hash.as_str());
-    assert_eq!(late.trials[0].recorded, Recorded::AlreadyRecorded);
-    assert_eq!(
-        rig.count("SELECT count(*) FROM trial_registry"),
-        1,
-        "the seal invents no shadow trial"
-    );
-}
-
-/// Preregistration is closed once a tick has run, and on a runner that
-/// adopted a journal — the trial is registered before the run, structurally.
-#[test]
-fn preregistration_is_refused_after_a_tick_and_after_a_restart() {
-    let lake = lake();
-    let mut rig = quiet_rig(&lake.0);
-    rig.tick(day(9, 0, 1));
-    let specs = research_specs(&mut rig, day(15, 40, 0), None);
-    assert!(matches!(
-        rig.preregister(specs, day(9, 0, 2)),
-        Err(HostError::Contract(_))
-    ));
-
-    rig.restart(day(9, 1, 0));
-    let specs = research_specs(&mut rig, day(15, 40, 0), None);
-    assert!(matches!(
-        rig.preregister(specs, day(9, 1, 1)),
-        Err(HostError::Contract(_))
-    ));
-    assert_eq!(rig.count("SELECT count(*) FROM trial_registry"), 0);
-}
-
-/// A spec this runner would not declare, or a window ending inside a
-/// session, is refused before anything is recorded.
-#[test]
-fn a_preregistration_the_runner_would_not_run_is_refused() {
-    let lake = lake();
-    let mut rig = quiet_rig(&lake.0);
-    let inside = research_specs(&mut rig, day(15, 0, 0), None);
-    assert!(matches!(
-        rig.preregister(inside, day(8, 56, 0)),
-        Err(HostError::Contract(_))
-    ));
-
-    let pins: Vec<String> = rig
-        .runner()
-        .input_generations(MarketId::Kr)
-        .into_iter()
-        .collect();
-    let mut draft = rig
-        .runner()
-        .trial_drafts(ACCOUNT, day(8, 55, 0), day(15, 40, 0), &pins)
-        .expect("drafts")
-        .remove(0);
-    draft.preregistered_change_axis = "PM_POLICY".into();
-    let other = TrialSpec::try_from(draft).expect("a whole spec");
-    match rig.preregister(vec![other], day(8, 56, 0)) {
-        Err(HostError::Composition(reason)) => {
-            assert!(reason.contains("preregistered_change_axis"), "{reason}");
-        }
-        other => panic!("expected the axis named, got {other:?}"),
-    }
-    assert_eq!(rig.count("SELECT count(*) FROM trial_registry"), 0);
-}
-
-/// A run that reads a lake generation outside its trial's pins departs from
-/// it: the seal refuses the trial (`TRIAL_DEVIATES`) and records nothing
-/// more than the preregistration did.
-#[test]
-fn a_run_reading_outside_its_pins_deviates_at_the_seal() {
-    let lake = lake();
-    let mut rig = quiet_rig(&lake.0);
-    let elsewhere = LakeGenerationRef::new("bars", "market=KR/tf=S1/date=2026-01-02", 1)
-        .and_then(|reference| reference.generation_id())
-        .expect("a generation id");
-    let specs = research_specs(&mut rig, day(15, 40, 0), Some(vec![elsewhere]));
-    rig.preregister(specs, day(8, 56, 0))
-        .expect("the pins are the driver's to state");
-
-    rig.tick(day(9, 0, 1));
-    close_the_day(&mut rig);
-    let late = rig
-        .tick_with(day(15, 40, 0), BUDGET)
-        .expect("the seal tick");
-    assert_eq!(late.sealed.len(), 1, "the run itself is sealed");
-    assert!(late.trials.is_empty());
-    assert!(
-        late.refusals
-            .iter()
-            .any(|refusal| refusal.contains("TRIAL_DEVIATES")
-                && refusal.contains("data_generations")),
-        "{:?}",
-        late.refusals
-    );
-    assert_eq!(rig.count("SELECT count(*) FROM trial_registry"), 1);
 }
 
 // ── an escalation ───────────────────────────────────────────────────────────
@@ -3741,9 +3446,10 @@ fn only_admitted(report: &TickReport) -> String {
 /// — a corrected Monday bar: the feed is reopened at its next probe and
 /// spliced at its watermark, so only the bar at the watermark is offered again
 /// and the correction when it is due, never the month again; a restart then
-/// continues from the new generation's cursor, and a boot the next morning
-/// still finds the month's daily bars — applied by an earlier day, outside
-/// its journal — in common truth.
+/// takes the new generation from its first fact (every boot is a first boot:
+/// runtime generation 29 keeps no journal) — the month and the correction,
+/// each once — and a boot the next morning finds the month's daily bars in
+/// common truth.
 #[test]
 fn a_daily_feed_is_spliced_at_its_watermark_when_a_new_generation_is_committed() {
     let lake = lake();
@@ -3784,22 +3490,29 @@ fn a_daily_feed_is_spliced_at_its_watermark_when_a_new_generation_is_committed()
         [(monday_close, 0)],
         "only the bar at the watermark again"
     );
+    let spliced = journaled_from(&rig, "daily:KR").len();
     rig.restart(day(9, 10, 0));
     rig.tick(day(9, 30, 2));
+    let mut restarted = journaled_from(&rig, "daily:KR")[spliced..].to_vec();
+    restarted.sort_unstable();
+    let mut generation = first.clone();
+    generation.push((monday_close, 1));
+    generation.sort_unstable();
     assert_eq!(
-        journaled_from(&rig, "daily:KR")[first.len()..],
-        [(monday_close, 0), (monday_close, 1)],
-        "the restart continued the new generation's cursor: the correction, once"
+        restarted, generation,
+        "the restart took the new generation from its first fact: the month and the correction, once"
     );
 
-    // The next morning's boot finds the month's daily bars in common truth,
-    // though its journal of the day holds none of them.
+    // The next morning's boot reads the daily feed from its first fact again, and its first
+    // tick, before it decides anything (`catching_up`), finds the month's daily bars in common
+    // truth.
     let morning = kst(date("2026-09-23"), 8, 55, 0);
     rig.restart(morning);
+    rig.tick(morning + 2 * NS);
     let view = rig
         .runner()
         .truth()
-        .view(MarketId::Kr, INSTRUMENT, 0, morning + NS)
+        .view(MarketId::Kr, INSTRUMENT, 0, morning + 2 * NS)
         .expect("a view");
     let daily = view
         .facts
@@ -3820,23 +3533,20 @@ fn a_daily_feed_is_spliced_at_its_watermark_when_a_new_generation_is_committed()
     );
 }
 
-/// Every instrument a journaled input names.
+/// Every instrument an input the ticks took names.
 fn journaled_instruments(rig: &Rig) -> BTreeSet<String> {
-    rig.strings(
-        "SELECT DISTINCT json_extract(input.value, '$.input.fact.instrument') \
-         FROM runner_journal, json_each(runner_journal.recorded_json, '$.inputs') AS input \
-         WHERE json_extract(input.value, '$.input.fact.instrument') IS NOT NULL",
-    )
-    .into_iter()
-    .collect()
+    rig.applied
+        .iter()
+        .filter_map(|entry| entry["journaled"]["input"]["fact"]["instrument"].as_str())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The month's daily partition also holds an instrument the universe does not
 /// name — its bar of every session, a `NO_TRADE` and a `MISSING` about it.
-/// The feed reads the universe only: the day journals the same daily facts,
-/// commits the same decisions, seals the same run and registers the same
-/// trial as over the partition without it, and a restarted runner commits
-/// what the uninterrupted one commits over it. The left-out rows, statements
+/// The feed reads the universe only: the day takes the same daily facts and
+/// commits the same decisions as over the partition without it, and a
+/// restarted runner commits what the uninterrupted one commits over it. The left-out rows, statements
 /// and instrument are counted in the feed's provenance, and common truth
 /// holds nothing of the instrument.
 #[test]
@@ -3850,33 +3560,28 @@ fn a_daily_feed_reads_the_universe_and_counts_what_it_left_out() {
     let mut restarted = Rig::new(&mixed.0);
     let resumed = session(&mut restarted, Restarts::Twice);
 
-    // Restart = continuous over the mixed partition, commit for commit.
-    let digests = |reports: &[(&str, TickReport)]| -> Vec<(String, Option<String>, Option<u64>)> {
-        reports
-            .iter()
-            .map(|(name, report)| {
-                (
-                    name.to_string(),
-                    report.commit_digest.clone(),
-                    report.tick_seq,
-                )
-            })
-            .collect()
-    };
-    assert_eq!(digests(&resumed), digests(&beside));
+    // Restart = continuous over the mixed partition, commit for commit ([`committed_rows`]).
+    assert_eq!(committed(&resumed), committed(&beside));
+    assert_eq!(committed_rows(&restarted), committed_rows(&continuous));
 
-    // The same day as over the partition without the instrument. (The
-    // commits' digests differ only by the feed's provenance in the journal's
-    // carry, which names what was left out.)
+    // The same day as over the partition without the instrument. A restarted
+    // runner's boot reads the daily feed from its first fact again (no journal:
+    // runtime generation 29), so it takes each of the same facts, some twice.
+    assert_eq!(
+        journaled_from(&continuous, "daily:KR"),
+        journaled_from(&plain, "daily:KR"),
+        "the daily facts taken"
+    );
+    let once = |rig: &Rig| {
+        journaled_from(rig, "daily:KR")
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(once(&restarted), once(&plain), "the daily facts taken");
     for rig in [&continuous, &restarted] {
-        assert_eq!(
-            journaled_from(rig, "daily:KR"),
-            journaled_from(&plain, "daily:KR"),
-            "the daily facts journaled"
-        );
         assert!(
             !journaled_instruments(rig).contains(OUTSIDE),
-            "nothing of the left-out instrument is journaled"
+            "nothing of the left-out instrument is taken"
         );
     }
     let decided = |reports: &[(&str, TickReport)]| -> Vec<_> {
@@ -3901,10 +3606,6 @@ fn a_daily_feed_reads_the_universe_and_counts_what_it_left_out() {
     };
     assert_eq!(decided(&beside), decided(&straight));
     assert_eq!(decided(&resumed), decided(&straight));
-    let sealed = |reports: &[(&str, TickReport)]| report(reports, "seal").sealed.clone();
-    assert_eq!(sealed(&beside), sealed(&straight));
-    let trials = |reports: &[(&str, TickReport)]| report(reports, "seal").trials.clone();
-    assert_eq!(trials(&beside), trials(&straight));
     assert_eq!(
         restarted.activity(day(15, 40, 0)),
         plain.activity(day(15, 40, 0)),
@@ -4142,33 +3843,24 @@ fn tail_config(rig: &Rig) -> RunnerConfig {
     config
 }
 
-/// Every input journaled from `source`, in journal order, with its step's
-/// tick and instant.
+/// Every input the ticks took from `source`, in order, with its tick and instant.
 fn journal_of(rig: &Rig, source: &str) -> Vec<Value> {
-    let db = rig.db("runtime.sqlite");
-    let mut stmt = db
-        .prepare(
-            "SELECT runner_journal.journal_seq, \
-                    json_extract(runner_journal.recorded_json, '$.tick_seq'), \
-                    json_extract(runner_journal.recorded_json, '$.now.unix_ns'), \
-                    input.value \
-             FROM runner_journal, json_each(runner_journal.recorded_json, '$.inputs') AS input \
-             WHERE json_extract(input.value, '$.source') = ?1 \
-             ORDER BY runner_journal.journal_seq, input.key",
-        )
-        .unwrap();
-    stmt.query_map([source], |r| {
-        let journaled: String = r.get(3)?;
-        Ok(json!({
-            "journal_seq": r.get::<_, i64>(0)?,
-            "tick_seq": r.get::<_, i64>(1)?,
-            "applied_at_ns": r.get::<_, i64>(2)?,
-            "journaled": serde_json::from_str::<Value>(&journaled).expect("an input"),
-        }))
-    })
-    .unwrap()
-    .collect::<Result<_, _>>()
-    .unwrap()
+    rig.applied
+        .iter()
+        .filter(|entry| entry["journaled"]["source"] == json!(source))
+        .cloned()
+        .collect()
+}
+
+/// The facts the ticks took from `source`, in order: `(occurred instant, revision)` of each.
+fn journaled_from(rig: &Rig, source: &str) -> Vec<(i64, i64)> {
+    journal_of(rig, source)
+        .iter()
+        .filter_map(|entry| {
+            let fact = &entry["journaled"]["input"]["fact"];
+            Some((fact["occurred_at_ns"].as_i64()?, fact["revision"].as_i64()?))
+        })
+        .collect()
 }
 
 /// `(instrument, event instant, revision)` of a journaled fact.
@@ -4183,8 +3875,10 @@ fn fact_id(entry: &Value) -> (String, i64, i64) {
 
 /// The day on a tail, the runtime booted at 08:50 before any commit and — when
 /// `restart` — dropped and booted again between the second and the third
-/// flush: the tail's journal and the lake generations the run's trial pinned.
-fn follow_the_day(restart: bool) -> (Vec<Value>, Vec<String>) {
+/// flush: every input the ticks took from the tail. The restarted boot reads
+/// the first two flushes again before its first tick (`Runner::seed_today`),
+/// so its ticks take only what was committed after it.
+fn follow_the_day(restart: bool) -> Vec<Value> {
     let lake = Temp::new();
     let mut rig = Rig::new(&lake.0);
     let config = tail_config(&rig);
@@ -4209,35 +3903,21 @@ fn follow_the_day(restart: bool) -> (Vec<Value>, Vec<String>) {
     );
     assert_eq!(rig.tick(day(9, 0, 31)).inputs, 1);
     rig.tick(day(15, 30, 0));
-    let seal = rig.tick(day(15, 40, 0));
-    assert_eq!(
-        seal.trials.len(),
-        1,
-        "the run is sealed and its trial registered"
-    );
-    let spec: Value = serde_json::from_str(&rig.strings("SELECT spec_json FROM trial_registry")[0])
-        .expect("a spec");
-    let generations = spec["data_generations"]
-        .as_array()
-        .expect("generations")
-        .iter()
-        .map(|id| id.as_str().expect("an id").to_owned())
-        .collect();
-    (journal_of(&rig, "tail:KR"), generations)
+    rig.tick(day(15, 40, 0));
+    journal_of(&rig, "tail:KR")
 }
 
 /// A runtime started at 08:50, before the collector's first commit, follows
 /// the day on a tail: every bar of three generations of two bucket partitions
 /// reaches its journal exactly once, in the order it became knowable — the
 /// correction of an earlier second included, the bar received late only once
-/// it is due — and a runtime dropped and booted again mid-morning journals
-/// the same inputs. The run's trial pins the newest generation of each
-/// partition, which holds every bar it read. The journal is left in
+/// it is due — and a runtime dropped and booted again mid-morning takes the
+/// same inputs. What the ticks took is left in
 /// `target/tmp/runner/lake_tail_journal.jsonl`.
 #[test]
 fn a_runtime_booted_before_the_open_follows_the_day_as_it_is_committed() {
-    let (restarted, generations) = follow_the_day(true);
-    let (continuous, continuous_generations) = follow_the_day(false);
+    let restarted = follow_the_day(true);
+    let continuous = follow_the_day(false);
 
     let expected: Vec<(String, i64, i64)> = {
         let mut rows: Vec<BarRow> = flushes().into_iter().flatten().collect();
@@ -4268,7 +3948,6 @@ fn a_runtime_booted_before_the_open_follows_the_day_as_it_is_committed() {
             fact["ingested_at_ns"].as_i64() <= entry["applied_at_ns"].as_i64(),
             "never before its receipt: {entry}"
         );
-        assert_eq!(entry["journaled"]["outcome"]["code"], json!("APPLIED"));
     }
     let strip = |journal: &[Value]| -> Vec<Value> {
         journal
@@ -4279,27 +3958,8 @@ fn a_runtime_booted_before_the_open_follows_the_day_as_it_is_committed() {
     assert_eq!(
         strip(&restarted),
         strip(&continuous),
-        "the restart journals exactly what the uninterrupted runtime journals"
+        "the restart takes exactly what the uninterrupted runtime takes"
     );
-
-    let prints: Vec<&String> = generations
-        .iter()
-        .filter(|id| id.contains("tf=S1"))
-        .collect();
-    assert_eq!(
-        prints.len(),
-        2,
-        "one generation per partition: {generations:?}"
-    );
-    for bucket in ["bucket=02", "bucket=03"] {
-        assert!(
-            prints
-                .iter()
-                .any(|id| id.contains(bucket) && id.contains("\"generation\":3")),
-            "{bucket}'s newest generation: {generations:?}"
-        );
-    }
-    assert_eq!(generations, continuous_generations);
 
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runner");
     std::fs::create_dir_all(&dir).expect("artifact directory");
@@ -4543,12 +4203,11 @@ fn drive_paper(rig: &mut Rig, intent: &str, broker: &mut PaperBroker, at: i64) {
     rig.pump(at);
 }
 
-/// U4: the trigger is judged once — one entry decision, on both accounts'
-/// tapes — and planned once per account: two intents, the Shadow one under
-/// the id it always had and the paper one suffixed with its account, two
-/// lots, each handed off in its account's mode (`SHADOW`, `PAPER`) in the
-/// tick's one commit. The candidate is the Shadow account's: `ORDER_PENDING`
-/// under the Shadow intent. The paper run declares no Shadow trial.
+/// U4: the trigger is judged once and planned once per account: two intents,
+/// the Shadow one under the id it always had and the paper one suffixed with
+/// its account, two lots, each handed off in its account's mode (`SHADOW`,
+/// `PAPER`) in the tick's one commit. The candidate is the Shadow account's:
+/// `ORDER_PENDING` under the Shadow intent.
 #[test]
 fn one_trigger_is_planned_once_per_account_and_handed_off_in_each_accounts_mode() {
     let lake = lake();
@@ -4574,23 +4233,6 @@ fn one_trigger_is_planned_once_per_account_and_handed_off_in_each_accounts_mode(
         "the candidate is ordered under the Shadow intent"
     );
 
-    // One judgement: the trigger's entry decision is one link id, carried on
-    // each account's run.
-    assert_eq!(
-        rig.strings(
-            "SELECT DISTINCT link_id FROM decision_tape_link WHERE kind = 'ENTRY_PM_INTENT'"
-        )
-        .len(),
-        1
-    );
-    assert_eq!(
-        rig.strings(
-            "SELECT DISTINCT r.account_id FROM decision_tape_link l \
-             JOIN decision_run r ON r.run_id = l.run_id \
-             WHERE l.kind = 'ENTRY_PM_INTENT' ORDER BY 1"
-        ),
-        [PAPER, ACCOUNT]
-    );
     // One lot per account, the paper one's id suffixed.
     let lot = stock_host::composition::plan::entry_lot_id(&candidate(), trigger_at());
     assert_eq!(
@@ -4598,10 +4240,7 @@ fn one_trigger_is_planned_once_per_account_and_handed_off_in_each_accounts_mode(
         [format!("{PAPER} {lot}#{PAPER}"), format!("{ACCOUNT} {lot}")]
     );
     assert_eq!(
-        rig.count(&format!(
-            "SELECT count(*) FROM no_trade_record WHERE decided_at_ns = {}",
-            trigger_at()
-        )),
+        rig.no_trades_decided_at(trigger_at()),
         0,
         "no row for the trigger"
     );
@@ -4617,7 +4256,7 @@ fn one_trigger_is_planned_once_per_account_and_handed_off_in_each_accounts_mode(
             format!("{} PAPER", paper_entry())
         ]
     );
-    // The paper account's run is open, and declares no trial.
+    // Both accounts, each in its mode.
     let runs = rig.runner().accounts();
     assert_eq!(
         runs.iter()
@@ -4628,7 +4267,6 @@ fn one_trigger_is_planned_once_per_account_and_handed_off_in_each_accounts_mode(
             (PAPER.to_owned(), ExecutionMode::Paper)
         ]
     );
-    assert!(rig.runner().run_of(PAPER).is_some());
 }
 
 /// U4: the candidate follows the Shadow account's fills only. The broker
@@ -4703,10 +4341,7 @@ fn a_paper_account_without_usable_broker_cash_holds_its_new_risk_and_nothing_els
             0
         );
         assert_eq!(
-            rig.count(&format!(
-                "SELECT count(*) FROM no_trade_record WHERE decided_at_ns = {}",
-                trigger_at()
-            )),
+            rig.no_trades_decided_at(trigger_at()),
             0,
             "no row for the trigger"
         );

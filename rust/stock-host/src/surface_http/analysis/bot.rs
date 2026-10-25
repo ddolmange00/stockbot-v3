@@ -176,8 +176,10 @@ pub const JUDGE_NO_LAST: &str = "이 기계가 아직 기본 행 밖의 결정�
 /// the runner stated them, its last decision (or why none — [`JUDGE_NO_LAST`]) and what its other
 /// rows wait for on the event last decided (de c800a3a93), the table it was judged by and when.
 /// The ladder row's rungs carry their own `last` / `waiting` (design appendix D): each rung's
-/// last decision's instant reads as the row's (`at`), its trigger as a decimal (`trigger`). The
-/// desk words the state; it judges nothing.
+/// last decision's instant reads as the row's (`at`), its trigger and planned shares as decimals
+/// (`trigger`, `qty`). FIX-1025 H5: a planned rung's `reserve_reach` passes as the runner stated
+/// it, and the row's `reserve_reach_floor` (raw on the lot's price grid) also reads as a decimal
+/// (`reach_floor`) on the rungs' grid. The desk words the state; it judges nothing.
 fn judge_json(row: &JudgeViewRow) -> Value {
     let at = |ns: i64| rfc3339_micros(ns.div_euclid(1_000));
     let mut out = json!({
@@ -203,19 +205,35 @@ fn judge_json(row: &JudgeViewRow) -> Value {
     if row.last.is_none() {
         out["last_blank_reason"] = Value::String(JUDGE_NO_LAST.to_string());
     }
+    let fixed = |value: Option<&Value>| {
+        let value = value?;
+        Some(decimal(
+            value.get("raw")?.as_i64()?,
+            value.get("scale")?.as_i64()?,
+        ))
+    };
+    // The grid the rungs' triggers are on — one for every rung, else none.
+    let mut grids = out["state_args"]["rungs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|rung| rung["trigger_price"]["scale"].as_i64());
+    let grid = grids
+        .next()
+        .filter(|first| grids.all(|scale| scale == *first));
+    if let (Some(floor), Some(grid)) = (out["state_args"]["reserve_reach_floor"].as_i64(), grid) {
+        out["state_args"]["reach_floor"] = Value::String(decimal(floor, grid));
+    }
     if let Some(rungs) = out["state_args"]
         .get_mut("rungs")
         .and_then(Value::as_array_mut)
     {
         for rung in rungs.iter_mut().filter_map(Value::as_object_mut) {
-            let trigger = rung.get("trigger_price").and_then(|price| {
-                Some(decimal(
-                    price.get("raw")?.as_i64()?,
-                    price.get("scale")?.as_i64()?,
-                ))
-            });
-            if let Some(trigger) = trigger {
+            if let Some(trigger) = fixed(rung.get("trigger_price")) {
                 rung.insert("trigger".into(), Value::String(trigger));
+            }
+            if let Some(qty) = fixed(rung.get("planned_qty")) {
+                rung.insert("qty".into(), Value::String(qty));
             }
             if let Some(last) = rung.get_mut("last").and_then(Value::as_object_mut)
                 && let Some(ns) = last.get("at_ns").and_then(Value::as_i64)
@@ -338,28 +356,6 @@ fn zone_json(z: &RunnerZoneDoc) -> Value {
         _ => unexplained("러너 지지 존", key),
     });
     out
-}
-
-fn gap(field: &str, reason: &str) -> Value {
-    json!({"field": field, "reason": reason})
-}
-
-fn gaps() -> Vec<Value> {
-    vec![
-        gap("entry_band", "진입 밴드 — 러너 시나리오는 진입 가격 하나"),
-        gap(
-            "scenario_revisions",
-            "시나리오 개정 이력 — 후보 기록은 최신 시나리오 하나만 보관",
-        ),
-        gap(
-            "evaluation_request",
-            "시나리오 평가 요청 — 러너에 이 종목 평가를 맡기는 기능은 아직 없음(시나리오 보기는 분석용 계산)",
-        ),
-        gap(
-            "manual_position",
-            "실계좌(Toss) 보유 — 계좌 조회 모델(ui.account.v1)이 따로 보임 · 이 러너 모델은 러너 장부만(종목 단위 합류 없음)",
-        ),
-    ]
 }
 
 /// The cards' order and letters.
@@ -725,7 +721,7 @@ pub(crate) fn read_detailed(
             "judge": judge,
             "judge_blank_reason": judge_blank,
             "timeline": timeline(&all_rows),
-            "gaps": gaps(),
+            "gaps": [],
             "row_defects": held.defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
     });
     Ok(Detailed {
@@ -798,5 +794,30 @@ mod tests {
         assert_eq!(rungs[1]["trigger"], "66000");
         assert!(rungs[1].get("last").is_none() && rungs[1].get("waiting").is_none());
         assert_eq!(ladder["last_blank_reason"], JUDGE_NO_LAST);
+        // No floor stated (and the rungs on two grids): no decimal floor.
+        assert!(ladder["state_args"].get("reach_floor").is_none());
+    }
+
+    /// FIX-1025 H5: a planned leg's reach passes through, its shares and the reach floor read as
+    /// decimals on the rungs' grid.
+    #[test]
+    fn a_planned_legs_reach_and_the_floor_read_as_the_runner_states_them() {
+        let ladder = judge_json(&row(
+            "ladder",
+            json!({"reserve_reach_floor": 990000, "rungs": [
+                {"id": "leg2", "kind": "LADDER", "trigger_price": {"raw": 985000, "scale": 2},
+                 "planned_qty": {"raw": 111, "scale": 0}, "state": "Planned",
+                 "reserve_reach": "OUT_OF_REACH"},
+                {"id": "leg3", "kind": "LADDER", "trigger_price": {"raw": 995000, "scale": 2},
+                 "planned_qty": {"raw": 111, "scale": 0}, "state": "Planned",
+                 "reserve_reach": "IN_REACH"}
+            ]}),
+        ));
+        assert_eq!(ladder["state_args"]["reach_floor"], "9900.00");
+        assert_eq!(ladder["state_args"]["reserve_reach_floor"], 990000);
+        let rungs = ladder["state_args"]["rungs"].as_array().unwrap();
+        assert_eq!(rungs[0]["qty"], "111");
+        assert_eq!(rungs[0]["reserve_reach"], "OUT_OF_REACH");
+        assert_eq!(rungs[1]["reserve_reach"], "IN_REACH");
     }
 }

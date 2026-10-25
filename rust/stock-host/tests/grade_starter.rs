@@ -1374,7 +1374,11 @@ fn the_starter_fires(m: Mkt) {
     let mut rig = Rig::new(m);
     rig.boot(local(m, date(BREAKOUT_DAY), 19, 30));
     let evening = rig.tick(local(m, date(BREAKOUT_DAY), 20, 0));
-    assert!(evening.inputs >= FED * MEMBERS, "{evening:?}");
+    // FIX-1025 B2 (no journal): the evening's bars are due before the 19:30 boot, so the boot's
+    // seed applies them and the first tick takes none — it decides on every member's view at its
+    // instant (the boot's views).
+    assert_eq!(evening.inputs, 0, "{evening:?}");
+    assert!(evening.boot_views >= MEMBERS, "{evening:?}");
     let (candidate, state, _) = rig.leader_candidate().unwrap_or_else(|| {
         panic!(
             "the leader's breakout is discovered: {:?}",

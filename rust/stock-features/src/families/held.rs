@@ -37,7 +37,18 @@
 //!   undefined (`no_pyramid_anchor`): the add rows read it as not there;
 //! * `wide_up_bars_3` — FLOW-1018 §1-7's overheat (`b6_heat`): the last [`WIDE_UP_BARS`]
 //!   completed D1 bars each wide (`high − low ≥` [`WIDE_RANGE_ATR_PPM`] × the D1 ATR14) and
-//!   closed in their range's top quarter [U].
+//!   closed in their range's top quarter [U];
+//! * `pullback_low_d1` — FIX-1025 H6's pyramid (정민님 O16 "추세 유지될 거 같고 약간 눌림이 발생했고
+//!   그 눌림이 저점 같을 때 확인되면 불타기"): over the completed D1 bars ending after
+//!   `SubjectAnchors::pullback_from_ns` (the lot's latest add taken, else its first fill), the
+//!   lowest low (the latest of equals) after their highest high (the latest of equals), when it
+//!   lies at least [`PULLBACK_DEPTH_ATR_PPM`] of the D1 ATR14 under it; no bar after the high, or
+//!   a shallower dip, is undefined (`no_pullback`); no bar since is a warmup;
+//! * `pullback_low_confirmed` — that low confirmed on the latest completed D1 bar, once: the first
+//!   bar after the low that closes up (over its open) and over its previous bar's high is the
+//!   latest; or the low's own bar is the latest and a lower-wick rebound — closing up, its lower
+//!   wick at least half its range — off a line it reached and closed over (the entry's `E`, a
+//!   breakout's pivot, else the D1 EMA20). No pullback is false.
 //!
 //! The lot's playbook is the host's (`SubjectAnchors::playbook`, the runner's `lot_playbook`).
 
@@ -62,6 +73,10 @@ pub const WIDE_UP_BARS: usize = 3;
 
 /// FLOW-1018 §1-7: a wide bar's range against the D1 ATR14, ppm: `1.5·ATR` [U].
 pub const WIDE_RANGE_ATR_PPM: i128 = 1_500_000;
+
+/// FIX-1025 H6 (정민님 O16): a pyramid pullback's depth under its high, ppm of the D1 ATR14:
+/// `0.75·ATR` (`pullback_low_d1`).
+pub const PULLBACK_DEPTH_ATR_PPM: i128 = 750_000;
 use super::{Cell, Ctx, Value, input_state, less, missing, raw_at, undefined, unreadable, warmup};
 use crate::anchors::{Subject, params};
 
@@ -395,6 +410,108 @@ pub(super) fn m15_close(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
         .last()
         .ok_or_else(|| warmup(F, 0, 1))?;
     at_scale(bar.close(), subject, F)
+}
+
+/// FIX-1025 H6: the D1 pullback since the lot's latest add, else its first fill (module doc,
+/// `pullback_low_d1`) — the bars since, their raw prices' scale and the low's index; `None`
+/// when no bar follows the highest high or the dip is shallower than
+/// [`PULLBACK_DEPTH_ATR_PPM`] of the D1 ATR14.
+fn d1_pullback(
+    ctx: &Ctx<'_>,
+    i: usize,
+    subject: &Subject,
+    feature: &str,
+) -> Result<Option<(Vec<Bar>, u8, usize)>, String> {
+    let from = subject
+        .anchors
+        .pullback_from_ns
+        .or(subject.anchors.first_fill_ns)
+        .ok_or_else(|| undefined(feature, "no_fill"))?;
+    let daily = ctx.bars(subject, Timeframe::D1, "bars_d1")?;
+    let bars: Vec<Bar> = daily[daily.partition_point(|(_, end)| *end <= from)..]
+        .iter()
+        .map(|(bar, _)| *bar)
+        .collect();
+    let Some(first) = bars.first() else {
+        return Err(warmup(feature, 0, 1));
+    };
+    let scale = first.high().scale();
+    let raw = |price: Price| raw_at(price, scale, feature).map(i128::from);
+    let mut high = 0;
+    for (k, bar) in bars.iter().enumerate() {
+        if raw(bar.high())? >= raw(bars[high].high())? {
+            high = k;
+        }
+    }
+    let mut low: Option<usize> = None;
+    for (k, bar) in bars.iter().enumerate().skip(high + 1) {
+        let below = match low {
+            Some(at) => raw(bar.low())? <= raw(bars[at].low())?,
+            None => true,
+        };
+        if below {
+            low = Some(k);
+        }
+    }
+    let Some(low) = low else {
+        return Ok(None);
+    };
+    let atr = i128::from(raw_at(ctx.number("atr_14", i)?, scale, feature)?);
+    let depth = raw(bars[high].high())? - raw(bars[low].low())?;
+    if depth * 1_000_000 < atr * PULLBACK_DEPTH_ATR_PPM {
+        return Ok(None);
+    }
+    Ok(Some((bars, scale, low)))
+}
+
+/// `pullback_low_d1` (module doc).
+pub(super) fn pullback_low_d1(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    const F: &str = "pullback_low_d1";
+    let (bars, _, low) =
+        d1_pullback(ctx, i, subject, F)?.ok_or_else(|| undefined(F, "no_pullback"))?;
+    at_scale(bars[low].low(), subject, F)
+}
+
+/// `pullback_low_confirmed` (module doc).
+pub(super) fn pullback_low_confirmed(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    const F: &str = "pullback_low_confirmed";
+    let Some((bars, scale, low)) = d1_pullback(ctx, i, subject, F)? else {
+        return Ok(Value::Bool(false));
+    };
+    let raw = |price: Price| raw_at(price, scale, F).map(i128::from);
+    let last = bars.len() - 1;
+    if low < last {
+        // The first up bar over its previous bar's high since the low: the latest, once.
+        for (k, pair) in bars.windows(2).enumerate().skip(low) {
+            let (previous, bar) = (&pair[0], &pair[1]);
+            if raw(bar.close())? > raw(bar.open())? && raw(bar.close())? > raw(previous.high())? {
+                return Ok(Value::Bool(k + 1 == last));
+            }
+        }
+        return Ok(Value::Bool(false));
+    }
+    // The low's own bar is the latest: a lower-wick rebound off a line it closed over.
+    let bar = &bars[last];
+    let (open, high, low, close) = (
+        raw(bar.open())?,
+        raw(bar.high())?,
+        raw(bar.low())?,
+        raw(bar.close())?,
+    );
+    if close <= open || (open.min(close) - low) * 2 < high - low {
+        return Ok(Value::Bool(false));
+    }
+    let touched = |line: i128| low <= line && line <= close;
+    for line in [subject.anchors.entry_e, subject.anchors.pivot]
+        .into_iter()
+        .flatten()
+    {
+        if line.scale() == scale && touched(i128::from(line.raw())) {
+            return Ok(Value::Bool(true));
+        }
+    }
+    let ema20 = i128::from(raw_at(ctx.number("ema20_d1", i)?, scale, F)?);
+    Ok(Value::Bool(touched(ema20)))
 }
 
 /// `session_structure_low_m3` (module doc).
@@ -868,5 +985,77 @@ mod tests {
             cell(&later, "breakout_failed", 1),
             Err("FEATURE_UNDEFINED{feature=breakout_failed,why=no_breakout_bar}".to_owned())
         );
+    }
+
+    /// FIX-1025 H6: a lot filled on day 20 after twenty flat days (range 20): the run to 10,600 on
+    /// day 21, the dip to 10,150 on day 23 — 450 under the high, far over 0.75 of the D1 ATR14
+    /// (under 90 then) — confirmed on day 24 by an up bar closing over day 23's high, once; or, on
+    /// a day-23 bar of its own, by a lower-wick rebound off the entry's `E`.
+    ///
+    /// ```text
+    /// day  open    high    low     close
+    /// 20   10,000  10,300   9,990  10,250
+    /// 21   10,250  10,600  10,200  10,550   the high
+    /// 22   10,550  10,560  10,300  10,320
+    /// 23   10,320  10,340  10,150  10,200   the low (a down bar: no rebound)
+    /// 24   10,200  10,380  10,180  10,360   up, over 10,340: confirmed
+    /// 25   10,360  10,450  10,340  10,430   up again: not the first
+    /// 23'  10,300  10,330  10,100  10,310   wick 200 of 230, off E 10,200: confirmed on the low
+    /// ```
+    #[test]
+    fn a_d1_pullback_low_is_confirmed_once_on_its_latest_bar() {
+        let days = |rows: &[(i64, i64, i64, i64)]| {
+            let mut d1 = flat_days(20, 10_000);
+            for (k, &(open, high, low, close)) in rows.iter().enumerate() {
+                let ts = i64::try_from(20 + k).expect("k") * DAY;
+                d1.push((bar(ts, open, high, low, close, 1_000), ts + DAY));
+            }
+            let mut sources = Sources::default();
+            sources.set_bars(MarketId::Kr, "000001", Timeframe::D1, d1);
+            sources
+        };
+        let run = [
+            (10_000, 10_300, 9_990, 10_250),
+            (10_250, 10_600, 10_200, 10_550),
+            (10_550, 10_560, 10_300, 10_320),
+            (10_320, 10_340, 10_150, 10_200),
+            (10_200, 10_380, 10_180, 10_360),
+            (10_360, 10_450, 10_340, 10_430),
+        ];
+        let mut subject = held(Playbook::Pull, 20 * DAY + 60 * MIN);
+        subject.anchors.entry_e = Some(p(10_200));
+        let subjects = [subject];
+        let names = ["pullback_low_d1", "pullback_low_confirmed"];
+        let at = |day: i64| supply(days(&run), &names, &subjects, day * DAY);
+
+        // Day 21 the high is the latest bar: no pullback yet.
+        let rising = at(22);
+        assert_eq!(
+            cell(&rising, "pullback_low_d1", 0),
+            Err("FEATURE_UNDEFINED{feature=pullback_low_d1,why=no_pullback}".to_owned())
+        );
+        assert_eq!(cell(&rising, "pullback_low_confirmed", 0), Ok(0));
+        // Day 23 the low, a down bar; day 24 confirms; day 25 is not the first.
+        for (day, confirmed) in [(24, 0), (25, 1), (26, 0)] {
+            let read = at(day);
+            assert_eq!(cell(&read, "pullback_low_d1", 0), Ok(10_150), "day {day}");
+            assert_eq!(
+                cell(&read, "pullback_low_confirmed", 0),
+                Ok(confirmed),
+                "day {day}"
+            );
+        }
+        // The low's own bar a lower-wick rebound off `E` 10,200 (wick 200 of a 230 range).
+        let mut wick = run[..3].to_vec();
+        wick.push((10_300, 10_330, 10_100, 10_310));
+        let read = supply(days(&wick), &names, &subjects, 24 * DAY);
+        assert_eq!(cell(&read, "pullback_low_d1", 0), Ok(10_100));
+        assert_eq!(cell(&read, "pullback_low_confirmed", 0), Ok(1));
+        // Counted from the latest add (day 22): its high is day 22's, its low still 10,150.
+        let mut added = subjects[0].clone();
+        added.anchors.pullback_from_ns = Some(22 * DAY + 60 * MIN);
+        let read = supply(days(&run), &names, &[added], 25 * DAY);
+        assert_eq!(cell(&read, "pullback_low_d1", 0), Ok(10_150));
+        assert_eq!(cell(&read, "pullback_low_confirmed", 0), Ok(1));
     }
 }

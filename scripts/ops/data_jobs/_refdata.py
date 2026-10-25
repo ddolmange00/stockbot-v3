@@ -1,6 +1,6 @@
 """참조 데이터 작업(reference-data)의 공용 틀 — 경로 · 로그 · 자격 이름 읽기 · 원자 쓰기 · 종료 코드.
 
-이 폴더의 작업들(`symbol_dictionary` · `sector_etf_holdings` · `investor_flow` · `core_screen` · `tag_edge` ·
+이 폴더의 작업들(`symbol_dictionary` · `sector_etf_holdings` · `investor_flow` · `core_screen` ·
 `open_gap_series`)은 **생산자**다(지평 점수 작업 `analysis_scores` 는 Rust `stock-analysis scores` 로 옮겨
 `scripts/ops/bin/analysis-scores.cmd` 가 부른다 — 이 틀을 쓰지 않는다): 매매 권한이 없고(선정·사이징·진입·발주 0),
 러너·집행 DB 에 쓰지 않으며, 퇴역 모듈(`legacy_retirement.RETIRED_MODULES`)을 import 하지 않는다.

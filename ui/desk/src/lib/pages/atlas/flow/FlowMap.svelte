@@ -566,9 +566,9 @@
     <!-- 회전 조회는 지도보다 늦게 온다 — 가중 기준 줄 자리도 먼저 잡는다(2026-10-11 실측: 이 줄이 늦게 들어와 아래 그림이 31px 밀림). -->
     {#if rotPending}<p class="weight" aria-hidden="true">&nbsp;</p>{/if}
     {#if useRot && rot?.weight_basis?.rule === 'FIXED_ASOF_CAP'}
-      <p class="weight" use:tip={rot.weight_basis.note}>표시 전용 가중 · 지금 시총({rot.weight_basis.rule})</p>
+      <p class="weight" use:tip={rot.weight_basis.note}>표시 전용 가중 · 지금 시가총액</p>
     {:else if useRot && rot?.weight_basis?.rule === 'PIT_CAP'}
-      <p class="weight" use:tip={rot.weight_basis.note}>가중 = 그날 시총(PIT_CAP · {rot.weight_basis.source ?? '원천 없음'})</p>
+      <p class="weight" use:tip={rot.weight_basis.note}>가중 = 그날 시가총액(그날 알 수 있던 값 · {rot.weight_basis.source ? say('dataSource', rot.weight_basis.source, '출처 이름 미등록') : '원천 없음'})</p>
     {/if}
 
     <div class="work">
@@ -658,7 +658,7 @@
             <summary>축 · 계산 규칙 · 원천</summary>
           {#if map}
             <p class="dim">
-              {#each map.sources_as_of as s (s.source)}<span use:tip={s.blank_reason ?? (s.fetched_at ? `받은 시각 ${s.fetched_at}` : null)}>{s.source} {s.as_of ?? '기준일 없음'}</span> · {/each}
+              {#each map.sources_as_of as s (s.source)}<span use:tip={s.blank_reason ?? (s.fetched_at ? `받은 시각 ${s.fetched_at}` : null)}>{say('dataSource', s.source, '출처')} {s.as_of ?? '기준일 없음'}</span> · {/each}
               러너 원천 {map.bot.runtime_source ? say('runtimeSource', map.bot.runtime_source.status, map.bot.runtime_source.status) : NO_REASON}{map.bot.runtime_source?.blank_reason ? ` — ${map.bot.runtime_source.blank_reason}` : ''}
               {#if map.row_defects.length}<span> · 읽지 못한 행 {map.row_defects.length}건은 지도에서 뺌</span>{/if}
             </p>
@@ -671,7 +671,6 @@
               · 분류표 {fundData.taxonomy ? `${fundData.taxonomy.version}(${fundData.taxonomy.file} — 손으로 올리는 판, 시점 판 아님)` : '없음'}
               {#if um}· 섹터를 모르는 종목 {um.instruments.toLocaleString('ko-KR')}개 {usdText(um.value_usd)}(섹터 합에서 빠짐){/if}.
               </p>
-            {#if fundData.computed}<details class="rule"><summary>읽은 기여 파티션(출처)</summary><p>{fundData.computed.source_revision}</p></details>{/if}
           {:else if useRot && rot}
             <p class="dim">x = 상대 추세 · y = 추세 변화(둘 다 100 기준, 서버 {rot.params.k_basis} 정규화) · 십자 = {rot.parent.name}(100·100) · 회전 기준일 {rot.as_of ?? rotReason(rot)} · 계산 {rot.computed_at ? kstStamp(rot.computed_at, now.ms) : rotReason(rot)}</p>
             <details class="rule"><summary>회전 계산 규칙(서버 문장)</summary><p>{rot.rule}</p></details>

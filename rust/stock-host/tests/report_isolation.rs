@@ -5,8 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
-const FORBIDDEN: [&str; 5] = [
+const FORBIDDEN: [&str; 6] = [
     "company_report",
+    "entry_opinion",
     "crate::report",
     "stock_host::report",
     "report_requests",

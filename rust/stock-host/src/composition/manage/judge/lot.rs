@@ -188,6 +188,27 @@ impl LotCtx<'_> {
         }))
     }
 
+    /// FIX-1025 H6: an add's inputs at the stop the pullback-low pyramid brings — the higher of
+    /// the stop and `pyramid_pullback_stop` (pm `b5_pb` raises first; S30 decides the add again on
+    /// the raised stop, which these inputs then are); `None` without a geometry or a pyramid book.
+    fn pullback_add_inputs(&self, row: &FeatureRow<'_>) -> Cell<Option<PyramidInputs>> {
+        let Some(geometry) = self.geometry()? else {
+            return Ok(None);
+        };
+        let Some(mut inputs) = self.add_inputs(&geometry)? else {
+            return Ok(None);
+        };
+        let level = super::levels::pyramid_pullback_stop(self, row)
+            .ok_or_else(|| input_missing("pullback_low_d1"))?;
+        if level.scale() != inputs.current_stop.scale() {
+            return Err(input_unsupported("pullback_low_d1"));
+        }
+        if level.raw() > inputs.current_stop.raw() {
+            inputs.current_stop = level;
+        }
+        Ok(Some(inputs))
+    }
+
     /// The lot's geometry at the event's price, for the effector's add.
     pub(super) fn add_geometry(&self) -> Cell<Option<LotGeometry>> {
         self.geometry()
@@ -431,6 +452,8 @@ impl Family for LotCtx<'_> {
                 "ema20_d1",
                 "ema21_d1",
                 "trail_swing_low",
+                // FIX-1025 H6: the pullback-low pyramid's stop (`pyramid_pullback_stop`).
+                "pullback_low_d1",
             ],
             // The session low's minute (`ext_low_before_rebase`; the fact a sale names).
             ("exit" | "extended", "ext") => &["ext_low_ns"],
@@ -674,6 +697,29 @@ impl Family for LotCtx<'_> {
                     return Ok(false);
                 };
                 Ok(average_cap(&inputs).map_err(|_| bars())? >= 1)
+            }),
+            // ── FIX-1025 H6 (정민님 O16): the pullback-low pyramid (pm b5_pb) ──
+            // The package's V2 tranche pin decides which adds the lot has (`PmPackage::ladder_v2`).
+            "pyramid_rule_v1" => truth(|c, _| Ok(!c.package.ladder_v2)),
+            "pyramid_rule_v2" => truth(|c, _| Ok(c.package.ladder_v2)),
+            // At the stop the add brings, one share or more keeps the new average at or under it.
+            "pullback_stop_keeps_average" => truth(|c, row| {
+                let Some(inputs) = c.pullback_add_inputs(row)? else {
+                    return Ok(false);
+                };
+                Ok(average_cap(&inputs).map_err(|_| bars())? >= 1)
+            }),
+            // The add sized there (the previous leg × the size ratio, held to the average cap) is
+            // one share or more, its stop under the price.
+            "pullback_add_sized" => truth(|c, row| {
+                let (Some(inputs), Some(params)) = (c.pullback_add_inputs(row)?, c.v4()) else {
+                    return Ok(false);
+                };
+                let cap = average_cap(&inputs).map_err(|_| bars())?;
+                Ok(matches!(
+                    sized_add_within(&inputs, &params, Some(cap)).map_err(|_| bars())?,
+                    PyramidVerdict::Add { .. }
+                ))
             }),
             // A person's lot (HUMAN_MANUAL, lead 10-18): the system adds no risk to it.
             "human_manual_lot" => truth(|c, _| Ok(c.human_manual())),
@@ -1219,6 +1265,9 @@ impl FeatureSubject for LotCtx<'_> {
                 event_bar_end_ns: self.bar.map(|bar| bar.event_bar_end_ns),
                 // FLOW-1018 §1-7 pyramid guard 2: the next add's pullback counts from here.
                 pyramid_since_ns: lot.memory.tp.as_ref().and_then(|tp| tp.pyramid_since_ns),
+                // FIX-1025 H6: the pullback-low pyramid's D1 pullback counts from the latest add
+                // taken, else the first fill.
+                pullback_from_ns: lot.memory.last_add_ns.or(lot.memory.first_fill_ns),
                 // The playbook the lot is managed by (`lot_playbook`): its PM variant's trail lane
                 // — without it every trail feature was `FEATURE_UNDEFINED{no_playbook}`.
                 playbook: self

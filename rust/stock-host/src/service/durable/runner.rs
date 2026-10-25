@@ -26,10 +26,9 @@ use stock_strategy::registry::store::{self as registry_store, ActiveSet, Registr
 
 use super::DurableExecution;
 use super::chain::{cancel_attempts, refused_cancels};
-use crate::composition::runner::{JournalEntry, RawJournalEntry};
 use crate::execution::{
     self as chain, BrokerTruthStamp, CapitalView, ExecutionEventRecord, ExecutionUpdate,
-    IntentHandoff, LotAttribution, OpenLot, OpenRun, ProtectHandoff, RunnerState, StoredCandidate,
+    IntentHandoff, LotAttribution, OpenLot, ProtectHandoff, RunnerState, StoredCandidate,
     StoredPosition, WorkingOrder,
 };
 use crate::human::parse;
@@ -640,42 +639,17 @@ impl DurableExecution {
                     })
                 })
                 .collect::<std::result::Result<Vec<_>, DomainError>>()?;
-            let mut stmt = conn.prepare(
-                "SELECT r.run_id,r.account_id,r.replay_mode,r.release_identity,r.opened_at_ns \
-                 FROM decision_run r WHERE NOT EXISTS \
-                 (SELECT 1 FROM decision_tape_seal s WHERE s.run_id=r.run_id) ORDER BY r.run_id",
-            )?;
-            let open_runs = stmt
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, i64>(4)?,
-                    ))
-                })?
-                .map(|row| {
-                    let (run_id, account_id, mode, release_identity, opened_at_ns) = row?;
-                    Ok(OpenRun {
-                        run_id,
-                        account_id,
-                        replay_mode: serde_json::from_value(serde_json::Value::String(mode))
-                            .map_err(chain::invalid)?,
-                        release_identity,
-                        opened_at_ns,
-                    })
-                })
-                .collect::<std::result::Result<Vec<_>, DomainError>>()?;
-            // Retention never deletes the newest entry (lifecycle.sql
-            // runner_journal_keeps_its_newest_entry), so the highest number
-            // held is the highest number ever issued.
-            let last_journal_seq = conn
-                .query_row("SELECT max(journal_seq) FROM runner_journal", [], |r| {
-                    r.get::<_, Option<i64>>(0)
-                })?
-                .map(|seq| {
-                    u64::try_from(seq).map_err(|_| chain::invalid("journal number is negative"))
+            // Where the runner stands in the execution events (generation 29, `runner_cursor`).
+            let execution_cursor = conn
+                .query_row(
+                    "SELECT execution_cursor FROM runner_cursor WHERE id=1",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+                .map(|cursor| {
+                    u64::try_from(cursor)
+                        .map_err(|_| chain::invalid("execution cursor is negative"))
                 })
                 .transpose()?;
             let last_tick_seq =
@@ -683,137 +657,43 @@ impl DurableExecution {
             // What the last commits stated of the judgment layer (generation 26): the runner
             // writes only what changes from it.
             let judge_view = super::judge_view::read(conn, None)?;
+            // The day's records of each market's latest session (generation 29, FIX-1025 B6):
+            // the runner states only what changes from them.
+            let mut day_candidates = Vec::new();
+            let mut day_names = Vec::new();
+            for market in stock_domain::sqlite::day_records::MARKETS {
+                let latest: Option<String> = conn.query_row(
+                    "SELECT max(session) FROM candidate_day WHERE market=?1",
+                    [market],
+                    |r| r.get(0),
+                )?;
+                if let Some(session) = latest {
+                    day_candidates.extend(stock_domain::sqlite::day_records::candidate_days(
+                        conn, &session, market,
+                    )?);
+                }
+                let latest: Option<String> = conn.query_row(
+                    "SELECT max(session) FROM candidate_day_names WHERE market=?1",
+                    [market],
+                    |r| r.get(0),
+                )?;
+                if let Some(session) = latest {
+                    day_names.extend(stock_domain::sqlite::day_records::candidate_names(
+                        conn, &session, market,
+                    )?);
+                }
+            }
             Ok(RunnerState {
                 issued_seq,
                 candidates,
                 families,
                 positions,
-                open_runs,
-                last_journal_seq,
+                execution_cursor,
                 last_tick_seq,
                 judge_view,
+                day_candidates,
+                day_names,
             })
-        })?)
-    }
-
-    /// The runner's journal from `from_recorded_at_ns` on: entries recorded at
-    /// or after that instant whose number is above `after_seq`, in journal
-    /// order, at most `limit` (`1..=MAX_EVENT_PAGE`). A restarted runner pages
-    /// through it to rebuild common truth; each entry is the document the tick
-    /// committed, byte for byte.
-    pub fn runner_journal(
-        &self,
-        from_recorded_at_ns: i64,
-        after_seq: u64,
-        limit: usize,
-    ) -> Result<Vec<JournalEntry>> {
-        self.runtime_seam()?;
-        if limit == 0 || limit > MAX_EVENT_PAGE {
-            return Err(HostError::Contract(
-                "a runner journal page holds 1..=1024 entries",
-            ));
-        }
-        let after = i64::try_from(after_seq)
-            .map_err(|_| HostError::Contract("runner journal cursor exceeds i64"))?;
-        let limit = i64::try_from(limit).map_err(|_| HostError::Contract("page too large"))?;
-        Ok(self.writer.read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT journal_seq, recorded_at_ns, recorded_json FROM runner_journal \
-                 WHERE journal_seq > ?1 AND recorded_at_ns >= ?2 ORDER BY journal_seq LIMIT ?3",
-            )?;
-            stmt.query_map(params![after, from_recorded_at_ns, limit], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?
-            .map(|row| {
-                let (journal_seq, recorded_at_ns, recorded) = row?;
-                Ok(JournalEntry {
-                    journal_seq: u64::try_from(journal_seq)
-                        .map_err(|_| chain::invalid("journal number is negative"))?,
-                    recorded_at_ns,
-                    recorded: chain::decode(&recorded)?,
-                })
-            })
-            .collect::<std::result::Result<Vec<_>, DomainError>>()
-        })?)
-    }
-
-    /// The `now.unix_ns` of the first `STEP` record among the first `limit`
-    /// journal entries recorded at or after `from_recorded_at_ns` (journal
-    /// order) — what a boot takes as its replay start — read by SQLite's JSON
-    /// functions, so the page itself is never loaded (SB-19: today's first page
-    /// was 105 MB of JSON, ~1.6 GB once decoded). `None` when that page holds
-    /// no `STEP`.
-    pub fn runner_journal_first_step_ns(
-        &self,
-        from_recorded_at_ns: i64,
-        limit: usize,
-    ) -> Result<Option<i64>> {
-        self.runtime_seam()?;
-        if limit == 0 || limit > MAX_EVENT_PAGE {
-            return Err(HostError::Contract(
-                "a runner journal page holds 1..=1024 entries",
-            ));
-        }
-        let limit = i64::try_from(limit).map_err(|_| HostError::Contract("page too large"))?;
-        Ok(self.writer.read(|conn| {
-            conn.query_row(
-                "SELECT json_extract(recorded_json, '$.now.unix_ns') FROM ( \
-                   SELECT journal_seq, recorded_json FROM runner_journal \
-                   WHERE recorded_at_ns >= ?1 ORDER BY journal_seq LIMIT ?2) \
-                 WHERE json_extract(recorded_json, '$.record') = 'STEP' \
-                 ORDER BY journal_seq LIMIT 1",
-                params![from_recorded_at_ns, limit],
-                |r| r.get::<_, Option<i64>>(0),
-            )
-            .optional()
-            .map(Option::flatten)
-            .map_err(DomainError::from)
-        })?)
-    }
-
-    /// [`DurableExecution::runner_journal`] as the stored text, undecoded: the
-    /// replay decodes one entry at a time into only what it reads.
-    pub fn runner_journal_raw(
-        &self,
-        from_recorded_at_ns: i64,
-        after_seq: u64,
-        limit: usize,
-    ) -> Result<Vec<RawJournalEntry>> {
-        self.runtime_seam()?;
-        if limit == 0 || limit > MAX_EVENT_PAGE {
-            return Err(HostError::Contract(
-                "a runner journal page holds 1..=1024 entries",
-            ));
-        }
-        let after = i64::try_from(after_seq)
-            .map_err(|_| HostError::Contract("runner journal cursor exceeds i64"))?;
-        let limit = i64::try_from(limit).map_err(|_| HostError::Contract("page too large"))?;
-        Ok(self.writer.read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT journal_seq, recorded_at_ns, recorded_json FROM runner_journal \
-                 WHERE journal_seq > ?1 AND recorded_at_ns >= ?2 ORDER BY journal_seq LIMIT ?3",
-            )?;
-            stmt.query_map(params![after, from_recorded_at_ns, limit], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?
-            .map(|row| {
-                let (journal_seq, recorded_at_ns, recorded_json) = row?;
-                Ok(RawJournalEntry {
-                    journal_seq: u64::try_from(journal_seq)
-                        .map_err(|_| chain::invalid("journal number is negative"))?,
-                    recorded_at_ns,
-                    recorded_json,
-                })
-            })
-            .collect::<std::result::Result<Vec<_>, DomainError>>()
         })?)
     }
 

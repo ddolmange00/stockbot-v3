@@ -23,8 +23,8 @@
 //!
 //! | family ([`SetupFamily::of`], by the setup's identity) | S · A | B · C | ungraded |
 //! |---|---|---|---|
-//! | breakout and momentum (PB-BRK · PB-BRK-PB · PB-RET · PB-MOM · PB-EVT F1) | swing | day (B: its ladder laid · C: one entry without it, [`ladder_waived`]) | swing |
-//! | pullback and support reclaim (PB-PULL · PB-REV · PB-EVT F2/F3 — the Fibonacci, FVG, trendline and support-zone pairs: C2 · C3 · C4 · D1 · D2 · C6 · C7 · C8 · D4, whatever ladder the package lays) | swing (its ladder allowed) | day (B: its ladder laid · C: **one entry without the ladder**, [`ladder_waived`]) | swing |
+//! | breakout and momentum (PB-BRK · PB-BRK-PB · PB-RET · PB-MOM · PB-EVT F1) | swing | day (one entry without the ladder, [`ladder_waived`]; a package on `SWING_INVALIDATION_LADDER_V2`: B lays it, C not) | swing |
+//! | pullback and support reclaim (PB-PULL · PB-REV · PB-EVT F2/F3 — the Fibonacci, FVG, trendline and support-zone pairs: C2 · C3 · C4 · D1 · D2 · C6 · C7 · C8 · D4, whatever ladder the package lays) | swing (its ladder allowed) | day, **one entry without the ladder** ([`ladder_waived`]; on `SWING_INVALIDATION_LADDER_V2`: B lays it, C not) | swing |
 //! | accumulation — a pair whose definition is the split ([`ACCUMULATION_PAIRS`]: D3) | swing | **no entry** | swing |
 //! | adverse-news absorption (F4) | day | day | day |
 //!
@@ -511,17 +511,26 @@ pub const fn profile_of(family: SetupFamily, grade: Option<StockGrade>) -> Optio
 }
 
 /// Whether an entry of `family` at `grade` enters once without the ladder its package lays
-/// (module doc table, G2 strategy audit H1): a C stock is a day trade — one entry at `E` on its
-/// single-entry risk, never the split; an accumulation pair is not entered at all
-/// ([`profile_of`] `None`), F4 has no ladder, an ungraded, S, A or B stock keeps its ladder.
+/// (module doc table, G2 strategy audit H1): a B or C stock is a day trade — one entry at `E`
+/// on its single-entry risk, never the split; an accumulation pair is not entered at all
+/// ([`profile_of`] `None`), F4 has no ladder, an ungraded or S/A stock keeps its ladder.
 ///
-/// FIX-1025 H4(a) (lead 10-25, 정민님 O15 '분할매수 개념'): B no longer waives it — only A and B
-/// stocks are traded now and every entry is split; a B lot stays day-profiled (the 10-18 table:
-/// its exits are the day rules), its legs planned as an A lot's are.
+/// FIX-1025 H4(a) (lead 10-25, 정민님 O15 '분할매수 개념'): `every_entry_split` — the package pins
+/// `SWING_INVALIDATION_LADDER_V2` — B no longer waives it: only A and B stocks are traded and
+/// every entry is split; a B lot stays day-profiled (the 10-18 table: its exits are the day
+/// rules), its legs planned as an A lot's are. An earlier pin keeps its meaning (AGENTS §3).
 #[must_use]
-pub const fn ladder_waived(family: SetupFamily, grade: Option<StockGrade>) -> bool {
+pub const fn ladder_waived(
+    family: SetupFamily,
+    grade: Option<StockGrade>,
+    every_entry_split: bool,
+) -> bool {
     matches!(family, SetupFamily::Breakout | SetupFamily::Pullback)
-        && matches!(grade, Some(StockGrade::C))
+        && match grade {
+            Some(StockGrade::C) => true,
+            Some(StockGrade::B) => !every_entry_split,
+            _ => false,
+        }
 }
 
 /// The profile an open lot of `family` takes at `grade` when it is first judged (the lot exists:
@@ -922,17 +931,19 @@ mod tests {
         );
         assert_eq!(F::of(Playbook::Pull, Some("C1_HOLY_GRAIL")), F::Pullback);
         assert_eq!(F::of(Playbook::Rev, Some("E1_SPRING")), F::Pullback);
-        // C pullbacks and breakouts enter once without the ladder; S·A·B and ungraded keep it
-        // (FIX-1025 H4(a): B keeps it).
+        // B·C pullbacks and breakouts enter once without the ladder; S·A and ungraded keep it —
+        // on the V2 ladder pin B keeps it too (FIX-1025 H4(a)).
         use StockGrade as G;
-        assert!(!ladder_waived(F::Pullback, Some(G::B)));
-        assert!(!ladder_waived(F::Breakout, Some(G::B)));
-        assert!(ladder_waived(F::Pullback, Some(G::C)));
-        assert!(ladder_waived(F::Breakout, Some(G::C)));
-        assert!(!ladder_waived(F::Pullback, Some(G::A)));
-        assert!(!ladder_waived(F::Pullback, None));
+        for split in [false, true] {
+            assert_eq!(ladder_waived(F::Pullback, Some(G::B), split), !split);
+            assert_eq!(ladder_waived(F::Breakout, Some(G::B), split), !split);
+            assert!(ladder_waived(F::Pullback, Some(G::C), split));
+            assert!(ladder_waived(F::Breakout, Some(G::C), split));
+            assert!(!ladder_waived(F::Pullback, Some(G::A), split));
+            assert!(!ladder_waived(F::Pullback, None, split));
+        }
         assert!(
-            !ladder_waived(F::Accumulation, Some(G::B)),
+            !ladder_waived(F::Accumulation, Some(G::B), true),
             "not entered at all"
         );
         for family in F::ALL {

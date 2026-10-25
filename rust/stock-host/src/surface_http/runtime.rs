@@ -30,6 +30,7 @@
 //! account).
 
 pub mod alert_feed;
+pub mod broker_book;
 pub mod display;
 pub mod evidence;
 pub mod focus;
@@ -1828,31 +1829,6 @@ fn control_rows_json(control: Option<&read::Control>) -> Value {
     })
 }
 
-/// The gaps every market model states (§16 — no producer in the runner).
-///
-/// The current price, the distance to entry, the unrealized P&L and the R
-/// multiple are the runner's display valuation (generation 10) and sit on the
-/// rows themselves (`current`, `distance`, `valuation`) with their own reasons
-/// when absent. The risk budget in use, today's realized P&L and each open
-/// position's management state are `risk_budget`, `today_realized` and the
-/// rows' `thesis` ([`truth`]).
-fn auto_gaps() -> Vec<Value> {
-    vec![
-        gap(
-            "entry_band",
-            "러너 시나리오의 진입은 가격 하나(coordinates.entry) — 진입 밴드 없음",
-        ),
-        gap(
-            "sleeve_performance",
-            "슬리브 성과(승률·평균 R·PF·MDD)는 복기·검증 R2 에 — 닫힌 로트 원장을 요청 때 다시 세워 집계하므로 매초 게시하는 이 요약에는 싣지 않음",
-        ),
-        gap(
-            "watchdog",
-            "Rust 러너에는 legacy 워치독 판정이 없음 — 감독기 문서로 판정",
-        ),
-    ]
-}
-
 // ── ui.runtime_auto.v1 ──────────────────────────────────────────────────────
 
 struct MarketScope<'a> {
@@ -1899,9 +1875,8 @@ impl<'a> MarketScope<'a> {
     }
 
     /// `account_id` · `accounts` · `broker` · `broker_blank_reason` of a
-    /// market model; returns the broker gaps to append (none for a Shadow
-    /// account).
-    fn insert_selection(&self, read: &RuntimeRead, data: &mut Map<String, Value>) -> Vec<Value> {
+    /// market model.
+    fn insert_selection(&self, read: &RuntimeRead, data: &mut Map<String, Value>) {
         data.insert(
             "account_id".into(),
             self.account_id()
@@ -1909,16 +1884,11 @@ impl<'a> MarketScope<'a> {
         );
         data.insert("accounts".into(), read.accounts_json(self.market));
         let venue = self.venue(read);
-        let (broker, reason, gaps) = match venue.as_ref().map(|v| (v.kind, v.reason.as_deref())) {
-            None => (
-                Value::Null,
-                Value::from(self.account_reason.clone()),
-                Vec::new(),
-            ),
+        let (broker, reason) = match venue.as_ref().map(|v| (v.kind, v.reason.as_deref())) {
+            None => (Value::Null, Value::from(self.account_reason.clone())),
             Some(("SHADOW", _)) => (
                 Value::Null,
                 Value::from("Shadow 가상 장부 — 브로커 계좌·브로커 주문 없음"),
-                Vec::new(),
             ),
             // The market's only account read as it always was (the Shadow
             // tab): its venue is unsettled, so no broker fields are declared
@@ -1929,7 +1899,6 @@ impl<'a> MarketScope<'a> {
                     "실행 장소 미확인 — {}",
                     why.unwrap_or("저장된 실행 모드 없음")
                 )),
-                Vec::new(),
             ),
             Some(_) => (
                 json!({
@@ -1938,50 +1907,15 @@ impl<'a> MarketScope<'a> {
                     "broker_order_id": null,
                     "unknown_orders": null,
                     "reconcile_divergence": null,
+                    // The cells' reason (FIX-1025 gaps sweep: on the cells, not a gaps list).
+                    "blank_reason": "모의 계좌의 증권사 현금·주문번호·미확인 주문·대조 차이는 모의투자 탭이 execd 상태 파일에서 읽음 — 이 장부 모델에는 싣지 않음",
                 }),
                 Value::Null,
-                broker_gaps(),
             ),
         };
         data.insert("broker".into(), broker);
         data.insert("broker_blank_reason".into(), reason);
-        gaps
     }
-
-    /// Whether the model reads as the Shadow book (none selected, a Shadow
-    /// account, or the default account whose venue is unsettled — as it
-    /// always read): its broker fields are not declared.
-    fn shadow_or_none(&self, read: &RuntimeRead) -> bool {
-        self.venue(read)
-            .is_none_or(|v| v.kind == "SHADOW" || (v.kind == "UNKNOWN" && !self.picked))
-    }
-}
-
-/// The broker facts of a non-Shadow (모의투자) account: declared in `broker`
-/// of both market models, carried by `ui.runtime_paper.v1` ([`paper`]).
-fn broker_gaps() -> Vec<Value> {
-    vec![
-        gap(
-            "broker_cash",
-            "계좌 장부 모델에는 싣지 않음 — 모의 계좌의 브로커 현금은 ui.runtime_paper.v1 broker_cash(execd 상태 파일)",
-        ),
-        gap(
-            "broker_cash_as_of",
-            "계좌 장부 모델에는 싣지 않음 — ui.runtime_paper.v1 broker_cash.as_of",
-        ),
-        gap(
-            "broker_order_id",
-            "계좌 단위 값 아님 — 주문별 브로커 주문번호는 orders[].broker_order_id(execd 기록, 접수 전 null). 모의 venue 가 ODNO 를 이 열에 쓰는지는 모의 주문 경로 가동 전이라 미확인",
-        ),
-        gap(
-            "unknown_orders",
-            "계좌 장부 모델에는 싣지 않음 — 확인 필요 주문(UNKNOWN_RECOVERY·응답 불명·운영자 상신)은 ui.runtime_paper.v1 unknown_orders",
-        ),
-        gap(
-            "reconcile_divergence",
-            "계좌 장부 모델에는 싣지 않음 — 미해결 대사 불일치는 ui.runtime_paper.v1 reconcile_divergence",
-        ),
-    ]
 }
 
 /// Why candidate facts of a market cannot be stated, when they cannot.
@@ -2480,9 +2414,8 @@ fn timeline_json(read: &RuntimeRead, scope: &MarketScope<'_>, names: &NameIndex)
                 "blank_reason": reason,
             });
             if row["entry_state"].is_null() {
-                row["entry_state_blank_reason"] = blank::not_applicable(
-                    "시나리오 준비(SCENARIO_READY) 전 후보 — 진입 상태 없음",
-                );
+                row["entry_state_blank_reason"] =
+                    blank::not_applicable("시나리오 준비(SCENARIO_READY) 전 후보 — 진입 상태 없음");
             }
             row
         };
@@ -2595,7 +2528,7 @@ pub fn auto_for(
     let mut data = Map::new();
     data.insert("market".into(), Value::String(market.to_string()));
     data.insert("runtime_source".into(), source);
-    let broker_gaps = scope.insert_selection(read, &mut data);
+    scope.insert_selection(read, &mut data);
     data.insert(
         "account".into(),
         scope.account.map_or(Value::Null, |(_, a)| account_json(a)),
@@ -2786,9 +2719,8 @@ pub fn auto_for(
         );
     }
     data.insert("tape".into(), tape);
-    let mut gaps = auto_gaps();
-    gaps.extend(broker_gaps);
-    data.insert("gaps".into(), Value::Array(gaps));
+    // FIX-1025 gaps sweep: notes about what this model does not carry are not gaps.
+    data.insert("gaps".into(), Value::Array(Vec::new()));
     data.insert("row_defects".into(), defects_json(&defects));
     reason_auto(&mut data);
     ModelOutput {
@@ -2880,8 +2812,7 @@ fn account_model(
     let mut data = Map::new();
     data.insert("market".into(), Value::String(market.to_string()));
     data.insert("runtime_source".into(), source);
-    let broker_gaps = scope.insert_selection(read, &mut data);
-    let shadow_book = scope.shadow_or_none(read);
+    scope.insert_selection(read, &mut data);
     data.insert(
         "account".into(),
         scope.account.map_or(Value::Null, |(_, a)| account_json(a)),
@@ -2897,6 +2828,36 @@ fn account_model(
     let facts = home.and_then(|d| d.facts.as_ref());
     let exec = home.and_then(|d| d.exec.as_ref());
     let account_id = scope.account_id().unwrap_or_default().to_string();
+    // The account as the broker states it (FIX-1025 E5) — the screen's account truth, beside the
+    // selection's `broker` (the paper tab's broker fields, `insert_selection`).
+    let mut files = read.files();
+    match scope.account {
+        Some((index, account)) => {
+            let (broker, file) = broker_book::block(
+                read,
+                index,
+                market,
+                &account.account_id,
+                &account.currency,
+                names,
+            );
+            data.insert("broker_book".into(), broker);
+            data.insert("broker_book_blank_reason".into(), Value::Null);
+            files.push(file);
+        }
+        None => {
+            data.insert("broker_book".into(), Value::Null);
+            data.insert(
+                "broker_book_blank_reason".into(),
+                json!(
+                    scope
+                        .account_reason
+                        .clone()
+                        .unwrap_or_else(|| "이 시장의 계좌를 정하지 못함".to_string())
+                ),
+            );
+        }
+    }
     data.insert(
         "control".into(),
         scope.account.map_or(Value::Null, |_| {
@@ -3103,16 +3064,9 @@ fn account_model(
     if let Some(facts) = facts {
         defects.extend(facts.defects.iter().filter(|d| d.table == "position_state"));
     }
-    let mut gaps = Vec::new();
-    if shadow_book {
-        gaps.push(gap("broker_account", "이 장부는 Shadow 가상 장부 — 브로커 실계좌가 아니고 주문도 없음. Toss 실계좌는 계좌 페이지에 따로 있고 숫자를 섞지 않음"));
-    }
-    gaps.push(gap(
-        "growth_curve",
-        "입금 보정 NAV 곡선 생산자 없음 — 러너는 현재 평가만 게시(이력 없음)",
-    ));
-    gaps.push(gap("plan_compliance", "보유 계획 준수 조회 모델 없음"));
-    gaps.extend(broker_gaps);
+    // FIX-1025 gaps sweep: only a missing value of a drawn cell, with which input and why — no
+    // notes about what this model does not carry.
+    let gaps: Vec<Value> = Vec::new();
     data.insert("gaps".into(), Value::Array(gaps));
     match fx {
         Some(fx) => {
@@ -3134,7 +3088,7 @@ fn account_model(
     data.insert("row_defects".into(), defects_json(&defects));
     ModelOutput {
         data: Value::Object(data),
-        files: read.files(),
+        files,
         volatile: &[],
     }
 }
@@ -3718,7 +3672,12 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                         Some("활성 배포 세트 없음 — stockctl packages activate 전".to_string());
                 }
                 for (strategy, package, version, state) in &facts.packages.members {
-                    members.push(json!({"state_dir": dir, "strategy_id": strategy, "package_id": package, "version": version, "runtime_state": state}));
+                    members.push(json!({"state_dir": dir, "strategy_id": strategy, "package_id": package, "version": version, "runtime_state": state, "held": false}));
+                }
+                // FIX-1025 C6(c): an older version held `NO_NEW` beside its strategy's member
+                // manages the lots it entered and takes no new entry (the ledger admits it only so).
+                for (strategy, package, version) in &facts.packages.held {
+                    members.push(json!({"state_dir": dir, "strategy_id": strategy, "package_id": package, "version": version, "runtime_state": "NO_NEW", "held": true}));
                 }
             }
             None => {

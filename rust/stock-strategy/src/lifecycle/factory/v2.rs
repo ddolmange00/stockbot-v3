@@ -14,7 +14,7 @@
 //! | `X` by variant | `PULL`, `BRK`: the **band rule** below over the pair's `X` · `BRK-PB`: `(E − 0.5 ATR) × (1 − b)` — the breakout band's low under the buffer · `RET` (2026-10-22): the band rule over the pair's `X` (bands of the scope's timeframe or higher, as `PULL`); no band: the pair's `X` within the cap, else `E × (1 − b)` — an M15 close under the level · `REV`: the pair's `X` (the spring or breakdown low) · `MOM`: the anchor's invalidation (the M3 swing low or VWAP − buffer) |
 //! | band rule (정민님 2026-10-13 03:2x, SB-44) | of the support bands of `STRUCTURE.CONFLUENCE` that are not `BROKEN` and lie strictly between the pair's `X` and `E` (`lo > X`, `hi < E`), the deepest whose `lo × (1 − b)` gives a hard stop within the pair's width cap: `X = lo × (1 − b)` on the tick grid, down. No band, or none within the cap: the pair's `X` ([`XSource::Setup`]) — the setup geometry, as V1 |
 //! | `H` | `X − cushion × ATR` — the D1 ATR, `MOM` the anchor's `stop_atr` |
-//! | `H` under the weekly structure (FIX-1025 H1, a package on `SWING_INVALIDATION_LADDER_V2` — [`weekly_stop_rule`]) | `PULL`, `BRK`, `BRK-PB`, `RET`: `X` = the nearest **strong** support band (strength ≥ [`STRONG_SUPPORT_MIN_STRENGTH_MILLI`], a `D1` or `W1` band, not `BROKEN`, its top under `E`) under the buffer, the next one down while `E − H` < [`STOP_MIN_DISTANCE_ATR_PPM`] D1 ATR; none: the variant's own `X` above. Then `E − H` over [`STOP_MAX_WEEKLY_ATR_PPM`] W1 ATR is no entry ([`FactoryRefusal::StopBeyondWeeklyRange`]); no weekly ATR is recorded ([`PlaybookScenario::weekly_atr_unknown`]), never a refusal |
+//! | `H` under the weekly structure (FIX-1025 H1, a package on `SWING_INVALIDATION_LADDER_V2` — [`weekly_stop_rule`]) | `PULL`, `BRK`, `BRK-PB`, `RET`: `X` = the nearest **strong** support band (strength ≥ [`STRONG_SUPPORT_MIN_STRENGTH_MILLI`], a `D1` or `W1` band, not `BROKEN`, its top at or under `E`) under the buffer, the next one down while `E − H` < [`STOP_MIN_DISTANCE_ATR_PPM`] D1 ATR; none: the variant's own `X` above. Then `E − H` over [`STOP_MAX_WEEKLY_ATR_PPM`] W1 ATR is no entry ([`FactoryRefusal::StopBeyondWeeklyRange`]); no weekly ATR is recorded ([`PlaybookScenario::weekly_atr_unknown`]), never a refusal |
 //! | width | `E − H` above the pair's cap of `E` is `STOP_TOO_WIDE` (kept: 정민님 2026-10-13 03:2x "상한 유지 + X 정의 고침") |
 //! | stale, reach | **recorded, not refused** (정민님 2026-10-13 03:0x): [`PlaybookScenario::stale_breakout`], [`PlaybookScenario::entry_unreachable`]; the chase cap stops the order |
 //! | legs (`PULL`, `RET`; T4 only) | [`pick_legs`] between `X` and `E` (module doc there) |
@@ -30,7 +30,10 @@
 //! pair's own cap: `E` = its top (down), `X` = its low × (1 − b) (down), `H = X − cushion × ATR`,
 //! traded as `PB-PULL` on `T4` (a limit at `E`), expiring on the queue's 5th trading day from its
 //! own instant. No band: the attach is `STOP_TOO_WIDE` as before, the revision none (the scan's
-//! invalidation closes the candidate).
+//! invalidation closes the candidate). On the weekly stop rule (FIX-1025 H1, lead 10-25: no path
+//! skips it) each band's `X` is the H1 row's under that band's `E` — the band itself counts — and
+//! a band whose `E − H` is over 1.5 W1 ATR does not fit; when that leaves none, the strongest such
+//! is `SCENARIO_STOP_BEYOND_WEEKLY_RANGE`; no W1 ATR is recorded as on the row.
 //!
 //! `b` = the package's `invalidation_confirm_buffer_bps`. Every price is on
 //! the lane's scale (the ATR's) and the market's tick grid.
@@ -616,6 +619,7 @@ fn v2_facts(
                 published_x: lines.published_x,
                 detector: lines.detector.clone(),
                 support,
+                weekly: weekly_stop_rule(ir),
             })?;
             if let Some(made) = made {
                 return Ok(made);
@@ -729,10 +733,15 @@ struct SupportInputs<'i> {
     published_x: Price,
     detector: String,
     support: stock_domain::scenario::SupportRevision,
+    /// The package is on the weekly stop rule ([`weekly_stop_rule`], FIX-1025 H1): the support
+    /// scenario's `H` takes it as every other (lead 10-25: no path skips the weekly check).
+    weekly: bool,
 }
 
 /// The support scenario of `given` (module doc, "Support scenarios"); `None` without a band that
-/// fits.
+/// fits. On the weekly stop rule (`given.weekly`, FIX-1025 H1) each band's `X` is
+/// [`strong_support_x`]'s under its `E` and a band wider than 1.5 W1 ATR does not fit — with none
+/// left, the strongest such is the refusal ([`FactoryRefusal::StopBeyondWeeklyRange`]).
 fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, FactoryRefusal> {
     let inputs = given.inputs;
     let LevelInput::Bands(bands) = &inputs.levels else {
@@ -740,15 +749,26 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
     };
     let market = inputs.market;
     let lane = given.lane;
-    struct Pick<'b> {
+    struct Pick {
         key: (i64, i64),
         entry: Price,
         x: Price,
+        x_k: u8,
         stop: Price,
         cushion: Price,
-        band: &'b LevelBand,
     }
-    let mut picked: Option<Pick<'_>> = None;
+    let weekly_bound = match (given.weekly, inputs.atr_w1) {
+        (true, Some(weekly_atr)) => Some(
+            AtrValue::new(
+                f64::from(STOP_MAX_WEEKLY_ATR_PPM) / f64::from(PPM) * weekly_atr.stat(),
+                lane,
+            )?
+            .to_price_delta(RoundMode::Down)?,
+        ),
+        _ => None,
+    };
+    let mut picked: Option<Pick> = None;
+    let mut beyond: Option<((i64, i64), FactoryRefusal)> = None;
     for band in bands {
         if band.state == BandState::Broken || band.lo.raw() <= 0 || band.hi.raw() < band.lo.raw() {
             continue;
@@ -762,6 +782,16 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
         if x.raw() <= 0 || x.raw() >= entry.raw() {
             continue;
         }
+        // FIX-1025 H1: under the nearest strong D1/W1 support a D1 ATR away; none: the band's own.
+        let strong = if given.weekly {
+            strong_support_x(inputs, entry, given.buffer_bps, lane, given.cushion_ppm)?
+        } else {
+            None
+        };
+        let (x, x_k) = match strong {
+            Some((x, XSource::Band { k })) => (x, k),
+            _ => (x, band.k),
+        };
         let Ok((stop, cushion)) = hard_stop(market, x, inputs.atr_14, given.cushion_ppm) else {
             continue;
         };
@@ -771,27 +801,45 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
         }
         // The strongest; ties: the deeper top.
         let key = (band.strength, -entry.raw());
+        if let Some(bound) = weekly_bound
+            && width > i128::from(bound.raw())
+        {
+            if beyond.as_ref().is_none_or(|(held, _)| key > *held) {
+                beyond = Some((
+                    key,
+                    FactoryRefusal::StopBeyondWeeklyRange {
+                        entry,
+                        hard_stop: stop,
+                        bound,
+                    },
+                ));
+            }
+            continue;
+        }
         if picked.as_ref().is_none_or(|held| key > held.key) {
             picked = Some(Pick {
                 key,
                 entry,
                 x,
+                x_k,
                 stop,
                 cushion,
-                band,
             });
         }
     }
     let Some(Pick {
         entry,
         x,
+        x_k,
         stop,
         cushion,
-        band,
         ..
     }) = picked
     else {
-        return Ok(None);
+        return match beyond {
+            Some((_, refusal)) => Err(refusal),
+            None => Ok(None),
+        };
     };
     Ok(Some(PlaybookScenario {
         scenario: SwingScenario {
@@ -813,19 +861,19 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
                 detector_base_low: Some(given.published_x),
                 floor: x,
                 floor_source: FloorSource::SetupInvalidation,
-                support_zone: format!("sup{}:{}", band.k, band.tfs),
+                support_zone: band_tfs(&inputs.levels, x_k),
                 atr_floor_widened: false,
                 hard_stop_cushion: Some(cushion),
             },
         },
         playbook: Playbook::Pull,
         variant: Variant::Pull,
-        x_source: XSource::Band { k: band.k },
+        x_source: XSource::Band { k: x_k },
         stale_breakout: breakout_is_stale(inputs.last_price, entry)?,
         entry_unreachable: entry_unreachable(inputs.last_price, entry, inputs.atr_14)?,
         legs: None,
         mom_atr_source: None,
-        weekly_atr_unknown: false,
+        weekly_atr_unknown: given.weekly && inputs.atr_w1.is_none(),
     }))
 }
 
@@ -916,6 +964,7 @@ pub fn next_support_v2(
         published_x: *invalidation,
         detector: fact_id(setup, *timing),
         support,
+        weekly: weekly_stop_rule(ir),
     })
 }
 
@@ -1091,7 +1140,7 @@ pub fn weekly_stop_rule(ir: &NormalizedStrategyIr) -> bool {
 }
 
 /// FIX-1025 H1 (module doc): `X` on the nearest strong `D1`/`W1` support band under `E` (its top
-/// under `E`, not `BROKEN`, strength ≥ [`STRONG_SUPPORT_MIN_STRENGTH_MILLI`]) — its low under the
+/// at or under `E` — a support scenario's own band counts, not `BROKEN`, strength ≥ [`STRONG_SUPPORT_MIN_STRENGTH_MILLI`]) — its low under the
 /// buffer — passing each whose `H` lies less than [`STOP_MIN_DISTANCE_ATR_PPM`] D1 ATR under
 /// `E`; `None` without one (the variant's own `X` stands).
 fn strong_support_x(
@@ -1122,7 +1171,7 @@ fn strong_support_x(
         }
         let lo = on_lane_tick(market, band.lo, RoundMode::Down, lane, "band lo")?;
         let hi = on_lane_tick(market, band.hi, RoundMode::Down, lane, "band hi")?;
-        if hi.raw() < entry.raw() {
+        if hi.raw() <= entry.raw() {
             strong.push((lo, hi, band));
         }
     }

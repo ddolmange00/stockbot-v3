@@ -119,8 +119,9 @@ CREATE TRIGGER IF NOT EXISTS deployment_member_no_delete
 -- discovers nothing, while the member — the version new work uses — takes the new
 -- entries. A held row names a package of the same strategy as one of the
 -- revision's members, never the member's own package (`stock_domain::sqlite::
--- registry::activate_cas` refuses otherwise). Additive and empty until the first
--- such revision: it joins the generation in place, the DDL running on every open.
+-- registry::activate_cas` refuses otherwise). Empty until the first such revision;
+-- a generation-28 file gets it from the 28 -> 29 step (`migrate::RUNTIME_HELD_28_TO_29`,
+-- the same text).
 CREATE TABLE IF NOT EXISTS deployment_held (
   revision      INTEGER NOT NULL REFERENCES deployment_set (revision),
   strategy_id   TEXT    NOT NULL,

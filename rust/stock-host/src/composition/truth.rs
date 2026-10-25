@@ -214,17 +214,6 @@ impl TruthCheckpointDelta {
         &self.lanes
     }
 
-    pub(crate) fn header_only(&self) -> Self {
-        Self {
-            schema: self.schema.clone(),
-            semantic_config_hash: self.semantic_config_hash.clone(),
-            captured_at_ns: self.captured_at_ns,
-            delivery_watermark: self.delivery_watermark,
-            clock_healthy: self.clock_healthy,
-            lanes: Vec::new(),
-        }
-    }
-
     /// Validate identity and batch boundaries before entering a transaction.
     /// The active composition additionally validates provider policy/state.
     pub fn validate(&self) -> Result<()> {

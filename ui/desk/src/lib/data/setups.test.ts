@@ -75,6 +75,15 @@ describe('overlays.setups', () => {
     expect(none.excluded_tail).toBeNull();
   });
 
+  it('FIX-1025 E12 장전 계산의 판정 — 그렸으면 그 시각, 못 그렸으면(코드)·옛 서버면 null', () => {
+    const served = parseSetupOverlay({ ...structuredClone(SETUP_OVERLAY_KR), prepared: { basis: 'PREMARKET_BATCH', rule: 'r', computed_at: '2026-10-26T23:31:00.000000Z', run_started_at: '2026-10-26T23:30:00.000000Z' } }, 'ov')!;
+    expect(served.prepared_at).toBe('2026-10-26T23:31:00.000000Z');
+    const stale = parseSetupOverlay({ ...structuredClone(SETUP_OVERLAY_KR), items: null, blank_reason: '장전 계산 뒤 일봉이 바뀜', prepared: { basis: 'PREMARKET_BATCH', rule: 'r', code: 'PREPARED_STALE' } }, 'ov')!;
+    expect(stale.prepared_at).toBeNull();
+    expect(stale.blank_reason).toBe('장전 계산 뒤 일봉이 바뀜');
+    expect(parseSetupOverlay(structuredClone(SETUP_OVERLAY_KR), 'ov')!.prepared_at).toBeNull();
+  });
+
   it('모르는 상태·선 역할은 계약 위반', () => {
     const bad = structuredClone(SETUP_OVERLAY_KR);
     (bad.items[0] as Record<string, unknown>).state = 'ARMED';

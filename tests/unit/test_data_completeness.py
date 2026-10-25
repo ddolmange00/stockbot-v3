@@ -27,7 +27,6 @@ from stockbot.learning.measurement.data_completeness import (
     SCHEMA_VERSION,
     STATUS_NOT_MEASURED,
     STATUS_OK,
-    VERDICT_COMPLETE,
     VERDICT_GAP,
     VERDICT_UNKNOWN,
     StockcoreProbe,
@@ -233,16 +232,11 @@ def test_unmeasurable_is_absent_imprint_not_zero_and_spares_the_other_axes() -> 
 # ── 패키지 요구 절(DAT-14) ─────────────────────────────────────────────────────────────────
 
 
-def _records(observed: set[str], *, verdicts: int = 10, blocked: dict[str, dict[str, int]] | None = None,
-             last_run: str | None = None) -> RunnerRecords:
+def _records(observed: set[str], *, verdicts: int = 10, last_run: str | None = None) -> RunnerRecords:
     records = RunnerRecords(observed=set(observed), last_run=last_run or (max(observed) if observed else None))
     for day in observed:
         records.verdicts[day] = verdicts
         records.scenarios[day] = [1, 1, 0]
-    for day, caps in (blocked or {}).items():
-        for cap, n in caps.items():
-            records.blocked[day][cap] = n
-            records.blocked_states[day][cap]["STALE"] = n
     return records
 
 
@@ -261,11 +255,14 @@ def test_the_package_section_reads_the_required_inputs_from_the_package_toml(tmp
     for cap in ("OHLCV.W1", "STRUCTURE.ZONES", "SESSION.ACTIVITY", "STRUCTURE.BREAKOUT"):
         assert rows[f"pkg.{cap}"]["reason"] == REASON_RUNNER_DERIVED  # no lake artifact: neither filled nor missing
         assert rows[f"pkg.{cap}"]["status"] == STATUS_NOT_MEASURED
-        assert rows[f"runtime.{cap}"]["status"] == STATUS_OK
+        assert f"runtime.{cap}" not in rows  # no runner-side verdict ledger since generation 29
+    assert rows["runtime.scenario_coordinates"]["status"] == STATUS_OK
     assert rows["pkg.SECTOR_RS.MAP"]["reason"] == REASON_ABSENT_PRODUCER  # optional, the deployment derives none
     sessions = report["package"]["sessions"]
-    assert {sessions[d]["verdict"] for d in KR[-5:-1]} == {VERDICT_COMPLETE}
-    assert sessions[KR[-1]]["verdict"] == VERDICT_UNKNOWN  # the daily board lands the next morning (lag 1)
+    # S04 requires runner-derived inputs (zones, session activity): no lake artifact and no runner ledger
+    # to read them from, so every session is unknown, never complete
+    assert {sessions[d]["verdict"] for d in KR[-5:]} == {VERDICT_UNKNOWN}
+    assert "SESSION.ACTIVITY" in sessions[KR[-2]]["unknown"] and sessions[KR[-2]]["gap"] == []
     assert report["package"]["runtime_active_note"] is None
     assert any("target = NONE" in line for line in report["package"]["not_applicable"])
 
@@ -280,7 +277,6 @@ def test_the_package_section_reads_the_required_inputs_from_the_package_toml(tmp
                                    now=NOW, packages=(str(extra),))
     assert _axes(more)["pkg.OHLCV.M5"]["reason"] == REASON_ABSENT_PRODUCER  # the deployment rolls no M5 lane
     assert "OHLCV.M5" in more["package"]["sessions"][KR[-2]]["gap"]
-    assert "runtime.OHLCV.M5" in _axes(more)
 
 
 class StructuralProbe(PackageProbe):
@@ -379,25 +375,7 @@ def test_runner_absent_leaves_runtime_and_manage_axes_absent_imprint_with_the_re
     assert "SESSION.ACTIVITY" in report["package"]["sessions"][KR[-2]]["unknown"]
     # no deployment arguments → the same, with that reason
     plain = build_data_completeness(market="KR", probe=PackageProbe(set(KR)), now=NOW, packages=DEFAULT_PACKAGES)
-    assert "러너 배포 인자" in _axes(plain)["runtime.OHLCV.D1"]["note"]
-
-
-def test_blocked_verdicts_make_the_runtime_axis_partial_and_the_session_a_gap() -> None:
-    day = KR[-2]
-    records = _records({day}, blocked={day: {"SESSION.ACTIVITY": 4}})
-    records.tape_age[day] = 1
-    report = build_data_completeness(market="KR", probe=PackageProbe(set(KR), records=records), now=NOW,
-                                     packages=DEFAULT_PACKAGES)
-    rows = _axes(report)
-    activity = rows["runtime.SESSION.ACTIVITY"]
-    assert (activity["attempted"], activity["filled"], activity["reason"]) == (10, 6, REASON_PARTIAL_FILL)
-    assert activity["per_date"][day]["blocked_states"] == {"STALE": 4}
-    assert activity["per_date"][KR[-1]] == {"attempted": 0, "filled": 0, "runner": "absent"}
-    assert (rows["runtime.tape_age"]["filled"], rows["runtime.tape_age"]["attempted"]) == (9, 10)
-    zones = rows["runtime.STRUCTURE.ZONES"]  # all usable, but the last session ran no runner
-    assert (zones["filled"], zones["freshness_status"]) == (10, FRESHNESS_STALE)
-    assert report["package"]["sessions"][day]["verdict"] == VERDICT_GAP
-    assert report["package"]["sessions"][day]["gap"] == ["SESSION.ACTIVITY"]
+    assert "러너 배포 인자" in _axes(plain)["runtime.scenario_coordinates"]["note"]
 
 
 def test_package_axes_without_a_deployment_are_not_measurable_and_a_registry_mismatch_is_named() -> None:
@@ -415,60 +393,42 @@ def test_package_axes_without_a_deployment_are_not_measurable_and_a_registry_mis
     assert "패키지 S04_SWING_BREAKOUT@1.4.0" in format_completeness_summary(report)
 
 
-def test_the_runtime_reader_counts_verdicts_blocks_and_scenarios_of_one_market_and_strategy(tmp_path: Path) -> None:
+def test_the_runtime_reader_counts_the_day_records_of_one_market_and_strategy(tmp_path: Path) -> None:
     import json
     import sqlite3
 
     db = tmp_path / "runtime.sqlite"
     conn = sqlite3.connect(db)
     conn.executescript(
-        "PRAGMA user_version = 10;"
-        "CREATE TABLE decision_run (run_id TEXT, account_id TEXT, opened_at_ns INTEGER);"
-        "CREATE TABLE no_trade_record (candidate_id TEXT, decided_at_ns INTEGER, record_json TEXT);"
-        "CREATE TABLE decision_tape_link (run_id TEXT, link_id TEXT, kind TEXT);"
-        "CREATE TABLE candidate_record (instrument_id TEXT, strategy_id TEXT, strategy_version TEXT, record_json TEXT);"
+        "PRAGMA user_version = 29;"
+        "CREATE TABLE candidate_day (session TEXT, market TEXT, symbol TEXT, strategy TEXT, scenario_json TEXT);"
+        "CREATE TABLE candidate_day_names (session TEXT, market TEXT, grade TEXT, symbols_json TEXT);"
         "CREATE TABLE position_state (position_id TEXT, account_id TEXT);"
     )
-    at = int(datetime(2026, 7, 9, 1, 0, tzinfo=UTC).timestamp()) * 10**9  # 10:00 KST
-    pkg = {"strategy_package_id": "S04_SWING_BREAKOUT", "package_version": "1.0.0"}
-
-    def verdict(iid: str, reasons: list[str], condition: str, package: dict = pkg) -> tuple:
-        return ("c", at, json.dumps({"instrument_id": iid, "reasons": reasons, "missing_condition": condition,
-                                     "strategy_package": package}))
-
-    conn.executemany("INSERT INTO decision_run VALUES (?,?,?)", [
-        ("run:KR-SHADOW-1:2026-07-09", "KR-SHADOW-1", at), ("run:US-SHADOW-1:2026-07-08", "US-SHADOW-1", at)])
-    conn.executemany("INSERT INTO no_trade_record VALUES (?,?,?)", [
-        verdict("005930", ["DATA_NOT_READY"], "blocked required capabilities: OHLCV.H1=MISSING, SESSION.ACTIVITY=STALE"),
-        verdict("000660", ["DATA_NOT_READY"], "market event 9000000000ns old, new risk stops at 5000000000ns"),
-        verdict("035420", ["ENTRY_NOT_TRIGGERED"], ""),
-        verdict("AAPL", ["DATA_NOT_READY"], "blocked required capabilities: OHLCV.D1=MISSING"),  # the other market
-        verdict("005930", ["DATA_NOT_READY"], "blocked required capabilities: OHLCV.D1=MISSING",
-                {"strategy_package_id": "ACC_HIDDEN_GEM"}),  # another strategy
+    full = {"coordinates": {"entry": {"raw": 1}, "stop": {"raw": 1}, "target": None}}
+    conn.executemany("INSERT INTO candidate_day VALUES (?,?,?,?,?)", [
+        ("2026-07-09", "KR", "005930", "S04_SWING_BREAKOUT@1.0.0", json.dumps(full)),
+        ("2026-07-09", "KR", "000660", "S04_SWING_BREAKOUT@1.0.0", json.dumps({"coordinates": {"entry": None}})),
+        ("2026-07-09", "KR", "035420", "S04_SWING_BREAKOUT@1.0.0", None),
+        ("2026-07-09", "KR", "000270", "S03S_SWING_PULLBACK_BUY@1.4.0", None),  # another strategy
+        ("2026-07-09", "US", "AAPL", "S04_SWING_BREAKOUT@1.0.0", None),  # the other market
     ])
-    conn.executemany("INSERT INTO decision_tape_link VALUES (?,?,?)", [
-        ("run:KR-SHADOW-1:2026-07-09", "entry:005930:S04_SWING_BREAKOUT@1.0.0:D1_BREAKOUT:DAYS:1@1", "ENTRY_PM_INTENT"),
-        ("run:KR-SHADOW-1:2026-07-09", "SCN:005930:S04_SWING_BREAKOUT@1.0.0", "SCENARIO_REVISION"),
+    conn.executemany("INSERT INTO candidate_day_names VALUES (?,?,?,?)", [
+        ("2026-07-08", "KR", "C", '["068270"]'),  # a session with C names only still ran
+        ("2026-06-30", "KR", "D", '["000020"]'),  # before the window
     ])
-    scenario = {"ready_at_ns": at, "scenario": {"coordinates": {"entry": {"raw": 1}, "stop": {"raw": 1}, "target": None}}}
-    conn.execute("INSERT INTO candidate_record VALUES (?,?,?,?)",
-                 ("005930", "S04_SWING_BREAKOUT", "1.0.0", json.dumps(scenario)))
+    conn.execute("INSERT INTO position_state VALUES ('KR-SHADOW-1:lot', 'KR-SHADOW-1')")
     conn.commit()
     conn.close()
-    instruments = {"005930": "KR", "000660": "KR", "035420": "KR", "AAPL": "US"}
     accounts = {"KR-SHADOW-1": "KR", "US-SHADOW-1": "US"}
     read = read_runner_records(db, market="KR", start="2026-07-06", end="2026-07-10", strategy_id="S04_SWING_BREAKOUT",
-                               instruments=instruments, accounts=accounts, supported_versions=(10,))
-    day = "2026-07-09"
-    assert read.observed == {day} and read.last_run == day
-    assert read.verdicts == {day: 4}  # three records + one entry intent; the other market/strategy are not ours
-    assert dict(read.blocked[day]) == {"OHLCV.H1": 1, "SESSION.ACTIVITY": 1}
-    assert dict(read.blocked_states[day]["SESSION.ACTIVITY"]) == {"STALE": 1}
-    assert read.tape_age == {day: 1}
-    assert read.scenarios == {day: [1, 1, 0]} and read.positions == 0 and read.versions == {"1.0.0"}
+                               accounts=accounts, supported_versions=(29,))
+    assert read.observed == {"2026-07-08", "2026-07-09"} and read.last_run == "2026-07-09"
+    assert read.verdicts == {"2026-07-09": 3}  # the other market/strategy are not ours
+    assert read.scenarios == {"2026-07-09": [2, 1, 0]} and read.positions == 1 and read.versions == {"1.0.0"}
     with pytest.raises(RuntimeError):
-        read_runner_records(db, market="KR", start=day, end=day, strategy_id="S04_SWING_BREAKOUT",
-                            instruments=instruments, accounts=accounts, supported_versions=(11,))
+        read_runner_records(db, market="KR", start="2026-07-09", end="2026-07-09", strategy_id="S04_SWING_BREAKOUT",
+                            accounts=accounts, supported_versions=(28,))
 
 
 # ── 실 lake 판독기 ──────────────────────────────────────────────────────────────────────

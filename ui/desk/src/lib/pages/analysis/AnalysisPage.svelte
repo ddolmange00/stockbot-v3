@@ -80,6 +80,8 @@
   import ReportTable from './report/ReportTable.svelte';
   import ReportStatus from './report/ReportStatus.svelte';
   import { ReportTracker } from './report/report.svelte';
+  import EntryOpinion from './report/EntryOpinion.svelte';
+  import { OpinionTracker } from './report/opinion.svelte';
   import { requestLine } from './request';
   import { AnalysisRequestTracker } from './requestTracker.svelte';
   import LazySection from './sections/LazySection.svelte';
@@ -123,6 +125,8 @@
   const sellSlots = new SellSlotTracker();
   // 기업 리포트(`ui.company_report.v1`, D1 가) — 리포트 줄이 있는 절이 화면 가까이 올 때 받는다. 요청(POST)은 [리포트 받기]로만.
   const report = new ReportTracker();
+  // AI 진입 조언(`ui.entry_opinion.v1`, FIX-1025 E15) — 요약 탭이 열려 있을 때 상태만 받는다. 요청(POST)은 단추로만.
+  const opinion = new OpinionTracker();
   // 절 값(G15 '지금 값', `ui.company_report_data.v1`) — 리포트 배치 절이 화면 가까이 올 때 그 절만(같은 틱의 절은 한 요청).
   const values = new ReportDataTracker();
 
@@ -192,6 +196,11 @@
     report.set(need.report ? mkt : null, need.report ? symbol : null);
   });
   $effect(() => () => report.dispose());
+  $effect(() => {
+    const on = activeSection === 'summary';
+    opinion.set(on ? mkt : null, on ? symbol : null);
+  });
+  $effect(() => () => opinion.dispose());
   $effect(() => () => values.dispose());
   const rep = $derived(report.data?.report ?? null);
 
@@ -871,6 +880,7 @@
           <!-- 탭마다 그 절 하나만(2026-10-19 정민님) — 절은 탭이 열릴 때 그 본문을 받는다. -->
           {#if activeSection === 'summary'}
           <LazySection id="summary" {onneed} meta={refreshMark('summary')}>
+            <EntryOpinion tracker={opinion} />
             <ReportStatus tracker={report} />
             {#if rep}
               <ReportCover report={rep} market={mkt} liveTables={LIVE_TABLES.cover ?? []} />

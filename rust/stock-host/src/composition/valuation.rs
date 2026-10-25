@@ -1128,13 +1128,6 @@ pub struct DisplayPublisher {
     /// ([`floor_identity`](super::runner_facts::floor_identity)): the set is
     /// written again only when it changes.
     floors_shown: Option<Vec<super::runner_facts::FloorIdentity>>,
-    /// FLOW-1018 §1-3 (T1.3b): the lists as last published — what the moves and each row's
-    /// `since_ns` are counted from; `None` until the first pass reads the published rows back.
-    lists_shown: Option<BTreeMap<String, super::candidate_lists::Shown>>,
-    /// The rows last published, their publication instant left out: the lists are written
-    /// again only when a row or a move changes.
-    lists_rows: Option<Vec<stock_strategy::runner_facts::RunnerCandidateListDoc>>,
-    listed_at: Option<i64>,
     faults: BTreeMap<&'static str, String>,
     /// When the pass under way began ([`DisplayPublisher::timed`]).
     pass_started: Option<std::time::Instant>,
@@ -1156,9 +1149,6 @@ impl DisplayPublisher {
             zones_shown: None,
             confluences_shown: None,
             floors_shown: None,
-            lists_shown: None,
-            lists_rows: None,
-            listed_at: None,
             faults: BTreeMap::new(),
             pass_started: None,
         }
@@ -1319,19 +1309,8 @@ impl DisplayPublisher {
             self.timed("facts", &mut log);
             pump_between(&mut between, host, &mut now, &mut log);
         }
-        if self.facts
-            && due(
-                now,
-                self.listed_at,
-                super::candidate_lists::LISTS_INTERVAL_NS,
-            )
-        {
-            self.listed_at = Some(now.monotonic_ns);
-            self.pass_started = Some(std::time::Instant::now());
-            self.publish_lists(runner, host, now.unix_ns, &mut log);
-            self.timed("lists", &mut log);
-            pump_between(&mut between, host, &mut now, &mut log);
-        }
+        // The watch and candidate lists are no longer published (`runner_candidate_lists` went in
+        // runtime generation 29, FIX-1025 B7): the desk reads the candidates' own rows.
         log
     }
 
@@ -1421,58 +1400,6 @@ impl DisplayPublisher {
             if ms >= SLOW_PASS_MS {
                 log.push(json!({"event": "DISPLAY_PASS_SLOW", "pass": pass, "ms": ms}).to_string());
             }
-        }
-    }
-
-    /// FLOW-1018 §1-3 (T1.3b): the runner's watch and candidate lists, published when a row or a
-    /// move changed — the first pass starts from the rows last published (display continuity).
-    fn publish_lists(
-        &mut self,
-        runner: &mut super::runner::Runner,
-        host: &mut crate::service::HostService,
-        now_ns: i64,
-        log: &mut Vec<String>,
-    ) {
-        let shown = match &self.lists_shown {
-            Some(shown) => shown.clone(),
-            None => match host.published_candidate_lists() {
-                Ok(docs) => super::candidate_lists::shown_of(&docs),
-                Err(error) => {
-                    self.settle("lists", Err(error), log);
-                    return;
-                }
-            },
-        };
-        let pass = runner.candidate_lists(now_ns);
-        let (docs, events, kept) = super::candidate_lists::publish_step(&shown, &pass, now_ns);
-        let rows: Vec<_> = docs
-            .iter()
-            .cloned()
-            .map(|mut doc| {
-                doc.published_at_ns = 0;
-                doc
-            })
-            .collect();
-        if events.is_empty() && self.lists_rows.as_ref() == Some(&rows) {
-            self.lists_shown = Some(kept);
-            return;
-        }
-        let outcome = host.publish_candidate_lists(&docs, &events).map(|()| {
-            Some(
-                json!({
-                    "event": "RUNNER_CANDIDATE_LISTS_PUBLISHED",
-                    "watch": docs.iter().filter(|doc| doc.list == "WATCH").count(),
-                    "candidate": docs.iter().filter(|doc| doc.list == "CANDIDATE").count(),
-                    "moves": events.len(),
-                })
-                .to_string(),
-            )
-        });
-        if self.settle("lists", outcome, log) {
-            self.lists_shown = Some(kept);
-            self.lists_rows = Some(rows);
-        } else {
-            self.lists_shown = Some(shown);
         }
     }
 

@@ -71,7 +71,7 @@ if ($head -ne $commit) { Refuse "the repository HEAD is $head, not the requested
 $steps = @()
 if ($req.PSObject.Properties.Name -contains 'steps' -and $req.steps) {
     $steps = @(([string]$req.steps) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    foreach ($s in $steps) { if ($s -cnotmatch '^[a-p]$') { Refuse "step '$s' is not one letter a-p" } }
+    foreach ($s in $steps) { if ($s -cnotmatch '^[a-pv]$') { Refuse "step '$s' is not one letter a-p or v" } }
     $status.steps = ($steps -join ',')
 }
 $timeout = 2400000

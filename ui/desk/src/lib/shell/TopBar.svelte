@@ -10,6 +10,7 @@
    * T4 칸은 폭을 고정해, 데이터가 도착해도 옆 칸이 밀리지 않는다(§4.6 레이아웃 이동 0).
    */
   import { demandTopics, desk } from '../data/client.svelte';
+  import { readName } from '../data/served';
   import { describeError } from '../data/protocol';
   import { kstStamp } from '../format';
   import { now } from '../now.svelte';
@@ -34,7 +35,6 @@
     if (!data) return safety.kind === 'error' ? `안전 조회 실패 — ${describeError(safety.error)}` : null;
     const cap = say('capability', data.order_capability, `값 없음(${reasonText(data.blank_reason)})`);
     const reason = data.order_capability_reason ? ` — ${say('capability', data.order_capability_reason)}` : '';
-    const env = data.env ?? `값 없음(${reasonText(data.blank_reason)})`;
     // 러너 배포가 있으면 모드는 러너 heartbeat 의 실행 모드다(legacy export 값이 아니다 — 세대 10).
     const source = data.mode_source === 'RUST_RUNTIME' ? ' · 모드 = 러너 heartbeat' : '';
     const why = data.mode_blank_reason ?? data.blank_reason;
@@ -44,7 +44,7 @@
     const stopped = r && (r.alive === false || r.lifecycle_state === 'STOPPED') && r.supervisor_observed_at ? ` · 러너 정지 기록 ${kstStamp(r.supervisor_observed_at, now.minute)}` : '';
     // 러너 가동 여부가 null 이면(정지 기록도 아님) 그 사유 — 배지가 lifecycle 말이나 '기록 없음'만 보일 때.
     const runnerBlank = data.mode === null && r?.alive !== true && r?.alive !== false && r?.lifecycle_state !== 'STOPPED' ? ` · 러너 가동 여부 값 없음: ${reasonText(r?.blank_reason ?? data.blank_reason)}` : '';
-    return `주문 능력 ${cap}${reason} · env ${env} (${orderCapabilityNote(data).source})${source}${stopped}${blank}${runnerBlank} · 누르면 운용 상태`;
+    return `주문 능력 ${cap}${reason} (${orderCapabilityNote(data).source})${source}${stopped}${blank}${runnerBlank} · 누르면 운용 상태`;
   });
 
   /** 모드 배지의 접근 이름 — 받기 전에는 "불러오는 중", 조회 실패면 실패, 받은 뒤 null 이면 "미상". */
@@ -153,7 +153,7 @@
 
   <div class="t4">
     {#if desk.staleReads.length}
-      <span class="stale-reads" use:tip={desk.staleReads.map((r) => `${r.path.replace(/^\/api\/v1\/runtime\//, '')} — ${r.line}`).join(String.fromCharCode(10))}>
+      <span class="stale-reads" use:tip={desk.staleReads.map((r) => `${readName(r.path)} — ${r.line}`).join(String.fromCharCode(10))}>
         오래된 값 {desk.staleReads.length}
       </span>
     {/if}

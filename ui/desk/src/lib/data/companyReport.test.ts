@@ -507,13 +507,13 @@ describe('ui.company_report.v1 — 리포트 없는 상태', () => {
     expect(reportBlocker(d)).toBeNull();
     expect(activeRequest(d)).toBeNull();
     expect(failedRequest(d)).toBeNull();
-    expect(d.budget).toMatchObject({ cap_usd: 10, spent_usd: 1.23, remaining_usd: 8.77, calls_today: 3, status: 'OK' });
+    expect(d.budget).toMatchObject({ monthly_cap_usd: 200, request_cap_usd: 10, spent_usd: 1.23, remaining_usd: 198.77, calls_month: 3, status: 'OK' });
   });
 
   it('작성기가 한 번도 돌지 않음 — 상한·남은 예산·모델은 null 그대로(0 아님), 막는 까닭 = 작성기 + [다시 확인]', () => {
     const d = parseCompanyReport(envOf(neverRanFixture)).data;
     expect(d.engine).toMatchObject({ status: 'UNKNOWN_YET', model: null, checked_at: null, cause: { code: 'REPORT_WORKER_NEVER_RAN' } });
-    expect(d.budget.cap_usd).toBeNull();
+    expect(d.budget.monthly_cap_usd).toBeNull();
     expect(d.budget.remaining_usd).toBeNull();
     expect(d.budget.price_revision).toBeNull();
     expect(d.worker).toMatchObject({ silent: true, checked_at: null, rss_mb: null });
@@ -557,10 +557,10 @@ describe('ui.company_report.v1 — 리포트 없는 상태', () => {
     b = reportBlocker(parseCompanyReport(env).data)!;
     expect(b.reason).toEqual({ code: 'REPORT_ENGINE_AUTH_FAILED', detail: '키가 거부됨 (sk-ant-api03)' });
     env.data.engine = { status: 'CONFIGURED', model: 'claude-sonnet-5-5', checked_at: null, cause: null };
-    env.data.budget = { ...env.data.budget, spent_usd: 10.2, remaining_usd: 0, status: 'EXHAUSTED' };
+    env.data.budget = { ...env.data.budget, spent_usd: 200.2, remaining_usd: 0, status: 'EXHAUSTED' };
     b = reportBlocker(parseCompanyReport(env).data)!;
     expect(b.action).toBeNull();
-    expect(causeView(b.reason).text).toBe('오늘 예산이 모자람');
+    expect(causeView(b.reason).text).toBe('AI 예산 한도에 닿음');
   });
 });
 

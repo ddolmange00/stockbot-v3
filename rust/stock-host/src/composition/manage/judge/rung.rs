@@ -154,9 +154,11 @@ impl RungCtx<'_> {
         Ok(mark)
     }
 
-    /// The limit of the rung's own working order, when the lot holds it: the entry's
-    /// (`EntryOrder::limit_price`). A plan rung's sent limit is not kept on the lot (`AddRequested`
-    /// carries none; a main's is its chase limit over the rung's trigger `E`): not known here.
+    /// The limit of the rung's own order, once one was sent: the entry's
+    /// (`EntryOrder::limit_price`); a plan rung's is its trigger price — the one price the reducer
+    /// orders a taken rung at (`AddRequested` → the `BUY` at `rung.trigger_price()`), a main's
+    /// being its chase limit over `E` (`plan.rs`, the starter plan's main rung). A rung with no
+    /// order sent has none (FIX-1025 D7: read from the reducer's ledger, never a second copy).
     fn order_limit(&self) -> Cell<Price> {
         match self.rung {
             RungRef::Entry => self
@@ -165,7 +167,11 @@ impl RungCtx<'_> {
                 .entry()
                 .map(|entry| entry.limit_price())
                 .ok_or_else(|| input_missing("rung")),
-            RungRef::Plan(_) => Err(input_missing("rung")),
+            RungRef::Plan(_) => self
+                .plan_rung()
+                .filter(|rung| rung.order().is_some())
+                .map(LadderRung::trigger_price)
+                .ok_or_else(|| input_missing("rung")),
         }
     }
 
@@ -494,6 +500,15 @@ impl Family for RungCtx<'_> {
                 }))
             }),
             "rung_rearmable" => truth(|c, _| c.rearmable()),
+            // FIX-1025 C4 (D5): the leg within one entry ATR under the print — the reserve's reach
+            // (`leg_in_reserve_reach`); no entry ATR, no reach rule.
+            "leg_within_reserve_atr" => truth(|c, row| {
+                Ok(super::super::leg_in_reserve_reach(
+                    c.trigger()?,
+                    c.mark(row)?,
+                    c.lot.memory.atr_at_entry,
+                ))
+            }),
             // ladder_step's leg after the under-stop and gap write-offs: the plan's first planned
             // leg over the stop that the print did not trade through at or under the floor.
             "first_planned_leg" => truth(|c, row| {

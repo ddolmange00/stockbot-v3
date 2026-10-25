@@ -78,7 +78,8 @@ EV_MARKET_FEATURE = "market_feature"
 EV_INSTRUMENT_FEATURE_SET = "instrument_feature_set"
 #: ``events/market=<M>/source=<src>`` 의 현재 세대가 창 안에 커밋됐다(사건형). keys = (src,).
 EV_EVENTS_COMMIT = "events_commit"
-#: Rust 러너 ``runtime.sqlite`` ``candidate_record`` 에 그 세션(시장 날짜)에 생긴 그 시장 후보가 있다. keys = ().
+#: Rust 러너 ``runtime.sqlite``(세대 29) 그날 기록 ``candidate_day``·``candidate_day_names`` 에 그 세션(시장 날짜)의
+#: 그 시장 후보(A·B 행 또는 C·D 이름)가 있다. keys = ().
 EV_RUNNER_CANDIDATES = "runner_candidates"
 EVIDENCE_KINDS: frozenset[str] = frozenset({
     EV_BARS_COVERAGE, EV_BARS_CROSS_SECTION, EV_BARS_DAY_PARTITION, EV_MARKET_FEATURE,
@@ -242,9 +243,9 @@ _KR: tuple[DataAxis, ...] = (
     ),
     DataAxis(
         "scenario.kr_runner_discovery", STAGE_SCENARIO, _RUNNER, _RUNNER_TASK,
-        ("rust/stock-host/src/surface_http/runtime/review.rs", "stockbot.analysis.session_brief_inputs:read_runner"),
+        ("stockbot.analysis.session_brief_inputs:read_runner",),
         FRESH_SESSION, SOURCE_RUNNER, "KR", Evidence(EV_RUNNER_CANDIDATES),
-        note="러너가 그 세션에 새로 발견한 후보(없는 날이 정상일 수도 있다 — 연속 결손이 신호)",
+        note="러너가 그 세션에 기록한 후보(A·B 행·C·D 이름 — 없는 날이 정상일 수도 있다, 연속 결손이 신호)",
     ),
 )
 
@@ -295,9 +296,9 @@ _US: tuple[DataAxis, ...] = (
     ),
     DataAxis(
         "scenario.us_runner_discovery", STAGE_SCENARIO, _RUNNER, _RUNNER_TASK,
-        ("rust/stock-host/src/surface_http/runtime/review.rs", "stockbot.analysis.session_brief_inputs:read_runner"),
+        ("stockbot.analysis.session_brief_inputs:read_runner",),
         FRESH_SESSION, SOURCE_RUNNER, "US", Evidence(EV_RUNNER_CANDIDATES),
-        note="러너가 그 세션에 새로 발견한 후보(없는 날이 정상일 수도 있다 — 연속 결손이 신호)",
+        note="러너가 그 세션에 기록한 후보(A·B 행·C·D 이름 — 없는 날이 정상일 수도 있다, 연속 결손이 신호)",
     ),
 )
 

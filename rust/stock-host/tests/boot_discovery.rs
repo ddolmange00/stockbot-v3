@@ -14,13 +14,17 @@
 //! derived from them, the discovery planner. One instrument's 260 daily bars
 //! — `gen_breakout_parity.py` `momentum_base`, a 52-week breakout on its last
 //! bar, Wednesday 2026-09-23 — are the boot's backfill, and the last three of
-//! them arrive as the daily feed's facts that evening.
+//! them are the daily feed's facts, each received at 16:05 of its day. A boot
+//! applies every fact due by its instant before its first tick
+//! (`Runner::seed_today`; runtime generation 29 keeps no journal), so the
+//! runner boots at 16:00, after the close and before the breakout day's fact.
 //!
 //! Pinned:
 //!
-//! * the uninterrupted runner discovers the breakout at the tick the daily
-//!   facts arrive — the breakout derived once is served at once — and a
-//!   restart holds the same candidate, discovering nothing again;
+//! * the uninterrupted runner discovers the breakout at the tick the breakout
+//!   day's fact arrives — the breakout derived once is served at once — and a
+//!   restart, which applies the day's facts again before its first tick, holds
+//!   the same candidate, discovering nothing again;
 //! * a runner that discovered nothing that evening (booted without the
 //!   planner) discovers it at the first tick after a restart, from the views
 //!   its boot drained, with no fact arriving; the candidate is `OBSERVING`
@@ -518,7 +522,7 @@ struct Rig {
 impl Rig {
     fn new(series: Vec<Row>) -> Rig {
         let dir = Temp::new();
-        let start = evening(19, 0, 0);
+        let start = evening(15, 0, 0);
         sqlite::open_with_wal_at(
             &dir.0.join(packages::RUNTIME_DATABASE),
             WriterId::StockRuntime,
@@ -674,12 +678,11 @@ fn detected_at() -> i64 {
 fn a_restarted_runner_holds_the_candidate_the_uninterrupted_one_discovered() {
     let run = |restart: bool| {
         let mut rig = Rig::new(momentum_base());
-        rig.boot(evening(19, 30, 0), planner());
+        rig.boot(evening(16, 0, 0), planner());
         let arrival = rig.tick(evening(20, 0, 0));
         assert_eq!(
-            arrival.inputs,
-            FED + 1,
-            "the evening's daily facts and the session close"
+            arrival.inputs, 1,
+            "the breakout day's fact: the two before it and the session close were due at the boot"
         );
         let discovered = rig.candidates();
         assert_eq!(discovered.len(), 1, "{discovered:?}");
@@ -720,8 +723,8 @@ fn a_restarted_runner_holds_the_candidate_the_uninterrupted_one_discovered() {
 #[test]
 fn a_boot_decides_on_the_live_breakout_its_history_holds() {
     let mut rig = Rig::new(momentum_base());
-    rig.boot(evening(19, 30, 0), nothing());
-    assert_eq!(rig.tick(evening(20, 0, 0)).inputs, FED + 1);
+    rig.boot(evening(16, 0, 0), nothing());
+    assert_eq!(rig.tick(evening(20, 0, 0)).inputs, 1);
     assert!(rig.candidates().is_empty());
     assert!(rig.demand(evening(20, 0, 0)).is_empty());
 
@@ -766,8 +769,8 @@ fn a_boot_decides_on_the_live_breakout_its_history_holds() {
 #[test]
 fn a_boot_without_a_live_detection_discovers_nothing() {
     let mut rig = Rig::new(no_breakout());
-    rig.boot(evening(19, 30, 0), nothing());
-    assert_eq!(rig.tick(evening(20, 0, 0)).inputs, FED + 1);
+    rig.boot(evening(16, 0, 0), nothing());
+    assert_eq!(rig.tick(evening(20, 0, 0)).inputs, 1);
     rig.boot(evening(20, 10, 0), planner());
     let first = rig.tick(evening(20, 10, 5));
     assert_eq!(first.boot_views, 1);

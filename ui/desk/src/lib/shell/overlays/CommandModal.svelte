@@ -84,16 +84,15 @@
   {#if step === 1}
     <dl class="kv">
       <div><dt>무엇을</dt><dd><strong>{say('humanCommand', kind)}</strong><span class="effect">{COMMAND_EFFECT[kind] ?? ''}</span></dd></div>
-      <div><dt>대상</dt><dd>{#if opened.target}<span class="mono">{opened.target.kind}:{opened.target.id}</span> · {SCOPE_WORD[scope]}{:else}대상 없음{/if}</dd></div>
+      <div><dt>대상</dt><dd>{#if opened.target}{SCOPE_WORD[scope]}{:else}대상 없음{/if}</dd></div>
       <div>
-        <dt>현재 revision</dt>
+        <dt>현재 판 번호</dt>
         <dd>
-          <span class="mono">{opened.revision ?? '—'}</span>
-          {#if opened.revision === null && protective}<span class="warn"> · 값 없음({reasonText(liveScope?.revision_blank_reason)}) — 보호 명령이라 0 을 싣고 보낸다: 원장이 실제 revision 과의 차이를 기록</span>{/if}
+          <span class="tnum">{opened.revision ?? '—'}</span>
+          {#if opened.revision === null && protective}<span class="warn"> · 값 없음({reasonText(liveScope?.revision_blank_reason)}) — 보호 명령이라 0 을 싣고 보낸다: 원장이 실제 판 번호와의 차이를 기록</span>{/if}
           {#if liveScope && liveScope.revision !== opened.revision}<span class="warn"> · 연 뒤 바뀜: 지금 {liveScope.revision ?? '—'} {protective ? '(보호 명령은 통과하고 원장에 기록)' : '(위험을 늘리는 명령은 거부됨 — 닫고 다시 열기)'}</span>{/if}
         </dd>
       </div>
-      <div><dt>명령 id</dt><dd class="mono">{commandId}</dd></div>
     </dl>
     <label class="reason">
       <span>사유 <em>(필수)</em></span>
@@ -104,21 +103,21 @@
     <section class="impact" aria-label="영향 요약">
       <p class="effect-big">{COMMAND_EFFECT[kind] ?? ''}</p>
       {#if liveRow?.notice}<p class="warn">{liveRow.notice}</p>{/if}
-      {#if liveRow?.risk_class === 'RISK_REDUCING'}<p class="dim">보호 명령 — 대상 revision 이 바뀌어도 통과하고 그 사실이 원장에 기록된다(IN-0037)</p>{/if}
-      {#if liveRow?.risk_class === 'RISK_INCREASING'}<p class="warn">위험을 늘리는 수동 해제 — 1단의 revision({opened.revision ?? '—'})이 지금과 같아야 보낸다(바뀌면 서버·원장이 거부) · 최신 상태 확인 · revision · 이 확인 · 승인 · OS 인증 사용자 다섯 증거가 원장에 남는다</p>{/if}
+      {#if liveRow?.risk_class === 'RISK_REDUCING'}<p class="dim">보호 명령 — 대상 판 번호가 바뀌어도 통과하고 그 사실이 원장에 기록된다</p>{/if}
+      {#if liveRow?.risk_class === 'RISK_INCREASING'}<p class="warn">위험을 늘리는 수동 해제 — 1단의 판 번호({opened.revision ?? '—'})가 지금과 같아야 보낸다(바뀌면 서버·원장이 거부) · 최신 상태 확인 · 판 번호 · 이 확인 · 승인 · OS 인증 사용자 다섯 증거가 원장에 남는다</p>{/if}
       <p class="dim">사유 — {reason.trim()}</p>
     </section>
     <SlideConfirm label={say('humanCommand', kind)} enabled={allowed || send.fired} server={send.server} onfire={fire} />
     {#if !send.fired && why}<p class="why">{why}</p>{/if}
     {#if send.refused}
-      <p class="why">보내지 않음(서버가 보내기 전에 거절) — <span class="mono">{send.refused.code}</span> {send.refused.message} (HTTP {send.refused.status})</p>
+      <p class="why">보내지 않음(서버가 보내기 전에 거절) — {send.refused.message}</p>
     {/if}
     {#if send.unknown === 'checking'}
-      <p class="why">결과 미확정 — 영수증 확인 중(명령 id <span class="mono">{commandId}</span>){#if send.lastError} · 마지막 오류 <span class="mono">{send.lastError.code}</span> {send.lastError.message}{/if}</p>
+      <p class="why">결과 미확정 — 영수증 확인 중{#if send.lastError} · 마지막 오류 {send.lastError.message}{/if}</p>
     {:else if send.unknown === 'unavailable'}
-      <p class="why">결과 미확정 — 영수증 확인 불가. 명령이 원장에 들어갔을 수 있다 · P-10 명령 기록에서 id <span class="mono">{commandId}</span> 로 확인{#if send.lastError} · 마지막 오류 <span class="mono">{send.lastError.code}</span> {send.lastError.message}{/if}</p>
+      <p class="why">결과 미확정 — 영수증 확인 불가. 명령이 원장에 들어갔을 수 있다 · 명령 기록에서 방금 보낸 명령을 확인{#if send.lastError} · 마지막 오류 {send.lastError.message}{/if}</p>
     {:else if send.unknown === 'absent'}
-      <p class="why">결과 미확정 — 기록 없음(표면 재기동 뒤일 수 있음): 서버의 사유 기록·원장 어디에도 id <span class="mono">{commandId}</span> 가 없다 · P-10 명령 기록에서 다시 확인</p>
+      <p class="why">결과 미확정 — 기록 없음(데스크 서버 재기동 뒤일 수 있음): 서버의 사유 기록·원장 어디에도 이 명령이 없다 · 명령 기록에서 다시 확인</p>
     {/if}
     {#if send.receipt}<CommandReceipt receipt={send.receipt} />{/if}
   {/if}
@@ -265,10 +264,6 @@
     overflow-wrap: anywhere;
   }
 
-  .mono {
-    font-family: var(--f-mono);
-    font-size: var(--fs-13);
-  }
 
   .actions {
     display: flex;

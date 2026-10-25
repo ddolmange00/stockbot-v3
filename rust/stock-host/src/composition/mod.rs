@@ -7,6 +7,7 @@ pub mod candidate_lists;
 pub mod candidate_tags;
 pub mod counterfactual;
 pub mod daily_values;
+mod day_book;
 pub mod derive;
 pub mod derive_acc;
 pub mod derive_basis;

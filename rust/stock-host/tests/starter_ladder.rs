@@ -57,9 +57,9 @@ use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote, TimeI
 use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
-    HoldReason, InstrumentGates, LadderOrigin, ManageBatch, ManageGates, ManageOutput,
-    ManageRuntime, Mark, PLAN_UNFUNDED, PlanFunding, QuoteState, StarterPlan, StopRaiseOutcome,
-    StopRaiseRequest, VI_RESUME_HOLD_NS, ViState, ViUnknown,
+    HoldReason, InstrumentGates, LEG_OUT_OF_RESERVE_REACH, LadderOrigin, ManageBatch, ManageGates,
+    ManageOutput, ManageRuntime, Mark, PLAN_UNFUNDED, PlanFunding, QuoteState, StarterPlan,
+    StopRaiseOutcome, StopRaiseRequest, VI_RESUME_HOLD_NS, ViState, ViUnknown,
 };
 use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{
@@ -69,14 +69,12 @@ use stock_host::composition::plan::{
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::execution::{
-    CrashPoint, ExecutionPlan, KillView, ObservationScope, ReconcileObservation, RunLink,
-    RunOpening, TickCommit,
+    CrashPoint, ExecutionPlan, KillView, ObservationScope, ReconcileObservation, TickCommit,
 };
 use stock_position::arbitration::{AccountId, AccountSnapshot};
 use stock_position::{FillId, OrderId, PositionPhase, Purpose, RungKind, RungStatus, Side};
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::event::EventId;
-use stock_runtime::replay::ReplayMode;
 use stock_runtime::tape::{DecisionStep, StepItem, StepKind, TapeLink};
 use stock_strategy::ir::{CompileContext, RuntimeState};
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry};
@@ -881,6 +879,11 @@ impl Lot {
                 order.state = OrderState::Cancelled;
             }
             OrderEvent::Unknown { .. } => order.state = OrderState::UnknownRecovery,
+            // Refused before any venue worked it: what was left of the order is cancelled.
+            OrderEvent::PreflightDenied { .. } | OrderEvent::Rejected { .. } => {
+                order.cancelled = order.qty - order.filled;
+                order.state = OrderState::Rejected;
+            }
             OrderEvent::Submitted { .. } => order.state = OrderState::Submitted,
             OrderEvent::Ack => order.state = OrderState::Ack,
             OrderEvent::ReconcileResolved {
@@ -1766,6 +1769,146 @@ fn invalidation_after_the_starter_exits_it() {
     assert_eq!(lot.state().phase(), PositionPhase::Exiting);
 }
 
+/// FIX-1025 D1 · D2 (TNL 10-23: the starter's invalidation exit refused `QUOTE_STALE` was never
+/// sold again): the want outlives a print while the sell works and the sell's refusal; a refusal
+/// of preflight's quote check waits for a book newer than it — an older book keeps the wait, a
+/// newer one ends it before the timer.
+#[test]
+fn a_refused_invalidation_exit_is_sold_again_on_the_next_fresh_book() {
+    let mut lot = Lot::starter_filled();
+    let batch = close_invalidated(&mut lot, kst(10, 30, 0));
+    let first = buy_or_sell(&batch).intents[0].intent_id().as_str().to_owned();
+    assert_eq!(buy_or_sell(&batch).intents[0].side(), Side::Sell);
+    let stale = |intent: &str| OrderEvent::PreflightDenied {
+        reason: format!(
+            r#"{{"reason":"QUOTE_STALE","detail":"quote 48719448900ns old for {intent}, tolerance 30000000000ns"}}"#
+        ),
+    };
+    let book_as_of = |lot: &mut Lot, as_of: i64| {
+        let book = PreflightQuote::new(
+            price(9_940),
+            price(9_950),
+            shares(1_000),
+            shares(1_000),
+            as_of,
+            Quality::Healthy,
+        )
+        .expect("quote");
+        lot.gates
+            .accounts
+            .get_mut(ACCOUNT)
+            .expect("account")
+            .instruments
+            .get_mut(INSTRUMENT)
+            .expect("instrument")
+            .book = Some(book);
+    };
+
+    // A print while the sell works decides nothing — and no longer drops the want.
+    let working = lot.mark(9_950, kst(10, 30, 5));
+    assert!(!plans_any(&working), "{:?}", working.outputs);
+
+    // Refused: the lot is open again; inside the first wait (1 s) nothing goes …
+    let refused = lot.fact(&first, stale(&first), kst(10, 30, 10));
+    lot.exec(vec![refused]);
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    let waiting = lot.mark(9_950, kst(10, 30, 10) + NS / 2);
+    assert!(!plans_any(&waiting), "{:?}", waiting.outputs);
+    // … past it the wanted exit is sold again on the print (D1).
+    let again = lot.mark(9_950, kst(10, 30, 12));
+    let second = buy_or_sell(&again).intents[0].intent_id().as_str().to_owned();
+    assert_eq!(buy_or_sell(&again).intents[0].side(), Side::Sell);
+    assert_eq!(buy_or_sell(&again).intents[0].qty(), shares(111));
+    assert_ne!(second, first);
+
+    // Refused again (a 2 s wait from 10:30:13): a book older than the refusal keeps the wait …
+    let refused = lot.fact(&second, stale(&second), kst(10, 30, 13));
+    lot.exec(vec![refused]);
+    book_as_of(&mut lot, kst(10, 30, 12) + NS / 2);
+    let older = lot.mark(9_950, kst(10, 30, 13) + NS / 2);
+    assert!(!plans_any(&older), "{:?}", older.outputs);
+    // … a book newer than it ends the wait before the timer (D2).
+    book_as_of(&mut lot, kst(10, 30, 13) + NS / 2);
+    let fresh = lot.mark(9_950, kst(10, 30, 13) + 6 * NS / 10);
+    assert_eq!(buy_or_sell(&fresh).intents[0].side(), Side::Sell);
+    assert_eq!(buy_or_sell(&fresh).intents[0].qty(), shares(111));
+}
+
+/// The scan closed the candidate invalidated at `at` (`ManageRuntime::on_candidate_closed`), the
+/// market seen then; the batch taken.
+fn close_invalidated(lot: &mut Lot, at: i64) -> ManageBatch {
+    lot.fresh(at);
+    let mut seq = lot.seq;
+    let batch = lot
+        .manage
+        .on_candidate_closed(
+            &candidate(),
+            true,
+            &[EventId::new("read_set:x").expect("evidence")],
+            Some(SessionState::Regular),
+            &lot.calendar,
+            &lot.gates,
+            &mut seq,
+            pit(at),
+        )
+        .expect("closed");
+    lot.seq = seq;
+    lot.take(batch)
+}
+
+/// FIX-1025 D3: a held lot states no tier; once its exit is wanted — working, and after the
+/// sell's refusal while it waits to go again — its claim states `PRIORITY_EXIT_PENDING`, which
+/// ranks it first among the held names and has the REST tape take its book every cycle.
+#[test]
+fn a_lot_that_wants_out_claims_its_book_first() {
+    use stock_host::composition::hot_set::demand;
+    use stock_stream::hot_demand::{DemandReason, PRIORITY_EXIT_PENDING};
+
+    let scan = stock_host::composition::scan::ScanRuntime::new(
+        &active(),
+        &stock_strategy::registry::capability::builtin(),
+    )
+    .expect("scan");
+    let tier = |lot: &Lot, at: i64| {
+        let (entries, _) = demand(
+            &scan,
+            &lot.manage,
+            &|_| Some(MarketId::Kr),
+            at,
+            &mut BTreeMap::new(),
+        );
+        entries
+            .iter()
+            .filter(|entry| entry.instrument_id == INSTRUMENT)
+            .map(|entry| (entry.reason, entry.priority))
+            .collect::<Vec<_>>()
+    };
+    let mut lot = Lot::starter_filled();
+    let at = kst(10, 30, 0);
+    assert_eq!(tier(&lot, at), [(DemandReason::OpenPosition, None)]);
+    let batch = close_invalidated(&mut lot, at);
+    let sell = buy_or_sell(&batch).intents[0].intent_id().as_str().to_owned();
+    assert_eq!(
+        tier(&lot, at),
+        [(DemandReason::OpenPosition, Some(PRIORITY_EXIT_PENDING))],
+        "the sell works"
+    );
+    let refused = lot.fact(
+        &sell,
+        OrderEvent::PreflightDenied {
+            reason: r#"{"reason":"QUOTE_STALE","detail":"stale"}"#.to_owned(),
+        },
+        kst(10, 30, 10),
+    );
+    lot.exec(vec![refused]);
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    assert_eq!(
+        tier(&lot, kst(10, 30, 10)),
+        [(DemandReason::OpenPosition, Some(PRIORITY_EXIT_PENDING))],
+        "refused, the exit still wanted"
+    );
+}
+
 /// A partial leg fill, its cancel and a lost answer: nothing is released
 /// early and nothing new goes out. The lot holds the starter's shares, so the
 /// leg goes unknown and the lot stays open (SB-50): its sells still go, every
@@ -2151,23 +2294,14 @@ fn reconciled(world: &mut world::World) {
     world.pump();
 }
 
+/// Commits one runner tick of `plans` and `allocations`. No decision tape is kept (runtime
+/// generation 29): a plan is admitted by its intent and its idempotency key alone.
 fn commit(
     world: &mut world::World,
-    run: &str,
-    open_run: bool,
-    links: Vec<TapeLink>,
     plans: Vec<ExecutionPlan>,
     allocations: Vec<stock_host::execution::AllocationCommit>,
     issued_seq: u64,
 ) -> stock_host::execution::TickReceipt {
-    let mut links: Vec<RunLink> = links
-        .into_iter()
-        .map(|link| RunLink {
-            run_id: run.to_owned(),
-            link,
-        })
-        .collect();
-    links.sort_by(|a, b| a.link.item.ordering().cmp(b.link.item.ordering()));
     let tick_seq = world
         .runtime()
         .runner_state()
@@ -2177,17 +2311,6 @@ fn commit(
     let commit = TickCommit {
         tick_seq,
         issued_seq,
-        runs: if open_run {
-            vec![RunOpening {
-                run_id: run.to_owned(),
-                account_id: world::ACCOUNT_KR.to_owned(),
-                replay_mode: ReplayMode::Shadow,
-                release_identity: "release-test".to_owned(),
-            }]
-        } else {
-            Vec::new()
-        },
-        links,
         allocations,
         plans,
         ..TickCommit::default()
@@ -2239,9 +2362,6 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
     assert_eq!(grant.plan.fee_budget, money(139));
     let receipt = commit(
         &mut world,
-        "run-starter-1",
-        true,
-        batch.links.clone(),
         vec![grant.plan.clone()],
         batch.allocation.clone().into_iter().collect(),
         seq,
@@ -2355,17 +2475,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
     // The 30 % cap (정민님 2026-10-13): 41 shares, fee ⌈41 × 10,500 × 0.015 %⌉ + 40 = 105.
     assert_eq!(plan.intents[0].qty(), shares(41));
     assert_eq!(plan.fee_budget, money(105));
-    let mut links = trigger.links.clone();
-    links.extend(batch.links.clone());
-    let receipt = commit(
-        &mut world,
-        "run-starter-1",
-        false,
-        links,
-        vec![plan.clone()],
-        Vec::new(),
-        cursor,
-    );
+    let receipt = commit(&mut world, vec![plan.clone()], Vec::new(), cursor);
     assert_eq!(
         receipt.admitted,
         vec![plan.intents[0].intent_id().as_str().to_owned()]
@@ -3177,6 +3287,70 @@ fn the_reservation_survives_a_restart() {
     }
 }
 
+/// FIX-1025 C5 follow-up (lead 2026-10-25 — 정민님: legs sit at real supports and stand for the
+/// scenario's life): the reservation funds the older lot's planned legs before a new lot's. A new
+/// entry whose plan the cash cannot hold beside them takes what is left and is the one unfunded;
+/// newest first it would have starved the older lot's legs.
+#[test]
+fn a_new_lot_never_unfunds_an_older_lots_legs() {
+    let mut lot = Lot::starter_filled();
+    // A second entry of the setup, decided at 10:30 and not yet filled: the new lot.
+    let mut second = Starter::new();
+    second.at = kst(10, 30, 0);
+    second.market.instruments = BTreeMap::from([(INSTRUMENT.to_owned(), facts(second.at))]);
+    let (plan, draft, starter_plan) = second.granted();
+    let opened = lot
+        .manage
+        .open_entry(
+            &EntryOpening {
+                plan: &plan,
+                draft: &draft,
+                atr: Some(Fixed::new(400, 0).expect("atr")),
+                starter: Some(&starter_plan),
+                playbook: None,
+                take_profit: None,
+                ticket: None,
+                stop: None,
+            },
+            &lot.calendar,
+            &mut lot.seq,
+            pit(second.at),
+        )
+        .expect("the new lot opens");
+    lot.take(opened);
+    let new_lot = format!("{ACCOUNT}:{}", starter_lot_id(&candidate(), second.at));
+
+    let plenty = lot.manage.plan_funding(ACCOUNT, 1_000_000_000);
+    let order: Vec<&str> = plenty
+        .lots
+        .iter()
+        .map(|line| line.position_id.as_str())
+        .collect();
+    assert_eq!(
+        order,
+        [lot.position_id.as_str(), new_lot.as_str()],
+        "oldest first: the filled lot, then the new one"
+    );
+    let (older, newer) = (plenty.lots[0].claim, plenty.lots[1].claim);
+    assert!(older > 0 && newer > 0, "{plenty:?}");
+
+    // The cash holds one plan, not both: the older lot keeps its legs.
+    let short = lot.manage.plan_funding(ACCOUNT, older + newer - 1);
+    assert_eq!(short.lots[0].position_id, lot.position_id);
+    assert!(short.lots[0].funded, "{short:?}");
+    assert_eq!(short.lots[0].why, None);
+    assert_eq!(short.lots[1].position_id, new_lot);
+    assert!(!short.lots[1].funded);
+    assert_eq!(short.lots[1].why, Some(PLAN_UNFUNDED));
+    assert_eq!(short.reserved, older);
+    assert_eq!(short.unfunded, newer);
+    assert_eq!(
+        short.available(),
+        newer - 1,
+        "the new lot takes what is left"
+    );
+}
+
 /// An unfunded lot's leg is held `CASH_SHORT` (`LOT_PLAN_UNFUNDED`) however much free cash the
 /// account shows — nothing sold to fund it — and its protective exit still goes; a funded lot's
 /// leg rests on its own claim with no other free cash than its fee.
@@ -3213,14 +3387,99 @@ fn an_unfunded_lots_leg_is_held_and_a_funded_one_rests_on_its_own_claim() {
     assert_eq!(plan.intents[0].limit(), Some(price(9_850)));
     assert_eq!(lot.rung("leg2"), RungStatus::Working);
 
-    // Funded, but the fee is not there: the claim pays the shares, never more.
+    // Funded, but the fee is not there: the claim pays the shares, never more — FIX-1025 C5 (D6,
+    // 정민님 O3 "돈이 모자라면 살 수 있는 만큼"): the leg goes for the whole shares its claim of
+    // 111 × 9,850 = 1,093,350 pays with their fee — 110 (1,083,500 + fee ⌈162.525⌉ + 109 = 1,083,772;
+    // 111 would need 1,093,350 + 275) — noted `ladder_leg_cash_short`, as a ladder profile's did.
     let mut lot = Lot::starter_filled();
     reserve(&mut lot, PLAN_CLAIM);
     let short = lot.mark(9_948, kst(10, 6, 0));
-    assert!(
-        holds(&short).contains(&(Cause::LadderLeg, HoldReason::CashShort)),
-        "{:?}",
-        short.outputs
+    let plan = buy(&short);
+    assert_eq!(plan.intents[0].qty(), shares(110));
+    assert_eq!(plan.intents[0].limit(), Some(price(9_850)));
+    let read = add_read(&short);
+    assert_eq!(read["ladder_leg_cash_short"], 1);
+    assert_eq!(read["ladder_leg_planned_qty"], 111);
+}
+
+/// FIX-1025 C4 (D5, 정민님 O3 10-25): a leg more than one entry ATR (400) under the lot's last
+/// print holds no cash and is not placed — the reservation leaves it out (`waiting`,
+/// `LOT_LEG_OUT_OF_RESERVE_REACH`, the reach floor = print − ATR) — and rests once a print comes
+/// within one ATR of it. The setup lot (no main entry): legs 9,850 × 111 and 9,750 × 111.
+///
+/// ```text
+/// print 10,300  floor 9,900   leg2 9,850 and leg3 9,750 out of reach: reserved 0, waiting 2,175,600
+/// print 10,200  floor 9,800   leg2 in reach: l11 rests it (LIMIT 9,850 × 111), leg3 still waiting
+/// ```
+#[test]
+fn a_leg_out_of_one_atr_holds_no_cash_and_rests_once_the_price_comes_to_it() {
+    let mut lot = Lot::open_setup();
+    let starter = lot.starter.clone();
+    let at = kst(10, 0, 1);
+    lot.ack(&starter, at);
+    lot.fill(&starter, "f-starter", 111, 10_000, at);
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .ledger_qty
+        .insert(lot.lot_id.clone(), shares(111));
+    let cash = 50_000_000;
+
+    let far = lot.mark(10_300, kst(10, 5, 0));
+    assert!(!plans_any(&far), "{:?}", far.outputs);
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    let funding = reserve(&mut lot, cash);
+    assert_eq!(funding.reserved, 0, "nothing in reach: no cash held");
+    let line = &funding.lots[0];
+    assert_eq!(line.waiting, 111 * 9_850 + 111 * 9_750);
+    assert_eq!(line.reach_floor, Some(9_900));
+    assert!(line.funded);
+    assert_eq!(line.why, Some(LEG_OUT_OF_RESERVE_REACH));
+    // FIX-1025 H5: the position's ladder row says so — each planned leg 대기(1 ATR 밖), the floor.
+    {
+        let managed = lot.manage.lot(&lot.position_id).expect("lot");
+        let rows = managed
+            .judge_view(&lot.manage.table_hashes(), None, None, kst(10, 5, 1))
+            .expect("rows");
+        let ladder = rows
+            .iter()
+            .find(|row| row.machine == "ladder")
+            .expect("the ladder row");
+        assert_eq!(ladder.state_args["reserve_reach_floor"], 9_900);
+        let planned: Vec<(String, String)> = ladder.state_args["rungs"]
+            .as_array()
+            .expect("rungs")
+            .iter()
+            .filter(|rung| rung["state"] == "Planned")
+            .map(|rung| {
+                (
+                    rung["id"].as_str().expect("id").to_owned(),
+                    rung["reserve_reach"].as_str().expect("reach").to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            planned,
+            [
+                ("leg2".to_owned(), "OUT_OF_REACH".to_owned()),
+                ("leg3".to_owned(), "OUT_OF_REACH".to_owned())
+            ]
+        );
+    }
+
+    let near = lot.mark(10_200, kst(10, 6, 0));
+    let plan = buy(&near);
+    assert_eq!(plan.intents[0].qty(), shares(111));
+    assert_eq!(plan.intents[0].limit(), Some(price(9_850)));
+    assert_eq!(lot.rung("leg2"), RungStatus::Working);
+    assert_eq!(lot.rung("leg3"), RungStatus::Planned);
+    let funding = lot.manage.plan_funding(ACCOUNT, cash);
+    assert_eq!(funding.lots[0].reach_floor, Some(9_800));
+    assert_eq!(
+        (funding.reserved, funding.lots[0].waiting),
+        (0, 111 * 9_750),
+        "leg2 is an order now (its cash the broker's), leg3 still out of reach"
     );
 }
 
