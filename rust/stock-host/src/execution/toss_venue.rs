@@ -330,8 +330,8 @@ pub const LIVE_ROWS_GAP_OPEN: &str = "LIVE_ROWS_GAP_OPEN";
 pub const LIVE_CASH_UNPUBLISHED: &str = "LIVE_CASH_UNPUBLISHED";
 /// M2: new risk is refused while the account's answer cannot be stated ([`FAULT_ACCOUNT`]).
 pub const LIVE_ACCOUNT_UNSTATABLE: &str = "LIVE_ACCOUNT_UNSTATABLE";
-/// M2: new risk is refused once a `BUY` whose notional cannot be stated closed the day's
-/// tally ([`FAULT_NEW_RISK_TALLY`]).
+/// M2: new risk is refused for the rest of the KST trade date once a `BUY` sent that day whose
+/// notional cannot be stated closed its tally ([`FAULT_NEW_RISK_TALLY`] shows it).
 pub const LIVE_NEW_RISK_TALLY_CLOSED: &str = "LIVE_NEW_RISK_TALLY_CLOSED";
 
 // ───────────────────────────────────────────────────────────── vocabulary
@@ -792,6 +792,43 @@ pub struct TossHolding {
     pub quantity: TossDec,
 }
 
+/// One refresh round's evaluation terms of the whole Toss account (M3), as received.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TossEvaluation {
+    /// KRW `cashBuyingPower`.
+    pub cash_krw: TossDec,
+    /// USD `cashBuyingPower`.
+    pub cash_usd: TossDec,
+    /// The KRW holdings' market value.
+    pub held_krw: TossDec,
+    /// The USD holdings' market value.
+    pub held_usd: TossDec,
+}
+
+impl TossEvaluation {
+    /// The terms as `live_caps` takes them, received at `at_ns`: the KRW terms each floored to
+    /// whole won, the USD terms exact at the finer of their scales; `None` for a figure out of
+    /// range.
+    pub fn caps_terms(&self, at_ns: i64) -> Option<live_caps::Evaluation> {
+        let won = |value: TossDec| {
+            value
+                .floor_fixed(live_caps::KRW_SCALE)
+                .map(|fixed| i128::from(fixed.raw()))
+        };
+        let usd_scale = self.cash_usd.scale.max(self.held_usd.scale);
+        let usd = self
+            .cash_usd
+            .units_at(usd_scale)?
+            .checked_add(self.held_usd.units_at(usd_scale)?)?;
+        Some(live_caps::Evaluation {
+            krw_raw: won(self.cash_krw)?.checked_add(won(self.held_krw)?)?,
+            usd_units: usd,
+            usd_scale,
+            as_of_ns: at_ns,
+        })
+    }
+}
+
 /// The newest account answers the I/O holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TossAccountCache {
@@ -799,11 +836,14 @@ pub struct TossAccountCache {
     pub buying_power: Option<Stamped<TossDec>>,
     /// The holdings, when answered.
     pub holdings: Option<Stamped<Vec<TossHolding>>>,
-    /// The holdings' market value in the account's currency (`HoldingsOverview`
-    /// `marketValue.amount.krw` / `.usd` of the same answer — 0 when it holds
-    /// none in that currency), when answered: with the buying power, the broker
-    /// evaluation a share cap is taken of (`live_caps::CapBasis`).
-    pub holdings_value: Option<Stamped<TossDec>>,
+    /// The whole Toss account's evaluation terms of one refresh round (M3): both currencies'
+    /// `cashBuyingPower` and the holdings' market value per currency (`HoldingsOverview`
+    /// `marketValue.amount.krw` / `.usd` — 0 when it holds none in that currency) — the base a
+    /// share cap is taken of (`live_caps::krw_base`). `None` until one round answered all three.
+    pub evaluation: Option<Stamped<TossEvaluation>>,
+    /// Toss's USD/KRW (`GET /api/v1/exchange-rate?baseCurrency=USD&quoteCurrency=KRW`,
+    /// `midRate`), when answered (M3).
+    pub usd_krw: Option<Stamped<TossDec>>,
     /// The broker refused the token (`401`) at this instant, unless a later
     /// answer came.
     pub auth_failed_at_ns: Option<i64>,
@@ -1854,8 +1894,16 @@ pub struct LiveCapsStatus {
     pub per_order_raw: Option<i64>,
     /// The daily cap now, raw; `None` while it cannot be stated.
     pub daily_raw: Option<i64>,
-    /// What the account's `BUY`s sent on today's KST date already take of it.
+    /// What today's `BUY`s already take of it: this account's for a declared amount; for a
+    /// share, every live account's of the Toss credential (M3), in this account's currency.
     pub daily_sent_raw: Option<i64>,
+    /// The other live accounts of the Toss credential whose sends today the shared daily share
+    /// counts (M3); empty when none sent.
+    pub daily_shared_with: Vec<String>,
+    /// Toss's USD/KRW the shares are stated at (`midRate`), when one was answered (M3).
+    pub usd_krw: Option<String>,
+    /// When that rate was received (wall ns).
+    pub usd_krw_at_ns: Option<i64>,
     /// Why a cap cannot be stated (`LIVE_CAP_BASIS_*`); `None` when both are.
     pub refused_code: Option<&'static str>,
     /// What exactly.
@@ -2012,6 +2060,11 @@ pub struct TossLiveVenue {
     /// execd's book when a restarted venue seats (HIGH-3). A KST trade date's
     /// total is [`live_caps::day_new_risk`] over it, the planner's measure.
     new_risk_counted: BTreeMap<String, CountedNewRisk>,
+    /// The daily tally every live account of this venue's Toss credential shares (M3): each
+    /// `BUY` counted here is counted there too; a daily share is judged against it. This
+    /// venue's own until `live_config::open_live_venues` hands it the credential's
+    /// ([`TossLiveVenue::share_new_risk`]).
+    new_risk_shared: live_caps::SharedNewRisk,
     /// The reservation price each `MARKET` new-risk intent was admitted at
     /// ([`BrokerAdapter::admit_planned`], `&self`), for the daily tally when
     /// it leaves (taken then).
@@ -2190,6 +2243,7 @@ impl TossLiveVenue {
             faults: BTreeMap::new(),
             published: None,
             new_risk_counted: BTreeMap::new(),
+            new_risk_shared: live_caps::SharedNewRisk::default(),
             reserved_at: std::sync::Mutex::new(BTreeMap::new()),
             sell_purposes: std::sync::Mutex::new(BTreeMap::new()),
             clock_ns: 0,
@@ -2361,30 +2415,62 @@ impl TossLiveVenue {
         })
     }
 
-    /// The broker evaluation a share cap is taken of (`live_caps::CapBasis`):
-    /// `cashBuyingPower` plus the holdings' market value in the account's
-    /// currency, each floored to the money scale, as of the older of the two
-    /// answers; `None` while either is unanswered or out of range. Toss states
-    /// no deposit (예수금) figure: the cash term is the buying power.
-    pub fn cap_basis(&self) -> Option<live_caps::CapBasis> {
-        let cache = self.io.account();
-        let scale = self.config.money_scale;
-        let power = cache.buying_power?;
-        let value = cache.holdings_value?;
-        let cash = power.value.floor_fixed(scale)?;
-        let held = value.value.floor_fixed(scale)?;
-        Some(live_caps::CapBasis {
-            total_raw: i128::from(cash.raw()).checked_add(i128::from(held.raw()))?,
-            as_of_ns: power.at_ns.min(value.at_ns),
+    /// The whole Toss account's evaluation terms the I/O last read (M3), when every figure is
+    /// in range.
+    fn evaluation(&self) -> Option<live_caps::Evaluation> {
+        self.io
+            .account()
+            .evaluation
+            .and_then(|round| round.value.caps_terms(round.at_ns))
+    }
+
+    /// Toss's USD/KRW the I/O last read (M3), as `live_caps` takes it.
+    fn usd_krw(&self) -> Option<live_caps::UsdKrw> {
+        self.io.account().usd_krw.map(|rate| live_caps::UsdKrw {
+            units: rate.value.units,
+            scale: rate.value.scale,
+            at_ns: rate.at_ns,
         })
     }
 
+    /// Where a cap is judged at `now_ns`: the venue's instant, or the newest answer the I/O
+    /// received after it — the newest there is, not one from the future.
+    fn cap_at(&self, now_ns: i64) -> live_caps::CapAt {
+        let newest = [
+            self.evaluation().map(|evaluation| evaluation.as_of_ns),
+            self.usd_krw().map(|rate| rate.at_ns),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(now_ns, i64::max);
+        live_caps::CapAt {
+            money_scale: self.config.money_scale,
+            now_ns: newest,
+            max_age_ns: self.config.cash_max_age_ns,
+            market: self.config.market,
+        }
+    }
+
+    /// The broker evaluation a share cap is taken of (`live_caps::account_basis`, M3): the
+    /// whole Toss account — KRW cash, USD cash at Toss's USD/KRW and every holding's value — in
+    /// this account's currency at its money scale, as of the older of the round and the rate.
+    /// Toss states no deposit (예수금) figure: the cash terms are the buying power.
+    ///
+    /// # Errors
+    ///
+    /// No fresh round, or a rate it needs missing or old (`LIVE_CAP_*`).
+    pub fn cap_basis(&self, now_ns: i64) -> Result<live_caps::CapBasis, live_caps::CapRefused> {
+        live_caps::account_basis(self.evaluation(), self.usd_krw(), self.cap_at(now_ns))
+    }
+
     /// The caps now, raw at the money scale (`live_caps::cap_raw`, the planner's
-    /// function): `(per order, per KST trade date)`. A share's basis is this
-    /// venue's own account answers ([`Self::cap_basis`]), judged against
+    /// function): `(per order, per KST trade date)`. A share's basis is the whole
+    /// Toss account's evaluation ([`Self::cap_basis`]), judged against
     /// `cash_max_age_ns` at the venue's latest instant — an answer the I/O
     /// received after that instant is the newest there is, not one from the
-    /// future.
+    /// future. A daily share is judged against the credential's shared tally
+    /// at admit ([`live_caps::daily_room_krw`]); this states its cap in the
+    /// account's currency.
     ///
     /// # Errors
     ///
@@ -2395,27 +2481,77 @@ impl TossLiveVenue {
 
     /// [`Self::caps_now`] at `now_ns`.
     fn caps_at(&self, now_ns: i64) -> Result<(i128, i128), live_caps::CapRefused> {
-        let basis = self.cap_basis();
-        let at = live_caps::CapAt {
-            money_scale: self.config.money_scale,
-            now_ns: basis.map_or(now_ns, |basis| now_ns.max(basis.as_of_ns)),
-            max_age_ns: self.config.cash_max_age_ns,
-            market: self.config.market,
+        let at = self.cap_at(now_ns);
+        let cap = |rule: live_caps::CapRule, per_order: bool| match rule {
+            live_caps::CapRule::Fixed(_) => live_caps::cap_raw(rule, None, at, per_order),
+            live_caps::CapRule::Ratio(_) => {
+                let basis = self.cap_basis(now_ns)?;
+                live_caps::cap_raw(rule, Some(basis), at, per_order)
+            }
         };
-        let per_order = live_caps::cap_raw(self.config.order_notional_cap, basis, at, true)?;
-        let daily = live_caps::cap_raw(self.config.daily_new_risk_cap, basis, at, false)?;
+        let per_order = cap(self.config.order_notional_cap, true)?;
+        let daily = cap(self.config.daily_new_risk_cap, false)?;
         Ok((per_order, daily))
+    }
+
+    /// What today's new risk already takes of the daily cap, in the account's currency at its
+    /// money scale: a declared amount counts this account's `BUY`s; a share counts the shared
+    /// tally of every live account of the credential (M3), in won, restated in this account's
+    /// currency (a US account's at Toss's USD/KRW, floored).
+    ///
+    /// # Errors
+    ///
+    /// A rate the shared tally or the restatement needs, missing or old.
+    fn daily_sent(&self, now_ns: i64) -> Result<i128, live_caps::CapRefused> {
+        let day = live_caps::trade_date(now_ns);
+        if let live_caps::CapRule::Fixed(_) = self.config.daily_new_risk_cap {
+            return Ok(self.day_new_risk(&day));
+        }
+        let at = self.cap_at(now_ns);
+        let won = self.new_risk_shared.day_krw(&day, self.usd_krw(), at)?;
+        if won == i128::MAX {
+            return Ok(i128::MAX);
+        }
+        match self.config.market {
+            MarketId::Kr => Ok(won
+                .checked_mul(10_i128.pow(u32::from(self.config.money_scale)))
+                .unwrap_or(i128::MAX)),
+            MarketId::Us => {
+                let fx = live_caps::usable_fx(self.usd_krw(), at, "the day is stated in dollars")?;
+                Ok(fx.to_usd(won, self.config.money_scale).unwrap_or(i128::MAX))
+            }
+        }
+    }
+
+    /// Gives this venue the daily tally the live accounts of its credential share (M3,
+    /// `live_config::open_live_venues`): what it counted alone goes into it, and every `BUY`
+    /// it counts from now on (a seat's included) is counted there.
+    pub fn share_new_risk(&mut self, shared: live_caps::SharedNewRisk) {
+        self.new_risk_shared.merge_into(&shared);
+        self.new_risk_shared = shared;
+    }
+
+    /// The accounts whose sends this venue's shared daily tally holds, besides its own.
+    fn shares_daily_with(&self) -> Vec<String> {
+        self.new_risk_shared
+            .accounts()
+            .into_iter()
+            .filter(|account| *account != self.config.account_id)
+            .collect()
     }
 
     /// The caps as the ON panel shows them ([`LiveCapsStatus`]) at `now_ns`.
     fn caps_status(&self, now_ns: i64) -> LiveCapsStatus {
-        let basis = self.cap_basis();
+        let basis = self.cap_basis(now_ns).ok();
         let ppm = |rule: live_caps::CapRule| match rule {
             live_caps::CapRule::Ratio(ppm) => Some(ppm),
             live_caps::CapRule::Fixed(_) => None,
         };
         let raw = |value: i128| i64::try_from(value).ok();
         let caps = self.caps_at(now_ns);
+        let sent = self.daily_sent(now_ns);
+        let fx = self.usd_krw();
+        let refused = caps.as_ref().err().or(sent.as_ref().err());
         LiveCapsStatus {
             money_scale: self.config.money_scale,
             per_order_ppm: ppm(self.config.order_notional_cap),
@@ -2424,9 +2560,12 @@ impl TossLiveVenue {
             basis_as_of_ns: basis.map(|basis| basis.as_of_ns),
             per_order_raw: caps.as_ref().ok().and_then(|caps| raw(caps.0)),
             daily_raw: caps.as_ref().ok().and_then(|caps| raw(caps.1)),
-            daily_sent_raw: raw(self.day_new_risk(&live_caps::trade_date(now_ns))),
-            refused_code: caps.as_ref().err().map(|why| why.code),
-            refused_detail: caps.err().map(|why| why.detail),
+            daily_sent_raw: sent.as_ref().ok().and_then(|sent| raw(*sent)),
+            daily_shared_with: self.shares_daily_with(),
+            usd_krw: fx.map(live_caps::UsdKrw::text),
+            usd_krw_at_ns: fx.map(|rate| rate.at_ns),
+            refused_code: refused.map(|why| why.code),
+            refused_detail: refused.map(|why| why.detail.clone()),
         }
     }
 
@@ -2456,6 +2595,22 @@ impl TossLiveVenue {
             CountedNewRisk {
                 order: order.clone(),
                 reservation,
+                at_ns,
+            },
+        );
+        // M3: and in the tally the credential's live accounts share.
+        self.new_risk_shared.count(
+            &self.config.account_id,
+            order.intent_id(),
+            live_caps::SharedSend {
+                market: self.config.market,
+                money_scale: self.config.money_scale,
+                notional_raw: live_caps::new_risk_notional(
+                    order,
+                    reservation,
+                    self.config.money_scale,
+                )
+                .ok(),
                 at_ns,
             },
         );
@@ -3360,8 +3515,9 @@ impl TossLiveVenue {
     /// venue only (preflight passes a `DEGRADED` truth, lead decision 4, which the paper venue
     /// keeps): working orders awaiting their broker row after a channel gap or a restart
     /// ([`LIVE_ROWS_GAP_OPEN`]), a cash observation execd refused ([`LIVE_CASH_UNPUBLISHED`]), an
-    /// account answer that cannot be stated ([`LIVE_ACCOUNT_UNSTATABLE`]), a closed day's tally
-    /// ([`LIVE_NEW_RISK_TALLY_CLOSED`]). The order channel down alone holds nothing: a fresh
+    /// account answer that cannot be stated ([`LIVE_ACCOUNT_UNSTATABLE`]); a closed day's tally
+    /// is the daily check's ([`LIVE_NEW_RISK_TALLY_CLOSED`], that day only). The order channel
+    /// down alone holds nothing: a fresh
     /// `OPEN` list stands for it (check 2 shows it `DEGRADED`). `None` when nothing holds. Never
     /// asked of an order that reduces risk.
     pub fn new_risk_hold(&self) -> Option<VenueDeny> {
@@ -3378,10 +3534,11 @@ impl TossLiveVenue {
                 false,
             ));
         }
+        // A closed tally holds its day only: the daily check names it
+        // (`LIVE_NEW_RISK_TALLY_CLOSED`), its fault stays shown.
         for (kind, code) in [
             (FAULT_CASH, LIVE_CASH_UNPUBLISHED),
             (FAULT_ACCOUNT, LIVE_ACCOUNT_UNSTATABLE),
-            (FAULT_NEW_RISK_TALLY, LIVE_NEW_RISK_TALLY_CLOSED),
         ] {
             if let Some(why) = self.faults.get(kind) {
                 return Some(VenueDeny::new(code, format!("{kind}: {why}"), false));
@@ -3430,7 +3587,16 @@ impl TossLiveVenue {
     pub fn cash_observation(&self, now_ns: i64) -> BrokerCashObservation {
         let cache = self.io.account();
         let scale = self.config.money_scale;
-        let basis = self.cap_basis();
+        // M3: the whole Toss account's evaluation in this account's currency, judged at `now_ns`.
+        let basis = live_caps::account_basis(
+            self.evaluation(),
+            self.usd_krw(),
+            live_caps::CapAt {
+                now_ns,
+                ..self.cap_at(now_ns)
+            },
+        )
+        .ok();
         let balance = cache
             .holdings
             .as_ref()
@@ -3451,7 +3617,8 @@ impl TossLiveVenue {
                     }
                 }),
                 // Toss states no 총평가금액: the broker evaluation the share caps take is
-                // the buying power plus the holdings' value (`cap_basis`), both fresh.
+                // the whole account's — both currencies' buying power and holdings at Toss's
+                // USD/KRW (`cap_basis`, M3) — all fresh, in this account's currency.
                 total_eval: basis
                     .filter(|basis| {
                         basis.as_of_ns <= now_ns
@@ -4154,15 +4321,57 @@ impl BrokerAdapter for TossLiveVenue {
                 false,
             ));
         }
-        let sent = self.day_new_risk(&live_caps::trade_date(self.clock_ns));
-        if sent.saturating_add(notional) > daily {
+        // M3: a daily share is one tally of every live account of the Toss credential, in won,
+        // against the share of the whole account's evaluation; a declared amount is this
+        // account's own, in its currency.
+        let (sent, cap, order_amount, unit) = match self.config.daily_new_risk_cap {
+            live_caps::CapRule::Fixed(_) => (
+                self.day_new_risk(&live_caps::trade_date(self.clock_ns)),
+                daily,
+                notional,
+                format!("raw, money scale {}", self.config.money_scale),
+            ),
+            live_caps::CapRule::Ratio(ppm) => {
+                let (cap, sent, order_won) = live_caps::daily_room_krw(
+                    ppm,
+                    self.evaluation(),
+                    self.usd_krw(),
+                    self.cap_at(self.clock_ns),
+                    &self.new_risk_shared,
+                    notional,
+                )
+                .map_err(|why| VenueDeny::new(why.code, why.detail, false))?;
+                let shared = self.shares_daily_with();
+                let unit = if shared.is_empty() {
+                    "won, the Toss account's whole evaluation".to_string()
+                } else {
+                    format!(
+                        "won, the Toss account's whole evaluation, shared with {}",
+                        shared.join(", ")
+                    )
+                };
+                (sent, cap, order_won, unit)
+            }
+        };
+        // A sent BUY whose notional cannot be stated closed the day (fail-closed for new risk).
+        if sent == i128::MAX {
+            return Err(VenueDeny::new(
+                LIVE_NEW_RISK_TALLY_CLOSED,
+                format!(
+                    "a BUY sent today has no notional that can be stated: the day's new risk is \
+                     closed ({})",
+                    cap_text(self.config.daily_new_risk_cap)
+                ),
+                false,
+            ));
+        }
+        if sent.saturating_add(order_amount) > cap {
             return Err(VenueDeny::new(
                 "VENUE_DAILY_NEW_RISK_CAP",
                 format!(
-                    "{sent} already sent today plus {notional} is over the account's daily \
-                     new-risk cap {daily} ({}; raw, money scale {})",
+                    "{sent} already sent today plus {order_amount} is over the account's daily \
+                     new-risk cap {cap} ({}; {unit})",
                     cap_text(self.config.daily_new_risk_cap),
-                    self.config.money_scale
                 ),
                 false,
             ));
