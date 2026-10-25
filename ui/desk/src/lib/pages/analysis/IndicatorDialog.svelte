@@ -4,7 +4,10 @@
    * 묶음(셋업 · 구조 → 가격대 → 추세 · 밴드 → 보조 지표, 접기) · 줄마다 이름 · 인자 · 스위치 · 바닥(켜짐 · 닫기).
    * 설명 문장은 줄의 툴팁. 값이 없는 겹침은 끌 수 없게 두고 서버 사유를 툴팁에(줄에는 '값 없음').
    * 네이티브 <dialog>(포커스 가두기·Esc 닫기·배경 클릭 닫기) — 차트 위 칸이 잘려도 창은 잘리지 않는다.
+   * 2026-10-25(정민님 "지표 버튼 누르면 바로 넘어가야지"): 차트의 [지표]가 이 창을 바로 연다 — 펼침 줄에 있던 표시 칩(지표 묶음 · 장외 ·
+   * 앵커 VWAP · 사실 아이콘)은 찾기 줄 아래 `extras` 한 줄로 들어온다.
    */
+  import type { Snippet } from 'svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import { INDICATOR_GROUPS, type IndicatorGroup, type IndicatorItem, type OverlayKey } from './chartLegend';
   import ObserveMark from '../../widgets/state/ObserveMark.svelte';
@@ -15,12 +18,15 @@
     items,
     ontoggle,
     context = null,
+    extras,
   }: {
     open?: boolean;
     items: readonly IndicatorItem[];
     ontoggle: (key: OverlayKey) => void;
     /** 머리의 `종목 · 봉 단위` — 주는 부모만. */
     context?: string | null;
+    /** 차트 표시 칩 한 줄(부모 차트가 그린다) — 찾기 줄 아래. */
+    extras?: Snippet;
   } = $props();
 
   let view = $state<'all' | 'on'>('all');
@@ -80,6 +86,7 @@
         <button type="button" class="chip" aria-pressed={view === 'on'} onclick={() => (view = 'on')}>켜진 것</button>
       </div>
     </div>
+    {#if extras}<div class="extras" role="group" aria-label="차트 표시">{@render extras()}</div>{/if}
     <div class="list">
       {#each groups as g (g.name)}
         <section aria-label={g.name}>
@@ -206,6 +213,15 @@
     gap: 8px;
     align-items: center;
     padding: 0 16px 10px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .extras {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 8px 16px;
     border-bottom: 1px solid var(--line);
   }
 
