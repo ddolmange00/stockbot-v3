@@ -4739,6 +4739,18 @@ pub struct LotReserve {
 }
 
 impl LotReserve {
+    /// A line of no lot that judges reach alone, at `reach_floor` ([`LotReserve::holds`]).
+    pub(crate) fn probe(reach_floor: Option<i64>) -> LotReserve {
+        LotReserve {
+            position_id: String::new(),
+            claim: 0,
+            waiting: 0,
+            reach_floor,
+            funded: false,
+            why: None,
+        }
+    }
+
     /// Whether the claim holds `rung`: an unsent main entry or ladder leg in the reach it was
     /// judged at ([`LotReserve::reach_floor`]; a main entry always).
     pub fn holds(&self, rung: &LadderRung) -> bool {
@@ -4820,14 +4832,7 @@ fn reserve_reach_floor(lot: &ManagedLot) -> Option<i64> {
 /// `lot`'s claim in reach and out of it ([`LotReserve`]), account money raw; `None` on an
 /// overflow.
 fn reserve_claim(lot: &ManagedLot, reach_floor: Option<i64>) -> Option<(i64, i64)> {
-    let probe = LotReserve {
-        position_id: String::new(),
-        claim: 0,
-        waiting: 0,
-        reach_floor,
-        funded: false,
-        why: None,
-    };
+    let probe = LotReserve::probe(reach_floor);
     let (mut held, mut waiting) = (0_i64, 0_i64);
     for rung in lot.state.ladder().rungs() {
         if rung.status() != RungStatus::Planned

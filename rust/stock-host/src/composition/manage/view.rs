@@ -7,7 +7,7 @@
 //! | machine | state | `state_args` | `memory` |
 //! |---|---|---|---|
 //! | each machine of the judgment part (`pm`, `exit`, `zone.*`, `invalid`, `ladder.rearm` …) | its state | its arguments | its `values`, `frozen`, `recorded` |
-//! | `ladder` (design appendix D: one row a lot) | the part's (`Ladder`), or `Ladder` for a lot whose only rungs are adds | the part's, and `rungs`: each reducer rung as stored with `state`, the ladder table's spelling of its status | the part's |
+//! | `ladder` (design appendix D: one row a lot) | the part's (`Ladder`), or `Ladder` for a lot whose only rungs are adds | the part's, and `rungs`: each reducer rung as stored with `state`, the ladder table's spelling of its status — a planned leg or main entry also `reserve_reach` (FIX-1025 H5, C4's D5 rule): `IN_REACH` (its cash held, the ladder rests it), `OUT_OF_REACH` (over one entry ATR under the last print: no cash held, not placed — 대기(1 ATR 밖)); and `reserve_reach_floor`, the last print less the entry ATR, when both are known | the part's |
 //! | `extended` | `Quiet` / `BreachedUnorderable` (D6, the lot's `ext_unorderable`) | — | — |
 //! | `gate.freeze` (`g13w` holds its adds, `ladder` `w1` withdraws its working rungs) | `Frozen` / `Clear` | the filing: `filing`, `receipt_date`, `title`, `category`, `severity`, `source`, and `others` (every other filing that freezes it, when any) | — |
 //!
@@ -39,7 +39,7 @@ use serde_json::{Map, Value, json};
 use stock_judge::machines::{Extended, ExtendedState, Ladder, RungState};
 use stock_judge::table::owner_of;
 use stock_judge::{AtomMatrix, AtomTruth, Decisions, Machine, Outcome, Subject, Table};
-use stock_position::RungStatus;
+use stock_position::{RungKind, RungStatus};
 
 use super::{ManageError, ManageRuntime, ManagedLot};
 use crate::execution::{JudgeEntityKind, JudgeLastDecision, JudgeViewRow};
@@ -394,6 +394,8 @@ impl ManagedLot {
         }
         let rungs = self.state.ladder().rungs();
         if !rungs.is_empty() || machines.contains_key(Ladder::ID) {
+            // FIX-1025 H5: whether each planned rung is in the plan reservation's reach now.
+            let reach = super::LotReserve::probe(super::reserve_reach_floor(self));
             let mut stated = Vec::with_capacity(rungs.len());
             for rung in rungs {
                 let mut value = serde_json::to_value(rung)
@@ -403,6 +405,18 @@ impl ManagedLot {
                         "state".to_owned(),
                         Value::from(spelt::<Ladder>(rung_state(rung.status()))?),
                     );
+                    if rung.status() == RungStatus::Planned
+                        && matches!(rung.kind(), RungKind::Ladder | RungKind::Main)
+                    {
+                        fields.insert(
+                            "reserve_reach".to_owned(),
+                            Value::from(if reach.holds(rung) {
+                                "IN_REACH"
+                            } else {
+                                "OUT_OF_REACH"
+                            }),
+                        );
+                    }
                     // The rung's own last decision and waits (design appendix D).
                     if let Some(trace) =
                         traces.and_then(|traces| traces.rungs.get(&rung.id().to_string()))
@@ -419,7 +433,7 @@ impl ManagedLot {
                 }
                 stated.push(value);
             }
-            machines
+            let args = &mut machines
                 .entry(Ladder::ID.to_owned())
                 .or_insert_with(|| Statement {
                     state: LADDER_LOT_STATE.to_owned(),
@@ -427,8 +441,11 @@ impl ManagedLot {
                     memory: no_memory(),
                     table: Ladder::ID.to_owned(),
                 })
-                .args
-                .insert("rungs".to_owned(), Value::Array(stated));
+                .args;
+            args.insert("rungs".to_owned(), Value::Array(stated));
+            if let Some(floor) = reach.reach_floor {
+                args.insert("reserve_reach_floor".to_owned(), Value::from(floor));
+            }
         }
         let extended = if self.memory.ext_unorderable {
             ExtendedState::BreachedUnorderable

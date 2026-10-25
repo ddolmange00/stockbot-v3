@@ -3263,6 +3263,37 @@ fn a_leg_out_of_one_atr_holds_no_cash_and_rests_once_the_price_comes_to_it() {
     assert_eq!(line.reach_floor, Some(9_900));
     assert!(line.funded);
     assert_eq!(line.why, Some(LEG_OUT_OF_RESERVE_REACH));
+    // FIX-1025 H5: the position's ladder row says so — each planned leg 대기(1 ATR 밖), the floor.
+    {
+        let managed = lot.manage.lot(&lot.position_id).expect("lot");
+        let rows = managed
+            .judge_view(&lot.manage.table_hashes(), None, None, kst(10, 5, 1))
+            .expect("rows");
+        let ladder = rows
+            .iter()
+            .find(|row| row.machine == "ladder")
+            .expect("the ladder row");
+        assert_eq!(ladder.state_args["reserve_reach_floor"], 9_900);
+        let planned: Vec<(String, String)> = ladder.state_args["rungs"]
+            .as_array()
+            .expect("rungs")
+            .iter()
+            .filter(|rung| rung["state"] == "Planned")
+            .map(|rung| {
+                (
+                    rung["id"].as_str().expect("id").to_owned(),
+                    rung["reserve_reach"].as_str().expect("reach").to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            planned,
+            [
+                ("leg2".to_owned(), "OUT_OF_REACH".to_owned()),
+                ("leg3".to_owned(), "OUT_OF_REACH".to_owned())
+            ]
+        );
+    }
 
     let near = lot.mark(10_200, kst(10, 6, 0));
     let plan = buy(&near);
