@@ -92,6 +92,7 @@
   import { defaultSetupKey, focusIn } from './setups';
   import type { SetupItem } from '../../data/setups';
   import SummaryPanel from './SummaryPanel.svelte';
+  import Tabs from '../../widgets/Tabs.svelte';
   import { ANALYSIS_KEY_LABELS, field, levelsOf, numberText, priceText, signedPct } from './view';
 
   let { tab, market, symbol }: { tab: string; market: string | null; symbol: string | null } = $props();
@@ -746,13 +747,10 @@
   <div class="ana">
     {#if mkt && symbol}
       <!-- 위 고정 탭(v2): 스크롤해도 머리(상단 바 · 주의 띠) 밑에 붙어 따라온다. 주소가 있는 이동이라 링크 목록(aria-current). -->
-      <nav class="atabs" aria-label="종목분석 탭">
-        <ul>
-          {#each ANALYSIS_TABS as t (t.id)}
-            <li><a href={router.href(analysisPath(mkt, symbol, t.id))} aria-current={t.id === top ? 'page' : undefined}>{t.label}</a></li>
-          {/each}
-        </ul>
-      </nav>
+      <!-- 선택 표시 = 데스크 공용 탭(Tabs — 브리핑 서브탭과 같은 미끄러지는 밑줄, 2026-10-25 정민님 "선택표시 형식이 다르다"). -->
+      <div class="atabs">
+        <Tabs label="종목분석 탭" items={ANALYSIS_TABS.map((t) => ({ id: t.id, label: t.label, href: router.href(analysisPath(mkt, symbol, t.id)) }))} current={top} />
+      </div>
     {/if}
     {#if market && symbol}
       <!-- 머리(정민님 10-19 시안): 이름 · ♥ · 가격 줄 · 코드·거래소 · 섹터 칩 · 업종. 봇 이야기는 오른쪽 셋업 칸과 자동매매. -->
@@ -1226,33 +1224,9 @@
     top: var(--masthead-h);
     z-index: 6;
     height: var(--analysis-tabs-h);
+    --subtab-h: var(--analysis-tabs-h);
     background: var(--bg);
     border-bottom: 1px solid var(--line);
-  }
-
-  .atabs ul {
-    display: flex;
-    height: 100%;
-  }
-
-  .atabs a {
-    display: inline-flex;
-    align-items: center;
-    height: 100%;
-    padding: 0 14px;
-    font-size: var(--fs-body);
-    white-space: nowrap;
-    color: var(--ink2);
-  }
-
-  .atabs a:hover {
-    color: var(--ink);
-  }
-
-  .atabs a[aria-current='page'] {
-    color: var(--ink);
-    font-weight: 600;
-    box-shadow: inset 0 -2px 0 var(--ink);
   }
 
   /* 문서(왼쪽) + 레일(오른쪽, 페이지와 함께 올라감) — D2 C안. 좁으면 레일이 차트 아래로. */
@@ -1281,15 +1255,10 @@
     padding-top: 4px;
   }
 
-  /* 폰: 고정 탭 40px · 탭 칸 옆 여백 12 · 머리 줄 간격 좁게. */
+  /* 폰: 고정 탭 44px(누르는 자리) · 머리 줄 간격 좁게. */
   @media (max-width: 760px) {
     .ana {
-      --analysis-tabs-h: 40px;
-    }
-
-    .atabs a {
-      padding: 0 12px;
-      font-size: var(--fs-13);
+      --analysis-tabs-h: 44px;
     }
 
     .sym {

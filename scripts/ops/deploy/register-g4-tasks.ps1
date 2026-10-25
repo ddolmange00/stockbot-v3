@@ -43,6 +43,7 @@
     business_reports_kr/_us STOCK Data business_reports KR / US     daily 19:00 / 08:30  data-job.cmd business_reports --market KR|US --env-file env\trade.env (6E:108, 192)
     finnhub                STOCK Data finnhub                       daily   07:00  data-job.cmd finnhub --env-file env\trade.env + the runner pair (6E:188)
     mover_capture_kr / _us STOCK Data mover_capture KR / US         daily 19:10 / 08:10  data-job.cmd mover_capture --market KR|US (6E:111)
+    open_gap_forecast      STOCK Data open_gap_forecast             Mon-Fri 07:40  data-job.cmd open_gap_forecast (FIX-1025, owner 2026-10-25)
     kr_sector_indexes      STOCK Ingest D1 KR sector indexes        Mon-Fri 18:45  kr-sector-indexes.cmd (6E:112: "after 18:30")
     credit_balance         STOCK Data credit_balance KR             Mon-Fri 17:40  credit-balance.cmd (stock-stream --credit-daily, 6E:190)
     kis_consensus          STOCK Data kis_consensus KR              daily   18:10  kis-consensus.cmd (both KIS TRs, then stock-analysis
@@ -275,6 +276,9 @@ $Specs = @(
         'missed movers of the last 3 settled KR sessions -> analysis mover_capture (measurement only)' @($NeedDataJob, (JobNeed 'mover_capture'), $NeedAnalysis)),
     (NewTask 'mover_capture_us' 'STOCK Data mover_capture US' "$DataJob mover_capture --market US" $EveryDay @('08:10') 'PT1H40M' `
         'missed movers of the last 3 settled US sessions -> analysis mover_capture (measurement only)' @($NeedDataJob, (JobNeed 'mover_capture'), $NeedAnalysis)),
+    (NewTask 'open_gap_forecast' 'STOCK Data open_gap_forecast' "$DataJob open_gap_forecast" $MonFri @('07:40') 'PT30M' `
+        'KOSPI open-gap forecast from the US closes settled before 08:00 KST (walk-forward validated, OBSERVE_ONLY) -> state open_gap_forecast.json; no retry after 08:00 (later inputs are refused)' `
+        @($NeedDataJob, (JobNeed 'open_gap_forecast'))),
     (NewTask 'kr_sector_indexes' 'STOCK Ingest D1 KR sector indexes' (Join-Path $Bin 'kr-sector-indexes.cmd') $MonFri @('18:45') 'PT30M' `
         'the 46 KIS sector indexes of the atlas KR sectors as lake D1 bars, last 5 sessions (after the 18:30 official close)' `
         @((WrapperNeed 'kr-sector-indexes.cmd' 'the wrapper (not in the runbook 8-4 copy list - add it)'),

@@ -304,7 +304,6 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
         "scenario_cards_total_count": bot_data["scenario_cards_total_count"],
         "scenario_blank_reason": bot_data["scenario_blank_reason"],
         "positions": bot_data["positions"],
-        "latest_no_trade": bot_data["no_trades"].as_array().and_then(|r| r.first()).cloned(),
     });
     // The runner's own reasons (`bot::read`): the source's, the universe's, the cards'.
     let runtime_why = bot_data["runtime_source"]["blank_reason"]
@@ -318,10 +317,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
             Some(why) => json!(why),
             None => overview::unexplained("러너 종목 모델", "scenario_cards"),
         },
-        ("tracked" | "latest_no_trade", Some(why)) => json!(why),
-        ("latest_no_trade", None) => blank::not_applicable(
-            "러너 미진입(no-trade) 기록 없음 — 이 종목에서 러너가 거절을 기록하지 않음",
-        ),
+        ("tracked", Some(why)) => json!(why),
         _ => overview::unexplained("러너 종목 모델", key),
     });
     parts.mark("bot_block");

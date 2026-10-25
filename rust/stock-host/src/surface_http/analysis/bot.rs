@@ -1,7 +1,9 @@
 //! `ui.runtime_instrument.v1` — what the Rust Shadow runner holds for one
 //! instrument (`plan/UI.md` §19): its candidates and their scenarios (A2 ·
-//! the 시나리오 tab), its no-trade records, its positions, a timeline of the
-//! state entries the runner stamped. Read on request through the §16
+//! the 시나리오 tab), its positions, a timeline of the state entries the
+//! runner stamped. Runtime generation 29 keeps no no-trade ledger, no decision
+//! tape and no display valuation, so the model carries no no-trade rows and
+//! no weakening instants, and the mark cells are blank with that cause. Read on request through the §16
 //! read-only opener (one deferred read transaction per database).
 //!
 //! The runner keeps no market column: the instrument ids are the ones the
@@ -11,15 +13,14 @@
 //! lists are empty *because the runner does not look at it*, and
 //! `tracked: false` with the reason says so.
 //!
-//! Rows are the §16 projections (`candidate_row`, `no_trade_row`,
-//! `position_row`). The scenario cards (A · B · C) are the open candidates
+//! Rows are the §16 projections (`candidate_row`, `position_row`). The scenario cards (A · B · C) are the open candidates
 //! that carry a scenario, in the Z4 order (expiry soonest, then id), the
 //! first three lettered by that order — the letter is a position, not a
 //! grade. The current mark, the distance to entry, stop and target, a
-//! position's unrealized P&L and R multiple and the 52-week range are the
-//! runner's own display valuation (generation 10,
-//! [`crate::surface_http::runtime::display`]), carried on the rows with their
-//! reasons when absent; nothing is computed here. `structure_zone` is the
+//! position's unrealized P&L and R multiple and the 52-week range were the
+//! runner's display valuation, which generation 29 no longer keeps
+//! ([`crate::surface_http::runtime::display`]): they are carried blank with
+//! that cause; nothing is computed here. `structure_zone` is the
 //! runner's own support zone of the instrument — its latest `STRUCTURE.ZONES`
 //! fact as it published it (generation 17, `runner_structure_zone`), with the
 //! fact's instants — which the chart draws before the desk's zones.
@@ -44,13 +45,12 @@ use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::runtime::display::{self, Display};
 use crate::surface_http::runtime::read::{
-    Candidate, Defect, DisplayFacts, NoTrade, POSITION_COLUMNS, Position, candidate_rows, decimal,
-    display_facts, no_trade_rows, position_rows, runner_floors, runner_zones,
-    tape_link_ids_prefixed,
+    Candidate, Defect, POSITION_COLUMNS, Position, candidate_rows, decimal, position_rows,
+    runner_floors, runner_zones,
 };
 use crate::surface_http::runtime::{
-    Answer, Refused, RuntimeConfig, candidate_row, no_trade_row, open_all, position_row,
-    sql_refused, waiting_order,
+    Answer, Refused, RuntimeConfig, candidate_row, open_all, position_row, sql_refused,
+    waiting_order,
 };
 use stock_domain::numeric::Fixed;
 use stock_strategy::runner_facts::{RunnerSessionFloorDoc, RunnerZoneDoc};
@@ -59,8 +59,6 @@ use stock_strategy::runner_facts::{RunnerSessionFloorDoc, RunnerZoneDoc};
 const CANDIDATES: usize = 200;
 /// Closed candidates published.
 const CLOSED: usize = 20;
-/// No-trade records published.
-const NO_TRADES: usize = 50;
 /// Timeline rows.
 const TIMELINE: usize = 100;
 /// Scenario cards.
@@ -78,13 +76,9 @@ pub const FLOOR_ABSENT: &str = "러너가 이 종목에 적용할 세션 하한�
 #[derive(Default)]
 struct Held {
     candidates: Vec<Candidate>,
-    no_trades: Vec<NoTrade>,
     positions: Vec<Position>,
     families: BTreeMap<String, (String, i64)>,
     defects: Vec<Defect>,
-    /// The runner's display facts, merged across deployments (a deployment
-    /// holds its own instruments' rows only).
-    display: DisplayFacts,
     /// The runner's zone facts of the instrument's ids, every deployment's.
     zones: Vec<RunnerZoneDoc>,
     /// The runner's session floors that apply to the instrument, every
@@ -115,20 +109,6 @@ fn read_held(
             &[id as &dyn ToSql],
             &mut held.defects,
         )?);
-        // candidate_id = instrument_id ':' … (the table's CHECK), so the
-        // prefix selects the instrument's records; the record's own
-        // instrument then confirms it.
-        let prefix = format!("{id}:");
-        let length = i64::try_from(prefix.chars().count()).unwrap_or(i64::MAX);
-        let records = no_trade_rows(
-            &tx,
-            "WHERE substr(r.candidate_id, 1, ?2) = ?1",
-            &[&prefix as &dyn ToSql, &length],
-            NO_TRADES,
-            &mut held.defects,
-        )?;
-        held.no_trades
-            .extend(records.into_iter().filter(|r| &r.instrument_id == id));
         held.positions.extend(position_rows(
             &tx,
             &format!(
@@ -148,10 +128,6 @@ fn read_held(
             held.families.insert(id.clone(), (family, at));
         }
     }
-    let shown = display_facts(&tx, &mut held.defects)?;
-    held.display.published_at_ns = held.display.published_at_ns.max(shown.published_at_ns);
-    held.display.marks.extend(shown.marks);
-    held.display.valuations.extend(shown.valuations);
     let zones = runner_zones(&tx, ids, &mut held.defects)?;
     held.zones.extend(zones);
     let floors = runner_floors(&tx, market, ids, &mut held.defects)?;
@@ -373,23 +349,21 @@ fn scenario_cards(open: &[&Candidate], rows: &BTreeMap<String, Value>) -> Vec<Va
         .collect()
 }
 
-/// Why a timeline cell is blank: a candidate state row carries no no-trade reasons (those are the
-/// no-trade records, `no_trades`, shown once — DESK-1018 §3.4); a cell the projected row left empty
-/// keeps that row's own reason.
+/// Why a timeline cell is blank: a candidate state row carries no no-trade reasons (the runner
+/// keeps none since generation 29); a cell the projected row left empty keeps that row's own
+/// reason.
 fn timeline_reason(source: &Value, key: &str) -> Value {
     let given = &source[format!("{key}_blank_reason")];
     match key {
-        "reasons" => {
-            blank::not_applicable("후보 상태 행 — 미진입 사유는 미진입 기록(no_trades) 한 곳에만")
-        }
+        "reasons" => blank::not_applicable(
+            "후보 상태 행 — 상태 전이에는 미진입 사유가 없음(러너는 세대 29부터 미진입 기록을 저장하지 않음)",
+        ),
         _ if !given.is_null() => given.clone(),
         _ => unexplained("러너 타임라인", key),
     }
 }
 
-/// Timeline rows: each state the runner stamped on a candidate — newest first. The no-trade
-/// decisions are not repeated here: they are the record `no_trades` (DESK-1018 §3.4 — the desk drew
-/// every no-trade row twice, once in this timeline and once in its no-trade list).
+/// Timeline rows: each state the runner stamped on a candidate — newest first.
 fn timeline(candidates: &[Value]) -> Vec<Value> {
     let mut rows: Vec<(String, Value)> = Vec::new();
     for c in candidates {
@@ -417,26 +391,19 @@ fn timeline(candidates: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// `ui.runtime_instrument.v1`; `now_us` judges the display facts' age.
+/// `ui.runtime_instrument.v1`.
 pub fn read(config: &RuntimeConfig, names: &NameIndex, inst: &Instrument, now_us: i64) -> Answer {
-    read_detailed(config, names, inst, now_us, false).map(|read| (read.data, read.files))
+    read_detailed(config, names, inst, now_us).map(|read| (read.data, read.files))
 }
 
-/// [`read`] and, beside it, the §3-3 grade document the runner restated for
-/// each open candidate (`Display::candidate_grade`, keyed by candidate id) —
-/// the conditional plan (`ui.symbol_plan.v1`) reads it; this model itself
-/// does not carry it.
+/// [`read`] and, beside it, the §3-3 grade document of each open candidate
+/// (keyed by candidate id) — the conditional plan (`ui.symbol_plan.v1`) reads
+/// it; this model itself does not carry it. Generation 29 keeps no grade
+/// document, so each is the blank [`display::grade_retired`].
 pub(crate) struct Detailed {
     pub data: Value,
     pub files: Vec<SourceFile>,
     pub grades: BTreeMap<String, Value>,
-    /// Each open candidate with a scenario → its `SCENARIO_WEAKENED` tape
-    /// links' decision instants (`scan.rs` "Weakening": link
-    /// `CANDIDATE_TRANSITION:scenario-weakened:<candidate_id>@<ns>`), RFC
-    /// 3339, newest first — the plan (`ui.symbol_plan.v1`) reads it; empty
-    /// unless [`read_detailed`] was asked for it (the tape read scans the
-    /// link table, which `ui.runtime_instrument.v1` does not need).
-    pub weakened: BTreeMap<String, Vec<String>>,
 }
 
 /// [`read`] with the open candidates' grade documents ([`Detailed`]).
@@ -444,8 +411,7 @@ pub(crate) fn read_detailed(
     config: &RuntimeConfig,
     names: &NameIndex,
     inst: &Instrument,
-    now_us: i64,
-    with_weakened: bool,
+    _now_us: i64,
 ) -> Result<Detailed, Refused> {
     let opened = open_all(config);
     let ids = opened.instruments.ids_of(inst.market, &inst.symbol);
@@ -491,7 +457,7 @@ pub(crate) fn read_detailed(
     };
     let ready = status == "READY";
     let families = &held.families;
-    let shown = Display::from_display(&held.display, now_us.saturating_mul(1_000));
+    let shown = Display::new();
     let row_of = |c: &Candidate| {
         let mut row = candidate_row(c, &opened.instruments, Some(families), names);
         display::decorate_candidate(&mut row, shown);
@@ -530,17 +496,6 @@ pub(crate) fn read_detailed(
         .collect();
     let cards = scenario_cards(&open, &rows);
     let with_scenario = open.iter().filter(|c| c.record.scenario.is_some()).count();
-    let mut no_trades: Vec<&NoTrade> = held.no_trades.iter().collect();
-    no_trades.sort_by(|a, b| {
-        b.decided_at_ns
-            .cmp(&a.decided_at_ns)
-            .then_with(|| a.candidate_id.cmp(&b.candidate_id))
-    });
-    let no_trade_rows: Vec<Value> = no_trades
-        .iter()
-        .take(NO_TRADES)
-        .map(|r| no_trade_row(r, &opened.instruments, names))
-        .collect();
     let open_positions: Vec<Value> = held
         .positions
         .iter()
@@ -597,42 +552,11 @@ pub(crate) fn read_detailed(
     } else {
         Some("러너 후보 기록 없음 — 이 종목에서 발견된 후보가 아직 없음".to_string())
     };
+    // No grade document since generation 29 (`display::grade_retired`).
     let grades: BTreeMap<String, Value> = open
         .iter()
-        .map(|c| {
-            let id = c.record.id.as_str();
-            (id.to_string(), shown.candidate_grade(id))
-        })
+        .map(|c| (c.record.id.as_str().to_string(), display::grade_retired()))
         .collect();
-    let mut weakened: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for c in open
-        .iter()
-        .filter(|c| with_weakened && c.record.scenario.is_some())
-    {
-        let id = c.record.id.as_str();
-        let prefix = format!("CANDIDATE_TRANSITION:scenario-weakened:{id}@");
-        let mut instants: Vec<i64> = Vec::new();
-        for (_, runtime, _) in &opened.deployments {
-            let Some(conn) = runtime else { continue };
-            for link_id in tape_link_ids_prefixed(conn, &prefix).map_err(sql_refused)? {
-                if let Some(ns) = link_id
-                    .rsplit_once('@')
-                    .and_then(|(_, ns)| ns.parse::<i64>().ok())
-                {
-                    instants.push(ns);
-                }
-            }
-        }
-        instants.sort_unstable_by(|a, b| b.cmp(a));
-        instants.dedup();
-        weakened.insert(
-            id.to_string(),
-            instants
-                .into_iter()
-                .filter_map(|ns| rfc3339_micros(ns.div_euclid(1_000)))
-                .collect(),
-        );
-    }
     // The runner's own support zone: the newest publication of the
     // instrument's ids among the deployments.
     let structure_zone = match held
@@ -714,8 +638,6 @@ pub(crate) fn read_detailed(
             "open": open_rows,
             "closed": closed_rows,
             "closed_total_count": closed.len(),
-            "no_trades": no_trade_rows,
-            "no_trades_total_count": held.no_trades.len(),
             "positions": open_positions,
             "closed_positions": closed_positions,
             "judge": judge,
@@ -728,7 +650,6 @@ pub(crate) fn read_detailed(
         data,
         files: opened.files,
         grades,
-        weakened,
     })
 }
 

@@ -10,6 +10,7 @@
   import { tick, type Snippet } from 'svelte';
   import { pageDef, type PageId } from '../nav';
   import { router } from '../router.svelte';
+  import Tabs from '../widgets/Tabs.svelte';
 
   let {
     page,
@@ -92,20 +93,13 @@
 {#snippet tabs()}
   <!-- 탭이 하나뿐인 페이지(자료실)는 서브탭 줄을 그리지 않는다. -->
   {#if def.tabs.length > 1}
-  <nav class="tabs" class:below={!!above} aria-label="{def.label} 서브탭" bind:this={nav}>
-    <ul>
-      {#each def.tabs as t (t.id)}
-        {@const href = tabHref(t.id)}
-        <li>
-          {#if href !== null}
-            <a href={router.href(href)} aria-current={t.id === tab ? 'page' : undefined}>{t.label}{#if t.id === tab}<span class="ul" aria-hidden="true"></span>{/if}</a>
-          {:else}
-            <span class="off" aria-disabled="true">{t.label}</span>
-          {/if}
-        </li>
-      {/each}
-    </ul>
-  </nav>
+  {@const items = def.tabs.map((t) => {
+    const href = tabHref(t.id);
+    return { id: t.id, label: t.label, href: href === null ? null : router.href(href) };
+  })}
+  <div class="tabs" class:below={!!above} bind:this={nav}>
+    <Tabs label="{def.label} 서브탭" {items} current={tab} wrap />
+  </div>
   {/if}
 {/snippet}
 
@@ -161,67 +155,9 @@
   }
 
   .tabs {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-16);
     min-width: 0;
     border-bottom: 1px solid var(--line);
   }
-
-  .tabs ul {
-    display: flex;
-    gap: 0;
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-    flex: 1 1 auto;
-  }
-
-  .tabs ul::-webkit-scrollbar {
-    display: none;
-  }
-
-  .tabs a,
-  .tabs .off {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    height: var(--subtab-h);
-    white-space: nowrap;
-    padding: 0 14px;
-    font-size: var(--fs-body);
-    color: var(--ink2);
-    border-radius: var(--r-chip) var(--r-chip) 0 0;
-    transition:
-      color var(--dur-hover) var(--ease),
-      background var(--dur-hover) var(--ease);
-  }
-
-  .tabs a:hover {
-    color: var(--ink);
-  }
-
-  .tabs a[aria-current='page'] {
-    color: var(--ink);
-    font-weight: 600;
-  }
-
-  /* 밑줄 = 실제 요소(View Transition 이름을 붙여 탭을 바꿀 때 새 탭으로 미끄러진다). */
-  .tabs a[aria-current='page'] .ul {
-    view-transition-name: subtab-underline;
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 2px;
-    background: var(--ink);
-  }
-
-  .tabs .off {
-    color: var(--ink3);
-    cursor: not-allowed;
-  }
-
 
   /* 한 줄 머리(D2) — 아래 가는 선은 줄 전체가 진다(서브탭 밑줄이 그 선 위에 놓인다). 좁으면 서브탭이 다음 줄로. */
   .row {
@@ -288,19 +224,7 @@
       white-space: nowrap;
     }
 
-    /* 서브탭이 폭을 넘으면 가로로 밀지 않고 다음 줄로(2026-09-28 폰 점검 — 종목분석 9탭의 끝 탭이 화면 밖에서 잘림). */
-    .tabs ul {
-      flex-wrap: wrap;
-      overflow-x: visible;
-      row-gap: 0;
-    }
-
-    .tabs a,
-    .tabs .off {
-      padding: 0 9px;
-      font-size: var(--fs-13);
-    }
-
+    /* 서브탭이 폭을 넘으면 가로로 밀지 않고 다음 줄로(Tabs wrap — 2026-09-28 폰 점검, 종목분석 9탭의 끝 탭이 화면 밖에서 잘림). */
     .lead {
       padding-bottom: 5px;
     }

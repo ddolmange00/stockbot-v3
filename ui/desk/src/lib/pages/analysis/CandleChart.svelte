@@ -37,6 +37,18 @@
     tone: 'limit' | 'stop' | 'tp' | 'held' | 'raise' | 'tp-held' | 'tp-move' | 'inval';
   }
 
+  /**
+   * 차트 위 HTML 층에 사실 아이콘을 놓는 자리 계산(부모의 `pins` 조각이 받는다). `at(봉 번호, 가격)` = 가격 칸 안 좌표(px, 칸 왼쪽 위 기준),
+   * 보이는 칸 밖이면 null. 가격이 null 이면 칸 아래 줄(공시 · 일정). `tick` 은 보기(이동 · 확대 · 크기 · 축 끌기)가 바뀔 때마다 오른다.
+   */
+  export interface PinApi {
+    at: (index: number, price: number | null) => { x: number; y: number } | null;
+    tick: number;
+    /** 가격 칸의 폭 · 높이(px). */
+    width: number;
+    height: number;
+  }
+
   /** 봉 위 핀(공시 등) — 날짜(거래일)로 붙는다. */
   export interface Mark {
     id: string;
@@ -120,6 +132,7 @@
     createChart,
     createSeriesMarkers,
     type AutoscaleInfo,
+    type Logical,
     type CandlestickData,
     type ChartOptions,
     type IChartApi,
@@ -151,6 +164,7 @@
   import { TOOL_POINTS, pointIndex, snapPrice, type DrawPoint, type DrawTool, type Drawing } from './chartV2';
   import { orderLineAt, scaleIntent } from './chartScale';
   import { tip } from '../../shell/tooltip.svelte';
+  import Segmented from '../../widgets/Segmented.svelte';
 
   let {
     bars,
@@ -195,6 +209,7 @@
     drawingsHidden = false,
     ondrawing,
     volumeNote = null,
+    pins,
   }: {
     bars: readonly Bar[];
     levels?: readonly Level[];
@@ -277,6 +292,8 @@
     ondrawing?: (d: Drawing) => void;
     /** 거래량 칸 머리의 덧말(서버가 주지 않는 20일 평균의 까닭 등). */
     volumeNote?: string | null;
+    /** 차트 위 HTML 아이콘 층(사실 표식 — 부모가 그린다, 자리는 `PinApi`). */
+    pins?: Snippet<[PinApi]>;
   } = $props();
 
   /**
@@ -336,6 +353,7 @@
     if (!chart || !candles) return;
     const ps = candles.priceScale();
     manualScale = interactive && !ps.options().autoScale;
+    bumpPins();
     const pane = chart.panes()[0];
     scaleSlot = manualScale && pane ? { bottom: pane.getHeight(), axis: ps.width() } : null;
   }
@@ -368,7 +386,9 @@
   let macdSeries: ISeriesApi<'Line' | 'Histogram'>[] = [];
   let cvdSeries: ISeriesApi<'Candlestick'> | null = null;
   /** v2 아래 칸 접기(이 화면만) — 접은 칸은 만들지 않고, 머리만 차트 아래 줄에 남는다(다시 펼 수 있게). */
-  let folded = $state<{ volume: boolean; rsi: boolean; macd: boolean; cvd: boolean }>({ volume: false, rsi: false, macd: false, cvd: false });
+  // 폰(시안 ChartM "차트는 단순하게"): 아래 칸 RSI · MACD · CVD 는 접힌 채 시작한다(칸 머리의 펴기 단추로 연다).
+  const phoneStart = typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches;
+  let folded = $state<{ volume: boolean; rsi: boolean; macd: boolean; cvd: boolean }>({ volume: false, rsi: phoneStart, macd: phoneStart, cvd: phoneStart });
   function fold(k: 'volume' | 'rsi' | 'macd' | 'cvd') {
     folded = { ...folded, [k]: !folded[k] };
   }
@@ -443,6 +463,32 @@
   let pointerX = $state(0);
   let plotW = $state(0);
   let range = $state<{ from: number; to: number } | null>(null);
+  /** 아이콘 층 자리 다시 재기 — 라이브러리가 그 틀을 그린 다음에. */
+  let pinTick = $state(0);
+  let pinFrame = 0;
+  function bumpPins(): void {
+    if (!pins || typeof requestAnimationFrame === 'undefined') return;
+    cancelAnimationFrame(pinFrame);
+    pinFrame = requestAnimationFrame(() => (pinTick += 1));
+  }
+  function pinAt(index: number, price: number | null): { x: number; y: number } | null {
+    if (!chart || !candles) return null;
+    const ts = chart.timeScale();
+    const x = ts.logicalToCoordinate(index as Logical);
+    const h = chart.panes()[0]?.getHeight() ?? 0;
+    const w = ts.width();
+    if (x === null || x < 0 || x > w) return null;
+    if (price === null) return { x, y: h - 14 };
+    const y = candles.priceToCoordinate(price);
+    if (y === null || y < 4 || y > h - 4) return null;
+    return { x, y };
+  }
+  const pinApi = $derived.by<PinApi>(() => {
+    const tick = pinTick;
+    void range;
+    void plotW;
+    return { at: pinAt, tick, width: chart?.timeScale().width() ?? 0, height: chart?.panes()[0]?.getHeight() ?? height };
+  });
   let hoverLevel: string | null = null;
 
   function colors() {
@@ -486,6 +532,18 @@
     if (tone === 'near') return alpha(c.warn, 0.45);
     if (tone === 'resting') return c.ink;
     return tone === 'entry' ? c.accent : tone === 'stop' ? c.warn : tone === 'target' ? c.ok : tone === 'chase' || tone === 'ref' || tone === 'pattern' ? c.ink3 : c.ink2;
+  }
+
+  /** 오른쪽 끝 글자의 이름(봇 레벨 종류 한 마디) — 참고 · 패턴 · 추격 · 손절선 가까움은 글자 없이 선만. */
+  const LEVEL_WORD: Partial<Record<Level['tone'], string>> = { entry: '진입', stop: '손절', target: '목표', avg: '평단', leg: '분할', resting: '매도 주문' };
+
+  /** 주문 선 색 — 손절 = 위험색 · 올림 · 옮김 제안 = 강조 · 걸린 익절 = 초록 · 익절 · 무효 = 흐림 · 지정가 = 글자색. */
+  function orderColor(c: ReturnType<typeof colors>, tone: OrderLine['tone']): string {
+    if (tone === 'stop' || tone === 'held') return c.crit;
+    if (tone === 'raise' || tone === 'tp-move') return c.accent;
+    if (tone === 'tp-held') return c.ok;
+    if (tone === 'tp' || tone === 'inval') return c.ink2;
+    return c.ink;
   }
 
   /** 레벨 선 모양 — 참고 = 성긴 점선 · 패턴 = 점선 · 손절선 가까움 = 성긴 점선(흐림) · 걸린 매도 = 실선 · 나머지 = 파선. */
@@ -666,7 +724,7 @@
           color: v2 ? cssColor('--ma-5', c.ink2) : c.ink2,
           lineWidth: v2 ? 2 : 1,
           priceLineVisible: false,
-          lastValueVisible: v2,
+          lastValueVisible: false,
           priceFormat: { type: 'custom', minMove: v2 ? 0.1 : 1, formatter: (v: number) => (v2 && !Number.isInteger(Math.round(v * 10) / 10) ? v.toFixed(1) : Math.round(v).toString()) },
           autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
         },
@@ -688,9 +746,9 @@
         const v = m.histogram[i];
         return v === null || v === undefined || !Number.isFinite(v) ? { time } : { time, value: v, color: alpha(v >= 0 ? c.up : c.down, 0.45) };
       }));
-      const line = chart.addSeries(LineSeries, { color: c.ink, lineWidth: 1, priceLineVisible: false, lastValueVisible: v2, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
+      const line = chart.addSeries(LineSeries, { color: c.ink, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
       line.setData(lineData(m.macd, t));
-      const sig = chart.addSeries(LineSeries, { color: c.accent, lineWidth: 1, priceLineVisible: false, lastValueVisible: v2, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
+      const sig = chart.addSeries(LineSeries, { color: c.accent, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
       sig.setData(lineData(m.signal_line, t));
       hist.priceScale().applyOptions({ scaleMargins: labelRoom });
       macdSeries = [hist, line, sig];
@@ -702,7 +760,7 @@
       const kr = krUnits;
       cvdSeries = chart.addSeries(
         CandlestickSeries,
-        { upColor: c.up, downColor: c.down, borderVisible: true, wickVisible: true, priceLineVisible: false, lastValueVisible: v2, priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, kr) } },
+        { upColor: c.up, downColor: c.down, borderVisible: true, wickVisible: true, priceLineVisible: false, lastValueVisible: false, priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, kr) } },
         pane,
       );
       cvdSeries.setData(
@@ -758,6 +816,7 @@
         return y;
       };
       paneTop = { volume: topOf(paneIndex.volume), rsi: topOf(paneIndex.rsi), macd: topOf(paneIndex.macd), cvd: topOf(paneIndex.cvd) };
+      bumpPins();
       // 칸 높이 · 가격축 폭이 바뀌었을 수 있다 — "자동" 단추 자리.
       if (manualScale) readScale();
     });
@@ -917,7 +976,7 @@
     if (v2) {
       for (const d of pdraws) {
         const at = d.lower[1];
-        calls.push({ key: `pat:${d.pattern.code}:${at.index}`, index: Math.round((d.lower[0].index + at.index) / 2), price: (d.lower[0].level + at.level) / 2, side: 'down', text: patternLabel(d.pattern), fill: c.bg, ink: c.ink, edge: c.line2, priority: 1, plain: true });
+        if (!pins) calls.push({ key: `pat:${d.pattern.code}:${at.index}`, index: Math.round((d.lower[0].index + at.index) / 2), price: (d.lower[0].level + at.level) / 2, side: 'down', text: patternLabel(d.pattern), fill: c.bg, ink: c.ink, edge: c.line2, priority: 1, plain: true });
       }
     }
     // 셋업(STR-31, 정민님 10-19 시안) — 서버 상자·선·피벗을 그 자리에. 고른 셋업(`setupFocus`)이 있으면 그 셋업만 그린다
@@ -942,7 +1001,8 @@
         const anchor = pv ? { index: pv.index, price: pv.price } : bx ? { index: Math.round((bx.from + bx.to) / 2), price: bx.lo } : from !== undefined ? { index: from, price: Number(bars[from]?.low) } : null;
         if (!anchor || !Number.isFinite(anchor.price)) continue;
         const text = `${setupName(it)}${it.entry !== null && Number.isFinite(it.entry) ? ` · E ${priceText(String(it.entry))}` : ''}`;
-        calls.push({ key: `setup:${itemKey(it)}`, index: anchor.index, price: anchor.price, side: 'down', text, fill: c.bg, ink: dimmed(it, setupFocus) ? c.ink3 : c.ink, edge: alpha(c.accent, 0.6), priority: 0.5, plain: true });
+        // 아이콘 층(pins)이 있으면 셋업 이름은 깃발 아이콘의 팝오버가 말한다 — 차트 위 이름 상자를 그리지 않는다(정민님 10-25 "상자 말고 아이콘").
+        if (!pins) calls.push({ key: `setup:${itemKey(it)}`, index: anchor.index, price: anchor.price, side: 'down', text, fill: c.bg, ink: dimmed(it, setupFocus) ? c.ink3 : c.ink, edge: alpha(c.accent, 0.6), priority: 0.5, plain: true });
       }
     }
     setupBoxLayer.set(
@@ -1049,14 +1109,27 @@
     // 손절선 가까움(near)은 흐린 표지라 축 표지를 달지 않는다(이름은 마우스를 올린 판독 줄에서).
     // v2 — 참고 · 패턴 · 다리 · 추격 레벨도 이름 알약(흐린 면)을 단다: 선만 남으면 무엇인지 알 수 없다.
     for (const l of levels) line(l.price, toneColor(c, l.tone), toneStyle(l.tone));
+    // v2 — 봇 레벨(진입 · 손절 · 목표 · 평단 · 2·3차 · 걸린 매도)은 오른쪽 끝에 이름 · 값 글자(상자 없음, 시안 ChartPC 오른쪽 여백 글자).
+    // 이름은 종류 한 마디(진입 · 손절 · 목표 · 평단 · 분할 · 매도 주문) — 긴 출처 이름은 선에 마우스를 올린 판독 줄에서.
+    if (textAxis) {
+      const seen = new Set<string>();
+      for (const l of levels) {
+        const v = Number(l.price);
+        const word = LEVEL_WORD[l.tone];
+        if (!Number.isFinite(v) || !word || seen.has(`${word}:${v}`)) continue;
+        seen.add(`${word}:${v}`);
+        const color = toneColor(c, l.tone);
+        pills.push({ key: `level:${l.key}`, price: v, value: pillText(v), name: word, fill: color, ink: color });
+      }
+    }
     // 고른 셋업의 E/X/H 이름표 — 가격축 오른쪽 끝(`E 28,950`). 선은 위 셋업 선이 그리므로 축 표지만.
     if (axisTags && interactive) {
       const it = overlays?.setups?.items?.find((x) => focused(x, setupFocus));
       if (it) {
         const tag = (v: number | null, color: string, name: string) => {
           if (v === null || !Number.isFinite(v)) return;
-          if (v2) {
-            pills.push({ key: `setup:${name}`, price: v, value: pillText(v), name: name === 'E' ? 'E 진입' : name === 'X' ? 'X 무효' : 'H 손절', fill: color, ink: '#ffffff' });
+          if (textAxis) {
+            pills.push({ key: `setup:${name}`, price: v, value: pillText(v), name: name === 'E' ? 'E 진입' : name === 'X' ? 'X 무효' : 'H 손절', fill: color, ink: color });
             return;
           }
           priceLines.push(candles!.createPriceLine({ price: v, color, lineWidth: 1, lineVisible: false, axisLabelVisible: true, axisLabelColor: color, axisLabelTextColor: '#ffffff', title: name }));
@@ -1066,30 +1139,40 @@
         tag(it.hard_stop, c.warn, 'H');
       }
     }
-    if (v2) {
+    if (textAxis) {
       basePills = pills;
       refreshPills();
+    }
+    if (v2) {
       const sans = cssColor('--f-sans', 'sans-serif');
       calloutLayer.set([...calls, ...callouts], bars.map((b) => Number(b.high)), bars.map((b) => Number(b.low)), `500 13px ${sans}`, c.line2, (w, m) => axisPills.nameRects(w, m));
     }
   }
 
+  /**
+   * 가격축을 상자 없는 글자로(정민님 10-25 "축에 상자 가격표 없이") — 손으로 다루는 차트 전부(종목 차트 · 차트 크게). 작은 미리보기
+   * 차트(interactive 아님)는 라이브러리 마지막 값 표지 그대로.
+   */
+  const textAxis = $derived(v2 || interactive);
+
   /** v2 — 이평 · 레벨 알약(겹침 값이 바뀔 때 모은 것) + 현재가 알약(실시간 봉마다 · 남은 시간이 바뀔 때마다). */
   let basePills: AxisPillItem[] = [];
   function refreshPills() {
-    if (!v2 || !palette) return;
+    if (!textAxis || !palette) return;
     const c = palette;
     const last = bars.at(-1);
     const prev = bars.at(-2);
     const out = [...basePills];
+    // 주문 창의 선(끄는 지정가 · 손절 · 익절)도 축 상자 대신 같은 글자로.
+    for (const l of orderLines) out.push({ key: `order:${l.key}`, price: l.price, value: fmt.format(l.price), name: l.title, fill: orderColor(c, l.tone), ink: orderColor(c, l.tone) });
     const close = Number(last?.close);
     if (last && Number.isFinite(close)) {
       const up = prev ? close >= Number(prev.close) : close >= Number(last.open);
-      out.push({ key: 'last', price: close, value: fmt.format(close), name: null, fill: up ? c.up : c.down, ink: '#ffffff', sub: countdown, main: true });
+      out.push({ key: 'last', price: close, value: fmt.format(close), name: null, fill: up ? c.up : c.down, ink: up ? c.up : c.down, sub: countdown, main: true });
       candles?.applyOptions({ priceLineColor: up ? c.up : c.down });
     }
     const sans = cssColor('--f-sans', 'sans-serif');
-    axisPills.set(out, `12px ${c.mono}`, `12px ${sans}`);
+    axisPills.set(out, `12px ${c.mono}`, `12px ${sans}`, c.bg);
   }
 
   /** v2 — 저장된 그림 + 그리는 중인 그림(미리보기)을 지금 봉 번호로 옮겨 그린다. 이 봉 단위에 없는 시각은 가장 가까운 봉. */
@@ -1144,6 +1227,7 @@
   });
 
   function applyMarkers() {
+    bumpPins();
     if (!candles || !palette) return;
     const c = palette;
     const t = held.times;
@@ -1163,6 +1247,7 @@
       } else byDate.set(m.date, { id: m.id, n: 1, hard: m.hard === true });
     }
     for (const [date, g] of byDate) {
+      if (pins) break;
       const i = firstOfDate.get(date);
       if (i !== undefined) out.push({ time: t[i], position: 'aboveBar', shape: 'arrowDown', color: g.hard ? c.warn : c.accent, size: 1, id: `mark:${g.id}`, ...(g.n > 1 ? { text: String(g.n) } : {}) });
     }
@@ -1183,6 +1268,8 @@
     // 시장구조 표식(관측 전용) — 상승 쪽 봉 아래 ▲, 하락 쪽 봉 위 ▼, 스윙 깊이 BOS/CHoCH 는 크게.
     if (show.structure && overlays?.structure) {
       for (const m of structureMarks(overlays.structure, bars)) {
+        // 아이콘 층이 있으면 BOS · CHoCH 는 꺾쇠 아이콘이 말한다(스윕 · 추세선 돌파만 표식).
+        if (pins && (m.text === 'BOS' || m.text === 'CHoCH')) continue;
         out.push({
           time: t[m.index],
           position: m.above ? 'aboveBar' : 'belowBar',
@@ -1194,7 +1281,7 @@
       }
     }
     // 차트 패턴 이탈(관측 전용) — 위로 이탈 = 봉 아래 ▲, 아래로 이탈 = 봉 위 ▼.
-    if (show.patterns && overlays?.patterns) {
+    if (show.patterns && overlays?.patterns && !pins) {
       for (const m of patternMarks(overlays.patterns, bars)) {
         out.push({
           time: t[m.index],
@@ -1207,7 +1294,7 @@
       }
     }
     // 셋업 형성 봉(서버 `formed_at`) — 봉 아래 작은 삼각형(정민님 10-19 시안). 피벗 동그라미 · 이은 선은 셋업 선 칸이 그린다.
-    if (show.setups && overlays?.setups?.items) {
+    if (show.setups && overlays?.setups?.items && !pins) {
       const index = new Map(bars.map((b, i) => [b.time ? `${b.date} ${b.time}` : b.date, i]));
       for (const it of overlays.setups.items) {
         if (setupFocus !== null && !focused(it, setupFocus)) continue;
@@ -1348,6 +1435,7 @@
   function onRange() {
     const r = chart?.timeScale().getVisibleLogicalRange();
     range = r ? { from: r.from, to: r.to } : null;
+    bumpPins();
     if (r && onolder && bars.length && r.from < OLDER_EDGE) onolder();
   }
 
@@ -1399,7 +1487,7 @@
       priceLineVisible: true,
       priceLineStyle: v2 ? LineStyle.Dotted : LineStyle.Dashed,
       priceLineColor: c.ink2,
-      lastValueVisible: !v2,
+      lastValueVisible: !textAxis,
     });
     candles.attachPrimitive(bands);
     candles.attachPrimitive(zoneLayer);
@@ -1412,14 +1500,14 @@
     if (v2) {
       candles.attachPrimitive(calloutLayer);
       candles.attachPrimitive(drawLayer);
-      candles.attachPrimitive(axisPills);
     }
+    if (textAxis) candles.attachPrimitive(axisPills);
     if (volumePane) {
       // 거래량 = 가격 아래 별도 칸(트레이딩뷰처럼) — 오른쪽 축에 거래량 눈금.
       // 축 = 짧은 정수 단위(2억 · 200M), 소수 없음. 위 여백 = 칸 이름표 줄.
       volume = chart.addCustomSeries(
         new HtsVolumeSeries(),
-        { priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, krUnits) }, lastValueVisible: v2, priceLineVisible: false },
+        { priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, krUnits) }, lastValueVisible: false, priceLineVisible: false },
         1,
       );
       volume.priceScale().applyOptions({ scaleMargins: { top: 0.28, bottom: 0 } });
@@ -1561,16 +1649,7 @@
     orderPriceLines = orderLines.map((l) =>
       candles!.createPriceLine({
         price: l.price,
-        color:
-          l.tone === 'stop' || l.tone === 'held'
-            ? c.crit
-            : l.tone === 'raise' || l.tone === 'tp-move'
-              ? c.accent
-              : l.tone === 'tp-held'
-                ? c.ok
-                : l.tone === 'tp' || l.tone === 'inval'
-                  ? c.ink2
-                  : c.ink,
+        color: orderColor(c, l.tone),
         lineWidth: 2,
         lineStyle:
           l.tone === 'limit' || l.tone === 'raise' || l.tone === 'tp-move'
@@ -1580,10 +1659,12 @@
               : l.tone === 'inval'
                 ? LineStyle.SparseDotted
                 : LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: l.title,
+        // v2 = 축 상자 대신 오른쪽 끝 글자(refreshPills) — 상자 가격표 없음(정민님 10-25).
+        axisLabelVisible: !textAxis,
+        title: textAxis ? '' : l.title,
       }),
     );
+    refreshPills();
   }
 
   $effect(() => {
@@ -1670,6 +1751,7 @@
   {/if}
   <div class="plot" role="img" aria-label={label}>
     <div class="box" class:interactive bind:this={box} style:height="{height + lowerPanes}px"></div>
+    {#if pins && interactive}<div class="pins">{@render pins(pinApi)}</div>{/if}
     {#if manualScale && scaleSlot && scaleSlot.axis > 0}
       <!-- 가격축을 끌어 세로 범위를 맞춘 동안만 — 누르면 자동 범위로(가격축 두 번 누르기와 같다). -->
       <button type="button" class="auto" style:top="{scaleSlot.bottom - 24}px" style:width="{scaleSlot.axis - 4}px" aria-label="가격축 자동 범위로" use:tip={'가격축 자동 범위로(가격축 두 번 누르기와 같다)'} onclick={setAutoScale}>자동</button>
@@ -1770,10 +1852,9 @@
 
 {#snippet periodRow()}
   {#if periods.length}
-    <div class="periods" role="group" aria-label="보이는 기간">
-      {#each periods as p (p)}
-        <button type="button" class="pd" class:on={activePeriod === p} aria-pressed={activePeriod === p} onclick={() => choosePeriod(p)}>{PERIOD_LABEL[p]}</button>
-      {/each}
+    <!-- 보이는 기간 = 데스크 공용 세그먼트(미끄러지는 면 — 탭 · 세그먼트 선택 표시는 하나). 고른 기간이 없으면(직접 끌어 맞춤) 표시 없음. -->
+    <div class="periods">
+      <Segmented label="보이는 기간" options={periods.map((p) => ({ id: p, label: PERIOD_LABEL[p] }))} value={(activePeriod ?? '') as Period} onchange={(p) => choosePeriod(p as Period)} />
     </div>
   {/if}
 {/snippet}
@@ -1805,6 +1886,17 @@
 
   .plot {
     position: relative;
+  }
+
+  /* 사실 아이콘 층 — 가격 칸 위에 겹친다. 층 자체는 손을 통과시키고 아이콘(단추)만 받는다. */
+  .pins {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 0;
+    height: 0;
+    z-index: 3;
+    pointer-events: none;
   }
 
   /* 미니 차트 = 페이지 스크롤·확대는 그대로. 작업 차트 = 세로 스크롤만 브라우저에, 가로·핀치는 차트가. */
@@ -1840,33 +1932,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-  }
-
-  .pd {
-    min-width: 44px;
-    padding: 2px 8px;
-    border: 1px solid transparent;
-    border-radius: var(--r-chip);
-    font-size: var(--fs-12);
-    color: var(--ink3);
-    transition: color var(--dur-hover) var(--ease);
-  }
-
-  .pd:hover {
-    color: var(--ink);
-  }
-
-  .pd.on {
-    color: var(--ink);
-    border-color: var(--line2);
-    background: var(--s2);
-  }
-
-  @media (pointer: coarse) {
-    .pd {
-      min-height: 40px;
-      padding: 0 10px;
-    }
   }
 
   /* 차트 안 범례(왼쪽 위) — 바탕을 살짝 깔아 봉 위에서도 읽힌다. 차트 조작(끌기·확대)은 범례 밖에서. */

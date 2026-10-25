@@ -1,10 +1,10 @@
 <script lang="ts">
   /**
    * 팝오버 — 앵커(요소 또는 누른 마우스 위치) 옆, 기본 320px, 바깥 클릭·Esc 로 닫힘(§4.5). 앵커 아래에 두고 자리가 없으면 위로
-   * 뒤집는다.
+   * 뒤집는다. 앵커 쪽에서 자란다(transform-origin = 앵커, 0.96 + 투명 → 1 — motion.ts popoverMotion).
    */
   import type { Snippet } from 'svelte';
-  import { fadeMotion } from './motion';
+  import { popoverMotion } from './motion';
   import { trapFocus, type OverlayEntry } from './overlay.svelte';
 
   let {
@@ -22,7 +22,7 @@
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const w = Math.min(width, vw - 16);
-    if (!a) return { left: (vw - w) / 2, top: 80, w };
+    if (!a) return { left: (vw - w) / 2, top: 80, w, origin: 'center top' };
     const left = Math.min(Math.max(8, a.left), vw - w - 8);
     const below = a.bottom + GAP;
     let top = below;
@@ -32,7 +32,8 @@
       const above = a.top - GAP - height;
       top = above > 8 ? above : Math.max(8, vh - 8 - height);
     }
-    return { left, top, w };
+    const ox = Math.min(Math.max(0, a.left + a.width / 2 - left), w);
+    return { left, top, w, origin: `${ox}px ${top >= a.bottom ? '0' : '100%'}` };
   });
 </script>
 
@@ -46,10 +47,11 @@
   style:left="{pos.left}px"
   style:top="{pos.top}px"
   style:width="{pos.w}px"
+  style:transform-origin={pos.origin}
   style:visibility={height ? 'visible' : 'hidden'}
   bind:offsetHeight={height}
   use:trapFocus
-  transition:fadeMotion|global={{ duration: 120 }}
+  transition:popoverMotion|global={{ origin: pos.origin }}
 >
   {@render children()}
 </div>

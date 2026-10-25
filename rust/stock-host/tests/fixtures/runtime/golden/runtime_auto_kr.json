@@ -175,155 +175,6 @@
       "open_total": 2
     },
     "market": "KR",
-    "no_trade": {
-      "blank_reason": null,
-      "by_candidate": [
-        {
-          "blank_reason": null,
-          "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
-          "counterfactual": "POLICY_COUNTERFACTUAL",
-          "data_quality": "HEALTHY",
-          "decided_at": "2023-11-14T19:13:20.000000Z",
-          "entry_state": "WATCH",
-          "evidence_refs": [
-            "read_set:1699989200000000000"
-          ],
-          "first_decided_at": "2023-11-14T19:13:20.000000Z",
-          "instrument_id": "KR:005930",
-          "missing_condition": "can_trigger",
-          "name": "삼성전자",
-          "open": true,
-          "outcome": {
-            "labeled_at": "2023-11-14T22:13:20.000000Z",
-            "observed_at": "2023-11-14T20:13:20.000000Z",
-            "r_multiple_bp": 20000
-          },
-          "reasons": [
-            "ENTRY_NOT_TRIGGERED"
-          ],
-          "state": "SCENARIO_READY",
-          "symbol": "005930",
-          "verdicts": 1
-        }
-      ],
-      "by_candidate_total": 1,
-      "by_date": [
-        {
-          "candidates": 1,
-          "date": "2023-11-15",
-          "reasons": [
-            {
-              "count": 0,
-              "reason": "DATA_NOT_READY"
-            },
-            {
-              "count": 0,
-              "reason": "FAMILY_MISMATCH"
-            },
-            {
-              "count": 1,
-              "reason": "ENTRY_NOT_TRIGGERED"
-            },
-            {
-              "count": 0,
-              "reason": "SAFETY_DENY"
-            },
-            {
-              "count": 0,
-              "reason": "CAPITAL_DENY"
-            },
-            {
-              "count": 0,
-              "reason": "LIQUIDITY_DENY"
-            },
-            {
-              "count": 0,
-              "reason": "EXPIRED"
-            },
-            {
-              "count": 0,
-              "reason": "COMPETING_OPPORTUNITY"
-            },
-            {
-              "count": 0,
-              "reason": "THESIS_INVALIDATED"
-            }
-          ],
-          "total": 1
-        }
-      ],
-      "counts": [
-        {
-          "count": 0,
-          "reason": "DATA_NOT_READY"
-        },
-        {
-          "count": 0,
-          "reason": "FAMILY_MISMATCH"
-        },
-        {
-          "count": 1,
-          "reason": "ENTRY_NOT_TRIGGERED"
-        },
-        {
-          "count": 0,
-          "reason": "SAFETY_DENY"
-        },
-        {
-          "count": 0,
-          "reason": "CAPITAL_DENY"
-        },
-        {
-          "count": 0,
-          "reason": "LIQUIDITY_DENY"
-        },
-        {
-          "count": 0,
-          "reason": "EXPIRED"
-        },
-        {
-          "count": 0,
-          "reason": "COMPETING_OPPORTUNITY"
-        },
-        {
-          "count": 0,
-          "reason": "THESIS_INVALIDATED"
-        }
-      ],
-      "date": "2023-11-15",
-      "dates": [
-        {
-          "date": "2023-11-15",
-          "total": 1
-        }
-      ],
-      "recent": [
-        {
-          "blank_reason": null,
-          "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
-          "counterfactual": "POLICY_COUNTERFACTUAL",
-          "data_quality": "HEALTHY",
-          "decided_at": "2023-11-14T19:13:20.000000Z",
-          "evidence_refs": [
-            "read_set:1699989200000000000"
-          ],
-          "instrument_id": "KR:005930",
-          "missing_condition": "can_trigger",
-          "name": "삼성전자",
-          "outcome": {
-            "labeled_at": "2023-11-14T22:13:20.000000Z",
-            "observed_at": "2023-11-14T20:13:20.000000Z",
-            "r_multiple_bp": 20000
-          },
-          "reasons": [
-            "ENTRY_NOT_TRIGGERED"
-          ],
-          "symbol": "005930"
-        }
-      ],
-      "total": 1,
-      "window_days": 32
-    },
     "observing": [
       {
         "blank_reason": null,
@@ -332,7 +183,7 @@
         "current": {
           "age_sec": null,
           "as_of": null,
-          "blank_reason": "러너가 이 종목의 기준가를 게시하지 않음 — 호가·체결·완료 일봉이 모두 없거나 추적 종목이 아님",
+          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
           "price": null,
           "published_at": null,
           "quality": null,
@@ -348,7 +199,7 @@
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
-          "blank_reason": "러너가 이 후보의 시나리오 거리를 게시하지 않음 — 시나리오 전이거나 종목의 시장이 러너 시장 표에 없음",
+          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
           "entry": null,
           "stop": null,
           "target": null
@@ -683,26 +534,26 @@
         },
         "updated_at": "2023-11-14T22:13:20.000000Z",
         "valuation": {
-          "blank_reason": null,
-          "close_fee": "66",
-          "close_fee_basis": "HYPOTHETICAL_FULL_CLOSE_AT_MARK",
+          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+          "close_fee": null,
+          "close_fee_basis": null,
           "mark": {
-            "age_sec": 3.0,
-            "as_of": "2023-11-14T22:13:18.000000Z",
-            "blank_reason": null,
-            "price": "1020",
-            "published_at": "2023-11-14T22:13:20.000000Z",
-            "quality": "HEALTHY",
-            "source": "TRADE",
-            "stale": false,
-            "status": "LIVE"
+            "age_sec": null,
+            "as_of": null,
+            "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+            "price": null,
+            "published_at": null,
+            "quality": null,
+            "source": null,
+            "stale": null,
+            "status": "MISSING"
           },
-          "market_value": "30600",
+          "market_value": null,
           "r_blank_reason": null,
-          "r_multiple_bp": 3226,
-          "unrealized_gross": "600",
-          "unrealized_net": "484",
-          "unrealized_net_bp_of_cost": 161
+          "r_multiple_bp": null,
+          "unrealized_gross": null,
+          "unrealized_net": null,
+          "unrealized_net_bp_of_cost": null
         },
         "x": "960",
         "zone": {
@@ -760,7 +611,7 @@
       "at_stop_risk": "1500",
       "at_stop_risk_bp": 1,
       "basis": "FROZEN_INITIAL_1R",
-      "blank_reason": "러너가 평가액 기준 자본을 게시하지 않음 — 원장 원가 기준(현금+예약+투입)으로 표시",
+      "blank_reason": "러너의 평가액 기준 자본은 러너 기록 세대 29부터 저장하지 않음 — 원장 원가 기준(현금+예약+투입)으로 표시",
       "by_position": [
         {
           "at_stop_risk": "1500",
@@ -772,7 +623,6 @@
         }
       ],
       "capital_base": "9999950",
-      "capital_base_at_cost": null,
       "capital_base_basis": "CASH_RESERVED_DEPLOYED_AT_COST",
       "committed_risk": "1500",
       "committed_risk_bp": 1,
@@ -797,7 +647,7 @@
     "row_defects": [],
     "runtime_source": {
       "as_of": "2023-11-14T22:13:20.000000Z",
-      "as_of_basis": "RUNNER_JOURNAL",
+      "as_of_basis": "RUNNER_TICK",
       "as_of_blank_reason": null,
       "blank_reason": null,
       "deployments": [
@@ -814,8 +664,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 28,
-            "generation": 28,
+            "expected_generation": 29,
+            "generation": 29,
             "status": "OK"
           },
           "state_dir": "<state>"
@@ -823,24 +673,6 @@
       ],
       "kind": "RUNTIME",
       "status": "READY"
-    },
-    "tape": {
-      "issued_seq": 7,
-      "runs": [
-        {
-          "last_kind": "SCENARIO_REVISION",
-          "last_seq": 7,
-          "link_count": 7,
-          "opened_at": "2023-11-14T22:13:20.000000Z",
-          "replay_mode": "SHADOW_REPLAY",
-          "run_id": "run-kr-1",
-          "sealed_at": null,
-          "sealed_at_blank_reason": {
-            "code": "NOT_READY",
-            "text": "테이프 실행이 아직 봉인되지 않음 — 진행 중"
-          }
-        }
-      ]
     },
     "timeline": [
       {
@@ -864,30 +696,6 @@
         "price": "1000",
         "qty": "30",
         "side": "BUY",
-        "symbol": "005930"
-      },
-      {
-        "at": "2023-11-14T19:13:20.000000Z",
-        "blank_reason": null,
-        "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
-        "counterfactual": "POLICY_COUNTERFACTUAL",
-        "data_quality": "HEALTHY",
-        "decided_at": "2023-11-14T19:13:20.000000Z",
-        "evidence_refs": [
-          "read_set:1699989200000000000"
-        ],
-        "instrument_id": "KR:005930",
-        "kind": "NO_TRADE",
-        "missing_condition": "can_trigger",
-        "name": "삼성전자",
-        "outcome": {
-          "labeled_at": "2023-11-14T22:13:20.000000Z",
-          "observed_at": "2023-11-14T20:13:20.000000Z",
-          "r_multiple_bp": 20000
-        },
-        "reasons": [
-          "ENTRY_NOT_TRIGGERED"
-        ],
         "symbol": "005930"
       },
       {
@@ -997,8 +805,7 @@
         "buy": 1,
         "sell": 0
       },
-      "fills_blank_reason": null,
-      "no_trade_total": 1
+      "fills_blank_reason": null
     },
     "today_realized": {
       "amount": "0",
@@ -1017,21 +824,21 @@
       ]
     },
     "valuation": {
-      "blank_reason": null,
-      "book_at_cost": "10000000",
-      "close_fees": "66",
-      "lots": 1,
-      "lots_marked": 1,
-      "lots_stale_mark": 0,
-      "lots_without_mark": 0,
-      "market_value": "30600",
-      "nav_after_close_fees": "10000484",
-      "nav_mark": "10000550",
-      "published_at": "2023-11-14T22:13:20.000000Z",
-      "status": "LIVE",
-      "unrealized_gross": "600",
-      "unrealized_net": "484",
-      "unrealized_net_bp_of_book": 0
+      "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+      "book_at_cost": null,
+      "close_fees": null,
+      "lots": null,
+      "lots_marked": null,
+      "lots_stale_mark": null,
+      "lots_without_mark": null,
+      "market_value": null,
+      "nav_after_close_fees": null,
+      "nav_mark": null,
+      "published_at": null,
+      "status": "MISSING",
+      "unrealized_gross": null,
+      "unrealized_net": null,
+      "unrealized_net_bp_of_book": null
     },
     "waiting": [
       {
@@ -1039,15 +846,15 @@
         "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
         "created_at": "2023-11-14T16:13:20.000000Z",
         "current": {
-          "age_sec": 3.0,
-          "as_of": "2023-11-14T22:13:18.000000Z",
-          "blank_reason": null,
-          "price": "1020",
-          "published_at": "2023-11-14T22:13:20.000000Z",
-          "quality": "HEALTHY",
-          "source": "TRADE",
-          "stale": false,
-          "status": "LIVE"
+          "age_sec": null,
+          "as_of": null,
+          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+          "price": null,
+          "published_at": null,
+          "quality": null,
+          "source": null,
+          "stale": null,
+          "status": "MISSING"
         },
         "decision": null,
         "decision_blank_reason": {
@@ -1056,23 +863,11 @@
         },
         "discovery_axis": "STRUCTURAL",
         "distance": {
-          "basis": "LEVEL_MINUS_MARK_BP_OF_MARK",
-          "blank_reason": null,
-          "entry": {
-            "distance": "30",
-            "distance_bp": 294,
-            "price": "1050"
-          },
-          "stop": {
-            "distance": "-40",
-            "distance_bp": -393,
-            "price": "980"
-          },
-          "target": {
-            "distance": "130",
-            "distance_bp": 1274,
-            "price": "1150"
-          }
+          "basis": null,
+          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+          "entry": null,
+          "stop": null,
+          "target": null
         },
         "ended_at": null,
         "ended_at_blank_reason": {

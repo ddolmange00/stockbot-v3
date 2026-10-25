@@ -21,36 +21,27 @@
 //! | ① `HOLDING_PROTECTION` | `NEAR_STOP` · `NEAR_STOP_CLEARED` | the sell-slot read model `ui.sell_slot.v1` (`analysis::sell_slot::read`, the route's own function): each stop line's `near_stop` (stop + T2.5's `NEAR_STOP_DISARM` × entry D1 ATR14 — the model's value, never a copy) against the slot's `bid`, at or under = near (the model's own rule, `TpWindow::near`) — a live state, "Near the stop line" below |
 //! | | `TP1_HALF_STOP_FILLED` | a fill of the `TP1_GUARD_STOP` sell — the guarded half's protective sale (G2-T3 M1: ① like every protective fill; its placement is a `PROTECTIVE_SELL_PLACED`) |
 //! | | `PROTECTIVE_SELL_PLACED` · `PROTECTIVE_SELL_FILLED` | `execution.sqlite` `orders` (`submitted_at_ns`) / `fills` (`occurred_at_ns`) of a PM sell (`pm:<lot>:<cause>:<ns>`) whose plan's purpose is `PROTECTIVE_EXIT` (`runtime.sqlite` `execution_intents.request_json` `$.plan.purpose`, the runner's own stamp — a sell whose purpose does not read is shown here too and says so) |
-//! | ② `HOLDING_EVENT` | `TP1_HALF_STOP_SET` | PM link `PM_TP1_GUARD_SET` (the TP1 touch drew the half's stop, FLOW-1018 §1-7) |
-//! | | `BREAKEVEN_MOVE` | PM link `BREAKEVEN_ARM` · `STRUCTURE_BREAKEVEN` with no order under it (a stop raise, `composition/manage.rs` "Tape links") |
-//! | | `PYRAMID_ADD` | PM link `PYRAMID` · `HUMAN_ADD` |
-//! | | `ADVERSE_ACTION` | PM link `ADVERSE_DISCLOSURE` · `ADVERSE_REDUCE` (the runner acted on a filing) |
-//! | | `ADVERSE_FILING` | a held symbol's filing the F4 judge counts as adverse (`stock_strategy::disclosure` `classify` · `classify_offering` `reduces()` — the rule `scan_setups::adverse_feeds` reads), from the lake's DART list (`dart_filings`) / SEC list (`sec_filings`) |
+//! | ② `HOLDING_EVENT` | `ADVERSE_FILING` | a held symbol's filing the F4 judge counts as adverse (`stock_strategy::disclosure` `classify` · `classify_offering` `reduces()` — the rule `scan_setups::adverse_feeds` reads), from the lake's DART list (`dart_filings`) / SEC list (`sec_filings`) |
 //! | | `HELD_NEWS_TONE` | a held symbol's news verdict moving — the same verdict and rule as ④ `NEWS_TONE` ("News tone" below), shown for information only: the runner neither reads it nor orders on it (its adverse-filing response is `ADVERSE_ACTION`, the filing judge) |
 //! | | `EARNINGS_D1` | the KR earnings calendar as `ui.runtime_holding_events.v1` joins it (`basis = pattern` only — a statutory deadline is not a date): the day before and the day itself |
 //! | | `LOT_REBASED` | `execution_lot_actions` (a capital action applied to the lot book, LIVE-12) |
 //! | | `SELL_FILLED` | a fill of a PM sell that is not protective (take-profit, reduce, discretionary exit) |
-//! | ③ `CANDIDATE` | `CANDIDATE_ARMED` | the arm link `CANDIDATE_TRANSITION:entry-arm:<candidate>@<ns>` (`composition/scan.rs` "Tape links") |
-//! | | `CANDIDATE_DROPPED` | `candidate_record` closed for `THESIS_INVALIDATED` · `STRUCTURE_LOST` · `HORIZON_EXPIRED` · `EVIDENCE_STALE` · `GRADE_DEMOTED` (`LOT_CLOSED` and `SUPERSEDED` are not drops) |
+//! | ③ `CANDIDATE` | `CANDIDATE_DROPPED` | `candidate_record` closed for `THESIS_INVALIDATED` · `STRUCTURE_LOST` · `HORIZON_EXPIRED` · `EVIDENCE_STALE` · `GRADE_DEMOTED` (`LOT_CLOSED` and `SUPERSEDED` are not drops) |
 //! | | `SCENARIO_REVISED` | `runner_observations.v1` `SCENARIO_V2` rows of a revision (`detail` ` revision=`, `composition/runner.rs` — `candidate_scenario_history` keeps no instant) |
-//! | | `LIST_WATCH_ADDED` · `LIST_PROMOTED` · `LIST_DEMOTED` · `LIST_DROPPED` | the runner's watch / candidate list moves (`runtime.sqlite` `runner_candidate_list_events`, `runner_candidate_list_event.v1`, T1.3b) at the publication that saw them (`at_basis = LIST_PUBLISHED`) — "Decisions and list moves" below |
 //! | ④ `INTEREST` | `FILING` | a rule-read filing (`title_kept` · `sec_kept`) of an open candidate's symbol, one the owner asked about in the analysis / report queues' window (`analysis_request::WINDOW_HOURS`, the `interest-symbols` rule) or one in the owner's interest list (C10, [`super::super::interest_list`]), not held |
 //! | | `NEWS_TONE` | the news verdict of the same symbols moving (호재 · 악재 · 중립 — the headlines' tone counts of the recent days, `stock_analysis::news_tone`, its rule `news_tone::RULE`), from the lake's news list (`company_news.v1`) — "News tone" below |
 //!
 //! The owner's interest list (C10, the desk's own ledger) adds its symbols to ④; a ledger that
 //! does not read adds none and says so in the `interest_list` source line.
 //!
-//! # Decisions and list moves (③, lead decision 2026-10-18 (A))
+//! # Kinds without a source since runtime generation 29
 //!
-//! ③ keeps the runner's decision facts at their decision instant — the arm link, the candidate's
-//! close ([`candidate_rows`]) — and adds the list moves the runner publishes ([`list_move_rows`]):
-//! a candidate put on the watch list, promoted to the candidate list, moved back to watch, or off
-//! both, each at the publication instant that saw it (a publication every minute, so up to a
-//! minute after the decision — `at_basis` says which clock a row is on). A move that *is* a
-//! decision row already shown — a promotion of a candidate whose arm is a row, a drop of one whose
-//! close is a row, within [`FOLD_WINDOW_NS`] — is not a second alert: it is folded into that row
-//! (its `detail` names the move) and counted in the `candidate_lists` source line. A drop because the lot
-//! opened is not a drop (the position's own alerts follow it).
+//! `TP1_HALF_STOP_SET` · `BREAKEVEN_MOVE` · `PYRAMID_ADD` · `ADVERSE_ACTION` (the runner's PM
+//! decision links) and `CANDIDATE_ARMED` (its arm link) were read off the decision tape, and the
+//! `LIST_*` moves off `runner_candidate_list_events`: generation 29 keeps neither (FIX-1025 B7),
+//! so no row of these kinds is raised (and no source line: the feed states the sources it
+//! reads). The kinds stay known codes for the written alert rows that replace them (FIX-1025
+//! E10). ③'s decision rows are the candidate closes ([`candidate_rows`]).
 //!
 //! # News tone (②④, 정민님 2026-10-18 ② — news by content, not by count)
 //!
@@ -369,9 +360,6 @@ pub const AT_FEED_READ: &str = "FEED_READ";
 pub const AT_FILING_ACCEPTED: &str = "FILING_ACCEPTED";
 /// The start of the day before the scheduled date (market-local).
 pub const AT_SCHEDULE_DAY: &str = "SCHEDULE_DAY";
-/// The runner's list publication that saw the move (every minute — up to a minute after the
-/// decision, `composition/candidate_lists.rs` `LISTS_INTERVAL_NS`).
-pub const AT_LIST_PUBLISHED: &str = "LIST_PUBLISHED";
 /// The symbol's news read (a complete collection of its news list) whose arrival made the verdict.
 pub const AT_NEWS_READ: &str = "NEWS_READ";
 
@@ -475,13 +463,6 @@ fn base_lot(lot: &str) -> &str {
     lot.split_once('#').map_or(lot, |(lot, _)| lot)
 }
 
-/// `entry-arm:<candidate_id>@<ns>` → `(candidate_id, ns)`.
-fn arm_id(id: &str) -> Option<(&str, i64)> {
-    let rest = id.strip_prefix("entry-arm:")?;
-    let (candidate, at) = rest.rsplit_once('@')?;
-    Some((candidate, at.parse().ok()?))
-}
-
 /// The revision a `SCENARIO_V2` note's detail names (` revision=<n>`), when it is a revision.
 fn revision_of(detail: &str) -> Option<&str> {
     let (_, rest) = detail.split_once(" revision=")?;
@@ -489,16 +470,6 @@ fn revision_of(detail: &str) -> Option<&str> {
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(rest.len());
     (end > 0).then(|| &rest[..end])
-}
-
-/// A numeric label of a tape item (`item_json.numeric[]`), as a plain decimal.
-fn numeric_label(item: &Value, label: &str) -> Option<String> {
-    item["numeric"].as_array()?.iter().find_map(|n| {
-        if n["label"].as_str()? != label {
-            return None;
-        }
-        Some(plain(n["raw"].as_i64()?, n["scale"].as_i64()?))
-    })
 }
 
 // ── the runner's stores ────────────────────────────────────────────────────────
@@ -517,66 +488,6 @@ fn positions(conn: &Connection) -> rusqlite::Result<Positions> {
         ))
     })?;
     rows.collect()
-}
-
-/// One tape link [`tape_links`] found: its item id (the link id after `kind:`), run, link id and
-/// the run's account.
-struct TapeLink {
-    item_id: String,
-    run_id: String,
-    link_id: String,
-    account: String,
-}
-
-/// The tape links of `kind` whose id starts `prefix` (`link_id` = `kind:id`, the table's CHECK),
-/// in runs that can hold a link at or after `since` (opened since, never sealed, or sealed since).
-///
-/// Ids only, through the `(run_id, link_id)` index — one range per run (FIX-1021 B1): the
-/// former `kind = ? AND substr(link_id) = ?` read every link with its item (217 k links, 0.6 s
-/// and 53 k item documents a feed on 2026-10-21); this reads the ids in 0.06 s. A caller that
-/// needs an item reads it by key ([`tape_item`]) once its id passed the window.
-fn tape_links(
-    conn: &Connection,
-    kind: &str,
-    prefix: &str,
-    since: i64,
-) -> rusqlite::Result<Vec<TapeLink>> {
-    let end = read::prefix_end(prefix);
-    let mut stmt = conn.prepare(&format!(
-        "SELECT r.run_id, l.link_id, r.account_id FROM decision_run r \
-         LEFT JOIN decision_tape_seal s ON s.run_id = r.run_id \
-         CROSS JOIN decision_tape_link l ON l.run_id = r.run_id AND l.link_id >= ?1{} \
-         WHERE substr(l.link_id, 1, length(?1)) = ?1 \
-           AND (r.opened_at_ns >= ?2 OR s.sealed_at_ns IS NULL OR s.sealed_at_ns >= ?2)",
-        if end.is_some() {
-            " AND l.link_id < ?3"
-        } else {
-            ""
-        }
-    ))?;
-    let head = format!("{kind}:");
-    let pick = |r: &rusqlite::Row<'_>| {
-        let link_id: String = r.get(1)?;
-        Ok(TapeLink {
-            item_id: link_id.strip_prefix(&head).unwrap_or(&link_id).to_string(),
-            run_id: r.get(0)?,
-            link_id,
-            account: r.get(2)?,
-        })
-    };
-    match &end {
-        Some(end) => stmt.query_map(params![prefix, since, end], pick)?.collect(),
-        None => stmt.query_map(params![prefix, since], pick)?.collect(),
-    }
-}
-
-/// The item document of one tape link, by key.
-fn tape_item(conn: &Connection, link: &TapeLink) -> rusqlite::Result<String> {
-    conn.query_row(
-        "SELECT item_json FROM decision_tape_link WHERE run_id = ?1 AND link_id = ?2",
-        params![link.run_id, link.link_id],
-        |r| r.get(0),
-    )
 }
 
 /// One PM order of the market in the window.
@@ -735,7 +646,6 @@ fn runner_rows(
     }
 
     // ①② orders and fills (broker truth), each order's plan purpose from the runner's request.
-    let mut ordered: BTreeSet<String> = BTreeSet::new();
     match execution {
         None => out.lines.push(source_line(
             "execution_orders",
@@ -752,7 +662,6 @@ fn runner_rows(
             etx.finish()?;
             let mut by_id: HashMap<&str, (&PmOrder, &str, Option<String>)> = HashMap::new();
             for order in &orders {
-                ordered.insert(order.intent_id.clone());
                 let Some((_, cause, _)) = pm_id(&order.intent_id) else {
                     out.defects.push(read::Defect {
                         table: "orders",
@@ -879,88 +788,8 @@ fn runner_rows(
         }
     }
 
-    // ② PM decisions with no order of their own (or before it): TP1 guard, break-even, adds,
-    // adverse-filing actions.
-    for link in tape_links(&tx, "ENTRY_PM_INTENT", "ENTRY_PM_INTENT:pm:", since)? {
-        let Some((lot, cause, at)) = pm_id(&link.item_id) else {
-            continue;
-        };
-        if at < since {
-            continue;
-        }
-        let item_json = tape_item(&tx, &link)?;
-        let (item_id, account) = (link.item_id.clone(), &link.account);
-        // A record that does not read is a defect (G2-T3 L8) — the row still stands on its id.
-        let item: Value = match serde_json::from_str(&item_json) {
-            Ok(item) => item,
-            Err(error) => {
-                out.defects.push(read::Defect {
-                    table: "tape_links",
-                    key: item_id.clone(),
-                    reason: format!(
-                        "결정 기록 JSON 을 읽지 못함 — 손절선 가격 등 기록의 수는 빠짐: {error}"
-                    ),
-                });
-                Value::Null
-            }
-        };
-        let level = numeric_label(&item, "pm_level");
-        let (kind, text) = match cause {
-            "PM_TP1_GUARD_SET" => (
-                Kind::Tp1HalfStopSet,
-                "TP1 도달 — 절반 수량의 손절선이 TP1 아래에 생김(닿아도 팔지 않음)".to_string(),
-            ),
-            "BREAKEVEN_ARM" | "STRUCTURE_BREAKEVEN" if !ordered.contains(&item_id) => (
-                Kind::BreakevenMove,
-                level.map_or("손절선 본절 이동".to_string(), |l| {
-                    format!("손절선 본절 이동 → {}", money(market, &l))
-                }),
-            ),
-            "PYRAMID" => (Kind::PyramidAdd, "불타기 추가 매수 결정".to_string()),
-            "HUMAN_ADD" => (Kind::PyramidAdd, "사람 명령 불타기 추가 매수".to_string()),
-            "ADVERSE_DISCLOSURE" => (
-                Kind::AdverseAction,
-                "악재 공시 — 러너가 전량 청산을 결정".to_string(),
-            ),
-            "ADVERSE_REDUCE" => (
-                Kind::AdverseAction,
-                "감축 공시 — 러너가 3분의 1 감축을 결정".to_string(),
-            ),
-            _ => continue,
-        };
-        let found = position_of(account, lot);
-        let Some((position_id, instrument_id)) = found else {
-            out.defects.push(read::Defect {
-                table: "decision_tape_link",
-                key: item_id.clone(),
-                reason: format!(
-                    "로트 {lot} 의 position_state 행 없음 — 종목을 정하지 못해 알림에서 뺌"
-                ),
-            });
-            continue;
-        };
-        if instruments.market(instrument_id) != Some(market) {
-            continue;
-        }
-        out.rows.push(Row {
-            kind,
-            state: item_id.clone(),
-            instrument_id: Some(instrument_id.clone()),
-            symbol: symbol_in(instruments, market, instrument_id).map(str::to_string),
-            account_id: Some(account.clone()),
-            at_ns: at,
-            at_basis: AT_PM_DECISION,
-            observed_ns: None,
-            text,
-            cause: Some(cause.to_string()),
-            source: "runtime.sqlite decision_tape_link",
-            source_id: item_id.clone(),
-            link: Link::Position(position_id.clone()),
-            strategy: None,
-            tone: None,
-            detail: None,
-        });
-    }
+    // ② PM decisions with no order of their own: none — no decision tape since generation 29
+    // (module doc, "Kinds without a source").
 
     // ② capital actions applied to the lot book.
     {
@@ -1007,14 +836,12 @@ fn runner_rows(
     }
 
     candidate_rows(&tx, instruments, market, since, &mut out)?;
-    list_move_rows(&tx, instruments, market, since, &mut out)?;
     tx.finish()?;
     out.lines.push(source_line("runtime_records", "OK", None));
     Ok(out)
 }
 
-/// ③'s decision rows: the runner's arm links and candidate closes, at their decision instants
-/// (module doc, "Decisions and list moves").
+/// ③'s decision rows: the runner's candidate closes, at their instants.
 fn candidate_rows(
     tx: &Connection,
     instruments: &InstrumentMap,
@@ -1022,56 +849,6 @@ fn candidate_rows(
     since: i64,
     out: &mut RunnerRead,
 ) -> rusqlite::Result<()> {
-    let mut lookup = tx.prepare(
-        "SELECT instrument_id, strategy_id FROM candidate_record WHERE candidate_id = ?1",
-    )?;
-    for TapeLink { item_id, .. } in tape_links(
-        tx,
-        "CANDIDATE_TRANSITION",
-        "CANDIDATE_TRANSITION:entry-arm:",
-        since,
-    )? {
-        let Some((candidate, at)) = arm_id(&item_id) else {
-            continue;
-        };
-        if at < since {
-            continue;
-        }
-        let found = lookup
-            .query_row([candidate], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })
-            .optional()?;
-        let Some((instrument_id, strategy)) = found else {
-            out.defects.push(read::Defect {
-                table: "decision_tape_link",
-                key: item_id.clone(),
-                reason: format!("후보 {candidate} 의 candidate_record 행 없음 — 알림에서 뺌"),
-            });
-            continue;
-        };
-        if instruments.market(&instrument_id) != Some(market) {
-            continue;
-        }
-        out.rows.push(Row {
-            kind: Kind::CandidateArmed,
-            state: item_id.clone(),
-            symbol: symbol_in(instruments, market, &instrument_id).map(str::to_string),
-            instrument_id: Some(instrument_id),
-            account_id: None,
-            at_ns: at,
-            at_basis: AT_CANDIDATE_DECISION,
-            observed_ns: None,
-            text: "진입 무장 — 조건이 맞아 방아쇠만 남음".to_string(),
-            cause: None,
-            source: "runtime.sqlite decision_tape_link",
-            source_id: item_id.clone(),
-            link: Link::Candidate(candidate.to_string()),
-            strategy: Some(strategy),
-            tone: None,
-            detail: None,
-        });
-    }
     let mut stmt = tx.prepare(
         "SELECT candidate_id, instrument_id, strategy_id, terminal_reason, ended_at_ns \
          FROM candidate_record WHERE state = 'CLOSED' AND ended_at_ns >= ?1 \
@@ -1111,133 +888,6 @@ fn candidate_rows(
             detail: None,
         });
     }
-    Ok(())
-}
-
-/// Folds a list move into the decision row it is (the arm of a promotion, the close of a drop —
-/// the same candidate within [`FOLD_WINDOW_NS`]): `note` joins that row's `detail`. `false` = no
-/// such row, the move is a row of its own.
-fn fold_into_decision(
-    rows: &mut [Row],
-    kind: Kind,
-    candidate: &str,
-    at_ns: i64,
-    note: &str,
-) -> bool {
-    let twin = match kind {
-        Kind::ListPromoted => Kind::CandidateArmed,
-        Kind::ListDropped => Kind::CandidateDropped,
-        _ => return false,
-    };
-    let Some(decision) = rows.iter_mut().find(|row| {
-        row.kind == twin
-            && row.link == Link::Candidate(candidate.to_string())
-            && (at_ns - row.at_ns).abs() < FOLD_WINDOW_NS
-    }) else {
-        return false;
-    };
-    decision.detail = Some(match decision.detail.take() {
-        Some(before) => format!("{before} · {note}"),
-        None => note.to_string(),
-    });
-    true
-}
-
-/// The kind of a list move (`runner_candidate_list_event.v1` `kind`); `None` = not an alert (a
-/// drop because the lot opened — the position's alerts follow it).
-fn move_kind(kind: &str, reason: &str) -> Option<Kind> {
-    match kind {
-        "WATCH_ADDED" => Some(Kind::ListWatchAdded),
-        "PROMOTED" => Some(Kind::ListPromoted),
-        "DEMOTED" => Some(Kind::ListDemoted),
-        "DROPPED" if reason != "LOT_OPENED" => Some(Kind::ListDropped),
-        _ => None,
-    }
-}
-
-/// ③'s list moves (module doc, "Decisions and list moves"): each move at its publication, its
-/// reason in the registry's words; a promotion or a drop that is a decision row already
-/// ([`candidate_rows`]: the arm, the close of the same candidate within [`FOLD_WINDOW_NS`]) is
-/// folded into that row instead (its `detail` names the move). A table that does not read leaves the moves out
-/// and says so (`candidate_lists` source line) — the decision rows stand.
-fn list_move_rows(
-    tx: &Connection,
-    instruments: &InstrumentMap,
-    market: &str,
-    since: i64,
-    out: &mut RunnerRead,
-) -> rusqlite::Result<()> {
-    let events = match read::candidate_list_events(tx, market, since, &mut out.defects) {
-        Ok(events) => events,
-        Err(error) => {
-            out.lines.push(source_line(
-                "candidate_lists",
-                "UNREADABLE",
-                Some(format!(
-                    "러너 목록 이동 기록(runner_candidate_list_events)을 읽지 못함 — 목록 이동 알림 없음(결정 알림은 그대로): {error}"
-                )),
-            ));
-            return Ok(());
-        }
-    };
-    let mut lookup =
-        tx.prepare("SELECT strategy_id FROM candidate_record WHERE candidate_id = ?1")?;
-    let mut folded = 0usize;
-    for event in events {
-        let Some(kind) = move_kind(&event.kind, &event.reason) else {
-            continue;
-        };
-        let words = match super::lists::lists_reason(&event.reason) {
-            Ok((_, words)) => words,
-            Err(why) => {
-                out.defects.push(read::Defect {
-                    table: "runner_candidate_list_events",
-                    key: format!("{}@{}", event.candidate_id, event.at_ns),
-                    reason: why.clone(),
-                });
-                why
-            }
-        };
-        let note = format!("목록 {} → {} · {words}", event.from_list, event.to_list);
-        if fold_into_decision(&mut out.rows, kind, &event.candidate_id, event.at_ns, &note) {
-            folded += 1;
-            continue;
-        }
-        let strategy = lookup
-            .query_row([&event.candidate_id], |r| r.get::<_, String>(0))
-            .optional()?;
-        let verb = match kind {
-            Kind::ListWatchAdded => "워치에 오름",
-            Kind::ListPromoted => "오늘 후보로 승급",
-            Kind::ListDemoted => "워치로 돌아감",
-            _ => "목록에서 빠짐",
-        };
-        out.rows.push(Row {
-            kind,
-            state: format!("{}:{}@{}", event.candidate_id, event.kind, event.at_ns),
-            symbol: symbol_in(instruments, market, &event.instrument_id).map(str::to_string),
-            instrument_id: Some(event.instrument_id.clone()),
-            account_id: None,
-            at_ns: event.at_ns,
-            at_basis: AT_LIST_PUBLISHED,
-            observed_ns: None,
-            text: format!("{verb} — {words}"),
-            cause: None,
-            source: "runtime.sqlite runner_candidate_list_events",
-            source_id: format!("{}@{}", event.candidate_id, event.at_ns),
-            link: Link::Candidate(event.candidate_id.clone()),
-            strategy,
-            tone: None,
-            detail: Some(format!("목록 {} → {}", event.from_list, event.to_list)),
-        });
-    }
-    out.lines.push(source_line(
-        "candidate_lists",
-        "OK",
-        (folded > 0).then(|| {
-            format!("결정 알림과 같은 목록 이동 {folded}건은 그 알림에 접음(중복 알림 없음)")
-        }),
-    ));
     Ok(())
 }
 
@@ -2902,7 +2552,7 @@ fn fold(rows: &[Row]) -> Vec<Vec<usize>> {
 fn observed_blank(source: &str) -> Value {
     blank::not_applicable(match source {
         "execution.sqlite orders" => "execd 가 제출 시각을 기록한 행 — 따로 저장된 관측 시각 없음",
-        "runtime.sqlite decision_tape_link" | "runtime.sqlite candidate_record" => {
+        "runtime.sqlite candidate_record" => {
             "러너가 결정한 그 틱에 기록한 사실 — 따로 저장된 관측 시각 없음"
         }
         "runtime.sqlite execution_lot_actions" => {
@@ -3419,66 +3069,6 @@ mod tests {
         }
     }
 
-    /// Lead decision (A): a list move that is a decision row already folds into it (no second
-    /// alert); another move, or one too far from the decision, is a row of its own; a drop because
-    /// the lot opened is no alert.
-    #[test]
-    fn a_list_move_folds_into_its_decision_row() {
-        let mut arm = row(Kind::CandidateArmed, "005930", "arm", 1_000);
-        arm.link = Link::Candidate("c-1".into());
-        let mut rows = vec![arm];
-        let at = 1_000 + 60 * SECOND_NS;
-        assert!(fold_into_decision(
-            &mut rows,
-            Kind::ListPromoted,
-            "c-1",
-            at,
-            "목록 WATCH → CANDIDATE · 오늘 세션에 무장"
-        ));
-        assert_eq!(
-            rows[0].detail.as_deref(),
-            Some("목록 WATCH → CANDIDATE · 오늘 세션에 무장")
-        );
-        // Another candidate, another kind, or past the fold window: its own row.
-        assert!(!fold_into_decision(
-            &mut rows,
-            Kind::ListPromoted,
-            "c-2",
-            at,
-            "x"
-        ));
-        assert!(!fold_into_decision(
-            &mut rows,
-            Kind::ListWatchAdded,
-            "c-1",
-            at,
-            "x"
-        ));
-        assert!(!fold_into_decision(
-            &mut rows,
-            Kind::ListPromoted,
-            "c-1",
-            1_000 + FOLD_WINDOW_NS,
-            "x"
-        ));
-        assert_eq!(move_kind("DROPPED", "LOT_OPENED"), None);
-        assert_eq!(
-            move_kind("DROPPED", "CANDIDATE_GONE"),
-            Some(Kind::ListDropped)
-        );
-        assert_eq!(
-            move_kind("WATCH_ADDED", "ENTRY_WATCH"),
-            Some(Kind::ListWatchAdded)
-        );
-        assert!(
-            Kind::ALL
-                .iter()
-                .filter(|k| k.tier() == Tier::Candidate)
-                .count()
-                == 7
-        );
-    }
-
     #[test]
     fn ids_read_back_exactly() {
         assert_eq!(
@@ -3495,10 +3085,6 @@ mod tests {
         );
         assert_eq!(base_lot("lot-1#paper-kr"), "lot-1");
         assert_eq!(pm_id("entry:KR:005930@1"), None);
-        assert_eq!(
-            arm_id("entry-arm:KR:005930:S04@1.0.0:D1_BREAKOUT:DAYS:1@42"),
-            Some(("KR:005930:S04@1.0.0:D1_BREAKOUT:DAYS:1", 42))
-        );
         assert_eq!(revision_of("x_source=ZONE revision=3 legs=2"), Some("3"));
         assert_eq!(revision_of("x_source=ZONE legs=2"), None);
         assert_eq!(plain(12_000_000, 6), "12");

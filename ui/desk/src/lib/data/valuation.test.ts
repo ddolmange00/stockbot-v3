@@ -12,43 +12,47 @@ import { bpText, rText, ratioText } from './valuation';
 const auto = (id: 'runtimeAutoKr' | 'runtimeAutoUs') => parseRuntimeAuto(structuredClone(fixtureTopic('a', id))).data;
 
 describe('생산자 골든의 러너 기준가·거리·평가 손익', () => {
-  it('국장 — 대기 후보의 현재가 = 최근 체결 1 020(신선), 진입까지 거리는 서버 bp, 보유 평가 손익과 NAV', () => {
+  // 러너 기록 세대 29부터 러너 표시 평가(현재가 · 거리 · 평가 손익 · NAV)를 저장하지 않는다 — 서버는 값 없이 그 사유를 싣고, 화면은 0 을 만들지 않는다.
+  const RETIRED = /러너 기록 세대 29부터 저장하지 않음/;
+
+  it('국장 — 대기 후보의 현재가 · 진입까지 거리 · 보유 평가 손익 · NAV = 값 없음 + 서버 사유', () => {
     const kr = auto('runtimeAutoKr');
     const row = kr.waiting?.[0];
-    expect(row?.current?.price).toBe('1020');
-    expect(row?.current?.source).toBe('TRADE');
-    expect(row?.current?.status).toBe('LIVE');
-    // 진입 1 050(4c36461ae 시나리오 축척): (1 050 − 1 020) / 1 020 = 2.941…% → 294 bp(내림) — 서버 값 그대로.
-    expect(row?.distance?.entry?.distance_bp).toBe(294);
+    expect(row?.current?.price).toBeNull();
+    expect(row?.current?.status).toBe('MISSING');
+    expect(row?.current?.blank_reason).toMatch(RETIRED);
+    expect(row?.distance?.entry).toBeNull();
+    expect(row?.distance?.blank_reason).toMatch(RETIRED);
     const lot = kr.positions?.[0].valuation;
-    expect(lot?.market_value).toBe('30600');
-    expect(lot?.unrealized_gross).toBe('600');
-    expect(kr.valuation?.status).toBe('LIVE');
-    expect(kr.valuation?.nav_mark).not.toBeNull();
+    expect(lot?.market_value).toBeNull();
+    expect(lot?.unrealized_gross).toBeNull();
+    expect(lot?.blank_reason).toMatch(RETIRED);
+    expect(kr.valuation?.status).toBe('MISSING');
+    expect(kr.valuation?.nav_mark).toBeNull();
+    expect(kr.valuation?.blank_reason).toMatch(RETIRED);
   });
 
-  it('미장 — 120초 된 호가 기준가는 STALE + 사유(값은 그대로, 칸은 경고색) · 관리 상태만 있는 보유는 평가 없음 사유', () => {
-    const us = auto('runtimeAutoUs');
-    const mark = us.waiting?.[0].current ?? null;
-    expect(mark?.source).toBe('BOOK_MID');
-    expect(mark?.status).toBe('STALE');
-    expect(mark?.blank_reason).toBeTruthy();
-    const cell = markCell(mark, Date.parse('2023-11-14T22:13:21Z'));
+  it('기준가 칸 — 서버가 STALE 로 실은 값은 그대로 · 경고색(값을 만들지 않는다)', () => {
+    const cell = markCell(
+      { price: '23210', source: 'BOOK_MID', status: 'STALE', quality: null, as_of: '2023-11-14T22:11:21Z', published_at: null, age_sec: 120, stale: true, blank_reason: '120초 된 호가' },
+      Date.parse('2023-11-14T22:13:21Z'),
+    );
     expect(cell.stale).toBe(true);
     expect(cell.text).toBe('23,210');
-    // (23 150 − 23 210) / 23 210 = −0.2585…% → −26 bp(내림).
-    expect(us.waiting?.[0].distance?.entry?.distance_bp).toBe(-26);
+    const us = auto('runtimeAutoUs');
+    expect(us.waiting?.[0].current?.price ?? null).toBeNull();
     expect(us.positions?.[0].valuation?.unrealized_net).toBeNull();
-    expect(us.positions?.[0].valuation?.blank_reason).toBeTruthy();
+    expect(us.positions?.[0].valuation?.blank_reason).toMatch(RETIRED);
   });
 
-  it('계좌 모델 — 환율 없는 골든의 합산은 MISSING + 사유(0 이 아니다)', () => {
+  it('계좌 모델 — 합산은 MISSING + 사유(0 이 아니다)', () => {
     const acc = parseRuntimeAccount(structuredClone(fixtureTopic('a', 'runtimeAccountKr'))).data;
     expect(acc.combined?.status).toBe('MISSING');
     expect(acc.combined?.total).toBeNull();
     expect(acc.combined?.use).toBe('DISPLAY_ONLY');
     expect(acc.combined?.blank_reason).toMatch(/USD\/KRW/);
-    expect(acc.lots?.[0].valuation?.market_value).toBe('30600');
+    expect(acc.combined?.blank_reason).toMatch(RETIRED);
+    expect(acc.lots?.[0].valuation?.market_value).toBeNull();
   });
 
   it('시스템 — heartbeat 살아 있음 · 실행 모드는 러너 게시(SHADOW) · heartbeat·모드 공백 줄은 사라졌다', () => {

@@ -59,8 +59,8 @@ use stock_domain::sqlite::{EXECUTION_SCHEMA_VERSION, RUNTIME_SCHEMA_VERSION};
 use super::display::Display;
 use super::live::{backup_outcomes, live_file, source as status_source};
 use super::paper::{StatusFile, divergence};
-use super::read::{self, InstrumentMap};
 use super::portfolio::{self, LotView};
+use super::read::{self, InstrumentMap};
 use super::{
     Answer, Refused, RuntimeConfig, RuntimeRead, account_json, at_ns, at_value, fill_row, gap,
     named, sql_refused,
@@ -736,7 +736,7 @@ fn lot_json(
     lot: &read::Lot,
     ledger: &HashMap<String, LotView>,
     ledger_why: Option<&str>,
-    shown: &Display<'_>,
+    shown: &Display,
     facts: Option<&read::RuntimeFacts>,
 ) -> Value {
     let view = ledger.get(&lot.position_id);
@@ -840,7 +840,6 @@ pub fn live_book_for(
         })?
         .to_string();
     let read = RuntimeRead::poll(config, now_us);
-    let now_ns = read.now_ns();
     let Some(decl) = read
         .instruments
         .live
@@ -891,7 +890,7 @@ pub fn live_book_for(
         reasons.join("; ")
     });
     let facts = home.and_then(|index| read.deployments[index].facts.as_ref());
-    let shown = Display::of(facts, now_ns);
+    let shown = Display::new();
     let mut defects: Vec<read::Defect> = Vec::new();
     let (ledger, ledger_why): (HashMap<String, LotView>, Option<String>) = match home {
         Some(index) => {

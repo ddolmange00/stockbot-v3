@@ -12,7 +12,7 @@
 //!
 //! Nothing is computed here: no return, no share, no sum. A figure the broker did not state is
 //! `null` with the reason (which answer, which field), never 0. The runner's own ledger
-//! (`execution_accounts`, `runtime_valuation`) is not the account's truth on screen and is not
+//! (`execution_accounts`) is not the account's truth on screen and is not
 //! read here.
 
 use serde_json::{Map, Value, json};

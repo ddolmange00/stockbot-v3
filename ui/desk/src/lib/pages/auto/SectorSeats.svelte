@@ -2,20 +2,18 @@
   /**
    * 자동매매 › 셋업 · 섹터 · 보유 상한(TERDIEN v2 시안 V2AutoSetups, 2026-10-21) — 섹터별 보유 종목 수 · 평가 비중은 `ui.portfolio_risk.v1`
    * `sectors[]`(러너 장부 — 시장 기본(모의) 계좌, 요청 때 읽음) 그대로. 상한 값 · 주문 대기 · 열린 후보의 섹터는 서버가 싣지 않는다 — 러너 계획기는
-   * 상한을 미진입 조건 `SECTOR_HOLD_CAP{sector,held}` 로만 내보낸다(3ae9824ca). 그래서 칸(빈 자리 · n/5)을 그리지 않고, 그 조건으로
-   * 보류된 후보 이름만 미진입 기록(`no_trade.by_candidate` 의 빠진 조건)에서 옮긴다. 화면이 상한을 세거나 판정하지 않는다.
+   * 상한을 미진입 조건 `SECTOR_HOLD_CAP{sector,held}` 로만 내보냈고, 러너 기록 세대 29부터 미진입 기록을 저장하지 않아 보류된 후보 이름도
+   * 옮길 원천이 없다. 그래서 칸(빈 자리 · n/5 · 보류 이름)을 그리지 않는다. 화면이 상한을 세거나 판정하지 않는다.
    */
   import { requestRuntime } from '../../data/client.svelte';
   import type { PortfolioRiskEnvelope } from '../../data/portfolioRisk';
   import type { FetchError } from '../../data/protocol';
-  import type { NoTradeLatest, RuntimeMarket } from '../../data/runtime';
-  import { tip } from '../../shell/tooltip.svelte';
-  import Condition from '../../widgets/Condition.svelte';
+  import type { RuntimeMarket } from '../../data/runtime';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Section from './Section.svelte';
 
-  let { market, trigger, latest }: { market: RuntimeMarket; trigger: string; latest: readonly NoTradeLatest[] } = $props();
+  let { market, trigger }: { market: RuntimeMarket; trigger: string } = $props();
 
   let env = $state.raw<PortfolioRiskEnvelope | null>(null);
   let error = $state<FetchError | null>(null);
@@ -41,10 +39,7 @@
 
   const d = $derived(env !== null && env.data.market === market ? env.data : null);
   const max = $derived(Math.max(1, ...(d?.sectors ?? []).map((s) => s.holdings)));
-  /** 섹터 상한 조건으로 마지막 판정이 보류된 열린 후보(서버 빠진 조건의 앞 코드가 SECTOR_HOLD_CAP 인 행). */
-  const capped = $derived(latest.filter((r) => r.open && r.missing_condition !== null && /^\s*SECTOR_HOLD_CAP\b/.test(r.missing_condition)));
   const pctText = (bp: number | null) => (bp === null ? '—' : `${(bp / 100).toFixed(1)}%`);
-  const nameOf = (r: { name: string | null; symbol: string | null; instrument_id: string }) => r.name ?? r.symbol ?? r.instrument_id;
 </script>
 
 <Section dense id="{market}-sectors" title="섹터 · 보유" meta={d ? { tone: 'muted', text: `보유 ${d.summary.holdings}종목` } : null}>
@@ -64,13 +59,6 @@
           <span class="tnum r">{pctText(s.weight_bp)}</span>
         </div>
       {/each}
-    {/if}
-    {#if capped.length}
-      <p class="cap">
-        <span class="k">섹터 상한으로 보류</span>
-        {#each capped as r, i (r.candidate_id)}{i ? ' · ' : ''}<span use:tip={r.missing_condition}>{nameOf(r)}</span>{/each}
-      </p>
-      <p class="cond"><Condition text={capped[0].missing_condition ?? ''} short /></p>
     {/if}
   {/if}
 </Section>
@@ -117,21 +105,8 @@
     text-align: right;
   }
 
-  .blank,
-  .cond {
+  .blank {
     font-size: var(--fs-13);
     color: var(--ink3);
-  }
-
-  .cap {
-    margin-top: 10px;
-    font-size: var(--fs-14);
-    color: var(--warn);
-  }
-
-  .cap .k {
-    margin-right: 8px;
-    color: var(--ink3);
-    font-size: var(--fs-12);
   }
 </style>

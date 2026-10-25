@@ -1,6 +1,7 @@
 /**
  * 종목분석 v2 차트의 그리기 부품(시리즈 primitive) — 값은 받은 그대로, 화면은 자리만 정한다.
- * - AxisPills: 트레이딩뷰처럼 가격축 위 값 알약(이평 · 셋업 E/X/H · 봇 레벨 · 현재가 + 세션 남은 시간)과 그 왼쪽 이름 알약 — 겹치지 않게 민다(`relaxPills`).
+ * - AxisPills: 가격축 위 값 글자(셋업 E/X/H · 봇 레벨 · 현재가 + 세션 남은 시간)와 그 왼쪽 이름 글자 — 상자 없이 그 선의 색 글자만
+ *   (2026-10-25 정민님 "축에 상자 가격표 없이" · 시안 ChartPC), 겹치지 않게 민다(`relaxPills`). 그림 칸 쪽 이름은 바탕색 테두리로 봉 위에서도 읽힌다.
  * - Callouts: 차트 위 말풍선(패턴 이름 · 셋업 이름 · 로트 체결) — 봉과 다른 말풍선을 피해서(`placeCallouts`), 꼬리는 앵커를 가리킨다.
  * - Drawings: 사용자 그림(추세선 · 수평선 · 사각형 · 피보나치 · 글자) + 그리는 중인 미리보기.
  * 매 그리기마다 좌표를 다시 재므로(확대 · 이동 · 칸 크기) 화면과 늘 맞는다.
@@ -65,19 +66,34 @@ export interface AxisPillItem {
   main?: boolean;
 }
 
+/** 글자 테두리(바탕색) — 상자 대신 봉 · 선 위에서 글자를 읽히게. */
+function haloText(ctx: Ctx, text: string, x: number, y: number, halo: string | null): void {
+  if (halo) {
+    ctx.save();
+    ctx.lineWidth = 3;
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = halo;
+    ctx.strokeText(text, x, y);
+    ctx.restore();
+  }
+  ctx.fillText(text, x, y);
+}
+
 export class AxisPills extends Base {
   private items: AxisPillItem[] = [];
   private font = '12px monospace';
   private nameFont = '12px sans-serif';
+  private halo: string | null = null;
   /** 마지막 그리기에서 정한 자리(가격 칸 · 가격축이 같은 자리를 쓴다). */
   private laid: (AxisPillItem & { top: number; h: number; y: number })[] = [];
   private readonly paneView = view((t) => this.paintNames(t));
   private readonly axisView = view((t) => this.paintAxis(t));
 
-  set(items: AxisPillItem[], font: string, nameFont: string): void {
+  set(items: AxisPillItem[], font: string, nameFont: string, halo: string | null = null): void {
     this.items = items;
     this.font = font;
     this.nameFont = nameFont;
+    this.halo = halo;
     this.update();
   }
 
@@ -87,7 +103,7 @@ export class AxisPills extends Base {
     const height = this.chart?.panes()[0]?.getHeight() ?? 0;
     const raw = this.items.flatMap((it) => {
       const y = s.priceToCoordinate(it.price);
-      return y === null || y < -20 || y > height + 20 ? [] : [{ ...it, y, h: it.main && it.sub ? 34 : 18 }];
+      return y === null || y < -20 || y > height + 20 ? [] : [{ ...it, y, h: it.main && it.sub ? 30 : 15 }];
     });
     this.laid = relaxPills(raw, 1, Math.max(2, height - 1));
   }
@@ -100,48 +116,43 @@ export class AxisPills extends Base {
     return [this.axisView];
   }
 
+  /** 가격축 — 값 글자만(그 선의 색), 상자 없음. 현재가는 둘째 줄에 남은 시간. */
   private paintAxis(target: Target): void {
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       ctx.save();
-      ctx.textAlign = 'center';
+      ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
+      ctx.font = this.font;
       for (const p of this.laid) {
-        ctx.fillStyle = p.fill;
-        roundRect(ctx, 1, p.top, mediaSize.width - 2, p.h, 3);
-        ctx.fill();
+        // 바탕색 면(테두리 · 색 없음)으로 그 자리의 눈금 숫자만 가린다 — 보이는 것은 선 색 글자뿐.
+        if (this.halo) {
+          ctx.fillStyle = this.halo;
+          ctx.fillRect(0, p.top, mediaSize.width, p.h);
+        }
         ctx.fillStyle = p.ink;
-        ctx.font = this.font;
         if (p.main && p.sub) {
-          ctx.fillText(p.value, mediaSize.width / 2, p.top + 9.5);
-          ctx.fillText(p.sub, mediaSize.width / 2, p.top + 25);
-        } else ctx.fillText(p.value, mediaSize.width / 2, p.top + p.h / 2 + 0.5);
+          haloText(ctx, p.value, 6, p.top + 8, this.halo);
+          ctx.globalAlpha = 0.8;
+          haloText(ctx, p.sub, 6, p.top + 22, this.halo);
+          ctx.globalAlpha = 1;
+        } else haloText(ctx, p.value, 6, p.top + p.h / 2 + 0.5, this.halo);
       }
       ctx.restore();
     });
   }
 
+  /** 그림 칸 오른쪽 끝 — 이름 글자(그 선의 색, 바탕색 테두리). 좁은 칸(폰)은 이름 없이 값만. */
   private paintNames(target: Target): void {
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+      if (mediaSize.width < NAME_MIN_WIDTH) return;
       ctx.save();
       ctx.font = this.nameFont;
       ctx.textBaseline = 'middle';
-      ctx.textAlign = 'center';
-      // 좁은 칸(폰)에서는 이름 알약이 봉을 덮는다 — 값 알약만(이름은 범례에).
-      if (mediaSize.width < NAME_MIN_WIDTH) {
-        ctx.restore();
-        return;
-      }
+      ctx.textAlign = 'right';
       for (const p of this.laid) {
         if (!p.name) continue;
-        const w = Math.ceil(ctx.measureText(p.name).width) + 12;
-        const x = mediaSize.width - w - 2;
-        const h = 18;
-        const y = p.top + (p.h - h) / 2;
-        ctx.fillStyle = p.fill;
-        roundRect(ctx, x, y, w, h, 4);
-        ctx.fill();
         ctx.fillStyle = p.ink;
-        ctx.fillText(p.name, x + w / 2, y + h / 2 + 0.5);
+        haloText(ctx, p.name, mediaSize.width - 6, p.top + p.h / 2 + 0.5, this.halo);
       }
       ctx.restore();
     });
@@ -151,7 +162,7 @@ export class AxisPills extends Base {
   nameRects(width: number, measure: (s: string) => number): Rect[] {
     if (width < NAME_MIN_WIDTH) return [];
     return this.laid.filter((p) => p.name).map((p) => {
-      const w = Math.ceil(measure(p.name as string)) + 12;
+      const w = Math.ceil(measure(p.name as string)) + 4;
       return { x: width - w - 6, y: p.top - 3, w: w + 8, h: p.h + 6 };
     });
   }
