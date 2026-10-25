@@ -56,11 +56,12 @@ pub const MARKET_FLOW_TR: &str = "FHPTJ04040000";
 pub const MARKET_FLOW_VALUE_UNIT: &str = "KRW_MILLION";
 /// Unit of that TR's quantities (`*_net_qty` ← `*_ntby_qty`): thousand shares.
 pub const MARKET_FLOW_QTY_UNIT: &str = "THOUSAND_SHARES";
-/// Why those two units are known — the producer writes the same sentence as `unit_note`
+/// Why those two units are known (screen text: the per-stock TR is `FHPTJ04160001`, the sum is
+/// over the canonical `investor_flows`) — the producer writes the same sentence as `unit_note`
 /// (`investor_flow.UNIT_NOTE`); files written before it said "unverified" and carried
 /// placeholder words (`SHARES`, `KIS_TR_PBMN`) for the same TR columns, so the TR decides.
-pub const MARKET_FLOW_UNIT_BASIS: &str = "금액 = 백만원 · 수량 = 천주 — KIS 종목별 투자자매매동향(일별, FHPTJ04160001) 명세의 '단위 : 백만원'·'단위 : 주'와, \
-    2026-10-15~22 KOSPI·KOSDAQ 투자자 13칸(156칸) 보드 합계 = 같은 날 전 종목 합(정본 investor_flows) 대조: \
+pub const MARKET_FLOW_UNIT_BASIS: &str = "금액 = 백만원 · 수량 = 천주 — KIS 종목별 투자자매매동향(일별) 명세의 '단위 : 백만원'·'단위 : 주'와, \
+    2026-10-15~22 KOSPI·KOSDAQ 투자자 13칸(156칸) 보드 합계를 같은 날 전 종목 합(정본 종목 수급)과 대조: \
     금액 차 34백만원 이하(종목별 백만원 반올림) · 수량 = 종목 주식수 합 ÷ 1,000 과 모두 일치";
 /// Board sums `flows.boards[]` carries, in sessions (`<group>_cum<n>_krw`).
 const CUM_WINDOWS: [usize; 2] = [5, 20];
@@ -320,10 +321,16 @@ fn market_flow_unit(
     expected: &'static str,
     from_tr: bool,
 ) -> Result<&'static str, String> {
+    let expected_ko = if expected == MARKET_FLOW_VALUE_UNIT {
+        "백만원"
+    } else {
+        "천주"
+    };
     if !from_tr {
-        return Err(format!(
-            "보드 원천이 {MARKET_FLOW_TR} 이 아님 — 그 TR 단위 대조를 쓸 수 없어 단위를 정하지 않음"
-        ));
+        return Err(
+            "보드 원천이 KIS 시장별 투자자매매동향이 아님 — 그 단위 대조를 쓸 수 없어 단위를 정하지 않음"
+                .to_string(),
+        );
     }
     let verified = doc
         .get(&format!("{key}_verified"))
@@ -331,7 +338,7 @@ fn market_flow_unit(
         .unwrap_or(false);
     match doc.get(key).and_then(Value::as_str) {
         Some(stated) if verified && stated != expected => Err(format!(
-            "생산자가 검증했다는 단위 {stated} 이(가) {MARKET_FLOW_TR} 대조 단위 {expected} 와 다름 — 단위를 정하지 않음"
+            "생산자가 검증했다는 단위({stated})가 대조된 단위({expected_ko})와 다름 — 단위를 정하지 않음"
         )),
         _ => Ok(expected),
     }

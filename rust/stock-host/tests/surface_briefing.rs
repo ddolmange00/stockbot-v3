@@ -1605,9 +1605,7 @@ fn board_flows_sum_the_market_totals_in_won() {
         flow.data["investor_market"]["value_unit_blank_reason"]["text"]
             .as_str()
             .unwrap()
-            .contains(
-                "생산자가 검증했다는 단위 KRW 이(가) FHPTJ04040000 대조 단위 KRW_MILLION 와 다름"
-            )
+            .contains("생산자가 검증했다는 단위(KRW)가 대조된 단위(백만원)와 다름")
     );
     let board = &flow.data["flows"]["boards"][0];
     assert_eq!(board["foreign_cum5_krw"], Value::Null);
