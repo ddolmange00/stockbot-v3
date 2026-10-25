@@ -27,7 +27,10 @@
                   always (see "Fresh state" below)
     e  archive    current binaries, deploy files, deploy.toml, watchdog, the US universe wrappers, desk dist, surface_refresh /
                   desk_sections / desk_collect task XML -> C:\stock\bin\archive-<stamp>\ (this run's record; -Rollback
-                  restores -RollbackArchive)
+                  restores -RollbackArchive); and, before anything else, the ACL backup step p restores from
+                  (Save-AclBackup: icacls /save of the whole C:\stock tree and of each env file, token cache directory
+                  and lake root the installed deploy.toml / shadow_config.json name outside it ->
+                  C:\stock\state\acl-backup-<stamp>\ with acl_backup.json; -RestoreAcl <stamp> puts them back)
     f  install    binaries (desk copy included; a binary a task is running - stock-launch.exe runs every \STOCK\ task -
                   is renamed aside, never overwritten), watchdog, us-universe.cmd, us-universe-refresh.ps1,
                   us-universe-monthly.cmd and the task "STOCK US universe monthly" (the 1st at 08:00, the monthly
@@ -52,7 +55,13 @@
                   and the exported calendar against what exists - a conflict stops f with nothing changed
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
                   rewrites (skipped while -FreshState left them absent)
-    p  live-task  always: execd's files out of state into its own state\paper-execd (item A, Move-ExecdState: with the
+    p  live-task  M4 (2026-10-25): before its first icacls, the ACL backup again (Save-AclBackup) for what this release's
+                  files name that step e did not save (f writes the [[live]] block) - an entry is saved once per stamp,
+                  so the backup holds the ACL before this install's first pass; a save that writes nothing stops p
+                  with no ACL changed. -Step p -WhatIf prints every icacls command p would run (and each /save)
+                  without running one; run it after f (before f shadow_config.json names no [[live]] env file or
+                  token cache, so only the C:\stock pass is shown).
+                  Always: execd's files out of state into its own state\paper-execd (item A, Move-ExecdState: with the
                   platform and the desk stopped, idempotent; execution.sqlite checkpointed, then one rename; its emptied
                   -wal / -shm and paper_venue_status.json after it; a book in both places stops the step) - this
                   release's execd runs there and refuses to start beside an unmoved file, and o / h check it first.
@@ -219,6 +228,8 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\deploy\deploy-20261006.ps1 -StopDesk
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\deploy\deploy-20261006.ps1 -Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\deploy\deploy-20261006.ps1 -Rollback
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\deploy\deploy-20261006.ps1 -Stamp <stamp> -Step p -WhatIf
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\deploy\deploy-20261006.ps1 -RestoreAcl <stamp> -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -369,7 +380,10 @@ param(
     # -FreshState while a paper account holds a position or a working order (owner 2026-10-21: wipe the bot DB, with
     # KR-PAPER-1 holding 068270): who approved and when, recorded in the receipt; the holding stays at the broker
     # with no record until it is entered again. Without it such a fresh state is refused.
-    [string]$FreshStateHoldingApproval = ''
+    [string]$FreshStateHoldingApproval = '',
+    # M4 (F25 LIVE-5, 2026-10-25): restore every ACL steps e and p saved under <state>\acl-backup-<stamp>\ (icacls
+    # /restore, in the order saved: the C:\stock tree first), then stop - no step runs. With -WhatIf: the commands only.
+    [string]$RestoreAcl = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -383,6 +397,8 @@ $State      = Join-Path $StockRoot 'state'
 $Logs       = Join-Path $StockRoot 'logs'
 $BackupDir  = Join-Path $StockRoot "backup\pre-deploy-$Stamp"
 $ArchiveDir = Join-Path $Bin "archive-$Stamp"
+# M4: the ACL backup steps e and p write before the first ACL pass (Save-AclBackup), -RestoreAcl's input.
+$AclBackupDir = Join-Path $State "acl-backup-$Stamp"
 $Work       = Join-Path $StockRoot "tmp\deploy-$Stamp"
 # -FreshState (owner decision 2026-10-19): what step d deleted of the old Shadow state - no backup of it is kept.
 $FreshReceipt = Join-Path $Work 'fresh_state_receipt.json'
@@ -2326,6 +2342,8 @@ function Step-D-Backup {
 }
 
 function Step-E-Archive {
+    # M4: the ACLs step p changes, before anything else (idempotent: what this stamp saved already is kept).
+    Save-AclBackup 'e'
     $manifestPath = Join-Path $ArchiveDir 'archive_manifest.json'
     if (Test-Path -LiteralPath $manifestPath) {
         Log "archive exists: $manifestPath - checking it against the installed files"
@@ -2951,6 +2969,131 @@ function Invoke-Icacls([string]$Path, [string[]]$Arguments) {
     }
 }
 
+# Invoke-Icacls that never stops the run (M4): a failure is a WARNING and $false - for the same-principal env files,
+# whose venue then opens DISABLED LIVE_ENV_EXPOSED while Shadow and paper run on. $true under -WhatIf.
+function Invoke-IcaclsSoft([string]$Path, [string[]]$Arguments) {
+    $script:IcaclsSoftOk = $true
+    Invoke-Change "icacls $Path $($Arguments -join ' ')" {
+        $r = Invoke-Native 'icacls.exe' (@($Path) + $Arguments)
+        if ($r.ExitCode -ne 0) {
+            $script:IcaclsSoftOk = $false
+            Log "  WARNING: icacls $Path $($Arguments -join ' ') exit $($r.ExitCode): $($r.Text.Trim())"
+        }
+    }
+    return [bool]$script:IcaclsSoftOk
+}
+
+# M4 (F25 LIVE-5, 2026-10-25): step p is this host's first ACL pass - inheritance off C:\stock, broad write entries
+# removed, secret folders and the [[live]] env files narrowed - and nothing could put the ACLs back. Every ACL p may
+# change is saved first (icacls /save, links not followed) into $AclBackupDir (state stays writable): the whole C:\stock
+# tree, and outside it each env file, salt file and token cache directory deploy.toml and shadow_config.json name and
+# each lake root p may grant on (the root's own entry: restoring it propagates to what inherits below it). Names only;
+# no file is opened. Get-AclBackupTargets lists them: Path, Tree (/t), Why.
+function Get-AclBackupTargets {
+    $byPath = [ordered]@{}
+    $add = {
+        param([string]$Path, [bool]$Tree, [string]$Why)
+        if (-not $Path) { return }
+        $full = [System.IO.Path]::GetFullPath($Path.Replace('/', '\')).TrimEnd('\')
+        # The tree save (the first entry) covers everything under C:\stock.
+        if ($byPath.Count -gt 0 -and (Test-PathUnder $full @($StockRoot))) { return }
+        $key = $full.ToLowerInvariant()
+        if (-not $byPath.Contains($key)) { $byPath[$key] = [pscustomobject]@{ Path = $full; Tree = $Tree; Why = $Why } }
+    }
+    & $add $StockRoot $true 'the install root'
+    if (Test-Path -LiteralPath $OperatorToml) {
+        $text = [System.IO.File]::ReadAllText($OperatorToml)
+        foreach ($m in [regex]::Matches($text, '(?m)^[ \t]*(?<k>env_file|salt_file|collector_env_file|token_cache_dir)[ \t]*=[ \t]*[''"](?<v>[^''"]+)[''"]')) {
+            & $add $m.Groups['v'].Value ($m.Groups['k'].Value -eq 'token_cache_dir') "deploy.toml $($m.Groups['k'].Value)"
+        }
+    }
+    $shadowPath = Join-Path $DeployDir 'shadow_config.json'
+    if (Test-Path -LiteralPath $shadowPath) {
+        $shadow = Read-Json $shadowPath
+        foreach ($section in @('live', 'paper')) {
+            foreach ($item in @($shadow.$section | Where-Object { $_ })) {
+                & $add ([string]$item.env_file) $false "[[$section]] env_file"
+                & $add ([string]$item.token_cache_dir) $true "[[$section]] token cache"
+                & $add ([string]$item.contest_lake_root) $false "[[$section]] contest lake root"
+            }
+        }
+        & $add ([string]$shadow.lake_root) $false 'shadow_config.json lake_root'
+    }
+    return @($byPath.Values)
+}
+
+# Saves each target not saved under this stamp yet into $AclBackupDir and records it in acl_backup.json
+# (stockbot.acl_backup.v1): path, tree, why, file, restore_dir - icacls /save records names relative to the parent of
+# what it saved, so /restore is given that parent - the step and the instant. A target saved once is never saved again
+# under its stamp: the backup is the ACL before this install's first pass. An absent target is logged and skipped. A
+# save that writes nothing stops the step (icacls exits 0 for a path it could not read); a non-zero exit with entries
+# written is a WARNING (the entries it could not read are not in the backup). -WhatIf: each command is printed only.
+function Save-AclBackup([string]$InStep) {
+    $manifestPath = Join-Path $AclBackupDir 'acl_backup.json'
+    $entries = New-Object System.Collections.ArrayList
+    if (Test-Path -LiteralPath $manifestPath) {
+        $doc = Read-Json $manifestPath
+        Assert ([string]$doc.schema -eq 'stockbot.acl_backup.v1') "$manifestPath is not stockbot.acl_backup.v1"
+        foreach ($e in @($doc.entries | Where-Object { $_ })) { [void]$entries.Add($e) }
+    }
+    $saved = @{}
+    foreach ($e in $entries) { $saved[([string]$e.path).ToLowerInvariant()] = $true }
+    $script:AclSavedNow = 0
+    foreach ($t in @(Get-AclBackupTargets)) {
+        if ($saved.ContainsKey($t.Path.ToLowerInvariant())) { continue }
+        if (-not (Test-Path -LiteralPath $t.Path)) { Log "  ACL backup: $($t.Path) ($($t.Why)) does not exist - nothing to save"; continue }
+        if (-not (Test-Path -LiteralPath $AclBackupDir)) {
+            Invoke-Change "create $AclBackupDir" { New-Item -ItemType Directory -Force -Path $AclBackupDir | Out-Null }
+        }
+        $kind = if ($t.Tree) { 'tree' } elseif ([System.IO.Directory]::Exists($t.Path)) { 'dir' } else { 'file' }
+        $file = Join-Path $AclBackupDir ('{0:d3}-{1}.acl' -f ($entries.Count + $script:AclSavedNow + 1), $kind)
+        $restoreDir = [System.IO.Path]::GetDirectoryName($t.Path)
+        $icaclsArgs = @($t.Path, '/save', $file) + @(if ($t.Tree) { '/t' }) + @('/c', '/l')
+        Invoke-Change "icacls $($icaclsArgs -join ' ') (ACL backup of $($t.Why); restore: icacls $restoreDir /restore $file /c /l)" {
+            $r = Invoke-Native 'icacls.exe' $icaclsArgs
+            $size = if (Test-Path -LiteralPath $file) { (Get-Item -LiteralPath $file).Length } else { 0 }
+            Assert ($size -gt 0) "the ACL backup of $($t.Path) wrote nothing (icacls exit $($r.ExitCode)) - step $InStep changes no ACL without it"
+            if ($r.ExitCode -ne 0) {
+                Log "  WARNING: ACL backup of $($t.Path): icacls exit $($r.ExitCode) - entries it could not read are not in $file"
+            }
+            [void]$entries.Add([pscustomobject]@{
+                path = $t.Path; tree = [bool]$t.Tree; why = $t.Why; file = $file; restore_dir = $restoreDir
+                saved_in_step = $InStep; saved_at = (Get-Date -Format 'o'); icacls_exit = $r.ExitCode; bytes = $size
+            })
+            Write-Utf8 $manifestPath ([pscustomobject]@{ schema = 'stockbot.acl_backup.v1'; stamp = $Stamp; entries = $entries.ToArray() } | ConvertTo-Json -Depth 4)
+            Log ("  ACL backup: {0} ({1}) -> {2} ({3:n0} bytes)" -f $t.Path, $t.Why, $file, $size)
+        }
+        $script:AclSavedNow += 1
+    }
+    Log ("ACL backup {0}: {1} entr(ies) saved in step {2}, {3} saved before" -f $AclBackupDir, $script:AclSavedNow, $InStep, $saved.Count)
+}
+
+# -RestoreAcl <stamp>: icacls /restore of every entry acl_backup.json lists, in the order saved (the C:\stock tree
+# first). Each failure is named; any failure fails the run after the rest were tried. Run it elevated, with the stack
+# stopped or not (an ACL is put back, nothing is moved). -WhatIf: the commands only.
+function Invoke-RestoreAcl([string]$Which) {
+    if ($Which -cnotmatch '^[A-Za-z0-9_-]{1,40}$') { Fail "-RestoreAcl '$Which' is not a stamp" }
+    $dir = Join-Path $State "acl-backup-$Which"
+    $manifestPath = Join-Path $dir 'acl_backup.json'
+    if (-not (Test-Path -LiteralPath $manifestPath)) { Fail "no ACL backup $manifestPath (steps e and p of stamp $Which write it)" }
+    $doc = Read-Json $manifestPath
+    if ([string]$doc.schema -ne 'stockbot.acl_backup.v1') { Fail "$manifestPath is not stockbot.acl_backup.v1" }
+    Log "==== RESTORE ACL from $dir ($(@($doc.entries).Count) entries)"
+    $failed = New-Object System.Collections.ArrayList
+    foreach ($e in @($doc.entries | Where-Object { $_ })) {
+        $file = [string]$e.file
+        if (-not (Test-Path -LiteralPath $file)) { [void]$failed.Add("$($e.path): $file is missing"); continue }
+        $restoreArgs = @([string]$e.restore_dir, '/restore', $file, '/c', '/l')
+        Invoke-Change "icacls $($restoreArgs -join ' ') ($($e.path), saved in step $($e.saved_in_step) at $($e.saved_at))" {
+            $r = Invoke-Native 'icacls.exe' $restoreArgs
+            if ($r.ExitCode -ne 0) { [void]$failed.Add("$($e.path): icacls exit $($r.ExitCode): $($r.Text.Trim())") }
+            else { Log "  restored $($e.path)" }
+        }
+    }
+    foreach ($f in $failed) { Log "  WARNING: not restored: $f" }
+    Assert ($failed.Count -eq 0) "$($failed.Count) ACL backup entr(ies) of $dir were not restored (named above)"
+}
+
 # Re-audit 1a: C:\stock under explicit ACEs, idempotent (every grant /grant:r, inheritance removed), then read back.
 # Inventory (2026-10-14, read-only): every \STOCK\ scheduled task and "\STOCK Rust runner" runs as the runtime's principal
 # (identities.runtime_sid; Interactive, Limited or Highest), the tasks this script registers too (US universe monthly,
@@ -3208,7 +3351,11 @@ function Set-LiveEnvFilesSamePrincipal($Ctx) {
             Owned = ($ok -contains $acl.Owner); Owner = $acl.Owner
         }
     }
+    # M4: every icacls here is Invoke-IcaclsSoft and the whole of one file's pass is caught - a failure is a WARNING
+    # naming the file (its venue opens DISABLED), never a stop of step p.
+    $exposed = " - the live venue opens DISABLED LIVE_ENV_EXPOSED until it is private"
     foreach ($env in @($Ctx.LiveEnvs)) {
+      try {
         if (-not (Test-Path -LiteralPath $env -PathType Leaf)) {
             Log "  WARNING: ${env} does not exist: the live venue reads no Toss key there (LIVE_ENV_INVALID)"
             continue
@@ -3217,17 +3364,18 @@ function Set-LiveEnvFilesSamePrincipal($Ctx) {
         catch { Log "  WARNING: ${env}: security does not read ($($_.Exception.Message))"; continue }
         if ($before.Others.Count -eq 0 -and $before.Owned) { Log "  live env file ${env}: private to SYSTEM, Administrators and the runtime's user"; continue }
         Log ("  live env file {0} before: {1}" -f $env, ((Invoke-Native 'icacls.exe' @($env)).Text -replace '\s+', ' ').Trim())
-        if (-not $before.Owned) { Invoke-Icacls $env @('/setowner', "*$($Ctx.Runtime)") }
-        Invoke-Icacls $env @('/grant:r', '*S-1-5-18:F', '*S-1-5-32-544:F', "*$($Ctx.Runtime):M")
-        Invoke-Icacls $env @('/inheritance:r')
+        if (-not $before.Owned -and -not (Invoke-IcaclsSoft $env @('/setowner', "*$($Ctx.Runtime)"))) { Log "  WARNING: ${env}: its owner was not set, left as it is$exposed"; continue }
+        if (-not (Invoke-IcaclsSoft $env @('/grant:r', '*S-1-5-18:F', '*S-1-5-32-544:F', "*$($Ctx.Runtime):M"))) { Log "  WARNING: ${env}: the grants were not set, left as they are$exposed"; continue }
+        if (-not (Invoke-IcaclsSoft $env @('/inheritance:r'))) { Log "  WARNING: ${env}: inheritance was not removed$exposed"; continue }
         if ($WhatIfPreference) { continue }
         try { $mid = & $state $env } catch { Log "  WARNING: ${env}: security does not read ($($_.Exception.Message))"; continue }
-        foreach ($sid in @($mid.Others)) { Invoke-Icacls $env @('/remove:g', "*${sid}") }
+        foreach ($sid in @($mid.Others)) { [void](Invoke-IcaclsSoft $env @('/remove:g', "*${sid}")) }
         try { $after = & $state $env } catch { Log "  WARNING: ${env}: security does not read ($($_.Exception.Message))"; continue }
         if ($after.Others.Count -eq 0 -and $after.Owned) { Log "  live env file ${env}: now private to SYSTEM, Administrators and the runtime's user"; continue }
-        Log ("  WARNING: live env file {0}: still {1}{2} - the live venue opens DISABLED LIVE_ENV_EXPOSED until it is private" -f $env,
+        Log ("  WARNING: live env file {0}: still {1}{2}{3}" -f $env,
              $(if ($after.Others.Count) { 'readable or writable by ' + ($after.Others -join ', ') } else { '' }),
-             $(if (-not $after.Owned) { "$(if ($after.Others.Count) { '; ' })owned by '$($after.Owner)'" } else { '' }))
+             $(if (-not $after.Owned) { "$(if ($after.Others.Count) { '; ' })owned by '$($after.Owner)'" } else { '' }), $exposed)
+      } catch { Log "  WARNING: live env file ${env}: $($_.Exception.Message)$exposed" }
     }
 }
 
@@ -3610,6 +3758,8 @@ function Step-P-LiveTask {
             Invoke-Change "create $dir" { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
         }
     }
+    # M4: what this release's files name and step e did not save, before the first icacls.
+    Save-AclBackup 'p'
     Set-StockAcl $ctx
     Assert-StockAcl $ctx
     if ($LiveSamePrincipal) {
@@ -4076,6 +4226,7 @@ function Step-L-Summary {
 # ---------------------------------------------------------------- rollback
 function Invoke-Rollback {
     Log '==== ROLLBACK'
+    Log "ACLs are not part of the rollback: -RestoreAcl $Stamp restores what steps e and p saved in $AclBackupDir (run it after this, elevated)"
     # -FreshState (owner decision 2026-10-19): step d deleted the old Shadow state rather than back it up, and the
     # binaries rolled back to cannot read this release's generations - there is nothing to restore. Before anything.
     if (Test-Path -LiteralPath $FreshReceipt) { Fail "rollback REFUSED: this install started the Shadow state anew (-FreshState, $FreshReceipt) - the old state was deleted and cannot be restored, and the previous release cannot read this release's databases; fix forward, or install again" }
@@ -4314,10 +4465,13 @@ if (-not $Rollback -and -not $ShadowStart -and $gated.Count -gt 0) {
 
 if (-not (Test-Path -LiteralPath $Logs)) { New-Item -ItemType Directory -Force -Path $Logs | Out-Null }
 if (-not $WhatIfPreference -and -not (Test-Path -LiteralPath $Work)) { New-Item -ItemType Directory -Force -Path $Work | Out-Null }
-Log ("==== deploy-$Stamp {0} by {1} (WhatIf={2}, ShadowStart={3}) steps={4}" -f $(if ($Rollback) { 'ROLLBACK' } else { 'deploy' }), $env:USERNAME, [bool]$WhatIfPreference, [bool]$ShadowStart, ($selected -join ','))
+Log ("==== deploy-$Stamp {0} by {1} (WhatIf={2}, ShadowStart={3}) steps={4}" -f $(if ($RestoreAcl) { "RESTORE-ACL $RestoreAcl" } elseif ($Rollback) { 'ROLLBACK' } else { 'deploy' }), $env:USERNAME, [bool]$WhatIfPreference, [bool]$ShadowStart, ($selected -join ','))
 $current = ''
 try {
-    if ($Rollback) {
+    if ($RestoreAcl) {
+        $current = 'restore-acl'
+        Invoke-RestoreAcl $RestoreAcl
+    } elseif ($Rollback) {
         $current = 'rollback'
         Invoke-Rollback
     } else {
