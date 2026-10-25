@@ -5012,12 +5012,8 @@ impl ManageRuntime {
             .collect();
         // Oldest first: the earliest first fill, then the lots not yet filled (the new ones).
         lots.sort_by(|(left, ..), (right, ..)| {
-            let key = |lot: &ManagedLot| {
-                (
-                    lot.memory.first_fill_ns.is_none(),
-                    lot.memory.first_fill_ns,
-                )
-            };
+            let key =
+                |lot: &ManagedLot| (lot.memory.first_fill_ns.is_none(), lot.memory.first_fill_ns);
             key(left)
                 .cmp(&key(right))
                 .then_with(|| left.position_id.cmp(&right.position_id))
