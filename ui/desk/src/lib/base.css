@@ -302,21 +302,5 @@ html[data-splash='on'] {
   overflow: hidden;
 }
 
-/* 화면 이동(View Transition, router.svelte.ts) — 내용은 150ms 크로스페이드, 서브탭 밑줄은 위치만 미끄러짐(180ms). */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 150ms;
-}
-
-::view-transition-group(subtab-underline) {
-  animation-duration: 180ms;
-  animation-timing-function: var(--ease);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation: none;
-  }
-}
+/* 화면 이동(View Transition, router.svelte.ts) — 규칙은 motion.css 끝 "화면 이동" 절. 서브탭 밑줄은 View Transition 이 아니라
+   SlideIndicator(Spring)가 옮긴다. */

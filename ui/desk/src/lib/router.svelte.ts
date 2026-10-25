@@ -15,7 +15,7 @@
 import { tick } from 'svelte';
 import { reducedMotion } from './shell/motion';
 import type { FixtureVariant } from './data/protocol';
-import { KEPT_QUERY, LEGACY_ANALYSIS_TAB, LEGACY_DISCOVER_TAB, PAGE_IDS, pageDef, isAnalysisTab, isBareDefault, defaultTab, portfolioPath, tabPath, type PageId } from './nav';
+import { ANALYSIS_TABS, analysisTop, KEPT_QUERY, LEGACY_ANALYSIS_TAB, LEGACY_DISCOVER_TAB, PAGE_IDS, pageDef, isAnalysisTab, isBareDefault, defaultTab, portfolioPath, tabPath, type PageId } from './nav';
 import { readString, writeString } from './storage';
 
 export type Route =
@@ -35,18 +35,77 @@ export interface RouteMemory {
  */
 export type BriefMarket = 'KR' | 'US';
 /**
- * 화면 이동을 View Transition 으로(2026-10-07 대표님 "모션"): 바뀌는 내용은 150ms 크로스페이드, 서브탭 밑줄은 새 탭으로 미끄러진다
- * (`view-transition-name: subtab-underline`, PageFrame). 브라우저가 지원하지 않거나 모션 줄이기면 그냥 바꾼다.
+ * 이동 순서 — 페이지 순서 × 100 + 서브탭(종목분석은 위 고정 탭) 순서. 화면 이동의 방향(앞 = 오른쪽에서 · 뒤 = 왼쪽에서)을 정한다.
  */
-function withTransition(update: () => void): void {
-  const doc = document as Document & { startViewTransition?: (cb: () => Promise<void>) => unknown };
-  if (typeof doc.startViewTransition !== 'function' || reducedMotion()) {
+export function routeRank(route: Route): number | null {
+  if (route.kind !== 'page') return null;
+  const page = Math.max(0, (PAGE_IDS as readonly string[]).indexOf(route.page));
+  const tabs = pageDef(route.page).tabs;
+  let tab = tabs.findIndex((t) => t.id === route.tab);
+  if (tab < 0 && route.symbol !== null) tab = tabs.length + ANALYSIS_TABS.findIndex((t) => t.id === analysisTop(route.tab));
+  return page * 100 + Math.max(0, tab);
+}
+
+/**
+ * 화면 이동을 View Transition 으로(2026-10-25 정민님 "화면전환 … 세련된 모션"): 머리(상단 바 · 주의 띠) · 레일 · 아래 탭 바는 제자리에
+ * 있고, 본문(main)만 이동 방향으로 10px 밀리며 바뀐다(220ms, motion.css "화면 이동"). 같은 자리(쿼리 · 같은 탭)면 바로 바꾼다.
+ * 본문의 view-transition-name 은 이동하는 동안만 붙인다(`html.vt-nav`) — 늘 붙여 두면 본문이 쌓임 맥락이 되어 본문 안 팝오버가 머리 밑에 깔린다.
+ * 모션 줄이기면 밀림 없이 투명도만(--m-shift = 0). 브라우저가 지원하지 않으면 그냥 바꾼다.
+ */
+/** 마지막으로 누른 요소(공유 요소 전환 — 목록의 종목 이름 → 종목분석 머리 이름). */
+let lastPress: { el: Element; at: number } | null = null;
+if (typeof document !== 'undefined') {
+  document.addEventListener('pointerdown', (e) => (lastPress = e.target instanceof Element ? { el: e.target, at: performance.now() } : null), { capture: true, passive: true });
+}
+
+/**
+ * 공유 요소 — 본문 목록에서 방금 누른 짧은 이름(종목 이름 단추 · 링크, 글자 24자 이하)이 종목분석 머리의 이름 자리로 옮겨 간다
+ * (60fps Family "카드가 다음 화면 머리로" — 값싼 경우만). 누른 지 0.8초 안 · 본문 안 · 모션 줄이기 아님일 때만, 이동하는 동안만 이름을 붙인다.
+ */
+function tagShared(): (() => void) | null {
+  const p = lastPress;
+  if (!p || performance.now() - p.at > 800 || !p.el.isConnected || reducedMotion()) return null;
+  const el = p.el.closest('a, button');
+  if (!(el instanceof HTMLElement) || !el.closest('#main')) return null;
+  const text = el.textContent?.trim() ?? '';
+  if (!text || text.length > 24) return null;
+  const root = document.documentElement;
+  el.style.viewTransitionName = 'sym-name';
+  root.dataset.vtSym = '';
+  return () => {
+    el.style.viewTransitionName = '';
+    delete root.dataset.vtSym;
+  };
+}
+
+function withTransition(update: () => void, rank: () => number | null, shared = false): void {
+  const doc = document as Document & { startViewTransition?: (cb: () => Promise<void>) => { finished: Promise<void> } };
+  if (typeof doc.startViewTransition !== 'function' || document.hidden) {
     update();
     return;
   }
-  doc.startViewTransition(async () => {
+  const root = document.documentElement;
+  const before = rank();
+  const untag = shared ? tagShared() : null;
+  root.classList.add('vt-nav');
+  let vt: { finished: Promise<void> };
+  try {
+    vt = doc.startViewTransition(async () => {
+      update();
+      await tick();
+      const after = rank();
+      root.dataset.navDir = before === null || after === null || after === before ? 'none' : after > before ? 'fwd' : 'back';
+    });
+  } catch {
+    root.classList.remove('vt-nav');
+    untag?.();
     update();
-    await tick();
+    return;
+  }
+  void vt.finished.finally(() => {
+    root.classList.remove('vt-nav');
+    delete root.dataset.navDir;
+    untag?.();
   });
 }
 
@@ -249,7 +308,7 @@ class Router {
     this.resolve(location.pathname);
     window.addEventListener('popstate', () => {
       this.navigated = true;
-      withTransition(() => this.resolve(location.pathname));
+      withTransition(() => this.resolve(location.pathname), () => routeRank(this.route));
     });
   }
 
@@ -281,7 +340,9 @@ class Router {
     const url = this.href(full);
     if (replace) history.replaceState(null, '', url);
     else history.pushState(null, '', url);
-    withTransition(() => this.resolve(path));
+    // 종목분석이 아닌 화면에서 종목분석으로 — 누른 이름이 머리 이름으로 옮겨 간다(공유 요소).
+    const shared = path.startsWith('/analysis/') && !(this.route.kind === 'page' && this.route.symbol !== null);
+    withTransition(() => this.resolve(path), () => routeRank(this.route), shared);
   }
 
   /** 페이지로 이동: 그 페이지에서 마지막으로 본 서브탭, 없으면 기본 서브탭. */

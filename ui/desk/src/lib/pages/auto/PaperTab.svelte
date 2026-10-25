@@ -45,6 +45,7 @@
   import Section from './Section.svelte';
   import LedgerBook from './LedgerBook.svelte';
   import { MARKET_WORD, decimalDirection, decimalText, moneyText } from './view';
+  import Segmented from '../../widgets/Segmented.svelte';
 
   let { market }: { market: RuntimeMarket } = $props();
 
@@ -227,11 +228,8 @@
     </div>
 
     {#if paper.length > 1}
-      <div class="toggle" role="group" aria-label="모의투자 계좌">
-        {#each paper as a (accountKey(a))}
-          <button type="button" class="chip" aria-pressed={selected !== null && accountKey(selected) === accountKey(a)} onclick={() => (chosen = accountKey(a))}>{MARKET_WORD[a.market]} {a.account_id}</button>
-        {/each}
-      </div>
+      <!-- 계좌 고르기 = 데스크 공용 세그먼트(선택 표시는 하나 — 정민님 10-25). -->
+      <Segmented label="모의투자 계좌" options={paper.map((a) => ({ id: accountKey(a), label: `${MARKET_WORD[a.market]} ${a.account_id}` }))} value={selected ? accountKey(selected) : ''} onchange={(k) => (chosen = k)} />
     {/if}
 
     {#if selected}
@@ -404,27 +402,6 @@
 
   h3.first {
     margin-top: 0;
-  }
-
-  .toggle {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .chip {
-    font-size: var(--fs-13);
-    color: var(--ink2);
-    background: none;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    padding: 4px 12px;
-    cursor: pointer;
-  }
-
-  .chip[aria-pressed='true'] {
-    color: var(--ink);
-    border-color: var(--ink2);
   }
 
   .dir-up {

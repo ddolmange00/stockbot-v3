@@ -10,6 +10,7 @@
   import { demandTopics, desk } from '../../../data/client.svelte';
   import type { RuntimeMarket } from '../../../data/runtime';
   import { analysisPath } from '../../../nav';
+  import Segmented from '../../../widgets/Segmented.svelte';
   import { router } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
@@ -103,15 +104,8 @@
   <p class="note">이 종목은 관계망에 없습니다 — 생산자가 업종을 분류하지 않았거나 지도 명부 밖(분류 없는 종목은 어느 분야에도 잇지 않음).</p>
 {:else}
   <div class="controls">
-    <div class="seg" role="group" aria-label="상대강도 창">
-      {#each [20, 60] as w (w)}
-        <button type="button" aria-pressed={window === w} onclick={() => (window = w)}>{w}세션</button>
-      {/each}
-    </div>
-    <div class="seg" role="group" aria-label="비교 기준">
-      <button type="button" aria-pressed={basis === 'sector'} onclick={() => (basis = 'sector')}>섹터 대비</button>
-      <button type="button" aria-pressed={basis === 'field'} onclick={() => (basis = 'field')}>분야 대비</button>
-    </div>
+    <Segmented label="상대강도 창" options={[{ id: '20', label: '20세션' }, { id: '60', label: '60세션' }]} value={String(window)} onchange={(w) => (window = Number(w))} />
+    <Segmented label="비교 기준" options={[{ id: 'sector', label: '섹터 대비' }, { id: 'field', label: '분야 대비' }]} value={basis} onchange={(b) => (basis = b as ColorBasis)} />
     <button type="button" class="look" onclick={() => lookInGraph(selection ?? home)}>관계망에서 보기 →</button>
   </div>
   <div class="card">
@@ -180,27 +174,6 @@
     margin: 6px 0 10px;
   }
 
-  .seg {
-    display: inline-flex;
-    gap: 2px;
-    padding: 2px;
-    border-radius: var(--r-chip);
-    background: var(--s2);
-  }
-
-  .seg button {
-    padding: 3px 10px;
-    border-radius: var(--r-chip);
-    font-size: var(--fs-13);
-    color: var(--ink2);
-  }
-
-  .seg button[aria-pressed='true'] {
-    background: var(--s1);
-    color: var(--ink);
-    font-weight: 600;
-  }
-
   .look {
     font-size: var(--fs-13);
     color: var(--ink2);
@@ -208,7 +181,6 @@
     text-underline-offset: 3px;
   }
 
-  .seg button:focus-visible,
   .look:focus-visible {
     outline: 2px solid var(--pt);
     outline-offset: 2px;
