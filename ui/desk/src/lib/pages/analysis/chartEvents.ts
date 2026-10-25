@@ -14,7 +14,7 @@ import type { SetupItem } from '../../data/setups';
 import { say } from '../../glossary';
 import type { LotEvent } from './chartV2';
 import { faded, itemKey, SETUP_STATE_SHORT, setupAge } from './setups';
-import { priceText } from './view';
+import { numberText, priceText } from './view';
 
 export const EVENT_KINDS = ['setup', 'past', 'pattern', 'structure', 'news', 'trade'] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
@@ -103,7 +103,8 @@ const num = (v: string | number | null | undefined): number | null => {
   return Number.isFinite(n) ? n : null;
 };
 
-const px = (v: number | null) => (v === null ? '—' : priceText(String(v)));
+/** 셋업 · 패턴 선 값 = 레일 · 시트와 같은 numberText(1,000 이상은 정수 — 판정에서 나온 128,653.68 같은 소수를 늘어놓지 않는다). */
+const px = (v: number | null) => numberText(v);
 
 function setupEvent(it: SetupItem, i: number, bars: readonly Bar[]): ChartEvent {
   const past = faded(it);

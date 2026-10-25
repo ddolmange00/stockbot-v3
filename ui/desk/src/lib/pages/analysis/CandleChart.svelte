@@ -724,7 +724,7 @@
           color: v2 ? cssColor('--ma-5', c.ink2) : c.ink2,
           lineWidth: v2 ? 2 : 1,
           priceLineVisible: false,
-          lastValueVisible: v2,
+          lastValueVisible: false,
           priceFormat: { type: 'custom', minMove: v2 ? 0.1 : 1, formatter: (v: number) => (v2 && !Number.isInteger(Math.round(v * 10) / 10) ? v.toFixed(1) : Math.round(v).toString()) },
           autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
         },
@@ -746,9 +746,9 @@
         const v = m.histogram[i];
         return v === null || v === undefined || !Number.isFinite(v) ? { time } : { time, value: v, color: alpha(v >= 0 ? c.up : c.down, 0.45) };
       }));
-      const line = chart.addSeries(LineSeries, { color: c.ink, lineWidth: 1, priceLineVisible: false, lastValueVisible: v2, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
+      const line = chart.addSeries(LineSeries, { color: c.ink, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
       line.setData(lineData(m.macd, t));
-      const sig = chart.addSeries(LineSeries, { color: c.accent, lineWidth: 1, priceLineVisible: false, lastValueVisible: v2, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
+      const sig = chart.addSeries(LineSeries, { color: c.accent, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
       sig.setData(lineData(m.signal_line, t));
       hist.priceScale().applyOptions({ scaleMargins: labelRoom });
       macdSeries = [hist, line, sig];
@@ -760,7 +760,7 @@
       const kr = krUnits;
       cvdSeries = chart.addSeries(
         CandlestickSeries,
-        { upColor: c.up, downColor: c.down, borderVisible: true, wickVisible: true, priceLineVisible: false, lastValueVisible: v2, priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, kr) } },
+        { upColor: c.up, downColor: c.down, borderVisible: true, wickVisible: true, priceLineVisible: false, lastValueVisible: false, priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, kr) } },
         pane,
       );
       cvdSeries.setData(
@@ -1507,7 +1507,7 @@
       // 축 = 짧은 정수 단위(2억 · 200M), 소수 없음. 위 여백 = 칸 이름표 줄.
       volume = chart.addCustomSeries(
         new HtsVolumeSeries(),
-        { priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, krUnits) }, lastValueVisible: v2, priceLineVisible: false },
+        { priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, krUnits) }, lastValueVisible: false, priceLineVisible: false },
         1,
       );
       volume.priceScale().applyOptions({ scaleMargins: { top: 0.28, bottom: 0 } });
