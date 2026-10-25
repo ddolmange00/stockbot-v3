@@ -499,7 +499,8 @@ fn list_row(
         "scenario_id": scenario["scenario_id"],
         "scenario_revision": scenario["revision"],
         "playbook": card.map(|c| c.setup.clone()),
-        "grade": card.map(|c| c.grade.clone()),
+        // Its latest grade: a fall to C or D after the A/B row is `last_grade`.
+        "grade": day_row.map(|d| d.last_grade.clone().unwrap_or_else(|| d.row.grade.clone())),
         "c_ppm": card.map(|c| c.score_ppm),
         "p_ppm": card.and_then(|c| c.p_ppm),
         "s_ppm": card.and_then(|c| c.s_ppm),

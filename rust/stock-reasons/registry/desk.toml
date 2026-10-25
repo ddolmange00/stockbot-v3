@@ -2374,6 +2374,7 @@ kind = "data_gap"
 severity = "info"
 measure = ["data_health"]
 legacy = true
+retired = { since = "2026-10-25", why = "FIX-1025 C2 — 러너는 카드 등급(A·B)으로 진입을 받고 §3-3 축 등급은 기록만 함, 옛 기록 읽기용" }
 
 [[reason]]
 code = "GRADE_NOT_A"
@@ -2382,6 +2383,7 @@ kind = "refuse"
 severity = "info"
 measure = ["data_health"]
 legacy = true
+retired = { since = "2026-10-25", why = "FIX-1025 C2 — 러너는 카드 등급(A·B)으로 진입을 받고 §3-3 축 등급은 기록만 함, 옛 기록 읽기용" }
 
 [[reason]]
 code = "GRADE_UNDECIDED"
@@ -2390,6 +2392,15 @@ kind = "data_gap"
 severity = "info"
 measure = ["data_health"]
 legacy = true
+retired = { since = "2026-10-25", why = "FIX-1025 C2 — 러너는 카드 등급(A·B)으로 진입을 받고 §3-3 축 등급은 기록만 함, 옛 기록 읽기용" }
+
+[[reason]]
+code = "DESK_GRADE_NOT_ADMITTED"
+ko = "카드 등급이 러너 진입 등급 밖"
+detail = "러너는 최근 세션 카드의 등급이 배포 설정의 진입 등급(기본 A · B)일 때만 진입을 받는다"
+kind = "refuse"
+severity = "info"
+measure = ["data_health"]
 
 [[reason]]
 code = "FAMILY_NOT_ELIGIBLE"

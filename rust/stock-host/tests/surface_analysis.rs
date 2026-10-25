@@ -5067,6 +5067,102 @@ fn real_lake_minute_pages_reach_the_oldest_partition() {
 /// runner model as the runner published it — the anchor, the band below it,
 /// its role and the fact's instants — and an instrument it published none for
 /// says why instead of showing a zone.
+/// FIX-1025 (the plan's starter grade): an open candidate's grade document is its card in the
+/// runner's day record of the market's latest session — an A/B `candidate_day` row by
+/// `(instrument, ID@VERSION)`, a C/D name (`candidate_day_names`) by instrument — written through
+/// the tick's own day records; `starter_grade` is that grade when the runner's entry grades
+/// (A · B by default) admit it, else `null` with why. KR and US alike.
+#[test]
+fn the_grade_document_is_the_runners_day_card() {
+    use stock_domain::sqlite::day_records::{CandidateDay, CandidateNames};
+    let mut world = World::new();
+    fill_runner(&mut world);
+    let issued = world.runtime().runner_state().unwrap().issued_seq;
+    let day = stock_host::execution::DayRecords {
+        candidates: vec![CandidateDay {
+            session: "2023-11-14".into(),
+            market: "KR".into(),
+            symbol: "005930".into(),
+            strategy: "S04@1.0.0".into(),
+            setup: "BREAKOUT_RETEST".into(),
+            grade: "B".into(),
+            score_ppm: 712_000,
+            s_ppm: None,
+            p_ppm: Some(700_000),
+            w_ppm: None,
+            indicators_json: "[]".into(),
+            scenario_json: None,
+        }],
+        dropped: Vec::new(),
+        names: vec![CandidateNames {
+            session: "2023-11-14".into(),
+            market: "US".into(),
+            grade: "C".into(),
+            symbols: vec!["NVDA".into()],
+        }],
+    };
+    let now = world.tick();
+    let tick = TickCommit {
+        tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
+        issued_seq: issued,
+        day,
+        execution_cursor: None,
+        candidates: Vec::new(),
+        families: Vec::new(),
+        allocations: Vec::new(),
+        positions: Vec::new(),
+        plans: Vec::new(),
+        cancels: Vec::new(),
+        holds: Vec::new(),
+        human: Vec::new(),
+        human_waits: Vec::new(),
+        judge_view: Vec::new(),
+    };
+    world
+        .runtime()
+        .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+        .unwrap();
+    let config = RuntimeConfig {
+        state_dirs: vec![world.dir.0.clone()],
+        shadow_configs: vec![shadow_config(&world.dir.0)],
+    };
+    let kr = bot::read_grades(
+        &config,
+        &NameIndex::default(),
+        &kr_samsung(),
+        ANALYSIS_NOW_US,
+    )
+    .unwrap();
+    assert!(!kr.is_empty());
+    for doc in kr.values() {
+        assert_eq!(doc["grade"], "B", "{doc}");
+        assert_eq!(doc["basis"], "CANDIDATE_DAY");
+        assert_eq!(doc["card_session"], "2023-11-14");
+        assert_eq!(doc["card_setup"], "BREAKOUT_RETEST");
+        assert_eq!(doc["starter_grade"], "B", "{doc}");
+        assert_eq!(doc["admitted_grades"], "A·B");
+        assert!(
+            stock_host::surface_http::blank::reasonless_nulls(doc).is_empty(),
+            "{doc}"
+        );
+    }
+    let us = bot::read_grades(&config, &NameIndex::default(), &us_nvda(), ANALYSIS_NOW_US).unwrap();
+    let doc = us.values().next().expect("NVDA's open candidate");
+    assert_eq!(doc["grade"], "C", "{doc}");
+    assert_eq!(doc["basis"], "CANDIDATE_DAY_NAMES");
+    assert!(doc["starter_grade"].is_null());
+    assert!(
+        doc["starter_grade_blank_reason"]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("C")),
+        "{doc}"
+    );
+    assert!(
+        stock_host::surface_http::blank::reasonless_nulls(doc).is_empty(),
+        "{doc}"
+    );
+}
+
 #[test]
 fn the_runner_zone_is_carried_with_its_instants() {
     use stock_domain::numeric::Fixed;

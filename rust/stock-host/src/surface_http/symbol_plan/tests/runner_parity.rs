@@ -42,6 +42,7 @@ use stock_runtime::tape::StepKind;
 use stock_strategy::ir::{CompileContext, RuntimeState};
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry};
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
+use stock_strategy::swing_ladder::StarterGrade;
 use stock_strategy::{compile_and_lower, load_spkg};
 
 use super::*;

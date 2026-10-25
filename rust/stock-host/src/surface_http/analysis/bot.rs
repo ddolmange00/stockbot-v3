@@ -17,10 +17,12 @@
 //! that carry a scenario, in the Z4 order (expiry soonest, then id), the
 //! first three lettered by that order — the letter is a position, not a
 //! grade. The current mark, the distance to entry, stop and target, a
-//! position's unrealized P&L and R multiple and the 52-week range were the
-//! runner's display valuation, which generation 29 no longer keeps
-//! ([`crate::surface_http::runtime::display`]): they are carried blank with
-//! that cause; nothing is computed here. `structure_zone` is the
+//! position's unrealized P&L and R multiple and the 52-week range are the
+//! desk's ([`crate::surface_http::runtime::display`]: the collector's live
+//! quote, the map sweep, the dated daily close — generation 29 keeps no
+//! runner display valuation). Each open candidate's grade document, read by
+//! the plan (`ui.symbol_plan.v1`), is its card in the runner's day record
+//! ([`card_grade`]). `structure_zone` is the
 //! runner's own support zone of the instrument — its latest `STRUCTURE.ZONES`
 //! fact as it published it (generation 17, `runner_structure_zone`), with the
 //! fact's instants — which the chart draws before the desk's zones.
@@ -89,6 +91,167 @@ struct Held {
     judge: Vec<JudgeViewRow>,
     /// Why a deployment's `judge_view` did not read.
     judge_errors: Vec<String>,
+    /// The market's latest-session A/B cards of the instrument's ids, every deployment's
+    /// (`candidate_day`, the runner's own restart rule — `max(session)` of the market).
+    cards: Vec<stock_domain::sqlite::day_records::StoredCandidateDay>,
+    /// The market's latest-session C/D names among the instrument's ids, every deployment's:
+    /// `(session, grade, instrument id)` (`candidate_day_names`).
+    low: Vec<(String, String, String)>,
+    /// Why a deployment's day records did not read.
+    card_errors: Vec<String>,
+}
+
+/// A market's latest-session A/B cards and C/D names (`Held::cards`, `Held::low`).
+type DayCards = (
+    Vec<stock_domain::sqlite::day_records::StoredCandidateDay>,
+    Vec<(String, String, String)>,
+);
+
+/// The market's latest-session day records of `ids` (`candidate_day` A/B rows, `candidate_day_names`
+/// C/D names — `max(session)` of each table for the market, the runner's own restart rule).
+fn day_cards(tx: &Connection, market: &str, ids: &[String]) -> Result<DayCards, String> {
+    use stock_domain::sqlite::day_records;
+    let latest = |table: &str| -> Result<Option<String>, String> {
+        tx.query_row(
+            &format!("SELECT max(session) FROM {table} WHERE market = ?1"),
+            [market],
+            |r| r.get(0),
+        )
+        .map_err(|error| format!("러너 일일 후보 기록({table})을 읽지 못함 — {error}"))
+    };
+    let mut cards = Vec::new();
+    if let Some(session) = latest("candidate_day")? {
+        for day in day_records::candidate_days(tx, &session, market)
+            .map_err(|error| format!("러너 일일 후보 기록을 읽지 못함 — {error}"))?
+        {
+            if ids.contains(&day.row.symbol) {
+                cards.push(day);
+            }
+        }
+    }
+    let mut low = Vec::new();
+    if let Some(session) = latest("candidate_day_names")? {
+        for names in day_records::candidate_names(tx, &session, market)
+            .map_err(|error| format!("러너 일일 후보 이름 기록을 읽지 못함 — {error}"))?
+        {
+            for symbol in names.symbols.iter().filter(|s| ids.contains(s)) {
+                low.push((session.clone(), names.grade.clone(), symbol.clone()));
+            }
+        }
+    }
+    Ok((cards, low))
+}
+
+/// The card grades an entry is admitted at (FIX-1025 C1 · C2, `plan::EntryGrades`): the deploy's
+/// `runner.entry_grades` as the runner reads it (`ShadowConfig::resting_policy`), else the
+/// runner's default (A and B) with why the deploy's did not read.
+fn entry_grades(config: &RuntimeConfig) -> (crate::composition::plan::EntryGrades, Option<String>) {
+    match crate::surface_http::outlook::shadow(config) {
+        Ok((shadow, _)) => (shadow.resting_policy().entry_grades.clone(), None),
+        Err(why) => (
+            crate::composition::plan::EntryGrades::default(),
+            Some(format!(
+                "배포 설정을 읽지 못해 러너 기본 진입 등급(A·B)으로 봄 — {why}"
+            )),
+        ),
+    }
+}
+
+/// An open candidate's grade document since runtime generation 29: its card in the runner's day
+/// record of the market's latest session — the planner's `ScoreCard` grade (`day_book::note_of`,
+/// written from the list preview's cards and the planner's own, `note_planned_cards`), the grade
+/// FIX-1025 C2 admits every entry at (`plan.rs` `below_threshold`: a trigger's card at the gate,
+/// a starter's own card in `size_starter`, a waiting candidate's in `hold_request`, against
+/// `runner.entry_grades`). An A/B card is a `candidate_day` row (its latest grade: a fall to C or
+/// D is `last_grade`); a C/D name is in `candidate_day_names`, by instrument. `starter_grade` is
+/// the grade when the runner admits it, else `null`. The §3-3 axis report
+/// (`CandidateGradeReport::starter_grade`, `starter_grade_*` on the starter's
+/// `CAPITAL_DECISION`) is recorded only (decision h) and kept nowhere since generation 29: its
+/// fields are blank with that cause.
+fn card_grade(
+    candidate: &Candidate,
+    held: &Held,
+    (admitted, admitted_why): (&crate::composition::plan::EntryGrades, Option<&str>),
+) -> Value {
+    let strategy = format!(
+        "{}@{}",
+        candidate.record.id.strategy_id(),
+        candidate.record.id.strategy_version()
+    );
+    let card = held
+        .cards
+        .iter()
+        .filter(|d| d.row.symbol == candidate.instrument_id && d.row.strategy == strategy)
+        .max_by(|a, b| {
+            a.row
+                .session
+                .cmp(&b.row.session)
+                .then(a.updated_ns.cmp(&b.updated_ns))
+        });
+    let low = held
+        .low
+        .iter()
+        .filter(|(_, _, id)| *id == candidate.instrument_id)
+        .max_by(|a, b| a.0.cmp(&b.0));
+    let (grade, basis, session, setup, score_ppm, updated) = match (card, low) {
+        (Some(d), _) => (
+            d.last_grade.clone().unwrap_or_else(|| d.row.grade.clone()),
+            "CANDIDATE_DAY",
+            d.row.session.clone(),
+            Some(d.row.setup.clone()),
+            Some(d.row.score_ppm),
+            rfc3339_micros(d.downgraded_ns.unwrap_or(d.updated_ns).div_euclid(1_000)),
+        ),
+        (None, Some((session, grade, _))) => (
+            grade.clone(),
+            "CANDIDATE_DAY_NAMES",
+            session.clone(),
+            None,
+            None,
+            None,
+        ),
+        (None, None) => {
+            let why = if held.card_errors.is_empty() {
+                "러너 일일 후보 기록의 최근 세션에 이 후보의 카드가 없음 — 아직 카드를 매기지 않음(러너는 카드 등급으로 진입을 받음)".to_string()
+            } else {
+                held.card_errors.join("; ")
+            };
+            return json!({"grade": null, "cause": null, "blank_reason": why});
+        }
+    };
+    let enters = admitted.admits_code(&grade);
+    let report =
+        "§3-3 축 등급 보고서는 기록만 하고 진입 관문이 아님 — 러너 기록 세대 29부터 저장하지 않음";
+    let mut out = json!({
+        "grade": grade,
+        "basis": basis,
+        "card_session": session,
+        "card_setup": setup,
+        "card_score_ppm": score_ppm,
+        "card_updated_at": updated,
+        "starter_grade": enters.then(|| grade.clone()),
+        "admitted_grades": admitted.spelled(),
+        "admitted_basis": if admitted_why.is_some() { "RUNNER_DEFAULT" } else { "DEPLOY" },
+        "rule_version": null,
+        "a_reachable": null,
+        "axes_hit": [],
+        "axes_missing": [],
+        "playbook": null,
+        "source_eligible": null,
+        "source_tags": [],
+        "blank_reason": admitted_why,
+    });
+    let spelled = admitted.spelled();
+    blank::reason_nulls(&mut out, |key: &str| match key {
+        "starter_grade" => blank::not_applicable(format!(
+            "카드 등급 {grade} — 러너 진입 등급({spelled}) 밖이라 진입을 받지 않음"
+        )),
+        "card_setup" | "card_score_ppm" | "card_updated_at" => {
+            blank::not_applicable("C · D 카드는 러너가 이름만 남김 — 셋업 · 점수 행 없음")
+        }
+        _ => blank::not_applicable(report),
+    });
+    out
 }
 
 fn read_held(
@@ -139,6 +302,13 @@ fn read_held(
     match crate::service::durable::judge_view::read_instruments(&tx, None, &wanted) {
         Ok(rows) => held.judge.extend(rows),
         Err(error) => held.judge_errors.push(error.to_string()),
+    }
+    match day_cards(&tx, market, ids) {
+        Ok((cards, low)) => {
+            held.cards.extend(cards);
+            held.low.extend(low);
+        }
+        Err(why) => held.card_errors.push(why),
     }
     tx.finish()
 }
@@ -408,14 +578,29 @@ pub fn read_with(
     read_detailed(config, names, inst, now_us, reads).map(|read| (read.data, read.files))
 }
 
-/// [`read`] and, beside it, the §3-3 grade document of each open candidate
-/// (keyed by candidate id) — the conditional plan (`ui.symbol_plan.v1`) reads
-/// it; this model itself does not carry it. Generation 29 keeps no grade
-/// document, so each is the blank [`display::grade_retired`].
+/// [`read`] and, beside it, the grade document of each open candidate (keyed
+/// by candidate id) — the conditional plan (`ui.symbol_plan.v1`) reads it;
+/// this model itself does not carry it. Since generation 29 it is the
+/// candidate's card in the runner's day record ([`card_grade`]).
 pub(crate) struct Detailed {
     pub data: Value,
     pub files: Vec<SourceFile>,
     pub grades: BTreeMap<String, Value>,
+}
+
+/// The grade documents of the instrument's open candidates, keyed by candidate id
+/// ([`card_grade`]) — what the plan (`ui.symbol_plan.v1`) reads beside [`read`].
+///
+/// # Errors
+///
+/// As [`read`].
+pub fn read_grades(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    inst: &Instrument,
+    now_us: i64,
+) -> Result<BTreeMap<String, Value>, Refused> {
+    read_detailed(config, names, inst, now_us, None).map(|read| read.grades)
 }
 
 /// [`read`] with the open candidates' grade documents ([`Detailed`]).
@@ -571,10 +756,16 @@ pub(crate) fn read_detailed(
     } else {
         Some("러너 후보 기록 없음 — 이 종목에서 발견된 후보가 아직 없음".to_string())
     };
-    // No grade document since generation 29 (`display::grade_retired`).
+    // The grade document: the card in the runner's day record (`card_grade`).
+    let (admitted, admitted_why) = entry_grades(config);
     let grades: BTreeMap<String, Value> = open
         .iter()
-        .map(|c| (c.record.id.as_str().to_string(), display::grade_retired()))
+        .map(|c| {
+            (
+                c.record.id.as_str().to_string(),
+                card_grade(c, &held, (&admitted, admitted_why.as_deref())),
+            )
+        })
         .collect();
     // The runner's own support zone: the newest publication of the
     // instrument's ids among the deployments.
