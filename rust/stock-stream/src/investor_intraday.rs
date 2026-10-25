@@ -22,9 +22,11 @@
 //! | [`InvestorSource::Program`] | `FHPPG04650101` 종목별 프로그램매매추이(체결) | `/quotations/program-trade-by-stock` (`FID_COND_MRKT_DIV_CODE=J`, `FID_INPUT_ISCD`) | one per `bsop_hour` | investor `PROGRAM`: `whol_smtn_seln_vol`/`_shnu_vol`/`_ntby_qty`, `whol_smtn_seln_tr_pbmn`/`_shnu_tr_pbmn`/`_ntby_tr_pbmn`, `whol_ntby_vol_icdc`, `whol_ntby_tr_pbmn_icdc` |
 //!
 //! Every row also keeps the answer's `stck_prpr` and `acml_vol` of its slot when it carries them.
-//! The values are kept **verbatim** (trimmed, `NULL` when absent or blank — never a `0`); the
-//! amounts' unit (원 or 백만원) is not stated by the examples — a reader must not show one as
-//! money before a live answer is checked against 거래대금 (`t3.md` probe list). The market-level
+//! The values are kept **verbatim** (trimmed, `NULL` when absent or blank — never a `0`). The
+//! examples do not state the amounts' unit; the stored rows show it is 원 (KRW): on the
+//! 2026-10-23 session's 108,010 program rows with over 1,000 shares bought, amount ÷ shares ÷ the
+//! row's `stck_prpr` has median 0.999, all within 0.8–1.25 (measured 2026-10-25 — the desk's
+//! `surface_http::analysis::flow_intraday` serves them as won). The market-level
 //! `FHPTJ04030000` (시장별 투자자 by time) is not polled yet: its market and sector codes are only
 //! the example's `999`/`S001`, unverified.
 //!
@@ -183,7 +185,7 @@ pub struct InvestorIntradayRow {
     pub net_qty: Option<String>,
     /// Net shares' change from the slot before, verbatim.
     pub net_qty_change: Option<String>,
-    /// Amount sold, verbatim (unit unverified — module doc).
+    /// Amount sold, verbatim (원 — measured, module doc).
     pub sell_amount: Option<String>,
     /// Amount bought, verbatim.
     pub buy_amount: Option<String>,

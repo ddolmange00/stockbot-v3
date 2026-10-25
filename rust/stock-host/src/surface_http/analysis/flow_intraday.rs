@@ -26,9 +26,11 @@
 //!
 //! # Units (as the collector states them)
 //!
-//! Shares are integers. The program amounts are KIS's verbatim text whose unit KIS's examples do
-//! not state (원 or 백만원 — `stock_stream::investor_intraday` module doc): they are served as that
-//! text with `amount_unit: null` and the reason, never shown as money. The estimate's slot is the
+//! Shares are integers. The program amounts (`FHPPG04650101` `whol_smtn_*_tr_pbmn`) are **원
+//! (KRW)**: KIS's examples do not state the unit, so it was measured on the stored rows
+//! ([`PROGRAM_AMOUNT_BASIS`] — amount ÷ shares is the row's own price, not a millionth of it). A
+//! program line carries the verbatim text (`net_amount_raw`, as before) and the integers in won
+//! (`*_amount_krw`); the block says `amount_unit: "KRW"` with that basis. The estimate's slot is the
 //! brokers' input code `bsop_hour_gb`, not a clock (the receipt is its time).
 //!
 //! # Cost (`plan/UI.md` §11 budget)
@@ -396,13 +398,6 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
             "reason": "이 종목은 실시간 소켓에 없음(REST 호가 테이프만) — 대량체결·10단 호가 변화는 소켓 종목(HOT)만",
         }));
     }
-    if market == MarketId::Kr {
-        gaps.push(json!({
-            "field": "investor.program.amount",
-            "code": "DESK_FLOW_UNIT_UNVERIFIED",
-            "reason": "프로그램 매매 금액 칸의 단위를 KIS 예제가 적지 않음(원 또는 백만원) — 첫 실호출 때 거래대금과 대조 전이라 금액은 원문 그대로, 돈으로 보이지 않음",
-        }));
-    }
     let summary = summary_of(&investor, &strength, &prints);
     let data = json!({
         "market": inst.market,
@@ -566,8 +561,7 @@ fn investor_block(ctx: &Ctx<'_>) -> Value {
                     "revision": row.revision,
                 });
                 if source == "PROGRAM" {
-                    line["net_amount_raw"] = json!(row.net_amount);
-                    line["net_amount_change_raw"] = json!(row.net_amount_change);
+                    program_amounts(&mut line, row);
                 }
                 blank::reason_nulls(&mut line, |key| {
                     blank::unjudgeable(
@@ -630,15 +624,27 @@ fn investor_block(ctx: &Ctx<'_>) -> Value {
         "foreign_member": timed("FOREIGN_MEMBER"),
         "program": timed("PROGRAM"),
         "estimate": estimate,
-        "amount_unit": null,
-        "amount_unit_blank_reason": blank::unjudgeable(
-            "KIS 예제가 프로그램 금액 단위를 적지 않음(원 또는 백만원) — 첫 실호출 때 거래대금과 대조 전",
-            "FHPPG04650101",
-            "단위 미확인",
-        ),
+        "amount_unit": PROGRAM_AMOUNT_UNIT,
+        "amount_unit_basis": PROGRAM_AMOUNT_BASIS,
     });
     drop_null(&mut block, "status_reason");
     block
+}
+
+/// The unit of the program amounts (`FHPPG04650101` `whol_smtn_*_tr_pbmn`): won.
+pub(crate) const PROGRAM_AMOUNT_UNIT: &str = "KRW";
+
+/// How [`PROGRAM_AMOUNT_UNIT`] was found — KIS's examples do not state it.
+pub(crate) const PROGRAM_AMOUNT_BASIS: &str = "프로그램 매매 금액 = 원 — KIS 예제에 단위가 없어 저장 행으로 잼: 2026-10-23 세션 investor_intraday.v1 PROGRAM 행 중 매수 1,000주 넘는 108,010행에서 매수 금액 ÷ 매수 주식 수 ÷ 그 행의 현재가 = 중앙값 0.999(1~99 백분위 0.966~1.032, 전부 0.8~1.25) · 백만원이면 이 비가 0.000001";
+
+/// A program line's amounts: the verbatim text (as before) and the integers in won.
+fn program_amounts(line: &mut Value, row: &InvestorIntradayRow) {
+    line["net_amount_raw"] = json!(row.net_amount);
+    line["net_amount_change_raw"] = json!(row.net_amount_change);
+    line["net_amount_krw"] = json!(int_of(row.net_amount.as_ref()));
+    line["net_amount_change_krw"] = json!(int_of(row.net_amount_change.as_ref()));
+    line["buy_amount_krw"] = json!(int_of(row.buy_amount.as_ref()));
+    line["sell_amount_krw"] = json!(int_of(row.sell_amount.as_ref()));
 }
 
 /// Removes `key` when it is `null` (a status without a reason says nothing more).
@@ -1184,15 +1190,16 @@ fn scaled(raw: i64, scale: Option<u8>) -> String {
 /// and program net shares, the newest 체결강도 (KR) or the session buy ratio (US), the large-print
 /// buy − sell count — each the block's own value, nothing new.
 fn summary_of(investor: &Value, strength: &Value, prints: &Value) -> Value {
-    let last_net = |series: &str| -> Value {
+    let last = |series: &str, field: &str| -> Value {
         investor[series]
             .as_array()
-            .and_then(|rows| rows.iter().rev().find(|row| !row["net_qty"].is_null()))
-            .map_or(Value::Null, |row| row["net_qty"].clone())
+            .and_then(|rows| rows.iter().rev().find(|row| !row[field].is_null()))
+            .map_or(Value::Null, |row| row[field].clone())
     };
     let mut summary = json!({
-        "foreign_member_net_qty": last_net("foreign_member"),
-        "program_net_qty": last_net("program"),
+        "foreign_member_net_qty": last("foreign_member", "net_qty"),
+        "program_net_qty": last("program", "net_qty"),
+        "program_net_amount_krw": last("program", "net_amount_krw"),
         "cttr_last": strength["cttr_last"].clone(),
         "buy_ratio_session": strength["buy_ratio_session"].clone(),
         "large_buy": prints["counts"]["buy"].clone(),
@@ -1203,7 +1210,9 @@ fn summary_of(investor: &Value, strength: &Value, prints: &Value) -> Value {
     let prints_status = prints["status"].as_str().unwrap_or("").to_string();
     let strength_status = strength["status"].as_str().unwrap_or("").to_string();
     blank::reason_nulls(&mut summary, |key| match key {
-        "foreign_member_net_qty" | "program_net_qty" => block_reason(investor, &investor_status),
+        "foreign_member_net_qty" | "program_net_qty" | "program_net_amount_krw" => {
+            block_reason(investor, &investor_status)
+        }
         "cttr_last" | "buy_ratio_session" => strength
             .get(format!("{key}_blank_reason").as_str())
             .cloned()
@@ -1241,7 +1250,7 @@ fn rules(market: MarketId) -> Value {
         } else {
             "체결강도 = KIS 체결 피드 값(그 분의 마지막 체결) · 100 이상이면 매수 우위(키움 0101 정의와 같음)"
         },
-        "investor": "외국계 = 외국계 증권사 창구 순매수(거래소 외국인 집계 아님) · 프로그램 = 프로그램 매매 순매수 · 추정 가집계 = 증권사 장중 입력(잠정, 차수 = KIS 입력 구분 코드 그대로, 시각 = 처음 받은 시각)",
+        "investor": "외국계 = 외국계 증권사 창구 순매수(거래소 외국인 집계 아님) · 프로그램 = 프로그램 매매 순매수(주식 수와 금액 — 금액 단위 = 원, 저장 행으로 잼) · 추정 가집계 = 증권사 장중 입력(잠정, 차수 = KIS 입력 구분 코드 그대로, 시각 = 처음 받은 시각)",
         "depth": "잔량 = 10단 합계(그 분의 마지막 호가) · 변화 = 앞 분 대비 · 열지도 = 단 위치 기준 변화(가격이 움직이면 단의 가격도 바뀜)",
         "session": "정규장 밖이면 마지막 세션의 기록(CLOSED, 날짜 표기) · 장중 수급 폴링이 10분 넘게 멈추면 STALE",
     })
@@ -1263,5 +1272,42 @@ mod tests {
         assert_eq!(int_of(Some(&"1,200".to_string())), Some(1200));
         assert_eq!(int_of(Some(&"12.5".to_string())), None);
         assert_eq!(int_of(None), None);
+    }
+
+    /// The 2026-10-23 stored row of 005930 at 12:21:56 (the session's largest program net): the
+    /// amounts are won — −147,914,663,750 원 for −715,262 shares is 206,800 원 a share.
+    #[test]
+    fn program_amounts_are_won_integers_beside_the_verbatim_text() {
+        let text = |v: &str| Some(v.to_string());
+        let row = InvestorIntradayRow {
+            market: "KR".to_string(),
+            ts_ns: 0,
+            instrument_id: "005930".to_string(),
+            source: "PROGRAM".to_string(),
+            slot: "122156".to_string(),
+            investor: "PROGRAM".to_string(),
+            price: text("210000"),
+            cumulative_volume: None,
+            sell_qty: None,
+            buy_qty: None,
+            net_qty: text("-715262"),
+            net_qty_change: None,
+            sell_amount: None,
+            buy_amount: text("1,200"),
+            net_amount: text("-147914663750"),
+            net_amount_change: text("12.5"),
+            pit_available_at_ns: 0,
+            ingested_at_ns: 0,
+            source_id: "kis-rest".to_string(),
+            revision: 0,
+        };
+        let mut line = json!({});
+        program_amounts(&mut line, &row);
+        assert_eq!(line["net_amount_raw"], "-147914663750");
+        assert_eq!(line["net_amount_krw"], -147_914_663_750_i64);
+        assert_eq!(line["buy_amount_krw"], 1200);
+        assert!(line["net_amount_change_krw"].is_null());
+        assert!(line["sell_amount_krw"].is_null());
+        assert_eq!(PROGRAM_AMOUNT_UNIT, "KRW");
     }
 }

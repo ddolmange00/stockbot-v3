@@ -5,11 +5,12 @@
    * 체결강도 · 체결 주도 거래량(분) → 대량체결 테이프(시각 · 가격 · 수량 · 금액 · 주도 방향) → 10단 잔량 변화(합계 선 + 단별 증감 열지도).
    * 미장은 같은 자리에 시장이 원천을 가진 것만 — 투자자 유형별 구획은 그리지 않는다(원천이 없는 시장, 정민님 10-19), FINRA 공매도는 "원천 정지" 사유 그대로.
    * 체결 주도 방향(매수/매도)과 투자자 유형은 다른 축이라 다른 줄 · 이름표로 둔다(같은 색 축에 섞지 않음 — §1.4).
-   * 프로그램 금액은 단위가 확인되지 않아 원문 숫자 + "단위 미확인"으로만(돈으로 보이지 않는다).
+   * 프로그램 금액 = 서버 정수(원, 단위 근거 = 툴팁)를 억으로 표기. 옛 서버(단위 null)면 원문 숫자 + "단위 미확인"으로만(돈으로 보이지 않는다).
    * 화면이 하는 계산 = 선 · 막대 · 칸 좌표뿐(값 · 판정은 서버). 다시 받기 = 부모(AnalysisPage)의 15초 주기 조회.
    */
   import type { FlowIntradayEnvelope, HeatRow, InvestorLine } from '../../data/flowIntraday';
   import { heatScale, sharesText } from '../../data/flowIntraday';
+  import { krw100m } from '../brief/view';
   import type { FetchError } from '../../data/protocol';
   import { describeError } from '../../data/protocol';
   import { say } from '../../glossary';
@@ -33,6 +34,8 @@
   /** 잔량 변화 열지도 — 최신 30분만, [전체 n분]으로 펼친다(같은 까닭 — 열이 수급 탭 끝까지 늘어나던 것). */
   const HEAT_N = 30;
   /** 원문 숫자에 자릿수 쉼표만(단위 환산 없음 — 단위는 서버가 미확인으로 보냄). 숫자 꼴이 아니면 원문 그대로. */
+  /** 매수 · 매도 금액(부호 없음 — 억 표기만). */
+  const unsigned = (won: number) => krw100m(Math.abs(won)).replace(/^\+/, '');
   const groupRaw = (raw: string | null) => (raw === null ? '—' : /^-?\d+$/.test(raw) ? BigInt(raw).toLocaleString('ko-KR') : raw);
   let heatAll = $state(false);
   const MKT = $derived(market === 'KR' ? '국장' : '미장');
@@ -153,7 +156,14 @@
           {/if}
           {#if d.investor.program.length > 0}
             {@const last = d.investor.program.at(-1)}
-            <p class="line" use:tip={d.investor.amount_unit_blank_reason}>프로그램 금액(원문) <b class="tnum">{groupRaw(last?.net_amount_raw ?? null)}</b> <span class="k">단위 미확인</span></p>
+            {#if d.investor.amount_unit === 'KRW' && last?.net_amount_krw !== null && last?.net_amount_krw !== undefined}
+              <p class="line" use:tip={d.investor.amount_unit_basis}>
+                프로그램 순매수 금액 <b class="tnum" class:up={last.net_amount_krw > 0} class:down={last.net_amount_krw < 0}>{krw100m(last.net_amount_krw)}</b>
+                {#if last.buy_amount_krw !== null && last.sell_amount_krw !== null}<span class="k tnum">매수 {unsigned(last.buy_amount_krw)} · 매도 {unsigned(last.sell_amount_krw)} · {last.time} 기준</span>{/if}
+              </p>
+            {:else}
+              <p class="line" use:tip={d.investor.amount_unit_blank_reason}>프로그램 금액(원문) <b class="tnum">{groupRaw(last?.net_amount_raw ?? null)}</b> <span class="k">단위 미확인 — 서버 갱신 전</span></p>
+            {/if}
           {/if}
           {#if d.investor.estimate.length > 0}
             <p class="line">

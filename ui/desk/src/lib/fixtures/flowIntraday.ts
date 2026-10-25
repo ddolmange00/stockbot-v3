@@ -28,6 +28,7 @@ const kr = {
     summary: {
       foreign_member_net_qty: 123000,
       program_net_qty: -41000,
+      program_net_amount_krw: -2507150000,
       cttr_last: '128.40',
       buy_ratio_session: '0.531200',
       large_buy: 7,
@@ -44,15 +45,15 @@ const kr = {
         { slot: '110000', time: '11:00:00', at: '2026-10-19T02:00:00.000000Z', net_qty: 123000, net_qty_change: 25000, buy_qty: 402000, sell_qty: 279000, revision: 1 },
       ],
       program: [
-        { slot: '093000', time: '09:30:00', at: '2026-10-19T00:30:00.000000Z', net_qty: -12000, net_qty_change: -12000, buy_qty: 40000, sell_qty: 52000, revision: 0, net_amount_raw: '-850', net_amount_change_raw: '-850' },
-        { slot: '110000', time: '11:00:00', at: '2026-10-19T02:00:00.000000Z', net_qty: -41000, net_qty_change: -29000, buy_qty: 90000, sell_qty: 131000, revision: 0, net_amount_raw: '-2900', net_amount_change_raw: '-2050' },
+        { slot: '093000', time: '09:30:00', at: '2026-10-19T00:30:00.000000Z', net_qty: -12000, net_qty_change: -12000, buy_qty: 40000, sell_qty: 52000, revision: 0, net_amount_raw: '-733200000', net_amount_change_raw: '-733200000', net_amount_krw: -733200000, net_amount_change_krw: -733200000, buy_amount_krw: 2444000000, sell_amount_krw: 3177200000 },
+        { slot: '110000', time: '11:00:00', at: '2026-10-19T02:00:00.000000Z', net_qty: -41000, net_qty_change: -29000, buy_qty: 90000, sell_qty: 131000, revision: 0, net_amount_raw: '-2507150000', net_amount_change_raw: '-1773950000', net_amount_krw: -2507150000, net_amount_change_krw: -1773950000, buy_amount_krw: 5503500000, sell_amount_krw: 8010650000 },
       ],
       estimate: [
         { slot: '1', received_at: '2026-10-19T00:35:02.000000Z', foreign_net_qty: 30000, institution_net_qty: null, sum_net_qty: 30000, institution_net_qty_blank_reason: '추정 가집계 응답에 이 칸(institution_net_qty)이 없음' },
         { slot: '2', received_at: '2026-10-19T02:25:03.000000Z', foreign_net_qty: 61000, institution_net_qty: -8000, sum_net_qty: 53000 },
       ],
-      amount_unit: null,
-      amount_unit_blank_reason: 'KIS 예제가 프로그램 금액 단위를 적지 않음(원 또는 백만원) — 첫 실호출 때 거래대금과 대조 전',
+      amount_unit: 'KRW',
+      amount_unit_basis: '프로그램 매매 금액 = 원 — KIS 예제에 단위가 없어 저장 행으로 잼: 2026-10-23 세션 investor_intraday.v1 PROGRAM 행 중 매수 1,000주 넘는 108,010행에서 매수 금액 ÷ 매수 주식 수 ÷ 그 행의 현재가 = 중앙값 0.999(1~99 백분위 0.966~1.032, 전부 0.8~1.25) · 백만원이면 이 비가 0.000001',
     },
     strength: {
       status: 'LIVE',
@@ -90,13 +91,11 @@ const kr = {
       heat_minutes: 60,
     },
     short_volume: { status: 'NOT_IN_PANEL', blank_reason: '국장 공매도는 이 장중 패널의 줄이 아님 — 미장 Reg SHO 일 공매도량 자리(국장 장중 공매도 원천 수집 없음)' },
-    gaps: [
-      { field: 'investor.program.amount', code: 'DESK_FLOW_UNIT_UNVERIFIED', reason: '프로그램 매매 금액 칸의 단위를 KIS 예제가 적지 않음(원 또는 백만원) — 첫 실호출 때 거래대금과 대조 전이라 금액은 원문 그대로, 돈으로 보이지 않음' },
-    ],
+    gaps: [],
     rules: {
       large_print: '대량체결 = 건별 금액(가격 × 수량) ≥ 100000000 KRW 이거나, 그 세션 체결 200건 뒤부터 세션 평균 금액 × 10 이상(문턱 [U]) · 매수/매도 = 체결 주도 방향(투자자 유형 아님)',
       strength: '체결강도 = KIS 체결 피드 값(그 분의 마지막 체결) · 100 이상이면 매수 우위(키움 0101 정의와 같음)',
-      investor: '외국계 = 외국계 증권사 창구 순매수(거래소 외국인 집계 아님) · 프로그램 = 프로그램 매매 순매수 · 추정 가집계 = 증권사 장중 입력(잠정, 차수 = KIS 입력 구분 코드 그대로, 시각 = 처음 받은 시각)',
+      investor: '외국계 = 외국계 증권사 창구 순매수(거래소 외국인 집계 아님) · 프로그램 = 프로그램 매매 순매수(주식 수와 금액 — 금액 단위 = 원, 저장 행으로 잼) · 추정 가집계 = 증권사 장중 입력(잠정, 차수 = KIS 입력 구분 코드 그대로, 시각 = 처음 받은 시각)',
     },
   },
   files: [{ name: 'lake_canonical_flow', path: 'data/lake/canonical (quotes · trade_flow · trade_prints_large · investor_intraday)', status: 'OK', blank_reason: null }],
