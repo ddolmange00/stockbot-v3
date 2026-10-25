@@ -2699,8 +2699,8 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
     assert!(live_execd.state_dir.ends_with(deploy::LIVE_EXECD_STATE_DIR));
     // Adopted, not spawned: its task, its control pipe's namespace and the
     // principal that must own it.
-    assert_eq!(live_execd.task, deploy::LIVE_EXECD_TASK);
-    assert_eq!(live_execd.sid, sid);
+    assert_eq!(live_execd.task.as_deref(), Some(deploy::LIVE_EXECD_TASK));
+    assert_eq!(live_execd.sid.as_deref(), Some(sid));
     // Its task definition: UTF-16 with its BOM, the live principal, the
     // runtime's principal read+execute only, one fixed action.
     let task = std::fs::read(world.out().join(deploy::LIVE_EXECD_TASK_FILE)).expect("task xml");
@@ -2788,6 +2788,154 @@ fn the_live_tables_need_the_isolated_identity_and_turn_nothing_on() {
     assert_eq!(
         pair(&live_args, "--runtime-sid").as_deref(),
         manifest["live_identity"]["runtime_sid"].as_str()
+    );
+}
+
+/// 정민님's same-principal release (2026-10-25): `[deployment] live_same_principal`
+/// with the paper exemption and no isolated identity, `identities.live_execd_sid` the
+/// runtime's own SID. The generation runs the live execd as the runtime's user: the
+/// release in `host_deployment.json` and stamped on every live declaration, the
+/// manifest's pin one principal, the Shadow `stockctl.toml`'s `[live_execd]` in its
+/// spawned form (no task, no principal), no task definition written; the caps may be a
+/// share of the broker evaluation. Another live SID, the isolated identity beside it,
+/// execd declared to hold other credentials, or a `[[live]]` stamping itself is refused.
+#[test]
+fn the_same_principal_release_runs_the_live_execd_as_the_runtimes_user() {
+    let world = World::new();
+    let operator = world.operator(&world.us_universe, world.start);
+    let text = std::fs::read_to_string(&operator).expect("operator");
+    let runtime_sid = "S-1-5-21-1-2-3-1001";
+    let released = text
+        .replace(
+            "isolated_service_identity = true",
+            "execd_has_broker_credentials = false\nisolated_service_identity = false\n\
+             paper_identity_exemption = { approved_by = \"대표님\", decided_on = \"2026-10-05\" }\n\
+             live_same_principal = { approved_by = \"정민\", decided_on = \"2026-10-25\" }",
+        )
+        .replace(
+            &format!("operator_sid = \"{runtime_sid}\""),
+            &format!("operator_sid = \"{runtime_sid}\"\nlive_execd_sid = \"{runtime_sid}\""),
+        );
+    let broker_cache = world.legacy.join("data").join("state").join("toss_token");
+    let live = format!(
+        "\n[[live]]\naccount_id = \"KR-LIVE-1\"\nvenue = \"TOSS\"\nmarket = \"KR\"\n\
+         currency = \"KRW\"\nenv_file = '{env}'\ntoken_cache_dir = '{cache}'\n\
+         fee_schedule = \"KR-CASH-2026-01\"\n\
+         opening_cash = {{ raw = 0, scale = 0 }}\n\
+         order_notional_cap_ppm = 300000\ndaily_new_risk_cap_ppm = 1000000\n\
+         approved_by = \"정민\"\nsubmit_wait_ms = 5_000\ncash_max_age_ms = 30_000\n\
+         cash_validity_ms = 60_000\nunknown_escalate_after_ms = 600_000\n\
+         backup_stop_buffer_bp = 300\n",
+        env = world
+            .root
+            .0
+            .join("toss-credentials")
+            .join("toss.env")
+            .display(),
+        cache = broker_cache.display(),
+    );
+    let at = wall_ns() + NS;
+    let init = |name: &str, body: String| {
+        let path = world.root.0.join(name);
+        std::fs::write(&path, body).expect("operator written");
+        deploy::init(&path, at)
+    };
+    for (name, body, expected) in [
+        (
+            "operator-release-other-sid.toml",
+            released.replace(
+                &format!("live_execd_sid = \"{runtime_sid}\""),
+                "live_execd_sid = \"S-1-5-21-1-2-3-1003\"",
+            ) + &live,
+            "must be runtime_sid",
+        ),
+        (
+            "operator-release-isolated.toml",
+            released.replace(
+                "isolated_service_identity = false",
+                "isolated_service_identity = true",
+            ) + &live,
+            "isolated_service_identity",
+        ),
+        (
+            "operator-release-held.toml",
+            released.replace(
+                "execd_has_broker_credentials = false",
+                "execd_has_broker_credentials = true",
+            ) + &live,
+            "broker_credentials",
+        ),
+        (
+            "operator-release-self-stamped.toml",
+            released.clone()
+                + &live.replace(
+                    "approved_by = \"정민\"\n",
+                    "approved_by = \"정민\"\n\
+                     same_principal = { approved_by = \"정민\", decided_on = \"2026-10-25\" }\n",
+                ),
+            "states same_principal",
+        ),
+    ] {
+        let error = init(name, body).expect_err(name);
+        assert!(error.to_string().contains(expected), "{name}: {error}");
+    }
+
+    let generated = init("operator-release.toml", released + &live)
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        generated.warnings.iter().any(|warning| warning.contains("KR-LIVE-1")
+            && warning.contains("same-principal release")
+            && warning.contains("stays OFF")),
+        "{:?}",
+        generated.warnings
+    );
+    let path = world.out().join(deploy::SHADOW_CONFIG_FILE);
+    let shadow = read_json(&path);
+    assert_eq!(
+        shadow["live"][0]["same_principal"]["approved_by"], "정민",
+        "{shadow}"
+    );
+    assert_eq!(shadow["live"][0]["order_notional_cap_ppm"], 300_000);
+    let config =
+        ShadowConfig::load(&path, &generated.shadow_config_sha256).expect("the config loads");
+    assert!(config.live_venues()[0].same_principal.is_some());
+    let manifest = read_json(&world.out().join(deploy::DEPLOYMENT_FILE));
+    assert_eq!(
+        manifest["credentials"]["live_same_principal"]["decided_on"], "2026-10-25",
+        "{manifest}"
+    );
+    assert_eq!(manifest["credentials"]["isolated_service_identity"], false);
+    assert_eq!(manifest["live_identity"]["live_execd_sid"], runtime_sid);
+    assert_eq!(manifest["live_identity"]["runtime_sid"], runtime_sid);
+    let shadow_ctl = Config::parse(
+        &std::fs::read_to_string(world.out().join(deploy::STOCKCTL_FILE)).expect("stockctl toml"),
+    )
+    .expect("stockctl");
+    let live_execd = shadow_ctl.live_execd.as_ref().expect("[live_execd]");
+    assert!(live_execd.spawned(), "{live_execd:?}");
+    assert!(live_execd.sid.is_none());
+    assert!(shadow_ctl.execd_task.is_none(), "the paper execd is spawned too");
+    assert!(
+        !world.out().join(deploy::LIVE_EXECD_TASK_FILE).exists(),
+        "no task to register"
+    );
+    let live_args = args(&live_execd.args);
+    let pair = |args: &[&str], flag: &str| {
+        args.windows(2)
+            .find(|pair| pair[0] == flag)
+            .map(|pair| pair[1].to_owned())
+    };
+    assert_eq!(pair(&live_args, "--execd-role").as_deref(), Some("live"));
+    assert_eq!(pair(&live_args, "--execd-sid").as_deref(), Some(runtime_sid));
+    assert_eq!(pair(&live_args, "--runtime-sid").as_deref(), Some(runtime_sid));
+    let runtime_args = args(&shadow_ctl.runtime_args);
+    assert_eq!(
+        pair(&runtime_args, "--live-execd-sid").as_deref(),
+        Some(runtime_sid)
+    );
+    assert_eq!(
+        pair(&runtime_args, "--live-pipe"),
+        pair(&live_args, "--pipe")
     );
 }
 

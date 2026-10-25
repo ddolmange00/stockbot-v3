@@ -243,7 +243,15 @@ pub struct BrokerViewConfig {
 /// `[live_execd]`: the live accounts' execd (`stock-execd-live.exe`, the
 /// execd image under its own name, run with `--execd-role live`).
 ///
-/// It runs as its own Windows principal (`sid`, safety audit HIGH-1), which
+/// Two forms. With `task` and `sid` (the isolated form) it is adopted, as
+/// below. Without both — 정민님's same-principal release (2026-10-25,
+/// `safety::LiveSamePrincipal`: the live execd runs as the runtime's own user)
+/// — it is **spawned** as stockctl's own child, in `state_dir` with `args`
+/// after it, its control channel its stdin/stdout and its orphan record
+/// `stockctl.live_execd.json`, and it is still no boot gate and never fails
+/// the platform (`crate::supervisor`, "The live execd").
+///
+/// In the isolated form it runs as its own Windows principal (`sid`, safety audit HIGH-1), which
 /// `stockctl` — running as the runtime's — cannot start a process as. So it
 /// is **adopted**, not spawned: its scheduled task (`task`, registered at
 /// install with that account's credentials, typed by the owner) starts it as
@@ -268,14 +276,27 @@ pub struct LiveExecdConfig {
     /// Arguments after its state directory, as the task's process reads them.
     #[serde(default)]
     pub args: Vec<String>,
-    /// Its scheduled task's full path (`\STOCK\STOCK Live execd`).
-    pub task: String,
+    /// Its scheduled task's full path (`\STOCK\STOCK Live execd`); absent in
+    /// the spawned form.
+    #[serde(default)]
+    pub task: Option<String>,
     /// Its pipe namespace (`<identities.pipe_namespace>-live`): the control
-    /// channel is that namespace's telemetry endpoint.
+    /// channel is that namespace's telemetry endpoint when adopted, and its
+    /// live pipe the runtime links to in either form.
     pub pipe_namespace: String,
     /// Its own principal (`identities.live_execd_sid`): the control pipe is
-    /// served only by a process running as it (the pipe object's owner).
-    pub sid: String,
+    /// served only by a process running as it (the pipe object's owner);
+    /// absent in the spawned form, whose control channel is its stdin/stdout.
+    #[serde(default)]
+    pub sid: Option<String>,
+}
+
+impl LiveExecdConfig {
+    /// Whether stockctl spawns it as its own child (no `task`, no `sid`:
+    /// the same-principal release) rather than adopting it through its task.
+    pub fn spawned(&self) -> bool {
+        self.task.is_none()
+    }
 }
 
 /// `[execd_task]`: how stockctl adopts execd — the Shadow / paper execd, its
@@ -404,14 +425,15 @@ impl Config {
                 })
             }
             super::adopt::AdoptedRole::Live => {
+                // The spawned form is no task's: nothing is adopted.
                 let live = self.live_execd.as_ref()?;
                 Some(AdoptedExecd {
                     exe: live.exe.clone(),
                     state_dir: live.state_dir.clone(),
                     args: live.args.clone(),
-                    task: live.task.clone(),
+                    task: live.task.clone()?,
                     pipe_namespace: live.pipe_namespace.clone(),
-                    sid: live.sid.clone(),
+                    sid: live.sid.clone()?,
                 })
             }
         }
@@ -493,14 +515,16 @@ impl Config {
                 return Err("[execd_task] sid must be a numeric Windows SID".to_string());
             }
             if let Some(live) = &self.live_execd {
-                if live.sid == task.sid || live.pipe_namespace == task.pipe_namespace {
+                if live.sid.as_deref() == Some(task.sid.as_str())
+                    || live.pipe_namespace == task.pipe_namespace
+                {
                     return Err(
                         "[execd_task] and [live_execd] name one principal or one pipe namespace: \
                          two execds never share either"
                             .to_string(),
                     );
                 }
-                if live.task == task.task {
+                if live.task.as_deref() == Some(task.task.as_str()) {
                     return Err("[execd_task] and [live_execd] name one scheduled task".to_string());
                 }
             }
@@ -509,17 +533,28 @@ impl Config {
             if !live.state_dir.is_absolute() {
                 return Err("[live_execd] state_dir must be an absolute path".to_string());
             }
-            if !live.task.starts_with('\\') || live.task.trim() != live.task {
-                return Err(
-                    "[live_execd] task must be the scheduled task's full path (`\\Folder\\Name`)"
-                        .to_string(),
-                );
+            match (&live.task, &live.sid) {
+                (Some(task), Some(sid)) => {
+                    if !task.starts_with('\\') || task.trim() != task {
+                        return Err("[live_execd] task must be the scheduled task's full path \
+                             (`\\Folder\\Name`)"
+                            .to_string());
+                    }
+                    if !sid.starts_with("S-1-") {
+                        return Err("[live_execd] sid must be a numeric Windows SID".to_string());
+                    }
+                }
+                // Spawned as stockctl's own child (the same-principal release).
+                (None, None) => {}
+                _ => {
+                    return Err("[live_execd] task and sid come together: both (adopted through \
+                         its task, as its own account) or neither (spawned as stockctl's own \
+                         child, the same-principal release)"
+                        .to_string());
+                }
             }
             if live.pipe_namespace.trim().is_empty() {
                 return Err("[live_execd] pipe_namespace must not be blank".to_string());
-            }
-            if !live.sid.starts_with("S-1-") {
-                return Err("[live_execd] sid must be a numeric Windows SID".to_string());
             }
         }
         if self.legacy_markers.iter().any(|m| m.trim().is_empty()) {
@@ -562,6 +597,40 @@ mod tests {
         ))
         .expect_err("the live execd's directory");
         assert!(error.contains("never share"), "{error}");
+    }
+
+    /// 정민님's same-principal release (2026-10-25): `[live_execd]` without
+    /// `task` and `sid` is the spawned form — read as written, nothing adopted —
+    /// and one of the two without the other is refused.
+    #[test]
+    fn a_live_execd_without_task_and_sid_is_spawned() {
+        use super::super::adopt::AdoptedRole;
+        let dir = std::env::temp_dir()
+            .join("stock")
+            .join("state")
+            .join("live-execd");
+        let table = format!(
+            "[live_execd]\nstate_dir = '{}'\nargs = ['--execd-role', 'live']\n\
+             pipe_namespace = 'ns-live'\n",
+            dir.display()
+        );
+        let parsed = Config::parse(&table).expect("the spawned form");
+        let live = parsed.live_execd.as_ref().expect("[live_execd]");
+        assert!(live.spawned());
+        assert_eq!(live.state_dir, dir);
+        assert_eq!(parsed.adopted(AdoptedRole::Live), None);
+        let error = Config::parse(&format!("{table}task = '\\STOCK\\STOCK Live execd'\n"))
+            .expect_err("a task without its principal");
+        assert!(error.contains("come together"), "{error}");
+        let error = Config::parse(&format!("{table}sid = 'S-1-5-21-1-2-3-4444'\n"))
+            .expect_err("a principal without its task");
+        assert!(error.contains("come together"), "{error}");
+        let adopted = Config::parse(&format!(
+            "{table}task = '\\STOCK\\STOCK Live execd'\nsid = 'S-1-5-21-1-2-3-4444'\n"
+        ))
+        .expect("the adopted form");
+        assert!(!adopted.live_execd.as_ref().unwrap().spawned());
+        assert!(adopted.adopted(AdoptedRole::Live).is_some());
     }
 
     /// Owner decision 7: `[execd_task]` is read as written and gives the
