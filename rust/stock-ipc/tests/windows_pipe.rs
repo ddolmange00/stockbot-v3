@@ -139,9 +139,15 @@ async fn a_raw_exchange_runs_before_the_first_frame_and_never_after() {
     let ask = async move {
         let mut client = client;
         let mut asked = [0_u8; 4];
-        client.exchange_raw(&[], &mut asked, deadline).await.unwrap();
+        client
+            .exchange_raw(&[], &mut asked, deadline)
+            .await
+            .unwrap();
         assert_eq!(&asked, b"ping");
-        client.exchange_raw(b"pong", &mut [], deadline).await.unwrap();
+        client
+            .exchange_raw(b"pong", &mut [], deadline)
+            .await
+            .unwrap();
         client
     };
     let (mut server, mut client) = timeout(TEST_TIMEOUT, async { tokio::join!(serve, ask) })
@@ -149,10 +155,7 @@ async fn a_raw_exchange_runs_before_the_first_frame_and_never_after() {
         .unwrap();
     let frame = Frame::new(Channel::Execution, 1, &[0x08, 0x01]).unwrap();
     client.write_frame(&frame).await.unwrap();
-    assert_eq!(
-        receive(&mut server).await,
-        vec![DecodeEvent::Frame(frame)]
-    );
+    assert_eq!(receive(&mut server).await, vec![DecodeEvent::Frame(frame)]);
     assert!(server.exchange_raw(b"x", &mut [], deadline).await.is_err());
     assert!(!server.is_open());
     // A client that never answers: the deadline ends the exchange and the connection.
