@@ -276,7 +276,8 @@ def parse_market_investor_daily(payload: Any) -> list[InvestorFlowRow]:
 
     종목 TR 과 같은 순매수 키 이름(``frgn_ntby_qty`` · ``frgn_ntby_tr_pbmn`` … — KIS open-trading-api
     ``inquire_investor_daily_by_market`` 컬럼 표)을 같은 행 계약으로 읽는다. 종가·거래량 칸은 시장 행에
-    없어 ``None``. 금액 단위는 종목 TR 처럼 실측되지 않았다 — 소비자가 미검증으로 표기한다.
+    없어 ``None``. 단위 = 금액 백만원 · 수량 **천주**(종목 TR 은 주) — 근거는 ``investor_flow.UNIT_NOTE``
+    (scripts/ops/data_jobs, 전 종목 합 대조 2026-10-25).
     """
     rows = extract_kis_rows(payload, "output")
     require_kis_row_keys(rows, ("stck_bsop_date", "frgn_ntby_qty", "orgn_ntby_qty"), "output")
