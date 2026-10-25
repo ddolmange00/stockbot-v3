@@ -5020,6 +5020,39 @@ fn a_support_scenario_is_carded_as_its_playbook_and_says_why() {
     assert_eq!(batch.plans.len(), 1, "it enters as any card of its grade");
 }
 
+/// FIX-1025 B6: the batch hands back the card each draft was judged on — the card its capital
+/// link states, score and playbook — for the runner's day records (a trigger no list preview
+/// saw); a draft with no card (S04's, no score table) hands back none.
+#[test]
+fn the_batch_hands_back_the_card_each_draft_was_judged_on() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    let candidate = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    case.raw
+        .score
+        .insert("KRX:005930".to_owned(), pull_score(at, BEST_PULL, &[]));
+    let batch = case.ok();
+    let capital = numbers(capital_links(&batch)[0]);
+    assert_eq!(batch.cards.len(), 1, "{:?}", batch.cards);
+    let (id, card) = &batch.cards[0];
+    assert_eq!(id, &candidate);
+    assert_eq!(card.playbook.code(), "PB_PULL");
+    assert_eq!(
+        card.score_ppm.map(i128::from),
+        Some(capital["score_ppm"].0),
+        "the card the capital link states"
+    );
+
+    let mut plain = Case::new(at);
+    plain.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let batch = plain.ok();
+    assert_eq!(batch.plans.len(), 1);
+    assert!(batch.cards.is_empty(), "{:?}", batch.cards);
+}
+
 /// SB-64 record rows (weight 0): the capital link states every one — a supplied reading at its
 /// scale (`margin_balance_change_pct` 1.25 % at scale 4 = 12,500), a stated cause with its
 /// number, and the layer's own cause for one whose input it was not handed — and the score is
