@@ -28,7 +28,8 @@ describe('생산자 골든의 기준가·거리·평가 손익', () => {
     // 이 골든의 배포 설정은 종목 지도뿐이라 수수료 표가 없다 — 수수료가 드는 칸만 비고, 행 사유는 없다.
     expect(lot?.unrealized_net).toBeNull();
     expect(lot?.blank_reason).toBeNull();
-    expect(kr.valuation?.market_value).toBe('30600');
+    // 계좌 보유 합계는 증권사 잔고 응답의 보유 행 × 기준가 — 이 골든엔 증권사 응답이 없어 값 없음 + 사유(로트 원장 합으로 메우지 않음).
+    expect(kr.valuation?.market_value).toBeNull();
     expect(kr.valuation?.status).toBe('MISSING');
     expect(kr.valuation?.nav_mark).toBeNull();
     expect(kr.valuation?.blank_reason).toMatch(/증권사 총평가금액/);

@@ -1152,6 +1152,19 @@ fn broker_cash(
     currency: &str,
     now_ns: i64,
 ) -> (Value, Value, Option<SourceFile>) {
+    let (cash, why, file, _) = broker_cash_balance(config, lane, account, currency, now_ns);
+    (cash, why, file)
+}
+
+/// [`broker_cash`] and the balance answer it came with (`broker_cash.balance` of the account's
+/// entry, as execd wrote it: the holdings, their instant and TR), when the entry has one.
+fn broker_cash_balance(
+    config: &crate::surface_http::runtime::RuntimeConfig,
+    lane: &str,
+    account: &str,
+    currency: &str,
+    now_ns: i64,
+) -> (Value, Value, Option<SourceFile>, Option<Value>) {
     let (rel, schema, name) = match lane {
         "PAPER" => (
             Path::new(crate::shadow_config::PAPER_STATUS_FILE).to_path_buf(),
@@ -1173,6 +1186,7 @@ fn broker_cash(
                     "갈래 밖",
                 ),
                 None,
+                None,
             );
         }
     };
@@ -1184,6 +1198,7 @@ fn broker_cash(
                 "stock-surface serve --runtime-state",
                 "없음",
             ),
+            None,
             None,
         );
     };
@@ -1219,8 +1234,13 @@ fn broker_cash(
                 currency,
                 now_ns,
             );
+            let balance = entry
+                .and_then(|e| e.get("broker_cash"))
+                .and_then(|c| c.get("balance"))
+                .filter(|b| b.is_object())
+                .cloned();
             let why = why.map_or(Value::Null, |w| blank::unjudgeable(w, name, "현금 없음"));
-            (cash, why, Some(file(SourceStatus::Ok, None)))
+            (cash, why, Some(file(SourceStatus::Ok, None)), balance)
         }
         StatusFile::Missing => {
             let why = "집행 상태 파일 없음 — 집행 미기동".to_string();
@@ -1228,12 +1248,14 @@ fn broker_cash(
                 Value::Null,
                 blank::unjudgeable(why.clone(), name, "파일 없음"),
                 Some(file(SourceStatus::Missing, Some(why))),
+                None,
             )
         }
         StatusFile::Unreadable(why) => (
             Value::Null,
             blank::error("집행 상태 파일을 읽지 못함", name, &why, None),
             Some(file(SourceStatus::Unreadable, Some(why))),
+            None,
         ),
     }
 }
@@ -1497,7 +1519,7 @@ fn broker_nav(
     currency: &str,
     now_ns: i64,
 ) -> Result<AccountNav, Refusal> {
-    let (cell, why, _) = broker_cash(config, lane, account, currency, now_ns);
+    let (cell, why, _, balance) = broker_cash_balance(config, lane, account, currency, now_ns);
     let text = |reason: &Value| {
         reason["text"]
             .as_str()
@@ -1543,6 +1565,7 @@ fn broker_nav(
         age_ns,
         stale: stale_why.is_some(),
         stale_why,
+        balance,
     })
 }
 
@@ -2002,6 +2025,10 @@ pub(crate) struct AccountNav {
     pub(crate) stale: bool,
     /// Why, in execd's words.
     pub(crate) stale_why: Option<String>,
+    /// The balance answer the total came with (`broker_cash.balance`: `holdings[]` as
+    /// `crate::execution::BrokerHoldingFacts`, `as_of_ns`, `source_tr`), when execd wrote one —
+    /// the desk's account valuation reads the holdings from it (`runtime::display`).
+    pub(crate) balance: Option<Value>,
 }
 
 /// [`sizing::NAV_STALE`] of `nav`: why execd's use rule does not pass.
@@ -3699,6 +3726,7 @@ mod tests {
             age_ns: Some(1_000_000_000),
             stale: false,
             stale_why: None,
+            balance: None,
         }
     }
 

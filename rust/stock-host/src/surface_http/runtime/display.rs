@@ -14,7 +14,7 @@
 //! | distance | the scenario's entry / stop / target (the candidate row's `scenario`) − the mark, and that in bp of the mark floored (`LEVEL_MINUS_MARK_BP_OF_MARK`, the runner's basis) |
 //! | lot | the runner's own lot figures (`composition::valuation::lot_figures`): the lot journal's shares, exact cost and entry fee still on them (`execution_lot_events` replayed by [`crate::execution::books`] — the fill cost; exec's broker restatement of a lot's shares and cost (FIX-1025 A4, `execution_restatements` `LOT_BOOK`) replays into it once `books` reads that table; `cost_basis_source` = the runner's lot journal: the broker states holdings per symbol, not per lot), `qty × mark`, the fee the account's schedule charges a hypothetical full close at the mark; the R multiple of the net figure against the lot's frozen 1R (`position_state`). Value and gross need only the lot and the mark: with no fee schedule (the deployment file does not read) they stand, and only the fee-dependent cells (close fee, net, its bp, R) say the schedule is missing |
 //! | 52-week range | the last [`WEEK52_SESSIONS`] completed daily bars the lake holds (the desk's month index), the mark's place in it |
-//! | account | NAV = the broker's 총평가금액 (execd's balance answer, `BROKER_TOTAL_EVAL` — the order preview's own reader); the lots' sums beside it (Σ value, Σ unrealized, Σ close fees) only when every open lot has a mark; `book_at_cost` = the ledger's cash + reserved + deployed + entry fees |
+//! | account | NAV = the broker's 총평가금액 (execd's balance answer, `BROKER_TOTAL_EVAL` — the order preview's own reader); the holdings beside it are the broker's holding rows of that same answer (`BROKER_HOLDINGS_AT_MARK`, AGENTS §2): Σ `qty × mark` (the mark above; a stale or missing one gives way to the broker's own 현재가 of the answer when the answer is newer — `BROKER_BALANCE`, dated), Σ unrealized against the broker's 매입금액 (fees out: the entry fees already left the cash — so the account's net is gross − close fees, while a lot's net also subtracts the entry fee still on its shares), Σ the hypothetical full close's fee; only when every row has a price. `book_at_cost` = the ledger's cash + reserved + deployed + entry fees |
 //!
 //! Every ratio is basis points floored toward negative infinity; every amount is exact at the
 //! widest scale its inputs carry, as a decimal string. Nothing is a judgement: no score, no grade.
@@ -31,8 +31,9 @@ use std::sync::Arc;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 use stock_domain::market::MarketId;
-use stock_domain::numeric::{Money, Price};
+use stock_domain::numeric::{Money, Price, Qty};
 use stock_execution::FeeSchedule;
+use stock_position::Side;
 use stock_stream::live::store::LiveReader;
 
 use super::read::{self, Heartbeat, InstrumentMap};
@@ -66,6 +67,10 @@ pub const MARK_SOURCES: [&str; 3] = [LIVE_QUOTE, KIS_SWEEP, D1_CLOSE];
 pub const DISTANCE_BASIS: &str = "LEVEL_MINUS_MARK_BP_OF_MARK";
 /// What an account's NAV is.
 pub const NAV_BASIS: &str = "BROKER_TOTAL_EVAL";
+/// What an account's holdings figures are: the broker's holding rows at the marks.
+pub const HOLDINGS_BASIS: &str = "BROKER_HOLDINGS_AT_MARK";
+/// A holding marked by the broker's own 현재가 of its balance answer.
+pub const BROKER_BALANCE: &str = "BROKER_BALANCE";
 
 fn seconds(ns: i64) -> f64 {
     ((ns as f64) / 1e8).round() / 10.0
@@ -76,6 +81,7 @@ fn source_word(source: &str) -> &'static str {
         LIVE_QUOTE => "수집기 실시간 시세",
         KIS_SWEEP => "KIS 지도 시세 스윕",
         D1_CLOSE => "직전 완료 일봉 종가",
+        BROKER_BALANCE => "증권사 잔고 응답의 현재가",
         _ => "목록 밖 원천",
     }
 }
@@ -127,8 +133,178 @@ struct LotInputs {
     initial_risk_1r: Option<Money>,
 }
 
-/// An account's open lots, its ledger's `book_at_cost` `(raw, scale)` and its currency.
-type AccountLots = (Vec<LotInputs>, (i128, u8), String);
+/// An account's ledger `book_at_cost` `(raw, scale)` and its currency.
+type AccountBook = ((i128, u8), String);
+
+/// What an account's broker holdings are worth at the marks ([`holdings_figures`]).
+#[derive(Debug)]
+struct Holdings {
+    scale: u8,
+    /// Σ `qty × mark`, or why not (a row with no price at all).
+    value: Result<i128, String>,
+    /// Σ (`qty × mark` − the broker's 매입금액).
+    gross: Result<i128, String>,
+    /// Σ the hypothetical full close's fee at the mark, or why not.
+    fees: Result<i128, String>,
+    /// Rows holding shares.
+    rows: usize,
+    /// Rows marked within the quote tolerance.
+    live: usize,
+    /// Rows marked by a stale mark or the broker's own price of the answer.
+    stale: usize,
+    /// The stale rows, in words.
+    stale_whys: Vec<String>,
+}
+
+/// One broker holding's mark: the book's (live quote, sweep, daily close) when fresh; when it is
+/// stale or missing, the broker's own 현재가 of the balance answer if that answer is newer — a
+/// real, dated price (the answer's instant), said to be the broker's.
+fn holding_mark(
+    found: Result<Mark, String>,
+    broker: Option<Price>,
+    answer_ns: Option<i64>,
+) -> Result<Mark, String> {
+    let theirs = |why: String| {
+        let (price, at) = (broker?, answer_ns?);
+        Some(Mark {
+            price,
+            source: BROKER_BALANCE,
+            as_of_ns: at,
+            stale: true,
+            why: Some(format!(
+                "증권사 잔고 응답의 현재가({}) — {why}",
+                kst_text_or_raw(at.div_euclid(1_000))
+            )),
+        })
+    };
+    match found {
+        Ok(mark) if !mark.stale => Ok(mark),
+        Ok(mark) => {
+            if answer_ns.is_some_and(|at| at > mark.as_of_ns)
+                && let Some(newer) = theirs(mark.why.clone().unwrap_or_default())
+            {
+                return Ok(newer);
+            }
+            Ok(mark)
+        }
+        Err(why) => theirs(why.clone()).ok_or(why),
+    }
+}
+
+/// The broker holdings of `balance` (`broker_cash.balance` — `holdings[]` as
+/// [`crate::execution::BrokerHoldingFacts`], `as_of_ns`) at the marks `mark_of` gives (by the
+/// row's instrument when execd resolved it, else its symbol), at `money_scale`: value, gross
+/// (against the broker's 매입금액 — fees out: the entry fees left the cash already), and the
+/// hypothetical full close's fee under `fees` — the lot kernel's fee step
+/// (`FeeSchedule::fill_fee`, then [`crate::execution::fee_at_scale`]).
+fn holdings_figures(
+    balance: &Value,
+    mark_of: &dyn Fn(&crate::execution::BrokerHoldingFacts) -> Result<Mark, String>,
+    fees: &Result<FeeSchedule, String>,
+    money_scale: u8,
+) -> Result<Holdings, String> {
+    let rows: Vec<crate::execution::BrokerHoldingFacts> = match balance.get("holdings") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(rows) => serde_json::from_value(rows.clone())
+            .map_err(|error| format!("증권사 잔고 응답의 보유 행을 읽지 못함 — {error}"))?,
+    };
+    let answer_ns = balance.get("as_of_ns").and_then(Value::as_i64);
+    struct Row {
+        price: Price,
+        qty: Qty,
+        purchase: Result<(i128, u8), String>,
+        stale: Option<String>,
+    }
+    let mut marked = Vec::new();
+    let mut unmarked = Vec::new();
+    for row in &rows {
+        let Some(qty) = row.qty.filter(|q| *q > 0) else {
+            continue;
+        };
+        let qty = i64::try_from(qty)
+            .ok()
+            .and_then(|q| Qty::new(q, 0).ok())
+            .ok_or_else(|| format!("{} 보유수량 {qty} 가 수량 범위 밖", row.symbol))?;
+        let broker = row
+            .price
+            .as_deref()
+            .and_then(parse_decimal)
+            .and_then(|(raw, scale)| Price::new(i64::try_from(raw).ok()?, scale).ok())
+            .filter(|p| p.raw() > 0);
+        let purchase = row
+            .purchase_amount
+            .as_deref()
+            .and_then(parse_decimal)
+            .ok_or_else(|| format!("증권사 잔고 응답이 {} 의 매입금액을 적지 않음", row.symbol));
+        match holding_mark(mark_of(row), broker, answer_ns) {
+            Ok(mark) => marked.push(Row {
+                price: mark.price,
+                qty,
+                purchase,
+                stale: mark.stale.then(|| {
+                    format!("{} — {}", row.symbol, mark.why.clone().unwrap_or_default())
+                }),
+            }),
+            Err(why) => unmarked.push(format!("{} — {why}", row.symbol)),
+        }
+    }
+    let scale = marked
+        .iter()
+        .flat_map(|r| [r.price.scale(), r.purchase.as_ref().map_or(0, |p| p.1)])
+        .chain([money_scale])
+        .max()
+        .unwrap_or(money_scale);
+    let overflow = || "금액 계산이 정수 범위를 넘음".to_string();
+    let none_marked = (!unmarked.is_empty()).then(|| {
+        format!(
+            "기준가 없는 보유 {}개 — 보유 합계를 싣지 않음: {}",
+            unmarked.len(),
+            unmarked.join("; ")
+        )
+    });
+    let value_of = |r: &Row| -> Result<i128, String> {
+        widen(i128::from(r.price.raw()), r.price.scale(), scale)
+            .and_then(|p| p.checked_mul(i128::from(r.qty.raw())))
+            .ok_or_else(overflow)
+    };
+    let sum = |pick: &dyn Fn(&Row) -> Result<i128, String>| -> Result<i128, String> {
+        if let Some(why) = &none_marked {
+            return Err(why.clone());
+        }
+        marked.iter().try_fold(0_i128, |acc, r| {
+            acc.checked_add(pick(r)?).ok_or_else(overflow)
+        })
+    };
+    let value = sum(&value_of);
+    let gross = sum(&|r| {
+        let (raw, at) = r.purchase.clone()?;
+        value_of(r)?
+            .checked_sub(widen(raw, at, scale).ok_or_else(overflow)?)
+            .ok_or_else(overflow)
+    });
+    let fees = match fees {
+        Err(why) => Err(format!("청산 수수료 — {why}")),
+        Ok(schedule) => sum(&|r| {
+            let fee = schedule
+                .fill_fee(Side::Sell, r.price, r.qty)
+                .map_err(|_| missing_text("FEE_REFUSED"))?;
+            let fee = crate::execution::fee_at_scale(fee, money_scale)
+                .map_err(|_| missing_text("ARITHMETIC"))?;
+            widen(i128::from(fee.raw()), fee.scale(), scale).ok_or_else(overflow)
+        }),
+    };
+    let stale_whys: Vec<String> = marked.iter().filter_map(|r| r.stale.clone()).collect();
+    Ok(Holdings {
+        scale,
+        value,
+        gross,
+        fees,
+        rows: marked.len() + unmarked.len(),
+        live: marked.len() - stale_whys.len(),
+        stale: stale_whys.len(),
+        stale_whys,
+    })
+}
 
 /// One lot at its mark: value and gross from the lot and the mark alone; the close fee and the
 /// net figure from the fee schedule, or why not.
@@ -523,10 +699,9 @@ impl<'a> Book<'a> {
         }))
     }
 
-    /// Every open lot of `account_id` in the lot journal (the runner's `open_lot_journal`: each
-    /// instrument the account sent an intent for, its ledgers' lots holding shares), with what
-    /// their figures need; the ledger's `book_at_cost` and the account's currency.
-    fn account_lots(&self, account_id: &str) -> Result<AccountLots, String> {
+    /// The ledger's `book_at_cost` `(raw, scale)` of `account_id` (cash + reserved + deployed +
+    /// the entry fees still on open lots, `execution_accounts`), its money scale and currency.
+    fn account_book(&self, account_id: &str) -> Result<AccountBook, String> {
         for conn in self.runtimes().iter().flatten() {
             let row: Option<(String, i64, i64, i64, i64, i64)> = conn
                 .query_row(
@@ -543,59 +718,7 @@ impl<'a> Book<'a> {
             let scale = u8::try_from(scale)
                 .map_err(|_| format!("계좌 {account_id} 의 금액 자릿수 {scale} 가 범위 밖"))?;
             let book = i128::from(cash) + i128::from(reserved) + i128::from(deployed) + i128::from(fee_basis);
-            let instruments: Vec<String> = conn
-                .prepare(
-                    "SELECT DISTINCT instrument_id FROM execution_intents WHERE account_id = ?1 \
-                     ORDER BY instrument_id",
-                )
-                .and_then(|mut stmt| {
-                    stmt.query_map([account_id], |r| r.get::<_, String>(0))?
-                        .collect::<rusqlite::Result<Vec<_>>>()
-                })
-                .map_err(|error| format!("러너 집행 의도 기록을 읽지 못함 — {error}"))?;
-            let fees = self.fees(account_id);
-            let mut lots = Vec::new();
-            for instrument in instruments {
-                let instrument_id = stock_domain::instrument::InstrumentId::new(instrument.as_str())
-                    .map_err(|error| format!("종목 id {instrument:?} 가 형식에 맞지 않음 — {error}"))?;
-                let books = crate::execution::books(conn, account_id, &instrument_id).map_err(|error| {
-                    format!("로트 원장(체결 배분 기록)을 다시 세우지 못함 — {error}")
-                })?;
-                let mut held: Vec<_> = books
-                    .values()
-                    .flat_map(|ledger| ledger.lots().iter())
-                    .filter(|lot| lot.qty().raw() > 0)
-                    .collect();
-                held.sort_by(|a, b| a.lot_id().cmp(b.lot_id()));
-                for lot in held {
-                    let position_id = format!("{account_id}:{}", lot.lot_id().as_str());
-                    let initial_risk_1r = read::position_by_id(conn, &position_id)
-                        .ok()
-                        .flatten()
-                        .and_then(Result::ok)
-                        .map(|p| p.state.initial_risk_1r())
-                        .filter(|r| r.raw() > 0);
-                    lots.push(LotInputs {
-                        lot: OpenLot {
-                            position_id,
-                            lot_id: lot.lot_id().clone(),
-                            instrument_id: instrument_id.clone(),
-                            qty: lot.qty(),
-                            avg_cost: lot.avg_cost(),
-                            cost_basis: lot.cost_basis(),
-                            entry_fee_basis: lot.entry_fee_basis(),
-                            pin: lot.management_owner().clone(),
-                            position_revision: 0,
-                            opened_at_ns: 0,
-                            opened_by_fill_ids: lot.opened_by_fill_ids().to_vec(),
-                        },
-                        fees: fees.clone(),
-                        money_scale: scale,
-                        initial_risk_1r,
-                    });
-                }
-            }
-            return Ok((lots, (book, scale), currency));
+            return Ok(((book, scale), currency));
         }
         Err(if self.runtimes().iter().all(Option::is_none) {
             "러너 기록(runtime.sqlite)을 열지 못함 — 계좌 장부 없음".to_string()
@@ -603,6 +726,7 @@ impl<'a> Book<'a> {
             format!("러너 계좌 장부에 계좌 {account_id} 없음")
         })
     }
+
 }
 
 /// The display cells over one [`Book`].
@@ -845,71 +969,26 @@ impl<'a> Display<'a> {
 
     /// `valuation{nav_mark, nav_basis, nav_as_of, nav_after_close_fees, market_value,
     /// unrealized_gross, unrealized_net, close_fees, unrealized_net_bp_of_book, book_at_cost,
-    /// lots, lots_marked, lots_stale_mark, lots_without_mark, published_at, status,
-    /// blank_reason}` of an account (module doc).
+    /// holdings_basis, holdings_as_of, holdings, holdings_marked_live, holdings_marked_stale,
+    /// published_at, status, blank_reason}` of an account (module doc, "account"); a blank cell
+    /// carries its own `<cell>_blank_reason`, the row's sentence joins them.
     pub fn account(&self, account_id: &str) -> Value {
         let mut reasons: Vec<String> = Vec::new();
-        let (lots, book, currency) = match self.book.account_lots(account_id) {
+        let (book, currency) = match self.book.account_book(account_id) {
             Ok(found) => found,
             Err(why) => {
                 return json!({
                     "nav_mark": null, "nav_basis": null, "nav_as_of": null,
                     "nav_after_close_fees": null, "market_value": null,
                     "unrealized_gross": null, "unrealized_net": null, "close_fees": null,
-                    "unrealized_net_bp_of_book": null, "book_at_cost": null, "lots": null,
-                    "lots_marked": null, "lots_stale_mark": null, "lots_without_mark": null,
+                    "unrealized_net_bp_of_book": null, "book_at_cost": null,
+                    "holdings_basis": null, "holdings_as_of": null, "holdings": null,
+                    "holdings_marked_live": null, "holdings_marked_stale": null,
                     "published_at": null, "status": "MISSING", "blank_reason": why,
                 });
             }
         };
-        let figures: Vec<Result<Valued, String>> =
-            lots.iter().map(|inputs| self.figures(inputs)).collect();
-        let marked: Vec<&Valued> = figures.iter().filter_map(|f| f.as_ref().ok()).collect();
-        let unmarked = figures.len() - marked.len();
-        let stale = marked.iter().filter(|f| f.mark.stale).count();
-        let scale = marked
-            .iter()
-            .map(|f| f.scale)
-            .chain([book.1])
-            .max()
-            .unwrap_or(book.1);
-        let sum = |pick: &dyn Fn(&Valued) -> Option<i128>| -> Option<i128> {
-            if unmarked > 0 {
-                return None;
-            }
-            marked.iter().try_fold(0_i128, |acc, f| {
-                acc.checked_add(widen(pick(f)?, f.scale, scale)?)
-            })
-        };
-        let value = sum(&|f| Some(f.value));
-        let gross = sum(&|f| Some(f.gross));
-        let net = sum(&|f| f.fee.as_ref().ok().map(|(_, n)| *n));
-        let fees = sum(&|f| f.fee.as_ref().ok().map(|(c, _)| *c));
-        let book_at_cost = widen(book.0, book.1, scale);
-        let mut sum_why: Option<String> = None;
-        if unmarked > 0 {
-            let whys: Vec<String> = figures
-                .iter()
-                .filter_map(|f| f.as_ref().err().cloned())
-                .collect();
-            let why = format!(
-                "기준가 없는 로트 {unmarked}개 — 로트 합계(평가액 · 손익 · 청산 수수료)를 싣지 않음: {}",
-                whys.join("; ")
-            );
-            reasons.push(why.clone());
-            sum_why = Some(why);
-        }
-        let fee_why: Option<String> = marked
-            .iter()
-            .find_map(|f| f.fee.as_ref().err())
-            .map(|why| format!("청산 수수료 — {why}"))
-            .or_else(|| sum_why.clone());
-        if let (Some(why), None) = (&fee_why, &sum_why) {
-            reasons.push(why.clone());
-        }
-        if stale > 0 {
-            reasons.push(format!("허용 시간을 넘은 기준가로 평가한 로트 {stale}개"));
-        }
+        let market = if currency == "USD" { "US" } else { "KR" };
         let shadow = self.book.shadow.as_ref().ok().map(Arc::as_ref);
         let nav = crate::surface_http::analysis::order_preview::account_nav(
             self.book.config,
@@ -938,40 +1017,102 @@ impl<'a> Display<'a> {
                 (None, None, false)
             }
         };
-        let after_fees = (|| {
-            let (n, ns) = parse_decimal(nav_mark.as_deref()?)?;
+        // The holdings of the same balance answer the NAV came with (AGENTS §2: the broker's).
+        let balance = nav.as_ref().ok().and_then(|nav| nav.balance.as_ref());
+        let fees = self.book.fees(account_id);
+        let mark_of = |row: &crate::execution::BrokerHoldingFacts| match &row.instrument_id {
+            Some(instrument) => self.book.mark_of(instrument),
+            None => self.book.mark_of_symbol(market, &row.symbol),
+        };
+        let held: Result<Holdings, String> = match (balance, &nav_why) {
+            (Some(balance), _) => holdings_figures(balance, &mark_of, &fees, book.1),
+            (None, Some(why)) => Err(format!("증권사 보유 없음 — {why}")),
+            (None, None) => Err(
+                "증권사 잔고 응답에 보유 칸이 없음 — 총평가금액만 실은 답(보유 행을 싣기 전 집행기 빌드)"
+                    .into(),
+            ),
+        };
+        let holdings_as_of = balance
+            .and_then(|b| b.get("as_of_ns"))
+            .and_then(Value::as_i64)
+            .and_then(at_ns);
+        let scale = held.as_ref().map_or(book.1, |h| h.scale);
+        let pick = |f: fn(&Holdings) -> &Result<i128, String>| -> Result<i128, String> {
+            held.as_ref().map_err(Clone::clone).and_then(|h| f(h).clone())
+        };
+        let value = pick(|h| &h.value);
+        let gross = pick(|h| &h.gross);
+        let fees_sum = pick(|h| &h.fees);
+        let net = gross
+            .clone()
+            .and_then(|g| g.checked_sub(fees_sum.clone()?).ok_or_else(|| "금액 계산이 정수 범위를 넘음".into()));
+        let book_at_cost = widen(book.0, book.1, scale);
+        for why in [&value, &fees_sum].into_iter().filter_map(|r| r.as_ref().err()) {
+            if !reasons.contains(why) {
+                reasons.push(why.clone());
+            }
+        }
+        if let Ok(h) = &held
+            && h.stale > 0
+        {
+            reasons.push(format!(
+                "허용 시간을 넘은 기준가로 평가한 보유 {}개: {}",
+                h.stale,
+                h.stale_whys.join("; ")
+            ));
+        }
+        let after_fees: Result<String, String> = (|| {
+            let nav_text = nav_mark.as_deref().ok_or_else(|| nav_why.clone().unwrap_or_default())?;
+            let (n, ns) = parse_decimal(nav_text).ok_or_else(|| "총평가금액을 숫자로 읽지 못함".to_string())?;
+            let fees = fees_sum.clone()?;
             let s = ns.max(scale);
-            Some(decimal(widen(n, ns, s)?.checked_sub(widen(fees?, scale, s)?)?, s))
+            widen(n, ns, s)
+                .zip(widen(fees, scale, s))
+                .and_then(|(n, f)| n.checked_sub(f))
+                .map(|v| decimal(v, s))
+                .ok_or_else(|| "금액 계산이 정수 범위를 넘음".to_string())
         })();
-        let text = |v: Option<i128>| v.map(|v| decimal(v, scale));
+        let text = |v: &Result<i128, String>| v.as_ref().ok().map(|v| decimal(*v, scale));
         let mut out = json!({
             "nav_mark": nav_mark,
             "nav_basis": nav_mark.as_ref().map(|_| NAV_BASIS),
             "nav_as_of": nav_as_of,
-            "nav_after_close_fees": after_fees,
-            "market_value": text(value),
-            "unrealized_gross": text(gross),
-            "unrealized_net": text(net),
-            "close_fees": text(fees),
-            "unrealized_net_bp_of_book": net.and_then(|n| bp(n, book_at_cost?)),
-            "book_at_cost": text(book_at_cost),
-            "lots": figures.len(),
-            "lots_marked": marked.len(),
-            "lots_stale_mark": stale,
-            "lots_without_mark": unmarked,
+            "nav_after_close_fees": after_fees.as_ref().ok(),
+            "market_value": text(&value),
+            "unrealized_gross": text(&gross),
+            "unrealized_net": text(&net),
+            "close_fees": text(&fees_sum),
+            "unrealized_net_bp_of_book": net.as_ref().ok().and_then(|n| bp(*n, book_at_cost?)),
+            "book_at_cost": book_at_cost.map(|b| decimal(b, scale)),
+            "holdings_basis": held.is_ok().then_some(HOLDINGS_BASIS),
+            "holdings_as_of": holdings_as_of,
+            "holdings": held.as_ref().ok().map(|h| h.rows),
+            "holdings_marked_live": held.as_ref().ok().map(|h| h.live),
+            "holdings_marked_stale": held.as_ref().ok().map(|h| h.stale),
             "published_at": nav_as_of,
-            "status": if nav_mark.is_none() { "MISSING" } else if nav_stale || stale > 0 || unmarked > 0 { "STALE" } else { "LIVE" },
+            "status": if nav_mark.is_none() { "MISSING" } else if nav_stale || value.is_err() || held.as_ref().is_ok_and(|h| h.stale > 0) { "STALE" } else { "LIVE" },
             "blank_reason": join(&reasons),
         });
-        // Each blank cell says its own input (the row's sentence joins them for the NAV line).
-        let cell = |why: &Option<String>| why.clone().map(|w| blank::not_ready(w, None, None, ""));
+        let cell = |why: Option<&String>| why.map(|w| blank::not_ready(w.clone(), None, None, ""));
+        let held_why = held.as_ref().err();
         blank::reason_nulls(&mut out, |field: &str| {
             let why = match field {
-                "nav_mark" | "nav_basis" | "nav_as_of" | "published_at" => cell(&nav_why),
-                "market_value" | "unrealized_gross" => cell(&sum_why),
-                "unrealized_net" | "close_fees" => cell(&fee_why),
-                "nav_after_close_fees" => cell(&nav_why).or_else(|| cell(&fee_why)),
-                "unrealized_net_bp_of_book" => cell(&fee_why),
+                "nav_mark" | "nav_basis" | "nav_as_of" | "published_at" => cell(nav_why.as_ref()),
+                "market_value" => cell(value.as_ref().err()),
+                "unrealized_gross" => cell(gross.as_ref().err()),
+                "close_fees" => cell(fees_sum.as_ref().err()),
+                "unrealized_net" | "unrealized_net_bp_of_book" => cell(net.as_ref().err()),
+                "nav_after_close_fees" => cell(after_fees.as_ref().err()),
+                "holdings_basis" | "holdings" | "holdings_marked_live" | "holdings_marked_stale" => {
+                    cell(held_why)
+                }
+                "holdings_as_of" => cell(held_why).or_else(|| {
+                    Some(blank::unjudgeable(
+                        "증권사 잔고 응답에 응답 시각이 없음",
+                        "paper_venue_status.json broker_cash.balance",
+                        "값 없음",
+                    ))
+                }),
                 "book_at_cost" => Some(blank::unjudgeable(
                     "계좌 장부 금액을 한 자릿수로 맞추다 범위를 넘음",
                     "execution_accounts",
@@ -1279,4 +1420,75 @@ pub fn combined(read: &RuntimeRead, fx: &Value, display: Display<'_>) -> Value {
         "note": "표시용 환산 — 국장·미장 자본은 독립이고 환율은 어떤 사이징에도 쓰지 않음",
         "blank_reason": join(&reasons),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mark(price: i64, stale: bool, at: i64) -> Mark {
+        Mark {
+            price: Price::new(price, 0).unwrap(),
+            source: LIVE_QUOTE,
+            as_of_ns: at,
+            stale,
+            why: stale.then(|| "낡은 시세".to_string()),
+        }
+    }
+
+    fn balance(rows: Value) -> Value {
+        json!({"as_of_ns": 2_000, "source_tr": "VTTC8434R", "holdings": rows})
+    }
+
+    /// The broker's rows at the marks: Σ qty × mark, gross against the broker's 매입금액, the
+    /// close fee from the schedule; a row with no live mark takes the broker's own newer price.
+    #[test]
+    fn holdings_are_the_brokers_rows_at_the_marks() {
+        let rows = json!([
+            {"symbol": "005930", "instrument_id": "KR:005930", "qty": 30, "price": "1010",
+             "purchase_amount": "30000"},
+            {"symbol": "000660", "qty": 10, "price": "2000", "purchase_amount": "21000"},
+            {"symbol": "035720", "qty": 0, "price": "500", "purchase_amount": "0"},
+        ]);
+        let marks = |row: &crate::execution::BrokerHoldingFacts| match row.symbol.as_str() {
+            "005930" => Ok(mark(1_020, false, 3_000)),
+            _ => Err("수집기 실시간 시세에 이 종목 행 없음".to_string()),
+        };
+        let fees = stock_data::cost::KrCostModel::default_2026()
+            .map(FeeSchedule::Kr)
+            .map_err(|e| e.to_string());
+        let h = holdings_figures(&balance(rows.clone()), &marks, &fees, 0).unwrap();
+        assert_eq!((h.rows, h.live, h.stale), (2, 1, 1));
+        // 30 × 1 020 + 10 × 2 000 (the broker's own price of the answer).
+        assert_eq!(h.value, Ok(50_600));
+        assert_eq!(h.gross, Ok(50_600 - 51_000));
+        assert!(h.fees.as_ref().is_ok_and(|f| *f > 0), "{:?}", h.fees);
+        assert!(h.stale_whys[0].contains("증권사 잔고 응답의 현재가"), "{:?}", h.stale_whys);
+        // No fee schedule: value and gross stand, the fee says why.
+        let none = Err("배포 설정 거부".to_string());
+        let h = holdings_figures(&balance(rows), &marks, &none, 0).unwrap();
+        assert_eq!(h.value, Ok(50_600));
+        assert!(h.fees.unwrap_err().starts_with("청산 수수료 — "));
+    }
+
+    /// A row with no price anywhere blanks the sums with which row and why — never a partial sum.
+    #[test]
+    fn a_row_without_any_price_blanks_the_sums() {
+        let rows = json!([{"symbol": "000660", "qty": 10, "purchase_amount": "21000"}]);
+        let marks = |_: &crate::execution::BrokerHoldingFacts| Err("기준가 없음".to_string());
+        let h = holdings_figures(&balance(rows), &marks, &Err("x".into()), 0).unwrap();
+        let why = h.value.unwrap_err();
+        assert!(why.contains("000660 — 기준가 없음"), "{why}");
+        assert!(h.gross.is_err());
+    }
+
+    /// A fresh mark wins; a stale one gives way only to a newer broker answer.
+    #[test]
+    fn a_stale_mark_gives_way_to_a_newer_broker_price_only() {
+        let broker = Some(Price::new(990, 0).unwrap());
+        assert_eq!(holding_mark(Ok(mark(1_000, false, 1)), broker, Some(9)).unwrap().source, LIVE_QUOTE);
+        assert_eq!(holding_mark(Ok(mark(1_000, true, 1)), broker, Some(9)).unwrap().source, BROKER_BALANCE);
+        assert_eq!(holding_mark(Ok(mark(1_000, true, 10)), broker, Some(9)).unwrap().source, LIVE_QUOTE);
+        assert!(holding_mark(Err("없음".into()), None, Some(9)).is_err());
+    }
 }

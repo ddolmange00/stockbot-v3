@@ -864,8 +864,16 @@ fn golden_runner_models_for_both_markets() {
     // The account's NAV is the broker's (no execd status file in this fixture: said so).
     assert!(kr.data["valuation"]["nav_mark"].is_null());
     assert!(kr.data["valuation"]["blank_reason"].is_string());
-    assert_eq!(kr.data["valuation"]["lots"], 1);
-    assert_eq!(kr.data["valuation"]["market_value"], "30600");
+    // The account's holdings are the broker's rows of that same balance answer (AGENTS §2): with no
+    // broker answer they are blank with the broker's reason, never the runner journal's sum.
+    let account = &kr.data["valuation"];
+    assert!(account["market_value"].is_null(), "{account}");
+    assert!(
+        account["market_value_blank_reason"]["text"]
+            .as_str()
+            .is_some_and(|why| why.starts_with("증권사 보유 없음 — ")),
+        "{account}"
+    );
     let health = runtime::system(&read);
     assert_eq!(health.data["heartbeats"][0]["execution_mode"], "SHADOW");
     assert_eq!(health.data["heartbeats"][0]["status"], "LIVE");

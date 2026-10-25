@@ -1286,6 +1286,7 @@ mod tests {
                 age_ns: None,
                 stale: false,
                 stale_why: None,
+                balance: None,
             },
             currency: "KRW",
         }))

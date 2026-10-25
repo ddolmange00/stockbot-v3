@@ -165,14 +165,43 @@
       "status": "READY"
     },
     "valuation": {
-      "blank_reason": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음",
+      "blank_reason": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음; 증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음",
       "book_at_cost": "15000.00",
-      "close_fees": "0.00",
-      "lots": 0,
-      "lots_marked": 0,
-      "lots_stale_mark": 0,
-      "lots_without_mark": 0,
-      "market_value": "0.00",
+      "close_fees": null,
+      "close_fees_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "holdings": null,
+      "holdings_as_of": null,
+      "holdings_as_of_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "holdings_basis": null,
+      "holdings_basis_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "holdings_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "holdings_marked_live": null,
+      "holdings_marked_live_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "holdings_marked_stale": null,
+      "holdings_marked_stale_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "market_value": null,
+      "market_value_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
       "nav_after_close_fees": null,
       "nav_after_close_fees_blank_reason": {
         "code": "NOT_READY",
@@ -199,9 +228,21 @@
         "text": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
       },
       "status": "MISSING",
-      "unrealized_gross": "0.00",
-      "unrealized_net": "0.00",
-      "unrealized_net_bp_of_book": 0
+      "unrealized_gross": null,
+      "unrealized_gross_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "unrealized_net": null,
+      "unrealized_net_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "unrealized_net_bp_of_book": null,
+      "unrealized_net_bp_of_book_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      }
     }
   },
   "files": [

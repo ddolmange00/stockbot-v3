@@ -53,17 +53,17 @@
             "value": "96000000"
           },
           "holdings_value": {
-            "blank_reason": null,
-            "lots_without_mark": 0,
+            "blank_reason": "보유 평가 없음 — 계좌 KR-PAPER-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음; 증권사 보유 없음 — 계좌 KR-PAPER-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음",
+            "holdings_marked_stale": null,
             "published_at": null,
             "published_at_blank_reason": {
               "code": "NOT_READY",
-              "text": "계좌 KR-PAPER-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+              "text": "증권사 보유 없음 — 계좌 KR-PAPER-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
             },
-            "source": "LOT_MARKS",
-            "source_note": "참고 — 이 계좌의 보유 평가(로트 원장 수량 × 기준가: 수집기 실시간 시세 · 지도 시세 스윕 · 직전 완료 일봉 종가), 수익률 계산에 쓰지 않음",
+            "source": "BROKER_HOLDINGS_AT_MARK",
+            "source_note": "참고 — 이 계좌의 보유 평가(증권사 잔고 응답의 보유 수량 × 기준가: 수집기 실시간 시세 · 지도 시세 스윕 · 직전 완료 일봉 종가, 그보다 새 잔고 응답이면 그 응답의 현재가), 수익률 계산에 쓰지 않음",
             "status": "MISSING",
-            "value": "0"
+            "value": null
           },
           "total_eval": {
             "as_of": "2023-11-14T22:13:16.000000Z",

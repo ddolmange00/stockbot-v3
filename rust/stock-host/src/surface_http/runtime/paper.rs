@@ -1335,12 +1335,12 @@ fn contest_return(
             "blank_reason": deposit_why,
         },
         "holdings_value": {
-            "value": held, "published_at": valuation.get("published_at").cloned().unwrap_or(Value::Null),
-            "published_at_blank_reason": valuation.get("published_at_blank_reason").cloned().unwrap_or(Value::Null),
-            "source": "LOT_MARKS",
+            "value": held, "published_at": valuation.get("holdings_as_of").cloned().unwrap_or(Value::Null),
+            "published_at_blank_reason": valuation.get("holdings_as_of_blank_reason").cloned().unwrap_or(Value::Null),
+            "source": "BROKER_HOLDINGS_AT_MARK",
             "status": valuation.get("status").cloned().unwrap_or(Value::Null),
-            "lots_without_mark": valuation.get("lots_without_mark").cloned().unwrap_or(Value::Null),
-            "source_note": "참고 — 이 계좌의 보유 평가(로트 원장 수량 × 기준가: 수집기 실시간 시세 · 지도 시세 스윕 · 직전 완료 일봉 종가), 수익률 계산에 쓰지 않음",
+            "holdings_marked_stale": valuation.get("holdings_marked_stale").cloned().unwrap_or(Value::Null),
+            "source_note": "참고 — 이 계좌의 보유 평가(증권사 잔고 응답의 보유 수량 × 기준가: 수집기 실시간 시세 · 지도 시세 스윕 · 직전 완료 일봉 종가, 그보다 새 잔고 응답이면 그 응답의 현재가), 수익률 계산에 쓰지 않음",
             "blank_reason": held_why,
         },
     });
@@ -2219,7 +2219,7 @@ mod tests {
         let cash = json!({"deposit": "107500000", "total_eval": "99990000", "total_eval_as_of": "b",
             "total_eval_source_tr": "VTTC8434R", "as_of": "t", "source_tr": "VTTC8908R",
             "quality": "HEALTHY", "usable_now": true, "blank_reason": null});
-        let live = json!({"market_value": "7490000", "status": "LIVE", "published_at": "p", "blank_reason": null, "lots_without_mark": 0});
+        let live = json!({"market_value": "7490000", "status": "LIVE", "holdings_as_of": "p", "blank_reason": null, "holdings_marked_stale": 0});
         let got = contest_return(&HANTOO_MTB_2026_RULES, &cash, None, &live);
         assert_eq!(got["status"], "LIVE");
         assert_eq!(
@@ -2238,7 +2238,7 @@ mod tests {
         let got = contest_return(&HANTOO_MTB_2026_RULES, &up, None, &live);
         assert_eq!(got["return_pct"], "1.23");
         // The runner's holdings value is not needed: the broker's total stands alone.
-        let unmarked = json!({"market_value": null, "status": "MISSING", "blank_reason": "기준가 없는 로트 1개", "lots_without_mark": 1});
+        let unmarked = json!({"market_value": null, "status": "MISSING", "blank_reason": "기준가 없는 보유 1개", "holdings_marked_stale": 0});
         let got = contest_return(&HANTOO_MTB_2026_RULES, &cash, None, &unmarked);
         assert_eq!(got["status"], "LIVE");
         assert_eq!(got["return_pct"], "-0.01");

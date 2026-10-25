@@ -29,11 +29,11 @@ const usdkrw = (): IndexItem => parseIndexStrip(fixtureTopic('a', 'indexStrip'))
 const calendar = () => parseCalendar(fixtureTopic('a', 'calendar')).data;
 
 describe('보유(G) — 러너 원천 그대로, 없는 손익을 0 으로 만들지 않는다', () => {
-  it('골든 = 국장 보유 1(삼성전자 30주) · 골든 배포 설정에 수수료 표가 없어 순손익 없음 — 값 없음 + 서버 사유', () => {
+  it('골든 = 국장 보유 1(삼성전자 30주) · 골든엔 증권사 잔고 응답이 없어 보유 손익 없음 — 값 없음 + 서버 사유', () => {
     const kr = marketHoldings('KR', auto('runtimeAutoKr'))!;
     expect(kr.rows.value?.map((h) => [h.name, h.qty, h.pnl])).toEqual([['삼성전자', '30', null]]);
     expect(kr.pnl.value).toBeNull();
-    expect(kr.pnl.reason).toMatch(/청산 수수료 — 수수료 표/);
+    expect(kr.pnl.reason).toMatch(/증권사 보유 없음/);
     expect(kr.currency).toBe('KRW');
   });
 

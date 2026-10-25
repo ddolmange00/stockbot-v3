@@ -390,21 +390,42 @@
     },
     "row_defects": [],
     "valuation": {
-      "blank_reason": "기준가 없는 로트 1개 — 로트 합계(평가액 · 손익 · 청산 수수료)를 싣지 않음: 기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; 직전 일봉 종가 — 이 조회는 lake 일봉을 읽지 않음; 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음",
+      "blank_reason": "계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음; 증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음",
       "book_at_cost": "10002890",
       "close_fees": null,
       "close_fees_blank_reason": {
         "code": "NOT_READY",
-        "text": "기준가 없는 로트 1개 — 로트 합계(평가액 · 손익 · 청산 수수료)를 싣지 않음: 기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; 직전 일봉 종가 — 이 조회는 lake 일봉을 읽지 않음"
+        "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
       },
-      "lots": 1,
-      "lots_marked": 0,
-      "lots_stale_mark": 0,
-      "lots_without_mark": 1,
+      "holdings": null,
+      "holdings_as_of": null,
+      "holdings_as_of_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "holdings_basis": null,
+      "holdings_basis_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "holdings_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "holdings_marked_live": null,
+      "holdings_marked_live_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "holdings_marked_stale": null,
+      "holdings_marked_stale_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
       "market_value": null,
       "market_value_blank_reason": {
         "code": "NOT_READY",
-        "text": "기준가 없는 로트 1개 — 로트 합계(평가액 · 손익 · 청산 수수료)를 싣지 않음: 기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; 직전 일봉 종가 — 이 조회는 lake 일봉을 읽지 않음"
+        "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
       },
       "nav_after_close_fees": null,
       "nav_after_close_fees_blank_reason": {
@@ -435,17 +456,17 @@
       "unrealized_gross": null,
       "unrealized_gross_blank_reason": {
         "code": "NOT_READY",
-        "text": "기준가 없는 로트 1개 — 로트 합계(평가액 · 손익 · 청산 수수료)를 싣지 않음: 기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; 직전 일봉 종가 — 이 조회는 lake 일봉을 읽지 않음"
+        "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
       },
       "unrealized_net": null,
       "unrealized_net_blank_reason": {
         "code": "NOT_READY",
-        "text": "기준가 없는 로트 1개 — 로트 합계(평가액 · 손익 · 청산 수수료)를 싣지 않음: 기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; 직전 일봉 종가 — 이 조회는 lake 일봉을 읽지 않음"
+        "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
       },
       "unrealized_net_bp_of_book": null,
       "unrealized_net_bp_of_book_blank_reason": {
         "code": "NOT_READY",
-        "text": "기준가 없는 로트 1개 — 로트 합계(평가액 · 손익 · 청산 수수료)를 싣지 않음: 기준가 없음 — 수집기 실시간 시세 파일 없음(수집기 미기동); 시세 스윕 — 스윕 저장소 없음 — 수집기(stock-stream)의 지도 스윕이 아직 한 번도 돌지 않음; 직전 일봉 종가 — 이 조회는 lake 일봉을 읽지 않음"
+        "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
       }
     }
   },

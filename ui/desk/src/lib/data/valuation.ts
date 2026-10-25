@@ -132,7 +132,7 @@ export function parseLotValuation(value: unknown, path: string): LotValuation | 
   }));
 }
 
-/** 계좌 평가 NAV — 현금 + 예약 + Σ 평가액(열린 로트 전부 기준가가 있을 때만). */
+/** 계좌 평가 — NAV = 증권사 총평가금액, 보유 합계 = 같은 잔고 응답의 보유 행 × 기준가(모든 행에 가격이 있을 때만). */
 export interface AccountValuation {
   nav_mark: string | null;
   nav_after_close_fees: string | null;
@@ -142,10 +142,13 @@ export interface AccountValuation {
   close_fees: string | null;
   unrealized_net_bp_of_book: number | null;
   book_at_cost: string | null;
-  lots: number | null;
-  lots_marked: number | null;
-  lots_stale_mark: number | null;
-  lots_without_mark: number | null;
+  /** `BROKER_HOLDINGS_AT_MARK` — 보유 합계의 기준. */
+  holdings_basis: string | null;
+  /** 보유 행이 실린 증권사 잔고 응답 시각. */
+  holdings_as_of: string | null;
+  holdings: number | null;
+  holdings_marked_live: number | null;
+  holdings_marked_stale: number | null;
   published_at: string | null;
   status: DisplayStatus;
   blank_reason: string | null;
@@ -164,10 +167,11 @@ export function parseAccountValuation(value: unknown, path: string): AccountValu
       close_fees: d('close_fees'),
       unrealized_net_bp_of_book: signedIntOrNull(opt(o, 'unrealized_net_bp_of_book'), `${p}.unrealized_net_bp_of_book`),
       book_at_cost: d('book_at_cost'),
-      lots: n('lots'),
-      lots_marked: n('lots_marked'),
-      lots_stale_mark: n('lots_stale_mark'),
-      lots_without_mark: n('lots_without_mark'),
+      holdings_basis: strOrNull(opt(o, 'holdings_basis'), `${p}.holdings_basis`),
+      holdings_as_of: timeOrNull(opt(o, 'holdings_as_of'), `${p}.holdings_as_of`),
+      holdings: n('holdings'),
+      holdings_marked_live: n('holdings_marked_live'),
+      holdings_marked_stale: n('holdings_marked_stale'),
       published_at: timeOrNull(opt(o, 'published_at'), `${p}.published_at`),
       status: oneOf(has(o, 'status', p), `${p}.status`, DISPLAY_STATUSES),
       blank_reason: strOrNull(opt(o, 'blank_reason'), `${p}.blank_reason`),
