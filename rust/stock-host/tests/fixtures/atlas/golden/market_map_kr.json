@@ -15,21 +15,21 @@
       "not_on_map": [],
       "runtime_source": {
         "as_of": null,
-        "as_of_basis": "RUNNER_JOURNAL",
+        "as_of_basis": "RUNNER_TICK",
         "as_of_blank_reason": "러너 틱 기록 없음",
         "blank_reason": "러너 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전); 주문 실행 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전); 국장 모의 계좌가 열린 러너 배포 없음",
         "deployments": [
           {
             "execution": {
               "blank_reason": "주문 실행 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전)",
-              "expected_generation": 9,
+              "expected_generation": 10,
               "generation": null,
               "status": "MISSING"
             },
             "markets": [],
             "runtime": {
               "blank_reason": "러너 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전)",
-              "expected_generation": 28,
+              "expected_generation": 29,
               "generation": null,
               "status": "MISSING"
             },
