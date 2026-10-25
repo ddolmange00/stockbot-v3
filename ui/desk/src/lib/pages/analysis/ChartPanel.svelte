@@ -27,7 +27,7 @@
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import LoadingNote from '../../widgets/state/LoadingNote.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
-  import CandleChart, { type Level, type Mark, type OverlayShow, type PlanBox } from './CandleChart.svelte';
+  import CandleChart, { type Level, type Mark, type OverlayShow, type PinApi, type PlanBox } from './CandleChart.svelte';
   import { INDICATORS, legendRows, type IndicatorItem, type OverlayKey } from './chartLegend';
   import IndicatorDialog from './IndicatorDialog.svelte';
   import { overlayPrefs, toggleOverlay } from './overlayPrefs.svelte';
@@ -39,8 +39,12 @@
   import { kstShort, priceText } from './view';
   import { mergeNearLevels } from './chartBudget';
   import { orderDraft } from './orderDraft.svelte';
-  import type { CalloutItem } from './chartV2Primitives';
   import { loadDrawings, saveDrawings, type DrawTool, type Drawing, type LotEvent } from './chartV2';
+  import { chartEvents, countByKind, EVENT_ICON_PATH, EVENT_KIND_DEF, EVENT_KINDS, type EventKind } from './chartEvents';
+  import EventPins from './chart/EventPins.svelte';
+  import { faded, itemKey } from './setups';
+  import Tabs from '../../widgets/Tabs.svelte';
+  import Segmented from '../../widgets/Segmented.svelte';
 
   let {
     env,
@@ -114,19 +118,33 @@
   /** v2 봉 단위 탭 글자(시안). */
   const TF_TAB: Record<string, string> = { D1: '일', W1: '주', MN1: '월', M5: '5분', M1: '1분' };
 
-  // ── v2 묶음 켜고 끄기(시안: 지표 · 패턴 · 셋업 · 존 · 이벤트) — 이 화면만. 묶음 밖 겹침(볼린저 · VWAP · 구조 …)은 [지표 설정] 창 그대로. ──
-  type Group = 'ind' | 'pat' | 'setup' | 'zone' | 'ev';
-  const GROUPS: readonly { key: Group; label: string; keys: readonly OverlayKey[] }[] = [
-    { key: 'ind', label: '지표', keys: ['ma', 'ema', 'range'] },
-    { key: 'pat', label: '패턴', keys: ['patterns'] },
-    { key: 'setup', label: '셋업', keys: ['setups'] },
+  // ── v2 [지표] 펼침 줄(2026-10-25 정민님 "지표 버튼 누르면 뽕 하고 펼쳐지게 · 버튼들이 다 차트 위에 있으니 정신 사납다") ──
+  // 지표 묶음(이동평균 · 존)과 사실 아이콘 종류(셋업 · 지난 셋업 · 패턴 · 구조 · 공시 · 매매)를 한 줄 안에서 켜고 끈다. 지난 셋업은 기본 숨김.
+  // 묶음 밖 겹침(볼린저 · VWAP · 구조 상자 …)은 [지표 설정] 창 그대로.
+  type Group = 'ind' | 'zone' | 'setup' | 'past' | 'pat' | 'struct' | 'news' | 'trade';
+  const IND_GROUPS: readonly { key: Group; label: string; keys: readonly OverlayKey[] }[] = [
+    { key: 'ind', label: '이동평균', keys: ['ma', 'ema', 'range'] },
     { key: 'zone', label: '존', keys: ['zones'] },
-    { key: 'ev', label: '이벤트', keys: [] },
   ];
-  const GROUP_OF = new Map<OverlayKey, Group>(GROUPS.flatMap((g) => g.keys.map((k) => [k, g.key] as const)));
+  /** 아이콘 종류 → 켜고 끄는 묶음. 셋업 · 패턴은 차트 도형(선 · 상자)도 함께 켜고 끈다. */
+  const EVENT_GROUP: Readonly<Record<EventKind, Group>> = { setup: 'setup', past: 'past', pattern: 'pat', structure: 'struct', news: 'news', trade: 'trade' };
+  const GROUP_OF = new Map<OverlayKey, Group>([['ma', 'ind'], ['ema', 'ind'], ['range', 'ind'], ['zones', 'zone'], ['patterns', 'pat'], ['setups', 'setup']]);
   /** v2 아래 칸 지표 — 켜고 끄기 대신 칸마다 접기(정민님: 칸 켜기 줄 없앰). */
   const V2_PANES: ReadonlySet<OverlayKey> = new Set(['rsi', 'macd', 'cvd']);
-  let groups = $state<Record<Group, boolean>>({ ind: true, pat: true, setup: true, zone: true, ev: true });
+  let groups = $state<Record<Group, boolean>>({ ind: true, zone: true, setup: true, past: false, pat: true, struct: true, news: true, trade: true });
+  /** [지표] 펼침 줄이 열렸나 — 다시 누름 · 바깥 누름 · Esc 로 닫힌다. */
+  let toolsOpen = $state(false);
+  let toolsWrap = $state<HTMLDivElement | null>(null);
+  let toolsTrigger = $state<HTMLButtonElement | null>(null);
+  function toolsOutside(e: PointerEvent) {
+    if (toolsOpen && toolsWrap && !toolsWrap.contains(e.target as Node)) toolsOpen = false;
+  }
+  function toolsKey(e: KeyboardEvent) {
+    if (toolsOpen && e.key === 'Escape') {
+      toolsOpen = false;
+      toolsTrigger?.focus({ preventScroll: true });
+    }
+  }
 
   // ── v2 그리기(종목마다 이 브라우저 localStorage — 되돌리기 · 다시 · 모두 지우기) ──
   let tool = $state<DrawTool>('cross');
@@ -259,45 +277,6 @@
    */
   const focusKey = $derived(focus && focusIn(data?.overlays?.setups, focus.key) ? focus.key : defaultSetupKey(data?.overlays?.setups?.items));
   const tvMode = $derived(data?.market === 'US' && chartPrefs.view === 'tv');
-
-  /** 로트 체결 → 봉 위 말풍선(시안 색 — 진입 초록 · 추가 매수 파랑 · 분할 청산 주황 · 최종 청산 빨강). 체결 시각이 든 봉, 없으면 뺀다. */
-  const NO_CALLOUTS: readonly CalloutItem[] = [];
-  const LOT_STYLE: Record<LotEvent['kind'], [string, string]> = { entry: ['#bfeadc', '#0a5a47'], add: ['#d3e2ff', '#1c3d8c'], scale: ['#ffd8a8', '#7a3700'], exit: ['#e5484d', '#ffffff'] };
-  // 실시간 봉은 뒤에 붙기만 하므로 봉 번호는 서버 쪽(`data`)으로 — 시세가 올 때마다 겹침을 다시 그리지 않게(빈 목록은 같은 상수).
-  const callouts = $derived.by<readonly CalloutItem[]>(() => {
-    const v = data;
-    if (!v2 || !v || !lotEvents.length) return NO_CALLOUTS;
-    const zone = data.timezone ?? (data.market === 'US' ? 'America/New_York' : 'Asia/Seoul');
-    let dayOf: Intl.DateTimeFormat;
-    try {
-      dayOf = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
-    } catch {
-      return [];
-    }
-    const bars = v.bars ?? [];
-    const times = v.row_ts && v.row_ts.length === bars.length ? v.row_ts : null;
-    const intraday = !!times && isIntradayTf(v.tf);
-    const out: CalloutItem[] = [];
-    for (const e of lotEvents) {
-      const ms = Date.parse(e.at);
-      if (!Number.isFinite(ms)) continue;
-      let idx = -1;
-      if (intraday && times) {
-        const ts = ms / 1000;
-        for (let i = times.length - 1; i >= 0; i--) if (times[i] <= ts) { idx = i; break; }
-      } else {
-        const day = dayOf.format(new Date(ms));
-        // 일봉 = 그 거래일 봉, 주 · 월봉 = 그 날이 든 봉(시작일이 그 날 이하인 마지막 봉).
-        for (let i = bars.length - 1; i >= 0; i--) if (bars[i].date <= day) { idx = i; break; }
-      }
-      if (idx < 0) continue;
-      const b = bars[idx];
-      const buy = e.kind === 'entry' || e.kind === 'add';
-      const [fill, ink] = LOT_STYLE[e.kind];
-      out.push({ key: `lot:${e.id}`, index: idx, price: Number(buy ? b.low : b.high), price2: Number(buy ? b.high : b.low), side: buy ? 'down' : 'up', text: `${e.label} ${priceText(String(e.price))}`, fill, ink, priority: 3 });
-    }
-    return out;
-  });
 
   // 실시간이 서버 차트를 다시 받을 때: 처음 받은 캐시가 한꺼번에 왔다(reload) · 5분봉에 새 분이 들어왔다(묶기는 서버) ·
   // 1분봉 뒤에 붙인 봉이 30개를 넘었다(겹침 값을 서버에서 새로).
@@ -451,6 +430,7 @@
   /** v2 — 묶음 겹침은 묶음 단추, 아래 칸 지표는 늘(칸마다 접기), 나머지는 지표 설정 창. */
   function wanted(key: OverlayKey): boolean {
     if (!v2) return lean ? LEAN_KEYS.has(key) : overlayPrefs[key];
+    if (key === 'setups') return groups.setup || groups.past;
     const g = GROUP_OF.get(key);
     if (g) return groups[g];
     if (V2_PANES.has(key)) return true;
@@ -492,20 +472,67 @@
     if (overlayPrefs[key] !== want) toggleOverlay(key);
   }
   const enabledCount = $derived(INDICATORS.filter((d) => enabled[d.key]).length);
-  /** v2 묶음 단추 옆 수 — 그 묶음이 지금 그리는 것의 수(서버 값의 개수). */
-  const groupCount = $derived.by<Record<Group, number>>(() => ({
+  /** 지표 묶음 단추 옆 수 — 그 묶음이 지금 그리는 것의 수(서버 값의 개수). */
+  const indCount = $derived<Record<'ind' | 'zone', number>>({
     ind: (ov?.ma.length ?? 0) + (ov?.ema.length ?? 0) + (ov?.range_52w?.high ? 1 : 0),
-    pat: ov?.patterns?.items?.length ?? 0,
-    setup: ov?.setups?.items?.length ?? 0,
     zone: (ov?.zones?.supports.length ?? 0) + (ov?.zones?.resistances.length ?? 0) + (ov?.zones?.broken.length ?? 0),
-    ev: marks.length + callouts.length,
-  }));
-  /** v2 묶음이 꺼진 까닭(값이 없으면 단추를 끄고 툴팁에). */
+  });
+  /** 지표 묶음이 꺼진 까닭(값이 없으면 단추를 끄고 툴팁에). */
   function groupOff(g: Group): string | null {
-    if (g === 'ev') return marks.length + callouts.length ? null : data?.tf === 'D1' ? '이 종목 차트에 공시 핀 · 러너 체결 없음' : '공시 핀은 일봉에서 · 러너 체결 없음';
-    const keys = GROUPS.find((x) => x.key === g)?.keys ?? [];
+    const keys = IND_GROUPS.find((x) => x.key === g)?.keys ?? [];
     const why = keys.map((k) => unavailable(k));
     return why.every((w) => w !== null) ? why.filter(Boolean).join(' · ') : null;
+  }
+
+  // ── 사실 아이콘(chartEvents.ts — 서버 사실만, 화면은 자리만) ──
+  /** 차트에 그리는 셋업 — 지난 셋업(무효 · 만료)은 [지난 셋업]이 켜졌을 때만, 살아 있는 셋업은 [셋업]이 켜졌을 때만. */
+  const drawnOverlays = $derived.by(() => {
+    if (!v2 || !ov?.setups?.items) return ov;
+    const items = ov.setups.items.filter((it) => (faded(it) ? groups.past : groups.setup));
+    return items.length === ov.setups.items.length ? ov : { ...ov, setups: { ...ov.setups, items } };
+  });
+  const eventSet = $derived(
+    v2 && view && data
+      ? chartEvents({ bars: view.bars, overlays: ov, marks, lotEvents, times: view.times ?? null, timezone: data.timezone ?? (data.market === 'US' ? 'America/New_York' : 'Asia/Seoul') })
+      : { events: [], unplaced: 0 },
+  );
+  const eventCount = $derived(countByKind(eventSet.events));
+  const eventVisible = $derived<Record<EventKind, boolean>>(Object.fromEntries(EVENT_KINDS.map((k) => [k, groups[EVENT_GROUP[k]]])) as Record<EventKind, boolean>);
+  /** 아이콘 종류가 비어 있는 까닭(칩을 끄고 툴팁에) — 서버 사유 문장이 있으면 그것. */
+  function eventOff(k: EventKind): string | null {
+    if (eventCount[k]) return null;
+    switch (k) {
+      case 'setup':
+        return unavailable('setups') ?? (eventCount.past ? `살아 있는 셋업 없음 — 지난 셋업 ${eventCount.past}개` : '보이는 봉에 셋업 없음');
+      case 'past':
+        return ov?.setups?.items ? '무효 · 만료된 셋업 없음' : (unavailable('setups') ?? '셋업 값 없음');
+      case 'pattern':
+        return unavailable('patterns') ?? '보이는 봉에 패턴 없음';
+      case 'structure':
+        return ov?.structure?.blank_reason ?? (ov?.structure ? '보이는 봉에 구조 돌파 · 52주 고가 없음' : '이 응답에 시장구조 없음(옛 서버)');
+      case 'news':
+        return data?.tf === 'D1' ? '이 종목 차트 구간에 공시 없음 · 예정 일정(실적 · 전환사채)은 이 차트 응답에 없음' : '공시 표식은 일봉에서';
+      case 'trade':
+        return '이 종목 러너 체결 없음';
+    }
+  }
+  /** [지표] 펼침 줄의 칸(순서 = 펼쳐지는 순서). 지표 묶음 → 지표 설정 · 장외 · 앵커 → 구분 → 사실 아이콘 종류(범례 겸). */
+  type ToolPart =
+    | { id: string; kind: 'ind'; g: Group; label: string }
+    | { id: string; kind: 'dialog' | 'ext' | 'avwap' | 'unanchor' | 'reading' | 'gap' }
+    | { id: string; kind: 'ev'; k: EventKind };
+  const toolParts = $derived<ToolPart[]>([
+    ...(v2 ? IND_GROUPS.map((g): ToolPart => ({ id: `ind:${g.key}`, kind: 'ind', g: g.key, label: g.label })) : []),
+    { id: 'dialog', kind: 'dialog' },
+    ...(intraday ? [{ id: 'ext', kind: 'ext' } as ToolPart] : []),
+    ...(onanchor && show.avwap ? [{ id: 'avwap', kind: 'avwap' } as ToolPart] : []),
+    ...(onanchor && show.avwap && anchor !== null ? [{ id: 'unanchor', kind: 'unanchor' } as ToolPart] : []),
+    ...(budget && !v2 ? [{ id: 'reading', kind: 'reading' } as ToolPart] : []),
+    ...(v2 ? [{ id: 'gap', kind: 'gap' } as ToolPart, ...EVENT_KINDS.map((k): ToolPart => ({ id: `ev:${k}`, kind: 'ev', k }))] : []),
+  ]);
+  function focusSetup(key: string) {
+    const it = ov?.setups?.items?.find((x) => itemKey(x) === key);
+    if (it && data) setupFocus.set(data.market, data.symbol, it);
   }
 
   /** 큰 하루 변동 표지 수(서버 `break_marks`) — 범례 글자만. */
@@ -573,41 +600,60 @@
 </script>
 
 
+<svelte:window onpointerdown={toolsOutside} onkeydown={toolsKey} />
+
 <div class="panel" style:min-height={!data || data.bars?.length ? `${height + 64}px` : null}>
   {#if data}
     <div class="bar" role="toolbar" aria-label="차트 도구">
-      <div class="seg tfs" role="group" aria-label="봉 단위">
-        {#each shownTfs as t (t.tf)}
-          <button type="button" class="tb" class:on={t.tf === tf} aria-pressed={t.tf === tf} disabled={!t.available} use:tip={!t.available ? t.blank_reason : null} onclick={() => pickTf(t.tf as ChartTf)}>{v2 ? (TF_TAB[t.tf] ?? t.tf) : (TF_LABEL[t.tf] ?? t.tf)}</button>
-        {/each}
-      </div>
-      {#if v2 && !tvMode}
-        <div class="groups" role="group" aria-label="겹쳐 그리기">
-          {#each GROUPS as g (g.key)}
-            {@const off = groupOff(g.key)}
-            <button type="button" class="tg g-{g.key}" aria-pressed={groups[g.key] && !off} disabled={!!off} use:tip={off} onclick={() => (groups = { ...groups, [g.key]: !groups[g.key] })}><i aria-hidden="true"></i>{g.label}{#if groups[g.key] && !off}<span class="n">{groupCount[g.key]}</span>{/if}</button>
-          {/each}
-        </div>
-      {/if}
+      <!-- 봉 단위 = 데스크 공용 탭(브리핑 서브탭과 같은 미끄러지는 밑줄, 정민님 10-25 "선택표시 형식이 다르다"). 늘 보인다. -->
+      <Tabs
+        label="봉 단위"
+        size="sm"
+        items={shownTfs.map((t) => ({ id: t.tf, label: v2 ? (TF_TAB[t.tf] ?? t.tf) : (TF_LABEL[t.tf] ?? t.tf), off: t.available ? undefined : (t.blank_reason ?? '이 봉 단위 값 없음') }))}
+        current={tf}
+        onselect={(id) => pickTf(id as ChartTf)}
+      />
       {#if !tvMode}
         <span class="sep" aria-hidden="true"></span>
-        <button type="button" class="tb" disabled={!data.bars?.length} onclick={() => (indicatorsOpen = true)}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 18l5-6 4 3 7-9" /></svg>
-          {v2 ? '지표 설정' : '지표'}
-          {#if enabledCount && !v2}<span class="cnt">{enabledCount}</span>{/if}
-        </button>
-      {/if}
-      {#if intraday && !tvMode}
-        <button type="button" class="tb" class:on={chartPrefs.ext} aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(지난 거래일 = 분봉 백필, 오늘 = 수집기가 이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
-      {/if}
-      {#if onanchor && !tvMode && show.avwap}
-        <button type="button" class="tb" class:on={picking} aria-pressed={picking} use:tip={'켠 뒤 차트의 봉을 누르면 그 봉부터의 앵커드 VWAP 을 서버가 그린다(일봉 · 분봉)'} onclick={() => ((picking = !picking), (pickNote = null))}>앵커 VWAP</button>
-        {#if anchor !== null}
-          <button type="button" class="tb" use:tip={'고른 앵커를 지운다'} onclick={() => onanchor?.(null)}>앵커 지우기</button>
-        {/if}
-      {/if}
-      {#if budget && !tvMode && !v2}
-        <button type="button" class="tb" class:on={chartPrefs.reading} aria-pressed={chartPrefs.reading} use:tip={'켜면 지표 창에서 고른 겹침 · 계획 자리 · 참고 레벨(거래 집중 · 가치 영역 · 매물대 · 전일 고저)을 더해 그린다. 끄면 봉 · 거래량 · 20·60일선 · 가장 가까운 지지·저항 · 봇 레벨만.'} onclick={() => setReading(!chartPrefs.reading)}>차트 읽기</button>
+        <!-- [지표] 하나 뒤에 켜고 끄기를 모은다 — 누르면 단추들이 트리거 뒤에서 스프링으로 펼쳐진다(motion.css .m-stagger,
+             60fps Agora 플레이어 "빠른 단추 줄이 막대 뒤에서 솟음" · motion-primitives Toolbar Expandable). 다시 누름 · 바깥 · Esc 로 접힌다. -->
+        <div class="xwrap" bind:this={toolsWrap}>
+          <button type="button" class="tb xtrig press" class:on={toolsOpen} aria-expanded={toolsOpen} aria-controls="chart-tools" bind:this={toolsTrigger} onclick={() => (toolsOpen = !toolsOpen)}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 18l5-6 4 3 7-9" /></svg>
+            지표
+            <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+          </button>
+          <div id="chart-tools" class="xrow m-fade m-stagger" role="group" aria-label="지표 · 표시" data-open={toolsOpen || undefined} inert={!toolsOpen} style:--n={toolParts.length}>
+            {#each toolParts as part, i (part.id)}
+              <span class="xi" class:gap={part.kind === 'gap'} style:--i={i}>
+                {#if part.kind === 'ind'}
+                  {@const off = groupOff(part.g)}
+                  <button type="button" class="tg press g-{part.g}" aria-pressed={groups[part.g] && !off} disabled={!!off} use:tip={off} onclick={() => (groups = { ...groups, [part.g]: !groups[part.g] })}><i aria-hidden="true"></i>{part.label}{#if groups[part.g] && !off}<span class="n">{indCount[part.g as 'ind' | 'zone']}</span>{/if}</button>
+                {:else if part.kind === 'dialog'}
+                  <button type="button" class="tg press" disabled={!data.bars?.length} onclick={() => { toolsOpen = false; indicatorsOpen = true; }}>{v2 ? '지표 설정' : '지표 고르기'}{#if enabledCount && !v2}<span class="n">{enabledCount}</span>{/if}</button>
+                {:else if part.kind === 'ext'}
+                  <button type="button" class="tg press" aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(지난 거래일 = 분봉 백필, 오늘 = 수집기가 이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
+                {:else if part.kind === 'avwap'}
+                  <button type="button" class="tg press" aria-pressed={picking} use:tip={'켠 뒤 차트의 봉을 누르면 그 봉부터의 앵커드 VWAP 을 서버가 그린다(일봉 · 분봉)'} onclick={() => ((picking = !picking), (pickNote = null))}>앵커 VWAP</button>
+                {:else if part.kind === 'unanchor'}
+                  <button type="button" class="tg press" use:tip={'고른 앵커를 지운다'} onclick={() => onanchor?.(null)}>앵커 지우기</button>
+                {:else if part.kind === 'reading'}
+                  <button type="button" class="tg press" aria-pressed={chartPrefs.reading} use:tip={'켜면 지표 창에서 고른 겹침 · 계획 자리 · 참고 레벨(거래 집중 · 가치 영역 · 매물대 · 전일 고저)을 더해 그린다. 끄면 봉 · 거래량 · 20·60일선 · 가장 가까운 지지·저항 · 봇 레벨만.'} onclick={() => setReading(!chartPrefs.reading)}>차트 읽기</button>
+                {:else if part.kind === 'gap'}
+                  <span class="vr" aria-hidden="true"></span>
+                {:else if part.kind === 'ev'}
+                  {@const def = EVENT_KIND_DEF[part.k]}
+                  {@const off = eventOff(part.k)}
+                  {@const on = groups[EVENT_GROUP[part.k]] && !off}
+                  <button type="button" class="tg ev press" aria-pressed={on} disabled={!!off} use:tip={off} onclick={() => (groups = { ...groups, [EVENT_GROUP[part.k]]: !groups[EVENT_GROUP[part.k]] })}>
+                    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14"><path d={EVENT_ICON_PATH[def.icon]} fill={part.k === 'trade' && on ? def.color : 'none'} stroke={def.color} stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" /></svg>
+                    {def.label}{#if !off}<span class="n">{eventCount[part.k]}</span>{/if}
+                  </button>
+                {/if}
+              </span>
+            {/each}
+          </div>
+        </div>
       {/if}
       <span class="grow"></span>
       {#if v2 && toolNote}<span class="older">{toolNote}</span>{/if}
@@ -615,15 +661,12 @@
       {#if olderBusy}<span class="older">지난 {pageUnit(data.tf)} 받는 중</span>{/if}
       {#if pickNote}<span class="older">{pickNote}</span>{:else if picking}<span class="older">앵커로 쓸 봉을 누르세요</span>{/if}
       {#if data.market === 'US'}
-        <div class="seg" role="group" aria-label="차트 원천">
-          <button type="button" class="tb" class:on={!tvMode} aria-pressed={!tvMode} onclick={() => setView('ours')}>우리 차트</button>
-          <button type="button" class="tb" class:on={tvMode} aria-pressed={tvMode} use:tip={'TradingView 무료 위젯(보조 · 자체 데이터)'} onclick={() => setView('tv')}>TradingView</button>
-        </div>
+        <Segmented label="차트 원천" options={[{ id: 'ours', label: '우리 차트' }, { id: 'tv', label: 'TradingView' }]} value={tvMode ? 'tv' : 'ours'} onchange={(v) => setView(v as 'ours' | 'tv')} />
       {/if}
       {#if bigHref}
-        <a class="tb big" href={bigHref}>차트 크게 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8" /></svg></a>
+        <a class="tb big press" href={bigHref}>차트 크게 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8" /></svg></a>
       {:else if onbig}
-        <button type="button" class="tb big" onclick={onbig}>차트 크게 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8" /></svg></button>
+        <button type="button" class="tb big press" onclick={onbig}>차트 크게 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8" /></svg></button>
       {/if}
     </div>
     {#if tvMode}
@@ -669,9 +712,9 @@
         {resetKey}
         levels={drawnLevels}
         planZones={drawnZones}
-        marks={v2 && !groups.ev ? [] : marks}
+        marks={v2 ? [] : marks}
         {height}
-        overlays={ov}
+        overlays={drawnOverlays}
         {show}
         budget={lean}
         volumePane
@@ -685,7 +728,7 @@
         onpick={pickAnchor}
         onplotright={(owner, right) => orderDraft.plotRight(owner, right)}
         {v2}
-        callouts={v2 && groups.ev ? callouts : NO_CALLOUTS}
+        pins={v2 ? eventPins : undefined}
         {countdown}
         {tool}
         {magnet}
@@ -779,6 +822,10 @@
   {#if !data && !error && !pending}<Blank reason="차트 요청 없음" compact />{/if}
 </div>
 
+{#snippet eventPins(api: PinApi)}
+  <EventPins {api} events={eventSet.events} visible={eventVisible} {onmark} onsetup={focusSetup} />
+{/snippet}
+
 <style>
   .sk {
     position: relative;
@@ -856,16 +903,6 @@
     flex: 1;
   }
 
-  .seg {
-    display: flex;
-    gap: 2px;
-  }
-
-  /* 봉 단위 = 펼친 단추 줄(정민님 10-19 시안 — 고른 단위 = 면 + 굵게). */
-  .tfs .tb.on {
-    background: var(--s3);
-    font-weight: 600;
-  }
 
   .big {
     text-decoration: none;
@@ -1017,23 +1054,98 @@
     overflow-wrap: anywhere;
   }
 
-  /* v2 — 묶음 단추(알약) · 왼쪽 그리기 도구줄(시안 V2StockChart). */
-  .groups {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin-left: 8px;
+  /* [지표] 트리거 + 펼침 줄 — 줄은 트리거 바로 아래 왼쪽 끝에서(트리거 쪽 원점) 떠오르는 유리 층(기능층). 차트를 밀어내지 않는다. */
+  .xwrap {
+    position: relative;
   }
 
+  .xtrig {
+    transition:
+      background var(--dur-hover) var(--ease-color),
+      color var(--dur-hover) var(--ease-color),
+      transform var(--dur-press) var(--ease-out);
+  }
+
+  .chev {
+    transition: transform var(--dur-drop) var(--ease-out);
+  }
+
+  .xtrig[aria-expanded='true'] .chev {
+    transform: rotate(180deg);
+  }
+
+  .xrow {
+    position: absolute;
+    left: 0;
+    top: calc(100% + 6px);
+    z-index: 8;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    width: max-content;
+    max-width: min(880px, calc(100vw - 48px));
+    padding: 6px;
+    border-radius: var(--r-panel);
+    background: var(--glass-strong);
+    -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
+    backdrop-filter: blur(var(--glass-blur)) saturate(1.4);
+    box-shadow: var(--shadow-overlay), 0 0 0 1px var(--line);
+    transform-origin: 16px 0;
+    transition:
+      opacity var(--dur-drop) var(--ease-out),
+      transform var(--dur-drop) var(--ease-out),
+      visibility 0s linear 0s;
+  }
+
+  .xrow:not([data-open]) {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translate3d(0, calc(-6px * var(--m-shift)), 0) scale(var(--m-scale-from));
+    transition:
+      opacity var(--dur-drop) var(--ease-out) 60ms,
+      transform var(--dur-drop) var(--ease-out) 60ms,
+      visibility 0s linear calc(var(--dur-drop) + 60ms);
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    .xrow {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      background: var(--s1);
+    }
+  }
+
+  .xi {
+    display: inline-flex;
+  }
+
+  .xi.gap {
+    padding: 0 4px;
+  }
+
+  .vr {
+    width: 1px;
+    height: 20px;
+    background: var(--line);
+  }
+
+  /* 켜고 끄는 칩 — 켜짐 = 잉크 + 옅은 면, 꺼짐 = 흐린 글자. 범례 아이콘은 그 종류의 색(선 · 범례 전용 색). */
   .tg {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 30px;
+    height: 32px;
     padding: 0 10px;
     border-radius: 999px;
     font-size: var(--fs-13);
     color: var(--ink3);
+    white-space: nowrap;
+    transition:
+      background var(--dur-hover) var(--ease-color),
+      color var(--dur-hover) var(--ease-color),
+      transform var(--dur-press) var(--ease-out);
   }
 
   .tg[aria-pressed='true'] {
@@ -1041,8 +1153,10 @@
     color: var(--ink);
   }
 
-  .tg:hover:not(:disabled) {
-    color: var(--ink);
+  @media (hover: hover) and (pointer: fine) {
+    .tg:hover:not(:disabled) {
+      color: var(--ink);
+    }
   }
 
   .tg:disabled {
@@ -1062,30 +1176,40 @@
     background: var(--ema-21);
   }
 
-  .tg.g-pat i {
-    background: var(--warn);
-  }
-
-  .tg.g-setup i {
-    background: var(--pt);
-  }
-
   .tg.g-zone i {
     height: 8px;
     background: color-mix(in srgb, var(--pt) 25%, transparent);
   }
 
-  .tg.g-ev i {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--ok);
+  .tg.ev[aria-pressed='false'] svg {
+    opacity: 0.45;
   }
 
   .tg .n {
     font-size: var(--fs-12);
     color: var(--ink3);
     font-variant-numeric: tabular-nums;
+  }
+
+  @media (max-width: 760px) {
+    .xrow {
+      position: fixed;
+      left: 8px;
+      right: 8px;
+      top: auto;
+      bottom: calc(var(--tabbar-h) + 8px + env(safe-area-inset-bottom, 0px));
+      width: auto;
+      max-width: none;
+      transform-origin: 50% 100%;
+    }
+
+    .xrow:not([data-open]) {
+      transform: translate3d(0, calc(8px * var(--m-shift)), 0) scale(var(--m-scale-from));
+    }
+
+    .tg {
+      height: 44px;
+    }
   }
 
   .cwrap.v2 {

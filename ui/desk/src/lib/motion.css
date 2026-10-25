@@ -13,7 +13,7 @@
  *   .press          누르는 것 — :active 에서 0.97 로 줄었다 돌아온다(160ms).
  *   .glass          기능층(시트 · 팝오버 · 고정 머리)만 — 반투명 + 작은 blur. 콘텐츠 면에 쓰지 않는다.
  *   .m-fade         모션 줄이기에서도 투명도 전환을 남길 요소(전역 규칙이 전환을 0초로 만드는 것을 이 요소만 되돌린다).
- *   .m-stagger > *  펼침 줄의 자식 — --i(순번)마다 --stagger-step 씩 늦게 들어온다(닫힐 때는 거꾸로).
+ *   .m-stagger > *  펼침 줄의 자식 — 닫히면 트리거 뒤에 숨고, 열리면 --i(순번)마다 --stagger-step 씩 늦게 스프링으로 펼쳐진다(닫힐 때는 거꾸로).
  * 스크립트 쪽 짝 = `lib/shell/motion.ts`(Svelte 전환 · 스프링 값 · 모션 줄이기 판정).
  */
 :root {
@@ -76,15 +76,26 @@
   }
 }
 
-/* 펼침 줄 자식 — 열림: 순서대로, 닫힘: 거꾸로(--n = 자식 수). 부모에 data-open 이 붙는다. */
+/* 펼침 줄 자식 — 닫힘: 트리거 뒤(왼쪽 --stagger-dx)에 숨어 투명, 열림: 순서대로(--i × --stagger-step) 제자리로 "탁" 펼쳐진다.
+   열릴 때 이동 곡선 = 스프링(살짝 넘쳤다 섬 — CSS linear() 로 적은 감쇠 0.75 스프링, 못 읽는 브라우저는 같은 모양의 cubic-bezier).
+   닫힐 때는 거꾸로 빠르게(--ease-out, 지연 절반). 부모에 data-open · --n(자식 수), 자식마다 --i. 투명도 · 이동만. */
 .m-stagger > * {
-  transition:
-    transform var(--dur-drop) var(--ease-out),
-    opacity var(--dur-drop) var(--ease-out);
+  transition-property: transform, opacity;
+  transition-duration: var(--dur-drop);
+  transition-timing-function: var(--ease-out);
   transition-delay: calc((var(--n, 1) - 1 - var(--i, 0)) * var(--stagger-step) * 0.5);
 }
 
+.m-stagger:not([data-open]) > * {
+  opacity: 0;
+  transform: translate3d(calc(var(--stagger-dx, -12px) * (var(--i, 0) + 1) * var(--m-shift)), calc(var(--stagger-dy, -4px) * var(--m-shift)), 0)
+    scale(var(--m-scale-from));
+}
+
 .m-stagger[data-open] > * {
+  transition-duration: 260ms, var(--dur-drop);
+  transition-timing-function: cubic-bezier(0.34, 1.32, 0.64, 1), var(--ease-out);
+  transition-timing-function: linear(0, 0.14 4%, 0.46 11%, 0.76 19%, 0.94 27%, 1.03 36%, 1.045 45%, 1.025 57%, 1.005 72%, 1), var(--ease-out);
   transition-delay: calc(var(--i, 0) * var(--stagger-step));
 }
 
