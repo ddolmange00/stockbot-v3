@@ -5100,6 +5100,7 @@ fn the_grade_document_is_the_runners_day_card() {
             grade: "C".into(),
             symbols: vec!["NVDA".into()],
         }],
+        ..stock_host::execution::DayRecords::default()
     };
     let now = world.tick();
     let tick = TickCommit {
