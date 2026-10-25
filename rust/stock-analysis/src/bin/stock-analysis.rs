@@ -80,7 +80,7 @@
 //!
 //! stock-analysis company-us --market US --data-root <data> (--symbol <ticker> | --symbols-file <file>)
 //!                        [--as-of-ns N] [--mode dry-run|commit] [--out <dir>] [--json <file>]
-//!                        [--allow-partial]
+//!                        [--allow-partial] [--deadline-ns N]
 //!                        (the US company analysis document, company_analysis.v1, assembled from the
 //!                        lakes as of the cutoff — the contract map 2026-10-15; commit stores it with
 //!                        deep::put only when every section is assembled (--allow-partial: tests);
@@ -90,15 +90,19 @@
 //!                        analysis_id, analysis_revision, evidence_set_id, pit_cutoff, written (added ·
 //!                        unchanged · dry-run · "not stored: not assembled …" · "refused: …") or error,
 //!                        health, not_assembled, missing_capabilities — and a done line last; without
-//!                        it the batch was cut off. scripts/ops/data_jobs/company_analysis.py closes its
-//!                        analysis jobs from it)
+//!                        it the batch was cut off. --deadline-ns: no ticker started past that instant
+//!                        (UTC ns) — the batch ends with a "stopped" line naming the tickers not started
+//!                        instead of "done", before its caller's kill (10-20..10-24 the 1,800 s kill cut
+//!                        13 batches with no closing line). scripts/ops/data_jobs/company_analysis.py
+//!                        closes its analysis jobs from it)
 //!
 //! stock-analysis company-kr --market KR --data-root <data> (--symbol <code> | --symbols-file <file>)
 //!                        [--as-of-ns N] [--mode dry-run|commit] [--out <dir>] [--json <file>]
-//!                        [--allow-partial]
+//!                        [--allow-partial] [--deadline-ns N]
 //!                        (the KR company analysis document, company_analysis.v1, assembled from the
 //!                        lakes and <data>/state, <data>/observe as of the cutoff — the KR contract map
-//!                        2026-10-15; the same commit rule, --out and --json receipt as company-us —
+//!                        2026-10-15; the same commit rule, --out, --json receipt and --deadline-ns as
+//!                        company-us —
 //!                        analysis_receipt, schema company_kr_receipt.v2, rows add the company name; a
 //!                        class share without its issuer's filings is a not_analyzed row, as the Python
 //!                        producer refused it)
@@ -245,6 +249,9 @@ struct Args {
     /// `company-us` / `company-kr`: store a document whose sections are not all assembled (tests
     /// only).
     allow_partial: bool,
+    /// `company-us` / `company-kr`: start no ticker past this instant (UTC ns) — the caller's kill
+    /// less its margin; the receipt then ends with its `stopped` line.
+    deadline_ns: Option<i64>,
     /// `scores`: `--markets KR,US` (default both; `--market M` also names one).
     markets: Option<Vec<String>>,
     /// `scores`: `--symbols A,B` - only those instruments (on request).
@@ -328,6 +335,7 @@ fn parse() -> Option<Args> {
         skip_forward: false,
         symbols_file: None,
         allow_partial: false,
+        deadline_ns: None,
         markets: None,
         symbols: None,
         force: false,
@@ -364,6 +372,7 @@ fn parse() -> Option<Args> {
             "--ledger-root" => args.ledger_root = Some(PathBuf::from(value)),
             "--runtime-state" => args.runtime_states.push(PathBuf::from(value)),
             "--as-of-ns" => args.as_of_ns = Some(value.parse().ok()?),
+            "--deadline-ns" => args.deadline_ns = Some(value.parse().ok()?),
             "--families" => args.families = Some(value),
             "--mode" => {
                 args.mode = matches!(value.as_str(), "commit" | "dry-run").then_some(value)?;
@@ -429,6 +438,37 @@ fn now_ns() -> i64 {
 
 fn log(message: &str) {
     println!("[stock-analysis] {message}");
+}
+
+/// `symbols[index..]` once `deadline_ns` has passed (the batch starts no further ticker), else
+/// `None`.
+fn past_deadline(deadline_ns: Option<i64>, symbols: &[String], index: usize) -> Option<Vec<String>> {
+    deadline_ns
+        .filter(|deadline| now_ns() >= *deadline)
+        .map(|_| symbols[index..].to_vec())
+}
+
+/// A company batch's closing receipt line and log: `done` when every ticker was started, else the
+/// `stopped` line with the tickers not started.
+fn close_batch(
+    command: &str,
+    receipt: Option<stock_analysis::analysis_receipt::Receipt>,
+    total: usize,
+    failed: usize,
+    unreached: &[String],
+) -> std::io::Result<()> {
+    if !unreached.is_empty() {
+        log(&format!(
+            "{command} stopped at the deadline: {} of {total} started, {} left for the next run",
+            total - unreached.len(),
+            unreached.len()
+        ));
+    }
+    match receipt {
+        Some(receipt) if unreached.is_empty() => receipt.finish(failed),
+        Some(receipt) => receipt.stop(failed, unreached),
+        None => Ok(()),
+    }
 }
 
 /// What the one-bar-per-session rule dropped from the D1 read (nothing logged when it dropped
@@ -2948,7 +2988,12 @@ fn company_us(args: &Args) -> Result<(), (u8, String)> {
         None => None,
     };
     let mut failed = 0_usize;
-    for symbol in &symbols {
+    let mut unreached: Vec<String> = Vec::new();
+    for (index, symbol) in symbols.iter().enumerate() {
+        if let Some(rest) = past_deadline(args.deadline_ns, &symbols, index) {
+            unreached = rest;
+            break;
+        }
         let request = Request::new(symbol, cutoff);
         let assembled = match assemble_with(lakes, &request, &book) {
             Ok(assembled) => assembled,
@@ -3016,9 +3061,7 @@ fn company_us(args: &Args) -> Result<(), (u8, String)> {
                 .map_err(receipt_error)?;
         }
     }
-    if let Some(receipt) = receipt {
-        receipt.finish(failed).map_err(receipt_error)?;
-    }
+    close_batch("company-us", receipt, symbols.len(), failed, &unreached).map_err(receipt_error)?;
     log(&format!(
         "company-us {} documents, {failed} failed ({:.2}s)",
         symbols.len(),
@@ -3105,7 +3148,12 @@ fn company_kr(args: &Args) -> Result<(), (u8, String)> {
     };
     let mut failed = 0_usize;
     let mut not_analyzed = 0_usize;
-    for symbol in &symbols {
+    let mut unreached: Vec<String> = Vec::new();
+    for (index, symbol) in symbols.iter().enumerate() {
+        if let Some(rest) = past_deadline(args.deadline_ns, &symbols, index) {
+            unreached = rest;
+            break;
+        }
         let request = Request::new(symbol, cutoff);
         // A code with no filings to read (a class share without its issuer's link or corp code):
         // not analyzed, with why — the Python producer's PreferredShareNotAnalyzed, not a failure.
@@ -3189,9 +3237,7 @@ fn company_kr(args: &Args) -> Result<(), (u8, String)> {
                 .map_err(receipt_error)?;
         }
     }
-    if let Some(receipt) = receipt {
-        receipt.finish(failed).map_err(receipt_error)?;
-    }
+    close_batch("company-kr", receipt, symbols.len(), failed, &unreached).map_err(receipt_error)?;
     log(&format!(
         "company-kr {} documents, {failed} failed, {not_analyzed} not analyzed ({:.2}s)",
         symbols.len(),
