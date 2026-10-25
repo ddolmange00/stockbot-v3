@@ -1604,11 +1604,25 @@ pub enum CancelReason {
     /// sell goes once the venue answers — never held behind it for the session.
     #[serde(rename = "LADDER_TP_YIELDS_TO_EXIT")]
     TpYieldsToExit,
+    /// FIX-1025 D6 (§2 D9, 정민님 O7 갭다운 보호): before the open — KR 08:55, US 09:25 ET — the
+    /// instrument's open estimate (`ExtendedTapeBook::open_estimate`: the KRX expected price, the
+    /// US pre-market's last minute) is fresh and at or under the scenario's `X`: the resting entry
+    /// that bought nothing is withdrawn so the opening auction cannot fill it into a broken
+    /// setup; its unfilled end returns the candidate to `WATCH`. No estimate, or a stale one, is
+    /// recorded and withdraws nothing. Never a sell.
+    #[serde(rename = "LADDER_ENTRY_OPEN_GAP_BELOW_X")]
+    EntryOpenGapBelowX,
+    /// FIX-1025 D7 (§2 D10): a print ran past the own limit of a working buy that chases above
+    /// `E` — the lot's own breakout entry, a starter's main entry: the remainder is cancelled
+    /// rather than left to fill on a later dip the break never confirmed; a partial fill keeps its
+    /// shares, nothing filled returns the candidate to `WATCH`. Never a sell.
+    #[serde(rename = "LADDER_ENTRY_CHASE_EXCEEDED")]
+    EntryChaseExceeded,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 32] = [
+    pub const ALL: [CancelReason; 34] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1641,6 +1655,8 @@ impl CancelReason {
         CancelReason::LegWithdrawnBelowStop,
         CancelReason::HumanTpYieldsToLeg,
         CancelReason::TpYieldsToExit,
+        CancelReason::EntryOpenGapBelowX,
+        CancelReason::EntryChaseExceeded,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1678,6 +1694,8 @@ impl CancelReason {
             CancelReason::LegWithdrawnBelowStop => "LADDER_LEG_WITHDRAWN_BELOW_STOP",
             CancelReason::HumanTpYieldsToLeg => "LADDER_HUMAN_TP_YIELDS_TO_LEG",
             CancelReason::TpYieldsToExit => "LADDER_TP_YIELDS_TO_EXIT",
+            CancelReason::EntryOpenGapBelowX => "LADDER_ENTRY_OPEN_GAP_BELOW_X",
+            CancelReason::EntryChaseExceeded => "LADDER_ENTRY_CHASE_EXCEEDED",
         }
     }
 }
