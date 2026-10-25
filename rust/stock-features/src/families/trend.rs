@@ -1,6 +1,7 @@
 //! The D1 EMAs the position management reads: `ema20_d1` (the V4 overheat line's base,
 //! `stock-position` ladder policy), `ema10_d1` and `ema21_d1` (the PM variants' switch lines —
-//! BRK's EMA10, PULL's EMA21, `stock_strategy::playbook::pm`).
+//! BRK's EMA10, PULL's EMA21, `stock_strategy::playbook::pm`), `ema50_d1` (FIX-1025 H6: the
+//! pyramid's trend, EMA20 over EMA50 and the close over EMA50).
 //!
 //! The EMA of the completed D1 closes a decision may read, to the latest
 //! (`stock_data::indicators::ema_series`: the simple mean of the first `window` closes as the seed,
@@ -47,6 +48,11 @@ pub(super) fn ema20_d1(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
 /// `ema21_d1` (module doc).
 pub(super) fn ema21_d1(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
     ema_d1(ctx, subject, 21, "ema21_d1")
+}
+
+/// `ema50_d1` (module doc).
+pub(super) fn ema50_d1(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    ema_d1(ctx, subject, 50, "ema50_d1")
 }
 
 #[cfg(test)]

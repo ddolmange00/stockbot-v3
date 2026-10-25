@@ -295,6 +295,8 @@ fn the_add_and_retest_follow_the_traced_subjects() {
             ("support_band_lo", numbers(&[Some(100); 5])),
             // A person's lot (subject 3, lead 10-18): the system adds no risk to it.
             ("human_manual_lot", pattern("FFFTF")),
+            // FIX-1025 H6: none of these lots is on the V2 tranche pin (its add is pm b5_pb).
+            ("pyramid_rule_v1", pattern("TTTTT")),
             // FLOW-1018 §1-7 '구현 10-18 — 프로필': the zone's adds are a swing lot's — a day lot
             // (subject 4, everything else as subject 0) never pyramids.
             ("profile_swing", pattern("TTTTF")),

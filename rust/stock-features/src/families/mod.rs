@@ -192,6 +192,7 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "ema10_d1" => trend::ema10_d1,
         "ema20_d1" => trend::ema20_d1,
         "ema21_d1" => trend::ema21_d1,
+        "ema50_d1" => trend::ema50_d1,
         "atr_14" => volatility::atr_14,
         "truth_state" => states::truth_state,
         "quote_state" => states::quote_state,
@@ -261,6 +262,8 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "m5_reclaim_protected_failed" => zone::m5_reclaim_protected_failed,
         "pullback_since_last_add_or_tp1" => held::pullback_since_last_add_or_tp1,
         "wide_up_bars_3" => held::wide_up_bars_3,
+        "pullback_low_d1" => held::pullback_low_d1,
+        "pullback_low_confirmed" => held::pullback_low_confirmed,
         _ => return None,
     };
     Some(
