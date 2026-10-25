@@ -58,6 +58,26 @@
 //! no cryptographic boundary — a process of the user can still run `stock-human` and submit a
 //! `LIVE_ENABLE` the runtime accepts, which is the residual risk the release accepted. A command
 //! proven once is remembered (APPLIED is terminal, both tables are append-only).
+//!
+//! # The desk's door: a residual risk accepted under the release (F25 LIVE-5 d)
+//!
+//! The desk's `POST /api/v1/commands` (`surface_http::command`) refuses a connection whose
+//! owning process is not the deployment's operator SID (`Gate::check_peer`), an `Origin` other
+//! than `http://<Host>`, a body that is not `application/json`, a missing or wrong
+//! `X-Desk-Token` and a burst over its rate. Each of those keeps out a browser page of another
+//! origin or a process of another user; none keeps out a process of the operator's own user,
+//! which can `GET` the token, send any `Origin` and `POST` `LIVE_ENABLE` like the desk page does.
+//! A press-and-hold, a short-lived token or one bound to a browser cookie is the same: the script
+//! waits, fetches and replays — click safety, not proof of a person. With
+//! `--tailnet-operator` the same holds one device further: any process on the person's other
+//! tailnet device reaches the door with that login, and `LIVE_ENABLE` is not withheld from it.
+//! An operator proof a same-user script cannot produce needs something outside this user's
+//! processes: user presence checked by the OS (Windows Hello / a platform WebAuthn credential whose public key sits in a
+//! file only an elevated install can write), or a second device. Neither is cheap, so under the
+//! owner's same-principal release (2026-10-25) this is accepted as residual risk, made visible
+//! instead: every ON and OFF the runtime accepts is an alert row with its command, its operator
+//! SID and its request's digest (`alert_event` `LIVE_APPROVAL_CHANGED`, the desk's alert
+//! centre), and an ON that did not travel the audited path does not read ON (above).
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -421,7 +441,9 @@ impl HumanApprovalReader {
         let id = stock_surface::CommandId::new(row.command_id)
             .map_err(|error| format!("names no valid command id ({error})"))?;
         let (request, receipt) = crate::human::applied_receipt(conn, &id)
-            .map_err(|error| format!("has a journal in human.sqlite that does not replay ({error})"))?
+            .map_err(|error| {
+                format!("has a journal in human.sqlite that does not replay ({error})")
+            })?
             .ok_or_else(|| "has no APPLIED journal in human.sqlite".to_owned())?;
         judge_provenance(&request, &receipt, row)?;
         let (stored_request, stored_receipt) = runtime_receipt(&self.runtime_db, row.command_id)?;
@@ -526,7 +548,12 @@ fn runtime_receipt(
         conn.pragma_update(None, "query_only", true)?;
         Ok(conn)
     })
-    .map_err(|error| format!("has no readable runtime receipt ({}: {error})", runtime_db.display()))?;
+    .map_err(|error| {
+        format!(
+            "has no readable runtime receipt ({}: {error})",
+            runtime_db.display()
+        )
+    })?;
     let stored: Option<(String, String)> = conn
         .query_row(
             "SELECT request_json, receipt_json FROM human_runtime_receipts WHERE command_id = ?1",
@@ -1143,9 +1170,7 @@ mod tests {
         command(&conn, "CMD-ON-2", "LIVE_ENABLE", "APPLIED");
         row(&conn, ACCOUNT, "CMD-ON-2", "LIVE_ENABLE", 200);
         assert_eq!(
-            reader(&scratch)
-                .approval(ACCOUNT, BrokerVenue::Toss)
-                .code(),
+            reader(&scratch).approval(ACCOUNT, BrokerVenue::Toss).code(),
             "UNREADABLE"
         );
     }
