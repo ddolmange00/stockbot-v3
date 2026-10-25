@@ -53,6 +53,41 @@ pub fn read_dispatched(path: &Path, request: &HumanRequest) -> Result<()> {
     Ok(())
 }
 
+/// The request and the runtime's receipt of an APPLIED command, replayed from `conn`'s journal
+/// exactly as the writer verifies it ([`load`]: every entry re-derived through the stock-surface
+/// kernel, the `human_commands` projection checked against it) — what an ON row's command must
+/// carry before execd reads it ON (`execution::live_approval`, F25 LIVE-5). `None` when the
+/// command is absent or not APPLIED.
+///
+/// # Errors
+///
+/// A row or journal that contradicts the replay, or an APPLIED command whose last journal entry is
+/// not the runtime's receipt of that very request.
+pub(crate) fn applied_receipt(
+    conn: &Connection,
+    id: &CommandId,
+) -> std::result::Result<Option<(HumanRequest, HumanReceipt)>, DomainError> {
+    let Some((request, kernel)) = load(conn, id)? else {
+        return Ok(None);
+    };
+    if kernel.record(id).is_none_or(|r| r.state() != State::Applied) {
+        return Ok(None);
+    }
+    let last: String = conn.query_row(
+        "SELECT operation_json FROM human_command_journal WHERE command_id=?1 ORDER BY sequence DESC LIMIT 1",
+        [id.as_str()],
+        |r| r.get(0),
+    )?;
+    match parse::<Operation>(&last)? {
+        Operation::Finish { receipt } if receipt.request == request => {
+            Ok(Some((request, *receipt)))
+        }
+        _ => Err(invalid(
+            "an APPLIED command whose last journal entry is not the runtime's receipt of it",
+        )),
+    }
+}
+
 /// `human.sqlite` opened read-only (never created), or `None` when it does not
 /// exist yet. The desk's receipts read the ledger through this and [`load`] —
 /// the same replay the writer verifies — and never hold its lease.

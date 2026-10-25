@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use stock_domain::{human::HumanCommandState as State, numeric::Fixed, sqlite::LeasePolicy};
 use stock_host::{
-    execution::live_approval::{HumanApprovalReader, LiveApprovalSource},
+    execution::live_approval::{
+        HumanApprovalReader, LIVE_APPROVAL_UNPROVEN, LiveApprovalRead, LiveApprovalSource,
+    },
     human::{HumanStore, HumanTransport, Settled, recover_pending, settle},
     human_ipc::{HumanMessage, HumanResponse, answer},
     live_on::LiveDeclared,
@@ -515,6 +517,58 @@ fn live_enable_and_disable_write_the_approval_rows_execd_reads() {
     );
     assert!(reader(&digest), "execd reads the ON for its declaration");
     assert!(!reader(&"b".repeat(64)), "and for no other");
+    // F25 LIVE-5: an ON row is ON only with the receipts the audited path writes. The same
+    // journal copied into a state directory whose runtime never took the command (no
+    // runtime.sqlite receipt beside it) is unproven, and so is a bare ON row inserted beside the
+    // real one under a command nobody sent.
+    let unproven = |read: LiveApprovalRead| {
+        assert!(
+            matches!(&read, LiveApprovalRead::Unreadable { reason }
+                if reason.starts_with(LIVE_APPROVAL_UNPROVEN)),
+            "{read:?}"
+        );
+    };
+    let copied = temp.0.join("copied");
+    std::fs::create_dir_all(&copied).unwrap();
+    temp.db("human.sqlite")
+        .execute(
+            "VACUUM INTO ?1",
+            [copied.join("human.sqlite").to_str().unwrap()],
+        )
+        .unwrap();
+    unproven(
+        HumanApprovalReader::in_state_dir(&copied)
+            .with_declarations([("KR".to_owned(), digest.clone())])
+            .approval("KR", stock_execution::BrokerVenue::Toss),
+    );
+    {
+        let forged = Connection::open(copied.join("human.sqlite")).unwrap();
+        forged
+            .execute(
+                "INSERT INTO human_commands (command_id, kind, issued_by, payload_json, state, \
+                 issued_at_ns) VALUES ('forged', 'LIVE_ENABLE', 'test-os-principal', '{}', \
+                 'APPLIED', 1)",
+                [],
+            )
+            .unwrap();
+        forged
+            .execute(
+                "INSERT INTO live_account_approvals (account_id, venue, event, command_id, actor, \
+                 approved_at_ns, revoked_at_ns, recorded_at_ns, declaration_sha256) \
+                 VALUES ('KR', 'TOSS', 'LIVE_ENABLE', 'forged', 'test-os-principal', ?1, NULL, \
+                 ?1, ?2)",
+                params![on.evaluated_at_ns + 1, digest],
+            )
+            .unwrap();
+    }
+    // Copied beside the real runtime.sqlite: the forged command has no receipt there either.
+    std::fs::copy(temp.0.join("runtime.sqlite"), copied.join("runtime.sqlite")).ok();
+    unproven(
+        HumanApprovalReader::in_state_dir(&copied)
+            .with_declarations([("KR".to_owned(), digest.clone())])
+            .approval("KR", stock_execution::BrokerVenue::Toss),
+    );
+    std::fs::remove_dir_all(&copied).unwrap();
 
     // OFF: the file gone and the revision moved — a brake reads neither.
     std::fs::remove_dir_all(&status_dir).unwrap();
