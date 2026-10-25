@@ -3379,7 +3379,11 @@ fn a_new_lot_never_unfunds_an_older_lots_legs() {
     assert_eq!(short.lots[1].why, Some(PLAN_UNFUNDED));
     assert_eq!(short.reserved, older);
     assert_eq!(short.unfunded, newer);
-    assert_eq!(short.available(), newer - 1, "the new lot takes what is left");
+    assert_eq!(
+        short.available(),
+        newer - 1,
+        "the new lot takes what is left"
+    );
 }
 
 /// An unfunded lot's leg is held `CASH_SHORT` (`LOT_PLAN_UNFUNDED`) however much free cash the
