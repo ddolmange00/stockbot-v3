@@ -14,8 +14,8 @@ use stock_domain::time::{Deadline, DeadlineClass, MissPolicy, OrderingKey};
 use stock_position::{
     HoldPolicy, LadderRung, OrderId, PlannedLadder, PolicyContext, PositionError, PositionEvent,
     PositionIntent, PositionOpen, PositionPhase, PositionState, PromotionGate, Purpose, ReasonCode,
-    Reservation, ReservationClass, RungId, RungKind, Side, Sleeve, Transition,
-    attribute_broker_holding, reduce_position,
+    Reservation, ReservationClass, RungId, RungKind, Sleeve, Transition, attribute_broker_holding,
+    reduce_position,
 };
 
 const SCALE: u8 = 2;
@@ -140,28 +140,19 @@ fn a_broker_holding_above_the_lots_own_shares_is_not_the_lots() {
         attribute_broker_holding(&lot(), shares(1_100), money(4_206_000)).unwrap(),
         (shares(100), money(1_000_000))
     );
-    let breached = step(
-        &next,
-        PositionEvent::MarketData {
-            ordering: key(3),
-            last: price(9_400),
-            structure_low: None,
-        },
-    )
-    .expect("a stop breach");
-    let sells: Vec<i64> = breached
-        .intents
-        .iter()
-        .filter_map(|intent| match intent {
-            PositionIntent::OrderIntent {
-                side: Side::Sell,
-                qty,
-                ..
-            } => Some(qty.raw()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(sells, vec![100], "the stop sells the lot's own shares only");
+    // A sell is a promise against the lot's book (`Σ outstanding ≤ qty`): the protective exit
+    // of the lot's own 100 registers, one of the broker's 1,100 cannot.
+    let sell = |qty: i64| PositionEvent::ExitOrderSubmitted {
+        ordering: key(3),
+        order_id: OrderId::new("sell-1").expect("order id"),
+        qty: shares(qty),
+        purpose: Purpose::ProtectiveExit,
+    };
+    assert!(step(&next, sell(100)).is_ok(), "the lot's own shares");
+    assert!(
+        step(&next, sell(1_100)).is_err(),
+        "the owner's shares are never the lot's to sell"
+    );
 }
 
 /// LIVE-3: an answer holding fewer than the lot's own shares restates the book down and the lot

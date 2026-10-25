@@ -586,44 +586,9 @@ fn off_passes_the_lots_own_protective_sell_while_the_broker_also_holds_the_owner
         },
     );
     assert_eq!(world.order_state(&buy), "FILLED");
-    // The lot's own shares as the reducer attributes the broker's 110 (the owner's 100 above).
-    let own = stock_position::PositionState::open(stock_position::PositionOpen {
-        pin: stock_domain::package::PositionPin::new(
-            "W01".to_string(),
-            "0".repeat(64),
-            "1.0.0".to_string(),
-            "scn".to_string(),
-            1,
-            "pm".to_string(),
-            "dec".to_string(),
-            "W01".to_string(),
-        )
-        .unwrap(),
-        instrument_id: instrument(),
-        qty: qty(10),
-        avg_price: price(PRICE),
-        initial_stop: Some(price(PRICE - 100)),
-        initial_risk_1r: money(1_000),
-        ladder: stock_position::PlannedLadder::new(Vec::new()).unwrap(),
-        sleeve: stock_position::Sleeve::Swing,
-        reservation: stock_position::Reservation::new(
-            stock_position::ReservationClass::HardReserved,
-            qty(0),
-            price(PRICE),
-        )
-        .unwrap(),
-        opened_at_seq: stock_domain::time::OrderingKey {
-            engine_delivery_seq: 1,
-            priority_class: 0,
-            source_seq: 1,
-            stable_id: "open".to_string(),
-        },
-        clock_ns: 1,
-    })
-    .unwrap();
-    let (attributed, _) =
-        stock_position::attribute_broker_holding(&own, qty(110), money(110 * PRICE)).unwrap();
-    assert_eq!(attributed, qty(10));
+    // The lot's own shares as step 4-3/4 attributes the broker's 110 (the owner's 100 above,
+    // `stock_position::attribute_broker_holding`, golden_broker_restated): its own 10.
+    let attributed = qty(10);
 
     let listing = world.mirror();
     world.reconcile(ACCOUNT_KR, 110, listing);
