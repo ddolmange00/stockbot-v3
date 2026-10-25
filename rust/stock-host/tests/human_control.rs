@@ -621,7 +621,12 @@ fn live_enable_and_disable_write_the_approval_rows_execd_reads() {
     assert_eq!(
         alerts
             .iter()
-            .map(|(market, subject, code, at, _)| (market.as_str(), subject.as_str(), code.as_str(), *at))
+            .map(|(market, subject, code, at, _)| (
+                market.as_str(),
+                subject.as_str(),
+                code.as_str(),
+                *at
+            ))
             .collect::<Vec<_>>(),
         [
             ("KR", "KR", "ON", on.evaluated_at_ns),

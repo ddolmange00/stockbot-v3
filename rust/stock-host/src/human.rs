@@ -70,7 +70,10 @@ pub(crate) fn applied_receipt(
     let Some((request, kernel)) = load(conn, id)? else {
         return Ok(None);
     };
-    if kernel.record(id).is_none_or(|r| r.state() != State::Applied) {
+    if kernel
+        .record(id)
+        .is_none_or(|r| r.state() != State::Applied)
+    {
         return Ok(None);
     }
     let last: String = conn.query_row(

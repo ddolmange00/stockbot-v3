@@ -431,7 +431,10 @@ mod tests {
         assert_eq!(slot.key(), Some(key));
         assert_eq!(slot.runtime(), None);
         // The live execd's line: the key and the runtime; a respawned runtime named again.
-        assert_eq!(slot.take_line(line(&key, Some(RUNTIME)).as_bytes()), Ok(true));
+        assert_eq!(
+            slot.take_line(line(&key, Some(RUNTIME)).as_bytes()),
+            Ok(true)
+        );
         assert_eq!(slot.runtime(), Some(RUNTIME));
         let respawned = Peer {
             pid: 7,

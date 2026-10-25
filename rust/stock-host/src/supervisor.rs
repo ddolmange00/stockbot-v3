@@ -1247,7 +1247,9 @@ impl Supervisor {
     /// is owed again at the next pass. Nothing without a spawned live execd.
     fn hand_live_link(&mut self) {
         let Supervisor {
-            live_link, services, ..
+            live_link,
+            services,
+            ..
         } = self;
         let Some((key, handed)) = live_link.as_mut() else {
             return;
@@ -1267,12 +1269,11 @@ impl Supervisor {
             live.pid.filter(|_| live.up())
         });
         let (to_runtime, to_live) = crate::live_link::due(runtime, live_pid, handed);
-        if to_runtime
-            && services[0].send_secret_line(&crate::live_link::line(key, None))
-        {
+        if to_runtime && services[0].send_secret_line(&crate::live_link::line(key, None)) {
             handed.runtime = runtime;
         }
-        if let (true, Some(index), Some(pid), Some(runtime)) = (to_live, live_index, live_pid, runtime)
+        if let (true, Some(index), Some(pid), Some(runtime)) =
+            (to_live, live_index, live_pid, runtime)
             && services[index].send_secret_line(&crate::live_link::line(key, Some(runtime)))
         {
             handed.live = Some((pid, runtime));
