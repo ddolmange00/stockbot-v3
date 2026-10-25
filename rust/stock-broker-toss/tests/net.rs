@@ -973,3 +973,203 @@ mod order_submit {
         assert_eq!(transport.api_calls().len(), 4, "nothing sent for a bad id");
     }
 }
+
+// ── LIVE-3: three holders of one client id (STAGE-BOUNDARIES §9-5) ──────────
+
+/// A fake Toss of one client id, shared by every holder: each issuance revokes the token
+/// before it (Toss's rule) and is counted; a read with the one valid token answers, any other
+/// is `401 token-revoked` and counted as a dead-token use. The issuance is slow (150 ms), so
+/// holders that see the same expiry overlap inside it.
+#[derive(Clone, Default)]
+struct OneClientToss(std::sync::Arc<std::sync::Mutex<OneClientState>>);
+
+#[derive(Default)]
+struct OneClientState {
+    issued: u32,
+    valid: Option<String>,
+    dead_uses: u32,
+}
+
+impl OneClientToss {
+    fn state(&self) -> std::sync::MutexGuard<'_, OneClientState> {
+        self.0.lock().expect("fake toss")
+    }
+}
+
+impl Transport for OneClientToss {
+    async fn get(
+        &self,
+        _url: &str,
+        headers: &[(&str, String)],
+    ) -> Result<HttpResponse, HttpFailure> {
+        let used = headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Authorization"))
+            .map(|(_, value)| value.clone());
+        let mut state = self.state();
+        let valid = state.valid.as_ref().map(|token| format!("Bearer {token}"));
+        if valid.is_some() && used == valid {
+            Ok(answer(
+                200,
+                &entry("get_accounts", "200", "brokerageAccount"),
+            ))
+        } else {
+            state.dead_uses += 1;
+            Ok(answer(401, &entry("get_accounts", "401", "tokenRevoked")))
+        }
+    }
+
+    async fn post_form(&self, _url: &str, body: String) -> Result<HttpResponse, HttpFailure> {
+        assert!(body.starts_with("grant_type=client_credentials&client_id="));
+        std::thread::sleep(Duration::from_millis(150));
+        let mut state = self.state();
+        state.issued += 1;
+        let token = format!("tok-{}", state.issued);
+        state.valid = Some(token.clone());
+        Ok(token_reply(&token))
+    }
+}
+
+#[cfg(feature = "order-submit")]
+impl stock_broker_toss::transport::WriteTransport for OneClientToss {
+    async fn post_json(
+        &self,
+        _url: &str,
+        _headers: &[(&str, String)],
+        _body: String,
+    ) -> Result<HttpResponse, HttpFailure> {
+        panic!("no write in the token contract")
+    }
+
+    async fn delete(
+        &self,
+        _url: &str,
+        _headers: &[(&str, String)],
+    ) -> Result<HttpResponse, HttpFailure> {
+        panic!("no write in the token contract")
+    }
+}
+
+/// Writes `value` to the shared cache as Toss's stated token expiring at `expires_at_ns`.
+fn write_token_until(cache: &Path, value: &str, expires_at_ns: i64) {
+    let fingerprint = stock_broker_toss::auth::fingerprint(
+        credentials().client_id(),
+        credentials().client_secret(),
+    );
+    stock_broker_toss::auth::write_cache(
+        cache,
+        &fingerprint,
+        &stock_broker_toss::auth::AccessToken {
+            value: SecretString::new(value).expect("token"),
+            expires_at_ns,
+            issued_at_ns: Some(expires_at_ns - 86_400 * 1_000_000_000),
+        },
+    )
+    .expect("cache");
+}
+
+/// The KR live venue's client, the US one's and the broker view's — three holders, each its own
+/// `TossClient` (its own token store and lock handle) on its own thread, one cache directory —
+/// all read at once, `reads` times each. Returns each holder's client for a last read.
+fn three_holders_read_at_once(
+    toss: &OneClientToss,
+    dir: &Path,
+    reads: usize,
+) -> Vec<TossClient<OneClientToss>> {
+    let start = std::sync::Arc::new(std::sync::Barrier::new(3));
+    let holders: Vec<_> = (0..3)
+        .map(|_| {
+            let toss = toss.clone();
+            let dir = dir.to_path_buf();
+            let start = std::sync::Arc::clone(&start);
+            std::thread::spawn(move || {
+                // No issuance cooldown: the lock and the re-read alone keep one issuance.
+                let mut client = TossClient::new(toss, credentials(), Some(dir.as_path()))
+                    .with_spacing(Spacing::NONE)
+                    .with_issue_cooldown(Duration::ZERO);
+                let rt = runtime();
+                start.wait();
+                for _ in 0..reads {
+                    rt.block_on(client.accounts()).expect("every read answers");
+                }
+                client
+            })
+        })
+        .collect();
+    holders
+        .into_iter()
+        .map(|holder| holder.join().expect("holder"))
+        .collect()
+}
+
+/// §9-5: Toss keeps one valid token per client id and an issuance revokes the one before, so
+/// the three holders of the live client id must share one token. When it expires for all three
+/// at once — by its stated expiry, and again when Toss refuses it before that (`401`) — exactly
+/// one of them issues, under the issuance lock; the others wait, re-read the cache under the
+/// lock and adopt it. Nobody ends up holding a dead token: a last read of each answers with no
+/// further issuance and no refusal.
+#[test]
+fn three_holders_of_one_client_id_issue_once_per_expiry_and_none_keeps_a_dead_token() {
+    let dir = TempDir::new("three-holders");
+    let cache = stock_broker_toss::auth::cache_path(
+        &dir.0,
+        &stock_broker_toss::auth::fingerprint(
+            credentials().client_id(),
+            credentials().client_secret(),
+        ),
+    );
+    let now = stock_broker_toss::wall_clock_ns().expect("clock");
+    let toss = OneClientToss::default();
+
+    // 1. The cached token's stated expiry has passed for everyone.
+    write_token_until(&cache, "tok-0", now - 1_000_000_000);
+    let mut holders = three_holders_read_at_once(&toss, &dir.0, 3);
+    assert_eq!(toss.state().issued, 1, "one issuance for the expiry");
+    assert_eq!(toss.state().dead_uses, 0, "nobody sent the expired token");
+    assert_eq!(read_token(&cache).as_deref(), Some("tok-1"));
+
+    // 2. Toss refuses the shared token before its stated expiry: each holder's next read is a
+    //    401 at once; one issues, the others take the new token from the file.
+    toss.state().valid = None;
+    let rt = runtime();
+    let refused_before = toss.state().dead_uses;
+    let mut refreshed = Vec::new();
+    {
+        let start = std::sync::Arc::new(std::sync::Barrier::new(holders.len()));
+        let threads: Vec<_> = holders
+            .drain(..)
+            .map(|mut client| {
+                let start = std::sync::Arc::clone(&start);
+                std::thread::spawn(move || {
+                    let rt = runtime();
+                    start.wait();
+                    rt.block_on(client.accounts())
+                        .expect("read after the refusal");
+                    client
+                })
+            })
+            .collect();
+        for thread in threads {
+            refreshed.push(thread.join().expect("holder"));
+        }
+    }
+    assert_eq!(toss.state().issued, 2, "one issuance for the refusal");
+    assert_eq!(
+        toss.state().dead_uses - refused_before,
+        3,
+        "each holder met the refusal once"
+    );
+    assert_eq!(read_token(&cache).as_deref(), Some("tok-2"));
+
+    // 3. Nobody holds a dead token: each holder's last read answers, nothing issued again.
+    let dead = toss.state().dead_uses;
+    for client in &mut refreshed {
+        rt.block_on(client.accounts()).expect("last read");
+    }
+    assert_eq!(toss.state().issued, 2);
+    assert_eq!(
+        toss.state().dead_uses,
+        dead,
+        "no holder kept a revoked token"
+    );
+}
