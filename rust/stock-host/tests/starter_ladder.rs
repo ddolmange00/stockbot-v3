@@ -3322,6 +3322,66 @@ fn the_reservation_survives_a_restart() {
     }
 }
 
+/// FIX-1025 C5 follow-up (lead 2026-10-25 — 정민님: legs sit at real supports and stand for the
+/// scenario's life): the reservation funds the older lot's planned legs before a new lot's. A new
+/// entry whose plan the cash cannot hold beside them takes what is left and is the one unfunded;
+/// newest first it would have starved the older lot's legs.
+#[test]
+fn a_new_lot_never_unfunds_an_older_lots_legs() {
+    let mut lot = Lot::starter_filled();
+    // A second entry of the setup, decided at 10:30 and not yet filled: the new lot.
+    let mut second = Starter::new();
+    second.at = kst(10, 30, 0);
+    second.market.instruments = BTreeMap::from([(INSTRUMENT.to_owned(), facts(second.at))]);
+    let (plan, draft, starter_plan) = second.granted();
+    let opened = lot
+        .manage
+        .open_entry(
+            &EntryOpening {
+                plan: &plan,
+                draft: &draft,
+                atr: Some(Fixed::new(400, 0).expect("atr")),
+                starter: Some(&starter_plan),
+                playbook: None,
+                take_profit: None,
+                ticket: None,
+                stop: None,
+            },
+            &lot.calendar,
+            &mut lot.seq,
+            pit(second.at),
+        )
+        .expect("the new lot opens");
+    lot.take(opened);
+    let new_lot = format!("{ACCOUNT}:{}", starter_lot_id(&candidate(), second.at));
+
+    let plenty = lot.manage.plan_funding(ACCOUNT, 1_000_000_000);
+    let order: Vec<&str> = plenty
+        .lots
+        .iter()
+        .map(|line| line.position_id.as_str())
+        .collect();
+    assert_eq!(
+        order,
+        [lot.position_id.as_str(), new_lot.as_str()],
+        "oldest first: the filled lot, then the new one"
+    );
+    let (older, newer) = (plenty.lots[0].claim, plenty.lots[1].claim);
+    assert!(older > 0 && newer > 0, "{plenty:?}");
+
+    // The cash holds one plan, not both: the older lot keeps its legs.
+    let short = lot.manage.plan_funding(ACCOUNT, older + newer - 1);
+    assert_eq!(short.lots[0].position_id, lot.position_id);
+    assert!(short.lots[0].funded, "{short:?}");
+    assert_eq!(short.lots[0].why, None);
+    assert_eq!(short.lots[1].position_id, new_lot);
+    assert!(!short.lots[1].funded);
+    assert_eq!(short.lots[1].why, Some(PLAN_UNFUNDED));
+    assert_eq!(short.reserved, older);
+    assert_eq!(short.unfunded, newer);
+    assert_eq!(short.available(), newer - 1, "the new lot takes what is left");
+}
+
 /// An unfunded lot's leg is held `CASH_SHORT` (`LOT_PLAN_UNFUNDED`) however much free cash the
 /// account shows — nothing sold to fund it — and its protective exit still goes; a funded lot's
 /// leg rests on its own claim with no other free cash than its fee.
