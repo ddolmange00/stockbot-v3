@@ -33,7 +33,7 @@
 | `FHPTJ04030000` `/quotations/inquire-investor-time-by-market` | 시장별 투자자매매동향(시세) [v1_국내주식-074], HTS [0403] | **시장·업종**(`FID_INPUT_ISCD` 시장, `FID_INPUT_ISCD_2` 업종) | **시각 칸 없음 [확인: chk 칸 목록]**. 응답 행 수(누계 1행인지 여러 행인지)는 **미확인**. 시각이 찍힌 시계열은 폴링(수신 시각)으로 만들어야 함 | 외국인·개인·기관계·증권·투신·사모·은행·보험·종금·기금·기타단체·기타법인 × 매도/매수 거래량·대금·순매수 | 없음 |
 | `FHKST644400C0` `/quotations/frgnmem-pchs-trend` | 종목별 외국계 순매수추이 [국내주식-164], HTS [0433] | **종목**(`FID_INPUT_ISCD`, `FID_INPUT_ISCD_2=99999`) | `bsop_hour` 행 → 장중 시계열 | `frgn_seln_vol` · `frgn_shnu_vol` · `glob_ntby_qty`(외국계 순매수) · `frgn_ntby_qty_icdc` | 없음 |
 | `FHPST04320000` `/quotations/frgnmem-trade-trend` | 회원사 실시간 매매동향(틱) [국내주식-163] | 종목 또는 시장 × 회원사(`99999`=전체) | 틱(`bsop_hour`), `tr_cont` 연속조회 | `total_seln_qty` · `total_shnu_qty` · `cntg_vol` · `acml_ntby_qty` · `glob_ntby_qty` | 없음 |
-| `FHPPG04650101` `/quotations/program-trade-by-stock` | 종목별 프로그램매매추이(체결) [v1_국내주식-044], HTS [0465] | 종목(`J`/`NX`/`UN`) | `bsop_hour` 행 | `whol_smtn_seln/shnu_vol`·`_tr_pbmn`·`whol_smtn_ntby_qty`·`_tr_pbmn` 등 | 없음 |
+| `FHPPG04650101` `/quotations/program-trade-by-stock` | 종목별 프로그램매매추이(체결) [v1_국내주식-044], HTS [0465] | 종목(`J`/`NX`/`UN`) | `bsop_hour` 행 | `whol_smtn_seln/shnu_vol`·`_tr_pbmn`·`whol_smtn_ntby_qty`·`_tr_pbmn` 등 (금액 = 원 — 문서에 단위 없음, 2026-10-25 저장 행 108,010개로 잼: 금액 ÷ 수량 ÷ 현재가 중앙값 0.999) | 없음 |
 | `FHKST644100C0` | 외국계 매매종목 가집계 [국내주식-161] | 시장 순위(종목 목록) | 현재 | — | 없음 |
 | `FHPTJ04400000` | 국내기관_외국인 매매종목가집계 [국내주식-037] | 시장 순위 | 가집계 입력 시각 4회 | 외국인·기관계·투신·은행·보험·종금·기금·기타 순매수 수량·대금 | 없음 |
 | `FHPPG04600101` | 프로그램매매 종합현황(시간) [국내주식-114] | 시장(K/Q) | 시간 | 미확인 | 미확인 |

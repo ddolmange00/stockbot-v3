@@ -568,7 +568,9 @@ pub fn model(inputs: &Inputs<'_>, now_us: i64) -> ModelOutput {
         omitted.push(json!({
             "code": "DESK_MACRO_LANE_NOT_COLLECTED",
             "items": not_collected,
-            "reason": "KR TIGER 200 섹터 ETF — lake 에 이 ETF 들의 D1 일봉이 없음: KR 일봉 수집(ingest_bars krx = KRX Open API sto/stk_bydd_trd·ksq_bydd_trd)은 주식 보드만 받고 ETF 보드는 받지 않음 · 국장 섹터 축은 아래 업종 지수 칸(KRIDX)이 맡음",
+            "reason": "국장 TIGER 200 섹터 ETF — 이 ETF 들의 일봉이 쌓여 있지 않음: 국장 일봉 수집은 한국거래소 유가증권 · 코스닥 주식 시세만 받고 ETF 시세는 받지 않음 · 국장 업종 흐름은 아래 업종 지수 칸이 맡음",
+            // The machine record of the cause (the job and its KRX Open API endpoints) — not screen text.
+            "source_detail": "ingest_bars krx = KRX Open API sto/stk_bydd_trd · ksq_bydd_trd (stock boards only)",
         }));
     }
     sections.insert("SECTOR_ETF", etfs);
@@ -618,7 +620,7 @@ pub fn model(inputs: &Inputs<'_>, now_us: i64) -> ModelOutput {
         "age_lane": "일봉 lane 의 낡음 = 마지막 종가가 같은 시장 기준 lane(KOSPI·SPY)의 마지막 종가보다 이르면 낡음",
         "today": "오늘 = 지도 장중 스윕의 KIS 전일 대비율 그대로(국장 업종 = KIS 업종지수, 미장 섹터 ETF = 그 ETF 시세) · 정규장 밖은 마지막 정규장 스윕 값",
         "krx_label": "한국거래소 통계정보(K200 옵션 풋·콜 비율 — KRX Open API 이용약관 제10조③ 출처 표기)",
-        "k200_options": "K200 옵션 = KRX 일별 월물 정규장(위클리·야간 제외) · 풋/콜 = 풋 합 ÷ 콜 합 · 등가격 = 그날 코스피 200 종가에 가장 가까운 행사가(같으면 낮은 쪽) · 최대 미결제 = 그 월물·옆에서 미결제약정이 가장 많은 행사가 · 내재변동성 = KRX 표기 그대로(단위 문서 없음)",
+        "k200_options": "K200 옵션 = KRX 일별 월물 정규장(위클리·야간 제외) · 풋/콜 = 풋 합 ÷ 콜 합 · 등가격 = 그날 코스피 200 종가에 가장 가까운 행사가(같으면 낮은 쪽) · 최대 미결제 = 그 월물·옆에서 미결제약정이 가장 많은 행사가 · 내재변동성 = KRX 표기 그대로(단위 문서 없음) · 해석 = 고정 규칙 문장(근월물 · 전체 월물 풋/콜을 따로, 종가 위·아래 10% 안 콜 · 풋 미결제 최대 = 저항 · 지지로 읽히는 자리, 맥스페인 = 만기 정산가별 옵션 내재가치 합이 가장 작은 행사가, IV 스큐 = 종가 5% 바깥 풋 · 콜 IV 차) — 설명 전용, 매매 판단에 쓰지 않음",
     });
     ModelOutput {
         data: json!({

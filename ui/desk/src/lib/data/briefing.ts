@@ -441,6 +441,44 @@ export interface InvestorMarket {
   value_unit_verified: boolean;
   unit_note: string | null;
   boards: { board: string | null; through_session: string | null; rows: InvestorFlowRow[]; rows_total_count: number | null; blank_reason: string | null }[];
+  /** 수급 해석(서버 `reading` — refdata.rs FLOW_READING_RULE, 보드마다 한 줄 · 숫자 포함). 이전 서버 · 문서 없음 · 단위 미확정이면 null + 사유. */
+  reading: FlowReading | null;
+  reading_blank_reason: string | null;
+}
+
+/** 시장 수급 해석 한 보드(서버 문장 그대로 — 화면은 문장을 짓지 않는다). 문장이 없으면 text null + 사유. */
+export interface FlowReadingBoard {
+  board: string;
+  session: string | null;
+  text: string | null;
+  text_blank_reason: string | null;
+}
+
+export interface FlowReading {
+  rule: string;
+  /** 규칙 말(툴팁). */
+  rule_text: string;
+  authority: string;
+  boards: FlowReadingBoard[];
+}
+
+function parseFlowReading(value: unknown, path: string): FlowReading | null {
+  if (value === undefined || value === null) return null;
+  const o = obj(value, path);
+  return {
+    rule: str(has(o, 'rule', path), `${path}.rule`),
+    rule_text: str(has(o, 'rule_text', path), `${path}.rule_text`),
+    authority: str(has(o, 'authority', path), `${path}.authority`),
+    boards: list(has(o, 'boards', path), `${path}.boards`, (v, p) => {
+      const b = obj(v, p);
+      return {
+        board: str(has(b, 'board', p), `${p}.board`),
+        session: dateOrNull(has(b, 'session', p), `${p}.session`),
+        text: strOrNull(has(b, 'text', p), `${p}.text`),
+        text_blank_reason: strOrNull(opt(b, 'text_blank_reason') ?? null, `${p}.text_blank_reason`),
+      };
+    }),
+  };
 }
 
 function parseInvestorMarket(value: unknown, path: string): InvestorMarket | null {
@@ -471,6 +509,8 @@ function parseInvestorMarket(value: unknown, path: string): InvestorMarket | nul
           };
         })
       : [],
+    reading: parseFlowReading(opt(o, 'reading'), `${path}.reading`),
+    reading_blank_reason: strOrNull(opt(o, 'reading_blank_reason') ?? null, `${path}.reading_blank_reason`),
   };
 }
 

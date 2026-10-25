@@ -868,6 +868,77 @@ fn sector_flow_keeps_the_axes_apart_and_says_what_is_missing() {
     assert_eq!(data["us_sectors"]["daily"]["kst_date"], "2026-09-23");
 }
 
+/// F25 BRIEF-BE: the KR DART list's event filings are back on the radar (tone, importance from
+/// the kernel risk level, receipt day only), with the list's own state line; news rows carry the
+/// analysis news tab's 호재 · 악재.
+#[test]
+fn the_event_radar_carries_the_kr_dart_list_and_its_state() {
+    use stock_analysis::dart_filings::{commit, filing, read_row};
+    use stock_host::surface_http::brief_filings::KrFilings;
+    let repo = LegacyRepo::full("s1-kr-filings");
+    let lake = repo.root().join("data/lake/analysis");
+    let seen = (now_a() - 3_600_000_000) * 1_000;
+    let entry = |receipt: &str, title: &str| {
+        json!({"rcept_no": receipt, "corp_code": "00126380", "corp_name": "삼성전자",
+               "stock_code": "005930", "corp_cls": "Y", "report_nm": title, "rcept_dt": "20260922"})
+    };
+    let mut rows = vec![
+        filing(
+            &entry("20260922000001", "주요사항보고서(유상증자결정)"),
+            seen,
+            seen,
+        )
+        .unwrap(),
+        filing(
+            &entry("20260922000002", "단일판매ㆍ공급계약체결"),
+            seen,
+            seen,
+        )
+        .unwrap(),
+        filing(&entry("20260922000003", "분기보고서 (2026.06)"), seen, seen).unwrap(),
+    ];
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 9, 22).unwrap();
+    for class in ["Y", "K", "N"] {
+        rows.push(read_row(day, class, "OK", Some(3), Some(3), seen, seen));
+    }
+    commit(&lake, rows).unwrap();
+    let mut filings = KrFilings::new(repo.root());
+    filings.refresh(now_a());
+    let importer = imported_at(&repo, now_a());
+    let ctx = Context::new(&importer, &FixedProcess::gone(), now_a());
+    let s = &importer.sources;
+    let names = NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome);
+    let events = briefing::event_radar(&View::new(&ctx, &names).with_kr_filings(&filings));
+    reasoned("event_radar with the KR DART list", &events.data);
+    let items = events.data["items"].as_array().unwrap();
+    let rights = items
+        .iter()
+        .find(|e| e["id"] == "DISC:KR:20260922000001")
+        .expect("the rights issue");
+    assert_eq!(rights["type"], "DISCLOSURE");
+    assert_eq!(rights["tone"], "BAD");
+    assert_eq!(rights["importance"], "HIGH");
+    assert!(rights["at"].is_null());
+    assert_eq!(rights["filed_date"], "2026-09-22");
+    assert_eq!(rights["symbols"][0]["code"], "005930");
+    let contract = items
+        .iter()
+        .find(|e| e["id"] == "DISC:KR:20260922000002")
+        .expect("the supply contract");
+    assert_eq!(contract["tone"], "GOOD");
+    assert!(contract["importance"].is_null());
+    assert!(!items.iter().any(|e| e["id"] == "DISC:KR:20260922000003"));
+    assert_eq!(events.data["sources"]["kr_disclosures"]["health"], "LIVE");
+    // Without the list attached the radar keeps its ownership-only contract.
+    let plain = briefing::event_radar(&View::new(&ctx, &names));
+    assert!(plain.data["sources"].get("kr_disclosures").is_none());
+    // News rows: the headline's tone by the news tab's rule.
+    for news in items.iter().filter(|e| e["type"] == "NEWS") {
+        assert!(news["tone"].is_string() || news["tone_blank_reason"].is_object());
+        assert_eq!(news["tone_rule"], stock_analysis::news_tone::RULE);
+    }
+}
+
 #[test]
 fn every_block_is_honest_when_the_export_is_missing() {
     let repo = LegacyRepo::empty("s1-missing");
