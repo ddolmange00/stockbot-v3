@@ -127,20 +127,7 @@
       "status": "MISSING",
       "use": "DISPLAY_ONLY"
     },
-    "gaps": [
-      {
-        "field": "broker_account",
-        "reason": "이 장부는 Shadow 가상 장부 — 브로커 실계좌가 아니고 주문도 없음. Toss 실계좌는 계좌 페이지에 따로 있고 숫자를 섞지 않음"
-      },
-      {
-        "field": "growth_curve",
-        "reason": "입금 보정 NAV 곡선 생산자 없음 — 러너는 현재 평가만 게시(이력 없음)"
-      },
-      {
-        "field": "plan_compliance",
-        "reason": "보유 계획 준수 조회 모델 없음"
-      }
-    ],
+    "gaps": [],
     "lots": [],
     "market": "US",
     "open_orders": [],

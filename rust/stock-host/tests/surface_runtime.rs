@@ -1549,6 +1549,12 @@ fn the_declared_paper_account_is_the_default_and_account_names_another() {
         .iter()
         .filter_map(|g| g["field"].as_str())
         .collect();
+    // FIX-1025 gaps sweep: the broker cells say why on themselves, not as a gaps list.
+    assert!(
+        data["broker"]["blank_reason"].is_string(),
+        "{}",
+        data["broker"]
+    );
     for field in [
         "broker_cash",
         "broker_cash_as_of",
@@ -1556,7 +1562,7 @@ fn the_declared_paper_account_is_the_default_and_account_names_another() {
         "unknown_orders",
         "reconcile_divergence",
     ] {
-        assert!(gap_fields.contains(&field), "{field} in {gap_fields:?}");
+        assert!(!gap_fields.contains(&field), "{field} in {gap_fields:?}");
     }
     let (data, _) =
         runtime::account_named(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();

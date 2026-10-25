@@ -112,16 +112,7 @@
       "expired": null,
       "text": null
     },
-    "gaps": [
-      {
-        "field": "last_price",
-        "reason": "마지막 가격 = 마지막 완료 일봉 종가 — 러너는 15분봉 종가·실시간 호가로 판정한다(저장된 분봉 없음)"
-      },
-      {
-        "field": "quantity",
-        "reason": "수량은 러너 계좌 자본·호가·거래대금으로 발주 직전에 정함 — 계획은 비중 규칙만 싣는다"
-      }
-    ],
+    "gaps": [],
     "instrument": "000002",
     "invalidation": [],
     "invalidation_model": null,

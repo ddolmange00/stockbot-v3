@@ -340,28 +340,6 @@ fn zone_json(z: &RunnerZoneDoc) -> Value {
     out
 }
 
-fn gap(field: &str, reason: &str) -> Value {
-    json!({"field": field, "reason": reason})
-}
-
-fn gaps() -> Vec<Value> {
-    vec![
-        gap("entry_band", "진입 밴드 — 러너 시나리오는 진입 가격 하나"),
-        gap(
-            "scenario_revisions",
-            "시나리오 개정 이력 — 후보 기록은 최신 시나리오 하나만 보관",
-        ),
-        gap(
-            "evaluation_request",
-            "시나리오 평가 요청 — 러너에 이 종목 평가를 맡기는 기능은 아직 없음(시나리오 보기는 분석용 계산)",
-        ),
-        gap(
-            "manual_position",
-            "실계좌(Toss) 보유 — 계좌 조회 모델(ui.account.v1)이 따로 보임 · 이 러너 모델은 러너 장부만(종목 단위 합류 없음)",
-        ),
-    ]
-}
-
 /// The cards' order and letters.
 fn scenario_cards(open: &[&Candidate], rows: &BTreeMap<String, Value>) -> Vec<Value> {
     open.iter()
@@ -725,7 +703,7 @@ pub(crate) fn read_detailed(
             "judge": judge,
             "judge_blank_reason": judge_blank,
             "timeline": timeline(&all_rows),
-            "gaps": gaps(),
+            "gaps": [],
             "row_defects": held.defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
     });
     Ok(Detailed {

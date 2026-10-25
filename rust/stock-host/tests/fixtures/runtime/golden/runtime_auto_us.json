@@ -94,20 +94,7 @@
         }
       ]
     },
-    "gaps": [
-      {
-        "field": "entry_band",
-        "reason": "러너 시나리오의 진입은 가격 하나(coordinates.entry) — 진입 밴드 없음"
-      },
-      {
-        "field": "sleeve_performance",
-        "reason": "슬리브 성과(승률·평균 R·PF·MDD)는 복기·검증 R2 에 — 닫힌 로트 원장을 요청 때 다시 세워 집계하므로 매초 게시하는 이 요약에는 싣지 않음"
-      },
-      {
-        "field": "watchdog",
-        "reason": "Rust 러너에는 legacy 워치독 판정이 없음 — 감독기 문서로 판정"
-      }
-    ],
+    "gaps": [],
     "lanes": {
       "closed": [
         {

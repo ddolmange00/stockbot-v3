@@ -142,10 +142,6 @@ const LEGACY_MANIFEST: &str = "active_runtime.json";
 
 const MARKETS: [(&str, MarketId); 2] = [("KR", MarketId::Kr), ("US", MarketId::Us)];
 
-fn gap(field: &str, reason: &str) -> Value {
-    json!({"field": field, "reason": reason})
-}
-
 fn at_ns(ns: i64) -> Value {
     rfc3339_micros(ns.div_euclid(1_000)).map_or(Value::Null, Value::String)
 }
@@ -2012,16 +2008,8 @@ pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRea
     );
     let (jobs, job_files) = reader.jobs.block(&read.config.state_dirs);
     files.extend(job_files);
-    let gaps = vec![
-        gap(
-            "rust_logs",
-            "Rust 서비스 로그 파일이 없음 — 감독기가 자식의 표준 오류를 자기 콘솔로 넘김",
-        ),
-        gap(
-            "lake_freshness",
-            "D1 신선도 판정은 러너 몫 — 러너가 게시하는 준비 조건으로 봄",
-        ),
-    ];
+    // FIX-1025 gaps sweep: notes about what the board does not judge are not gaps.
+    let gaps: Vec<Value> = Vec::new();
     let data = json!({
         "lake": lake_block(reader),
         "ingest": ingest_block(reader),
@@ -2084,7 +2072,7 @@ pub fn log_tail(reader: &SystemReader) -> ModelOutput {
         "logs": logs,
         "line_cap": TAIL_LINES,
         "masking": "비밀 이름 뒤의 값(6자 이상)은 *** 로 가림",
-        "gaps": [gap("rust_logs", "Rust 서비스 로그 파일이 없음 — 감독기가 자식의 표준 오류를 자기 콘솔로 넘김")],
+        "gaps": [],
     });
     ModelOutput {
         data,

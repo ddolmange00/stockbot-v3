@@ -16,6 +16,10 @@
 //! | holds none, the batch answer was computed on a runner candidate since closed | `NOT_READY` `PREPARED_RUNNER_CLOSED` — the stored coordinates were the runner's, not the instrument's own pattern; the next batch draws them |
 //! | holds none, no stored answer | `NOT_READY` `PREPARED_NOT_READY` — the batch never ran for the market, did not reach the instrument (no daily lane at the batch), or the file is unreadable, said in words |
 //!
+//! The chart's and the quick drawer's `setups` (kind `SETUPS`, `chart::setups::KeptSetups`) are the
+//! batch's for **every** instrument, held or not — the runner's candidate carries no geometry —
+//! and drawn only while their inputs' digest is the bars' now (`PREPARED_STALE` otherwise).
+//!
 //! # The file
 //!
 //! `data/state/desk_prepared.sqlite` (WAL; the desk's own file, read `?mode=ro` per request):
@@ -49,11 +53,11 @@ use super::runtime::{Answer, RuntimeConfig};
 use crate::legacy_import::SourceStatus;
 
 /// Rule version of the prepared answers (bump on any change of what is stored or served).
-pub const PREPARED_RULE: &str = "desk-prepared.2026-10-25.1";
+pub const PREPARED_RULE: &str = "desk-prepared.2026-10-25.2";
 /// The file, below the repository root.
 pub const DB_FILE: &str = "data/state/desk_prepared.sqlite";
 /// The file's schema (`meta.schema`).
-pub const SCHEMA: &str = "desk_prepared.v1";
+pub const SCHEMA: &str = "desk_prepared.v2";
 /// The basis of a stored answer.
 pub const PREMARKET_BATCH: &str = "PREMARKET_BATCH";
 /// The basis of an answer computed at request time on the runner's candidate.
@@ -63,11 +67,11 @@ const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 const DDL: &str = "
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-INSERT OR IGNORE INTO meta(key, value) VALUES ('schema', 'desk_prepared.v1');
+INSERT OR IGNORE INTO meta(key, value) VALUES ('schema', 'desk_prepared.v2');
 CREATE TABLE IF NOT EXISTS prepared(
     market TEXT NOT NULL CHECK (market IN ('KR', 'US')),
     symbol TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('PLAN', 'OUTLOOK', 'SCENARIO')),
+    kind TEXT NOT NULL CHECK (kind IN ('PLAN', 'OUTLOOK', 'SCENARIO', 'SETUPS')),
     computed_at_us INTEGER NOT NULL,
     run_started_at_us INTEGER NOT NULL,
     body BLOB NOT NULL,
@@ -80,7 +84,10 @@ CREATE TABLE IF NOT EXISTS runs(
     names INTEGER NOT NULL,
     answered INTEGER NOT NULL,
     failed INTEGER NOT NULL,
-    rule TEXT NOT NULL
+    rule TEXT NOT NULL,
+    -- Each kind's summed wall time over the run, ms (a JSON object by kind code) — the batch's
+    -- cost by answer, measured on every run (the scale test reads it).
+    kind_ms TEXT NOT NULL DEFAULT '{}'
 );
 ";
 
@@ -93,11 +100,15 @@ pub enum Kind {
     Outlook,
     /// `ui.scenario_request.v1` (`scenario::read`).
     Scenario,
+    /// The chart's and the quick drawer's `setups` judgement (`chart::setups::KeptSetups`) — of
+    /// **every** instrument, the runner's candidates too: the runner's candidate carries E / X / H
+    /// but no geometry, and the chart joins it per request (`join_runner`).
+    Setups,
 }
 
 impl Kind {
     /// Every kind, in the batch's order.
-    pub const ALL: [Kind; 3] = [Kind::Plan, Kind::Outlook, Kind::Scenario];
+    pub const ALL: [Kind; 4] = [Kind::Plan, Kind::Outlook, Kind::Scenario, Kind::Setups];
 
     /// The stored code.
     pub const fn code(self) -> &'static str {
@@ -105,6 +116,7 @@ impl Kind {
             Kind::Plan => "PLAN",
             Kind::Outlook => "OUTLOOK",
             Kind::Scenario => "SCENARIO",
+            Kind::Setups => "SETUPS",
         }
     }
 
@@ -114,6 +126,7 @@ impl Kind {
             Kind::Plan => "종목 계획",
             Kind::Outlook => "종목 전망",
             Kind::Scenario => "시나리오",
+            Kind::Setups => "차트 셋업",
         }
     }
 }
@@ -163,6 +176,27 @@ fn open(root: &Path, write: bool) -> Result<Option<Connection>, String> {
             return Err(format!(
                 "장전 계산 파일이 WAL 로 열리지 않음(journal_mode = {mode})"
             ));
+        }
+        // A file of an older schema holds the batch's own derived answers only: they go, and
+        // this run answers again (the readers refuse the old schema until then).
+        let held: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema'
+                 AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .or_else(|error| match error {
+                rusqlite::Error::SqliteFailure(..) => Ok(None),
+                other => Err(other),
+            })
+            .map_err(fail)?;
+        if held.as_deref().is_some_and(|held| held != SCHEMA) {
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS prepared; DROP TABLE IF EXISTS runs; DELETE FROM meta WHERE key = 'schema';",
+            )
+            .map_err(fail)?;
         }
         conn.execute_batch(DDL).map_err(fail)?;
     }
@@ -349,7 +383,7 @@ fn prepared_file(status: SourceStatus, reason: Option<String>) -> SourceFile {
 }
 
 /// Why `market:symbol` has no stored `kind` answer, in words (`PREPARED_NOT_READY`).
-fn missing_reason(
+pub(crate) fn missing_reason(
     root: &Path,
     market: &str,
     symbol: &str,
@@ -523,7 +557,7 @@ fn answers(
     names: &NameIndex,
     reads: &InstrumentReads,
     inst: &Instrument,
-) -> Vec<(Kind, Built)> {
+) -> Vec<(Kind, Built, std::time::Duration)> {
     let inputs = super::outlook::Inputs {
         config: runtime,
         root,
@@ -537,6 +571,7 @@ fn answers(
     Kind::ALL
         .into_iter()
         .map(|kind| {
+            let clock = std::time::Instant::now();
             let now = now_us();
             let answer = match kind {
                 Kind::Plan => super::symbol_plan::read(&inputs, reads, inst, now)
@@ -554,8 +589,19 @@ fn answers(
                     now.saturating_mul(1_000),
                 )
                 .map_err(|_| "시나리오를 읽지 못함".to_owned()),
+                // Nothing to judge (no lane bars after the cut, none judged) = nothing kept: the
+                // chart states that blank from the bars alone.
+                Kind::Setups => {
+                    super::analysis::chart::setups::kept_for(reads, inst, now.saturating_mul(1_000))
+                        .and_then(|kept| {
+                            kept.map_or(Ok(Value::Null), |kept| {
+                                serde_json::to_value(kept).map_err(|error| error.to_string())
+                            })
+                        })
+                        .map(|data| (data, Vec::new()))
+                }
             };
-            (kind, answer)
+            (kind, answer, clock.elapsed())
         })
         .collect()
 }
@@ -580,9 +626,12 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     let started = now_us();
     let reads = InstrumentReads::new(&args.root);
     let names = NameIndex::default();
+    // The daily index warmed whole first, `--symbols` or not: a lane read from months still
+    // loading would be judged on partial history (and never match the desk's digest).
+    let universe = analysis::chart::d1_symbols(&reads, args.market);
     let symbols = match &args.symbols {
         Some(list) => list.clone(),
-        None => match analysis::chart::d1_symbols(&reads, args.market) {
+        None => match universe {
             Ok(list) => list,
             Err(why) => {
                 log(json!({"desk_prepare": "no_universe", "market": args.market, "cause": why}));
@@ -590,13 +639,14 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             }
         },
     };
-    let record = |finished: Option<i64>, answered: i64, failed: i64| {
+    let record = |finished: Option<i64>, answered: i64, failed: i64, kind_ms: &Value| {
         conn.execute(
-            "INSERT INTO runs(market, started_at_us, finished_at_us, names, answered, failed, rule)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO runs(market, started_at_us, finished_at_us, names, answered, failed, rule, kind_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(market) DO UPDATE SET started_at_us = excluded.started_at_us,
                finished_at_us = excluded.finished_at_us, names = excluded.names,
-               answered = excluded.answered, failed = excluded.failed, rule = excluded.rule",
+               answered = excluded.answered, failed = excluded.failed, rule = excluded.rule,
+               kind_ms = excluded.kind_ms",
             params![
                 args.market,
                 started,
@@ -604,11 +654,23 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
                 i64::try_from(symbols.len()).unwrap_or(i64::MAX),
                 answered,
                 failed,
-                PREPARED_RULE
+                PREPARED_RULE,
+                kind_ms.to_string()
             ],
         )
     };
-    if let Err(why) = record(None, 0, 0) {
+    // Summed in µs (a name's answer often takes under 1 ms), stated in ms.
+    let mut kind_us: std::collections::BTreeMap<&'static str, u128> =
+        Kind::ALL.iter().map(|kind| (kind.code(), 0)).collect();
+    let in_ms = |kind_us: &std::collections::BTreeMap<&'static str, u128>| -> Value {
+        json!(
+            kind_us
+                .iter()
+                .map(|(k, us)| (*k, us / 1_000))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        )
+    };
+    if let Err(why) = record(None, 0, 0, &json!({})) {
         log(json!({"desk_prepare": "refused", "cause": why.to_string()}));
         return ExitCode::from(2);
     }
@@ -624,7 +686,11 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             continue;
         };
         let mut whole = true;
-        for (kind, answer) in answers(&args.runtime, &args.root, &names, &reads, &inst) {
+        for (kind, answer, took) in answers(&args.runtime, &args.root, &names, &reads, &inst) {
+            *kind_us.entry(kind.code()).or_default() += took.as_micros();
+            if matches!(&answer, Ok((Value::Null, _))) {
+                continue;
+            }
             let stored = answer.and_then(|(data, files)| pack(&data, &files)).and_then(|body| {
                 conn.execute(
                     "INSERT INTO prepared(market, symbol, kind, computed_at_us, run_started_at_us, body)
@@ -652,7 +718,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         }
         if (i + 1) % 250 == 0 {
             log(
-                json!({"desk_prepare": "progress", "market": args.market, "done": i + 1, "of": symbols.len(), "elapsed_s": (now_us() - started) / 1_000_000}),
+                json!({"desk_prepare": "progress", "market": args.market, "done": i + 1, "of": symbols.len(), "elapsed_s": (now_us() - started) / 1_000_000, "kind_ms": in_ms(&kind_us)}),
             );
         }
     }
@@ -674,10 +740,11 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         }
     }
     let finished = now_us();
-    let _ = record(Some(finished), answered, failed);
+    let kind_ms = in_ms(&kind_us);
+    let _ = record(Some(finished), answered, failed, &kind_ms);
     let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     log(
-        json!({"desk_prepare": "done", "market": args.market, "names": symbols.len(), "answered": answered, "failed": failed, "elapsed_s": (finished - started) / 1_000_000}),
+        json!({"desk_prepare": "done", "market": args.market, "names": symbols.len(), "answered": answered, "failed": failed, "elapsed_s": (finished - started) / 1_000_000, "kind_ms": kind_ms}),
     );
     if answered == 0 && !symbols.is_empty() {
         ExitCode::from(1)

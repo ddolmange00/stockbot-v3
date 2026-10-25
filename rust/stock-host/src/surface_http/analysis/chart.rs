@@ -1999,6 +1999,8 @@ fn overlays(
         },
     };
     let (zones_overlay, zone_set) = zones(series, from, labels, scale, tf);
+    // Without the daily inputs the setups are blank from the bars alone (nothing is judged).
+    let judge_setups = setups::SetupsSource::Judge;
     let edge_blank = |why: String| {
         json!({
             "rule_version": stock_data::edge::stats::EDGE_STATS_RULE,
@@ -2039,7 +2041,7 @@ fn overlays(
                 "blank_reason": format!("봉을 커널 입력으로 옮길 수 없음 — {why}"),
             }),
         },
-        "setups": setups::setups_overlay(tf, setups::kernel_input(series, scale, edge.and_then(|e| e.kernel_volume.as_deref())), edge.map(|e| e.days.as_slice()), edge.and_then(|e| stock_analysis::scan_setups::setup_money_floor(e.market)), edge.and_then(|e| e.f4.as_ref()), &setup_cuts, from, scale, &|i| label_at(labels, from, i)),
+        "setups": setups::chart_setups(tf, setups::kernel_input(series, scale, edge.and_then(|e| e.kernel_volume.as_deref())), edge.map(|e| e.days.as_slice()), edge.and_then(|e| stock_analysis::scan_setups::setup_money_floor(e.market)), edge.and_then(|e| e.f4.as_ref()), &setup_cuts, from, scale, &|i| label_at(labels, from, i), edge.map_or(&judge_setups, |e| &e.setups)),
         "edge_stats": edge_stats,
         "period_returns": if tf == Tf::D1 { period_returns(series, from, labels) } else {
             json!({"blank_reason": "기간 변화율은 일봉에서(완료 종가)"})
@@ -4807,12 +4809,16 @@ fn read_daily(
                             setups::f4_feed(reads.root(), market, &inst.symbol, now)
                         });
                         parts.mark("f4_feed");
+                        // FIX-1025 E12: the setups are the premarket batch's, never judged here.
+                        let kept = setups::kept_read(reads.root(), inst);
+                        parts.mark("kept_setups");
                         EdgeInput {
                             market,
                             kernel_volume,
                             days,
                             market_stats,
                             f4,
+                            setups: setups::SetupsSource::Kept(kept),
                         }
                     })
             } else {

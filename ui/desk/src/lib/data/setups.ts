@@ -207,6 +207,8 @@ export interface SetupOverlay {
   judged_through: string | null;
   /** 정규장 거래량이 아직 없어 판정에서 뺀 맨 뒤 봉(서버 `excluded_tail`, 코드 `REGULAR_VOLUME_UNKNOWN`) — 뺀 봉이 없거나 옛 서버면 null. */
   excluded_tail: SetupExcludedTail | null;
+  /** FIX-1025 E12: 장전 계산이 판정한 시각(서버 `prepared.computed_at`) — 장전 계산의 판정을 그렸을 때만, 아니면(못 그림·옛 서버) null. */
+  prepared_at: string | null;
 }
 
 /** 판정에서 뺀 맨 뒤 봉 — 코드 · 봉 수 · 서버 문장. */
@@ -338,7 +340,16 @@ export function parseSetupOverlay(value: unknown, path: string): SetupOverlay | 
     last_unjudged: strOrNull(opt(o, 'last_unjudged'), `${path}.last_unjudged`),
     judged_through: strOrNull(opt(o, 'judged_through'), `${path}.judged_through`),
     excluded_tail: excludedTail(opt(o, 'excluded_tail'), `${path}.excluded_tail`),
+    prepared_at: preparedAt(opt(o, 'prepared'), `${path}.prepared`),
   };
+}
+
+/** 장전 계산의 판정을 그린 시각 — `prepared` 가 없거나(옛 서버) 못 그렸으면(`code`) null. */
+function preparedAt(value: unknown, path: string): string | null {
+  if (value === null || value === undefined) return null;
+  const p = obj(value, path);
+  if (strOrNull(opt(p, 'code'), `${path}.code`) !== null) return null;
+  return strOrNull(opt(p, 'computed_at'), `${path}.computed_at`);
 }
 
 /** 판정에서 뺀 맨 뒤 봉(서버 `excluded_tail`) — 없거나 옛 서버면 null. */
