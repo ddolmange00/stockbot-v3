@@ -385,7 +385,9 @@
   let macdSeries: ISeriesApi<'Line' | 'Histogram'>[] = [];
   let cvdSeries: ISeriesApi<'Candlestick'> | null = null;
   /** v2 아래 칸 접기(이 화면만) — 접은 칸은 만들지 않고, 머리만 차트 아래 줄에 남는다(다시 펼 수 있게). */
-  let folded = $state<{ volume: boolean; rsi: boolean; macd: boolean; cvd: boolean }>({ volume: false, rsi: false, macd: false, cvd: false });
+  // 폰(시안 ChartM "차트는 단순하게"): 아래 칸 RSI · MACD · CVD 는 접힌 채 시작한다(칸 머리의 펴기 단추로 연다).
+  const phoneStart = typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches;
+  let folded = $state<{ volume: boolean; rsi: boolean; macd: boolean; cvd: boolean }>({ volume: false, rsi: phoneStart, macd: phoneStart, cvd: phoneStart });
   function fold(k: 'volume' | 'rsi' | 'macd' | 'cvd') {
     folded = { ...folded, [k]: !folded[k] };
   }

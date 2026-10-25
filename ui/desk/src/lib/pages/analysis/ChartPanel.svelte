@@ -42,6 +42,8 @@
   import { loadDrawings, saveDrawings, type DrawTool, type Drawing, type LotEvent } from './chartV2';
   import { chartEvents, countByKind, EVENT_ICON_PATH, EVENT_KIND_DEF, EVENT_KINDS, type EventKind } from './chartEvents';
   import EventPins from './chart/EventPins.svelte';
+  import SetupSheet from './chart/SetupSheet.svelte';
+  import { isPhone } from '../../shell/motion';
   import { faded, itemKey } from './setups';
   import Tabs from '../../widgets/Tabs.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
@@ -131,7 +133,9 @@
   const GROUP_OF = new Map<OverlayKey, Group>([['ma', 'ind'], ['ema', 'ind'], ['range', 'ind'], ['zones', 'zone'], ['patterns', 'pat'], ['setups', 'setup']]);
   /** v2 아래 칸 지표 — 켜고 끄기 대신 칸마다 접기(정민님: 칸 켜기 줄 없앰). */
   const V2_PANES: ReadonlySet<OverlayKey> = new Set(['rsi', 'macd', 'cvd']);
-  let groups = $state<Record<Group, boolean>>({ ind: true, zone: true, setup: true, past: false, pat: true, struct: true, news: true, trade: true });
+  // 폰(시안 ChartM "차트는 단순하게"): 처음에는 이동평균 · 셋업 · 공시 · 매매만 — 존 · 패턴 · 구조는 [지표]에서 켠다.
+  const phoneStart = typeof window !== 'undefined' && isPhone();
+  let groups = $state<Record<Group, boolean>>({ ind: true, zone: !phoneStart, setup: true, past: false, pat: !phoneStart, struct: !phoneStart, news: true, trade: true });
   /** [지표] 펼침 줄이 열렸나 — 다시 누름 · 바깥 누름 · Esc 로 닫힌다. */
   let toolsOpen = $state(false);
   let toolsWrap = $state<HTMLDivElement | null>(null);
@@ -768,6 +772,9 @@
       </CandleChart>
       </div>
       </div>
+      {#if v2}
+        <SetupSheet setups={ov?.setups ?? null} selected={focusKey} onpick={(it) => data && setupFocus.set(data.market, data.symbol, it)} />
+      {/if}
       <IndicatorDialog bind:open={indicatorsOpen} items={indicatorItems} ontoggle={toggleIndicator} context={`${data.symbol} · ${TF_LABEL[data.tf] ?? data.tf}`} />
       <p class="legend">
         <!-- 존 · 러너 지지 존 사유는 출처 툴팁으로(정민님 10-19). -->
@@ -1198,6 +1205,7 @@
       right: 8px;
       top: auto;
       bottom: calc(var(--tabbar-h) + 8px + env(safe-area-inset-bottom, 0px));
+      z-index: var(--z-popover);
       width: auto;
       max-width: none;
       transform-origin: 50% 100%;
