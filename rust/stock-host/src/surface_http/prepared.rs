@@ -1,41 +1,42 @@
-//! Prepared answers (FIX-1025 E12, 정민님 2026-10-20 "후보·점수·시나리오 장전 1회, 장중 진입선만"): the
-//! instrument page's plan (`ui.symbol_plan.v1`), outlook (`ui.instrument_outlook.v1`) and scenario
-//! (`ui.scenario_request.v1`) of an instrument **the runner holds no open candidate of** are
-//! computed once before the session by one batch job — the same functions the routes ran per
-//! request (`symbol_plan::read`, `outlook::outlook`, `scenario::read`: the same kernels, the same
-//! lake, the same active packages) — and the routes read the stored answer. Nothing is computed
-//! for such an instrument at request time, and there is no compute fallback: an instrument the
-//! batch did not answer is `NOT_READY` with which batch and why.
+//! Instrument answers kept for the session (FIX-1025 E12; 정민님 2026-10-25 "장전 2천 종목 전부가
+//! 아니라 데스크 요청이 들어올 때 그 종목만"): the instrument page's plan (`ui.symbol_plan.v1`),
+//! outlook (`ui.instrument_outlook.v1`) and scenario (`ui.scenario_request.v1`) of an instrument
+//! **the runner holds no open candidate of**, and the chart's setups judgement, are computed on the
+//! desk's first request of that instrument in the market's session — the same functions the routes
+//! always ran (`symbol_plan::read`, `outlook::outlook`, `scenario::read`,
+//! `chart::setups::kept_for`) — kept in a file and served from it for the rest of the session. The
+//! session turns at the market's pre-open (KR 08:00 KST, US 04:00 ET, [`same_session`]): the first
+//! request after it computes again. No all-universe batch is scheduled (2026-10-25 scale run: 2,753
+//! KR names took about 85 minutes, past the open).
 //!
 //! # Who reads what
 //!
 //! | the runner, now | route answer |
 //! |---|---|
-//! | holds an open candidate on the instrument (`ui.runtime_instrument.v1` `open`, any package) | computed at request time on the runner's candidate scenario (`basis.coordinates = RUNNER_CANDIDATE`) — the runner's own scenario, which moves within the session |
-//! | holds none | the batch's stored answer (`prepared.basis = PREMARKET_BATCH`, `prepared.computed_at`, `prepared.run_started_at`) with the identity block read now (names, runner universe) |
-//! | holds none, the batch answer was computed on a runner candidate since closed | `NOT_READY` `PREPARED_RUNNER_CLOSED` — the stored coordinates were the runner's, not the instrument's own pattern; the next batch draws them |
-//! | holds none, no stored answer | `NOT_READY` `PREPARED_NOT_READY` — the batch never ran for the market, did not reach the instrument (no daily lane at the batch), or the file is unreadable, said in words |
+//! | holds an open candidate on the instrument (`ui.runtime_instrument.v1` `open`, any package) | computed at request time on the runner's candidate scenario (`prepared.basis = RUNNER_LIVE`) — the runner's own scenario, which moves within the session; not kept |
+//! | holds none, an answer kept this session | the kept answer (`ON_REQUEST`, or `PREMARKET_BATCH` when the optional `desk-prepare` warm kept it) with the identity block read now |
+//! | holds none, none kept this session (or the kept one was drawn on a runner candidate since closed) | computed now, kept, served (`ON_REQUEST`) |
 //!
-//! The chart's and the quick drawer's `setups` (kind `SETUPS`, `chart::setups::KeptSetups`) are the
-//! batch's for **every** instrument, held or not — the runner's candidate carries no geometry —
-//! and drawn only while their inputs' digest is the bars' now (`PREPARED_STALE` otherwise).
+//! An answer read while the daily index was not whole (the `prime` step refused) is served but not
+//! kept — a partial-history answer is never kept for the session; a `NOT_READY` answer is not kept
+//! either (its input may still come). The chart's setups are kept the same way
+//! (`chart::setups::kept_now`); when the kept judgement's inputs are no longer the bars' now (the
+//! day's bar settled after it was judged) the chart judges on the spot.
 //!
 //! # The file
 //!
-//! `data/state/desk_prepared.sqlite` (WAL; the desk's own file, read `?mode=ro` per request):
-//! `prepared(market, symbol, kind, computed_at_us, body)` — `body` = deflate of
-//! `{"data": …, "files": […]}` (the answer as its route built it); `runs(market, started_at_us,
-//! finished_at_us, names, answered, failed, rule)`. The batch upserts row by row (a reader sees
-//! a whole row, old or new), records the run, drops the market's rows it did not answer this
-//! time, and truncates the WAL.
+//! `data/state/desk_prepared.sqlite` (WAL; read `?mode=ro` per request, written by the desk through
+//! one connection per repository root): `prepared(market, symbol, kind, computed_at_us,
+//! run_started_at_us, body)` — `body` = deflate of `{"data": …, "files": […]}` (the answer as its
+//! route built it), `run_started_at_us = 0` for an answer kept on a request; `runs(market,
+//! started_at_us, finished_at_us, names, answered, failed, rule)` of the optional warm.
 //!
-//! # The batch
+//! # The optional warm
 //!
 //! `stock-surface desk-prepare --repo-root R --runtime-state S --shadow-config C --market KR|US
-//! [--symbols A,B]`: every instrument with a daily lane in the lake's newest two `D1` months (the
-//! names the desk can open), after warming the lake's daily index whole (a request-time read
-//! that found months still loading would answer on partial history — the batch never does).
-//! Run through `scripts/ops/data_jobs/data-job.cmd` so its run shows on the status board (E14).
+//! [--symbols A,B]` keeps the same answers ahead of a request (every instrument with a daily lane
+//! in the lake's newest two `D1` months, after warming the daily index whole, or the `--symbols`
+//! given). Nothing schedules it.
 
 use std::collections::{BTreeSet, HashSet};
 use std::io::{Read as _, Write as _};
@@ -62,6 +63,8 @@ pub const SCHEMA: &str = "desk_prepared.v2";
 pub const PREMARKET_BATCH: &str = "PREMARKET_BATCH";
 /// The basis of an answer computed at request time on the runner's candidate.
 pub const RUNNER_LIVE: &str = "RUNNER_LIVE";
+/// The basis of an answer computed on the desk's request and kept for the session.
+pub const ON_REQUEST: &str = "ON_REQUEST";
 
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -90,6 +93,13 @@ CREATE TABLE IF NOT EXISTS runs(
     kind_ms TEXT NOT NULL DEFAULT '{}'
 );
 ";
+
+/// One kept answer, replacing the one held.
+const UPSERT: &str = "INSERT INTO prepared(market, symbol, kind, computed_at_us, run_started_at_us, body)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+     ON CONFLICT(market, symbol, kind) DO UPDATE SET
+       computed_at_us = excluded.computed_at_us,
+       run_started_at_us = excluded.run_started_at_us, body = excluded.body";
 
 /// A prepared answer's route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +131,7 @@ impl Kind {
     }
 
     /// The answer in words (a reason's subject).
-    const fn word(self) -> &'static str {
+    pub(crate) const fn word(self) -> &'static str {
         match self {
             Kind::Plan => "종목 계획",
             Kind::Outlook => "종목 전망",
@@ -152,11 +162,11 @@ pub struct Run {
 
 fn open(root: &Path, write: bool) -> Result<Option<Connection>, String> {
     let path = root.join(DB_FILE);
-    let fail = |error: rusqlite::Error| format!("장전 계산 파일({DB_FILE})을 열지 못함 — {error}");
+    let fail = |error: rusqlite::Error| format!("종목 계산 보관 파일({DB_FILE})을 열지 못함 — {error}");
     let flags = if write {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)
-                .map_err(|error| format!("장전 계산 폴더를 만들지 못함 — {error}"))?;
+                .map_err(|error| format!("종목 계산 보관 폴더를 만들지 못함 — {error}"))?;
         }
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
     } else {
@@ -174,7 +184,7 @@ fn open(root: &Path, write: bool) -> Result<Option<Connection>, String> {
             .map_err(fail)?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(format!(
-                "장전 계산 파일이 WAL 로 열리지 않음(journal_mode = {mode})"
+                "종목 계산 보관 파일이 WAL 로 열리지 않음(journal_mode = {mode})"
             ));
         }
         // A file of an older schema holds the batch's own derived answers only: they go, and
@@ -208,7 +218,7 @@ fn open(root: &Path, write: bool) -> Result<Option<Connection>, String> {
         .map_err(fail)?;
     if schema.as_deref() != Some(SCHEMA) {
         return Err(format!(
-            "장전 계산 파일의 형식이 {} — {SCHEMA} 만 읽음",
+            "종목 계산 보관 파일의 형식이 {} — {SCHEMA} 만 읽음",
             schema.as_deref().unwrap_or("없음")
         ));
     }
@@ -310,7 +320,7 @@ pub fn read(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
-        .map_err(|error| format!("장전 계산 파일을 읽지 못함 — {error}"))?;
+        .map_err(|error| format!("종목 계산 보관 파일을 읽지 못함 — {error}"))?;
     let Some((computed_at_us, run_started_at_us, body)) = row else {
         return Ok(None);
     };
@@ -321,28 +331,6 @@ pub fn read(
         computed_at_us,
         run_started_at_us,
     }))
-}
-
-/// The last run of `market`, `Ok(None)` = never ran (or no file).
-pub fn last_run(root: &Path, market: &str) -> Result<Option<Run>, String> {
-    let Some(conn) = open(root, false)? else {
-        return Ok(None);
-    };
-    conn.query_row(
-        "SELECT started_at_us, finished_at_us, names, answered, failed FROM runs WHERE market = ?1",
-        params![market],
-        |row| {
-            Ok(Run {
-                started_at_us: row.get(0)?,
-                finished_at_us: row.get(1)?,
-                names: row.get(2)?,
-                answered: row.get(3)?,
-                failed: row.get(4)?,
-            })
-        },
-    )
-    .optional()
-    .map_err(|error| format!("장전 계산 파일을 읽지 못함 — {error}"))
 }
 
 fn rfc3339(at_us: i64) -> Value {
@@ -382,48 +370,103 @@ fn prepared_file(status: SourceStatus, reason: Option<String>) -> SourceFile {
     }
 }
 
-/// Why `market:symbol` has no stored `kind` answer, in words (`PREPARED_NOT_READY`).
-pub(crate) fn missing_reason(
+/// The session `at_us` belongs to in `market`: the market's local date of the instant moved back by
+/// its pre-open (KR 08:00 KST, US 04:00 ET — summer time from the zone table), so a session turns at
+/// the pre-open, not at midnight.
+fn session_of(market: &str, at_us: i64) -> chrono::NaiveDate {
+    use stock_data::calendar::session::{KR_NXT_PRE_OPEN, US_PRE_OPEN, local_datetime, market_tz};
+    use stock_domain::market::MarketId;
+    let (id, pre_open) = if market == "US" {
+        (MarketId::Us, US_PRE_OPEN)
+    } else {
+        (MarketId::Kr, KR_NXT_PRE_OPEN)
+    };
+    let local = local_datetime(at_us.saturating_mul(1_000), market_tz(id));
+    (local - chrono::Duration::minutes(i64::from(pre_open.minutes_since_midnight()))).date_naive()
+}
+
+/// Whether `a_us` and `b_us` fall in one session of `market` ([`session_of`]).
+pub fn same_session(market: &str, a_us: i64, b_us: i64) -> bool {
+    session_of(market, a_us) == session_of(market, b_us)
+}
+
+/// The basis a kept answer is served under: `ON_REQUEST` when a request kept it, else the warm's.
+fn basis_of(stored: &Prepared) -> &'static str {
+    if stored.run_started_at_us == 0 {
+        ON_REQUEST
+    } else {
+        PREMARKET_BATCH
+    }
+}
+
+/// The served answer's `prepared` note.
+fn note(basis: &str, computed_at_us: i64, run_started_at_us: i64) -> Value {
+    json!({
+        "basis": basis,
+        "rule": PREPARED_RULE,
+        "computed_at": rfc3339(computed_at_us),
+        "run_started_at": if run_started_at_us == 0 { Value::Null } else { rfc3339(run_started_at_us) },
+    })
+}
+
+/// `write` on the desk's connection to the file below `root` (one per repository root, opened on
+/// the first write — the readers keep opening `?mode=ro`).
+fn with_writer<T>(
+    root: &Path,
+    write: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> Result<T, String> {
+    static WRITERS: OnceLock<Mutex<std::collections::HashMap<PathBuf, Connection>>> =
+        OnceLock::new();
+    let mut held = WRITERS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !held.contains_key(root) {
+        let conn = open(root, true)?
+            .ok_or_else(|| format!("종목 계산 보관 파일({DB_FILE})을 만들지 못함"))?;
+        held.insert(root.to_path_buf(), conn);
+    }
+    let conn = held
+        .get(root)
+        .ok_or_else(|| format!("종목 계산 보관 파일({DB_FILE}) 연결 없음"))?;
+    write(conn).map_err(|error| format!("종목 계산 보관 파일에 쓰지 못함 — {error}"))
+}
+
+/// Keeps `data` / `files` as `market:symbol`'s `kind` answer computed on a request at
+/// `computed_at_us` (`run_started_at_us = 0` — [`ON_REQUEST`]).
+pub fn store(
     root: &Path,
     market: &str,
     symbol: &str,
     kind: Kind,
-    read: Result<(), String>,
-) -> String {
-    if let Err(why) = read {
-        return format!("{} 장전 계산을 읽지 못함 — {why}", kind.word());
-    }
-    let word = if market == "KR" { "국장" } else { "미장" };
-    match last_run(root, market) {
-        Err(why) => format!("{} 장전 계산을 읽지 못함 — {why}", kind.word()),
-        Ok(None) => format!(
-            "{word} 장전 계산이 아직 한 번도 돌지 않음 — {} 은 장전 배치(데스크 장전 계산 예약 작업)가 미리 계산함",
-            kind.word()
-        ),
-        Ok(Some(run)) if run.finished_at_us.is_none() => format!(
-            "{word} 장전 계산이 지금 도는 중({} 시작) — {symbol} 은 아직 계산 전",
-            rfc3339(run.started_at_us).as_str().unwrap_or("시각 없음")
-        ),
-        Ok(Some(run)) => format!(
-            "{word} 장전 계산({} 시작, {}종목 중 {}종목 계산)에 {symbol} 이 없음 — 그때 레이크 일봉에 이 종목이 없었거나 계산이 실패함",
-            rfc3339(run.started_at_us).as_str().unwrap_or("시각 없음"),
-            run.names,
-            run.answered
-        ),
-    }
+    data: &Value,
+    files: &[SourceFile],
+    computed_at_us: i64,
+) -> Result<(), String> {
+    let body = pack(data, files)?;
+    with_writer(root, |conn| {
+        conn.execute(
+            UPSERT,
+            params![market, symbol, kind.code(), computed_at_us, 0_i64, body],
+        )
+        .map(|_| ())
+    })
 }
 
-/// The route's answer of `inst`: computed now by `live` when the runner holds a candidate on it,
-/// else the stored answer with the identity read now (`identity`), else `not_ready(code,
-/// reason)` — the route's own NOT_READY shape (module doc, "Who reads what").
+/// The route's answer of `inst` at `now_us` (module doc, "Who reads what"): computed now by `live`
+/// when the runner holds a candidate on it; else the answer kept this session with the identity
+/// read now (`identity`); else computed now by `live` after `prime` (the inputs read whole — `Err`
+/// = why not, and the answer is then served but not kept), kept, and served.
+#[allow(clippy::too_many_arguments)]
 pub fn serve(
     root: &Path,
     inst: &Instrument,
     kind: Kind,
     runner_holds: bool,
+    now_us: i64,
     identity: impl FnOnce() -> Map<String, Value>,
+    prime: impl FnOnce() -> Result<(), String>,
     live: impl FnOnce() -> Answer,
-    not_ready: impl FnOnce(&str, String) -> Value,
 ) -> Answer {
     if runner_holds {
         let (mut data, files) = live()?;
@@ -435,25 +478,16 @@ pub fn serve(
         }
         return Ok((data, files));
     }
-    match read(root, inst.market, &inst.symbol, kind) {
-        Ok(Some(stored)) => {
-            let coordinates = stored
-                .data
-                .get("basis")
-                .and_then(|basis| basis.get("coordinates"))
-                .and_then(Value::as_str);
-            if coordinates == Some("RUNNER_CANDIDATE") {
-                let reason = format!(
-                    "장전 계산({}) 때는 러너 후보였고 지금은 후보가 닫힘 — 저장된 좌표는 러너 후보의 것이라 보이지 않음, 다음 장전 계산이 종목 자체 패턴으로 그림",
-                    rfc3339(stored.computed_at_us)
-                        .as_str()
-                        .unwrap_or("시각 없음")
-                );
-                return Ok((
-                    not_ready("PREPARED_RUNNER_CLOSED", reason.clone()),
-                    vec![prepared_file(SourceStatus::Ok, None)],
-                ));
-            }
+    let held = read(root, inst.market, &inst.symbol, kind);
+    if let Ok(Some(stored)) = held {
+        let on_runner = stored
+            .data
+            .get("basis")
+            .and_then(|basis| basis.get("coordinates"))
+            .and_then(Value::as_str)
+            == Some("RUNNER_CANDIDATE");
+        if !on_runner && same_session(inst.market, stored.computed_at_us, now_us) {
+            let basis = basis_of(&stored);
             let mut data = stored.data;
             if let Value::Object(map) = &mut data {
                 for (key, value) in identity() {
@@ -461,32 +495,30 @@ pub fn serve(
                 }
                 map.insert(
                     "prepared".into(),
-                    json!({
-                        "basis": PREMARKET_BATCH,
-                        "rule": PREPARED_RULE,
-                        "computed_at": rfc3339(stored.computed_at_us),
-                        "run_started_at": rfc3339(stored.run_started_at_us),
-                    }),
+                    note(basis, stored.computed_at_us, stored.run_started_at_us),
                 );
             }
             let mut files = stored.files;
             files.push(prepared_file(SourceStatus::Ok, None));
-            Ok((data, files))
-        }
-        other => {
-            let read = other.map(|_| ());
-            let status = if read.is_err() {
-                SourceStatus::Unreadable
-            } else {
-                SourceStatus::Missing
-            };
-            let reason = missing_reason(root, inst.market, &inst.symbol, kind, read);
-            Ok((
-                not_ready("PREPARED_NOT_READY", reason.clone()),
-                vec![prepared_file(status, Some(reason))],
-            ))
+            return Ok((data, files));
         }
     }
+    let primed = prime();
+    let (mut data, mut files) = live()?;
+    let not_ready = data.get("status").and_then(Value::as_str) == Some("NOT_READY");
+    let kept = match primed {
+        Err(why) => Err(format!("{} 을 이번 세션에 보관하지 않음 — {why}", kind.word())),
+        Ok(()) if not_ready => Ok(()),
+        Ok(()) => store(root, inst.market, &inst.symbol, kind, &data, &files, now_us),
+    };
+    if let Value::Object(map) = &mut data {
+        map.insert("prepared".into(), note(ON_REQUEST, now_us, 0));
+    }
+    files.push(match kept {
+        Ok(()) => prepared_file(SourceStatus::Ok, None),
+        Err(why) => prepared_file(SourceStatus::Unreadable, Some(why)),
+    });
+    Ok((data, files))
 }
 
 // ── the batch ───────────────────────────────────────────────────────────────
@@ -606,7 +638,7 @@ fn answers(
         .collect()
 }
 
-/// `stock-surface desk-prepare` (module doc, "The batch").
+/// `stock-surface desk-prepare` (module doc, "The optional warm").
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     let args = match parse_args(args) {
         Ok(args) => args,
@@ -693,11 +725,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             }
             let stored = answer.and_then(|(data, files)| pack(&data, &files)).and_then(|body| {
                 conn.execute(
-                    "INSERT INTO prepared(market, symbol, kind, computed_at_us, run_started_at_us, body)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT(market, symbol, kind) DO UPDATE SET
-                       computed_at_us = excluded.computed_at_us,
-                       run_started_at_us = excluded.run_started_at_us, body = excluded.body",
+                    UPSERT,
                     params![args.market, inst.symbol, kind.code(), now_us(), started, body],
                 )
                 .map(|_| ())
@@ -769,12 +797,18 @@ mod tests {
         analysis::instrument(Some("KR"), Some(symbol)).unwrap()
     }
 
-    fn not_ready(code: &str, reason: String) -> Value {
-        json!({"status": "NOT_READY", "status_reason": {"code": code, "reason": reason}})
+    fn ident() -> Map<String, Value> {
+        let Value::Object(map) = json!({"name": "삼성전자"}) else {
+            unreachable!()
+        };
+        map
     }
 
+    /// 2026-10-26 10:00 KST.
+    const MON_10: i64 = 1_792_976_400_000_000;
+
     #[test]
-    fn a_stored_answer_round_trips_and_carries_its_basis() {
+    fn a_kept_answer_round_trips_within_the_session_and_carries_its_basis() {
         let dir = root("round");
         let conn = open(&dir, true).unwrap().unwrap();
         let data = json!({"status": "READY", "basis": {"coordinates": "REQUEST_EVALUATION"}, "name": null});
@@ -785,9 +819,10 @@ mod tests {
             status: SourceStatus::Ok,
             blank_reason: None,
         }];
+        // Kept at 08:10 KST by the warm (run started 08:05) — served at 10:00 the same session.
         conn.execute(
-            "INSERT INTO prepared VALUES ('KR', '005930', 'PLAN', 2, 1, ?1)",
-            params![pack(&data, &files).unwrap()],
+            "INSERT INTO prepared VALUES ('KR', '005930', 'PLAN', ?1, ?2, ?3)",
+            params![MON_10 - 6_600_000_000, MON_10 - 6_900_000_000, pack(&data, &files).unwrap()],
         )
         .unwrap();
         let (data, files) = serve(
@@ -795,14 +830,10 @@ mod tests {
             &inst("005930"),
             Kind::Plan,
             false,
-            || {
-                let Value::Object(map) = json!({"name": "삼성전자"}) else {
-                    unreachable!()
-                };
-                map
-            },
-            || panic!("no compute for a stored answer"),
-            not_ready,
+            MON_10,
+            ident,
+            || panic!("no prime for a kept answer"),
+            || panic!("no compute for a kept answer"),
         )
         .unwrap();
         assert_eq!(data["status"], "READY");
@@ -814,48 +845,119 @@ mod tests {
     }
 
     #[test]
-    fn no_stored_answer_is_not_ready_in_words_and_never_computed() {
+    fn no_kept_answer_is_computed_on_the_request_kept_and_served_from_the_file_after() {
         let dir = root("missing");
         let (data, files) = serve(
             &dir,
             &inst("000660"),
             Kind::Outlook,
             false,
+            MON_10,
             Map::new,
-            || panic!("no compute fallback"),
-            not_ready,
+            || Ok(()),
+            || Ok((json!({"status": "READY", "v": 1}), Vec::new())),
         )
         .unwrap();
-        assert_eq!(data["status_reason"]["code"], "PREPARED_NOT_READY");
-        assert!(
-            data["status_reason"]["reason"]
-                .as_str()
-                .unwrap()
-                .contains("한 번도 돌지 않음")
-        );
-        assert_eq!(files[0].status, SourceStatus::Missing);
+        assert_eq!(data["v"], 1);
+        assert_eq!(data["prepared"]["basis"], ON_REQUEST);
+        assert_eq!(files[0].status, SourceStatus::Ok);
+        // The same session's next request reads the kept answer (no compute) …
+        let (again, _) = serve(
+            &dir,
+            &inst("000660"),
+            Kind::Outlook,
+            false,
+            MON_10 + 3_600_000_000,
+            Map::new,
+            || panic!("kept this session"),
+            || panic!("kept this session"),
+        )
+        .unwrap();
+        assert_eq!(again["v"], 1);
+        assert_eq!(again["prepared"]["basis"], ON_REQUEST);
+        assert!(again.get("prepared").and_then(|p| p.get("computed_at")).is_some());
+        // … and the next session (past 08:00 KST the next day) computes again.
+        let (next, _) = serve(
+            &dir,
+            &inst("000660"),
+            Kind::Outlook,
+            false,
+            MON_10 + 86_400_000_000,
+            Map::new,
+            || Ok(()),
+            || Ok((json!({"status": "READY", "v": 2}), Vec::new())),
+        )
+        .unwrap();
+        assert_eq!(next["v"], 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn a_runner_candidate_is_computed_now_and_a_closed_one_is_not_shown_stale() {
+    fn a_partial_read_or_a_not_ready_answer_is_served_but_never_kept() {
+        let dir = root("partial");
+        let (data, files) = serve(
+            &dir,
+            &inst("035720"),
+            Kind::Plan,
+            false,
+            MON_10,
+            Map::new,
+            || Err("2026-10 일봉을 색인에 올리는 중".to_owned()),
+            || Ok((json!({"status": "READY"}), Vec::new())),
+        )
+        .unwrap();
+        assert_eq!(data["status"], "READY");
+        assert_eq!(files[0].status, SourceStatus::Unreadable);
+        assert!(files[0].blank_reason.as_deref().unwrap().contains("올리는 중"));
+        assert!(read(&dir, "KR", "035720", Kind::Plan).unwrap().is_none());
+        let _ = serve(
+            &dir,
+            &inst("035720"),
+            Kind::Scenario,
+            false,
+            MON_10,
+            Map::new,
+            || Ok(()),
+            || Ok((json!({"status": "NOT_READY"}), Vec::new())),
+        )
+        .unwrap();
+        assert!(read(&dir, "KR", "035720", Kind::Scenario).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_session_turns_at_each_markets_pre_open() {
+        // KR: 07:59 and 08:00 KST are two sessions; 08:00 and 23:00 one.
+        let kr_0759 = MON_10 - 7_260_000_000;
+        let kr_0800 = MON_10 - 7_200_000_000;
+        assert!(!same_session("KR", kr_0759, kr_0800));
+        assert!(same_session("KR", kr_0800, MON_10 + 46_800_000_000));
+        // US (EDT 2026-10-26, 04:00 ET = 17:00 KST): 16:59 and 17:00 KST are two sessions.
+        let us_1659 = MON_10 + 25_140_000_000;
+        let us_1700 = MON_10 + 25_200_000_000;
+        assert!(!same_session("US", us_1659, us_1700));
+    }
+
+    #[test]
+    fn a_runner_candidate_is_computed_now_and_a_closed_ones_answer_is_drawn_again() {
         let dir = root("runner");
         let (data, _) = serve(
             &dir,
             &inst("005930"),
             Kind::Plan,
             true,
+            MON_10,
             Map::new,
+            || panic!("the runner's answer is not kept"),
             || Ok((json!({"status": "READY"}), Vec::new())),
-            not_ready,
         )
         .unwrap();
         assert_eq!(data["prepared"]["basis"], RUNNER_LIVE);
         let conn = open(&dir, true).unwrap().unwrap();
         let stale = json!({"basis": {"coordinates": "RUNNER_CANDIDATE"}});
         conn.execute(
-            "INSERT INTO prepared VALUES ('KR', '005930', 'PLAN', 2, 1, ?1)",
-            params![pack(&stale, &[]).unwrap()],
+            "INSERT INTO prepared VALUES ('KR', '005930', 'PLAN', ?1, 0, ?2)",
+            params![MON_10 - 60_000_000, pack(&stale, &[]).unwrap()],
         )
         .unwrap();
         let (data, _) = serve(
@@ -863,12 +965,14 @@ mod tests {
             &inst("005930"),
             Kind::Plan,
             false,
+            MON_10,
             Map::new,
-            || panic!("no compute fallback"),
-            not_ready,
+            || Ok(()),
+            || Ok((json!({"status": "READY", "basis": {"coordinates": "PATTERN"}}), Vec::new())),
         )
         .unwrap();
-        assert_eq!(data["status_reason"]["code"], "PREPARED_RUNNER_CLOSED");
+        assert_eq!(data["basis"]["coordinates"], "PATTERN");
+        assert_eq!(data["prepared"]["basis"], ON_REQUEST);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

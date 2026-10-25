@@ -152,7 +152,7 @@ export interface SymbolPlanData {
   rule: string | null;
   status: PlanStatus;
   status_reason: { code: string | null; reason: string | null } | null;
-  /** 이 답을 언제 누가 계산했나(FIX-1025 E12) — 장전 계산(`PREMARKET_BATCH`, 계산 시각) 또는 러너 후보라 지금 계산(`RUNNER_LIVE`). 옛 서버는 null. */
+  /** 이 답을 언제 누가 계산했나(FIX-1025 E12) — 그 장에서 처음 열 때 계산해 둔 답(`ON_REQUEST` · 수동 예열 `PREMARKET_BATCH`, 계산 시각) 또는 러너 후보라 지금 계산(`RUNNER_LIVE`). 옛 서버는 null. */
   prepared: { basis: string; computed_at: string | null } | null;
   basis: {
     last_trade_date: string | null;

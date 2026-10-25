@@ -272,9 +272,8 @@ async fn plan_route(
 }
 
 /// The plan of `inst` as the route serves it (FIX-1025 E12, `prepared`): computed now on the
-/// runner's candidate when the runner holds one, else the premarket batch's answer, else
-/// `NOT_READY` with why — never computed at request time for an instrument the runner does not
-/// hold.
+/// runner's candidate when the runner holds one, else the plan kept this session, else computed on
+/// this request and kept for the session (kept only when the daily index was read whole).
 pub fn prepared_plan(
     inputs: &outlook::Inputs<'_>,
     reads: &analysis::InstrumentReads,
@@ -293,17 +292,10 @@ pub fn prepared_plan(
         inst,
         super::prepared::Kind::Plan,
         super::prepared::runner_holds(inputs.config, inputs.names, inst, now_us),
+        now_us,
         || identity.clone(),
+        || super::analysis::chart::d1_whole(reads, inst.market),
         || read(inputs, reads, inst, now_us),
-        |code, reason| {
-            not_ready_plan(
-                &identity,
-                &inst.symbol,
-                code,
-                super::prepared::DB_FILE,
-                reason,
-            )
-        },
     )
 }
 

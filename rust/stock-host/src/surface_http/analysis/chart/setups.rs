@@ -1138,6 +1138,19 @@ pub(crate) fn last_bar_overlay(
         Ok(lw) => lw,
         Err(blank) => return blank,
     };
+    let items = last_bar_items(&lw, money_floor, f4, from, scale, label);
+    last_bar_block(&lw, items)
+}
+
+/// The last window's setups judged on the spot, drawn on the served bars.
+fn last_bar_items(
+    lw: &LastWindow<'_>,
+    money_floor: Option<f64>,
+    f4: Option<&F4Feed>,
+    from: usize,
+    scale: u8,
+    label: &dyn Fn(usize) -> Value,
+) -> Vec<Value> {
     let last = lw.bars.len() - 1;
     let w = lw.window.clone();
     let offset = *w.start();
@@ -1166,8 +1179,7 @@ pub(crate) fn last_bar_overlay(
                 true,
             )
         })
-        .collect();
-    last_bar_block(&lw, items)
+        .collect()
 }
 
 /// An instrument's daily lane on the chart's price basis, assembled the way the chart route
@@ -1304,12 +1316,15 @@ fn served_last_bar(
     };
     let digest = last_digest(&lw, money_floor, f4);
     match kept_match(kept, |k| k.last_digest.as_deref() == Some(digest.as_str())) {
-        Err((code, reason)) => {
-            let mut out = unserved(code, &reason, lw.days, lw.excluded_tail);
-            out["lookback"] = json!(1);
+        // Not kept this session, or judged on other bars (the day's bar settled since): the last
+        // window judged here.
+        None => {
+            let items = last_bar_items(&lw, money_floor, f4, from, scale, label);
+            let mut out = last_bar_block(&lw, items);
+            out["prepared"] = on_spot_note();
             out
         }
-        Ok(held) => {
+        Some(held) => {
             let last = lw.bars.len() - 1;
             let items: Vec<Value> = held
                 .setups
@@ -1327,10 +1342,8 @@ fn served_last_bar(
 
 /// The quick drawer's mini chart `setups` (`ui.symbol_quick.v1` `mini_chart.overlays.setups`,
 /// contract §6): the lane assembled as the chart route assembles it ([`JudgedLane`]), the last
-/// `mini_bars` bars served, and the last bar's verdict **as the premarket batch judged it**
-/// ([`KeptSetups`], FIX-1025 E12 — nothing is scanned here): the batch's items on the last bar
-/// when its last window's inputs are the lane's now ([`last_bar_overlay`]'s shape), else blank
-/// with why. The drawer draws setups only, so the rest of the overlay set is not computed;
+/// `mini_bars` bars served, and the last bar's verdict as kept this session ([`kept_now`]) when
+/// its last window's inputs are the lane's now, else judged here ([`last_bar_overlay`]'s shape). The drawer draws setups only, so the rest of the overlay set is not computed;
 /// `runner` stays null (the drawer's runner block states the instrument's candidates).
 pub(crate) fn mini_overlay(
     reads: &InstrumentReads,
@@ -1348,7 +1361,7 @@ pub(crate) fn mini_overlay(
         Ok(lane) => lane,
         Err(blank) => return blank,
     };
-    let kept = kept_read(reads.root(), inst);
+    let kept = kept_now(reads, inst, now_ns);
     parts.mark("kept_setups");
     let n = lane.on_basis().len();
     let from = n.saturating_sub(mini_bars);
@@ -1385,13 +1398,13 @@ pub(crate) fn mini_overlay(
     block
 }
 
-// ── the premarket batch's judgement (FIX-1025 E12) ──────────────────────────────
+// ── the judgement kept for the session (FIX-1025 E12) ──────────────────────────────
 
-/// The setups judgement of one instrument the premarket batch keeps (`prepared` kind `SETUPS`,
-/// FIX-1025 E12, 정민님 2026-10-20 "장전 1회"): the chart's lookback judged once before the
-/// session, every pair at its reference ([`KeptItem`]), and the digests of the inputs it read —
-/// the chart route and the quick drawer draw it only while the bars and the judge's inputs they
-/// hold now are the same ([`judged_digest`]); nothing is judged at request time.
+/// The setups judgement of one instrument kept for the session (`prepared` kind `SETUPS`,
+/// FIX-1025 E12; 정민님 2026-10-25 "요청 들어올 때 그 종목만"): the chart's lookback judged on the
+/// first request of the session, every pair at its reference ([`KeptItem`]), and the digests of
+/// the inputs it read — the chart route and the quick drawer draw it while the bars and the judge's
+/// inputs they hold now are the same ([`judged_digest`]), else judge on the spot.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct KeptSetups {
     rule: String,
@@ -1405,7 +1418,7 @@ pub(crate) struct KeptSetups {
     items: Vec<KeptItem>,
 }
 
-/// A kept judgement as read, with the batch's instants.
+/// A kept judgement as read, with its instants (`run_started_at_us = 0` = kept on a request).
 #[derive(Clone, Debug)]
 pub(crate) struct Kept {
     setups: KeptSetups,
@@ -1421,89 +1434,91 @@ impl Kept {
                 json!(at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
             })
         };
+        let batch = self.run_started_at_us != 0;
         json!({
-            "basis": crate::surface_http::prepared::PREMARKET_BATCH,
+            "basis": if batch {
+                crate::surface_http::prepared::PREMARKET_BATCH
+            } else {
+                crate::surface_http::prepared::ON_REQUEST
+            },
             "rule": crate::surface_http::prepared::PREPARED_RULE,
             "computed_at": at(self.computed_at_us),
-            "run_started_at": at(self.run_started_at_us),
+            "run_started_at": if batch { at(self.run_started_at_us) } else { Value::Null },
         })
     }
+}
+
+/// The note of a judgement made on the spot (nothing kept matched the bars).
+fn on_spot_note() -> Value {
+    let at = wall_ns().and_then(|ns| {
+        chrono::DateTime::<chrono::Utc>::from_timestamp_micros(ns / 1_000)
+            .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+    });
+    json!({
+        "basis": crate::surface_http::prepared::ON_REQUEST,
+        "rule": crate::surface_http::prepared::PREPARED_RULE,
+        "computed_at": at,
+        "run_started_at": null,
+    })
 }
 
 /// Where a chart's `setups` come from.
 #[derive(Clone, Debug)]
 pub(crate) enum SetupsSource {
-    /// Judged here — the batch's own pass and the unit tests.
+    /// Judged here — the warm's own pass and the unit tests.
     Judge,
-    /// The batch's kept judgement of the instrument, or why none can be read, in words.
+    /// The judgement kept this session ([`kept_now`]), or why none, in words — judged here when it
+    /// is not there or its inputs are not the bars' now.
     Kept(Result<Kept, String>),
 }
 
-/// The kept judgement of `inst` below the repo `root`, or why none, in words (the batch never ran,
-/// did not reach the instrument, the file unreadable).
-pub(crate) fn kept_read(root: &Path, inst: &Instrument) -> Result<Kept, String> {
+/// The judgement of `inst` kept this session: the stored one when it was judged in the market's
+/// session of `now_ns` under today's rules, else judged now ([`kept_for`]) and kept for the session
+/// — kept only when the daily index was read whole (a partial-history judgement is never kept).
+pub(crate) fn kept_now(reads: &InstrumentReads, inst: &Instrument, now_ns: i64) -> Result<Kept, String> {
     use crate::surface_http::prepared::{self, Kind};
-    match prepared::read(root, inst.market, &inst.symbol, Kind::Setups) {
-        Ok(Some(stored)) => serde_json::from_value::<KeptSetups>(stored.data)
-            .map(|setups| Kept {
-                setups,
-                computed_at_us: stored.computed_at_us,
-                run_started_at_us: stored.run_started_at_us,
+    let now_us = now_ns / 1_000;
+    if let Ok(Some(stored)) = prepared::read(reads.root(), inst.market, &inst.symbol, Kind::Setups) {
+        if prepared::same_session(inst.market, stored.computed_at_us, now_us) {
+            if let Ok(setups) = serde_json::from_value::<KeptSetups>(stored.data) {
+                if setups.rule == SETUP_RULE && setups.overlay_rule == SETUPS_OVERLAY_RULE {
+                    return Ok(Kept {
+                        setups,
+                        computed_at_us: stored.computed_at_us,
+                        run_started_at_us: stored.run_started_at_us,
+                    });
+                }
+            }
+        }
+    }
+    let whole = super::d1_whole(reads, inst.market);
+    let setups = kept_for(reads, inst, now_ns)?.ok_or_else(|| {
+        "판정할 일봉이 없음 — 이 종목의 레이크 일봉이 판정 창보다 짧거나 없음".to_owned()
+    })?;
+    if whole.is_ok() {
+        if let Err(why) = serde_json::to_value(&setups)
+            .map_err(|error| error.to_string())
+            .and_then(|data| {
+                prepared::store(reads.root(), inst.market, &inst.symbol, Kind::Setups, &data, &[], now_us)
             })
-            .map_err(|error| format!("장전 계산의 차트 셋업을 읽지 못함 — 형식이 다름: {error}")),
-        other => Err(prepared::missing_reason(
-            root,
-            inst.market,
-            &inst.symbol,
-            Kind::Setups,
-            other.map(|_| ()),
-        )),
+        {
+            eprintln!("stock-surface: {}:{} 차트 셋업을 보관하지 못함 — {why}", inst.market, inst.symbol);
+        }
     }
+    Ok(Kept {
+        setups,
+        computed_at_us: now_us,
+        run_started_at_us: 0,
+    })
 }
 
-/// The kept judgement when `same` holds for it, else the `prepared` code and why, in words.
-fn kept_match(
-    kept: &Result<Kept, String>,
-    same: impl Fn(&KeptSetups) -> bool,
-) -> Result<&Kept, (&'static str, String)> {
-    let held = kept
-        .as_ref()
-        .map_err(|why| ("PREPARED_NOT_READY", why.clone()))?;
-    if held.setups.rule != SETUP_RULE || held.setups.overlay_rule != SETUPS_OVERLAY_RULE {
-        return Err((
-            "PREPARED_STALE",
-            format!(
-                "장전 계산의 셋업 판정 규칙({} · {})이 지금 규칙({SETUP_RULE} · {SETUPS_OVERLAY_RULE})과 다름 — 다음 장전 계산에서 지금 규칙으로 판정(요청 때 다시 판정하지 않음)",
-                held.setups.rule, held.setups.overlay_rule
-            ),
-        ));
-    }
-    if !same(&held.setups) {
-        let computed = held.note()["computed_at"]
-            .as_str()
-            .unwrap_or("시각 없음")
-            .to_owned();
-        return Err((
-            "PREPARED_STALE",
-            format!(
-                "장전 계산({computed}, 판정한 마지막 봉 {}) 뒤 이 종목의 일봉·판정 입력이 바뀜 — 지금 봉으로는 다음 장전 계산에서 판정(요청 때 다시 판정하지 않음)",
-                held.setups.judged_through.as_deref().unwrap_or("없음")
-            ),
-        ));
-    }
-    Ok(held)
-}
-
-/// The blank of a block the kept judgement does not serve: `prepared.code` and why.
-fn unserved(code: &str, reason: &str, days: &[i32], excluded_tail: usize) -> Value {
-    let mut out = blank(reason);
-    out["prepared"] = json!({
-        "basis": crate::surface_http::prepared::PREMARKET_BATCH,
-        "rule": crate::surface_http::prepared::PREPARED_RULE,
-        "code": code,
-    });
-    mark_judged(&mut out, days, excluded_tail);
-    out
+/// The kept judgement when its rules are today's and `same` holds for it.
+fn kept_match(kept: &Result<Kept, String>, same: impl Fn(&KeptSetups) -> bool) -> Option<&Kept> {
+    kept.as_ref().ok().filter(|held| {
+        held.setups.rule == SETUP_RULE
+            && held.setups.overlay_rule == SETUPS_OVERLAY_RULE
+            && same(&held.setups)
+    })
 }
 
 /// A `std::hash::Hasher` into SHA-256 — the digest is the same in the batch's process and the
@@ -1596,9 +1611,8 @@ fn last_digest(lw: &LastWindow<'_>, money_floor: Option<f64>, f4: Option<&F4Feed
 }
 
 /// The chart route's `setups` ([`setups_overlay`]'s inputs): judged here for
-/// [`SetupsSource::Judge`]; for [`SetupsSource::Kept`] the batch's items drawn on the served bars
-/// when its digest is the chart's now, else blank with `prepared.code` (`PREPARED_NOT_READY`,
-/// `PREPARED_STALE`) and why — never judged at request time.
+/// [`SetupsSource::Judge`]; for [`SetupsSource::Kept`] the kept items drawn on the served bars
+/// when its digest is the chart's now, else judged here (the same items judging in place draws).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn chart_setups(
     tf: Tf,
@@ -1621,20 +1635,21 @@ pub(crate) fn chart_setups(
     };
     let digest = lookback_digest(&look, money_floor, f4);
     match kept_match(kept, |k| k.digest == digest) {
-        Ok(held) => {
+        Some(held) => {
             let mut out = render(&look, &held.setups.items, from, scale, label);
             out["prepared"] = held.note();
             out
         }
-        Err((code, reason)) => {
-            let mut out = unserved(code, &reason, look.days, look.excluded_tail);
-            out["last_unjudged"] = json!(look.last_unjudged);
+        None => {
+            let items = judge(&look, money_floor, f4, scale);
+            let mut out = render(&look, &items, from, scale, label);
+            out["prepared"] = on_spot_note();
             out
         }
     }
 }
 
-/// The premarket batch's judgement of `inst` (FIX-1025 E12): its lane as the chart assembles it
+/// The setups judgement of `inst` to keep (FIX-1025 E12): its lane as the chart assembles it
 /// ([`JudgedLane`]) judged over the lookback, with the digests the chart and the drawer compare.
 /// `Ok(None)` = nothing to judge (no bars, none the kernel can read, no lookback bar judged) — the
 /// chart states that blank from the bars alone.
@@ -2765,10 +2780,10 @@ mod tests {
         v
     }
 
-    /// FIX-1025 E12: the chart and the drawer draw the batch's kept judgement exactly as judging
-    /// in place draws it, on any slice of the served bars (anchors clipped, items before the page
-    /// dropped); the same lane with one bar moved, or a cut moved, is stale — blank with why, never
-    /// judged again — and no kept judgement is `PREPARED_NOT_READY` with the batch's words.
+    /// FIX-1025 E12: the chart and the drawer draw the kept judgement exactly as judging in place
+    /// draws it, on any slice of the served bars (anchors clipped, items before the page dropped);
+    /// the same lane with one bar moved (the day's bar settled after it was kept), or none kept, is
+    /// judged on the spot — the same items judging in place draws.
     #[test]
     fn the_kept_judgement_draws_what_judging_in_place_draws() {
         let (bars, days) = series(330, 0.3);
@@ -2798,7 +2813,7 @@ mod tests {
                 &label,
                 &source,
             );
-            assert_eq!(served["prepared"]["basis"], "PREMARKET_BATCH", "{served}");
+            assert_eq!(served["prepared"]["basis"], "ON_REQUEST", "{served}");
             assert_eq!(without_note(served), judged, "from {from}");
             let judged = last_bar_overlay(
                 Ok(KernelInput::from(bars.clone())),
@@ -2850,11 +2865,11 @@ mod tests {
             &SetupsSource::Kept(held_long),
         );
         assert_eq!(
-            on_short["prepared"]["basis"], "PREMARKET_BATCH",
-            "{on_short}"
+            on_short["prepared"]["computed_at"], "1970-01-01T00:00:01.000000Z",
+            "the kept one: {on_short}"
         );
         let held = held.unwrap();
-        // One bar moved: stale, blank, said why.
+        // One bar moved: judged on the spot, as judging in place judges the moved bars.
         let mut moved = bars.clone();
         let b = moved[320];
         moved[320] = Bar::new(
@@ -2866,7 +2881,7 @@ mod tests {
             b.volume() + 1,
         )
         .unwrap();
-        let stale = chart_setups(
+        let on_spot = chart_setups(
             Tf::D1,
             Ok(KernelInput::from(moved.clone())),
             Some(days.as_slice()),
@@ -2878,17 +2893,26 @@ mod tests {
             &label,
             &SetupsSource::Kept(Ok(held.clone())),
         );
-        assert_eq!(stale["prepared"]["code"], "PREPARED_STALE", "{stale}");
-        assert_eq!(stale["items"], Value::Null);
-        assert!(
-            stale["blank_reason"]
-                .as_str()
-                .is_some_and(|why| why.contains("다음 장전 계산")),
-            "{stale}"
+        assert_eq!(on_spot["prepared"]["basis"], "ON_REQUEST", "{on_spot}");
+        assert_ne!(
+            on_spot["prepared"]["computed_at"], "1970-01-01T00:00:01.000000Z",
+            "judged now, not the kept one"
         );
-        // The last window moved too: the drawer is stale as well.
+        let in_place = setups_overlay(
+            Tf::D1,
+            Ok(KernelInput::from(moved.clone())),
+            Some(days.as_slice()),
+            None,
+            None,
+            &US,
+            0,
+            2,
+            &label,
+        );
+        assert_eq!(without_note(on_spot), in_place);
+        // The last window moved too: the drawer judges it on the spot as well.
         let mini = served_last_bar(
-            Ok(KernelInput::from(moved)),
+            Ok(KernelInput::from(moved.clone())),
             Some(days.as_slice()),
             None,
             None,
@@ -2898,9 +2922,31 @@ mod tests {
             &label,
             &Ok(held),
         );
-        assert_eq!(mini["prepared"]["code"], "PREPARED_STALE", "{mini}");
-        // None kept: not ready, in the batch's words.
+        let in_place = last_bar_overlay(
+            Ok(KernelInput::from(moved)),
+            Some(days.as_slice()),
+            None,
+            None,
+            &US,
+            270,
+            2,
+            &label,
+        );
+        assert_eq!(without_note(mini), in_place);
+        // None kept (the judgement could not be made then): judged on the spot.
         let none = chart_setups(
+            Tf::D1,
+            Ok(KernelInput::from(bars.clone())),
+            Some(days.as_slice()),
+            None,
+            None,
+            &US,
+            0,
+            2,
+            &label,
+            &SetupsSource::Kept(Err("판정할 일봉이 없음".to_owned())),
+        );
+        let in_place = setups_overlay(
             Tf::D1,
             Ok(KernelInput::from(bars)),
             Some(days.as_slice()),
@@ -2910,13 +2956,8 @@ mod tests {
             0,
             2,
             &label,
-            &SetupsSource::Kept(Err("국장 장전 계산이 아직 한 번도 돌지 않음".to_owned())),
         );
-        assert_eq!(none["prepared"]["code"], "PREPARED_NOT_READY");
-        assert_eq!(
-            none["blank_reason"],
-            "국장 장전 계산이 아직 한 번도 돌지 않음"
-        );
+        assert_eq!(without_note(none), in_place);
     }
 
     #[test]

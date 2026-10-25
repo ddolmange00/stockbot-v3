@@ -333,6 +333,6 @@ export function setupHeadLine(ov: SetupOverlay | null | undefined, bars: readonl
   const unjudged = unjudgedText(ov.last_unjudged);
   if (unjudged) parts.push(unjudged);
   // FIX-1025 E12: 셋업은 장전에 한 번 판정한 것 — 장중에는 다시 판정하지 않는다.
-  if (ov.prepared_at) parts.push(`장전 판정 ${kstStamp(ov.prepared_at)}`);
+  if (ov.prepared_at) parts.push(`판정 ${kstStamp(ov.prepared_at)}`);
   return parts.length ? { text: parts.join(' · '), tip: tail?.text ?? null } : null;
 }

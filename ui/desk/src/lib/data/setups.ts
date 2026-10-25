@@ -207,7 +207,7 @@ export interface SetupOverlay {
   judged_through: string | null;
   /** 정규장 거래량이 아직 없어 판정에서 뺀 맨 뒤 봉(서버 `excluded_tail`, 코드 `REGULAR_VOLUME_UNKNOWN`) — 뺀 봉이 없거나 옛 서버면 null. */
   excluded_tail: SetupExcludedTail | null;
-  /** FIX-1025 E12: 장전 계산이 판정한 시각(서버 `prepared.computed_at`) — 장전 계산의 판정을 그렸을 때만, 아니면(못 그림·옛 서버) null. */
+  /** FIX-1025 E12: 셋업을 판정한 시각(서버 `prepared.computed_at` — 그 장에서 처음 열 때 판정해 둔 것 또는 방금 판정) — 옛 서버는 null. */
   prepared_at: string | null;
 }
 

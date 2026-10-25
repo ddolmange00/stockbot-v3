@@ -1228,6 +1228,33 @@ pub(crate) fn d1_symbols(reads: &InstrumentReads, market: &str) -> Result<Vec<St
     Ok(out.into_iter().collect())
 }
 
+/// The daily index of `market` warmed whole ([`D1Index::warm`]): every month the lake lists held at
+/// its generation; `Err` = the first month not held and why, in words. An answer read before that
+/// is on partial history — the kept instrument answers (`super::super::prepared`) keep none such.
+pub(crate) fn d1_whole(reads: &InstrumentReads, market: &str) -> Result<(), String> {
+    let lake = lake_root(reads.root());
+    let market = market_key(market);
+    reads.index().warm(&lake, market);
+    let listing =
+        scan(&lake, market).map_err(|error| format!("일봉 목록을 읽지 못함 — {error}"))?;
+    for (month, generation) in &listing {
+        let Some(generation) = *generation else {
+            continue;
+        };
+        let key = (market, month.clone());
+        if reads.index().cached(&key, generation).is_none() {
+            return Err(format!(
+                "{month} 일봉을 색인에 올리지 못함 — {}",
+                reads
+                    .index()
+                    .recent_failure(&key, Some(generation))
+                    .unwrap_or_else(|| "다른 읽기가 아직 올리는 중".to_owned())
+            ));
+        }
+    }
+    Ok(())
+}
+
 // ── intraday (M1 · M5) ──────────────────────────────────────────────────────
 
 /// Committed intraday partitions the first page (no `before`) reads at most
@@ -4885,8 +4912,10 @@ fn read_daily(
                             setups::f4_feed(reads.root(), market, &inst.symbol, now)
                         });
                         parts.mark("f4_feed");
-                        // FIX-1025 E12: the setups are the premarket batch's, never judged here.
-                        let kept = setups::kept_read(reads.root(), inst);
+                        // FIX-1025 E12: the setups kept this session (judged on its first request).
+                        let kept = setups::wall_ns()
+                            .ok_or_else(|| "시계를 읽지 못함".to_owned())
+                            .and_then(|now| setups::kept_now(reads, inst, now));
                         parts.mark("kept_setups");
                         EdgeInput {
                             market,

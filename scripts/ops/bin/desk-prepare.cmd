@@ -1,9 +1,8 @@
 @echo off
-rem The desk's premarket answers (FIX-1025 E12, owner 2026-10-20 "후보·점수·시나리오 장전 1회"): one pass of
-rem `stock-surface desk-prepare` over every instrument with a daily lane in the lake of one market - the instrument
-rem page's plan, outlook and scenario of a name the runner holds no candidate of, computed by the same functions the
-rem desk's routes ran per request, stored in data\state\desk_prepared.sqlite. The desk reads the stored answer;
-rem it never computes one for such a name at request time. Usage: desk-prepare.cmd KR|US
+rem Optional warm of the desk's kept instrument answers (FIX-1025 E12): one pass of `stock-surface desk-prepare`
+rem over every instrument with a daily lane in the lake of one market, stored in data\state\desk_prepared.sqlite.
+rem Nothing schedules it (owner 2026-10-25 "데스크 요청 들어올 때 그 종목만" - the desk computes a name on its first
+rem request of the session and keeps it; a full KR pass takes about 85 minutes). Usage: desk-prepare.cmd KR|US
 rem Its run goes to %STOCK_STATE_DIR%\health\jobs\desk_prepare.<KR|US>.json (job_run.v1, the status board, E14);
 rem its JSON lines to C:\stock\logs\desk-prepare.log, the exit code to C:\stock\logs\data-job-exits.log as
 rem data-job.cmd does. Reads the runner's state read-only; no trading authority, no network.

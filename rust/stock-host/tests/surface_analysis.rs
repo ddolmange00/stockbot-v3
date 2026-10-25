@@ -3451,8 +3451,8 @@ fn chart_edge_reads_an_imported_history_through_the_day_it_was_received() {
 
 // ── the chart is the DAT-13 view (2026-10-10 split / seam anomaly) ──────────
 
-/// The premarket batch over `symbol` of `market` below the repo `root` (FIX-1025 E12: the
-/// chart's setups are its kept judgement), as the scheduled job runs it.
+/// The optional warm over `symbol` of `market` below the repo `root` (FIX-1025 E12: it keeps
+/// the chart's setups judgement ahead of a request).
 fn prepare(root: &Path, market: &str, symbol: &str) {
     let _ = stock_host::surface_http::prepared::main(
         [
@@ -3478,8 +3478,9 @@ fn without_prepared_note(mut answer: Value) -> Value {
         let note = setups.remove("prepared");
         if let Some(note) = &note {
             assert!(
-                note["basis"] == "PREMARKET_BATCH" && note.get("code").is_none(),
-                "served from the batch: {note}"
+                (note["basis"] == "PREMARKET_BATCH" || note["basis"] == "ON_REQUEST")
+                    && note.get("code").is_none(),
+                "served from the kept judgement: {note}"
             );
         }
     }
@@ -6205,12 +6206,12 @@ fn the_intraday_cvd_measures_a_bar_the_socket_carried_whole() {
     );
 }
 
-/// FIX-1025 E12 (정민님 2026-10-20 "장전 1회"): the chart's and the quick drawer's setups are the
-/// premarket batch's, never judged per request — before the batch ran, not ready with the
-/// batch's words; after it, served (`prepared.basis = PREMARKET_BATCH`) on the bars the route
-/// assembles, so the batch's lane and the route's agree on every judged input (the digest).
+/// FIX-1025 E12 (정민님 2026-10-25 "데스크 요청 들어올 때 그 종목만"): the chart's and the quick
+/// drawer's setups are judged on the instrument's first request of the session and kept
+/// (`prepared.basis = ON_REQUEST`) — the next request draws the kept judgement (the same
+/// `computed_at`), so the kept lane and the route's agree on every judged input (the digest).
 #[test]
-fn the_chart_setups_are_the_premarket_batchs() {
+fn the_chart_setups_are_judged_on_the_first_request_and_kept() {
     let repo = legacy_repo::LegacyRepo::empty("analysis-kept-setups");
     let root = repo.root();
     let lake = chart::lake_root(root);
@@ -6240,23 +6241,20 @@ fn the_chart_setups_are_the_premarket_batchs() {
         let (drawer, _) = quick::read(&store, &kr_samsung(), ANALYSIS_NOW_US).unwrap();
         drawer["mini_chart"]["overlays"]["setups"].clone()
     };
-    let before = setups();
-    assert_eq!(before["prepared"]["code"], "PREPARED_NOT_READY", "{before}");
-    assert_eq!(before["items"], Value::Null, "{before}");
+    let first = setups();
+    assert_eq!(first["prepared"]["basis"], "ON_REQUEST", "{first}");
+    assert!(first["items"].is_array(), "{first}");
     assert!(
-        before["blank_reason"]
-            .as_str()
-            .is_some_and(|why| why.contains("장전 계산")),
-        "{before}"
+        root.join(stock_host::surface_http::prepared::DB_FILE)
+            .is_file()
+    );
+    let again = setups();
+    assert_eq!(
+        again["prepared"]["computed_at"], first["prepared"]["computed_at"],
+        "the kept judgement: {again}"
     );
     let mini = drawer();
-    assert_eq!(mini["prepared"]["code"], "PREPARED_NOT_READY", "{mini}");
-    prepare(root, "KR", "005930");
-    let after = setups();
-    assert_eq!(after["prepared"]["basis"], "PREMARKET_BATCH", "{after}");
-    assert!(after["items"].is_array(), "{after}");
-    let mini = drawer();
-    assert_eq!(mini["prepared"]["basis"], "PREMARKET_BATCH", "{mini}");
+    assert_eq!(mini["prepared"]["basis"], "ON_REQUEST", "{mini}");
     assert!(mini["items"].is_array(), "{mini}");
 }
 

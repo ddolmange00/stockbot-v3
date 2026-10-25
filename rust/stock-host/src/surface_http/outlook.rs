@@ -1744,8 +1744,9 @@ fn not_ready_answer(
 }
 
 /// The outlook of `inst` as the route serves it (FIX-1025 E12, `prepared`): computed now on the
-/// runner's candidate when the runner holds one, else the premarket batch's answer, else
-/// `NOT_READY` with why (the horizon scores still read — they need no bars).
+/// runner's candidate when the runner holds one, else the outlook kept this session, else computed
+/// on this request and kept for the session; `NOT_READY` with why only when it cannot be read (the
+/// horizon scores still read — they need no bars).
 pub fn prepared_outlook(
     inputs: &Inputs<'_>,
     inst: &analysis::Instrument,
@@ -1779,9 +1780,10 @@ pub fn prepared_outlook(
         inst,
         super::prepared::Kind::Outlook,
         super::prepared::runner_holds(inputs.config, inputs.names, inst, now_us),
+        now_us,
         || identity.clone(),
+        || Ok(()),
         || Ok(outlook(inputs, inst, now_ns)),
-        not_ready,
     ) {
         Ok(answer) => answer,
         Err(_) => (

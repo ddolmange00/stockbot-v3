@@ -713,8 +713,8 @@ fn price_basis_blank(key: &str, known: Option<i64>) -> Value {
 // ── request ──────────────────────────────────────────────────────────────────
 
 /// `ui.scenario_request.v1` of `instrument` as the route serves it (FIX-1025 E12, `prepared`):
-/// computed now on the runner's candidate when the runner holds one, else the premarket batch's
-/// answer, else `NOT_READY` with why.
+/// computed now on the runner's candidate when the runner holds one, else the answer kept this
+/// session, else computed on this request and kept for the session.
 pub fn prepared_read(
     root: &std::path::Path,
     config: &RuntimeConfig,
@@ -733,7 +733,9 @@ pub fn prepared_read(
         &inst,
         super::prepared::Kind::Scenario,
         super::prepared::runner_holds(config, names, &inst, now_us),
+        now_us,
         || identity.clone(),
+        || Ok(()),
         || {
             read(
                 config,
@@ -742,12 +744,6 @@ pub fn prepared_read(
                 instrument,
                 now_us.saturating_mul(1_000),
             )
-        },
-        |code, reason| {
-            let mut head = identity.clone();
-            head.insert("status".into(), json!("NOT_READY"));
-            head.insert("verdict".into(), json!({"code": code, "reason": reason}));
-            Value::Object(head)
         },
     )
 }
