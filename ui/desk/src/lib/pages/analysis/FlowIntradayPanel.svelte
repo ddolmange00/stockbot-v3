@@ -32,6 +32,8 @@
   let tapeAll = $state(false);
   /** 잔량 변화 열지도 — 최신 30분만, [전체 n분]으로 펼친다(같은 까닭 — 열이 수급 탭 끝까지 늘어나던 것). */
   const HEAT_N = 30;
+  /** 원문 숫자에 자릿수 쉼표만(단위 환산 없음 — 단위는 서버가 미확인으로 보냄). 숫자 꼴이 아니면 원문 그대로. */
+  const groupRaw = (raw: string | null) => (raw === null ? '—' : /^-?\d+$/.test(raw) ? BigInt(raw).toLocaleString('ko-KR') : raw);
   let heatAll = $state(false);
   const MKT = $derived(market === 'KR' ? '국장' : '미장');
 
@@ -127,7 +129,7 @@
         <span class="fact" use:tip={d.summary.reasons.buy_ratio_session ?? d.rules.strength ?? null}><span class="k">매수 주도 비율(세션)</span><b class="tnum">{ratioText(d.summary.buy_ratio_session)}</b>{#if d.strength.direction_unverified}<Mark reason={say('flowSideSource', 'BIVL_ASVL_DELTA')} tone="muted" label="방향" />{/if}</span>
       {/if}
       <span class="fact" use:tip={d.summary.reasons.large_net ?? d.rules.large_print ?? null}><span class="k">대량 매수 − 매도</span><b class="tnum" class:up={(d.summary.large_net ?? 0) > 0} class:down={(d.summary.large_net ?? 0) < 0}>{d.summary.large_net === null ? '—' : `${d.summary.large_buy ?? 0} − ${d.summary.large_sell ?? 0}`}</b></span>
-      {#if d.session_state}<span class="k">세션 {d.session_state}</span>{/if}
+      {#if d.session_state}<span class="k">{say('priceSession', d.session_state, d.session_state)}</span>{/if}
     </p>
 
     <div class="blocks">
@@ -151,7 +153,7 @@
           {/if}
           {#if d.investor.program.length > 0}
             {@const last = d.investor.program.at(-1)}
-            <p class="line" use:tip={d.investor.amount_unit_blank_reason}>프로그램 금액(원문) <b class="tnum">{last?.net_amount_raw ?? '—'}</b> <span class="k">단위 미확인</span></p>
+            <p class="line" use:tip={d.investor.amount_unit_blank_reason}>프로그램 금액(원문) <b class="tnum">{groupRaw(last?.net_amount_raw ?? null)}</b> <span class="k">단위 미확인</span></p>
           {/if}
           {#if d.investor.estimate.length > 0}
             <p class="line">
@@ -289,7 +291,7 @@
   }
   .blocks {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
     gap: var(--sp-16) var(--sp-24);
   }
   .bt {
@@ -373,6 +375,16 @@
   .tape tr {
     border-bottom: 1px solid var(--line);
   }
+  /* 칸 사이 여백 — 수량 · 금액 · 주도가 한 덩어리로 붙어 읽히던 것(10-25). */
+  .tape th,
+  .tape td {
+    padding: 2px 0 2px 8px;
+    white-space: nowrap;
+  }
+  .tape th:first-child,
+  .tape td:first-child {
+    padding-left: 0;
+  }
   .r {
     text-align: right;
   }
@@ -414,7 +426,8 @@
   }
   @media (max-width: 760px) {
     .blocks {
-      grid-template-columns: 1fr;
+      /* 1fr = minmax(auto, 1fr) 이라 호가 열지도 최소 폭(603px)까지 열이 넓어졌다 — 화면 폭에 묶는다(10-25). */
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
