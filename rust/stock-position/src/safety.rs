@@ -475,6 +475,20 @@ pub(crate) fn check_invariants_rearming(
     intents: &[PositionIntent],
     rearmed: Option<usize>,
 ) -> Result<(), PositionError> {
+    check_invariants_restating(prev, next, intents, rearmed, false)
+}
+
+/// [`check_invariants_rearming`] for a transition that may take the broker's holding as the
+/// book (`PositionEvent::BrokerRestated`, FIX-1025 A10, `restated`): the 1R may then grow to the
+/// risk the restated book carries — to exactly that, from no less than it was — and nothing
+/// else about rule 3 moves.
+pub(crate) fn check_invariants_restating(
+    prev: &PositionState,
+    next: &PositionState,
+    intents: &[PositionIntent],
+    rearmed: Option<usize>,
+    restated: bool,
+) -> Result<(), PositionError> {
     // 1, 2, 6 — the stop is monotone upward — compared on one price basis: a capital
     // action applied by this transition puts the old stop on the new basis first
     // (LIVE-12; rounded up, as the reducer re-bases it).
@@ -506,11 +520,14 @@ pub(crate) fn check_invariants_rearming(
     // exactly its own risk — up when laid, its unbought remainder's down when its order ends
     // ([`PositionState::human_budget_delta`]) — and filled plus resting ladder risk fits inside
     // it (GPT-AUTO-CHECK-8c-0002 P1).
-    let budget = prev
+    let mut budget = prev
         .initial_risk_1r()
         .raw()
         .checked_add(prev.human_budget_delta(next)?)
         .ok_or(PositionError::Overflow("position.human_budget"))?;
+    if restated {
+        budget = budget.max(next.total_committed_risk()?.raw());
+    }
     if next.initial_risk_1r().raw() != budget
         || next.initial_risk_1r().scale() != prev.initial_risk_1r().scale()
     {
