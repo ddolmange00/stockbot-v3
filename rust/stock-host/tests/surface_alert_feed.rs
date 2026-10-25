@@ -8,11 +8,15 @@
 //! * KR — a BUY of 30 `KR:005930` through the whole execution path, then a protective SELL of 20
 //!   (`pm:lot-kr-1:PROTECTIVE_STOP:<ns>`, purpose `PROTECTIVE_EXIT`) filled in two prints: ①
 //!   placed, ① filled ×2 (one fold);
+//! * KR — then a ⑥.5 pyramid BUY of 5 (`pm:lot-kr-1:PYRAMID:<ns>`, ② `PYRAMID_ADD`) and a
+//!   reduce SELL of 5 on a reduce-category adverse filing (`pm:lot-kr-1:ADVERSE_REDUCE:<ns>`,
+//!   purpose `REDUCE`: ② `ADVERSE_ACTION`, its fill a ② `SELL_FILLED`);
 //! * one `commit_tick` with both markets' candidates from the kernel's own `CandidateRegistry`
-//!   (a dropped one: `STRUCTURE_LOST`; an open one, armed — its `entry-arm:` link), a run per
-//!   account with a PM link `PM_TP1_GUARD_SET` on a lot whose `position_state` the same tick
-//!   writes: ③ dropped (runtime generation 29 keeps no decision tape, so the PM link's ② TP1 half
-//!   stop and the arm's ③ armed raise no row);
+//!   (a dropped one: `STRUCTURE_LOST`; an open one whose scenario was ready in the window and then
+//!   armed — ③ `LIST_WATCH_ADDED` at its readiness, no ③ armed: generation 29 keeps no arm
+//!   instant, `gaps` `ARM_INSTANT`), and per lot management's `PM_TP1_GUARD_SET` record (②
+//!   `TP1_HALF_STOP_SET`); then per lot a `STOP_RAISE` note of rule `BREAKEVEN_ARM`
+//!   (`day_records::record_lot_note`, ② `BREAKEVEN_MOVE`); ③ dropped;
 //! * the lake's DART list (`dart_filings::commit`): an adverse title of the held `005930` (②) and
 //!   one of the open candidate `000660` (④) and one of `035720` (a dropped candidate, ④ only
 //!   through the owner's interest list); the lake's SEC lists (`sec_filings::commit`): an 8-K 3.02
@@ -47,14 +51,17 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use stock_domain::candidate::{CandidateId, CandidateTerminalReason};
 use stock_domain::discovery::DiscoveryAxis;
+use stock_domain::entry::EntryState;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
-use stock_domain::numeric::Money;
-use stock_domain::scenario::Horizon;
+use stock_domain::numeric::{Money, Price};
+use stock_domain::scenario::{
+    Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
+};
 use stock_domain::time::Pit4;
 use stock_execution::{LotId, OrderEvent};
-use stock_host::execution::{CandidateCommit, CrashPoint, PositionCommit, TickCommit};
+use stock_host::execution::{CandidateCommit, CrashPoint, HoldRecord, PositionCommit, TickCommit};
 use stock_host::surface_http::alert_mute::{self, Action};
 use stock_host::surface_http::blank;
 use stock_host::surface_http::briefing::NameIndex;
@@ -100,6 +107,81 @@ fn discover(registry: &mut CandidateRegistry, instrument: &str, at_ns: i64) -> C
         )
         .unwrap()
         .candidate_id
+}
+
+fn scenario(
+    id: &CandidateId,
+    tag: &str,
+    entry: i64,
+    stop: i64,
+    expiry_ns: i64,
+) -> ScenarioEnvelope {
+    ScenarioEnvelope::new(
+        format!("scn-{tag}"),
+        1,
+        id.clone(),
+        Horizon::Days,
+        "돌파 뒤 눌림 확인".into(),
+        vec!["BREAKOUT_RETEST".into()],
+        ScenarioCoordinates::new(
+            Price::new(entry, 0).unwrap(),
+            Some(Price::new(stop, 0).unwrap()),
+            Some(Price::new(entry * 11 / 10, 0).unwrap()),
+            "M15 종가 돌파".into(),
+            expiry_ns,
+        )
+        .unwrap(),
+        vec![Invalidation {
+            kind: InvalidationKind::PriceStop,
+            spec: format!("close < {stop}"),
+        }],
+        "S04.pm.v1".into(),
+        vec![],
+    )
+    .unwrap()
+}
+
+/// `id` made ready at `ready` (its entry begins at `WATCH`) and armed at `armed`.
+fn ready_and_armed(
+    registry: &mut CandidateRegistry,
+    id: &CandidateId,
+    tag: &str,
+    (ready, armed): (i64, i64),
+) {
+    registry
+        .advance(
+            id,
+            stock_domain::candidate::CandidateState::Observing,
+            ready - 1,
+        )
+        .unwrap();
+    registry
+        .attach_scenario(id, scenario(id, tag, 1_050, 980, ready + 72 * HOUR), ready)
+        .unwrap();
+    registry
+        .apply_entry_move(id, EntryState::Watch, EntryState::Armed, armed)
+        .unwrap();
+}
+
+/// Management's record of a TP1 touch that drew the guarded half's stop on `lot`.
+fn tp1_guard(
+    account: &str,
+    lot: &str,
+    instrument: &str,
+    candidate: &CandidateId,
+    at: i64,
+) -> HoldRecord {
+    HoldRecord {
+        position_id: format!("{account}:{lot}"),
+        account_id: account.into(),
+        instrument_id: instrument.into(),
+        candidate_id: candidate.as_str().into(),
+        decided_at_ns: at,
+        ordinal: 0,
+        cause: "PM_TP1_GUARD_SET".into(),
+        reason: "PM_TP1_GUARD_SET".into(),
+        detail: json!({"text": "15 of 30 shares guarded at 1040 (TP1 1100)"}),
+    }
 }
 
 fn record_of(registry: &CandidateRegistry, id: &CandidateId) -> CandidateRecordWire {
@@ -367,6 +449,12 @@ fn fixture() -> Fixture {
     let t0 = BASE_NS - 6 * HOUR;
     let mut registry = CandidateRegistry::new();
     let kr_open = discover(&mut registry, "KR:000660", t0);
+    ready_and_armed(
+        &mut registry,
+        &kr_open,
+        "kr",
+        (t0 + 2 * HOUR, t0 + 3 * HOUR),
+    );
     let kr_dropped = discover(&mut registry, "KR:035720", t0 + 10);
     registry
         .close(
@@ -376,6 +464,12 @@ fn fixture() -> Fixture {
         )
         .unwrap();
     let us_open = discover(&mut registry, "US:MSFT", t0 + 20);
+    ready_and_armed(
+        &mut registry,
+        &us_open,
+        "us",
+        (t0 + 2 * HOUR + 20, t0 + 3 * HOUR + 20),
+    );
     let us_dropped = discover(&mut registry, "US:AMZN", t0 + 30);
     registry
         .close(
@@ -434,7 +528,22 @@ fn fixture() -> Fixture {
         ],
         plans: Vec::new(),
         cancels: Vec::new(),
-        holds: Vec::new(),
+        holds: vec![
+            tp1_guard(
+                ACCOUNT_KR,
+                "lot-kr-1",
+                "KR:005930",
+                &kr_open,
+                BASE_NS - 2 * HOUR,
+            ),
+            tp1_guard(
+                ACCOUNT_US,
+                "lot-us-1",
+                "US:AAPL",
+                &us_open,
+                BASE_NS - 2 * HOUR,
+            ),
+        ],
         human: Vec::new(),
         human_waits: Vec::new(),
         judge_view: Vec::new(),
@@ -472,6 +581,53 @@ fn fixture() -> Fixture {
         &mut protect,
         seq + 1,
     );
+    // ② a pyramid add of 5 and a reduce of 5 on a reduce-category adverse filing.
+    let mut add = ScriptAdapter::filling("fill-kr-add");
+    world.buy(
+        "W01",
+        &format!("pm:lot-kr-1:PYRAMID:{}", BASE_NS - HOUR / 2),
+        "lot-kr-1",
+        5,
+        &mut add,
+        seq + 2,
+    );
+    let mut reduce = ScriptAdapter::filling("fill-kr-reduce");
+    world.sell(
+        "W01",
+        &format!("pm:lot-kr-1:ADVERSE_REDUCE:{}", BASE_NS - HOUR / 4),
+        "lot-kr-1",
+        5,
+        Purpose::Reduce,
+        &mut reduce,
+        seq + 3,
+    );
+    // ② management's stop raises to break-even, one per lot (the note's own writer).
+    {
+        let mut conn = world.db(stock_runtime::lifecycle::ServiceKind::Runtime);
+        let tx = conn.transaction().unwrap();
+        for (account, lot, market, instrument, from, level) in [
+            (ACCOUNT_KR, "lot-kr-1", "KR", "KR:005930", "950", "1000"),
+            (ACCOUNT_US, "lot-us-1", "US", "US:AAPL", "220.00", "230.00"),
+        ] {
+            stock_domain::sqlite::day_records::record_lot_note(
+                &tx,
+                &stock_domain::sqlite::day_records::LotNote {
+                    lot_id: lot.into(),
+                    account_id: account.into(),
+                    market: market.into(),
+                    symbol: instrument.into(),
+                    strategy: "W01@1.0.0".into(),
+                    kind: "STOP_RAISE".into(),
+                    at_ns: BASE_NS - 90 * 60_000_000_000,
+                    rule: "BREAKEVEN_ARM".into(),
+                    text: format!("손절 {from} → {level} — 본절"),
+                    values_json: json!({"from": from, "level": level}).to_string(),
+                },
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
     let now = world.tick();
     world
         .runtime()
@@ -602,10 +758,16 @@ fn golden_alert_feed_both_markets() {
     for (kind, count) in [
         ("PROTECTIVE_SELL_FILLED", 2),
         ("PROTECTIVE_SELL_PLACED", 1),
+        ("TP1_HALF_STOP_SET", 1),
+        ("BREAKEVEN_MOVE", 1),
+        ("PYRAMID_ADD", 1),
+        ("ADVERSE_ACTION", 1),
+        ("SELL_FILLED", 1),
         ("ADVERSE_FILING", 1),
         ("HELD_NEWS_TONE", 1),
         ("EARNINGS_D1", 1),
         ("CANDIDATE_DROPPED", 1),
+        ("LIST_WATCH_ADDED", 1),
         ("FILING", 1),
     ] {
         assert!(
@@ -614,13 +776,45 @@ fn golden_alert_feed_both_markets() {
         );
     }
     assert_eq!(kr["data"]["counts"]["HOLDING_PROTECTION"]["rows"], 3);
-    // No decision tape since generation 29: no row of the kinds read off it.
+    // Generation 29 keeps no arm instant: the armed 000660 raises no ③ armed and no promotion,
+    // and the gap line says so.
     assert!(
         !kr_groups
             .iter()
-            .any(|(_, k, _)| k == "TP1_HALF_STOP_SET" || k == "CANDIDATE_ARMED"),
+            .any(|(_, k, _)| k == "CANDIDATE_ARMED" || k == "LIST_PROMOTED"),
         "{kr_groups:?}"
     );
+    let member = |feed: &Value, kind: &str| {
+        feed["data"]["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["kind"] == kind)
+            .map(|g| g["members"][0].clone())
+            .unwrap_or(Value::Null)
+    };
+    let tp1 = member(&kr, "TP1_HALF_STOP_SET");
+    assert_eq!(tp1["at_basis"], "PM_DECISION", "{tp1}");
+    assert_eq!(tp1["symbol"], "005930", "{tp1}");
+    let breakeven = member(&kr, "BREAKEVEN_MOVE");
+    assert_eq!(
+        breakeven["text"], "손절선 본절 이동 950원 → 1,000원",
+        "{breakeven}"
+    );
+    assert_eq!(breakeven["at_basis"], "LOT_NOTE");
+    let add = member(&kr, "PYRAMID_ADD");
+    assert!(
+        add["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("불타기 추가 매수 주문 · 5주")),
+        "{add}"
+    );
+    assert_eq!(add["at_basis"], "PM_DECISION");
+    let adverse = member(&kr, "ADVERSE_ACTION");
+    assert_eq!(adverse["cause"], "ADVERSE_REDUCE", "{adverse}");
+    let watch = member(&kr, "LIST_WATCH_ADDED");
+    assert_eq!(watch["symbol"], "000660", "{watch}");
+    assert_eq!(watch["at_basis"], "SCENARIO_READY", "{watch}");
     let kr_gaps = gap_codes(&kr);
     // The near-stop alert (T2.5) and the mute (C11) are in: no gap line for either.
     assert!(
@@ -629,9 +823,9 @@ fn golden_alert_feed_both_markets() {
             .any(|c| c == "NEAR_STOP_T2_5" || c == "MUTE_C11_T2_6"),
         "{kr_gaps:?}"
     );
-    // The news alert is the verdict's moves (NEWS_TONE) and the list moves are in (③): one gap
-    // left, the interest symbols' price levels.
-    assert_eq!(kr_gaps, ["PRICE_LEVEL_C10"], "{kr_gaps:?}");
+    // The news alert is the verdict's moves (NEWS_TONE) and the list moves are in (③): the gaps
+    // left are the interest symbols' price levels and the arm's instant.
+    assert_eq!(kr_gaps, ["PRICE_LEVEL_C10", "ARM_INSTANT"], "{kr_gaps:?}");
     assert!(!kr_gaps.iter().any(|c| c == "US_EARNINGS_SOURCE"));
     // The muted ④ group is served, marked and counted — never dropped; ①② are never muted.
     let filing = kr["data"]["groups"]
@@ -714,12 +908,23 @@ fn golden_alert_feed_both_markets() {
 
     let us = golden("alert_feed_us", &fx, "US");
     let us_groups = groups(&us);
-    for kind in ["CANDIDATE_DROPPED", "FILING"] {
+    // KR and US the same depth (US ① has no execution path in this world).
+    for kind in [
+        "CANDIDATE_DROPPED",
+        "FILING",
+        "TP1_HALF_STOP_SET",
+        "BREAKEVEN_MOVE",
+        "LIST_WATCH_ADDED",
+    ] {
         assert!(
             us_groups.iter().any(|(_, k, _)| k == kind),
             "US {kind} missing: {us_groups:?}"
         );
     }
+    assert_eq!(
+        member(&us, "BREAKEVEN_MOVE")["text"],
+        "손절선 본절 이동 $220.00 → $230.00"
+    );
     assert!(gap_codes(&us).iter().any(|c| c == "US_EARNINGS_SOURCE"));
     // No US news list in this world: no news alert, and the line says so (not a calm feed).
     assert_eq!(source(&us, "company_news")["status"], "MISSING", "{us}");
