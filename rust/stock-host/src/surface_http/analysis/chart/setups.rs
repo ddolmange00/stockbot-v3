@@ -1461,10 +1461,10 @@ pub(crate) fn kept_read(root: &Path, inst: &Instrument) -> Result<Kept, String> 
 }
 
 /// The kept judgement when `same` holds for it, else the `prepared` code and why, in words.
-fn kept_match<'k>(
-    kept: &'k Result<Kept, String>,
+fn kept_match(
+    kept: &Result<Kept, String>,
     same: impl Fn(&KeptSetups) -> bool,
-) -> Result<&'k Kept, (&'static str, String)> {
+) -> Result<&Kept, (&'static str, String)> {
     let held = kept
         .as_ref()
         .map_err(|why| ("PREPARED_NOT_READY", why.clone()))?;

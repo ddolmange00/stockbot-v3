@@ -6169,6 +6169,7 @@ fn the_chart_setups_are_the_premarket_batchs() {
     );
     materializer.prime();
     let store = materializer.store();
+    warm(store.instrument(), root);
     let drawer = || {
         let (drawer, _) = quick::read(&store, &kr_samsung(), ANALYSIS_NOW_US).unwrap();
         drawer["mini_chart"]["overlays"]["setups"].clone()
@@ -6182,7 +6183,8 @@ fn the_chart_setups_are_the_premarket_batchs() {
             .is_some_and(|why| why.contains("장전 계산")),
         "{before}"
     );
-    assert_eq!(drawer()["prepared"]["code"], "PREPARED_NOT_READY");
+    let mini = drawer();
+    assert_eq!(mini["prepared"]["code"], "PREPARED_NOT_READY", "{mini}");
     prepare(root, "KR", "005930");
     let after = setups();
     assert_eq!(after["prepared"]["basis"], "PREMARKET_BATCH", "{after}");
