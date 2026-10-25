@@ -185,6 +185,14 @@ impl Compatibility {
 /// declared, or carried in the process's own environment — still needs the
 /// isolated identity; the paper venues' are judged from what execd opens
 /// ([`Self::with_paper_venues`], [`Self::execd_paper_credentials`]).
+///
+/// The live (Toss) credentials of the live execd need the isolated identity
+/// too — unless 정민님 recorded the release that `plan/impl/STAGE-BOUNDARIES.md`
+/// §9-5 reserves to them ([`LiveSamePrincipal`], 2026-10-25): the live execd
+/// then runs as the runtime's own Windows user. It stays its own process (no
+/// paper key, no Shadow account in it — `live_config`, "The live execd"); the
+/// release covers the live execd's principal alone, never a credential of any
+/// other process.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CredentialOwnership {
@@ -198,6 +206,11 @@ pub struct CredentialOwnership {
     /// when absent, so a document without it reads and writes as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paper_identity_exemption: Option<PaperIdentityExemption>,
+    /// 정민님's release of the live execd's own principal, when recorded
+    /// ([`LiveSamePrincipal`]). Omitted when absent, so a document without it
+    /// reads and writes as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_same_principal: Option<LiveSamePrincipal>,
     /// Whether execd opened paper venues and holds their credentials
     /// ([`Self::with_paper_venues`]): measured by the process, never declared,
     /// never written.
@@ -233,6 +246,32 @@ impl PaperIdentityExemption {
     }
 }
 
+/// 정민님's release of the live execd's own Windows principal
+/// (`plan/impl/STAGE-BOUNDARIES.md` §9-5 "계약을 풀지는 정민님만 정함";
+/// 2026-10-25 "계정추가없이 그냥 데스크에 연결"): the live execd may run as
+/// the runtime's own user instead of an isolated service account — named and
+/// dated, and nothing more. What it does not release: the live execd stays a
+/// process of its own that holds no paper key and books no Shadow account,
+/// every account stays OFF until its `LIVE_ENABLE`, and the declaration digest
+/// an ON is bound to carries the release (`live_config::LiveVenueDecl`), so
+/// recording or withdrawing it turns every earlier ON off.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveSamePrincipal {
+    /// Who released it; non-blank.
+    pub approved_by: String,
+    /// When, `YYYY-MM-DD`.
+    pub decided_on: String,
+}
+
+impl LiveSamePrincipal {
+    /// Whether it names its approver and a valid date.
+    pub fn is_stated(&self) -> bool {
+        !self.approved_by.trim().is_empty()
+            && chrono::NaiveDate::parse_from_str(&self.decided_on, "%Y-%m-%d").is_ok()
+    }
+}
+
 const fn held() -> bool {
     true
 }
@@ -259,9 +298,9 @@ impl CredentialOwnership {
 
     /// The ownership of an execd that opened live venues
     /// (`crate::live_config`, `[[live]]`): it holds real-money broker
-    /// credentials, which only the isolated service identity covers — the
-    /// paper identity exemption never does (`plan/impl/STAGE-BOUNDARIES.md`
-    /// §9-5).
+    /// credentials, which only the isolated service identity covers — or
+    /// 정민님's recorded [`LiveSamePrincipal`] release; the paper identity
+    /// exemption never does (`plan/impl/STAGE-BOUNDARIES.md` §9-5).
     #[must_use]
     pub fn with_live_venues(mut self, opened: bool) -> Self {
         if opened {
@@ -271,7 +310,23 @@ impl CredentialOwnership {
     }
 
     pub fn verify(&self) -> Result<()> {
-        if self.execd_live_credentials && !self.isolated_service_identity {
+        if let Some(release) = &self.live_same_principal {
+            if !release.is_stated() {
+                return Err(HostError::Contract(
+                    "live same-principal release must name its approver and date",
+                ));
+            }
+            if self.isolated_service_identity {
+                return Err(HostError::Contract(
+                    "live same-principal release beside the isolated service identity: state \
+                     one of the two",
+                ));
+            }
+        }
+        if self.execd_live_credentials
+            && !self.isolated_service_identity
+            && self.live_same_principal.is_none()
+        {
             return Err(HostError::Contract("broker credential ownership violation"));
         }
         if self.broker_owner != ServiceKind::Execd
@@ -381,8 +436,19 @@ mod tests {
             execd_has_broker_credentials: execd_holds,
             isolated_service_identity: isolated,
             paper_identity_exemption: None,
+            live_same_principal: None,
             execd_paper_credentials: false,
             execd_live_credentials: false,
+        }
+    }
+
+    fn released(ownership: CredentialOwnership) -> CredentialOwnership {
+        CredentialOwnership {
+            live_same_principal: Some(LiveSamePrincipal {
+                approved_by: "정민".to_owned(),
+                decided_on: "2026-10-25".to_owned(),
+            }),
+            ..ownership
         }
     }
 
@@ -483,8 +549,64 @@ mod tests {
         assert!(!parsed.execd_paper_credentials);
     }
 
-    /// Live venue keys need the isolated identity, whatever else is declared:
-    /// the paper exemption never covers them.
+    /// Live venue keys need the isolated identity unless 정민님's same-principal
+    /// release is recorded: the paper exemption never covers them, the release
+    /// covers live keys alone (another declared broker credential is still
+    /// refused), it must be named and dated, and it never stands beside the
+    /// isolation. It is written only when recorded.
+    #[test]
+    fn live_venue_credentials_need_the_isolation_unless_the_same_principal_release_is_recorded() {
+        assert!(
+            released(ownership(false, false))
+                .with_live_venues(true)
+                .verify()
+                .is_ok()
+        );
+        assert!(
+            released(exempted(false, false))
+                .with_paper_venues(true)
+                .with_live_venues(true)
+                .verify()
+                .is_ok(),
+            "beside the paper exemption: each covers its own keys"
+        );
+        assert!(
+            released(ownership(true, false))
+                .with_live_venues(true)
+                .verify()
+                .is_err(),
+            "another broker credential is not released"
+        );
+        assert!(
+            released(ownership(false, true))
+                .with_live_venues(true)
+                .verify()
+                .is_err(),
+            "the release beside the isolation is refused: state one"
+        );
+        let mut nameless = released(ownership(false, false));
+        if let Some(release) = nameless.live_same_principal.as_mut() {
+            release.approved_by = " ".to_owned();
+        }
+        assert!(nameless.verify().is_err());
+        let mut undated = released(ownership(false, false));
+        if let Some(release) = undated.live_same_principal.as_mut() {
+            release.decided_on = "2026-10-32".to_owned();
+        }
+        assert!(undated.with_live_venues(true).verify().is_err());
+        let plain = serde_json::to_value(ownership(false, false)).expect("serializes");
+        assert!(plain.get("live_same_principal").is_none(), "{plain}");
+        let text = serde_json::to_string(&released(ownership(false, false))).expect("serializes");
+        let parsed: CredentialOwnership = serde_json::from_str(&text).expect("parses");
+        assert_eq!(
+            parsed.live_same_principal,
+            released(ownership(false, false)).live_same_principal
+        );
+    }
+
+    /// Live venue keys need the isolated identity, whatever else is declared,
+    /// while no same-principal release is recorded: the paper exemption never
+    /// covers them.
     #[test]
     fn live_venue_credentials_need_the_isolated_identity_and_no_exemption_covers_them() {
         assert!(

@@ -779,6 +779,11 @@ pub struct TossAccountCache {
     pub buying_power: Option<Stamped<TossDec>>,
     /// The holdings, when answered.
     pub holdings: Option<Stamped<Vec<TossHolding>>>,
+    /// The holdings' market value in the account's currency (`HoldingsOverview`
+    /// `marketValue.amount.krw` / `.usd` of the same answer — 0 when it holds
+    /// none in that currency), when answered: with the buying power, the broker
+    /// evaluation a share cap is taken of (`live_caps::CapBasis`).
+    pub holdings_value: Option<Stamped<TossDec>>,
     /// The broker refused the token (`401`) at this instant, unless a later
     /// answer came.
     pub auth_failed_at_ns: Option<i64>,
@@ -1195,10 +1200,11 @@ pub struct TossLiveVenueConfig {
     pub cash_validity_ns: i64,
     /// How long an unmatched UNKNOWN waits before it is an operator's.
     pub unknown_escalate_after_ns: i64,
-    /// `[[live]]` per-order notional cap (new risk only).
-    pub order_notional_cap: Money,
+    /// `[[live]]` per-order notional cap (new risk only): an amount, or a share
+    /// of the broker evaluation (`live_caps::CapRule`).
+    pub order_notional_cap: live_caps::CapRule,
     /// `[[live]]` daily new-risk cap (new risk only, KST trade date).
-    pub daily_new_risk_cap: Money,
+    pub daily_new_risk_cap: live_caps::CapRule,
     /// The account's fee schedule: the fee each fill is booked at.
     pub fees: FeeSchedule,
     /// [`BACKUP_STOP_BUFFER_BP`], or the deployment's.
@@ -1789,6 +1795,44 @@ pub struct LiveVenueStatus {
     pub backup_stops: Vec<BackupStop>,
     /// The latest backup-stop outcomes, newest last (bounded).
     pub backup_outcomes: Vec<BackupOutcome>,
+    /// The account's caps as the venue's admit judges them now
+    /// ([`LiveCapsStatus`]); `None` for a venue execd did not open. Absent from
+    /// the file when `None`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caps: Option<LiveCapsStatus>,
+}
+
+/// The caps a live venue's admit holds new risk to now (`live_caps::cap_raw`,
+/// the planner's function), for the desk's ON panel: the declared form, the
+/// broker evaluation a share is taken of and its instant, the two caps and
+/// what today already sent — or the code that holds every new-risk order while
+/// a cap cannot be stated. A cap of 0 (an account with no deposit) is stated
+/// as 0, not as a refusal: every new-risk order is then over it
+/// (`VENUE_ORDER_NOTIONAL_CAP`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LiveCapsStatus {
+    /// The money scale every raw figure here is at.
+    pub money_scale: u8,
+    /// The per-order cap's share of the broker evaluation, ppm; `None` for an
+    /// amount.
+    pub per_order_ppm: Option<u32>,
+    /// The daily cap's share, ppm; `None` for an amount.
+    pub daily_ppm: Option<u32>,
+    /// The broker evaluation (buying power plus the holdings' value in the
+    /// account's currency), raw; `None` before both answers.
+    pub basis_raw: Option<i64>,
+    /// When the older of its answers arrived (wall ns).
+    pub basis_as_of_ns: Option<i64>,
+    /// The per-order cap now, raw; `None` while it cannot be stated.
+    pub per_order_raw: Option<i64>,
+    /// The daily cap now, raw; `None` while it cannot be stated.
+    pub daily_raw: Option<i64>,
+    /// What the account's `BUY`s sent on today's KST date already take of it.
+    pub daily_sent_raw: Option<i64>,
+    /// Why a cap cannot be stated (`LIVE_CAP_BASIS_*`); `None` when both are.
+    pub refused_code: Option<&'static str>,
+    /// What exactly.
+    pub refused_detail: Option<String>,
 }
 
 impl LiveVenueStatus {
@@ -1824,6 +1868,7 @@ impl LiveVenueStatus {
             account_truth: None,
             backup_stops: Vec::new(),
             backup_outcomes: Vec::new(),
+            caps: None,
         }
     }
 
@@ -2072,8 +2117,8 @@ impl TossLiveVenue {
             || config.cash_max_age_ns <= 0
             || config.cash_validity_ns <= 0
             || config.unknown_escalate_after_ns <= 0
-            || config.order_notional_cap.raw() <= 0
-            || config.daily_new_risk_cap.raw() <= 0
+            || !config.order_notional_cap.valid()
+            || !config.daily_new_risk_cap.valid()
             || config.backup_stop_buffer_bp == 0
             || config.backup_stop_buffer_bp >= 10_000
         {
@@ -2284,8 +2329,73 @@ impl TossLiveVenue {
         })
     }
 
-    fn cap_raw(&self, cap: Money) -> Option<i128> {
-        TossDec::of_fixed(cap).units_at(self.config.money_scale)
+    /// The broker evaluation a share cap is taken of (`live_caps::CapBasis`):
+    /// `cashBuyingPower` plus the holdings' market value in the account's
+    /// currency, each floored to the money scale, as of the older of the two
+    /// answers; `None` while either is unanswered or out of range. Toss states
+    /// no deposit (예수금) figure: the cash term is the buying power.
+    pub fn cap_basis(&self) -> Option<live_caps::CapBasis> {
+        let cache = self.io.account();
+        let scale = self.config.money_scale;
+        let power = cache.buying_power?;
+        let value = cache.holdings_value?;
+        let cash = power.value.floor_fixed(scale)?;
+        let held = value.value.floor_fixed(scale)?;
+        Some(live_caps::CapBasis {
+            total_raw: i128::from(cash.raw()).checked_add(i128::from(held.raw()))?,
+            as_of_ns: power.at_ns.min(value.at_ns),
+        })
+    }
+
+    /// The caps now, raw at the money scale (`live_caps::cap_raw`, the planner's
+    /// function): `(per order, per KST trade date)`. A share's basis is this
+    /// venue's own account answers ([`Self::cap_basis`]), judged against
+    /// `cash_max_age_ns` at the venue's latest instant — an answer the I/O
+    /// received after that instant is the newest there is, not one from the
+    /// future.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the first cap that cannot be stated.
+    pub fn caps_now(&self) -> Result<(i128, i128), live_caps::CapRefused> {
+        self.caps_at(self.clock_ns)
+    }
+
+    /// [`Self::caps_now`] at `now_ns`.
+    fn caps_at(&self, now_ns: i64) -> Result<(i128, i128), live_caps::CapRefused> {
+        let basis = self.cap_basis();
+        let at = live_caps::CapAt {
+            money_scale: self.config.money_scale,
+            now_ns: basis.map_or(now_ns, |basis| now_ns.max(basis.as_of_ns)),
+            max_age_ns: self.config.cash_max_age_ns,
+            market: self.config.market,
+        };
+        let per_order = live_caps::cap_raw(self.config.order_notional_cap, basis, at, true)?;
+        let daily = live_caps::cap_raw(self.config.daily_new_risk_cap, basis, at, false)?;
+        Ok((per_order, daily))
+    }
+
+    /// The caps as the ON panel shows them ([`LiveCapsStatus`]) at `now_ns`.
+    fn caps_status(&self, now_ns: i64) -> LiveCapsStatus {
+        let basis = self.cap_basis();
+        let ppm = |rule: live_caps::CapRule| match rule {
+            live_caps::CapRule::Ratio(ppm) => Some(ppm),
+            live_caps::CapRule::Fixed(_) => None,
+        };
+        let raw = |value: i128| i64::try_from(value).ok();
+        let caps = self.caps_at(now_ns);
+        LiveCapsStatus {
+            money_scale: self.config.money_scale,
+            per_order_ppm: ppm(self.config.order_notional_cap),
+            daily_ppm: ppm(self.config.daily_new_risk_cap),
+            basis_raw: basis.and_then(|basis| raw(basis.total_raw)),
+            basis_as_of_ns: basis.map(|basis| basis.as_of_ns),
+            per_order_raw: caps.as_ref().ok().and_then(|caps| raw(caps.0)),
+            daily_raw: caps.as_ref().ok().and_then(|caps| raw(caps.1)),
+            daily_sent_raw: raw(self.day_new_risk(&live_caps::trade_date(now_ns))),
+            refused_code: caps.as_ref().err().map(|why| why.code),
+            refused_detail: caps.err().map(|why| why.detail),
+        }
     }
 
     /// Counts `order` in the new risk of the KST trade date of `at_ns`, once
@@ -3202,6 +3312,7 @@ impl TossLiveVenue {
     pub fn cash_observation(&self, now_ns: i64) -> BrokerCashObservation {
         let cache = self.io.account();
         let scale = self.config.money_scale;
+        let basis = self.cap_basis();
         let balance = cache
             .holdings
             .as_ref()
@@ -3221,7 +3332,15 @@ impl TossLiveVenue {
                         held.checked_add(1)
                     }
                 }),
-                total_eval: None,
+                // Toss states no 총평가금액: the broker evaluation the share caps take is
+                // the buying power plus the holdings' value (`cap_basis`), both fresh.
+                total_eval: basis
+                    .filter(|basis| {
+                        basis.as_of_ns <= now_ns
+                            && now_ns.saturating_sub(basis.as_of_ns) <= self.config.cash_max_age_ns
+                    })
+                    .and_then(|basis| i64::try_from(basis.total_raw).ok())
+                    .and_then(|raw| Money::new(raw, scale).ok()),
                 fees_today: None,
                 buy_amount_today: None,
                 sell_amount_today: None,
@@ -3566,6 +3685,7 @@ impl TossLiveVenue {
             working_buys: self.working_buys_of(book),
             working_touch_orders: self.working_touch_orders_of(book),
             backup_restore_pending: self.backup_restore_waits(),
+            caps: Some(self.caps_status(now_ns)),
         }
     }
 
@@ -3788,6 +3908,16 @@ pub fn live_protection_from_rows(
     (lots, skipped)
 }
 
+/// How a cap was declared, for a refusal's detail: the amount, or the share.
+fn cap_text(rule: live_caps::CapRule) -> String {
+    match rule {
+        live_caps::CapRule::Fixed(money) => format!("declared {}", money.raw()),
+        live_caps::CapRule::Ratio(ppm) => {
+            format!("{} % of the broker evaluation", live_caps::ppm_text(ppm))
+        }
+    }
+}
+
 impl BrokerAdapter for TossLiveVenue {
     fn venue(&self) -> BrokerVenue {
         BrokerVenue::Toss
@@ -3859,28 +3989,31 @@ impl BrokerAdapter for TossLiveVenue {
         let notional =
             live_caps::new_risk_notional(order, reservation_price, self.config.money_scale)
                 .map_err(|reason| VenueDeny::new("VENUE_NEW_RISK_UNPRICED", reason, false))?;
-        let per_order = self.cap_raw(self.config.order_notional_cap);
-        if per_order.is_none_or(|cap| notional > cap) {
+        // 정민님 2026-10-25: a share cap is recomputed from this venue's fresh broker answers at
+        // every admit; no basis or a stale one refuses with its own code, never 0, never no cap.
+        let (per_order, daily) = self
+            .caps_now()
+            .map_err(|why| VenueDeny::new(why.code, why.detail, false))?;
+        if notional > per_order {
             return Err(VenueDeny::new(
                 "VENUE_ORDER_NOTIONAL_CAP",
                 format!(
                     "a new-risk order of {notional} (raw, money scale {}) is over the account's \
-                     per-order cap {}",
+                     per-order cap {per_order} ({})",
                     self.config.money_scale,
-                    self.config.order_notional_cap.raw()
+                    cap_text(self.config.order_notional_cap)
                 ),
                 false,
             ));
         }
         let sent = self.day_new_risk(&live_caps::trade_date(self.clock_ns));
-        let daily = self.cap_raw(self.config.daily_new_risk_cap);
-        if daily.is_none_or(|cap| sent.saturating_add(notional) > cap) {
+        if sent.saturating_add(notional) > daily {
             return Err(VenueDeny::new(
                 "VENUE_DAILY_NEW_RISK_CAP",
                 format!(
                     "{sent} already sent today plus {notional} is over the account's daily \
-                     new-risk cap {} (raw, money scale {})",
-                    self.config.daily_new_risk_cap.raw(),
+                     new-risk cap {daily} ({}; raw, money scale {})",
+                    cap_text(self.config.daily_new_risk_cap),
                     self.config.money_scale
                 ),
                 false,

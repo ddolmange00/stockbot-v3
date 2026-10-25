@@ -16,9 +16,9 @@
 //! env_file = "C:/stock/env/toss-live.env"          # TOSS_CLIENT_ID / TOSS_CLIENT_SECRET
 //! token_cache_dir = "C:/stock/data/state/toss"     # the broker view's: one token per client id
 //! fee_schedule = "KR-CASH-2026-01"
-//! opening_cash = { raw = 10000000, scale = 0 }
-//! order_notional_cap = { raw = 2000000, scale = 0 }
-//! daily_new_risk_cap = { raw = 6000000, scale = 0 }
+//! opening_cash = { raw = 0, scale = 0 }
+//! order_notional_cap_ppm = 300000                  # 30 % of the broker evaluation per order
+//! daily_new_risk_cap_ppm = 1000000                 # 100 % of it per KST trade date
 //! approved_by = "정민"
 //! submit_wait_ms = 5000
 //! cash_max_age_ms = 30000
@@ -28,13 +28,21 @@
 //! ```
 //!
 //! Every key is required (`token_cache_dir` takes an explicit `null`), an
-//! unknown key is refused. Validated from the document alone, nothing read: the
-//! label its own (no Shadow or paper account's, none twice), the venue `TOSS`,
-//! the currency the market's (`KR`/`KRW`, `US`/`USD`), a market with a Shadow
-//! venue (its tape prices the live preflight), every path absolute, an approver
-//! named, the opening and the two caps at one money scale — the market's price
-//! scale, KR 0 · US 4 ([`LIVE_MONEY_SCALE_MISMATCH`]) — the per-order cap
+//! unknown key is refused. Each cap is stated in one of two forms
+//! (`execution::live_caps`, "The caps' two forms"): an amount
+//! (`order_notional_cap`, `daily_new_risk_cap`) or a share of the account's
+//! broker evaluation in ppm (`order_notional_cap_ppm`, `daily_new_risk_cap_ppm`
+//! — 정민님 2026-10-25: 30 % and 100 %), both caps in the same form. Validated
+//! from the document alone, nothing read: the label its own (no Shadow or paper
+//! account's, none twice), the venue `TOSS`, the currency the market's
+//! (`KR`/`KRW`, `US`/`USD`), a market with a Shadow venue (its tape prices the
+//! live preflight), every path absolute, an approver named, the opening and an
+//! amount cap at one money scale — the market's price scale, KR 0 · US 4
+//! ([`LIVE_MONEY_SCALE_MISMATCH`]) — a share in (0, 100 %], the per-order cap
 //! within the daily, every period positive and the buffer inside (0, 100 %).
+//! `same_principal` is no operator key: deploy writes it into the shadow
+//! config from `[deployment] live_same_principal` (`safety::LiveSamePrincipal`),
+//! so the declaration an ON is bound to carries the release.
 //! Two accounts may name one env file: one Toss 종합매매 account trades KR and
 //! US, and its one client id shares one token through the cache file — so
 //! accounts naming one env file must each name a `token_cache_dir`, the same
@@ -65,7 +73,14 @@
 //! ignores the `live` list entirely — it reads no live env file. The live
 //! execd holds broker credentials, so its deployment must declare the isolated
 //! service identity (`safety::CredentialOwnership`; the paper identity
-//! exemption covers paper keys alone and never these).
+//! exemption covers paper keys alone and never these) — or 정민님's recorded
+//! same-principal release (`safety::LiveSamePrincipal`, 2026-10-25), under which
+//! it runs as the runtime's own user: still its own process, still no paper key,
+//! and each account still OFF until its `LIVE_ENABLE`. The release is stamped on
+//! every live declaration (`same_principal`), so an ON given before it, or after
+//! it was withdrawn, reads OFF ([`LIVE_APPROVAL_DECLARATION_CHANGED`]); a
+//! declaration whose stamp is not the manifest's opens nothing
+//! ([`LIVE_SAME_PRINCIPAL_UNBOUND`]).
 //!
 //! Declared is not held (safety audit HIGH-1): the live execd opens no venue
 //! unless the OS says it runs as its own declared principal (`--execd-sid`,
@@ -99,6 +114,7 @@ use stock_domain::numeric::Money;
 use stock_execution::{BrokerVenue, FeeSchedule};
 
 use crate::execution::live_approval::LiveApprovalSource;
+use crate::execution::live_caps::CapRule;
 use crate::execution::toss_venue::{
     HeldLot, LiveLotProtection, held_lots_from_rows, live_protection_from_rows,
 };
@@ -110,9 +126,16 @@ use crate::service::{HostError, Result, Time};
 /// A declared live venue's code when this execd was built without the
 /// `toss-live` feature (no Toss client linked): not opened, no env file read.
 pub const LIVE_CLIENT_ABSENT: &str = "LIVE_CLIENT_ABSENT";
-/// A declared live venue's code when the deployment does not declare the
-/// isolated service identity a credential-holding execd needs.
+/// A declared live venue's code when the deployment declares neither the
+/// isolated service identity a credential-holding execd needs nor 정민님's
+/// same-principal release (`safety::LiveSamePrincipal`).
 pub const LIVE_ISOLATION_REQUIRED: &str = "LIVE_ISOLATION_REQUIRED";
+/// The shadow config's live declarations do not carry the same-principal
+/// release `host_deployment.json` records (one stamped and the manifest
+/// without it, or the other way round, or another approver or date): an ON
+/// could be bound to a declaration the deployment does not run — no venue
+/// opened, no env file read.
+pub const LIVE_SAME_PRINCIPAL_UNBOUND: &str = "LIVE_SAME_PRINCIPAL_UNBOUND";
 /// The account's env file was refused (missing, a key absent or foreign).
 pub const LIVE_ENV_INVALID: &str = "LIVE_ENV_INVALID";
 /// The venue refused its configuration.
@@ -237,10 +260,22 @@ pub struct LiveVenueDecl {
     pub fee_schedule: String,
     /// The capital the account's ledger opens with.
     pub opening_cash: Money,
-    /// The largest new-risk order (notional), at the opening's scale.
-    pub order_notional_cap: Money,
-    /// The most new-risk notional per KST trade date, at the opening's scale.
-    pub daily_new_risk_cap: Money,
+    /// The largest new-risk order (notional), at the opening's scale — the
+    /// amount form ([`LiveVenueDecl::cap_rules`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_notional_cap: Option<Money>,
+    /// The most new-risk notional per KST trade date, at the opening's scale —
+    /// the amount form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_new_risk_cap: Option<Money>,
+    /// The largest new-risk order as a share of the broker evaluation, ppm —
+    /// the share form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_notional_cap_ppm: Option<u32>,
+    /// The most new risk per KST trade date as a share of the broker
+    /// evaluation, ppm — the share form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_new_risk_cap_ppm: Option<u32>,
     /// Who declared the account live at install (not the ON: that is a
     /// `LIVE_ENABLE`).
     pub approved_by: String,
@@ -255,6 +290,11 @@ pub struct LiveVenueDecl {
     /// How far below a lot's stop the broker-side backup stop sits, bp
     /// (`toss_venue::BACKUP_STOP_BUFFER_BP`, `[U]`).
     pub backup_stop_buffer_bp: u32,
+    /// 정민님's same-principal release as deploy stamped it from `[deployment]
+    /// live_same_principal` (module doc, "The live execd"); absent otherwise,
+    /// and then the declaration serializes — and digests — as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_principal: Option<crate::safety::LiveSamePrincipal>,
 }
 
 /// A key that must be present, `null` included.
@@ -350,6 +390,13 @@ pub fn validated_live(
                  a token_cache_dir, the same one",
             ));
         }
+        let Some((per_order, daily)) = live.cap_rules() else {
+            return Err(refuse(
+                "live config: each live account states both caps in one form - \
+                 order_notional_cap and daily_new_risk_cap, or order_notional_cap_ppm and \
+                 daily_new_risk_cap_ppm",
+            ));
+        };
         let scale = live.opening_cash.scale();
         // The account's money at its market's price scale (KR 0, US 4): every plan of the
         // account is priced there, so a ledger at another scale is refused here, not at the
@@ -371,24 +418,44 @@ pub fn validated_live(
                 },
             ));
         }
-        if live.opening_cash.raw() < 0
-            || live.order_notional_cap.scale() != scale
-            || live.daily_new_risk_cap.scale() != scale
-            || live.order_notional_cap.raw() <= 0
-            || live.daily_new_risk_cap.raw() < live.order_notional_cap.raw()
-        {
+        let within = match (per_order, daily) {
+            (CapRule::Fixed(order), CapRule::Fixed(day)) => {
+                order.scale() == scale
+                    && day.scale() == scale
+                    && order.raw() > 0
+                    && day.raw() >= order.raw()
+            }
+            (CapRule::Ratio(order), CapRule::Ratio(day)) => {
+                per_order.valid() && daily.valid() && order <= day
+            }
+            _ => false,
+        };
+        if live.opening_cash.raw() < 0 || !within {
             return Err(refuse(
-                "live config: the opening and both caps share one scale, the caps are positive and \
-                 the per-order cap is within the daily",
+                "live config: the opening and an amount cap share one scale, an amount is \
+                 positive, a share is inside (0, 100 %] and the per-order cap is within the daily",
             ));
         }
         // Finding 7: Toss refuses an order of ₩30억 or more whatever its
         // confirmHighValueOrder (max-order-amount-exceeded); a KR per-order cap
-        // at or over it would let new risk the broker refuses pass the venue.
-        if live.market == MarketId::Kr && !under_toss_max(live.order_notional_cap) {
+        // at or over it would let new risk the broker refuses pass the venue. A
+        // share is bounded below it where it is computed (`live_caps::cap_raw`).
+        if let CapRule::Fixed(order) = per_order
+            && live.market == MarketId::Kr
+            && !under_toss_max(order)
+        {
             return Err(refuse(
                 "live config: a KR account's order_notional_cap must stay below Toss's per-order \
                  maximum of ₩30억 (max-order-amount-exceeded)",
+            ));
+        }
+        if live
+            .same_principal
+            .as_ref()
+            .is_some_and(|release| !release.is_stated())
+        {
+            return Err(refuse(
+                "live config: a live account's same_principal release names no approver or date",
             ));
         }
         if [
@@ -478,8 +545,9 @@ impl LiveVenueDecl {
     /// The lowercase hex sha256 an account's ON is bound to (safety audit
     /// MED): the whole declaration as the operator file states it and
     /// `shadow_config.v1` carries it — account, venue, market, currency, env
-    /// file, token cache, fee schedule, opening cash, both caps, approver,
-    /// every period and the buffer — under a domain tag. The `LIVE_ENABLE`
+    /// file, token cache, fee schedule, opening cash, both caps in their form,
+    /// approver, every period, the buffer and the same-principal release when
+    /// stamped — under a domain tag. The `LIVE_ENABLE`
     /// writer records it in `live_account_approvals.declaration_sha256`; an ON
     /// row naming another reads OFF ([`LIVE_APPROVAL_DECLARATION_CHANGED`]).
     /// `None` when the declaration does not serialize (a non-UTF-8 path): no
@@ -491,6 +559,26 @@ impl LiveVenueDecl {
         hasher.update(b"stockbot.live_declaration.v1\n");
         hasher.update(&body);
         Some(hex::encode(hasher.finalize()))
+    }
+
+    /// The two caps (per order, per KST trade date) as declared — both amounts
+    /// or both shares; `None` when a cap is missing, stated twice, or the two
+    /// are in different forms ([`validated_live`] refuses it).
+    pub fn cap_rules(&self) -> Option<(CapRule, CapRule)> {
+        match (
+            self.order_notional_cap,
+            self.daily_new_risk_cap,
+            self.order_notional_cap_ppm,
+            self.daily_new_risk_cap_ppm,
+        ) {
+            (Some(order), Some(day), None, None) => {
+                Some((CapRule::Fixed(order), CapRule::Fixed(day)))
+            }
+            (None, None, Some(order), Some(day)) => {
+                Some((CapRule::Ratio(order), CapRule::Ratio(day)))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -631,13 +719,17 @@ pub fn token_cache_split(
 }
 
 /// The opener a live execd uses: the Toss client when this build links it,
-/// the deployment declares the isolated identity, this process holds it
-/// (`identity`, [`live_identity`]) and no principal outside the allowlist may
-/// write its inputs (`inputs`, [`live_inputs_unwritable`], re-audit 1b),
-/// otherwise a refusal that reads nothing (module doc, "The live execd").
-/// `context` is what the Toss opener holds beside ([`LiveOpenerContext`]).
+/// the deployment permits a live credential (`credentials_permitted`: the
+/// isolated identity, or 정민님's same-principal release —
+/// `cutover::Deployment::permits_live_credentials`), this process holds its
+/// pinned principal (`identity`, [`live_identity`]) and no principal outside
+/// the allowlist may write its inputs (`inputs`, [`live_inputs_unwritable`],
+/// re-audit 1b), otherwise a refusal that reads nothing (module doc, "The live
+/// execd"). `context` is what the Toss opener holds beside
+/// ([`LiveOpenerContext`]).
 pub fn live_opener(
-    isolated_identity: bool,
+    credentials_permitted: bool,
+    release: std::result::Result<(), String>,
     identity: std::result::Result<String, String>,
     inputs: std::result::Result<(), String>,
     context: LiveOpenerContext,
@@ -648,11 +740,18 @@ pub fn live_opener(
             "this stock-execd was built without the toss-live feature",
         )));
     }
-    if !isolated_identity {
+    if !credentials_permitted {
         return Box::new(RefusingLiveOpener(LiveOpenRefused::new(
             LIVE_ISOLATION_REQUIRED,
             "a live execd holds broker credentials and needs the isolated service identity \
-             (deployment.execd_has_broker_credentials = true, isolated_service_identity = true)",
+             (deployment.execd_has_broker_credentials = true, isolated_service_identity = true) \
+             or 정민님's recorded same-principal release (deployment.live_same_principal)",
+        )));
+    }
+    if let Err(why) = release {
+        return Box::new(RefusingLiveOpener(LiveOpenRefused::new(
+            LIVE_SAME_PRINCIPAL_UNBOUND,
+            why,
         )));
     }
     let live_sid = match identity {
@@ -686,6 +785,41 @@ pub fn live_opener(
             "this stock-execd was built without the toss-live feature",
         )))
     }
+}
+
+/// Whether every live declaration carries the same-principal release the
+/// deployment records (`release`, `host_deployment.json`) — the same approver
+/// and date, or none where it records none ([`LIVE_SAME_PRINCIPAL_UNBOUND`]).
+/// The release is in each declaration's digest, so an ON given under one
+/// shape never reads ON under the other; this refuses the shape apart from the
+/// manifest before anything opens. Why not, naming the account.
+///
+/// # Errors
+///
+/// The first declaration whose stamp is not the manifest's.
+pub fn same_principal_bound(
+    release: Option<&crate::safety::LiveSamePrincipal>,
+    declared: &[LiveVenueDecl],
+) -> std::result::Result<(), String> {
+    for decl in declared {
+        if decl.same_principal.as_ref() != release {
+            return Err(format!(
+                "live account {}: its declaration's same-principal release ({}) is not the one \
+                 host_deployment.json records ({}) — redeploy so both come from one deploy.toml",
+                decl.account_id,
+                release_text(decl.same_principal.as_ref()),
+                release_text(release),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn release_text(release: Option<&crate::safety::LiveSamePrincipal>) -> String {
+    release.map_or_else(
+        || "none".to_string(),
+        |release| format!("{} {}", release.approved_by, release.decided_on),
+    )
 }
 
 /// The two principals a live execd's command line names: its own
@@ -1181,6 +1315,9 @@ pub fn venue_config(
 ) -> Result<TossLiveVenueConfig> {
     let ns =
         |ms: u64| positive_ns(ms).ok_or_else(|| refuse("live config: a period is out of range"));
+    let caps = declared
+        .cap_rules()
+        .ok_or_else(|| refuse("live config: the caps are not stated in one form"))?;
     Ok(TossLiveVenueConfig {
         account_id: declared.account_id.clone(),
         market: declared.market,
@@ -1191,8 +1328,8 @@ pub fn venue_config(
         cash_max_age_ns: ns(declared.cash_max_age_ms)?,
         cash_validity_ns: ns(declared.cash_validity_ms)?,
         unknown_escalate_after_ns: ns(declared.unknown_escalate_after_ms)?,
-        order_notional_cap: declared.order_notional_cap,
-        daily_new_risk_cap: declared.daily_new_risk_cap,
+        order_notional_cap: caps.0,
+        daily_new_risk_cap: caps.1,
         fees,
         backup_stop_buffer_bp: declared.backup_stop_buffer_bp,
     })
@@ -1387,6 +1524,16 @@ fn steady(status: &LiveVenueStatus) -> LiveVenueStatus {
     steady.account_answered_at_ns = None;
     steady.orders_listed_at_ns = None;
     steady.broker_cash = None;
+    // The caps' figures move with every account answer; their form and a refusal's code
+    // are what a change is.
+    if let Some(caps) = steady.caps.as_mut() {
+        caps.basis_raw = None;
+        caps.basis_as_of_ns = None;
+        caps.per_order_raw = None;
+        caps.daily_raw = None;
+        caps.daily_sent_raw = None;
+        caps.refused_detail = None;
+    }
     steady
 }
 
@@ -1884,15 +2031,135 @@ mod tests {
             token_cache_dir: None,
             fee_schedule: "KR-CASH-2026-01".to_string(),
             opening_cash: Money::new(10_000_000, 0).unwrap(),
-            order_notional_cap: Money::new(2_000_000, 0).unwrap(),
-            daily_new_risk_cap: Money::new(6_000_000, 0).unwrap(),
+            order_notional_cap: Some(Money::new(2_000_000, 0).unwrap()),
+            daily_new_risk_cap: Some(Money::new(6_000_000, 0).unwrap()),
+            order_notional_cap_ppm: None,
+            daily_new_risk_cap_ppm: None,
             approved_by: "owner".to_string(),
             submit_wait_ms: 5_000,
             cash_max_age_ms: 30_000,
             cash_validity_ms: 60_000,
             unknown_escalate_after_ms: 600_000,
             backup_stop_buffer_bp: 300,
+            same_principal: None,
         }
+    }
+
+    /// The install's form (정민님 2026-10-25): both caps a share of the broker evaluation.
+    fn ratio_decl() -> LiveVenueDecl {
+        LiveVenueDecl {
+            opening_cash: Money::new(0, 0).unwrap(),
+            order_notional_cap: None,
+            daily_new_risk_cap: None,
+            order_notional_cap_ppm: Some(300_000),
+            daily_new_risk_cap_ppm: Some(1_000_000),
+            ..decl()
+        }
+    }
+
+    /// Both caps as shares validate (30 % / 100 %, a zero opening); a share outside
+    /// (0, 100 %], a per-order share over the daily, the two forms mixed, a cap stated in both
+    /// forms or missing, and a release with no approver are refused. The ratios, the form and
+    /// the release are in the digest an ON is bound to; an amount declaration without a
+    /// release digests as it always did (its JSON carries no new key).
+    #[test]
+    fn share_caps_validate_and_the_form_and_release_move_the_digest() {
+        assert!(check(ratio_decl()).is_ok());
+        assert_eq!(
+            ratio_decl().cap_rules(),
+            Some((CapRule::Ratio(300_000), CapRule::Ratio(1_000_000)))
+        );
+        let refused = [
+            (
+                "a zero share",
+                LiveVenueDecl {
+                    order_notional_cap_ppm: Some(0),
+                    ..ratio_decl()
+                },
+            ),
+            (
+                "a share over 100 %",
+                LiveVenueDecl {
+                    daily_new_risk_cap_ppm: Some(1_000_001),
+                    ..ratio_decl()
+                },
+            ),
+            (
+                "a per-order share over the daily",
+                LiveVenueDecl {
+                    order_notional_cap_ppm: Some(600_000),
+                    daily_new_risk_cap_ppm: Some(500_000),
+                    ..ratio_decl()
+                },
+            ),
+            (
+                "mixed forms",
+                LiveVenueDecl {
+                    daily_new_risk_cap_ppm: None,
+                    ..ratio_decl()
+                },
+            ),
+            (
+                "one cap in both forms",
+                LiveVenueDecl {
+                    order_notional_cap: Some(Money::new(1_000, 0).unwrap()),
+                    ..ratio_decl()
+                },
+            ),
+            (
+                "no cap",
+                LiveVenueDecl {
+                    order_notional_cap_ppm: None,
+                    daily_new_risk_cap_ppm: None,
+                    ..ratio_decl()
+                },
+            ),
+            (
+                "a nameless release",
+                LiveVenueDecl {
+                    same_principal: Some(crate::safety::LiveSamePrincipal {
+                        approved_by: " ".into(),
+                        decided_on: "2026-10-25".into(),
+                    }),
+                    ..ratio_decl()
+                },
+            ),
+        ];
+        for (why, live) in refused {
+            assert!(check(live).is_err(), "must be refused: {why}");
+        }
+        let plain = serde_json::to_value(decl()).unwrap();
+        for key in [
+            "order_notional_cap_ppm",
+            "daily_new_risk_cap_ppm",
+            "same_principal",
+        ] {
+            assert!(plain.get(key).is_none(), "{key} in {plain}");
+        }
+        let released = LiveVenueDecl {
+            same_principal: Some(crate::safety::LiveSamePrincipal {
+                approved_by: "정민".into(),
+                decided_on: "2026-10-25".into(),
+            }),
+            ..ratio_decl()
+        };
+        assert!(check(released.clone()).is_ok());
+        let digests = [
+            decl().declaration_sha256(),
+            ratio_decl().declaration_sha256(),
+            released.declaration_sha256(),
+            LiveVenueDecl {
+                order_notional_cap_ppm: Some(200_000),
+                ..ratio_decl()
+            }
+            .declaration_sha256(),
+        ];
+        let distinct: BTreeSet<_> = digests.iter().flatten().collect();
+        assert_eq!(distinct.len(), 4, "{digests:?}");
+        // The shadow config round trip keeps the share form and the release.
+        let text = serde_json::to_string(&released).unwrap();
+        let read: LiveVenueDecl = serde_json::from_str(&text).unwrap();
+        assert_eq!(read, released);
     }
 
     fn check(live: LiveVenueDecl) -> Result<Vec<LiveVenueDecl>> {
@@ -1909,8 +2176,8 @@ mod tests {
             currency: "USD".to_string(),
             fee_schedule: "US-CASH-2026-04".to_string(),
             opening_cash: Money::new(100_000_000, 4).unwrap(),
-            order_notional_cap: Money::new(20_000_000, 4).unwrap(),
-            daily_new_risk_cap: Money::new(60_000_000, 4).unwrap(),
+            order_notional_cap: Some(Money::new(20_000_000, 4).unwrap()),
+            daily_new_risk_cap: Some(Money::new(60_000_000, 4).unwrap()),
             ..decl()
         }
     }
@@ -1932,8 +2199,8 @@ mod tests {
         assert!(read(us_decl()).is_ok(), "US at 4");
         let cents = LiveVenueDecl {
             opening_cash: Money::new(1_000_000, 2).unwrap(),
-            order_notional_cap: Money::new(200_000, 2).unwrap(),
-            daily_new_risk_cap: Money::new(600_000, 2).unwrap(),
+            order_notional_cap: Some(Money::new(200_000, 2).unwrap()),
+            daily_new_risk_cap: Some(Money::new(600_000, 2).unwrap()),
             ..us_decl()
         };
         let refused = read(cents).unwrap_err().to_string();
@@ -1947,8 +2214,8 @@ mod tests {
         }
         let won = LiveVenueDecl {
             opening_cash: Money::new(1_000_000_000, 2).unwrap(),
-            order_notional_cap: Money::new(200_000_000, 2).unwrap(),
-            daily_new_risk_cap: Money::new(600_000_000, 2).unwrap(),
+            order_notional_cap: Some(Money::new(200_000_000, 2).unwrap()),
+            daily_new_risk_cap: Some(Money::new(600_000_000, 2).unwrap()),
             ..decl()
         };
         let refused = read(won).unwrap_err().to_string();
@@ -1962,7 +2229,7 @@ mod tests {
         }
         // The opening at the price scale and a cap off it stays the one-scale rule's refusal.
         let cap_off = LiveVenueDecl {
-            daily_new_risk_cap: Money::new(6_000, 0).unwrap(),
+            daily_new_risk_cap: Some(Money::new(6_000, 0).unwrap()),
             ..us_decl()
         };
         let refused = read(cap_off).unwrap_err().to_string();
@@ -2032,14 +2299,14 @@ mod tests {
             (
                 "a per-order cap over the daily",
                 LiveVenueDecl {
-                    order_notional_cap: Money::new(7_000_000, 0).unwrap(),
+                    order_notional_cap: Some(Money::new(7_000_000, 0).unwrap()),
                     ..decl()
                 },
             ),
             (
                 "a cap at another scale",
                 LiveVenueDecl {
-                    daily_new_risk_cap: Money::new(600_000_000, 2).unwrap(),
+                    daily_new_risk_cap: Some(Money::new(600_000_000, 2).unwrap()),
                     ..decl()
                 },
             ),
@@ -2060,8 +2327,8 @@ mod tests {
             (
                 "a KR per-order cap at Toss's ₩30억 maximum",
                 LiveVenueDecl {
-                    order_notional_cap: Money::new(3_000_000_000, 0).unwrap(),
-                    daily_new_risk_cap: Money::new(6_000_000_000, 0).unwrap(),
+                    order_notional_cap: Some(Money::new(3_000_000_000, 0).unwrap()),
+                    daily_new_risk_cap: Some(Money::new(6_000_000_000, 0).unwrap()),
                     ..decl()
                 },
             ),
@@ -2072,8 +2339,8 @@ mod tests {
         // Finding 7: just below Toss's maximum is a cap the broker takes.
         assert!(
             check(LiveVenueDecl {
-                order_notional_cap: Money::new(2_999_999_999, 0).unwrap(),
-                daily_new_risk_cap: Money::new(6_000_000_000, 0).unwrap(),
+                order_notional_cap: Some(Money::new(2_999_999_999, 0).unwrap()),
+                daily_new_risk_cap: Some(Money::new(6_000_000_000, 0).unwrap()),
                 ..decl()
             })
             .is_ok()
@@ -2163,6 +2430,7 @@ mod tests {
     fn the_live_opener_refuses_without_client_or_isolation() {
         let mut opener = live_opener(
             false,
+            Ok(()),
             Ok("S-1-5-21-1-2-3-1001".to_string()),
             Ok(()),
             LiveOpenerContext::default(),
@@ -2178,6 +2446,7 @@ mod tests {
         if !TOSS_LIVE_LINKED {
             let mut opener = live_opener(
                 true,
+                Ok(()),
                 Ok("S-1-5-21-1-2-3-1001".to_string()),
                 Ok(()),
                 LiveOpenerContext::default(),
@@ -2186,12 +2455,56 @@ mod tests {
         }
     }
 
+    /// The same-principal release binds both ways: declarations stamped with
+    /// the manifest's release (or neither stamped nor recorded) are bound; a
+    /// stamp the manifest lacks, a release the stamp lacks, or another
+    /// approver or date is refused, naming the account, and the opener then
+    /// opens nothing with LIVE_SAME_PRINCIPAL_UNBOUND.
+    #[test]
+    fn the_same_principal_release_binds_every_declaration_to_the_manifest() {
+        let release = crate::safety::LiveSamePrincipal {
+            approved_by: "정민".into(),
+            decided_on: "2026-10-25".into(),
+        };
+        let mut stamped = decl();
+        stamped.same_principal = Some(release.clone());
+        assert!(same_principal_bound(None, &[decl()]).is_ok());
+        assert!(same_principal_bound(Some(&release), &[stamped.clone()]).is_ok());
+        assert!(same_principal_bound(Some(&release), &[]).is_ok());
+        let unstamped = same_principal_bound(Some(&release), &[decl()]).unwrap_err();
+        assert!(unstamped.contains("KR-LIVE-1"), "{unstamped}");
+        assert!(same_principal_bound(None, &[stamped.clone()]).is_err());
+        let other = crate::safety::LiveSamePrincipal {
+            decided_on: "2026-10-26".into(),
+            ..release.clone()
+        };
+        assert!(same_principal_bound(Some(&other), &[stamped]).is_err());
+        let mut opener = live_opener(
+            true,
+            Err(unstamped),
+            Ok("S-1-5-21-1-2-3-1001".to_string()),
+            Ok(()),
+            LiveOpenerContext::default(),
+        );
+        let refused = match opener.open(&decl()) {
+            Err(why) => why,
+            Ok(_) => panic!("a live venue must not open under an unbound release"),
+        };
+        let expected = if TOSS_LIVE_LINKED {
+            LIVE_SAME_PRINCIPAL_UNBOUND
+        } else {
+            LIVE_CLIENT_ABSENT
+        };
+        assert_eq!(refused.code, expected, "{refused:?}");
+    }
+
     /// HIGH-1: an identity declared but not held opens nothing — the venue
     /// is DISABLED with its own code, no env file read.
     #[test]
     fn the_live_opener_refuses_an_identity_not_held() {
         let mut opener = live_opener(
             true,
+            Ok(()),
             Err("another principal".to_string()),
             Ok(()),
             LiveOpenerContext::default(),
@@ -2252,6 +2565,7 @@ mod tests {
         let why = "stockctl.toml may be written by another principal (S-1-5-11)";
         let mut opener = live_opener(
             true,
+            Ok(()),
             Ok("S-1-5-21-1-2-3-1001".to_string()),
             Err(why.to_string()),
             LiveOpenerContext::default(),

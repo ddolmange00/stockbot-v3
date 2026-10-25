@@ -154,6 +154,7 @@ fn sample(host: &mut HostService, now: Time) -> std::result::Result<(), HostErro
             execd_has_broker_credentials: true,
             isolated_service_identity: true,
             paper_identity_exemption: None,
+            live_same_principal: None,
             execd_paper_credentials: false,
             execd_live_credentials: false,
         },

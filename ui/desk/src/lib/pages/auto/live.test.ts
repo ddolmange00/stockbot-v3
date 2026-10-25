@@ -4,6 +4,7 @@ import {
   backupRestoreText,
   backupRestoreTip,
   blockedPrerequisites,
+  capsLines,
   liveAccountsPath,
   parseLiveAccountsModel,
 } from './live';
@@ -166,5 +167,56 @@ describe('실거래 계좌 모델(ui.runtime_live_accounts.v1)', () => {
   });
   it('주소', () => {
     expect(liveAccountsPath()).toBe('/api/v1/runtime/live-accounts');
+  });
+});
+
+describe('신규 매수 상한 — 금액 또는 토스 평가금액의 비율(정민님 2026-10-25)', () => {
+  const word = (code: string) => `말:${code}`;
+  const share = {
+    ...account,
+    order_notional_cap: null,
+    order_notional_cap_blank_reason: why('상한이 토스 평가금액(현금 + 보유 평가)의 비율 — 지금 금액은 caps_now'),
+    daily_new_risk_cap: null,
+    daily_new_risk_cap_blank_reason: why('상한이 토스 평가금액(현금 + 보유 평가)의 비율 — 지금 금액은 caps_now'),
+    cap_rule: { form: 'SHARE', per_order_ppm: 300000, daily_ppm: 1000000, per_order_pct: '30', daily_pct: '100' },
+  };
+  const now = (caps: Record<string, unknown>) => ({
+    ...share,
+    caps_now: {
+      basis: '1000000', basis_at: '2026-10-14T08:59:40Z', per_order: '300000', daily: '1000000',
+      daily_sent: '0', daily_left: '1000000', zero: false, refused_code: null, refused_detail: null, ...caps,
+    },
+  });
+  const parse = (a: Record<string, unknown>) => parseLiveAccountsModel(envelope(a)).data.accounts[0];
+
+  it('금액 형태(옛 서버 포함)는 두 금액 그대로', () => {
+    expect(capsLines(parse(account), word)).toEqual({ rule: '1회 상한 2,000,000원 · 하루 상한 5,000,000원', now: null });
+    const amount = { ...account, cap_rule: { form: 'AMOUNT', per_order: '2000000', daily: '5000000' }, caps_now: null };
+    expect(capsLines(parse(amount), word).rule).toBe('1회 상한 2,000,000원 · 하루 상한 5,000,000원');
+  });
+  it('비율 형태는 비율과 집행이 지금 잡는 금액', () => {
+    const a = parse(now({}));
+    expect(a.order_notional_cap).toBeNull();
+    expect(a.cap_rule?.form).toBe('SHARE');
+    expect(a.caps_now?.per_order).toBe('300000');
+    const got = capsLines(a, word);
+    expect(got.rule).toBe('상한 — 토스 평가금액(현금 + 보유 평가)의 1회 30% · 하루 100%');
+    expect(got.now).toContain('평가금액 1,000,000원');
+    expect(got.now).toContain('1회 300,000원 · 오늘 남은 1,000,000원');
+  });
+  it('평가금액 0 = 입금 전, 상한 0 — 오류가 아니라 사실', () => {
+    const got = capsLines(parse(now({ basis: '0', per_order: '0', daily: '0', daily_left: '0', zero: true })), word);
+    expect(got.now).toContain('평가금액 0원');
+    expect(got.now).toContain('입금 전이라 상한 0, 신규 매수 없음(오류 아님)');
+  });
+  it('하루 상한을 다 쓰면 그 사실, 셀 수 없으면 그 코드의 말, 집행이 안 적었으면 빈 사유', () => {
+    expect(capsLines(parse(now({ daily_sent: '1000000', daily_left: '0', zero: true })), word).now).toContain('오늘 하루 상한을 다 씀');
+    const refused = now({ basis: null, basis_at: null, per_order: null, daily: null, daily_left: null, refused_code: 'LIVE_CAP_BASIS_STALE', refused_detail: 'x' });
+    expect(capsLines(parse(refused), word).now).toBe('지금 신규 매수 막힘 — 말:LIVE_CAP_BASIS_STALE');
+    const blank = { ...share, caps_now: null, caps_now_blank_reason: why('거래처가 열리지 않음') };
+    expect(capsLines(parse(blank), word).now).toBe('지금 금액 — 거래처가 열리지 않음');
+  });
+  it('모르는 상한 형태는 거부', () => {
+    expect(() => parse({ ...share, cap_rule: { form: 'MAYBE' } })).toThrow();
   });
 });

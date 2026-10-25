@@ -1156,6 +1156,7 @@ fn world_host_observation(at_ns: i64) -> HostObservation {
             execd_has_broker_credentials: true,
             isolated_service_identity: true,
             paper_identity_exemption: None,
+            live_same_principal: None,
             execd_paper_credentials: false,
             execd_live_credentials: false,
         },

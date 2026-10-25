@@ -932,6 +932,16 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // server running as execd's own principal (safety audit 4 LOW-5,
     // [`execution_peer`]). Without the isolation: the pipe's ACL alone, as
     // before.
+    // Under 정민님's same-principal release (`safety::LiveSamePrincipal`, §9-5) the live
+    // link's two ends are one user: the live execd's pipe and the runtime's live pipe name
+    // the pinned runtime principal twice, and only those two do — the primary pipe keeps two.
+    let same_principal_live = |pipe: &PipeOptions| {
+        deployment.live_identity_pin().is_some_and(|pin| {
+            pin.same_principal()
+                && pipe.runtime_sid == pin.runtime_sid
+                && pipe.execd_sid == pin.live_execd_sid
+        })
+    };
     let transport = match options.pipe {
         Some(pipe) => {
             let peer = execution_peer(
@@ -941,7 +951,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 shadow.is_some(),
                 &pipe,
             );
-            Some(pipe_worker(kind, pipe, origin, peer)?)
+            let one = live_role && same_principal_live(&pipe);
+            Some(pipe_worker(kind, pipe, origin, peer, one)?)
         }
         None => None,
     };
@@ -951,7 +962,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     let live_transport = match options.live_pipe {
         Some(pipe) if kind == ServiceKind::Runtime => {
             let peer = Some(pipe.execd_sid.clone());
-            Some(pipe_worker(kind, pipe, origin, peer)?)
+            let one = same_principal_live(&pipe);
+            Some(pipe_worker(kind, pipe, origin, peer, one)?)
         }
         Some(_) => return Err(HostError::Contract("the live pipe is the runtime's")),
         None => None,
@@ -1270,8 +1282,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 "the live execd role reads the runtime's state directory: --shared-state PATH",
             ))?;
             // A Toss env file is read only where the deployment declares the
-            // isolated service identity — the paper exemption never covers
-            // live keys — and only by a build with the client; otherwise every
+            // isolated service identity or 정민님's same-principal release — the
+            // paper exemption alone never covers live keys — and only by a
+            // build with the client; otherwise every
             // live venue is DISABLED with that code and nothing is read.
             let ownership_ok = deployment.permits_live_credentials();
             // Declared is not held (HIGH-1): no venue opens unless the process
@@ -1329,8 +1342,15 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     })
                 );
             }
+            // The release 정민님 recorded (live and runtime one user) is stamped on every
+            // live declaration: a declaration apart from the manifest opens nothing.
+            let release = crate::live_config::same_principal_bound(
+                deployment.live_same_principal(),
+                config.live_venues(),
+            );
             let mut opener = crate::live_config::live_opener(
                 ownership_ok,
+                release,
                 identity,
                 inputs,
                 crate::live_config::LiveOpenerContext {
@@ -2739,6 +2759,7 @@ fn pipe_worker(
     _: PipeOptions,
     _: Instant,
     _: Option<String>,
+    _: bool,
 ) -> Result<PipeWorker> {
     Err(HostError::Contract("named pipes require Windows"))
 }
@@ -3075,13 +3096,20 @@ fn pipe_worker(
     options: PipeOptions,
     origin: Instant,
     peer: Option<String>,
+    same_principal: bool,
 ) -> Result<PipeWorker> {
     use stock_ipc::{
         Execution,
         windows::{Endpoint, PipeIdentities},
     };
     let endpoint = Endpoint::<Execution>::new(&options.namespace)?;
-    let identities = PipeIdentities::from_sids(&options.runtime_sid, &options.execd_sid)?;
+    // The live link under the same-principal release names one user on both ends (the
+    // caller checked the pin); every other pipe keeps two distinct principals.
+    let identities = if same_principal {
+        PipeIdentities::for_same_principal(&options.runtime_sid)?
+    } else {
+        PipeIdentities::from_sids(&options.runtime_sid, &options.execd_sid)?
+    };
     let (send, commands) = mpsc::channel(PIPE_QUEUE);
     let (events, receive) = mpsc::channel(PIPE_QUEUE);
     let arrival = Arrival::default();

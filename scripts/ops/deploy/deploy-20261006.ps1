@@ -41,8 +41,13 @@
                   universe window; [markets.US] universe = the file of the US liquidity universe's version valid on
                   the next US session, us-universe.exe latest, or the 135-name file with a WARNING while no version
                   exists; [deployment] paper_identity_exemption = the owner's of 2026-10-05, written when absent,
-                  kept when the same, any other one stopping the step) -> stockctl deploy init; its S04 history
-                  warnings are reported; host_deployment.json must carry the exemption. Before f installs anything:
+                  kept when the same, any other one stopping the step; unless -NoLiveConnect, the owner's live
+                  connect of 2026-10-25 - [deployment] live_same_principal, identities.live_execd_sid = the runtime's
+                  SID and, when no [[live]] is declared, KR-LIVE-1 / US-LIVE-1 on the broker view's Toss env file and
+                  token cache, opening cash 0, caps 30% per order / 100% a day of the broker evaluation, every account
+                  OFF until LIVE_ENABLE; Set-LiveDeclaration) -> stockctl deploy init; its S04 history
+                  warnings are reported; host_deployment.json must carry the exemption (and the release, one principal
+                  pinned, stockctl.toml's [live_execd] with no task). Before f installs anything:
                   the desk asset manifest C:\stock\etc\desk-asset-manifest-<release8>.txt, the US universe task
                   and the exported calendar against what exists - a conflict stops f with nothing changed
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
@@ -78,6 +83,14 @@
                   /XML ... /RU <account> /RP * prompts for that account's password itself - this script never reads,
                   stores or passes one. A Disabled task (a rollback disables it) is enabled again. stockctl adopts the
                   process the task starts; it is started and stopped only through the task.
+                  Under the owner's same-principal release (deploy.toml live_same_principal, 2026-10-25) the live
+                  execd is the runtime's own user, spawned by stockctl: no live account, no task - the same ACL pass
+                  runs (every live execd input held to SYSTEM, Administrators, TrustedInstaller and the runtime's
+                  writers, the broker view's token cache narrowed the same way, no grant for a live account), a live
+                  task left from before is disabled, and each [[live]] env file not private already is scoped to
+                  SYSTEM, Administrators and the runtime's user (that one file: the broker view still reads it as that
+                  user), then read back - still exposed is a WARNING (LIVE_ENV_EXPOSED: that venue opens DISABLED),
+                  never a stop.
                   With [deployment] isolated_service_identity = true ([[live]] forces it; owner decision 7, 2026-10-15)
                   the Shadow / paper execd runs as its own account too: the same ACL pass runs with or without [[live]]
                   (the paper account - host_deployment.json's paper_identity pin, identities.execd_sid - read+execute
@@ -343,6 +356,11 @@ param(
     # Step p: the same for the isolated paper execd's task (owner decision 7: isolated_service_identity = true) - the
     # paper account's password is typed into schtasks's own prompt.
     [switch]$RegisterPaperTask,
+    # Step f: leave deploy.toml's live accounts as they are. Without it step f declares the Toss account's two markets as
+    # live accounts KR-LIVE-1 and US-LIVE-1 under the owner's same-principal release (Set-LiveDeclaration, owner decision
+    # 2026-10-25: "no new account, connect it to the desk, ON/OFF"). Declared is OFF until LIVE_ENABLE on the desk; a
+    # declaration already in the file is never rewritten.
+    [switch]$NoLiveConnect,
     # Owner decision 2026-10-19: the install starts the Shadow state anew and the old one is deleted, not backed up.
     # Step d deletes the runner's and execd's state (receipt: names, sizes, generations, times) and backs up the rest as
     # always; g skips the warm; o's first boot makes the databases at the release's generation; -Rollback refuses (the
@@ -422,10 +440,15 @@ if ($PaperDeclared) { $Exes += 'kis-paper-probe' }
 # stock-execd-live.exe - a byte copy of the stock-execd build with kis-paper-order and toss-live-order, under its own
 # image name: the live accounts' execd (stockctl.toml [live_execd], --execd-role live, state <state>\live-execd),
 # which stockctl starts and stops with execd. Declared = every live account OFF until the owner's LIVE_ENABLE. It needs
-# the isolated service identity (Assert-LiveIdentity before the build; deploy init refuses the same in f) and never
-# the paper identity exemption (step f does not write it while [[live]] is declared).
-$LiveDeclared = (Test-Path -LiteralPath $OperatorToml) -and
-                [regex]::IsMatch((Get-Content -Raw -LiteralPath $OperatorToml), '(?m)^\s*\[\[live\]\]\s*$')
+# the isolated service identity and never the paper identity exemption - or the owner's same-principal release
+# (deploy.toml [deployment] live_same_principal, owner decision 2026-10-25; Assert-LiveIdentity before the build, deploy
+# init refuses the same in f): the live execd then runs as the runtime's own user, spawned by stockctl as its own child
+# (no scheduled task, no live_execd_task.xml), beside the paper exemption. Unless -NoLiveConnect, step f declares the
+# two Toss live accounts and the release (Set-LiveDeclaration), so this release is built and installed with them.
+$LiveConnect = -not $NoLiveConnect
+$OperatorText = if (Test-Path -LiteralPath $OperatorToml) { Get-Content -Raw -LiteralPath $OperatorToml } else { '' }
+$LiveDeclared = $LiveConnect -or [regex]::IsMatch($OperatorText, '(?m)^\s*\[\[live\]\]\s*$')
+$LiveSamePrincipal = $LiveDeclared -and ($LiveConnect -or [regex]::IsMatch($OperatorText, '(?m)^\s*live_same_principal\s*='))
 if ($LiveDeclared) { $Exes += 'stock-execd-live' }
 $LiveExecdState = Join-Path $State 'live-execd'
 # Item A (lead 6e 2026-10-14): execd's own state directory (deploy.rs PAPER_EXECD_STATE_DIR) - its execution.sqlite,
@@ -437,12 +460,14 @@ $PaperExecdState = Join-Path $State 'paper-execd'
 $LiveBuyCancelGraceSeconds = 60
 $DeployFiles = @('boot.json', 'shadow_config.json', 'host_deployment.json', 'stockctl.toml',
                  'stockctl.first-boot.toml', 'us_venues.json')
-# The live execd runs as its own Windows principal (safety audit HIGH-1): its scheduled task starts it, registered once
-# from deploy init's live_execd_task.xml (step p), and stockctl adopts it (run/end through the task, control pipe). It is
-# started and stopped only through this task - never Start-Process / Stop-Process.
+# The isolated live execd runs as its own Windows principal (safety audit HIGH-1): its scheduled task starts it,
+# registered once from deploy init's live_execd_task.xml (step p), and stockctl adopts it (run/end through the task,
+# control pipe). It is started and stopped only through this task - never Start-Process / Stop-Process. Under the
+# same-principal release there is no such task: stockctl spawns it, and step p disables a task left from before (it
+# would start a second live execd).
 $TaskLiveExecd = @{ Path = '\STOCK\'; Name = 'STOCK Live execd' }
 $LiveTaskXml = Join-Path $DeployDir 'live_execd_task.xml'
-if ($LiveDeclared) { $DeployFiles += 'live_execd_task.xml' }
+if ($LiveDeclared -and -not $LiveSamePrincipal) { $DeployFiles += 'live_execd_task.xml' }
 # Owner decision 7 (2026-10-15): with [deployment] isolated_service_identity = true ([[live]] forces it) the Shadow /
 # paper execd runs as its own Windows account (identities.execd_sid): its scheduled task starts it, registered once from
 # deploy init's paper_execd_task.xml (step p), and stockctl adopts it (stockctl.toml [execd_task]: run/end through the
@@ -495,6 +520,10 @@ $TaskUsUniverse = @{ Path = '\STOCK\'; Name = 'STOCK US universe monthly' }
 # points: this script stays ASCII.
 $PaperExemptionBy = -join ([char[]]@(0xB300, 0xD45C, 0xB2D8))
 $PaperExemptionOn = '2026-10-05'
+# Step f, deploy.toml [deployment] live_same_principal and the two [[live]] accounts' approver: the owner's decision of
+# 2026-10-25 (Set-LiveDeclaration; deploy.rs live_same_principal) - code points, as above.
+$LiveReleaseBy = -join ([char[]]@(0xC815, 0xBBFC))
+$LiveReleaseOn = '2026-10-25'
 # The runner-input tasks registered disabled on 2026-10-04, to run once Shadow runs: matched by the --phase their
 # wrapper takes (scripts/ops/data_jobs/symbol_features.py, runner_inputs.py) - the task names are not in the repo.
 $ShadowInputPhases = @('kr_status_hot', 'disclosures_kr', 'disclosures_us')
@@ -866,7 +895,7 @@ function Stop-LiveTask([int]$Seconds) {
     $task = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
     $live = { @(Get-CimInstance Win32_Process -Filter "Name='stock-execd-live.exe'") }
     if (@(& $live).Count -eq 0) { return $true }
-    if (-not $task) { Log 'a stock-execd-live.exe process runs but no live execd task exists to stop it'; return $false }
+    if (-not $task -and -not $LiveSamePrincipal) { Log 'a stock-execd-live.exe process runs but no live execd task exists to stop it'; return $false }
     $graceUntil = (Get-Date).AddSeconds($LiveBuyCancelGraceSeconds)
     while (-not $WhatIfPreference -and (Get-Date) -lt $graceUntil) {
         if (@(& $live).Count -eq 0) { Log 'live execd left while its BUY cancels settled'; return $true }
@@ -878,7 +907,17 @@ function Stop-LiveTask([int]$Seconds) {
     }
     $buys = Get-LiveWorkingBuys
     if ($null -eq $buys -or @($buys).Count -gt 0) { Write-LiveForcedStop $buys }
-    return (Stop-ExecdTask $TaskLiveExecd 'stock-execd-live.exe' $Seconds)
+    if ($task) { return (Stop-ExecdTask $TaskLiveExecd 'stock-execd-live.exe' $Seconds) }
+    # The same-principal release: the runtime's own user's process, stockctl's child, left after stockctl - ended as
+    # stockctl's own last resort ends it (the forced-stop record above first).
+    foreach ($p in @(& $live)) {
+        Invoke-Change "stop stock-execd-live.exe pid $($p.ProcessId) (stockctl's child left without it; same-principal release)" {
+            Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+    }
+    $until = (Get-Date).AddSeconds($Seconds)
+    while (-not $WhatIfPreference -and @(& $live).Count -gt 0 -and (Get-Date) -lt $until) { Start-Sleep -Seconds 1 }
+    return ($WhatIfPreference -or @(& $live).Count -eq 0)
 }
 
 # Ends an adopted execd's task ($Spec: Stop-ScheduledTask; never Stop-Process - it runs as another account, and the task
@@ -1508,6 +1547,16 @@ function Resolve-UsUniverse {
 # build, so a refused declaration costs no build - deploy init refuses the same again in step f.
 function Assert-LiveIdentity {
     $text = Get-Content -Raw -LiteralPath $OperatorToml
+    if ($LiveSamePrincipal) {
+        # The owner's same-principal release (2026-10-25, deploy.rs live_same_principal): the live execd runs as the
+        # runtime's own user beside the paper exemption - no isolation, execd holding no other key, live_execd_sid (when
+        # the file names it yet; step f writes it) the runtime's.
+        Assert (-not [regex]::IsMatch($text, '(?m)^\s*isolated_service_identity\s*=\s*true\b')) 'deploy.toml declares the live same-principal release beside isolated_service_identity = true - state one of the two: refused'
+        Assert (-not [regex]::IsMatch($text, '(?m)^\s*execd_has_broker_credentials\s*=\s*true\b')) 'deploy.toml declares the live same-principal release with execd_has_broker_credentials = true - the release covers the live execd''s Toss keys alone: refused'
+        $hit = [regex]::Match($text, '(?m)^\s*live_execd_sid\s*=\s*"(?<s>[^"]*)"')
+        if ($hit.Success) { Assert ($hit.Groups['s'].Value -eq $RuntimeSid) "deploy.toml identities.live_execd_sid is $($hit.Groups['s'].Value): under the live same-principal release it is the runtime's own SID ($RuntimeSid) - refused" }
+        return
+    }
     Assert ([regex]::IsMatch($text, '(?m)^\s*isolated_service_identity\s*=\s*true\b')) 'deploy.toml declares [[live]] without [deployment] isolated_service_identity = true - the live execd holds Toss keys: refused'
     Assert (-not [regex]::IsMatch($text, '(?m)^\s*execd_has_broker_credentials\s*=\s*false\b')) 'deploy.toml declares [[live]] with execd_has_broker_credentials = false - the live execd holds broker keys: refused'
     Assert (-not [regex]::IsMatch($text, '(?m)^\s*paper_identity_exemption\b')) 'deploy.toml declares [[live]] beside paper_identity_exemption - no exemption covers live keys: refused'
@@ -1552,6 +1601,105 @@ function Set-PaperIdentityExemption([string]$Text) {
     Assert ($by -ceq $PaperExemptionBy -and $on -ceq $PaperExemptionOn) "deploy.toml records paper_identity_exemption approved_by=$by decided_on=$on, not $PaperExemptionBy $PaperExemptionOn - a recorded exemption is the owner's to change"
     Log "  deploy.toml keeps paper_identity_exemption ($by, $on)"
     return $Text
+}
+
+# Step f, deploy.toml: the owner's live connect of 2026-10-25 ($LiveReleaseBy, $LiveReleaseOn; -NoLiveConnect leaves the
+# file as it is) - the Toss account's two markets as live accounts, the live execd as the runtime's own user (deploy.rs
+# live_same_principal). [deployment] live_same_principal goes on the line after isolated_service_identity = false
+# (present with the same approver and date: left; in another form or with others: the step stops - a recorded release
+# is the owner's to change); [identities] live_execd_sid = -RuntimeSid on the line after operator_sid (present and
+# another: the step stops); and, when the file declares no [[live]], KR-LIVE-1 (KR, KRW, money scale 0) and US-LIVE-1
+# (US, USD, scale 4) at its end - each on the broker view's env file and token cache directory (one Toss client id keeps
+# one token, re-audit 3; the account sequence is the broker's, resolved when the venue opens), its market's fee
+# schedule, opening cash 0 (sizing reads the broker's cash), caps 30% per order and 100% a day of the broker evaluation
+# (order_notional_cap_ppm / daily_new_risk_cap_ppm, owner 2026-10-25). Declared is OFF: no approval is written here and
+# nothing turns on until LIVE_ENABLE. A file that declares [[live]] already keeps it as it is (named in the log).
+function Set-LiveDeclaration([string]$Text) {
+    $nl = if ($Text -match "`r`n") { "`r`n" } else { "`n" }
+    $named = [regex]::Matches($Text, '^[ \t]*\[*[ \t]*(?:deployment[ \t]*\.[ \t]*)?["'']?live_same_principal\b[^\r\n]*', 'Multiline')
+    if ($named.Count -eq 0) {
+        $line = ('live_same_principal = {{ approved_by = "{0}", decided_on = "{1}" }}   # owner decision: the live execd runs ' +
+                 'as the runtime''s own user, in its own process, with no paper key; every live account OFF until LIVE_ENABLE') -f $LiveReleaseBy, $LiveReleaseOn
+        $pattern = '^(isolated_service_identity = false[^\r\n]*)(\r?\n)'
+        Assert ([regex]::Matches($Text, $pattern, 'Multiline').Count -eq 1) 'deploy.toml: expected one [deployment] isolated_service_identity = false line to put live_same_principal after (the release stands where the isolation would)'
+        $evaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($hit) $hit.Groups[1].Value + $hit.Groups[2].Value + $line + $hit.Groups[2].Value }
+        $Text = [regex]::Replace($Text, $pattern, $evaluator, 'Multiline')
+    } else {
+        $inline = [regex]::Match($Text, ('^[ \t]*live_same_principal[ \t]*=[ \t]*\{[ \t]*approved_by[ \t]*=[ \t]*"([^"\\\r\n]*)"[ \t]*,' +
+                                         '[ \t]*decided_on[ \t]*=[ \t]*"([^"\\\r\n]*)"[ \t]*\}[ \t]*(?:#[^\r\n]*)?(?=\r?$)'), 'Multiline')
+        $seen = @($named | ForEach-Object { $_.Value.Trim() }) -join ' | '
+        Assert ($named.Count -eq 1 -and $inline.Success) "deploy.toml names live_same_principal in a form step f does not read ($seen) - a recorded release is the owner's to change: check it by hand"
+        if ($inline.Success) {
+            $by = $inline.Groups[1].Value
+            $on = $inline.Groups[2].Value
+            Assert ($by -ceq $LiveReleaseBy -and $on -ceq $LiveReleaseOn) "deploy.toml records live_same_principal approved_by=$by decided_on=$on, not $LiveReleaseBy $LiveReleaseOn - a recorded release is the owner's to change"
+            Log "  deploy.toml keeps live_same_principal ($by, $on)"
+        }
+    }
+    $sid = [regex]::Match($Text, '(?m)^[ \t]*live_execd_sid[ \t]*=[ \t]*"(?<s>[^"]*)"')
+    if ($sid.Success) {
+        Assert ($sid.Groups['s'].Value -eq $RuntimeSid) "deploy.toml identities.live_execd_sid is $($sid.Groups['s'].Value) - under the same-principal release it is the runtime's own SID ($RuntimeSid): the owner's to change"
+    } else {
+        $line = 'live_execd_sid = "{0}"   # the runtime''s own user: [deployment] live_same_principal (owner decision 2026-10-25)' -f $RuntimeSid
+        $pattern = '^(operator_sid = "[^"]*"[^\r\n]*)(\r?\n)'
+        Assert ([regex]::Matches($Text, $pattern, 'Multiline').Count -eq 1) 'deploy.toml: expected one [identities] operator_sid line to put live_execd_sid after'
+        $evaluator = [System.Text.RegularExpressions.MatchEvaluator] { param($hit) $hit.Groups[1].Value + $hit.Groups[2].Value + $line + $hit.Groups[2].Value }
+        $Text = [regex]::Replace($Text, $pattern, $evaluator, 'Multiline')
+    }
+    if ([regex]::IsMatch($Text, '(?m)^[ \t]*\[\[live\]\]')) {
+        $ids = @([regex]::Matches($Text, '(?m)^[ \t]*account_id[ \t]*=[ \t]*"(?<a>[A-Z]+-LIVE-[^"]*)"') | ForEach-Object { $_.Groups['a'].Value })
+        Log "  deploy.toml declares [[live]] already ($($ids -join ', ')): left as it is"
+        return $Text
+    }
+    $section = {
+        param([string]$Name)
+        $m = [regex]::Match($Text, ('(?ms)^\[' + [regex]::Escape($Name) + '\][ \t]*\r?$(?<b>.*?)(?=^\[|\z)'))
+        if ($m.Success) { $m.Groups['b'].Value } else { $null }
+    }
+    $value = {
+        param([string]$Body, [string]$Key)
+        if (-not $Body) { return $null }
+        $m = [regex]::Match($Body, ('(?m)^[ \t]*' + $Key + '[ \t]*=[ \t]*[''"](?<v>[^''"]*)[''"]'))
+        if ($m.Success) { $m.Groups['v'].Value } else { $null }
+    }
+    $view = & $section 'broker_view'
+    Assert ($null -ne $view) 'deploy.toml has no [broker_view]: the live accounts run on its Toss credential (one client id, one token)'
+    $envFile = & $value $view 'env_file'
+    Assert ([bool]$envFile) 'deploy.toml [broker_view] names no env_file'
+    $cache = & $value $view 'token_cache_dir'
+    if (-not $cache) {
+        # deploy.rs BROKER_VIEW_TOKEN_CACHE_REL: the broker view's default, under paths.repo.
+        $repo = & $value (& $section 'paths') 'repo'
+        Assert ([bool]$repo) 'deploy.toml [paths] names no repo'
+        $cache = $repo.TrimEnd('/', '\') + '/data/state/toss_token'
+    }
+    $krFee = & $value (& $section 'markets.KR') 'fee_schedule'
+    $usFee = & $value (& $section 'markets.US') 'fee_schedule'
+    Assert ($krFee -and $usFee) 'deploy.toml [markets.KR] / [markets.US] name no fee_schedule'
+    $block = {
+        param([string]$Id, [string]$Market, [string]$Currency, [int]$Scale, [string]$Fee)
+        @('',
+          ('[[live]]   # {0}: the Toss account (owner decision 2026-10-25) - OFF until LIVE_ENABLE on the desk' -f $Id),
+          ('account_id = "{0}"' -f $Id),
+          'venue = "TOSS"',
+          ('market = "{0}"' -f $Market),
+          ('currency = "{0}"' -f $Currency),
+          ("env_file = '{0}'   # the broker view's: one Toss client id, one token" -f $envFile),
+          ("token_cache_dir = '{0}'   # the broker view's" -f $cache),
+          ('fee_schedule = "{0}"' -f $Fee),
+          ('opening_cash = {{ raw = 0, scale = {0} }}   # sizing reads the broker''s cash' -f $Scale),
+          'order_notional_cap_ppm = 300000    # 30% of the broker evaluation (cash + holdings) per order',
+          'daily_new_risk_cap_ppm = 1000000   # 100% of it per KST trade date',
+          ('approved_by = "{0}"' -f $LiveReleaseBy),
+          'submit_wait_ms = 5_000',
+          'cash_max_age_ms = 30_000',
+          'cash_validity_ms = 60_000',
+          'unknown_escalate_after_ms = 600_000',
+          'backup_stop_buffer_bp = 300') -join $nl
+    }
+    Log "  deploy.toml: [[live]] KR-LIVE-1 and US-LIVE-1 on $envFile, token cache $cache - OFF until LIVE_ENABLE"
+    return $Text.TrimEnd("`r", "`n") + $nl + (& $block 'KR-LIVE-1' 'KR' 'KRW' 0 $krFee) + $nl +
+           (& $block 'US-LIVE-1' 'US' 'USD' 4 $usFee) + $nl
 }
 
 # The monthly US universe task as XML: ScheduledTasks in Windows PowerShell 5.1 has no monthly trigger. The 1st of
@@ -2396,11 +2544,19 @@ function Step-F-Install {
     # 5c. [deployment] paper_identity_exemption: the owner's of 2026-10-05, for the new binaries' deploy init to
     #     validate (Set-PaperIdentityExemption; the ea03c83f binaries refuse the field, so the live file is not
     #     edited by hand and -Rollback's deploy.toml from the archive has none)
-    #     Not while [[live]] or the isolated service identity is declared: no exemption covers live keys, an isolated
-    #     execd needs none (owner decision 7), and deploy init refuses one beside the isolation.
-    $exempted = if ($LiveDeclared -or $IsolatedDeclared) { $after } else { Set-PaperIdentityExemption $after }
+    #     Not while the isolated service identity is declared, or [[live]] without the same-principal release: an
+    #     isolated execd needs none (owner decision 7), no exemption covers live keys, and deploy init refuses one beside
+    #     the isolation. Under the release (owner 2026-10-25) the exemption stays: the paper keys are the paper execd's.
+    $exempted = if ($IsolatedDeclared -or ($LiveDeclared -and -not $LiveSamePrincipal)) { $after } else { Set-PaperIdentityExemption $after }
     if ($exempted -cne $after) { $edits += ', paper_identity_exemption' }
     $after = $exempted
+    # 5c'. the owner's live connect (2026-10-25): [deployment] live_same_principal, identities.live_execd_sid and the two
+    #     Toss live accounts, OFF until LIVE_ENABLE (Set-LiveDeclaration; -NoLiveConnect: not written).
+    if ($LiveConnect) {
+        $declared = Set-LiveDeclaration $after
+        if ($declared -cne $after) { $edits += ', live_same_principal + [[live]] KR-LIVE-1 US-LIVE-1' }
+        $after = $declared
+    }
     # 5d. [runner] corporate_action_revision: the trial's ledger label by content (readiness follow-up 4, lead
     #     2026-10-11) - the release's PRICE_POLICY_RULE and a digest of the committed corporate_actions,
     #     break_verdicts and symbol_master generations, computed read-only by the release checkout's
@@ -2439,7 +2595,7 @@ function Step-F-Install {
         # deploy.rs writes the exemption there only once the new binaries' deploy init has read and validated it
         $exemption = $hd.credentials.paper_identity_exemption
         $exemptionText = if ($exemption) { "$($exemption.approved_by), $($exemption.decided_on)" } else { 'absent' }
-        if ($LiveDeclared -or $IsolatedDeclared) {
+        if ($IsolatedDeclared -or ($LiveDeclared -and -not $LiveSamePrincipal)) {
             # [[live]] / the isolation: the isolated identity covers every key; no exemption beside it.
             Assert (-not $exemption) "host_deployment.json credentials.paper_identity_exemption is $exemptionText beside the isolated service identity"
             Assert ([bool]$hd.credentials.isolated_service_identity) 'host_deployment.json does not state the isolated service identity deploy.toml declares'
@@ -2447,6 +2603,17 @@ function Step-F-Install {
             Assert ($exemption -and [string]$exemption.approved_by -ceq $PaperExemptionBy -and [string]$exemption.decided_on -ceq $PaperExemptionOn) "host_deployment.json credentials.paper_identity_exemption is $exemptionText, not $PaperExemptionBy, $PaperExemptionOn"
         }
         Log "host_deployment.json paper_identity_exemption ($exemptionText)"
+        if ($LiveSamePrincipal) {
+            # The owner's same-principal release (2026-10-25): recorded in the manifest, one principal pinned, the live
+            # execd spawned by stockctl ([live_execd] names no task), no task definition written.
+            $release = $hd.credentials.live_same_principal
+            $releaseText = if ($release) { "$($release.approved_by), $($release.decided_on)" } else { 'absent' }
+            Assert ($release -and [string]$release.approved_by -ceq $LiveReleaseBy -and [string]$release.decided_on -ceq $LiveReleaseOn) "host_deployment.json credentials.live_same_principal is $releaseText, not $LiveReleaseBy, $LiveReleaseOn"
+            Assert ($null -ne $hd.live_identity -and [string]$hd.live_identity.live_execd_sid -eq $RuntimeSid -and [string]$hd.live_identity.runtime_sid -eq $RuntimeSid) "host_deployment.json pins no live_identity of the runtime's own SID $RuntimeSid on both sides"
+            $liveTable = [regex]::Match([System.IO.File]::ReadAllText($CtlCfg), '(?ms)^\[live_execd\][ \t]*\r?$(?<b>.*?)(?=^\[|\z)')
+            Assert ($liveTable.Success -and $liveTable.Groups['b'].Value -notmatch '(?m)^(task|sid)\s*=') 'stockctl.toml [live_execd] names a task or a principal though deploy.toml records the same-principal release (stockctl spawns it)'
+            Log "host_deployment.json live_same_principal ($releaseText): the live execd runs as $RuntimeSid, spawned by stockctl"
+        }
         $toml = [System.IO.File]::ReadAllText($CtlCfg)
         Assert ($toml -match ("(?m)^start_timeout_ms = {0}\s*$" -f $StartTimeoutMs)) "stockctl.toml start_timeout_ms is not $StartTimeoutMs"
         Assert ($toml -match '(?m)^\[log\]\s*$') 'stockctl.toml has no [log] table (deploy.toml [supervisor] log_dir)'
@@ -2890,7 +3057,7 @@ function Get-SecretFolders($Ctx, [string[]]$Found) {
     $paperModify = @(if ($Ctx.PaperSid) { "*$($Ctx.PaperSid):(OI)(CI)M" })
     foreach ($env in @($Ctx.PaperEnvs)) { & $note ([System.IO.Path]::GetDirectoryName($env)) '[[paper]] env_file' $paperRead }
     foreach ($dir in @($Ctx.PaperCaches)) { & $note $dir '[[paper]] token cache' $paperModify }
-    foreach ($dir in @($Ctx.TokenCaches)) { & $note $dir '[[live]] token cache' @("*$($Ctx.LiveSid):(OI)(CI)M") }
+    foreach ($dir in @($Ctx.TokenCaches)) { & $note $dir '[[live]] token cache' @(if ($Ctx.LiveSid) { "*$($Ctx.LiveSid):(OI)(CI)M" }) }
     foreach ($file in @($Found)) { & $note ([System.IO.Path]::GetDirectoryName($file)) "found by name: $([System.IO.Path]::GetFileName($file))" @() }
     return @($byPath.Values)
 }
@@ -3022,6 +3189,48 @@ function Test-PaperEnvFiles($Ctx) {
     return $out
 }
 
+# The same-principal release (owner 2026-10-25): each [[live]] env file is the broker view's own Toss credential, read by
+# the runtime's user. The live execd opens a venue only when the file is private to it (live_config.rs
+# env_file_private: owner SYSTEM, Administrators or the runtime's user, and every entry that reads it, writes it or
+# re-grants access one of them) - else that venue is DISABLED LIVE_ENV_EXPOSED and Shadow runs. Scoped to that one file
+# (the folder and its other files untouched; never opened, its key never read): when it is not private already, the
+# runtime's user keeps modify (the broker view reads it as that user, the owner edits it as that user), SYSTEM and
+# Administrators full, then inheritance is removed and every other principal's explicit entry; an owner outside the
+# three becomes the runtime's user. The descriptor before is logged (icacls output) so the change can be undone by hand.
+# Read back after: still not private is a WARNING (that venue opens DISABLED), never a stop - Shadow and paper run on.
+function Set-LiveEnvFilesSamePrincipal($Ctx) {
+    $ok = @('S-1-5-18', 'S-1-5-32-544', $Ctx.Runtime)
+    $state = {
+        param([string]$File)
+        $acl = Get-AclAllows $File ($AclReadMask -bor $AclWriteMask)
+        [pscustomobject]@{
+            Others = @($acl.Allows | Where-Object { $ok -notcontains $_.Sid } | ForEach-Object { $_.Sid } | Select-Object -Unique)
+            Owned = ($ok -contains $acl.Owner); Owner = $acl.Owner
+        }
+    }
+    foreach ($env in @($Ctx.LiveEnvs)) {
+        if (-not (Test-Path -LiteralPath $env -PathType Leaf)) {
+            Log "  WARNING: ${env} does not exist: the live venue reads no Toss key there (LIVE_ENV_INVALID)"
+            continue
+        }
+        try { $before = & $state $env }
+        catch { Log "  WARNING: ${env}: security does not read ($($_.Exception.Message))"; continue }
+        if ($before.Others.Count -eq 0 -and $before.Owned) { Log "  live env file ${env}: private to SYSTEM, Administrators and the runtime's user"; continue }
+        Log ("  live env file {0} before: {1}" -f $env, ((Invoke-Native 'icacls.exe' @($env)).Text -replace '\s+', ' ').Trim())
+        if (-not $before.Owned) { Invoke-Icacls $env @('/setowner', "*$($Ctx.Runtime)") }
+        Invoke-Icacls $env @('/grant:r', '*S-1-5-18:F', '*S-1-5-32-544:F', "*$($Ctx.Runtime):M")
+        Invoke-Icacls $env @('/inheritance:r')
+        if ($WhatIfPreference) { continue }
+        try { $mid = & $state $env } catch { Log "  WARNING: ${env}: security does not read ($($_.Exception.Message))"; continue }
+        foreach ($sid in @($mid.Others)) { Invoke-Icacls $env @('/remove:g', "*${sid}") }
+        try { $after = & $state $env } catch { Log "  WARNING: ${env}: security does not read ($($_.Exception.Message))"; continue }
+        if ($after.Others.Count -eq 0 -and $after.Owned) { Log "  live env file ${env}: now private to SYSTEM, Administrators and the runtime's user"; continue }
+        Log ("  WARNING: live env file {0}: still {1}{2} - the live venue opens DISABLED LIVE_ENV_EXPOSED until it is private" -f $env,
+             $(if ($after.Others.Count) { 'readable or writable by ' + ($after.Others -join ', ') } else { '' }),
+             $(if (-not $after.Owned) { "$(if ($after.Others.Count) { '; ' })owned by '$($after.Owner)'" } else { '' }))
+    }
+}
+
 function Set-StockAcl($Ctx) {
     $LiveSid = $Ctx.LiveSid
     $Runtime = $Ctx.Runtime
@@ -3048,7 +3257,7 @@ function Set-StockAcl($Ctx) {
             # Outside C:\stock (the broker view's default lies in the repository, whose state inherits write for
             # other accounts): the same explicit owners, the live account, inheritance removed - the live execd refuses
             # a token cache another principal may write (LIVE_TOKEN_CACHE_EXPOSED). Inside, Protect-SecretFolder.
-            Invoke-Icacls $dir (@('/grant:r') + $owners + @("*${LiveSid}:(OI)(CI)M"))
+            Invoke-Icacls $dir (@('/grant:r') + $owners + @(if ($LiveSid) { "*${LiveSid}:(OI)(CI)M" }))
             Invoke-Icacls $dir @('/inheritance:r')
         }
     }
@@ -3195,7 +3404,9 @@ function Assert-StockAcl($Ctx) {
             foreach ($a in @($read.Allows)) {
                 if ($a.Sid -eq $LiveSid) {
                     if (-not $liveOwnCache -and -not $liveEnv) { [void]$problems.Add("${entry}: the live account may read a secret folder ($why; $($a.Rights))") }
-                } elseif ($AclLiveGroupSids -contains $a.Sid) {
+                } elseif (-not $Ctx.SamePrincipal -and $AclLiveGroupSids -contains $a.Sid) {
+                    # A group the live account carries reads it (moot under the same-principal release: there is no
+                    # live account apart from the runtime's user).
                     [void]$problems.Add("${entry}: $($a.Sid) may read a secret folder, the live account with it ($why; $($a.Rights))")
                 } elseif ($f.Under -and $ok -notcontains $a.Sid) {
                     [void]$problems.Add("${entry}: $($a.Sid) may read or write a secret folder ($why; $($a.Rights))")
@@ -3352,6 +3563,12 @@ function Step-P-LiveTask {
         $liveSid = [string]$pin.live_execd_sid
         $runtime = [string]$pin.runtime_sid
         Assert ($runtime -eq $RuntimeSid) "host_deployment.json pins runtime_sid $runtime, this run's -RuntimeSid is $RuntimeSid"
+        if ($LiveSamePrincipal) {
+            # The same-principal release: the live execd is the runtime's own user - no account of its own to grant, its
+            # reads and writes are the runtime's (the ACL pass below holds every input to the runtime's writers).
+            Assert ($liveSid -eq $runtime) "host_deployment.json pins live_execd_sid $liveSid beside the same-principal release: it must be the runtime's ($runtime)"
+            $liveSid = ''
+        }
     }
     # Owner decision 7: the isolated paper execd's account, the one host_deployment.json pins (deploy init refuses any
     # but an account SID while the isolation is declared).
@@ -3373,7 +3590,7 @@ function Step-P-LiveTask {
     $declaredPaths = { param($Items, [string]$Key) @(@($Items) | Where-Object { $_ } | ForEach-Object { $_.$Key } | Where-Object { $_ } |
               ForEach-Object { [System.IO.Path]::GetFullPath(([string]$_).Replace('/', '\')).TrimEnd('\') } | Select-Object -Unique) }
     $ctx = [pscustomobject]@{
-        LiveSid = $liveSid; Runtime = $runtime; TokenCaches = $caches; PaperSid = $paperSid
+        LiveSid = $liveSid; Runtime = $runtime; TokenCaches = $caches; PaperSid = $paperSid; SamePrincipal = [bool]$LiveSamePrincipal
         PaperCaches = @(& $declaredPaths $shadow.paper 'token_cache_dir'); PaperEnvs = @(& $declaredPaths $shadow.paper 'env_file')
         LiveEnvs = @(& $declaredPaths $shadow.live 'env_file'); Secrets = @()
         # Item E: the canonical lake the live execd reads (shadow_config.json lake_root), and its other entries before.
@@ -3386,7 +3603,7 @@ function Step-P-LiveTask {
     # account could write all of C:\stock (Authenticated Users modify, inherited from C:\); Set-StockAcl gives each account
     # modify there and on its token caches, read where it reads, and nothing else.
     $ownDirs = @()
-    if ($liveSid) { $ownDirs += $LiveExecdState }
+    if ($liveSid -or $LiveSamePrincipal) { $ownDirs += $LiveExecdState }
     if ($paperSid) { $ownDirs += $PaperExecdState }
     foreach ($dir in $ownDirs) {
         if (-not (Test-Path -LiteralPath $dir)) {
@@ -3395,7 +3612,17 @@ function Step-P-LiveTask {
     }
     Set-StockAcl $ctx
     Assert-StockAcl $ctx
-    if ($LiveDeclared) { Assert-ExecdTask $TaskLiveExecd $LiveTaskXml $liveSid $runtime ([bool]$RegisterLiveTask) '-RegisterLiveTask' }
+    if ($LiveSamePrincipal) {
+        # stockctl spawns the live execd: a task left from an isolated release would start a second one as another
+        # account - disabled. Its env files, read through their security descriptors only (never opened), are told.
+        $stale = Get-TaskOrNull $TaskLiveExecd.Path $TaskLiveExecd.Name
+        if ($stale -and [string]$stale.State -ne 'Disabled') {
+            Invoke-Change "disable $($TaskLiveExecd.Path)$($TaskLiveExecd.Name) (the same-principal release: stockctl spawns the live execd)" {
+                Disable-ScheduledTask -TaskPath $TaskLiveExecd.Path -TaskName $TaskLiveExecd.Name | Out-Null
+            }
+        }
+        Set-LiveEnvFilesSamePrincipal $ctx
+    } elseif ($LiveDeclared) { Assert-ExecdTask $TaskLiveExecd $LiveTaskXml $liveSid $runtime ([bool]$RegisterLiveTask) '-RegisterLiveTask' }
     if ($IsolatedDeclared) { Assert-ExecdTask $TaskPaperExecd $PaperTaskXml $paperSid $runtime ([bool]$RegisterPaperTask) '-RegisterPaperTask' }
 }
 

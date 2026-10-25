@@ -11,9 +11,10 @@
   import { reasonText } from '../blank';
   import { commandDesk } from '../data/commands.svelte';
   import { say } from '../glossary';
-  import { approvalOf } from '../pages/auto/live';
+  import { approvalOf, capsLines } from '../pages/auto/live';
   import { liveAccounts } from '../pages/auto/liveAccounts.svelte';
-  import { MARKET_WORD, moneyText } from '../pages/auto/view';
+  import { MARKET_WORD } from '../pages/auto/view';
+  import { reasonTerm } from '../reasons.svelte';
   import type { SwitchKind } from '../data/commands';
   import { offStep, onSteps, switchView, type LiveApproval } from './autoSwitch';
   import CommandReceipt from './CommandReceipt.svelte';
@@ -124,7 +125,9 @@
     <div class="arm">
       <p class="dim">보낼 순서 — {steps.map((k) => say('humanCommand', k)).join(' → ')}</p>
       {#if lane === 'LIVE' && liveAcct}
-        <p class="dim tnum">1회 상한 {moneyText(liveAcct.order_notional_cap, liveAcct.currency)} · 하루 상한 {moneyText(liveAcct.daily_new_risk_cap, liveAcct.currency)} · 끌 때까지 유지(재시작 포함)</p>
+        {@const caps = capsLines(liveAcct, (code) => reasonTerm({ code }, ['exec']).text)}
+        <p class="dim tnum">{caps.rule} · 끌 때까지 유지(재시작 포함)</p>
+        {#if caps.now}<p class="dim tnum">{caps.now}</p>{/if}
         <label class="reason"><span>사유 <em>(필수)</em></span><textarea bind:value={reason} rows="2" maxlength={reasonMax}></textarea></label>
       {/if}
       <SlideConfirm

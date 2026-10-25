@@ -191,7 +191,14 @@
 //! A live account's execd holds Toss credentials, so `[[live]]` is refused
 //! unless `[deployment]` states `execd_has_broker_credentials = true` and
 //! `isolated_service_identity = true` — the paper identity exemption never
-//! covers live keys. Declaring a live account turns nothing on: each stays
+//! covers live keys — or 정민님's same-principal release
+//! (`live_same_principal = { approved_by, decided_on }`, 2026-10-25,
+//! `safety::LiveSamePrincipal`, [`live_identity`]): the live execd then runs as
+//! the runtime's own user (`identities.live_execd_sid` = `runtime_sid`), still
+//! its own process with no paper key, spawned by stockctl (`[live_execd]` names
+//! no task) and no task file is written; the release goes into
+//! `host_deployment.json` and onto every live declaration (`same_principal`, in
+//! its digest), so an ON given under the other shape reads OFF. Declaring a live account turns nothing on: each stays
 //! `OFF` until 정민님's `LIVE_ENABLE`, and its execd must be the
 //! [`LIVE_EXECD_BUILD`] (warned on every generation). The Shadow `stockctl.toml`
 //! then also supervises the live execd (`[live_execd]`: `stock-execd-live.exe
@@ -710,6 +717,13 @@ pub struct DeploymentDecl {
     /// isolated identity, or with execd declared to hold other credentials.
     #[serde(default)]
     pub paper_identity_exemption: Option<crate::safety::PaperIdentityExemption>,
+    /// 정민님's release of the live execd's own Windows account
+    /// (`safety::LiveSamePrincipal`: `approved_by`, `decided_on`): the live execd
+    /// runs as the runtime's user ([`live_identity`]). Absent = none; refused
+    /// beside the isolated identity, without `[[live]]`'s identity being the
+    /// runtime's, or with execd declared to hold other credentials.
+    #[serde(default)]
+    pub live_same_principal: Option<crate::safety::LiveSamePrincipal>,
     pub minimum_disk_bytes: u64,
     pub observation_max_age_ns: i64,
     /// Absent = `ClockSyncPolicy::default()`.
@@ -2328,9 +2342,20 @@ fn shadow_config(
             serde_json::to_value(&operator.paper).map_err(|e| refuse(e.to_string()))?;
     }
     // And the live accounts (`live_config.rs`, "[[live]]").
+    // Each stamped with the same-principal release the deployment records, so the
+    // release is in its declaration digest (an ON given under the other shape reads
+    // OFF) and execd opens it only beside the same manifest record.
     if !operator.live.is_empty() {
-        document["live"] =
-            serde_json::to_value(&operator.live).map_err(|e| refuse(e.to_string()))?;
+        let stamped: Vec<crate::live_config::LiveVenueDecl> = operator
+            .live
+            .iter()
+            .cloned()
+            .map(|mut live| {
+                live.same_principal = operator.deployment.live_same_principal.clone();
+                live
+            })
+            .collect();
+        document["live"] = serde_json::to_value(&stamped).map_err(|e| refuse(e.to_string()))?;
     }
     Ok(document)
 }
@@ -2354,6 +2379,12 @@ fn host_deployment(operator: &OperatorFile) -> Value {
         document["credentials"]["paper_identity_exemption"] = json!({
             "approved_by": exemption.approved_by,
             "decided_on": exemption.decided_on,
+        });
+    }
+    if let Some(release) = &operator.deployment.live_same_principal {
+        document["credentials"]["live_same_principal"] = json!({
+            "approved_by": release.approved_by,
+            "decided_on": release.decided_on,
         });
     }
     if let Some(clock_sync) = &operator.deployment.clock_sync {
@@ -2434,9 +2465,13 @@ struct LiveExecdToml {
     exe: PathBuf,
     state_dir: PathBuf,
     args: Vec<String>,
-    task: String,
+    /// Absent under the same-principal release: stockctl spawns it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task: Option<String>,
     pipe_namespace: String,
-    sid: String,
+    /// Absent under the same-principal release.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sid: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -2569,10 +2604,13 @@ fn stockctl_files(
                 .session
                 .clone()
                 .unwrap_or_else(|| crate::local::DEFAULT_SESSION_ID.to_owned());
+            // Under the same-principal release stockctl spawns it as its own child:
+            // no task, no principal to adopt it as.
+            let adopted = operator.deployment.live_same_principal.is_none();
             live_execd = Some(LiveExecdToml {
-                task: LIVE_EXECD_TASK.to_owned(),
+                task: adopted.then(|| LIVE_EXECD_TASK.to_owned()),
                 pipe_namespace: namespace.clone(),
-                sid: live_sid.clone(),
+                sid: adopted.then(|| live_sid.clone()),
                 exe: bin(crate::cutover::LIVE_EXECD_IMAGE),
                 args: vec![
                     "--deployment".to_owned(),
@@ -3521,6 +3559,10 @@ pub(crate) fn adopts_execd(isolated_service_identity: bool, first_boot: bool) ->
 /// `stock-execd-live.exe --stockctl-config <output_dir>\stockctl.toml` in
 /// `<state_dir>\live-execd`.
 fn live_execd_task_xml(operator: &OperatorFile) -> Option<Vec<u8>> {
+    // Under the same-principal release it is stockctl's own child: no task.
+    if operator.deployment.live_same_principal.is_some() {
+        return None;
+    }
     let live_sid = operator
         .identities
         .live_execd_sid
@@ -3653,6 +3695,21 @@ fn live_pipe_namespace(namespace: &str) -> String {
 /// service identity; the paper identity exemption covers paper keys alone
 /// (module doc). Returns the warning a live deployment carries.
 fn live_identity(operator: &OperatorFile) -> Result<Option<String>> {
+    // The stamp is deploy's alone, from the [deployment] release.
+    if let Some(live) = operator
+        .live
+        .iter()
+        .find(|live| live.same_principal.is_some())
+    {
+        return Err(refuse(format!(
+            "[[live]] {} states same_principal: the release is [deployment] \
+             live_same_principal's, stamped on every live account by deploy",
+            live.account_id
+        )));
+    }
+    if let Some(release) = &operator.deployment.live_same_principal {
+        return live_same_principal(operator, release);
+    }
     if operator.live.is_empty() {
         return Ok(None);
     }
@@ -3715,6 +3772,94 @@ fn live_identity(operator: &OperatorFile) -> Result<Option<String>> {
             .output_dir
             .join(LIVE_EXECD_TASK_FILE)
             .display()
+    )))
+}
+
+/// `[[live]]` under 정민님's same-principal release (2026-10-25, "토스 키 넣어놨고 …
+/// 계정추가없이 그냥 데스크에 연결"): the live execd runs as the runtime's own user —
+/// `identities.live_execd_sid` the runtime's SID, a local or domain account — in its
+/// own process, spawned by stockctl, with no paper key; the isolated identity is not
+/// declared (the release replaces it for the live execd alone) and execd is declared to
+/// hold no other credential (the paper exemption, when there is one, covers the paper
+/// keys). Everything else a live account is held to stays: OFF until `LIVE_ENABLE`, the
+/// caps, the env file and token cache privacy at open. Returns the warning such a
+/// deployment carries.
+fn live_same_principal(
+    operator: &OperatorFile,
+    release: &crate::safety::LiveSamePrincipal,
+) -> Result<Option<String>> {
+    if !release.is_stated() {
+        return Err(refuse(
+            "deployment.live_same_principal needs a non-blank approved_by and a decided_on \
+             date (YYYY-MM-DD)",
+        ));
+    }
+    let deployment = &operator.deployment;
+    if deployment.isolated_service_identity {
+        return Err(refuse(
+            "deployment.live_same_principal beside isolated_service_identity = true: the \
+             isolated live execd needs no release, so state one of the two",
+        ));
+    }
+    if deployment.execd_has_broker_credentials {
+        return Err(refuse(
+            "deployment.live_same_principal covers the live execd's Toss credentials alone: \
+             execd_has_broker_credentials states any other execd holds, and must be false",
+        ));
+    }
+    if operator.live.is_empty() {
+        return Ok(Some(format!(
+            "live same-principal release ({}, {}) recorded, and no [[live]] account declared: it \
+             releases nothing until one is",
+            release.approved_by, release.decided_on
+        )));
+    }
+    let ids = &operator.identities;
+    let Some(live_sid) = &ids.live_execd_sid else {
+        return Err(refuse(
+            "[[live]] needs identities.live_execd_sid: under the same-principal release, the \
+             runtime's own SID (identities.runtime_sid)",
+        ));
+    };
+    if *live_sid != ids.runtime_sid {
+        return Err(refuse(format!(
+            "identities.live_execd_sid = `{live_sid}` beside deployment.live_same_principal: the \
+             release runs the live execd as the runtime's user, so it must be runtime_sid \
+             (`{}`); a separate account needs isolated_service_identity instead",
+            ids.runtime_sid
+        )));
+    }
+    if !account_sid(live_sid) {
+        return Err(refuse(format!(
+            "identities.live_execd_sid is not a local or domain account's SID (S-1-5-21-…): \
+             `{live_sid}`"
+        )));
+    }
+    if live_pipe_namespace(&ids.pipe_namespace).len() > 64 {
+        return Err(refuse(
+            "identities.pipe_namespace leaves no room for the live pipe's `-live` (64 at most)",
+        ));
+    }
+    let accounts: Vec<&str> = operator
+        .live
+        .iter()
+        .map(|live| live.account_id.as_str())
+        .collect();
+    Ok(Some(format!(
+        "[[live]] declared ({}) under 정민님's same-principal release ({}, {}): every account \
+         stays OFF until 정민님's LIVE_ENABLE; stock-execd-live.exe must be a copy of the \
+         toss-live-order build ({LIVE_EXECD_BUILD}) and runs as the runtime's own user \
+         (identities.runtime_sid), spawned by stockctl as its own child in its own process \
+         beside execd (no scheduled task, no live_execd_task.xml). Its Toss env file must be \
+         readable by that user, SYSTEM and Administrators alone (LIVE_ENV_EXPOSED), its token \
+         cache writable by them alone (LIVE_TOKEN_CACHE_EXPOSED); its image, the shadow \
+         config, host_deployment.json, human.sqlite, runtime.sqlite and their directories \
+         writable by SYSTEM, Administrators, TrustedInstaller and the runtime's user alone, or \
+         every live venue is DISABLED (LIVE_INPUT_WRITABLE; deploy-20261006.ps1 step p sets \
+         the ACLs)",
+        accounts.join(", "),
+        release.approved_by,
+        release.decided_on,
     )))
 }
 

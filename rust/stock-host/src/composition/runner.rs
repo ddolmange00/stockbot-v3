@@ -509,10 +509,11 @@ pub struct RunnerLiveAccount {
     pub key: AccountKey,
     /// The fee schedule its venue books fills with (`ShadowConfig::order_fees`).
     pub fees: FeeSchedule,
-    /// Its declared largest new-risk order (`order_notional_cap`), at its money scale.
-    pub order_notional_cap: Money,
-    /// Its declared most new risk per KST trade date (`daily_new_risk_cap`).
-    pub daily_new_risk_cap: Money,
+    /// Its declared largest new-risk order: an amount at its money scale, or a share of its
+    /// broker evaluation (`execution::live_caps::CapRule`).
+    pub order_notional_cap: crate::execution::live_caps::CapRule,
+    /// Its declared most new risk per KST trade date, in the same form.
+    pub daily_new_risk_cap: crate::execution::live_caps::CapRule,
     /// Its venue (the `[[live]]` entry's `venue`): what the venue refuses is the account's
     /// capability (`AccountGates::opposite_buy_refused`, FLOW-1018 §1-9).
     pub venue: stock_execution::BrokerVenue,
@@ -2102,8 +2103,12 @@ struct Account {
     /// universe.
     tradable: Option<std::result::Result<BTreeSet<String>, String>>,
     /// A live account's declared caps, `(order_notional_cap, daily_new_risk_cap)`: its plans
-    /// are held to them (`plan::LiveCaps`); `None` for every other account.
-    live_caps: Option<(Money, Money)>,
+    /// are held to them (`plan::LiveCaps`, stated each tick by `live_caps::cap_raw` — a share
+    /// from the broker evaluation its venue last sent); `None` for every other account.
+    live_caps: Option<(
+        crate::execution::live_caps::CapRule,
+        crate::execution::live_caps::CapRule,
+    )>,
     /// The broker venue its orders go to: KIS 모의투자 for a paper account, the declared one
     /// for a live account; `None` for a Shadow account (no broker).
     venue: Option<stock_execution::BrokerVenue>,
@@ -9680,27 +9685,62 @@ impl Runner {
             };
             // The open lots' plans hold their cash before anything is judged (owner 2026-10-22).
             let funding = plan_reserve(&self.manage, &mut view)?;
-            let new_risk = match new_risk {
+            let mut new_risk = match new_risk {
                 Ok(()) => self
                     .daily_loss_hold(host, account, &ledger, now)?
                     .map_or(Ok(()), Err),
                 held => held,
             };
-            // A live account's caps (lead 6e 10-14): the per-order cap, and what the day's
-            // cap leaves of its live BUYs handed off today — the venue's measure.
+            // A live account's caps (lead 6e 10-14; 정민님 2026-10-25 a share of the broker
+            // evaluation): the per-order cap, and what the day's cap leaves of its live BUYs
+            // handed off today — the venue's measure and the venue's function
+            // (`live_caps::cap_raw`), a share taken of the total the venue last sent while that
+            // observation is valid. A cap that cannot be stated holds the account's new risk
+            // with its code and both caps at 0 (no add or entry is sized past it): never none.
             let mut policy = account.policy.clone();
-            if let Some((per_order, daily_cap)) = account.live_caps {
+            if let Some((per_order_rule, daily_rule)) = account.live_caps {
+                let cash = host.broker_cash(account.key.account_id());
+                let basis = view.broker_equity.zip(cash).map(|(total, cash)| {
+                    crate::execution::live_caps::CapBasis {
+                        total_raw: i128::from(total.raw()),
+                        as_of_ns: cash
+                            .balance
+                            .as_ref()
+                            .map_or(cash.observed_at_ns, |balance| balance.as_of_ns),
+                    }
+                });
+                let at = crate::execution::live_caps::CapAt {
+                    money_scale: view.scale,
+                    now_ns: now.unix_ns,
+                    max_age_ns: basis.zip(cash).map_or(0, |(basis, cash)| {
+                        cash.valid_until_ns.saturating_sub(basis.as_of_ns)
+                    }),
+                    market: account.key.market(),
+                };
+                let caps = crate::execution::live_caps::cap_raw(per_order_rule, basis, at, true)
+                    .and_then(|per_order| {
+                        crate::execution::live_caps::cap_raw(daily_rule, basis, at, false)
+                            .map(|daily| (per_order, daily))
+                    });
+                let (per_order, daily_cap) = match caps {
+                    Ok(caps) => caps,
+                    Err(why) => {
+                        if new_risk.is_ok() {
+                            new_risk = Err(format!("{}: {}", why.code, why.detail));
+                        }
+                        (0, 0)
+                    }
+                };
                 let today = host.live_new_risk_today(account.key.account_id(), view.scale, now)?;
-                let left = i128::from(daily_cap.raw()).saturating_sub(today).max(0);
+                let left = daily_cap.saturating_sub(today).max(0);
+                let money = |raw: i128| {
+                    Money::new(i64::try_from(raw).unwrap_or(i64::MAX), view.scale).map_err(|_| {
+                        HostError::Contract("a live account's cap leaves no money value")
+                    })
+                };
                 policy.live_caps = Some(LiveCaps {
-                    per_order,
-                    daily_left: Money::new(
-                        i64::try_from(left).unwrap_or(i64::MAX),
-                        daily_cap.scale(),
-                    )
-                    .map_err(|_| {
-                        HostError::Contract("a live account's daily cap leaves no money value")
-                    })?,
+                    per_order: money(per_order)?,
+                    daily_left: money(left)?,
                 });
             }
             reads.push(AccountRead {

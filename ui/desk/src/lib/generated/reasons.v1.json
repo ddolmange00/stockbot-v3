@@ -17251,6 +17251,90 @@
     },
     {
       "owner": "exec",
+      "code": "LIVE_CAP_BASIS_ABSENT",
+      "ko": "토스 평가금액을 아직 받지 못해 실거래 신규 매수 상한을 셀 수 없음",
+      "detail": "상한은 매수 가능 금액과 보유 평가의 합에 비율을 곱해 셈 — 그 전에는 신규 매수를 보내지 않고, 위험을 줄이는 주문에는 걸지 않는다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": "refusal",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "LIVE_CAP_BASIS_STALE",
+      "ko": "토스 평가금액이 오래되어 실거래 신규 매수 상한을 셀 수 없음",
+      "detail": "현금 확인 주기 안의 증권사 조회로만 셈 — 새 조회가 오기 전에는 신규 매수를 보내지 않는다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": "refusal",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "LIVE_CAP_BASIS_UNPRICED",
+      "ko": "토스 평가금액이나 선언 상한을 계좌 금액 단위로 셀 수 없어 신규 매수를 보내지 않음",
+      "detail": "음수 평가금액, 또는 계좌의 금액 자릿수와 다른 선언 금액",
+      "kind": "refuse",
+      "severity": "warn",
+      "family": "refusal",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
       "code": "BACKUP_STOP_SOLD",
       "ko": "증권사 쪽 예비 손절이 집행 장부 밖에서 팔았음",
       "detail": "증권사에 걸어 둔 조건 주문이 체결됨 — 대사로 보유를 맞춘 뒤 운영자가 판단한다",
@@ -17420,8 +17504,36 @@
     {
       "owner": "exec",
       "code": "LIVE_ISOLATION_REQUIRED",
-      "ko": "격리된 서비스 계정이 선언되지 않아 실거래 거래처를 열지 않음",
-      "detail": "인증 정보를 가진 집행은 격리된 서비스 계정으로만 돈다",
+      "ko": "격리된 서비스 계정도, 같은 계정 실거래 허락도 기록되지 않아 실거래 거래처를 열지 않음",
+      "detail": "인증 정보를 가진 실거래 집행은 격리된 서비스 계정으로, 또는 정민님이 기록한 같은 계정 허락 아래에서만 돈다",
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "LIVE_SAME_PRINCIPAL_UNBOUND",
+      "ko": "실거래 계좌 선언의 같은 계정 허락이 배포 기록과 달라 실거래 거래처를 열지 않음",
+      "detail": "같은 배포 설정에서 다시 배포해 두 기록을 맞춘다 — 설정 파일은 읽지 않는다",
       "kind": "fault",
       "severity": "warn",
       "family": null,

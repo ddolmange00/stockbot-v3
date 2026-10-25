@@ -70,6 +70,28 @@ impl PipeIdentities {
         }
         Ok(Self { runtime, execd })
     }
+
+    /// One principal on both ends: the live execd of a deployment whose owner
+    /// recorded the release of its own identity (stock-host
+    /// `safety::LiveSamePrincipal`, `STAGE-BOUNDARIES.md` §9-5) runs as the
+    /// runtime's own user. The pipe's DACL then names that one user; the
+    /// shared built-in service accounts stay refused, as for `from_sids`, and
+    /// so do groups. The caller holds the release; nothing here relaxes
+    /// `from_sids` for any other pipe.
+    pub fn for_same_principal(sid: &str) -> io::Result<Self> {
+        let sid = resolve_sid(sid)?;
+        if matches!(sid.as_str(), "S-1-5-18" | "S-1-5-19" | "S-1-5-20") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a same-principal pipe requires a user identity, not a shared built-in service \
+                 account",
+            ));
+        }
+        Ok(Self {
+            runtime: sid.clone(),
+            execd: sid,
+        })
+    }
 }
 
 /// Read the actual process token owner. This is OS evidence, not a wire claim.

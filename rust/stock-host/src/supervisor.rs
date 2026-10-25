@@ -82,6 +82,18 @@
 //! leaves no orphan record (it is not this supervisor's child). Without the
 //! table nothing changes.
 //!
+//! Under 정민님's same-principal release (2026-10-25, `safety::LiveSamePrincipal`)
+//! the live execd runs as the runtime's own user, and `[live_execd]` names no
+//! task and no principal (`config::LiveExecdConfig::spawned`): the supervisor
+//! then **spawns** it, right after execd, as its own child in its own state
+//! directory — its control channel stdin/stdout, its orphan record
+//! `stockctl.live_execd.json` — on the same terms otherwise: told `DRAIN` with
+//! execd and `STOP` with it once settled, never a boot gate (an exit or a start
+//! that fails during boot refuses nothing), and a spent restart budget only
+//! stops its restarts (a red health row; Shadow and paper keep running). A
+//! process left running past its stop is terminated after the forced-stop
+//! record is written, as the adopted one's task is ended.
+//!
 //! # The adopted execd
 //!
 //! A deployment declaring `isolated_service_identity = true` runs execd — the
@@ -373,9 +385,16 @@ impl Managed {
     /// paper execd whether spawned or adopted ([`adopt::AdoptedRole::gates_boot`]).
     fn gates_handshake(&self) -> bool {
         self.owns_execution_state()
+            && self.gates_boot()
             && self
                 .adopted_role()
                 .is_none_or(adopt::AdoptedRole::gates_boot)
+    }
+
+    /// Whether this child can refuse the boot or fail the platform: every child
+    /// but the live execd, spawned or adopted (module doc, "The live execd").
+    fn gates_boot(&self) -> bool {
+        self.child != Child::LiveExecd
     }
 
     /// An adopted live execd still up whose status file states a `BUY` whose
@@ -384,7 +403,7 @@ impl Managed {
     /// (safety audit #6 MED-2, lead 2026-10-15): its task is not ended yet.
     fn live_cancel_in_flight(&self) -> bool {
         self.up()
-            && self.adopted_role() == Some(adopt::AdoptedRole::Live)
+            && self.child == Child::LiveExecd
             && self.own_state_dir.as_deref().is_some_and(|dir| {
                 crate::live_config::live_buy_cancel_in_flight(dir)
                     || crate::live_config::live_touch_cancel_in_flight(dir)
@@ -521,6 +540,16 @@ impl Managed {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         command
+    }
+
+    /// [`Managed::spawn`] for a child that gates nothing (the spawned live
+    /// execd): a start that fails is recorded as its fault — counted as a run
+    /// that went down, restarted under the budget — and refuses nothing.
+    fn spawn_ungated(&mut self, state_dir: &Path, now_ns: i64) {
+        if let Err(error) = self.spawn(state_dir, now_ns) {
+            self.fault = Some(error.to_string());
+            self.started_at_ns.get_or_insert(now_ns);
+        }
     }
 
     fn spawn(&mut self, state_dir: &Path, now_ns: i64) -> Result<()> {
@@ -1088,8 +1117,9 @@ impl Supervisor {
             ));
         }
         // The live execd last in the vector — the indices above stay fixed —
-        // though its task is run right after execd ([`Supervisor::boot`]).
-        // Adopted, not spawned ([`adopt`]).
+        // though it is started right after execd ([`Supervisor::boot`]).
+        // Adopted through its task ([`adopt`]), or — the same-principal release,
+        // no task in the table — spawned as this supervisor's own child.
         let mut leftovers = boot.leftovers;
         if let Some(live) = &config.live_execd {
             if live.state_dir == state_dir {
@@ -1099,25 +1129,29 @@ impl Supervisor {
                         .to_string(),
                 ));
             }
-            services.push(
-                Managed::new(
-                    Child::LiveExecd,
-                    exe(&live.exe, Child::LiveExecd)?,
-                    live.args.clone(),
-                )
-                .in_own_state_dir(live.state_dir.clone())
-                .adopting(adopt::Adoption::new(
-                    adopt::AdoptedRole::Live,
-                    live.task.clone(),
-                    live.pipe_namespace.clone(),
-                    live.sid.clone(),
-                    live.state_dir.clone(),
-                )),
-            );
-            // A record a spawning release left names no child of ours now.
-            leftovers
-                .retain(|leftover| !matches!(leftover, lock::Leftover::Aux(Child::LiveExecd, _)));
-            let _ = std::fs::remove_file(lock::live_execd_path(state_dir));
+            let managed = Managed::new(
+                Child::LiveExecd,
+                exe(&live.exe, Child::LiveExecd)?,
+                live.args.clone(),
+            )
+            .in_own_state_dir(live.state_dir.clone());
+            match config.adopted(adopt::AdoptedRole::Live) {
+                Some(task) => {
+                    services.push(managed.adopting(adopt::Adoption::new(
+                        adopt::AdoptedRole::Live,
+                        task.task,
+                        task.pipe_namespace,
+                        task.sid,
+                        task.state_dir,
+                    )));
+                    // A record a spawning release left names no child of ours now.
+                    leftovers.retain(|leftover| {
+                        !matches!(leftover, lock::Leftover::Aux(Child::LiveExecd, _))
+                    });
+                    let _ = std::fs::remove_file(lock::live_execd_path(state_dir));
+                }
+                None => services.push(managed),
+            }
         }
         Ok(Supervisor {
             state_dir: state_dir.to_path_buf(),
@@ -1376,15 +1410,25 @@ impl Supervisor {
         })?;
         let now = now_ns()?;
         self.start_execd(&state_dir, now)?;
-        // The live execd's task beside it — no gate: adopted when its control
-        // pipe comes, a red row (never a refused boot) while it does not.
+        // The live execd beside it — no gate: adopted when its control pipe
+        // comes, or spawned; a red row (never a refused boot) while it is not up.
         let start_timeout = Duration::from_millis(self.config.start_timeout_ms);
-        if self.live_execd().is_some() {
-            // Its own handed-down inventory, fresh for its own task's run.
-            let handed_down = self.hand_down();
-            if let Some(live) = self.live_execd() {
-                live.start_adopted(start_timeout, handed_down);
+        let live_adopted = self.live_execd().map(|live| live.adoption.is_some());
+        match live_adopted {
+            Some(true) => {
+                // Its own handed-down inventory, fresh for its own task's run.
+                let handed_down = self.hand_down();
+                if let Some(live) = self.live_execd() {
+                    live.start_adopted(start_timeout, handed_down);
+                }
             }
+            Some(false) => {
+                let now = now_ns()?;
+                if let Some(live) = self.live_execd() {
+                    live.spawn_ungated(&state_dir, now);
+                }
+            }
+            None => {}
         }
         self.wait_until(
             deadline,
@@ -1480,11 +1524,12 @@ impl Supervisor {
             if condition(self) {
                 return Ok(());
             }
-            if let Some(service) = self
-                .services
-                .iter()
-                .find(|s| s.adoption.is_none() && s.started_at_ns.is_some() && s.running.is_none())
-            {
+            if let Some(service) = self.services.iter().find(|s| {
+                s.adoption.is_none()
+                    && s.gates_boot()
+                    && s.started_at_ns.is_some()
+                    && s.running.is_none()
+            }) {
                 let message = format!(
                     "{} exited with code {:?} during boot",
                     service.child.code(),
@@ -1807,7 +1852,9 @@ impl Supervisor {
                             service.restarts
                         );
                         service.fault = Some(message.clone());
-                        if !service.owns_execution_state() {
+                        // The live execd is no gate either way: a spent budget
+                        // only stops its restarts (module doc, "The live execd").
+                        if !service.owns_execution_state() || !service.gates_boot() {
                             service.exhaust(now);
                             continue;
                         }
@@ -1846,6 +1893,12 @@ impl Supervisor {
         for index in restart {
             let now = now_ns()?;
             let state_dir = self.state_dir.clone();
+            // The spawned live execd: a start that fails is its fault and the
+            // next restart's turn, never the platform's.
+            if !self.services[index].gates_boot() {
+                self.services[index].spawn_ungated(&state_dir, now);
+                continue;
+            }
             self.services[index].spawn(&state_dir, now)?;
             // A restarted child must re-establish the execution handshake inside
             // the same budget the cold boot had, or the platform is not linked.
@@ -2139,6 +2192,17 @@ impl Supervisor {
                 service.adopted_up = false;
                 continue;
             }
+            // The spawned live execd: what it may leave working is stated and
+            // recorded for the next boot before it is terminated (re-audit 4).
+            if service.child == Child::LiveExecd
+                && let Some(dir) = service.own_state_dir.as_deref()
+            {
+                let now = now_ns().unwrap_or(self.started_at_ns);
+                eprintln!(
+                    "{}",
+                    crate::live_config::record_forced_stop(dir, "stockctl", now)
+                );
+            }
             let (Some(pid), Some(start_time_ns)) = (service.pid, service.start_time_ns) else {
                 service.fault = Some(
                     "child identity was never readable, so it cannot be terminated safely"
@@ -2319,6 +2383,58 @@ pub fn run(state_dir: &Path, config: Config) -> Result<()> {
     supervisor.publish(true);
     supervisor.release();
     result
+}
+
+/// The spawned live execd's place among the children (module doc, "The live
+/// execd"): every platform, no process identity read.
+#[cfg(test)]
+mod live_spawn_tests {
+    use super::*;
+
+    fn live(state_dir: &Path, exe: &str) -> Managed {
+        Managed::new(Child::LiveExecd, PathBuf::from(exe), Vec::new())
+            .in_own_state_dir(state_dir.join("live-execd"))
+    }
+
+    /// Spawned (no adoption), it owns execution state and gates nothing, and
+    /// keeps the orphan record a spawned child keeps; execd still gates.
+    #[test]
+    fn a_spawned_live_execd_gates_nothing_and_keeps_an_orphan_record() {
+        let dir = std::env::temp_dir().join(format!("live-spawn-{}", std::process::id()));
+        let mut managed = live(&dir, "stock-execd-live.exe");
+        assert!(managed.adoption.is_none());
+        assert!(managed.owns_execution_state());
+        assert!(!managed.gates_boot());
+        assert!(!managed.gates_handshake());
+        managed.pid = Some(42);
+        managed.start_time_ns = Some(7);
+        assert!(managed.aux_record().is_some());
+        let execd = Managed::new(
+            Child::Service(ServiceKind::Execd),
+            PathBuf::from("stock-execd.exe"),
+            Vec::new(),
+        );
+        assert!(execd.gates_boot() && execd.gates_handshake());
+    }
+
+    /// A spawned live execd whose image cannot start is its own fault, down
+    /// since that instant (its restart's turn) — never an error of the boot.
+    #[test]
+    fn a_spawned_live_execd_that_cannot_start_is_its_fault() {
+        let dir = std::env::temp_dir().join(format!("live-spawn-fail-{}", std::process::id()));
+        let mut managed = live(&dir, "/no/such/stock-execd-live.exe");
+        managed.spawn_ungated(&dir, 5);
+        assert!(
+            managed
+                .fault
+                .as_deref()
+                .is_some_and(|f| f.contains("start"))
+        );
+        assert_eq!(managed.started_at_ns, Some(5));
+        assert!(!managed.up());
+        assert!(managed.degraded().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// The supervisor's side of a child that stops on its own (GPT-AUTO-CHECK
@@ -3027,9 +3143,9 @@ mod tests {
             exe: Some(PathBuf::from(r"C:\stock\bin\stock-execd-live.exe")),
             state_dir: scratch.0.join("live-execd"),
             args: Vec::new(),
-            task: r"\STOCK\STOCK Live execd".to_owned(),
+            task: Some(r"\STOCK\STOCK Live execd".to_owned()),
             pipe_namespace: "stockbot-test-live".to_owned(),
-            sid: "S-1-5-21-1-2-3-1003".to_owned(),
+            sid: Some("S-1-5-21-1-2-3-1003".to_owned()),
         });
         let mut supervisor = Supervisor::new(&scratch.0, with_live).expect("owns the directory");
         let live = supervisor.live_execd().expect("the live execd");
@@ -3037,6 +3153,49 @@ mod tests {
         assert!(!live.gates_handshake());
         assert_eq!(live.adoption_shortfall(), None, "never a boot refusal");
         assert!(supervisor.services[1].gates_handshake());
+        supervisor.release();
+    }
+
+    /// 정민님's same-principal release: `[live_execd]` without a task is
+    /// spawned — nothing adopted — and still gates nothing: a spent restart
+    /// budget exhausts it while the platform keeps serving.
+    #[test]
+    fn the_spawned_live_execd_gates_nothing_and_its_spent_budget_fails_nothing() {
+        let scratch = Scratch::new("spawn-live");
+        let mut with_live = stockctl_toml(&scratch.0, false);
+        with_live.live_execd = Some(config::LiveExecdConfig {
+            exe: Some(PathBuf::from(r"C:\stock\bin\stock-execd-live.exe")),
+            state_dir: scratch.0.join("live-execd"),
+            args: Vec::new(),
+            task: None,
+            pipe_namespace: "stockbot-test-live".to_owned(),
+            sid: None,
+        });
+        let mut supervisor = Supervisor::new(&scratch.0, with_live).expect("owns the directory");
+        let live = supervisor.live_execd().expect("the live execd");
+        assert!(live.adoption.is_none(), "spawned, not adopted");
+        assert!(!live.gates_handshake());
+        assert!(!live.gates_boot());
+        assert!(supervisor.services[1].gates_handshake());
+        supervisor.phase = Phase::Serving;
+        let limit = supervisor.config.restart_limit;
+        let live = supervisor.live_execd().expect("the live execd");
+        live.started_at_ns = Some(1);
+        live.restarts = limit;
+        live.exit_code = Some(3);
+        let index = supervisor.services.len() - 1;
+        // The other children up enough not to be restarted here.
+        for service in &mut supervisor.services[..index] {
+            service.exhausted = true;
+        }
+        supervisor.supervise_children().expect("serving");
+        assert_eq!(
+            supervisor.phase,
+            Phase::Serving,
+            "the platform keeps serving"
+        );
+        assert!(supervisor.services[index].exhausted);
+        assert!(supervisor.fault.is_none());
         supervisor.release();
     }
 

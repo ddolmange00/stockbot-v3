@@ -30,6 +30,9 @@ use stock_execution::{
 };
 use stock_host::execution::kis_venue::{PaperCostSchedule, UnknownVerdict, WorkingVerdict};
 use stock_host::execution::live_approval::{LiveApprovalRead, LiveApprovalSource};
+use stock_host::execution::live_caps::{
+    CapRule, LIVE_CAP_BASIS_ABSENT, LIVE_CAP_BASIS_STALE, LIVE_CAP_BASIS_UNPRICED,
+};
 use stock_host::execution::toss_venue::{
     BackupLedger, BackupState, BackupStop, LedgerAction, LotRebase, NoBackupLedger, Stamped,
     TossConditional, TossConditionalRead, TossHolding,
@@ -304,6 +307,21 @@ fn venue_with(
     daily: i64,
     approval: Arc<dyn LiveApprovalSource>,
 ) -> TossLiveVenue {
+    venue_rules(
+        io,
+        CapRule::Fixed(Money::new(cap, 0).unwrap()),
+        CapRule::Fixed(Money::new(daily, 0).unwrap()),
+        approval,
+    )
+}
+
+/// A venue with caps in either form, its ON read from `approval`.
+fn venue_rules(
+    io: &ScriptIo,
+    cap: CapRule,
+    daily: CapRule,
+    approval: Arc<dyn LiveApprovalSource>,
+) -> TossLiveVenue {
     let config = TossLiveVenueConfig {
         account_id: ACCOUNT_KR.to_string(),
         market: MarketId::Kr,
@@ -314,8 +332,8 @@ fn venue_with(
         cash_max_age_ns: 60_000_000_000,
         cash_validity_ns: 60_000_000_000,
         unknown_escalate_after_ns: 60_000_000_000,
-        order_notional_cap: Money::new(cap, 0).unwrap(),
-        daily_new_risk_cap: Money::new(daily, 0).unwrap(),
+        order_notional_cap: cap,
+        daily_new_risk_cap: daily,
         fees: PaperCostSchedule::kis_contest_2026("2026-01-01")
             .unwrap()
             .schedule()
@@ -985,6 +1003,111 @@ fn the_caps_hold_new_risk_and_never_a_protective_exit() {
         .unwrap_err();
     assert_eq!(refused.reason, "VENUE_ORDER_NOTIONAL_CAP");
     assert!(!refused.escalate);
+}
+
+/// The caps as a share of the broker evaluation (정민님 2026-10-25: 30% per
+/// order, 100% a day, of buying power plus the holdings' value), taken of this
+/// venue's own account answers at admit: no answer, an answer older than the
+/// cash age, or a negative evaluation holds every new-risk order with its own
+/// code (never 0, never unlimited); an account with nothing in it has caps of 0
+/// — every BUY over them, not an error; a protective exit is never held.
+#[test]
+fn share_caps_are_taken_of_the_venues_fresh_broker_evaluation() {
+    let io = ScriptIo::new();
+    let mut venue = venue_rules(
+        &io,
+        CapRule::Ratio(300_000),
+        CapRule::Ratio(1_000_000),
+        Arc::new(Approval(true)),
+    );
+    let buy = |shares: i64, seq: u64| {
+        limit_plan(
+            &format!("t-share-{seq}"),
+            "lot-1",
+            Side::Buy,
+            shares,
+            Purpose::Add,
+            0,
+            seq,
+        )
+    };
+    let sell = limit_plan(
+        "t-share-exit",
+        "lot-1",
+        Side::Sell,
+        10,
+        Purpose::ProtectiveExit,
+        0,
+        99,
+    );
+    let exit_ok = |venue: &TossLiveVenue| {
+        venue
+            .admit(&order_of(&sell, TimeInForce::Day), Purpose::ProtectiveExit)
+            .is_ok()
+    };
+    // No account answer yet: held by its code, the exit not.
+    let refused = venue
+        .admit(&order_of(&buy(1, 1), TimeInForce::Day), Purpose::Add)
+        .unwrap_err();
+    assert_eq!(refused.reason, LIVE_CAP_BASIS_ABSENT);
+    assert!(!refused.escalate);
+    assert!(exit_ok(&venue));
+    assert_eq!(venue.caps_now().unwrap_err().code, LIVE_CAP_BASIS_ABSENT);
+
+    // 20,000 buying power + 13,334 held = 33,334: 30% = 10,000 per order.
+    let at = 1_800_000_000_000_000_000;
+    let answer = |power: i128, held: i128, at_ns: i64| {
+        io.with(|s| {
+            s.account.buying_power = Some(Stamped {
+                value: TossDec::new(power, 0),
+                at_ns,
+            });
+            s.account.holdings_value = Some(Stamped {
+                value: TossDec::new(held, 0),
+                at_ns,
+            });
+        })
+    };
+    answer(20_000, 13_334, at);
+    assert_eq!(venue.caps_now().unwrap(), (10_000, 33_334));
+    assert!(
+        venue
+            .admit(&order_of(&buy(10, 2), TimeInForce::Day), Purpose::Add)
+            .is_ok(),
+        "10 × 1,000 is the cap"
+    );
+    let refused = venue
+        .admit(&order_of(&buy(11, 3), TimeInForce::Day), Purpose::Add)
+        .unwrap_err();
+    assert_eq!(refused.reason, "VENUE_ORDER_NOTIONAL_CAP");
+    assert!(refused.detail.contains("30 %"), "{}", refused.detail);
+
+    // Past the cash age (60 s) at the venue's instant: stale, never the old cap.
+    let _ = venue.poll(&[], at + 61_000_000_000);
+    let refused = venue
+        .admit(&order_of(&buy(1, 4), TimeInForce::Day), Purpose::Add)
+        .unwrap_err();
+    assert_eq!(refused.reason, LIVE_CAP_BASIS_STALE);
+    assert!(exit_ok(&venue));
+
+    // Nothing deposited: caps of 0, every BUY over them, the exit not held.
+    let later = at + 120_000_000_000;
+    answer(0, 0, later);
+    let _ = venue.poll(&[], later);
+    assert_eq!(venue.caps_now().unwrap(), (0, 0));
+    let refused = venue
+        .admit(&order_of(&buy(1, 5), TimeInForce::Day), Purpose::Add)
+        .unwrap_err();
+    assert_eq!(refused.reason, "VENUE_ORDER_NOTIONAL_CAP");
+    assert!(exit_ok(&venue));
+
+    // A negative evaluation states no cap.
+    answer(-5_000, 1_000, later);
+    let refused = venue
+        .admit(&order_of(&buy(1, 6), TimeInForce::Day), Purpose::Add)
+        .unwrap_err();
+    assert_eq!(refused.reason, LIVE_CAP_BASIS_UNPRICED);
+    assert!(exit_ok(&venue));
 }
 
 /// Safety audit HIGH-3: the day's new risk is execd's book's, not one

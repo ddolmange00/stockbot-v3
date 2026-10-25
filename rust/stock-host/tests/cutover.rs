@@ -1375,6 +1375,74 @@ fn identity_pins_that_cross_are_refused_at_load() {
     }
 }
 
+/// 정민님's live same-principal release (2026-10-25, STAGE-BOUNDARIES §9-5): a live pin naming
+/// the runtime's own SID twice loads only beside the recorded release, which then lets execd
+/// hold live credentials beside the paper exemption — no isolated identity; without the
+/// release one SID twice is refused, and the release with two SIDs is a pin that releases
+/// nothing, refused. The release beside the isolated identity is refused (state one of two).
+#[test]
+fn the_live_same_principal_release_admits_one_principal_and_nothing_else() {
+    let fixture = Fixture::new(None);
+    let runtime = "S-1-5-21-1-2-3-1001";
+    let write = |tag: &str, release: bool, live_execd_sid: &str, isolated: bool| {
+        let mut document: serde_json::Value =
+            serde_json::from_slice(&fs::read(&fixture.deployment).unwrap()).unwrap();
+        document["credentials"]["execd_has_broker_credentials"] = serde_json::json!(false);
+        document["credentials"]["isolated_service_identity"] = serde_json::json!(isolated);
+        document["credentials"]["paper_identity_exemption"] =
+            serde_json::json!({"approved_by": "대표님", "decided_on": "2026-10-05"});
+        if release {
+            document["credentials"]["live_same_principal"] =
+                serde_json::json!({"approved_by": "정민", "decided_on": "2026-10-25"});
+        }
+        document["live_identity"] =
+            serde_json::json!({"runtime_sid": runtime, "live_execd_sid": live_execd_sid});
+        let path = fixture.temp.0.join(format!("deployment-same-{tag}.json"));
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        path
+    };
+    let load =
+        |path: &Path, kind: K| Deployment::load(&fixture.temp.0, &fixture.temp.0, path, kind);
+    let released = write("released", true, runtime, false);
+    let execd = load(&released, K::Execd).unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        execd
+            .live_identity_pin()
+            .is_some_and(stock_host::cutover::LiveIdentityPin::same_principal)
+    );
+    assert!(
+        execd.permits_live_credentials(),
+        "the live execd may hold Toss keys as the runtime's user"
+    );
+    assert!(execd.with_live_venues(true).is_ok());
+    assert!(
+        load(&released, K::Runtime)
+            .unwrap()
+            .with_live_venues(true)
+            .is_err(),
+        "live venues stay execd's"
+    );
+    for (tag, release, sid, isolated) in [
+        ("one-sid-no-release", false, runtime, false),
+        ("release-two-sids", true, "S-1-5-21-1-2-3-1003", false),
+        ("release-beside-isolation", true, runtime, true),
+    ] {
+        let path = write(tag, release, sid, isolated);
+        assert!(load(&path, K::Execd).is_err(), "{tag}: loaded");
+    }
+    // Without the release, the exemption alone never permits live keys.
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&fs::read(&released).unwrap()).unwrap();
+    document["credentials"]
+        .as_object_mut()
+        .unwrap()
+        .remove("live_same_principal");
+    document.as_object_mut().unwrap().remove("live_identity");
+    let path = fixture.temp.0.join("deployment-same-exempted-only.json");
+    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    assert!(!load(&path, K::Execd).unwrap().permits_live_credentials());
+}
+
 #[test]
 fn a_clean_sample_reports_measured_disk_and_the_selected_bundle() {
     let _serial = serial();
