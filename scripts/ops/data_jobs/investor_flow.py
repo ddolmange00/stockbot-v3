@@ -15,8 +15,8 @@ conhost 래퍼가 0 으로 덮으므로 성공 여부는 이 줄로 본다).
   지난 마지막 거래일까지:
   - 시장 합계 = ``FHPTJ04040000`` 시장별 투자자매매동향(일별, 코스피 ``0001/KSP`` · 코스닥 ``1001/KSQ``,
     두 날짜 모두 끝 날 — `kis_market_investor_flow` 에 적힌 앵커 규칙). 외국인·기관·개인·기관 분해의
-    순매수 **수량**과 **금액**(`kis_research_axes.parse_market_investor_daily`). 수량 단위(주)·금액 단위는
-    시장 TR 에서 실측되지 않았다 → ``*_unit_verified: false``.
+    순매수 **수량**과 **금액**(`kis_research_axes.parse_market_investor_daily`). 단위 = 금액 ``*_ntby_tr_pbmn``
+    **백만원** · 수량 ``*_ntby_qty`` **천주**(:data:`UNIT_NOTE` 의 근거 — 2026-10-25 대조) → ``*_unit_verified: true``.
   - 끝나지 않았거나 정산 전인 날의 행은 싣지 않는다(``dropped_unsettled`` 로 센다).
   - 종목 일별은 더 받지 않는다(DAT-29 ③) — 정본 = ``investor_flows`` 데이터셋(`scripts/ops/ingest_investor_flows.py`,
     전 종목 18:40). 종목 분석·데스크·ACC 입력·업종 합산이 그 데이터셋을 읽는다. 종목 파일의 지난 ``daily`` 블록은
@@ -70,6 +70,16 @@ BOARDS: dict[str, tuple[str, str, str]] = {
     "KOSDAQ": ("1001", "KSQ", "1001"),
 }
 MARKET_ROWS = 60
+#: 시장 TR(FHPTJ04040000) 행의 단위 — 금액(``*_net_value`` ← ``*_ntby_tr_pbmn``) = 백만원, 수량(``*_net_qty`` ←
+#: ``*_ntby_qty``) = 천주. KIS 포털 명세의 이 TR 칸 설명은 비어 있어, 같은 계열 종목 TR(FHPTJ04160001) 명세의 단위와
+#: 전 종목 합 대조로 정했다(:data:`UNIT_NOTE`). 표면(`stock-host` refdata.rs)이 같은 단위를 TR 기준으로 갖고 있다.
+VALUE_UNIT = "KRW_MILLION"
+QTY_UNIT = "THOUSAND_SHARES"
+UNIT_NOTE = (
+    "금액 = 백만원 · 수량 = 천주 — KIS 종목별 투자자매매동향(일별) 명세의 '단위 : 백만원'·'단위 : 주'와, "
+    "2026-10-15~22 KOSPI·KOSDAQ 투자자 13칸(156칸) 보드 합계를 같은 날 전 종목 합(정본 종목 수급)과 대조: "
+    "금액 차 34백만원 이하(종목별 백만원 반올림) · 수량 = 종목 주식수 합 ÷ 1,000 과 모두 일치"
+)
 #: 국장 시세 키 파일 기본값 — ``_common.DEFAULT_ENV_FILE``(``env/trade.env``)과 같은 파일을 저장소 기준 절대
 #: 경로로. 2026-09-27 전환 뒤 예약 작업이 ``--env-file`` 없이 불렀고 기본값이 비어 있어 키를 한 번도 못 읽었다.
 DEFAULT_ENV_FILE = str(rd.REPO / "env" / "trade.env")
@@ -208,11 +218,11 @@ def run_kr_close(
         "generated_at_utc": rd.utc_iso(now),
         "through_session": through,
         "settle_minutes": settle_minutes,
-        "qty_unit": "SHARES",
-        "qty_unit_verified": False,
-        "value_unit": "KIS_TR_PBMN",
-        "value_unit_verified": False,
-        "unit_note": "시장 TR 의 수량·금액 단위는 원 명세와 대조하지 못했다(종목 TR 금액 = 백만원 실측). 화면은 검증 전까지 단위 없이 보인다",
+        "qty_unit": QTY_UNIT,
+        "qty_unit_verified": True,
+        "value_unit": VALUE_UNIT,
+        "value_unit_verified": True,
+        "unit_note": UNIT_NOTE,
         "boards": boards,
     }
     rd.write_json(data_root / "observe" / "investor_flow" / "KR_market.json", market_doc)

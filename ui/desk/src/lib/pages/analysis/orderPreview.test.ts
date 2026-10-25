@@ -305,7 +305,7 @@ describe('R 기준 수량(RISK_R, f67950068 — 미리보기에만)', () => {
       grade_step_applied: false,
       sector_role_applied: false,
     },
-    nav: { amount: '20000000', currency: 'KRW', source: 'RUNNER_CAPITAL_BASE', basis: 'MARK', as_of: '2026-10-18T00:30:00.000000Z', at_cost: 0 },
+    nav: { amount: '20000000', currency: 'KRW', source: 'EXECD_BROKER_BALANCE', basis: 'BROKER_TOTAL_EVAL', source_tr: 'VTTC8434R', as_of: '2026-10-18T00:30:00.000000Z' },
     stop_line: '65000',
     stop_distance: '5000',
     loss_budget: '100000',
@@ -323,7 +323,7 @@ describe('R 기준 수량(RISK_R, f67950068 — 미리보기에만)', () => {
     expect(s.qty).toBe('20');
     expect(s.risk_r?.r_unit).toMatchObject({ amount: '200000', package: 'HUMAN_MANUAL@1.0.0', grade_step_applied: false, sector_role_applied: false });
     expect(s.risk_r?.r_unit?.rate.basis_label).toBe('기준(등급 B · 역할 전)');
-    expect(s.risk_r?.nav).toMatchObject({ amount: '20000000', source: 'RUNNER_CAPITAL_BASE', as_of: '2026-10-18T00:30:00.000000Z' });
+    expect(s.risk_r?.nav).toMatchObject({ amount: '20000000', source: 'EXECD_BROKER_BALANCE', source_tr: 'VTTC8434R', as_of: '2026-10-18T00:30:00.000000Z' });
     expect([s.risk_r?.stop_distance, s.risk_r?.loss_budget, s.risk_r?.loss_at_stop, s.risk_r?.loss_at_stop_r_bp, s.risk_r?.loss_at_stop_nav_bp]).toEqual(['5000', '100000', '100000', 5000, 50]);
     expect(s.risk_r?.fee_in_loss).toBe(false);
   });
@@ -403,7 +403,7 @@ describe('5be401b54 — 호가 한 칸 · 기본 가격 · 확인 요구 · 손�
     expect(parseOrderPreview(envelope(data)).data.sizing.deviation_confirm_required).toBeNull();
   });
   const unit = { amount: '200000', currency: 'KRW', package: 'HUMAN_MANUAL@1.0.0', rate: { basis_label: '기준(등급 B · 역할 전)', rate_bp: 100 }, grade_step_applied: false, sector_role_applied: false };
-  const nav = { amount: '20000000', currency: 'KRW', source: 'RUNNER_CAPITAL_BASE', basis: 'MARK', as_of: '2026-10-18T00:30:00.000000Z', at_cost: 0, age_ms: 4000, stale: false, stale_after_ms: 30000 };
+  const nav = { amount: '20000000', currency: 'KRW', source: 'EXECD_BROKER_BALANCE', basis: 'BROKER_TOTAL_EVAL', source_tr: 'VTTC8434R', as_of: '2026-10-18T00:30:00.000000Z', age_ms: 4000, stale: false };
   const risk = {
     stop: { price: '65000', source: 'STOP_LINE', position_id: null, position_id_blank_reason: { code: 'NOT_APPLICABLE', text: '신규 진입의 손절선 — 로트가 아님' } },
     qty: '20',
@@ -427,7 +427,7 @@ describe('5be401b54 — 호가 한 칸 · 기본 가격 · 확인 요구 · 손�
     expect([r?.qty, r?.qty_source, r?.loss_at_stop, r?.loss_at_stop_nav_bp, r?.loss_at_stop_r]).toEqual(['20', 'SIZING', '100245', 50, '0.5012']);
     expect(r?.fees).toEqual({ entry: '126', exit: '119' });
     expect(r?.fee_in_loss).toBe(true);
-    expect(r?.nav).toMatchObject({ age_ms: 4000, stale: false, stale_after_ms: 30000 });
+    expect(r?.nav).toMatchObject({ age_ms: 4000, stale: false });
     expect(r?.stale_cause).toBeNull();
   });
   it('risk — 추가 매수는 추가 뒤 로트 전체(scope · lot 서버 값 그대로, 부호 있는 NAV 대비), 신규는 ORDER 와 lot null + 사유, 옛 서버는 null', () => {
@@ -448,10 +448,10 @@ describe('5be401b54 — 호가 한 칸 · 기본 가격 · 확인 요구 · 손�
     expect(() => parseOrderPreview(envelope({ ...data, risk: { ...risk, scope: 'WHOLE_BOOK' } }))).toThrow();
   });
   it('risk — 지난 NAV 는 stale 과 그 까닭(객체 그대로 온다), 매도 = null 과 사유', () => {
-    const stale = { ...risk, nav: { ...nav, age_ms: 31000, stale: true }, stale: true, stale_cause: { code: 'STALE', cause: 'NAV_STALE', text: '러너 계좌 평가(NAV)가 31초 전 게시' } };
+    const stale = { ...risk, nav: { ...nav, age_ms: 31000, stale: true }, stale: true, stale_cause: { code: 'STALE', cause: 'NAV_STALE', text: '증권사 총평가금액을 지금 쓸 수 없음 — execd 가 정한 사용 기한이 지남' } };
     const r = parseOrderPreview(envelope({ ...data, risk: stale })).data.risk;
     expect(r?.stale).toBe(true);
-    expect(r?.stale_cause).toEqual({ cause: 'NAV_STALE', text: '러너 계좌 평가(NAV)가 31초 전 게시' });
+    expect(r?.stale_cause).toEqual({ cause: 'NAV_STALE', text: '증권사 총평가금액을 지금 쓸 수 없음 — execd 가 정한 사용 기한이 지남' });
     const sell = parseOrderPreview(envelope({ ...data, risk: null, risk_blank_reason: { code: 'NOT_APPLICABLE', text: '매도는 위험을 줄임' } })).data;
     expect(sell.risk).toBeNull();
     expect(sell.risk_blank_reason).toContain('매도');

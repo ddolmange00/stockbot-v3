@@ -400,6 +400,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     UNAVAILABLE: '산출 불가',
     UNAVAILABLE_NO_APPROVED_MODEL: '검증된 모델 없음',
     UNAVAILABLE_INSUFFICIENT_INPUTS: '입력 부족',
+    UNAVAILABLE_VALIDATION_FAILED: '검증 불합격',
+    UNAVAILABLE_INPUT_MISSING: '예보 입력 없음',
     INSUFFICIENT_SAMPLE: '표본 부족',
     INSUFFICIENT_COVERAGE: '커버리지 부족',
     SOURCE_DATE_MISMATCH: '원천 날짜 불일치',
@@ -641,6 +643,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     FOREIGN_BUY: '외국인 매수 우위',
     MIXED: '혼조',
     neutral: '중립',
+    // 시장 맥락 보드 상태(market_regime.compute_kr_flow_state — 외국인 순매수 수량 20일 z ±1).
+    foreign_accum: '외국인 매집',
+    foreign_distrib: '외국인 분산',
   },
   freshness: {
     fresh: '최신',

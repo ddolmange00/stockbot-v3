@@ -79,17 +79,16 @@ export interface RiskUnitCell {
   sector_role_applied: boolean;
 }
 
-/** 1R 의 분모 NAV(서버 `unit_cells` nav) — 러너 게시 자본 기준, 게시 나이(`age_ms`)와 규칙(`stale_after_ms`) 넘김(`stale`). */
+/** 1R 의 분모 NAV(서버 `unit_cells` nav) — 증권사 총평가금액(execd 가 마지막으로 게시한 잔고 응답), 응답 나이(`age_ms`), execd 사용 규칙 밖(`stale`). */
 export interface RiskNav {
   amount: string;
   currency: string;
   source: string;
   basis: string | null;
+  source_tr: string | null;
   as_of: string | null;
-  at_cost: number;
   age_ms: number | null;
   stale: boolean;
-  stale_after_ms: number | null;
 }
 
 function parseUnit(value: unknown, up: string): RiskUnitCell | null {
@@ -123,11 +122,10 @@ function parseNav(value: unknown, np: string): RiskNav | null {
     currency: str(has(n, 'currency', np), `${np}.currency`),
     source: str(has(n, 'source', np), `${np}.source`),
     basis: strOrNull(has(n, 'basis', np), `${np}.basis`),
+    source_tr: strOrNull(opt(n, 'source_tr'), `${np}.source_tr`),
     as_of: strOrNull(has(n, 'as_of', np), `${np}.as_of`),
-    at_cost: num(has(n, 'at_cost', np), `${np}.at_cost`),
     age_ms: numOrNull(opt(n, 'age_ms'), `${np}.age_ms`),
     stale: opt(n, 'stale') === true,
-    stale_after_ms: numOrNull(opt(n, 'stale_after_ms'), `${np}.stale_after_ms`),
   };
 }
 

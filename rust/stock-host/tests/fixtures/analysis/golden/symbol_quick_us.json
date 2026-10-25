@@ -10,7 +10,7 @@
           "current": {
             "age_sec": null,
             "as_of": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
             "price": null,
             "published_at": null,
             "quality": null,
@@ -26,7 +26,7 @@
           "discovery_axis": "STRUCTURAL",
           "distance": {
             "basis": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
             "entry": null,
             "stop": null,
             "target": null
@@ -59,7 +59,10 @@
           "market": "US",
           "name": null,
           "name_blank_reason": {
-            "ref": "r1"
+            "code": "UNJUDGEABLE",
+            "input": "배포 설정 종목 지도 · 종목 사전",
+            "quality": "없음",
+            "text": "종목명 사전에 NVDA 없음"
           },
           "observing_at": "2023-11-14T15:13:20.000000Z",
           "order": null,
@@ -106,38 +109,13 @@
       "current": {
         "age_sec": null,
         "as_of": null,
-        "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+        "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
         "price": null,
         "published_at": null,
         "quality": null,
         "source": null,
         "stale": null,
         "status": "MISSING"
-      },
-      "latest_no_trade": {
-        "blank_reason": "종목명 사전에 NVDA 없음",
-        "candidate_id": "NVDA:S04@1.0.0:base-1:DAYS:1",
-        "counterfactual": "POLICY_COUNTERFACTUAL",
-        "data_quality": "STALE",
-        "decided_at": "2023-11-14T19:13:20.000000Z",
-        "evidence_refs": [
-          "read_set:1699989200000000040"
-        ],
-        "instrument_id": "NVDA",
-        "missing_condition": "can_trigger",
-        "name": null,
-        "name_blank_reason": {
-          "ref": "r1"
-        },
-        "outcome": null,
-        "outcome_blank_reason": {
-          "code": "NOT_READY",
-          "text": "결과 라벨 전 — 관찰 창이 끝나야 결과(R)가 붙음"
-        },
-        "reasons": [
-          "DATA_NOT_READY"
-        ],
-        "symbol": "NVDA"
       },
       "open_count": 1,
       "positions": [],
@@ -170,15 +148,15 @@
           "expected_session": "REGULAR",
           "face_value": null,
           "face_value_blank_reason": {
-            "ref": "r2"
+            "ref": "r1"
           },
           "foreign_net_buy_krw": null,
           "foreign_net_buy_krw_blank_reason": {
-            "ref": "r2"
+            "ref": "r1"
           },
           "institution_net_buy_krw": null,
           "institution_net_buy_krw_blank_reason": {
-            "ref": "r2"
+            "ref": "r1"
           },
           "intraday_bar_revision": "bars_fabbba9277f3573660f20193",
           "intraday_bar_revisions": {
@@ -189,11 +167,11 @@
           "intraday_interval": "15m",
           "listed_shares": null,
           "listed_shares_blank_reason": {
-            "ref": "r2"
+            "ref": "r1"
           },
           "paid_in_capital_raw": null,
           "paid_in_capital_raw_blank_reason": {
-            "ref": "r2"
+            "ref": "r1"
           },
           "price": 229.215,
           "price_as_of": "2026-09-22T16:54:42.142231Z",
@@ -203,16 +181,16 @@
           "price_status": "REFERENCE",
           "provider_asof": null,
           "provider_asof_blank_reason": {
-            "ref": "r2"
+            "ref": "r1"
           },
           "reference_pbr": null,
           "reference_pbr_blank_reason": {
-            "ref": "r2"
+            "ref": "r1"
           },
           "regular_close": 227.25,
           "shares_basis": null,
           "shares_basis_blank_reason": {
-            "ref": "r2"
+            "ref": "r1"
           }
         }
       },
@@ -290,15 +268,15 @@
       "market": "US",
       "provider_text": null,
       "provider_text_blank_reason": {
-        "ref": "r3"
+        "ref": "r2"
       },
       "reaction": null,
       "reaction_blank_reason": {
-        "ref": "r3"
+        "ref": "r2"
       },
       "seen_at": null,
       "seen_at_blank_reason": {
-        "ref": "r3"
+        "ref": "r2"
       },
       "source": {
         "name": "SEC",
@@ -423,16 +401,10 @@
     "name_blank_reason": "종목명 사전에 NVDA 없음",
     "reason_dict": {
       "r1": {
-        "code": "UNJUDGEABLE",
-        "input": "배포 설정 종목 지도 · 종목 사전",
-        "quality": "없음",
-        "text": "종목명 사전에 NVDA 없음"
-      },
-      "r2": {
         "code": "NOT_APPLICABLE",
         "text": "미장 생산자가 시세 스냅샷에 싣지 않는 칸 — KIS 해외 현재가에 주식수·자본금·액면가·참고 PBR 없음(주식수·BPS 는 SEC 정본 valuation), 투자자 유형별 순매수 원장 없음, 시세 시점은 price_as_of"
       },
-      "r3": {
+      "r2": {
         "code": "NOT_APPLICABLE",
         "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
       }

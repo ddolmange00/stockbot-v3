@@ -1503,7 +1503,7 @@ pub fn paper_for(
                     let symbol_of =
                         |instrument: &str| read.instruments.symbol(instrument).map(str::to_string);
                     let mut contest = contest_progress(rules, &fills, &symbol_of, list);
-                    let shown = Display::of(deployment.facts.as_ref(), now_ns);
+                    let shown = Display::new();
                     contest["return"] = contest_return(
                         rules,
                         &cash,

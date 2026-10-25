@@ -14,7 +14,7 @@
 //! | list | members | state |
 //! |---|---|---|
 //! | `HELD` | the runner's holdings — every deployment's `open_positions` with a quantity, venue symbols, oldest first ([`super::runtime::interest_parts`], the rule the calendar's KR rows and `stock-surface interest-symbols` read) | `READY`, or `NOT_READY` while a deployment's `runtime.sqlite` is not read / no `--runtime-state` |
-//! | `CANDIDATE` · `WATCH` | the runner's own lists — every deployment's `runner_candidate_lists` (`runtime.sqlite` generation 28, `runner_candidate_lists.v1`, read and validated by `runtime::read::candidate_list_rows` — the reader `ui.lists.v1` uses) by venue symbol, each once, in candidate order ([`super::runtime::list_parts`]) | `READY`, or `NOT_READY` while a deployment's `runtime.sqlite` is not read (an older generation has no such table) / no `--runtime-state` — never an empty list for an unread one |
+//! | `CANDIDATE` · `WATCH` | the runner's own lists — none kept since `runtime.sqlite` generation 29 (`runner_candidate_lists` dropped, FIX-1025 B7) | `NOT_READY` with that cause ([`super::runtime::LISTS_RETIRED`]) — never an empty list for one the runner does not keep |
 //! | `INTEREST` | the owner's interest list — the desk ledger's active symbols (`data/state/desk_interest.sqlite`, [`super::interest_list::read`], C10), read through [`interest_members`] | `READY` (no ledger file = nothing added = an empty list), `NOT_READY` when the ledger does not read |
 //!
 //! The KR rows the calendar carries are the held symbols, then the runner's open candidates
@@ -42,7 +42,7 @@ use super::briefing::{self, View};
 use super::envelope::{Effort, MAX_BODY_BYTES, Published, SourceFile, canonical_json};
 use super::interest_list::Ledger;
 use super::models::ModelOutput;
-use super::runtime::{RuntimeRead, interest_parts, list_parts};
+use super::runtime::{LISTS_RETIRED, RuntimeRead, interest_parts};
 use crate::legacy_import::{SourceId, SourceStatus};
 
 /// The list codes a request may name, in the filter bar's order.
@@ -76,7 +76,7 @@ pub struct Members {
     /// The runner's open candidates by market (the KR rows' existing rule only — not a list).
     open: BTreeMap<&'static str, Vec<String>>,
     /// `WATCH` by market (the runner's watch list), or why the lists are not known whole
-    /// (`lists_blank`).
+    /// (`lists_blank`) — since runtime generation 29 always the latter ([`LISTS_RETIRED`]).
     watch: BTreeMap<&'static str, Vec<String>>,
     /// `CANDIDATE` by market (today's candidate list).
     candidate: BTreeMap<&'static str, Vec<String>>,
@@ -93,15 +93,10 @@ impl Members {
     ) -> Members {
         let mut held = BTreeMap::new();
         let mut open = BTreeMap::new();
-        let mut watch = BTreeMap::new();
-        let mut candidate = BTreeMap::new();
         for market in ["KR", "US"] {
             let (h, o) = interest_parts(read, market);
             held.insert(market, h);
             open.insert(market, o);
-            let (w, c) = list_parts(read, market);
-            watch.insert(market, w);
-            candidate.insert(market, c);
         }
         let unread: Vec<String> = read
             .deployments
@@ -128,26 +123,13 @@ impl Members {
         } else {
             None
         };
-        let lists_blank = if !read.config.configured() {
-            Some(
-                "러너 상태 폴더(--runtime-state) 미지정 — 워치 · 후보 목록을 읽을 곳이 없음"
-                    .to_string(),
-            )
-        } else if !unread.is_empty() {
-            Some(format!(
-                "러너 워치 · 후보 목록을 다 읽지 못함(빈 목록으로 보지 않음) — {}",
-                unread.join("; ")
-            ))
-        } else {
-            None
-        };
         Members {
             held,
             held_blank,
             open,
-            watch,
-            candidate,
-            lists_blank,
+            watch: BTreeMap::new(),
+            candidate: BTreeMap::new(),
+            lists_blank: Some(LISTS_RETIRED.to_string()),
             interest,
         }
     }
@@ -262,16 +244,8 @@ impl Members {
         });
         vec![
             held,
-            list(
-                "CANDIDATE",
-                &self.candidate,
-                "러너 오늘 후보 목록 — 모든 배포의 runner_candidate_lists(CANDIDATE)",
-            ),
-            list(
-                "WATCH",
-                &self.watch,
-                "러너 워치 목록 — 모든 배포의 runner_candidate_lists(WATCH)",
-            ),
+            list("CANDIDATE", &self.candidate, "러너 오늘 후보 목록"),
+            list("WATCH", &self.watch, "러너 워치 목록"),
             interest,
         ]
     }

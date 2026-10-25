@@ -561,6 +561,12 @@ pub fn open_gap_forecast(read: &JsonRead) -> Value {
                 "weight",
                 "feature_value",
                 "normalization",
+                // The walk-forward job's provenance (`open_gap_forecast.py`): where the value came
+                // from, when it was recorded, and which leader sessions it spans.
+                "source",
+                "as_of",
+                "sessions",
+                "note",
             ]
             .iter()
             .filter_map(|key| {
@@ -606,8 +612,44 @@ pub fn open_gap_forecast(read: &JsonRead) -> Value {
         "walk_forward_mae": float_value(finite(raw.get("walk_forward_mae"))),
         "direction_hit_rate": float_value(finite(raw.get("direction_hit_rate"))),
         "model_version": str_only(raw.get("model_version")),
+        "target_session": str_only(raw.get("target_session")),
+        "cutoff_at": str_only(raw.get("cutoff_at")),
+        "interval_level": float_value(finite(raw.get("interval_level"))),
+        "validation_summary": str_only(raw.get("validation_summary")),
+        "model": gap_model(raw.get("model")),
         "authority": "OBSERVE_ONLY",
     })
+}
+
+/// The `model` block of `open_gap_forecast.v1` (`scripts/ops/data_jobs/open_gap_forecast.py`): the
+/// spec, its fit and the walk-forward validation as the job measured them — copied key by key
+/// (no recomputation); `null` when the snapshot carries none.
+fn gap_model(value: Option<&Value>) -> Value {
+    const KEYS: [&str; 15] = [
+        "family",
+        "round",
+        "spec",
+        "features",
+        "estimator",
+        "intercept",
+        "coefficients",
+        "band",
+        "n_train",
+        "train_first",
+        "train_last",
+        "walk_forward_window",
+        "validation",
+        "other_specs",
+        "specs",
+    ];
+    let Some(model) = value.and_then(Value::as_object) else {
+        return Value::Null;
+    };
+    Value::Object(
+        KEYS.iter()
+            .filter_map(|key| model.get(*key).map(|v| ((*key).to_string(), v.clone())))
+            .collect(),
+    )
 }
 
 fn http_url(value: Option<&Value>) -> Value {
@@ -1218,5 +1260,49 @@ mod tests {
                 .contains("캐시 없음")
         );
         assert_eq!(missing["status"], "EMPTY");
+    }
+
+    /// The walk-forward job's snapshot (`open_gap_forecast.py`) reaches the section as written:
+    /// the target session, the band level, the validation line, the model block and each input's
+    /// provenance — and the authority stays `OBSERVE_ONLY` whatever the file says.
+    #[test]
+    fn the_walk_forward_snapshot_keeps_its_validation_and_provenance() {
+        let section = open_gap_forecast(&JsonRead::Loaded(json!({
+            "schema": "open_gap_forecast.v1", "status": "OBSERVED", "as_of": "2026-10-25T02:30:39Z",
+            "authority": "TRADE", "target_session": "2026-10-26", "cutoff_at": "2026-10-25T23:00:00Z",
+            "forecast_pct": 0.277456, "interval_low": -1.470565, "interval_high": 1.997031,
+            "interval_level": 0.8, "prob_gap_up": 0.6,
+            "inputs_used": {"spy_pre": {
+                "feature_value": -0.533385, "return_pct": -0.533385, "weight": 0.774251,
+                "source": "SPY 시가 갭(직전 종가→시가, 미장 일봉)", "as_of": "2026-10-24T11:39:43Z",
+                "sessions": ["2026-10-23"], "bars": [{"instrument": "SPY"}], "quality": "OK",
+            }},
+            "n_train": 2529, "walk_forward_mae": 1.188771, "direction_hit_rate": 0.807692,
+            "model_version": "open-gap-wf.v1:C2",
+            "validation_summary": "2차 명세 C2 · 검증 250세션",
+            "model": {"spec": "C2", "round": 2, "n_train": 2529, "secret_extra": 1,
+                      "walk_forward_window": {"first": "2025-10-10", "last": "2026-10-23", "n": 250},
+                      "validation": {"mae": 1.188771, "mae_naive_zero": 1.573745, "passed": true}},
+        })));
+        assert_eq!(section["authority"], "OBSERVE_ONLY");
+        assert_eq!(section["status"], "OBSERVED");
+        assert_eq!(section["target_session"], "2026-10-26");
+        assert_eq!(section["cutoff_at"], "2026-10-25T23:00:00Z");
+        assert_eq!(section["interval_level"], 0.8);
+        assert_eq!(section["validation_summary"], "2차 명세 C2 · 검증 250세션");
+        assert_eq!(section["model"]["walk_forward_window"]["n"], 250);
+        assert_eq!(section["model"]["validation"]["mae_naive_zero"], 1.573745);
+        assert!(section["model"].get("secret_extra").is_none());
+        let spy = &section["inputs_used"]["spy_pre"];
+        assert_eq!(spy["sessions"], json!(["2026-10-23"]));
+        assert_eq!(spy["as_of"], "2026-10-24T11:39:43Z");
+        assert!(spy["source"].as_str().unwrap().starts_with("SPY"));
+        assert!(spy.get("bars").is_none());
+        // A snapshot of the old shape carries no model block: null, not an empty object.
+        let old = open_gap_forecast(&JsonRead::Loaded(json!({
+            "schema": "open_gap_forecast.v1", "status": "UNAVAILABLE_NO_APPROVED_MODEL",
+        })));
+        assert_eq!(old["model"], Value::Null);
+        assert_eq!(old["validation_summary"], Value::Null);
     }
 }

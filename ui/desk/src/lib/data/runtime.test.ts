@@ -12,7 +12,6 @@ import { RUNTIME_TOPICS, topicForWs } from './protocol';
 import {
   CANDIDATE_STATES,
   ENTRY_STATES,
-  NO_TRADE_REASONS,
   TERMINAL_REASONS,
   parseRuntimeAccount,
   parseRuntimeAuto,
@@ -63,7 +62,9 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
       expect(d.account?.currency).toBe(currency);
       expect(d.lanes?.open.map((l) => l.state)).toEqual(['DISCOVERED', 'OBSERVING', ...ENTRY_STATES.map(() => 'SCENARIO_READY')]);
       expect(d.lanes?.closed.map((l) => l.terminal_reason)).toEqual([...TERMINAL_REASONS]);
-      expect(d.no_trade?.counts.map((c) => c.reason)).toEqual([...NO_TRADE_REASONS]);
+      // 러너 기록 세대 29부터 미진입 기록 · 결정 테이프를 저장하지 않는다 — 모델에 그 칸이 없다.
+      expect('no_trade' in d).toBe(false);
+      expect('tape' in d).toBe(false);
       expect(d.waiting?.length).toBe(1);
       expect(d.positions?.length).toBe(1);
       expect(d.defects).toEqual([]);
@@ -237,13 +238,8 @@ describe('화면 계산 — 표기와 배치만', () => {
     expect(s.filter((x) => x.terminal)).toHaveLength(TERMINAL_REASONS.length);
   });
 
-  it('미진입 = 후보별 마지막 판정 · 날짜별 사유 수, 깔때기 = 서버 단계·기준 그대로(2026-09-29)', () => {
+  it('깔때기 = 서버 단계·기준 그대로(2026-09-29)', () => {
     const d = parseRuntimeAuto(raw('runtimeAutoKr')).data;
-    const nt = d.no_trade;
-    if (!nt) throw new Error('no_trade');
-    expect(nt.by_candidate.map((r) => [r.symbol, r.reasons, r.verdicts, r.open, r.state])).toEqual([['005930', ['ENTRY_NOT_TRIGGERED'], 1, true, 'SCENARIO_READY']]);
-    expect(nt.by_date[0].reasons.filter((r) => r.count > 0)).toEqual([{ reason: 'ENTRY_NOT_TRIGGERED', count: 1 }]);
-    expect(nt.window_days).toBe(32);
     expect(d.funnel?.stages.map((s) => [s.stage, s.basis])).toEqual([
       ['CANDIDATES', 'OPEN_NOW'],
       ['SCENARIO_READY', 'OPEN_NOW'],

@@ -8,7 +8,7 @@
         "current": {
           "age_sec": null,
           "as_of": null,
-          "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
           "price": null,
           "published_at": null,
           "quality": null,
@@ -24,7 +24,7 @@
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
-          "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
           "entry": null,
           "stop": null,
           "target": null
@@ -96,7 +96,7 @@
     "current": {
       "age_sec": null,
       "as_of": null,
-      "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+      "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
       "price": null,
       "published_at": null,
       "quality": null,
@@ -113,37 +113,6 @@
     "market": "US",
     "name": null,
     "name_blank_reason": "종목명 사전에 NVDA 없음",
-    "no_trades": [
-      {
-        "blank_reason": "종목명 사전에 NVDA 없음",
-        "candidate_id": "NVDA:S04@1.0.0:base-1:DAYS:1",
-        "counterfactual": "POLICY_COUNTERFACTUAL",
-        "data_quality": "STALE",
-        "decided_at": "2023-11-14T19:13:20.000000Z",
-        "evidence_refs": [
-          "read_set:1699989200000000040"
-        ],
-        "instrument_id": "NVDA",
-        "missing_condition": "can_trigger",
-        "name": null,
-        "name_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "배포 설정 종목 지도 · 종목 사전",
-          "quality": "없음",
-          "text": "종목명 사전에 NVDA 없음"
-        },
-        "outcome": null,
-        "outcome_blank_reason": {
-          "code": "NOT_READY",
-          "text": "결과 라벨 전 — 관찰 창이 끝나야 결과(R)가 붙음"
-        },
-        "reasons": [
-          "DATA_NOT_READY"
-        ],
-        "symbol": "NVDA"
-      }
-    ],
-    "no_trades_total_count": 1,
     "open": [
       {
         "blank_reason": "종목명 사전에 NVDA 없음",
@@ -152,7 +121,7 @@
         "current": {
           "age_sec": null,
           "as_of": null,
-          "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
           "price": null,
           "published_at": null,
           "quality": null,
@@ -168,7 +137,7 @@
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
-          "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+          "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
           "entry": null,
           "stop": null,
           "target": null
@@ -264,7 +233,7 @@
           "current": {
             "age_sec": null,
             "as_of": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
             "price": null,
             "published_at": null,
             "quality": null,
@@ -280,7 +249,7 @@
           "discovery_axis": "STRUCTURAL",
           "distance": {
             "basis": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
             "entry": null,
             "stop": null,
             "target": null
@@ -410,7 +379,7 @@
         "reasons": null,
         "reasons_blank_reason": {
           "code": "NOT_APPLICABLE",
-          "text": "후보 상태 행 — 미진입 사유는 미진입 기록(no_trades) 한 곳에만"
+          "text": "후보 상태 행 — 상태 전이에는 미진입 사유가 없음(러너는 세대 29부터 미진입 기록을 저장하지 않음)"
         },
         "state": "CLOSED",
         "strategy_id": "S04",
@@ -423,7 +392,7 @@
         "reasons": null,
         "reasons_blank_reason": {
           "code": "NOT_APPLICABLE",
-          "text": "후보 상태 행 — 미진입 사유는 미진입 기록(no_trades) 한 곳에만"
+          "text": "후보 상태 행 — 상태 전이에는 미진입 사유가 없음(러너는 세대 29부터 미진입 기록을 저장하지 않음)"
         },
         "state": "SCENARIO_READY",
         "strategy_id": "S04",
@@ -436,7 +405,7 @@
         "reasons": null,
         "reasons_blank_reason": {
           "code": "NOT_APPLICABLE",
-          "text": "후보 상태 행 — 미진입 사유는 미진입 기록(no_trades) 한 곳에만"
+          "text": "후보 상태 행 — 상태 전이에는 미진입 사유가 없음(러너는 세대 29부터 미진입 기록을 저장하지 않음)"
         },
         "state": "OBSERVING",
         "strategy_id": "S04",
@@ -449,7 +418,7 @@
         "reasons": null,
         "reasons_blank_reason": {
           "code": "NOT_APPLICABLE",
-          "text": "후보 상태 행 — 미진입 사유는 미진입 기록(no_trades) 한 곳에만"
+          "text": "후보 상태 행 — 상태 전이에는 미진입 사유가 없음(러너는 세대 29부터 미진입 기록을 저장하지 않음)"
         },
         "state": "DISCOVERED",
         "strategy_id": "S04",
@@ -462,7 +431,7 @@
         "reasons": null,
         "reasons_blank_reason": {
           "code": "NOT_APPLICABLE",
-          "text": "후보 상태 행 — 미진입 사유는 미진입 기록(no_trades) 한 곳에만"
+          "text": "후보 상태 행 — 상태 전이에는 미진입 사유가 없음(러너는 세대 29부터 미진입 기록을 저장하지 않음)"
         },
         "state": "DISCOVERED",
         "strategy_id": "S04",
@@ -473,7 +442,7 @@
     "tracked_blank_reason": null,
     "week52": {
       "basis": null,
-      "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
+      "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
       "complete": null,
       "from_date": null,
       "high": null,

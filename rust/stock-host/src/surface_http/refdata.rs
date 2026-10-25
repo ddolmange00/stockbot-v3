@@ -4,14 +4,15 @@
 //! | file | producer | read into |
 //! |---|---|---|
 //! | `data/state/symbol_dictionary.json` (`symbol_dictionary.v1`) | `symbol_dictionary.py` | the name dictionary every model joins ([`NameIndex`] — behind the two masters) |
-//! | `data/observe/investor_flow/KR_market.json` (`market_investor_flow.v1`) | `investor_flow.py --market KR --phase close` | `ui.sector_flow.v1.investor_market` |
+//! | `data/observe/investor_flow/KR_market.json` (`market_investor_flow.v1`) | `investor_flow.py --market KR --phase close` | `ui.sector_flow.v1.investor_market` (rows in the TR's units, [`MARKET_FLOW_VALUE_UNIT`] · [`MARKET_FLOW_QTY_UNIT`]) and the won sums of `flows.boards[]` ([`RefFiles::augment_sector_flow`]) |
 //! | `data/us/observe/finra_short_volume/US_<date>.json` (`finra_short_volume.v1`, latest name) | `investor_flow.py --market US` | `ui.sector_flow.v1.us_short_volume` |
 //! | canonical lake `investor_flows` (`data/lake/canonical/investor_flows/market=KR/period=<YYYY-MM>`, `investor_flows.v1`, DAT-29) | `scripts/ops/ingest_investor_flows.py` | `ui.instrument_overview.v1` overview · flow — the settled daily rows (per request, LIVE at the request instant) |
 //! | `data/observe/investor_flow/KR/<S>.json` (`investor_flow.v1`) | `investor_flow.py` | `ui.instrument_overview.v1` flow — the intraday estimate only |
 //! | analysis lake `analysis_scores` (`data/lake/analysis/analysis_scores/market=<M>/bucket=<NN>`, documents `company_analysis_scores.v1`) | `stock-analysis scores` (`score_formulas::batch`; the Python `analysis_scores.py` is retired) | `ui.instrument_overview.v1` overview (per request) — horizon scores, sleeves and the `metric_evaluations.v1` block (sector / own-history verdicts per metric) |
 //!
-//! Nothing here computes: every number is the producer's, carried with its
-//! unit words and as-of; an absent or refused file is `null` + why. The US has
+//! Nothing here computes but the board flows' 5- and 20-session sums of the
+//! producer's own rows (in won): every other number is the producer's, carried
+//! with its unit words and as-of; an absent or refused file is `null` + why. The US has
 //! no investor-type flow source at all (exchanges and FINRA publish none) —
 //! that is said, and the FINRA off-exchange short volume is carried as its
 //! own labelled axis, never as "flows".
@@ -46,8 +47,28 @@ const FINRA_SCHEMA: &str = "finra_short_volume.v1";
 const INVESTOR_SCHEMA: &str = "investor_flow.v1";
 const SCORES_SCHEMA: &str = "company_analysis_scores.v1";
 
-/// Board rows `ui.sector_flow.v1.investor_market` carries (the latest, oldest first).
+/// Board rows `ui.sector_flow.v1.investor_market` carries (the latest, oldest first) — also the
+/// longest board sum ([`CUM_WINDOWS`]).
 const MARKET_FLOW_ROWS: usize = 20;
+/// The KIS TR behind `market_investor_flow.v1` (each board's `source`).
+pub const MARKET_FLOW_TR: &str = "FHPTJ04040000";
+/// Unit of that TR's amounts (`*_net_value` ← `*_ntby_tr_pbmn`): million won.
+pub const MARKET_FLOW_VALUE_UNIT: &str = "KRW_MILLION";
+/// Unit of that TR's quantities (`*_net_qty` ← `*_ntby_qty`): thousand shares.
+pub const MARKET_FLOW_QTY_UNIT: &str = "THOUSAND_SHARES";
+/// Why those two units are known (screen text: the per-stock TR is `FHPTJ04160001`, the sum is
+/// over the canonical `investor_flows`) — the producer writes the same sentence as `unit_note`
+/// (`investor_flow.UNIT_NOTE`); files written before it said "unverified" and carried
+/// placeholder words (`SHARES`, `KIS_TR_PBMN`) for the same TR columns, so the TR decides.
+pub const MARKET_FLOW_UNIT_BASIS: &str = "금액 = 백만원 · 수량 = 천주 — KIS 종목별 투자자매매동향(일별) 명세의 '단위 : 백만원'·'단위 : 주'와, \
+    2026-10-15~22 KOSPI·KOSDAQ 투자자 13칸(156칸) 보드 합계를 같은 날 전 종목 합(정본 종목 수급)과 대조: \
+    금액 차 34백만원 이하(종목별 백만원 반올림) · 수량 = 종목 주식수 합 ÷ 1,000 과 모두 일치";
+/// Board sums `flows.boards[]` carries, in sessions (`<group>_cum<n>_krw`).
+const CUM_WINDOWS: [usize; 2] = [5, 20];
+/// Investor groups summed for `flows.boards[]`.
+const CUM_GROUPS: [&str; 2] = ["foreign", "institution"];
+/// Won per million won (the TR amount → `ui.sector_flow.v1` `KRW`).
+const KRW_PER_MILLION: f64 = 1_000_000.0;
 /// Daily rows the flow tab carries (the latest, oldest first).
 const DAILY_ROWS: usize = 30;
 /// Sessions `investor_daily.stats` reads (the newest the dataset covers) — longer than the rows
@@ -222,12 +243,20 @@ fn schema_object<'a>(doc: &'a Value, schema: &str) -> Result<&'a Map<String, Val
 pub fn parse_market_flow(bytes: &[u8]) -> Result<Value, String> {
     let doc: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let doc = schema_object(&doc, MARKET_FLOW_SCHEMA)?;
-    let boards: Vec<Value> = doc
+    let raw_boards: Vec<&Map<String, Value>> = doc
         .get("boards")
         .and_then(Value::as_array)
         .ok_or("boards 가 배열이 아님")?
         .iter()
         .filter_map(Value::as_object)
+        .collect();
+    let from_tr = raw_boards
+        .iter()
+        .all(|board| board.get("source").and_then(Value::as_str) == Some(MARKET_FLOW_TR));
+    let value_unit = market_flow_unit(doc, "value_unit", MARKET_FLOW_VALUE_UNIT, from_tr);
+    let qty_unit = market_flow_unit(doc, "qty_unit", MARKET_FLOW_QTY_UNIT, from_tr);
+    let boards: Vec<Value> = raw_boards
+        .into_iter()
         .map(|board| {
             let (mut rows, total) = last_rows(board.get("rows"), MARKET_FLOW_ROWS);
             // SB-52: a group the KIS market row did not state stays null (never 0) and says so.
@@ -258,15 +287,195 @@ pub fn parse_market_flow(bytes: &[u8]) -> Result<Value, String> {
         "source": "KIS 시장별 투자자매매동향(일별, FHPTJ04040000)",
         "generated_at": time_of(doc.get("generated_at_utc")),
         "through_session": text(doc.get("through_session")),
-        "qty_unit": text(doc.get("qty_unit")),
-        "qty_unit_verified": doc.get("qty_unit_verified").and_then(Value::as_bool).unwrap_or(false),
-        "value_unit": text(doc.get("value_unit")),
-        "value_unit_verified": doc.get("value_unit_verified").and_then(Value::as_bool).unwrap_or(false),
-        "unit_note": text(doc.get("unit_note")),
+        "qty_unit": qty_unit.as_ref().map_or(Value::Null, |unit| json!(unit)),
+        "qty_unit_verified": qty_unit.is_ok(),
+        "value_unit": value_unit.as_ref().map_or(Value::Null, |unit| json!(unit)),
+        "value_unit_verified": value_unit.is_ok(),
+        "unit_note": if value_unit.is_ok() && qty_unit.is_ok() {
+            json!(MARKET_FLOW_UNIT_BASIS)
+        } else {
+            text(doc.get("unit_note"))
+        },
         "boards": boards,
     });
+    for (key, unit) in [("value_unit", &value_unit), ("qty_unit", &qty_unit)] {
+        if let Err(why) = unit {
+            block[format!("{key}_blank_reason")] = blank::unjudgeable(
+                why.clone(),
+                "market_investor_flow.v1 단위 칸",
+                "단위 대조 불가",
+            );
+        }
+    }
     blank::reason_nulls(&mut block, |_| market_flow_missing(""));
     Ok(block)
+}
+
+/// The unit of the `market_investor_flow.v1` column `key` (`value_unit` · `qty_unit`): the TR's
+/// `expected` unit when every board comes from [`MARKET_FLOW_TR`] and the producer, if it states a
+/// verified unit, states that one ([`MARKET_FLOW_UNIT_BASIS`]); else why not. An unverified word is
+/// a placeholder for the same column (files before 2026-10-25: `SHARES` · `KIS_TR_PBMN`).
+fn market_flow_unit(
+    doc: &Map<String, Value>,
+    key: &str,
+    expected: &'static str,
+    from_tr: bool,
+) -> Result<&'static str, String> {
+    let expected_ko = if expected == MARKET_FLOW_VALUE_UNIT {
+        "백만원"
+    } else {
+        "천주"
+    };
+    if !from_tr {
+        return Err(
+            "보드 원천이 KIS 시장별 투자자매매동향이 아님 — 그 단위 대조를 쓸 수 없어 단위를 정하지 않음"
+                .to_string(),
+        );
+    }
+    let verified = doc
+        .get(&format!("{key}_verified"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    match doc.get(key).and_then(Value::as_str) {
+        Some(stated) if verified && stated != expected => Err(format!(
+            "생산자가 검증했다는 단위({stated})가 대조된 단위({expected_ko})와 다름 — 단위를 정하지 않음"
+        )),
+        _ => Ok(expected),
+    }
+}
+
+/// The won sums one `flows.boards[]` row carries for `board` from the KR market totals
+/// (`investor_market`, [`parse_market_flow`] + `status`): `amount_session` (the last settled row)
+/// and `<group>_cum<n>_krw` over the last `n` rows ([`CUM_GROUPS`] × [`CUM_WINDOWS`]), with
+/// `unit: "KRW"`. A sum is `null` + why when the totals are absent, their amount unit is not
+/// known, the board has fewer than `n` rows, or a row in the window lacks the amount (never 0).
+fn board_amounts(market: &Value, board: &str) -> Map<String, Value> {
+    let source = "KIS 시장별 투자자매매동향(investor_flow.py --market KR)";
+    let blank_all = |why: Value| -> Map<String, Value> {
+        let mut out = Map::new();
+        out.insert("amount_session".into(), Value::Null);
+        for group in CUM_GROUPS {
+            for n in CUM_WINDOWS {
+                out.insert(format!("{group}_cum{n}_krw"), Value::Null);
+            }
+        }
+        out.insert("unit".into(), json!("KRW"));
+        out.insert("unit_verified".into(), Value::Bool(false));
+        out.insert("unit_basis".into(), Value::Null);
+        let mut value = Value::Object(out);
+        blank::reason_nulls(&mut value, |_| why.clone());
+        match value {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        }
+    };
+    if market.get("status").and_then(Value::as_str) != Some("OK") {
+        let why = text_of_reason(market.get("blank_reason"))
+            .unwrap_or_else(|| KR_MARKET_MISSING.to_string());
+        let status = market
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("상태 없음");
+        return blank_all(blank::unjudgeable(
+            format!("시장 투자자 순매수 금액 없음 — {why}"),
+            source,
+            status,
+        ));
+    }
+    if market.get("value_unit").and_then(Value::as_str) != Some(MARKET_FLOW_VALUE_UNIT) {
+        let why = text_of_reason(market.get("value_unit_blank_reason"))
+            .unwrap_or_else(|| "금액 단위 없음".to_string());
+        return blank_all(blank::unjudgeable(
+            format!("금액 단위를 정하지 못해 합을 싣지 않음 — {why}"),
+            source,
+            "단위 대조 불가",
+        ));
+    }
+    let Some(rows) = market
+        .get("boards")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|b| b.get("board").and_then(Value::as_str) == Some(board))
+        .and_then(|b| b.get("rows"))
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty())
+    else {
+        return blank_all(blank::unjudgeable(
+            format!("시장 투자자 수급 문서에 {board} 보드 행 없음"),
+            source,
+            "행 없음",
+        ));
+    };
+    let mut out = Map::new();
+    out.insert(
+        "amount_session".into(),
+        rows.last().map_or(Value::Null, |row| text(row.get("date"))),
+    );
+    for group in CUM_GROUPS {
+        let key = format!("{group}_net_value");
+        for n in CUM_WINDOWS {
+            let field = format!("{group}_cum{n}_krw");
+            if rows.len() < n {
+                out.insert(field.clone(), Value::Null);
+                out.insert(
+                    format!("{field}_blank_reason"),
+                    blank::not_ready(
+                        format!("{n}거래일 합에 정산 행 {}개뿐", rows.len()),
+                        Some(rows.len() as u64),
+                        Some(n as u64),
+                        "거래일",
+                    ),
+                );
+                continue;
+            }
+            let window = &rows[rows.len() - n..];
+            let missing = window.iter().find(|row| {
+                row.get(&key)
+                    .and_then(Value::as_f64)
+                    .is_none_or(|v| !v.is_finite())
+            });
+            match missing {
+                Some(row) => {
+                    let date = row
+                        .get("date")
+                        .and_then(Value::as_str)
+                        .unwrap_or("날짜 없음");
+                    out.insert(field.clone(), Value::Null);
+                    out.insert(
+                        format!("{field}_blank_reason"),
+                        blank::unjudgeable(
+                            format!(
+                                "{n}거래일 중 {date} 행에 이 투자자 금액 없음 — 0 으로 채우지 않음"
+                            ),
+                            source,
+                            "값 없음",
+                        ),
+                    );
+                }
+                None => {
+                    let millions: f64 = window
+                        .iter()
+                        .filter_map(|row| row.get(&key).and_then(Value::as_f64))
+                        .sum();
+                    out.insert(field, json!(millions * KRW_PER_MILLION));
+                }
+            }
+        }
+    }
+    out.insert("unit".into(), json!("KRW"));
+    out.insert("unit_verified".into(), Value::Bool(true));
+    out.insert("unit_basis".into(), json!(MARKET_FLOW_UNIT_BASIS));
+    out
+}
+
+/// A reason's sentence — a string, or a reason object's `text`.
+fn text_of_reason(reason: Option<&Value>) -> Option<String> {
+    match reason? {
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::Object(map) => map.get("text").and_then(Value::as_str).map(str::to_string),
+        _ => None,
+    }
 }
 
 /// `finra_short_volume.v1` → the `us_short_volume` block (per-symbol rows left out).
@@ -448,15 +657,28 @@ impl RefFiles {
     }
 
     /// Adds the KR market investor totals and the US FINRA short-volume axis
-    /// to `ui.sector_flow.v1`, and says why the US has no flows.
+    /// to `ui.sector_flow.v1`, says why the US has no flows, and gives each
+    /// `flows.boards[]` row its won sums from those totals ([`board_amounts`]).
     pub fn augment_sector_flow(&self, output: &mut ModelOutput) {
         let Some(data) = output.data.as_object_mut() else {
             return;
         };
-        data.insert(
-            "investor_market".into(),
-            Self::block(&self.kr_market, KR_MARKET_MISSING),
-        );
+        let market = Self::block(&self.kr_market, KR_MARKET_MISSING);
+        if let Some(boards) = data
+            .get_mut("flows")
+            .and_then(|flows| flows.get_mut("boards"))
+            .and_then(Value::as_array_mut)
+        {
+            for row in boards.iter_mut().filter_map(Value::as_object_mut) {
+                let name = row
+                    .get("board")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                row.extend(board_amounts(&market, &name));
+            }
+        }
+        data.insert("investor_market".into(), market);
         let mut finra = Self::block(&self.finra, FINRA_MISSING);
         if let Some(error) = &self.finra_dir_error {
             finra = json!({"status": "UNREADABLE", "blank_reason": error});
@@ -1411,5 +1633,40 @@ mod flow_stats_tests {
         // 21 of 41 values are <= 20 (1..=20 and the newest 20) -> 51.2%
         assert_eq!(s["pctile_n"], 41);
         assert_eq!(s["pctile"], 51.2);
+    }
+
+    #[test]
+    fn a_board_sum_with_a_missing_amount_in_its_window_is_null_never_zero() {
+        use super::{MARKET_FLOW_VALUE_UNIT, board_amounts};
+        use serde_json::{Value, json};
+        let row = |date: &str, foreign: Value| json!({"date": date, "foreign_net_value": foreign, "institution_net_value": 10.0});
+        let mut rows: Vec<Value> = (1..=19)
+            .map(|d| row(&format!("2026-09-{d:02}"), json!(1.0)))
+            .collect();
+        rows.push(row("2026-09-20", Value::Null));
+        rows.push(row("2026-09-21", json!(2.5)));
+        let market = json!({"status": "OK", "value_unit": MARKET_FLOW_VALUE_UNIT,
+            "boards": [{"board": "KOSPI", "rows": rows}]});
+        let out = board_amounts(&market, "KOSPI");
+        assert_eq!(out["amount_session"], "2026-09-21");
+        assert!(out["foreign_cum5_krw"].is_null());
+        assert_eq!(out["foreign_cum5_krw_blank_reason"]["code"], "UNJUDGEABLE");
+        assert!(
+            out["foreign_cum5_krw_blank_reason"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("2026-09-20 행에 이 투자자 금액 없음")
+        );
+        assert_eq!(out["institution_cum5_krw"], 50.0e6);
+        assert_eq!(out["institution_cum20_krw"], 200.0e6);
+        let other = board_amounts(&market, "KOSDAQ");
+        assert!(other["foreign_cum5_krw"].is_null());
+        assert_eq!(other["unit_verified"], false);
+        assert!(
+            other["foreign_cum5_krw_blank_reason"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("KOSDAQ 보드 행 없음")
+        );
     }
 }

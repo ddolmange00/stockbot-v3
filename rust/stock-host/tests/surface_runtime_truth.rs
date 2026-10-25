@@ -300,13 +300,12 @@ fn entry_partial_fill_protective_exit_and_restart_read_back_from_the_ledgers() {
     assert_eq!(risk["reference"]["heat_warning_bp"], 600);
     assert_eq!(risk["reference"]["heat_warning_use"], "DISPLAY_ONLY");
     assert_eq!(risk["by_position"][0]["frozen_1r"], "500");
-    // No runner valuation in the fixture (lead 46 2026-10-13): the ledger's
-    // figure at cost, said so.
+    // No runner valuation since generation 29: the ledger's figure at cost, said so.
     assert_eq!(risk["capital_base_basis"], "CASH_RESERVED_DEPLOYED_AT_COST");
-    assert_eq!(risk["capital_base_at_cost"], Value::Null);
+    assert!(risk.get("capital_base_at_cost").is_none());
     assert_eq!(
         risk["blank_reason"],
-        "러너가 평가액 기준 자본을 게시하지 않음 — 원장 원가 기준(현금+예약+투입)으로 표시"
+        "러너의 평가액 기준 자본은 러너 기록 세대 29부터 저장하지 않음 — 원장 원가 기준(현금+예약+투입)으로 표시"
     );
 
     // Today (KST 2023-11-15): the protective exit's realized P&L, net of the

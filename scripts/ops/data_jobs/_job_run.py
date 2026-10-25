@@ -65,6 +65,7 @@ LABELS: dict[str, str] = {
     "market_context": "시장 상황 자료",
     "mover_capture": "급등락 종목 기록",
     "open_data": "공개 자료 수집",
+    "open_gap_forecast": "시가 갭 예보",
     "open_gap_series": "시가 갭 기록",
     "options_chain": "옵션 체인 수집",
     "outlook_summaries": "전망 설명 쓰기(로컬 모델)",

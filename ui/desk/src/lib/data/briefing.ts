@@ -149,6 +149,75 @@ export interface GapForecast {
   inputs_used: string[] | null;
   /** 뺀 입력 — 이름과 사유 원문. 구획이 없으면 null. */
   excluded_inputs: [string, unknown][] | null;
+  /** 예보 대상 국장 세션(서버 값 — walk-forward 작업 `open_gap_forecast.py`). */
+  target_session: string | null;
+  /** 구간의 수준(0.8 = 80% 구간) — 서버 값 그대로. */
+  interval_level: number | null;
+  /** 검증 한 줄(세션 수 · MAE 대 무예측 0 · 방향 적중 · 구간 적중) — 서버가 쓴 문장 그대로, 화면은 계산하지 않는다. */
+  validation_summary: string | null;
+  /** 모델 블록 요약(명세 · 추정 · 학습 세션 수 · walk-forward 창) — 서버 값 그대로. 블록이 없으면 null. */
+  model: GapModel | null;
+  /** 쓴 입력의 행(값 · 계수 · 원천 · as-of · 미장 세션) — 서버 순서 그대로. 구획이 없으면 null. */
+  inputs: GapInput[] | null;
+}
+
+export interface GapModel {
+  round: number | null;
+  spec: string | null;
+  estimator: string | null;
+  band: string | null;
+  n_train: number | null;
+  window_first: string | null;
+  window_last: string | null;
+  window_n: number | null;
+}
+
+export interface GapInput {
+  name: string;
+  feature_value: number | null;
+  weight: number | null;
+  source: string | null;
+  /** 그 입력 일봉이 lake 에 기록된 시각(원문 문자열). */
+  as_of: string | null;
+  /** 입력이 걸친 미장 세션 날짜들(원문). */
+  sessions: string[];
+}
+
+function parseGapModel(value: unknown, path: string): GapModel | null {
+  return nullableObj(value, path, (m, mp) => {
+    const w = nullableObj(opt(m, 'walk_forward_window'), `${mp}.walk_forward_window`, (wo, wp) => ({
+      first: dateOrNull(opt(wo, 'first'), `${wp}.first`),
+      last: dateOrNull(opt(wo, 'last'), `${wp}.last`),
+      n: intOrNull(opt(wo, 'n'), `${wp}.n`),
+    }));
+    return {
+      round: intOrNull(opt(m, 'round'), `${mp}.round`),
+      spec: strOrNull(opt(m, 'spec'), `${mp}.spec`),
+      estimator: strOrNull(opt(m, 'estimator'), `${mp}.estimator`),
+      band: strOrNull(opt(m, 'band'), `${mp}.band`),
+      n_train: intOrNull(opt(m, 'n_train'), `${mp}.n_train`),
+      window_first: w?.first ?? null,
+      window_last: w?.last ?? null,
+      window_n: w?.n ?? null,
+    };
+  });
+}
+
+function parseGapInputs(value: unknown, path: string): GapInput[] | null {
+  if (value === null) return null;
+  return Object.entries(obj(value, path)).map(([name, row]) => {
+    const rp = `${path}.${name}`;
+    const r = obj(row, rp);
+    const sessions = opt(r, 'sessions');
+    return {
+      name,
+      feature_value: numOrNull(opt(r, 'feature_value') ?? opt(r, 'return_pct'), `${rp}.feature_value`),
+      weight: numOrNull(opt(r, 'weight'), `${rp}.weight`),
+      source: strOrNull(opt(r, 'source'), `${rp}.source`),
+      as_of: strOrNull(opt(r, 'as_of'), `${rp}.as_of`),
+      sessions: sessions === null ? [] : arr(sessions, `${rp}.sessions`).map((d, i) => str(d, `${rp}.sessions[${i}]`)),
+    };
+  });
 }
 
 export const REPORT_KINDS = ['PREMARKET', 'INTRADAY', 'POSTMARKET'] as const;
@@ -283,6 +352,11 @@ function parseBriefingData(value: unknown, path: string): BriefingData {
       authority: strOrNull(has(g, 'authority', gp), `${gp}.authority`),
       inputs_used: inputs === null ? null : Object.keys(obj(inputs, `${gp}.inputs_used`)),
       excluded_inputs: excluded === null ? null : Object.entries(obj(excluded, `${gp}.excluded_inputs`)),
+      target_session: dateOrNull(has(g, 'target_session', gp), `${gp}.target_session`),
+      interval_level: numOrNull(has(g, 'interval_level', gp), `${gp}.interval_level`),
+      validation_summary: strOrNull(has(g, 'validation_summary', gp), `${gp}.validation_summary`),
+      model: parseGapModel(has(g, 'model', gp), `${gp}.model`),
+      inputs: parseGapInputs(inputs, `${gp}.inputs_used`),
     },
     session_briefs: parseSessionBriefs(has(o, 'session_briefs', path), `${path}.session_briefs`),
     reports: {
@@ -460,21 +534,40 @@ export interface FlowBoard {
   state: string | null;
   flow_asof_session: string | null;
   source: string | null;
+  /** 외국인·기관 순매수 **수량** 20거래일 z(단위 없음) — 무엇인지는 `z_basis`(서버 문장). */
   foreign_net_z20: number | null;
   inst_net_z20: number | null;
-  /** 외국인 5·20일 누적 순매수 — 필드 이름과 달리 단위는 `unit` 이 정한다(§15 검수 반영). */
+  z_basis: string | null;
+  /** 외국인 5·20거래일 누적 순매수 수량 — 단위 = `qty_unit`(THOUSAND_SHARES = 천주). 표에는 없고 툴팁만. */
+  foreign_cum5_kshares: number | null;
+  foreign_cum20_kshares: number | null;
+  qty_unit: string | null;
+  qty_unit_verified: boolean | null;
+  /** 금액 합의 마지막 정산 세션(국장 시장 합계 investor_flow) — z 의 `flow_asof_session` 과 다를 수 있다. */
+  amount_session: string | null;
+  /** 외국인·기관 5·20거래일 순매수 금액 합 — 단위 = `unit`(KRW = 원) · 화면은 이 값으로만 표기한다(view.ts flowCum). */
   foreign_cum5_krw: number | null;
   foreign_cum20_krw: number | null;
-  /** 누적 값의 단위(SHARES = 주 · KRW = 원 · null = 서버도 모름 — 사유는 `blank_reason`) — 화면은 이 값으로만 표기한다(view.ts flowCum). */
+  institution_cum5_krw: number | null;
+  institution_cum20_krw: number | null;
   unit: string | null;
-  /** 단위 근거 원문(예: 생산자 문서). */
+  /** 단위 근거 원문(KIS 명세 · 전 종목 합 대조). */
   unit_basis: string | null;
-  /** 단위 규모(1주 / 1천주 등)를 원 명세와 대조했는지 — true 가 아니면 화면은 접미사 없이 숫자 + "단위 미확인"(§15 flows). */
+  /** 금액 단위를 대조했는지 — true 가 아니면 화면은 "억" 없이 숫자 + "단위 미확인"(§15 flows). */
   unit_verified: boolean | null;
-  /** 검증하지 못한 사유 원문. */
-  unit_verified_reason: string | null;
-  /** 보드 행 사유 원문(단위 미상 사유 등). */
+  /** 칸별 공백 사유(서버 `<칸>_blank_reason` 원문) — 값이 null 인 칸의 툴팁. */
+  cell_reasons: Record<string, string>;
+  /** 보드 행 사유 원문(수량 단위 미상 등). */
   blank_reason: string | null;
+}
+
+/** 보드 행에서 서버가 칸마다 단 공백 사유(`<칸>_blank_reason`, 행 사유 `blank_reason` 제외). */
+function cellReasons(b: Readonly<Record<string, unknown>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(b)) {
+    if (k !== 'blank_reason' && k.endsWith('_blank_reason') && typeof v === 'string') out[k.slice(0, -'_blank_reason'.length)] = v;
+  }
+  return out;
 }
 
 export interface SectorFlowData {
@@ -578,12 +671,20 @@ function parseSectorFlowData(value: unknown, path: string): SectorFlowData {
                   source: strOrNull(has(b, 'source', p), `${p}.source`),
                   foreign_net_z20: numOrNull(has(b, 'foreign_net_z20', p), `${p}.foreign_net_z20`),
                   inst_net_z20: numOrNull(has(b, 'inst_net_z20', p), `${p}.inst_net_z20`),
+                  z_basis: strOrNull(has(b, 'z_basis', p), `${p}.z_basis`),
+                  foreign_cum5_kshares: numOrNull(has(b, 'foreign_cum5_kshares', p), `${p}.foreign_cum5_kshares`),
+                  foreign_cum20_kshares: numOrNull(has(b, 'foreign_cum20_kshares', p), `${p}.foreign_cum20_kshares`),
+                  qty_unit: strOrNull(has(b, 'qty_unit', p), `${p}.qty_unit`),
+                  qty_unit_verified: boolOrNull(has(b, 'qty_unit_verified', p), `${p}.qty_unit_verified`),
+                  amount_session: dateOrNull(has(b, 'amount_session', p), `${p}.amount_session`),
                   foreign_cum5_krw: numOrNull(has(b, 'foreign_cum5_krw', p), `${p}.foreign_cum5_krw`),
                   foreign_cum20_krw: numOrNull(has(b, 'foreign_cum20_krw', p), `${p}.foreign_cum20_krw`),
+                  institution_cum5_krw: numOrNull(has(b, 'institution_cum5_krw', p), `${p}.institution_cum5_krw`),
+                  institution_cum20_krw: numOrNull(has(b, 'institution_cum20_krw', p), `${p}.institution_cum20_krw`),
                   unit: strOrNull(has(b, 'unit', p), `${p}.unit`),
                   unit_basis: strOrNull(has(b, 'unit_basis', p), `${p}.unit_basis`),
                   unit_verified: boolOrNull(has(b, 'unit_verified', p), `${p}.unit_verified`),
-                  unit_verified_reason: strOrNull(has(b, 'unit_verified_reason', p), `${p}.unit_verified_reason`),
+                  cell_reasons: cellReasons(b),
                   blank_reason: blankReasonOptional(b, p),
                 };
               },

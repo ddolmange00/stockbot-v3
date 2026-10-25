@@ -56,11 +56,9 @@ import {
   decimal,
   decimalOrNull,
   parseCandidateRow,
-  parseNoTradeRow,
   parsePositionRow,
   type CandidateRow,
   type Gap,
-  type NoTradeRow,
   type PositionRow,
   type RuntimeMarket,
 } from './runtime';
@@ -1787,8 +1785,6 @@ export interface BotData {
   open: CandidateRow[];
   closed: CandidateRow[];
   closed_total_count: number;
-  no_trades: NoTradeRow[];
-  no_trades_total_count: number;
   positions: PositionRow[];
   closed_positions: number;
   /** 봇 판단 표(G13, judge_view) — 옛 서버면 null(사유 = judge_blank_reason). */
@@ -1850,8 +1846,6 @@ function parseBotData(o: Obj, path: string, defects: RowDefect[]): BotData {
     open: lenientList(has(o, 'open', path), `${path}.open`, parseCandidateRow, defects, looseId('candidate_id')),
     closed: lenientList(has(o, 'closed', path), `${path}.closed`, parseCandidateRow, defects, looseId('candidate_id')),
     closed_total_count: num(has(o, 'closed_total_count', path), `${path}.closed_total_count`),
-    no_trades: lenientList(has(o, 'no_trades', path), `${path}.no_trades`, parseNoTradeRow, defects, looseId('candidate_id')),
-    no_trades_total_count: num(has(o, 'no_trades_total_count', path), `${path}.no_trades_total_count`),
     positions: lenientList(has(o, 'positions', path), `${path}.positions`, parsePositionRow, defects, looseId('position_id')),
     closed_positions: num(has(o, 'closed_positions', path), `${path}.closed_positions`),
     judge: (() => {
@@ -1904,7 +1898,6 @@ export interface QuickData {
     scenario_cards_total_count: number;
     scenario_blank_reason: string | null;
     positions: PositionRow[];
-    latest_no_trade: NoTradeRow | null;
   };
   lead_disclosure: EventRow | null;
   recent_events: { id: string; type: string; title: string | null; at: string | null; date: string | null }[];
@@ -1984,7 +1977,6 @@ export function parseQuick(raw: unknown): QuickEnvelope {
     const b = obj(has(o, 'bot', path), `${path}.bot`);
     const bp = `${path}.bot`;
     const lead = has(o, 'lead_disclosure', path);
-    const latest = has(b, 'latest_no_trade', bp);
     const card = has(b, 'card', bp);
     return {
       market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
@@ -2020,7 +2012,6 @@ export function parseQuick(raw: unknown): QuickEnvelope {
         scenario_cards_total_count: num(has(b, 'scenario_cards_total_count', bp), `${bp}.scenario_cards_total_count`),
         scenario_blank_reason: strOrNull(has(b, 'scenario_blank_reason', bp), `${bp}.scenario_blank_reason`),
         positions: lenientList(has(b, 'positions', bp), `${bp}.positions`, parsePositionRow, defects, looseId('position_id')),
-        latest_no_trade: latest === null ? null : parseNoTradeRow(latest, `${bp}.latest_no_trade`),
       },
       lead_disclosure: lead === null ? null : parseEventRow(lead, `${path}.lead_disclosure`, defects),
       recent_events: list(has(o, 'recent_events', path), `${path}.recent_events`, (v, p) => {

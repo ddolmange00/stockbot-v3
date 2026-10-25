@@ -426,22 +426,23 @@ reads went, 2026-10-18).
 `ui.sector_flow.v1`: KR sector RS, US sectors live and daily kept apart, board
 flows (`as_of_session`), sector flows, the producer's price/flow analysis;
 `us_flows: null` with `us_flows_blank_reason`; every sector, board and
-analysis row carries `market`. Each board also carries the unit of its
-cumulative flows, which the producer names `foreign_cum5_krw` /
-`foreign_cum20_krw` although, for its KIS investor-flow source, they are not
-won: `kis_market_investor_flow.py` (module notes, lines 24–31) says the TR
-`FHPTJ04040000` returns net-bought share counts and that these two metrics
-hold share counts ("라벨과 단위 불일치"). So when `flows.source_contract` (the
-export's `market_context.data_sources.investor_flow`) is
-`kis_market_investor(FHPTJ04040000)` — the string `build_market_context`
-writes for that source — a board has `unit: "SHARES"` and
-`unit_basis: "PRODUCER_DOC kis_market_investor_flow.py"`; with any other or no
-source contract it has `unit: null` and "필드명은 krw 이나 단위 미상 — …". No
-unit is verified: every board has `unit_verified: false` and
-`unit_verified_reason` — for `SHARES` "생산자 문서상 주식수 — KIS 원 명세
-(FHPTJ04040000) 미대조, 1주 또는 1천주" (the scale rests on the producer's note
-alone; a market-wide five-day sum of −61,529 is small for single shares),
-otherwise the unknown-unit reason. The names and values stay the producer's. `ui.calendar.v1`: US and KR
+analysis row carries `market`. A board's two z-scores and its
+`foreign_cum{5,20}_kshares` come from the export's market context: KIS
+`FHPTJ04040000` net-bought **quantities** in thousand shares (the producer
+names the sums `foreign_cum{5,20}_krw`; the surface renames them). For
+`flows.source_contract` `kis_market_investor(FHPTJ04040000)` a board has
+`qty_unit: "THOUSAND_SHARES"`, `qty_unit_verified: true` and `z_basis` (what
+the z-score is, in words); with any other or no source contract they are
+`null` and why. The board's won amounts come from the KR market totals
+(`investor_flow.py`, `market_investor_flow.v1`, the TR's `*_ntby_tr_pbmn` in
+million won): `refdata::RefFiles::augment_sector_flow` adds `amount_session`,
+`foreign_cum{5,20}_krw` and `institution_cum{5,20}_krw` (the last 5 / 20
+settled rows × 1,000,000) with `unit: "KRW"`, `unit_verified: true` and
+`unit_basis`; absent totals, a short history or a row without the amount
+leave a sum `null` with why (never 0). The units (million won, thousand
+shares) are the TR's, verified 2026-10-25 against the per-stock TR's spec and
+the sum over every stock (`refdata::MARKET_FLOW_UNIT_BASIS`); a producer file
+that states another verified unit gets no unit. `ui.calendar.v1`: US and KR
 releases, both markets' earnings (`{KR|US}:EARN:{symbol}:{date}`), the foreign
 schedule; `date` is the KST date of `at` (the producer's date when there is no
 time); ordered by date, then time; `today_kst`. `ui.event_radar.v1`:

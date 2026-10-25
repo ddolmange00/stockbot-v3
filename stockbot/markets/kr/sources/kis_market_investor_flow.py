@@ -21,13 +21,13 @@ params(코스피)::
     orgn_ntby_qty   기관 순매수
     prsn_ntby_qty   개인 순매수 (미사용)
 
-⚠️ **단위 = 순매수 수량(주식수)**. 구 폴백 소스 pykrx ``get_market_trading_value_by_date`` 는 순매수
+⚠️ **단위 = 순매수 수량(천주** — 2026-10-25 전 종목 주식수 합 ÷ 1,000 과 일치, ``investor_flow.UNIT_NOTE``). 구 폴백 소스 pykrx ``get_market_trading_value_by_date`` 는 순매수
 **거래대금(원)** 이라 단위가 달랐다(RD-8.9 에서 폴백 삭제 — 이제 board 시계열은 항상 이 단위다).
 소비자 계약(``compute_kr_flow_state``·market_regime.py)은
 외국인 순매수의 **20일 z-score**(현재값 포함 window)로만 state(foreign_accum/distrib/neutral)를
 가르므로 **절대 임계가 없고 시리즈 내 상대크기만** 쓴다 — 한 board 의 시계열을 **한 소스에서만**
 채우면 단위가 달라도 state 는 불변이다. 단, raw 보조 metric ``foreign_cum{5,20}_krw`` 는 원이 아니라
-주식수를 담는다(라벨과 단위 불일치 — trade-inert provenance 축이라 랭킹·게이트 무영향, 잔여 라벨
+천주 단위 주식수를 담는다(라벨과 단위 불일치 — trade-inert provenance 축이라 랭킹·게이트 무영향, 잔여 라벨
 결함으로 보고). **한 시계열에 두 소스를 섞으면** 스케일 점프로 z-score 가 오염된다 — 새 소스를
 추가하려면 board 단위 전환 계약을 다시 세워야 한다.
 
@@ -58,7 +58,7 @@ _BOARD_PARAMS: dict[str, tuple[str, str, str]] = {
 _MARKET_DIV = "U"  # 지수/시장 구분
 
 _KEY_DATE = "stck_bsop_date"
-# 순매수 **수량**(주식수 · 부호 有) — 모듈 docstring 참조(구 pykrx 폴백은 거래대금·원이었다).
+# 순매수 **수량**(천주 · 부호 有) — 모듈 docstring 참조(구 pykrx 폴백은 거래대금·원이었다).
 _KEY_FOREIGN_NET = "frgn_ntby_qty"
 _KEY_INST_NET = "orgn_ntby_qty"
 

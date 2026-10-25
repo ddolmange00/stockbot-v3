@@ -78,7 +78,9 @@ def test_an_unsettled_session_never_reaches_the_flow_files(tmp_path: Path) -> No
     assert not (tmp_path / "observe" / "investor_flow" / "KR" / "005930.json").exists()
     market = json.loads((tmp_path / "observe" / "investor_flow" / "KR_market.json").read_text(encoding="utf-8"))
     assert all(r["date"] <= "2026-09-02" for b in market["boards"] for r in b["rows"])
-    assert market["qty_unit_verified"] is False  # 시장 TR 단위는 실측 전
+    # 시장 TR 단위 — 금액 백만원 · 수량 천주(전 종목 합 대조, investor_flow.UNIT_NOTE).
+    assert (market["value_unit"], market["value_unit_verified"]) == ("KRW_MILLION", True)
+    assert (market["qty_unit"], market["qty_unit_verified"]) == ("THOUSAND_SHARES", True)
 
 
 def test_the_intraday_estimate_is_taken_only_inside_the_session(tmp_path: Path) -> None:

@@ -98,8 +98,13 @@ pub fn read(
     let now = rfc3339_micros(now_ns.div_euclid(1_000));
     match (ask.side, ask.lane) {
         (Side::Buy, lane) => {
-            let (cell, why, _) =
-                super::broker_cash(store, lane, ask.account, ask.currency(), now_ns);
+            let (cell, why, _) = super::broker_cash(
+                store.runtime_config(),
+                lane,
+                ask.account,
+                ask.currency(),
+                now_ns,
+            );
             execd_cash(&cell, &why, ask.currency())
         }
         (Side::Sell, lane) => {

@@ -78,7 +78,7 @@
     },
     "broker_book_blank_reason": null,
     "combined": {
-      "blank_reason": "USD/KRW 없음 — 시장 띠에 USD/KRW 항목이 없음",
+      "blank_reason": "국장 평가 NAV 없음 — 러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면); 미장 평가 NAV 없음 — 러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면); USD/KRW 없음 — 시장 띠에 USD/KRW 항목이 없음",
       "currency": "KRW",
       "fx": {
         "as_of": null,
@@ -89,11 +89,11 @@
         "status": "MISSING",
         "use": "DISPLAY_ONLY"
       },
-      "kr_nav": "10000550",
+      "kr_nav": null,
       "note": "표시용 환산 — 국장·미장 자본은 독립이고 환율은 어떤 사이징에도 쓰지 않음",
       "status": "MISSING",
       "total": null,
-      "us_nav": "15000.00",
+      "us_nav": null,
       "us_nav_krw": null,
       "use": "DISPLAY_ONLY"
     },
@@ -137,7 +137,7 @@
     "row_defects": [],
     "runtime_source": {
       "as_of": "2023-11-14T22:13:20.000000Z",
-      "as_of_basis": "RUNNER_JOURNAL",
+      "as_of_basis": "RUNNER_TICK",
       "as_of_blank_reason": null,
       "blank_reason": null,
       "deployments": [
@@ -154,8 +154,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 28,
-            "generation": 28,
+            "expected_generation": 29,
+            "generation": 29,
             "status": "OK"
           },
           "state_dir": "<state>"
@@ -165,21 +165,21 @@
       "status": "READY"
     },
     "valuation": {
-      "blank_reason": null,
-      "book_at_cost": "15000.00",
-      "close_fees": "0.00",
-      "lots": 0,
-      "lots_marked": 0,
-      "lots_stale_mark": 0,
-      "lots_without_mark": 0,
-      "market_value": "0.00",
-      "nav_after_close_fees": "15000.00",
-      "nav_mark": "15000.00",
-      "published_at": "2023-11-14T22:13:20.000000Z",
-      "status": "LIVE",
-      "unrealized_gross": "0.00",
-      "unrealized_net": "0.00",
-      "unrealized_net_bp_of_book": 0
+      "blank_reason": "러너 표시 평가(현재가 · 거리 · 평가 손익 · 52주 범위)는 러너 기록 세대 29부터 저장하지 않음(정민님 10-25 사후 불필요 기록 정리) — 계좌 평가는 증권사 잔고 조회 값(계좌 화면)",
+      "book_at_cost": null,
+      "close_fees": null,
+      "lots": null,
+      "lots_marked": null,
+      "lots_stale_mark": null,
+      "lots_without_mark": null,
+      "market_value": null,
+      "nav_after_close_fees": null,
+      "nav_mark": null,
+      "published_at": null,
+      "status": "MISSING",
+      "unrealized_gross": null,
+      "unrealized_net": null,
+      "unrealized_net_bp_of_book": null
     }
   },
   "files": [

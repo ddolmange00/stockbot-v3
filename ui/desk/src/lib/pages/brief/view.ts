@@ -4,7 +4,7 @@
  */
 import { errorText, NO_REASON, reasonText } from '../../blank';
 import { say } from '../../glossary';
-import type { CalendarRow, EventRow, Row, SectionState } from '../../data/briefing';
+import type { CalendarRow, EventRow, FlowBoard, Row, SectionState } from '../../data/briefing';
 import type { Scalar } from '../../data/guard';
 import { cellEntries, cellReason } from '../../data/reason';
 import { ago, kstStamp } from '../../format';
@@ -281,16 +281,21 @@ export function entriesText(o: Readonly<Record<string, unknown>>, max = 120): st
     .join(' · ');
 }
 
-const krwFmt = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
 const intFmt = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
-const oneFmt = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const signOf = (v: number) => (v > 0 ? '+' : v < 0 ? '−' : '');
 
-/** 원 단위 금액 → "+1,234.5억"(억 단위 표시만, 값은 그대로). */
+const twoFmt = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 });
+
+/**
+ * 원 단위 금액 → 억·조 표기(자리만 옮김, 값은 그대로): 1조 이상 = "−27.14조"(소수 둘째 자리까지) · 1억 이상 = "−9,717억"(억 단위 반올림,
+ * 시장 수급 기사 관례) · 1억 미만 = "−0.25억"(소수 둘째 자리 = 백만원 — "−0억"으로 사라지지 않게) · 0(또는 반올림해 0) = 부호 없는 "0억".
+ */
 export function krw100m(value: number): string {
-  const v = value / 1e8;
-  const s = krwFmt.format(Math.abs(v));
-  return `${signOf(v)}${s}억`;
+  const a = Math.abs(value);
+  if (a >= 1e12) return `${signOf(value)}${twoFmt.format(a / 1e12)}조`;
+  if (a >= 1e8) return `${signOf(value)}${intFmt.format(a / 1e8)}억`;
+  const small = twoFmt.format(a / 1e8);
+  return small === '0' ? '0억' : `${signOf(value)}${small}억`;
 }
 
 /** 누적 칸 표기 상태 — ok = 검증된 단위로 표기 · unverified = 단위는 있으나 규모 미검증 · unknown = 단위 없음·표기 규칙 없는 값. */
@@ -304,24 +309,53 @@ export interface CumCell {
   state: CumState;
 }
 
-/** 표기 규칙이 있는 누적 단위(서버 `unit` 원문). */
-export function cumUnitKnown(unit: string | null): boolean {
-  return unit === 'KRW' || unit === 'SHARES';
+/**
+ * 보드 순매수 금액 합 칸(ui.sector_flow.v1 flows.boards[].foreign_cum5_krw · foreign_cum20_krw · institution_*) — 서버 `unit` ·
+ * `unit_verified` 로만 표기한다(§15 flows): 검증된 KRW = 억·조(krw100m, 정확한 원 값은 툴팁) · 검증 전 KRW = 숫자 그대로("억" 없이,
+ * 2026-09-24 "−0억" 결함) · 그 밖의 단위 = 숫자 그대로.
+ */
+export function flowCum(value: number, unit: string | null, verified: boolean | null): CumCell {
+  const raw = `${signOf(value)}${intFmt.format(Math.abs(value))}`;
+  if (unit !== 'KRW') return { text: raw, exact: raw, state: 'unknown' };
+  if (verified !== true) return { text: raw, exact: raw, state: 'unverified' };
+  return { text: krw100m(value), exact: `${raw}원`, state: 'ok' };
+}
+
+/** 수급 표 아래 단위 알림 한 줄. */
+export interface FlowUnitNote {
+  state: Exclude<CumState, 'ok'>;
+  /** 알림이 걸린 보드("KOSPI · KOSDAQ"). */
+  boards: string;
+  /** 서버 사유 원문(보드마다 다르면 이어서). */
+  reason: string;
 }
 
 /**
- * 외국인 누적 순매수 칸(ui.sector_flow.v1 flows.boards[].foreign_cum5_krw · foreign_cum20_krw) — 필드 이름이 아니라 서버 `unit` ·
- * `unit_verified` 로만 표기한다(§15 flows): 검증된 KRW = 억(원 → 억 환산) · 검증된 SHARES = 주(만·억 단위로 줄이고 정확한 값은 툴팁) ·
- * 검증 전(unit_verified ≠ true) = "주"·"억" 없이 숫자 그대로 · unit null·그 밖 = 숫자 그대로.
+ * 수급 표 아래 단위 알림 — 금액 단위 검증 전(unverified) = "단위 미확인" · 단위 없음(unknown) = "단위 없음", 사유 = 서버 칸 사유 · 보드 행
+ * `blank_reason`. 검증된 보드, 그리고 금액이 하나도 없는 보드(시장 합계 없음 · 단위 거부 — 칸마다 사유가 있고 "숫자 그대로" 보일 숫자가
+ * 없다)는 알림 없음.
  */
-export function flowCum(value: number, unit: string | null, verified: boolean | null): CumCell {
-  const a = Math.abs(value);
-  const raw = `${signOf(value)}${intFmt.format(a)}`;
-  if (!cumUnitKnown(unit)) return { text: raw, exact: raw, state: 'unknown' };
-  if (verified !== true) return { text: raw, exact: raw, state: 'unverified' };
-  if (unit === 'KRW') return { text: krw100m(value), exact: `${raw}원`, state: 'ok' };
-  const text = a >= 1e8 ? `${signOf(value)}${oneFmt.format(a / 1e8)}억주` : a >= 1e4 ? `${signOf(value)}${oneFmt.format(a / 1e4)}만주` : `${raw}주`;
-  return { text, exact: `${raw}주`, state: 'ok' };
+export function flowUnitNotes(boards: readonly FlowBoard[]): FlowUnitNote[] {
+  const notes: FlowUnitNote[] = [];
+  for (const state of ['unverified', 'unknown'] as const) {
+    const hit = boards.filter(
+      (b) => flowCum(0, b.unit, b.unit_verified).state === state && (b.foreign_cum5_krw !== null || b.foreign_cum20_krw !== null),
+    );
+    if (!hit.length) continue;
+    const why = hit.map((b) => b.cell_reasons.unit_basis ?? b.blank_reason ?? (b.unit !== 'KRW' && b.unit ? `표기 규칙 없는 단위 ${b.unit}` : '서버 사유 없음'));
+    notes.push({ state, boards: hit.map((b) => b.board).join(' · '), reason: [...new Set(why)].join(' · ') });
+  }
+  return notes;
+}
+
+/** 시장 투자자 수급 행의 백만원 금액(서버 `value_unit` = KRW_MILLION, 검증됨) → 억·조 표기. */
+export function krwMillion(value: number): string {
+  return krw100m(value * 1e6);
+}
+
+/** 천주 단위 순매수 수량(서버 `qty_unit` = THOUSAND_SHARES) → "−16,318천주". */
+export function kshares(value: number): string {
+  return `${signOf(value)}${intFmt.format(Math.abs(value))}천주`;
 }
 
 /** 0~1 비율 → "89.3%"(P-07 수급 행의 coverage — 생산자 sector_flow.py 의 covered_count / symbol_count). */

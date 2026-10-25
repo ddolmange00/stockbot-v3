@@ -4,17 +4,17 @@
     "counts": {
       "CANDIDATE": {
         "cut": 0,
-        "groups": 2,
+        "groups": 1,
         "muted": 0,
         "rank": 3,
-        "rows": 2
+        "rows": 1
       },
       "HOLDING_EVENT": {
         "cut": 0,
-        "groups": 4,
+        "groups": 3,
         "muted": 0,
         "rank": 2,
-        "rows": 4
+        "rows": 3
       },
       "HOLDING_PROTECTION": {
         "cut": 0,
@@ -242,60 +242,6 @@
       {
         "count": 1,
         "first_at": "2023-11-14T20:13:20.000000Z",
-        "key": "TP1_HALF_STOP_SET:KR:005930@pm:lot-kr-1:PM_TP1_GUARD_SET:1699992800000000000",
-        "kind": "TP1_HALF_STOP_SET",
-        "last_at": "2023-11-14T20:13:20.000000Z",
-        "market": "KR",
-        "members": [
-          {
-            "account_id": "KR-ACCT-1",
-            "at": "2023-11-14T20:13:20.000000Z",
-            "at_basis": "PM_DECISION",
-            "cause": "PM_TP1_GUARD_SET",
-            "detail": null,
-            "detail_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "러너가 따로 남긴 말이 없는 사건"
-            },
-            "instrument_id": "KR:005930",
-            "key": "TP1_HALF_STOP_SET:KR:005930:pm:lot-kr-1:PM_TP1_GUARD_SET:1699992800000000000",
-            "kind": "TP1_HALF_STOP_SET",
-            "link": {
-              "drawer": "runtimePosition",
-              "id": "KR-ACCT-1:lot-kr-1"
-            },
-            "market": "KR",
-            "name": null,
-            "name_blank_reason": "종목명 사전에 005930 없음",
-            "observed_at": null,
-            "observed_at_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "러너가 결정한 그 틱에 기록한 사실 — 따로 저장된 관측 시각 없음"
-            },
-            "source": {
-              "id": "pm:lot-kr-1:PM_TP1_GUARD_SET:1699992800000000000",
-              "kind": "runtime.sqlite decision_tape_link"
-            },
-            "state": "pm:lot-kr-1:PM_TP1_GUARD_SET:1699992800000000000",
-            "strategy": null,
-            "strategy_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "후보 줄이 아님 — 전략 이름은 후보 알림에만"
-            },
-            "symbol": "005930",
-            "text": "TP1 도달 — 절반 수량의 손절선이 TP1 아래에 생김(닿아도 팔지 않음)",
-            "tier": 2,
-            "tier_code": "HOLDING_EVENT"
-          }
-        ],
-        "muted": false,
-        "symbol": "005930",
-        "tier": 2,
-        "tier_code": "HOLDING_EVENT"
-      },
-      {
-        "count": 1,
-        "first_at": "2023-11-14T20:13:20.000000Z",
         "key": "ADVERSE_FILING:KR:005930@20231114000123",
         "kind": "ADVERSE_FILING",
         "last_at": "2023-11-14T20:13:20.000000Z",
@@ -473,64 +419,6 @@
         ],
         "muted": false,
         "symbol": "035720",
-        "tier": 3,
-        "tier_code": "CANDIDATE"
-      },
-      {
-        "count": 1,
-        "first_at": "2023-11-14T18:13:20.000000Z",
-        "key": "CANDIDATE_ARMED:KR:000660@entry-arm:KR:000660:W01@1.0.0:base-1:DAYS:1@1699985600000000000",
-        "kind": "CANDIDATE_ARMED",
-        "last_at": "2023-11-14T18:13:20.000000Z",
-        "market": "KR",
-        "members": [
-          {
-            "account_id": null,
-            "account_id_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "계좌 행이 아님 — 후보 · 공시 · 일정"
-            },
-            "at": "2023-11-14T18:13:20.000000Z",
-            "at_basis": "CANDIDATE_DECISION",
-            "cause": null,
-            "cause_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "러너 관리 원인 코드가 없는 사건"
-            },
-            "detail": null,
-            "detail_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "러너가 따로 남긴 말이 없는 사건"
-            },
-            "instrument_id": "KR:000660",
-            "key": "CANDIDATE_ARMED:KR:000660:entry-arm:KR:000660:W01@1.0.0:base-1:DAYS:1@1699985600000000000",
-            "kind": "CANDIDATE_ARMED",
-            "link": {
-              "drawer": "runtimeCandidate",
-              "id": "KR:000660:W01@1.0.0:base-1:DAYS:1"
-            },
-            "market": "KR",
-            "name": null,
-            "name_blank_reason": "종목명 사전에 000660 없음",
-            "observed_at": null,
-            "observed_at_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "러너가 결정한 그 틱에 기록한 사실 — 따로 저장된 관측 시각 없음"
-            },
-            "source": {
-              "id": "entry-arm:KR:000660:W01@1.0.0:base-1:DAYS:1@1699985600000000000",
-              "kind": "runtime.sqlite decision_tape_link"
-            },
-            "state": "entry-arm:KR:000660:W01@1.0.0:base-1:DAYS:1@1699985600000000000",
-            "strategy": "W01",
-            "symbol": "000660",
-            "text": "진입 무장 — 조건이 맞아 방아쇠만 남음",
-            "tier": 3,
-            "tier_code": "CANDIDATE"
-          }
-        ],
-        "muted": false,
-        "symbol": "000660",
         "tier": 3,
         "tier_code": "CANDIDATE"
       },
@@ -731,11 +619,6 @@
       {
         "blank_reason": null,
         "name": "execution_orders",
-        "status": "OK"
-      },
-      {
-        "blank_reason": null,
-        "name": "candidate_lists",
         "status": "OK"
       },
       {
