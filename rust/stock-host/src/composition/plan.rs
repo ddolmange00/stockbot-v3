@@ -1854,7 +1854,7 @@ pub struct SkippedDraft {
 }
 
 /// What one [`plan`] call decided, for one `commit_tick`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlanBatch {
     /// Plans to reserve and hand off, in arbitration order.
     pub plans: Vec<ExecutionPlan>,
@@ -1889,6 +1889,11 @@ pub struct PlanBatch {
     /// and its row's condition, for the operator — each is also the draft's
     /// row and release, in draft order.
     pub defects: Vec<(CandidateId, &'static str, String)>,
+    /// FIX-1025 B6: the playbook card each draft past gate 0 was judged on — the one that ordered,
+    /// sized and gated it (`Prepared::card`) — in draft order, for the runner's day records: a
+    /// candidate whose scenario formed and triggered in one tick is a trigger no list preview saw.
+    /// A draft with no card (no score table, facts it cannot size) is not in it.
+    pub cards: Vec<(CandidateId, ScoreCard)>,
 }
 
 /// Why a [`plan`] call refused as a whole: the runner's contract is broken
@@ -3647,7 +3652,17 @@ fn finish_triggers(
         frame_budget,
         ..
     } = *input;
-    let mut batch = PlanBatch::default();
+    let mut batch = PlanBatch {
+        cards: stage
+            .prepared
+            .iter()
+            .filter_map(|entry| {
+                let card = entry.card.as_ref()?;
+                Some((entry.draft.candidate_id.clone(), card.card.clone()))
+            })
+            .collect(),
+        ..PlanBatch::default()
+    };
     let account_ref = format!(
         "account:{}@{}",
         account.account.account_id(),
@@ -6989,7 +7004,7 @@ pub struct StarterGrant {
 }
 
 /// What one [`plan_starters`] call decided.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StarterBatch {
     /// Granted starters, in arbitration order.
     pub grants: Vec<StarterGrant>,
@@ -7005,6 +7020,8 @@ pub struct StarterBatch {
     /// The starters a defect of the gate refused (`PlanBatch::defects`): each
     /// also skipped `STARTER_REFUSED`.
     pub defects: Vec<(CandidateId, &'static str, String)>,
+    /// FIX-1025 B6: the card each starter past gate 0 was judged on ([`PlanBatch::cards`]).
+    pub cards: Vec<(CandidateId, ScoreCard)>,
 }
 
 /// What a sized starter adds to a [`Sized`] request.
@@ -7368,6 +7385,13 @@ fn finish_starters(
         sized,
         mut batch,
     } = stage;
+    batch.cards = prepared
+        .iter()
+        .filter_map(|(_, entry)| {
+            let card = entry.card.as_ref()?;
+            Some((entry.draft.candidate_id.clone(), card.card.clone()))
+        })
+        .collect();
     // Each setup pair's lots as its next starter finds them (`setup_open`).
     let mut held: BTreeMap<&str, u32> = BTreeMap::new();
     for (index, result) in sized {

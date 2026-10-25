@@ -34,7 +34,7 @@
 
 [table]
 machine = "ladder"
-version = "ladder.2026-10-25.2"
+version = "ladder.2026-10-25.3"
 events = ["mark_rearm", "mark", "main_trigger", "main_sent", "pyramid_armed", "candidate_closed", "drain", "clock"]
 
 # ── a print (ladder_mark_step, ladder_step, rearm_legs) ─────────────────────────
@@ -48,6 +48,20 @@ when = "lot_terminal OR mark_before_rebase OR x_exit_decided"
 id = "l1"
 event = ["mark_rearm", "mark"]
 when = "ca_suspect_active"
+
+# FIX-1025 D7 (§2 D10, 정민님 O7): a chase entry - the lot's own entry whose limit lies above E, a
+# starter's main entry (order_limit_gt_e: the orders the lot recorded as chasing) - is cancelled
+# when a print runs past its own limit: the break went further than the price it may pay, and the
+# remainder is not left to fill on a later dip the break never confirmed (a partial fill keeps its
+# shares). Above l2n and l4: a lot that holds nothing yet, or no ladder, has its entry judged too.
+# It replaces w3c (the 10 s unfilled cancel); the order otherwise rests its session.
+[[row]]
+id = "w3r"
+state = ["Working"]
+event = "mark"
+when = "(rung_is_entry OR rung_is_main) AND order_limit_gt_e AND mark_actionable AND price_gt_order_limit"
+do = ["cancel(LADDER_ENTRY_CHASE_EXCEEDED)"]
+code = "LADDER_ENTRY_CHASE_EXCEEDED"
 
 # l2 withdraws the system's own add once the print is at or under the average; a person's add
 # (rung_is_persons_add) is theirs below the average too (owner 10-15) - the lot's stop, its
@@ -279,13 +293,29 @@ when = "(rung_is_main OR rung_is_entry) AND NOT add_window_open"
 do = ["cancel(ENTRY_WINDOW_CLOSED)"]
 code = "ENTRY_WINDOW_CLOSED"
 
+# FIX-1025 D6 (§2 D9, 정민님 O7 갭다운 보호): in the five minutes before the regular open (KR 08:55,
+# the US 09:25 ET; open_check_due) the lot's own resting entry is withdrawn when the instrument's
+# open estimate - the KRX opening call's expected price, the US pre-market's last traded minute -
+# is fresh and at or under the lot's X: the opening auction would fill it into a broken setup. The
+# unfilled end returns the candidate to WATCH. No X model, nothing to check. No estimate, or a
+# stale one, withdraws nothing (no new block): w3n records it once a session. The opening's
+# invalidation is the existing rules' after the open. w3c (the 10 s unfilled cancel) is gone:
+# FIX-1025 D7, w3r on the print.
 [[row]]
-id = "w3c"
+id = "w3g"
 state = ["Working"]
 event = "clock"
-when = "(rung_is_main OR rung_is_entry) AND entry_unfilled_window_passed"
-do = ["cancel(ENTRY_UNFILLED_CANCELLED)"]
-code = "ENTRY_UNFILLED_CANCELLED"
+when = "rung_is_entry AND open_check_due AND open_x_known AND open_estimate_fresh AND open_estimate_le_x"
+do = ["cancel(LADDER_ENTRY_OPEN_GAP_BELOW_X)"]
+code = "LADDER_ENTRY_OPEN_GAP_BELOW_X"
+
+[[row]]
+id = "w3n"
+state = ["Working"]
+event = "clock"
+when = "rung_is_entry AND open_check_due AND open_x_known AND NOT open_estimate_fresh AND NOT open_check_noted"
+do = ["record(LADDER_OPEN_ESTIMATE_MISSING)"]
+code = "LADDER_OPEN_ESTIMATE_MISSING"
 
 [[row]]
 id = "default"

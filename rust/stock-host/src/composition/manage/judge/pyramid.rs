@@ -239,6 +239,7 @@ pub(in crate::composition::manage) fn pyramid_add(
         calendar: None,
         now: add.now,
         freeze_filings: None,
+        open_estimate: None,
     };
     let sources = lanes_unread(judgment, Ladder::ID, EVENT)?;
     let mut discards = Vec::new();

@@ -205,6 +205,15 @@ measure = ["pm_events"]
 family = "cancel"
 
 [[reason]]
+code = "LADDER_OPEN_ESTIMATE_MISSING"
+ko = "장 시작 전 예상 시가를 읽지 못함 — 갭다운 확인 없이 대기 진입을 그대로 둠(기록만)"
+detail = "예상가가 없거나 정해진 시간보다 오래됐다. 막지 않고 하루 한 번 기록한다. 개장 뒤에는 기존 무효화 규칙이 판단한다"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+
+[[reason]]
 code = "LADDER_ENTRY_CHASE_EXCEEDED"
 ko = "체결가가 진입선 위에 건 매수 지정가를 넘어감 — 추격하지 않고 남은 주문을 거둠"
 detail = "돌파 진입 · 본진입처럼 진입선 위로 건 주문만 해당한다. 부분 체결은 그 수량을 지키고, 체결 없으면 후보는 관찰로 돌아간다. 매도가 아니다"

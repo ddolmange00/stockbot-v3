@@ -38,13 +38,17 @@
 //! no `antc_cnpr`, not a number), never a zero price. The US estimate is the `US_PRE` session's
 //! last knowable traded minute ([`stock_features::knowable_minutes`], the low's selection): its
 //! close, `as_of` = the minute's end. No answer / minute yet = `NotObserved`; none and a failed
-//! refresh = `Unreadable`. The freshness limit is the reader's rule's (D6), not this book's.
+//! refresh = `Unreadable`. The book states no freshness: the gap-down check that reads it (D6) owns
+//! its span and its age limit, here beside the estimate ([`open_check_due`],
+//! [`OPEN_ESTIMATE_MAX_AGE_NS`]) so the clock's withdrawal of a resting entry
+//! (`manage::judge::withdraw`, ladder w3g) and the planning pass's hold of one not yet placed
+//! (`runner::resting`) read one rule.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use chrono::{NaiveDate, TimeZone, Timelike};
-use stock_data::calendar::{local_datetime, market_tz};
+use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_features::{
@@ -78,6 +82,26 @@ pub const NXT_AFTER: &str = "NXT_AFTER";
 pub const US_PRE: &str = "US_PRE";
 /// The US after-market (16:00–20:00 ET).
 pub const US_AFTER: &str = "US_AFTER";
+
+/// FIX-1025 D6 (§2 D9): the gap-down check of a resting entry runs from this long before the
+/// regular open until the open — KR 08:55, the US 09:25 ET on a day that opens at 09:00 / 09:30
+/// (the calendar's open, so a late open moves it).
+pub const OPEN_CHECK_LEAD_NS: i64 = 5 * MINUTE_NS;
+
+/// FIX-1025 D6: an open estimate older than this at the instant judged is stale — recorded, never
+/// acted on. `[U]` 3 min: the KR call is read once a minute, a US pre-market minute is knowable
+/// once it ended (at 09:25 ET the 09:23 minute is the newest), a delivery late by a minute passes.
+pub const OPEN_ESTIMATE_MAX_AGE_NS: i64 = 3 * MINUTE_NS;
+
+/// Whether `now` lies in the gap-down check's span before `calendar`'s regular open
+/// ([`OPEN_CHECK_LEAD_NS`]): not regular now, regular that long later.
+pub fn open_check_due(calendar: &dyn MarketCalendar, now: i64) -> bool {
+    calendar.session_state(now).ok() != Some(SessionState::Regular)
+        && calendar
+            .session_state(now.saturating_add(OPEN_CHECK_LEAD_NS))
+            .ok()
+            == Some(SessionState::Regular)
+}
 
 /// One extended session of one instrument open at an instant (module doc).
 #[derive(Clone, Debug, PartialEq)]
