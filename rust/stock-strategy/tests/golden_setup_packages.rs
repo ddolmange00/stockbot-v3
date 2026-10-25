@@ -838,9 +838,9 @@ fn the_fix_1021_versions_rest_at_e_and_require_no_intraday_lane() {
 /// FIX-1025 C6(d) (리드 결정 10-25 (1)–(5), 정민님 O3 · O4 · O15 · O16), version by version against
 /// its predecessor: the tranche policy is `SWING_INVALIDATION_LADDER_V2` (H2's starter-and-legs
 /// plan, H1's weekly stop rule, H4(a)'s B-grade ladder and H6's pullback-low pyramid are pinned on
-/// it), the position policy is the predecessor's with `hard_stop_cushion_atr` 0.25,
-/// `stop_width_cap_pct` 20, `pyramid_size_ratio` 1.0 and — a ladder profile — weights `[2, 1, 1]`
-/// and leg gap 0.75; `OHLCV.W1` warms up 16 weeks (was 12); a package on the V2 factory pins
+/// it), the position policy is the predecessor's with `hard_stop_cushion_atr` 0.25 and
+/// `stop_width_cap_pct` 20 and — a ladder profile — weights `[2, 1, 1]` and leg gap 0.75
+/// (`pyramid_size_ratio` stays 0.5: `SWING_PM_V4`'s ceiling, the reducer's half-leg rule); `OHLCV.W1` warms up 16 weeks (was 12); a package on the V2 factory pins
 /// `PLAYBOOK_SCORE_V2`; discovery, entry, exit, execution and validation are the predecessor's.
 #[test]
 fn the_fix_1025_versions_pin_the_v2_ladder_and_its_stop() {
@@ -882,7 +882,6 @@ fn the_fix_1025_versions_pin_the_v2_ladder_and_its_stop() {
             .expect("the predecessor's position policy")
             .canonical_text();
         let mut swaps = vec![
-            (";pyramid_size_ratio=500000;", ";pyramid_size_ratio=1000000;"),
             (";hard_stop_cushion_atr=500000;", ";hard_stop_cushion_atr=250000;"),
             (";stop_width_cap_pct=80000;", ";stop_width_cap_pct=200000;"),
         ];

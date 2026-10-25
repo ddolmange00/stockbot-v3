@@ -1,4 +1,4 @@
-# 1.3.0 (2026-10-25, FIX-1025 C6(d) — 정민님 O3·O4·O15·O16, 리드 결정 10-25 (1)–(5)): 1.2.0 과 같은 원본에서 (a) capital_policy.tranche_policy_ref SWING_INVALIDATION_LADDER_V1 → V2(H2: E 의 스타터 비중 2 · 다리 1 · 1, 다리는 [X, E) 안, 본진입 없음 · H1 주봉 손절 규칙) · (b) hard_stop_cushion_atr 0.5 → 0.25 · (c) stop_width_cap_pct 8.0 → 20.0(실제 상한 = 1.5 주봉 ATR) · (d) pyramid_size_ratio 0.5 → 1.0(H6: 직전 다리 이하 최대, 평단 상한이 크기를 정함) · (e) OHLCV.W1 warmup_bars 12 → 16(주봉 ATR14 + 1). 진입·발견·데이터 계약(W1 warmup 밖)은 그대로. 옛 판은 등록부에 남는다(그 판으로 연 후보·lot 은 그 판 규칙, 두 버전 레지스트리 C6(c)).
+# 1.3.0 (2026-10-25, FIX-1025 C6(d) — 정민님 O3·O4·O15·O16, 리드 결정 10-25 (1)–(5)): 1.2.0 과 같은 원본에서 (a) capital_policy.tranche_policy_ref SWING_INVALIDATION_LADDER_V1 → V2(H2: E 의 스타터 비중 2 · 다리 1 · 1, 다리는 [X, E) 안, 본진입 없음 · H1 주봉 손절 규칙) · (b) hard_stop_cushion_atr 0.5 → 0.25 · (c) stop_width_cap_pct 8.0 → 20.0(실제 상한 = 1.5 주봉 ATR) · (d) OHLCV.W1 warmup_bars 12 → 16(주봉 ATR14 + 1). 진입·발견·데이터 계약(W1 warmup 밖)은 그대로. 옛 판은 등록부에 남는다(그 판으로 연 후보·lot 은 그 판 규칙, 두 버전 레지스트리 C6(c)).
 # 1.2.0 (2026-10-19, FLOW-1018 §1-4 — V6 패키지 회차, T1): 1.1.1 과 같은 원본에서 위험 예산만 셋업 유형 표로(SETUP_TYPE_RISK_TIERS_V1 — F3(T6) = T-I; 0.5 % NAV 평률 대신). 그 밖의 줄은 1.1.1 그대로. 옛 판은 등록부에 남는다(재생·그 판으로 연 후보·lot), 이번 설치는 이 판만 등록하고 옛 판은 RETIRED(FLOW-1018 §0-5).
 # 1.1.1 (2026-10-14, 리드 6e · 84 실측): 1.1.0 과 같은 원본에서 OHLCV.D1 warmup_bars 260 → 60(셋업 커널 JUDGE_MIN_BARS) · OHLCV.W1 20 → 12 만 내림 — 260봉 미만 레인(신규 상장·급등주)이 scan.rs 의 CapabilityGate(warm)에서 진입 스캔째 막혔다. 나머지는 1.1.0 그대로. 1.1.0 lot·후보는 그대로 둔다.
 # 1.1.0 (2026-10-13, lead 46 C3 review 3, 정민님 결정 (a)): 1.0.0 과 같은 원본 — 판만 올림. PB-EVT lot 을 플레이북 PM-BRK(본절 1R·M15 트레일·D1 EMA10·존 기계, playbook-pm 규칙)로 관리한다(stock_strategy::playbook::playbook_pm 의 판 목록). 1.0.0 lot 은 V4 사다리 관리 그대로.
@@ -122,7 +122,7 @@ reverse_signal_min_mfe_r = 0.5       # STRATEGY.md §7-1c ③.42 역신호 유�
 reverse_signal_min_axes = 2
 # §7-1b 구조 불타기 — 손절선 ≥ 평단일 때만(손실 쪽 추가가 아님, 계약 머리 리드 서명 ③)
 pyramid_max_adds = 3                 # STRATEGY.md §7-1b "≤ 3회"
-pyramid_size_ratio = 1.0             # FIX-1025 H6(정민님 O16): 직전 다리 이하에서 조건(새 평단 ≤ 올린 손절)이 허락하는 최대
+pyramid_size_ratio = 0.5             # STRATEGY.md §7-1b "직전 leg × 0.5"
 pyramid_overheat_atr = 3.0           # STRATEGY.md §7-1b ⑤ "종가 ≤ EMA20 + 3 ATR" [U]
 # §4-1 K 집중관찰 구간 — S04 1.3.0·1.4.0 값.
 focus_band_atr = 0.3
