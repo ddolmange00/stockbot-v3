@@ -4853,6 +4853,10 @@ fn reserve_claim(lot: &ManagedLot, reach_floor: Option<i64>) -> Option<(i64, i64
     Some((held, waiting))
 }
 
+/// A lot in [`ManageRuntime::plan_funding`]: the lot, its reach floor ([`reserve_reach_floor`]) and
+/// its claim and waiting money ([`reserve_claim`]; `None` = unreadable).
+type ReserveRow<'a> = (&'a ManagedLot, Option<i64>, Option<(i64, i64)>);
+
 /// A planned rung's claim: `planned qty × planned price`, account money raw (the conditional
 /// claim's own measure, saturating).
 fn rung_claim(rung: &LadderRung) -> i64 {
@@ -4948,15 +4952,15 @@ impl ManageRuntime {
     /// 2026-10-22): every open lot of the account with a planned main entry or leg, its claim
     /// ([`LotReserve`]: the legs in reach of its last print, FIX-1025 C4 — one out of reach holds
     /// nothing, [`LEG_OUT_OF_RESERVE_REACH`]), funded newest first while the claims fit the
-    /// cash — the first that does not and every older one are [`PLAN_UNFUNDED`]. A new lot is
-    /// admitted only when its whole plan fits the cash the funded lots leave (the planner's
-    /// `GATE_PLAN_UNFUNDED`), so a later lot never pushes an older funded one out; only lots
-    /// opened before the rule, or cash that fell under the claims, are unfunded, and growing
-    /// cash funds them again in that order. A ladder profile's legs past their time hold
+    /// cash — the first that does not and every older one are [`PLAN_UNFUNDED`]. The planner
+    /// only records whether a new lot's whole plan fits the cash the funded lots leave
+    /// (`plan_fits_cash`, FIX-1025 C5 / D6 — no longer a refusal), so a new lot whose legs did
+    /// not all fit is funded first and an older lot's legs can go unfunded; cash that fell under
+    /// the claims does the same, and growing cash funds them again in that order. A ladder profile's legs past their time hold
     /// nothing ([`LEG_TTL_EXPIRED`]). Pure: derived from the lots' durable plans each tick, so
     /// a restart reads the same reservation.
     pub fn plan_funding(&self, account_id: &str, cash: i64) -> PlanFunding {
-        let mut lots: Vec<(&ManagedLot, Option<i64>, Option<(i64, i64)>)> = self
+        let mut lots: Vec<ReserveRow<'_>> = self
             .book
             .lots
             .values()
