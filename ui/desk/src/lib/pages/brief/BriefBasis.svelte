@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
    * 브리핑 기준 한 줄 — 세션 요약 이름 바로 옆(2026-09-27 대표님 "세션 · 기준일 · 기준 · as-of 를 세션 요약 옆에 작게").
+   * 2026-10-26 정민님: 화면 글자는 세션 · 기준일 · 기준(사전 말)만 — as-of · 이전 원천 · 결함 표지는 기준일 툴팁으로 옮겼다(아래 옛 설명은 그 툴팁 내용).
    * 세션 = ui.market_session.v1(거래소 달력, 복제하지 않음) · 기준일 `header.session_date` · 기준 `header.basis`(사전 말) ·
    * as-of `header.export_as_of`(ui.briefing.v1). 생산자가 기준일보다 이전이라 판정한 원천(`stale_sources`)·머리줄 결함·
    * 생산자 불가는 호박 점 하나씩(Mark — 원천·날짜·사유는 올림·누름·포커스), 조회 실패는 [다시 시도].
@@ -12,12 +13,11 @@
   import { desk, retryTopic } from '../../data/client.svelte';
   import { sessionRow } from '../../data/marketSession';
   import { currentError, describeError } from '../../data/protocol';
-  import { ago, kstStamp } from '../../format';
-  import { say } from '../../glossary';
+  import { ago, kstStamp, tradeDay } from '../../format';
+  import { say, term } from '../../glossary';
   import { now } from '../../now.svelte';
   import { sessionView } from '../../shell/session';
   import { tip } from '../../shell/tooltip.svelte';
-  import Mark from '../../widgets/state/Mark.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
 
   const marketSession = $derived(desk.marketSession);
@@ -42,6 +42,23 @@
   const staleTip = $derived(
     header?.stale_sources?.map((s) => `${s.section} ${s.source_date ?? '—'} (기준일 ${s.session_date ?? '—'})`).join(' · ') ?? '',
   );
+  /** 기준일 툴팁 — 생성 시각 · 기준 원 코드 · 이전 원천 · 생산자 상태 · 머리줄 결함(개발 정보는 화면 글자가 아니다). */
+  const basisTip = $derived.by((): string | null => {
+    if (!header) return null;
+    const parts = [
+      header.session_date ? `기준일 ${header.session_date}` : null,
+      header.export_as_of ? `생성 ${kstStamp(header.export_as_of, now.ms)} (${ago(header.export_as_of, now.ms)})` : null,
+      header.basis ? `기준 ${header.basis}` : null,
+      header.stale_sources && header.stale_sources.length > 0 ? `기준일보다 이전 원천 ${header.stale_sources.length} — ${staleTip}` : null,
+      header.status === 'UNAVAILABLE' || header.blank_reason
+        ? header.status
+          ? `${say('status', header.status, header.status)}${header.blank_reason ? ` — ${header.blank_reason}` : ''}`
+          : reasonText(header.blank_reason)
+        : null,
+      headerDefects.length ? `머리줄 형식 결함 ${headerDefects.length}건 — ${headerDefects.map((d) => d.reason).join(' · ')}` : null,
+    ].filter((x): x is string => x !== null);
+    return parts.length ? parts.join(' · ') : null;
+  });
 </script>
 
 <p class="basis" aria-busy={header === null && !failed}>
@@ -55,20 +72,9 @@
     {/if}
   </span>
   {#if header}
-    <span class="it tnum">기준일 {header.session_date ?? '—'}</span>
-    <span class="it" use:tip={header.basis ? `원 코드 ${header.basis}` : null}>{say('basis', header.basis, header.basis ?? `기준 — ${reasonText(header.blank_reason)}`)}</span>
-    <span class="it tnum" use:tip={header.export_as_of ? `export 시각 ${kstStamp(header.export_as_of, now.ms)}` : null}>
-      {header.export_as_of ? `as-of ${kstStamp(header.export_as_of, now.ms)} (${ago(header.export_as_of, now.ms)})` : 'as-of —'}
-    </span>
-    {#if header.stale_sources && header.stale_sources.length > 0}
-      <span class="it"><Mark tone="warn" text="이전 원천 {header.stale_sources.length}" reason="기준일보다 이전 원천 {header.stale_sources.length} — {staleTip}" /></span>
-    {/if}
-    {#if header.status === 'UNAVAILABLE' || header.blank_reason}
-      <span class="it"><Mark tone="warn" reason={header.status ? `${say('status', header.status, header.status)}${header.blank_reason ? ` — ${header.blank_reason}` : ''}` : reasonText(header.blank_reason)} /></span>
-    {/if}
-    {#if headerDefects.length}
-      <span class="it"><Mark tone="crit" reason="머리줄 형식 결함 {headerDefects.length}건 — {headerDefects.map((d) => d.reason).join(' · ')}" /></span>
-    {/if}
+    <!-- 2026-10-26 정민님: 화면 = 세션 · 기준일 · 기준(말)만. export 시각 · 이전 원천 · 머리줄 결함은 기준일 툴팁(영문 as-of · 원천 수 글자 없음). -->
+    <span class="it tnum" use:tip={basisTip}>기준일 {header.session_date ? tradeDay(header.session_date) : '—'}</span>
+    {#if header.basis && term('basis', header.basis)?.known}<span class="it">{say('basis', header.basis)}</span>{/if}
   {:else if error}
     <button type="button" class="err" onclick={() => retryTopic('briefing')} use:tip={describeError(error)}>
       브리핑 조회 실패{briefing.kind === 'loading' ? ' — 다시 받는 중' : ' — 다시 시도'}

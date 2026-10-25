@@ -3,11 +3,12 @@
   import { kstShort, numberText } from '../analysis/view';
   import LaborContext from './LaborContext.svelte';
 
-  let { value, blankReason = null }: { value: unknown; blankReason?: string | null } = $props();
+  /** `observedOnly` = 관측값이 있을 때만 그린다 — 보류 사유 문장(`reason` · `blankReason`)을 화면에 올리지 않는 쪽(일정 팝업, 2026-10-26). */
+  let { value, blankReason = null, observedOnly = false }: { value: unknown; blankReason?: string | null; observedOnly?: boolean } = $props();
   const reading = $derived(parseMacroEconomicReading(value));
 </script>
 
-{#if reading || blankReason}
+{#if observedOnly ? !!reading?.observation : reading || blankReason}
   <section class="economic" aria-label="경제적 의미와 조건부 경로">
     <h3>경제적 의미 · 조건부 경로</h3>
     {#if reading?.observation}

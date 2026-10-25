@@ -32,9 +32,9 @@ describe('setupDraws', () => {
     expect(d.pivots[0].item.setup).toBe('C4_SUPPORT_ZONE');
   });
 
-  it('E/X/H 선만 이름표, 무효·만료는 흐리게', () => {
+  it('진입 · 무효 · 손절 선만 이름표(글자 코드 E/X/H 대신 한국말), 무효·만료는 흐리게', () => {
     const d = setupDraws(ov(), bars);
-    expect(d.lines.slice(0, 3).map((l) => l.label)).toEqual(['E 277,000', 'X 268,000', 'H 263,500']);
+    expect(d.lines.slice(0, 3).map((l) => l.label)).toEqual(['진입 277,000', '무효 268,000', '손절 263,500']);
     const items = ov().items!;
     expect(items.map(faded)).toEqual([false, true, true]);
   });
@@ -50,7 +50,7 @@ describe('범례 · 이름', () => {
     const [a2, c4, a7] = ov().items!;
     expect(setupName(a2)).toBe('박스 돌파(장중 진입선 돌파)');
     expect(setupLegend(a2)).toBe(
-      '박스 돌파(장중 진입선 돌파) · 성립 중 — 마지막 봉까지 셋업 유지 · E 277,000 X 268,000 H 263,500 · 진입선까지 0.17 ATR · 형성 2026-08-28 · 러너 보유 후보 · 대기',
+      '박스 돌파(장중 진입선 돌파) · 성립 중 — 마지막 봉까지 셋업 유지 · 진입 277,000 무효 268,000 손절 263,500 · 진입선까지 0.17 ATR · 형성 2026-08-28 · 러너 보유 후보 · 대기',
     );
     expect(setupLegend(c4)).toContain('지지존 분할 매수(진입선 지정가 대기) · 러너 관문 제외 · 거래소 지정 종목 · 무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음');
     expect(setupLegend(c4)).toContain('형성 2026-08-27(시작은 창 밖)');
@@ -114,7 +114,7 @@ describe('범례 · 이름', () => {
     expect(differs('n/a', '1')).toBe(false);
     expect(runnerNote(a2)).not.toContain('검색식');
     const moved = { ...a2, runner: { ...a2.runner!, hard_stop: '263000' } };
-    expect(runnerNote(moved)).toContain('러너 H 263,000(검색식 263,500)');
+    expect(runnerNote(moved)).toContain('러너 손절 263,000(검색식 263,500)');
     const blank = { ...a2, runner: { ...a2.runner!, entry: null, invalidation: null, hard_stop: null, levels_blank_reason: 'SCENARIO_NOT_BUILT' } };
     expect(runnerLevels(blank.runner, blank)).toEqual([]);
     expect(runnerNote(blank)).toContain('러너 시나리오 전 — 러너 가격 아직 없음');
@@ -129,7 +129,7 @@ describe('용어집 — 서버 코드마다 화면 말', () => {
     expect(d.pivots[0].label).toBe('설명이 아직 없는 값');
   });
 
-  it('T1.2 새 셋업(scan-setups .8): C7 피보나치 선은 F 이름표(비율은 붙이지 않음) · CHoCH · 악재 날 피벗 · 셋업 이름', () => {
+  it('T1.2 새 셋업(scan-setups .8): C7 피보나치 선은 "되돌림" 이름표(비율은 붙이지 않음) · CHoCH · 악재 날 피벗 · 셋업 이름', () => {
     const raw = structuredClone(SETUP_OVERLAY_KR) as { items: Array<Record<string, unknown>> };
     const c4 = raw.items[1] as { lines: Array<Record<string, unknown>>; pivots: Array<Record<string, unknown>> };
     c4.lines.push({ role: 'FIB', from: { at: '2026-08-27', level: 271500 }, to: { at: '2026-08-31', level: 271500 }, extend: false });
@@ -137,7 +137,7 @@ describe('용어집 — 서버 코드마다 화면 말', () => {
     const parsed = parseSetupOverlay(raw, 'ov')!;
     const d = setupDraws(parsed, bars);
     const fib = d.lines.find((l) => l.role === 'FIB')!;
-    expect(fib.label).toBe('F 271,500');
+    expect(fib.label).toBe('되돌림 271,500');
     expect(d.pivots.map((p) => p.label)).toEqual(expect.arrayContaining(['성격 변화(CHoCH) — 종가로 넘은 직전 낮은 고점', '악재 공시가 알려진 날']));
     expect(setupName({ setup: 'C7_FIB_618_RETRACE', timing: 'T4_LIMIT_AT_LINE' })).toBe('피보나치 0.618 되돌림 반등(진입선 지정가 대기)');
     expect(term('setup', 'F4_ADVERSE_ABSORB_RECLAIM')?.known).toBe(true);
@@ -205,13 +205,19 @@ describe('오른쪽 패널 셋업 줄(정민님 10-19)', () => {
     expect(defaultSetupKey(null)).toBeNull();
   });
 
-  it('봇 칸 — 러너 연결이 있으면 러너 상태, 없으면 러너 기록을 읽었을 때만 "봇 안 봄" + 서버 표지, 못 읽었으면 그 사유', () => {
+  it('봇 칸 — 러너 연결이 있으면 러너 상태, 없으면 러너 기록을 읽었을 때만 "자동매매 대상 아님" + 서버 표지, 못 읽었으면 그 사유', () => {
     const items = ov().items!;
     const ready = { status: 'READY', blank_reason: null };
     expect(setupBotCell(items[0], ready)).toMatchObject({ text: '봇 대기', on: true });
     const off = setupBotCell(items[1], ready);
     expect(off.on).toBe(false);
-    expect(off.text.startsWith('봇 안 봄')).toBe(true);
+    expect(off.text.startsWith('자동매매 대상 아님')).toBe(true);
+    // 후보 모양이 아닌 셋업 = 트레이더 말(용어집의 '후보 모양 아님' 대신), 서버 문장은 툴팁
+    const shape = structuredClone(items[1]);
+    shape.eligibility = ['NOT_CANDIDATE_SHAPED'];
+    shape.runner_gate = null;
+    expect(setupBotCell(shape, ready).text).toBe('자동매매 대상 아님 · 진입선 근처 대기 셋업 아님');
+    expect(setupBotCell(shape, ready).text).not.toMatch(/봇 안 봄|후보 모양/);
     expect(setupBotCell(items[1], { status: 'NOT_READY', blank_reason: '러너 DB 잠김' })).toMatchObject({ text: '러너 기록 못 읽음', on: false, tip: '러너 DB 잠김' });
     // 러너 가격이 빈 까닭(레지스트리 문장)은 글자가 아니라 툴팁(정민님 10-20 — 줄마다 긴 문장 금지).
     const blankLevels = structuredClone(items[0]);
@@ -219,8 +225,8 @@ describe('오른쪽 패널 셋업 줄(정민님 10-19)', () => {
     const cell = setupBotCell(blankLevels, ready);
     expect(cell.text).toBe('봇 대기');
     expect(cell.tip).toContain(say('runnerLevelsBlank', 'SCENARIO_NOT_BUILT', 'SCENARIO_NOT_BUILT'));
-    // 러너 기록을 못 읽으면 '안 봄'이라 말하지 않는다
-    expect(setupBotCell(items[2], { status: 'NOT_READY', blank_reason: null }).text).not.toContain('안 봄');
+    // 러너 기록을 못 읽으면 '대상 아님'이라 말하지 않는다
+    expect(setupBotCell(items[2], { status: 'NOT_READY', blank_reason: null }).text).not.toContain('대상 아님');
     const mismatch = structuredClone(items[0]);
     mismatch.runner!.chart_matches_runner = false;
     expect(setupBotCell(mismatch, ready).text).toContain('차트 값이 러너 값과 다름');

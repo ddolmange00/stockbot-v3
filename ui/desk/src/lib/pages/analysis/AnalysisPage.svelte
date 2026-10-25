@@ -1041,7 +1041,6 @@
     {#if workspaceOpen}
       <ChartWorkspace
         title={`${displayName ?? symbol} ${symbol}`}
-        body={overviewBody}
         chart={panel.env}
         chartError={panel.error}
         chartPending={panel.pending}

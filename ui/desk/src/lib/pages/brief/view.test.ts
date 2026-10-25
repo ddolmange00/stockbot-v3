@@ -83,21 +83,21 @@ function ev(id: string, market: string | null): EventRow {
 }
 
 describe('구획 상태 한 줄(§15 state)', () => {
-  it('LIVE = 정상 색 · as-of 와 경과', () => {
+  it('LIVE = 정상 색 · 기준 시각과 경과(영문 as-of 없음 — 10-26)', () => {
     const line = stateLine(state({ health: 'LIVE', status: 'OBSERVED', as_of: '2026-09-24T00:58:00Z', as_of_basis: 'SECTION' }), NOW);
     expect(line.tone).toBe('ok');
-    expect(line.text).toBe('실시간 · as-of 09:58:00 (2분 전)');
+    expect(line.text).toBe('실시간 · 09:58:00 (2분 전)');
   });
 
-  it('as_of_basis = EXPORT_CUTOFF 면 관측 시각이 아니라 "export 시각 기준"', () => {
-    expect(asOfText('2026-09-24T00:58:00Z', 'EXPORT_CUTOFF', NOW)).toBe('export 시각 기준 09:58:00 (2분 전)');
+  it('as_of_basis = EXPORT_CUTOFF 면 관측 시각이 아니라 "생성 …"', () => {
+    expect(asOfText('2026-09-24T00:58:00Z', 'EXPORT_CUTOFF', NOW)).toBe('생성 09:58:00 (2분 전)');
   });
 
   it('as-of 가 날짜뿐(as_of_date)이면 "기준일 …" — 나이를 만들지 않는다', () => {
     expect(stateLine(state({ health: 'LIVE', status: 'VALID', as_of_date: '2026-09-22', as_of_basis: 'SECTION' }), NOW).text).toBe('실시간 · 기준일 2026-09-22');
   });
 
-  it('원천 여러 개 = "원천 n/m 실시간", 색 = 가장 나쁜 원천, 툴팁 = 원천마다 상태(화면 말)', () => {
+  it('원천 여러 개 = 칸 말만(실시간 아닌 원천이 있으면 "일부 지연"), 색 = 가장 나쁜 원천, 툴팁 = 원천 수 · 원천마다 상태', () => {
     const line = sourcesLine(
       [
         ['a', state({ health: 'LIVE' })],
@@ -107,7 +107,11 @@ describe('구획 상태 한 줄(§15 state)', () => {
       NOW,
       '3건',
     );
-    expect(line).toEqual({ tone: 'warn', text: '원천 1/3 실시간 · 3건', tip: 'a: 실시간 · b: 지연 · 낡음 · c: 비어 있음' });
+    expect(line).toEqual({ tone: 'warn', text: '일부 지연 · 3건', tip: '원천 1/3 실시간 · a: 실시간 · b: 지연 · 낡음 · c: 비어 있음' });
+    expect(sourcesLine([['a', state({ health: 'LIVE' })]], NOW, '2건').text).toBe('2건');
+    // 비어 있음 · 미지원 원천은 지연이 아니다 — 칸 말만.
+    expect(sourcesLine([['a', state({ health: 'LIVE' })], ['b', state({ health: 'EMPTY' })]], NOW, '2건').text).toBe('2건');
+    expect(sourcesLine([['a', state({ health: 'LIVE' })], ['b', state({ health: 'BROKEN' })]], NOW).text).toBe('일부 오류');
     expect(sourcesLine([['a', state({ health: 'LIVE' })], ['b', state({ health: 'BROKEN' })]], NOW).tone).toBe('crit');
     expect(sourcesLine([['a', state({ health: 'LIVE' })]], NOW).tone).toBe('ok');
   });

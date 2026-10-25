@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * P-12 조치 요청(TERDIEN 시안 OvRequest · plan/UI.md §5.6 "행 → P-12 조치 요청 모달") — 시스템 › 요청·알림의 요청 한 줄을 연다.
-   * 값 = `ui.safety.v1 owner_requests.items[]`(id · 제목 · 급함 · 시작 시각) 그대로. 시안의 사유·방법·근거·대상·요청자와
-   * [처리]·[반려]·[요청 보내기]는 서버 계약이 없어 그리지 않고 계약 공백으로 등록한다(요청 원장 쓰기 계약 없음 — 지어내지 않음).
+   * 값 = `ui.safety.v1 owner_requests.items[]`(제목 · 급함 · 요청 시각) 그대로 — id 는 보이지 않는다(2026-10-26). 시안의 사유·방법·근거·
+   * 대상·요청자와 [처리]·[반려]·[요청 보내기]는 서버 값이 없어 그리지 않는다(지어내지 않음).
    *
    * 셸의 오버레이 관리자(overlay.svelte.ts · OverlayHost — 셸 트랙 소유)에 'request' 종류가 아직 없어 네이티브 `<dialog>` 모달로 연다:
    * 위층(top layer) · 뒤 inert · Esc · 포커스 복귀를 브라우저가 맡는다. 꼴·모션은 셸 Modal 과 같은 토큰(720px · 12px 올라오며 .98→1 · 240ms).
@@ -11,6 +11,7 @@
   import type { OwnerRequestItem } from '../../data/contracts';
   import { ago, kstStamp } from '../../format';
   import { now } from '../../now.svelte';
+  import { requestTitle } from '../../shell/requestTitle';
   import Term from '../../widgets/Term.svelte';
 
   let { item, open = $bindable(false), blankReason = null }: { item: OwnerRequestItem | null; open?: boolean; blankReason?: string | null } = $props();
@@ -46,8 +47,7 @@
 <dialog bind:this={dlg} class="rq" aria-labelledby="rq-title" {onclose} {onpointerdown}>
   {#if item}
     <header class="hd">
-      <h2 id="rq-title">{item.title ?? '제목 없음'}</h2>
-      <span class="m mu id">{item.id ?? 'id 없음'}</span>
+      <h2 id="rq-title">{requestTitle(item.id, item.title) ?? '제목 없는 요청'}</h2>
       <button type="button" class="x" aria-label="닫기 (Esc)" onclick={() => (open = false)}>
         <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
       </button>
@@ -55,12 +55,10 @@
     <dl class="bd">
       <dt>급함</dt>
       <dd><Term domain="severity" code={item.severity} empty="값 없음" /></dd>
-      <dt>시작</dt>
+      <dt>요청 시각</dt>
       <dd class="m">{#if item.since}{kstStamp(item.since, now.minute)} · {ago(item.since, now.minute)}{:else}시각 값 없음{/if}</dd>
-      <dt>원천</dt>
-      <dd class="mu">조치 요청 원장 · ui.safety.v1</dd>
       {#if blankReason}
-        <dt>원장</dt>
+        <dt>참고</dt>
         <dd class="mu">{blankReason}</dd>
       {/if}
     </dl>
@@ -116,9 +114,6 @@
     font-weight: 600;
     line-height: 1.35;
   }
-  .id {
-    font-size: 12px;
-  }
   .x {
     margin-left: auto;
     align-self: flex-start;
@@ -139,7 +134,7 @@
   }
   .bd {
     display: grid;
-    grid-template-columns: 64px 1fr;
+    grid-template-columns: 72px 1fr;
     gap: 8px 16px;
     margin: 0;
     padding: 14px 16px;

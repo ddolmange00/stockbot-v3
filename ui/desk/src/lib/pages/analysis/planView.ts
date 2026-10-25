@@ -35,8 +35,8 @@ export function deskPatternLevels(dp: DeskPattern | null): Level[] {
     if (s.status !== 'SCENARIO') continue;
     const name = `패턴 ${s.setup.split('_')[0]}`;
     if (s.entry !== null) out.push({ key: `pattern-${s.setup}-${s.timing}-e`, price: s.entry, label: `${name} 진입`, tone: 'pattern' });
-    if (s.invalidation !== null) out.push({ key: `pattern-${s.setup}-${s.timing}-x`, price: s.invalidation, label: `${name} X`, tone: 'pattern' });
-    if (s.hard_stop !== null) out.push({ key: `pattern-${s.setup}-${s.timing}-h`, price: s.hard_stop, label: `${name} H`, tone: 'pattern' });
+    if (s.invalidation !== null) out.push({ key: `pattern-${s.setup}-${s.timing}-x`, price: s.invalidation, label: `${name} 무효`, tone: 'pattern' });
+    if (s.hard_stop !== null) out.push({ key: `pattern-${s.setup}-${s.timing}-h`, price: s.hard_stop, label: `${name} 손절`, tone: 'pattern' });
   }
   return out;
 }

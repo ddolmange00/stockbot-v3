@@ -4,6 +4,8 @@
    * 현재가 · 등락률(서버 — 직전 완료 종가 대비) · 가장 새 공시 · 뉴스 한 줄 · 다음 일정 · 셋업 현황(봇 좌표 `on[]` + 같은 종목의
    * 후보 · 워치 행이 있으면 그 셋업 · 진입 상태 · E까지 ATR). 값은 서버 것 그대로, 화면은 종목으로 행을 잇기만 한다.
    * 편집 · 빼기는 종목 › 관심종목.
+   * 2026-10-26 정민님 폰 점검: 넣은 관심 종목이 0 이면 구획째 서지 않는다(서버 원장 안내 문장 "기록 파일은 첫 넣기 때 생김"을 화면에
+   * 올리지 않는다). 목록을 받기 전에도 그리지 않는다 — 받지 못함 · 읽지 못함만 짧게.
    */
   import type { ListRow, ListsEnvelope } from '../../../data/lists';
   import { kstStamp, pct } from '../../../format';
@@ -13,7 +15,6 @@
   import type { BriefMarket } from '../../../router.svelte';
   import { router } from '../../../router.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
-  import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import { priceText } from '../../analysis/view';
   import { V2_ZONES } from '../board';
   import Zone from '../Zone.svelte';
@@ -33,21 +34,22 @@
     d === null
       ? error
         ? { tone: 'warn' as const, text: '목록을 받지 못함', tip: error }
-        : V2_ZONES.M.model
-      : { tone: 'muted' as const, text: `${items.length}종목${d.as_of ? ` · ${kstStamp(d.as_of, now.minute)}` : ''}`, tip: '관심 원장 순서 · 시세는 서버(KIS 종목 시세 스윕 · 러너 기준가)' },
+        : ''
+      : { tone: 'muted' as const, text: `${items.length}종목`, tip: `관심 원장 순서 · 시세는 서버(KIS 종목 시세 스윕 · 러너 기준가)${d.as_of ? ` · 목록 ${kstStamp(d.as_of, now.minute)}` : ''}` },
   );
+  /** 그릴 것이 있을 때만 구획을 세운다 — 관심 종목 행 · 받지 못함 · 읽지 못함. */
+  const visible = $derived(d === null ? error !== null : d.interest.ledger.status === 'UNREADABLE' || d.interest.items === null || items.length > 0);
   const KIND: Readonly<Record<string, string>> = { DISCLOSURE: '공시', NEWS: '뉴스', FILING: '공시' };
 </script>
 
+{#if visible}
 <Zone id="M" title={V2_ZONES.M.title} {meta} action={{ href: '/stock/watch', label: '종목 › 관심종목 →' }}>
   {#if d === null}
-    {#if error}<p class="tv-gap"><span class="tv-tag">받지 못함</span><span>관심 목록 — {error}</span></p>{:else}<SkLines lines={5} />{/if}
+    <p class="tv-gap"><span class="tv-tag">받지 못함</span><span>관심 목록 — {error}</span></p>
   {:else if d.interest.ledger.status === 'UNREADABLE'}
-    <p class="tv-gap"><span class="tv-tag">읽지 못함</span><span>관심 기록 — {d.interest.ledger.blank_reason ?? '서버가 사유를 싣지 않음'}</span></p>
+    <p class="tv-gap"><span class="tv-tag">읽지 못함</span><span>관심 기록 — {d.interest.ledger.blank_reason ?? '읽지 못함'}</span></p>
   {:else if d.interest.items === null}
-    <p class="tv-gap"><span class="tv-tag">원천 없음</span><span>{d.interest.items_blank_reason ?? '관심 행을 꾸리지 못함 — 서버가 사유를 싣지 않음'}</span></p>
-  {:else if items.length === 0}
-    <p class="tv-mut">{d.interest.ledger.blank_reason ?? '관심에 넣은 종목 없음 — 종목분석 머리의 ♥ 로 넣는다'}</p>
+    <p class="tv-gap"><span class="tv-tag">받지 못함</span><span>{d.interest.items_blank_reason ?? '관심 목록을 읽지 못함'}</span></p>
   {:else}
     <div class="tv-ox">
       <table class="tv-tb m-stack" style="min-width: 860px">
@@ -92,6 +94,7 @@
     </div>
   {/if}
 </Zone>
+{/if}
 
 <style>
   .nx {

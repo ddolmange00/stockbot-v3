@@ -31,8 +31,9 @@
       {#if b.at_stop_risk_bp !== null}<span class="mark stop" style:left={at(b.at_stop_risk_bp)} use:tip={`지금 손절 기준 위험 ${pct(b.at_stop_risk_bp)}`}></span>{/if}
       {#if b.reference.heat_warning_bp !== null}<span class="ref" style:left={at(b.reference.heat_warning_bp)} use:tip={b.reference.source}></span>{/if}
     </div>
-    <p class="dim tnum" use:tip={b.blank_reason}>
-      손절 기준 {pct(b.at_stop_risk_bp)} · 약정 {pct(b.committed_risk_bp)}{#if b.reference.per_name_1r_bp !== null} · 종목당 1R {pct(b.reference.per_name_1r_bp)}{/if}{#if b.positions_without_1r > 0} · 1R 없는 로트 {b.positions_without_1r}{/if}
+    <!-- 보조 한 줄 — 트레이더 말(정민님 10-26): 지금 손절선에서 다 손절되면 · 걸린 진입 주문까지 · 종목당 한도. 원어(1R · 약정)는 툴팁. -->
+    <p class="dim tnum" use:tip={[`지금 손절 기준 위험 ${pct(b.at_stop_risk_bp)} · 커널 약정 위험(체결분 + 걸린 분할매수 · 진입 주문) ${pct(b.committed_risk_bp)}${b.reference.per_name_1r_bp !== null ? ` · 종목당 1R ${pct(b.reference.per_name_1r_bp)}` : ''}`, b.blank_reason].filter(Boolean).join(' · ')}>
+      전부 손절 시 {pct(b.at_stop_risk_bp)} · 걸린 주문 포함 {pct(b.committed_risk_bp)}{#if b.reference.per_name_1r_bp !== null} · 종목당 한도 {pct(b.reference.per_name_1r_bp)}{/if}{#if b.positions_without_1r > 0} · 손절선 없는 보유 {b.positions_without_1r}{/if}
     </p>
   </div>
 {:else if budget}
@@ -74,7 +75,7 @@
     {/if}
   </div>
 {:else}
-  <p class="dim">리스크 예산 없음 — {blank ?? '서버가 값을 싣지 않음'}</p>
+  <p class="dim" use:tip={blank}>위험 예산 없음</p>
 {/if}
 
 <style>

@@ -6,10 +6,10 @@ describe('무효선 X · 하드 손절 H', () => {
   it('E > X > H 순서, 이름과 한 줄 설명이 둘을 가른다', () => {
     const { steps } = stopLadder({ entry: '1050', x: '995', h: '980' });
     expect(steps.map((s) => [s.key, s.price])).toEqual([['E', '1050'], ['X', '995'], ['H', '980']]);
-    expect(STOP_LINES.X.name).toBe('무효선 X — 종가 기준');
-    expect(STOP_LINES.H.name).toBe('하드 손절 H — 장중 즉시');
+    expect(STOP_LINES.X.name).toBe('무효선 — 종가 기준');
+    expect(STOP_LINES.H.name).toBe('손절선 — 장중 즉시');
     expect(STOP_LINES.X.note).toContain('종가로 깨면');
-    expect(STOP_LINES.H.note).toContain('1R = 평단 − H');
+    expect(STOP_LINES.H.note).toContain('평단 − 손절선');
     expect(BEFORE_ENTRY).toContain('후보가 무효화');
   });
 

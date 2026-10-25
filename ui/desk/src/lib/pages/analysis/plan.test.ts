@@ -56,7 +56,7 @@ describe('PlanBlock', () => {
   it('무효화 모델(1.3.0) = X·H 블록, 청산 갈래는 사전 말, 계획 평단 문장은 서버 것', () => {
     const plan = parse(krX as Golden);
     const body = text(html(plan));
-    expect(body).toContain('무효화선 X · 하드 손절 H');
+    expect(body).toContain('무효선 · 손절선');
     expect(body).toContain(plan.invalidation_model?.text as string);
     expect(body).toContain('평단 아래 손절 청산');
     expect(body).toContain('평단 이상 익절·본절 청산');

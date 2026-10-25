@@ -4,6 +4,7 @@
    * 〈지표〉 지표발표" 한 줄씩(색 점 = 종류), 행 → P-06, [자세히 보기] → 캘린더·매크로 탭(그 날짜를 골라 둔 채).
    */
   import { desk } from '../../data/client.svelte';
+  import { say } from '../../glossary';
   import type { CalendarRow } from '../../data/briefing';
   import type { BriefMarket } from '../../router.svelte';
   import { router } from '../../router.svelte';
@@ -41,7 +42,7 @@
           <button type="button" class="it" onclick={() => open(r)}>
             <span class="dot k-{dotKind(r.kind).toLowerCase()}" aria-hidden="true"></span>
             <span class="t tnum">{r.at ? kstHm(r.at) : '날짜만'}</span>
-            <span class="m">{r.market}</span>
+            <span class="m">{r.market ? say('calendarRegion', r.market, r.market) : ''}</span>
             <span class="x">{dayItemLine(r)}</span>
           </button>
         </li>

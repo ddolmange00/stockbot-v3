@@ -24,7 +24,6 @@
   import type { BriefMarket } from '../../../router.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import SkTable from '../../../widgets/skeleton/SkTable.svelte';
-  import Blank from '../../../widgets/state/Blank.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import TopicBody from '../TopicBody.svelte';
   import type { FlowBoard, InvestorFlowRow, InvestorMarket } from '../../../data/briefing';
@@ -163,7 +162,7 @@
           <!-- 칸 높이 = 골격(머리 + 보드 2행) — 공백 사유여도 칸이 줄지 않는다(CLS 0). -->
           <div class="shape">
             {#if !f.boards || f.boards.length === 0}
-              <Blank reason={f.state.blank_reason ?? f.blank_reason} compact />
+              <p class="unit-note" use:tip={f.state.blank_reason ?? f.blank_reason ?? null}>보드별 수급 없음</p>
             {:else}
               {@const boards = f.boards}
               <div class="scroll">
@@ -204,7 +203,7 @@
       {@const im = topic.env.data.investor_market}
       {@const rd = im?.reading ?? null}
       {#if im && im.status !== 'OK'}
-        <p class="unit-note">시장 투자자 순매수(정산) — {im.blank_reason ?? im.status}</p>
+        <p class="unit-note" use:tip={im.blank_reason ?? im.status}>투자자별 순매수 없음</p>
       {:else if im}
         <div class="inv" use:tip={imTip(im)}>
           <p class="inv-h">
@@ -228,19 +227,17 @@
               {/each}
             </ul>
           {/each}
-          {#if !brief}<p class="unit-note">프로그램 매매 — 이 원천(KIS 시장별 투자자매매동향)에 없음</p>{/if}
         </div>
       {/if}
       {#if brief}
         <!-- 해석 · 각주는 시트에만. -->
       {:else if rd}
         <div class="rd" use:tip={rd.rule_text}>
+          <!-- 문장 없는 보드 · 해석 칸 없는 응답은 그리지 않는다(사유 문장으로 칸을 채우지 않음 — 2026-10-26). -->
           {#each rd.boards as b, i (b.board + i)}
-            {#if b.text}<p>{b.text}</p>{:else}<p class="unit-note">{b.board} — {b.text_blank_reason ?? '서버가 사유를 싣지 않음'}</p>{/if}
+            {#if b.text}<p>{b.text}</p>{/if}
           {/each}
         </div>
-      {:else}
-        <p class="unit-note">해석 — {im?.reading_blank_reason ?? im?.blank_reason ?? '이 서버 응답에 수급 해석 칸이 없음 — 서버 갱신 전'}</p>
       {/if}
     {/if}
     {#if market !== 'KR'}

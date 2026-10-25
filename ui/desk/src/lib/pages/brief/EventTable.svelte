@@ -27,7 +27,7 @@
 </script>
 
 <table class="tbl">
-  <caption class="visually-hidden">이벤트 — 서버 순서(최신 먼저)</caption>
+  <caption class="visually-hidden">이벤트 — 최신 먼저</caption>
   <thead>
     <tr><th scope="col" class="c-t">시각</th><th scope="col" class="c-k">유형</th><th scope="col">제목</th><th scope="col" class="c-s">출처</th></tr>
   </thead>

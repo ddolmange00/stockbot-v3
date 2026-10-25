@@ -58,13 +58,16 @@ export function age(iso: string | null, nowMs: number): string | null {
   return `${Math.floor(sec / 3600)}시간`;
 }
 
-/** 가동 시간 "3:12" (시:분) — 시작 시각부터 지금까지. */
+/** 가동 시간 "3시간 12분" · "42분" · "2일 5시간" — 시작 시각부터 지금까지. */
 export function uptime(startedAt: string | null, nowMs: number): string | null {
   if (!startedAt) return null;
   const ms = nowMs - Date.parse(startedAt);
   if (!Number.isFinite(ms) || ms < 0) return null;
   const m = Math.floor(ms / 60000);
-  return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+  if (m < 60) return `${m}분`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}시간${m % 60 ? ` ${m % 60}분` : ''}`;
+  return `${Math.floor(h / 24)}일${h % 24 ? ` ${h % 24}시간` : ''}`;
 }
 
 /** 두 시각의 차 "3분 12초" · "1시간 4분" · "8초". */
@@ -182,6 +185,62 @@ export function timeRows(d: RuntimeHealthData, data: DataHealthData | null): Tim
     });
   }
   return rows;
+}
+
+// ── 서비스 세부 · 장부(시스템 › 상태판 아래쪽) ──
+
+export interface Fact {
+  text: string;
+  tone: Tone;
+}
+
+/** 시계 오차 "84ms"(서버 offset_ns 의 절댓값, 정수 ms). */
+function offsetMs(ns: number): string {
+  return `${Math.round(Math.abs(ns) / 1e6)}ms`;
+}
+
+/**
+ * 자식이 스스로 적은 안전 칸(참·거짓)을 한국어 사실로 — 값이 있는 칸만(값 없는 칸은 줄을 만들지 않는다). 격리는 걸렸을 때만.
+ * 집행기 연결 '아니오'는 다른 안전 칸을 적는 자식(러너 · 집행기)에서만 뜻이 있다 — 칸을 적지 않는 자식(수집기 · 데스크 서버 ·
+ * 증권사 조회기)은 집행기에 붙지 않는 것이 정상이다.
+ */
+export function serviceFacts(s: ServiceRow): Fact[] {
+  const out: Fact[] = [];
+  const reportsSafety = s.host_safety_verified !== null || s.broker_truth_healthy !== null || s.new_risk_blocked !== null;
+  if (s.execution_connected === true) out.push({ text: '집행기 연결됨', tone: 'ok' });
+  else if (s.execution_connected === false && reportsSafety) out.push({ text: '집행기 연결 끊김', tone: 'warn' });
+  if (s.broker_truth_healthy !== null) out.push(s.broker_truth_healthy ? { text: '증권사 잔고 일치', tone: 'ok' } : { text: '증권사 잔고 불일치', tone: 'warn' });
+  if (s.host_safety_verified !== null) out.push(s.host_safety_verified ? { text: '안전 점검 통과', tone: 'ok' } : { text: '안전 점검 못 통과', tone: 'warn' });
+  if (s.new_risk_blocked !== null) out.push(s.new_risk_blocked ? { text: '신규 진입 막힘', tone: 'warn' } : { text: '신규 진입 열림', tone: 'ok' });
+  if (s.fenced === true) out.push({ text: '격리됨', tone: 'warn' });
+  if (s.dirty_restart === true) out.push({ text: '비정상 종료 뒤 다시 켜짐', tone: 'warn' });
+  const c = s.clock;
+  if (c) {
+    const off = c.offset_ns !== null && c.offset_ns !== undefined ? ` · 오차 ${offsetMs(Number(c.offset_ns))}` : '';
+    if (c.healthy === true) out.push({ text: `시계 정상${off}`, tone: 'ok' });
+    else out.push({ text: `시계 ${say('clock', c.status, '상태 없음')}${off}`, tone: c.healthy === false ? 'warn' : 'muted' });
+    if (c.sync_fault) out.push({ text: '시각 맞추기 실패 기록 있음', tone: 'warn' });
+  }
+  return out;
+}
+
+/** 장부 파일 → 화면 이름. */
+export function ledgerName(db: string): string {
+  if (db.includes('execution')) return '집행 장부';
+  if (db.includes('runtime')) return '러너 장부';
+  if (db.includes('human')) return '수동 주문 장부';
+  return '장부';
+}
+
+/** 장부 한 줄씩 — 세대가 맞으면 "정상", 어긋나면 그 수. 쓰는 프로세스 · 마지막 갱신은 임대 기록에서. */
+export function ledgerFacts(d: RuntimeHealthData, nowMs: number): Fact[] {
+  return d.generations.map((g) => {
+    const lease = d.leases.find((l) => l.state_dir === g.state_dir && l.db === g.db) ?? null;
+    const who = lease ? ` · ${serviceName(lease.writer)}가 씀${lease.heartbeat_at ? ` · ${age(lease.heartbeat_at, nowMs)} 전 갱신` : ''}` : '';
+    if (g.status === 'OK' && g.generation === g.expected_generation) return { text: `${ledgerName(g.db)} 정상${who}`, tone: 'ok' };
+    const gen = g.generation === null ? '세대 기록 없음' : `세대 ${g.generation} — 기대 ${g.expected_generation}`;
+    return { text: `${ledgerName(g.db)} ${say('status', g.status, '상태 이상')} · ${gen}${g.blank_reason ? ` · ${g.blank_reason}` : ''}${who}`, tone: 'warn' };
+  });
 }
 
 const JOB_ORDER: Record<string, number> = { FAILED: 0, UNREADABLE: 1, RUNNING: 2, SUCCEEDED: 3 };

@@ -25,7 +25,7 @@ describe('자동매매 요약 줄 — 서버 거리 고르기', () => {
       { name: 'SK하이닉스', distance_bp: 94 },
       { name: 'LS ELECTRIC', distance_bp: -315 },
     ]);
-    expect(got).toEqual({ name: 'SK하이닉스', text: 'E 까지 +0.94%' });
-    expect(closestEntry([{ name: 'B', distance_bp: -12 }])?.text).toBe('E 까지 −0.12%');
+    expect(got).toEqual({ name: 'SK하이닉스', text: '진입선까지 +0.94%' });
+    expect(closestEntry([{ name: 'B', distance_bp: -12 }])?.text).toBe('진입선까지 −0.12%');
   });
 });

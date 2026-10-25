@@ -44,7 +44,7 @@ describe('요약 · 거름', () => {
     expect(us.rows).toEqual([]);
     // 러너 facet 이 null(기록 못 읽음) — 요약은 건수가 없는 까닭을, 러너 기록 줄이 사유를 낸다(F1)
     expect(summaryLine(us)).toBe('러너 — 러너 기록을 읽지 못해 건수 없음');
-    expect(runnerSourceLine(us)).toBe('러너 기록 준비 안 됨 — runtime.sqlite 를 열지 못함 · 러너 칸은 이 사유로 비어 있음');
+    expect(runnerSourceLine(us)).toEqual({ text: '봇 기록 준비 안 됨', tip: 'runtime.sqlite 를 열지 못함' });
     expect(runnerSourceLine(kr())).toBeNull();
     expect(us.gaps[0].reason).toContain('미장 셋업 스캔 실행 없음');
   });
@@ -85,11 +85,11 @@ describe('행', () => {
   it('러너 H vs 검색식 H — 러너 값은 서버 문자열 그대로(자리 구분만), 수로 다른 칸만 표지', () => {
     const rows = kr().rows.map(rowView);
     // 003490 C5 (10-08 실데이터): 검색식 29759.4230 · 러너 29750 틱 반올림
-    expect(rows[3].levels).toBe('31,200 / 30,300 / 29,759.423');
+    expect(rows[3].levels).toBe('31,200 / 30,300 / 29,759.42');
     expect(rows[3].runnerLevels).toEqual([
       { tag: 'E', text: '31,200', scan: '31,200', differs: false },
       { tag: 'X', text: '30,300', scan: '30,300', differs: false },
-      { tag: 'H', text: '29,750', scan: '29,759.423', differs: true },
+      { tag: 'H', text: '29,750', scan: '29,759.42', differs: true },
     ]);
     // 표기만 다른 같은 값(263500 · 263500.0000)은 다르지 않다
     expect(rows[0].runnerLevels?.some((l) => l.differs)).toBe(false);

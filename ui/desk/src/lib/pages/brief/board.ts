@@ -6,7 +6,8 @@ import { reasonText } from '../../blank';
 import { sessionRow, type MarketSessionData } from '../../data/marketSession';
 import type { BriefMarket } from '../../router.svelte';
 
-export type ZoneId = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'I' | 'J' | V2ZoneId;
+// B 시가 갭 = 2026-10-26 정민님 폰 점검에서 뺐다(검증된 예보 모델이 없어 칸이 "미지원 · 예보 없음" 사유 문장뿐이었다 — 공백 칸은 만들거나 지운다).
+export type ZoneId = 'A' | 'C' | 'D' | 'E' | 'F' | 'I' | 'J' | V2ZoneId;
 /** v2(2026-10-21) 단계별 오늘 화면에 새로 선 구획 — 머리 이름과 원천은 `V2_ZONES`. */
 export type V2ZoneId = 'K' | 'L' | 'M' | 'N' | 'O' | 'P' | 'Q' | 'R';
 
@@ -31,7 +32,6 @@ export interface ZoneDef {
 
 export const ZONES: Record<Exclude<ZoneId, V2ZoneId>, ZoneDef> = {
   A: { title: '시장', model: 'ui.index_strip.v1' },
-  B: { title: '시가 갭', model: 'ui.briefing.v1 gap_forecast' },
   // 2026-10-12 정민님: '섹터 강도'(국장 = 퇴역 생산자 동결본) → 시장 지도 장중(섹터 → 분야 → 종목).
   C: { title: '시장 지도', model: 'ui.atlas_intraday.v1' },
   D: { title: '수급', model: 'ui.sector_flow.v1 flows' },
@@ -123,7 +123,7 @@ export function sessionMarket(basis: BoardBasis): BriefMarket | null {
 
 /**
  * 오늘 보드 한 열 순서(2026-10-25 재구성 — 승인 시안 BriefPC 띠 순서 = 폰 한 열 순서, TodayBoard 가 이 순서로 그린다).
- * 국장에만 서는 구획 = 시가 갭 · 야간·외부 · K200 옵션 · 수급(미장은 허용된 원천이 없음). 보유는 없다(정민님 10-25).
+ * 국장에만 서는 구획 = 야간·외부 · K200 옵션 · 수급(미장은 허용된 원천이 없음). 보유는 없다(정민님 10-25). 시가 갭은 뺐다(10-26).
  */
 export function boardAreas(market: BriefMarket): string[] {
   const kr = market === 'KR';
@@ -131,7 +131,7 @@ export function boardAreas(market: BriefMarket): string[] {
     'strip',
     'summary',
     'direction',
-    ...(kr ? ['gap', 'night'] : []),
+    ...(kr ? ['night'] : []),
     'auto',
     ...(kr ? ['options', 'flows'] : []),
     'cands',

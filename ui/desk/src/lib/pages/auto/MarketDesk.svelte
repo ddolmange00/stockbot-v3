@@ -25,9 +25,8 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Absent from '../../widgets/state/Absent.svelte';
   import Term from '../../widgets/Term.svelte';
-  import ListCuts from '../../widgets/ListCuts.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
-  import { untrack, type Snippet } from 'svelte';
+  import type { Snippet } from 'svelte';
   import { portfolioPath } from '../../nav';
   import { router } from '../../router.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
@@ -35,7 +34,6 @@
   import Section from './Section.svelte';
   import { nearestStop, slotOf } from './holdingState';
   import { SellSlotTracker, chartSlots } from '../analysis/sellSlotChart.svelte';
-  import { listsQuery } from '../discover/listsQuery.svelte';
   import { closestEntry, closestStop } from './summary';
   import { MARKET_WORD, absentShort, controlLine, decimalDirection, heldCount, moneyText, sourceLine, stations, type Tone } from './view';
 
@@ -57,15 +55,16 @@
   );
   /** 이 시장의 모의 계좌(서버 순서) — 계좌마다 자동매매 스위치 하나(실거래 계좌는 맨 위 실거래 계좌 줄에). */
   const switchIds = $derived(cmdData ? orderAccountsOf(cmdData, market, 'PAPER').map((o) => o.account_id) : []);
-  const switchBlank = $derived(
+  /** 스위치가 없을 때의 짧은 말 + 서버 사유(툴팁) — 화면에는 사유 문장을 늘어놓지 않는다(정민님 10-26). */
+  const switchBlank = $derived<{ text: string; tip: string | null } | null>(
     commandDesk.state.kind === 'off'
-      ? commandDesk.state.reason
+      ? { text: '자동매매 스위치 없음', tip: commandDesk.state.reason }
       : commandDesk.state.kind === 'error' && !cmdData
-        ? `운영 명령 상태를 받지 못함 — ${commandDesk.state.error.message}`
+        ? { text: '자동매매 스위치 상태를 받지 못함', tip: commandDesk.state.error.message }
         : cmdData && !cmdData.configured
-          ? (cmdData.blank_reason ?? '운영 명령 통로 미설정')
+          ? { text: '자동매매 스위치 없음', tip: cmdData.blank_reason ?? '운영 명령 통로 미설정' }
           : cmdData
-            ? `${MARKET_WORD[market]} 모의 계좌 없음 — ${cmdData.order_accounts_blank_reason ?? '배포가 이 시장의 모의 계좌를 선언하지 않음'}`
+            ? { text: `${MARKET_WORD[market]} 모의 계좌 없음`, tip: cmdData.order_accounts_blank_reason ?? '배포가 이 시장의 모의 계좌를 선언하지 않음' }
             : null,
   );
 
@@ -96,14 +95,6 @@
           : '매도 자리 받는 중',
   );
 
-  // 진행 단계의 D 등급 수 — 러너 목록 카드(`ui.lists.v1`, 러너가 1분마다 게시 → 1분마다 읽음, 오늘 후보 표와 나눠 씀).
-  // 추적 밖에서 — 목록 조회의 받는 중 표지 쓰기가 이 효과를 다시 깨우지 않게(효과는 시장에만 묶인다).
-  $effect(() => {
-    const m = market;
-    return untrack(() => listsQuery.follow(m));
-  });
-  const lists = $derived(listsQuery.env[market]?.data.market === market ? listsQuery.env[market]!.data : null);
-
   function runnerTone(alive: boolean | null | undefined): Tone {
     return alive === true ? 'ok' : alive === false ? 'crit' : 'muted';
   }
@@ -121,7 +112,7 @@
     return r.name ?? r.symbol ?? r.instrument_id;
   }
 
-  // 요약 줄(맨 위) — 서버가 잰 거리 중 가장 가까운 손절 · E 를 고르기만 한다(summary.ts).
+  // 요약 줄(맨 위) — 서버가 잰 거리 중 가장 가까운 손절 · 진입선을 고르기만 한다(summary.ts).
   const stopNear = $derived.by(() => {
     const ps = topic.env?.data.positions ?? [];
     return closestStop(
@@ -133,11 +124,11 @@
   });
   const entryNear = $derived(closestEntry((topic.env?.data.waiting ?? []).map((r) => ({ name: candidateName(r), distance_bp: r.distance?.entry?.distance_bp ?? null }))));
 
-  /** 진행 단계 · D 등급 — 러너 목록 카드(`ui.lists.v1`)가 D 로 적은 후보 · 워치 행 수(서버 등급을 세기만 한다). 목록을 못 읽으면 null. */
-  const dGrade = $derived.by(() => {
-    if (!lists || lists.candidate.items === null || lists.watch.items === null) return null;
-    return [...lists.candidate.items, ...lists.watch.items].filter((r) => r.grade === 'D').length;
-  });
+  /** 대기 · 관찰 수 — 서버가 센 전체(`*_focus.total_count`), 거름이 없으면 받은 행 수. 받은 행 · 거른 까닭은 툴팁. */
+  const countOf = (rows: readonly unknown[] | null, focus: { applied: boolean; total_count: number } | null | undefined): number | null =>
+    focus?.applied ? focus.total_count : (rows?.length ?? null);
+  /** 날짜 `2026-10-26` → `10.26`. */
+  const md = (date: string) => date.slice(5).replace('-', '.');
 
   const stageCount = (f: { stages: { stage: string; count: number | null }[] } | null, stage: string) => f?.stages.find((s) => s.stage === stage)?.count ?? null;
 </script>
@@ -156,7 +147,7 @@
         <div class="sk"><SkLines lines={8} /></div>
       {:else}
 
-      <!-- 요약(맨 위) — 그 시장의 결론 한 줄: 진입 제어 · 가장 가까운 손절 · 가장 가까운 E(서버 거리) -->
+      <!-- 요약(맨 위) — 그 시장의 결론 한 줄: 진입 제어 · 가장 가까운 손절 · 가장 가까운 진입선(서버 거리) -->
       <p class="summary">
         <span class="tone-{control.tone}" use:tip={control.tip}>{MARKET_WORD[market]} {control.text}</span>
         {#if d.funnel}
@@ -170,10 +161,10 @@
         {#if entryNear}<span class="sep" aria-hidden="true">·</span><span>{entryNear.name} {entryNear.text}</span>{/if}
       </p>
       {#if src.tone !== 'ok'}
-        <p class="source tone-{src.tone}" use:tip={src.tip}><span class="dot" aria-hidden="true"></span>{MARKET_WORD[market]} 러너 원천 · {src.text}</p>
+        <p class="source tone-{src.tone}" use:tip={[src.text, src.tip].join(' · ')}><span class="dot" aria-hidden="true"></span>{MARKET_WORD[market]} 봇 기록 {say('runtimeSource', d.runtime_source.status, d.runtime_source.status)}</p>
       {/if}
       {#if d.unattributed.count > 0}
-        <p class="note">시장 미정 후보 {d.unattributed.count}건 · {d.unattributed.instruments.join(', ')}</p>
+        <p class="note" use:tip={d.unattributed.instruments.join(', ')}>시장을 정하지 못한 후보 {d.unattributed.count}건</p>
       {/if}
 
       <div class="grid">
@@ -187,12 +178,12 @@
             </span>
             <span class="cell"><span class="lamp tone-{control.tone}" aria-hidden="true"></span><span class="k">진입 제어</span><span class="v" use:tip={control.tip}>{control.text}</span></span>
             <span class="cell"><span class="lamp tone-pt" aria-hidden="true"></span><span class="k">운용</span><span class="v">{say('mode', safety?.mode, safetyBlank(safety?.mode_blank_reason))}{safety && orderCapabilityNote(safety).badge ? ` · ${orderCapabilityNote(safety).badge}` : ''}</span></span>
-            <span class="cell"><span class="k">브로커 쓰기</span><span class="v">{runner?.broker_write_capable === false ? '없음' : runner?.broker_write_capable === true ? '있음' : safetyBlank(runner?.blank_reason)}</span></span>
-            <span class="cell"><span class="lamp tone-live" aria-hidden="true"></span><span class="k">맥박</span><span class="v tnum" use:tip={runner?.last_check_at ? `점검 ${kstStamp(runner.last_check_at, now.ms)}` : null}>{runner?.heartbeat_age_sec !== null && runner?.heartbeat_age_sec !== undefined ? `${runner.heartbeat_age_sec}초 전` : safetyBlank(runner?.blank_reason)}</span></span>
-            <span class="cell"><span class="k">러너 틱</span><span class="v tnum" use:tip={d.runtime_source.as_of_blank_reason}>{d.runtime_source.as_of ? `${kstStamp(d.runtime_source.as_of, now.ms)} · ${ago(d.runtime_source.as_of, now.ms)}` : '기록 없음'}</span></span>
+            <span class="cell"><span class="k">주문 권한</span><span class="v">{runner?.broker_write_capable === false ? '없음' : runner?.broker_write_capable === true ? '있음' : safetyBlank(runner?.blank_reason)}</span></span>
+            <span class="cell"><span class="lamp tone-live" aria-hidden="true"></span><span class="k">러너 응답</span><span class="v tnum" use:tip={runner?.last_check_at ? `점검 ${kstStamp(runner.last_check_at, now.ms)}` : null}>{runner?.heartbeat_age_sec !== null && runner?.heartbeat_age_sec !== undefined ? `${runner.heartbeat_age_sec}초 전` : safetyBlank(runner?.blank_reason)}</span></span>
+            <span class="cell"><span class="k">마지막 갱신</span><span class="v tnum" use:tip={d.runtime_source.as_of ? kstStamp(d.runtime_source.as_of, now.ms) : d.runtime_source.as_of_blank_reason}>{d.runtime_source.as_of ? ago(d.runtime_source.as_of, now.ms) : '기록 없음'}</span></span>
           </button>
           <div class="cmds" aria-label="자동매매 스위치">
-            {#each switchIds as id (id)}<AutoSwitch accountId={id} />{:else}{#if switchBlank}<p class="note">{switchBlank}</p>{/if}{/each}
+            {#each switchIds as id (id)}<AutoSwitch accountId={id} />{:else}{#if switchBlank}<p class="note" use:tip={switchBlank.tip}>{switchBlank.text}</p>{/if}{/each}
           </div>
         </section>
 
@@ -202,6 +193,8 @@
             {@const a = d.account}
             {@const tr = d.today_realized}
             {@const v = d.valuation}
+            {@const nWait = countOf(d.waiting, d.waiting_focus)}
+            {@const nObs = countOf(d.observing, d.observing_focus)}
             <dl class="readout">
               <div>
                 <dt>{tr ? '오늘 실현' : '누적 실현'}</dt>
@@ -214,9 +207,9 @@
                 <dd class="s tnum">{v?.book_at_cost ? moneyText(v.book_at_cost, a.currency) : ''}</dd>
               </div>
               <div>
-                <dt>대기</dt>
-                <dd class="tnum" use:tip={focusLine(d.waiting_focus)}>{d.waiting?.length ?? '—'}{d.waiting_focus?.applied && d.waiting_focus.hidden_count > 0 ? ` / ${d.waiting_focus.total_count.toLocaleString('ko-KR')}` : ''}</dd>
-                <dd class="s tnum" use:tip={focusLine(d.observing_focus)}>{d.observing?.length ? `관찰 ${d.observing.length}${d.observing_focus?.applied && d.observing_focus.hidden_count > 0 ? ` / ${d.observing_focus.total_count.toLocaleString('ko-KR')}` : ''}` : ''}</dd>
+                <dt use:tip={'진입선이 정해져 진입을 기다리는 후보 · 아래는 셋업을 지켜보는 관찰 후보'}>대기</dt>
+                <dd class="tnum" use:tip={focusLine(d.waiting_focus)}>{nWait === null ? '—' : nWait.toLocaleString('ko-KR')}</dd>
+                <dd class="s tnum" use:tip={focusLine(d.observing_focus)}>{nObs ? `관찰 ${nObs.toLocaleString('ko-KR')}` : ''}</dd>
               </div>
               <div>
                 <dt>체결</dt>
@@ -236,9 +229,9 @@
           {/if}
         </section>
 
-        <!-- Z3 진행 단계 — 러너 깔때기(서버 단계 · 수) → 보유(포트폴리오로) · D 등급(러너 목록 카드). 레인별 · 종결은 접힘. -->
+        <!-- Z3 진행 단계 — 러너 깔때기(서버 단계 · 수) → 보유(포트폴리오로). 단계별 자세히(레인 · 종결)는 접힘. D 등급 칸은 지움(정민님 10-26 — 등급은 A · B 만). -->
         <div class="z3">
-          <Section dense id="{market}-z3" title="진행 단계" meta={d.funnel ? { tone: 'muted', text: d.funnel.date ? `오늘 = 시장 현지 ${d.funnel.date}` : '지금 열린 것', tip: d.funnel.rule } : null}>
+          <Section dense id="{market}-z3" title="진행 단계" meta={d.funnel?.date ? { tone: 'muted', text: `${md(d.funnel.date)} 기준`, tip: `${market === 'US' ? '미국 현지 날짜' : '오늘'} ${d.funnel.date}${d.funnel.rule ? ` · ${d.funnel.rule}` : ''}` } : null}>
             {#if d.funnel}
               {@const f = d.funnel}
               {@const top = Math.max(1, ...f.stages.map((s) => s.count ?? 0))}
@@ -259,17 +252,12 @@
                     <span class="sm">포트폴리오 →</span>
                   </a>
                 </li>
-                <li class="st d" use:tip={dGrade === null ? (listsQuery.error[market] ?? '러너 목록 받는 중') : '러너 목록 카드(후보 · 워치)가 D 로 적은 종목 수'}>
-                  <span class="lbl">D 등급</span>
-                  <span class="cnt tnum muted">{dGrade ?? '—'}</span>
-                  <span class="sm">러너 목록 카드</span>
-                </li>
               </ol>
             {:else}
               <Absent what="깔때기" reason={d.candidates_blank_reason} {short} />
             {/if}
             <details class="fold">
-              <summary>레인별 · 종결{d.lanes ? ` · 열린 ${d.lanes.open_total} · 종결 ${d.lanes.closed_total}` : ''}</summary>
+              <summary use:tip={d.lanes ? `진행 중 ${d.lanes.open_total.toLocaleString('ko-KR')} · 끝난 후보 ${d.lanes.closed_total.toLocaleString('ko-KR')}` : null}>단계별 자세히</summary>
             {#if d.lanes}
               {@const all = stations(d.lanes)}
               <ol class="line" aria-label="열린 레인(커널 순서)">
@@ -285,7 +273,7 @@
                 {/each}
               </ol>
               <div class="side">
-                <span class="side-k">종결</span>
+                <span class="side-k">끝난 후보</span>
                 {#each all.filter((s) => s.terminal) as s (s.key)}
                   <button type="button" class="side-btn"
                     onclick={(e) => overlays.open('drawer', { type: 'runtimeLane', market, lane: s.key }, { returnFocus: e.currentTarget })}>
@@ -314,10 +302,6 @@
 
       </div>
 
-      {#each [['대기', focusLine(d.waiting_focus)], ['관찰', focusLine(d.observing_focus)]] as [what, line] (what)}
-        {#if line}<p class="s focus-line">{what} — {line}</p>{/if}
-      {/each}
-      <ListCuts cuts={d.cuts} />
       {/if}
     {/snippet}
   </TopicBody>
@@ -468,12 +452,6 @@
     background: var(--s2);
   }
 
-  .st.d {
-    margin-left: 8px;
-    padding-left: 20px;
-    border-left: 1px solid var(--line);
-    border-radius: 0;
-  }
 
   .st .lbl {
     font-size: var(--fs-13);
@@ -833,11 +811,6 @@
 
   /* ── 폰(≤760, 시안 PhoneAuto): 한 단 · 보유 → 대기 → 타임라인 순, 표 행은 두 줄 카드 ── */
   @media (max-width: 760px) {
-    .st.d {
-      margin-left: 0;
-      padding-left: 12px;
-      border-left: 0;
-    }
 
     .z1 {
       gap: 6px 14px;

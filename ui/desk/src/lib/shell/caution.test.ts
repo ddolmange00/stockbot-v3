@@ -148,11 +148,11 @@ describe('값 미상(null)은 정상으로 보이지 않는다', () => {
 describe('표면 서버(ui.health.v1)와 변경 스트림', () => {
   const base = () => safety(safetyRaw('a'));
 
-  it('안전 조회 실패 = "표면 서버에 연결하지 못함" + [다시 시도], 마지막 수신값은 유지', () => {
+  it('안전 조회 실패 = "데스크 서버에 연결하지 못함" + [다시 시도], 마지막 수신값은 유지', () => {
     const env = parseSafety(safetyRaw('a'));
     const error: FetchError = { kind: 'network', status: null, message: '네트워크 오류 — Failed to fetch', path: '/api/v1/safety', retrying: true };
     const view = deriveCaution({ kind: 'error', env, error, at: 0, retryAt: 1 }, health('a'), WS_OPEN, false);
-    expect(view.items[0]).toMatchObject({ key: 'conn:network', title: '표면 서버에 연결하지 못함', retry: 'safety' });
+    expect(view.items[0]).toMatchObject({ key: 'conn:network', title: '데스크 서버에 연결하지 못함', retry: 'safety' });
     expect(view.lastKnown).toBe(true);
   });
 
@@ -167,15 +167,16 @@ describe('표면 서버(ui.health.v1)와 변경 스트림', () => {
     }
   });
 
-  it('임포터 정지 = "데이터 임포터 정지"(서버 사유), 모름 = "상태 미상"', () => {
+  it('임포터 정지 = "화면 자료 갱신 멈춤" + 마지막 갱신 시각, 모름 = 상태를 받지 못함', () => {
     const stopped = deriveCaution(
       base(),
       health('a', { alive: false, last_tick_at: '2026-09-23T03:01:00Z', blank_reason: '임포터 멈춤 — 마지막 완료 틱 60초 전' }),
       WS_OPEN,
       false,
     ).items.find((i) => i.kind === 'server');
-    expect(stopped).toMatchObject({ key: 'importer:stopped', title: '데이터 임포터 정지', retry: 'health' });
-    expect(stopped?.detail).toContain('임포터 멈춤');
+    expect(stopped).toMatchObject({ key: 'importer:stopped', title: '화면 자료 갱신 멈춤', retry: 'health' });
+    expect(stopped?.detail).toContain('마지막 갱신');
+    expect(stopped?.detail).not.toContain('임포터');
     const unknown = deriveCaution(base(), health('a', { alive: null, last_tick_at: null, blank_reason: null }), WS_OPEN, false).items;
     expect(unknown.some((i) => i.key === 'importer:unknown')).toBe(true);
   });

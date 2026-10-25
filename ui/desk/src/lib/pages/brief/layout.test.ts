@@ -26,10 +26,12 @@ describe('보드 배치 — 2026-10-25 재구성(보유 없음 · 국장 전용 
     }
   });
 
-  it('국장 전용 = 시가 갭 · 야간·외부 · K200 옵션 · 수급, 공시 · 뉴스 · 달력은 두 탭 모두', () => {
+  it('국장 전용 = 야간·외부 · K200 옵션 · 수급, 공시 · 뉴스 · 달력은 두 탭 모두 · 시가 갭은 없다(10-26)', () => {
     const kr = boardAreas('KR');
     const us = boardAreas('US');
-    for (const id of ['gap', 'night', 'options', 'flows']) {
+    expect(kr).not.toContain('gap');
+    expect(us).not.toContain('gap');
+    for (const id of ['night', 'options', 'flows']) {
       expect(kr).toContain(id);
       expect(us).not.toContain(id);
     }

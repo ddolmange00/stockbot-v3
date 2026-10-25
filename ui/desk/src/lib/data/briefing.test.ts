@@ -91,7 +91,7 @@ describe('ui.briefing.v1', () => {
 
   it('구획 as-of 는 export 시각 기준으로 구분된다(머리줄 구획)', () => {
     expect(env.data.header.state?.as_of_basis).toBe('EXPORT_CUTOFF');
-    expect(stateLine(env.data.header.state!, NOW_A).text).toBe('실시간 · export 시각 기준 12:00:00 (1분 전)');
+    expect(stateLine(env.data.header.state!, NOW_A).text).toBe('실시간 · 생성 12:00:00 (1분 전)');
   });
 
   it('외부 = 두 구획 각자 상태(맥락 신호 · 제품 AI 요약은 퇴역 생산자와 함께 지움 — FIX-1021 B6)', () => {

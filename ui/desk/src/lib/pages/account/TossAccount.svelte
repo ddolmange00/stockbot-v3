@@ -162,15 +162,16 @@
 
       {#if tab === 'holdings'}
         {@const rows = holdingsOf(d, view)}
-        <AcctSection id="acct-curve" title="성장 곡선" meta={{ tone: 'muted', text: view === 'ALL' ? '원화 환산 · 표시용' : `${VIEW_WORD[view]} 계좌 · ${view === 'KR' ? '원' : 'USD'}` }}>
+        <AcctSection id="acct-curve" title="성장 곡선" meta={{ tone: 'muted', text: view === 'ALL' ? '원화 환산' : `${VIEW_WORD[view]} 계좌 · ${view === 'KR' ? '원' : 'USD'}` }}>
           <AccountCurve curve={d.curve} {view} gapReason={d.gaps.find((g) => g.field === 'per_market_curve')?.reason ?? null} />
         </AcctSection>
 
         <AcctSection id="acct-holdings" title="보유·현금" meta={{ tone: 'muted', text: '현재가 = 토스 관측 시각 값' }}>
           {#if rows === null}
-            <p class="blank">{view === 'ALL' ? d.markets.KR.holdings_blank_reason : d.markets[view].holdings_blank_reason}</p>
+            <!-- 서버 사유 문장은 툴팁 — 화면에는 짧은 상태만(정민님 10-26). -->
+            <p class="blank" use:tip={view === 'ALL' ? d.markets.KR.holdings_blank_reason : d.markets[view].holdings_blank_reason}>보유를 읽지 못함</p>
           {:else if rows.length === 0}
-            <p class="blank">{view === 'ALL' ? '보유 0건' : (d.markets[view].holdings_blank_reason ?? '보유 0건')}</p>
+            <p class="blank" use:tip={view === 'ALL' ? null : d.markets[view].holdings_blank_reason}>보유 없음</p>
           {:else}
             <div class="tbl-wrap">
               <table class="tbl">
@@ -214,7 +215,7 @@
             <Segmented label="기간" options={PERIOD_OPTIONS} value={period} onchange={(p) => (period = p)} />
           </div>
           {#if d.fills_blank_reason}
-            <p class="blank">{d.fills_blank_reason}</p>
+            <p class="blank" use:tip={d.fills_blank_reason}>체결 기록을 읽지 못함</p>
           {:else if rows.length === 0}
             <p class="blank">{PERIOD_WORD[period]} 체결 없음</p>
           {:else}
@@ -250,8 +251,8 @@
       {:else if tab === 'plan'}
         {@const reviews = d.plan.entry_reviews.filter((r) => view === 'ALL' || r.market === view)}
         <AcctSection id="acct-plan" title="계획 준수 — 진입 때 얼린 검토" meta={{ tone: 'muted', text: `${reviews.length}건` }}>
-          {#if d.plan.blank_reason}<p class="blank">{d.plan.blank_reason}</p>{/if}
-          {#if reviews.length === 0 && !d.plan.blank_reason}<p class="blank">이 시장의 진입 검토 기록 없음</p>{/if}
+          {#if d.plan.blank_reason}<p class="blank" use:tip={d.plan.blank_reason}>진입 검토 기록을 읽지 못함</p>{/if}
+          {#if reviews.length === 0 && !d.plan.blank_reason}<p class="blank">진입 검토 기록 없음</p>{/if}
           {#if reviews.length}
             <div class="tbl-wrap">
               <table class="tbl">

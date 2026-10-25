@@ -27,7 +27,6 @@
   import ToggleChip from '../../widgets/ToggleChip.svelte';
   import Absent from '../../widgets/state/Absent.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
-  import ListCuts from '../../widgets/ListCuts.svelte';
   import Term from '../../widgets/Term.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import { shareText } from './ledger';
@@ -153,11 +152,13 @@
     const bh = d?.broker_holdings ?? null;
     const held = lines.filter((l) => l.held).length;
     if (held === 0) return null;
-    if (bh === null) return { text: '평단 · 손익 = 러너 장부', tip: '서버가 증권사 잔고 행을 싣지 않음 — 옛 서버' };
-    if (bh.status !== 'READY') return { text: '평단 · 손익 = 러너 장부', tip: `증권사 잔고 — ${bh.blank_reason ?? say('status', bh.status)}` };
+    // 평단 · 손익이 증권사 잔고 그대로면(정상) 머리 줄을 그리지 않는다 — 다른 출처(봇 장부)가 섞일 때만 한 마디(정민님 10-26 설명 문장 제거).
+    if (bh === null) return { text: '평단 · 손익은 봇 장부 값', tip: '서버가 증권사 잔고 행을 싣지 않음 — 옛 서버' };
+    if (bh.status !== 'READY') return { text: '평단 · 손익은 봇 장부 값', tip: `증권사 잔고 — ${bh.blank_reason ?? say('status', bh.status)}` };
+    if (brokerShown === held) return null;
     return {
-      text: brokerShown === held ? '평단 · 손익 = 증권사 잔고' : `증권사 잔고 ${brokerShown}/${held}`,
-      tip: `증권사 잔고 조회${bh.as_of ? ` · ${kstStamp(bh.as_of, now.minute)}` : ''} — 러너 장부 값은 각 칸 툴팁`,
+      text: `${held - brokerShown}종목은 봇 장부 값`,
+      tip: `증권사 잔고 조회${bh.as_of ? ` · ${kstStamp(bh.as_of, now.minute)}` : ''} — 증권사 잔고에 없는 종목은 봇 장부 값(각 칸 툴팁)`,
     };
   });
 
@@ -189,7 +190,7 @@
 <div class="pf" data-market={market}>
   <!-- 요약(맨 위) — 장부 판독: [국장 KRW · 미장 USD · 합산] + 고른 장부의 수 한 줄 -->
   <section class="p1" aria-label="장부 판독">
-    <ToggleChip label="두 시장 합산(표시용)" pressed={showCombined} ontoggle={() => (showCombined = !showCombined)} />
+    <ToggleChip label="두 시장 합산" pressed={showCombined} ontoggle={() => (showCombined = !showCombined)} />
     {#if showCombined}
       {#if combined}
         <dl class="readout" class:stale={combined.status !== 'LIVE'}>
@@ -197,9 +198,9 @@
           <div><dt>국장 NAV</dt><dd class="tnum">{combined.kr_nav ? `${decimalText(combined.kr_nav)}원` : '—'}</dd></div>
           <div><dt>미장 NAV</dt><dd class="tnum">{combined.us_nav ? `${decimalText(combined.us_nav)} USD` : '—'}</dd></div>
         </dl>
-        <span class="aside" use:tip={combined.blank_reason ?? combined.note}>환율 {combined.fx?.rate ? decimalText(combined.fx.rate) : '—'}{combined.fx?.as_of ? ` · ${kstStamp(combined.fx.as_of, now.minute)} 기준` : ''} · 표시용{combined.blank_reason ? ` · ${combined.blank_reason}` : ''}</span>
+        <span class="aside" use:tip={[combined.note, combined.blank_reason].filter(Boolean).join(' · ') || null}>환율 {combined.fx?.rate ? decimalText(combined.fx.rate) : '—'}{combined.fx?.as_of ? ` · ${kstStamp(combined.fx.as_of, now.minute)} 기준` : ''}</span>
       {:else}
-        <p class="why">합산 — 러너 계좌 모델을 받는 중(또는 세대 10 이전 모델)</p>
+        <p class="why">합산 받는 중</p>
       {/if}
     {:else}
       <TopicBody state={accountTopic} topic={market === 'KR' ? 'runtimeAccountKr' : 'runtimeAccountUs'}>
@@ -326,8 +327,6 @@
             </table>
           </div>
         {/if}
-        <!-- 다음 주문 · 진입까지 거리를 잇는 시나리오 보드 답이 1MB 상한으로 잘렸으면 그 수(FIX-1025 E19). -->
-        {#if boardData?.rows_cut}<ListCuts cuts={[boardData.rows_cut]} labels={{ rows: '다음 주문을 잇는 로트' }} />{/if}
       </Section>
     </section>
 
@@ -402,7 +401,7 @@
       </div>
     </div>
 
-    <p class="foot">러너 기록 · 요청 때 읽음 · {env ? kstStamp(env.generated_at, now.minute) : '—'}</p>
+    {#if env}<p class="foot">{kstStamp(env.generated_at, now.minute)} 갱신</p>{/if}
   {/if}
 </div>
 

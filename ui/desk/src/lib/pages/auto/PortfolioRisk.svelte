@@ -177,7 +177,7 @@
                 {#if !h.held}<li><span class="mono">{h.symbol ?? h.instrument_id}</span> {#if h.day}<span class="tnum dir-{dir(h.day.gross)}">{signed(h.day.gross)}{unit}</span>{:else if h.day_blank_reason}{h.day_blank_reason}{/if}</li>{/if}
               {/each}
             {/if}
-            {#each d.excluded as e (e.instrument_id)}<li><span class="mono">{e.symbol ?? e.instrument_id}</span> 빠짐 — {e.reason}</li>{/each}
+            {#each d.excluded as e (e.instrument_id)}<li use:tip={e.reason}><span class="mono">{e.symbol ?? e.instrument_id}</span> 계산에서 빠짐</li>{/each}
           </ul>
         </div>
       {/if}

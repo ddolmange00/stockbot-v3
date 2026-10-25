@@ -7,9 +7,13 @@
    * 폰 메인 = 진입선 가까운 6종목 한 줄씩(이름 · 셋업 · 현재가 — 시안 Main), 전체 12행은 [전체 보기] 시트. 값이 없는 칸은 비운다
    *   (거리 · 등급 · 셋업이 없으면 그 칸을 세우지 않는다 — 10-21 공백 칸 규칙), 진입 · 손절 · 무효는 기호(E · H · X) 없이 말로.
    * 머리에 러너 열린 후보 수(ui.candidate_row.v1 러너 레인 합, 서버 값)만 남기고 같은 후보를 두 구획에 세우지 않는다(10-21 규칙).
+   * 2026-10-26 정민님 폰 점검(장전 05:45 — 열린 후보 503 인데 "오늘 후보 없음 — 러너가 오늘 장중 관찰하는 종목이 없다"): 오늘 장중 관찰 목록이
+   * 아직 비었으면(장전) 러너의 진입 대기 후보(`ui.runtime_auto.v1` waiting — 서버가 진입선 근접으로 거른 행)를 진입선까지 거리(서버
+   * `distance.entry.distance_bp`) 가까운 순으로 보인다. 둘 다 없을 때만 짧은 한 줄. 거리 · 상태는 서버 값 — 화면은 정렬만.
    */
   import { desk } from '../../../data/client.svelte';
   import type { ListsEnvelope, ListRow } from '../../../data/lists';
+  import type { CandidateRow } from '../../../data/runtime';
   import { say } from '../../../glossary';
   import { analysisPath } from '../../../nav';
   import type { BriefMarket } from '../../../router.svelte';
@@ -17,7 +21,6 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import { priceText } from '../../analysis/view';
-  import { V2_ZONES } from '../board';
   import Zone from '../Zone.svelte';
 
   let { market, env, error }: { market: BriefMarket; env: ListsEnvelope | null; error: string | null } = $props();
@@ -32,17 +35,48 @@
     const lanes = desk.candidates.env?.data.markets[market]?.runner?.lanes ?? null;
     return lanes === null ? null : lanes.reduce((n, l) => n + l.count, 0);
   });
+  /** 진입 대기 후보(러너 원천 — 서버가 진입선 근접으로 거른 행) 중 진입선까지 거리가 있는 행, 가까운 순 12. 오늘 관찰 목록이 비었을 때 쓴다. */
+  const auto = $derived(market === 'KR' ? desk.runtimeAutoKr : desk.runtimeAutoUs);
+  const entryBp = (r: CandidateRow) => r.distance?.entry?.distance_bp ?? null;
+  const waiting = $derived.by((): CandidateRow[] => {
+    const w = auto.env?.data.waiting ?? [];
+    // 한 종목에 셋업 후보가 여럿이면 진입선이 가장 가까운 하나만(같은 이름이 두 줄로 서지 않게).
+    const seen = new Set<string>();
+    return w
+      .filter((r) => entryBp(r) !== null)
+      .sort((a, b) => Math.abs(entryBp(a)!) - Math.abs(entryBp(b)!))
+      .filter((r) => {
+        const key = r.symbol ?? r.instrument_id;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })
+      .slice(0, 12);
+  });
+  /** 오늘 관찰 목록이 있으면 그것, 비었으면 진입 대기. */
+  const mode = $derived<'today' | 'waiting' | 'none'>(rows.length > 0 ? 'today' : waiting.length > 0 ? 'waiting' : 'none');
   const meta = $derived(
-    env === null
+    env === null && mode !== 'waiting'
       ? error
         ? { tone: 'warn' as const, text: '목록을 받지 못함', tip: error }
-        : V2_ZONES.O.model
+        : ''
       : {
           tone: 'muted' as const,
-          text: `${openCount !== null ? `열린 후보 ${openCount} · ` : ''}오늘 후보 ${block?.count ?? '—'}`,
-          tip: '열린 후보 = 러너 레인 합 · 오늘 후보 = 러너 후보 목록(1분마다 게시) — 거리 · 등급 · 상태는 서버 값',
+          text: [openCount !== null ? `열린 후보 ${openCount.toLocaleString('ko-KR')}` : null, mode === 'today' ? `오늘 관찰 ${block?.count ?? rows.length}` : mode === 'waiting' ? `진입 대기 ${waiting.length}` : null]
+            .filter(Boolean)
+            .join(' · '),
+          tip:
+            mode === 'waiting'
+              ? '열린 후보 = 러너 레인 합 · 오늘 장중 관찰 목록이 아직 비어 러너의 진입 대기 후보를 진입선까지 거리 순으로 — 거리 · 상태는 서버 값'
+              : '열린 후보 = 러너 레인 합 · 오늘 관찰 = 러너 후보 목록(1분마다 게시) — 거리 · 등급 · 상태는 서버 값',
         },
   );
+  /** 진입선까지 거리(서버 bp) → "+0.06%" · "−1.20%". */
+  function bpText(bp: number): string {
+    const sign = bp > 0 ? '+' : bp < 0 ? '−' : '';
+    return `${sign}${(Math.abs(bp) / 100).toFixed(2)}%`;
+  }
+  const waitName = (r: CandidateRow) => r.name ?? r.symbol ?? r.instrument_id;
   /** 폰 요약 행 — 같은 종목의 후보가 여럿이면(셋업마다 한 후보) 가장 가까운 하나만. */
   const briefRows = $derived.by(() => {
     const seen = new Set<string>();
@@ -61,12 +95,32 @@
 
 <Zone id="O" title="러너 후보 · 진입선 가까운 순" {meta} action={{ href: '/auto/setups', label: '자동매매 › 셋업 →' }}>
   {#snippet body(brief)}
-  {#if env === null}
+  {#if mode === 'waiting'}
+    <!-- 장전 등 오늘 관찰 목록이 빈 때 = 러너 진입 대기 후보, 진입선까지 거리 가까운 순(서버 거리). -->
+    <ul class="one">
+      {#each brief ? waiting.slice(0, 6) : waiting as r (r.candidate_id)}
+        {@const bp = entryBp(r)!}
+        <li class:wide={!brief}>
+          <span class="nm">{#if r.symbol}<button type="button" class="link" onclick={() => router.navigate(analysisPath(market, r.symbol!))}>{waitName(r)}</button>{:else}{waitName(r)}{/if}</span>
+          {#if r.playbook}<span class="pb">{say('playbook', r.playbook, r.playbook)}</span>{:else}<span></span>{/if}
+          <span class="px tnum" class:near={Math.abs(bp) <= 50}>진입선까지 {bpText(bp)}</span>
+          {#if !brief}
+            <span class="sub">
+              {#if r.current?.price}<span class="tnum">현재가 {priceText(r.current.price)}</span>{/if}
+              {#if r.distance?.entry?.price} · <span class="tnum">진입 {priceText(r.distance.entry.price)}</span>{/if}
+              {#if r.scenario?.stop} · <span class="tnum">손절 {priceText(r.scenario.stop)}</span>{/if}
+              {#if r.entry_state} · <span>{say('entryState', r.entry_state, r.entry_state)}</span>{/if}
+            </span>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+  {:else if env === null}
     {#if error}<p class="tv-gap"><span class="tv-tag">받지 못함</span><span>후보 목록 — {error}</span></p>{:else}<SkLines lines={6} />{/if}
   {:else if block === null || block.items === null}
-    <p class="tv-gap"><span class="tv-tag">원천 없음</span><span>러너 후보 목록을 읽지 못함 — {block?.blank_reason ?? '서버가 사유를 싣지 않음'}</span></p>
+    <p class="tv-gap"><span class="tv-tag">받지 못함</span><span>러너 후보 목록 — {block?.blank_reason ?? '읽지 못함'}</span></p>
   {:else if rows.length === 0}
-    <p class="tv-mut">오늘 후보 없음 — 러너가 오늘 장중 관찰하는 종목이 없다</p>
+    <p class="tv-mut">진입선 가까운 후보 없음</p>
   {:else if brief}
     <ul class="one">
       {#each briefRows as r (r.candidate_id)}
@@ -88,7 +142,7 @@
             {#if d !== null}
               <span class="dist">
                 <span class="track" aria-hidden="true"><i class="tick" style:left="33.3%"></i><i class="tick" style:left="66.6%"></i><i class="dot" class:near={d <= 0.4} class:over={d <= 0} style:left={dotX(d)}></i></span>
-                <span class="tnum" class:near={d <= 0.4}>{d <= 0 ? 'E 넘음' : `${d.toFixed(2)} ATR`}</span>
+                <span class="tnum" class:near={d <= 0.4}>{d <= 0 ? '진입선 넘음' : `${d.toFixed(2)} ATR`}</span>
               </span>
             {/if}
           </span>
@@ -139,6 +193,15 @@
 
   .one .px {
     text-align: right;
+  }
+
+  .one .px.near {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .one li.wide {
+    row-gap: 2px;
   }
 
   .list {

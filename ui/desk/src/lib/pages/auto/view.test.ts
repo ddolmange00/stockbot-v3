@@ -3,7 +3,7 @@ import { normalizeReasons } from '../../data/reason';
 import { parseCandidateRow, parsePositionRow } from '../../data/runtime';
 import runtimeAutoKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_auto_kr.json';
 import runtimeCandidateKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
-import { heldCount, notHeld, notHeldNote, raiseCell, scenarioCell, zeroQty, zoneCell } from './view';
+import { controlLine, decimalText, heldCount, notHeld, notHeldNote, raiseCell, scenarioCell, zeroQty, zoneCell } from './view';
 
 describe('수량 0 열린 로트(검수 G-07)', () => {
   it('서버 10진 문자열이 0 인지만 본다', () => {
@@ -132,5 +132,22 @@ describe('§15 보유 행 — 지금 개정 · 존 기계 · 최근 손절 상�
     expect(fresh.scenario_revision_now).toBe(2);
     expect(fresh.zone?.support?.id).toBe('res-1');
     expect(fresh.last_raise_blank_reason).toBe('상향 전');
+  });
+});
+
+describe('화면 숫자 표기(정민님 10-26 — 92.3500 같은 넷째 자리 금지)', () => {
+  it('끝의 0 은 둘째 자리까지만, 1 이상의 셋째 자리 이하는 둘째 자리로 반올림, 1 미만은 그대로', () => {
+    expect(decimalText('92.3500')).toBe('92.35');
+    expect(decimalText('12.1000')).toBe('12.10');
+    expect(decimalText('5260.0000')).toBe('5,260');
+    expect(decimalText('229.3182')).toBe('229.32');
+    expect(decimalText('-41120.38')).toBe('−41,120.38');
+    expect(decimalText('0.1824')).toBe('0.1824');
+  });
+
+  it('진입 제어 = 한국어(KILL 글자 없음)', () => {
+    const ok = controlLine({ state: 'OK', kill: { engaged: false, reason: null, actor: null }, paused: false, blank_reason: null } as never, null);
+    expect(ok.text).toBe('긴급정지 해제 · 신규 진입 가능');
+    expect(ok.text).not.toContain('KILL');
   });
 });

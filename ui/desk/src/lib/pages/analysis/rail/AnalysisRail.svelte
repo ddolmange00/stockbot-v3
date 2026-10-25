@@ -132,7 +132,7 @@
 
   {#if scenario}
     <section class="blk" aria-label="시나리오">
-      <div class="hd rule"><h2>시나리오</h2><span class="meta">러너 계획 · E 진입 · X 무효 · H 손절</span></div>
+      <div class="hd rule"><h2>시나리오</h2><span class="meta">러너 계획 · 진입 · 무효 · 손절</span></div>
       {@render scenario()}
     </section>
   {/if}

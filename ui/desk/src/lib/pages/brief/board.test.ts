@@ -22,7 +22,8 @@ function goldenSession(variant: 'a' | 'b', patch?: { KR?: Partial<MarketSessionR
 
 describe('구획 정의 — 편집형 고정 배치(2026-09-24)', () => {
   it('구획 10개 = 이름 · 조회 모델을 모두 가진다(영문 표지 없음)', () => {
-    expect(Object.keys(ZONES)).toEqual(['A', 'B', 'C', 'D', 'E', 'F', 'I', 'J']);
+    // B 시가 갭은 2026-10-26 뺐다(검증된 예보 모델 없음 — 사유 문장만 서던 칸).
+    expect(Object.keys(ZONES)).toEqual(['A', 'C', 'D', 'E', 'F', 'I', 'J']);
     for (const z of Object.values(ZONES)) {
       expect(z.title.length).toBeGreaterThan(0);
       expect(z).not.toHaveProperty('eyebrow');

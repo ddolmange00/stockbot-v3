@@ -7,13 +7,13 @@
    * - 순서 = 자료 날짜 최근순 — 리포트는 발간일, 지식은 원자료 날짜, 둘 다 없으면 등록 시각의 날짜(같은 날은 등록 시각 최근순).
    * - 목록은 60건씩(더 보기) — 리포트 · 지식 응답이 수백 건이어도 한 번에 다 그리지 않는다(§11 렉).
    * - 읽기 칸 = P-13 서랍과 같은 본문(LibraryItemBody). 행을 누르면 그 자리에서 읽고, 서랍(P-13)은 다른 페이지(브리핑 · 종목)에서 연다.
-   * - "함께 볼 자료"(시안)는 두 모델 모두 연결 칸이 없어 계약 공백.
+   * - 목록 제목 = 회사 이름(없으면 뜻 있는 PDF 제목 — `entry.ts`), PDF 첫 줄의 상투 문구 · 날짜 · 장식은 빼고 둘째 줄에(2026-10-26 정민님).
+   * - "함께 볼 자료" = 같은 종목의 다른 자료(두 모델의 종목 칸으로 잇기만 한다 — 새 판정 없음). 없으면 그리지 않는다.
    */
-  import { reasonText } from '../../blank';
   import type { KnowledgeData, KnowledgeItem, ReportLibraryData, ReportRecord } from '../../data/atlas';
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
   import { currentError } from '../../data/protocol';
-  import { kstStamp } from '../../format';
+  import { kstDay, kstStamp } from '../../format';
   import ListCuts from '../../widgets/ListCuts.svelte';
   import { say } from '../../glossary';
   import { analysisPath } from '../../nav';
@@ -25,6 +25,7 @@
   import Blank from '../../widgets/state/Blank.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import PageFrame from '../PageFrame.svelte';
+  import { reportHeadline } from './entry';
   import LibraryItemBody from './LibraryItemBody.svelte';
 
   let { tab }: { tab: string } = $props();
@@ -60,16 +61,17 @@
     const out: Entry[] = [];
     for (const r of lib?.items ?? []) {
       const date = r.published_date ?? dayOf(r.registered_at);
-      const who = [r.name ?? r.symbol, r.broker].filter(Boolean).join(' · ');
+      const kindLabel = say('docKind', r.doc_kind);
+      const head = reportHeadline(r, kindLabel);
       out.push({
         key: `library:${r.file_sha256}`,
         source: 'library',
         kind: `library:${r.doc_kind}`,
-        kindLabel: say('docKind', r.doc_kind),
+        kindLabel,
         date,
         order: `${date ?? ''}|${r.registered_at ?? ''}`,
-        title: r.title ?? r.source_file,
-        line: r.summary?.thesis ?? (who || null),
+        title: head.title,
+        line: head.line,
         hay: [r.title, r.name, r.symbol, r.broker, r.source_file, r.opinion, r.summary?.thesis, ...(r.summary?.key_points ?? []), ...(r.summary?.keywords ?? [])]
           .filter(Boolean)
           .join(' ')
@@ -125,7 +127,14 @@
   }
 
   const latest = $derived(entries.reduce<string | null>((a, e) => (e.date && (!a || e.date > a) ? e.date : a), null));
-  const week = $derived(kn ? kn.growth.slice(-7).reduce((a, g) => a + g.added, 0) : 0);
+  /** 최근 7일(오늘 포함, KST 날짜) 동안 새로 등록된 지식 수 — 서버 등록 날짜별 증가분의 합. */
+  const week = $derived.by(() => {
+    if (!kn) return 0;
+    const from = kstDay(now.minute - 6 * 86_400_000);
+    return kn.growth.filter((g) => g.date >= from).reduce((a, g) => a + g.added, 0);
+  });
+  /** 같은 종목의 다른 자료(최근순, 6건). */
+  const related = $derived(sel?.symbol ? entries.filter((e) => e.key !== sel.key && e.symbol?.code === sel.symbol?.code).slice(0, 6) : []);
   const nf = new Intl.NumberFormat('ko-KR');
 </script>
 
@@ -137,11 +146,11 @@
         <span>자료 <b class="m">{nf.format((lib?.count ?? 0) + (kn?.total ?? 0))}</b>건</span>
         {#if lib}<span class="part">리포트 · 전략 자료 <b class="m">{nf.format(lib.count)}</b></span>{/if}
         {#if kn}
-          <span class="part">지식 <b class="m">{nf.format(kn.total)}</b>{#if kn.growth.length} · 최근 7등록일 <b class="m">+{nf.format(week)}</b>{/if}</span>
+          <span class="part">지식 <b class="m">{nf.format(kn.total)}</b>{#if week > 0} · 최근 7일 <b class="m">+{nf.format(week)}</b>{/if}</span>
           {#if kn.growth.length > 1}<span class="spark" use:tip={kn.first_registered_at ? `${kstStamp(kn.first_registered_at, now.ms)}부터 지식 누적` : '지식 누적'}><Sparkline points={kn.growth.map((g) => [g.date, g.total] as const)} height={20} label="지식 누적 추이" /></span>{/if}
         {/if}
         {#if latest}<span class="part">최근 자료 <b class="m">{latest.slice(5)}</b></span>{/if}
-        {#if lib}<span class="part" use:tip={lib.inbox.blank_reason ?? `폴더 ${lib.inbox.path}`}>받은 편지함 대기 <b class="m">{lib.inbox.pending ?? reasonText(lib.inbox.blank_reason)}</b></span>{/if}
+        {#if lib?.inbox.pending}<span class="part">처리 대기 PDF <b class="m">{nf.format(lib.inbox.pending)}</b></span>{/if}
       {:else}
         <span class="part">자료 받는 중</span>
       {/if}
@@ -158,11 +167,6 @@
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
             <input type="search" bind:value={query} oninput={() => (limit = STEP)} placeholder="제목 · 내용 · 종목 · 증권사" aria-label="자료 찾기" />
           </label>
-          {#if lib}
-            <button type="button" class="up-btn" aria-disabled="true" use:tip={`업로드 쓰기 경로 없음 — 받은 편지함 폴더(${lib.inbox.path})에 PDF 를 넣으면 리포트 처리 생산자가 돌 때 처리`}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"></path></svg>PDF 올리기
-            </button>
-          {/if}
         </div>
         <div class="kinds" role="group" aria-label="종류">
           <button type="button" aria-pressed={kind === null} onclick={() => ((kind = null), (limit = STEP))}>전체 <span class="m c">{countOf(null)}</span></button>
@@ -192,7 +196,7 @@
             {#if (lib?.broken.length ?? 0) + (kn?.broken.length ?? 0) > 0}
               <details class="broken">
                 <summary>읽지 못한 기록 {(lib?.broken.length ?? 0) + (kn?.broken.length ?? 0)}건 — 목록에서 뺌</summary>
-                {#each [...(lib?.broken ?? []), ...(kn?.broken ?? [])] as b, i (i)}<p class="mu note">{b.file ?? '폴더'}: {b.reason}</p>{/each}
+                {#each [...(lib?.broken ?? []), ...(kn?.broken ?? [])] as b, i (i)}<p class="mu note">{b.reason}</p>{/each}
               </details>
             {/if}
           {/if}
@@ -203,16 +207,22 @@
         {#if sel}
           <div class="rmeta">
             <span class="k">{sel.kindLabel}</span>
-            {#if sel.date}<span>자료 <span class="m">{sel.date}</span></span>{/if}
-            {#if sel.record?.registered_at ?? sel.item?.registered_at}<span>등록 <span class="m">{kstStamp((sel.record?.registered_at ?? sel.item?.registered_at)!, now.ms)}</span></span>{/if}
-            <span>{sel.source === 'library' ? '리포트 · 전략 자료' : '지식'}</span>
+            {#if sel.date}<span class="m">{sel.date}</span>{/if}
           </div>
           <h2>{sel.title}</h2>
+          {#if sel.line && sel.line !== sel.record?.summary?.thesis}<p class="sub">{sel.line}</p>{/if}
           {#if sel.symbol}
             <a class="goto" href={router.href(analysisPath(sel.symbol.market, sel.symbol.code))}>종목분석 →</a>
           {/if}
           <LibraryItemBody record={sel.record} item={sel.item} roomy />
-          <p class="rel">함께 볼 자료 — 두 모델에 자료 사이 연결 칸 없음</p>
+          {#if related.length}
+            <section class="rel" aria-label="함께 볼 자료">
+              <h3>같은 종목 자료</h3>
+              {#each related as e (e.key)}
+                <button type="button" class="rel-it" onclick={() => pick(e.key)}><span class="m">{e.date ?? ''}</span> <span>{e.kindLabel}</span>{#if e.line} <span class="mu">· {e.line}</span>{/if}</button>
+              {/each}
+            </section>
+          {/if}
         {:else if lib || kn}
           <p class="mu note">고른 자료 없음</p>
         {/if}
@@ -316,22 +326,6 @@
 
   .srch input::placeholder {
     color: var(--ink3);
-  }
-
-  .up-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 38px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: 8px;
-    background: none;
-    font: inherit;
-    font-size: var(--fs-13);
-    color: var(--ink3);
-    white-space: nowrap;
-    cursor: not-allowed;
   }
 
   .kinds {
@@ -492,12 +486,42 @@
     color: var(--pt);
   }
 
+  .rd .sub {
+    margin: -2px 0 10px;
+    font-size: var(--fs-14);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
   .rel {
+    display: grid;
+    gap: 2px;
     margin-top: 28px;
     padding-top: 12px;
     border-top: 1px solid var(--line);
-    font-size: var(--fs-12);
-    color: var(--ink3);
+  }
+
+  .rel h3 {
+    margin: 0 0 4px;
+    font-size: var(--fs-13);
+    font-weight: 600;
+  }
+
+  .rel-it {
+    padding: 6px 0;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    background: none;
+    font: inherit;
+    font-size: var(--fs-13);
+    color: var(--ink);
+    text-align: left;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+
+  .rel-it:hover {
+    color: var(--pt);
   }
 
   @media (max-width: 760px) {

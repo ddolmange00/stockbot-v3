@@ -45,11 +45,11 @@ export function filterOptions(d: Pick<SetupScreenData, 'facets'>, key: FilterKey
   return d.facets[key].map((f) => ({ value: f.value, label: `${say(domain, f.value, f.value)}${countOf(f)}` }));
 }
 
-/** 러너 기록을 못 읽었으면 그 한 줄(러너 칸·러너 facets 가 빈 까닭) — 읽었거나 옛 서버면 null. */
-export function runnerSourceLine(d: Pick<SetupScreenData, 'source'>): string | null {
+/** 러너 기록을 못 읽었으면 그 짧은 한 줄과 서버 사유(툴팁) — 읽었거나 옛 서버면 null. */
+export function runnerSourceLine(d: Pick<SetupScreenData, 'source'>): { text: string; tip: string } | null {
   const r = d.source.runner_source;
   if (!r || r.status === 'READY') return null;
-  return `러너 기록 ${say('status', r.status, r.status)} — ${reasonText(r.blank_reason, r.status)} · 러너 칸은 이 사유로 비어 있음`;
+  return { text: `봇 기록 ${say('status', r.status, r.status)}`, tip: reasonText(r.blank_reason, r.status) };
 }
 
 /** 걸린 거름을 사람 말로 — 0행일 때 "무엇 때문에 없는지". 하나도 없으면 null. */
@@ -87,7 +87,8 @@ export interface SetupRowView {
 const price = (v: string | null) => {
   if (v === null) return '—';
   const n = Number(v);
-  return Number.isFinite(n) ? new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 4 }).format(n) : v;
+  // 1 이상은 소수 둘째 자리까지, 1 미만은 넷째 자리까지(2026-10-11 대표님 승인 표시 자릿수 — 값은 서버 그대로).
+  return Number.isFinite(n) ? new Intl.NumberFormat('ko-KR', { maximumFractionDigits: Math.abs(n) >= 1 ? 2 : 4 }).format(n) : v;
 };
 
 export function rowView(r: SetupScreenRow): SetupRowView {

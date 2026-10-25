@@ -175,17 +175,13 @@
       {#if paper.length === 0}
         {#if paperAll.length > 0}
           <!-- 다른 시장에는 모의 계좌가 있다 — 이 시장이 비는 까닭은 서버 계좌 목록 그대로(계좌 등록은 운영 승인 사항). -->
-          <p class="lead">{MARKET_WORD[market]} 모의투자 계좌 없음</p>
-          <p class="dim">
-            {#if lists[market]?.accounts}서버 {MARKET_WORD[market]} 계좌 목록 {lists[market]?.accounts?.length ?? 0}개 중 KIS 모의투자 계좌 없음{:else if listErrors[market]}{MARKET_WORD[market]} 계좌 목록 조회 실패 · {errorText(listErrors[market]!)}{:else}{MARKET_WORD[market]} 계좌 목록을 서버가 싣지 않음{/if}
-            · 다른 시장 모의 계좌 {otherMarket.map((a) => `${MARKET_WORD[a.market]} ${a.account_id}`).join(', ')}
-          </p>
+          <!-- 까닭(서버 계좌 목록 · 조회 오류 · 계좌 id)은 툴팁 — 화면에는 없다는 사실과 어느 시장에 있는지만(정민님 10-26). -->
+          <p class="lead" use:tip={lists[market]?.accounts ? `서버 ${MARKET_WORD[market]} 계좌 목록 ${lists[market]?.accounts?.length ?? 0}개 중 KIS 모의투자 계좌 없음` : listErrors[market] ? `계좌 목록 조회 실패 · ${errorText(listErrors[market]!)}` : '계좌 목록을 서버가 싣지 않음'}>{MARKET_WORD[market]} 모의투자 계좌 없음</p>
+          <p class="dim">모의투자 계좌는 {[...new Set(otherMarket.map((a) => MARKET_WORD[a.market]))].join(' · ')}에만 있음</p>
         {:else if rm}
-          <p class="lead"><Term domain="paperDeclaration" code={rm.status} /></p>
-          {#if rm.blank_reason}<p class="dim">{rm.blank_reason}</p>{/if}
+          <p class="lead" use:tip={rm.blank_reason}><Term domain="paperDeclaration" code={rm.status} /></p>
         {:else if runnerError}
-          <p class="lead">모의 계좌 상태 조회 실패</p>
-          <p class="dim">{errorText(runnerError)}</p>
+          <p class="lead" use:tip={errorText(runnerError)}>모의 계좌 상태 조회 실패</p>
         {/if}
       {:else if pm?.contest}
         {@const c = pm.contest}
@@ -194,8 +190,9 @@
           <span class="k">대회 수익률</span>
           {#if r.return_pct !== null}
             <span class="big tnum dir-{decimalDirection(r.return_pct)}" use:tip={r.formula}>{signedText(r.return_pct)}%</span>
-            <span class="dim">
-              {#if r.total_eval !== null}총평가 {moneyText(r.total_eval, pm.currency)} · {/if}{#if r.total_eval_input !== null}브로커 잔고 총평가 {r.total_eval_input.source_tr ?? ''} {stamp(r.total_eval_input.at)}{:else}예수금 {stamp(r.deposit.at)} · 보유 평가 {stamp(r.holdings_value.at)}{/if}{#if r.status !== 'LIVE'} · <Term domain="conditionStatus" code={r.status} />{/if}
+            <!-- 총평가의 출처(증권사 조회 TR 이름 등)는 툴팁 — 화면에는 금액과 조회 시각만(정민님 10-26 "코드 글자 제거"). -->
+            <span class="dim" use:tip={r.total_eval_input !== null ? `증권사 잔고 총평가${r.total_eval_input.source_tr ? ` · ${r.total_eval_input.source_tr}` : ''}` : '예수금 · 보유 평가 조회 시각'}>
+              {#if r.total_eval !== null}총평가 {moneyText(r.total_eval, pm.currency)} · {/if}{#if r.total_eval_input !== null}{stamp(r.total_eval_input.at)} 조회{:else}예수금 {stamp(r.deposit.at)} · 보유 평가 {stamp(r.holdings_value.at)}{/if}{#if r.status !== 'LIVE'} · <Term domain="conditionStatus" code={r.status} />{/if}
             </span>
           {:else}
             <span class="big dim">—</span>
@@ -206,8 +203,8 @@
           {#each CONDITION_ROWS as row (row.key)}
             {@const cond = c[row.key]}
             {@const t = conditionText(cond, row.unit, pm.currency)}
-            <li>
-              <span class="ck" use:tip={[cond.definition, cond.definition_uncertain].filter(Boolean).join(' · ')}>{row.label}{#if cond.definition_uncertain}<sup class="u">[U]</sup>{/if}</span>
+            <li use:tip={cond.blank_reason}>
+              <span class="ck" use:tip={[cond.definition, cond.definition_uncertain].filter(Boolean).join(' · ')}>{row.label}</span>
               {#if t.value !== null}
                 <span class="cv tnum">{t.value} <span class="dim">/ {t.target}</span></span>
                 <span class="bar" aria-hidden="true"><span class="fill" class:met={cond.met === true} style:width={barWidth(cond)}></span></span>
@@ -217,12 +214,12 @@
                 <span class="bar" aria-hidden="true"></span>
                 <span class="cs dim"><Term domain="conditionStatus" code={cond.status} /></span>
               {/if}
-              {#if cond.blank_reason}<span class="why dim">{cond.blank_reason}</span>{/if}
             </li>
           {/each}
         </ul>
-        <p class="dim">
-          {c.window.first_day} ~ {c.window.last_day} 체결 기준 · 기간 안 체결 {c.fills_in_window}건{#if c.fills_outside_window > 0} · 기간 밖 {c.fills_outside_window}건 제외{/if}{#if c.trade_amount.buy !== null} · 매수 {moneyText(c.trade_amount.buy, pm.currency)}{/if}{#if c.trade_amount.sell !== null} · 매도 {moneyText(c.trade_amount.sell, pm.currency)}{/if}{#if c.symbols.list} · 종목 목록 {c.symbols.list.size}개{c.symbols.list.base_date ? `(${c.symbols.list.base_date} 기준 — 규정 고정일)` : ''}{/if}{#if c.symbols.outside_list.length} · 목록 밖 종목 {c.symbols.outside_list.join(', ')}{/if}{#if c.symbols.unresolved.length} · 종목 기호로 풀지 못한 체결 종목 {c.symbols.unresolved.join(', ')}{/if}
+        <!-- 대회 기간 · 체결 · 매수 · 매도 한 줄. 대상 종목 목록(규정 고정일)과 기간 밖 체결은 툴팁. -->
+        <p class="dim" use:tip={[c.symbols.list ? `대회 대상 종목 ${c.symbols.list.size}개${c.symbols.list.base_date ? `(${c.symbols.list.base_date} 기준)` : ''}` : null, c.fills_outside_window > 0 ? `기간 밖 체결 ${c.fills_outside_window}건 제외` : null, c.symbols.unresolved.length ? `종목을 확인하지 못한 체결 ${c.symbols.unresolved.join(', ')}` : null].filter(Boolean).join(' · ') || null}>
+          대회 기간 {c.window.first_day.slice(5).replace('-', '.')} ~ {c.window.last_day.slice(5).replace('-', '.')} · 체결 {c.fills_in_window}건{#if c.trade_amount.buy !== null} · 매수 {moneyText(c.trade_amount.buy, pm.currency)}{/if}{#if c.trade_amount.sell !== null} · 매도 {moneyText(c.trade_amount.sell, pm.currency)}{/if}{#if c.symbols.outside_list.length} · 대상 밖 종목 {c.symbols.outside_list.length}개{/if}
         </p>
       {/if}
     </div>
@@ -234,7 +231,7 @@
 
     {#if selected}
       {#if bookError && !shown}
-        <p class="dim">장부 조회 실패 · {errorText(bookError)} <button type="button" class="link" onclick={() => selected && loadAccount(selected)}>다시</button></p>
+        <p class="dim"><span use:tip={errorText(bookError)}>주문 · 체결 기록을 받지 못함</span> <button type="button" class="link" onclick={() => selected && loadAccount(selected)}>다시</button></p>
       {:else if !shown}
         <SkLines lines={6} />
       {:else}
@@ -246,7 +243,7 @@
         </Section></div>
 
         {#if paperError && !pm}
-          <p class="dim g5">대사 · 확인 필요 주문을 읽지 못함 · {errorText(paperError)}</p>
+          <p class="dim g5" use:tip={errorText(paperError)}>확인 필요 주문 · 불일치를 받지 못함</p>
         {/if}
         {#if pm}
           <div class="g5"><Section dense id="paper-unknown" title="확인 필요 주문 · 대사 불일치">
@@ -259,9 +256,8 @@
               <ul class="rows">
                 {#each pm.unknown_orders as u, i (i)}
                   <li>
-                    <Term domain="unknownSource" code={u.source} /> · {sideName(u)}{#if u.side} · <Term domain="side" code={u.side} />{/if}{#if u.qty} {decimalText(u.qty)}{/if}{#if u.msg_cd} · 응답 {u.msg_cd}{/if} · {stamp(u.at)}
-                    {#if u.order_id || u.intent_id}<span class="mono dim"> {u.order_id ?? u.intent_id}</span>{/if}
-                    {#if u.detail}<span class="dim"> — {u.detail}</span>{/if}
+                    <!-- 주문 번호 · 증권사 응답 코드 · 서버 설명은 툴팁(화면에는 무엇이 · 언제만). -->
+                    <span use:tip={[u.order_id ? `주문 ${u.order_id}` : u.intent_id ? `의도 ${u.intent_id}` : null, u.msg_cd ? `증권사 응답 ${u.msg_cd}` : null, u.detail].filter(Boolean).join(' · ') || null}><Term domain="unknownSource" code={u.source} /> · {sideName(u)}{#if u.side} · <Term domain="side" code={u.side} />{/if}{#if u.qty} {decimalText(u.qty)}주{/if} · {stamp(u.at)}</span>
                   </li>
                 {/each}
               </ul>
@@ -352,19 +348,11 @@
     color: var(--ink2);
   }
 
-  .conds .why {
-    grid-column: 1 / -1;
-  }
 
   .ck {
     color: var(--ink3);
   }
 
-  .u {
-    margin-left: 2px;
-    font-size: 0.75em;
-    color: var(--ink3);
-  }
 
   .cv {
     color: var(--ink);

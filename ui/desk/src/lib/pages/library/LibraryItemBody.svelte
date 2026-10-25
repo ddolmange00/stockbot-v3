@@ -1,71 +1,68 @@
 <script lang="ts">
   /**
    * 자료 한 건의 본문 — 리포트(`ui.report_library.v1` 행) 또는 지식(`ui.knowledge.v1` 항목). P-13 서랍(AtlasItemDrawer)과 자료실 읽기 칸(LibraryPage,
-   * 2026-10-21 정보구조 v2)이 같은 본문을 쓴다. 값은 서버 그대로, 없는 칸은 서버 사유.
+   * 2026-10-21 정보구조 v2)이 같은 본문을 쓴다. 값은 서버 그대로.
+   * 2026-10-26 정민님 폰 점검: 값이 없는 칸(증권사 · 발간일 · 목표가 · 의견 · 요약)은 줄째 뺀다 — "찾지 못했습니다" 같은 추출기 사유 문장 ·
+   * 파일 이름 · 보관 경로 · 해시 · 추출기 이름 · 요약 모델 이름은 보이지 않는다. 원문은 주소 대신 "원문 열기" 링크.
    */
-  import { NO_REASON } from '../../blank';
   import type { KnowledgeItem, ReportRecord } from '../../data/atlas';
   import { kstStamp } from '../../format';
+  import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import Term from '../../widgets/Term.svelte';
 
   /** `roomy` = 자료실 읽기 칸(본문 16px · 넓은 줄 간격). 서랍은 기본(13px). */
   let { record = null, item = null, roomy = false }: { record?: ReportRecord | null; item?: KnowledgeItem | null; roomy?: boolean } = $props();
+
+  const isUrl = (s: string | null | undefined): s is string => !!s && /^https?:\/\//.test(s);
 </script>
 
 <div class="body" class:roomy>
 {#if record}
     <div class="meta">
-      <div><b>종목</b><span>{#if record.symbol}{record.name ?? record.symbol} <span class="m mu">{record.symbol}</span>{:else}<span class="mu">{record.symbol_blank_reason ?? '종목 미매칭'}</span>{/if} <span class="mu"><Term domain="symbolConfidence" code={record.symbol_confidence} /></span></span></div>
+      {#if record.symbol}<div><b>종목</b><span>{record.name ?? record.symbol} <span class="m mu">{record.symbol}</span>{#if record.symbol_confidence !== 'HIGH'} <span class="mu"><Term domain="symbolConfidence" code={record.symbol_confidence} /></span>{/if}</span></div>{/if}
       <div><b>종류</b><span><Term domain="docKind" code={record.doc_kind} /></span></div>
-      <div><b>증권사</b><span>{#if record.broker}{record.broker}{:else}<span class="mu">{record.broker_blank_reason ?? NO_REASON}</span>{/if}</span></div>
-      <div><b>발간</b><span>{#if record.published_date}<span class="m">{record.published_date}</span>{:else}<span class="mu">{record.published_date_blank_reason ?? NO_REASON}</span>{/if}</span></div>
-      <div><b>목표가</b><span>{#if record.target_price_krw !== null}<span class="m">{record.target_price_krw.toLocaleString('ko-KR')}원</span>{:else}<span class="mu">{record.target_price_blank_reason ?? NO_REASON}</span>{/if}</span></div>
-      <div><b>의견</b><span>{#if record.opinion}{record.opinion}{:else}<span class="mu">{record.opinion_blank_reason ?? NO_REASON}</span>{/if}</span></div>
-      {#if record.symbol_candidates.length}<div class="wide"><b>종목 후보</b><span><span class="m">{record.symbol_candidates.join(', ')}</span></span></div>{/if}
+      {#if record.broker}<div><b>증권사</b><span>{record.broker}</span></div>{/if}
+      {#if record.published_date}<div><b>발간</b><span class="m">{record.published_date}</span></div>{/if}
+      {#if record.target_price_krw !== null}<div><b>목표가</b><span class="m">{record.target_price_krw.toLocaleString('ko-KR')}원</span></div>{/if}
+      {#if record.opinion}<div><b>의견</b><span>{record.opinion}</span></div>{/if}
+      {#if !record.symbol && record.symbol_candidates.length}<div class="wide"><b>종목 후보</b><span class="m">{record.symbol_candidates.join(', ')}</span></div>{/if}
     </div>
 
-    <h3>요약 <span class="mu">로컬 모델{record.summary ? ` · ${record.summary.model}` : ''}{record.summary?.generated_at ? ` · ${kstStamp(record.summary.generated_at, now.ms)}` : ''}</span></h3>
     {#if record.summary}
       {@const s = record.summary}
+      <h3>요약</h3>
       <p class="thesis">{s.thesis}</p>
       {#if s.key_points.length}<ul class="pts">{#each s.key_points as t, i (i)}<li>{t}</li>{/each}</ul>{/if}
       {#if s.key_metrics.length}<h4>수치</h4><ul class="pts">{#each s.key_metrics as t, i (i)}<li class="m-ish">{t}</li>{/each}</ul>{/if}
       {#if s.risks.length}<h4>위험</h4><ul class="pts">{#each s.risks as t, i (i)}<li>{t}</li>{/each}</ul>{/if}
-      <dl class="fp">
-        <dt>목표가 근거</dt><dd>{s.target_basis ?? NO_REASON}</dd>
-        {#if s.keywords.length}<dt>키워드</dt><dd>{s.keywords.join(' · ')}</dd>{/if}
-        {#if record.strategy_proposal_ids.length}<dt>전략 제안</dt><dd class="m">{record.strategy_proposal_ids.join(', ')}</dd>{:else if record.strategy_blank_reason}<dt>전략 제안</dt><dd class="mu">{record.strategy_blank_reason}</dd>{/if}
-      </dl>
-    {:else}
-      <p class="mu">{record.summary_blank_reason ?? '요약 없음'}</p>
+      {#if s.target_basis || s.keywords.length || record.strategy_proposal_ids.length}
+        <dl class="fp">
+          {#if s.target_basis}<dt>목표가 근거</dt><dd>{s.target_basis}</dd>{/if}
+          {#if s.keywords.length}<dt>키워드</dt><dd>{s.keywords.join(' · ')}</dd>{/if}
+          {#if record.strategy_proposal_ids.length}<dt>맞는 전략</dt><dd>{record.strategy_proposal_ids.map((id) => say('strategy', id)).join(' · ')}</dd>{/if}
+        </dl>
+      {/if}
     {/if}
 
-    <h3>파일</h3>
-    <dl class="fp">
-      <dt>원본</dt><dd>{record.source_file}</dd>
-      <dt>보관 경로</dt><dd class="m">{record.processed_relpath ?? NO_REASON}</dd>
-      {#if record.source_url}<dt>원문 주소</dt><dd><a href={record.source_url} target="_blank" rel="noopener noreferrer">{record.source_url}</a></dd>{/if}
-      <dt>본문</dt><dd>{record.full_text_chars !== null ? `${record.full_text_chars.toLocaleString('ko-KR')}자 · ${record.extractor ?? '추출기 값 없음'}` : (record.text_blank_reason ?? NO_REASON)}</dd>
-      <dt>sha256</dt><dd class="m">{record.file_sha256}</dd>
-      <dt>등록</dt><dd class="m">{record.registered_at ? kstStamp(record.registered_at, now.ms) : (record.registered_at_blank_reason ?? '시각 없음')}</dd>
+    <dl class="fp src">
+      {#if isUrl(record.source_url)}<dt>원문</dt><dd><a href={record.source_url} target="_blank" rel="noopener noreferrer">원문 열기 ↗</a></dd>{/if}
+      {#if record.full_text_chars !== null}<dt>분량</dt><dd>{record.full_text_chars.toLocaleString('ko-KR')}자</dd>{/if}
+      {#if record.registered_at}<dt>등록</dt><dd class="m">{kstStamp(record.registered_at, now.ms)}</dd>{/if}
     </dl>
 {:else if item}
     <div class="meta">
       <div><b>종류</b><span><Term domain="knowledgeKind" code={item.kind} /></span></div>
       {#if item.symbol}<div><b>종목</b><span>{item.name ?? item.symbol} <span class="m mu">{item.symbol}</span></span></div>{/if}
       {#if item.sector}<div><b>섹터</b><span>{item.sector}</span></div>{/if}
-      <div><b>원자료</b><span>{#if item.published_date}<span class="m">{item.published_date}</span>{:else}<span class="mu">{NO_REASON}</span>{/if}</span></div>
+      {#if item.published_date}<div><b>원자료</b><span class="m">{item.published_date}</span></div>{/if}
       {#if item.tags.length}<div class="wide"><b>태그</b><span>{item.tags.join(' · ')}</span></div>{/if}
-      {#if item.blank_reason}<div class="wide"><b>사유</b><span><span class="mu">{item.blank_reason}</span></span></div>{/if}
     </div>
-    <h3>내용 <span class="mu">참고 자료</span></h3>
+    <h3>내용</h3>
     <p class="pre">{item.content}</p>
-    <h3>파일</h3>
-    <dl class="fp">
-      <dt>원본</dt><dd>{item.source_file ?? NO_REASON}</dd>
-      <dt>출처 참조</dt><dd class="m">{item.source}</dd>
-      <dt>등록</dt><dd class="m">{item.registered_at ? kstStamp(item.registered_at, now.ms) : (item.registered_at_blank_reason ?? '시각 없음')}</dd>
+    <dl class="fp src">
+      {#if isUrl(item.source)}<dt>원문</dt><dd><a href={item.source} target="_blank" rel="noopener noreferrer">원문 열기 ↗</a></dd>{/if}
+      {#if item.registered_at}<dt>등록</dt><dd class="m">{kstStamp(item.registered_at, now.ms)}</dd>{/if}
     </dl>
 {/if}
 </div>
@@ -108,10 +105,6 @@
     font-size: 13px;
     font-weight: 600;
   }
-  h3 .mu {
-    font-weight: 400;
-    font-size: 12px;
-  }
   h4 {
     margin: 8px 0 2px;
     font-size: 12px;
@@ -143,6 +136,9 @@
     margin: 8px 0 0;
     font-size: 12.5px;
   }
+  .fp.src {
+    margin-top: 12px;
+  }
   .fp dt {
     color: var(--ink3);
     white-space: nowrap;
@@ -151,6 +147,12 @@
     margin: 0;
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+  .fp a {
+    color: var(--ink2);
+  }
+  .fp a:hover {
+    color: var(--pt);
   }
   .pre {
     margin: 0;

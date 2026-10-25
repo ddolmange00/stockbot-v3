@@ -7,7 +7,9 @@ import type { OverlayShow } from './CandleChart.svelte';
 
 // 2026-10-25 정민님 "기술지표를 굳이 보여줄 필요가 있나": RSI · MACD 창 기본 끔 — 저장값 열쇠를 바꿔 옛 선택(켬)이 새 기본을 덮지 않게
 // 한 번 새 기본으로 시작한다(지표 단추로 다시 켤 수 있다).
-const KEY = 'analysis.overlays.v2';
+const KEY = 'analysis.overlays.v3';
+/** v3 전의 저장 자리 — 읽어서 이동평균·볼린저·지수선만 끈 뒤 v3 로 옮긴다(2026-10-26). */
+const KEY_V2 = 'analysis.overlays.v2';
 /**
  * 2026-10-03: 지지·저항은 존 상자가 기본, 옛 단일 선(스윙)은 토글로 남긴다.
  * 시장구조(구조 표식·오더블록·FVG, DAT-25 관측 전용)는 기본 꺼짐.
@@ -15,9 +17,10 @@ const KEY = 'analysis.overlays.v2';
  * 2026-10-11 STR-31 §6: 셋업(러너가 매매하는 셋업의 기하)을 더해 기본 켬, 차트 패턴은 기본 끔(매매 규칙 아님).
  * 2026-10-18 DESK-1018 §3.6: 세션 VWAP · 그 ±1σ/±2σ 띠 · 앵커드 VWAP(서버 값) — 기본 끔.
  * 2026-10-18 정민님: CVD 창(가격 아래, 실측 · 근사) — 기본 켬.
+ * 2026-10-26 정민님("기술지표는 아직도 떠있네"): 이동평균 기본 끔 — 저장된 선택도 한 번 끈다(KEY_V2 → KEY). 지표 창에서 다시 켤 수 있다.
  */
 const DEFAULT: Required<OverlayShow> = {
-  ma: true,
+  ma: false,
   bollinger: false,
   profile: false,
   swings: false,
@@ -65,7 +68,15 @@ export function migrateShow(saved: Saved | null): Required<OverlayShow> {
   return { ...merged, swings: false, zones: true };
 }
 
-export const overlayPrefs = $state<Required<OverlayShow>>(migrateShow(readJson(KEY, isShow)));
+/** v3 저장값, 없으면 v2 저장값에서 기술지표 선(이동평균 · 볼린저 · 지수선)만 끈 것. */
+function initialShow(): Required<OverlayShow> {
+  const v3 = readJson(KEY, isShow);
+  if (v3) return migrateShow(v3);
+  const v2 = readJson(KEY_V2, isShow);
+  return v2 ? { ...migrateShow(v2), ma: false, bollinger: false, ema: false } : migrateShow(null);
+}
+
+export const overlayPrefs = $state<Required<OverlayShow>>(initialShow());
 
 export function toggleOverlay(key: keyof OverlayShow): void {
   overlayPrefs[key] = !overlayPrefs[key];

@@ -52,9 +52,10 @@
   <header class="zh">
     <h2 id="zone-{id}-t">{title}</h2>
     {#if lead}<div class="lead">{@render lead()}</div>{/if}
+    <!-- 글자 없는 상태 줄은 점도 세우지 않는다(2026-10-26 — 원천 개수 같은 소음을 툴팁으로 옮긴 뒤 빈 점만 남지 않게). -->
     {#if line}
-      <span class="meta tone-{line.tone}" use:tip={line.tip}><span class="dot" aria-hidden="true"></span>{line.text}</span>
-    {:else}
+      {#if line.text}<span class="meta tone-{line.tone}" use:tip={line.tip}><span class="dot" aria-hidden="true"></span>{line.text}</span>{/if}
+    {:else if meta}
       <span class="meta">{meta}</span>
     {/if}
     {#if action && !folded}<a class="act" href={router.href(action.href)}>{action.label}</a>{/if}
@@ -80,7 +81,7 @@
     {#snippet head()}
       <div class="sh">
         <h2>{title}</h2>
-        {#if line}<span class="meta tone-{line.tone}"><span class="dot" aria-hidden="true"></span>{line.text}</span>{:else}<span class="meta">{meta}</span>{/if}
+        {#if line}{#if line.text}<span class="meta tone-{line.tone}"><span class="dot" aria-hidden="true"></span>{line.text}</span>{/if}{:else if meta}<span class="meta">{meta}</span>{/if}
       </div>
     {/snippet}
     <div class="sb">{@render body(false)}</div>

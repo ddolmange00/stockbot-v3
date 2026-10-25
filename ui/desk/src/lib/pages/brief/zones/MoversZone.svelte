@@ -70,7 +70,7 @@
   const won = (v: number | null) => (v === null ? '—' : v >= 1e12 ? `${(v / 1e12).toFixed(2)}조` : `${Math.round(v / 1e8).toLocaleString('ko-KR')}억`);
   const meta = $derived.by(() => {
     const d = topic.env?.data;
-    if (!d) return V2_ZONES.Q.model;
+    if (!d) return '';
     const at = d.as_of ? kstStamp(d.as_of, now.ms) : '수신 시각 없음';
     const st = d.status === 'LIVE' ? '장중' : d.status === 'CLOSED' ? '마지막 정규장' : d.status === 'STALE' ? '지연' : '값 없음';
     return { tone: d.status === 'LIVE' ? ('ok' as const) : ('muted' as const), text: `${st} · ${at} · 종목 ${d.stocks.length.toLocaleString('ko-KR')}`, tip: d.blank_reason ?? `스윕 주기 ${d.source.stock.cadence_s}초` };

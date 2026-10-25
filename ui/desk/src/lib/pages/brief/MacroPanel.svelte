@@ -82,12 +82,11 @@
       </p>
 
       <div class="grid">
-        {#each data.sections.filter((x) => !MOVED.includes(x.id)) as s (s.id)}
+        <!-- 칸이 없는 구획은 세우지 않는다 · 수집 전 항목 목록("화면에서 뺀 항목 n개")도 화면에 두지 않는다(2026-10-26 정민님 폰 점검). -->
+        {#each data.sections.filter((x) => !MOVED.includes(x.id) && x.cells.length > 0) as s (s.id)}
           <div class="sec">
             <h3 class="st">{say('macroSection', s.id, s.id)}</h3>
-            {#if s.cells.length === 0}
-              <p class="dim">{s.blank_reason ?? '칸 없음'}</p>
-            {:else}
+            {#if s.cells.length > 0}
               <div class="rows">
               <table>
                 <tbody>
@@ -122,17 +121,15 @@
             {/if}
             {#if s.id === 'RATES'}
               {@const curve = curvePath(data, 200, 44)}
-              <div class="curve">
-                <span class="k">미 국채 곡선 · {say('macroSource', data.curve.source)}</span>
-                {#if curve}
+              {#if curve}
+                <div class="curve">
+                  <span class="k">미 국채 곡선 · {say('macroSource', data.curve.source)}</span>
                   <svg viewBox="-4 0 208 44" preserveAspectRatio="none" role="img" aria-label="미 국채 수익률 곡선 1개월–30년">
                     <path d={curve.d} vector-effect="non-scaling-stroke" />
                     {#each curve.dots as p (p.label)}<circle cx={p.x} cy={p.y} r="1.6"><title>{p.label}</title></circle>{/each}
                   </svg>
-                {:else}
-                  <span class="dim">만기 값이 둘 미만 — {data.curve.tenors.find((t) => t.value === null)?.value_blank_reason ?? '곡선 없음'}</span>
-                {/if}
-              </div>
+                </div>
+              {/if}
             {/if}
             {#if s.id === 'VOLATILITY'}<p class="note">{data.rules.krx_label ?? ''}</p>{/if}
           </div>
@@ -141,16 +138,6 @@
 
       <K200OptionsBlock k={data.k200_options} rule={data.rules.k200_options ?? null} />
 
-      {#if data.omitted.length > 0}
-        <details class="omit">
-          <summary>화면에서 뺀 항목 {data.omitted.reduce((n, m) => n + m.items.length, 0)}개 — 허용된 원천 없음 · 수집 전</summary>
-          <ul>
-            {#each data.omitted as m, i (i)}
-              <li><b>{m.items.map((x) => say('macroOmittedItem', x, x)).join(' · ')}</b> — {m.reason}</li>
-            {/each}
-          </ul>
-        </details>
-      {/if}
     {/snippet}
   </TopicBody>
   </div>
@@ -245,15 +232,6 @@
   }
   .curve circle {
     fill: var(--ink);
-  }
-  .omit {
-    margin-top: var(--sp-16);
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-  .omit ul {
-    margin: var(--sp-4) 0 0;
-    padding-left: var(--sp-16);
   }
   @media (max-width: 760px) {
     .body {

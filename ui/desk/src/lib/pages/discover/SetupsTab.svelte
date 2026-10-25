@@ -13,7 +13,6 @@
    * - 거름 넷(셋업 · 타이밍 · 원형 · 버킷)은 서버가 건다. 시장(국장 · 미장)은 페이지 맨 위 한 곳(AutoPage).
    */
   import { untrack } from 'svelte';
-  import { focusLine } from '../../data/guard';
   import type { DetailRequest } from '../../data/scenarioRequest';
   import type { DiscoverMarket } from '../../data/discover';
   import { demandTopics, desk, exposeLive, requestRuntime } from '../../data/client.svelte';
@@ -22,6 +21,7 @@
   import { droppedToday, type ListMove } from '../../data/lists';
   import type { TimelineRow } from '../../data/runtime';
   import type { BoardCandidate, ScenarioBoardData } from '../../data/scenarioBoard';
+  import type { SetupScreenData } from '../../data/setups';
   import { kstHm, kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { portfolioPath } from '../../nav';
@@ -30,7 +30,6 @@
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Term from '../../widgets/Term.svelte';
   import { setupFocus } from '../analysis/setupFocus.svelte';
   import { gateCell } from '../auto/gates';
@@ -127,21 +126,16 @@
   const active = $derived(activeFilters(filters));
   const runnerLine = $derived(data ? runnerSourceLine(data) : null);
   const meta = $derived.by(() => {
-    if (!data) return null;
-    // 화면 = 판정일 · 스캔 · 러너 시각 · 받은 러너 후보 수만. 규칙 · 화면 판본 번호는 툴팁(정민님 10-25 "코드 글자 제거" E13).
-    const parts = [
-      data.as_of ? `판정 ${data.as_of.slice(5)}` : '판정 없음',
-      data.source.run_ts ? `스캔 ${kstStamp(data.source.run_ts, now.minute)}` : '스캔 시각 없음',
-      lists?.as_of ? `러너 ${kstStamp(lists.as_of, now.minute)}` : null,
-      runnerCut ? `러너 후보 최근 ${runnerCut.shown}${runnerCut.total_count !== null ? ` / ${runnerCut.total_count}` : ''}` : null,
-    ].filter(Boolean);
+    if (!data?.as_of) return null;
+    // 화면 = 어느 장 종가로 판정한 표인지 한 마디(정민님 10-26 — 스캔 · 러너 시각과 받은 수를 줄줄이 늘어놓지 않음). 나머지는 툴팁.
     const tip = [
-      data.as_of ? `판정 세션 ${data.as_of}` : null,
+      `판정 세션 ${data.as_of}`,
+      data.source.run_ts ? `스캔 ${kstStamp(data.source.run_ts, now.minute)}` : null,
+      lists?.as_of ? `봇 목록 ${kstStamp(lists.as_of, now.minute)}` : null,
+      runnerCut ? `봇 열린 후보 ${runnerCut.total_count ?? '—'}건 중 최근 ${runnerCut.shown}건만 받음` : null,
       data.rule_version ? `검색식 규칙 ${data.rule_version}` : null,
-      data.screen_rule ? `화면 규칙 ${data.screen_rule}` : null,
-      runnerCut ? `러너 열린 후보 ${runnerCut.total_count ?? '—'}건 중 최근 발견 ${runnerCut.shown}건만 서버 응답에 실림` : null,
     ].filter(Boolean);
-    return { tone: 'muted' as const, text: parts.join(' · '), tip: tip.join(' · ') };
+    return { tone: 'muted' as const, text: `${data.as_of.slice(5).replace('-', '.')} 종가 기준`, tip: tip.join(' · ') };
   });
 
   /** 러너 목록을 못 읽은 행의 칸 말 — 받는 중 · 읽지 못함(서버 사유). */
@@ -153,7 +147,13 @@
     return { label: '목록 받는 중', tip: null };
   });
 
-  const merged = $derived<FlowRow[]>(data ? sortRows(mergeRows(data, lists, openRows, !active)) : []);
+  /**
+   * 셋업 표(요청 때 계산 — 무거운 조회)를 받지 못했으면 봇 후보(목록 · 열린 후보)만으로 표를 그린다 — 블록 전체를 오류 한 줄로
+   * 바꾸지 않는다(2026-10-26 05:39 미장 셋업 표 읽기 9.95초 → 제한 시간 '응답 없음'). 거름 넷은 셋업 표의 칸이라 그동안 쓸 수 없다.
+   */
+  const failed = $derived(q.state.error !== null && !data);
+  const rowsSrc = $derived<Pick<SetupScreenData, 'rows'> | null>(data ?? (failed ? { rows: [] } : null));
+  const merged = $derived<FlowRow[]>(rowsSrc ? sortRows(mergeRows(rowsSrc, lists, openRows, !active)) : []);
   const counts = $derived(chipCounts(merged));
   const chips = $derived<Chip[]>(chosen ?? defaultChips(counts));
   /** 기본 칩은 러너 목록 답(또는 그 오류)이 온 뒤에 정한다 — 셋업 표만 먼저 오면 전체로 그렸다가 후보 + 워치로 접히지 않게. */
@@ -244,12 +244,29 @@
   };
 
   const truncated = $derived(data?.rows_total_count != null && data.rows_total_count > data.rows.length);
-  const chipCount = (c: Chip) => (c === 'ALL' ? allCountText(counts.ALL, truncated) : String(counts[c]));
-  const chipTip = (c: Chip) => (c === 'ALL' && truncated && data ? `종목 수 — 서버가 셋업 표를 앞 ${data.rows.length}행으로 자름(전체 ${data.rows_total_count}행), 잘린 행의 종목은 세지 못함` : c === 'ALL' ? '종목 수(한 종목 = 한 줄)' : (c === 'WATCH' || c === 'CANDIDATE') && listsError ? listsError : null);
+  /** 서버가 응답 상한으로 자른 목록 — 칩 수 뒤 `+`(받은 행만 셀 수 있다), 까닭 · 전체 수는 칩 툴팁. */
+  const cutOf = (c: Chip) => (c === 'WATCH' ? (lists?.watch.cut ?? null) : c === 'CANDIDATE' ? (lists?.candidate.cut ?? runnerCut ?? null) : null);
+  const chipCount = (c: Chip) => (c === 'ALL' ? allCountText(counts.ALL, truncated || runnerCut !== null) : allCountText(counts[c], cutOf(c) !== null));
+  const chipTip = (c: Chip) => {
+    if (c === 'ALL') return truncated && data ? `종목 수 — 셋업 표 ${data.rows_total_count}행 중 앞 ${data.rows.length}행만 받음` : '종목 수(한 종목 = 한 줄)';
+    if (listsError) return listsError;
+    const cut = cutOf(c);
+    return cut ? `받은 ${cut.shown.toLocaleString('ko-KR')}건만 셈(전체 ${cut.total_count?.toLocaleString('ko-KR') ?? '—'}건)` : null;
+  };
+  /** 오늘 목록에서 빠진 종목 — 한 종목 한 번(같은 종목의 후보가 여럿 빠져도), 서버 순서. */
+  const droppedNames = $derived.by(() => {
+    const seen = new Set<string>();
+    return dropped.filter((m) => {
+      const k = m.symbol ?? m.instrument_id;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  });
   const COLS = 12;
 </script>
 
-<Section dense id="setups" title={`오늘 후보${data && settled ? ` ${shown.length}` : ''}`} {meta}>
+<Section dense id="setups" title={`오늘 후보${rowsSrc && settled ? ` ${shown.length}` : ''}`} {meta}>
   <div class="bar">
     {#each FILTERS as f (f.key)}
       <label class="pick">
@@ -266,30 +283,34 @@
 
   <div class="chips" role="group" aria-label="목록">
     {#each CHIPS as c (c)}
-      <button type="button" class="chip" aria-pressed={settled && chips.includes(c)} disabled={!data || !settled} onclick={() => press(c)} use:tip={chipTip(c)}>
-        {CHIP_LABEL[c]} <span class="tnum">{data && settled ? chipCount(c) : '—'}</span>
+      <button type="button" class="chip" aria-pressed={settled && chips.includes(c)} disabled={!rowsSrc || !settled} onclick={() => press(c)} use:tip={chipTip(c)}>
+        {CHIP_LABEL[c]} <span class="tnum">{rowsSrc && settled ? chipCount(c) : '—'}</span>
       </button>
     {/each}
-    {#if data && settled && counts.HELD > 0}
+    {#if rowsSrc && settled && counts.HELD > 0}
       <a class="chip held" href={router.href(portfolioPath('paper'))} use:tip={'보유 자세히는 포트폴리오에서'}>보유 <span class="tnum">{counts.HELD}</span> →</a>
     {/if}
   </div>
 
-  {#if q.state.error && !data}
-    <ErrorState error={q.state.error} pending={q.state.pending} onretry={() => q.reload(req)} compact />
-  {:else if !data || !settled}
-    <SkLines lines={4} />
+  {#if failed && q.state.error}
+    <!-- 셋업 표만 못 받음 — 봇 후보 행은 아래 표에 그대로(거름 넷은 셋업 표의 칸이라 그동안 꺼짐). -->
+    <p class="blank fail" use:tip={describeError(q.state.error)}>
+      셋업 표를 받지 못함{#if q.state.pending} · 다시 받는 중{:else} · <button type="button" class="link" onclick={() => q.reload(req)}>다시 받기</button>{/if}
+    </p>
+  {/if}
+  {#if !rowsSrc || !settled}
+    {#if !failed}<SkLines lines={4} />{/if}
   {:else}
     {#if summary}<p class="summary">{summary}</p>{/if}
-    {#if runnerLine}<p class="blank">{runnerLine}</p>{/if}
-    {#if listsError && lists}<p class="blank">러너 목록 새로 받지 못함(지난 답) — {listsError}</p>{/if}
-    {#if shown.length === 0 && dropped.length === 0}
+    {#if runnerLine}<p class="blank" use:tip={runnerLine.tip}>{runnerLine.text}</p>{/if}
+    {#if listsError && lists}<p class="blank" use:tip={listsError}>봇 목록 갱신 실패 · 직전 값</p>{/if}
+    {#if shown.length === 0}
       {#if active}
         <p class="blank">조건에 맞는 셋업 없음 — 거름: {active}</p>
       {:else if merged.length}
-        <p class="blank">{chips.map((c) => CHIP_LABEL[c]).join(' · ')} 행 없음</p>
+        <p class="blank">{chips.map((c) => CHIP_LABEL[c]).join(' · ')} 없음</p>
       {:else}
-        <p class="blank">{data.gaps.map((g) => g.reason).join(' · ') || '셋업 없음'}</p>
+        <p class="blank">오늘 후보 없음</p>
       {/if}
     {:else}
       <div class="scroll">
@@ -300,7 +321,7 @@
               <th scope="col">종목</th>
               <th scope="col" use:tip={'러너 목록 카드의 등급(트리거 전이면 미리보기) — 얼마나 크게 거는지, 진입 판정이 아님'}>등급</th>
               <th scope="col">셋업</th>
-              <th scope="col" use:tip={'러너 진입 상태 — 대기 · 무장 · 발화 · 보유'}>상태</th>
+              <th scope="col" use:tip={'봇 진입 상태 — 대기 · 무장 · 발화 · 보유, 진입 시나리오 전이면 발견 · 관찰'}>상태</th>
               <th scope="col" class="num" use:tip={'진입가 — 러너 값(주문이 쓰는 값), 러너 값이 없으면 검색식 값'}>진입</th>
               <th scope="col" class="num" use:tip={'무효선 — 종가 판정'}>무효</th>
               <th scope="col" class="num" use:tip={'하드 손절'}>손절</th>
@@ -326,11 +347,11 @@
                   {#if v.code}<span class="code mono">{v.code}</span>{/if}
                 </td>
                 <td data-k="등급" class="grade" class:none={!v.grade.text || v.grade.text === '—'} use:tip={v.grade.tip}>{v.grade.text}</td>
-                <td data-k="셋업" use:tip={v.setup.tip}>
+                <td data-k="셋업" class:none={!v.setup.text && g.views.length <= 1} use:tip={v.setup.tip}>
                   <span class="setup">{v.setup.text}</span>{#if v.setup.sub}<span class="sub">{v.setup.sub}</span>{/if}
                   {#if g.views.length > 1}<button type="button" class="more-setups" aria-expanded={isOpen} onclick={() => toggle(g.key)}>외 셋업 {g.views.length - 1}</button>{/if}
                 </td>
-                <td data-k="상태">
+                <td data-k="상태" class:none={!v.state.text}>
                   {#if v.state.code === 'ACTIVE'}
                     <a class="state on" href={router.href(portfolioPath('paper'))} use:tip={'보유 — 자세히는 포트폴리오'}>{v.state.text} →</a>
                   {:else if v.candidateId && v.state.text}
@@ -339,11 +360,11 @@
                     <span class="state" use:tip={v.state.tip}>{v.state.text}</span>
                   {/if}
                 </td>
-                <td data-k="진입" class="num tnum e" class:diff={v.e.differs} use:tip={v.e.tip}>{v.e.text}</td>
-                <td data-k="무효" class="num tnum" class:diff={v.x.differs} use:tip={v.x.tip}>{v.x.text}</td>
-                <td data-k="손절" class="num tnum" class:diff={v.h.differs} use:tip={v.h.tip}>{v.h.text}</td>
-                <td data-k="현재가" class="num tnum" class:stale={v.price.stale} use:tip={v.price.tip}>{v.price.text}</td>
-                <td data-k="진입까지" class="num tnum dist" use:tip={v.dist.tip}>{v.dist.text}</td>
+                <td data-k="진입" class="num tnum e" class:none={!v.e.text} class:diff={v.e.differs} use:tip={v.e.tip}>{v.e.text}</td>
+                <td data-k="무효" class="num tnum" class:none={!v.x.text} class:diff={v.x.differs} use:tip={v.x.tip}>{v.x.text}</td>
+                <td data-k="손절" class="num tnum" class:none={!v.h.text} class:diff={v.h.differs} use:tip={v.h.tip}>{v.h.text}</td>
+                <td data-k="현재가" class="num tnum" class:none={!v.price.text} class:stale={v.price.stale} use:tip={v.price.tip}>{v.price.text}</td>
+                <td data-k="진입까지" class="num tnum dist" class:none={!v.dist.text} use:tip={v.dist.tip}>{v.dist.text}</td>
                 <td data-k="막힌 이유" class="gate" class:none={!gate || gate.text === '—' || !gate.text} class:muted={gate?.tone === 'muted'} use:tip={gate?.tip ?? null}>{gate && gate.text !== '—' ? gate.text : ''}</td>
                 <td data-k="최근" class="num tnum when" class:none={!v.lastAt} use:tip={v.lastAt ? kstStamp(v.lastAt, now.minute) : null}>{v.lastAt ? kstHm(v.lastAt, now.minute) : ''}</td>
               </tr>
@@ -362,19 +383,19 @@
                             {#each g.views as s, i (s.key)}
                               {@const sg = s.candidateId ? gateCell(gates.data, gates.error, s.candidateId, (at) => kstStamp(at, now.minute)) : null}
                               <tr class:lead={i === 0}>
-                                <td data-k="셋업" use:tip={s.setup.tip}>{s.setup.text}{#if s.setup.sub}<span class="sub">{s.setup.sub}</span>{/if}</td>
+                                <td data-k="셋업" class:none={!s.setup.text} use:tip={s.setup.tip}>{s.setup.text}{#if s.setup.sub}<span class="sub">{s.setup.sub}</span>{/if}</td>
                                 <td data-k="등급" class="grade" class:none={!s.grade.text || s.grade.text === '—'} use:tip={s.grade.tip}>{s.grade.text}</td>
-                                <td data-k="상태">
+                                <td data-k="상태" class:none={!s.state.text}>
                                   {#if s.candidateId && s.state.text}
                                     <button type="button" class="state link" class:on={s.state.code !== null} onclick={(e) => openRunner(e, s.candidateId)} use:tip={s.state.tip ?? '후보 기록'}>{s.state.text}</button>
                                   {:else}
                                     <span class="state" use:tip={s.state.tip}>{s.state.text}</span>
                                   {/if}
                                 </td>
-                                <td data-k="진입" class="num tnum" class:diff={s.e.differs} use:tip={s.e.tip}>{s.e.text}</td>
-                                <td data-k="무효" class="num tnum" class:diff={s.x.differs} use:tip={s.x.tip}>{s.x.text}</td>
-                                <td data-k="손절" class="num tnum" class:diff={s.h.differs} use:tip={s.h.tip}>{s.h.text}</td>
-                                <td data-k="진입까지" class="num tnum dist" use:tip={s.dist.tip}>{s.dist.text}</td>
+                                <td data-k="진입" class="num tnum" class:none={!s.e.text} class:diff={s.e.differs} use:tip={s.e.tip}>{s.e.text}</td>
+                                <td data-k="무효" class="num tnum" class:none={!s.x.text} class:diff={s.x.differs} use:tip={s.x.tip}>{s.x.text}</td>
+                                <td data-k="손절" class="num tnum" class:none={!s.h.text} class:diff={s.h.differs} use:tip={s.h.tip}>{s.h.text}</td>
+                                <td data-k="진입까지" class="num tnum dist" class:none={!s.dist.text} use:tip={s.dist.tip}>{s.dist.text}</td>
                                 <td data-k="막힌 이유" class="gate" class:none={!sg || sg.text === '—' || !sg.text} class:muted={sg?.tone === 'muted'} use:tip={sg?.tip ?? null}>{sg && sg.text !== '—' ? sg.text : ''}</td>
                               </tr>
                             {/each}
@@ -417,31 +438,19 @@
                 </tr>
               {/if}
             {/each}
-            {#each dropped as m (m.candidate_id)}
-              <tr class="gone">
-                <td class="ex"></td>
-                <td class="who"><span class="nm">{m.name ?? m.symbol ?? m.instrument_id}</span><span class="code mono">{m.symbol ?? m.instrument_id}</span></td>
-                <td colspan={COLS - 2} class="why">오늘 {kstStamp(m.at, now.minute)} {m.from_list === 'WATCH' ? '워치' : '후보'}에서 빠짐 — {m.reason}</td>
-              </tr>
-            {/each}
           </tbody>
         </table>
       </div>
-      {#each data.gaps as g (g.field + g.reason)}<p class="blank">{g.reason}</p>{/each}
     {/if}
-    {#if lists}
-      {@const candidateFocus = focusLine(lists.candidate.focus)}
-      {#if candidateFocus}<p class="dim">봇 후보 — {candidateFocus}</p>{/if}
-      {#each [{ what: '봇 후보', cut: lists.candidate.cut }, { what: '감시', cut: lists.watch.cut }] as x (x.what)}
-        {#if x.cut}<p class="dim">{x.what} 목록이 응답 1MB 상한으로 잘림 — 전체 {x.cut.total_count?.toLocaleString('ko-KR') ?? '?'} 중 {x.cut.shown.toLocaleString('ko-KR')}건 표시</p>{/if}
-      {/each}
-      {#if lists.moves_total_count !== null && lists.moves && lists.moves_total_count > lists.moves.length}<p class="dim">오늘 이동 — 전체 {lists.moves_total_count.toLocaleString('ko-KR')} 중 최근 {lists.moves.length.toLocaleString('ko-KR')}건 표시</p>{/if}
-    {/if}
-    {#if lists?.moves === null}<p class="blank">오늘 빠진 종목을 보이지 못함 — {lists.moves_blank_reason ?? '이동 기록을 읽지 못함'}</p>{/if}
-    {#if lists?.row_defects.length}
-      <details class="defects">
-        <summary>러너 DB 에서 읽지 못한 목록 행 {lists.row_defects.length}건 제외</summary>
-        <ul>{#each lists.row_defects as x, i (i)}<li>{x.table} · {x.key} — {x.reason}</li>{/each}</ul>
+    {#if droppedNames.length}
+      <!-- 오늘 워치 · 후보 목록에서 빠진 종목 — 한 종목 한 번, 접어 둔다(빠진 시각 · 서버 사유는 툴팁). -->
+      <details class="gone-fold">
+        <summary>오늘 목록에서 빠짐 <span class="tnum">{droppedNames.length}</span>종목</summary>
+        <ul class="gone-list">
+          {#each droppedNames as m (m.candidate_id)}
+            <li use:tip={`${kstStamp(m.at, now.minute)} ${m.from_list === 'WATCH' ? '워치' : '후보'}에서 빠짐 — ${m.reason}`}>{m.name ?? m.symbol ?? m.instrument_id}</li>
+          {/each}
+        </ul>
       </details>
     {/if}
   {/if}
@@ -531,10 +540,35 @@
     overflow-wrap: anywhere;
   }
 
-  .blank,
-  .defects {
+  .blank {
     font-size: var(--fs-13);
     color: var(--ink3);
+  }
+
+  .blank.fail {
+    margin-bottom: 8px;
+    color: var(--ink2);
+  }
+
+  /* 오늘 목록에서 빠진 종목 — 접힘, 이름만 쉼표 없이 흐르는 줄. */
+  .gone-fold {
+    margin-top: 10px;
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .gone-fold > summary {
+    cursor: pointer;
+    color: var(--ink2);
+  }
+
+  .gone-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
   }
 
   .scroll {
@@ -710,10 +744,6 @@
     white-space: nowrap;
   }
 
-  .gone td {
-    color: var(--ink3);
-  }
-
   .link {
     padding: 0;
     font: inherit;
@@ -869,7 +899,6 @@
     }
 
     td.who,
-    td.why,
     tr.more td {
       grid-column: 1 / -1;
     }

@@ -24,7 +24,7 @@
   const SHOWN = ['CANDIDATES', 'SCENARIO_READY', 'ARMED', 'TRIGGERED', 'ORDERS_WAITING'] as const;
   const meta = $derived.by(() => {
     const d = topic.env?.data;
-    if (!d) return V2_ZONES.P.model;
+    if (!d) return '';
     const s = d.runtime_source;
     const at = s.as_of ? `${kstStamp(s.as_of, now.ms)} (${ago(s.as_of, now.ms)})` : (s.as_of_blank_reason ?? '기록 시각 없음');
     return { tone: s.status === 'READY' ? ('ok' as const) : ('warn' as const), text: `${say('runtimeSource', s.status, s.status)} · ${at}`, tip: s.blank_reason ?? `러너 원천 ${s.status}` };
@@ -49,7 +49,7 @@
           {/each}
         </div>
       {:else}
-        <p class="tv-gap"><span class="tv-tag">원천 없음</span><span>후보 깔때기 — {d.candidates_blank_reason ?? '이 서버 응답에 funnel 칸 없음'}</span></p>
+        <p class="tv-mut" use:tip={d.candidates_blank_reason ?? null}>후보 단계 정보 없음</p>
       {/if}
       <dl class="tv-kv kv">
         <dt>오늘 체결</dt>

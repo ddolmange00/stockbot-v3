@@ -122,7 +122,7 @@
           {/if}
         {:else}
           <table class="ptab">
-            <thead><tr><th>셋업</th><th>방식</th><th>진입 E</th><th>무효화 X</th><th>손절 H</th><th>패키지</th></tr></thead>
+            <thead><tr><th>셋업</th><th>방식</th><th>진입</th><th>무효</th><th>손절</th><th>패키지</th></tr></thead>
             <tbody>
               {#each dp.scenarios as s (`${s.setup}-${s.timing}`)}
                 <tr>
@@ -245,15 +245,15 @@
 
         {#if plan.invalidation_model}
           {@const im = plan.invalidation_model}
-          <h3 class="sub">무효화선 X · 하드 손절 H <span class="dim">— <Term domain="planModel" code={plan.package?.plan_model ?? 'X_MODEL'} />, 값은 러너 규칙 그대로</span></h3>
+          <h3 class="sub">무효선 · 손절선 <span class="dim">— <Term domain="planModel" code={plan.package?.plan_model ?? 'X_MODEL'} />, 값은 러너 규칙 그대로</span></h3>
           {#if im.text}<p class="line">{im.text}</p>{:else if im.blank_reason}<p class="line dim">{im.blank_reason}</p>{/if}
           <dl class="read">
             <div>
-              <dt>무효화선 X</dt>
+              <dt>무효선</dt>
               <dd><span class="tnum">{im.x ? priceText(im.x) : '—'}</span>{#if im.cushion}<span class="tnum">쿠션 {priceText(im.cushion)}{#if im.cushion_atr !== null} · {im.cushion_atr} ATR{/if}</span>{/if}</dd>
             </div>
             <div>
-              <dt>하드 손절 H</dt>
+              <dt>손절선</dt>
               <dd><span class="tnum">{im.hard_stop ? priceText(im.hard_stop) : '—'}</span>{#if im.hard_stop_spec}<span><Term domain="planInvalidation" code={im.hard_stop_spec} /></span>{/if}</dd>
             </div>
             <div>

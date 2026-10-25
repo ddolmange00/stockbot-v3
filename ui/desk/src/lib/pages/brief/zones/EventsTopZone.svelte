@@ -7,6 +7,8 @@
    * 3) 핵심 사건 5(ui.event_radar.v1 `top5` — 서버가 고른 순서 그대로) — 시각·유형·출처 · 제목 · 4단 해석 한 줄 · 영향 종목 칩.
    * 모두 시장 선택으로만 거른다. 행 → P-06 · 종목 칩 → P-01 · "전체 이벤트" = 칸 머리 링크. 오늘 일정 중요도 = 일정 해석 생산자의
    * 선언 규칙 값(§24 — 이름 옆 작은 글자), 값이 없는 행은 칸마다 되풀이하지 않고 캘린더 탭에만 공백 표지로 둔다.
+   * 2026-10-26 정민님 폰 점검: 머리의 "원천 6/9 실시간 · 핵심 0/5 — 5건 미만(서버 top5 0건)" · 몸통의 "서버 top5 0건 중 …" 같은 개발 문구를
+   * 뺐다(원천 수 · 서버 사유 · 시장 미상 수는 툴팁). 다음 발표 · 오늘 일정 · 핵심 사건이 모두 없으면 구획째 서지 않는다(일정 칸이 다음 일정을 보인다).
    */
   import { desk } from '../../../data/client.svelte';
   import type { CalendarRow } from '../../../data/briefing';
@@ -16,10 +18,9 @@
   import type { BriefMarket } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
   import SkFeed from '../../../widgets/skeleton/SkFeed.svelte';
-  import Blank from '../../../widgets/state/Blank.svelte';
   import Mark from '../../../widgets/state/Mark.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
-  import { ZONES, zoneMeta, type ZoneId } from '../board';
+  import { ZONES, type ZoneId } from '../board';
   import { calendarTitle, calendarValue, kstHm } from '../calendar';
   import EventLine from '../EventLine.svelte';
   import { DOT_LABEL, dotKind } from '../month';
@@ -45,16 +46,14 @@
    */
   const meta = $derived.by(() => {
     const env = topic.env;
-    if (!env) return zoneMeta(ZONES[ID]);
-    const extra = [
-      `핵심 ${rows.length}/5${rows.length < 5 ? ` — 5건 미만(서버 top5 ${env.data.top5.length}건)` : ''}`,
-      cal.env ? (today ? `오늘 일정 ${schedule.length}건` : '오늘 일정 — today_kst 없음') : null,
-      unknown,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    return env.data.sources.length ? sourcesLine(env.data.sources, now.ms, extra) : generatedLine(env.generated_at, now.ms, extra);
+    if (!env) return '';
+    const extra = schedule.length ? `오늘 일정 ${schedule.length}건` : null;
+    const line = env.data.sources.length ? sourcesLine(env.data.sources, now.ms, extra) : generatedLine(env.generated_at, now.ms, extra);
+    const more = [`핵심 ${rows.length}/5 (서버 top5 ${env.data.top5.length}건)`, env.data.blank_reason, cal.env && !today ? '달력 today_kst 없음' : null, unknown].filter(Boolean).join(' · ');
+    return { ...line, tip: `${line.tip} · ${more}` };
   });
+  /** 다 받았는데 다음 발표 · 오늘 일정 · 핵심 사건이 모두 없으면 구획을 세우지 않는다. */
+  const empty = $derived(topic.env !== null && cal.env !== null && next === null && schedule.length === 0 && rows.length === 0);
 
   function open(row: CalendarRow) {
     overlays.open('modal', { type: 'event', source: 'calendar', id: row.id });
@@ -63,6 +62,7 @@
 
 <!-- TERDIEN 시안 BRIEF §1-7: 공시·뉴스 호재/악재/중립 한 줄과 항목별 표지 — 이벤트 계약(ui.event_radar.v1)에 판정 필드가 없다. -->
 
+{#if !empty}
 <Zone id={ID} title={ZONES[ID].title} {meta} action={{ href: '/brief/events', label: '전체 이벤트 →' }}>
   <div class="stack">
     <!-- 다음 발표 한 줄(카드 없이) — 남은 시간을 크게, 무엇인지는 그 옆에. -->
@@ -74,7 +74,7 @@
         <button type="button" class="nx" onclick={() => open(row)}>
           <span class="k">다음 발표</span>
           <span class="left tnum">{remaining(next.at, now.ms)} 후</span>
-          <span class="t"><span class="tnum">{kstHm(next.at)}</span> {row.market} · {calendarTitle(row)}</span>
+          <span class="t"><span class="tnum">{kstHm(next.at)}</span> {row.market ? `${say('calendarRegion', row.market, row.market)} · ` : ''}{calendarTitle(row)}</span>
         </button>
       {:else if cal.env === null}
         <Mark tone="warn" text="일정 조회 실패" reason="캘린더를 받지 못함 — 오늘 일정은 캘린더 탭에서 다시 시도" />
@@ -90,7 +90,7 @@
           <li>
             <button type="button" class="srow" onclick={() => open(r)}>
               <span class="st tnum">{r.at ? kstHm(r.at) : '날짜만'}</span>
-              <span class="sm">{r.market}</span>
+              <span class="sm">{r.market ? say('calendarRegion', r.market, r.market) : ''}</span>
               <span class="sk"><span class="dot k-{k.toLowerCase()}" aria-hidden="true"></span>{DOT_LABEL[k]}</span>
               <span class="sx">{calendarTitle(r)}{#if r.importance}<span class="imp">{say('importance', r.importance, r.importance)}</span>{/if}</span>
               <span class="sv tnum">{calendarValue(r)}</span>
@@ -103,13 +103,9 @@
     <div class="list">
       <TopicBody state={topic} topic="eventRadar">
         {#snippet skeleton()}<SkFeed rows={5} />{/snippet}
-        {#snippet children(env)}
+        {#snippet children(_env)}
           {#if rows.length === 0}
-            {#if env.data.blank_reason}
-              <Blank reason={env.data.blank_reason} compact />
-            {:else}
-              <p class="none">핵심 사건 0건 — 서버 top5 {env.data.top5.length}건 중 시장이 맞는 사건 없음</p>
-            {/if}
+            <p class="none">핵심 사건 없음</p>
           {:else}
             <ul>
               {#each rows as e, i (i)}
@@ -117,12 +113,12 @@
               {/each}
             </ul>
           {/if}
-          {#if unknown}<p class="none">{unknown}</p>{/if}
         {/snippet}
       </TopicBody>
     </div>
   </div>
 </Zone>
+{/if}
 
 <style>
   .stack {

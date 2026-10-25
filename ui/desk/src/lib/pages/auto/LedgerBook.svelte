@@ -41,7 +41,8 @@
       return { key: f.fill_id, at: f.occurred_at, name: f.name ?? f.symbol ?? f.instrument_id, side: f.side, purpose: o ? purpose(o) : '—', qty: decimalText(f.qty), price: price(f.price), fee: price(f.fee), real: true, tip: o ? orderTip(o) : null };
     });
     for (const o of noFillRow) {
-      rows.push({ key: `o:${o.key}`, at: o.at, name: o.name, side: o.side ?? '', purpose: purpose(o), qty: `${decimalText(o.filled ?? '0')}${o.qty && o.filled !== o.qty ? ` / ${decimalText(o.qty)}` : ''}`, price: o.limit ? `지정 ${price(o.limit)}` : '시장가', fee: '—', real: false, tip: orderTip(o) });
+      // 체결 행 없이 증권사 일별 주문 조회로 체결 수량만 확인한 주문 — 가격 칸은 주문 가격(지정가 · 시장가), 수수료 칸은 비운다(사유는 줄 툴팁).
+      rows.push({ key: `o:${o.key}`, at: o.at, name: o.name, side: o.side ?? '', purpose: purpose(o), qty: `${decimalText(o.filled ?? '0')}${o.qty && o.filled !== o.qty ? ` (주문 ${decimalText(o.qty)})` : ''}`, price: o.limit ? `지정 ${price(o.limit)}` : '시장가', fee: '', real: false, tip: [orderTip(o), '체결가 · 수수료 기록 없음 — 증권사 주문 조회로 체결 수량만 확인'].join('\n') });
     }
     return rows.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
   });
@@ -52,11 +53,11 @@
 
 <div class="book">
   {#if allAbsent}
-    <p class="blank">체결 · 주문 기록 없음 — {absentReason}</p>
+    <p class="blank" use:tip={absentReason}>체결 · 주문 기록을 읽지 못함</p>
   {:else}
     <h3>체결 <span class="cnt tnum">{(d.fills?.length ?? 0) + noFillRow.length}건</span></h3>
     {#if d.fills === null}
-      <p class="blank">{reasonText(d.execution_blank_reason)}</p>
+      <p class="blank" use:tip={reasonText(d.execution_blank_reason)}>체결 기록을 읽지 못함</p>
     {:else if d.fills.length === 0 && noFillRow.length === 0}
       <p class="blank">체결 없음</p>
     {:else}
@@ -72,26 +73,23 @@
                 <td>{r.purpose}</td>
                 <td class="num tnum" data-l="수량">{r.qty}</td>
                 <td class="num tnum" class:dim={!r.real} data-l="체결가">{r.price}</td>
-                <td class="num tnum" class:dim={!r.real} data-l="수수료">{r.fee}</td>
+                {#if r.fee}<td class="num tnum" data-l="수수료">{r.fee}</td>{:else}<td class="num"></td>{/if}
               </tr>
             {/each}
           </tbody>
         </table>
       </div>
-      {#if noFillRow.length}
-        <p class="note">체결가 · 수수료 없는 {noFillRow.length}건 = 집행 장부(execution.sqlite fills)에 체결 행이 없음 — 증권사 일별 주문 조회로 체결 수량만 확인한 주문. 가격 칸은 주문 지정가(시장가면 '시장가').</p>
-      {/if}
     {/if}
 
-    <h3>집행 주문 <span class="cnt tnum">{orders.length}건</span></h3>
+    <h3>주문 <span class="cnt tnum">{orders.length}건</span></h3>
     {#if d.orders === null}
-      <p class="blank">{reasonText(d.execution_blank_reason)}</p>
+      <p class="blank" use:tip={reasonText(d.execution_blank_reason)}>주문 기록을 읽지 못함</p>
     {:else if orders.length === 0}
       <p class="blank">주문 없음</p>
     {:else}
       <div class="tbl-wrap">
         <table class="tbl m-stack">
-          <thead><tr><th>시각</th><th>종목</th><th>구분</th><th>목적</th><th class="num">수량 · 체결</th><th class="num">가격</th><th>상태</th></tr></thead>
+          <thead><tr><th>시각</th><th>종목</th><th>구분</th><th>목적</th><th class="num">체결 / 주문</th><th class="num">가격</th><th>상태</th></tr></thead>
           <tbody>
             {#each orders as o (o.key)}
               <tr class:off={o.state === 'REJECTED' || o.state === 'CANCELLED'} use:tip={orderTip(o)}>
@@ -99,7 +97,7 @@
                 <td class="m-lead">{o.name}</td>
                 <td class="side-{o.side}"><Term domain="side" code={o.side} /></td>
                 <td>{purpose(o)}</td>
-                <td class="num tnum" data-l="수량 · 체결">{o.qty ? decimalText(o.qty) : '—'} · {o.filled ? decimalText(o.filled) : '—'}</td>
+                <td class="num tnum" data-l="체결 / 주문">{o.filled ? decimalText(o.filled) : '0'} / {o.qty ? `${decimalText(o.qty)}주` : '—'}</td>
                 <td class="num tnum" data-l="가격">{o.limit ? price(o.limit) : o.kind === 'MARKET' ? '시장가' : '—'}</td>
                 <td data-l="상태"><Term domain="orderState" code={o.state} /></td>
               </tr>
@@ -134,17 +132,11 @@
     color: var(--ink3);
   }
 
-  .blank,
-  .note {
+  .blank {
     margin: 0;
     font-size: var(--fs-13);
     color: var(--ink3);
     overflow-wrap: anywhere;
-  }
-
-  .note {
-    margin-top: 6px;
-    font-size: var(--fs-12);
   }
 
   .tbl-wrap {

@@ -178,7 +178,7 @@ describe('모의 계좌 모델(ui.runtime_paper.v1)', () => {
 
 describe('표기와 주소', () => {
   it('차이 표기 = 서버 값에 부호만', () => {
-    expect(signedText('50.0000')).toBe('+50.0000');
+    expect(signedText('50.0000')).toBe('+50');
     expect(signedText('-30')).toBe('−30');
     expect(signedText('0')).toBe('0');
     expect(signedText(-1)).toBe('−1');

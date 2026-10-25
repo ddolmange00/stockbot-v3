@@ -14,19 +14,17 @@
   import { interestList as il } from '../../shell/interest.svelte';
   import { EVENT_TYPES, type EventRow, type EventType } from '../../data/briefing';
   import { currentError } from '../../data/protocol';
+  import { tradeDay } from '../../format';
   import { now } from '../../now.svelte';
   import type { BriefMarket } from '../../router.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import SkFeed from '../../widgets/skeleton/SkFeed.svelte';
-  import Blank from '../../widgets/state/Blank.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import ToggleChip from '../../widgets/ToggleChip.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
-  import Mark from '../../widgets/state/Mark.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import EventDetail from './EventDetail.svelte';
   import EventTable from './EventTable.svelte';
-  import { oneLine } from './event';
   import { EVENT_TYPE_LABEL } from './EventLine.svelte';
   import Region from './Region.svelte';
   import TopicBody from './TopicBody.svelte';
@@ -68,20 +66,6 @@
   const watched = (e: (typeof items)[number]) => watchKeys === null || e.symbols.some((s) => watchKeys.has(`${s.market ?? e.market}:${s.code}`));
   const feed = $derived(items.filter((e) => (typeSel === 'ALL' || e.type === typeSel) && (importance === null || e.importance === importance) && (!watchOnly || watched(e))));
 
-  // 원문 기반 해석이 없는 행 — 사유를 행마다 쓰지 않고 머리에서 한 번 센다(사유 원문의 첫 마디별 건수는 툴팁).
-  const missing = $derived.by(() => {
-    const counts = new Map<string, number>();
-    let n = 0;
-    for (const e of feed) {
-      if (oneLine(e.interpretation, e.reaction) !== null) continue;
-      n += 1;
-      const r = (e.interpretation?.blank_reason ?? e.blank_reason ?? NO_REASON).split(' — ')[0];
-      counts.set(r, (counts.get(r) ?? 0) + 1);
-    }
-    const ranked = [...counts].sort((a, b) => b[1] - a[1]);
-    return n === 0 ? null : { n, top: ranked[0][0], tip: ranked.map(([r, c]) => `${r} ${c}건`).join(String.fromCharCode(10)) };
-  });
-
   // 넓은 화면(≥1280px) = 목록 오른쪽에 고른 사건 상세(처음엔 첫 행), 좁은 화면 = 행을 누르면 P-06.
   let wide = $state(false);
   $effect(() => {
@@ -101,8 +85,9 @@
   const line = $derived.by(() => {
     const env = topic.env;
     if (!env) return null;
-    const extra = `${feed.length}/${items.length}건${unknown ? ` · ${unknown}` : ''}`;
-    return env.data.sources.length ? sourcesLine(env.data.sources, now.ms, extra) : generatedLine(env.generated_at, now.ms, extra);
+    const extra = feed.length === items.length ? `${items.length}건` : `${feed.length} / ${items.length}건`;
+    const base = env.data.sources.length ? sourcesLine(env.data.sources, now.ms, extra) : generatedLine(env.generated_at, now.ms, extra);
+    return unknown ? { ...base, tip: `${base.tip} · ${unknown}` } : base;
   });
 
 </script>
@@ -126,32 +111,30 @@
       </select>
     </label>
     <ToggleChip label="관심만" pressed={watchOnly} ontoggle={() => (watchOnly = !watchOnly)} />
-    {#if watchOnly && watchKeys === null}<span class="meta tone-muted">관심 목록 {il.data ? `기록을 읽지 못해 거르지 않음 — ${il.data.ledger.blank_reason ?? NO_REASON}` : (il.note ?? '받는 중 — 그동안 거르지 않음')}</span>{/if}
+    {#if watchOnly && watchKeys === null}<span class="meta tone-muted" use:tip={il.data ? (il.data.ledger.blank_reason ?? NO_REASON) : (il.note ?? null)}>{il.data ? '관심 목록을 읽지 못해 전체 표시' : '관심 목록 받는 중'}</span>{/if}
     <span class="meta tone-{line?.tone ?? 'muted'}" use:tip={line?.tip ?? null}>{line?.text ?? ''}</span>
   </div>
 
   <!-- 지분 줄은 늘 한 줄 자리(값 전 = 골격, 실패 = "—") — 아래 피드가 밀리지 않는다. 글줄은 span 하나로 감싼다(flex 항목 경계에서
-       낱말 사이 공백이 사라지지 않게). -->
+       낱말 사이 공백이 사라지지 않게). 2026-10-26: 생산자 사유("산출물이 36시간보다 오래됨 — 생산자 일정 확인 · dart_… PARTIAL")는 툴팁. -->
   <p class="own">
     {#if topic.env?.data.ownership}
       {@const o = topic.env.data.ownership}
       {@const m = o.by_market?.[market] ?? null}
       {#if m}
-        <span
-          >지분 변동 오늘(<span class="tnum">{m.today ?? '—'}</span>) <b class="tnum">{m.today_count ?? '—'}</b>건 · 마지막 제출
-          <span class="tnum">{m.latest_filed_date ?? '—'}</span>(<span class="tnum">{m.latest_day_count ?? '—'}</span>건){#if m.blank_reason}<span
-              class="dim"> — {m.blank_reason}</span
-            >{/if}</span
+        <span use:tip={m.blank_reason ?? null}
+          >지분 변동 오늘 <b class="tnum">{m.today_count ?? '—'}</b>건 · 마지막 제출
+          <span class="tnum">{m.latest_filed_date ? tradeDay(m.latest_filed_date) : '—'}</span> <span class="tnum">{m.latest_day_count ?? '—'}</span>건</span
         >
       {:else}
-        <span
-          >지분 변동 오늘 <b class="tnum">{o.today_count ?? '—'}</b>건 · 마지막 제출 <span class="tnum">{o.latest_filed_date ?? '—'}</span>(<span
+        <span use:tip={o.blank_reason ?? null}
+          >지분 변동 오늘 <b class="tnum">{o.today_count ?? '—'}</b>건 · 마지막 제출 <span class="tnum">{o.latest_filed_date ? tradeDay(o.latest_filed_date) : '—'}</span> <span
             class="tnum">{o.latest_day_count ?? '—'}</span
-          >건){#if o.blank_reason}<span class="dim"> — {o.blank_reason}</span>{/if}</span
+          >건</span
         >
       {/if}
     {:else if topic.env}
-      <span class="dim">지분 변동 요약 없음(ownership 없음)</span>
+      <span></span>
     {:else if currentError(topic) !== null}
       <span class="dim">지분 변동 —</span>
     {:else}
@@ -166,15 +149,9 @@
         {#snippet skeleton()}<SkFeed rows={FEED_ROWS} />{/snippet}
         {#snippet children(env)}
           {#if feed.length === 0}
-            {#if env.data.blank_reason}
-              <Blank reason={env.data.blank_reason} compact />
-            {:else}
-              <p class="none">사건 0건 — 받은 {env.data.items.length}건 중 시장·유형·중요도 필터가 맞는 사건 없음</p>
-            {/if}
+            <p class="none" use:tip={env.data.blank_reason ?? null}>사건 없음</p>
           {:else}
-            {#if missing}
-              <p class="miss"><Mark tone="muted" label="원문 기반 해석 없음" reason={missing.tip} text="원문 기반 해석 없음 {missing.n}/{feed.length} · {missing.top}" /></p>
-            {/if}
+            <!-- 원문 기반 해석 없는 행 수("원문 기반 해석 없음 18/133 · 기사 본문 미수집")는 개발 정보 — 화면에 두지 않는다(2026-10-26). -->
             <div class="split" class:wide>
               <div class="list"><EventTable rows={feed} selected={wide ? (selected?.id ?? null) : null} onpick={pick} /></div>
               {#if wide}
@@ -309,14 +286,6 @@
     font-weight: 600;
     color: var(--ink);
     overflow-wrap: anywhere;
-  }
-
-  .miss {
-    display: flex;
-    align-items: center;
-    margin-bottom: 6px;
-    font-size: var(--fs-13);
-    color: var(--ink3);
   }
 
   .sel {

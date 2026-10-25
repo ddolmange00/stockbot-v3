@@ -21,6 +21,7 @@ import { readJson, writeJson } from '../storage';
 import { registryFailure } from '../reasons.svelte';
 import type { RuntimeHealthEnvelope } from '../data/runtime';
 import { processItems } from './processCaution';
+import { requestTitle } from './requestTitle';
 
 export type CautionKind = 'connection' | 'stream' | 'server' | 'process' | 'alert' | 'snapshot' | 'unknown' | 'request';
 
@@ -47,19 +48,19 @@ export interface CautionView {
 function connectionTitle(error: FetchError): string {
   switch (error.kind) {
     case 'network':
-      return '표면 서버에 연결하지 못함';
+      return '데스크 서버에 연결하지 못함';
     case 'timeout':
-      return '표면 서버 응답 없음(제한 시간 초과)';
+      return '데스크 서버 응답 없음(시간 초과)';
     case 'not_found':
-      return '표면 서버에 안전 조회 경로 없음';
+      return '데스크 서버가 운용 상태 조회를 지원하지 않음';
     case 'contract':
-      return '안전 조회 모델 계약 불일치';
+      return '운용 상태 응답 형식이 맞지 않음';
     case 'parse':
-      return '안전 조회 응답 해석 실패';
+      return '운용 상태 응답을 읽지 못함';
     case 'worker':
-      return '데이터 Worker 오류';
+      return '화면 자료 처리 오류';
     default:
-      return '표면 서버 오류';
+      return '데스크 서버 오류';
   }
 }
 
@@ -89,8 +90,8 @@ function serverItems(health: TopicState<HealthEnvelope>): CautionItem[] {
       {
         key: `health:${error.kind}`,
         kind: 'server',
-        title: '표면 서버 상태(health) 조회 실패',
-        detail: `${describeError(error)} · GET ${error.path}`,
+        title: '데스크 서버 상태 조회 실패',
+        detail: describeError(error),
         severity: null,
         since: null,
         retry: 'health',
@@ -106,8 +107,8 @@ function serverItems(health: TopicState<HealthEnvelope>): CautionItem[] {
       {
         key: 'importer:stopped',
         kind: 'server',
-        title: '데이터 임포터 정지',
-        detail: imp.blank_reason ?? (imp.last_tick_at ? `마지막 틱 ${kstStamp(imp.last_tick_at)}` : '마지막 틱 시각 없음'),
+        title: '화면 자료 갱신 멈춤',
+        detail: imp.last_tick_at ? `마지막 갱신 ${kstStamp(imp.last_tick_at)}` : (imp.blank_reason ?? '마지막 갱신 시각 없음'),
         severity: null,
         since: imp.last_tick_at,
         retry: 'health',
@@ -118,7 +119,7 @@ function serverItems(health: TopicState<HealthEnvelope>): CautionItem[] {
     {
       key: 'importer:unknown',
       kind: 'server',
-      title: imp === null ? '데이터 임포터 기록 없음' : '데이터 임포터 가동 여부 값 없음',
+      title: imp === null ? '화면 자료 갱신 기록 없음' : '화면 자료 갱신 상태를 받지 못함',
       detail: reasonText(imp?.blank_reason ?? data.blank_reason),
       severity: null,
       since: null,
@@ -159,12 +160,12 @@ function unknownItems(data: SafetyData): CautionItem[] {
       since: null,
       retry: null,
     });
-  if (data.kill === null || data.kill.active === null) add('kill', 'KILL 상태 값 없음', data.kill?.blank_reason ?? null);
-  if (data.entry === null || data.entry.paused === null) add('entry', '진입 정지 여부 값 없음', data.entry?.blank_reason ?? null);
-  if (data.mode === null) add('mode', '운용 모드 값 없음', data.mode_blank_reason);
-  if (data.env === null) add('env', 'env 값 없음', null);
-  if (data.order_capability === null) add('order_capability', '주문 능력 값 없음', null);
-  if (data.pending_control_requests === null) add('pending', '대기 제어 요청 값 없음', null);
+  if (data.kill === null || data.kill.active === null) add('kill', '긴급 정지 상태를 받지 못함', data.kill?.blank_reason ?? null);
+  if (data.entry === null || data.entry.paused === null) add('entry', '진입 정지 여부를 받지 못함', data.entry?.blank_reason ?? null);
+  if (data.mode === null) add('mode', '운용 모드를 받지 못함', data.mode_blank_reason);
+  if (data.env === null) add('env', '실행 환경을 받지 못함', null);
+  if (data.order_capability === null) add('order_capability', '주문 가능 여부를 받지 못함', null);
+  if (data.pending_control_requests === null) add('pending', '대기 중인 제어 요청 수를 받지 못함', null);
   return out;
 }
 
@@ -199,7 +200,7 @@ export function deriveCaution(
       key: `conn:${state.error.kind}`,
       kind: 'connection',
       title: connectionTitle(state.error),
-      detail: `${describeError(state.error)}${state.error.path ? ` · GET ${state.error.path}` : ''}`,
+      detail: describeError(state.error),
       severity: null,
       since: null,
       retry: 'safety',
@@ -239,7 +240,7 @@ export function deriveCaution(
     items.push({
       key: 'snapshot:none',
       kind: 'snapshot',
-      title: '표면 스냅샷 정보 없음',
+      title: '화면 자료 시각 정보 없음',
       detail: reasonText(data.blank_reason),
       severity: null,
       since: null,
@@ -250,7 +251,7 @@ export function deriveCaution(
       key: `snapshot:${snap.status ?? 'null'}`,
       kind: 'snapshot',
       title: `화면 데이터 ${snap.status ? say('status', snap.status, snap.status) : '상태 값 없음'}`,
-      detail: snap.blank_reason ?? (snap.as_of ? `as-of ${kstStamp(snap.as_of)}` : snap.status ? null : NO_REASON),
+      detail: snap.blank_reason ?? (snap.as_of ? `기준 ${kstStamp(snap.as_of)}` : snap.status ? null : NO_REASON),
       severity: null,
       since: snap.as_of,
       retry: null,
@@ -264,7 +265,7 @@ export function deriveCaution(
     items.push({
       key: 'safety:blank',
       kind: 'unknown',
-      title: '안전 조회 모델 공백',
+      title: '운용 상태 일부가 비어 있음',
       detail: data.blank_reason,
       severity: null,
       since: null,
@@ -276,7 +277,7 @@ export function deriveCaution(
     items.push({
       key: `req:${req.id ?? `#${i}`}@${req.since ?? '-'}`,
       kind: 'request',
-      title: req.title ?? `제목 없음 — ${reasonText(owner?.blank_reason)}`,
+      title: requestTitle(req.id, req.title) ?? `제목 없음 — ${reasonText(owner?.blank_reason)}`,
       detail: null,
       severity: req.severity,
       since: req.since,

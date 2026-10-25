@@ -45,23 +45,24 @@ function value(price: string | null): number | null {
 export function boardLine(row: BoardRow, legWord: (kind: string) => string, statusWord: (status: string) => string): BoardLine | null {
   const raw: { key: string; kind: MarkKind; label: string; price: string | null; tip: string }[] = [];
   const lv = row.levels;
-  raw.push({ key: 'h', kind: 'h', label: 'H', price: lv.h, tip: row.kind === 'LOT' ? '걸린 손절 H' : '하드 손절 H' });
-  raw.push({ key: 'x', kind: 'x', label: 'X', price: lv.x, tip: '무효선 X(종가 판정)' });
-  raw.push({ key: 'e', kind: 'e', label: row.kind === 'LOT' ? '평단' : 'E', price: lv.e, tip: row.kind === 'LOT' ? '평단' : '진입가 E' });
+  // 이름표는 트레이더 말(정민님 10-26 — 코드 글자 E · X · H 대신 진입 · 무효 · 손절).
+  raw.push({ key: 'h', kind: 'h', label: '손절', price: lv.h, tip: row.kind === 'LOT' ? '걸린 손절' : '손절선' });
+  raw.push({ key: 'x', kind: 'x', label: '무효', price: lv.x, tip: '무효선(종가 판정)' });
+  raw.push({ key: 'e', kind: 'e', label: row.kind === 'LOT' ? '평단' : '진입', price: lv.e, tip: row.kind === 'LOT' ? '평단' : '진입가' });
   if (row.kind === 'CANDIDATE') raw.push({ key: 'target', kind: 'target', label: '목표', price: lv.target, tip: '목표가' });
   if (row.kind === 'LOT') {
     row.legs.forEach((l, i) =>
       raw.push({ key: `leg${i}`, kind: 'leg', label: `${i + 1}`, price: l.price, tip: `${legWord(l.kind)} ${i + 1} · ${l.qty}주 · ${statusWord(l.status)}` }),
     );
     // FLOW-1018 §1-7: 절반 몫의 손절선(guard)과 TP1 · TP2 — 서버 값 그대로.
-    if (row.tp1_guard) raw.push({ key: 'guard', kind: 'guard', label: 'G', price: row.tp1_guard.line, tip: `TP1 guard — 절반 ${row.tp1_guard.qty}주의 손절선` });
+    if (row.tp1_guard) raw.push({ key: 'guard', kind: 'guard', label: '절반 손절', price: row.tp1_guard.line, tip: `절반 ${row.tp1_guard.qty}주의 손절선` });
     const tp = row.tp_lines;
     if (tp) {
-      raw.push({ key: 'tp1', kind: 'tp', label: 'TP1', price: tp.tp1, tip: `TP1${tp.tp1_basis ? `(${say('tpBasis', tp.tp1_basis, tp.tp1_basis)})` : ''}` });
-      raw.push({ key: 'tp2', kind: 'tp', label: 'TP2', price: tp.tp2, tip: `TP2 — guard 몫의 익절${tp.tp2_basis ? `(${say('tpBasis', tp.tp2_basis, tp.tp2_basis)})` : ''}` });
+      raw.push({ key: 'tp1', kind: 'tp', label: '1차 익절', price: tp.tp1, tip: `1차 익절${tp.tp1_basis ? `(${say('tpBasis', tp.tp1_basis, tp.tp1_basis)})` : ''}` });
+      raw.push({ key: 'tp2', kind: 'tp', label: '2차 익절', price: tp.tp2, tip: `2차 익절 — 절반 몫의 익절${tp.tp2_basis ? `(${say('tpBasis', tp.tp2_basis, tp.tp2_basis)})` : ''}` });
     }
   }
-  raw.push({ key: 'mark', kind: 'mark', label: '현재', price: row.current?.price ?? null, tip: '러너 기준가' });
+  raw.push({ key: 'mark', kind: 'mark', label: '현재', price: row.current?.price ?? null, tip: '현재가(봇 기준가)' });
   const bandsRaw: { key: 'support' | 'watch'; label: string; lo: number; hi: number; tip: string }[] = [];
   if (row.kind === 'LOT' && row.zone) {
     for (const key of ['support', 'watch'] as const) {

@@ -4,7 +4,8 @@
    * 백엔드 세션이 정하고(phase.ts briefPhases — 국장 장 끝나면 국장 = 장마감 · 미장 = 장전), 아래 한 줄에서 수동으로 바꿀 수 있다
    * (탭 세션에만 기억 · 세션이 넘어가면 자동으로 돌아감 — 10-21 정민님). 띠(위→아래, 상자 없이 가는 선과 여백):
    *   0 지수 띠(두 시장)
-   *   1 [세션 요약 · 시장 방향 근거 | 시가 갭 · 야간·외부 · 자동매매]
+   *   1 [세션 요약 · 시장 방향 근거 | 야간·외부 · 자동매매] — 시가 갭은 10-26 뺐다(검증된 예보 모델 없음). 세션 요약 · 야간·외부 ·
+   *     관심종목은 그릴 값이 없으면(지난 세션 요약 · 행 0 · 관심 0) 구획째 서지 않는다(10-26 정민님 폰 점검).
    *   2 K200 옵션(국장 — 미결제 막대 · IV · 월물 표 · 해석 칸)
    *   3 [수급 | 러너 후보 진입선 가까운 순 · 새 후보 · 관심종목]
    *   4 [시장 지도(트리맵) | 급변 · 상위 · 섹터 강도]
@@ -29,7 +30,6 @@
   import FlowZone from './zones/FlowZone.svelte';
   import FocusZone from './zones/FocusZone.svelte';
   import FreshZone from './zones/FreshZone.svelte';
-  import GapZone from './zones/GapZone.svelte';
   import InterestZone from './zones/InterestZone.svelte';
   import MapZone from './zones/MapZone.svelte';
   import MonthZone from './zones/MonthZone.svelte';
@@ -90,7 +90,6 @@
       <DirectionZone {market} {phase} />
     </div>
     <div class="col">
-      {#if kr}<GapZone />{/if}
       {#if kr}<ExternalZone folded={phase === 'close' && !nightOpen} ontoggle={phase === 'close' ? () => (nightOpen = !nightOpen) : undefined} />{/if}
       <AutoZone {market} />
     </div>

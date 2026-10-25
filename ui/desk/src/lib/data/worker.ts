@@ -67,6 +67,7 @@ import {
   FALLBACK_POLL_MS,
   HEALTH_POLL_MS,
   MARKET_SESSION_POLL_MS,
+  HEAVY_REQUEST_TIMEOUT_MS,
   ONE_SHOT_RETRIES,
   REQUEST_TIMEOUT_MS,
   SEARCH_PATH,
@@ -287,11 +288,11 @@ class RequestTimeout extends Error {
   }
 }
 
-function timeoutError(path: string): Omit<FetchError, 'retrying'> {
-  return { kind: 'timeout', status: null, message: new RequestTimeout(REQUEST_TIMEOUT_MS).message, path };
+function timeoutError(path: string, ms: number = REQUEST_TIMEOUT_MS): Omit<FetchError, 'retrying'> {
+  return { kind: 'timeout', status: null, message: new RequestTimeout(ms).message, path };
 }
 
-async function timedFetch<T>(url: string, init: RequestInit, read: (res: Response) => Promise<T>, outer?: AbortSignal): Promise<T> {
+async function timedFetch<T>(url: string, init: RequestInit, read: (res: Response) => Promise<T>, outer?: AbortSignal, ms: number = REQUEST_TIMEOUT_MS): Promise<T> {
   const ctrl = new AbortController();
   const onOuter = () => ctrl.abort();
   if (outer) {
@@ -302,12 +303,12 @@ async function timedFetch<T>(url: string, init: RequestInit, read: (res: Respons
   const timer = setTimeout(() => {
     timedOut = true;
     ctrl.abort();
-  }, REQUEST_TIMEOUT_MS);
+  }, ms);
   try {
     const res = await fetch(url, { ...init, signal: ctrl.signal });
     return await read(res);
   } catch (e) {
-    if (timedOut) throw new RequestTimeout(REQUEST_TIMEOUT_MS);
+    if (timedOut) throw new RequestTimeout(ms);
     throw e;
   } finally {
     clearTimeout(timer);
@@ -705,11 +706,11 @@ const BUSY_WAIT_MAX_MS = 5_000;
  * 한 번 조회 — 연결 실패·5xx·408·429 는 `ONE_SHOT_RETRIES` 번까지 지수 백오프로 다시 묻는다(메인 스레드 `http.ts` 와 같은 규칙).
  * 제한 시간 초과·404·그 밖 4xx·계약 불일치는 그대로 돌려준다(화면의 [다시]).
  */
-async function fetchOnce<T>(path: string, parse: (raw: unknown) => T, etag: string | null): Promise<OneShot<T>> {
-  let got = await fetchOnceRaw(path, parse, etag);
+async function fetchOnce<T>(path: string, parse: (raw: unknown) => T, etag: string | null, ms: number = REQUEST_TIMEOUT_MS): Promise<OneShot<T>> {
+  let got = await fetchOnceRaw(path, parse, etag, ms);
   for (let attempt = 1; attempt <= ONE_SHOT_RETRIES && got.kind === 'error' && oneShotRetryable(got.error); attempt++) {
     await new Promise((resolve) => setTimeout(resolve, backoffDelay(attempt)));
-    got = await fetchOnceRaw(path, parse, etag);
+    got = await fetchOnceRaw(path, parse, etag, ms);
   }
   return got;
 }
@@ -718,15 +719,15 @@ function oneShotRetryable(error: FetchError): boolean {
   return error.kind === 'network' || (error.kind === 'http' && error.status !== null && isRetryableStatus(error.status));
 }
 
-async function fetchOnceRaw<T>(path: string, parse: (raw: unknown) => T, etag: string | null): Promise<OneShot<T>> {
+async function fetchOnceRaw<T>(path: string, parse: (raw: unknown) => T, etag: string | null, ms: number = REQUEST_TIMEOUT_MS): Promise<OneShot<T>> {
   const fail = (error: Omit<FetchError, 'retrying'>): OneShot<T> => ({ kind: 'error', error: { ...error, retrying: false } });
   try {
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (etag !== null) headers['If-None-Match'] = etag;
-    let got = await timedFetch(origin + path, { headers, cache: 'no-store', credentials: 'same-origin' }, readResponse);
+    let got = await timedFetch(origin + path, { headers, cache: 'no-store', credentials: 'same-origin' }, readResponse, undefined, ms);
     for (let i = 0; i < BUSY_RETRIES && got.kind === 'http' && got.status === 503 && got.retryAfterMs !== null && got.retryAfterMs <= BUSY_WAIT_MAX_MS; i++) {
       await new Promise((resolve) => setTimeout(resolve, got.kind === 'http' ? (got.retryAfterMs ?? 0) : 0));
-      got = await timedFetch(origin + path, { headers, cache: 'no-store', credentials: 'same-origin' }, readResponse);
+      got = await timedFetch(origin + path, { headers, cache: 'no-store', credentials: 'same-origin' }, readResponse, undefined, ms);
     }
     if (got.kind === 'not-modified') {
       return etag !== null ? { kind: 'not-modified' } : fail({ kind: 'http', status: 304, message: '가진 값 없이 304 응답', path });
@@ -742,7 +743,7 @@ async function fetchOnceRaw<T>(path: string, parse: (raw: unknown) => T, etag: s
     if (got.kind === 'bad-json') return fail({ kind: 'parse', status: got.status, message: got.message, path });
     return { kind: 'ready', value: parse(got.body), etag: got.etag, served: got.served };
   } catch (e) {
-    if (e instanceof RequestTimeout) return fail(timeoutError(path));
+    if (e instanceof RequestTimeout) return fail(timeoutError(path, e.ms));
     if (e instanceof ContractError) return fail({ kind: 'contract', status: null, message: `계약 불일치 — ${e.message}`, path });
     return fail({ kind: 'network', status: null, message: `네트워크 오류 — ${errorText(e)}`, path });
   }
@@ -845,7 +846,9 @@ async function detail(id: number, req: DetailRequest): Promise<void> {
     return;
   }
   const cached = detailCache.get(path) ?? null;
-  const got = await fetchOnce(path, (raw: unknown) => parseDetail(req.kind, raw), cached?.etag ?? null);
+  // 셋업 검색은 서버가 요청 때 레이크 스캔 표를 읽어 계산한다(세대가 바뀐 첫 읽기 · 조회 풀이 붐빌 때 10초 가까이 — 2026-10-26 05:39
+  // 미장 9.95초 읽기 + 1MB 본문으로 10초 제한에 걸려 '응답 없음'). 무거운 조회 제한 시간을 쓴다.
+  const got = await fetchOnce(path, (raw: unknown) => parseDetail(req.kind, raw), cached?.etag ?? null, req.kind === 'setups' ? HEAVY_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
   if (got.kind === 'error') {
     reply({ kind: 'error', error: got.error });
     return;

@@ -7,7 +7,8 @@
    *   news   = 뉴스(NEWS) 최신 먼저 + 인물 · 기관 발표(FIGURE).
    * 행 → 이벤트 모달(P-06), 종목 → 종목 퀵 드로어. 호재 · 악재 = 서버 `tone`(뉴스 = 종목분석 뉴스 탭과 같은 제목 판정 규칙, 국장 공시 =
    * 공시 커널 심각도 부호 — F25 BRIEF-BE). 국장 주요사항 · 실적 공시 = 서버 DART 목록(`sources.kr_disclosures`) — 행이 없으면 그 원천 줄의
-   * 사유(읽기 실패 · 미수집 · 0건)를 그대로.
+   * 사유(읽기 실패 · 미수집 · 0건)를 그대로 — 2026-10-26 정민님 폰 점검부터 그 사유는 머리 툴팁에만 두고 화면은 "공시 없음" 같은 짧은 말
+   * (서버 갱신 전 · 행 0건 · 판정 칸 없음 같은 개발 안내 문장을 칸에 올리지 않는다).
    */
   import { desk } from '../../../data/client.svelte';
   import { reasonText } from '../../../blank';
@@ -19,7 +20,6 @@
   import { overlays } from '../../../shell/overlay.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
-  import Blank from '../../../widgets/state/Blank.svelte';
   import TopicBody from '../TopicBody.svelte';
   import { byMarket, sourcesLine, type ZoneLine } from '../view';
   import Zone from '../Zone.svelte';
@@ -41,11 +41,13 @@
   const title = $derived(kind === 'filing' ? '공시 · 중요' : '뉴스');
   const meta = $derived.by((): ZoneLine | string => {
     const env = topic.env;
-    if (!env) return 'ui.event_radar.v1';
+    if (!env) return '';
     const names = kind === 'filing' ? ['kr_ownership_events', 'us_ownership_events', 'kr_disclosures', 'semantic_disclosures'] :['kr_market_news', 'semantic_news', 'public_figure_posts', 'semantic_figures'];
     const extra = kind === 'filing' ? `${filings.length}건 중 중요 ${important.length}` : `뉴스 ${news.length}건 · 발표 ${figures.length}건`;
     const own = kind === 'filing' ? (env.data.ownership?.by_market?.[market]?.blank_reason ?? null) : null;
-    const line = sourcesLine(env.data.sources.filter(([n]) => names.includes(n)), now.ms, extra);
+    const base = sourcesLine(env.data.sources.filter(([n]) => names.includes(n)), now.ms, extra);
+    const gap = kind === 'filing' && !mine.some((e) => e.type === 'DISCLOSURE') ? disclosureGap(env.data.sources) : null;
+    const line = gap ? { ...base, tip: `${base.tip} · ${gap}` } : base;
     return own ? { ...line, tone: line.tone === 'ok' ? 'warn' : line.tone, tip: `${line.tip} · 지분 공시 ${own}` } : line;
   });
 
@@ -66,7 +68,6 @@
   const openSymbol = (m: string | null, code: string) => m && overlays.open('drawer', { type: 'symbol', market: m, code });
   /** 화면에 보일 공시 행 = 중요 행(없으면 최신 행). */
   const filingRows = $derived((important.length > 0 ? important : filings).slice(0, SHOWN));
-  const noTone = $derived(news.length > 0 && news.every((e) => e.tone === undefined));
   /** 주요사항 · 실적 공시 행이 없을 때의 한 줄 — 국장 = 서버 DART 목록 원천 줄의 사유, 미장 = 8-K 목록이 이 응답에 아직 실리지 않음. */
   function disclosureGap(sources: readonly (readonly [string, SectionState])[]): string {
     if (market === 'US') return '미장 주요 공시(8-K) — 브리핑 목록에 아직 싣지 않음(종목분석 공시 탭에만) · 이 목록은 지분 보고만';
@@ -86,7 +87,7 @@
     {#snippet children(env)}
       {#if kind === 'filing'}
         {#if filings.length === 0}
-          <Blank reason={env.data.ownership?.by_market?.[market]?.blank_reason ?? env.data.blank_reason ?? '이 시장 공시 행 0건'} compact />
+          <p class="note">공시 없음</p>
         {:else}
           <ul class="rows">
             {#each brief ? filingRows.slice(0, 5) : filingRows as e (e.id)}
@@ -105,12 +106,11 @@
               </li>
             {/each}
           </ul>
-          {#if !brief && important.length === 0}<p class="note">서버 중요도 높음 행 0건 — 최신 {filingRows.length}건</p>{/if}
-          {#if !brief && !mine.some((e) => e.type === 'DISCLOSURE')}<p class="note">{disclosureGap(env.data.sources)}</p>{/if}
+          {#if !brief && important.length === 0}<p class="note">중요 공시 없음 — 최신 {filingRows.length}건</p>{/if}
         {/if}
       {:else}
         {#if news.length === 0}
-          <p class="note">{market === 'KR' ? '국장' : '미장'} 뉴스 행 0건{env.data.blank_reason ? ` — ${env.data.blank_reason}` : ''}</p>
+          <p class="note" use:tip={env.data.blank_reason ?? null}>뉴스 없음</p>
         {:else}
           <ul class="rows news">
             {#each news.slice(0, brief ? 4 : SHOWN) as e (e.id)}
@@ -125,12 +125,11 @@
               </li>
             {/each}
           </ul>
-          {#if !brief && noTone}<p class="note" use:tip={news[0]?.blank_reason ?? null}>제목 · 링크만 — 이 서버 응답에 호재 · 악재 판정 칸이 없음(서버 갱신 전)</p>{/if}
         {/if}
         {#if !brief}
         <h3 class="sub">인물 · 기관 발표</h3>
         {#if figures.length === 0}
-          <p class="note">발표 행 0건</p>
+          <p class="note">발표 없음</p>
         {:else}
           <ul class="rows news fig">
             {#each figures.slice(0, 4) as e (e.id)}

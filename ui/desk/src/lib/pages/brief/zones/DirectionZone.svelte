@@ -72,9 +72,11 @@
       const usd = cells?.get('us_macro_usd_broad');
       if (usd) out.push({ k: '달러 · Fed H.10 broad', v: usd.value !== null ? n2(usd.value) : '—', chg: usd.change_pct, note: `${usd.change_pct !== null ? pct(usd.change_pct) : '—'} · 주간 발표 ${usd.date ?? ''}` });
     }
-    return out;
+    // 값 없는 근거 줄(이름만 있고 값이 "—")은 세우지 않는다(2026-10-26 — 이름 + 사유 문장 줄 금지).
+    return out.filter((e) => e.v !== '—' && e.v !== '콜 — · 풋 —');
   });
-  const meta = $derived(desk.indexStrip.env ? { tone: 'muted' as const, text: `근거 ${rows.length} · 값만(판정 없음)`, tip: '지수 띠 · 시장 맥락 · 매크로 패널의 서버 값' } : V2_ZONES.K.model);
+  // 머리 = 근거 수만("값만(판정 없음)" 같은 개발 안내는 툴팁 — 2026-10-26 정민님 폰 점검).
+  const meta = $derived(desk.indexStrip.env ? { tone: 'muted' as const, text: `근거 ${rows.length}`, tip: '지수 띠 · 시장 맥락 · 매크로 패널의 서버 값 · 방향 판정 없이 근거 값만' } : '');
 </script>
 
 <!-- 폰 메인 = 근거 앞 네 칸(값 · 등락), 전체 표는 [전체 보기] 시트. -->

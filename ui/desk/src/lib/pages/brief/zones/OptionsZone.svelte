@@ -8,7 +8,9 @@
    * 2026-10-25(승인 시안 BriefPC 띠 2): 모든 단계에서 전체 폭 두 열(K200OptionsBlock layout brief) — 오른쪽 아래 = 해석 칸 · 풋/콜 20점.
    * 폰 메인 = 요약(풋/콜 미결제 · 등가격 · 콜 IV 세 칸 + 해석 첫 줄), 전체(막대 · 기간구조 · 표)는 [전체 보기] 시트(Zone body).
    * 해석 문장은 서버 몫이다 — `k200_options.reading.lines`(options_chain.rs 고정 규칙: 근월물 · 전체 월물 풋/콜, 미결제 벽, 맥스페인,
-   *   IV 스큐 — 문장에 근거 숫자)를 그대로 줄마다 그린다. 문장 없는 줄은 서버 사유를 흐리게(화면이 문장을 짓지 않는다).
+   *   IV 스큐 — 문장에 근거 숫자)를 그대로 줄마다 그린다. 문장 없는 줄 · 해석 칸이 없는 응답 · 점이 둘 미만인 추이는 그리지 않는다
+   *   (2026-10-26 정민님 폰 점검 — 서버 사유 문장으로 칸을 채우지 않는다. 화면이 문장을 짓지도 않는다).
+   * 폰 요약 첫 칸 = 전 월물 미결제 풋/콜(`put_call_oi`) — 아래 해석 첫 줄은 근월물 풋/콜이라 이름에 "전 월물"을 밝힌다(두 값이 달라 보이지 않게).
    */
   import { desk } from '../../../data/client.svelte';
   import { cellsById, expiryText } from '../../../data/macroPanel';
@@ -25,7 +27,7 @@
   const n2 = (v: number) => v.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const meta = $derived.by(() => {
     const k = topic.env?.data.k200_options;
-    if (!k) return V2_ZONES.L.model;
+    if (!k) return '';
     return { tone: k.stale ? ('warn' as const) : ('muted' as const), text: k.session ? `${k.session} 확정${k.chains[0] ? ` · ${expiryText(k.chains[0].expiry)}` : ''}` : (k.session_blank_reason ?? '옵션 일별 행 없음'), tip: k.attribution };
   });
 </script>
@@ -40,7 +42,7 @@
       {#if brief}
         {@const fx = k.expiries.find((e) => e.expiry === k.front_oi?.expiry) ?? k.expiries[0] ?? null}
         <div class="tv-tiles">
-          <div><span class="k">풋/콜 미결제</span><span class="v">{k.put_call_oi?.value != null ? n2(k.put_call_oi.value) : '—'}</span></div>
+          <div><span class="k">풋/콜 미결제 · 전 월물</span><span class="v">{k.put_call_oi?.value != null ? n2(k.put_call_oi.value) : '—'}</span></div>
           <div><span class="k">등가격{fx ? ` · ${expiryText(fx.expiry)}` : ''}</span><span class="v">{fx?.atm_strike != null ? n2(fx.atm_strike) : '—'}</span></div>
           <div><span class="k">콜 IV</span><span class="v">{fx?.call_iv != null ? n2(fx.call_iv) : '—'}</span></div>
         </div>
@@ -53,20 +55,14 @@
           {#if rd}
             <div class="rd">
               {#each rd.lines as l, i (i)}
-                {#if l.text}<p>{l.text}</p>{:else}<p class="tv-mut">{l.text_blank_reason ?? '서버가 사유를 싣지 않음'}</p>{/if}
+                {#if l.text}<p>{l.text}</p>{/if}
               {/each}
             </div>
-          {:else}
-            <p class="gap">해석 — {env.data.k200_options.reading_blank_reason ?? '이 서버 응답에 해석 칸이 없음 — 서버 갱신 전'}</p>
           {/if}
-          {#if pc}
+          {#if pc && pc.points.length >= 2}
             <div class="pc">
               <div class="sub"><span>풋/콜 비율 · 거래량 · {pc.points.length}거래일</span>{#if pc.value !== null}<span class="tnum">{n2(pc.value)}</span>{/if}</div>
-              {#if pc.points.length >= 2}
-                <Sparkline points={pc.points} height={80} label="K200 옵션 풋/콜 거래량 비율 최근 {pc.points.length}점" />
-              {:else}
-                <p class="tv-mut">{pc.value_blank_reason ?? '점이 둘 미만'}</p>
-              {/if}
+              <Sparkline points={pc.points} height={80} label="K200 옵션 풋/콜 거래량 비율 최근 {pc.points.length}점" />
             </div>
           {/if}
         {/snippet}
@@ -78,12 +74,6 @@
 </Zone>
 
 <style>
-  .gap {
-    margin: 0 0 16px;
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
   .rd {
     margin: 0 0 16px;
     font-size: var(--fs-12);

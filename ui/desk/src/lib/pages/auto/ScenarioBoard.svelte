@@ -21,12 +21,15 @@
 
   /** 값이 빠진 가격 칸의 서버 사유(줄 툴팁). */
   const missing = $derived.by(() => {
-    const parts = Object.entries(r.levels.why).map(([k, why]) => `${k.toUpperCase()} — ${why}`);
+    const word: Record<string, string> = { e: '진입가', x: '무효선', h: '손절선', target: '목표가' };
+    const parts = Object.entries(r.levels.why).map(([k, why]) => `${word[k] ?? k} — ${why}`);
     return parts.length ? parts.join('\n') : null;
   });
 </script>
 
-<div class="row">
+<!-- 그릴 가격이 둘 미만(시나리오 전)이면 줄을 그리지 않고, 진입까지 · 남은 수명도 없으면 아무것도 그리지 않는다(빈 칸을 문장으로 채우지 않음). -->
+{#if (line && rows) || r.distance?.entry?.distance_bp != null || r.expiry_at}
+<div class="row" class:bare={!(line && rows)}>
   {#if line && rows}
     <div class="line" use:tip={missing} role="img" aria-label="{r.name ?? r.symbol ?? r.instrument_id} 가격 줄 — {line.marks.map((m) => `${m.label} ${decimalText(m.price)}`).join(', ')}">
       <span class="axis" aria-hidden="true"></span>
@@ -37,14 +40,13 @@
         </span>
       {/each}
     </div>
-  {:else}
-    <div class="line none dim" use:tip={missing}>가격이 둘 미만이라 줄을 그릴 수 없음</div>
   {/if}
   <div class="nums tnum">
     <span class="dist" use:tip={r.distance?.blank_reason ?? '진입가까지 — 러너 기준가 대비(서버 bp)'}>{bpText(r.distance?.entry?.distance_bp ?? null) ?? ''}</span>
     <span class="dim">{r.expiry_at ? untilText(r.expiry_at, now.ms) : ''}</span>
   </div>
 </div>
+{/if}
 
 <style>
   .row {
@@ -61,10 +63,8 @@
     min-width: 0;
   }
 
-  .line.none {
-    display: flex;
-    align-items: center;
-    font-size: var(--fs-12);
+  .row.bare {
+    grid-template-columns: minmax(7em, auto);
   }
 
   .axis {

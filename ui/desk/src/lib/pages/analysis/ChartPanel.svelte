@@ -133,9 +133,9 @@
   const GROUP_OF = new Map<OverlayKey, Group>([['ma', 'ind'], ['ema', 'ind'], ['range', 'ind'], ['zones', 'zone'], ['patterns', 'pat'], ['setups', 'setup']]);
   /** v2 아래 칸 지표 — 켜고 끄기 대신 칸마다 접기(정민님: 칸 켜기 줄 없앰). */
   const V2_PANES: ReadonlySet<OverlayKey> = new Set(['rsi', 'macd', 'cvd']);
-  // 폰(시안 ChartM "차트는 단순하게"): 처음에는 이동평균 · 셋업 · 공시 · 매매만 — 존 · 패턴 · 구조는 [지표]에서 켠다.
+  // 폰(시안 ChartM "차트는 단순하게"): 처음에는 셋업 · 공시 · 매매만(이동평균 등 기술지표는 정민님 10-26 "기술지표는 아직도 떠있네" — [지표]에서 켠다) — 존 · 패턴 · 구조는 [지표]에서 켠다.
   const phoneStart = typeof window !== 'undefined' && isPhone();
-  let groups = $state<Record<Group, boolean>>({ ind: true, zone: !phoneStart, setup: true, past: false, pat: !phoneStart, struct: !phoneStart, news: true, trade: true });
+  let groups = $state<Record<Group, boolean>>({ ind: false, zone: !phoneStart, setup: true, past: false, pat: !phoneStart, struct: !phoneStart, news: true, trade: true });
 
   // ── v2 그리기(종목마다 이 브라우저 localStorage — 되돌리기 · 다시 · 모두 지우기) ──
   let tool = $state<DrawTool>('cross');
@@ -415,8 +415,8 @@
 
   /** 겹침 예산 보기 — 첫 화면 차트이고 [차트 읽기]가 꺼져 있다. */
   const lean = $derived(budget && !chartPrefs.reading && !v2);
-  /** 예산 보기가 켜는 겹침(값이 있을 때만): 이동평균(20·60일 — 거르기는 차트) · 존(가장 가까운 둘) · 고른 셋업 도형(정민님 10-19). */
-  const LEAN_KEYS: ReadonlySet<OverlayKey> = new Set(['ma', 'zones', 'setups']);
+  /** 예산 보기가 켜는 겹침(값이 있을 때만): 존(가장 가까운 둘) · 고른 셋업 도형(정민님 10-19). */
+  const LEAN_KEYS: ReadonlySet<OverlayKey> = new Set(['zones', 'setups']);
   /** 켜져 있고 값이 있는 겹침(범례에 줄이 생긴다). */
   /** v2 — 묶음 겹침은 묶음 단추, 아래 칸 지표는 늘(칸마다 접기), 나머지는 지표 설정 창. */
   function wanted(key: OverlayKey): boolean {

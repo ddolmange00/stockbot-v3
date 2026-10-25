@@ -23,7 +23,6 @@
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import SkTable from '../../widgets/skeleton/SkTable.svelte';
-  import Blank from '../../widgets/state/Blank.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import ToggleChip from '../../widgets/ToggleChip.svelte';
   import { say } from '../../glossary';
@@ -124,9 +123,6 @@
     });
   });
   const exDivNow = $derived(listPick === 'HELD' && exDiv?.market === market ? exDiv.axis : null);
-  /** 서버가 말한 목록 거르개의 빈 곳(배당락 = 보유만) — 보유가 아닐 때 한 줄. */
-  const listGaps = $derived((listedNow?.lists?.gaps ?? []).filter((g) => !(listPick === 'HELD' && g.code === 'EX_DIVIDEND_HELD_ONLY')));
-
   /** 달력 머리 = 원천 구획 상태(§15 state), 원천 절이 없으면 봉투 생성 시각. */
   const line = $derived.by(() => {
     const env = topic.env;
@@ -265,49 +261,42 @@
     <div class="filters" role="group" aria-label="일정 필터">
       <ToggleChip label="실적만" pressed={earningsOnly} ontoggle={() => (earningsOnly = !earningsOnly)} />
       <ToggleChip label="전체 목록" pressed={showAll} ontoggle={() => (showAll = !showAll)} />
-      <span class="out tnum">{#if topic.env}{week ? `오늘부터 7일 ${list.length}건 · ` : picked !== null && !showAll ? `${picked} ${list.length}건 · ` : ''}이 달 밖 {outside}건{/if}</span>
+      <!-- 2026-10-26 정민님 폰 점검: "이 달 밖 n건" · 시장별 출처 깊이 줄은 화면 글자가 아니다(툴팁). -->
+      <span class="out tnum" use:tip={`${depth} · 이 달 밖 ${outside}건`}>{#if topic.env}{week ? `오늘부터 7일 ${list.length}건` : picked !== null && !showAll ? `${picked} ${list.length}건` : ''}{/if}</span>
     </div>
-    <p class="note">{depth}</p>
   </div>
 
   {#if listPick !== 'ALL'}
     <!-- 목록 거르개 — 서버가 거른 결과와 그 목록의 상태(문장은 서버 그대로). -->
     <div class="lists">
       {#if listGap}
-        <p class="lgap">{LIST_WORD[listGap.list]} — {listGap.blank_reason ?? '서버가 이 목록을 준비하지 못함'}<span class="dim"> · 종목 없는 시장 전체 일정만 남김</span></p>
-      {:else if listUnsupported}
-        <p class="lgap">목록 거르개 — 이 서버 판은 달력에 목록 소속을 싣지 않음(서버 갱신 뒤 켜짐)</p>
+        <p class="lgap" use:tip={listGap.blank_reason ?? null}>{LIST_WORD[listGap.list]} 목록을 받지 못함<span class="dim"> · 시장 전체 일정만</span></p>
       {:else if listedNow?.lists?.filter}
         {@const f = listedNow.lists.filter}
         <p class="lcount tnum">{LIST_WORD[listPick]} 종목 일정 {f.kept}건 · 시장 전체 일정 {f.market_wide}건<span class="dim"> · 목록 밖 종목 일정 {f.left_out}건 뺌</span></p>
       {:else if listError}
-        <p class="lgap">목록 거르개를 받지 못함 — {listError}</p>
+        <p class="lgap" use:tip={listError}>목록을 받지 못함</p>
       {/if}
-      {#each listGaps as g (g.code)}
-        <p class="note" use:tip={`근거 ${g.owed_by} · 코드 ${g.code}`}>{g.reason}</p>
-      {/each}
       {#if listPick === 'HELD'}
         <section class="exdiv" aria-label="보유 종목 배당락">
-          <h3 class="eh">보유 배당락 <span class="dim">— 보유 일정 배당락 축(배당 원장{exDivNow?.window ? ` · ${exDivNow.window.from} ~ ${exDivNow.window.to}` : ''})</span></h3>
+          <h3 class="eh">보유 배당락{#if exDivNow?.window} <span class="dim tnum">{exDivNow.window.from} ~ {exDivNow.window.to}</span>{/if}</h3>
           {#if exDivNow === null}
-            <p class="note">{exDivError ? `보유 일정을 받지 못함 — ${exDivError}` : '보유 일정을 묻는 중'}</p>
+            <p class="note" use:tip={exDivError}>{exDivError ? '보유 일정을 받지 못함' : '불러오는 중'}</p>
           {:else if exDivNow.rows === null}
-            <Blank reason={exDivNow.blank_reason} compact />
+            <p class="note" use:tip={exDivNow.blank_reason ?? null}>보유 일정을 받지 못함</p>
           {:else if exDivNow.rows.length === 0}
-            <p class="note">창 안 배당락 0건{exDivNow.symbols_without_ledger_rows.length ? ` · 원장에 배당 행이 없는 보유 ${exDivNow.symbols_without_ledger_rows.join(' · ')}` : ''}{exDivNow.blank_reason ? ` — ${exDivNow.blank_reason}` : ''}</p>
+            <p class="note" use:tip={[exDivNow.symbols_without_ledger_rows.length ? `원장에 배당 행이 없는 보유 ${exDivNow.symbols_without_ledger_rows.join(' · ')}` : null, exDivNow.blank_reason].filter(Boolean).join(' · ') || null}>배당락 없음</p>
           {:else}
             <ul class="exrows">
               {#each exDivNow.rows as x, i (`${x.instrument_id}:${x.ex_date ?? x.record_date ?? i}`)}
-                <li>
+                <li use:tip={[x.agreement === 'CONFLICTED' ? `원천 충돌 ${x.conflict_fields.join(' · ')}` : null, x.blank_reason].filter(Boolean).join(' · ') || null}>
                   <span class="tnum">{x.ex_date ?? '배당락일 미정'}</span>
                   <span class="nm">{x.symbol}</span>
-                  <span class="tnum">{x.cash_per_share ? `주당 ${x.cash_per_share}${x.currency ? ` ${x.currency}` : ''}` : '금액 —'}</span>
-                  {#if x.agreement === 'CONFLICTED'}<span class="dim">원천 충돌 {x.conflict_fields.join(' · ')}</span>{/if}
-                  {#if x.blank_reason}<span class="dim" use:tip={x.blank_reason}>사유</span>{/if}
+                  <span class="tnum">{x.cash_per_share ? `주당 ${x.cash_per_share}${x.currency ? ` ${x.currency}` : ''}` : '금액 미정'}</span>
+                  {#if x.agreement === 'CONFLICTED'}<span class="dim">원천 값 다름</span>{/if}
                 </li>
               {/each}
             </ul>
-            {#if exDivNow.blank_reason}<p class="note">{exDivNow.blank_reason}</p>{/if}
           {/if}
         </section>
       {/if}
@@ -315,25 +304,19 @@
   {/if}
 
   <section aria-labelledby="cal-list">
-    <h2 id="cal-list" class="visually-hidden">{showAll ? '전체 목록 — 서버 순서' : week ? '오늘부터 7일 — 서버 순서' : `시각순 목록${day ? ` — ${day}` : ''}`}</h2>
+    <h2 id="cal-list" class="visually-hidden">{showAll ? '전체 일정' : week ? '오늘부터 7일 일정' : `일정${day ? ` — ${day}` : ''}`}</h2>
     <Region minHeight="calc(var(--row-h) * {LIST_ROWS + 1})">
       <TopicBody state={topic} topic="calendar">
-        {#snippet skeleton()}<SkTable caption="일정 — 시각순(KST)" columns={COLUMNS} rows={LIST_ROWS} />{/snippet}
+        {#snippet skeleton()}<SkTable caption="일정" columns={COLUMNS} rows={LIST_ROWS} />{/snippet}
         {#snippet children(env)}
           {#if listPick !== 'ALL' && listedNow === null && !listUnsupported}
-            <p class="none">{listError ? `목록 거르개를 받지 못함 — ${listError}` : `${LIST_WORD[listPick]} 목록 일정을 묻는 중`}</p>
+            <p class="none" use:tip={listError}>{listError ? '목록을 받지 못함' : '불러오는 중'}</p>
           {:else if list.length === 0}
-            {#if env.data.blank_reason}
-              <Blank reason={env.data.blank_reason} compact />
-            {:else if day === null && !showAll}
-              <p class="none">서버가 오늘 날짜를 보내지 않아 달력을 만들 수 없음 — 받은 {env.data.rows.length}건은 전체 목록으로 보기</p>
-            {:else}
-              <p class="none">{showAll ? '전체' : day} 행 0건 — 받은 {env.data.rows.length}건 중 시장·실적 필터가 맞는 행 없음</p>
-            {/if}
+            <p class="none" use:tip={env.data.blank_reason ?? null}>{showAll ? '일정 없음' : day ? `${dayLabel(day)} 일정 없음` : '일정 없음'}</p>
           {:else}
             <div class="scroll">
               <table>
-                <caption class="visually-hidden">{showAll ? `일정 전체 ${list.length}건 — 서버 순서(발표 시각 → 날짜)` : `일정 — ${day} 시각순(KST)`}</caption>
+                <caption class="visually-hidden">{showAll ? `일정 전체 ${list.length}건` : `일정 — ${day}`}</caption>
                 <thead>
                   <tr>{#each columns as c (c.label)}<th scope="col" class:end={c.align === 'end'} style:width={c.width}>{c.label}</th>{/each}</tr>
                 </thead>
@@ -349,7 +332,7 @@
                       <td class="tnum when">
                         {#if showAll || week}{r.date ? dayLabel(r.date) : '날짜 없음'}{r.at ? ` ${kstHm(r.at)}` : ''}{:else}{r.at ? kstHm(r.at) : '날짜만'}{/if}
                       </td>
-                      <td class="mkt">{r.market}</td>
+                      <td class="mkt">{r.market ? say('calendarRegion', r.market, r.market) : ''}</td>
                       <td class="title"><button type="button" class="link" onclick={() => open(r)}>{calendarTitle(r)}</button>{#if r.importance}<span class="imp">{say('importance', r.importance, r.importance)}</span>{/if}</td>
                       <td class="end tnum val" class:blank={survey === '—'} data-label="예상">{survey}</td>
                       <td class="end tnum val" class:blank={model === '—'} data-label="모델">{model}</td>

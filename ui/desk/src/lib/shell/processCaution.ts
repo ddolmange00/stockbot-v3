@@ -14,6 +14,7 @@ import type { CautionItem } from './caution.svelte';
 const SERVICE_NAME: Readonly<Record<string, string>> = {
   STOCK_RUNTIME: '러너',
   STOCK_EXECD: '집행기',
+  STOCK_EXECD_LIVE: '실거래 집행기',
   STOCK_SURFACE: '데스크 서버',
   STOCK_STREAM: '시세 수집기',
   STOCK_BROKER_VIEW: '증권사 조회기',

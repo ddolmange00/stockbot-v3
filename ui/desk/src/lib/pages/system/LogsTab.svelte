@@ -24,7 +24,16 @@
   /** 오류·경고로 보이는 줄(글자 모양만 — 판정 아님). */
   const ERRORISH = /\b(ERROR|CRITICAL|FATAL|Traceback|panicked|exit=[1-9])/;
   const WARNISH = /\b(WARN|WARNING)\b/;
-  const QUICK = ['ERROR', 'WARN', 'panicked', 'reconnect'];
+  /** 빠른 찾기 — 로그 글자(영어 원문)로 거르고, 단추 이름은 한국어. */
+  const QUICK: readonly (readonly [string, string])[] = [
+    ['ERROR', '오류'],
+    ['WARN', '경고'],
+    ['panicked', '비정상 종료'],
+    ['reconnect', '재연결'],
+  ];
+  /** 서버 이름표가 옛 내부 용어인 로그 — 화면 이름. */
+  const LOG_LABEL: Readonly<Record<string, string>> = { trade_runner: '옛 매매 러너' };
+  const label = (l: { id: string; label: string }) => LOG_LABEL[l.id] ?? l.label;
 
   $effect(() => {
     // 새 줄이 오면 맨 아래로(자동 스크롤이 켜져 있을 때만).
@@ -47,7 +56,7 @@
 
     <p class="sum">
       <span class="dot {current?.status !== 'OK' ? '' : errN ? 'warn' : 'ok'}" aria-hidden="true"></span>
-      <span>{current?.label ?? '로그 없음'}</span>
+      <span>{current ? label(current) : '로그 없음'}</span>
       {#if current?.lines}<span class="part">꼬리 {all.length}줄 중 오류 <b class="m" class:wn={errN > 0}>{errN}</b> · 경고 <b class="m">{warnN}</b></span>{/if}
       {#if current?.modified_at}<span class="part">마지막 수정 <b class="m">{kstStamp(current.modified_at, now.ms)}</b> · {ago(current.modified_at, now.ms)}</span>{/if}
     </p>
@@ -55,16 +64,16 @@
     <div class="ctl">
       <div class="procs" role="group" aria-label="프로세스">
         {#each d.logs as l (l.id)}
-          <button type="button" aria-pressed={current?.id === l.id} onclick={() => (selected = l.id)}><span class="dot {l.status === 'OK' ? 'ok' : ''}" aria-hidden="true"></span>{l.label}</button>
+          <button type="button" aria-pressed={current?.id === l.id} onclick={() => (selected = l.id)}><span class="dot {l.status === 'OK' ? 'ok' : ''}" aria-hidden="true"></span>{label(l)}</button>
         {/each}
       </div>
       {#if current?.lines}
         <div class="find">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
           <label for="logfind" class="mu">찾기</label>
-          <input id="logfind" type="search" bind:value={query} placeholder="코드·종목·pid" />
+          <input id="logfind" type="search" bind:value={query} placeholder="종목 코드 · 낱말" />
         </div>
-        <div class="quick">{#each QUICK as q (q)}<button type="button" class="qc" aria-pressed={query === q} onclick={() => (query = query === q ? '' : q)}>{q}</button>{/each}</div>
+        <div class="quick">{#each QUICK as [q, name] (q)}<button type="button" class="qc" aria-pressed={query === q} onclick={() => (query = query === q ? '' : q)}>{name}</button>{/each}</div>
         <div class="toggles">
           <label><input type="checkbox" bind:checked={highlight} /> 오류 강조</label>
           <label><input type="checkbox" bind:checked={errorsOnly} /> 오류만</label>
@@ -79,14 +88,12 @@
       {:else}
         <!-- 스크롤되는 로그 영역은 키보드로도 굴릴 수 있어야 한다(포커스 가능). -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="tail" bind:this={box} tabindex="0" role="log" aria-label="{current.label} 로그">
+        <div class="tail" bind:this={box} tabindex="0" role="log" aria-label="{label(current)} 로그">
           {#each lines as l (l.no)}<div class="ln" class:err={highlight && l.err} class:warn={highlight && l.warn && !l.err}><span class="no">{l.no}</span><span class="tx">{l.text}</span></div>{/each}
           {#if lines.length === 0}<div class="ln"><span class="no"></span><span class="mu">일치 0{query ? ` · 찾기 "${query}"` : ''}</span></div>{/if}
         </div>
         <div class="foot">
           <span>표시 <span class="m">{lines.length}</span> / <span class="m">{all.length}</span></span>
-          <span class="m">{current.path}</span>
-          {#if current.bytes !== null}<span class="m">{current.bytes.toLocaleString('ko-KR')}B{#if current.from_offset} · 끝부분 {current.from_offset.toLocaleString('ko-KR')}B부터{/if}</span>{/if}
           <span>최근 {d.line_cap}줄 · {d.masking}</span>
           <span>{follow ? '자동 스크롤 켜짐' : '자동 스크롤 멈춤'}</span>
         </div>
@@ -159,7 +166,7 @@
     border: 1px solid var(--line);
     border-radius: 5px;
     background: none;
-    font: 12px var(--f-mono);
+    font: 12px var(--f-sans);
     color: var(--ink2);
     cursor: pointer;
   }

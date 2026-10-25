@@ -925,9 +925,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   setupRole: {
     UPPER: '위 선',
     LOWER: '아래 선',
-    ENTRY: '진입선(E)',
-    INVALIDATION: '무효선 X(종가 기준)',
-    HARD_STOP: '하드 손절 H(장중 즉시)',
+    ENTRY: '진입선',
+    INVALIDATION: '무효선(종가 기준)',
+    HARD_STOP: '손절선(장중 즉시)',
     MA: '이동평균',
     FIB: '피보나치 되돌림 레벨',
     BASE: '베이스',
@@ -1159,10 +1159,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     RETIRED: '퇴역',
   },
   service: {
-    STOCK_RUNTIME: '러너(stock-runtime)',
-    STOCK_EXECD: '집행(stock-execd)',
-    STOCK_SURFACE: '표면(stock-surface)',
-    STOCK_STREAM: '수집기(stock-stream)',
+    STOCK_RUNTIME: '러너',
+    STOCK_EXECD: '집행기',
+    STOCK_EXECD_LIVE: '실거래 집행기',
+    STOCK_SURFACE: '데스크 서버',
+    STOCK_STREAM: '시세 수집기',
+    STOCK_BROKER_VIEW: '증권사 조회기',
   },
   clock: {
     HEALTHY: '정상',
@@ -1505,8 +1507,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SESSION_FAILED: '연결 실패 — 재시도',
   },
   fence: {
-    RUST: 'Rust 러너가 매매 권한 보유(legacy 경로 차단)',
-    PYTHON_LEGACY: '전환 전 — legacy 경로가 권한 보유',
+    RUST: '러너가 매매 권한 보유 — 옛 매매 경로 막힘',
+    PYTHON_LEGACY: '옛 매매 경로가 권한 보유 — 러너 전환 전',
   },
   completeness: {
     ok: '정상',
@@ -2480,8 +2482,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     KILL_ACTIVATE: '긴급 차단(킬) 켜기',
     KILL_RELEASE: '긴급 차단(킬) 해제',
     REQUEST_RECONCILE: '장부 대사 요청',
-    DRAIN: '봇 정상 종료(DRAIN)',
-    STOP: '봇 종료(STOP)',
+    DRAIN: '봇 정상 종료',
+    STOP: '봇 끄기',
     // §9-2 실거래 계좌의 켜기 · 끄기(자동매매 실거래 패널).
     LIVE_ENABLE: '실거래 켜기',
     LIVE_DISABLE: '실거래 끄기',
@@ -4035,8 +4037,8 @@ export const COMMAND_EFFECT: Readonly<Record<string, string>> = {
   RESUME_NEW_RISK: '신규 진입 재개 — 보유 관리는 계속 · 하루 손실 한도 정지도 이것으로 받아들인다',
   KILL_RELEASE: '긴급 차단(킬)만 풀린다 — 일시정지는 남는다(자동매매 ON 은 킬 해제 뒤 재개까지 보낸다)',
   REQUEST_RECONCILE: '실행기(execd)에 장부 대사를 요청 · 주문 없음 · 매매 상태는 그대로',
-  DRAIN: '신규 위험을 멈추고 정리 절차로 들어간다 · 감독기가 따라 스택을 내린다 · 다시 켜기는 커맨더 센터',
-  STOP: 'DRAIN 과 같은 정리 절차 뒤 프로세스를 내리고 상태 폴더를 놓는다(즉시 끊기 아님) · 다시 켜기는 커맨더 센터',
+  DRAIN: '새 진입을 멈추고 정리한 뒤 봇을 내린다 · 다시 켜기는 커맨더 센터',
+  STOP: '정상 종료와 같은 정리 뒤 봇 프로세스까지 모두 내린다(즉시 끊기 아님) · 다시 켜기는 커맨더 센터',
   LIVE_ENABLE: '이 계좌로 자동매매 실주문이 나간다 · 끌 때까지, 재시작에도 켜진 채 남는다 · 실거래 계좌 선언(시드 · 상한)이 바뀌면 다시 켜야 한다',
   LIVE_DISABLE: '이 계좌의 신규 위험을 멈춘다 · 보유의 보호 매도는 계속 · 화면의 revision 이 바뀌어도 통과(위험 축소)',
 };

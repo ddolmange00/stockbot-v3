@@ -33,5 +33,5 @@ export function closestEntry(rows: readonly EntryDistance[]): { name: string; te
   const known = rows.filter((r): r is EntryDistance & { distance_bp: number } => r.distance_bp !== null);
   if (!known.length) return null;
   const r = known.reduce((a, b) => (Math.abs(b.distance_bp) < Math.abs(a.distance_bp) ? b : a));
-  return { name: r.name, text: `E 까지 ${r.distance_bp > 0 ? '+' : r.distance_bp < 0 ? '−' : ''}${pctOf(r.distance_bp)}` };
+  return { name: r.name, text: `진입선까지 ${r.distance_bp > 0 ? '+' : r.distance_bp < 0 ? '−' : ''}${pctOf(r.distance_bp)}` };
 }

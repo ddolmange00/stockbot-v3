@@ -10,6 +10,9 @@
    *   2026-09-27 대표님 "원 코드·JSON 말고": 해석 코드(MATCHED_CONSENSUS · CONFIRMED_RISK_OFF · T30M_OBSERVED · 규칙 판)와 출처 코드는
    *   사전 말(원 코드는 툴팁), 발표 뒤 반응은 축 × 창(+5분·+30분) 작은 표 + 대리 지표 설명 각주, 실적 원문은 이름표·값 줄.
    * 값이 없거나 최신 응답에서 사라졌으면 그렇다고 적는다(지어내지 않음).
+   * 2026-10-26 정민님 폰 점검(일정 "2026년 9월 산업활동동향" 팝업에 "AI 해석 — 매매 판단 아님 / 국장 지표 발표값 원천 미연결 — 국가데이터처 KOSIS
+   * 공개 API 로 받을 수 있음(키·통계표 확인 필요)"): 생산자 사유 · 개발 메모(발표 해석 `blank_reason` · 경제 읽기 보류 사유 · "마지막 달력 빌드에 …"
+   * · 모델 이름 · 행 id)는 화면 글자가 아니다. 해석 구획은 실제 내용(요약 문장 · 방향 줄 · 관측값)이 있을 때만 선다 — 없으면 구획째 없다.
    */
   import { untrack } from 'svelte';
   import { demandTopics, desk, requestDetail, retryTopic } from '../../data/client.svelte';
@@ -106,7 +109,7 @@
   const calPending = $derived.by((): { text: string; tip: string | null } | null => {
     if (!cal || calValues.length) return null;
     const due = cal.at ? Date.parse(cal.at) : null;
-    const text = due !== null && due > now.ms ? '예상·발표 전' : '예상 없음 · 발표값 미수신';
+    const text = due !== null && due > now.ms ? '발표 전' : '발표값 아직 없음';
     const tipParts = [cal.blank_reason, typeof cal.expectation_source?.note === 'string' ? cal.expectation_source.note : null].filter((x): x is string => !!x);
     return { text, tip: tipParts.length ? tipParts.join(' · ') : null };
   });
@@ -150,7 +153,7 @@
       {#if ev}
         {#if ev.tone}<span class="tone {ev.tone}" title={ev.tone_terms?.join(' · ') || undefined}>{TONE_WORD[ev.tone]}</span>{/if}
         <span class="chip">{EVENT_TYPE_LABEL[ev.type]}</span>
-        {#if ev.market}<span class="mono">{ev.market}</span>{/if}
+        {#if ev.market}<span>{say('calendarRegion', ev.market, ev.market)}</span>{/if}
         <span class="tnum">{ev.at ? kstStamp(ev.at, now.ms) : (ev.date ?? '시각 없음')}</span>
         {#if ev.seen_at}<span class="dim">처음 본 시각 {kstStamp(ev.seen_at, now.ms)}</span>{/if}
         {#if ev.filed_date}<span class="dim tnum">제출일 {ev.filed_date}</span>{/if}
@@ -192,7 +195,7 @@
       {#if cal.interpretation}
         {@const interp = cal.interpretation}
         <section aria-labelledby="ev-{entry.id}-cal">
-          <h3 id="ev-{entry.id}-cal">해석 — 결정론 규칙</h3>
+          <h3 id="ev-{entry.id}-cal">해석</h3>
           <dl class="kv">
             {#each CAL_INTERP.filter(([k]) => Object.hasOwn(interp, k)) as [k, label, domain] (k)}
               <div><dt>{label}</dt><dd use:tip={typeof interp[k] === 'string' ? `원 코드 ${interp[k]}` : null}>{interpValue(interp[k], domain)}</dd></div>
@@ -200,18 +203,14 @@
           </dl>
         </section>
       {/if}
+      <!-- 발표 해석이 없으면(404 · 빈 값) 아무것도 그리지 않는다 — 받는 중 골격과 연결 오류(다시 시도)만. -->
       {#if readingState?.kind === 'loading'}
         <SkLines lines={2} />
-      {:else if readingState?.kind === 'error'}
-        {#if readingState.error.kind === 'not_found'}
-          <p class="dim" use:tip={readingState.error.message}>발표 해석 없음 — {readingState.error.status === 404 ? '마지막 달력 빌드에 이 행의 발표 해석이 없음' : readingState.error.message}</p>
-        {:else}
-          <ErrorState error={readingState.error} retryAt={null} pending={false} onretry={() => cal && loadReading(cal.id)} />
-        {/if}
-      {:else if readingState?.kind === 'ready' && readingState.value === null}
-        <p class="dim">발표 해석 없음{readingState.blank ? ` — ${readingState.blank}` : ''}</p>
+      {:else if readingState?.kind === 'error' && readingState.error.kind !== 'not_found'}
+        <ErrorState error={readingState.error} retryAt={null} pending={false} onretry={() => cal && loadReading(cal.id)} />
       {/if}
-      <EconomicReading value={reading?.economic_reading} blankReason={typeof reading?.economic_reading_blank_reason === 'string' ? reading.economic_reading_blank_reason : null} />
+      <!-- 경제 읽기 = 관측값이 있을 때만(보류 사유 문장은 화면에 올리지 않는다). -->
+      <EconomicReading value={reading?.economic_reading} observedOnly />
       <!-- 발표 뒤 반응 — 관측이 없으면 구획째 숨긴다(2026-09-28 대표님). -->
       {#if cal.reaction || rxTable}
       <section aria-labelledby="ev-{entry.id}-rx">
@@ -257,17 +256,20 @@
         {@const rr = reading}
         {@const ex = rr.explanation && typeof rr.explanation === 'object' && !Array.isArray(rr.explanation) ? (rr.explanation as Record<string, unknown>) : null}
         {@const sm = rr.summary && typeof rr.summary === 'object' && !Array.isArray(rr.summary) ? (rr.summary as Record<string, unknown>) : null}
-        <section aria-labelledby="ev-{entry.id}-ai-release">
-          <h3 id="ev-{entry.id}-ai-release">{ex && typeof ex.label === 'string' ? ex.label : 'AI 해석 — 매매 판단 아님'}</h3>
-          {#if sm && typeof sm.text === 'string'}
-            <p class="ai">{sm.text}</p>
-            <p class="dim">발표 사실만 근거 · {jsonText(sm.model ?? null)}{typeof sm.generated_at === 'string' ? ` · ${kstStamp(sm.generated_at, now.ms)}` : ''}</p>
-          {:else}
-            <p class="dim">{typeof rr.blank_reason === 'string' ? rr.blank_reason : '발표 해석 없음'}</p>
-          {/if}
-          <!-- 방향 = 보정 분류(AI 분류 — 확신도·기준 동봉, 기준 미달이면 판단 보류) · 위험 = 생성 해설. 라벨은 머리말에 이미 있다. -->
-          {#if ex}{#each directionLines(ex).filter((line) => line !== ex.label) as line, i (i)}<p class="ai">{line}</p>{/each}{/if}
-        </section>
+        {@const smText = sm && typeof sm.text === 'string' && sm.text !== '' ? sm.text : null}
+        {@const exLines = ex ? directionLines(ex).filter((line) => line !== ex.label) : []}
+        <!-- AI 해석 = 요약 문장이나 방향 줄이 있을 때만(생산자 blank_reason · 모델 이름은 화면에 올리지 않는다 — 모델은 시각 툴팁). -->
+        {#if smText || exLines.length}
+          <section aria-labelledby="ev-{entry.id}-ai-release">
+            <h3 id="ev-{entry.id}-ai-release">{ex && typeof ex.label === 'string' ? ex.label : 'AI 해석 — 매매 판단 아님'}</h3>
+            {#if smText}
+              <p class="ai">{smText}</p>
+              <p class="dim" use:tip={typeof sm?.model === 'string' ? sm.model : null}>발표 사실만 근거{typeof sm?.generated_at === 'string' ? ` · ${kstStamp(sm.generated_at, now.ms)}` : ''}</p>
+            {/if}
+            <!-- 방향 = 보정 분류(AI 분류 — 확신도·기준 동봉, 기준 미달이면 판단 보류) · 위험 = 생성 해설. 라벨은 머리말에 이미 있다. -->
+            {#each exLines as line, i (i)}<p class="ai">{line}</p>{/each}
+          </section>
+        {/if}
       {/if}
       {#if cal.earnings}
         <section aria-labelledby="ev-{entry.id}-earn">
@@ -280,7 +282,7 @@
         </section>
       {/if}
     {:else if topic.env !== null}
-      <p class="dim">이 {source === 'events' ? '사건' : '일정'}이 최신 응답에 없습니다(id {id}).</p>
+      <p class="dim">이 {source === 'events' ? '사건' : '일정'}은 지금 목록에 없습니다.</p>
     {:else if error}
       <ErrorState
         {error}
@@ -301,9 +303,6 @@
         <a class="act" href={ev.source.url} target="_blank" rel="noopener noreferrer">원문 열기 ↗</a>
       {:else if cal?.source?.url}
         <a class="act" href={cal.source.url} target="_blank" rel="noopener noreferrer">출처 열기 ↗</a>
-      {:else}
-        <!-- 누를 것이 없으니 단추 모양이 아니라 작은 글(2026-09-28 대표님). -->
-        <span class="off">원문 주소 없음</span>
       {/if}
       {#if calSource}<span class="off" use:tip={calSource.tip || null}>{calSource.text}</span>{/if}
     </div>

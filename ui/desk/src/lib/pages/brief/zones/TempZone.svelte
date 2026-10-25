@@ -50,7 +50,7 @@
 
   const ID: ZoneId = 'A';
   const strip = $derived(desk.indexStrip);
-  const meta = $derived(strip.env ? generatedLine(strip.env.generated_at, now.ms) : ZONES[ID].model);
+  const meta = $derived(strip.env ? generatedLine(strip.env.generated_at, now.ms) : '');
 
   /** 파생 → 그 기초 현물(생산자 key). */
   const UNDER: Readonly<Record<string, string>> = { KR_NIGHT_FUTURES: 'KOSPI', KR200_PERP: 'KOSPI' };

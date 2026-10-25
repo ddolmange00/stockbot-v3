@@ -20,6 +20,7 @@ import {
   groupBySymbol,
   mergeRows,
   pressChip,
+  runnerPair,
   sortRows,
 } from './setupsFlow';
 
@@ -82,7 +83,7 @@ describe('상태 = 서버 칸', () => {
     expect(by).toEqual({ '005930': 'WATCH', '000660': 'SETUP_ONLY', '035720': 'SETUP_ONLY', '003490': 'CANDIDATE', '064290': 'SETUP_ONLY', '000100': 'SETUP_ONLY' });
     // 000100 은 러너 후보가 있으나 두 목록 밖 — 셋업만, 러너 칸은 그대로
     const v = flowView(rows[5], 'KR', unread, NOW);
-    expect(v).toMatchObject({ group: 'SETUP_ONLY', state: { code: null, text: '' }, candidateId: '000100:S09_VALUE_PULLBACK_BUY@1.0.0:D1_SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4:DAYS:1' });
+    expect(v).toMatchObject({ group: 'SETUP_ONLY', state: { code: null, text: '관찰' }, candidateId: '000100:S09_VALUE_PULLBACK_BUY@1.0.0:D1_SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4:DAYS:1' });
     // 상태 열 = 러너 진입 상태 한 뜻(목록 블록이 아니다) — 005930 은 워치 블록, 진입 상태 WATCH = 대기
     expect(flowView(rows[0], 'KR', unread, NOW).state).toMatchObject({ code: 'WATCH', text: '대기' });
   });
@@ -194,8 +195,8 @@ describe('러너의 열린 후보(발견 · 관찰 · 셋업 준비 — 리드 1
     // 000100 의 셋업 행 러너 후보가 열린 후보에 있음 → 셋업만이 아니라 후보
     const r = rows.find((x) => x.screen?.symbol === '000100')!;
     expect(r.state).toBe('CANDIDATE');
-    // 관찰 레인 · 진입 상태 전 — 상태 칸은 비우고 까닭은 툴팁(레인 이름)
-    expect(flowView(r, 'KR', unread, NOW)).toMatchObject({ group: 'CANDIDATE', state: { code: null, text: '', tip: '진입 상태 전 — 관찰' } });
+    // 관찰 레인 · 진입 상태 전 — 상태 칸 = 그 단계 이름(빈 이름표가 아니라 무엇인지)
+    expect(flowView(r, 'KR', unread, NOW)).toMatchObject({ group: 'CANDIDATE', state: { code: null, text: '관찰' } });
     expect(rows).toHaveLength(6);
   });
 
@@ -209,7 +210,7 @@ describe('러너의 열린 후보(발견 · 관찰 · 셋업 준비 — 리드 1
       ['222222', 'CANDIDATE'],
     ]);
     const [disc, ready] = added.map((x) => flowView(x, 'KR', unread, NOW));
-    expect(disc).toMatchObject({ name: '111111이름', group: 'CANDIDATE', state: { code: null, text: '' }, e: { text: '' }, candidateId: 'd:1' });
+    expect(disc).toMatchObject({ name: '111111이름', group: 'CANDIDATE', state: { code: null, text: '발견' }, e: { text: '' }, candidateId: 'd:1' });
     expect(ready).toMatchObject({ state: { code: 'ARMED', text: '무장' }, setup: { text: '스윙 돌파' } });
     expect(disc.grade.text).toBe('');
     expect(disc.grade.tip).toContain('등급 문서');
@@ -349,5 +350,40 @@ describe('한 종목 = 한 줄(정민님 10-22 — 센코라 COR ×3 · VERADERM
     const watch = groupBySymbol(filterByChips(rows(), ['WATCH']));
     expect(watch).toHaveLength(1);
     expect(watch[0].rows).toHaveLength(1);
+  });
+});
+
+describe('셋업 표 밖 봇 후보 — 빈 이름표 대신 무엇인지(정민님 10-26 폰 미장 AAPL · ABCB 줄)', () => {
+  const SCOPE_ID = 'AAPL:S09_VALUE_PULLBACK_BUY@1.5.0:D1_SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4:DAYS:1';
+
+  it('셋업 쌍 = 열린 후보의 셋업 범위, 없으면 후보 id 안의 마디(시장 접두 있든 없든)', () => {
+    expect(runnerPair({ runner: open('x', 'AAPL', 'OBSERVING', { structural_scope: 'D1_SETUP_A2_BOX_BREAKOUT_T2' } as Partial<RunnerCandidateRow>), list: null })).toEqual({ setup: 'A2_BOX_BREAKOUT', timing: 'T2' });
+    expect(runnerPair({ runner: null, list: item(SCOPE_ID, 'AAPL', 'WATCH') })).toEqual({ setup: 'D3_DOWNTREND_SUPPORT_LADDER', timing: 'T4' });
+    expect(runnerPair({ runner: null, list: item('KR:000660:S03S@1.0.0:D1_SETUP_C4_SUPPORT_ZONE_T4:DAYS:1', '000660', 'WATCH') })).toEqual({ setup: 'C4_SUPPORT_ZONE', timing: 'T4' });
+    expect(runnerPair({ runner: null, list: item('d:1', '111111', 'WATCH') })).toBeNull();
+  });
+
+  it('관찰 단계 열린 후보 = 셋업 이름 · 관찰 · 현재가(미장 넷째 자리 0 은 둘째 자리로), 진입 · 무효 · 손절은 빈칸', () => {
+    const row = open(SCOPE_ID, 'AAPL', 'OBSERVING', {
+      market: 'US',
+      playbook: null,
+      structural_scope: 'D1_SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4',
+      current: { price: '262.3500', as_of: '2026-10-24T11:23:48Z', age_sec: 10, source: 'D1_CLOSE', stale: true, status: 'STALE', blank_reason: null },
+    } as unknown as Partial<RunnerCandidateRow>);
+    const [r] = mergeRows({ rows: [] }, lists([], []), [row], true);
+    const v = flowView(r, 'US', unread, NOW);
+    expect(v.setup.text).not.toBe('');
+    expect(v.setup.text).not.toContain('D3_');
+    expect(v.state).toMatchObject({ code: null, text: '관찰' });
+    expect(v.price.text).toBe('262.35');
+    expect([v.e.text, v.x.text, v.h.text]).toEqual(['', '', '']);
+  });
+
+  it('국장 가격은 원 단위(검색식 수준의 소수 없음)', () => {
+    const rows = mergeRows(kr(), lists([], []), [], true);
+    for (const r of rows) {
+      const v = flowView(r, 'KR', unread, NOW);
+      for (const t of [v.e.text, v.x.text, v.h.text, v.price.text]) expect(t).not.toMatch(/\.\d/);
+    }
   });
 });

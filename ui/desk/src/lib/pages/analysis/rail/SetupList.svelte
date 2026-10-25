@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * 셋업 목록(정민님 10-19 확정 시안) — 종목분석 오른쪽 패널과 차트 작업면이 같이 쓴다. 일봉 차트 겹침 `overlays.setups`(서버 순서 그대로):
-   * 머리 줄(판정한 날 · 뺀 봉) · 줄마다 이름 · 상태 · 형성 · E/X/H · 진입선까지 · 봇 칸(러너 연결) · 자동매매.
+   * 머리 줄(판정한 날 · 뺀 봉) · 줄마다 이름 · 상태 · 형성 · 진입/무효/손절 · 진입선까지 · 봇 칸(러너 연결) · 자동매매.
    * 줄을 누르면 차트가 그 셋업 도형으로 바뀐다(부모 `onpick` → `setupFocus`). 화면은 상태 · 판정 · 순위를 만들지 않는다.
    * 2026-10-25: 끝난 셋업(무효 · 만료 — `faded`)은 아래 [지난 셋업 n] 묶음으로 접는다(차트 아이콘 줄 · 폰 시트와 같은 나눔, 기본 접힘 —
    * 지난 셋업을 차트에서 골라 두었으면 펼친 채로).
@@ -12,7 +12,7 @@
   import { autoSetupsPath } from '../../../nav';
   import { router } from '../../../router.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
-  import { SETUP_STATE_SHORT, faded, itemKey, setupAge, setupBotCell, setupHeadLine, setupName } from '../setups';
+  import { LEVEL_WORD, SETUP_STATE_SHORT, faded, itemKey, setupAge, setupBotCell, setupHeadLine, setupName } from '../setups';
   import { numberText } from '../view';
 
   let {
@@ -58,9 +58,9 @@
         {#if setupAge(item)}<span class="age">{setupAge(item)}</span>{/if}
       </span>
       <span class="exh tnum">
-        <span class="tg e">E</span><span>{lv(item.entry)}</span>
-        <span class="tg x">X</span><span>{lv(item.invalidation)}</span>
-        <span class="tg h">H</span><span>{lv(item.hard_stop)}</span>
+        <span class="tg e">{LEVEL_WORD.E}</span><span>{lv(item.entry)}</span>
+        <span class="tg x">{LEVEL_WORD.X}</span><span>{lv(item.invalidation)}</span>
+        <span class="tg h">{LEVEL_WORD.H}</span><span>{lv(item.hard_stop)}</span>
       </span>
       {#if item.entry_dist_atr !== null}<span class="dist tnum">진입선까지 {numberText(item.entry_dist_atr)} ATR</span>{/if}
     </button>
@@ -76,7 +76,7 @@
     {#if head}<p class="judged" use:tip={head.tip ?? (items === null ? (setups?.blank_reason ?? null) : null)}>{head.text}</p>{/if}
     {#if items === null}
       <!-- 판정 못 한 원인이 머리 줄에 있으면 서버 문장은 그 툴팁(같은 사실을 두 번 쓰지 않는다). -->
-      {#if !setups?.last_unjudged}<p class="dim">{setups?.blank_reason ?? (setups === null ? (loaded ? '이 서버는 셋업 겹침(overlays.setups)을 싣지 않음' : '일봉 받는 중') : '셋업 계산 못 함')}</p>{/if}
+      {#if !setups?.last_unjudged}<p class="dim">{setups?.blank_reason ?? (setups === null ? (loaded ? '이 서버는 셋업 정보를 보내지 않음' : '일봉 받는 중') : '셋업 계산 못 함')}</p>{/if}
     {:else if items.length === 0}
       <p class="dim">셋업 없음{setups?.lookback ? ` · 최근 ${setups.lookback}봉` : ''}</p>
     {:else}
@@ -249,6 +249,12 @@
     margin-top: 4px;
     font-family: var(--f-mono);
     font-size: var(--fs-13);
+  }
+
+  /* 진입 · 무효 · 손절 이름(한글은 고정폭 글꼴 대신 본문 글꼴). */
+  .tg {
+    font-family: var(--f-sans);
+    font-size: var(--fs-12);
   }
 
   .tg.e {

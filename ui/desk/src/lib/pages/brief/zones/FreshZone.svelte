@@ -30,7 +30,7 @@
       .slice(0, 8);
   const meta = $derived.by(() => {
     const d = topic.env?.data;
-    if (!d) return V2_ZONES.R.model;
+    if (!d) return '';
     return { tone: 'muted' as const, text: `최근 ${d.window_days}일 · 최신 먼저`, tip: d.blank_reason ?? '알림 센터 후보 단계(서버 계산)' };
   });
 </script>

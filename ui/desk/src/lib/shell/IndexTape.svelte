@@ -341,7 +341,7 @@
       class:stale-feed={strip.kind === 'error'}
       bind:this={viewport}
       role="group"
-      aria-label="지수 테이프 (ui.index_strip.v1) — 휠·드래그로 감아 보기"
+      aria-label="지수 테이프 — 휠·드래그로 감아 보기"
       onpointerenter={(e) => {
         if (e.pointerType === 'mouse') hovered = true;
       }}

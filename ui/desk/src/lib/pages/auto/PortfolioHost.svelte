@@ -53,8 +53,8 @@
 
   /** 계좌 줄 옆 한 줄 — 그 계좌가 무엇인지(체결 방식 · 권한). 값이 아니라 계좌 종류의 고정 설명. */
   const META: Record<PortfolioAccount, string> = {
-    paper: 'KIS 모의투자 계좌 · 러너 장부와 브로커 쪽',
-    toss: 'TOSS 실계좌 · 국장 · 미장 자동매매 스위치',
+    paper: 'KIS 모의투자 계좌',
+    toss: '토스증권 실계좌',
   };
 </script>
 
@@ -84,7 +84,7 @@
           write();
         }}
       />
-      <ToggleChip label="두 시장 합산(표시용)" pressed={tossCombined} ontoggle={() => (tossCombined = !tossCombined)} />
+      <ToggleChip label="두 시장 합산" pressed={tossCombined} ontoggle={() => (tossCombined = !tossCombined)} />
     </div>
   {/if}
   {#if account === 'toss'}

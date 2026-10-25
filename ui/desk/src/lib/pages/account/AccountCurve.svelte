@@ -112,7 +112,7 @@
       empty={p.blank ?? '값 있는 날 없음'}
     />
     <p class="foot">
-      <span>{p.days.length}일 · {view === 'ALL' ? '원화 환산(표시용)' : `${unit(p.currency)} — 환산 없음`}</span>
+      <span>{p.days.length}일 · {view === 'ALL' ? '원화 환산' : `${unit(p.currency)} — 환산 없음`}</span>
       {#if bases.length}<Mark tone="muted" text="출처" label="곡선 값의 출처" reason={bases.join(' · ')} />{/if}
       {#if gaps.count}<Mark tone="warn" text="값 없는 날 {gaps.count}" label="값 없는 날" reason={gaps.reasons.join(' · ')} />{/if}
       {#if v1}<Mark tone="muted" text="{say('capitalSchema', CAPITAL_V1)} {v1.count}일" label="자본 표본 판본" reason="{tradeDay(v1.first)}–{tradeDay(v1.last)} 표본은 {V1_REASON} — 흐린 선으로 따로 그린다{v1.restated ? ` · v1 에서 다시 계산된 날 ${v1.restated}일` : ''}" />{/if}

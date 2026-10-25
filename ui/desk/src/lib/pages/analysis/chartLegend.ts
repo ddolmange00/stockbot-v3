@@ -56,7 +56,7 @@ export interface IndicatorItem extends IndicatorDef {
 }
 
 export const INDICATORS: readonly IndicatorDef[] = [
-  { key: 'setups', label: '셋업', group: '셋업 · 구조', param: 'E · X · H · 영역', desc: '러너가 매매하는 셋업 — 최근 60봉을 레이크와 같은 규칙으로 판정해 진입선(E)·무효선 X(종가로 깨면 셋업 틀림 — 그날 청산)·하드 손절 H(X 아래, 장중 닿으면 즉시 청산)와 판정 기하, 마지막 판정 뒤 5봉으로 상태(일봉)' },
+  { key: 'setups', label: '셋업', group: '셋업 · 구조', param: '진입 · 무효 · 손절 · 영역', desc: '러너가 매매하는 셋업 — 최근 60봉을 레이크와 같은 규칙으로 판정해 진입선 · 무효선(종가로 깨면 셋업 틀림 — 그날 청산) · 손절선(무효선 아래, 장중 닿으면 즉시 청산)과 판정 기하, 마지막 판정 뒤 5봉으로 상태(일봉)' },
   { key: 'structure', label: '구조 표식', group: '셋업 · 구조', param: 'BOS · CHoCH', desc: 'BOS·CHoCH·스윕·추세선 돌파·동일 고저' },
   { key: 'swings', label: '스윙 선', group: '셋업 · 구조', param: '확정 스윙', desc: '가장 가까운 확정 스윙 고점·저점' },
   { key: 'patterns', label: '차트 패턴', group: '셋업 · 구조', param: '삼각 · 쐐기 · 채널', desc: '삼각형·쐐기·채널 7종(일봉 스캔 검출기) — 매매 규칙 아님' },

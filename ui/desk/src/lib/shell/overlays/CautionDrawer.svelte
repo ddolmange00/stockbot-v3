@@ -18,6 +18,7 @@
   import { caution, type CautionItem } from '../caution.svelte';
   import Drawer from '../Drawer.svelte';
   import { overlays, type OverlayEntry } from '../overlay.svelte';
+  import { requestTitle } from '../requestTitle';
 
   let { entry, focus }: { entry: OverlayEntry; focus: 'all' | 'requests' } = $props();
 
@@ -46,21 +47,21 @@
 
 <Drawer {entry} title="주의">
   {#snippet subtitle()}
-    {#if view.status === 'unknown'}안전 조회 모델 확인 중{:else if view.env}<span class="m">{kstStamp(view.env.generated_at, now.ms)}</span>{/if}
+    {#if view.status === 'unknown'}운용 상태 확인 중{:else if view.env}<span class="m">{kstStamp(view.env.generated_at, now.ms)}</span>{/if}
   {/snippet}
 
   <p class="sum">
     <span class="lamp" class:warn={total > 0} class:blink={caution.lamp === 'blink'} aria-hidden="true"></span>
     주의 <b class="m">{total}</b>
-    <span class="part">연결 <b class="m">{connection.length}</b> · 서버 <b class="m">{server.length}</b> · 프로세스 <b class="m">{processes.length}</b> · 빈 값 <b class="m">{unknown.length}</b> · 경보 <b class="m">{alerts.length}</b> · 스냅숏 <b class="m">{snapshotItems.length}</b> · 요청 <b class="m">{reqs.length}</b></span>
+    <span class="part">연결 <b class="m">{connection.length}</b> · 서버 <b class="m">{server.length}</b> · 프로세스 <b class="m">{processes.length}</b> · 빠진 값 <b class="m">{unknown.length}</b> · 경보 <b class="m">{alerts.length}</b> · 화면 자료 <b class="m">{snapshotItems.length}</b> · 요청 <b class="m">{reqs.length}</b></span>
     {#if caution.lamp === 'blink'}<button type="button" class="ack" onclick={() => caution.acknowledge()}>모두 확인</button>{/if}
   </p>
-  {#if caution.unacked.length}<p class="note">미확인 {caution.unacked.length} · 확인은 이 브라우저에만 기록</p>{/if}
+  {#if caution.unacked.length}<p class="note">아직 확인 안 한 것 {caution.unacked.length}건</p>{/if}
 
   {#if view.status !== 'unknown' || data}
     {@render group('연결', connection.length, '연결 정상', 'warn')}
     {#each connection as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
-    {#if connection.length && view.lastKnown}<p class="note">아래는 마지막으로 받은 안전 조회 모델</p>{/if}
+    {#if connection.length && view.lastKnown}<p class="note">아래는 마지막으로 받은 운용 상태</p>{/if}
 
     {@render group('화면 서버', server.length, '화면 서버 정상', 'warn')}
     {#each server as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
@@ -68,12 +69,12 @@
     {@render group('프로세스', processes.length, '러너 · 집행기 · 수집기 정상', 'warn')}
     {#each processes as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
 
-    {@render group('빈 값', unknown.length, '서버 null 칸 없음', 'warn')}
+    {@render group('빠진 값', unknown.length, '빠진 값 없음', 'warn')}
     {#each unknown as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
   {/if}
 
   {#if !data && view.status === 'unknown'}
-    {#each ['경보', '스냅숏', '요청'] as heading (heading)}
+    {#each ['경보', '화면 자료', '요청'] as heading (heading)}
       <div class="gh" aria-busy="true"><span class="lamp" aria-hidden="true"></span>{heading}</div>
       <div class="it"><Skeleton width="60%" height="13px" /></div>
     {/each}
@@ -90,11 +91,11 @@
       </div>
     {/each}
 
-    <div class="gh"><span class="lamp {snapLive ? 'ok' : 'warn'}" aria-hidden="true"></span>스냅숏<span class="m mu">{snapshotItems.length}</span></div>
+    <div class="gh"><span class="lamp {snapLive ? 'ok' : 'warn'}" aria-hidden="true"></span>화면 자료<span class="m mu">{snapshotItems.length}</span></div>
     {#if data.surface_snapshot}
       <div class="it">
         <span class="lamp {snapLive ? 'ok' : 'warn'}" aria-hidden="true"></span>
-        <span class="what"><Term domain="status" code={data.surface_snapshot.status} />{#if data.surface_snapshot.as_of} · {kstStamp(data.surface_snapshot.as_of, now.ms)}{/if}{#if data.surface_snapshot.age_sec !== null} · 생성 때 {data.surface_snapshot.age_sec}초{/if}</span>
+        <span class="what"><Term domain="status" code={data.surface_snapshot.status} />{#if data.surface_snapshot.as_of} · {kstStamp(data.surface_snapshot.as_of, now.ms)} 기준{/if}</span>
         {#if data.surface_snapshot.blank_reason && snapshotItems.length === 0}<span class="c">{data.surface_snapshot.blank_reason}</span>{/if}
       </div>
     {:else}
@@ -111,7 +112,7 @@
       {#each reqs as r, i (`${r.id ?? '#'}:${i}`)}
         <div class="it">
           <span class="lamp warn" aria-hidden="true"></span>
-          <span class="what">{r.title ?? `제목 없음 — ${reasonText(data.owner_requests.blank_reason)}`}</span>
+          <span class="what">{requestTitle(r.id, r.title) ?? `제목 없음 — ${reasonText(data.owner_requests.blank_reason)}`}</span>
           <button type="button" class="goto" onclick={() => go(tabPath('system', 'requests'))}>요청·알림 →</button>
           <span class="c">{#if r.severity}<Term domain="severity" code={r.severity} />{/if}{#if r.since}{r.severity ? ' · ' : ''}{kstStamp(r.since, now.ms)}부터{/if}</span>
         </div>

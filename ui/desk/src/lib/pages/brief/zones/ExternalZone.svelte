@@ -7,16 +7,15 @@
    * 행의 원 키·값은 행 툴팁에만(숨기지 않음). 값은 생산자 값 그대로 — 만들지 않는다.
    * 외부 컨텍스트 신호 · 제품 AI 요약은 퇴역 생산자(external_context_features · interpretation)와 함께 2026-10-21 지웠다(FIX-1021 B6).
    * 토큰화 시장 구획은 2026-10-18 에 내렸다 — 원천이 Bybit 뿐인데 약관 §6.3(k)가 자동 수집을 금지(원천 없는 항목은 화면에서 뺀다).
+   * 2026-10-26 정민님 폰 점검: 구획마다 개수 줄(토큰화 n · 등록 n · 연결 안 됨 n · 행 n)과 접힌 상자를 없애고 행을 바로 보인다.
+   * 행이 있는 구획만, 하나도 없으면 구획째 그리지 않는다. 개수 · 원천 상태는 머리 툴팁.
    */
-  import { reasonText } from '../../../blank';
   import { desk } from '../../../data/client.svelte';
-  import type { External, Row, SectionState } from '../../../data/briefing';
+  import type { External, Row } from '../../../data/briefing';
   import { now } from '../../../now.svelte';
-  import SkKeyValues from '../../../widgets/skeleton/SkKeyValues.svelte';
-  import { say } from '../../../glossary';
-  import { ZONES, zoneMeta, type ZoneId } from '../board';
-  import TopicBody from '../TopicBody.svelte';
-  import { sourcesLine, stateLine, type ZoneLine } from '../view';
+  import { say, term } from '../../../glossary';
+  import { ZONES, type ZoneId } from '../board';
+  import { sourcesLine, type ZoneLine } from '../view';
   import { tip } from '../../../shell/tooltip.svelte';
   import Mark from '../../../widgets/state/Mark.svelte';
   import ObserveMark from '../../../widgets/state/ObserveMark.svelte';
@@ -30,24 +29,24 @@
   const topic = $derived(desk.briefing);
   const meta = $derived.by((): ZoneLine | string => {
     const x = topic.env?.data.external;
-    if (!x) return zoneMeta(ZONES[ID]);
-    return sourcesLine(
+    if (!x) return '';
+    const line = sourcesLine(
       [
         ['야간 상품', x.night_products.state],
         ['외부 포지션 합의', x.position_consensus.state],
       ],
       now.ms,
     );
+    const c = x.position_consensus;
+    const sizes = `토큰화 ${n(x.night_products.tokenized)} · 포지션 합의 등록 ${c.registered_count ?? '—'} · 연결 안 됨 ${c.unmapped_count ?? '—'} · 행 ${n(c.rows)}`;
+    return { ...line, tip: `${line.tip} · ${sizes}` };
   });
 
   interface Part {
     key: 'night' | 'consensus';
     title: string;
-    state: SectionState;
-    size: string;
     note: string | null;
-    /** null = 구획 없음(사유 = 구획 상태의 blank_reason). */
-    rows: Row[] | null;
+    rows: Row[];
   }
 
   /** 행 값 읽기(형식 미정 행 — 숫자·글자만). */
@@ -81,176 +80,86 @@
   /** 목록 길이 — 구획이 없어 null 이면 "—". */
   const n = (rows: Row[] | null) => (rows === null ? '—' : String(rows.length));
 
+  /** 행이 있는 구획만(구획이 없거나 행 0 이면 뺀다 — 사유는 머리 툴팁의 원천 상태). */
   function parts(x: External): Part[] {
     const night = x.night_products;
-    return [
-      {
-        key: 'night',
-        title: '토큰화 주식',
-        state: night.state,
-        size: `토큰화 ${n(night.tokenized)}`,
-        note: night.source,
-        rows: night.tokenized,
-      },
-      {
-        key: 'consensus',
-        title: '외부 포지션 합의',
-        state: x.position_consensus.state,
-        size: `등록 ${x.position_consensus.registered_count ?? '—'} · 연결 안 됨 ${x.position_consensus.unmapped_count ?? '—'} · 행 ${n(x.position_consensus.rows)}`,
-        note: x.position_consensus.disclaimer,
-        rows: x.position_consensus.rows,
-      },
+    const all: (Omit<Part, 'rows'> & { rows: Row[] | null })[] = [
+      { key: 'night', title: '토큰화 주식', note: night.source, rows: night.tokenized },
+      { key: 'consensus', title: '외부 포지션 합의', note: x.position_consensus.disclaimer, rows: x.position_consensus.rows },
     ];
+    return all.filter((p): p is Part => p.rows !== null && p.rows.length > 0);
   }
+  const shown = $derived(topic.env ? parts(topic.env.data.external) : []);
 </script>
 
 {#snippet observeLead()}<ObserveMark code={topic.env?.data.external.authority ?? null} label={ZONES[ID].title} />{/snippet}
 
-<!-- 관측 표지는 서버가 판단 권한 0 을 밝혔을 때만 — 아니면 머리 정보 칸 자체를 두지 않는다(빈 칸 없음). -->
-<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} lead={observeOnly(topic.env?.data.external.authority) ? observeLead : undefined}>
-  <div class="body">
-    {#snippet rowLine(key: Part['key'], r: Row)}
-      {@const name = sv(r, 'display_name') ?? sv(r, 'name') ?? sv(r, 'symbol') ?? '—'}
-      {#if key === 'night'}
-        {@const price = nv(r, 'perp_krw')}
-        {@const chg = nv(r, 'change_pct')}
-        {@const close = nv(r, 'close_krw')}
-        {@const diff = nv(r, 'cross_venue_diff_pct')}
-        <span class="nm">{name}</span>
-        <b class="tnum">{price === null ? '—' : `${Math.round(price).toLocaleString('ko-KR')}원`}</b>
-        <span class="tnum dir-{direction(chg)}">{chg === null ? '—' : pct(chg)}</span>
-        {#if close !== null}<span class="dim tnum">원주 종가 {Math.round(close).toLocaleString('ko-KR')}원{#if sv(r, 'close_date')} ({dayOf(sv(r, 'close_date'))}){/if}</span>{/if}
-        {#if diff !== null}<span class="dim tnum">거래소 간 차 {pct(diff)}</span>{/if}
-        <span class="dim">{say('source', sv(r, 'source_type'), sv(r, 'source_type') ?? '')}</span>
-      {:else if key === 'consensus'}
-        {@const net = nv(r, 'net_notional_usd')}
-        {@const recent = nv(r, 'recent_net_trade_usd')}
-        <span class="nm">{name}</span>
-        <b class="tnum dir-{direction(net)}">순 {usd(net)}</b>
-        <span class="dim tnum">롱 지갑 {nv(r, 'long_wallets') ?? '—'} · 숏 지갑 {nv(r, 'short_wallets') ?? '—'}</span>
-        {#if recent !== null}<span class="tnum dir-{direction(recent)}">최근 순매매 {usd(recent)}</span>{/if}
-        {#if sv(r, 'position_blank_reason')}<Mark tone="muted" label="{name} 포지션" reason={sv(r, 'position_blank_reason') ?? ''} />{/if}
-      {/if}
-    {/snippet}
-    <TopicBody state={topic} topic="briefing">
-      {#snippet skeleton()}<div class="jbody"><SkKeyValues labels={['토큰화 주식', '외부 포지션 합의']} /></div>{/snippet}
-      {#snippet children(env)}
-        {@const x = env.data.external}
-        <!-- 골격과 값이 같은 칸 높이 — 펼치기(누름)만 칸을 늘린다. -->
-        <div class="jbody">
-          <ul class="parts">
-            {#each parts(x) as p (p.key)}
-              {@const line = stateLine(p.state, now.ms)}
-              <li>
-                <details>
-                  <summary>
-                    <span class="t">{p.title}</span>
-                    {#if p.note}<Mark tone="muted" label="{p.title} 원천·면책" reason={p.note} />{/if}
-                    <span class="size tnum">{p.size}</span>
-                    <span class="st tone-{line.tone}">{line.text}</span>
-                  </summary>
-                  {#if p.rows === null}
-                    <p class="note">구획 없음 — {reasonText(p.state.blank_reason, p.state.health)}</p>
-                  {:else if p.rows.length === 0}
-                    <p class="note">행 0{p.state.blank_reason ? ` — ${p.state.blank_reason}` : ''}</p>
-                  {:else}
-                    <ol class="rows">
-                      {#each p.rows as r, i (i)}
-                        <li use:tip={rawTip(r)}>{@render rowLine(p.key, r)}</li>
-                      {/each}
-                    </ol>
-                  {/if}
-                </details>
-              </li>
+<!-- 2026-10-26 정민님 폰 점검: "토큰화 3 · 등록 256 · 연결 안 됨 254 · 행 2" 같은 개수 대신 행 자체(이름 · 원화 환산가 · 등락 · 원주 종가 ·
+     순 포지션)를 바로 보인다. 행이 하나도 없으면 구획째 서지 않는다(빈 칸 · 사유 문장 없음). 개수 · 원천 상태는 머리 툴팁. -->
+{#snippet rowLine(key: Part['key'], r: Row)}
+  {@const name = sv(r, 'display_name') ?? sv(r, 'name') ?? sv(r, 'symbol') ?? '—'}
+  {#if key === 'night'}
+    {@const price = nv(r, 'perp_krw')}
+    {@const chg = nv(r, 'change_pct')}
+    {@const close = nv(r, 'close_krw')}
+    {@const diff = nv(r, 'cross_venue_diff_pct')}
+    {@const src = sv(r, 'source_type')}
+    <span class="nm">{name}</span>
+    <b class="tnum">{price === null ? '—' : `${Math.round(price).toLocaleString('ko-KR')}원`}</b>
+    <span class="tnum dir-{direction(chg)}">{chg === null ? '' : pct(chg)}</span>
+    {#if close !== null}<span class="dim tnum">원주 종가 {Math.round(close).toLocaleString('ko-KR')}원{#if sv(r, 'close_date')} ({dayOf(sv(r, 'close_date'))}){/if}</span>{/if}
+    {#if diff !== null}<span class="dim tnum">거래소 간 차 {pct(diff)}</span>{/if}
+    {#if src && term('source', src)?.known}<span class="dim">{say('source', src)}</span>{/if}
+  {:else if key === 'consensus'}
+    {@const net = nv(r, 'net_notional_usd')}
+    {@const recent = nv(r, 'recent_net_trade_usd')}
+    <span class="nm">{name}</span>
+    <b class="tnum dir-{direction(net)}">순 {usd(net)}</b>
+    <span class="dim tnum">롱 지갑 {nv(r, 'long_wallets') ?? '—'} · 숏 지갑 {nv(r, 'short_wallets') ?? '—'}</span>
+    {#if recent !== null}<span class="tnum dir-{direction(recent)}">최근 순매매 {usd(recent)}</span>{/if}
+  {/if}
+{/snippet}
+{#if shown.length}
+  <!-- 관측 표지는 서버가 판단 권한 0 을 밝혔을 때만 — 아니면 머리 정보 칸 자체를 두지 않는다(빈 칸 없음). -->
+  <Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} lead={observeOnly(topic.env?.data.external.authority) ? observeLead : undefined}>
+    <ul class="parts">
+      {#each shown as p (p.key)}
+        <li>
+          <h3 class="t">{p.title}{#if p.note}<Mark tone="muted" label="{p.title} 원천·면책" reason={p.note} />{/if}</h3>
+          <ol class="rows">
+            {#each p.rows as r, i (i)}
+              <li use:tip={rawTip(r)}>{@render rowLine(p.key, r)}</li>
             {/each}
-          </ul>
-        </div>
-      {/snippet}
-    </TopicBody>
-  </div>
-</Zone>
+          </ol>
+        </li>
+      {/each}
+    </ul>
+  </Zone>
+{/if}
 
 <style>
-  .body {
-    display: grid;
-    gap: 10px;
-    min-width: 0;
-  }
-
-  /* 골격(이름·값 4줄)과 값(구획 3줄 + AI 줄)이 같은 최소 높이 — 두 모양 중 큰 쪽(구획 줄 = 26px + 경계 1px). */
-  .jbody {
-    min-height: calc(var(--kv-row-h) * 4 + 3px);
-    min-width: 0;
-  }
-
   .parts {
     display: grid;
-  }
-
-  details {
-    border-bottom: 1px solid var(--line);
-  }
-
-  summary {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px 10px;
-    min-height: var(--kv-row-h);
-    padding: 4px 0;
-    cursor: pointer;
-    font-size: var(--fs-14);
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
 
   .t {
-    color: var(--ink);
-    font-weight: 500;
-  }
-
-  .size {
-    color: var(--ink2);
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    margin: 0 0 2px;
     font-size: var(--fs-12);
-  }
-
-  .st {
-    margin-left: auto;
-    font-size: var(--fs-12);
+    font-weight: 400;
     color: var(--ink3);
-  }
-
-  /* 상태 색은 앞 점에만 — 글자는 흐리게(§4.6 2026-09-27 "주의 문구가 사방에 너무 많아"). */
-  .tone-warn::before {
-    content: '';
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    margin-right: 6px;
-    border-radius: 50%;
-    vertical-align: 1px;
-    background: var(--warn);
-  }
-
-  .tone-crit::before {
-    content: '';
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    margin-right: 6px;
-    border-radius: 50%;
-    vertical-align: 1px;
-    background: var(--crit);
-  }
-
-  .note {
-    font-size: var(--fs-12);
-    color: var(--ink3);
-    padding: 0 0 6px;
   }
 
   .rows {
     display: grid;
     gap: 0;
-    padding: 0 0 8px;
+    padding: 0;
     margin: 0;
     list-style: none;
     font-size: var(--fs-14);

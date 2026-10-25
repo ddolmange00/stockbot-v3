@@ -17,7 +17,7 @@
  */
 import type { ListBlock, ListRow, ListsData } from '../../data/lists';
 import type { RunnerCandidateRow } from '../../data/runtime';
-import type { SetupScreenData, SetupScreenRow } from '../../data/setups';
+import { pairOfKey, type SetupScreenData, type SetupScreenRow } from '../../data/setups';
 import { bpText } from '../../data/valuation';
 import { kstStamp } from '../../format';
 import { say } from '../../glossary';
@@ -236,10 +236,25 @@ function gradeOf(r: FlowRow): Cell {
   return { text: '', tip: r.screen?.runner ? '러너 목록 · 열린 후보 밖 — 등급은 러너 후보 행에만 있음' : null };
 }
 
-/** 셋업 — 셋업 표 행이면 셋업 · 타이밍, 아니면 러너가 적은 셋업 갈래 · 플레이북(서버 값의 용어집 말). */
+/**
+ * 러너 후보의 셋업 쌍 — 서버 셋업 범위 `D1_SETUP_<셋업>_<T>`(열린 후보 행 `structural_scope`), 없으면 후보 id 안의 같은 마디(목록 행 —
+ * id 는 `[시장:]종목:전략@판:D1_SETUP_…:DAYS:1`). 그 모양이 없으면 null.
+ */
+export function runnerPair(r: Pick<FlowRow, 'runner' | 'list'>): { setup: string; timing: string } | null {
+  const scope = (r.runner as { structural_scope?: string | null } | null)?.structural_scope ?? null;
+  const fromScope = scope?.startsWith('D1_SETUP_') ? pairOfKey(scope.slice('D1_SETUP_'.length)) : null;
+  if (fromScope) return fromScope;
+  const id = r.runner?.candidate_id ?? r.list?.candidate_id ?? null;
+  const m = id ? /(?:^|:)D1_SETUP_([A-Z0-9_]+?_T[1-6])(?::|$)/.exec(id) : null;
+  return m ? pairOfKey(m[1]) : null;
+}
+
+/** 셋업 — 셋업 표 행이면 셋업 · 타이밍, 아니면 러너 후보의 셋업 쌍 → 러너가 적은 셋업 갈래 · 플레이북(서버 값의 용어집 말). */
 function setupOf(r: FlowRow): Cell & { sub: string | null } {
   const s = r.screen;
   if (s) return { text: say('setup', s.setup, s.setup), sub: say('setupTiming', s.timing, s.timing), tip: null };
+  const pair = runnerPair(r);
+  if (pair) return { text: say('setup', pair.setup, pair.setup), sub: say('setupTiming', pair.timing, pair.timing), tip: null };
   const fam = r.runner?.family?.family ?? null;
   if (fam) return { text: say('family', fam, fam), sub: null, tip: null };
   const pb = r.list?.playbook ?? r.runner?.playbook ?? null;
@@ -247,13 +262,25 @@ function setupOf(r: FlowRow): Cell & { sub: string | null } {
   return { text: '', sub: null, tip: null };
 }
 
-/** 상태 — 러너 진입 상태 한 뜻. 러너 후보가 있는데 목록을 아직 못 읽었으면 그 조회 상태를 흐린 글자로. */
+/**
+ * 상태 — 러너 진입 상태(대기 · 무장 · 발화 · 보유). 진입 상태가 아직 없는 러너 후보는 그 단계(발견 · 관찰 — 서버 레인, 용어집
+ * `candidateState`): 시나리오 전이라 진입 · 무효 · 손절 칸이 비는 까닭이 상태 칸 하나로 읽힌다. 러너 후보가 있는데 목록을 아직 못
+ * 읽었으면 그 조회 상태를 흐린 글자로.
+ */
 function stateOf(r: FlowRow, unread: { label: string; tip: string | null }): Cell & { code: string | null } {
   const code = r.runner?.entry_state ?? r.list?.entry_state ?? r.screen?.runner?.entry_state ?? null;
   if (code) return { code, text: say('entryState', code, code), tip: null };
   if (r.state === 'LIST_UNREAD') return { code: null, text: unread.label, tip: unread.tip };
-  if (r.runner) return { code: null, text: '', tip: `진입 상태 전 — ${say('candidateState', r.runner.state, r.runner.state)}` };
+  const lane = r.runner?.state ?? r.screen?.runner?.candidate_state ?? null;
+  if (lane) return { code: null, text: say('candidateState', lane, lane), tip: '진입 시나리오 전 — 진입 · 무효 · 손절 가격은 시나리오가 준비되면 생김' };
   return { code: null, text: '', tip: null };
+}
+
+/** 가격 글자 — 국장은 원 단위(검색식 수준은 호가 반올림 전 소수가 붙어 온다), 미장은 소수 둘째 자리까지(`priceText`). */
+function marketPrice(value: string, market: string): string {
+  if (market !== 'KR') return priceText(value);
+  const n = Number(value);
+  return Number.isFinite(n) ? `${n < 0 ? '−' : ''}${Math.round(Math.abs(n)).toLocaleString('en-US')}` : value;
 }
 
 function num(v: string | number | null | undefined): number | null {
@@ -263,17 +290,18 @@ function num(v: string | number | null | undefined): number | null {
 }
 
 /** 가격 하나 — 러너 값(주문이 쓰는 값) 우선, 없으면 검색식 값. 둘 다 있고 다르면 굵게. */
-function level(runner: string | null, scan: string | null, tag: string, blank: string | null): LevelCell {
+function level(runner: string | null, scan: string | null, tag: string, blank: string | null, market: string): LevelCell {
+  const p = (v: string) => marketPrice(v, market);
   if (runner !== null) {
     const d = scan !== null && num(runner) !== null && num(scan) !== null && num(runner) !== num(scan);
-    return { text: priceText(runner), tip: d ? `러너 ${tag} ${priceText(runner)} — 검색식 ${priceText(scan)}과 다름(러너 값은 틱 반올림)` : null, differs: d };
+    return { text: p(runner), tip: d && scan !== null ? `봇 ${tag} ${p(runner)} — 검색식 ${p(scan)}과 다름(봇 값은 호가 단위로 맞춤)` : null, differs: d };
   }
-  if (scan !== null) return { text: priceText(scan), tip: blank ? `검색식 값 — 러너 값 없음: ${blank}` : '검색식 값(레이크)', differs: false };
+  if (scan !== null) return { text: p(scan), tip: blank ? `검색식 값 — 봇 값 없음: ${blank}` : '검색식 값', differs: false };
   return { text: '', tip: blank, differs: false };
 }
 
-/** E · X · H — 러너 시나리오(열린 후보) → 목록 행 → 셋업 표의 러너 블록 순, 검색식 값은 셋업 표 행. */
-function levelsOf(r: FlowRow): { e: LevelCell; x: LevelCell; h: LevelCell } {
+/** 진입 · 무효 · 손절 — 러너 시나리오(열린 후보) → 목록 행 → 셋업 표의 러너 블록 순, 검색식 값은 셋업 표 행. */
+function levelsOf(r: FlowRow, market: string): { e: LevelCell; x: LevelCell; h: LevelCell } {
   const sc = r.runner?.scenario ?? null;
   const l = r.list;
   const sr = r.screen?.runner ?? null;
@@ -281,9 +309,9 @@ function levelsOf(r: FlowRow): { e: LevelCell; x: LevelCell; h: LevelCell } {
   const blank = sr?.levels_blank_reason ? say('runnerLevelsBlank', sr.levels_blank_reason, sr.levels_blank_reason) : null;
   const s = r.screen;
   return {
-    e: level(pick(sc?.entry, l?.entry, sr?.entry), s?.entry ?? null, 'E', blank),
-    x: level(pick(sc?.structure_floor, l?.structure_floor, sr?.invalidation), s?.invalidation ?? null, 'X', blank),
-    h: level(pick(sc?.stop, l?.stop, sr?.hard_stop), s?.hard_stop ?? null, 'H', blank),
+    e: level(pick(sc?.entry, l?.entry, sr?.entry), s?.entry ?? null, '진입가', blank, market),
+    x: level(pick(sc?.structure_floor, l?.structure_floor, sr?.invalidation), s?.invalidation ?? null, '무효선', blank, market),
+    h: level(pick(sc?.stop, l?.stop, sr?.hard_stop), s?.hard_stop ?? null, '손절선', blank, market),
   };
 }
 
@@ -291,14 +319,14 @@ function levelsOf(r: FlowRow): { e: LevelCell; x: LevelCell; h: LevelCell } {
  * 현재가 — 러너 표시 평가(열린 후보 `current`) → 목록 행 · 셋업 표 행의 시세 칸(`quote` — 지도 스윕 KIS 시세, 없으면 러너 기준가).
  * 다 없으면 빈칸(값을 만들지 않는다).
  */
-function priceOf(r: FlowRow, nowMs: number): Cell & { stale: boolean } {
+function priceOf(r: FlowRow, nowMs: number, market: string): Cell & { stale: boolean } {
   const mark = r.runner?.current ?? null;
   if (mark !== null && mark.price !== null) {
     const m = markCell(mark, nowMs);
-    return { text: m.text, tip: m.tip, stale: m.stale };
+    return { text: marketPrice(mark.price, market), tip: m.tip, stale: m.stale };
   }
   const q = r.list?.quote ?? r.screen?.quote ?? null;
-  if (q) return { text: priceText(q.price), tip: `${q.source}${q.as_of ? ` · ${kstStamp(q.as_of, nowMs)}` : ''}`, stale: false };
+  if (q) return { text: marketPrice(q.price, market), tip: `${q.source}${q.as_of ? ` · ${kstStamp(q.as_of, nowMs)}` : ''}`, stale: false };
   return { text: '', tip: mark?.blank_reason ?? null, stale: false };
 }
 
@@ -317,7 +345,7 @@ function distOf(r: FlowRow): Cell {
 }
 
 /** 펼침 세부 — 셋업 표 · 목록 · 열린 후보가 실은 값만(없는 칸은 줄을 만들지 않는다). */
-function detailOf(r: FlowRow, nowMs: number): FlowRowView['detail'] {
+function detailOf(r: FlowRow, nowMs: number, market: string): FlowRowView['detail'] {
   const out: FlowRowView['detail'] = [];
   const s = r.screen;
   const sv = s ? rowView(s) : null;
@@ -330,7 +358,7 @@ function detailOf(r: FlowRow, nowMs: number): FlowRowView['detail'] {
   if (sv && sv.rank !== '—') out.push({ label: '자본 순위', text: sv.rank, tip: null });
   if (sv?.gateLine) out.push({ label: '러너 관문', text: sv.gateLine, tip: sv.excludedTip });
   const sc = r.runner?.scenario ?? null;
-  if (sc?.target) out.push({ label: '목표', text: priceText(sc.target), tip: null });
+  if (sc?.target) out.push({ label: '목표', text: marketPrice(sc.target, market), tip: null });
   const exp = sc?.expiry_at ?? r.list?.expires_at ?? r.screen?.runner?.expiry_at ?? null;
   if (exp) out.push({ label: '만료', text: kstStamp(exp, nowMs), tip: null });
   return out;
@@ -354,11 +382,11 @@ export function flowView(r: FlowRow, market: string, unread: { label: string; ti
     grade: gradeOf(r),
     setup: setupOf(r),
     state: stateOf(r, unread),
-    ...levelsOf(r),
-    price: priceOf(r, nowMs),
+    ...levelsOf(r, market),
+    price: priceOf(r, nowMs, market),
     dist: distOf(r),
     lastAt: o?.last_step_at ?? l?.last_step_at ?? null,
-    detail: detailOf(r, nowMs),
+    detail: detailOf(r, nowMs, market),
   };
 }
 

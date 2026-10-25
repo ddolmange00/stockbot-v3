@@ -16,6 +16,7 @@
   import { now } from '../now.svelte';
   import { router } from '../router.svelte';
   import Skeleton from '../widgets/state/Skeleton.svelte';
+  import AnchorPopover from './AnchorPopover.svelte';
   import { alertCentre } from './alerts.svelte';
   import { caution } from './caution.svelte';
   import IndexTape from './IndexTape.svelte';
@@ -35,8 +36,6 @@
     if (!data) return safety.kind === 'error' ? `안전 조회 실패 — ${describeError(safety.error)}` : null;
     const cap = say('capability', data.order_capability, `값 없음(${reasonText(data.blank_reason)})`);
     const reason = data.order_capability_reason ? ` — ${say('capability', data.order_capability_reason)}` : '';
-    // 러너 배포가 있으면 모드는 러너 heartbeat 의 실행 모드다(legacy export 값이 아니다 — 세대 10).
-    const source = data.mode_source === 'RUST_RUNTIME' ? ' · 모드 = 러너 heartbeat' : '';
     const why = data.mode_blank_reason ?? data.blank_reason;
     const blank = data.mode === null ? ` · 모드 값 없음: ${reasonText(why)}` : '';
     // 정지·실패 감독기의 마지막 문서 시각(서버 supervisor_observed_at) — "러너 정지"가 언제부터인지.
@@ -44,7 +43,7 @@
     const stopped = r && (r.alive === false || r.lifecycle_state === 'STOPPED') && r.supervisor_observed_at ? ` · 러너 정지 기록 ${kstStamp(r.supervisor_observed_at, now.minute)}` : '';
     // 러너 가동 여부가 null 이면(정지 기록도 아님) 그 사유 — 배지가 lifecycle 말이나 '기록 없음'만 보일 때.
     const runnerBlank = data.mode === null && r?.alive !== true && r?.alive !== false && r?.lifecycle_state !== 'STOPPED' ? ` · 러너 가동 여부 값 없음: ${reasonText(r?.blank_reason ?? data.blank_reason)}` : '';
-    return `주문 능력 ${cap}${reason} (${orderCapabilityNote(data).source})${source}${stopped}${blank}${runnerBlank} · 누르면 운용 상태`;
+    return `주문 ${cap}${reason}${stopped}${blank}${runnerBlank} · 누르면 운용 상태`;
   });
 
   /** 모드 배지의 접근 이름 — 받기 전에는 "불러오는 중", 조회 실패면 실패, 받은 뒤 null 이면 "미상". */
@@ -76,6 +75,13 @@
   );
 
   const paletteOpen = $derived(overlays.has('palette'));
+
+  // 지난 값 목록(상단 칩) — 목록이 비면 닫는다.
+  let staleBtn = $state<HTMLButtonElement | null>(null);
+  let staleOpen = $state(false);
+  $effect(() => {
+    if (desk.staleReads.length === 0) staleOpen = false;
+  });
 
   // DESK-1018 §3.4 알림 센터 종 — 새 응답마다 본 시각 기준점 심기 · 숨은 탭 브라우저 알림(판정은 서버, alerts.svelte.ts).
   $effect(() => {
@@ -153,9 +159,27 @@
 
   <div class="t4">
     {#if desk.staleReads.length}
-      <span class="stale-reads" use:tip={desk.staleReads.map((r) => `${readName(r.path)} — ${r.line}`).join(String.fromCharCode(10))}>
-        오래된 값 {desk.staleReads.length}
-      </span>
+      <!-- 서버가 새 계산을 기다리는 동안 지난 값으로 답한 곳 — 폰은 툴팁이 없어 눌러서 목록을 연다. -->
+      <button
+        type="button"
+        class="stale-reads"
+        bind:this={staleBtn}
+        aria-expanded={staleOpen}
+        aria-label="지난 값으로 보이는 곳 {desk.staleReads.length}곳 — 목록 열기"
+        onclick={() => (staleOpen = !staleOpen)}
+      >
+        지난 값 {desk.staleReads.length}
+      </button>
+      {#if staleOpen && staleBtn}
+        <AnchorPopover anchor={staleBtn} label="지난 값으로 보이는 곳" side="below" width={300} onclose={() => (staleOpen = false)}>
+          <p class="stale-h">새 계산이 끝날 때까지 지난 값을 보여 주는 곳</p>
+          <ul class="stale-list">
+            {#each desk.staleReads as r (r.path)}
+              <li><b>{readName(r.path)}</b> <span>{r.line}</span></li>
+            {/each}
+          </ul>
+        </AnchorPopover>
+      {/if}
     {/if}
     <span class="hide-md"><SessionClock /></span>
     <span class="hide-md"><SessionChip /></span>
@@ -345,11 +369,38 @@
   /* 서버가 보관본으로 답한 러너 조회 — 오래된 값을 현재처럼 보이지 않게(served.ts). */
   .stale-reads {
     flex: none;
-    font: 600 var(--fs-12) / 1 var(--f-mono);
+    font: 600 var(--fs-12) / 1 var(--f-sans);
+    white-space: nowrap;
     color: var(--ink);
+    background: none;
     border: 1px solid var(--warn);
     border-radius: var(--r-chip);
     padding: 4px 6px;
+    cursor: pointer;
+  }
+
+  .stale-h {
+    margin: 0 0 6px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .stale-list {
+    display: grid;
+    gap: 4px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--fs-13);
+  }
+
+  .stale-list b {
+    font-weight: 600;
+  }
+
+  .stale-list span {
+    color: var(--ink2);
+    overflow-wrap: anywhere;
   }
 
   .fixture {

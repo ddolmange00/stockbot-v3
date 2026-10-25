@@ -4,7 +4,7 @@ import { fixtureTopic } from '../../fixtures/index';
 import { parseDataHealth } from '../../data/stage6';
 import type { RuntimeHealthData } from '../../data/runtime';
 import type { DataHealthData, JobsBlock } from '../../data/stage6';
-import { age, boardSummary, jobRows, processRows, span, timeRows, uptime } from './status';
+import { age, boardSummary, jobRows, ledgerFacts, processRows, serviceFacts, span, timeRows, uptime } from './status';
 
 vi.hoisted(() => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined, removeItem: () => undefined });
@@ -174,8 +174,40 @@ describe('시각 글', () => {
   it('나이 · 가동 시간 · 걸린 시간', () => {
     expect(age('2026-10-19T09:45:46.5Z', NOW)).toBe('0.5초');
     expect(age(null, NOW)).toBeNull();
-    expect(uptime('2026-10-19T07:13:37Z', NOW)).toBe('2:32');
+    expect(uptime('2026-10-19T07:13:37Z', NOW)).toBe('2시간 32분');
+    expect(uptime('2026-10-19T09:00:00Z', NOW)).toBe('45분');
+    expect(uptime('2026-10-17T07:13:37Z', NOW)).toBe('2일 2시간');
     expect(span('2026-10-19T07:00:00Z', '2026-10-19T08:04:00Z')).toBe('1시간 4분');
     expect(span('2026-10-19T07:00:00Z', null)).toBeNull();
+  });
+});
+
+describe('안전 상태 · 장부', () => {
+  it('값이 있는 칸만 한국어 사실로 — 칸을 적지 않는 자식의 집행기 연결 아니오는 빼고, 시계 오차는 정수 ms', () => {
+    const h = health();
+    const runner = serviceFacts(h.services[0]);
+    expect(runner.map((f) => [f.text, f.tone])).toEqual([
+      ['집행기 연결됨', 'ok'],
+      ['증권사 잔고 일치', 'ok'],
+      ['안전 점검 통과', 'ok'],
+      ['신규 진입 막힘', 'warn'],
+      ['시계 어긋남 · 오차 0ms', 'warn'],
+    ]);
+    const stream = { ...h.services[2], execution_connected: false };
+    expect(serviceFacts(stream)).toEqual([]);
+    const off = { ...h.services[0], clock: { status: 'HEALTHY', healthy: true, offset_ns: -87563000, skew_budget_ns: 1e9, sync_fault: null } };
+    expect(serviceFacts(off).at(-1)).toEqual({ text: '시계 정상 · 오차 88ms', tone: 'ok' });
+    for (const f of [...runner, ...serviceFacts(off)]) expect(f.text).not.toMatch(CODE);
+  });
+
+  it('장부 — 세대가 맞으면 정상 한 줄, 어긋나면 수 · 쓰는 프로세스 · 갱신 나이', () => {
+    const h = health();
+    h.generations.push({ state_dir: 's', db: 'human.sqlite', generation: 3, expected_generation: 4, status: 'MISMATCH', blank_reason: null });
+    const lines = ledgerFacts(h, NOW).map((f) => [f.text, f.tone]);
+    expect(lines[0]).toEqual(['러너 장부 정상 · 러너가 씀 · 1.0초 전 갱신', 'ok']);
+    expect(lines[1]).toEqual(['집행 장부 정상', 'ok']);
+    expect(lines[2][1]).toBe('warn');
+    expect(lines[2][0]).toContain('수동 주문 장부');
+    expect(lines[2][0]).toContain('세대 3 — 기대 4');
   });
 });

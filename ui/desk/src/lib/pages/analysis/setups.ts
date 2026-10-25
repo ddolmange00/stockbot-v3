@@ -80,8 +80,14 @@ export function scopeName(scope: string | null): string | null {
   return pair ? setupName(pair) : null;
 }
 
-// FIB = C7 의 되돌림 레벨(서버가 그린 0.5·0.786 — 비율 이름은 서버가 싣지 않아 화면도 붙이지 않음, 0.618 은 진입선 E).
-const LINE_TAG: Partial<Record<SetupLineRole, string>> = { ENTRY: 'E', INVALIDATION: 'X', HARD_STOP: 'H', FIB: 'F' };
+/**
+ * 셋업 가격 세 칸의 화면 말(정민님 10-26 — E · X · H 글자 대신 한국말). 서버 · 러너 계약의 E/X/H 는 그대로 두고 화면에서만 바꾼다.
+ * 진입 = 진입선, 무효 = 종가로 깨지면 셋업이 끝나는 선, 손절 = 장중에 닿으면 바로 손절하는 선.
+ */
+export const LEVEL_WORD: Readonly<Record<'E' | 'X' | 'H', string>> = { E: '진입', X: '무효', H: '손절' };
+
+// FIB = C7 의 되돌림 레벨(서버가 그린 0.5·0.786 — 비율 이름은 서버가 싣지 않아 화면도 붙이지 않음, 0.618 은 진입선).
+const LINE_TAG: Partial<Record<SetupLineRole, string>> = { ENTRY: LEVEL_WORD.E, INVALIDATION: LEVEL_WORD.X, HARD_STOP: LEVEL_WORD.H, FIB: '되돌림' };
 
 /** 보이는 봉 안에 양 끝이 있는 선·상자·피벗만 — 창 밖으로 잘린 것은 그리지 않는다(서버 `start_clipped` 는 범례가 말한다). */
 export function setupDraws(ov: SetupOverlay | null | undefined, bars: readonly Bar[]): SetupDraws {
@@ -189,7 +195,7 @@ export function runnerNote(item: SetupItem): string | null {
   const mismatch = r.chart_matches_runner === false ? ' · 차트 값이 봇 셋업 값과 다름' : '';
   const diff = (runnerLevels(r, item) ?? [])
     .filter((l) => l.differs)
-    .map((l) => ` · 러너 ${l.tag} ${numberText(Number(l.runner))}(검색식 ${numberText(Number(l.scan))})`)
+    .map((l) => ` · 러너 ${LEVEL_WORD[l.tag]} ${numberText(Number(l.runner))}(검색식 ${numberText(Number(l.scan))})`)
     .join('');
   const blank = levelsBlankText(r);
   return `러너 보유 후보 · ${state}${mismatch}${diff}${blank ? ` · ${blank}` : ''}`;
@@ -243,14 +249,14 @@ export function eligibilityText(
   return parts.length ? parts.join('\n') : null;
 }
 
-/** 범례 한 줄 — 이름·(러너 적격 표지의 첫째)·상태·E/X/H·형성 시점·러너 연결(값은 서버). */
+/** 범례 한 줄 — 이름·(러너 적격 표지의 첫째)·상태·진입/무효/손절·형성 시점·러너 연결(값은 서버). */
 export function setupLegend(item: SetupItem): string {
   const excluded = excludedLabel(item.eligibility, item.runner_gate, 'setupEligibility');
   const parts = [setupName(item), ...(excluded ? [excluded] : []), say('setupState', item.state, item.state)];
   const lv = [
-    item.entry !== null ? `E ${numberText(item.entry)}` : null,
-    item.invalidation !== null ? `X ${numberText(item.invalidation)}` : null,
-    item.hard_stop !== null ? `H ${numberText(item.hard_stop)}` : null,
+    item.entry !== null ? `${LEVEL_WORD.E} ${numberText(item.entry)}` : null,
+    item.invalidation !== null ? `${LEVEL_WORD.X} ${numberText(item.invalidation)}` : null,
+    item.hard_stop !== null ? `${LEVEL_WORD.H} ${numberText(item.hard_stop)}` : null,
   ].filter(Boolean);
   if (lv.length) parts.push(lv.join(' '));
   if (item.entry_dist_atr !== null) parts.push(`진입선까지 ${numberText(item.entry_dist_atr)} ATR`);
@@ -285,7 +291,8 @@ export function defaultSetupKey(items: readonly SetupItem[] | null | undefined):
 
 /**
  * 셋업 줄의 봇 칸(`봇 <상태> · <사유>`, 정민님 10-19) — 러너 연결(`runner`)이 있으면 러너의 진입 · 후보 상태(용어집), 없으면 러너 기록을
- * 읽었을 때만(`runner_source.status = READY`) '봇 안 봄' + 서버 적격 표지 첫째, 못 읽었으면 그 사유. 화면은 상태를 만들지 않는다.
+ * 읽었을 때만(`runner_source.status = READY`) '자동매매 대상 아님' + 서버 적격 표지 첫째, 못 읽었으면 그 사유. 화면은 상태를 만들지 않는다.
+ * (정민님 10-26 — '봇 안 봄 · 후보 모양 아님' 대신 트레이더가 읽는 말.)
  */
 export interface SetupBotCell {
   text: string;
@@ -293,6 +300,12 @@ export interface SetupBotCell {
   on: boolean;
   tip: string | null;
 }
+
+/** 봇 칸의 까닭 — 용어집 짧은 말이 트레이더에게 뜻이 안 닿는 표지만 여기서(서버 문장은 툴팁 그대로). */
+const BOT_WHY: Readonly<Record<string, string>> = {
+  // 러너는 '대기 · 진입선 가까이 · 관찰 전용 아님' 인 셋업만 후보로 연다(STR-31 §1, 레지스트리 NOT_CANDIDATE_SHAPED).
+  NOT_CANDIDATE_SHAPED: '진입선 근처 대기 셋업 아님',
+};
 
 export function setupBotCell(item: SetupItem, source: RunnerSource | null): SetupBotCell {
   const r = item.runner;
@@ -303,10 +316,11 @@ export function setupBotCell(item: SetupItem, source: RunnerSource | null): Setu
     const mismatch = r.chart_matches_runner === false ? ' · 차트 값이 러너 값과 다름' : '';
     return { text: `봇 ${state}${mismatch}`, on: true, tip: runnerNote(item) };
   }
-  if (source === null) return { text: '봇 연결 칸 없음', on: false, tip: `이 서버는 러너 연결(runner_source)을 싣지 않음 — ${NO_REASON}` };
+  if (source === null) return { text: '봇 연결 칸 없음', on: false, tip: `이 서버는 자동매매 연결 정보를 보내지 않음 — ${NO_REASON}` };
   if (source.status !== 'READY') return { text: '러너 기록 못 읽음', on: false, tip: source.blank_reason ?? say('runtimeSource', source.status, source.status) };
-  const ex = excludedLabel(item.eligibility, item.runner_gate, 'setupEligibilityShort');
-  return { text: `봇 안 봄${ex ? ` · ${ex}` : ''}`, on: false, tip: eligibilityText(item.eligibility, item.eligibility_blank_reason, item.runner_gate, item.runner_gate_blank_reason) };
+  const first = excludedBy(item.eligibility);
+  const ex = (first && BOT_WHY[first]) ?? excludedLabel(item.eligibility, item.runner_gate, 'setupEligibilityShort');
+  return { text: `자동매매 대상 아님${ex ? ` · ${ex}` : ''}`, on: false, tip: eligibilityText(item.eligibility, item.eligibility_blank_reason, item.runner_gate, item.runner_gate_blank_reason) };
 }
 
 /** `YYYY-MM-DD` → `MM-DD`(다른 모양은 그대로). */

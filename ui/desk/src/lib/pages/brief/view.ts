@@ -29,11 +29,14 @@ const HEALTH_TONE: Record<string, Tone> = {
   BROKEN: 'crit',
 };
 
-/** as-of 문구 — `EXPORT_CUTOFF` 면 관측 시각이 아니라 "export 시각 기준"으로 구분한다. 나이는 as_of 로 화면이 계산. */
+/**
+ * 기준 시각 문구 — "09:58:00 (2분 전)". `EXPORT_CUTOFF` 면 관측 시각이 아니라 생성 시각이라 "생성 …"으로 구분한다. 나이는 as_of 로
+ * 화면이 계산. 영문 `as-of` · `export` 는 화면 글자가 아니다(2026-10-26 정민님 폰 점검).
+ */
 export function asOfText(asOf: string | null, basis: string | null, nowMs: number): string | null {
   if (asOf === null) return null;
   const when = `${kstStamp(asOf, nowMs)} (${ago(asOf, nowMs)})`;
-  return basis === 'EXPORT_CUTOFF' ? `export 시각 기준 ${when}` : `as-of ${when}`;
+  return basis === 'EXPORT_CUTOFF' ? `생성 ${when}` : when;
 }
 
 /** 구획 상태의 as-of 문구 — 시각이 있으면 시각(나이 포함), 날짜뿐이면 "기준일 YYYY-MM-DD"(나이 없음). */
@@ -69,15 +72,19 @@ export function stateLine(state: SectionState, nowMs: number, reasonInText = tru
 const TONE_RANK: Record<Tone, number> = { crit: 3, warn: 2, ok: 1, muted: 0 };
 
 /**
- * 여러 원천 구획(외부 네 구획 · 이벤트 원천 · 캘린더 원천) → 칸 머리 한 줄 "원천 n/m 실시간".
- * 색 = 가장 나쁜 원천(위험 > 주의 > 정상 > 흐림), 툴팁 = 원천마다 상태 원문 · as-of · 사유.
+ * 여러 원천 구획(외부 구획 · 이벤트 원천 · 캘린더 원천) → 칸 머리 한 줄. 화면 글자 = 칸이 주는 말(`extra`)만 — 원천이 하나라도
+ * 실시간이 아니면 앞에 "일부 지연"(2026-10-26 정민님: "원천 6/9 실시간" 같은 개수는 읽을 수 없는 소음). 원천 개수 · 원천마다 상태 원문 ·
+ * 기준 시각 · 사유는 툴팁. 색 = 가장 나쁜 원천(위험 > 주의 > 정상 > 흐림).
  */
 export function sourcesLine(sources: readonly (readonly [string, SectionState])[], nowMs: number, extra: string | null = null): ZoneLine {
   const lines = sources.map(([name, s]) => ({ name, line: stateLine(s, nowMs), live: s.health === 'LIVE' }));
   const tone = lines.reduce<Tone>((worst, l) => (TONE_RANK[l.line.tone] > TONE_RANK[worst] ? l.line.tone : worst), 'muted');
   const live = lines.filter((l) => l.live).length;
-  const text = `원천 ${live}/${lines.length} 실시간${extra ? ` · ${extra}` : ''}`;
-  return { tone, text, tip: lines.map((l) => `${l.name}: ${l.line.text}`).join(' · ') || text };
+  // 낱말은 색(서버 상태)에서만 — 비어 있음 · 미지원 · 대기 원천은 지연이 아니다.
+  const word = tone === 'crit' ? '일부 오류' : tone === 'warn' ? '일부 지연' : null;
+  const text = [word, extra].filter((x): x is string => !!x).join(' · ');
+  const count = `원천 ${live}/${lines.length} 실시간`;
+  return { tone, text, tip: [count, ...lines.map((l) => `${l.name}: ${l.line.text}`)].join(' · ') };
 }
 
 /** 구획 상태가 없는 모델(캘린더·이벤트) — 봉투 생성 시각. */

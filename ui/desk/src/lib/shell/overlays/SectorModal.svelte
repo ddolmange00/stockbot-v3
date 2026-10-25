@@ -168,7 +168,7 @@
       </section>
       <section aria-labelledby="sm-{entry.id}-uf">
         <h3 id="sm-{entry.id}-uf">수급</h3>
-        <p><Unsupported market="미장" reason={data.us_flows_blank_reason ?? '미장 대체지표 계약 공백'} /></p>
+        <p><Unsupported market="미장" reason={data.us_flows_blank_reason ?? '미장 섹터 수급 자료 없음'} /></p>
       </section>
     {/if}
 

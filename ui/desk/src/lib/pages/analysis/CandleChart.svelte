@@ -153,7 +153,7 @@
   import { PatternLines, SegmentLines, SessionBands, VolumeProfile, ZoneBoxes, extendedRuns, type ZoneBoxPaint } from './chartPrimitives';
   import { HtsCandleSeries, HtsVolumeSeries, type HtsCandle, type HtsCandleOptions, type HtsVolume } from './chartCandles';
   import { patternDraws, patternLabel, patternMarks } from './patterns';
-  import { dimmed, focused, itemKey, setupDraws, setupName } from './setups';
+  import { LEVEL_WORD as SETUP_WORD, dimmed, focused, itemKey, setupDraws, setupName } from './setups';
   import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
   import { priceText } from './view';
   import { qualityText } from '../../blank';
@@ -162,7 +162,7 @@
   import { edgeZoneLines } from './edge';
   import { AxisPills, Callouts, Drawings, type AxisPillItem, type CalloutItem, type DrawingPaint } from './chartV2Primitives';
   import { TOOL_POINTS, pointIndex, snapPrice, type DrawPoint, type DrawTool, type Drawing } from './chartV2';
-  import { orderLineAt, scaleIntent } from './chartScale';
+  import { TAP_SLOP_PX, axisDragSpan, beginAxisDrag, orderLineAt, scaleIntent, tapAfterRelease, type AxisDrag, type Tap } from './chartScale';
   import { tip } from '../../shell/tooltip.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
 
@@ -332,7 +332,8 @@
 
   /**
    * 차트 조작(TradingView 처럼) — 휠 = 가로 확대, 차트 끌기 = 이동(자동 범위가 꺼진 동안은 세로도), 가격축 · 시간축 끌기 = 늘이기 ·
-   * 줄이기, 축 두 번 누르기 = 그 축을 처음으로. 미니 차트는 페이지 스크롤 그대로(조작 없음). 주문 선을 끄는 동안만 잠시 끄고 이 값으로
+   * 줄이기, 축 두 번 누르기 = 그 축을 처음으로. 가격 칸의 가격축은 화면의 손잡이 층이 먼저 받는다(아래 `axisEl` — 손가락도 되게).
+   * 미니 차트는 페이지 스크롤 그대로(조작 없음). 주문 선을 끄는 동안만 잠시 끄고 이 값으로
    * 되돌린다 — `chart.options()` 는 라이브러리가 쓰는 객체 그 자체라, 거기서 떠 둔 값은 끄기(false 를 펼쳐 합침)에 같이 덮였다(10-21 원인).
    * 부를 때마다 새 객체(라이브러리가 넘겨받은 객체를 고쳐 쓰므로 나눠 쓰지 않는다).
    */
@@ -358,11 +359,132 @@
     scaleSlot = manualScale && pane ? { bottom: pane.getHeight(), axis: ps.width() } : null;
   }
 
-  /** 가격 칸을 자동 범위로(종목 · 시간틀 바꿈 · "자동" 단추). */
+  /** 가격 칸을 자동 범위로(종목 · 시간틀 바꿈 · "자동" 단추 · 가격축 두 번 누르기). */
   function setAutoScale(): void {
     candles?.priceScale().applyOptions({ autoScale: true });
     readScale();
   }
+
+  /**
+   * 가격 칸의 가격축 끌기(정민님 10-21 · 10-26 "가격축 끌어서 세로 크기 바꾸기") — 가격축 위에 투명한 손잡이 층을 얹어 화면이 직접 받는다.
+   * 라이브러리의 가격축 끌기는 마우스로는 됐지만 손가락 세로 끌기를 페이지 스크롤로 넘겨(`handleScroll.vertTouchDrag` 꺼짐 + 상자의
+   * `touch-action: pan-y`) 폰에서는 페이지만 움직였다. 이 층은 `touch-action: none` 이라 손가락 · 마우스 · 펜 모두 같은 길:
+   * 위로 끌기 = 범위 좁힘(봉이 길어짐), 아래로 = 넓힘, 가운데 = 누른 순간 보이던 범위의 가운데(`chartScale.axisDragSpan`).
+   * 끌면 자동 범위가 꺼져 새 봉이 와도 범위를 그대로 두고(같은 보기 — `scaleIntent` keep), 두 번 누르기 · "자동" 단추 · 다른 종목 ·
+   * 시간틀로 자동 범위로 돌아간다. 거래량 · 보조 칸의 축은 라이브러리 끌기 그대로(이 층은 가격 칸 높이만 덮는다).
+   */
+  let axisEl = $state<HTMLDivElement | null>(null);
+  /** 손잡이 층 자리 — 그림 칸 오른쪽 끝(px) · 가격축 폭 · 가격 칸 높이. */
+  let axisSlot = $state<{ left: number; width: number; height: number } | null>(null);
+
+  function measureAxis(): void {
+    if (!interactive || !chart || !candles) {
+      if (axisSlot) axisSlot = null;
+      return;
+    }
+    const left = Math.round(chart.timeScale().width());
+    const width = Math.round(candles.priceScale().width());
+    const height = Math.round(chart.panes()[0]?.getHeight() ?? 0);
+    if (!(width > 0 && height > 0)) {
+      if (axisSlot) axisSlot = null;
+      return;
+    }
+    if (axisSlot && axisSlot.left === left && axisSlot.width === width && axisSlot.height === height) return;
+    axisSlot = { left, width, height };
+  }
+
+  $effect(() => {
+    const el = axisEl;
+    if (!el) return;
+    let drag: AxisDrag | null = null;
+    let held: { id: number; x: number; y: number; moved: number } | null = null;
+    let lastTap: Tap | null = null;
+    let frame = 0;
+    let atY = 0;
+    const paint = () => {
+      frame = 0;
+      if (!drag || !candles) return;
+      candles.priceScale().setVisibleRange(axisDragSpan(drag, atY));
+      bumpPins();
+    };
+    const down = (e: PointerEvent) => {
+      if (held || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      // 기본 동작(글자 고르기 · 마우스 호환 이벤트)만 막는다 — 전파는 그대로(창 밖 누르기로 닫는 팝오버 · 겹층이 듣는다).
+      e.preventDefault();
+      const top = el.getBoundingClientRect().top;
+      drag = candles ? beginAxisDrag(candles.priceScale().getVisibleRange(), e.clientY - top, axisSlot?.height ?? 0) : null;
+      held = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: 0 };
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // 포인터가 이미 사라졌다 — 끌기를 시작하지 않는다(뗀 기록이 이 층에 오지 않을 수 있어 잡은 상태를 남기지 않는다).
+        held = null;
+        drag = null;
+      }
+    };
+    // 잡기를 잃으면(창 밖 · 다른 요소가 가져감) 끌기를 끝낸다 — 잡은 상태가 남아 다음 누르기를 막지 않게.
+    const lost = (e: PointerEvent) => {
+      if (!held || e.pointerId !== held.id) return;
+      cancelAnimationFrame(frame);
+      frame = 0;
+      held = null;
+      drag = null;
+      lastTap = null;
+      readScale();
+    };
+    const move = (e: PointerEvent) => {
+      if (!held || e.pointerId !== held.id) return;
+      e.preventDefault();
+      held.moved = Math.max(held.moved, Math.abs(e.clientX - held.x) + Math.abs(e.clientY - held.y));
+      // 손 떨림(톡)은 범위를 바꾸지 않는다 — 톡 두 번 = 되돌리기와 섞이지 않게.
+      if (!drag || held.moved < TAP_SLOP_PX) return;
+      atY = e.clientY - el.getBoundingClientRect().top;
+      if (!frame) frame = requestAnimationFrame(paint);
+    };
+    const up = (e: PointerEvent) => {
+      if (!held || e.pointerId !== held.id) return;
+      const moved = held.moved;
+      // 잡은 상태를 먼저 비운다 — 잡기 풀기가 곧바로 lostpointercapture 를 부르는 브라우저에서도 아래 톡 판정이 그대로 가게.
+      held = null;
+      if (frame) {
+        cancelAnimationFrame(frame);
+        paint();
+      }
+      drag = null;
+      if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+      if (e.type === 'pointerup') {
+        const tap = tapAfterRelease(lastTap, { t: e.timeStamp, x: e.clientX, y: e.clientY }, moved);
+        lastTap = tap.next;
+        if (tap.double) {
+          setAutoScale();
+          return;
+        }
+      } else {
+        lastTap = null;
+      }
+      readScale();
+    };
+    // 휠은 손잡이 층 아래의 차트로 그대로 넘긴다(가격축 위 휠 = 가로 확대 — 층을 얹기 전과 같게).
+    const wheel = (e: WheelEvent) => {
+      const target = chart?.chartElement();
+      if (target && !target.dispatchEvent(new WheelEvent('wheel', e))) e.preventDefault();
+    };
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    el.addEventListener('lostpointercapture', lost);
+    el.addEventListener('wheel', wheel, { passive: false });
+    return () => {
+      cancelAnimationFrame(frame);
+      el.removeEventListener('wheel', wheel);
+      el.removeEventListener('pointerdown', down);
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      el.removeEventListener('lostpointercapture', lost);
+    };
+  });
 
   /** 주문 선을 잡는 거리(px) — 선 위아래. */
   const ORDER_GRAB = 6;
@@ -816,6 +938,8 @@
         return y;
       };
       paneTop = { volume: topOf(paneIndex.volume), rsi: topOf(paneIndex.rsi), macd: topOf(paneIndex.macd), cvd: topOf(paneIndex.cvd) };
+      // 가격축 손잡이 층 자리(칸 높이 · 가격축 폭).
+      measureAxis();
       bumpPins();
       // 칸 높이 · 가격축 폭이 바뀌었을 수 있다 — "자동" 단추 자리.
       if (manualScale) readScale();
@@ -1000,7 +1124,7 @@
         const bx = sd.boxes.find((b) => b.item === it);
         const anchor = pv ? { index: pv.index, price: pv.price } : bx ? { index: Math.round((bx.from + bx.to) / 2), price: bx.lo } : from !== undefined ? { index: from, price: Number(bars[from]?.low) } : null;
         if (!anchor || !Number.isFinite(anchor.price)) continue;
-        const text = `${setupName(it)}${it.entry !== null && Number.isFinite(it.entry) ? ` · E ${priceText(String(it.entry))}` : ''}`;
+        const text = `${setupName(it)}${it.entry !== null && Number.isFinite(it.entry) ? ` · ${SETUP_WORD.E} ${priceText(String(it.entry))}` : ''}`;
         // 아이콘 층(pins)이 있으면 셋업 이름은 깃발 아이콘의 팝오버가 말한다 — 차트 위 이름 상자를 그리지 않는다(정민님 10-25 "상자 말고 아이콘").
         if (!pins) calls.push({ key: `setup:${itemKey(it)}`, index: anchor.index, price: anchor.price, side: 'down', text, fill: c.bg, ink: dimmed(it, setupFocus) ? c.ink3 : c.ink, edge: alpha(c.accent, 0.6), priority: 0.5, plain: true });
       }
@@ -1122,17 +1246,17 @@
         pills.push({ key: `level:${l.key}`, price: v, value: pillText(v), name: word, fill: color, ink: color });
       }
     }
-    // 고른 셋업의 E/X/H 이름표 — 가격축 오른쪽 끝(`E 28,950`). 선은 위 셋업 선이 그리므로 축 표지만.
+    // 고른 셋업의 진입 · 무효 · 손절 이름표 — 가격축 오른쪽 끝(`진입 28,950`). 선은 위 셋업 선이 그리므로 축 표지만.
     if (axisTags && interactive) {
       const it = overlays?.setups?.items?.find((x) => focused(x, setupFocus));
       if (it) {
-        const tag = (v: number | null, color: string, name: string) => {
+        const tag = (v: number | null, color: string, name: 'E' | 'X' | 'H') => {
           if (v === null || !Number.isFinite(v)) return;
           if (textAxis) {
-            pills.push({ key: `setup:${name}`, price: v, value: pillText(v), name: name === 'E' ? 'E 진입' : name === 'X' ? 'X 무효' : 'H 손절', fill: color, ink: color });
+            pills.push({ key: `setup:${name}`, price: v, value: pillText(v), name: SETUP_WORD[name], fill: color, ink: color });
             return;
           }
-          priceLines.push(candles!.createPriceLine({ price: v, color, lineWidth: 1, lineVisible: false, axisLabelVisible: true, axisLabelColor: color, axisLabelTextColor: '#ffffff', title: name }));
+          priceLines.push(candles!.createPriceLine({ price: v, color, lineWidth: 1, lineVisible: false, axisLabelVisible: true, axisLabelColor: color, axisLabelTextColor: '#ffffff', title: SETUP_WORD[name] }));
         };
         tag(it.entry, c.accent, 'E');
         tag(it.invalidation, c.ink2, 'X');
@@ -1520,6 +1644,9 @@
     chart.subscribeCrosshairMove(onCrosshair);
     chart.subscribeClick(onClick);
     chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
+    // 가격축 폭은 상자 크기가 아니라 축 글자 폭으로 바뀐다 — 그림 칸 폭이 바뀌면(= 가격축 폭이 바뀜) 손잡이 층 자리를 다시 잰다.
+    const onPlotSize = () => measurePanes();
+    chart.timeScale().subscribeSizeChange(onPlotSize);
     const ro = new ResizeObserver((entries) => {
       plotW = Math.floor(entries[0].contentRect.width);
       measurePanes();
@@ -1532,7 +1659,7 @@
     };
     /** 그림 칸 오른쪽 끝(px) — 그 오른쪽은 가격축. */
     const plotRight = () => chart?.timeScale().width() ?? 0;
-    // 두 번 누르기 = 처음 범위(마지막 initialSpan 봉). 가격축 위의 두 번 누르기는 세로 범위만 자동으로(라이브러리) — 가로 보기는 그대로.
+    // 두 번 누르기 = 처음 범위(마지막 initialSpan 봉). 가격 칸 가격축 위의 두 번 누르기는 손잡이 층이 받아 세로 범위만 자동으로 — 가로 보기는 그대로.
     const reset = (e: MouseEvent) => {
       if (interactive && local(e).x < plotRight()) showLast(initialSpan);
     };
@@ -1618,6 +1745,7 @@
       box.removeEventListener('pointercancel', up, true);
       box.removeEventListener('lostpointercapture', lost, true);
       box.removeEventListener('dblclick', afterGesture, true);
+      chart?.timeScale().unsubscribeSizeChange(onPlotSize);
       cancelAnimationFrame(scaleFrame);
       orderPriceLines = [];
       cancelAnimationFrame(easeRaf);
@@ -1752,6 +1880,10 @@
   <div class="plot" role="img" aria-label={label}>
     <div class="box" class:interactive bind:this={box} style:height="{height + lowerPanes}px"></div>
     {#if pins && interactive}<div class="pins">{@render pins(pinApi)}</div>{/if}
+    {#if interactive && axisSlot}
+      <!-- 가격 칸 가격축 손잡이(투명) — 위아래로 끌기 = 세로 늘이기 · 줄이기, 두 번 누르기 = 자동 범위. 손가락 끌기가 페이지를 움직이지 않게 touch-action: none. -->
+      <div class="paxis" bind:this={axisEl} style:left="{axisSlot.left}px" style:width="{axisSlot.width}px" style:height="{axisSlot.height}px" aria-hidden="true" use:tip={'위아래로 끌면 세로 범위를 늘이고 줄인다 · 두 번 누르면 자동 범위'}></div>
+    {/if}
     {#if manualScale && scaleSlot && scaleSlot.axis > 0}
       <!-- 가격축을 끌어 세로 범위를 맞춘 동안만 — 누르면 자동 범위로(가격축 두 번 누르기와 같다). -->
       <button type="button" class="auto" style:top="{scaleSlot.bottom - 24}px" style:width="{scaleSlot.axis - 4}px" aria-label="가격축 자동 범위로" use:tip={'가격축 자동 범위로(가격축 두 번 누르기와 같다)'} onclick={setAutoScale}>자동</button>
@@ -1908,6 +2040,18 @@
   .box.interactive {
     cursor: crosshair;
     touch-action: pan-y;
+  }
+
+  /* 가격 칸 가격축 손잡이 — 투명, 위아래 끌기 커서. 손가락 끌기가 페이지 스크롤 · 확대로 새지 않게 touch-action: none.
+     "자동" 단추(z 3)와 사실 아이콘(z 3)보다 아래. */
+  .paxis {
+    position: absolute;
+    top: 0;
+    z-index: 2;
+    cursor: ns-resize;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
   }
 
   /* 세로 범위를 손으로 맞춘 동안 가격축 아래 끝의 "자동"(TradingView 의 자동 단추 자리) — 기간 단추와 같은 켜짐 모양. */

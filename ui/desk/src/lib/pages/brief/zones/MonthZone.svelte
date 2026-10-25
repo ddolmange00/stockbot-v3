@@ -17,7 +17,7 @@
   import { overlays } from '../../../shell/overlay.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
-  import { DOT_LABEL, dayDotsLabel, monthDots, type DayDots } from '../month';
+  import { DOT_LABEL, dayDotsLabel, dotKind, monthDots, type DayDots } from '../month';
   import { WEEKDAYS, byMarket, generatedLine, monthGrid, shiftMonth, sourcesLine } from '../view';
   import Zone from '../Zone.svelte';
 
@@ -114,15 +114,15 @@
           <li>
             <button type="button" class="ur" onclick={() => openRow(r)}>
               <span class="ud tnum">{(r.date ?? '').slice(5)}{r.at ? ` ${kstHm(r.at)}` : ''}</span>
-              <span class="ut">{calendarTitle(r)}</span>
+              <span class="ut">{calendarTitle(r)}{#if dotKind(r.kind) === 'EARNINGS'}{' ' + DOT_LABEL.EARNINGS}{/if}</span>
               <span class="ui">{r.importance ? say('importance', r.importance, r.importance) : ''}</span>
             </button>
           </li>
         {/each}
       </ul>
-      {#if !brief}<p class="legend">예상치(컨센서스) 있는 행 {withExpected} / {total}</p>{/if}
+      {#if !brief && withExpected > 0}<p class="legend">예상치(컨센서스) 있는 일정 {withExpected} / {total}</p>{/if}
     {:else if topic.env && today}
-      <p class="legend">{today} 뒤 일정 행 0건</p>
+      <p class="legend">다가오는 일정 없음</p>
     {/if}
   </div>
   {/snippet}

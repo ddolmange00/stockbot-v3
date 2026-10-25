@@ -9,14 +9,13 @@
    */
   import { desk } from '../../../data/client.svelte';
   import type { MacroCell, MacroPanelData } from '../../../data/macroPanel';
-  import { kstStamp, pct } from '../../../format';
+  import { kstDay, kstStamp, pct } from '../../../format';
   import { say } from '../../../glossary';
   import { now } from '../../../now.svelte';
   import type { BriefMarket } from '../../../router.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import Sparkline from '../../../widgets/Sparkline.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
-  import { V2_ZONES } from '../board';
   import TopicBody from '../TopicBody.svelte';
   import Zone from '../Zone.svelte';
 
@@ -47,11 +46,14 @@
   const sweepAt = (cells: MacroCell[]) => cells.map((c) => c.today?.received_at).filter((x): x is string => !!x).sort().at(-1) ?? null;
   const meta = $derived.by(() => {
     const d = topic.env?.data;
-    if (!d) return V2_ZONES.N.model;
+    if (!d) return '';
     const at = sweepAt(rowsOf(d));
     const basis = market === 'KR' ? 'KIS 업종지수' : 'SPDR 섹터 ETF';
     const etf = market === 'KR' ? ` · TIGER 200 섹터 ETF 장중 시세 — ${krEtfOmitted(d) ?? '장중 수집 대상 아님'}` : '';
-    return { tone: 'muted' as const, text: `${basis}${at ? ` · ${kstStamp(at, now.ms)}` : ' · 장중 스윕 값 없음'} · 오늘 등락순`, tip: `오늘 등락 = 지도 장중 스윕(서버), 20점 = 일봉 종가${etf}` };
+    // 스윕이 오늘(KST) 것이 아니면(장전 · 주말) "오늘"이라 하지 않고 마지막 정규장 시각으로 밝힌다(2026-10-26 — 지난 값을 오늘 것처럼 보이지 않게).
+    const today = at !== null && kstDay(Date.parse(at)) === kstDay(now.ms);
+    const when = at === null ? '장중 값 없음' : today ? `${kstStamp(at, now.ms)} · 등락순` : `마지막 정규장 ${kstStamp(at, now.ms)} · 등락순`;
+    return { tone: 'muted' as const, text: `${basis} · ${when}`, tip: `장중 등락 = 지도 장중 스윕(서버), 20점 = 일봉 종가${etf}` };
   });
 </script>
 
@@ -72,12 +74,12 @@
             <br />약한 {#each ranked.slice(-2).reverse() as x, i (x.c.id)}{i ? ' · ' : ''}{nameOf(x.c)} <span class:up={x.t > 0} class:down={x.t < 0} class="tnum">{pct(x.t)}</span>{/each}
           </p>
         {:else}
-          <p class="tv-one">오늘 등락 값 없음</p>
+          <p class="tv-one">장중 등락 값 없음</p>
         {/if}
       {:else}
         <div class="tv-ox">
           <table class="tv-tb m-fit">
-            <thead><tr><th>섹터</th><th class="m-hide" style="width: 30%">오늘 ±2.5%</th><th class="r">오늘</th><th class="r">전 종가 대비</th><th>20일</th></tr></thead>
+            <thead><tr><th>섹터</th><th class="m-hide" style="width: 30%">장중 ±2.5%</th><th class="r">장중</th><th class="r">전 종가 대비</th><th>20일</th></tr></thead>
             <tbody>
               {#each shownRows(rows) as c, i (c.id)}
                 {@const t = todayOf(c)}

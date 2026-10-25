@@ -8,7 +8,7 @@ import { parseBriefing } from '../../data/briefing';
 import { ContractError } from '../../data/contracts';
 import { parseSessionBriefs, type BriefFact } from '../../data/sessionBriefs';
 import { fixtureTopic } from '../../fixtures/index';
-import { citation, marketCode, summaryView } from './sessionBrief';
+import { caveatShown, citation, currentBrief, marketCode, proseNumbers, summaryView } from './sessionBrief';
 
 const briefs = parseBriefing(structuredClone(fixtureTopic('a', 'briefing'))).data.session_briefs;
 
@@ -27,8 +27,10 @@ describe('세션 요약 = 탭마다 그 시장의 브리핑', () => {
     expect([kr.phase, kr.block.session_date]).toEqual(['INTRADAY', '2026-09-23']);
     expect([us.phase, us.block.session_date]).toEqual(['CLOSE', '2026-09-22']);
     expect(kr.tone).toBe('ok');
-    expect(kr.metaText).toBe('장중 · 세션 2026-09-23(한국거래소 달력 · KST) · 입력 기준 2026-09-23T01:55:00.000000Z · 없는 원천 1');
-    expect(us.metaText.startsWith('장마감 · 세션 2026-09-22(뉴욕증권거래소 달력 · ET)')).toBe(true);
+    // 화면 글자 = 단계 이름만(10-26), 세션일 · 거래소 · 입력 기준 · 원천 수는 툴팁.
+    expect(kr.metaText).toBe('장중');
+    expect(kr.metaTip).toBe('장중 · 세션 2026-09-23(한국거래소 달력 · KST) · 입력 기준 2026-09-23T01:55:00.000000Z · 없는 원천 1');
+    expect(us.metaTip.startsWith('장마감 · 세션 2026-09-22(뉴욕증권거래소 달력 · ET)')).toBe(true);
     expect(kr.entry?.brief?.header.absent_inputs).toEqual(['국장 러너(섀도)']);
   });
 
@@ -60,7 +62,8 @@ describe('세션 요약 = 탭마다 그 시장의 브리핑', () => {
     expect(brief.sections).toEqual([]);
     expect(brief.status_reason).toContain('ollama');
     expect(brief.gaps.length).toBeGreaterThan(0);
-    expect(summaryView(briefs, 'KR', 'PRE').metaText).toMatch(/^장전 · 세션 2026-09-23\(한국거래소 달력 · KST\) · .* · AI 해설 없음 · 지연$/);
+    expect(summaryView(briefs, 'KR', 'PRE').metaTip).toMatch(/^장전 · 세션 2026-09-23\(한국거래소 달력 · KST\) · .* · AI 해설 없음 · 지연$/);
+    expect(summaryView(briefs, 'KR', 'PRE').metaText).toBe('장전 · 지난 단계');
   });
 
   it('인용 사실 = 서버 값·단위·기준 그대로(숫자는 자릿수 구분만)', () => {
@@ -84,6 +87,33 @@ describe('세션 요약 = 탭마다 그 시장의 브리핑', () => {
         if (entry.brief) expect(entry.brief.stale, `${code} ${entry.brief.phase}`).toBe(true);
       }
     }
+  });
+
+  it('지금 세션의 해설만 화면에 — 세션일이 다르거나 · 세션을 모르거나 · 해설 문단이 없으면 null(10-26 09-28 요약이 오늘 것처럼 서던 것)', () => {
+    const kr = summaryView(briefs, 'KR', null);
+    expect(currentBrief(kr, '2026-09-23')?.headline?.text).toBe(kr.entry?.brief?.headline?.text);
+    expect(currentBrief(kr, '2026-10-26')).toBeNull();
+    expect(currentBrief(kr, null)).toBeNull();
+    // LLM 없던 장전(해설 없음)은 같은 세션이어도 서지 않는다.
+    expect(currentBrief(summaryView(briefs, 'KR', 'PRE'), '2026-09-23')).toBeNull();
+    // 없는 단계(MISSING)도.
+    expect(currentBrief(summaryView(briefs, 'KR', 'CLOSE'), '2026-09-23')).toBeNull();
+  });
+
+  it('숫자 = 데스크 자릿수 — 인용 사실 소수는 둘째 자리, 해설 글 속 4자리 소수도 둘째 자리(정수 · 날짜는 그대로)', () => {
+    const base: BriefFact = { fact_id: 'us_index.spy_chg', input: 'us_index', label: 'S&P500(SPY) 전일 대비', value: 0.5435, unit: '%', basis: 'SESSION_CLOSE', as_of: null, as_of_date: null, source: null };
+    expect(citation(base).value).toBe('0.54%');
+    expect(citation({ ...base, value: 50.9273, unit: '점' }).value).toBe('50.93 점');
+    expect(citation({ ...base, value: 1269369, unit: '백만원' }).value).toBe('1,269,369 백만원');
+    expect(citation({ ...base, label: null }).label).toBe('');
+    expect(proseNumbers('S&P500이 0.5435% 상승한 771.35 달러, 공포·탐욕 50.9273점')).toBe('S&P500이 0.54% 상승한 771.35 달러, 공포·탐욕 50.93점');
+    expect(proseNumbers('운송장비 -10.8003% · 2026.09.28 · 판 1.2.3 · 7,080.9234pt')).toBe('운송장비 -10.80% · 2026.09.28 · 판 1.2.3 · 7,080.92pt');
+  });
+
+  it('유의점이 빠진 입력을 되읊는 문장이면 그리지 않는다', () => {
+    expect(caveatShown('미장 지수(ETF)·시장 폭 항목에 대한 정보가 없습니다.')).toBeNull();
+    expect(caveatShown('FOMC 결과 발표 전 변동성 확대에 유의')).toBe('FOMC 결과 발표 전 변동성 확대에 유의');
+    expect(caveatShown(null)).toBeNull();
   });
 
   it('계약 위반(단계 칸 누락)은 모델 오류로 막는다', () => {

@@ -11,7 +11,6 @@ import { bpText, type DistanceBlock, type LevelDistance, type MarkBlock } from '
 
 export type Tone = 'ok' | 'warn' | 'crit' | 'muted';
 
-/** 서버 10진 문자열(`"-15000.25"`) → 자릿수 구분 표기(`"−15,000.25"`). 숫자로 바꾸지 않는다(반올림 없음). */
 /**
  * 수량이 0 인 열린 로트 — 진입 주문이 걸려 있고 아직 체결이 없다(검수 G-07: 러너는 CLOSED 아닌 로트를 모두 보유 목록에 싣고,
  * 그때 평단 칸은 진입 지정가다). 서버 값(10진 문자열)이 0 인지만 본다 — 판정이 아니라 사실. 서버의 '실보유' 필드는 계약 공백.
@@ -149,10 +148,20 @@ function zoneWaiting(z: NonNullable<PositionRow['zone']>): string {
   return '';
 }
 
+/**
+ * 서버 10진 문자열 → 자릿수 구분 글자. 소수 표기(2026-10-11 대표님 승인 표시 자릿수 · 10-26 "92.3500 → 92.35"): 끝의 0 은 둘째 자리까지만
+ * 남기고(값은 같다), 1 이상인 수의 셋째 자리 이하가 0 이 아니면 둘째 자리로 반올림해 보인다. 1 미만은 그대로(값 자체가 작은 단위).
+ */
 export function decimalText(value: string): string {
   const negative = value.startsWith('-');
   const body = negative ? value.slice(1) : value;
-  const [whole, fraction] = body.split('.');
+  let [whole, fraction] = body.split('.') as [string, string | undefined];
+  if (fraction !== undefined && fraction.length > 2) {
+    const trimmed = fraction.replace(/0+$/, '');
+    if (trimmed.length <= 2) fraction = trimmed === '' ? undefined : trimmed.padEnd(2, '0');
+    else if (/^[1-9]\d*$/.test(whole) && Number.isFinite(Number(body))) [whole, fraction] = Number(body).toFixed(2).split('.') as [string, string];
+    else fraction = trimmed;
+  }
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return `${negative ? '−' : ''}${grouped}${fraction !== undefined ? `.${fraction}` : ''}`;
 }
@@ -271,15 +280,15 @@ export function ladder(p: PositionRow): LadderMark[] {
 
 /** Z1 의 시장 몫(KILL · 진입 정지) — 러너 제어 기록 그대로. 기록이 없으면 서버가 "제어 기록 없음"을 사유로 준다. */
 export function controlLine(control: RuntimeControl | null, reason: string | null): { tone: Tone; text: string; tip: string | null } {
-  if (control === null) return { tone: 'muted', text: `제어 상태 — ${reasonText(reason)}`, tip: reason };
+  if (control === null) return { tone: 'muted', text: '진입 제어 확인 불가', tip: reason ? reasonText(reason) : null };
   // 러너가 판독하지 못하는 제어 기록 = 러너는 킬이 켜진 것으로 취급(서버 state · 사유 그대로).
-  if (control.state === 'UNREADABLE') return { tone: 'crit', text: '제어 기록 판독 불가 — 신규 진입 차단으로 취급', tip: control.blank_reason };
+  if (control.state === 'UNREADABLE') return { tone: 'crit', text: '진입 제어 확인 불가 · 신규 진입 막힘', tip: control.blank_reason };
   if (control.kill.engaged === true) {
-    return { tone: 'crit', text: `KILL 작동${control.kill.reason ? ` — ${control.kill.reason}` : ''}`, tip: control.kill.actor ? `작동 주체 ${control.kill.actor}` : null };
+    return { tone: 'crit', text: `긴급정지 작동${control.kill.reason ? ` — ${control.kill.reason}` : ''}`, tip: control.kill.actor ? `작동 주체 ${control.kill.actor}` : null };
   }
   if (control.paused === true) return { tone: 'warn', text: '신규 진입 정지(보유 관리는 계속)', tip: control.blank_reason };
-  if (control.kill.engaged === null || control.paused === null) return { tone: 'muted', text: `제어 상태 일부 빈 칸 — ${reasonText(control.blank_reason)}`, tip: control.blank_reason };
-  return { tone: 'ok', text: 'KILL 해제 · 신규 진입 개방', tip: control.blank_reason };
+  if (control.kill.engaged === null || control.paused === null) return { tone: 'muted', text: '진입 제어 일부 확인 불가', tip: control.blank_reason ? reasonText(control.blank_reason) : null };
+  return { tone: 'ok', text: '긴급정지 해제 · 신규 진입 가능', tip: control.blank_reason };
 }
 
 export const MARKET_WORD: Record<RuntimeMarket, string> = { KR: '국장', US: '미장' };
