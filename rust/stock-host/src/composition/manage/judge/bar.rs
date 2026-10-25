@@ -88,7 +88,7 @@ pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
 };
 
 /// The level functions a bar's raise may name.
-const BAR_LEVELS: [&str; 15] = [
+const BAR_LEVELS: [&str; 16] = [
     "breakeven",
     "protected_zone_lo_less_cushion",
     "hl_less_cushion",
@@ -104,6 +104,7 @@ const BAR_LEVELS: [&str; 15] = [
     "true_breakeven",
     "band_floor_less_cushion",
     "day_climax_low",
+    "pyramid_pullback_stop",
 ];
 
 /// A playbook lot's variant on a bar (the pm table's `pb_*` rows, `pm::raise`).
@@ -1192,6 +1193,8 @@ pub(in crate::composition::manage) fn bar_tick(
                     Some("band_floor_less_cushion") => Some(playbook_pm::BAND_BREAKOUT_FLOOR_CODE),
                     // G2 strategy audit L2: the day lot's intraday climax bar's low.
                     Some("day_climax_low") => Some(playbook_pm::DAY_CLIMAX_CODE),
+                    // FIX-1025 H6: the pullback-low pyramid's stop, raised with its add.
+                    Some("pyramid_pullback_stop") => Some(playbook_pm::PYRAMID_PULLBACK_STOP_CODE),
                     _ => None,
                 }
             };
@@ -1493,6 +1496,10 @@ pub(in crate::composition::manage) fn bar_tick(
     {
         let rung = rung.id().as_str().to_owned();
         lot.memory.absorb_adds.insert(filing, rung);
+    }
+    // FIX-1025 H6: the pullback-low pyramid's next D1 pullback counts from the add taken.
+    if lot.state.pyramid_book().map(|book| book.adds_taken) > adds_before {
+        lot.memory.last_add_ns = Some(now);
     }
     // §7-1b: one daily higher low brings at most one structural add.
     if package.ladder.is_some()

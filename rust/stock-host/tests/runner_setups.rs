@@ -3976,12 +3976,13 @@ const C4_OTHER: Pick =
 /// 정민님 2026-10-21 "미리 순위를 정해둬야지", end to end through the Shadow runner: two C4
 /// candidates, [`OTHER`]'s ranked first. At 09:15 only [`INSTRUMENT`]'s bar is in its band: it
 /// triggers while the better one waits near its line, and its capital link states its rank (2),
-/// the one holder above it and that holder's whole plan set aside (정민님 2026-10-22: the first
-/// tranche and its legs) — the runner's own sizing of the waiting candidate. At 09:30
-/// [`OTHER`]'s bar comes into its band: it triggers ranked first with nothing above it, and its
-/// request with its legs is the very plan that was held for it.
+/// the one holder above it and that holder's first tranche set aside (FIX-1025 C5, D6 — 정민님
+/// O3 10-25; its legs hold cash only within an ATR of the print, once its lot is open) — the
+/// runner's own sizing of the waiting candidate. At 09:30 [`OTHER`]'s bar comes into its band: it
+/// triggers ranked first with nothing above it, and its request is the very first tranche that
+/// was held for it, its legs planned beyond it.
 #[test]
-fn a_better_ranked_candidate_near_its_line_holds_its_whole_plan_until_it_triggers() {
+fn a_better_ranked_candidate_near_its_line_holds_its_first_tranche_until_it_triggers() {
     // The better one prints before 09:30: new risk stops on a market event 15 minutes old.
     let lake = lake_with(&[print_on(OTHER, day(9, 29, 30), 9_850)]);
     let fixture = Fixture::s03s(&[C4, C4_OTHER]).taping(vec![m15(
@@ -4028,9 +4029,9 @@ fn a_better_ranked_candidate_near_its_line_holds_its_whole_plan_until_it_trigger
     assert_eq!(own["standing_rank"], 1, "{own:?}");
     assert_eq!(own["standing_holders_above"], 0, "{own:?}");
     assert_eq!(
-        own["requested"] + own["plan_beyond_entry"],
-        reserved,
-        "what it held is what its trigger requests and plans: its whole plan"
+        own["requested"], reserved,
+        "what it held is what its trigger requests: its first tranche"
     );
+    assert!(own["plan_beyond_entry"] > 0, "{own:?}");
     assert!(own["planned_notional"] > own["requested"], "{own:?}");
 }

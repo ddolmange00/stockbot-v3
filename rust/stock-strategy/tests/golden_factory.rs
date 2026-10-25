@@ -1964,6 +1964,86 @@ fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
     );
 }
 
+/// FIX-1025 H1 (lead 10-25: no path skips the weekly check): the breakout turned support scenario
+/// takes the weekly stop rule as the breakout does. A2 T2, E 50,100, the pair's X 40,000, ATR
+/// 1,000, cushion 0.5 ATR, buffer 50 bp; sup1 broken. The breakout's own `X` (sup2's 46,050, H
+/// 45,550, 9.1 %) is over the 8 % cap, so it becomes the pullback to the strongest band that fits:
+///
+/// ```text
+/// sup2 46,300–46,400 (7.000 D1)    E 46,400  own X 46,050 H 45,550: 850 < 1 ATR, passed →
+///                                            X ⌊43,780⌋₅₀ = 43,750 (sup3)  H 43,250  3,150 = 6.8 %
+/// sup3 44,000–44,500 (6.000 W1)    E 44,500  X 43,750 (its own)            H 43,250  1,250
+/// ```
+///
+/// Off the rule sup2 enters on its own X (46,050). On it: sup2 under sup3's X; W1 ATR 2,000 (bound
+/// 3,000) leaves sup2 out and sup3 is the scenario; W1 ATR 800 (bound 1,200) leaves none — the
+/// strongest refused, sup2, is `SCENARIO_STOP_BEYOND_WEEKLY_RANGE`.
+#[test]
+fn v2_breakout_to_support_takes_the_weekly_stop_rule() {
+    let mut sup3 = band(3, 44_000, 44_500, 6_000, BandState::Tested);
+    sup3.tfs = "W1+D1".to_owned();
+    let levels = LevelInput::Bands(vec![
+        band(1, 48_000, 48_500, 900, BandState::Broken),
+        band(2, 46_300, 46_400, 7_000, BandState::Untested),
+        sup3,
+    ]);
+    let lines = |v2: &PlaybookScenario| {
+        let facts = &v2.scenario.facts;
+        (facts.entry_price, facts.structure_floor, facts.stop_price)
+    };
+    let mut inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, levels);
+
+    let off = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a support scenario");
+    assert_eq!(off.playbook, Playbook::Pull);
+    assert_eq!(off.x_source, XSource::Band { k: 2 });
+    assert_eq!(
+        lines(&off),
+        (px(46_400), Some(px(46_050)), Some(px(45_550)))
+    );
+    assert!(!off.weekly_atr_unknown);
+
+    let unknown = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("a support scenario");
+    assert_eq!(
+        unknown
+            .scenario
+            .facts
+            .support
+            .as_ref()
+            .map(|s| s.cause.as_str()),
+        Some(SupportRevision::BREAKOUT_TO_SUPPORT)
+    );
+    assert_eq!(unknown.x_source, XSource::Band { k: 3 });
+    assert_eq!(
+        lines(&unknown),
+        (px(46_400), Some(px(43_750)), Some(px(43_250)))
+    );
+    assert_eq!(unknown.scenario.provenance.support_zone, "sup3:W1+D1");
+    assert!(unknown.weekly_atr_unknown, "no W1 ATR: recorded");
+
+    inputs.atr_w1 = Some(atr(3_000.0));
+    let within = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("within 4,500");
+    assert_eq!(lines(&within), lines(&unknown));
+    assert!(!within.weekly_atr_unknown);
+
+    inputs.atr_w1 = Some(atr(2_000.0));
+    let next = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("sup3 within 3,000");
+    assert_eq!(next.x_source, XSource::Band { k: 3 });
+    assert_eq!(
+        lines(&next),
+        (px(44_500), Some(px(43_750)), Some(px(43_250)))
+    );
+
+    inputs.atr_w1 = Some(atr(800.0));
+    assert_eq!(
+        v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).map(|v2| v2.x_source),
+        Err(FactoryRefusal::StopBeyondWeeklyRange {
+            entry: px(46_400),
+            hard_stop: px(43_250),
+            bound: px(1_200),
+        })
+    );
+}
+
 /// Lead 46 L2 (decision d): a pair whose `X` broke on a D1 close before any entry is revised to
 /// the next support band strictly under the ceiling (the old `X` and the latest close, 47,000):
 /// sup1's top 48,500 is over it; sup2 is the scenario — PB-PULL on T4, `SCENARIO_NEXT_SUPPORT`,

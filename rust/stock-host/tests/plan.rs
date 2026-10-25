@@ -2583,16 +2583,34 @@ fn the_fee_budget_covers_every_split_of_the_order() {
 
 // ── arbitration ─────────────────────────────────────────────────────────────
 
-/// A request the account cannot pay even alone: `CAPITAL_DENY`, a capital
-/// counterfactual carrying the arbitration's precise denial, released.
+/// FIX-1025 C5 (D6, 정민님 O3 "돈이 모자라면 살 수 있는 만큼"): a request the free cash does not
+/// pay buys the whole shares it does. The base is held at 10 000 000 by a position so every
+/// request sizes at 62 shares = 62 × 10 300 + 157 = 638 757 with its fee. On 300 000 free it buys
+/// 29: 29 × 10 300 = 298 700 and its fee budget ⌈44.805⌉ + 28 = 73 — 298 773 (30 would need
+/// 309 000) — noted `cash_clipped_from_qty` = 62.
 ///
-/// The base is held at 10 000 000 by a position so every request sizes at
-/// 62 shares = 62 × 10 300 + 157 = 638 757 with its fee; free cash is 300 000.
+/// Not one share of it (10 000 free, under 10 300 and its fee): the request goes to the
+/// arbitration whole — `CAPITAL_DENY`, a capital counterfactual carrying the arbitration's
+/// precise denial, released.
 #[test]
-fn a_request_short_of_cash_alone_is_a_capital_denial() {
+fn a_request_short_of_cash_buys_what_the_cash_pays_and_not_one_share_is_a_capital_denial() {
     let at = at_default();
     let mut case = Case::new(at);
     case.account = account(300_000, 0, &[("KRX:999999", 9_700_000)]);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let batch = case.ok();
+    assert_eq!(intents(&batch), [entry_intent_id(&id, at)]);
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 29);
+    assert_eq!(batch.plans[0].fee_budget, money(73));
+    let capital = numbers(capital_of(&batch, &id, at));
+    assert_eq!(capital["requested"], (298_773, 0));
+    assert_eq!(capital["cash_clipped_from_qty"], (62, 0));
+    assert_eq!(capital["cash_for_entry"], (300_000, 0));
+    assert_eq!(capital["plan_fits_cash"], (1, 0));
+    assert!(batch.allocation.as_ref().unwrap().record.grants[0].is_granted());
+
+    let mut case = Case::new(at);
+    case.account = account(10_000, 0, &[("KRX:999999", 9_990_000)]);
     let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
     let (batch, seq) = case.run().unwrap();
     assert!(batch.plans.is_empty());
@@ -2621,14 +2639,16 @@ fn a_request_short_of_cash_alone_is_a_capital_denial() {
     assert_eq!(seq, case.seq + 1);
 }
 
-/// Two requests of 638 757 on 1 000 000 of cash (a 10 000 000 base): the
-/// first by entry key is granted, leaving 361 243; the second, granted alone,
-/// lost to it — `[CAPITAL_DENY, COMPETING_OPPORTUNITY]` naming the first.
+/// Two requests of 638 757 on 645 000 of cash (a 10 000 000 base): the
+/// first by entry key is granted, leaving 6 243 — not one share of the second
+/// at 10 300 (FIX-1025 C5: one share or more it would buy what is left). The
+/// second, granted alone, lost to it in the arbitration —
+/// `[CAPITAL_DENY, COMPETING_OPPORTUNITY]` naming the first.
 #[test]
 fn a_request_that_lost_to_an_earlier_one_names_its_competitor() {
     let at = at_default();
     let mut case = Case::new(at);
-    case.account = account(1_000_000, 0, &[("KRX:999999", 9_000_000)]);
+    cash_for_one_alone(&mut case);
     let first = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
     let second = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
     let batch = case.ok();
@@ -2665,8 +2685,10 @@ fn a_request_that_lost_to_an_earlier_one_names_its_competitor() {
 fn every_permutation_of_the_requests_plans_the_same_batch() {
     let at = at_default();
     let mut case = Case::new(at);
-    // 2 000 000 of cash: three of five 638 757 requests fit (3 × 638 757 =
-    // 1 916 271; a fourth would need 2 555 028).
+    // 2 000 000 of cash: three of five 638 757 requests fit whole (3 × 638 757
+    // = 1 916 271); the fourth buys what is left (FIX-1025 C5) — 83 729 pays
+    // 8 × 10 300 and its fee ⌈12.36⌉ + 7 (82 420), not 9 — and the 1 309 after
+    // it is not one share of the fifth, denied in the arbitration.
     case.account = account(2_000_000, 0, &[("KRX:999999", 8_000_000)]);
     let instruments = [
         "KRX:005930",
@@ -2680,9 +2702,16 @@ fn every_permutation_of_the_requests_plans_the_same_batch() {
     }
     let registry = case.registry();
     let (reference, reference_seq) = case.run().unwrap();
-    assert_eq!(reference.plans.len(), 3);
-    assert_eq!(reference.no_trades.len(), 2);
-    assert_eq!(reference_seq, case.seq + 3 * 2 + 2);
+    assert_eq!(reference.plans.len(), 4);
+    assert_eq!(reference.no_trades.len(), 1);
+    let mut sizes: Vec<i64> = reference
+        .plans
+        .iter()
+        .map(|plan| plan.intents[0].qty().raw())
+        .collect();
+    sizes.sort_unstable();
+    assert_eq!(sizes, [8, 62, 62, 62]);
+    assert_eq!(reference_seq, case.seq + 4 * 2 + 1);
     let bytes = |batch: &PlanBatch| {
         serde_json::to_string(&(
             &batch.plans,
@@ -2825,36 +2854,12 @@ fn allocation_order(batch: &PlanBatch) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// The starter of KRX:000660's whole plan on a 10 000 000 base (정민님 2026-10-22): its request
-/// (its shares at its reservation price and the fee budget) and its planned main entry and legs.
-fn starter_whole(at: i64) -> i64 {
-    let mut case = starter_case(at);
-    let draft = case.add_starter(candidate("KRX:000660", "BASE"));
-    let (_, starts) = case.together(&[draft]);
-    let [grant] = starts.grants.as_slice() else {
-        panic!("the starter alone is granted: {:?}", starts.skipped);
-    };
-    let intent = &grant.plan.intents[0];
-    let requested =
-        intent.qty().raw() * grant.plan.reservation_price.raw() + grant.plan.fee_budget.raw();
-    let plan: i64 = grant
-        .starter
-        .rungs
-        .iter()
-        .map(|rung| rung.qty.raw() * rung.price.raw())
-        .sum();
-    requested + plan
-}
-
-/// An S04 trigger of KRX:005930 and a starter of KRX:000660 on cash for the starter's whole plan
-/// alone ([`starter_whole`] — the trigger's 638 757 alone fits too, not both), the starter added
-/// before or after the trigger (its entry key earlier or later): the trigger, the starter and the
-/// tick's batches.
+/// An S04 trigger of KRX:005930 and a starter of KRX:000660 on 643 757 of cash — the trigger's
+/// 638 757 and 5 000 — on a 10 000 000 base, the starter added before or after the trigger (its
+/// entry key earlier or later): the trigger, the starter and the tick's batches.
 fn contest(at: i64, starter_first: bool) -> (CandidateId, CandidateId, PlanBatch, StarterBatch) {
     let mut case = starter_case(at);
-    // A margin of 1 000 under the trigger's 638 757: the starter's whole plan fits, not both.
-    let cash = starter_whole(at) + 1_000;
-    assert!(cash > 638_757, "the trigger alone fits");
+    let cash = 638_757 + 5_000;
     case.account = account(cash, 0, &[("KRX:999999", 10_000_000 - cash)]);
     let starter = candidate("KRX:000660", "BASE");
     let mut starters = Vec::new();
@@ -2882,8 +2887,8 @@ fn contest(at: i64, starter_first: bool) -> (CandidateId, CandidateId, PlanBatch
 /// The book is 10 000 / 10 010, the base 10 000 000 (1R 50 000). The trigger
 /// (`E` 10 000, stop 9 500) requests 62 × 10 300 + 157 = 638 757; the starter
 /// ([`STARTER_GEOMETRY`], at the ask 10 010) ceil(floor(50 000 / 310) / 3) =
-/// 54 × 10 010 + 135 = 540 675. 1 000 000 of cash takes either alone, not
-/// both. S04's drafts carry no playbook card (the card is a playbook draft's,
+/// 54 × 10 010 + 135 = 540 675. 643 757 of cash ([`contest`]) takes either's
+/// first tranche whole, not both. S04's drafts carry no playbook card (the card is a playbook draft's,
 /// STR-32 §0-2 — [`the_grade_orders_setup_and_other_drafts_alike`]'s breakout
 /// draft with no card, the base grade B), so grade and score tie and the entry
 /// key decides across the sides: the earlier request takes the cash, trigger
@@ -2959,9 +2964,10 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
     assert_eq!(allocation.record.grants.len(), 1);
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
 
-    // Two instruments, cash for one whole plan, the cards equal. The starter's entry key the
-    // earlier: the starter's whole plan takes the cash (정민님 2026-10-22), the trigger lost to
-    // it before the arbitration — `GATE_PLAN_UNFUNDED`, the starter its competing opportunity.
+    // Two instruments, the cards equal, the first tranches in one capital order (FIX-1025 C5,
+    // D6). The starter's entry key the earlier: its first tranche of 540 675 takes the cash, and
+    // the trigger buys what it left — 643 757 − 540 675 = 103 082 pays 10 × 10 300 and the fee
+    // ⌈15.45⌉ + 9 (103 025), not 11 — both in the one allocation, the triggers' batch's.
     let (trigger, starter, plans, starts) = contest(at, true);
     let [grant] = starts.grants.as_slice() else {
         panic!("one starter granted, got {:?}", starts.skipped);
@@ -2970,32 +2976,35 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
         grant.plan.intents[0].intent_id().as_str(),
         starter_intent_id(&starter, at)
     );
-    assert!(plans.plans.is_empty());
     assert_eq!(
-        plans.directives,
-        vec![release(&trigger, NoTradeReason::CompetingOpportunity)]
+        grant.plan.intents[0].qty().raw() * grant.plan.reservation_price.raw()
+            + grant.plan.fee_budget.raw(),
+        540_675
     );
-    let row = row_of(&plans, &trigger);
-    assert_eq!(row.reasons()[0], NoTradeReason::CapitalDeny);
-    assert_eq!(row.competing_opportunity(), Some(&starter));
-    let condition = row.missing_condition().expect("condition");
+    assert_eq!(intents(&plans), [entry_intent_id(&trigger, at)]);
+    assert_eq!(plans.plans[0].intents[0].qty().raw(), 10);
+    assert_eq!(plans.directives, vec![ordered(&trigger, at)]);
+    let capital = numbers(capital_of(&plans, &trigger, at));
+    assert_eq!(capital["cash_clipped_from_qty"], (62, 0));
+    assert_eq!(capital["requested"], (103_025, 0));
+    assert!(starts.allocation.is_none());
+    let allocation = plans.allocation.as_ref().expect("the tick's allocation");
+    assert_eq!(allocation.record.grants.len(), 2);
     assert!(
-        condition.starts_with("GATE_PLAN_UNFUNDED{plan=638757,cash="),
-        "{condition}"
+        allocation
+            .record
+            .grants
+            .iter()
+            .all(|grant| grant.is_granted())
     );
-    // The arbitration is the starter's alone, on the starters' batch.
-    assert!(plans.allocation.is_none());
-    let allocation = starts
-        .allocation
-        .as_ref()
-        .expect("the starters' allocation");
-    assert_eq!(allocation.record.grants.len(), 1);
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
 
-    // The trigger's entry key the earlier: the trigger takes its cash, the starter's whole plan
-    // does not fit what it left — refused before the arbitration.
+    // The trigger's entry key the earlier: the trigger takes its 638 757, and the 5 000 left is
+    // not one share of the starter at 10 010 — the starter goes to the arbitration whole and is
+    // denied there.
     let (trigger, starter, plans, starts) = contest(at, false);
     assert_eq!(intents(&plans), [entry_intent_id(&trigger, at)]);
+    assert_eq!(plans.plans[0].intents[0].qty().raw(), 62);
     assert_eq!(plans.directives, vec![ordered(&trigger, at)]);
     assert!(starts.grants.is_empty() && starts.links.is_empty());
     let [skipped] = starts.skipped.as_slice() else {
@@ -3003,17 +3012,11 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
     };
     assert_eq!(skipped.candidate, starter);
     assert_eq!(skipped.code, "STARTER_REFUSED");
-    assert!(
-        skipped
-            .detail
-            .starts_with("CAPITAL_DENY: GATE_PLAN_UNFUNDED{plan="),
-        "{}",
-        skipped.detail
-    );
-    assert_eq!(
-        allocation_order(&plans),
-        [(entry_intent_id(&trigger, at), true)]
-    );
+    assert_eq!(skipped.detail, "CAPITAL_DENY: INSUFFICIENT_CASH");
+    let order = allocation_order(&plans);
+    assert_eq!(order.len(), 2, "{order:?}");
+    assert_eq!(order[0], (entry_intent_id(&trigger, at), true));
+    assert!(!order[1].1, "{order:?}");
     assert!(starts.allocation.is_none());
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
 }
@@ -3204,23 +3207,29 @@ fn the_outbox_budget_caps_the_plans_and_refuses_the_rest() {
 }
 
 /// A request arbitration refuses uses none of the budget. With room for one
-/// plan and 1 300 000 of cash on a 10 000 000 base:
+/// plan, 4 400 000 of cash on a 10 000 000 base and pending exposure capped at
+/// 20 % of it (2 000 000):
 ///
 /// ```text
 /// A  pullback 10 000 / 9 999: limit 10 100, 1R size 495, notional cap 297
-///    requested = 297 × 10 100 + ceil(449.955) + 296 = 3 000 446  refused, cash
+///    requested = 297 × 10 100 + ceil(449.955) + 296 = 3 000 446  refused, pending
 /// B  base geometry: 62 × 10 300 + 157 = 638 757                   granted
-/// C  base geometry: 638 757 — cash would cover it (661 243 left)  cut
+/// C  base geometry: 638 757 — cash would cover it (760 797 left)  cut
 /// ```
 ///
 /// A keeps its capital row, B is planned, C is refused `OUTBOX_BACKPRESSURE`;
-/// the prefix is decided as it was.
+/// the prefix is decided as it was. (The cash pays A whole, so the capital
+/// order's first tranches hold it as it is — FIX-1025 C5 — and the
+/// arbitration refuses it on the pending cap.)
 #[test]
 fn a_refused_request_uses_none_of_the_outbox_budget() {
     let at = at_default();
     let mut case = Case::new(at);
     case.frame_budget = 1;
-    case.account = account(1_300_000, 0, &[("KRX:999999", 8_700_000)]);
+    case.account = account(4_400_000, 0, &[("KRX:999999", 5_600_000)]);
+    case.policy.limits =
+        stock_position::arbitration::ConcentrationLimits::new(300_000, 1_000_000, 200_000)
+            .expect("limits");
     let short = case.add(
         "KRX:005930",
         "BASE",
@@ -3247,7 +3256,7 @@ fn a_refused_request_uses_none_of_the_outbox_budget() {
     let denied = row_of(&batch, &short);
     assert_eq!(denied.counterfactual(), Counterfactual::Capital);
     let denial = denied.capital_denial().expect("the capital axis");
-    assert_eq!(denial.reason_code(), "INSUFFICIENT_CASH");
+    assert_eq!(denial.reason_code(), "PENDING_EXPOSURE_LIMIT");
     assert_eq!(denial.requested(), money(3_000_446));
     assert!(denied.competing_opportunity().is_none());
     let cut_row = row_of(&batch, &cut);
@@ -3274,8 +3283,8 @@ fn a_refused_request_uses_none_of_the_outbox_budget() {
 fn the_links_extend_the_scans_tape_in_key_order() {
     let at = at_default();
     let mut case = Case::new(at);
-    // Cash for one 638 757 request of the two.
-    case.account = account(1_000_000, 0, &[("KRX:999999", 9_000_000)]);
+    // Cash for one 638 757 request of the two, and not one share of the other.
+    cash_for_one_alone(&mut case);
     let granted = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
     let lost = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
     let stopless = case.add(
@@ -5715,21 +5724,21 @@ fn open_lots_are_not_resized_by_a_new_leader() {
 /// 정민님 2026-10-20: the capital order is grade → sector composite → score → entry key (the role
 /// sizes, it orders nothing). Two C2 T4 setup drafts (T-II, 1.25 %) of grade B in one sector at
 /// one card score and ADV, the follower (RS 3.5 against the sector) triggered first: the leader
-/// (RS 4, the higher RS percentile — composite 0.65 over 0.35) still takes the cash first — 3 000 000
-/// free (7 000 000 held in another sector keeps the base 10 000 000) holds the leader's 250 ×
-/// 10 000 and not the follower's 125 × 10 000 beside it; the follower first would have left the
-/// leader short.
+/// (RS 4, the higher RS percentile — composite 0.65 over 0.35) still takes the cash first — 2 505 000
+/// free (7 495 000 held in another sector keeps the base 10 000 000) holds the leader's 250 ×
+/// 10 000 and its fee and not one share of the follower's 125 × 10 000 beside it; the follower
+/// first would have left the leader short.
 #[test]
 fn allocation_is_grade_then_sector_composite() {
     let at = at_default();
     let mut case = tiers_case(at);
     hold_in(
         &mut case,
-        3_000_000,
+        2_505_000,
         (
             "KRX:105560",
             SectorId::new("BANKS").expect("sector"),
-            7_000_000,
+            7_495_000,
         ),
         0.0,
     );
@@ -5802,8 +5811,9 @@ fn capital_number(batch: &PlanBatch, id: &CandidateId, at: i64, label: &str) -> 
 
 /// 정민님 2026-10-20: within a grade the sector composite orders the capital — card score 50 %, RS
 /// against the sector 30 %, ADV 20 %, each a percentile among the sector's drafts of the tick —
-/// not the score alone. Three grade-B setup drafts in one sector, cash for one (1 500 000 free,
-/// 8 500 000 held in another sector keeps the base 10 000 000: 100 × 10 000 each):
+/// not the score alone. Three grade-B setup drafts in one sector, cash for one and not one share
+/// of another (1 005 000 free, 8 995 000 held in another sector keeps the base 10 000 000:
+/// 100 × 10 000 each):
 ///
 /// ```text
 ///        RS mkt · sector   score    ADV    composite
@@ -5819,11 +5829,11 @@ fn the_sector_composite_orders_capital_within_a_grade() {
     let mut case = setup_case(at);
     hold_in(
         &mut case,
-        1_500_000,
+        1_005_000,
         (
             "KRX:105560",
             SectorId::new("BANKS").expect("sector"),
-            8_500_000,
+            8_995_000,
         ),
         0.0,
     );
@@ -6098,18 +6108,43 @@ fn cash_for_one(case: &mut Case) {
     case.account = account(1_000_000, 0, &[("KRX:999999", 9_000_000)]);
 }
 
+/// 645 000 KRW free on a 10 000 000 base (9 355 000 held elsewhere): one base trigger's 638 757,
+/// and the 6 243 after it not one share of another at 10 300 (FIX-1025 C5 — a share or more and
+/// the second would buy what is left).
+fn cash_for_one_alone(case: &mut Case) {
+    case.account = account(645_000, 0, &[("KRX:999999", 9_355_000)]);
+}
+
 /// 정민님 2026-10-21 "미리 순위를 정해둬야지": a lower-ranked trigger may use only the cash left after
 /// the first tranches of the better-ranked candidates waiting near their lines. The better one
-/// holds 638 757 of 1 000 000 free: the lower one's request of 638 757 does not fit the 361 243
-/// left — refused `CAPITAL_DENY` + `COMPETING_OPPORTUNITY` naming the holder, its trigger released
-/// so it fires again when the cash frees.
+/// holds 638 757 of 1 000 000 free: the lower one's request of 638 757 buys what the 361 243 left
+/// pays (FIX-1025 C5, D6) — 35 × 10 300 and its fee ⌈54.075⌉ + 34 = 89 (360 589; 36 would need
+/// 370 800). Of 645 000 free the 6 243 left is not one share: refused `CAPITAL_DENY` +
+/// `COMPETING_OPPORTUNITY` naming the holder, its trigger released so it fires again when the
+/// cash frees.
 #[test]
-fn a_lower_ranked_trigger_is_refused_while_a_better_one_waits_near_its_line() {
+fn a_lower_ranked_trigger_buys_only_what_a_better_one_waiting_near_its_line_leaves() {
     let at = at_default();
     let mut case = Case::new(at);
     let low = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
     let high = candidate("KRX:000660", "BASE");
     cash_for_one(&mut case);
+    case.rank = Some(RankTable::new(vec![
+        ranked(&high, RankHold::Holds(BASE_REQUESTED)),
+        ranked(&low, RankHold::Clear("RANK_IN_TICK")),
+    ]));
+    let batch = case.ok();
+    assert_eq!(intents(&batch), [entry_intent_id(&low, at)]);
+    let capital = numbers(capital_of(&batch, &low, at));
+    assert_eq!(capital["reserved_above"], (638_757, 0));
+    assert_eq!(capital["cash_after_rank"], (361_243, 0));
+    assert_eq!(capital["cash_clipped_from_qty"], (62, 0));
+    assert_eq!(capital["qty"], (35, 0));
+    assert_eq!(capital["requested"], (360_589, 0));
+
+    let mut case = Case::new(at);
+    let low = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    cash_for_one_alone(&mut case);
     case.rank = Some(RankTable::new(vec![
         ranked(&high, RankHold::Holds(BASE_REQUESTED)),
         ranked(&low, RankHold::Clear("RANK_IN_TICK")),
@@ -6196,12 +6231,12 @@ fn a_hold_released_admits_the_lower_trigger_and_a_better_trigger_takes_its_cash(
     assert_eq!(capital_number(&batch, &high, at, "standing_rank"), (1, 0));
 }
 
-/// A hold is the whole plan (정민님 2026-10-22 "진입할 때 추가매수 물량까지 계산", reversing
-/// 2026-10-12's first tranche alone): a C4 support-zone ladder holds what its trigger requests —
-/// 34 at `E` and the fee, 340 084 — and its legs below, 34 at 9 750 and 34 at 9 620 (658 580):
-/// 998 664, by the planner's own sizing.
+/// A hold is the first tranche (FIX-1025 C5, D6 — 정민님 O3 10-25; the whole plan 10-22 to 10-25):
+/// a C4 support-zone ladder holds what its trigger requests — 34 at `E` and the fee ⌈51⌉ + 33,
+/// 340 084 — and not its legs below (34 at 9 750 and 34 at 9 620, 658 580: they hold cash only
+/// within an ATR of the print, once the lot is open), by the planner's own sizing.
 #[test]
-fn a_hold_is_the_whole_plan() {
+fn a_hold_is_the_first_tranche() {
     let at = at_default();
     let mut case = setup_case(at);
     let c4 = case.add_at_floor(
@@ -6214,7 +6249,7 @@ fn a_hold_is_the_whole_plan() {
         Some(9_500),
     );
     let draft = case.drafts[0].clone();
-    assert_eq!(case.hold(&draft), Ok(money(340_084 + 658_580)));
+    assert_eq!(case.hold(&draft), Ok(money(340_084)));
     let batch = case.ok();
     let capital = numbers(capital_of(&batch, &c4, at));
     assert_eq!(capital["requested"], (340_084, 0));
@@ -6342,7 +6377,7 @@ fn the_ticks_own_drafts_keep_todays_arbitration() {
         let mut case = Case::new(at);
         let first = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
         let second = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
-        cash_for_one(&mut case);
+        cash_for_one_alone(&mut case);
         if rank {
             case.rank = Some(RankTable::new(vec![
                 ranked(&second, RankHold::Holds(BASE_REQUESTED)),
@@ -6435,57 +6470,59 @@ fn c4_with_cash(at: i64, cash: i64) -> (Case, CandidateId) {
     (case, c4)
 }
 
-/// A new entry stands only when its whole plan fits the free cash (the runner's free cash is
-/// already net of the open lots' plans): 998 664 does not fit 998 663 — refused
-/// `GATE_PLAN_UNFUNDED`, `CAPITAL_DENY`, though its first tranche alone would — and fits 998 664.
+/// FIX-1025 C5 (D6, 정민님 O3 10-25): whether a new entry's whole plan fits the free cash (the
+/// runner's free cash is already net of the open lots' reservations) is recorded, never a refusal
+/// (`GATE_PLAN_UNFUNDED` until 10-25): 998 664 does not fit 998 663 — the first tranche of
+/// 340 084 is planned, `plan_fits_cash` = 0 — and fits 998 664 (= 1). Short of the first tranche
+/// itself (340 083 free) it buys 33 at `E`: 330 000 and its fee ⌈49.5⌉ + 32 = 82 (330 082; 34
+/// would need 340 084), its two legs of 34 held to 33 (`cash_legs_clipped`; a leg is never
+/// larger than its entry), the clipped plan 330 082 + 33 × 9 750 + 33 × 9 620 = 969 292 not fitting.
 #[test]
-fn an_entry_whose_whole_plan_does_not_fit_the_cash_is_refused() {
+fn an_entry_whose_whole_plan_does_not_fit_the_cash_is_recorded_not_refused() {
     let at = at_default();
-    let (case, c4) = c4_with_cash(at, 998_663);
-    let batch = case.ok();
-    assert!(batch.plans.is_empty(), "{:?}", intents(&batch));
-    let row = row_of(&batch, &c4);
-    assert_eq!(row.reasons()[0], NoTradeReason::CapitalDeny);
-    let condition = row.missing_condition().expect("condition");
-    assert!(
-        condition.starts_with("GATE_PLAN_UNFUNDED{plan=998664,cash=998663}: "),
-        "{condition}"
-    );
-    let code = condition.split(':').next().expect("code");
-    assert!(
-        stock_reasons::ReasonRef::parse_text(stock_reasons::Owner::Gate, code).is_some(),
-        "{code}"
-    );
+    for (cash, fits) in [(998_663, 0), (998_664, 1)] {
+        let (case, c4) = c4_with_cash(at, cash);
+        let batch = case.ok();
+        assert_eq!(intents(&batch), [entry_intent_id(&c4, at)], "{cash}");
+        let capital = numbers(capital_of(&batch, &c4, at));
+        assert_eq!(capital["requested"], (340_084, 0));
+        assert_eq!(capital["plan_beyond_entry"], (658_580, 0));
+        assert_eq!(capital["plan_fits_cash"], (fits, 0), "{cash}");
+        assert_eq!(capital["cash_for_entry"], (i128::from(cash), 0));
+    }
 
-    let (case, c4) = c4_with_cash(at, 998_664);
+    let (case, c4) = c4_with_cash(at, 340_083);
     let batch = case.ok();
     assert_eq!(intents(&batch), [entry_intent_id(&c4, at)]);
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 33);
     let capital = numbers(capital_of(&batch, &c4, at));
-    assert_eq!(capital["requested"], (340_084, 0));
-    assert_eq!(capital["plan_beyond_entry"], (658_580, 0));
+    assert_eq!(capital["cash_clipped_from_qty"], (34, 0));
+    assert_eq!(capital["requested"], (330_082, 0));
+    assert_eq!(capital["cash_legs_clipped"], (2, 0));
+    assert_eq!(capital["plan_fits_cash"], (0, 0));
 }
 
-/// The standing rank protects a better-ranked candidate's whole plan: holding 998 664 of
-/// 1 500 000 free, it leaves 501 336 — the lower trigger's 638 757 does not fit, though it would
-/// have beside the first tranche alone (340 084).
+/// The standing rank protects a better-ranked candidate's first tranche (FIX-1025 C5, D6 — its
+/// legs hold nothing until they come within an ATR): holding 340 084 of 700 000 free, it leaves
+/// 359 916 — the lower trigger's 638 757 buys 34 of its 62: 350 200 and its fee ⌈52.53⌉ + 33 = 86
+/// (350 286; 35 would need 360 500).
 #[test]
-fn the_rank_protects_a_better_candidates_whole_plan() {
+fn the_rank_protects_a_better_candidates_first_tranche() {
     let at = at_default();
     let mut case = Case::new(at);
     let low = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
     let high = candidate("KRX:000660", "BASE");
-    case.account = account(1_500_000, 0, &[("KRX:999999", 8_500_000)]);
+    case.account = account(700_000, 0, &[("KRX:999999", 9_300_000)]);
     case.rank = Some(RankTable::new(vec![
-        ranked(&high, RankHold::Holds(340_084 + 658_580)),
+        ranked(&high, RankHold::Holds(340_084)),
         ranked(&low, RankHold::Clear("RANK_IN_TICK")),
     ]));
     let batch = case.ok();
-    assert!(batch.plans.is_empty(), "{:?}", intents(&batch));
-    let row = row_of(&batch, &low);
-    assert_eq!(row.competing_opportunity(), Some(&high));
-    let condition = row.missing_condition().expect("condition");
-    assert!(
-        condition.starts_with("GATE_RANK_RESERVED{rank=2,above=1,reserved=998664}: "),
-        "{condition}"
-    );
+    assert_eq!(intents(&batch), [entry_intent_id(&low, at)]);
+    let capital = numbers(capital_of(&batch, &low, at));
+    assert_eq!(capital["reserved_above"], (340_084, 0));
+    assert_eq!(capital["cash_after_rank"], (359_916, 0));
+    assert_eq!(capital["cash_clipped_from_qty"], (62, 0));
+    assert_eq!(capital["qty"], (34, 0));
+    assert_eq!(capital["requested"], (350_286, 0));
 }

@@ -4,7 +4,7 @@
 # discretionary exits; a human command last (the effector binds it to the working exit).
 
 [compose]
-version = "compose.2026-10-19.1"
+version = "compose.2026-10-25.1"
 
 sell = [
   "exit.x1",
@@ -49,6 +49,7 @@ raise = [
   "pm.b6_heat",
   "pm.b9_band",
   "pm.b7_absorb",
+  "pm.b5_pb",
   "pm.tp1.t1line",
   "pm.tp1.d1line",
   "zone.resist.r1",
@@ -69,6 +70,7 @@ add = [
   "pm.b5_brk",
   "pm.b5_mom",
   "pm.b5_held_brk",
+  "pm.b5_pb",
   "pm.b7_absorb",
   "pm.v4",
   "ladder.l12",

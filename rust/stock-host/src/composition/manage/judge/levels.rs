@@ -5,9 +5,10 @@
 //! (`LEVEL_UNKNOWN`).
 
 use stock_domain::numeric::Price;
+use stock_position::policies::align_stop;
 use stock_position::policies::ladder::{breakeven_level, structure_level};
 use stock_strategy::lifecycle::BRK_PB_BAND_ATR_PPM;
-use stock_strategy::playbook::pm::{Invalidation, MovingAverage};
+use stock_strategy::playbook::pm::{Invalidation, MovingAverage, PYRAMID_PULLBACK_STOP_ATR_PPM};
 
 use super::FeatureRow;
 use super::bar::EMPTY_LADDER_FACTS;
@@ -26,6 +27,8 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
         "tp1_guard_line" => tp1_guard_line(c.lot),
         "overheat_tighten_level" => overheat_tighten_level(c),
         "absorb_x_less_cushion" => absorb_floor(c),
+        // FIX-1025 H6: the pullback-low pyramid's stop ([`pyramid_pullback_stop`]).
+        "pyramid_pullback_stop" => pyramid_pullback_stop(c, row),
         // FLOW-1018 §1-7 '구현 10-18 — 프로필': the swing trail, the day break-even, a swing
         // breakout's floor.
         "d1_hl_less_cushion" => swing_trail(c),
@@ -103,6 +106,24 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
             .or_else(|| row.number("gap_midpoint")),
         _ => None,
     }
+}
+
+/// FIX-1025 H6 (정민님 O16): the pullback-low pyramid's stop (pm `b5_pb`) — the feature layer's D1
+/// pullback low less ⌊[`PYRAMID_PULLBACK_STOP_ATR_PPM`] × the D1 ATR14⌋, on the market's tick grid
+/// down (as the raise aligns it); none without either, off the lot's scale, or at or under zero.
+pub(super) fn pyramid_pullback_stop(c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<Price> {
+    let scale = c.lot.state.avg_price().scale();
+    let low = row.number("pullback_low_d1")?;
+    let atr = row.number("atr_14")?;
+    if low.scale() != scale || atr.scale() != scale {
+        return None;
+    }
+    let cushion = i128::from(atr.raw()) * i128::from(PYRAMID_PULLBACK_STOP_ATR_PPM) / 1_000_000;
+    let level = i64::try_from(i128::from(low.raw()) - cushion).ok()?;
+    if level <= 0 {
+        return None;
+    }
+    align_stop(c.lot.market(), Price::new(level, scale).ok()?).ok()
 }
 
 /// FLOW-1018 §1-6: the support-confirmed raise (`manage::protected_raise` — the zone breakout's

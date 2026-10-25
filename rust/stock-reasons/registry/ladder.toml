@@ -231,6 +231,7 @@ severity = "info"
 measure = ["pm_events"]
 family = "cancel"
 legacy = true
+retired = { since = "2026-10-25", why = "FIX-1025 H3 — 다리는 시나리오가 살아 있는 동안 장 마감에도 걸어 둠(정민님 O3), V2 다리는 무효선(X) 위에만 있어 단일가가 X 아래로 채우지 않음, 옛 기록 읽기용(이 사유로 거둔 다리는 재무장)" }
 
 [[reason]]
 code = "ENTRY_UNFILLED_CANCELLED"

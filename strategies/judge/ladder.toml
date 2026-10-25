@@ -25,13 +25,16 @@
 # 46 decision 2's guard against the closing call's single price filling a leg under X). A leg now
 # rests through the close; its DAY order ends with the session and l7 re-arms it the next session
 # at its price and size while the scenario is valid (rung_rearmable: ended at or after the session
-# end, no cancel asked). It leaves on the scenario's invalidation, the lot's end, an H touch (the
-# stop rising to it: l8/l8c) or - C4 - the price standing over one ATR above it. A leg withdrawn
-# LEG_WINDOW_CLOSED by an older binary stays re-armable.
+# end, no cancel asked). It leaves on the scenario's invalidation, the lot's end or an H touch (the
+# stop rising to it: l8/l8c); a re-armed leg the price stands over one ATR above is not laid
+# again until a print comes within one ATR of it (C4, l11) - no intraday withdrawal. A leg
+# withdrawn LEG_WINDOW_CLOSED by an older binary stays re-armable. The legs of a V2 plan never
+# rest under X (swing_ladder plan_entry_half), so the closing call's single price fills none under
+# the invalidation line - what w4 guarded.
 
 [table]
 machine = "ladder"
-version = "ladder.2026-10-25.1"
+version = "ladder.2026-10-25.2"
 events = ["mark_rearm", "mark", "main_trigger", "main_sent", "pyramid_armed", "candidate_closed", "drain", "clock"]
 
 # ── a print (ladder_mark_step, ladder_step, rearm_legs) ─────────────────────────
@@ -155,15 +158,19 @@ when = "rung_is_leg AND first_planned_leg AND price_le_leg_level AND price_gt_la
 do = ["ask_add(LEG)"]
 code = "LADDER_LEG"
 
-# l11 rests the next planned leg as soon as the lot holds its first shares, one leg a print, at any
-# distance (정민님 2026-10-22 "2,3차매수 예약이 안뜨냐", FIX-1021 A3: the legs are orders, placed
-# ahead). The 1 % arming band it read (within_arming_band) kept every leg off the book until the
-# price came within 1 % of it - on 10-22 no KR or US lot had a leg at the broker.
+# l11 rests the next planned leg as soon as the lot holds its first shares, one leg a print, once
+# the print is within one entry ATR over it (FIX-1025 C4, D5, 정민님 O3 10-25: a leg is at the
+# broker - holding its cash - only within 1 ATR; further, it stays Planned, holds no cash and the
+# desk shows it "대기(1 ATR 밖)"; no entry ATR is no reach rule). The legs are orders placed ahead
+# (정민님 2026-10-22 "2,3차매수 예약이 안뜨냐", FIX-1021 A3): the 1 % arming band of before 10-22
+# (within_arming_band) kept every leg off the book until the price came within 1 % of it. A leg
+# placed stays until its DAY order ends with the session (no intraday withdrawal as the price
+# moves off - one order a session, no flapping); l7 re-arms it to Planned and l11 judges it again.
 [[row]]
 id = "l11"
 state = ["Planned"]
 event = "mark"
-when = "rung_is_leg AND first_planned_leg AND NOT price_le_leg_level"
+when = "rung_is_leg AND first_planned_leg AND NOT price_le_leg_level AND leg_within_reserve_atr"
 do = ["ask_add(LEG)"]
 code = "LADDER_LEG"
 

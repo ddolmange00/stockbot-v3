@@ -57,9 +57,9 @@ use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote, TimeI
 use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
-    HoldReason, InstrumentGates, LadderOrigin, ManageBatch, ManageGates, ManageOutput,
-    ManageRuntime, Mark, PLAN_UNFUNDED, PlanFunding, QuoteState, StarterPlan, StopRaiseOutcome,
-    StopRaiseRequest, VI_RESUME_HOLD_NS, ViState, ViUnknown,
+    HoldReason, InstrumentGates, LEG_OUT_OF_RESERVE_REACH, LadderOrigin, ManageBatch, ManageGates,
+    ManageOutput, ManageRuntime, Mark, PLAN_UNFUNDED, PlanFunding, QuoteState, StarterPlan,
+    StopRaiseOutcome, StopRaiseRequest, VI_RESUME_HOLD_NS, ViState, ViUnknown,
 };
 use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{
@@ -3358,14 +3358,99 @@ fn an_unfunded_lots_leg_is_held_and_a_funded_one_rests_on_its_own_claim() {
     assert_eq!(plan.intents[0].limit(), Some(price(9_850)));
     assert_eq!(lot.rung("leg2"), RungStatus::Working);
 
-    // Funded, but the fee is not there: the claim pays the shares, never more.
+    // Funded, but the fee is not there: the claim pays the shares, never more — FIX-1025 C5 (D6,
+    // 정민님 O3 "돈이 모자라면 살 수 있는 만큼"): the leg goes for the whole shares its claim of
+    // 111 × 9,850 = 1,093,350 pays with their fee — 110 (1,083,500 + fee ⌈162.525⌉ + 109 = 1,083,772;
+    // 111 would need 1,093,350 + 275) — noted `ladder_leg_cash_short`, as a ladder profile's did.
     let mut lot = Lot::starter_filled();
     reserve(&mut lot, PLAN_CLAIM);
     let short = lot.mark(9_948, kst(10, 6, 0));
-    assert!(
-        holds(&short).contains(&(Cause::LadderLeg, HoldReason::CashShort)),
-        "{:?}",
-        short.outputs
+    let plan = buy(&short);
+    assert_eq!(plan.intents[0].qty(), shares(110));
+    assert_eq!(plan.intents[0].limit(), Some(price(9_850)));
+    let read = add_read(&short);
+    assert_eq!(read["ladder_leg_cash_short"], 1);
+    assert_eq!(read["ladder_leg_planned_qty"], 111);
+}
+
+/// FIX-1025 C4 (D5, 정민님 O3 10-25): a leg more than one entry ATR (400) under the lot's last
+/// print holds no cash and is not placed — the reservation leaves it out (`waiting`,
+/// `LOT_LEG_OUT_OF_RESERVE_REACH`, the reach floor = print − ATR) — and rests once a print comes
+/// within one ATR of it. The setup lot (no main entry): legs 9,850 × 111 and 9,750 × 111.
+///
+/// ```text
+/// print 10,300  floor 9,900   leg2 9,850 and leg3 9,750 out of reach: reserved 0, waiting 2,175,600
+/// print 10,200  floor 9,800   leg2 in reach: l11 rests it (LIMIT 9,850 × 111), leg3 still waiting
+/// ```
+#[test]
+fn a_leg_out_of_one_atr_holds_no_cash_and_rests_once_the_price_comes_to_it() {
+    let mut lot = Lot::open_setup();
+    let starter = lot.starter.clone();
+    let at = kst(10, 0, 1);
+    lot.ack(&starter, at);
+    lot.fill(&starter, "f-starter", 111, 10_000, at);
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .ledger_qty
+        .insert(lot.lot_id.clone(), shares(111));
+    let cash = 50_000_000;
+
+    let far = lot.mark(10_300, kst(10, 5, 0));
+    assert!(!plans_any(&far), "{:?}", far.outputs);
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    let funding = reserve(&mut lot, cash);
+    assert_eq!(funding.reserved, 0, "nothing in reach: no cash held");
+    let line = &funding.lots[0];
+    assert_eq!(line.waiting, 111 * 9_850 + 111 * 9_750);
+    assert_eq!(line.reach_floor, Some(9_900));
+    assert!(line.funded);
+    assert_eq!(line.why, Some(LEG_OUT_OF_RESERVE_REACH));
+    // FIX-1025 H5: the position's ladder row says so — each planned leg 대기(1 ATR 밖), the floor.
+    {
+        let managed = lot.manage.lot(&lot.position_id).expect("lot");
+        let rows = managed
+            .judge_view(&lot.manage.table_hashes(), None, None, kst(10, 5, 1))
+            .expect("rows");
+        let ladder = rows
+            .iter()
+            .find(|row| row.machine == "ladder")
+            .expect("the ladder row");
+        assert_eq!(ladder.state_args["reserve_reach_floor"], 9_900);
+        let planned: Vec<(String, String)> = ladder.state_args["rungs"]
+            .as_array()
+            .expect("rungs")
+            .iter()
+            .filter(|rung| rung["state"] == "Planned")
+            .map(|rung| {
+                (
+                    rung["id"].as_str().expect("id").to_owned(),
+                    rung["reserve_reach"].as_str().expect("reach").to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            planned,
+            [
+                ("leg2".to_owned(), "OUT_OF_REACH".to_owned()),
+                ("leg3".to_owned(), "OUT_OF_REACH".to_owned())
+            ]
+        );
+    }
+
+    let near = lot.mark(10_200, kst(10, 6, 0));
+    let plan = buy(&near);
+    assert_eq!(plan.intents[0].qty(), shares(111));
+    assert_eq!(plan.intents[0].limit(), Some(price(9_850)));
+    assert_eq!(lot.rung("leg2"), RungStatus::Working);
+    assert_eq!(lot.rung("leg3"), RungStatus::Planned);
+    let funding = lot.manage.plan_funding(ACCOUNT, cash);
+    assert_eq!(funding.lots[0].reach_floor, Some(9_800));
+    assert_eq!(
+        (funding.reserved, funding.lots[0].waiting),
+        (0, 111 * 9_750),
+        "leg2 is an order now (its cash the broker's), leg3 still out of reach"
     );
 }
 
