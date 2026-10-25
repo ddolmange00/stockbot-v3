@@ -162,6 +162,22 @@ struct Holdings {
     stale: usize,
     /// The stale rows, in words.
     stale_whys: Vec<String>,
+    /// Each row holding shares, in the answer's order: its value at its mark (at `scale`), or
+    /// why it has no mark.
+    each: Vec<HoldingRow>,
+}
+
+/// One broker holding row at its mark ([`Holdings::each`]).
+#[derive(Debug)]
+struct HoldingRow {
+    /// The instrument execd resolved the row to, when it did.
+    instrument_id: Option<String>,
+    /// The broker's symbol.
+    symbol: String,
+    /// The broker's 보유수량.
+    qty: i64,
+    /// Its mark and `qty × mark` at [`Holdings::scale`], or why it has no mark.
+    marked: Result<(Mark, i128), String>,
 }
 
 /// One broker holding's mark: the book's (live quote, sweep, daily close) when fresh; when it is
@@ -225,6 +241,12 @@ fn holdings_figures(
     }
     let mut marked = Vec::new();
     let mut unmarked = Vec::new();
+    // `(row, its mark or why none)` of every row holding shares, in the answer's order.
+    let mut seen: Vec<(
+        &crate::execution::BrokerHoldingFacts,
+        i64,
+        Result<Mark, String>,
+    )> = Vec::new();
     for row in &rows {
         let Some(qty) = row.qty.filter(|q| *q > 0) else {
             continue;
@@ -244,7 +266,8 @@ fn holdings_figures(
             .as_deref()
             .and_then(parse_decimal)
             .ok_or_else(|| format!("증권사 잔고 응답이 {} 의 매입금액을 적지 않음", row.symbol));
-        match holding_mark(mark_of(row), broker, answer_ns) {
+        let found = holding_mark(mark_of(row), broker, answer_ns);
+        match &found {
             Ok(mark) => marked.push(Row {
                 price: mark.price,
                 qty,
@@ -255,6 +278,7 @@ fn holdings_figures(
             }),
             Err(why) => unmarked.push(format!("{} — {why}", row.symbol)),
         }
+        seen.push((row, qty.raw(), found));
     }
     let scale = marked
         .iter()
@@ -302,6 +326,20 @@ fn holdings_figures(
         }),
     };
     let stale_whys: Vec<String> = marked.iter().filter_map(|r| r.stale.clone()).collect();
+    let each = seen
+        .into_iter()
+        .map(|(row, qty, found)| HoldingRow {
+            instrument_id: row.instrument_id.clone(),
+            symbol: row.symbol.clone(),
+            qty,
+            marked: found.and_then(|mark| {
+                let value = widen(i128::from(mark.price.raw()), mark.price.scale(), scale)
+                    .and_then(|p| p.checked_mul(i128::from(qty)))
+                    .ok_or_else(overflow)?;
+                Ok((mark, value))
+            }),
+        })
+        .collect();
     Ok(Holdings {
         scale,
         value,
@@ -311,6 +349,7 @@ fn holdings_figures(
         live: marked.len() - stale_whys.len(),
         stale: stale_whys.len(),
         stale_whys,
+        each,
     })
 }
 
@@ -786,16 +825,21 @@ impl<'a> Display<'a> {
     pub fn mark(&self, instrument: &str) -> Value {
         match self.book.mark_of(instrument) {
             Err(why) => blank_mark(&why),
-            Ok(mark) => json!({
-                "price": price_text(mark.price),
-                "source": mark.source,
-                "as_of": at_ns(mark.as_of_ns),
-                "age_sec": seconds(self.book.now_ns.saturating_sub(mark.as_of_ns)),
-                "stale": mark.stale,
-                "status": if mark.stale { "STALE" } else { "LIVE" },
-                "blank_reason": mark.why,
-            }),
+            Ok(mark) => self.mark_json(&mark),
         }
+    }
+
+    /// [`Self::mark`]'s cell of a mark found.
+    fn mark_json(&self, mark: &Mark) -> Value {
+        json!({
+            "price": price_text(mark.price),
+            "source": mark.source,
+            "as_of": at_ns(mark.as_of_ns),
+            "age_sec": seconds(self.book.now_ns.saturating_sub(mark.as_of_ns)),
+            "stale": mark.stale,
+            "status": if mark.stale { "STALE" } else { "LIVE" },
+            "blank_reason": mark.why,
+        })
     }
 
     /// `distance{entry, stop, target, basis, blank_reason}` of a candidate row's scenario — each
@@ -1014,8 +1058,11 @@ impl<'a> Display<'a> {
     /// `valuation{nav_mark, nav_basis, nav_as_of, nav_after_close_fees, market_value,
     /// unrealized_gross, unrealized_net, close_fees, unrealized_net_bp_of_book, book_at_cost,
     /// holdings_basis, holdings_as_of, holdings, holdings_marked_live, holdings_marked_stale,
-    /// published_at, status, blank_reason}` of an account (module doc, "account"); a blank cell
-    /// carries its own `<cell>_blank_reason`, the row's sentence joins them.
+    /// holding_rows, published_at, status, blank_reason}` of an account (module doc, "account");
+    /// a blank cell carries its own `<cell>_blank_reason`, the row's sentence joins them.
+    /// `holding_rows[]` = each broker holding row `{instrument_id, symbol, qty, mark,
+    /// market_value}` — the broker's 보유수량 at the desk's mark, the row the sums add up
+    /// (`ui.portfolio_risk.v1` weighs the book on them).
     pub fn account(&self, account_id: &str) -> Value {
         let mut reasons: Vec<String> = Vec::new();
         let (book, currency) = match self.book.account_book(account_id) {
@@ -1028,6 +1075,7 @@ impl<'a> Display<'a> {
                     "unrealized_net_bp_of_book": null, "book_at_cost": null,
                     "holdings_basis": null, "holdings_as_of": null, "holdings": null,
                     "holdings_marked_live": null, "holdings_marked_stale": null,
+                    "holding_rows": null,
                     "published_at": null, "status": "MISSING", "blank_reason": why,
                 });
             }
@@ -1131,6 +1179,41 @@ impl<'a> Display<'a> {
                 .ok_or_else(|| "금액 계산이 정수 범위를 넘음".to_string())
         })();
         let text = |v: &Result<i128, String>| v.as_ref().ok().map(|v| decimal(*v, scale));
+        let holding_rows: Option<Vec<Value>> = held.as_ref().ok().map(|h| {
+            h.each
+                .iter()
+                .map(|row| {
+                    let (mark, value) = match &row.marked {
+                        Ok((mark, value)) => (self.mark_json(mark), Some(decimal(*value, scale))),
+                        Err(why) => (blank_mark(why), None),
+                    };
+                    let mut out = json!({
+                        "instrument_id": row.instrument_id,
+                        "symbol": row.symbol,
+                        "qty": row.qty.to_string(),
+                        "mark": mark,
+                        "market_value": value,
+                    });
+                    blank::reason_nulls(&mut out, |field: &str| match field {
+                        "instrument_id" => blank::unjudgeable(
+                            "집행기가 이 보유 행의 종목을 정하지 못함 — 증권사 종목코드로만 읽음",
+                            "paper_venue_status.json broker_cash.balance.holdings",
+                            "값 없음",
+                        ),
+                        _ => blank::not_ready(
+                            format!(
+                                "기준가 없음 — {}",
+                                row.marked.as_ref().err().cloned().unwrap_or_default()
+                            ),
+                            None,
+                            None,
+                            "",
+                        ),
+                    });
+                    out
+                })
+                .collect()
+        });
         let mut out = json!({
             "nav_mark": nav_mark,
             "nav_basis": nav_mark.as_ref().map(|_| NAV_BASIS),
@@ -1147,6 +1230,7 @@ impl<'a> Display<'a> {
             "holdings": held.as_ref().ok().map(|h| h.rows),
             "holdings_marked_live": held.as_ref().ok().map(|h| h.live),
             "holdings_marked_stale": held.as_ref().ok().map(|h| h.stale),
+            "holding_rows": holding_rows,
             "published_at": nav_as_of,
             "status": if nav_mark.is_none() { "MISSING" } else if nav_stale || value.is_err() || held.as_ref().is_ok_and(|h| h.stale > 0) { "STALE" } else { "LIVE" },
             "blank_reason": join(&reasons),
@@ -1164,7 +1248,8 @@ impl<'a> Display<'a> {
                 "holdings_basis"
                 | "holdings"
                 | "holdings_marked_live"
-                | "holdings_marked_stale" => cell(held_why),
+                | "holdings_marked_stale"
+                | "holding_rows" => cell(held_why),
                 "holdings_as_of" => cell(held_why).or_else(|| {
                     Some(blank::unjudgeable(
                         "증권사 잔고 응답에 응답 시각이 없음",
@@ -1527,6 +1612,33 @@ mod tests {
             "{:?}",
             h.stale_whys
         );
+        // Each row the sums add up, at its own mark (the book `ui.portfolio_risk.v1` weighs).
+        let each: Vec<_> = h
+            .each
+            .iter()
+            .map(|r| {
+                (
+                    r.instrument_id.as_deref(),
+                    r.symbol.as_str(),
+                    r.qty,
+                    r.marked.as_ref().ok().map(|(_, v)| *v),
+                    r.marked.as_ref().ok().map(|(m, _)| m.source),
+                )
+            })
+            .collect();
+        assert_eq!(
+            each,
+            [
+                (
+                    Some("KR:005930"),
+                    "005930",
+                    30,
+                    Some(30_600),
+                    Some(LIVE_QUOTE)
+                ),
+                (None, "000660", 10, Some(20_000), Some(BROKER_BALANCE)),
+            ]
+        );
         // No fee schedule: value and gross stand, the fee says why.
         let none = Err("배포 설정 거부".to_string());
         let h = holdings_figures(&balance(rows), &marks, &none, 0).unwrap();
@@ -1542,6 +1654,8 @@ mod tests {
         let h = holdings_figures(&balance(rows), &marks, &Err("x".into()), 0).unwrap();
         let why = h.value.unwrap_err();
         assert!(why.contains("000660 — 기준가 없음"), "{why}");
+        assert_eq!(h.each.len(), 1);
+        assert!(h.each[0].marked.is_err());
         assert!(h.gross.is_err());
     }
 

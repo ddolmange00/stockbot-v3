@@ -284,6 +284,11 @@
         "code": "NOT_READY",
         "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
       },
+      "holding_rows": null,
+      "holding_rows_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
       "holdings": null,
       "holdings_as_of": null,
       "holdings_as_of_blank_reason": {
