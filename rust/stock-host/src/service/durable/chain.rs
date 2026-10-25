@@ -1,7 +1,7 @@
 use super::*;
 use crate::execution::driver::{BookHolding, BookedOrder};
 use crate::execution::{
-    self as chain, ArmResults, AttemptResolution, BrokerAdapter, BrokerAttempt,
+    self as chain, AttemptResolution, BrokerAdapter, BrokerAttempt,
     BrokerCancelOutcome, BrokerResolution, BrokerSubmitOutcome, CrashPoint, ExecutionAdapter,
     ExecutionPlan, ExecutionUpdate, IntentHandoff, ObservationScope, ReconcileObservation,
 };
@@ -249,33 +249,6 @@ fn broker_order(conn: &Connection, intent: &str) -> std::result::Result<bool, Do
         )
         .optional()?
         .unwrap_or(false))
-}
-
-/// Writes the `IMP-80` §13 triple the venue priced for `intent`, when the event
-/// just applied in this transaction sealed the order — so a sealed order and
-/// its three arms commit together, once (`insert_shadow_results` keeps an
-/// identical triple and refuses a different one). An order the event left
-/// working writes nothing: the venue offers its triple with every event of the
-/// answer that seals it, and the sealing one is the event that writes it.
-fn seal_shadow_results(
-    tx: &Transaction<'_>,
-    intent: &str,
-    arms: &ArmResults,
-) -> std::result::Result<(), DomainError> {
-    let (_, record) = chain::load(tx, intent)?;
-    if !record.state().is_terminal() {
-        return Ok(());
-    }
-    let payload_hash: Option<String> = tx
-        .query_row(
-            "SELECT payload_hash FROM execution_would_submits WHERE intent_id=?1",
-            [intent],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let payload_hash =
-        payload_hash.ok_or_else(|| chain::invalid("a priced order has no would-submit payload"))?;
-    chain::insert_shadow_results(tx, intent, arms, &payload_hash)
 }
 
 /// Execd's receipt of cancel attempt `attempt` of `intent`, in the
@@ -559,22 +532,7 @@ impl DurableExecution {
         now: Time,
         fault: CrashPoint,
     ) -> Result<()> {
-        self.event_with(id, intent, event, None, None, now, fault)
-    }
-
-    /// [`Self::event`] for an event of a venue's answer, carrying the three-arm
-    /// result the venue priced for the order, if any: it is written in the
-    /// transaction of the event that seals the order (`seal_shadow_results`).
-    fn event_sealing(
-        &mut self,
-        id: &str,
-        intent: &str,
-        event: OrderEvent,
-        seal: Option<&ArmResults>,
-        now: Time,
-        fault: CrashPoint,
-    ) -> Result<()> {
-        self.event_with(id, intent, event, None, seal, now, fault)
+        self.event_with(id, intent, event, None, now, fault)
     }
 
     /// [`Self::event`] carrying the permit the order went on — the
@@ -587,11 +545,10 @@ impl DurableExecution {
         intent: &str,
         event: OrderEvent,
         preflight: Option<crate::execution::PreflightRecord>,
-        seal: Option<&ArmResults>,
         now: Time,
         fault: CrashPoint,
     ) -> Result<()> {
-        self.event_full(id, intent, event, preflight, seal, None, now, fault)
+        self.event_full(id, intent, event, preflight, None, now, fault)
     }
 
     /// [`Self::event_with`], resolving the intent's broker send attempt
@@ -604,7 +561,6 @@ impl DurableExecution {
         intent: &str,
         event: OrderEvent,
         preflight: Option<crate::execution::PreflightRecord>,
-        seal: Option<&ArmResults>,
         settle: Option<&BrokerSettle>,
         now: Time,
         fault: CrashPoint,
@@ -614,7 +570,6 @@ impl DurableExecution {
             intent,
             event,
             preflight,
-            seal,
             settle,
             now.unix_ns,
             now,
@@ -632,7 +587,6 @@ impl DurableExecution {
         intent: &str,
         event: OrderEvent,
         preflight: Option<crate::execution::PreflightRecord>,
-        seal: Option<&ArmResults>,
         settle: Option<&BrokerSettle>,
         occurred_at_ns: i64,
         now: Time,
@@ -683,10 +637,7 @@ impl DurableExecution {
                 if let Some(settle) = settle {
                     settle.apply(tx, &update.intent_id, now.unix_ns)?;
                 }
-                match seal {
-                    Some(arms) => seal_shadow_results(tx, &update.intent_id, arms),
-                    None => Ok(()),
-                }
+                Ok(())
             },
         )
     }
@@ -696,20 +647,6 @@ impl DurableExecution {
         id: &str,
         intent: &str,
         event: OrderEvent,
-        now: Time,
-        fault: CrashPoint,
-    ) -> Result<()> {
-        self.intake_sealing(id, intent, event, None, now, fault)
-    }
-
-    /// [`Self::intake`] for an event of a venue's answer, with the three-arm
-    /// result the venue priced for the order ([`Self::event_sealing`]).
-    fn intake_sealing(
-        &mut self,
-        id: &str,
-        intent: &str,
-        event: OrderEvent,
-        seal: Option<&ArmResults>,
         now: Time,
         fault: CrashPoint,
     ) -> Result<()> {
@@ -754,7 +691,7 @@ impl DurableExecution {
             return Err(HostError::Contract("unknown order requires reconciliation"));
         }
         let named_fill = matches!(event, OrderEvent::Fill { .. });
-        self.event_sealing(id, intent, event, seal, now, fault)?;
+        self.event(id, intent, event, now, fault)?;
         if named_fill {
             self.attribute_sealed(intent, now)?;
         }
@@ -818,7 +755,6 @@ impl DurableExecution {
         prefix: &str,
         record: &stock_execution::OrderRecord,
         observed: &crate::execution::ObservedOrder,
-        seal: Option<&ArmResults>,
         now: Time,
     ) -> Result<bool> {
         if record.state().is_terminal()
@@ -861,11 +797,10 @@ impl DurableExecution {
                 // that would is not this step's to write.
                 return Ok(false);
             }
-            self.event_sealing(
+            self.event(
                 &format!("{prefix}:restate"),
                 id,
                 restate,
-                seal,
                 now,
                 CrashPoint::None,
             )?;
@@ -882,11 +817,10 @@ impl DurableExecution {
             let Ok(next) = stock_execution::reduce_order(&current, &event) else {
                 break;
             };
-            self.event_sealing(
+            self.event(
                 &format!("{prefix}:named:{}", fill.fill_id.as_str()),
                 id,
                 event,
-                seal,
                 now,
                 CrashPoint::None,
             )?;
@@ -987,7 +921,6 @@ impl DurableExecution {
                 id,
                 OrderEvent::PreflightPassed,
                 Some(permit.clone()),
-                None,
                 now,
                 CrashPoint::None,
             )?;
@@ -1034,7 +967,6 @@ impl DurableExecution {
                 order_id: chain::assigned_id(&request)?,
             },
             Some(permit),
-            None,
             now,
             CrashPoint::None,
         )?;
@@ -1062,16 +994,11 @@ impl DurableExecution {
                         CrashPoint::None,
                     );
                 }
-                // The `IMP-80` §13 triple is written with the event that seals
-                // the order, whichever answer that is; an adapter that prices
-                // no arms writes nothing.
-                let seal = adapter.shadow_results(id).cloned();
                 for (index, event) in events.into_iter().enumerate() {
-                    self.intake_sealing(
+                    self.intake(
                         &format!("{id}:response:{index}"),
                         id,
                         event,
-                        seal.as_ref(),
                         now,
                         fault,
                     )?;
@@ -1310,13 +1237,11 @@ impl DurableExecution {
                 CrashPoint::None,
             ),
             Ok(events) => {
-                let seal = adapter.shadow_results(id).cloned();
                 for (index, event) in events.into_iter().enumerate() {
-                    self.intake_sealing(
+                    self.intake(
                         &format!("{id}:cancel-response:{attempt}:{index}"),
                         id,
                         event,
-                        seal.as_ref(),
                         now,
                         fault,
                     )?;
@@ -1369,13 +1294,11 @@ impl DurableExecution {
                 CrashPoint::None,
             ),
             Ok(events) => {
-                let seal = adapter.shadow_results(id).cloned();
                 for (index, event) in events.into_iter().enumerate() {
-                    self.intake_sealing(
+                    self.intake(
                         &format!("{id}:progress:{revision}:{index}"),
                         id,
                         event,
-                        seal.as_ref(),
                         now,
                         fault,
                     )?;
@@ -1572,17 +1495,6 @@ impl DurableExecution {
             }
         }
         Ok(queue.into_iter().collect())
-    }
-
-    /// Every durable `IMP-80` §13 three-arm result this file holds — one per
-    /// sealed order, written by the event that sealed it.
-    ///
-    /// `execution_shadow_results` is the authority for the two non-headline arms —
-    /// `OrderEvent` carries no arm, so the ledger holds the REALISTIC fills and
-    /// nothing else — and this is how a restarted execd hands the triples back to
-    /// an adapter's projection (`ShadowExecutionAdapter::restore`).
-    pub fn shadow_results(&self) -> Result<Vec<ArmResults>> {
-        Ok(self.writer.read(chain::shadow_results)?)
     }
 
     pub fn recover_chain(&mut self, now: Time) -> Result<()> {
@@ -1862,8 +1774,7 @@ impl DurableExecution {
                 && observed.cancelled == record.cancelled();
             let mut record = record;
             if !settled {
-                let seal = venue.and_then(|venue| venue.shadow_results(id)).cloned();
-                if self.name_observed_fills(id, &prefix, &record, observed, seal.as_ref(), now)? {
+                if self.name_observed_fills(id, &prefix, &record, observed, now)? {
                     record = self.writer.read(|conn| chain::load(conn, id))?.1;
                     settled = record.unattributed_filled().raw() == 0
                         && record.pending_attribution().is_empty()
@@ -1874,8 +1785,6 @@ impl DurableExecution {
                 }
             }
             if !settled {
-                let seal = venue.and_then(|venue| venue.shadow_results(id)).cloned();
-                let seal = seal.as_ref();
                 if !record.state().is_terminal() && record.state() != OrderState::UnknownRecovery {
                     self.event(
                         &format!("{prefix}:query"),
@@ -1895,16 +1804,15 @@ impl DurableExecution {
                     observed_cancelled: Some(observed.cancelled),
                     counted_fill_ids: Some(fill_ids.iter().cloned().collect()),
                 };
-                self.event_sealing(
+                self.event(
                     &format!("{prefix}:resolve"),
                     id,
                     resolved.clone(),
-                    seal,
                     now,
                     CrashPoint::None,
                 )?;
                 for fill in &observed.fills {
-                    self.event_sealing(
+                    self.event(
                         &format!("{prefix}:fill:{}", fill.fill_id.as_str()),
                         id,
                         OrderEvent::Fill {
@@ -1913,7 +1821,6 @@ impl DurableExecution {
                             price: fill.price,
                             fee: fill.fee,
                         },
-                        seal,
                         now,
                         CrashPoint::None,
                     )?;
@@ -1931,11 +1838,10 @@ impl DurableExecution {
                             CrashPoint::None,
                         )?;
                     }
-                    self.event_sealing(
+                    self.event(
                         &format!("{prefix}:attribute"),
                         id,
                         resolved,
-                        seal,
                         now,
                         CrashPoint::None,
                     )?;
@@ -2325,7 +2231,6 @@ impl DurableExecution {
                     cancelled_qty: record.remaining(),
                 },
                 None,
-                None,
                 settle.as_ref(),
                 now,
                 CrashPoint::None,
@@ -2394,7 +2299,6 @@ impl DurableExecution {
                     reason: chain::json(&deny)?,
                 },
                 None,
-                None,
                 settle.as_ref(),
                 now,
                 fault,
@@ -2414,7 +2318,6 @@ impl DurableExecution {
                         reason: chain::json(&deny)?,
                     },
                     None,
-                    None,
                     settle.as_ref(),
                     now,
                     fault,
@@ -2433,7 +2336,6 @@ impl DurableExecution {
                 id,
                 OrderEvent::PreflightPassed,
                 Some(permit.clone()),
-                None,
                 now,
                 CrashPoint::None,
             )?;
@@ -2456,7 +2358,6 @@ impl DurableExecution {
                     OrderEvent::PreflightDenied {
                         reason: chain::json(&deny)?,
                     },
-                    None,
                     None,
                     settle.as_ref(),
                     now,
@@ -2498,7 +2399,6 @@ impl DurableExecution {
                 &format!("{id}:not-sent:{code}"),
                 id,
                 OrderEvent::Rejected { reason: rejection },
-                None,
                 None,
                 settle.as_ref(),
                 now,
@@ -2594,7 +2494,6 @@ impl DurableExecution {
                 event,
                 preflight,
                 None,
-                None,
                 occurred_at_ns,
                 now,
                 CrashPoint::None,
@@ -2633,7 +2532,6 @@ impl DurableExecution {
                         order_id: broker_order_id,
                     },
                     permit,
-                    None,
                     Some(&settle),
                     now,
                     CrashPoint::None,
@@ -2662,7 +2560,6 @@ impl DurableExecution {
                     id,
                     OrderEvent::Rejected { reason },
                     None,
-                    None,
                     Some(&settle),
                     now,
                     CrashPoint::None,
@@ -2682,7 +2579,6 @@ impl DurableExecution {
                     &format!("{id}:broker-rejected"),
                     id,
                     OrderEvent::Rejected { reason: rejection },
-                    None,
                     None,
                     Some(&settle),
                     now,
@@ -2710,7 +2606,6 @@ impl DurableExecution {
                             "AMBIGUOUS_SUBMIT at {stage}: the broker may hold the order"
                         ),
                     },
-                    None,
                     None,
                     Some(&settle),
                     now,
@@ -2743,7 +2638,6 @@ impl DurableExecution {
                                  order, and it is never sent again"
                             .into(),
                     },
-                    None,
                     None,
                     Some(&settle),
                     now,
@@ -3044,11 +2938,10 @@ impl DurableExecution {
             ),
             BrokerCancelOutcome::Answered(events) => {
                 for (index, event) in events.into_iter().enumerate() {
-                    self.intake_sealing(
+                    self.intake(
                         &format!("{id}:cancel-response:{attempt}:{index}"),
                         id,
                         event,
-                        None,
                         now,
                         fault,
                     )?;
@@ -3181,7 +3074,6 @@ impl DurableExecution {
             id,
             event,
             None,
-            None,
             Some(&settle),
             now,
             CrashPoint::None,
@@ -3240,7 +3132,6 @@ impl DurableExecution {
             &format!("{id}:broker-row-resolve:{revision}"),
             id,
             event,
-            None,
             None,
             Some(&settle),
             now,

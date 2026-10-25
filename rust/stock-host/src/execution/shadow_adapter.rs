@@ -68,18 +68,15 @@
 //!
 //! # Where the three arms live
 //!
-//! `execution_shadow_results` (execd, schema generation 5) is the authority for
-//! the `IMP-80` §13 triple. The triple is priced once, when the venue's answer
+//! This process alone holds the `IMP-80` §13 triple: execution generation 10 keeps no
+//! three-arm row (FIX-1025 B7, 정민님 2026-10-25 "사후에 필요 없는 것들 굳이 저장해둘 필요
+//! 없잖아"), so a restart starts without it. The triple is priced once, when the venue's answer
 //! seals the order (`FILLED` or `CANCELLED`), on the order's whole life on the
 //! tape — from the last touch before its submission to the instant it ended:
 //! its last fill, its deadline, or the cancel the venue acted on — so the
-//! REALISTIC row restates exactly the fills the ledger holds. Execd writes the
-//! three rows in the transaction of the event that seals the order.
-//! [`ShadowExecutionAdapter::arms`] is this process's projection of them, and
-//! [`ShadowExecutionAdapter::restore`] is how a restarted process gets them
-//! back from `HostService::shadow_results`. `OrderEvent` still carries no arm,
-//! so the headline arm's fills are what the order FSM and the position ledger
-//! see; the other two arms are read from the table alone.
+//! REALISTIC arm restates exactly the fills the ledger holds.
+//! [`ShadowExecutionAdapter::arms`] is where it is read. `OrderEvent` carries no arm, so
+//! the headline arm's fills are what the order FSM and the position ledger see.
 //!
 //! # What is still a gap
 //!
@@ -669,11 +666,11 @@ impl ShadowVenue {
 /// three-arm result, and `STRATEGY.md` §11 separates decision quality from
 /// execution quality by reading them together.
 ///
-/// The two extra axes are what make the triple durable evidence rather than a
-/// number: the instant the fill models were handed, and a digest of the whole
-/// tape they priced against. Both are written to `execution_shadow_results` with
-/// the three results and come back with them, so this value is exactly what a
-/// restarted process can restore (`ShadowExecutionAdapter::restore`).
+/// The two extra axes are what make the triple evidence rather than a number: the
+/// instant the fill models were handed, and a digest of the whole tape they priced
+/// against. The triple is this process's projection only — execution generation 10
+/// keeps no three-arm row (FIX-1025 B7, 정민님 2026-10-25), so a restart starts
+/// without it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArmResults {
     ideal: ShadowTradeResult,
@@ -684,67 +681,6 @@ pub struct ArmResults {
 }
 
 impl ArmResults {
-    /// Rebuilds a triple from its three durable rows.
-    ///
-    /// `arms` is in [`Arm::ALL`] order and every entry must carry the arm of its
-    /// slot and the same `intent_id`: three rows that disagree on the intent are
-    /// three different orders, not one triple, and a row filed under the wrong
-    /// arm would make the headline the wrong simulation.
-    ///
-    /// # Errors
-    ///
-    /// [`DomainError::InvalidField`] when an arm is out of slot, the three
-    /// results name different intents, the instant is negative or the tape
-    /// digest is not a 64-character hash.
-    pub(crate) fn restore(
-        arms: [ShadowTradeResult; 3],
-        simulated_at_ns: i64,
-        market_path_hash: String,
-    ) -> Result<ArmResults, DomainError> {
-        for (slot, result) in Arm::ALL.iter().zip(arms.iter()) {
-            if result.arm() != *slot {
-                return Err(refuse(
-                    "shadow_results.arm",
-                    format!(
-                        "a {} row is filed under {}",
-                        result.arm().code(),
-                        slot.code()
-                    ),
-                ));
-            }
-            if result.intent_id() != arms[0].intent_id() {
-                return Err(refuse(
-                    "shadow_results.intent_id",
-                    format!(
-                        "{} and {} are different orders",
-                        arms[0].intent_id(),
-                        result.intent_id()
-                    ),
-                ));
-            }
-        }
-        if simulated_at_ns < 0 {
-            return Err(refuse(
-                "shadow_results.simulated_at_ns",
-                format!("must be >= 0, got {simulated_at_ns}"),
-            ));
-        }
-        if market_path_hash.len() != 64 {
-            return Err(refuse(
-                "shadow_results.market_path_hash",
-                format!("must be a 64-character digest, got {market_path_hash:?}"),
-            ));
-        }
-        let [ideal, realistic, stressed] = arms;
-        Ok(ArmResults {
-            ideal,
-            realistic,
-            stressed,
-            simulated_at_ns,
-            market_path_hash,
-        })
-    }
-
     /// The order all three arms price.
     pub fn intent_id(&self) -> &str {
         self.realistic.intent_id()
@@ -1063,50 +999,10 @@ impl ShadowExecutionAdapter {
 
     /// The three arms of one order, as this process projects them.
     ///
-    /// [`None`] until the venue's answer sealed the order, and after a restart
-    /// until [`ShadowExecutionAdapter::restore`] has seated the durable rows
-    /// back: `execution_shadow_results` is the authority, not this map.
+    /// [`None`] until the venue's answer sealed the order in this process (nothing
+    /// is kept across a restart — [`ArmResults`]).
     pub fn arms(&self, intent_id: &str) -> Option<&ArmResults> {
         self.arms.get(intent_id)
-    }
-
-    /// Seats one durable triple back into this adapter's projection.
-    ///
-    /// The instant travels with it: [`ArmResults::simulated_at_ns`] *is* the
-    /// order's submission instant, and it must agree with the one the venue
-    /// holds for the order.
-    ///
-    /// # Errors
-    ///
-    /// [`DomainError::InvalidField`] when this process already holds a different
-    /// triple, or a different submission instant, for that intent — two answers
-    /// for one simulation is the contradiction the durable table exists to
-    /// prevent, and it is not resolved by overwriting one of them.
-    pub fn restore(&mut self, arms: ArmResults) -> Result<(), DomainError> {
-        let intent_id = arms.intent_id().to_string();
-        if let Some(held) = self.arms.get(&intent_id)
-            && held != &arms
-        {
-            return Err(refuse(
-                "shadow_results.restore",
-                format!("{intent_id} already holds a different three-arm result"),
-            ));
-        }
-        if let Some(held) = self.submissions.get(&intent_id)
-            && *held != arms.simulated_at_ns()
-        {
-            return Err(refuse(
-                "shadow_results.simulated_at_ns",
-                format!(
-                    "{intent_id} was submitted at {held}, not {}",
-                    arms.simulated_at_ns()
-                ),
-            ));
-        }
-        self.submissions
-            .insert(intent_id.clone(), arms.simulated_at_ns());
-        self.arms.insert(intent_id, arms);
-        Ok(())
     }
 
     /// The instant the order was submitted to this venue, once it was.
@@ -1771,11 +1667,9 @@ pub(crate) const fn broker_view(
 
 /// `sha256` over every field of every point on `path`.
 ///
-/// The input-determinism witness `execution_shadow_results.market_path_hash`
-/// carries: the three arms are a pure function of this tape, the intent and the
-/// venue, so two runs that stored different results were given different tapes,
-/// and a stored result whose hash no longer reproduces was priced on evidence
-/// that has since changed.
+/// The input-determinism witness [`ArmResults::market_path_hash`] carries: the three
+/// arms are a pure function of this tape, the intent and the venue, so two runs that
+/// priced different results were given different tapes.
 ///
 /// Written out field by field because [`MarketPath`] has no serde shape — its
 /// constructor is the only way in, on purpose — and a `Debug` rendering is not a
@@ -2843,9 +2737,5 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
             Ok(events)
         };
         answer().map_err(|error| error.to_string())
-    }
-
-    fn shadow_results(&self, intent_id: &str) -> Option<&ArmResults> {
-        self.arms(intent_id)
     }
 }

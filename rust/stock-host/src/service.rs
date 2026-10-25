@@ -2558,15 +2558,6 @@ impl HostService {
         Ok(())
     }
 
-    /// Durable `IMP-80` §13 three-arm Shadow results, in intent order.
-    ///
-    /// Read-only, and the seam a restarted process uses to seat them back into an
-    /// adapter (`ShadowExecutionAdapter::restore`): the table is the authority for
-    /// the IDEAL and STRESSED arms, which no `OrderEvent` can carry.
-    pub fn shadow_results(&self) -> Result<Vec<crate::execution::ArmResults>> {
-        self.durable.shadow_results()
-    }
-
     pub fn intake_execution(
         &mut self,
         event_id: &str,
