@@ -1480,13 +1480,12 @@ fn a_post_of_another_shape_is_null_with_the_reason() {
     assert_eq!(reading["confirmation"], "POSITIVE_CONFIRMED");
 }
 
-/// Real-data review (S1): the cumulative board flows are named `*_krw` by
-/// their producer, but the KIS investor-flow source it documents writes
-/// net-bought share counts. A board says which unit it knows — `SHARES` for
-/// that source (the contract string pinned against the Python producer),
-/// `null` and why for any other.
+/// FIX-1025 (정민님 2026-10-25 "수급 … 단위도 제대로 하자"): the board flows' z-scores and the
+/// producer's `foreign_cum{5,20}_krw` are KIS net-bought **quantities** (thousand shares); the
+/// board row carries them as `*_kshares` with `qty_unit` and says what its z-scores are. The won
+/// sums are the KR market totals' (`refdata`, next test), never these.
 #[test]
-fn board_flows_name_the_unit_of_their_cumulative_flows() {
+fn board_flows_carry_quantity_z_scores_and_thousand_share_sums() {
     assert_eq!(
         briefing::KIS_INVESTOR_FLOW_CONTRACT,
         python()["investor_flow_contract"],
@@ -1500,29 +1499,28 @@ fn board_flows_name_the_unit_of_their_cumulative_flows() {
         briefing::KIS_INVESTOR_FLOW_CONTRACT
     );
     for board in flows["boards"].as_array().unwrap() {
-        assert_eq!(board["unit"], "SHARES", "{board}");
-        assert_eq!(
-            board["unit_basis"],
-            "PRODUCER_DOC kis_market_investor_flow.py"
+        assert_eq!(board["qty_unit"], "THOUSAND_SHARES", "{board}");
+        assert_eq!(board["qty_unit_verified"], true);
+        assert!(
+            board["z_basis"]
+                .as_str()
+                .unwrap()
+                .contains("순매수 수량(천주) 20거래일 z-점수")
         );
         assert!(board.get("blank_reason").is_none());
-        // The scale (one share or one thousand) rests on the producer's note alone.
-        assert_eq!(board["unit_verified"], false);
-        assert_eq!(
-            board["unit_verified_reason"],
-            "생산자 문서상 주식수 — KIS 원 명세(FHPTJ04040000) 미대조, 1주 또는 1천주"
-        );
+        // The producer's misleading name does not reach the surface.
+        assert!(board.get("foreign_cum5_krw").is_none(), "{board}");
     }
-    // Names and values stay the producer's.
-    assert_eq!(flows["boards"][0]["foreign_cum5_krw"], 61529.0);
+    assert_eq!(flows["boards"][0]["foreign_cum5_kshares"], 61529.0);
+    assert_eq!(flows["boards"][0]["foreign_cum20_kshares"], 153239.0);
     for (contract, why) in [
         (
             json!("kis_investor_trend.v1"),
-            "필드명은 krw 이나 단위 확인 안 됨 — 수급 원천 kis_investor_trend.v1 의 단위 문서 없음",
+            "수량 단위 확인 안 됨 — 수급 원천 kis_investor_trend.v1 의 단위 문서 없음",
         ),
         (
             Value::Null,
-            "필드명은 krw 이나 단위 확인 안 됨 — 수급 원천(source_contract) 표기 없음",
+            "수량 단위 확인 안 됨 — 수급 원천(source_contract) 표기 없음",
         ),
     ] {
         repo.edit_snapshot(|document| {
@@ -1533,13 +1531,122 @@ fn board_flows_name_the_unit_of_their_cumulative_flows() {
             .as_array()
             .unwrap()
         {
-            assert_eq!(board["unit"], Value::Null, "{contract}");
-            assert_eq!(board["unit_basis"], Value::Null);
+            assert_eq!(board["qty_unit"], Value::Null, "{contract}");
+            assert_eq!(board["qty_unit_verified"], false);
+            assert_eq!(board["z_basis"], Value::Null);
             assert_eq!(board["blank_reason"], why);
-            assert_eq!(board["unit_verified"], false);
-            assert_eq!(board["unit_verified_reason"], why);
+            assert_eq!(board["qty_unit_blank_reason"]["text"], why);
         }
     }
+}
+
+/// FIX-1025: each board row's won sums come from the KR market totals the producer wrote
+/// (`market_investor_flow.v1`, KIS `FHPTJ04040000` amounts in million won): 5- and 20-session
+/// foreign and institution sums × 1,000,000 with `unit: "KRW"` verified, `amount_session` = the
+/// last settled row. A file written before the units were verified (placeholder words, unverified)
+/// reads the same — the TR decides the unit; a producer claiming another verified unit, a short
+/// history or a missing file leaves the sums `null` with why.
+#[test]
+fn board_flows_sum_the_market_totals_in_won() {
+    use stock_host::surface_http::refdata::{self, RefFiles};
+    let repo = LegacyRepo::full("s1-flow-amounts");
+    let built = build(&imported_at(&repo, now_a()), now_a());
+    let fixture: Value = serde_json::from_slice(
+        &std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/refdata/sources/KR_market.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    // The producer and the surface state one unit sentence.
+    assert_eq!(fixture["unit_note"], refdata::MARKET_FLOW_UNIT_BASIS);
+    let target = repo.root().join(refdata::KR_MARKET_FLOW_REL);
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let materialize = |doc: &Value| {
+        std::fs::write(&target, serde_json::to_vec(doc).unwrap()).unwrap();
+        let mut files = RefFiles::new(repo.root());
+        files.poll();
+        let mut flow = built.sector_flow.clone();
+        files.augment_sector_flow(&mut flow);
+        flow
+    };
+    let mut legacy = fixture.clone();
+    legacy["qty_unit"] = json!("SHARES");
+    legacy["qty_unit_verified"] = json!(false);
+    legacy["value_unit"] = json!("KIS_TR_PBMN");
+    legacy["value_unit_verified"] = json!(false);
+    for doc in [&fixture, &legacy] {
+        let flow = materialize(doc);
+        let market = &flow.data["investor_market"];
+        assert_eq!(market["value_unit"], "KRW_MILLION");
+        assert_eq!(market["value_unit_verified"], true);
+        assert_eq!(market["qty_unit"], "THOUSAND_SHARES");
+        assert_eq!(market["qty_unit_verified"], true);
+        assert_eq!(market["unit_note"], refdata::MARKET_FLOW_UNIT_BASIS);
+        for board in flow.data["flows"]["boards"].as_array().unwrap() {
+            assert_eq!(board["unit"], "KRW", "{board}");
+            assert_eq!(board["unit_verified"], true);
+            assert_eq!(board["unit_basis"], refdata::MARKET_FLOW_UNIT_BASIS);
+            assert_eq!(board["amount_session"], "2026-09-02");
+            // Fixture rows (million won): foreign 5 = 192,500 · 20 = 213,500, institution −21,000.
+            assert_eq!(board["foreign_cum5_krw"], 192_500.0e6);
+            assert_eq!(board["foreign_cum20_krw"], 213_500.0e6);
+            assert_eq!(board["institution_cum5_krw"], -21_000.0e6);
+            assert_eq!(board["institution_cum20_krw"], -21_000.0e6);
+        }
+    }
+
+    let mut wrong = fixture.clone();
+    wrong["value_unit"] = json!("KRW");
+    let flow = materialize(&wrong);
+    assert_eq!(flow.data["investor_market"]["value_unit"], Value::Null);
+    assert!(
+        flow.data["investor_market"]["value_unit_blank_reason"]["text"]
+            .as_str()
+            .unwrap()
+            .contains(
+                "생산자가 검증했다는 단위 KRW 이(가) FHPTJ04040000 대조 단위 KRW_MILLION 와 다름"
+            )
+    );
+    let board = &flow.data["flows"]["boards"][0];
+    assert_eq!(board["foreign_cum5_krw"], Value::Null);
+    assert_eq!(board["unit_verified"], false);
+    assert!(
+        board["foreign_cum5_krw_blank_reason"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("금액 단위를 정하지 못해 합을 싣지 않음")
+    );
+
+    let mut short = fixture.clone();
+    for b in short["boards"].as_array_mut().unwrap() {
+        let rows = b["rows"].as_array_mut().unwrap();
+        rows.drain(..rows.len() - 7);
+    }
+    let flow = materialize(&short);
+    let board = &flow.data["flows"]["boards"][0];
+    assert_eq!(board["foreign_cum5_krw"], 192_500.0e6);
+    assert_eq!(board["foreign_cum20_krw"], Value::Null);
+    assert_eq!(board["foreign_cum20_krw_blank_reason"]["code"], "NOT_READY");
+    assert_eq!(board["foreign_cum20_krw_blank_reason"]["have"], 7);
+    assert_eq!(board["foreign_cum20_krw_blank_reason"]["need"], 20);
+
+    std::fs::remove_file(&target).unwrap();
+    let mut files = RefFiles::new(repo.root());
+    files.poll();
+    let mut flow = built.sector_flow.clone();
+    files.augment_sector_flow(&mut flow);
+    let board = &flow.data["flows"]["boards"][0];
+    assert_eq!(board["foreign_cum5_krw"], Value::Null);
+    assert_eq!(board["amount_session"], Value::Null);
+    assert!(
+        board["foreign_cum5_krw_blank_reason"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("시장 투자자 순매수 금액 없음 — ")
+    );
+    reasoned("sector_flow without the market totals", &flow.data);
 }
 
 /// The briefing's data-state line carries the US break verification counts the system

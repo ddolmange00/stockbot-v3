@@ -755,63 +755,84 @@ fn reaction_reading(raw: Option<&Value>) -> Value {
 
 /// The investor-flow source `market_context_builder` names in
 /// `data_sources.investor_flow` (export `market_flows.source_contract`) when
-/// the board flows come from KIS `FHPTJ04040000`. Its producer documents the
-/// cumulative flows it writes as `foreign_cum{5,20}_krw` as net-bought
-/// **share counts**, not won (`kis_market_investor_flow.py` module notes:
-/// "단위 = 순매수 수량(주식수)" … "라벨과 단위 불일치").
+/// the board flows come from KIS `FHPTJ04040000`. Its z-scores and the
+/// cumulative flows it writes as `foreign_cum{5,20}_krw` are built from the
+/// TR's net-bought **quantities** (`frgn_ntby_qty`, thousand shares —
+/// `refdata::MARKET_FLOW_QTY_UNIT`), not won, whatever the producer's names say.
 pub const KIS_INVESTOR_FLOW_CONTRACT: &str = "kis_market_investor(FHPTJ04040000)";
 
-/// Why a board's `SHARES` unit is not verified: the scale (one share or one
-/// thousand) comes from the producer's note alone — the KIS specification of
-/// the TR was not checked, and a market-wide five-day sum of −61,529 is small
-/// for single shares (plan/UI.md §15).
-const SHARES_UNVERIFIED: &str =
-    "생산자 문서상 주식수 — KIS 원 명세(FHPTJ04040000) 미대조, 1주 또는 1천주";
+/// What the two board z-scores are, in words (the producer: `market_regime.compute_kr_flow_state`,
+/// window 20 inclusive of the day, sample deviation, foreign |z| >= 1 sets the board state).
+const Z_BASIS: &str = "외국인·기관 순매수 수량(천주) 20거래일 z-점수 — (그날 값 − 그날 포함 20거래일 평균) ÷ 20거래일 표본 표준편차. \
+    외국인 z +1 이상 = 매집 · −1 이하 = 분산 국면(보드 상태) · 금액이 아닌 수량 기준";
 
-/// `flows.boards[]` with the unit of their `foreign_cum5_krw` /
-/// `foreign_cum20_krw` (the names are the producer's): `unit: "SHARES"`,
-/// `unit_basis: "PRODUCER_DOC kis_market_investor_flow.py"` when the source
-/// contract is [`KIS_INVESTOR_FLOW_CONTRACT`]; otherwise `unit: null` and why.
-/// No unit is verified yet: `unit_verified: false` and
-/// `unit_verified_reason` on every board.
+/// `flows.boards[]` (the z-score side): the producer's `foreign_cum{5,20}_krw` — thousand-share
+/// sums for [`KIS_INVESTOR_FLOW_CONTRACT`] — go out as `foreign_cum{5,20}_kshares` with
+/// `qty_unit: "THOUSAND_SHARES"` (verified against the per-stock totals,
+/// `refdata::MARKET_FLOW_UNIT_BASIS`) and the z-scores' `z_basis`; for another source contract
+/// the unit and basis are `null` and why. The won amounts (`foreign_cum{5,20}_krw` …) are the
+/// KR market totals' (`refdata::RefFiles::augment_sector_flow`), never these.
 fn board_rows(rows: Value, contract: Option<&str>) -> Value {
-    let (unit, basis, unknown) = match contract {
-        Some(KIS_INVESTOR_FLOW_CONTRACT) => (
-            json!("SHARES"),
-            json!("PRODUCER_DOC kis_market_investor_flow.py"),
-            None,
-        ),
-        Some(other) => (
-            Value::Null,
-            Value::Null,
-            Some(format!(
-                "필드명은 krw 이나 단위 확인 안 됨 — 수급 원천 {other} 의 단위 문서 없음"
-            )),
-        ),
-        None => (
-            Value::Null,
-            Value::Null,
-            Some(
-                "필드명은 krw 이나 단위 확인 안 됨 — 수급 원천(source_contract) 표기 없음"
-                    .to_string(),
-            ),
-        ),
+    let unknown = match contract {
+        Some(KIS_INVESTOR_FLOW_CONTRACT) => None,
+        Some(other) => Some(format!(
+            "수량 단위 확인 안 됨 — 수급 원천 {other} 의 단위 문서 없음"
+        )),
+        None => Some("수량 단위 확인 안 됨 — 수급 원천(source_contract) 표기 없음".to_string()),
     };
-    let verified_reason = unknown
-        .clone()
-        .unwrap_or_else(|| SHARES_UNVERIFIED.to_string());
     let mut rows = rows;
     if let Value::Array(items) = &mut rows {
         for row in items.iter_mut().filter_map(Value::as_object_mut) {
-            row.insert("unit".to_string(), unit.clone());
-            row.insert("unit_basis".to_string(), basis.clone());
-            row.insert("unit_verified".to_string(), Value::Bool(false));
-            row.insert(
-                "unit_verified_reason".to_string(),
-                Value::String(verified_reason.clone()),
-            );
-            if let Some(reason) = &unknown {
-                append_reason(row, reason);
+            for window in ["5", "20"] {
+                let value = row
+                    .remove(&format!("foreign_cum{window}_krw"))
+                    .unwrap_or(Value::Null);
+                row.insert(format!("foreign_cum{window}_kshares"), value);
+            }
+            match &unknown {
+                None => {
+                    row.insert(
+                        "qty_unit".to_string(),
+                        json!(super::refdata::MARKET_FLOW_QTY_UNIT),
+                    );
+                    row.insert("qty_unit_verified".to_string(), Value::Bool(true));
+                    row.insert("z_basis".to_string(), json!(Z_BASIS));
+                }
+                Some(reason) => {
+                    row.insert("qty_unit".to_string(), Value::Null);
+                    row.insert("qty_unit_verified".to_string(), Value::Bool(false));
+                    row.insert("z_basis".to_string(), Value::Null);
+                    for key in ["qty_unit", "z_basis"] {
+                        row.insert(
+                            format!("{key}_blank_reason"),
+                            blank::unjudgeable(
+                                reason.clone(),
+                                "표면 export market_flows.source_contract",
+                                "단위 문서 없음",
+                            ),
+                        );
+                    }
+                    append_reason(row, reason);
+                }
+            }
+            // A z-score or sum the producer could not compute (short history, no dispersion).
+            for key in [
+                "foreign_net_z20",
+                "inst_net_z20",
+                "foreign_cum5_kshares",
+                "foreign_cum20_kshares",
+            ] {
+                if row.get(key).is_none_or(Value::is_null) {
+                    row.insert(key.to_string(), Value::Null);
+                    row.insert(
+                        format!("{key}_blank_reason"),
+                        blank::unjudgeable(
+                            "시장 맥락 보드 수급에 이 값 없음 — 20거래일 이력 부족 또는 변동 0 이라 계산 불가",
+                            "시장 맥락 flow_metrics(market_context_fallback.json)",
+                            "값 없음",
+                        ),
+                    );
+                }
             }
         }
     }
@@ -1145,8 +1166,9 @@ fn sector_flow_freshness(section: Option<&Section>, state: &Value) -> Value {
     })
 }
 
-/// `ui.sector_flow.v1` — US sectors (live and daily, kept apart), board flows (each board with the
-/// `unit` of its cumulative flows — `board_rows`) and sector flows. The retired scan's KR sector
+/// `ui.sector_flow.v1` — US sectors (live and daily, kept apart), board flows (each board's
+/// quantity z-scores and thousand-share sums — `board_rows`; the materializer adds its won
+/// amounts, `refdata::RefFiles::augment_sector_flow`) and sector flows. The retired scan's KR sector
 /// RS (`kr_rs`) and price/flow analysis (`analysis`) went with their sections (FIX-1021 B6).
 pub fn sector_flow(view: &View<'_>) -> ModelOutput {
     let now = view.ctx.now_us;
