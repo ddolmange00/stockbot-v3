@@ -598,7 +598,8 @@
 //! |---|---|---|
 //! | a ⑥.5 add | [`ADD_CLOSE_LEAD_NS`] before the regular session ends; the VI state not clear ("Pyramiding") | `ADD_WINDOW_CLOSED`, `ADD_VI_HALT` |
 //! | the lot's own entry (a single entry, a starter, a setup ladder's first tranche), the main entry | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — resting into the KR closing call auction it would fill at the call's single price, an entry in the call (review C2) — the pre-open order window keeps it for the opening auction (FIX-1021 A3); a VI call no longer withdraws it (FIX-1021: its limit caps the single price; `ENTRY_VI_HALT` stays for old records); the unfilled end returns the candidate to `WATCH` | `ENTRY_WINDOW_CLOSED` |
-//! | a trigger entry — the lot's own entry whose limit chases above `E`, a starter's main entry | [`ENTRY_UNFILLED_CANCEL_NS`] after it was sent, what is still unfilled (STR-32 WP8: a marketable limit that did not fill at its trigger is not left to fill on a later dip the trigger never confirmed; a partial fill keeps its shares, the lot is what filled) | `ENTRY_UNFILLED_CANCELLED` |
+//! | the lot's own resting entry | before the regular open (the five minutes up to it: KR 08:55, the US 09:25 ET) a fresh open estimate — the KRX opening call's expected price, the US pre-market's last traded minute — at or under the lot's `X` (FIX-1025 D6, §2 D9 갭다운 보호): the opening auction would fill it into a broken setup; the unfilled end returns the candidate to `WATCH`. No estimate, or a stale one, withdraws nothing: recorded once a session (`LADDER_OPEN_ESTIMATE_MISSING`) | `LADDER_ENTRY_OPEN_GAP_BELOW_X` |
+//! | a chase entry — the lot's own entry whose limit lies above `E`, a starter's main entry | on a print over its own limit (FIX-1025 D7, §2 D10; ladder w3r): the break ran past the price it may pay, so the remainder is not left to fill on a later dip; a partial fill keeps its shares. The 10 s unfilled cancel (`ENTRY_UNFILLED_CANCELLED`, w3c) is gone — the order otherwise rests its session — and is read in old records only | `LADDER_ENTRY_CHASE_EXCEEDED` |
 //! | a ladder leg | never by the clock (FIX-1025 H3, 정민님 O3 10-25 "다리는 시나리오가 살아 있는 동안"): it rests through the close — a V2 plan's legs lie in `[X, E)`, so the closing call's single price fills none under `X` — its `DAY` order ends with the session and an X-model leg is re-armed the next session (ladder l7), laid again within one entry ATR of the price (l11, C4); a starter lot's leg ends at its expiry. It leaves on the scenario's end, the lot's, or the stop rising to it (l8c). `LEG_WINDOW_CLOSED` (w4, until 10-25) is read in old records only | — |
 //! | a ladder leg, the main entry, a ⑥.5 add | a 감자·유증 filing since the lot's entry ([`InstrumentGates::warn_freeze`], `STRATEGY.md` §4-1 약화 · §7-1c "불타기 동결"; the runner's add block holds every new send meanwhile, and no leg is re-armed) | `DISCLOSURE_WARN_FREEZE` |
 //!
@@ -778,13 +779,6 @@ pub const LEG_ARMING_BAND_BP: i64 = 100;
 /// carries no time-in-force), so the buy is a `DAY` limit withdrawn in time
 /// rather than an immediate-or-cancel.
 pub const ADD_CLOSE_LEAD_NS: i64 = 60 * 1_000_000_000;
-
-/// STR-32 WP8 (lead 46 2026-10-13): a trigger entry's unfilled remainder is
-/// cancelled this long after the entry was sent (`ENTRY_UNFILLED_CANCELLED`).
-/// `[U]` v0 — the existing cancel path stands in for an immediate-or-cancel
-/// limit until KIS's IOC limit code is confirmed by documents and a first
-/// paper order.
-pub const ENTRY_UNFILLED_CANCEL_NS: i64 = 10 * 1_000_000_000;
 
 /// The detail of a buy held in the regular session's last
 /// [`ADD_CLOSE_LEAD_NS`] or after it (`SESSION_CLOSED`, [`add_gate`]).
@@ -1514,11 +1508,10 @@ pub enum CancelReason {
     /// leg ends as at its expiry.
     #[serde(rename = "LEG_WINDOW_CLOSED")]
     LegWindowClosed,
-    /// STR-32 WP8: a trigger entry — the lot's own entry whose limit chases
-    /// above `E`, a starter's main entry — still unfilled
-    /// [`ENTRY_UNFILLED_CANCEL_NS`] after it was sent: the remainder is
-    /// cancelled; a partial fill keeps its shares (the lot is what filled),
-    /// nothing filled returns the candidate to `WATCH`. Never a sell.
+    /// STR-32 WP8, retired with its clock row w3c (FIX-1025 D7, §2 D10): a trigger entry
+    /// still unfilled 10 s after it was sent was cancelled. No ladder row asks it any more —
+    /// a chase entry is cancelled when a print runs past its limit
+    /// ([`CancelReason::EntryChaseExceeded`]); the records that carry it still read.
     #[serde(rename = "ENTRY_UNFILLED_CANCELLED")]
     EntryUnfilledCancelled,
     /// FIX-1021 A3: the lot's resting entry, nothing bought yet, is withdrawn when a print
@@ -3656,6 +3649,11 @@ pub struct ManageMemory {
     /// restart: the next print states it again, the reducer's last mark standing in meanwhile.
     #[serde(skip)]
     last_print: Option<Price>,
+    /// FIX-1025 D6: the market-local session date the gap-down check last recorded that it had no
+    /// fresh open estimate (`LADDER_OPEN_ESTIMATE_MISSING`, once a session). Not kept across a
+    /// restart: a restarted runner records it once again.
+    #[serde(skip)]
+    open_check_noted: Option<NaiveDate>,
     /// A whole protective sell refused `STALE_POSITION_REVISION`, to be
     /// issued again by the next engine clock (module doc, "Re-issue
     /// backoff"); absent otherwise, so every sidecar written before it reads
@@ -3675,11 +3673,11 @@ pub struct ManageMemory {
     /// refuses a sidecar that carries it: roll back with none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     zone: Option<ZoneMemory>,
-    /// STR-32 WP8: the lot's trigger entries by intent — its own entry when
-    /// its limit chases above `E`, a starter's main entry — each with the
-    /// instant it was sent; the clock cancels what is unfilled
-    /// [`ENTRY_UNFILLED_CANCEL_NS`] later. Kept in the sidecar, so a restart
-    /// cancels on the same clock. Absent while empty: every sidecar written
+    /// STR-32 WP8: the lot's chase entries by intent — its own entry when
+    /// its limit lies above `E`, a starter's main entry — each with the
+    /// instant it was sent; a print over such an order's own limit cancels it
+    /// (FIX-1025 D7, ladder w3r `order_limit_gt_e`). Kept in the sidecar, so a
+    /// restart judges the same orders. Absent while empty: every sidecar written
     /// before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     trigger_entries: BTreeMap<String, i64>,
@@ -5680,7 +5678,7 @@ impl ManageRuntime {
             }
             for id in &withdrawing {
                 let mut lot = work.take(id)?;
-                let result = judge::withdraw_tick(work, &mut lot, gates, window, now);
+                let result = judge::withdraw_tick(work, &mut lot, gates, calendar, window, now);
                 work.put(lot);
                 result?;
             }
@@ -10406,6 +10404,7 @@ fn open_lot(
         ladder_add_pivot_ns: None,
         last_add_ns: None,
         last_print: None,
+        open_check_noted: None,
         reissue: None,
         // A support scenario is no breakout (TRADING-PIPELINE §7-3): no breakout mark. A
         // person's PB-BRK lot breaks out of its entry `E` (§9-3 X3).

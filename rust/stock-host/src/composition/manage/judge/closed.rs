@@ -127,6 +127,7 @@ pub(in crate::composition::manage) fn closed_tick(
             calendar: None,
             now,
             freeze_filings: None,
+            open_estimate: None,
         };
         for acted in ladder_on(judgment, &work.traces, lot, scope, EVENT, sources)? {
             for action in &acted.actions {

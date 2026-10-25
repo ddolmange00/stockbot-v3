@@ -17,6 +17,20 @@
 //! the account's broker truth or its link's room (`TRUTH_*`, `OUTBOX_BACKPRESSURE`) and an account
 //! not ready, which the next tick judges again (`Runner::mark_pass_judged`).
 //!
+//! FIX-1025 D6 (§2 D9), the gap-down check before the open: inside its span (KR 08:55, the US
+//! 09:25 ET, `extended_tape::open_check_due`) a candidate not placed yet whose instrument's open
+//! estimate is fresh (`extended_tape::OPEN_ESTIMATE_MAX_AGE_NS`) and at or under its scenario's
+//! `X` — the structure floor below `E`, the level its lot would freeze (`manage`'s
+//! `entry_structure_lo`) — is not placed this session (`LADDER_ENTRY_OPEN_GAP_BELOW_X` in
+//! [`RestingPass::skipped`], judged for the session and revision): no order goes out to be
+//! cancelled, and the candidate keeps waiting. An entry placed earlier is withdrawn by the clock on
+//! the same check (ladder w3g). No estimate, a stale one or one on another scale places it as
+//! before — the clock records the missing estimate on the placed order (w3n). The estimate is the
+//! runner's extended book's (`ExtendedTapeBook::open_estimate`) as the tick's manage step refreshed
+//! it just before the pass; the book (and the collector's opening-call poll) reads the instruments
+//! of open lots and working orders only, so an instrument with neither has no estimate there and
+//! is placed as before.
+//!
 //! # Which (정민님 2026-10-21 "C까지 하니까 종목수가 너무 많아지는 것 같다", the sector caps)
 //!
 //! The market's open candidates waiting for or at their entry (`WATCH`, `ARMED`, `TRIGGERED`,
@@ -52,8 +66,11 @@ use serde::Serialize;
 use stock_data::calendar::{MarketCalendar, SessionState};
 use stock_domain::entry::EntryState;
 use stock_domain::market::MarketId;
+use stock_domain::numeric::Price;
 use stock_domain::time::Pit4;
+use stock_features::OpenEstimate;
 
+use super::super::extended_tape::{OPEN_ESTIMATE_MAX_AGE_NS, open_check_due};
 use super::super::plan::{
     ENTRY_CLOSE_LEAD_NS, EntryGrades, EntryKind, RESTING_DRAFT, standing_order,
 };
@@ -221,12 +238,32 @@ pub(super) fn seats<'a>(
         .collect()
 }
 
+/// Why an entry at a scenario of `X` = `floor` is not placed at `now`, inside the gap-down
+/// check's span (module doc, FIX-1025 D6): `estimate` is fresh and at or under `X`. `None` = placed
+/// (stale, not knowable yet, over `X`, another scale).
+fn open_gap_below_x(floor: Price, estimate: &OpenEstimate, now: i64) -> Option<String> {
+    (estimate.fresh_at(now, OPEN_ESTIMATE_MAX_AGE_NS)
+        && estimate.price.scale() == floor.scale()
+        && estimate.price.raw() <= floor.raw())
+    .then(|| {
+        format!(
+            "LADDER_ENTRY_OPEN_GAP_BELOW_X: the open estimate {} ({:?}) is at or under X {}: not              placed this session",
+            estimate.price.raw(),
+            estimate.source,
+            floor.raw()
+        )
+    })
+}
+
 /// One ranked candidate of a market's pass.
 struct Ranked {
     id: stock_domain::candidate::CandidateId,
     sector: String,
     revision: u32,
     entry: Option<EntryState>,
+    /// The scenario's `X` for the gap-down check (module doc, FIX-1025 D6): its structure floor
+    /// below `E`.
+    floor: Option<Price>,
 }
 
 impl Runner {
@@ -331,6 +368,15 @@ impl Runner {
                 if needs.is_empty() {
                     continue;
                 }
+                // FIX-1025 D6: a fresh open estimate at or under `X` holds it for the session.
+                if let Some(why) = self.open_gap_hold(market, ranked, now) {
+                    for account in needs {
+                        self.pass_seen
+                            .insert((account, id.clone()), (date, ranked.revision));
+                    }
+                    pass.skipped.push((id, why));
+                    continue;
+                }
                 match self.scan.resting_draft(&ranked.id, at, self.seq, trigger) {
                     Ok((mut draft, last)) => {
                         self.seq = last;
@@ -433,15 +479,33 @@ impl Runner {
             .into_iter()
             .map(|index| {
                 let (record, scenario, basis) = &members[index];
+                let coordinates = scenario.coordinates();
                 Ranked {
                     id: record.id().clone(),
                     sector: basis.sector_key().to_owned(),
                     revision: scenario.revision(),
                     entry: record.entry(),
+                    floor: coordinates
+                        .structure_floor()
+                        .filter(|floor| floor.raw() < coordinates.entry().raw()),
                 }
             })
             .collect();
         (ranked, graded_out)
+    }
+
+    /// Why `ranked` is not placed now (module doc, FIX-1025 D6): inside the gap-down check's span,
+    /// its instrument's open estimate fresh and at or under its `X`; `None` = placed as before (no
+    /// span, no `X`, no fresh estimate, another scale).
+    fn open_gap_hold(&self, market: MarketId, ranked: &Ranked, now: i64) -> Option<String> {
+        if !open_check_due(self.composition.boot.calendar(market), now) {
+            return None;
+        }
+        let estimate = self
+            .extended
+            .open_estimate(market, ranked.id.instrument_id(), now)
+            .ok()?;
+        open_gap_below_x(ranked.floor?, &estimate, now)
     }
 
     /// Marks what `account`'s batch judged of the tick's drafts (module doc, "When"): a pass
@@ -557,5 +621,105 @@ mod tests {
         assert!(RestingPolicy::new(Vec::new(), 5, 3).is_err());
         assert!(RestingPolicy::new(["E".to_owned()], 5, 3).is_err());
         assert!(RestingPolicy::new(["A".to_owned()], 3, 5).is_err());
+    }
+
+    /// Every weekday of 2026-09 a trading day of `market`.
+    fn weekdays(market: MarketId) -> stock_data::calendar::TradingDaySet {
+        use chrono::Datelike;
+        let start = NaiveDate::from_ymd_opt(2026, 9, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(2026, 9, 30).unwrap();
+        stock_data::calendar::TradingDaySet::new(
+            market,
+            start
+                .iter_days()
+                .take_while(|day| *day <= end)
+                .filter(|day| day.weekday().number_from_monday() <= 5)
+                .collect(),
+            Default::default(),
+            Default::default(),
+            (start, end),
+            "resting-fixture-v1",
+        )
+        .unwrap()
+    }
+
+    /// 2026-09-22 (a Tuesday) at `h:m:s` at UTC offset `hours`.
+    fn at(hours: i32, h: u32, m: u32, s: u32) -> i64 {
+        use chrono::TimeZone;
+        chrono::FixedOffset::east_opt(hours * 3600)
+            .unwrap()
+            .with_ymd_and_hms(2026, 9, 22, h, m, s)
+            .single()
+            .unwrap()
+            .timestamp_nanos_opt()
+            .unwrap()
+    }
+
+    /// FIX-1025 D6 (§2 D9): the gap-down check's span is the five minutes before the regular open
+    /// — KR 08:55-09:00, the US 09:25-09:30 ET — and an entry not placed yet is held when the open
+    /// estimate is fresh and at or under `X` (at `X` too); over `X`, stale, not knowable yet or on
+    /// another scale it is placed as before.
+    #[test]
+    fn a_fresh_open_estimate_at_or_under_x_holds_an_unplaced_entry_before_the_open() {
+        let kr = weekdays(MarketId::Kr);
+        for (h, m, s, due) in [
+            (8, 50, 0, false),
+            (8, 54, 59, false),
+            (8, 55, 1, true),
+            (8, 59, 59, true),
+            (9, 0, 1, false),
+            (10, 0, 0, false),
+        ] {
+            assert_eq!(open_check_due(&kr, at(9, h, m, s)), due, "KR {h}:{m}:{s}");
+        }
+        let us = weekdays(MarketId::Us);
+        for (h, m, s, due) in [
+            (9, 24, 59, false),
+            (9, 25, 1, true),
+            (9, 29, 59, true),
+            (9, 30, 1, false),
+        ] {
+            assert_eq!(open_check_due(&us, at(-4, h, m, s)), due, "US {h}:{m}:{s}");
+        }
+
+        let now = at(9, 8, 57, 0);
+        let estimate = |raw: i64, age_ns: i64| OpenEstimate {
+            price: Price::new(raw, 0).unwrap(),
+            volume: Some(1_000),
+            as_of_ns: now - age_ns,
+            received_ns: now - age_ns,
+            source: stock_features::OpenEstimateSource::KrxExpected,
+        };
+        let x = Price::new(9_800, 0).unwrap();
+        let held = open_gap_below_x(x, &estimate(9_790, 1_000_000_000), now).expect("held");
+        assert!(
+            held.starts_with("LADDER_ENTRY_OPEN_GAP_BELOW_X: "),
+            "{held}"
+        );
+        assert!(
+            open_gap_below_x(x, &estimate(9_800, 0), now).is_some(),
+            "at X"
+        );
+        assert!(
+            open_gap_below_x(x, &estimate(9_810, 0), now).is_none(),
+            "over X"
+        );
+        assert!(
+            open_gap_below_x(x, &estimate(9_700, OPEN_ESTIMATE_MAX_AGE_NS + 1), now).is_none(),
+            "stale"
+        );
+        let unknowable = OpenEstimate {
+            received_ns: now + 1,
+            ..estimate(9_700, 0)
+        };
+        assert!(
+            open_gap_below_x(x, &unknowable, now).is_none(),
+            "not knowable yet"
+        );
+        let scaled = OpenEstimate {
+            price: Price::new(97_000, 1).unwrap(),
+            ..estimate(9_700, 0)
+        };
+        assert!(open_gap_below_x(x, &scaled, now).is_none(), "another scale");
     }
 }

@@ -1698,10 +1698,48 @@ owner = "de"
 note = "the session is REGULAR now and 60 s later (add_window_open); an unknown session is not open"
 
 [[predicate]]
-name = "entry_unfilled_window_passed"
+name = "order_limit_gt_e"
 unknown = "skip"
 owner = "de"
-note = "a trigger entry (the entry or the main) still unfilled ENTRY_UNFILLED_CANCEL_NS after it went out (WP8 trigger_entries)"
+note = "FIX-1025 D7: the rung's order is one the lot recorded as chasing above E (trigger_entries: its own entry whose limit lay above E when the lot opened, a starter's main entry); a rung with no order sent is none"
+
+[[predicate]]
+name = "price_gt_order_limit"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 D7: the print is strictly above the rung's own order limit (the entry's limit, a plan rung's trigger price - the price the reducer ordered it at); no order sent or another price scale is unknown"
+
+[[predicate]]
+name = "open_check_due"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 D6: the instant lies in the five minutes before the calendar's regular open (OPEN_CHECK_LEAD_NS: not REGULAR now, REGULAR 5 min later - KR 08:55, the US 09:25 ET on a normal day)"
+
+[[predicate]]
+name = "open_x_known"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 D6: the lot has an invalidation line X (x_line: a person's line first, else the structure level frozen at the entry; the package's close-confirm model is not read)"
+
+[[predicate]]
+name = "open_estimate_fresh"
+unknown = "skip"
+under_not = "judgment state the host always has: an estimate not handed, a gap or a stale one is not fresh, and the row that reads it under NOT only records"
+owner = "de"
+note = "FIX-1025 D6: the instrument's open estimate (Sources::open_estimate - the KRX expected price, the US pre-market's last traded minute) is knowable and at most OPEN_ESTIMATE_MAX_AGE_NS old"
+
+[[predicate]]
+name = "open_estimate_le_x"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 D6: the open estimate is at or under the lot's X (same price scale); no estimate or no X is unknown"
+
+[[predicate]]
+name = "open_check_noted"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's latch): never unknown"
+owner = "de"
+note = "FIX-1025 D6: the missing estimate was recorded this market-local session already (LADDER_OPEN_ESTIMATE_MISSING once a session)"
 
 [[predicate]]
 name = "kill_engaged"

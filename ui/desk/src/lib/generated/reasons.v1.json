@@ -616,6 +616,11 @@
       "source": []
     },
     {
+      "id": "open_estimate",
+      "ko": "장 시작 전 예상 시가",
+      "source": []
+    },
+    {
       "id": "structure_confluence",
       "ko": "구조 합류(지지 · 저항 겹침)",
       "source": [
@@ -34665,6 +34670,75 @@
       "code": "LADDER_ENTRY_INVALIDATED",
       "ko": "아무것도 사지 못한 대기 진입이 손절선에 닿음 — 시나리오가 깨져 진입 주문을 거둠",
       "detail": null,
+      "kind": "decision",
+      "severity": "info",
+      "family": "cancel",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "ladder",
+      "code": "LADDER_ENTRY_OPEN_GAP_BELOW_X",
+      "ko": "장 시작 전 예상 시가가 무효화선 이하 — 갭다운 시가에 체결되지 않도록 대기 진입을 거둠",
+      "detail": "국장은 08시 55분 예상체결가, 미장은 09시 25분(뉴욕) 프리마켓 마지막 분봉 종가로 본다. 예상가가 없거나 낡았으면 거두지 않고 기록만 한다. 후보는 관찰로 돌아간다. 매도가 아니다",
+      "kind": "decision",
+      "severity": "info",
+      "family": "cancel",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "ladder",
+      "code": "LADDER_OPEN_ESTIMATE_MISSING",
+      "ko": "장 시작 전 예상 시가를 읽지 못함 — 갭다운 확인 없이 대기 진입을 그대로 둠(기록만)",
+      "detail": "예상가가 없거나 정해진 시간보다 오래됐다. 막지 않고 하루 한 번 기록한다. 개장 뒤에는 기존 무효화 규칙이 판단한다",
+      "kind": "record",
+      "severity": "info",
+      "family": "cancel",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "ladder",
+      "code": "LADDER_ENTRY_CHASE_EXCEEDED",
+      "ko": "체결가가 진입선 위에 건 매수 지정가를 넘어감 — 추격하지 않고 남은 주문을 거둠",
+      "detail": "돌파 진입 · 본진입처럼 진입선 위로 건 주문만 해당한다. 부분 체결은 그 수량을 지키고, 체결 없으면 후보는 관찰로 돌아간다. 매도가 아니다",
       "kind": "decision",
       "severity": "info",
       "family": "cancel",

@@ -12,7 +12,9 @@ use stock_data::resample::session_interval;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::execution::OrderState;
 use stock_domain::numeric::{Fixed, Price};
-use stock_features::{DecisionPrice, Sources, Subject, SubjectAnchors};
+use stock_features::{
+    DecisionPrice, OpenEstimate, OpenEstimateGap, Sources, Subject, SubjectAnchors,
+};
 use stock_judge::Cell;
 use stock_judge::columns::{input_missing, input_unsupported};
 use stock_judge::machines::{Ladder, LadderRearmState, RungState};
@@ -21,11 +23,12 @@ use stock_position::{KillState, LadderRung, PositionPhase, RungKind, RungStatus}
 
 use super::super::view::{TraceKey, Traces};
 use super::super::{
-    BP, CancelReason, ENTRY_UNFILLED_CANCEL_NS, InstrumentGates, LADDER_LEG_PARTIAL,
-    LEG_ARMING_BAND_BP, ManageError, ManagedLot, PmPackage, before_rebase, freeze_exempts,
+    BP, CancelReason, InstrumentGates, LADDER_LEG_PARTIAL, LEG_ARMING_BAND_BP, ManageError,
+    ManagedLot, PmPackage, before_rebase, freeze_exempts,
 };
 use super::memory::rearm_state;
 use super::{Family, FeatureRow, FeatureSubject, Judgment, Number, StateArm, Truth, matrix, truth};
+use crate::composition::extended_tape::{OPEN_ESTIMATE_MAX_AGE_NS, open_check_due};
 
 /// Which rung a subject is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +59,9 @@ pub(super) struct RungScope<'a> {
     /// when the event reads them (the clock's withdrawals) — the warn freeze keeps an absorption
     /// add only when they are all its own filing.
     pub(super) freeze_filings: Option<&'a [String]>,
+    /// FIX-1025 D6: the instrument's open estimate as the runner handed it (`Sources::
+    /// open_estimate`), when the event reads it (the clock's withdrawals); `None` = not handed.
+    pub(super) open_estimate: Option<&'a Result<OpenEstimate, OpenEstimateGap>>,
 }
 
 /// One rung of one lot judged on one event.
@@ -172,6 +178,55 @@ impl RungCtx<'_> {
                 .filter(|rung| rung.order().is_some())
                 .map(LadderRung::trigger_price)
                 .ok_or_else(|| input_missing("rung")),
+        }
+    }
+
+    /// FIX-1025 D6: the lot's invalidation line `X` as `x_line` reads it — a person's line first,
+    /// else the structure level frozen at the entry (the scenario's floor below `E`, the one the
+    /// planning pass holds a not-yet-placed entry on, `runner::resting`). The package's
+    /// close-confirm model (`confirm_bars`, `buffer_bps`) is not read: a gap before the open is a
+    /// price against the line, not a close.
+    fn x_line(&self) -> Option<Price> {
+        self.lot
+            .memory
+            .ticket
+            .as_ref()
+            .and_then(|ticket| ticket.invalidation)
+            .or(self.lot.memory.entry_structure_lo)
+    }
+
+    /// FIX-1025 D6: the instrument's open estimate, when handed and a price (not a gap).
+    fn open_estimate(&self) -> Option<&OpenEstimate> {
+        self.scope
+            .open_estimate
+            .and_then(|estimate| estimate.as_ref().ok())
+    }
+
+    /// FIX-1025 D6: the estimate is knowable and at most [`OPEN_ESTIMATE_MAX_AGE_NS`] old now.
+    fn open_estimate_fresh(&self) -> bool {
+        self.open_estimate()
+            .is_some_and(|estimate| estimate.fresh_at(self.scope.now, OPEN_ESTIMATE_MAX_AGE_NS))
+    }
+
+    /// FIX-1025 D6: what the check could not read, for the record (`LADDER_OPEN_ESTIMATE_MISSING`):
+    /// the gap the runner handed, the estimate's age past the limit, or none handed.
+    pub(super) fn open_estimate_gap(&self) -> String {
+        match self.scope.open_estimate {
+            None => "no open estimate handed".to_owned(),
+            Some(Err(gap)) => format!("no open estimate: {gap:?}"),
+            Some(Ok(estimate)) => match estimate.age_ns(self.scope.now) {
+                Some(age) => format!(
+                    "open estimate {} {:?} is {age} ns old (limit {OPEN_ESTIMATE_MAX_AGE_NS})",
+                    estimate.price.raw(),
+                    estimate.source
+                ),
+                None => format!(
+                    "open estimate {} {:?} not knowable yet (received {})",
+                    estimate.price.raw(),
+                    estimate.source,
+                    estimate.received_ns
+                ),
+            },
         }
     }
 
@@ -454,18 +509,29 @@ impl Family for RungCtx<'_> {
                     .and_then(|rung| rung.absorb())
                     .is_some_and(|mark| freeze_exempts(&mark.filing, c.scope.freeze_filings)))
             }),
-            // WP8: a trigger entry (the entry, the main) still unfilled its window after it went
-            // out.
-            "entry_unfilled_window_passed" => truth(|c, _| {
-                Ok(c.intent().is_some_and(|intent| {
-                    c.lot
-                        .memory
-                        .trigger_entries
-                        .get(&intent)
-                        .is_some_and(|sent| {
-                            c.scope.now.saturating_sub(*sent) >= ENTRY_UNFILLED_CANCEL_NS
-                        })
-                }))
+            // FIX-1025 D6 (§2 D9): the gap-down check's span before the open, the lot's `X`, the
+            // open estimate fresh, and at or under `X`; the record's latch for the session.
+            "open_check_due" => truth(|c, _| {
+                c.scope
+                    .calendar
+                    .map(|calendar| open_check_due(calendar, c.scope.now))
+                    .ok_or_else(|| input_missing("calendar"))
+            }),
+            "open_x_known" => truth(|c, _| Ok(c.x_line().is_some())),
+            "open_estimate_fresh" => truth(|c, _| Ok(c.open_estimate_fresh())),
+            "open_estimate_le_x" => truth(|c, _| {
+                let estimate = c
+                    .open_estimate()
+                    .ok_or_else(|| input_missing("open_estimate"))?;
+                let x = c.x_line().ok_or_else(|| input_missing("rung"))?;
+                if estimate.price.scale() != x.scale() {
+                    return Err(input_unsupported("open_estimate"));
+                }
+                Ok(estimate.price.raw() <= x.raw())
+            }),
+            "open_check_noted" => truth(|c, _| {
+                let today = local_datetime(c.scope.now, market_tz(c.lot.market())).date_naive();
+                Ok(c.lot.memory.open_check_noted == Some(today))
             }),
             // FIX-1025 D7 (§2 D10): the rung's order chases above `E` (`order_limit_gt_e`) …
             "order_limit_gt_e" => truth(|c, _| {
