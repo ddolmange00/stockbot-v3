@@ -156,7 +156,7 @@ pub fn gates(config: &super::RuntimeConfig, names: &NameIndex, market: Option<&s
             "배포 설정에서 관문 미리보기가 꺼져 있음(runner.gate_preview_every_s = 0) — 판정은 꺼지기 전 기록",
         ),
         ("every_s", Err(why)) => crate::surface_http::blank::unjudgeable(
-            format!("배포 설정을 읽지 못해 미리보기 박자를 모름 — {why}"),
+            format!("배포 설정을 읽지 못해 미리보기 박자(runner.gate_preview_every_s)를 읽지 못함 — {why}"),
             "shadow_config runner.gate_preview_every_s",
             "읽지 못함",
         ),

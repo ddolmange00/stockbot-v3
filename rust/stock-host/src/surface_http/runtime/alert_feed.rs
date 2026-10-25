@@ -1498,7 +1498,7 @@ fn census_missing(read_any: bool) -> &'static str {
     if read_any {
         "잡주 판정 실행 기록 없음(최근 7일) — 러너가 이 기간에 이 시장의 판정을 세지 않았음"
     } else {
-        "러너 기록(runtime.sqlite)이 아직 없거나 읽지 못해 잡주 거르개 판정 건강을 모름 — 원천 줄의 사유"
+        "러너 기록(runtime.sqlite)이 아직 없거나 열리지 않아 잡주 거르개 판정 건강을 읽지 못함 — 사유는 runner_alerts 원천 줄"
     }
 }
 

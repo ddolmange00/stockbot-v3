@@ -372,12 +372,12 @@
         "KR": null,
         "KR_blank_reason": {
           "code": "NOT_READY",
-          "text": "러너 기록(runtime.sqlite)이 아직 없거나 읽지 못해 잡주 거르개 판정 건강을 모름 — 원천 줄의 사유"
+          "text": "러너 기록(runtime.sqlite)이 아직 없거나 열리지 않아 잡주 거르개 판정 건강을 읽지 못함 — 사유는 runner_alerts 원천 줄"
         },
         "US": null,
         "US_blank_reason": {
           "code": "NOT_READY",
-          "text": "러너 기록(runtime.sqlite)이 아직 없거나 읽지 못해 잡주 거르개 판정 건강을 모름 — 원천 줄의 사유"
+          "text": "러너 기록(runtime.sqlite)이 아직 없거나 열리지 않아 잡주 거르개 판정 건강을 읽지 못함 — 사유는 runner_alerts 원천 줄"
         }
       },
       "source": {
