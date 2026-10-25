@@ -84,7 +84,10 @@ CREATE TABLE IF NOT EXISTS runs(
     names INTEGER NOT NULL,
     answered INTEGER NOT NULL,
     failed INTEGER NOT NULL,
-    rule TEXT NOT NULL
+    rule TEXT NOT NULL,
+    -- Each kind's summed wall time over the run, ms (a JSON object by kind code) — the batch's
+    -- cost by answer, measured on every run (the scale test reads it).
+    kind_ms TEXT NOT NULL DEFAULT '{}'
 );
 ";
 
@@ -554,7 +557,7 @@ fn answers(
     names: &NameIndex,
     reads: &InstrumentReads,
     inst: &Instrument,
-) -> Vec<(Kind, Built)> {
+) -> Vec<(Kind, Built, std::time::Duration)> {
     let inputs = super::outlook::Inputs {
         config: runtime,
         root,
@@ -568,6 +571,7 @@ fn answers(
     Kind::ALL
         .into_iter()
         .map(|kind| {
+            let clock = std::time::Instant::now();
             let now = now_us();
             let answer = match kind {
                 Kind::Plan => super::symbol_plan::read(&inputs, reads, inst, now)
@@ -597,7 +601,7 @@ fn answers(
                         .map(|data| (data, Vec::new()))
                 }
             };
-            (kind, answer)
+            (kind, answer, clock.elapsed())
         })
         .collect()
 }
@@ -635,13 +639,14 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             }
         },
     };
-    let record = |finished: Option<i64>, answered: i64, failed: i64| {
+    let record = |finished: Option<i64>, answered: i64, failed: i64, kind_ms: &Value| {
         conn.execute(
-            "INSERT INTO runs(market, started_at_us, finished_at_us, names, answered, failed, rule)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO runs(market, started_at_us, finished_at_us, names, answered, failed, rule, kind_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(market) DO UPDATE SET started_at_us = excluded.started_at_us,
                finished_at_us = excluded.finished_at_us, names = excluded.names,
-               answered = excluded.answered, failed = excluded.failed, rule = excluded.rule",
+               answered = excluded.answered, failed = excluded.failed, rule = excluded.rule,
+               kind_ms = excluded.kind_ms",
             params![
                 args.market,
                 started,
@@ -649,11 +654,14 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
                 i64::try_from(symbols.len()).unwrap_or(i64::MAX),
                 answered,
                 failed,
-                PREPARED_RULE
+                PREPARED_RULE,
+                kind_ms.to_string()
             ],
         )
     };
-    if let Err(why) = record(None, 0, 0) {
+    let mut kind_ms: std::collections::BTreeMap<&'static str, u128> =
+        Kind::ALL.iter().map(|kind| (kind.code(), 0)).collect();
+    if let Err(why) = record(None, 0, 0, &json!({})) {
         log(json!({"desk_prepare": "refused", "cause": why.to_string()}));
         return ExitCode::from(2);
     }
@@ -669,7 +677,8 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             continue;
         };
         let mut whole = true;
-        for (kind, answer) in answers(&args.runtime, &args.root, &names, &reads, &inst) {
+        for (kind, answer, took) in answers(&args.runtime, &args.root, &names, &reads, &inst) {
+            *kind_ms.entry(kind.code()).or_default() += took.as_millis();
             if matches!(&answer, Ok((Value::Null, _))) {
                 continue;
             }
@@ -700,7 +709,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         }
         if (i + 1) % 250 == 0 {
             log(
-                json!({"desk_prepare": "progress", "market": args.market, "done": i + 1, "of": symbols.len(), "elapsed_s": (now_us() - started) / 1_000_000}),
+                json!({"desk_prepare": "progress", "market": args.market, "done": i + 1, "of": symbols.len(), "elapsed_s": (now_us() - started) / 1_000_000, "kind_ms": kind_ms}),
             );
         }
     }
@@ -722,10 +731,11 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         }
     }
     let finished = now_us();
-    let _ = record(Some(finished), answered, failed);
+    let kind_ms = json!(kind_ms);
+    let _ = record(Some(finished), answered, failed, &kind_ms);
     let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     log(
-        json!({"desk_prepare": "done", "market": args.market, "names": symbols.len(), "answered": answered, "failed": failed, "elapsed_s": (finished - started) / 1_000_000}),
+        json!({"desk_prepare": "done", "market": args.market, "names": symbols.len(), "answered": answered, "failed": failed, "elapsed_s": (finished - started) / 1_000_000, "kind_ms": kind_ms}),
     );
     if answered == 0 && !symbols.is_empty() {
         ExitCode::from(1)
