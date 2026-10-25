@@ -189,12 +189,12 @@ describe('시스템(ui.data_health.v1 · ui.log_tail.v1) — 생산자 골든', 
     expect(contractPath(() => parseDataHealth(r))).toBe('$.data.lake.freshness');
   });
 
-  it('로그는 가려진 채 최근 200줄', () => {
+  it('로그는 가려진 채 최근 200줄 · 퇴역한 옛 매매 러너 로그는 없음', () => {
     const d = parseLogTail(raw('systemLogs')).data;
-    const runner = d.logs.find((l) => l.id === 'trade_runner');
-    expect(runner?.lines).toHaveLength(200);
-    expect(runner?.lines?.every((l) => l.includes('appkey=***'))).toBe(true);
-    expect(d.logs.find((l) => l.id === 'discord_bot')?.lines).toBeNull();
+    const discord = d.logs.find((l) => l.id === 'discord_bot');
+    expect(discord?.lines).toHaveLength(200);
+    expect(discord?.lines?.every((l) => l.includes('appkey=***'))).toBe(true);
+    expect(d.logs.some((l) => l.id === 'trade_runner')).toBe(false);
   });
 });
 

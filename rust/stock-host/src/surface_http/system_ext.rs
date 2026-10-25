@@ -28,8 +28,9 @@
 //! * **authority** — the Python fence's own rule (`legacy_retirement
 //!   ._artifact_present`): a Rust artifact (`rust-authority.v1`,
 //!   `runtime.sqlite`, `execution.sqlite`) in the state root means the legacy
-//!   trading path is fenced; plus the legacy runner's `active_runtime.json` and
-//!   each supervisor's legacy scan (`stockctl.json`).
+//!   trading path is fenced; plus each supervisor's legacy scan (`stockctl.json`).
+//!   The retired legacy runner's own record (`active_runtime.json`) and log
+//!   (`logs/trade_runner.log`) are read no more (2026-10-26: the runner is retired).
 //! * **export sections** — `section_health` and each section's head fields
 //!   from the export digest the importer already holds.
 //! * **data completeness** — the latest `<M>_<date>.json` per market from that
@@ -137,8 +138,6 @@ const INGEST_FILES: usize = 7;
 const RUST_MARKER: &str = "rust-authority.v1";
 /// Its first two lines (`safety::MARKER_PREAMBLE`).
 const MARKER_PREAMBLE: &str = "stockbot.rust-authority.v1\nNO_PYTHON_FALLBACK\n";
-/// The legacy runner's authority record (`runtime_manifest.py`).
-const LEGACY_MANIFEST: &str = "active_runtime.json";
 
 const MARKETS: [(&str, MarketId); 2] = [("KR", MarketId::Kr), ("US", MarketId::Us)];
 
@@ -706,10 +705,6 @@ fn is_symbol_master_daily(name: &str) -> bool {
 
 // ── the reader ──────────────────────────────────────────────────────────────
 
-fn parse_value(bytes: &[u8]) -> Result<Value, String> {
-    serde_json::from_slice(bytes).map_err(|error| error.to_string())
-}
-
 fn parse_text(bytes: &[u8]) -> Result<String, String> {
     String::from_utf8(bytes.to_vec()).map_err(|error| error.to_string())
 }
@@ -727,8 +722,6 @@ pub struct SystemReader {
     symbol_master_daily: CachedDir<Value>,
     break_verification: CachedDir<Value>,
     marker: CachedFile<String>,
-    manifest: CachedFile<Value>,
-    runner_log: TailFile,
     discord_log: TailFile,
     ingest_tails: BTreeMap<&'static str, TailFile>,
     jobs: JobsCache,
@@ -748,8 +741,6 @@ impl SystemReader {
             symbol_master_daily: CachedDir::new(root, SYMBOL_MASTER_DAILY_REL),
             break_verification: CachedDir::new(root, BREAK_VERIFICATION_REL),
             marker: CachedFile::new(root, &format!("{AUTHORITY_ROOT_REL}/{RUST_MARKER}")),
-            manifest: CachedFile::new(root, &format!("{AUTHORITY_ROOT_REL}/{LEGACY_MANIFEST}")),
-            runner_log: TailFile::new("trade_runner", root, "logs/trade_runner.log"),
             discord_log: TailFile::new("discord_bot", root, "logs/discord_bot.log"),
             ingest_tails: [
                 ("KR", TailFile::new("ingest_daily_kr", root, INGEST_LOG_REL)),
@@ -773,8 +764,6 @@ impl SystemReader {
         self.break_verification
             .poll(is_break_count, parse_break_count);
         self.marker.poll(parse_text);
-        self.manifest.poll(parse_value);
-        self.runner_log.poll();
         self.discord_log.poll();
         let latest = self.latest_ingest_names();
         for (market, tail) in &mut self.ingest_tails {
@@ -1217,41 +1206,6 @@ fn authority_block(reader: &SystemReader, read: &RuntimeRead) -> Value {
     } else {
         Value::from("PYTHON_LEGACY")
     };
-    let manifest = match &reader.manifest.outcome {
-        Outcome::Loaded(doc) => {
-            let (updated, _) = doc
-                .get("updated_at_utc")
-                .and_then(Value::as_str)
-                .and_then(parse_iso_text)
-                .map_or((Value::Null, ()), |us| (at_us(Some(us)), ()));
-            let mut manifest = json!({
-                "present": true,
-                "schema": doc.get("schema"),
-                "mode": doc.get("mode"),
-                "pid": doc.get("pid"),
-                "boot_id": doc.get("boot_id"),
-                "desired_state": doc.get("desired_state"),
-                "generation": doc.get("generation"),
-                "updated_at": updated,
-                "blank_reason": null,
-            });
-            blank::reason_nulls(&mut manifest, |key| {
-                blank::unjudgeable(
-                    match key {
-                        "updated_at" => {
-                            "legacy 러너 권한 기록에 updated_at_utc 가 없거나 읽지 못함".to_string()
-                        }
-                        other => format!("legacy 러너 권한 기록에 {other} 값이 없음"),
-                    },
-                    "legacy 러너 권한 기록(manifest)",
-                    "값 없음",
-                )
-            });
-            manifest
-        }
-        Outcome::Missing => json!({"present": false, "blank_reason": "legacy 러너 권한 기록 없음"}),
-        Outcome::Unreadable(reason) => json!({"present": null, "blank_reason": reason}),
-    };
     let supervisors: Vec<Value> = read
         .deployments
         .iter()
@@ -1299,7 +1253,6 @@ fn authority_block(reader: &SystemReader, read: &RuntimeRead) -> Value {
         } else {
             Some("환경 변수로 고른 권한은 다른 프로세스의 것이라 보이지 않음 — 파일 표지만 판정")
         },
-        "legacy_manifest": manifest,
         "supervisors": supervisors,
         "supervisors_blank_reason": if read.config.configured() { None } else { Some("러너 상태 폴더가 지정되지 않음") },
     })
@@ -1997,9 +1950,6 @@ pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRea
         reader
             .marker
             .source_file("rust_authority_marker", "Rust 권한 표지 없음 — 전환 전"),
-        reader
-            .manifest
-            .source_file("legacy_runtime_manifest", "legacy 러너 권한 기록 없음"),
     ];
     files.extend(
         read.files().into_iter().filter(|file| {
@@ -2039,16 +1989,10 @@ pub fn data_health(reader: &SystemReader, importer: &Importer, read: &RuntimeRea
 pub fn log_tail(reader: &SystemReader) -> ModelOutput {
     let mut logs = vec![
         reader
-            .runner_log
-            .to_value("legacy 러너", "legacy 러너 로그 없음"),
-        reader
             .discord_log
             .to_value("디스코드 표면", "디스코드 로그 없음"),
     ];
     let mut files = vec![
-        reader
-            .runner_log
-            .source_file("trade_runner_log", "legacy 러너 로그 없음"),
         reader
             .discord_log
             .source_file("discord_bot_log", "디스코드 로그 없음"),

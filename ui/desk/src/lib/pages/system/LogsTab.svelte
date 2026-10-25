@@ -31,9 +31,6 @@
     ['panicked', '비정상 종료'],
     ['reconnect', '재연결'],
   ];
-  /** 서버 이름표가 옛 내부 용어인 로그 — 화면 이름. */
-  const LOG_LABEL: Readonly<Record<string, string>> = { trade_runner: '옛 매매 러너' };
-  const label = (l: { id: string; label: string }) => LOG_LABEL[l.id] ?? l.label;
 
   $effect(() => {
     // 새 줄이 오면 맨 아래로(자동 스크롤이 켜져 있을 때만).
@@ -56,7 +53,7 @@
 
     <p class="sum">
       <span class="dot {current?.status !== 'OK' ? '' : errN ? 'warn' : 'ok'}" aria-hidden="true"></span>
-      <span>{current ? label(current) : '로그 없음'}</span>
+      <span>{current ? current.label : '로그 없음'}</span>
       {#if current?.lines}<span class="part">꼬리 {all.length}줄 중 오류 <b class="m" class:wn={errN > 0}>{errN}</b> · 경고 <b class="m">{warnN}</b></span>{/if}
       {#if current?.modified_at}<span class="part">마지막 수정 <b class="m">{kstStamp(current.modified_at, now.ms)}</b> · {ago(current.modified_at, now.ms)}</span>{/if}
     </p>
@@ -64,7 +61,7 @@
     <div class="ctl">
       <div class="procs" role="group" aria-label="프로세스">
         {#each d.logs as l (l.id)}
-          <button type="button" aria-pressed={current?.id === l.id} onclick={() => (selected = l.id)}><span class="dot {l.status === 'OK' ? 'ok' : ''}" aria-hidden="true"></span>{label(l)}</button>
+          <button type="button" aria-pressed={current?.id === l.id} onclick={() => (selected = l.id)}><span class="dot {l.status === 'OK' ? 'ok' : ''}" aria-hidden="true"></span>{l.label}</button>
         {/each}
       </div>
       {#if current?.lines}
@@ -88,7 +85,7 @@
       {:else}
         <!-- 스크롤되는 로그 영역은 키보드로도 굴릴 수 있어야 한다(포커스 가능). -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="tail" bind:this={box} tabindex="0" role="log" aria-label="{label(current)} 로그">
+        <div class="tail" bind:this={box} tabindex="0" role="log" aria-label="{current.label} 로그">
           {#each lines as l (l.no)}<div class="ln" class:err={highlight && l.err} class:warn={highlight && l.warn && !l.err}><span class="no">{l.no}</span><span class="tx">{l.text}</span></div>{/each}
           {#if lines.length === 0}<div class="ln"><span class="no"></span><span class="mu">일치 0{query ? ` · 찾기 "${query}"` : ''}</span></div>{/if}
         </div>

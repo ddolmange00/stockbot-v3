@@ -31,6 +31,8 @@
 //! | `GET /api/v1/instrument/outlook?market=&symbol=` · `POST /api/v1/instrument/outlook/summary` | `ui.instrument_outlook.v1` (plan/UI.md §19.2 — the runner's own rules over the same lake bars as one fact bundle; the POST queues one explanation row; [`super::outlook`]) |
 //! | `GET /api/v1/instrument/plan?market=&symbol=` | `ui.symbol_plan.v1` (plan/STR.md STR-24 — the conditional plan: what the runner's S04 rule waits for, where, on what evidence, stop and ladder, in template sentences; read only; [`super::symbol_plan`]) |
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
+//! | `GET /api/v1/screener/rows?market=KR\|US[&offset=&snapshot=]` | `ui.screener_rows.v1` — one page of a market's 종목 발굴 rows, which the screener leaves out (`discover.rows_paged`; [`super::discover::take_rows`]); always the last build's, its `page.snapshot` saying which |
+//! | `GET /api/v1/setups` paging | `offset=` and `snapshot=` page the kept screen ([`super::setup_screen`] **Pages**) |
 //! | `GET /api/v1/setups?market=KR\|US[&setup=&timing=&archetype=&bucket=]` | `ui.setup_screen.v1` — the latest knowable `scan_setup` run as one row per fired pair, server facets, the runner's candidate on the pair, read on request ([`super::setup_screen`], STR-31 §6) |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US[&account=]` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request; the market's Shadow account, or with `account=` that account (blank `422`, unknown `404`) |
 //! | `GET /api/v1/runtime/scenario-board?market=KR\|US[&rows=LOT\|CANDIDATE]` | `ui.scenario_board.v1` — every open scenario and open lot of the market's Shadow deployments in one read: E/X/H/target, mark and distance, entry state, wait label and expiry for a scenario; average, X, the stop in force, zone, ladder and (not held yet) the entry limit's distance for a lot; `rows=` keeps one kind (DESK-1018 C7, [`super::runtime::scenario_board`]) |
@@ -172,6 +174,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/runtime/position", get(runtime_position))
         .route("/api/v1/discover", get(discover_model))
         .route("/api/v1/screener", get(screener_model))
+        .route("/api/v1/screener/rows", get(screener_rows))
         .route("/api/v1/setups", get(setup_screen_model))
         .route("/api/v1/runtime/portfolio", get(runtime_portfolio))
         .route(
@@ -714,6 +717,54 @@ async fn discover_model(
 
 async fn screener_model(State(state): State<AppState>, headers: HeaderMap) -> Response {
     respond(&state.store.model(Model::Screener), &headers)
+}
+
+/// `ui.screener_rows.v1` — one page of a market's 종목 발굴 rows of the last screener build
+/// (`?market=KR|US`, `offset=` the first row, `snapshot=` the build the client pages).
+async fn screener_rows(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    let pairs = match query_pairs(query) {
+        Ok(pairs) => pairs,
+        Err(refusal) => return refusal.response(),
+    };
+    let Some(market) = last(&pairs, "market").filter(|m| matches!(*m, "KR" | "US")) else {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_MARKET",
+            "market must be KR or US",
+        );
+    };
+    let offset = match last(&pairs, "offset").filter(|v| !v.is_empty()) {
+        None => 0,
+        Some(text) => match text.parse::<usize>() {
+            Ok(offset) => offset,
+            Err(_) => {
+                return json_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "INVALID_OFFSET",
+                    "offset 는 0 이상의 정수",
+                );
+            }
+        },
+    };
+    // The last build's rows whatever `snapshot` the request names: the page says its own, and a
+    // client paging an older build sees it moved and starts over.
+    let kept = state.store.screener_rows();
+    let data = super::discover::rows_page(&kept, market, offset);
+    respond(
+        &Published::build(
+            super::discover::SCREENER_ROWS,
+            &data,
+            &[],
+            now_us(),
+            String::new(),
+            Effort::Dynamic,
+        ),
+        &headers,
+    )
 }
 
 /// `ui.setup_screen.v1` — the setups screen ([`super::setup_screen`]), read on request.
@@ -1277,12 +1328,19 @@ fn runtime_response(
 /// How long a runner read model is kept ([`super::read_cache`], FIX-1021 B1): an answer stands
 /// at least 5 s while the runner writes and at most 30 s whatever the markers say; an older one
 /// is served at once, marked stale, while it recomputes in the background (FIX-1025 E20 — no
-/// request waits on a kept answer). `None` for
+/// request waits on a kept answer). The lists and the alert feed stand 30 s: each computes in
+/// 12–38 s (2026-10-26), so at 5 s the runner's every tick restarted one as the last landed. `None` for
 /// the live account reads — they read the live execd's own book, a store the change markers do
 /// not follow — which compute on every request as before.
 fn runtime_kept_for(schema: &str) -> Option<super::read_cache::Freshness> {
     match schema {
         runtime::live::RUNTIME_LIVE_ACCOUNTS | runtime::live_book::RUNTIME_LIVE_BOOK => None,
+        runtime::lists::LISTS_MODEL | runtime::alert_feed::ALERT_FEED => {
+            Some(super::read_cache::Freshness {
+                min_age: std::time::Duration::from_secs(30),
+                max_age: std::time::Duration::from_secs(30),
+            })
+        }
         _ => Some(super::read_cache::Freshness {
             min_age: std::time::Duration::from_secs(5),
             max_age: std::time::Duration::from_secs(30),
@@ -2311,6 +2369,17 @@ impl Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The slow lists and alert feed stand 30 s; the other runner reads 5 s; the live reads are
+    /// not kept.
+    #[test]
+    fn slow_runner_reads_are_kept_longer() {
+        let min = |schema: &str| runtime_kept_for(schema).map(|f| f.min_age.as_secs());
+        assert_eq!(min(runtime::lists::LISTS_MODEL), Some(30));
+        assert_eq!(min(runtime::alert_feed::ALERT_FEED), Some(30));
+        assert_eq!(min(runtime::RUNTIME_ACCOUNT), Some(5));
+        assert_eq!(min(runtime::live_book::RUNTIME_LIVE_BOOK), None);
+    }
 
     #[test]
     fn etag_matching_accepts_quoted_weak_listed_and_star() {

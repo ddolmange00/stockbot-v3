@@ -84,7 +84,9 @@ pub fn day_card(stored: &StoredCandidateDay) -> Value {
         "playbook_score": row.p_ppm.map(ratio),
         "story": null,
         "grade": row.grade,
-        "fell_to": stored.last_grade,
+        // A fall to C or D (`last_grade`) is no candidate grade shown (2026-10-26): the letter
+        // stays out, the fall is its instant and its reason.
+        "fell_to": null,
         "fell_at": at_value(stored.downgraded_ns),
     });
     let story_items = card_of("S").len();
@@ -100,6 +102,14 @@ pub fn day_card(stored: &StoredCandidateDay) -> Value {
             ),
             _ => "이 카드에는 스토리 점수가 없음 — 점수 = 플레이북 점수 P".to_owned(),
         }),
+        "fell_to" if stored.last_grade.is_some() => blank::not_applicable(
+            "그날 A·B 에서 진입 등급 밖으로 내려감 — 진입 후보 등급이 아니라 내려간 등급은 싣지 않음(시각 = fell_at)",
+        ),
+        "fell_at" if stored.last_grade.is_some() => blank::unjudgeable(
+            "내려간 시각이 러너 기록에 없거나 RFC 3339 로 쓸 수 없음",
+            "runtime.sqlite candidate_day downgraded_ns",
+            "값 없음",
+        ),
         "fell_to" | "fell_at" => blank::not_applicable("그날 A·B 등급에서 내려가지 않음"),
         _ => blank::not_applicable("러너 일일 기록에 이 칸이 없음"),
     });

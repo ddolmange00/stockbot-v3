@@ -261,7 +261,6 @@
               <dt>옛 매매 프로그램</dt><dd class="mu">{koreanOnly(s.blank_reason)}</dd>
             {/if}
           {/each}
-          {#if a.fence !== 'RUST' && a.legacy_manifest.present}<dt>옛 경로 기록</dt><dd>마지막 갱신 {stamp(a.legacy_manifest.updated_at)}</dd>{/if}
         </dl>
       </section>
     </div>

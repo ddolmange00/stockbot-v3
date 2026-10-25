@@ -2025,12 +2025,15 @@ fn runner_family(runner: &RunnerView) -> Option<(Family, String)> {
 /// A card is judged whatever the package; without one only a package that grades is refused
 /// (`plan.rs` `ungraded`: `graded` = its scenario factory is `SETUP_V2` —
 /// `GATE_GRADE_UNGRADED`, no score table no entry). `Err` = the refusal:
-/// `DESK_GRADE_NOT_ADMITTED` (a card the runner does not admit), `GRADE_UNKNOWN` (a grading
-/// package's candidate with no card in the latest session).
+/// `DESK_GRADE_NOT_ADMITTED` (a card the runner does not admit — its grade left out since
+/// 2026-10-26, its `basis` kept), `GRADE_UNKNOWN` (a grading package's candidate with no card in
+/// the latest session).
 fn card_admitted(grade: Option<&Value>, graded: bool) -> Result<(), &'static str> {
     match grade {
         Some(g) if g["starter_grade"].is_string() => Ok(()),
-        Some(g) if g["grade"].is_string() => Err("DESK_GRADE_NOT_ADMITTED"),
+        Some(g) if g["grade"].is_string() || g["basis"].is_string() => {
+            Err("DESK_GRADE_NOT_ADMITTED")
+        }
         _ if graded => Err("GRADE_UNKNOWN"),
         _ => Ok(()),
     }
@@ -2236,7 +2239,12 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         }
         stock_strategy::ir::FamilyGate::NotDeclared => Vec::new(),
     };
-    let grade_doc = runner.grade.as_ref().filter(|g| !g["grade"].is_null());
+    // A grade document: a graded card, or a card the runner does not admit (its grade left out,
+    // `basis` kept — `analysis::bot::card_grade`).
+    let grade_doc = runner
+        .grade
+        .as_ref()
+        .filter(|g| !g["grade"].is_null() || g["basis"].is_string());
     let grade_value = grade_value(runner, grade_doc);
 
     let model = plan_model(input.ir);
@@ -3268,6 +3276,7 @@ fn grade_value(runner: &RunnerView, grade: Option<&Value>) -> Value {
             }
         }
         for key in [
+            "grade",
             "starter_grade",
             "rule_version",
             "a_reachable",
@@ -5115,8 +5124,7 @@ fn against_value(
         Err("DESK_GRADE_NOT_ADMITTED") => push(
             "DESK_GRADE_NOT_ADMITTED",
             format!(
-                "카드 등급 {} — 러너 진입 등급({}) 밖이라 진입을 받지 않음",
-                grade.and_then(|g| str_of(g, "grade")).unwrap_or("—"),
+                "카드 등급이 러너 진입 등급({}) 밖이라 진입을 받지 않음",
                 grade
                     .and_then(|g| str_of(g, "admitted_grades"))
                     .unwrap_or("A·B")

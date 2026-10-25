@@ -136,7 +136,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use chrono::{Days, NaiveDate, TimeZone};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, params};
 use serde_json::{Map, Value, json};
 use stock_analysis::news_tone::{Tone, ToneCounts};
 
@@ -568,19 +568,6 @@ fn pm_fills(conn: &Connection, market: &str, since: i64) -> rusqlite::Result<Vec
     rows.collect()
 }
 
-/// The purpose the runner's plan of `intent_id` states (`execution_intents.request_json`
-/// `$.plan.purpose`): `Ok(None)` when the intent has no row or the field does not read.
-fn purpose_of(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<String>> {
-    conn.query_row(
-        "SELECT json_extract(request_json, '$.plan.purpose') FROM execution_intents \
-         WHERE intent_id = ?1",
-        [intent_id],
-        |r| r.get::<_, Option<String>>(0),
-    )
-    .optional()
-    .map(Option::flatten)
-}
-
 /// What one deployment's runner stores gave for one market.
 #[derive(Default)]
 struct RunnerRead {
@@ -686,6 +673,14 @@ fn runner_rows(
             let orders = pm_orders(&etx, market, since)?;
             let fills = pm_fills(&etx, market, since)?;
             etx.finish()?;
+            // Every SELL's plan purpose in one query (`read::plan_purposes`).
+            let purposes = read::plan_purposes(
+                &tx,
+                orders
+                    .iter()
+                    .filter(|order| order.side == "SELL")
+                    .map(|order| order.intent_id.as_str()),
+            )?;
             let mut by_id: HashMap<&str, (&PmOrder, &str, Option<String>)> = HashMap::new();
             for order in &orders {
                 let Some((_, cause, _)) = pm_id(&order.intent_id) else {
@@ -700,7 +695,7 @@ fn runner_rows(
                     continue;
                 };
                 let purpose = if order.side == "SELL" {
-                    purpose_of(&tx, &order.intent_id)?
+                    purposes.get(&order.intent_id).cloned().flatten()
                 } else {
                     None
                 };

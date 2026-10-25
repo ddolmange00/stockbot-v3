@@ -5150,13 +5150,16 @@ fn the_grade_document_is_the_runners_day_card() {
     }
     let us = bot::read_grades(&config, &NameIndex::default(), &us_nvda(), ANALYSIS_NOW_US).unwrap();
     let doc = us.values().next().expect("NVDA's open candidate");
-    assert_eq!(doc["grade"], "C", "{doc}");
+    // A C card is no candidate grade shown (2026-10-26): the letter is left out, the basis kept.
+    assert_eq!(doc["grade"], Value::Null, "{doc}");
+    assert_eq!(doc["grade_blank_reason"]["code"], "NOT_APPLICABLE", "{doc}");
+    assert!(doc["blank_reason"].is_string(), "{doc}");
     assert_eq!(doc["basis"], "CANDIDATE_DAY_NAMES");
     assert!(doc["starter_grade"].is_null());
     assert!(
         doc["starter_grade_blank_reason"]["text"]
             .as_str()
-            .is_some_and(|t| t.contains("C")),
+            .is_some_and(|t| t.contains("A·B") && !t.contains("C")),
         "{doc}"
     );
     assert!(

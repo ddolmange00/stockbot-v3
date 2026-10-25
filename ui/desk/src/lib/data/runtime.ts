@@ -1746,6 +1746,8 @@ export interface ServiceRow {
     fault: string | null;
   } | null;
   lifecycle_state: string | null;
+  /** 수명 단계를 싣지 않은 까닭 — 준비 조건이 없는 자식(표면 · 수집기 · 계좌 조회기)은 기동(STARTING)이 정상 가동이라 서버가 비운다. */
+  lifecycle_state_blank_reason: string | null;
   fenced: boolean | null;
   fault: string | null;
   execution_connected: boolean | null;
@@ -1846,6 +1848,7 @@ function parseHealthData(value: unknown, path: string): RuntimeHealthData {
           fault: strOrNull(has(m, 'fault', mp), `${mp}.fault`),
         })),
         lifecycle_state: strOrNull(has(s, 'lifecycle_state', p), `${p}.lifecycle_state`),
+        lifecycle_state_blank_reason: strOrNull(opt(s, 'lifecycle_state_blank_reason'), `${p}.lifecycle_state_blank_reason`),
         fenced: boolOrNull(has(s, 'fenced', p), `${p}.fenced`),
         fault: strOrNull(has(s, 'fault', p), `${p}.fault`),
         execution_connected: boolOrNull(has(s, 'execution_connected', p), `${p}.execution_connected`),

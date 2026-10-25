@@ -12,6 +12,7 @@
  * 값은 서버 그대로(가격은 러너 모델처럼 10진 문자열). 모르는 값은 null(0·빈 목록으로 바꾸지 않는다).
  */
 import { parseSetupScreen, type SetupScreenEnvelope } from './setups';
+import { parseScreenerRows, type ScreenerRowsEnvelope } from './discover';
 import { parseCalendarReading, type CalendarReadingEnvelope } from './briefing';
 import {
   boolOrNull,
@@ -42,11 +43,14 @@ export type DetailRequest =
   /** STR-31 §6 셋업 검색(`ui.setup_screen.v1`) — 거름 넷은 서버가 건다(null = 안 걸음). */
   | { kind: 'setups'; market: DiscoverMarket; setup: string | null; timing: string | null; archetype: string | null; bucket: string | null }
   /** FIX-1021 B8 달력 한 행의 발표 해석(`ui.calendar_reading.v1`) — 게시 목록이 행에서 뺀 값. */
-  | { kind: 'calendarReading'; id: string };
+  | { kind: 'calendarReading'; id: string }
+  /** 종목 발굴 행(`ui.screener_rows.v1`) — 주제가 뺀 행을 그 빌드(`snapshot`)로 쪽마다 받는다(2026-10-26). */
+  | { kind: 'screenerRows'; market: DiscoverMarket; snapshot: string };
 
 /** 요청 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */
 export function detailPath(req: DetailRequest): string {
   if (req.kind === 'calendarReading') return `/api/v1/calendar/reading?${new URLSearchParams({ id: req.id })}`;
+  if (req.kind === 'screenerRows') return `/api/v1/screener/rows?${new URLSearchParams({ market: req.market, snapshot: req.snapshot })}`;
   if (req.kind === 'setups') {
     const q = new URLSearchParams({ market: req.market });
     for (const key of ['setup', 'timing', 'archetype', 'bucket'] as const) {
@@ -353,9 +357,10 @@ export function parseScenarioRequestEnvelope(raw: unknown): ScenarioRequestEnvel
   return parseEnvelope(raw, DETAIL_SCHEMA.scenario, parseScenarioRequest);
 }
 
-export type DetailEnvelope = ScenarioRequestEnvelope | SetupScreenEnvelope | CalendarReadingEnvelope;
+export type DetailEnvelope = ScenarioRequestEnvelope | SetupScreenEnvelope | CalendarReadingEnvelope | ScreenerRowsEnvelope;
 
 export function parseDetail(kind: DetailRequest['kind'], raw: unknown): DetailEnvelope {
   if (kind === 'calendarReading') return parseCalendarReading(raw);
+  if (kind === 'screenerRows') return parseScreenerRows(raw);
   return kind === 'setups' ? parseSetupScreen(raw) : parseScenarioRequestEnvelope(raw);
 }

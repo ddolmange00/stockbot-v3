@@ -55,13 +55,16 @@ export function scrollToRow(scrollTop: number, viewport: number, rowHeight: numb
 export const NO_GRADING_RULE = '∅RULE';
 /** 키가 없는 옛 응답의 거르기 값. */
 const NO_DOCUMENT = '∅DOC';
+/** 진입 등급 밖 카드(서버가 C · D 글자를 싣지 않음 — 2026-10-26, `bot.rs` card_grade): 원인 키 없이 문장 사유만 온다. */
+const OUTSIDE_ENTRY = '∅ENTRY';
 
 /** 거르기 열쇠 — 등급 글자 · 등급 규칙 없음 · 문서 없음의 원인 코드(원인이 없으면 서버 사유 문장 자리). */
 export function gradeKey(g: CandidateGrade | null): string {
   if (g === null) return NO_DOCUMENT;
   if (g.kind === 'graded' || g.kind === 'card') return g.grade;
   if (g.kind === 'screen') return NO_GRADING_RULE;
-  return g.cause?.code ?? NO_DOCUMENT;
+  if (g.cause) return g.cause.code;
+  return g.blank_reason?.includes('진입 등급') ? OUTSIDE_ENTRY : NO_DOCUMENT;
 }
 
 /** 등급 문서가 없는 까닭 한 줄 — 레지스트리 원인(사전 말), 원인 키가 없는 옛 응답은 서버 문장. */
@@ -77,6 +80,7 @@ export function gradeAbsentText(g: Extract<CandidateGrade, { kind: 'absent' }>):
 export function gradeKeyText(key: string, rows: readonly RunnerCandidateRow[]): string {
   if (key === NO_GRADING_RULE) return '등급 규칙 없는 패키지';
   if (key === NO_DOCUMENT) return '등급 문서 없음(옛 서버 응답)';
+  if (key === OUTSIDE_ENTRY) return '진입 등급 밖';
   if (key === 'A' || key === 'B' || key === 'C' || key === 'D') return `등급 ${key}`;
   const g = rows.map((r) => r.candidate_grade).find((x) => x?.kind === 'absent' && x.cause?.code === key);
   return g && g.kind === 'absent' ? gradeAbsentText(g).text : key;

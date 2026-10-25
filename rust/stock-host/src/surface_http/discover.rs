@@ -43,7 +43,7 @@ use stock_strategy::accumulate::{Evaluation, Reading, Verdict};
 
 use super::blank;
 use super::briefing::{self, Reasons, View, time};
-use super::envelope::SourceFile;
+use super::envelope::{PAGE_BUDGET, SourceFile, page_block, page_span};
 use super::models::ModelOutput;
 use super::runtime::display;
 use super::runtime::{self, RuntimeRead};
@@ -54,6 +54,8 @@ use crate::legacy_import::{FileMeta, SourceStatus};
 pub const DISCOVER: &str = "ui.discover.v1";
 /// `ui.screener.v1`.
 pub const SCREENER: &str = "ui.screener.v1";
+/// `ui.screener_rows.v1` — one page of a market's 종목 발굴 rows ([`ScreenerRows`]).
+pub const SCREENER_ROWS: &str = "ui.screener_rows.v1";
 /// D4 core rows (the Python reader's `DEFAULT_DISPLAY_ROWS`).
 pub const CORE_ROWS: usize = 20;
 /// The rank at or under which a factor-screen row is in the 팩터 상위 group
@@ -1254,5 +1256,103 @@ pub fn screener(view: &View<'_>, files: &DiscoverFiles) -> ModelOutput {
         data: json!({"markets": markets}),
         files: out_files,
         volatile: &[],
+    }
+}
+
+/// The 종목 발굴 rows of the last `ui.screener.v1` build, by market (2026-10-26: the topic's 1 MB
+/// envelope cut KR to 200 of 1,256 rows and US to 66 of 442). The published model carries none —
+/// `discover.rows` is `[]` and `discover.rows_paged` says how many and under which `snapshot` —
+/// and `GET /api/v1/screener/rows` serves them in pages ([`rows_page`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScreenerRows {
+    pub snapshot: String,
+    pub rows: BTreeMap<String, Vec<Value>>,
+}
+
+/// Moves each market's `discover.rows` out of a built `ui.screener.v1` data (a market without a
+/// discover block keeps nothing). `snapshot` names this build.
+pub fn take_rows(data: &mut Value, snapshot: String) -> ScreenerRows {
+    let mut rows = BTreeMap::new();
+    if let Some(markets) = data.get_mut("markets").and_then(Value::as_object_mut) {
+        for (market, block) in markets.iter_mut() {
+            let Some(discover) = block.get_mut("discover").and_then(Value::as_object_mut) else {
+                continue;
+            };
+            let taken = match discover.insert("rows".into(), Value::Array(Vec::new())) {
+                Some(Value::Array(list)) => list,
+                _ => Vec::new(),
+            };
+            discover.insert(
+                "rows_paged".into(),
+                json!({"total": taken.len(), "snapshot": snapshot}),
+            );
+            rows.insert(market.clone(), taken);
+        }
+    }
+    ScreenerRows { snapshot, rows }
+}
+
+/// `ui.screener_rows.v1` data: the page of `market`'s rows at `offset` (whole rows, under the
+/// page budget, the server's order), its repeated reasons said once.
+pub fn rows_page(kept: &ScreenerRows, market: &str, offset: usize) -> Value {
+    let empty = Vec::new();
+    let rows = kept.rows.get(market).unwrap_or(&empty);
+    let (start, end) = page_span(rows, offset, PAGE_BUDGET);
+    let mut data = json!({
+        "market": market,
+        "rows": rows[start..end].to_vec(),
+        "page": page_block(start, end, rows.len(), &kept.snapshot),
+    });
+    blank::intern_reasons(&mut data);
+    data
+}
+
+#[cfg(test)]
+mod paged_rows_tests {
+    use super::*;
+
+    #[test]
+    fn screener_rows_leave_the_topic_and_come_back_in_pages() {
+        let row = |i: usize| {
+            json!({
+                "code": format!("{i:06}"),
+                "pad": "x".repeat(2_000),
+                "grade": null,
+                "grade_blank_reason": {"code": "NOT_APPLICABLE", "text": "등급 없음"},
+            })
+        };
+        let mut data = json!({"markets": {
+            "KR": {"discover": {"rows": (0..1_000).map(row).collect::<Vec<_>>()}},
+            "US": {"discover": null},
+        }});
+        let kept = take_rows(&mut data, "s1".into());
+        assert_eq!(data["markets"]["KR"]["discover"]["rows"], json!([]));
+        assert_eq!(
+            data["markets"]["KR"]["discover"]["rows_paged"],
+            json!({"total": 1_000, "snapshot": "s1"})
+        );
+        assert!(!kept.rows.contains_key("US"));
+        let (mut offset, mut codes) = (0usize, Vec::new());
+        loop {
+            let page = rows_page(&kept, "KR", offset);
+            assert!(page.to_string().len() < super::super::envelope::MAX_BODY_BYTES);
+            assert!(page.get("reason_dict").is_some());
+            codes.extend(
+                page["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["code"].as_str().unwrap().to_string()),
+            );
+            match page["page"]["next_offset"].as_u64() {
+                Some(next) => offset = next as usize,
+                None => break,
+            }
+        }
+        assert_eq!(
+            codes,
+            (0..1_000).map(|i| format!("{i:06}")).collect::<Vec<_>>()
+        );
+        assert_eq!(rows_page(&kept, "US", 0)["page"]["total"], 0);
     }
 }

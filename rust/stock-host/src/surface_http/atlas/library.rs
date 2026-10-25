@@ -26,8 +26,10 @@ use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
 
-/// Items / records carried at most (newest first; the rest are counted).
-pub const LIST_CAP: usize = 200;
+/// Items / records carried at most (newest first; the rest are counted). 500 since 2026-10-26: at
+/// 200 the desk showed 200 of 253 reports, and an item is about 1.5 KB — 500 stays under the 1 MB
+/// envelope.
+pub const LIST_CAP: usize = 500;
 /// `KNOWLEDGE_KINDS`, in the producer's order.
 pub const KNOWLEDGE_KINDS: [&str; 3] = ["SYMBOL_THESIS", "SECTOR_VIEW", "STRATEGY_NOTE"];
 /// `DOC_KINDS` in display order.

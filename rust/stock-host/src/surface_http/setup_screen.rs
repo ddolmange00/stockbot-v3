@@ -34,6 +34,13 @@
 //! not read is null, the gaps saying why and for how many rows: `priority_row_missing`, no
 //! deployed package trades the pair, the deployment not readable. `package` is that package
 //! (`id@version`), else the joined candidate's.
+//!
+//! **Pages** (2026-10-26 — the 1 MB envelope cut US to 529 of 4,508 rows and KR to 465 of 1,318,
+//! and the desk showed "+" for what it never got): a computed screen is kept for [`KEPT_US`] per
+//! market and filters, its repeated reasons said once ([`blank::intern_reasons`]), and served in
+//! pages of whole rows under [`PAGE_BUDGET`](super::envelope::PAGE_BUDGET) bytes — `offset` names the first row, `page` says the
+//! total, the next offset and the kept `snapshot` a follow-up request names to page the same
+//! computation. Nothing is dropped: the pages together are the whole screen.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -57,7 +64,7 @@ use super::analysis::chart::setups::{pair_of, runner_eligibility, runner_levels,
 use super::analysis::last;
 use super::blank;
 use super::briefing::NameIndex;
-use super::envelope::SourceFile;
+use super::envelope::{PAGE_BUDGET, SourceFile, page_block, page_span};
 use super::materializer::Store;
 use super::runtime::gate::GateBook;
 use super::runtime::lists::quotes;
@@ -88,6 +95,23 @@ const RUNNER_CANDIDATES: usize = 5_000;
 const SOURCE: &str = "scan_setup";
 /// The feature major this reader reads (`setup_facts::FEATURE_VERSION`'s).
 const MAJOR: &str = "1.";
+/// How long a computed screen answers its first page before a request recomputes it (its later
+/// pages are served from it for as long as it is kept and named by `snapshot`).
+const KEPT_US: i64 = 60_000_000;
+/// Computed screens kept (market × filters); the oldest goes first.
+const KEPT_MAX: usize = 8;
+
+/// One computed screen, whole (all rows, reasons interned).
+struct Kept {
+    at_us: i64,
+    snapshot: String,
+    data: std::sync::Arc<Value>,
+    files: Vec<SourceFile>,
+}
+
+type KeptKey = (&'static str, Filters);
+
+static KEPT: LazyLock<Mutex<HashMap<KeptKey, Kept>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// A `(setup, timing)` pair.
 type Pair = (&'static str, Timing);
@@ -634,7 +658,7 @@ fn missing_value(key: &str, source: &str) -> Value {
 }
 
 /// The filters the request named (`None` = not filtered).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 struct Filters {
     setup: Option<String>,
     timing: Option<String>,
@@ -1154,7 +1178,101 @@ fn rows_of(
 }
 
 /// `ui.setup_screen.v1` at `now_us` (module doc): `market` required, the four filters optional.
+/// The page of the kept screen that starts at `offset` (module doc, **Pages**).
+fn page_of(
+    full: &Value,
+    files: &[SourceFile],
+    offset: usize,
+    snapshot: &str,
+) -> (Value, Vec<SourceFile>) {
+    let empty = Vec::new();
+    let rows = full.get("rows").and_then(Value::as_array).unwrap_or(&empty);
+    let (start, end) = page_span(rows, offset, PAGE_BUDGET);
+    let mut data = serde_json::Map::new();
+    if let Some(map) = full.as_object() {
+        for (key, value) in map {
+            if key != "rows" {
+                data.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    data.insert("rows".into(), Value::Array(rows[start..end].to_vec()));
+    data.insert("page".into(), page_block(start, end, rows.len(), snapshot));
+    (Value::Object(data), files.to_vec())
+}
+
+/// `ui.setup_screen.v1` for a request (module doc): the kept screen of its market and filters —
+/// recomputed when none is kept, it is older than [`KEPT_US`] and the request names no
+/// `snapshot` of it — paged at `offset`.
 pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
+    let market = match last(pairs, "market") {
+        Some("KR") => "KR",
+        Some("US") => "US",
+        // `compute` refuses it with the screen's own words.
+        _ => return compute(store, pairs, now_us),
+    };
+    let offset = match last(pairs, "offset").filter(|v| !v.is_empty()) {
+        None => 0,
+        Some(text) => text.parse::<usize>().map_err(|_| {
+            Refused::Invalid(
+                "INVALID_OFFSET",
+                format!("offset 는 0 이상의 정수 — 받은 값 {text:?}"),
+            )
+        })?,
+    };
+    let key: KeptKey = (market, Filters::of(pairs));
+    let wanted = last(pairs, "snapshot").filter(|v| !v.is_empty());
+    let kept = {
+        let guard = KEPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .get(&key)
+            .filter(|k| wanted == Some(k.snapshot.as_str()) || now_us - k.at_us < KEPT_US)
+            .map(|k| {
+                (
+                    std::sync::Arc::clone(&k.data),
+                    k.files.clone(),
+                    k.snapshot.clone(),
+                )
+            })
+    };
+    let (data, files, snapshot) = match kept {
+        Some(kept) => kept,
+        None => {
+            let (mut data, files) = compute(store, pairs, now_us)?;
+            blank::intern_reasons(&mut data);
+            let snapshot = format!("{market}-{now_us}");
+            let data = std::sync::Arc::new(data);
+            let mut guard = KEPT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.len() >= KEPT_MAX
+                && !guard.contains_key(&key)
+                && let Some(oldest) = guard
+                    .iter()
+                    .min_by_key(|(_, k)| k.at_us)
+                    .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest);
+            }
+            guard.insert(
+                key,
+                Kept {
+                    at_us: now_us,
+                    snapshot: snapshot.clone(),
+                    data: std::sync::Arc::clone(&data),
+                    files: files.clone(),
+                },
+            );
+            (data, files, snapshot)
+        }
+    };
+    Ok(page_of(&data, &files, offset, &snapshot))
+}
+
+/// The whole screen of a request's market and filters, computed now.
+fn compute(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
     let market = match last(pairs, "market") {
         Some("KR") => MarketId::Kr,
         Some("US") => MarketId::Us,
@@ -1460,6 +1578,46 @@ mod tests {
                 false,
             ),
         ]
+    }
+
+    #[test]
+    fn pages_carry_every_row_once_under_the_budget() {
+        // ~300 KB of rows: the page budget (768 KB) takes two or three rows short of all, so
+        // the rows come in pages that, joined, are the whole screen in order.
+        let rows: Vec<Value> = (0..3_000)
+            .map(|i| json!({"id": i, "pad": "x".repeat(300)}))
+            .collect();
+        let full = json!({"market": "US", "facets": {}, "rows": rows});
+        let mut seen = Vec::new();
+        let mut offset = 0;
+        let mut pages = 0;
+        loop {
+            let (page, _) = page_of(&full, &[], offset, "US-1");
+            assert!(page.to_string().len() < super::super::envelope::MAX_BODY_BYTES);
+            assert_eq!(page["page"]["total"], 3_000);
+            assert_eq!(page["page"]["snapshot"], "US-1");
+            assert_eq!(page["market"], "US");
+            let got = page["rows"].as_array().unwrap();
+            assert_eq!(page["page"]["count"], got.len());
+            seen.extend(got.iter().map(|r| r["id"].as_u64().unwrap()));
+            pages += 1;
+            match page["page"]["next_offset"].as_u64() {
+                Some(next) => offset = next as usize,
+                None => {
+                    assert_eq!(
+                        page["page"]["next_offset_blank_reason"]["code"],
+                        "NOT_APPLICABLE"
+                    );
+                    break;
+                }
+            }
+        }
+        assert!(pages >= 2, "{pages}");
+        assert_eq!(seen, (0..3_000).collect::<Vec<u64>>());
+        // Past the end: no rows, no next page.
+        let (past, _) = page_of(&full, &[], 9_999, "US-1");
+        assert_eq!(past["rows"], json!([]));
+        assert!(past["page"]["next_offset"].is_null());
     }
 
     #[test]

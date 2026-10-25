@@ -208,3 +208,35 @@ describe('ui.runtime_candidate.v1 — 러너 기록 세 칸(골든 사본)', () 
     expect([d.candidate_grade, d.tags, d.capital_rank]).toEqual([null, null, null]);
   });
 });
+
+describe('진입 등급 밖 카드(2026-10-26) — 등급 글자 없이 사유만', () => {
+  it('서버 card_grade 의 진입 등급 밖 모양 = absent + 문장 사유(원인 키 없음)', () => {
+    const doc = {
+      grade: null,
+      grade_blank_reason: '카드 등급이 러너 진입 등급(A·B) 밖 — 진입 후보 등급이 아니라 등급을 싣지 않음',
+      basis: 'CANDIDATE_DAY_NAMES',
+      card_session: '2023-11-14',
+      card_setup: null,
+      card_score_ppm: null,
+      card_updated_at: null,
+      starter_grade: null,
+      admitted_grades: 'A·B',
+      admitted_basis: 'DEPLOY',
+      rule_version: null,
+      a_reachable: null,
+      axes_hit: [],
+      axes_missing: [],
+      playbook: null,
+      source_eligible: null,
+      source_tags: [],
+      admitted_reason: null,
+      blank_reason: '카드 등급이 러너 진입 등급(A·B) 밖 — 진입 후보 등급이 아니라 등급을 싣지 않음',
+    };
+    const g = parseCandidateGrade(doc, '$.candidate_grade');
+    expect(g.kind).toBe('absent');
+    if (g.kind !== 'absent') return;
+    expect(g.cause).toBeNull();
+    expect(g.blank_reason).toContain('진입 등급(A·B) 밖');
+    expect(JSON.stringify(g)).not.toMatch(/"[CD]"/);
+  });
+});

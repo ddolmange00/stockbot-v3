@@ -1103,8 +1103,14 @@ fn system_repo() -> (Temp, Temp) {
             "candidates": {"health": "BROKEN", "as_of": "어제", "error_code": "SECTION_BROKEN", "blank_reason": null},
         }),
     );
-    let runner_log = repo.write(
+    // The retired legacy runner's record and log are no source any more: written here, never
+    // read (2026-10-26).
+    repo.write(
         "logs/trade_runner.log",
+        "2026-09-25 14:00:00 INFO legacy tick",
+    );
+    let discord_log = repo.write(
+        "logs/discord_bot.log",
         &(0..260)
             .map(|n| {
                 format!(
@@ -1115,7 +1121,7 @@ fn system_repo() -> (Temp, Temp) {
             .collect::<Vec<_>>()
             .join("\n"),
     );
-    pin_mtime(&runner_log, "2026-09-25T05:59:59Z");
+    pin_mtime(&discord_log, "2026-09-25T05:59:59Z");
 
     let state = Temp::new("system-state");
     let now_ns = micros(NOW_A) * 1_000;
@@ -1311,8 +1317,28 @@ fn golden_data_health_and_log_tail() {
         system_ext::COMPLETENESS_REL
     );
 
-    let runner = &logs.data["logs"][0];
-    let lines = runner["lines"].as_array().unwrap();
+    // The retired legacy runner: no log tail, no authority record, no source line.
+    assert!(d["authority"].get("legacy_manifest").is_none());
+    let ids: Vec<&str> = logs.data["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|log| log["id"].as_str())
+        .collect();
+    assert!(!ids.contains(&"trade_runner"), "{ids:?}");
+    let names: Vec<&str> = data
+        .files
+        .iter()
+        .chain(&logs.files)
+        .map(|file| file.name)
+        .collect();
+    assert!(
+        !names.contains(&"legacy_runtime_manifest") && !names.contains(&"trade_runner_log"),
+        "{names:?}"
+    );
+    let discord = &logs.data["logs"][0];
+    assert_eq!(discord["id"], "discord_bot");
+    let lines = discord["lines"].as_array().unwrap();
     assert_eq!(lines.len(), system_ext::TAIL_LINES);
     assert!(
         lines

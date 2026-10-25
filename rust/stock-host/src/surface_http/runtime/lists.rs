@@ -8,7 +8,7 @@
 //! |---|---|
 //! | `interest` | the owner's interest list — the desk's own ledger (`data/state/desk_interest.sqlite`, [`interest_list::read`], C10), in the owner's order; `ledger.status` `OK` · `MISSING` (nothing ever added) · `UNREADABLE` (its items `null` with why — never an empty list) |
 //! | `watch` · `candidate` | the runner's own list rule ([`candidate_lists::place`], FLOW-1018 §1-3) over its open candidates as `runtime.sqlite` keeps them (`candidate_record` `SCENARIO_READY`, each restored by the registry's own reader): watch = entry `WATCH`, or `ARMED` in an earlier session; candidate = `TRIGGERED` · `ORDER_PENDING`, or `ARMED` in today's session (`sector_context::today_bounds` on the deployment's calendar). Generation 29 keeps no list table (`runner_candidate_lists` dropped, FIX-1025 B7): the lists are this rule applied on the read, the rule the runner published by |
-//! | a row's card | the runner's day record of the candidate (`candidate_day` of the market's latest session, keyed `(instrument, ID@VERSION)` — the runner's own restart rule): setup, grade `A`/`B`, `C` · `P` · `S` · `w` in ppm, the session and when it was last written (`card_session`, `card_updated_at`; `score_basis = CANDIDATE_DAY`). A C/D card is no row of that table — the row says so; the session's C/D names are `names_cd` |
+//! | a row's card | the runner's day record of the candidate (`candidate_day` of the market's latest session, keyed `(instrument, ID@VERSION)` — the runner's own restart rule): setup, grade `A`/`B` (its latest — a fall to C or D, `last_grade`, or a grade outside the runner's entry grades `runner.entry_grades` is `null` with why: no candidate grade shown), `C` · `P` · `S` · `w` in ppm, the session and when it was last written (`card_session`, `card_updated_at`; `score_basis = CANDIDATE_DAY`). A C/D card is no row of that table — the row says so; the session's C/D names are `names_cd` |
 //! | a row's coordinates | the candidate record's scenario (entry `E`, structure floor `X`, stop `H`, expiry) and their distance to the desk's mark in bp ([`super::display::Display::distance`]: the collector's live quote, the sweep, the dated daily close) |
 //! | `first_filter` | the junk filter's verdict on the row's instrument now ([`junk_screen`]: the runner's judge on the latest completed session's daily bar, read by [`candidate_lists::first_filter`]) — `PASS` (rules not judged counted), `UNJUDGED` with why; a rule holding takes the row off both lists (display only — the candidate keeps its life) |
 //! | `since` · `last_step_at` | the record keeps its last entry step only, and a wait that stays steps it too (the scan's every evaluation), so `since` is read off the instants that do not drift: a watch entry = its scenario's readiness, where the entry begins at `WATCH` (`SCENARIO_READY` — a candidate back on watch after a refused or unfilled entry keeps it: the return is not kept); an arm moved back = the close of the session it was last judged in (`SESSION_CLOSE`, [`demoted_at`] — `null` with why when that judgement was outside a session); a candidate-list row = the runner's arm instant when that arm was judged inside today's session (`CANDIDATE_ARMED` — `alert_event`, FIX-1025 E10: by the list rule the promotion is that instant, [`promoted_at`]), else `null` with why (an arm judged outside the session went on at its first evaluation in it, which nothing keeps). `last_step_at` = the record's last entry step (a trigger or an order is a real move; a watch or an arm, its latest evaluation) |
@@ -55,6 +55,7 @@ use super::{
     named, open_all, sql_refused,
 };
 use crate::composition::candidate_lists::{self, FirstFilter, List};
+use crate::composition::plan::EntryGrades;
 use crate::composition::runner_inputs::DesignationReading;
 use crate::surface_http::atlas::intraday::{self, SweepSnapshot};
 use crate::surface_http::blank;
@@ -479,7 +480,7 @@ fn list_row(
     day_row: Option<&StoredCandidateDay>,
     (day, market, card_session, armed_at): (&Day, &str, Option<&str>, Option<i64>),
     marks: Display<'_>,
-    instruments: &InstrumentMap,
+    (instruments, admitted): (&InstrumentMap, &EntryGrades),
     names: &NameIndex,
     defects: &mut Vec<Defect>,
 ) -> ListRow {
@@ -502,6 +503,12 @@ fn list_row(
         (List::Candidate, _) => (promoted_at(list, day, armed_at), "CANDIDATE_ARMED"),
     };
     let card = day_row.map(|d| &d.row);
+    // Its latest grade (a fall to C or D after the A/B row is `last_grade`), shown only inside the
+    // runner's entry grades: a grade outside them is no candidate grade (2026-10-26).
+    let latest_grade = day_row.map(|d| d.last_grade.clone().unwrap_or_else(|| d.row.grade.clone()));
+    let shown_grade = latest_grade
+        .clone()
+        .filter(|grade| admitted.admits_code(grade));
     let mut row = json!({
         "candidate_id": key,
         "instrument_id": candidate.instrument_id,
@@ -518,8 +525,7 @@ fn list_row(
         "scenario_id": scenario["scenario_id"],
         "scenario_revision": scenario["revision"],
         "playbook": card.map(|c| c.setup.clone()),
-        // Its latest grade: a fall to C or D after the A/B row is `last_grade`.
-        "grade": day_row.map(|d| d.last_grade.clone().unwrap_or_else(|| d.row.grade.clone())),
+        "grade": shown_grade,
         "c_ppm": card.map(|c| c.score_ppm),
         "p_ppm": card.and_then(|c| c.p_ppm),
         "s_ppm": card.and_then(|c| c.s_ppm),
@@ -577,6 +583,10 @@ fn list_row(
         {
             no_card()
         }
+        "grade" if latest_grade.is_some() => blank::not_applicable(format!(
+            "카드 등급이 러너 진입 등급({}) 밖 — 진입 후보 등급이 아니라 싣지 않음",
+            admitted.spelled()
+        )),
         "p_ppm" => blank::not_applicable("카드에 플레이북 점수 P 가 없음"),
         "s_ppm" | "w_ppm" => {
             blank::not_applicable("카드에 스토리 점수가 없음 — 스토리 없이 매긴 카드")
@@ -723,7 +733,7 @@ pub type Members = Result<BTreeMap<&'static str, (Vec<String>, Vec<String>)>, St
 pub(crate) fn read_runner(
     opened: &Opened,
     names: &NameIndex,
-    (market, day): (&str, &Day),
+    (market, day, admitted): (&str, &Day, &EntryGrades),
     marks: Display<'_>,
     screen: Screen<'_>,
 ) -> Result<(Runner, Option<String>), Refused> {
@@ -861,7 +871,7 @@ pub(crate) fn read_runner(
                         days.get(&day_key(&c.record, &c.instrument_id)),
                         (day, market, card_session.as_deref(), armed_at),
                         marks,
-                        instruments,
+                        (instruments, admitted),
                         names,
                         &mut out.defects,
                     );
@@ -1020,6 +1030,7 @@ pub fn runner_lists(
         return Err(why);
     }
     let (day, _) = day_of(config, market, now_ns);
+    let (admitted, _) = crate::surface_http::analysis::bot::entry_grades(config);
     let book = Book::new(config, &opened.instruments, reads, now_ns);
     let unplaced = |instruments: &[String]| {
         (
@@ -1031,11 +1042,17 @@ pub fn runner_lists(
         )
     };
     let read = |screen: Screen<'_>| {
-        read_runner(&opened, names, (market, &day), book.display(), screen)
-            .map(|(runner, _)| runner)
-            .map_err(|refused| match refused {
-                Refused::Invalid(_, m) | Refused::NotFound(m) | Refused::Unavailable(m) => m,
-            })
+        read_runner(
+            &opened,
+            names,
+            (market, &day, &admitted),
+            book.display(),
+            screen,
+        )
+        .map(|(runner, _)| runner)
+        .map_err(|refused| match refused {
+            Refused::Invalid(_, m) | Refused::NotFound(m) | Refused::Unavailable(m) => m,
+        })
     };
     match reads {
         Some(reads) => read(&mut junk_screen(reads.root(), config, market, now_ns)),
@@ -1910,8 +1927,14 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         now_ns,
     );
     let mut screen = junk_screen(root, config, market, now_ns);
-    let (runner, screen_problem) =
-        read_runner(&opened, &names, (market, &day), book.display(), &mut screen)?;
+    let (admitted, _) = crate::surface_http::analysis::bot::entry_grades(config);
+    let (runner, screen_problem) = read_runner(
+        &opened,
+        &names,
+        (market, &day, &admitted),
+        book.display(),
+        &mut screen,
+    )?;
     sources.push(match (&calendar_why, day.session) {
         (Some(why), _) => source_line("calendar_session", "NOT_READY", Some(why.clone())),
         (None, None) => source_line(
@@ -2125,8 +2148,15 @@ mod tests {
                 None,
             )
         };
-        let (runner, _) =
-            read_runner(&opened, &names, ("KR", &day), book.display(), &mut screen).unwrap();
+        let admitted = crate::composition::plan::EntryGrades::default();
+        let (runner, _) = read_runner(
+            &opened,
+            &names,
+            ("KR", &day, &admitted),
+            book.display(),
+            &mut screen,
+        )
+        .unwrap();
         let blank_why = super::super::not_ready(&opened.files);
         let columns = Columns::blank(&blank::not_ready("시험 — 칸 원천 없음", None, None, ""));
         assemble(

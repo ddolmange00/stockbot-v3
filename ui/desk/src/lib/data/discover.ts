@@ -40,6 +40,7 @@ import { parseRunnerCandidateRow, parseRunnerLanes, parseRuntimeSource, type Run
 export const DISCOVER_SCHEMA = {
   discover: 'ui.discover.v1',
   screener: 'ui.screener.v1',
+  screenerRows: 'ui.screener_rows.v1',
 } as const;
 
 export const DISCOVER_MARKETS = ['KR', 'US'] as const;
@@ -276,6 +277,11 @@ export interface DiscoverTable {
   rows: DiscoverRow[];
   rows_truncated: boolean;
   rows_total_count: number | null;
+  /**
+   * 행은 주제 밖에서 쪽으로(2026-10-26 — 1MB 주제 봉투가 국장 1,256행 중 200행만 싣던 것): 행 수와 이 빌드의 `snapshot`.
+   * 화면은 `GET /api/v1/screener/rows`(`ui.screener_rows.v1`)로 행을 받는다. 옛 서버(행이 주제 안)면 null.
+   */
+  rows_paged: { total: number; snapshot: string } | null;
 }
 
 export interface ScreenerMarket {
@@ -430,7 +436,44 @@ function parseDiscoverTable(d: Obj, p: string, defects: RowDefect[]): DiscoverTa
     // 1 MB 봉투가 행을 잘랐으면 서버가 남긴 표지(envelope fit) — 화면은 잘림을 숨기지 않는다.
     rows_truncated: opt(d, 'rows_truncated') === true,
     rows_total_count: intOrNull(opt(d, 'rows_total_count'), `${p}.rows_total_count`),
+    rows_paged: (() => {
+      const v = opt(d, 'rows_paged');
+      if (v === null || v === undefined) return null;
+      const o = obj(v, `${p}.rows_paged`);
+      const total = intOrNull(has(o, 'total', `${p}.rows_paged`), `${p}.rows_paged.total`);
+      return { total: total ?? 0, snapshot: str(has(o, 'snapshot', `${p}.rows_paged`), `${p}.rows_paged.snapshot`) };
+    })(),
   };
+}
+
+/** `ui.screener_rows.v1` 한 쪽 — 종목 발굴 행(서버 순서)과 쪽 정보. 워커가 쪽을 다 받아 행을 이어 붙인다. */
+export interface ScreenerRowsData {
+  market: DiscoverMarket;
+  rows: DiscoverRow[];
+  page: { offset: number; count: number; total: number; next_offset: number | null; snapshot: string };
+  row_defects: RowDefect[];
+}
+export type ScreenerRowsEnvelope = Envelope<typeof DISCOVER_SCHEMA.screenerRows, ScreenerRowsData>;
+
+export function parseScreenerRows(raw: unknown): ScreenerRowsEnvelope {
+  return parseEnvelope(raw, DISCOVER_SCHEMA.screenerRows, (value, path) => {
+    const o = obj(value, path);
+    const defects: RowDefect[] = [];
+    const po = obj(has(o, 'page', path), `${path}.page`);
+    const n = (k: string) => intOrNull(has(po, k, `${path}.page`), `${path}.page.${k}`) ?? 0;
+    return {
+      market: oneOf(has(o, 'market', path), `${path}.market`, DISCOVER_MARKETS),
+      rows: lenientList(has(o, 'rows', path), `${path}.rows`, parseDiscoverRow, defects, looseId('code')),
+      page: {
+        offset: n('offset'),
+        count: n('count'),
+        total: n('total'),
+        next_offset: intOrNull(opt(po, 'next_offset'), `${path}.page.next_offset`),
+        snapshot: str(has(po, 'snapshot', `${path}.page`), `${path}.page.snapshot`),
+      },
+      row_defects: defects,
+    };
+  });
 }
 
 export interface ScreenerData {

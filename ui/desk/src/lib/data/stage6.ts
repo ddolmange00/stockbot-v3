@@ -826,17 +826,6 @@ export interface Authority {
   fence: 'RUST' | 'PYTHON_LEGACY' | null;
   fence_basis: string;
   fence_blank_reason: string | null;
-  legacy_manifest: {
-    present: boolean | null;
-    schema: string | null;
-    mode: string | null;
-    pid: number | null;
-    boot_id: string | null;
-    desired_state: string | null;
-    generation: number | null;
-    updated_at: string | null;
-    blank_reason: string | null;
-  };
   supervisors: {
     state_dir: string;
     status: string;
@@ -857,8 +846,6 @@ function parseAuthority(v: unknown, p: string): Authority {
   const o = obj(v, p);
   const m = obj(has(o, 'rust_marker', p), `${p}.rust_marker`);
   const mp = `${p}.rust_marker`;
-  const l = obj(has(o, 'legacy_manifest', p), `${p}.legacy_manifest`);
-  const lp = `${p}.legacy_manifest`;
   return {
     root: str(has(o, 'root', p), `${p}.root`),
     rust_marker: {
@@ -874,17 +861,6 @@ function parseAuthority(v: unknown, p: string): Authority {
     fence: oneOfOrNull(has(o, 'fence', p), `${p}.fence`, ['RUST', 'PYTHON_LEGACY'] as const),
     fence_basis: str(has(o, 'fence_basis', p), `${p}.fence_basis`),
     fence_blank_reason: strOrNull(has(o, 'fence_blank_reason', p), `${p}.fence_blank_reason`),
-    legacy_manifest: {
-      present: boolOrNull(has(l, 'present', lp), `${lp}.present`),
-      schema: strOrNull(opt(l, 'schema'), `${lp}.schema`),
-      mode: strOrNull(opt(l, 'mode'), `${lp}.mode`),
-      pid: numOrNull(opt(l, 'pid'), `${lp}.pid`),
-      boot_id: strOrNull(opt(l, 'boot_id'), `${lp}.boot_id`),
-      desired_state: strOrNull(opt(l, 'desired_state'), `${lp}.desired_state`),
-      generation: numOrNull(opt(l, 'generation'), `${lp}.generation`),
-      updated_at: timeOrNull(opt(l, 'updated_at'), `${lp}.updated_at`),
-      blank_reason: blankReasonRequired(l, lp),
-    },
     supervisors: list(has(o, 'supervisors', p), `${p}.supervisors`, (s, sp) => {
       const x = obj(s, sp);
       const n = (k: string) => intOrNull(opt(x, k), `${sp}.${k}`);

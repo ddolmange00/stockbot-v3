@@ -1582,7 +1582,8 @@ fn only_a_grading_package_refuses_a_candidate_with_no_card() {
 /// FIX-1025 C2: the starter is the runner's — its card admitted, then the band. A B card (the
 /// day record's `candidate_day.grade`, admitted by the default entry grades) is no grade refusal
 /// (the retired AND chain refused anything but A); a C card is refused `DESK_GRADE_NOT_ADMITTED`, in
-/// the starter and among `against`, the grade block naming the card and why it does not enter.
+/// the starter and among `against`, the grade block naming the card and why it does not enter —
+/// without its letter (2026-10-26: a grade outside the entry grades is not shown).
 #[test]
 fn the_starter_reads_the_runners_card_grade() {
     let ir = ir(S04_130);
@@ -1590,13 +1591,15 @@ fn the_starter_reads_the_runners_card_grade() {
     let now_ns = at_ns("2026-09-25", 9);
     let card = |grade: &str, admitted: bool| {
         let mut doc = json!({
-            "grade": grade, "basis": "CANDIDATE_DAY", "card_session": "2026-09-24",
+            "grade": if admitted { json!(grade) } else { Value::Null },
+            "basis": "CANDIDATE_DAY", "card_session": "2026-09-24",
             "card_setup": "BREAKOUT_RETEST", "card_score_ppm": 700_000,
             "card_updated_at": "2026-09-24T00:00:00.000000Z",
             "starter_grade": if admitted { json!(grade) } else { Value::Null },
             "admitted_grades": "A·B", "admitted_basis": "DEPLOY",
             "rule_version": null, "a_reachable": null, "axes_hit": [], "axes_missing": [],
-            "playbook": null, "source_eligible": null, "source_tags": [], "blank_reason": null,
+            "playbook": null, "source_eligible": null, "source_tags": [],
+            "blank_reason": if admitted { Value::Null } else { json!("카드 등급이 러너 진입 등급(A·B) 밖 — 시험") },
         });
         crate::surface_http::blank::reason_nulls(&mut doc, |key| {
             crate::surface_http::blank::not_applicable(format!("{key} — 시험"))
@@ -1648,8 +1651,13 @@ fn the_starter_reads_the_runners_card_grade() {
     );
     assert_eq!(c["ladder"]["starter"]["reason"], "DESK_GRADE_NOT_ADMITTED");
     assert_eq!(c["ladder"]["starter"]["eligible_now"], false);
-    assert_eq!(c["now"]["grade"]["grade"], "C");
+    assert_eq!(c["now"]["grade"]["grade"], Value::Null);
+    assert_eq!(c["now"]["grade"]["basis"], "CANDIDATE_DAY");
     assert!(c["now"]["grade"]["starter_grade"].is_null());
+    assert!(
+        !c.to_string().contains("카드 등급 C"),
+        "the letter of a grade outside the entry grades is not shown"
+    );
     assert!(
         crate::surface_http::blank::reasonless_nulls(&c["now"]["grade"]).is_empty(),
         "{}",

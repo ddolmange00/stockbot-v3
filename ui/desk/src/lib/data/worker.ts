@@ -17,7 +17,7 @@ import { parseAtlasIntraday } from './atlasIntraday';
 import { parseAlertFeed } from './alertFeed';
 import { parseLiveError, parseLiveMessage } from './live';
 import { sameItems, unionOf, type ExposeSource, type ExposedItem } from './expose';
-import { parseDiscover, parseScreener } from './discover';
+import { parseDiscover, parseScreener, parseScreenerRows } from './discover';
 import {
   fieldPath,
   parseFieldMembers,
@@ -40,6 +40,7 @@ import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntime
 import { instrumentPath, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
 import { assertResearchHistoryRequest, RESEARCH_HISTORY_SCHEMA } from './researchHistory';
 import { detailPath, parseDetail, type DetailEnvelope, type DetailRequest } from './scenarioRequest';
+import { parseSetupScreen } from './setups';
 import { parseAccount, parseDataHealth, parseLogTail } from './stage6';
 import {
   parseAutomation,
@@ -846,9 +847,17 @@ async function detail(id: number, req: DetailRequest): Promise<void> {
     return;
   }
   const cached = detailCache.get(path) ?? null;
+  if (req.kind === 'setups') {
+    await pagedDetail(path, parseSetupScreen, cached, reply);
+    return;
+  }
+  if (req.kind === 'screenerRows') {
+    await pagedDetail(path, parseScreenerRows, cached, reply);
+    return;
+  }
   // 셋업 검색은 서버가 요청 때 레이크 스캔 표를 읽어 계산한다(세대가 바뀐 첫 읽기 · 조회 풀이 붐빌 때 10초 가까이 — 2026-10-26 05:39
   // 미장 9.95초 읽기 + 1MB 본문으로 10초 제한에 걸려 '응답 없음'). 무거운 조회 제한 시간을 쓴다.
-  const got = await fetchOnce(path, (raw: unknown) => parseDetail(req.kind, raw), cached?.etag ?? null, req.kind === 'setups' ? HEAVY_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+  const got = await fetchOnce(path, (raw: unknown) => parseDetail(req.kind, raw), cached?.etag ?? null, REQUEST_TIMEOUT_MS);
   if (got.kind === 'error') {
     reply({ kind: 'error', error: got.error });
     return;
@@ -862,6 +871,72 @@ async function detail(id: number, req: DetailRequest): Promise<void> {
   detailCache.set(path, entry);
   while (detailCache.size > INSTRUMENT_CACHE_LIMIT) detailCache.delete(detailCache.keys().next().value as string);
   reply({ kind: 'ready', env: entry.env });
+}
+
+/** 같은 계산(`snapshot`)이 아닌 쪽이 오면 첫 쪽부터 다시 받는 횟수 상한. */
+const PAGED_RESTARTS = 2;
+
+interface PagedPage {
+  offset: number;
+  count: number;
+  total: number;
+  next_offset: number | null;
+  snapshot: string;
+}
+
+/**
+ * 쪽으로 오는 요청형 조회(셋업 검색 · 종목 발굴 행) — 서버가 1MB 봉투에 맞춰 나눠 준다(2026-10-26: 미장 셋업 4,508행 중 529행,
+ * 국장 종목 발굴 1,256행 중 200행만 오던 것). 첫 쪽(ETag — 304 면 지난 합본) 뒤 `next_offset` 이 없을 때까지 같은 `snapshot` 의
+ * 다음 쪽을 받아 행을 이어 붙인 한 봉투를 화면에 준다. 다른 계산의 쪽이 오면(서버가 그사이 새로 계산) 첫 쪽부터 다시. 쪽 하나라도
+ * 못 받으면 오류 — 잘린 목록을 전부처럼 보이지 않는다.
+ */
+async function pagedDetail<E extends { data: { rows: unknown[]; page: PagedPage | null } }>(
+  path: string,
+  parse: (raw: unknown) => E,
+  cached: { env: DetailEnvelope; etag: string | null } | null,
+  reply: (outcome: DetailOutcome) => void,
+): Promise<void> {
+  for (let attempt = 0; attempt <= PAGED_RESTARTS; attempt++) {
+    const first = await fetchOnce(path, parse, attempt === 0 ? (cached?.etag ?? null) : null, HEAVY_REQUEST_TIMEOUT_MS);
+    if (first.kind === 'error') {
+      reply({ kind: 'error', error: first.error });
+      return;
+    }
+    if (first.kind === 'not-modified') {
+      if (cached) {
+        reply({ kind: 'ready', env: cached.env });
+        return;
+      }
+      continue;
+    }
+    const head = first.value;
+    const rows = [...head.data.rows];
+    let page = head.data.page;
+    let moved = false;
+    while (page && page.next_offset !== null) {
+      const next = `${path}&offset=${page.next_offset}&snapshot=${encodeURIComponent(page.snapshot)}`;
+      const got = await fetchOnce(next, parse, null, HEAVY_REQUEST_TIMEOUT_MS);
+      if (got.kind === 'error') {
+        reply({ kind: 'error', error: got.error });
+        return;
+      }
+      const gp = got.kind === 'ready' ? got.value.data.page : null;
+      if (got.kind !== 'ready' || !gp || gp.snapshot !== page.snapshot || gp.offset !== page.next_offset) {
+        moved = true;
+        break;
+      }
+      rows.push(...got.value.data.rows);
+      page = gp;
+    }
+    if (moved) continue;
+    const env = { ...head, data: { ...head.data, rows, page: page ? { ...page, offset: 0, count: rows.length } : null } } as unknown as DetailEnvelope;
+    detailCache.delete(path);
+    detailCache.set(path, { env, etag: first.etag });
+    while (detailCache.size > INSTRUMENT_CACHE_LIMIT) detailCache.delete(detailCache.keys().next().value as string);
+    reply({ kind: 'ready', env });
+    return;
+  }
+  reply({ kind: 'error', error: { kind: 'http', status: null, message: '목록을 쪽으로 받는 사이 서버가 새로 계산함 — 다시 받기', path, retrying: false } });
 }
 
 /** §21 관계망 — 주제가 아니라 한 번 조회(서버 메모리에서 만든다, 재시도는 화면의 [다시 시도]). */

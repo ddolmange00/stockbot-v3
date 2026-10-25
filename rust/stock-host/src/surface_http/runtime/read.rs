@@ -1387,6 +1387,21 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
             ("limit_price", "limit_price_raw", "price_scale"),
         ],
     )?;
+    // Each open order's plan purpose (the runner's own request), in one query.
+    let purposes = plan_purposes(
+        &tx,
+        facts
+            .open_orders
+            .iter()
+            .filter_map(|(_, row)| row.get("intent_id").and_then(Value::as_str)),
+    );
+    let (purposes, purpose_error) = match purposes {
+        Ok(purposes) => (purposes, None),
+        Err(error) => (BTreeMap::new(), Some(error.to_string())),
+    };
+    for (_, row) in &mut facts.open_orders {
+        put_purpose(row, &purposes, purpose_error.as_deref());
+    }
     // How a person's ORDER command reads each open order (§9-3): the runtime's own reader, once
     // per account and instrument with an open order, inside this snapshot. A reader error is
     // that pair's orders' reason, never the poll's failure.
@@ -1709,6 +1724,65 @@ pub fn account_fills(conn: &Connection, account_id: &str, cap: usize) -> Sql<Vec
     rows.collect()
 }
 
+/// The purpose the runner's plan of each of `intent_ids` states (`runtime.sqlite`
+/// `execution_intents.request_json` `$.plan.purpose` — `ADD`, `REDUCE`, `PROTECTIVE_EXIT`,
+/// `EXIT`), in one query: an intent with no row is absent from the map, one whose field does not
+/// read maps to `None`.
+pub fn plan_purposes<'a>(
+    runtime: &Connection,
+    intent_ids: impl IntoIterator<Item = &'a str>,
+) -> Sql<BTreeMap<String, Option<String>>> {
+    let ids: BTreeSet<&str> = intent_ids.into_iter().collect();
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let ids = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string());
+    let mut stmt = runtime.prepare(
+        "SELECT intent_id, json_extract(request_json, '$.plan.purpose') FROM execution_intents \
+         WHERE intent_id IN (SELECT value FROM json_each(?1))",
+    )?;
+    let rows = stmt.query_map([ids], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    rows.collect()
+}
+
+/// Puts on each order row (`intent_id`, `side`) its plan's purpose ([`plan_purposes`] —
+/// `purposes`, or why it has none: `read_error` when the runner's intents did not read): a `SELL`
+/// is never read as an entry for want of it (2026-10-26: an adopted sell showed as 신규 진입).
+pub fn put_purpose(
+    row: &mut Row,
+    purposes: &BTreeMap<String, Option<String>>,
+    read_error: Option<&str>,
+) {
+    let intent = row.get("intent_id").and_then(Value::as_str);
+    let found = intent.and_then(|id| purposes.get(id));
+    let why = match (found, read_error) {
+        (Some(Some(purpose)), _) => {
+            row.insert("purpose".into(), Value::String(purpose.clone()));
+            return;
+        }
+        (_, Some(error)) => crate::surface_http::blank::error(
+            "주문의 집행 의도(목적)를 읽지 못함",
+            "runtime.sqlite execution_intents",
+            error,
+            None,
+        ),
+        (Some(None), None) => crate::surface_http::blank::unjudgeable(
+            "주문의 집행 의도에 계획 목적(plan.purpose)이 없음",
+            "runtime.sqlite execution_intents",
+            "값 없음",
+        ),
+        (None, None) => crate::surface_http::blank::unjudgeable(
+            "주문의 집행 의도가 러너 기록에 없음 — 목적을 읽을 행이 없음",
+            "runtime.sqlite execution_intents",
+            "행 없음",
+        ),
+    };
+    row.insert("purpose".into(), Value::Null);
+    row.insert("purpose_blank_reason".into(), why);
+}
+
 /// Each fill's candidate by order id ([`fill_candidates`]): the candidate id, or why there is
 /// none (a blank-reason object).
 pub type FillCandidates = BTreeMap<String, Result<String, Value>>;
@@ -1850,6 +1924,45 @@ pub fn exec_facts(conn: &Connection) -> Sql<ExecFacts> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An order's plan purpose in one query: a row's `$.plan.purpose`; no row, no field and an
+    /// unread store each a named blank — never an entry by default (2026-10-26).
+    #[test]
+    fn an_order_carries_its_plan_purpose_or_why_not() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE execution_intents (intent_id TEXT PRIMARY KEY, request_json TEXT);
+             INSERT INTO execution_intents VALUES
+               ('adopt-sell:9#KR-PAPER', '{\"plan\":{\"purpose\":\"EXIT\"}}'),
+               ('e#KR-PAPER', '{\"plan\":{\"purpose\":\"ADD\"}}'),
+               ('bare#KR-PAPER', '{\"plan\":{}}');",
+        )
+        .unwrap();
+        let ids = [
+            "adopt-sell:9#KR-PAPER",
+            "e#KR-PAPER",
+            "bare#KR-PAPER",
+            "gone#KR-PAPER",
+        ];
+        let purposes = plan_purposes(&conn, ids).unwrap();
+        assert_eq!(purposes.len(), 3, "{purposes:?}");
+        let row = |id: &str, error: Option<&str>| {
+            let mut row = Row::new();
+            row.insert("intent_id".into(), Value::String(id.into()));
+            put_purpose(&mut row, &purposes, error);
+            row
+        };
+        assert_eq!(row("adopt-sell:9#KR-PAPER", None)["purpose"], "EXIT");
+        assert_eq!(row("e#KR-PAPER", None)["purpose"], "ADD");
+        for (id, needle) in [("bare#KR-PAPER", "값 없음"), ("gone#KR-PAPER", "행 없음")] {
+            let r = row(id, None);
+            assert_eq!(r["purpose"], Value::Null, "{id}");
+            assert_eq!(r["purpose_blank_reason"]["quality"], needle, "{id}");
+        }
+        let unread = row("gone#KR-PAPER", Some("database is locked"));
+        assert_eq!(unread["purpose_blank_reason"]["code"], "ERROR");
+        assert!(plan_purposes(&conn, []).unwrap().is_empty());
+    }
 
     #[test]
     fn decimals_keep_every_digit() {

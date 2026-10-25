@@ -84,11 +84,17 @@ pub struct HealthCore {
     pub files: Vec<SourceFile>,
 }
 
-/// Whether the importer thread is running and when it last finished a tick.
+/// Whether the importer thread is running, when it last finished a tick, and when the tick now
+/// running began.
 #[derive(Debug, Default)]
 pub struct ImporterStatus {
     running: AtomicBool,
     last_tick_us: AtomicI64,
+    /// When the latest tick began, µs (0 before the first): later than `last_tick_us` while
+    /// that tick runs.
+    tick_started_us: AtomicI64,
+    /// How long the last completed tick took, µs (0 before the first).
+    last_tick_took_us: AtomicI64,
 }
 
 impl ImporterStatus {
@@ -100,9 +106,58 @@ impl ImporterStatus {
         )
     }
 
+    /// The tick a reader sees: `(last completed, began of the latest, last one's duration)`, µs.
+    fn ticks(&self) -> TickClock {
+        TickClock {
+            completed_us: self.last_tick_us.load(Ordering::Acquire),
+            started_us: self.tick_started_us.load(Ordering::Acquire),
+            took_us: self.last_tick_took_us.load(Ordering::Acquire),
+        }
+    }
+
+    fn started(&self, at_us: i64) {
+        self.tick_started_us.store(at_us, Ordering::Release);
+    }
+
+    /// A tick that panicked is no tick running: a crash loop restamps a start every interval
+    /// and never completes, so without this it would read alive for good.
+    fn aborted(&self) {
+        self.tick_started_us
+            .store(self.last_tick_us.load(Ordering::Acquire), Ordering::Release);
+    }
+
     fn ticked(&self, at_us: i64) {
+        let started = self.tick_started_us.load(Ordering::Acquire);
+        if started > 0 && at_us >= started {
+            self.last_tick_took_us
+                .store(at_us - started, Ordering::Release);
+        }
         self.last_tick_us.store(at_us, Ordering::Release);
     }
+}
+
+/// The importer's tick instants as [`ImporterStatus`] last stamped them, µs (0 = never).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TickClock {
+    /// When the last tick completed (the wall clock at its end).
+    pub completed_us: i64,
+    /// When the latest tick began — after `completed_us` while it runs.
+    pub started_us: i64,
+    /// How long the last completed tick took.
+    pub took_us: i64,
+}
+
+/// Whether a running importer is alive at `now_us` (`importer.alive`): a tick completed within
+/// `window_us`, or a tick is running now that began within its own budget — `window_us`, or twice
+/// the last completed tick's measured duration when that is longer. A tick that takes 40 s
+/// (2026-10-26: the runner read models at 12–38 s each) is the importer working, not dead — the
+/// completed-tick window alone read it dead for most of every such tick; a tick still running at
+/// twice what the last one took is stuck and reads dead.
+pub fn importer_alive(clock: TickClock, window_us: i64, now_us: i64) -> bool {
+    let completed = clock.completed_us > 0 && now_us - clock.completed_us <= window_us;
+    let running = clock.started_us > 0 && clock.started_us > clock.completed_us;
+    let budget_us = window_us.max(clock.took_us.saturating_mul(2));
+    completed || (running && now_us - clock.started_us <= budget_us)
 }
 
 /// Marks the importer stopped however its loop ends, a panic included.
@@ -484,6 +539,9 @@ pub struct Store {
     /// The calendar rows' release readings of the last calendar build (FIX-1021 B8): the list
     /// leaves them to `GET /api/v1/calendar/reading`.
     calendar_readings: RwLock<Arc<super::calendar_lists::Readings>>,
+    /// The 종목 발굴 rows of the last screener build (2026-10-26): the published model leaves
+    /// them to `GET /api/v1/screener/rows` ([`super::discover::take_rows`]).
+    screener_rows: RwLock<Arc<super::discover::ScreenerRows>>,
     /// What the command surface reads of each state directory, as the last tick read it
     /// (FIX-1025 E17, [`super::command::TickNow`]).
     command_now: RwLock<Arc<Vec<super::command::TickNow>>>,
@@ -551,6 +609,7 @@ impl Store {
             wake: (Mutex::new(false), Condvar::new()),
             runtime_answers: Arc::new(ReadCache::new(RUNTIME_KEYS)),
             calendar_readings: RwLock::new(Arc::new(super::calendar_lists::Readings::new())),
+            screener_rows: RwLock::new(Arc::new(super::discover::ScreenerRows::default())),
             command_now: RwLock::new(Arc::new(Vec::new())),
         }
     }
@@ -564,6 +623,11 @@ impl Store {
     /// of that id carried one).
     pub fn calendar_reading(&self, id: &str) -> Option<Value> {
         read(&self.calendar_readings).get(id).cloned()
+    }
+
+    /// The 종목 발굴 rows of the last screener build ([`super::discover::ScreenerRows`]).
+    pub fn screener_rows(&self) -> Arc<super::discover::ScreenerRows> {
+        read(&self.screener_rows)
     }
 
     /// The runner read models kept between requests ([`super::read_cache`]).
@@ -720,13 +784,14 @@ impl Store {
     /// `importer{alive, last_tick_at}`: alive while the thread runs and has
     /// finished a tick within three intervals — of the idle interval
     /// ([`IDLE_POLL`]) when that is longer than the poll: a request that
-    /// ends a quiet spell asks before the importer it just woke has ticked.
+    /// ends a quiet spell asks before the importer it just woke has ticked —
+    /// or is in a tick that is not stuck ([`importer_alive`]).
     pub fn importer_status(&self, now_us: i64) -> (bool, Option<i64>) {
         let (running, last_tick_us) = self.status.read();
         let window_us =
             i64::try_from((self.poll.max(IDLE_POLL) * 3).as_micros()).unwrap_or(i64::MAX);
         let last = (last_tick_us > 0).then_some(last_tick_us);
-        let alive = running && last.is_some_and(|at| now_us - at <= window_us);
+        let alive = running && importer_alive(self.status.ticks(), window_us, now_us);
         (alive, last)
     }
 }
@@ -998,6 +1063,8 @@ impl Materializer {
 
     /// One poll: re-import changed files, rebuild, publish, invalidate.
     pub fn tick(&mut self, now_us: i64) -> TickReport {
+        // The wall clock, as at the end ([`ImporterStatus::ticked`]): `now_us` may be a test's.
+        self.store.status.started(self::now_us());
         let changed = self.importer.poll_at(now_us);
         let mut report = TickReport::default();
         let dictionary_changed = self.refdata.poll();
@@ -1160,6 +1227,15 @@ impl Materializer {
         self.onsets = onsets;
         if let Some(readings) = readings {
             write(&self.store.calendar_readings, readings);
+        }
+        // A fresh screener build (a kept one is `Null`): its 종목 발굴 rows leave the model for the
+        // paged route, named by this build's instant.
+        if let Some((_, screener)) = built
+            .iter_mut()
+            .find(|(model, output)| *model == Model::Screener && !output.data.is_null())
+        {
+            let rows = super::discover::take_rows(&mut screener.data, format!("screener-{now_us}"));
+            write(&self.store.screener_rows, rows);
         }
         if steady_due {
             self.steady = (
@@ -1408,6 +1484,7 @@ impl Materializer {
                     }
                     let now = now_us();
                     if catch_unwind(AssertUnwindSafe(|| self.tick(now))).is_err() {
+                        store.status.aborted();
                         eprintln!("stock-surface importer tick panicked; retrying next tick");
                     }
                 }
@@ -1418,6 +1495,56 @@ impl Materializer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `importer.alive` (2026-10-26: it flipped every ~20 s while 40 s ticks completed): a tick
+    /// completed within the window, or a tick running that began within the window or within
+    /// twice the last tick's duration; a tick past that budget, or none for the window, is dead.
+    #[test]
+    fn the_importer_is_alive_through_a_long_tick_and_dead_when_one_is_stuck() {
+        let s = 1_000_000;
+        let window = 15 * s;
+        let clock = |completed: i64, started: i64, took: i64| TickClock {
+            completed_us: completed,
+            started_us: started,
+            took_us: took,
+        };
+        assert!(
+            !importer_alive(TickClock::default(), window, 100 * s),
+            "never ticked"
+        );
+        // The first tick (prime), running: alive within the window, dead past it.
+        assert!(importer_alive(clock(0, 100 * s, 0), window, 110 * s));
+        assert!(!importer_alive(clock(0, 100 * s, 0), window, 116 * s));
+        // A 40 s tick completed at 100 s, the next began at 105 s.
+        let long = clock(100 * s, 105 * s, 40 * s);
+        for at in [100, 112, 115, 120, 130, 140, 150, 185] {
+            assert!(importer_alive(long, window, at * s), "{at} s");
+        }
+        assert!(
+            !importer_alive(long, window, 186 * s),
+            "running past 2 × 40 s = stuck"
+        );
+        // A quick tick (2 s): its running budget is the window.
+        let quick = clock(100 * s, 105 * s, 2 * s);
+        assert!(importer_alive(quick, window, 120 * s));
+        assert!(!importer_alive(quick, window, 121 * s));
+        // Idle between ticks: the completed window alone.
+        let idle = clock(100 * s, 90 * s, 2 * s);
+        assert!(importer_alive(idle, window, 115 * s));
+        assert!(!importer_alive(idle, window, 116 * s));
+        // The status stamps: the start, then the end and the measured duration.
+        let status = ImporterStatus::default();
+        status.started(10 * s);
+        assert_eq!(status.ticks(), clock(0, 10 * s, 0));
+        status.ticked(50 * s);
+        assert_eq!(status.ticks(), clock(50 * s, 10 * s, 40 * s));
+        // A tick that panicked (a crash loop restamps a start every interval, never an end): no
+        // tick running, so the completed window alone — dead past it.
+        status.started(55 * s);
+        status.aborted();
+        assert!(importer_alive(status.ticks(), window, 65 * s));
+        assert!(!importer_alive(status.ticks(), window, 66 * s));
+    }
 
     /// A runner topic changed again within 5 s waits for the first tick past it; the first
     /// publish and every other model are not held.

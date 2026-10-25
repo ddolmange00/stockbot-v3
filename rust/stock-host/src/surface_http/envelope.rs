@@ -39,6 +39,43 @@ pub const COMPRESS_MIN_BYTES: usize = 1024;
 /// §15: the largest envelope (identity encoding) one response carries.
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 
+/// Bytes of rows one page of a paged list carries (the setups screen, the screener's 종목 발굴
+/// rows — 2026-10-26: [`fit`] cut them to what one envelope holds and the rest never reached the
+/// desk): the cap less room for the rest of the data and the envelope around it.
+pub const PAGE_BUDGET: usize = MAX_BODY_BYTES - 256 * 1024;
+
+/// The rows `[start, end)` of the page at `offset`: whole rows in order, at least one when any is
+/// left, under `budget` bytes of compact JSON.
+pub fn page_span(rows: &[Value], offset: usize, budget: usize) -> (usize, usize) {
+    let start = offset.min(rows.len());
+    let (mut end, mut used) = (start, 0usize);
+    while end < rows.len() {
+        let size = rows[end].to_string().len() + 1;
+        if end > start && used + size > budget {
+            break;
+        }
+        used += size;
+        end += 1;
+    }
+    (start, end)
+}
+
+/// The `page` block of the rows `[start, end)` of `total`: the next page's offset (null with its
+/// reason on the last) and the `snapshot` a follow-up request names to page the same rows.
+pub fn page_block(start: usize, end: usize, total: usize, snapshot: &str) -> Value {
+    let mut page = serde_json::json!({
+        "offset": start,
+        "count": end - start,
+        "total": total,
+        "next_offset": (end < total).then_some(end),
+        "snapshot": snapshot,
+    });
+    super::blank::reason_nulls(&mut page, |_key: &str| {
+        super::blank::not_applicable("마지막 쪽 — 이 목록의 행을 다 보냄")
+    });
+    page
+}
+
 /// Brotli quality of a published snapshot (compressed once, served many
 /// times). Measured on the real 659 KB dictionary: quality 10 is 0.9 % larger
 /// than 11 at less than half the time (336 vs 780 ms) and 20 vs 32 MB peak.

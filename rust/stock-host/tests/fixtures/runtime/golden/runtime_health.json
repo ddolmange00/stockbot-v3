@@ -173,7 +173,11 @@
             "reason": "NO_STATEMENT"
           }
         ],
-        "new_risk_blocked": true,
+        "new_risk_blocked": null,
+        "new_risk_blocked_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "집행기는 신규 진입을 막거나 열지 않음 — 신규 진입 관문은 러너(stock-runtime) 하나"
+        },
         "release_identity": null,
         "release_identity_blank_reason": {
           "code": "NOT_APPLICABLE",

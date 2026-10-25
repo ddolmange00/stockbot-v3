@@ -19,6 +19,9 @@
   import Section from '../auto/Section.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import { discoverState as st } from './state.svelte';
+  import { DetailQuery } from './detail.svelte';
+  import type { DetailRequest } from '../../data/scenarioRequest';
+  import { describeError } from '../../data/protocol';
   import { countText } from './view';
   import { CATALYST_LABEL, GROUP_LABEL, evidenceLines, factorLine, flagText, rowsOf, axisPairs, evidenceValue, sourceWord, conditionSummary, dateWord, topShare } from './discoverTable';
 
@@ -71,6 +74,18 @@
     }
   });
 
+  // 행은 주제 밖에서 쪽으로 받는다(서버 `rows_paged` — 1MB 주제 봉투가 국장 1,256행 중 200행만 싣던 것, 2026-10-26). 옛 서버면 주제 안 행.
+  type RowsRequest = Extract<DetailRequest, { kind: 'screenerRows' }>;
+  const rowsQ = new DetailQuery<RowsRequest>();
+  const paged = $derived(topic.env?.data.markets[st.screenerMarket].discover?.rows_paged ?? null);
+  $effect(() => rowsQ.set(paged ? { kind: 'screenerRows', market: st.screenerMarket, snapshot: paged.snapshot } : null));
+  /** 이 시장의 행 — 쪽으로 받은 것(받는 중이면 null), 옛 서버면 주제 안 행. */
+  function allRows(inTopic: readonly DiscoverRow[]): readonly DiscoverRow[] | null {
+    if (!paged) return inTopic;
+    const env = rowsQ.state.env;
+    return env && env.data.market === st.screenerMarket && env.data.page.snapshot === paged.snapshot ? env.data.rows : null;
+  }
+
   function openSymbol(e: MouseEvent, market: DiscoverMarket, r: DiscoverRow) {
     overlays.open('drawer', { type: 'symbol', market, code: r.code }, { returnFocus: e.currentTarget as HTMLElement });
   }
@@ -102,7 +117,8 @@
         >
           {#if m.discover}
             {@const d = m.discover}
-            {@const rows = rowsOf(d.rows, group)}
+            {@const got = allRows(d.rows)}
+            {@const rows = rowsOf(got ?? [], group)}
             <!-- 요약 맨 위: 그룹별 수 · 등급 · 기준일 둘 · 판정 불가 한 줄(서버 문장) -->
             <p class="line">
               {#each d.counts.groups as [k, n], i (k)}{i > 0 ? ' · ' : ''}{GROUP_LABEL[k] ?? k} {countText(n)}{/each}
@@ -131,7 +147,13 @@
               </p>
             {/if}
 
-            {#if rows.length}
+            {#if got === null}
+              {#if rowsQ.state.error}
+                <p class="note warn">종목 행을 받지 못함 — {describeError(rowsQ.state.error)} · <button type="button" class="more inline" onclick={() => paged && rowsQ.reload({ kind: 'screenerRows', market, snapshot: paged.snapshot })}>다시 받기</button></p>
+              {:else}
+                <SkLines lines={8} />
+              {/if}
+            {:else if rows.length}
               <div class="tbl-wrap">
                 <table class="tbl">
                   <thead>

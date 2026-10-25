@@ -70,7 +70,7 @@
         filled: typeof r.filled === 'string' ? r.filled : null,
         limit: typeof r.limit_price === 'string' ? r.limit_price : null,
         state: typeof r.state === 'string' ? r.state : null,
-        purpose: purposeOf(typeof r.intent_id === 'string' ? r.intent_id : null),
+        purpose: purposeOf(typeof r.intent_id === 'string' ? r.intent_id : null, typeof r.side === 'string' ? r.side : null, typeof r.purpose === 'string' ? r.purpose : null),
         reserved: (acct?.reservations ?? []).find((x) => x.reservation_id === r.intent_id)?.amount,
       })),
   );

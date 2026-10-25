@@ -208,8 +208,8 @@
               {@const down = adoptedDownText(sv)}
               <span class="r" use:tip={down.tip}>{down.text}</span>
             {:else}
-            <Term domain="lifecycle" code={sv.lifecycle_state} empty="수명 상태 없음" />
-            · {sv.supervisor?.running === true ? '실행 중' : sv.supervisor?.running === false ? '멈춤' : sv.supervisor === null ? `감독기 기록 없음${sv.blank_reason || sv.fault ? '' : ` — ${NO_REASON}`}` : `실행 여부 값 없음${sv.supervisor.fault ? ` — ${faultText(sv.supervisor.fault, sv.supervisor.restarts ?? null)}` : sv.blank_reason || sv.fault ? '' : ` — ${NO_REASON}`}`}
+            <!-- 준비 조건이 없는 자식(서버가 수명 단계를 사유와 함께 비움)은 실행 여부만 — 기동(STARTING)이 정상 가동이다. -->
+            {#if sv.lifecycle_state || !sv.lifecycle_state_blank_reason}<Term domain="lifecycle" code={sv.lifecycle_state} empty="수명 상태 없음" /> · {/if}{sv.supervisor?.running === true ? '실행 중' : sv.supervisor?.running === false ? '멈춤' : sv.supervisor === null ? `감독기 기록 없음${sv.blank_reason || sv.fault ? '' : ` — ${NO_REASON}`}` : `실행 여부 값 없음${sv.supervisor.fault ? ` — ${faultText(sv.supervisor.fault, sv.supervisor.restarts ?? null)}` : sv.blank_reason || sv.fault ? '' : ` — ${NO_REASON}`}`}
             {#if sv.clock}· 시계 <Term domain="clock" code={sv.clock.status} />{/if}
             {#if sv.new_risk_blocked === true}· 신규 위험 차단{/if}
             {#if sv.broker_write_capable === false}· 브로커 쓰기 없음{/if}

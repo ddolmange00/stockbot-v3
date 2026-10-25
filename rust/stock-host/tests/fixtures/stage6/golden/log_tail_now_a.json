@@ -7,8 +7,8 @@
         "blank_reason": null,
         "bytes": 17049,
         "from_offset": 0,
-        "id": "trade_runner",
-        "label": "legacy 러너",
+        "id": "discord_bot",
+        "label": "디스코드 표면",
         "lines": [
           "2026-09-25 14:00:00 INFO tick 60 appkey=*** price=71000",
           "2026-09-25 14:01:00 INFO tick 61 appkey=*** price=71000",
@@ -212,19 +212,8 @@
           "2026-09-25 14:19:00 INFO tick 259 appkey=*** price=71000"
         ],
         "modified_at": "2026-09-25T05:59:59.000000Z",
-        "path": "logs/trade_runner.log",
-        "status": "OK"
-      },
-      {
-        "blank_reason": "디스코드 로그 없음",
-        "bytes": null,
-        "from_offset": null,
-        "id": "discord_bot",
-        "label": "디스코드 표면",
-        "lines": null,
-        "modified_at": null,
         "path": "logs/discord_bot.log",
-        "status": "MISSING"
+        "status": "OK"
       },
       {
         "blank_reason": null,
@@ -257,15 +246,9 @@
   "files": [
     {
       "blank_reason": null,
-      "name": "trade_runner_log",
-      "path": "logs/trade_runner.log",
-      "status": "OK"
-    },
-    {
-      "blank_reason": "디스코드 로그 없음",
       "name": "discord_bot_log",
       "path": "logs/discord_bot.log",
-      "status": "MISSING"
+      "status": "OK"
     },
     {
       "blank_reason": null,

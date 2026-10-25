@@ -197,8 +197,10 @@ pub(crate) fn entry_grades(
 /// FIX-1025 C2 admits every entry at (`plan.rs` `below_threshold`: a trigger's card at the gate,
 /// a starter's own card in `size_starter`, a waiting candidate's in `hold_request`, against
 /// `runner.entry_grades`). An A/B card is a `candidate_day` row (its latest grade: a fall to C or
-/// D is `last_grade`); a C/D name is in `candidate_day_names`, by instrument. `starter_grade` is
-/// the grade when the runner admits it, else `null`. The §3-3 axis report
+/// D is `last_grade`); a C/D name is in `candidate_day_names`, by instrument. `grade` and
+/// `starter_grade` are that grade when the runner admits it, else `null` with why — a card
+/// outside the entry grades is no candidate grade shown to the owner (2026-10-26); its `basis`
+/// and `card_session` stay, so a reader still tells a refused card from none. The §3-3 axis report
 /// (`CandidateGradeReport::starter_grade`, `starter_grade_*` on the starter's
 /// `CAPITAL_DECISION`) is recorded only (decision h) and kept nowhere since generation 29: its
 /// fields are blank with that cause.
@@ -254,17 +256,24 @@ pub(crate) fn card_grade(
         }
     };
     let enters = admitted.admits_code(&grade);
+    let spelled = admitted.spelled();
     let report =
         "§3-3 축 등급 보고서는 기록만 하고 진입 관문이 아님 — 러너 기록 세대 29부터 저장하지 않음";
+    // A card outside the entry grades (C · D by default) is no candidate grade to show
+    // (2026-10-26): its letter is left out, the card's basis and session stay (a refusal reads
+    // them — `symbol_plan::card_admitted`).
+    let outside = format!(
+        "카드 등급이 러너 진입 등급({spelled}) 밖 — 진입 후보 등급이 아니라 등급을 싣지 않음"
+    );
     let mut out = json!({
-        "grade": grade,
+        "grade": enters.then(|| grade.clone()),
         "basis": basis,
         "card_session": session,
         "card_setup": setup,
         "card_score_ppm": score_ppm,
         "card_updated_at": updated,
         "starter_grade": enters.then(|| grade.clone()),
-        "admitted_grades": admitted.spelled(),
+        "admitted_grades": spelled.clone(),
         "admitted_basis": if admitted_why.is_some() { "RUNNER_DEFAULT" } else { "DEPLOY" },
         "rule_version": null,
         "a_reachable": null,
@@ -275,16 +284,19 @@ pub(crate) fn card_grade(
         "source_tags": [],
         // Why the admitted grades are the runner's default (the deploy's did not read).
         "admitted_reason": admitted_why,
-        "blank_reason": null,
+        // The desk's grade reader takes a null grade's sentence here (`candidateGrade.ts`).
+        "blank_reason": (!enters).then(|| outside.clone()),
     });
-    let spelled = admitted.spelled();
+    if !enters {
+        out["grade_blank_reason"] = blank::not_applicable(outside);
+    }
     blank::reason_nulls(&mut out, |key: &str| match key {
         "starter_grade" => blank::not_applicable(format!(
-            "카드 등급 {grade} — 러너 진입 등급({spelled}) 밖이라 진입을 받지 않음"
+            "카드 등급이 러너 진입 등급({spelled}) 밖이라 진입을 받지 않음"
         )),
-        "card_setup" | "card_score_ppm" | "card_updated_at" => {
-            blank::not_applicable("C · D 카드는 러너가 이름만 남김 — 셋업 · 점수 행 없음")
-        }
+        "card_setup" | "card_score_ppm" | "card_updated_at" => blank::not_applicable(
+            "러너는 진입 등급(A·B) 카드만 셋업 · 점수 행으로 남기고 그 밖은 이름만 남김 — 셋업 · 점수 행 없음",
+        ),
         _ => blank::not_applicable(report),
     });
     out

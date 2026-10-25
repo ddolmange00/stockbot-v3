@@ -4,17 +4,6 @@
       "fence": "PYTHON_LEGACY",
       "fence_basis": "ARTIFACT_PRESENT",
       "fence_blank_reason": "환경 변수로 고른 권한은 다른 프로세스의 것이라 보이지 않음 — 파일 표지만 판정",
-      "legacy_manifest": {
-        "blank_reason": null,
-        "boot_id": "boot-7",
-        "desired_state": "stopped",
-        "generation": 3,
-        "mode": "shadow",
-        "pid": 4242,
-        "present": true,
-        "schema": "active_runtime.v2",
-        "updated_at": "2026-09-24T12:00:00.000000Z"
-      },
       "root": "data/state",
       "rust_marker": {
         "blank_reason": null,
@@ -610,12 +599,6 @@
       "name": "rust_authority_marker",
       "path": "data/state/rust-authority.v1",
       "status": "MISSING"
-    },
-    {
-      "blank_reason": null,
-      "name": "legacy_runtime_manifest",
-      "path": "data/state/active_runtime.json",
-      "status": "OK"
     },
     {
       "blank_reason": null,

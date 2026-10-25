@@ -236,6 +236,7 @@
         "name": "삼성전자",
         "order_id": "i-kr-1",
         "order_kind": "MARKET",
+        "purpose": "ADD",
         "qty": "30",
         "side": "BUY",
         "state": "FILLED",

@@ -20,6 +20,7 @@ function svc(service: string, extra: Record<string, unknown> = {}) {
     status: 'OK',
     supervisor: { pid: 1, running: true, restarts: 0, started_at: null, last_snapshot_at: null, observed_at: null, health_stale: false, exit_code: null, fault: null },
     lifecycle_state: 'READY',
+    lifecycle_state_blank_reason: null,
     fenced: null,
     fault: null,
     execution_connected: null,

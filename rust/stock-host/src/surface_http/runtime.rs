@@ -259,6 +259,31 @@ fn read_deployment(state_dir: &std::path::Path, now_ns: i64) -> Deployment {
         }
         _ => read::FillCandidates::new(),
     };
+    // Each order's plan purpose, from the runner's own request (`execution_intents`), in one
+    // query: what the order book says an order was for.
+    let mut exec = exec;
+    if let Some(exec) = exec.as_mut() {
+        let ids = exec
+            .orders
+            .iter()
+            .filter_map(|(_, row)| row.get("intent_id").and_then(Value::as_str));
+        let unopened = || {
+            runtime
+                .reason
+                .clone()
+                .unwrap_or_else(|| format!("{}을 열지 못함", read::db_text(read::RUNTIME_DB)))
+        };
+        let (purposes, error) = match &runtime_conn {
+            Some(conn) => match read::plan_purposes(conn, ids) {
+                Ok(purposes) => (purposes, None),
+                Err(error) => (BTreeMap::new(), Some(error.to_string())),
+            },
+            None => (BTreeMap::new(), Some(unopened())),
+        };
+        for (_, row) in &mut exec.orders {
+            read::put_purpose(row, &purposes, error.as_deref());
+        }
+    }
     let today = match (&runtime_conn, &facts) {
         (Some(conn), Some(facts)) => truth::today_realized(
             conn,
@@ -3055,6 +3080,58 @@ fn adopted_service(row: &mut Value, raw: &Value, running: bool, fault: Option<&s
     }
 }
 
+/// The supervisor child a `services[]` row names, by its contract string (`None` = a name this
+/// build does not know).
+fn child_of(service: &str) -> Option<crate::supervisor::health::Child> {
+    use crate::supervisor::health::Child;
+    [Child::Collector, Child::BrokerView, Child::LiveExecd]
+        .into_iter()
+        .chain(
+            stock_runtime::lifecycle::ServiceKind::ALL
+                .into_iter()
+                .map(Child::Service),
+        )
+        .find(|child| child.code() == service)
+}
+
+/// Puts the cells of a `services[]` row that read wrong as the child states them, before the
+/// row's generic reasons ([`reason_service`]):
+///
+/// * `lifecycle_state` `STARTING` of a child that declares no readiness — the read model (§8
+///   names no readiness conditions for it), the collector and the Toss account reader: that is
+///   their steady state while they serve (`supervisor::health::child_serving`), never a start
+///   that did not finish, so it is `null` with why (the desk reads the supervisor's `running`);
+///   `DRAINING` / `STOPPED` pass through;
+/// * `new_risk_blocked` of an execd (Shadow / paper and live): execd keeps no clock-sync worker,
+///   so its own flag is always set, and it gates nothing — the runtime is the one admission point
+///   of new risk. `null` with why.
+fn restate_service(row: &mut Value, service: &str) {
+    use crate::supervisor::health::Child;
+    use stock_runtime::lifecycle::ServiceKind;
+    let Some(child) = child_of(service) else {
+        return;
+    };
+    let steady_starting = match child {
+        Child::Service(kind) => kind.required_conditions().is_empty(),
+        Child::Collector | Child::BrokerView => true,
+        Child::LiveExecd => false,
+    };
+    if steady_starting && row["lifecycle_state"] == "STARTING" {
+        row["lifecycle_state"] = Value::Null;
+        row["lifecycle_state_blank_reason"] = blank::not_applicable(
+            "준비 조건이 없는 자식 — 수명 단계가 기동(STARTING)에 머무는 것이 정상 가동 상태라 싣지 않음(가동 여부 = 감독기 실행 기록)",
+        );
+    }
+    if matches!(child, Child::Service(ServiceKind::Execd) | Child::LiveExecd)
+        && row["new_risk_blocked"].is_boolean()
+    {
+        row["new_risk_blocked"] = Value::Null;
+        row["new_risk_blocked_blank_reason"] = blank::not_applicable(
+            "집행기는 신규 진입을 막거나 열지 않음 — 신규 진입 관문은 러너(stock-runtime) 하나",
+        );
+    }
+}
+
 /// Why each blank cell of a `services[]` row of [`system`] is blank: what the supervisor's
 /// record of the child (`supervisor::health::ChildMeta`) and the child's own snapshot
 /// (`service::Snapshot`) leave out. `running` / `started` = the supervisor's word on the
@@ -3242,6 +3319,7 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                         "driver_stall": get("driver_stall"),
                         "blank_reason": join(&reasons),
                     });
+                    restate_service(&mut row, &child.service);
                     reason_service(&mut row, meta.running, meta.pid.is_some(), snapshot.is_some());
                     adopted_service(&mut row, raw, meta.running, meta.fault.as_deref());
                     row
@@ -4046,5 +4124,43 @@ mod tests {
                 assert!(why.contains(needle), "{id} {key}: {why}");
             }
         }
+    }
+
+    /// A child that declares no readiness serves at `STARTING`: the read model, the collector
+    /// and the account reader show no lifecycle (the supervisor's `running` says up); their
+    /// `DRAINING` passes through, and the runtime's `STARTING` stays. An execd's
+    /// `new_risk_blocked` gates nothing and is blank; the runtime's stays.
+    #[test]
+    fn steady_starting_children_and_execd_risk_flags_are_restated() {
+        let row = |service: &str, state: &str| {
+            let mut row =
+                json!({"service": service, "lifecycle_state": state, "new_risk_blocked": true});
+            restate_service(&mut row, service);
+            row
+        };
+        for service in ["STOCK_SURFACE", "STOCK_STREAM", "STOCK_BROKER_VIEW"] {
+            let r = row(service, "STARTING");
+            assert_eq!(r["lifecycle_state"], Value::Null, "{service}");
+            assert_eq!(
+                r["lifecycle_state_blank_reason"]["code"], "NOT_APPLICABLE",
+                "{service}"
+            );
+            assert_eq!(r["new_risk_blocked"], true, "{service}");
+            assert_eq!(row(service, "DRAINING")["lifecycle_state"], "DRAINING");
+        }
+        let runtime = row("STOCK_RUNTIME", "STARTING");
+        assert_eq!(runtime["lifecycle_state"], "STARTING");
+        assert_eq!(runtime["new_risk_blocked"], true);
+        for service in ["STOCK_EXECD", "STOCK_EXECD_LIVE"] {
+            let r = row(service, "STARTING");
+            assert_eq!(r["lifecycle_state"], "STARTING", "{service}");
+            assert_eq!(r["new_risk_blocked"], Value::Null, "{service}");
+            assert_eq!(
+                r["new_risk_blocked_blank_reason"]["code"], "NOT_APPLICABLE",
+                "{service}"
+            );
+        }
+        let unknown = row("STOCK_SOMETHING", "STARTING");
+        assert_eq!(unknown["lifecycle_state"], "STARTING");
     }
 }

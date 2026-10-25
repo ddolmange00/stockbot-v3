@@ -10,6 +10,7 @@
  */
 import {
   boolOrNull,
+  fail,
   has,
   list,
   numOrNull,
@@ -420,7 +421,20 @@ export interface SetupScreenData {
   rows: SetupScreenRow[];
   /** 서버가 행을 잘랐으면 자르기 전 행 수(`rows_total_count` + `rows_truncated`) — 다 실었거나 옛 서버면 null. */
   rows_total_count: number | null;
+  /**
+   * 쪽(2026-10-26 — 1MB 봉투가 행을 자르던 것을 쪽으로): 이 답이 실은 행의 첫 자리 · 수 · 전체 행 수 · 다음 쪽 자리 · 같은 계산을
+   * 이어 받을 때 대는 `snapshot`. 워커가 다음 쪽을 다 받아 행을 이어 붙인 뒤 화면에 준다. 옛 서버면 null.
+   */
+  page: SetupScreenPage | null;
   gaps: { field: string; reason: string }[];
+}
+
+export interface SetupScreenPage {
+  offset: number;
+  count: number;
+  total: number;
+  next_offset: number | null;
+  snapshot: string;
 }
 
 export type SetupScreenEnvelope = Envelope<typeof SETUP_SCREEN_SCHEMA, SetupScreenData>;
@@ -497,6 +511,18 @@ export function parseSetupScreen(raw: unknown): SetupScreenEnvelope {
         };
       }),
       rows_total_count: opt(o, 'rows_truncated') === true ? numOrNull(opt(o, 'rows_total_count'), `${path}.rows_total_count`) : null,
+      page: (() => {
+        const pv = opt(o, 'page');
+        if (pv === null || pv === undefined) return null;
+        const po = obj(pv, `${path}.page`);
+        const n = (k: string) => {
+          const v = numOrNull(has(po, k, `${path}.page`), `${path}.page.${k}`);
+          if (v === null || !Number.isInteger(v) || v < 0) fail(`${path}.page.${k}`, '0 이상의 정수', v);
+          return v as number;
+        };
+        const next = numOrNull(opt(po, 'next_offset'), `${path}.page.next_offset`);
+        return { offset: n('offset'), count: n('count'), total: n('total'), next_offset: next, snapshot: str(has(po, 'snapshot', `${path}.page`), `${path}.page.snapshot`) };
+      })(),
       gaps: (() => {
         const g = opt(o, 'gaps');
         return g === null || g === undefined
