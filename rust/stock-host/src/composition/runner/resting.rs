@@ -70,10 +70,10 @@ use stock_domain::numeric::Price;
 use stock_domain::time::Pit4;
 use stock_features::OpenEstimate;
 
+use super::super::extended_tape::{OPEN_ESTIMATE_MAX_AGE_NS, open_check_due};
 use super::super::plan::{
     ENTRY_CLOSE_LEAD_NS, EntryGrades, EntryKind, RESTING_DRAFT, standing_order,
 };
-use super::super::extended_tape::{OPEN_ESTIMATE_MAX_AGE_NS, open_check_due};
 use super::super::scan::EntryIntentDraft;
 use super::{AccountRead, Runner, TickReport, local_date};
 
@@ -692,9 +692,18 @@ mod tests {
         };
         let x = Price::new(9_800, 0).unwrap();
         let held = open_gap_below_x(x, &estimate(9_790, 1_000_000_000), now).expect("held");
-        assert!(held.starts_with("LADDER_ENTRY_OPEN_GAP_BELOW_X: "), "{held}");
-        assert!(open_gap_below_x(x, &estimate(9_800, 0), now).is_some(), "at X");
-        assert!(open_gap_below_x(x, &estimate(9_810, 0), now).is_none(), "over X");
+        assert!(
+            held.starts_with("LADDER_ENTRY_OPEN_GAP_BELOW_X: "),
+            "{held}"
+        );
+        assert!(
+            open_gap_below_x(x, &estimate(9_800, 0), now).is_some(),
+            "at X"
+        );
+        assert!(
+            open_gap_below_x(x, &estimate(9_810, 0), now).is_none(),
+            "over X"
+        );
         assert!(
             open_gap_below_x(x, &estimate(9_700, OPEN_ESTIMATE_MAX_AGE_NS + 1), now).is_none(),
             "stale"
@@ -703,7 +712,10 @@ mod tests {
             received_ns: now + 1,
             ..estimate(9_700, 0)
         };
-        assert!(open_gap_below_x(x, &unknowable, now).is_none(), "not knowable yet");
+        assert!(
+            open_gap_below_x(x, &unknowable, now).is_none(),
+            "not knowable yet"
+        );
         let scaled = OpenEstimate {
             price: Price::new(97_000, 1).unwrap(),
             ..estimate(9_700, 0)

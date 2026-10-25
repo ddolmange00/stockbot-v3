@@ -1303,11 +1303,7 @@ impl Lot {
 }
 
 /// The KRX opening call's expected price `raw` as of `age_ns` before `at`.
-fn krx_estimate(
-    raw: i64,
-    at: i64,
-    age_ns: i64,
-) -> Option<Result<OpenEstimate, OpenEstimateGap>> {
+fn krx_estimate(raw: i64, at: i64, age_ns: i64) -> Option<Result<OpenEstimate, OpenEstimateGap>> {
     Some(Ok(OpenEstimate {
         price: price(raw),
         volume: Some(5_000),
@@ -1380,7 +1376,11 @@ fn a_fresh_open_estimate_at_or_under_x_withdraws_the_resting_entry_before_the_op
     assert_eq!(recorded(&none), ["LADDER_OPEN_ESTIMATE_MISSING"]);
     let again = lot.clock_with(check + MINUTE, Some(Err(OpenEstimateGap::NotObserved)));
     assert!(cancels(&again).is_empty(), "{:?}", again.outputs);
-    assert!(recorded(&again).is_empty(), "once a session: {:?}", again.outputs);
+    assert!(
+        recorded(&again).is_empty(),
+        "once a session: {:?}",
+        again.outputs
+    );
 
     // Stale (4 min old, under X): recorded, never acted on.
     let (mut lot, _) = opened(kst(8, 31, 0));

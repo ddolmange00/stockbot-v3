@@ -457,10 +457,7 @@ fn the_open_gap_and_the_chase_cancel_a_working_entry() {
             ("rung_is_absorb_add", pattern("FFFFFF F F FFF")),
             ("warn_freeze", pattern("FFFFFF F F FFF")),
             ("add_window_open", pattern("TTTTTT T T TTT")),
-            (
-                "vi_state",
-                Column::Code(vec![Some("CLEAR".to_owned()); 11]),
-            ),
+            ("vi_state", Column::Code(vec![Some("CLEAR".to_owned()); 11])),
             ("open_check_due", pattern("TTTTFT T F FFF")),
             ("open_x_known", pattern("TTTTTF T F FFF")),
             ("open_estimate_fresh", pattern("TTFFTT T F FFF")),
@@ -487,8 +484,8 @@ fn the_open_gap_and_the_chase_cancel_a_working_entry() {
     assert_eq!(
         rows,
         [
-            "w3g", "default", "w3n", "default", "default", "default", "default", "w3r", "l4",
-            "l4", "w3r"
+            "w3g", "default", "w3n", "default", "default", "default", "default", "w3r", "l4", "l4",
+            "w3r"
         ]
     );
     assert_eq!(
@@ -499,8 +496,14 @@ fn the_open_gap_and_the_chase_cancel_a_working_entry() {
         chain_actions(&out[2]),
         ["Record(LADDER_OPEN_ESTIMATE_MISSING)"]
     );
-    assert_eq!(chain_actions(&out[7]), ["Cancel(LADDER_ENTRY_CHASE_EXCEEDED)"]);
-    assert_eq!(chain_actions(&out[10]), ["Cancel(LADDER_ENTRY_CHASE_EXCEEDED)"]);
+    assert_eq!(
+        chain_actions(&out[7]),
+        ["Cancel(LADDER_ENTRY_CHASE_EXCEEDED)"]
+    );
+    assert_eq!(
+        chain_actions(&out[10]),
+        ["Cancel(LADDER_ENTRY_CHASE_EXCEEDED)"]
+    );
 }
 
 /// The latch keeps the first reason: a kill on an X-model lot turns it off; a closed scenario

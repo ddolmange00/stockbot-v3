@@ -1796,7 +1796,10 @@ fn invalidation_after_the_starter_exits_it() {
 fn a_refused_invalidation_exit_is_sold_again_on_the_next_fresh_book() {
     let mut lot = Lot::starter_filled();
     let batch = close_invalidated(&mut lot, kst(10, 30, 0));
-    let first = buy_or_sell(&batch).intents[0].intent_id().as_str().to_owned();
+    let first = buy_or_sell(&batch).intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
     assert_eq!(buy_or_sell(&batch).intents[0].side(), Side::Sell);
     let stale = |intent: &str| OrderEvent::PreflightDenied {
         reason: format!(
@@ -1835,7 +1838,10 @@ fn a_refused_invalidation_exit_is_sold_again_on_the_next_fresh_book() {
     assert!(!plans_any(&waiting), "{:?}", waiting.outputs);
     // … past it the wanted exit is sold again on the print (D1).
     let again = lot.mark(9_950, kst(10, 30, 12));
-    let second = buy_or_sell(&again).intents[0].intent_id().as_str().to_owned();
+    let second = buy_or_sell(&again).intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
     assert_eq!(buy_or_sell(&again).intents[0].side(), Side::Sell);
     assert_eq!(buy_or_sell(&again).intents[0].qty(), shares(111));
     assert_ne!(second, first);
@@ -1906,7 +1912,10 @@ fn a_lot_that_wants_out_claims_its_book_first() {
     let at = kst(10, 30, 0);
     assert_eq!(tier(&lot, at), [(DemandReason::OpenPosition, None)]);
     let batch = close_invalidated(&mut lot, at);
-    let sell = buy_or_sell(&batch).intents[0].intent_id().as_str().to_owned();
+    let sell = buy_or_sell(&batch).intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
     assert_eq!(
         tier(&lot, at),
         [(DemandReason::OpenPosition, Some(PRIORITY_EXIT_PENDING))],

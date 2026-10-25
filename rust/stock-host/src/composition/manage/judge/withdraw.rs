@@ -48,7 +48,9 @@ pub(in crate::composition::manage) fn withdraw_tick(
     let sources = account.map_or_else(Sources::default, |account| {
         account.sources.subset(lot.market(), lot.instrument())
     });
-    let estimate = sources.open_estimate(lot.market(), lot.instrument()).cloned();
+    let estimate = sources
+        .open_estimate(lot.market(), lot.instrument())
+        .cloned();
     let scope = RungScope {
         package: None,
         instrument: Some(&instrument),
