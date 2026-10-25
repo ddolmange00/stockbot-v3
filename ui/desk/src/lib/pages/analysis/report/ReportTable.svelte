@@ -177,8 +177,8 @@
   function pick(id: string): void {
     picked = picked === id ? null : id;
   }
-  /** 날짜 꼴 값(YYYY-MM-DD 로 시작) — 칸에서 줄을 바꾸지 않는다. 판정 아님, 표시 줄바꿈만. */
-  const DAY = /^\d{4}-\d{2}-\d{2}/;
+  /** 날짜 · 날짜 범위 값(YYYY-MM-DD 또는 YYYY-MM-DD – YYYY-MM-DD, 그 밖의 글 없음) — 칸에서 줄을 바꾸지 않는다. 판정 아님, 표시 줄바꿈만. */
+  const DAY = /^\d{4}-\d{2}-\d{2}(\s*[–~-]\s*\d{4}-\d{2}-\d{2})?$/;
 </script>
 
 <figure class="rt" aria-labelledby="{uid}-title">
