@@ -53,6 +53,42 @@ describe('ui.briefing.v1', () => {
     expect(g.excluded_inputs).toEqual([['kr_night_futures', '야간선물 세션 종료']]);
   });
 
+  it('갭 예보 새 칸(대상 세션 · 구간 수준 · 검증 한 줄 · 모델 · 입력 행)은 골든에 null 로 있고 가드가 그대로 둔다', () => {
+    const g = env.data.gap_forecast;
+    expect([g.target_session, g.interval_level, g.validation_summary, g.model]).toEqual([null, null, null, null]);
+    expect(g.inputs).toEqual([{ name: 'us_futures', feature_value: 0.2, weight: 0.5, source: null, as_of: null, sessions: [] }]);
+  });
+
+  it('walk-forward 스냅샷 = 서버 값 그대로(화면은 계산하지 않는다)', () => {
+    const b = raw('briefing');
+    const summary = '과거 250세션 순차 검증(2025-10-10~2026-10-23) · 평균 오차 1.19%p(무예측 1.57%p 대비 -24%) · 방향 적중 81%(갭 0.2% 초과 234세션) · 80% 구간 적중 79% · 2차 명세 C2';
+    Object.assign(b.data.gap_forecast, {
+      forecast_pct: 0.277456,
+      interval_low: -1.470565,
+      interval_high: 1.997031,
+      prob_gap_up: 0.6,
+      target_session: '2026-10-26',
+      interval_level: 0.8,
+      validation_summary: summary,
+      model: { round: 2, spec: 'C2', estimator: 'ridge', band: '예보 + s × 표준화 잔차', n_train: 2529, walk_forward_window: { first: '2025-10-10', last: '2026-10-23', n: 250 } },
+      inputs_used: {
+        spy_pre: { feature_value: -0.533385, return_pct: -0.533385, weight: 0.774251, source: 'SPY 시가 갭(직전 종가→시가, 미장 일봉)', as_of: '2026-10-24T11:39:43.929438Z', sessions: ['2026-10-23'] },
+        semis_post: { feature_value: 1.021304, weight: 0.366956, source: '미 반도체 7종 장중 평균(시가→종가, 미장 일봉)', sessions: ['2026-10-23'] },
+      },
+    });
+    const g = parseBriefing(b).data.gap_forecast;
+    expect([g.forecast_pct, g.interval_low, g.interval_high, g.prob_gap_up, g.interval_level]).toEqual([0.277456, -1.470565, 1.997031, 0.6, 0.8]);
+    expect(g.target_session).toBe('2026-10-26');
+    expect(g.validation_summary).toBe(summary);
+    expect(g.model).toEqual({ round: 2, spec: 'C2', estimator: 'ridge', band: '예보 + s × 표준화 잔차', n_train: 2529, window_first: '2025-10-10', window_last: '2026-10-23', window_n: 250 });
+    // 서버 순서 그대로 · 원천 문장 · 기록 시각 원문
+    expect(g.inputs?.map((r) => [r.name, r.feature_value, r.weight, r.source, r.as_of, r.sessions])).toEqual([
+      ['spy_pre', -0.533385, 0.774251, 'SPY 시가 갭(직전 종가→시가, 미장 일봉)', '2026-10-24T11:39:43.929438Z', ['2026-10-23']],
+      ['semis_post', 1.021304, 0.366956, '미 반도체 7종 장중 평균(시가→종가, 미장 일봉)', null, ['2026-10-23']],
+    ]);
+    expect(g.inputs_used).toEqual(['spy_pre', 'semis_post']);
+  });
+
   it('구획 as-of 는 export 시각 기준으로 구분된다(머리줄 구획)', () => {
     expect(env.data.header.state?.as_of_basis).toBe('EXPORT_CUTOFF');
     expect(stateLine(env.data.header.state!, NOW_A).text).toBe('실시간 · export 시각 기준 12:00:00 (1분 전)');

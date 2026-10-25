@@ -65,6 +65,11 @@
     },
     "gap_forecast": {
       "authority": "OBSERVE_ONLY",
+      "cutoff_at": null,
+      "cutoff_at_blank_reason": {
+        "code": "NOT_READY",
+        "text": "60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다. — 예측 값 없음(UNAVAILABLE_NO_APPROVED_MODEL)"
+      },
       "direction_hit_rate": null,
       "direction_hit_rate_blank_reason": {
         "code": "NOT_READY",
@@ -91,8 +96,18 @@
         "code": "NOT_READY",
         "text": "60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다. — 예측 값 없음(UNAVAILABLE_NO_APPROVED_MODEL)"
       },
+      "interval_level": null,
+      "interval_level_blank_reason": {
+        "code": "NOT_READY",
+        "text": "60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다. — 예측 값 없음(UNAVAILABLE_NO_APPROVED_MODEL)"
+      },
       "interval_low": null,
       "interval_low_blank_reason": {
+        "code": "NOT_READY",
+        "text": "60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다. — 예측 값 없음(UNAVAILABLE_NO_APPROVED_MODEL)"
+      },
+      "model": null,
+      "model_blank_reason": {
         "code": "NOT_READY",
         "text": "60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다. — 예측 값 없음(UNAVAILABLE_NO_APPROVED_MODEL)"
       },
@@ -124,8 +139,18 @@
         "health": "UNSUPPORTED",
         "status": "UNAVAILABLE_NO_APPROVED_MODEL"
       },
+      "target_session": null,
+      "target_session_blank_reason": {
+        "code": "NOT_READY",
+        "text": "60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다. — 예측 값 없음(UNAVAILABLE_NO_APPROVED_MODEL)"
+      },
       "training_end_session": null,
       "training_end_session_blank_reason": {
+        "code": "NOT_READY",
+        "text": "60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다. — 예측 값 없음(UNAVAILABLE_NO_APPROVED_MODEL)"
+      },
+      "validation_summary": null,
+      "validation_summary_blank_reason": {
         "code": "NOT_READY",
         "text": "60개 이상 완료 세션으로 검증된 시가 갭 모델이 없습니다. — 예측 값 없음(UNAVAILABLE_NO_APPROVED_MODEL)"
       },

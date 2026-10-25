@@ -1032,6 +1032,77 @@ fn report_bodies_are_capped_and_pages_read_the_rest() {
     assert_eq!(index.data["dates"][1]["non_trading"], Value::Null);
 }
 
+/// The walk-forward open-gap snapshot (`scripts/ops/data_jobs/open_gap_forecast.py`) reaches the
+/// B zone as written: the forecast, its band and level, the session it is for, the server's
+/// one-line validation summary and the model block — nothing recomputed, authority OBSERVE_ONLY.
+/// A failed validation keeps its measured summary beside the blank forecast.
+#[test]
+fn the_gap_block_carries_the_walk_forward_snapshot_as_written() {
+    let repo = LegacyRepo::full("s1-gap-wf");
+    let summary = "과거 250세션 순차 검증(2025-10-10~2026-10-23) · 평균 오차 1.19%p(무예측 1.57%p 대비 -24%) · 방향 적중 81%(갭 0.2% 초과 234세션) · 80% 구간 적중 79% · 2차 명세 C2";
+    repo.edit_snapshot(|document| {
+        document["open_gap_forecast"] = json!({
+            "schema": "open_gap_forecast.v1", "status": "OBSERVED",
+            "as_of": "2026-09-22T22:40:00+00:00", "error": null, "blank_reason": null,
+            "target_session": "2026-09-23", "cutoff_at": "2026-09-22T23:00:00Z",
+            "forecast_pct": 0.277456, "interval_low": -1.470565, "interval_high": 1.997031,
+            "interval_level": 0.8, "prob_gap_up": 0.6,
+            "inputs_used": {"spy_pre": {"feature_value": -0.533385, "return_pct": -0.533385,
+                "weight": 0.774251, "source": "SPY 시가 갭(직전 종가→시가, 미장 일봉)",
+                "as_of": "2026-09-22T11:39:43Z", "sessions": ["2026-09-22"]}},
+            "excluded_inputs": {}, "training_end_session": "2026-09-22", "n_train": 2529,
+            "walk_forward_mae": 1.188771, "direction_hit_rate": 0.807692,
+            "model_version": "open-gap-wf.v1:C2", "validation_summary": summary,
+            "model": {"spec": "C2", "round": 2,
+                      "walk_forward_window": {"first": "2025-10-10", "last": "2026-10-23", "n": 250}},
+            "authority": "OBSERVE_ONLY",
+        });
+        document["section_health"]["open_gap_forecast"] = json!("LIVE");
+    });
+    let built = build(&imported_at(&repo, now_a()), now_a());
+    let gap = &built.briefing.data["gap_forecast"];
+    assert_eq!(gap["forecast_pct"], 0.277456);
+    assert_eq!(gap["interval_low"], -1.470565);
+    assert_eq!(gap["interval_high"], 1.997031);
+    assert_eq!(gap["interval_level"], 0.8);
+    assert_eq!(gap["prob_gap_up"], 0.6);
+    assert_eq!(gap["target_session"], "2026-09-23");
+    assert_eq!(gap["validation_summary"], summary);
+    assert_eq!(gap["model"]["walk_forward_window"]["n"], 250);
+    assert_eq!(
+        gap["inputs_used"]["spy_pre"]["sessions"],
+        json!(["2026-09-22"])
+    );
+    assert_eq!(gap["authority"], "OBSERVE_ONLY");
+    assert!(gap.get("forecast_pct_blank_reason").is_none());
+
+    repo.edit_snapshot(|document| {
+        let section = &mut document["open_gap_forecast"];
+        section["status"] = json!("UNAVAILABLE_VALIDATION_FAILED");
+        section["blank_reason"] =
+            json!("과거 세션 순차 검증을 통과한 명세 없음 — 명세 C 80% 구간 적중 64.4%");
+        for key in [
+            "forecast_pct",
+            "interval_low",
+            "interval_high",
+            "prob_gap_up",
+        ] {
+            section[key] = Value::Null;
+        }
+    });
+    let built = build(&imported_at(&repo, now_a()), now_a());
+    let gap = &built.briefing.data["gap_forecast"];
+    assert_eq!(gap["forecast_pct"], Value::Null);
+    assert_eq!(gap["forecast_pct_blank_reason"]["code"], "NOT_READY");
+    assert!(
+        gap["forecast_pct_blank_reason"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("UNAVAILABLE_VALIDATION_FAILED")
+    );
+    assert_eq!(gap["validation_summary"], summary);
+}
+
 #[test]
 fn alert_occurrences_keep_their_id_while_present_and_restart_after_clearing() {
     let repo = LegacyRepo::full("s1-alerts");

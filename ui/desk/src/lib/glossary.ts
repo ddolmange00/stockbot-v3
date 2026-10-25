@@ -400,6 +400,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     UNAVAILABLE: '산출 불가',
     UNAVAILABLE_NO_APPROVED_MODEL: '검증된 모델 없음',
     UNAVAILABLE_INSUFFICIENT_INPUTS: '입력 부족',
+    UNAVAILABLE_VALIDATION_FAILED: '검증 불합격',
+    UNAVAILABLE_INPUT_MISSING: '예보 입력 없음',
     INSUFFICIENT_SAMPLE: '표본 부족',
     INSUFFICIENT_COVERAGE: '커버리지 부족',
     SOURCE_DATE_MISMATCH: '원천 날짜 불일치',

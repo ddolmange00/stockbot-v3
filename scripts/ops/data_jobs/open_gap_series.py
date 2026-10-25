@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""국장 시가 갭 모델이 필요로 하는 **데이터 시계열** 생산자 — 모델은 만들지 않는다.
+"""국장 시가 갭 **데이터 시계열**(목표값 이력) 생산자 — 이 작업은 모델을 만들지 않는다.
+
+모델과 예보는 형제 작업 ``open_gap_forecast.py``(2026-10-25): 개장 전 캡처를 기다리지 않고 lake 의 과거 미장
+정규장 일봉(08:00 KST 전에 확정되는 값만)으로 walk-forward 검증한 뒤 ``open_gap_forecast.v1`` 을 쓴다. 이 파일의
+일봉 revision 읽기(:func:`daily_revisions`)를 함께 쓴다. 아래 "검증된 모델은 없다"는 그 전(10-18) 기록이다.
 
     python scripts/ops/data_jobs/open_gap_series.py --phase label     # 국장 장마감·일봉 적재 뒤(19:00 KST)
 
@@ -63,27 +67,36 @@ STORED_CAPTURE_INPUTS: dict[str, tuple[str | None, str]] = {
 CAPTURE_FOLDED = "캡처 접음(2026-10-18) — 입력이 모두 Yahoo 였고 약관이 자동 수집을 금지, 입력은 모델 명세 때 다시 설계"
 
 
-def kospi_daily(lake_root: Path, months: list[str], read_bars: Callable[..., Mapping[str, Any]]) -> dict[str, tuple[float, float]]:
-    """{KST 날짜: (시가, 종가)} — 가장 높은 revision. 달 파티션이 없으면 그 달은 빈다."""
-    best: dict[int, tuple[int, float, float]] = {}
+def daily_revisions(
+    lake_root: Path, market: str, instrument_id: str, months: list[str], read_bars: Callable[..., Mapping[str, Any]],
+) -> dict[int, list[Mapping[str, Any]]]:
+    """{ts_ns: 그 일봉의 revision 행들} — 한 종목. ``read_bars(root, market, "D1", "<달>-01", instrument_id)``;
+    달 파티션이 없으면(읽기 실패) 그 달은 빈다. 다른 종목 행은 버린다(전체 파티션을 주는 reader 도 받는다)."""
+    out: dict[int, list[Mapping[str, Any]]] = {}
     for month in months:
         try:
-            outcome = read_bars(str(lake_root), "KR", "D1", f"{month}-01")
+            outcome = read_bars(str(lake_root), market, "D1", f"{month}-01", instrument_id)
         except Exception:
             continue
         for row in outcome.get("rows") or []:
-            if row.get("instrument_id") != BENCHMARK_ID:
+            if row.get("instrument_id") != instrument_id:
                 continue
-            scale = 10 ** int(row["price_scale"])
-            ts = int(row["ts_ns"])
-            revision = int(row.get("revision") or 0)
-            if ts not in best or revision > best[ts][0]:
-                best[ts] = (revision, int(row["open"]) / scale, int(row["close"]) / scale)
+            out.setdefault(int(row["ts_ns"]), []).append(row)
+    return out
+
+
+def kospi_daily(lake_root: Path, months: list[str], read_bars: Callable[..., Mapping[str, Any]]) -> dict[str, tuple[float, float]]:
+    """{KST 날짜: (시가, 종가)} — 가장 높은 revision. 달 파티션이 없으면 그 달은 빈다."""
+    revisions = daily_revisions(
+        lake_root, "KR", BENCHMARK_ID, months, lambda root, market, tf, day, _instrument: read_bars(root, market, tf, day),
+    )
     tz = ZoneInfo("Asia/Seoul")
-    return {
-        datetime.fromtimestamp(ts / 1e9, tz).date().isoformat(): (open_, close)
-        for ts, (_rev, open_, close) in sorted(best.items())
-    }
+    out: dict[str, tuple[float, float]] = {}
+    for ts in sorted(revisions):
+        row = max(revisions[ts], key=lambda item: int(item.get("revision") or 0))
+        scale = 10 ** int(row["price_scale"])
+        out[datetime.fromtimestamp(ts / 1e9, tz).date().isoformat()] = (int(row["open"]) / scale, int(row["close"]) / scale)
+    return out
 
 
 def _months_back(end: datetime, count: int) -> list[str]:
@@ -163,8 +176,8 @@ def label(
         "target_history_blank_reason": None if history else "lake 에 KOSPI 완료 일봉 없음",
         "model": None,
         "model_blank_reason": (
-            f"검증된 시가 갭 모델 없음 — 개장 전 입력이 캡처된 완료 세션 {complete}/{REQUIRED_SESSIONS}. "
-            "표본이 차도 이 작업은 적합하지 않는다(특성 정의·walk-forward 검증은 모델 명세의 몫)"
+            "이 원장은 목표값 이력만 — 모델·예보는 open_gap_forecast 작업(lake 과거 미장 일봉으로 walk-forward 검증, "
+            f"learning/open_gap/KR_validation.json · state/open_gap_forecast.json). 개장 전 캡처 완료 세션 {complete}(캡처 접음)"
         ),
     }
     out = data_root / "learning" / "open_gap" / "KR_series.json"
