@@ -2408,7 +2408,13 @@ fn today_json(read: &RuntimeRead, scope: &MarketScope<'_>) -> Value {
 /// `ui.runtime_account.v1` for `market`, without a USD/KRW rate: `combined`
 /// is then `null` with its reason ([`account_with_fx`]).
 pub fn account(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput {
-    account_with_fx(read, market, names, &display::fx_from_strip(&Value::Null), None)
+    account_with_fx(
+        read,
+        market,
+        names,
+        &display::fx_from_strip(&Value::Null),
+        None,
+    )
 }
 
 /// `ui.runtime_account.v1` for `market`; `fx` is the desk strip's USD/KRW
@@ -3630,11 +3636,25 @@ pub fn candidate(
         let mut row = candidate_row(&candidate, &opened.instruments, None, names);
         let book = display::Book::new(config, &opened.instruments, reads, now_ns);
         display::decorate_candidate(&mut row, book.display());
+        // The grade document: the card in the runner's day record (`bot::card_grade`).
+        let mut day = crate::surface_http::analysis::bot::DayCards::default();
+        match market {
+            Some(market) => day.read(conn, market, Some(std::slice::from_ref(&candidate.instrument_id))),
+            None => day.unread(
+                "종목의 시장을 배포 설정에서 찾지 못해 그 시장의 일일 후보 기록을 고르지 못함"
+                    .into(),
+            ),
+        }
+        let admitted = crate::surface_http::analysis::bot::entry_grades(config);
         let mut data = json!({
             "market": market,
             "market_blank_reason": market.is_none().then(|| market_unmapped(&opened.instruments)),
             "candidate": row,
-            "candidate_grade": display::grade_retired(),
+            "candidate_grade": crate::surface_http::analysis::bot::card_grade(
+                &candidate,
+                &day,
+                (&admitted.0, admitted.1.as_deref()),
+            ),
             "capital_rank": super::setup_screen::candidate_capital_rank(config, &candidate, now_ns),
             "positions": positions,
             "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),

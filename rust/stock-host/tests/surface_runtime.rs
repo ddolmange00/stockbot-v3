@@ -810,8 +810,9 @@ fn golden_runner_models_for_both_markets() {
         assert!(candidate["data"].get(gone).is_none(), "{gone}");
     }
     // ③: the runner's own record of the candidate is its detail — the capital rank of its setup
-    // pair (or why there is none); generation 29 keeps no tags and no grade document (blank with
-    // that cause), and the playbook card is the runner's day record (`candidate_day`, E11).
+    // pair (or why there is none); generation 29 keeps no tags, the grade document is the card in
+    // the runner's day record of the latest session (or why there is none), and the playbook card
+    // is the runner's day record (`candidate_day`, E11).
     let data = &candidate["data"];
     assert!(data.get("tags").is_none(), "{}", data["tags"]);
     assert!(
@@ -821,9 +822,9 @@ fn golden_runner_models_for_both_markets() {
         data["capital_rank"]
     );
     let grade = &data["candidate_grade"];
-    assert_eq!(
-        grade["blank_reason"],
-        runtime::display::GRADE_RETIRED,
+    assert!(
+        (grade["grade"].is_string() && grade["basis"].is_string())
+            || (grade["grade"].is_null() && grade["blank_reason"].is_string()),
         "{grade}"
     );
     assert!(

@@ -53,14 +53,34 @@
     등급 · 화면
     <span class="dim">러너 평가 문서</span>
   </h3>
-  {#if grade.blank_reason}
+  {#if grade.blank_reason && grade.kind !== 'absent'}
     <p class="note"><Mark reason={grade.blank_reason} tone="warn" label="게시 낡음" /> {grade.blank_reason}</p>
   {/if}
-  {#if grade.kind === 'absent'}
+  {#if grade.kind === 'card'}
+    <!-- 세대 29: 러너 일일 후보 기록의 카드(계획기 점수 카드) — 러너가 진입을 받는 등급. 값은 서버 그대로. -->
+    <dl class="kv">
+      <div>
+        <dt>등급</dt>
+        <dd>
+          <b class="grade">{grade.grade}</b>
+          <span class="dim"> · 러너 일일 후보 기록 카드 · {grade.card_session} 세션{grade.card_setup ? ` · 셋업 ${say('setup', grade.card_setup, grade.card_setup)}` : ''}{grade.card_score_ppm !== null ? ` · 점수 ${(grade.card_score_ppm / 10_000).toFixed(1)}` : ''}</span>
+        </dd>
+      </div>
+      <div>
+        <dt>진입</dt>
+        <dd>
+          {grade.starter_grade ? `러너 진입 등급(${grade.admitted_grades}) 안 — 진입을 받음` : `러너 진입 등급(${grade.admitted_grades}) 밖 — 진입을 받지 않음`}
+          {#if grade.admitted_reason}<span class="dim"> · {grade.admitted_reason}</span>{/if}
+        </dd>
+      </div>
+    </dl>
+  {:else if grade.kind === 'absent'}
     {#if grade.cause}
       {@const c = cause(grade.cause)}
       <p class="dim" use:tip={c.tip}>{c.text}</p>
-    {:else if !grade.blank_reason}
+    {:else if grade.blank_reason}
+      <p class="dim">{grade.blank_reason}</p>
+    {:else}
       <p class="dim">러너 평가 문서 없음 — 서버가 원인 코드를 싣지 않은 옛 응답</p>
     {/if}
   {:else}

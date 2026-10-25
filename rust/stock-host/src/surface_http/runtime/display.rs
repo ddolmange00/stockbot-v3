@@ -1287,17 +1287,6 @@ pub fn decorate_candidate(row: &mut Value, display: Display<'_>) {
     }
 }
 
-/// Why a candidate's grade document is blank since runtime generation 29: the runner restated it
-/// on the scenario's valuation document, which is gone; the card it graded by is the day record's
-/// (`score_card`).
-pub const GRADE_RETIRED: &str = "러너 후보 등급 문서(시나리오 평가)는 러너 기록 세대 29부터 저장하지 않음 — 등급·점수는 러너 일일 후보 기록의 점수 카드";
-
-/// `candidate_grade` of a candidate since generation 29: `grade: null` and why ([`GRADE_RETIRED`];
-/// no registry cause — the sentence says it).
-pub fn grade_retired() -> Value {
-    json!({"grade": null, "cause": null, "blank_reason": GRADE_RETIRED})
-}
-
 /// Adds `valuation` to a position row (`runtime::position_row`).
 pub fn decorate_position(row: &mut Value, display: Display<'_>) {
     let (Some(id), Some(instrument)) = (

@@ -104,7 +104,7 @@
       "terminal_reason": null
     },
     "candidate_grade": {
-      "blank_reason": "러너 후보 등급 문서(시나리오 평가)는 러너 기록 세대 29부터 저장하지 않음 — 등급·점수는 러너 일일 후보 기록의 점수 카드",
+      "blank_reason": "러너 일일 후보 기록의 최근 세션에 이 후보의 카드가 없음 — 아직 카드를 매기지 않음(러너는 카드 등급으로 진입을 받음)",
       "cause": null,
       "grade": null
     },

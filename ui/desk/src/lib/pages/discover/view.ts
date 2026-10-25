@@ -59,7 +59,7 @@ const NO_DOCUMENT = '∅DOC';
 /** 거르기 열쇠 — 등급 글자 · 등급 규칙 없음 · 문서 없음의 원인 코드(원인이 없으면 서버 사유 문장 자리). */
 export function gradeKey(g: CandidateGrade | null): string {
   if (g === null) return NO_DOCUMENT;
-  if (g.kind === 'graded') return g.grade;
+  if (g.kind === 'graded' || g.kind === 'card') return g.grade;
   if (g.kind === 'screen') return NO_GRADING_RULE;
   return g.cause?.code ?? NO_DOCUMENT;
 }
@@ -77,7 +77,7 @@ export function gradeAbsentText(g: Extract<CandidateGrade, { kind: 'absent' }>):
 export function gradeKeyText(key: string, rows: readonly RunnerCandidateRow[]): string {
   if (key === NO_GRADING_RULE) return '등급 규칙 없는 패키지';
   if (key === NO_DOCUMENT) return '등급 문서 없음(옛 서버 응답)';
-  if (key === 'A' || key === 'B' || key === 'C') return `등급 ${key}`;
+  if (key === 'A' || key === 'B' || key === 'C' || key === 'D') return `등급 ${key}`;
   const g = rows.map((r) => r.candidate_grade).find((x) => x?.kind === 'absent' && x.cause?.code === key);
   return g && g.kind === 'absent' ? gradeAbsentText(g).text : key;
 }
@@ -93,6 +93,15 @@ export function gradeCell(g: CandidateGrade | null): { text: string; tip: string
     const parts = [`§3-3 등급 ${g.grade} — 적중 축 ${hit}`];
     if (g.a_reachable) parts.push('판정 못 한 축이 A 로 올릴 수 있음');
     if (g.blank_reason) parts.push(g.blank_reason);
+    return { text: g.grade, tip: parts.join('\n'), mark: false };
+  }
+  if (g.kind === 'card') {
+    // 러너 일일 후보 기록의 카드(계획기 점수 카드) — 러너가 진입을 받는 등급인지까지 서버 값 그대로.
+    const parts = [`러너 일일 후보 기록 카드 등급 ${g.grade} — ${g.card_session} 세션`];
+    if (g.card_setup) parts.push(`셋업 ${say('setup', g.card_setup, g.card_setup)}`);
+    if (g.card_score_ppm !== null) parts.push(`점수 ${(g.card_score_ppm / 10_000).toFixed(1)}`);
+    parts.push(g.starter_grade ? `러너 진입 등급(${g.admitted_grades}) 안 — 진입을 받음` : `러너 진입 등급(${g.admitted_grades}) 밖 — 진입을 받지 않음`);
+    if (g.admitted_reason) parts.push(g.admitted_reason);
     return { text: g.grade, tip: parts.join('\n'), mark: false };
   }
   if (g.kind === 'screen') {

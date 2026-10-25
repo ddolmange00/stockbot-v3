@@ -91,26 +91,58 @@ struct Held {
     judge: Vec<JudgeViewRow>,
     /// Why a deployment's `judge_view` did not read.
     judge_errors: Vec<String>,
-    /// The market's latest-session A/B cards of the instrument's ids, every deployment's
-    /// (`candidate_day`, the runner's own restart rule — `max(session)` of the market).
-    cards: Vec<stock_domain::sqlite::day_records::StoredCandidateDay>,
-    /// The market's latest-session C/D names among the instrument's ids, every deployment's:
-    /// `(session, grade, instrument id)` (`candidate_day_names`).
-    low: Vec<(String, String, String)>,
-    /// Why a deployment's day records did not read.
-    card_errors: Vec<String>,
+    /// The market's latest-session day records of the instrument's ids, every deployment's.
+    day: DayCards,
 }
 
-/// A market's latest-session A/B cards and C/D names (`Held::cards`, `Held::low`).
-type DayCards = (
-    Vec<stock_domain::sqlite::day_records::StoredCandidateDay>,
-    Vec<(String, String, String)>,
-);
+/// A market's latest-session day records, every deployment's read ([`DayCards::read`]).
+#[derive(Default)]
+pub(crate) struct DayCards {
+    /// The A/B cards (`candidate_day`, the runner's own restart rule — `max(session)` of the
+    /// market).
+    cards: Vec<stock_domain::sqlite::day_records::StoredCandidateDay>,
+    /// The C/D names: `(session, grade, instrument id)` (`candidate_day_names`).
+    low: Vec<(String, String, String)>,
+    /// Why a deployment's day records did not read.
+    errors: Vec<String>,
+}
+
+impl DayCards {
+    /// Adds one deployment's latest-session day records of `market` — of `ids` only, or every
+    /// name when `None`; a failed read is kept as its reason.
+    pub(crate) fn read(&mut self, tx: &Connection, market: &str, ids: Option<&[String]>) {
+        match day_cards(tx, market, ids) {
+            Ok((cards, low)) => {
+                self.cards.extend(cards);
+                self.low.extend(low);
+            }
+            Err(why) => self.errors.push(why),
+        }
+    }
+
+    /// A deployment whose runtime database did not open: its reason.
+    pub(crate) fn unread(&mut self, why: String) {
+        self.errors.push(why);
+    }
+}
 
 /// The market's latest-session day records of `ids` (`candidate_day` A/B rows, `candidate_day_names`
-/// C/D names — `max(session)` of each table for the market, the runner's own restart rule).
-fn day_cards(tx: &Connection, market: &str, ids: &[String]) -> Result<DayCards, String> {
+/// C/D names — `max(session)` of each table for the market, the runner's own restart rule); every
+/// name when `ids` is `None`.
+#[allow(clippy::type_complexity)]
+fn day_cards(
+    tx: &Connection,
+    market: &str,
+    ids: Option<&[String]>,
+) -> Result<
+    (
+        Vec<stock_domain::sqlite::day_records::StoredCandidateDay>,
+        Vec<(String, String, String)>,
+    ),
+    String,
+> {
     use stock_domain::sqlite::day_records;
+    let wanted = |id: &String| ids.is_none_or(|ids| ids.contains(id));
     let latest = |table: &str| -> Result<Option<String>, String> {
         tx.query_row(
             &format!("SELECT max(session) FROM {table} WHERE market = ?1"),
@@ -124,7 +156,7 @@ fn day_cards(tx: &Connection, market: &str, ids: &[String]) -> Result<DayCards, 
         for day in day_records::candidate_days(tx, &session, market)
             .map_err(|error| format!("러너 일일 후보 기록을 읽지 못함 — {error}"))?
         {
-            if ids.contains(&day.row.symbol) {
+            if wanted(&day.row.symbol) {
                 cards.push(day);
             }
         }
@@ -134,7 +166,7 @@ fn day_cards(tx: &Connection, market: &str, ids: &[String]) -> Result<DayCards, 
         for names in day_records::candidate_names(tx, &session, market)
             .map_err(|error| format!("러너 일일 후보 이름 기록을 읽지 못함 — {error}"))?
         {
-            for symbol in names.symbols.iter().filter(|s| ids.contains(s)) {
+            for symbol in names.symbols.iter().filter(|s| wanted(s)) {
                 low.push((session.clone(), names.grade.clone(), symbol.clone()));
             }
         }
@@ -145,7 +177,9 @@ fn day_cards(tx: &Connection, market: &str, ids: &[String]) -> Result<DayCards, 
 /// The card grades an entry is admitted at (FIX-1025 C1 · C2, `plan::EntryGrades`): the deploy's
 /// `runner.entry_grades` as the runner reads it (`ShadowConfig::resting_policy`), else the
 /// runner's default (A and B) with why the deploy's did not read.
-fn entry_grades(config: &RuntimeConfig) -> (crate::composition::plan::EntryGrades, Option<String>) {
+pub(crate) fn entry_grades(
+    config: &RuntimeConfig,
+) -> (crate::composition::plan::EntryGrades, Option<String>) {
     match crate::surface_http::outlook::shadow(config) {
         Ok((shadow, _)) => (shadow.resting_policy().entry_grades.clone(), None),
         Err(why) => (
@@ -168,9 +202,9 @@ fn entry_grades(config: &RuntimeConfig) -> (crate::composition::plan::EntryGrade
 /// (`CandidateGradeReport::starter_grade`, `starter_grade_*` on the starter's
 /// `CAPITAL_DECISION`) is recorded only (decision h) and kept nowhere since generation 29: its
 /// fields are blank with that cause.
-fn card_grade(
+pub(crate) fn card_grade(
     candidate: &Candidate,
-    held: &Held,
+    day: &DayCards,
     (admitted, admitted_why): (&crate::composition::plan::EntryGrades, Option<&str>),
 ) -> Value {
     let strategy = format!(
@@ -178,7 +212,7 @@ fn card_grade(
         candidate.record.id.strategy_id(),
         candidate.record.id.strategy_version()
     );
-    let card = held
+    let card = day
         .cards
         .iter()
         .filter(|d| d.row.symbol == candidate.instrument_id && d.row.strategy == strategy)
@@ -188,7 +222,7 @@ fn card_grade(
                 .cmp(&b.row.session)
                 .then(a.updated_ns.cmp(&b.updated_ns))
         });
-    let low = held
+    let low = day
         .low
         .iter()
         .filter(|(_, _, id)| *id == candidate.instrument_id)
@@ -211,10 +245,10 @@ fn card_grade(
             None,
         ),
         (None, None) => {
-            let why = if held.card_errors.is_empty() {
+            let why = if day.errors.is_empty() {
                 "러너 일일 후보 기록의 최근 세션에 이 후보의 카드가 없음 — 아직 카드를 매기지 않음(러너는 카드 등급으로 진입을 받음)".to_string()
             } else {
-                held.card_errors.join("; ")
+                day.errors.join("; ")
             };
             return json!({"grade": null, "cause": null, "blank_reason": why});
         }
@@ -239,7 +273,9 @@ fn card_grade(
         "playbook": null,
         "source_eligible": null,
         "source_tags": [],
-        "blank_reason": admitted_why,
+        // Why the admitted grades are the runner's default (the deploy's did not read).
+        "admitted_reason": admitted_why,
+        "blank_reason": null,
     });
     let spelled = admitted.spelled();
     blank::reason_nulls(&mut out, |key: &str| match key {
@@ -303,13 +339,7 @@ fn read_held(
         Ok(rows) => held.judge.extend(rows),
         Err(error) => held.judge_errors.push(error.to_string()),
     }
-    match day_cards(&tx, market, ids) {
-        Ok((cards, low)) => {
-            held.cards.extend(cards);
-            held.low.extend(low);
-        }
-        Err(why) => held.card_errors.push(why),
-    }
+    held.day.read(&tx, market, Some(ids));
     tx.finish()
 }
 
@@ -763,7 +793,7 @@ pub(crate) fn read_detailed(
         .map(|c| {
             (
                 c.record.id.as_str().to_string(),
-                card_grade(c, &held, (&admitted, admitted_why.as_deref())),
+                card_grade(c, &held.day, (&admitted, admitted_why.as_deref())),
             )
         })
         .collect();

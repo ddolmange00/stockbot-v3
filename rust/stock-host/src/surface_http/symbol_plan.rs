@@ -3267,6 +3267,7 @@ fn grade_value(runner: &RunnerView, grade: Option<&Value>) -> Value {
             "card_updated_at",
             "admitted_grades",
             "admitted_basis",
+            "admitted_reason",
         ] {
             map.insert(key.into(), g[key].clone());
             let why = format!("{key}_blank_reason");
