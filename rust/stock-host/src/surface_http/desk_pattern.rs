@@ -142,6 +142,109 @@ fn weekly_atr(
     Ok(atr)
 }
 
+/// Why the factory drew no scenario, in the desk's words with the numbers it refused on (FIX-1025
+/// E13: the kernel's own message is English and prints prices as structs).
+fn refusal_words(refusal: &FactoryRefusal) -> String {
+    let width = |entry: &Price, stop: &Price| {
+        (entry.scale() == stop.scale())
+            .then(|| Price::new(entry.raw() - stop.raw(), entry.scale()).ok())
+            .flatten()
+            .map_or_else(|| "—".to_owned(), text)
+    };
+    match refusal {
+        FactoryRefusal::NoFactory => "패키지에 시나리오 생산자가 고정돼 있지 않음".to_owned(),
+        FactoryRefusal::AmbiguousFactory { count } => {
+            format!("패키지에 시나리오 생산자가 {count}개 고정돼 좌표를 정할 하나를 고를 수 없음")
+        }
+        FactoryRefusal::UnsupportedFactory { .. } => {
+            "패키지가 고정한 시나리오 생산자를 이 빌드가 구현하지 않음".to_owned()
+        }
+        FactoryRefusal::UnsupportedLabel { coordinate, .. } => format!(
+            "시나리오 생산자에 {} 좌표를 정하는 규칙이 없음",
+            match *coordinate {
+                "entry" => "진입",
+                "stop" => "손절",
+                "target" => "목표",
+                "expiry" => "만료",
+                _ => "이",
+            }
+        ),
+        FactoryRefusal::CalendarMarketMismatch { .. } => {
+            "거래일 달력이 다른 시장의 것이라 거래일을 셀 수 없음".to_owned()
+        }
+        FactoryRefusal::MixedScale { .. } => {
+            "가격 단위가 서로 달라 시나리오를 그리지 않음".to_owned()
+        }
+        FactoryRefusal::NotPositive { .. } => "가격이 0 이하라 시나리오를 그리지 않음".to_owned(),
+        FactoryRefusal::DegenerateEntry { breakout_level } => format!(
+            "진입선 {} 이 호가 단위로 옮기면 0 이하",
+            text(*breakout_level)
+        ),
+        FactoryRefusal::StaleBreakout { last, entry } => format!(
+            "마지막 가격 {} 이 진입 {} 보다 10% 넘게 위 — 지난 돌파",
+            text(*last),
+            text(*entry)
+        ),
+        FactoryRefusal::EntryUnreachable { last, entry } => format!(
+            "진입 {} 이 마지막 가격 {} 에서 닿을 거리 밖",
+            text(*entry),
+            text(*last)
+        ),
+        FactoryRefusal::ZoneAnchorMismatch { anchor, entry } => format!(
+            "지지대를 고른 자리 {} 가 진입 {} 이 아님",
+            text(*anchor),
+            text(*entry)
+        ),
+        FactoryRefusal::SupportZoneInconsistent { .. } => {
+            "지지대 하단 판정이 서로 맞지 않아 시나리오를 그리지 않음".to_owned()
+        }
+        FactoryRefusal::NoInvalidationStructure { .. } => {
+            "진입 아래에 무효화선으로 쓸 지지 구조가 없음".to_owned()
+        }
+        FactoryRefusal::NoHardStopCushion => "패키지에 하드 손절 쿠션(ATR 배수)이 없음".to_owned(),
+        FactoryRefusal::DegenerateStop { .. } => {
+            "손절이 0 이하이거나 무효화선·진입 아래가 아님".to_owned()
+        }
+        FactoryRefusal::SetupNotLive { .. } => "이 셋업 쌍이 판정 봉에서 성립하지 않음".to_owned(),
+        FactoryRefusal::StopTooWide {
+            entry,
+            hard_stop,
+            cap_ppm,
+        } => format!(
+            "진입 {} − 손절 {} = {} 이 진입의 {}.{}% 를 넘어 진입하지 않음",
+            text(*entry),
+            text(*hard_stop),
+            width(entry, hard_stop),
+            cap_ppm / 10_000,
+            (cap_ppm % 10_000) / 1_000
+        ),
+        FactoryRefusal::StopBeyondWeeklyRange {
+            entry,
+            hard_stop,
+            bound,
+        } => format!(
+            "진입 {} − 손절 {} = {} 이 주봉 ATR 1.5 배 {} 보다 넓어 진입하지 않음",
+            text(*entry),
+            text(*hard_stop),
+            width(entry, hard_stop),
+            text(*bound)
+        ),
+        FactoryRefusal::CalendarUnknown { .. } => {
+            "거래일 달력이 만료일(5거래일 뒤)까지의 날을 모름".to_owned()
+        }
+        FactoryRefusal::V2SourceMismatch { .. } => {
+            "플레이북이 읽는 입력과 셋업 입력이 맞지 않음".to_owned()
+        }
+        FactoryRefusal::UnsupportedPlaybook { .. } => {
+            "이 플레이북에는 셋업 시나리오(V2) 규칙이 없음".to_owned()
+        }
+        FactoryRefusal::MomAnchorStale { .. } => {
+            "모멘텀 기준이 그 세션 마감 뒤에 관측됨".to_owned()
+        }
+        FactoryRefusal::Kernel(_) => "가격 계산 커널이 입력을 거부함".to_owned(),
+    }
+}
+
 /// A price as text at its own scale.
 fn text(price: Fixed) -> String {
     let scale = u32::from(price.scale());
@@ -507,30 +610,9 @@ pub(crate) fn desk_patterns(
                         .collect::<Vec<_>>()
                 );
             }
-            Err(FactoryRefusal::StopBeyondWeeklyRange {
-                entry,
-                hard_stop,
-                bound,
-            }) => {
-                let width = (entry.scale() == hard_stop.scale())
-                    .then(|| Price::new(entry.raw() - hard_stop.raw(), entry.scale()).ok())
-                    .flatten()
-                    .map_or_else(|| "—".to_owned(), text);
-                row["status"] = json!("NO_SCENARIO");
-                row["cause"] = cause(
-                    "SCENARIO_STOP_BEYOND_WEEKLY_RANGE",
-                    1,
-                    format!(
-                        "진입 {} − 손절 {} = {width} 이 주봉 ATR 1.5 배 {} 보다 넓어 진입하지 않음",
-                        text(entry),
-                        text(hard_stop),
-                        text(bound)
-                    ),
-                );
-            }
             Err(refusal) => {
                 row["status"] = json!("NO_SCENARIO");
-                row["cause"] = cause(refusal.code(), 1, refusal.to_string());
+                row["cause"] = cause(refusal.code(), 1, refusal_words(&refusal));
             }
         }
         scenarios.push(row);
