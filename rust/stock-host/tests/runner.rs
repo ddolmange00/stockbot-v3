@@ -5743,7 +5743,7 @@ fn a_share_capped_live_account_without_a_fresh_evaluation_takes_no_new_risk() {
         ("no answer", None, "BROKER_CASH_ABSENT"),
         (
             "an answer past its validity",
-            Some(live_cash(OPENING, Some(OPENING), before, NS)),
+            Some(live_cash(OPENING, Some(OPENING), before, NS / 4)),
             "BROKER_CASH_EXPIRED",
         ),
     ];
