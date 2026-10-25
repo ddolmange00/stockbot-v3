@@ -14,7 +14,8 @@
    * FINRA 장외 공매도 거래량 비중 한 줄(`us_short_volume` — "수급 아님" 별도 축, 한계 문장은 툴팁).
    * 행 클릭 → 이벤트 탭 수급 필터는 계약 공백이라 행을 누를 수 없다(plan/UI.md §13·§15 잔여).
    * 2026-10-25(승인 시안 BriefPC 띠 3): 투자자별 순매수는 보드마다 0 가운데 막대(외국인 · 기관 · 개인 — 막대 길이 = 그 보드 세 값 중 가장 큰
-   * 절댓값 대비, 기하만) + 금액. 해석 문장은 서버 몫인데 ui.sector_flow.v1 에 해석 칸이 없어 원인 한 줄만.
+   * 절댓값 대비, 기하만) + 금액. 해석 문장은 서버 몫 — `investor_market.reading.boards[].text`(refdata.rs FLOW_READING_RULE: 누가 사고
+   * 팔았는지 · 가장 큰 주체의 20세션 대비 규모 · 연속 · 누가 받았는지, 숫자 포함)를 보드마다 한 줄 그대로. 규칙 말은 툴팁.
    */
   import { errorText, reasonText } from '../../../blank';
   import { desk } from '../../../data/client.svelte';
@@ -200,6 +201,7 @@
     {/if}
     {#if market !== 'US' && topic.env}
       {@const im = topic.env.data.investor_market}
+      {@const rd = im?.reading ?? null}
       {#if im && im.status !== 'OK'}
         <p class="unit-note">시장 투자자 순매수(정산) — {im.blank_reason ?? im.status}</p>
       {:else if im}
@@ -228,7 +230,15 @@
           <p class="unit-note">프로그램 매매 — 이 원천(KIS 시장별 투자자매매동향)에 없음</p>
         </div>
       {/if}
-      <p class="unit-note">해석 — 수급 해석 생산자 없음(서버 수급 모델에 해석 칸이 없음)</p>
+      {#if rd}
+        <div class="rd" use:tip={rd.rule_text}>
+          {#each rd.boards as b, i (b.board + i)}
+            {#if b.text}<p>{b.text}</p>{:else}<p class="unit-note">{b.board} — {b.text_blank_reason ?? '서버가 사유를 싣지 않음'}</p>{/if}
+          {/each}
+        </div>
+      {:else}
+        <p class="unit-note">해석 — {im?.reading_blank_reason ?? im?.blank_reason ?? '이 서버 응답에 수급 해석 칸이 없음 — 서버 갱신 전'}</p>
+      {/if}
     {/if}
     {#if market !== 'KR'}
       {@const sv = topic.env?.data.us_short_volume ?? null}
@@ -366,6 +376,17 @@
     font-size: var(--fs-12);
     color: var(--ink3);
     overflow-wrap: anywhere;
+  }
+
+  .rd {
+    font-size: var(--fs-12);
+    line-height: 1.5;
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .rd p {
+    margin: 0 0 4px;
   }
 
   /* 단위 알림 = 흐린 글자 + 앞 호박 점(§4.6 2026-09-27 — 호박 글자 없음). */
