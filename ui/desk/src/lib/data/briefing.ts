@@ -460,21 +460,40 @@ export interface FlowBoard {
   state: string | null;
   flow_asof_session: string | null;
   source: string | null;
+  /** 외국인·기관 순매수 **수량** 20거래일 z(단위 없음) — 무엇인지는 `z_basis`(서버 문장). */
   foreign_net_z20: number | null;
   inst_net_z20: number | null;
-  /** 외국인 5·20일 누적 순매수 — 필드 이름과 달리 단위는 `unit` 이 정한다(§15 검수 반영). */
+  z_basis: string | null;
+  /** 외국인 5·20거래일 누적 순매수 수량 — 단위 = `qty_unit`(THOUSAND_SHARES = 천주). 표에는 없고 툴팁만. */
+  foreign_cum5_kshares: number | null;
+  foreign_cum20_kshares: number | null;
+  qty_unit: string | null;
+  qty_unit_verified: boolean | null;
+  /** 금액 합의 마지막 정산 세션(국장 시장 합계 investor_flow) — z 의 `flow_asof_session` 과 다를 수 있다. */
+  amount_session: string | null;
+  /** 외국인·기관 5·20거래일 순매수 금액 합 — 단위 = `unit`(KRW = 원) · 화면은 이 값으로만 표기한다(view.ts flowCum). */
   foreign_cum5_krw: number | null;
   foreign_cum20_krw: number | null;
-  /** 누적 값의 단위(SHARES = 주 · KRW = 원 · null = 서버도 모름 — 사유는 `blank_reason`) — 화면은 이 값으로만 표기한다(view.ts flowCum). */
+  institution_cum5_krw: number | null;
+  institution_cum20_krw: number | null;
   unit: string | null;
-  /** 단위 근거 원문(예: 생산자 문서). */
+  /** 단위 근거 원문(KIS 명세 · 전 종목 합 대조). */
   unit_basis: string | null;
-  /** 단위 규모(1주 / 1천주 등)를 원 명세와 대조했는지 — true 가 아니면 화면은 접미사 없이 숫자 + "단위 미확인"(§15 flows). */
+  /** 금액 단위를 대조했는지 — true 가 아니면 화면은 "억" 없이 숫자 + "단위 미확인"(§15 flows). */
   unit_verified: boolean | null;
-  /** 검증하지 못한 사유 원문. */
-  unit_verified_reason: string | null;
-  /** 보드 행 사유 원문(단위 미상 사유 등). */
+  /** 칸별 공백 사유(서버 `<칸>_blank_reason` 원문) — 값이 null 인 칸의 툴팁. */
+  cell_reasons: Record<string, string>;
+  /** 보드 행 사유 원문(수량 단위 미상 등). */
   blank_reason: string | null;
+}
+
+/** 보드 행에서 서버가 칸마다 단 공백 사유(`<칸>_blank_reason`, 행 사유 `blank_reason` 제외). */
+function cellReasons(b: Readonly<Record<string, unknown>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(b)) {
+    if (k !== 'blank_reason' && k.endsWith('_blank_reason') && typeof v === 'string') out[k.slice(0, -'_blank_reason'.length)] = v;
+  }
+  return out;
 }
 
 export interface SectorFlowData {
@@ -578,12 +597,20 @@ function parseSectorFlowData(value: unknown, path: string): SectorFlowData {
                   source: strOrNull(has(b, 'source', p), `${p}.source`),
                   foreign_net_z20: numOrNull(has(b, 'foreign_net_z20', p), `${p}.foreign_net_z20`),
                   inst_net_z20: numOrNull(has(b, 'inst_net_z20', p), `${p}.inst_net_z20`),
+                  z_basis: strOrNull(has(b, 'z_basis', p), `${p}.z_basis`),
+                  foreign_cum5_kshares: numOrNull(has(b, 'foreign_cum5_kshares', p), `${p}.foreign_cum5_kshares`),
+                  foreign_cum20_kshares: numOrNull(has(b, 'foreign_cum20_kshares', p), `${p}.foreign_cum20_kshares`),
+                  qty_unit: strOrNull(has(b, 'qty_unit', p), `${p}.qty_unit`),
+                  qty_unit_verified: boolOrNull(has(b, 'qty_unit_verified', p), `${p}.qty_unit_verified`),
+                  amount_session: dateOrNull(has(b, 'amount_session', p), `${p}.amount_session`),
                   foreign_cum5_krw: numOrNull(has(b, 'foreign_cum5_krw', p), `${p}.foreign_cum5_krw`),
                   foreign_cum20_krw: numOrNull(has(b, 'foreign_cum20_krw', p), `${p}.foreign_cum20_krw`),
+                  institution_cum5_krw: numOrNull(has(b, 'institution_cum5_krw', p), `${p}.institution_cum5_krw`),
+                  institution_cum20_krw: numOrNull(has(b, 'institution_cum20_krw', p), `${p}.institution_cum20_krw`),
                   unit: strOrNull(has(b, 'unit', p), `${p}.unit`),
                   unit_basis: strOrNull(has(b, 'unit_basis', p), `${p}.unit_basis`),
                   unit_verified: boolOrNull(has(b, 'unit_verified', p), `${p}.unit_verified`),
-                  unit_verified_reason: strOrNull(has(b, 'unit_verified_reason', p), `${p}.unit_verified_reason`),
+                  cell_reasons: cellReasons(b),
                   blank_reason: blankReasonOptional(b, p),
                 };
               },

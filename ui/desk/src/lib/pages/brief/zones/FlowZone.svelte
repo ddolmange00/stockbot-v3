@@ -1,13 +1,17 @@
 <script lang="ts">
   /**
-   * D 수급 — ui.sector_flow.v1 `flows.boards`(KOSPI·KOSDAQ): 외국인·기관 순매수 20일 z(단위 없음 — 그대로), 외국인 5·20일 누적.
-   * 표는 3행 × 5열(머리 + 보드 행 KOSPI · KOSDAQ, 열 = 보드 · 외국인 강도 · 기관 강도 · 외국인 누적 5일 · 20일).
-   * 누적 값은 보드의 서버 `unit` · `unit_verified` 로만 표기한다(§15 flows, view.ts flowCum): 검증된 KRW = 억 · 검증된 SHARES = 주 ·
-   * 검증 전 = "주"·"억" 없이 숫자 + 표 아래 "단위 미확인"(사유 `unit_verified_reason` 은 툴팁 — 키보드 포커스로도) ·
-   * unit null = 숫자 + "단위 미상"과 사유 원문.
-   * 미장은 투자자 수급 원천이 없어(`us_flows: null`) 흐린 한 줄 — 사유는 서버 `us_flows_blank_reason`(받기 전에는 §8 패리티 문구).
-   * §23: 국장 = 생산자 investor_flow 의 시장 합계 최근 정산 세션 한 줄(`investor_market`, 단위 미검증이면 "단위 미확인") ·
-   * 미장 = FINRA 장외 공매도 거래량 비중 한 줄(`us_short_volume` — "수급 아님" 별도 축, 한계 문장은 툴팁).
+   * D 수급 — ui.sector_flow.v1 `flows.boards`(KOSPI·KOSDAQ). 표는 3행 × 5열(머리 + 보드 행, 열 = 보드 · 외국인 강도 · 기관 강도 ·
+   * 외국인 순매수 5일 · 20일 — 2026-09-24 대표님 "수급은 지금 3행 5열로").
+   * 강도 = 외국인·기관 순매수 **수량** 20거래일 z(단위 없음 — 그대로, 정의는 서버 `z_basis` 를 열 머리 툴팁으로).
+   * 5일 · 20일 = 외국인 순매수 **금액** 합(서버 `unit` KRW · `unit_verified` 로만 억·조 표기, view.ts flowCum — 2026-10-25 정민님
+   * "단위도 억원이라고 하니까 그냥 0으로만 표시되거든? 단위도 제대로 하자"). 검증 전 = "억" 없이 숫자 + 표 아래 "단위 미확인"(사유 툴팁) ·
+   * 값이 없는 칸 = "—" + 서버 칸 사유(툴팁 — 금액이 하나도 없는 보드는 단위 알림 없음, view.ts flowUnitNotes). 정확한 원 값 · 기관 합 ·
+   * 수량 합(천주) · 보드 상태(사전 말)는 행 툴팁.
+   * 표 아래 기준 한 줄 = 금액 정산 세션 · 강도 기준 세션(둘이 다르면 둘 다).
+   * 그 아래 = 생산자 investor_flow 시장 합계의 최근 정산 세션 투자자별 순매수(`investor_market` — 외국인 · 기관 · 개인 억, 연기금은 툴팁 ·
+   * 백만원 단위가 검증되지 않았으면 숫자 + "단위 미확인"). 프로그램 매매는 이 원천(KIS 시장별 투자자매매동향)에 없어 싣지 않는다.
+   * 미장은 투자자 수급 원천이 없어(`us_flows: null`) 흐린 한 줄 — 사유는 서버 `us_flows_blank_reason`(받기 전에는 §8 패리티 문구) ·
+   * FINRA 장외 공매도 거래량 비중 한 줄(`us_short_volume` — "수급 아님" 별도 축, 한계 문장은 툴팁).
    * 행 클릭 → 이벤트 탭 수급 필터는 계약 공백이라 행을 누를 수 없다(plan/UI.md §13·§15 잔여).
    */
   import { errorText, reasonText } from '../../../blank';
@@ -20,8 +24,9 @@
   import Blank from '../../../widgets/state/Blank.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import TopicBody from '../TopicBody.svelte';
-  import type { FlowBoard } from '../../../data/briefing';
-  import { flowCum, stateLine, type CumState, type ZoneLine } from '../view';
+  import type { FlowBoard, InvestorFlowRow, InvestorMarket } from '../../../data/briefing';
+  import { say } from '../../../glossary';
+  import { flowCum, flowUnitNotes, krwMillion, kshares, stateLine, type ZoneLine } from '../view';
   import Zone from '../Zone.svelte';
 
   let {
@@ -52,66 +57,81 @@
     return { tone: 'muted', text: `미장 미지원 — ${usReason}`, tip: usReason };
   });
 
-  /** 생산자 순매수 수량(단위 검증 전이라 접미사 없음). */
-  const signedQty = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toLocaleString('ko-KR')}`);
-  const z = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}`);
+  const sign = (v: number) => (v > 0 ? '+' : v < 0 ? '−' : '');
+  /** 단위를 모르는 원숫자(접미사 없음). */
+  const signedRaw = (v: number | null) => (v === null ? '—' : `${sign(v)}${Math.abs(v).toLocaleString('ko-KR')}`);
+  const z = (v: number | null) => (v === null ? '—' : `${sign(v)}${Math.abs(v).toFixed(2)}`);
   const dir = (v: number | null) => (v === null || v === 0 ? '' : v > 0 ? 'up' : 'down');
-  /** 보드의 누적 표기 상태(두 칸이 같은 단위라 값과 무관 — 0 으로 판정). */
-  const cumState = (b: FlowBoard): CumState => flowCum(0, b.unit, b.unit_verified).state;
   const cum = (v: number | null, b: FlowBoard) => (v === null ? null : flowCum(v, b.unit, b.unit_verified));
+  /** 금액 합 칸 글자(값 없으면 —). */
+  const amount = (v: number | null, b: FlowBoard) => cum(v, b)?.text ?? '—';
+  /** 수량 합(천주 — 서버 qty_unit 이 검증됐을 때만 단위를 붙인다). */
+  const qty = (v: number | null, b: FlowBoard) =>
+    v === null ? '—' : b.qty_unit === 'THOUSAND_SHARES' && b.qty_unit_verified === true ? kshares(v) : signedRaw(v);
 
   interface Metric {
     label: string;
+    /** 서버 칸 이름(공백 사유 `cell_reasons` 의 키). */
+    key: 'foreign_net_z20' | 'inst_net_z20' | 'foreign_cum5_krw' | 'foreign_cum20_krw';
     value: (b: FlowBoard) => number | null;
     text: (b: FlowBoard) => string;
   }
 
-  /** 열 = 지표(3행 × 5열 — 머리 + KOSPI · KOSDAQ 행, 2026-09-24 대표님 "수급은 지금 3행 5열로"). */
+  /** 열 = 지표(3행 × 5열 — 머리 + KOSPI · KOSDAQ 행). */
   const METRICS: readonly Metric[] = [
-    { label: '외국인 강도(20일 z)', value: (b) => b.foreign_net_z20, text: (b) => z(b.foreign_net_z20) },
-    { label: '기관 강도(20일 z)', value: (b) => b.inst_net_z20, text: (b) => z(b.inst_net_z20) },
-    { label: '외국인 누적 5일', value: (b) => b.foreign_cum5_krw, text: (b) => cum(b.foreign_cum5_krw, b)?.text ?? '—' },
-    { label: '외국인 누적 20일', value: (b) => b.foreign_cum20_krw, text: (b) => cum(b.foreign_cum20_krw, b)?.text ?? '—' },
+    { label: '외국인 강도(20일 z)', key: 'foreign_net_z20', value: (b) => b.foreign_net_z20, text: (b) => z(b.foreign_net_z20) },
+    { label: '기관 강도(20일 z)', key: 'inst_net_z20', value: (b) => b.inst_net_z20, text: (b) => z(b.inst_net_z20) },
+    { label: '외국인 순매수 5일', key: 'foreign_cum5_krw', value: (b) => b.foreign_cum5_krw, text: (b) => amount(b.foreign_cum5_krw, b) },
+    { label: '외국인 순매수 20일', key: 'foreign_cum20_krw', value: (b) => b.foreign_cum20_krw, text: (b) => amount(b.foreign_cum20_krw, b) },
   ];
-  /** 단위 원문 한 줄 — "SHARES(PRODUCER_DOC …)". */
-  const unitText = (b: FlowBoard) => `${b.unit ?? '단위 없음'}${b.unit_basis ? `(${b.unit_basis})` : ''}`;
-  /** 보드 머리 툴팁 — 세션·상태·원천 + 누적 원숫자 · 단위와 근거 · 검증 사유 원문. */
+  const isZ = (m: Metric) => m.key === 'foreign_net_z20' || m.key === 'inst_net_z20';
+
+  /** 열 머리 툴팁 — 강도 = 서버 z 정의 · 금액 = 무엇의 합인지와 단위 근거(서버 문장). */
+  function headTip(m: Metric, boards: readonly FlowBoard[]): string {
+    if (isZ(m)) return boards.find((b) => b.z_basis)?.z_basis ?? reasonText(boards[0]?.cell_reasons.z_basis ?? boards[0]?.blank_reason ?? null);
+    const basis = boards.find((b) => b.unit_basis)?.unit_basis;
+    return `외국인 순매수 금액 — 최근 ${m.key === 'foreign_cum5_krw' ? 5 : 20}정산 거래일 합${basis ? ` · ${basis}` : ''}`;
+  }
+  /** 칸 툴팁 — 값이 없으면 서버 칸 사유, 금액이면 줄이지 않은 원 값. */
+  function cellTip(m: Metric, b: FlowBoard): string | undefined {
+    const v = m.value(b);
+    if (v === null) return reasonText(b.cell_reasons[m.key] ?? b.blank_reason);
+    return isZ(m) ? undefined : cum(v, b)?.exact;
+  }
+  /** 보드 머리 툴팁 — 상태·원천 · 금액 합(외국인·기관, 정산 세션) · 수량 합(강도 기준 세션). */
   function rowTip(b: FlowBoard): string {
     return [
-      `${b.board} · 수급 세션 ${b.flow_asof_session ?? '—'} · ${b.state ?? reasonText(b.blank_reason)}${b.source ? ` · ${b.source}` : ''}`,
-      `외국인 5일 ${cum(b.foreign_cum5_krw, b)?.exact ?? '—'} · 20일 ${cum(b.foreign_cum20_krw, b)?.exact ?? '—'}`,
-      unitText(b),
-      ...(b.unit_verified === true ? [] : [b.unit_verified_reason ?? '단위 검증 사유 없음']),
-      ...(b.blank_reason && b.blank_reason !== b.unit_verified_reason ? [b.blank_reason] : []),
+      `${b.board} · ${b.state ? say('flowState', b.state) : reasonText(b.blank_reason)}`,
+      `순매수 금액 ${b.amount_session ?? '—'} 정산까지 — 외국인 5일 ${amount(b.foreign_cum5_krw, b)} · 20일 ${amount(b.foreign_cum20_krw, b)} · 기관 5일 ${amount(b.institution_cum5_krw, b)} · 20일 ${amount(b.institution_cum20_krw, b)}`,
+      `순매수 수량 ${b.flow_asof_session ?? '—'} 기준 — 외국인 5일 ${qty(b.foreign_cum5_kshares, b)} · 20일 ${qty(b.foreign_cum20_kshares, b)}`,
+      ...(b.blank_reason ? [b.blank_reason] : []),
     ].join(' · ');
   }
-
-  interface UnitNote {
-    state: Exclude<CumState, 'ok'>;
-    boards: string;
-    /** 서버 사유 원문(보드마다 다르면 이어서). */
-    reason: string;
+  /** 표 아래 기준 줄 — 금액 정산 세션과 강도 기준 세션(같으면 한 번). */
+  function basisLine(boards: readonly FlowBoard[]): string {
+    const days = (pick: (b: FlowBoard) => string | null) => [...new Set(boards.map((b) => pick(b) ?? '—'))].join('·');
+    const amountDay = days((b) => b.amount_session);
+    const zDay = days((b) => b.flow_asof_session);
+    const what = '5·20일 = 외국인 순매수 금액 합(억원) · 강도 = 순매수 수량 20일 z';
+    return amountDay === zDay ? `${amountDay} 정산 기준 — ${what}` : `금액 ${amountDay} 정산 · 강도 ${zDay} 기준 — ${what}`;
   }
 
-  /**
-   * 표 아래 단위 알림 — 검증 전(unverified) = "단위 미확인" + 사유는 툴팁(키보드 포커스로도) · 단위 없음(unknown) = "단위 미상" +
-   * 사유 원문(서버 `unit_verified_reason` · 보드 행 `blank_reason`). 검증된 보드는 알림 없음.
-   */
-  function unitNotes(boards: readonly FlowBoard[]): UnitNote[] {
-    const notes: UnitNote[] = [];
-    for (const state of ['unverified', 'unknown'] as const) {
-      const hit = boards.filter((b) => cumState(b) === state);
-      if (!hit.length) continue;
-      const why = hit.map((b) =>
-        state === 'unverified'
-          ? `${unitText(b)} — ${b.unit_verified_reason ?? '단위 검증 사유 없음'}`
-          : b.unit !== null
-            ? `표기 규칙 없는 단위 ${b.unit}`
-            : (b.unit_verified_reason ?? b.blank_reason ?? '서버 사유 없음'),
-      );
-      notes.push({ state, boards: hit.map((b) => b.board).join(' · '), reason: [...new Set(why)].join(' · ') });
-    }
-    return notes;
+  /** 시장 투자자 순매수 한 줄의 투자자(외국인 · 기관 · 개인 — 연기금은 툴팁). */
+  const INVESTORS = [
+    { label: '외국인', key: 'foreign_net_value' },
+    { label: '기관', key: 'institution_net_value' },
+    { label: '개인', key: 'individual_net_value' },
+  ] as const;
+  /** 백만원 금액 → 억·조(서버 value_unit 이 KRW_MILLION 이고 검증됐을 때만), 아니면 원숫자. */
+  const imAmount = (im: InvestorMarket, v: number | null) =>
+    v === null ? '—' : im.value_unit === 'KRW_MILLION' && im.value_unit_verified ? krwMillion(v) : signedRaw(v);
+  /** 투자자 한 줄 툴팁 — 보드별 정산일 · 연기금 · 단위 근거 · 원천에 없는 칸. */
+  function imTip(im: InvestorMarket): string {
+    const per = im.boards.map((b) => {
+      const last: InvestorFlowRow | undefined = b.rows.at(-1);
+      return `${b.board ?? '—'} ${last?.date ?? '—'} 연기금 ${imAmount(im, last?.pension_net_value ?? null)}`;
+    });
+    return [...per, im.unit_note ?? '단위 근거 없음', '프로그램 매매 — 이 원천(KIS 시장별 투자자매매동향)에 없음'].join(' · ');
   }
 </script>
 
@@ -144,29 +164,30 @@
               {@const boards = f.boards}
               <div class="scroll">
                 <table>
-                  <caption class="visually-hidden">수급 — 외국인·기관 순매수, 행 = 보드 · 열 = 지표</caption>
+                  <caption class="visually-hidden">수급 — 외국인·기관 강도(순매수 수량 20일 z)와 외국인 순매수 금액 5·20일 합, 행 = 보드 · 열 = 지표</caption>
                   <thead>
                     <tr>
                       <th scope="col">보드</th>
-                      {#each METRICS as mt (mt.label)}<th scope="col" class="end">{mt.label}</th>{/each}
+                      {#each METRICS as mt (mt.label)}<th scope="col" class="end" use:tip={headTip(mt, boards)}>{mt.label}</th>{/each}
                     </tr>
                   </thead>
                   <tbody>
                     {#each boards as b, i (i)}
                       <tr use:tip={rowTip(b)}>
                         <th scope="row">{b.board}</th>
-                        {#each METRICS as mt (mt.label)}<td class="end tnum {dir(mt.value(b))}">{mt.text(b)}</td>{/each}
+                        {#each METRICS as mt (mt.label)}<td class="end tnum {dir(mt.value(b))}" use:tip={cellTip(mt, b) ?? null}>{mt.text(b)}</td>{/each}
                       </tr>
                     {/each}
                   </tbody>
                 </table>
               </div>
-              {#each unitNotes(f.boards) as n (n.state)}
+              <p class="unit-note">{basisLine(boards)}</p>
+              {#each flowUnitNotes(boards) as n (n.state)}
                 <p class="unit-note">
                   {#if n.state === 'unverified'}
-                    <span class="flag" use:tip={n.reason}>단위 미확인</span> 외국인 누적({n.boards}) — 숫자 그대로(주·억 표기 없음)
+                    <span class="flag" use:tip={n.reason}>단위 미확인</span> 외국인 순매수 금액({n.boards}) — 숫자 그대로("억" 표기 없음)
                   {:else}
-                    <span class="flag">단위 없음</span> 외국인 누적({n.boards}) — 숫자 그대로 · {n.reason}
+                    <span class="flag">단위 없음</span> 외국인 순매수 금액({n.boards}) — 숫자 그대로 · {n.reason}
                   {/if}
                 </p>
               {/each}
@@ -180,13 +201,13 @@
       {#if im && im.status !== 'OK'}
         <p class="unit-note">시장 투자자 순매수(정산) — {im.blank_reason ?? im.status}</p>
       {:else if im}
-        <p class="unit-note tnum">
-          시장 투자자 순매수 {im.through_session ?? '—'} 정산(생산자 investor_flow) —
+        <p class="unit-note tnum" use:tip={imTip(im)}>
+          시장 투자자 순매수 {im.through_session ?? '—'} 정산 —
           {#each im.boards as b, i (b.board ?? i)}
-            {@const last = b.rows.at(-1)}
-            {i ? ' · ' : ''}{b.board ?? '—'} 외국인 {signedQty(last?.foreign_net_qty ?? null)} 기관 {signedQty(last?.institution_net_qty ?? null)} 개인 {signedQty(last?.individual_net_qty ?? null)}
+            {@const last = b.rows.at(-1) ?? null}
+            {i ? ' · ' : ''}{b.board ?? '—'}{#each INVESTORS as g (g.key)}{@const v = last ? last[g.key] : null}{' '}{g.label} <b class="amt {dir(v)}">{imAmount(im, v)}</b>{/each}
           {/each}
-          {#if !im.qty_unit_verified}<span class="flag" use:tip={im.unit_note ?? '단위 미검증'}>단위 미확인</span>{/if}
+          {#if !im.value_unit_verified}<span class="flag" use:tip={im.unit_note ?? '단위 미검증'}>단위 미확인</span>{/if}
         </p>
       {/if}
     {/if}

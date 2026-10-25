@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import candidatesFullB from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/candidates_full_now_b.json';
 import { GOLDEN_NOW, fixtureTopic, goldenEnvelope } from '../fixtures/index';
-import { flowCum, krw100m, stateLine, topRows, unknownMarketCount, unknownMarketNote } from '../pages/brief/view';
+import { flowCum, flowUnitNotes, krw100m, krwMillion, kshares, stateLine, topRows, unknownMarketCount, unknownMarketNote } from '../pages/brief/view';
 import { calendarInterp } from '../pages/brief/calendar';
 import { axisBasisLine, steps } from '../pages/brief/event';
 import {
@@ -96,12 +96,16 @@ describe('ui.sector_flow.v1', () => {
     expect(sv?.sectors_blank_reason).not.toBeNull();
   });
 
-  it('국장 시장 투자자 수급(§23) = 정산된 날만 · 단위 미검증 표기', () => {
+  it('국장 시장 투자자 수급(§23) = 정산된 날만 · 금액 백만원 · 수량 천주(서버가 TR 단위로 검증)', () => {
     const im = env.data.investor_market;
     expect(im?.status).toBe('OK');
-    expect(im?.qty_unit_verified).toBe(false);
+    expect([im?.value_unit, im?.value_unit_verified, im?.qty_unit, im?.qty_unit_verified]).toEqual(['KRW_MILLION', true, 'THOUSAND_SHARES', true]);
+    expect(im?.unit_note).toContain('전 종목 합');
     expect(im?.boards.map((b) => b.board)).toEqual(['KOSPI', 'KOSDAQ']);
-    expect(im?.boards[0].rows.at(-1)?.date).toBe(im?.through_session);
+    const last = im!.boards[0]!.rows.at(-1)!;
+    expect(last.date).toBe(im?.through_session);
+    // 백만원 → 억(자리만 옮김): 147,000 백만원 = 1,470억 · −28,000 = −280억 · −119,000 = −1,190억.
+    expect([last.foreign_net_value, last.institution_net_value, last.individual_net_value].map((v) => krwMillion(v!))).toEqual(['+1,470억', '−280억', '−1,190억']);
   });
 
   it('미장 섹터 = 실시간·일간 두 축을 따로(합치지 않음) · 결합 거부 사유는 원문 그대로', () => {
@@ -119,61 +123,70 @@ describe('ui.sector_flow.v1', () => {
     expect(parsed.data.flows.boards).toBeNull();
   });
 
-  describe('D 외국인 누적 — 필드 이름(_krw)이 아니라 서버 unit · unit_verified 로만 표기(§15 flows)', () => {
+  describe('D 수급 — 금액 합은 서버 unit · unit_verified 로만 억 표기 · 강도 z 와 수량 합은 그 정의대로(§15 flows, FIX-1025)', () => {
     const boards = env.data.flows.boards!;
     const cellsOf = (bs: typeof boards) => bs.map((b) => [flowCum(b.foreign_cum5_krw!, b.unit, b.unit_verified), flowCum(b.foreign_cum20_krw!, b.unit, b.unit_verified)]);
 
-    it('KIS 시장 투자자 원천 = 주식 수(SHARES) + 근거 원문, 규모(1주/1천주) 미검증 — "주"·"억" 없이 숫자 그대로 + 사유 원문', () => {
+    it('외국인 5·20일 = 시장 합계 순매수 금액 합(원, 검증) → 억 · 정확한 원 값은 툴팁', () => {
       expect(env.data.flows.source_contract).toBe('kis_market_investor(FHPTJ04040000)');
-      expect(boards.map((b) => [b.board, b.unit, b.unit_basis, b.unit_verified])).toEqual([
-        ['KOSPI', 'SHARES', 'PRODUCER_DOC kis_market_investor_flow.py', false],
-        ['KOSDAQ', 'SHARES', 'PRODUCER_DOC kis_market_investor_flow.py', false],
+      expect(boards.map((b) => [b.board, b.unit, b.unit_verified, b.amount_session])).toEqual([
+        ['KOSPI', 'KRW', true, '2026-09-02'],
+        ['KOSDAQ', 'KRW', true, '2026-09-02'],
       ]);
-      expect(boards.every((b) => b.unit_verified_reason?.includes('미대조'))).toBe(true);
+      expect(boards.every((b) => b.unit_basis?.includes('전 종목 합'))).toBe(true);
       const cells = cellsOf(boards);
       expect(cells.map((row) => row.map((c) => c.text))).toEqual([
-        ['+61,529', '+153,239'],
-        ['−26,437', '+113,523'],
+        ['+1,925억', '+2,135억'],
+        ['+1,925억', '+2,135억'],
       ]);
-      expect(cells.flat().every((c) => c.state === 'unverified')).toBe(true);
-      // 20일 z-score 는 단위가 없어 그대로(가드가 바꾸지 않는다).
+      expect(cells[0]![0]!.exact).toBe('+192,500,000,000원');
+      expect(cells.flat().every((c) => c.state === 'ok')).toBe(true);
+      expect(boards.map((b) => [b.institution_cum5_krw, b.institution_cum20_krw])).toEqual([
+        [-21e9, -21e9],
+        [-21e9, -21e9],
+      ]);
+    });
+
+    it('강도 = 순매수 수량 20일 z(그대로) + 정의 문장 · 수량 합 = 천주(이름이 _krw 였던 생산자 값)', () => {
       expect(boards.map((b) => [b.foreign_net_z20, b.inst_net_z20])).toEqual([
         [1.25, -0.4],
         [-0.3, 0.2],
       ]);
-    });
-
-    it('검증된 SHARES 면 주(만·억 단위로 줄이고 정확한 값은 툴팁)', () => {
-      const verified = raw('sectorFlow');
-      for (const b of verified.data.flows.boards) b.unit_verified = true;
-      const cells = cellsOf(parseSectorFlow(verified).data.flows.boards!);
-      expect(cells.map((row) => row.map((c) => c.text))).toEqual([
-        ['+6.2만주', '+15.3만주'],
-        ['−2.6만주', '+11.4만주'],
+      expect(boards.every((b) => b.z_basis?.includes('순매수 수량(천주) 20거래일 z-점수'))).toBe(true);
+      expect(boards.map((b) => [b.foreign_cum5_kshares, b.foreign_cum20_kshares, b.qty_unit, b.qty_unit_verified])).toEqual([
+        [61529, 153239, 'THOUSAND_SHARES', true],
+        [-26437, 113523, 'THOUSAND_SHARES', true],
       ]);
-      expect(cells[0]![0]!.exact).toBe('+61,529주');
-      expect(cells.flat().every((c) => c.state === 'ok')).toBe(true);
+      expect(kshares(boards[0]!.foreign_cum5_kshares!)).toBe('+61,529천주');
     });
 
-    it('억 환산은 unit == KRW 이고 검증됐을 때만 — 검증 전 KRW · 그 밖의 단위 문자열은 숫자 그대로', () => {
+    it('검증 전 KRW · 그 밖의 단위 문자열 = 숫자 그대로("억" 없음 — 2026-09-24 "−0억" 결함)', () => {
       const v = boards[0]!.foreign_cum5_krw!;
-      expect(flowCum(v, 'KRW', true)).toEqual({ text: krw100m(v), exact: '+61,529원', state: 'ok' });
-      expect(flowCum(v, 'KRW', false)).toEqual({ text: '+61,529', exact: '+61,529', state: 'unverified' });
-      expect(flowCum(v, 'KRW_MILLION', true)).toEqual({ text: '+61,529', exact: '+61,529', state: 'unknown' });
+      expect(flowCum(v, 'KRW', true)).toEqual({ text: krw100m(v), exact: '+192,500,000,000원', state: 'ok' });
+      expect(flowCum(v, 'KRW', false)).toEqual({ text: '+192,500,000,000', exact: '+192,500,000,000', state: 'unverified' });
+      expect(flowCum(v, 'SHARES', true)).toEqual({ text: '+192,500,000,000', exact: '+192,500,000,000', state: 'unknown' });
     });
 
-    it('unit null = 숫자 그대로 · 단위 미상(사유는 서버 unit_verified_reason · 보드 행 blank_reason)', () => {
-      const unknown = raw('sectorFlow');
-      const why = '필드명은 krw 이나 단위 미상 — 수급 원천(source_contract) 표기 없음';
-      for (const b of unknown.data.flows.boards) {
-        b.unit = null;
-        b.unit_basis = null;
-        b.unit_verified_reason = why;
-        b.blank_reason = why;
+    it('값이 없는 칸 = null + 서버 칸 사유(cell_reasons) — 0 으로 바꾸지 않음', () => {
+      const gone = raw('sectorFlow');
+      const why = '시장 투자자 순매수 금액 없음 — 국장 시장 투자자 수급 자료 없음(장 마감 수급 수집 작업이 아직 돌지 않음)';
+      for (const b of gone.data.flows.boards) {
+        for (const k of ['foreign_cum5_krw', 'foreign_cum20_krw']) {
+          b[k] = null;
+          b[`${k}_blank_reason`] = why;
+        }
       }
-      const b = parseSectorFlow(unknown).data.flows.boards![0]!;
-      expect([b.unit_verified_reason, b.blank_reason]).toEqual([why, why]);
-      expect(flowCum(b.foreign_cum5_krw!, b.unit, b.unit_verified)).toEqual({ text: '+61,529', exact: '+61,529', state: 'unknown' });
+      const parsed = parseSectorFlow(gone).data.flows.boards!;
+      const b = parsed[0]!;
+      expect([b.foreign_cum5_krw, b.cell_reasons.foreign_cum5_krw, b.cell_reasons.foreign_cum20_krw]).toEqual([null, why, why]);
+      // 시장 합계가 없으면 서버는 unit_verified false — 숫자가 없으니 "숫자 그대로" 단위 알림도 없다(칸 사유만).
+      for (const row of gone.data.flows.boards) row.unit_verified = false;
+      expect(flowUnitNotes(parseSectorFlow(gone).data.flows.boards!)).toEqual([]);
+      // 금액이 있는데 검증 전이면 알림 한 줄(보드 이름 · 서버 사유).
+      const unverified = raw('sectorFlow');
+      for (const row of unverified.data.flows.boards) row.unit_verified = false;
+      expect(flowUnitNotes(parseSectorFlow(unverified).data.flows.boards!).map((n) => [n.state, n.boards])).toEqual([['unverified', 'KOSPI · KOSDAQ']]);
+      expect(flowUnitNotes(boards)).toEqual([]);
     });
 
     it('unit · unit_verified 키가 없는 보드는 그 행만 형식 결함(서버 계약 필드)', () => {
