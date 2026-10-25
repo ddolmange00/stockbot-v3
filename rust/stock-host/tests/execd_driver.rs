@@ -7059,9 +7059,14 @@ mod vi_tape {
     /// same. FIX-1025 A11 left the runtime no truth rows of execd's, and the
     /// rig's books read execd's alone (`3b3fa147…`): the same value on the
     /// tree before A11 (f3eb8d566) with only that read changed, so the tape,
-    /// arms, fills, execd's truth and the reports are the pre-A11 ones.
+    /// arms, fills, execd's truth and the reports are the pre-A11 ones. FIX-1025 B7 left execd no
+    /// three-arm row: the arms are the driving process's (`Rig::arms`, each with its simulation
+    /// instant and market path hash, no row's payload hash) and the report has no restored count
+    /// (`01a05ea3…`): the same value on the tree before B7 (9117ce93a) with its stored rows read
+    /// in that form and that count dropped, so the tape, arms, fills and reports are the pre-B7
+    /// ones.
     const CLEAR_VI_WITNESS: &str =
-        "3b3fa1479c1c6a261811cb71449da3ff339e916616476ae2c4271c6374859472";
+        "01a05ea3222d9d01759ed26274d05af543d8f9557f7a046936fbb5bebb040ed1";
 
     /// A VI lane that states no VI leaves the venue's tape, the three arms,
     /// the fills and every report byte for byte what they were before the
