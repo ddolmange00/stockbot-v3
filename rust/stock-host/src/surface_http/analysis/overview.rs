@@ -2196,10 +2196,6 @@ fn overview_body(
     if let Some(reason) = &extras.metric_reason {
         gaps.push(gap("metric_evaluations", reason));
     }
-    gaps.push(gap(
-        "week52_position",
-        "52주 위치(%) — 생산자 미제공 · 화면·표면은 계산하지 않음(고저 원값만)",
-    ));
     let snapshot = doc.get("market_snapshot").and_then(Value::as_object);
     let flow_null = snapshot.is_none_or(|s| {
         s.get("foreign_net_buy_krw").is_none_or(Value::is_null)

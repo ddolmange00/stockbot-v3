@@ -1981,26 +1981,8 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
         })
         .collect();
 
-    let gaps = vec![
-        gap(
-            "live_quote",
-            "보유 종목 실시간 시세 구독 경로가 아직 없음 — 현재가·평가는 토스 관측 시각 값(장중 90초 · 장외 5분 주기)",
-        ),
-        gap(
-            "plan_review",
-            "체결의 계획 준수 복기는 아직 이 표면으로 옮기지 않음",
-        ),
-        gap(
-            "advice",
-            "보유 조언 생산자 없음 · 손절·목표 직접 지정은 §22 운영 명령 어휘(제동·해제만)에 없음",
-        ),
-        gap(
-            "combined_realized",
-            "국장·미장 실현 손익 합산 없음 — 환산 기준을 정한 생산자가 없음",
-        ),
-    ];
-
-    let mut gaps = gaps;
+    // FIX-1025 gaps sweep: only a missing value of a drawn cell (the curve), never notes.
+    let mut gaps: Vec<Value> = Vec::new();
     if per_market_empty {
         gaps.push(gap(
             "per_market_curve",

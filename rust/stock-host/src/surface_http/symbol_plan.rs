@@ -2125,24 +2125,9 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     // Module doc, "Setup packages": the scenario is the runner's own record
     // or none — never a recomputation.
     let recompute = scenario::recomputes(input.ir);
-    let mut gaps: Vec<Value> = vec![
-        gap(
-            "last_price",
-            "마지막 가격 = 마지막 완료 일봉 종가 — 러너는 15분봉 종가·실시간 호가로 판정한다(저장된 분봉 없음)",
-        ),
-        gap(
-            "quantity",
-            "수량은 러너 계좌 자본·호가·거래대금으로 발주 직전에 정함 — 계획은 비중 규칙만 싣는다",
-        ),
-    ];
-    if !recompute {
-        gaps.push(gap("ladder", SETUP_LADDER_GAP));
-    } else if matches!(plan_model(input.ir), PlanModel::XModel(_)) {
-        gaps.push(gap(
-            "x_plan",
-            "무효화 모델 계획의 비중·계획 평단은 기준 계좌(1R = 순자산 × 패키지 1R 비율(등급 B 기준), 종목당 한도 30%, 곱수 중립)로 잰 값 — 실제 수량은 러너 1R·호가·거래대금 1% 한도로 정하고 1주 미만 칸은 빠진다",
-        ));
-    }
+    // FIX-1025 gaps sweep: a gap names a missing input of a drawn cell and why (the pinned
+    // version not read, the floor without its number, the price basis unread) — no notes.
+    let mut gaps: Vec<Value> = Vec::new();
     let mut package = package_facts(input);
     parts.mark("package_facts");
     let Some(latest) = input.d1.last() else {
@@ -2789,7 +2774,6 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         if let Value::Array(rows) = &mut against {
             rows.retain(|row| !SETUP_UNCLAIMED.contains(&str_of(row, "code").unwrap_or("")));
         }
-        gaps.push(gap("against", SETUP_AGAINST_GAP));
     }
 
     // ── chart ──
@@ -2897,7 +2881,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
 /// restate yet.
 pub const SETUP_LADDER: &str = "SETUP_LADDER";
 /// Why a setup package's plan carries no ladder rows.
-const SETUP_LADDER_GAP: &str = "셋업 패키지의 진입 사다리(진입선 E 첫 칸 · X 위 같은 수량 다리 · Σ 수량×(가격 − H) ≤ 1R)와 지정가는 러너 셋업 사다리 계획기가 정함 — 이 화면은 아직 그 계산을 싣지 않음(백엔드 계약 공백)";
+const SETUP_LADDER_GAP: &str = "셋업 패키지의 진입 사다리와 지정가는 러너가 후보를 만들 때 정함 — 러너 후보 문서에 실리면 여기에 그림";
 /// The `against` codes that are the S04 starter's rules, not claimed for a
 /// setup package.
 const SETUP_UNCLAIMED: [&str; 5] = [
@@ -2909,7 +2893,6 @@ const SETUP_UNCLAIMED: [&str; 5] = [
 ];
 /// Why a setup package's `against` omits the starter's grade and Family
 /// refusals.
-const SETUP_AGAINST_GAP: &str = "셋업 쌍의 스타터·우선순위·동시 보유 상한 거부는 러너 게이트 미리보기('러너 게이트 지금')가 판정 — 이 목록은 S04 스타터의 등급·가격 행동 유형 거부를 셋업 패키지에 적용하지 않는다";
 
 /// The wait block of a setup package's plan (module doc, "Setup packages"):
 /// the runner's entry line E and the package's arm/trigger guards as written;
