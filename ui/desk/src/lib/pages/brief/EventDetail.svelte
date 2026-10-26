@@ -9,6 +9,7 @@
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
   import { axisBasisLine, factLines, steps } from './event';
   import FactList from './FactList.svelte';
   import ValueView from './ValueView.svelte';
@@ -65,7 +66,10 @@
           {/if}
           {#if ev.interpretation.meaning}
             {@const m = ev.interpretation.meaning}
-            <p class="dim">의미 출처 — {jsonText(m.basis ?? null)} · 모델 {jsonText(m.model ?? null)}{typeof m.generated_at === 'string' ? ` · ${kstStamp(m.generated_at, now.ms)}` : ''}</p>
+            <!-- 근거 · 모델 이름은 화면 말 + 툴팁(정민님 2026-10-26: 코드 글자를 화면에 띄우지 않음). 생산자는 지금 DOCUMENT(원문을 읽은 해석)만 낸다. -->
+            <p class="dim" use:tip={`근거 ${jsonText(m.basis ?? null)} · 모델 ${jsonText(m.model ?? null)}`}>
+              {m.basis === 'DOCUMENT' ? '원문을 읽고 쓴 해석' : `해석 근거 ${jsonText(m.basis ?? null)}`}{typeof m.generated_at === 'string' ? ` · ${kstStamp(m.generated_at, now.ms)}` : ''}
+            </p>
           {/if}
           <FactList facts={factLines(ev.interpretation.facts)} total={ev.interpretation.facts_total ?? null} />
         {/if}

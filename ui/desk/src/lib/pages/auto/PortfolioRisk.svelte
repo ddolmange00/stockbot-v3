@@ -60,6 +60,10 @@
   const sectorArcs = $derived(d ? donutArcs(d.sectors.map((s) => ({ key: s.id, share_bp: s.weight_bp }))) : []);
   const shade = (i: number) => `color-mix(in srgb, var(--ink) ${Math.max(18, 92 - i * 14)}%, transparent)`;
   const sectorIndex = $derived(new Map((d?.sectors ?? []).map((s, i) => [s.id, i])));
+  /** 상관 격자 머리 = 보유 종목 이름(코드는 툴팁) — 서버 `codes` 는 보유 행의 symbol 이다. 이름이 없으면 코드 그대로. */
+  const corrNames = $derived(
+    new Map<string, string>((d?.holdings ?? []).flatMap((h): [string, string][] => (h.held && h.symbol && h.name ? [[h.symbol, h.name]] : []))),
+  );
 
   /** 스윕 원천의 이름(서버 값을 붙여 읽을 뿐). */
   function sourceText(s: RiskSource | null, fallback: string): string {
@@ -188,11 +192,11 @@
           <h3 use:tip={d.rules.correlation}>보유끼리 상관(일간 수익률 · 최근 {c.window}세션)</h3>
           <div class="tbl-wrap">
             <table class="corr" aria-label="보유끼리 상관 격자">
-              <thead><tr><th></th>{#each c.codes as code (code)}<th class="mono">{code}</th>{/each}</tr></thead>
+              <thead><tr><th></th>{#each c.codes as code (code)}<th use:tip={code}>{corrNames.get(code) ?? code}</th>{/each}</tr></thead>
               <tbody>
                 {#each c.matrix as row, i (c.codes[i])}
                   <tr>
-                    <th class="mono">{c.codes[i]}</th>
+                    <th use:tip={c.codes[i]}>{corrNames.get(c.codes[i]) ?? c.codes[i]}</th>
                     {#each row as r, j (c.codes[j])}
                       <td class="tnum" class:diag={i === j} style:background={i === j ? 'transparent' : cellBg(r)} use:tip={r === null ? `겹치는 일간 수익률이 ${c.min}개 미만 — 상관 없음` : null}>{i === j ? '' : r === null ? '·' : fixed(r, 2)}</td>
                     {/each}
@@ -366,6 +370,18 @@
     color: var(--ink3);
     padding: 2px 4px;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* 열 머리는 짧게(이름 전체는 툴팁) — 칸 폭은 값 칸(44px)이 정한다. */
+  .corr thead th {
+    max-width: 5.5em;
+  }
+
+  .corr tbody th {
+    max-width: 8em;
+    text-align: left;
   }
 
   .corr td {
