@@ -2543,7 +2543,9 @@ fn supersede_closes_a_held_versions_waiting_candidates_and_keeps_its_lots() {
     let refusal = supersede(&state, S04, "2.0.0", 10).expect_err("an unbacked reservation");
     assert_eq!(refusal.code(), "WORKING_ORDERS", "{refusal}");
     assert!(
-        refusal.to_string().contains("1 live capital reservation(s) no order"),
+        refusal
+            .to_string()
+            .contains("1 live capital reservation(s) no order"),
         "{refusal}"
     );
     assert_eq!(state.candidate_row(waiting.as_str()).0, "DISCOVERED");
@@ -2557,13 +2559,21 @@ fn supersede_closes_a_held_versions_waiting_candidates_and_keeps_its_lots() {
         )
         .expect("the reservation released");
 
-    let report = supersede(&state, S04, "2.0.0", 11).expect("the held version's waiting candidates");
+    let report =
+        supersede(&state, S04, "2.0.0", 11).expect("the held version's waiting candidates");
     assert_eq!(
-        (report.closed, report.kept_open, report.closed_groups.clone()),
+        (
+            report.closed,
+            report.kept_open,
+            report.closed_groups.clone()
+        ),
         (
             2,
             3,
-            vec![group("DISCOVERED", "", 1), group("SCENARIO_READY", "WATCH", 1)]
+            vec![
+                group("DISCOVERED", "", 1),
+                group("SCENARIO_READY", "WATCH", 1)
+            ]
         )
     );
     for id in [&waiting, &ready] {
@@ -2585,10 +2595,17 @@ fn supersede_closes_a_held_versions_waiting_candidates_and_keeps_its_lots() {
         (handover.held[0].open_lots, handover.held[0].open_candidates),
         (1, 3)
     );
-    assert_eq!(active(&state).expect("active").revision, 2, "the set is not touched");
+    assert_eq!(
+        active(&state).expect("active").revision,
+        2,
+        "the set is not touched"
+    );
 
     let again = supersede(&state, S04, "2.0.0", 12).expect("a second run");
-    assert_eq!((again.closed, again.kept_open, again.previously_superseded), (0, 3, 2));
+    assert_eq!(
+        (again.closed, again.kept_open, again.previously_superseded),
+        (0, 3, 2)
+    );
 }
 
 /// Anything working toward an order refuses the supersession, with nothing

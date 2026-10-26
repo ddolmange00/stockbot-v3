@@ -1823,9 +1823,10 @@ fn strings(
     strategy_id: Option<&str>,
 ) -> Result<BTreeSet<String>, PackagesError> {
     let mut stmt = conn.prepare(sql).map_err(storage)?;
+    let first = |row: &rusqlite::Row<'_>| row.get::<_, String>(0);
     let rows = match strategy_id {
-        Some(id) => stmt.query_map(params![id], |row| row.get::<_, String>(0)),
-        None => stmt.query_map([], |row| row.get::<_, String>(0)),
+        Some(id) => stmt.query_map(params![id], first),
+        None => stmt.query_map([], first),
     }
     .map_err(storage)?;
     rows.collect::<Result<_, _>>().map_err(storage)
@@ -1853,9 +1854,7 @@ fn plan_supersession(
         Some(revision) => deployed(conn, revision).map_err(|error| pointed(error, revision))?,
         None => Vec::new(),
     };
-    let current = set
-        .iter()
-        .find(|member| member.strategy_id == strategy_id);
+    let current = set.iter().find(|member| member.strategy_id == strategy_id);
     // `superseded` held NO_NEW beside the member at `successor` (`package-set.ps1`, a re-versioned
     // strategy with open lots): its lots keep its rules, and only its waiting candidates close.
     let held = current.is_some_and(|member| !member.held && member.version == successor.version)
@@ -1919,7 +1918,7 @@ fn plan_supersession(
         .map(|record| record.id().as_str())
         .collect();
     let frames = count_all(conn, UNACKED_FRAMES)?;
-    let mut kept: BTreeSet<CandidateId> = BTreeSet::new();
+    let mut kept: BTreeSet<String> = BTreeSet::new();
     if held {
         // The held version keeps working its lots — an exit, a ladder leg — so orders are no
         // reason to refuse; what they touch stays open instead. A frame the peer has not
@@ -1949,7 +1948,7 @@ fn plan_supersession(
                     ) || working.contains(record.id().instrument_id())
                         || lots.contains(record.id().instrument_id()))
             })
-            .map(|record| record.id().clone())
+            .map(|record| record.id().as_str().to_owned())
             .collect();
     } else {
         let orders = count_all(conn, PENDING_ORDERS)?;
@@ -1975,7 +1974,7 @@ fn plan_supersession(
             record.is_open()
                 && record.id().strategy_id() == strategy_id
                 && record.id().strategy_version() == superseded.version
-                && !kept.contains(record.id())
+                && !kept.contains(record.id().as_str())
         })
         .map(|record| record.id().clone())
         .collect();
