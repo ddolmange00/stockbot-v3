@@ -61,6 +61,22 @@
 //! catalyst and the adverse filings 1/3; US earnings growth and quality · the surprise · the
 //! up/down volume · the catalyst and the adverse filings 1/4 each. An unknown item counts at
 //! 0.5 (`super::score::UnknownRule::Neutral`), and the story is in force whenever it has a score.
+//!
+//! # The company grade — 꿀종목 ([`honey_card`], 2026-10-26)
+//!
+//! 정민님 2026-10-26: "후보 중에 A·B 에 못 들었지만 탄탄하고 이익 계속 늘고 현금흐름 좋고 주가 저평가돼
+//! 있거나 뉴스 좋고 공시 좋은 애들 … 좋은 셋업 생길 때까지 계속 관찰 — 굳이 일 두 번 하지 말고",
+//! "꿀종목이랑 회사순위 같은 개념". One judgement of the company alone, on the story's own rows (the
+//! same [`row`] definitions the stock story `S` reads — not a second scoring), for every name the
+//! story run reads: rule [`HONEY_RULE`], per market ([`StoryContext::HoneyKr`],
+//! [`StoryContext::HoneyUs`]) — the company items only, no price or flow item (the up/down volume,
+//! the net buying and the theme are the tape's, not the company's). Equal groups [U]: the earnings
+//! (KR: the growth; US: the growth and the surprise, split) 1/3 · the cash quality with the
+//! earnings-yield percentile (현금흐름 · 저평가, [`QUALITY`]) 1/3 · the filings (the catalyst, the
+//! treasury buying, no adverse filing — 공시) 1/3, split. An unknown item counts at 0.5 as under
+//! the V3 tables; a card with no known item has no score. The grade is the stock grade's ladder
+//! (`super::profile::StockGrade::of_score_ppm`); a 꿀종목 is a company graded S. No news item:
+//! the story run carries no tone for the whole market.
 
 use stock_domain::market::MarketId;
 
@@ -79,6 +95,9 @@ pub const STORY_RULE_V2: &str = "story.2026-10-25.4";
 /// Rule version of the stock's own story per market under the V3 tables (module doc, "The
 /// stock's own story under the V3 tables").
 pub const STORY_RULE_V3: &str = "story.2026-10-26.5";
+
+/// Rule version of the company grade (module doc, "The company grade — 꿀종목").
+pub const HONEY_RULE: &str = "honey.2026-10-26.1";
 
 /// The story is in force from this coverage (FLOW §1-3: under half, `C = P`, recorded
 /// `STORY_COVERAGE_LOW`).
@@ -249,6 +268,29 @@ const STOCK_US_V3: [Indicator; 6] = [
     adverse(125_000),
 ];
 
+/// KR's company grade (module doc, "The company grade — 꿀종목"): the earnings growth 1/3 · the
+/// cash quality and the earnings yield 1/3 · the catalyst, the treasury buying and no adverse
+/// filing 1/9 each [U].
+const HONEY_KR: [Indicator; 5] = [
+    earn_growth(333_333),
+    quality(333_334),
+    catalyst(111_111),
+    insider(111_111),
+    adverse(111_111),
+];
+
+/// The US company grade: the earnings growth and the surprise 1/6 each · the cash quality and
+/// the earnings yield 1/3 · the catalyst, the insiders and the treasury and no adverse filing
+/// 1/9 each [U].
+const HONEY_US: [Indicator; 6] = [
+    earn_growth(166_667),
+    earn_surprise(166_666),
+    quality(333_334),
+    catalyst(111_111),
+    insider(111_111),
+    adverse(111_111),
+];
+
 /// The stock grade's own table (module doc, G2 strategy audit M5): the same for every setup.
 const GRADE: [Indicator; 7] = [
     earn_growth(200_000),
@@ -281,6 +323,10 @@ pub enum StoryContext {
     StockKrV3,
     /// The US's own story under the V3 tables ([`stock_story_v3`]).
     StockUsV3,
+    /// KR's company grade ([`honey_card`]) — never a candidate's context, never combined.
+    HoneyKr,
+    /// The US company grade ([`honey_card`]).
+    HoneyUs,
 }
 
 impl StoryContext {
@@ -315,6 +361,8 @@ impl StoryContext {
             StoryContext::Stock => "STOCK",
             StoryContext::StockKrV3 => "STOCK_KR_V3",
             StoryContext::StockUsV3 => "STOCK_US_V3",
+            StoryContext::HoneyKr => "HONEY_KR",
+            StoryContext::HoneyUs => "HONEY_US",
         }
     }
 
@@ -330,7 +378,9 @@ impl StoryContext {
             StoryContext::Grade
             | StoryContext::Stock
             | StoryContext::StockKrV3
-            | StoryContext::StockUsV3 => 0,
+            | StoryContext::StockUsV3
+            | StoryContext::HoneyKr
+            | StoryContext::HoneyUs => 0,
         }
     }
 
@@ -345,6 +395,8 @@ impl StoryContext {
             StoryContext::Stock => &STOCK,
             StoryContext::StockKrV3 => &STOCK_KR_V3,
             StoryContext::StockUsV3 => &STOCK_US_V3,
+            StoryContext::HoneyKr => &HONEY_KR,
+            StoryContext::HoneyUs => &HONEY_US,
         }
     }
 }
@@ -373,10 +425,12 @@ impl StoryCard {
     /// The story is in force: it has a score and its coverage is at least
     /// [`STORY_IN_FORCE_PPM`] — else `C = P` (`STORY_COVERAGE_LOW`). A [`STORY_RULE_V3`] card
     /// is in force whenever it has a score: its unknown items count at 0.5 already (module doc,
-    /// "The stock's own story under the V3 tables").
+    /// "The stock's own story under the V3 tables") — a [`HONEY_RULE`] card the same.
     pub fn in_force(&self) -> bool {
         self.score_ppm.is_some()
-            && (self.rule == STORY_RULE_V3 || self.coverage_ppm >= STORY_IN_FORCE_PPM)
+            && (self.rule == STORY_RULE_V3
+                || self.rule == HONEY_RULE
+                || self.coverage_ppm >= STORY_IN_FORCE_PPM)
     }
 
     /// Whether `item` is known on this card.
@@ -466,6 +520,36 @@ pub fn stock_story_v3(
         rule: STORY_RULE_V3,
         context,
         w_ppm,
+        per_item: per_indicator,
+        score_ppm,
+        score: score_ppm.map(ppm_fraction),
+        coverage_ppm,
+    }
+}
+
+/// The company grade's card (module doc, "The company grade — 꿀종목"): `market`'s company items
+/// ([`StoryContext::HoneyKr`] / [`StoryContext::HoneyUs`]) on one story run's `inputs` and
+/// `states` ([`readings`]), every unknown item at 0.5, rule [`HONEY_RULE`], weighing nothing
+/// (`w` 0). Its score cut on `super::profile::StockGrade::of_score_ppm` is the company grade; S is
+/// a 꿀종목.
+pub fn honey_card(
+    market: MarketId,
+    inputs: &[(&str, Option<f64>)],
+    states: &[(&str, &'static str, u32)],
+) -> StoryCard {
+    let context = match market {
+        MarketId::Kr => StoryContext::HoneyKr,
+        MarketId::Us => StoryContext::HoneyUs,
+    };
+    let Weighed {
+        per_indicator,
+        score_ppm,
+        coverage_ppm,
+    } = weigh_with(context.table(), inputs, states, &[], UnknownRule::Neutral);
+    StoryCard {
+        rule: HONEY_RULE,
+        context,
+        w_ppm: 0,
         per_item: per_indicator,
         score_ppm,
         score: score_ppm.map(ppm_fraction),

@@ -512,3 +512,65 @@ fn the_v3_stock_story_drops_the_net_buying_and_counts_unknown_neutral() {
     assert_eq!(blank.score_ppm, None);
     assert!(!blank.in_force());
 }
+
+/// The company grade (꿀종목, 정민님 2026-10-26): the company items only — no up/down volume, no
+/// net buying, no theme, no news — at equal groups summing to 10⁶, never a candidate context,
+/// weighing nothing; an unknown item counts at 0.5. KR with the earnings growth a turnaround
+/// (f 1) and the quality known at 0.9: `⌊333,333 × 1 + 333,334 × 0.9 + 333,333 × 0.5⌋ = 800,000`
+/// — graded S (≥ 0.75), a 꿀종목; the quality at 0.3 instead: `599,999` — A, not one.
+#[test]
+fn the_company_grade_reads_the_company_items_only() {
+    use stock_strategy::playbook::profile::StockGrade;
+    use stock_strategy::playbook::story::{HONEY_RULE, honey_card};
+    assert_eq!(HONEY_RULE, "honey.2026-10-26.1");
+    for (context, code) in [
+        (StoryContext::HoneyKr, "HONEY_KR"),
+        (StoryContext::HoneyUs, "HONEY_US"),
+    ] {
+        let table = context.table();
+        assert_eq!(table.iter().map(|row| row.weight_ppm).sum::<u32>(), PPM);
+        assert!(table.iter().all(|row| ITEMS.contains(&row.id)));
+        for tape in [SMART_MONEY_UD, SMART_MONEY_NET, THEME_LEAD, NEWS_TONE] {
+            assert!(table.iter().all(|row| row.id != tape), "{code}: {tape}");
+        }
+        let weight = |ids: &[&str]| -> u32 {
+            table
+                .iter()
+                .filter(|row| ids.contains(&row.id))
+                .map(|row| row.weight_ppm)
+                .sum()
+        };
+        for group in [
+            &[EARN_GROWTH, EARN_SURPRISE][..],
+            &[QUALITY],
+            &[CATALYST_FILING, INSIDER_TREASURY, ADVERSE_CLEAR],
+        ] {
+            assert!(weight(group).abs_diff(PPM / 3) <= 1, "{code} {group:?}");
+        }
+        assert!(!StoryContext::ALL.contains(&context));
+        assert_eq!(context.code(), code);
+        assert_eq!(context.w_story_ppm(), 0);
+    }
+    assert!(
+        StoryContext::HoneyKr
+            .table()
+            .iter()
+            .all(|row| row.id != EARN_SURPRISE)
+    );
+
+    let states = [(EARN_GROWTH, "TURNAROUND", PPM)];
+    let card = honey_card(MarketId::Kr, &[(QUALITY, Some(0.9))], &states);
+    assert_eq!(card.rule, HONEY_RULE);
+    assert_eq!(card.context, StoryContext::HoneyKr);
+    assert_eq!(card.w_ppm, 0);
+    assert_eq!(card.score_ppm, Some(800_000));
+    assert!(card.in_force());
+    assert_eq!(StockGrade::of_score_ppm(800_000), StockGrade::S);
+    let weaker = honey_card(MarketId::Kr, &[(QUALITY, Some(0.3))], &states);
+    assert_eq!(weaker.score_ppm, Some(599_999));
+    assert_eq!(StockGrade::of_score_ppm(599_999), StockGrade::A);
+    // The tape's items are read by no company row.
+    let tape = honey_card(MarketId::Us, &[(SMART_MONEY_UD, Some(1.5))], &[]);
+    assert_eq!(tape.context, StoryContext::HoneyUs);
+    assert_eq!(tape.score_ppm, None, "no company item known: no grade");
+}
