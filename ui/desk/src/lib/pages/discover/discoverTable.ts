@@ -121,6 +121,7 @@ export function statusCell(row: DiscoverRow): { text: string; sub: string | null
     return { text: setup === null ? head : `${head} · ${setup}`, sub: null, tip };
   }
   if (row.status === 'SETUP_BELOW') return { text: STATUS_LABEL.SETUP_BELOW, sub: card.length ? card.join(' · ') : null, tip };
+  if (row.status === null) return { text: row.reasons.status ?? NO_REASON, sub: null, tip };
   return { text: STATUS_LABEL[row.status], sub: null, tip };
 }
 

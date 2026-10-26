@@ -233,7 +233,8 @@ export interface DiscoverRow {
   ext200_pct: number | null;
   /** (종가 ÷ 252봉 최고 종가 − 1) × 100. */
   off_high_pct: number | null;
-  status: HoneyStatus;
+  /** null = 러너 사실을 읽지 못함(사유 `reasons.status`) — 셋업 대기로 바꾸지 않는다. */
+  status: HoneyStatus | null;
   /** 후보 · 셋업 있음·등급 미달일 때 러너 카드의 등급 · 전략(`id@버전`) · 셋업. */
   card_grade: string | null;
   strategy: string | null;
@@ -330,7 +331,7 @@ function parseDiscoverRow(value: unknown, path: string): DiscoverRow {
     tags,
     ext200_pct: numOrNull(has(o, 'ext200_pct', path), `${path}.ext200_pct`),
     off_high_pct: numOrNull(has(o, 'off_high_pct', path), `${path}.off_high_pct`),
-    status: oneOf(has(o, 'status', path), `${path}.status`, HONEY_STATUSES),
+    status: oneOfOrNull(has(o, 'status', path), `${path}.status`, HONEY_STATUSES),
     card_grade: strOrNull(has(o, 'card_grade', path), `${path}.card_grade`),
     strategy: strOrNull(has(o, 'strategy', path), `${path}.strategy`),
     setup: strOrNull(has(o, 'setup', path), `${path}.setup`),

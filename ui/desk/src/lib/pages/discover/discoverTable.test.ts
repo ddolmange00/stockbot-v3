@@ -1,15 +1,23 @@
 /**
  * 꿀종목 표 부품(honey.2026-10-26.1) — 거르기는 서버 행을 빼기만, 항목 칸은 서버 f · 원인 코드의 사전 말, 상태 칸은 러너 카드 값 그대로.
- * 입력 = 견본(fixtures/honey.ts)을 가드에 통과시킨 행.
+ * 입력 = 견본(fixtures/honey.ts — 네 상태 · 미장 행)을 골든 봉투에 넣어 가드에 통과시킨 행.
  */
 import { describe, expect, it } from 'vitest';
 import { NO_REASON } from '../../blank';
 import { parseScreener } from '../../data/discover';
+import { HONEY_DISCOVER } from '../../fixtures/honey';
 import { fixtureTopic } from '../../fixtures/index';
 import { UNKNOWN_TERM } from '../../glossary';
 import { causeText, dateWord, itemCell, itemColumns, itemLabel, priceFacts, rowTags, rowsOf, shareText, signedPct, sinceCell, statusCell, strategyWord, unitText } from './discoverTable';
 
-const screener = () => parseScreener(structuredClone(fixtureTopic('a', 'screener'))).data;
+const screener = () => {
+  const env = structuredClone(fixtureTopic('a', 'screener')) as { data: { markets: Record<'KR' | 'US', Record<string, unknown>> } };
+  for (const m of ['KR', 'US'] as const) {
+    env.data.markets[m].discover = structuredClone(HONEY_DISCOVER[m]);
+    env.data.markets[m].discover_blank_reason = null;
+  }
+  return parseScreener(env).data;
+};
 const kr = () => screener().markets.KR.discover!.rows;
 const us = () => screener().markets.US.discover!.rows;
 

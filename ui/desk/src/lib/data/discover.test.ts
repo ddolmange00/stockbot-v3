@@ -1,7 +1,8 @@
 /**
  * §17 시장 후보 가드 · 화면 계산(가상 스크롤 창 · 러너 후보 거르기 · 등급 칸 · 검색식 · 발견 태그 · 비교 바구니).
  * 입력은 Rust 생산자 골든(rust/stock-host/tests/fixtures/discover/golden — stage-1 export + 실제 쓰기 경로로 채운 러너 상태 폴더)이다.
- * 꿀종목 블록(`ui.screener.v1` discover)만 골든이 옛 4그룹 모양이라 손으로 쓴 견본(fixtures/honey.ts — CONTRACT honey §3)으로 본다.
+ * 꿀종목 블록(`ui.screener.v1` discover)은 생산자 골든(국장 블록 · 미장 사유)을 그대로 읽고, 네 상태 · 미장 행처럼 골든에 없는 경우는
+ * 손으로 쓴 견본(fixtures/honey.ts — CONTRACT honey §3)을 골든 봉투에 넣어 본다(`withHoney`).
  * ③(2026-10-14): 후보 목록은 러너의 열린 후보다 — 구 Python 표시 스캔의 스캔 머리·깔때기·스캔 행·면·러너 조인·검색식 영수증은
  * 계약에 없다. 골든은 최종 빌드에서 다시 쓰이므로 새 계약을 **있는 것**으로 확인하고, 없앤 키가 없어도 읽히는지는 손으로 지운 사본으로 본다.
  */
@@ -44,6 +45,16 @@ function contractPath(fn: () => unknown): string {
     throw e;
   }
   throw new Error('ContractError 가 나지 않음');
+}
+
+/** 골든 봉투의 두 시장 꿀종목 블록을 견본(`HONEY_DISCOVER`)으로 바꾼 사본 — 골든에 없는 네 상태 · 미장 행을 본다. */
+function withHoney(): Loose {
+  const r = raw('screener');
+  for (const m of ['KR', 'US'] as const) {
+    r.data.markets[m].discover = structuredClone(HONEY_DISCOVER[m]);
+    r.data.markets[m].discover_blank_reason = null;
+  }
+  return r;
 }
 
 /** ③ 서버 모양 그대로 — 계약에 있는 키만 골라 담은 사본(`{market, counts{KR|US:{runner}}, runner, core, gaps}`). */
@@ -99,7 +110,7 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
   });
 
   it('꿀종목 = 서버 판정 회차 · 수 · 행 그대로(서버 순서 = 후보 · 보유 · 셋업 있음·등급 미달 · 셋업 대기)', () => {
-    const d = parseScreener(raw('screener')).data.markets.KR.discover!;
+    const d = parseScreener(withHoney()).data.markets.KR.discover!;
     expect(d).toMatchObject({ rule: 'honey.2026-10-26.1', session: '2026-10-23', produced_at: '2026-10-23T12:41:07Z', gaps: [] });
     expect(d.counts).toEqual({
       names: 2763,
@@ -133,7 +144,7 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
   });
 
   it('미장 = 같은 깊이 + 서프라이즈 항목 · 블록 공백(gaps)은 그대로', () => {
-    const us = parseScreener(raw('screener')).data.markets.US.discover!;
+    const us = parseScreener(withHoney()).data.markets.US.discover!;
     expect(us.rows.map((r) => [r.code, r.status, r.card_grade])).toEqual([
       ['NVDA', 'CANDIDATE', 'B'],
       ['AAPL', 'WAITING', null],
@@ -157,9 +168,37 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     expect(p.page).toEqual({ offset: 0, count: 4, total: 4, next_offset: null, snapshot: 'b1' });
   });
 
-  it('생산자 골든의 discover 는 아직 퇴역한 4그룹 모양 — 가드가 받지 않는다(골든이 꿀종목 블록을 실으면 이 시험을 "골든 그대로 통과"로 바꾸고 fixtures/index.ts 덮어쓰기를 지운다)', () => {
+  it('생산자 골든의 꿀종목 블록이 가드를 그대로 통과한다 — 국장 = scrin_honey 판정 회차 · 미장 = 판정 행 없음 사유', () => {
     const env = goldenEnvelope('ui.screener.v1', 'f1a0c3e5b7d91c04', GOLDEN_NOW.a, screenerGolden as Parameters<typeof goldenEnvelope>[3]);
-    expect(contractPath(() => parseScreener(env))).toBe('$.data.markets.KR.discover.counts.status');
+    const s = parseScreener(env).data;
+    const kr = s.markets.KR.discover!;
+    expect(kr).toMatchObject({ rule: 'honey.2026-10-26.1', session: '2026-09-22' });
+    expect(kr.counts).toMatchObject({ names: 8, scored: 7, listed: 6, status: { CANDIDATE: 0, HELD: 0, SETUP_BELOW: 0, WAITING: 6 } });
+    expect(kr.rows.map((r) => [r.code, r.status, r.grade])).toEqual([
+      ['005930', 'WAITING', 'S'],
+      ['444444', 'WAITING', 'S'],
+      ['000660', 'WAITING', 'S'],
+      ['111111', 'WAITING', 'S'],
+      ['222222', 'WAITING', 'S'],
+      ['666666', 'WAITING', 'S'],
+    ]);
+    expect(s.row_defects).toEqual([]);
+    // 모르는 항목 = f null + 원인 이름(생산자 원인 행 — 공시 목록 기간 부족).
+    expect(kr.rows[0].items.find((i) => i.id === 'catalyst_filing')).toEqual({ id: 'catalyst_filing', f: null, cause: 'WINDOW_SHORT' });
+    expect(s.markets.US.discover).toBeNull();
+    expect(s.markets.US.discover_blank_reason).toContain('꿀종목 판정 행 없음');
+  });
+
+  it('러너 사실을 못 읽은 행의 상태 = null + 사유(셋업 대기로 바꾸지 않는다)', () => {
+    const r = withHoney();
+    const row = r.data.markets.KR.discover.rows[3];
+    row.status = null;
+    row.status_blank_reason = '러너 상태 폴더를 읽지 못함';
+    const s = parseScreener(r).data;
+    const d = s.markets.KR.discover!;
+    expect(d.rows[3]).toMatchObject({ code: '051910', status: null });
+    expect(d.rows[3].reasons.status).toBe('러너 상태 폴더를 읽지 못함');
+    expect(s.row_defects).toEqual([]);
   });
 
   it('WS 주제 이름 = 서버 topic', () => {
@@ -191,7 +230,7 @@ describe('가드는 계약 밖 값을 거부하고, 행 결함은 그 행만 뺀
   });
 
   it('꿀종목 행: 상태 · 등급 · 0..1 밖 값은 그 행만 결함으로 빼고, 모르는 수는 0 으로 바꾸지 않는다', () => {
-    const r = raw('screener');
+    const r = withHoney();
     const d = r.data.markets.KR.discover;
     d.rows[0].items[0].f = 1.2;
     d.rows[3].grade = 'SS';
@@ -208,10 +247,10 @@ describe('가드는 계약 밖 값을 거부하고, 행 결함은 그 행만 뺀
   });
 
   it('꿀종목 블록 머리가 계약 밖이면 모델 오류(행 결함이 아님) — 세션 날짜 · 꼬리표 수 키', () => {
-    const r = raw('screener');
+    const r = withHoney();
     r.data.markets.US.discover.session = '20261023';
     expect(contractPath(() => parseScreener(r))).toBe('$.data.markets.US.discover.session');
-    const t = raw('screener');
+    const t = withHoney();
     delete t.data.markets.KR.discover.counts.tags.NEAR_HIGH;
     expect(contractPath(() => parseScreener(t))).toBe('$.data.markets.KR.discover.counts.tags.NEAR_HIGH');
     // 블록이 없으면 null + 서버 사유 그대로.
