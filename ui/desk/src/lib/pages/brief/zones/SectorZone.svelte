@@ -14,7 +14,9 @@
   import { now } from '../../../now.svelte';
   import type { BriefMarket } from '../../../router.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import Sparkline from '../../../widgets/Sparkline.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import TopicBody from '../TopicBody.svelte';
   import Zone from '../Zone.svelte';
@@ -53,6 +55,11 @@
     // 스윕이 오늘(KST) 것이 아니면(장전 · 주말) "오늘"이라 하지 않고 마지막 정규장 시각으로 밝힌다(2026-10-26 — 지난 값을 오늘 것처럼 보이지 않게).
     const today = at !== null && kstDay(Date.parse(at)) === kstDay(now.ms);
     const when = at === null ? '장중 값 없음' : today ? `${kstStamp(at, now.ms)} · 등락순` : `마지막 정규장 ${kstStamp(at, now.ms)} · 등락순`;
+    // 폰 = 한 줄(시각만, 초 없이) — 원천 이름 · 정렬 기준은 툴팁(2026-10-26 폰 점검: 상태 줄이 두 줄로 접히던 것).
+    if (viewport.narrow) {
+      const short = at === null ? '장중 값 없음' : `${today ? '' : '마지막 정규장 '}${kstStamp(at, now.ms).replace(/:\d\d$/, '')}`;
+      return { tone: 'muted' as const, text: short, tip: `${basis} · ${when} · 장중 등락 = 지도 장중 스윕(서버), 20점 = 일봉 종가${etf}` };
+    }
     return { tone: 'muted' as const, text: `${basis} · ${when}`, tip: `장중 등락 = 지도 장중 스윕(서버), 20점 = 일봉 종가${etf}` };
   });
 </script>
@@ -69,10 +76,11 @@
       {:else if brief}
         {@const ranked = rows.map((c) => ({ c, t: todayOf(c) })).filter((x): x is { c: MacroCell; t: number } => x.t !== null)}
         {#if ranked.length >= 2}
-          <p class="tv-one">
-            강한 {#each ranked.slice(0, 2) as x, i (x.c.id)}{i ? ' · ' : ''}{nameOf(x.c)} <span class:up={x.t > 0} class:down={x.t < 0} class="tnum">{pct(x.t)}</span>{/each}
-            <br />약한 {#each ranked.slice(-2).reverse() as x, i (x.c.id)}{i ? ' · ' : ''}{nameOf(x.c)} <span class:up={x.t > 0} class:down={x.t < 0} class="tnum">{pct(x.t)}</span>{/each}
-          </p>
+          <!-- 폰 요약(2026-10-26 폰 문법) = 강한 둘 · 약한 둘(넷 이하면 전부, 겹치지 않게) — 업종 | 장중 등락, 회색 줄 = 등락 순위. 표 · 20일 추이는 시트. -->
+          {@const picks = ranked.length <= 4 ? ranked.map((x, i) => ({ x, rank: i + 1 })) : [...ranked.slice(0, 2).map((x, i) => ({ x, rank: i + 1 })), ...ranked.slice(-2).map((x, i) => ({ x, rank: ranked.length - 1 + i }))]}
+          {#each picks as p (p.x.c.id)}
+            <PhoneRow title={nameOf(p.x.c)} line="등락 {p.rank}위 / {ranked.length}" value={pct(p.x.t)} valueTone={p.x.t > 0 ? 'up' : p.x.t < 0 ? 'down' : null} />
+          {/each}
         {:else}
           <p class="tv-one">장중 등락 값 없음</p>
         {/if}
@@ -116,5 +124,11 @@
 
   .all:hover {
     color: var(--pt);
+  }
+
+  @media (max-width: 760px) {
+    .all {
+      min-height: 44px;
+    }
   }
 </style>
