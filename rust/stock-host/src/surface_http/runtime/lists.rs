@@ -1532,7 +1532,7 @@ fn interest_json(
     let (status, reason) = match ledger {
         Ledger::Missing => (
             "MISSING",
-            Some("아직 넣은 관심 종목 없음 — 기록 파일은 첫 넣기 때 생김".to_string()),
+            Some("아직 넣은 관심 종목 없음 — 관심 편집에서 넣은 종목이 여기 쌓임".to_string()),
         ),
         Ledger::Read { .. } => ("OK", None),
         Ledger::Unreadable(why) => ("UNREADABLE", Some(why.clone())),

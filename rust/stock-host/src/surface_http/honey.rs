@@ -80,7 +80,7 @@ use crate::legacy_import::py::rfc3339_micros;
 
 /// Why a market has no `scrin_honey` set (the story run has not written one).
 pub const HONEY_MISSING: &str =
-    "꿀종목 판정 행 없음 — screen_inputs story 작업이 아직 scrin_honey 를 쓰지 않음";
+    "꿀종목 판정 행 없음 — 장전 종목 판정 작업이 아직 첫 판정을 쓰지 않음 (features/scrin_honey)";
 /// A listed name's statuses, in the list's order (module doc).
 pub const STATUSES: [&str; 4] = ["CANDIDATE", "HELD", "SETUP_BELOW", "WAITING"];
 /// `days_basis`: the deployment's trading-day calendar.
@@ -665,17 +665,17 @@ fn item_json(id: &str, item: &Item) -> Value {
     });
     let unknown = match (item.cause, name) {
         (Some(_), Some(name)) => blank::unjudgeable(
-            format!("이 항목 값 모름 — 원인 {name}"),
+            format!("이 항목 값을 계산하지 못함 — 원인 {name}"),
             "scrin_story",
             name,
         ),
         (Some(code), None) => blank::unjudgeable(
-            format!("이 항목 값 모름 — 원인 코드 {code} 는 STORY_CAUSES · ITEM_CAUSES 에 없음"),
+            format!("이 항목 값을 계산하지 못함 — 원인 코드 {code} 가 STORY_CAUSES · ITEM_CAUSES 사전에 없음"),
             "scrin_honey 원인 행",
-            "알 수 없는 코드",
+            "사전에 없는 코드",
         ),
         (None, _) => blank::unjudgeable(
-            "이 항목 값 모름 — 생산자가 원인 행을 쓰지 않음",
+            "이 항목 값이 비었는데 생산자가 원인 행을 쓰지 않음",
             "scrin_honey 원인 행",
             "행 없음",
         ),
@@ -694,7 +694,7 @@ fn price_reason(judged: &Judged) -> Value {
         Some(code) => {
             let name = cause_name(code).map_or_else(|| format!("코드 {code}"), str::to_owned);
             blank::unjudgeable(
-                format!("가격 상태 모름 — 원인 {name}"),
+                format!("가격 상태를 계산하지 못함 — 원인 {name}"),
                 "완료 일봉(D1) 252개",
                 &name,
             )
@@ -917,7 +917,7 @@ pub(super) fn block(
             "ext200_pct" | "off_high_pct" | "trend_up" => price_why.clone(),
             "status" => status_why
                 .clone()
-                .unwrap_or_else(|| blank::unjudgeable("러너 상태 모름", "러너", "읽지 못함")),
+                .unwrap_or_else(|| blank::unjudgeable("러너 상태를 읽지 못함", "러너", "읽지 못함")),
             "card_grade" | "strategy" | "setup" => card_why.clone(),
             "days" => {
                 blank::unjudgeable(days_why.clone(), "편입 첫 세션 · 거래일 달력", "셀 수 없음")

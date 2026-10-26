@@ -596,7 +596,7 @@ fn model(
         "csrf_token": token,
         "ledger": {
             "status": status,
-            "blank_reason": reason.clone().or_else(|| (status == "MISSING").then(|| "아직 끈 알림 없음 — 기록 파일은 첫 끄기 때 생김".to_string())),
+            "blank_reason": reason.clone().or_else(|| (status == "MISSING").then(|| "아직 끈 알림 없음 — 알림을 끄면 여기 쌓임".to_string())),
         },
         "mutes": mutes,
         "row_defects": defects.iter().map(|d| json!({"table": "alert_mutes", "key": d.seq.to_string(), "reason": d.reason})).collect::<Vec<_>>(),
