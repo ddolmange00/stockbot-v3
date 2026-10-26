@@ -9,7 +9,7 @@
   import type { PortfolioRiskEnvelope } from '../../data/portfolioRisk';
   import type { FetchError } from '../../data/protocol';
   import type { RuntimeMarket } from '../../data/runtime';
-  import PhoneRow from '../../widgets/PhoneRow.svelte';
+  import PhoneAlloc from '../../widgets/PhoneAlloc.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import { viewport } from '../../shell/viewport.svelte';
@@ -53,10 +53,11 @@
     {#if d.sectors.length === 0}
       <p class="blank">{d.account_blank_reason ?? '보유 없음 — 섹터 노출 없음'}</p>
     {:else if viewport.narrow}
-      <!-- 폰: 섹터 한 행 = 이름 | 평가 비중(큰 숫자) · 보유 종목 수(작은 줄). 막대는 같은 수의 그림이라 폰에서는 뺀다. -->
-      {#each d.sectors as s (s.id)}
-        <PhoneRow title={s.name} value={s.weight_bp === null ? '—' : pctText(s.weight_bp)} note="{s.holdings}종목 보유" />
-      {/each}
+      <!-- 폰(10-27 폰 시안 ← Portfolio Allocation): 평가 비중을 칸 나눈 막대 하나 + 범례 줄(섹터 · 보유 종목 수 · 비중). 비중은 서버 값 그대로. -->
+      <PhoneAlloc
+        label="섹터별 평가 비중"
+        items={d.sectors.map((s) => ({ key: s.id, label: s.name, pct: s.weight_bp === null ? 0 : s.weight_bp / 100, aside: `${s.holdings}종목`, value: pctText(s.weight_bp) }))}
+      />
     {:else}
       <div class="sx head" aria-hidden="true"><span>섹터</span><span>보유</span><span class="r">평가 비중</span></div>
       {#each d.sectors as s (s.id)}

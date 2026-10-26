@@ -13,7 +13,9 @@
   import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
+  import PhoneHead from '../../widgets/PhoneHead.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
+  import PhoneTrack from '../../widgets/PhoneTrack.svelte';
   import { viewport } from '../../shell/viewport.svelte';
   import SourceNote from './SourceNote.svelte';
   import { kstShort, metricValueText, numberText } from './view';
@@ -51,19 +53,62 @@
   const phone = $derived(viewport.narrow);
   const verdictTone = (v: string | null): 'up' | 'down' | null => (v === 'FAVORABLE' ? 'up' : v === 'UNFAVORABLE' ? 'down' : null);
 
-  /** 폰 행 — 큰 글자 = 섹터 판정(없으면 값), 회색 줄 = 값 · 섹터 중앙(비교 못 했으면 그 말), 작은 줄 = 백분위 또는 n년 대비 판정. */
-  function phoneRow(m: MetricEvaluation): { value: string | null; tone: 'up' | 'down' | null; line: string; note: string | null } {
+  /**
+   * 폰 묶음(10-27 폰 시안 — 지표 8개가 한 화면): 재무 지표를 읽는 관례 묶음(가치 · 수익성 · 성장 · 안정성)으로 머리만 나눈다.
+   * 판정이 아니라 지표 이름의 분류다 — 사전에 없는 지표는 '기타'.
+   */
+  const GROUP: Record<string, string> = {
+    per: '가치',
+    pbr: '가치',
+    roa_pct: '수익성',
+    operating_margin_pct: '수익성',
+    gross_margin_pct: '수익성',
+    revenue_yoy_pct: '성장',
+    debt_ratio_pct: '안정성',
+    current_ratio_pct: '안정성',
+    interest_coverage: '안정성',
+    piotroski_f_score: '종합 점수',
+    market_cap: '규모 · 변동성',
+    realized_vol_annual_pct: '규모 · 변동성',
+  };
+  const GROUP_ORDER = ['가치', '수익성', '성장', '안정성', '종합 점수', '규모 · 변동성', '기타'];
+  const groups = $derived.by(() => {
+    const by = new Map<string, MetricEvaluation[]>();
+    for (const m of metrics) {
+      const g = GROUP[m.metric] ?? '기타';
+      by.set(g, [...(by.get(g) ?? []), m]);
+    }
+    return GROUP_ORDER.filter((g) => by.has(g)).map((g) => ({ title: g, metrics: by.get(g)! }));
+  });
+  const VERDICTS = ['UNFAVORABLE', 'NEUTRAL', 'FAVORABLE'] as const;
+  /** 값이 비어 판정에 들지 못한 지표 수(요약 줄의 '값 없음'). */
+  const noValue = $derived(metrics.filter((m) => m.value === null && !(m.metric === 'piotroski_f_score' && pio)).length);
+  /** 요약 띠 — 판정 하나에 칸 하나(불리 → 중립 → 유리 → 값 없음 순). 생산자 판정을 센 것뿐. */
+  const stripe = $derived([
+    ...Array<string>(tally.UNFAVORABLE).fill('down'),
+    ...Array<string>(tally.NEUTRAL).fill('mid'),
+    ...Array<string>(tally.FAVORABLE).fill('up'),
+    ...Array<string>(noValue).fill('none'),
+  ]);
+  /** 요약 줄에서 크게 쓸 판정 — 건수가 가장 많은 쪽(같으면 불리 · 중립 · 유리 순). */
+  const lead = $derived(
+    tally.UNFAVORABLE >= tally.NEUTRAL && tally.UNFAVORABLE >= tally.FAVORABLE ? 'UNFAVORABLE' : tally.NEUTRAL >= tally.FAVORABLE ? 'NEUTRAL' : 'FAVORABLE',
+  );
+  /** 백분위 → 섹터 안 자리 말("상위 26%" · "하위 10%"). 백분위 = 비교군 안에서 이 값보다 작은 비율(생산자). */
+  const place = (p: number) => (p >= 50 ? `상위 ${Math.max(1, Math.round(100 - p))}%` : `하위 ${Math.max(1, Math.round(p))}%`);
+
+  /** 폰 행 — 오른쪽 = 값(판정 색), 회색 줄 = 섹터 중앙 · 섹터 안 자리(비교 못 했으면 그 말), 가운데 = 위치 트랙. */
+  function phoneRow(m: MetricEvaluation): { value: string | null; tone: 'up' | 'down' | null; line: string; pos: number | null } {
     const s = ready(m.sector) ? m.sector : null;
     const h = ready(m.self_history) ? m.self_history : null;
-    if (m.value === null && m.metric === 'piotroski_f_score' && pio) return { value: `${pio.f_score}/${pio.coverage}`, tone: null, line: `충족 · 9항목 중 ${pio.coverage} 관측`, note: null };
-    if (m.value === null) return { value: null, tone: null, line: m.blank_reason ?? '값 없음', note: null };
+    if (m.value === null && m.metric === 'piotroski_f_score' && pio) return { value: `${pio.f_score}/${pio.coverage}`, tone: null, line: `충족 · 9항목 중 ${pio.coverage} 관측`, pos: null };
+    if (m.value === null) return { value: null, tone: null, line: m.blank_reason ?? '값 없음', pos: null };
     const v = metricValueText(m.value, m.unit);
-    if (s?.verdict) {
-      const med = s.median !== null ? ` · 섹터 중앙 ${metricValueText(s.median, m.unit)}` : '';
-      return { value: say('metricVerdict', s.verdict), tone: verdictTone(s.verdict), line: `값 ${v}${med}`, note: s.percentile !== null ? `백분위 ${s.percentile}` : null };
+    if (s) {
+      const parts = [s.median !== null ? `중앙 ${metricValueText(s.median, m.unit)}` : null, s.percentile !== null ? place(s.percentile) : null].filter(Boolean);
+      return { value: v, tone: verdictTone(s.verdict), line: parts.length ? parts.join(' · ') : '섹터 비교', pos: s.percentile };
     }
-    const sector = s ? (s.median !== null ? `섹터 중앙 ${metricValueText(s.median, m.unit)}` : '섹터 비교') : '섹터 비교 불가';
-    return { value: v, tone: null, line: sector, note: h?.verdict ? `${years ?? '—'}년 대비 ${say('metricVerdict', h.verdict)}` : null };
+    return { value: v, tone: null, line: h?.verdict ? `섹터 비교 불가 · ${years ?? '—'}년 대비 ${say('metricVerdict', h.verdict)}` : '섹터 비교 불가', pos: null };
   }
 
   /** 시트 — 표 한 행의 칸 전부(비교 못 한 칸은 사유를 값 자리에). */
@@ -108,20 +153,41 @@
 </script>
 
 {#if metrics.length}
+  {#if phone}
+    {#if stripe.length}
+      <div class="psum">
+        <span class="pcap">같은 섹터 기업과 비교{#if evals?.as_of} · {kstShort(evals.as_of)} 기준{/if}</span>
+        <p class="pbig">
+          {#each VERDICTS as v (v)}
+            <span class:lead={lead === v} class:good={v === 'FAVORABLE' && tally[v] > 0} class:bad={v === 'UNFAVORABLE' && tally[v] > 0} class:zero={tally[v] === 0}
+              >{say('metricVerdict', v)} {tally[v]}</span
+            >
+          {/each}
+          {#if noValue}<span class="zero">값 없음 {noValue}</span>{/if}
+        </p>
+        <div class="stripe" aria-hidden="true">{#each stripe as t, i (i)}<i class={t}></i>{/each}</div>
+      </div>
+    {/if}
+    <div class="plist">
+      {#each groups as g, gi (g.title)}
+        <PhoneHead level="group" title={g.title} aside={gi === 0 ? '섹터 안 위치 · 가운데 = 중앙값' : null} />
+        {#each g.metrics as m (m.metric)}
+          {@const pr = phoneRow(m)}
+          <PhoneRow title={label(m.metric)} line={pr.line} value={pr.value} valueTone={pr.tone} label="{label(m.metric)} 자세히" onopen={() => openSheet(m)}>
+            {#snippet visual()}
+              {#if pr.pos !== null}<PhoneTrack pos={pr.pos} tone={pr.tone} label="섹터 안 백분위 {pr.pos}" />{/if}
+            {/snippet}
+          </PhoneRow>
+        {/each}
+      {/each}
+    </div>
+  {:else}
   {#if tally.FAVORABLE + tally.NEUTRAL + tally.UNFAVORABLE > 0}
   <p class="tally">
     <span class="good">유리 {tally.FAVORABLE}</span> · <span class="mid">중립 {tally.NEUTRAL}</span> · <span class="bad">불리 {tally.UNFAVORABLE}</span>
     <span class="cap">섹터 비교</span>
   </p>
   {/if}
-  {#if phone}
-    <div class="plist">
-      {#each metrics as m (m.metric)}
-        {@const pr = phoneRow(m)}
-        <PhoneRow title={label(m.metric)} line={pr.line} value={pr.value} valueTone={pr.tone} note={pr.note} label="{label(m.metric)} 자세히" onopen={() => openSheet(m)} />
-      {/each}
-    </div>
-  {:else}
   <div class="tbl" role="table" aria-label="지표 판정">
     <div class="tr" role="row">
       <span class="th l" role="columnheader">지표</span>
@@ -366,12 +432,75 @@
     color: var(--ink3);
   }
 
-  /* 폰 — 지표마다 한 행(PhoneRow) · 누르면 시트. */
+  /* 폰 — 요약(판정 건수 · 판정 띠) 위, 묶음 머리 + 지표마다 한 행(PhoneRow + 위치 트랙) · 누르면 시트. */
+  .psum {
+    display: grid;
+    gap: 6px;
+    padding: 4px 0 14px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .pcap {
+    font-size: 13px;
+    color: var(--ink3);
+  }
+
+  .pbig {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 14px;
+    margin: 0;
+    font-size: 16px;
+    color: var(--ink2);
+  }
+
+  .pbig .lead {
+    font-size: 28px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .pbig .lead.bad {
+    color: var(--down);
+  }
+
+  .pbig .lead.good {
+    color: var(--up);
+  }
+
+  .pbig .zero {
+    color: var(--ink3);
+  }
+
+  .stripe {
+    display: flex;
+    gap: 3px;
+    margin-top: 4px;
+  }
+
+  .stripe i {
+    flex: 1 1 0;
+    height: 8px;
+    border-radius: 2px;
+    background: var(--s3);
+  }
+
+  .stripe .down {
+    background: var(--down);
+  }
+
+  .stripe .up {
+    background: var(--up);
+  }
+
+  .stripe .mid {
+    background: var(--ink3);
+  }
+
   .plist {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    margin-top: 8px;
-    border-top: 1px solid var(--line);
   }
 
   .sh {

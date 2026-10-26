@@ -7,7 +7,7 @@
    * - 집행 주문 = 시각 · 종목 · 매수/매도 · 목적(의도 id 의 목적 칸) · 수량/체결 · 가격 · 상태 표. 의도 id 원문은 툴팁으로만.
    */
   import type { RuntimeAccountData } from '../../data/runtime';
-  import { kstStamp } from '../../format';
+  import { kstDay, kstHm, kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
@@ -17,9 +17,12 @@
   import { filledOrders, orderLine, ordersWithoutFillRows, type OrderLine } from './orderBook';
   import Sheet from '../../shell/Sheet.svelte';
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
+  import PhoneHead from '../../widgets/PhoneHead.svelte';
+  import PhoneMore from '../../widgets/PhoneMore.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import { viewport } from '../../shell/viewport.svelte';
   import { fact } from './phoneFact';
+  import { dayHead, groupRuns, leadOf, priceSpan, qtySum, type LedgerGroup, type LedgerItem } from './ledgerPhone';
 
   let { d }: { d: RuntimeAccountData } = $props();
 
@@ -32,6 +35,11 @@
     return d.market === 'KR' ? Math.round(n).toLocaleString('ko-KR') : n.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
   const purpose = (o: OrderLine) => (o.purpose ? say('orderPurpose', o.purpose, o.purpose) : '—');
+  const num = (v: string | null | undefined): number | null => {
+    if (v === null || v === undefined) return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
   const orderTip = (o: OrderLine) => [o.brokerOrderId ? `증권사 주문번호 ${o.brokerOrderId}` : '증권사 주문번호 없음', o.intentId ? `러너 의도 ${o.intentId}` : null].filter(Boolean).join('\n');
 
   const orders = $derived((d.orders ?? []).map(orderLine));
@@ -43,30 +51,105 @@
   const fillLines = $derived.by(() => {
     const rows = (d.fills ?? []).map((f) => {
       const o = byId.get(f.order_id);
-      return { key: f.fill_id, at: f.occurred_at, name: f.name ?? f.symbol ?? f.instrument_id, side: f.side, purpose: o ? purpose(o) : '—', qty: decimalText(f.qty), shares: `${decimalText(f.qty)}주`, price: price(f.price), fee: price(f.fee), real: true, tip: o ? orderTip(o) : null };
+      return { key: f.fill_id, at: f.occurred_at, name: f.name ?? f.symbol ?? f.instrument_id, sym: f.symbol, side: f.side, purpose: o ? purpose(o) : '—', qty: decimalText(f.qty), qtyNum: num(f.qty), shares: `${decimalText(f.qty)}주`, price: price(f.price), priceNum: num(f.price), fee: price(f.fee), real: true, tip: o ? orderTip(o) : null };
     });
     for (const o of noFillRow) {
       // 체결 행 없이 증권사 일별 주문 조회로 체결 수량만 확인한 주문 — 가격 칸은 주문 가격(지정가 · 시장가), 수수료 칸은 비운다(사유는 줄 툴팁).
-      rows.push({ key: `o:${o.key}`, at: o.at, name: o.name, side: o.side ?? '', purpose: purpose(o), qty: `${decimalText(o.filled ?? '0')}${o.qty && o.filled !== o.qty ? ` (주문 ${decimalText(o.qty)})` : ''}`, shares: `${decimalText(o.filled ?? '0')}주${o.qty && o.filled !== o.qty ? ` (주문 ${decimalText(o.qty)}주)` : ''}`, price: o.limit ? `지정 ${price(o.limit)}` : '시장가', fee: '', real: false, tip: [orderTip(o), '체결가 · 수수료 기록 없음 — 증권사 주문 조회로 체결 수량만 확인'].join('\n') });
+      rows.push({ key: `o:${o.key}`, at: o.at, name: o.name, sym: o.symbol, side: o.side ?? '', purpose: purpose(o), qty: `${decimalText(o.filled ?? '0')}${o.qty && o.filled !== o.qty ? ` (주문 ${decimalText(o.qty)})` : ''}`, qtyNum: num(o.filled ?? '0'), shares: `${decimalText(o.filled ?? '0')}주${o.qty && o.filled !== o.qty ? ` (주문 ${decimalText(o.qty)}주)` : ''}`, price: o.limit ? `지정 ${price(o.limit)}` : '시장가', priceNum: null, fee: '', real: false, tip: [orderTip(o), '체결가 · 수수료 기록 없음 — 증권사 주문 조회로 체결 수량만 확인'].join('\n') });
     }
     return rows.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
   });
 
-  // ── 폰(정민님 10-26 폰 문법): 체결 = 종목 | 체결가, 회색 줄 = 시각 · 매수/매도 · 목적, 작은 줄 = 수량. 주문 = 종목 | 체결 / 주문,
-  //    작은 줄 = 상태. 나머지 칸(수수료 · 가격 · 번호)은 시트 — 증권사 주문번호 · 의도 id 는 시트에서도 툴팁에만.
+  // ── 폰 시트: 한 건 = 시각 · 구분 · 목적 · 수량 · 가격 · 수수료(주문 = 체결 / 주문 · 상태), 묶음 = 건마다 한 줄.
+  //    증권사 주문번호 · 의도 id 는 시트에서도 툴팁에만.
   const sideWord = (side: string | null) => (side ? say('side', side) : '구분 없음');
-  const lineOf = (at: string | null, side: string | null, purposeText: string) => [stampOf(at), sideWord(side), purposeText !== '—' ? purposeText : null].filter(Boolean).join(' · ');
   const filledText = (o: OrderLine) => `${o.filled ? decimalText(o.filled) : '0'} / ${o.qty ? `${decimalText(o.qty)}주` : '—'}`;
   const orderPrice = (o: OrderLine) => (o.limit ? price(o.limit) : o.kind === 'MARKET' ? '시장가' : null);
 
-  let sel = $state<{ kind: 'fill' | 'order'; key: string } | null>(null);
+  // ── 폰 묶음(10-27 폰 시안, 정민님 "저런느낌좋아"): 날짜 머리 + 이어지는 같은 종목 · 매수/매도 · 목적을 한 줄로(ledgerPhone.ts),
+  //    오른쪽 = "매수 245주"(매수 빨강 · 매도 파랑), 작은 줄 = 가격(같으면 하나 · 다르면 범위). 첫 화면은 앞 몇 줄 + [더 보기].
+  const FILL_FIRST = 8;
+  const ORDER_FIRST = 5;
+  let fillAll = $state(false);
+  let orderAll = $state(false);
+  const today = $derived(kstDay(now.minute));
+  const dayOf = (iso: string) => kstDay(Date.parse(iso));
+  const fillGroups = $derived(
+    groupRuns(
+      fillLines.map((r): LedgerItem => ({ key: r.key, at: r.at, name: r.name, symbol: r.sym, side: r.side || null, purpose: r.purpose, qty: r.qtyNum, price: r.price, priceNum: r.real ? r.priceNum : null, real: r.real })),
+      dayOf,
+    ),
+  );
+  const orderGroups = $derived(
+    groupRuns(
+      orders.map((o): LedgerItem => ({ key: o.key, at: o.at, name: o.name, symbol: o.symbol, side: o.side, purpose: purpose(o), qty: num(o.filled ?? '0'), ordered: num(o.qty), price: orderPrice(o) ?? '가격 기록 없음', priceNum: null, real: false, state: o.state })),
+      dayOf,
+    ),
+  );
+  const shownFills = $derived(fillAll ? fillGroups : fillGroups.slice(0, FILL_FIRST));
+  const shownOrders = $derived(orderAll ? orderGroups : orderGroups.slice(0, ORDER_FIRST));
+  const hm = (iso: string | null) => (iso ? kstHm(iso, now.minute).slice(-5) : '시각 없음');
+  const sideTone = (side: string | null): 'up' | 'down' | null => (side === 'BUY' ? 'up' : side === 'SELL' ? 'down' : null);
+  const shareCount = (n: number | null, g: LedgerGroup) => (n !== null ? `${n.toLocaleString('ko-KR')}주` : `${g.items.length}건`);
+  /** 묶음의 시각 · 목적 · 횟수 한 줄(시각은 가장 이른 – 가장 늦은, 날짜는 머리에). */
+  function groupLine(g: LedgerGroup): string {
+    const first = g.items.at(-1)?.at ?? null;
+    const last = g.items[0]?.at ?? null;
+    const span = g.items.length > 1 && hm(first) !== hm(last) ? `${hm(first)}–${hm(last)}` : hm(last);
+    return [span, g.purpose !== '—' ? g.purpose : null, g.items.length > 1 ? `${g.items.length}회` : null].filter(Boolean).join(' · ');
+  }
+  const fillValue = (g: LedgerGroup) => `${sideWord(g.side)} ${shareCount(qtySum(g), g)}`;
+  function orderValue(g: LedgerGroup): string {
+    const f = qtySum(g);
+    const o = qtySum(g, (it) => it.ordered);
+    return `${sideWord(g.side)} ${f !== null ? f.toLocaleString('ko-KR') : '—'} / ${o !== null ? `${o.toLocaleString('ko-KR')}주` : '—'}`;
+  }
+  function orderNote(g: LedgerGroup): string {
+    const states = [...new Set(g.items.map((it) => it.state ?? null))];
+    if (states.length > 1) return '상태 여러 가지';
+    return states[0] ? say('orderState', states[0]) : '상태 기록 없음';
+  }
+  const priceFmt = (n: number) => price(String(n));
+  /** 앞 묶음과 날짜가 바뀌는 자리에만 날짜 머리. */
+  const newDay = (list: LedgerGroup[], i: number) => i === 0 || list[i - 1].day !== list[i].day;
+
+  let sel = $state<{ kind: 'fill' | 'order' | 'fillGroup' | 'orderGroup'; key: string } | null>(null);
   let selOpen = $state(false);
-  function openRow(kind: 'fill' | 'order', key: string) {
+  function openRow(kind: 'fill' | 'order' | 'fillGroup' | 'orderGroup', key: string) {
     sel = { kind, key };
     selOpen = true;
   }
+  /** 묶음을 누르면 — 한 건이면 그 건의 시트, 여러 건이면 건마다 한 줄(시각 | 수량 · 가격). */
+  function openGroup(kind: 'fill' | 'order', g: LedgerGroup) {
+    if (g.items.length === 1) openRow(kind, g.items[0].key);
+    else openRow(kind === 'fill' ? 'fillGroup' : 'orderGroup', g.key);
+  }
   const sheet = $derived.by((): { title: string; value: string; facts: Fact[] } | null => {
     if (sel === null) return null;
+    if (sel.kind === 'fillGroup' || sel.kind === 'orderGroup') {
+      const isFill = sel.kind === 'fillGroup';
+      const key = sel.key;
+      const g = (isFill ? fillGroups : orderGroups).find((x) => x.key === key);
+      if (!g) return null;
+      return {
+        title: g.name,
+        value: isFill ? fillValue(g) : orderValue(g),
+        facts: [
+          fact('구분', sideWord(g.side)),
+          fact('목적', g.purpose !== '—' ? g.purpose : null, '목적 기록 없음'),
+          ...g.items.map((it) =>
+            fact(
+              it.at ? stampOf(it.at) : '시각 없음',
+              isFill
+                ? `${it.qty !== null ? `${it.qty.toLocaleString('ko-KR')}주` : '수량 없음'} · ${it.price}`
+                : `${it.qty !== null ? it.qty.toLocaleString('ko-KR') : '—'} / ${it.ordered != null ? `${it.ordered.toLocaleString('ko-KR')}주` : '—'} · ${it.state ? say('orderState', it.state) : '상태 없음'}`,
+              null,
+              isFill && !it.real ? '체결가 기록 없음 — 주문 가격' : null,
+            ),
+          ),
+        ],
+      };
+    }
     if (sel.kind === 'fill') {
       const key = sel.key;
       const r = fillLines.find((x) => x.key === key);
@@ -108,17 +191,37 @@
   {#if allAbsent}
     <p class="blank" use:tip={absentReason}>체결 · 주문 기록을 읽지 못함</p>
   {:else}
-    <h3>체결 <span class="cnt tnum">{(d.fills?.length ?? 0) + noFillRow.length}건</span></h3>
+    {#if viewport.narrow}
+      <PhoneHead title="체결" aside="{(d.fills?.length ?? 0) + noFillRow.length}건" />
+    {:else}
+      <h3>체결 <span class="cnt tnum">{(d.fills?.length ?? 0) + noFillRow.length}건</span></h3>
+    {/if}
     {#if d.fills === null}
       <p class="blank" use:tip={reasonText(d.execution_blank_reason)}>체결 기록을 읽지 못함</p>
     {:else if d.fills.length === 0 && noFillRow.length === 0}
       <p class="blank">체결 없음</p>
     {:else if viewport.narrow}
+      {#if fillGroups.some((g) => !g.real)}<p class="pnote">체결가 기록이 없는 건은 주문 가격으로 표시</p>{/if}
       <ul class="plist" aria-label="체결">
-        {#each fillLines as r (r.key)}
-          <li><PhoneRow title={r.name} line={lineOf(r.at, r.side, r.purpose)} value={r.price} note="{r.shares}{r.real ? '' : ' · 체결가 기록 없음'}" label="{r.name} 체결 자세히" onopen={() => openRow('fill', r.key)} /></li>
+        {#each shownFills as g, i (g.key)}
+          {#if newDay(shownFills, i)}<li><PhoneHead level="group" title={dayHead(g.day, today)} /></li>{/if}
+          <li>
+            <PhoneRow
+              title={g.name}
+              lead={leadOf(g.name, g.symbol)}
+              line={groupLine(g)}
+              value={fillValue(g)}
+              valueTone={sideTone(g.side)}
+              note={priceSpan(g, priceFmt)}
+              label="{g.name} 체결 자세히"
+              onopen={() => openGroup('fill', g)}
+            />
+          </li>
         {/each}
       </ul>
+      {#if fillGroups.length > FILL_FIRST}
+        <PhoneMore text={fillAll ? '앞 묶음만 보기' : `${fillGroups.length - FILL_FIRST}묶음 더 보기`} onclick={() => (fillAll = !fillAll)} />
+      {/if}
     {:else}
       <div class="tbl-wrap">
         <table class="tbl m-stack">
@@ -140,17 +243,36 @@
       </div>
     {/if}
 
-    <h3>주문 <span class="cnt tnum">{orders.length}건</span></h3>
+    {#if viewport.narrow}
+      <PhoneHead title="주문" aside="{orders.length}건 · 체결 / 주문 수량" />
+    {:else}
+      <h3>주문 <span class="cnt tnum">{orders.length}건</span></h3>
+    {/if}
     {#if d.orders === null}
       <p class="blank" use:tip={reasonText(d.execution_blank_reason)}>주문 기록을 읽지 못함</p>
     {:else if orders.length === 0}
       <p class="blank">주문 없음</p>
     {:else if viewport.narrow}
       <ul class="plist" aria-label="주문">
-        {#each orders as o (o.key)}
-          <li><PhoneRow title={o.name} line={lineOf(o.at, o.side, purpose(o))} value={filledText(o)} note={o.state ? say('orderState', o.state) : null} label="{o.name} 주문 자세히" onopen={() => openRow('order', o.key)} /></li>
+        {#each shownOrders as g, i (g.key)}
+          {#if newDay(shownOrders, i)}<li><PhoneHead level="group" title={dayHead(g.day, today)} /></li>{/if}
+          <li>
+            <PhoneRow
+              title={g.name}
+              lead={leadOf(g.name, g.symbol)}
+              line={groupLine(g)}
+              value={orderValue(g)}
+              valueTone={sideTone(g.side)}
+              note={orderNote(g)}
+              label="{g.name} 주문 자세히"
+              onopen={() => openGroup('order', g)}
+            />
+          </li>
         {/each}
       </ul>
+      {#if orderGroups.length > ORDER_FIRST}
+        <PhoneMore text={orderAll ? '앞 묶음만 보기' : `${orderGroups.length - ORDER_FIRST}묶음 더 보기`} onclick={() => (orderAll = !orderAll)} />
+      {/if}
     {:else}
       <div class="tbl-wrap">
         <table class="tbl m-stack">
@@ -269,8 +391,14 @@
     color: var(--ink3);
   }
 
-  /* 폰(정민님 10-26 폰 문법) — 체결 · 주문 한 건 한 행(PhoneRow) + 시트. */
+  /* 폰(10-27 폰 시안) — 날짜 머리 + 이어지는 같은 체결 · 주문을 한 줄(PhoneRow) + [더 보기] + 시트. */
   @media (max-width: 760px) {
+    .pnote {
+      margin: 0 0 2px;
+      font-size: 12px;
+      color: var(--ink3);
+    }
+
     .plist {
       display: grid;
       grid-template-columns: minmax(0, 1fr);

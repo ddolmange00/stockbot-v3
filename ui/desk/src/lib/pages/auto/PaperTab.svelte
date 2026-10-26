@@ -48,6 +48,9 @@
   import Segmented from '../../widgets/Segmented.svelte';
   import Sheet from '../../shell/Sheet.svelte';
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
+  import PhoneBig from '../../widgets/PhoneBig.svelte';
+  import PhoneHead from '../../widgets/PhoneHead.svelte';
+  import PhoneProgress from '../../widgets/PhoneProgress.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import { viewport } from '../../shell/viewport.svelte';
   import { conditionFacts, conditionRow, contestFacts, contestRow, divergenceFacts, divergenceRow, unknownFacts, unknownRow } from './paperPhone';
@@ -226,14 +229,27 @@
           <p class="lead" use:tip={errorText(runnerError)}>모의 계좌 상태 조회 실패</p>
         {/if}
       {:else if pm?.contest && viewport.narrow}
-        <!-- 폰: 대회 수익률 한 행 + 수상 조건 네 행(지금 값 | 목표, 진행 · 상태). 기간 · 체결 · 매수 · 매도 · 대상 종목과 조건 기준 문장은 시트. -->
+        <!-- 폰(10-27 폰 시안): 대회 수익률 = 큰 숫자 하나 + 총평가 · 조회 시각, 수상 조건 넷 = 진행 막대(지금 값 · 진행 · 목표 — 서버 progress_bp).
+             기간 · 체결 · 매수 · 매도 · 대상 종목과 조건 기준 문장은 시트. -->
         {@const c = pm.contest}
         {@const cr = contestRow(c, pm.currency, stamp)}
         <div class="ph-rows">
-          <PhoneRow title={cr.title} aside={cr.aside} line={cr.line} value={cr.value} valueTone={cr.tone} note={cr.note} label="대회 수익률 자세히" onopen={() => openSheet({ kind: 'contest' })} />
+          <PhoneBig label="대회 수익률{cr.aside ? ` · ${cr.aside}` : ''}" value={cr.value} tone={cr.tone} sub={[cr.line, cr.note].filter(Boolean).join(' · ')}>
+            <button type="button" class="pill press" onclick={() => openSheet({ kind: 'contest' })}>대회 기간 · 체결 <span aria-hidden="true">›</span></button>
+          </PhoneBig>
+          <PhoneHead level="group" title="수상 조건" />
           {#each CONDITION_ROWS as row, i (row.key)}
-            {@const x = conditionRow(row, c[row.key], pm.currency)}
-            <PhoneRow title={x.title} line={x.line} value={x.value} note={x.note} label="{row.label} 자세히" onopen={() => openSheet({ kind: 'cond', i })} />
+            {@const cond = c[row.key]}
+            {@const x = conditionRow(row, cond, pm.currency)}
+            <PhoneProgress
+              title={x.title}
+              value={x.value}
+              pct={cond.progress_bp !== null ? cond.progress_bp / 100 : cond.met ? 100 : null}
+              done={cond.met === true}
+              left={x.line}
+              right={x.note}
+              onopen={() => openSheet({ kind: 'cond', i })}
+            />
           {/each}
         </div>
       {:else if pm?.contest}
@@ -554,7 +570,8 @@
     }
   }
 
-  /* 폰(정민님 10-26 폰 문법) — 한 항목 한 행(PhoneRow) + 시트. 행 묶음은 한 칸(긴 회색 줄이 값을 화면 밖으로 밀지 않게). */
+  /* 폰(10-27 폰 시안) — 대회 수익률 = 큰 숫자 + 알약, 수상 조건 = 진행 막대, 나머지 = 한 항목 한 행(PhoneRow) + 시트.
+     행 묶음은 한 칸(긴 회색 줄이 값을 화면 밖으로 밀지 않게). */
   @media (max-width: 760px) {
     .ph-rows,
     .plist {
@@ -564,6 +581,24 @@
       margin: 0;
       padding: 0;
       list-style: none;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 7px 12px;
+      border: 0;
+      border-radius: 999px;
+      background: var(--s2);
+      color: var(--ink);
+      font: inherit;
+      font-size: 14px;
+      cursor: pointer;
+    }
+
+    .pill span {
+      color: var(--ink3);
     }
 
     .sh-head {

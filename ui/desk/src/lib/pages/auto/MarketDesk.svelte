@@ -27,7 +27,9 @@
   import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
+  import PhoneHead from '../../widgets/PhoneHead.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
+  import PhoneStats from '../../widgets/PhoneStats.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Absent from '../../widgets/state/Absent.svelte';
   import Term from '../../widgets/Term.svelte';
@@ -283,22 +285,19 @@
             {@const rb = d.risk_budget}
             {@const realized = tr ? (tr.amount !== null ? moneyText(tr.amount, tr.currency ?? a.currency) : null) : moneyText(a.realized_pnl, a.currency)}
             {@const rdir = decimalDirection(tr?.amount ?? null)}
-            <!-- 폰: 오늘 판독 = 세 행(오늘 실현 · 총평가금액 · 위험 예산), 누르면 판독 시트(다섯 칸 전부 + 위험 예산 막대). -->
+            <!-- 폰(10-27 폰 시안): 오늘 판독 = 숫자 칸 한 줄(오늘 실현 · 총평가금액 · 위험 예산 사용) + 아래 한 줄(매도 · 보유 · 대기),
+                 칸을 누르면 판독 시트(다섯 칸 전부 + 위험 예산 막대). -->
             <div class="ph-rows">
-              <PhoneRow
-                title={tr ? '오늘 실현' : '누적 실현'}
-                line={[tr && tr.sells !== null ? `매도 ${tr.sells}건` : null, `보유 ${heldCount(d.positions)}`, nWait !== null ? `대기 ${nWait.toLocaleString('ko-KR')}` : null].filter(Boolean).join(' · ')}
-                value={realized ?? '—'}
-                valueTone={rdir === 'up' || rdir === 'down' ? rdir : null}
-                label="오늘 판독 자세히"
-                onopen={() => (readOpen = true)}
+              <PhoneHead title="오늘" aside={MARKET_WORD[market]} />
+              <PhoneStats
+                label="오늘 판독"
+                stats={[
+                  { label: tr ? '오늘 실현' : '누적 실현', value: realized, tone: rdir === 'up' || rdir === 'down' ? rdir : null, why: '값 없음', onopen: () => (readOpen = true) },
+                  { label: '총평가금액', value: c?.total_eval ? moneyText(c.total_eval, bk?.currency ?? a.currency) : null, why: c?.total_eval === null ? '증권사가 비워 둠' : '값 없음', onopen: () => (readOpen = true) },
+                  { label: '위험 예산 사용', value: rb ? (pct2(rb.used_bp) ?? null) : null, why: rb ? '값 없음' : '예산 없음', onopen: () => (readOpen = true) },
+                ]}
               />
-              <PhoneRow title="총평가금액" line={c?.orderable_cash ? `주문가능 ${moneyText(c.orderable_cash, bk?.currency ?? a.currency)}` : c?.total_eval ? null : '증권사 잔고 값 없음'} value={c?.total_eval ? moneyText(c.total_eval, bk?.currency ?? a.currency) : '—'} note={c !== null && !c.usable_now ? '지금 값 아님' : null} label="총평가금액 자세히" onopen={() => (readOpen = true)} />
-              {#if rb}
-                <PhoneRow title="위험 예산" line="전부 손절 시 {pct2(rb.at_stop_risk_bp) ?? '—'} · 걸린 주문 포함 {pct2(rb.committed_risk_bp) ?? '—'}" value={pct2(rb.used_bp) ?? '—'} note="사용" label="위험 예산 자세히" onopen={() => (readOpen = true)} />
-              {:else}
-                <PhoneRow title="위험 예산" line="위험 예산 없음" label="위험 예산 자세히" onopen={() => (readOpen = true)} />
-              {/if}
+              <p class="ph-sub">{[tr && tr.sells !== null ? `매도 ${tr.sells}건` : null, `보유 ${heldCount(d.positions)}`, nWait !== null ? `대기 ${nWait.toLocaleString('ko-KR')}` : null, c?.orderable_cash ? `주문가능 ${moneyText(c.orderable_cash, bk?.currency ?? a.currency)}` : null].filter(Boolean).join(' · ')}</p>
             </div>
             <Sheet open={readOpen} onclose={() => (readOpen = false)} label="오늘 판독">
               {#snippet head()}<div class="sh-head"><span class="sh-t">오늘 판독</span></div>{/snippet}
@@ -367,17 +366,21 @@
           {#if viewport.narrow}
             {@const f = d.funnel}
             {@const held = d.positions ? heldCount(d.positions).split(' · ')[0] : null}
-            {@const moving = f ? f.stages.filter((s) => (s.count ?? 0) > 0).map((s) => `${say('runnerFunnel', s.stage, s.stage)} ${s.count}`) : []}
-            <!-- 폰: 진행 단계 = 한 행(0 이 아닌 단계만 한 줄 · 보유 수), 누르면 단계 시트(단계 수 전부 · 레인 · 끝난 후보 · 포트폴리오). -->
-            <PhoneRow
-              title="진행 단계"
-              aside={f?.date ? `${md(f.date)} 기준` : null}
-              line={f ? (moving.length ? moving.join(' · ') : '모든 단계 0') : `깔때기 — ${headClause(reasonText(d.candidates_blank_reason)).head}`}
-              value={held}
-              note={held !== null ? '보유' : null}
-              label="진행 단계 자세히"
-              onopen={() => (funnelOpen = true)}
-            />
+            <!-- 폰(10-27 폰 시안): 진행 단계 = 단계 흐름(0 이 아닌 단계의 이름 위 · 수 아래, 끝은 보유 — 클레이), 누르면 단계 시트
+                 (단계 수 전부 · 레인 · 끝난 후보 · 포트폴리오). 수는 서버 깔때기 그대로. -->
+            <PhoneHead title="진행 단계" aside={f?.date ? `${md(f.date)} 기준` : null} />
+            {#if f}
+              {@const steps = f.stages.filter((s) => (s.count ?? 0) > 0)}
+              <button type="button" class="ph-flow press" aria-label="진행 단계 자세히" onclick={() => (funnelOpen = true)}>
+                {#each steps as s (s.stage)}
+                  <span class="fs"><span class="fk">{say('runnerFunnel', s.stage, s.stage)}</span><span class="fv tnum">{(s.count ?? 0).toLocaleString('ko-KR')}<span class="ar" aria-hidden="true">›</span></span></span>
+                {/each}
+                <span class="fs last"><span class="fk">보유</span><span class="fv tnum">{held ?? '—'}</span></span>
+              </button>
+              {#if steps.length === 0}<p class="ph-sub">모든 단계 0</p>{/if}
+            {:else}
+              <PhoneRow title="진행 단계" line={`깔때기 — ${headClause(reasonText(d.candidates_blank_reason)).head}`} label="진행 단계 자세히" onopen={() => (funnelOpen = true)} />
+            {/if}
             <Sheet open={funnelOpen} onclose={() => (funnelOpen = false)} label="진행 단계">
               {#snippet head()}<div class="sh-head"><span class="sh-t">진행 단계</span>{#if f?.date}<span class="sh-a">{md(f.date)} 기준</span>{/if}</div>{/snippet}
               <div class="psheet">
@@ -992,7 +995,8 @@
     transition: background var(--dur-hover) var(--ease);
   }
 
-  /* ── 폰(≤760): 한 항목 한 생각 — 행(PhoneRow) 몇 개 + 시트. 띠 · 판독 칸 · 노선도는 폰에서 그리지 않는다(마크업 분기). ── */
+  /* ── 폰(≤760, 10-27 폰 시안): 머리 행 몇 개 · 오늘 = 숫자 칸 한 줄 · 진행 단계 = 단계 흐름 + 시트. 띠 · 판독 칸 · 노선도는 폰에서
+     그리지 않는다(마크업 분기). ── */
   @media (max-width: 760px) {
     .grid {
       gap: 16px;
@@ -1003,6 +1007,59 @@
       display: grid;
       grid-template-columns: minmax(0, 1fr);
       min-width: 0;
+    }
+
+    .ph-sub {
+      margin: 6px 0 0;
+      font-size: 12px;
+      color: var(--ink3);
+    }
+
+    .ph-flow {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px 4px;
+      width: 100%;
+      padding: 10px 0 12px;
+      border: 0;
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      background: none;
+      color: var(--ink);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .fs {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .fk {
+      font-size: 12px;
+      color: var(--ink3);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .fv {
+      font-size: 19px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .fs.last .fv {
+      color: var(--pt-ink);
+    }
+
+    .ar {
+      margin-left: 4px;
+      font-weight: 400;
+      color: var(--ink3);
     }
 
     .ph-cmds {
