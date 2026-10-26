@@ -9,8 +9,10 @@
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
   import { oneLine } from './event';
   import { EVENT_TYPE_LABEL } from './EventLine.svelte';
+  import TextRow from './TextRow.svelte';
 
   let { rows, selected = null, onpick }: { rows: readonly EventRow[]; selected?: string | null; onpick: (e: EventRow) => void } = $props();
 
@@ -26,6 +28,20 @@
   const when = (e: EventRow) => (e.at ? kstStamp(e.at, now.minute) : (e.date ?? (e.filed_date ? `제출 ${e.filed_date}` : '시각 없음')));
 </script>
 
+{#if viewport.narrow}
+  <!-- 폰(2026-10-26 폰 문법 — 64px 시각 칸이 유형 글자와 겹치던 표 대신): 한 사건 = 제목 | 시각, 회색 한 줄 = 유형 · 시장 · 중요도 · 출처.
+       해석 · 종목은 행을 누르면 여는 사건 모달(P-06). -->
+  <div class="prows" aria-label="이벤트 — 최신 먼저">
+    {#each rows.slice(0, limit) as e (e.id)}
+      <TextRow
+        title={e.title ?? '제목 없음'}
+        line={[EVENT_TYPE_LABEL[e.type], e.market ? say('calendarRegion', e.market, e.market) : null, e.importance ? say('importance', e.importance, e.importance) : null, e.source?.name ?? null].filter(Boolean).join(' · ')}
+        aside={when(e).replace(/(\d\d:\d\d):\d\d$/, '$1')}
+        onopen={() => onpick(e)}
+      />
+    {/each}
+  </div>
+{:else}
 <table class="tbl">
   <caption class="visually-hidden">이벤트 — 최신 먼저</caption>
   <thead>
@@ -48,6 +64,7 @@
     {/each}
   </tbody>
 </table>
+{/if}
 {#if rows.length > limit}
   <button type="button" class="more" onclick={() => (limit += STEP)}>더 보기 · {rows.length - limit}건 남음</button>
 {/if}
@@ -141,23 +158,18 @@
     background: var(--s2);
   }
 
-  /* 폰: 출처 열은 숨기고(상세에 있음) 시각·유형을 좁게. */
-  @media (max-width: 640px) {
-    .c-s {
-      display: none;
+  /* 폰(≤760px)은 위 행 목록(TextRow)이 그린다 — [더 보기] 단추만 누름 높이 44px · 글자 13px 이상. */
+  @media (max-width: 760px) {
+    .prows {
+      display: grid;
+      min-width: 0;
     }
 
-    .c-t {
-      width: 64px;
-    }
-
-    .c-k {
-      width: 52px;
-    }
-
-    .mkt,
-    .imp {
-      display: none;
+    .more {
+      min-height: 44px;
+      padding: 0 16px;
+      font-size: var(--fs-14);
     }
   }
+
 </style>

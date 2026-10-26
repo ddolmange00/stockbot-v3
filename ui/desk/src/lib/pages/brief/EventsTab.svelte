@@ -326,4 +326,33 @@
   .impact {
     color: var(--ink2);
   }
+
+  /*
+   * 폰(2026-10-26 폰 문법): 보조 글자 13px 이상, 거르개 단추 · 드롭다운 누름 높이 44px(드롭다운 글자 16px — iOS 확대 방지), 원천 줄은
+   * 자르지 않고 줄을 바꾼다. 유형 단추 · 관심만 칩은 공용 부품이라 여기서 높이만 준다.
+   */
+  @media (max-width: 760px) {
+    .events {
+      --fs-12: var(--fs-aux);
+    }
+
+    .bar {
+      gap: 8px 12px;
+    }
+
+    .bar :global(button) {
+      min-height: 44px;
+    }
+
+    .sel {
+      height: 44px;
+      padding: 0 10px;
+      font-size: 16px;
+    }
+
+    .meta {
+      white-space: normal;
+      overflow: visible;
+    }
+  }
 </style>
