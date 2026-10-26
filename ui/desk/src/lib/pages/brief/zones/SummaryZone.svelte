@@ -54,6 +54,13 @@
   <Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle}>
     {#snippet lead()}<BriefBasis />{/snippet}
     {#snippet body(short)}
+      {#if short}
+        <!-- 폰 요약(2026-10-26 폰 문법) = 논지 두 줄 + 다음 확인 두 줄. 문단 전문 · 인용 사실 · 유의점 · AI 생성 시각은 [전체 보기] 시트. -->
+        <div class="ph" class:dim={brief.stale}>
+          {#if brief.headline}<p class="thesis">{proseNumbers(brief.headline.text)}</p>{/if}
+          {#if brief.next_watch}<p class="next"><span class="nk">다음 확인</span>{proseNumbers(brief.next_watch.text)}</p>{/if}
+        </div>
+      {:else}
       <dl class="brief" class:dim={brief.stale}>
         {#if brief.headline}
           <div class="para lead">
@@ -94,6 +101,7 @@
         <span class="ai" title={aiTip ?? undefined}>AI 해설</span>
         <span class="tnum">{kstHm(brief.generated_at, now.ms)} 생성</span>
       </p>
+      {/if}
     {/snippet}
   </Zone>
 {/if}
@@ -214,6 +222,45 @@
 
     .lead dd {
       font-size: var(--fs-14);
+    }
+
+    /* 폰 요약 — 논지(본문 크기) · 다음 확인(회색) 각 두 줄. 넘친 문장은 [전체 보기] 시트에 전문. */
+    .ph {
+      display: grid;
+      gap: 10px;
+    }
+
+    .thesis,
+    .next {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      overflow: hidden;
+      margin: 0;
+      line-height: 1.5;
+      word-break: keep-all;
+      overflow-wrap: anywhere;
+    }
+
+    .thesis {
+      font-size: 16px;
+      color: var(--ink);
+    }
+
+    .next {
+      font-size: var(--fs-14);
+      color: var(--ink2);
+    }
+
+    .nk {
+      margin-right: 8px;
+      font-size: var(--fs-aux);
+      color: var(--ink3);
+    }
+
+    .ph.dim .thesis {
+      color: var(--ink3);
     }
   }
 </style>
