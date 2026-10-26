@@ -180,7 +180,7 @@
         },
         "policy_version": { "$ref": "#/$defs/non_empty_string" },
         "score_policy_ref": {
-          "description": "플레이북 점수표 버전 핀 (FIX-1025 C6). 없으면 동결된 V1 표 — 지문 불변. PLAYBOOK_SCORE_V2 = 셋업별 핵심 지표 등가중 + PB-EVT 표 + 종목 자체 등급 S. SETUP_SCENARIO_FACTORY_V2 옆에서만 (stage 6).",
+          "description": "플레이북 점수표 버전 핀 (FIX-1025 C6). 없으면 동결된 V1 표 — 지문 불변. PLAYBOOK_SCORE_V2 = 셋업별 핵심 지표 등가중 + PB-EVT 표 + 종목 자체 등급 S. PLAYBOOK_SCORE_V3 = 모름 0.5 중립 + 눌림 RS → 200일선 이격 + S 에서 순매수 제외(KR 서프라이즈 제외). SETUP_SCENARIO_FACTORY_V2 옆에서만 (stage 6).",
           "$ref": "#/$defs/policy_ref"
         }
       }

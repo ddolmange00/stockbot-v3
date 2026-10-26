@@ -6,11 +6,12 @@
 
 use std::cmp::Ordering;
 
+use stock_domain::market::MarketId;
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{
     self, BRK, BRK_PB, COVERAGE_CAP_PPM, Grade, IndicatorStatus, MOM, Norm, PULL, REV,
-    RegimeBucket, SCORE_RULE, SCORE_RULE_V2, ScoreCard, ScoreTables, all_tables, all_tables_v2,
-    allocation_order, group_of, table, table_in, table_v2,
+    RegimeBucket, SCORE_RULE, SCORE_RULE_V2, SCORE_RULE_V3, ScoreCard, ScoreTables, all_tables,
+    all_tables_v2, all_tables_v3, allocation_order, group_of, table, table_in, table_v2, table_v3,
 };
 
 const PPM: u32 = 1_000_000;
@@ -929,6 +930,7 @@ fn a_v2_card_reads_the_stock_story_at_its_table_w() {
     let pull: Vec<(&str, &'static str, u32)> = vec![("trend_d1_hh_hl", "TEST", 800_000)];
     let v2 = score::score_combined_in(
         ScoreTables::V2,
+        MarketId::Kr,
         Playbook::Pull,
         Some(RegimeBucket::Range),
         (&[], &pull),
@@ -953,6 +955,7 @@ fn a_v2_card_reads_the_stock_story_at_its_table_w() {
     assert!(
         score::score_combined_in(
             ScoreTables::V1,
+            MarketId::Kr,
             Playbook::Evt,
             None,
             (&[], &evt),
@@ -962,6 +965,7 @@ fn a_v2_card_reads_the_stock_story_at_its_table_w() {
     );
     let evt = score::score_combined_in(
         ScoreTables::V2,
+        MarketId::Kr,
         Playbook::Evt,
         None,
         (&[], &evt),
@@ -974,6 +978,7 @@ fn a_v2_card_reads_the_stock_story_at_its_table_w() {
 
     let v1 = score::score_combined_in(
         ScoreTables::V1,
+        MarketId::Kr,
         Playbook::Pull,
         None,
         (&[], &pull),
@@ -984,4 +989,165 @@ fn a_v2_card_reads_the_stock_story_at_its_table_w() {
         score::score_combined(Playbook::Pull, None, (&[], &pull), (&[], &story))
     );
     assert_eq!(v1.expect("a V1 table").rule, SCORE_RULE);
+}
+
+/// The V3 set (2026-10-26): every table sums to 10⁶ at equal groups, one group per id; PB-PULL and
+/// PB-BRK-PB (PB-RET) read the SMA200 extension where V2 read the 3-month RS, PB-BRK keeps the
+/// 52-week nearness alone, PB-REV / PB-MOM / PB-EVT are V2's.
+#[test]
+fn every_v3_table_sums_to_one_and_the_pullbacks_read_the_extension() {
+    assert_eq!(SCORE_RULE_V3, "playbook_score.2026-10-26.11");
+    for (playbook, table) in all_tables_v3() {
+        let at = playbook.code();
+        let sum: u32 = table.rows.iter().map(|row| row.weight_ppm).sum();
+        assert_eq!(sum, PPM, "{at}");
+        for (i, a) in table.rows.iter().enumerate() {
+            assert!(table.rows[i + 1..].iter().all(|b| b.id != a.id), "{at}");
+            assert_eq!(group_of(a.id), Some(a.group), "{at} {}", a.id);
+        }
+        let groups = group_weights(table.rows);
+        let most = groups.iter().map(|(_, w)| *w).max().expect("a group");
+        let least = groups.iter().map(|(_, w)| *w).min().expect("a group");
+        assert!(most - least <= 1, "{at}: {groups:?}");
+        let ids: Vec<&str> = table.rows.iter().map(|row| row.id).collect();
+        assert!(!ids.contains(&"rs_3m_vs_market_pp"), "{at}");
+        assert!(!ids.contains(&"rs_3m_vs_sector_pp"), "{at}");
+    }
+    for playbook in [Playbook::Pull, Playbook::BrkPb, Playbook::Ret] {
+        let row = table_v3(playbook)
+            .rows
+            .iter()
+            .find(|row| row.id == score::SMA200_EXTENSION_PCT)
+            .expect("the extension row");
+        // 0 at −10 %, 1 from 0 through 15 %, 0 again from 35 %.
+        assert_eq!(row.norm.f_ppm(-10.0), Some(0));
+        assert_eq!(row.norm.f_ppm(0.0), Some(PPM));
+        assert_eq!(row.norm.f_ppm(15.0), Some(PPM));
+        assert_eq!(row.norm.f_ppm(25.0), Some(500_000));
+        assert_eq!(row.norm.f_ppm(40.0), Some(0));
+    }
+    assert!(
+        table_v3(Playbook::Brk)
+            .rows
+            .iter()
+            .any(|row| row.id == "high52w_nearness")
+    );
+    for playbook in [Playbook::Rev, Playbook::Mom, Playbook::Evt] {
+        assert!(std::ptr::eq(table_v3(playbook), table_v2(playbook)));
+    }
+    for bucket in [None, Some(RegimeBucket::Range)] {
+        assert_eq!(
+            ScoreTables::V3.table(Playbook::Pull, bucket),
+            Some(table_v3(Playbook::Pull).rows)
+        );
+    }
+}
+
+/// The V3 set counts an unknown row at 0.5 with its weight (정민님 10-26 "모르는건 중립"): PB-PULL
+/// with one row known (`trend_d1_hh_hl` 41,667 at 0.8) reads
+/// `P = ⌊(41,667 × 0.8 + 958,333 × 0.5) × 10⁶ / 10⁶⌋ = 512,500` (V2 would read 800,000 on that
+/// row alone), coverage 41,667, every other row still `UNKNOWN`/`NOT_SUPPLIED` on the card. KR's
+/// story with earnings growth known at 1 reads `S = ⌊(166,667 + 833,333 × 0.5)⌋ = 583,333`, in
+/// force at that coverage, `C = ⌊0.3 × 583,333 + 0.7 × 512,500⌋ = 533,749` — grade C. No known
+/// row at all is no score.
+#[test]
+fn a_v3_card_counts_the_unknown_rows_neutral() {
+    use stock_strategy::playbook::story::{
+        EARN_GROWTH, EARN_SURPRISE, SMART_MONEY_NET, STORY_RULE_V3, StoryContext,
+    };
+    let pull: Vec<(&str, &'static str, u32)> = vec![("trend_d1_hh_hl", "TEST", 800_000)];
+    let none: Vec<(&str, &'static str, u32)> = Vec::new();
+    let card = score::score_combined_in(
+        ScoreTables::V3,
+        MarketId::Kr,
+        Playbook::Pull,
+        None,
+        (&[("no_news_window", None)], &pull),
+        (&[], &none),
+    )
+    .expect("a V3 table");
+    assert_eq!(card.rule, SCORE_RULE_V3);
+    assert_eq!(card.playbook_score_ppm, Some(512_500));
+    assert_eq!(card.coverage_ppm, 41_667);
+    assert_eq!(card.score_ppm, Some(512_500), "no story item known: C = P");
+    assert_eq!(status_of(&card, "no_news_window"), IndicatorStatus::Unknown);
+    assert_eq!(
+        status_of(&card, "zone_hold_at_e"),
+        IndicatorStatus::NotSupplied
+    );
+    assert_eq!(
+        f_of(&card, "no_news_window"),
+        None,
+        "the card shows no made-up f"
+    );
+    let v2 = score::score_combined_in(
+        ScoreTables::V2,
+        MarketId::Kr,
+        Playbook::Pull,
+        None,
+        (&[], &pull),
+        (&[], &none),
+    )
+    .expect("a V2 table");
+    assert_eq!(
+        v2.playbook_score_ppm,
+        Some(800_000),
+        "V2 still renormalizes"
+    );
+
+    let story: Vec<(&str, &'static str, u32)> = vec![(EARN_GROWTH, "TEST", 1_000_000)];
+    let card = score::score_combined_in(
+        ScoreTables::V3,
+        MarketId::Kr,
+        Playbook::Pull,
+        None,
+        (&[], &pull),
+        (
+            &[(EARN_SURPRISE, Some(50.0)), (SMART_MONEY_NET, Some(20.0))],
+            &story,
+        ),
+    )
+    .expect("a V3 table");
+    let s = card.story.as_ref().expect("the story");
+    assert_eq!(s.rule, STORY_RULE_V3);
+    assert_eq!(s.context, StoryContext::StockKrV3);
+    assert_eq!(s.score_ppm, Some(583_333));
+    assert!(s.in_force(), "a V3 story with a score is in force");
+    assert!(
+        s.per_item
+            .iter()
+            .all(|item| item.id != EARN_SURPRISE && item.id != SMART_MONEY_NET),
+        "KR's V3 story reads neither the surprise nor the net buying"
+    );
+    assert_eq!(card.score_ppm, Some(533_749));
+    assert_eq!(card.grade, Grade::C);
+
+    let us = score::score_combined_in(
+        ScoreTables::V3,
+        MarketId::Us,
+        Playbook::Pull,
+        None,
+        (&[], &pull),
+        (&[], &story),
+    )
+    .expect("a V3 table");
+    let s = us.story.as_ref().expect("the story");
+    assert_eq!(s.context, StoryContext::StockUsV3);
+    assert!(s.per_item.iter().any(|item| item.id == EARN_SURPRISE));
+    assert!(s.per_item.iter().all(|item| item.id != SMART_MONEY_NET));
+
+    let blank = score::score_combined_in(
+        ScoreTables::V3,
+        MarketId::Kr,
+        Playbook::Pull,
+        None,
+        (&[], &none),
+        (&[], &none),
+    )
+    .expect("a V3 table");
+    assert_eq!(
+        blank.score_ppm, None,
+        "no known row: no score, neutral or not"
+    );
+    assert_eq!(blank.grade, Grade::D);
 }

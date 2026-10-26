@@ -38,8 +38,8 @@ use stock_strategy::playbook::score::{
     BREADTH_ABOVE_SMA50_PCT, BREAKOUT_VOLUME_MULTIPLE, CATALYST_TODAY, ENTRY_PIVOT_DISTANCE_PCT,
     HIGH52W_NEARNESS, INTRADAY_CHANGE_PCT, INTRADAY_RANK, NO_NEWS_WINDOW,
     PULLBACK_HOLDS_BREAKOUT_LOW, RECORD_ROWS, RS_3M_VS_SECTOR_PP, RVOL_TOD, RegimeBucket,
-    SECTOR_LEADER_RANK, SECTOR_RETURN_TODAY_PCT, SECTOR_RS_STRENGTH, TREND_SMA50_SLOPE_PCT,
-    VWAP_POSITION_SIGMA,
+    SECTOR_LEADER_RANK, SECTOR_RETURN_TODAY_PCT, SECTOR_RS_STRENGTH, SMA200_EXTENSION_PCT,
+    TREND_SMA50_SLOPE_PCT, VWAP_POSITION_SIGMA,
 };
 
 use stock_strategy::playbook::story::{self, StoryReadings};
@@ -51,7 +51,7 @@ use crate::disclosure_readings::{
 use crate::kr_flow;
 use crate::score_geometry::{
     BREAKOUT_CONTEXT, breakout_volume_multiple, entry_pivot_distance_pct, geometry_readings,
-    high52w_nearness, pullback_holds_breakout_low, sma50_slope,
+    high52w_nearness, pullback_holds_breakout_low, sma50_slope, sma200_extension,
 };
 use crate::score_inputs::{
     BREADTH_FACT, Missing, REGIME_FACT, Reading, SESSION_ACTIVITY_FACT, TIERS_FACT,
@@ -450,6 +450,7 @@ pub fn score_supply(sources: &Sources, subject: &Subject, now_ns: i64) -> ScoreS
     stated.extend(structure_readings(fact(CONFLUENCE_FACT), fact(TIERS_FACT)));
     stated.push((TREND_SMA50_SLOPE_PCT, sma50_slope(&d1)));
     stated.push((HIGH52W_NEARNESS, high52w_nearness(&d1)));
+    stated.push((SMA200_EXTENSION_PCT, sma200_extension(&d1)));
     let disclosures = sources.disclosures(market, instrument);
     let day = calendar.and_then(|calendar| decision_day(calendar, market, now_ns));
     stated.push((

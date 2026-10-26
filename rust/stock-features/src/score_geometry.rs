@@ -13,6 +13,7 @@
 //! | `pullback_depth_atr` | (the highest high of the last [`PULLBACK_WINDOW`] D1 bars − the latest D1 close) ÷ the D1 ATR14 | `D1_HISTORY_SHORT` |
 //!
 //! | `trend_sma50_slope_pct` | the D1 SMA50 now over the SMA50 [`SLOPE_SESSIONS`] sessions ago − 1, % | `D1_HISTORY_SHORT` |
+//! | `sma200_extension_pct` | the latest completed D1 close over the SMA200 of the last [`SMA200`] completed D1 closes (it included) − 1, % — how far over its SMA200 a pullback stands (the V3 pullback tables, S2 2026-10-26: the S1 harness's `F01`) | `D1_HISTORY_SHORT` (the bars held) · `D1_NOT_POSITIVE` |
 //! | `trend_d1_hh_hl`, `trend_w1_hh_hl` | 1 when `STRUCTURE.CONFLUENCE` `trend_d1` / `trend_w1` (af 1212818c) is `HH_HL`, 0 for another structure | `NO_CONFLUENCE_FACT` · `PIVOTS_SHORT` (the fact's own reason) |
 //! | `tiers_alignment_rank` | `STRUCTURE.TIERS` `tiers_alignment` (af d25b15af) ranked: `COUNTER_TREND` 0 · `RANGE` 1 · `PULLBACK_IN_UPTREND` 2 · `ALIGNED_UP` 3; the code itself goes on the link (`tiers_alignment_<code>`) | `NO_TIERS_FACT` · `TIERS_LONG_UNDECIDED` (af `TIERS_NOT_READY`: neither D1 nor W1 has a state) · `TIERS_CODE_UNKNOWN` |
 //! | `catalyst_today` | 1 when a filing of the decision day carries a positive severity (`disclosure::catalyst`, af 4ec67ab4; the US 8-Ks by the same table since owner D5 2026-10-14 — 1.01 is the positive), 0 when the day's filings carry none, or when there are none and a receipt states the day's list read whole (`disclosure.rs` "Catalyst coverage", lead 6e 2026-10-14: KR the DART day-list receipt — every listed filing kept —, US the instrument's SEC fetch receipt of the day) | `DISCLOSURE_DAY_UNREAD` (no filing held today and no receipt states the day's list read whole: none seen is not none) · `CATALYST_DAY_UNKNOWN` |
@@ -81,6 +82,8 @@ pub const NO_BAND_AT_E: &str = "NO_BAND_AT_E";
 /// The SMA50 slope's span `[U]` (§0-2: "+5 % over 20 sessions = 1").
 pub const SLOPE_SESSIONS: usize = 20;
 const SMA: usize = 50;
+/// The window of `sma200_extension_pct` (module doc).
+pub const SMA200: usize = 200;
 
 fn missing(code: &'static str, detail: impl Into<String>) -> Reading {
     Err(Missing {
@@ -195,6 +198,26 @@ pub fn sma50_slope(d1: &[Bar]) -> Reading {
         return missing("D1_NOT_POSITIVE", "the earlier SMA50 is not positive");
     }
     Ok((now / then - 1.0) * 100.0)
+}
+
+/// `sma200_extension_pct` of the instrument's completed D1 bars (module doc).
+pub fn sma200_extension(d1: &[Bar]) -> Reading {
+    if d1.len() < SMA200 {
+        return Err(Missing {
+            code: "D1_HISTORY_SHORT",
+            value: i64::try_from(d1.len()).unwrap_or(i64::MAX),
+            detail: format!("{} D1 bars held, {} needed", d1.len(), SMA200),
+        });
+    }
+    let mean = d1[d1.len() - SMA200..]
+        .iter()
+        .map(|bar| to_f64(bar.close()))
+        .sum::<f64>()
+        / SMA200 as f64;
+    if mean <= 0.0 {
+        return missing("D1_NOT_POSITIVE", "the SMA200 is not positive");
+    }
+    Ok((to_f64(d1[d1.len() - 1].close()) / mean - 1.0) * 100.0)
 }
 
 /// `trend_d1_hh_hl` / `trend_w1_hh_hl` from a `STRUCTURE.CONFLUENCE` structure code (module doc):
@@ -636,6 +659,27 @@ mod tests {
             .map(|i| day(i, 1_000 + i as i64))
             .collect();
         assert!(sma50_slope(&longer).is_ok(), "70 bars suffice");
+        let ext = sma200_extension(&lane).unwrap_err();
+        assert_eq!((ext.code, ext.value), ("D1_HISTORY_SHORT", 60));
+    }
+
+    /// The SMA200 extension (V3 pullback tables): 200 closes 1,000 then the last at 1,100 read
+    /// the mean 1,000.5, so 1,100 ÷ 1,000.5 − 1 ≈ +9.945 %; 199 bars are short.
+    #[test]
+    fn the_sma200_extension_reads_the_close_over_its_sma200() {
+        let day = |i: usize, close: i64| {
+            let p = Price::new(close, 0).expect("price");
+            Bar::new(i as i64 * DAY, p, p, p, p, 100).expect("bar")
+        };
+        let mut lane: Vec<Bar> = (0..SMA200 - 1).map(|i| day(i, 1_000)).collect();
+        let short = sma200_extension(&lane).unwrap_err();
+        assert_eq!((short.code, short.value), ("D1_HISTORY_SHORT", 199));
+        lane.push(day(SMA200 - 1, 1_100));
+        let ext = sma200_extension(&lane).expect("200 bars");
+        assert!(
+            (ext - (1_100.0 / 1_000.5 - 1.0) * 100.0).abs() < 1e-9,
+            "{ext}"
+        );
     }
 
     /// Rule .7: the tiers' four codes rank 0..3 and come back as themselves; af's not-ready

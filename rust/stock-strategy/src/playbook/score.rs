@@ -105,8 +105,34 @@
 //! money, the catalyst and the adverse filings), the same for every setup, and `w` is the table's
 //! column ([`TableV2::w_story_ppm`]: the context's weights of rule `.9`, [U]). The grade cuts,
 //! the threshold and the tiers are the same in both sets.
+//!
+//! # The V3 set (2026-10-26, 정민님 "모르는건 중립이 맞고 왜 모르는지 파악해보자")
+//!
+//! [`ScoreTables::V3`], rule [`SCORE_RULE_V3`], pinned by
+//! [`crate::registry::policy::PLAYBOOK_SCORE_V3`]:
+//!
+//! * **An unknown row is neutral** ([`UnknownRule::Neutral`]): a row that is unknown, not
+//!   supplied, not finite or supplied twice counts at `f = 0.5` ([`NEUTRAL_F_PPM`]) with its whole
+//!   weight — the card no longer climbs on the few rows it knows (10-26: 93 KR cards on the known
+//!   rows alone, 0 of them B or better at `f = 0` for the unknown, the renormalized grade saying
+//!   nothing about the rows behind it). Its status stays on the card and in `coverage_ppm`; a card
+//!   with no known row still has no score. The story `S` is weighed the same way and is always in
+//!   force when it has a score (a neutral item pulls `S` to 0.5, which is the honest middle).
+//! * **Rows that run against the measurement leave** (S2, `docs/research/2026-10-26-setup-stories/
+//!   RESULTS.md`, KR 2011–2024 against same-day same-volatility random names): the 3-month RS
+//!   on a pullback or a retest (its increment −0.019 … −0.036, t ≈ −4 on four setups) — PB-PULL
+//!   and PB-BRK-PB/PB-RET read [`SMA200_EXTENSION_PCT`] in its place (the pullback that has not run
+//!   far over its SMA200: 0–20 % +0.08 … +0.11, t 4–6; over 30 % −0.03 — the band's anchors
+//!   −10 / 0 / 15 / 35 % are read off those DEV bins, a post-hoc prior [U], not preregistered);
+//!   PB-BRK keeps the 52-week nearness and drops the RS (A1 with RS −0.036 t −3.4 against the
+//!   setup alone); the large holders' 20-session net buying leaves `S` (SM20 −0.013 t −3.4,
+//!   bought while the price stood −0.024 t −3.8); KR's EPS surprise leaves KR's `S` (KIS states
+//!   FY estimates only from 2025-10: no surprise can be read before the FY2026 results).
+//! * PB-REV, PB-MOM and PB-EVT read their V2 tables.
 
 use std::cmp::Ordering;
+
+use stock_domain::market::MarketId;
 
 use super::Playbook;
 use crate::policy_params::PPM;
@@ -119,6 +145,22 @@ pub const SCORE_RULE: &str = "playbook_score.2026-10-18.9";
 /// revision of the score rule, read only by a package that pins it.
 pub const SCORE_RULE_V2: &str = "playbook_score.2026-10-25.10";
 
+/// Rule version of the [`ScoreTables::V3`] set (module doc, "The V3 set").
+pub const SCORE_RULE_V3: &str = "playbook_score.2026-10-26.11";
+
+/// The `f` an unknown row counts at under [`UnknownRule::Neutral`] (module doc, "The V3 set").
+pub const NEUTRAL_F_PPM: u32 = 500_000;
+
+/// What [`weigh_with`] makes of a row it cannot read (unknown, not supplied, not finite,
+/// supplied twice).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UnknownRule {
+    /// Out of both sums (V1, V2): the score is the known rows' alone.
+    Excluded,
+    /// In both sums at [`NEUTRAL_F_PPM`] (V3).
+    Neutral,
+}
+
 /// Which table set a playbook package's cards are scored on (module doc, "Versioned table
 /// sets"): its `scenario.score_policy_ref` pin, none = [`ScoreTables::V1`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -128,6 +170,9 @@ pub enum ScoreTables {
     V1,
     /// The per-setup tables of rule [`SCORE_RULE_V2`] and story rule `story::STORY_RULE_V2`.
     V2,
+    /// The tables of rule [`SCORE_RULE_V3`] and story rule `story::STORY_RULE_V3` (module doc,
+    /// "The V3 set"): unknown = neutral.
+    V3,
 }
 
 impl ScoreTables {
@@ -136,21 +181,34 @@ impl ScoreTables {
         Self::of_pin(ir.scenario.score_policy.as_ref())
     }
 
-    /// The set a score pin names: [`crate::registry::policy::PLAYBOOK_SCORE_V2`] = V2, none = V1
-    /// (the resolver admits no other id of the kind).
+    /// The set a score pin names: [`crate::registry::policy::PLAYBOOK_SCORE_V2`] = V2,
+    /// [`crate::registry::policy::PLAYBOOK_SCORE_V3`] = V3, none = V1 (the resolver admits no
+    /// other id of the kind).
     pub fn of_pin(pin: Option<&crate::registry::policy::PolicyRef>) -> ScoreTables {
         match pin {
             Some(pin) if pin.id == crate::registry::policy::PLAYBOOK_SCORE_V2 => ScoreTables::V2,
+            Some(pin) if pin.id == crate::registry::policy::PLAYBOOK_SCORE_V3 => ScoreTables::V3,
             _ => ScoreTables::V1,
         }
     }
 
-    /// The set a card's [`ScoreCard::rule`] names ([`SCORE_RULE_V2`] = V2, else V1).
+    /// The set a card's [`ScoreCard::rule`] names ([`SCORE_RULE_V2`] = V2, [`SCORE_RULE_V3`] =
+    /// V3, else V1).
     pub fn of_rule(rule: &str) -> ScoreTables {
         if rule == SCORE_RULE_V2 {
             ScoreTables::V2
+        } else if rule == SCORE_RULE_V3 {
+            ScoreTables::V3
         } else {
             ScoreTables::V1
+        }
+    }
+
+    /// What the set makes of a row it cannot read.
+    pub const fn unknown_rule(self) -> UnknownRule {
+        match self {
+            ScoreTables::V1 | ScoreTables::V2 => UnknownRule::Excluded,
+            ScoreTables::V3 => UnknownRule::Neutral,
         }
     }
 
@@ -159,6 +217,7 @@ impl ScoreTables {
         match self {
             ScoreTables::V1 => SCORE_RULE,
             ScoreTables::V2 => SCORE_RULE_V2,
+            ScoreTables::V3 => SCORE_RULE_V3,
         }
     }
 
@@ -167,12 +226,13 @@ impl ScoreTables {
         match self {
             ScoreTables::V1 => super::story::STORY_RULE,
             ScoreTables::V2 => super::story::STORY_RULE_V2,
+            ScoreTables::V3 => super::story::STORY_RULE_V3,
         }
     }
 
     /// The table `playbook` is scored by in `regime` under this set ([`table_in`] for V1, the
-    /// playbook's one [`TableV2`] for V2 — every playbook has one); `None` = no table (PB-EVT
-    /// under V1).
+    /// playbook's one [`TableV2`] for V2 and V3 — every playbook has one); `None` = no table
+    /// (PB-EVT under V1).
     pub fn table(
         self,
         playbook: Playbook,
@@ -181,6 +241,7 @@ impl ScoreTables {
         match self {
             ScoreTables::V1 => table_in(playbook, regime),
             ScoreTables::V2 => Some(table_v2(playbook).rows),
+            ScoreTables::V3 => Some(table_v3(playbook).rows),
         }
     }
 }
@@ -420,6 +481,9 @@ pub const TIERS_ALIGNMENT_RANK: &str = "tiers_alignment_rank";
 /// The `STRUCTURE.CONFLUENCE` hold score (`sup<k>_hold`, af `level_engine::hold_score`, 0..1, over
 /// one half = the band outweighs the pressure) of the band at the draft's `E` (rule `.7`, §0-3 2).
 pub const ZONE_HOLD_AT_E: &str = "zone_hold_at_e";
+/// The latest completed D1 close ÷ the SMA200 of the 200 completed D1 closes through it, − 1, %
+/// (the V3 pullback tables, S2 2026-10-26: how far over its SMA200 the pullback stands).
+pub const SMA200_EXTENSION_PCT: &str = "sma200_extension_pct";
 
 /// PB-BRK (VCP included), the base table (weight priors §4-1; the regime unknown): rvol 0.15 (Band) · base 0.12 · RS with 52w nearness 0.22 · trend 0.07 · breadth 0.08 · close 0.04 · pivot 0.12 · sector 0.20.
 pub static BRK: [Indicator; 16] = [
@@ -1418,6 +1482,145 @@ pub fn table_v2(playbook: Playbook) -> &'static TableV2 {
     }
 }
 
+/// The SMA200 extension row of the V3 pullback tables (module doc, "The V3 set"): 0 at 10 %
+/// under the SMA200, 1 from the SMA200 through 15 % over it, down to 0 at 35 % and beyond [U].
+const fn extension(weight_ppm: u32) -> Indicator {
+    band(
+        "sma200_extension",
+        SMA200_EXTENSION_PCT,
+        weight_ppm,
+        -10.0,
+        0.0,
+        15.0,
+        35.0,
+        0,
+    )
+}
+
+/// PB-BRK, V3 (module doc, "The V3 set"): V2's indicators with `relative_strength` the 52-week
+/// nearness alone, the story's weight `w` 0.35 — rvol_tod 142_858 · base_quality 142_857 ·
+/// relative_strength 142_857 · pivot_distance 142_857 · sector_heat 142_857 · trend_quality
+/// 142_857 · resistance_room 142_857.
+pub static BRK_V3: TableV2 = TableV2 {
+    rows: &[
+        band("rvol_tod", RVOL_TOD, 142_858, 1.0, 1.5, 5.0, 10.0, 300_000),
+        row("base_quality", BASE_CONTRACTIONS, 47_619, 1.0, 4.0),
+        row("base_quality", BASE_LAST_CONTRACTION_PCT, 47_619, 15.0, 3.0),
+        row("base_quality", BASE_VOLUME_DRYUP_RATIO, 47_619, 1.0, 0.4),
+        row("relative_strength", HIGH52W_NEARNESS, 142_857, 0.7, 1.0),
+        row(
+            "pivot_distance",
+            ENTRY_PIVOT_DISTANCE_PCT,
+            142_857,
+            3.0,
+            0.0,
+        ),
+        row("sector_heat", SECTOR_RS_STRENGTH, 142_857, -1.0, 1.0),
+        row("trend_quality", TIERS_ALIGNMENT_RANK, 71_429, 0.0, 3.0),
+        row("trend_quality", TREND_W1_HH_HL, 71_428, 0.0, 1.0),
+        row("resistance_room", NEXT_RESISTANCE_R, 142_857, 1.0, 3.0),
+    ],
+    w_story_ppm: 350_000,
+};
+
+/// PB-BRK-PB (and PB-RET), V3 (module doc, "The V3 set"): V2's indicators with the SMA200
+/// extension for the relative strength, the story's weight `w` 0.35 — pullback_depth 166_667 ·
+/// breakout_volume 166_667 · sma200_extension 166_667 · sector_heat 166_667 ·
+/// pullback_volume_dryup 166_666 · reclaim_strength 166_666.
+pub static BRK_PB_V3: TableV2 = TableV2 {
+    rows: &[
+        row("pullback_depth", PULLBACK_DEPTH_ATR, 83_334, 2.5, 0.5),
+        row(
+            "pullback_depth",
+            PULLBACK_HOLDS_BREAKOUT_LOW,
+            83_333,
+            0.0,
+            1.0,
+        ),
+        row(
+            "breakout_volume",
+            BREAKOUT_VOLUME_MULTIPLE,
+            166_667,
+            1.4,
+            2.0,
+        ),
+        extension(166_667),
+        row("sector_heat", SECTOR_RS_STRENGTH, 166_667, -1.0, 1.0),
+        row(
+            "pullback_volume_dryup",
+            PULLBACK_VOLUME_RATIO,
+            166_666,
+            1.0,
+            0.4,
+        ),
+        row(
+            "reclaim_strength",
+            M5_RECLAIM_STRENGTH_ATR,
+            166_666,
+            0.0,
+            1.0,
+        ),
+    ],
+    w_story_ppm: 350_000,
+};
+
+/// PB-PULL, V3 (module doc, "The V3 set"): V2's indicators with the SMA200 extension for the
+/// relative strength, the story's weight `w` 0.30 — zone_strength 166_667 · trend_quality
+/// 166_667 · pullback_volume_dryup 166_667 · sma200_extension 166_667 · no_news_window 166_666 ·
+/// resistance_room 166_666.
+pub static PULL_V3: TableV2 = TableV2 {
+    rows: &[
+        row("zone_strength", ZONE_EVIDENCE_COUNT, 55_556, 1.0, 4.0),
+        row("zone_strength", ZONE_TIMEFRAME_COUNT, 55_556, 1.0, 3.0),
+        row("zone_strength", ZONE_HOLD_AT_E, 55_555, 0.0, 1.0),
+        row("trend_quality", TREND_D1_HH_HL, 41_667, 0.0, 1.0),
+        band(
+            "trend_quality",
+            TIERS_ALIGNMENT_RANK,
+            41_667,
+            0.0,
+            2.0,
+            2.0,
+            3.0,
+            500_000,
+        ),
+        row("trend_quality", TREND_W1_HH_HL, 41_667, 0.0, 1.0),
+        row("trend_quality", TREND_SMA50_SLOPE_PCT, 41_666, 0.0, 5.0),
+        row(
+            "pullback_volume_dryup",
+            PULLBACK_VOLUME_RATIO,
+            166_667,
+            1.0,
+            0.4,
+        ),
+        extension(166_667),
+        row("no_news_window", NO_NEWS_WINDOW, 166_666, 0.0, 1.0),
+        row("resistance_room", NEXT_RESISTANCE_R, 166_666, 1.0, 3.0),
+    ],
+    w_story_ppm: 300_000,
+};
+
+/// The [`ScoreTables::V3`] table of `playbook`: PB-RET reads PB-BRK-PB's; PB-REV, PB-MOM and
+/// PB-EVT their V2 tables.
+pub fn table_v3(playbook: Playbook) -> &'static TableV2 {
+    match playbook {
+        Playbook::Brk => &BRK_V3,
+        Playbook::BrkPb | Playbook::Ret => &BRK_PB_V3,
+        Playbook::Pull => &PULL_V3,
+        Playbook::Rev => &REV_V2,
+        Playbook::Mom => &MOM_V2,
+        Playbook::Evt => &EVT_V2,
+    }
+}
+
+/// Every [`ScoreTables::V3`] table, `(playbook, table)`, for the sum and shape checks.
+pub fn all_tables_v3() -> Vec<(Playbook, &'static TableV2)> {
+    Playbook::ALL
+        .into_iter()
+        .map(|playbook| (playbook, table_v3(playbook)))
+        .collect()
+}
+
 /// Every [`ScoreTables::V2`] table, `(playbook, table)`, for the sum and shape checks.
 pub fn all_tables_v2() -> Vec<(Playbook, &'static TableV2)> {
     Playbook::ALL
@@ -1601,6 +1804,7 @@ pub fn group_of(id: &str) -> Option<&'static str> {
         .chain(
             all_tables_v2()
                 .into_iter()
+                .chain(all_tables_v3())
                 .flat_map(|(_, table)| table.rows.iter()),
         )
         .find(|row| row.id == id)
@@ -1810,17 +2014,32 @@ pub(crate) struct Weighed {
 
 /// The one scorer (module doc, "Arithmetic"): `rows` read on `inputs` and `states`, a row of
 /// `elsewhere` (`(row, the story item counting it)`) out of both sums. The playbook card's and the
-/// story card's.
+/// story card's. [`weigh_with`] [`UnknownRule::Excluded`].
 pub(crate) fn weigh(
     rows: &[Indicator],
     inputs: &[(&str, Option<f64>)],
     states: &[(&str, &'static str, u32)],
     elsewhere: &[(&str, &'static str)],
 ) -> Weighed {
+    weigh_with(rows, inputs, states, elsewhere, UnknownRule::Excluded)
+}
+
+/// [`weigh`] with `unknown` deciding what a row it cannot read counts (module doc, "The V3 set"):
+/// under [`UnknownRule::Neutral`] such a row is in both sums at [`NEUTRAL_F_PPM`] — its reading
+/// keeps its status and no `f`, `coverage_ppm` is the known weight's either way, and a table with
+/// no known row has no score either way.
+pub(crate) fn weigh_with(
+    rows: &[Indicator],
+    inputs: &[(&str, Option<f64>)],
+    states: &[(&str, &'static str, u32)],
+    elsewhere: &[(&str, &'static str)],
+    unknown: UnknownRule,
+) -> Weighed {
     let mut per_indicator = Vec::with_capacity(rows.len());
     let mut weight_all: u64 = 0;
     let mut weight_known: u64 = 0;
     let mut weighted_f: u64 = 0;
+    let mut weight_neutral: u64 = 0;
     for indicator in rows {
         if let Some((_, item)) = elsewhere.iter().find(|(row, _)| *row == indicator.id) {
             per_indicator.push(IndicatorReading {
@@ -1853,6 +2072,9 @@ pub(crate) fn weigh(
         if let Some(f_ppm) = f_ppm {
             weight_known += u64::from(indicator.weight_ppm);
             weighted_f += u64::from(indicator.weight_ppm) * u64::from(f_ppm);
+        } else if unknown == UnknownRule::Neutral {
+            weight_neutral += u64::from(indicator.weight_ppm);
+            weighted_f += u64::from(indicator.weight_ppm) * u64::from(NEUTRAL_F_PPM);
         }
         per_indicator.push(IndicatorReading {
             group: indicator.group,
@@ -1865,8 +2087,10 @@ pub(crate) fn weigh(
         });
     }
 
-    // Σ w·f ≤ Σ w · 10⁶, so the quotient is ≤ 10⁶ and fits a u32.
-    let score_ppm = (weight_known > 0).then(|| (weighted_f / weight_known) as u32);
+    // Σ w·f ≤ Σ w · 10⁶, so the quotient is ≤ 10⁶ and fits a u32. The neutral rows are in the
+    // denominator only under `Neutral` (`weight_neutral` is 0 otherwise).
+    let score_ppm =
+        (weight_known > 0).then(|| (weighted_f / (weight_known + weight_neutral)) as u32);
     let coverage_ppm = (weight_known * u64::from(PPM))
         .checked_div(weight_all)
         .map_or(0, |quotient| quotient as u32);
@@ -1910,17 +2134,28 @@ pub fn score_combined(
     readings: (Readings<'_>, States<'_>),
     story_readings: (Readings<'_>, States<'_>),
 ) -> Option<ScoreCard> {
-    score_combined_in(ScoreTables::V1, playbook, regime, readings, story_readings)
+    // V1 reads no market (its story contexts are the playbook's).
+    score_combined_in(
+        ScoreTables::V1,
+        MarketId::Kr,
+        playbook,
+        regime,
+        readings,
+        story_readings,
+    )
 }
 
 /// [`score_combined`] on the table set `tables` (module doc, "Versioned table sets"): under V1
 /// the playbook's context story and the regime's table; under V2 the playbook's one table and the
-/// stock's own story `S` ([`super::story::stock_story`]) at the table's `w`. The stock grade's
+/// stock's own story `S` ([`super::story::stock_story`]) at the table's `w`; under V3 the same
+/// with `market`'s own story items ([`super::story::stock_story_v3`]) and every unknown row
+/// neutral (module doc, "The V3 set"). The stock grade's
 /// card beside it ([`ScoreCard::grade_story`], what the trade profile is cut from) is the grade
 /// table's under both sets: the held lot's profile reads the same table (`stock-features`
 /// `held_story`). `None` when the set has no table for the playbook (PB-EVT under V1).
 pub fn score_combined_in(
     tables: ScoreTables,
+    market: MarketId,
     playbook: Playbook,
     regime: Option<RegimeBucket>,
     (inputs, states): (Readings<'_>, States<'_>),
@@ -1936,6 +2171,12 @@ pub fn score_combined_in(
         ScoreTables::V2 => {
             super::story::stock_story(table_v2(playbook).w_story_ppm, story_inputs, story_states)
         }
+        ScoreTables::V3 => super::story::stock_story_v3(
+            market,
+            table_v3(playbook).w_story_ppm,
+            story_inputs,
+            story_states,
+        ),
     };
     let grade_story = super::story::grade_story(story_inputs, story_states);
     let elsewhere: Vec<(&str, &'static str)> = MOVED_ROWS
@@ -1943,7 +2184,7 @@ pub fn score_combined_in(
         .filter(|(_, item)| story.in_force() && story.known(item))
         .map(|(row, item)| (*row, *item))
         .collect();
-    let weighed = weigh(rows, inputs, states, &elsewhere);
+    let weighed = weigh_with(rows, inputs, states, &elsewhere, tables.unknown_rule());
     Some(card_of(
         (tables.rule(), playbook),
         rows,

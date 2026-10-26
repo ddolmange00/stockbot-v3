@@ -444,3 +444,71 @@ fn the_stock_story_carries_its_tables_w() {
     // A V1 context card weighs at its context's w, as before.
     assert_eq!(story(StoryContext::Pullback, &[], &[]).w_ppm, 300_000);
 }
+
+/// The V3 tables' stock story per market (2026-10-26): V2's items less the large holders' net
+/// buying (KR SM20 −0.013 t −3.4 against same-day random names; US 13F never read) and, in KR,
+/// less the EPS surprise (no estimate history) — each summing to 10⁶ at equal groups, never a
+/// candidate context; an unknown item counts at 0.5 and the card is in force whenever it has a
+/// score.
+#[test]
+fn the_v3_stock_story_drops_the_net_buying_and_counts_unknown_neutral() {
+    use stock_strategy::playbook::story::{STORY_RULE_V3, stock_story_v3};
+    assert_eq!(STORY_RULE_V3, "story.2026-10-26.5");
+    for (context, code, groups) in [
+        (StoryContext::StockKrV3, "STOCK_KR_V3", 3_u32),
+        (StoryContext::StockUsV3, "STOCK_US_V3", 4),
+    ] {
+        let table = context.table();
+        assert_eq!(table.iter().map(|row| row.weight_ppm).sum::<u32>(), PPM);
+        assert!(table.iter().all(|row| ITEMS.contains(&row.id)));
+        assert!(table.iter().all(|row| row.id != SMART_MONEY_NET), "{code}");
+        let weight = |ids: &[&str]| -> u32 {
+            table
+                .iter()
+                .filter(|row| ids.contains(&row.id))
+                .map(|row| row.weight_ppm)
+                .sum()
+        };
+        let share = PPM / groups;
+        for group in [
+            &[EARN_GROWTH, QUALITY][..],
+            &[SMART_MONEY_UD],
+            &[CATALYST_FILING, ADVERSE_CLEAR],
+        ] {
+            assert!(weight(group).abs_diff(share) <= 1, "{code} {group:?}");
+        }
+        assert!(!StoryContext::ALL.contains(&context));
+        assert_eq!(context.code(), code);
+        assert_eq!(context.w_story_ppm(), 0);
+    }
+    let kr = StoryContext::StockKrV3.table();
+    assert!(kr.iter().all(|row| row.id != EARN_SURPRISE));
+    let us = StoryContext::StockUsV3.table();
+    assert_eq!(
+        us.iter()
+            .find(|row| row.id == EARN_SURPRISE)
+            .map(|row| row.weight_ppm),
+        Some(250_000)
+    );
+
+    // KR, the up/down volume known at 1 (1.5×): S = ⌊333,333 × 1 + 666,667 × 0.5⌋ = 666,666, in
+    // force at coverage 333,333 (a V2 card would need 500,000).
+    let card = stock_story_v3(
+        MarketId::Kr,
+        300_000,
+        &[(SMART_MONEY_UD, Some(1.5)), (SMART_MONEY_NET, Some(20.0))],
+        &[],
+    );
+    assert_eq!(card.rule, STORY_RULE_V3);
+    assert_eq!(card.context, StoryContext::StockKrV3);
+    assert_eq!(card.w_ppm, 300_000);
+    assert_eq!(card.coverage_ppm, 333_333);
+    assert_eq!(card.score_ppm, Some(666_666));
+    assert!(card.in_force());
+    assert!(card.per_item.iter().all(|item| item.id != SMART_MONEY_NET));
+    // Nothing known: no score, out of force — C = P.
+    let blank = stock_story_v3(MarketId::Us, 300_000, &[], &[]);
+    assert_eq!(blank.context, StoryContext::StockUsV3);
+    assert_eq!(blank.score_ppm, None);
+    assert!(!blank.in_force());
+}

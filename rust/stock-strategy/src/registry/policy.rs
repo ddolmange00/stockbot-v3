@@ -473,6 +473,14 @@ pub const SETUP_SCENARIO_FACTORY_V2: &str = "SETUP_SCENARIO_FACTORY_V2";
 /// the frozen `V1` tables, its fingerprint unchanged.
 pub const PLAYBOOK_SCORE_V2: &str = "PLAYBOOK_SCORE_V2";
 
+/// The V3 score tables (2026-10-26, 정민님 "모르는건 중립이 맞고"): a playbook package that pins it
+/// scores its cards on `crate::playbook::score::ScoreTables::V3` — an unknown row neutral at 0.5,
+/// the 3-month RS of the pullback tables replaced by the SMA200 extension, the large holders' net
+/// buying out of `S` and KR's `S` without the EPS surprise (`score.rs` module doc, "The V3 set";
+/// S2 `docs/research/2026-10-26-setup-stories/RESULTS.md`). Pinned only beside
+/// [`SETUP_SCENARIO_FACTORY_V2`], as [`PLAYBOOK_SCORE_V2`].
+pub const PLAYBOOK_SCORE_V3: &str = "PLAYBOOK_SCORE_V3";
+
 /// The risk budget by setup type (FLOW-1018 §1-4): a `SWING_PM_V6` package's profile ladder's
 /// planned loss is its T-III base (`policy_params`, "SWING_PM_V6").
 pub const SETUP_TYPE_RISK_TIERS: &str = "SETUP_TYPE_RISK_TIERS_V1";
@@ -996,7 +1004,7 @@ fn check_score_fit(package: &ResolvedPackage) -> Result<(), CompileError> {
 /// | [`CompileError::PolicyIncompatible`], axis `entry.trigger_tf` | a setup rule with a T1 pair, and an `entry.trigger_tf` other than `M1` ([`DiscoveryRule::required_trigger_tf`]): the opening range is read on M1 bars. An undeclared trigger timeframe is `EXPAND_DEFAULTS`'s refusal |
 /// | [`CompileError::PolicyIncompatible`], axis `entry.eligible_families` | a setup rule, and a declared Family gate: Family v0 classifies only the breakout rule's detections, so the gate could never pass |
 /// | [`CompileError::PolicyIncompatible`], axis `scenario.policy_refs` | a setup rule whose package pins any scenario factory but exactly [`SETUP_SCENARIO_FACTORY`] (no other factory reads a setup pair), or the breakout rule beside [`SETUP_SCENARIO_FACTORY`] (its candidates carry no setup pair) |
-/// | [`CompileError::PolicyIncompatible`], axis `scenario.score_policy_ref` | a score table pin ([`PLAYBOOK_SCORE_V2`]) beside a factory other than [`SETUP_SCENARIO_FACTORY_V2`]: only a playbook package has cards to score |
+/// | [`CompileError::PolicyIncompatible`], axis `scenario.score_policy_ref` | a score table pin ([`PLAYBOOK_SCORE_V2`], [`PLAYBOOK_SCORE_V3`]) beside a factory other than [`SETUP_SCENARIO_FACTORY_V2`]: only a playbook package has cards to score |
 ///
 /// The detection bars and, for a setup rule, [`SETUPS_CAPABILITY`] are
 /// `required[]` declarations through the registered policy's
@@ -1548,6 +1556,13 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //   rust:   stock_strategy::playbook::score (ScoreTables::V2), playbook::story (Stock)
         //   tier A: the tables and the scorer are built in this program.
         leaf(PLAYBOOK_SCORE_V2, PolicyKind::Score, Tier::A),
+        // The V3 score tables (2026-10-26): unknown = neutral 0.5, the pullback RS replaced by the
+        // SMA200 extension, the net buying out of S, KR's S without the surprise.
+        //   canon:  docs/research/2026-10-26-setup-stories/RESULTS.md (S2)
+        //   rust:   stock_strategy::playbook::score (ScoreTables::V3), playbook::story (StockKrV3,
+        //           StockUsV3)
+        //   tier A: the tables and the scorer are built in this program.
+        leaf(PLAYBOOK_SCORE_V3, PolicyKind::Score, Tier::A),
         // Risk budget: 0.5 % of NAV per position before grade multipliers.
         //   canon:  STRATEGY.md:230 (per-name risk 1R = 0.5 % NAV)
         //   python: stockbot/shared/quant/risk_sizer.py:122 risk_per_trade_pct = 0.5

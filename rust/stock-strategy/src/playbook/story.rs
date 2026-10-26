@@ -49,11 +49,25 @@
 //! over its items. Its `w` is the playbook table's column (`super::score::TableV2::w_story_ppm`),
 //! carried on the card ([`StoryCard::w_ppm`]). Rule [`STORY_RULE_V2`]; the V1 contexts are frozen
 //! at [`STORY_RULE`].
+//!
+//! # The stock's own story under the V3 tables ([`stock_story_v3`], 2026-10-26)
+//!
+//! Rule [`STORY_RULE_V3`], per market ([`StoryContext::StockKrV3`], [`StoryContext::StockUsV3`]):
+//! V2's items less what the measurement or the source rules out (`super::score` module doc, "The
+//! V3 set") — the large holders' net buying in neither market (KR: SM20 −0.013 t −3.4 against
+//! same-day random names; the US 13F change was never read, SOURCE_NOT_ACTIVE), the EPS surprise
+//! not in KR (no FY estimate history before the FY2026 results). The groups keep equal weights
+//! over what is left [U]: KR earnings growth and quality 1/3 · the up/down volume 1/3 · the
+//! catalyst and the adverse filings 1/3; US earnings growth and quality · the surprise · the
+//! up/down volume · the catalyst and the adverse filings 1/4 each. An unknown item counts at
+//! 0.5 (`super::score::UnknownRule::Neutral`), and the story is in force whenever it has a score.
 
 use stock_domain::market::MarketId;
 
 use super::Playbook;
-use super::score::{Indicator, IndicatorReading, Norm, Weighed, ppm_fraction, row, weigh};
+use super::score::{
+    Indicator, IndicatorReading, Norm, UnknownRule, Weighed, ppm_fraction, row, weigh, weigh_with,
+};
 use crate::policy_params::PPM;
 
 /// Rule version of this module (bump on any change of an item, anchor, weight or context).
@@ -61,6 +75,10 @@ pub const STORY_RULE: &str = "story.2026-10-18.3";
 
 /// Rule version of the stock's own story ([`StoryContext::Stock`], the V2 table set's `S`).
 pub const STORY_RULE_V2: &str = "story.2026-10-25.4";
+
+/// Rule version of the stock's own story per market under the V3 tables (module doc, "The
+/// stock's own story under the V3 tables").
+pub const STORY_RULE_V3: &str = "story.2026-10-26.5";
 
 /// The story is in force from this coverage (FLOW §1-3: under half, `C = P`, recorded
 /// `STORY_COVERAGE_LOW`).
@@ -209,6 +227,28 @@ const STOCK: [Indicator; 7] = [
     adverse(125_000),
 ];
 
+/// KR's own story under the V3 tables (module doc, "The stock's own story under the V3 tables"):
+/// earnings growth and quality 1/3 · the up/down volume 1/3 · the catalyst and the adverse
+/// filings 1/3 [U].
+const STOCK_KR_V3: [Indicator; 5] = [
+    earn_growth(166_667),
+    quality(166_667),
+    ud(333_333),
+    catalyst(166_667),
+    adverse(166_666),
+];
+
+/// The US's own story under the V3 tables: earnings growth and quality 1/4 · the surprise 1/4 ·
+/// the up/down volume 1/4 · the catalyst and the adverse filings 1/4 [U].
+const STOCK_US_V3: [Indicator; 6] = [
+    earn_growth(125_000),
+    quality(125_000),
+    earn_surprise(250_000),
+    ud(250_000),
+    catalyst(125_000),
+    adverse(125_000),
+];
+
 /// The stock grade's own table (module doc, G2 strategy audit M5): the same for every setup.
 const GRADE: [Indicator; 7] = [
     earn_growth(200_000),
@@ -237,6 +277,10 @@ pub enum StoryContext {
     /// The stock's own story under the V2 tables ([`stock_story`], FIX-1025 C6(a)) — every
     /// setup's `S`, combined at the playbook table's `w`.
     Stock,
+    /// KR's own story under the V3 tables ([`stock_story_v3`]).
+    StockKrV3,
+    /// The US's own story under the V3 tables ([`stock_story_v3`]).
+    StockUsV3,
 }
 
 impl StoryContext {
@@ -269,6 +313,8 @@ impl StoryContext {
             StoryContext::Event => "EVENT",
             StoryContext::Grade => "GRADE",
             StoryContext::Stock => "STOCK",
+            StoryContext::StockKrV3 => "STOCK_KR_V3",
+            StoryContext::StockUsV3 => "STOCK_US_V3",
         }
     }
 
@@ -281,7 +327,10 @@ impl StoryContext {
             StoryContext::Event => 500_000,
             // The grade's table weighs no candidate; the stock's own story is weighed at its
             // playbook table's `w` (`StoryCard::w_ppm`), not the context's.
-            StoryContext::Grade | StoryContext::Stock => 0,
+            StoryContext::Grade
+            | StoryContext::Stock
+            | StoryContext::StockKrV3
+            | StoryContext::StockUsV3 => 0,
         }
     }
 
@@ -294,6 +343,8 @@ impl StoryContext {
             StoryContext::Event => &EVENT,
             StoryContext::Grade => &GRADE,
             StoryContext::Stock => &STOCK,
+            StoryContext::StockKrV3 => &STOCK_KR_V3,
+            StoryContext::StockUsV3 => &STOCK_US_V3,
         }
     }
 }
@@ -320,9 +371,12 @@ pub struct StoryCard {
 
 impl StoryCard {
     /// The story is in force: it has a score and its coverage is at least
-    /// [`STORY_IN_FORCE_PPM`] — else `C = P` (`STORY_COVERAGE_LOW`).
+    /// [`STORY_IN_FORCE_PPM`] — else `C = P` (`STORY_COVERAGE_LOW`). A [`STORY_RULE_V3`] card
+    /// is in force whenever it has a score: its unknown items count at 0.5 already (module doc,
+    /// "The stock's own story under the V3 tables").
     pub fn in_force(&self) -> bool {
-        self.score_ppm.is_some() && self.coverage_ppm >= STORY_IN_FORCE_PPM
+        self.score_ppm.is_some()
+            && (self.rule == STORY_RULE_V3 || self.coverage_ppm >= STORY_IN_FORCE_PPM)
     }
 
     /// Whether `item` is known on this card.
@@ -386,6 +440,36 @@ pub fn stock_story(
         rule: STORY_RULE_V2,
         w_ppm,
         ..story(StoryContext::Stock, inputs, states)
+    }
+}
+
+/// The stock's own story card under the V3 tables (module doc, "The stock's own story under the
+/// V3 tables"): `market`'s items ([`StoryContext::StockKrV3`] / [`StoryContext::StockUsV3`]) on
+/// `inputs` and `states`, every unknown item at 0.5, weighed in `C` at `w_ppm` (the playbook
+/// table's column), rule [`STORY_RULE_V3`].
+pub fn stock_story_v3(
+    market: MarketId,
+    w_ppm: u32,
+    inputs: &[(&str, Option<f64>)],
+    states: &[(&str, &'static str, u32)],
+) -> StoryCard {
+    let context = match market {
+        MarketId::Kr => StoryContext::StockKrV3,
+        MarketId::Us => StoryContext::StockUsV3,
+    };
+    let Weighed {
+        per_indicator,
+        score_ppm,
+        coverage_ppm,
+    } = weigh_with(context.table(), inputs, states, &[], UnknownRule::Neutral);
+    StoryCard {
+        rule: STORY_RULE_V3,
+        context,
+        w_ppm,
+        per_item: per_indicator,
+        score_ppm,
+        score: score_ppm.map(ppm_fraction),
+        coverage_ppm,
     }
 }
 

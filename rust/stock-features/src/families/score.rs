@@ -78,6 +78,7 @@ fn card_now(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Carded {
     let story = &inputs.story;
     Ok(score_combined_in(
         tables,
+        subject.market,
         playbook,
         inputs.regime.ok(),
         (&readings, &states),
