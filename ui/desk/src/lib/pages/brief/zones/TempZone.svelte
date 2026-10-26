@@ -40,6 +40,7 @@
   import { overlays } from '../../../shell/overlay.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import FearGreedGauge from '../../../widgets/FearGreedGauge.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import Mark from '../../../widgets/state/Mark.svelte';
   import { ZONES, type ZoneId } from '../board';
   import TopicBody from '../TopicBody.svelte';
@@ -160,6 +161,25 @@
     overlays.open('popover', { type: 'fearGreed', market: 'KR' }, { point, anchor: event.currentTarget as HTMLElement });
   }
 
+  /** 방금 누른 단추(폰 행) — 팝오버 앵커. 없으면 null(팝오버가 화면 위 가운데에 선다). */
+  const focused = () => (document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null);
+
+  /** 폰 행의 지수 팝오버(행에는 마우스 위치가 없다). */
+  function openAt(it: IndexItem) {
+    overlays.open('popover', { type: 'index', key: it.key }, { anchor: focused() });
+  }
+
+  /**
+   * 폰 행의 회색 한 줄 — 실시간이면 없음(머리 상태 줄이 시각을 말한다), 지연 · 마감 · 값 없음만 짧게. 서버 공백 표지("확인 보류 · 원값 …")는
+   * 첫 마디만 — 원값 · 사유 전문은 시트 · 팝오버.
+   */
+  function phoneState(it: IndexItem): string | null {
+    if (it.status === 'LIVE') return null;
+    if (it.status === 'MISSING') return (it.blank_label ?? '값 없음').split(' · ')[0];
+    const w = when(it);
+    return it.status === 'STALE' ? `지연 · ${w.text}` : w.text;
+  }
+
   function openLake(event: MouseEvent, name: 'vkospi') {
     overlays.open('popover', { type: 'lakeIndex', name }, { anchor: event.currentTarget as HTMLElement });
   }
@@ -191,6 +211,38 @@
   <TopicBody state={strip} topic="indexStrip">
     {#snippet skeleton()}<div class="ghost"></div>{/snippet}
     {#snippet children(_env)}
+      {#if brief}
+        <!-- 폰 요약(2026-10-26 정민님 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 대표 지수 한 행 = 이름 | 값(등락 색) · 등락률.
+             시각 · 상태 · 원값 · 시장 폭 · 파생 · 환율 · VKOSPI 는 [전체 보기] 시트, 행을 누르면 지수 팝오버. -->
+        <div class="rows">
+          {#each rows as row (row.market)}
+            {#each row.mains.slice(0, 2) as { item: it } (it.key)}
+              {@const shown = changeShown(it) && it.change_pct !== null}
+              {@const dir = shown ? direction(it.change_pct) : null}
+              <PhoneRow
+                title={it.label}
+                line={phoneState(it)}
+                value={it.value !== null ? level(it.value) : null}
+                valueTone={dir === 'up' ? 'up' : dir === 'down' ? 'down' : null}
+                note={shown ? `${dir === 'up' ? '▲ ' : dir === 'down' ? '▼ ' : ''}${pct(it.change_pct as number)}` : null}
+                label={describe(it)}
+                onopen={() => openAt(it)}
+              />
+            {/each}
+            {#if row.market === 'KR'}
+              {@const fg = mc ? fearGreedOf(mc, 'KR') : null}
+              <PhoneRow
+                title={GAUGE_LABEL}
+                line={fg === null ? '수집 기록 없음' : fg.value.value === null ? '산출 지표가 모자라 값 없음' : fg.value.stale ? `지연 · ${lakeWhen(fg).text}` : null}
+                value={fg?.value.value != null ? fg.value.value.toFixed(fg.value.value % 1 === 0 ? 0 : 1) : null}
+                note={fg?.value.value != null ? '0 공포 · 100 탐욕' : null}
+                label="{GAUGE_LABEL} {fg?.value.value ?? '값 없음'} — 누르면 추이와 구성 7지표"
+                onopen={fg ? () => overlays.open('popover', { type: 'fearGreed', market: 'KR' }, { anchor: focused() }) : undefined}
+              />
+            {/if}
+          {/each}
+        </div>
+      {:else}
       <div class="line">
         {#each rows as row (row.market)}
           {@const vk = row.market === 'KR' && mc ? lakeIndexOf(mc, 'vkospi') : null}
@@ -331,6 +383,7 @@
           </div>
         {/each}
       </div>
+      {/if}
     {/snippet}
   </TopicBody>
   {/snippet}
@@ -615,11 +668,15 @@
       border-top: 1px solid var(--line);
     }
 
-    /* 2026-10-21 밀도: 세 칸 격자 · 줄 사이 10px(정민님 "밀도 높히던가"). */
+    /* 시트(전체 보기)의 칸 격자 — 2026-10-26 폰 문법(정민님 "조밀조밀 보여줄 필요가 없을거같다"): 세 칸 → 두 칸 · 줄 사이 16px. */
     .cells {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      column-gap: 12px;
-      row-gap: 10px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: 16px;
+      row-gap: 16px;
+    }
+
+    .rows {
+      display: grid;
     }
 
     .cell,
