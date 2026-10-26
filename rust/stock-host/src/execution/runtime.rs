@@ -293,6 +293,7 @@ pub(crate) fn books(
 ) -> Result<Books> {
     let mut books = BTreeMap::new();
     let actions = lot_steps(conn, account, instrument)?;
+    let prices = restated_prices(conn, account)?;
     let mut next = 0;
     let mut stmt=conn.prepare("SELECT causal_seq,fill_id,allocator_json,price_raw,price_scale FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2 ORDER BY causal_seq")?;
     let mut rows = stmt.query(params![account, instrument.as_str()])?;
@@ -300,7 +301,10 @@ pub(crate) fn books(
         apply_actions_before(&mut books, &actions, &mut next, Some(row.get(0)?))?;
         let id = FillId::new(row.get::<_, String>(1)?).map_err(invalid)?;
         let allocator: FillAllocator = decode(&row.get::<_, String>(2)?)?;
-        let price = Price::new(row.get(3)?, row.get(4)?)?;
+        let price = match prices.get(id.as_str()) {
+            Some(restated) => *restated,
+            None => Price::new(row.get(3)?, row.get(4)?)?,
+        };
         apply_lots(&mut books, instrument, &allocator, &id, price)?;
     }
     apply_actions_before(&mut books, &actions, &mut next, None)?;
@@ -684,6 +688,7 @@ pub(crate) fn realized_by_fill(
     // replayed in order, and adds no row (`plan/LIVE.md` LIVE-12); a broker restatement is
     // replayed in order too (FIX-1025 A10), its realized move no fill's.
     let actions = lot_steps(conn, account, instrument)?;
+    let prices = restated_prices(conn, account)?;
     let mut next = 0;
     let mut stmt=conn.prepare("SELECT causal_seq,fill_id,allocator_json,price_raw,price_scale FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2 ORDER BY causal_seq")?;
     let mut rows = stmt.query(params![account, instrument.as_str()])?;
@@ -691,7 +696,10 @@ pub(crate) fn realized_by_fill(
         apply_actions_before(&mut books, &actions, &mut next, Some(row.get(0)?))?;
         let id = FillId::new(row.get::<_, String>(1)?).map_err(invalid)?;
         let allocator: FillAllocator = decode(&row.get::<_, String>(2)?)?;
-        let price = Price::new(row.get(3)?, row.get(4)?)?;
+        let price = match prices.get(id.as_str()) {
+            Some(restated) => *restated,
+            None => Price::new(row.get(3)?, row.get(4)?)?,
+        };
         let (before, before_scale) = total(&books);
         apply_lots(&mut books, instrument, &allocator, &id, price)?;
         let (after, scale) = total(&books);
@@ -1470,6 +1478,18 @@ pub enum Restatement {
         /// The free cash, at the account's money scale.
         cash: Money,
     },
+    /// One fill's price set to the one the broker's own record states, where the ledger took a
+    /// wrong one (generation 30, 정민님 2026-10-27): a `FILL_PRICE` row; every rebuild of the
+    /// lot book replays the fill at `price` ([`restated_prices`]). The lot event and execd's
+    /// fill row keep what was received.
+    FillPrice {
+        /// The pair's instrument.
+        instrument: stock_domain::instrument::InstrumentId,
+        /// The lot event's fill.
+        fill_id: FillId,
+        /// The price, at the lot event's price scale.
+        price: Price,
+    },
 }
 
 /// What [`restate`] did with each statement handed to it.
@@ -1706,8 +1726,20 @@ pub(crate) fn restate(
                 });
                 continue;
             }
+            Restatement::FillPrice {
+                instrument,
+                fill_id,
+                price,
+            } => {
+                let at = Stated {
+                    observed_at_ns,
+                    source,
+                    now_ns,
+                };
+                restate_fill_price(tx, account, instrument, fill_id, *price, &at, &mut out)?;
+            }
         }
-        // A lot or fee statement this call wrote moves the terms: replayed at the end.
+        // A lot, fee or price statement this call wrote moves the terms: replayed at the end.
         if out.written > written_before {
             settled = None;
         }
@@ -1798,6 +1830,121 @@ fn restate_fee(
     Ok(())
 }
 
+/// Sets the price `account`'s lot book replays `fill_id` at to `price` (one `FILL_PRICE` row,
+/// generation 30): what it replays at now — the lot event's price as received, or the latest
+/// restatement's — is the row's before. The same price again is unchanged. Refused, nothing
+/// written (named in `out`): no lot event of `instrument` names the fill, a price off the
+/// event's scale or not positive, an allocation that names no lot, or a price the pair's lot
+/// book cannot replay.
+fn restate_fill_price(
+    tx: &Transaction<'_>,
+    account: &str,
+    instrument: &stock_domain::instrument::InstrumentId,
+    fill_id: &FillId,
+    price: Price,
+    at: &Stated<'_>,
+    out: &mut Restated,
+) -> Result<()> {
+    let event: Option<(String, i64, u8)> = tx
+        .query_row(
+            "SELECT allocator_json,price_raw,price_scale FROM execution_lot_events \
+             WHERE account_id=?1 AND instrument_id=?2 AND fill_id=?3",
+            params![account, instrument.as_str(), fill_id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((allocator, recorded_raw, recorded_scale)) = event else {
+        out.refused
+            .push(format!("{fill_id}: no lot event of {instrument} names the fill"));
+        return Ok(());
+    };
+    if price.scale() != recorded_scale || price.raw() <= 0 {
+        out.refused.push(format!(
+            "{fill_id}: price {}·10^-{} off the lot event's scale {recorded_scale} or not positive",
+            price.raw(),
+            price.scale()
+        ));
+        return Ok(());
+    }
+    let before = match restated_prices(tx, account)?.remove(fill_id.as_str()) {
+        Some(restated) => restated,
+        None => Price::new(recorded_raw, recorded_scale)?,
+    };
+    if before == price {
+        out.unchanged += 1;
+        return Ok(());
+    }
+    let allocator: FillAllocator = decode(&allocator)?;
+    let Some(lot_id) = allocator
+        .applied(fill_id)
+        .and_then(|allocations| allocations.iter().find_map(|row| row.lot_id().cloned()))
+    else {
+        out.refused
+            .push(format!("{fill_id}: its allocation names no lot"));
+        return Ok(());
+    };
+    let after = last_lot_event(tx, account, instrument.as_str())?;
+    // The row and the pair's replay at the new price stand or fall together.
+    tx.execute_batch("SAVEPOINT fill_price")?;
+    tx.execute(
+        "INSERT INTO execution_restatements (account_id,kind,instrument_id,lot_id,\
+         fill_id,before_raw,after_raw,scale,after_causal_seq,observed_at_ns,\
+         applied_at_ns,source) \
+         VALUES (?1,'FILL_PRICE',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        params![
+            account,
+            instrument.as_str(),
+            lot_id.as_str(),
+            fill_id.as_str(),
+            before.raw(),
+            price.raw(),
+            price.scale(),
+            after,
+            at.observed_at_ns,
+            at.now_ns,
+            at.source
+        ],
+    )?;
+    if let Err(error) = books(tx, account, instrument) {
+        tx.execute_batch("ROLLBACK TO fill_price; RELEASE fill_price")?;
+        out.refused.push(format!(
+            "{fill_id}: the lot book cannot replay {}·10^-{}: {error}",
+            price.raw(),
+            price.scale()
+        ));
+        return Ok(());
+    }
+    tx.execute_batch("RELEASE fill_price")?;
+    out.written += 1;
+    Ok(())
+}
+
+/// The prices `account`'s fills replay at where a `FILL_PRICE` row restated them (generation
+/// 30), by the lot event's fill id — the latest row's. Empty for a file without the table
+/// (`revalue_account` as a migration repair runs before generation 29 created it).
+pub(crate) fn restated_prices(conn: &Connection, account: &str) -> Result<BTreeMap<String, Price>> {
+    let mut prices = BTreeMap::new();
+    if !table_exists(conn, "execution_restatements")? {
+        return Ok(prices);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT fill_id, after_raw, scale FROM execution_restatements \
+         WHERE account_id=?1 AND kind='FILL_PRICE' ORDER BY restatement_seq",
+    )?;
+    let rows = stmt.query_map([account], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, u8>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (fill, raw, scale) = row?;
+        prices.insert(fill, Price::new(raw, scale)?);
+    }
+    Ok(prices)
+}
+
 /// Whether an execution event of `account` occurred at or after `at_ns` — a fill or a
 /// reconciliation only when `fills_only`, any event otherwise (a send, a release, a cancel move
 /// the cash and the reservations too).
@@ -1873,14 +2020,20 @@ fn day_fee_shares(
         "SELECT instrument_id, allocator_json, price_raw, price_scale FROM execution_lot_events \
          WHERE account_id=?1 AND fill_id=?2",
     )?;
+    // A fill's notional at the price the book replays it at.
+    let prices = restated_prices(tx, account)?;
     for (fill, at) in &instants {
         let row: Option<(String, String, i64, u8)> = lot_event
             .query_row(params![account, fill], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })
             .optional()?;
-        let Some((instrument, allocator, price_raw, price_scale)) = row else {
+        let Some((instrument, allocator, recorded_raw, recorded_scale)) = row else {
             return Ok(DayShares::Wait);
+        };
+        let (price_raw, price_scale) = match prices.get(fill.as_str()) {
+            Some(restated) => (restated.raw(), restated.scale()),
+            None => (recorded_raw, recorded_scale),
         };
         let allocator: FillAllocator = decode(&allocator)?;
         let fill_id = FillId::new(fill.clone()).map_err(invalid)?;

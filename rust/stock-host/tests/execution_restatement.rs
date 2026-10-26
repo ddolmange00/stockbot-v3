@@ -8,9 +8,14 @@
 #[path = "support/world.rs"]
 mod world;
 
-use stock_execution::{LotId, OrderEvent};
-use stock_host::execution::{BrokerBalanceFacts, BrokerOrderFilled, BrokerOrdersRead, Restatement};
-use stock_position::{FillId, Purpose, Side};
+use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::execution::OrderState;
+use stock_execution::{LotId, OrderEvent, OrderIntent, OrderRecord, PaperVenue, PaperVenueAuthority};
+use stock_host::execution::{
+    BrokerAdapter, BrokerBalanceFacts, BrokerCancelOutcome, BrokerOrderFilled, BrokerOrdersRead,
+    BrokerResolution, BrokerSubmitOutcome, CrashPoint, Restatement, VenueDeny,
+};
+use stock_position::{FillId, OrderId, Purpose, Side};
 use stock_runtime::lifecycle::ServiceKind as K;
 use world::*;
 
@@ -447,4 +452,151 @@ fn a_resting_leg_the_brokers_count_confirms_does_not_hold_the_pair() {
         pair,
         "the broker counts a fill this file does not hold"
     );
+}
+
+/// A paper venue that accepts every send under one broker order id and names no fill: the
+/// order's shares reach the ledger only through the broker's own row of it.
+struct AcceptingBroker(OrderId);
+
+impl BrokerAdapter for AcceptingBroker {
+    fn venue(&self) -> PaperVenue {
+        PaperVenue::KisPaper
+    }
+
+    fn admit(&self, _order: &OrderIntent, _purpose: Purpose) -> Result<(), VenueDeny> {
+        Ok(())
+    }
+
+    fn payload(&mut self, order: &OrderIntent) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({"tr_id": "VTTC0012U", "ORD_QTY": order.qty().raw().to_string()}))
+    }
+
+    fn submit(&mut self, _order: &OrderIntent, _now_ns: i64) -> BrokerSubmitOutcome {
+        BrokerSubmitOutcome::Accepted {
+            broker_order_id: self.0.clone(),
+            msg_cd: "40600000".into(),
+            broker_org_no: Some("00950".into()),
+        }
+    }
+
+    fn cancel(&mut self, record: &OrderRecord, _now_ns: i64) -> BrokerCancelOutcome {
+        BrokerCancelOutcome::Answered(vec![OrderEvent::CancelAck {
+            cancelled_qty: record.remaining(),
+        }])
+    }
+}
+
+/// KR-PAPER-1 / US-PAPER-1 2026-10-22–27: a paper order only the broker's daily-order row
+/// filled seals `FILLED` with every share unnamed (`unattributed_filled` = its cumulative,
+/// nothing held). Those shares are on its lot — the unnamed step under its broker id — so an
+/// answer after that row finds the pair settled with no today's-orders read at all (before
+/// the fix the order held it unsettled for good, and no cash restatement was ever written);
+/// an answer before the row still waits on the fill since. The account's cash then restates.
+#[test]
+fn a_sealed_order_only_a_broker_row_counted_does_not_hold_the_pair() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    let revision = world.account_revision(ACCOUNT_KR);
+    let id = world
+        .submit_as(
+            plan(
+                "W01",
+                "p-row",
+                "lot-1",
+                &kr(),
+                Side::Buy,
+                10,
+                Purpose::Add,
+                revision,
+                0,
+                10,
+            ),
+            ExecutionMode::Paper,
+        )
+        .unwrap();
+    world.pump();
+    let broker_id = OrderId::new("kis-paper:20261022:0000032601").unwrap();
+    let mut broker = AcceptingBroker(broker_id.clone());
+    let mut preflight = ScriptAdapter::new(vec![Err("a paper order is never simulated".into())]);
+    let authority = PaperVenueAuthority::new(PaperVenue::KisPaper, ACCOUNT_KR, true, Some("owner"));
+    let now = world.tick();
+    world
+        .execd()
+        .drive_broker_execution(
+            &id,
+            &mut preflight,
+            &mut broker,
+            Some(&authority),
+            now,
+            CrashPoint::None,
+        )
+        .unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "ACK");
+
+    let before = world.tick().unix_ns;
+    let now = world.tick();
+    world
+        .execd()
+        .resolve_broker_row(
+            &id,
+            &BrokerResolution {
+                broker_order_id: Some(broker_id),
+                observed: OrderState::Filled,
+                cumulative_filled: qty(10),
+                avg_fill_price: Some(price(PRICE)),
+                cancelled: Some(qty(0)),
+                broker_org_no: Some("00950".into()),
+                evidence: "daily-order row".into(),
+            },
+            now,
+        )
+        .unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "FILLED");
+    // Every share unnamed, nothing held, and all ten on the lot.
+    let record: String = world
+        .db(K::Runtime)
+        .query_row(
+            "SELECT record_json FROM execution_intents WHERE intent_id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let record: serde_json::Value = serde_json::from_str(&record).unwrap();
+    assert_eq!(record["unattributed_filled"]["raw"].as_i64(), Some(10));
+    assert_eq!(record["pending_attribution"].as_array().map_or(0, Vec::len), 0);
+    assert_eq!(world.local_qty(), 10);
+
+    let unsettled = |world: &mut World, as_of: i64| {
+        world
+            .runtime()
+            .instruments_unsettled_since(&kr(), &balance_at(as_of, None))
+            .unwrap()
+    };
+    let after = world.tick().unix_ns;
+    assert!(unsettled(&mut world, after).is_empty(), "unnamed shares on their lot hold nothing");
+    assert_eq!(
+        unsettled(&mut world, before),
+        std::collections::BTreeSet::from([instrument().as_str().to_owned()]),
+        "an answer before the row may not count its shares"
+    );
+
+    let now = world.tick().unix_ns;
+    let restated = world
+        .runtime()
+        .restate(
+            ACCOUNT_KR,
+            &[Restatement::Cash {
+                cash: money(9_000_000),
+            }],
+            after,
+            "VTTC8908R",
+            now,
+        )
+        .unwrap();
+    assert_eq!(restated.written, 1, "{restated:?}");
+    assert_eq!(world.account(ACCOUNT_KR).cash, 9_000_000);
+    assert!(identity_holds(&world));
 }

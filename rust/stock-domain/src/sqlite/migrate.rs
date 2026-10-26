@@ -1126,6 +1126,24 @@ pub const RUNTIME_28_TO_29: Migration = Migration {
     ],
 };
 
+/// 정민님 2026-10-27: `execution_restatements` admits `FILL_PRICE` — a fill's price set to the
+/// one the broker's own record states, where the ledger took a wrong one (the 10-26 US paper
+/// notice's point-less `CNTG_UNPR` read without its implied places). The table is rebuilt to
+/// widen its CHECK, every row carried verbatim.
+pub const RUNTIME_FILL_PRICE_29_TO_30: &str =
+    include_str!("../../migrations/steps/runtime_fill_price_29_to_30.sql");
+
+/// `runtime.sqlite` generation 29 → 30: the restatements admit a fill's price
+/// ([`RUNTIME_FILL_PRICE_29_TO_30`]) and the corrections of recorded closes arrive, empty
+/// ([`super::NAV_RESTATEMENT_DDL`]); every other row stays as it is. A generation-29 build
+/// refuses the file afterwards, so a binary rollback across it needs the pre-migration copy of
+/// `runtime.sqlite`.
+pub const RUNTIME_29_TO_30: Migration = Migration {
+    from: 29,
+    to: 30,
+    steps: &[RUNTIME_FILL_PRICE_29_TO_30, super::NAV_RESTATEMENT_DDL],
+};
+
 /// The execution table generation 10 no longer keeps: the three-arm shadow results
 /// (`plan/FIX-1025.md` B7). Its triggers go with it; `execution_reconcile` stays, read-only.
 pub const EXECUTION_DROP_9_TO_10: &str = "DROP TABLE IF EXISTS execution_shadow_results;\n";
@@ -1365,6 +1383,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         steps: &[RUNNER_CANDIDATE_LISTS_28],
     },
     RUNTIME_28_TO_29,
+    RUNTIME_29_TO_30,
 ];
 
 /// `execution.sqlite` generation 1 → 10.

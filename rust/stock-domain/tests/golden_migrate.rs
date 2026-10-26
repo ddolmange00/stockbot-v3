@@ -3412,13 +3412,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (25, 26),
             (26, 27),
             (27, 28),
-            (28, sqlite::RUNTIME_SCHEMA_VERSION)
+            (28, 29),
+            (29, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 24],
+        vec![5; 25],
         "nothing is published until the whole path commits"
     );
 
@@ -4175,6 +4176,138 @@ fn identifiers(sql: &str) -> std::collections::BTreeSet<String> {
 /// concatenated in that release's order (`tests/fixtures/runtime_ddl_28.sql`).
 const RUNTIME_DDL_28: &str = include_str!("fixtures/runtime_ddl_28.sql");
 
+/// `RUNTIME_DDL` as generation 29 had it: today's without the closes' corrections
+/// (`sqlite::NAV_RESTATEMENT_DDL`, new at 30) and with `execution_restatements` admitting no
+/// `FILL_PRICE` — the one object generation 30 changes
+/// (`migrations/steps/runtime_fill_price_29_to_30.sql`). Each cut is found exactly once, in
+/// the line endings the DDL was checked out with.
+fn runtime_ddl_29() -> String {
+    assert_eq!(
+        sqlite::RUNTIME_DDL
+            .matches(sqlite::NAV_RESTATEMENT_DDL)
+            .count(),
+        1,
+        "the closes' corrections"
+    );
+    let without = sqlite::RUNTIME_DDL.replace(sqlite::NAV_RESTATEMENT_DDL, "");
+    let ddl = without.as_str();
+    let nl = if ddl.contains("\r\n") { "\r\n" } else { "\n" };
+    let kinds_30 = "kind IN ('LOT_BOOK','LOT_FEE','CASH','LOT_ADOPTED','FILL_PRICE')),";
+    let kinds_29 = "kind IN ('LOT_BOOK','LOT_FEE','CASH','LOT_ADOPTED')),";
+    let last_30 = format!(
+        "AND before_raw = 0 AND after_raw > 0)),{nl}  CHECK(kind <> 'FILL_PRICE' OR (fill_id IS \
+         NOT NULL AND qty_before IS NULL{nl}{pad}AND qty_after IS NULL AND before_raw > 0 AND \
+         after_raw > 0)){nl}) STRICT;",
+        pad = " ".repeat(33)
+    );
+    let last_29 = format!("AND before_raw = 0 AND after_raw > 0)){nl}) STRICT;");
+    assert_eq!(ddl.matches(kinds_30).count(), 1, "the generation-30 kinds");
+    assert_eq!(ddl.matches(last_30.as_str()).count(), 1, "the generation-30 CHECK");
+    ddl.replace(kinds_30, kinds_29).replace(&last_30, &last_29)
+}
+
+/// Generation 30 (정민님 2026-10-27): a fresh generation-29 file moved by the 29 → 30 step has
+/// exactly the objects — and the `CREATE` text of each — a file built from `RUNTIME_DDL` has;
+/// `execution_restatements` changed its text (its index kept its own), the closes' corrections
+/// and their two triggers are new, and nothing else moved.
+#[test]
+fn runtime_generation_30_is_generation_29_with_a_fill_price_restatement() {
+    let at_29 = Scratch::new("runtime-29-fresh-30");
+    let mut conn = fresh_file(&at_29, &runtime_ddl_29(), 29);
+    let before = schema_objects(&conn);
+    let report = migrate::apply_plan(&mut conn, &[&migrate::RUNTIME_29_TO_30], 29, 30)
+        .expect("generation 29 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (29, 30, 2));
+    let migrated = schema_objects(&conn);
+    let at_30 = Scratch::new("runtime-30-fresh");
+    let fresh = schema_objects(&fresh_file(&at_30, sqlite::RUNTIME_DDL, 30));
+    assert_eq!(migrated, fresh, "the step lands the generation-30 schema");
+    let changed: Vec<(&str, &str, bool)> = fresh
+        .iter()
+        .filter(|(key, value)| before.get(*key) != Some(*value))
+        .map(|((kind, name), _)| {
+            (
+                kind.as_str(),
+                name.as_str(),
+                before.contains_key(&(kind.clone(), name.clone())),
+            )
+        })
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            ("table", "execution_restatements", true),
+            ("table", "runtime_nav_restatement", false),
+            ("trigger", "runtime_nav_restatement_no_delete", false),
+            ("trigger", "runtime_nav_restatement_no_update", false),
+        ]
+    );
+    assert!(
+        before.keys().all(|key| fresh.contains_key(key)),
+        "nothing goes"
+    );
+}
+
+/// Generation 30: the 29 → 30 rebuild carries every restatement verbatim, its sequence
+/// included (the next row continues after the last), and admits a `FILL_PRICE` row the CHECK
+/// shapes: a fill, no quantities, two positive prices.
+#[test]
+fn runtime_generation_29_to_30_carries_every_restatement() {
+    let scratch = Scratch::new("runtime-29-to-30");
+    let mut conn = fresh_file(&scratch, &runtime_ddl_29(), 29);
+    conn.execute_batch(
+        "INSERT INTO execution_restatements (account_id,kind,instrument_id,lot_id,fill_id,
+           qty_before,qty_after,before_raw,after_raw,scale,after_causal_seq,observed_at_ns,
+           applied_at_ns,source) VALUES
+           ('KR-PAPER-1','LOT_BOOK','005930','lot-1',NULL,10,12,10000,12600,0,3,100,101,'VTTC8434R'),
+           ('US-LIVE-1','CASH',NULL,NULL,NULL,NULL,NULL,0,23000,4,0,200,201,'GET /api/v1/buying-power'),
+           ('KR-PAPER-1','LOT_FEE','005930','lot-1','F-1',NULL,NULL,20,400,0,3,300,301,'VTTC8434R');",
+    )
+    .expect("generation-29 rows");
+    let rows = dump(&conn, "execution_restatements");
+    assert_eq!(rows.len(), 3);
+    migrate::apply_plan(&mut conn, &[&migrate::RUNTIME_29_TO_30], 29, 30)
+        .expect("generation 29 migrates");
+    assert_eq!(user_version(scratch.path()), 30);
+    assert_eq!(
+        dump(&conn, "execution_restatements"),
+        rows,
+        "carried verbatim"
+    );
+    let fill_price = "INSERT INTO execution_restatements (account_id,kind,instrument_id,lot_id,
+         fill_id,qty_before,qty_after,before_raw,after_raw,scale,after_causal_seq,
+         observed_at_ns,applied_at_ns,source) VALUES
+         ('US-PAPER-1','FILL_PRICE','PAX','lot-p',?1,?2,NULL,1000000000,100000,4,169,400,401,'fix')";
+    conn.execute(fill_price, rusqlite::params!["F-9", None::<i64>])
+        .expect("a fill's price is admitted");
+    let seq: i64 = conn
+        .query_row(
+            "SELECT max(restatement_seq) FROM execution_restatements",
+            [],
+            |r| r.get(0),
+        )
+        .expect("seq");
+    assert_eq!(seq, 4, "the sequence continues after the carried rows");
+    assert!(
+        conn.execute(fill_price, rusqlite::params![None::<String>, None::<i64>])
+            .is_err(),
+        "a fill price names its fill"
+    );
+    assert!(
+        conn.execute(fill_price, rusqlite::params!["F-9", Some(288_i64)])
+            .is_err(),
+        "a fill price states no quantity"
+    );
+    let before = schema_objects(&conn);
+    conn.execute_batch(sqlite::RUNTIME_DDL)
+        .expect("the generation-30 DDL runs over the migrated file");
+    assert_eq!(
+        schema_objects(&conn),
+        before,
+        "the open's DDL creates nothing new"
+    );
+}
+
 /// The tables generation 29 adds: the day's records, the runner's cursor, the broker's
 /// restatements (FIX-1025 A4/A9/A10) and the held versions (C6(c)); the gate's verdicts of the
 /// names it left out and the runner's alert instants (E9, E10).
@@ -4209,7 +4342,7 @@ fn runtime_generation_29_is_generation_28_without_the_retired_tables_plus_the_da
     let migrated = schema_objects(&conn);
 
     let at_29 = Scratch::new("runtime-29-fresh");
-    let fresh = schema_objects(&fresh_file(&at_29, sqlite::RUNTIME_DDL, 29));
+    let fresh = schema_objects(&fresh_file(&at_29, &runtime_ddl_29(), 29));
     assert_eq!(migrated, fresh, "the step lands the generation-29 schema");
 
     for ((kind, name), (table, sql)) in &fresh {
@@ -4366,7 +4499,7 @@ fn runtime_generation_28_to_29_carries_every_kept_row() {
     assert!(foreign_keys_whole(&conn), "the foreign keys are whole");
 
     let before = schema_objects(&conn);
-    conn.execute_batch(sqlite::RUNTIME_DDL)
+    conn.execute_batch(&runtime_ddl_29())
         .expect("the generation-29 DDL runs over the migrated file");
     assert_eq!(
         schema_objects(&conn),
@@ -4374,7 +4507,7 @@ fn runtime_generation_28_to_29_carries_every_kept_row() {
         "the open's DDL creates nothing the step left out"
     );
     let fresh = Scratch::new("runtime-29-fresh-keys");
-    let fresh = schema_objects(&fresh_file(&fresh, sqlite::RUNTIME_DDL, 29));
+    let fresh = schema_objects(&fresh_file(&fresh, &runtime_ddl_29(), 29));
     assert_eq!(
         before.keys().collect::<Vec<_>>(),
         fresh.keys().collect::<Vec<_>>(),

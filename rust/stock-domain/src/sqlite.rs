@@ -245,6 +245,12 @@ pub const DAY_RECORDS_DDL: &str = include_str!("../migrations/day_records.sql");
 /// 29, FIX-1025 B2): one row, written in the tick's commit — what the journal's carry held.
 pub const RUNNER_CURSOR_DDL: &str = include_str!("../migrations/runner_cursor.sql");
 
+/// The corrections of recorded session closes (`migrations/runtime_nav_restatement.sql`,
+/// generation 30, 정민님 2026-10-27): the realized change a ledger correction applied after a
+/// close made, one row per close per correction, append-only — the close itself stays as
+/// recorded and its readers add the rows.
+pub const NAV_RESTATEMENT_DDL: &str = include_str!("../migrations/runtime_nav_restatement.sql");
+
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runtime.sql"),
@@ -268,6 +274,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/judge_view.sql"),
     include_str!("../migrations/day_records.sql"),
     include_str!("../migrations/runner_cursor.sql"),
+    include_str!("../migrations/runtime_nav_restatement.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -426,7 +433,10 @@ pub const RUNTIME_DDL: &str = concat!(
 /// loses the journal and tape counts. A generation-28 build refuses the file afterwards, so a
 /// binary rollback across it needs the pre-migration copy of `runtime.sqlite`; the deploy
 /// compacts the file right after the step (`state_db.py compact`, step v).
-pub const RUNTIME_SCHEMA_VERSION: i64 = 29;
+/// Generation 30 (정민님 2026-10-27) lets `execution_restatements` state a fill's price
+/// (`FILL_PRICE`, `migrate::RUNTIME_29_TO_30`): the table is rebuilt to widen its CHECK, every
+/// row carried verbatim. A generation-29 build refuses the file afterwards.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 30;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

@@ -3854,6 +3854,31 @@ function Step-O-Packages {
     if ($r -and -not $WhatIfPreference) {
         Set-DeployState 'packages' ([pscustomobject]@{ previous_revision = $r.Previous; revision = $r.Revision; members = $r.Members })
     }
+
+    # 5. the ledger's fill restatements (정민님 2026-10-27, runtime generation 30): each fill the release's file names,
+    #    taken at a wrong price, set to the broker's price and fee - the account replayed, its later closes corrected
+    #    (stockctl paper restate-fill, one transaction). The file is the release's bytes. A fill already restated is
+    #    UNCHANGED, so a resumed o writes nothing again. A refusal writes nothing and is a WARNING, never a stop: the
+    #    ledger stays as it was and the runner boots on it (the US daily loss limit then measures from the uncorrected
+    #    close - see the log line).
+    $restateRel = 'scripts/ops/deploy/fill-restatements.v1.json'
+    $restateFile = Join-Path $Repo $restateRel
+    if (Test-Path -LiteralPath $restateFile -PathType Leaf) {
+        Assert ((Invoke-Native 'git' @('-C', $Repo, 'diff', '--quiet', $release, '--', $restateRel)).ExitCode -eq 0) "$restateRel in $Repo differs from the release $release"
+        Invoke-Change "stockctl paper restate-fill $restateRel" {
+            $rr = Invoke-Native $Ctl @('paper', 'restate-fill', ($State.Replace('\', '/')), '--file', $restateFile) (Join-Path $Work 'restate-fill.json')
+            $doc = $null
+            try { $doc = $rr.Text | ConvertFrom-Json } catch { }
+            if ($rr.ExitCode -eq 0 -and $doc -and $doc.ok -eq $true) {
+                foreach ($f in @($doc.fills)) {
+                    Log ("  restate-fill {0} {1}: {2}, price {3} -> {4}, realized {5}, closes {6}" -f $f.account_id, $f.fill_id,
+                         $f.outcome, $f.price_before, $f.price_after, $f.realized_change, $(if (@($f.closes).Count) { (@($f.closes)) -join ' ' } else { 'none' }))
+                }
+            } else {
+                Log ("  WARNING restate-fill exit {0}: {1} - nothing written, the ledger stays as it was" -f $rr.ExitCode, $rr.Text)
+            }
+        }
+    }
 }
 
 # Step v (FIX-1025 B7): VACUUM each state database right after o's first boot migrated it - generation 29 frees the

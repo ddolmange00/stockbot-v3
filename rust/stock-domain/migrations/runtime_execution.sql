@@ -80,6 +80,13 @@ CREATE INDEX IF NOT EXISTS ix_execution_lot_events_book
 --             before_raw 0, after_raw their cost basis from the broker. No order and no fill
 --             stands behind it. Its cost is in restated_raw: the shares were never bought
 --             with the ledger's cash.
+--   FILL_PRICE one fill's price set to the one the broker's own record states, where the
+--             ledger took a wrong one (generation 30, 정민님 2026-10-27: the 10-26 US paper
+--             notice's point-less CNTG_UNPR read without its four implied places). fill_id the
+--             lot event's, lot_id the lot it was applied to first, before_raw/after_raw the
+--             price at scale. The lot event and execd's fill row keep what was received; every
+--             rebuild of the lot book replays the fill at the latest row's after_raw. Not in
+--             restated_raw: the fill's proceeds move the realized P&L, so the cash moves with it.
 --
 -- after_causal_seq is the last execution_lot_events row of the pair (0 for none, and for a
 -- CASH row the account's last) the ledger had absorbed when the row was written: a rebuild of
@@ -88,7 +95,7 @@ CREATE INDEX IF NOT EXISTS ix_execution_lot_events_book
 CREATE TABLE IF NOT EXISTS execution_restatements (
   restatement_seq INTEGER PRIMARY KEY AUTOINCREMENT,
   account_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK(kind IN ('LOT_BOOK','LOT_FEE','CASH','LOT_ADOPTED')),
+  kind TEXT NOT NULL CHECK(kind IN ('LOT_BOOK','LOT_FEE','CASH','LOT_ADOPTED','FILL_PRICE')),
   instrument_id TEXT,
   lot_id TEXT,
   fill_id TEXT,
@@ -109,7 +116,9 @@ CREATE TABLE IF NOT EXISTS execution_restatements (
   CHECK(kind <> 'LOT_FEE' OR (fill_id IS NOT NULL AND qty_before IS NULL
                               AND qty_after IS NULL AND before_raw >= 0 AND after_raw >= 0)),
   CHECK(kind <> 'LOT_ADOPTED' OR (fill_id IS NULL AND qty_before = 0 AND qty_after > 0
-                                  AND before_raw = 0 AND after_raw > 0))
+                                  AND before_raw = 0 AND after_raw > 0)),
+  CHECK(kind <> 'FILL_PRICE' OR (fill_id IS NOT NULL AND qty_before IS NULL
+                                 AND qty_after IS NULL AND before_raw > 0 AND after_raw > 0))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_execution_restatements_pair
   ON execution_restatements(account_id, instrument_id, restatement_seq);

@@ -25,6 +25,7 @@
 //! stockctl lots migrate-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]
 //! stockctl lots rollback-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]
 //! stockctl paper adopt <state-dir> --execd <execd-state-dir> --shadow-config <file> --file <adopt.json> [--check]
+//! stockctl paper restate-fill <state-dir> --file <restate.json> [--check]
 //! ```
 //!
 //! `deploy init` (`stock_host::deploy`) takes no state directory: it renders the
@@ -93,6 +94,12 @@
 //! over a copy and writes nothing. One JSON line (`{"verb":"paper.adopt","ok":…}`), exit 1
 //! unless `ok`.
 //!
+//! `paper restate-fill` (`stock_host::paper_restate`, 정민님 2026-10-27) sets a fill the ledger
+//! took at a wrong price to the price and fee the file states — `FILL_PRICE` and `LOT_FEE`
+//! restatements, the account replayed, its later closes corrected — while the platform is
+//! stopped; `--check` rolls the transaction back. One JSON line
+//! (`{"verb":"paper.restate-fill","ok":…}`), exit 1 unless `ok`.
+//!
 //! `lots rollback-memory` takes the profile unit's state back out of every sidecar
 //! (`composition::manage::rollback_sidecar`) before a binary-only rollback to the build before
 //! it — the same arguments, rules and line (`"verb":"lots.rollback-memory"`, each row's
@@ -144,7 +151,8 @@ const USAGE: &str = "usage:
   stockctl deploy promote <output_dir> --run-id <id>
   stockctl lots migrate-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]
   stockctl lots rollback-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]
-  stockctl paper adopt <state-dir> --execd <execd-state-dir> --shadow-config <file> --file <adopt.json> [--check]";
+  stockctl paper adopt <state-dir> --execd <execd-state-dir> --shadow-config <file> --file <adopt.json> [--check]
+  stockctl paper restate-fill <state-dir> --file <restate.json> [--check]";
 
 /// The operator verbs that carry a `HumanCommand`. Each one names the command
 /// the ledger will record and what `stockctl` must observe before it can say
@@ -1010,6 +1018,9 @@ fn lots_convert(
 fn paper_command(mut input: impl Iterator<Item = String>) -> Result<ExitCode> {
     use stock_host::paper_adopt::{self, AdoptError, AdoptRequest};
     let verb = input.next().unwrap_or_default();
+    if verb == "restate-fill" {
+        return paper_restate_fill(input);
+    }
     let outcome = if verb == "adopt" {
         Args::parse(input, &["--check"])
             .map_err(|error| AdoptError::Usage(error.to_string()))
@@ -1039,6 +1050,34 @@ fn paper_command(mut input: impl Iterator<Item = String>) -> Result<ExitCode> {
     println!(
         "{}",
         paper_adopt::render(&outcome).map_err(|error| refused(error.to_string()))?
+    );
+    Ok(if outcome.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// `stockctl paper restate-fill <state-dir> --file <restate.json> [--check]`
+/// (`stock_host::paper_restate`).
+fn paper_restate_fill(input: impl Iterator<Item = String>) -> Result<ExitCode> {
+    use stock_host::paper_restate::{self, RestateError};
+    let outcome = Args::parse(input, &["--check"])
+        .and_then(|args| {
+            args.reject_unknown(&["--check", "--file"])?;
+            Ok((
+                args.state_dir.clone(),
+                PathBuf::from(args.required("--file")?),
+                args.flag("--check"),
+            ))
+        })
+        .map_err(|error| RestateError::Usage(error.to_string()))
+        .and_then(|(state_dir, file, check)| {
+            paper_restate::restate_fill(&state_dir, &file, check, &SystemClock)
+        });
+    println!(
+        "{}",
+        paper_restate::render(&outcome).map_err(|error| refused(error.to_string()))?
     );
     Ok(if outcome.is_ok() {
         ExitCode::SUCCESS

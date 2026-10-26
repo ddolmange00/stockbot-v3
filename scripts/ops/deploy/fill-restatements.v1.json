@@ -1,0 +1,13 @@
+{
+  "schema": "stock_fill_restatement.v1",
+  "fills": [
+    {
+      "account_id": "US-PAPER-1",
+      "instrument_id": "PAX",
+      "fill_id": "kis-paper:20261026:35899:223024:288:1000000000",
+      "price": "10.0000",
+      "fee": "7.3155",
+      "source": "정민님 2026-10-27 승인(정정 기록 추가). PAX PROTECTIVE_STOP SELL 288, KIS 모의 해외 체결통보 2026-10-26 22:30:25 KST: CNTG_UNPR12 없는 기록의 CNTG_UNPR 100000 = 10.0000 (소수점 없는 값은 4자리 암묵, US_CNTG_UNPR_PLACES, db1597c3d) - 장부는 100000.0000 으로 받음. 근거: 증권사 VTTS3012R 10-27 sell_amount_today 2880.0000 = 288 x 10.0000, lake D1 PAX 2026-10-26 시가 10.0000. 수수료 = 모의 해외 수수료표 US-KIS-PAPER-2026 매도 288 @ 10.0000 (0.25% + SEC 0.00206% + TAF 0.000195/주, 0.0001 올림)."
+    }
+  ]
+}

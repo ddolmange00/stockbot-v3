@@ -1045,7 +1045,7 @@ impl HostService {
         &self,
         account_id: &str,
         session_date: &str,
-    ) -> Result<Option<(Option<String>, i64)>> {
+    ) -> Result<Option<(Option<String>, i64, i64)>> {
         self.durable.nav_close_before(account_id, session_date)
     }
 

@@ -4121,6 +4121,11 @@ struct RunnerLine<'a> {
     refusals: &'a [String],
     escalations: Vec<EscalationLine<'a>>,
     candidates_closed: Vec<ClosedLine<'a>>,
+    /// What step ④¾ could not take from a broker account's answer this tick, each
+    /// when new or changed (`BROKER_RESTATE_REFUSED`, `BROKER_FEES_NOT_STATED`,
+    /// `BROKER_TOTAL_NOT_STATED`): account, code and detail.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    broker_notes: &'a [crate::composition::runner::BrokerNote],
     /// The KR §2 universe floors computed this tick (`universe_gate.rs`):
     /// empty on every tick but the first of an anchor's.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -4199,13 +4204,15 @@ pub fn daily_feed_log(name: &str, provenance: &SourceProvenance) -> serde_json::
 
 /// One runner tick as a structured log line (`SHADOW_RUNNER_TICK`) when it
 /// carries what an operator acts on: a refused commit, a producer refusal, a
-/// management escalation, a closed candidate, a KR session floor set or a KR
-/// discovery the universe gate left out. `None` for a tick that carries none
-/// of them.
+/// management escalation, a closed candidate, a KR session floor set, a KR
+/// discovery the universe gate left out or a broker note of step ④¾
+/// (`TickReport::broker_notes`, FIX-1025 A10). `None` for a tick that carries
+/// none of them.
 pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
     if report.refused.is_none()
         && report.refusals.is_empty()
         && report.escalations.is_empty()
+        && report.broker_notes.is_empty()
         && report.candidates_closed.is_empty()
         && report.liquidity_floors.is_empty()
         && report.universe_excluded.is_empty()
@@ -4246,6 +4253,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
                 evidence_refs: &closed.evidence_refs,
             })
             .collect(),
+        broker_notes: &report.broker_notes,
 
         liquidity_floors: &report.liquidity_floors,
         universe_excluded: &report.universe_excluded,

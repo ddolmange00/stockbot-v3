@@ -478,13 +478,18 @@ pub(super) fn ledger(
     Ok((lots, failed))
 }
 
-/// `fill_id → price` of the account's lot events.
+/// `fill_id → price` of the account's lot events: the price the ledger replays the fill at —
+/// a `FILL_PRICE` restatement's, the latest, where one corrected it (generation 30), else the
+/// one received.
 pub(super) fn fill_prices(
     conn: &Connection,
     account_id: &str,
 ) -> rusqlite::Result<BTreeMap<String, String>> {
     let mut stmt = conn.prepare(
-        "SELECT fill_id, price_raw, price_scale FROM execution_lot_events WHERE account_id = ?1",
+        "SELECT e.fill_id, COALESCE((SELECT r.after_raw FROM execution_restatements r \
+           WHERE r.account_id = e.account_id AND r.kind = 'FILL_PRICE' AND r.fill_id = e.fill_id \
+           ORDER BY r.restatement_seq DESC LIMIT 1), e.price_raw), e.price_scale \
+         FROM execution_lot_events e WHERE e.account_id = ?1",
     )?;
     let rows = stmt.query_map([account_id], |r| {
         Ok((r.get::<_, String>(0)?, read::decimal(r.get(1)?, r.get(2)?)))

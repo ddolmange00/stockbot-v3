@@ -1,0 +1,404 @@
+//! `stockctl paper restate-fill` (`stock_host::paper_restate`, 정민님 2026-10-27, runtime
+//! generation 30) over a paper ledger whose closing sell went in at ten times its price — the
+//! shape of US-PAPER-1's PAX sell of 2026-10-26 — with a session close recorded after it and one
+//! before: the restated ledger is the one the true prices give (cash, realized P&L, the
+//! identity), the close after the sell carries the correction and the one before none, the lot
+//! event and execd's fill keep what was received; `--check` and a second run write nothing, a
+//! fill no lot event names is refused. And the repository's restate file states the fee the US
+//! paper schedule charges at its price.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rusqlite::Connection;
+use stock_domain::error::DomainError;
+use stock_domain::numeric::{Price, Qty};
+use stock_domain::sqlite::{LeaseClock, LeasePolicy};
+use stock_host::execution::kis_venue::PaperCostSchedule;
+use stock_host::packages::{self, Member};
+use stock_host::paper_adopt::{self, AdoptRequest};
+use stock_host::paper_restate::{self, RestateError};
+use stock_host::service::{HostService, Time};
+use stock_position::Side;
+use stock_runtime::lifecycle::ServiceKind;
+
+const NS: i64 = 1_000_000_000;
+/// 2026-10-22 01:00 KST.
+const T0: i64 = 1_792_598_400 * NS;
+const ACCOUNT: &str = "KR-PAPER-1";
+const SESSION: &str = "stock-host.execution.v1";
+/// The round trip's prices: bought at 233,500, sold at 233,000 — entered at 2,330,000.
+const BUY: i64 = 233_500;
+const SELL: i64 = 233_000;
+const WRONG: i64 = 2_330_000;
+
+struct At(i64);
+
+impl LeaseClock for At {
+    fn now_ns(&self) -> Result<i64, DomainError> {
+        Ok(self.0)
+    }
+}
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Temp {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "stock-paper-restate-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).expect("temp");
+        Temp(path)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn time(at: i64) -> Time {
+    Time {
+        monotonic_ns: at,
+        unix_ns: at,
+    }
+}
+
+fn repo(path: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(path)
+}
+
+fn db(path: &Path) -> Connection {
+    Connection::open(path).expect("db")
+}
+
+/// A paper state with one adopted round trip of 005930, its sell at `sell`.
+struct State {
+    temp: Temp,
+    state: PathBuf,
+}
+
+impl State {
+    fn runtime(&self) -> Connection {
+        db(&self.state.join("runtime.sqlite"))
+    }
+}
+
+fn adopted(sell: i64) -> State {
+    let temp = Temp::new();
+    let state = temp.0.join("state");
+    let execd = state.join("paper-execd");
+    for (dir, kind) in [(&state, ServiceKind::Runtime), (&execd, ServiceKind::Execd)] {
+        let mut host = HostService::open(
+            dir,
+            kind,
+            SESSION,
+            time(T0 - 600 * NS),
+            LeasePolicy::DEFAULT,
+            60 * NS,
+        )
+        .expect("first boot opens");
+        host.release_offline(time(T0 - 599 * NS)).expect("released");
+    }
+    packages::register(
+        &state,
+        &[repo("strategies/packages/HUMAN_MANUAL/1.0.0/strategy.toml")],
+        &At(T0 - 500 * NS),
+        "test",
+    )
+    .expect("HUMAN_MANUAL registers");
+    packages::activate(
+        &state,
+        &[Member::parse("HUMAN_MANUAL@1.0.0").expect("member")],
+        0,
+        &At(T0 - 400 * NS),
+        "test",
+    )
+    .expect("HUMAN_MANUAL activates");
+    let shadow = temp.0.join("shadow_config.json");
+    std::fs::write(
+        &shadow,
+        serde_json::json!({
+            "schema": "shadow_config.v1",
+            "paper": [{"account_id": ACCOUNT, "venue": "KIS_PAPER", "market": "KR",
+                       "money_scale": 0, "cost_effective_from": "2026-10-12"}],
+            "live": []
+        })
+        .to_string(),
+    )
+    .expect("shadow config");
+    let file = temp.0.join("adopt.json");
+    std::fs::write(
+        &file,
+        serde_json::json!({
+            "schema": "paper_adopt.v1",
+            "account_id": ACCOUNT,
+            "opening_cash": 100_000_000,
+            "note": "a round trip whose sell the ledger may take at a wrong price",
+            "lots": [{
+                "instrument_id": "005930",
+                "stop": SELL,
+                "note": "closed",
+                "buy": {"odno": "0000034922", "org_no": "00950", "qty": 1, "limit_price": BUY,
+                        "submitted_at": "2026-10-13T14:22:05+09:00",
+                        "fills": [{"qty": 1, "price": BUY, "at": "2026-10-13T14:22:05+09:00"}]},
+                "sell": {"odno": "0000034930", "org_no": "00950", "qty": 1, "limit_price": sell,
+                         "submitted_at": "2026-10-13T14:22:11+09:00",
+                         "fills": [{"qty": 1, "price": sell, "at": "2026-10-13T14:22:11+09:00"}]}
+            }]
+        })
+        .to_string(),
+    )
+    .expect("adopt file");
+    paper_adopt::adopt(
+        &AdoptRequest {
+            state_dir: state.clone(),
+            execd_dir: execd,
+            shadow_config: shadow,
+            file,
+            check: false,
+        },
+        T0,
+    )
+    .expect("adopted");
+    State { temp, state }
+}
+
+/// cash, realized, accrued fees, and whether `opening + restated = cash + reserved + deployed +
+/// fee basis − realized` holds.
+fn account(conn: &Connection) -> (i64, i64, i64, bool) {
+    conn.query_row(
+        "SELECT cash_raw, realized_pnl_raw, accrued_fee_raw, \
+         opening_raw + restated_raw = cash_raw + reserved_raw + deployed_raw \
+           + open_fee_basis_raw - realized_pnl_raw \
+         FROM execution_accounts WHERE account_id=?1",
+        [ACCOUNT],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+    .expect("account")
+}
+
+/// The sell's lot event: its fill id and the price it was received at.
+fn sell_event(conn: &Connection) -> (String, i64) {
+    conn.query_row(
+        "SELECT fill_id, price_raw FROM execution_lot_events \
+         WHERE account_id=?1 AND json_extract(allocator_json, '$.side') = 'SELL'",
+        [ACCOUNT],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .expect("the sell's lot event")
+}
+
+/// A close of `date` at `closed_at`, as the runner's display pass records one.
+fn close(conn: &Connection, date: &str, closed_at: i64, book: i64) {
+    conn.execute(
+        "INSERT INTO runtime_nav_point (account_id, market, session_date, closed_at_ns, \
+         recorded_at_ns, currency, scale, account_revision, book_at_cost_raw, flow_raw, \
+         cumulative_flow_raw, flow_adjusted_raw, flow_basis, valuation_nav, valuation_reason) \
+         VALUES (?1,'KR',?2,?3,?3,'KRW',0,1,?4,0,0,?4,'OPENING_IMMUTABLE',?5,NULL)",
+        rusqlite::params![ACCOUNT, date, closed_at, book, book.to_string()],
+    )
+    .expect("a close");
+}
+
+fn kst(text: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .expect("instant")
+        .timestamp_nanos_opt()
+        .expect("ns")
+}
+
+fn restate_file(state: &State, fill_id: &str, fee: i64) -> PathBuf {
+    let path = state.temp.0.join("restate.json");
+    std::fs::write(
+        &path,
+        serde_json::json!({
+            "schema": paper_restate::RESTATE_SCHEMA,
+            "fills": [{
+                "account_id": ACCOUNT,
+                "instrument_id": "005930",
+                "fill_id": fill_id,
+                "price": SELL.to_string(),
+                "fee": fee.to_string(),
+                "source": "test: the broker's record states 233,000"
+            }]
+        })
+        .to_string(),
+    )
+    .expect("restate file");
+    path
+}
+
+fn count(conn: &Connection, sql: &str) -> i64 {
+    conn.query_row(sql, [], |r| r.get(0)).expect(sql)
+}
+
+#[test]
+fn a_sell_taken_at_ten_times_its_price_is_restated_to_the_ledger_the_true_price_gives() {
+    // What the true prices give: the same round trip adopted at 233,000.
+    let truth = adopted(SELL);
+    let (true_cash, true_realized, true_fees, _) = account(&truth.runtime());
+    let true_sell_fee: i64 = db(&truth.state.join("paper-execd").join("execution.sqlite"))
+        .query_row(
+            "SELECT fee_raw FROM fills WHERE account_id=?1 AND side='SELL'",
+            [ACCOUNT],
+            |r| r.get(0),
+        )
+        .expect("the true sell's fee");
+
+    let state = adopted(WRONG);
+    let runtime = state.runtime();
+    let (wrong_cash, wrong_realized, _, holds) = account(&runtime);
+    assert!(holds);
+    assert!(wrong_realized > true_realized + 2_000_000, "the wrong sell's gain");
+    let (fill_id, received) = sell_event(&runtime);
+    assert_eq!(received, WRONG);
+    // A close before the sell and one after it.
+    close(&runtime, "2026-10-12", kst("2026-10-12T15:30:00+09:00"), 100_000_000);
+    close(&runtime, "2026-10-13", kst("2026-10-13T15:30:00+09:00"), wrong_cash);
+    drop(runtime);
+    let file = restate_file(&state, &fill_id, true_sell_fee);
+
+    // --check: the report, nothing written.
+    let checked =
+        paper_restate::restate_fill(&state.state, &file, true, &At(T0 + 60 * NS)).expect("check");
+    assert!(checked.check);
+    assert_eq!(checked.fills[0].outcome, "RESTATED");
+    let runtime = state.runtime();
+    assert_eq!(
+        count(&runtime, "SELECT count(*) FROM execution_restatements"),
+        0
+    );
+    assert_eq!(
+        count(&runtime, "SELECT count(*) FROM runtime_nav_restatement"),
+        0
+    );
+    assert_eq!(account(&runtime).0, wrong_cash);
+    drop(runtime);
+
+    let report =
+        paper_restate::restate_fill(&state.state, &file, false, &At(T0 + 120 * NS)).expect("run");
+    let fill = &report.fills[0];
+    assert_eq!(fill.outcome, "RESTATED");
+    assert_eq!(
+        (fill.price_before.as_str(), fill.price_after.as_str()),
+        ("2330000", "233000")
+    );
+    assert_eq!(fill.closes, ["2026-10-13"]);
+    let change = true_realized - wrong_realized;
+    assert_eq!(fill.realized_change, change.to_string());
+
+    let runtime = state.runtime();
+    let (cash, realized, fees, holds) = account(&runtime);
+    assert!(holds, "the identity holds");
+    assert_eq!(
+        (cash, realized, fees),
+        (true_cash, true_realized, true_fees),
+        "the ledger the true prices give"
+    );
+    assert_eq!(
+        count(
+            &runtime,
+            "SELECT count(*) FROM execution_restatements WHERE kind='FILL_PRICE' \
+             AND before_raw=2330000 AND after_raw=233000"
+        ),
+        1
+    );
+    assert_eq!(
+        count(&runtime, "SELECT count(*) FROM execution_restatements WHERE kind='LOT_FEE'"),
+        1
+    );
+    // What was received stays: the lot event and execd's fill.
+    assert_eq!(sell_event(&runtime).1, WRONG);
+    let execd_price: i64 = db(&state.state.join("paper-execd").join("execution.sqlite"))
+        .query_row(
+            "SELECT price_raw FROM fills WHERE account_id=?1 AND side='SELL'",
+            [ACCOUNT],
+            |r| r.get(0),
+        )
+        .expect("execd's sell");
+    assert_eq!(execd_price, WRONG);
+    drop(runtime);
+
+    // The daily loss limit's opening: the close after the sell with the correction, the one
+    // before without.
+    let mut host = HostService::open(
+        &state.state,
+        ServiceKind::Runtime,
+        SESSION,
+        time(T0 + 180 * NS),
+        LeasePolicy::DEFAULT,
+        60 * NS,
+    )
+    .expect("runtime reopens");
+    assert_eq!(
+        host.nav_close_before(ACCOUNT, "2026-10-14").expect("close"),
+        Some((Some(wrong_cash.to_string()), wrong_cash, change))
+    );
+    assert_eq!(
+        host.nav_close_before(ACCOUNT, "2026-10-13").expect("close"),
+        Some((Some("100000000".to_owned()), 100_000_000, 0))
+    );
+    host.release_offline(time(T0 + 181 * NS)).expect("released");
+
+    // Again: nothing to do.
+    let again = paper_restate::restate_fill(&state.state, &file, false, &At(T0 + 240 * NS))
+        .expect("again");
+    assert_eq!(again.fills[0].outcome, "UNCHANGED");
+    let runtime = state.runtime();
+    assert_eq!(
+        count(&runtime, "SELECT count(*) FROM execution_restatements"),
+        2
+    );
+    assert_eq!(
+        count(&runtime, "SELECT count(*) FROM runtime_nav_restatement"),
+        1
+    );
+}
+
+#[test]
+fn a_fill_no_lot_event_names_is_refused_and_nothing_is_written() {
+    let state = adopted(WRONG);
+    let file = restate_file(&state, "kis-paper:no-such-fill", 499);
+    let refused = paper_restate::restate_fill(&state.state, &file, false, &At(T0 + 60 * NS))
+        .expect_err("refused");
+    assert!(matches!(refused, RestateError::Refused(_)), "{refused}");
+    assert_eq!(refused.code(), "FILL_RESTATE_REFUSED");
+    assert_eq!(
+        count(&state.runtime(), "SELECT count(*) FROM execution_restatements"),
+        0
+    );
+}
+
+/// The repository's restate file (`scripts/ops/deploy/fill-restatements.v1.json`, the install's
+/// step o) states PAX's sell at 10.0000 with the fee the US paper schedule charges there.
+#[test]
+fn the_repositorys_pax_restatement_states_the_schedules_fee() {
+    let text = std::fs::read_to_string(repo("scripts/ops/deploy/fill-restatements.v1.json"))
+        .expect("the restate file");
+    let file: paper_restate::RestateFile = serde_json::from_str(&text).expect("it reads");
+    assert_eq!(file.schema, paper_restate::RESTATE_SCHEMA);
+    let pax = file
+        .fills
+        .iter()
+        .find(|fill| fill.instrument_id == "PAX")
+        .expect("PAX");
+    assert_eq!(pax.account_id, "US-PAPER-1");
+    assert_eq!(pax.price, "10.0000");
+    let fee = PaperCostSchedule::kis_paper_us_2026("2026-10-21")
+        .expect("schedule")
+        .fill_fee(
+            Side::Sell,
+            Price::new(100_000, 4).expect("price"),
+            Qty::new(288, 0).expect("qty"),
+            4,
+        )
+        .expect("fee");
+    assert_eq!(pax.fee, format!("{}.{:04}", fee.raw() / 10_000, fee.raw() % 10_000));
+}

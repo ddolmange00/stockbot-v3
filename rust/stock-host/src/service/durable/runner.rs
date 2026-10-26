@@ -287,13 +287,24 @@ impl DurableExecution {
     ///   cumulative — reached this file at or after the answer's instant (its
     ///   receipt instant, on the late side: never one the answer could not have
     ///   seen), so the ledger may count shares the answer does not; or
-    /// * one of its orders not settled here — working, or with shares not yet named
-    ///   to a lot — is not confirmed by the broker's own count in a today's-orders
-    ///   read received at or after the answer
+    /// * one of its orders not settled here — working, or with shares not yet on a
+    ///   lot — is not confirmed by the broker's own count in a today's-orders read
+    ///   received at or after the answer
     ///   ([`crate::execution::BrokerBalanceFacts::orders_read`]): the broker may have
     ///   filled shares the answer counts and the ledger does not have yet. A working
     ///   order the read lists at the cumulative this file holds — a resting leg
     ///   nothing filled — holds nothing.
+    ///
+    /// Shares a broker row counted with no fill id naming them
+    /// (`unattributed_filled`) are on their order's lot since 2026-10-21, as its
+    /// unnamed step (`execution::storage` `unnamed_step`; IN-0053): the count is
+    /// provenance, not a holding the ledger lacks, so a sealed order holding only
+    /// such shares is settled — the KIS paper daily-order restatement seals every
+    /// order that way, and before 2026-10-27 each one held its pair unsettled for
+    /// good (no cash or fee restatement ever reached KR-PAPER-1 or US-PAPER-1).
+    /// Only a named fill held for attribution (`pending_attribution`), or unnamed
+    /// shares of an order with no broker id (no step names them, so no lot holds
+    /// them), leave a sealed order unsettled.
     ///
     /// Read-only.
     pub fn instruments_unsettled_since(
@@ -336,8 +347,9 @@ impl DurableExecution {
                  AND state NOT IN ('FILLED','CANCELLED','REJECTED') \
                  UNION SELECT intent_id, instrument_id FROM execution_intents \
                  WHERE account_id=?1 \
-                 AND (CAST(json_extract(record_json,'$.unattributed_filled.raw') AS INTEGER) > 0 \
-                      OR json_array_length(json_extract(record_json,'$.pending_attribution')) > 0)",
+                 AND (json_array_length(json_extract(record_json,'$.pending_attribution')) > 0 \
+                      OR (CAST(json_extract(record_json,'$.unattributed_filled.raw') AS INTEGER) > 0 \
+                          AND json_extract(record_json,'$.order_id') IS NULL))",
             )?;
             let orders = open
                 .query_map([account.account_id()], |r| {
@@ -349,8 +361,10 @@ impl DurableExecution {
                     continue;
                 }
                 let (_, record) = chain::load(conn, &intent)?;
-                let named = record.unattributed_filled().raw() == 0
-                    && record.pending_attribution().is_empty();
+                // On a lot: nothing held for attribution, and unnamed shares only
+                // under a broker id (their unnamed step).
+                let named = record.pending_attribution().is_empty()
+                    && (record.unattributed_filled().raw() == 0 || record.order_id().is_some());
                 let counted = confirmed
                     .get(intent.as_str())
                     .is_some_and(|filled| *filled == record.cumulative_filled().raw());

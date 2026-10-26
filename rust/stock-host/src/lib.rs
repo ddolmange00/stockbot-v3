@@ -17,6 +17,8 @@ pub mod observability;
 pub mod packages;
 // `stockctl paper adopt`: a paper account's broker trades entered while the platform is stopped.
 pub mod paper_adopt;
+// `stockctl paper restate-fill`: a fill the ledger took at a wrong price, set to the broker's.
+pub mod paper_restate;
 pub mod readiness_probe;
 pub mod recovery;
 pub mod report;

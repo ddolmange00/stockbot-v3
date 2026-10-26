@@ -120,8 +120,10 @@ impl DurableExecution {
 
     /// The account's last NAV point before `session_date` (ISO): its marked value
     /// (`valuation_nav`, a decimal at the account's currency, `None` when the close was not
-    /// valued) and its book at cost — the day's opening the daily loss limit measures from
-    /// (owner 2026-10-21). `None` before the first.
+    /// valued), its book at cost — the day's opening the daily loss limit measures from
+    /// (owner 2026-10-21) — and the corrections applied to that close since it was recorded
+    /// (`runtime_nav_restatement`, generation 30: Σ `delta_raw` at the account's scale, 0 for
+    /// none), which both the value and the book counted. `None` before the first.
     ///
     /// # Errors
     ///
@@ -131,13 +133,17 @@ impl DurableExecution {
         &self,
         account_id: &str,
         session_date: &str,
-    ) -> Result<Option<(Option<String>, i64)>> {
+    ) -> Result<Option<(Option<String>, i64, i64)>> {
         self.runtime_seam()?;
         Ok(self.writer.read(|conn| {
             conn.query_row(
-                "SELECT valuation_nav, book_at_cost_raw FROM runtime_nav_point WHERE account_id = ?1 AND session_date < ?2 ORDER BY session_date DESC LIMIT 1",
+                "SELECT p.valuation_nav, p.book_at_cost_raw, \
+                 (SELECT COALESCE(SUM(r.delta_raw), 0) FROM runtime_nav_restatement r \
+                  WHERE r.account_id = p.account_id AND r.session_date = p.session_date) \
+                 FROM runtime_nav_point p WHERE p.account_id = ?1 AND p.session_date < ?2 \
+                 ORDER BY p.session_date DESC LIMIT 1",
                 params![account_id, session_date],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .map(Some)
             .or_else(|error| match error {

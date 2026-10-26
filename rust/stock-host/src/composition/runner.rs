@@ -1578,8 +1578,9 @@ pub struct SessionInputsRecord {
 }
 
 /// One thing step ④¾ could not take from a broker account's answer
-/// ([`TickReport::broker_notes`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// ([`TickReport::broker_notes`]; logged on the `SHADOW_RUNNER_TICK` line,
+/// `shadow_config::runner_log`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BrokerNote {
     /// The account.
     pub account_id: String,
@@ -5165,7 +5166,8 @@ impl Runner {
     /// The account's daily loss hold (owner 2026-10-21, "하루 손실한도는 전체 시드의 10프로"):
     /// once its value ([`loss_base`] of the ledger's view) is `daily_loss_ppm` or more below
     /// its last session close's marked value (`runtime_nav_point`; the book at cost when the
-    /// close was not valued), its automatic new risk stops for the rest of the session — the
+    /// close was not valued; either with the corrections applied to that close since,
+    /// `runtime_nav_restatement`), its automatic new risk stops for the rest of the session — the
     /// reason names the loss it stopped at and the loss now — until a person's resume after the
     /// breach (the desk's 자동매매 ON: `RESUME_NEW_RISK`). Exits never read it. `None` = no
     /// hold: the limit off, a Shadow account, no close yet, or a value that cannot be stated.
@@ -5184,13 +5186,14 @@ impl Runner {
         }
         let id = account.key.account_id();
         let today = local_date(account.key.market(), now.unix_ns);
-        let Some((nav, book)) = host.nav_close_before(id, &today.to_string())? else {
+        let Some((nav, book, restated)) = host.nav_close_before(id, &today.to_string())? else {
             return Ok(None);
         };
         let opening = nav
             .as_deref()
             .and_then(|value| decimal_at_scale(value, ledger.scale))
-            .unwrap_or_else(|| i128::from(book));
+            .unwrap_or_else(|| i128::from(book))
+            .saturating_add(i128::from(restated));
         if opening <= 0 {
             return Ok(None);
         }
