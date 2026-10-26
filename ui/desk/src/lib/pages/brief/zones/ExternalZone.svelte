@@ -10,8 +10,12 @@
    * 2026-10-26 정민님 폰 점검: 구획마다 개수 줄(토큰화 n · 등록 n · 연결 안 됨 n · 행 n)과 접힌 상자를 없애고 행을 바로 보인다.
    * 행이 있는 구획만, 하나도 없으면 구획째 그리지 않는다. 개수 · 원천 상태는 머리 툴팁.
    */
-  import { desk } from '../../../data/client.svelte';
+  import { untrack } from 'svelte';
+  import { desk, lookupSymbol } from '../../../data/client.svelte';
   import type { External, Row } from '../../../data/briefing';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
+  import TextRow from '../TextRow.svelte';
   import { now } from '../../../now.svelte';
   import { say, term } from '../../../glossary';
   import { ZONES, type ZoneId } from '../board';
@@ -90,6 +94,59 @@
     return all.filter((p): p is Part => p.rows !== null && p.rows.length > 0);
   }
   const shown = $derived(topic.env ? parts(topic.env.data.external) : []);
+
+  // ─── 폰(2026-10-26 폰 문법 — 코드 대신 이름, 값 없는 칸은 대시 없이 뺀다) ───
+  /** 행 종목의 시장 — 토큰화 주식은 국장 원주, 합의는 6자리 숫자면 국장 · 아니면 미장(이름 찾기에만 쓴다). */
+  const marketOf = (key: Part['key'], symbol: string) => (key === 'night' || /^\d{6}$/.test(symbol) ? 'KR' : 'US');
+  /** 서버가 이름을 싣지 않은 행의 이름(종목 사전 — 급변 구획과 같은 길). */
+  let looked = $state<Record<string, string>>({});
+  const asked = new Set<string>();
+  $effect(() => {
+    if (!viewport.narrow) return;
+    for (const p of shown) {
+      for (const r of p.rows) {
+        const sym = sv(r, 'symbol');
+        if (sym === null || sv(r, 'display_name') !== null || sv(r, 'name') !== null) continue;
+        const m = marketOf(p.key, sym);
+        const k = `${m}:${sym}`;
+        if (asked.has(k)) continue;
+        asked.add(k);
+        void lookupSymbol(m, sym).then((res) => {
+          const name = res.ref?.name;
+          if (name) looked = { ...untrack(() => looked), [k]: name };
+        });
+      }
+    }
+  });
+  /** 폰 행 — 이름 · 큰 값(원화 환산가 · 순 포지션) · 작은 값(등락 · 최근 순매매) · 시트의 회색 줄(나머지 값). 값 없는 칸은 싣지 않는다. */
+  function phoneRow(key: Part['key'], r: Row): { name: string; value: string | null; tone: 'up' | 'down' | null; note: string | null; detail: string | null } {
+    const sym = sv(r, 'symbol');
+    const name = sv(r, 'display_name') ?? sv(r, 'name') ?? (sym ? (looked[`${marketOf(key, sym)}:${sym}`] ?? sym) : '이름 없음');
+    const toneOf = (v: number | null) => (v === null || v === 0 ? null : v > 0 ? ('up' as const) : ('down' as const));
+    if (key === 'night') {
+      const price = nv(r, 'perp_krw');
+      const chg = nv(r, 'change_pct');
+      const close = nv(r, 'close_krw');
+      const diff = nv(r, 'cross_venue_diff_pct');
+      const src = sv(r, 'source_type');
+      const detail = [
+        close !== null ? `원주 종가 ${Math.round(close).toLocaleString('ko-KR')}원${sv(r, 'close_date') ? ` (${dayOf(sv(r, 'close_date'))})` : ''}` : null,
+        diff !== null ? `거래소 간 차 ${pct(diff)}` : null,
+        src && term('source', src)?.known ? say('source', src) : null,
+      ].filter((x): x is string => x !== null);
+      return { name, value: price === null ? null : `${Math.round(price).toLocaleString('ko-KR')}원`, tone: toneOf(chg), note: chg === null ? null : pct(chg), detail: detail.length ? detail.join(' · ') : null };
+    }
+    const net = nv(r, 'net_notional_usd');
+    const recent = nv(r, 'recent_net_trade_usd');
+    const long = nv(r, 'long_wallets');
+    const short = nv(r, 'short_wallets');
+    const detail = [long !== null ? `롱 지갑 ${long}` : null, short !== null ? `숏 지갑 ${short}` : null, recent !== null ? `최근 순매매 ${usd(recent)}` : null].filter((x): x is string => x !== null);
+    return { name, value: net === null ? null : `순 ${usd(net)}`, tone: toneOf(net), note: null, detail: detail.length ? detail.join(' · ') : null };
+  }
+  /** 코드 모양 글(영문 · 숫자 · 기호만, 빈칸 없음) — 원천 id 묶음. 폰 시트에 글자로 올리지 않는다. */
+  const CODE_LIKE = /^[A-Za-z0-9_+.:/-]+$/;
+  /** 폰 요약 행 — 구획 순서(토큰화 → 합의) 그대로 이어서. */
+  const phoneRows = $derived(shown.flatMap((p) => p.rows.map((row) => ({ key: p.key, title: p.title, row }))));
 </script>
 
 {#snippet observeLead()}<ObserveMark code={topic.env?.data.external.authority ?? null} label={ZONES[ID].title} />{/snippet}
@@ -122,6 +179,27 @@
 {#if shown.length}
   <!-- 관측 표지는 서버가 판단 권한 0 을 밝혔을 때만 — 아니면 머리 정보 칸 자체를 두지 않는다(빈 칸 없음). -->
   <Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} lead={observeOnly(topic.env?.data.external.authority) ? observeLead : undefined}>
+    {#snippet body(brief)}
+    {#if brief}
+      <!-- 폰 요약(2026-10-26 폰 문법) = 앞 세 행: 종목 이름 | 원화 환산가 · 등락(토큰화) 또는 순 포지션(합의). 나머지 값 · 원천 · 면책은 시트. -->
+      {#each phoneRows.slice(0, 3) as x, i (i)}
+        {@const pr = phoneRow(x.key, x.row)}
+        <PhoneRow title={pr.name} line={x.title} value={pr.value} valueTone={pr.tone} note={pr.note} />
+      {/each}
+    {:else if viewport.narrow}
+      <!-- 시트 = 구획마다 원천 · 면책 한 줄 + 행 전부(값 · 원주 종가 · 거래소 간 차 · 지갑 수 · 최근 순매매를 회색 줄로). -->
+      {#each shown as p (p.key)}
+        <section class="pp">
+          <h3 class="t">{p.title}</h3>
+          <!-- 원천 · 면책 문장만 글자로(원천 id 묶음 "binance+…+kis" 같은 코드 모양은 화면 글자가 아니다). -->
+          {#if p.note && !CODE_LIKE.test(p.note)}<p class="pn">{p.note}</p>{/if}
+          {#each p.rows as r, i (i)}
+            {@const pr = phoneRow(p.key, r)}
+            <TextRow title={pr.name} line={pr.detail} value={pr.value} valueTone={pr.tone} aside={pr.note} />
+          {/each}
+        </section>
+      {/each}
+    {:else}
     <ul class="parts">
       {#each shown as p (p.key)}
         <li>
@@ -134,10 +212,29 @@
         </li>
       {/each}
     </ul>
+    {/if}
+    {/snippet}
   </Zone>
 {/if}
 
 <style>
+  /* 폰 시트의 구획(토큰화 주식 · 외부 포지션 합의) — 제목 · 원천 · 면책 한 줄 · 행. */
+  .pp + .pp {
+    margin-top: 20px;
+  }
+
+  .pp .t {
+    margin: 8px 0 2px;
+    font-size: var(--fs-aux);
+  }
+
+  .pn {
+    margin: 0 0 4px;
+    font-size: var(--fs-aux);
+    line-height: 1.45;
+    color: var(--ink3);
+  }
+
   .parts {
     display: grid;
     gap: 12px;
