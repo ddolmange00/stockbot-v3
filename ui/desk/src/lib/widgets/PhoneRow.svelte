@@ -73,6 +73,8 @@
     align-items: center;
     gap: 16px;
     width: 100%;
+    /* 격자 · 묶음 칸 안에서도 긴 줄이 값을 화면 밖으로 밀지 않게(말줄임은 왼쪽 칸이 맡는다). */
+    min-width: 0;
     min-height: 68px;
     padding: 12px 0;
     border: 0;

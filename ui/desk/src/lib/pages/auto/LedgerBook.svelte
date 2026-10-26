@@ -310,10 +310,5 @@
       gap: 4px;
       padding: 0 16px 20px;
     }
-
-    /* 공용 FactList 의 이름 칸이 긴 사유 문장에 눌려 글자 하나씩 세로로 접히지 않게 — 이름 칸은 제 폭, 줄바꿈은 값 칸에서. */
-    .psheet :global(.fact > dt) {
-      flex: none;
-    }
   }
 </style>
