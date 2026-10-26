@@ -197,6 +197,22 @@
     text-align: right;
   }
 
+  /* 폰 — 글자는 13px 아래로 두지 않는다(정민님 10-26 폰 문법). 막대 · 표식은 그대로. */
+  @media (max-width: 760px) {
+    .ch,
+    .compact .k,
+    .dim,
+    .note,
+    .tbl {
+      font-size: var(--fs-13);
+    }
+
+    .ch {
+      flex-wrap: wrap;
+      gap: 2px 12px;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .fill {
       transition: none;

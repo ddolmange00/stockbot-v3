@@ -9,8 +9,10 @@
   import type { PortfolioRiskEnvelope } from '../../data/portfolioRisk';
   import type { FetchError } from '../../data/protocol';
   import type { RuntimeMarket } from '../../data/runtime';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
+  import { phone } from './phone.svelte';
   import Section from './Section.svelte';
 
   let { market, trigger }: { market: RuntimeMarket; trigger: string } = $props();
@@ -50,6 +52,11 @@
   {:else}
     {#if d.sectors.length === 0}
       <p class="blank">{d.account_blank_reason ?? '보유 없음 — 섹터 노출 없음'}</p>
+    {:else if phone.current}
+      <!-- 폰: 섹터 한 행 = 이름 | 평가 비중(큰 숫자) · 보유 종목 수(작은 줄). 막대는 같은 수의 그림이라 폰에서는 뺀다. -->
+      {#each d.sectors as s (s.id)}
+        <PhoneRow title={s.name} value={s.weight_bp === null ? '—' : pctText(s.weight_bp)} note="{s.holdings}종목 보유" />
+      {/each}
     {:else}
       <div class="sx head" aria-hidden="true"><span>섹터</span><span>보유</span><span class="r">평가 비중</span></div>
       {#each d.sectors as s (s.id)}

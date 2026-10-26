@@ -11,6 +11,9 @@
    *   + 세부(원형 · 버킷 · 자본 순위 · 러너 관문 · 목표 · 만료) + 그 종목 후보들의 타임라인(러너 사실 — `ui.runtime_auto.v1` timeline).
    * - 칩 `전체 · 워치 · 후보`(러너 목록 블록 — 기본 후보 + 워치) · `보유 n →` = 포트폴리오(보유 자세히는 포트폴리오에만). 주소 `?s=`.
    * - 거름 넷(셋업 · 타이밍 · 원형 · 버킷)은 서버가 건다. 시장(국장 · 미장)은 페이지 맨 위 한 곳(AutoPage).
+   * - 폰(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다 눈만 아프고 전달도 안되더라"): 한 종목 = 한 행(`PhoneRow` — 이름 |
+   *   진입까지, 회색 한 줄 = 셋업 · 상태), 30행씩 [더 보기]. 행을 누르면 아래 시트 = 칸 전부(`FactList`) + 펼침 내용(다른 셋업 · 가격
+   *   사다리 · 러너 기록 · 후보 기록). 거름 넷 · 셋업 표 요약은 [거르기] 시트, 빠진 종목은 한 행 → 시트. 데스크 폭은 표 그대로.
    */
   import { untrack } from 'svelte';
   import type { DetailRequest } from '../../data/scenarioRequest';
@@ -28,10 +31,14 @@
   import { now } from '../../now.svelte';
   import { router } from '../../router.svelte';
   import { overlays } from '../../shell/overlay.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import FactList from '../../widgets/FactList.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
   import { setupFocus } from '../analysis/setupFocus.svelte';
+  import { phone } from '../auto/phone.svelte';
   import { gateCell } from '../auto/gates';
   import { GatesNow } from '../auto/gatesNow.svelte';
   import ScenarioBoard from '../auto/ScenarioBoard.svelte';
@@ -53,6 +60,8 @@
     flowView,
     groupBySymbol,
     mergeRows,
+    phoneFacts,
+    phoneLine,
     pressChip,
     sortRows,
     type Chip,
@@ -214,12 +223,41 @@
     else next.add(key);
     open = next;
   }
+  // ── 폰: 한 종목 시트(열린 동안 그 종목 줄을 쥔다 — 닫히는 동안에도 내용이 남게 열쇠는 지우지 않는다) · 거르기 시트 · 빠진 종목 시트 · 30행씩 ──
+  const PAGE = 30;
+  let sheetKey = $state<string | null>(null);
+  let sheetOpen = $state(false);
+  let filterOpen = $state(false);
+  let goneOpen = $state(false);
+  let limit = $state(PAGE);
+  // 칩 · 거름 · 시장이 바뀌면 처음 30행부터.
+  $effect(() => {
+    void chips.join(',');
+    void active;
+    void market;
+    limit = PAGE;
+  });
+  const sheetGroup = $derived(sheetKey ? (shown.find((g) => g.key === sheetKey) ?? null) : null);
+  function openSheet(key: string) {
+    sheetKey = key;
+    sheetOpen = true;
+  }
+  /** 시트 안에서 후보 기록 서랍을 열 때 — 시트를 닫고 연다(서랍이 시트 밑에 깔리지 않게). */
+  function sheetRunner(id: string | null) {
+    sheetOpen = false;
+    const target = flowTarget({ candidateId: id });
+    if (target) overlays.open('drawer', target, { returnFocus: null });
+  }
+  const stampOf = (iso: string) => kstStamp(iso, now.minute);
+  const gateOf = (id: string | null) => (id ? gateCell(gates.data, gates.error, id, stampOf) : null);
+
   let board = $state.raw<ScenarioBoardData | null>(null);
   let boardError = $state.raw<FetchError | null>(null);
   let boardKey = '';
   let boardSeq = 0;
   $effect(() => {
-    if (open.size === 0) return;
+    // 가격 사다리 — 데스크는 줄을 펼칠 때, 폰은 종목 시트를 열 때 읽는다.
+    if (open.size === 0 && !sheetOpen) return;
     const key = `${market}|${trigger}`;
     if (key === boardKey) return;
     boardKey = key;
@@ -267,20 +305,24 @@
 </script>
 
 <!-- 제목에 수를 두지 않는다 — 칩(전체 · 워치 · 후보)이 종목 수를 보인다(정민님 10-26: 제목 190 · 칩 후보 150 이 서로 다른 말로 읽힘). -->
+{#snippet pick(f: (typeof FILTERS)[number])}
+  <label class="pick">
+    <span class="k">{f.label}</span>
+    <select value={filters[f.key] ?? ''} onchange={(e) => setFilter(f.key, e.currentTarget.value)} disabled={!data}>
+      <option value="">전체</option>
+      {#each data ? filterOptions(data, f.key) : [] as o (o.value)}
+        <option value={o.value}>{o.label}</option>
+      {/each}
+    </select>
+  </label>
+{/snippet}
+
 <Section dense id="setups" title="오늘 셋업" {meta}>
-  <div class="bar">
-    {#each FILTERS as f (f.key)}
-      <label class="pick">
-        <span class="k">{f.label}</span>
-        <select value={filters[f.key] ?? ''} onchange={(e) => setFilter(f.key, e.currentTarget.value)} disabled={!data}>
-          <option value="">전체</option>
-          {#each data ? filterOptions(data, f.key) : [] as o (o.value)}
-            <option value={o.value}>{o.label}</option>
-          {/each}
-        </select>
-      </label>
-    {/each}
-  </div>
+  {#if !phone.current}
+    <div class="bar">
+      {#each FILTERS as f (f.key)}{@render pick(f)}{/each}
+    </div>
+  {/if}
 
   <div class="chips" role="group" aria-label="목록">
     {#each CHIPS as c (c)}
@@ -290,6 +332,12 @@
     {/each}
     {#if rowsSrc && settled && counts.HELD > 0}
       <a class="chip held" href={router.href(portfolioPath('paper'))} use:tip={'보유 자세히는 포트폴리오에서'}>보유 <span class="tnum">{counts.HELD}</span> →</a>
+    {/if}
+    {#if phone.current}
+      <!-- 폰: 거름 넷 · 셋업 표 요약은 [거르기] 시트(걸린 거름 수는 글자 옆). -->
+      <button type="button" class="chip filt" aria-haspopup="dialog" aria-pressed={active !== null} disabled={!data} onclick={() => (filterOpen = true)}>
+        거르기{#if active} <span class="tnum">{FILTERS.filter((f) => filters[f.key]).length}</span>{/if}
+      </button>
     {/if}
   </div>
 
@@ -302,7 +350,7 @@
   {#if !rowsSrc || !settled}
     {#if !failed}<SkLines lines={4} />{/if}
   {:else}
-    {#if summary}<p class="summary">{summary}</p>{/if}
+    {#if summary && !phone.current}<p class="summary">{summary}</p>{/if}
     {#if runnerLine}<p class="blank" use:tip={runnerLine.tip}>{runnerLine.text}</p>{/if}
     {#if listsError && lists}<p class="blank" use:tip={listsError}>봇 목록 갱신 실패 · 직전 값</p>{/if}
     {#if shown.length === 0}
@@ -312,6 +360,17 @@
         <p class="blank">{chips.map((c) => CHIP_LABEL[c]).join(' · ')} 없음</p>
       {:else}
         <p class="blank">오늘 후보 없음</p>
+      {/if}
+    {:else if phone.current}
+      <!-- 폰: 한 종목 = 한 행(이름 | 진입까지), 누르면 그 종목 시트. 30행씩. -->
+      <ul class="plist" aria-label="오늘 셋업 {shown.length}종목">
+        {#each shown.slice(0, limit) as g (g.key)}
+          {@const pl = phoneLine(g.views[0], g.views.length - 1)}
+          <li><PhoneRow title={pl.title} aside={pl.aside} line={pl.line} lineTone={pl.lineTone} value={pl.value} note={pl.note} label="{pl.title} 셋업 자세히" onopen={() => openSheet(g.key)} /></li>
+        {/each}
+      </ul>
+      {#if shown.length > limit}
+        <button type="button" class="pmore" onclick={() => (limit += PAGE)}>더 보기 <span class="tnum">{limit.toLocaleString('ko-KR')} / {shown.length.toLocaleString('ko-KR')}</span></button>
       {/if}
     {:else}
       <div class="scroll">
@@ -443,7 +502,10 @@
         </table>
       </div>
     {/if}
-    {#if droppedNames.length}
+    {#if droppedNames.length && phone.current}
+      <!-- 폰: 빠진 종목 = 한 행 → 시트(이름 · 빠진 시각 · 어느 목록, 서버 사유는 툴팁). -->
+      <PhoneRow title="오늘 목록에서 빠짐" line="워치 · 후보에서 빠진 종목" value="{droppedNames.length}종목" onopen={() => (goneOpen = true)} />
+    {:else if droppedNames.length}
       <!-- 오늘 워치 · 후보 목록에서 빠진 종목 — 한 종목 한 번, 접어 둔다(빠진 시각 · 서버 사유는 툴팁). -->
       <details class="gone-fold">
         <summary>오늘 목록에서 빠짐 <span class="tnum">{droppedNames.length}</span>종목</summary>
@@ -456,6 +518,89 @@
     {/if}
   {/if}
 </Section>
+
+{#if phone.current}
+  <!-- 폰 종목 시트 — 줄의 칸 전부 + 데스크 줄 펼침과 같은 내용(다른 셋업 · 가격 사다리 · 세부 · 러너 기록 · 후보 기록). -->
+  <Sheet open={sheetOpen && sheetGroup !== null} onclose={() => (sheetOpen = false)} label="{sheetGroup?.views[0].name ?? '종목'} 셋업">
+    {#snippet head()}
+      {#if sheetGroup}
+        {@const v = sheetGroup.views[0]}
+        <div class="sh-head">
+          <span class="sh-t">{v.name}</span>
+          {#if v.code}<span class="sh-a tnum">{v.code}</span>{/if}
+          {#if v.dist.text}<span class="sh-v tnum">{v.dist.text}<span class="sh-n">진입까지</span></span>{/if}
+        </div>
+      {/if}
+    {/snippet}
+    {#if sheetGroup}
+      {@const g = sheetGroup}
+      {@const v = g.views[0]}
+      {@const br = boardRow(v.candidateId)}
+      {@const facts = factsOf(g.views)}
+      <div class="psheet">
+        <FactList facts={phoneFacts(v, gateOf(v.candidateId), stampOf)} label="{v.name} 셋업" />
+        {#if br}
+          <h4 class="ps-h">가격 사다리</h4>
+          <ScenarioBoard row={br} />
+        {:else if v.candidateId && !board && !boardError}
+          <SkLines lines={1} />
+        {:else if v.candidateId && boardError && !board}
+          <p class="blank">가격 사다리를 읽지 못함 — {describeError(boardError)}</p>
+        {/if}
+        {#each g.views.slice(1) as s (s.key)}
+          <h4 class="ps-h">{s.setup.text || '다른 셋업'}{#if s.setup.sub}<span class="ps-sub">{s.setup.sub}</span>{/if}</h4>
+          <FactList facts={phoneFacts(s, gateOf(s.candidateId), stampOf)} label="{v.name} {s.setup.text}" />
+          {#if s.candidateId}<button type="button" class="ps-btn" onclick={() => sheetRunner(s.candidateId)}>이 셋업의 후보 기록 →</button>{/if}
+        {/each}
+        {#if facts.length}
+          <h4 class="ps-h">러너 기록</h4>
+          <ol class="feed" aria-label="{v.name} 러너 사실">
+            {#each facts as f, i (`${f.kind}-${f.at}-${i}`)}
+              <li>
+                <span class="t tnum" use:tip={kstStamp(f.at, now.minute)}>{kstHm(f.at, now.minute)}</span>
+                <span class="what">
+                  {#if f.kind === 'CANDIDATE'}
+                    <Term domain="candidateState" code={f.state} />{#if f.entry_state} · {say('entryState', f.entry_state, f.entry_state)}{/if}{#if f.terminal_reason} · <Term domain="terminal" code={f.terminal_reason} />{/if}
+                  {:else if f.kind === 'NO_TRADE'}
+                    미진입 {#each f.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each}
+                  {:else}
+                    <Term domain="side" code={f.side} /> {decimalText(f.qty)}주 {decimalText(f.price)} · 수수료 {decimalText(f.fee)}
+                  {/if}
+                </span>
+              </li>
+            {/each}
+          </ol>
+        {/if}
+        <div class="ps-acts">
+          {#if v.state.code === 'ACTIVE'}<a class="ps-btn" href={router.href(portfolioPath('paper'))}>보유 — 포트폴리오에서 보기 →</a>{/if}
+          {#if v.href}<a class="ps-btn" href={router.href(v.href)} onclick={(e) => focusRow(e, v.key)}>차트에서 보기 →</a>{/if}
+          {#if v.candidateId}<button type="button" class="ps-btn" onclick={() => sheetRunner(v.candidateId)}>후보 기록 전부 →</button>{/if}
+        </div>
+      </div>
+    {/if}
+  </Sheet>
+
+  <!-- 폰 거르기 시트 — 거름 넷(서버가 건다) + 셋업 표 요약(원형 · 버킷 · 러너 건수). -->
+  <Sheet open={filterOpen} onclose={() => (filterOpen = false)} label="거르기">
+    {#snippet head()}<div class="sh-head"><span class="sh-t">거르기</span></div>{/snippet}
+    <div class="psheet pfilters">
+      {#each FILTERS as f (f.key)}{@render pick(f)}{/each}
+      {#if active}<button type="button" class="ps-btn" onclick={() => (filters = { ...NO_FILTERS })}>거름 모두 풀기</button>{/if}
+      {#if summary}
+        <h4 class="ps-h">셋업 표 요약</h4>
+        {#each summary.split(' / ') as s (s)}<p class="ps-sum">{s}</p>{/each}
+      {/if}
+    </div>
+  </Sheet>
+
+  <!-- 폰 빠진 종목 시트 — 이름 | 빠진 시각 · 어느 목록(서버 사유는 줄 툴팁). -->
+  <Sheet open={goneOpen && droppedNames.length > 0} onclose={() => (goneOpen = false)} label="오늘 목록에서 빠진 종목">
+    {#snippet head()}<div class="sh-head"><span class="sh-t">오늘 목록에서 빠짐</span><span class="sh-a tnum">{droppedNames.length}종목</span></div>{/snippet}
+    <div class="psheet">
+      <FactList facts={droppedNames.map((m) => ({ label: m.name ?? m.symbol ?? m.instrument_id, value: `${kstHm(m.at, now.minute)} ${m.from_list === 'WATCH' ? '워치' : '후보'}에서 빠짐`, hint: `${kstStamp(m.at, now.minute)} — ${m.reason}` }))} label="빠진 종목" />
+    </div>
+  </Sheet>
+{/if}
 
 <style>
   .bar {
@@ -833,166 +978,183 @@
     white-space: nowrap;
   }
 
-  /* 폰 — 칩은 가로로 밀고, 표는 행마다 두 칸 목록(종목 줄 위, 칸 이름은 작은 글자). */
+  /* 폰 — 칩 한 줄(누르기 44px) + [거르기], 표 대신 한 종목 한 행(PhoneRow) · 시트. 표 · 거름 줄은 폰에서 그리지 않는다(마크업 분기). */
   @media (max-width: 760px) {
     .chips {
       flex-wrap: nowrap;
+      align-items: center;
+      gap: 0 18px;
       overflow-x: auto;
       scrollbar-width: none;
+      margin-bottom: 4px;
     }
 
-    .scroll {
-      overflow-x: visible;
-    }
-
-    table,
-    tbody {
-      display: block;
-    }
-
-    thead {
-      display: none;
-    }
-
-    tr {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 4px 12px;
-      padding: 8px 0;
-      border-bottom: 1px solid var(--line);
-    }
-
-    /* 종목 줄 = 요약 세 줄(정민님 10-26 "종목마다 반 화면"): 이름 / 셋업 · 상태 / 진입 · 손절 · 현재가 · 진입까지 — 이름표는 값 앞에
-       작게 한 줄로. 등급 · 무효 · 막힌 이유 · 최근 · 타이밍은 줄을 펼치면(오른쪽 ›) 보인다. */
-    tr.row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: baseline;
-      gap: 2px 12px;
-    }
-
-    tr.row td.who {
-      flex: 0 0 100%;
-    }
-
-    tr.row td.su,
-    tr.row td.st {
-      order: 1;
-      flex: 0 1 auto;
-    }
-
-    /* 셋업 · 상태 줄 뒤에서 줄을 끊는다(가격 넷은 다음 줄). */
-    tr.row::after {
-      content: '';
-      order: 2;
-      flex: 0 0 100%;
-      height: 0;
-    }
-
-    tr.row td.e,
-    tr.row td.e ~ td {
-      order: 3;
-    }
-
-    tr.row .more-setups {
-      display: inline;
-      margin-left: 8px;
-    }
-
-    tr.row td.su::before,
-    tr.row td.st::before {
-      content: none;
-    }
-
-    tr.row td.st::before {
-      content: '·';
-      display: inline;
-      margin-right: 8px;
-      font-size: inherit;
-    }
-
-    tr.row:not(.on) td.ph-more,
-    tr.row:not(.on) td.su .sub {
-      display: none;
-    }
-
-    tr.row td[data-k]::before {
-      display: inline;
-      margin-right: 4px;
-    }
-
-    tr.row td.su .sub {
-      display: block;
-    }
-
-    td {
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-height: 44px;
       padding: 0;
-      border-bottom: 0;
+      font-size: var(--fs-15);
     }
 
-    td.num {
-      text-align: left;
+    .chip.held {
+      margin-left: 0;
     }
 
-    /* 펼치기 단추는 줄 오른쪽 위에(폰에서도 같은 종목의 셋업 목록을 연다). */
-    tr.row {
-      position: relative;
+    .chip.filt {
+      margin-left: auto;
+      color: var(--ink2);
     }
 
-    td.ex {
-      position: absolute;
-      top: 8px;
-      right: 0;
-      width: auto;
+    .chip.filt[aria-pressed='true'] {
+      color: var(--ink);
+      border-bottom-color: transparent;
+      font-weight: 600;
     }
 
-    td.who {
-      padding-right: 28px;
+    .plist {
+      margin: 0;
+      padding: 0;
+      list-style: none;
     }
 
-    .setups thead {
-      display: none;
+    .pmore {
+      width: 100%;
+      min-height: 48px;
+      margin-top: 4px;
+      font-size: var(--fs-15);
+      color: var(--ink2);
+      background: none;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      cursor: pointer;
     }
 
-    .setups tr {
-      grid-template-columns: 1fr 1fr 1fr;
+    .pmore .tnum {
+      margin-left: 6px;
+      color: var(--ink3);
     }
 
-    .setups td:first-child {
-      grid-column: 1 / -1;
+    .sh-head {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      width: 100%;
+      min-width: 0;
     }
 
-    td.who,
-    tr.more td {
-      grid-column: 1 / -1;
+    .sh-t {
+      min-width: 0;
+      font-size: 19px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
-    /* 값이 없는 칸은 이름표째 뺀다(빈 '등급' · '막힌 이유' 칸 — 10-21 공백 칸 규칙). */
-    td.none {
-      display: none;
+    .sh-a {
+      flex: none;
+      font-size: 13px;
+      color: var(--ink3);
     }
 
-    /* 거름 넷은 한 줄 가로 밀기, 요약 숫자 줄은 폰에서 뺀다(거름 선택지가 같은 수를 보인다). */
-    .bar {
-      flex-wrap: nowrap;
-      overflow-x: auto;
-      scrollbar-width: none;
-      gap: 8px 12px;
+    .sh-v {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      margin-left: auto;
+      font-size: 19px;
+      font-weight: 600;
+      white-space: nowrap;
     }
 
-    .pick {
+    .sh-n {
+      font-size: 13px;
+      font-weight: 400;
+      color: var(--ink3);
+    }
+
+    .psheet {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 4px;
+      padding: 0 16px 20px;
+    }
+
+    /* 공용 FactList 의 이름 칸이 긴 사유 문장에 눌려 글자 하나씩 세로로 접히지 않게 — 이름 칸은 제 폭, 줄바꿈은 값 칸에서. */
+    .psheet :global(.fact > dt) {
       flex: none;
     }
 
-    .summary {
-      display: none;
+    .ps-h {
+      margin: 16px 0 4px;
+      font-size: var(--fs-16);
+      font-weight: 600;
+      color: var(--ink);
     }
 
-    td[data-k]::before {
-      content: attr(data-k);
-      display: block;
-      font-size: var(--fs-12);
+    .ps-sub {
+      margin-left: 8px;
+      font-size: 13px;
+      font-weight: 400;
       color: var(--ink3);
+    }
+
+    .ps-acts {
+      display: grid;
+      gap: 0;
+      margin-top: 12px;
+    }
+
+    .ps-btn {
+      display: flex;
+      align-items: center;
+      min-height: 48px;
+      padding: 0;
+      font-size: var(--fs-15);
+      color: var(--ink);
+      text-align: left;
+      text-decoration: none;
+      background: none;
+      border: 0;
+      border-top: 1px solid var(--line);
+      cursor: pointer;
+    }
+
+    .ps-sum {
+      margin: 0;
+      padding: 8px 0;
+      font-size: 14px;
+      color: var(--ink2);
+      border-top: 1px solid var(--line);
+      overflow-wrap: anywhere;
+    }
+
+    .feed {
+      font-size: 14px;
+    }
+
+    .feed li {
+      grid-template-columns: 4em minmax(0, 1fr);
+      padding: 6px 0;
+      border-top: 1px solid var(--line);
+    }
+
+    /* 거르기 시트 — 거름 하나 = 이름 위 · 고르기 아래(16px — iOS 확대 방지, 44px 누르기). */
+    .pfilters .pick {
+      display: grid;
+      gap: 2px;
+      padding: 10px 0;
+      font-size: 14px;
+      border-top: 1px solid var(--line);
+    }
+
+    .pfilters select {
+      width: 100%;
+      max-width: none;
+      min-height: 44px;
+      font-size: 16px;
     }
   }
 </style>

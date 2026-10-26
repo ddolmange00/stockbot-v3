@@ -7,6 +7,9 @@
    * 러너 관측 · 계약 공백 줄은 FIX-1025 E8 로 지웠다. 원천이 준비되지 않으면(NOT_READY) 구획은 null 이고
    * 사유를 보인다(0·빈 목록으로 바꾸지 않음). Z1 = 이 시장 모의 계좌마다 자동매매 스위치(AutoSwitch — 허용·사유는 서버 값, 정민님 2026-10-21; 실거래 계좌의 스위치는 맨 위
    * 실거래 계좌 줄).
+   * 폰(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 요약 줄 · 운용 상태 띠 = 행 몇 개(진입 제어 | 봇 후보 수, 가장 가까운
+   * 진입선 · 손절) — 띠의 여섯 칸 · 단계 수는 [운용] 시트. 오늘 판독 = 오늘 실현 · 총평가금액 · 위험 예산 세 행 → 시트, 진행 단계 = 한 행 →
+   * 시트(단계 수 · 레인 · 끝난 후보). 데스크 폭은 옛 배치 그대로.
    */
   import { orderCapabilityNote } from '../../shell/orderCapability';
   import { focusLine } from '../../data/guard';
@@ -15,13 +18,16 @@
   import { orderAccountsOf } from '../../data/commands';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { describeError, type RuntimeTopicId } from '../../data/protocol';
-  import { errorText, reasonText } from '../../blank';
-  import type { RuntimeMarket, TimelineRow } from '../../data/runtime';
+  import { errorText, headClause, reasonText } from '../../blank';
+  import type { RuntimeAutoData, RuntimeMarket, TimelineRow } from '../../data/runtime';
   import { ago, kstHm, kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import FactList, { type Fact } from '../../widgets/FactList.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Absent from '../../widgets/state/Absent.svelte';
   import Term from '../../widgets/Term.svelte';
@@ -33,6 +39,8 @@
   import SectorSeats from './SectorSeats.svelte';
   import Section from './Section.svelte';
   import { nearestStop, slotOf } from './holdingState';
+  import { phone } from './phone.svelte';
+  import { fact } from './phoneFact';
   import { SellSlotTracker, chartSlots } from '../analysis/sellSlotChart.svelte';
   import { closestEntry, closestStop } from './summary';
   import { MARKET_WORD, absentShort, controlLine, decimalDirection, heldCount, moneyText, sourceLine, stations, type Tone } from './view';
@@ -131,6 +139,57 @@
   const md = (date: string) => date.slice(5).replace('-', '.');
 
   const stageCount = (f: { stages: { stage: string; count: number | null }[] } | null, stage: string) => f?.stages.find((s) => s.stage === stage)?.count ?? null;
+
+  // ── 폰 시트 셋(운용 · 오늘 판독 · 진행 단계) ──
+  let opsOpen = $state(false);
+  let readOpen = $state(false);
+  let funnelOpen = $state(false);
+  /** 시트에서 서랍을 열 때 — 시트를 닫고 연다(서랍이 시트 밑에 깔리지 않게). */
+  function fromSheet(close: () => void, content: Parameters<typeof overlays.open>[1]) {
+    close();
+    overlays.open('drawer', content, { returnFocus: null });
+  }
+  /** 러너 한 줄(폰 운용 행의 회색 줄) — 가동 · 정지와 응답 나이, 모르면 안전 스냅샷 사유. */
+  function runnerLine(runner: NonNullable<typeof safety>['runner'] | null): string {
+    const alive = runner?.alive === true ? '러너 가동' : runner?.alive === false ? '러너 정지' : `러너 — ${headClause(safetyBlank(runner?.blank_reason)).head}`;
+    const age = runner?.heartbeat_age_sec !== null && runner?.heartbeat_age_sec !== undefined ? ` · 응답 ${runner.heartbeat_age_sec}초 전` : '';
+    return `${alive}${age}`;
+  }
+  const pct2 = (bp: number | null) => (bp === null ? null : `${(bp / 100).toFixed(2)}%`);
+
+  /** 폰 [운용] 시트 줄 — 데스크 운용 상태 띠의 여섯 칸 + 요약 줄의 단계 수 · 가장 가까운 손절 · 진입선 + 원천 · 시장 미정 후보(값 · 사유는 서버 그대로). */
+  function opsFacts(d: RuntimeAutoData, runner: NonNullable<typeof safety>['runner'] | null): Fact[] {
+    const control = controlLine(d.control, d.account_blank_reason);
+    const src = sourceLine(d.runtime_source);
+    const life = runner?.source === 'RUST_RUNTIME' && runner.lifecycle_state ? say('lifecycle', runner.lifecycle_state, runner.lifecycle_state) : null;
+    const facts: Fact[] = [
+      fact('진입 제어', control.text, null, control.tip),
+      fact('러너', runner?.alive === true ? `가동${life ? ` · ${life}` : ''}` : runner?.alive === false ? `정지${life ? ` · ${life}` : ''}` : null, safetyBlank(runner?.blank_reason)),
+      fact('운용', `${say('mode', safety?.mode, headClause(safetyBlank(safety?.mode_blank_reason)).head)}${safety && orderCapabilityNote(safety).badge ? ` · ${orderCapabilityNote(safety).badge}` : ''}`),
+      fact('주문 권한', runner?.broker_write_capable === false ? '없음' : runner?.broker_write_capable === true ? '있음' : null, safetyBlank(runner?.blank_reason)),
+      fact(
+        '러너 응답',
+        runner?.heartbeat_age_sec !== null && runner?.heartbeat_age_sec !== undefined ? `${runner.heartbeat_age_sec}초 전` : null,
+        safetyBlank(runner?.blank_reason),
+        runner?.last_check_at ? `점검 ${kstStamp(runner.last_check_at, now.ms)}` : null,
+      ),
+      fact(
+        '마지막 틱',
+        d.runtime_source.as_of ? kstHm(d.runtime_source.as_of, now.ms) : '기록 없음',
+        null,
+        d.runtime_source.as_of ? `${kstStamp(d.runtime_source.as_of, now.ms)} (${ago(d.runtime_source.as_of, now.ms)}) — 장이 열려 있지 않으면 틱이 쉰다` : d.runtime_source.as_of_blank_reason,
+      ),
+    ];
+    for (const [stage, word] of [['CANDIDATES', '봇 후보'], ['TRIGGERED', '진입 신호'], ['ORDERS_WAITING', '주문 대기']] as const) {
+      const n = stageCount(d.funnel, stage);
+      if (n !== null) facts.push({ label: word, value: `${n}건` });
+    }
+    if (stopNear) facts.push({ label: '가장 가까운 손절', value: `${stopNear.name} ${stopNear.text}` });
+    if (entryNear) facts.push({ label: '가장 가까운 진입선', value: `${entryNear.name} ${entryNear.text}` });
+    if (src.tone !== 'ok') facts.push({ label: '봇 기록', value: say('runtimeSource', d.runtime_source.status, d.runtime_source.status), hint: [src.text, src.tip].join(' · ') });
+    if (d.unattributed.count > 0) facts.push({ label: '시장을 정하지 못한 후보', value: `${d.unattributed.count}건`, hint: d.unattributed.instruments.join(', ') });
+    return facts;
+  }
 </script>
 
 <div class="desk" data-market={market}>
@@ -147,6 +206,28 @@
         <div class="sk"><SkLines lines={8} /></div>
       {:else}
 
+      {#if phone.current}
+        {@const nCand = stageCount(d.funnel, 'CANDIDATES')}
+        <!-- 폰 머리 — 진입 제어 | 봇 후보 수(누르면 운용 시트: 띠 여섯 칸 · 단계 수 · 원천), 가장 가까운 진입선 · 손절은 한 행씩. -->
+        <div class="ph-top">
+          <PhoneRow title={control.text} line={runnerLine(runner)} value={nCand !== null ? `${nCand}건` : null} note={nCand !== null ? '봇 후보' : null} label="{MARKET_WORD[market]} 운용 상태 자세히" onopen={() => (opsOpen = true)} />
+          {#if entryNear}<PhoneRow title={entryNear.name} line="가장 가까운 진입선" value={entryNear.value} note={entryNear.label} />{/if}
+          {#if stopNear}<PhoneRow title={stopNear.name} line="가장 가까운 손절" lineTone={stopNear.near ? 'accent' : 'plain'} value={stopNear.value} note={stopNear.label} />{/if}
+        </div>
+        {#if src.tone !== 'ok'}
+          <p class="source tone-{src.tone}" use:tip={[src.text, src.tip].join(' · ')}><span class="dot" aria-hidden="true"></span>{MARKET_WORD[market]} 봇 기록 {say('runtimeSource', d.runtime_source.status, d.runtime_source.status)}</p>
+        {/if}
+        <div class="cmds ph-cmds" aria-label="자동매매 스위치">
+          {#each switchIds as id (id)}<AutoSwitch accountId={id} />{:else}{#if switchBlank}<p class="note" use:tip={switchBlank.tip}>{switchBlank.text}</p>{/if}{/each}
+        </div>
+        <Sheet open={opsOpen} onclose={() => (opsOpen = false)} label="{MARKET_WORD[market]} 운용 상태">
+          {#snippet head()}<div class="sh-head"><span class="sh-t">{MARKET_WORD[market]} 운용 상태</span></div>{/snippet}
+          <div class="psheet">
+            <FactList facts={opsFacts(d, runner)} label="{MARKET_WORD[market]} 운용 상태" />
+            <button type="button" class="ps-btn" onclick={() => fromSheet(() => (opsOpen = false), { type: 'safety' })}>운용 상태 자세히 →</button>
+          </div>
+        </Sheet>
+      {:else}
       <!-- 요약(맨 위) — 그 시장의 결론 한 줄: 진입 제어 · 가장 가까운 손절 · 가장 가까운 진입선(서버 거리) -->
       <p class="summary">
         <span class="tone-{control.tone}" use:tip={control.tip}>{MARKET_WORD[market]} {control.text}</span>
@@ -166,9 +247,11 @@
       {#if d.unattributed.count > 0}
         <p class="note" use:tip={d.unattributed.instruments.join(', ')}>시장을 정하지 못한 후보 {d.unattributed.count}건</p>
       {/if}
+      {/if}
 
       <div class="grid">
-        <!-- Z1 운용 상태 띠 — 누르면 운용 상태 서랍, 명령 단추는 오른쪽 -->
+        {#if !phone.current}
+        <!-- Z1 운용 상태 띠 — 누르면 운용 상태 서랍, 명령 단추는 오른쪽(폰은 맨 위 행 · [운용] 시트) -->
         <section class="z1" aria-label="운용 상태">
           <button type="button" class="band" onclick={(e) => overlays.open('drawer', { type: 'safety' }, { returnFocus: e.currentTarget })}>
             <span class="cell"><span class="lamp tone-{runnerTone(runner?.alive)}" aria-hidden="true"></span><span class="k">러너</span>
@@ -187,10 +270,59 @@
             {#each switchIds as id (id)}<AutoSwitch accountId={id} />{:else}{#if switchBlank}<p class="note" use:tip={switchBlank.tip}>{switchBlank.text}</p>{/if}{/each}
           </div>
         </section>
+        {/if}
 
         <!-- Z2 오늘 판독줄 + 위험 예산 -->
         <section class="z2" aria-label="오늘 판독">
-          {#if d.account}
+          {#if d.account && phone.current}
+            {@const a = d.account}
+            {@const tr = d.today_realized}
+            {@const v = d.valuation}
+            {@const nWait = countOf(d.waiting, d.waiting_focus)}
+            {@const nObs = countOf(d.observing, d.observing_focus)}
+            {@const rb = d.risk_budget}
+            {@const realized = tr ? (tr.amount !== null ? moneyText(tr.amount, tr.currency ?? a.currency) : null) : moneyText(a.realized_pnl, a.currency)}
+            {@const rdir = decimalDirection(tr?.amount ?? null)}
+            <!-- 폰: 오늘 판독 = 세 행(오늘 실현 · 총평가금액 · 위험 예산), 누르면 판독 시트(다섯 칸 전부 + 위험 예산 막대). -->
+            <div class="ph-rows">
+              <PhoneRow
+                title={tr ? '오늘 실현' : '누적 실현'}
+                line={[tr && tr.sells !== null ? `매도 ${tr.sells}건` : null, `보유 ${heldCount(d.positions)}`, nWait !== null ? `대기 ${nWait.toLocaleString('ko-KR')}` : null].filter(Boolean).join(' · ')}
+                value={realized ?? '—'}
+                valueTone={rdir === 'up' || rdir === 'down' ? rdir : null}
+                label="오늘 판독 자세히"
+                onopen={() => (readOpen = true)}
+              />
+              <PhoneRow title="총평가금액" line={c?.orderable_cash ? `주문가능 ${moneyText(c.orderable_cash, bk?.currency ?? a.currency)}` : c?.total_eval ? null : '증권사 잔고 값 없음'} value={c?.total_eval ? moneyText(c.total_eval, bk?.currency ?? a.currency) : '—'} note={c !== null && !c.usable_now ? '지금 값 아님' : null} label="총평가금액 자세히" onopen={() => (readOpen = true)} />
+              {#if rb}
+                <PhoneRow title="위험 예산" line="전부 손절 시 {pct2(rb.at_stop_risk_bp) ?? '—'} · 걸린 주문 포함 {pct2(rb.committed_risk_bp) ?? '—'}" value={pct2(rb.used_bp) ?? '—'} note="사용" label="위험 예산 자세히" onopen={() => (readOpen = true)} />
+              {:else}
+                <PhoneRow title="위험 예산" line="위험 예산 없음" label="위험 예산 자세히" onopen={() => (readOpen = true)} />
+              {/if}
+            </div>
+            <Sheet open={readOpen} onclose={() => (readOpen = false)} label="오늘 판독">
+              {#snippet head()}<div class="sh-head"><span class="sh-t">오늘 판독</span></div>{/snippet}
+              <div class="psheet">
+                <FactList
+                  label="오늘 판독"
+                  facts={[
+                    fact(tr ? '오늘 실현' : '누적 실현', realized, tr?.blank_reason, null, rdir === 'up' || rdir === 'down' ? rdir : null),
+                    ...(tr && tr.sells !== null ? [fact('오늘 매도', `${tr.sells}건`)] : []),
+                    fact('보유', heldCount(d.positions), null, '실보유가 아닌 열린 로트(진입 대기 · 진입 매수 결과 미확인 — 서버 held)는 보유에서 따로 센다'),
+                    ...(v?.book_at_cost ? [fact('보유 원가', moneyText(v.book_at_cost, a.currency))] : []),
+                    fact('대기', nWait === null ? null : nWait.toLocaleString('ko-KR'), focusLine(d.waiting_focus), focusLine(d.waiting_focus)),
+                    ...(nObs ? [fact('관찰', nObs.toLocaleString('ko-KR'), null, focusLine(d.observing_focus))] : []),
+                    fact('체결 매수 · 매도', d.today?.fills ? `${d.today.fills.buy} · ${d.today.fills.sell}` : null, d.today?.fills_blank_reason),
+                    fact('총평가금액', c?.total_eval ? moneyText(c.total_eval, bk?.currency ?? a.currency) : null, c ? (c.total_eval === null ? reasonText(c.total_eval_blank_reason) : c.usable_now ? null : reasonText(c.blank_reason)) : reasonText(brokerBook.why), '증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체'),
+                    ...(c && c.total_eval && !c.usable_now ? [fact('총평가금액 상태', null, reasonText(c.blank_reason))] : []),
+                    ...(c?.orderable_cash ? [fact('주문가능', moneyText(c.orderable_cash, bk?.currency ?? a.currency))] : []),
+                  ]}
+                />
+                <h4 class="ps-h">위험 예산</h4>
+                <RiskBudgetBar budget={d.risk_budget} compact blank={d.runtime_source.blank_reason ?? d.account_blank_reason} />
+              </div>
+            </Sheet>
+          {:else if d.account}
             {@const a = d.account}
             {@const tr = d.today_realized}
             {@const v = d.valuation}
@@ -232,6 +364,55 @@
 
         <!-- Z3 진행 단계 — 러너 깔때기(서버 단계 · 수) → 보유(포트폴리오로). 단계별 자세히(레인 · 종결)는 접힘. D 등급 칸은 지움(정민님 10-26 — 등급은 A · B 만). -->
         <div class="z3">
+          {#if phone.current}
+            {@const f = d.funnel}
+            {@const held = d.positions ? heldCount(d.positions).split(' · ')[0] : null}
+            {@const moving = f ? f.stages.filter((s) => (s.count ?? 0) > 0).map((s) => `${say('runnerFunnel', s.stage, s.stage)} ${s.count}`) : []}
+            <!-- 폰: 진행 단계 = 한 행(0 이 아닌 단계만 한 줄 · 보유 수), 누르면 단계 시트(단계 수 전부 · 레인 · 끝난 후보 · 포트폴리오). -->
+            <PhoneRow
+              title="진행 단계"
+              aside={f?.date ? `${md(f.date)} 기준` : null}
+              line={f ? (moving.length ? moving.join(' · ') : '모든 단계 0') : `깔때기 — ${headClause(reasonText(d.candidates_blank_reason)).head}`}
+              value={held}
+              note={held !== null ? '보유' : null}
+              label="진행 단계 자세히"
+              onopen={() => (funnelOpen = true)}
+            />
+            <Sheet open={funnelOpen} onclose={() => (funnelOpen = false)} label="진행 단계">
+              {#snippet head()}<div class="sh-head"><span class="sh-t">진행 단계</span>{#if f?.date}<span class="sh-a">{md(f.date)} 기준</span>{/if}</div>{/snippet}
+              <div class="psheet">
+                {#if f}
+                  <FactList
+                    label="후보 진행 단계"
+                    facts={f.stages.map((s) =>
+                      fact(
+                        say('runnerFunnel', s.stage, s.stage),
+                        s.count === null ? null : `${s.count} · ${s.basis === 'TODAY' ? '오늘' : '지금'}`,
+                        s.blank_reason,
+                        s.basis === 'TODAY' ? `시장 현지 ${f.date ?? '오늘'} 기준${f.rule ? ` · ${f.rule}` : ''}` : '지금 열린 것',
+                      ),
+                    )}
+                  />
+                {:else}
+                  <Absent what="깔때기" reason={d.candidates_blank_reason} {short} />
+                {/if}
+                <a class="ps-btn" href={router.href(portfolioPath('paper'))} onclick={() => (funnelOpen = false)}>보유 {held ?? '—'} — 포트폴리오에서 보기 →</a>
+                {#if d.lanes}
+                  {@const all = stations(d.lanes)}
+                  <h4 class="ps-h">진행 중 레인 <span class="ps-sub">{d.lanes.open_total.toLocaleString('ko-KR')}건</span></h4>
+                  {#each all.filter((s) => !s.terminal) as s (s.key)}
+                    <PhoneRow title={s.label} value="{s.count}건" label="{s.label} 레인 목록" onopen={() => fromSheet(() => (funnelOpen = false), { type: 'runtimeLane', market, lane: s.key })} />
+                  {/each}
+                  <h4 class="ps-h">끝난 후보 <span class="ps-sub">{d.lanes.closed_total.toLocaleString('ko-KR')}건</span></h4>
+                  {#each all.filter((s) => s.terminal) as s (s.key)}
+                    <PhoneRow title={s.label} value="{s.count}건" label="{s.label} 목록" onopen={() => fromSheet(() => (funnelOpen = false), { type: 'runtimeLane', market, lane: s.key })} />
+                  {/each}
+                {:else}
+                  <Absent what="레인" reason={d.candidates_blank_reason} {short} />
+                {/if}
+              </div>
+            </Sheet>
+          {:else}
           <Section dense id="{market}-z3" title="진행 단계" meta={d.funnel?.date ? { tone: 'muted', text: `${md(d.funnel.date)} 기준`, tip: `${market === 'US' ? '미국 현지 날짜' : '오늘'} ${d.funnel.date}${d.funnel.rule ? ` · ${d.funnel.rule}` : ''}` } : null}>
             {#if d.funnel}
               {@const f = d.funnel}
@@ -287,6 +468,7 @@
             {/if}
             </details>
           </Section>
+          {/if}
         </div>
 
         <!-- 옛 Z4 진입선 근처 · Z5 보유 · Z7 타임라인은 오늘 후보 표(SetupsTab) 하나로 합쳤다(FIX-1021 B4). -->
@@ -810,42 +992,95 @@
     transition: background var(--dur-hover) var(--ease);
   }
 
-  /* ── 폰(≤760, 시안 PhoneAuto): 한 단 · 보유 → 대기 → 타임라인 순, 표 행은 두 줄 카드 ── */
+  /* ── 폰(≤760): 한 항목 한 생각 — 행(PhoneRow) 몇 개 + 시트. 띠 · 판독 칸 · 노선도는 폰에서 그리지 않는다(마크업 분기). ── */
   @media (max-width: 760px) {
-
-    .z1 {
-      gap: 6px 14px;
+    .grid {
+      gap: 16px;
     }
 
-    .band {
-      flex-basis: 100%;
-      gap: 4px 14px;
+    .ph-top,
+    .ph-rows {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      min-width: 0;
     }
 
-    .cmds {
+    .ph-cmds {
       margin-left: 0;
     }
 
-    .readout {
+    .ph-cmds .note,
+    .note {
+      font-size: var(--fs-13);
+    }
+
+    .source {
+      font-size: var(--fs-13);
+    }
+
+    .sh-head {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      width: 100%;
+      min-width: 0;
+    }
+
+    .sh-t {
+      min-width: 0;
+      font-size: 19px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sh-a {
+      flex: none;
+      font-size: 13px;
+      color: var(--ink3);
+    }
+
+    .psheet {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 8px 12px;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 4px;
+      padding: 0 16px 20px;
     }
 
-    .readout dd {
+    /* 공용 FactList 의 이름 칸이 긴 사유 문장에 눌려 글자 하나씩 세로로 접히지 않게 — 이름 칸은 제 폭, 줄바꿈은 값 칸에서. */
+    .psheet :global(.fact > dt) {
+      flex: none;
+    }
+
+    .ps-h {
+      margin: 16px 0 4px;
+      font-size: var(--fs-16);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .ps-sub {
+      margin-left: 6px;
+      font-size: 13px;
+      font-weight: 400;
+      color: var(--ink3);
+    }
+
+    .ps-btn {
+      display: flex;
+      align-items: center;
+      min-height: 48px;
+      padding: 0;
       font-size: var(--fs-15);
+      color: var(--ink);
+      text-align: left;
+      text-decoration: none;
+      background: none;
+      border: 0;
+      border-top: 1px solid var(--line);
+      cursor: pointer;
     }
-
-    .line {
-      grid-auto-flow: row;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      row-gap: 10px;
-    }
-
-    .line li::before {
-      display: none;
-    }
-
   }
 
   @media (prefers-reduced-motion: reduce) {

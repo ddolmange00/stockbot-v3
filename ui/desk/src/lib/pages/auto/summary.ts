@@ -16,11 +16,14 @@ export interface StopDistance {
   near: boolean | null;
 }
 
-export function closestStop(rows: readonly StopDistance[]): { name: string; text: string; near: boolean } | null {
+/** `text` = 한 줄 글(데스크 요약 줄), `label` · `value` = 같은 말을 이름과 숫자로 나눈 것(폰 행의 회색 한 줄 · 큰 숫자). */
+export function closestStop(rows: readonly StopDistance[]): { name: string; text: string; near: boolean; label: string; value: string } | null {
   const known = rows.filter((r): r is StopDistance & { distance_bp: number } => r.distance_bp !== null);
   if (!known.length) return null;
   const r = known.reduce((a, b) => (b.distance_bp < a.distance_bp ? b : a));
-  return { name: r.name, text: r.distance_bp < 0 ? `손절선 아래 ${pctOf(r.distance_bp)}` : `손절까지 −${pctOf(r.distance_bp)}`, near: r.near === true };
+  const label = r.distance_bp < 0 ? '손절선 아래' : '손절까지';
+  const value = r.distance_bp < 0 ? pctOf(r.distance_bp) : `−${pctOf(r.distance_bp)}`;
+  return { name: r.name, text: `${label} ${value}`, near: r.near === true, label, value };
 }
 
 export interface EntryDistance {
@@ -29,9 +32,10 @@ export interface EntryDistance {
   distance_bp: number | null;
 }
 
-export function closestEntry(rows: readonly EntryDistance[]): { name: string; text: string } | null {
+export function closestEntry(rows: readonly EntryDistance[]): { name: string; text: string; label: string; value: string } | null {
   const known = rows.filter((r): r is EntryDistance & { distance_bp: number } => r.distance_bp !== null);
   if (!known.length) return null;
   const r = known.reduce((a, b) => (Math.abs(b.distance_bp) < Math.abs(a.distance_bp) ? b : a));
-  return { name: r.name, text: `진입선까지 ${r.distance_bp > 0 ? '+' : r.distance_bp < 0 ? '−' : ''}${pctOf(r.distance_bp)}` };
+  const value = `${r.distance_bp > 0 ? '+' : r.distance_bp < 0 ? '−' : ''}${pctOf(r.distance_bp)}`;
+  return { name: r.name, text: `진입선까지 ${value}`, label: '진입선까지', value };
 }

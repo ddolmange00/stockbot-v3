@@ -67,6 +67,12 @@
   }
 
   @media (max-width: 760px) {
+    /* 폰 글자 하한 13px(정민님 10-26 폰 문법) — 이 페이지 안에서 12px 토큰을 쓰는 보조 글자도 13px 로(폰 토큰은 mobile.css 가 13 으로 올린
+       --fs-aux 와 같은 값). 페이지 밖(셸 · 다른 페이지)은 건드리지 않는다. */
+    .body {
+      --fs-12: 13px;
+    }
+
     .mk {
       position: static;
       display: flex;

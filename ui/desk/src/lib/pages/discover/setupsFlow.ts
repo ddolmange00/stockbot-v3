@@ -18,10 +18,12 @@
 import type { ListBlock, ListRow, ListsData } from '../../data/lists';
 import type { RunnerCandidateRow } from '../../data/runtime';
 import { pairOfKey, type SetupScreenData, type SetupScreenRow } from '../../data/setups';
+import { headClause } from '../../blank';
 import { bpText } from '../../data/valuation';
 import { kstStamp } from '../../format';
 import { say } from '../../glossary';
 import type { OverlayContent } from '../../shell/overlay.svelte';
+import type { Fact } from '../../widgets/FactList.svelte';
 import { priceText } from '../analysis/view';
 import { markCell, distanceCell } from '../auto/view';
 import { analysisHref, rowView } from './setupScreen';
@@ -410,6 +412,72 @@ export function flowView(r: FlowRow, market: string, unread: { label: string; ti
 /** 행 → 러너 후보 서랍. 러너 후보가 없으면 null. */
 export function flowTarget(v: Pick<FlowRowView, 'candidateId'>): Extract<OverlayContent, { type: 'runtimeCandidate' }> | null {
   return v.candidateId ? { type: 'runtimeCandidate', id: v.candidateId } : null;
+}
+
+// ─────────────────────────────── 폰 — 한 종목 한 행 + 시트 ───────────────────────────────
+
+/**
+ * 폰 목록 한 행(`widgets/PhoneRow`, 정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 큰 이름 | 진입까지(큰 숫자), 회색 한 줄 =
+ * 셋업 이름 · 상태. 줄의 칸 가운데 무엇을 머리로 둘지만 고른다(값 · 판정을 만들지 않음). 나머지 칸은 `phoneFacts`(시트).
+ * - 큰 숫자 = 진입까지 거리(서버 단위 그대로), 없으면 현재가, 둘 다 없으면 없음.
+ * - 이름 옆 작은 글자 = 등급(A · B 처럼 짧은 글자만 — 긴 말은 시트에).
+ * - 한 줄이 강조색(오늘 행동할 일)인 때 = 서버 후보 목록 블록의 줄(묶음 후보) 또는 러너가 무장 · 발화한 후보(서버 진입 상태).
+ */
+export interface PhoneLine {
+  title: string;
+  aside: string | null;
+  line: string | null;
+  lineTone: 'accent' | 'plain';
+  value: string | null;
+  note: string | null;
+}
+
+const ACT_NOW = new Set(['ARMED', 'TRIGGERED', 'ORDER_PENDING']);
+
+export function phoneLine(v: FlowRowView, others: number): PhoneLine {
+  const head = [v.setup.text, v.state.text].filter(Boolean).join(' · ');
+  const line = others > 0 ? `${head || '셋업'} 외 ${others}` : head;
+  const grade = v.grade.text && v.grade.text !== '—' && v.grade.text.length <= 2 ? v.grade.text : null;
+  const value = v.dist.text ? v.dist.text : v.price.text ? v.price.text : null;
+  return {
+    title: v.name,
+    aside: grade,
+    line: line || null,
+    lineTone: v.group === 'CANDIDATE' || (v.state.code !== null && ACT_NOW.has(v.state.code)) ? 'accent' : 'plain',
+    value,
+    note: v.dist.text ? '진입까지' : v.price.text ? '현재가' : null,
+  };
+}
+
+/**
+ * 시트의 이름–값 줄(`widgets/FactList`) — 줄의 칸 전부(상태 · 셋업 · 타이밍 · 등급 · 진입 · 무효 · 손절 · 현재가 · 진입까지 · 막힌 이유 · 최근)와
+ * 펼침 세부(원형 · 버킷 · 자본 순위 · 러너 관문 · 목표 · 만료). 값이 없는 칸은 서버 사유(칸 툴팁)가 있을 때만 그 사유를 값 자리에, 사유도 없으면
+ * 줄을 만들지 않는다(10-21 공백 칸 규칙 — 데스크 표의 빈칸과 같은 뜻). `gate` = 막힌 이유 칸(러너 게이트 미리보기, 러너 후보가 없으면 null),
+ * `stamp` = 시각 글자(KST).
+ */
+export function phoneFacts(v: FlowRowView, gate: { text: string; tip: string | null } | null, stamp: (iso: string) => string): Fact[] {
+  const out: Fact[] = [];
+  const add = (label: string, text: string | null | undefined, tip: string | null | undefined, hint: string | null = null) => {
+    if (text) out.push({ label, value: text, hint: hint ?? tip ?? null });
+    else if (tip) {
+      // 사유 문장은 머리말만 값 자리에(`머리 — 설명`), 문장 전체는 툴팁 — 원천 · 저장소 이름이 섞인 긴 문장을 시트에 펼치지 않는다.
+      const h = headClause(tip);
+      out.push({ label, value: null, why: h.head, hint: h.tip });
+    }
+  };
+  add('상태', v.state.text, v.state.text ? null : v.state.tip, v.state.tip);
+  add('셋업', v.setup.text, null, v.setup.tip);
+  add('타이밍', v.setup.sub, null);
+  add('등급', v.grade.text && v.grade.text !== '—' ? v.grade.text : null, v.grade.tip);
+  add('진입', v.e.text, v.e.tip);
+  add('무효', v.x.text, v.x.tip, v.x.tip ?? '종가 판정');
+  add('손절', v.h.text, v.h.tip);
+  add('현재가', v.price.text, v.price.tip);
+  add('진입까지', v.dist.text, v.dist.tip);
+  if (gate) add('막힌 이유', gate.text && gate.text !== '—' ? gate.text : null, gate.tip);
+  if (v.lastAt) add('최근', stamp(v.lastAt), null, '그 러너 후보의 마지막 걸음 시각');
+  for (const d of v.detail) add(d.label, d.text, null, d.tip);
+  return out;
 }
 
 /** 전체 칩 건수 말 — 종목 수, 서버가 셋업 표 행을 잘랐으면 뒤에 `+`(잘린 행의 종목은 셀 수 없다 — 단위가 행이라 나눠 적지 않는다). */

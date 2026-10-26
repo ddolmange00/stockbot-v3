@@ -19,6 +19,8 @@ import { pctDist,
   flowView,
   groupBySymbol,
   mergeRows,
+  phoneFacts,
+  phoneLine,
   pressChip,
   runnerPair,
   sortRows,
@@ -390,5 +392,42 @@ describe('셋업 표 밖 봇 후보 — 빈 이름표 대신 무엇인지(정민
       const v = flowView(r, 'KR', unread, NOW);
       for (const t of [v.e.text, v.x.text, v.h.text, v.price.text]) expect(t).not.toMatch(/\.\d/);
     }
+  });
+});
+
+describe('폰 — 한 종목 한 행 + 시트(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다")', () => {
+  const stamp = (iso: string) => `T${iso.slice(11, 16)}`;
+
+  it('행 = 이름 | 진입까지(큰 숫자), 한 줄 = 셋업 · 상태, 서버 후보 블록 · 무장은 강조색, 워치 대기는 회색', () => {
+    const rows = mergeRows(kr(), lists([item(ID_005930, '005930', 'WATCH')], [item(ID_003490, '003490', 'CANDIDATE')]), [], true);
+    const v0 = flowView(rows[0], 'KR', unread, NOW);
+    const watch = phoneLine(v0, 0);
+    expect(watch).toMatchObject({ title: v0.name, lineTone: 'plain', note: '진입까지', value: v0.dist.text });
+    expect(watch.line).toContain('대기');
+    const cand = phoneLine(flowView(rows.find((r) => r.state === 'CANDIDATE')!, 'KR', unread, NOW), 2);
+    expect(cand.lineTone).toBe('accent');
+    expect(cand.line).toMatch(/ 외 2$/);
+    // 셋업만 줄(러너 후보 없음 · 목록 밖) = 회색
+    expect(phoneLine(flowView(rows.find((r) => r.state === 'SETUP_ONLY')!, 'KR', unread, NOW), 0).lineTone).toBe('plain');
+  });
+
+  it('거리 · 현재가가 없으면 큰 숫자 없음(만들지 않음), 등급은 짧은 글자만 이름 옆', () => {
+    const [r] = mergeRows({ rows: [] }, lists([], [item('c:9', '999999', 'CANDIDATE', { entry_distance_bp: null, grade: 'A' })]), [], true);
+    expect(phoneLine(flowView(r, 'KR', unread, NOW), 0)).toMatchObject({ value: null, note: null, aside: 'A' });
+  });
+
+  it('시트 줄 = 줄의 칸 전부 + 세부, 값 없는 칸은 서버 사유가 있을 때만(사유를 값 자리에), 막힌 이유는 러너 게이트 칸', () => {
+    const rows = mergeRows(kr(), lists([item(ID_005930, '005930', 'WATCH', { last_step_at: '2026-10-21T00:30:00Z' })], []), [], true);
+    const v = flowView(rows[0], 'KR', unread, NOW);
+    const facts = phoneFacts(v, { text: '섹터 상한', tip: '같은 섹터 보유 2' }, stamp);
+    const labels = facts.map((f) => f.label);
+    for (const l of ['상태', '셋업', '진입', '손절', '진입까지', '막힌 이유', '최근']) expect(labels).toContain(l);
+    expect(facts.find((f) => f.label === '막힌 이유')).toMatchObject({ value: '섹터 상한', hint: '같은 섹터 보유 2' });
+    expect(facts.find((f) => f.label === '최근')?.value).toBe('T00:30');
+    for (const d of v.detail) expect(labels).toContain(d.label);
+    // 값도 사유도 없는 칸은 줄이 없다 — '서버가 값도 사유도 보내지 않음' 줄로 채우지 않음
+    expect(facts.every((f) => f.value !== null || (f.why ?? '') !== '')).toBe(true);
+    // 러너 후보가 없는 줄은 막힌 이유 줄이 없다
+    expect(phoneFacts(v, null, stamp).some((f) => f.label === '막힌 이유')).toBe(false);
   });
 });
