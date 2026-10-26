@@ -651,6 +651,10 @@ fn sectors(core: &Latest) -> Result<HashMap<String, Value>, String> {
 
 // ── the block ───────────────────────────────────────────────────────────────
 
+/// A row's place in the list (module doc, "Order"): the status's rank, the score high to low,
+/// the code.
+type RowOrder = (u8, Reverse<i64>, String);
+
 /// One company item of a row: `{id, f, cause}` with why a blank is blank.
 fn item_json(id: &str, item: &Item) -> Value {
     let name = item.cause.and_then(cause_name);
@@ -777,7 +781,7 @@ pub(super) fn block(
     let mut statuses: BTreeMap<&str, u64> = STATUSES.iter().map(|s| (*s, 0)).collect();
     let mut tag_counts: BTreeMap<&str, u64> = TAGS.iter().map(|(_, _, c)| (*c, 0)).collect();
     let (mut uncoded, mut unsectored, mut unspanned) = (0_usize, 0_usize, 0_usize);
-    let mut rows: Vec<((u8, Reverse<i64>, String), Value)> = Vec::new();
+    let mut rows: Vec<(RowOrder, Value)> = Vec::new();
     for (id, judged) in listed {
         let code = honey.codes.get(id.as_str()).cloned();
         if code.is_none() {
