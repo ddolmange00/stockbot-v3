@@ -14,6 +14,7 @@
   import { now } from '../../../now.svelte';
   import type { BriefMarket } from '../../../router.svelte';
   import { router } from '../../../router.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import Segmented from '../../../widgets/Segmented.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import { V2_ZONES } from '../board';
@@ -90,18 +91,17 @@
         {#if movers(d).length === 0}
           <p class="tv-mut">{d.blank_reason ?? '분야 급변 종목 없음'}</p>
         {:else}
-          <table class="tv-tb">
-            <tbody>
-              {#each movers(d).slice(0, 4) as m (m.code)}
-                {@const pc = price(d, sm.get(m.code))}
-                <tr>
-                  <td><button type="button" class="link" onclick={() => go(m.code)}>{m.name}</button></td>
-                  <td class="r" class:tv-mut={pc.reason !== null}>{pc.text}</td>
-                  <td class="r" class:up={m.change_pct > 0} class:down={m.change_pct < 0}>{pct(m.change_pct)}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
+          <!-- 폰 요약(2026-10-26 폰 문법) = 급변 4종목: 이름 | 오늘 등락(큰 숫자) · 현재가. 상위 순위(거래대금 · 등락률)는 시트. 행 → 종목분석. -->
+          {#each movers(d).slice(0, 4) as m (m.code)}
+            {@const pc = price(d, sm.get(m.code))}
+            <PhoneRow
+              title={m.name}
+              value={pct(m.change_pct)}
+              valueTone={m.change_pct > 0 ? 'up' : m.change_pct < 0 ? 'down' : null}
+              note={pc.reason === null ? pc.text : null}
+              onopen={() => go(m.code)}
+            />
+          {/each}
         {/if}
       {:else}
       <div class="two">
