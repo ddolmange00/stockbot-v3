@@ -3,6 +3,7 @@
    * 공시 목록 — 같은 날 같은 제목은 한 줄로 묶고(×N), 요지(해석 생산자의 원문 AI 요약)가 있으면 행마다 한 줄. 요지가 없는 행은
    * 아무것도 덧붙이지 않고, 목록 머리에 한 번만 "요지 — n건 아직 없음"(2026-10-14 개편, 명세 문제 8 — 같은 빈 사유를 100번 쓰지 않는다;
    * 생산 상태·원인은 생산자가 절 단위로 주면 그 문장으로 — 백엔드 공백 G11). 원문 추출 문장·서식·위험도는 행을 펼치면(각 건을 누르면 P-06 원문).
+   * 폰(≤ 760px, 2026-10-26 — 날짜 칸 84px 이 제목 폭을 먹던 것): 한 행 = 제목(15px) | 위험도, 그 아래 회색 날짜 · 요지. 펼친 건은 들여쓰기 없음.
    */
   import type { EventRow } from '../../data/briefing';
   import { say } from '../../glossary';
@@ -146,6 +147,48 @@
   }
 
   @media (max-width: 640px) {
+    .items {
+      padding-left: 0;
+    }
+  }
+
+  @media (max-width: 760px) {
+    summary {
+      grid-template-columns: minmax(0, 1fr) auto;
+      padding: 10px 0;
+      min-height: 44px;
+    }
+
+    .t {
+      grid-column: 1;
+      grid-row: 1;
+      font-size: 15px;
+    }
+
+    .risk {
+      grid-column: 2;
+      grid-row: 1;
+      font-size: 13px;
+    }
+
+    .d {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      font-size: 13px;
+      line-height: 18px;
+    }
+
+    .g {
+      grid-column: 1 / -1;
+      font-size: 14px;
+    }
+
+    .rule,
+    .n,
+    .nog {
+      font-size: 13px;
+    }
+
     .items {
       padding-left: 0;
     }

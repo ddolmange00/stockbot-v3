@@ -165,4 +165,53 @@
     outline: 2px solid var(--pt);
     outline-offset: 1px;
   }
+
+  /* 폰(≤ 760px, 2026-10-26): 입력 44px · 16px(확대 안 되게), ▲▼ 는 나란히 두 칸(한 칸 36 × 44), × 는 36 × 44. 동작은 그대로. */
+  @media (max-width: 760px) {
+    .row {
+      grid-template-columns: 3.4em minmax(0, 1fr) 72px 76px 36px;
+      gap: 6px;
+    }
+
+    .lab {
+      font-size: 14px;
+    }
+
+    .note {
+      padding-left: calc(3.4em + 6px);
+      font-size: 13px;
+    }
+
+    input {
+      height: 44px;
+      font-size: 16px;
+    }
+
+    .spin {
+      grid-template-rows: none;
+      grid-template-columns: 1fr 1fr;
+      height: 44px;
+    }
+
+    .spin button {
+      font-size: 13px;
+    }
+
+    .spin button + button {
+      border-top: 0;
+      border-left: 1px solid var(--line);
+    }
+
+    .qty span {
+      top: 50%;
+      transform: translateY(-50%);
+      font-size: 13px;
+    }
+
+    .del {
+      width: 36px;
+      height: 44px;
+      font-size: 18px;
+    }
+  }
 </style>

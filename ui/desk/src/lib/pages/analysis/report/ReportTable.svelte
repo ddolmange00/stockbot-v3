@@ -10,6 +10,8 @@
    * - 근거 칸은 올리면 라벨·등급·출처 요약, 누르면 표 아래 한 줄에 근거 칩을 펼친다. 빈칸은 원인(사전 말 · 툴팁에 생산자 설명) — 한 행에서
    *   같은 원인이 이어지면 한 칸으로 합친다. 빌더가 만들지 못한 표(`blank`)는 격자 없이 원인 한 줄.
    * - 등급: 표의 근거가 전부 D 면 표 머리에 "우리 가정" 한 번, 섞여 있으면 D 칸마다 "가정". C 칸은 늘 "이해관계 출처" 표지.
+   * - 폰(≤ 760px, 2026-10-26): 항목 표(LIST — 공시 · 관계 · 위험 요인 원문)는 한 행 = 한 묶음(행 이름 한 줄 + "칸 이름 값" 줄, 가로 스크롤 없음),
+   *   기간 · 시나리오 · 격자 · 통계 표는 행 이름 칸을 왼쪽에 고정하고 값 칸만 가로로 민다(어느 행인지 놓치지 않게). 값 · 칸은 데스크와 같다.
    */
   import type { ReportCell, ReportEvidence, ReportTableData } from '../../../data/companyReport';
   import { cellKindOf, numericKind, periodColumn, renderOf, unitFits, type Render } from '../../../data/companyReportLayout';
@@ -194,7 +196,7 @@
     <p class="gap"><span aria-hidden="true">○</span> 해당 항목 없음 <span class="sub">— 입력은 있으나 이 표에 들어갈 항목이 없음</span></p>
   {:else if split.rows.length > 0}
     <div class="scroll">
-      <table class="grid" class:stats={kind.render === 'STATS'} class:matrix={kind.render === 'MATRIX'}>
+      <table class="grid" class:stats={kind.render === 'STATS'} class:matrix={kind.render === 'MATRIX'} class:list={kind.render === 'LIST'}>
         {#if spec.header}
           <thead>
             <tr>
@@ -251,21 +253,23 @@
 {#snippet cellView(seg: Segment, rowId: string, scale: MoneyScale | null)}
   {@const c = seg.cell}
   {@const k = cellKindOf(table.id, rowId, seg.colId)}
+  {@const col = table.columns.find((x) => x.id === seg.colId)}
+  {@const dl = spec.header && col ? spec.colLabel(col) : null}
   {#if c.blank}
     {@const why = causeView(c.blank)}
-    <td class="cell blank {spec.cellClass(rowId, seg.colId)}" class:num={k !== null ? numericKind(k, null) : kind.render !== 'LIST'}>
+    <td class="cell blank {spec.cellClass(rowId, seg.colId)}" class:num={k !== null ? numericKind(k, null) : kind.render !== 'LIST'} data-l={dl}>
       <span use:tip={why.tip && why.tip !== why.text ? `${why.text} — ${why.tip}` : why.text}>—</span>
     </td>
   {:else if c.evidence_id !== null}
     {@const id = c.evidence_id}
     {@const e = evidence.get(id) ?? null}
     {#if e === null}
-      <td class="cell {spec.cellClass(rowId, seg.colId)}"><span class="unknown" use:tip={`근거 목록에 없는 id — ${id}`}>{id}</span></td>
+      <td class="cell {spec.cellClass(rowId, seg.colId)}" data-l={dl}><span class="unknown" use:tip={`근거 목록에 없는 id — ${id}`}>{id}</span></td>
     {:else}
       {@const numeric = numericKind(k, e.unit)}
       {@const drawn = numeric ? cellNumber(e, k, currency, scale) : null}
       {@const misfit = k !== null && !unitFits(k, e.unit, market)}
-      <td class="cell {spec.cellClass(rowId, seg.colId)}" class:num={numeric} class:day={DAY.test(e.display)}>
+      <td class="cell {spec.cellClass(rowId, seg.colId)}" class:num={numeric} class:day={DAY.test(e.display)} data-l={dl}>
         <button
           type="button"
           class="cv"
@@ -481,5 +485,103 @@
 
   .pick {
     min-width: 0;
+  }
+
+  @media (max-width: 760px) {
+    .title {
+      font-size: 15px;
+    }
+
+    .mark,
+    .sub,
+    .note,
+    .gap,
+    .blank,
+    .cell.src {
+      font-size: 13px;
+    }
+
+    .unknown {
+      font-size: max(13px, 0.92em);
+    }
+
+    .rowh .unit {
+      font-size: 13px;
+    }
+
+    .grid {
+      font-size: 14px;
+    }
+
+    .grid th,
+    .grid td {
+      padding: 8px 12px 8px 0;
+    }
+
+    .grid thead th {
+      font-size: 13px;
+    }
+
+    /* 기간 · 시나리오 · 격자 · 통계: 행 이름 칸 고정. */
+    .grid:not(.list) .rowh,
+    .grid:not(.list) .corner {
+      position: sticky;
+      left: 0;
+      z-index: 1;
+      min-width: 6.5em;
+      max-width: 9em;
+      background: var(--bg);
+    }
+
+    /* 항목 표: 한 행 = 한 묶음. */
+    .list,
+    .list tbody,
+    .list tr {
+      display: block;
+    }
+
+    .list thead {
+      display: none;
+    }
+
+    .list tr {
+      padding: 10px 0;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .list td,
+    .list .rowh {
+      display: block;
+      min-width: 0;
+      max-width: none;
+      padding: 2px 0;
+      border: 0;
+      text-align: left;
+      white-space: normal;
+    }
+
+    .list .rowh {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .list td[data-l]::before {
+      content: attr(data-l);
+      margin-right: 6px;
+      font-size: 13px;
+      font-weight: 400;
+      color: var(--ink3);
+    }
+
+    .list .cell.quote,
+    .list .cell.label {
+      min-width: 0;
+      max-width: none;
+    }
+
+    .list .cell.quote .cv {
+      max-width: none;
+    }
   }
 </style>

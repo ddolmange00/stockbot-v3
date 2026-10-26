@@ -237,4 +237,10 @@
   .primary {
     font-weight: 600;
   }
+  /* 폰(≤ 760px): 사전에 없는 코드 글자도 13px 아래로 줄이지 않는다. */
+  @media (max-width: 760px) {
+    .unknown {
+      font-size: max(13px, 0.92em);
+    }
+  }
 </style>

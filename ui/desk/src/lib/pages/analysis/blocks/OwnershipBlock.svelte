@@ -3,8 +3,13 @@
    * 주주환원 · 지배구조(2026-10-14 개편 — 옛 수급·가격 탭의 지분·자본거래 앞부분) — 주요 주주 신고 · 임원·주요주주 거래 · 자사주 · 자사주 매입
    * 실적(미장 SEC 집계). 행마다 읽는 한 줄 — 원천 접수 번호·보고서 규칙 칸은 출처 표지. 값은 서버 `flow.governance` 그대로.
    * 관계·섹터 탭에 있던 주요 주주 원문 표는 같은 공시라 지웠다(정본 한 곳 — 원문 열은 근거 절의 원천 값).
+   * 폰(≤ 760px, 2026-10-26 — 한 줄에 대여섯 값이 두 줄로 접히던 것): 신고 · 거래 한 건 = 한 행(`PhoneRow` — 이름 | 큰 숫자 하나,
+   * 회색 줄 = 날짜 · 사유, 작은 줄 = 보조 숫자). 같은 값을 다 싣는다(빠진 칸 없음).
    */
   import type { FlowBody } from '../../../data/instrument';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
+  import { tip } from '../../../shell/tooltip.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
   import SourceNote from '../SourceNote.svelte';
   import { field, kstShort, numberText } from '../view';
 
@@ -19,11 +24,62 @@
   const insiders = $derived(rows('insider_trades'));
   const treasury = $derived(rows('treasury_events'));
   const repurchases = $derived(rows('repurchase_periods'));
+
+  const phone = $derived(viewport.narrow);
+  const str = (v: unknown): string | null => (v === null || v === undefined || v === '' ? null : String(v));
+  const join = (...xs: (string | null)[]) => xs.filter((x): x is string => !!x).join(' · ') || null;
+  const shares = (v: unknown) => (typeof v === 'number' ? `${numberText(v)}주` : null);
+  const tone = (v: unknown): 'up' | 'down' | null => (Number(v) > 0 ? 'up' : Number(v) < 0 ? 'down' : null);
+  /** 공시 사유 원문의 줄바꿈 · 머리 줄표("- 보유주식수 변동 - 계약의 변경")를 한 줄 " · " 로(글은 그대로). */
+  const reasonLine = (v: unknown): string | null =>
+    str(v)
+      ?.split(/\r?\n|\s-\s/)
+      .map((x) => x.replace(/^\s*-\s*/, '').trim())
+      .filter(Boolean)
+      .join(' · ') || null;
 </script>
+
+{#snippet phoneList(kind: 'holders' | 'insiders' | 'treasury' | 'repurchases', list: Record<string, unknown>[])}
+  <div class="plist">
+    {#each list.slice(0, 8) as h, i (i)}
+      {#if kind === 'holders'}
+        {@const line = join(str(field(h, 'filed_date')), reasonLine(field(h, 'reason')))}
+        <!-- 사유가 한 줄을 넘으면 말줄임 — 전문은 그 행 툴팁(누르면 열림). -->
+        <div use:tip={line}>
+          <PhoneRow
+            title={str(field(h, 'reporter')) ?? '—'}
+            {line}
+            value={typeof field(h, 'holding_pct') === 'number' ? `${field(h, 'holding_pct')}%` : '—'}
+            note={join(typeof field(h, 'holding_pct_change') === 'number' ? `${signed(field(h, 'holding_pct_change'))}%p` : null, shares(field(h, 'shares')))}
+          />
+        </div>
+      {:else if kind === 'insiders'}
+        <!-- 직함은 이름 옆이 아니라 회색 줄 끝에(긴 직함이 이름을 말줄임으로 밀던 것) — 전문은 행 툴팁. -->
+        {@const line = join(str(field(h, 'filed_date')), typeof field(h, 'shares_after') === 'number' ? `보유 ${numberText(field(h, 'shares_after'))}주` : null, str(field(h, 'officer_role'))?.replace(/\n/g, ' ') ?? null)}
+        <div use:tip={line}>
+          <PhoneRow title={str(field(h, 'reporter')) ?? '—'} {line} value={`${signed(field(h, 'shares_change'))}주`} valueTone={tone(field(h, 'shares_change'))} />
+        </div>
+      {:else if kind === 'treasury'}
+        {@const line = join(str(field(h, 'filed_date')), reasonLine(field(h, 'purpose')))}
+        <div use:tip={line}>
+          <PhoneRow title={KIND[String(field(h, 'kind'))] ?? str(field(h, 'kind')) ?? '—'} {line} value={shares(field(h, 'common_shares')) ?? '—'} />
+        </div>
+      {:else}
+        <PhoneRow
+          title={`${str(field(h, 'period_start')) ?? '—'} ~ ${str(field(h, 'period_end')) ?? '—'}`}
+          line={`제출 ${str(field(h, 'filed_date')) ?? '—'}`}
+          value={usd(field(h, 'amount')) ?? shares(field(h, 'shares')) ?? '—'}
+          note={usd(field(h, 'amount')) ? shares(field(h, 'shares')) : null}
+        />
+      {/if}
+    {/each}
+  </div>
+{/snippet}
 
 {#if gov && (holders.length || insiders.length || treasury.length || repurchases.length)}
   {#if holders.length}
     <h3>주요 주주 신고</h3>
+    {#if phone}{@render phoneList('holders', holders)}{:else}
     <ul class="ln">
       {#each holders.slice(0, 8) as h, i (i)}
         <li>
@@ -36,10 +92,12 @@
         </li>
       {/each}
     </ul>
+    {/if}
     {#if holders.length > 8}<p class="dim">외 {holders.length - 8}건</p>{/if}
   {/if}
   {#if insiders.length}
     <h3>임원·주요주주 거래</h3>
+    {#if phone}{@render phoneList('insiders', insiders)}{:else}
     <ul class="ln">
       {#each insiders.slice(0, 8) as t, i (i)}
         <li>
@@ -50,10 +108,12 @@
         </li>
       {/each}
     </ul>
+    {/if}
     {#if insiders.length > 8}<p class="dim">외 {insiders.length - 8}건</p>{/if}
   {/if}
   {#if treasury.length}
     <h3>자사주</h3>
+    {#if phone}{@render phoneList('treasury', treasury)}{:else}
     <ul class="ln">
       {#each treasury.slice(0, 8) as t, i (i)}
         <li>
@@ -64,10 +124,12 @@
         </li>
       {/each}
     </ul>
+    {/if}
     {#if treasury.length > 8}<p class="dim">외 {treasury.length - 8}건</p>{/if}
   {/if}
   {#if repurchases.length}
     <h3>자사주 매입 실적</h3>
+    {#if phone}{@render phoneList('repurchases', repurchases)}{:else}
     <ul class="ln">
       {#each repurchases.slice(0, 8) as t, i (i)}
         <li>
@@ -78,6 +140,7 @@
         </li>
       {/each}
     </ul>
+    {/if}
     {#if repurchases.length > 8}<p class="dim">외 {repurchases.length - 8}건</p>{/if}
   {/if}
   <p class="dim">
@@ -136,5 +199,24 @@
 
   .down {
     color: var(--down);
+  }
+
+  .plist {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-top: 1px solid var(--line);
+  }
+
+  @media (max-width: 760px) {
+    h3 {
+      margin-top: 18px;
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .dim {
+      font-size: 13px;
+    }
   }
 </style>

@@ -168,4 +168,26 @@
   .foot a {
     color: var(--ink2);
   }
+
+  /* 폰: 글자 13px 이상(주체 · 마지막 값 14px). */
+  @media (max-width: 760px) {
+    .head,
+    .st,
+    .foot {
+      font-size: 13px;
+    }
+
+    .who,
+    .last {
+      font-size: 14px;
+    }
+
+    .ln {
+      grid-template-columns: 48px minmax(0, 1fr) 76px;
+    }
+
+    .st {
+      margin-left: 56px;
+    }
+  }
 </style>

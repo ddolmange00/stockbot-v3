@@ -5,6 +5,8 @@
    * 값은 서버 본문 그대로(재무 = `financials`, 수급 · 주주 = `flow`, 일정 = `consensus`) — 화면은 판정 · 비율을 만들지 않는다.
    * 2026-10-25(정민님 "똑같은 정보가 계속 나와"): 분석 리포트 탭에만 선다 — 다른 하위 탭 위에 서서 그 탭의 블록을 되풀이하지 않는다.
    * 분석 리포트 탭의 지표 판정 표가 PER · PBR · 피오트로스키를 그리면 밸류 · 재무 체력 칸은 뺀다(표가 없으면 그대로 — 값이 사라지지 않게).
+   * 폰(≤ 760px, 정민님 10-26): 실적 추세 막대 · 밸류 · 다음 일정은 그대로(짧다), 재무 체력 · 수급 요약 · 주주·배당은 한 행씩(`PhoneRow` —
+   * 이름 | 머리 값, 회색 줄 = 요약) → 누르면 아래 시트에 데스크 칸과 같은 블록과 그 하위 탭으로 가는 줄.
    */
   import type { Snippet } from 'svelte';
   import type { ConsensusBody, FinancialsBody, FlowBody } from '../../data/instrument';
@@ -17,6 +19,9 @@
   import PiotroskiBlock from './blocks/PiotroskiBlock.svelte';
   import ValuationBlock from './blocks/ValuationBlock.svelte';
   import FlowDays from './FlowDays.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
 
   let {
     market,
@@ -57,7 +62,54 @@
     const cols = quarterCols(rows, group, QUARTERS);
     return { rows, group, cols };
   });
+
+  const phone = $derived(viewport.narrow);
+  type Card = 'fin' | 'flow' | 'own';
+  let card = $state<Card | null>(null);
+  let cardOpen = $state(false);
+  function openCard(c: Card) {
+    card = c;
+    cardOpen = true;
+  }
+  const sn = new Intl.NumberFormat('ko-KR', { signDisplay: 'exceptZero', maximumFractionDigits: 0 });
+  /** 수급 요약 행 — 마지막 거래일 외국인(큰 값) · 기관 · 개인(서버 값, 단위만 억). */
+  const flowRow = $derived.by(() => {
+    const daily = flow?.investor_daily ?? null;
+    const rows = (daily?.rows ?? []).filter((r) => r.date).sort((a, b) => (a.date! < b.date! ? -1 : 1));
+    const last = rows.at(-1);
+    if (!last) return { value: null, tone: null, line: flow?.investor_blank_reason ?? '종목 투자자 수급 없음', note: null };
+    const unit = daily?.value_unit === 'KRW' ? 1e8 : 1;
+    const u = daily?.value_unit === 'KRW' ? '억' : daily?.value_unit ? ` ${daily.value_unit}` : '';
+    const sv = (v: number | null) => (v === null ? '—' : `${sn.format(Math.round(v / unit))}${u}`);
+    const f = last.foreign_net_value;
+    return {
+      value: sv(f),
+      tone: f === null || f === 0 ? null : f > 0 ? ('up' as const) : ('down' as const),
+      line: `기관 ${sv(last.institution_net_value)} · 개인 ${sv(last.individual_net_value)} · ${last.date!.slice(5).replace('-', '.')}`,
+      note: '외국인',
+    };
+  });
+  /** 주주·배당 행 — 공시 건수(서버 행 수)와 맨 위 주요 주주. */
+  const ownRow = $derived.by(() => {
+    const gov = flow?.governance.value && typeof flow.governance.value === 'object' ? (flow.governance.value as Record<string, unknown>) : null;
+    const n = (k: string) => (Array.isArray(gov?.[k]) ? (gov[k] as unknown[]).length : 0);
+    const top = Array.isArray(gov?.major_holders) ? ((gov.major_holders as Record<string, unknown>[])[0] ?? null) : null;
+    const parts = [n('major_holders') && `주요 주주 신고 ${n('major_holders')}건`, n('insider_trades') && `임원 거래 ${n('insider_trades')}건`, n('treasury_events') && `자사주 ${n('treasury_events')}건`].filter(Boolean);
+    return {
+      line: parts.length ? parts.join(' · ') : (flow?.governance.blank_reason ?? '지분·자본거래 공시 없음'),
+      value: top && typeof top.holding_pct === 'number' ? `${top.holding_pct}%` : null,
+      note: top && typeof top.reporter === 'string' ? top.reporter : null,
+    };
+  });
+  const pio = $derived.by(() => {
+    const v = fin?.piotroski.value;
+    if (!v || typeof v !== 'object') return null;
+    const o = v as Record<string, unknown>;
+    return typeof o.f_score === 'number' ? { score: o.f_score, coverage: typeof o.coverage === 'number' ? o.coverage : null } : null;
+  });
 </script>
+
+{#snippet cardHead()}<h3 class="sh">{card === 'fin' ? '재무 체력 · 피오트로스키 9항목' : card === 'flow' ? '수급 요약' : '주주·배당'}</h3>{/snippet}
 
 <div class="ov" aria-label="한눈 요약">
   {#if shows('val')}
@@ -78,13 +130,21 @@
     {/if}
   </section>
   {/if}
-  {#if shows('fin')}
+  {#if shows('fin') && phone}
+    <PhoneRow title="재무 체력" line={pio?.coverage !== null && pio?.coverage !== undefined ? `피오트로스키 · 관측 ${pio.coverage}/9` : '피오트로스키 9항목'} value={pio ? `${pio.score}/9` : null} label="재무 체력 자세히" onopen={() => openCard('fin')} />
+  {:else if shows('fin')}
   <section class="z" aria-labelledby="ig-fin">
     <div class="zh"><h3 id="ig-fin">재무 체력</h3><span class="m">피오트로스키 9항목</span></div>
     {#if fin}<PiotroskiBlock body={fin} rows={trend?.rows ?? []} />{:else}{@render pending('재무')}{/if}
   </section>
   {/if}
-  {#if shows('flow')}
+  {#if shows('flow') && phone}
+    {#if market === 'US'}
+      <PhoneRow title="수급 요약" line="미장 투자자별 일별 수급 — 원천 없음(FINRA 약관으로 정지)" />
+    {:else}
+      <PhoneRow title="수급 요약" line={flow ? flowRow.line : '받는 중'} value={flow ? flowRow.value : null} valueTone={flowRow.tone} note={flow ? flowRow.note : null} label="수급 요약 자세히" onopen={() => openCard('flow')} />
+    {/if}
+  {:else if shows('flow')}
   <section class="z" aria-labelledby="ig-flow">
     <div class="zh"><h3 id="ig-flow">수급 요약</h3><a class="lk" href={hrefs.book}>장중 수급 →</a></div>
     {#if market === 'US'}
@@ -96,7 +156,9 @@
     {/if}
   </section>
   {/if}
-  {#if shows('own')}
+  {#if shows('own') && phone}
+    <PhoneRow title="주주·배당" line={flow ? ownRow.line : '받는 중'} value={flow ? ownRow.value : null} note={flow ? ownRow.note : null} label="주주·배당 자세히" onopen={() => openCard('own')} />
+  {:else if shows('own')}
   <section class="z" aria-labelledby="ig-own">
     <div class="zh"><h3 id="ig-own">주주·배당</h3><a class="lk" href={hrefs.ownership}>수급·주주 →</a></div>
     {#if flow}<OwnershipBlock body={flow} />{:else}{@render pending('주주')}{/if}
@@ -109,6 +171,23 @@
   </section>
   {/if}
 </div>
+
+{#if phone && card}
+  <Sheet open={cardOpen} onclose={() => (cardOpen = false)} label={card === 'fin' ? '재무 체력' : card === 'flow' ? '수급 요약' : '주주·배당'} head={cardHead}>
+    <div class="sb">
+      {#if card === 'fin'}
+        {#if fin}<PiotroskiBlock body={fin} rows={trend?.rows ?? []} />{:else}{@render pending('재무')}{/if}
+        <a class="go" href={hrefs.fundamentals} onclick={() => (cardOpen = false)}>실적·밸류 탭에서 보기</a>
+      {:else if card === 'flow'}
+        {#if flow}<FlowDays daily={flow.investor_daily ?? null} blank={flow.investor_blank_reason ?? null} />{:else}{@render pending('수급')}{/if}
+        <a class="go" href={hrefs.book} onclick={() => (cardOpen = false)}>장중 수급 보기</a>
+      {:else}
+        {#if flow}<OwnershipBlock body={flow} />{:else}{@render pending('주주')}{/if}
+        <a class="go" href={hrefs.ownership} onclick={() => (cardOpen = false)}>수급·주주 탭에서 보기</a>
+      {/if}
+    </div>
+  </Sheet>
+{/if}
 
 <style>
   .ov {
@@ -168,5 +247,52 @@
   .none {
     font-size: var(--fs-14);
     color: var(--ink2);
+  }
+
+  .sh {
+    margin: 0;
+    padding: 0 4px 4px;
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .sb {
+    display: grid;
+    gap: 8px;
+    padding: 0 16px 24px;
+    min-width: 0;
+  }
+
+  .go {
+    display: flex;
+    align-items: center;
+    min-height: 48px;
+    border-top: 1px solid var(--line);
+    font-size: 15px;
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  @media (max-width: 760px) {
+    .ov {
+      border-bottom: 1px solid var(--line);
+    }
+
+    h3 {
+      font-size: 16px;
+    }
+
+    .m,
+    .lk {
+      font-size: 13px;
+    }
+
+    .lk {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+    }
   }
 </style>

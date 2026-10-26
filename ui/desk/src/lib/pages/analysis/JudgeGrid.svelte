@@ -203,7 +203,11 @@
     />
   </p>
 {:else}
-  <p class="src">지표 판정 없음 — {gap ?? '서버 응답에 지표 판정이 실리지 않음'}</p>
+  {#if phone}
+    <p class="src">지표 판정 없음 — {gap ?? '서버 응답에 지표 판정이 실리지 않음'}</p>
+  {:else}
+    <p class="src">지표 판정 블록 없음 — {gap ?? '머리 응답에 metric_evaluations 없음'}</p>
+  {/if}
 {/if}
 
 <style>
@@ -365,6 +369,7 @@
   /* 폰 — 지표마다 한 행(PhoneRow) · 누르면 시트. */
   .plist {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     margin-top: 8px;
     border-top: 1px solid var(--line);
   }

@@ -5,6 +5,8 @@
    * 시총·비중·52주 위치 · 상대강도(수익률 · 분야·섹터·시장 대비 · 섹터 안 자리) · 1단 판정 요약 · 연결(같은 분야 선두·강한/약한 · 동일 발행사 ·
    * 대응 분야). 그래프 그림은 관계망 정본 한 곳(지도·자료실) — 여기서는 [관계망에서 보기]로 그 종목을 고른 채 연다.
    * 카드 안 목록을 누르면 이 칸의 선택만 바뀐다(관계망과 같음). 값은 서버 `ui.sector_graph.v1` 그대로.
+   * 폰(≤ 760px, 2026-10-26 — 카드의 상대강도 표가 종목분석 절의 "표는 내용 폭" 규칙을 받아 오른쪽 60세션 열이 잘리던 것): 카드 안 표는
+   * 칸 폭에 맞추고(칸 글은 접힘), 고르기 단추는 누르는 높이 44px. 카드 몸(InfoCard)은 지도 · 자료실 관계망과 한 부품이라 고치지 않는다.
    */
   import type { AtlasMarket, SectorGraphData } from '../../../data/atlas';
   import { demandTopics, desk } from '../../../data/client.svelte';
@@ -189,5 +191,38 @@
   .card {
     min-width: 0;
     overflow-x: auto;
+  }
+
+  @media (max-width: 760px) {
+    .finding {
+      font-size: 16px;
+    }
+
+    .sub,
+    .note,
+    .look {
+      font-size: 14px;
+    }
+
+    .look {
+      min-height: 44px;
+    }
+
+    .controls {
+      gap: 8px 12px;
+    }
+
+    /* 종목분석 절의 표 규칙(width: max-content)보다 앞서게 — 카드 표는 칸 폭에 맞춰 접는다. */
+    .me .card :global(table) {
+      width: 100%;
+      table-layout: fixed;
+    }
+
+    .me .card :global(th),
+    .me .card :global(td) {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      font-size: 13px;
+    }
   }
 </style>

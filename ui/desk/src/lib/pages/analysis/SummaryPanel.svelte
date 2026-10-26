@@ -8,10 +8,14 @@
    * `rows` = 그릴 행(2026-10-14 개편 — 행마다 그 내용의 절로). 2026-10-19 변경 1 뒤로 종목분석은 추세 · 가격 위치 · 수급 행만
    * (수급·주주 절) — 지표 판정 지표(밸류에이션 · 수익성 · 성장 · 그 밖)는 요약 절의 JudgeGrid 한 곳. 판정 규칙·모집단 출처는 `source` 가
    * 참인 곳 한 번만.
+   * 폰(≤ 760px, 2026-10-26 — 한 줄에 다섯 값이 두 줄로 접히던 것): 추세 · 가격 위치 · 수급은 한 행씩(`PhoneRow` — 항목 | 머리 값 하나,
+   * 회색 줄 = 나머지 값). 그 밖의 행은 데스크 줄 그대로(글자 13px 이상).
    */
   import type { ChartData, MetricEvaluation, OverviewBody } from '../../data/instrument';
   import { say } from '../../glossary';
   import { tip } from '../../shell/tooltip.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
   import SourceNote from './SourceNote.svelte';
   import Verdict from './Verdict.svelte';
   import { field, kstShort, metricValueText, numberText, priceText, signedPct } from './view';
@@ -47,6 +51,28 @@
   /** 위 행들이 이미 보이는 지표 — 나머지(시가총액 · 매출총이익률 · 유동비율 · 이자보상배율 · 변동성 · 새 지표)는 "그 밖의 지표" 행. */
   const SHOWN = new Set(['per', 'pbr', 'roa_pct', 'operating_margin_pct', 'debt_ratio_pct', 'piotroski_f_score', 'revenue_yoy_pct', 'drawdown_from_close_pct']);
   const others = $derived((evals?.metrics ?? []).filter((m) => !SHOWN.has(m.metric)).map((m) => [m.metric, null] as [string, string | null]));
+
+  const phone = $derived(viewport.narrow);
+  /** 폰 추세 줄 — 이동평균 대비(서버 차트 겹침 값 그대로). */
+  const trendLine = $derived(
+    ov && ov.ma.length
+      ? ov.ma.map((m) => `${m.window}일 ${m.close_vs_pct === null ? '—' : signedPct(m.close_vs_pct)}`).join(' · ')
+      : (chart?.overlays?.blank_reason ?? chart?.bars_blank_reason ?? '일봉 겹침 값 없음'),
+  );
+  /** 폰 가격 위치 — 큰 값 = 3년 고점 대비 하락, 회색 줄 = 252세션 범위 · 고점 · 섹터 판정. */
+  const pos = $derived.by(() => {
+    const r = ov?.range_52w ?? null;
+    const range = r && r.position_pct !== null ? `252세션 ${priceText(r.low)} ~ ${priceText(r.high)} 중 ${Math.round(r.position_pct ?? 0)}%` : r?.blank_reason ? '252세션 범위 없음' : null;
+    const dd = drawdown && field(drawdown, 'peak_close') !== null ? drawdown : null;
+    const ddPct = dd ? field(dd, 'drawdown_from_close_pct') : null;
+    const peak = dd ? `3년 고점 ${numberText(field(dd, 'peak_close'))}(${String(field(dd, 'peak_close_date') ?? '—').slice(2).replace(/-/g, '.')})` : null;
+    const s = metric('drawdown_from_close_pct')?.sector ?? null;
+    const verdict = s && s.status === 'READY' && s.verdict ? `섹터 ${say('metricVerdict', s.verdict)}` : null;
+    return {
+      line: [range, peak, verdict].filter(Boolean).join(' · ') || '가격 위치 값 없음',
+      value: typeof ddPct === 'number' ? `−${ddPct.toFixed(1)}%` : null,
+    };
+  });
 </script>
 
 {#snippet metricCell(key: string, label: string | null = null)}
@@ -70,8 +96,24 @@
   {/if}
 {/snippet}
 
+{#if phone}
+  <div class="plist">
+    {#if want('trend')}<PhoneRow title="추세" aside="이동평균 대비" line={trendLine} />{/if}
+    {#if want('position')}<PhoneRow title="가격 위치" line={pos.line} value={pos.value} note={pos.value ? '3년 고점 대비' : null} />{/if}
+    {#if market === 'KR' && want('flow')}
+      <PhoneRow
+        title="수급"
+        aside={iv?.date ?? null}
+        line={iv ? `기관 ${qty(iv.institution_net_qty)}주 · 개인 ${qty(iv.individual_net_qty)}주` : (gapOf('investor_today') ?? '종목 수급 값 없음')}
+        value={iv ? `${qty(iv.foreign_net_qty)}주` : null}
+        valueTone={iv && iv.foreign_net_qty ? (iv.foreign_net_qty > 0 ? 'up' : 'down') : null}
+        note={iv ? '외국인' : null}
+      />
+    {/if}
+  </div>
+{/if}
 <dl class="sum">
-  {#if want('trend')}
+  {#if want('trend') && !phone}
   <div class="row">
     <dt>추세</dt>
     <dd>
@@ -89,7 +131,7 @@
   </div>
   {/if}
 
-  {#if want('position')}
+  {#if want('position') && !phone}
   <div class="row">
     <dt>가격 위치</dt>
     <dd>
@@ -135,7 +177,7 @@
   </div>
   {/if}
 
-  {#if market === 'KR' && want('flow')}
+  {#if market === 'KR' && want('flow') && !phone}
     <div class="row">
       <dt>수급</dt>
       <dd>
@@ -261,6 +303,23 @@
     .row {
       grid-template-columns: 1fr;
       row-gap: 2px;
+    }
+  }
+
+  .plist {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-top: 1px solid var(--line);
+  }
+
+  @media (max-width: 760px) {
+    .src {
+      font-size: 13px;
+    }
+
+    dt {
+      font-size: 15px;
+      color: var(--ink2);
     }
   }
 </style>

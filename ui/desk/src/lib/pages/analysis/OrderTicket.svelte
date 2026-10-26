@@ -1069,6 +1069,8 @@
         <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 15l6-6 6 6" /></svg>
       </button>
     </div>
+    <!-- 폰: 접힌 상자가 탭 바 위에 떠 있어 본문 맨 아래 줄을 덮던 것 — 그만큼 본문 끝에 빈 자리(데스크 폭은 그리지 않음). -->
+    <div class="dock-room" aria-hidden="true"></div>
   {:else}
     <section class="ticket" class:live={acct?.lane === 'LIVE'} class:full={sheetFull} style={where} bind:this={box} bind:offsetWidth={boxW} bind:offsetHeight={boxH} aria-label="주문 창 — {title}">
       <button type="button" class="grip" aria-label={sheetFull ? '시트 줄이기 — 아래로 끌면 접힘' : '시트 전체로 — 위로 끌면 전체, 아래로 끌면 접힘'} onpointerdown={sheetDown} onpointerup={sheetUp} onpointercancel={() => (sheetGrab = null)} onclick={sheetTap}><i></i></button>
@@ -1550,6 +1552,10 @@
     display: none;
   }
 
+  .dock-room {
+    display: none;
+  }
+
   .body {
     flex: 1 1 auto;
     min-height: 0;
@@ -2010,7 +2016,106 @@
 
     .open {
       gap: 8px;
-      min-height: 38px;
+      min-height: 44px;
+    }
+
+    .dock-room {
+      display: block;
+      height: 64px;
+    }
+
+    /* 글자 · 누르는 자리(2026-10-26 정민님 폰 방향 — 글자 13px 이상, 누르는 자리 44px, 입력 16px). 확인 · 가드 · 거부 흐름은 그대로. */
+    .ticket,
+    .dock {
+      --fs-12: 13px;
+    }
+
+    .ticket {
+      font-size: 14px;
+    }
+
+    .body.lt {
+      gap: 14px;
+      padding: 10px 16px 16px;
+      font-size: 14px;
+    }
+
+    .fold {
+      width: 44px;
+      height: 44px;
+    }
+
+    .acct button {
+      height: 44px;
+      font-size: 14px;
+    }
+
+    .nm b {
+      font-size: 17px;
+    }
+
+    .nm .px {
+      font-size: 19px;
+    }
+
+    .chg,
+    .figs {
+      font-size: 14px;
+    }
+
+    .hold {
+      font-size: 14px;
+    }
+
+    .hold select,
+    .fld select {
+      min-height: 44px;
+      font-size: 16px;
+    }
+
+    .lab {
+      font-size: 14px;
+    }
+
+    .chips {
+      gap: 8px;
+    }
+
+    .add,
+    .chip,
+    .seg button {
+      min-height: 44px;
+      font-size: 14px;
+    }
+
+    .chip {
+      padding: 0 14px;
+    }
+
+    .more > summary {
+      display: flex;
+      align-items: center;
+      min-height: 44px;
+      font-size: 14px;
+    }
+
+    .fld {
+      font-size: 13px;
+    }
+
+    .check {
+      align-items: center;
+      min-height: 44px;
+    }
+
+    .check input {
+      width: 20px;
+      height: 20px;
+    }
+
+    .submit {
+      min-height: 48px;
+      font-size: 15px;
     }
   }
 

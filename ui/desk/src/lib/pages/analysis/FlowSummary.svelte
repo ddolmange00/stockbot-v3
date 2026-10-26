@@ -5,6 +5,8 @@
    * 투자자별 순매수 추이 선 차트는 지웠다(2026-10-14 개편 — 같은 원천을 수급 N거래일 막대 `FlowDays` 가 그린다, 정본 한 곳).
    * 금액 단위가 백만원(KIS)이면 억·조원으로 자리만 옮겨 적는다. 원천 표 전문은 아래 [원천 값 표]에 접어 둔다.
    * 펀드 · ETF 보유(N-PORT, plan/UI.md §26.2) = 13F 줄 바로 아래 한 줄(발행주식 대비 · 보유 펀드 수 · 보고 기준) — 누르면 주주 절의 표.
+   * 폰(≤ 760px, 2026-10-26 — 한 줄에 다섯 값이 두 줄로 접히던 것): 요약 줄마다 한 행(`PhoneRow` — 항목 · 날짜 | 머리 값 하나, 회색 줄 =
+   * 나머지 값). 머리 값은 데스크 줄의 첫 값(외국인 · 거래 비중 · 잔고 · 잔고율 · 기관 수)이고 나머지 값도 다 싣는다.
    */
   import type { Block, FlowBody } from '../../data/instrument';
   import type { StockHoldersEnvelope } from '../../data/nport';
@@ -14,6 +16,8 @@
   import type { LineSeries } from '../../components/lineChart';
   import LineChart from '../../components/LineChart.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
   import { field, numberText } from './view';
 
   let {
@@ -88,9 +92,89 @@
   const creditSeries = $derived<LineSeries[]>(credit.length > 1 ? [{ id: 'c', label: '신용 잔고율', points: line(credit, 'loan_balance_ratio_pct'), tone: 'ink' }] : []);
 
   const topRows = (k: string, n = 5) => (io ? rowsOf(io, k).slice(0, n) : []);
+
+  const phone = $derived(viewport.narrow);
+  const toneOf = (v: number | null): 'up' | 'down' | null => (v === null ? null : v > 0 ? 'up' : v < 0 ? 'down' : null);
+  const joinL = (...xs: (string | null | false)[]) => xs.filter((x): x is string => !!x).join(' · ') || null;
+  /** 투자자 한 주체의 순매수 글자(데스크 줄과 같은 규칙 — 금액 단위가 확인되면 억·조원, 아니면 주). */
+  const who = (k: 'foreign' | 'institution' | 'individual' | 'pension') =>
+    investorMillion ? krwM(million(num(lastInv, `${k}_net_value`))) : signedQty(num(lastInv, `${k}_net_qty`));
 </script>
 
 <div class="fs">
+  {#if phone}
+  <div class="plist">
+    {#if market === 'KR' && lastInv}
+      <PhoneRow
+        title="투자자 순매수"
+        aside={md(str(lastInv, 'date') ?? '')}
+        line={joinL(`기관 ${who('institution')}`, `개인 ${who('individual')}`, num(lastInv, 'pension_net_qty') !== null && `연기금 ${who('pension')}`)}
+        value={who('foreign')}
+        valueTone={toneOf(num(lastInv, 'foreign_net_qty'))}
+        note="외국인"
+      />
+    {/if}
+    {#if lastSale}
+      <PhoneRow
+        title="공매도 거래"
+        aside={md(str(lastSale, 'date') ?? '')}
+        line={joinL(num(lastSale, 'short_qty') !== null && `${numberText(num(lastSale, 'short_qty'))}주`, market === 'US' && 'FINRA 공개 거래분')}
+        value={pct(num(lastSale, 'short_volume_ratio_pct'))}
+        note="거래 비중"
+      />
+    {/if}
+    {#if si}
+      <PhoneRow
+        title="공매도 잔고"
+        aside={str(si, 'data_date') ? md(str(si, 'data_date') as string) : null}
+        line={joinL(num(si, 'short_ratio_pct') !== null && `주식 수 대비 ${pct(num(si, 'short_ratio_pct'))}`, num(si, 'rel_change_pct') !== null && `직전 대비 ${signedPct(num(si, 'rel_change_pct'))}`, body.short_interest.health === 'STALE' && '지연')}
+        value={`${numberText(num(si, 'balance_qty'))}주`}
+      />
+    {/if}
+    {#if lastLoan}
+      <PhoneRow
+        title="대차 잔고"
+        aside={md(str(lastLoan, 'date') ?? '')}
+        line={num(lastLoan, 'balance_change_qty') !== null ? `전일 대비 ${signedQty(num(lastLoan, 'balance_change_qty'))}` : null}
+        value={`${numberText(num(lastLoan, 'balance_qty'))}주`}
+      />
+    {/if}
+    {#if lastCredit}
+      <PhoneRow
+        title="신용 잔고"
+        aside={md(str(lastCredit, 'date') ?? '')}
+        line={num(lastCredit, 'loan_balance_qty') !== null ? `${numberText(num(lastCredit, 'loan_balance_qty'))}주` : null}
+        value={pct(num(lastCredit, 'loan_balance_ratio_pct'))}
+        note="잔고율"
+      />
+    {/if}
+    {#if io}
+      <PhoneRow
+        title="기관 보유(13F)"
+        aside={`${str(io, 'report_period') ?? ''} 분기`}
+        line={joinL(`${numberText(num(io, 'reported_shares'))}주`, num(io, 'comparable_shares_change_pct') !== null && `직전 분기 대비 ${signedPct(num(io, 'comparable_shares_change_pct'))}`, '분기 보유량 — 매매 흐름 아님')}
+        value={`${numberText(num(io, 'manager_count'))}곳`}
+      />
+    {/if}
+    {#if funds && market === 'US'}
+      {#if fd}
+        {@const why = measuredWhy(fd.summary.pct_of_outstanding)}
+        <PhoneRow
+          title="펀드 · ETF 보유(N-PORT)"
+          aside={fd.summary.report_dates ? `${fd.summary.report_dates.to} 보고까지` : null}
+          line={joinL(`${fd.summary.holders.toLocaleString('ko-KR')}곳`, why?.text ?? null, '13F 와 더하지 않음')}
+          value={ratioPctText(fd.summary.pct_of_outstanding)}
+          note="발행주식 대비"
+          onopen={onfunds}
+        />
+      {:else}
+        <PhoneRow title="펀드 · ETF 보유(N-PORT)" line={funds.error ? `펀드 보유를 읽지 못함 — ${describeError(funds.error)}` : '받는 중'} />
+      {/if}
+    {:else if market === 'KR'}
+      <div use:tip={NPORT_KR_GAP}><PhoneRow title="펀드 · ETF 보유" line={NPORT_KR_GAP} /></div>
+    {/if}
+  </div>
+  {:else}
   <dl class="sum">
     {#if market === 'KR' && lastInv}
       <div class="row">
@@ -179,6 +263,7 @@
       </div>
     {/if}
   </dl>
+  {/if}
 
   {#if saleSeries.length || loanSeries.length || creditSeries.length}
     <div class="minis">
@@ -357,6 +442,29 @@
     .row {
       grid-template-columns: minmax(0, 1fr);
       row-gap: 2px;
+    }
+  }
+
+  .plist {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-top: 1px solid var(--line);
+  }
+
+  @media (max-width: 760px) {
+    figcaption,
+    h3 {
+      font-size: 15px;
+    }
+
+    .dim {
+      font-size: 13px;
+    }
+
+    li {
+      min-height: 44px;
+      align-items: center;
+      font-size: 15px;
     }
   }
 </style>

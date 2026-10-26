@@ -18,6 +18,9 @@
   import Blank from '../../widgets/state/Blank.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
   import Unsupported from '../../widgets/state/Unsupported.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
 
   let {
     market,
@@ -111,6 +114,24 @@
 
   const statusMark = (status: string, reason: string | null) => (status === 'LIVE' ? null : `${say('flowStatus', status, status)}${reason ? ` — ${reason}` : ''}`);
   const ratioText = (raw: string | null) => (raw === null ? '—' : `${(Number(raw) * 100).toFixed(1)}%`);
+
+  type FlowData = NonNullable<FlowIntradayEnvelope['data']>;
+  const phone = $derived(viewport.narrow);
+  type Blk = 'inv' | 'str' | 'large' | 'depth' | 'short';
+  let blk = $state<Blk | null>(null);
+  let blkOpen = $state(false);
+  function openBlk(k: Blk) {
+    blk = k;
+    blkOpen = true;
+  }
+  /** 폰 투자자 수급 행의 회색 줄 — 상태 표지 · 빈 사유 · 프로그램 금액(서버 값). */
+  function invLine(d: FlowData): string {
+    if (d.investor.status === 'NOT_IN_MARKET') return d.investor.blank_reason ?? '시장이 공개하지 않음';
+    if (d.investor.blank_reason) return d.investor.blank_reason;
+    const last = d.investor.program.at(-1);
+    if (d.investor.amount_unit === 'KRW' && last?.net_amount_krw !== null && last?.net_amount_krw !== undefined) return `프로그램 순매수 금액 ${krw100m(last.net_amount_krw)} · ${last.time} 기준`;
+    return investorLines ? `외국계 창구 · 프로그램 순매수 ${investorLines.from}–${investorLines.to}` : '시간대 점이 둘 미만';
+  }
 </script>
 
 <section class="fip" aria-labelledby="fip-title">
@@ -135,10 +156,72 @@
       {#if d.session_state}<span class="k">{say('priceSession', d.session_state, d.session_state)}</span>{/if}
     </p>
 
+    {#if phone}
+      <!-- 폰(정민님 10-26): 블록마다 한 행 — 누르면 아래 시트에 데스크와 같은 블록(선 · 막대 · 테이프 · 열지도). -->
+      <div class="prows">
+        {#if market === 'KR'}
+          <PhoneRow title="투자자 수급" line={invLine(d)} note={d.investor.date} label="투자자 수급 자세히" onopen={() => openBlk('inv')} />
+        {/if}
+        <PhoneRow
+          title={market === 'KR' ? '체결강도 · 체결 주도 거래량' : '체결 주도 거래량'}
+          line={d.strength.blank_reason ?? (strength ? `${strength.from}–${strength.to} · 분 단위` : '분 단위 값 없음')}
+          value={market === 'KR' ? (d.strength.cttr_last ?? null) : ratioText(d.summary.buy_ratio_session)}
+          note={market === 'KR' ? '체결강도' : '매수 주도 비율'}
+          label="체결 자세히"
+          onopen={() => openBlk('str')}
+        />
+        <PhoneRow
+          title="대량체결"
+          line={d.large_prints.blank_reason ?? (d.large_prints.rows.length ? `최근 ${d.large_prints.rows[0].time} · ${say('flowSide', d.large_prints.rows[0].side, d.large_prints.rows[0].side)}` : '이 세션 대량체결 0건')}
+          value={d.large_prints.blank_reason ? null : `${d.large_prints.rows.length}건`}
+          note={d.large_prints.date}
+          label="대량체결 자세히"
+          onopen={() => openBlk('large')}
+        />
+        <PhoneRow
+          title="호가 잔량 변화"
+          line={d.depth.blank_reason ?? `10단 합계 매수 ${d.depth.bid_total?.toLocaleString('ko-KR') ?? '—'} · 매도 ${d.depth.ask_total?.toLocaleString('ko-KR') ?? '—'}`}
+          value={d.depth.blank_reason || !d.depth.heatmap.length ? null : `${d.depth.heatmap.length}분`}
+          note={d.depth.blank_reason || !d.depth.heatmap.length ? null : '단별 증감'}
+          label="호가 잔량 변화 자세히"
+          onopen={() => openBlk('depth')}
+        />
+        {#if market === 'US'}
+          <PhoneRow title="공매도량(Reg SHO 일별)" line={d.short_volume.blank_reason} label="공매도량 자세히" onopen={() => openBlk('short')} />
+        {/if}
+      </div>
+      {#if blk}
+        <Sheet open={blkOpen} onclose={() => (blkOpen = false)} label="장중 수급 블록">
+          <div class="sb">
+            {#if blk === 'inv'}{@render invBlk(d)}{:else if blk === 'str'}{@render strBlk(d)}{:else if blk === 'large'}{@render largeBlk(d)}{:else if blk === 'depth'}{@render depthBlk(d)}{:else}{@render shortBlk(d)}{/if}
+          </div>
+        </Sheet>
+      {/if}
+    {:else}
     <div class="blocks">
       <!-- 투자자(국장만 — 미장은 투자자 유형별 원천이 없어 구획을 그리지 않는다) -->
       {#if market === 'KR'}
-      <div class="blk">
+      <div class="blk">{@render invBlk(d)}</div>
+      {/if}
+
+      <!-- 체결강도 -->
+      <div class="blk">{@render strBlk(d)}</div>
+
+      <!-- 대량체결 -->
+      <div class="blk">{@render largeBlk(d)}</div>
+
+      <!-- 호가 잔량 변화 -->
+      <div class="blk">{@render depthBlk(d)}</div>
+
+      {#if market === 'US'}
+        <div class="blk">{@render shortBlk(d)}</div>
+      {/if}
+    </div>
+    {/if}
+  {/if}
+</section>
+
+{#snippet invBlk(d: FlowData)}
         <h4 class="bt">투자자 수급{#if d.investor.date}<span class="k"> · {d.investor.date}</span>{/if}{#if statusMark(d.investor.status, d.investor.status_reason)}<Mark reason={statusMark(d.investor.status, d.investor.status_reason) ?? ''} tone={d.investor.status === 'STALE' ? 'warn' : 'muted'} label="투자자 수급" />{/if}</h4>
         {#if d.investor.status === 'NOT_IN_MARKET'}
           <Unsupported market={MKT} reason={d.investor.blank_reason ?? '시장이 공개하지 않음'} />
@@ -176,11 +259,9 @@
             </p>
           {/if}
         {/if}
-      </div>
-      {/if}
+{/snippet}
 
-      <!-- 체결강도 -->
-      <div class="blk">
+{#snippet strBlk(d: FlowData)}
         <h4 class="bt">{market === 'KR' ? '체결강도 · 체결 주도 거래량' : '체결 주도 거래량'}{#if d.strength.date}<span class="k"> · {d.strength.date}</span>{/if}{#if statusMark(d.strength.status, d.strength.status_reason)}<Mark reason={statusMark(d.strength.status, d.strength.status_reason) ?? ''} tone="muted" label="체결" />{/if}</h4>
         {#if d.strength.blank_reason}
           <Blank reason={d.strength.blank_reason} compact />
@@ -197,10 +278,9 @@
             <span class="k">{strength.from}–{strength.to} · {say('flowSideSource', d.strength.side_source, d.strength.side_source ?? '')}</span>
           </p>
         {/if}
-      </div>
+{/snippet}
 
-      <!-- 대량체결 -->
-      <div class="blk">
+{#snippet largeBlk(d: FlowData)}
         <h4 class="bt" use:tip={d.rules.large_print ?? null}>대량체결{#if d.large_prints.date}<span class="k"> · {d.large_prints.date}</span>{/if}{#if statusMark(d.large_prints.status, d.large_prints.status_reason)}<Mark reason={statusMark(d.large_prints.status, d.large_prints.status_reason) ?? ''} tone="muted" label="대량체결" />{/if}</h4>
         {#if d.large_prints.blank_reason}
           <Blank reason={d.large_prints.blank_reason} compact />
@@ -226,10 +306,9 @@
           {/if}
           {#if d.large_prints.cut > 0}<p class="dim">더 이른 {d.large_prints.cut}건은 싣지 않음(최신 {d.large_prints.rows.length}건)</p>{/if}
         {/if}
-      </div>
+{/snippet}
 
-      <!-- 호가 잔량 변화 -->
-      <div class="blk">
+{#snippet depthBlk(d: FlowData)}
         <h4 class="bt">호가 잔량 변화{#if d.depth.date}<span class="k"> · {d.depth.date}</span>{/if}{#if statusMark(d.depth.status, d.depth.status_reason)}<Mark reason={statusMark(d.depth.status, d.depth.status_reason) ?? ''} tone="muted" label="호가" />{/if}</h4>
         {#if d.depth.blank_reason}
           <Blank reason={d.depth.blank_reason} compact />
@@ -258,17 +337,13 @@
             <p class="legend"><span class="k">칸 = 앞 분 대비 잔량 증감(진할수록 큼 · 늘면 빨강 · 줄면 파랑) · 단 위치 기준</span></p>
           {/if}
         {/if}
-      </div>
+{/snippet}
 
-      {#if market === 'US'}
-        <div class="blk">
+{#snippet shortBlk(d: FlowData)}
           <h4 class="bt">공매도량(Reg SHO 일별)</h4>
           <Blank reason={d.short_volume.blank_reason} compact />
-        </div>
-      {/if}
-    </div>
-  {/if}
-</section>
+{/snippet}
+
 
 <style>
   .fip {
@@ -449,5 +524,69 @@
 
   .more-t:hover {
     color: var(--pt);
+  }
+
+  /* 폰 — 블록 한 행씩 · 시트 안 블록은 13px 이상(열지도 머리 10px → 13px, 칸도 키운다). */
+  .prows {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-top: 1px solid var(--line);
+  }
+
+  .sb {
+    display: grid;
+    gap: 8px;
+    padding: 0 16px 24px;
+    min-width: 0;
+  }
+
+  @media (max-width: 760px) {
+    .fip {
+      min-height: 0;
+    }
+
+    .summary {
+      gap: 6px 16px;
+      font-size: 15px;
+    }
+
+    .k,
+    .legend,
+    .dim,
+    .err {
+      font-size: 13px;
+    }
+
+    .bt {
+      font-size: 16px;
+      color: var(--ink);
+    }
+
+    .line,
+    .tape {
+      font-size: 14px;
+    }
+
+    .tape th,
+    .tape td {
+      padding: 6px 0 6px 10px;
+    }
+
+    .chart {
+      height: 120px;
+    }
+
+    .heat {
+      font-size: 13px;
+    }
+
+    .hc {
+      width: 18px;
+      height: 16px;
+    }
+
+    .more-t {
+      min-height: 44px;
+    }
   }
 </style>

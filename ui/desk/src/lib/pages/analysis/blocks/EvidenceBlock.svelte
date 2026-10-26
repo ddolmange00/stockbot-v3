@@ -3,13 +3,21 @@
    * 근거(근거 절 · 2026-10-14 개편 — 옛 근거·품질 탭) — 분석 정본의 근거 구획(원천 · 건강 · 커버리지 · 기준 시각 · 사유) · 빠진 능력 · 기준 시각.
    * 건강·사유는 생산자 판정 그대로(화면이 등급을 만들지 않는다). 파생 지표·지배구조 안쪽의 빈 칸 사유도 원문으로.
    * 분석 id · 리비전 · 증거 세트 id · 스키마 같은 식별자는 본문이 아니라 출처 표지에, 원천 id 는 이름 사전으로(원 id 는 툴팁 — 명세 문제 10).
+   * 폰(≤ 760px, 2026-10-26 — 여섯 칸 표가 두세 글자씩 세로로 접히던 것): 구획마다 한 행(구획 이름 | 건강, 회색 줄 = 커버리지 · 원천 또는
+   * 사유), 누르면 시트에 그 행의 칸 전부(건강 · 커버리지 · 기준 시각 · 원천 · 사유). 사유의 개발 글자는 화면 말로(원문은 툴팁).
    */
   import type { AnalysisMeta, EvidenceBody } from '../../../data/instrument';
   import { kstStamp } from '../../../format';
+  import { say } from '../../../glossary';
   import { now } from '../../../now.svelte';
+  import Sheet from '../../../shell/Sheet.svelte';
   import Term from '../../../widgets/Term.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
+  import FactList, { type Fact } from '../../../widgets/FactList.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
   import SourceNote from '../SourceNote.svelte';
+  import { plainWords } from '../plainWords';
   import { sourceText } from '../../../reasons.svelte';
   import ValueView from '../../brief/ValueView.svelte';
   import { EVIDENCE_SECTION_LABEL, field, missingCapabilities } from '../view';
@@ -19,6 +27,34 @@
   function text(v: unknown): string {
     return v === null || v === undefined ? '—' : typeof v === 'number' ? (v <= 1 && v >= 0 ? `${Math.round(v * 1000) / 10}%` : String(v)) : String(v);
   }
+
+  const phone = $derived(viewport.narrow);
+  type Sec = Record<string, unknown>;
+  const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+  const nameOf = (s: Sec): string => {
+    const name = String(field(s, 'section') ?? field(s, 'source') ?? '—');
+    return EVIDENCE_SECTION_LABEL[name] ?? name;
+  };
+  /** 폰 행의 회색 줄 — 사유가 있으면 사유(화면 말), 없으면 커버리지 · 원천. */
+  function secLine(s: Sec): string {
+    const why = str(field(s, 'blank_reason'));
+    if (why) return plainWords(why).text;
+    const cov = field(s, 'coverage');
+    return [cov === null || cov === undefined ? null : `커버리지 ${text(cov)}`, sourceText(str(field(s, 'source')))].filter(Boolean).join(' · ');
+  }
+  function secFacts(s: Sec): Fact[] {
+    const health = str(field(s, 'health'));
+    const asOf = str(field(s, 'as_of'));
+    const why = plainWords(str(field(s, 'blank_reason')));
+    return [
+      { label: '건강', value: health ? say('status', health, health) : null, why: '건강 판정 없음' },
+      { label: '커버리지', value: field(s, 'coverage') === null || field(s, 'coverage') === undefined ? null : text(field(s, 'coverage')), why: '커버리지 값 없음' },
+      { label: '기준 시각', value: asOf ? kstStamp(asOf, now.minute) : null, why: '기준 시각 없음' },
+      { label: '사유', value: why.text || '없음', hint: why.raw },
+    ];
+  }
+  let picked = $state.raw<Sec | null>(null);
+  let sheetOpen = $state(false);
 </script>
 
 <div class="stack">
@@ -36,6 +72,24 @@
 
   <div class="part">
     <h3>근거 구획 건강 <span class="cnt">{body.sections.length}구획 · 빠진 능력 {body.missing_capabilities.length}</span></h3>
+    {#if phone}
+      <div class="plist">
+        {#each body.sections as s, i (i)}
+          {@const health = str(field(s, 'health'))}
+          <PhoneRow
+            title={nameOf(s)}
+            line={secLine(s)}
+            value={health ? say('status', health, health) : '—'}
+            note={str(field(s, 'as_of')) ? kstStamp(str(field(s, 'as_of')) as string, now.minute) : null}
+            label="{nameOf(s)} 근거 자세히"
+            onopen={() => {
+              picked = s;
+              sheetOpen = true;
+            }}
+          />
+        {/each}
+      </div>
+    {:else}
     <div class="scroll">
       <table>
         <thead>
@@ -56,6 +110,7 @@
         </tbody>
       </table>
     </div>
+    {/if}
   </div>
 
   <div class="part">
@@ -73,6 +128,19 @@
     {/if}
   </div>
 </div>
+
+{#if picked}
+  {@const s = picked}
+  {@const src = str(field(s, 'source'))}
+  <Sheet open={sheetOpen} onclose={() => (sheetOpen = false)} label="{nameOf(s)} 근거">
+    {#snippet head()}<h3 class="sh">{nameOf(s)}</h3>{/snippet}
+    <div class="sb">
+      <FactList facts={secFacts(s)} label="{nameOf(s)} 근거 칸" />
+      <!-- 원천은 여러 개를 잇는 긴 글이라 이름–값 줄 대신 아래 한 문단(이름 칸이 세로로 접히지 않게). -->
+      <p class="srcl" use:tip={src ? `원천 id ${src}` : null}><span class="k">원천</span>{src ? sourceText(src) : '원천 표기 없음'}</p>
+    </div>
+  </Sheet>
+{/if}
 
 <style>
   .stack {
@@ -173,5 +241,52 @@
     font-size: var(--fs-13);
     font-weight: 500;
     color: var(--ink3);
+  }
+
+  .plist {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-top: 1px solid var(--line);
+  }
+
+  h3.sh {
+    margin: 0;
+    padding: 0 4px 4px;
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .sb {
+    padding: 0 16px 24px;
+  }
+
+  .srcl {
+    display: grid;
+    gap: 4px;
+    margin: 0;
+    padding: 12px 0;
+    font-size: 15px;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .srcl .k {
+    font-size: 14px;
+    color: var(--ink2);
+  }
+
+  @media (max-width: 760px) {
+    h3,
+    .cnt,
+    .pit .k,
+    h4,
+    .chip {
+      font-size: 14px;
+    }
+
+    .chip {
+      padding: 4px 10px;
+    }
   }
 </style>

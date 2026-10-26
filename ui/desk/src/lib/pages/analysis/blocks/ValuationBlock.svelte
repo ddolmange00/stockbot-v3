@@ -13,6 +13,8 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import Blank from '../../../widgets/state/Blank.svelte';
   import SourceNote from '../SourceNote.svelte';
+  import { plainWords } from '../plainWords';
+  import { viewport } from '../../atlas/narrow.svelte';
   import ValuationInputs from '../ValuationInputs.svelte';
   import { kstShort, krwText, numberText, signedPct, usdText } from '../view';
 
@@ -56,7 +58,7 @@
       {@const v = num(val, r.key)}
       <div>
         <dt>{r.label(v)}</dt>
-        {#if v !== null}<dd class="tnum">{r.fmt(v)}</dd>{:else}<dd class="why">{cellReason(val, r.key) ?? '원인 칸 없음'}</dd>{/if}
+        {#if v !== null}<dd class="tnum">{r.fmt(v)}</dd>{:else}{@const why = plainWords(cellReason(val, r.key) ?? '원인 칸 없음', viewport.narrow)}<dd class="why" use:tip={why.raw}>{why.text}</dd>{/if}
       </div>
     {/each}
     {#if reference !== null}
@@ -80,7 +82,8 @@
     />
   </p>
 {:else}
-  <Blank reason={body.valuation.blank_reason} compact />
+  {@const why = plainWords(body.valuation.blank_reason, viewport.narrow)}
+  {#if why.raw}<div use:tip={why.raw}><Blank reason={why.text || null} compact /></div>{:else}<Blank reason={body.valuation.blank_reason} compact />{/if}
 {/if}
 {#if val}<ValuationInputs valuation={val} />{/if}
 

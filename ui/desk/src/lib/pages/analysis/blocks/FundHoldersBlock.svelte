@@ -4,6 +4,8 @@
    * 늘렸나 줄였나". 원천 = `ui.nport_stock_holders.v1`(8f nport_models) 그대로: 합 · 비율 · 상태 · 집중도는 서버 값, 화면은 자리만 옮긴다.
    * 13F 표(같은 절의 절 값) 바로 아래 — 첫 줄이 두 집계가 다르다는 한 문장(리드 10-15, 경고 상자 없음). 보고는 분기 셋째 달 기준이고 공개가
    * 늦다 — 서버의 지연 문장을 그대로 머리에. 국장은 원천(KIS ETF 구성종목)이 들어오기 전 공백.
+   * 폰(≤ 760px, 2026-10-26): 요약 네 줄 = 한 행씩(`PhoneRow`), 펀드 표(일곱 칸) = 펀드마다 한 행(이름 | 직전 대비 변화, 회색 줄 = 상태 ·
+   * 발행주식 대비 · 펀드 안 비중) → 누르면 시트에 그 행 칸 전부와 [종목 화면 열기].
    */
   import type { StockHoldersData, StockHoldersEnvelope } from '../../../data/nport';
   import { exactValue, isMissing, scaledValue } from '../../../data/nport';
@@ -12,8 +14,12 @@
   import LineChart from '../../../components/LineChart.svelte';
   import { analysisPath } from '../../../nav';
   import { router } from '../../../router.svelte';
+  import Sheet from '../../../shell/Sheet.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
+  import FactList, { type Fact } from '../../../widgets/FactList.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import {
     hhiText,
@@ -60,6 +66,29 @@
       ? [{ id: 'shares', label: '보유 주식 수 합', points: d.by_report_month.map((m) => ({ x: m.report_month, y: exactValue(m.shares) })), tone: 'ink' }]
       : [],
   );
+
+  const phone = $derived(viewport.narrow);
+  type Fund = StockHoldersData['funds'][number];
+  let picked = $state.raw<Fund | null>(null);
+  let sheetOpen = $state(false);
+  function fundFacts(f: Fund): Fact[] {
+    const pos = f.current ?? f.previous;
+    const pctWhy = measuredWhy(f.pct_of_outstanding);
+    const wWhy = measuredWhy(f.weight_in_fund);
+    return [
+      { label: '직전 대비', value: statusWord(f.status), hint: f.previous_blank_reason },
+      { label: '보유 주식', value: f.current ? sharesText(f.current.shares) : null, why: f.current_blank_reason ?? '현재 보고 없음' },
+      { label: '변화', value: f.shares_change ? signedSharesText(f.shares_change) : null, why: f.shares_change_blank_reason ?? '직전 보고 없음', tone: (exactValue(f.shares_change) ?? 0) > 0 ? 'up' : (exactValue(f.shares_change) ?? 0) < 0 ? 'down' : null },
+      { label: '발행주식 대비', value: ratioPctText(f.pct_of_outstanding), hint: pctWhy?.tip ?? null },
+      { label: '펀드 안 비중', value: ratioPctText(f.weight_in_fund), hint: wWhy ? `${wWhy.text} · ${wWhy.tip}` : null },
+      {
+        label: '보고일',
+        value: pos?.report_date ?? null,
+        why: '보고 없음',
+        hint: pos ? `제출 ${pos.filing_date ?? pos.filing_date_blank_reason ?? '날짜 없음'} · 공개 ${nsStamp(pos.available_at_ns)} · 접수번호 ${pos.accession}${f.previous && f.current ? ` · 직전 보고 ${f.previous.report_date}` : ''}` : null,
+      },
+    ];
+  }
 </script>
 
 {#if market !== 'KR'}
@@ -79,6 +108,24 @@
       <p class="dim">이 시점까지 공개된 N-PORT 보고에 이 종목을 든 펀드 없음.</p>
     {:else}
       {@const s = d.summary}
+      {#if phone}
+        {@const pw = s.pct_of_outstanding.value === null ? (measuredWhy(s.pct_of_outstanding) ?? soWhy) : null}
+        <div class="plist">
+          <PhoneRow
+            title="보유 펀드 · ETF"
+            line={[sharesText(s.shares), `평가액 ${usdText(s.value_usd)}`, s.report_dates ? `${s.report_dates.from} ~ ${s.report_dates.to} 보고` : s.report_dates_blank_reason].filter(Boolean).join(' · ')}
+            value={`${s.holders.toLocaleString('ko-KR')}곳`}
+          />
+          <PhoneRow title="발행주식 대비" line={pw ? pw.text : null} value={s.pct_of_outstanding.value !== null ? ratioPctText(s.pct_of_outstanding) : '—'} />
+          <PhoneRow title="집중도" line={`HHI ${hhiText(s.hhi)}${measuredWhy(s.top10_share) ? ` · ${measuredWhy(s.top10_share)?.text}` : ''}`} value={ratioPctText(s.top10_share, 1)} note="상위 10곳 몫" />
+          <PhoneRow
+            title="직전 보고 대비"
+            line={`새로 ${s.changes.new} · 늘림 ${s.changes.added} · 줄임 ${s.changes.cut} · 그대로 ${s.changes.unchanged} · 빠짐 ${s.changes.exited} · 처음 보임 ${s.changes.first_seen}`}
+            value={signedSharesText(s.net_shares_change)}
+            note="순 변화"
+          />
+        </div>
+      {:else}
       <dl class="sum">
         <div class="row">
           <dt>보유 펀드 · ETF{#if s.report_dates}<span class="d"> {s.report_dates.from} ~ {s.report_dates.to} 보고</span>{:else if s.report_dates_blank_reason}<span class="d"> — {s.report_dates_blank_reason}</span>{/if}</dt>
@@ -121,6 +168,7 @@
           </dd>
         </div>
       </dl>
+      {/if}
 
       {#if series.length}
         <figure>
@@ -129,6 +177,25 @@
         </figure>
       {/if}
 
+      {#if phone}
+        <div class="plist">
+          {#each shown as f (f.holder_key)}
+            <PhoneRow
+              title={f.holder_name ?? f.ticker ?? '이름 없는 시리즈'}
+              aside={f.ticker}
+              line={`${statusWord(f.status)} · 발행주식 대비 ${ratioPctText(f.pct_of_outstanding)} · 펀드 안 ${ratioPctText(f.weight_in_fund)}`}
+              value={f.shares_change ? signedSharesText(f.shares_change) : '—'}
+              valueTone={(exactValue(f.shares_change) ?? 0) > 0 ? 'up' : (exactValue(f.shares_change) ?? 0) < 0 ? 'down' : null}
+              note={f.current ? `보유 ${sharesText(f.current.shares)}` : null}
+              label="{f.holder_name ?? f.ticker ?? '펀드'} 자세히"
+              onopen={() => {
+                picked = f;
+                sheetOpen = true;
+              }}
+            />
+          {/each}
+        </div>
+      {:else}
       <div class="tbl-wrap">
         <table class="tbl">
           <thead>
@@ -160,6 +227,7 @@
           </tbody>
         </table>
       </div>
+      {/if}
       {#if d.funds.length > FIRST}
         <button type="button" class="more" onclick={() => (all = !all)}>{all ? '접기' : `모두 보기 ${d.funds.length.toLocaleString('ko-KR')}곳`}</button>
       {/if}
@@ -169,6 +237,27 @@
     {/if}
   {/if}
 </section>
+{/if}
+
+{#if picked}
+  {@const f = picked}
+  <Sheet open={sheetOpen} onclose={() => (sheetOpen = false)} label="{f.holder_name ?? f.ticker ?? '펀드'} 보유">
+    {#snippet head()}<h3 class="shh">{f.holder_name ?? f.ticker ?? '이름 없는 시리즈'}{#if f.ticker}<span class="dim"> {f.ticker}</span>{/if}</h3>{/snippet}
+    <div class="sb">
+      <FactList facts={fundFacts(f)} label="펀드 보유 칸" />
+      {#if f.ticker}
+        {@const tk = f.ticker}
+        <button
+          type="button"
+          class="go press"
+          onclick={() => {
+            sheetOpen = false;
+            router.navigate(analysisPath(market, tk));
+          }}>종목 화면 열기</button
+        >
+      {/if}
+    </div>
+  </Sheet>
 {/if}
 
 <style>
@@ -313,6 +402,54 @@
     .row {
       grid-template-columns: minmax(0, 1fr);
       row-gap: 2px;
+    }
+  }
+
+  .plist {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-top: 1px solid var(--line);
+  }
+
+  .shh {
+    margin: 0;
+    padding: 0 4px 4px;
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .sb {
+    display: grid;
+    padding: 0 16px 24px;
+  }
+
+  .go {
+    min-height: 48px;
+    margin-top: 16px;
+    border: 0;
+    border-radius: var(--r-ctl);
+    background: var(--s2);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  @media (max-width: 760px) {
+    .sub {
+      font-size: 16px;
+    }
+
+    .dim,
+    figcaption {
+      font-size: 13px;
+    }
+
+    .more {
+      min-height: 44px;
+      font-size: 14px;
     }
   }
 </style>

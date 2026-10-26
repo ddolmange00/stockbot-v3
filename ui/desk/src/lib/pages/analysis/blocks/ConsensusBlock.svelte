@@ -8,6 +8,8 @@
   import { say } from '../../../glossary';
   import { tip } from '../../../shell/tooltip.svelte';
   import SourceNote from '../SourceNote.svelte';
+  import { plainWords } from '../plainWords';
+  import { viewport } from '../../atlas/narrow.svelte';
   import { field, kstShort, numberText } from '../view';
 
   let {
@@ -125,7 +127,8 @@
         <SourceNote lines={[body.consensus.as_of ? `기준 ${kstShort(body.consensus.as_of)}` : null, Array.isArray(c.sources) ? `원천 ${(c.sources as string[]).join(', ')}` : null, typeof c.window_start === 'string' ? `조회 ${c.window_start} ~ ${c.window_end ?? '—'}` : null]} />
       </p>
 {:else}
-  <p class="dim">컨센서스 없음{body.consensus.blank_reason ? ` — ${body.consensus.blank_reason}` : ''}</p>
+  {@const why = plainWords(body.consensus.blank_reason, viewport.narrow)}
+  <p class="dim" use:tip={why.raw}>컨센서스 없음{why.text ? ` — ${why.text}` : ''}</p>
 {/if}
 </div>
 

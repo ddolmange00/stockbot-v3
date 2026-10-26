@@ -5,6 +5,8 @@
    * 셋업 = 일봉 차트 겹침 `overlays.setups`(서버 순서 그대로) — 줄마다 이름 · 상태 · 형성 · E/X/H · 진입선까지 · 봇 칸(러너 연결).
    * 줄을 누르면 차트가 그 셋업 도형으로 바뀐다(`setupFocus`). 호가 = 수집기 값(`/ws/v1` live.quote), 관리 = `ui.runtime_instrument.v1` 보유 로트의 관리 칸.
    * 화면은 상태 · 판정 · 순위를 만들지 않는다 — 값과 말은 서버 · 용어집.
+   * 폰(≤ 760px, 2026-10-26): 차트 아래 셋업 줄(`chart/SetupSheet` — 누르면 셋업 시트)이 보일 때는 같은 셋업 목록을 여기서 다시 그리지 않는다
+   * (`setupBar`). 셋업 줄이 없을 때(일봉 아닌 봉 · 셋업 겹침 없음 — 판정 못 한 까닭 줄)는 그대로 둔다. 누르는 줄 · 단추는 44px.
    */
   import type { Bar, BotEnvelope } from '../../../data/instrument';
   import type { LiveMessage } from '../../../data/live';
@@ -19,6 +21,7 @@
   import { now } from '../../../now.svelte';
   import { priceText } from '../view';
   import { tip } from '../../../shell/tooltip.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
 
   let {
     market,
@@ -34,6 +37,7 @@
     flow = null,
     scenario,
     next,
+    setupBar = false,
   }: {
     market: 'KR' | 'US';
     live?: LiveMessage | null;
@@ -57,7 +61,10 @@
     scenario?: Snippet;
     /** 다음 일정 칸(부모의 일정 블록). */
     next?: Snippet;
+    /** 차트가 폰 셋업 줄을 그리는가(일봉 셋업 겹침이 있음) — 폰에서 그때만 이 목록을 뺀다. */
+    setupBar?: boolean;
   } = $props();
+  const phone = $derived(viewport.narrow);
 
   const b = $derived(bot?.data ?? null);
   const held = $derived((b?.positions ?? []).filter((p) => p.held !== false && Number(p.qty) > 0));
@@ -128,7 +135,9 @@
   </section>
   {/if}
 
-  <SetupList {market} {setups} {bars} {selected} {onpick} {loaded} />
+  {#if !(phone && setupBar)}
+    <SetupList {market} {setups} {bars} {selected} {onpick} {loaded} />
+  {/if}
 
   {#if scenario}
     <section class="blk" aria-label="시나리오">
@@ -374,6 +383,40 @@
   .deep:focus-visible {
     outline: 2px solid var(--pt);
     outline-offset: 1px;
+  }
+
+  @media (max-width: 760px) {
+    h2 {
+      font-size: 16px;
+    }
+
+    .meta {
+      font-size: 13px;
+    }
+
+    .lk,
+    .deep,
+    .more {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      font-size: 14px;
+    }
+
+    .fl {
+      grid-template-columns: 84px minmax(0, 1fr) 92px;
+      min-height: 36px;
+      font-size: 15px;
+    }
+
+    .dim,
+    .fw {
+      font-size: 13px;
+    }
+
+    .none {
+      font-size: 14px;
+    }
   }
 
 </style>

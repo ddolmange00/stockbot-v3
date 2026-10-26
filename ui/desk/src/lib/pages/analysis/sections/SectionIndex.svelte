@@ -6,9 +6,11 @@
    * 2026-10-25: 선택 표시 = 데스크 공용 탭(widgets/Tabs — 브리핑 서브탭 · 종목 위 탭과 같은 미끄러지는 밑줄). 링크 이동은 앱 전역
    * 링크 처리가 하고, 이 목차는 같은 탭을 다시 누른 경우만 가로채 그 절 머리로 다시 올린다.
    */
+  import { untrack } from 'svelte';
   import { analysisPath } from '../../../nav';
   import { router } from '../../../router.svelte';
   import Tabs from '../../../widgets/Tabs.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
   import { sectionsFor, type SectionId } from './sections';
 
   let {
@@ -51,14 +53,34 @@
   const items = $derived(defs.map((d) => ({ id: d.id, label: d.label, href: router.href(analysisPath(market, symbol, d.id)) })));
 
   let wrap = $state<HTMLElement | null>(null);
-  // 지금 절 탭이 목차 밖(좁은 화면 가로 스크롤)이면 목차 줄만 가로로 옮겨 보이게(페이지는 세로로 움직이지 않는다).
+  // 지금 절 탭이 목차 밖(좁은 화면 가로 스크롤)이면 목차 줄만 가로로 옮겨 보이게(페이지는 세로로 움직이지 않는다). 왼쪽 끝은 늘 탭
+  // 하나의 시작에 맞춘다 — 끝 탭(분석 리포트)을 보이려고 옮기면 첫 탭이 "류"처럼 잘려 보이던 것(2026-10-26 폰 점검). 넘치는 쪽은 옅게 흐린다.
+  let cutL = $state(false);
+  let cutR = $state(false);
+  /** 폰: 끝 탭을 보일 때 첫 탭 시작에 맞출 자리가 스크롤 끝보다 멀면 줄 끝에 둘 빈 폭(px). */
+  let tail = $state(0);
+  function edges(ul: HTMLElement) {
+    cutL = ul.scrollLeft > 2;
+    cutR = ul.scrollLeft + ul.clientWidth < ul.scrollWidth - 2;
+  }
   $effect(() => {
     void active;
     const ul = wrap?.querySelector('ul');
     const a = wrap?.querySelector<HTMLElement>('a[aria-current="page"]');
     if (!ul || !a) return;
     const left = a.offsetLeft - ul.scrollLeft;
-    if (left < 0 || left + a.offsetWidth > ul.clientWidth) ul.scrollTo({ left: a.offsetLeft - 16 });
+    if (left < 0 || left + a.offsetWidth > ul.clientWidth) {
+      const need = a.offsetLeft + a.offsetWidth - ul.clientWidth;
+      const starts = [...ul.querySelectorAll<HTMLElement>(':scope > li')].map((li) => li.offsetLeft);
+      const at = starts.find((s) => s >= need && s <= a.offsetLeft) ?? a.offsetLeft;
+      const max = ul.scrollWidth - untrack(() => tail) - ul.clientWidth;
+      tail = viewport.narrow ? Math.max(0, Math.ceil(at - max)) : 0;
+      requestAnimationFrame(() => ul.scrollTo({ left: at }));
+    }
+    edges(ul);
+    const onScroll = () => edges(ul);
+    ul.addEventListener('scroll', onScroll, { passive: true });
+    return () => ul.removeEventListener('scroll', onScroll);
   });
 
   /** 같은 절 탭을 다시 눌렀을 때만 — 주소 이동 대신 그 절 머리로 다시 올린다(다른 탭은 앱 전역 링크 처리가 이동). */
@@ -80,7 +102,7 @@
     </p>
   {/if}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="tl" bind:this={wrap} onclick={again}>
+  <div class="tl" class:cut-l={cutL} class:cut-r={cutR} style:--idx-tail={tail ? `${tail}px` : null} bind:this={wrap} onclick={again}>
     <Tabs label="종목분석 절 탭" {items} current={active} />
   </div>
 </nav>
@@ -139,6 +161,26 @@
   @media (max-width: 640px) {
     .mini {
       display: none;
+    }
+  }
+
+  /* 폰: 줄 밖으로 넘친 쪽만 옅게(더 있다는 표지 — 잘린 글자가 탭 이름처럼 읽히지 않게). */
+  @media (max-width: 760px) {
+    .tl :global(ul)::after {
+      content: '';
+      flex: 0 0 var(--idx-tail, 0px);
+    }
+
+    .tl.cut-r {
+      mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+    }
+
+    .tl.cut-l {
+      mask-image: linear-gradient(to right, transparent, #000 12px);
+    }
+
+    .tl.cut-l.cut-r {
+      mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 28px), transparent);
     }
   }
 

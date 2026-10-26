@@ -3,8 +3,11 @@
    * 희석 · 오버행(2026-10-14 개편 — 옛 수급·가격 탭의 지분·자본거래 뒷부분) — 유상증자·메자닌(전환사채·신주인수권부사채·교환사채, 리픽싱 표지),
    * 주당이익 희석(미장 SEC 집계). 값은 서버 `flow.governance` 그대로. 미전환 잔액·현 전환가·리픽싱 하한·전환 가능일·보호예수 해제 일정은
    * 리포트 묶음에만 있다(백엔드 공백 G15 — 리포트 밖 조회 모델) — 리포트가 있으면 아래 리포트 줄의 표로 보인다.
+   * 폰(≤ 760px, 2026-10-26): 한 건 = 한 행(`PhoneRow` — 종류 | 주식 수 · 희석률, 회색 줄 = 날짜 · 방식 · 리픽싱, 작은 줄 = 발행주식 대비).
    */
   import type { FlowBody } from '../../../data/instrument';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
   import SourceNote from '../SourceNote.svelte';
   import { field, kstShort, numberText } from '../view';
 
@@ -15,11 +18,27 @@
   const KIND: Record<string, string> = { DISPOSAL: '처분', ACQUISITION: '취득', RIGHTS_OFFERING: '유상증자', CONVERTIBLE_BOND: '전환사채', BOND_WITH_WARRANT: '신주인수권부사채', EXCHANGEABLE_BOND: '교환사채' };
   const dilution = $derived(rows('dilution_events'));
   const dilutionProxies = $derived(rows('dilution_proxies'));
+
+  const phone = $derived(viewport.narrow);
+  const str = (v: unknown): string | null => (v === null || v === undefined || v === '' ? null : String(v));
+  const join = (...xs: (string | null | false)[]) => xs.filter((x): x is string => !!x).join(' · ') || null;
 </script>
 
 {#if gov && (dilution.length || dilutionProxies.length)}
   {#if dilution.length}
     <h3>희석(증자·메자닌)</h3>
+    {#if phone}
+      <div class="plist">
+        {#each dilution as t, i (i)}
+          <PhoneRow
+            title={KIND[String(field(t, 'kind'))] ?? str(field(t, 'kind')) ?? '—'}
+            line={join(str(field(t, 'filed_date')), str(field(t, 'issue_method')), field(t, 'refix') === true && '리픽싱')}
+            value={typeof field(t, 'new_shares') === 'number' ? `${numberText(field(t, 'new_shares'))}주` : '—'}
+            note={typeof field(t, 'shares_vs_total_pct') === 'number' ? `발행주식 대비 ${(field(t, 'shares_vs_total_pct') as number).toFixed(1)}%` : null}
+          />
+        {/each}
+      </div>
+    {:else}
     <ul class="ln">
       {#each dilution as t, i (i)}
         <li>
@@ -31,9 +50,21 @@
         </li>
       {/each}
     </ul>
+    {/if}
   {/if}
   {#if dilutionProxies.length}
     <h3>주당이익 희석</h3>
+    {#if phone}
+      <div class="plist">
+        {#each dilutionProxies.slice(0, 8) as t, i (i)}
+          <PhoneRow
+            title={`${str(field(t, 'period_start')) ?? '—'} ~ ${str(field(t, 'period_end')) ?? '—'}`}
+            line={join(typeof field(t, 'incremental_dilutive_shares') === 'number' && `희석 주식 ${numberText(field(t, 'incremental_dilutive_shares'))}주`, `제출 ${str(field(t, 'filed_date')) ?? '—'}`)}
+            value={typeof field(t, 'dilution_pct') === 'number' ? `${(field(t, 'dilution_pct') as number).toFixed(2)}%` : '—'}
+          />
+        {/each}
+      </div>
+    {:else}
     <ul class="ln">
       {#each dilutionProxies.slice(0, 8) as t, i (i)}
         <li>
@@ -44,6 +75,7 @@
         </li>
       {/each}
     </ul>
+    {/if}
     {#if dilutionProxies.length > 8}<p class="dim">외 {dilutionProxies.length - 8}건</p>{/if}
   {/if}
   <p class="dim">
@@ -99,5 +131,24 @@
   .warn {
     font-size: var(--fs-12);
     color: var(--ink);
+  }
+
+  .plist {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-top: 1px solid var(--line);
+  }
+
+  @media (max-width: 760px) {
+    h3 {
+      margin-top: 18px;
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .dim {
+      font-size: 13px;
+    }
   }
 </style>

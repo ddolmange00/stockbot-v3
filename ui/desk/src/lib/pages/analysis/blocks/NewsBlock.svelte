@@ -10,6 +10,8 @@
    * 정민님 10-19 변경 4: 머리 줄("공시·뉴스 … 최근 3일") → 한 줄에 "공시 호재 · 악재 · 중립   뉴스 호재 · 악재 · 중립"(공시 = 서버
    * `disclosures.tone_counts`, 러너 공시 커널의 판정 · 뉴스 판정과 같은 최근 창) → 그 창의 행(시각 · 공시/뉴스 · 판정 · 제목, 누르면 P-06).
    * 위험도 · 차트 구간 · 요지 · 기준 창 · 일별 막대 · 기사 원문 줄은 그대로, 아래 '전부' 접힘 안에.
+   * 폰(≤ 760px, 2026-10-26 — 시각 · 종류 · 판정 · 제목 네 칸이 좁게 접히던 것): 최근 창의 행 = `PhoneRow`(제목 | 판정 — 호재 빨강 ·
+   * 악재 파랑, 회색 줄 = 시각 · 공시/뉴스) → 누르면 데스크와 같은 이벤트 창(P-06). 접힘 머리 · 차트 구간 줄은 누르는 높이 44px.
    */
   import type { EventRow } from '../../../data/briefing';
   import type { NewsBody, OverviewBody } from '../../../data/instrument';
@@ -18,7 +20,9 @@
   import { now } from '../../../now.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import Segmented from '../../../widgets/Segmented.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
   import DisclosureList from '../DisclosureList.svelte';
   import EventItem from '../EventItem.svelte';
 
@@ -79,6 +83,7 @@
   function openEvent(id: string) {
     overlays.open('modal', { type: 'instrumentEvent', market, symbol, id });
   }
+  const phone = $derived(viewport.narrow);
 </script>
 
 <div class="stack">
@@ -109,7 +114,23 @@
   {#if dt && ((dt.undated ?? 0) > 0 || (dt.unread ?? 0) > 0)}
     <p class="note">수에 넣지 않은 공시 — {[(dt.undated ?? 0) > 0 ? `날짜 없음 ${dt.undated}건` : null, (dt.unread ?? 0) > 0 ? `판정 없음 ${dt.unread}건(제목 · 서식 없음)` : null].filter(Boolean).join(' · ')}</p>
   {/if}
-  {#if win}
+  {#if win && phone}
+    <div class="plist">
+      {#each recent as r (r.id)}
+        <PhoneRow
+          title={r.title ?? '제목 없음'}
+          line={`${r.at ? kstHm(r.at, now.minute) : r.date ? tradeDay(r.date) : '—'} · ${r.type === 'DISCLOSURE' ? '공시' : '뉴스'}`}
+          value={r.tone ? TONE_LABEL[r.tone] : '—'}
+          valueTone={r.tone === 'GOOD' ? 'up' : r.tone === 'BAD' ? 'down' : null}
+          note={r.tone ? null : '판정 없음'}
+          label="{r.title ?? '제목 없음'} 열기"
+          onopen={() => openEvent(r.id)}
+        />
+      {:else}
+        <p class="note">최근 {win.days}일 공시 · 뉴스 없음</p>
+      {/each}
+    </div>
+  {:else if win}
     <ul class="rows">
       {#each recent as r (r.id)}
         <li>
@@ -417,6 +438,50 @@
     text-decoration: underline;
   }
 
+  .plist {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-top: 1px solid var(--line);
+  }
+
+  @media (max-width: 760px) {
+    h3 {
+      font-size: 16px;
+    }
+
+    .counts {
+      gap: 4px 24px;
+      font-size: 14px;
+    }
+
+    .note,
+    .tone,
+    .n {
+      font-size: 13px;
+    }
+
+    .more > summary {
+      padding: 12px 0;
+      font-size: 15px;
+    }
+
+    .cnt {
+      font-size: 14px;
+    }
+
+    .tone-line {
+      font-size: 14px;
+    }
+
+    .pins li {
+      font-size: 15px;
+    }
+
+    .d {
+      font-size: 13px;
+    }
+  }
+
   /* 손가락: 공시 줄 전체 높이를 누름 영역으로(40px 이상). */
   @media (pointer: coarse) {
     .pins li {
@@ -427,6 +492,12 @@
     .pins button {
       flex: 1 1 auto;
       min-height: 40px;
+    }
+  }
+
+  @media (max-width: 760px) {
+    .pins button {
+      min-height: 44px;
     }
   }
 </style>

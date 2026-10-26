@@ -154,4 +154,22 @@
   .foot {
     margin: 6px 0 0;
   }
+
+  /* 폰(시트 안): 9항목 한 줄씩 — 3×3 이 칸마다 두 줄로 접히던 것. */
+  @media (max-width: 760px) {
+    .meta {
+      font-size: 13px;
+    }
+
+    .grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .grid li {
+      min-height: 44px;
+      align-items: center;
+      padding: 10px 0;
+      font-size: 15px;
+    }
+  }
 </style>

@@ -9,6 +9,8 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import BlockView from '../BlockView.svelte';
   import FlowSummary from '../FlowSummary.svelte';
+  import { plainWords } from '../plainWords';
+  import { viewport } from '../../atlas/narrow.svelte';
   import InvestorFlowPanel from '../InvestorFlowPanel.svelte';
 
   let {
@@ -63,7 +65,7 @@
 {#if absent.length}
   <p class="absent">
     {market === 'US' ? '이 시장에 없는 항목' : '값 없는 항목'}:
-    {#each absent as a, i (a.title)}{i ? ' · ' : ' '}<span class="nm" use:tip={a.reason}>{a.title}</span>{/each}
+    {#each absent as a, i (a.title)}{i ? ' · ' : ' '}<span class="nm" use:tip={a.reason ? plainWords(a.reason, viewport.narrow).text : null}>{a.title}</span>{/each}
   </p>
 {/if}
 
@@ -94,5 +96,19 @@
   .nm {
     text-decoration: underline dotted;
     text-underline-offset: 3px;
+  }
+
+  @media (max-width: 760px) {
+    .raw > summary {
+      min-height: 44px;
+      display: flex;
+      align-items: center;
+      font-size: 14px;
+    }
+
+    .absent {
+      font-size: 13px;
+      line-height: 1.6;
+    }
   }
 </style>

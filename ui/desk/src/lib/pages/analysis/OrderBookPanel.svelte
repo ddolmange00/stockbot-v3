@@ -264,4 +264,25 @@
       transition: none;
     }
   }
+
+  /* 폰: 호가 사다리가 종목 호가 탭의 본 화면 — 줄 14px · 칸 높이 약 32px, 보조 글자 13px. */
+  @media (max-width: 760px) {
+    .ladder {
+      grid-template-columns: minmax(0, 1fr) 96px minmax(0, 1fr);
+      font-size: 14px;
+    }
+
+    .row > span {
+      padding: 7px 0;
+    }
+
+    .tl,
+    .meta {
+      font-size: 13px;
+    }
+
+    .closed {
+      font-size: 15px;
+    }
+  }
 </style>

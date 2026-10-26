@@ -3,6 +3,7 @@
    * 사업 개요 · 사업 사실(사업 절 맨 위 · 2026-10-14 개편, 명세 문제 9 — 사업 개요가 '근거 펼쳐 보기' 맨 아래에 접혀 있었다).
    * 분석 정본 원문 그대로: 사업 개요(`overview.business_summary`)는 펼친 채, 사업 사실(`financials.business_facts`)은 첫 건 펼침 + 나머지 접힘.
    * 말줄임 없이 문단으로(원문을 고치지 않는다).
+   * 폰(≤ 760px, 2026-10-26): 문단 15px · 줄 간격 1.6, 원문 접기 머리는 누르는 높이 44px.
    */
   import type { FinancialsBody, OverviewBody } from '../../../data/instrument';
   import { field } from '../view';
@@ -66,5 +67,22 @@
   .none {
     font-size: var(--fs-13);
     color: var(--ink3);
+  }
+
+  @media (max-width: 760px) {
+    .txt {
+      font-size: 15px;
+      line-height: 1.6;
+    }
+
+    .facts summary {
+      margin-top: 4px;
+      padding: 12px 0;
+      font-size: 15px;
+    }
+
+    .none {
+      font-size: 14px;
+    }
   }
 </style>

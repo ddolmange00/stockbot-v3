@@ -1,8 +1,25 @@
 <script lang="ts">
+  /**
+   * 미장 사업부 · 지역 · 고객 보고 값(XBRL 차원) — 행마다 접기, 펼치면 보고 기간 · 계정 · 차원 · 원문 표기 · 접수 시각 · 원문 링크.
+   * 폰(≤ 760px, 2026-10-26 — `unitRef` · `context` · SHA256 같은 원문 좌표가 본문 줄로 보이던 것): 원문 단위 · 위치 · 지문은 한 줄
+   * "원문 단위 · 위치 · 지문"(밑점선)의 툴팁으로, 접기 머리는 누르는 높이 44px. 값 · 기간 · 계정 · 차원은 그대로.
+   */
+  import type { XbrlDimensionRow } from '../../data/xbrlDimension';
   import { parseXbrlDimensionTable } from '../../data/xbrlDimension';
+  import { tip } from '../../shell/tooltip.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
   import { kstShort, numberText } from './view';
   let { value }: { value: unknown } = $props();
   const table = $derived(parseXbrlDimensionTable(value));
+  const phone = $derived(viewport.narrow);
+  /** 폰 툴팁 — 데스크 줄의 원문 좌표 그대로. */
+  const coords = (p: NonNullable<XbrlDimensionRow['proof']>) =>
+    [
+      `scale ${p.scale} · sign ${p.sign || '속성 없음'} · 형식 ${p.format ?? '직접 decimal'}`,
+      `unitRef ${p.unitRef ?? '미제공'} · 실제 단위 정의 ${p.unitMeasures.join(' · ') || '미확인'}`,
+      `context ${p.contextId} · ${p.locator}`,
+      `원문 SHA256 ${p.documentHash}`,
+    ].join(' / ');
 </script>
 
 {#if table.rows.length || table.defects.length}
@@ -22,11 +39,17 @@
           <p>보고 기간 {proof.periodStart ? `${proof.periodStart} ~ ${proof.periodEnd}` : `${proof.periodEnd} 시점`} · {proof.periodKind === 'DURATION' ? '기간 값 — 분기·누적·연간은 시작일과 함께 확인' : '시점 값'}</p>
           <p>계정 {proof.concept}</p>
           <ul>{#each proof.dimensions as pair, i (i)}<li>{pair.axis} → {pair.member}</li>{/each}</ul>
+          {#if phone}
+            <p>원문 표기 {proof.rawText}</p>
+            <p>SEC 접수 {kstShort(proof.acceptedAt)} · 문서 수신 시각 미제공 — 접수 시각만으로 과거 수신을 확정하지 않습니다.</p>
+            <p class="hash"><span class="coord" use:tip={coords(proof)}>원문 단위 · 위치 · 지문</span></p>
+          {:else}
           <p>원문 표기 {proof.rawText} · scale {proof.scale} · sign {proof.sign || '속성 없음'} · 형식 {proof.format ?? '직접 decimal'}</p>
           <p>unitRef {proof.unitRef ?? '미제공'} · 실제 단위 정의 {proof.unitMeasures.join(' · ') || '미확인'}</p>
           <p>SEC 접수 {kstShort(proof.acceptedAt)} · 문서 수신 시각 미제공 — 접수 시각만으로 과거 수신을 확정하지 않습니다.</p>
           <p>context {proof.contextId} · {proof.locator}</p>
           <p class="hash">원문 SHA256 {proof.documentHash}</p>
+          {/if}
         {:else}<p>구 판본의 원문·단위·변환 근거가 없어 숫자 비교를 보류합니다.</p>{/if}
         <a href={row.sourceUrl} target="_blank" rel="noopener noreferrer">공시 원문 ↗</a>
       </details>
@@ -42,4 +65,14 @@
   p { margin: 6px 0; overflow-wrap: anywhere; }
   ul { padding-left: 18px; overflow-wrap: anywhere; }
   a { color: var(--ink2); }
+  .coord { text-decoration: underline dotted; text-underline-offset: 3px; }
+
+  @media (max-width: 760px) {
+    .dimensions { font-size: 14px; line-height: 1.55; }
+    .limit { font-size: 13px; }
+    summary { padding: 10px 0; font-size: 15px; }
+    details { padding: 0; }
+    .coord { display: inline-flex; align-items: center; min-height: 44px; }
+    a { display: inline-flex; align-items: center; min-height: 44px; }
+  }
 </style>

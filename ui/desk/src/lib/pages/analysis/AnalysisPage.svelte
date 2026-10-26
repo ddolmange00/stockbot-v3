@@ -32,8 +32,11 @@
   import { overlays } from '../../shell/overlay.svelte';
   import { recent } from '../../shell/recent.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
+  import FactList, { type Fact } from '../../widgets/FactList.svelte';
   import RollText from '../../widgets/RollText.svelte';
   import Term from '../../widgets/Term.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import LoadingNote from '../../widgets/state/LoadingNote.svelte';
@@ -80,6 +83,7 @@
   import { ReportTracker } from './report/report.svelte';
   import EntryOpinion from './report/EntryOpinion.svelte';
   import { OpinionTracker } from './report/opinion.svelte';
+  import { plainWords } from './plainWords';
   import { requestLine } from './request';
   import { AnalysisRequestTracker } from './requestTracker.svelte';
   import LazySection from './sections/LazySection.svelte';
@@ -567,6 +571,21 @@
   const sectorName = $derived(className('sector'));
   const industryName = $derived(className('industry'));
 
+  // 폰 머리(정민님 10-26): 이름 · 큰 가격 · 한 줄 — 나머지 분류 칸은 시트(데스크 머리의 칩 · 글자와 같은 값).
+  const phone = $derived(viewport.narrow);
+  let infoOpen = $state(false);
+  const headFacts = $derived.by<Fact[]>(() => {
+    const out: Fact[] = [{ label: '종목 코드', value: symbol }];
+    const venue = field(identity, 'corp_class');
+    if (typeof venue === 'string') out.push({ label: '거래소', value: say('exchange', venue, venue) });
+    if (headData?.instrument_class && headData.instrument_class !== 'STOCK') out.push({ label: '종목 종류', value: say('instrumentClass', headData.instrument_class, headData.instrument_class), hint: '심볼 마스터가 적은 종목 종류' });
+    if (sectorName) out.push({ label: '섹터', value: sectorName.text, hint: sectorName.tip });
+    if (industryName) out.push({ label: '업종', value: industryName.text, hint: industryName.tip });
+    const alt = ref !== 'pending' && ref ? altName(ref) : null;
+    if (alt) out.push({ label: '다른 이름', value: alt });
+    return out;
+  });
+
   // 주문 상자(§9-6 · 정민님 10-19 변경 5)가 펼칠 때 미리 채울 값 — 손절선은 러너 시나리오 · 보유의 손절 자리(서버 레벨), 지정가는 실시간 현재가.
   const orderPrefill = $derived({ stop: botLevels.find((l) => l.tone === 'stop')?.price ?? null, price: liveQuote?.price ?? lastBar?.close ?? null });
 
@@ -686,6 +705,8 @@
   }
 </script>
 
+{#snippet infoHead()}<h3 class="sheet-h">{displayName ?? symbol}</h3>{/snippet}
+
 {#snippet valuationPart(m: 'KR' | 'US')}
   <h3 class="sub fin-side">밸류에이션</h3>
   {#if finBody}<ValuationBlock body={finBody} market={m} />{/if}
@@ -735,7 +756,8 @@
   {#if q.error && !q.env}
     <ErrorState error={q.error} pending={q.pending} {onretry} />
   {:else if q.env}
-    <Blank reason={blank ?? `${label} 본문 없음`} compact />
+    {@const why = plainWords(blank ?? `${label} 본문 없음`, phone)}
+    {#if why.raw}<div use:tip={why.raw}><Blank reason={why.text} compact /></div>{:else}<Blank reason={blank ?? `${label} 본문 없음`} compact />{/if}
   {:else}
     <SkLines lines={4} {label} since={q.since} />
   {/if}
@@ -780,6 +802,14 @@
             <LoadingNote label="시세·1단 분석" since={head.state.since ?? chart.state.since} />
           {/if}
         </span>
+        {#if phone}
+          <!-- 폰(정민님 10-26 "조밀조밀 보여줄 필요가 없을거같다"): 이름 · 큰 가격 · 한 줄 — 코드 · 거래소 · 섹터 칩 · 업종 · 종목 종류 ·
+               다른 이름은 이 한 줄을 누르면 아래 시트에(섹터 칩 = 섹터 퀵을 여는 단추도 거기). -->
+          <button type="button" class="info-line press" aria-haspopup="dialog" onclick={() => (infoOpen = true)}>
+            <span class="mono">{symbol}</span>{#if sectorName}<span> · {sectorName.text}</span>{/if}
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
+          </button>
+        {:else}
         <!-- 거래소는 가격 줄(세션 · 거래소)이 이미 말할 때 한 번만(정민님 10-20 "나스닥이 두 번") — 실시간 시세가 없을 때만 여기. -->
         <span class="code mono">{symbol}{#if !sessionText && field(identity, 'corp_class')} · <Term domain="exchange" code={field(identity, 'corp_class') as string} />{/if}</span>
         {#if headData?.instrument_class && headData.instrument_class !== 'STOCK'}
@@ -791,9 +821,27 @@
         {#if industryName || (ref !== 'pending' && ref && altName(ref))}
           <span class="alt">{#if industryName}<span use:tip={industryName.tip}>{industryName.text}</span>{/if}{#if industryName && ref !== 'pending' && ref && altName(ref)} · {/if}{#if ref !== 'pending' && ref && altName(ref)}{altName(ref)}{/if}</span>
         {/if}
+        {/if}
         {#if ref === null && !displayName}<span class="note">{dictFailure ?? '종목 사전에 없음'}</span>{/if}
         <AnalysisRequestLine line={reqLine} busy={analysisRequest.busy} onretry={() => void analysisRequest.ask()} />
       </header>
+      {#if phone}
+        <Sheet open={infoOpen} onclose={() => (infoOpen = false)} label="종목 정보" head={infoHead}>
+          <div class="sheet-b">
+            <FactList facts={headFacts} label="종목 정보" />
+            {#if sectorName}
+              <button
+                type="button"
+                class="sheet-go press"
+                onclick={(e) => {
+                  infoOpen = false;
+                  openSector(e);
+                }}>섹터 {sectorName.text} 보기</button
+              >
+            {/if}
+          </div>
+        </Sheet>
+      {/if}
     {/if}
     {#if mkt && symbol}
       {@const hs = head.state}
@@ -835,7 +883,7 @@
       </div>
       <aside class="rail-col">
         <div class="rail-in">
-          <AnalysisRail market={mkt} {live} bot={bot.state.env} setups={dailySetups} bars={daily?.bars ?? []} selected={selectedSetup} onpick={pickSetup} loaded={daily?.tf === 'D1'} bookHref={router.href(analysisPath(mkt, symbol, 'book'))} flow={flowNow.state.env?.data ?? null}>
+          <AnalysisRail market={mkt} {live} bot={bot.state.env} setups={dailySetups} bars={daily?.bars ?? []} selected={selectedSetup} onpick={pickSetup} loaded={daily?.tf === 'D1'} bookHref={router.href(analysisPath(mkt, symbol, 'book'))} flow={flowNow.state.env?.data ?? null} setupBar={tf === 'D1' && !!dailySetups?.items}>
             {#snippet scenario()}
               <SummaryLines plan={planData} error={plan.error} pending={plan.pending} since={plan.since} onretry={() => plan.retry()} />
             {/snippet}
@@ -1247,10 +1295,13 @@
     padding-top: 4px;
   }
 
-  /* 폰: 고정 탭 44px(누르는 자리) · 머리 줄 간격 좁게. */
+  /* 폰: 고정 탭 44px(누르는 자리) · 머리 = 이름 · 큰 가격 · 한 줄(정민님 10-26).
+     보조 글자 12px 토큰 = 이 화면 안에서만 13px(폰 최소 글자 — 공용 토큰은 그대로, 시트도 이 화면 안이라 같이 받는다). */
   @media (max-width: 760px) {
     .ana {
       --analysis-tabs-h: 44px;
+      --fs-12: 13px;
+      --fs-11: 13px;
     }
 
     .sym {
@@ -1258,8 +1309,78 @@
     }
 
     .name {
-      line-height: 24px;
+      font-size: 20px;
+      line-height: 28px;
     }
+
+    .px-line {
+      flex-basis: 100%;
+      gap: 2px 10px;
+    }
+
+    .px {
+      font-size: 30px;
+      font-weight: 700;
+      line-height: 36px;
+    }
+
+    .chg {
+      font-size: 17px;
+    }
+
+    .dim {
+      font-size: 13px;
+    }
+
+    details.raw > summary {
+      padding: 12px 0;
+      font-size: 15px;
+      line-height: 1.4;
+    }
+  }
+
+  .info-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 14px;
+    color: var(--ink2);
+    cursor: pointer;
+  }
+
+  .info-line svg {
+    color: var(--ink3);
+  }
+
+  .sheet-h {
+    margin: 0;
+    padding: 0 4px 4px;
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .sheet-b {
+    display: grid;
+    padding: 0 16px 24px;
+  }
+
+  .sheet-go {
+    min-height: 48px;
+    margin-top: 16px;
+    border: 0;
+    border-radius: var(--r-ctl);
+    background: var(--s2);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+    cursor: pointer;
   }
 
   @media (max-width: 1100px) {
