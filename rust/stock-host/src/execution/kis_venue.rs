@@ -2536,6 +2536,11 @@ impl KisPaperVenue {
             PaperMarket::Kr => None,
             PaperMarket::Us => self.us_day_amounts(now_ns),
         };
+        // The cash today's working US buys hold (KR states 총평가금액 itself).
+        let us_unfilled_buys = match market {
+            PaperMarket::Kr => None,
+            PaperMarket::Us => self.us_unfilled_buys(now_ns),
+        };
         // FIX-1025 A10: the broker's own fill count of each of execd's orders in today's
         // newest orders read — what the runtime confirms its ledger by before a holding row
         // is a lot's book (`DurableExecution::instruments_unsettled_since`). A row of an order
@@ -2618,6 +2623,7 @@ impl KisPaperVenue {
                     PaperMarket::Kr => summary_figure(|summary| summary.thdt_sll_amt),
                     PaperMarket::Us => us_day.map(|(_, sold)| sold),
                 },
+                unfilled_buy_amount: us_unfilled_buys,
                 account_totals: match market {
                     PaperMarket::Kr => std::collections::BTreeMap::new(),
                     PaperMarket::Us => cache
@@ -2799,6 +2805,41 @@ impl KisPaperVenue {
             Money::new(bought, scale).ok()?,
             Money::new(sold, scale).ok()?,
         ))
+    }
+
+    /// 미체결 매수 금액 of today's US order rows (`VTTS3035R`): Σ `nccs_qty` × `ft_ord_unpr3`
+    /// over the buy rows (`sll_buy_dvsn_cd` 02, not refused, not a cancel request) with an open
+    /// quantity, at the account's money scale. `None` without today's read, or when such a row's quantity or price is unreadable
+    /// or zero-priced — never a partial sum ([`BrokerBalanceFacts::unfilled_buy_amount`]).
+    fn us_unfilled_buys(&self, now_ns: i64) -> Option<Money> {
+        let cache = self.io.account_cache_at(now_ns);
+        let orders = cache.today_orders?;
+        if orders.value.0 != self.trade_date(now_ns) {
+            return None;
+        }
+        let scale = self.config.money_scale;
+        let mut held = 0_i64;
+        for row in &orders.value.1.rows {
+            let field = |name: &str| row.fields.get(name).map(|value| value.trim());
+            // A refused order or a cancel request row holds no cash (`rjct_rson`,
+            // `rvse_cncl_dvsn` 02 — `[U]` portal names).
+            if field("sll_buy_dvsn_cd") != Some("02")
+                || field("rjct_rson").is_some_and(|why| !why.is_empty())
+                || field("rvse_cncl_dvsn") == Some("02")
+            {
+                continue;
+            }
+            let open = field("nccs_qty").and_then(stock_broker_kis::value::parse_count)?;
+            if open == 0 {
+                continue;
+            }
+            let price = field("ft_ord_unpr3")
+                .and_then(KisDecimal::parse)
+                .and_then(|value| value.units_at(scale))
+                .filter(|raw| *raw > 0)?;
+            held = held.checked_add(price.checked_mul(i64::try_from(open).ok()?)?)?;
+        }
+        Money::new(held, scale).ok()
     }
 
     /// Whether `observation` is worth a frame to the runner: another quality

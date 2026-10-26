@@ -376,6 +376,7 @@ fn balance_at(as_of_ns: i64, orders_read: Option<BrokerOrdersRead>) -> BrokerBal
         fees_today: None,
         buy_amount_today: None,
         sell_amount_today: None,
+        unfilled_buy_amount: None,
         account_totals: std::collections::BTreeMap::new(),
         holdings: Vec::new(),
         active_after: Vec::new(),

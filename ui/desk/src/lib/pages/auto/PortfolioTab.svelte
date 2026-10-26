@@ -284,29 +284,29 @@
             {@const sell = fig(bk.day.sell_amount_today, bk.currency, bk.day.why.sell_amount_today)}
             {@const asOf = c.total_eval_as_of ?? c.as_of}
             {#if viewport.narrow}
-              <!-- 폰(10-27 폰 시안): 큰 숫자 하나 = 총평가금액(증권사가 비워 두면 주문가능현금) + 조회 시각, 알약을 누르면 계좌 시트
-                   (큰 숫자 + 숫자 칸 여섯 — 예수금 · 주문가능 · 보유 · 오늘 매수 · 매도 · 수수료, 비운 칸은 사유 머리말). -->
-              {@const heroTotal = total.tip === null}
-              {@const hero = heroTotal ? { label: '총평가금액', v: c.total_eval } : { label: '주문가능현금', v: c.orderable_cash }}
+              <!-- 폰: 큰 숫자 = 언제나 총평가금액(정민님 10-27 "핵심인건데 왜 주문가능현금이 대단한거처럼 위에뜨지?") — 비면 '—' 와
+                   그 자리의 사유, 아래 = 평가손익 · 수익률 한 줄, 주문가능현금은 작은 회색 줄. [계좌 자세히] = 시트(큰 숫자 + 숫자 칸 여섯,
+                   미장처럼 서버가 증권사 값을 더한 총평가금액이면 그 기준 한 줄). -->
               {@const when = `${c.usable_now ? '증권사 잔고' : '지금 값 아님'}${asOf ? ` · ${kstStamp(asOf, now.minute)} 조회` : ''}`}
+              {@const totalSub = c.total_eval !== null ? when : `값 없음 — ${headClause(total.tip ?? NO_REASON).head}`}
               {@const cell = (label: string, v: string | null, f: { tip: string | null }, hint: string | null = null) => ({ label, value: f.tip === null && v !== null ? amtNum(v, bk.currency) : null, unit: unitOf(bk.currency), why: f.tip ? headClause(f.tip).head : null, hint })}
               {@const pl = pnlLine(bk)}
-              <PhoneBig label={hero.label} value={hero.v !== null ? amtNum(hero.v, bk.currency) : '—'} unit={hero.v !== null ? unitOf(bk.currency) : null} sub={when}>
+              <PhoneBig label="총평가금액" value={c.total_eval !== null ? amtNum(c.total_eval, bk.currency) : '—'} unit={c.total_eval !== null ? unitOf(bk.currency) : null} sub={totalSub}>
                 <p class="ret tnum" class:up={pl.tone === 'up'} class:down={pl.tone === 'down'} use:tip={pl.tip}>{pl.text}</p>
-                <button type="button" class="pill press" onclick={() => (seedOpen = true)}>{heroTotal ? `주문가능 ${ord.text}` : '계좌 자세히'} <span aria-hidden="true">›</span></button>
+                <p class="minor tnum" use:tip={ord.tip}>주문가능 {ord.text}</p>
+                <button type="button" class="pill press" onclick={() => (seedOpen = true)}>계좌 자세히 <span aria-hidden="true">›</span></button>
               </PhoneBig>
               <Sheet open={seedOpen} onclose={() => (seedOpen = false)} label="증권사 계좌">
                 {#snippet head()}<div class="sh-head"><span class="sh-t">증권사 계좌</span><span class="sh-a">{MARKET_WORD[market]}</span></div>{/snippet}
                 <div class="psheet">
-                  <PhoneBig label={hero.label} value={hero.v !== null ? amtNum(hero.v, bk.currency) : '—'} unit={hero.v !== null ? unitOf(bk.currency) : null} sub={when}>
+                  <PhoneBig label="총평가금액" value={c.total_eval !== null ? amtNum(c.total_eval, bk.currency) : '—'} unit={c.total_eval !== null ? unitOf(bk.currency) : null} sub={totalSub}>
                     <p class="ret tnum" class:up={pl.tone === 'up'} class:down={pl.tone === 'down'} use:tip={pl.tip}>{pl.text}</p>
                   </PhoneBig>
+                  {#if c.total_eval_basis}<p class="sh-note">총평가금액 = {c.total_eval_basis.split(' — ')[0]}</p>{/if}
                   <PhoneStats
                     label="증권사 계좌"
                     stats={[
-                      heroTotal
-                        ? cell('주문가능현금', c.orderable_cash, ord, '증권사가 지금 주문에 쓸 수 있다고 답한 현금')
-                        : cell('총평가금액', c.total_eval, total, '증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체(예수금 + 보유 평가)'),
+                      cell('주문가능현금', c.orderable_cash, ord, '증권사가 지금 주문에 쓸 수 있다고 답한 현금'),
                       cell('예수금', c.deposit, dep, '증권사 예수금 — 매수 대금은 결제(국장 D+2) 전까지 아직 빠지지 않음'),
                       { label: '보유', value: bk.holdings === null ? null : String(bk.holdings.length), unit: '종목', why: bk.holdings === null ? headClause(reasonText(bk.holdings_blank_reason)).head : null },
                       cell('오늘 매수', bk.day.buy_amount_today, buy),
@@ -322,7 +322,7 @@
             {@const plDesk = pnlLine(bk)}
             <div class="seed" class:stale={!c.usable_now}>
               <dl class="hl">
-                <div><dt use:tip={'증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체(예수금 + 보유 평가)'}>총평가금액</dt><dd class="tnum big" use:tip={total.tip}>{total.text}</dd></div>
+                <div><dt use:tip={'증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체(예수금 + 보유 평가)'}>총평가금액</dt><dd class="tnum big" use:tip={total.tip ?? c.total_eval_basis}>{total.text}</dd></div>
                 <div><dt use:tip={'증권사 예수금 — 매수 대금은 결제(국장 D+2) 전까지 아직 빠지지 않음'}>예수금</dt><dd class="tnum" use:tip={dep.tip}>{dep.text}</dd></div>
                 <div><dt use:tip={'증권사가 지금 주문에 쓸 수 있다고 답한 현금'}>주문가능현금</dt><dd class="tnum" use:tip={ord.tip}>{ord.text}</dd></div>
                 <div><dt use:tip={'증권사 보유 행 합계 — 평가손익 합 ÷ 매입금액 합'}>평가손익 · 수익률</dt><dd class="tnum" class:up={plDesk.tone === 'up'} class:down={plDesk.tone === 'down'} use:tip={plDesk.tip}>{plDesk.text.replace(/^평가손익 /, '')}</dd></div>
@@ -682,9 +682,16 @@
       color: var(--ink3);
     }
 
+    /* 주문가능현금 — 큰 숫자 아래 작은 회색 줄(핵심 숫자는 총평가금액 하나). */
+    .minor {
+      margin: 0 0 10px;
+      font-size: 13px;
+      color: var(--ink3);
+    }
+
     /* 보유 평가손익 한 줄 — 큰 숫자 바로 아래, 손익 색(상승 빨강 · 하락 파랑). */
     .ret {
-      margin: -4px 0 10px;
+      margin: -4px 0 4px;
       font-size: 15px;
       font-weight: 600;
       color: var(--ink2);

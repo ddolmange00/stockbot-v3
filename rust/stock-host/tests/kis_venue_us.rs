@@ -702,6 +702,68 @@ fn us_account_totals_day_amounts_and_reads_are_the_brokers() {
     assert!(!other_day.fresh_at(now));
 }
 
+/// 정민님 10-27 "왜 미장은 총 평가금액이 없냐": the cash today's working US buys hold is the
+/// broker's order rows' Σ 미체결수량 × 주문단가 over the buy rows that still work — a filled, a
+/// refused or a sell row holds none — and an open buy row without a readable price leaves the
+/// whole figure out (never a partial sum).
+#[test]
+fn us_working_buys_hold_the_open_quantity_times_the_order_price() {
+    let io = FakeIo::default();
+    io.healthy_us(AT, "9876.54", "10000.5", "AAPL", 0);
+    let set_rows = |rows: Vec<stock_broker_kis::inquiry::DailyCcldRow>| {
+        io.state()
+            .cache
+            .today_orders
+            .as_mut()
+            .expect("today's orders")
+            .value
+            .1
+            .rows = rows;
+    };
+    let row = |side: &str, open: &str, price: &str, refused: &str| {
+        stock_broker_kis::inquiry::DailyCcldRow {
+            fields: [
+                ("sll_buy_dvsn_cd", side.to_string()),
+                ("nccs_qty", open.to_string()),
+                ("ft_ord_unpr3", price.to_string()),
+                ("rjct_rson", refused.to_string()),
+                ("ft_ccld_qty", "0".to_string()),
+                ("ft_ccld_amt3", "0".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        }
+    };
+    set_rows(vec![
+        row("02", "68", "35.97", ""),
+        row("02", "10", "243.59", ""),
+        row("02", "0", "46.73", ""),
+        row("02", "5", "12.00", "주문가능금액부족"),
+        row("01", "17", "250.00", ""),
+    ]);
+    let venue = venue(&io);
+    let now = AT + 1_000_000_000;
+    let held = venue
+        .cash_observation(now)
+        .balance
+        .expect("a fresh balance")
+        .unfilled_buy_amount
+        .expect("the working buys' cash");
+    // 68 × 35.97 + 10 × 243.59 = 2,445.96 + 2,435.90.
+    assert_eq!((held.raw(), held.scale()), (48_818_600, 4));
+
+    set_rows(vec![row("02", "68", "35.97", ""), row("02", "3", "", "")]);
+    let none = venue
+        .cash_observation(now)
+        .balance
+        .expect("a fresh balance")
+        .unfilled_buy_amount;
+    assert_eq!(
+        none, None,
+        "an open buy without a price leaves the figure out"
+    );
+}
+
 #[test]
 fn a_us_trade_date_is_new_yorks() {
     // 2026-10-22 01:00 UTC is still 2026-10-21 in New York (21:00 EDT).

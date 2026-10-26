@@ -1504,6 +1504,8 @@ export interface BrokerBook {
     total_eval: string | null;
     total_eval_blank_reason: string | null;
     total_eval_as_of: string | null;
+    /** 서버가 증권사 값을 더해 총평가금액을 낸 경우의 기준 문장(미장 — 보유 평가금액 합 + 주문가능현금 + 미체결 매수 금액, 10-27). 증권사가 직접 적은 값이면 null. */
+    total_eval_basis: string | null;
     as_of: string | null;
     quality: string | null;
     source_tr: string | null;
@@ -1625,6 +1627,7 @@ function parseBrokerBookOf(value: unknown, path: string, defects: RowDefect[]): 
       total_eval: decimalOrNull(has(co, 'total_eval', cp), `${cp}.total_eval`),
       total_eval_blank_reason: strOrNull(opt(co, 'total_eval_blank_reason') ?? null, `${cp}.total_eval_blank_reason`),
       total_eval_as_of: timeOrNull(opt(co, 'total_eval_as_of') ?? null, `${cp}.total_eval_as_of`),
+      total_eval_basis: strOrNull(opt(co, 'total_eval_basis') ?? null, `${cp}.total_eval_basis`),
       as_of: timeOrNull(has(co, 'as_of', cp), `${cp}.as_of`),
       quality: strOrNull(has(co, 'quality', cp), `${cp}.quality`),
       source_tr: strOrNull(has(co, 'source_tr', cp), `${cp}.source_tr`),

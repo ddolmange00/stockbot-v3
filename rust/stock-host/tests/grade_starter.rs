@@ -2323,6 +2323,7 @@ fn us_live_cash(
             fees_today: None,
             buy_amount_today: None,
             sell_amount_today: None,
+            unfilled_buy_amount: None,
             account_totals: std::collections::BTreeMap::new(),
             holdings: Vec::new(),
             active_after: Vec::new(),
