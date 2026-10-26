@@ -152,7 +152,7 @@ pub fn judge(
 /// A tag of parts: false when one known part is false, true when all are known true, else the
 /// first unknown part's cause.
 fn all_of(parts: &[Reading<bool>]) -> Reading<bool> {
-    if parts.iter().any(|p| *p == Ok(false)) {
+    if parts.contains(&Ok(false)) {
         return Ok(false);
     }
     match parts.iter().find_map(|p| p.err()) {

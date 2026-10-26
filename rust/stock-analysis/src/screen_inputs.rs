@@ -2249,10 +2249,7 @@ fn junk_story_rows(
         let carried = rows
             .iter()
             .filter(|r| r.feature_id == since_id)
-            .filter(|r| {
-                r.value_raw
-                    .is_some_and(|since| since < i64::from(session_key))
-            })
+            .filter(|r| r.value_raw.is_some_and(|since| since < session_key))
             .count();
         report.notes.push(format!(
             "honey {code}: {listed} of {} names graded S (꿀종목), {carried} listed since an \
