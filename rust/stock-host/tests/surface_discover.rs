@@ -1,13 +1,17 @@
 //! `plan/UI.md` §17 — the stage-4 read models of the 시장 후보 page: the Rust
 //! runner's own candidates with the core screen (`ui.discover.v1`) and the screener blocks
-//! (`ui.screener.v1`). The retired Python display scans are no source (③); the retired
-//! watchlist's model (`ui.watchlist.v1`) went with its sections (FIX-1021 B6).
+//! (`ui.screener.v1`: the tag edge and the 꿀종목 list). The retired Python display scans are
+//! no source (③); the retired watchlist's model (`ui.watchlist.v1`) went with its sections
+//! (FIX-1021 B6).
 //!
 //! The legacy side is the stage-1 fixture export with the watchlist columns
 //! added (shapes copied from the Python export, synthetic values); the runner
 //! side is a state directory the production writer filled
 //! (`support/world.rs`): KR `005930` scenario-ready, KR `000660` observing,
-//! KR `111111` discovered, US `AAPL` discovered.
+//! KR `111111` discovered, US `AAPL` discovered. The KR 꿀종목 rows are the
+//! producer's own writer's (`stock_analysis::honey::rows_of`) committed to the
+//! temporary root's features lake, with a symbol master naming their ids; the
+//! US has no `scrin_honey` set.
 //!
 //! Goldens live in `tests/fixtures/discover/golden/` (the desk's vitest and
 //! its FIXTURE mode read them); set `STOCK_HOST_UPDATE_GOLDEN=1` to rewrite
@@ -177,34 +181,206 @@ fn runner_world() -> (World, RuntimeConfig) {
     (world, config)
 }
 
-/// The stage-1 fixture repository with the stage-4 producer columns and files.
-/// The KR HIDDEN_GEM producer snapshot (`tests/fixtures/acc_inputs/KR`, the
-/// Python job's own output) re-dated to a Tuesday 2026-09-22 close, produced
-/// that evening — before the tick (`now_a`, 2026-09-23 12:02 KST).
-fn install_acc_snapshot(repo: &LegacyRepo) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acc_inputs/KR");
-    let source = std::fs::read_dir(&dir)
+fn utc_ns(day: &str, hour: u32, minute: u32) -> i64 {
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
         .unwrap()
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .find(|path| path.to_string_lossy().ends_with(".acc_inputs.v1.json"))
-        .unwrap();
-    let mut doc: Value = serde_json::from_slice(&std::fs::read(source).unwrap()).unwrap();
-    let produced: i64 = 1_790_074_800_000_000_000; // 2026-09-22T11:00:00Z
-    doc["as_of_date"] = json!("2026-09-22");
-    doc["as_of_ns"] = json!(1_790_058_600_000_000_000_i64); // 15:30 KST
-    doc["produced_at_ns"] = json!(produced);
-    let folder = repo.root().join("data/state/acc_inputs/KR");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(
-        folder.join(format!("2026-09-22.{produced}.acc_inputs.v1.json")),
-        serde_json::to_vec(&doc).unwrap(),
+        .and_hms_opt(hour, minute, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_nanos_opt()
+        .unwrap()
+}
+
+/// The KR codes the 꿀종목 fixture names, in the symbol master's minting order.
+const HONEY_CODES: [&str; 9] = [
+    "005930", "000660", "111111", "222222", "444444", "666666", "333333", "777777", "555555",
+];
+
+/// The KR `scrin_honey` set as the story run commits it — the producer's own row writer
+/// (`stock_analysis::honey::rows_of`) on story columns built here — and a symbol master naming the
+/// ids (`KR-…` → KRX code). Two sessions, each run at 21:30 KST:
+///
+/// * 2026-09-21: `005930` S (listed since 2026-09-17 by its earlier run), `555555` S, `000660` A.
+/// * 2026-09-22 21:30 KST: `005930` S (since carried), `000660` A, then a rerun an hour later
+///   grading it S (the newest row of the session wins, listed since 2026-09-22), `111111` ·
+///   `222222` · `444444` · `666666` S (`666666` without its price states), `333333` A, `777777`
+///   with no company item known (no score). `555555` is not judged on 2026-09-22.
+///
+/// Every S company has the earnings (a turnaround) and the cash quality known and the three
+/// filings items unknown (`WINDOW_SHORT`); the earnings-yield percentile sets the score.
+fn install_honey(repo: &LegacyRepo) {
+    use stock_analysis::feature_commit::{commit_features, month_of};
+    use stock_analysis::honey::{Prior, SET_HONEY, rows_of};
+    use stock_analysis::screen_sources::PriceStates;
+    use stock_analysis::story_inputs::Cause;
+    use stock_domain::lake::instrument_features_segment;
+    use stock_domain::market::MarketId;
+    use stock_symbol::arrow_io::{self, CommitLedger};
+    use stock_symbol::{Alias, EventKind, ListingEvent, NewListingEvent, SymbolMaster, Venue};
+
+    let listed_ns = utc_ns("2025-01-02", 0, 0);
+    let mut master = SymbolMaster::new();
+    let mut ids = std::collections::BTreeMap::new();
+    let mut events = Vec::new();
+    for code in HONEY_CODES {
+        let id = master
+            .mint(MarketId::Kr, "honey-fixture", "honey-fixture-rev")
+            .expect("mint");
+        events.push(
+            ListingEvent::new(NewListingEvent {
+                event_id: format!("krx-{code}"),
+                revision: 0,
+                kind: EventKind::Listed,
+                instrument: id.clone(),
+                provider_id: "kis".into(),
+                alias: Alias::Venue {
+                    venue: Venue::Krx,
+                    provider_symbol: code.into(),
+                },
+                valid_from_ns: listed_ns,
+                valid_to_ns: None,
+                source_id: "symbol-master-fixture".into(),
+                source_revision: "universe-1".into(),
+                occurred_at_ns: listed_ns,
+                available_at_ns: listed_ns,
+                ingested_at_ns: listed_ns,
+                supersedes: None,
+            })
+            .expect("listing"),
+        );
+        ids.insert(code, id.as_str().to_owned());
+    }
+    arrow_io::commit(&CommitLedger {
+        root: &repo.root().join("data/lake/canonical"),
+        market: MarketId::Kr,
+        period: "2025",
+        events: &events,
+        writer_id: "honey-fixture",
+        source_revisions: &[stock_symbol::id_scheme_marker("canonical")],
+        expected_prev: 0,
+    })
+    .expect("the symbol master");
+
+    let company = |pctile: Option<f64>| -> std::collections::BTreeMap<String, Result<f64, String>> {
+        let Some(pctile) = pctile else {
+            return std::collections::BTreeMap::new();
+        };
+        [
+            ("eg_turnaround", Ok(1.0)),
+            ("eg_oi_yoy_pct", Ok(12.0)),
+            ("eg_rev_yoy_pct", Ok(5.0)),
+            ("q_cash_quality", Ok(1.0)),
+            ("q_ey_pctile", Ok(pctile)),
+            ("q_earn_yield", Ok(0.08)),
+            ("cf_count", Err("WINDOW_SHORT")),
+            ("ac_clear", Err("WINDOW_SHORT")),
+            ("it_treasury_60d", Err("WINDOW_SHORT")),
+        ]
+        .into_iter()
+        .map(|(field, value)| (field.to_owned(), value.map_err(str::to_owned)))
+        .collect()
+    };
+    let price = Ok(PriceStates {
+        ext200_pct: 6.0,
+        off_high_pct: -35.0,
+        trend_up: true,
+    });
+    let mut rows = Vec::new();
+    let mut write = |code: &str,
+                     ts_ns: i64,
+                     session: i64,
+                     pctile: Option<f64>,
+                     price: &Result<PriceStates, Cause>,
+                     prior: Option<Prior>| {
+        rows_of(
+            MarketId::Kr,
+            &ids[code],
+            (ts_ns, ts_ns + 60_000_000_000),
+            session,
+            &company(pctile),
+            price,
+            prior.as_ref(),
+            &mut rows,
+        );
+    };
+    let old = utc_ns("2026-09-21", 12, 30);
+    let new = utc_ns("2026-09-22", 12, 30);
+    let rerun = utc_ns("2026-09-22", 13, 30);
+    let since_0917 = Prior {
+        session: 20_260_918,
+        listed: true,
+        since: Some(20_260_917),
+    };
+    write(
+        "005930",
+        old,
+        20_260_921,
+        Some(1.0),
+        &price,
+        Some(since_0917),
+    );
+    write("555555", old, 20_260_921, Some(1.0), &price, None);
+    write("000660", old, 20_260_921, Some(0.0), &price, None);
+    let carried = Prior {
+        session: 20_260_921,
+        listed: true,
+        since: Some(20_260_917),
+    };
+    let not_listed = Prior {
+        session: 20_260_921,
+        listed: false,
+        since: None,
+    };
+    write("005930", new, 20_260_922, Some(1.0), &price, Some(carried));
+    write(
+        "000660",
+        new,
+        20_260_922,
+        Some(0.0),
+        &price,
+        Some(not_listed),
+    );
+    write(
+        "000660",
+        rerun,
+        20_260_922,
+        Some(0.75),
+        &price,
+        Some(not_listed),
+    );
+    write("111111", new, 20_260_922, Some(0.5), &price, None);
+    write("222222", new, 20_260_922, Some(0.5), &price, None);
+    write("444444", new, 20_260_922, Some(1.0), &price, None);
+    write(
+        "666666",
+        new,
+        20_260_922,
+        Some(0.5),
+        &Err(Cause::D1HistoryShort),
+        None,
+    );
+    write("333333", new, 20_260_922, Some(0.0), &price, None);
+    write("777777", new, 20_260_922, None, &price, None);
+    commit_features(
+        &repo.root().join("data/lake/features"),
+        rows,
+        |row| {
+            Ok(instrument_features_segment(
+                MarketId::Kr,
+                SET_HONEY,
+                &month_of(row.ts_ns)?,
+            ))
+        },
+        "honey-fixture",
+        &["fixture".to_string()],
+        false,
     )
-    .unwrap();
+    .expect("the KR scrin_honey set");
 }
 
 fn legacy() -> LegacyRepo {
     let repo = LegacyRepo::full("discover");
-    install_acc_snapshot(&repo);
+    install_honey(&repo);
     repo.edit_snapshot(|doc| {
         doc["watchlist"]["rows"] = json!([
             {"symbol": "005930", "registered_at": "2026-09-18", "registration_source": "auto",
@@ -387,14 +563,31 @@ fn build(repo: &LegacyRepo, config: &RuntimeConfig) -> Built {
     let view = View::new(&ctx, &names);
     let read = RuntimeRead::poll(config, now_a());
     let mut files = DiscoverFiles::default();
-    files.refresh(repo.root(), config, now_a());
-    // The ④ batch runs on its own thread: read the settled screen.
-    assert!(files.charts.settle(std::time::Duration::from_secs(300)));
+    files.refresh(repo.root());
     Built {
         kr: discover::discover(&view, &read, &files, "KR", None),
         us: discover::discover(&view, &read, &files, "US", None),
-        screener: discover::screener(&view, &files),
+        screener: discover::screener(&view, &read, &files),
     }
+}
+
+/// The codes of a 꿀종목 block's rows, in its order.
+fn honey_codes(block: &Value) -> Vec<&str> {
+    block["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["code"].as_str().unwrap())
+        .collect()
+}
+
+fn honey_row<'a>(block: &'a Value, code: &str) -> &'a Value {
+    block["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["code"] == code)
+        .unwrap_or_else(|| panic!("{code} listed"))
 }
 
 // ── goldens ─────────────────────────────────────────────────────────────────
@@ -549,8 +742,8 @@ fn golden_discover_models_are_the_runners_list() {
     );
 
     // The screener: no receipts block (they were the retired scan's), the
-    // significant tags only, one 종목 발굴 table per market (FIX-1021 B5) —
-    // no separate factor or hidden-gem block.
+    // significant tags only, one 꿀종목 list per market — the retired 종목 발굴
+    // table's groups, factor cell and hidden-gem head are gone.
     for market in ["KR", "US"] {
         let m = &screener["markets"][market];
         assert!(m.get("receipts").is_none());
@@ -561,67 +754,219 @@ fn golden_discover_models_are_the_runners_list() {
     assert_eq!(edge["report_date"], "2026-09-22");
     assert!(screener["markets"]["US"]["tag_edge"].is_null());
 
-    // KR: the HIDDEN_GEM snapshot judged for the day after its as-of (no KR
-    // core screen in the fixture): ① met (the interim cash-flow TTM), ② not
-    // met (a broker opinion in six months), ③ met (a direct buyback whose
-    // acquisition runs, an institutional streak) → 꿀종목 · 실적·재무 우량 · 촉매, no grade
-    // while ④ is open.
+    // KR: the newest session's run (2026-09-22), its newest row of each name (000660's rerun).
     let kr = &screener["markets"]["KR"]["discover"];
-    assert_eq!(kr["hidden_gem"]["decision_date"], "2026-09-23");
-    assert_eq!(kr["hidden_gem"]["as_of_date"], "2026-09-22");
-    assert!(kr["core_screen"].is_null());
-    let samsung = kr["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["code"] == "005930")
-        .expect("005930 stands in a group");
-    assert_eq!(
-        samsung["groups"],
-        json!(["HIDDEN_GEM", "QUALITY", "CATALYST"])
-    );
-    // The buyback runs; the institution side bought 5 shares (5,000 = 1 % of the
-    // 500,000 average traded value) on every session — a streak that counts.
-    assert_eq!(samsung["catalyst_kinds"], json!(["BUYBACK", "FLOW_STREAK"]));
-    assert_eq!(samsung["grade"], Value::Null);
-    assert_eq!(samsung["conditions"]["quality"]["verdict"], "MET");
-    assert_eq!(samsung["conditions"]["neglect"]["verdict"], "NOT_MET");
-    assert_eq!(samsung["conditions"]["catalyst"]["verdict"], "MET");
-    assert_eq!(samsung["conditions"]["chart"]["verdict"], "UNKNOWN");
-    // A met condition carries the parts that meet it, each with value, source and as-of.
-    let quality = samsung["conditions"]["quality"]["parts"].as_array().unwrap();
-    assert_eq!(quality.len(), 4);
-    for part in quality {
-        assert_eq!(part["verdict"], "MET");
-        assert!(!part["value"].as_str().unwrap().is_empty(), "{part}");
-        assert!(part["source"].as_str().unwrap().contains("dart_openapi"), "{part}");
-        assert_eq!(part["as_of"], "2026-06-30");
+    for key in [
+        "groups",
+        "hidden_gem",
+        "core_screen",
+        "chart_batch",
+        "undecided",
+    ] {
+        assert!(kr.get(key).is_none(), "retired {key}");
     }
-    let buyback = &samsung["conditions"]["catalyst"]["parts"][0];
-    assert_eq!(buyback["id"], "catalyst.buyback");
-    assert!(buyback["value"].as_str().unwrap().contains("2026-08-20 공시"));
-    // Every instrument the table does not list is counted, with the line.
-    assert!(kr["undecided"]["line"].as_str().unwrap().starts_with("판정 불가 "));
-    assert!(kr.get("open_rulings").is_none());
-    // The US: no snapshot, the factor screen alone — 팩터 상위 rows, the
-    // producer's raw values on each.
-    let us = &screener["markets"]["US"]["discover"];
-    assert!(us["hidden_gem"].is_null());
+    assert_eq!(kr["rule"], stock_strategy::playbook::story::HONEY_RULE);
+    assert_eq!(kr["session"], "2026-09-22");
+    assert_eq!(kr["produced_at"], "2026-09-22T13:31:00.000000Z");
+    assert_eq!(
+        kr["counts"],
+        json!({
+            "names": 8, "scored": 7, "listed": 6,
+            "grades": {"S": 6, "A": 1, "B": 0, "C": 0},
+            "status": {"CANDIDATE": 0, "HELD": 0, "SETUP_BELOW": 0, "WAITING": 6},
+            "tags": {"CHEAP": 5, "PULLBACK": 5, "NEAR_HIGH": 0},
+        })
+    );
+    // The listed names only (grade S, not `333333` A or `777777` unscored; not `555555`, which
+    // the newest session did not judge): one status (the runner holds no card or lot here), the
+    // score high to low, then the code.
+    assert_eq!(
+        honey_codes(kr),
+        ["005930", "444444", "000660", "111111", "222222", "666666"]
+    );
+    let samsung = honey_row(kr, "005930");
+    assert_eq!(samsung["name"], "삼성전자");
+    assert_eq!(samsung["grade"], "S");
+    assert_eq!(samsung["status"], "WAITING");
+    assert!(samsung["card_grade"].is_null());
+    assert_eq!(samsung["card_grade_blank_reason"]["code"], "NOT_APPLICABLE");
+    // `since` is the producer's carry; `days` counts both ends — calendar days, the fixture's
+    // deployment having no trading-day calendar (the gap says why).
+    assert_eq!(samsung["since"], "2026-09-17");
+    assert_eq!(samsung["days"], 6);
+    assert_eq!(kr["days_basis"], "CALENDAR_DAYS");
+    let gaps = kr["gaps"].as_array().unwrap();
+    assert!(gaps.iter().any(|g| g["field"] == "days"), "{gaps:?}");
+    // No KR core screen in the fixture: no sector, and why.
+    assert!(samsung["sector"].is_null());
+    assert!(gaps.iter().any(|g| g["field"] == "sector"), "{gaps:?}");
+    // Each company item: its f, or no f and the producer's cause.
+    let items = samsung["items"].as_array().unwrap();
+    let ids: Vec<&str> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        ids,
+        [
+            "earn_growth",
+            "quality",
+            "catalyst_filing",
+            "insider_treasury",
+            "adverse_clear"
+        ]
+    );
+    assert_eq!(items[0]["f"], 1.0);
+    assert!(items[0]["cause"].is_null());
+    assert_eq!(items[2]["cause"], "WINDOW_SHORT");
+    assert!(items[2]["f"].is_null());
+    assert_eq!(
+        samsung["tags"],
+        json!({"cheap": true, "pullback": true, "near_high": false})
+    );
+    // 000660: its rerun graded it S, listed from this session.
+    let hynix = honey_row(kr, "000660");
+    assert_eq!(hynix["since"], "2026-09-22");
+    assert_eq!(hynix["days"], 1);
+    // 666666 without its price states: the cause, and the tags that need them unknown.
+    let short = honey_row(kr, "666666");
+    assert!(short["ext200_pct"].is_null());
     assert!(
-        us["hidden_gem_blank_reason"]["text"]
+        short["ext200_pct_blank_reason"]["text"]
             .as_str()
             .unwrap()
-            .contains("ingest_acc_inputs --market US")
+            .contains("D1_HISTORY_SHORT")
     );
+    assert!(short["tags"]["cheap"].is_null() && short["tags"]["near_high"].is_null());
+    // The rows page as the screener's other rows did (`/api/v1/screener/rows`).
+    let mut published = built.screener.data.clone();
+    let kept = discover::take_rows(&mut published, "s1".into());
     assert_eq!(
-        us["core_screen"]["exclusion_top"][0],
-        json!({"reason": "family_missing:value", "count": 2408})
+        published["markets"]["KR"]["discover"]["rows_paged"],
+        json!({"total": 6, "snapshot": "s1"})
     );
-    for row in us["rows"].as_array().unwrap() {
-        assert_eq!(row["groups"], json!(["FACTOR_TOP"]), "{row}");
-        assert!(row["factor"]["position"].as_i64().unwrap() <= discover::FACTOR_TOP);
-        assert!(row["factor"].get("axis_values").is_some());
-    }
+    let page = discover::rows_page(&kept, "KR", 0);
+    assert_eq!(page["rows"].as_array().unwrap().len(), 6);
+    assert_eq!(page["page"]["total"], 6);
+    // The US: no `scrin_honey` set — the block null with why, never an empty list.
+    let us = &screener["markets"]["US"];
+    assert!(us["discover"].is_null());
+    assert_eq!(us["discover_blank_reason"]["code"], "NOT_READY");
+    assert!(
+        us["discover_blank_reason"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("scrin_honey")
+    );
+    let files: Vec<(&str, &str)> = built
+        .screener
+        .files
+        .iter()
+        .map(|f| (f.name, f.status.code()))
+        .collect();
+    assert!(files.contains(&("scrin_honey_kr", "OK")), "{files:?}");
+    assert!(files.contains(&("scrin_honey_us", "MISSING")), "{files:?}");
+}
+
+/// The runner's own facts beside each 꿀종목 (CONTRACT §3): an A/B card in the runner's latest
+/// day record = `CANDIDATE` with that card (the better of two), a held name = `HELD` (ahead of
+/// its C name), a C/D name = `SETUP_BELOW`, else `WAITING`; the list in that order.
+#[test]
+fn honey_rows_carry_the_runners_status() {
+    use stock_domain::sqlite::day_records::{CandidateDay, CandidateNames};
+    let mut world = World::new();
+    world.initialize(&kr());
+    let mut fill = ScriptAdapter::filling("F-honey");
+    world.buy("W01", "i-honey", "lot-honey", 10, &mut fill, 10);
+    let card = |strategy: &str, setup: &str, grade: &str, score_ppm: u32| CandidateDay {
+        session: "2026-09-23".into(),
+        market: "KR".into(),
+        symbol: "KR:000660".into(),
+        strategy: strategy.into(),
+        setup: setup.into(),
+        grade: grade.into(),
+        score_ppm,
+        s_ppm: None,
+        p_ppm: Some(score_ppm),
+        w_ppm: None,
+        indicators_json: "[]".into(),
+        scenario_json: None,
+    };
+    let day = stock_host::execution::DayRecords {
+        candidates: vec![
+            card("S05_BREAKOUT@1.0.0", "BRK", "B", 690_000),
+            card("S03S_SWING_PULLBACK_BUY@1.6.0", "PB_PULL", "A", 712_000),
+        ],
+        names: vec![CandidateNames {
+            session: "2026-09-23".into(),
+            market: "KR".into(),
+            grade: "C".into(),
+            symbols: vec!["KR:111111".into(), "KR:005930".into()],
+        }],
+        ..stock_host::execution::DayRecords::default()
+    };
+    let issued = world.runtime().runner_state().unwrap().issued_seq;
+    let now = world.tick();
+    let tick = TickCommit {
+        tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
+        issued_seq: issued,
+        day,
+        execution_cursor: None,
+        candidates: Vec::new(),
+        families: Vec::new(),
+        allocations: Vec::new(),
+        positions: Vec::new(),
+        plans: Vec::new(),
+        cancels: Vec::new(),
+        holds: Vec::new(),
+        human: Vec::new(),
+        human_waits: Vec::new(),
+        judge_view: Vec::new(),
+    };
+    world
+        .runtime()
+        .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+        .unwrap();
+    let dir = world.dir.0.clone();
+    let config_path = dir.join("shadow_config.json");
+    let instruments: Vec<Value> = ["005930", "000660", "111111", "222222", "444444", "666666"]
+        .into_iter()
+        .map(|code| json!({"instrument_id": format!("KR:{code}"), "venue_symbol": {"market": "KR", "symbol": code, "valid_from_ns": 0, "valid_to_ns": null}}))
+        .collect();
+    std::fs::write(
+        &config_path,
+        serde_json::to_vec(&json!({"schema": "shadow_config.v1", "instruments": instruments}))
+            .unwrap(),
+    )
+    .unwrap();
+    let config = RuntimeConfig {
+        state_dirs: vec![dir],
+        shadow_configs: vec![config_path],
+    };
+    let repo = legacy();
+    let built = build(&repo, &config);
+    let kr = &built.screener.data["markets"]["KR"]["discover"];
+    assert_eq!(
+        honey_codes(kr),
+        ["000660", "005930", "111111", "444444", "222222", "666666"]
+    );
+    let hynix = honey_row(kr, "000660");
+    assert_eq!(hynix["status"], "CANDIDATE");
+    assert_eq!(hynix["card_grade"], "A");
+    assert_eq!(hynix["strategy"], "S03S_SWING_PULLBACK_BUY@1.6.0");
+    assert_eq!(hynix["setup"], "PB_PULL");
+    let samsung = honey_row(kr, "005930");
+    assert_eq!(samsung["status"], "HELD");
+    assert!(samsung["strategy"].is_null());
+    let below = honey_row(kr, "111111");
+    assert_eq!(below["status"], "SETUP_BELOW");
+    assert!(below["card_grade"].is_null(), "no letter outside A/B");
+    assert_eq!(below["card_grade_blank_reason"]["code"], "NOT_APPLICABLE");
+    assert_eq!(honey_row(kr, "444444")["status"], "WAITING");
+    assert_eq!(
+        kr["counts"]["status"],
+        json!({"CANDIDATE": 1, "HELD": 1, "SETUP_BELOW": 1, "WAITING": 3})
+    );
+    assert_eq!(kr["runner_session"], "2026-09-23");
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&built.screener.data);
+    assert!(unreasoned.is_empty(), "{unreasoned:?}");
 }
 
 /// Without a runner deployment the runner block is unknown (`null` + reason),
@@ -634,6 +979,21 @@ fn an_unreadable_runner_is_unknown_not_empty() {
     assert!(kr["runner"]["rows"].is_null());
     assert_eq!(kr["runner"]["runtime_source"]["status"], "NOT_CONFIGURED");
     assert_eq!(kr["counts"]["KR"]["runner"], Value::Null);
+    // The 꿀종목 rows stand; their runner status is unknown with why — never `WAITING`.
+    let honey = &built.screener.data["markets"]["KR"]["discover"];
+    assert_eq!(honey["rows"].as_array().unwrap().len(), 6);
+    let row = &honey["rows"][0];
+    assert!(row["status"].is_null());
+    assert_eq!(row["status_blank_reason"]["code"], "UNJUDGEABLE");
+    // Every status key stays, uncounted (null with why) — never 0.
+    for status in ["CANDIDATE", "HELD", "SETUP_BELOW", "WAITING"] {
+        assert!(honey["counts"]["status"][status].is_null(), "{status}");
+        assert_eq!(
+            honey["counts"]["status"][format!("{status}_blank_reason")]["code"],
+            "UNJUDGEABLE"
+        );
+    }
+    assert!(stock_host::surface_http::blank::reasonless_nulls(&built.screener.data).is_empty());
 }
 
 /// No export: the discover models do not read it (the runner's list and the

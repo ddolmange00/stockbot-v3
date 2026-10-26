@@ -58,7 +58,7 @@ pub mod desk_pattern;
 pub mod discover;
 pub mod envelope;
 pub mod filecache;
-pub mod hidden_gem;
+pub mod honey;
 pub mod hub;
 pub mod interest;
 pub mod interest_list;

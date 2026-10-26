@@ -19,9 +19,19 @@
 //! * the sources the importer does not poll ([`DiscoverFiles`]): the latest
 //!   core screen of each market — the analysis lake's `core_screen` +
 //!   `core_screen_rows` (`stock_analysis::core_screen`, re-read when the
-//!   newest head partition's `CURRENT` changes) — and the latest tag-edge
-//!   verdict report of each market (a file read whole and closed at once when
-//!   its length or mtime changes).
+//!   newest head partition's `CURRENT` changes) —, the latest tag-edge
+//!   verdict report of each market (re-read when its partition's `CURRENT`
+//!   changes) and the newest 꿀종목 run of each market (the features lake's
+//!   `scrin_honey`, re-read when its newest partition's generation moves —
+//!   [`super::honey`]).
+//!
+//! `ui.screener.v1` is each market's tag edge and its 꿀종목 list
+//! (`markets.<M>.discover`, `super::honey::block`, 정민님 2026-10-26: the
+//! companies the story run graded S, with the runner's own status of each);
+//! the four-group 종목 발굴 table it replaces (HIDDEN_GEM · QUALITY ·
+//! CATALYST · FACTOR_TOP with the 회사순위 factor cell and the ④ chart batch
+//! over the `acc_inputs` snapshots) is retired. The rows leave the published
+//! model for `/api/v1/screener/rows` ([`take_rows`]).
 //!
 //! `ui.watchlist.v1` — the retired Python watchlist's heads — went with its sections
 //! (FIX-1021 B6): the owner's interest list is `ui.interest_list.v1`.
@@ -32,14 +42,13 @@
 //! receipts were not the runner's.
 //!
 //! Nothing here scores, ranks, grades or recommends. The runner list keeps the
-//! runner's order (newest discovered first), and a value no producer emits is
-//! a `gaps[]` entry with its reason.
+//! runner's order (newest discovered first), the 꿀종목 list the producer's
+//! grade, and a value no producer emits is a `gaps[]` entry with its reason.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
-use stock_strategy::accumulate::{Evaluation, Reading, Verdict};
 
 use super::blank;
 use super::briefing::{self, Reasons, View, time};
@@ -54,17 +63,10 @@ use crate::legacy_import::{FileMeta, SourceStatus};
 pub const DISCOVER: &str = "ui.discover.v1";
 /// `ui.screener.v1`.
 pub const SCREENER: &str = "ui.screener.v1";
-/// `ui.screener_rows.v1` — one page of a market's 종목 발굴 rows ([`ScreenerRows`]).
+/// `ui.screener_rows.v1` — one page of a market's 꿀종목 rows ([`ScreenerRows`]).
 pub const SCREENER_ROWS: &str = "ui.screener_rows.v1";
 /// D4 core rows (the Python reader's `DEFAULT_DISPLAY_ROWS`).
 pub const CORE_ROWS: usize = 20;
-/// The rank at or under which a factor-screen row is in the 팩터 상위 group
-/// of the 종목 발굴 screen (FIX-1021 B5).
-pub const FACTOR_TOP: i64 = 50;
-/// The producer flag that keeps a row out of 팩터 상위 (a holding company's
-/// consolidated profit over the parent's market cap — 33 of the top 50 on
-/// 2026-10-20); the row stays visible only through another group.
-pub const SCALE_SUSPECT: &str = "consolidated_scale_suspect";
 /// Significant tag rows of the screener tab.
 pub const TAG_ROWS: usize = 10;
 /// Exclusion reasons of the factor screen.
@@ -76,16 +78,6 @@ pub const CORE_LAKE: &str = "data/lake/analysis";
 pub const TAG_EDGE_DATASET: &str = "tag_edge_stats";
 
 // ── files the importer does not poll ────────────────────────────────────────
-
-/// The wall clock in ns — only to refuse a snapshot file stamped later than
-/// the instant it was found (`AccInputBook::refresh`).
-fn wall_ns() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| i64::try_from(elapsed.as_nanos()).ok())
-        .unwrap_or(0)
-}
 
 /// One latest-file source as last read.
 #[derive(Debug, Clone)]
@@ -242,7 +234,7 @@ impl Latest {
     }
 }
 
-/// The latest core screen and tag-edge report of each market.
+/// The latest core screen, tag-edge report and 꿀종목 run of each market.
 #[derive(Debug, Clone)]
 pub struct DiscoverFiles {
     /// KR core screen (analysis lake `core_screen/market=KR`).
@@ -253,106 +245,62 @@ pub struct DiscoverFiles {
     pub kr_edge: Latest,
     /// US tag edge (analysis lake `tag_edge_stats/market=US`).
     pub us_edge: Latest,
-    /// The HIDDEN_GEM input snapshots (`hidden_gem.rs`), opened at the first
-    /// refresh.
-    pub acc: Option<crate::composition::acc_inputs::AccInputBook>,
-    /// ④ of every listed instrument, one batch per daily-bar generation
-    /// (`hidden_gem::ChartBook`).
-    pub charts: super::hidden_gem::ChartBook,
+    /// The newest KR 꿀종목 run (features lake `scrin_honey`, [`super::honey`]).
+    pub kr_honey: super::honey::HoneyRead,
+    /// The newest US 꿀종목 run.
+    pub us_honey: super::honey::HoneyRead,
 }
 
 impl Default for DiscoverFiles {
     fn default() -> DiscoverFiles {
+        use stock_domain::market::MarketId;
         DiscoverFiles {
             kr_core: Latest::new("core_screen_kr", "data/lake/analysis/core_screen/market=KR"),
             us_core: Latest::new("core_screen_us", "data/lake/analysis/core_screen/market=US"),
             kr_edge: Latest::new("tag_edge_kr", "data/lake/analysis/tag_edge_stats/market=KR"),
             us_edge: Latest::new("tag_edge_us", "data/lake/analysis/tag_edge_stats/market=US"),
-            acc: None,
-            charts: super::hidden_gem::ChartBook::default(),
+            kr_honey: super::honey::HoneyRead::new(MarketId::Kr),
+            us_honey: super::honey::HoneyRead::new(MarketId::Us),
         }
     }
 }
 
 impl DiscoverFiles {
-    /// Re-reads what changed under `root` and starts the ④ batch of a market
-    /// whose daily bars or listed instruments moved (`hidden_gem::ChartBook`,
-    /// under the runtime config `deployment` names, at the tick `now_us`).
-    pub fn refresh(&mut self, root: &Path, deployment: &runtime::RuntimeConfig, now_us: i64) {
+    /// Re-reads what changed under `root`.
+    pub fn refresh(&mut self, root: &Path) {
         self.kr_core.refresh_core(root, "KR");
         self.us_core.refresh_core(root, "US");
         self.kr_edge.refresh_tag_edge(root, "KR");
         self.us_edge.refresh_tag_edge(root, "US");
-        let acc = self
-            .acc
-            .get_or_insert_with(|| super::hidden_gem::book(root));
-        // A folder that cannot be listed keeps what was read; the block says
-        // "no snapshot" until one is.
-        let _unlisted = acc.refresh(wall_ns());
-        for market in runtime::MARKETS {
-            let wanted = self.listed(market, now_us);
-            if !wanted.is_empty() {
-                self.charts.refresh(
-                    deployment,
-                    market_of(market),
-                    &wanted,
-                    now_us.saturating_mul(1_000),
-                );
-            }
-        }
-    }
-
-    /// Every instrument the 종목 발굴 screen of `market` lists: the latest
-    /// HIDDEN_GEM snapshot's and the core screen's.
-    fn listed(&self, market: &str, now_us: i64) -> BTreeSet<String> {
-        let mut out = core_symbols(self.core(market));
-        if let Some(snapshot) = self
-            .acc
-            .as_ref()
-            .and_then(|book| super::hidden_gem::latest(book, market, now_us))
-        {
-            out.extend(snapshot.instruments().map(str::to_string));
-        }
-        out
+        self.kr_honey.refresh(root);
+        self.us_honey.refresh(root);
     }
 
     /// What the last [`DiscoverFiles::refresh`] holds, as a comparable key:
-    /// each latest file read (path, length, mtime) and the snapshots the
-    /// hidden-gem book holds — a different key = something the screener
-    /// reads moved.
+    /// each latest file read (path, length, mtime) and each 꿀종목 partition
+    /// generation and symbol master — a different key = something the
+    /// screener reads moved.
     pub fn fingerprint(&self) -> String {
         let mut out = String::new();
         for latest in [&self.kr_core, &self.us_core, &self.kr_edge, &self.us_edge] {
             out.push_str(&format!("{:?}|{}|", latest.key, latest.status.code()));
         }
-        if let Some(book) = &self.acc {
-            for market in [
-                stock_domain::market::MarketId::Kr,
-                stock_domain::market::MarketId::Us,
-            ] {
-                let held = book.held(market);
-                out.push_str(&format!(
-                    "{}:{:p}|",
-                    held.len(),
-                    held.last().map_or(std::ptr::null(), std::sync::Arc::as_ptr)
-                ));
-            }
-        }
-        // A ④ batch that finished (or started) moves the screener too.
-        for market in [
-            stock_domain::market::MarketId::Kr,
-            stock_domain::market::MarketId::Us,
-        ] {
-            let (batch, running) = self.charts.batch(market);
-            out.push_str(&format!(
-                "{}:{running}|",
-                batch.map_or_else(String::new, |b| b.key.clone())
-            ));
+        for honey in [&self.kr_honey, &self.us_honey] {
+            out.push_str(&honey.fingerprint());
         }
         out
     }
 
-    fn core(&self, market: &str) -> &Latest {
+    /// The 꿀종목 run of `market`.
+    pub fn honey(&self, market: &str) -> &super::honey::HoneyRead {
+        if market == "US" {
+            &self.us_honey
+        } else {
+            &self.kr_honey
+        }
+    }
+
+    pub(super) fn core(&self, market: &str) -> &Latest {
         if market == "US" {
             &self.us_core
         } else {
@@ -369,7 +317,8 @@ impl DiscoverFiles {
     }
 }
 
-const CORE_MISSING: &str =
+/// Why a market's core screen is absent.
+pub(super) const CORE_MISSING: &str =
     "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음";
 const EDGE_MISSING: &str =
     "태그 edge 측정 없음 — tag_edge 작업(stock-analysis tag-edge)이 이 시장을 아직 계산하지 않음";
@@ -379,32 +328,13 @@ fn edge_missing(_market: &str) -> &'static str {
     EDGE_MISSING
 }
 
-/// The symbols of a read core screen.
-fn core_symbols(latest: &Latest) -> BTreeSet<String> {
-    latest
-        .summary
-        .as_ref()
-        .and_then(|summary| summary["rows"].as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|row| row["symbol"].as_str().map(str::to_string))
-        .collect()
-}
-
-fn market_of(market: &str) -> stock_domain::market::MarketId {
-    if market == "US" {
-        stock_domain::market::MarketId::Us
-    } else {
-        stock_domain::market::MarketId::Kr
-    }
-}
-
 /// `core_screen.v1` reduced to the head and **every** ranked row in file
 /// order (the producer writes them ranked) with the producer's own values —
 /// `axis_values` beside the percentiles, the market cap, the median traded
-/// value, the close and its date, the fiscal period, the flags (FIX-1021 B5:
-/// the 종목 발굴 join reads them all; this reader does not merge the second,
-/// DART layer — a declared gap).
+/// value, the close and its date, the fiscal period, the flags (the D4 core
+/// block shows the first [`CORE_ROWS`], the 꿀종목 list reads every row's
+/// sector; this reader does not merge the second, DART layer — a declared
+/// gap).
 fn core_summary(document: &Value) -> Result<Value, String> {
     let doc = document.as_object().ok_or("JSON 객체가 아님")?;
     if doc.get("schema").and_then(Value::as_str) != Some("core_screen.v1") {
@@ -634,7 +564,7 @@ fn runner_block(
 }
 
 /// A deployment's `runtime.sqlite`, read-only at its generation, or why it did not open.
-fn read_runtime(state_dir: &std::path::Path) -> Result<rusqlite::Connection, String> {
+pub(super) fn read_runtime(state_dir: &std::path::Path) -> Result<rusqlite::Connection, String> {
     let (file, conn) = runtime::read::open_checked(
         state_dir,
         runtime::read::RUNTIME_DB,
@@ -722,65 +652,6 @@ fn core_block(view: &View<'_>, files: &DiscoverFiles, market: &str) -> Value {
     })
 }
 
-/// Why each blank cell of a factor (core) screen row is blank, from the producer's own row
-/// reasons (`blank_reasons`, `stockbot/shared/contracts/core_screen.py` `CoreScreenRow`):
-/// an axis or family score without a value names the reason code that took it, a US row
-/// without its USD cap says whether the sector screener row was missing.
-fn reason_factor_row(row: &mut Value, market: &str) {
-    let codes: Vec<String> = row["blank_reasons"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_string)
-        .collect();
-    let axis_why = |axis: &str| match codes.iter().find(|code| code.starts_with(axis)) {
-        Some(code) => blank::unjudgeable(
-            format!("core 스크린 생산자 사유 {code} — 이 축 값이 없어 백분위 없음"),
-            "core 스크린 axis_values",
-            "값 없음",
-        ),
-        None => blank::unjudgeable(
-            format!(
-                "core 스크린이 {axis} 를 비워 씀 — 행 사유(blank_reasons {})에 이 축 사유 없음",
-                if codes.is_empty() {
-                    "없음".to_string()
-                } else {
-                    codes.join("·")
-                }
-            ),
-            "core 스크린 행",
-            "값 없음",
-        ),
-    };
-    for key in ["axis_percentiles", "axis_values", "family_scores"] {
-        if let Some(map) = row.get_mut(key).filter(|map| map.is_object()) {
-            blank::reason_nulls(map, axis_why);
-        }
-    }
-    let row_missing = codes.iter().any(|code| code == "screener_row_missing");
-    blank::reason_nulls(row, |key| match key {
-        "market_cap_usd" if market != "US" => {
-            blank::not_applicable("국장 행 — 시가총액은 억원 단위(market_cap_100m) 칸")
-        }
-        "market_cap_usd" if row_missing => blank::unjudgeable(
-            "섹터 스크리너 행 없음(screener_row_missing) — 시가총액(USD) 없음",
-            "섹터 스크리너 행",
-            "행 없음",
-        ),
-        "market_cap_usd" => blank::unjudgeable(
-            "섹터 스크리너 행에 시가총액(USD) 값 없음",
-            "섹터 스크리너 행 market_cap_usd",
-            "값 없음",
-        ),
-        _ => blank::unjudgeable(
-            format!("core 스크린 행에 {key} 값 없음"),
-            "core 스크린 행",
-            "값 없음",
-        ),
-    });
-}
-
 fn core_row(view: &View<'_>, market: &str, row: &Value) -> Value {
     let symbol = row.get("symbol").and_then(Value::as_str);
     let (name, reason) = view.name(Some(market), symbol, row.get("producer_name"));
@@ -855,380 +726,18 @@ fn edge_block(files: &DiscoverFiles, market: &str) -> (Value, Value) {
     }
 }
 
-// ── 종목 발굴 (FIX-1021 B5) ─────────────────────────────────────────────────
-
-/// The groups a 종목 발굴 row can stand in (`plan/FIX-1021.md` §3 B5).
-pub const GROUPS: [&str; 4] = ["HIDDEN_GEM", "QUALITY", "CATALYST", "FACTOR_TOP"];
-
-/// A catalyst part's kind on the screen.
-fn catalyst_kind(part_id: &str) -> Option<&'static str> {
-    match part_id {
-        "catalyst.buyback" => Some("BUYBACK"),
-        "catalyst.insider" => Some("INSIDER"),
-        "catalyst.flow_streak" => Some("FLOW_STREAK"),
-        "catalyst.earnings_surprise" => Some("EARNINGS_SURPRISE"),
-        _ => None,
-    }
-}
-
-/// The words of a kernel input, for the "가장 많이 빠진 입력" line.
-fn input_words(input: &str) -> &str {
-    match input {
-        "financials" => "재무제표",
-        "coverage" => "증권사 투자의견 원장",
-        "turnover" => "core 스크린 거래대금",
-        "buybacks" => "자사주 취득 공시",
-        "insider" => "내부자 소유 보고",
-        "flows" => "투자자별 순매수",
-        "earnings" => "실적 발표·컨센서스",
-        "bars.d1" => "완료 일봉",
-        other => other,
-    }
-}
-
-/// The groups `code` stands in: 꿀종목 (① and ③ met, or two conditions met),
-/// 실적·재무 우량 (①), 촉매 발생 (③, with the kinds met), 팩터 상위 (factor
-/// rank ≤ [`FACTOR_TOP`] without [`SCALE_SUSPECT`]).
-fn groups_of(
-    evaluation: Option<&Evaluation>,
-    core: Option<&Value>,
-) -> (Vec<&'static str>, Vec<&'static str>) {
-    let mut groups = Vec::new();
-    let mut kinds = Vec::new();
-    if let Some(e) = evaluation {
-        let quality = e.quality_condition.verdict == Verdict::Met;
-        let catalyst = e.catalyst.verdict == Verdict::Met;
-        if (quality && catalyst) || e.met >= 2 {
-            groups.push("HIDDEN_GEM");
-        }
-        if quality {
-            groups.push("QUALITY");
-        }
-        if catalyst {
-            groups.push("CATALYST");
-            kinds = e
-                .catalyst
-                .parts
-                .iter()
-                .filter(|p| p.verdict == Verdict::Met)
-                .filter_map(|p| catalyst_kind(&p.id))
-                .collect();
-        }
-    }
-    if let Some(row) = core {
-        let top = row["position"].as_i64().is_some_and(|p| p <= FACTOR_TOP);
-        let suspect = row["flags"]
-            .as_array()
-            .is_some_and(|flags| flags.iter().any(|f| f == SCALE_SUSPECT));
-        if top && !suspect {
-            groups.push("FACTOR_TOP");
-        }
-    }
-    (groups, kinds)
-}
-
-/// The inputs an undecided instrument is missing: those of its unknown parts
-/// (a part naming none counts under its own words).
-fn missing_inputs(e: &Evaluation) -> BTreeSet<String> {
-    [&e.quality_condition, &e.neglect, &e.catalyst, &e.chart]
-        .into_iter()
-        .filter(|r| r.verdict == Verdict::Unknown)
-        .flat_map(|r: &Reading| r.parts.iter().filter(|p| p.verdict == Verdict::Unknown))
-        .flat_map(|p| {
-            if p.inputs.is_empty() {
-                vec![p.part.clone()]
-            } else {
-                p.inputs.clone()
-            }
-        })
-        .collect()
-}
-
-/// A condition on a row: a met one with every part that meets it (the
-/// evidence), any other with its verdict and its open or failing parts' lines.
-fn row_condition(judged: &super::hidden_gem::Judged<'_>, code: &str, reading: &Reading) -> Value {
-    let mut out = judged.condition(code, reading);
-    if let Some(parts) = out.get_mut("parts").and_then(Value::as_array_mut) {
-        if reading.verdict == Verdict::Met {
-            parts.retain(|p| p["verdict"] == "MET");
-        } else {
-            parts.retain(|p| p["verdict"] != "MET");
-        }
-    }
-    out
-}
-
-/// The factor screen's cell of a row: rank, score and the producer's raw
-/// values (axis values and percentiles in full for a 팩터 상위 row).
-fn factor_cell(row: &Value, market: &str, trading_date: &Value, full: bool) -> Value {
-    let pick = |key: &str| row.get(key).cloned().unwrap_or(Value::Null);
-    let mut cell = json!({
-        "position": pick("position"),
-        "composite_score": number(row.get("composite_score")),
-        "trading_date": trading_date,
-        "flags": str_list(row.get("flags")),
-        "close": number(row.get("close")),
-        "close_date": pick("close_date"),
-        "fiscal_period_end": pick("fiscal_period_end"),
-    });
-    if market == "US" {
-        cell["market_cap_usd"] = number(row.get("market_cap_usd"));
-        cell["median_dollar_volume_usd"] = number(row.get("median_dollar_volume_usd"));
-    } else {
-        cell["market_cap_100m"] = number(row.get("market_cap_100m"));
-        cell["median_turnover_krw"] = number(row.get("median_turnover_krw"));
-    }
-    if full {
-        cell["family_scores"] = pick("family_scores");
-        cell["axis_values"] = pick("axis_values");
-        cell["axis_percentiles"] = pick("axis_percentiles");
-        cell["blank_reasons"] = str_list(row.get("blank_reasons"));
-        reason_factor_row(&mut cell, market);
-    }
-    blank::reason_nulls(&mut cell, |key| {
-        blank::unjudgeable(
-            format!("core 스크린 행에 {key} 값 없음"),
-            "core 스크린 행",
-            "값 없음",
-        )
-    });
-    cell
-}
-
-/// `ui.screener.v1` `markets.<M>.discover` — the 종목 발굴 table (module doc
-/// of `hidden_gem.rs`, FIX-1021 B5): the latest HIDDEN_GEM snapshot as the
-/// kernel judges it (④ from the batch) joined with **every** row of the latest
-/// core screen. A row = an instrument standing in at least one group
-/// ([`GROUPS`]), with its evidence; an instrument in none whose conditions are
-/// not all decided is counted, not listed — `undecided` names the input most
-/// of them miss. Nothing here scores or grades: the grade is the kernel's.
-fn discover_block(view: &View<'_>, files: &DiscoverFiles, market: &str) -> (Value, Value) {
-    let now_us = view.context().now_us;
-    let latest = files.core(market);
-    let core = latest.summary.as_ref();
-    let core_rows: BTreeMap<String, &Value> = core
-        .and_then(|summary| summary["rows"].as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|row| row["symbol"].as_str().map(|s| (s.to_string(), row)))
-        .collect();
-    let extra: BTreeSet<String> = core_rows.keys().cloned().collect();
-    let judged = match &files.acc {
-        Some(book) => super::hidden_gem::judge(book, &files.charts, market, now_us, &extra),
-        None => Err("꿀종목 입력 폴더를 아직 읽지 않음".to_string()),
-    };
-    let core_reason = latest
-        .reason
-        .clone()
-        .unwrap_or_else(|| CORE_MISSING.to_string());
-    if core.is_none()
-        && let Err(reason) = &judged
-    {
-        return (Value::Null, json!(format!("{reason} · {core_reason}")));
-    }
-    let trading_date = core.map_or(Value::Null, |summary| summary["trading_date"].clone());
-    let codes: BTreeSet<String> = match &judged {
-        Ok(j) => j.evaluations.keys().cloned().collect(),
-        Err(_) => extra.clone(),
-    };
-    let mut group_counts: BTreeMap<&str, u64> = GROUPS.iter().map(|g| (*g, 0)).collect();
-    let mut grades: BTreeMap<&str, u64> = [("A", 0), ("B", 0), ("C", 0)].into_iter().collect();
-    let mut undecided = 0_u64;
-    let mut decided_none = 0_u64;
-    let mut missing: BTreeMap<String, u64> = BTreeMap::new();
-    let mut rows: Vec<((usize, u8, i64), String, Value)> = Vec::new();
-    for code in &codes {
-        let evaluation = judged.as_ref().ok().and_then(|j| j.evaluations.get(code));
-        let core_row = core_rows.get(code).copied();
-        if let Some(grade) = evaluation.and_then(|e| e.grade) {
-            *grades.entry(grade.code()).or_default() += 1;
-        }
-        let (groups, kinds) = groups_of(evaluation, core_row);
-        if groups.is_empty() {
-            match evaluation {
-                Some(e) if e.unknown > 0 => {
-                    undecided += 1;
-                    for input in missing_inputs(e) {
-                        *missing.entry(input).or_default() += 1;
-                    }
-                }
-                None => undecided += 1,
-                Some(_) => decided_none += 1,
-            }
-            continue;
-        }
-        for group in &groups {
-            *group_counts.entry(*group).or_default() += 1;
-        }
-        let factor_top = groups.contains(&"FACTOR_TOP");
-        let (name, name_why) = view.name(
-            Some(market),
-            Some(code.as_str()),
-            core_row.and_then(|row| row.get("producer_name")),
-        );
-        let mut row = json!({
-            "code": code,
-            "name": name,
-            "sector": core_row.map_or(Value::Null, |row| row["sector"].clone()),
-            "groups": groups,
-            "catalyst_kinds": kinds,
-            "grade": evaluation.and_then(|e| e.grade).map(|g| g.code()),
-            "met": evaluation.map(|e| e.met),
-            "unknown": evaluation.map(|e| e.unknown),
-            "conditions": Value::Null,
-            "factor": core_row.map_or(Value::Null, |row| {
-                factor_cell(row, market, &trading_date, factor_top)
-            }),
-        });
-        if let (Ok(j), Some(e)) = (&judged, evaluation) {
-            row["conditions"] = json!({
-                "quality": row_condition(j, code, &e.quality_condition),
-                "neglect": row_condition(j, code, &e.neglect),
-                "catalyst": row_condition(j, code, &e.catalyst),
-                "chart": row_condition(j, code, &e.chart),
-            });
-        }
-        let unknown = evaluation.map_or(4, |e| e.unknown);
-        let judged_reason = judged.as_ref().err().cloned();
-        blank::reason_nulls(&mut row, |key| match key {
-            // `Evaluation::grade`: set only when no open condition can change it.
-            "grade" => blank::unjudgeable(
-                format!("등급 미정 — 판정 안 된 조건 {unknown}개가 등급을 바꿀 수 있음"),
-                "꿀종목 조건 판정(품질·소외·촉매·차트)",
-                "조건 미판정",
-            ),
-            "met" | "unknown" | "conditions" => blank::unjudgeable(
-                judged_reason
-                    .clone()
-                    .unwrap_or_else(|| "꿀종목 입력 스냅샷 없음".to_string()),
-                "꿀종목 입력 스냅샷",
-                "스냅샷 없음",
-            ),
-            "sector" if core_row.is_some() => blank::unjudgeable(
-                "core 스크린 행에 업종 없음",
-                "core 스크린 행 sector",
-                "값 없음",
-            ),
-            "factor" | "sector" => blank::unjudgeable(
-                match core {
-                    Some(_) => format!(
-                        "core 스크린 {} 순위 행에 없음(스크린 제외 종목)",
-                        trading_date.as_str().unwrap_or("?")
-                    ),
-                    None => core_reason.clone(),
-                },
-                "core 스크린 행",
-                "행 없음",
-            ),
-            _ => blank::unjudgeable(
-                name_why
-                    .clone()
-                    .unwrap_or_else(|| "종목 이름을 찾지 못함".to_string()),
-                "종목 사전",
-                "이름 없음",
-            ),
-        });
-        let order = (
-            usize::MAX - groups.len(),
-            u8::MAX - evaluation.map_or(0, |e| e.met),
-            core_row
-                .and_then(|row| row["position"].as_i64())
-                .unwrap_or(i64::MAX),
-        );
-        rows.push((order, code.clone(), row));
-    }
-    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let top = missing
-        .iter()
-        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
-        .map(|(input, count)| (input.clone(), *count));
-    let line = match &top {
-        Some((input, count)) => format!(
-            "판정 불가 {undecided} — 가장 많이 빠진 입력 {}({count})",
-            input_words(input)
-        ),
-        None => format!("판정 불가 {undecided}"),
-    };
-    let mut reasons = Reasons::default();
-    let mut block = json!({
-        "hidden_gem": judged.as_ref().map_or(Value::Null, |j| j.head()),
-        "core_screen": core.map_or(Value::Null, |summary| json!({
-            "trading_date": summary.get("trading_date"),
-            "generated_at": time(summary.get("generated_at_utc"), "generated_at_utc", &mut reasons),
-            "universe_count": summary.get("universe_count"),
-            "ranked_count": summary.get("ranked_count"),
-            "weights": summary.get("weights"),
-            "design_weight_covered": summary.get("design_weight_covered"),
-            "missing_design_axes": summary.get("missing_design_axes"),
-            "exclusion_top": summary.get("exclusion_top"),
-            "file": latest.path,
-        })),
-        "chart_batch": super::hidden_gem::chart_head(&files.charts, market_of(market)),
-        "factor_top": FACTOR_TOP,
-        "sources": judged.as_ref().map_or(Value::Array(Vec::new()), |j| j.sources()),
-        "unsupported": judged.as_ref().map_or(json!({}), |j| j.unsupported()),
-        "refused_files": files
-            .acc
-            .as_ref()
-            .map_or(Value::Array(Vec::new()), |book| super::hidden_gem::refused(book, market)),
-        "counts": {
-            "listed": codes.len(),
-            "rows": rows.len(),
-            "groups": group_counts,
-            "grades": grades,
-            "decided_none": decided_none,
-        },
-        "undecided": undecided_block(undecided, top.as_ref(), line),
-        "rows": rows.into_iter().map(|(_, _, row)| row).collect::<Vec<_>>(),
-    });
-    let snapshot_reason = judged.as_ref().err().cloned();
-    blank::reason_nulls(&mut block, |key| match key {
-        "hidden_gem" => blank::unjudgeable(
-            snapshot_reason
-                .clone()
-                .unwrap_or_else(|| "꿀종목 입력 스냅샷 없음".to_string()),
-            "꿀종목 입력 스냅샷",
-            "스냅샷 없음",
-        ),
-        _ => blank::unjudgeable(core_reason.clone(), "core 스크린", "스크린 없음"),
-    });
-    if let Some(head) = block.get_mut("core_screen").filter(|head| head.is_object()) {
-        blank::reason_nulls(head, |key| {
-            blank::unjudgeable(
-                format!("core 스크린 머리에 {key} 없음"),
-                "core 스크린 머리",
-                "값 없음",
-            )
-        });
-        head["blank_reason"] = reasons.value();
-    }
-    (block, Value::Null)
-}
-
-/// The undecided instruments' count and the input most of them miss, with
-/// the one line the screen shows (computed here — the screen invents none).
-fn undecided_block(count: u64, top: Option<&(String, u64)>, line: String) -> Value {
-    let mut out = json!({
-        "count": count,
-        "top_input": top.map(|(input, _)| input.clone()),
-        "top_input_words": top.map(|(input, _)| input_words(input).to_string()),
-        "top_input_count": top.map_or(0, |(_, n)| *n),
-        "line": line,
-    });
-    blank::reason_nulls(&mut out, |_| {
-        blank::not_applicable("판정 불가 종목 없음 — 빠진 입력 없음")
-    });
-    out
-}
+// ── the 꿀종목 list ─────────────────────────────────────────────────────────
 
 /// `ui.screener.v1` — each market's tag-edge summary (significant tags only —
-/// the verification body is 복기·검증 R2) and its 종목 발굴 table
-/// ([`discover_block`]: 꿀종목 and the factor screen in one, FIX-1021 B5).
-pub fn screener(view: &View<'_>, files: &DiscoverFiles) -> ModelOutput {
+/// the verification body is 복기·검증 R2) and its 꿀종목 list
+/// (`super::honey::block`: the newest `scrin_honey` run's listed names with
+/// the runner's own status of each, the core screen giving the sector).
+pub fn screener(view: &View<'_>, read: &RuntimeRead, files: &DiscoverFiles) -> ModelOutput {
     let mut markets = Map::new();
     for market in runtime::MARKETS {
         let (edge, edge_reason) = edge_block(files, market);
-        let (discover, discover_reason) = discover_block(view, files, market);
+        let (discover, discover_reason) =
+            super::honey::block(view, read, files.honey(market), files.core(market));
         markets.insert(
             market.to_string(),
             json!({
@@ -1244,14 +753,13 @@ pub fn screener(view: &View<'_>, files: &DiscoverFiles) -> ModelOutput {
     for (latest, market) in [(&files.kr_edge, "KR"), (&files.us_edge, "US")] {
         out_files.push(latest.file(edge_missing(market)));
     }
+    for honey in [&files.kr_honey, &files.us_honey] {
+        out_files.push(honey.file());
+    }
     for latest in [&files.kr_core, &files.us_core] {
         out_files.push(latest.file(CORE_MISSING));
     }
-    if let Some(book) = &files.acc {
-        for market in runtime::MARKETS {
-            out_files.push(super::hidden_gem::file(book, market, view.context().now_us));
-        }
-    }
+    out_files.extend(read.files());
     ModelOutput {
         data: json!({"markets": markets}),
         files: out_files,
@@ -1259,8 +767,9 @@ pub fn screener(view: &View<'_>, files: &DiscoverFiles) -> ModelOutput {
     }
 }
 
-/// The 종목 발굴 rows of the last `ui.screener.v1` build, by market (2026-10-26: the topic's 1 MB
-/// envelope cut KR to 200 of 1,256 rows and US to 66 of 442). The published model carries none —
+/// The 꿀종목 rows of the last `ui.screener.v1` build, by market (2026-10-26: the topic's 1 MB
+/// envelope cut the retired 종목 발굴 table's KR to 200 of 1,256 rows and US to 66 of 442; the
+/// 꿀종목 rows, each with its items and reasons, are paged the same way). The published model carries none —
 /// `discover.rows` is `[]` and `discover.rows_paged` says how many and under which `snapshot` —
 /// and `GET /api/v1/screener/rows` serves them in pages ([`rows_page`]).
 #[derive(Clone, Debug, Default, PartialEq)]

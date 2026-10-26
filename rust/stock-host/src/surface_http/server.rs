@@ -31,7 +31,7 @@
 //! | `GET /api/v1/instrument/outlook?market=&symbol=` · `POST /api/v1/instrument/outlook/summary` | `ui.instrument_outlook.v1` (plan/UI.md §19.2 — the runner's own rules over the same lake bars as one fact bundle; the POST queues one explanation row; [`super::outlook`]) |
 //! | `GET /api/v1/instrument/plan?market=&symbol=` | `ui.symbol_plan.v1` (plan/STR.md STR-24 — the conditional plan: what the runner's S04 rule waits for, where, on what evidence, stop and ladder, in template sentences; read only; [`super::symbol_plan`]) |
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
-//! | `GET /api/v1/screener/rows?market=KR\|US[&offset=&snapshot=]` | `ui.screener_rows.v1` — one page of a market's 종목 발굴 rows, which the screener leaves out (`discover.rows_paged`; [`super::discover::take_rows`]); always the last build's, its `page.snapshot` saying which |
+//! | `GET /api/v1/screener/rows?market=KR\|US[&offset=&snapshot=]` | `ui.screener_rows.v1` — one page of a market's 꿀종목 rows, which the screener leaves out (`discover.rows_paged`; [`super::discover::take_rows`]); always the last build's, its `page.snapshot` saying which |
 //! | `GET /api/v1/setups` paging | `offset=` and `snapshot=` page the kept screen ([`super::setup_screen`] **Pages**) |
 //! | `GET /api/v1/setups?market=KR\|US[&setup=&timing=&archetype=&bucket=]` | `ui.setup_screen.v1` — the latest knowable `scan_setup` run as one row per fired pair, server facets, the runner's candidate on the pair, read on request ([`super::setup_screen`], STR-31 §6) |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US[&account=]` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request; the market's Shadow account, or with `account=` that account (blank `422`, unknown `404`) |
@@ -719,7 +719,7 @@ async fn screener_model(State(state): State<AppState>, headers: HeaderMap) -> Re
     respond(&state.store.model(Model::Screener), &headers)
 }
 
-/// `ui.screener_rows.v1` — one page of a market's 종목 발굴 rows of the last screener build
+/// `ui.screener_rows.v1` — one page of a market's 꿀종목 rows of the last screener build
 /// (`?market=KR|US`, `offset=` the first row, `snapshot=` the build the client pages).
 async fn screener_rows(
     State(state): State<AppState>,

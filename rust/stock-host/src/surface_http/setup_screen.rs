@@ -280,13 +280,14 @@ struct Held {
 static CACHE: LazyLock<Mutex<HashMap<(PathBuf, &'static str), Held>>> =
     LazyLock::new(Mutex::default);
 
-/// The `scan_setup` periods of `market` on disk, newest first.
-fn periods(features: &Path, market: MarketId) -> Result<Vec<String>, String> {
+/// The `period=` partitions of the instrument feature `set` of `market` on disk, newest first
+/// (`scan_setup` here, `scrin_honey` for the 꿀종목 list, `super::honey`).
+pub(super) fn periods(features: &Path, market: MarketId, set: &str) -> Result<Vec<String>, String> {
     let dir = features
         .join(FEATURES_DATASET)
         .join(format!("market={}", market.code()))
         .join("scope=INSTRUMENT")
-        .join(format!("set={SETUP_SET}"));
+        .join(format!("set={set}"));
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -318,7 +319,7 @@ fn latest_run(
     let held = cache
         .entry((features.to_path_buf(), market.code()))
         .or_default();
-    let partitions: Vec<String> = periods(features, market)?
+    let partitions: Vec<String> = periods(features, market, SETUP_SET)?
         .into_iter()
         .take(MONTHS)
         .map(|period| instrument_features_segment(market, SETUP_SET, &period))
@@ -360,7 +361,12 @@ fn latest_run(
 
 /// The venue symbol of a master id in `market` at `at_ns` (the listing valid then, else the
 /// current one, else the one that started last).
-fn symbol_of(master: &SymbolMaster, market: MarketId, id: &str, at_ns: i64) -> Option<String> {
+pub(super) fn symbol_of(
+    master: &SymbolMaster,
+    market: MarketId,
+    id: &str,
+    at_ns: i64,
+) -> Option<String> {
     let canonical = CanonicalId::parse(id).ok()?;
     let listings: Vec<_> = master
         .listings_of(&canonical)

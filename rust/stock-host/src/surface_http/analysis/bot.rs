@@ -124,6 +124,22 @@ impl DayCards {
     pub(crate) fn unread(&mut self, why: String) {
         self.errors.push(why);
     }
+
+    /// The A/B cards read (`candidate_day`, every deployment's) — the 꿀종목 list's runner
+    /// overlay reads them by name (`surface_http::honey`).
+    pub(crate) fn cards(&self) -> &[stock_domain::sqlite::day_records::StoredCandidateDay] {
+        &self.cards
+    }
+
+    /// The C/D names read: `(session, grade, instrument id)` (`candidate_day_names`).
+    pub(crate) fn low(&self) -> &[(String, String, String)] {
+        &self.low
+    }
+
+    /// Why a deployment's day records did not read.
+    pub(crate) fn errors(&self) -> &[String] {
+        &self.errors
+    }
 }
 
 /// The market's latest-session day records of `ids` (`candidate_day` A/B rows, `candidate_day_names`

@@ -39,7 +39,7 @@ pub const COMPRESS_MIN_BYTES: usize = 1024;
 /// §15: the largest envelope (identity encoding) one response carries.
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 
-/// Bytes of rows one page of a paged list carries (the setups screen, the screener's 종목 발굴
+/// Bytes of rows one page of a paged list carries (the setups screen, the screener's 꿀종목
 /// rows — 2026-10-26: [`fit`] cut them to what one envelope holds and the rest never reached the
 /// desk): the cap less room for the rest of the data and the envelope around it.
 pub const PAGE_BUDGET: usize = MAX_BODY_BYTES - 256 * 1024;

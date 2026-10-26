@@ -213,8 +213,9 @@ pub const IDLE_AFTER_US: i64 = 30_000_000;
 /// the calendar, the event radar and the screener (together ~50 ms a build,
 /// 2026-09-29). They are rebuilt when an input the importer watches changed
 /// (an export file, a master, a semantic overlay) and otherwise every
-/// [`STEADY_EVERY_US`] (their clock rules — a stale export, a KST date — and
-/// the screener's unpolled files are then at most that late).
+/// [`STEADY_EVERY_US`] (their clock rules — a stale export, a KST date —,
+/// the screener's unpolled files and its 꿀종목 rows' runner status are then
+/// at most that late).
 const STEADY_MODELS: [Model; 3] = [Model::Calendar, Model::EventRadar, Model::Screener];
 /// The longest a steady model goes without a rebuild.
 pub const STEADY_EVERY_US: i64 = 10_000_000;
@@ -539,7 +540,7 @@ pub struct Store {
     /// The calendar rows' release readings of the last calendar build (FIX-1021 B8): the list
     /// leaves them to `GET /api/v1/calendar/reading`.
     calendar_readings: RwLock<Arc<super::calendar_lists::Readings>>,
-    /// The 종목 발굴 rows of the last screener build (2026-10-26): the published model leaves
+    /// The 꿀종목 rows of the last screener build (2026-10-26): the published model leaves
     /// them to `GET /api/v1/screener/rows` ([`super::discover::take_rows`]).
     screener_rows: RwLock<Arc<super::discover::ScreenerRows>>,
     /// What the command surface reads of each state directory, as the last tick read it
@@ -625,7 +626,7 @@ impl Store {
         read(&self.calendar_readings).get(id).cloned()
     }
 
-    /// The 종목 발굴 rows of the last screener build ([`super::discover::ScreenerRows`]).
+    /// The 꿀종목 rows of the last screener build ([`super::discover::ScreenerRows`]).
     pub fn screener_rows(&self) -> Arc<super::discover::ScreenerRows> {
         read(&self.screener_rows)
     }
@@ -834,7 +835,7 @@ pub struct Materializer {
     steady: (i64, String, Vec<(Model, Vec<SourceFile>)>),
     /// The repository root (the §17 files the importer does not poll).
     root: PathBuf,
-    /// The latest core screens and tag-edge reports (§17).
+    /// The latest core screens, tag-edge reports and 꿀종목 runs (§17).
     discover_files: DiscoverFiles,
     /// The Toss account store (plan/UI.md §20, `data/state/toss_account.sqlite`).
     toss: TossReader,
@@ -1097,8 +1098,7 @@ impl Materializer {
             );
         }
         self.lake.refresh(now_us);
-        self.discover_files
-            .refresh(&self.root, &self.facts.runtime, now_us);
+        self.discover_files.refresh(&self.root);
         // The runner adapter (plan/UI.md §16): read-only, every tick; with a
         // deployment named, `runner` is the Rust runner's. The §17 models join
         // the scan export with it.
@@ -1216,7 +1216,7 @@ impl Materializer {
                 (
                     Model::Screener,
                     if steady_due {
-                        discover::screener(&view, &self.discover_files)
+                        discover::screener(&view, &runtime_read, &self.discover_files)
                     } else {
                         steady_kept(Model::Screener)
                     },
@@ -1228,7 +1228,7 @@ impl Materializer {
         if let Some(readings) = readings {
             write(&self.store.calendar_readings, readings);
         }
-        // A fresh screener build (a kept one is `Null`): its 종목 발굴 rows leave the model for the
+        // A fresh screener build (a kept one is `Null`): its 꿀종목 rows leave the model for the
         // paged route, named by this build's instant.
         if let Some((_, screener)) = built
             .iter_mut()
