@@ -37,12 +37,12 @@ param(
     [string]$RepoData = 'C:\Users\ddolm\orca\stockbot-v3\data',
     [string]$DeskUrl = 'http://127.0.0.1:9120',
     [int]$EntryMinutes = 30,
-    # §5.4 '세대·패키지' 행의 기대: 13개 ACTIVE(FIX-1025 설치 세트 2026-10-25, 그 전 2026-10-20 설치 세트 — stockctl packages list 그대로), RETIRED 없음.
-    [string[]]$ExpectActive = @('HUMAN_MANUAL@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.5.0', 'S04_SWING_BREAKOUT@1.9.0',
-        'S04_SWING_RETEST@1.4.0', 'S06_SWING_TREND_FOLLOW@1.5.0', 'S07_EVENT_GAP_FILL@1.3.0',
-        'S08_EVENT_CONTINUATION@1.3.0', 'S09_VALUE_PULLBACK_BUY@1.5.0', 'S10_WYCKOFF_SPRING@1.4.0',
-        'S11_INTRADAY_MOMENTUM@1.2.0', 'S12_STRUCTURE_PULLBACK@1.2.0', 'S13_EARLY_UPTREND@1.1.0',
-        'S14_ADVERSE_ABSORB@1.1.0'),
+    # §5.4 '세대·패키지' 행의 기대: 13개 ACTIVE(V3 등급표 설치 세트 2026-10-26, 그 전 FIX-1025 세트 2026-10-25 — stockctl packages list 그대로), RETIRED 없음.
+    [string[]]$ExpectActive = @('HUMAN_MANUAL@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.6.0', 'S04_SWING_BREAKOUT@1.10.0',
+        'S04_SWING_RETEST@1.5.0', 'S06_SWING_TREND_FOLLOW@1.6.0', 'S07_EVENT_GAP_FILL@1.3.0',
+        'S08_EVENT_CONTINUATION@1.3.0', 'S09_VALUE_PULLBACK_BUY@1.6.0', 'S10_WYCKOFF_SPRING@1.5.0',
+        'S11_INTRADAY_MOMENTUM@1.3.0', 'S12_STRUCTURE_PULLBACK@1.3.0', 'S13_EARLY_UPTREND@1.2.0',
+        'S14_ADVERSE_ABSORB@1.2.0'),
     [string[]]$ExpectRetired = @(),
     # FIX-1025 C6(c): older versions held NO_NEW beside their strategy's ACTIVE member while they
     # still own open lots (stockctl packages list `held: true`); empty = none expected, any held

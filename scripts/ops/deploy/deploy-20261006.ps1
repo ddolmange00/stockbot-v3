@@ -337,10 +337,13 @@ param(
     # S12 1.1.0 (installed on a fresh state 2026-10-22: no lot of an older version to drain). Release FIX-1025 (owner
     # 2026-10-25, C6(d) V2-pin round): all twelve strategies re-versioned; a deployed version that still owns an open
     # lot is kept NO_NEW beside its new version by package-set.ps1 (C6(c) - the lot keeps its own rules).
-    [string[]]$PackageSet = @('S03S_SWING_PULLBACK_BUY@1.5.0', 'S04_SWING_BREAKOUT@1.9.0', 'S04_SWING_RETEST@1.4.0',
-                              'S06_SWING_TREND_FOLLOW@1.5.0', 'S07_EVENT_GAP_FILL@1.3.0', 'S08_EVENT_CONTINUATION@1.3.0',
-                              'S09_VALUE_PULLBACK_BUY@1.5.0', 'S10_WYCKOFF_SPRING@1.4.0', 'S11_INTRADAY_MOMENTUM@1.2.0',
-                              'S12_STRUCTURE_PULLBACK@1.2.0', 'S13_EARLY_UPTREND@1.1.0', 'S14_ADVERSE_ABSORB@1.1.0',
+    # Release V3 score tables (owner 2026-10-26, 'unknown = neutral'): the ten strategies on PLAYBOOK_SCORE_V2
+    # re-versioned onto PLAYBOOK_SCORE_V3 (only the score pin moves) - S03S / S06 / S09 1.6.0, S04 1.10.0, S04R /
+    # S10 1.5.0, S11 / S12 1.3.0, S13 / S14 1.2.0; S07 / S08 stay at 1.3.0 (playbook PM, no score pin).
+    [string[]]$PackageSet = @('S03S_SWING_PULLBACK_BUY@1.6.0', 'S04_SWING_BREAKOUT@1.10.0', 'S04_SWING_RETEST@1.5.0',
+                              'S06_SWING_TREND_FOLLOW@1.6.0', 'S07_EVENT_GAP_FILL@1.3.0', 'S08_EVENT_CONTINUATION@1.3.0',
+                              'S09_VALUE_PULLBACK_BUY@1.6.0', 'S10_WYCKOFF_SPRING@1.5.0', 'S11_INTRADAY_MOMENTUM@1.3.0',
+                              'S12_STRUCTURE_PULLBACK@1.3.0', 'S13_EARLY_UPTREND@1.2.0', 'S14_ADVERSE_ABSORB@1.2.0',
                               'HUMAN_MANUAL@1.0.0'),
     # Step o, the path before 2026-10-11: either one given = a set of that one package (owner decision 2026-10-06:
     # S04 1.4.0, the no-holding-time structural ladder - PLAN STR-28); not with -PackageSet.

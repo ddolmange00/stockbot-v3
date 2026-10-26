@@ -515,14 +515,15 @@ fn every_package_pm_is_the_priority_table_s() {
 /// versions S04 1.6.2, S04R 1.1.1, S03S 1.2.1, S07 / S08 / S10 1.1.1, the V6 package round's S03S /
 /// S06 / S09 1.3.0, S04 1.7.0, S04R / S07 / S08 / S10 1.2.0 and the new S12–S14 1.0.0, FIX-1021's
 /// S04 1.8.0, S04R / S10 1.3.0, S03S / S06 / S09 1.4.0 and S12 1.1.0, FIX-1025 C6(d)'s V2-pin round —
-/// S03S / S06 / S09 1.5.0, S04 1.9.0, S04R / S10 1.4.0, S07 / S08 1.3.0, S12 1.2.0, S13 / S14 1.1.0): the runner
+/// S03S / S06 / S09 1.5.0, S04 1.9.0, S04R / S10 1.4.0, S07 / S08 1.3.0, S12 1.2.0, S13 / S14 1.1.0, the
+/// V3-pin round's S03S / S06 / S09 1.6.0, S04 1.10.0, S04R / S10 1.5.0, S12 1.3.0, S13 / S14 1.2.0): the runner
 /// set's check above for the versions it does not list — every row's `pm` is the compiled package's PM axis (its
 /// `+playbook-pm.<rule>` suffix the PM rule in force), and the table's `pm_axes` states that
 /// axis with the package's canonical PM text. A stale row would rank its pair
 /// `priority_row_missing` only at run time.
 #[test]
 fn every_playbook_version_pm_is_the_priority_table_s() {
-    const PLAYBOOK_VERSIONS: [(&str, &str); 46] = [
+    const PLAYBOOK_VERSIONS: [(&str, &str); 55] = [
         ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
         ("S03S_SWING_PULLBACK_BUY", "1.2.1"),
         ("S04_SWING_BREAKOUT", "1.6.0"),
@@ -572,6 +573,16 @@ fn every_playbook_version_pm_is_the_priority_table_s() {
         ("S12_STRUCTURE_PULLBACK", "1.2.0"),
         ("S13_EARLY_UPTREND", "1.1.0"),
         ("S14_ADVERSE_ABSORB", "1.1.0"),
+        // The V3-pin round (S11 1.3.0 has no pair row, as 1.2.0).
+        ("S03S_SWING_PULLBACK_BUY", "1.6.0"),
+        ("S04_SWING_BREAKOUT", "1.10.0"),
+        ("S04_SWING_RETEST", "1.5.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.6.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.6.0"),
+        ("S10_WYCKOFF_SPRING", "1.5.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.3.0"),
+        ("S13_EARLY_UPTREND", "1.2.0"),
+        ("S14_ADVERSE_ABSORB", "1.2.0"),
     ];
     let table: serde_json::Value =
         serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
@@ -951,6 +962,66 @@ fn the_fix_1025_versions_pin_the_v2_ladder_and_its_stop() {
         }
         assert_eq!(ir.scenario, scenario, "{name}");
 
+        assert_eq!(ir.discovery, was.discovery, "{name}");
+        assert_eq!(ir.entry, was.entry, "{name}");
+        assert_eq!(ir.exit_policy, was.exit_policy, "{name}");
+        assert_eq!(
+            ir.execution_requirements, was.execution_requirements,
+            "{name}"
+        );
+        assert_eq!(ir.validation_contract, was.validation_contract, "{name}");
+    }
+}
+
+/// The V3-pin round (2026-10-26, 정민님 10-26 "모르는건 중립", S2 results db0a298b8), version by
+/// version against its predecessor: `[scenario] score_policy_ref` moves from `PLAYBOOK_SCORE_V2`
+/// to `PLAYBOOK_SCORE_V3` (the cards read `ScoreTables::V3`) and nothing else — capital, position
+/// (the same PM axis, so the priority rows carry), data contract, discovery, entry, exit,
+/// execution and validation are the predecessor's.
+#[test]
+fn the_v3_round_moves_only_the_score_pin() {
+    use stock_strategy::playbook::score::ScoreTables;
+    const ROUND: [(&str, &str, &str); 10] = [
+        ("S03S_SWING_PULLBACK_BUY", "1.5.0", "1.6.0"),
+        ("S04_SWING_BREAKOUT", "1.9.0", "1.10.0"),
+        ("S04_SWING_RETEST", "1.4.0", "1.5.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.5.0", "1.6.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.5.0", "1.6.0"),
+        ("S10_WYCKOFF_SPRING", "1.4.0", "1.5.0"),
+        ("S11_INTRADAY_MOMENTUM", "1.2.0", "1.3.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.2.0", "1.3.0"),
+        ("S13_EARLY_UPTREND", "1.1.0", "1.2.0"),
+        ("S14_ADVERSE_ABSORB", "1.1.0", "1.2.0"),
+    ];
+    let context = context();
+    for (id, old, new) in ROUND {
+        let name = format!("{id}@{new}");
+        let before = compiled_in(&package_source(id, old), &context);
+        let after = compiled_in(&package_source(id, new), &context);
+        let (was, ir) = (&before.frozen.ir, &after.frozen.ir);
+        assert_eq!(ir.identity.version, new, "{name}");
+        assert_eq!(ScoreTables::of(was), ScoreTables::V2, "{id}@{old}");
+        assert_eq!(ScoreTables::of(ir), ScoreTables::V3, "{name}");
+        let score = ir.scenario.score_policy.as_ref().expect("the score pin");
+        assert_eq!(score.id, policy::PLAYBOOK_SCORE_V3, "{name}");
+        let mut scenario = was.scenario.clone();
+        scenario.score_policy = ir.scenario.score_policy.clone();
+        assert_eq!(ir.scenario, scenario, "{name}: only the score pin moves");
+        assert_eq!(ir.capital_policy, was.capital_policy, "{name}");
+        assert_eq!(
+            position_policy_params(ir)
+                .expect("the position policy")
+                .canonical_text(),
+            position_policy_params(was)
+                .expect("the predecessor's position policy")
+                .canonical_text(),
+            "{name}"
+        );
+        assert_eq!(
+            after.abi.pm_policy_version, before.abi.pm_policy_version,
+            "{name}: the predecessor's pm axis"
+        );
+        assert_eq!(ir.data_contract, was.data_contract, "{name}");
         assert_eq!(ir.discovery, was.discovery, "{name}");
         assert_eq!(ir.entry, was.entry, "{name}");
         assert_eq!(ir.exit_policy, was.exit_policy, "{name}");
