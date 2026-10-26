@@ -125,6 +125,35 @@ export function statusCell(row: DiscoverRow): { text: string; sub: string | null
   return { text: STATUS_LABEL[row.status], sub: null, tip };
 }
 
+/** 폰 거름 칩의 짧은 이름(한 줄에 다섯 칩 — 칸 글자는 `STATUS_LABEL` 그대로). */
+export const STATUS_SHORT: Record<HoneyStatus, string> = {
+  CANDIDATE: '후보',
+  HELD: '보유',
+  SETUP_BELOW: '셋업 미달',
+  WAITING: '대기',
+};
+
+/** 폰 행 오른쪽 큰 숫자 — "S 0.85"(등급이 없으면 "등급 — 0.85", 사유는 시트). */
+export function scoreWord(row: DiscoverRow): string {
+  return `${row.grade ?? '등급 —'} ${unitText(row.score)}`;
+}
+
+/**
+ * 폰 행의 회색 한 줄(지금 상태 — 꿀종목 폰 시안 A): 후보 = "오늘 후보 A · 셋업"(오늘 할 일), 보유 = "보유 중", 셋업 있음·등급 미달 =
+ * "셋업 있음 · 등급 C · 셋업", 셋업 대기 = "셋업 대기 · 꼬리표"(기다리는 까닭). 값은 러너 카드 · 서버 꼬리표 그대로 — 문장을 지어 내지 않는다.
+ */
+export function phoneLine(row: DiscoverRow): { text: string; accent: boolean } {
+  const setup = setupWord(row.setup);
+  if (row.status === 'CANDIDATE') return { text: `오늘 ${statusCell(row).text}`, accent: true };
+  if (row.status === 'HELD') return { text: '보유 중', accent: false };
+  if (row.status === 'SETUP_BELOW') {
+    const card = [row.card_grade === null ? null : `등급 ${row.card_grade}`, setup].filter((v): v is string => v !== null);
+    return { text: card.length ? `셋업 있음 · ${card.join(' · ')}` : STATUS_LABEL.SETUP_BELOW, accent: false };
+  }
+  if (row.status === 'WAITING') return { text: [STATUS_LABEL.WAITING, ...rowTags(row).map((t) => TAG_LABEL[t])].join(' · '), accent: false };
+  return { text: row.reasons.status ?? NO_REASON, accent: false };
+}
+
 /** 거르기: 상태 · 꼬리표(`all` = 거르지 않음) — 서버 순서 그대로 빼기만. */
 export function rowsOf(rows: readonly DiscoverRow[], status: HoneyStatus | 'all', tag: HoneyTag | 'all'): DiscoverRow[] {
   return rows.filter((r) => (status === 'all' || r.status === status) && (tag === 'all' || r.tags[tag] === true));

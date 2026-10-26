@@ -8,7 +8,7 @@ import { parseScreener } from '../../data/discover';
 import { HONEY_DISCOVER } from '../../fixtures/honey';
 import { fixtureTopic } from '../../fixtures/index';
 import { UNKNOWN_TERM } from '../../glossary';
-import { causeText, dateWord, itemCell, itemColumns, itemLabel, priceFacts, rowTags, rowsOf, shareText, signedPct, sinceCell, statusCell, strategyWord, unitText } from './discoverTable';
+import { STATUS_SHORT, causeText, dateWord, itemCell, itemColumns, itemLabel, phoneLine, priceFacts, rowTags, rowsOf, scoreWord, shareText, signedPct, sinceCell, statusCell, strategyWord, unitText } from './discoverTable';
 
 const screener = () => {
   const env = structuredClone(fixtureTopic('a', 'screener')) as { data: { markets: Record<'KR' | 'US', Record<string, unknown>> } };
@@ -83,5 +83,17 @@ describe('꿀종목 표', () => {
     expect(signedPct(0)).toBe('0.0%');
     expect(dateWord('2026-10-23', 2026)).toBe('10.23');
     expect(dateWord('20251023', 2026)).toBe('2025.10.23');
+  });
+
+  it('폰 행: 큰 숫자 = 등급 · 점수(내림), 회색 줄 = 상태 말(후보만 강조) · 셋업 대기는 꼬리표, 칩 이름은 짧게', () => {
+    const [cand, held, below, waiting] = kr();
+    expect(scoreWord(cand)).toBe('S 0.85');
+    expect(scoreWord({ ...cand, grade: null })).toBe('등급 — 0.85');
+    expect(phoneLine(cand)).toEqual({ text: '오늘 후보 A · 스윙 눌림 분할 진입', accent: true });
+    expect(phoneLine(held)).toEqual({ text: '보유 중', accent: false });
+    expect(phoneLine(below)).toEqual({ text: '셋업 있음 · 등급 C · 베이스 돌파', accent: false });
+    expect(phoneLine(waiting)).toEqual({ text: '셋업 대기 · 싸다', accent: false });
+    expect(phoneLine({ ...waiting, status: null, reasons: { status: '러너 사실을 읽지 못함' } })).toEqual({ text: '러너 사실을 읽지 못함', accent: false });
+    expect(Object.values(STATUS_SHORT)).toEqual(['후보', '보유', '셋업 미달', '대기']);
   });
 });

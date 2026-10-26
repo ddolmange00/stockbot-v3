@@ -5,7 +5,10 @@
    * 원천 = `ui.screener.v1` `markets.<M>.discover`(honey.2026-10-26.1): 서버가 그 시장 최신 `scrin_honey` 판정 회차를 읽고 러너 사실
    * (후보 카드 · 보유 · C·D 이름)을 겹친다. 행은 `/api/v1/screener/rows` 쪽으로 받는다(옛 서버면 주제 안 행).
    * 화면은 점수 · 등급 · 상태 · 꼬리표 · 편입 날 수를 만들지 않는다 — 서버 값을 옮기고, 거르기는 서버 행을 빼기만 한다(서버 순서 그대로).
-   * 폰(≤ 760px): 종목마다 요약 한 줄(이름 · 등급/점수 · 상태 · 꼬리표) + [자세히] = 근거 칸 · 가격 위치 · 편입 전부(높이로 자르지 않는다).
+   * 폰(≤ 760px, 정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다" — 꿀종목 폰 시안 A): 종목마다 한 행(`PhoneRow` — 이름 · 코드 |
+   * "S 0.85", 회색 한 줄 = 지금 상태(오늘 후보만 강조색), 작은 줄 = 편입 N일째). 누르면 아래 시트에 데스크 표의 나머지 전부(상태 · 전략 ·
+   * 업종 · 근거 범위 · 회사 근거 칸(모르는 값은 원인의 말) · 가격 위치 두 숫자 · 꼬리표 · 편입 시작일)와 [종목 화면 열기].
+   * 거름 = 시장 · 상태 칩 한 줄 · 꼬리표 칩 한 줄(누르는 높이 44px).
    */
   import type { DiscoverMarket, DiscoverRow, DiscoverTable, HoneyStatus, HoneyTag } from '../../data/discover';
   import { HONEY_STATUSES, HONEY_TAGS } from '../../data/discover';
@@ -14,11 +17,17 @@
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
+  import { analysisPath } from '../../nav';
+  import { router } from '../../router.svelte';
   import { overlays } from '../../shell/overlay.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import FactList, { type Fact } from '../../widgets/FactList.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
   import Term from '../../widgets/Term.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
   import Section from '../auto/Section.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import { discoverState as st } from './state.svelte';
@@ -26,7 +35,26 @@
   import type { DetailRequest } from '../../data/scenarioRequest';
   import { describeError } from '../../data/protocol';
   import { countText } from './view';
-  import { STATUS_LABEL, TAG_LABEL, dateWord, itemCell, itemColumns, itemLabel, priceFacts, rowTags, rowsOf, shareText, sinceCell, statusCell, tagTip, unitText } from './discoverTable';
+  import {
+    STATUS_LABEL,
+    STATUS_SHORT,
+    TAG_LABEL,
+    dateWord,
+    itemCell,
+    itemColumns,
+    itemLabel,
+    phoneLine,
+    priceFacts,
+    rowTags,
+    rowsOf,
+    scoreWord,
+    shareText,
+    signedPct,
+    sinceCell,
+    statusCell,
+    tagTip,
+    unitText,
+  } from './discoverTable';
 
   $effect(() => demandTopics('discover-screener', ['screener']));
 
@@ -62,7 +90,6 @@
   let status = $state<StatusId>('all');
   let tag = $state<TagId>('all');
   let limit = $state(STEP);
-  let open = $state<Record<string, boolean>>({});
   let shownFor = '';
   $effect.pre(() => {
     const key = `${st.screenerMarket}|${status}|${tag}`;
@@ -99,6 +126,34 @@
   function statusCount(d: DiscoverTable, s: StatusId): number | null {
     return s === 'all' ? d.counts.listed : d.counts.status[s];
   }
+
+  const phone = $derived(viewport.narrow);
+  /** 폰 시트에 연 종목(행 · 그 행의 항목 칸 · 시장 — 행은 받은 그대로). 닫히는 동안에도 내용이 남게 열림과 따로 둔다. */
+  let sheet = $state.raw<{ market: DiscoverMarket; row: DiscoverRow; cols: string[] } | null>(null);
+  let sheetOpen = $state(false);
+
+  function openSheet(market: DiscoverMarket, row: DiscoverRow, cols: string[]) {
+    sheet = { market, row, cols };
+    sheetOpen = true;
+  }
+
+  /** 등급별 수 한 줄(서버 수 · 서버 순서). */
+  function gradeText(d: DiscoverTable): string {
+    return `등급 ${d.counts.grades.map(([k, n]) => `${k} ${countText(n)}`).join(' · ')}`;
+  }
+
+  /** 시트의 회사 근거 칸 — 아는 값은 두 자리, 모르는 값은 원인의 말을 값 자리에(툴팁 = 항목 설명). */
+  function itemFacts(r: DiscoverRow, cols: readonly string[]): Fact[] {
+    return cols.map((id) => {
+      const c = itemCell(r, id);
+      return { label: itemLabel(id), value: c.known ? c.text : null, why: c.known ? null : c.text, hint: c.tip };
+    });
+  }
+
+  function openAnalysis(market: DiscoverMarket, code: string) {
+    sheetOpen = false;
+    router.navigate(analysisPath(market, code));
+  }
 </script>
 
 <div class="screener">
@@ -127,25 +182,46 @@
             {@const cols = itemColumns(got ?? [])}
             {@const dropped = droppedCodes(market)}
             <!-- 요약 맨 위: 판정 세션 · 등급 수(서버 수). 규칙 · 생산 시각 · 판정 수는 툴팁(2026-10-26 정민님 폰 점검 — 개발 글은 툴팁으로). -->
-            <p class="line" use:tip={asofTip(d)}>
-              {#if d.session}{dateWord(d.session)} 세션 판정{:else}판정 세션 — {reasonText(d.reasons.session)}{/if}
-              <span class="dim"> · 등급 {#each d.counts.grades as [k, n], i (k)}{i > 0 ? ' · ' : ''}{k} {countText(n)}{/each}</span>
-            </p>
+            {#if phone}
+              <!-- 폰: 판정 세션 한 줄 — 등급 수 · 규칙 · 생산 시각은 누르면 뜨는 툴팁(숫자는 머리의 종목 수 하나). -->
+              <p class="line" use:tip={`${asofTip(d)}\n${gradeText(d)}`}>
+                {#if d.session}{dateWord(d.session)} 세션 판정{:else}판정 세션 — {reasonText(d.reasons.session)}{/if}
+              </p>
+              <div class="pchips" role="group" aria-label="상태">
+                {#each STATUS_CHIPS as s (s)}
+                  <button type="button" class="pchip press" aria-pressed={status === s} onclick={() => (status = s)}>
+                    <span>{s === 'all' ? '전체' : STATUS_SHORT[s]} <span class="tnum">{countText(statusCount(d, s))}</span></span>
+                  </button>
+                {/each}
+              </div>
+              <div class="tchips" role="group" aria-label="꼬리표">
+                {#each TAG_CHIPS as t (t)}
+                  <button type="button" class="tchip" aria-pressed={tag === t} onclick={() => (tag = t)}>
+                    {#if t === 'all'}꼬리표 전체{:else}{TAG_LABEL[t]} <span class="tnum">{countText(d.counts.tags[t])}</span>{/if}
+                  </button>
+                {/each}
+              </div>
+            {:else}
+              <p class="line" use:tip={asofTip(d)}>
+                {#if d.session}{dateWord(d.session)} 세션 판정{:else}판정 세션 — {reasonText(d.reasons.session)}{/if}
+                <span class="dim"> · {gradeText(d)}</span>
+              </p>
 
-            <div class="chips" role="group" aria-label="상태">
-              {#each STATUS_CHIPS as s (s)}
-                <button type="button" class="chip" aria-pressed={status === s} onclick={() => (status = s)}>
-                  {s === 'all' ? '전체' : STATUS_LABEL[s]} <span class="tnum">{countText(statusCount(d, s))}</span>
-                </button>
-              {/each}
-            </div>
-            <div class="chips" role="group" aria-label="꼬리표">
-              {#each TAG_CHIPS as t (t)}
-                <button type="button" class="chip" aria-pressed={tag === t} onclick={() => (tag = t)}>
-                  {#if t === 'all'}꼬리표 전체{:else}{TAG_LABEL[t]} <span class="tnum">{countText(d.counts.tags[t])}</span>{/if}
-                </button>
-              {/each}
-            </div>
+              <div class="chips" role="group" aria-label="상태">
+                {#each STATUS_CHIPS as s (s)}
+                  <button type="button" class="chip" aria-pressed={status === s} onclick={() => (status = s)}>
+                    {s === 'all' ? '전체' : STATUS_LABEL[s]} <span class="tnum">{countText(statusCount(d, s))}</span>
+                  </button>
+                {/each}
+              </div>
+              <div class="chips" role="group" aria-label="꼬리표">
+                {#each TAG_CHIPS as t (t)}
+                  <button type="button" class="chip" aria-pressed={tag === t} onclick={() => (tag = t)}>
+                    {#if t === 'all'}꼬리표 전체{:else}{TAG_LABEL[t]} <span class="tnum">{countText(d.counts.tags[t])}</span>{/if}
+                  </button>
+                {/each}
+              </div>
+            {/if}
 
             {#if d.gaps.length || d.rows_truncated || dropped.length}
               <p class="note">
@@ -161,6 +237,25 @@
               {:else}
                 <SkLines lines={8} />
               {/if}
+            {:else if rows.length && phone}
+              <div class="plist">
+                {#each rows.slice(0, limit) as r (r.code)}
+                  {@const pl = phoneLine(r)}
+                  <PhoneRow
+                    title={r.name ?? r.code}
+                    aside={r.name ? r.code : null}
+                    line={pl.text}
+                    lineTone={pl.accent ? 'accent' : 'plain'}
+                    value={scoreWord(r)}
+                    note={r.days === null ? null : sinceCell(r).text}
+                    label="{r.name ?? r.code} 자세히"
+                    onopen={() => openSheet(market, r, cols)}
+                  />
+                {/each}
+              </div>
+              {#if rows.length > limit}
+                <button type="button" class="more pmore press" onclick={() => (limit += STEP)}>더 보기 · {rows.length - limit}종목 남음</button>
+              {/if}
             {:else if rows.length}
               <div class="tbl-wrap">
                 <table class="tbl">
@@ -172,7 +267,6 @@
                       <th>꼬리표</th>
                       <th>상태</th>
                       <th>편입</th>
-                      <th class="more-col"><span class="sr">자세히</span></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -181,7 +275,7 @@
                       {@const since = sinceCell(r)}
                       {@const price = priceFacts(r)}
                       {@const tags = rowTags(r)}
-                      <tr class:open={!!open[r.code]}>
+                      <tr>
                         <td class="who">
                           <button type="button" class="link" onclick={(e) => openSymbol(e, market, r)} use:tip={r.sector === null && r.reasons.sector ? `업종 — ${r.reasons.sector}` : null}>{r.name ?? r.code}</button>
                           <span class="dim mono"> {r.code}</span>
@@ -200,7 +294,7 @@
                         {/each}
                         <td class="tags" data-l="꼬리표">
                           {#each tags as t, i (t)}{i > 0 ? ' · ' : ''}<span class="tag" use:tip={tagTip(r, t)}>{TAG_LABEL[t]}</span>{/each}
-                          <span class="sub detail" use:tip={price.tip}><span class="nw">{price.ext200}</span> · <span class="nw">{price.offHigh}</span></span>
+                          <span class="sub" use:tip={price.tip}><span class="nw">{price.ext200}</span> · <span class="nw">{price.offHigh}</span></span>
                         </td>
                         <td class="state" data-l="상태" use:tip={sc.tip ?? (r.status === 'CANDIDATE' && r.card_grade === null ? reasonText(r.reasons.card_grade) : null)}>
                           <span class:dim={r.status === 'WAITING'}>{sc.text}</span>
@@ -209,9 +303,6 @@
                         <td class="since" data-l="편입" use:tip={r.days === null ? reasonText(r.reasons.days) : null}>
                           <span class="tnum">{since.text}</span>
                           {#if since.sub}<span class="sub">{since.sub}</span>{/if}
-                        </td>
-                        <td class="more-col">
-                          <button type="button" class="more inline" aria-expanded={!!open[r.code]} onclick={() => (open[r.code] = !open[r.code])}>{open[r.code] ? '접기' : '자세히'}</button>
                         </td>
                       </tr>
                     {/each}
@@ -256,6 +347,72 @@
     {/snippet}
   </TopicBody>
 </div>
+
+<!-- 폰 종목 시트(꿀종목 폰 시안 공통 시트): 데스크 표 한 행의 칸 전부 — 상태 · 전략 · 업종 · 점수 · 근거 범위 · 편입 · 회사 근거 칸 ·
+     가격 위치 · 꼬리표. 값이 없는 칸은 서버 사유를 그 자리에. -->
+{#if sheet}
+  {@const r = sheet.row}
+  {@const pl = phoneLine(r)}
+  {@const sc = statusCell(r)}
+  {@const since = sinceCell(r)}
+  {@const tags = rowTags(r)}
+  {@const price = priceFacts(r)}
+  {@const mk = sheet.market}
+  <Sheet open={sheetOpen} onclose={() => (sheetOpen = false)} label="{r.name ?? r.code} 자세히">
+    {#snippet head()}
+      <div class="sh">
+        <!-- 셋업 대기의 꼬리표는 아래 가격 위치 밑에 한 번만. -->
+        <span class="sh-line" class:accent={pl.accent}>{r.status === 'WAITING' ? STATUS_LABEL.WAITING : pl.text}</span>
+        {#if sc.tip}<span class="sh-sub">{sc.tip}</span>{/if}
+      </div>
+    {/snippet}
+    <div class="sb">
+      <div class="sb-top">
+        <div class="sb-name">
+          <h3>{r.name ?? r.code}</h3>
+          <span class="sb-aside">{r.code}{#if r.sector} · {r.sector}{/if}</span>
+        </div>
+        <b class="sb-score tnum" use:tip={'회사 등급 · 점수(0–1)'}>{scoreWord(r)}</b>
+      </div>
+      <p class="sb-meta">
+        {#if r.days !== null}{since.text}{since.sub ? ` · ${since.sub}` : ''}{:else}편입 — {reasonText(r.reasons.days)}{/if}
+        <span use:tip={'아는 항목 가중 ÷ 전체 가중'}> · 근거 범위 {shareText(r.coverage)}</span>
+      </p>
+      {#if r.grade === null || r.score === null || (r.status === 'CANDIDATE' && r.card_grade === null) || (r.sector === null && r.reasons.sector)}
+        <p class="sb-why">
+          {#if r.grade === null}<span>등급 — {reasonText(r.reasons.grade)}</span>{/if}
+          {#if r.score === null}<span>점수 — {reasonText(r.reasons.score)}</span>{/if}
+          {#if r.status === 'CANDIDATE' && r.card_grade === null}<span>후보 카드 등급 — {reasonText(r.reasons.card_grade)}</span>{/if}
+          {#if r.sector === null && r.reasons.sector}<span>업종 — {r.reasons.sector}</span>{/if}
+        </p>
+      {/if}
+
+      <h4 class="sb-h">회사 근거</h4>
+      {#if sheet.cols.length}
+        <FactList facts={itemFacts(r, sheet.cols)} label="회사 근거" />
+      {:else}
+        <p class="sb-why">이 판정에 회사 근거 항목이 실리지 않음</p>
+      {/if}
+
+      <h4 class="sb-h">가격 위치</h4>
+      <div class="sb-pos" use:tip={price.tip}>
+        <div>
+          <span class="k">200일선 대비</span>
+          {#if r.ext200_pct !== null}<b class="tnum">{signedPct(r.ext200_pct)}</b>{:else}<span class="why">{reasonText(r.reasons.ext200_pct)}</span>{/if}
+        </div>
+        <div>
+          <span class="k">1년 고점 대비</span>
+          {#if r.off_high_pct !== null}<b class="tnum">{signedPct(r.off_high_pct)}</b>{:else}<span class="why">{reasonText(r.reasons.off_high_pct)}</span>{/if}
+        </div>
+      </div>
+      {#if tags.length}
+        <p class="sb-tags">{#each tags as t, i (t)}{i > 0 ? ' · ' : ''}<span use:tip={tagTip(r, t)}>{TAG_LABEL[t]}</span>{/each}</p>
+      {/if}
+
+      <button type="button" class="sb-go press" onclick={() => openAnalysis(mk, r.code)}>종목 화면 열기</button>
+    </div>
+  </Sheet>
+{/if}
 
 <style>
   .screener {
@@ -434,20 +591,6 @@
     white-space: nowrap;
   }
 
-  /* 데스크 폭: 전 칸이 늘 보이므로 [자세히] 칸은 없다. */
-  .more-col {
-    display: none;
-  }
-
-  .sr {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-
   .sub {
     display: block;
     margin-top: 2px;
@@ -476,159 +619,257 @@
   }
 
   /*
-   * 폰(≤ 760px — 데스크의 폰 경계): 종목마다 요약 한 줄 [이름 · 등급/점수] / [상태 · 꼬리표 · 자세히]. [자세히] = 근거 칸 · 가격 위치 · 편입을
-   * 칸 이름과 함께 한 줄씩 펼친다(display 로만 — 높이로 자르지 않는다).
+   * 폰(≤ 760px — 꿀종목 폰 시안 A): 표 대신 `PhoneRow` 목록 · 아래 시트. 거름 칩은 누르는 높이 44px(상태 = 면 칩 한 줄, 꼬리표 = 글자 칩 한 줄,
+   * 넘치면 그 줄만 옆으로 민다). 글자는 13px 아래로 내리지 않는다.
    */
+  .pchips,
+  .tchips {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin: 0 calc(-1 * var(--gutter, 16px));
+    padding: 0 var(--gutter, 16px);
+  }
+
+  .pchips::-webkit-scrollbar,
+  .tchips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .pchip {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .pchip > span {
+    padding: 8px 11px;
+    border-radius: 999px;
+    background: var(--s2);
+    font-size: 14px;
+    color: var(--ink2);
+    white-space: nowrap;
+    transition:
+      background-color var(--dur-hover) var(--ease),
+      color var(--dur-hover) var(--ease);
+  }
+
+  .pchip[aria-pressed='true'] > span {
+    background: var(--ink);
+    color: var(--bg);
+    font-weight: 600;
+  }
+
+  .pchip:focus-visible {
+    outline: none;
+  }
+
+  .pchip:focus-visible > span {
+    outline: 2px solid var(--pt);
+    outline-offset: 2px;
+  }
+
+  .tchips {
+    gap: 18px;
+    margin-bottom: 4px;
+  }
+
+  .tchip {
+    flex: none;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: none;
+    font: inherit;
+    font-size: 14px;
+    color: var(--ink3);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .tchip[aria-pressed='true'] {
+    color: var(--ink);
+    font-weight: 600;
+    border-bottom-color: var(--ink);
+  }
+
+  .tchip:focus-visible {
+    outline: 2px solid var(--pt);
+    outline-offset: -2px;
+  }
+
+  .plist {
+    display: grid;
+    border-top: 1px solid var(--line);
+  }
+
+  .pmore {
+    justify-self: stretch;
+    min-height: 44px;
+    margin-top: 12px;
+    font-size: 15px;
+  }
+
+  /* 시트 — 머리(끄는 자리) = 상태 한 줄 + 전략, 몸통 = 이름 · 점수 · 편입 → 회사 근거 → 가격 위치 → 꼬리표 → [종목 화면 열기]. */
+  .sh {
+    display: grid;
+    gap: 2px;
+    width: 100%;
+    padding: 0 4px 4px;
+  }
+
+  .sh-line {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink2);
+  }
+
+  .sh-line.accent {
+    color: var(--pt-ink);
+  }
+
+  .sh-sub {
+    font-size: 13px;
+    color: var(--ink3);
+  }
+
+  .sb {
+    display: grid;
+    padding: 4px 16px 24px;
+    min-width: 0;
+  }
+
+  .sb-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+  }
+
+  .sb-name {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .sb-name h3 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .sb-aside {
+    font-size: 14px;
+    color: var(--ink3);
+  }
+
+  .sb-score {
+    flex: none;
+    font-size: 24px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .sb-meta {
+    margin: 8px 0 0;
+    font-size: 14px;
+    color: var(--ink2);
+  }
+
+  .sb-why {
+    display: grid;
+    gap: 2px;
+    margin: 6px 0 0;
+    font-size: 13px;
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+
+  .sb-h {
+    margin: 22px 0 4px;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .sb-pos {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+
+  .sb-pos > div {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .sb-pos .k {
+    font-size: 13px;
+    color: var(--ink3);
+  }
+
+  .sb-pos b {
+    font-size: 24px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .sb-pos .why {
+    font-size: 13px;
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+
+  .sb-tags {
+    margin: 12px 0 0;
+    font-size: 15px;
+    color: var(--ink);
+  }
+
+  .sb-go {
+    min-height: 48px;
+    margin-top: 24px;
+    border: 0;
+    border-radius: var(--r-ctl);
+    background: var(--ink);
+    color: var(--bg);
+    font: inherit;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .sb-go:focus-visible {
+    outline: 2px solid var(--pt);
+    outline-offset: 2px;
+  }
+
   @media (max-width: 760px) {
     .screener {
       gap: 8px;
     }
 
     .line {
-      font-size: var(--fs-13);
       line-height: 1.4;
-      margin-bottom: 4px;
+      margin-bottom: 0;
     }
 
     .note,
     .blank {
-      font-size: var(--fs-12);
       line-height: 1.4;
-    }
-
-    .chips {
-      gap: 0 14px;
-    }
-
-    .tbl-wrap {
-      overflow-x: visible;
-      margin-top: 4px;
-    }
-
-    .tbl {
-      min-width: 0;
-      font-size: var(--fs-13);
-    }
-
-    .tbl thead {
-      display: none;
-    }
-
-    .tbl tbody {
-      display: block;
-    }
-
-    .tbl tr {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 4px 12px;
-      padding: 8px 0;
-      border-top: 1px solid var(--line);
-    }
-
-    .tbl td {
-      display: block;
-      width: auto;
-      padding: 0;
-      border-top: 0;
-      min-width: 0;
-    }
-
-    /* 요약 순서 = 이름 · 등급/점수 / 상태 · [자세히] / 꼬리표, 펼치면 근거 칸 · 편입(칸 순서 그대로). */
-    .tbl td.who {
-      order: 1;
-    }
-
-    .tbl td.grade {
-      order: 2;
-      text-align: right;
-    }
-
-    .tbl td.state {
-      order: 3;
-    }
-
-    .tbl td.more-col {
-      order: 4;
-    }
-
-    .tbl td.tags {
-      order: 5;
-    }
-
-    .tbl td.it {
-      order: 6;
-    }
-
-    .tbl td.since {
-      order: 7;
-    }
-
-    .tbl td.grade .sub {
-      display: none;
-    }
-
-    .tbl td.state {
-      grid-column: 1;
-    }
-
-    .tbl td.more-col {
-      display: block;
-      grid-column: 2;
-      text-align: right;
-    }
-
-    .tbl td.tags {
-      grid-column: 1 / -1;
-    }
-
-    .tbl td.tags:not(:has(.tag)) {
-      display: none;
-    }
-
-    /* 요약 줄에는 근거 칸 · 가격 위치 · 편입을 싣지 않는다 — [자세히]로 펼친다. */
-    .tbl td.it,
-    .tbl td.since,
-    .tbl td .detail {
-      display: none;
-    }
-
-    .tbl tr.open td.tags {
-      display: block;
-    }
-
-    .tbl tr.open td.grade .sub,
-    .tbl tr.open td .detail {
-      display: block;
-    }
-
-    /* 근거 칸 = 칸 이름 왼쪽 · 값 오른쪽 한 줄씩(모르는 값은 원인 문장 전체 — 툴팁에만 두지 않는다). */
-    .tbl tr.open td.it {
-      display: flex;
-      grid-column: 1 / -1;
-      justify-content: space-between;
-      gap: 12px;
-      text-align: right;
-    }
-
-    .tbl tr.open td.it::before {
-      content: attr(data-l);
-      flex: none;
-      color: var(--ink3);
-      font-size: var(--fs-12);
-      text-align: left;
-    }
-
-    /* 편입 = "편입 4일째 · 10.20부터" 한 줄(칸 이름은 글 안에 있다). */
-    .tbl tr.open td.since {
-      display: block;
-      grid-column: 1 / -1;
-      color: var(--ink2);
-    }
-
-    .tbl tr.open td.since .sub {
-      display: inline;
-      margin: 0 0 0 6px;
     }
   }
 </style>
