@@ -166,8 +166,11 @@
   <p class="sum"><span class="lamp" aria-hidden="true"></span>{market === 'KR' ? '국장' : '미장'} 로테이션{#if d && summary} · {summary}{:else if d} · {d.blank_reason ?? '순위 없음'}{/if}</p>
   <div class="bar">
     {@render controls?.()}
-    <span class="lb">열</span>
-    <Segmented label="열" options={[{ id: 'day', label: '일별' }, { id: 'block', label: '5세션 묶음' }]} value={mode} onchange={(id) => (mode = id as 'day' | 'block')} />
+    <!-- 이름표 + 단추 한 덩어리(넓은 화면 = display: contents 라 배치 그대로, 폰 = 같이 줄을 바꾼다). -->
+    <span class="grp">
+      <span class="lb">열</span>
+      <Segmented label="열" options={[{ id: 'day', label: '일별' }, { id: 'block', label: '5세션 묶음' }]} value={mode} onchange={(id) => (mode = id as 'day' | 'block')} />
+    </span>
     {#if d}
       <span class="note end-note">기준 {d.benchmark.name ?? d.benchmark.instrument_id ?? '기준 지수 없음'} · {d.as_of ?? '날짜 없음'}까지 {d.axis.length}세션 · 가중 {d.weight_basis.rule === 'PIT_CAP' ? '그날 시총' : '지금 시총(표시 전용)'}</span>
     {/if}
@@ -253,6 +256,9 @@
     height: 8px;
     border-radius: 50%;
     background: var(--pt);
+  }
+  .grp {
+    display: contents;
   }
   .lb {
     font-size: 12px;
@@ -445,9 +451,61 @@
     color: var(--ink3);
   }
 
+  /*
+   * 폰(2026-10-26 폰 문법): 옆으로 밀어도 섹터 · 분야 이름 칸이 왼쪽에 붙어 있다(어느 행인지 잃지 않게) · 칸 · 머리 · 화살표 글자 13px 이상 ·
+   * 펼침 단추 누름 자리 44px · 이름표 + 단추 한 덩어리.
+   */
   @media (max-width: 760px) {
+    .rh {
+      --fs-12: var(--fs-aux);
+    }
+    .grp {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .lb {
+      font-size: var(--fs-aux);
+      margin-right: 0;
+    }
+    .end-note {
+      margin-left: 0;
+    }
     .row {
-      grid-template-columns: minmax(110px, 130px) repeat(var(--cols), minmax(30px, 1fr)) 70px 70px;
+      grid-template-columns: minmax(118px, 132px) repeat(var(--cols), minmax(40px, 1fr)) 76px 76px;
+    }
+    .name {
+      position: sticky;
+      left: 0;
+      z-index: 1;
+      background: var(--bg);
+      box-shadow: 1px 0 0 var(--line);
+    }
+    .row.head {
+      z-index: 2;
+    }
+    .cell {
+      min-height: 40px;
+      font-size: var(--fs-aux);
+    }
+    .hd,
+    .ar {
+      font-size: var(--fs-aux);
+    }
+    .exp {
+      position: relative;
+      width: 24px;
+      height: 24px;
+      line-height: 22px;
+      font-size: var(--fs-14);
+    }
+    .exp::after {
+      content: '';
+      position: absolute;
+      inset: -10px;
+    }
+    .legend {
+      font-size: var(--fs-aux);
     }
   }
 </style>
