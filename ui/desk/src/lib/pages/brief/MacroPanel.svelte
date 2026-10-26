@@ -222,7 +222,8 @@
   />
 {/snippet}
 
-<!-- 폰 지표 상세 시트 — 표의 나머지 칸(원천 · 주기 · 기준일 · 앞 점 · 낡음 판정 · 오늘) + 20점 추이. -->
+<!-- 폰 지표 상세 시트 — 표의 나머지 칸(원천 · 주기 · 기준일 · 앞 점 · 낡음 판정 · 오늘) + 20점 추이. 넓은 화면에는 세우지 않는다. -->
+{#if viewport.narrow}
 <Sheet open={picked !== null} onclose={() => (picked = null)} label={picked ? nameOf(picked) : '지표'}>
   {#snippet head()}<h2 class="sh">{picked ? nameOf(picked) : ''}</h2>{/snippet}
   {#if picked}
@@ -238,6 +239,7 @@
     </div>
   {/if}
 </Sheet>
+{/if}
 
 <style>
   .macro {
