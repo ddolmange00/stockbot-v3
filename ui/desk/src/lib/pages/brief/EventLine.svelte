@@ -21,10 +21,30 @@
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
-  import { say } from '../../glossary';
+  import { say, UNKNOWN_TERM } from '../../glossary';
+  import { viewport } from '../atlas/narrow.svelte';
   import { oneLine } from './event';
+  import TextRow from './TextRow.svelte';
 
-  let { event }: { event: EventRow } = $props();
+  /** `brief` = 폰 구획 요약(제목 + 회색 한 줄만). 넓은 화면에서는 쓰지 않는다. */
+  let { event, brief = false }: { event: EventRow; brief?: boolean } = $props();
+
+  // ─── 폰(2026-10-26 폰 문법) — 머리 칩 줄 대신 회색 한 줄, 종목은 이름 있는 것만 이름 단추(누름 높이 44px), 이름 없는 코드는 "외 n"에 센다 ───
+  const phoneWhen = $derived(event.at ? kstStamp(event.at, now.minute).replace(/:\d\d$/, '') : (event.date ?? (event.filed_date ? `제출 ${event.filed_date}` : null)));
+  /** 분류 말 — 용어집이 모르는 코드면 싣지 않는다("설명이 아직 없는 값" 표지를 화면에 두지 않음). */
+  const phoneCategory = $derived.by(() => {
+    const label = event.classification?.category_label;
+    if (!label) return null;
+    const text = say('category', label, label);
+    return text === UNKNOWN_TERM ? null : text;
+  });
+  const phoneLine = $derived(
+    [phoneWhen, EVENT_TYPE_LABEL[event.type], event.importance ? say('importance', event.importance, event.importance) : null, brief ? null : phoneCategory, brief ? null : (event.source?.name ?? null)]
+      .filter(Boolean)
+      .join(' · '),
+  );
+  const named = $derived(event.symbols.filter((s) => s.name));
+  const unnamed = $derived(event.symbols.length - named.length);
 
   // 시각 문구는 분 박자(now.minute)로만 — 행마다 매초 다시 계산하지 않는다(날짜가 오늘인지만 바뀌는 표기).
   const when = $derived(
@@ -59,6 +79,30 @@
   }
 </script>
 
+{#if viewport.narrow && brief}
+  <TextRow title={event.title ?? '제목 없음'} line={phoneLine} onopen={openEvent} />
+{:else if viewport.narrow}
+  <!-- 폰 시트 = 제목 · 회색 한 줄(시각 · 유형 · 중요도 · 분류 · 출처) · 해석 한 줄 · 종목 이름 단추. -->
+  <div class="evp">
+    <button type="button" class="ph" onclick={openEvent}>
+      <span class="pt">{event.title ?? '제목 없음'}</span>
+      <span class="pl">{phoneLine}</span>
+    </button>
+    {#if said}
+      <p class="pi">{said}</p>
+    {:else if whyShort}
+      <p class="pi dim">{whyShort}</p>
+    {/if}
+    {#if named.length}
+      <p class="ps">
+        {#each named.slice(0, 4) as s, i (i)}
+          <button type="button" class="sym" disabled={!s.market} onclick={() => openSymbol(s.market, s.code)}>{s.name}</button>
+        {/each}
+        {#if named.length > 4 || unnamed > 0}<span class="more">외 {Math.max(0, named.length - 4) + unnamed}</span>{/if}
+      </p>
+    {/if}
+  </div>
+{:else}
 <div class="ev">
   <p class="meta">
     <span class="tnum">{when}</span>
@@ -83,8 +127,71 @@
     {#if event.symbols.length > 4}<span class="more">외 {event.symbols.length - 4}</span>{/if}
   </p>
 </div>
+{/if}
 
 <style>
+  /* 폰 시트의 사건 한 행(넓은 화면에서는 그려지지 않는다). */
+  .evp {
+    display: grid;
+    gap: 4px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+    min-width: 0;
+  }
+
+  .ph {
+    display: grid;
+    gap: 4px;
+    text-align: left;
+    color: var(--ink);
+  }
+
+  .pt {
+    font-size: 16px;
+    font-weight: 500;
+    line-height: 1.4;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+
+  .pl {
+    font-size: 14px;
+    line-height: 1.4;
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+
+  .pi {
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .pi.dim {
+    color: var(--ink3);
+  }
+
+  .ps {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 16px;
+  }
+
+  .sym {
+    min-height: 44px;
+    font-size: 15px;
+    color: var(--ink2);
+    text-decoration: underline;
+    text-decoration-color: var(--line2);
+    text-underline-offset: 4px;
+  }
+
+  .ps .more {
+    font-size: var(--fs-aux);
+  }
+
   .ev {
     min-height: var(--feed-row-h);
     display: grid;

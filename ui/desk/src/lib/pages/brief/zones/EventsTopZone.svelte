@@ -20,7 +20,9 @@
   import SkFeed from '../../../widgets/skeleton/SkFeed.svelte';
   import Mark from '../../../widgets/state/Mark.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
   import { ZONES, type ZoneId } from '../board';
+  import TextRow from '../TextRow.svelte';
   import { calendarTitle, calendarValue, kstHm } from '../calendar';
   import EventLine from '../EventLine.svelte';
   import { DOT_LABEL, dotKind } from '../month';
@@ -64,6 +66,54 @@
 
 {#if !empty}
 <Zone id={ID} title={ZONES[ID].title} {meta} action={{ href: '/brief/events', label: '전체 이벤트 →' }}>
+  {#snippet body(brief)}
+  {#if viewport.narrow}
+    <!-- 폰(2026-10-26 폰 문법) = 다음 발표 한 줄(남은 시간 크게) + 오늘 일정 · 핵심 사건을 제목 행으로(TextRow). 요약 = 일정 2 · 사건 2,
+         시트 = 전부(사건은 해석 한 줄 · 종목 이름 단추와 함께 — EventLine 폰 꼴). 행 → 이벤트 모달. -->
+    <div class="stack">
+      <div class="next">
+        {#if cal.env === null && currentError(cal) === null}
+          <Skeleton width="60%" height="16px" />
+        {:else if next}
+          {@const row = next.row}
+          <button type="button" class="nx" onclick={() => open(row)}>
+            <span class="k">다음 발표</span>
+            <span class="left tnum">{remaining(next.at, now.ms)} 후</span>
+            <span class="t"><span class="tnum">{kstHm(next.at)}</span> {row.market ? `${say('calendarRegion', row.market, row.market)} · ` : ''}{calendarTitle(row)}</span>
+          </button>
+        {:else if cal.env === null}
+          <Mark tone="warn" text="일정 조회 실패" reason="캘린더를 받지 못함 — 오늘 일정은 캘린더 탭에서 다시 시도" />
+        {:else}
+          <p class="none">오늘 남은 발표 없음</p>
+        {/if}
+      </div>
+      {#if schedule.length}
+        <div aria-label="오늘 일정 — 시각순(KST)">
+          {#each brief ? schedule.slice(0, 2) : schedule as r, i (i)}
+            {@const k = dotKind(r.kind)}
+            <TextRow
+              title={calendarTitle(r)}
+              line={[r.at ? kstHm(r.at) : '날짜만', r.market ? say('calendarRegion', r.market, r.market) : null, DOT_LABEL[k], r.importance ? say('importance', r.importance, r.importance) : null].filter(Boolean).join(' · ')}
+              aside={calendarValue(r) === '—' ? null : calendarValue(r)}
+              onopen={() => open(r)}
+            />
+          {/each}
+        </div>
+      {/if}
+      <TopicBody state={topic} topic="eventRadar">
+        {#snippet skeleton()}<SkFeed rows={brief ? 2 : 5} />{/snippet}
+        {#snippet children(_env)}
+          {#if rows.length === 0}
+            <p class="none">핵심 사건 없음</p>
+          {:else}
+            <div>
+              {#each brief ? rows.slice(0, 2) : rows as e, i (i)}<EventLine event={e} {brief} />{/each}
+            </div>
+          {/if}
+        {/snippet}
+      </TopicBody>
+    </div>
+  {:else}
   <div class="stack">
     <!-- 다음 발표 한 줄(카드 없이) — 남은 시간을 크게, 무엇인지는 그 옆에. -->
     <div class="next">
@@ -117,6 +167,8 @@
       </TopicBody>
     </div>
   </div>
+  {/if}
+  {/snippet}
 </Zone>
 {/if}
 
@@ -250,8 +302,19 @@
 
   /* 폰은 한 열이라 옆 칸과 높이를 맞출 일이 없다 — 사건이 없을 때 피드 5행 높이의 빈 자리를 남기지 않는다. */
   @media (max-width: 760px) {
-    .list {
+    .list,
+    .list:has(li) {
       min-height: 0;
+    }
+
+    /* 폰 다음 발표 한 줄 — 누름 높이 44px, 보조 글자 13px. */
+    .nx {
+      min-height: 44px;
+      align-items: center;
+    }
+
+    .nx .k {
+      font-size: var(--fs-aux);
     }
   }
 
