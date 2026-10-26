@@ -98,7 +98,7 @@ use serde_json::Value;
 use stock_analysis::ingest::read_committed;
 use stock_analysis::junk::{Cause as JunkCause, JUNK_FIELDS, RULES as JUNK_RULES, SET_JUNK};
 use stock_analysis::selection::{D3F_DD_BOUND, SET_SELECT};
-use stock_analysis::story_inputs::{Cause as StoryCause, SET_STORY, STORY_FIELDS};
+use stock_analysis::story_inputs::{SET_STORY, STORY_FIELDS};
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_data::event_windows::MacroReleaseRow;
 use stock_data::kr_status::{Designation, REQUIRED_FIELDS, classify_features};
@@ -266,28 +266,11 @@ struct StoryAnchor<'a> {
     session: NaiveDate,
 }
 
-/// The `<component>_cause` row naming why a value field of a story run is `MISSING`
-/// (`stock_analysis::story_inputs` module doc: one cause row per component); `None` for the anchor
-/// rows and the cause rows themselves.
+/// The `<component>_cause` row naming why a value field of a story run is `MISSING` — the
+/// producer's own table (`stock_analysis::story_inputs::cause_field`, which the 꿀종목 judgement
+/// reads too).
 fn story_cause_field(field: &str) -> Option<&'static str> {
-    if field.ends_with("_cause") || matches!(field, "session" | "rule") {
-        return None;
-    }
-    Some(match field {
-        "sm_ud_ratio50" => "sm_ud_cause",
-        "q_cash_quality" => "q_cash_cause",
-        "it_treasury_60d" | "it_as_of" => "it_treasury_cause",
-        "it_insider_net" => "it_insider_cause",
-        _ if field.starts_with("eg_") => "eg_cause",
-        _ if field.starts_with("es_") => "es_cause",
-        _ if field.starts_with("cf_") => "cf_cause",
-        _ if field.starts_with("ns_") => "ns_cause",
-        _ if field.starts_with("tl_") => "tl_cause",
-        _ if field.starts_with("sm_") => "sm_flow_cause",
-        _ if field.starts_with("q_") => "q_ey_cause",
-        _ if field.starts_with("ac_") => "ac_cause",
-        _ => return None,
-    })
+    stock_analysis::story_inputs::cause_field(field)
 }
 
 /// The scan setup facts set (module doc, "Scan setup facts").
@@ -1747,10 +1730,12 @@ impl LakeInputs {
 
     /// FLOW-1018 §1-3 (T1.3): the story run of `ticker` in `market` knowable at `at_ns` — the
     /// latest run, whole: every [`STORY_FIELDS`] row of the producer instant its `session` row is
-    /// of (as [`LakeInputs::select_quality`] reads its run), each value or why it has none — its
-    /// component's `<component>_cause` name (`stock_analysis::story_inputs::STORY_CAUSES`;
-    /// `CAUSE_UNREADABLE` for a code the table does not know, `CAUSE_NOT_IN_RUN` without one),
-    /// `ROW_ABSENT` when the run has no row of the field. No run is `(code, words)`:
+    /// of (as [`LakeInputs::select_quality`] reads its run), each value or why it has none
+    /// (`stock_analysis::story_inputs::run_value`, the 꿀종목 producer's same rule) — its
+    /// component's `<component>_cause` name whether the field's row is `MISSING` or absent
+    /// (`stock_analysis::story_inputs::STORY_CAUSES`; `CAUSE_UNREADABLE` for a code the table
+    /// does not know), `CAUSE_NOT_IN_RUN` for a `MISSING` row without one, `ROW_ABSENT` when the
+    /// run has neither. No run is `(code, words)`:
     /// `FEATURES_NO_LAKE`, `SYMBOL_UNRESOLVED`, `STORY_NOT_KNOWABLE`, `STORY_SESSION_UNREADABLE`.
     /// Whether the run is fresh enough is the reader's (the feature layer's: older than the last
     /// completed session = stale).
@@ -1787,16 +1772,10 @@ impl LakeInputs {
             .iter()
             .filter_map(|field| {
                 let cause_field = story_cause_field(field)?;
-                let value = match of_run(field) {
-                    None => Err("ROW_ABSENT".to_owned()),
-                    Some(Some(value)) => Ok(value),
-                    Some(None) => Err(match of_run(cause_field).flatten() {
-                        None => "CAUSE_NOT_IN_RUN".to_owned(),
-                        Some(code) if code.fract() == 0.0 => StoryCause::from_code(code as i64)
-                            .map_or_else(|| "CAUSE_UNREADABLE".to_owned(), |c| c.name().to_owned()),
-                        Some(_) => "CAUSE_UNREADABLE".to_owned(),
-                    }),
-                };
+                let value = stock_analysis::story_inputs::run_value(
+                    of_run(field),
+                    of_run(cause_field).flatten(),
+                );
                 Some(((*field).to_owned(), value))
             })
             .collect();

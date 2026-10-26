@@ -12,7 +12,9 @@ use chrono::{Datelike, NaiveDate, TimeZone, Weekday};
 use stock_analysis::ingest::read_committed;
 use stock_analysis::junk::{JUNK_CAUSES, JUNK_FIELDS, JUNK_RULE, JUNK_RULE_CODE, RULES};
 use stock_analysis::screen_inputs::{self as si, Clock, Families, Roots, SCREEN_INPUTS_RULE};
-use stock_analysis::story_inputs::{STORY_CAUSES, STORY_FIELDS, STORY_RULE, STORY_RULE_CODE};
+use stock_analysis::story_inputs::{
+    Cause, STORY_CAUSES, STORY_FIELDS, STORY_RULE, STORY_RULE_CODE,
+};
 use stock_domain::arrow_schema::{Timeframe, bars_schema};
 use stock_domain::feature_rows::feature_rows;
 use stock_domain::lake::instrument_features_segment;
@@ -363,6 +365,41 @@ fn junk_and_story_rows_for_every_lane() {
         rows.keys()
             .all(|f| STORY_FIELDS.contains(&f.trim_start_matches("scrin_story__"))),
         "every row is a documented field"
+    );
+    // The 꿀종목 set (`stock_analysis::honey`): one judgement per name on its own story rows —
+    // nothing known, so no score, not listed, every item's cause the story component's, and the
+    // 24 sessions too short for the price states.
+    let honey = committed(&roots.features, "scrin_honey");
+    assert_eq!(honey.len(), 100, "one instrument per lane");
+    let rows = &honey["KR-000100000"];
+    for (field, expect) in [
+        ("session", Some(20_261_002.0)),
+        ("rule", Some(2_026_102_601.0)),
+        ("listed", Some(0.0)),
+        ("score_ppm", None),
+        ("grade", None),
+        ("coverage_ppm", Some(0.0)),
+        ("f_earn_growth", None),
+        ("earn_growth_cause", Some(1.0)),
+        ("quality_cause", Some(1.0)),
+        ("catalyst_filing_cause", Some(10.0)),
+        ("adverse_clear_cause", Some(10.0)),
+        ("since", None),
+        ("ext200_pct", None),
+        ("price_cause", Some(Cause::D1HistoryShort.code() as f64)),
+        ("tag_pullback", None),
+    ] {
+        assert_eq!(
+            value(rows, &format!("scrin_honey__{field}")).map(|(v, _)| v),
+            Some(expect),
+            "{field}"
+        );
+    }
+    assert!(
+        report.notes.iter().any(|n| n
+            == "honey KR: 0 of 100 names graded S (꿀종목), 0 listed since an earlier session"),
+        "{:?}",
+        report.notes
     );
     assert!(
         junk.values()

@@ -58,6 +58,47 @@ pub const STORY_RULE_CODE: i64 = 2_026_101_903;
 /// `feature_version` of every row of the set.
 pub const FEATURE_VERSION: &str = "1.0.0";
 
+/// The `<component>_cause` field naming why a `scrin_story` value field is `MISSING` (the module
+/// doc: one cause row per component); `None` for the anchor rows and the cause rows.
+pub fn cause_field(field: &str) -> Option<&'static str> {
+    if field.ends_with("_cause") || matches!(field, "session" | "rule") {
+        return None;
+    }
+    Some(match field {
+        "sm_ud_ratio50" => "sm_ud_cause",
+        "q_cash_quality" => "q_cash_cause",
+        "it_treasury_60d" | "it_as_of" => "it_treasury_cause",
+        "it_insider_net" => "it_insider_cause",
+        _ if field.starts_with("eg_") => "eg_cause",
+        _ if field.starts_with("es_") => "es_cause",
+        _ if field.starts_with("cf_") => "cf_cause",
+        _ if field.starts_with("ns_") => "ns_cause",
+        _ if field.starts_with("tl_") => "tl_cause",
+        _ if field.starts_with("sm_") => "sm_flow_cause",
+        _ if field.starts_with("q_") => "q_ey_cause",
+        _ if field.starts_with("ac_") => "ac_cause",
+        _ => return None,
+    })
+}
+
+/// A story run field as its readers read it (the runner's card, the 꿀종목 judgement): `row` the
+/// field's row (`None` = the run has none, `Some(None)` = `MISSING`), `cause` its component's
+/// cause row ([`cause_field`]) — the value, or why there is none: the cause's name whether the
+/// field's row is `MISSING` or absent (a component that states no count writes only its cause —
+/// `cf_count` where the filing feed does not cover the name), `CAUSE_UNREADABLE` for a code
+/// [`STORY_CAUSES`] does not know, `CAUSE_NOT_IN_RUN` for a `MISSING` row without a cause row,
+/// `ROW_ABSENT` for neither.
+pub fn run_value(row: Option<Option<f64>>, cause: Option<f64>) -> std::result::Result<f64, String> {
+    match (row, cause) {
+        (Some(Some(value)), _) => Ok(value),
+        (_, Some(code)) if code.fract() == 0.0 => Err(Cause::from_code(code as i64)
+            .map_or_else(|| "CAUSE_UNREADABLE".to_owned(), |c| c.name().to_owned())),
+        (_, Some(_)) => Err("CAUSE_UNREADABLE".to_owned()),
+        (Some(None), None) => Err("CAUSE_NOT_IN_RUN".to_owned()),
+        (None, None) => Err("ROW_ABSENT".to_owned()),
+    }
+}
+
 /// Every field of the set (`scrin_story__<field>`), the reader's list.
 pub const STORY_FIELDS: [&str; 53] = [
     "session",

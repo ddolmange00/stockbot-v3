@@ -17,6 +17,7 @@
 //! | `scrin_select` (KR) | `near_high` · `trend_tpl` · `adv20_research` · `cash_quality` · `earn_yield` · `pctile_a` · `pctile_b` | STAT | same |
 //! | `scrin_select` (KR) | `dd756` (STAT) · `op_profit_pos` (1/0) · `d3f_hit` (1/0) — the D3 filter, observation only (SB-16, `docs/research/2026-10-12-d3-filter-forward/PREREGISTRATION.md`) | STAT/QTY | canonical lake KR `D1` view over [`D3F_LOOKBACK_DAYS`] (a read of its own) + the same annual statement |
 //! | `scrin_junk` (KR · US) | `session` · `rule` · `j1`…`j8` (1/0, `MISSING` = unjudged) · `j<n>_cause` · `j<n>_as_of` — the junk hard filter's eight rules ([`crate::junk`], FLOW-1018 §1-1, rule [`crate::junk::JUNK_RULE`]) | QTY | D1 view ([`crate::screen_sources::read_daily`]) · `fundamental_periods` · KR: DS005 events · `dart_filings.v1` · `kr_status` · `instrument_reference` · US: `sec_filings.v1` + `sec_filers.v1` · `sec_facts.v1` dei · the 8-K events' 3.01 readings · both `corporate_actions` |
+//! | `scrin_honey` (KR · US) | the company grade — 꿀종목 ([`crate::honey`], rule `honey.2026-10-26.1`): score, grade, listed (S), the listed run's `since` (carried from the set's previous run), each company item's f or cause, the price states and the three S2 tags | QTY/STAT | written by the `story` family from the instrument's own `scrin_story` rows, the D1 lane's price states and the set's previous run |
 //! | `scrin_story` (KR · US) | `session` · `rule` · the nine story items' measured inputs and their `<component>_cause` ([`crate::story_inputs`], FLOW-1018 §1-3, rule [`crate::story_inputs::STORY_RULE`]) | QTY/STAT | the same + `company_news.v1` · `consensus.v1` · `investor_flows.v1` · `ownership.v1` (US Form 4) · theme baskets ([`crate::theme_baskets`]) |
 //!
 //! The `junk` and `story` families' report: `decided` counts a `scrin_junk` rule as
@@ -2136,6 +2137,34 @@ fn junk_story_rows(
     );
     let session_key =
         src::yyyymmdd(daily.session).ok_or_else(|| invalid("the session out of the calendar"))?;
+    // The 꿀종목 carry (`crate::honey` module doc, "The carry"): the set's newest earlier-session
+    // run of each instrument knowable at the cutoff.
+    let honey_priors = if families.story {
+        let batches = read_set_months(
+            &roots.features,
+            market,
+            crate::honey::SET_HONEY,
+            as_of - HONEY_CARRY_DAYS,
+            as_of,
+        )?;
+        let held = feature_rows(&batches).map_err(|e| invalid(format!("scrin_honey: {e}")))?;
+        lineage.push(format!("input:features/{}", crate::honey::SET_HONEY));
+        crate::honey::priors(
+            held.iter()
+                .filter(|row| row.available_at_ns <= clock.cutoff_ns)
+                .map(|row| {
+                    let value = row.value.or_else(|| {
+                        row.value_raw.map(|raw| {
+                            raw as f64 / 10f64.powi(i32::from(row.value_scale.unwrap_or(0)))
+                        })
+                    });
+                    (row.instrument_id, row.ts_ns, row.feature_id, value)
+                }),
+            session_key,
+        )
+    } else {
+        BTreeMap::new()
+    };
     let inputs = Inputs {
         market,
         as_of,
@@ -2189,6 +2218,7 @@ fn junk_story_rows(
             .junk(report, session_key, &verdicts);
         }
         if families.story {
+            let from = rows.len();
             let mut e = SetRows {
                 id: &id,
                 set: story::SET_STORY,
@@ -2197,7 +2227,38 @@ fn junk_story_rows(
                 rows: &mut rows,
             };
             inputs.story(&facts, &mut e, report, session_key);
+            // The 꿀종목 judgement on the rows just written ([`crate::honey`]).
+            let columns = crate::honey::run_columns(&rows[from..]);
+            crate::honey::rows_of(
+                market,
+                &id,
+                (clock.cutoff_ns, clock.now_ns),
+                session_key,
+                &columns,
+                &lane.price,
+                honey_priors.get(&id),
+                &mut rows,
+            );
         }
+    }
+    if families.story {
+        let listed_id = format!("{}__listed", crate::honey::SET_HONEY);
+        let since_id = format!("{}__since", crate::honey::SET_HONEY);
+        let judged = rows.iter().filter(|r| r.feature_id == listed_id);
+        let listed = judged.clone().filter(|r| r.value_raw == Some(1)).count();
+        let carried = rows
+            .iter()
+            .filter(|r| r.feature_id == since_id)
+            .filter(|r| {
+                r.value_raw
+                    .is_some_and(|since| since < i64::from(session_key))
+            })
+            .count();
+        report.notes.push(format!(
+            "honey {code}: {listed} of {} names graded S (꿀종목), {carried} listed since an \
+             earlier session",
+            judged.count(),
+        ));
     }
     Ok((rows, lineage))
 }
@@ -2267,6 +2328,10 @@ pub fn select_rule_judgement(
         _ => reason(1),
     }
 }
+
+/// Calendar days of the `scrin_honey` set read back for the carry (`crate::honey` module doc):
+/// the newest earlier run within them (a job stopped longer starts every listed run again).
+pub const HONEY_CARRY_DAYS: i32 = 45;
 
 /// Calendar days of `D1` read behind the as-of date for the selection axis
 /// ([`crate::selection::HISTORY_SESSIONS`] sessions with holidays of room).

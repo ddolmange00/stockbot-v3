@@ -5,7 +5,7 @@
 //!
 //! | reader | source | kept | coverage |
 //! |---|---|---|---|
-//! | [`read_daily`] | canonical `bars` D1 on the corporate-action view, [`LONG_READ_DAYS`] (a second read of [`HISTORY_READ_DAYS`] for the lanes short of the drawdown's 756 bars, the `scrin_select` rule) | per lane [`Lane`]: newest close, 756-bar drawdown, 50-bar U/D volume ratio, 20-bar return, 20-bar mean traded value | the market calendar (sessions ≥ 100 lanes hold a bar) |
+//! | [`read_daily`] | canonical `bars` D1 on the corporate-action view, [`LONG_READ_DAYS`] (a second read of [`HISTORY_READ_DAYS`] for the lanes short of the drawdown's 756 bars, the `scrin_select` rule) | per lane [`Lane`]: newest close, 756-bar drawdown, 50-bar U/D volume ratio, 20-bar return, 20-bar mean traded value, the price states ([`PriceStates`]) | the market calendar (sessions ≥ 100 lanes hold a bar) |
 //! | [`read_kr_events`] | canonical `events` `source=dart_ds005` (DS005 major reports) | per instrument the decisions with their receipt day, kind, title, purpose | the eight corporate-action kinds from the backfill's first row, the other kinds from the daily ingest's first row (the earliest receipt of a kind outside the eight) |
 //! | [`read_dart`] | analysis `dart_filings.v1` | per ticker the titles the rules classify | back from the session to the first weekday without a complete read of every class |
 //! | [`read_kr_status`] | features `kr_status` (KIS designation flags) | per instrument the days a 관리 · 투자위험 · 투자경고 designation was observed | from the earliest observation in the market |
@@ -104,6 +104,40 @@ pub struct Lane {
     pub ret20: Option<f64>,
     /// The mean stated traded value of the last 20 bars (market currency).
     pub adv20: Option<f64>,
+    /// The price states the company grade's tags read ([`PriceStates`], `crate::honey`).
+    pub price: Reading<PriceStates>,
+}
+
+/// Bars the price states read: the 52-week high close (the SMA200 and SMA50 inside it).
+pub const PRICE_BARS: usize = 252;
+
+/// Where the close stands at the session over the last [`PRICE_BARS`] closes (`crate::honey`
+/// tags; the S2 measurement's `F01` · `F03` · `F05`, `scripts/research/s1_selection.py`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PriceStates {
+    /// `(close ÷ SMA200 − 1) × 100`.
+    pub ext200_pct: f64,
+    /// `(close ÷ the highest close of the last 252 bars − 1) × 100`.
+    pub off_high_pct: f64,
+    /// `close > SMA200 ∧ SMA50 > SMA200`.
+    pub trend_up: bool,
+}
+
+/// The price states of `closes` (the last [`PRICE_BARS`], oldest first); a close not positive
+/// or not finite is `INPUT_MISSING`.
+pub fn price_states(closes: &[f64]) -> Reading<PriceStates> {
+    if closes.len() < PRICE_BARS || closes.iter().any(|c| !c.is_finite() || *c <= 0.0) {
+        return Err(StoryCause::InputMissing);
+    }
+    let last = &closes[closes.len() - PRICE_BARS..];
+    let mean = |n: usize| last[PRICE_BARS - n..].iter().sum::<f64>() / n as f64;
+    let (close, sma200, sma50) = (last[PRICE_BARS - 1], mean(200), mean(50));
+    let high = last.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    Ok(PriceStates {
+        ext200_pct: (close / sma200 - 1.0) * 100.0,
+        off_high_pct: (close / high - 1.0) * 100.0,
+        trend_up: close > sma200 && sma50 > sma200,
+    })
 }
 
 /// Whether a session in `s.days[from..=to]` follows a cut (a price break the view did not adjust).
@@ -159,12 +193,19 @@ pub fn lane_facts(s: &ViewSeries, session: NaiveDate) -> Lane {
             .collect();
         (known.len() >= ADV_MIN_KNOWN).then(|| known.iter().sum::<f64>() / known.len() as f64)
     });
+    let price = match at {
+        None => Err(StoryCause::NoBar),
+        Some(k) if k + 1 < PRICE_BARS => Err(StoryCause::D1HistoryShort),
+        Some(k) if cut_inside(s, k + 2 - PRICE_BARS, k) => Err(StoryCause::SeriesCut),
+        Some(k) => price_states(&s.close[k + 1 - PRICE_BARS..=k]),
+    };
     Lane {
         last,
         drawdown: drawdown_of(s, session),
         ud50,
         ret20,
         adv20,
+        price,
     }
 }
 
@@ -1398,6 +1439,11 @@ mod tests {
         assert_eq!(lane.last, Some((date32(session), 199.0)));
         assert_eq!(lane.drawdown, Drawdown::Unjudged(JunkCause::D1HistoryShort));
         assert!((lane.ret20.expect("known") - (199.0 / 179.0 - 1.0)).abs() < 1e-12);
+        assert_eq!(
+            lane.price,
+            Err(StoryCause::D1HistoryShort),
+            "100 of 252 bars"
+        );
         assert_eq!(lane.ud50, Err(StoryCause::NoDownVolume));
         assert!((lane.adv20.expect("known") - 189.5 * 1_000.0).abs() < 1e-6);
         // A cut inside the 20-bar window: no return.
@@ -1410,6 +1456,32 @@ mod tests {
         assert_eq!(lane.last, Some((date32(session), 199.0)));
         assert_eq!(lane.drawdown, Drawdown::Unjudged(JunkCause::NoBar));
         assert_eq!(lane.ud50, Err(StoryCause::NoBar));
+    }
+
+    /// The price states over the last 252 closes: 251 closes at 100 then 110 — SMA200 = 100.05,
+    /// SMA50 = 100.2, the high 110: `ext200 = (110 / 100.05 − 1) × 100`, `off_high = 0`, trend
+    /// up; a cut inside the window is `SERIES_CUT`; a non-positive close `INPUT_MISSING`.
+    #[test]
+    fn the_price_states_read_the_last_252_closes() {
+        let mut closes = vec![100.0; PRICE_BARS - 1];
+        closes.push(110.0);
+        let p = price_states(&closes).expect("252 closes");
+        assert!(
+            (p.ext200_pct - (110.0 / 100.05 - 1.0) * 100.0).abs() < 1e-9,
+            "{p:?}"
+        );
+        assert!(p.off_high_pct.abs() < 1e-12);
+        assert!(p.trend_up);
+        let s = series(&closes, &[]);
+        let lane = lane_facts(&s, s.days[PRICE_BARS - 1]);
+        assert_eq!(lane.price, Ok(p));
+        let cut = series(&closes, &[100]);
+        assert_eq!(
+            lane_facts(&cut, cut.days[PRICE_BARS - 1]).price,
+            Err(StoryCause::SeriesCut)
+        );
+        closes[0] = 0.0;
+        assert_eq!(price_states(&closes), Err(StoryCause::InputMissing));
     }
 
     #[test]
