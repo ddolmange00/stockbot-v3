@@ -1999,6 +1999,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     pb_switched: '플레이북 이평 손절로 전환',
     switch_ma_known: '전환 이평 계산 가능',
     legs_done: '사다리 다리 모두 끝남',
+    legs_filled: '사다리 다리 모두 체결',
     trail_swing_low_known: '추적 스윙 저점 알려짐',
     mom_after_first_session: '모멘텀 첫 세션 뒤',
     mom_day_low_known: '모멘텀 첫 세션 저점 기록됨',

@@ -15,7 +15,7 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import FactList, { type Fact } from '../../../widgets/FactList.svelte';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import SourceNote from '../SourceNote.svelte';
   import { plainWords } from '../plainWords';
   import { sourceText } from '../../../reasons.svelte';
@@ -50,7 +50,8 @@
       { label: '건강', value: health ? say('status', health, health) : null, why: '건강 판정 없음' },
       { label: '커버리지', value: field(s, 'coverage') === null || field(s, 'coverage') === undefined ? null : text(field(s, 'coverage')), why: '커버리지 값 없음' },
       { label: '기준 시각', value: asOf ? kstStamp(asOf, now.minute) : null, why: '기준 시각 없음' },
-      { label: '사유', value: why.text || '없음', hint: why.raw },
+      // 사유 줄은 서버가 사유를 실었을 때만(정상 구획에 "사유 없음" 칸을 만들지 않는다).
+      ...(why.text ? [{ label: '사유', value: why.text, hint: why.raw }] : []),
     ];
   }
   let picked = $state.raw<Sec | null>(null);
