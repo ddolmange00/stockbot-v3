@@ -19,6 +19,7 @@
   import type { BriefMarket } from '../../../router.svelte';
   import { router } from '../../../router.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import { priceText } from '../../analysis/view';
   import Zone from '../Zone.svelte';
@@ -95,7 +96,31 @@
 
 <Zone id="O" title="러너 후보 · 진입선 가까운 순" {meta} action={{ href: '/auto/setups', label: '자동매매 › 셋업 →' }}>
   {#snippet body(brief)}
-  {#if mode === 'waiting'}
+  {#if brief && mode === 'waiting'}
+    <!-- 폰 요약(2026-10-26 폰 문법) = 이름 | 진입선까지 거리(큰 숫자) · 셋업 한 줄. 현재가 · 진입 · 손절 · 상태는 시트. -->
+    {#each waiting.slice(0, 5) as r (r.candidate_id)}
+      {@const bp = entryBp(r)!}
+      <PhoneRow
+        title={waitName(r)}
+        line={r.playbook ? say('playbook', r.playbook, r.playbook) : null}
+        value={bpText(bp)}
+        note="진입선까지"
+        onopen={r.symbol ? () => router.navigate(analysisPath(market, r.symbol!)) : undefined}
+      />
+    {/each}
+  {:else if brief && mode === 'today'}
+    {#each briefRows.slice(0, 5) as r (r.candidate_id)}
+      {@const d = atr(r.arm_distance_atr_ppm)}
+      <PhoneRow
+        title={r.name ?? r.symbol ?? r.instrument_id}
+        line={[r.playbook ? say('playbook', r.playbook, r.playbook) : null, say('entryState', r.entry_state, r.entry_state)].filter(Boolean).join(' · ')}
+        lineTone={stateTone(r.entry_state) === 'pt' ? 'accent' : 'plain'}
+        value={d === null ? null : d <= 0 ? '진입선 넘음' : `${d.toFixed(2)} ATR`}
+        note={r.quote ? priceText(r.quote.price) : null}
+        onopen={r.symbol ? () => router.navigate(analysisPath(market, r.symbol!)) : undefined}
+      />
+    {/each}
+  {:else if mode === 'waiting'}
     <!-- 장전 등 오늘 관찰 목록이 빈 때 = 러너 진입 대기 후보, 진입선까지 거리 가까운 순(서버 거리). -->
     <ul class="one">
       {#each brief ? waiting.slice(0, 6) : waiting as r (r.candidate_id)}
@@ -121,16 +146,6 @@
     <p class="tv-gap"><span class="tv-tag">받지 못함</span><span>러너 후보 목록 — {block?.blank_reason ?? '읽지 못함'}</span></p>
   {:else if rows.length === 0}
     <p class="tv-mut">진입선 가까운 후보 없음</p>
-  {:else if brief}
-    <ul class="one">
-      {#each briefRows as r (r.candidate_id)}
-        <li>
-          <span class="nm">{#if r.symbol}<button type="button" class="link" onclick={() => router.navigate(analysisPath(market, r.symbol!))}>{r.name ?? r.symbol}</button>{:else}{r.name ?? r.instrument_id}{/if}</span>
-          {#if r.playbook}<span class="pb">{say('playbook', r.playbook, r.playbook)}</span>{/if}
-          <span class="px tnum">{r.quote ? priceText(r.quote.price) : ''}</span>
-        </li>
-      {/each}
-    </ul>
   {:else}
     <ul class="list">
       {#each rows as r (r.candidate_id)}
