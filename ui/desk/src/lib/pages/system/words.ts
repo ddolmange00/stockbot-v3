@@ -192,6 +192,8 @@ const DEV_WORD: readonly (readonly [RegExp, string])[] = [
   [/\bruntime\.sqlite\b/g, '러너 기록'],
   [/D1 파티션에 커밋된 세대가 없음/g, '일봉 저장 기록이 없음'],
   [/\btimeout\b/g, '시간 초과'],
+  // 킬 해제 사유 코드(러너 제어 판독, 10-26 폰 점검 "해제 — ACCOUNT_OPEN") — 기록 없음과 같은 계좌 개설 상태(용어집 killState).
+  [/^ACCOUNT_OPEN$/, '계좌 개설 상태'],
 ];
 
 export function systemWords(text: string | null | undefined): { text: string; raw: string | null } {

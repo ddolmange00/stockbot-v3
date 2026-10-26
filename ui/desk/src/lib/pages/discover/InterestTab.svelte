@@ -112,8 +112,9 @@
   />
   <button type="button" class="tb" onclick={(e) => overlays.open('drawer', { type: 'interest', market: st.market, symbol: null }, { returnFocus: e.currentTarget as HTMLElement })}>관심 편집</button>
   {#if il.note}<span class="warn">{il.note}</span>{/if}
-  <!-- 수집기 사본(G2-T3 M4) — 쓰지 못했거나 그대로 둔 때만, 서버 문장 그대로. -->
-  {#if il.data?.collector_copy && il.data.collector_copy.status !== 'WRITTEN'}
+  <!-- 수집기 사본(G2-T3 M4) — 쓰지 못했거나 읽지 못해 그대로 둔 때만, 서버 문장 그대로. 기록 파일이 아직 없음
+       (KEPT_LEDGER_MISSING = 넣은 종목 0, 10-26 폰 점검의 주황 경고)은 경고가 아니다 — 빈 목록은 아래 구획이 말한다. -->
+  {#if il.data?.collector_copy && il.data.collector_copy.status !== 'WRITTEN' && il.data.collector_copy.status !== 'KEPT_LEDGER_MISSING'}
     <span class="warn" use:tip={il.data.collector_copy.reason}>{il.data.collector_copy.text}</span>
   {/if}
 </div>

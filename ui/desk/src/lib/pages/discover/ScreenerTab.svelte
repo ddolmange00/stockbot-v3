@@ -13,6 +13,7 @@
   import type { DiscoverMarket, DiscoverRow, DiscoverTable, HoneyStatus, HoneyTag } from '../../data/discover';
   import { HONEY_STATUSES, HONEY_TAGS } from '../../data/discover';
   import { reasonText } from '../../blank';
+  import { plainWords } from '../analysis/plainWords';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -318,7 +319,8 @@
               <p class="note">{d.session ? `${dateWord(d.session)} 세션 판정에` : '이 판정에'} 회사 등급 S 종목 없음</p>
             {/if}
           {:else}
-            <p class="blank">{marketWord(market)} 꿀종목 — {reasonText(m.discover_blank_reason)}</p>
+            {@const why = plainWords(reasonText(m.discover_blank_reason))}
+            <p class="blank" use:tip={why.raw}>{why.text}</p>
           {/if}
         </Section>
 
@@ -340,7 +342,8 @@
               </ul>
             {/if}
           {:else}
-            <p class="blank">{marketWord(market)} 태그 적중률 — {reasonText(m.tag_edge_blank_reason)}</p>
+            {@const why = plainWords(reasonText(m.tag_edge_blank_reason))}
+            <p class="blank" use:tip={why.raw}>{why.text}</p>
           {/if}
         </Section>
       </div>

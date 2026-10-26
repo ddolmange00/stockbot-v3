@@ -14,6 +14,8 @@ describe('plainWords', () => {
     expect(v.text).toBe('밸류에이션은 1단만 내고 심층 문서의 값은 쓰지 않음');
     expect(v.raw).toContain('analysis.stage1');
     expect(plainWords('1단 전 종목 분석이 KR 에 아직 없음 (data/lake/analysis/analysis_universe)').text).toBe('1단 전 종목 분석이 KR 에 아직 없음');
+    // 꿀종목 판정 전(honey.rs HONEY_MISSING, 10-26 폰 점검)
+    expect(plainWords('꿀종목 판정 행 없음 — 장전 종목 판정 작업이 아직 첫 판정을 쓰지 않음 (features/scrin_honey)').text).toBe('꿀종목 판정 행 없음 — 장전 종목 판정 작업이 아직 첫 판정을 쓰지 않음');
   });
 
   it('키=코드 조각 · 긴 지문은 빼고 끝 구두점을 정리', () => {

@@ -18,6 +18,8 @@ describe('폰 서버 문장의 개발 이름', () => {
     );
     expect(systemWords('활성 배포 세트 없음 — stockctl packages activate 전').text).toBe('활성 배포 세트 없음 — 배포 세트 켜기 전');
     expect(systemWords('operator:dashboard — 점검').text).toBe('운영자(데스크 화면) — 점검');
+    expect(systemWords('ACCOUNT_OPEN')).toEqual({ text: '계좌 개설 상태', raw: 'ACCOUNT_OPEN' });
+    expect(systemWords('ACCOUNT_OPEN 아님').text).toBe('ACCOUNT_OPEN 아님'); // 코드 하나뿐인 사유만
     expect(systemWords('공매도 거래(FINRA) 지연')).toEqual({ text: '공매도 거래(FINRA) 지연', raw: null });
     expect(systemWords('이번 달·지난달 D1 파티션에 커밋된 세대가 없음').text).toBe('이번 달·지난달 일봉 저장 기록이 없음');
     expect(systemWords('005930 timeout 외 1건').text).toBe('005930 시간 초과 외 1건');

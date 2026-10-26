@@ -79,6 +79,24 @@
   function venueWord(kind: string | null): string {
     return kind === null ? '장소 값 없음' : (VENUE_WORD[kind] ?? kind);
   }
+  /** 러너 맥박의 실행 장소 — 맥박의 SHADOW 는 러너 실행 모드 이름(주문은 KIS 모의계좌, 용어집 mode.SHADOW)이지 퇴역한 Shadow 장부
+   *  계좌가 아니다(10-26 폰 점검: "러너 기록(퇴역한 Shadow 장부)"). */
+  function heartbeatVenue(kind: string | null): string {
+    return kind === 'SHADOW' ? say('mode', kind) : venueWord(kind);
+  }
+  /**
+   * 주문 능력 — 러너가 원천이면(mode_source RUST_RUNTIME) 러너 맥박의 broker_write_capable(자동매매 화면 '주문 권한'과 같은 값).
+   * order_capability 는 구 수집 작업 설정값이라 툴팁으로만(10-26 폰 점검: 러너가 모의계좌로 주문하는데 "주문 불가 — 섀도 — 읽기 전용").
+   */
+  const orderAbility = $derived.by((): { text: string; note: string } | null => {
+    if (!d) return null;
+    const legacy = `${say('capability', d.order_capability)}${d.order_capability_reason ? ` — ${say('capability', d.order_capability_reason)}` : ''}`;
+    const source = orderCapabilityNote(d).source;
+    if (d.mode_source === 'RUST_RUNTIME' && d.runner && d.runner.broker_write_capable !== null) {
+      return { text: d.runner.broker_write_capable ? '주문 권한 있음' : '주문 권한 없음', note: `러너 맥박 기준 · ${source}: ${legacy}` };
+    }
+    return { text: legacy, note: source };
+  });
   function accountLabel(a: { market: string | null; account_id: string; order_account: boolean | null; venue_kind: string | null }): string {
     const venue = a.order_account === false ? `(${venueWord(a.venue_kind)})` : '';
     return `${a.market ? (MARKET_WORD[a.market] ?? a.market) : '시장 값 없음'} ${a.account_id}${venue}`;
@@ -93,7 +111,7 @@
 <Drawer {entry} title="운용 상태">
   {#snippet subtitle()}
     {#if d}
-      <span class="sum">{say('mode', d.mode, '모드 —')} · 진입 {d.entry ? yesNo(d.entry.paused, '정지', '개방', d.entry.blank_reason, true) : '—'} · KILL {d.kill ? yesNo(d.kill.active, '활성', '해제', d.kill.blank_reason, true) : '—'} · 주문 능력 {say('capability', d.order_capability)}</span>
+      <span class="sum">{say('mode', d.mode, '모드 —')} · 진입 {d.entry ? yesNo(d.entry.paused, '정지', '개방', d.entry.blank_reason, true) : '—'} · KILL {d.kill ? yesNo(d.kill.active, '활성', '해제', d.kill.blank_reason, true) : '—'} · {orderAbility?.text ?? '주문 능력 —'}</span>
     {/if}
     {#if safety.env}<span class="gen">{kstStamp(safety.env.generated_at, now.ms)}</span>{/if}
   {/snippet}
@@ -115,7 +133,7 @@
     <h3 class="rt-h first">안전</h3>
     <dl class="kv">
       <div><dt>모드</dt><dd>{say('mode', d.mode)}</dd></div>
-      <div><dt>주문 능력</dt><dd use:tip={viewport.narrow ? orderCapabilityNote(d).source : null}>{say('capability', d.order_capability)}{#if d.order_capability_reason}<span class="r">{' — '}{say('capability', d.order_capability_reason)}</span>{/if}{#if !viewport.narrow}<span class="r">{' — '}{orderCapabilityNote(d).source}</span>{/if}</dd></div>
+      <div><dt>주문 능력</dt><dd use:tip={viewport.narrow ? (orderAbility?.note ?? null) : null}>{orderAbility?.text ?? '—'}{#if !viewport.narrow && orderAbility}<span class="r">{' — '}{orderAbility.note}</span>{/if}</dd></div>
       <div>
         <dt>러너</dt>
         <dd>
@@ -125,7 +143,7 @@
             · 점검 {#if d.runner.last_check_at}{kstStamp(d.runner.last_check_at, now.ms)} ({ago(d.runner.last_check_at, now.ms)}){:else}—{/if}
             {#if d.runner.blank_reason}<span class="r">{' — '}{d.runner.blank_reason}</span>{/if}
             {#each d.runner.heartbeats as h (h.state_dir)}
-              <span class="sl">러너 기록{#if h.venue_kind}({venueWord(h.venue_kind)}){/if} {say('status', h.status)}{#if h.sent_at}{' · '}{kstStamp(h.sent_at, now.ms)} ({ago(h.sent_at, now.ms)}){/if}{#if h.phase}{' · '}{say('supervisorPhase', h.phase)}{/if}{#if h.blank_reason}<span class="r">{' — '}{h.blank_reason}</span>{/if}</span>
+              <span class="sl">러너 기록{#if h.venue_kind}({heartbeatVenue(h.venue_kind)}){/if} {say('status', h.status)}{#if h.sent_at}{' · '}{kstStamp(h.sent_at, now.ms)} ({ago(h.sent_at, now.ms)}){/if}{#if h.phase}{' · '}{say('lifecycle', h.phase)}{/if}{#if h.blank_reason}<span class="r">{' — '}{h.blank_reason}</span>{/if}</span>
             {/each}
           {:else}—{/if}
         </dd>
@@ -155,7 +173,8 @@
             {#if d.kill.reason}{@const w = systemWords(d.kill.reason)}<span class="r" use:tip={w.raw}>{' — '}{w.text}</span>{/if}
             {#if d.kill.blank_reason}<span class="r">{' — '}{d.kill.blank_reason}</span>{/if}
             {#each d.kill.accounts as a (`${a.state_dir}:${a.account_id}`)}
-              <span class="sl">{accountLabel(a)} · <Term domain="killState" code={a.state} />{#if a.reason}{@const w = systemWords(a.reason)}<span class="r" use:tip={w.raw}>{' — '}{w.text}</span>{/if}{#if a.engaged_at}<span class="r">{' · '}{kstStamp(a.engaged_at, now.ms)}</span>{/if}{#if a.blank_reason}<span class="r">{' — '}{a.blank_reason}</span>{/if}</span>
+              <!-- 기록 없음(ABSENT)의 서버 설명은 상태 말을 되풀이해 툴팁으로(10-26 폰 점검: "기록 없음 — 킬 기록 없음 — …") -->
+              <span class="sl" use:tip={a.state === 'ABSENT' ? a.blank_reason : null}>{accountLabel(a)} · <Term domain="killState" code={a.state} />{#if a.reason}{@const w = systemWords(a.reason)}<span class="r" use:tip={w.raw}>{' — '}{w.text}</span>{/if}{#if a.engaged_at}<span class="r">{' · '}{kstStamp(a.engaged_at, now.ms)}</span>{/if}{#if a.blank_reason && a.state !== 'ABSENT'}<span class="r">{' — '}{a.blank_reason}</span>{/if}</span>
             {/each}
             {#each d.kill.other_venues as v (v.venue_kind)}
               <span class="sl r">{venueWord(v.venue_kind)} 계좌 {v.account_ids.join(', ')} · {yesNo(v.on, '활성', '비활성')}(머리 값과 별개)</span>
