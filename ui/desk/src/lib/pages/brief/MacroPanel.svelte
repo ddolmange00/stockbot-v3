@@ -10,8 +10,12 @@
   import { desk } from '../../data/client.svelte';
   import { cellsById, type MacroCell, type MacroPanelData, type MacroSection } from '../../data/macroPanel';
   import { say } from '../../glossary';
+  import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import FactList, { type Fact } from '../../widgets/FactList.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
   import Sparkline from '../../widgets/Sparkline.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
   import SkTable from '../../widgets/skeleton/SkTable.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
   import K200OptionsBlock from './K200OptionsBlock.svelte';
@@ -54,6 +58,36 @@
   const cellsOf = (s: MacroSection) => s.cells;
   /** v2(2026-10-21 정민님): 섹터 ETF · 국장 업종 지수는 브리핑 › 오늘 › 장중 '섹터 강도'(SectorZone)로 옮겼다 — 여기서는 그리지 않는다. */
   const MOVED: readonly string[] = ['SECTOR_ETF', 'KR_SECTOR'];
+
+  // ─── 폰(2026-10-26 폰 문법) — 지표 한 행 + 누르면 상세 시트 ───
+  let picked = $state<MacroCell | null>(null);
+  const valueText = (c: MacroCell) => `${fmt(c.value, c.unit)}${c.unit === 'PCT' ? '%' : c.unit === 'PCT_POINT' ? '%p' : ''}`;
+  const todayText = (c: MacroCell) => (c.today?.change_pct == null ? null : `오늘 ${c.today.change_pct > 0 ? '+' : ''}${c.today.change_pct.toFixed(2)}%`);
+  /** 행의 회색 한 줄 — 오늘 등락(지도 장중 스윕) · 지연(기준일) · 값 없는 까닭. 없으면 줄 없음. */
+  function cellLine(c: MacroCell): string | null {
+    const parts = [todayText(c), c.stale ? `지연 · 기준 ${c.date ?? '기준일 없음'}` : null, c.value === null ? '값 없음' : null];
+    const line = parts.filter((x): x is string => x !== null).join(' · ');
+    return line || null;
+  }
+  /** 서버 사유가 개발 말(원장 이름 snake_case · lake · job)이면 시트 값 자리엔 쉬운 말, 원문은 그 줄 툴팁(넓은 화면 Mark 툴팁과 같은 원문). */
+  const DEV_WORDS = /[a-z0-9]_[a-z0-9]|\blake\b|\bjob\b/i;
+  const plainWhy = (r: string | null | undefined, fallback: string) => (r == null ? fallback : DEV_WORDS.test(r) ? '아직 수집되지 않은 값' : r);
+  /** 상세 시트의 이름–값 줄 — 표 칸 전부(값이 없으면 서버 사유). */
+  function cellFacts(c: MacroCell): Fact[] {
+    const out: Fact[] = [
+      { label: '값', value: c.value === null ? null : valueText(c), why: plainWhy(c.value_blank_reason, '서버가 값을 싣지 않음'), hint: c.value === null ? (c.value_blank_reason ?? null) : null },
+      { label: '전 점 대비', value: c.change === null ? null : changeText(c), why: plainWhy(c.change_blank_reason, '앞 점이 없어 비교하지 못함'), hint: c.change === null ? (c.change_blank_reason ?? null) : null, tone: dir(c.change) === 'up' ? 'up' : dir(c.change) === 'down' ? 'down' : null },
+    ];
+    if (c.today) out.push({ label: '오늘(장중)', value: todayText(c), why: plainWhy(c.today.change_pct_blank_reason, '오늘 스윕 값 없음'), hint: c.today.change_pct === null ? (c.today.change_pct_blank_reason ?? c.today.status_reason ?? null) : (c.today.status_reason ?? null) });
+    out.push(
+      { label: '원천', value: say('macroSource', c.source, c.source) },
+      { label: '주기', value: say('macroCadence', c.cadence, c.cadence) },
+      { label: '기준일', value: c.date, why: '기준일 없음' },
+    );
+    if (c.previous_date) out.push({ label: '앞 점', value: c.previous_date });
+    if (c.stale) out.push({ label: '낡음', value: staleReason(c) });
+    return out;
+  }
 </script>
 
 <section class="macro" aria-labelledby="macro-title">
@@ -67,6 +101,37 @@
     {#snippet children(env)}
       {@const data = env.data}
       {@const byId = cellsById(data)}
+      {#if viewport.narrow}
+        <!-- 폰(2026-10-26 폰 문법 — 20행 × 5값 표 · "지\n수" 로 쪼개지던 단위): 지표마다 PhoneRow(이름 · 단위 | 값 · 전 점 대비),
+             회색 줄 = 오늘 등락 · 지연 · 값 없는 까닭. 원천 · 주기 · 기준일 · 낡음 판정 · 20점 추이는 행을 누르면 아래 시트. -->
+        {@const summary = data.summary.map((id) => byId.get(id)).filter((c): c is MacroCell => c !== undefined)}
+        {#if summary.length}
+          <section class="psec">
+            <h3 class="st">주요 지표</h3>
+            {#each summary as c (c.id)}{@render cellRow(c)}{/each}
+          </section>
+        {/if}
+        {#each data.sections.filter((x) => !MOVED.includes(x.id) && x.cells.length > 0) as s (s.id)}
+          <section class="psec">
+            <h3 class="st">{say('macroSection', s.id, s.id)}</h3>
+            {#each cellsOf(s) as c (c.id)}{@render cellRow(c)}{/each}
+            {#if s.id === 'RATES'}
+              {@const curve = curvePath(data, 200, 44)}
+              {#if curve}
+                <div class="curve">
+                  <span class="k">미 국채 곡선 · {say('macroSource', data.curve.source)}</span>
+                  <svg viewBox="-4 0 208 44" preserveAspectRatio="none" role="img" aria-label="미 국채 수익률 곡선 1개월–30년">
+                    <path d={curve.d} vector-effect="non-scaling-stroke" />
+                    {#each curve.dots as p (p.label)}<circle cx={p.x} cy={p.y} r="1.6"><title>{p.label}</title></circle>{/each}
+                  </svg>
+                </div>
+              {/if}
+            {/if}
+            {#if s.id === 'VOLATILITY' && data.rules.krx_label}<p class="note">{data.rules.krx_label}</p>{/if}
+          </section>
+        {/each}
+        <K200OptionsBlock k={data.k200_options} rule={data.rules.k200_options ?? null} />
+      {:else}
       <p class="summary">
         {#each data.summary as id (id)}
           {@const c = byId.get(id)}
@@ -137,11 +202,42 @@
       </div>
 
       <K200OptionsBlock k={data.k200_options} rule={data.rules.k200_options ?? null} />
+      {/if}
 
     {/snippet}
   </TopicBody>
   </div>
 </section>
+
+{#snippet cellRow(c: MacroCell)}
+  <PhoneRow
+    title={nameOf(c)}
+    aside={c.unit !== 'PCT' && c.unit !== 'PCT_POINT' && unitText(c.unit) ? unitText(c.unit) : null}
+    line={cellLine(c)}
+    value={c.value === null ? null : valueText(c)}
+    valueTone={dir(c.change) === 'up' ? 'up' : dir(c.change) === 'down' ? 'down' : null}
+    note={c.change === null ? null : changeText(c)}
+    label="{nameOf(c)} — 누르면 원천 · 기준 · 20점 추이"
+    onopen={() => (picked = c)}
+  />
+{/snippet}
+
+<!-- 폰 지표 상세 시트 — 표의 나머지 칸(원천 · 주기 · 기준일 · 앞 점 · 낡음 판정 · 오늘) + 20점 추이. -->
+<Sheet open={picked !== null} onclose={() => (picked = null)} label={picked ? nameOf(picked) : '지표'}>
+  {#snippet head()}<h2 class="sh">{picked ? nameOf(picked) : ''}</h2>{/snippet}
+  {#if picked}
+    {@const c = picked}
+    <div class="sb">
+      <FactList label="{nameOf(c)} 상세" facts={cellFacts(c)} />
+      {#if c.points.length >= 2}
+        <figure class="spark">
+          <figcaption>최근 {c.points.length}점</figcaption>
+          <Sparkline points={c.points} height={96} label={`${nameOf(c)} 최근 ${c.points.length}점`} />
+        </figure>
+      {/if}
+    </div>
+  {/if}
+</Sheet>
 
 <style>
   .macro {
@@ -233,9 +329,35 @@
   .curve circle {
     fill: var(--ink);
   }
+  /* 폰 지표 묶음 · 상세 시트(넓은 화면에서는 그려지지 않는다). */
+  .psec + .psec {
+    margin-top: 24px;
+  }
+  .psec .st {
+    margin: 0 0 2px;
+    font-size: var(--fs-aux);
+    font-weight: 400;
+    color: var(--ink3);
+  }
+  .sh {
+    font-size: var(--fs-h2);
+    font-weight: 600;
+  }
+  .sb {
+    padding: 0 16px 24px;
+  }
+  .spark {
+    margin: 16px 0 0;
+  }
+  .spark figcaption {
+    margin-bottom: 6px;
+    font-size: var(--fs-aux);
+    color: var(--ink3);
+  }
+  /* 폰 — 안쪽 높이 고정(72vh 상자 안 스크롤)을 풀고 페이지째 내린다, 보조 글자 13px 이상. */
   @media (max-width: 760px) {
-    .body {
-      height: 72vh;
+    .macro {
+      --fs-12: var(--fs-aux);
     }
     .grid {
       grid-template-columns: 1fr;
