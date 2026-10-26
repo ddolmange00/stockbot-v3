@@ -1,11 +1,13 @@
 <script lang="ts">
   /**
    * 오른쪽 드로어(데스크톱 480–560px) · 폰은 아래 시트 85vh — plan/UI.md §4.5.
-   * 목록과 동시에 보이도록 배경을 막지 않는다(비모달). 포커스는 드로어 안에서 순환하고 닫히면 연 요소로 돌아간다.
+   * 데스크톱은 목록과 동시에 보이도록 배경을 막지 않는다(비모달). 포커스는 드로어 안에서 순환하고 닫히면 연 요소로 돌아간다.
+   * 폰은 `Sheet` 와 같은 아래 시트 문법: 위 손잡이를 끌어 닫고(`SheetDrag`), 위쪽 남은 화면은 어두운 막(누르면 닫힘), 닫기 단추 44px.
    */
   import type { Snippet } from 'svelte';
-  import { drawerMotion } from './motion';
+  import { drawerMotion, fadeMotion, isPhone, sheetMotion } from './motion';
   import { overlays, trapFocus, type OverlayEntry } from './overlay.svelte';
+  import { SheetDrag } from './sheetDrag';
 
   let {
     entry,
@@ -24,9 +26,26 @@
   } = $props();
 
   const titleId = $derived(`ov-${entry.id}-title`);
+
+  const drag = new SheetDrag(() => overlays.close(entry.id));
+
+  /** 폰 = 아래 시트 전환(끌어 닫으면 놓은 자리 · 속도에서 이어 내려감), 데스크톱 = 오른쪽에서. */
+  function slide(node: Element) {
+    return isPhone() ? sheetMotion(node, { from: () => drag.releaseAt, velocity: () => drag.releaseVelocity }) : drawerMotion(node);
+  }
 </script>
 
+<!-- 폰에서만 보이는 막(데스크톱은 CSS 로 숨김 — 비모달 유지). -->
+<button
+  type="button"
+  class="dscrim"
+  aria-label="{title} 닫기"
+  tabindex="-1"
+  onclick={() => overlays.close(entry.id)}
+  transition:fadeMotion|global={{ duration: 200 }}
+></button>
 <div
+  bind:this={drag.panel}
   class="drawer"
   role="dialog"
   aria-modal="false"
@@ -35,8 +54,18 @@
   data-overlay
   style:--w="{width}px"
   use:trapFocus
-  transition:drawerMotion|global
+  transition:slide|global
 >
+  <div
+    class="grab"
+    role="presentation"
+    onpointerdown={(e) => isPhone() && drag.down(e)}
+    onpointermove={drag.move}
+    onpointerup={drag.up}
+    onpointercancel={drag.up}
+  >
+    <span class="handle" aria-hidden="true"></span>
+  </div>
   <header class="head">
     <div class="titles">
       <h2 id={titleId}>{title}</h2>
@@ -143,7 +172,50 @@
     color: var(--ink3);
   }
 
+  .dscrim,
+  .grab {
+    display: none;
+  }
+
   @media (max-width: 760px) {
+    /* 머리 · 아래 탭 위, 드로어 바로 아래. 막 위에서 시작한 손가락 움직임이 뒤 화면을 스크롤하지 않게. */
+    .dscrim {
+      display: block;
+      position: fixed;
+      inset: 0;
+      z-index: calc(var(--z-drawer) - 1);
+      background: var(--scrim);
+      touch-action: none;
+      cursor: default;
+    }
+
+    /* 손잡이 줄 = 끄는 자리(머리 위에 겹쳐 놓아 데스크톱 격자 줄은 그대로). */
+    .grab {
+      display: grid;
+      place-items: center;
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 1;
+      height: 24px;
+      touch-action: none;
+      cursor: grab;
+    }
+
+    .handle {
+      width: 36px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--line2);
+    }
+
+    .close {
+      width: 44px;
+      height: 44px;
+      margin: -8px -8px -8px 0;
+    }
+
     .drawer {
       top: auto;
       left: 0;
@@ -158,7 +230,7 @@
     }
 
     .head {
-      padding: 10px 12px 8px;
+      padding: 24px 12px 8px;
     }
 
     .body {
