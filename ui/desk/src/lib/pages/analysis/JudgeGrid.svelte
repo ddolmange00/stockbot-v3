@@ -4,10 +4,17 @@
    * 표 = 지표 · 값 · 섹터 중앙 · 섹터 안 위치(점 · 백분위) · 판정 · 자기 n년 중앙 · n년 대비(위치 · 판정).
    * 값 · 중앙값 · 백분위 · 위치 · 판정은 생산자 `metric_evaluations.v1` 그대로 — 화면은 새 판정을 만들지 않는다. 비교 못 한 칸은 짧은 말 + 사유 툴팁.
    * 차트 사실(이동평균 대비 · 252세션 위치 · 3년 고점 대비 하락)은 수급·주주 탭의 추세 · 가격 위치 줄에 한 번만.
+   * 폰(≤ 760px, 정민님 10-26 — 일곱 칸 표가 390px 에서 이름 칸이 0 으로 줄어 이름과 값이 겹치던 결함): 지표마다 한 행(`PhoneRow` —
+   * 지표 이름 | 판정(큰 글자, 판정이 없으면 값) · 회색 줄 = 값 · 섹터 중앙). 누르면 아래 시트에 표 한 행의 칸 전부(값 · 섹터 중앙 · 섹터 안
+   * 위치 · 판정 · 자기 n년 중앙 · n년 대비) — 비교 못 한 칸은 그 사유를 값 자리에.
    */
-  import type { MetricComparison, OverviewBody } from '../../data/instrument';
+  import type { MetricComparison, MetricEvaluation, OverviewBody } from '../../data/instrument';
   import { say } from '../../glossary';
+  import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import FactList, { type Fact } from '../../widgets/FactList.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
   import SourceNote from './SourceNote.svelte';
   import { kstShort, metricValueText, numberText } from './view';
 
@@ -40,6 +47,64 @@
   function selfTip(c: MetricComparison): string {
     return c.periods.map((p, i) => `${p ?? '—'} ${c.values[i] === null || c.values[i] === undefined ? '—' : numberText(c.values[i])}`).join(' · ');
   }
+
+  const phone = $derived(viewport.narrow);
+  const verdictTone = (v: string | null): 'up' | 'down' | null => (v === 'FAVORABLE' ? 'up' : v === 'UNFAVORABLE' ? 'down' : null);
+
+  /** 폰 행 — 큰 글자 = 섹터 판정(없으면 값), 회색 줄 = 값 · 섹터 중앙(비교 못 했으면 그 말), 작은 줄 = 백분위 또는 n년 대비 판정. */
+  function phoneRow(m: MetricEvaluation): { value: string | null; tone: 'up' | 'down' | null; line: string; note: string | null } {
+    const s = ready(m.sector) ? m.sector : null;
+    const h = ready(m.self_history) ? m.self_history : null;
+    if (m.value === null && m.metric === 'piotroski_f_score' && pio) return { value: `${pio.f_score}/${pio.coverage}`, tone: null, line: `충족 · 9항목 중 ${pio.coverage} 관측`, note: null };
+    if (m.value === null) return { value: null, tone: null, line: m.blank_reason ?? '값 없음', note: null };
+    const v = metricValueText(m.value, m.unit);
+    if (s?.verdict) {
+      const med = s.median !== null ? ` · 섹터 중앙 ${metricValueText(s.median, m.unit)}` : '';
+      return { value: say('metricVerdict', s.verdict), tone: verdictTone(s.verdict), line: `값 ${v}${med}`, note: s.percentile !== null ? `백분위 ${s.percentile}` : null };
+    }
+    const sector = s ? (s.median !== null ? `섹터 중앙 ${metricValueText(s.median, m.unit)}` : '섹터 비교') : '섹터 비교 불가';
+    return { value: v, tone: null, line: sector, note: h?.verdict ? `${years ?? '—'}년 대비 ${say('metricVerdict', h.verdict)}` : null };
+  }
+
+  /** 시트 — 표 한 행의 칸 전부(비교 못 한 칸은 사유를 값 자리에). */
+  function facts(m: MetricEvaluation): Fact[] {
+    const s = ready(m.sector) ? m.sector : null;
+    const h = ready(m.self_history) ? m.self_history : null;
+    const why = m.blank_reason ?? gap ?? '판정 블록에 값 없음';
+    const sectorWhy = m.sector?.blank_reason ?? '섹터 비교 불가';
+    const selfWhy = m.self_history?.blank_reason ?? '이력 비교 불가';
+    const out: Fact[] = [];
+    if (m.value === null && m.metric === 'piotroski_f_score' && pio) out.push({ label: '값', value: `${pio.f_score}/${pio.coverage} 충족 · 9항목 중 ${pio.coverage} 관측`, hint: m.blank_reason ?? gap ?? null });
+    else out.push({ label: '값', value: m.value === null ? null : metricValueText(m.value, m.unit), why });
+    if (m.value === null) return out;
+    // 비교를 못 한 쪽은 사유 한 줄(같은 사유를 칸마다 되풀이하지 않는다).
+    if (s)
+      out.push(
+        { label: '섹터 중앙', value: s.median !== null ? metricValueText(s.median, m.unit) : null, why: '섹터 중앙값 없음' },
+        { label: '섹터 안 위치', value: s.percentile !== null ? `백분위 ${s.percentile}` : null, why: '백분위 없음', hint: sectorTip(s) },
+        { label: '판정', value: s.verdict ? say('metricVerdict', s.verdict) : null, why: '방향 규칙이 없는 지표', tone: verdictTone(s.verdict) },
+      );
+    else out.push({ label: '섹터 비교', value: null, why: sectorWhy });
+    if (h)
+      out.push(
+        { label: `${years ?? '—'}년 중앙`, value: h.median !== null ? metricValueText(h.median, m.unit) : null, why: '중앙값 없음', hint: selfTip(h) },
+        {
+          label: `${years ?? '—'}년 대비`,
+          value: [say('metricPosition', h.position ?? ''), h.verdict ? say('metricVerdict', h.verdict) : null].filter(Boolean).join(' · '),
+          tone: verdictTone(h.verdict),
+          hint: selfTip(h),
+        },
+      );
+    else out.push({ label: '이력 비교', value: null, why: selfWhy });
+    return out;
+  }
+
+  let picked = $state.raw<MetricEvaluation | null>(null);
+  let sheetOpen = $state(false);
+  function openSheet(m: MetricEvaluation) {
+    picked = m;
+    sheetOpen = true;
+  }
 </script>
 
 {#if metrics.length}
@@ -49,6 +114,14 @@
     <span class="cap">섹터 비교</span>
   </p>
   {/if}
+  {#if phone}
+    <div class="plist">
+      {#each metrics as m (m.metric)}
+        {@const pr = phoneRow(m)}
+        <PhoneRow title={label(m.metric)} line={pr.line} value={pr.value} valueTone={pr.tone} note={pr.note} label="{label(m.metric)} 자세히" onopen={() => openSheet(m)} />
+      {/each}
+    </div>
+  {:else}
   <div class="tbl" role="table" aria-label="지표 판정">
     <div class="tr" role="row">
       <span class="th l" role="columnheader">지표</span>
@@ -100,6 +173,23 @@
       </div>
     {/each}
   </div>
+  {/if}
+{/if}
+{#if picked}
+  {@const m = picked}
+  {@const pr = phoneRow(m)}
+  <Sheet open={sheetOpen} onclose={() => (sheetOpen = false)} label="{label(m.metric)} 판정">
+    {#snippet head()}
+      <div class="sh">
+        <h3>{label(m.metric)}</h3>
+        {#if pr.value !== null}<b class:good={pr.tone === 'up'} class:bad={pr.tone === 'down'}>{pr.value}</b>{/if}
+      </div>
+    {/snippet}
+    <div class="sb">
+      <FactList facts={facts(m)} label="{label(m.metric)} 판정 칸" />
+      {#if m.metric === 'piotroski_f_score' && pioHref}<a class="go-row" href={pioHref} onclick={() => (sheetOpen = false)}>피오트로스키 9항목 보기</a>{/if}
+    </div>
+  </Sheet>
 {/if}
 {#if evals}
   <p class="src">
@@ -113,7 +203,7 @@
     />
   </p>
 {:else}
-  <p class="src">지표 판정 블록 없음 — {gap ?? '머리 응답에 metric_evaluations 없음'}</p>
+  <p class="src">지표 판정 없음 — {gap ?? '서버 응답에 지표 판정이 실리지 않음'}</p>
 {/if}
 
 <style>
@@ -270,5 +360,60 @@
     margin: 6px 0 0;
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  /* 폰 — 지표마다 한 행(PhoneRow) · 누르면 시트. */
+  .plist {
+    display: grid;
+    margin-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+
+  .sh {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    width: 100%;
+    padding: 0 4px 4px;
+  }
+
+  .sh h3 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .sh b {
+    font-size: 18px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sb {
+    padding: 0 16px 24px;
+  }
+
+  .go-row {
+    display: flex;
+    align-items: center;
+    min-height: 48px;
+    border-top: 1px solid var(--line);
+    font-size: 15px;
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  @media (max-width: 760px) {
+    .tally {
+      font-size: 16px;
+    }
+
+    .cap,
+    .src {
+      font-size: 13px;
+    }
   }
 </style>
