@@ -243,10 +243,11 @@ impl NormalizedFact {
         ) {
             values.insert("turnover".into(), fixed(turnover)?);
         }
-        // A KIS US REST-tape / minute-history row is taken at the quality its
-        // values earn, not at its label: rows written before 2026-10-05 carry a
-        // blanket DEGRADED (`stock_data::volume_basis`). Every other row keeps
-        // its label.
+        // A KIS US REST-tape / minute-history row, or a KR one (2026-10-26), is
+        // taken at the quality its values earn, not at its label: US rows written
+        // before 2026-10-05 carry a blanket DEGRADED, a KR minute without its
+        // turnover a DEGRADED that says only that (`stock_data::volume_basis`).
+        // Every other row keeps its label.
         let quality = stock_data::volume_basis::effective_bar_quality(
             market,
             &row.source_id,

@@ -10154,14 +10154,17 @@ impl Runner {
 
     /// FLOW-1018 §1-3 (T1.3b): what a watched candidate's preview card reads of `instrument` in
     /// `market` at `now_ns` — its latest view's preview facts (`facts`), the daily lane, the KR
-    /// flows, the RS and sector pick, the story and the market's part — and no intraday lane, so
-    /// the card's intraday and draft rows are unknown and leave both sums (`C_preview`: what is
-    /// known without a trigger).
+    /// flows, the RS and sector pick, the story, its disclosures (`polled`, with the acc_inputs
+    /// list and the SEC receipts — the gate's very source, [`Runner::gate_sources`]) and the
+    /// market's part — and no intraday lane, so the card's intraday and draft rows are unknown
+    /// (`C_preview`: what is known without a trigger). Without the disclosures every preview's
+    /// `no_news_window` was `NO_DISCLOSURE_SNAPSHOT` (10-26: 57 of 57 KR pullback previews) and
+    /// `catalyst_today` read a receipt without its filings.
     fn preview_sources(
         &self,
         (market, facts): (MarketId, &Sources),
         instrument: &str,
-        scale: u8,
+        (scale, polled): (u8, Vec<PolledFiling>),
         now_ns: i64,
     ) -> Sources {
         let mut sources = facts.clone();
@@ -10180,6 +10183,18 @@ impl Runner {
         }
         self.rs_sources(&mut sources, market, instrument, now_ns);
         self.story_source(&mut sources, market, instrument, now_ns);
+        sources.set_disclosures(
+            market,
+            instrument,
+            disclosure::disclosure_source(
+                self.derivation.as_ref().map(Derivation::acc_inputs),
+                polled,
+                &self.receipts_of(market, instrument, now_ns),
+                market,
+                instrument,
+                now_ns,
+            ),
+        );
         self.score_market_sources(&mut sources, market, now_ns);
         sources
     }
@@ -10390,7 +10405,8 @@ impl Runner {
             let d1_end = last_readable_end(&self.bars, instrument, Timeframe::D1, scale, now_ns)
                 .unwrap_or(0);
             let story = self.lake_inputs.story_session(*market, instrument, now_ns);
-            let key = (scenario.revision(), d1_end, story);
+            let polled = self.polled_of(*market, instrument, now_ns);
+            let key = (scenario.revision(), d1_end, story, polled.len());
             if self
                 .list_previews
                 .get(record.id().as_str())
@@ -10415,7 +10431,8 @@ impl Runner {
             let scores = match member {
                 None => ListScores::blank(super::candidate_lists::PACKAGE_VERSION_NOT_ACTIVE),
                 Some(member) => {
-                    let sources = self.preview_sources((*market, facts), instrument, scale, now_ns);
+                    let sources =
+                        self.preview_sources((*market, facts), instrument, (scale, polled), now_ns);
                     match super::plan::preview_card(
                         record,
                         &member.verified.compiled.frozen.ir,

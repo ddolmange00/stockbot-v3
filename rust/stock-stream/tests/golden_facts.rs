@@ -192,7 +192,8 @@ fn a_bar_fact_carries_the_ingest_clock_it_was_given() {
 /// takes the quality the values earn (`stock_data::volume_basis::
 /// effective_bar_quality`): the prices' quality, `DEGRADED` only for a turnover
 /// that contradicts the bar, an absent one being the traded value's gap; either
-/// way no turnover is read. The websocket's (`kis-ws`) and KR's labels stand.
+/// way no turnover is read. The websocket's (`kis-ws`) labels stand; KR's REST tape is read the
+/// same way from 2026-10-26 (its 09:00 minute without a turnover keeps its prices).
 #[test]
 fn a_us_rest_minute_is_read_at_the_quality_its_values_earn() {
     let row = |market: &str, source: &str, quality: &str, turnover: Option<i64>| BarRow {
@@ -257,7 +258,11 @@ fn a_us_rest_minute_is_read_at_the_quality_its_values_earn() {
     );
     assert_eq!(
         read(&row("KR", "kis-rest", "DEGRADED", valid)).quality,
-        Quality::Degraded
+        Quality::Healthy
+    );
+    assert_eq!(
+        read(&row("KR", "kis-rest", "DEGRADED", None)).quality,
+        Quality::Healthy
     );
 }
 

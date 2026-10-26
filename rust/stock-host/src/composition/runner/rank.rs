@@ -48,8 +48,8 @@ use super::super::scan::{DraftSource, draft_for};
 use super::Runner;
 use stock_features::Sources;
 
-/// A list preview's key: `(scenario revision, last D1 bar end, story session)`.
-pub(super) type PreviewKey = (u32, i64, Option<chrono::NaiveDate>);
+/// A list preview's key: `(scenario revision, last D1 bar end, story session, polled filings)`.
+pub(super) type PreviewKey = (u32, i64, Option<chrono::NaiveDate>, usize);
 
 /// One ready candidate's standing-rank inputs (module doc), computed with its list preview.
 #[derive(Clone)]

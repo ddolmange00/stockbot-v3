@@ -1009,6 +1009,12 @@ owner = "de"
 note = "no ladder rung planned, working or cancel-pending (ladder_legs_done; design M6)"
 
 [[predicate]]
+name = "legs_filled"
+unknown = "skip"
+owner = "de"
+note = "FIX-1025 H4: every ladder rung filled (ladder_legs_filled) - a leg discarded before it rested or reaped is not; what a stop raise into the planned legs' band waits for (028670 2026-10-26: a discarded leg passed legs_done and the support raise lifted the stop inside the band)"
+
+[[predicate]]
 name = "price_over_entry_plus_1atr"
 unknown = "skip"
 owner = "de"

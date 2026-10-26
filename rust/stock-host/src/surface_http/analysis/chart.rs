@@ -3253,10 +3253,12 @@ fn live_minute_basis(market: MarketId, session: DisplaySession) -> RowBasis {
 }
 
 /// The quality a lake minute is served at: the label as written, except a
-/// US `kis-rest` / `kis_overseas_minute` row, whose quality is re-derived
-/// from its values (`stock_data::volume_basis::effective_bar_quality` — the
-/// rows written before 2026-10-05 carry a blanket `DEGRADED` that only said
-/// the volume is not the consolidated tape, which `basis` now states).
+/// US `kis-rest` / `kis_overseas_minute` row or a KR `kis_domestic_minute_history`
+/// row, whose quality is re-derived from its values
+/// (`stock_data::volume_basis::effective_bar_quality` — the US rows written
+/// before 2026-10-05 carry a blanket `DEGRADED` that only said the volume is
+/// not the consolidated tape, which `basis` now states; a KR minute's
+/// `DEGRADED` said only that its turnover was dropped).
 fn lake_minute_quality(
     market: MarketId,
     source_id: Option<&str>,
@@ -6014,8 +6016,9 @@ mod completion_tests {
     /// A US minute-history row written under the old blanket `DEGRADED` is
     /// served at the quality its values give (turnover within the bar =
     /// `HEALTHY`); a row without turnover is `HEALTHY` too (its prices, lead 46
-    /// 2026-10-13), one beyond the bar by more than a dollar `DEGRADED`; a KR row and a
-    /// row of an unnamed source keep their label.
+    /// 2026-10-13), one beyond the bar by more than a dollar `DEGRADED`; a KR minute-history
+    /// row is re-derived too (2026-10-26: its 09:00 minute without a turnover keeps its prices),
+    /// and a row of an unnamed source keeps its label.
     #[test]
     fn a_us_kis_minute_quality_is_rederived_from_its_values() {
         let mut inside = row(0);
@@ -6044,13 +6047,17 @@ mod completion_tests {
             lake_minute_quality(MarketId::Us, us, "DEGRADED".into(), &row(0)),
             "HEALTHY"
         );
+        let kr = Some("kis_domestic_minute_history");
         assert_eq!(
-            lake_minute_quality(
-                MarketId::Kr,
-                Some("kis_domestic_minute_history"),
-                "DEGRADED".into(),
-                &inside
-            ),
+            lake_minute_quality(MarketId::Kr, kr, "DEGRADED".into(), &inside),
+            "HEALTHY"
+        );
+        assert_eq!(
+            lake_minute_quality(MarketId::Kr, kr, "DEGRADED".into(), &row(0)),
+            "HEALTHY"
+        );
+        assert_eq!(
+            lake_minute_quality(MarketId::Kr, kr, "HEALTHY".into(), &outside),
             "DEGRADED"
         );
         assert_eq!(

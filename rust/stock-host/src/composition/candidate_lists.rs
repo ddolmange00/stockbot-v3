@@ -254,12 +254,12 @@ impl ListScores {
 }
 
 /// A candidate's preview scores with what they were computed on — its scenario's revision, its
-/// instrument's last completed `D1` bar and its story run's session — computed again only when one
-/// moves (the runner's cache, not carried).
+/// instrument's last completed `D1` bar, its story run's session and how many polled filings its
+/// disclosure rows read — computed again only when one moves (the runner's cache, not carried).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListPreview {
-    /// `(scenario revision, D1 bar end, story session)`.
-    pub key: (u32, i64, Option<chrono::NaiveDate>),
+    /// `(scenario revision, D1 bar end, story session, polled filings)`.
+    pub key: (u32, i64, Option<chrono::NaiveDate>, usize),
     /// The scores.
     pub scores: ListScores,
 }

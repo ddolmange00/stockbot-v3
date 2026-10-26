@@ -7847,6 +7847,20 @@ fn ladder_legs_done(state: &PositionState) -> bool {
     })
 }
 
+/// Every planned ladder leg of the lot was bought: each `FILLED` — a leg written off
+/// (`DISCARDED`: the price traded through it before it rested, the plan resolved another way) or
+/// reaped is not (FIX-1025 H4 "마지막 다리 체결 뒤": the raise into the legs' band waits for the
+/// fills, else for one ATR). [`ladder_legs_done`] counted a discarded leg as done: 028670 10-26
+/// 09:15 the price ran through leg 2 before it rested, the leg was discarded and `b1s_struct`
+/// raised the stop 5,450 → 5,860 inside the legs' band at 09:30.
+fn ladder_legs_filled(state: &PositionState) -> bool {
+    state
+        .ladder()
+        .rungs()
+        .iter()
+        .all(|rung| rung.kind() != RungKind::Ladder || matches!(rung.status(), RungStatus::Filled))
+}
+
 /// A `STRUCTURE.CONFLUENCE` band as the zone machine keeps it: its edges, af's stable id when
 /// the fact states one (`res1_id`; an intraday refold moves the edges, not the id), and the
 /// instant it broke (`0` while watched).

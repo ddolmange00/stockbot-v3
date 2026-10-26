@@ -34,7 +34,7 @@ use super::super::{
     BreakoutBar, BreakoutMark, Cause, EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot,
     PmPackage, ProtectRequest, ZONE_APPROACH_ATR_PPM, ZONE_TP_MIN_STRENGTH_MILLI, ZoneBand,
     ZoneMemory, before_rebase, deadline_passed, fixed_statistic, human_line_above,
-    ladder_legs_done, lot_playbook, lot_rule, playbook_risk, x_judged_on,
+    ladder_legs_done, ladder_legs_filled, lot_playbook, lot_rule, playbook_risk, x_judged_on,
 };
 use super::bar::{BarFacts, EMPTY_LADDER_FACTS};
 use super::close::CloseFacts;
@@ -858,6 +858,7 @@ impl Family for LotCtx<'_> {
                 Ok(row.number(column).is_some())
             }),
             "legs_done" => truth(|c, _| Ok(ladder_legs_done(&c.lot.state))),
+            "legs_filled" => truth(|c, _| Ok(ladder_legs_filled(&c.lot.state))),
             // FIX-1025 H4: the price strictly over the lot's average plus one D1 ATR — the bar's
             // daily ATR, else the one frozen at the entry; none on the lot's scale is not over.
             "price_over_entry_plus_1atr" => truth(|c, _| {

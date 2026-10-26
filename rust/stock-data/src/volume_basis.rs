@@ -75,7 +75,18 @@
 //! writes the answer's turnover even outside the tolerance (so a reader tells
 //! a missing value from a contradicting one) and counts both per sweep
 //! (`stock_stream::tape::TapeView`); a reader takes the turnover only when it
-//! is `OK` ([`trusted_turnover`]). KR rows and `kis-ws` labels are unchanged.
+//! is `OK` ([`trusted_turnover`]). `kis-ws` labels are unchanged.
+//!
+//! KR's minute history (`kis_domestic_minute_history`) and KR's REST tape (`kis-rest`) are
+//! re-derived too (2026-10-26): their writers drop a turnover whose cumulative difference falls
+//! outside the bar and label the row `DEGRADED` — above all the 09:00 minute, whose cumulative
+//! carries the opening auction (history 10-22: 136 of 145 `DEGRADED` minutes of one name set
+//! were 09:00; the REST tape 10-26: 30 of 31, 7.6 % of that minute's rows). The prices of
+//! that minute are the chart's; the label folded into every `M15`/`H1` window holding it and made
+//! the whole `STRUCTURE.CONFLUENCE` / `STRUCTURE.TIERS` fact `DEGRADED`, which the score's
+//! structure rows read only `HEALTHY` — five rows unknown on 17 of 57 KR cards (10-26). Read by
+//! its values the row is `HEALTHY` prices with the turnover `MISSING`, as a US row is; the exact
+//! check (no tolerance) stays.
 //!
 //! Rows published before the change keep their `DEGRADED` label — a published
 //! revision is never rewritten. A reader does not trust the label of a
@@ -425,10 +436,18 @@ pub fn kis_minute_quality(low: i64, high: i64, volume: i64, turnover: Option<i64
 
 /// Is a `(market, source_id)` row's label re-derived by readers (module doc)?
 /// The US REST tape and the US minute history, whose rows before 2026-10-05
-/// carry the old blanket `DEGRADED`.
+/// carry the old blanket `DEGRADED`, and KR's minute history and REST tape,
+/// whose writers label a minute without a turnover `DEGRADED` (module doc,
+/// 2026-10-26).
 pub fn quality_rederived(market: MarketId, source_id: &str) -> bool {
-    market == MarketId::Us
-        && (source_id == KIS_REST_SOURCE_ID || source_id == KIS_US_MINUTE_HISTORY_SOURCE_ID)
+    match market {
+        MarketId::Us => {
+            source_id == KIS_REST_SOURCE_ID || source_id == KIS_US_MINUTE_HISTORY_SOURCE_ID
+        }
+        MarketId::Kr => {
+            source_id == KIS_KR_MINUTE_HISTORY_SOURCE_ID || source_id == KIS_REST_SOURCE_ID
+        }
+    }
 }
 
 /// The quality a reader takes a bar row at: for a [`quality_rederived`] source
@@ -1361,11 +1380,38 @@ mod tests {
                 Quality::Stale
             );
         }
-        // The websocket's and KR's labels pass through.
+        // KR's minute history and REST tape (2026-10-26): a minute their writers left without a
+        // turnover (`DEGRADED`, the 09:00 opening-auction minute) reads HEALTHY prices with the
+        // turnover MISSING; a turnover that contradicts the bar still reads DEGRADED — the exact
+        // check.
+        for kr in [KIS_KR_MINUTE_HISTORY_SOURCE_ID, KIS_REST_SOURCE_ID] {
+            assert_eq!(
+                effective_bar_quality(MarketId::Kr, kr, Quality::Degraded, low, high, 100, None),
+                Quality::Healthy
+            );
+            assert_eq!(
+                turnover_state(MarketId::Kr, kr, low, high, 100, None),
+                TurnoverState::Missing
+            );
+            assert_eq!(
+                effective_bar_quality(
+                    MarketId::Kr,
+                    kr,
+                    Quality::Healthy,
+                    low,
+                    high,
+                    100,
+                    Some(20_000_000)
+                ),
+                Quality::Degraded
+            );
+            assert_eq!(turnover_tolerance(MarketId::Kr, kr), 0);
+        }
+        // The websocket's labels and KR's NXT tape's pass through.
         for (market, source) in [
             (MarketId::Us, KIS_WS_SOURCE_ID),
-            (MarketId::Kr, KIS_REST_SOURCE_ID),
-            (MarketId::Kr, KIS_KR_MINUTE_HISTORY_SOURCE_ID),
+            (MarketId::Kr, KIS_WS_SOURCE_ID),
+            (MarketId::Kr, KIS_REST_NX_SOURCE_ID),
         ] {
             assert_eq!(
                 effective_bar_quality(

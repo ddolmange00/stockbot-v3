@@ -43,7 +43,7 @@
 //! | `available_at_ns` | the row's `pit_available_at_ns` — the page's receipt |
 //! | `ingested_at_ns` | `bars.v2`: the row's own; `bars.v1`: the generation's commit instant (the only one recorded) |
 //! | revision, values | the row's, at the market's price scale (`source.rs` "One price scale per market") |
-//! | quality | the row's label — except a KIS US minute-history row (`kis_overseas_minute`), whose quality is re-derived from its values (`stock_data::volume_basis::effective_bar_quality`: `HEALTHY` with a turnover inside the bar), so a row published before 2026-10-05 under the blanket `DEGRADED` and one published after read alike |
+//! | quality | the row's label — except a KIS minute-history row (US `kis_overseas_minute`, KR `kis_domestic_minute_history` from 2026-10-26), whose quality is re-derived from its values (`stock_data::volume_basis::effective_bar_quality`: the prices' — `HEALTHY` with a turnover inside the bar or none, `DEGRADED` only for one that contradicts it), so a row published before 2026-10-05 under the blanket `DEGRADED` and one published after read alike, and a KR 09:00 minute without its turnover keeps its prices |
 //!
 //! Of each minute the highest revision is read. An instrument's day with a
 //! row that is not a completed-bar observation (a quality other than
@@ -708,7 +708,7 @@ fn minute(
         available_at_ns: row.pit_available_at_ns,
         ingested_at_ns,
         revision: row.revision,
-        // The quality its values earn for a KIS US minute-history row, its
+        // The quality its values earn for a KIS minute-history row, its
         // label otherwise (module doc, "One minute row").
         quality: effective_bar_quality(
             market,
