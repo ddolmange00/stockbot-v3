@@ -93,7 +93,7 @@ def flow_sm20(instruments: set[str]) -> pd.DataFrame:
         t = pq.read_table(f, columns=cols).to_pandas()
         t = t[t["instrument_id"].isin(instruments)]
         units = set(t["source_value_unit"].unique())
-        if units - {"KRW_MILLION"}:
+        if units - {"KRW_MILLION"}:  # 원천 단위가 바뀌면 적재 환산도 다시 봐야 한다
             raise SystemExit(f"unexpected flow unit {units} in {f}")
         frames.append(pd.DataFrame({
             "iid": t["instrument_id"].map(code).astype(np.int32), "session_date": t["session_date"],
@@ -102,7 +102,8 @@ def flow_sm20(instruments: set[str]) -> pd.DataFrame:
     fl = pd.concat(frames, ignore_index=True)
     del frames
     fl = fl.sort_values(["iid", "session_date", "revision"]).drop_duplicates(["iid", "session_date"], keep="last")
-    fl["net"] = (fl["foreign_net_value"].astype("float64") + fl["institution_net_value"].astype("float64")) * 1e6
+    # 저장 값 = 원(`source_value_unit` KRW_MILLION 은 원천의 단위 — 적재 때 원으로 바뀜: 005930 2010-06 외국인 매수 101,037주 = 777.8억)
+    fl["net"] = fl["foreign_net_value"].astype("float64") + fl["institution_net_value"].astype("float64")
     fl["day"] = pd.to_datetime(fl["session_date"])
     g = fl.groupby("iid", sort=False)
     fl["sum20"] = g["net"].transform(lambda s: s.rolling(20, min_periods=15).sum())
