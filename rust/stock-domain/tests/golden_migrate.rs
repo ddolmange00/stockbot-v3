@@ -1034,7 +1034,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (25, 26),
             (26, 27),
             (27, 28),
-            (28, sqlite::RUNTIME_SCHEMA_VERSION)
+            (28, 29),
+            (29, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -4202,7 +4203,11 @@ fn runtime_ddl_29() -> String {
     );
     let last_29 = format!("AND before_raw = 0 AND after_raw > 0)){nl}) STRICT;");
     assert_eq!(ddl.matches(kinds_30).count(), 1, "the generation-30 kinds");
-    assert_eq!(ddl.matches(last_30.as_str()).count(), 1, "the generation-30 CHECK");
+    assert_eq!(
+        ddl.matches(last_30.as_str()).count(),
+        1,
+        "the generation-30 CHECK"
+    );
     ddl.replace(kinds_30, kinds_29).replace(&last_30, &last_29)
 }
 

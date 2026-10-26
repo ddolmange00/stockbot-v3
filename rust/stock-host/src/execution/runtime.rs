@@ -154,11 +154,7 @@ pub(crate) fn admission(
         // this. A pause is the account's 자동매매 OFF (owner 2026-10-21): a
         // person's own buy (`HUMAN_MANUAL`) is admitted through it; a kill
         // still refuses it above.
-        let person = order
-            .package_pin()
-            .strategy_package_id()
-            .split('@')
-            .next()
+        let person = order.package_pin().strategy_package_id().split('@').next()
             == Some(stock_domain::package::HUMAN_MANUAL_STRATEGY_ID);
         if paused && !person && !adopted {
             return Ok(Admission::Refuse("new risk is paused for this account"));
@@ -1854,8 +1850,9 @@ fn restate_fill_price(
         )
         .optional()?;
     let Some((allocator, recorded_raw, recorded_scale)) = event else {
-        out.refused
-            .push(format!("{fill_id}: no lot event of {instrument} names the fill"));
+        out.refused.push(format!(
+            "{fill_id}: no lot event of {instrument} names the fill"
+        ));
         return Ok(());
     };
     if price.scale() != recorded_scale || price.raw() <= 0 {

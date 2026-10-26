@@ -239,10 +239,14 @@ fn read_file(path: &Path) -> Result<Vec<Planned>, RestateError> {
             let (fee_raw, fee_scale) =
                 decimal(&fill.fee).ok_or_else(|| refuse(format!("fee `{}`", fill.fee)))?;
             if price_raw <= 0 || fee_raw < 0 {
-                return Err(refuse("a price must be positive, a fee not negative".to_owned()));
+                return Err(refuse(
+                    "a price must be positive, a fee not negative".to_owned(),
+                ));
             }
             if fill.source.trim().is_empty() || fill.source.len() > 1000 {
-                return Err(refuse("source must say why, in at most 1,000 bytes".to_owned()));
+                return Err(refuse(
+                    "source must say why, in at most 1,000 bytes".to_owned(),
+                ));
             }
             Ok(Planned {
                 account: fill.account_id.clone(),
@@ -444,7 +448,15 @@ fn restate_one(
             tx.execute(
                 "INSERT INTO runtime_nav_restatement (restatement_seq, account_id, session_date, \
                  scale, delta_raw, applied_at_ns, source) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                params![seq, account, session_date, scale, change, at_ns, fill.source],
+                params![
+                    seq,
+                    account,
+                    session_date,
+                    scale,
+                    change,
+                    at_ns,
+                    fill.source
+                ],
             )
             .map_err(storage)?;
         }
@@ -479,7 +491,9 @@ fn decimal(text: &str) -> Option<(i64, u8)> {
     {
         return None;
     }
-    let scale = u8::try_from(fraction.len()).ok().filter(|scale| *scale <= 18)?;
+    let scale = u8::try_from(fraction.len())
+        .ok()
+        .filter(|scale| *scale <= 18)?;
     let raw: i64 = format!("{whole}{fraction}").parse().ok()?;
     Some((if negative { -raw } else { raw }, scale))
 }

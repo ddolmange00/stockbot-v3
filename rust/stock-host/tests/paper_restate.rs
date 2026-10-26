@@ -256,12 +256,25 @@ fn a_sell_taken_at_ten_times_its_price_is_restated_to_the_ledger_the_true_price_
     let runtime = state.runtime();
     let (wrong_cash, wrong_realized, _, holds) = account(&runtime);
     assert!(holds);
-    assert!(wrong_realized > true_realized + 2_000_000, "the wrong sell's gain");
+    assert!(
+        wrong_realized > true_realized + 2_000_000,
+        "the wrong sell's gain"
+    );
     let (fill_id, received) = sell_event(&runtime);
     assert_eq!(received, WRONG);
     // A close before the sell and one after it.
-    close(&runtime, "2026-10-12", kst("2026-10-12T15:30:00+09:00"), 100_000_000);
-    close(&runtime, "2026-10-13", kst("2026-10-13T15:30:00+09:00"), wrong_cash);
+    close(
+        &runtime,
+        "2026-10-12",
+        kst("2026-10-12T15:30:00+09:00"),
+        100_000_000,
+    );
+    close(
+        &runtime,
+        "2026-10-13",
+        kst("2026-10-13T15:30:00+09:00"),
+        wrong_cash,
+    );
     drop(runtime);
     let file = restate_file(&state, &fill_id, true_sell_fee);
 
@@ -311,7 +324,10 @@ fn a_sell_taken_at_ten_times_its_price_is_restated_to_the_ledger_the_true_price_
         1
     );
     assert_eq!(
-        count(&runtime, "SELECT count(*) FROM execution_restatements WHERE kind='LOT_FEE'"),
+        count(
+            &runtime,
+            "SELECT count(*) FROM execution_restatements WHERE kind='LOT_FEE'"
+        ),
         1
     );
     // What was received stays: the lot event and execd's fill.
@@ -348,8 +364,8 @@ fn a_sell_taken_at_ten_times_its_price_is_restated_to_the_ledger_the_true_price_
     host.release_offline(time(T0 + 181 * NS)).expect("released");
 
     // Again: nothing to do.
-    let again = paper_restate::restate_fill(&state.state, &file, false, &At(T0 + 240 * NS))
-        .expect("again");
+    let again =
+        paper_restate::restate_fill(&state.state, &file, false, &At(T0 + 240 * NS)).expect("again");
     assert_eq!(again.fills[0].outcome, "UNCHANGED");
     let runtime = state.runtime();
     assert_eq!(
@@ -371,7 +387,10 @@ fn a_fill_no_lot_event_names_is_refused_and_nothing_is_written() {
     assert!(matches!(refused, RestateError::Refused(_)), "{refused}");
     assert_eq!(refused.code(), "FILL_RESTATE_REFUSED");
     assert_eq!(
-        count(&state.runtime(), "SELECT count(*) FROM execution_restatements"),
+        count(
+            &state.runtime(),
+            "SELECT count(*) FROM execution_restatements"
+        ),
         0
     );
 }
@@ -400,5 +419,8 @@ fn the_repositorys_pax_restatement_states_the_schedules_fee() {
             4,
         )
         .expect("fee");
-    assert_eq!(pax.fee, format!("{}.{:04}", fee.raw() / 10_000, fee.raw() % 10_000));
+    assert_eq!(
+        pax.fee,
+        format!("{}.{:04}", fee.raw() / 10_000, fee.raw() % 10_000)
+    );
 }

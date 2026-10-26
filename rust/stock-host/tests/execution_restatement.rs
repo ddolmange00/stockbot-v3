@@ -10,7 +10,9 @@ mod world;
 
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::execution::OrderState;
-use stock_execution::{LotId, OrderEvent, OrderIntent, OrderRecord, PaperVenue, PaperVenueAuthority};
+use stock_execution::{
+    LotId, OrderEvent, OrderIntent, OrderRecord, PaperVenue, PaperVenueAuthority,
+};
 use stock_host::execution::{
     BrokerAdapter, BrokerBalanceFacts, BrokerCancelOutcome, BrokerOrderFilled, BrokerOrdersRead,
     BrokerResolution, BrokerSubmitOutcome, CrashPoint, Restatement, VenueDeny,
@@ -566,7 +568,10 @@ fn a_sealed_order_only_a_broker_row_counted_does_not_hold_the_pair() {
         .unwrap();
     let record: serde_json::Value = serde_json::from_str(&record).unwrap();
     assert_eq!(record["unattributed_filled"]["raw"].as_i64(), Some(10));
-    assert_eq!(record["pending_attribution"].as_array().map_or(0, Vec::len), 0);
+    assert_eq!(
+        record["pending_attribution"].as_array().map_or(0, Vec::len),
+        0
+    );
     assert_eq!(world.local_qty(), 10);
 
     let unsettled = |world: &mut World, as_of: i64| {
@@ -576,7 +581,10 @@ fn a_sealed_order_only_a_broker_row_counted_does_not_hold_the_pair() {
             .unwrap()
     };
     let after = world.tick().unix_ns;
-    assert!(unsettled(&mut world, after).is_empty(), "unnamed shares on their lot hold nothing");
+    assert!(
+        unsettled(&mut world, after).is_empty(),
+        "unnamed shares on their lot hold nothing"
+    );
     assert_eq!(
         unsettled(&mut world, before),
         std::collections::BTreeSet::from([instrument().as_str().to_owned()]),
