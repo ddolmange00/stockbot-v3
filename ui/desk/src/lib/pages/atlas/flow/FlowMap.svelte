@@ -29,11 +29,15 @@
   import { analysisPath } from '../../../nav';
   import { now } from '../../../now.svelte';
   import { router } from '../../../router.svelte';
+  import Sheet from '../../../shell/Sheet.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
+  import FactList, { type Fact } from '../../../widgets/FactList.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import Segmented from '../../../widgets/Segmented.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import { pctText } from '../graph';
+  import { viewport } from '../narrow.svelte';
   import RunnerSectors from '../RunnerSectors.svelte';
   import { atlasSelection } from '../selection.svelte';
   import { mcapText } from '../view';
@@ -64,6 +68,7 @@
     validPath,
     valueAt,
     windowsOf,
+    type FlowItem,
     type FlowPath,
     type FundSeries,
   } from './model';
@@ -443,6 +448,24 @@
     return { title: it.code ? `${it.name} ${it.code}` : it.name, lines };
   }
 
+  // ─── 폰(2026-10-26 폰 문법) — 원 말풍선은 손가락으로 뜨지 않는다: 고른 대상 한 행(그림 바로 아래) + 누르면 같은 값을 아래 시트로 ───
+  let pickSheet = $state(false);
+  // 고른 것이 풀리면(단계 이동 · 시장 바꿈) 시트 열림도 푼다 — 다음 고름에 시트가 저절로 뜨지 않게.
+  $effect(() => {
+    if (!selItem) pickSheet = false;
+  });
+  const sheetTip = $derived(pickSheet && selItem ? tipFor(selItem.key) : null);
+  /** 시트 이름–값 줄 = 말풍선 줄 그대로(색은 등락 줄만). */
+  const tipFacts = (t: NonNullable<ReturnType<typeof tipFor>>): Fact[] => t.lines.map(([label, value, tn]) => ({ label, value, tone: tn === 'up' ? 'up' : tn === 'down' ? 'down' : null }));
+  /** 고른 대상 행의 회색 줄 — 사분면(머문 거래일) · 창 등락. */
+  function pickLine(it: FlowItem): string {
+    const q = quadrantAt(it, axes);
+    const n = streakAt(it, axes);
+    const w = valueAt(it, win);
+    return [q ? `${quadrantWords(q, axes).name}${n !== null ? ` ${n}거래일째` : ''}` : null, `${win}세션 ${pctText(w?.ret ?? null) ?? '값 없음'}`].filter(Boolean).join(' · ');
+  }
+  const signTone = (v: number | null): 'up' | 'down' | null => (v === null ? null : v > 0.0049 ? 'up' : v < -0.0049 ? 'down' : null);
+
   function diveLabel(key: string): string | null {
     const it = view?.items.find((x) => x.key === key);
     if (!it) return null;
@@ -458,6 +481,13 @@
   const basisShown = $derived<FlowBasis>(flowState.basis === 'heatmap' && !heatOk ? 'rotation' : flowState.basis);
   const sectorName = (id: string) => doc?.sectors.find((x) => x.id === id)?.name ?? id;
 </script>
+
+{#snippet countsLine(doc: SectorGraphData, map: MarketMapData)}
+  {@const lake = map.bot.lake}
+  <p class="counts">
+    {WORD[doc.market]} {doc.counts.instruments.toLocaleString('ko-KR')}종목 · 분야 {doc.counts.fields} · 분류 있음 {doc.counts.in_fields.toLocaleString('ko-KR')}{doc.counts.unassigned ? ` · 분류 없음 ${doc.counts.unassigned.toLocaleString('ko-KR')}(지도 밖)` : ''} · 시총 있음 {map.counts.mcap_known.toLocaleString('ko-KR')} · 봇 레이크 일봉 {lake.nodes_with_bars.toLocaleString('ko-KR')}종목{map.bot.bound_count > 0 ? ` · 배포 종목 ${map.bot.bound_count}` : ''}{map.bot.candidate_count > 0 ? ` · 열린 후보 ${map.bot.candidate_count}` : ''}{map.bot.held_count > 0 ? ` · 보유 ${map.bot.held_count}` : ''}
+  </p>
+{/snippet}
 
 {#snippet flowControls()}
   {#if controls}{@render controls()}{:else}<Segmented label="시장" options={MARKETS} value={market} onchange={setMarket} />{/if}
@@ -533,7 +563,7 @@
         <Segmented label={useRot ? '순위 창' : '색·순위 창'} options={windows.map((w) => ({ id: String(w), label: `${w}세션` }))} value={String(win)} onchange={(v) => (flowState.window = Number(v))} />
         <label class="search">
           <span class="sr">종목 찾기</span>
-          <input type="search" placeholder="종목 찾기(이름·코드)" bind:value={query} autocomplete="off" />
+          <input type="search" placeholder={viewport.narrow ? '종목 찾기' : '종목 찾기(이름·코드)'} bind:value={query} autocomplete="off" />
           {#if query.trim()}
             <ul class="hits">
               {#each hits as i (doc.rows[i].code)}
@@ -548,13 +578,9 @@
     </div>
 
     <!-- 지도 조회(map)는 섹터 그래프보다 늦게 온다 — 줄 자리를 먼저 잡아 아래 그림이 밀리지 않게(2026-10-11 perf-gate 레이아웃 이동 31px). -->
-    {#if !map}<p class="counts" aria-hidden="true">&nbsp;</p>{/if}
-    {#if map}
-      {@const lake = map.bot.lake}
-      <p class="counts">
-        {WORD[doc.market]} {doc.counts.instruments.toLocaleString('ko-KR')}종목 · 분야 {doc.counts.fields} · 분류 있음 {doc.counts.in_fields.toLocaleString('ko-KR')}{doc.counts.unassigned ? ` · 분류 없음 ${doc.counts.unassigned.toLocaleString('ko-KR')}(지도 밖)` : ''} · 시총 있음 {map.counts.mcap_known.toLocaleString('ko-KR')} · 봇 레이크 일봉 {lake.nodes_with_bars.toLocaleString('ko-KR')}종목{map.bot.bound_count > 0 ? ` · 배포 종목 ${map.bot.bound_count}` : ''}{map.bot.candidate_count > 0 ? ` · 열린 후보 ${map.bot.candidate_count}` : ''}{map.bot.held_count > 0 ? ` · 보유 ${map.bot.held_count}` : ''}
-      </p>
-    {/if}
+    <!-- 폰은 이 개수 줄을 그림 위에 두지 않고 아래 [축 · 계산 규칙 · 원천] 접힘 안으로(2026-10-26 폰 문법 — 그림 위 회색 두 줄). -->
+    {#if !map && !viewport.narrow}<p class="counts" aria-hidden="true">&nbsp;</p>{/if}
+    {#if map && !viewport.narrow}{@render countsLine(doc, map)}{/if}
     {#if note}<p class="note">{note}</p>{/if}
     {#if rotFail}<p class="note">상대 추세 회전을 받지 못해 {axesW.long}·{axesW.short}세션 차이로 보인다 — {rotFail}</p>{/if}
     {#if fundFail}<p class="note">{fundFail} — {axesW.long}·{axesW.short}세션 차이로 보인다</p>{/if}
@@ -576,6 +602,24 @@
         <div class="views">
           <FlowCanvas scene={display.build.scene} motion={display.motion} sel={flowState.sel} {order} {tipFor} {diveLabel} onselect={select} ondive={dive} />
         </div>
+
+        <!-- 폰: 원을 누르면 그 대상 한 행(이름 | 가로축 값, 회색 줄 = 사분면 · 창 등락) — 행을 누르면 말풍선 줄 전부를 아래 시트로. -->
+        {#if viewport.narrow && selItem}
+            {@const c = coords(selItem, axes)}
+            {@const words = axisWords(axes)}
+            <div class="picked">
+              <PhoneRow
+                title={selItem.name}
+                aside={selItem.code}
+                line={pickLine(selItem)}
+                value={coordText(c.x, axes, 'x')}
+                valueTone={signTone(c.x)}
+                note={words.x}
+                label="{selItem.name} — 누르면 값 전부"
+                onopen={() => (pickSheet = true)}
+              />
+            </div>
+        {/if}
 
           <div class="under">
             {#if useRot && rot}
@@ -656,6 +700,7 @@
           <!-- 원천 · 축 읽는 법 · 계산 규칙 · 계약 공백은 접어 둔다(2026-10-11 승인 — 내용은 그대로, 그림 아래 문단이 길던 것). -->
           <details class="rule">
             <summary>축 · 계산 규칙 · 원천</summary>
+          {#if map && viewport.narrow}{@render countsLine(doc, map)}{/if}
           {#if map}
             <p class="dim">
               {#each map.sources_as_of as s (s.source)}<span use:tip={s.blank_reason ?? (s.fetched_at ? `받은 시각 ${s.fetched_at}` : null)}>{say('dataSource', s.source, '출처')} {s.as_of ?? '기준일 없음'}</span> · {/each}
@@ -682,7 +727,8 @@
       </section>
 
       <aside class="ladder-col">
-        <Ladder {view} items={sorted} {axes} window={win} sel={flowState.sel} sort={flowState.sort} mcapUnit={doc.mcap_unit} {botCodes} {changes} {sectorName} spansOnly={flowState.spansOnly} onsort={(s) => (flowState.sort = s)} onselect={select} ondive={dive} onspans={(on) => (flowState.spansOnly = on)} />
+        <!-- 폰은 순위 행을 누르면 고르고 곧바로 그 값 시트(그림까지 올라가지 않아도 되게). -->
+        <Ladder {view} items={sorted} {axes} window={win} sel={flowState.sel} sort={flowState.sort} mcapUnit={doc.mcap_unit} {botCodes} {changes} {sectorName} spansOnly={flowState.spansOnly} onsort={(s) => (flowState.sort = s)} onselect={(k) => { select(k); if (viewport.narrow) pickSheet = true; }} ondive={dive} onspans={(on) => (flowState.spansOnly = on)} />
       </aside>
     </div>
 
@@ -692,6 +738,23 @@
     </div>
   {/if}
 </div>
+
+{#if viewport.narrow}
+  <!-- 폰 고른 대상 시트 — 넓은 화면 말풍선과 같은 줄(서버 값) + 안으로 · 종목분석. 수익 분해 · 지금 위치 · 이 종목은 그 아래 상세 구획. -->
+  <Sheet open={pickSheet && sheetTip !== null} onclose={() => (pickSheet = false)} label={sheetTip?.title ?? '고른 대상'}>
+    {#snippet head()}<h2 class="psh">{sheetTip?.title ?? ''}</h2>{/snippet}
+    {#if sheetTip && selItem}
+      {@const go = diveLabel(selItem.key)}
+      {@const key = selItem.key}
+      <div class="psb">
+        <FactList label="{sheetTip.title} 값" facts={tipFacts(sheetTip)} />
+        {#if go}
+          <button type="button" class="pgo press" onclick={() => { pickSheet = false; dive(key); }}>{go} <span aria-hidden="true">→</span></button>
+        {/if}
+      </div>
+    {/if}
+  </Sheet>
+{/if}
 
 <style>
   .flow {
@@ -1056,21 +1119,82 @@
     }
   }
 
+  /* 폰 고른 대상 행 · 시트(넓은 화면에서는 그려지지 않는다). */
+  .picked {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .picked :global(.row) {
+    border-bottom: 0;
+  }
+
+  .psh {
+    font-size: var(--fs-h2);
+    font-weight: 600;
+  }
+
+  .psb {
+    padding: 0 16px 24px;
+  }
+
+  .pgo {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 48px;
+    margin-top: 16px;
+    border-radius: var(--r-chip);
+    background: var(--ink);
+    color: var(--bg);
+    font-size: var(--fs-15);
+    font-weight: 600;
+  }
+
   @media (max-width: 760px) {
+    .flow {
+      --fs-12: var(--fs-aux);
+    }
+
     .views {
       height: min(112vw, 560px);
     }
 
+    /* 폰 조작 = 두 줄(2026-10-26 폰 문법 — 넷이던 것): [지도 · 흐름][표시] / [창][종목 찾기]. 찾기 칸은 44px · 16px(iOS 확대 방지). */
     .search input {
       width: 100%;
+      height: 44px;
+      font-size: 16px;
     }
 
     .search {
-      flex: 1 1 100%;
+      flex: 1 1 120px;
+      min-width: 0;
+    }
+
+    .hits {
+      top: 48px;
+      width: min(300px, calc(100vw - 32px));
+    }
+
+    .hits button {
+      min-height: 44px;
+      font-size: var(--fs-14);
+    }
+
+    /* 위 단계로 가는 경로 단추 · 접힘 머리 = 누름 높이 44px. */
+    button.crumb {
+      min-height: 44px;
+      align-items: center;
     }
 
     .crumb.here .nm {
       font-size: 13px;
+    }
+
+    .rule summary {
+      padding: 13px 0;
     }
   }
 </style>

@@ -16,6 +16,7 @@
   import Unsupported from '../../../widgets/state/Unsupported.svelte';
   import Term from '../../../widgets/Term.svelte';
   import { pctText } from '../graph';
+  import { viewport } from '../narrow.svelte';
   import { atlasSelection } from '../selection.svelte';
   import { botLine, connected, groupLabel, mcapText } from '../view';
   import { axisWords, coordBlank, coords, coordText, decomposition, quadrantAt, quadrantWords, shareText, streakAt, type Axes, type FlowItem, type FlowPath, type LevelView } from './model';
@@ -40,6 +41,8 @@
   } = $props();
 
   const WORD: Record<AtlasMarket, string> = { KR: '국장', US: '미장' };
+  /** 수익 분해 읽는 법(넓은 화면 = 그림 아래 문단, 폰 = 머리 툴팁). */
+  const WF_NOTE = (w: number) => `위 조각은 서버가 낸 값 그대로다(각 조각은 반올림 전 값끼리 뺀 차). 마지막 줄은 대상 자신의 ${w}세션 수익률(서버 값) — 화면이 더하지 않는다.`;
 
   /** 상대선 그림 — 서버 rel 배열을 그대로 잇는다(빈 날은 끊는다). */
   function relLine(rel: readonly (number | null)[]): { d: string; lo: number; hi: number; y100: number } | null {
@@ -138,7 +141,8 @@
 
   <div class="grid">
     <div class="col">
-      <h3>수익 분해 <span>{window}세션 · 서버 조각</span></h3>
+      <!-- 폰은 계산 설명 문장(서버 조각 · 반올림)을 화면에 두지 않고 머리 툴팁으로(2026-10-26 폰 문법 — 개발자 문장). -->
+      <h3 use:tip={viewport.narrow ? WF_NOTE(window) : null}>수익 분해 <span>{window}세션{viewport.narrow ? '' : ' · 서버 조각'}</span></h3>
       <div class="wf">
         {#each dec.rows as r, i (r.label)}
           <div class="wrow">
@@ -161,7 +165,7 @@
           <span class="wv tnum tone-{tone(dec.total.value)}" use:tip={dec.total.blank}>{pctText(dec.total.value) ?? reasonText(dec.total.blank)}</span>
         </div>
       </div>
-      <p class="note">위 조각은 서버가 낸 값 그대로다(각 조각은 반올림 전 값끼리 뺀 차). 마지막 줄은 대상 자신의 {window}세션 수익률(서버 값) — 화면이 더하지 않는다.</p>
+      {#if !viewport.narrow}<p class="note">{WF_NOTE(window)}</p>{/if}
     </div>
 
     <div class="col">
@@ -198,7 +202,11 @@
               <path d={line.d} />
               <line class="now" x1={(at / Math.max(1, item.rot.rel.length - 1)) * 100} x2={(at / Math.max(1, item.rot.rel.length - 1)) * 100} y1="0" y2="40" />
             </svg>
-            <p class="dim">서버 rel(자식 ÷ 부모, 첫날 100). 오르면 부모보다 강했다는 뜻이다 · 범위 {line.lo.toFixed(1)}~{line.hi.toFixed(1)}</p>
+            {#if viewport.narrow}
+              <p class="dim">오르면 {view.parent.name}보다 강했다는 뜻 · 범위 {line.lo.toFixed(1)}~{line.hi.toFixed(1)}</p>
+            {:else}
+              <p class="dim">서버 rel(자식 ÷ 부모, 첫날 100). 오르면 부모보다 강했다는 뜻이다 · 범위 {line.lo.toFixed(1)}~{line.hi.toFixed(1)}</p>
+            {/if}
           </figure>
         {/if}
       {/if}
@@ -210,7 +218,7 @@
 
     {#if row}
       <div class="col">
-        <h3>이 종목 <span>옛 시장 지도 선택 패널</span></h3>
+        <h3>이 종목 <span class="legacy">옛 시장 지도 선택 패널</span></h3>
         {#if map && node >= 0 && conn}
           {@const n = map.nodes[node]}
           <dl class="facts">
@@ -220,7 +228,7 @@
               <dt>세부 업종</dt><dd>{n.industry !== null ? groupLabel(map.industries[n.industry]) : (map.industries_blank_reason ?? NO_REASON)}</dd>
               <dt>섹터 ETF</dt><dd>{n.fund !== null ? `${map.funds[n.fund].code} · ${map.funds[n.fund].name ?? ''}` : '편입 없음'}</dd>
             {/if}
-            <dt>시총</dt><dd class="tnum">{mcapText(n.mcap, map.mcap_unit) ?? '없음(생산자 값 없음)'}</dd>
+            <dt>시총</dt><dd class="tnum">{mcapText(n.mcap, map.mcap_unit) ?? (viewport.narrow ? '시총 값을 받지 못함' : '없음(생산자 값 없음)')}</dd>
           </dl>
           <p class="k">연결(서버 기준)</p>
           <ul class="conn">
@@ -509,5 +517,30 @@
 
   .mono {
     font-family: var(--f-mono);
+  }
+
+  /* 폰 — 보조 글자 13px 이상 · [빠른 보기][관계망에서 보기][종목분석] 누름 높이 44px. */
+  @media (max-width: 760px) {
+    .detail {
+      --fs-12: var(--fs-aux);
+    }
+
+    h3 {
+      font-size: var(--fs-h2);
+    }
+
+    /* 옛 화면 이름(개발 내력)은 폰 머리에 두지 않는다. */
+    h3 .legacy {
+      display: none;
+    }
+
+    .acts button,
+    .acts a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      padding: 0 14px;
+      font-size: var(--fs-14);
+    }
   }
 </style>

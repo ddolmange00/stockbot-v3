@@ -9,6 +9,10 @@
   import { bpPct, type DayChanges } from '../dayChange';
   import { kstStamp } from '../../../format';
   import { now } from '../../../now.svelte';
+  import Sheet from '../../../shell/Sheet.svelte';
+  import { tip } from '../../../shell/tooltip.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
+  import { viewport } from '../narrow.svelte';
   import { axisWords, coordBlank, coords, coordText, quadrantAt, quadrantWords, shareText, streakAt, type Axes, type FlowItem, type LevelView, type SortKey } from './model';
 
   let {
@@ -66,6 +70,35 @@
   const words = $derived(axisWords(axes));
   const tone = (v: number | null) => (v === null ? 'none' : v > 0.0049 ? 'up' : v < -0.0049 ? 'down' : 'flat');
 
+  // ─── 폰(2026-10-26 폰 문법 — 50–60px 이름 칸 · 10.5px 글자 표 대신): 한 항목 = 이름 | 가로축 값, 회색 줄 = 사분면 · 보조 값 ───
+  /** 폰 본문에 그리는 행 수 — 나머지는 [전체 보기] 시트(같은 행). */
+  const PHONE_ROWS = 8;
+  let all = $state(false);
+  /** 폰 행 회색 한 줄 — 사분면(머문 거래일) · 세로축 값 · 비중 또는 시총 · 종목 수 · 후보·보유 · 오늘 등락(종목). 값은 서버 그대로. */
+  function phoneLine(it: FlowItem): string {
+    const c = coords(it, axes);
+    const q = quadrantAt(it, axes);
+    const n = streakAt(it, axes);
+    const mv = it.kind === 'INSTRUMENT' ? move(it.code) : null;
+    return [
+      q ? `${quadrantWords(q, axes).name}${n !== null ? ` ${n}일` : ''}` : null,
+      `${words.y} ${coordText(c.y, axes, 'y') ?? '값 없음'}`,
+      mv ? mv.text : null,
+      it.shareBp !== null ? `비중 ${shareText(it.shareBp)}` : (mcapText(it.mcap, mcapUnit) ?? null),
+      it.count !== null ? `${it.count.toLocaleString('ko-KR')}종목` : null,
+      it.code && botCodes.has(it.code) ? '후보·보유' : null,
+      withSpans && it.spans.length ? `걸친 섹터 ${it.spans.map(sectorName).join(' · ')}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  const phoneTone = (v: number | null): 'up' | 'down' | null => (tone(v) === 'up' ? 'up' : tone(v) === 'down' ? 'down' : null);
+  /** 폰 목록 머리 아래 한 줄 — 큰 숫자가 무엇인지(시점). */
+  const phoneCap = $derived(
+    `큰 숫자 = ${words.x}${axes.rot ? '(100 기준)' : axes.fund ? '' : ' 부모 대비'}${axes.rot ? ` · ${axes.rot.dates[Math.round(axes.rot.t)] ?? ''}` : axes.fund ? ` · ${axes.fund.quarters[Math.round(axes.fund.t)] ?? ''}` : ''}`,
+  );
+  const foot = $derived(`${axes.fund ? '비중 변화 부호' : `${window}세션`} 색 기준 · 값은 서버 계산(${axes.fund ? `비중 변화 %p · 가격 뺀 순매수 % · ${axes.fund.quarters[Math.round(axes.fund.t)] ?? ''}` : axes.rot ? `상대 추세·추세 변화 100 기준 · ${axes.rot.dates[Math.round(axes.rot.t)] ?? ''}` : '부모 대비 %p'})${axes.rot ? ' · 사분면 옆 = 머문 거래일' : ''}`);
+
   let list = $state<HTMLOListElement | undefined>(undefined);
   // 고른 행이 보이게 — 목록 안에서만 굴린다(페이지는 움직이지 않는다).
   $effect(() => {
@@ -96,6 +129,24 @@
       여러 섹터에 걸친 종목만 <span class="tnum">{spanCount}</span>
     </label>
   {/if}
+  {#if viewport.narrow}
+    <!-- 폰: 위 8행 + [전체 보기] 시트(같은 행 전부 · 계산 기준 줄). 행을 누르면 고르고(그림과 같은 선택) 그 값 시트가 뜬다 — 안으로 · 종목분석은 그 시트에서. -->
+    <p class="cap" use:tip={foot}>{phoneCap}</p>
+    <div class="prows">
+      {#each shown.slice(0, PHONE_ROWS) as it (it.key)}{@render prow(it, false)}{/each}
+    </div>
+    {#if shown.length > PHONE_ROWS}
+      <button type="button" class="pall press" aria-haspopup="dialog" onclick={() => (all = true)}>{KIND[view.level]} 순위 전체 보기 · {shown.length.toLocaleString('ko-KR')}</button>
+    {/if}
+    <Sheet open={all} onclose={() => (all = false)} label="{KIND[view.level]} 순위">
+      {#snippet head()}<h2 class="psh">{KIND[view.level]} 순위 <span>{view.parent.name} 기준</span></h2>{/snippet}
+      <div class="psb">
+        <p class="cap">{phoneCap}</p>
+        {#each shown as it (it.key)}{@render prow(it, true)}{/each}
+        <p class="foot">{foot}</p>
+      </div>
+    </Sheet>
+  {:else}
   <div class="cols" class:spans={withSpans} aria-hidden="true"><span></span><span>이름</span><span>{words.x}</span><span>{words.y}</span><span>사분면</span>{#if withSpans}<span>걸친 섹터</span>{/if}<span></span></div>
   <ol bind:this={list}>
     {#each shown as it, i (it.key)}
@@ -121,8 +172,27 @@
       </li>
     {/each}
   </ol>
-  <p class="foot">{axes.fund ? '비중 변화 부호' : `${window}세션`} 색 기준 · 값은 서버 계산({axes.fund ? `비중 변화 %p · 가격 뺀 순매수 % · ${axes.fund.quarters[Math.round(axes.fund.t)] ?? ''}` : axes.rot ? `상대 추세·추세 변화 100 기준 · ${axes.rot.dates[Math.round(axes.rot.t)] ?? ''}` : '부모 대비 %p'}){axes.rot ? ' · 사분면 옆 = 머문 거래일' : ''}</p>
+  <p class="foot">{foot}</p>
+  {/if}
 </div>
+
+{#snippet prow(it: FlowItem, inSheet: boolean)}
+  {@const c = coords(it, axes)}
+  {@const x = coordText(c.x, axes)}
+  <PhoneRow
+    title={it.name}
+    aside={it.code}
+    line={phoneLine(it)}
+    value={x}
+    valueTone={phoneTone(c.x)}
+    note={x === null ? '값 없음' : null}
+    label="{it.name} — 누르면 값 전부"
+    onopen={() => {
+      if (inSheet) all = false;
+      onselect(it.key);
+    }}
+  />
+{/snippet}
 
 <style>
   .ladder {
@@ -327,5 +397,71 @@
     overflow: hidden;
     clip: rect(0 0 0 0);
     white-space: nowrap;
+  }
+
+  /* 폰 순위(넓은 화면에서는 그려지지 않는다). */
+  .cap {
+    font-size: var(--fs-aux);
+    color: var(--ink3);
+  }
+
+  .prows {
+    border-top: 1px solid var(--line);
+  }
+
+  .prows :global(.row:last-child) {
+    border-bottom: 0;
+  }
+
+  .pall {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 44px;
+    border-top: 1px solid var(--line);
+    font-size: var(--fs-14);
+    color: var(--ink2);
+  }
+
+  .psh {
+    font-size: var(--fs-h2);
+    font-weight: 600;
+  }
+
+  .psh span {
+    margin-left: 6px;
+    font-size: var(--fs-aux);
+    font-weight: 400;
+    color: var(--ink3);
+  }
+
+  .psb {
+    display: grid;
+    padding: 0 16px 24px;
+  }
+
+  .psb .foot {
+    margin-top: 12px;
+  }
+
+  @media (max-width: 760px) {
+    .ladder {
+      --fs-12: var(--fs-aux);
+    }
+
+    h3 span {
+      font-size: var(--fs-aux);
+    }
+
+    /* 정렬 고르기 = 누름 높이 44px · 글자 16px(iOS 확대 방지) · 걸친 종목만 = 44px. */
+    select {
+      height: 44px;
+      font-size: 16px;
+    }
+
+    .only {
+      min-height: 44px;
+    }
   }
 </style>
