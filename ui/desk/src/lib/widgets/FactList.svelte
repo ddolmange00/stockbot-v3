@@ -51,15 +51,18 @@
     box-sizing: border-box;
   }
 
+  /* 이름은 줄지 않고(절반까지) 값이 남은 폭을 쓴다 — 긴 값은 값 칸 안에서 줄을 바꾼다. */
   dt {
-    flex: 0 1 auto;
+    flex: none;
+    max-width: 50%;
     font-size: 15px;
     color: var(--ink2);
   }
 
   dd {
     margin: 0;
-    flex: 0 1 auto;
+    flex: 1 1 0;
+    min-width: 0;
     font-size: 16px;
     font-weight: 600;
     text-align: right;

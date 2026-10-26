@@ -18,7 +18,7 @@
   import Mark from '../../widgets/state/Mark.svelte';
   import { viewport } from '../atlas/narrow.svelte';
   import { ivBlank, ivSmile, ivTerm, oiBars } from './k200View';
-  import TextRow from './TextRow.svelte';
+  import TextRow from '../../widgets/TextRow.svelte';
 
   let {
     k,

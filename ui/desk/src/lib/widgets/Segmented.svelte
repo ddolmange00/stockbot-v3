@@ -80,10 +80,10 @@
     opacity: 0.6;
   }
 
-  /* 폰: 누르는 자리 40px(묶음 바깥 여백 2px 를 더해 44px). */
+  /* 폰: 누르는 자리 44px(단추 자체 — 묶음 여백은 눌리지 않는다). */
   @media (max-width: 760px) {
     button {
-      height: 40px;
+      height: 44px;
       font-size: var(--fs-13);
     }
   }

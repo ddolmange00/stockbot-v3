@@ -22,7 +22,7 @@
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
   import { viewport } from '../../atlas/narrow.svelte';
   import { ZONES, type ZoneId } from '../board';
-  import TextRow from '../TextRow.svelte';
+  import TextRow from '../../../widgets/TextRow.svelte';
   import { calendarTitle, calendarValue, kstHm } from '../calendar';
   import EventLine from '../EventLine.svelte';
   import { DOT_LABEL, dotKind } from '../month';

@@ -24,7 +24,7 @@
   import { say, UNKNOWN_TERM } from '../../glossary';
   import { viewport } from '../atlas/narrow.svelte';
   import { oneLine } from './event';
-  import TextRow from './TextRow.svelte';
+  import TextRow from '../../widgets/TextRow.svelte';
 
   /** `brief` = 폰 구획 요약(제목 + 회색 한 줄만). 넓은 화면에서는 쓰지 않는다. */
   let { event, brief = false }: { event: EventRow; brief?: boolean } = $props();

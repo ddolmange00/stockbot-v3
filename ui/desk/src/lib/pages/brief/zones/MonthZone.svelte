@@ -17,7 +17,7 @@
   import { overlays } from '../../../shell/overlay.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
   import { viewport } from '../../atlas/narrow.svelte';
-  import TextRow from '../TextRow.svelte';
+  import TextRow from '../../../widgets/TextRow.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import { DOT_LABEL, dayDotsLabel, dotKind, monthDots, type DayDots } from '../month';
   import { WEEKDAYS, byMarket, generatedLine, monthGrid, shiftMonth, sourcesLine } from '../view';

@@ -16,7 +16,7 @@
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import { viewport } from '../../atlas/narrow.svelte';
   import { V2_ZONES } from '../board';
-  import TextRow from '../TextRow.svelte';
+  import TextRow from '../../../widgets/TextRow.svelte';
   import type { BriefPhase } from '../phase';
   import Zone from '../Zone.svelte';
 

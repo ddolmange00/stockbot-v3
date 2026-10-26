@@ -12,7 +12,7 @@
   import { viewport } from '../atlas/narrow.svelte';
   import { oneLine } from './event';
   import { EVENT_TYPE_LABEL } from './EventLine.svelte';
-  import TextRow from './TextRow.svelte';
+  import TextRow from '../../widgets/TextRow.svelte';
 
   let { rows, selected = null, onpick }: { rows: readonly EventRow[]; selected?: string | null; onpick: (e: EventRow) => void } = $props();
 

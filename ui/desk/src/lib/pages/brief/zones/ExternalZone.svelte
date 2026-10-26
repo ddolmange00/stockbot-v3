@@ -15,7 +15,7 @@
   import type { External, Row } from '../../../data/briefing';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import { viewport } from '../../atlas/narrow.svelte';
-  import TextRow from '../TextRow.svelte';
+  import TextRow from '../../../widgets/TextRow.svelte';
   import { now } from '../../../now.svelte';
   import { say, term } from '../../../glossary';
   import { ZONES, type ZoneId } from '../board';
