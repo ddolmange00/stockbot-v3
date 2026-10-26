@@ -13,13 +13,14 @@
  * 체결 전 로트(서버 `held = false`)는 손익 칸을 비운다 — 수량 0 인 로트에 평가가 실려 와도 보이지 않는다(그 값은 보유가 아니다).
  * 정렬: 보유(평가 비중 큰 순 · 비중 없으면 뒤, 같으면 서버 순서) → 체결 전 로트(서버 순서).
  */
-import { NO_REASON } from '../../blank';
+import { NO_REASON, headClause } from '../../blank';
 import type { BrokerHolding, HoldingRow } from '../../data/runtime';
 import type { PortfolioRiskData, RiskHolding } from '../../data/portfolioRisk';
 import type { BoardLot, ScenarioBoardData } from '../../data/scenarioBoard';
 import { bpText } from '../../data/valuation';
 import { kstStamp, signed } from '../../format';
 import { say } from '../../glossary';
+import type { Fact } from '../../widgets/FactList.svelte';
 import { priceText } from '../analysis/view';
 import { shareText } from './ledger';
 import { decimalDirection, markCell, notHeld, notHeldNote, raiseCell, tpCell } from './view';
@@ -321,6 +322,58 @@ export function holdingLines(
 }
 
 /** 표 머리 한 줄 — 보유 n · 체결 전 m. */
+/**
+ * 폰 보유 한 행(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 이름 | 평가손익(큰 숫자, 등락 색) · 수익률(작은 줄),
+ * 회색 한 줄 = 수량 · 평단. 체결 전 로트 = 상태 · 지정가 | 진입까지 거리. 표의 나머지 칸은 `holdingFacts`(시트).
+ */
+export function holdingRow(l: HoldingLine): { title: string; line: string; value: string | null; valueTone: 'up' | 'down' | null; note: string | null } {
+  if (l.held) {
+    const dir = l.pnl.dir === 'up' || l.pnl.dir === 'down' ? l.pnl.dir : null;
+    return { title: l.name, line: `${l.qty.text ? `${l.qty.text}주` : '수량 —'} · 평단 ${l.price.text || '—'}`, value: l.pnl.text || l.evalAmt.text || null, valueTone: l.pnl.text ? dir : null, note: l.pnl.text ? l.pnlPct.text || null : l.evalAmt.text ? '평가금액' : null };
+  }
+  return { title: l.name, line: `${l.status.text} · 지정가 ${l.price.text || '—'}`, value: l.entryGap?.text || null, valueTone: null, note: l.entryGap?.text ? '진입까지' : null };
+}
+
+/**
+ * 폰 보유 시트의 이름–값 줄 — 데스크 표의 칸 전부(상태 · 수량 · 평단/지정가 · 현재가 · 평가금액 · 평가손익 · 수익률 · 진입까지 · 오늘 · 지수 대비 ·
+ * 섹터 대비 · 베타 · 손절 · 다음 주문 · 비중) + 섹터 · 슬리브 · 값의 출처. 빈 칸은 그 칸 툴팁(서버 사유)이 있을 때만 사유를 값 자리에.
+ */
+export function holdingFacts(l: HoldingLine): Fact[] {
+  const out: Fact[] = [];
+  const tone = (d: Dir) => (d === 'up' || d === 'down' ? d : null);
+  const add = (label: string, c: Cell | null, dir: Dir = null, extra: string | null = null) => {
+    if (!c) return;
+    const text = [c.text, extra].filter(Boolean).join(' · ');
+    if (text) out.push({ label, value: text, hint: c.tip, tone: tone(dir) });
+    else if (c.tip) {
+      // 사유 문장은 머리말만 값 자리에, 문장 전체는 툴팁(원천 이름이 섞인 긴 문장을 시트에 펼치지 않는다).
+      const h = headClause(c.tip);
+      out.push({ label, value: null, why: h.head, hint: h.tip });
+    }
+  };
+  add('상태', l.status);
+  add('수량', l.qty.text ? { ...l.qty, text: `${l.qty.text}주` } : l.qty);
+  add(l.price.limit ? '진입 지정가' : '평단', l.price);
+  add('현재가', l.mark, null, l.mark.age);
+  if (l.held) {
+    add('평가금액', l.evalAmt);
+    add('평가손익', l.pnl, l.pnl.dir);
+    add('수익률', l.pnlPct, l.pnlPct.dir);
+  } else {
+    add('진입까지', l.entryGap);
+  }
+  add('오늘', l.today, l.today.dir, l.today.sub);
+  add('지수 대비', l.vsIndex, l.vsIndex.dir);
+  add('섹터 대비', l.vsSector, l.vsSector.dir);
+  add('베타', l.beta);
+  add('손절', l.stop);
+  add('다음 주문', { text: l.next.lines.join(' · '), tip: l.next.tip });
+  add('비중', l.weight);
+  if (l.meta) out.push({ label: '섹터 · 슬리브', value: l.meta });
+  out.push({ label: '평단 · 손익 출처', value: l.source === 'broker' ? '증권사 잔고' : '봇 장부', hint: l.source === 'broker' ? null : l.brokerWhy });
+  return out;
+}
+
 export function holdingsHead(lines: readonly HoldingLine[]): string {
   const held = lines.filter((l) => l.held).length;
   const wait = lines.length - held;

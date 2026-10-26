@@ -13,16 +13,19 @@
    */
   import { demandTopics, desk, exposeLive, requestRuntime } from '../../data/client.svelte';
   import type { FetchError } from '../../data/protocol';
-  import type { RuntimeMarket, RuntimePortfolioEnvelope } from '../../data/runtime';
+  import type { RuntimeMarket, RuntimePortfolioData, RuntimePortfolioEnvelope } from '../../data/runtime';
   import type { PortfolioRiskEnvelope } from '../../data/portfolioRisk';
   import type { ScenarioBoardEnvelope } from '../../data/scenarioBoard';
   import { describeError } from '../../data/protocol';
-  import { kstStamp } from '../../format';
-  import { NO_REASON, qualityText, reasonText } from '../../blank';
+  import { kstStamp, pct } from '../../format';
+  import { NO_REASON, headClause, qualityText, reasonText } from '../../blank';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import FactList from '../../widgets/FactList.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ToggleChip from '../../widgets/ToggleChip.svelte';
   import Absent from '../../widgets/state/Absent.svelte';
@@ -33,7 +36,9 @@
   import Section from './Section.svelte';
   import PortfolioRisk from './PortfolioRisk.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
-  import { holdingLines, holdingsHead, type HoldingLine } from './holdings';
+  import { holdingFacts, holdingLines, holdingRow, holdingsHead, type HoldingLine } from './holdings';
+  import { phone } from './phone.svelte';
+  import { fact } from './phoneFact';
   import { MARKET_WORD, absentShort, donutArcs as arcs, decimalText, moneyText, sourceLine } from './view';
 
   $effect(() => demandTopics('auto-portfolio', ['runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem']));
@@ -146,6 +151,35 @@
       { returnFocus: event.currentTarget as HTMLElement },
     );
   }
+  // ── 폰 시트(정민님 10-26 폰 문법): 보유 한 종목 · 아래 세 구획 · 계좌 판독. 닫히는 동안 내용이 남게 열쇠는 지우지 않는다. ──
+  let holdKey = $state<string | null>(null);
+  let holdOpen = $state(false);
+  const holdSel = $derived(holdKey ? (lines.find((l) => l.key === holdKey) ?? null) : null);
+  function openHold(key: string) {
+    holdKey = key;
+    holdOpen = true;
+  }
+  /** 보유 시트의 [포지션 창] — 시트를 닫고 포지션 창(시나리오 · 분할매수 · 익절 · 손절 · 차트)을 연다. */
+  function positionFromSheet(l: HoldingLine) {
+    holdOpen = false;
+    overlays.open('modal', { type: 'holding', market, id: l.positionId, symbol: l.code, name: l.name, broker: l.broker, brokerWhy: l.brokerWhy }, { returnFocus: null });
+  }
+  type Block = 'alloc' | 'risk' | 'pkg';
+  const BLOCK_TITLE: Record<Block, string> = { alloc: '배분 · 위험 예산', risk: '포트 위험', pkg: '배포된 전략 패키지' };
+  let block = $state<Block | null>(null);
+  let blockOpen = $state(false);
+  function openBlock(b: Block) {
+    block = b;
+    blockOpen = true;
+  }
+  let seedOpen = $state(false);
+  /** 포트 위험 금액 글자(국장 원 · 미장 소수 둘째 자리, 부호) — PortfolioRisk 의 글자와 같은 모양. */
+  function riskMoney(v: number): string {
+    const digits = market === 'KR' ? 0 : 2;
+    const s = Math.abs(v).toLocaleString('ko-KR', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    return `${v > 0 ? '+' : v < 0 ? '−' : ''}${s}${market === 'KR' ? '원' : ' USD'}`;
+  }
+
   /** 증권사 잔고 기준인 보유 줄 수 — 표 머리 한 줄. */
   const brokerShown = $derived(lines.filter((l) => l.held && l.source === 'broker').length);
   const brokerHead = $derived.by(() => {
@@ -217,6 +251,30 @@
             {@const fee = fig(bk.day.fees_today, bk.currency, bk.day.why.fees_today)}
             {@const buy = fig(bk.day.buy_amount_today, bk.currency, bk.day.why.buy_amount_today)}
             {@const sell = fig(bk.day.sell_amount_today, bk.currency, bk.day.why.sell_amount_today)}
+            {@const asOf = c.total_eval_as_of ?? c.as_of}
+            {#if phone.current}
+              <!-- 폰: 계좌 = 총평가금액 한 행(주문가능 현금 한 줄), 누르면 증권사 잔고 일곱 칸 · 조회 시각 시트. -->
+              <PhoneRow title="총평가금액" line="주문가능 {ord.text}" value={total.text} note={c.usable_now ? '증권사 잔고' : '지금 값 아님'} label="증권사 계좌 자세히" onopen={() => (seedOpen = true)} />
+              <Sheet open={seedOpen} onclose={() => (seedOpen = false)} label="증권사 계좌">
+                {#snippet head()}<div class="sh-head"><span class="sh-t">증권사 계좌</span>{#if asOf}<span class="sh-a tnum">{kstStamp(asOf, now.minute)} 조회</span>{/if}</div>{/snippet}
+                <div class="psheet">
+                  <FactList
+                    label="증권사 계좌"
+                    facts={[
+                      fact('총평가금액', total.tip ? null : total.text, total.tip, '증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체(예수금 + 보유 평가)'),
+                      fact('예수금', dep.tip ? null : dep.text, dep.tip, '증권사 예수금 — 매수 대금은 결제(국장 D+2) 전까지 아직 빠지지 않음'),
+                      fact('주문가능현금', ord.tip ? null : ord.text, ord.tip, '증권사가 지금 주문에 쓸 수 있다고 답한 현금'),
+                      fact('보유 종목', bk.holdings === null ? null : `${bk.holdings.length}종목`, bk.holdings === null ? reasonText(bk.holdings_blank_reason) : null),
+                      fact('오늘 수수료', fee.tip ? null : fee.text, fee.tip, '증권사 잔고의 그날 수수료 · 세금'),
+                      fact('오늘 매수 금액', buy.tip ? null : buy.text, buy.tip),
+                      fact('오늘 매도 금액', sell.tip ? null : sell.text, sell.tip),
+                      ...(c.usable_now ? [] : [fact('지금 값이 아님', null, c.blank_reason ? reasonText(c.blank_reason) : qualityText(c.quality))]),
+                      ...(src.tone !== 'ok' ? [fact('러너 원천', headClause(src.text).head, null, [src.text, src.tip].join(' · '))] : []),
+                    ]}
+                  />
+                </div>
+              </Sheet>
+            {:else}
             <div class="seed" class:stale={!c.usable_now}>
               <dl class="hl">
                 <div><dt use:tip={'증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체(예수금 + 보유 평가)'}>총평가금액</dt><dd class="tnum big" use:tip={total.tip}>{total.text}</dd></div>
@@ -232,8 +290,10 @@
               <p class="eq tnum">증권사 잔고{c.total_eval_as_of ?? c.as_of ? ` ${kstStamp((c.total_eval_as_of ?? c.as_of)!, now.minute)} 조회` : ''}{#if !c.usable_now} · <span use:tip={c.blank_reason ? reasonText(c.blank_reason) : null}>지금 값이 아님 — {c.blank_reason ? reasonText(c.blank_reason) : qualityText(c.quality)}</span>{/if}</p>
             </div>
             {#if src.tone !== 'ok'}<span class="aside" use:tip={src.tip}>{src.text}</span>{/if}
+            {/if}
           {:else}
-            <Absent what="증권사 계좌" reason={[bk ? bk.cash_blank_reason : acc.data.broker_book_blank_reason, `원천 ${src.text}`].filter(Boolean).join(' · ')} short={absentShort(acc.data.runtime_source)} />
+            <!-- 폰: 서버 사유 원문(배포 · 상태 파일 이름이 섞인 문장)은 화면에 펼치지 않고 빈 원을 누르면(Mark) — 데스크는 그대로. -->
+            <Absent what="증권사 계좌" reason={[bk ? bk.cash_blank_reason : acc.data.broker_book_blank_reason, `원천 ${src.text}`].filter(Boolean).join(' · ')} short={absentShort(acc.data.runtime_source) ?? (phone.current ? '증권사 계좌 값 없음' : null)} />
           {/if}
         {/snippet}
       </TopicBody>
@@ -245,38 +305,30 @@
   {:else if d === null}
     <SkLines lines={10} />
   {:else}
-    {#if d.blank_reason}<p class="note warn">{MARKET_WORD[market]} 포트폴리오 — {d.blank_reason}</p>{/if}
+    {#if d.blank_reason && phone.current}
+      <!-- 폰: 서버 사유는 머리말만, 문장 전체는 툴팁. -->
+      {@const h = headClause(d.blank_reason)}
+      <p class="note warn" use:tip={h.tip}>{MARKET_WORD[market]} 포트폴리오 — {h.head}</p>
+    {:else if d.blank_reason}<p class="note warn">{MARKET_WORD[market]} 포트폴리오 — {d.blank_reason}</p>{/if}
     {#if error}<ErrorState {error} pending={loading} onretry={load} compact />{/if}
     <!-- 보유 · 주문 — 계좌마다 표 하나(로트 한 줄, holdings.ts). 체결 전 로트는 손익 칸 대신 진입까지 거리. -->
     <section class="p4" aria-label="보유 · 주문">
       <Section dense id="pf-p4" title="보유 · 주문" meta={{ tone: 'muted', text: `${MARKET_WORD[market]}${d.holdings ? ` · ${holdingsHead(lines)}` : ''}` }}>
         {#if d.holdings === null}
-          <Absent what="보유" reason={d.account_blank_reason} short={selShort} />
+          <Absent what="보유" reason={d.account_blank_reason} short={selShort ?? (phone.current ? '보유 값 없음' : null)} />
         {:else if lines.length === 0}
           <p class="blank">보유 · 걸린 진입 주문 없음</p>
         {:else}
           {#if brokerHead}<p class="src-line" use:tip={brokerHead.tip}>{brokerHead.text}</p>{/if}
-          <!-- 폰 = 토스식 목록(정민님 10-22): 왼쪽 종목 · 수량, 오른쪽 평가금 · 손익(%). 누르면 포지션 창. 표는 데스크 폭만. -->
+          {#if phone.current}
+          <!-- 폰 = 한 종목 한 행(정민님 10-26): 이름 | 평가손익 · 수익률, 회색 줄 = 수량 · 평단. 누르면 보유 시트(표의 칸 전부 + 포지션 창). -->
           <ul class="mlist" aria-label="보유 목록">
             {#each lines as l (l.key)}
-              <li>
-                <button type="button" class="mrow" class:wait={!l.held} onclick={(e) => openPosition(l, e)}>
-                  <span class="ml">
-                    <span class="mn">{l.name}</span>
-                    <span class="ms tnum">{#if l.held}{l.qty.text}주 · 평단 {l.price.text}{:else}{l.status.text} · 지정가 {l.price.text}{/if}</span>
-                  </span>
-                  <span class="mr tnum">
-                    {#if l.held}
-                      <span class="mv">{l.evalAmt.text || l.mark.text || '—'}</span>
-                      <span class="mp dir-{l.pnl.dir}">{l.pnl.text || '—'}{#if l.pnlPct.text} ({l.pnlPct.text}){/if}</span>
-                    {:else}
-                      <span class="mv dim">{l.entryGap?.text ? `진입까지 ${l.entryGap.text}` : '주문 대기'}</span>
-                    {/if}
-                  </span>
-                </button>
-              </li>
+              {@const r = holdingRow(l)}
+              <li><PhoneRow title={r.title} line={r.line} value={r.value} valueTone={r.valueTone} note={r.note} label="{l.name} 보유 자세히" onopen={() => openHold(l.key)} /></li>
             {/each}
           </ul>
+          {:else}
           <div class="tbl-wrap hold-wrap">
             <table class="tbl hold m-stack">
               <thead>
@@ -326,16 +378,14 @@
               </tbody>
             </table>
           </div>
+          {/if}
         {/if}
       </Section>
     </section>
 
-    <div class="grid">
-      <!-- P3 배분 · 위험 예산 -->
-      <div class="p3 mx">
-        <Section dense id="pf-p3" title="배분 · 위험 예산" meta={d.allocation ? { tone: d.allocation.sleeves_match_deployed ? 'muted' : 'warn', text: d.allocation.sleeves_match_deployed ? '원가 기준' : '슬리브 원가 ≠ 투입 원가' } : null}>
-          {#if d.allocation}
-            {@const al = d.allocation}
+    {#snippet allocBody(dd: RuntimePortfolioData)}
+          {#if dd.allocation}
+            {@const al = dd.allocation}
             <div class="alloc">
               <svg class="donut" viewBox="0 0 100 100" role="img" aria-label="원가 기준 장부 배분">
                 <circle cx="50" cy="50" r="42" class="track" />
@@ -367,18 +417,12 @@
               </div>
             {/if}
           {:else}
-            <Absent what="배분" reason={d.account_blank_reason} short={selShort} />
+            <Absent what="배분" reason={dd.account_blank_reason} short={selShort ?? (phone.current ? '배분 값 없음' : null)} />
           {/if}
-          <div class="rb"><RiskBudgetBar budget={d.risk_budget} compact blank={d.account_blank_reason ?? d.blank_reason} /></div>
-        </Section>
-      </div>
+          <div class="rb"><RiskBudgetBar budget={dd.risk_budget} compact blank={dd.account_blank_reason ?? dd.blank_reason} /></div>
+    {/snippet}
 
-      <!-- 포트 위험(DESK-1018 C3) — 섹터 노출 · 베타 · 상관 · 오늘 손익, 서버 계산 그대로 -->
-      <div class="prisk mx"><PortfolioRisk {market} d={riskData} error={riskError} onretry={loadRisk} short={selShort} /></div>
-
-      <!-- P5 배포된 전략 패키지 -->
-      <div class="p5 mx">
-        <Section dense id="pf-p5" title="배포된 전략 패키지" meta={packages ? { tone: 'muted', text: `배포 개정 ${packages.active_revision ?? '—'}` } : null}>
+    {#snippet pkgBody()}
           {#if packages}
             {#if packages.members.length === 0}
               <p class="blank">배포된 전략 패키지 없음{packages.blank_reason ? ` — ${packages.blank_reason}` : ''}</p>
@@ -397,9 +441,89 @@
           {:else}
             <p class="blank">전략 패키지 — 러너 시스템 주제를 받는 중</p>
           {/if}
+    {/snippet}
+
+    {#if phone.current}
+      <!-- 폰: 배분 · 위험 예산 / 포트 위험 / 전략 패키지 = 한 행씩(서버 값 하나를 큰 숫자로), 누르면 그 구획 전부가 시트에. -->
+      {@const rb = d.risk_budget}
+      {@const rs = riskData?.summary ?? null}
+      <div class="ph-blocks">
+        <PhoneRow
+          title="배분 · 위험 예산"
+          line={d.allocation ? `${d.allocation.sleeves_match_deployed ? '원가 기준' : '슬리브 원가 ≠ 투입 원가'} · 장부 ${decimalText(d.allocation.book_at_cost)}` : '배분 값 없음'}
+          value={rb?.used_bp != null ? `${(rb.used_bp / 100).toFixed(2)}%` : null}
+          note={rb?.used_bp != null ? '위험 예산 사용' : null}
+          label="배분 · 위험 예산 자세히"
+          onopen={() => openBlock('alloc')}
+        />
+        <PhoneRow
+          title="포트 위험"
+          line={riskData ? [rs?.portfolio_beta != null ? `포트 베타 ${rs.portfolio_beta.toFixed(2)}` : null, riskData.strength.benchmark_today_pct != null ? `기준 지수 ${pct(riskData.strength.benchmark_today_pct)}` : null, `섹터 ${riskData.sectors.length}`].filter(Boolean).join(' · ') : riskError ? '포트 위험을 읽지 못함' : '받는 중'}
+          value={rs?.day_gross != null ? riskMoney(rs.day_gross) : null}
+          valueTone={rs?.day_gross != null && rs.day_gross !== 0 ? (rs.day_gross > 0 ? 'up' : 'down') : null}
+          note={rs?.day_gross != null ? '오늘 손익' : null}
+          label="포트 위험 자세히"
+          onopen={() => openBlock('risk')}
+        />
+        <PhoneRow
+          title="배포된 전략 패키지"
+          line={packages ? `배포 개정 ${packages.active_revision ?? '—'}` : '러너 시스템 주제를 받는 중'}
+          value={packages ? `${packages.members.length}개` : null}
+          label="배포된 전략 패키지 자세히"
+          onopen={() => openBlock('pkg')}
+        />
+      </div>
+      <Sheet open={blockOpen && block !== null} onclose={() => (blockOpen = false)} label={block ? BLOCK_TITLE[block] : '구획'}>
+        {#snippet head()}<div class="sh-head"><span class="sh-t">{block ? BLOCK_TITLE[block] : ''}</span></div>{/snippet}
+        <div class="psheet">
+          {#if block === 'alloc'}
+            {@render allocBody(d)}
+          {:else if block === 'risk'}
+            <PortfolioRisk {market} d={riskData} error={riskError} onretry={loadRisk} short={selShort} />
+          {:else if block === 'pkg'}
+            {@render pkgBody()}
+          {/if}
+        </div>
+      </Sheet>
+      <Sheet open={holdOpen && holdSel !== null} onclose={() => (holdOpen = false)} label="{holdSel?.name ?? '보유'} 자세히">
+        {#snippet head()}
+          {#if holdSel}
+            {@const r = holdingRow(holdSel)}
+            <div class="sh-head">
+              <span class="sh-t">{holdSel.name}</span>
+              {#if holdSel.code}<span class="sh-a tnum">{holdSel.code}</span>{/if}
+              {#if r.value}<span class="sh-v tnum" class:up={r.valueTone === 'up'} class:down={r.valueTone === 'down'}>{r.value}</span>{/if}
+            </div>
+          {/if}
+        {/snippet}
+        {#if holdSel}
+          {@const l = holdSel}
+          <div class="psheet">
+            <FactList facts={holdingFacts(l)} label="{l.name} 보유" />
+            <button type="button" class="ps-btn" onclick={() => positionFromSheet(l)}>포지션 창 — 걸린 주문 · 분할매수 · 익절 · 손절 · 차트 →</button>
+          </div>
+        {/if}
+      </Sheet>
+    {:else}
+    <div class="grid">
+      <!-- P3 배분 · 위험 예산 -->
+      <div class="p3 mx">
+        <Section dense id="pf-p3" title="배분 · 위험 예산" meta={d.allocation ? { tone: d.allocation.sleeves_match_deployed ? 'muted' : 'warn', text: d.allocation.sleeves_match_deployed ? '원가 기준' : '슬리브 원가 ≠ 투입 원가' } : null}>
+          {@render allocBody(d)}
+        </Section>
+      </div>
+
+      <!-- 포트 위험(DESK-1018 C3) — 섹터 노출 · 베타 · 상관 · 오늘 손익, 서버 계산 그대로 -->
+      <div class="prisk mx"><PortfolioRisk {market} d={riskData} error={riskError} onretry={loadRisk} short={selShort} /></div>
+
+      <!-- P5 배포된 전략 패키지 -->
+      <div class="p5 mx">
+        <Section dense id="pf-p5" title="배포된 전략 패키지" meta={packages ? { tone: 'muted', text: `배포 개정 ${packages.active_revision ?? '—'}` } : null}>
+          {@render pkgBody()}
         </Section>
       </div>
     </div>
+    {/if}
 
     {#if env}<p class="foot">{kstStamp(env.generated_at, now.minute)} 갱신</p>{/if}
   {/if}
@@ -457,101 +581,87 @@
     overflow-wrap: anywhere;
   }
 
-  /* 폰 목록(토스식) — 데스크 폭에서는 표가 대신한다. */
-  .mlist {
-    display: none;
-  }
-
   .src-line {
     margin: 0 0 8px;
     font-size: var(--fs-12);
     color: var(--ink3);
   }
 
+  /* 폰(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다") — 보유 = 한 종목 한 행(PhoneRow), 아래 세 구획 · 계좌 판독 = 한 행씩,
+     나머지는 시트. 표 · 격자는 폰에서 그리지 않는다(마크업 분기 — 옛 폰 규칙 display:none 으로 숨기던 칸 · 구획은 시트로 옮겼다). */
   @media (max-width: 760px) {
-    .mx,
-    .hold-wrap {
-      display: none !important;
-    }
-
-    .mlist {
+    .mlist,
+    .ph-blocks {
       display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      min-width: 0;
       margin: 0;
       padding: 0;
       list-style: none;
     }
 
-    .mrow {
+    .sh-head {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
+      align-items: baseline;
+      gap: 8px;
       width: 100%;
-      min-height: 56px;
-      padding: 8px 0;
-      border: 0;
-      background: none;
-      color: inherit;
-      font: inherit;
-      text-align: left;
-      cursor: pointer;
-    }
-
-    .mrow:active {
-      background: var(--s2);
-    }
-
-    .ml,
-    .mr {
-      display: grid;
-      gap: 2px;
       min-width: 0;
     }
 
-    .mr {
-      flex: none;
-      justify-items: end;
-      text-align: right;
-    }
-
-    .mn {
+    .sh-t {
+      min-width: 0;
+      font-size: 19px;
+      font-weight: 600;
       overflow: hidden;
-      font-size: var(--fs-15);
-      color: var(--ink);
       text-overflow: ellipsis;
       white-space: nowrap;
     }
 
-    .ms {
-      font-size: var(--fs-12);
+    .sh-a {
+      flex: none;
+      font-size: 13px;
       color: var(--ink3);
     }
 
-    .mv {
-      font: 400 var(--fs-15) / 1.3 var(--f-mono);
-      color: var(--ink);
+    .sh-v {
+      margin-left: auto;
+      font-size: 19px;
+      font-weight: 600;
+      white-space: nowrap;
     }
 
-    .mv.dim {
-      font-size: var(--fs-13);
-      color: var(--ink3);
-    }
-
-    .mp {
-      font: 400 var(--fs-13) / 1.3 var(--f-mono);
-      color: var(--ink2);
-    }
-
-    .mp.dir-up {
+    .sh-v.up {
       color: var(--up);
     }
 
-    .mp.dir-down {
+    .sh-v.down {
       color: var(--down);
     }
 
-    .mrow.wait .mn {
-      color: var(--ink2);
+    .psheet {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 4px;
+      padding: 0 16px 20px;
+    }
+
+    /* 공용 FactList 의 이름 칸이 긴 사유 문장에 눌려 글자 하나씩 세로로 접히지 않게 — 이름 칸은 제 폭, 줄바꿈은 값 칸에서. */
+    .psheet :global(.fact > dt) {
+      flex: none;
+    }
+
+    .ps-btn {
+      display: flex;
+      align-items: center;
+      min-height: 48px;
+      padding: 0;
+      font-size: var(--fs-15);
+      color: var(--ink);
+      text-align: left;
+      background: none;
+      border: 0;
+      border-top: 1px solid var(--line);
+      cursor: pointer;
     }
   }
 

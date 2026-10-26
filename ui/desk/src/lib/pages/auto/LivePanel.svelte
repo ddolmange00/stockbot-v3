@@ -384,4 +384,12 @@
   .mono {
     font-family: var(--f-mono);
   }
+
+  /* 폰 — 글자 · 확인 문구 · 켜기 절차는 그대로, 계좌 줄 펼치기만 손가락 크기(44px)로 · 좁은 화면에서 13em 고정 폭을 푼다. */
+  @media (max-width: 760px) {
+    .name {
+      min-height: 44px;
+      min-width: 0;
+    }
+  }
 </style>

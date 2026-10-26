@@ -367,7 +367,8 @@ export type Domain =
   | 'bandWhy'
   | 'profileSource'
   | 'rebuySupport'
-  | 'barTf';
+  | 'barTf'
+  | 'entryStyle';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -3989,6 +3990,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     M15: '15분봉',
     H1: '1시간봉',
     D1: '일봉',
+  },
+  /** 토스 진입 검토의 진입 방식(`toss_account_ledger.classify_entry_style` — 근거 영수증 태그). */
+  entryStyle: {
+    PLANNED: '계획 진입',
+    IMPULSIVE: '계획 밖 진입',
+    UNKNOWN: '진입 근거 확인 안 됨',
   },
   storyCause: {
     NO_STATEMENT: '재무제표 없음',

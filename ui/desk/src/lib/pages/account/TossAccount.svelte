@@ -4,17 +4,26 @@
    * 받는 법: 페이지가 열려 있는 동안 `account` 주제를 요구하고, 스냅샷·주문 원장이 바뀌면 서버가 WS invalidate 를 보낸다(주기 조회 없음 —
    * 옛 5초 전체 폴링 폐지). 시장은 따로 본다(국장 = 원화 계좌 · 미장 = USD 계좌). 합산은 토스 원화 개요와 자본 스냅샷의 환산값뿐이고
    * "표시용"으로 적는다. 값·판정은 만들지 않는다: 손익·비중·실현은 서버(토스·FIFO 원장 규칙) 값, 화면은 자릿수·백분율 표기만.
+   * 폰(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 판독줄 = 계좌 NAV · 평가손익 · 오늘 손익 · 실현 손익 네 행(실현 기간
+   * 넷은 시트), 보유 · 체결 · 계획 준수 표 = 한 종목 한 행(PhoneRow — 보유: 이름 | 평가손익 · 수익률 / 체결: 이름 | 가격 · 수량, 시각 ·
+   * 매수·매도 / 계획: 이름 | 얼린 매수 점수, 처음 본 시각 · 진입 방식 — 계약에 '지킴 판정' 칸이 없어 준수 여부는 만들지 않는다), 누르면 그
+   * 줄의 칸 전부 시트. 가로 스크롤 표는 폰에서 그리지 않는다. 데스크 폭은 그대로.
    */
   import { NO_REASON, reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
-  import type { AccountData, Holding, PeriodKey } from '../../data/stage6';
-  import { say } from '../../glossary';
+  import type { AccountData, EntryReview, Fill, Holding, PeriodKey } from '../../data/stage6';
+  import { say, term } from '../../glossary';
   import { PERIODS } from '../../data/stage6';
   import { ago, kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import FactList, { type Fact } from '../../widgets/FactList.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
+  import { phone } from '../auto/phone.svelte';
+  import { fact } from '../auto/phoneFact';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
@@ -82,6 +91,92 @@
   function rateTip(h: Holding): string {
     return `평가손익률 원값 ${h.pnl_rate} · 비용 뒤 ${fracPct(h.pnl_rate_after_cost)} · 오늘 ${fracPct(h.daily_rate)}`;
   }
+
+  // ── 폰: 한 행 → 시트(보유 · 체결 · 계획 준수 한 줄, 실현 기간). 닫히는 동안 내용이 남게 고른 줄은 지우지 않는다. ──
+  /** 등락 색(서버 값의 부호만). */
+  const toneOf = (v: string | null | undefined): 'up' | 'down' | null => {
+    const d = decimalDirection(v ?? null);
+    return d === 'up' || d === 'down' ? d : null;
+  };
+  let rowSheet = $state<{ title: string; aside: string | null; value: string | null; tone: 'up' | 'down' | null; facts: Fact[]; symbol: { market: string; code: string } | null } | null>(null);
+  let rowOpen = $state(false);
+  function openRow(s: NonNullable<typeof rowSheet>) {
+    rowSheet = s;
+    rowOpen = true;
+  }
+  let realizedOpen = $state(false);
+
+  function holdingSheet(h: Holding, v: AccountView): NonNullable<typeof rowSheet> {
+    return {
+      title: h.name,
+      aside: h.symbol,
+      value: signedAmount(h.pnl, h.currency),
+      tone: toneOf(h.pnl),
+      symbol: { market: h.market, code: h.symbol },
+      facts: [
+        ...(v === 'ALL' ? [fact('시장 · 통화', `${h.market} · ${h.currency}`)] : []),
+        fact('수량', `${plainText(h.quantity)}주`),
+        fact('평단', plainText(h.avg_price)),
+        fact('현재가', plainText(h.last_price), null, '토스 관측 시각 값'),
+        fact('평가금액', amountText(h.market_value, h.currency)),
+        fact('평가손익', signedAmount(h.pnl, h.currency), null, rateTip(h), toneOf(h.pnl)),
+        fact('수익률', fracPct(h.pnl_rate), null, rateTip(h), toneOf(h.pnl)),
+        fact('오늘', `${signedAmount(h.daily_pnl, h.currency)} · ${fracPct(h.daily_rate)}`, null, null, toneOf(h.daily_pnl)),
+        fact('비중', h.weight !== null ? fracPct(h.weight).replace(/^\+/, '') : null, h.weight_blank_reason, '그 시장 계좌 NAV(그 통화 예수금 + 보유 평가) 대비'),
+      ],
+    };
+  }
+
+  /** 체결 한 행의 화면 말 — 매수 · 매도와 주문 상태(용어집). */
+  const sideWord = (f: Fill) => [f.side ? say('side', f.side, f.side) : null, f.status ? say('tossOrder', f.status, f.status) : null].filter(Boolean).join(' · ') || '구분 없음';
+  /** 진입 방식 한 줄 글자 — 용어집에 있는 값만(모르는 값은 행에서 빼고 시트에 '설명이 아직 없는 값' + 원값 툴팁). */
+  const styleWord = (code: string | null) => {
+    const t = term('entryStyle', code);
+    return t?.known ? t.text : null;
+  };
+  /** 체결 금액 — 서버 금액 칸, 없으면 가격(곱하지 않는다). */
+  const fillValue = (f: Fill) => (f.amount !== null ? amountText(f.amount, f.currency) : plainText(f.price));
+
+  function fillSheet(f: Fill): NonNullable<typeof rowSheet> {
+    return {
+      title: f.name ?? f.symbol,
+      aside: f.symbol,
+      value: fillValue(f),
+      tone: null,
+      symbol: f.market ? { market: f.market, code: f.symbol } : null,
+      facts: [
+        fact('시각', f.filled_at ? kstStamp(f.filled_at, now.minute) : null, '체결 시각 없음'),
+        ...(f.local_date ? [fact('현지 날짜', f.local_date)] : []),
+        fact('구분', sideWord(f)),
+        fact('수량', `${plainText(f.quantity)}주`),
+        fact('가격', plainText(f.price)),
+        ...(f.amount !== null ? [fact('금액', amountText(f.amount, f.currency))] : []),
+        fact('수수료 · 세금', `${amountText(f.commission, f.currency)} · ${amountText(f.tax, f.currency)}`),
+        // 실현 상태가 '실현'이면 금액만(같은 말 두 번 없이), 일부만 매칭 · 맞는 매수 없음 등은 금액 뒤에 붙인다.
+        fact('실현', f.realized_pnl !== null ? `${signedAmount(f.realized_pnl, f.currency)}${f.realized_status && f.realized_status !== 'REALIZED' ? ` · ${say('realized', f.realized_status)}` : ''}` : say('realized', f.realized_status, f.realized_status), null, f.realized_pnl ? `원값 ${f.realized_pnl}` : null, toneOf(f.realized_pnl)),
+        ...(!f.market ? [fact('시장', null, f.name_blank_reason ?? `시장 값 없음 — ${NO_REASON}`)] : []),
+      ],
+    };
+  }
+
+  function planSheet(r: EntryReview): NonNullable<typeof rowSheet> {
+    return {
+      title: r.name ?? r.symbol ?? '—',
+      aside: r.symbol,
+      value: r.buy_score !== null ? String(r.buy_score) : null,
+      tone: null,
+      symbol: r.symbol && (r.market === 'KR' || r.market === 'US') ? { market: r.market, code: r.symbol } : null,
+      facts: [
+        fact('처음 본 시각', r.first_seen_at ? kstStamp(r.first_seen_at, now.minute) : null, '기록 없음'),
+        fact('진입 수량', plainText(r.entry_qty)),
+        fact('평단', plainText(r.entry_avg)),
+        fact('추가 매수', r.scale_in_count !== null && r.scale_in_count !== undefined ? `${r.scale_in_count}회` : null, '기록 없음'),
+        fact('진입 방식', r.entry_style ? say('entryStyle', r.entry_style) : null, '기록 없음', r.entry_style),
+        fact('얼린 매수 점수', r.buy_score !== null ? `${r.buy_score}${r.buy_score_grade ? ` · ${r.buy_score_grade}` : ''}` : null, '기록 없음', [r.buy_score_status, r.buy_score_frozen_at ? kstStamp(r.buy_score_frozen_at, now.minute) : null].filter(Boolean).join(' · ') || null),
+        fact('종목 점수', r.stock_score !== null ? `${r.stock_score}${r.stock_score_grade ? ` · ${r.stock_score_grade}` : ''}` : null, '기록 없음'),
+      ],
+    };
+  }
 </script>
 
 <TopicBody state={topic} topic="account">
@@ -127,6 +222,43 @@
         {:else}
           {@const m = d.markets[view]}
           {@const t = m.totals}
+          {#if phone.current}
+            {@const today = m.realized.periods?.today ?? null}
+            <!-- 폰: 판독줄 = 네 행(계좌 NAV · 평가손익 · 오늘 손익 · 실현 손익), 실현 기간 넷은 시트. -->
+            <div class="ph-rows">
+              <PhoneRow title="{VIEW_WORD[view]} 계좌 NAV" line="예수금 {amountText(m.cash.amount, m.currency, m.cash.blank_reason ? '—' : NO_REASON)}" value={t ? amountText(t.nav, m.currency, t.nav_blank_reason ? '—' : NO_REASON) : '—'} />
+              <PhoneRow title="평가손익" line="보유 평가 {t ? amountText(t.market_value, m.currency) : '—'}" value={t ? signedAmount(t.pnl, m.currency) : '—'} valueTone={toneOf(t?.pnl)} note={t ? fracPct(t.pnl_rate) : null} />
+              <PhoneRow title="오늘 손익" value={t ? signedAmount(t.daily_pnl, m.currency) : '—'} valueTone={toneOf(t?.daily_pnl)} />
+              <PhoneRow
+                title="실현 손익"
+                line={PERIODS.filter((p) => p !== 'today').map((p) => { const w = m.realized.periods?.[p] ?? null; return `${PERIOD_WORD[p]} ${w ? signedAmount(w.amount, m.currency, '—') : '—'}`; }).join(' · ')}
+                value={today ? signedAmount(today.amount, m.currency, '—') : '—'}
+                valueTone={toneOf(today?.amount)}
+                note="{PERIOD_WORD.today} 실현"
+                label="실현 손익 기간별 자세히"
+                onopen={() => (realizedOpen = true)}
+              />
+            </div>
+            <Sheet open={realizedOpen} onclose={() => (realizedOpen = false)} label="실현 손익">
+              {#snippet head()}<div class="sh-head"><span class="sh-t">실현 손익</span><span class="sh-a">{VIEW_WORD[view]}</span></div>{/snippet}
+              <div class="psheet">
+                <FactList
+                  label="기간별 실현 손익"
+                  facts={PERIODS.map((p) => {
+                    const w = m.realized.periods?.[p] ?? null;
+                    return fact(
+                      `${PERIOD_WORD[p]} 실현`,
+                      w && w.amount !== null ? signedAmount(w.amount, m.currency) : null,
+                      w ? reasonText(w.blank_reason) : '기간 값 없음',
+                      w ? `${w.start} ~ ${w.through} · 체결 ${w.fill_count} · 실현 ${w.realized_count}${w.unmatched_sells ? ` · 맞는 매수 없는 매도 ${w.unmatched_sells}` : ''}` : null,
+                      toneOf(w?.amount),
+                    );
+                  })}
+                />
+                <p class="ps-note">토스 주문 원장 선입선출(수수료·세금 뺀 값) · 기간은 {view === 'KR' ? '한국' : '뉴욕'} 날짜 기준{m.realized.today ? ` · 오늘 ${m.realized.today}` : ''}{m.realized.unstamped ? ` · 시각 없는 체결 ${m.realized.unstamped}건 제외` : ''}</p>
+              </div>
+            </Sheet>
+          {:else}
           <dl class="readout">
             <div><dt>{VIEW_WORD[view]} 계좌 NAV</dt><dd class="tnum">{t ? amountText(t.nav, m.currency, t.nav_blank_reason ? '—' : NO_REASON) : '—'}</dd></div>
             <div><dt>예수금</dt><dd class="tnum">{amountText(m.cash.amount, m.currency, m.cash.blank_reason ? '—' : NO_REASON)}</dd></div>
@@ -134,6 +266,7 @@
             <div><dt>평가손익</dt><dd class="tnum dir-{decimalDirection(t?.pnl ?? null)}">{t ? `${signedAmount(t.pnl, m.currency)} · ${fracPct(t.pnl_rate)}` : '—'}</dd></div>
             <div><dt>오늘 손익</dt><dd class="tnum dir-{decimalDirection(t?.daily_pnl ?? null)}">{t ? signedAmount(t.daily_pnl, m.currency) : '—'}</dd></div>
           </dl>
+          {/if}
           {#if m.cash.blank_reason || t?.nav_blank_reason || t?.excluded_reason || m.totals_blank_reason}
             <p class="marks">
               {#if m.cash.blank_reason}<Mark text="예수금" label="예수금" reason={m.cash.blank_reason} />{/if}
@@ -142,6 +275,9 @@
               {#if m.totals_blank_reason}<Mark text="합계" label="합계" reason={m.totals_blank_reason} />{/if}
             </p>
           {/if}
+          {#if phone.current}
+            {#if m.realized.blank_reason}<p class="marks"><Mark text="실현" label="실현 손익" reason={m.realized.blank_reason} /></p>{/if}
+          {:else}
           <dl class="readout realized">
             {#each PERIODS as p (p)}
               {@const w = m.realized.periods?.[p] ?? null}
@@ -157,6 +293,7 @@
             <Mark tone="muted" text="실현 기준" label="실현 손익" reason={`토스 주문 원장 선입선출(수수료·세금 뺀 값) · 기간은 ${view === 'KR' ? '한국' : '뉴욕'} 날짜 기준${m.realized.today ? ` · 오늘 ${m.realized.today}` : ''}${m.realized.unstamped ? ` · 시각 없는 체결 ${m.realized.unstamped}건 제외` : ''}`} />
             {#if m.realized.blank_reason}<Mark text="실현" label="실현 손익" reason={m.realized.blank_reason} />{/if}
           </p>
+          {/if}
         {/if}
       </AcctSection>
 
@@ -172,6 +309,25 @@
             <p class="blank" use:tip={view === 'ALL' ? d.markets.KR.holdings_blank_reason : d.markets[view].holdings_blank_reason}>보유를 읽지 못함</p>
           {:else if rows.length === 0}
             <p class="blank" use:tip={view === 'ALL' ? null : d.markets[view].holdings_blank_reason}>보유 없음</p>
+          {:else if phone.current}
+            <!-- 폰: 한 종목 한 행 — 이름 | 평가손익 · 수익률, 회색 줄 = 수량 · 평가금액. 누르면 그 줄의 칸 전부(현재가 · 평단 · 오늘 · 비중). -->
+            <ul class="plist" aria-label="보유">
+              {#each rows as h (h.position_id)}
+                <li>
+                  <PhoneRow
+                    title={h.name}
+                    aside={view === 'ALL' ? VIEW_WORD[h.market as AccountView] ?? h.market : null}
+                    line="{plainText(h.quantity)}주 · 평가 {amountText(h.market_value, h.currency)}"
+                    value={signedAmount(h.pnl, h.currency)}
+                    valueTone={toneOf(h.pnl)}
+                    note={fracPct(h.pnl_rate)}
+                    label="{h.name} 보유 자세히"
+                    onopen={() => openRow(holdingSheet(h, view))}
+                  />
+                </li>
+              {/each}
+            </ul>
+            <p class="dim">비중 = 그 시장 계좌 NAV(그 통화 예수금 + 보유 평가) 대비</p>
           {:else}
             <div class="tbl-wrap">
               <table class="tbl">
@@ -218,6 +374,23 @@
             <p class="blank" use:tip={d.fills_blank_reason}>체결 기록을 읽지 못함</p>
           {:else if rows.length === 0}
             <p class="blank">{PERIOD_WORD[period]} 체결 없음</p>
+          {:else if phone.current}
+            <!-- 폰: 체결 한 건 한 행 — 이름 | 금액(서버 금액 칸, 없으면 가격) · 수량, 회색 줄 = 시각 · 매수/매도. 누르면 수수료 · 실현 등 전부. -->
+            <ul class="plist" aria-label="체결">
+              {#each rows as f (f.order_id)}
+                <li>
+                  <PhoneRow
+                    title={f.name ?? f.symbol}
+                    line="{f.filled_at ? kstStamp(f.filled_at, now.minute) : '시각 없음'} · {sideWord(f)}"
+                    value={fillValue(f)}
+                    note="{plainText(f.quantity)}주"
+                    label="{f.name ?? f.symbol} 체결 자세히"
+                    onopen={() => openRow(fillSheet(f))}
+                  />
+                </li>
+              {/each}
+            </ul>
+            {#if d.fills_truncated}<p class="dim">최근 {d.fills.length}건만 — 원장 전체 {d.fills_total_count}건</p>{/if}
           {:else}
             <div class="tbl-wrap">
               <table class="tbl">
@@ -253,7 +426,23 @@
         <AcctSection id="acct-plan" title="계획 준수 — 진입 때 얼린 검토" meta={{ tone: 'muted', text: `${reviews.length}건` }}>
           {#if d.plan.blank_reason}<p class="blank" use:tip={d.plan.blank_reason}>진입 검토 기록을 읽지 못함</p>{/if}
           {#if reviews.length === 0 && !d.plan.blank_reason}<p class="blank">진입 검토 기록 없음</p>{/if}
-          {#if reviews.length}
+          {#if reviews.length && phone.current}
+            <!-- 폰: 진입 검토 한 건 한 행 — 이름 | 얼린 매수 점수(등급), 회색 줄 = 처음 본 시각 · 진입 방식. 지킴 판정 칸은 계약에 없다(만들지 않음). -->
+            <ul class="plist" aria-label="진입 검토">
+              {#each reviews as r, i (r.position_id ?? i)}
+                <li>
+                  <PhoneRow
+                    title={r.name ?? r.symbol ?? '—'}
+                    line={[r.first_seen_at ? kstStamp(r.first_seen_at, now.minute) : null, styleWord(r.entry_style)].filter(Boolean).join(' · ') || '처음 본 시각 · 진입 방식 기록 없음'}
+                    value={r.buy_score !== null ? String(r.buy_score) : '—'}
+                    note={r.buy_score_grade ? `얼린 매수 점수 · ${r.buy_score_grade}` : '얼린 매수 점수'}
+                    label="{r.name ?? r.symbol ?? '진입 검토'} 자세히"
+                    onopen={() => openRow(planSheet(r))}
+                  />
+                </li>
+              {/each}
+            </ul>
+          {:else if reviews.length}
             <div class="tbl-wrap">
               <table class="tbl">
                 <thead>
@@ -278,6 +467,31 @@
           {/if}
           <!-- TERDIEN 시안 계획 준수 표(셋업 · E 계획 대 실제 · 손절 계획 대 실제 · 청산 · 결과 · 지킴 판정 · 사유)는 계약에 없다. -->
         </AcctSection>
+      {/if}
+
+      {#if phone.current}
+        <!-- 폰 한 줄 시트(보유 · 체결 · 계획 준수) — 그 줄의 칸 전부 + 종목 보기. -->
+        <Sheet open={rowOpen && rowSheet !== null} onclose={() => (rowOpen = false)} label="{rowSheet?.title ?? ''} 자세히">
+          {#snippet head()}
+            {#if rowSheet}
+              <div class="sh-head">
+                <span class="sh-t">{rowSheet.title}</span>
+                {#if rowSheet.aside}<span class="sh-a tnum">{rowSheet.aside}</span>{/if}
+                {#if rowSheet.value}<span class="sh-v tnum" class:up={rowSheet.tone === 'up'} class:down={rowSheet.tone === 'down'}>{rowSheet.value}</span>{/if}
+              </div>
+            {/if}
+          {/snippet}
+          {#if rowSheet}
+            {@const s = rowSheet}
+            <div class="psheet">
+              <FactList facts={s.facts} label="{s.title} 자세히" />
+              {#if s.symbol}
+                {@const sym = s.symbol}
+                <button type="button" class="ps-btn" onclick={(e) => { rowOpen = false; openSymbol(e, sym.market, sym.code); }}>종목 보기 →</button>
+              {/if}
+            </div>
+          {/if}
+        </Sheet>
       {/if}
 
     </div>
@@ -509,9 +723,113 @@
     color: var(--ink3);
   }
 
+  /* 폰(정민님 10-26 폰 문법) — 판독 · 보유 · 체결 · 계획 = 한 항목 한 행(PhoneRow) + 시트. 합산 판독줄(칸 다섯 · 표식)은 이름 왼쪽 ·
+     값 오른쪽 한 줄씩(값이 두 줄로 접히지 않게). */
   @media (max-width: 760px) {
     .readout {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0;
+      padding: 0;
+    }
+
+    .readout div {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      min-height: 48px;
+      padding: 10px 0;
+      border-top: 1px solid var(--line);
+    }
+
+    .readout div:first-child {
+      border-top: 0;
+    }
+
+    .readout dd {
+      font-size: 16px;
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .ph-rows,
+    .plist {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      min-width: 0;
+      margin: 8px 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .sh-head {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      width: 100%;
+      min-width: 0;
+    }
+
+    .sh-t {
+      min-width: 0;
+      font-size: 19px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sh-a {
+      flex: none;
+      font-size: 13px;
+      color: var(--ink3);
+    }
+
+    .sh-v {
+      margin-left: auto;
+      font-size: 19px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .sh-v.up {
+      color: var(--up);
+    }
+
+    .sh-v.down {
+      color: var(--down);
+    }
+
+    .psheet {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 4px;
+      padding: 0 16px 20px;
+    }
+
+    /* 공용 FactList 의 이름 칸이 긴 사유 문장에 눌려 글자 하나씩 세로로 접히지 않게 — 이름 칸은 제 폭, 줄바꿈은 값 칸에서. */
+    .psheet :global(.fact > dt) {
+      flex: none;
+    }
+
+    .ps-note {
+      margin: 8px 0 0;
+      font-size: 13px;
+      color: var(--ink3);
+    }
+
+    .ps-btn {
+      display: flex;
+      align-items: center;
+      min-height: 48px;
+      padding: 0;
+      font-size: var(--fs-15);
+      color: var(--ink);
+      text-align: left;
+      background: none;
+      border: 0;
+      border-top: 1px solid var(--line);
+      cursor: pointer;
     }
   }
 </style>

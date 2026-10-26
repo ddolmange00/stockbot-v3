@@ -8,7 +8,7 @@ import { parseRuntimeDetail, type HoldingRow, type RuntimePortfolioData } from '
 import type { PortfolioRiskData } from '../../data/portfolioRisk';
 import type { BoardLot, ScenarioBoardData } from '../../data/scenarioBoard';
 import type { LotValuation } from '../../data/valuation';
-import { agoText, holdingLines, holdingsHead } from './holdings';
+import { agoText, holdingFacts, holdingLines, holdingRow, holdingsHead } from './holdings';
 
 const NOW = Date.parse('2026-10-16T05:12:30.000Z');
 
@@ -226,5 +226,30 @@ describe('보유 · 주문 한 표', () => {
     expect(s.brokerWhy).toBe('execd 가 종목별 잔고 행을 보내지 않음');
     expect(w.broker).toBeNull();
     expect(w.evalAmt.text).toBe('');
+  });
+});
+
+describe('폰 — 보유 한 행 + 시트(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다")', () => {
+  it('보유 행 = 이름 | 평가손익(등락 색) · 수익률, 회색 줄 = 수량 · 평단 / 체결 전 = 상태 · 지정가 | 진입까지', () => {
+    const [s, , w] = holdingLines([SAMSUNG, HYNIX, WAITING], risk(), null, NO_WHY, NOW);
+    expect(holdingRow(s)).toEqual({ title: '삼성전자', line: `${s.qty.text}주 · 평단 ${s.price.text}`, value: s.pnl.text, valueTone: 'up', note: s.pnlPct.text });
+    const wr = holdingRow(w);
+    expect(wr.line.startsWith(w.status.text)).toBe(true);
+    expect(wr.valueTone).toBeNull();
+  });
+
+  it('시트 = 데스크 표 칸 전부(폰 표에서 숨기던 상태 · 현재가 · 오늘 · 지수 대비 · 섹터 대비 · 베타 · 손절 · 다음 주문 · 비중 포함), 값 없는 칸은 사유가 있을 때만', () => {
+    const [s, , w] = holdingLines([SAMSUNG, HYNIX, WAITING], risk(), null, NO_WHY, NOW);
+    const labels = holdingFacts(s).map((f) => f.label);
+    for (const [label, cell] of [['상태', s.status], ['현재가', s.mark], ['오늘', s.today], ['지수 대비', s.vsIndex], ['섹터 대비', s.vsSector], ['베타', s.beta], ['손절', s.stop], ['비중', s.weight]] as const) {
+      if (cell.text || cell.tip) expect(labels).toContain(label);
+    }
+    expect(labels).toEqual(expect.arrayContaining(['평가손익', '수익률', '평단 · 손익 출처']));
+    expect(holdingFacts(s).find((f) => f.label === '평가손익')).toMatchObject({ value: s.pnl.text, tone: 'up' });
+    // 체결 전 로트 — 손익 줄 없이 진입 지정가 · 진입까지
+    const wl = holdingFacts(w).map((f) => f.label);
+    expect(wl).toContain('진입 지정가');
+    expect(wl).not.toContain('평가손익');
+    expect(holdingFacts(s).every((f) => f.value !== null || (f.why ?? '') !== '')).toBe(true);
   });
 });

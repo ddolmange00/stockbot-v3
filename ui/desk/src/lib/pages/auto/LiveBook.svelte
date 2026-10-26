@@ -434,4 +434,13 @@
   .tnum {
     font-variant-numeric: tabular-nums;
   }
+
+  /* 폰 — 글자 · 확인 문구는 그대로, 장부 펼치기만 손가락 크기(44px)로. */
+  @media (max-width: 760px) {
+    .toggle {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+    }
+  }
 </style>

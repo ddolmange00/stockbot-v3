@@ -13,8 +13,13 @@
   import type { Curve, CurveStats } from '../../data/stage6';
   import { say } from '../../glossary';
   import { tradeDay } from '../../format';
+  import Sheet from '../../shell/Sheet.svelte';
+  import FactList from '../../widgets/FactList.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
   import Term from '../../widgets/Term.svelte';
+  import { phone } from '../auto/phone.svelte';
+  import { fact } from '../auto/phoneFact';
   import {
     CAPITAL_V1,
     VIEW_WORD,
@@ -37,6 +42,8 @@
   let { curve, view, gapReason }: { curve: Curve; view: AccountView; gapReason: string | null } = $props();
 
   const basisWord = (code: string) => say('curveBasis', code, code);
+  /** 폰 요약 시트. */
+  let statsOpen = $state(false);
 
   /** 보기에 맞는 곡선 — 시장 = 그 시장 통화, 합산 = 원화 환산. 옛 서버(시장별 없음)면 null. */
   const picked = $derived.by((): { days: CurveDay[]; stats: CurveStats | null; currency: string; blank: string | null } | null => {
@@ -87,7 +94,35 @@
   {@const v1 = view === 'ALL' ? capitalV1Summary(p.days) : null}
   {@const v1Days = new Set(p.days.filter((d) => isCapitalV1(d.schema)).map((d) => d.date))}
   <div class="curve">
-    {#if s}
+    {#if s && phone.current}
+      {@const dir = decimalDirection(s.change)}
+      <!-- 폰(정민님 10-26 폰 문법): 요약 다섯 칸 = 한 행(기간 변화 | 현재 값), 누르면 시작 · 현재 · 최고 · 최저 · 기간 변화 시트. -->
+      <PhoneRow
+        title="기간 변화"
+        line="현재 {amountText(s.last.value, p.currency)} · {tradeDay(s.last.date)}"
+        value={signedAmount(s.change, p.currency)}
+        valueTone={dir === 'up' || dir === 'down' ? dir : null}
+        note={s.change_pct !== null ? fracPct(s.change_pct) : null}
+        label="성장 곡선 요약 자세히"
+        onopen={() => (statsOpen = true)}
+      />
+      <Sheet open={statsOpen} onclose={() => (statsOpen = false)} label="성장 곡선 요약">
+        {#snippet head()}<div class="sh-head"><span class="sh-t">성장 곡선 요약</span><span class="sh-a">{VIEW_WORD[view]}</span></div>{/snippet}
+        <div class="psheet">
+          <FactList
+            label="성장 곡선 요약"
+            facts={[
+              fact(`시작 ${tradeDay(s.start.date)}`, amountText(s.start.value, p.currency), null, v1Days.has(s.start.date) ? V1_REASON : null),
+              fact(`현재 ${tradeDay(s.last.date)}`, amountText(s.last.value, p.currency), null, v1Days.has(s.last.date) ? V1_REASON : null),
+              fact(`최고 ${tradeDay(s.high.date)}`, amountText(s.high.value, p.currency), null, v1Days.has(s.high.date) ? V1_REASON : null),
+              fact(`최저 ${tradeDay(s.low.date)}`, amountText(s.low.value, p.currency), null, v1Days.has(s.low.date) ? V1_REASON : null),
+              fact('기간 변화', `${signedAmount(s.change, p.currency)}${s.change_pct !== null ? ` · ${fracPct(s.change_pct)}` : ''}`, null, s.change_pct_blank_reason, dir === 'up' || dir === 'down' ? dir : null),
+            ]}
+          />
+          <p class="ps-note">입금·출금·환전을 빼지 않은 변화 — 수익률이 아님{v1Days.has(s.start.date) !== v1Days.has(s.last.date) ? ' · 시작과 현재의 판본이 달라 미장 보유분 차이가 섞임' : ''}</p>
+        </div>
+      </Sheet>
+    {:else if s}
       <dl class="stats">
         <div><dt>시작 <span class="d">{tradeDay(s.start.date)}</span>{#if v1Days.has(s.start.date)} <Mark tone="muted" label="시작 값 · {say('capitalSchema', CAPITAL_V1)}" reason={V1_REASON} />{/if}</dt><dd class="tnum">{amountText(s.start.value, p.currency)}</dd></div>
         <div><dt>현재 <span class="d">{tradeDay(s.last.date)}</span>{#if v1Days.has(s.last.date)} <Mark tone="muted" label="현재 값 · {say('capitalSchema', CAPITAL_V1)}" reason={V1_REASON} />{/if}</dt><dd class="tnum strong">{amountText(s.last.value, p.currency)}</dd></div>
@@ -202,5 +237,47 @@
   .none {
     font-size: var(--fs-13);
     color: var(--ink3);
+  }
+
+  /* 폰 — 요약 시트(PhoneRow 한 행 → 시트), 보조 글자 13px 하한. */
+  @media (max-width: 760px) {
+    .foot {
+      font-size: var(--fs-13);
+    }
+
+    .sh-head {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      width: 100%;
+    }
+
+    .sh-t {
+      font-size: 19px;
+      font-weight: 600;
+    }
+
+    .sh-a {
+      font-size: 13px;
+      color: var(--ink3);
+    }
+
+    .psheet {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 4px;
+      padding: 0 16px 20px;
+    }
+
+    /* 공용 FactList 의 이름 칸이 긴 사유 문장에 눌려 글자 하나씩 세로로 접히지 않게 — 이름 칸은 제 폭, 줄바꿈은 값 칸에서. */
+    .psheet :global(.fact > dt) {
+      flex: none;
+    }
+
+    .ps-note {
+      margin: 8px 0 0;
+      font-size: 13px;
+      color: var(--ink3);
+    }
   }
 </style>
