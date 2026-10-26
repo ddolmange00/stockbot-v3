@@ -242,5 +242,10 @@
       padding: 13px 0 13px 12px;
       margin: -13px 0;
     }
+
+    /* 요약 마지막 행(PhoneRow · TextRow)의 밑줄은 [전체 보기] 윗줄과 겹쳐 두 줄로 보인다 — 하나만. */
+    .zb :global(.row:last-child) {
+      border-bottom: 0;
+    }
   }
 </style>
