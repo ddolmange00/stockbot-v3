@@ -3,240 +3,680 @@
     "markets": {
       "KR": {
         "discover": {
-          "chart_batch": {
-            "instruments": 0,
-            "judged_on": "2026-09-23",
-            "reason": "배포 설정 거부 — missing field `boot` at line 41 column 1",
-            "refreshing": false,
-            "status": "REFUSED"
-          },
-          "core_screen": null,
-          "core_screen_blank_reason": {
-            "code": "UNJUDGEABLE",
-            "input": "core 스크린",
-            "quality": "스크린 없음",
-            "text": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음"
-          },
           "counts": {
-            "decided_none": 0,
             "grades": {
-              "A": 0,
+              "A": 1,
               "B": 0,
-              "C": 0
+              "C": 0,
+              "S": 6
             },
-            "groups": {
-              "CATALYST": 1,
-              "FACTOR_TOP": 0,
-              "HIDDEN_GEM": 1,
-              "QUALITY": 1
+            "listed": 6,
+            "names": 8,
+            "scored": 7,
+            "status": {
+              "CANDIDATE": 0,
+              "HELD": 0,
+              "SETUP_BELOW": 0,
+              "WAITING": 6
             },
-            "listed": 1,
-            "rows": 1
+            "tags": {
+              "CHEAP": 5,
+              "NEAR_HIGH": 0,
+              "PULLBACK": 5
+            }
           },
-          "factor_top": 50,
-          "hidden_gem": {
-            "as_of_date": "2026-09-22",
-            "decision_date": "2026-09-23",
-            "id": "KR/2026-09-22/1790074800000000000/fc3850e999c04ed5",
-            "instruments": 1,
-            "produced_at": "2026-09-22T11:00:00.000000Z"
-          },
-          "refused_files": [],
+          "days_basis": "CALENDAR_DAYS",
+          "file": "data/lake/features/features/market=KR/scope=INSTRUMENT/set=scrin_honey/period=2026-09",
+          "gaps": [
+            {
+              "field": "days",
+              "reason": "거래일 달력이 없어 편입 날수를 달력일로 셈(첫날 · 판정일 포함) — 배포 설정 거부 — missing field `boot` at line 41 column 1"
+            },
+            {
+              "field": "sector",
+              "reason": "업종 원천(core 스크린) 없음 — 장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음"
+            }
+          ],
+          "produced_at": "2026-09-22T13:31:00.000000Z",
           "rows": [
             {
-              "catalyst_kinds": [
-                "BUYBACK",
-                "FLOW_STREAK"
-              ],
+              "card_grade": null,
+              "card_grade_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
               "code": "005930",
-              "conditions": {
-                "catalyst": {
-                  "parts": [
-                    {
-                      "as_of": "2026-09-25",
-                      "id": "catalyst.buyback",
-                      "inputs": [
-                        "buybacks"
-                      ],
-                      "part": "자사주 직접취득",
-                      "source": "자기주식 취득 결정 공시",
-                      "value": "2026-08-20 공시 · 목적 '주가안정 및 주주가치 제고' · 취득 기간 ~2026-11-20 진행 중",
-                      "verdict": "MET"
-                    },
-                    {
-                      "as_of": "2026-09-25",
-                      "id": "catalyst.flow_streak",
-                      "inputs": [
-                        "flows"
-                      ],
-                      "part": "외국인/기관 순매수 연속 ≥ 5일",
-                      "source": "투자자별 순매수(수량·금액) · 20거래일 평균 거래대금",
-                      "value": "순매수 금액 ≥ 20거래일 평균 거래대금 1%인 날만 — 외국인 최장 2거래일 · 기관 최장 42거래일",
-                      "verdict": "MET"
-                    }
-                  ],
-                  "verdict": "MET"
+              "coverage": 0.666667,
+              "days": 6,
+              "ext200_pct": 6.0,
+              "grade": "S",
+              "instrument_id": "KR-000000000",
+              "items": [
+                {
+                  "cause": null,
+                  "cause_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값이 있어 원인 없음"
+                  },
+                  "f": 1.0,
+                  "id": "earn_growth"
                 },
-                "chart": {
-                  "parts": [
-                    {
-                      "id": "chart",
-                      "inputs": [
-                        "bars.d1"
-                      ],
-                      "part": "차트",
-                      "source": "완료 일봉",
-                      "value": "차트 일괄 판정 불가 — 배포 설정 거부 — missing field `boot` at line 41 column 1",
-                      "verdict": "UNKNOWN"
-                    }
-                  ],
-                  "verdict": "UNKNOWN"
+                {
+                  "cause": null,
+                  "cause_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값이 있어 원인 없음"
+                  },
+                  "f": 1.0,
+                  "id": "quality"
                 },
-                "neglect": {
-                  "parts": [
-                    {
-                      "as_of": "2026-09-25",
-                      "id": "neglect.reports",
-                      "inputs": [
-                        "coverage"
-                      ],
-                      "part": "최근 6개월 리포트 0건",
-                      "source": "증권사 투자의견 원장",
-                      "value": "2026-03-23 이후 리포트 1건",
-                      "verdict": "NOT_MET"
-                    }
-                  ],
-                  "verdict": "NOT_MET"
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "catalyst_filing"
                 },
-                "quality": {
-                  "parts": [
-                    {
-                      "as_of": "2026-06-30",
-                      "id": "quality.operating_income",
-                      "inputs": [
-                        "financials"
-                      ],
-                      "part": "영업이익(최근 4분기) > 0",
-                      "source": "정기보고서 재무제표(최근 4분기 · 기말) · 2026-06-30 기말 · 제출 2026-08-14 · dart_openapi:fnlttSinglAcntAll:CFS",
-                      "value": "영업이익 1200",
-                      "verdict": "MET"
-                    },
-                    {
-                      "as_of": "2026-06-30",
-                      "id": "quality.operating_cash_flow",
-                      "inputs": [
-                        "financials"
-                      ],
-                      "part": "영업현금흐름(최근 4분기) > 0",
-                      "source": "정기보고서 재무제표(최근 4분기 · 기말) · 2026-06-30 기말 · 제출 2026-08-14 · dart_openapi:fnlttSinglAcntAll:CFS",
-                      "value": "영업현금흐름 1050",
-                      "verdict": "MET"
-                    },
-                    {
-                      "as_of": "2026-06-30",
-                      "id": "quality.leverage",
-                      "inputs": [
-                        "financials"
-                      ],
-                      "part": "순차입금/자본 < 1",
-                      "source": "정기보고서 재무제표(최근 4분기 · 기말) · 2026-06-30 기말 · 제출 2026-08-14 · dart_openapi:fnlttSinglAcntAll:CFS",
-                      "value": "순차입금 200(차입금·사채 1000 + 리스부채 200 − 현금 1000 − 단기금융상품 0) · 자본총계 5400",
-                      "verdict": "MET"
-                    },
-                    {
-                      "as_of": "2026-06-30",
-                      "id": "quality.growth",
-                      "inputs": [
-                        "financials"
-                      ],
-                      "part": "분기 EPS 전년비 ≥ +25% 또는 ROE ≥ 17%",
-                      "source": "정기보고서 재무제표(최근 4분기 · 기말) · 2026-06-30 기말 · 제출 2026-08-14 · dart_openapi:fnlttSinglAcntAll:CFS",
-                      "value": "EPS 1250 vs 전년 1000 · ROE 18.5%(지배주주 순이익 900 / 평균 지배주주지분 4850)",
-                      "verdict": "MET"
-                    }
-                  ],
-                  "verdict": "MET"
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "insider_treasury"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "adverse_clear"
                 }
-              },
-              "factor": null,
-              "factor_blank_reason": {
-                "code": "UNJUDGEABLE",
-                "input": "core 스크린 행",
-                "quality": "행 없음",
-                "text": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음"
-              },
-              "grade": null,
-              "grade_blank_reason": {
-                "code": "UNJUDGEABLE",
-                "input": "꿀종목 조건 판정(품질·소외·촉매·차트)",
-                "quality": "조건 미판정",
-                "text": "등급 미정 — 판정 안 된 조건 1개가 등급을 바꿀 수 있음"
-              },
-              "groups": [
-                "HIDDEN_GEM",
-                "QUALITY",
-                "CATALYST"
               ],
-              "met": 2,
               "name": "삼성전자",
+              "off_high_pct": -35.0,
+              "score": 0.833333,
+              "score_ppm": 833333,
               "sector": null,
               "sector_blank_reason": {
                 "code": "UNJUDGEABLE",
-                "input": "core 스크린 행",
-                "quality": "행 없음",
+                "input": "core 스크린 행 sector",
+                "quality": "값 없음",
                 "text": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음"
               },
-              "unknown": 1
+              "setup": null,
+              "setup_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "since": "2026-09-17",
+              "status": "WAITING",
+              "strategy": null,
+              "strategy_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "tags": {
+                "cheap": true,
+                "near_high": false,
+                "pullback": true
+              },
+              "trend_up": true
+            },
+            {
+              "card_grade": null,
+              "card_grade_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "code": "444444",
+              "coverage": 0.666667,
+              "days": 1,
+              "ext200_pct": 6.0,
+              "grade": "S",
+              "instrument_id": "KR-000000004",
+              "items": [
+                {
+                  "cause": null,
+                  "cause_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값이 있어 원인 없음"
+                  },
+                  "f": 1.0,
+                  "id": "earn_growth"
+                },
+                {
+                  "cause": null,
+                  "cause_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값이 있어 원인 없음"
+                  },
+                  "f": 1.0,
+                  "id": "quality"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "catalyst_filing"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "insider_treasury"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "adverse_clear"
+                }
+              ],
+              "name": null,
+              "name_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "종목 사전",
+                "quality": "이름 없음",
+                "text": "종목명 사전에 444444 없음"
+              },
+              "off_high_pct": -35.0,
+              "score": 0.833333,
+              "score_ppm": 833333,
+              "sector": null,
+              "sector_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "core 스크린 행 sector",
+                "quality": "값 없음",
+                "text": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음"
+              },
+              "setup": null,
+              "setup_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "since": "2026-09-22",
+              "status": "WAITING",
+              "strategy": null,
+              "strategy_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "tags": {
+                "cheap": true,
+                "near_high": false,
+                "pullback": true
+              },
+              "trend_up": true
+            },
+            {
+              "card_grade": null,
+              "card_grade_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "code": "000660",
+              "coverage": 0.666667,
+              "days": 1,
+              "ext200_pct": 6.0,
+              "grade": "S",
+              "instrument_id": "KR-000000001",
+              "items": [
+                {
+                  "cause": null,
+                  "cause_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값이 있어 원인 없음"
+                  },
+                  "f": 1.0,
+                  "id": "earn_growth"
+                },
+                {
+                  "cause": null,
+                  "cause_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값이 있어 원인 없음"
+                  },
+                  "f": 0.9,
+                  "id": "quality"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "catalyst_filing"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "insider_treasury"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "adverse_clear"
+                }
+              ],
+              "name": "SK하이닉스",
+              "off_high_pct": -35.0,
+              "score": 0.8,
+              "score_ppm": 800000,
+              "sector": null,
+              "sector_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "core 스크린 행 sector",
+                "quality": "값 없음",
+                "text": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음"
+              },
+              "setup": null,
+              "setup_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "since": "2026-09-22",
+              "status": "WAITING",
+              "strategy": null,
+              "strategy_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "tags": {
+                "cheap": true,
+                "near_high": false,
+                "pullback": true
+              },
+              "trend_up": true
+            },
+            {
+              "card_grade": null,
+              "card_grade_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "code": "111111",
+              "coverage": 0.666667,
+              "days": 1,
+              "ext200_pct": 6.0,
+              "grade": "S",
+              "instrument_id": "KR-000000002",
+              "items": [
+                {
+                  "cause": null,
+                  "cause_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값이 있어 원인 없음"
+                  },
+                  "f": 1.0,
+                  "id": "earn_growth"
+                },
+                {
+                  "cause": null,
+                  "cause_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값이 있어 원인 없음"
+                  },
+                  "f": 0.8,
+                  "id": "quality"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "catalyst_filing"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "insider_treasury"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "adverse_clear"
+                }
+              ],
+              "name": null,
+              "name_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "종목 사전",
+                "quality": "이름 없음",
+                "text": "종목명 사전에 111111 없음"
+              },
+              "off_high_pct": -35.0,
+              "score": 0.766666,
+              "score_ppm": 766666,
+              "sector": null,
+              "sector_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "core 스크린 행 sector",
+                "quality": "값 없음",
+                "text": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음"
+              },
+              "setup": null,
+              "setup_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "since": "2026-09-22",
+              "status": "WAITING",
+              "strategy": null,
+              "strategy_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "tags": {
+                "cheap": true,
+                "near_high": false,
+                "pullback": true
+              },
+              "trend_up": true
+            },
+            {
+              "card_grade": null,
+              "card_grade_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "code": "222222",
+              "coverage": 0.666667,
+              "days": 1,
+              "ext200_pct": 6.0,
+              "grade": "S",
+              "instrument_id": "KR-000000003",
+              "items": [
+                {
+                  "cause": null,
+                  "cause_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값이 있어 원인 없음"
+                  },
+                  "f": 1.0,
+                  "id": "earn_growth"
+                },
+                {
+                  "cause": null,
+                  "cause_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값이 있어 원인 없음"
+                  },
+                  "f": 0.8,
+                  "id": "quality"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "catalyst_filing"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "insider_treasury"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "adverse_clear"
+                }
+              ],
+              "name": null,
+              "name_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "종목 사전",
+                "quality": "이름 없음",
+                "text": "종목명 사전에 222222 없음"
+              },
+              "off_high_pct": -35.0,
+              "score": 0.766666,
+              "score_ppm": 766666,
+              "sector": null,
+              "sector_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "core 스크린 행 sector",
+                "quality": "값 없음",
+                "text": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음"
+              },
+              "setup": null,
+              "setup_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "since": "2026-09-22",
+              "status": "WAITING",
+              "strategy": null,
+              "strategy_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "tags": {
+                "cheap": true,
+                "near_high": false,
+                "pullback": true
+              },
+              "trend_up": true
+            },
+            {
+              "card_grade": null,
+              "card_grade_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "code": "666666",
+              "coverage": 0.666667,
+              "days": 1,
+              "ext200_pct": null,
+              "ext200_pct_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "완료 일봉(D1) 252개",
+                "quality": "D1_HISTORY_SHORT",
+                "text": "가격 상태 모름 — 원인 D1_HISTORY_SHORT"
+              },
+              "grade": "S",
+              "instrument_id": "KR-000000005",
+              "items": [
+                {
+                  "cause": null,
+                  "cause_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값이 있어 원인 없음"
+                  },
+                  "f": 1.0,
+                  "id": "earn_growth"
+                },
+                {
+                  "cause": null,
+                  "cause_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값이 있어 원인 없음"
+                  },
+                  "f": 0.8,
+                  "id": "quality"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "catalyst_filing"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "insider_treasury"
+                },
+                {
+                  "cause": "WINDOW_SHORT",
+                  "f": null,
+                  "f_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "scrin_story",
+                    "quality": "WINDOW_SHORT",
+                    "text": "이 항목 값 모름 — 원인 WINDOW_SHORT"
+                  },
+                  "id": "adverse_clear"
+                }
+              ],
+              "name": null,
+              "name_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "종목 사전",
+                "quality": "이름 없음",
+                "text": "종목명 사전에 666666 없음"
+              },
+              "off_high_pct": null,
+              "off_high_pct_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "완료 일봉(D1) 252개",
+                "quality": "D1_HISTORY_SHORT",
+                "text": "가격 상태 모름 — 원인 D1_HISTORY_SHORT"
+              },
+              "score": 0.766666,
+              "score_ppm": 766666,
+              "sector": null,
+              "sector_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "core 스크린 행 sector",
+                "quality": "값 없음",
+                "text": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음"
+              },
+              "setup": null,
+              "setup_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "since": "2026-09-22",
+              "status": "WAITING",
+              "strategy": null,
+              "strategy_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "러너 최근 세션 일일 후보 기록에 이 종목의 셋업 · 카드 없음 — 셋업 대기"
+              },
+              "tags": {
+                "cheap": null,
+                "cheap_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "scrin_honey",
+                  "quality": "MISSING",
+                  "text": "꼬리표에 필요한 값 중 모르는 것이 있음 — 생산자가 MISSING 으로 씀(가격 상태 원인 D1_HISTORY_SHORT)"
+                },
+                "near_high": null,
+                "near_high_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "scrin_honey",
+                  "quality": "MISSING",
+                  "text": "꼬리표에 필요한 값 중 모르는 것이 있음 — 생산자가 MISSING 으로 씀(가격 상태 원인 D1_HISTORY_SHORT)"
+                },
+                "pullback": null,
+                "pullback_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "scrin_honey",
+                  "quality": "MISSING",
+                  "text": "꼬리표에 필요한 값 중 모르는 것이 있음 — 생산자가 MISSING 으로 씀(가격 상태 원인 D1_HISTORY_SHORT)"
+                }
+              },
+              "trend_up": null,
+              "trend_up_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "완료 일봉(D1) 252개",
+                "quality": "D1_HISTORY_SHORT",
+                "text": "가격 상태 모름 — 원인 D1_HISTORY_SHORT"
+              }
             }
           ],
-          "sources": [
-            {
-              "detail": "정기 3 · 주요사항 2 · 지분 1 · 거래소 2",
-              "source_id": "dart_list",
-              "status": "OK"
-            },
-            {
-              "detail": "실패 0",
-              "source_id": "dart_fnltt_all",
-              "status": "OK"
-            },
-            {
-              "detail": "canonical investor_flows LIVE · 파티션 ['market=KR/period=2026-09']",
-              "source_id": "investor_flows",
-              "status": "OK"
-            },
-            {
-              "detail": "투자의견 실패 0",
-              "source_id": "kis_invest_opinion",
-              "status": "OK"
-            },
-            {
-              "detail": "KRX 상장 이력을 읽지 못했다(kr_listing_history.json) — 우선주 연결 0",
-              "source_id": "krx_isin_issuer_link",
-              "status": "MISSING"
-            },
-            {
-              "detail": "KR core 스크린 2026-09-24 · 행 4",
-              "source_id": "core_screen",
-              "status": "OK"
-            }
-          ],
-          "undecided": {
-            "count": 0,
-            "line": "판정 불가 0",
-            "top_input": null,
-            "top_input_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "판정 불가 종목 없음 — 빠진 입력 없음"
-            },
-            "top_input_count": 0,
-            "top_input_words": null,
-            "top_input_words_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "판정 불가 종목 없음 — 빠진 입력 없음"
-            }
+          "rule": "honey.2026-10-26.1",
+          "runner_session": null,
+          "runner_session_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "러너 일일 후보 기록에 이 시장 세션 없음"
           },
-          "unsupported": {}
+          "session": "2026-09-22"
         },
         "discover_blank_reason": null,
         "tag_edge": {
@@ -265,261 +705,11 @@
         "tag_edge_blank_reason": null
       },
       "US": {
-        "discover": {
-          "chart_batch": {
-            "instruments": 0,
-            "judged_on": "2026-09-22",
-            "reason": "배포 설정 거부 — missing field `boot` at line 41 column 1",
-            "refreshing": false,
-            "status": "REFUSED"
-          },
-          "core_screen": {
-            "blank_reason": null,
-            "design_weight_covered": 0.9,
-            "exclusion_top": [
-              {
-                "count": 2408,
-                "reason": "family_missing:value"
-              },
-              {
-                "count": 1926,
-                "reason": "sec_facts_missing"
-              },
-              {
-                "count": 185,
-                "reason": "sector_blank"
-              }
-            ],
-            "file": "data/lake/analysis/core_screen/market=US/date=2026-09-22",
-            "generated_at": "2026-09-23T01:00:00.000000Z",
-            "missing_design_axes": [
-              "investment_asset_growth_0.10"
-            ],
-            "ranked_count": 2,
-            "trading_date": "2026-09-22",
-            "universe_count": 6177,
-            "weights": {
-              "momentum": 0.2,
-              "quality": 0.35,
-              "value": 0.35
-            }
-          },
-          "counts": {
-            "decided_none": 0,
-            "grades": {
-              "A": 0,
-              "B": 0,
-              "C": 0
-            },
-            "groups": {
-              "CATALYST": 0,
-              "FACTOR_TOP": 2,
-              "HIDDEN_GEM": 0,
-              "QUALITY": 0
-            },
-            "listed": 2,
-            "rows": 2
-          },
-          "factor_top": 50,
-          "hidden_gem": null,
-          "hidden_gem_blank_reason": {
-            "code": "UNJUDGEABLE",
-            "input": "꿀종목 입력 스냅샷",
-            "quality": "스냅샷 없음",
-            "text": "꿀종목 입력 스냅샷 없음 — 생산자 ingest_acc_inputs --market US 가 아직 쓰지 않음"
-          },
-          "refused_files": [],
-          "rows": [
-            {
-              "catalyst_kinds": [],
-              "code": "AAPL",
-              "conditions": null,
-              "conditions_blank_reason": {
-                "code": "UNJUDGEABLE",
-                "input": "꿀종목 입력 스냅샷",
-                "quality": "스냅샷 없음",
-                "text": "꿀종목 입력 스냅샷 없음 — 생산자 ingest_acc_inputs --market US 가 아직 쓰지 않음"
-              },
-              "factor": {
-                "axis_percentiles": {
-                  "book_to_price": null,
-                  "book_to_price_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "core 스크린 axis_values",
-                    "quality": "값 없음",
-                    "text": "core 스크린 생산자 사유 book_to_price_unavailable — 이 축 값이 없어 백분위 없음"
-                  },
-                  "earnings_yield_ttm": 95.8
-                },
-                "axis_values": {
-                  "book_to_price": null,
-                  "book_to_price_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "core 스크린 axis_values",
-                    "quality": "값 없음",
-                    "text": "core 스크린 생산자 사유 book_to_price_unavailable — 이 축 값이 없어 백분위 없음"
-                  },
-                  "earnings_yield_ttm": null,
-                  "earnings_yield_ttm_blank_reason": {
-                    "code": "UNJUDGEABLE",
-                    "input": "core 스크린 행",
-                    "quality": "값 없음",
-                    "text": "core 스크린이 earnings_yield_ttm 를 비워 씀 — 행 사유(blank_reasons book_to_price_unavailable)에 이 축 사유 없음"
-                  }
-                },
-                "blank_reasons": [
-                  "book_to_price_unavailable"
-                ],
-                "close": null,
-                "close_blank_reason": {
-                  "code": "UNJUDGEABLE",
-                  "input": "core 스크린 행",
-                  "quality": "값 없음",
-                  "text": "core 스크린 행에 close 값 없음"
-                },
-                "close_date": "",
-                "composite_score": 96.9,
-                "family_scores": {
-                  "momentum": 93.8,
-                  "quality": 99.9,
-                  "value": 95.8
-                },
-                "fiscal_period_end": "",
-                "flags": [
-                  "thin_liquidity"
-                ],
-                "market_cap_usd": 3500000000000.0,
-                "median_dollar_volume_usd": null,
-                "median_dollar_volume_usd_blank_reason": {
-                  "code": "UNJUDGEABLE",
-                  "input": "core 스크린 행",
-                  "quality": "값 없음",
-                  "text": "core 스크린 행에 median_dollar_volume_usd 값 없음"
-                },
-                "position": 1,
-                "trading_date": "2026-09-22"
-              },
-              "grade": null,
-              "grade_blank_reason": {
-                "code": "UNJUDGEABLE",
-                "input": "꿀종목 조건 판정(품질·소외·촉매·차트)",
-                "quality": "조건 미판정",
-                "text": "등급 미정 — 판정 안 된 조건 4개가 등급을 바꿀 수 있음"
-              },
-              "groups": [
-                "FACTOR_TOP"
-              ],
-              "met": null,
-              "met_blank_reason": {
-                "code": "UNJUDGEABLE",
-                "input": "꿀종목 입력 스냅샷",
-                "quality": "스냅샷 없음",
-                "text": "꿀종목 입력 스냅샷 없음 — 생산자 ingest_acc_inputs --market US 가 아직 쓰지 않음"
-              },
-              "name": "애플",
-              "sector": "Technology",
-              "unknown": null,
-              "unknown_blank_reason": {
-                "code": "UNJUDGEABLE",
-                "input": "꿀종목 입력 스냅샷",
-                "quality": "스냅샷 없음",
-                "text": "꿀종목 입력 스냅샷 없음 — 생산자 ingest_acc_inputs --market US 가 아직 쓰지 않음"
-              }
-            },
-            {
-              "catalyst_kinds": [],
-              "code": "QQQQ1",
-              "conditions": null,
-              "conditions_blank_reason": {
-                "code": "UNJUDGEABLE",
-                "input": "꿀종목 입력 스냅샷",
-                "quality": "스냅샷 없음",
-                "text": "꿀종목 입력 스냅샷 없음 — 생산자 ingest_acc_inputs --market US 가 아직 쓰지 않음"
-              },
-              "factor": {
-                "axis_percentiles": {},
-                "axis_values": {},
-                "blank_reasons": [],
-                "close": null,
-                "close_blank_reason": {
-                  "code": "UNJUDGEABLE",
-                  "input": "core 스크린 행",
-                  "quality": "값 없음",
-                  "text": "core 스크린 행에 close 값 없음"
-                },
-                "close_date": "",
-                "composite_score": 95.1,
-                "family_scores": {
-                  "momentum": 91.0,
-                  "quality": 97.0,
-                  "value": 90.0
-                },
-                "fiscal_period_end": "",
-                "flags": [],
-                "market_cap_usd": null,
-                "market_cap_usd_blank_reason": {
-                  "code": "UNJUDGEABLE",
-                  "input": "섹터 스크리너 행 market_cap_usd",
-                  "quality": "값 없음",
-                  "text": "섹터 스크리너 행에 시가총액(USD) 값 없음"
-                },
-                "median_dollar_volume_usd": null,
-                "median_dollar_volume_usd_blank_reason": {
-                  "code": "UNJUDGEABLE",
-                  "input": "core 스크린 행",
-                  "quality": "값 없음",
-                  "text": "core 스크린 행에 median_dollar_volume_usd 값 없음"
-                },
-                "position": 2,
-                "trading_date": "2026-09-22"
-              },
-              "grade": null,
-              "grade_blank_reason": {
-                "code": "UNJUDGEABLE",
-                "input": "꿀종목 조건 판정(품질·소외·촉매·차트)",
-                "quality": "조건 미판정",
-                "text": "등급 미정 — 판정 안 된 조건 4개가 등급을 바꿀 수 있음"
-              },
-              "groups": [
-                "FACTOR_TOP"
-              ],
-              "met": null,
-              "met_blank_reason": {
-                "code": "UNJUDGEABLE",
-                "input": "꿀종목 입력 스냅샷",
-                "quality": "스냅샷 없음",
-                "text": "꿀종목 입력 스냅샷 없음 — 생산자 ingest_acc_inputs --market US 가 아직 쓰지 않음"
-              },
-              "name": "Producer Only Co",
-              "sector": "Health Care",
-              "unknown": null,
-              "unknown_blank_reason": {
-                "code": "UNJUDGEABLE",
-                "input": "꿀종목 입력 스냅샷",
-                "quality": "스냅샷 없음",
-                "text": "꿀종목 입력 스냅샷 없음 — 생산자 ingest_acc_inputs --market US 가 아직 쓰지 않음"
-              }
-            }
-          ],
-          "sources": [],
-          "undecided": {
-            "count": 0,
-            "line": "판정 불가 0",
-            "top_input": null,
-            "top_input_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "판정 불가 종목 없음 — 빠진 입력 없음"
-            },
-            "top_input_count": 0,
-            "top_input_words": null,
-            "top_input_words_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "판정 불가 종목 없음 — 빠진 입력 없음"
-            }
-          },
-          "unsupported": {}
+        "discover": null,
+        "discover_blank_reason": {
+          "code": "NOT_READY",
+          "text": "꿀종목 판정 행 없음 — screen_inputs story 작업이 아직 scrin_honey 를 쓰지 않음"
         },
-        "discover_blank_reason": null,
         "tag_edge": null,
         "tag_edge_blank_reason": "태그 edge 측정 없음 — tag_edge 작업(stock-analysis tag-edge)이 이 시장을 아직 계산하지 않음"
       }
@@ -557,6 +747,18 @@
       "status": "MISSING"
     },
     {
+      "blank_reason": null,
+      "name": "scrin_honey_kr",
+      "path": "data/lake/features/features/market=KR/scope=INSTRUMENT/set=scrin_honey/period=2026-09",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "꿀종목 판정 행 없음 — screen_inputs story 작업이 아직 scrin_honey 를 쓰지 않음",
+      "name": "scrin_honey_us",
+      "path": "data/lake/features/features/market=US/scope=INSTRUMENT/set=scrin_honey",
+      "status": "MISSING"
+    },
+    {
       "blank_reason": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음",
       "name": "core_screen_kr",
       "path": "data/lake/analysis/core_screen/market=KR",
@@ -570,14 +772,26 @@
     },
     {
       "blank_reason": null,
-      "name": "acc_inputs_kr",
-      "path": "data/state/acc_inputs/KR",
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
       "status": "OK"
     },
     {
-      "blank_reason": "꿀종목 입력 자료 없음 — 꿀종목 입력 수집 작업(US)이 아직 돌지 않음",
-      "name": "acc_inputs_us",
-      "path": "data/state/acc_inputs/US",
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "감독기가 이 문서를 게시하지 않음",
+      "name": "health_stockctl",
+      "path": "<state>/health/stockctl.json",
       "status": "MISSING"
     }
   ]
