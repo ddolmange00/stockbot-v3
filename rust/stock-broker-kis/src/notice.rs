@@ -145,6 +145,10 @@ pub const PAPER_NOTICE_WIDTH: usize = 23;
 /// [`US_NOTICE_COLUMNS`] (module doc, "Record width").
 pub const US_PAPER_NOTICE_WIDTH: usize = 21;
 
+/// Implied places of a US `CNTG_UNPR` written without a point
+/// ([`ExecutionNotice::us_fill_price`]).
+pub const US_CNTG_UNPR_PLACES: u8 = 4;
+
 /// Index of a KR column by name; a misspelt name fails the build.
 const fn col(name: &str) -> usize {
     col_in(&NOTICE_COLUMNS, name)
@@ -609,6 +613,12 @@ impl ExecutionNotice {
     /// both stating the same one — is the price; none, or two that disagree,
     /// is an error naming which: the price is never guessed.
     ///
+    /// A `CNTG_UNPR` written without a point carries [`US_CNTG_UNPR_PLACES`]
+    /// implied places: the paper record (no `CNTG_UNPR12`) of US-PAPER-1's PAX
+    /// SELL 288 at the 2026-10-26 open stated `100000`, the session's open was
+    /// 10.0000, and read as dollars it booked a 100,000 fill (ledger cash
+    /// $28.77M). One written with a point is read as written.
+    ///
     /// # Errors
     ///
     /// The reason no single price can be read.
@@ -618,10 +628,17 @@ impl ExecutionNotice {
                 .filter(|value| value.units() > 0)
                 .and_then(|value| value.units_at(scale))
         };
-        match (exact(self.filled_price), exact(self.filled_price_alt)) {
+        let unpr = self.filled_price.and_then(|value| {
+            if value.scale() == 0 {
+                KisDecimal::from_units(value.units(), US_CNTG_UNPR_PLACES)
+            } else {
+                Some(value)
+            }
+        });
+        match (exact(unpr), exact(self.filled_price_alt)) {
             (Some(one), Some(two)) if one != two => Err(format!(
                 "CNTG_UNPR {} and CNTG_UNPR12 {} state two prices",
-                self.filled_price.map(|v| v.to_string()).unwrap_or_default(),
+                unpr.map(|v| v.to_string()).unwrap_or_default(),
                 self.filled_price_alt
                     .map(|v| v.to_string())
                     .unwrap_or_default()
@@ -897,6 +914,13 @@ pub(crate) mod tests {
         );
         // Two exact readings that disagree: refused, never guessed.
         assert!(plain("14525", "145.250000000000").us_fill_price(4).is_err());
+        // A CNTG_UNPR without a point has four implied places (US-PAPER-1 PAX, the
+        // 2026-10-26 open at 10.0000 stated `100000`), alone or beside CNTG_UNPR12.
+        assert_eq!(plain("100000", "").us_fill_price(4), Ok(100_000));
+        assert_eq!(
+            plain("1452500", "145.250000000000").us_fill_price(4),
+            Ok(1_452_500)
+        );
         // Neither: refused.
         assert!(plain("", "").us_fill_price(4).is_err());
         assert!(plain("0", "-1").us_fill_price(4).is_err());
