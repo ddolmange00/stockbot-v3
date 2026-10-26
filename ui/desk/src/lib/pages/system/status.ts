@@ -47,7 +47,7 @@ export interface JobRow {
   note: string | null;
 }
 
-/** 나이 "0.5초" · "42초" · "3분" · "2시간" — 서버 시각과 지금의 차. */
+/** 나이 "0.5초" · "42초" · "3분" · "2시간" · "3일" — 서버 시각과 지금의 차. 48시간부터는 날로(폰 점검 10-26: "25831시간 전"). */
 export function age(iso: string | null, nowMs: number): string | null {
   if (!iso) return null;
   const sec = Math.max(0, (nowMs - Date.parse(iso)) / 1000);
@@ -55,7 +55,8 @@ export function age(iso: string | null, nowMs: number): string | null {
   if (sec < 10) return `${sec.toFixed(1)}초`;
   if (sec < 60) return `${Math.round(sec)}초`;
   if (sec < 3600) return `${Math.floor(sec / 60)}분`;
-  return `${Math.floor(sec / 3600)}시간`;
+  if (sec < 48 * 3600) return `${Math.floor(sec / 3600)}시간`;
+  return `${Math.floor(sec / 86400)}일`;
 }
 
 /** 가동 시간 "3시간 12분" · "42분" · "2일 5시간" — 시작 시각부터 지금까지. */

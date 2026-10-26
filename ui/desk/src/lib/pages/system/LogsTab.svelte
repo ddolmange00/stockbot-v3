@@ -3,13 +3,17 @@
    * 시스템 · 로그 — plan/UI.md §5.6 · §20 `ui.log_tail.v1` · TERDIEN 시안 SysLogs(10-19). 로그 파일이 바뀌면 서버가 끝부분(최근 줄 · 끝 64KB)을
    * 다시 읽어 게시하고 WS invalidate 로 알린다. 비밀 이름 뒤 값은 서버가 가린 채로 온다.
    * 화면이 하는 일: 프로세스 선택 · 찾기(보이는 줄 거르기) · 오류 줄 강조 · 오류만 · 자동 스크롤. 오류·경고 수 = 받은 꼬리 안 글자 모양 수(판정 아님).
+   * 폰(≤ 760px, 2026-10-26 — 페이지 안에 또 굴러가는 로그 상자가 겹쳐 두 번 굴려야 했던 것): 로그는 페이지와 한 스크롤(상자 높이 = 줄 수).
+   * 자동 스크롤은 로그 끝을 보고 있을 때만 새 줄을 따라 내려간다 — 처음 열 때 요약 · 고르기 줄을 밀어내지 않는다. 누르는 자리 44px · 입력 16px.
    */
+  import { untrack } from 'svelte';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { ago, kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
 
   $effect(() => demandTopics('system-logs', ['systemLogs']));
   const topic = $derived(desk.systemLogs);
@@ -32,12 +36,36 @@
     ['reconnect', '재연결'],
   ];
 
+  const phone = $derived(viewport.narrow);
+  /** 폰: 로그 끝이 화면 아래(탭 바 위)에 보이는가 — 스크롤할 때마다 잰다. */
+  let nearEnd = $state(false);
+  function tabbarH(): number {
+    return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tabbar-h')) || 0;
+  }
+  $effect(() => {
+    if (!phone) return;
+    const onScroll = () => {
+      if (box) nearEnd = box.getBoundingClientRect().bottom - (innerHeight - tabbarH()) < 80;
+    };
+    addEventListener('scroll', onScroll, { passive: true });
+    return () => removeEventListener('scroll', onScroll);
+  });
+
   $effect(() => {
     // 새 줄이 오면 맨 아래로(자동 스크롤이 켜져 있을 때만).
     void topic.env?.snapshot_id;
     void selected;
     void errorsOnly;
-    if (follow && box) box.scrollTop = box.scrollHeight;
+    if (!follow || !box) return;
+    if (!phone) {
+      box.scrollTop = box.scrollHeight;
+      return;
+    }
+    // 끝을 보고 있는지는 새 줄이 온 순간에만 본다(스크롤만으로는 끌어내리지 않는다).
+    if (untrack(() => nearEnd)) {
+      const b = box;
+      requestAnimationFrame(() => scrollTo({ top: scrollY + b.getBoundingClientRect().bottom - (innerHeight - tabbarH()) + 8 }));
+    }
   });
 </script>
 
@@ -225,11 +253,59 @@
     color: var(--ink3);
   }
   @media (max-width: 760px) {
-    .toggles {
-      margin-left: 0;
+    .ctl {
+      gap: 8px;
+    }
+    .procs button {
+      height: 44px;
+      font-size: 14px;
+    }
+    .find {
+      flex: 1 1 100%;
+      height: 44px;
     }
     .find input {
-      width: 120px;
+      flex: 1 1 auto;
+      width: auto;
+      min-width: 0;
+      font-size: 16px;
+    }
+    .quick {
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .qc {
+      height: 44px;
+      padding: 0 14px;
+      font-size: 14px;
+    }
+    .toggles {
+      flex-wrap: wrap;
+      gap: 4px 16px;
+      margin-left: 0;
+      font-size: 14px;
+    }
+    .toggles label {
+      min-height: 44px;
+    }
+    .toggles input {
+      width: 20px;
+      height: 20px;
+      accent-color: var(--ink);
+    }
+    /* 한 스크롤: 상자 높이 = 줄 수(페이지가 굴린다). */
+    .tail {
+      height: auto;
+      overflow: visible;
+      font-size: 13px;
+    }
+    .ln {
+      grid-template-columns: 32px minmax(0, 1fr);
+      gap: 8px;
+      padding: 0 4px;
+    }
+    .foot {
+      font-size: 13px;
     }
   }
 </style>

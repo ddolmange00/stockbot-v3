@@ -180,8 +180,12 @@
   outline-offset: 2px;
   border-radius: 4px;
 }
-/* 폰(≤ 760px): 요약 줄 14 · 구획 위 10px · 표 칸 옆 여백 6. 넓은 표는 제 가로 스크롤 상자(.tw) 안에서만 민다. */
+/* 폰(≤ 760px): 요약 줄 14 · 구획 위 10px · 표 칸 옆 여백 6. 넓은 표는 제 가로 스크롤 상자(.tw) 안에서만 민다.
+ * 2026-10-26 정민님 폰 방향("조밀조밀 보여줄 필요가 없을거같다"): 글자는 13px 아래로 내리지 않는다(본문 14 · 구획 이름 16) · 누르는 자리 44px. */
 @media (max-width: 760px) {
+  .sys {
+    font-size: 14px;
+  }
   .sys .sum {
     padding: 8px 0;
     font-size: 14px;
@@ -194,12 +198,35 @@
   }
   .sys .sh {
     margin-bottom: 6px;
+    font-size: 16px;
+  }
+  .sys .sh .mu {
+    font-size: 13px;
+  }
+  .sys .t {
+    font-size: 14px;
   }
   .sys .t th {
     padding: 3px 6px;
+    font-size: 13px;
   }
   .sys .t td {
     padding: 4px 6px;
+  }
+  .sys table.m-stack [data-l]::before {
+    font-size: 13px;
+  }
+  .sys .kv {
+    font-size: 14px;
+  }
+  .sys .blank {
+    font-size: 13px;
+  }
+  .sys .tog {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    font-size: 14px;
   }
   .sys .cols {
     grid-template-columns: minmax(0, 1fr);

@@ -178,6 +178,31 @@ export function koreanOnly(text: string | null | undefined): string | null {
   return text && /[가-힣]/.test(text) && !/--[a-z]|[A-Za-z]:\\|\\[A-Za-z_]+\\/.test(text) ? text : null;
 }
 
+/**
+ * 폰 화면의 서버 문장에 남은 개발 이름 → 말(2026-10-26 폰 점검: "runtime.sqlite" · "runner_alerts" · "alert_event" ·
+ * "stockctl packages activate" · "operator:dashboard" · "D1 파티션에 커밋된 세대" · "timeout"). 사람 말은 그대로 두고 아는 이름만 바꾼다 — 원인을 새로 짓지 않는다.
+ * 괄호 안이 개발 이름뿐이면 괄호째 뺀다("러너 기록(runtime.sqlite)" → "러너 기록"). 바뀌면 원문을 `raw` 로(툴팁용).
+ */
+const DEV_WORD: readonly (readonly [RegExp, string])[] = [
+  [/<state>\/runtime\.sqlite/g, '러너 기록 파일'],
+  [/\bstockctl packages activate\b/g, '배포 세트 켜기'],
+  [/\boperator:dashboard\b/g, '운영자(데스크 화면)'],
+  [/\brunner_alerts\b/g, '러너 경보 기록'],
+  [/\balert_event\b/g, '알림 기록'],
+  [/\bruntime\.sqlite\b/g, '러너 기록'],
+  [/D1 파티션에 커밋된 세대가 없음/g, '일봉 저장 기록이 없음'],
+  [/\btimeout\b/g, '시간 초과'],
+];
+
+export function systemWords(text: string | null | undefined): { text: string; raw: string | null } {
+  if (!text) return { text: text ?? '', raw: null };
+  // 괄호 안이 점 · 밑줄 · 쌍점 · 경로가 든 개발 이름 하나뿐일 때만(원천 이름 "(KIS)" · "(FINRA)" 은 그대로).
+  let s = text.replace(/\(\s*(?=[^)]*[._:/<])[A-Za-z_<>][\w.:<>/-]*\s*\)/g, '');
+  for (const [re, word] of DEV_WORD) s = s.replace(re, word);
+  s = s.replace(/\s{2,}/g, ' ').trim();
+  return s === text ? { text, raw: null } : { text: s, raw: text };
+}
+
 /** "2026-10-20" → "10.20". */
 export function md(date: string): string {
   return `${date.slice(5, 7)}.${date.slice(8, 10)}`;

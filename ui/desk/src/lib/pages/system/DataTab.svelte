@@ -5,6 +5,8 @@
    * 일봉 저장소 → 일봉 적재 작업 → 시세 수집기 · 매매 권한 → 화면 자료 상태(문제만, 정상은 접힘) → 판단 입력 채움(결손만, 전체는 접힘)
    * → 잡주 거르개 · 종목 마스터. 판정은 만들지 않는다 — 값 · 판정은 서버 그대로, 말만 옮긴다(`words.ts`).
    * 서버가 틱마다 물질화한 모델을 WS invalidate 로 받는다(요청 때 조립 0).
+   * 폰(≤ 760px, 정민님 10-26): 상태판의 [자료 세부] 시트 안에 그대로 그린다 — 서버 사유 문장의 개발 이름(파일 · 기록 · 명령)은 말로(`systemWords`),
+   * 글자 13px 이상 · 접기 단추 44px. 데스크 문장은 그대로.
    */
   import { reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
@@ -18,7 +20,8 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
-  import { axisName, dayRuns, koreanOnly, md } from './words';
+  import { viewport } from '../atlas/narrow.svelte';
+  import { axisName, dayRuns, koreanOnly, md, systemWords } from './words';
 
   $effect(() => demandTopics('system-data', ['systemData']));
   const topic = $derived(desk.systemData);
@@ -117,6 +120,10 @@
   }
   const mdOf = (date: string | null | undefined) => (date ? md(date) : '');
 
+  /** 폰에서만 서버 사유 문장의 개발 이름을 말로 옮긴다(데스크 · 빈 값은 받은 그대로 — 뒤의 `??` 대체 문구도 그대로 걸린다). */
+  const phone = $derived(viewport.narrow);
+  const w = (t: string | null | undefined): string | null => (phone && t ? systemWords(t).text || t : (t ?? null));
+
   let openSections = $state(false);
   let openCoverage = $state(false);
   let openAxes = $state(false);
@@ -170,7 +177,7 @@
                   <td class:wn={bad} class:ok={!bad}>{bad ? `격리 ${l.quarantined.length} · 출처 기록 어긋남 ${l.malformed_lineage ?? 0}` : '이상 없음'}</td>
                 </tr>
               {:else}
-                <tr><td>{WORD[m]}</td><td colspan="4" class="wn wrap"><Term domain="status" code={l.status} /> — {reasonText(l.blank_reason, l.status)}</td></tr>
+                <tr><td>{WORD[m]}</td><td colspan="4" class="wn wrap"><Term domain="status" code={l.status} /> — {w(reasonText(l.blank_reason, l.status))}</td></tr>
               {/if}
             {/each}
           </tbody>
@@ -195,7 +202,7 @@
                       <td class="r m" data-l="빠짐" class:wn={c.missing > 0}>{c.missing}</td>
                     </tr>
                   {/each}
-                  {#if !l.coverage.length}<tr><td>{WORD[m]}</td><td colspan="4" class="mu wrap">{l.coverage_blank_reason ?? '수집 기록 없음'}</td></tr>{/if}
+                  {#if !l.coverage.length}<tr><td>{WORD[m]}</td><td colspan="4" class="mu wrap">{w(l.coverage_blank_reason) ?? '수집 기록 없음'}</td></tr>{/if}
                 {/if}
               {/each}
             </tbody>
@@ -215,7 +222,7 @@
               {@const sum = ingestSummary(g.results)}
               <tr>
                 <td>{WORD[m]}</td>
-                <td class:wn={(g.exit !== null && g.exit !== 0) || !!g.unfinished} class:ok={g.exit === 0}>{g.unfinished ? '끝난 기록 없음' : g.exit === null ? (g.blank_reason ?? '실행 기록 없음') : g.exit === 0 ? '정상' : `실패(코드 ${g.exit})`}</td>
+                <td class:wn={(g.exit !== null && g.exit !== 0) || !!g.unfinished} class:ok={g.exit === 0}>{g.unfinished ? '끝난 기록 없음' : g.exit === null ? (w(g.blank_reason) ?? '실행 기록 없음') : g.exit === 0 ? '정상' : `실패(코드 ${g.exit})`}</td>
                 <td class="m" data-l={g.started_at ? '시작' : undefined}>{g.started_at ? kstStamp(g.started_at, now.minute) : ''}</td>
                 <td class="m" data-l={g.finished_at ? '끝' : undefined}>{g.finished_at ? kstStamp(g.finished_at, now.minute) : ''}</td>
                 <td class="wrap">{#if sum}{mdOf(sum.first)}~{mdOf(sum.last)} {sum.days}일 — 새로 {sum.loaded} · 이미 있음 {sum.skipped}{#if sum.failed} · <span class="wn">실패 {sum.failed}</span>{/if}{/if}</td>
@@ -239,11 +246,11 @@
             {#if wireNum(wire, 'reconnects') > 0 || wireNum(wire, 'refused') > 0}<dt>연결</dt><dd class="m">다시 연결 {wireNum(wire, 'reconnects')} · 거절 {wireNum(wire, 'refused')}</dd>{/if}
             {#if typeof sup?.restarts === 'number' && sup.restarts > 0}<dt>재시작</dt><dd class="m">{sup.restarts}회</dd>{/if}
             {#if c.fault}<dt>실패</dt><dd class="wn">{faultText(c.fault, typeof sup?.restarts === 'number' ? sup.restarts : null)}</dd>{/if}
-            {#if koreanOnly(c.blank_reason)}<dt>사유</dt><dd class="mu">{koreanOnly(c.blank_reason)}</dd>{/if}
+            {#if koreanOnly(c.blank_reason)}<dt>사유</dt><dd class="mu">{w(koreanOnly(c.blank_reason))}</dd>{/if}
           </dl>
         {/each}
         {#if d.collector.rows.length === 0}<h2 class="sh">시세 수집기</h2>{/if}
-        {#if d.collector.blank_reason}<p class="blank">{d.collector.blank_reason}</p>{/if}
+        {#if d.collector.blank_reason}<p class="blank">{w(d.collector.blank_reason)}</p>{/if}
       </section>
 
       <section class="sec" aria-label="매매 권한">
@@ -258,7 +265,7 @@
                 · 자동 시작 <span class:wn={s.legacy_autostart_detected !== false}>{s.legacy_autostart_detected ? '켜짐' : s.legacy_autostart_detected === false ? '없음' : '확인 못 함'}</span>{#if s.legacy_scan_incomplete !== false} · <span class="wn">검사 덜 끝남</span>{/if}
               </dd>
             {:else if koreanOnly(s.blank_reason)}
-              <dt>옛 매매 프로그램</dt><dd class="mu">{koreanOnly(s.blank_reason)}</dd>
+              <dt>옛 매매 프로그램</dt><dd class="mu">{w(koreanOnly(s.blank_reason))}</dd>
             {/if}
           {/each}
         </dl>
@@ -268,7 +275,7 @@
     <section class="sec" aria-label="화면 자료 상태">
       <h2 class="sh">화면 자료 상태 {#if d.sections.export_generated_at}<span class="mu">갱신 {stamp(d.sections.export_generated_at)}</span>{/if}</h2>
       {#if d.sections.rows === null}
-        <p class="blank">{d.sections.blank_reason ?? '화면 자료 상태를 받지 못함'}</p>
+        <p class="blank">{w(d.sections.blank_reason) ?? '화면 자료 상태를 받지 못함'}</p>
       {:else}
         <div class="fold">
           <span class="dot {badSections.length ? 'warn' : 'ok'}" aria-hidden="true"></span>
@@ -284,7 +291,7 @@
                     <td><span class="dot warn" aria-hidden="true"></span> <Term domain="exportSection" code={r.name} /></td>
                     <td class="wn"><Term domain="status" code={r.health} /></td>
                     <td class="m">{r.as_of && r.health !== 'UNSUPPORTED' ? kstStamp(r.as_of, now.minute) : ''}</td>
-                    <td class="i2 wrap">{koreanOnly(r.blank_reason) ?? ''}</td>
+                    <td class="i2 wrap">{w(koreanOnly(r.blank_reason)) ?? ''}</td>
                   </tr>
                 {/each}
                 {#if openSections}
@@ -305,7 +312,7 @@
         {#each ACCOUNT_MARKETS as m, i (m)}
           {@const r = d.completeness.markets[m].report}
           {@const seen = [...(r?.window.sessions_observed ?? [])].sort()}
-          {i ? ' · ' : ''}{WORD[m]} {r ? `${r.generated_at ? `${kstStamp(r.generated_at, now.minute)} 집계 · ` : ''}최근 ${seen.length}거래일${seen.length ? `(${md(seen[0])}~${md(seen[seen.length - 1])})` : ''}` : (koreanOnly(d.completeness.markets[m].blank_reason) ?? '보고서 없음')}
+          {i ? ' · ' : ''}{WORD[m]} {r ? `${r.generated_at ? `${kstStamp(r.generated_at, now.minute)} 집계 · ` : ''}최근 ${seen.length}거래일${seen.length ? `(${md(seen[0])}~${md(seen[seen.length - 1])})` : ''}` : (w(koreanOnly(d.completeness.markets[m].blank_reason)) ?? '보고서 없음')}
         {/each}
       </p>
       {#if gapRows.length === 0 && !openAxes}<p class="blank">빠진 입력 없음</p>{/if}
@@ -371,14 +378,14 @@
               {#if h}
                 <!-- 상태 코드 없는 기록(UNSTATED)은 정상이 아니다 — '상태 없음'(G2-T3 L8). -->
                 <b class:wn={h.warning}>{h.state === 'UNSTATED' ? '상태 없음' : h.warning ? '주의' : '정상'}</b>
-                <span class="tn" use:tip={h.causes.length ? h.causes.map((c) => `${c.words} ${c.count}`).join(' · ') : null}>{h.sentence}</span>
+                <span class="tn" use:tip={h.causes.length ? h.causes.map((c) => `${c.words} ${c.count}`).join(' · ') : null}>{phone ? w(h.sentence) : h.sentence}</span>
               {:else}
-                <span class="mu">{jf.blank_reasons[m] ?? '기록 없음'}</span>
+                <span class="mu">{w(jf.blank_reasons[m]) ?? '기록 없음'}</span>
               {/if}
             </dd>
           {/each}
         </dl>
-        {#if jf.source.status !== 'OK'}<p class="blank">{koreanOnly(jf.source.blank_reason) ?? '러너 관측 기록을 읽지 못함'}</p>{/if}
+        {#if jf.source.status !== 'OK'}<p class="blank">{w(koreanOnly(jf.source.blank_reason)) ?? '러너 관측 기록을 읽지 못함'}</p>{/if}
       {/if}
     </section>
 
@@ -431,7 +438,7 @@
             </details>
           {/if}
         {:else}
-          <p class="blank">{koreanOnly(sm.latest?.blank_reason ?? sm.blank_reason) ?? '보고서 없음'}</p>
+          <p class="blank">{w(koreanOnly(sm.latest?.blank_reason ?? sm.blank_reason)) ?? '보고서 없음'}</p>
         {/if}
         {#if sm.recent.length > 1}
           <p class="mu tn">최근 {sm.recent.length}일 — {dayRuns(sm.recent.map((x) => ({ date: x.date, value: `${SM_RESULT[x.result]}${x.events ? `(원장 사건 ${x.events}개)` : ''}` })))
@@ -456,6 +463,28 @@
     margin: -4px 0 8px;
     font-size: 12px;
     color: var(--ink3);
+  }
+  @media (max-width: 760px) {
+    .sub {
+      font-size: 13px;
+    }
+    .fold {
+      font-size: 14px;
+    }
+    .more {
+      font-size: 14px;
+    }
+    /* 펼침 표지(▶)를 지키려고 list-item 그대로 — 높이만 44px. */
+    .more summary {
+      min-height: 44px;
+      padding: 12px 0;
+      box-sizing: border-box;
+      line-height: 20px;
+    }
+    .pr,
+    .sm-line {
+      font-size: 14px;
+    }
   }
   .fold-btn {
     margin-top: 6px;

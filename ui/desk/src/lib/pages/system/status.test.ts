@@ -175,6 +175,9 @@ describe('시각 글', () => {
   it('나이 · 가동 시간 · 걸린 시간', () => {
     expect(age('2026-10-19T09:45:46.5Z', NOW)).toBe('0.5초');
     expect(age(null, NOW)).toBeNull();
+    expect(age('2026-10-18T09:45:46Z', NOW)).toBe('24시간');
+    expect(age('2026-10-17T09:46:46Z', NOW)).toBe('47시간');
+    expect(age('2023-11-15T06:13:20Z', NOW)).toBe('1069일');
     expect(uptime('2026-10-19T07:13:37Z', NOW)).toBe('2시간 32분');
     expect(uptime('2026-10-19T09:00:00Z', NOW)).toBe('45분');
     expect(uptime('2026-10-17T07:13:37Z', NOW)).toBe('2일 2시간');

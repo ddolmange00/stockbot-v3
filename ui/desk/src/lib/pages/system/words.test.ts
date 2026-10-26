@@ -1,12 +1,29 @@
 /** 시스템 화면의 말 — 러너 경보 근거 · 판단 입력 축 · 날짜 묶음이 코드 없는 한국어로 나온다(2026-10-26 정민님 폰 점검). */
 import { describe, expect, it, vi } from 'vitest';
-import { alertWords, axisName, dayRuns, koreanOnly, slaValue } from './words';
+import { alertWords, axisName, dayRuns, koreanOnly, slaValue, systemWords } from './words';
 
 vi.hoisted(() => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined, removeItem: () => undefined });
 });
 
 const CODE = /sla:|_NS|_BYTES|observed|budget|paper_manual|PAPER|@\d|[A-Z]{2,}_[A-Z]/;
+
+describe('폰 서버 문장의 개발 이름', () => {
+  it('아는 이름만 말로 · 괄호 속 개발 이름은 괄호째 · 원천 이름 괄호는 그대로 · 원문은 raw', () => {
+    const jf = systemWords('러너 기록(runtime.sqlite)이 아직 없거나 열지 않아 잡주 거르개 판정 건강을 읽지 못함 — 사유는 runner_alerts 읽은 줄');
+    expect(jf.text).toBe('러너 기록이 아직 없거나 열지 않아 잡주 거르개 판정 건강을 읽지 못함 — 사유는 러너 경보 기록 읽은 줄');
+    expect(jf.raw).toContain('runtime.sqlite');
+    expect(systemWords('러너 알림 기록(alert_event)이 아직 없음 — <state>/runtime.sqlite — 러너 기록이 아직 만들어지지 않음(자동매매 시작 전)').text).toBe(
+      '러너 알림 기록이 아직 없음 — 러너 기록 파일 — 러너 기록이 아직 만들어지지 않음(자동매매 시작 전)',
+    );
+    expect(systemWords('활성 배포 세트 없음 — stockctl packages activate 전').text).toBe('활성 배포 세트 없음 — 배포 세트 켜기 전');
+    expect(systemWords('operator:dashboard — 점검').text).toBe('운영자(데스크 화면) — 점검');
+    expect(systemWords('공매도 거래(FINRA) 지연')).toEqual({ text: '공매도 거래(FINRA) 지연', raw: null });
+    expect(systemWords('이번 달·지난달 D1 파티션에 커밋된 세대가 없음').text).toBe('이번 달·지난달 일봉 저장 기록이 없음');
+    expect(systemWords('005930 timeout 외 1건').text).toBe('005930 시간 초과 외 1건');
+    expect(systemWords(null)).toEqual({ text: '', raw: null });
+  });
+});
 
 describe('러너 경보 근거', () => {
   it('SLA 시간 · 크기 · 횟수 — 관측 범위와 기준을 단위로(근거 순서는 시각 순이 아님)', () => {
