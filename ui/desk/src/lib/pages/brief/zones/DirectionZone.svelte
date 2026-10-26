@@ -13,7 +13,10 @@
   import { krPreopen, lakeIndexOf } from '../../../data/market_context';
   import { level, pct } from '../../../format';
   import type { BriefMarket } from '../../../router.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
   import { V2_ZONES } from '../board';
+  import TextRow from '../TextRow.svelte';
   import type { BriefPhase } from '../phase';
   import Zone from '../Zone.svelte';
 
@@ -75,23 +78,24 @@
     // 값 없는 근거 줄(이름만 있고 값이 "—")은 세우지 않는다(2026-10-26 — 이름 + 사유 문장 줄 금지).
     return out.filter((e) => e.v !== '—' && e.v !== '콜 — · 풋 —');
   });
+  /** 폰 행의 값 색 = 서버 등락의 부호(등락이 없는 값은 색 없음). */
+  const toneOf = (e: Ev): 'up' | 'down' | null => (e.chg !== null && e.chg > 0 ? 'up' : e.chg !== null && e.chg < 0 ? 'down' : null);
   // 머리 = 근거 수만("값만(판정 없음)" 같은 개발 안내는 툴팁 — 2026-10-26 정민님 폰 점검).
   const meta = $derived(desk.indexStrip.env ? { tone: 'muted' as const, text: `근거 ${rows.length}`, tip: '지수 띠 · 시장 맥락 · 매크로 패널의 서버 값 · 방향 판정 없이 근거 값만' } : '');
 </script>
 
-<!-- 폰 메인 = 근거 앞 네 칸(값 · 등락), 전체 표는 [전체 보기] 시트. -->
+<!-- 폰 메인 = 근거 앞 세 행(이름 | 값 · 등락 — 2026-10-26 폰 문법), 전체 근거는 [전체 보기] 시트에 행마다 기준 한 줄과 함께. -->
 <Zone id="K" title={phase === 'close' ? '내일 방향 · 근거' : V2_ZONES.K.title} {meta}>
   {#snippet body(brief)}
   {#if brief}
-    <div class="tv-tiles" style:--n="2">
-      {#each rows.slice(0, 4) as e (e.k)}
-        <div>
-          <span class="k">{e.k}</span>
-          <span class="v" class:up={e.chg !== null && e.chg > 0} class:down={e.chg !== null && e.chg < 0}>{e.v}</span>
-          {#if e.chg !== null}<span class="s">{pct(e.chg)}</span>{/if}
-        </div>
-      {/each}
-    </div>
+    {#each rows.slice(0, 3) as e (e.k)}
+      <PhoneRow title={e.k} value={e.v} valueTone={toneOf(e)} note={e.chg !== null ? pct(e.chg) : null} />
+    {/each}
+  {:else if viewport.narrow}
+    <!-- 시트 = 근거 전부 · 행마다 변화 · 기준 한 줄(줄을 바꾼다 — 자르지 않음). -->
+    {#each rows as e (e.k)}
+      <TextRow title={e.k} line={e.note} value={e.v} valueTone={toneOf(e)} />
+    {/each}
   {:else}
   <div class="tv-ox">
     <table class="tv-tb m-stack">
