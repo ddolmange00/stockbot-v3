@@ -483,23 +483,14 @@ impl RunnerView {
         }
         let open = self.candidates.as_deref().unwrap_or_default();
         if !open.is_empty() {
-            let states: Vec<String> = open
-                .iter()
-                .map(|row| {
-                    format!(
-                        "{} {}",
-                        str_of(row, "strategy_id").unwrap_or("—"),
-                        str_of(row, "state").unwrap_or("—")
-                    )
-                })
-                .collect();
+            // No package ids in the sentence (the desk's summary contract, G1): each candidate's
+            // strategy and state are in `now.runner.candidates`, which the desk names.
             return (
                 "NO_SCENARIO",
                 RUNNER_OBSERVING,
                 format!(
-                    "러너 열린 후보 {}건 — 아직 시나리오 없음(발견·관찰 단계: {})",
-                    open.len(),
-                    states.join(" · ")
+                    "러너 열린 후보 {}건 — 아직 시나리오 없음(발견·관찰 단계)",
+                    open.len()
                 ),
             );
         }
@@ -1687,7 +1678,9 @@ fn group<'v>(scope: &'v Value, kind: &str, side: &str, condition: &str) -> Optio
     })
 }
 
-/// One scope's estimate in words; `short` drops a blank scope's reason.
+/// One scope's estimate in words; `short` (the summary's evidence line, the phone's first screen —
+/// 정민님 10-26 "이건 뭐라고 해석해야하냐") drops a blank scope's reason, the effective sample and
+/// the interval: the rate and the sample count only, the full words stay in the item's `text`.
 fn estimate_words(
     scope_word: &str,
     scope: &Value,
@@ -1714,11 +1707,23 @@ fn estimate_words(
         e["ci_lo"].as_f64(),
         e["ci_hi"].as_f64(),
     ) {
+        (Some("NO_ESTIMATE"), ..) | (_, None, ..) if short => {
+            format!("{scope_word} 표본 {n}건뿐 — 비율 없음")
+        }
         (Some("NO_ESTIMATE"), ..) | (_, None, ..) => {
             format!(
                 "{scope_word} 표본 {n}건(유효 {n_eff}) — 유효 표본 10 미만이라 비율을 내지 않음"
             )
         }
+        (status, Some(rate), ..) if short => format!(
+            "{scope_word} {}(표본 {n}건){}",
+            share(rate),
+            if status == Some("LOW_SAMPLE") {
+                " · 표본 적음"
+            } else {
+                ""
+            }
+        ),
         (status, Some(rate), Some(lo), Some(hi)) => format!(
             "{scope_word} {}(표본 {n}건·유효 {n_eff}, 95% 구간 {}~{}){}",
             share(rate),
@@ -1759,7 +1764,11 @@ fn edge_item(
                 short
             ),
             estimate_words(
-                "시장 단면",
+                if short {
+                    "시장 전체"
+                } else {
+                    "시장 단면"
+                },
                 &overlay["market"],
                 market.map(|g| &g["overall"]),
                 short
@@ -3644,9 +3653,11 @@ fn break_words(b: &Value) -> String {
             Some("BEAR") => "하락",
             _ => "",
         },
+        // In words (10-26 phone check: "상승 CHoCH"): BOS = the swing broke in the trend's own
+        // direction, CHoCH = the first break against it (the trend's character changed).
         match str_of(b, "type") {
-            Some("BOS") => "BOS",
-            Some("CHOCH") => "CHoCH",
+            Some("BOS") => "구조 돌파",
+            Some("CHOCH") => "추세 전환",
             _ => "",
         }
     )

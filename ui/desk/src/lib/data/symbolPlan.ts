@@ -167,7 +167,19 @@ export interface SymbolPlanData {
   summary: PlanLine[];
   now: {
     scenario_state: string | null;
-    runner: { status: string | null; tracked: boolean | null; candidate_id: string | null; state: string | null; entry_state: string | null; family: string | null; family_eligible: boolean | null; family_blank_reason: string | null; candidate_blank_reason: string | null };
+    runner: {
+      status: string | null;
+      tracked: boolean | null;
+      candidate_id: string | null;
+      state: string | null;
+      entry_state: string | null;
+      family: string | null;
+      family_eligible: boolean | null;
+      family_blank_reason: string | null;
+      candidate_blank_reason: string | null;
+      /** 러너 열린 후보마다 전략 · 상태(서버 `now.runner.candidates` — 요약 문장에는 패키지 id 를 싣지 않아 화면이 이름을 단다). 옛 서버 · 러너 원천 없음 = null. */
+      candidates: { strategy_id: string | null; state: string | null }[] | null;
+    };
     grade: { grade: string | null; starter_grade: string | null; playbook_score: number | null; axes_hit: string[]; axes_missing: { axis: string; why: string | null }[]; source_tags: string[]; blank_reason: string | null };
   } | null;
   wait: { trigger: string | null; arm_price: string | null; chase_limit: string | null; distance_bp: number | null; zone: PlanZone | null; zone_blank_reason: string | null; conditions: PlanCondition[]; nearest_resistance: PlanZone | null; text: string | null } | null;
@@ -538,6 +550,16 @@ export function parseSymbolPlanData(value: unknown, path: string): SymbolPlanDat
               family_eligible: b(runner, 'family_eligible'),
               family_blank_reason: s(runner, 'family_blank_reason', np),
               candidate_blank_reason: s(runner, 'candidate_blank_reason', np),
+              candidates: (() => {
+                const v = opt(runner, 'candidates');
+                const p = `${np}.runner.candidates`;
+                return v === undefined || v === null
+                  ? null
+                  : list(v, p, (x, xp) => {
+                      const c = obj(x, xp);
+                      return { strategy_id: s(c, 'strategy_id', xp), state: s(c, 'state', xp) };
+                    });
+              })(),
             },
             grade: {
               grade: s(grade, 'grade', np),

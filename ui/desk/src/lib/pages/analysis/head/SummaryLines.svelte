@@ -7,6 +7,7 @@
    */
   import type { RequestError } from '../../../data/http';
   import type { SymbolPlanData } from '../../../data/symbolPlan';
+  import { say } from '../../../glossary';
   import { tip } from '../../../shell/tooltip.svelte';
   import Term from '../../../widgets/Term.svelte';
   import Mark from '../../../widgets/state/Mark.svelte';
@@ -29,6 +30,20 @@
   const LABEL: Record<string, string> = { now: '지금', wait: '기다리는 자리', evidence: '근거' };
   const PREFIX = /^(지금|기다리는 자리|근거(\([^)]*\))?)\s*:\s*/;
   const lines = $derived((plan?.summary ?? []).filter((l) => Object.hasOwn(LABEL, l.id)).map((l) => ({ id: l.id, label: LABEL[l.id], text: l.text.replace(PREFIX, '') })));
+  /**
+   * 러너 열린 후보의 전략 · 상태를 이름으로 — 서버 '지금' 문장은 "러너 열린 후보 2건 — 아직 시나리오 없음"까지만 싣는다(패키지 id 는
+   * `now.runner.candidates` 칸). 같은 전략 · 같은 상태는 묶어 건수로(10-26 폰 점검: "S09_VALUE_PULLBACK_BUY OBSERVING · …" 두 번).
+   */
+  const watching = $derived.by((): string | null => {
+    const rows = plan?.now?.runner.candidates ?? [];
+    if (!rows.length) return null;
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      const key = `${say('strategy', r.strategy_id, '전략 값 없음')} ${say('candidateState', r.state, '상태 값 없음')}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return [...counts].map(([k, c]) => (c > 1 ? `${k} ${c}건` : k)).join(' · ');
+  });
 </script>
 
 <div class="sum" aria-label="종목 요약">
@@ -47,6 +62,7 @@
         <div class:lead={l.id === 'now'}>
           <dt>{l.label}</dt>
           <dd>{l.text}</dd>
+          {#if l.id === 'now' && watching}<dd class="watch">러너 후보 · {watching}</dd>{/if}
         </div>
       {/each}
     </dl>
@@ -111,6 +127,11 @@
   .lead dd {
     font-size: var(--fs-15);
     color: var(--ink);
+  }
+
+  .lead dd.watch {
+    font-size: var(--fs-13);
+    color: var(--ink2);
   }
 
   .err {

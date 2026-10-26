@@ -670,7 +670,9 @@ fn item_json(id: &str, item: &Item) -> Value {
             name,
         ),
         (Some(code), None) => blank::unjudgeable(
-            format!("이 항목 값을 계산하지 못함 — 원인 코드 {code} 가 STORY_CAUSES · ITEM_CAUSES 사전에 없음"),
+            format!(
+                "이 항목 값을 계산하지 못함 — 원인 코드 {code} 가 STORY_CAUSES · ITEM_CAUSES 사전에 없음"
+            ),
             "scrin_honey 원인 행",
             "사전에 없는 코드",
         ),
@@ -915,9 +917,9 @@ pub(super) fn block(
             ),
             "sector" => blank::unjudgeable(sector_why.clone(), "core 스크린 행 sector", "값 없음"),
             "ext200_pct" | "off_high_pct" | "trend_up" => price_why.clone(),
-            "status" => status_why
-                .clone()
-                .unwrap_or_else(|| blank::unjudgeable("러너 상태를 읽지 못함", "러너", "읽지 못함")),
+            "status" => status_why.clone().unwrap_or_else(|| {
+                blank::unjudgeable("러너 상태를 읽지 못함", "러너", "읽지 못함")
+            }),
             "card_grade" | "strategy" | "setup" => card_why.clone(),
             "days" => {
                 blank::unjudgeable(days_why.clone(), "편입 첫 세션 · 거래일 달력", "셀 수 없음")
