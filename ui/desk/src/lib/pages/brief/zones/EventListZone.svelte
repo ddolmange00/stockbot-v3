@@ -20,6 +20,8 @@
   import { overlays } from '../../../shell/overlay.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
+  import TextRow from '../TextRow.svelte';
   import TopicBody from '../TopicBody.svelte';
   import { byMarket, sourcesLine, type ZoneLine } from '../view';
   import Zone from '../Zone.svelte';
@@ -85,7 +87,43 @@
   <TopicBody state={topic} topic="eventRadar">
     {#snippet skeleton()}<SkLines lines={6} />{/snippet}
     {#snippet children(env)}
-      {#if kind === 'filing'}
+      {#if viewport.narrow}
+        <!-- 폰(2026-10-26 폰 문법) = 제목이 곧 내용인 행(TextRow — 제목 · 회색 줄이 줄을 바꾼다). 요약 3행, 시트 = 전부(+ 인물 · 기관 발표).
+             공시 회색 줄 = 종목 · 지분 변동 · 호재/악재 · 중요도, 뉴스 = 시각 · 호재/악재. 행 → 이벤트 모달(종목 칩 · 해석 · 원문). -->
+        {#if kind === 'filing'}
+          {#if filings.length === 0}
+            <p class="note">공시 없음</p>
+          {:else}
+            {#each brief ? filingRows.slice(0, 3) : filingRows as e (e.id)}
+              {@const s = e.symbols[0] ?? null}
+              <TextRow
+                title={e.title ?? e.classification?.category_label ?? '제목 없음'}
+                line={[s ? (s.name ?? s.code) : null, stake(e), e.tone && e.type === 'DISCLOSURE' ? TONE_LABEL[e.tone] : null, e.importance ? say('importance', e.importance, e.importance) : null].filter(Boolean).join(' · ') || null}
+                onopen={() => openEvent(e)}
+              />
+            {/each}
+            {#if !brief && important.length === 0}<p class="note">중요 공시 없음 — 최신 {filingRows.length}건</p>{/if}
+          {/if}
+        {:else}
+          {#if news.length === 0}
+            <p class="note">뉴스 없음</p>
+          {:else}
+            {#each news.slice(0, brief ? 3 : SHOWN) as e (e.id)}
+              <TextRow title={e.title ?? '제목 없음'} line={[when(e), e.tone ? TONE_LABEL[e.tone] : null].filter(Boolean).join(' · ')} onopen={() => openEvent(e)} />
+            {/each}
+          {/if}
+          {#if !brief}
+            <h3 class="sub">인물 · 기관 발표</h3>
+            {#if figures.length === 0}
+              <p class="note">발표 없음</p>
+            {:else}
+              {#each figures.slice(0, 4) as e (e.id)}
+                <TextRow title={e.title ?? '제목 없음'} line={e.date ?? when(e)} onopen={() => openEvent(e)} />
+              {/each}
+            {/if}
+          {/if}
+        {/if}
+      {:else if kind === 'filing'}
         {#if filings.length === 0}
           <p class="note">공시 없음</p>
         {:else}
