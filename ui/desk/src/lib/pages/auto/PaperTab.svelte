@@ -46,6 +46,11 @@
   import LedgerBook from './LedgerBook.svelte';
   import { MARKET_WORD, decimalDirection, decimalText, moneyText } from './view';
   import Segmented from '../../widgets/Segmented.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
+  import FactList, { type Fact } from '../../widgets/FactList.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
+  import { phone } from './phone.svelte';
+  import { conditionFacts, conditionRow, contestFacts, contestRow, divergenceFacts, divergenceRow, unknownFacts, unknownRow } from './paperPhone';
 
   let { market }: { market: RuntimeMarket } = $props();
 
@@ -164,6 +169,43 @@
   function sideName(row: { name: string | null; symbol: string | null; instrument_id: string | null }): string {
     return row.name ?? row.symbol ?? row.instrument_id ?? `종목 — ${NO_REASON}`;
   }
+
+  // ── 폰(정민님 10-26 폰 문법): 대회 수익률 · 수상 조건 · 확인 필요 주문 · 대사 불일치 = 한 항목 한 행, 누르면 시트 하나. 고른 항목은
+  //    열쇠로만 들고 시트 글은 지금 모델에서 다시 만든다(새 스냅샷이 와도 낡은 글을 붙들지 않음). 닫는 동안은 열쇠를 남겨 글이 사라지지 않게.
+  type PaperSheetKey = { kind: 'contest' } | { kind: 'cond'; i: number } | { kind: 'unknown'; i: number } | { kind: 'div'; key: string };
+  let sheetKey = $state<PaperSheetKey | null>(null);
+  let sheetOpen = $state(false);
+  function openSheet(k: PaperSheetKey) {
+    sheetKey = k;
+    sheetOpen = true;
+  }
+  const sheet = $derived.by((): { title: string; value: string | null; tone: 'up' | 'down' | null; facts: Fact[] } | null => {
+    const k = sheetKey;
+    if (k === null || pm === null) return null;
+    if (k.kind === 'contest' || k.kind === 'cond') {
+      const c = pm.contest;
+      if (!c) return null;
+      if (k.kind === 'contest') {
+        const r = contestRow(c, pm.currency, stamp);
+        return { title: r.title, value: r.value, tone: r.tone, facts: contestFacts(c, pm.currency, stamp) };
+      }
+      const row = CONDITION_ROWS[k.i];
+      if (!row) return null;
+      const r = conditionRow(row, c[row.key], pm.currency);
+      return { title: r.title, value: r.value, tone: null, facts: conditionFacts(row, c[row.key], pm.currency) };
+    }
+    if (k.kind === 'unknown') {
+      const u = pm.unknown_orders?.[k.i];
+      if (!u) return null;
+      const r = unknownRow(u, sideName(u), stamp);
+      return { title: r.title, value: r.value, tone: null, facts: unknownFacts(u, sideName(u), stamp) };
+    }
+    const g = pm.reconcile_divergence ? groupDivergence(pm.reconcile_divergence).find((x) => x.key === k.key) : undefined;
+    if (!g) return null;
+    const names = g.rows.map((x) => sideName(x));
+    const r = divergenceRow(g, names, stamp);
+    return { title: r.title, value: r.value, tone: null, facts: divergenceFacts(g, names, stamp) };
+  });
 </script>
 
 <div class="paper">
@@ -183,6 +225,17 @@
         {:else if runnerError}
           <p class="lead" use:tip={errorText(runnerError)}>모의 계좌 상태 조회 실패</p>
         {/if}
+      {:else if pm?.contest && phone.current}
+        <!-- 폰: 대회 수익률 한 행 + 수상 조건 네 행(지금 값 | 목표, 진행 · 상태). 기간 · 체결 · 매수 · 매도 · 대상 종목과 조건 기준 문장은 시트. -->
+        {@const c = pm.contest}
+        {@const cr = contestRow(c, pm.currency, stamp)}
+        <div class="ph-rows">
+          <PhoneRow title={cr.title} aside={cr.aside} line={cr.line} value={cr.value} valueTone={cr.tone} note={cr.note} label="대회 수익률 자세히" onopen={() => openSheet({ kind: 'contest' })} />
+          {#each CONDITION_ROWS as row, i (row.key)}
+            {@const x = conditionRow(row, c[row.key], pm.currency)}
+            <PhoneRow title={x.title} line={x.line} value={x.value} note={x.note} label="{row.label} 자세히" onopen={() => openSheet({ kind: 'cond', i })} />
+          {/each}
+        </div>
       {:else if pm?.contest}
         {@const c = pm.contest}
         {@const r = c.return}
@@ -252,6 +305,13 @@
               <p class="dim">{reasonText(pm.unknown_orders_blank_reason)}</p>
             {:else if pm.unknown_orders.length === 0}
               <p class="dim">없음</p>
+            {:else if phone.current}
+              <ul class="plist" aria-label="확인 필요 주문">
+                {#each pm.unknown_orders as u, i (i)}
+                  {@const x = unknownRow(u, sideName(u), stamp)}
+                  <li><PhoneRow title={x.title} line={x.line} value={x.value} label="{x.title} 확인 필요 주문 자세히" onopen={() => openSheet({ kind: 'unknown', i })} /></li>
+                {/each}
+              </ul>
             {:else}
               <ul class="rows">
                 {#each pm.unknown_orders as u, i (i)}
@@ -267,6 +327,13 @@
               <p class="dim">{reasonText(pm.reconcile_divergence_blank_reason)}</p>
             {:else if pm.reconcile_divergence.length === 0}
               <p class="dim">미해결 불일치 없음</p>
+            {:else if phone.current}
+              <ul class="plist" aria-label="러너 장부 · 브로커 불일치">
+                {#each groupDivergence(pm.reconcile_divergence) as g (g.key)}
+                  {@const x = divergenceRow(g, g.rows.map((r) => sideName(r)), stamp)}
+                  <li><PhoneRow title={x.title} line={x.line} value={x.value} note={x.note} label="{x.title} 자세히" onopen={() => openSheet({ kind: 'div', key: g.key })} /></li>
+                {/each}
+              </ul>
             {:else}
               <ul class="rows">
                 {#each groupDivergence(pm.reconcile_divergence) as g (g.key)}
@@ -289,6 +356,23 @@
 
       {/if}
     {/if}
+  {/if}
+  {#if phone.current}
+    <Sheet open={sheetOpen && sheet !== null} onclose={() => (sheetOpen = false)} label="{sheet?.title ?? '모의투자'} 자세히">
+      {#snippet head()}
+        {#if sheet}
+          <div class="sh-head">
+            <span class="sh-t">{sheet.title}</span>
+            {#if sheet.value}<span class="sh-v tnum" class:up={sheet.tone === 'up'} class:down={sheet.tone === 'down'}>{sheet.value}</span>{/if}
+          </div>
+        {/if}
+      {/snippet}
+      {#if sheet}
+        <div class="psheet">
+          <FactList label="{sheet.title} 자세히" facts={sheet.facts} />
+        </div>
+      {/if}
+    </Sheet>
   {/if}
 </div>
 
@@ -467,6 +551,63 @@
   @media (max-width: 1100px) {
     .pgrid > div {
       grid-column: 1 / -1;
+    }
+  }
+
+  /* 폰(정민님 10-26 폰 문법) — 한 항목 한 행(PhoneRow) + 시트. 행 묶음은 한 칸(긴 회색 줄이 값을 화면 밖으로 밀지 않게). */
+  @media (max-width: 760px) {
+    .ph-rows,
+    .plist {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      min-width: 0;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .sh-head {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      width: 100%;
+      min-width: 0;
+    }
+
+    .sh-t {
+      min-width: 0;
+      font-size: 19px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .sh-v {
+      margin-left: auto;
+      font-size: 19px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .sh-v.up {
+      color: var(--up);
+    }
+
+    .sh-v.down {
+      color: var(--down);
+    }
+
+    .psheet {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 4px;
+      padding: 0 16px 20px;
+    }
+
+    /* 공용 FactList 의 이름 칸이 긴 사유 문장에 눌려 글자 하나씩 세로로 접히지 않게 — 이름 칸은 제 폭, 줄바꿈은 값 칸에서. */
+    .psheet :global(.fact > dt) {
+      flex: none;
     }
   }
 </style>
