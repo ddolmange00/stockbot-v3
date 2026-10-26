@@ -9,16 +9,19 @@
 //! | `cash` | `broker_cash` as [`super::paper`] restates it: 예수금 (`deposit`), 주문가능현금 (`orderable_cash`), 총평가금액 (`total_eval`, KR `tot_evlu_amt`; US once execd reads the US total), the answer's time, quality and TR |
 //! | `holdings[]` | `broker_cash.balance.holdings` — each row the broker's own decimal text: 보유수량, 매입평균가, 현재가, 매입금액, 평가금액, 평가손익, 평가손익률 (`pnl_rate_pct`) |
 //! | `day` | `broker_cash.balance` 의 그날 합계 — 수수료 (`fees_today`), 매수·매도 금액 (`buy_amount_today`, `sell_amount_today`), when execd states them |
+//! | `pnl_total` | the holdings' P&L in one figure — Σ 평가손익 and Σ 매입금액 of the rows above, and their rate ([`holdings_pnl`]) |
 //!
-//! Nothing is computed here: no return, no share, no sum. A figure the broker did not state is
-//! `null` with the reason (which answer, which field), never 0. The runner's own ledger
-//! (`execution_accounts`) is not the account's truth on screen and is not
+//! One figure is derived here and nothing else: `pnl_total` (정민님 2026-10-27 "포폴에 수익 퍼센트도
+//! 나오는거지? … 없으면 당연히 있어야하는 기능이니까 추가해놔") — the sums of the broker rows' own
+//! 평가손익 / 매입금액 texts and the rate between them, from those rows only. No share, no other sum.
+//! A figure the broker did not state is `null` with the reason (which answer, which field), never 0.
+//! The runner's own ledger (`execution_accounts`) is not the account's truth on screen and is not
 //! read here.
 
 use serde_json::{Map, Value, json};
 
 use super::RuntimeRead;
-use super::paper::{broker_cash_json, money_text, venue_read};
+use super::paper::{Exact, broker_cash_json, money_text, venue_read};
 use crate::surface_http::blank::{not_applicable, reason_nulls, unjudgeable};
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
@@ -119,13 +122,18 @@ pub fn block(
             "통화 미확인",
         );
     }
+    let pnl_total = match holdings.as_array() {
+        Some(rows) => holdings_pnl(rows),
+        None => Value::Null,
+    };
     let mut out = json!({
         "account_id": account_id,
         "currency": currency,
         "cash": cash,
         "cash_blank_reason": cash_reason,
+        "pnl_total": pnl_total,
         "holdings": holdings,
-        "holdings_blank_reason": holdings_why,
+        "holdings_blank_reason": holdings_why.clone(),
         "holdings_as_of": balance
             .and_then(|b| b.get("as_of_ns"))
             .and_then(Value::as_i64)
@@ -137,6 +145,7 @@ pub fn block(
     });
     reason_nulls(&mut out, |key| match key {
         "cash" => json!(cash_reason.clone().unwrap_or_default()),
+        "pnl_total" => holdings_why.clone(),
         "holdings_as_of" | "holdings_source_tr" => unjudgeable(
             "집행기가 신선한 잔고 응답을 싣지 않음",
             "paper_venue_status.json broker_cash.balance",
@@ -173,6 +182,93 @@ fn holding_word(key: &str) -> &'static str {
         "orderable_qty" => "주문가능수량",
         _ => "값",
     }
+}
+
+/// The holdings' P&L in one figure (`pnl_total`, 정민님 2026-10-27): Σ 평가손익, Σ 매입금액 and
+/// Σ 평가금액 of the broker rows (`holding_row` output — the broker's own texts) and the rate
+/// Σ평가손익 ÷ Σ매입금액 in % to two places, truncated toward zero. A row missing a figure leaves
+/// that sum (and the rate, when it is 평가손익 or 매입금액) empty with the row named — never a
+/// partial sum. No rows = nothing held.
+fn holdings_pnl(rows: &[Value]) -> Value {
+    let mut out = json!({
+        "pnl": null,
+        "purchase": null,
+        "eval": null,
+        "rate_pct": null,
+        "rows": rows.len(),
+        "basis": "증권사 보유 행 합계 — 평가손익 합 ÷ 매입금액 합",
+    });
+    if rows.is_empty() {
+        reason_nulls(&mut out, |_| {
+            not_applicable("보유 없음 — 더할 보유 행이 없음")
+        });
+        return out;
+    }
+    let sum = |key: &str| -> Result<Exact, String> {
+        rows.iter().try_fold(Exact::default(), |acc, row| {
+            let who = row["name"]
+                .as_str()
+                .or_else(|| row["symbol"].as_str())
+                .unwrap_or("—");
+            let value = row[key]
+                .as_str()
+                .and_then(Exact::parse)
+                .ok_or_else(|| format!("{who} 의 {}", holding_word(key)))?;
+            acc.add(value)
+                .ok_or_else(|| format!("{} 합이 자릿수를 넘음", holding_word(key)))
+        })
+    };
+    let (pnl, purchase, eval) = (sum("pnl"), sum("purchase_amount"), sum("eval_amount"));
+    if let Ok(v) = &pnl {
+        out["pnl"] = json!(v.text());
+    }
+    if let Ok(v) = &purchase {
+        out["purchase"] = json!(v.text());
+    }
+    if let Ok(v) = &eval {
+        out["eval"] = json!(v.text());
+    }
+    // A missing row figure names the row; the rate also stops at a zero purchase sum.
+    let missing = |r: &Result<Exact, String>| {
+        r.as_ref().err().map(|who| {
+            format!("증권사 잔고 응답이 {who} 를 적지 않아 합계를 내지 않음 — 일부만 더하지 않음")
+        })
+    };
+    let rate = match (&pnl, &purchase) {
+        (Ok(p), Ok(base)) => p
+            .ratio_bp(*base)
+            .ok_or_else(|| "매입금액 합이 0 이라 수익률을 내지 않음".to_string()),
+        (Err(_), _) => Err(missing(&pnl).unwrap_or_default()),
+        (_, Err(_)) => Err(missing(&purchase).unwrap_or_default()),
+    };
+    if let Ok(bp) = &rate {
+        let abs = bp.unsigned_abs();
+        out["rate_pct"] = json!(format!(
+            "{}{}.{:02}",
+            if *bp < 0 { "-" } else { "" },
+            abs / 100,
+            abs % 100
+        ));
+    }
+    let reasons = [
+        ("pnl", missing(&pnl)),
+        ("purchase", missing(&purchase)),
+        ("eval", missing(&eval)),
+        ("rate_pct", rate.err()),
+    ];
+    reason_nulls(&mut out, |key| {
+        let text = reasons
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, w)| w.clone())
+            .unwrap_or_else(|| "증권사 보유 행 합계를 내지 않음".to_string());
+        unjudgeable(
+            text,
+            "paper_venue_status.json broker_cash.balance.holdings",
+            "값 없음",
+        )
+    });
+    out
 }
 
 /// One broker holding row with its name; the figures as the broker stated them.
@@ -234,5 +330,52 @@ pub fn holding_of(read: &RuntimeRead, market: &str, symbol: &str, names: &NameIn
                 "blank_reason": null,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(name: &str, pnl: Option<&str>, purchase: &str, eval: &str) -> Value {
+        json!({"symbol": name, "name": name, "pnl": pnl, "purchase_amount": purchase, "eval_amount": eval})
+    }
+
+    #[test]
+    fn pnl_total_sums_the_broker_rows_and_rates_over_the_purchase_sum() {
+        let rows = [
+            row("NC", Some("71000"), "14199500", "14270500"),
+            row("SFA", Some("-353250"), "14052150", "13698900"),
+        ];
+        let out = holdings_pnl(&rows);
+        assert_eq!(out["pnl"], "-282250");
+        assert_eq!(out["purchase"], "28251650");
+        assert_eq!(out["eval"], "27969400");
+        // -282250 / 28251650 = -0.999 % → truncated toward zero to two places.
+        assert_eq!(out["rate_pct"], "-0.99");
+        assert_eq!(out["rows"], 2);
+        assert!(out.get("pnl_blank_reason").is_none_or(Value::is_null));
+    }
+
+    #[test]
+    fn a_row_without_pnl_leaves_the_sum_and_rate_empty_with_the_row_named() {
+        let rows = [
+            row("NC", Some("71000"), "14199500", "14270500"),
+            row("HMM", None, "9623250", "9538650"),
+        ];
+        let out = holdings_pnl(&rows);
+        assert!(out["pnl"].is_null());
+        assert!(out["rate_pct"].is_null());
+        assert_eq!(out["purchase"], "23822750");
+        let why = out["pnl_blank_reason"].to_string();
+        assert!(why.contains("HMM 의 평가손익"), "{why}");
+        assert!(out["rate_pct_blank_reason"].to_string().contains("HMM"));
+    }
+
+    #[test]
+    fn no_rows_is_nothing_held() {
+        let out = holdings_pnl(&[]);
+        assert!(out["pnl"].is_null());
+        assert!(out["pnl_blank_reason"].to_string().contains("보유 없음"));
     }
 }

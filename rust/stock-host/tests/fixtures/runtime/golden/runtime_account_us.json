@@ -73,6 +73,8 @@
         "quality": "값 없음",
         "text": "집행기가 신선한 잔고 응답을 싣지 않음"
       },
+      "pnl_total": null,
+      "pnl_total_blank_reason": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음",
       "venue_state": null,
       "venue_state_blank_reason": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
     },

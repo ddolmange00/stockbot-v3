@@ -312,6 +312,24 @@ describe('ui.runtime_account.v1 broker_book — 계좌 = 증권사 그대로(FIX
     expect(b.day.why.sell_amount_today).toBe('집행기가 싣지 않음');
   });
 
+  it('보유 평가손익 합(pnl_total, 10-27) — 서버 값 그대로, 빈 합은 사유 · 옛 서버는 칸 없음 사유', () => {
+    const env = raw('runtimeAccountKr');
+    env.data.broker_book = book({
+      pnl_total: { pnl: '-282250', purchase: '28251650', eval: null, eval_blank_reason: 'HMM 의 평가금액', rate_pct: '-0.99', rows: 2, basis: '증권사 보유 행 합계 — 평가손익 합 ÷ 매입금액 합' },
+    });
+    env.data.broker_book_blank_reason = null;
+    const b = parseRuntimeAccount(env).data.broker_book!;
+    expect(b.pnl_total).toMatchObject({ pnl: '-282250', purchase: '28251650', eval: null, rate_pct: '-0.99', rows: 2 });
+    expect(b.pnl_total?.why.eval).toBe('HMM 의 평가금액');
+    expect(b.pnl_total_blank_reason).toBeNull();
+    const old = raw('runtimeAccountKr');
+    old.data.broker_book = book();
+    old.data.broker_book_blank_reason = null;
+    const o = parseRuntimeAccount(old).data.broker_book!;
+    expect(o.pnl_total).toBeNull();
+    expect(o.pnl_total_blank_reason).toContain('옛 서버');
+  });
+
   it('옛 서버(블록 없음) · 빈 블록 · 형식 어긋남 — 계좌 모델은 살리고 사유', () => {
     const old = raw('runtimeAccountKr');
     delete old.data.broker_book;

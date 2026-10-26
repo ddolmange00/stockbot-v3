@@ -1512,6 +1512,13 @@ export interface BrokerBook {
     why: Readonly<Record<string, string>>;
   } | null;
   cash_blank_reason: string | null;
+  /**
+   * 보유 평가손익 한 줄(정민님 10-27 "포폴에 수익 퍼센트" — 서버 `pnl_total`): 증권사 보유 행의 평가손익 합 · 매입금액 합 · 평가금액 합과
+   * 수익률(평가손익 합 ÷ 매입금액 합, % 둘째 자리 버림) — 서버가 증권사 행 글자로만 낸 값, 화면은 더하거나 나누지 않는다.
+   * 한 행이라도 칸이 비면 그 합은 null + 사유(일부 합 없음). 옛 서버 = null + `pnl_total_blank_reason`.
+   */
+  pnl_total: { pnl: string | null; purchase: string | null; eval: string | null; rate_pct: string | null; rows: number; basis: string; why: Readonly<Record<string, string>> } | null;
+  pnl_total_blank_reason: string | null;
   holdings: BrokerBookRow[] | null;
   holdings_blank_reason: string | null;
   holdings_as_of: string | null;
@@ -1629,11 +1636,34 @@ function parseBrokerBookOf(value: unknown, path: string, defects: RowDefect[]): 
   const h = has(o, 'holdings', path);
   const dp = `${path}.day`;
   const day = obj(has(o, 'day', path), dp);
+  // 보유 평가손익 합(10-27 서버 추가) — 옛 서버는 칸이 없다: null + 사유.
+  const hasPt = Object.prototype.hasOwnProperty.call(o, 'pnl_total');
+  const pt = hasPt ? o.pnl_total : null;
+  let pnlTotal: BrokerBook['pnl_total'] = null;
+  if (pt !== null && pt !== undefined) {
+    const pp = `${path}.pnl_total`;
+    const po = obj(pt, pp);
+    const rows = has(po, 'rows', pp);
+    if (typeof rows !== 'number' || !Number.isInteger(rows) || rows < 0) fail(`${pp}.rows`, '0 이상 정수', rows);
+    pnlTotal = {
+      pnl: decimalOrNull(has(po, 'pnl', pp), `${pp}.pnl`),
+      purchase: decimalOrNull(has(po, 'purchase', pp), `${pp}.purchase`),
+      eval: decimalOrNull(has(po, 'eval', pp), `${pp}.eval`),
+      rate_pct: decimalOrNull(has(po, 'rate_pct', pp), `${pp}.rate_pct`),
+      rows,
+      basis: str(has(po, 'basis', pp), `${pp}.basis`),
+      why: cellWhy(po, pp),
+    };
+  }
   return {
     account_id: str(has(o, 'account_id', path), `${path}.account_id`),
     currency: str(has(o, 'currency', path), `${path}.currency`),
     cash,
     cash_blank_reason: strOrNull(has(o, 'cash_blank_reason', path), `${path}.cash_blank_reason`),
+    pnl_total: pnlTotal,
+    pnl_total_blank_reason: hasPt
+      ? strOrNull(opt(o, 'pnl_total_blank_reason') ?? null, `${path}.pnl_total_blank_reason`)
+      : '서버가 보유 평가손익 합을 싣지 않음 — 이 데스크보다 옛 서버',
     holdings: h === null ? null : lenientList(h, `${path}.holdings`, parseBrokerBookRow, defects, looseId('symbol')),
     holdings_blank_reason: strOrNull(has(o, 'holdings_blank_reason', path), `${path}.holdings_blank_reason`),
     holdings_as_of: timeOrNull(has(o, 'holdings_as_of', path), `${path}.holdings_as_of`),

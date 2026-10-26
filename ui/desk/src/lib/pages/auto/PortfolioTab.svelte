@@ -229,6 +229,21 @@
     return `${n < 0 ? '−' : ''}${body}`;
   }
   const unitOf = (currency: string | null) => (currency === 'KRW' ? '원' : (currency ?? ''));
+  /**
+   * 보유 평가손익 한 줄(정민님 10-27 "포폴에 수익 퍼센트 … 당연히 있어야하는 기능") — 서버 `broker_book.pnl_total`(증권사 보유 행의
+   * 평가손익 합 · 매입금액 합에서 서버가 낸 수익률) 그대로. 빈 값은 사유 머리말(옛 서버 · 행 칸 빔 · 보유 없음).
+   */
+  function pnlLine(bk: { currency: string; pnl_total: { pnl: string | null; rate_pct: string | null; why: Readonly<Record<string, string>> } | null; pnl_total_blank_reason: string | null }): { text: string; tone: 'up' | 'down' | null; tip: string | null } {
+    const pt = bk.pnl_total;
+    if (pt === null || pt.pnl === null) {
+      const why = pt === null ? bk.pnl_total_blank_reason : (pt.why.pnl ?? null);
+      return { text: `평가손익 — ${headClause(why ? reasonText(why) : NO_REASON).head}`, tone: null, tip: why ? reasonText(why) : null };
+    }
+    const n = Number(pt.pnl);
+    const sign = n > 0 ? '+' : '';
+    const rate = pt.rate_pct !== null ? ` · ${Number(pt.rate_pct) > 0 ? '+' : ''}${decimalText(pt.rate_pct)}%` : '';
+    return { text: `평가손익 ${sign}${amt(pt.pnl, bk.currency)}${rate}`, tone: n > 0 ? 'up' : n < 0 ? 'down' : null, tip: pt.rate_pct === null && pt.why.rate_pct ? reasonText(pt.why.rate_pct) : '증권사 보유 행 합계 — 평가손익 합 ÷ 매입금액 합' };
+  }
   /** 증권사가 적지 않은 금액 칸 — 글자는 '—', 툴팁은 그 칸의 사유(0 이 아니다). */
   function fig(v: string | null, currency: string, why: string | null | undefined): { text: string; tip: string | null } {
     if (v !== null) return { text: amt(v, currency), tip: null };
@@ -275,13 +290,17 @@
               {@const hero = heroTotal ? { label: '총평가금액', v: c.total_eval } : { label: '주문가능현금', v: c.orderable_cash }}
               {@const when = `${c.usable_now ? '증권사 잔고' : '지금 값 아님'}${asOf ? ` · ${kstStamp(asOf, now.minute)} 조회` : ''}`}
               {@const cell = (label: string, v: string | null, f: { tip: string | null }, hint: string | null = null) => ({ label, value: f.tip === null && v !== null ? amtNum(v, bk.currency) : null, unit: unitOf(bk.currency), why: f.tip ? headClause(f.tip).head : null, hint })}
+              {@const pl = pnlLine(bk)}
               <PhoneBig label={hero.label} value={hero.v !== null ? amtNum(hero.v, bk.currency) : '—'} unit={hero.v !== null ? unitOf(bk.currency) : null} sub={when}>
+                <p class="ret tnum" class:up={pl.tone === 'up'} class:down={pl.tone === 'down'} use:tip={pl.tip}>{pl.text}</p>
                 <button type="button" class="pill press" onclick={() => (seedOpen = true)}>{heroTotal ? `주문가능 ${ord.text}` : '계좌 자세히'} <span aria-hidden="true">›</span></button>
               </PhoneBig>
               <Sheet open={seedOpen} onclose={() => (seedOpen = false)} label="증권사 계좌">
                 {#snippet head()}<div class="sh-head"><span class="sh-t">증권사 계좌</span><span class="sh-a">{MARKET_WORD[market]}</span></div>{/snippet}
                 <div class="psheet">
-                  <PhoneBig label={hero.label} value={hero.v !== null ? amtNum(hero.v, bk.currency) : '—'} unit={hero.v !== null ? unitOf(bk.currency) : null} sub={when} />
+                  <PhoneBig label={hero.label} value={hero.v !== null ? amtNum(hero.v, bk.currency) : '—'} unit={hero.v !== null ? unitOf(bk.currency) : null} sub={when}>
+                    <p class="ret tnum" class:up={pl.tone === 'up'} class:down={pl.tone === 'down'} use:tip={pl.tip}>{pl.text}</p>
+                  </PhoneBig>
                   <PhoneStats
                     label="증권사 계좌"
                     stats={[
@@ -300,11 +319,13 @@
                 </div>
               </Sheet>
             {:else}
+            {@const plDesk = pnlLine(bk)}
             <div class="seed" class:stale={!c.usable_now}>
               <dl class="hl">
                 <div><dt use:tip={'증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체(예수금 + 보유 평가)'}>총평가금액</dt><dd class="tnum big" use:tip={total.tip}>{total.text}</dd></div>
                 <div><dt use:tip={'증권사 예수금 — 매수 대금은 결제(국장 D+2) 전까지 아직 빠지지 않음'}>예수금</dt><dd class="tnum" use:tip={dep.tip}>{dep.text}</dd></div>
                 <div><dt use:tip={'증권사가 지금 주문에 쓸 수 있다고 답한 현금'}>주문가능현금</dt><dd class="tnum" use:tip={ord.tip}>{ord.text}</dd></div>
+                <div><dt use:tip={'증권사 보유 행 합계 — 평가손익 합 ÷ 매입금액 합'}>평가손익 · 수익률</dt><dd class="tnum" class:up={plDesk.tone === 'up'} class:down={plDesk.tone === 'down'} use:tip={plDesk.tip}>{plDesk.text.replace(/^평가손익 /, '')}</dd></div>
               </dl>
               <dl class="parts">
                 <div><dt>보유 종목</dt><dd class="tnum" use:tip={bk.holdings === null ? reasonText(bk.holdings_blank_reason) : null}>{bk.holdings === null ? '—' : `${bk.holdings.length}종목`}</dd></div>
@@ -592,6 +613,14 @@
     font-weight: 600;
   }
 
+  .seed dd.up {
+    color: var(--up);
+  }
+
+  .seed dd.down {
+    color: var(--down);
+  }
+
   .seed .parts {
     padding-top: 10px;
     border-top: 1px solid var(--line);
@@ -651,6 +680,22 @@
 
     .pill span {
       color: var(--ink3);
+    }
+
+    /* 보유 평가손익 한 줄 — 큰 숫자 바로 아래, 손익 색(상승 빨강 · 하락 파랑). */
+    .ret {
+      margin: -4px 0 10px;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--ink2);
+    }
+
+    .ret.up {
+      color: var(--up);
+    }
+
+    .ret.down {
+      color: var(--down);
     }
 
     .ph-sub,

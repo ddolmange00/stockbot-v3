@@ -173,7 +173,7 @@ fn rescale(raw: i128, from: u8, to: u8) -> Option<i128> {
 /// An exact sum of amounts at differing scales, kept at the largest; `None`
 /// once it overflowed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Exact {
+pub(super) struct Exact {
     raw: i128,
     scale: u8,
 }
@@ -183,7 +183,7 @@ impl Exact {
         Exact { raw, scale }
     }
 
-    fn add(self, other: Exact) -> Option<Exact> {
+    pub(super) fn add(self, other: Exact) -> Option<Exact> {
         let scale = self.scale.max(other.scale);
         Some(Exact {
             raw: rescale(self.raw, self.scale, scale)?.checked_add(rescale(
@@ -202,16 +202,16 @@ impl Exact {
         })
     }
 
-    fn text(self) -> String {
+    pub(super) fn text(self) -> String {
         decimal128(self.raw, self.scale)
     }
 
-    fn parse(text: &str) -> Option<Exact> {
+    pub(super) fn parse(text: &str) -> Option<Exact> {
         parse_decimal(text).map(|(raw, scale)| Exact { raw, scale })
     }
 
     /// `self / whole` in basis points (×10 000), truncated toward zero.
-    fn ratio_bp(self, whole: Exact) -> Option<i128> {
+    pub(super) fn ratio_bp(self, whole: Exact) -> Option<i128> {
         let scale = self.scale.max(whole.scale);
         let part = rescale(self.raw, self.scale, scale)?;
         let whole = rescale(whole.raw, whole.scale, scale)?;
