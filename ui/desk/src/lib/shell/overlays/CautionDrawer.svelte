@@ -19,6 +19,9 @@
   import Drawer from '../Drawer.svelte';
   import { overlays, type OverlayEntry } from '../overlay.svelte';
   import { requestTitle } from '../requestTitle';
+  import { tip } from '../tooltip.svelte';
+  import { phone } from '../../pages/auto/phone.svelte';
+  import { wordsInText } from './runtimePhone';
 
   let { entry, focus }: { entry: OverlayEntry; focus: 'all' | 'requests' } = $props();
 
@@ -101,7 +104,7 @@
     {:else}
       <div class="okline mu">{reasonText(data.blank_reason)}</div>
     {/if}
-    {#each snapshotItems as s, i (`${s.key}:${i}`)}<div class="it"><span class="lamp warn" aria-hidden="true"></span><span class="what">{s.title}</span>{#if s.detail}<span class="c">{s.detail}</span>{/if}</div>{/each}
+    {#each snapshotItems as s, i (`${s.key}:${i}`)}<div class="it"><span class="lamp warn" aria-hidden="true"></span><span class="what">{s.title}</span>{#if s.detail}{#if phone.current}<span class="c" use:tip={s.detail}>{wordsInText(s.detail, 'exportSection')}</span>{:else}<span class="c">{s.detail}</span>{/if}{/if}</div>{/each}
 
     <div bind:this={requestsEl}>
       {@render group('요청', reqs.length, '조치 요청 0', 'warn')}
@@ -136,7 +139,7 @@
       {@const topic = c.retry}
       <button type="button" class="goto" onclick={() => retryTopic(topic)}>다시 시도</button>
     {/if}
-    {#if c.detail}<span class="c">{c.detail}</span>{/if}
+    {#if c.detail}{#if phone.current}<span class="c" use:tip={c.detail}>{wordsInText(c.detail, 'exportSection')}</span>{:else}<span class="c">{c.detail}</span>{/if}{/if}
   </div>
 {/snippet}
 
@@ -269,6 +272,37 @@
   @media (prefers-reduced-motion: reduce) {
     .lamp.blink {
       animation: none;
+    }
+  }
+  /* 폰(정민님 10-26 폰 문법) — 글자 13px 하한(12 · 12.5px 칸), 묶음 머리 15px, [모두 확인] · [요청·알림 →] · [다시 시도] 44px. 구획 코드는 사전 말(원문은 툴팁). */
+  @media (max-width: 760px) {
+    .sum {
+      font-size: 15px;
+    }
+    .sum .part {
+      font-size: 14px;
+    }
+    .ack {
+      height: 44px;
+      font-size: 15px;
+    }
+    .gh {
+      margin-top: 18px;
+      font-size: 15px;
+    }
+    .okline,
+    .note,
+    .it .c,
+    .it .at {
+      font-size: 13px;
+    }
+    .it {
+      padding: 10px 0;
+      font-size: 15px;
+    }
+    .goto {
+      min-height: 44px;
+      font-size: 14px;
     }
   }
 </style>

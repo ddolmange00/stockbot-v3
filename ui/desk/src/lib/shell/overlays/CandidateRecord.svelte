@@ -333,4 +333,38 @@
     font-size: var(--fs-12);
     color: var(--ink2);
   }
+
+  /* 폰 — 128px 이름 칸 두 칸 표를 이름 위 · 값 아래 한 칸으로(값이 좁은 칸에서 글자 단위로 접히지 않게), 접힌 태그 열기 44px. */
+  @media (max-width: 760px) {
+    .kv div {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2px;
+      padding: 10px 0;
+    }
+
+    dt {
+      font-size: 13px;
+    }
+
+    dd {
+      font-size: 15px;
+    }
+
+    .rows li {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2px;
+      padding: 6px 0;
+    }
+
+    .undecided summary {
+      display: flex;
+      align-items: center;
+      min-height: 44px;
+      font-size: 13px;
+    }
+
+    .undecided p {
+      font-size: 13px;
+    }
+  }
 </style>

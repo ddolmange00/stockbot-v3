@@ -30,6 +30,9 @@
   import { autoSetupsPath } from '../../nav';
   import { router } from '../../router.svelte';
   import { SETUP_STATE_SHORT, defaultSetupKey, itemKey, setupAge, setupBotCell, setupName } from '../../pages/analysis/setups';
+  import { phone } from '../../pages/auto/phone.svelte';
+  import { tip } from '../tooltip.svelte';
+  import { plainReason } from './runtimePhone';
 
   let { market, code }: { market: RuntimeMarket; code: string } = $props();
 
@@ -112,7 +115,7 @@
       {#if setupItem}
         {@const cell = setupBotCell(setupItem, miniSetups?.runner_source ?? null)}
         <p class="row setup">
-          <span class="st">{SETUP_STATE_SHORT[setupItem.state]} <span class="mono">{setupItem.state}</span></span>
+          {#if phone.current}<span class="st" use:tip={setupItem.state}>{SETUP_STATE_SHORT[setupItem.state]}</span>{:else}<span class="st">{SETUP_STATE_SHORT[setupItem.state]} <span class="mono">{setupItem.state}</span></span>{/if}
           <span>{setupName(setupItem)}</span>
           <span class:on={cell.on}>{cell.text}</span>
           <a class="ev" href={autoHref}>자동매매</a>
@@ -137,7 +140,7 @@
       {@const c = d.bot.card.candidate}
       <p class="row">
         <span class="slot mono">{d.bot.card.slot}</span>
-        <span>{c.strategy_id}</span>
+        {#if phone.current}<Term domain="strategy" code={c.strategy_id} />{:else}<span>{c.strategy_id}</span>{/if}
         <span><Term domain="candidateState" code={c.state} />{#if c.entry_state} · <Term domain="entryState" code={c.entry_state} />{/if}</span>
         {#if c.scenario}<span class="tnum">진입 {decimalText(c.scenario.entry)}{c.scenario.stop ? ` · 손절 ${decimalText(c.scenario.stop)}` : ''}{c.scenario.target ? ` · 목표 ${decimalText(c.scenario.target)}` : ''}</span>{/if}
       </p>
@@ -202,7 +205,7 @@
           {#if l.other.market}<button type="button" class="ev" onclick={() => l.other.market && openRelated(l.other.market, l.other.code)}>{l.other.name ?? l.other.code} <span class="dim mono">{l.other.code}</span></button>{:else}<span>{l.other.code}</span>{/if}
         </p>
       {/each}
-      {#if rel.links.length === 0 && rel.links_blank_reason}<p class="dim">연계 자산 — {rel.links_blank_reason}</p>{/if}
+      {#if rel.links.length === 0 && rel.links_blank_reason}{#if phone.current}<p class="dim" use:tip={rel.links_blank_reason}>연계 자산 — {plainReason(rel.links_blank_reason)}</p>{:else}<p class="dim">연계 자산 — {rel.links_blank_reason}</p>{/if}{/if}
     {:else}
       <Blank reason={d.relations_blank_reason} compact />
     {/if}
@@ -314,5 +317,27 @@
 
   .down {
     color: var(--down);
+  }
+
+  /* 폰 — 소제목 · 보조 글 13px 하한은 그대로, 목록 단추(공시 · 이벤트 · 관계 종목)는 손가락 크기(44px) · 읽기 15px. */
+  @media (max-width: 760px) {
+    h3 {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .row {
+      font-size: 15px;
+    }
+
+    .ev {
+      min-height: 44px;
+      font-size: 15px;
+    }
+
+    .step {
+      font-size: 14px;
+    }
   }
 </style>

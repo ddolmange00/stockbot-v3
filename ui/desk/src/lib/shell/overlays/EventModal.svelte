@@ -524,4 +524,24 @@
     font-size: var(--fs-12);
     color: var(--ink3);
   }
+
+  /* 폰(정민님 10-26 폰 문법) — 본문 · 머리 보조 글 13px 하한(안쪽 EventDetail 까지), 원문 · 출처 열기 단추 44px. */
+  @media (max-width: 760px) {
+    .ev,
+    .meta {
+      --fs-12: 13px;
+    }
+
+    .off {
+      font-size: 13px;
+    }
+
+    .act {
+      display: inline-flex;
+      align-items: center;
+      height: auto;
+      min-height: 44px;
+      font-size: 15px;
+    }
+  }
 </style>

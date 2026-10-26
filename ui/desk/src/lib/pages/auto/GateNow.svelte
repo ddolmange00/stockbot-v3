@@ -8,8 +8,10 @@
   import type { RuntimeMarket } from '../../data/runtime';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
   import { gateLines, gateShort, previewMeta } from './gates';
   import { GatesNow } from './gatesNow.svelte';
+  import { phone } from './phone.svelte';
 
   let { market, candidateId }: { market: RuntimeMarket; candidateId: string } = $props();
 
@@ -22,6 +24,11 @@
 
   const stamp = (at: string) => kstStamp(at, now.minute);
   const item = $derived(gates.of(candidateId));
+  /** 폰(정민님 10-26 — 화면에 개발 글자 금지): 계획기 원문(영문 조건 · 나노초 시각) 줄은 판정 줄의 툴팁으로만, 나머지 줄은 그대로. */
+  const RAW = /^(계획기 )?원문 — /;
+  const lines = $derived(item ? gateLines(item, stamp) : []);
+  const shown = $derived(phone.current ? lines.filter((l) => !RAW.test(l)) : lines);
+  const rawTip = $derived(phone.current ? lines.filter((l) => RAW.test(l)).join('\n') || null : null);
 </script>
 
 <h3>러너 게이트 지금 <span class="dim">지금 트리거되면 · 혼자 · 중재·주문 전</span></h3>
@@ -34,9 +41,9 @@
 {:else if !item}
   <p class="dim">판정 대상 아님 — 러너는 진입을 기다리는 후보(셋업 대기 · 관찰)만 미리 본다 · {previewMeta(gates.data, stamp)}</p>
 {:else}
-  <p class="verdict" class:muted={item.verdict !== 'REFUSED' && item.verdict !== 'PASS'}>{gateShort(item)}</p>
+  <p class="verdict" class:muted={item.verdict !== 'REFUSED' && item.verdict !== 'PASS'} use:tip={rawTip}>{gateShort(item)}</p>
   <ul class="lines">
-    {#each gateLines(item, stamp) as line, i (i)}
+    {#each shown as line, i (i)}
       <li>{line}</li>
     {/each}
   </ul>

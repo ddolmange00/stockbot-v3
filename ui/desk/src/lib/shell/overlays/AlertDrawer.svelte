@@ -10,7 +10,8 @@
    * 판정 · 순서 · 접기는 서버. 여기서 하는 것은 두 시장을 같은 규칙(단계 → 최신)으로 잇는 것과 시각 표기뿐.
    */
   import { onMount } from 'svelte';
-  import { reasonText } from '../../blank';
+  import { headClause, reasonText } from '../../blank';
+  import { phone } from '../../pages/auto/phone.svelte';
   import { desk, retryTopic } from '../../data/client.svelte';
   import { ALERT_TIERS, sourceLines, tierTotals, type AlertGroup, type AlertRow, type AlertTier } from '../../data/alertFeed';
   import { fetchAlertMutes, mutable, postAlertMute, type AlertMutesData } from '../../data/alertMutes';
@@ -210,7 +211,7 @@
         <li class="cause">
           <span class="mk">{s.market === 'KR' ? '국장' : '미장'}</span>
           <Term domain="alertSource" code={s.name} /> · <Term domain="alertSourceStatus" code={s.status} />
-          {#if s.blank_reason}<span class="d"> — {s.blank_reason}</span>{/if}
+          {#if s.blank_reason}{#if phone.current}<span class="d" use:tip={s.blank_reason}> — {headClause(s.blank_reason).head}</span>{:else}<span class="d"> — {s.blank_reason}</span>{/if}{/if}
         </li>
       {/each}
     </ul>
@@ -605,7 +606,20 @@
     }
 
     .hit {
-      min-height: 40px;
+      min-height: 44px;
+    }
+
+    /* 정민님 10-26 폰 문법 — 보조 글 13px 하한, 펼치기 · 끄기 · 다시 켜기 · 주의 목록 · 관심 목록 단추는 손가락 크기(44px · 14px). */
+    .feed {
+      --fs-12: 13px;
+    }
+
+    .more,
+    .link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      font-size: 14px;
     }
   }
 </style>

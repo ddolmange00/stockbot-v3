@@ -43,6 +43,10 @@
   import { scopeName } from '../../pages/analysis/setups';
   import { overlays, type OverlayContent, type OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
+  import FactList from '../../widgets/FactList.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
+  import { phone } from '../../pages/auto/phone.svelte';
+  import { candidateStateFacts, positionGroups, positionHead, scenarioFacts } from './runtimePhone';
 
   type Content = Extract<OverlayContent, { type: 'runtimeCandidate' | 'runtimePosition' | 'runtimeLane' }>;
   let { entry, content }: { entry: OverlayEntry; content: Content } = $props();
@@ -109,6 +113,18 @@
     overlays.open('drawer', { type: 'runtimeCandidate', id }, { returnFocus: event.currentTarget as HTMLElement });
   }
 
+  /** 폰 레인 한 행의 회색 줄 — 상태 · 진입 상태 · 종결 사유(사전 말)와 시각. 패키지 · 판은 행을 누르면 여는 셋업 서랍에. */
+  function laneLine(r: CandidateRow): string {
+    const states = [say('candidateState', r.state), r.entry_state ? say('entryState', r.entry_state) : null, r.terminal_reason ? say('terminal', r.terminal_reason) : null].filter(Boolean).join(' · ');
+    return `${states} · ${r.terminal_reason ? `종결 ${stamp(r.ended_at)}` : `발견 ${stamp(r.created_at)}`}`;
+  }
+
+  /** 폰 레인 행 → 셋업 서랍(행은 PhoneRow 라 누른 요소는 지금 초점이 있는 요소). */
+  function openCandidateHere(id: string) {
+    const from = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    overlays.open('drawer', { type: 'runtimeCandidate', id }, { returnFocus: from });
+  }
+
   function nameOf(r: { name: string | null; symbol: string | null; instrument_id: string }): string {
     return r.name ?? r.symbol ?? r.instrument_id;
   }
@@ -140,6 +156,147 @@
   {#if loading && !candidate && !position && !lane}
     <SkLines lines={8} />
   {/if}
+
+  {#if phone.current}
+    <!-- 폰(정민님 10-26 폰 문법): 112px 이름 칸 표 → 묶음별 이름–값 줄(FactList), 포지션 머리 = 이름 · 손익 크게 · 상태 한 줄,
+         러너 원문(관리 메모 · 사다리 원장)은 접어 둔다(지우지 않음), id · 식 · 정책 판은 툴팁. 데스크(>760px)는 아래 원래 표 그대로. -->
+    <div class="ph">
+      {#if content.type === 'runtimeCandidate' && candidate}
+        {@const c = candidate.candidate}
+        {@const market = marketOf(candidate.market)}
+        {@const compareKey = compareKeyOf(candidate)}
+        <header class="head">
+          <p class="nm">{nameOf(c)} {#if c.symbol}<span class="dim tnum">{c.symbol}</span>{/if}</p>
+          <p class="now"><Term domain="candidateState" code={c.state} />{#if c.entry_state}{' · '}<Term domain="entryState" code={c.entry_state} />{/if}{#if c.terminal_reason}{' · '}<Term domain="terminal" code={c.terminal_reason} />{/if}</p>
+          <p class="sub"><span use:tip={`${c.strategy_id}@${c.strategy_version}`}><Term domain="strategy" code={c.strategy_id} /></span>{' · '}<Term domain="horizon" code={c.horizon} />{' · 발견 '}<Term domain="discoveryAxis" code={c.discovery_axis} /></p>
+          {#if c.blank_reason}{@const b = headClause(c.blank_reason)}<p class="dim" use:tip={b.tip}>{b.head}</p>{/if}
+        </header>
+        {#if c.scenario}
+          {@const s = c.scenario}
+          <h3>셋업 <span class="dim" use:tip={s.scenario_id}>{scopeName(c.structural_scope) ?? say('strategy', c.strategy_id, '셋업 이름을 용어집에서 찾지 못함')} · 개정 {s.revision}</span></h3>
+          <FactList label="셋업" facts={scenarioFacts(c, now.ms, now.minute)} />
+          <div class="ladder"><StopLadder entry={s.entry} x={s.structure_floor} h={s.stop} unit={c.market === 'US' ? ' USD' : '원'} /></div>
+        {:else}
+          <p class="dim">셋업 전 — 아직 {say('candidateState', c.state, c.state)} 단계</p>
+        {/if}
+        {#if market}<GateNow {market} candidateId={c.candidate_id} />{/if}
+        <CandidateRecord grade={candidate.candidate_grade} tags={candidate.tags} rank={candidate.capital_rank} {market} />
+        <CandidateFlow {market} symbol={c.symbol} />
+        <h3>상태 기록</h3>
+        <FactList label="상태 기록" facts={candidateStateFacts(c, now.minute)} />
+        {#if candidate.positions.length}
+          <h3>이 종목의 포지션</h3>
+          <div class="ph-acts">
+            {#each candidate.positions as p, i (p.position_id)}
+              <button type="button" class="ph-btn" use:tip={p.position_id} onclick={(e) => openPosition(p.position_id, e)}>포지션{candidate.positions.length > 1 ? ` ${i + 1}` : ''} 열기 →</button>
+            {/each}
+          </div>
+        {/if}
+        {#if (market && c.symbol) || compareKey}
+          <div class="ph-acts">
+            {#if market && c.symbol}<a class="ph-btn" href={router.href(analysisPath(market, c.symbol))}>종목분석 열기 →</a>{/if}
+            {#if compareKey}
+              {@const inBasket = discoverState.compare.includes(compareKey)}
+              {@const full = !inBasket && discoverState.compare.length >= COMPARE_MAX}
+              <button
+                type="button"
+                class="ph-btn"
+                aria-pressed={inBasket}
+                aria-disabled={full}
+                use:tip={full ? `비교 바구니는 최대 ${COMPARE_MAX}종목` : null}
+                onclick={() => !full && discoverState.toggleCompare(compareKey)}>{inBasket ? '비교에서 빼기' : '비교에 담기'}{discoverState.compare.length ? ` (${discoverState.compare.length}/${COMPARE_MAX})` : ''}</button
+              >
+            {/if}
+          </div>
+        {/if}
+      {/if}
+
+      {#if content.type === 'runtimePosition' && position}
+        {@const p = position.position}
+        {@const h = positionHead(p)}
+        <header class="ph-head">
+          <div class="ph-l">
+            <p class="nm">{h.title} {#if h.aside}<span class="dim tnum">{h.aside}</span>{/if}</p>
+            <p class="now">{h.line}</p>
+          </div>
+          <div class="ph-r">
+            <span class="big tnum" class:up={h.tone === 'up'} class:down={h.tone === 'down'}>{h.value}</span>
+            {#if h.note}<span class="dim">{h.note}</span>{/if}
+          </div>
+        </header>
+        {#each positionGroups(p, now.ms, now.minute) as g (g.title)}
+          <h3>{g.title}</h3>
+          <FactList label={g.title} facts={g.facts} />
+        {/each}
+        <h3>논지 — 러너 관리 기록</h3>
+        <ThesisView thesis={p.thesis} />
+        {#if p.capital_actions.length}
+          <h3>기업행동 재기준 {p.capital_actions.length}</h3>
+          <ul class="rows">
+            {#each p.capital_actions as a (a.action_id)}
+              <li use:tip={`${a.action_id} · 원장 개정 ${a.revision}`}>
+                <Term domain="rebaseStatus" code={a.status} /> · 권리락 {a.ex_date} · 수량 ×{a.qty_factor}{a.price_factor !== a.qty_factor ? ` · 가격 ÷${a.price_factor}` : ''}
+                · {a.qty_before !== null ? decimalText(a.qty_before) : '—'} → {a.expected_qty !== null ? decimalText(a.expected_qty) : '—'}주{a.fraction_rem ? ` · 단주 대금 원가 ${a.removed_cost !== null ? decimalText(a.removed_cost) : '—'}` : ''}{a.corrections ? ` · 정정 ${a.corrections}회` : ''}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if p.rebase_notes === null}
+          {#if p.rebase_notes_blank_reason}<p class="dim">재기준 알림 — {p.rebase_notes_blank_reason}</p>{/if}
+        {:else if p.rebase_notes.length}
+          <h3>재기준 알림 {p.rebase_notes.length}</h3>
+          <ul class="rows">
+            {#each p.rebase_notes as n, i (i)}
+              <li use:tip={n.code}>{stamp(n.decided_at)} · {reasonByCode(n.code, ['pm'])?.ko ?? n.code}{#if n.text} · {n.text}{:else if n.text_blank_reason}<span class="dim"> · {n.text_blank_reason}</span>{/if}</li>
+            {/each}
+          </ul>
+        {/if}
+        <details class="raw">
+          <summary>관리 메모 — 러너 원문</summary>
+          <ValueView value={p.sidecar} />
+        </details>
+        <details class="raw">
+          <summary>사다리 · 청산 주문 · 체결 원장 — 러너 원문</summary>
+          <ValueView value={{ ladder: p.ladder, exit_orders: p.exit_order_list, fills: p.fill_ledger }} />
+        </details>
+        <h3>체결 {position.fills?.length ?? '—'}</h3>
+        {#if position.fills === null}<p class="dim">{position.fills_blank_reason}</p>{/if}
+        <ul class="rows">
+          {#each position.fills ?? [] as f (f.fill_id)}
+            <li>{stamp(f.occurred_at)} · <Term domain="side" code={f.side} /> {decimalText(f.qty)}주 @ {decimalText(f.price)} · 수수료 {decimalText(f.fee)} · <Term domain="attribution" code={f.attribution} /></li>
+          {/each}
+        </ul>
+        <h3>로트 변동 {position.lot_events.length}</h3>
+        <ul class="rows">
+          {#each position.lot_events as e (e.causal_seq)}
+            <li use:tip={`체결 ${e.fill_id}`}><span class="tnum">{e.causal_seq}번째</span> · 가격 {decimalText(e.price)}</li>
+          {/each}
+        </ul>
+        <p class="dim">수동 청산 단추는 실거래 전까지 두지 않는다.</p>
+      {/if}
+
+      {#if content.type === 'runtimeLane' && lane}
+        <p class="sub">{lane.total_count}건 · {lane.lane.startsWith('CLOSED') ? '끝난 늦은 순' : '발견 늦은 순'}{#if lane.blank_reason} · {lane.blank_reason}{/if}</p>
+        <ul class="plist">
+          {#each laneRows as r (r.candidate_id)}
+            <li>
+              <PhoneRow
+                title={nameOf(r)}
+                line={laneLine(r)}
+                value={r.scenario ? decimalText(r.scenario.entry) : null}
+                note={r.scenario ? '진입선' : null}
+                label="{nameOf(r)} 셋업 열기"
+                onopen={() => openCandidateHere(r.candidate_id)}
+              />
+            </li>
+          {/each}
+        </ul>
+        {#if laneRows.length < lane.total_count}
+          <button type="button" class="more" disabled={loading} onclick={() => load(laneRows.length)}>더 보기 ({laneRows.length}/{lane.total_count})</button>
+        {/if}
+      {/if}
+    </div>
+  {:else}
 
   {#if content.type === 'runtimeCandidate' && candidate}
     {@const c = candidate.candidate}
@@ -329,6 +486,7 @@
       <button type="button" class="more" disabled={loading} onclick={() => load(laneRows.length)}>더 보기 ({laneRows.length}/{lane.total_count})</button>
     {/if}
   {/if}
+  {/if}
 
 </Drawer>
 
@@ -455,4 +613,137 @@
     margin-top: 16px;
   }
 
+  /* 폰(`.ph` 는 폰 갈래에만 있다) — 글자 13px 하한(안쪽 구획 GateNow · CandidateRecord · CandidateFlow · ThesisView 까지), 단추 44px. */
+  .ph {
+    --fs-12: 13px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+
+  .ph h3 {
+    margin-top: 16px;
+    padding-top: 14px;
+    font-size: 16px;
+  }
+
+  .ph .nm {
+    font-size: 20px;
+  }
+
+  .ph .now {
+    font-size: 15px;
+  }
+
+  .ph .sub,
+  .ph .dim,
+  .ph .rows {
+    font-size: 13px;
+  }
+
+  /* 데스크의 줄 격자(.rows li = grid)는 글 조각마다 한 줄로 쪼개진다 — 폰은 한 문장으로 흐르게. */
+  .ph .rows li {
+    display: block;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 14px;
+  }
+
+  .ph-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    margin-bottom: 4px;
+  }
+
+  .ph-l,
+  .ph-r {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .ph-r {
+    flex: none;
+    justify-items: end;
+    text-align: right;
+  }
+
+  .big {
+    font-size: 20px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .up {
+    color: var(--up);
+  }
+
+  .down {
+    color: var(--down);
+  }
+
+  .ladder {
+    margin-top: 12px;
+  }
+
+  .plist {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .ph-acts {
+    display: grid;
+    gap: 8px;
+    margin-top: 12px;
+  }
+
+  .ph-btn {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    background: var(--s1);
+    color: var(--ink);
+    font-size: 15px;
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .ph-btn[aria-disabled='true'] {
+    color: var(--ink3);
+    border-style: dashed;
+  }
+
+  .ph .more {
+    min-height: 44px;
+    font-size: 15px;
+  }
+
+  .raw {
+    margin-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+
+  .raw summary {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    font-size: 15px;
+    color: var(--ink2);
+    cursor: pointer;
+  }
+
+  /* 공용 FactList 의 이름 칸이 긴 사유 문장에 눌려 글자 하나씩 세로로 접히지 않게 — 이름 칸은 제 폭, 줄바꿈은 값 칸에서. */
+  .ph :global(.fact > dt) {
+    flex: none;
+    max-width: 45%;
+  }
 </style>

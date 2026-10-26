@@ -27,6 +27,7 @@
   import { sessionRow } from '../../data/marketSession';
   import { describeError } from '../../data/protocol';
   import { sessionLine } from '../session';
+  import { phone } from '../../pages/auto/phone.svelte';
 
   $effect(() => commandDesk.demand('p10-switches'));
   const cmdData = $derived(
@@ -113,7 +114,7 @@
     <h3 class="rt-h first">안전</h3>
     <dl class="kv">
       <div><dt>모드</dt><dd>{say('mode', d.mode)}</dd></div>
-      <div><dt>주문 능력</dt><dd>{say('capability', d.order_capability)}{#if d.order_capability_reason}<span class="r">{' — '}{say('capability', d.order_capability_reason)}</span>{/if}<span class="r">{' — '}{orderCapabilityNote(d).source}</span></dd></div>
+      <div><dt>주문 능력</dt><dd use:tip={phone.current ? orderCapabilityNote(d).source : null}>{say('capability', d.order_capability)}{#if d.order_capability_reason}<span class="r">{' — '}{say('capability', d.order_capability_reason)}</span>{/if}{#if !phone.current}<span class="r">{' — '}{orderCapabilityNote(d).source}</span>{/if}</dd></div>
       <div>
         <dt>러너</dt>
         <dd>
@@ -322,5 +323,38 @@
 
   .rt-h.first {
     margin-top: 0;
+  }
+
+  /* 폰(정민님 10-26 폰 문법) — 104px 이름 칸 표를 이름 위 · 값 아래 한 칸으로, 글자 13px 하한, 소제목 16px.
+     자동매매 스위치 · 플랫폼 명령 · 명령 기록(확인 · 거부 문구)은 그 부품 그대로 — 여기서는 칸 배치만 바꾼다. */
+  @media (max-width: 760px) {
+    .kv div {
+      grid-template-columns: minmax(0, 1fr);
+      align-items: start;
+      gap: 2px;
+      padding: 10px 0;
+      font-size: 15px;
+    }
+
+    dt,
+    .gen,
+    .blank,
+    .cmd-h {
+      font-size: 13px;
+    }
+
+    .sum {
+      font-size: 15px;
+    }
+
+    .sl {
+      margin-top: 4px;
+      font-size: 14px;
+    }
+
+    .rt-h {
+      margin-top: 22px;
+      font-size: 16px;
+    }
   }
 </style>

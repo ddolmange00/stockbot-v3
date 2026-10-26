@@ -16,6 +16,10 @@
   import { overlays, type OverlayEntry } from '../overlay.svelte';
   import { recent } from '../recent.svelte';
   import { tip } from '../tooltip.svelte';
+  import { phone } from '../../pages/auto/phone.svelte';
+
+  /** 폰 머리의 시장 말(코드 'KR' · 'US' 대신 — 원래 코드는 툴팁). */
+  const MARKET_WORD: Record<string, string> = { KR: '국장', US: '미장' };
 
   let { entry, market, code }: { entry: OverlayEntry; market: string; code: string } = $props();
 
@@ -95,7 +99,7 @@
   {#snippet subtitle()}
     <span class="ids">
       <span class="mono">{code}</span>
-      <span class="mkt mono">{market}</span>
+      {#if phone.current}<span use:tip={market}>{MARKET_WORD[market] ?? market}</span>{:else}<span class="mkt mono">{market}</span>{/if}
       {#if ref === 'pending'}
         <Skeleton width="72px" height="12px" />
       {:else if ref?.market}
@@ -187,5 +191,27 @@
     color: var(--ink3);
     background: transparent;
     border-style: dashed;
+  }
+
+  /* 폰 — 단추 넷을 두 칸 두 줄(44px, 한 줄 글자)로: 좁은 폭에서 글자가 두 줄로 접히던 것을 막는다. 동작 · 막힘 사유는 그대로. */
+  @media (max-width: 760px) {
+    .actions {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .act {
+      height: auto;
+      min-height: 44px;
+      padding: 0 10px;
+      font-size: 15px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stage {
+      font-size: 15px;
+    }
   }
 </style>

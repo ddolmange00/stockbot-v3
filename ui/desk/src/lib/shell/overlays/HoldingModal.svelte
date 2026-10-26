@@ -24,6 +24,8 @@
   import { overlays, type OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
   import { purposeOf } from '../../pages/auto/orderBook';
+  import { headClause } from '../../blank';
+  import { phone } from '../../pages/auto/phone.svelte';
 
   let {
     entry,
@@ -193,7 +195,11 @@
         <p class="src">{head.source}</p>
       </div>
     {/if}
-    {#if posError}
+    {#if posError && phone.current}
+      <!-- 폰: 오류 문장은 머리말만(원천 · id 가 섞인 설명 전체는 툴팁), 다시 단추는 44px. -->
+      {@const e = headClause(describeError(posError))}
+      <p class="why" use:tip={e.tip}>분할매수 · 익절 · 손절 줄을 못 받음 — {e.head} <button type="button" class="link small" onclick={() => loadPosition(id)}>다시</button></p>
+    {:else if posError}
       <p class="why">분할매수 · 익절 · 손절 줄을 못 받음 — {describeError(posError)} <button type="button" class="link small" onclick={() => loadPosition(id)}>다시</button></p>
     {:else if !p}
       <SkLines lines={3} />
@@ -501,6 +507,54 @@
     .go {
       flex: 1;
       min-height: 44px;
+    }
+
+    /* 폰(정민님 10-26 폰 문법) — 글자 13px 하한 · 줄 한 칸을 두 줄로(이름 · 가격 · 수량 / 상태 글), 단추 44px. */
+    .pos {
+      --fs-12: 13px;
+      font-size: 15px;
+    }
+
+    .meta {
+      font-size: 13px;
+    }
+
+    h3 {
+      font-size: 15px;
+      color: var(--ink);
+    }
+
+    .rows {
+      gap: 0;
+    }
+
+    .rows li {
+      grid-template-columns: 48px minmax(0, 1fr) auto;
+      gap: 2px 10px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .rows li:last-child {
+      border-bottom: 0;
+    }
+
+    .rows .v {
+      font-size: 16px;
+    }
+
+    .rows .w {
+      grid-column: 2 / -1;
+      text-align: left;
+    }
+
+    .rows .w:empty {
+      display: none;
+    }
+
+    .small {
+      min-height: 44px;
+      font-size: 15px;
     }
   }
 </style>

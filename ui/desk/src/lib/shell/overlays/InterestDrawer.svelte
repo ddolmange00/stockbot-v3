@@ -300,4 +300,42 @@
   .cause {
     color: var(--ink2);
   }
+
+  /* 폰(정민님 10-26 폰 문법) — ▲ ▼ 메모 빼기 · 넣기 · 저장 단추 44px(12px 글자 → 14px), 입력 16px(폰 확대 방지) · 44px, 보조 글 13px 하한. */
+  @media (max-width: 760px) {
+    h3 {
+      font-size: 16px;
+    }
+
+    .t {
+      font-size: 15px;
+    }
+
+    .acts {
+      gap: 4px;
+    }
+
+    .link,
+    .more {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 44px;
+      min-height: 44px;
+      font-size: 14px;
+    }
+
+    .who {
+      min-height: 44px;
+    }
+
+    .mk {
+      font-size: 13px;
+    }
+
+    input {
+      min-height: 44px;
+      font-size: 16px;
+    }
+  }
 </style>
