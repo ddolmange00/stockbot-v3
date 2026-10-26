@@ -218,6 +218,27 @@ const LIVE_RESERVATIONS: &str = "SELECT count(*) FROM capital_reservations \
 const UNACKED_FRAMES: &str =
     "SELECT count(*) FROM ipc_outbox WHERE channel = 'EXECUTION' AND acked_at_ns IS NULL";
 
+/// Instruments something works toward an order on: an order not final or a buy not yet handed to
+/// execution ([`PENDING_ORDERS`]' rows, which name an instrument and no strategy).
+const WORKING_INSTRUMENTS: &str = "SELECT instrument_id FROM open_orders WHERE state NOT IN \
+     ('FILLED','CANCELLED','REJECTED') UNION SELECT instrument_id FROM pending_buys";
+
+/// Instruments one strategy holds an open lot on — the lots [`OPEN_LOTS`] counts.
+const OPEN_LOT_INSTRUMENTS: &str = "SELECT instrument_id FROM open_positions \
+      WHERE management_owner_strategy = ?1 AND qty_raw <> 0 \
+     UNION \
+     SELECT instrument_id FROM position_state \
+      WHERE json_extract(state_json, '$.pin.management_owner_strategy') = ?1 \
+        AND json_extract(state_json, '$.phase') IS NOT 'CLOSED'";
+
+/// Live capital reservations ([`LIVE_RESERVATIONS`]) that back neither an order not final nor a
+/// pending buy: money held toward an order no instrument row shows.
+const UNBACKED_RESERVATIONS: &str = "SELECT count(*) FROM capital_reservations \
+     WHERE state NOT IN ('REJECT','COMMITTED','RELEASED','EXPIRED') \
+       AND reservation_id NOT IN (SELECT intent_id FROM open_orders \
+            WHERE state NOT IN ('FILLED','CANCELLED','REJECTED')) \
+       AND reservation_id NOT IN (SELECT reservation_id FROM pending_buys)";
+
 /// Every candidate with its row version, as the runner restores them
 /// (`service/durable/runner.rs` `runner_state`).
 const CANDIDATE_ROWS: &str =
@@ -765,6 +786,10 @@ pub struct SupersedeReport {
     pub past_expiry: u64,
     /// Candidates of `superseded` an earlier run already linked to `by`.
     pub previously_superseded: u64,
+    /// Open candidates of a held `superseded` left open: each works toward an order (an entry past
+    /// its trigger), or sits on an instrument where the strategy holds an open lot or something
+    /// works toward an order. `0` when `superseded` is not held.
+    pub kept_open: u64,
 }
 
 /// The one JSON line `stockctl packages` prints for an outcome:
@@ -1199,7 +1224,9 @@ pub fn rollback(
 ///   activation would load;
 /// * `superseded` is registered and the active set deploys the strategy at it,
 ///   or at `by_version` already ([`PackagesError::NotCurrent`]);
-/// * the strategy owns no open lot ([`PackagesError::OpenLots`]);
+/// * the strategy owns no open lot ([`PackagesError::OpenLots`]) — unless the
+///   set deploys it at `by_version` and holds `superseded` `NO_NEW` beside it,
+///   for its lots (below);
 /// * nothing works toward an order ([`PackagesError::WorkingOrders`]): no open
 ///   candidate of the strategy, of any version, has an entry past its trigger
 ///   (`ORDER_PENDING`, `ACTIVE`, or `TRIGGERED` under a registered order
@@ -1220,6 +1247,17 @@ pub fn rollback(
 /// A candidate whose scenario had already expired at the instant closes
 /// `SUPERSEDED` all the same, and the report counts it
 /// ([`SupersedeReport::past_expiry`]).
+///
+/// A held `superseded` (owner 2026-10-26: the waiting candidates of an old
+/// version held for its lots never enter, and the runner still walks them every
+/// tick) keeps its lots, its `NO_NEW` place in the set, and every open
+/// candidate that works toward an order or sits where one could touch it: an
+/// entry past its trigger (any `TRIGGERED`, `ORDER_PENDING`, `ACTIVE`), or an
+/// instrument where the strategy holds an open lot, an order is not final or a
+/// buy is pending ([`SupersedeReport::kept_open`]). The rest close as above.
+/// Its orders are its lots' own work, so they keep nothing else from closing;
+/// an unacknowledged execution frame, or a live reservation no order or pending
+/// buy backs, refuses as [`PackagesError::WorkingOrders`].
 pub fn supersede(
     state_dir: &Path,
     superseded: &PackageRef,
@@ -1296,6 +1334,7 @@ pub fn supersede(
             closed_groups: plan.groups,
             past_expiry: plan.past_expiry,
             previously_superseded: plan.previously,
+            kept_open: plan.kept_open,
         })
     })
 }
@@ -1774,6 +1813,22 @@ struct Supersession {
     groups: Vec<SupersededGroup>,
     past_expiry: u64,
     previously: u64,
+    kept_open: u64,
+}
+
+/// One column of strings `sql` answers, bound to `strategy_id` when it takes a parameter.
+fn strings(
+    conn: &Connection,
+    sql: &str,
+    strategy_id: Option<&str>,
+) -> Result<BTreeSet<String>, PackagesError> {
+    let mut stmt = conn.prepare(sql).map_err(storage)?;
+    let rows = match strategy_id {
+        Some(id) => stmt.query_map(params![id], |row| row.get::<_, String>(0)),
+        None => stmt.query_map([], |row| row.get::<_, String>(0)),
+    }
+    .map_err(storage)?;
+    rows.collect::<Result<_, _>>().map_err(storage)
 }
 
 /// The gates of [`supersede`], in its documented order, and the closes they
@@ -1794,13 +1849,19 @@ fn plan_supersession(
         });
     }
     let active = registry::active_revision(conn).map_err(PackagesError::Storage)?;
-    let current = match active {
-        Some(revision) => deployed(conn, revision)
-            .map_err(|error| pointed(error, revision))?
-            .into_iter()
-            .find(|member| member.strategy_id == strategy_id),
-        None => None,
+    let set = match active {
+        Some(revision) => deployed(conn, revision).map_err(|error| pointed(error, revision))?,
+        None => Vec::new(),
     };
+    let current = set
+        .iter()
+        .find(|member| member.strategy_id == strategy_id);
+    // `superseded` held NO_NEW beside the member at `successor` (`package-set.ps1`, a re-versioned
+    // strategy with open lots): its lots keep its rules, and only its waiting candidates close.
+    let held = current.is_some_and(|member| !member.held && member.version == successor.version)
+        && set.iter().any(|member| {
+            member.held && member.strategy_id == strategy_id && member.version == superseded.version
+        });
     match current {
         Some(member)
             if member.version == superseded.version || member.version == successor.version => {}
@@ -1823,12 +1884,14 @@ fn plan_supersession(
             });
         }
     }
-    let open_lots = count(conn, OPEN_LOTS, strategy_id)?;
-    if open_lots != 0 {
-        return Err(PackagesError::OpenLots {
-            strategy_id: strategy_id.to_owned(),
-            count: open_lots,
-        });
+    if !held {
+        let open_lots = count(conn, OPEN_LOTS, strategy_id)?;
+        if open_lots != 0 {
+            return Err(PackagesError::OpenLots {
+                strategy_id: strategy_id.to_owned(),
+                count: open_lots,
+            });
+        }
     }
     let (mut candidates, mut rows) = restored(conn)?;
     let intents = registered_intents(conn)?;
@@ -1855,22 +1918,56 @@ fn plan_supersession(
         })
         .map(|record| record.id().as_str())
         .collect();
-    let orders = count_all(conn, PENDING_ORDERS)?;
-    let reservations = count_all(conn, LIVE_RESERVATIONS)?;
     let frames = count_all(conn, UNACKED_FRAMES)?;
-    if !in_flight.is_empty() || orders != 0 || reservations != 0 || frames != 0 {
-        return Err(PackagesError::WorkingOrders {
-            strategy_id: strategy_id.to_owned(),
-            detail: format!(
-                "{} of them have an entry past its trigger{}, and the runtime holds {orders} \
-                 pending order(s) or buy(s), {reservations} live capital reservation(s) and \
-                 {frames} unacknowledged execution frame(s)",
-                in_flight.len(),
-                in_flight
-                    .first()
-                    .map_or_else(String::new, |id| format!(" ({id} first)")),
-            ),
-        });
+    let mut kept: BTreeSet<CandidateId> = BTreeSet::new();
+    if held {
+        // The held version keeps working its lots — an exit, a ladder leg — so orders are no
+        // reason to refuse; what they touch stays open instead. A frame the peer has not
+        // acknowledged, or money reserved toward an order no row names, is read as the
+        // supersession of a member is: refused.
+        let unbacked = count_all(conn, UNBACKED_RESERVATIONS)?;
+        if frames != 0 || unbacked != 0 {
+            return Err(PackagesError::WorkingOrders {
+                strategy_id: strategy_id.to_owned(),
+                detail: format!(
+                    "the runtime holds {frames} unacknowledged execution frame(s) and {unbacked} \
+                     live capital reservation(s) no order or pending buy backs"
+                ),
+            });
+        }
+        let working = strings(conn, WORKING_INSTRUMENTS, None)?;
+        let lots = strings(conn, OPEN_LOT_INSTRUMENTS, Some(strategy_id))?;
+        kept = candidates
+            .iter()
+            .filter(|record| {
+                record.is_open()
+                    && record.id().strategy_id() == strategy_id
+                    && record.id().strategy_version() == superseded.version
+                    && (matches!(
+                        record.entry(),
+                        Some(EntryState::Triggered | EntryState::OrderPending | EntryState::Active)
+                    ) || working.contains(record.id().instrument_id())
+                        || lots.contains(record.id().instrument_id()))
+            })
+            .map(|record| record.id().clone())
+            .collect();
+    } else {
+        let orders = count_all(conn, PENDING_ORDERS)?;
+        let reservations = count_all(conn, LIVE_RESERVATIONS)?;
+        if !in_flight.is_empty() || orders != 0 || reservations != 0 || frames != 0 {
+            return Err(PackagesError::WorkingOrders {
+                strategy_id: strategy_id.to_owned(),
+                detail: format!(
+                    "{} of them have an entry past its trigger{}, and the runtime holds {orders} \
+                     pending order(s) or buy(s), {reservations} live capital reservation(s) and \
+                     {frames} unacknowledged execution frame(s)",
+                    in_flight.len(),
+                    in_flight
+                        .first()
+                        .map_or_else(String::new, |id| format!(" ({id} first)")),
+                ),
+            });
+        }
     }
     let targets: Vec<CandidateId> = candidates
         .iter()
@@ -1878,6 +1975,7 @@ fn plan_supersession(
             record.is_open()
                 && record.id().strategy_id() == strategy_id
                 && record.id().strategy_version() == superseded.version
+                && !kept.contains(record.id())
         })
         .map(|record| record.id().clone())
         .collect();
@@ -1953,6 +2051,8 @@ fn plan_supersession(
             .collect(),
         past_expiry,
         previously: u64::try_from(previously)
+            .map_err(|_| PackagesError::Storage(DomainError::NumericOverflow))?,
+        kept_open: u64::try_from(kept.len())
             .map_err(|_| PackagesError::Storage(DomainError::NumericOverflow))?,
     })
 }

@@ -532,6 +532,7 @@ function Invoke-PackageSetRegistry([string]$Ctl, [string]$StateDir, $Targets, [s
     Log ("  registry revision {0}: {1}" -f $revision, $(if ($members.Count) { ($members | ForEach-Object { '{0}={1}{2}' -f $_.strategy, $_.state, $(if ($_.held -eq $true) { ' (held)' } else { '' }) }) -join ' ' } else { '(none)' }))
 
     $plans = @()
+    $sweep = @()
     $hold = New-Object System.Collections.Generic.List[string]
     $drop = New-Object System.Collections.Generic.List[string]
     foreach ($t in $Targets) {
@@ -584,6 +585,28 @@ function Invoke-PackageSetRegistry([string]$Ctl, [string]$StateDir, $Targets, [s
             }
         }
         $plans += [pscustomobject]@{ Target = $t; Kind = $kind; Current = $current; Candidates = $ownCandidates; Registered = [bool]$h.target_registered }
+        if ($kind -eq 'deployed') {
+            foreach ($held in @($h.held)) {
+                if ($held -and [int64]$held.open_candidates -gt 0) { $sweep += [pscustomobject]@{ Held = [string]$held.strategy; By = $t.Version } }
+            }
+        }
+    }
+    # A version held NO_NEW for its lots enters none of its waiting candidates, and the runner still walks every one
+    # of them each tick (owner 2026-10-26): they close SUPERSEDED by the deployed version. The lots, and every
+    # candidate an order could touch, stay (packages.rs supersede). A refusal is a warning: the set and the runner's
+    # start do not wait on it.
+    foreach ($s in $sweep) {
+        Invoke-Change ("stockctl packages supersede {0} {1} --by {2}" -f $StateDir, $s.Held, $s.By) {
+            $sup = Invoke-PackagesCli $Ctl @('supersede', $StateDir, $s.Held, '--by', $s.By)
+            if ($sup.ok -eq $true) {
+                $groups = (@($sup.closed_groups) | Where-Object { $_ } | ForEach-Object {
+                    '{0}{1} x{2}' -f $_.state, $(if ($_.entry_state) { '/' + $_.entry_state } else { '' }), $_.count }) -join ', '
+                Log ("  held supersede: {0} waiting candidate(s) of {1} closed SUPERSEDED by {2} ({3}); {4} kept open (an order or a lot could touch them); {5} linked by an earlier run" -f
+                     $sup.closed, $s.Held, $sup.by, $(if ($groups) { $groups } else { 'none' }), $sup.kept_open, $sup.previously_superseded)
+            } else {
+                Log ("  WARNING held supersede {0}: {1} {2} - its waiting candidates stay open (NO_NEW: they enter nothing)" -f $s.Held, $sup.reason, $sup.detail)
+            }
+        }
     }
     $retiring = @()
     foreach ($s in $Retire) {

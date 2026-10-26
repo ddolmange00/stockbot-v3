@@ -2385,6 +2385,7 @@ fn supersede_closes_the_deployed_versions_open_candidates_and_links_the_successo
             ],
             past_expiry: 1,
             previously_superseded: 0,
+            kept_open: 0,
         }
     );
     for id in [&discovered, &observing, &ready, &stale] {
@@ -2475,6 +2476,119 @@ fn supersede_is_refused_while_the_strategy_owns_a_lot() {
     state.close_lot("KR-1:lot-s04");
     let report = supersede(&state, S04, "2.0.0", 11).expect("no lot is open");
     assert_eq!(report.closed, 1);
+}
+
+/// A version held `NO_NEW` beside the member at the successor (owner 2026-10-26)
+/// keeps its lot, its place in the set, and every candidate an order could
+/// touch — an entry past its trigger, the lot's instrument, an instrument with
+/// an order not final — while its other waiting candidates close `SUPERSEDED`.
+/// The lots' own orders refuse nothing; a live reservation no order or pending
+/// buy backs does, with nothing written.
+#[test]
+fn supersede_closes_a_held_versions_waiting_candidates_and_keeps_its_lots() {
+    let state = State::booted("supersede-held");
+    let hashes = register_all(&state);
+    activate(&state, &format!("{S04} {ACC}"), 0, 2).expect("revision 1");
+    state.open_lot("KR-1:lot-s04", "S04_SWING_BREAKOUT", &hashes[S04], 7);
+    activate(&state, &format!("{S04}=NO_NEW {S04_V2} {ACC}"), 1, 3)
+        .expect("the old version held beside the new one");
+    let mut kernel = Kernel::new();
+    let waiting = kernel.discover(S04, "000660", "BASE_A", 4);
+    let ready = kernel.discover(S04, "035420", "BASE_B", 4);
+    kernel.observe(&ready, 5);
+    kernel.ready(&ready, "scn-b", 6, 86_406);
+    let on_lot = kernel.discover(S04, "005930", "BASE_C", 4);
+    let pending = kernel.discover(S04, "068270", "BASE_D", 4);
+    kernel.observe(&pending, 5);
+    kernel.ready(&pending, "scn-d", 6, 86_406);
+    let working = kernel.discover(S04, "005380", "BASE_E", 4);
+    let successor = kernel.discover(S04_V2, "000660", "BASE_A", 4);
+    for id in [&waiting, &ready, &on_lot, &working, &successor] {
+        state.record(&kernel.wire(id));
+    }
+    let mut ordered = kernel.wire(&pending);
+    ordered.entry = Some(EntryState::OrderPending);
+    ordered.last_step_at_ns = Some(T0 + 7 * SECOND);
+    ordered.order = Some(OrderMark {
+        intent_id: "INT-1".to_owned(),
+        at_ns: T0 + 7 * SECOND,
+    });
+    ordered.revision = 5;
+    state.record(&ordered);
+    state
+        .raw()
+        .execute(
+            "INSERT INTO open_orders VALUES ('INT-9', 'IDEM-9', 'KR-1', '005380', 'BUY', \
+             'LIMIT', 10, 0, 70000, 0, 'SUBMITTED', 'SC-9', 1, NULL, ?1, ?1)",
+            [T0],
+        )
+        .expect("a ladder leg at the venue");
+    state
+        .raw()
+        .execute(
+            "INSERT INTO capital_reservations VALUES ('INT-9', 'KR-1', 'S04_SWING_BREAKOUT', \
+             'SC-9', 1, 700000, 0, 'KRW', 'HARD_RESERVED', 'BROKER_ACK', ?1, ?2)",
+            params![T0, T0 + 3_600 * SECOND],
+        )
+        .expect("the leg's reservation");
+    state
+        .raw()
+        .execute(
+            "INSERT INTO capital_reservations VALUES ('R-7', 'KR-1', 'ACC_HIDDEN_GEM', 'SC-7', \
+             1, 700000, 0, 'KRW', 'HARD_RESERVED', 'PREPARED', ?1, ?2)",
+            params![T0, T0 + 3_600 * SECOND],
+        )
+        .expect("money held toward an order no row names");
+
+    let refusal = supersede(&state, S04, "2.0.0", 10).expect_err("an unbacked reservation");
+    assert_eq!(refusal.code(), "WORKING_ORDERS", "{refusal}");
+    assert!(
+        refusal.to_string().contains("1 live capital reservation(s) no order"),
+        "{refusal}"
+    );
+    assert_eq!(state.candidate_row(waiting.as_str()).0, "DISCOVERED");
+    assert_eq!(state.count("candidate_supersession"), 0);
+    assert_eq!(state.lease().1, 0, "released");
+    state
+        .raw()
+        .execute(
+            "UPDATE capital_reservations SET state = 'RELEASED' WHERE reservation_id = 'R-7'",
+            [],
+        )
+        .expect("the reservation released");
+
+    let report = supersede(&state, S04, "2.0.0", 11).expect("the held version's waiting candidates");
+    assert_eq!(
+        (report.closed, report.kept_open, report.closed_groups.clone()),
+        (
+            2,
+            3,
+            vec![group("DISCOVERED", "", 1), group("SCENARIO_READY", "WATCH", 1)]
+        )
+    );
+    for id in [&waiting, &ready] {
+        assert_eq!(
+            state.candidate_row(id.as_str()).1.as_deref(),
+            Some("SUPERSEDED"),
+            "{id}"
+        );
+    }
+    for id in [&on_lot, &pending, &working, &successor] {
+        assert_ne!(state.candidate_row(id.as_str()).0, "CLOSED", "{id}");
+    }
+    assert_eq!(state.count("candidate_supersession"), 2);
+    let target = PackageRef::parse(S04_V2).expect("a token");
+    let handover = packages::handover(state.path(), &target).expect("read");
+    assert_eq!(handover.open_lots, 1, "the lot stays");
+    assert_eq!(handover.held.len(), 1, "{:?}", handover.held);
+    assert_eq!(
+        (handover.held[0].open_lots, handover.held[0].open_candidates),
+        (1, 3)
+    );
+    assert_eq!(active(&state).expect("active").revision, 2, "the set is not touched");
+
+    let again = supersede(&state, S04, "2.0.0", 12).expect("a second run");
+    assert_eq!((again.closed, again.kept_open, again.previously_superseded), (0, 3, 2));
 }
 
 /// Anything working toward an order refuses the supersession, with nothing
