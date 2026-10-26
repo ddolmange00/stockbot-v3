@@ -9,6 +9,9 @@
    * - 읽기 칸 = P-13 서랍과 같은 본문(LibraryItemBody). 행을 누르면 그 자리에서 읽고, 서랍(P-13)은 다른 페이지(브리핑 · 종목)에서 연다.
    * - 목록 제목 = 회사 이름(없으면 뜻 있는 PDF 제목 — `entry.ts`), PDF 첫 줄의 상투 문구 · 날짜 · 장식은 빼고 둘째 줄에(2026-10-26 정민님).
    * - "함께 볼 자료" = 같은 종목의 다른 자료(두 모델의 종목 칸으로 잇기만 한다 — 새 판정 없음). 없으면 그리지 않는다.
+   * - 폰(≤ 760px, 정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 목록 한 건 = 한 행(`PhoneRow` — 제목 | 날짜, 회색 줄 = 둘째 줄,
+   *   날짜 아래 종류). 누르면 아래 시트에 읽기 칸 전부(종류 · 날짜 · 제목 · 둘째 줄 · 종목분석 · 본문 · 같은 종목 자료). 목록 아래 읽기 칸은 그리지 않는다.
+   *   찾기 16px · 종류는 한 줄(넘치면 옆으로 민다) · 누르는 자리 44px.
    */
   import type { KnowledgeData, KnowledgeItem, ReportLibraryData, ReportRecord } from '../../data/atlas';
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
@@ -19,11 +22,14 @@
   import { analysisPath } from '../../nav';
   import { now } from '../../now.svelte';
   import { router } from '../../router.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
   import Sparkline from '../../widgets/Sparkline.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
   import PageFrame from '../PageFrame.svelte';
   import { reportHeadline } from './entry';
   import LibraryItemBody from './LibraryItemBody.svelte';
@@ -136,7 +142,33 @@
   /** 같은 종목의 다른 자료(최근순, 6건). */
   const related = $derived(sel?.symbol ? entries.filter((e) => e.key !== sel.key && e.symbol?.code === sel.symbol?.code).slice(0, 6) : []);
   const nf = new Intl.NumberFormat('ko-KR');
+
+  // ── 폰: 목록 행 · 읽기 시트 ──
+  const phone = $derived(viewport.narrow);
+  let readOpen = $state(false);
+  /** 시트가 읽는 자료 — 거른 목록 밖(같은 종목 자료에서 고른 것)이어도 그대로. */
+  const sheetSel = $derived(entries.find((e) => e.key === picked) ?? null);
+  const sheetRelated = $derived(sheetSel?.symbol ? entries.filter((e) => e.key !== sheetSel.key && e.symbol?.code === sheetSel.symbol?.code).slice(0, 6) : []);
+  const thisYear = $derived(kstDay(now.minute).slice(0, 4));
+  /** 목록 오른쪽 날짜 — 올해면 "10.24", 아니면 "2025.10.24". */
+  const shortDate = (date: string | null) => (date ? (date.slice(0, 4) === thisYear ? date.slice(5) : date).replaceAll('-', '.') : null);
+  function openRead(key: string) {
+    picked = key;
+    readOpen = true;
+  }
+  /** 시트 안에서 다른 자료를 고르면 시트 본문을 맨 위로. */
+  function readAnother(key: string, from: HTMLElement) {
+    picked = key;
+    for (let el = from.parentElement; el; el = el.parentElement) {
+      if (el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === 'auto') {
+        el.scrollTo({ top: 0 });
+        break;
+      }
+    }
+  }
 </script>
+
+{#snippet readHead()}<h2 class="sheet-h">{sheetSel?.title ?? '자료'}</h2>{/snippet}
 
 <PageFrame page="library" {tab} tabHref={() => '/library'}>
   <div class="page">
@@ -180,11 +212,15 @@
             <SkLines lines={8} />
           {:else}
             {#each list.slice(0, limit) as e (e.key)}
-              <button type="button" class="it" aria-pressed={sel?.key === e.key} onclick={() => pick(e.key)}>
-                <span class="mt"><span>{e.kindLabel}</span><span class="m">{e.date ?? '날짜 없음'}</span></span>
-                <span class="tt">{e.title}</span>
-                {#if e.line}<span class="ln">{e.line}</span>{/if}
-              </button>
+              {#if phone}
+                <PhoneRow title={e.title} line={e.line ?? e.kindLabel} value={shortDate(e.date) ?? '날짜 없음'} note={e.line ? e.kindLabel : null} label="{e.title} 읽기" onopen={() => openRead(e.key)} />
+              {:else}
+                <button type="button" class="it" aria-pressed={sel?.key === e.key} onclick={() => pick(e.key)}>
+                  <span class="mt"><span>{e.kindLabel}</span><span class="m">{e.date ?? '날짜 없음'}</span></span>
+                  <span class="tt">{e.title}</span>
+                  {#if e.line}<span class="ln">{e.line}</span>{/if}
+                </button>
+              {/if}
             {/each}
             {#if list.length === 0}
               <p class="mu note">{entries.length ? '맞는 자료 없음 — 찾는 말이나 종류를 바꿔 보기' : '자료 없음'}</p>
@@ -203,6 +239,7 @@
         </div>
       </div>
 
+      {#if !phone}
       <article class="rd" aria-label="읽기">
         {#if sel}
           <div class="rmeta">
@@ -227,8 +264,34 @@
           <p class="mu note">고른 자료 없음</p>
         {/if}
       </article>
+      {/if}
     </div>
   </div>
+
+  {#if phone && sheetSel}
+    {@const e = sheetSel}
+    <Sheet open={readOpen} onclose={() => (readOpen = false)} label="{e.title} 읽기" head={readHead}>
+      <div class="sheet-b">
+        <div class="rmeta">
+          <span class="k">{e.kindLabel}</span>
+          {#if e.date}<span class="m">{e.date}</span>{/if}
+        </div>
+        {#if e.line && e.line !== e.record?.summary?.thesis}<p class="sub">{e.line}</p>{/if}
+        {#if e.symbol}
+          <a class="goto" href={router.href(analysisPath(e.symbol.market, e.symbol.code))}>종목분석 →</a>
+        {/if}
+        <LibraryItemBody record={e.record} item={e.item} roomy />
+        {#if sheetRelated.length}
+          <section class="rel" aria-label="함께 볼 자료">
+            <h3>같은 종목 자료</h3>
+            {#each sheetRelated as r (r.key)}
+              <button type="button" class="rel-it" onclick={(ev) => readAnother(r.key, ev.currentTarget)}><span class="m">{r.date ?? ''}</span> <span>{r.kindLabel}</span>{#if r.line} <span class="mu">· {r.line}</span>{/if}</button>
+            {/each}
+          </section>
+        {/if}
+      </div>
+    </Sheet>
+  {/if}
 </PageFrame>
 
 <style>
@@ -527,7 +590,7 @@
   @media (max-width: 760px) {
     .left {
       max-width: none;
-      padding-right: 0;
+      padding: 12px 0 24px;
     }
 
     .rd {
@@ -535,6 +598,102 @@
       padding-left: 0;
       border-left: 0;
       border-top: 1px solid var(--line);
+    }
+
+    .srch {
+      height: 44px;
+    }
+
+    .srch input {
+      height: 42px;
+      font-size: 16px;
+    }
+
+    /* 종류 = 한 줄(넘치면 그 줄만 옆으로 민다) · 누르는 높이 44px. */
+    .kinds {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .kinds::-webkit-scrollbar {
+      display: none;
+    }
+
+    .kinds button {
+      flex: none;
+      height: 44px;
+      padding: 0 12px;
+      font-size: 14px;
+      white-space: nowrap;
+    }
+
+    .kinds .c {
+      font-size: 13px;
+    }
+
+    .list {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      margin-top: 8px;
+    }
+
+    .more {
+      min-height: 44px;
+      padding: 0;
+      font-size: 14px;
+      text-align: left;
+    }
+
+    /* 펼침 표지(▶)를 지키려고 list-item 그대로 — 높이만 44px. */
+    .broken summary {
+      min-height: 44px;
+      padding: 12px 0;
+      box-sizing: border-box;
+      line-height: 20px;
+    }
+
+    .sheet-h {
+      margin: 0;
+      padding: 0 4px 4px;
+      font-size: 18px;
+      font-weight: 700;
+      line-height: 1.35;
+      color: var(--ink);
+      overflow-wrap: anywhere;
+    }
+
+    .sheet-b {
+      padding: 0 16px 24px;
+    }
+
+    .sheet-b .rmeta {
+      font-size: 14px;
+    }
+
+    .sheet-b .sub {
+      margin: 6px 0 10px;
+      font-size: 15px;
+      color: var(--ink2);
+      overflow-wrap: anywhere;
+    }
+
+    .sheet-b .goto {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      margin-bottom: 4px;
+      font-size: 15px;
+    }
+
+    .rel h3 {
+      font-size: 15px;
+    }
+
+    .rel-it {
+      min-height: 44px;
+      padding: 10px 0;
+      font-size: 14px;
     }
   }
 </style>

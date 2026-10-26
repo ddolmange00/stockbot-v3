@@ -4,6 +4,7 @@
    * 2026-10-21 정보구조 v2)이 같은 본문을 쓴다. 값은 서버 그대로.
    * 2026-10-26 정민님 폰 점검: 값이 없는 칸(증권사 · 발간일 · 목표가 · 의견 · 요약)은 줄째 뺀다 — "찾지 못했습니다" 같은 추출기 사유 문장 ·
    * 파일 이름 · 보관 경로 · 해시 · 추출기 이름 · 요약 모델 이름은 보이지 않는다. 원문은 주소 대신 "원문 열기" 링크.
+   * 폰(≤ 760px, 10-26): 칸 이름 | 값 한 줄씩(두 칸 나란히 대신) · 글자 13px 이상 · 원문 열기 44px.
    */
   import type { KnowledgeItem, ReportRecord } from '../../data/atlas';
   import { kstStamp } from '../../format';
@@ -181,5 +182,28 @@
   }
   .roomy .fp {
     font-size: 13px;
+  }
+  @media (max-width: 760px) {
+    .meta {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .meta > div {
+      grid-template-columns: 64px minmax(0, 1fr);
+    }
+    h4 {
+      font-size: 13px;
+    }
+    .fp,
+    .roomy .fp {
+      font-size: 14px;
+    }
+    .fp a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+    }
+    .roomy h4 {
+      font-size: 14px;
+    }
   }
 </style>
