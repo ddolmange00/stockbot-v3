@@ -12,6 +12,9 @@
   import type { BriefMarket } from '../../../router.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import Term from '../../../widgets/Term.svelte';
+  import FactList, { type Fact } from '../../../widgets/FactList.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import { V2_ZONES } from '../board';
   import TopicBody from '../TopicBody.svelte';
@@ -30,14 +33,61 @@
     return { tone: s.status === 'READY' ? ('ok' as const) : ('warn' as const), text: `${say('runtimeSource', s.status, s.status)} · ${at}`, tip: s.blank_reason ?? `러너 원천 ${s.status}` };
   });
   const stage = (d: RuntimeAutoData, id: string) => d.funnel?.stages.find((s) => s.stage === id) ?? null;
+
+  /** 폰 시트의 이름–값 줄 — 단계 다섯(빈 단계는 서버 사유) · 오늘 체결 · 보유 · 제어(켜졌을 때만). 값은 서버 그대로. */
+  function phoneFacts(d: RuntimeAutoData): Fact[] {
+    const out: Fact[] = d.funnel
+      ? SHOWN.map((id) => {
+          const s = stage(d, id);
+          return { label: say('runnerFunnel', id), value: s?.count != null ? String(s.count) : null, why: s?.blank_reason ?? '서버가 이 단계 수를 싣지 않음' };
+        })
+      : [{ label: '후보 단계', value: null, why: d.candidates_blank_reason ?? '후보 단계 정보 없음' }];
+    out.push(
+      { label: say('runnerFunnel', 'FILLS_TODAY'), value: d.today?.fills ? `매수 ${d.today.fills.buy} · 매도 ${d.today.fills.sell}` : null, why: d.today?.fills_blank_reason ?? '오늘 체결 정보 없음' },
+      { label: '보유', value: d.positions === null ? null : `${d.positions.length}종목`, why: d.positions_blank_reason ?? '목록을 읽지 못함' },
+    );
+    if (d.control?.kill.engaged || d.control?.paused) {
+      out.push({ label: '제어', value: d.control.kill.engaged ? `킬 켜짐${d.control.kill.reason ? ` — ${d.control.kill.reason}` : ''}` : '일시정지' });
+    }
+    return out;
+  }
 </script>
 
 <Zone id="P" title={V2_ZONES.P.title} {meta} action={{ href: '/auto/setups', label: '자동매매 →' }}>
+  {#snippet body(brief)}
   <TopicBody state={topic} topic={topicId}>
     {#snippet skeleton()}<SkLines lines={5} />{/snippet}
     {#snippet children(env)}
       {@const d = env.data}
-      {#if d.funnel}
+      {#if brief}
+        <!-- 폰 요약(2026-10-26 폰 문법) = 큰 숫자 둘(열린 후보 · 오늘 체결) + 한 줄씩. 단계별 수 · 기준은 [전체 보기] 시트. -->
+        {@const cand = stage(d, 'CANDIDATES')}
+        {@const trig = stage(d, 'TRIGGERED')}
+        {@const wait = stage(d, 'ORDERS_WAITING')}
+        {#if d.control?.kill.engaged || d.control?.paused}
+          <PhoneRow title="제어" line={d.control.kill.engaged ? `킬 켜짐${d.control.kill.reason ? ` — ${d.control.kill.reason}` : ''}` : '일시정지'} lineTone="accent" />
+        {/if}
+        {#if d.funnel}
+          <PhoneRow
+            title={say('runnerFunnel', 'CANDIDATES')}
+            line={[trig?.count != null ? `진입 신호 ${trig.count}` : null, wait?.count != null ? `주문 대기 ${wait.count}` : null].filter(Boolean).join(' · ') || null}
+            lineTone={(trig?.count ?? 0) > 0 ? 'accent' : 'plain'}
+            value={cand?.count != null ? String(cand.count) : null}
+            note={cand?.count != null ? '종목' : null}
+          />
+        {:else}
+          <PhoneRow title={say('runnerFunnel', 'CANDIDATES')} line="후보 단계 정보 없음" />
+        {/if}
+        <PhoneRow
+          title={say('runnerFunnel', 'FILLS_TODAY')}
+          line={d.positions === null ? '보유 목록을 읽지 못함' : `보유 ${d.positions.length}종목`}
+          value={d.today?.fills ? `매수 ${d.today.fills.buy} · 매도 ${d.today.fills.sell}` : null}
+        />
+      {:else if viewport.narrow}
+        <!-- 시트 = 단계마다 한 줄(이름 | 수, 빈 단계는 서버 사유) + 오늘 체결 · 보유 · 제어. 기준 문장은 맨 아래 회색. -->
+        <FactList label="자동매매 단계" facts={phoneFacts(d)} />
+        {#if d.funnel?.rule}<p class="rule">{d.funnel.rule}</p>{/if}
+      {:else if d.funnel}
         <div class="funnel" use:tip={d.funnel.rule}>
           {#each SHOWN as id, i (id)}
             {@const s = stage(d, id)}
@@ -51,6 +101,7 @@
       {:else}
         <p class="tv-mut" use:tip={d.candidates_blank_reason ?? null}>후보 단계 정보 없음</p>
       {/if}
+      {#if !brief && !viewport.narrow}
       <dl class="tv-kv kv">
         <dt>오늘 체결</dt>
         <dd use:tip={d.today?.fills_blank_reason ?? null}>{#if d.today?.fills}매수 {d.today.fills.buy} · 매도 {d.today.fills.sell}{:else}—{/if}</dd>
@@ -61,8 +112,10 @@
           <dd class="warn">{d.control.kill.engaged ? `킬 켜짐${d.control.kill.reason ? ` — ${d.control.kill.reason}` : ''}` : '일시정지'}</dd>
         {/if}
       </dl>
+      {/if}
     {/snippet}
   </TopicBody>
+  {/snippet}
 </Zone>
 
 <style>
@@ -105,5 +158,12 @@
 
   .warn {
     color: var(--warn);
+  }
+
+  .rule {
+    margin: 12px 0 0;
+    font-size: var(--fs-aux);
+    line-height: 1.45;
+    color: var(--ink3);
   }
 </style>
