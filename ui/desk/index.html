@@ -5,11 +5,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#f5f5f3" />
-    <!-- 파비콘은 문서 안에 둔다(stock-surface 는 / 와 /assets/* 만 서빙 — /favicon.ico 요청 404 를 만들지 않는다). -->
+    <!-- 탭 파비콘은 문서 안 SVG(오르는 캔들 셋 — 홈 화면 아이콘과 같은 그림). 홈 화면 아이콘 · 매니페스트는 public/ → dist 최상위
+         (stock-surface 는 dist 의 있는 파일을 그대로 서빙, png · webmanifest 형식 포함). -->
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect width='20' height='20' rx='4' fill='%23161615'/%3E%3Cpath d='M5 5.5h10M10 5.5V15' stroke='%23d97757' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect width='20' height='20' rx='4' fill='%23161616'/%3E%3Cpath d='M4.5 10.5v6M10 7v7.5M15.5 2.5v8' stroke-width='1' stroke-linecap='round' stroke='%23888'/%3E%3Crect x='3' y='12' width='3' height='3.5' rx='.6' fill='%237a7a7a'/%3E%3Crect x='8.5' y='8.5' width='3' height='4.5' rx='.6' fill='%23c8c8c8'/%3E%3Cpath d='M15.5 2.5v8' stroke='%23f04452' stroke-width='1' stroke-linecap='round'/%3E%3Crect x='14' y='4' width='3' height='5.5' rx='.6' fill='%23f04452'/%3E%3C/svg%3E"
     />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="TERDIEN" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <title>TERDIEN STOCK TRADING DESK</title>
     <script>
       // 첫 페인트 전에 이 브라우저의 화면 설정(테마·모션 줄이기)을 적용한다. 기본 = 라이트(저장값 없음 포함).
