@@ -351,10 +351,15 @@
 
   <div class="bar">
     {@render controls?.()}
-    <span class="lb">크기</span>
-    <Segmented label="크기" options={sizeOptions} value={size} onchange={(id) => (size = id)} />
-    <span class="lb">색</span>
-    <Segmented label="색" options={colorOptions} value={color} onchange={(id) => (color = id)} />
+    <!-- 이름표와 그 단추를 한 덩어리로(넓은 화면 = display: contents 라 배치 그대로, 폰 = 같이 줄을 바꿔 "색"만 줄 끝에 남지 않게). -->
+    <span class="grp">
+      <span class="lb">크기</span>
+      <Segmented label="크기" options={sizeOptions} value={size} onchange={(id) => (size = id)} />
+    </span>
+    <span class="grp">
+      <span class="lb">색</span>
+      <Segmented label="색" options={colorOptions} value={color} onchange={(id) => (color = id)} />
+    </span>
     <nav class="crumb" aria-label="지도 위치">
       {#if focusName}
         <button type="button" onclick={() => (focus = null)}>{marketName}</button> › <b>{focusName}</b> <span class="dim">› 분야 › 종목</span>
@@ -450,6 +455,9 @@
     align-items: center;
     gap: 10px 18px;
     padding: 12px 0 10px;
+  }
+  .grp {
+    display: contents;
   }
   .lb {
     font-size: 12px;
@@ -573,12 +581,55 @@
     margin-left: auto;
   }
   @media (max-width: 760px) {
+    .tm {
+      --fs-12: var(--fs-aux);
+    }
     .field {
       height: 70vh;
     }
+    /* 폰 조작 줄(2026-10-26 폰 문법): 이름표 + 단추가 한 덩어리로 줄을 바꾼다 · 위치 줄은 자리가 남으면 같은 줄 끝에. 글자 13px 이상. */
+    .bar {
+      gap: 10px 16px;
+    }
+    .grp {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .lb {
+      font-size: var(--fs-aux);
+      margin-right: 0;
+    }
     .crumb {
       margin-left: 0;
-      flex-basis: 100%;
+    }
+    .tip {
+      font-size: var(--fs-aux);
+    }
+    /* 범례 = 13px, 구간 단추는 보이는 띠 14px 그대로 · 누름 자리는 위아래로 넓혀 44px(손가락으로 구간 숨김). */
+    .legend {
+      gap: 10px 16px;
+      font-size: var(--fs-aux);
+    }
+    .scale {
+      gap: 3px;
+    }
+    .sw {
+      position: relative;
+      width: 40px;
+      height: 14px;
+    }
+    .sw::after {
+      content: '';
+      position: absolute;
+      inset: -15px 0;
+    }
+    .sw-null i {
+      width: 14px;
+      height: 14px;
+    }
+    .end {
+      margin-left: 0;
     }
   }
   @media (prefers-reduced-motion: reduce) {
