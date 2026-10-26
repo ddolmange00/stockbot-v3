@@ -14,6 +14,7 @@
    */
   import { desk } from '../../../data/client.svelte';
   import { cellsById, expiryText } from '../../../data/macroPanel';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import Sparkline from '../../../widgets/Sparkline.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import K200OptionsBlock from '../K200OptionsBlock.svelte';
@@ -40,14 +41,23 @@
       {@const pc = cellsById(env.data).get('kr_opt_k200_put_call') ?? null}
       {@const k = env.data.k200_options}
       {#if brief}
+        <!-- 폰 요약(2026-10-26 폰 문법) = 두 행: 풋/콜 미결제(전 월물) | 비율 · 근월 등가격 | 행사가(콜 IV). 서버 해석 첫 줄은 그 아래 한 문단. -->
         {@const fx = k.expiries.find((e) => e.expiry === k.front_oi?.expiry) ?? k.expiries[0] ?? null}
-        <div class="tv-tiles">
-          <div><span class="k">풋/콜 미결제 · 전 월물</span><span class="v">{k.put_call_oi?.value != null ? n2(k.put_call_oi.value) : '—'}</span></div>
-          <div><span class="k">등가격{fx ? ` · ${expiryText(fx.expiry)}` : ''}</span><span class="v">{fx?.atm_strike != null ? n2(fx.atm_strike) : '—'}</span></div>
-          <div><span class="k">콜 IV</span><span class="v">{fx?.call_iv != null ? n2(fx.call_iv) : '—'}</span></div>
-        </div>
         {@const first = k.reading?.lines.find((l) => l.text)}
-        {#if first}<p class="tv-one">{first.text}</p>{/if}
+        <PhoneRow
+          title="풋/콜 미결제"
+          line={k.put_call_oi?.value != null ? '전 월물 합' : (k.put_call_oi?.value_blank_reason ?? k.put_call_oi_blank_reason ?? '비율 없음')}
+          value={k.put_call_oi?.value != null ? n2(k.put_call_oi.value) : null}
+        />
+        {#if fx}
+          <PhoneRow
+            title="등가격 · {expiryText(fx.expiry)}"
+            line={fx.atm_strike == null ? (fx.atm_strike_blank_reason ?? '등가격 없음') : null}
+            value={fx.atm_strike != null ? n2(fx.atm_strike) : null}
+            note={fx.call_iv != null ? `콜 IV ${n2(fx.call_iv)}` : null}
+          />
+        {/if}
+        {#if first}<p class="one">{first.text}</p>{/if}
       {:else}
       <K200OptionsBlock k={env.data.k200_options} rule={env.data.rules.k200_options ?? null} {compact} layout={compact ? 'stack' : 'brief'}>
         {#snippet aside()}
@@ -74,6 +84,16 @@
 </Zone>
 
 <style>
+  /* 폰 요약의 서버 해석 첫 줄(줄을 바꾼다 — 문장 전부, 나머지 줄은 시트). */
+  .one {
+    margin: 10px 0 0;
+    font-size: var(--fs-14);
+    line-height: 1.5;
+    color: var(--ink2);
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+
   .rd {
     margin: 0 0 16px;
     font-size: var(--fs-12);

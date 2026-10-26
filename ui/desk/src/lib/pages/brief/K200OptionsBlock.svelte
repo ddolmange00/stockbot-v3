@@ -10,13 +10,15 @@
    * 막대 색 = 콜 빨강 · 풋 파랑(시안), 행사가가 많아도 막대 칸이 줄어들어 가로로 넘치지 않는다.
    */
   import type { Snippet } from 'svelte';
-  import { expiryText, type K200Options, type OptionRatio } from '../../data/macroPanel';
+  import { expiryText, type K200Options, type OptionExpiry, type OptionMaxOi, type OptionRatio } from '../../data/macroPanel';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
   import { ivBlank, ivSmile, ivTerm, oiBars } from './k200View';
+  import TextRow from './TextRow.svelte';
 
   let {
     k,
@@ -72,7 +74,22 @@
   const MARKS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨'];
   const noteMark = (r: string) => MARKS[ivNotes.indexOf(r)] ?? `(${ivNotes.indexOf(r) + 1})`;
   const short = (expiry: string) => `${Number(expiry.slice(4, 6))}월물`;
-  const barTip = (b: { strike: number; call: number | null; put: number | null; callWhy: string | null; putWhy: string | null; atm: boolean }) =>
+  /** 폰 월물 행의 회색 줄 — 등가격 IV(빈 칸은 각주 표지) · 최대 미결제 행사가(계약 수). 값 · 사유는 서버 그대로. */
+  function phoneLine(e: OptionExpiry): string {
+    const iv = ivBlank(e);
+    const ivText =
+      iv.both !== null
+        ? `IV 없음 ${noteMark(iv.both)}`
+        : `IV 콜 ${iv.call !== null ? `없음 ${noteMark(iv.call)}` : n2(e.call_iv ?? 0)} · 풋 ${iv.put !== null ? `없음 ${noteMark(iv.put)}` : n2(e.put_iv ?? 0)}`;
+    const max = (m: OptionMaxOi, side: string) =>
+      m.strike === null ? `${side} ${m.strike_blank_reason ?? '미결제 없음'}` : `${side} ${strike(m.strike)}${m.open_interest !== null ? `(${count(m.open_interest)}계약)` : ''}`;
+    const atm = e.atm_strike === null ? `등가격 — ${e.atm_strike_blank_reason ?? '서버가 등가격 행사가를 싣지 않음'} · ` : '';
+    return `${atm}${ivText} · 최대 미결제 ${max(e.max_oi_call, '콜')} · ${max(e.max_oi_put, '풋')}`;
+  }
+  /** 폰 월물 행 오른쪽 작은 글 — 풋/콜 미결제(표본 적으면 그 표지). */
+  const phoneRatio = (e: OptionExpiry) =>
+    e.put_call_oi.value === null ? null : `풋/콜 ${n2(e.put_call_oi.value)}${e.put_call_oi.thin_sample ? ' · 표본 적음' : ''}`;
+  const barTip = (b:{ strike: number; call: number | null; put: number | null; callWhy: string | null; putWhy: string | null; atm: boolean }) =>
     `행사가 ${strike(b.strike)}${b.atm ? ' · 등가격' : ''}\n콜 미결제 ${b.call === null ? (b.callWhy ?? '값 없음') : `${count(b.call)}계약`}\n풋 미결제 ${b.put === null ? (b.putWhy ?? '값 없음') : `${count(b.put)}계약`}`;
 </script>
 
@@ -176,7 +193,15 @@
       </div>
     {/if}
 
-    {#if !compact && k.expiries.length > 0}
+    {#if !compact && k.expiries.length > 0 && viewport.narrow}
+      <!-- 폰(2026-10-26 폰 문법 — 7칸 표가 오른쪽에서 잘리던 것): 월물마다 한 행 = 월물 | 등가격 · 풋/콜 미결제, 회색 줄 = IV · 최대 미결제. -->
+      <div class="prows">
+        {#each k.expiries as e (e.expiry)}
+          <TextRow title={expiryText(e.expiry)} line={phoneLine(e)} value={e.atm_strike === null ? null : `등가격 ${strike(e.atm_strike)}`} aside={phoneRatio(e)} />
+        {/each}
+        {#each ivNotes as r (r)}<p class="foot">{noteMark(r)} {r}</p>{/each}
+      </div>
+    {:else if !compact && k.expiries.length > 0}
       <div class="rows">
         <table>
           <thead>
@@ -572,6 +597,25 @@
     .brief .aside {
       grid-column: 1;
       grid-row: auto;
+    }
+  }
+  /* 폰 월물 행(표 대신 — 폰에서만 그려진다). 보조 글자 하한 13px. */
+  @media (max-width: 760px) {
+    .prows {
+      min-width: 0;
+      margin: 0 0 var(--sp-8);
+    }
+    .k,
+    .note,
+    .dim,
+    .foot,
+    .thin,
+    figcaption,
+    .scale,
+    .lb,
+    .yl,
+    .xl span {
+      font-size: var(--fs-aux);
     }
   }
 </style>
