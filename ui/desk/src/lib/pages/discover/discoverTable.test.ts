@@ -1,95 +1,79 @@
 /**
- * 종목 발굴 표 부품(FIX-1021 B5) — 그룹 거르기는 서버 행을 빼기만, 근거 줄은 충족 조건의 서버 부분 그대로, 팩터 칸은 생산자 원값.
+ * 꿀종목 표 부품(honey.2026-10-26.1) — 거르기는 서버 행을 빼기만, 항목 칸은 서버 f · 원인 코드의 사전 말, 상태 칸은 러너 카드 값 그대로.
+ * 입력 = 견본(fixtures/honey.ts)을 가드에 통과시킨 행.
  */
 import { describe, expect, it } from 'vitest';
-import type { DiscoverRow, FactorCell, GemCell } from '../../data/discover';
-import { axisPairs, conditionSummary, dateWord, evidenceLines, evidenceValue, factorLine, flagText, rowsOf, sourceWord, topShare } from './discoverTable';
+import { NO_REASON } from '../../blank';
+import { parseScreener } from '../../data/discover';
+import { fixtureTopic } from '../../fixtures/index';
+import { UNKNOWN_TERM } from '../../glossary';
+import { causeText, dateWord, itemCell, itemColumns, itemLabel, priceFacts, rowTags, rowsOf, shareText, signedPct, sinceCell, statusCell, strategyWord, unitText } from './discoverTable';
 
-const cell = (verdict: string, parts: [string, string][] = []): GemCell => ({
-  verdict,
-  parts: parts.map(([part, value]) => ({ id: part, part, verdict, value, inputs: ['financials'], source: '정기보고서', as_of: '2026-06-30' })),
-});
+const screener = () => parseScreener(structuredClone(fixtureTopic('a', 'screener'))).data;
+const kr = () => screener().markets.KR.discover!.rows;
+const us = () => screener().markets.US.discover!.rows;
 
-function row(code: string, groups: string[], conditions: DiscoverRow['conditions'] = null, factor: FactorCell | null = null): DiscoverRow {
-  return { code, name: code, sector: null, groups, catalyst_kinds: [], grade: null, met: null, unknown: null, conditions, factor, reasons: {} };
-}
-
-const factor: FactorCell = {
-  position: 3,
-  composite_score: 91.234,
-  trading_date: '2026-10-20',
-  flags: ['consolidated_scale_suspect'],
-  close: 70100,
-  close_date: '20261020',
-  fiscal_period_end: '2026-06-30',
-  market_cap_100m: 12_345,
-  median_turnover_krw: 3.4e9,
-  family_scores: null,
-  axis_values: { book_to_price: 0.81, earnings_yield: 0.12 },
-  axis_percentiles: { book_to_price: 90.4, earnings_yield: 99.8, book_to_price_blank_reason: 'x' },
-};
-
-describe('종목 발굴 표', () => {
-  it('그룹 거르기는 서버 순서 그대로 빼기만 한다', () => {
-    const rows = [row('A', ['QUALITY']), row('B', ['FACTOR_TOP']), row('C', ['QUALITY', 'CATALYST'])];
-    expect(rowsOf(rows, 'all').map((r) => r.code)).toEqual(['A', 'B', 'C']);
-    expect(rowsOf(rows, 'QUALITY').map((r) => r.code)).toEqual(['A', 'C']);
-    expect(rowsOf(rows, 'HIDDEN_GEM')).toEqual([]);
+describe('꿀종목 표', () => {
+  it('항목 칸 = 행이 실은 항목만 — 국장 5칸, 미장은 서프라이즈가 맨 뒤(국장 칸 자리가 밀리지 않음)', () => {
+    expect(itemColumns(kr())).toEqual(['earn_growth', 'quality', 'catalyst_filing', 'insider_treasury', 'adverse_clear']);
+    expect(itemColumns(us())).toEqual(['earn_growth', 'quality', 'catalyst_filing', 'insider_treasury', 'adverse_clear', 'earn_surprise']);
+    expect(itemColumns(kr()).map(itemLabel)).toEqual(['이익 성장', '현금·저평가', '촉매 공시', '자사주·내부자', '악재 없음']);
+    expect(itemLabel('earn_surprise')).toBe('실적 서프라이즈');
+    expect(itemColumns([])).toEqual([]);
   });
 
-  it('근거 줄 = 충족한 조건의 부분만(①, ③, ②, ④ 순) — 미충족 조건은 근거가 아니다', () => {
-    const r = row('A', ['QUALITY', 'CATALYST'], {
-      quality: cell('MET', [['영업이익(최근 4분기) > 0', '영업이익 1200']]),
-      neglect: cell('NOT_MET', [['최근 6개월 리포트 0건', '리포트 1건']]),
-      catalyst: cell('MET', [['자사주 직접취득', '2026-08-20 공시']]),
-      chart: cell('UNKNOWN', [['차트', '계산 중']]),
-    });
-    expect(evidenceLines(r).map((e) => [e.condition, e.value])).toEqual([
-      ['quality', '영업이익 1200'],
-      ['catalyst', '2026-08-20 공시'],
-    ]);
-    expect(evidenceLines(r)[0]).toMatchObject({ source: '정기보고서', as_of: '2026-06-30' });
-    expect(evidenceLines(row('B', ['FACTOR_TOP']))).toEqual([]);
+  it('항목 칸: 아는 값 = f 두 자리(내림), 모르는 값 = 원인의 사전 말, 행에 없는 항목 = 서버가 보내지 않았다고', () => {
+    const [cand, , below, waiting] = kr();
+    expect(itemCell(cand, 'quality')).toMatchObject({ text: '0.90', known: true });
+    expect(itemCell(cand, 'catalyst_filing')).toMatchObject({ text: '원천이 기간 안에서 시작 — 기간 부족', known: false });
+    expect(itemCell(below, 'insider_treasury').text).toBe('그 항목 행 없음');
+    expect(itemCell(waiting, 'adverse_clear').text).toBe('판정 회차에 원인 기록 없음');
+    expect(itemCell(cand, 'earn_surprise')).toEqual({ text: '—', known: false, tip: NO_REASON });
+    // 원인 코드 글자는 화면에 내지 않는다(FIX-1025 E13) — 사전에 없으면 사전 규칙의 말.
+    expect(causeText('BRAND_NEW_CAUSE')).toBe(UNKNOWN_TERM);
+    expect(causeText(null)).toBe(NO_REASON);
+    expect(causeText('SEC_FILER_READ_STALE')).toBe('공시 제출자 읽기가 오래됨(SEC)');
   });
 
-  it('팩터 칸은 생산자 원값(순위 · 점수 · 시총 · 거래대금 · 종가) · 축 짝에서 사유 키는 뺀다', () => {
-    const line = factorLine(factor, 'KR');
-    expect(line[0]).toBe('순위 3');
-    expect(line.some((t) => t.startsWith('시총 '))).toBe(true);
-    expect(line.some((t) => t.startsWith('거래대금 '))).toBe(true);
-    expect(line.at(-1)).toMatch(/\((10\.20|2026\.10\.20)\)$/);
-    expect(axisPairs(factor).map((a) => a.axis)).toEqual(['book_to_price', 'earnings_yield']);
-    expect(flagText('consolidated_scale_suspect')).toBe('연결이익·시총 규모 의심');
-    expect(flagText('other_flag')).toBe('other_flag');
+  it('점수 · 범위는 내림(0.749 를 0.75 로 올려 S 경계를 넘어 보이게 하지 않는다)', () => {
+    expect(unitText(0.749)).toBe('0.74');
+    expect(unitText(0.855556)).toBe('0.85');
+    expect(unitText(1)).toBe('1.00');
+    expect(unitText(0.29)).toBe('0.29');
+    expect(unitText(null)).toBe('—');
+    expect(shareText(0.888889)).toBe('88%');
+    expect(shareText(1)).toBe('100%');
   });
 
-  it('근거 글: 원천 설명 뒤 id 는 DART · SEC 말로, 큰 금액은 억 · 달러, 1,000 이상 수는 쉼표, 날짜는 그대로', () => {
-    expect(sourceWord('정기보고서 재무제표(최근 4분기 · 기말) · 2026-06-30 기말 · 제출 2026-08-13 · dart_openapi:fnlttSinglAcntAll:CFS')).toBe('DART 연결 재무');
-    expect(sourceWord('정기보고서 재무제표(최근 4분기 · 기말) · 2026-06-30 기말 · sec_edgar:companyfacts:us-gaap')).toBe('SEC 재무');
-    expect(sourceWord('투자자별 순매수(수량·금액) · 20거래일 평균 거래대금')).toBe('투자자별 순매수');
-    expect(sourceWord('core_screen_rows.median_turnover_krw')).toBe('회사순위 표');
-    expect(evidenceValue('영업이익 72578086620', '영업이익(최근 4분기) > 0', 'KR')).toBe('영업이익 726억 원');
-    expect(evidenceValue('SMA50 30737.00 · SMA150 31155.33', 'SMA50 > SMA150', 'KR')).toBe('SMA50 30,737 · SMA150 31,155');
-    expect(evidenceValue('2026-04-26 이후 리포트 1건', '최근 6개월 리포트 0건', 'KR')).toBe('2026-04-26 이후 리포트 1건');
-    expect(evidenceValue('중앙 거래대금 2027557225 KRW ≥ 중앙값 246895175 KRW', '거래대금', 'KR')).not.toMatch(/KRW|\d{7}/);
-    expect(evidenceValue('종가 48.13 · 52주 고가 52.24', '52주 고가', 'US')).toBe('종가 48.13 · 52주 고가 52.24');
+  it('상태 칸: 후보 = 카드 등급 · 셋업, 셋업 있음·등급 미달 = 아래에 카드 등급 · 셋업, 보유 · 셋업 대기 = 글자만, 툴팁 = 전략 이름 버전', () => {
+    const [cand, held, below, waiting] = kr();
+    expect(statusCell(cand)).toEqual({ text: '후보 A · 스윙 눌림 분할 진입', sub: null, tip: '스윙 눌림 매수 1.6.0' });
+    expect(statusCell(held)).toEqual({ text: '보유', sub: null, tip: null });
+    expect(statusCell(below)).toEqual({ text: '셋업 있음·등급 미달', sub: 'C · 베이스 돌파', tip: '스윙 돌파 1.10.0' });
+    expect(statusCell(waiting)).toEqual({ text: '셋업 대기', sub: null, tip: null });
+    expect(statusCell(us()[0]).text).toBe('후보 B · 돌파 후 눌림 매수');
+    expect(strategyWord('S03S_SWING_PULLBACK_BUY')).toBe('스윙 눌림 매수');
   });
 
-  it('조건 요약은 판정별로 묶고 날짜 · 백분위는 읽는 말로', () => {
-    const r = row('A', [], {
-      quality: cell('MET'),
-      neglect: cell('NOT_MET'),
-      catalyst: cell('MET'),
-      chart: cell('UNKNOWN'),
-    });
-    expect(conditionSummary(r)).toEqual([
-      { word: '충족', labels: ['실적·재무', '촉매'] },
-      { word: '미충족', labels: ['소외'] },
-      { word: '판정 불가', labels: ['차트'] },
-    ]);
+  it('꼬리표 = true 만(false · null 은 표지 없음) · 거르기는 서버 순서 그대로 빼기만', () => {
+    const rows = kr();
+    expect(rows.map(rowTags)).toEqual([['pullback', 'near_high'], ['near_high'], [], ['cheap']]);
+    expect(rowsOf(rows, 'all', 'all').map((r) => r.code)).toEqual(['005930', '000660', '035420', '051910']);
+    expect(rowsOf(rows, 'all', 'near_high').map((r) => r.code)).toEqual(['005930', '000660']);
+    expect(rowsOf(rows, 'WAITING', 'all').map((r) => r.code)).toEqual(['051910']);
+    expect(rowsOf(rows, 'HELD', 'cheap')).toEqual([]);
+  });
+
+  it('가격 위치 · 편입 = 서버 값 그대로(날 수를 화면이 세지 않는다), 없으면 서버 사유는 툴팁', () => {
+    const [cand, , below] = kr();
+    expect(priceFacts(cand)).toMatchObject({ ext200: '200일선 +4.1%', offHigh: '고점 −12.3%' });
+    expect(priceFacts(below)).toMatchObject({ ext200: '200일선 —', offHigh: '고점 —' });
+    expect(priceFacts(below).tip).toContain('일봉 이력 부족 — 200봉 미만');
+    expect(sinceCell(cand).text).toBe('편입 4일째');
+    expect(sinceCell(cand).sub).toMatch(/^(10\.20|2026\.10\.20)부터$/);
+    expect(signedPct(-8)).toBe('−8.0%');
+    expect(signedPct(0)).toBe('0.0%');
     expect(dateWord('2026-10-23', 2026)).toBe('10.23');
     expect(dateWord('20251023', 2026)).toBe('2025.10.23');
-    expect(topShare(80.29)).toBe('상위 20%');
-    expect(topShare(null)).toBeNull();
   });
 });

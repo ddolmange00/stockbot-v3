@@ -4,15 +4,19 @@
  * - `ui.discover.v1`(시장 하나) = 러너의 열린 후보(`runner`, §16 어댑터 — 행마다 러너 일일 후보 기록 카드의 `candidate_grade`) · 토글 수 ·
  *   장기 편입 후보(core) · 공백. 구 Python 표시 스캔(국장 2026-10-03 동결본 · 미장 STR-25 S4)은 원천이 아니다(③, 리드 6e
  *   2026-10-14) — 스캔 머리·깔때기·스캔 행·면·러너 조인은 계약에 없다(`source.kind = "RUNTIME"`).
- * - `ui.screener.v1`(태그 edge · 종목 발굴 표 하나 — 꿀종목 커널 판정과 팩터 스크린을 서버가 합친 것(FIX-1021 B5). 검색식
- *   영수증은 퇴역 스캔의 산출물이라 없다. 검색식 통과·탈락 지점은 러너 기록 `ui.runtime_candidate.v1` 에). 퇴역한 관심종목 모델
+ * - `ui.screener.v1`(태그 edge · 꿀종목 표 하나 — 시장마다 최신 `scrin_honey` 판정 회차의 회사 등급 S 종목에 러너 사실(후보 카드 ·
+ *   보유 · C·D 이름)을 서버가 겹친 것(honey.2026-10-26.1, 정민님 10-26 "꿀종목 = 회사순위와 같은 개념, 하나로"). 옛 4그룹
+ *   (꿀종목 · 실적·재무 · 촉매 · 팩터 상위) · 회사순위 칸 · 4조건 판정은 퇴역했다. 검색식 통과·탈락 지점은 러너 기록
+ *   `ui.runtime_candidate.v1` 에). 퇴역한 관심종목 모델
  *   `ui.watchlist.v1` 은 서버와 함께 지웠다(FIX-1021 B6 — 관심 목록은 C10 원장 `ui.interest_list.v1`).
  * - §14–§16 규칙 그대로: 모르는 값은 `null` + 사유(가드는 null 을 0·빈 목록으로 바꾸지 않는다), 시각은 RFC3339 UTC, 날짜는
  *   "YYYY-MM-DD", 행 결함은 그 행만 뺀다(`lenientList`).
  */
 import {
   blankReasonRequired,
+  boolOrNull,
   dateOrNull,
+  fail,
   has,
   intOrNull,
   jsonObjectOrNull,
@@ -24,6 +28,7 @@ import {
   numOrNull,
   obj,
   oneOf,
+  oneOfOrNull,
   opt,
   parseEnvelope,
   str,
@@ -50,10 +55,6 @@ export type DiscoverMarket = (typeof DISCOVER_MARKETS)[number];
 
 function strList(value: unknown, path: string): string[] {
   return list(value, path, (v, p) => str(v, p));
-}
-
-function strListOrNull(value: unknown, path: string): string[] | null {
-  return value === null ? null : strList(value, path);
 }
 
 /** 계약 공백(서버 선언). */
@@ -192,88 +193,79 @@ export interface TagEdge {
   blank_reason: string | null;
 }
 
-/** 조건 하나의 부분(백엔드 커널 `accumulate::Part` — 화면은 옮기기만): 값 · 원천 · 기준일. */
-export interface GemPart {
+/**
+ * 꿀종목 상태(서버 `status` — 러너 사실을 겹친 것, 서버 순서 = 이 순서): 후보 = 러너 최근 세션 `candidate_day` 의 A·B 카드 ·
+ * 보유 = 그 종목의 열린 포지션 · 셋업 있음·등급 미달 = 그 세션 `candidate_day_names` 의 C·D · 셋업 대기 = 어느 것도 아님.
+ */
+export const HONEY_STATUSES = ['CANDIDATE', 'HELD', 'SETUP_BELOW', 'WAITING'] as const;
+export type HoneyStatus = (typeof HONEY_STATUSES)[number];
+
+/** 꼬리표(행 `tags` 키 — S2 측정 셋업 표지: 싸다 `CHEAP_Q` · 눌림 대기 `UP_COOL` · 고점 근접 `NEAR`). */
+export const HONEY_TAGS = ['cheap', 'pullback', 'near_high'] as const;
+export type HoneyTag = (typeof HONEY_TAGS)[number];
+
+/** 꼬리표 수(`counts.tags`)의 키 — 행 키의 대문자. */
+export const HONEY_TAG_COUNT_KEY: Record<HoneyTag, string> = { cheap: 'CHEAP', pullback: 'PULLBACK', near_high: 'NEAR_HIGH' };
+
+/** 회사 항목 하나(`honey_card` 의 항목): f = 0..1(모르면 null + 원인 코드 `STORY_CAUSES` · `honey::ITEM_CAUSES`). */
+export interface HoneyItem {
   id: string;
-  part: string;
-  verdict: string;
-  value: string;
-  inputs: string[];
-  source: string;
-  /** 원천이 덮는 마지막 날 — 없으면 서버가 키를 빼서 보낸다(null 아님). */
-  as_of: string | null;
+  f: number | null;
+  cause: string | null;
 }
 
-/** 한 조건: 충족이면 충족시킨 부분들(근거), 아니면 미충족·판정 불가 부분들. */
-export interface GemCell {
-  verdict: string;
-  parts: GemPart[];
-}
-
-export const GEM_CONDITIONS = ['quality', 'neglect', 'catalyst', 'chart'] as const;
-export type GemCondition = (typeof GEM_CONDITIONS)[number];
-
-/** 종목 발굴 그룹(서버 코드 그대로 — `discover::GROUPS`). */
-export const DISCOVER_GROUPS = ['HIDDEN_GEM', 'QUALITY', 'CATALYST', 'FACTOR_TOP'] as const;
-
-/** 팩터 스크린 칸: 순위 · 점수 · 생산자 원값(팩터 상위 행만 축 값·백분위 전부). */
-export interface FactorCell {
-  position: number | null;
-  composite_score: number | null;
-  trading_date: string | null;
-  flags: string[];
-  close: number | null;
-  close_date: string | null;
-  fiscal_period_end: string | null;
-  /** 국장 억원 · 미장 USD — 시장에 없는 칸은 undefined. */
-  market_cap_100m?: number | null;
-  market_cap_usd?: number | null;
-  median_turnover_krw?: number | null;
-  median_dollar_volume_usd?: number | null;
-  family_scores: JsonObject | null;
-  axis_values: JsonObject | null;
-  axis_percentiles: JsonObject | null;
-}
-
+/** 꿀종목 한 행 — 서버(`scrin_honey` 판정 행 + 러너 사실)를 옮긴 것. 화면은 점수 · 등급 · 상태를 만들지 않는다. */
 export interface DiscoverRow {
   code: string;
   name: string | null;
   sector: string | null;
-  groups: string[];
-  catalyst_kinds: string[];
-  /** 커널 등급(A·B·C) — 판정 안 된 조건이 바꿀 수 있으면 null. */
+  /** 회사 점수 0..1(`score_ppm` ÷ 10⁶ — 서버가 둘 다 싣는다). */
+  score: number | null;
+  score_ppm: number | null;
+  /** 종목 등급 사다리(S ≥ 0.75 · A ≥ 0.55 · B ≥ 0.35 · C) — 꿀종목 = S. */
   grade: string | null;
-  met: number | null;
-  unknown: number | null;
-  conditions: Record<GemCondition, GemCell> | null;
-  factor: FactorCell | null;
+  /** 아는 항목 가중 ÷ 전체 가중. */
+  coverage: number | null;
+  items: HoneyItem[];
+  /** 꼬리표 — true 만 표지, false · null 은 표지 없음. */
+  tags: Record<HoneyTag, boolean | null>;
+  /** (종가 ÷ SMA200 − 1) × 100. */
+  ext200_pct: number | null;
+  /** (종가 ÷ 252봉 최고 종가 − 1) × 100. */
+  off_high_pct: number | null;
+  status: HoneyStatus;
+  /** 후보 · 셋업 있음·등급 미달일 때 러너 카드의 등급 · 전략(`id@버전`) · 셋업. */
+  card_grade: string | null;
+  strategy: string | null;
+  setup: string | null;
+  /** 지금 이어진 편입의 첫 세션(YYYY-MM-DD)과 그날부터 판정 세션까지 센 날 수. */
+  since: string | null;
+  days: number | null;
   /** 칸 사유(서버 문장) — 키 = 칸 이름. */
   reasons: Record<string, string>;
 }
 
-/** `markets.<M>.discover` — 꿀종목 판정과 팩터 스크린을 서버가 합친 종목 발굴 표. */
+/** `markets.<M>.discover` — 꿀종목(회사 등급 S) 표: 그 시장 최신 `scrin_honey` 판정 회차 + 러너 사실(CONTRACT honey §3). */
 export interface DiscoverTable {
-  hidden_gem: { id: string; as_of_date: string | null; produced_at: string | null; instruments: number | null; decision_date: string | null } | null;
-  hidden_gem_blank_reason: string | null;
-  core_screen: {
-    trading_date: string | null;
-    generated_at: string | null;
-    universe_count: number | null;
-    ranked_count: number | null;
-    weights: JsonObject | null;
-    design_weight_covered: number | null;
-    missing_design_axes: string[] | null;
-    exclusion_top: { reason: string; count: number | null }[];
-    file: string;
-  } | null;
-  core_screen_blank_reason: string | null;
-  chart_batch: { status: string; judged_on: string | null; instruments: number | null; reason: string | null; failures: string[] };
-  factor_top: number | null;
-  sources: { source_id: string; status: string | null; detail: string | null }[];
-  unsupported: [string, string][];
-  refused_files: { file: string; reason: string }[];
-  counts: { listed: number | null; rows: number | null; groups: [string, number][]; grades: [string, number][]; decided_none: number | null };
-  undecided: { count: number | null; top_input: string | null; top_input_words: string | null; top_input_count: number | null; line: string };
+  /** 판정 규칙(`honey.2026-10-26.1`). */
+  rule: string | null;
+  /** 판정한 세션(YYYY-MM-DD). */
+  session: string | null;
+  /** 판정 행의 available_at. */
+  produced_at: string | null;
+  counts: {
+    names: number | null;
+    scored: number | null;
+    listed: number | null;
+    /** 등급별 수(서버 순서 — S · A · B · C). */
+    grades: [string, number | null][];
+    status: Record<HoneyStatus, number | null>;
+    tags: Record<HoneyTag, number | null>;
+  };
+  /** 서버가 선언한 공백(값이 없는 칸과 사유). 없으면 빈 목록. */
+  gaps: Gap[];
+  /** 블록 칸의 `<칸>_blank_reason` 문장들. */
+  reasons: Record<string, string>;
   rows: DiscoverRow[];
   rows_truncated: boolean;
   rows_total_count: number | null;
@@ -291,48 +283,12 @@ export interface ScreenerMarket {
   discover_blank_reason: string | null;
 }
 
-function countPairs(value: unknown, path: string): [string, number][] {
-  return Object.entries(obj(value, path)).map(([k, v]) => [k, intOrNull(v, `${path}.${k}`) ?? 0]);
+/** 코드별 수(서버 키 순서 그대로) — 모르는 수(null)는 0 으로 바꾸지 않는다. */
+function countPairs(value: unknown, path: string): [string, number | null][] {
+  return Object.entries(obj(value, path)).map(([k, v]) => [k, intOrNull(v, `${path}.${k}`)]);
 }
 
-function parseGemPart(value: unknown, path: string): GemPart {
-  const o = obj(value, path);
-  return {
-    id: str(has(o, 'id', path), `${path}.id`),
-    part: str(has(o, 'part', path), `${path}.part`),
-    verdict: str(has(o, 'verdict', path), `${path}.verdict`),
-    value: str(has(o, 'value', path), `${path}.value`),
-    inputs: strList(has(o, 'inputs', path), `${path}.inputs`),
-    source: str(has(o, 'source', path), `${path}.source`),
-    as_of: dateOrNull(opt(o, 'as_of'), `${path}.as_of`),
-  };
-}
-
-function parseGemCell(value: unknown, path: string): GemCell {
-  const o = obj(value, path);
-  return { verdict: str(has(o, 'verdict', path), `${path}.verdict`), parts: list(has(o, 'parts', path), `${path}.parts`, parseGemPart) };
-}
-
-function parseFactorCell(f: Obj, p: string): FactorCell {
-  const cell: FactorCell = {
-    position: intOrNull(has(f, 'position', p), `${p}.position`),
-    composite_score: numOrNull(has(f, 'composite_score', p), `${p}.composite_score`),
-    trading_date: dateOrNull(has(f, 'trading_date', p), `${p}.trading_date`),
-    flags: strList(has(f, 'flags', p), `${p}.flags`),
-    close: numOrNull(has(f, 'close', p), `${p}.close`),
-    close_date: strOrNull(has(f, 'close_date', p), `${p}.close_date`),
-    fiscal_period_end: strOrNull(has(f, 'fiscal_period_end', p), `${p}.fiscal_period_end`),
-    family_scores: jsonObjectOrNull(opt(f, 'family_scores'), `${p}.family_scores`),
-    axis_values: jsonObjectOrNull(opt(f, 'axis_values'), `${p}.axis_values`),
-    axis_percentiles: jsonObjectOrNull(opt(f, 'axis_percentiles'), `${p}.axis_percentiles`),
-  };
-  for (const k of ['market_cap_100m', 'market_cap_usd', 'median_turnover_krw', 'median_dollar_volume_usd'] as const) {
-    if (Object.hasOwn(f, k)) cell[k] = numOrNull(f[k], `${p}.${k}`);
-  }
-  return cell;
-}
-
-/** 행의 `<칸>_blank_reason` 문장들(응답 입구에서 이미 문장). */
+/** 객체의 `<칸>_blank_reason` 문장들(응답 입구에서 이미 문장) — 키 = 칸 이름. */
 function rowReasons(o: Obj, path: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(o)) {
@@ -341,97 +297,74 @@ function rowReasons(o: Obj, path: string): Record<string, string> {
   return out;
 }
 
+/** 0..1 비율(점수 · f · 범위) — 밖이면 계약 위반(화면이 잘라 맞추지 않는다). */
+function unitOrNull(value: unknown, path: string): number | null {
+  const n = numOrNull(value, path);
+  if (n !== null && (n < 0 || n > 1)) fail(path, '0..1 비율 또는 null', value);
+  return n;
+}
+
+function parseHoneyItem(value: unknown, path: string): HoneyItem {
+  const o = obj(value, path);
+  return {
+    id: str(has(o, 'id', path), `${path}.id`),
+    f: unitOrNull(has(o, 'f', path), `${path}.f`),
+    cause: strOrNull(has(o, 'cause', path), `${path}.cause`),
+  };
+}
+
 function parseDiscoverRow(value: unknown, path: string): DiscoverRow {
   const o = obj(value, path);
-  const co = has(o, 'conditions', path);
-  let conditions: Record<GemCondition, GemCell> | null = null;
-  if (co !== null) {
-    const c = obj(co, `${path}.conditions`);
-    conditions = {} as Record<GemCondition, GemCell>;
-    for (const k of GEM_CONDITIONS) conditions[k] = parseGemCell(has(c, k, `${path}.conditions`), `${path}.conditions.${k}`);
-  }
+  const t = obj(has(o, 'tags', path), `${path}.tags`);
+  const tags = {} as Record<HoneyTag, boolean | null>;
+  for (const k of HONEY_TAGS) tags[k] = boolOrNull(has(t, k, `${path}.tags`), `${path}.tags.${k}`);
   return {
     code: str(has(o, 'code', path), `${path}.code`),
     name: strOrNull(has(o, 'name', path), `${path}.name`),
     sector: strOrNull(has(o, 'sector', path), `${path}.sector`),
-    groups: strList(has(o, 'groups', path), `${path}.groups`),
-    catalyst_kinds: strList(has(o, 'catalyst_kinds', path), `${path}.catalyst_kinds`),
-    grade: strOrNull(has(o, 'grade', path), `${path}.grade`),
-    met: intOrNull(has(o, 'met', path), `${path}.met`),
-    unknown: intOrNull(has(o, 'unknown', path), `${path}.unknown`),
-    conditions,
-    factor: nullableObj(has(o, 'factor', path), `${path}.factor`, parseFactorCell),
+    score: unitOrNull(has(o, 'score', path), `${path}.score`),
+    score_ppm: intOrNull(has(o, 'score_ppm', path), `${path}.score_ppm`),
+    grade: oneOfOrNull(has(o, 'grade', path), `${path}.grade`, ['S', 'A', 'B', 'C'] as const),
+    coverage: unitOrNull(has(o, 'coverage', path), `${path}.coverage`),
+    items: list(has(o, 'items', path), `${path}.items`, parseHoneyItem),
+    tags,
+    ext200_pct: numOrNull(has(o, 'ext200_pct', path), `${path}.ext200_pct`),
+    off_high_pct: numOrNull(has(o, 'off_high_pct', path), `${path}.off_high_pct`),
+    status: oneOf(has(o, 'status', path), `${path}.status`, HONEY_STATUSES),
+    card_grade: strOrNull(has(o, 'card_grade', path), `${path}.card_grade`),
+    strategy: strOrNull(has(o, 'strategy', path), `${path}.strategy`),
+    setup: strOrNull(has(o, 'setup', path), `${path}.setup`),
+    since: dateOrNull(has(o, 'since', path), `${path}.since`),
+    days: intOrNull(has(o, 'days', path), `${path}.days`),
     reasons: rowReasons(o, path),
   };
 }
 
 function parseDiscoverTable(d: Obj, p: string, defects: RowDefect[]): DiscoverTable {
   const counts = obj(has(d, 'counts', p), `${p}.counts`);
-  const und = obj(has(d, 'undecided', p), `${p}.undecided`);
-  const chart = obj(has(d, 'chart_batch', p), `${p}.chart_batch`);
+  const cp = `${p}.counts`;
+  const st = obj(has(counts, 'status', cp), `${cp}.status`);
+  const tg = obj(has(counts, 'tags', cp), `${cp}.tags`);
+  const status = {} as Record<HoneyStatus, number | null>;
+  for (const k of HONEY_STATUSES) status[k] = intOrNull(has(st, k, `${cp}.status`), `${cp}.status.${k}`);
+  const tags = {} as Record<HoneyTag, number | null>;
+  for (const k of HONEY_TAGS) tags[k] = intOrNull(has(tg, HONEY_TAG_COUNT_KEY[k], `${cp}.tags`), `${cp}.tags.${HONEY_TAG_COUNT_KEY[k]}`);
+  const gaps = opt(d, 'gaps');
   const rows = has(d, 'rows', p);
   return {
-    hidden_gem: nullableObj(has(d, 'hidden_gem', p), `${p}.hidden_gem`, (g, gp) => ({
-      id: str(has(g, 'id', gp), `${gp}.id`),
-      as_of_date: dateOrNull(has(g, 'as_of_date', gp), `${gp}.as_of_date`),
-      produced_at: timeOrNull(has(g, 'produced_at', gp), `${gp}.produced_at`),
-      instruments: intOrNull(has(g, 'instruments', gp), `${gp}.instruments`),
-      decision_date: dateOrNull(has(g, 'decision_date', gp), `${gp}.decision_date`),
-    })),
-    hidden_gem_blank_reason: strOrNull(opt(d, 'hidden_gem_blank_reason'), `${p}.hidden_gem_blank_reason`),
-    core_screen: nullableObj(has(d, 'core_screen', p), `${p}.core_screen`, (c, cp) => ({
-      trading_date: dateOrNull(has(c, 'trading_date', cp), `${cp}.trading_date`),
-      generated_at: timeOrNull(has(c, 'generated_at', cp), `${cp}.generated_at`),
-      universe_count: intOrNull(has(c, 'universe_count', cp), `${cp}.universe_count`),
-      ranked_count: intOrNull(has(c, 'ranked_count', cp), `${cp}.ranked_count`),
-      weights: jsonObjectOrNull(has(c, 'weights', cp), `${cp}.weights`),
-      design_weight_covered: numOrNull(has(c, 'design_weight_covered', cp), `${cp}.design_weight_covered`),
-      missing_design_axes: strListOrNull(has(c, 'missing_design_axes', cp), `${cp}.missing_design_axes`),
-      exclusion_top:
-        has(c, 'exclusion_top', cp) === null
-          ? []
-          : list(c.exclusion_top, `${cp}.exclusion_top`, (x, xp) => {
-              const xo = obj(x, xp);
-              return { reason: str(has(xo, 'reason', xp), `${xp}.reason`), count: intOrNull(has(xo, 'count', xp), `${xp}.count`) };
-            }),
-      file: str(has(c, 'file', cp), `${cp}.file`),
-    })),
-    core_screen_blank_reason: strOrNull(opt(d, 'core_screen_blank_reason'), `${p}.core_screen_blank_reason`),
-    chart_batch: {
-      status: str(has(chart, 'status', `${p}.chart_batch`), `${p}.chart_batch.status`),
-      judged_on: dateOrNull(has(chart, 'judged_on', `${p}.chart_batch`), `${p}.chart_batch.judged_on`),
-      instruments: intOrNull(has(chart, 'instruments', `${p}.chart_batch`), `${p}.chart_batch.instruments`),
-      reason: strOrNull(opt(chart, 'reason') ?? opt(chart, 'judged_on_blank_reason'), `${p}.chart_batch.reason`),
-      failures: opt(chart, 'failures') === null ? [] : strList(chart.failures, `${p}.chart_batch.failures`),
-    },
-    factor_top: intOrNull(has(d, 'factor_top', p), `${p}.factor_top`),
-    sources: list(has(d, 'sources', p), `${p}.sources`, (x, xp) => {
-      const xo = obj(x, xp);
-      return {
-        source_id: str(has(xo, 'source_id', xp), `${xp}.source_id`),
-        status: strOrNull(has(xo, 'status', xp), `${xp}.status`),
-        detail: strOrNull(has(xo, 'detail', xp), `${xp}.detail`),
-      };
-    }),
-    unsupported: Object.entries(obj(has(d, 'unsupported', p), `${p}.unsupported`)).map(([k, v]) => [k, str(v, `${p}.unsupported.${k}`)]),
-    refused_files: list(has(d, 'refused_files', p), `${p}.refused_files`, (x, xp) => {
-      const xo = obj(x, xp);
-      return { file: str(has(xo, 'file', xp), `${xp}.file`), reason: str(has(xo, 'reason', xp), `${xp}.reason`) };
-    }),
+    rule: strOrNull(has(d, 'rule', p), `${p}.rule`),
+    session: dateOrNull(has(d, 'session', p), `${p}.session`),
+    produced_at: timeOrNull(has(d, 'produced_at', p), `${p}.produced_at`),
     counts: {
-      listed: intOrNull(has(counts, 'listed', `${p}.counts`), `${p}.counts.listed`),
-      rows: intOrNull(has(counts, 'rows', `${p}.counts`), `${p}.counts.rows`),
-      groups: countPairs(has(counts, 'groups', `${p}.counts`), `${p}.counts.groups`),
-      grades: countPairs(has(counts, 'grades', `${p}.counts`), `${p}.counts.grades`),
-      decided_none: intOrNull(has(counts, 'decided_none', `${p}.counts`), `${p}.counts.decided_none`),
+      names: intOrNull(has(counts, 'names', cp), `${cp}.names`),
+      scored: intOrNull(has(counts, 'scored', cp), `${cp}.scored`),
+      listed: intOrNull(has(counts, 'listed', cp), `${cp}.listed`),
+      grades: countPairs(has(counts, 'grades', cp), `${cp}.grades`),
+      status,
+      tags,
     },
-    undecided: {
-      count: intOrNull(has(und, 'count', `${p}.undecided`), `${p}.undecided.count`),
-      top_input: strOrNull(has(und, 'top_input', `${p}.undecided`), `${p}.undecided.top_input`),
-      top_input_words: strOrNull(has(und, 'top_input_words', `${p}.undecided`), `${p}.undecided.top_input_words`),
-      top_input_count: intOrNull(has(und, 'top_input_count', `${p}.undecided`), `${p}.undecided.top_input_count`),
-      line: str(has(und, 'line', `${p}.undecided`), `${p}.undecided.line`),
-    },
+    gaps: gaps === null ? [] : parseGaps(gaps, `${p}.gaps`),
+    reasons: rowReasons(d, p),
     rows: lenientList(rows, `${p}.rows`, parseDiscoverRow, defects, looseId('code')),
     // 1 MB 봉투가 행을 잘랐으면 서버가 남긴 표지(envelope fit) — 화면은 잘림을 숨기지 않는다.
     rows_truncated: opt(d, 'rows_truncated') === true,
@@ -446,7 +379,7 @@ function parseDiscoverTable(d: Obj, p: string, defects: RowDefect[]): DiscoverTa
   };
 }
 
-/** `ui.screener_rows.v1` 한 쪽 — 종목 발굴 행(서버 순서)과 쪽 정보. 워커가 쪽을 다 받아 행을 이어 붙인다. */
+/** `ui.screener_rows.v1` 한 쪽 — 꿀종목 행(서버 순서)과 쪽 정보. 워커가 쪽을 다 받아 행을 이어 붙인다. */
 export interface ScreenerRowsData {
   market: DiscoverMarket;
   rows: DiscoverRow[];

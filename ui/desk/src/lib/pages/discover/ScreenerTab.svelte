@@ -1,15 +1,18 @@
 <script lang="ts">
   /**
-   * 종목 · 종목 발굴(FIX-1021 B5 — 옛 꿀종목 4조건 표 + 회사순위 판을 한 표로, 정민님 10-21 "하나로 묶어").
-   * 원천 = `ui.screener.v1` `markets.<M>.discover`: 서버가 꿀종목 스냅샷의 커널 판정(①~④, ④ = 러너와 같은 완료 일봉 판정)과
-   * core 팩터 스크린 전 행을 합쳐, 그룹(꿀종목 · 실적·재무 우량 · 촉매 발생 · 팩터 상위)에 하나라도 선 종목만 근거와 함께 보낸다.
-   * 화면은 판정·등급·그룹·판정 불가 요약을 만들지 않는다 — 서버 값을 옮기고, 그룹 거르기는 서버 행을 빼기만 한다.
-   * 근거 칸 = 값 · 원천 · 기준일(꿀종목 스냅샷 기준일과 회사순위 거래일을 둘 다 맨 위에). 태그 edge 는 한 줄(검증 본문 = 복기·검증).
+   * 종목 · 꿀종목(정민님 2026-10-26 — "꿀종목 = 회사순위와 같은 개념, 하나로 · 굳이 일 두 번 하지 말고"): 탄탄하고 이익이 늘고 현금흐름이
+   * 좋고 저평가거나 공시가 좋은 회사(회사 등급 S)를, 오늘 후보든 아니든 날마다 넘겨 가며 좋은 셋업이 생길 때까지 본다.
+   * 원천 = `ui.screener.v1` `markets.<M>.discover`(honey.2026-10-26.1): 서버가 그 시장 최신 `scrin_honey` 판정 회차를 읽고 러너 사실
+   * (후보 카드 · 보유 · C·D 이름)을 겹친다. 행은 `/api/v1/screener/rows` 쪽으로 받는다(옛 서버면 주제 안 행).
+   * 화면은 점수 · 등급 · 상태 · 꼬리표 · 편입 날 수를 만들지 않는다 — 서버 값을 옮기고, 거르기는 서버 행을 빼기만 한다(서버 순서 그대로).
+   * 폰(≤ 760px): 종목마다 요약 한 줄(이름 · 등급/점수 · 상태 · 꼬리표) + [자세히] = 근거 칸 · 가격 위치 · 편입 전부(높이로 자르지 않는다).
    */
-  import type { DiscoverMarket, DiscoverRow, DiscoverTable } from '../../data/discover';
+  import type { DiscoverMarket, DiscoverRow, DiscoverTable, HoneyStatus, HoneyTag } from '../../data/discover';
+  import { HONEY_STATUSES, HONEY_TAGS } from '../../data/discover';
   import { reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { kstStamp } from '../../format';
+  import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
@@ -23,7 +26,7 @@
   import type { DetailRequest } from '../../data/scenarioRequest';
   import { describeError } from '../../data/protocol';
   import { countText } from './view';
-  import { CATALYST_LABEL, GROUP_LABEL, evidenceLines, factorLine, flagText, rowsOf, axisPairs, evidenceValue, sourceWord, conditionSummary, dateWord, topShare } from './discoverTable';
+  import { STATUS_LABEL, TAG_LABEL, dateWord, itemCell, itemColumns, itemLabel, priceFacts, rowTags, rowsOf, shareText, sinceCell, statusCell, tagTip, unitText } from './discoverTable';
 
   $effect(() => demandTopics('discover-screener', ['screener']));
 
@@ -35,39 +38,34 @@
     return typeof value === 'number' && Number.isFinite(value) ? `${nf2.format(value * 100)}%` : '—';
   }
 
-  function num(value: unknown): string {
-    return typeof value === 'number' && Number.isFinite(value) ? nf3.format(value) : '—';
-  }
-
-  /** 기준일 줄의 툴팁 — 스냅샷 생산 시각 · 회사순위 거래일 · 순위 수(화면 줄에는 기준일만). */
-  function asofTip(d: DiscoverTable): string | null {
-    const parts: string[] = [];
-    if (d.hidden_gem) parts.push(`꿀종목 스냅샷 ${d.hidden_gem.as_of_date ?? '—'} 마감 · 판정일 ${d.hidden_gem.decision_date ?? '—'}${d.hidden_gem.produced_at ? ` · 생산 ${kstStamp(d.hidden_gem.produced_at, now.minute)}` : ''}`);
-    if (d.core_screen) parts.push(`회사순위 거래일 ${d.core_screen.trading_date ?? '—'} · 순위 ${countText(d.core_screen.ranked_count)}/${countText(d.core_screen.universe_count)}`);
-    return parts.length ? parts.join('\n') : null;
+  /** 기준 줄의 툴팁 — 판정 규칙 · 생산 시각 · 판정 수(화면 줄에는 세션과 등급 수만). */
+  function asofTip(d: DiscoverTable): string {
+    return [
+      `판정 규칙 ${d.rule ?? reasonText(d.reasons.rule)}`,
+      `판정 세션 ${d.session ?? reasonText(d.reasons.session)}`,
+      `생산 ${d.produced_at ? kstStamp(d.produced_at, now.minute) : reasonText(d.reasons.produced_at)}`,
+      `점수 낸 종목 ${countText(d.counts.scored)} / 판정 대상 ${countText(d.counts.names)}`,
+    ].join('\n');
   }
 
   function marketWord(m: DiscoverMarket): string {
     return m === 'KR' ? '국장' : '미장';
   }
 
-  const GROUP_OPTIONS = [
-    { id: 'all', label: '전체' },
-    { id: 'HIDDEN_GEM', label: '꿀종목' },
-    { id: 'QUALITY', label: '실적·재무' },
-    { id: 'CATALYST', label: '촉매' },
-    { id: 'FACTOR_TOP', label: '팩터 상위' },
-  ] as const;
-  type GroupId = (typeof GROUP_OPTIONS)[number]['id'];
+  type StatusId = HoneyStatus | 'all';
+  type TagId = HoneyTag | 'all';
+  const STATUS_CHIPS: readonly StatusId[] = ['all', ...HONEY_STATUSES];
+  const TAG_CHIPS: readonly TagId[] = ['all', ...HONEY_TAGS];
 
-  // 행마다 근거 줄이 여러 개라 30행씩(2,000행 한 번에 그리기 방지 — 10-11 감사 그대로).
-  const STEP = 30;
-  let group = $state<GroupId>('all');
+  // 행이 가벼워 50행씩(2,000행 한 번에 그리기 방지 — 10-11 감사 그대로).
+  const STEP = 50;
+  let status = $state<StatusId>('all');
+  let tag = $state<TagId>('all');
   let limit = $state(STEP);
   let open = $state<Record<string, boolean>>({});
   let shownFor = '';
   $effect.pre(() => {
-    const key = `${st.screenerMarket}|${group}`;
+    const key = `${st.screenerMarket}|${status}|${tag}`;
     if (key !== shownFor) {
       shownFor = key;
       limit = STEP;
@@ -86,8 +84,20 @@
     return env && env.data.market === st.screenerMarket && env.data.page.snapshot === paged.snapshot ? env.data.rows : null;
   }
 
+  /** 계약에 맞지 않아 뺀 이 시장 행의 코드(주제 안 행 · 쪽으로 받은 행) — 사유 원문은 개발자 콘솔에. */
+  function droppedCodes(market: DiscoverMarket): string[] {
+    const inTopic = (topic.env?.data.row_defects ?? []).filter((x) => x.list.includes(`.markets.${market}.`));
+    const pagedEnv = paged ? rowsQ.state.env : null;
+    const inPages = pagedEnv && pagedEnv.data.market === market ? pagedEnv.data.row_defects : [];
+    return [...inTopic, ...inPages].map((x) => x.id ?? `#${x.index + 1}`);
+  }
+
   function openSymbol(e: MouseEvent, market: DiscoverMarket, r: DiscoverRow) {
     overlays.open('drawer', { type: 'symbol', market, code: r.code }, { returnFocus: e.currentTarget as HTMLElement });
+  }
+
+  function statusCount(d: DiscoverTable, s: StatusId): number | null {
+    return s === 'all' ? d.counts.listed : d.counts.status[s];
   }
 </script>
 
@@ -102,7 +112,6 @@
       value={st.screenerMarket}
       onchange={(m) => (st.screenerMarket = m)}
     />
-    <Segmented label="그룹" options={GROUP_OPTIONS} value={group} onchange={(g) => (group = g)} />
   </div>
   <TopicBody state={topic} topic="screener">
     {#snippet skeleton()}<SkLines lines={10} />{/snippet}
@@ -110,40 +119,39 @@
       {@const market = st.screenerMarket}
       {@const m = env.data.markets[market]}
       <div class="grid">
-        <Section
-          id="{market}-discover"
-          title="{marketWord(market)} 종목 발굴"
-          meta={m.discover ? { tone: 'muted', text: `${countText(m.discover.counts.rows)}종목 · 살핀 ${countText(m.discover.counts.listed)}` } : null}
-        >
+        <Section id="{market}-discover" title="{marketWord(market)} 꿀종목" meta={m.discover ? { tone: 'muted', text: `${countText(m.discover.counts.listed)}종목` } : null}>
           {#if m.discover}
             {@const d = m.discover}
             {@const got = allRows(d.rows)}
-            {@const rows = rowsOf(got ?? [], group)}
-            <!-- 요약 맨 위: 그룹별 수 · 등급 · 기준일 둘 · 판정 불가 한 줄(서버 문장) -->
-            <p class="line">
-              {#each d.counts.groups as [k, n], i (k)}{i > 0 ? ' · ' : ''}{GROUP_LABEL[k] ?? k} {countText(n)}{/each}
+            {@const rows = rowsOf(got ?? [], status, tag)}
+            {@const cols = itemColumns(got ?? [])}
+            {@const dropped = droppedCodes(market)}
+            <!-- 요약 맨 위: 판정 세션 · 등급 수(서버 수). 규칙 · 생산 시각 · 판정 수는 툴팁(2026-10-26 정민님 폰 점검 — 개발 글은 툴팁으로). -->
+            <p class="line" use:tip={asofTip(d)}>
+              {#if d.session}{dateWord(d.session)} 세션 판정{:else}판정 세션 — {reasonText(d.reasons.session)}{/if}
               <span class="dim"> · 등급 {#each d.counts.grades as [k, n], i (k)}{i > 0 ? ' · ' : ''}{k} {countText(n)}{/each}</span>
             </p>
-            <!-- 2026-10-26 정민님 폰 점검: 생산 시각 · 순위 수 · 원천 id · 파일 이름 같은 개발 글은 툴팁으로, 화면 줄은 기준일과 빠진 자료만. -->
-            <p class="line dim" use:tip={asofTip(d)}>
-              {#if d.hidden_gem}{dateWord(d.hidden_gem.as_of_date)} 마감 기준{:else}꿀종목 — {reasonText(d.hidden_gem_blank_reason)}{/if}
-              {#if !d.core_screen} · 회사순위 — {reasonText(d.core_screen_blank_reason)}{/if}
-              {#if d.chart_batch.judged_on} · 차트 {dateWord(d.chart_batch.judged_on)} 일봉{:else} · 차트 — {d.chart_batch.reason ?? d.chart_batch.status}{/if}
-            </p>
-            {#if d.undecided.count}
-              <p class="line dim" use:tip={d.undecided.line}>
-                판정 못 함 {countText(d.undecided.count)}종목{#if d.undecided.top_input_words}{' · '}가장 많이 빠진 자료 {d.undecided.top_input_words} {countText(d.undecided.top_input_count)}종목{/if}
-              </p>
-            {/if}
-            {#if d.chart_batch.status === 'REFUSED' || d.chart_batch.failures.length}
-              <p class="note warn">차트 판정 못 함 — {d.chart_batch.reason ?? ''}{d.chart_batch.failures.join(' · ')}</p>
-            {/if}
-            {#if d.unsupported.length || d.sources.some((x) => x.status !== 'OK') || d.rows_truncated}
-              {@const bad = d.sources.filter((x) => x.status !== 'OK')}
+
+            <div class="chips" role="group" aria-label="상태">
+              {#each STATUS_CHIPS as s (s)}
+                <button type="button" class="chip" aria-pressed={status === s} onclick={() => (status = s)}>
+                  {s === 'all' ? '전체' : STATUS_LABEL[s]} <span class="tnum">{countText(statusCount(d, s))}</span>
+                </button>
+              {/each}
+            </div>
+            <div class="chips" role="group" aria-label="꼬리표">
+              {#each TAG_CHIPS as t (t)}
+                <button type="button" class="chip" aria-pressed={tag === t} onclick={() => (tag = t)}>
+                  {#if t === 'all'}꼬리표 전체{:else}{TAG_LABEL[t]} <span class="tnum">{countText(d.counts.tags[t])}</span>{/if}
+                </button>
+              {/each}
+            </div>
+
+            {#if d.gaps.length || d.rows_truncated || dropped.length}
               <p class="note">
-                {#if d.rows_truncated}<span use:tip={'서버 응답 크기 상한 — 그룹 많은 순 앞 종목만 실림'}>{countText(d.rows_total_count)}종목 중 {d.rows.length}종목만 받음</span>{/if}
-                {#if bad.length}{d.rows_truncated ? ' · ' : ''}<span use:tip={bad.map((x) => `${x.source_id} ${x.status ?? '—'}${x.detail ? ` (${x.detail})` : ''}`).join('\n')}>일부만 들어온 자료 {[...new Set(bad.map((x) => sourceWord(x.source_id)))].join(' · ')}</span>{/if}
-                {#if d.unsupported.length}{d.rows_truncated || bad.length ? ' · ' : ''}<span use:tip={d.unsupported.map(([k, why]) => `${k}: ${why}`).join('\n')}>자료 없는 조건 {d.unsupported.length}개</span>{/if}
+                {#if d.rows_truncated}<span use:tip={'서버 응답 크기 상한 — 앞 종목만 실림'}>{countText(d.rows_total_count)}종목 중 {d.rows.length}종목만 받음</span>{/if}
+                {#if d.gaps.length}{d.rows_truncated ? ' · ' : ''}<span use:tip={d.gaps.slice(0, 20).map((g) => `${g.field} — ${g.reason}`).join('\n')}>값이 없는 칸 {d.gaps.length}</span>{/if}
+                {#if dropped.length}{d.rows_truncated || d.gaps.length ? ' · ' : ''}<span use:tip={dropped.join(' · ')}>형식이 맞지 않아 뺀 종목 {dropped.length}</span>{/if}
               </p>
             {/if}
 
@@ -157,56 +165,53 @@
               <div class="tbl-wrap">
                 <table class="tbl">
                   <thead>
-                    <tr><th>종목</th><th>등급</th><th>그룹</th><th>근거(값 · 원천 · 기준일)</th><th class="num">회사순위</th></tr>
+                    <tr>
+                      <th>종목</th>
+                      <th use:tip={'회사 등급 · 점수(0–1) · 범위 = 아는 항목 가중 ÷ 전체 가중'}>회사 점수</th>
+                      {#each cols as id (id)}<th class="num" use:tip={say('storyItem', id, itemLabel(id))}>{itemLabel(id)}</th>{/each}
+                      <th>꼬리표</th>
+                      <th>상태</th>
+                      <th>편입</th>
+                      <th class="more-col"><span class="sr">자세히</span></th>
+                    </tr>
                   </thead>
                   <tbody>
                     {#each rows.slice(0, limit) as r (r.code)}
-                      {@const ev = evidenceLines(r)}
-                      <tr>
+                      {@const sc = statusCell(r)}
+                      {@const since = sinceCell(r)}
+                      {@const price = priceFacts(r)}
+                      {@const tags = rowTags(r)}
+                      <tr class:open={!!open[r.code]}>
                         <td class="who">
-                          <button type="button" class="link" onclick={(e) => openSymbol(e, market, r)}>{r.name ?? r.code}</button>
+                          <button type="button" class="link" onclick={(e) => openSymbol(e, market, r)} use:tip={r.sector === null && r.reasons.sector ? `업종 — ${r.reasons.sector}` : null}>{r.name ?? r.code}</button>
                           <span class="dim mono"> {r.code}</span>
                           {#if r.sector}<span class="sub">{r.sector}</span>{/if}
                         </td>
-                        <td class="grade" data-l="등급">
-                          {#if r.grade}<b>{r.grade}</b>{:else}<span class="dim" use:tip={r.reasons.grade ?? null}>미정</span>{/if}
+                        <td class="grade" data-l="회사 점수">
+                          {#if r.grade}<b>{r.grade}</b>{:else}<span class="dim" use:tip={reasonText(r.reasons.grade)}>등급 —</span>{/if}
+                          <span class="tnum" use:tip={r.score === null ? reasonText(r.reasons.score) : null}>{unitText(r.score)}</span>
+                          <span class="sub" use:tip={'아는 항목 가중 ÷ 전체 가중'}>범위 {shareText(r.coverage)}</span>
                         </td>
-                        <td class="groups" data-l="그룹">
-                          {#each r.groups as g (g)}<span class="chip">{GROUP_LABEL[g] ?? g}</span>{/each}
-                          {#if r.catalyst_kinds.length}<span class="sub">{r.catalyst_kinds.map((k) => CATALYST_LABEL[k] ?? k).join(' · ')}</span>{/if}
-                          {#if r.factor?.flags.length}<span class="sub warn">{r.factor.flags.map(flagText).join(' · ')}</span>{/if}
+                        {#each cols as id (id)}
+                          {@const c = itemCell(r, id)}
+                          <td class="num it" class:dim={!c.known} data-l={itemLabel(id)} use:tip={c.tip}>
+                            {#if c.known}<span class="tnum">{c.text}</span>{:else}<span class="cause">{c.text}</span>{/if}
+                          </td>
+                        {/each}
+                        <td class="tags" data-l="꼬리표">
+                          {#each tags as t, i (t)}{i > 0 ? ' · ' : ''}<span class="tag" use:tip={tagTip(r, t)}>{TAG_LABEL[t]}</span>{/each}
+                          <span class="sub detail" use:tip={price.tip}><span class="nw">{price.ext200}</span> · <span class="nw">{price.offHigh}</span></span>
                         </td>
-                        <td class="ev" data-l="근거">
-                          {#if r.conditions}
-                            <span class="cond">
-                              {#each conditionSummary(r) as g, i (g.word)}{i > 0 ? ' · ' : ''}<span class:dim={g.word !== '충족'}>{g.word} {g.labels.join(' · ')}</span>{/each}
-                            </span>
-                          {:else if r.reasons.conditions}
-                            <span class="sub">{r.reasons.conditions}</span>
-                          {/if}
-                          {#if ev.length}
-                            <ul>
-                              {#each ev.slice(0, open[r.code] ? ev.length : 3) as e, i (i)}
-                                <li><span class="pt">{e.part}</span> {evidenceValue(e.value, e.part, market)}<span class="src" use:tip={e.source}>{' · '}{sourceWord(e.source)}{e.as_of ? ` · ${dateWord(e.as_of)}` : ''}</span></li>
-                              {/each}
-                            </ul>
-                          {/if}
+                        <td class="state" data-l="상태" use:tip={sc.tip ?? (r.status === 'CANDIDATE' && r.card_grade === null ? reasonText(r.reasons.card_grade) : null)}>
+                          <span class:dim={r.status === 'WAITING'}>{sc.text}</span>
+                          {#if sc.sub}<span class="sub">{sc.sub}</span>{/if}
                         </td>
-                        <td class="num fac" data-l="회사순위">
-                          {#if r.factor}
-                            <span>{factorLine(r.factor, market).join(' · ')}</span>
-                            {#if open[r.code] && r.factor.axis_values}
-                              <span class="sub">
-                                {#each axisPairs(r.factor) as a, i (a.axis)}{i > 0 ? ' · ' : ''}<span use:tip={`원값 ${num(a.value)}`}><Term domain="factorFamily" code={a.axis} /> {topShare(a.pct) ?? num(a.value)}</span>{/each}
-                              </span>
-                            {/if}
-                            {#if open[r.code] && r.factor.fiscal_period_end}<span class="sub">재무 {dateWord(r.factor.fiscal_period_end)} 기말 · 종가 {dateWord(r.factor.trading_date)}</span>{/if}
-                          {:else}
-                            <span class="dim">{r.reasons.factor ?? '—'}</span>
-                          {/if}
-                          {#if ev.length > 3 || r.factor?.axis_values || r.factor?.fiscal_period_end}
-                            <button type="button" class="more inline" onclick={() => (open[r.code] = !open[r.code])}>{open[r.code] ? '접기' : '전체 보기'}</button>
-                          {/if}
+                        <td class="since" data-l="편입" use:tip={r.days === null ? reasonText(r.reasons.days) : null}>
+                          <span class="tnum">{since.text}</span>
+                          {#if since.sub}<span class="sub">{since.sub}</span>{/if}
+                        </td>
+                        <td class="more-col">
+                          <button type="button" class="more inline" aria-expanded={!!open[r.code]} onclick={() => (open[r.code] = !open[r.code])}>{open[r.code] ? '접기' : '자세히'}</button>
                         </td>
                       </tr>
                     {/each}
@@ -216,14 +221,13 @@
               {#if rows.length > limit}
                 <button type="button" class="more" onclick={() => (limit += STEP)}>더 보기 · {rows.length - limit}종목 남음</button>
               {/if}
+            {:else if (got ?? []).length}
+              <p class="note">이 거름에 맞는 종목 없음</p>
             {:else}
-              <p class="note">이 그룹에 선 종목 없음</p>
-            {/if}
-            {#if d.refused_files.length}
-              <p class="note warn" use:tip={d.refused_files.map((f) => `${f.file}: ${f.reason}`).join('\n')}>못 읽은 스냅샷 {d.refused_files.length}개</p>
+              <p class="note">{d.session ? `${dateWord(d.session)} 세션 판정에` : '이 판정에'} 회사 등급 S 종목 없음</p>
             {/if}
           {:else}
-            <p class="blank">{marketWord(market)} 종목 발굴 — {reasonText(m.discover_blank_reason)}</p>
+            <p class="blank">{marketWord(market)} 꿀종목 — {reasonText(m.discover_blank_reason)}</p>
           {/if}
         </Section>
 
@@ -235,7 +239,7 @@
               {dateWord(t.report_date)} 기준 · 태그 {countText(t.n_tags)}개 중 통계적으로 유의 {countText(t.n_significant)}개
             </p>
             {#if t.significant.length}
-              <ul class="tags">
+              <ul class="tags-edge">
                 {#each t.significant as s, i (s.tag ?? i)}
                   <li>
                     <Term domain="tag" code={s.tag} />
@@ -294,7 +298,44 @@
     overflow-wrap: anywhere;
   }
 
-  .tags {
+  /* 거름 칩 — 셋업 탭과 같은 결(박스 없이 글자 + 고른 칸 밑줄). */
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 16px;
+    margin-bottom: 4px;
+  }
+
+  .chip {
+    padding: 4px 0;
+    font: inherit;
+    font-size: var(--fs-13);
+    color: var(--ink3);
+    background: none;
+    border: 0;
+    border-bottom: 1px solid transparent;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+      color var(--dur-hover) var(--ease),
+      border-color var(--dur-tab) var(--ease);
+  }
+
+  .chip:hover {
+    color: var(--ink2);
+  }
+
+  .chip[aria-pressed='true'] {
+    color: var(--ink);
+    border-bottom-color: var(--ink);
+  }
+
+  .chip:focus-visible {
+    outline: 2px solid var(--accent);
+  }
+
+  .tags-edge {
     display: grid;
     gap: 4px;
     padding: 0;
@@ -314,7 +355,7 @@
   }
 
   .more.inline {
-    margin-top: 4px;
+    margin-top: 0;
     padding: 0 8px;
     font-size: var(--fs-12);
   }
@@ -330,7 +371,7 @@
 
   .tbl {
     width: 100%;
-    min-width: 960px;
+    min-width: 1080px;
     border-collapse: collapse;
     font-size: var(--fs-14);
   }
@@ -361,58 +402,60 @@
   }
 
   .grade {
-    width: 4em;
+    width: 6em;
+    white-space: nowrap;
   }
 
-  .groups {
-    width: 12em;
+  .it {
+    width: 6em;
   }
 
-  .ev {
-    width: 46%;
-  }
-
-  .ev ul {
-    display: grid;
-    gap: 2px;
-    padding: 0;
-    margin: 0;
-    list-style: none;
-  }
-
-  .pt {
-    color: var(--ink2);
-  }
-
-  .cond {
-    display: block;
-    margin-bottom: 2px;
-    font-size: var(--fs-13);
-    color: var(--ink);
-  }
-
-  .src,
-  .sub {
+  /* 원인 문장은 낱말 단위로 접는다(좁은 칸에서 낱말 가운데 줄바꿈 없이). */
+  .cause {
     font-size: var(--fs-12);
-    color: var(--ink3);
+    word-break: keep-all;
+    overflow-wrap: normal;
+  }
+
+  .tags {
+    width: 11em;
+  }
+
+  .nw {
+    white-space: nowrap;
+  }
+
+  .state {
+    width: 14em;
+  }
+
+  .since {
+    width: 6.5em;
+    white-space: nowrap;
+  }
+
+  /* 데스크 폭: 전 칸이 늘 보이므로 [자세히] 칸은 없다. */
+  .more-col {
+    display: none;
+  }
+
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .sub {
     display: block;
     margin-top: 2px;
-  }
-
-  .sub.warn {
-    color: var(--ink2);
-  }
-
-  .chip {
-    display: inline-block;
-    margin: 0 4px 4px 0;
-    padding: 0 8px;
-    border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
     font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .tag {
     color: var(--ink);
     white-space: nowrap;
   }
@@ -432,7 +475,10 @@
     text-underline-offset: 3px;
   }
 
-  /* 폰(≤ 760px): 가로로 밀지 않고 종목마다 [이름 · 등급] / 그룹 / 근거 / 회사순위로 쌓는다(칸 이름은 칸 위에). */
+  /*
+   * 폰(≤ 760px — 데스크의 폰 경계): 종목마다 요약 한 줄 [이름 · 등급/점수] / [상태 · 꼬리표 · 자세히]. [자세히] = 근거 칸 · 가격 위치 · 편입을
+   * 칸 이름과 함께 한 줄씩 펼친다(display 로만 — 높이로 자르지 않는다).
+   */
   @media (max-width: 760px) {
     .screener {
       gap: 8px;
@@ -448,6 +494,10 @@
     .blank {
       font-size: var(--fs-12);
       line-height: 1.4;
+    }
+
+    .chips {
+      gap: 0 14px;
     }
 
     .tbl-wrap {
@@ -484,19 +534,101 @@
       min-width: 0;
     }
 
-    .tbl td.groups,
-    .tbl td.ev,
-    .tbl td.fac {
+    /* 요약 순서 = 이름 · 등급/점수 / 상태 · [자세히] / 꼬리표, 펼치면 근거 칸 · 편입(칸 순서 그대로). */
+    .tbl td.who {
+      order: 1;
+    }
+
+    .tbl td.grade {
+      order: 2;
+      text-align: right;
+    }
+
+    .tbl td.state {
+      order: 3;
+    }
+
+    .tbl td.more-col {
+      order: 4;
+    }
+
+    .tbl td.tags {
+      order: 5;
+    }
+
+    .tbl td.it {
+      order: 6;
+    }
+
+    .tbl td.since {
+      order: 7;
+    }
+
+    .tbl td.grade .sub {
+      display: none;
+    }
+
+    .tbl td.state {
+      grid-column: 1;
+    }
+
+    .tbl td.more-col {
+      display: block;
+      grid-column: 2;
+      text-align: right;
+    }
+
+    .tbl td.tags {
       grid-column: 1 / -1;
+    }
+
+    .tbl td.tags:not(:has(.tag)) {
+      display: none;
+    }
+
+    /* 요약 줄에는 근거 칸 · 가격 위치 · 편입을 싣지 않는다 — [자세히]로 펼친다. */
+    .tbl td.it,
+    .tbl td.since,
+    .tbl td .detail {
+      display: none;
+    }
+
+    .tbl tr.open td.tags {
+      display: block;
+    }
+
+    .tbl tr.open td.grade .sub,
+    .tbl tr.open td .detail {
+      display: block;
+    }
+
+    /* 근거 칸 = 칸 이름 왼쪽 · 값 오른쪽 한 줄씩(모르는 값은 원인 문장 전체 — 툴팁에만 두지 않는다). */
+    .tbl tr.open td.it {
+      display: flex;
+      grid-column: 1 / -1;
+      justify-content: space-between;
+      gap: 12px;
+      text-align: right;
+    }
+
+    .tbl tr.open td.it::before {
+      content: attr(data-l);
+      flex: none;
+      color: var(--ink3);
+      font-size: var(--fs-12);
       text-align: left;
     }
 
-    .tbl td.ev::before,
-    .tbl td.fac::before {
-      content: attr(data-l);
+    /* 편입 = "편입 4일째 · 10.20부터" 한 줄(칸 이름은 글 안에 있다). */
+    .tbl tr.open td.since {
       display: block;
-      font-size: var(--fs-12);
-      color: var(--ink3);
+      grid-column: 1 / -1;
+      color: var(--ink2);
+    }
+
+    .tbl tr.open td.since .sub {
+      display: inline;
+      margin: 0 0 0 6px;
     }
   }
 </style>

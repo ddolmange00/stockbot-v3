@@ -41,6 +41,7 @@ import { PORTFOLIO_RISK } from './portfolioRisk';
 import { SCENARIO_BOARD } from './scenarioBoard';
 import { MACRO_PANEL, MACRO_PANEL_NOW } from './macroPanel';
 import { SETUP_SCREEN } from './setups';
+import { HONEY_DISCOVER } from './honey';
 import type { DetailRequest } from '../data/scenarioRequest';
 import safetyRunnerRust from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/safety_runner_rust.json';
 import discoverKr from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_kr.json';
@@ -323,8 +324,21 @@ export const FIXTURE_RUNTIME_SCOPE = `FIXTURE 골든 = 국장 종결 레인 · �
 const GOLDEN_DISCOVER: Record<'discoverKr' | 'discoverUs' | 'screener', { schema: string; golden: Golden; id: string }> = {
   discoverKr: { schema: 'ui.discover.v1', golden: discoverKr as Golden, id: 'f1a0c3e5b7d91c01' },
   discoverUs: { schema: 'ui.discover.v1', golden: discoverUs as Golden, id: 'f1a0c3e5b7d91c02' },
-  screener: { schema: 'ui.screener.v1', golden: screenerGolden as Golden, id: 'f1a0c3e5b7d91c04' },
+  screener: { schema: 'ui.screener.v1', golden: honeyScreener(screenerGolden as Golden), id: 'f1a0c3e5b7d91c04' },
 };
+
+/**
+ * `ui.screener.v1` = 생산자 골든의 태그 적중률 + 꿀종목 견본(`honey.ts`). 골든의 `discover` 는 퇴역한 4그룹 모양이라(Rust 표면이 꿀종목
+ * 블록을 아직 내지 않음) 시장마다 견본으로 바꾼다 — 골든이 새 블록을 실으면 이 덮어쓰기를 지운다. 판정 블록 사유 `discover_blank_reason` 은 null.
+ */
+function honeyScreener(golden: Golden): Golden {
+  const data = structuredClone(golden.data) as { markets: Record<'KR' | 'US', Record<string, unknown>> };
+  for (const m of ['KR', 'US'] as const) {
+    data.markets[m].discover = structuredClone(HONEY_DISCOVER[m]);
+    data.markets[m].discover_blank_reason = null;
+  }
+  return { data, files: golden.files };
+}
 
 export function discoverEnvelope(id: keyof typeof GOLDEN_DISCOVER) {
   const g = GOLDEN_DISCOVER[id];

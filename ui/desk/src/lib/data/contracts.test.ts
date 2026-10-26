@@ -372,7 +372,8 @@ describe('주소 규칙(§3)', () => {
     expect(parsePath('/auto/review', memory)).toEqual({ redirect: '/auto/setups' });
     expect(parsePath('/system/gaps', memory)).toEqual({ redirect: '/system/status' });
     expect(parsePath('/system/data', memory)).toEqual({ redirect: '/system/status' });
-    expect(PAGES.find((p) => p.id === 'stock')?.tabs.map((t) => t.label)).toEqual(['종목분석', '관심종목', '종목 발굴']);
+    // 2026-10-26 정민님: 종목 발굴 → 꿀종목(회사 등급 S 목록, 주소 id screener 그대로).
+    expect(PAGES.find((p) => p.id === 'stock')?.tabs.map((t) => t.label)).toEqual(['종목분석', '관심종목', '꿀종목']);
     for (const p of PAGES) {
       for (const t of p.tabs) {
         const r = parsePath(tabPath(p.id, t.id), memory);
@@ -417,7 +418,7 @@ describe('주소 규칙(§3)', () => {
 
   it('v2 전 주소는 새 자리로 넘긴다(옛 링크 · 북마크 · 저장된 마지막 주소 — 2026-10-21 정보구조 v2)', () => {
     const moved: [string, string][] = [
-      // 시장 후보 → 자동매매 · 셋업 / 종목 · 관심종목 · 종목 발굴
+      // 시장 후보 → 자동매매 · 셋업 / 종목 · 관심종목 · 꿀종목(옛 종목 발굴)
       ['/discover', '/auto/setups'],
       ['/discover/setups', '/auto/setups'],
       ['/discover/candidates', '/auto/setups?s=candidate'],

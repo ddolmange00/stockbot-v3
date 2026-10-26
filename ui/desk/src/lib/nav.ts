@@ -56,12 +56,13 @@ export const PAGES: readonly PageDef[] = [
     key: '3',
     label: '종목',
     short: '종목',
-    // v2: 종목분석(주소 `/analysis/:시장/:종목/:칸` 그대로) · 관심종목(옛 시장 후보 · 관심) · 종목 발굴(옛 꿀종목 + 회사순위, FIX-1021 B5 — 주소 id 는 screener 그대로).
+    // v2: 종목분석(주소 `/analysis/:시장/:종목/:칸` 그대로) · 관심종목(옛 시장 후보 · 관심) · 꿀종목(회사 등급 S 를 날마다 넘겨 보는 목록 —
+    // 옛 종목 발굴의 4그룹 · 회사순위를 하나로, 정민님 10-26 honey.2026-10-26.1 — 주소 id 는 screener 그대로).
     // 종목분석 안의 고정 탭(차트 · 호가·체결 · 종목정보)은 ANALYSIS_TABS, 종목정보 하위 절은 pages/analysis/sections/sections.ts.
     tabs: [
       { id: 'analysis', label: '종목분석' },
       { id: 'watch', label: '관심종목' },
-      { id: 'screener', label: '종목 발굴' },
+      { id: 'screener', label: '꿀종목' },
     ],
   },
   {

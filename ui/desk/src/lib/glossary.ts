@@ -4014,6 +4014,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SEC_LIST_WINDOW_SHORT: '공시 목록 기간 부족(SEC)',
     SEC_FILER_READ_STALE: '공시 제출자 읽기가 오래됨(SEC)',
     INSIDER_KIND_UNSPLIT: '내부자 변동이 매수 · 매도로 나뉘지 않음',
+    NEWS_TONE_HISTORY_SHORT: '뉴스 어조 이력 부족',
+    NEWS_ITEMS_PAST_TERMS_WINDOW: '보관 기한이 지난 뉴스 날짜까지 거슬러 감',
     STORY_NOT_SUPPLIED: '러너가 이 종목의 스토리 입력을 받지 않음',
     STORY_RUN_STALE: '스토리 계산 회차가 오래됨',
     // 종목 등급 없음의 원인(T1 프로필 — `stock_grade_unjudged__<원인>` · 관리 칸 grade_cause).
@@ -4028,6 +4030,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ROW_ABSENT: '그 항목 행 없음',
     NO_PRODUCER: '아직 계산하는 생산자 없음',
     NON_FINITE: '값이 유한한 수가 아님',
+    // 꿀종목 판정 행의 항목 원인(`stock_analysis::honey::ITEM_CAUSES` 902 — 원인 행을 읽지 못했거나 사전에 없는 이름).
+    CAUSE_NOT_IN_RUN: '판정 회차에 원인 기록 없음',
     DUPLICATE: '같은 항목이 두 번 옴',
   },
 };
