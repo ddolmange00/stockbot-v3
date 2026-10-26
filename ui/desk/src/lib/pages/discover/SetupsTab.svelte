@@ -46,6 +46,7 @@
   import { decimalText } from '../auto/view';
   import { DetailQuery } from './detail.svelte';
   import { listsQuery } from './listsQuery.svelte';
+  import { runnerRows, topicCutOf } from './runnerRows.svelte';
   import { FILTERS, NO_FILTERS, activeFilters, filterOptions, runnerSourceLine, summaryLine, type FilterKey, type Filters } from './setupScreen';
   import {
     CHIPS,
@@ -121,7 +122,15 @@
   // 러너의 열린 후보(모든 열린 레인 — 현재가 · 진입가 거리 · 시나리오) — 그 시장 발굴 주제(`ui.discover.v1`).
   $effect(() => demandTopics(`discover-${market}`, [market === 'KR' ? 'discoverKr' : 'discoverUs']));
   const openTopic = $derived(market === 'KR' ? desk.discoverKr : desk.discoverUs);
-  const openRows = $derived(openTopic.env?.data.market === market ? openTopic.env.data.runner.rows : null);
+  // 주제가 열린 후보를 잘랐으면(최근 200건) 전부를 쪽으로 받는다(`ui.runner_rows.v1`, 1분마다). 잘림 여부(참·거짓)에만 묶는다 —
+  // 주제는 틱마다 새 객체라 잘림 표지 자체에 묶으면 틱마다 다시 받는다.
+  const needFull = $derived(topicCutOf(openTopic.env, market) !== null);
+  $effect(() => {
+    if (!needFull) return;
+    const m = market;
+    return untrack(() => runnerRows.follow(m));
+  });
+  const openRows = $derived(runnerRows.rows(market));
   /** 열린 후보를 못 받은 까닭 — 받는 중이면 null. */
   const openBlank = $derived.by(() => {
     const r = openTopic.env?.data.runner;
@@ -188,8 +197,8 @@
     if (!symbols.length) return;
     return exposeLive('LIST', symbols.map((symbol) => ({ market, symbol })));
   });
-  /** 러너 열린 후보를 서버가 상한으로 자른 경우(`runner.rows_truncated`) — 받은 수 / 전체 수. */
-  const runnerCut = $derived(openTopic.env?.data.market === market ? (openTopic.env.data.cuts.find((c) => c.list.endsWith('.runner.rows')) ?? null) : null);
+  /** 열린 후보가 아직 잘린 채인 경우 — 주제가 잘랐고 전부(쪽 합본)를 아직 못 받음: 받은 수 / 전체 수. */
+  const runnerCut = $derived(runnerRows.cut(market));
 
   function setFilter(key: FilterKey, value: string) {
     filters = { ...filters, [key]: value || null };

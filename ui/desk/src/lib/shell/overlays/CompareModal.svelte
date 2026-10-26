@@ -11,6 +11,8 @@
   import { reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { now } from '../../now.svelte';
+  import { untrack } from 'svelte';
+  import { runnerRows, topicCutOf } from '../../pages/discover/runnerRows.svelte';
   import { discoverState } from '../../pages/discover/state.svelte';
   import { gradeAbsentText, keyMarket, rowKey } from '../../pages/discover/view';
   import { decimalText, distanceCell, markCell } from '../../pages/auto/view';
@@ -26,10 +28,16 @@
   const markets = $derived([...new Set(discoverState.compare.map(keyMarket))].filter((m): m is DiscoverMarket => m !== null));
   $effect(() => demandTopics(`p09-${entry.id}`, markets.map((m) => (m === 'KR' ? 'discoverKr' : 'discoverUs'))));
 
+  // 주제는 최근 200건만 — 잘린 시장은 열린 후보 전부를 받는다(바구니의 200건 밖 후보가 '행 없음'이 되지 않게).
+  const cutKr = $derived(markets.includes('KR') && topicCutOf(desk.discoverKr.env, 'KR') !== null);
+  const cutUs = $derived(markets.includes('US') && topicCutOf(desk.discoverUs.env, 'US') !== null);
+  $effect(() => (cutKr ? untrack(() => runnerRows.follow('KR')) : undefined));
+  $effect(() => (cutUs ? untrack(() => runnerRows.follow('US')) : undefined));
+
   const rowsByKey = $derived.by(() => {
     const out = new Map<string, RunnerCandidateRow>();
-    for (const [market, env] of [['KR', desk.discoverKr.env], ['US', desk.discoverUs.env]] as const) {
-      for (const row of env?.data.runner.rows ?? []) out.set(rowKey(market, row), row);
+    for (const market of ['KR', 'US'] as const) {
+      for (const row of runnerRows.rows(market) ?? []) out.set(rowKey(market, row), row);
     }
     return out;
   });

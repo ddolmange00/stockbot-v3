@@ -486,12 +486,13 @@ fn market_counts(read: &RuntimeRead) -> Value {
 }
 
 /// The runner's own discovery list of `market` (its open candidates, the
-/// newest discovered first) and its open lanes.
+/// newest discovered first, the first `cap` of them) and its open lanes.
 fn runner_block(
     read: &RuntimeRead,
     market: &str,
     names: &briefing::NameIndex,
     reads: Option<&crate::surface_http::analysis::InstrumentReads>,
+    cap: usize,
 ) -> Value {
     let book = display::Book::new(&read.config, &read.instruments, reads, read.now_ns());
     let (source, status) = read.source_block(Some(market));
@@ -529,7 +530,7 @@ fn runner_block(
             let admitted = crate::surface_http::analysis::bot::entry_grades(&read.config);
             let rows: Vec<Value> = open
                 .iter()
-                .take(runtime::LIST_CAP)
+                .take(cap)
                 .map(|(c, facts)| {
                     let mut row =
                         runtime::candidate_row(c, &read.instruments, Some(&facts.families), names);
@@ -548,7 +549,7 @@ fn runner_block(
                 })
                 .collect();
             out.insert("rows".into(), Value::Array(rows));
-            if total > runtime::LIST_CAP {
+            if total > cap {
                 out.insert("rows_total_count".into(), json!(total));
                 out.insert("rows_truncated".into(), Value::Bool(true));
             }
@@ -594,7 +595,7 @@ pub fn apply_runner_candidates(
     reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) {
     for market in runtime::MARKETS {
-        let mut block = runner_block(read, market, names, reads);
+        let mut block = runner_block(read, market, names, reads, runtime::LIST_CAP);
         if let Value::Object(map) = &mut block {
             map.insert("order".into(), json!(RUNNER_ORDER));
             if let (Some(limit), Some(Value::Array(rows))) = (limit, map.get_mut("rows"))
@@ -690,7 +691,7 @@ pub fn discover(
     data.insert("counts".into(), market_counts(read));
     data.insert(
         "runner".into(),
-        runner_block(read, market, view.names(), reads),
+        runner_block(read, market, view.names(), reads, runtime::LIST_CAP),
     );
     data.insert("core".into(), core_block(view, files, market));
     data.insert("gaps".into(), Value::Array(discover_gaps()));
@@ -816,6 +817,144 @@ pub fn rows_page(kept: &ScreenerRows, market: &str, offset: usize) -> Value {
     data
 }
 
+/// `ui.runner_rows.v1` — one page of a market's open runner candidates, every one of them
+/// ([`runner_rows`]).
+pub const RUNNER_ROWS: &str = "ui.runner_rows.v1";
+/// How long a computed runner list answers a first page before a request recomputes it.
+const RUNNER_KEPT_US: i64 = 30_000_000;
+/// Computed lists kept per market: the newest answers a new walk, the one before finishes a walk
+/// that started on it.
+const RUNNER_KEPT_PER_MARKET: usize = 2;
+
+/// One computed runner list of a market, whole (reasons interned).
+struct KeptRunner {
+    at_us: i64,
+    snapshot: String,
+    data: std::sync::Arc<Value>,
+    files: Vec<SourceFile>,
+}
+
+static RUNNER_KEPT: std::sync::LazyLock<std::sync::Mutex<BTreeMap<&'static str, Vec<KeptRunner>>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(BTreeMap::new()));
+
+/// `ui.runner_rows.v1` for a request (`market=KR|US`, `offset=` the first row, `snapshot=` the
+/// list a walk pages; 2026-10-26 — `ui.discover.v1` carries the newest [`runtime::LIST_CAP`] of
+/// them, US 200 of 4,658 and KR 200 of 717, and the setups page counted only those). The list is
+/// the runner block's, uncapped and in the runner's order ([`RUNNER_ORDER`]), computed from a fresh
+/// runtime read when none of the market is kept, the newest is older than [`RUNNER_KEPT_US`] and
+/// the request names no kept `snapshot`; served in pages of whole rows under [`PAGE_BUDGET`].
+/// A runner that cannot be read is no rows with the block's `blank_reason`.
+pub fn runner_rows(
+    store: &super::materializer::Store,
+    pairs: &[(String, String)],
+    now_us: i64,
+) -> runtime::Answer {
+    let market = match super::analysis::last(pairs, "market") {
+        Some("KR") => "KR",
+        Some("US") => "US",
+        other => {
+            return Err(runtime::Refused::Invalid(
+                "INVALID_MARKET",
+                format!("market 은 KR 또는 US — 받은 값 {other:?}"),
+            ));
+        }
+    };
+    let offset = match super::analysis::last(pairs, "offset").filter(|v| !v.is_empty()) {
+        None => 0,
+        Some(text) => text.parse::<usize>().map_err(|_| {
+            runtime::Refused::Invalid(
+                "INVALID_OFFSET",
+                format!("offset 는 0 이상의 정수 — 받은 값 {text:?}"),
+            )
+        })?,
+    };
+    let wanted = super::analysis::last(pairs, "snapshot").filter(|v| !v.is_empty());
+    let kept = {
+        let guard = RUNNER_KEPT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.get(market).and_then(|list| {
+            list.iter()
+                .find(|k| wanted == Some(k.snapshot.as_str()))
+                .or_else(|| list.last().filter(|k| now_us - k.at_us < RUNNER_KEPT_US))
+                .map(|k| {
+                    (
+                        std::sync::Arc::clone(&k.data),
+                        k.files.clone(),
+                        k.snapshot.clone(),
+                    )
+                })
+        })
+    };
+    let (data, files, snapshot) = match kept {
+        Some(kept) => kept,
+        None => {
+            let read = RuntimeRead::poll(store.runtime_config(), now_us);
+            let block = runner_block(
+                &read,
+                market,
+                &store.names(),
+                Some(store.instrument()),
+                usize::MAX,
+            );
+            let mut data = Map::new();
+            data.insert("market".into(), json!(market));
+            data.insert("order".into(), json!(RUNNER_ORDER));
+            if let Value::Object(block) = block {
+                for (key, value) in block {
+                    match key.as_str() {
+                        "lanes" => {}
+                        "rows" if value.is_null() => {
+                            data.insert(key, Value::Array(Vec::new()));
+                        }
+                        _ => {
+                            data.insert(key, value);
+                        }
+                    }
+                }
+            }
+            let mut data = Value::Object(data);
+            blank::intern_reasons(&mut data);
+            let snapshot = format!("runner-{market}-{now_us}");
+            let data = std::sync::Arc::new(data);
+            let files = read.files();
+            let mut guard = RUNNER_KEPT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let list = guard.entry(market).or_default();
+            list.push(KeptRunner {
+                at_us: now_us,
+                snapshot: snapshot.clone(),
+                data: std::sync::Arc::clone(&data),
+                files: files.clone(),
+            });
+            if list.len() > RUNNER_KEPT_PER_MARKET {
+                list.remove(0);
+            }
+            (data, files, snapshot)
+        }
+    };
+    Ok((runner_page(&data, offset, &snapshot), files))
+}
+
+/// The page of a whole runner list that starts at `offset` (every other key as computed).
+fn runner_page(full: &Value, offset: usize, snapshot: &str) -> Value {
+    let empty = Vec::new();
+    let rows = full.get("rows").and_then(Value::as_array).unwrap_or(&empty);
+    let (start, end) = page_span(rows, offset, PAGE_BUDGET);
+    let mut data = Map::new();
+    if let Some(map) = full.as_object() {
+        for (key, value) in map {
+            if key != "rows" {
+                data.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    data.insert("rows".into(), Value::Array(rows[start..end].to_vec()));
+    data.insert("page".into(), page_block(start, end, rows.len(), snapshot));
+    Value::Object(data)
+}
+
 #[cfg(test)]
 mod paged_rows_tests {
     use super::*;
@@ -863,5 +1002,42 @@ mod paged_rows_tests {
             (0..1_000).map(|i| format!("{i:06}")).collect::<Vec<_>>()
         );
         assert_eq!(rows_page(&kept, "US", 0)["page"]["total"], 0);
+    }
+
+    #[test]
+    fn runner_pages_carry_every_open_candidate_once() {
+        let full = json!({
+            "market": "US",
+            "order": RUNNER_ORDER,
+            "blank_reason": null,
+            "rows": (0..4_658)
+                .map(|i| json!({"candidate_id": format!("c{i}"), "pad": "x".repeat(2_700)}))
+                .collect::<Vec<_>>(),
+        });
+        let (mut offset, mut ids, mut pages) = (0usize, Vec::new(), 0);
+        loop {
+            let page = runner_page(&full, offset, "runner-US-1");
+            pages += 1;
+            assert!(page.to_string().len() < super::super::envelope::MAX_BODY_BYTES);
+            assert_eq!(page["order"], RUNNER_ORDER);
+            assert_eq!(page["page"]["total"], 4_658);
+            assert_eq!(page["page"]["snapshot"], "runner-US-1");
+            ids.extend(
+                page["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["candidate_id"].as_str().unwrap().to_string()),
+            );
+            match page["page"]["next_offset"].as_u64() {
+                Some(next) => offset = next as usize,
+                None => break,
+            }
+        }
+        assert!(pages > 1);
+        assert_eq!(ids, (0..4_658).map(|i| format!("c{i}")).collect::<Vec<_>>());
+        let none = runner_page(&json!({"market": "KR", "rows": []}), 0, "runner-KR-1");
+        assert_eq!(none["page"]["total"], 0);
+        assert!(none["page"]["next_offset"].is_null());
     }
 }

@@ -46,6 +46,7 @@ export const DISCOVER_SCHEMA = {
   discover: 'ui.discover.v1',
   screener: 'ui.screener.v1',
   screenerRows: 'ui.screener_rows.v1',
+  runnerRows: 'ui.runner_rows.v1',
 } as const;
 
 export const DISCOVER_MARKETS = ['KR', 'US'] as const;
@@ -176,6 +177,41 @@ function parseDiscoverData(value: unknown, path: string): DiscoverData {
 
 export function parseDiscover(raw: unknown): DiscoverEnvelope {
   return parseEnvelope(raw, DISCOVER_SCHEMA.discover, parseDiscoverData);
+}
+
+/**
+ * `ui.runner_rows.v1` 한 쪽 — 러너의 그 시장 열린 후보 전부(주제 `ui.discover.v1` 은 최근 200건만 — 2026-10-26 미장 4,658건 중
+ * 200건). 순서는 러너 그대로(발견 늦은 순). 러너를 못 읽으면 행 없음 + `blank_reason`. 워커가 쪽을 다 받아 행을 이어 붙인다.
+ */
+export interface RunnerRowsData {
+  market: DiscoverMarket;
+  rows: RunnerCandidateRow[];
+  blank_reason: string | null;
+  page: { offset: number; count: number; total: number; next_offset: number | null; snapshot: string };
+  row_defects: RowDefect[];
+}
+export type RunnerRowsEnvelope = Envelope<typeof DISCOVER_SCHEMA.runnerRows, RunnerRowsData>;
+
+export function parseRunnerRows(raw: unknown): RunnerRowsEnvelope {
+  return parseEnvelope(raw, DISCOVER_SCHEMA.runnerRows, (value, path) => {
+    const o = obj(value, path);
+    const defects: RowDefect[] = [];
+    const po = obj(has(o, 'page', path), `${path}.page`);
+    const n = (k: string) => intOrNull(has(po, k, `${path}.page`), `${path}.page.${k}`) ?? 0;
+    return {
+      market: oneOf(has(o, 'market', path), `${path}.market`, DISCOVER_MARKETS),
+      rows: lenientList(has(o, 'rows', path), `${path}.rows`, parseRunnerCandidateRow, defects, looseId('candidate_id')),
+      blank_reason: blankReasonRequired(o, path),
+      page: {
+        offset: n('offset'),
+        count: n('count'),
+        total: n('total'),
+        next_offset: intOrNull(opt(po, 'next_offset'), `${path}.page.next_offset`),
+        snapshot: str(has(po, 'snapshot', `${path}.page`), `${path}.page.snapshot`),
+      },
+      row_defects: defects,
+    };
+  });
 }
 
 // ─────────────────────────────── ui.screener.v1 ───────────────────────────────

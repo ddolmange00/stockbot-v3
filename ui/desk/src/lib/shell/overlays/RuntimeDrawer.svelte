@@ -9,6 +9,8 @@
    * 측정 전용이던 판단 경로 · 미진입 기록 · 결정 근거(결정 테이프)는 FIX-1025 E8 로 지웠다.
    */
   import { desk, requestRuntime } from '../../data/client.svelte';
+  import { untrack } from 'svelte';
+  import { runnerRows, topicCutOf } from '../../pages/discover/runnerRows.svelte';
   import { discoverState } from '../../pages/discover/state.svelte';
   import { COMPARE_MAX, rowKey } from '../../pages/discover/view';
   import { describeError, type FetchError, type RuntimeOutcome } from '../../data/protocol';
@@ -141,10 +143,17 @@
   function compareKeyOf(cand: RuntimeCandidateData): string | null {
     const m = marketOf(cand.market);
     if (!m) return null;
-    const env = m === 'KR' ? desk.discoverKr.env : desk.discoverUs.env;
-    const row = env?.data.runner.rows?.find((r) => r.candidate_id === cand.candidate.candidate_id) ?? null;
+    const row = runnerRows.rows(m)?.find((r) => r.candidate_id === cand.candidate.candidate_id) ?? null;
     return row ? rowKey(m, row) : null;
   }
+  // 주제는 최근 200건만 — 잘렸으면 열린 후보 전부를 받아 둔다(200건 밖 후보도 바구니에 담기게).
+  const candMarket = $derived(candidate ? marketOf(candidate.market) : null);
+  const needFull = $derived(candMarket !== null && topicCutOf(candMarket === 'KR' ? desk.discoverKr.env : desk.discoverUs.env, candMarket) !== null);
+  $effect(() => {
+    if (!needFull || candMarket === null) return;
+    const m = candMarket;
+    return untrack(() => runnerRows.follow(m));
+  });
 </script>
 
 <Drawer {entry} {title} width={560}>

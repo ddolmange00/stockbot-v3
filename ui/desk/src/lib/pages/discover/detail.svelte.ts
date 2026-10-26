@@ -6,7 +6,7 @@
 import { requestDetail } from '../../data/client.svelte';
 import type { DetailEnvelope, DetailRequest, ScenarioRequestEnvelope } from '../../data/scenarioRequest';
 import type { SetupScreenEnvelope } from '../../data/setups';
-import type { ScreenerRowsEnvelope } from '../../data/discover';
+import type { RunnerRowsEnvelope, ScreenerRowsEnvelope } from '../../data/discover';
 import { detailPath } from '../../data/scenarioRequest';
 import type { FetchError } from '../../data/protocol';
 
@@ -33,7 +33,13 @@ export interface Loaded<E> {
   error: FetchError | null;
 }
 
-type EnvOf<R extends DetailRequest> = R['kind'] extends 'scenario' ? ScenarioRequestEnvelope : R['kind'] extends 'screenerRows' ? ScreenerRowsEnvelope : SetupScreenEnvelope;
+type EnvOf<R extends DetailRequest> = R['kind'] extends 'scenario'
+  ? ScenarioRequestEnvelope
+  : R['kind'] extends 'screenerRows'
+    ? ScreenerRowsEnvelope
+    : R['kind'] extends 'runnerRows'
+      ? RunnerRowsEnvelope
+      : SetupScreenEnvelope;
 
 export class DetailQuery<R extends DetailRequest> {
   state = $state.raw<Loaded<EnvOf<R>>>({ env: null, pending: false, error: null });

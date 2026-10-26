@@ -8,6 +8,8 @@
   import { currentError, describeError } from '../../data/protocol';
   import { analysisPath } from '../../nav';
   import { atlasSelection } from '../../pages/atlas/selection.svelte';
+  import { untrack } from 'svelte';
+  import { runnerRows, topicCutOf } from '../../pages/discover/runnerRows.svelte';
   import { discoverState } from '../../pages/discover/state.svelte';
   import { COMPARE_MAX, rowKey } from '../../pages/discover/view';
   import { router } from '../../router.svelte';
@@ -72,7 +74,14 @@
     return topic ? demandTopics(`p01-compare-${entry.id}`, [topic]) : undefined;
   });
   const discoverEnv = $derived(market === 'KR' ? desk.discoverKr.env : market === 'US' ? desk.discoverUs.env : null);
-  const runnerRow = $derived(discoverEnv?.data.runner.rows?.find((r) => r.symbol === code) ?? null);
+  // 주제는 최근 200건만 — 잘렸으면 열린 후보 전부(`runnerRows`)에서 찾는다(200건 밖 후보를 '목록에 없음'으로 말하지 않게).
+  const needFull = $derived((market === 'KR' || market === 'US') && topicCutOf(discoverEnv, market) !== null);
+  $effect(() => {
+    if (!needFull || (market !== 'KR' && market !== 'US')) return;
+    const m = market;
+    return untrack(() => runnerRows.follow(m));
+  });
+  const runnerRow = $derived(market === 'KR' || market === 'US' ? (runnerRows.rows(market)?.find((r) => r.symbol === code) ?? null) : null);
   const compareKey = $derived(runnerRow && (market === 'KR' || market === 'US') ? rowKey(market, runnerRow) : null);
   const inBasket = $derived(compareKey !== null && discoverState.compare.includes(compareKey));
   const compareBlocked = $derived.by(() => {

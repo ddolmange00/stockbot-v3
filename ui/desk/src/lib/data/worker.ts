@@ -17,7 +17,7 @@ import { parseAtlasIntraday } from './atlasIntraday';
 import { parseAlertFeed } from './alertFeed';
 import { parseLiveError, parseLiveMessage } from './live';
 import { sameItems, unionOf, type ExposeSource, type ExposedItem } from './expose';
-import { parseDiscover, parseScreener, parseScreenerRows } from './discover';
+import { parseDiscover, parseRunnerRows, parseScreener, parseScreenerRows } from './discover';
 import {
   fieldPath,
   parseFieldMembers,
@@ -853,6 +853,10 @@ async function detail(id: number, req: DetailRequest): Promise<void> {
   }
   if (req.kind === 'screenerRows') {
     await pagedDetail(path, parseScreenerRows, cached, reply);
+    return;
+  }
+  if (req.kind === 'runnerRows') {
+    await pagedDetail(path, parseRunnerRows, cached, reply);
     return;
   }
   // 셋업 검색은 서버가 요청 때 레이크 스캔 표를 읽어 계산한다(세대가 바뀐 첫 읽기 · 조회 풀이 붐빌 때 10초 가까이 — 2026-10-26 05:39
