@@ -16,6 +16,8 @@
   import type { BriefMarket } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
+  import { viewport } from '../../atlas/narrow.svelte';
+  import TextRow from '../TextRow.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import { DOT_LABEL, dayDotsLabel, dotKind, monthDots, type DayDots } from '../month';
   import { WEEKDAYS, byMarket, generatedLine, monthGrid, shiftMonth, sourcesLine } from '../view';
@@ -108,7 +110,19 @@
       {/each}
     </p>
     {/if}
-    {#if upcoming.length > 0}
+    {#if upcoming.length > 0 && viewport.narrow}
+      <!-- 폰(2026-10-26 폰 문법) = 일정 이름 행(TextRow) · 회색 줄 = 날짜 시각 · 실적발표 · 중요도. 요약 3행, 시트 = 달력 + 6행. -->
+      <div aria-label="다가오는 일정">
+        {#each brief ? upcoming.slice(0, 3) : upcoming as r (r.id)}
+          <TextRow
+            title={calendarTitle(r)}
+            line={[`${(r.date ?? '').slice(5)}${r.at ? ` ${kstHm(r.at)}` : ''}`, dotKind(r.kind) === 'EARNINGS' ? DOT_LABEL.EARNINGS : null, r.importance ? say('importance', r.importance, r.importance) : null].filter(Boolean).join(' · ')}
+            onopen={() => openRow(r)}
+          />
+        {/each}
+      </div>
+      {#if !brief && withExpected > 0}<p class="legend">예상치(컨센서스) 있는 일정 {withExpected} / {total}</p>{/if}
+    {:else if upcoming.length > 0}
       <ul class="next" aria-label="다가오는 일정">
         {#each brief ? upcoming.slice(0, 3) : upcoming as r (r.id)}
           <li>
@@ -296,5 +310,37 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
+  }
+
+  /* 폰 시트의 달력 — 달 단추 · 날짜 칸 누름 높이 44px, 글자 13px 이상(2026-10-26 폰 문법). */
+  @media (max-width: 760px) {
+    .mt {
+      font-size: var(--fs-16);
+    }
+
+    .nav button {
+      min-width: 44px;
+      height: 44px;
+      font-size: var(--fs-aux);
+    }
+
+    .wd {
+      font-size: var(--fs-aux);
+    }
+
+    .cell {
+      height: 44px;
+      padding-top: 8px;
+      font-size: 14px;
+    }
+
+    .dots {
+      height: 6px;
+    }
+
+    .dot {
+      width: 6px;
+      height: 6px;
+    }
   }
 </style>
