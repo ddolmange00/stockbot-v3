@@ -22,6 +22,7 @@ import { registryFailure } from '../reasons.svelte';
 import type { RuntimeHealthEnvelope } from '../data/runtime';
 import { processItems } from './processCaution';
 import { requestTitle } from './requestTitle';
+import { systemWords } from '../pages/system/words';
 
 export type CautionKind = 'connection' | 'stream' | 'server' | 'process' | 'alert' | 'snapshot' | 'unknown' | 'request';
 
@@ -229,7 +230,8 @@ export function deriveCaution(
       key: alert.id !== null ? `alert:${alert.id}` : `alert:${alert.code}@${alert.as_of ?? '-'}`,
       kind: 'alert',
       title: say('alert', alert.code, alert.code),
-      detail: alert.detail,
+      // 서버 문장 안 개발 이름(KILL 사유의 operator:dashboard 등)은 말로 — 경보 띠 · 주의 목록이 같이 읽는다.
+      detail: alert.detail === null ? null : systemWords(alert.detail).text,
       severity: alert.severity,
       since: alert.onset ?? alert.as_of,
       retry: null,
