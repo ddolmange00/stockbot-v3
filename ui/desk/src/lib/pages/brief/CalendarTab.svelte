@@ -28,6 +28,8 @@
   import { say } from '../../glossary';
   import { calendarInterp, calendarTitle, kstHm, withUnit } from './calendar';
   import { calendarFocus } from './calendarFocus.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
+  import TextRow from './TextRow.svelte';
   import { monthDiff } from './month';
   import Region from './Region.svelte';
   import ListCuts from '../../widgets/ListCuts.svelte';
@@ -143,11 +145,13 @@
   });
   /** 날짜 → 건수 · 시장별 건수(툴팁) · 칸에 보일 앞 두 이름(서버 순서, 2026-10-11 승인 — 칸에 건수만 있어 무엇인지 안 보이던 것). */
   const perDay = $derived.by(() => {
-    const map = new Map<string, { n: number; markets: Map<string, number>; names: { text: string; kind: string }[] }>();
+    const map = new Map<string, { n: number; markets: Map<string, number>; names: { text: string; kind: string }[]; kinds: Set<'earnings' | 'macro'> }>();
     for (const r of scoped) {
       if (r.date === null) continue;
-      const e = map.get(r.date) ?? { n: 0, markets: new Map<string, number>(), names: [] };
+      const e = map.get(r.date) ?? { n: 0, markets: new Map<string, number>(), names: [], kinds: new Set<'earnings' | 'macro'>() };
       e.n += 1;
+      // 폰 칸 = 종류 점 + 건수(이름 대신 — 2026-10-26 폰 점검 "ECB/Inter/est/Rate" 로 쪼개지던 것).
+      e.kinds.add(r.kind === 'EARNINGS' ? 'earnings' : 'macro');
       if (e.names.length < 2) e.names.push({ text: calendarTitle(r), kind: r.kind });
       e.markets.set(r.market, (e.markets.get(r.market) ?? 0) + 1);
       map.set(r.date, e);
@@ -241,6 +245,7 @@
             <span class="num tnum">{Number(d.slice(8, 10))}</span>
             {#if d === today}<span class="visually-hidden">오늘</span>{/if}
             {#if e}
+              <span class="pdots" aria-hidden="true">{#each [...e.kinds] as k (k)}<span class="kd k-{k}"></span>{/each}<span class="pn tnum">{e.n}</span></span>
               <span class="names">
                 {#each e.names as nm, j (j)}<span class="nm"><span class="kd k-{nm.kind === 'EARNINGS' ? 'earnings' : 'macro'}" aria-hidden="true"></span>{nm.text}</span>{/each}
                 {#if e.n > e.names.length}<span class="cnt tnum">외 {e.n - e.names.length}</span>{/if}
@@ -313,6 +318,33 @@
             <p class="none" use:tip={listError}>{listError ? '목록을 받지 못함' : '불러오는 중'}</p>
           {:else if list.length === 0}
             <p class="none" use:tip={env.data.blank_reason ?? null}>{showAll ? '일정 없음' : day ? `${dayLabel(day)} 일정 없음` : '일정 없음'}</p>
+          {:else if viewport.narrow}
+            <!-- 폰(2026-10-26 폰 문법) = 고른 날(또는 오늘부터 7일 · 전체) 일정을 이름 행으로: 이름 | 발표값(예상), 회색 줄 = 날짜 시각 ·
+                 시장 · 이전 · 모델 · 중요도 · 반응. 해석 · 반응 표는 행을 누르면 여는 사건 모달(P-06). -->
+            <div class="prows">
+              {#each list as r, i (i)}
+                {@const survey = r.expected ? v(r.expected.survey_consensus, r.unit) : '—'}
+                {@const model = r.expected ? v(r.expected.model_nowcast, r.unit) : '—'}
+                {@const actual = v(r.actual, r.unit)}
+                {@const prev = previous(r)}
+                <TextRow
+                  title={calendarTitle(r)}
+                  line={[
+                    showAll || week ? `${r.date ? dayLabel(r.date) : '날짜 없음'}${r.at ? ` ${kstHm(r.at)}` : ''}` : r.at ? kstHm(r.at) : '날짜만',
+                    r.market ? say('calendarRegion', r.market, r.market) : null,
+                    prev !== '—' ? `이전 ${prev}` : null,
+                    model !== '—' ? `모델 ${model}` : null,
+                    r.importance ? say('importance', r.importance, r.importance) : null,
+                    r.reaction ? '반응 관측' : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  value={actual !== '—' ? actual : null}
+                  aside={survey !== '—' ? `예상 ${survey}` : null}
+                  onopen={() => open(r)}
+                />
+              {/each}
+            </div>
           {:else}
             <div class="scroll">
               <table>
@@ -806,6 +838,66 @@
 
     td.blank {
       display: none;
+    }
+  }
+
+  /* 폰 칸의 종류 점 + 건수 — 넓은 화면은 이름 두 개(.names)를 쓴다. */
+  .pdots {
+    display: none;
+  }
+
+  /*
+   * 폰(2026-10-26 폰 문법 — 칸 폭 ≈ 50px 에 이름을 넣어 "ECB/Inter/est/Rate" 로 쪼개지던 것): 달력 칸 = 날짜 + 종류 점 + 건수만,
+   * 이름은 아래 목록(고른 날 · 오늘부터 7일). 달 단추 · 거르개 단추 누름 높이 44px, 보조 글자 13px 이상.
+   */
+  @media (max-width: 760px) {
+    .cal {
+      --fs-12: var(--fs-aux);
+    }
+
+    .cell {
+      min-height: 52px;
+      padding: 6px 2px 6px 0;
+    }
+
+    .names {
+      display: none;
+    }
+
+    .pdots {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      margin-top: 6px;
+    }
+
+    .pn {
+      margin-left: 2px;
+      font: 500 var(--fs-aux) / 1 var(--f-mono);
+      color: var(--ink2);
+    }
+
+    .num {
+      font-size: 14px;
+      height: 22px;
+    }
+
+    .nav button {
+      min-width: 44px;
+      height: 44px;
+    }
+
+    .bar :global(button) {
+      min-height: 44px;
+    }
+
+    .out {
+      min-width: 0;
+    }
+
+    .prows {
+      display: grid;
+      min-width: 0;
     }
   }
 </style>
