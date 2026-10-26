@@ -2956,12 +2956,9 @@ fn setup_wait_value(
             "blank_reason": SETUP_LADDER_GAP,
         }),
     ];
-    let scope = input
-        .runner
-        .candidate
-        .as_ref()
-        .and_then(|row| str_of(row, "structural_scope"))
-        .map_or(String::new(), |scope| format!(" · 셋업 쌍 {scope}"));
+    // The candidate's setup pair (`structural_scope`, e.g. D1_SETUP_E4_RSI2_OVERSOLD_T6) is a
+    // code: it stays in the runner candidate row, not in this sentence (10-27 phone check — the
+    // desk names the runner candidates under the 'now' line from `now.runner.candidates`).
     let zone_blank = if zone.is_none() {
         json!(if zone_set.is_none() {
             "존 계산 불가"
@@ -2972,7 +2969,7 @@ fn setup_wait_value(
         Value::Null
     };
     let text = format!(
-        "기다리는 자리: 진입선 E {}{}(러너 후보 시나리오{scope}) · 조건: 패키지의 무장·발화 식 그대로(러너가 15분봉 마감마다 판정)",
+        "기다리는 자리: 진입선 E {}{}(러너 후보 시나리오) · 조건: 패키지의 무장·발화 식 그대로(러너가 15분봉 마감마다 판정)",
         money(market, c.entry),
         zone.as_ref()
             .map_or(String::new(), |z| format!(" — {}", zone_words(market, z))),

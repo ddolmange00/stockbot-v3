@@ -30,7 +30,7 @@
     {#if s.onopen}
       <button type="button" class="c press" aria-label="{s.label} 자세히" onclick={s.onopen}>{@render cell(s)}</button>
     {:else}
-      <div class="c" use:tip={s.hint ?? null}>{@render cell(s)}</div>
+      <div class="c" use:tip={s.value === null ? (s.why ?? s.hint ?? null) : (s.hint ?? null)}>{@render cell(s)}</div>
     {/if}
   {/each}
 </div>
@@ -121,8 +121,14 @@
     color: var(--down);
   }
 
+  /* 빈 칸의 사유는 두 줄까지(긴 서버 문장이 칸을 세 줄로 늘이지 않게 — 전문은 칸의 시트 · 툴팁). */
   .why {
-    font-size: 13px;
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    font-size: 12px;
     color: var(--ink3);
     line-height: 1.35;
   }

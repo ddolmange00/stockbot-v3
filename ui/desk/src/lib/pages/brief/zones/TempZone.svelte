@@ -40,7 +40,7 @@
   import { overlays } from '../../../shell/overlay.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import FearGreedGauge from '../../../widgets/FearGreedGauge.svelte';
-  import PhoneRow from '../../../widgets/PhoneRow.svelte';
+  import PhoneTiles from '../../../widgets/PhoneTiles.svelte';
   import Mark from '../../../widgets/state/Mark.svelte';
   import { ZONES, type ZoneId } from '../board';
   import TopicBody from '../TopicBody.svelte';
@@ -212,36 +212,43 @@
     {#snippet skeleton()}<div class="ghost"></div>{/snippet}
     {#snippet children(_env)}
       {#if brief}
-        <!-- 폰 요약(2026-10-26 정민님 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 대표 지수 한 행 = 이름 | 값(등락 색) · 등락률.
-             시각 · 상태 · 원값 · 시장 폭 · 파생 · 환율 · VKOSPI 는 [전체 보기] 시트, 행을 누르면 지수 팝오버. -->
-        <div class="rows">
-          {#each rows as row (row.market)}
-            {#each row.mains.slice(0, 2) as { item: it } (it.key)}
-              {@const shown = changeShown(it) && it.change_pct !== null}
-              {@const dir = shown ? direction(it.change_pct) : null}
-              <PhoneRow
-                title={it.label}
-                line={phoneState(it)}
-                value={it.value !== null ? level(it.value) : null}
-                valueTone={dir === 'up' ? 'up' : dir === 'down' ? 'down' : null}
-                note={shown ? `${dir === 'up' ? '▲ ' : dir === 'down' ? '▼ ' : ''}${pct(it.change_pct as number)}` : null}
-                label={describe(it)}
-                onopen={() => openAt(it)}
-              />
-            {/each}
-            {#if row.market === 'KR'}
-              {@const fg = mc ? fearGreedOf(mc, 'KR') : null}
-              <PhoneRow
-                title={GAUGE_LABEL}
-                line={fg === null ? '수집 기록 없음' : fg.value.value === null ? '산출 지표가 모자라 값 없음' : fg.value.stale ? `지연 · ${lakeWhen(fg).text}` : null}
-                value={fg?.value.value != null ? fg.value.value.toFixed(fg.value.value % 1 === 0 ? 0 : 1) : null}
-                note={fg?.value.value != null ? '0 공포 · 100 탐욕' : null}
-                label="{GAUGE_LABEL} {fg?.value.value ?? '값 없음'} — 누르면 추이와 구성 7지표"
-                onopen={fg ? () => overlays.open('popover', { type: 'fearGreed', market: 'KR' }, { anchor: focused() }) : undefined}
-              />
-            {/if}
-          {/each}
-        </div>
+        <!-- 폰 요약(10-27 폰 시안 문법): 대표 지수 · 공탐지수 = 2열 타일(이름 · 값(등락 색) · 등락 · 상태). 시각 · 원값 · 시장 폭 ·
+             파생 · 환율 · VKOSPI 는 [전체 보기] 시트, 타일을 누르면 지수 팝오버. -->
+        {@const fg = mc ? fearGreedOf(mc, 'KR') : null}
+        <PhoneTiles
+          label="대표 지수"
+          tiles={[
+            ...rows.flatMap((row) => row.mains.slice(0, 2).map(({ item: it }) => {
+              const shown = changeShown(it) && it.change_pct !== null;
+              const dir = shown ? direction(it.change_pct) : null;
+              return {
+                key: it.key,
+                label: it.label,
+                value: it.value !== null ? level(it.value) : null,
+                tone: dir === 'up' ? ('up' as const) : dir === 'down' ? ('down' as const) : null,
+                change: shown ? `${dir === 'up' ? '▲ ' : dir === 'down' ? '▼ ' : ''}${pct(it.change_pct as number)}` : null,
+                note: phoneState(it),
+                aria: describe(it),
+                onopen: () => openAt(it),
+              };
+            })),
+            // 공탐지수는 지수 넷(2 × 2) 아래 한 줄 전체.
+            ...(rows.some((row) => row.market === 'KR')
+              ? [
+                  {
+                    key: 'fear-greed-kr',
+                    wide: true,
+                    label: GAUGE_LABEL,
+                    value: fg?.value.value != null ? fg.value.value.toFixed(fg.value.value % 1 === 0 ? 0 : 1) : null,
+                    change: fg?.value.value != null ? '0 공포 · 100 탐욕' : null,
+                    note: fg === null ? '수집 기록 없음' : fg.value.value === null ? '산출 지표가 모자라 값 없음' : fg.value.stale ? `지연 · ${lakeWhen(fg).text}` : null,
+                    aria: `${GAUGE_LABEL} ${fg?.value.value ?? '값 없음'} — 누르면 추이와 구성 7지표`,
+                    onopen: fg ? () => overlays.open('popover', { type: 'fearGreed', market: 'KR' }, { anchor: focused() }) : undefined,
+                  },
+                ]
+              : []),
+          ]}
+        />
       {:else}
       <div class="line">
         {#each rows as row (row.market)}
@@ -673,10 +680,6 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
       column-gap: 16px;
       row-gap: 16px;
-    }
-
-    .rows {
-      display: grid;
     }
 
     .cell,

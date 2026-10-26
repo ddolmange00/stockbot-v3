@@ -14,6 +14,7 @@
   import Term from '../../../widgets/Term.svelte';
   import FactList, { type Fact } from '../../../widgets/FactList.svelte';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
+  import PhoneStats from '../../../widgets/PhoneStats.svelte';
   import { viewport } from '../../../shell/viewport.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import { systemWords } from '../../system/words';
@@ -73,21 +74,17 @@
         {#if d.control?.kill.engaged || d.control?.paused}
           <PhoneRow title="제어" line={controlText(d)} lineTone="accent" />
         {/if}
-        {#if d.funnel}
-          <PhoneRow
-            title={say('runnerFunnel', 'CANDIDATES')}
-            line={[trig?.count != null ? `진입 신호 ${trig.count}` : null, wait?.count != null ? `주문 대기 ${wait.count}` : null].filter(Boolean).join(' · ') || null}
-            lineTone={(trig?.count ?? 0) > 0 ? 'accent' : 'plain'}
-            value={cand?.count != null ? String(cand.count) : null}
-            note={cand?.count != null ? '종목' : null}
-          />
-        {:else}
-          <PhoneRow title={say('runnerFunnel', 'CANDIDATES')} line="후보 단계 정보 없음" />
-        {/if}
-        <PhoneRow
-          title={say('runnerFunnel', 'FILLS_TODAY')}
-          line={d.positions === null ? '보유 목록을 읽지 못함' : `보유 ${d.positions.length}종목`}
-          value={d.today?.fills ? `매수 ${d.today.fills.buy} · 매도 ${d.today.fills.sell}` : null}
+        <!-- 폰(10-27 폰 시안 문법): 단계 수 · 오늘 체결 · 보유를 숫자 칸 두 줄로(서버 깔때기 · 체결 · 보유 수 그대로). -->
+        <PhoneStats
+          label="자동매매 지금"
+          stats={[
+            { label: say('runnerFunnel', 'CANDIDATES'), value: cand?.count != null ? cand.count.toLocaleString('ko-KR') : null, why: d.funnel ? '값 없음' : '후보 단계 정보 없음' },
+            { label: '진입 신호', value: trig?.count != null ? String(trig.count) : null, tone: null, why: '값 없음' },
+            { label: '주문 대기', value: wait?.count != null ? String(wait.count) : null, why: '값 없음' },
+            { label: '오늘 매수 체결', value: d.today?.fills ? String(d.today.fills.buy) : null, why: '체결 기록 없음' },
+            { label: '오늘 매도 체결', value: d.today?.fills ? String(d.today.fills.sell) : null, why: '체결 기록 없음' },
+            { label: '보유', value: d.positions === null ? null : String(d.positions.length), unit: '종목', why: '보유 목록을 읽지 못함' },
+          ]}
         />
       {:else if viewport.narrow}
         <!-- 시트 = 단계마다 한 줄(이름 | 수, 빈 단계는 서버 사유) + 오늘 체결 · 보유 · 제어. 기준 문장은 맨 아래 회색. -->
