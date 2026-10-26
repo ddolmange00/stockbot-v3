@@ -7,7 +7,7 @@
   import type { XbrlDimensionRow } from '../../data/xbrlDimension';
   import { parseXbrlDimensionTable } from '../../data/xbrlDimension';
   import { tip } from '../../shell/tooltip.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { kstShort, numberText } from './view';
   let { value }: { value: unknown } = $props();
   const table = $derived(parseXbrlDimensionTable(value));

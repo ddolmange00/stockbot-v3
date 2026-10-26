@@ -16,7 +16,7 @@
   import { overlays, type OverlayEntry } from '../overlay.svelte';
   import { recent } from '../recent.svelte';
   import { tip } from '../tooltip.svelte';
-  import { phone } from '../../pages/auto/phone.svelte';
+  import { viewport } from '../viewport.svelte';
 
   /** 폰 머리의 시장 말(코드 'KR' · 'US' 대신 — 원래 코드는 툴팁). */
   const MARKET_WORD: Record<string, string> = { KR: '국장', US: '미장' };
@@ -99,7 +99,7 @@
   {#snippet subtitle()}
     <span class="ids">
       <span class="mono">{code}</span>
-      {#if phone.current}<span use:tip={market}>{MARKET_WORD[market] ?? market}</span>{:else}<span class="mkt mono">{market}</span>{/if}
+      {#if viewport.narrow}<span use:tip={market}>{MARKET_WORD[market] ?? market}</span>{:else}<span class="mkt mono">{market}</span>{/if}
       {#if ref === 'pending'}
         <Skeleton width="72px" height="12px" />
       {:else if ref?.market}

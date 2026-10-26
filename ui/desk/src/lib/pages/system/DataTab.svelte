@@ -20,7 +20,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { axisName, dayRuns, koreanOnly, md, systemWords } from './words';
 
   $effect(() => demandTopics('system-data', ['systemData']));

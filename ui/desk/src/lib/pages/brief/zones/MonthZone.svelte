@@ -16,7 +16,7 @@
   import type { BriefMarket } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import TextRow from '../../../widgets/TextRow.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import { DOT_LABEL, dayDotsLabel, dotKind, monthDots, type DayDots } from '../month';

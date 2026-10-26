@@ -13,7 +13,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
 
   $effect(() => demandTopics('system-logs', ['systemLogs']));
   const topic = $derived(desk.systemLogs);
@@ -42,13 +42,17 @@
   function tabbarH(): number {
     return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tabbar-h')) || 0;
   }
+  function measureEnd() {
+    if (box) nearEnd = box.getBoundingClientRect().bottom - (innerHeight - tabbarH()) < 80;
+  }
   $effect(() => {
     if (!phone) return;
-    const onScroll = () => {
-      if (box) nearEnd = box.getBoundingClientRect().bottom - (innerHeight - tabbarH()) < 80;
-    };
-    addEventListener('scroll', onScroll, { passive: true });
-    return () => removeEventListener('scroll', onScroll);
+    addEventListener('scroll', measureEnd, { passive: true });
+    return () => removeEventListener('scroll', measureEnd);
+  });
+  // 상자가 처음 그려질 때(프로세스를 바꿔 다시 그려질 때도) 한 번 잰다 — 스크롤하지 않아도 끝이 보이면 새 줄을 따라간다.
+  $effect(() => {
+    if (phone && box) requestAnimationFrame(measureEnd);
   });
 
   $effect(() => {
@@ -120,7 +124,7 @@
         <div class="foot">
           <span>표시 <span class="m">{lines.length}</span> / <span class="m">{all.length}</span></span>
           <span>최근 {d.line_cap}줄 · {d.masking}</span>
-          <span>{follow ? '자동 스크롤 켜짐' : '자동 스크롤 멈춤'}</span>
+          <span>{follow ? (phone && !nearEnd ? '자동 스크롤 — 끝까지 내리면 따라감' : '자동 스크롤 켜짐') : '자동 스크롤 멈춤'}</span>
         </div>
       {/if}
     {/if}

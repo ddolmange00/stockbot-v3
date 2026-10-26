@@ -6,7 +6,7 @@
    */
   import type { FinancialComparison } from '../../data/financialComparison';
   import { tip } from '../../shell/tooltip.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { basisLabel, financialReason } from './financialView';
   import { numberText } from './view';
 

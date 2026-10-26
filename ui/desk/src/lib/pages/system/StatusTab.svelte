@@ -19,7 +19,7 @@
   import { tip } from '../../shell/tooltip.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import Term from '../../widgets/Term.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import DataTab from './DataTab.svelte';
   import { age, boardSummary, jobRows, ledgerFacts, processRows, serviceFacts, timeRows, uptime } from './status';
   import { systemWords } from './words';

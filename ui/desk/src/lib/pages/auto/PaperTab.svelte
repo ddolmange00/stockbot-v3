@@ -49,7 +49,7 @@
   import Sheet from '../../shell/Sheet.svelte';
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
-  import { phone } from './phone.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { conditionFacts, conditionRow, contestFacts, contestRow, divergenceFacts, divergenceRow, unknownFacts, unknownRow } from './paperPhone';
 
   let { market }: { market: RuntimeMarket } = $props();
@@ -225,7 +225,7 @@
         {:else if runnerError}
           <p class="lead" use:tip={errorText(runnerError)}>모의 계좌 상태 조회 실패</p>
         {/if}
-      {:else if pm?.contest && phone.current}
+      {:else if pm?.contest && viewport.narrow}
         <!-- 폰: 대회 수익률 한 행 + 수상 조건 네 행(지금 값 | 목표, 진행 · 상태). 기간 · 체결 · 매수 · 매도 · 대상 종목과 조건 기준 문장은 시트. -->
         {@const c = pm.contest}
         {@const cr = contestRow(c, pm.currency, stamp)}
@@ -305,7 +305,7 @@
               <p class="dim">{reasonText(pm.unknown_orders_blank_reason)}</p>
             {:else if pm.unknown_orders.length === 0}
               <p class="dim">없음</p>
-            {:else if phone.current}
+            {:else if viewport.narrow}
               <ul class="plist" aria-label="확인 필요 주문">
                 {#each pm.unknown_orders as u, i (i)}
                   {@const x = unknownRow(u, sideName(u), stamp)}
@@ -327,7 +327,7 @@
               <p class="dim">{reasonText(pm.reconcile_divergence_blank_reason)}</p>
             {:else if pm.reconcile_divergence.length === 0}
               <p class="dim">미해결 불일치 없음</p>
-            {:else if phone.current}
+            {:else if viewport.narrow}
               <ul class="plist" aria-label="러너 장부 · 브로커 불일치">
                 {#each groupDivergence(pm.reconcile_divergence) as g (g.key)}
                   {@const x = divergenceRow(g, g.rows.map((r) => sideName(r)), stamp)}
@@ -357,7 +357,7 @@
       {/if}
     {/if}
   {/if}
-  {#if phone.current}
+  {#if viewport.narrow}
     <Sheet open={sheetOpen && sheet !== null} onclose={() => (sheetOpen = false)} label="{sheet?.title ?? '모의투자'} 자세히">
       {#snippet head()}
         {#if sheet}

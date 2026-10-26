@@ -17,7 +17,7 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import { priceText } from '../../analysis/view';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import TextRow from '../../../widgets/TextRow.svelte';
   import { V2_ZONES } from '../board';
   import Zone from '../Zone.svelte';

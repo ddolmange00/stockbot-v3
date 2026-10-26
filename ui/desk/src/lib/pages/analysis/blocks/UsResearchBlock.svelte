@@ -9,7 +9,7 @@
   import XbrlDimensionFacts from '../XbrlDimensionFacts.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import { onlyStopped, researchReason, stoppedSources } from './usResearch';
 
   let { body, market }: { body: ConsensusBody; market: 'KR' | 'US' } = $props();

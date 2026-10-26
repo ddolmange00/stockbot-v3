@@ -11,7 +11,7 @@
    */
   import { onMount } from 'svelte';
   import { headClause, reasonText } from '../../blank';
-  import { phone } from '../../pages/auto/phone.svelte';
+  import { viewport } from '../viewport.svelte';
   import { desk, retryTopic } from '../../data/client.svelte';
   import { ALERT_TIERS, sourceLines, tierTotals, type AlertGroup, type AlertRow, type AlertTier } from '../../data/alertFeed';
   import { fetchAlertMutes, mutable, postAlertMute, type AlertMutesData } from '../../data/alertMutes';
@@ -211,7 +211,7 @@
         <li class="cause">
           <span class="mk">{s.market === 'KR' ? '국장' : '미장'}</span>
           <Term domain="alertSource" code={s.name} /> · <Term domain="alertSourceStatus" code={s.status} />
-          {#if s.blank_reason}{#if phone.current}<span class="d" use:tip={s.blank_reason}> — {headClause(s.blank_reason).head}</span>{:else}<span class="d"> — {s.blank_reason}</span>{/if}{/if}
+          {#if s.blank_reason}{#if viewport.narrow}<span class="d" use:tip={s.blank_reason}> — {headClause(s.blank_reason).head}</span>{:else}<span class="d"> — {s.blank_reason}</span>{/if}{/if}
         </li>
       {/each}
     </ul>

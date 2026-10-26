@@ -16,7 +16,7 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import Sparkline from '../../../widgets/Sparkline.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import TopicBody from '../TopicBody.svelte';
   import Zone from '../Zone.svelte';

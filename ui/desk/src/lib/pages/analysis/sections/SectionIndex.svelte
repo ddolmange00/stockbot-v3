@@ -10,7 +10,7 @@
   import { analysisPath } from '../../../nav';
   import { router } from '../../../router.svelte';
   import Tabs from '../../../widgets/Tabs.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import { sectionsFor, type SectionId } from './sections';
 
   let {

@@ -17,7 +17,7 @@
   import LineChart from '../../components/LineChart.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { field, numberText } from './view';
 
   let {

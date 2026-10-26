@@ -21,7 +21,7 @@
   import { now } from '../../../now.svelte';
   import { priceText } from '../view';
   import { tip } from '../../../shell/tooltip.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
 
   let {
     market,

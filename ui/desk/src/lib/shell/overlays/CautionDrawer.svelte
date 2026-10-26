@@ -20,7 +20,7 @@
   import { overlays, type OverlayEntry } from '../overlay.svelte';
   import { requestTitle } from '../requestTitle';
   import { tip } from '../tooltip.svelte';
-  import { phone } from '../../pages/auto/phone.svelte';
+  import { viewport } from '../viewport.svelte';
   import { wordsInText } from './runtimePhone';
 
   let { entry, focus }: { entry: OverlayEntry; focus: 'all' | 'requests' } = $props();
@@ -104,7 +104,7 @@
     {:else}
       <div class="okline mu">{reasonText(data.blank_reason)}</div>
     {/if}
-    {#each snapshotItems as s, i (`${s.key}:${i}`)}<div class="it"><span class="lamp warn" aria-hidden="true"></span><span class="what">{s.title}</span>{#if s.detail}{#if phone.current}<span class="c" use:tip={s.detail}>{wordsInText(s.detail, 'exportSection')}</span>{:else}<span class="c">{s.detail}</span>{/if}{/if}</div>{/each}
+    {#each snapshotItems as s, i (`${s.key}:${i}`)}<div class="it"><span class="lamp warn" aria-hidden="true"></span><span class="what">{s.title}</span>{#if s.detail}{#if viewport.narrow}<span class="c" use:tip={s.detail}>{wordsInText(s.detail, 'exportSection')}</span>{:else}<span class="c">{s.detail}</span>{/if}{/if}</div>{/each}
 
     <div bind:this={requestsEl}>
       {@render group('요청', reqs.length, '조치 요청 0', 'warn')}
@@ -139,7 +139,7 @@
       {@const topic = c.retry}
       <button type="button" class="goto" onclick={() => retryTopic(topic)}>다시 시도</button>
     {/if}
-    {#if c.detail}{#if phone.current}<span class="c" use:tip={c.detail}>{wordsInText(c.detail, 'exportSection')}</span>{:else}<span class="c">{c.detail}</span>{/if}{/if}
+    {#if c.detail}{#if viewport.narrow}<span class="c" use:tip={c.detail}>{wordsInText(c.detail, 'exportSection')}</span>{:else}<span class="c">{c.detail}</span>{/if}{/if}
   </div>
 {/snippet}
 

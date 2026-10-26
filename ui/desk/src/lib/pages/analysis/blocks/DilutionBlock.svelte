@@ -7,7 +7,7 @@
    */
   import type { FlowBody } from '../../../data/instrument';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import SourceNote from '../SourceNote.svelte';
   import { field, kstShort, numberText } from '../view';
 

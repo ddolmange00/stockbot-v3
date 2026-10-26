@@ -6,6 +6,7 @@
 import { kstStamp } from '../../format';
 import { say } from '../../glossary';
 import { NO_REASON, reasonText } from '../../blank';
+import { systemWords } from '../system/words';
 import type { Gap, Lanes, PositionRow, RuntimeControl, RuntimeMarket, RuntimeSource } from '../../data/runtime';
 import { bpText, type DistanceBlock, type LevelDistance, type MarkBlock } from '../../data/valuation';
 
@@ -284,7 +285,10 @@ export function controlLine(control: RuntimeControl | null, reason: string | nul
   // 러너가 판독하지 못하는 제어 기록 = 러너는 킬이 켜진 것으로 취급(서버 state · 사유 그대로).
   if (control.state === 'UNREADABLE') return { tone: 'crit', text: '진입 제어 확인 불가 · 신규 진입 막힘', tip: control.blank_reason };
   if (control.kill.engaged === true) {
-    return { tone: 'crit', text: `긴급정지 작동${control.kill.reason ? ` — ${control.kill.reason}` : ''}`, tip: control.kill.actor ? `작동 주체 ${control.kill.actor}` : null };
+    // 사유 문장 안 개발 이름(operator:dashboard 등)은 말로 — 원문 · 작동 주체는 툴팁.
+    const why = control.kill.reason ? systemWords(control.kill.reason) : null;
+    const tip = [why?.raw ? `원문 ${why.raw}` : null, control.kill.actor ? `작동 주체 ${control.kill.actor}` : null].filter(Boolean).join(' · ') || null;
+    return { tone: 'crit', text: `긴급정지 작동${why ? ` — ${why.text}` : ''}`, tip };
   }
   if (control.paused === true) return { tone: 'warn', text: '신규 진입 정지(보유 관리는 계속)', tip: control.blank_reason };
   if (control.kill.engaged === null || control.paused === null) return { tone: 'muted', text: '진입 제어 일부 확인 불가', tip: control.blank_reason ? reasonText(control.blank_reason) : null };

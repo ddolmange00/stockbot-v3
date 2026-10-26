@@ -16,7 +16,7 @@
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { ivBlank, ivSmile, ivTerm, oiBars } from './k200View';
   import TextRow from '../../widgets/TextRow.svelte';
 

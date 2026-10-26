@@ -27,7 +27,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
   import Term from '../../widgets/Term.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import Section from '../auto/Section.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import { discoverState as st } from './state.svelte';

@@ -29,7 +29,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import PageFrame from '../PageFrame.svelte';
   import { reportHeadline } from './entry';
   import LibraryItemBody from './LibraryItemBody.svelte';

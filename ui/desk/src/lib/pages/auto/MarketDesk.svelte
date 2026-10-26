@@ -39,7 +39,7 @@
   import SectorSeats from './SectorSeats.svelte';
   import Section from './Section.svelte';
   import { nearestStop, slotOf } from './holdingState';
-  import { phone } from './phone.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { fact } from './phoneFact';
   import { SellSlotTracker, chartSlots } from '../analysis/sellSlotChart.svelte';
   import { closestEntry, closestStop } from './summary';
@@ -206,7 +206,7 @@
         <div class="sk"><SkLines lines={8} /></div>
       {:else}
 
-      {#if phone.current}
+      {#if viewport.narrow}
         {@const nCand = stageCount(d.funnel, 'CANDIDATES')}
         <!-- 폰 머리 — 진입 제어 | 봇 후보 수(누르면 운용 시트: 띠 여섯 칸 · 단계 수 · 원천), 가장 가까운 진입선 · 손절은 한 행씩. -->
         <div class="ph-top">
@@ -250,7 +250,7 @@
       {/if}
 
       <div class="grid">
-        {#if !phone.current}
+        {#if !viewport.narrow}
         <!-- Z1 운용 상태 띠 — 누르면 운용 상태 서랍, 명령 단추는 오른쪽(폰은 맨 위 행 · [운용] 시트) -->
         <section class="z1" aria-label="운용 상태">
           <button type="button" class="band" onclick={(e) => overlays.open('drawer', { type: 'safety' }, { returnFocus: e.currentTarget })}>
@@ -274,7 +274,7 @@
 
         <!-- Z2 오늘 판독줄 + 위험 예산 -->
         <section class="z2" aria-label="오늘 판독">
-          {#if d.account && phone.current}
+          {#if d.account && viewport.narrow}
             {@const a = d.account}
             {@const tr = d.today_realized}
             {@const v = d.valuation}
@@ -364,7 +364,7 @@
 
         <!-- Z3 진행 단계 — 러너 깔때기(서버 단계 · 수) → 보유(포트폴리오로). 단계별 자세히(레인 · 종결)는 접힘. D 등급 칸은 지움(정민님 10-26 — 등급은 A · B 만). -->
         <div class="z3">
-          {#if phone.current}
+          {#if viewport.narrow}
             {@const f = d.funnel}
             {@const held = d.positions ? heldCount(d.positions).split(' · ')[0] : null}
             {@const moving = f ? f.stages.filter((s) => (s.count ?? 0) > 0).map((s) => `${say('runnerFunnel', s.stage, s.stage)} ${s.count}`) : []}

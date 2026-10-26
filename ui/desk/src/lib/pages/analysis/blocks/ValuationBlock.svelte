@@ -14,7 +14,7 @@
   import Blank from '../../../widgets/state/Blank.svelte';
   import SourceNote from '../SourceNote.svelte';
   import { plainWords } from '../plainWords';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import ValuationInputs from '../ValuationInputs.svelte';
   import { kstShort, krwText, numberText, signedPct, usdText } from '../view';
 

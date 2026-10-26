@@ -19,7 +19,7 @@
   import FactList from '../../widgets/FactList.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import Term from '../../widgets/Term.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import RequestModal from './RequestModal.svelte';
   import { alertWords, systemWords } from './words';
 

@@ -28,7 +28,7 @@
   import { say } from '../../glossary';
   import { calendarInterp, calendarTitle, kstHm, withUnit } from './calendar';
   import { calendarFocus } from './calendarFocus.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import TextRow from '../../widgets/TextRow.svelte';
   import { monthDiff } from './month';
   import Region from './Region.svelte';

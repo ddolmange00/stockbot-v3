@@ -22,7 +22,7 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import Segmented from '../../../widgets/Segmented.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import DisclosureList from '../DisclosureList.svelte';
   import EventItem from '../EventItem.svelte';
 

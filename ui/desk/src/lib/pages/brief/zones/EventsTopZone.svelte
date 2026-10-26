@@ -20,7 +20,7 @@
   import SkFeed from '../../../widgets/skeleton/SkFeed.svelte';
   import Mark from '../../../widgets/state/Mark.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import { ZONES, type ZoneId } from '../board';
   import TextRow from '../../../widgets/TextRow.svelte';
   import { calendarTitle, calendarValue, kstHm } from '../calendar';

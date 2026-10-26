@@ -18,7 +18,7 @@
   import { tip } from '../../shell/tooltip.svelte';
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { krw100m } from '../brief/view';
   import FlowDays from './FlowDays.svelte';
   import FlowIntradayPanel from './FlowIntradayPanel.svelte';

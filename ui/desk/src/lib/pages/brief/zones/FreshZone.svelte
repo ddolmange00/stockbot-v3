@@ -10,7 +10,7 @@
   import { kstStamp } from '../../../format';
   import { say, term } from '../../../glossary';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import { analysisPath } from '../../../nav';
   import { now } from '../../../now.svelte';
   import type { BriefMarket } from '../../../router.svelte';

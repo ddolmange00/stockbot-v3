@@ -12,7 +12,7 @@
   import Sheet from '../../../shell/Sheet.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
-  import { viewport } from '../narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import { axisWords, coordBlank, coords, coordText, quadrantAt, quadrantWords, shareText, streakAt, type Axes, type FlowItem, type LevelView, type SortKey } from './model';
 
   let {

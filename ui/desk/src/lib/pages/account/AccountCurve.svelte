@@ -18,7 +18,7 @@
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
   import Term from '../../widgets/Term.svelte';
-  import { phone } from '../auto/phone.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { fact } from '../auto/phoneFact';
   import {
     CAPITAL_V1,
@@ -94,7 +94,7 @@
   {@const v1 = view === 'ALL' ? capitalV1Summary(p.days) : null}
   {@const v1Days = new Set(p.days.filter((d) => isCapitalV1(d.schema)).map((d) => d.date))}
   <div class="curve">
-    {#if s && phone.current}
+    {#if s && viewport.narrow}
       {@const dir = decimalDirection(s.change)}
       <!-- 폰(정민님 10-26 폰 문법): 요약 다섯 칸 = 한 행(기간 변화 | 현재 값), 누르면 시작 · 현재 · 최고 · 최저 · 기간 변화 시트. -->
       <PhoneRow

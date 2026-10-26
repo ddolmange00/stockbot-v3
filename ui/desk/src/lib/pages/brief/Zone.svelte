@@ -12,7 +12,7 @@
   import { router } from '../../router.svelte';
   import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import type { ZoneId } from './board';
   import type { ZoneLine } from './view';
 

@@ -21,7 +21,7 @@
   import FlowDays from './FlowDays.svelte';
   import Sheet from '../../shell/Sheet.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
 
   let {
     market,

@@ -9,7 +9,7 @@
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { oneLine } from './event';
   import { EVENT_TYPE_LABEL } from './EventLine.svelte';
   import TextRow from '../../widgets/TextRow.svelte';

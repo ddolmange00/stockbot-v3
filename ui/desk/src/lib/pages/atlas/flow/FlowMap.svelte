@@ -37,7 +37,7 @@
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import { pctText } from '../graph';
-  import { viewport } from '../narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import RunnerSectors from '../RunnerSectors.svelte';
   import { atlasSelection } from '../selection.svelte';
   import { mcapText } from '../view';

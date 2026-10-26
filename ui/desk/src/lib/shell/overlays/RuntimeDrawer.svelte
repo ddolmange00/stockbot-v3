@@ -45,7 +45,7 @@
   import { tip } from '../tooltip.svelte';
   import FactList from '../../widgets/FactList.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
-  import { phone } from '../../pages/auto/phone.svelte';
+  import { viewport } from '../viewport.svelte';
   import { candidateStateFacts, positionGroups, positionHead, scenarioFacts } from './runtimePhone';
 
   type Content = Extract<OverlayContent, { type: 'runtimeCandidate' | 'runtimePosition' | 'runtimeLane' }>;
@@ -157,7 +157,7 @@
     <SkLines lines={8} />
   {/if}
 
-  {#if phone.current}
+  {#if viewport.narrow}
     <!-- 폰(정민님 10-26 폰 문법): 112px 이름 칸 표 → 묶음별 이름–값 줄(FactList), 포지션 머리 = 이름 · 손익 크게 · 상태 한 줄,
          러너 원문(관리 메모 · 사다리 원장)은 접어 둔다(지우지 않음), id · 식 · 정책 판은 툴팁. 데스크(>760px)는 아래 원래 표 그대로. -->
     <div class="ph">

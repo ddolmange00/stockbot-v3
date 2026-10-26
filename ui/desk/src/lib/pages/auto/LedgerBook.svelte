@@ -18,7 +18,7 @@
   import Sheet from '../../shell/Sheet.svelte';
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
-  import { phone } from './phone.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { fact } from './phoneFact';
 
   let { d }: { d: RuntimeAccountData } = $props();
@@ -113,7 +113,7 @@
       <p class="blank" use:tip={reasonText(d.execution_blank_reason)}>체결 기록을 읽지 못함</p>
     {:else if d.fills.length === 0 && noFillRow.length === 0}
       <p class="blank">체결 없음</p>
-    {:else if phone.current}
+    {:else if viewport.narrow}
       <ul class="plist" aria-label="체결">
         {#each fillLines as r (r.key)}
           <li><PhoneRow title={r.name} line={lineOf(r.at, r.side, r.purpose)} value={r.price} note="{r.shares}{r.real ? '' : ' · 체결가 기록 없음'}" label="{r.name} 체결 자세히" onopen={() => openRow('fill', r.key)} /></li>
@@ -145,7 +145,7 @@
       <p class="blank" use:tip={reasonText(d.execution_blank_reason)}>주문 기록을 읽지 못함</p>
     {:else if orders.length === 0}
       <p class="blank">주문 없음</p>
-    {:else if phone.current}
+    {:else if viewport.narrow}
       <ul class="plist" aria-label="주문">
         {#each orders as o (o.key)}
           <li><PhoneRow title={o.name} line={lineOf(o.at, o.side, purpose(o))} value={filledText(o)} note={o.state ? say('orderState', o.state) : null} label="{o.name} 주문 자세히" onopen={() => openRow('order', o.key)} /></li>
@@ -172,7 +172,7 @@
       </div>
     {/if}
   {/if}
-  {#if phone.current}
+  {#if viewport.narrow}
     <Sheet open={selOpen && sheet !== null} onclose={() => (selOpen = false)} label="{sheet?.title ?? '기록'} 자세히">
       {#snippet head()}
         {#if sheet}

@@ -19,7 +19,7 @@
   import Segmented from '../../../widgets/Segmented.svelte';
   import Sheet from '../../../shell/Sheet.svelte';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import FinancialProof from '../FinancialProof.svelte';
   import SourceNote from '../SourceNote.svelte';
   import { periodGroupKey, periodGroupLabel } from '../financialView';

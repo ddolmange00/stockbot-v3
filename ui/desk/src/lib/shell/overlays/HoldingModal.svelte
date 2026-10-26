@@ -25,7 +25,7 @@
   import { tip } from '../tooltip.svelte';
   import { purposeOf } from '../../pages/auto/orderBook';
   import { headClause } from '../../blank';
-  import { phone } from '../../pages/auto/phone.svelte';
+  import { viewport } from '../viewport.svelte';
 
   let {
     entry,
@@ -195,7 +195,7 @@
         <p class="src">{head.source}</p>
       </div>
     {/if}
-    {#if posError && phone.current}
+    {#if posError && viewport.narrow}
       <!-- 폰: 오류 문장은 머리말만(원천 · id 가 섞인 설명 전체는 툴팁), 다시 단추는 44px. -->
       {@const e = headClause(describeError(posError))}
       <p class="why" use:tip={e.tip}>분할매수 · 익절 · 손절 줄을 못 받음 — {e.head} <button type="button" class="link small" onclick={() => loadPosition(id)}>다시</button></p>

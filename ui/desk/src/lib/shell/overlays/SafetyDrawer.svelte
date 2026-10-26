@@ -27,7 +27,8 @@
   import { sessionRow } from '../../data/marketSession';
   import { describeError } from '../../data/protocol';
   import { sessionLine } from '../session';
-  import { phone } from '../../pages/auto/phone.svelte';
+  import { viewport } from '../viewport.svelte';
+  import { systemWords } from '../../pages/system/words';
 
   $effect(() => commandDesk.demand('p10-switches'));
   const cmdData = $derived(
@@ -114,7 +115,7 @@
     <h3 class="rt-h first">안전</h3>
     <dl class="kv">
       <div><dt>모드</dt><dd>{say('mode', d.mode)}</dd></div>
-      <div><dt>주문 능력</dt><dd use:tip={phone.current ? orderCapabilityNote(d).source : null}>{say('capability', d.order_capability)}{#if d.order_capability_reason}<span class="r">{' — '}{say('capability', d.order_capability_reason)}</span>{/if}{#if !phone.current}<span class="r">{' — '}{orderCapabilityNote(d).source}</span>{/if}</dd></div>
+      <div><dt>주문 능력</dt><dd use:tip={viewport.narrow ? orderCapabilityNote(d).source : null}>{say('capability', d.order_capability)}{#if d.order_capability_reason}<span class="r">{' — '}{say('capability', d.order_capability_reason)}</span>{/if}{#if !viewport.narrow}<span class="r">{' — '}{orderCapabilityNote(d).source}</span>{/if}</dd></div>
       <div>
         <dt>러너</dt>
         <dd>
@@ -151,10 +152,10 @@
         <dd>
           {#if d.kill}
             {scopeWord(d.kill.scope)}{yesNo(d.kill.active, '활성', '비활성', d.kill.blank_reason, true)}
-            {#if d.kill.reason}<span class="r">{' — '}{d.kill.reason}</span>{/if}
+            {#if d.kill.reason}{@const w = systemWords(d.kill.reason)}<span class="r" use:tip={w.raw}>{' — '}{w.text}</span>{/if}
             {#if d.kill.blank_reason}<span class="r">{' — '}{d.kill.blank_reason}</span>{/if}
             {#each d.kill.accounts as a (`${a.state_dir}:${a.account_id}`)}
-              <span class="sl">{accountLabel(a)} · <Term domain="killState" code={a.state} />{#if a.reason}<span class="r">{' — '}{a.reason}</span>{/if}{#if a.engaged_at}<span class="r">{' · '}{kstStamp(a.engaged_at, now.ms)}</span>{/if}{#if a.blank_reason}<span class="r">{' — '}{a.blank_reason}</span>{/if}</span>
+              <span class="sl">{accountLabel(a)} · <Term domain="killState" code={a.state} />{#if a.reason}{@const w = systemWords(a.reason)}<span class="r" use:tip={w.raw}>{' — '}{w.text}</span>{/if}{#if a.engaged_at}<span class="r">{' · '}{kstStamp(a.engaged_at, now.ms)}</span>{/if}{#if a.blank_reason}<span class="r">{' — '}{a.blank_reason}</span>{/if}</span>
             {/each}
             {#each d.kill.other_venues as v (v.venue_kind)}
               <span class="sl r">{venueWord(v.venue_kind)} 계좌 {v.account_ids.join(', ')} · {yesNo(v.on, '활성', '비활성')}(머리 값과 별개)</span>

@@ -15,7 +15,7 @@
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import Sparkline from '../../widgets/Sparkline.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import SkTable from '../../widgets/skeleton/SkTable.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
   import K200OptionsBlock from './K200OptionsBlock.svelte';

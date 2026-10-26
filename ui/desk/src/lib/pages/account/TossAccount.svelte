@@ -22,7 +22,7 @@
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
-  import { phone } from '../auto/phone.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { fact } from '../auto/phoneFact';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
@@ -222,7 +222,7 @@
         {:else}
           {@const m = d.markets[view]}
           {@const t = m.totals}
-          {#if phone.current}
+          {#if viewport.narrow}
             {@const today = m.realized.periods?.today ?? null}
             <!-- 폰: 판독줄 = 네 행(계좌 NAV · 평가손익 · 오늘 손익 · 실현 손익), 실현 기간 넷은 시트. -->
             <div class="ph-rows">
@@ -275,7 +275,7 @@
               {#if m.totals_blank_reason}<Mark text="합계" label="합계" reason={m.totals_blank_reason} />{/if}
             </p>
           {/if}
-          {#if phone.current}
+          {#if viewport.narrow}
             {#if m.realized.blank_reason}<p class="marks"><Mark text="실현" label="실현 손익" reason={m.realized.blank_reason} /></p>{/if}
           {:else}
           <dl class="readout realized">
@@ -309,7 +309,7 @@
             <p class="blank" use:tip={view === 'ALL' ? d.markets.KR.holdings_blank_reason : d.markets[view].holdings_blank_reason}>보유를 읽지 못함</p>
           {:else if rows.length === 0}
             <p class="blank" use:tip={view === 'ALL' ? null : d.markets[view].holdings_blank_reason}>보유 없음</p>
-          {:else if phone.current}
+          {:else if viewport.narrow}
             <!-- 폰: 한 종목 한 행 — 이름 | 평가손익 · 수익률, 회색 줄 = 수량 · 평가금액. 누르면 그 줄의 칸 전부(현재가 · 평단 · 오늘 · 비중). -->
             <ul class="plist" aria-label="보유">
               {#each rows as h (h.position_id)}
@@ -374,7 +374,7 @@
             <p class="blank" use:tip={d.fills_blank_reason}>체결 기록을 읽지 못함</p>
           {:else if rows.length === 0}
             <p class="blank">{PERIOD_WORD[period]} 체결 없음</p>
-          {:else if phone.current}
+          {:else if viewport.narrow}
             <!-- 폰: 체결 한 건 한 행 — 이름 | 금액(서버 금액 칸, 없으면 가격) · 수량, 회색 줄 = 시각 · 매수/매도. 누르면 수수료 · 실현 등 전부. -->
             <ul class="plist" aria-label="체결">
               {#each rows as f (f.order_id)}
@@ -426,7 +426,7 @@
         <AcctSection id="acct-plan" title="계획 준수 — 진입 때 얼린 검토" meta={{ tone: 'muted', text: `${reviews.length}건` }}>
           {#if d.plan.blank_reason}<p class="blank" use:tip={d.plan.blank_reason}>진입 검토 기록을 읽지 못함</p>{/if}
           {#if reviews.length === 0 && !d.plan.blank_reason}<p class="blank">진입 검토 기록 없음</p>{/if}
-          {#if reviews.length && phone.current}
+          {#if reviews.length && viewport.narrow}
             <!-- 폰: 진입 검토 한 건 한 행 — 이름 | 얼린 매수 점수(등급), 회색 줄 = 처음 본 시각 · 진입 방식. 지킴 판정 칸은 계약에 없다(만들지 않음). -->
             <ul class="plist" aria-label="진입 검토">
               {#each reviews as r, i (r.position_id ?? i)}
@@ -469,7 +469,7 @@
         </AcctSection>
       {/if}
 
-      {#if phone.current}
+      {#if viewport.narrow}
         <!-- 폰 한 줄 시트(보유 · 체결 · 계획 준수) — 그 줄의 칸 전부 + 종목 보기. -->
         <Sheet open={rowOpen && rowSheet !== null} onclose={() => (rowOpen = false)} label="{rowSheet?.title ?? ''} 자세히">
           {#snippet head()}

@@ -21,7 +21,7 @@
   import InfoCard from '../../atlas/InfoCard.svelte';
   import { bandText, rsText } from '../../atlas/runnerView';
   import SectorRsBars from './SectorRsBars.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import { atlasSelection } from '../../atlas/selection.svelte';
 
   let {

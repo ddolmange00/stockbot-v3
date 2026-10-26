@@ -14,7 +14,7 @@
   import { desk, lookupSymbol } from '../../../data/client.svelte';
   import type { External, Row } from '../../../data/briefing';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import TextRow from '../../../widgets/TextRow.svelte';
   import { now } from '../../../now.svelte';
   import { say, term } from '../../../glossary';

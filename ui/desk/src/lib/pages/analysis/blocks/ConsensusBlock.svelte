@@ -9,7 +9,7 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import SourceNote from '../SourceNote.svelte';
   import { plainWords } from '../plainWords';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import { field, kstShort, numberText } from '../view';
 
   let {

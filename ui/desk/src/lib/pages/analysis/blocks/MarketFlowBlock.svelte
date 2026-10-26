@@ -10,7 +10,7 @@
   import BlockView from '../BlockView.svelte';
   import FlowSummary from '../FlowSummary.svelte';
   import { plainWords } from '../plainWords';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import InvestorFlowPanel from '../InvestorFlowPanel.svelte';
 
   let {

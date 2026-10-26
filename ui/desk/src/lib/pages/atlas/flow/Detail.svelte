@@ -16,7 +16,7 @@
   import Unsupported from '../../../widgets/state/Unsupported.svelte';
   import Term from '../../../widgets/Term.svelte';
   import { pctText } from '../graph';
-  import { viewport } from '../narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import { atlasSelection } from '../selection.svelte';
   import { botLine, connected, groupLabel, mcapText } from '../view';
   import { axisWords, coordBlank, coords, coordText, decomposition, quadrantAt, quadrantWords, shareText, streakAt, type Axes, type FlowItem, type FlowPath, type LevelView } from './model';

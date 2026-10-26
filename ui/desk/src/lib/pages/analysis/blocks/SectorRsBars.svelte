@@ -9,7 +9,7 @@
   import type { RsRunner } from '../../../data/atlas';
   import { tip } from '../../../shell/tooltip.svelte';
   import { bandText, rsText, sectionHead } from '../../atlas/runnerView';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
 
   let { block, mine = null }: { block: RsRunner; /** 이 종목의 섹터(서버 분류 원문 — 단면의 섹터 이름과 같을 때만 강조). */ mine?: string | null } = $props();
 

@@ -19,7 +19,7 @@
   import FactList, { type Fact } from '../../../widgets/FactList.svelte';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import {
     hhiText,

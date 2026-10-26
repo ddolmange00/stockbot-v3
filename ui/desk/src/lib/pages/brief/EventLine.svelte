@@ -22,7 +22,7 @@
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import { say, UNKNOWN_TERM } from '../../glossary';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { oneLine } from './event';
   import TextRow from '../../widgets/TextRow.svelte';
 

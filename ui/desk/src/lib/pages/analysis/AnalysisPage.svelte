@@ -36,7 +36,7 @@
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
   import RollText from '../../widgets/RollText.svelte';
   import Term from '../../widgets/Term.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import LoadingNote from '../../widgets/state/LoadingNote.svelte';

@@ -24,7 +24,7 @@
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import Section from '../auto/Section.svelte';
   import { priceText } from '../analysis/view';
   import { listsQuery } from './listsQuery.svelte';
@@ -329,12 +329,6 @@
 
   .sb > :global(dl) {
     margin-bottom: 6px;
-  }
-
-  /* 긴 값(공시 · 뉴스 제목) 옆에서 이름 칸이 글자 단위로 접히지 않게 — 공용 FactList 규칙 보강 요청은 보고에. */
-  .sb :global(.fact dt) {
-    flex: 0 0 auto;
-    max-width: 40%;
   }
 
   .go {

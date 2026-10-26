@@ -14,8 +14,9 @@
   import Term from '../../../widgets/Term.svelte';
   import FactList, { type Fact } from '../../../widgets/FactList.svelte';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
+  import { systemWords } from '../../system/words';
   import { V2_ZONES } from '../board';
   import TopicBody from '../TopicBody.svelte';
   import Zone from '../Zone.svelte';
@@ -33,6 +34,11 @@
     return { tone: s.status === 'READY' ? ('ok' as const) : ('warn' as const), text: `${say('runtimeSource', s.status, s.status)} · ${at}`, tip: s.blank_reason ?? `러너 원천 ${s.status}` };
   });
   const stage = (d: RuntimeAutoData, id: string) => d.funnel?.stages.find((s) => s.stage === id) ?? null;
+  /** 제어 줄 — 킬 사유 문장 안 개발 이름(operator:dashboard 등)은 말로. */
+  function controlText(d: RuntimeAutoData): string {
+    const k = d.control?.kill;
+    return k?.engaged ? `킬 켜짐${k.reason ? ` — ${systemWords(k.reason).text}` : ''}` : '일시정지';
+  }
 
   /** 폰 시트의 이름–값 줄 — 단계 다섯(빈 단계는 서버 사유) · 오늘 체결 · 보유 · 제어(켜졌을 때만). 값은 서버 그대로. */
   function phoneFacts(d: RuntimeAutoData): Fact[] {
@@ -47,7 +53,7 @@
       { label: '보유', value: d.positions === null ? null : `${d.positions.length}종목`, why: d.positions_blank_reason ?? '목록을 읽지 못함' },
     );
     if (d.control?.kill.engaged || d.control?.paused) {
-      out.push({ label: '제어', value: d.control.kill.engaged ? `킬 켜짐${d.control.kill.reason ? ` — ${d.control.kill.reason}` : ''}` : '일시정지' });
+      out.push({ label: '제어', value: controlText(d) });
     }
     return out;
   }
@@ -65,7 +71,7 @@
         {@const trig = stage(d, 'TRIGGERED')}
         {@const wait = stage(d, 'ORDERS_WAITING')}
         {#if d.control?.kill.engaged || d.control?.paused}
-          <PhoneRow title="제어" line={d.control.kill.engaged ? `킬 켜짐${d.control.kill.reason ? ` — ${d.control.kill.reason}` : ''}` : '일시정지'} lineTone="accent" />
+          <PhoneRow title="제어" line={controlText(d)} lineTone="accent" />
         {/if}
         {#if d.funnel}
           <PhoneRow
@@ -109,7 +115,7 @@
         <dd use:tip={d.positions === null ? d.positions_blank_reason : null}>{d.positions === null ? '목록을 읽지 못함' : `${d.positions.length}종목`}</dd>
         {#if d.control?.kill.engaged || d.control?.paused}
           <dt>제어</dt>
-          <dd class="warn">{d.control.kill.engaged ? `킬 켜짐${d.control.kill.reason ? ` — ${d.control.kill.reason}` : ''}` : '일시정지'}</dd>
+          <dd class="warn">{controlText(d)}</dd>
         {/if}
       </dl>
       {/if}

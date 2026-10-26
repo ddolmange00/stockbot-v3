@@ -14,7 +14,7 @@
   import { level, pct } from '../../../format';
   import type { BriefMarket } from '../../../router.svelte';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
-  import { viewport } from '../../atlas/narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import { V2_ZONES } from '../board';
   import TextRow from '../../../widgets/TextRow.svelte';
   import type { BriefPhase } from '../phase';

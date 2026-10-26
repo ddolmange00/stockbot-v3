@@ -37,7 +37,7 @@
   import PortfolioRisk from './PortfolioRisk.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
   import { holdingFacts, holdingLines, holdingRow, holdingsHead, type HoldingLine } from './holdings';
-  import { phone } from './phone.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { fact } from './phoneFact';
   import { MARKET_WORD, absentShort, donutArcs as arcs, decimalText, moneyText, sourceLine } from './view';
 
@@ -252,7 +252,7 @@
             {@const buy = fig(bk.day.buy_amount_today, bk.currency, bk.day.why.buy_amount_today)}
             {@const sell = fig(bk.day.sell_amount_today, bk.currency, bk.day.why.sell_amount_today)}
             {@const asOf = c.total_eval_as_of ?? c.as_of}
-            {#if phone.current}
+            {#if viewport.narrow}
               <!-- 폰: 계좌 = 총평가금액 한 행(주문가능 현금 한 줄), 누르면 증권사 잔고 일곱 칸 · 조회 시각 시트. -->
               <PhoneRow title="총평가금액" line="주문가능 {ord.text}" value={total.text} note={c.usable_now ? '증권사 잔고' : '지금 값 아님'} label="증권사 계좌 자세히" onopen={() => (seedOpen = true)} />
               <Sheet open={seedOpen} onclose={() => (seedOpen = false)} label="증권사 계좌">
@@ -293,7 +293,7 @@
             {/if}
           {:else}
             <!-- 폰: 서버 사유 원문(배포 · 상태 파일 이름이 섞인 문장)은 화면에 펼치지 않고 빈 원을 누르면(Mark) — 데스크는 그대로. -->
-            <Absent what="증권사 계좌" reason={[bk ? bk.cash_blank_reason : acc.data.broker_book_blank_reason, `원천 ${src.text}`].filter(Boolean).join(' · ')} short={absentShort(acc.data.runtime_source) ?? (phone.current ? '증권사 계좌 값 없음' : null)} />
+            <Absent what="증권사 계좌" reason={[bk ? bk.cash_blank_reason : acc.data.broker_book_blank_reason, `원천 ${src.text}`].filter(Boolean).join(' · ')} short={absentShort(acc.data.runtime_source) ?? (viewport.narrow ? '증권사 계좌 값 없음' : null)} />
           {/if}
         {/snippet}
       </TopicBody>
@@ -305,7 +305,7 @@
   {:else if d === null}
     <SkLines lines={10} />
   {:else}
-    {#if d.blank_reason && phone.current}
+    {#if d.blank_reason && viewport.narrow}
       <!-- 폰: 서버 사유는 머리말만, 문장 전체는 툴팁. -->
       {@const h = headClause(d.blank_reason)}
       <p class="note warn" use:tip={h.tip}>{MARKET_WORD[market]} 포트폴리오 — {h.head}</p>
@@ -315,12 +315,12 @@
     <section class="p4" aria-label="보유 · 주문">
       <Section dense id="pf-p4" title="보유 · 주문" meta={{ tone: 'muted', text: `${MARKET_WORD[market]}${d.holdings ? ` · ${holdingsHead(lines)}` : ''}` }}>
         {#if d.holdings === null}
-          <Absent what="보유" reason={d.account_blank_reason} short={selShort ?? (phone.current ? '보유 값 없음' : null)} />
+          <Absent what="보유" reason={d.account_blank_reason} short={selShort ?? (viewport.narrow ? '보유 값 없음' : null)} />
         {:else if lines.length === 0}
           <p class="blank">보유 · 걸린 진입 주문 없음</p>
         {:else}
           {#if brokerHead}<p class="src-line" use:tip={brokerHead.tip}>{brokerHead.text}</p>{/if}
-          {#if phone.current}
+          {#if viewport.narrow}
           <!-- 폰 = 한 종목 한 행(정민님 10-26): 이름 | 평가손익 · 수익률, 회색 줄 = 수량 · 평단. 누르면 보유 시트(표의 칸 전부 + 포지션 창). -->
           <ul class="mlist" aria-label="보유 목록">
             {#each lines as l (l.key)}
@@ -417,7 +417,7 @@
               </div>
             {/if}
           {:else}
-            <Absent what="배분" reason={dd.account_blank_reason} short={selShort ?? (phone.current ? '배분 값 없음' : null)} />
+            <Absent what="배분" reason={dd.account_blank_reason} short={selShort ?? (viewport.narrow ? '배분 값 없음' : null)} />
           {/if}
           <div class="rb"><RiskBudgetBar budget={dd.risk_budget} compact blank={dd.account_blank_reason ?? dd.blank_reason} /></div>
     {/snippet}
@@ -443,7 +443,7 @@
           {/if}
     {/snippet}
 
-    {#if phone.current}
+    {#if viewport.narrow}
       <!-- 폰: 배분 · 위험 예산 / 포트 위험 / 전략 패키지 = 한 행씩(서버 값 하나를 큰 숫자로), 누르면 그 구획 전부가 시트에. -->
       {@const rb = d.risk_budget}
       {@const rs = riskData?.summary ?? null}

@@ -38,7 +38,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
   import { setupFocus } from '../analysis/setupFocus.svelte';
-  import { phone } from '../auto/phone.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import { gateCell } from '../auto/gates';
   import { GatesNow } from '../auto/gatesNow.svelte';
   import ScenarioBoard from '../auto/ScenarioBoard.svelte';
@@ -318,7 +318,7 @@
 {/snippet}
 
 <Section dense id="setups" title="오늘 셋업" {meta}>
-  {#if !phone.current}
+  {#if !viewport.narrow}
     <div class="bar">
       {#each FILTERS as f (f.key)}{@render pick(f)}{/each}
     </div>
@@ -333,7 +333,7 @@
     {#if rowsSrc && settled && counts.HELD > 0}
       <a class="chip held" href={router.href(portfolioPath('paper'))} use:tip={'보유 자세히는 포트폴리오에서'}>보유 <span class="tnum">{counts.HELD}</span> →</a>
     {/if}
-    {#if phone.current}
+    {#if viewport.narrow}
       <!-- 폰: 거름 넷 · 셋업 표 요약은 [거르기] 시트(걸린 거름 수는 글자 옆). -->
       <button type="button" class="chip filt" aria-haspopup="dialog" aria-pressed={active !== null} disabled={!data} onclick={() => (filterOpen = true)}>
         거르기{#if active} <span class="tnum">{FILTERS.filter((f) => filters[f.key]).length}</span>{/if}
@@ -350,7 +350,7 @@
   {#if !rowsSrc || !settled}
     {#if !failed}<SkLines lines={4} />{/if}
   {:else}
-    {#if summary && !phone.current}<p class="summary">{summary}</p>{/if}
+    {#if summary && !viewport.narrow}<p class="summary">{summary}</p>{/if}
     {#if runnerLine}<p class="blank" use:tip={runnerLine.tip}>{runnerLine.text}</p>{/if}
     {#if listsError && lists}<p class="blank" use:tip={listsError}>봇 목록 갱신 실패 · 직전 값</p>{/if}
     {#if shown.length === 0}
@@ -361,7 +361,7 @@
       {:else}
         <p class="blank">오늘 후보 없음</p>
       {/if}
-    {:else if phone.current}
+    {:else if viewport.narrow}
       <!-- 폰: 한 종목 = 한 행(이름 | 진입까지), 누르면 그 종목 시트. 30행씩. -->
       <ul class="plist" aria-label="오늘 셋업 {shown.length}종목">
         {#each shown.slice(0, limit) as g (g.key)}
@@ -502,7 +502,7 @@
         </table>
       </div>
     {/if}
-    {#if droppedNames.length && phone.current}
+    {#if droppedNames.length && viewport.narrow}
       <!-- 폰: 빠진 종목 = 한 행 → 시트(이름 · 빠진 시각 · 어느 목록, 서버 사유는 툴팁). -->
       <PhoneRow title="오늘 목록에서 빠짐" line="워치 · 후보에서 빠진 종목" value="{droppedNames.length}종목" onopen={() => (goneOpen = true)} />
     {:else if droppedNames.length}
@@ -519,7 +519,7 @@
   {/if}
 </Section>
 
-{#if phone.current}
+{#if viewport.narrow}
   <!-- 폰 종목 시트 — 줄의 칸 전부 + 데스크 줄 펼침과 같은 내용(다른 셋업 · 가격 사다리 · 세부 · 러너 기록 · 후보 기록). -->
   <Sheet open={sheetOpen && sheetGroup !== null} onclose={() => (sheetOpen = false)} label="{sheetGroup?.views[0].name ?? '종목'} 셋업">
     {#snippet head()}

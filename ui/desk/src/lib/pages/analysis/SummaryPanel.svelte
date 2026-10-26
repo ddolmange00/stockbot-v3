@@ -15,7 +15,7 @@
   import { say } from '../../glossary';
   import { tip } from '../../shell/tooltip.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
-  import { viewport } from '../atlas/narrow.svelte';
+  import { viewport } from '../../shell/viewport.svelte';
   import SourceNote from './SourceNote.svelte';
   import Verdict from './Verdict.svelte';
   import { field, kstShort, metricValueText, numberText, priceText, signedPct } from './view';

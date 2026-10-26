@@ -19,7 +19,7 @@
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import Segmented from '../../../widgets/Segmented.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
-  import { viewport } from '../narrow.svelte';
+  import { viewport } from '../../../shell/viewport.svelte';
   import { atlasSelection } from '../selection.svelte';
   import { focusModel, ZONE_LABEL, type FocusModel, type Zone } from './focusModel';
   import { HALF_H, HALF_W, layoutFocus, zoneHead, type Placed } from './focusLayout';
