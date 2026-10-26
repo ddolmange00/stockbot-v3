@@ -4,6 +4,9 @@
    * 현재가 · 오늘 % · 최신 공시 · 뉴스 한 줄 · 다음 일정 · 봇 좌표(그 종목이 봇의 워치 · 후보 · 보유인지 — 서버 `on[]`).
    * 넣기는 종목분석 머리의 ♥ · 종목 검색, 순서 · 메모는 [관심 편집] 서랍(같은 원장 명령). 원장을 못 읽으면 목록을 "없음"으로 그리지 않고
    * 서버 사유를 적는다. 관심은 주문을 내지 않는다(알림 ④ · 수집 대상).
+   * 폰(≤ 760px, 정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 한 종목 = 한 행(`PhoneRow` — 종목명 · 코드 | 현재가(오늘 등락
+   * 색), 작은 줄 = 오늘 %, 회색 줄 = 다음 일정 · 없으면 최신 공시 · 뉴스 · 없으면 그 까닭). 누르면 아래 시트에 표 한 줄의 칸 전부(순서 · 표지 ·
+   * 최근 알림 · 메모 · 현재가 · 오늘 · 공시 · 뉴스 · 다음 일정 · 봇 좌표)와 [종목 화면 열기] · [관심에서 빼기](한 번 더 눌러 확인 — 같은 원장 명령).
    */
   import { untrack } from 'svelte';
   import type { InterestRow } from '../../data/lists';
@@ -15,9 +18,13 @@
   import { router } from '../../router.svelte';
   import { interestList as il } from '../../shell/interest.svelte';
   import { overlays } from '../../shell/overlay.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import FactList, { type Fact } from '../../widgets/FactList.svelte';
+  import PhoneRow from '../../widgets/PhoneRow.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
+  import { viewport } from '../atlas/narrow.svelte';
   import Section from '../auto/Section.svelte';
   import { priceText } from '../analysis/view';
   import { listsQuery } from './listsQuery.svelte';
@@ -52,7 +59,46 @@
     busy = null;
     void listsQuery.load(st.market);
   }
+
+  // ── 폰: 행 · 시트 ──
+  const phone = $derived(viewport.narrow);
+  let picked = $state.raw<InterestRow | null>(null);
+  let sheetOpen = $state(false);
+  /** [관심에서 빼기]를 한 번 누른 종목 — 한 번 더 누르면 빼기 명령. */
+  let confirming = $state<string | null>(null);
+  function openRow(r: InterestRow) {
+    picked = r;
+    confirming = null;
+    sheetOpen = true;
+  }
+  const toneOf = (r: InterestRow): 'up' | 'down' | null =>
+    r.quote?.change_pct === null || r.quote?.change_pct === undefined ? null : r.quote.change_pct > 0 ? 'up' : r.quote.change_pct < 0 ? 'down' : null;
+  const eventText = (r: InterestRow) => (r.next_event ? `${r.next_event.date} ${say('calendarKind', r.next_event.kind, r.next_event.title ?? r.next_event.kind)}` : null);
+  /** 행의 회색 줄 — 다음 일정, 없으면 최신 공시 · 뉴스, 둘 다 없으면 그 까닭(서버 문장). */
+  function rowLine(r: InterestRow): string {
+    const ev = eventText(r);
+    if (ev) return `다음 일정 ${ev}`;
+    if (r.latest_news) return r.latest_news.title;
+    return r.why.next_event ?? r.why.latest_news ?? '예정된 일정 · 최근 공시 없음';
+  }
+  function rowFacts(r: InterestRow): Fact[] {
+    return [
+      { label: '현재가', value: r.quote ? priceText(r.quote.price) : null, why: r.why.quote ?? '시세 없음', hint: r.quote ? `${r.quote.source}${r.quote.as_of ? ` · ${stamp(r.quote.as_of)}` : ''}` : null },
+      { label: '오늘', value: r.quote && r.quote.change_pct !== null ? pct(r.quote.change_pct) : null, why: r.quote?.change_pct_blank_reason ?? r.why.quote ?? '등락 없음', tone: toneOf(r) },
+      { label: '순서', value: String(r.rank) },
+      { label: '표지', value: r.flags === null ? null : r.flags.length ? r.flags.map((f) => f.text).join(' · ') : '없음', why: r.why.flags ?? '표지 읽지 못함' },
+      { label: '최근 알림', value: r.latest_alert ? `${say('alertKind', r.latest_alert.kind, '알림')}${r.latest_alert.muted ? ' · 끈 알림' : ''}` : null, why: r.why.latest_alert ?? '최근 알림 없음', hint: r.latest_alert ? stamp(r.latest_alert.at) : null },
+      { label: '메모', value: r.note, why: '메모 없음' },
+      { label: '최신 공시 · 뉴스', value: r.latest_news?.title ?? null, why: r.why.latest_news ?? '최근 공시 · 뉴스 없음', hint: r.latest_news ? stamp(r.latest_news.at) : null },
+      { label: '다음 일정', value: eventText(r), why: r.why.next_event ?? '예정된 일정 없음' },
+      { label: '봇 좌표', value: r.on === null ? null : r.on.length ? r.on.map((o) => ON_LABEL[o] ?? o).join(' · ') : '봇 목록 밖', why: r.why.on ?? '봇 목록을 읽지 못함' },
+    ];
+  }
 </script>
+
+{#snippet sheetHead()}
+  {#if picked}<h3 class="sh">{picked.name ?? picked.symbol} <span class="code">{picked.symbol}</span></h3>{/if}
+{/snippet}
 
 <div class="bar">
   <Segmented
@@ -84,6 +130,21 @@
       <p class="warn">{itemsWhy}</p>
     {:else if items.length === 0}
       <p class="blank">{d.interest.ledger.blank_reason ?? '관심에 넣은 종목 없음 — 종목분석 머리의 ♥ 로 넣는다'}</p>
+    {:else if phone}
+      <div class="plist" aria-label="관심 목록">
+        {#each items as r (r.symbol)}
+          <PhoneRow
+            title={r.name ?? r.symbol}
+            aside={r.symbol}
+            line={rowLine(r)}
+            value={r.quote ? priceText(r.quote.price) : '—'}
+            valueTone={toneOf(r)}
+            note={r.quote ? (r.quote.change_pct === null ? '등락 없음' : pct(r.quote.change_pct)) : '시세 없음'}
+            label="{r.name ?? r.symbol} 자세히"
+            onopen={() => openRow(r)}
+          />
+        {/each}
+      </div>
     {:else}
       <div class="tbl" role="table" aria-label="관심 목록">
         <div class="tr head" role="row">
@@ -117,6 +178,42 @@
       </div>
     {/if}
   </Section>
+{/if}
+
+{#if phone && picked}
+  {@const r = picked}
+  <Sheet open={sheetOpen} onclose={() => (sheetOpen = false)} label="{r.name ?? r.symbol} 관심" head={sheetHead}>
+    <div class="sb">
+      <FactList facts={rowFacts(r)} label="관심 종목 칸" />
+      <button
+        type="button"
+        class="go press"
+        onclick={() => {
+          sheetOpen = false;
+          router.navigate(analysisPath(st.market, r.symbol));
+        }}>종목 화면 열기</button
+      >
+      {#if confirming === r.symbol}
+        <p class="ask">이 종목을 관심에서 뺄까요?</p>
+        <div class="two">
+          <button type="button" class="go press" onclick={() => (confirming = null)}>그대로 두기</button>
+          <button
+            type="button"
+            class="go press danger"
+            disabled={busy === r.symbol}
+            onclick={async () => {
+              await remove(r);
+              confirming = null;
+              sheetOpen = false;
+            }}>{busy === r.symbol ? '빼는 중' : '빼기 확인'}</button
+          >
+        </div>
+      {:else}
+        <button type="button" class="go press quiet" onclick={() => (confirming = r.symbol)}>관심에서 빼기</button>
+      {/if}
+      {#if il.note}<p class="warn">{il.note}</p>{/if}
+    </div>
+  </Sheet>
 {/if}
 
 <style>
@@ -203,13 +300,98 @@
     color: var(--down);
   }
 
-  @media (max-width: 720px) {
-    .tr {
-      grid-template-columns: 2rem 1fr 1fr;
+  .plist {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    border-top: 1px solid var(--line);
+  }
+
+  .sh {
+    margin: 0;
+    padding: 0 4px 4px;
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .code {
+    font-family: var(--f-mono);
+    font-size: 14px;
+    font-weight: 400;
+    color: var(--ink3);
+  }
+
+  .sb {
+    display: grid;
+    gap: 10px;
+    padding: 0 16px 24px;
+  }
+
+  .sb > :global(dl) {
+    margin-bottom: 6px;
+  }
+
+  /* 긴 값(공시 · 뉴스 제목) 옆에서 이름 칸이 글자 단위로 접히지 않게 — 공용 FactList 규칙 보강 요청은 보고에. */
+  .sb :global(.fact dt) {
+    flex: 0 0 auto;
+    max-width: 40%;
+  }
+
+  .go {
+    min-height: 48px;
+    border: 0;
+    border-radius: var(--r-ctl);
+    background: var(--s2);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .go.quiet {
+    background: none;
+    border: 1px solid var(--line2);
+    color: var(--ink2);
+    font-weight: 500;
+  }
+
+  .go.danger {
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .go:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .two {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .ask {
+    margin: 4px 0 0;
+    font-size: 14px;
+    color: var(--ink2);
+  }
+
+  @media (max-width: 760px) {
+    .bar {
+      gap: 8px;
     }
 
-    .tr.head {
-      display: none;
+    .tb {
+      min-height: 44px;
+      padding: 0 14px;
+      font-size: 15px;
+    }
+
+    .warn,
+    .blank {
+      font-size: 13px;
     }
   }
 </style>
