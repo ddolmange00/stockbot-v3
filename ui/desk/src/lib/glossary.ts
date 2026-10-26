@@ -2796,6 +2796,16 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     us_market: '미장 시장',
     watchlist: '관심종목',
     watchlist_news: '관심종목 뉴스',
+    // 브리핑 사건 · 달력 원천 구획(ui.event_radar.v1 · ui.calendar.v1 `sources`) — 구획 상태 줄이 원천 이름을 말로(2026-10-26 폰 점검).
+    kr_ownership_events: '국장 지분 공시',
+    us_ownership_events: '미장 지분 공시',
+    kr_disclosures: '국장 공시',
+    semantic_disclosures: '공시 해석',
+    semantic_news: '뉴스 해석',
+    semantic_figures: '인물 발언 해석',
+    kr_macro: '국장 경제 일정',
+    macro_analysis: '지표 해석',
+    us: '미장 일정',
   },
   /** 스캔 엔진 신호(engine_votes — stockbot/entry/watch/engine_lens.py 이름표 그대로). */
   engineVote: {

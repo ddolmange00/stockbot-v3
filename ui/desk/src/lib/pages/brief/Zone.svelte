@@ -215,12 +215,32 @@
 
   @media (max-width: 760px) {
     h2 {
+      flex: 1 1 0;
       font-size: 16px;
     }
 
     /* 머리 옆 보조 줄(기준일 · as-of)은 폰에서 뺀다 — 세션 단계 줄이 같은 말을 한다. */
     .lead {
       display: none;
+    }
+
+    /*
+     * 폰 머리 = 첫 줄 이름 + 이동 링크, 둘째 줄 상태 한 줄(2026-10-26 폰 점검 — 긴 이름 · 상태 · 링크가 한 줄을 다투다 두세 줄로 접히던 것).
+     * 링크는 글자 크기를 보조(13)로, 누름 자리는 위아래 여백으로 44px(머리 높이는 그대로).
+     */
+    .meta {
+      order: 3;
+      flex: 1 0 100%;
+      margin-left: 0;
+      font-size: var(--fs-aux);
+      text-align: left;
+    }
+
+    .act,
+    .fold {
+      font-size: var(--fs-aux);
+      padding: 13px 0 13px 12px;
+      margin: -13px 0;
     }
   }
 </style>

@@ -3,7 +3,7 @@
  * 구획 상태(§15 state)를 칸 머리 한 줄로 옮길 뿐이다. 순서는 서버 순서 그대로.
  */
 import { errorText, NO_REASON, reasonText } from '../../blank';
-import { say } from '../../glossary';
+import { say, term } from '../../glossary';
 import type { CalendarRow, EventRow, FlowBoard, Row, SectionState } from '../../data/briefing';
 import type { Scalar } from '../../data/guard';
 import { cellEntries, cellReason } from '../../data/reason';
@@ -77,7 +77,8 @@ const TONE_RANK: Record<Tone, number> = { crit: 3, warn: 2, ok: 1, muted: 0 };
  * 기준 시각 · 사유는 툴팁. 색 = 가장 나쁜 원천(위험 > 주의 > 정상 > 흐림).
  */
 export function sourcesLine(sources: readonly (readonly [string, SectionState])[], nowMs: number, extra: string | null = null): ZoneLine {
-  const lines = sources.map(([name, s]) => ({ name, line: stateLine(s, nowMs), live: s.health === 'LIVE' }));
+  // 원천 이름 = 말(구획 이름 사전 — kr_ownership_events → 국장 지분 공시). 사전에 없는 이름은 그대로(이미 말인 이름 · 시험의 a · b).
+  const lines = sources.map(([name, s]) => ({ name: sourceWord(name), line: stateLine(s, nowMs), live: s.health === 'LIVE' }));
   const tone = lines.reduce<Tone>((worst, l) => (TONE_RANK[l.line.tone] > TONE_RANK[worst] ? l.line.tone : worst), 'muted');
   const live = lines.filter((l) => l.live).length;
   // 낱말은 색(서버 상태)에서만 — 비어 있음 · 미지원 · 대기 원천은 지연이 아니다. 폰은 툴팁이 없어 탈 난 원천 이름을 앞에 둔다
@@ -87,6 +88,15 @@ export function sourcesLine(sources: readonly (readonly [string, SectionState])[
   const text = [word, extra].filter((x): x is string => !!x).join(' · ');
   const count = `원천 ${live}/${lines.length} 실시간`;
   return { tone, text, tip: [count, ...lines.map((l) => `${l.name}: ${l.line.text}`)].join(' · ') };
+}
+
+/**
+ * 원천 구획 이름 → 화면 말(`exportSection` 사전). `say()` 는 쓰지 않는다 — 사전에 없는 코드 모양 이름을 "설명이 아직 없는 값"으로
+ * 바꾸므로(원천 이름은 무엇이 탈 났는지 말하는 자리).
+ */
+function sourceWord(name: string): string {
+  const t = term('exportSection', name);
+  return t?.known ? t.text : name;
 }
 
 /** 구획 상태가 없는 모델(캘린더·이벤트) — 봉투 생성 시각. */
