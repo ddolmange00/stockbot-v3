@@ -17,6 +17,7 @@
   import type { BriefMarket } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import Blank from '../../../widgets/state/Blank.svelte';
   import Mark from '../../../widgets/state/Mark.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
@@ -116,11 +117,17 @@
       {#if brief}
         {@const valued = d.fields.filter((f) => f.change_pct !== null && f.members > 0).sort((a, b) => (b.change_pct ?? 0) - (a.change_pct ?? 0))}
         {#if valued.length >= 2}
+          <!-- 폰 요약(2026-10-26 폰 문법) = 가장 강한 · 약한 분야 두 행(분야 | 등락, 회색 줄 = 섹터 · 순위). 지도 그림 · 범례 · 고른 분야는 시트. -->
           {@const hi = valued[0]}
           {@const lo = valued[valued.length - 1]}
-          <p class="tv-one">
-            분야 {valued.length} · 강한 {hi.name} <span class="tnum {dir(hi.change_pct)}">{fmt(hi.change_pct)}</span> · 약한 {lo.name} <span class="tnum {dir(lo.change_pct)}">{fmt(lo.change_pct)}</span>
-          </p>
+          {#each [hi, lo] as f, i (f.id)}
+            <PhoneRow
+              title={f.name}
+              line="{i === 0 ? '가장 강한 분야' : '가장 약한 분야'} · {f.sector?.name ?? '분류 없음'} · {valued.length}개 중"
+              value={fmt(f.change_pct)}
+              valueTone={dir(f.change_pct) === 'up' ? 'up' : dir(f.change_pct) === 'down' ? 'down' : null}
+            />
+          {/each}
         {:else}
           <p class="tv-one">{d.blank_reason ?? '분야 등락 값 없음'}</p>
         {/if}
