@@ -13,8 +13,13 @@
   import { describeError, type AtlasTopicId } from '../../../data/protocol';
   import { analysisPath } from '../../../nav';
   import { router } from '../../../router.svelte';
+  import { overlays } from '../../../shell/overlay.svelte';
+  import Sheet from '../../../shell/Sheet.svelte';
+  import FactList, { type Fact } from '../../../widgets/FactList.svelte';
+  import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import Segmented from '../../../widgets/Segmented.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
+  import { viewport } from '../narrow.svelte';
   import { atlasSelection } from '../selection.svelte';
   import { focusModel, ZONE_LABEL, type FocusModel, type Zone } from './focusModel';
   import { HALF_H, HALF_W, layoutFocus, zoneHead, type Placed } from './focusLayout';
@@ -115,6 +120,21 @@
   const ret20 = (p: Placed): number | null => (p.node.market === doc?.market ? (doc.rows.find((r) => r.code === p.node.code)?.ret[0] ?? null) : null);
   const tone = (v: number | null) => (v === null ? 'none' : v >= 0 ? 'up' : 'down');
   const pct = (v: number | null) => (v === null ? '' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}%`);
+  // ─── 폰(2026-10-26 폰 문법) — 그림은 폰에서 감춘다: 관계 한 행(이름 | 20세션, 회색 줄 = 종류 · 근거) + 누르면 아래 시트 ───
+  // 시트 = 관계 · 근거 · 20세션 · 비중 + [종목분석][빠른 보기][이 종목 중심으로]. 행 누름이 곧바로 중심을 옮기지 않는다(짝 종목이면 시장까지 바뀌던 것).
+  let picked = $state<Placed | null>(null);
+  const MKT: Record<AtlasMarket, string> = { KR: '국장', US: '미장' };
+  function relFacts(p: Placed): Fact[] {
+    const v = ret20(p);
+    const out: Fact[] = [
+      { label: '관계', value: KIND[p.node.zone] },
+      { label: '근거', value: p.node.basis || null, why: '서버가 근거 문장을 싣지 않음' },
+      { label: '20세션', value: v === null ? null : pct(v), tone: v === null ? null : v >= 0 ? 'up' : 'down', why: p.node.market !== market ? `${MKT[p.node.market]} 종목 — 이 시장 지도에 값 없음` : '서버가 20세션 수익률을 싣지 않음' },
+    ];
+    if (p.node.strength !== null) out.push({ label: '비중', value: `${p.node.strength.toFixed(2)}%` });
+    out.push({ label: '시장 · 코드', value: `${MKT[p.node.market]} ${p.node.code}` });
+    return out;
+  }
   /** 무대 % 좌표 — 가장자리 여백(좌우 4% · 위아래 7%)을 남긴다. */
   const left = (x: number) => `${50 + (x / HALF_W) * 46}%`;
   const top = (y: number) => `${50 + (y / HALF_H) * 43}%`;
@@ -211,6 +231,21 @@
 
       <section class="side" aria-label="관계 목록">
         <h2>관계 <span class="mu">종류 · 20세션 · 출처</span></h2>
+        {#if viewport.narrow}
+          {#each placed.slice(1) as p (p.node.key)}
+            {@const v = ret20(p)}
+            <PhoneRow
+              title={p.node.name}
+              aside={p.node.market !== market ? `${MKT[p.node.market]} ${p.node.code}` : p.node.code}
+              line={[KIND[p.node.zone], p.node.basis].filter(Boolean).join(' · ')}
+              value={v === null ? null : pct(v)}
+              valueTone={v === null ? null : v >= 0 ? 'up' : 'down'}
+              note={v === null ? null : '20세션'}
+              label="{p.node.name} — 누르면 관계 상세"
+              onopen={() => (picked = p)}
+            />
+          {/each}
+        {:else}
         {#each placed.slice(1) as p (p.node.key)}
           {@const v = ret20(p)}
           <button type="button" class="rel" class:on={hover === p.node.key} onmouseenter={() => (hover = p.node.key)} onmouseleave={() => (hover = null)} onclick={() => recenter(p)}>
@@ -220,11 +255,29 @@
             <span class="s">{p.node.basis}</span>
           </button>
         {/each}
+        {/if}
         {#each Object.entries(model.cut) as [z, n] (z)}<p class="mu more">{KIND[z as Zone]} {n}개 더 있음(구역 상한 12)</p>{/each}
       </section>
     </div>
   {/if}
 </div>
+
+{#if viewport.narrow}
+  <Sheet open={picked !== null} onclose={() => (picked = null)} label={picked?.node.name ?? '관계'}>
+    {#snippet head()}<h2 class="psh">{picked?.node.name ?? ''}</h2>{/snippet}
+    {#if picked}
+      {@const p = picked}
+      <div class="psb">
+        <FactList label="{p.node.name} 관계" facts={relFacts(p)} />
+        <div class="pacts">
+          <button type="button" class="pri press" onclick={() => { picked = null; router.navigate(analysisPath(p.node.market, p.node.code)); }}>종목분석 →</button>
+          <button type="button" class="press" onclick={(e) => { const el = e.currentTarget; picked = null; overlays.open('drawer', { type: 'symbol', market: p.node.market, code: p.node.code }, { returnFocus: el }); }}>빠른 보기</button>
+          <button type="button" class="press" onclick={() => { picked = null; recenter(p); }}>이 종목 중심으로</button>
+        </div>
+      </div>
+    {/if}
+  </Sheet>
+{/if}
 
 <style>
   .focus {
@@ -571,12 +624,72 @@
       max-height: none;
     }
   }
+  /* 폰 관계 시트(넓은 화면에서는 그려지지 않는다). */
+  .psh {
+    font-size: var(--fs-h2);
+    font-weight: 600;
+  }
+  .psb {
+    padding: 0 16px 24px;
+  }
+  .pacts {
+    display: grid;
+    gap: 8px;
+    margin-top: 16px;
+  }
+  .pacts button {
+    min-height: 48px;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    font-size: var(--fs-15);
+    color: var(--ink);
+  }
+  .pacts .pri {
+    border-color: var(--ink);
+    background: var(--ink);
+    color: var(--bg);
+    font-weight: 600;
+  }
+  /* 폰(2026-10-26 폰 문법): 그림 · 범례는 감추고 관계 목록만(PhoneRow) · 중심 바꾸기 칸 44px · 16px(iOS 확대 방지) · 지나온 길 단추 44px. */
   @media (max-width: 760px) {
+    .focus {
+      --fs-12: var(--fs-aux);
+    }
     .stage {
       display: none;
     }
     .legend {
       display: none;
+    }
+    .search {
+      flex: 1 1 100%;
+      height: 44px;
+    }
+    .search input {
+      flex: 1;
+      width: auto;
+      min-width: 0;
+      font-size: 16px;
+    }
+    .hits button {
+      min-height: 44px;
+      font-size: var(--fs-14);
+    }
+    .trail {
+      flex-wrap: wrap;
+    }
+    .trail button {
+      min-height: 44px;
+      font-size: var(--fs-14);
+    }
+    .side {
+      padding-top: 4px;
+    }
+    .side h2 .mu {
+      display: none;
+    }
+    .more {
+      font-size: var(--fs-aux);
     }
   }
 </style>
