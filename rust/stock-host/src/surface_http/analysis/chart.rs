@@ -4141,7 +4141,7 @@ pub fn last_closes(
     out
 }
 
-/// One completed daily bar as the desk's marks and 52-week range read it ([`daily_tail`]).
+/// One completed daily bar as the desk's marks and 52-week range read it ([`daily_tail_listed`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DailyClose {
     /// The market-local trade date, `YYYY-MM-DD`.
@@ -4155,25 +4155,34 @@ pub struct DailyClose {
     pub available_ns: i64,
 }
 
+/// The `D1` month folders of `market`'s lake, newest first, with each one's current generation —
+/// what [`daily_tail_listed`] looks a symbol up in. One listing serves every symbol of one answer:
+/// it opens each month's pointer file, so a per-symbol listing over a 1,000-row list was 30,000
+/// file opens (2026-10-27: the desk's runner rows read for 5–8 minutes).
+pub(crate) fn d1_listing(reads: &InstrumentReads, market: &str) -> Result<D1Listing, String> {
+    scan(&lake_root(reads.root()), market_key(market))
+        .map_err(|error| format!("lake 일봉 폴더를 읽을 수 없음 — {error}"))
+}
+
+/// [`d1_listing`]'s answer: `(month folder, current generation)`.
+pub(crate) type D1Listing = Vec<(String, Option<u64>)>;
+
 /// The last `sessions` completed daily bars of `symbol` in `market` knowable at `now_ns`, oldest
-/// first — the highest revision of each day, from the month index ([`D1Index::find`], at most
-/// [`SYNC_MONTHS`] cold month decoded on the request, the rest warmed behind it). `Err` = a month
-/// the bars need is not decoded yet or does not read: the caller says so, never a shorter range
-/// that looks whole.
-pub(crate) fn daily_tail(
+/// first, over `listing` ([`d1_listing`] of the same market) — the highest revision of each day,
+/// from the month index ([`D1Index::find`], at most [`SYNC_MONTHS`] cold month decoded on the
+/// request, the rest warmed behind it). `Err` = a month the bars need is not decoded yet or does
+/// not read: the caller says so, never a shorter range that looks whole.
+pub(crate) fn daily_tail_listed(
     reads: &InstrumentReads,
     market: &str,
     symbol: &str,
     sessions: usize,
     now_ns: i64,
+    listing: &[(String, Option<u64>)],
 ) -> Result<Vec<DailyClose>, String> {
     let lake = lake_root(reads.root());
     let market = market_key(market);
-    let listing = scan(&lake, market)
-        .map_err(|error| format!("lake 일봉 폴더를 읽을 수 없음 — {error}"))?;
-    let found = reads
-        .index()
-        .find(&lake, market, symbol, &listing, sessions);
+    let found = reads.index().find(&lake, market, symbol, listing, sessions);
     if !found.unread.is_empty() {
         return Err(format!(
             "읽지 못한 일봉 월 파티션 — {}",

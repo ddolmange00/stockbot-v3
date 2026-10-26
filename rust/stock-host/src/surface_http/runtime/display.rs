@@ -397,6 +397,8 @@ pub struct Book<'a> {
     live: OnceCell<Result<Option<LiveReader>, String>>,
     sweeps: RefCell<BTreeMap<&'static str, Arc<SweepSnapshot>>>,
     marks: RefCell<BTreeMap<String, Result<Mark, String>>>,
+    /// Each market's lake `D1` month listing, read once per answer ([`chart::d1_listing`]).
+    d1_listings: RefCell<BTreeMap<&'static str, Arc<Result<chart::D1Listing, String>>>>,
     runtimes: OnceCell<Vec<Option<Connection>>>,
 }
 
@@ -418,6 +420,7 @@ impl<'a> Book<'a> {
             live: OnceCell::new(),
             sweeps: RefCell::new(BTreeMap::new()),
             marks: RefCell::new(BTreeMap::new()),
+            d1_listings: RefCell::new(BTreeMap::new()),
             runtimes: OnceCell::new(),
         }
     }
@@ -487,7 +490,19 @@ impl<'a> Book<'a> {
         let Some(reads) = self.reads else {
             return Err("이 조회는 lake 일봉을 읽지 않음".into());
         };
-        chart::daily_tail(reads, market, symbol, sessions, self.now_ns)
+        let key: &'static str = if market == "US" { "US" } else { "KR" };
+        let listing = Arc::clone(
+            self.d1_listings
+                .borrow_mut()
+                .entry(key)
+                .or_insert_with(|| Arc::new(chart::d1_listing(reads, key))),
+        );
+        match listing.as_ref() {
+            Ok(listing) => {
+                chart::daily_tail_listed(reads, key, symbol, sessions, self.now_ns, listing)
+            }
+            Err(why) => Err(why.clone()),
+        }
     }
 
     /// The mark of `instrument` (module doc), or why there is none.
@@ -578,21 +593,28 @@ impl<'a> Book<'a> {
                 )),
             },
         }
-        match self.daily_symbol(market, symbol, 1) {
-            Ok(rows) => match rows.last() {
-                Some(last) => match Price::new(last.close, last.scale) {
-                    Ok(price) if last.close > 0 => {
-                        seen.push((D1_CLOSE, price, last.available_ns, Some(last.day.clone())));
-                    }
-                    _ => missing.push(format!("lake 일봉 {} 종가가 양수 가격이 아님", last.day)),
-                },
-                None => missing.push("lake 에 이 종목의 완료 일봉 없음".into()),
-            },
-            Err(why) => missing.push(format!("직전 일봉 종가 — {why}")),
-        }
         let now = self.now_ns;
         let tolerance = self.tolerance_ns();
         let fresh = |at: i64| at <= now && now.saturating_sub(at) <= tolerance;
+        // A fresh live or sweep quote wins below whatever the daily close says, so the lake is
+        // read only when neither is fresh (a candidate list marks every row: 2026-10-27).
+        let quoted = seen.iter().any(|(_, _, at, _)| fresh(*at));
+        if !quoted {
+            match self.daily_symbol(market, symbol, 1) {
+                Ok(rows) => match rows.last() {
+                    Some(last) => match Price::new(last.close, last.scale) {
+                        Ok(price) if last.close > 0 => {
+                            seen.push((D1_CLOSE, price, last.available_ns, Some(last.day.clone())));
+                        }
+                        _ => {
+                            missing.push(format!("lake 일봉 {} 종가가 양수 가격이 아님", last.day))
+                        }
+                    },
+                    None => missing.push("lake 에 이 종목의 완료 일봉 없음".into()),
+                },
+                Err(why) => missing.push(format!("직전 일봉 종가 — {why}")),
+            }
+        }
         let newest = |live_only: bool| {
             seen.iter()
                 .filter(|(source, _, at, _)| !live_only || (*source != D1_CLOSE && fresh(*at)))
