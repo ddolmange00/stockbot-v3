@@ -32,6 +32,47 @@ export function toggleTipNow(node: HTMLElement, text: string | null): void {
   node.setAttribute('aria-describedby', TOOLTIP_ID);
 }
 
+/** 떠 있는 툴팁을 닫는다(주인 요소의 aria 연결도 푼다). */
+function closeTip(): void {
+  tooltip.owner?.removeAttribute('aria-describedby');
+  tooltip.owner = null;
+  tooltip.text = null;
+  tooltip.rect = null;
+}
+
+let outsideBound = false;
+
+/**
+ * 손가락으로 연 툴팁은 바깥 누름 · 스크롤에 닫힌다(정민님 10-26 폰 감사: 사유 · 출처 · 근거가 폰에서 안 읽힘 — 툴팁이 누르는 순간
+ * 숨었다). 한 번만 건다(캡처 단계 — 다른 칸을 누르면 그 칸의 누름보다 먼저 닫혀 새 툴팁이 뜬다).
+ */
+function bindOutside(): void {
+  if (outsideBound || typeof window === 'undefined') return;
+  outsideBound = true;
+  window.addEventListener(
+    'pointerdown',
+    (event) => {
+      const owner = tooltip.owner;
+      if (owner === null || tooltip.text === null) return;
+      if (event.target instanceof Node && owner.contains(event.target)) return;
+      closeTip();
+    },
+    true,
+  );
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (tooltip.owner !== null) closeTip();
+    },
+    { capture: true, passive: true },
+  );
+}
+
+/** 손가락 · 펜 — 올림(hover)이 없어 들어옴 · 나감으로 열고 닫지 않는다. */
+function touchLike(event: PointerEvent): boolean {
+  return event.pointerType === 'touch' || event.pointerType === 'pen';
+}
+
 /** 원래 포커스를 받는 요소(링크·단추·입력·summary·tabindex 지정). */
 const NATIVE_FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]';
 
@@ -40,6 +81,7 @@ export function tip(node: HTMLElement, initial: string | null) {
   let timer: ReturnType<typeof setTimeout> | null = null;
   // 사유·출처가 툴팁에만 있는 칸(span·dd·tr 등)도 키보드로 닿게 — 문구가 있는 동안만 탭 순서에 넣는다(§4.5 "키보드 포커스로도 표시").
   const addedTabindex = !node.matches(NATIVE_FOCUSABLE);
+  bindOutside();
 
   function syncFocusable() {
     if (!addedTabindex) return;
@@ -90,9 +132,23 @@ export function tip(node: HTMLElement, initial: string | null) {
     hide();
   }
 
-  node.addEventListener('pointerenter', show);
-  node.addEventListener('pointerleave', hide);
-  node.addEventListener('pointerdown', hide);
+  // 마우스: 올리면 300ms 뒤 보이고, 나가거나 누르면 숨긴다. 손가락: 단추 · 링크가 아닌 칸(사유 · 출처가 툴팁에만 있는 span · td 등)은
+  // 누르면 곧바로 열고 다시 누르면 닫는다 — 단추는 누름이 곧 동작이고, 사유 단추(Mark · Info)는 자기 click 으로 연다.
+  function onEnter(event: PointerEvent) {
+    if (!touchLike(event)) show();
+  }
+  function onLeave(event: PointerEvent) {
+    if (!touchLike(event)) hide();
+  }
+  function onDown(event: PointerEvent) {
+    if (!touchLike(event)) return hide();
+    clear();
+    if (addedTabindex && text) toggleTipNow(node, text);
+  }
+
+  node.addEventListener('pointerenter', onEnter);
+  node.addEventListener('pointerleave', onLeave);
+  node.addEventListener('pointerdown', onDown);
   node.addEventListener('focus', onFocus);
   node.addEventListener('blur', hide);
   node.addEventListener('keydown', onKey);
@@ -109,9 +165,9 @@ export function tip(node: HTMLElement, initial: string | null) {
     destroy() {
       hide();
       if (addedTabindex) node.removeAttribute('tabindex');
-      node.removeEventListener('pointerenter', show);
-      node.removeEventListener('pointerleave', hide);
-      node.removeEventListener('pointerdown', hide);
+      node.removeEventListener('pointerenter', onEnter);
+      node.removeEventListener('pointerleave', onLeave);
+      node.removeEventListener('pointerdown', onDown);
       node.removeEventListener('focus', onFocus);
       node.removeEventListener('blur', hide);
       node.removeEventListener('keydown', onKey);
