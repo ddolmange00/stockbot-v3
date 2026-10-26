@@ -2,12 +2,14 @@
   /**
    * 오른쪽 드로어(데스크톱 480–560px) · 폰은 아래 시트 85vh — plan/UI.md §4.5.
    * 데스크톱은 목록과 동시에 보이도록 배경을 막지 않는다(비모달). 포커스는 드로어 안에서 순환하고 닫히면 연 요소로 돌아간다.
-   * 폰은 `Sheet` 와 같은 아래 시트 문법: 위 손잡이를 끌어 닫고(`SheetDrag`), 위쪽 남은 화면은 어두운 막(누르면 닫힘), 닫기 단추 44px.
+   * 폰은 `Sheet` 와 같은 아래 시트 문법: 위 손잡이를 끌어 닫고(`SheetDrag`), 위쪽 남은 화면은 어두운 막(누르면 닫힘), 닫기 단추 44px —
+   * 막이 뒤 화면을 가리므로 폰에서는 모달(aria-modal)이다.
    */
   import type { Snippet } from 'svelte';
   import { drawerMotion, fadeMotion, isPhone, sheetMotion } from './motion';
   import { overlays, trapFocus, type OverlayEntry } from './overlay.svelte';
   import { SheetDrag } from './sheetDrag';
+  import { viewport } from './viewport.svelte';
 
   let {
     entry,
@@ -48,7 +50,7 @@
   bind:this={drag.panel}
   class="drawer"
   role="dialog"
-  aria-modal="false"
+  aria-modal={viewport.narrow ? 'true' : 'false'}
   aria-labelledby={titleId}
   tabindex="-1"
   data-overlay

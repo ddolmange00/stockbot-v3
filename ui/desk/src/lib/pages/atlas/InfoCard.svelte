@@ -17,6 +17,7 @@
   import { pctText, tone } from './graph';
   import { memberText } from './runnerView';
   import { mcapText } from './view';
+  import { plainWords } from '../analysis/plainWords';
 
   let {
     world,
@@ -183,8 +184,8 @@
             <tr><th>분야 안 자리</th>{#each detail.rs.windows as w (w.window)}<td class="tnum">{w.rank_in_field ? `${w.rank_in_field.rank} / ${w.rank_in_field.of}` : '—'}</td>{/each}</tr>
           </tbody>
         </table>
-        <p class="basis">기준일 {detail.rs.as_of ?? '—'} · 시장 = {detail.rs.benchmark.name ?? detail.rs.benchmark.instrument_id ?? '—'} · 비중 기준 = 현재 시총</p>
-        {#if detail.rs.desk}<p class="basis">{detail.rs.desk}</p>{/if}
+        <!-- 데스크 계산 출처 문장(서버 RS_DESK — 저장소 · 설계 절 번호가 든 개발 말)은 기준일 줄의 툴팁으로(정민님 2026-10-26: 화면에 개발 글자 금지). -->
+        <p class="basis" use:tip={detail.rs.desk ?? null}>기준일 {detail.rs.as_of ?? '—'} · 시장 = {detail.rs.benchmark.name ?? detail.rs.benchmark.instrument_id ?? '—'} · 비중 기준 = 현재 시총 · 데스크 계산(러너 등급과 별개)</p>
         {#if detail.rs.runner}<p class="basis">{memberText(detail.rs.runner)}</p>{/if}
       {:else}
         <p class="muted">상대강도 없음</p>
@@ -195,7 +196,8 @@
       <section>
         <p class="k">판정 요약 <span class="dim">(1단 분석 · 같은 섹터 비교{detail.verdicts.date ? ` · ${detail.verdicts.date}` : ''})</span></p>
         {#if detail.verdicts.metrics.length === 0}
-          <p class="muted">{detail.verdicts.blank_reason ?? '판정 없음'}</p>
+          {@const why = plainWords(detail.verdicts.blank_reason ?? '판정 없음')}
+          <p class="muted" use:tip={why.raw}>{why.text}</p>
         {:else}
           <p class="vd"><span class="lbl up">유리 {favorable.length}</span>{#each favorable as v (v.metric)}<span class="chip" use:tip={v.percentile !== null ? `섹터 ${v.sample ?? '—'}종목 중 백분위 ${Math.round(v.percentile)}` : null}>{say('metric', v.metric)}</span>{:else}<span class="dim">없음</span>{/each}</p>
           <p class="vd"><span class="lbl down">불리 {unfavorable.length}</span>{#each unfavorable as v (v.metric)}<span class="chip" use:tip={v.percentile !== null ? `섹터 ${v.sample ?? '—'}종목 중 백분위 ${Math.round(v.percentile)}` : null}>{say('metric', v.metric)}</span>{:else}<span class="dim">없음</span>{/each}</p>

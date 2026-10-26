@@ -1412,7 +1412,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   execMode: {
     REPLAY: '재현',
-    SHADOW: '섀도',
+    SHADOW: '모의투자', // 러너 모드 이름은 아직 SHADOW — Shadow 계좌 퇴역(10-21) 뒤 주문은 KIS 모의계좌로(mode 표와 같은 말)
     PAPER: '모의투자',
     LIVE_DRY_RUN: '실전 모의',
     LIMITED_LIVE: '제한 실거래',
