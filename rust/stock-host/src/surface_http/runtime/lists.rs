@@ -8,13 +8,12 @@
 //! |---|---|
 //! | `interest` | the owner's interest list — the desk's own ledger (`data/state/desk_interest.sqlite`, [`interest_list::read`], C10), in the owner's order; `ledger.status` `OK` · `MISSING` (nothing ever added) · `UNREADABLE` (its items `null` with why — never an empty list) |
 //! | `watch` · `candidate` | the runner's own list rule ([`candidate_lists::place`], FLOW-1018 §1-3) over its open candidates as `runtime.sqlite` keeps them (`candidate_record` `SCENARIO_READY`, each restored by the registry's own reader): watch = entry `WATCH`, or `ARMED` in an earlier session; candidate = `TRIGGERED` · `ORDER_PENDING`, or `ARMED` in today's session (`sector_context::today_bounds` on the deployment's calendar). Generation 29 keeps no list table (`runner_candidate_lists` dropped, FIX-1025 B7): the lists are this rule applied on the read, the rule the runner published by |
-//! | a row's card | the runner's day record of the candidate (`candidate_day` of the market's latest session, keyed `(instrument, ID@VERSION)` — the runner's own restart rule): setup, grade `A`/`B` (its latest — a fall to C or D, `last_grade`, or a grade outside the runner's entry grades `runner.entry_grades` is `null` with why: no candidate grade shown), `C` · `P` · `S` · `w` in ppm, the session and when it was last written (`card_session`, `card_updated_at`; `score_basis = CANDIDATE_DAY`). A C/D card is no row of that table — the row says so; the session's C/D names are `names_cd` |
+//! | a row's card | the runner's day record of the candidate (`candidate_day` of the market's latest session, keyed `(instrument, ID@VERSION)` — the runner's own restart rule): setup, grade `A`/`B` (its latest — a fall to C or D, `last_grade`, or a grade outside the runner's entry grades `runner.entry_grades` is `null` with why: no candidate grade shown), `C` · `P` · `S` · `w` in ppm, the session and when it was last written (`card_session`, `card_updated_at`; `score_basis = CANDIDATE_DAY`). A C/D card is no row of that table — the row says so (C/D grades are not shown on the desk, owner 2026-10-25) |
 //! | a row's coordinates | the candidate record's scenario (entry `E`, structure floor `X`, stop `H`, expiry) and their distance to the desk's mark in bp ([`super::display::Display::distance`]: the collector's live quote, the sweep, the dated daily close) |
 //! | `first_filter` | the junk filter's verdict on the row's instrument now ([`junk_screen`]: the runner's judge on the latest completed session's daily bar, read by [`candidate_lists::first_filter`]) — `PASS` (rules not judged counted), `UNJUDGED` with why; a rule holding takes the row off both lists (display only — the candidate keeps its life) |
 //! | `since` · `last_step_at` | the record keeps its last entry step only, and a wait that stays steps it too (the scan's every evaluation), so `since` is read off the instants that do not drift: a watch entry = its scenario's readiness, where the entry begins at `WATCH` (`SCENARIO_READY` — a candidate back on watch after a refused or unfilled entry keeps it: the return is not kept); an arm moved back = the close of the session it was last judged in (`SESSION_CLOSE`, [`demoted_at`] — `null` with why when that judgement was outside a session); a candidate-list row = the runner's arm instant when that arm was judged inside today's session (`CANDIDATE_ARMED` — `alert_event`, FIX-1025 E10: by the list rule the promotion is that instant, [`promoted_at`]), else `null` with why (an arm judged outside the session went on at its first evaluation in it, which nothing keeps). `last_step_at` = the record's last entry step (a trigger or an order is a real move; a watch or an arm, its latest evaluation) |
 //! | `moves` | today's moves (from the market-local midnight on, [`Day::moves_from`]), derived from those instants, never stored ([`moves_onto`]): `WATCH_ADDED` (a scenario ready today), `PROMOTED` (an arm judged in today's session, at the arm — `CANDIDATE_ARMED`), `DEMOTED` (an arm judged in a session that closed today, at the close), `DROPPED` (closed today — `LISTS_CANDIDATE_CLOSED{terminal=…}` at the close; or the entry filled today — `LISTS_LOT_OPENED`, at the fill's step), each with `at_basis`; newest first, at most [`MOVES_CAP`] (the cut counted). |
 //! | `on` of an interest item | which of the lists hold the symbol and whether a lot holds shares of it (`position_state` not `CLOSED` with a quantity — `position_row`'s held rule), in `WATCH` · `CANDIDATE` · `HELD` order |
-//! | `names_cd` | the latest session's C and D names (`candidate_day_names`, instrument ids), by grade — named, not listed |
 //! | `latest_alert` | the alert centre's own feed as it last served it ([`super::alert_feed::feed_as_served`] — the kept `ui.alert_feed.v1` answer, else built once): the symbol's group with the newest `last_at` — its kind, tier and instant |
 //! | `flags` (KR) | the runner's designation reader ([`crate::composition::runner_inputs::LakeInputs::designation`] over the `LakeInputs` the 종합 tab already holds — `analysis::observed_tags::designations`), fresh from the latest completed KR session as the universe gate reads it ([`crate::composition::universe_gate::completed_session`]); US: not applicable by market |
 //! | `quote` | the map sweep's KIS quote (`live_sweep.v1.sqlite`, [`intraday::read_for`]) — price and KIS's change rate against the previous close, judged for today's session and the sweep's staleness by the portfolio panel's own rule ([`portfolio_risk::Live::today`]); a symbol the sweep does not cover falls back to the desk's mark ([`super::display::Book::mark_of_symbol`]: the collector's live quote, else the last completed daily close — a real, dated price, its date in the source), its change blank with why |
@@ -237,8 +236,6 @@ pub struct Runner {
     pub moves_known: bool,
     /// Venue symbols a lot holds shares of.
     pub held: BTreeSet<String>,
-    /// The latest session's C and D names (`candidate_day_names`, instrument ids), by grade.
-    pub names_cd: BTreeMap<String, Vec<String>>,
     /// The newest instant the rows' steps and the day records were written at.
     pub newest_ns: Option<i64>,
     /// Rows that did not read, and codes the registry does not hold.
@@ -798,16 +795,6 @@ pub(crate) fn read_runner(
                 .collect(),
             None => BTreeMap::new(),
         };
-        if let Some(session) = latest("candidate_day_names")? {
-            for names_row in
-                day_records::candidate_names(&tx, &session, market).map_err(day_refused)?
-            {
-                out.names_cd
-                    .entry(names_row.grade.clone())
-                    .or_default()
-                    .extend(names_row.symbols.iter().cloned());
-            }
-        }
         let positions = read::position_rows(
             &tx,
             &format!(
@@ -948,10 +935,6 @@ pub(crate) fn read_runner(
             .then_with(|| a.1.cmp(&b.1))
             .then_with(|| a.2.cmp(&b.2))
     });
-    for symbols in out.names_cd.values_mut() {
-        symbols.sort();
-        symbols.dedup();
-    }
     Ok((out, screen_problem))
 }
 
@@ -1715,18 +1698,6 @@ pub fn assemble(
             );
         }
     }
-    match &runner_blank {
-        None => {
-            data.insert("names_cd".into(), json!(runner.names_cd));
-        }
-        Some(why) => {
-            data.insert("names_cd".into(), Value::Null);
-            data.insert(
-                "names_cd_blank_reason".into(),
-                blank::not_ready(why.clone(), None, None, ""),
-            );
-        }
-    }
     data.insert(
         "order".into(),
         json!(
@@ -2326,7 +2297,7 @@ mod tests {
     }
 
     /// A runtime with no open candidate: both lists read and empty (a count of 0, not `null`), no
-    /// move today, no C/D names; no `null` without its reason.
+    /// move today; no `null` without its reason.
     #[test]
     fn an_empty_runtime_has_empty_lists_not_unknown_ones() {
         let dir = scratch("lists");
@@ -2338,7 +2309,6 @@ mod tests {
             assert_eq!(data[block]["count"], 0, "{block}");
         }
         assert_eq!(data["moves"], json!([]));
-        assert_eq!(data["names_cd"], json!({}));
         assert!(data["row_defects"].as_array().unwrap().is_empty());
         assert!(
             blank::reasonless_nulls(&data).is_empty(),
