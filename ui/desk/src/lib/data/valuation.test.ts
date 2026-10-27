@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { fixtureTopic } from '../fixtures/index';
 import { markCell } from '../pages/auto/view';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeHealth } from './runtime';
-import { bpText, rText, ratioText } from './valuation';
+import { bpText, parseMark, rText, ratioText } from './valuation';
 
 const auto = (id: 'runtimeAutoKr' | 'runtimeAutoUs') => parseRuntimeAuto(structuredClone(fixtureTopic('a', id))).data;
 
@@ -81,5 +81,28 @@ describe('표기 — 서버 bp 를 자를 뿐 계산하지 않는다', () => {
     expect(rText(-1_682)).toBe('-0.16R');
     expect(ratioText(19_998)).toBe('1.99');
     expect(rText(null)).toBeNull();
+  });
+});
+
+describe('보유 행 기준가 — 증권사 잔고 현재가(BROKER_ROW, 2026-10-28)', () => {
+  // 포트폴리오 답은 보유 종목의 기준가 원천에 그 계좌 잔고 행의 현재가를 넣는다 — 가드가 이 원천을 거부하면 답 전체가 깨진다.
+  it('파서가 받고, 칸은 서버의 원천 · 시각 · 낡음 사유를 그대로 옮긴다', () => {
+    const mark = parseMark(
+      {
+        price: '76.10',
+        source: 'BROKER_ROW',
+        as_of: '2026-10-27T16:25:43Z',
+        age_sec: 300,
+        stale: true,
+        status: 'STALE',
+        blank_reason: '증권사 잔고 현재가 기준(2026-10-28 01:25:43) — 시세 허용 30초를 넘은 값',
+      },
+      'mark',
+    );
+    expect(mark?.source).toBe('BROKER_ROW');
+    const cell = markCell(mark, Date.parse('2026-10-27T16:30:43Z'));
+    expect(cell.stale).toBe(true);
+    expect(cell.tip).toMatch(/^증권사 잔고 현재가 · 잔고 응답 시각 /);
+    expect(cell.tip).toMatch(/시세 허용 30초를 넘은 값/);
   });
 });

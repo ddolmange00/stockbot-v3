@@ -10,7 +10,7 @@
 //!
 //! | cell | source |
 //! |---|---|
-//! | mark | the newest observation within the deployment's quote tolerance (`quote_max_age_ns`, the value the planner and preflight hold a quote to) of the collector's live quote (`live_view.v2.sqlite` `quote`, KIS WebSocket / REST — `LIVE_QUOTE`) and the map sweep's KIS quote (`live_sweep.v1.sqlite` — `KIS_SWEEP`); with none fresh, the newest of those and the last completed daily close the lake holds (`D1_CLOSE`, dated at the bar's availability, its trade date in the sentence), marked `STALE` — a weekend's mark is Friday's close, said to be Friday's close. No observation at all = no mark, and every figure that needs one says which source had nothing |
+//! | mark | the newest observation within the deployment's quote tolerance (`quote_max_age_ns`, the value the planner and preflight hold a quote to) of the collector's live quote (`live_view.v2.sqlite` `quote`, KIS WebSocket / REST — `LIVE_QUOTE`), the map sweep's KIS quote (`live_sweep.v1.sqlite` — `KIS_SWEEP`) and, for a symbol the account holds, the broker's 현재가 on its holding row of the account's balance answer at the answer's instant (`BROKER_ROW` — a book built with [`BrokerRows`]: the portfolio answer threads the `broker_holdings` block it shows, 2026-10-28: the desk's lists cover only watched names and the sweep only the US top N, so 24 of 26 held US rows were marked at the 10-26 close while the broker's rows were minutes old); with none fresh, the newest of those and the last completed daily close the lake holds (`D1_CLOSE`, dated at the bar's availability, its trade date in the sentence), marked `STALE` — a weekend's mark is Friday's close, said to be Friday's close. No observation at all = no mark, and every figure that needs one says which source had nothing |
 //! | distance | the scenario's entry / stop / target (the candidate row's `scenario`) − the mark, and that in bp of the mark floored (`LEVEL_MINUS_MARK_BP_OF_MARK`, the runner's basis) |
 //! | lot | the runner's own lot figures (`composition::valuation::lot_figures`): the lot journal's shares, exact cost and entry fee still on them (`execution_lot_events` replayed by [`crate::execution::books`] — the fill cost; exec's broker restatement of a lot's shares and cost (FIX-1025 A4, `execution_restatements` `LOT_BOOK`) replays into it once `books` reads that table; `cost_basis_source` = the runner's lot journal: the broker states holdings per symbol, not per lot), `qty × mark`, the fee the account's schedule charges a hypothetical full close at the mark; the R multiple of the net figure against the lot's frozen 1R (`position_state`). Value and gross need only the lot and the mark: with no fee schedule (the deployment file does not read) they stand, and only the fee-dependent cells (close fee, net, its bp, R) say the schedule is missing |
 //! | 52-week range | the last [`WEEK52_SESSIONS`] completed daily bars the lake holds (the desk's month index), the mark's place in it |
@@ -59,10 +59,12 @@ pub const WEEK52_SESSIONS: usize = crate::composition::valuation::WEEK52_SESSION
 pub const LIVE_QUOTE: &str = "LIVE_QUOTE";
 /// The map sweep's KIS quote.
 pub const KIS_SWEEP: &str = "KIS_SWEEP";
+/// The broker's 현재가 on the account's holding row of its balance answer (a held symbol only).
+pub const BROKER_ROW: &str = "BROKER_ROW";
 /// The last completed daily close in the lake.
 pub const D1_CLOSE: &str = "D1_CLOSE";
 /// The mark sources, in their order of preference on equal instants.
-pub const MARK_SOURCES: [&str; 3] = [LIVE_QUOTE, KIS_SWEEP, D1_CLOSE];
+pub const MARK_SOURCES: [&str; 4] = [LIVE_QUOTE, KIS_SWEEP, BROKER_ROW, D1_CLOSE];
 /// How a scenario's distance is measured.
 pub const DISTANCE_BASIS: &str = "LEVEL_MINUS_MARK_BP_OF_MARK";
 /// What an account's NAV is.
@@ -80,6 +82,7 @@ fn source_word(source: &str) -> &'static str {
     match source {
         LIVE_QUOTE => "수집기 실시간 시세",
         KIS_SWEEP => "KIS 지도 시세 스윕",
+        BROKER_ROW => "증권사 잔고 현재가",
         D1_CLOSE => "직전 완료 일봉 종가",
         BROKER_BALANCE => "증권사 잔고 응답의 현재가",
         _ => "목록 밖 원천",
@@ -130,6 +133,74 @@ pub struct Mark {
     pub stale: bool,
     /// Why it is stale, in words.
     pub why: Option<String>,
+}
+
+/// A broker's decimal text as a positive price — `None` for no text, a text that does not read, or
+/// a price at or below zero (never a 0 mark).
+fn positive_price(text: Option<&str>) -> Option<Price> {
+    text.and_then(parse_decimal)
+        .and_then(|(raw, scale)| Price::new(i64::try_from(raw).ok()?, scale).ok())
+        .filter(|p| p.raw() > 0)
+}
+
+/// A broker symbol and a desk symbol name the same instrument: KIS spells a US class share
+/// `BRK/B`, the masters `BRK.B`.
+pub(super) fn same_symbol(broker: &str, desk: &str) -> bool {
+    broker
+        .replace('/', ".")
+        .eq_ignore_ascii_case(&desk.replace('/', "."))
+}
+
+/// One account's broker holding rows of one balance answer (the portfolio answer's
+/// `broker_holdings` block — execd's `broker_cash.balance.holdings`, `as_of_ns`), as a mark
+/// source of the symbols the account holds ([`BROKER_ROW`], module doc "mark").
+#[derive(Clone, Debug)]
+pub struct BrokerRows {
+    market: &'static str,
+    /// The balance answer's instant.
+    as_of_ns: i64,
+    /// `(instrument execd resolved the row to, the broker's symbol, its 현재가 when positive)`.
+    rows: Vec<(Option<String>, String, Option<Price>)>,
+}
+
+impl BrokerRows {
+    /// The rows `rows` (each a `crate::execution::BrokerHoldingFacts` object: `symbol`,
+    /// `instrument_id`, `price`) of `market`'s account, answered at `as_of_ns`. A row without a
+    /// symbol is not a row of any instrument and is left out.
+    pub fn new(market: &str, as_of_ns: i64, rows: &[Value]) -> BrokerRows {
+        BrokerRows {
+            market: if market == "US" { "US" } else { "KR" },
+            as_of_ns,
+            rows: rows
+                .iter()
+                .filter_map(|row| {
+                    let symbol = row.get("symbol").and_then(Value::as_str)?;
+                    Some((
+                        row.get("instrument_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        symbol.to_string(),
+                        positive_price(row.get("price").and_then(Value::as_str)),
+                    ))
+                })
+                .collect(),
+        }
+    }
+
+    /// The row of `instrument` (by the instrument execd resolved, else the symbol in either
+    /// spelling) in `market`: `Some(its 현재가 or None)`; `None` = no row.
+    fn find(&self, market: &str, instrument: Option<&str>, symbol: &str) -> Option<Option<Price>> {
+        if market != self.market {
+            return None;
+        }
+        self.rows
+            .iter()
+            .find(|(id, theirs, _)| match (id, instrument) {
+                (Some(id), Some(instrument)) if id == instrument => true,
+                _ => same_symbol(theirs, symbol),
+            })
+            .map(|(_, _, price)| *price)
+    }
 }
 
 /// What a lot's figures need ([`Book::lot_inputs`]).
@@ -255,12 +326,7 @@ fn holdings_figures(
             .ok()
             .and_then(|q| Qty::new(q, 0).ok())
             .ok_or_else(|| format!("{} 보유수량 {qty} 가 수량 범위 밖", row.symbol))?;
-        let broker = row
-            .price
-            .as_deref()
-            .and_then(parse_decimal)
-            .and_then(|(raw, scale)| Price::new(i64::try_from(raw).ok()?, scale).ok())
-            .filter(|p| p.raw() > 0);
+        let broker = positive_price(row.price.as_deref());
         let purchase = row
             .purchase_amount
             .as_deref()
@@ -397,6 +463,9 @@ pub struct Book<'a> {
     live: OnceCell<Result<Option<LiveReader>, String>>,
     sweeps: RefCell<BTreeMap<&'static str, Arc<SweepSnapshot>>>,
     marks: RefCell<BTreeMap<String, Result<Mark, String>>>,
+    /// The account's broker holding rows the answer shows, when it threads them
+    /// ([`Book::with_broker_rows`]): a held symbol's [`BROKER_ROW`] mark.
+    broker: Option<BrokerRows>,
     /// Each market's lake `D1` month listing, read once per answer ([`chart::d1_listing`]).
     d1_listings: RefCell<BTreeMap<&'static str, Arc<Result<chart::D1Listing, String>>>>,
     runtimes: OnceCell<Vec<Option<Connection>>>,
@@ -420,9 +489,19 @@ impl<'a> Book<'a> {
             live: OnceCell::new(),
             sweeps: RefCell::new(BTreeMap::new()),
             marks: RefCell::new(BTreeMap::new()),
+            broker: None,
             d1_listings: RefCell::new(BTreeMap::new()),
             runtimes: OnceCell::new(),
         }
+    }
+
+    /// The same book with the account's broker holding rows of the answer (the block the answer
+    /// itself shows — no second read): each held symbol's 현재가 joins its mark's sources
+    /// ([`BROKER_ROW`]). Set before the first mark is read.
+    pub fn with_broker_rows(mut self, rows: Option<BrokerRows>) -> Book<'a> {
+        self.marks.get_mut().clear();
+        self.broker = rows;
+        self
     }
 
     /// The display cells over this book.
@@ -524,7 +603,7 @@ impl<'a> Book<'a> {
         if let Some(found) = self.marks.borrow().get(&key) {
             return found.clone();
         }
-        let found = self.observe_symbol(market, symbol);
+        let found = self.observe_symbol(market, symbol, None);
         self.marks.borrow_mut().insert(key, found.clone());
         found
     }
@@ -539,10 +618,17 @@ impl<'a> Book<'a> {
                     .into(),
             );
         };
-        self.observe_symbol(market, symbol)
+        self.observe_symbol(market, symbol, Some(instrument))
     }
 
-    fn observe_symbol(&self, market: &str, symbol: &str) -> Result<Mark, String> {
+    /// The mark of `symbol` of `market` (`instrument` = the deployment's instrument of it, when
+    /// the caller has one — a broker row execd resolved matches on it).
+    fn observe_symbol(
+        &self,
+        market: &str,
+        symbol: &str,
+        instrument: Option<&str>,
+    ) -> Result<Mark, String> {
         let (market, id): (&'static str, MarketId) = if market == "US" {
             ("US", MarketId::Us)
         } else {
@@ -593,6 +679,15 @@ impl<'a> Book<'a> {
                 )),
             },
         }
+        // A held symbol: the broker's 현재가 on the account's holding row, at the answer's instant
+        // (AGENTS §2 — the broker's answer). No row, or no positive price on it, adds nothing.
+        if let Some(broker) = &self.broker {
+            match broker.find(market, instrument, symbol) {
+                Some(Some(price)) => seen.push((BROKER_ROW, price, broker.as_of_ns, None)),
+                Some(None) => missing.push("증권사 잔고 행에 양수 현재가 없음".into()),
+                None => missing.push("증권사 잔고 응답에 이 종목 행 없음".into()),
+            }
+        }
         let now = self.now_ns;
         let tolerance = self.tolerance_ns();
         let fresh = |at: i64| at <= now && now.saturating_sub(at) <= tolerance;
@@ -640,8 +735,13 @@ impl<'a> Book<'a> {
         };
         let why = match day {
             Some(day) => format!(
-                "{}({day}) — 수집기 실시간 시세 · 시세 스윕에 허용 {}초 안의 값 없음",
+                "{}({day}) — 수집기 실시간 시세 · 시세 스윕{}에 허용 {}초 안의 값 없음",
                 source_word(source),
+                if self.broker.is_some() {
+                    " · 증권사 잔고 현재가"
+                } else {
+                    ""
+                },
                 tolerance / 1_000_000_000
             ),
             None => format!(
@@ -1693,5 +1793,196 @@ mod tests {
             LIVE_QUOTE
         );
         assert!(holding_mark(Err("없음".into()), None, Some(9)).is_err());
+    }
+
+    fn instant(text: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .unwrap()
+            .timestamp_nanos_opt()
+            .unwrap()
+    }
+
+    /// A scratch deployment for the broker-row marks: a state folder with no collector file and no
+    /// sweep (neither quote source answers), the instrument map, and a lake whose last completed
+    /// KR:005930 daily bar is 2026-10-26's (close 70 000, available 16:05 KST).
+    fn broker_row_world(tag: &str) -> (std::path::PathBuf, RuntimeConfig, InstrumentMap) {
+        let root = std::env::temp_dir().join(format!(
+            "host-display-{tag}-{}-{}",
+            std::process::id(),
+            instant("2026-10-28T01:30:43+09:00")
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = root.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let config_path = state.join("shadow_config.json");
+        let doc = json!({
+            "schema": "shadow_config.v1",
+            "instruments": [
+                {"instrument_id": "KR:005930", "venue_symbol": {"market": "KR", "symbol": "005930"}},
+                {"instrument_id": "US:BRK.B", "venue_symbol": {"market": "US", "symbol": "BRK.B"}},
+            ],
+        });
+        std::fs::write(&config_path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let lake = root.join("data/lake/canonical");
+        std::fs::create_dir_all(&lake).unwrap();
+        let received = instant("2026-10-26T16:05:00+09:00");
+        let close = 70_000;
+        stock_stream::pipeline::LakeWriter::new(&lake, "fixture-display")
+            .commit(&stock_stream::pipeline::CommitUnit {
+                partition: "market=KR/tf=D1/period=2026-10".to_string(),
+                rows: vec![stock_stream::pipeline::BarRow {
+                    instrument_id: "005930".to_string(),
+                    market: "KR".to_string(),
+                    ts_ns: instant("2026-10-26T09:00:00+09:00"),
+                    open: close - 500,
+                    high: close + 1_000,
+                    low: close - 1_500,
+                    close,
+                    price_scale: 0,
+                    volume: 1_000,
+                    turnover: Some(close * 1_000),
+                    pit_available_at_ns: received,
+                    quality: "HEALTHY".to_string(),
+                    source_id: "krx_openapi".to_string(),
+                    revision: 0,
+                    ingested_at_ns: Some(received + 1_000_000_000),
+                }],
+                source_revisions: vec!["id-scheme:raw".to_string()],
+            })
+            .unwrap();
+        let config = RuntimeConfig {
+            state_dirs: vec![state],
+            shadow_configs: vec![config_path.clone()],
+        };
+        let instruments = InstrumentMap::load(&[config_path]);
+        (root, config, instruments)
+    }
+
+    /// 2026-10-28 (US session, 01:30 KST): a held row is marked by the broker's 현재가 on the
+    /// account's holding row — fresh = `BROKER_ROW` live; past the 30 s tolerance but newer than
+    /// the daily close = still the row, `STALE`, said so; older than the close, no row, or a row
+    /// with no positive price = the chain as before (the lake's close, never 0).
+    #[test]
+    fn a_held_row_is_marked_by_the_brokers_row_before_the_daily_close() {
+        let (root, config, instruments) = broker_row_world("broker-row");
+        let reads = InstrumentReads::new(&root);
+        let now = instant("2026-10-28T01:30:43+09:00");
+        let row = |symbol: &str, id: Option<&str>, price: &str| {
+            json!({"symbol": symbol, "instrument_id": id, "qty": 3, "price": price,
+                   "purchase_amount": "210000"})
+        };
+        let mark = |rows: Option<(&str, i64, Vec<Value>)>, instrument: &str| {
+            Book::new(&config, &instruments, Some(&reads), now)
+                .with_broker_rows(rows.map(|(market, at, rows)| BrokerRows::new(market, at, &rows)))
+                .mark_of(instrument)
+        };
+        let kr = |at: i64, rows: Vec<Value>| Some(("KR", at, rows));
+
+        // Fresh (2 s): the broker's row, live.
+        let fresh = mark(
+            kr(
+                now - 2_000_000_000,
+                vec![row("005930", Some("KR:005930"), "70100")],
+            ),
+            "KR:005930",
+        )
+        .unwrap();
+        assert_eq!(
+            (fresh.source, price_text(fresh.price), fresh.stale),
+            (BROKER_ROW, "70100".to_string(), false)
+        );
+        assert_eq!(fresh.as_of_ns, now - 2_000_000_000);
+        assert!(fresh.why.is_none(), "{fresh:?}");
+
+        // Without the rows the same book reads the 10-26 close (the close the stale row beats).
+        let close = mark(None, "KR:005930").unwrap();
+        assert_eq!(
+            (close.source, price_text(close.price), close.stale),
+            (D1_CLOSE, "70000".to_string(), true)
+        );
+
+        // Five minutes old: past the tolerance, newer than the close — the row, stale, its why.
+        let stale = mark(
+            kr(
+                now - 300_000_000_000,
+                vec![row("005930", Some("KR:005930"), "70100")],
+            ),
+            "KR:005930",
+        )
+        .unwrap();
+        assert_eq!(
+            (stale.source, price_text(stale.price), stale.stale),
+            (BROKER_ROW, "70100".to_string(), true)
+        );
+        let why = stale.why.clone().unwrap_or_default();
+        assert!(
+            why.starts_with("증권사 잔고 현재가 기준(") && why.ends_with("초를 넘은 값"),
+            "{why}"
+        );
+
+        // A broker answer older than the close: the close is newer and wins.
+        let older = mark(
+            kr(
+                instant("2026-10-26T12:00:00+09:00"),
+                vec![row("005930", Some("KR:005930"), "69000")],
+            ),
+            "KR:005930",
+        )
+        .unwrap();
+        assert_eq!((older.source, older.stale), (D1_CLOSE, true));
+        assert!(
+            older
+                .why
+                .as_deref()
+                .is_some_and(|w| w.contains("시세 스윕 · 증권사 잔고 현재가에 허용 ")),
+            "{older:?}"
+        );
+
+        // No row of the symbol, or a row without a positive price: the chain as before.
+        for rows in [
+            vec![row("000660", Some("KR:000660"), "200000")],
+            vec![row("005930", Some("KR:005930"), "0")],
+            vec![json!({"symbol": "005930", "qty": 3})],
+        ] {
+            let found = mark(kr(now - 2_000_000_000, rows), "KR:005930").unwrap();
+            assert_eq!(
+                (found.source, price_text(found.price)),
+                (D1_CLOSE, "70000".to_string())
+            );
+        }
+        // Another market's rows never mark this one.
+        let other = mark(
+            Some((
+                "US",
+                now - 2_000_000_000,
+                vec![row("005930", None, "70100")],
+            )),
+            "KR:005930",
+        )
+        .unwrap();
+        assert_eq!(other.source, D1_CLOSE);
+
+        // KIS spells a US class share `BRK/B`, the master `BRK.B`: the same row.
+        let class = mark(
+            Some((
+                "US",
+                now - 2_000_000_000,
+                vec![row("BRK/B", None, "471.25")],
+            )),
+            "US:BRK.B",
+        )
+        .unwrap();
+        assert_eq!(
+            (class.source, price_text(class.price), class.stale),
+            (BROKER_ROW, "471.25".to_string(), false)
+        );
+        // No row and no close: no mark, and the reason names the broker's answer too.
+        let none = mark(Some(("US", now - 2_000_000_000, Vec::new())), "US:BRK.B").unwrap_err();
+        assert!(
+            none.contains("증권사 잔고 응답에 이 종목 행 없음"),
+            "{none}"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

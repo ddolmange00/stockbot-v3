@@ -2673,6 +2673,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   markSource: {
     LIVE_QUOTE: '수집기 실시간 시세',
     KIS_SWEEP: 'KIS 지도 시세 스윕',
+    BROKER_ROW: '증권사 잔고 현재가',
     BOOK_MID: '호가 중간값',
     TRADE: '최근 체결(S1)',
     D1_CLOSE: '직전 일봉 종가',

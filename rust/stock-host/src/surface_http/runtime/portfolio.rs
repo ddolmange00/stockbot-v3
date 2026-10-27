@@ -21,7 +21,7 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::Fixed;
 use stock_position::PositionState;
 
-use super::display;
+use super::display::{self, same_symbol};
 use super::read::{self, Defect, Position};
 use super::{
     Answer, Opened, Refused, account_json, at_ns, check_market, market_word, not_ready, open_all,
@@ -680,12 +680,20 @@ pub fn portfolio_reading(
         "sleeve_cost_total": sleeve_total.text(),
         "sleeves_match_deployed": sleeve_total.same(deployed),
     });
+    // The broker's holding rows the answer shows are a held symbol's mark too (`BROKER_ROW`,
+    // 2026-10-28): the same block, read once, so the table and `broker_holdings` agree.
+    let (broker_holdings, broker_as_of_ns) = broker_holdings_json(config, &account.account_id);
+    let broker_rows = broker_as_of_ns
+        .filter(|_| broker_holdings["status"] == "READY")
+        .zip(broker_holdings["rows"].as_array())
+        .map(|(at, rows)| display::BrokerRows::new(market, at, rows));
     let marks = super::display::Book::new(
         config,
         &opened.instruments,
         reads,
         now_us.saturating_mul(super::NANOS_PER_MICRO),
-    );
+    )
+    .with_broker_rows(broker_rows);
     let shown = marks.display();
     let holdings: Vec<Value> = positions
         .iter()
@@ -715,7 +723,6 @@ pub fn portfolio_reading(
             row
         })
         .collect();
-    let broker_holdings = broker_holdings_json(config, &account.account_id);
     let mut holdings = holdings;
     attach_broker_rows(&mut holdings, &broker_holdings);
     let risk_budget = super::truth::risk_budget_json(account, &positions);
@@ -743,12 +750,17 @@ pub fn portfolio_reading(
 /// of the account's own broker balance answer as execd last published them
 /// (`paper_venue_status.json` `venues[].broker_cash.balance.holdings`, each figure the broker's
 /// decimal text — 평단 · 현재가 · 매입금액 · 평가금액 · 평가손익 · 수익률). Nothing is computed:
-/// the desk shows the account's own figures beside the runner's lots.
-fn broker_holdings_json(config: &super::RuntimeConfig, account_id: &str) -> Value {
+/// the desk shows the account's own figures beside the runner's lots. Beside it, the answer's
+/// instant (`as_of_ns`) of a `READY` block — the instant of its rows' 현재가
+/// (`display::BROKER_ROW`).
+fn broker_holdings_json(config: &super::RuntimeConfig, account_id: &str) -> (Value, Option<i64>) {
     use super::paper::{StatusFile, read_status_file};
     let blank = |status: &str, why: String| {
-        json!({"status": status, "account_id": account_id, "source_tr": null, "as_of": null,
-               "rows": [], "blank_reason": why})
+        (
+            json!({"status": status, "account_id": account_id, "source_tr": null, "as_of": null,
+                   "rows": [], "blank_reason": why}),
+            None,
+        )
     };
     let mut unread = Vec::new();
     for dir in &config.state_dirs {
@@ -780,6 +792,7 @@ fn broker_holdings_json(config: &super::RuntimeConfig, account_id: &str) -> Valu
                     .to_string(),
             );
         };
+        let as_of_ns = balance.get("as_of_ns").and_then(Value::as_i64);
         let Some(rows) = balance.get("holdings").and_then(Value::as_array) else {
             // The frame omits an empty list: none held — or an answer whose count and rows
             // disagree, named as such with the count and the answer (never a guessed cause).
@@ -789,10 +802,13 @@ fn broker_holdings_json(config: &super::RuntimeConfig, account_id: &str) -> Valu
                 .and_then(Value::as_str)
                 .unwrap_or("?");
             return match held {
-                Some(0) => json!({"status": "READY", "account_id": account_id,
-                       "source_tr": balance.get("source_tr"),
-                       "as_of": balance.get("as_of_ns").and_then(Value::as_i64).map(at_ns),
-                       "rows": [], "blank_reason": null}),
+                Some(0) => (
+                    json!({"status": "READY", "account_id": account_id,
+                           "source_tr": balance.get("source_tr"),
+                           "as_of": as_of_ns.map(at_ns),
+                           "rows": [], "blank_reason": null}),
+                    as_of_ns,
+                ),
                 Some(count) => blank(
                     "NOT_REPORTED",
                     format!(
@@ -809,14 +825,17 @@ fn broker_holdings_json(config: &super::RuntimeConfig, account_id: &str) -> Valu
                 ),
             };
         };
-        return json!({
-            "status": "READY",
-            "account_id": account_id,
-            "source_tr": balance.get("source_tr"),
-            "as_of": balance.get("as_of_ns").and_then(Value::as_i64).map(at_ns),
-            "rows": rows,
-            "blank_reason": null,
-        });
+        return (
+            json!({
+                "status": "READY",
+                "account_id": account_id,
+                "source_tr": balance.get("source_tr"),
+                "as_of": as_of_ns.map(at_ns),
+                "rows": rows,
+                "blank_reason": null,
+            }),
+            as_of_ns,
+        );
     }
     if unread.is_empty() {
         blank(
@@ -829,14 +848,6 @@ fn broker_holdings_json(config: &super::RuntimeConfig, account_id: &str) -> Valu
             format!("execd 상태 파일을 읽지 못함 — {}", unread.join("; ")),
         )
     }
-}
-
-/// A broker symbol and a desk symbol name the same instrument: KIS spells a US class share
-/// `BRK/B`, the masters `BRK.B`.
-fn same_symbol(broker: &str, desk: &str) -> bool {
-    broker
-        .replace('/', ".")
-        .eq_ignore_ascii_case(&desk.replace('/', "."))
 }
 
 /// Each holding row gains `broker` — its instrument's row of the broker's balance
