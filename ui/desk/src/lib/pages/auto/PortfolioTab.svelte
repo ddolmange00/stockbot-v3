@@ -252,11 +252,20 @@
 
 </script>
 
+{#snippet acts()}
+  <div class="acts">
+    <button type="button" class="act press" aria-haspopup="dialog" onclick={() => (seedOpen = true)}>계좌 상세</button>
+    <button type="button" class="act press" aria-pressed={showCombined} onclick={() => (showCombined = !showCombined)}>두 시장 합산</button>
+  </div>
+{/snippet}
+
 <div class="pf" data-market={market}>
   <!-- 요약(맨 위) — 장부 판독: [국장 KRW · 미장 USD · 합산] + 고른 장부의 수 한 줄 -->
   <section class="p1" aria-label="장부 판독">
-    <ToggleChip label="두 시장 합산" pressed={showCombined} ontoggle={() => (showCombined = !showCombined)} />
+    <!-- 넓은 화면 = 칩, 폰 = 큰 숫자 아래 같은 크기 단추 둘([계좌 상세] [두 시장 합산] — 정민님 10-27 "버튼들 ui개선", 시안 V2). -->
+    {#if !viewport.narrow}<ToggleChip label="두 시장 합산" pressed={showCombined} ontoggle={() => (showCombined = !showCombined)} />{/if}
     {#if showCombined}
+      {#if viewport.narrow}{@render acts()}{/if}
       {#if combined}
         <dl class="readout" class:stale={combined.status !== 'LIVE'}>
           <div><dt>합산 NAV</dt><dd class="tnum">{combined.total ? `${decimalText(combined.total)}원` : '—'}</dd></div>
@@ -294,7 +303,7 @@
               <PhoneBig label="총평가금액" value={c.total_eval !== null ? amtNum(c.total_eval, bk.currency) : '—'} unit={c.total_eval !== null ? unitOf(bk.currency) : null} sub={totalSub}>
                 <p class="ret tnum" class:up={pl.tone === 'up'} class:down={pl.tone === 'down'} use:tip={pl.tip}>{pl.text}</p>
                 <p class="minor tnum" use:tip={ord.tip}>주문가능 {ord.text}</p>
-                <button type="button" class="pill press" onclick={() => (seedOpen = true)}>계좌 자세히 <span aria-hidden="true">›</span></button>
+                {@render acts()}
               </PhoneBig>
               <Sheet open={seedOpen} onclose={() => (seedOpen = false)} label="증권사 계좌">
                 {#snippet head()}<div class="sh-head"><span class="sh-t">증권사 계좌</span><span class="sh-a">{MARKET_WORD[market]}</span></div>{/snippet}
@@ -652,34 +661,36 @@
       list-style: none;
     }
 
-    /* 계좌 판독 — 큰 숫자가 폭 전부, [두 시장 합산] 칩은 그 아래(아래 기본 .p1 규칙보다 뒤에 서도 이기게 .pf 를 붙인다). */
+    /* 계좌 판독 — 큰 숫자가 폭 전부(아래 기본 .p1 규칙보다 뒤에 서도 이기게 .pf 를 붙인다). 폰은 칩 대신 큰 숫자 아래 단추 줄. */
     .pf .p1 {
       flex-direction: column;
       align-items: stretch;
       gap: 4px;
     }
 
-    .pf .p1 > :global(:first-child) {
-      order: 2;
-      align-self: flex-start;
+    /* 큰 숫자 아래 단추 두 개 — 같은 폭 · 44px(토스 [총 자산 보기] 한 줄 ← 시안 V2). 누른 [두 시장 합산]은 잉크 바탕. */
+    .acts {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 4px;
     }
 
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 7px 12px;
+    .act {
+      min-height: 44px;
       border: 0;
-      border-radius: 999px;
+      border-radius: var(--r-ctl, 8px);
       background: var(--s2);
       color: var(--ink);
       font: inherit;
-      font-size: 14px;
+      font-size: 15px;
+      font-weight: 600;
       cursor: pointer;
     }
 
-    .pill span {
-      color: var(--ink3);
+    .act[aria-pressed='true'] {
+      background: var(--ink);
+      color: var(--bg);
     }
 
     /* 주문가능현금 — 큰 숫자 아래 작은 회색 줄(핵심 숫자는 총평가금액 하나). */

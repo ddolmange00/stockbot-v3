@@ -28,7 +28,7 @@
 </script>
 
 <PageFrame page="auto" {tab} tabHref={(t) => tabPath('auto', t)}>
-  <div class="body">
+  <div class="body" class:pf={tab === 'portfolio'}>
   <!-- 시장 — 첫 줄(요약 · 계좌 줄) 오른쪽 끝에 얹는다(시안: 하위 탭 줄 오른쪽). 폰은 제 줄. -->
   <div class="mk">
     <Segmented label="시장" options={MARKETS} value={discoverState.market} onchange={(m: DiscoverMarket) => discoverState.setMarket(m)} />
@@ -77,6 +77,11 @@
       position: static;
       display: flex;
       justify-content: flex-end;
+    }
+
+    /* 포트폴리오는 폰에서도 계좌 선택과 한 줄(정민님 10-27 "버튼들 ui개선" — 시안 V2: [모의투자 | 실계좌] ··· [국장 | 미장]). */
+    .body.pf .mk {
+      position: absolute;
     }
 
     .body :global(.desk > .summary),

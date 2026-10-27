@@ -51,11 +51,6 @@
   /** 실계좌 두 시장 합산(토스 원화 개요 · 자본 스냅샷 환산 — 표시용, 두 계좌는 따로 굴러간다). */
   let tossCombined = $state(false);
 
-  /** 계좌 줄 옆 한 줄 — 그 계좌가 무엇인지(체결 방식 · 권한). 값이 아니라 계좌 종류의 고정 설명. */
-  const META: Record<PortfolioAccount, string> = {
-    paper: 'KIS 모의투자 계좌',
-    toss: '토스증권 실계좌',
-  };
 </script>
 
 <div class="host">
@@ -69,7 +64,6 @@
         write();
       }}
     />
-    <span class="meta">{META[account]}</span>
   </div>
   {#if account === 'toss'}
     <!-- 실거래 켜기 패널(국장 · 미장 계좌 스위치)은 이 실계좌 화면에만(정민님 10-25 "실거래탭 들어갔을 때만"). -->
@@ -109,9 +103,5 @@
     gap: var(--sp-8) var(--sp-16);
   }
 
-  .meta {
-    font-size: var(--fs-13);
-    color: var(--ink3);
-  }
 
 </style>
