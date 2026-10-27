@@ -26,6 +26,18 @@
 //! row's `source` ([`us_day_basis`]). A missing figure is no row — stated when the reason changes
 //! (`BROKER_TOTAL_NOT_STATED`), never a zero or a partial sum.
 //!
+//! **A KIS 모의 US session's row waits for KIS's overnight batch** (2026-10-28): before it the
+//! broker's 주문가능현금 still withholds what the session's cancelled and expired buys held, by an
+//! amount it does not state (05:00 KST 10-28: $626 more than their open quantity × limit), and
+//! after it the order rows still state an expired `DAY` buy's open quantity — the 10-27 row read
+//! at 05:00 KST was $626 low. The batch runs in KST (one observation: 07:28–07:36). So the row is
+//! the first complete read at or after **07:45 KST** following the close ([`us_settle_floor_ns`])
+//! taken only once execd holds no working order of the account and the 주문가능현금 read at or
+//! after that floor has stood unchanged across two answers at least [`US_SETTLE_STEADY_NS`]
+//! apart. Until then the session has no row — the desk shows the broker's balance now, marked
+//! provisional (`surface_http::runtime::pnl`). The schema has no provisional row, and a written
+//! row is never replaced.
+//!
 //! Nothing here decides, and no decision reads it.
 
 use std::collections::BTreeMap;
@@ -44,6 +56,41 @@ pub(super) const CLOSED_BEFORE_LOT_NOTES: &str = "CLOSED_BEFORE_LOT_NOTES";
 /// a piece of the composed total missing ([`NoteBook::account_day`]).
 pub(super) const BROKER_TOTAL_NOT_STATED: &str = "BROKER_TOTAL_NOT_STATED";
 
+/// The KST time of day from which a KIS 모의 US session's row may be read (module doc): after
+/// KIS's overnight batch (observed 07:28–07:36 KST on 2026-10-28), with a margin.
+pub const US_SETTLE_KST_HM: (u32, u32) = (7, 45);
+
+/// How long a KIS 모의 US account's 주문가능현금 must stand unchanged, between two answers read at
+/// or after [`us_settle_floor_ns`], before the session's row is taken (module doc).
+pub const US_SETTLE_STEADY_NS: i64 = 5 * 60 * 1_000_000_000;
+
+/// The first [`US_SETTLE_KST_HM`] in KST at or after the regular close `close_ns`: the earliest
+/// instant a KIS 모의 US session's row may be read at (module doc). `None` past chrono's range.
+pub fn us_settle_floor_ns(close_ns: i64) -> Option<i64> {
+    let kst = chrono::FixedOffset::east_opt(9 * 3_600)?;
+    let close = chrono::DateTime::from_timestamp_nanos(close_ns).with_timezone(&kst);
+    let (hour, minute) = US_SETTLE_KST_HM;
+    let time = chrono::NaiveTime::from_hms_opt(hour, minute, 0)?;
+    let on = |date: chrono::NaiveDate| {
+        date.and_time(time)
+            .and_local_timezone(kst)
+            .single()?
+            .timestamp_nanos_opt()
+    };
+    let same_day = on(close.date_naive())?;
+    if same_day >= close_ns {
+        Some(same_day)
+    } else {
+        on(close.date_naive().succ_opt()?)
+    }
+}
+
+/// Whether `cash` is a KIS 모의 US account's answer — the account whose session row waits for
+/// KIS's overnight batch (module doc).
+fn kis_paper_us(cash: &BrokerCashObservation) -> bool {
+    cash.market == MarketId::Us && cash.venue == stock_execution::BrokerVenue::KisPaper.code()
+}
+
 /// What the runner knows of its notes and session rows (module doc).
 #[derive(Debug, Default)]
 pub(super) struct NoteBook {
@@ -55,6 +102,10 @@ pub(super) struct NoteBook {
     days: BTreeMap<(String, String), AccountDay>,
     /// Why an account has no session row, as last stated, by account.
     day_gaps: BTreeMap<String, String>,
+    /// Each KIS 모의 US account's 주문가능현금 as read at or after its session's settle floor, and
+    /// the earliest answer that stated it since it last moved: `(session, figure, as_of_ns)`, by
+    /// account (module doc).
+    steady: BTreeMap<String, (String, Option<Money>, i64)>,
 }
 
 impl NoteBook {
@@ -129,24 +180,32 @@ impl NoteBook {
         }
     }
 
+    /// Whether `account`'s row of `session` is committed: nothing more to read for it.
+    pub(super) fn recorded(&self, account: &str, session: &str) -> bool {
+        self.days
+            .contains_key(&(account.to_owned(), session.to_owned()))
+    }
+
     /// The session row of `cash`'s account for `session` (`YYYY-MM-DD`, the balance answer's own
     /// date), whose regular close is `close_ns`: the session's **first complete read after the
-    /// close** (module doc). `Ok(None)` when a row of the session is already committed, or a read
-    /// it is built from is from before the close; `Err` with why when the broker's answer cannot
-    /// make a complete row (stated when it changes — `note` is whether it did).
+    /// close** (module doc) — for a KIS 모의 US account the first after KIS's overnight batch,
+    /// once `working` (asked only then: whether execd holds any order of the account working)
+    /// says none and its 주문가능현금 stood still ([`NoteBook::us_settled`]). `Ok(None)` when a row
+    /// of the session is already committed, or a read it is built from is from before the close
+    /// (US: before the settle floor), or the US account has not settled; `Err` with why when the
+    /// broker's answer cannot make a complete row (stated when it changes — `note` is whether it
+    /// did).
     pub(super) fn account_day(
         &mut self,
         cash: &BrokerCashObservation,
         session: &str,
         close_ns: i64,
+        working: impl FnOnce() -> bool,
     ) -> Result<Option<AccountDay>, (bool, String)> {
         let account = cash.account_id.clone();
         // The first complete read after the close is the session's: a later one never replaces
         // it (10-26 KR: the 20:51 read stated 금일제비용 0 against 13,306 paid that session).
-        if self
-            .days
-            .contains_key(&(account.clone(), session.to_owned()))
-        {
+        if self.recorded(&account, session) {
             return Ok(None);
         }
         let Some(balance) = cash.balance.as_ref() else {
@@ -156,17 +215,34 @@ impl NoteBook {
         if balance.as_of_ns < close_ns {
             return Ok(None);
         }
-        let row = match balance.total_eval {
-            Some(total) => stated_day(cash, balance, session, total, close_ns),
-            None if cash.market == MarketId::Us => {
-                composed_us_day(cash, balance, session, close_ns)
+        // A KIS 모의 US session's figures are its only after KIS's overnight batch (module doc):
+        // every piece read at or after the settle floor, the cash standing still, nothing working.
+        let floor = match kis_paper_us(cash).then(|| us_settle_floor_ns(close_ns)) {
+            None => Ok(close_ns),
+            Some(None) => Err(format!(
+                "{account} {session}: no KST settle instant follows the close — no session row"
+            )),
+            // No 주문가능현금 is no wait: the row's pieces say which one is missing.
+            Some(Some(floor)) if cash.orderable_cash.is_none() => Ok(floor),
+            Some(Some(floor)) => {
+                if !(self.us_settled(cash, session, floor)
+                    && balance.as_of_ns >= floor
+                    && !working())
+                {
+                    return Ok(None);
+                }
+                Ok(floor)
             }
+        };
+        let row = floor.and_then(|floor| match balance.total_eval {
+            Some(total) => stated_day(cash, balance, session, total, floor),
+            None if cash.market == MarketId::Us => composed_us_day(cash, balance, session, floor),
             None => Err(format!(
                 "{account} {session}: the broker's balance answer ({}) states no total \
                  (총평가금액) — no session row",
                 balance.source_tr
             )),
-        };
+        });
         match row {
             Ok(Some(row)) => {
                 self.day_gaps.remove(&account);
@@ -179,6 +255,26 @@ impl NoteBook {
                 Err((fresh, why))
             }
         }
+    }
+
+    /// Whether a KIS 모의 US account's 주문가능현금 has stood still since KIS's batch (module doc):
+    /// `cash`'s answer, read at or after `floor`, states the same figure as the earliest answer
+    /// read at or after `floor` since it last moved, at least [`US_SETTLE_STEADY_NS`] before it.
+    /// Each call is one look: a figure that moved, an answer of another session, or an earlier
+    /// answer than the one held starts the wait again. No figure is never still.
+    fn us_settled(&mut self, cash: &BrokerCashObservation, session: &str, floor: i64) -> bool {
+        let Some(at) = cash.as_of_ns.filter(|at| *at >= floor) else {
+            return false;
+        };
+        let figure = cash.orderable_cash;
+        let held = self
+            .steady
+            .entry(cash.account_id.clone())
+            .or_insert_with(|| (session.to_owned(), figure, at));
+        if held.0 != session || held.1 != figure || at < held.2 {
+            *held = (session.to_owned(), figure, at);
+        }
+        figure.is_some() && at.saturating_sub(held.2) >= US_SETTLE_STEADY_NS
     }
 }
 
@@ -258,10 +354,11 @@ fn us_day_basis(balance_tr: &str, cash_tr: &str) -> String {
 /// desk's US 총평가금액 does (`broker_book::us_total_eval`, 622ede041) — Σ 평가금액 of the
 /// balance answer's holding rows (`VTTS3012R`), 주문가능현금 (`VTTS3007R`; the account is funded
 /// as orderable USD, its USD deposit 0) and the cash today's working buys hold (execd's
-/// `unfilled_buy_amount`, `VTTS3035R`). Its cash is the last two. Every piece or no row: a
-/// missing one is the reason, never a partial total; a piece read before the close, or a fill
-/// since the balance answer, waits (`Ok(None)`). `as_of_ns` is the latest of the three answers;
-/// the basis is the row's `source` ([`us_day_basis`]).
+/// `unfilled_buy_amount`, `VTTS3035R` — the buys execd still holds working). Its cash is the last
+/// two. Every piece or no row: a missing one is the reason, never a partial total; a piece read
+/// before `close_ns` (a KIS 모의 account's settle floor, [`us_settle_floor_ns`]), or a fill since
+/// the balance answer, waits (`Ok(None)`). `as_of_ns` is the latest of the three answers; the
+/// basis is the row's `source` ([`us_day_basis`]).
 fn composed_us_day(
     cash: &BrokerCashObservation,
     balance: &BrokerBalanceFacts,
@@ -519,19 +616,51 @@ mod tests {
         read.balance.as_mut().expect("balance")
     }
 
+    /// Nothing of the account works at execd.
+    fn idle() -> bool {
+        false
+    }
+
+    /// A KR row is the close's: execd's orders are never asked about.
+    fn not_asked() -> bool {
+        panic!("a KR session row asks nothing of execd's orders")
+    }
+
+    /// The settle floor of [`CLOSE`] (07:45 KST after it).
+    fn floor() -> i64 {
+        us_settle_floor_ns(CLOSE).expect("a floor")
+    }
+
+    /// The first instant a US read stands settled after a read at the floor.
+    fn settled() -> i64 {
+        floor() + US_SETTLE_STEADY_NS
+    }
+
+    /// A book that has seen the US account's 주문가능현금 read at the settle floor — the start of
+    /// its steady window — and made no row of it.
+    fn us_book() -> NoteBook {
+        let mut book = NoteBook::default();
+        assert_eq!(
+            book.account_day(&us_read(floor()), SESSION, CLOSE, idle),
+            Ok(None),
+            "the floor's own read starts the wait"
+        );
+        book
+    }
+
     /// The US row is the broker's dollar pieces added — Σ 평가금액 + 주문가능현금 + 미체결 매수
     /// 금액 — with its cash the last two, the basis naming the three answers in `source`, the
     /// figures the paper answer does not state absent (never 0), and its instant the latest piece.
     #[test]
     fn a_us_day_is_the_brokers_dollar_pieces_added_with_its_basis_stated() {
-        let mut book = NoteBook::default();
-        let mut read = us_read(CLOSE + MINUTE);
+        let mut book = us_book();
+        let mut read = us_read(settled());
         balance_mut(&mut read).orders_read = Some(crate::execution::BrokerOrdersRead {
-            as_of_ns: CLOSE + 2 * MINUTE,
+            as_of_ns: settled() + MINUTE,
             filled: Vec::new(),
         });
         let row = book
-            .account_day(&read, SESSION, CLOSE)
+            .account_day(&read, SESSION, CLOSE, idle)
             .expect("a complete read")
             .expect("the session's row");
         assert_eq!(
@@ -554,7 +683,7 @@ mod tests {
             row.source.chars().count() <= 128,
             "account_day.source holds at most 128 characters"
         );
-        assert_eq!(row.as_of_ns, CLOSE + 2 * MINUTE);
+        assert_eq!(row.as_of_ns, settled() + MINUTE);
     }
 
     /// A US read missing a piece — 주문가능현금, 미체결 매수 금액, a row's 평가금액, a row's
@@ -563,7 +692,7 @@ mod tests {
     #[test]
     fn a_us_day_with_a_missing_piece_has_no_row_and_states_why() {
         type Strip = fn(&mut BrokerCashObservation);
-        let at = CLOSE + MINUTE;
+        let at = settled();
         let cases: [(&str, Strip); 5] = [
             ("주문가능현금", |read| read.orderable_cash = None),
             ("미체결 매수 금액", |read| {
@@ -580,22 +709,22 @@ mod tests {
             }),
         ];
         for (piece, strip) in cases {
-            let mut book = NoteBook::default();
+            let mut book = us_book();
             let mut read = us_read(at);
             strip(&mut read);
             let (fresh, why) = book
-                .account_day(&read, SESSION, CLOSE)
+                .account_day(&read, SESSION, CLOSE, idle)
                 .expect_err("no row without every piece");
             assert!(fresh, "{piece}: stated the first time");
             assert!(why.contains(piece), "{piece}: {why}");
             assert!(why.contains("never a partial sum"), "{why}");
             let (fresh, _) = book
-                .account_day(&read, SESSION, CLOSE)
+                .account_day(&read, SESSION, CLOSE, idle)
                 .expect_err("still no row");
             assert!(!fresh, "{piece}: the same reason is not stated again");
             // The whole read makes the row once the piece is there.
             assert!(matches!(
-                book.account_day(&us_read(at), SESSION, CLOSE),
+                book.account_day(&us_read(at), SESSION, CLOSE, idle),
                 Ok(Some(_))
             ));
         }
@@ -609,11 +738,11 @@ mod tests {
     fn the_first_read_after_the_close_stays_and_a_later_zero_fee_read_does_not_replace_it() {
         let mut book = NoteBook::default();
         let (fresh, why) = book
-            .account_day(&kr_read(CLOSE + MINUTE / 2, None), SESSION, CLOSE)
+            .account_day(&kr_read(CLOSE + MINUTE / 2, None), SESSION, CLOSE, not_asked)
             .expect_err("a read without the day's fees is not complete");
         assert!(fresh && why.contains("금일제비용"), "{why}");
         let first = book
-            .account_day(&kr_read(CLOSE + MINUTE, Some(13_306)), SESSION, CLOSE)
+            .account_day(&kr_read(CLOSE + MINUTE, Some(13_306)), SESSION, CLOSE, not_asked)
             .expect("complete")
             .expect("the session's row");
         assert_eq!(
@@ -622,50 +751,168 @@ mod tests {
         );
         assert_eq!(first.as_of_ns, CLOSE + MINUTE);
         book.committed(&[], std::slice::from_ref(&first), &[]);
+        assert!(book.recorded("KR-PAPER-1", SESSION));
         let evening = kr_read(CLOSE + 321 * MINUTE, Some(0));
-        assert_eq!(book.account_day(&evening, SESSION, CLOSE), Ok(None));
+        assert_eq!(
+            book.account_day(&evening, SESSION, CLOSE, not_asked),
+            Ok(None)
+        );
         // The next session's read is its own row, not this one's.
         assert!(matches!(
-            book.account_day(&evening, "2026-10-27", CLOSE),
+            book.account_day(&evening, "2026-10-27", CLOSE, not_asked),
             Ok(Some(_))
         ));
     }
 
     /// A read before the close sets no row — the balance answer's, or (the row's pieces) the cash
-    /// answer's or the US orders read's — and the first read after it is the one that does.
+    /// answer's or the US orders read's (US: before the settle floor) — and the first read after
+    /// it is the one that does.
     #[test]
     fn a_read_before_the_close_does_not_set_the_day() {
         let mut book = NoteBook::default();
         assert_eq!(
-            book.account_day(&kr_read(CLOSE - MINUTE, Some(9_000)), SESSION, CLOSE),
+            book.account_day(
+                &kr_read(CLOSE - MINUTE, Some(9_000)),
+                SESSION,
+                CLOSE,
+                not_asked
+            ),
             Ok(None)
         );
         let mut cash_before = kr_read(CLOSE + MINUTE, Some(13_306));
         cash_before.as_of_ns = Some(CLOSE - MINUTE);
-        assert_eq!(book.account_day(&cash_before, SESSION, CLOSE), Ok(None));
+        assert_eq!(
+            book.account_day(&cash_before, SESSION, CLOSE, not_asked),
+            Ok(None)
+        );
         let row = book
-            .account_day(&kr_read(CLOSE + 2 * MINUTE, Some(13_306)), SESSION, CLOSE)
+            .account_day(
+                &kr_read(CLOSE + 2 * MINUTE, Some(13_306)),
+                SESSION,
+                CLOSE,
+                not_asked,
+            )
             .expect("complete")
             .expect("the first read after the close");
         assert_eq!(row.as_of_ns, CLOSE + 2 * MINUTE);
 
         let mut book = NoteBook::default();
         assert_eq!(
-            book.account_day(&us_read(CLOSE - MINUTE), SESSION, CLOSE),
+            book.account_day(&us_read(CLOSE - MINUTE), SESSION, CLOSE, idle),
             Ok(None)
         );
-        let mut orders_before = us_read(CLOSE + MINUTE);
+        let mut book = us_book();
+        let mut orders_before = us_read(settled());
         balance_mut(&mut orders_before).orders_read = Some(crate::execution::BrokerOrdersRead {
-            as_of_ns: CLOSE - MINUTE,
+            as_of_ns: floor() - MINUTE,
             filled: Vec::new(),
         });
-        assert_eq!(book.account_day(&orders_before, SESSION, CLOSE), Ok(None));
-        let mut fill_since = us_read(CLOSE + MINUTE);
+        assert_eq!(
+            book.account_day(&orders_before, SESSION, CLOSE, idle),
+            Ok(None)
+        );
+        let mut balance_before = us_read(settled());
+        balance_mut(&mut balance_before).as_of_ns = floor() - MINUTE;
+        assert_eq!(
+            book.account_day(&balance_before, SESSION, CLOSE, idle),
+            Ok(None)
+        );
+        let mut fill_since = us_read(settled());
         balance_mut(&mut fill_since).active_after = vec!["US:MNST".to_owned()];
-        assert_eq!(book.account_day(&fill_since, SESSION, CLOSE), Ok(None));
+        assert_eq!(
+            book.account_day(&fill_since, SESSION, CLOSE, idle),
+            Ok(None)
+        );
         assert!(matches!(
-            book.account_day(&us_read(CLOSE + MINUTE), SESSION, CLOSE),
+            book.account_day(&us_read(settled()), SESSION, CLOSE, idle),
             Ok(Some(_))
         ));
+    }
+
+    /// The settle floor is the first 07:45 KST at or after the close: the US close of 2026-10-27
+    /// (16:00 EDT = 05:00 KST 10-28) settles from 07:45 KST that morning; a close after 07:45 KST
+    /// (an instant past it) from the next morning's.
+    #[test]
+    fn the_us_settle_floor_is_the_first_0745_kst_after_the_close() {
+        let utc = |d: u32, h: u32, m: u32| {
+            chrono::NaiveDate::from_ymd_opt(2026, 10, d)
+                .and_then(|date| date.and_hms_opt(h, m, 0))
+                .map(|at| at.and_utc().timestamp_nanos_opt().expect("in range"))
+                .expect("a date")
+        };
+        // 2026-10-27 20:00 UTC = 05:00 KST 10-28 → 22:45 UTC = 07:45 KST 10-28.
+        assert_eq!(us_settle_floor_ns(utc(27, 20, 0)), Some(utc(27, 22, 45)));
+        // Exactly 07:45 KST is its own floor; a minute later waits for the next morning.
+        assert_eq!(us_settle_floor_ns(utc(27, 22, 45)), Some(utc(27, 22, 45)));
+        assert_eq!(us_settle_floor_ns(utc(27, 22, 46)), Some(utc(28, 22, 45)));
+    }
+
+    /// 2026-10-28 US-PAPER-1: the 10-27 row was read at 05:00:15 KST, before KIS's overnight batch
+    /// (주문가능현금 7,900.63 + IBM's open buy 2,435.90 + Σ 평가금액 → 97,655.19, $626 low). Now
+    /// no read before 07:45 KST makes the row; from there the 주문가능현금 must stand still five
+    /// minutes and execd hold nothing working — a moved figure starts the wait again. The row is
+    /// the settled pieces: Σ 평가금액 87,329.56 + 주문가능현금 10,962.63 + no buy held (IBM sealed by
+    /// execd) = 98,292.19.
+    #[test]
+    fn a_kis_paper_us_row_waits_for_the_batch_a_still_cash_and_no_working_order() {
+        let at = |kst_h: i64, kst_m: i64, s: i64| {
+            // CLOSE is 17:00 KST; the floor 07:45 KST the next morning.
+            floor() + ((kst_h - 7) * 60 + kst_m - 45) * MINUTE + s * 1_000_000_000
+        };
+        let read = |at_ns: i64, orderable: i64, unfilled: i64| {
+            let mut read = us_read(at_ns);
+            read.orderable_cash = Some(money(orderable, 4));
+            read.deposit = Some(money(0, 4));
+            let balance = balance_mut(&mut read);
+            balance.unfilled_buy_amount = Some(money(unfilled, 4));
+            balance.held_instruments = Some(1);
+            balance.holdings = vec![us_row("IBM", Some("87329.5600"))];
+            read
+        };
+        let mut book = NoteBook::default();
+        // Before the batch (05:00 KST): no row, whatever the figures.
+        assert_eq!(
+            book.account_day(
+                &read(at(5, 0, 15), 79_006_300, 24_359_000),
+                SESSION,
+                CLOSE,
+                idle
+            ),
+            Ok(None)
+        );
+        // After the batch but before the floor: still none.
+        assert_eq!(
+            book.account_day(&read(at(7, 36, 8), 109_626_300, 0), SESSION, CLOSE, idle),
+            Ok(None)
+        );
+        // From the floor the cash must stand still five minutes.
+        assert_eq!(
+            book.account_day(&read(at(7, 45, 0), 109_626_200, 0), SESSION, CLOSE, idle),
+            Ok(None)
+        );
+        // It moved: the wait starts again from 07:46.
+        assert_eq!(
+            book.account_day(&read(at(7, 46, 0), 109_626_300, 0), SESSION, CLOSE, idle),
+            Ok(None)
+        );
+        assert_eq!(
+            book.account_day(&read(at(7, 50, 59), 109_626_300, 0), SESSION, CLOSE, idle),
+            Ok(None),
+            "four minutes 59 seconds still"
+        );
+        // Still five minutes, but execd holds an order of the account working.
+        assert_eq!(
+            book.account_day(&read(at(7, 51, 0), 109_626_300, 0), SESSION, CLOSE, || true),
+            Ok(None)
+        );
+        let row = book
+            .account_day(&read(at(7, 51, 30), 109_626_300, 0), SESSION, CLOSE, idle)
+            .expect("complete")
+            .expect("settled");
+        assert_eq!(row.scale, 4);
+        assert_eq!(row.total_eval_raw, 982_921_900, "98,292.19");
+        assert_eq!(row.cash_raw, 109_626_300);
+        assert_eq!(row.orderable_raw, Some(109_626_300));
+        assert_eq!(row.as_of_ns, at(7, 51, 30));
     }
 }

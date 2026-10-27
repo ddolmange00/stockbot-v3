@@ -63,6 +63,7 @@ pub use boot::{
     BootDocument, BootInputs, CalendarInput, KrCalendarInput, UsCalendarInput, session_revision,
 };
 pub use input::{RecordedInput, RuntimeInput};
+pub use lot_notes::{US_SETTLE_KST_HM, US_SETTLE_STEADY_NS, us_settle_floor_ns};
 pub(crate) use source::at_market_scale;
 pub use source::{
     IngestClock, LakeReplaySource, MarketSource, REPLAY_MAX_ROWS, SourceDrain, SourceError,

@@ -14538,7 +14538,9 @@ impl Runner {
     /// at or after the close of its own date's session — stated once, never replaced by a later
     /// read; an answer that cannot make a complete row is stated when its reason changes
     /// (`BROKER_TOTAL_NOT_STATED`), never a row of zeros. A date the calendar cannot answer for
-    /// has no row.
+    /// has no row. A KIS 모의 US session's row waits for KIS's overnight batch (07:45 KST, the
+    /// 주문가능현금 still five minutes) and for execd to hold no order of the account working —
+    /// the runtime's `open_orders` of the account, asked only then (an unreadable answer waits).
     fn account_days(
         &mut self,
         host: &HostService,
@@ -14546,13 +14548,19 @@ impl Runner {
         report: &mut TickReport,
     ) -> Vec<stock_domain::sqlite::day_records::AccountDay> {
         let mut days = Vec::new();
-        let accounts: Vec<(String, MarketId)> = self
+        let accounts: Vec<(AccountKey, String, MarketId)> = self
             .accounts
             .iter()
             .filter(|account| !account.is_shadow())
-            .map(|account| (account.key.account_id().to_owned(), account.key.market()))
+            .map(|account| {
+                (
+                    account.key.clone(),
+                    account.key.account_id().to_owned(),
+                    account.key.market(),
+                )
+            })
             .collect();
-        for (account, market) in accounts {
+        for (key, account, market) in accounts {
             let Some(cash) = host.broker_cash(&account) else {
                 continue;
             };
@@ -14569,10 +14577,17 @@ impl Runner {
             if now.unix_ns < session.close_ns || balance.as_of_ns < session.close_ns {
                 continue;
             }
+            // Execd holds an order of the account working (its runtime copy): the US row waits.
+            let working = || {
+                !host
+                    .working_orders(&key)
+                    .is_ok_and(|orders| orders.is_empty())
+            };
             match self.notes.account_day(
                 cash,
                 &date.format("%Y-%m-%d").to_string(),
                 session.close_ns,
+                working,
             ) {
                 Ok(Some(row)) => days.push(row),
                 Ok(None) => {}
