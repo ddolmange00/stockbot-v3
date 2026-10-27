@@ -250,35 +250,47 @@ fn account_day(as_of_ns: i64, total: i64) -> stock_domain::sqlite::day_records::
     }
 }
 
-/// FIX-1025 B4: the account's session row is the broker's latest read — a later one replaces it,
-/// an older one is skipped and the tick still commits.
+/// FIX-1025 B4 (10-27): the account's session row is its first read after the close — a later
+/// read (the 20:51-style evening read whose 금일제비용 the broker has zeroed) and an older one are
+/// both skipped, the tick still commits, and the first read's total and fees stay.
 #[test]
-fn an_account_day_takes_the_later_read_and_skips_an_older_one() {
+fn an_account_day_keeps_the_first_read_and_skips_later_and_older_ones() {
     let mut world = World::new();
-    for (as_of, total) in [(BASE_NS + 10, 100_000_000), (BASE_NS + 20, 101_000_000)] {
-        commit(
-            &mut world,
-            DayRecords {
-                account_days: vec![account_day(as_of, total)],
-                ..DayRecords::default()
-            },
-        )
-        .expect("the session row commits");
-    }
     commit(
         &mut world,
         DayRecords {
-            account_days: vec![account_day(BASE_NS + 15, 99_000_000)],
+            account_days: vec![account_day(BASE_NS + 10, 100_000_000)],
             ..DayRecords::default()
         },
     )
-    .expect("an older read is skipped, the tick commits");
+    .expect("the session row commits");
+    let evening = stock_domain::sqlite::day_records::AccountDay {
+        fees_raw: Some(0),
+        ..account_day(BASE_NS + 20, 101_000_000)
+    };
+    for later in [evening, account_day(BASE_NS + 5, 99_000_000)] {
+        commit(
+            &mut world,
+            DayRecords {
+                account_days: vec![later],
+                ..DayRecords::default()
+            },
+        )
+        .expect("another read of the session is skipped, the tick commits");
+    }
     assert_eq!(
         count(
             &world,
             "SELECT total_eval_raw FROM account_day WHERE session = '2026-10-26'"
         ),
-        101_000_000
+        100_000_000
+    );
+    assert_eq!(
+        count(
+            &world,
+            "SELECT fees_raw FROM account_day WHERE session = '2026-10-26'"
+        ),
+        12_345
     );
 }
 

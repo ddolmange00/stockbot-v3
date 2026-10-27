@@ -943,9 +943,10 @@ fn lot_note_row(sql: &rusqlite::Row<'_>) -> rusqlite::Result<LotNote> {
     })
 }
 
-/// The account at a session's close, as the broker reported it. Money is
-/// `raw × 10^-scale` in `currency`; `None` = the broker's answer does not
-/// carry the value (never written as 0).
+/// The account at a session's close, as the broker reported it in the session's
+/// first complete read after the close. Money is `raw × 10^-scale` in
+/// `currency`; `None` = the broker's answer does not carry the value (never
+/// written as 0).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct AccountDay {
     pub session: String,
@@ -961,20 +962,23 @@ pub struct AccountDay {
     pub fees_raw: Option<i64>,
     pub tax_raw: Option<i64>,
     pub nav_raw: Option<i64>,
-    /// The broker answer it came from.
+    /// The broker answer it came from — or, for a total the broker states in
+    /// pieces (KIS 모의 해외), the basis: which answers' figures were added.
     pub source: String,
     /// When the broker's values were as of.
     pub as_of_ns: i64,
 }
 
-/// Writes the account's session row: inserted, replaced by a different read of
-/// the same session, [`Written::Unchanged`] when it is the stored row.
+/// Writes the account's session row once: inserted, [`Written::Unchanged`]
+/// when it is the stored row. The session's row is its first complete read
+/// after the close (10-26 KR: an evening read states the day's fees 0), so a
+/// stored row is never replaced.
 ///
 /// # Errors
 ///
-/// [`DomainError::InvalidField`] for a malformed row, or a read older than the
-/// stored one (a later answer is never replaced by an earlier one);
-/// [`DomainError::Sqlite`] for any other SQLite failure.
+/// [`DomainError::InvalidField`] for a malformed row, or any other read of a
+/// session that has its row; [`DomainError::Sqlite`] for any other SQLite
+/// failure.
 pub fn write_account_day(tx: &Transaction<'_>, row: &AccountDay) -> Result<Written, DomainError> {
     require_date(&row.session, "account_day.session")?;
     require_text(&row.account_id, 128, "account_day.account_id")?;
@@ -985,28 +989,21 @@ pub fn write_account_day(tx: &Transaction<'_>, row: &AccountDay) -> Result<Writt
     }
     require_text(&row.source, 128, "account_day.source")?;
     require_instant(row.as_of_ns, "account_day.as_of_ns")?;
-    let written = match account_day(tx, &row.session, &row.account_id, &row.market)? {
+    match account_day(tx, &row.session, &row.account_id, &row.market)? {
         Some(stored) if stored == *row => return Ok(Written::Unchanged),
-        Some(stored) if row.as_of_ns < stored.as_of_ns => {
+        Some(_) => {
             return Err(invalid(
-                "account_day.as_of_ns",
-                "an earlier broker read cannot replace a later one",
+                "account_day.session",
+                "the session's first read after the close stays; another read does not replace it",
             ));
         }
-        Some(_) => Written::Updated,
-        None => Written::Inserted,
-    };
+        None => {}
+    }
     tx.execute(
         "INSERT INTO account_day
            (session, account_id, market, currency, scale, total_eval_raw, cash_raw,
             orderable_raw, realized_pnl_raw, fees_raw, tax_raw, nav_raw, source, as_of_ns)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
-         ON CONFLICT (session, account_id, market) DO UPDATE SET
-           currency = excluded.currency, scale = excluded.scale,
-           total_eval_raw = excluded.total_eval_raw, cash_raw = excluded.cash_raw,
-           orderable_raw = excluded.orderable_raw, realized_pnl_raw = excluded.realized_pnl_raw,
-           fees_raw = excluded.fees_raw, tax_raw = excluded.tax_raw, nav_raw = excluded.nav_raw,
-           source = excluded.source, as_of_ns = excluded.as_of_ns",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             row.session,
             row.account_id,
@@ -1024,7 +1021,7 @@ pub fn write_account_day(tx: &Transaction<'_>, row: &AccountDay) -> Result<Writt
             row.as_of_ns
         ],
     )?;
-    Ok(written)
+    Ok(Written::Inserted)
 }
 
 /// The account's row of `session`, if any.

@@ -430,9 +430,11 @@ fn a_lot_note_is_append_only() {
     assert_eq!(stored, vec![entry, raise, later]);
 }
 
-/// The account's close is one row per session: the same read writes nothing,
-/// a later read replaces it, an earlier one is refused, a value the broker did
-/// not report stays NULL (never 0), and the reopen reads the same row.
+/// The account's close is one row per session, written once: the same read
+/// writes nothing, any other read of the session — later (an evening read
+/// whose fees the broker has zeroed) or earlier — is refused and the first
+/// stays, a value the broker did not report stays NULL (never 0), and the
+/// reopen reads the first row.
 #[test]
 fn the_account_close_is_one_row_per_session_and_keeps_unreported_values_null() {
     let scratch = Scratch::new("account");
@@ -453,9 +455,14 @@ fn the_account_close_is_one_row_per_session_and_keeps_unreported_values_null() {
         source: "kis.overseas.inquire_balance".to_string(),
         as_of_ns: NOON_NS,
     };
-    let reread = AccountDay {
+    let evening = AccountDay {
         total_eval_raw: 1_533_100,
+        fees_raw: Some(0),
         as_of_ns: NOON_NS + 1_000_000_000,
+        ..close.clone()
+    };
+    let earlier = AccountDay {
+        as_of_ns: NOON_NS - 1_000_000_000,
         ..close.clone()
     };
     let written = writer
@@ -463,18 +470,16 @@ fn the_account_close_is_one_row_per_session_and_keeps_unreported_values_null() {
             Ok((
                 day_records::write_account_day(tx, &close)?,
                 day_records::write_account_day(tx, &close)?,
-                day_records::write_account_day(tx, &reread)?,
             ))
         })
         .expect("written");
-    assert_eq!(
-        written,
-        (Written::Inserted, Written::Unchanged, Written::Updated)
-    );
-    let refused = writer
-        .write_transaction(|tx| day_records::write_account_day(tx, &close))
-        .expect_err("an earlier read");
-    assert_eq!(invalid_field(refused), "account_day.as_of_ns");
+    assert_eq!(written, (Written::Inserted, Written::Unchanged));
+    for other in [&evening, &earlier] {
+        let refused = writer
+            .write_transaction(|tx| day_records::write_account_day(tx, other))
+            .expect_err("another read of a session with its row");
+        assert_eq!(invalid_field(refused), "account_day.session");
+    }
     let nulls: (i64, i64, i64) = writer
         .read(|conn| {
             Ok(conn.query_row(
@@ -491,7 +496,7 @@ fn the_account_close_is_one_row_per_session_and_keeps_unreported_values_null() {
     let stored = writer
         .read(|conn| day_records::account_day(conn, "2026-10-26", "paper-us", "US"))
         .expect("row");
-    assert_eq!(stored, Some(reread));
+    assert_eq!(stored, Some(close));
     assert_eq!(
         writer
             .read(|conn| day_records::account_day(conn, "2026-10-26", "paper-us", "KR"))

@@ -14522,9 +14522,11 @@ impl Runner {
     }
 
     /// Each broker account's session row due at `now` (FIX-1025 B4, `lot_notes.rs`): the
-    /// broker's balance answer of a session date whose close has passed, stated when new or
-    /// changed; an answer without the broker's total is stated once (`BROKER_TOTAL_NOT_STATED`),
-    /// never a row of zeros. A date the calendar cannot answer for has no row.
+    /// session's first complete broker read after its regular close — a balance answer received
+    /// at or after the close of its own date's session — stated once, never replaced by a later
+    /// read; an answer that cannot make a complete row is stated when its reason changes
+    /// (`BROKER_TOTAL_NOT_STATED`), never a row of zeros. A date the calendar cannot answer for
+    /// has no row.
     fn account_days(
         &mut self,
         host: &HostService,
@@ -14550,13 +14552,16 @@ impl Runner {
             let Ok(Some(session)) = session_on(calendar, date) else {
                 continue;
             };
-            if now.unix_ns < session.close_ns {
+            // A read from before the close is not the session's (`NoteBook::account_day` holds
+            // every piece of the row to the close too).
+            if now.unix_ns < session.close_ns || balance.as_of_ns < session.close_ns {
                 continue;
             }
-            match self
-                .notes
-                .account_day(cash, &date.format("%Y-%m-%d").to_string())
-            {
+            match self.notes.account_day(
+                cash,
+                &date.format("%Y-%m-%d").to_string(),
+                session.close_ns,
+            ) {
                 Ok(Some(row)) => days.push(row),
                 Ok(None) => {}
                 Err((fresh, why)) => {

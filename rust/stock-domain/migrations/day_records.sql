@@ -172,10 +172,11 @@ CREATE TRIGGER IF NOT EXISTS lot_note_no_update
   BEGIN SELECT RAISE(ABORT, 'lot_note is immutable'); END;
 
 -- The account as the broker reported it at the session's close, once a
--- session (rewritten only by a later read of the same session). Money is
+-- session: its first complete read after the close, never rewritten. Money is
 -- raw × 10^-scale in the account's currency. A value the broker did not
 -- report is NULL — never 0 (orderable, realized P&L, fees, tax and NAV are
--- not on every venue's answer). source names the answer (the broker query).
+-- not on every venue's answer). source names the answer (the broker query),
+-- or the basis of a total the broker states in pieces (US: the answers added).
 CREATE TABLE IF NOT EXISTS account_day (
   session          TEXT    NOT NULL CHECK (session GLOB
                              '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]'),

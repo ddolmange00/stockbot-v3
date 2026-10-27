@@ -1531,11 +1531,11 @@ fn write_lifecycle(
                 day_records::record_lot_note(tx, note)?;
             }
         }
-        // An account's session row: a read older than the stored one is not written.
+        // An account's session row is its first complete read after the close: a session that
+        // has one keeps it (a restarted runner states its own read once; it is not written).
         for row in &day.account_days {
-            let newer = day_records::account_day(tx, &row.session, &row.account_id, &row.market)?
-                .is_none_or(|stored| stored.as_of_ns <= row.as_of_ns);
-            if newer {
+            let stored = day_records::account_day(tx, &row.session, &row.account_id, &row.market)?;
+            if stored.is_none() {
                 day_records::write_account_day(tx, row)?;
             }
         }
