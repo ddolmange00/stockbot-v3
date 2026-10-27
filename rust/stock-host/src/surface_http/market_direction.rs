@@ -900,8 +900,9 @@ fn options_read(options: &K200Options, kr: &[Item]) -> Value {
         out["put_call_oi_rank"] = json!(rank);
         let vol = vk_word.map_or_else(|| "변동성 판정 없음".to_string(), |w| format!("변동성 {w}"));
         let head = format!(
-            "{vol}, 풋 미결제가 콜의 {last:.2}배 — 최근 {}거래일 중 {rank}번째로 높음",
-            values.len()
+            "{vol}, 풋 미결제가 콜의 {last:.2}배 — 최근 {}거래일 중 {}",
+            values.len(),
+            rank_words(&values, last)
         );
         if values.len() >= MIN_OI_SESSIONS {
             let p = percentile(&values, last).unwrap_or(50.0);
@@ -937,6 +938,34 @@ fn options_read(options: &K200Options, kr: &[Item]) -> Value {
         _ => why_lean.clone(),
     });
     out
+}
+
+/// Where `last` stands among `values` (it is one of them), counted from the nearer end: "가장 높음",
+/// "n번째로 높음", "가장 낮음" or "n번째로 낮음" (10-27 live: the second lowest of nine read
+/// "8번째로 높음").
+fn rank_words(values: &[f64], last: f64) -> String {
+    let from_top = 1 + values.iter().filter(|v| **v > last).count();
+    let from_bottom = 1 + values.iter().filter(|v| **v < last).count();
+    match (from_top <= from_bottom, from_top, from_bottom) {
+        (true, 1, _) => "가장 높음".to_string(),
+        (true, n, _) => format!("{n}번째로 높음"),
+        (false, _, 1) => "가장 낮음".to_string(),
+        (false, _, n) => format!("{n}번째로 낮음"),
+    }
+}
+
+/// A move's place among the daily moves from the share `p` at or below it, counted from the nearer
+/// end: "상위 n% 크기" from the top, "하위 n% 크기" from the bottom (10-27 live: a −0.17 % night
+/// move read "상위 96% 크기"), "가장 큰 크기" at the top.
+fn size_words(p: f64) -> String {
+    let top = 100.0 - p;
+    if top < 0.05 {
+        "가장 큰 크기".to_string()
+    } else if p >= 50.0 {
+        format!("상위 {top:.0}% 크기")
+    } else {
+        format!("하위 {p:.0}% 크기")
+    }
 }
 
 /// A night move's size word and lean from the share `p` of daily moves at or below it and its sign.
@@ -1020,17 +1049,12 @@ fn night_block(index: &AtlasIndex, moves: &[NightMove], now_ns: i64) -> Value {
                 && let Some(p) = percentile(&history, night.change_pct.abs())
             {
                 let (word, lean) = night_size(p, night.change_pct);
-                let top = 100.0 - p;
                 let span = if history.len() >= 240 {
                     "1년".to_string()
                 } else {
                     format!("최근 {}일", history.len())
                 };
-                let size = if top < 0.05 {
-                    format!("{span} 하루 변동 중 가장 큰 크기")
-                } else {
-                    format!("{span} 하루 변동 중 상위 {top:.0}% 크기")
-                };
+                let size = format!("{span} 하루 변동 중 {}", size_words(p));
                 row["move_percentile"] = json!(p);
                 row["size"] = json!(word);
                 row["lean"] = json!(lean.code());
@@ -1212,6 +1236,19 @@ mod tests {
         let moves = daily_moves(&closes);
         assert_eq!(moves.len(), 3);
         assert!((moves[0] - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ranks_and_sizes_count_from_the_nearer_end() {
+        let nine = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
+        assert_eq!(rank_words(&nine, 9.0), "가장 높음");
+        assert_eq!(rank_words(&nine, 8.0), "2번째로 높음");
+        assert_eq!(rank_words(&nine, 2.0), "2번째로 낮음");
+        assert_eq!(rank_words(&nine, 1.0), "가장 낮음");
+        assert_eq!(rank_words(&nine, 5.0), "5번째로 높음");
+        assert_eq!(size_words(100.0), "가장 큰 크기");
+        assert_eq!(size_words(67.0), "상위 33% 크기");
+        assert_eq!(size_words(4.0), "하위 4% 크기");
     }
 
     #[test]
