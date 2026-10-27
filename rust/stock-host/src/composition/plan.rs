@@ -138,7 +138,9 @@
 //! prices, money weights (2:1:1, leg 1 the largest — [`PROFILE_LADDER_WEIGHTS`],
 //! 정민님 2026-10-25 "1차 비중은 2:1:1"; the packages' declared 1:2:2 is replaced
 //! here), the planned
-//! loss `L` = the base × `loss_pct` in place of the 1R — no §5-3 axis, no
+//! loss `L` = the base × the entry's rate in place of the 1R (the setup-type table's T-III rate
+//! × grade × sector role on `SETUP_TYPE_RISK_TIERS_V1`, FLOW-1018 §1-4; only a flat-rate budget
+//! whose `SWING_PM_V5` profile states `loss_pct` takes that, grade-stepped) — no §5-3 axis, no
 //! reward/risk, no macro dial — within the profile's notional cap and ADV 1 %,
 //! gate 4 at the profile's stop-width cap. The ATR of the leg-gap rule is the
 //! scenario's own (its cushion `X − H` ÷ `hard_stop_cushion_atr`, the factory's
