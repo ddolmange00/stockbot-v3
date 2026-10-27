@@ -2975,7 +2975,8 @@ impl KisPaperVenue {
     /// Broker truth for one pair, from the cached balance, when it can be
     /// stated: no order of the pair works at the broker (`book`: execd's
     /// orders of the account), and the balance answer is fresh and newer than
-    /// the pair's last send or fill — otherwise `None`, and the pair's truth
+    /// the pair's last send or fill and still inside `valid_for_ns` — otherwise
+    /// `None`, and the pair's truth
     /// waits (an entry on it is refused meanwhile, a protective exit is not).
     /// The listing names no order (scope `OPEN_ORDERS`): sealed orders are
     /// expected absent, and their fills must add up to the held quantity.
@@ -3001,7 +3002,13 @@ impl KisPaperVenue {
         }
         let cache = self.io.account_cache_at(now_ns);
         let balance = cache.balance.filter(|balance| balance.at_ns <= now_ns)?;
+        // A balance older than the observation's own window is expired at birth:
+        // `reconcile_execution` judges it unmatched with no cause and the pair is no
+        // longer due (US-PAPER-1 WM 2026-10-27 02:40: balance 02:40:01, valid until
+        // 02:40:16, judged 02:40:20 — 636 findings over 122 pairs left open since
+        // 10-23, every one expected 0 and shown 0). The pair waits for a fresh one.
         if now_ns.saturating_sub(balance.at_ns) > self.config.cash_max_age_ns
+            || balance.at_ns.saturating_add(valid_for_ns) < now_ns
             || self
                 .activity
                 .get(instrument.as_str())

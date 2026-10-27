@@ -1686,10 +1686,12 @@ impl DurableExecution {
                 self.writer.write_transaction(|tx| {
                     chain::missing_order(tx, &request, &record, &observation)
                 })?;
+                unclean.push(format!("{id} (absent from the broker's listing)"));
                 matched = false;
                 continue;
             };
             if observed.state == OrderState::UnknownRecovery {
+                unclean.push(format!("{id} (the broker lists it in recovery)"));
                 matched = false;
                 continue;
             }
@@ -1703,7 +1705,21 @@ impl DurableExecution {
                     .checked_add(fill.qty.raw())
                     .ok_or(HostError::Contract("reconcile overflow"))?;
             }
-            if filled != observed.cumulative_filled.raw() {
+            // Shares the order's broker row counted with no fill id, under the broker id the
+            // listing names, are part of its cumulative though no fill names them (the KIS
+            // paper daily-order restatement); any other gap is the listing disagreeing.
+            let unnamed_rows = if record.order_id() == Some(&observed.broker_order_id) {
+                record.unattributed_filled().raw()
+            } else {
+                0
+            };
+            if filled != observed.cumulative_filled.raw()
+                && filled.checked_add(unnamed_rows) != Some(observed.cumulative_filled.raw())
+            {
+                unclean.push(format!(
+                    "{id} (the broker's fills name {filled} of its {} shares)",
+                    observed.cumulative_filled.raw()
+                ));
                 matched = false;
                 continue;
             }
