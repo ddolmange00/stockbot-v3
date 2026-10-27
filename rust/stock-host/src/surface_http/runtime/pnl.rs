@@ -35,13 +35,13 @@ use std::sync::Arc;
 
 use chrono::{Datelike, NaiveDate};
 use serde_json::{Map, Value, json};
-use stock_data::calendar::{MarketCalendar, TradingDayVerdict};
+use stock_data::calendar::MarketCalendar;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::sqlite::day_records::{self, AccountDay};
 
 use super::portfolio::{self, FillInstant};
-use super::portfolio_risk::{midnight_ns, sessions_at};
+use super::portfolio_risk::sessions_at;
 use super::read::Defect;
 use super::{Answer, Refused, at_ns, check_market, local_date, open_all, sql_refused};
 use crate::legacy_import::SourceStatus;

@@ -1,0 +1,5617 @@
+{
+  "data": {
+    "account": "toss",
+    "account_id": null,
+    "account_id_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "토스 실계좌 — 계좌 번호는 화면에 싣지 않음"
+    },
+    "baseline": null,
+    "baseline_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "토스 계좌는 개설 기록이 없음 — 기간 시작은 첫 표본"
+    },
+    "basis": "TOSS_PNL_SAMPLE",
+    "basis_text": "토스 계좌 시장별 일별 표본(그 시장 통화의 현금 + 보유 평가, KST 날짜) — 오늘은 실시간 스냅샷(잠정)",
+    "currency": "KRW",
+    "curve": {
+      "day": [
+        {
+          "from": "2026-09-29",
+          "provisional": false,
+          "session": "2026-09-29",
+          "sessions": 1,
+          "sessions_with_record": 1,
+          "value": "1000000"
+        },
+        {
+          "from": "2026-09-30",
+          "provisional": false,
+          "session": "2026-09-30",
+          "sessions": 1,
+          "sessions_with_record": 1,
+          "value": "1010000"
+        },
+        {
+          "from": "2026-10-01",
+          "provisional": false,
+          "session": "2026-10-01",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-01"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+          }
+        },
+        {
+          "from": "2026-10-02",
+          "provisional": false,
+          "session": "2026-10-02",
+          "sessions": 1,
+          "sessions_with_record": 1,
+          "value": "1020000"
+        },
+        {
+          "from": "2026-10-03",
+          "provisional": false,
+          "session": "2026-10-03",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-03"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-03}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-03 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-04",
+          "provisional": false,
+          "session": "2026-10-04",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-04"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-04}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-04 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-05",
+          "provisional": false,
+          "session": "2026-10-05",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-05"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-05}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-05 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-06",
+          "provisional": false,
+          "session": "2026-10-06",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-06"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-06}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-06 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-07",
+          "provisional": false,
+          "session": "2026-10-07",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-07"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-07}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-07 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-08",
+          "provisional": false,
+          "session": "2026-10-08",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-08"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-08}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-08 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-09",
+          "provisional": false,
+          "session": "2026-10-09",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-09"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-09}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-09 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-10",
+          "provisional": false,
+          "session": "2026-10-10",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-10"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-10}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-10 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-11",
+          "provisional": false,
+          "session": "2026-10-11",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-11"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-11}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-11 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-12",
+          "provisional": false,
+          "session": "2026-10-12",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-12"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-12}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-12 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-13",
+          "provisional": false,
+          "session": "2026-10-13",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-13"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-13}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-13 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-14",
+          "provisional": false,
+          "session": "2026-10-14",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-14"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-14}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-14 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-15",
+          "provisional": false,
+          "session": "2026-10-15",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-15"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-15}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-15 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-16",
+          "provisional": false,
+          "session": "2026-10-16",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-16"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-16}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-16 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-17",
+          "provisional": false,
+          "session": "2026-10-17",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-17"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-17}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-17 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-18",
+          "provisional": false,
+          "session": "2026-10-18",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-18"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-18}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-18 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-19",
+          "provisional": false,
+          "session": "2026-10-19",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-19"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-19}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-19 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-20",
+          "provisional": false,
+          "session": "2026-10-20",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-20"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-20}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-20 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-21",
+          "provisional": false,
+          "session": "2026-10-21",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-21"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-21}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-21 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-22",
+          "provisional": false,
+          "session": "2026-10-22",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-22"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-22}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-22 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-23",
+          "provisional": false,
+          "session": "2026-10-23",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-23"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-23}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-23 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-24",
+          "provisional": false,
+          "session": "2026-10-24",
+          "sessions": 1,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-24"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-25",
+          "provisional": false,
+          "session": "2026-10-25",
+          "sessions": 1,
+          "sessions_with_record": 1,
+          "value": "1030000"
+        },
+        {
+          "from": "2026-10-26",
+          "provisional": false,
+          "session": "2026-10-26",
+          "sessions": 1,
+          "sessions_with_record": 1,
+          "value": "1035000"
+        },
+        {
+          "from": "2026-10-27",
+          "provisional": true,
+          "session": "2026-10-27",
+          "sessions": 1,
+          "sessions_with_record": 1,
+          "value": "1040000"
+        }
+      ],
+      "month": [
+        {
+          "from": "2026-09-29",
+          "provisional": false,
+          "session": "2026-09-30",
+          "sessions": 2,
+          "sessions_with_record": 2,
+          "value": "1010000"
+        },
+        {
+          "from": "2026-10-01",
+          "provisional": true,
+          "session": "2026-10-27",
+          "sessions": 27,
+          "sessions_with_record": 4,
+          "value": "1040000"
+        }
+      ],
+      "start": {
+        "kind": "FIRST_SAMPLE",
+        "session": null,
+        "session_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "토스 계좌는 개설 기록이 없음 — 기간 시작은 첫 표본"
+        },
+        "value": null,
+        "value_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "토스 계좌는 개설 기록이 없음 — 기간 시작은 첫 표본"
+        }
+      },
+      "week": [
+        {
+          "from": "2026-09-29",
+          "provisional": false,
+          "session": "2026-10-04",
+          "sessions": 6,
+          "sessions_with_record": 3,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-04"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-04}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-04 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-05",
+          "provisional": false,
+          "session": "2026-10-11",
+          "sessions": 7,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-11"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-11}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-11 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-12",
+          "provisional": false,
+          "session": "2026-10-18",
+          "sessions": 7,
+          "sessions_with_record": 0,
+          "value": null,
+          "value_blank_reason": {
+            "cause": {
+              "args": {
+                "date": "2026-10-18"
+              },
+              "code": "DESK_PNL_TOSS_NO_VALUE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-18}",
+            "text": "그날 토스 표본 값이 없음 — 2026-10-18 — 그날 표본 없음"
+          }
+        },
+        {
+          "from": "2026-10-19",
+          "provisional": false,
+          "session": "2026-10-25",
+          "sessions": 7,
+          "sessions_with_record": 1,
+          "value": "1030000"
+        },
+        {
+          "from": "2026-10-26",
+          "provisional": true,
+          "session": "2026-10-27",
+          "sessions": 2,
+          "sessions_with_record": 2,
+          "value": "1040000"
+        }
+      ]
+    },
+    "days": [
+      {
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-09-29"
+            },
+            "code": "DESK_PNL_FIRST_SAMPLE",
+            "owner": "desk"
+          },
+          "code": "NOT_APPLICABLE",
+          "reason_code": "DESK_PNL_FIRST_SAMPLE{date=2026-09-29}",
+          "text": "값이 있는 첫 표본 — 앞 날과 비교할 값 없음(2026-09-29)"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-09-29"
+            },
+            "code": "DESK_PNL_FIRST_SAMPLE",
+            "owner": "desk"
+          },
+          "code": "NOT_APPLICABLE",
+          "reason_code": "DESK_PNL_FIRST_SAMPLE{date=2026-09-29}",
+          "text": "값이 있는 첫 표본 — 앞 날과 비교할 값 없음(2026-09-29)"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-09-29"
+            },
+            "code": "DESK_PNL_FIRST_SAMPLE",
+            "owner": "desk"
+          },
+          "code": "NOT_APPLICABLE",
+          "reason_code": "DESK_PNL_FIRST_SAMPLE{date=2026-09-29}",
+          "text": "값이 있는 첫 표본 — 앞 날과 비교할 값 없음(2026-09-29)"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-09-29"
+            },
+            "code": "DESK_PNL_FIRST_SAMPLE",
+            "owner": "desk"
+          },
+          "code": "NOT_APPLICABLE",
+          "reason_code": "DESK_PNL_FIRST_SAMPLE{date=2026-09-29}",
+          "text": "값이 있는 첫 표본 — 앞 날과 비교할 값 없음(2026-09-29)"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 원천은 조회 시각을 싣지 않음 — 표본 날짜만"
+        },
+        "close_source": "MARKET_SAMPLE",
+        "close_total": "1000000",
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-09-29",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-09-29"
+            },
+            "code": "DESK_PNL_FIRST_SAMPLE",
+            "owner": "desk"
+          },
+          "code": "NOT_APPLICABLE",
+          "reason_code": "DESK_PNL_FIRST_SAMPLE{date=2026-09-29}",
+          "text": "값이 있는 첫 표본 — 앞 날과 비교할 값 없음(2026-09-29)"
+        }
+      },
+      {
+        "change": "10000",
+        "change_from": "CLOSE",
+        "change_from_session": "2026-09-29",
+        "change_pct": "1.00",
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 원천은 조회 시각을 싣지 않음 — 표본 날짜만"
+        },
+        "close_source": "MARKET_SAMPLE",
+        "close_total": "1010000",
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-09-30",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        },
+        "close_source": "NOT_RECORDED",
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-01",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        }
+      },
+      {
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 원천은 조회 시각을 싣지 않음 — 표본 날짜만"
+        },
+        "close_source": "CASH_ONLY",
+        "close_total": "1020000",
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-02",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-01"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-01}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-01 — 이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-03"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-03}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-03 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-03"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-03}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-03 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-03"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-03}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-03 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-03"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-03}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-03 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-03"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-03}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-03 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-03"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-03}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-03 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-03"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-03}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-03 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-03"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-03}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-03 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-03"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-03}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-03 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-03",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-03"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-03}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-03 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-04"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-04}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-04 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-04"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-04}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-04 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-04"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-04}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-04 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-04"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-04}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-04 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-04"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-04}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-04 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-04"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-04}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-04 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-04"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-04}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-04 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-04"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-04}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-04 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-04"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-04}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-04 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-04",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-04"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-04}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-04 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-05"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-05}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-05 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-05"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-05}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-05 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-05"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-05}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-05 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-05"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-05}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-05 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-05"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-05}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-05 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-05"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-05}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-05 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-05"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-05}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-05 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-05"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-05}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-05 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-05"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-05}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-05 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-05",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-05"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-05}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-05 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-06"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-06}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-06 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-06"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-06}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-06 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-06"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-06}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-06 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-06"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-06}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-06 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-06"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-06}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-06 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-06"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-06}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-06 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-06"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-06}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-06 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-06"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-06}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-06 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-06"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-06}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-06 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-06",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-06"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-06}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-06 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-07"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-07}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-07 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-07"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-07}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-07 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-07"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-07}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-07 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-07"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-07}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-07 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-07"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-07}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-07 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-07"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-07}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-07 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-07"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-07}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-07 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-07"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-07}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-07 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-07"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-07}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-07 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-07",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-07"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-07}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-07 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-08"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-08}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-08 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-08"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-08}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-08 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-08"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-08}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-08 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-08"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-08}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-08 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-08"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-08}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-08 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-08"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-08}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-08 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-08"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-08}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-08 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-08"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-08}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-08 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-08"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-08}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-08 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-08",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-08"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-08}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-08 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-09"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-09}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-09 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-09"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-09}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-09 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-09"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-09}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-09 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-09"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-09}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-09 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-09"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-09}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-09 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-09"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-09}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-09 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-09"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-09}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-09 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-09"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-09}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-09 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-09"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-09}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-09 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-09",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-09"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-09}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-09 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-10"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-10}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-10 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-10"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-10}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-10 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-10"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-10}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-10 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-10"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-10}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-10 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-10"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-10}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-10 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-10"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-10}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-10 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-10"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-10}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-10 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-10"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-10}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-10 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-10"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-10}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-10 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-10",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-10"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-10}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-10 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-11"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-11}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-11 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-11"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-11}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-11 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-11"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-11}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-11 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-11"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-11}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-11 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-11"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-11}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-11 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-11"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-11}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-11 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-11"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-11}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-11 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-11"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-11}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-11 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-11"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-11}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-11 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-11",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-11"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-11}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-11 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-12"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-12}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-12 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-12"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-12}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-12 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-12"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-12}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-12 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-12"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-12}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-12 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-12"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-12}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-12 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-12"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-12}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-12 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-12"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-12}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-12 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-12"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-12}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-12 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-12"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-12}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-12 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-12",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-12"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-12}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-12 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-13"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-13}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-13 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-13"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-13}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-13 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-13"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-13}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-13 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-13"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-13}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-13 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-13"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-13}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-13 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-13"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-13}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-13 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-13"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-13}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-13 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-13"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-13}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-13 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-13"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-13}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-13 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-13",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-13"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-13}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-13 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-14"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-14}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-14 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-14"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-14}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-14 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-14"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-14}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-14 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-14"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-14}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-14 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-14"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-14}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-14 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-14"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-14}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-14 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-14"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-14}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-14 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-14"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-14}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-14 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-14"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-14}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-14 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-14",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-14"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-14}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-14 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-15"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-15}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-15 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-15"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-15}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-15 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-15"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-15}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-15 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-15"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-15}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-15 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-15"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-15}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-15 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-15"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-15}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-15 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-15"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-15}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-15 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-15"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-15}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-15 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-15"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-15}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-15 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-15",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-15"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-15}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-15 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-16"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-16}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-16 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-16"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-16}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-16 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-16"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-16}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-16 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-16"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-16}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-16 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-16"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-16}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-16 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-16"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-16}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-16 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-16"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-16}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-16 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-16"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-16}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-16 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-16"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-16}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-16 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-16",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-16"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-16}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-16 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-17"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-17}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-17 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-17"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-17}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-17 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-17"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-17}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-17 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-17"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-17}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-17 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-17"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-17}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-17 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-17"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-17}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-17 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-17"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-17}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-17 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-17"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-17}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-17 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-17"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-17}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-17 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-17",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-17"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-17}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-17 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-18"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-18}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-18 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-18"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-18}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-18 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-18"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-18}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-18 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-18"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-18}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-18 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-18"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-18}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-18 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-18"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-18}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-18 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-18"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-18}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-18 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-18"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-18}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-18 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-18"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-18}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-18 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-18",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-18"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-18}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-18 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-19"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-19}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-19 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-19"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-19}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-19 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-19"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-19}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-19 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-19"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-19}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-19 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-19"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-19}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-19 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-19"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-19}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-19 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-19"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-19}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-19 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-19"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-19}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-19 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-19"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-19}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-19 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-19",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-19"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-19}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-19 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-20"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-20}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-20 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-20"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-20}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-20 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-20"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-20}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-20 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-20"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-20}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-20 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-20"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-20}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-20 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-20"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-20}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-20 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-20"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-20}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-20 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-20"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-20}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-20 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-20"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-20}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-20 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-20",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-20"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-20}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-20 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-21"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-21}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-21 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-21"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-21}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-21 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-21"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-21}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-21 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-21"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-21}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-21 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-21"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-21}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-21 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-21"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-21}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-21 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-21"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-21}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-21 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-21"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-21}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-21 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-21"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-21}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-21 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-21",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-21"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-21}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-21 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-22"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-22}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-22 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-22"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-22}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-22 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-22"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-22}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-22 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-22"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-22}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-22 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-22"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-22}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-22 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-22"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-22}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-22 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-22"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-22}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-22 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-22"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-22}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-22 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-22"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-22}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-22 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-22",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-22"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-22}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-22 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-23"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-23}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-23 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-23"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-23}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-23 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-23"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-23}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-23 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-23"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-23}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-23 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-23"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-23}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-23 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-23"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-23}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-23 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-23"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-23}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-23 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-23"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-23}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-23 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-23"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-23}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-23 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-23",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-23"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-23}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-23 — 그날 표본 없음"
+        }
+      },
+      {
+        "blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        },
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        },
+        "close_source": null,
+        "close_source_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        },
+        "close_total": null,
+        "close_total_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        },
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-24",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        }
+      },
+      {
+        "change": null,
+        "change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        },
+        "change_from": null,
+        "change_from_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        },
+        "change_from_session": null,
+        "change_from_session_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        },
+        "change_pct": null,
+        "change_pct_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        },
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 원천은 조회 시각을 싣지 않음 — 표본 날짜만"
+        },
+        "close_source": "MARKET_SAMPLE",
+        "close_total": "1030000",
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-25",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {
+              "date": "2026-10-24"
+            },
+            "code": "DESK_PNL_TOSS_NO_VALUE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}",
+          "text": "그날 토스 표본 값이 없음 — 2026-10-24 — 그날 표본 없음"
+        }
+      },
+      {
+        "change": "5000",
+        "change_from": "CLOSE",
+        "change_from_session": "2026-10-25",
+        "change_pct": "0.49",
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 원천은 조회 시각을 싣지 않음 — 표본 날짜만"
+        },
+        "close_source": "MARKET_SAMPLE",
+        "close_total": "1035000",
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": false,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-26",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        }
+      },
+      {
+        "change": "5000",
+        "change_from": "CLOSE",
+        "change_from_session": "2026-10-26",
+        "change_pct": "0.48",
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 원천은 조회 시각을 싣지 않음 — 표본 날짜만"
+        },
+        "close_source": "LIVE_SNAPSHOT",
+        "close_total": "1040000",
+        "fees": null,
+        "fees_basis": null,
+        "fees_basis_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "provisional": true,
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells": 0,
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "session": "2026-10-27",
+        "unrealized_change": null,
+        "unrealized_change_basis": "DERIVED",
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        }
+      }
+    ],
+    "flows_unknown": true,
+    "last_closed_session": "2026-10-26",
+    "market": "KR",
+    "months": [
+      {
+        "change": "10000",
+        "fees": null,
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "from": "FIRST_SAMPLE",
+        "from_provisional": false,
+        "from_session": "2026-09-29",
+        "from_total": "1000000",
+        "month": "2026-09",
+        "pct": "1.00",
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "sessions": 2,
+        "sessions_with_record": 2,
+        "to": "CLOSE",
+        "to_provisional": false,
+        "to_session": "2026-09-30",
+        "to_total": "1010000",
+        "unrealized_change": null,
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        }
+      },
+      {
+        "change": "30000",
+        "fees": null,
+        "fees_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "fees_runner_accrued": null,
+        "fees_runner_accrued_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
+          "text": "토스 일별 표본에 그날 수수료가 없음"
+        },
+        "from": "CLOSE",
+        "from_provisional": false,
+        "from_session": "2026-09-30",
+        "from_total": "1010000",
+        "month": "2026-10",
+        "pct": "2.97",
+        "realized": "-2500",
+        "sessions": 27,
+        "sessions_with_record": 3,
+        "to": "PROVISIONAL",
+        "to_provisional": true,
+        "to_session": "2026-10-27",
+        "to_total": "1040000",
+        "unrealized_change": "32500"
+      }
+    ],
+    "period_label": "입출금 포함",
+    "periods": {
+      "month": {
+        "change": "30000",
+        "change_pct": "2.97",
+        "from": "CLOSE",
+        "from_provisional": false,
+        "from_session": "2026-09-30",
+        "from_total": "1010000",
+        "realized": "-2500",
+        "start": "2026-10-01",
+        "to": "PROVISIONAL",
+        "to_provisional": true,
+        "to_session": "2026-10-27",
+        "to_total": "1040000",
+        "unrealized_change": "32500"
+      },
+      "since_opening": {
+        "change": "40000",
+        "change_pct": "4.00",
+        "from": "FIRST_SAMPLE",
+        "from_provisional": false,
+        "from_session": "2026-09-29",
+        "from_total": "1000000",
+        "realized": null,
+        "realized_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "realized_sells_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        },
+        "start": "2026-09-29",
+        "to": "PROVISIONAL",
+        "to_provisional": true,
+        "to_session": "2026-10-27",
+        "to_total": "1040000",
+        "unrealized_change": null,
+        "unrealized_change_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+        }
+      },
+      "today": {
+        "change": "5000",
+        "change_pct": "0.48",
+        "from": "CLOSE",
+        "from_provisional": false,
+        "from_session": "2026-10-26",
+        "from_total": "1035000",
+        "realized": "0",
+        "start": "2026-10-27",
+        "to": "PROVISIONAL",
+        "to_provisional": true,
+        "to_session": "2026-10-27",
+        "to_total": "1040000",
+        "unrealized_change": "5000"
+      },
+      "week": {
+        "change": "10000",
+        "change_pct": "0.97",
+        "from": "CLOSE",
+        "from_provisional": false,
+        "from_session": "2026-10-25",
+        "from_total": "1030000",
+        "realized": "1500",
+        "start": "2026-10-26",
+        "to": "PROVISIONAL",
+        "to_provisional": true,
+        "to_session": "2026-10-27",
+        "to_total": "1040000",
+        "unrealized_change": "8500"
+      },
+      "year": {
+        "change": "40000",
+        "change_pct": "4.00",
+        "from": "FIRST_SAMPLE",
+        "from_provisional": false,
+        "from_session": "2026-09-29",
+        "from_total": "1000000",
+        "realized": "12000",
+        "start": "2026-01-01",
+        "to": "PROVISIONAL",
+        "to_provisional": true,
+        "to_session": "2026-10-27",
+        "to_total": "1040000",
+        "unrealized_change": "28000"
+      }
+    },
+    "realized": {
+      "basis": "TOSS_FIFO_WINDOWS",
+      "sells": null,
+      "sells_blank_reason": {
+        "cause": {
+          "args": {},
+          "code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+          "owner": "desk"
+        },
+        "code": "NOT_READY",
+        "reason_code": "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
+        "text": "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+      },
+      "today": "2026-10-27",
+      "tz_basis": "MARKET_LOCAL"
+    },
+    "row_defects": [],
+    "rules": {
+      "change": "변동 = 그 세션 마감 총평가금액 − 앞 세션 마감 총평가금액(개설 기준 세션 다음 세션은 개설 금액); 등락률 = 변동 ÷ 앞 값 × 100(소수 둘째 자리, 반올림)",
+      "fees": "수수료 = 증권사 그날 합계(국장 금일제비용, 세금 포함); 미장은 증권사가 적지 않아 비고, 러너 원장의 배분 수수료(RUNNER_ACCRUED)는 따로",
+      "periods": "기간 변동 = 기간 끝 값(오늘이면 오늘 마감 기록, 없으면 증권사 잔고 지금 값 — 잠정) − 기간 시작 전 마지막 마감(개설 기준 세션 이전이면 개설 금액); 주 = ISO 주(월요일 시작), 달 = 지난달 마지막 마감부터",
+      "realized": "실현손익 = 러너 로트 원장을 체결 하나씩 다시 세워 매도 체결마다 더해진 실현손익(수수료 · 세금 뺀 값, 그 매도의 수수료 정정 포함, 체결가 정정은 정정된 값으로 다시 셈) — 미지정 체결(unnamed)도 같음; 날짜 = 체결 통보 시각(BROKER_FILL) 또는 미지정 몫은 집행기가 증권사 주문행을 확인한 시각(EXECD_SEEN)의 시장 날짜; 개설 전 체결은 빼고, 로트 장부 정정(LOT_BOOK)처럼 체결에 붙지 않는 이동분은 들지 않음",
+      "unrealized_change": "평가손익 변동(DERIVED) = 변동 − 실현손익 — 증권사 마감 차이에서 러너 원장 실현손익을 뺀 파생값"
+    },
+    "today": {
+      "change": "5000",
+      "change_pct": "0.48",
+      "from": "CLOSE",
+      "from_provisional": false,
+      "from_session": "2026-10-26",
+      "from_total": "1035000",
+      "provisional": true,
+      "read_at": null,
+      "read_at_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "이 원천은 조회 시각을 싣지 않음 — 표본 날짜만"
+      },
+      "session": "2026-10-27",
+      "total": "1040000",
+      "total_basis": "LIVE_SNAPSHOT"
+    }
+  }
+}
