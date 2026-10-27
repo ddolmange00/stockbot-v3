@@ -320,7 +320,9 @@
         </div>
         <div class="mrow"><span>실현손익</span><span class="tnum dir-{dir(m.realized)}">{money(m.realized, true)}</span></div>
         <div class="mrow"><span>평가손익 변화</span><span class="tnum dir-{dir(m.unrealized_change)}">{money(m.unrealized_change, true)}</span></div>
-        <div class="mrow"><span>수수료 · 세금</span><span class="tnum" use:tip={m.fees_blank_reason}>{m.fees !== null ? money(m.fees) : firstClause(m.fees_blank_reason) || '—'}</span></div>
+        {#each feeLines(m) as fl (fl.label)}
+          <div class="mrow"><span>{fl.label}</span><span class="tnum" use:tip={fl.value === null ? fl.why : null}>{fl.value !== null ? money(fl.value) : firstClause(fl.why) || '—'}</span></div>
+        {/each}
       {/each}
     </section>
 
@@ -358,7 +360,8 @@
               {/if}
             </PhoneBig>
           {:else}
-            <p class="why">{x.close_total_blank_reason ?? '마감 기록 없음'}</p>
+            <!-- 복원을 시도한 날은 첫 마디만 — 빠진 값은 아래 복원 내역의 그 줄에. -->
+            <p class="why">{(x.restored ? firstClause(x.close_total_blank_reason) : x.close_total_blank_reason) || '마감 기록 없음'}</p>
           {/if}
           <dl class="kv">
             <div>
@@ -377,19 +380,24 @@
             {/each}
           </dl>
           {#if fees.length > 1 && ruleLine('fees_restored', 1)}<p class="sh-note">{ruleLine('fees_restored', 1)}</p>{/if}
-          {#if restoredDay(x) && x.restored}
+          <!-- 복원한 날 = 그 계산, 복원하지 못한 날(마감 없음) = 채운 값과 빠진 값(정민님은 무엇이 빠졌는지 보고 싶어 함 — 2f 10-27). -->
+          {#if x.restored && (restoredDay(x) || x.close_total === null)}
             {@const r = x.restored}
             <h4>복원 내역</h4>
             <dl class="kv">
+              {#if r.total === null}
+                <div class="miss"><dt>복원 마감</dt><dd>계산 못 함</dd></div>
+              {/if}
               <div><dt>현금</dt><dd class="tnum">{money(r.cash)}</dd></div>
-              <div>
+              <div class:miss={r.holdings_value === null}>
                 <dt>보유 평가</dt>
-                <dd class="tnum" use:tip={r.holdings_value === null ? r.holdings_value_blank_reason : null}>{r.holdings_value !== null ? money(r.holdings_value) : firstClause(r.holdings_value_blank_reason) || '—'}</dd>
+                <dd class="tnum">{r.holdings_value !== null ? money(r.holdings_value) : '빠짐'}</dd>
+                {#if r.holdings_value === null && r.holdings_value_blank_reason}<dd class="reason">{r.holdings_value_blank_reason}</dd>{/if}
               </div>
               {#each r.prices as p (p.symbol)}
-                <div class="sub">
+                <div class="sub" class:miss={p.close === null}>
                   <dt class="tnum">{p.symbol} {p.qty !== null ? `${decimalText(p.qty)}주` : ''} × 종가</dt>
-                  <dd class="tnum">{money(p.close)}{#if p.bar_day}<small>{p.bar_day.slice(5).replace('-', '.')} 일봉</small>{/if}</dd>
+                  <dd class="tnum">{p.close !== null ? money(p.close) : '종가 없음'}{#if p.bar_day}<small>{p.bar_day.slice(5).replace('-', '.')} 일봉</small>{/if}</dd>
                 </div>
               {/each}
               <div><dt>체결</dt><dd class="tnum">그날 {r.fill_count ?? '—'}건 · 개설 이후 {r.fills_through ?? '—'}건</dd></div>
@@ -862,6 +870,23 @@
     margin: 0;
     text-align: right;
     color: var(--ink);
+  }
+
+  .kv > div:has(.reason) {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .kv .reason {
+    flex-basis: 100%;
+    text-align: left;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  /* 빠진 값 — 경고색(값이 없다는 사실), 금액 색이 아님. */
+  .kv .miss > dd:not(.reason) {
+    color: var(--warn);
   }
 
   .kv .sub {

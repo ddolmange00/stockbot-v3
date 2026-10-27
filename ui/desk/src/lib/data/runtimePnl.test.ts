@@ -56,8 +56,25 @@ describe('ui.runtime_pnl.v1 가드', () => {
     expect(miss.close_total).toBeNull();
     expect(miss.close_basis).toBeNull();
     expect(miss.close_total_blank_reason).toMatch(/그날 종가가 없어 마감을 복원하지 못함/);
+    // 복원하지 못한 날도 채운 값(현금)과 빠진 값(보유 평가 — 종가 없는 종목을 적은 사유)을 싣는다.
+    expect(miss.restored?.cash).toBe('99965694');
+    expect(miss.restored?.total).toBeNull();
     expect(miss.restored?.holdings_value).toBeNull();
-    expect(miss.restored?.holdings_value_blank_reason).toBeTruthy();
+    expect(miss.restored?.holdings_value_blank_reason).toMatch(/035720/);
+  });
+
+  it('월 수수료 — 날들의 합, 수수료표 합이 오면 옆에(못 내면 그 사유)', () => {
+    const raw = structuredClone(fixtureRuntime('a', { kind: 'pnl', market: 'KR', account: 'paper' })) as { data: { months: Record<string, unknown>[] } };
+    const plain = parseRuntimePnl(structuredClone(raw)).data.months[0];
+    expect(plain.fees).toBeNull();
+    expect(feeLines(plain)).toEqual([{ label: '수수료 · 세금', value: null, why: plain.fees_blank_reason }]);
+
+    raw.data.months[0].fees_restored = '1266';
+    expect(feeLines(parseRuntimePnl(structuredClone(raw)).data.months[0])[1]).toEqual({ label: '모의 수수료표 계산', value: '1266', why: null });
+
+    raw.data.months[0].fees_restored = null;
+    raw.data.months[0].fees_restored_blank_reason = { code: 'NOT_READY', text: '그날 수수료를 계산하지 못함 — 2026-10-23' };
+    expect(feeLines(parseRuntimePnl(raw).data.months[0])[1]).toEqual({ label: '모의 수수료표 계산', value: null, why: '그날 수수료를 계산하지 못함 — 2026-10-23' });
   });
 
   it('기준 칸이 없는 옛 응답도 읽는다(null)', () => {

@@ -127,13 +127,21 @@ export interface PnlMonth {
   change_blank_reason: string | null;
   pct: string | null;
   realized: string | null;
+  /** 그 달 날들의 수수료 합(증권사 기록 날은 증권사 값, 복원한 날은 수수료표 값). */
   fees: string | null;
   fees_blank_reason: string | null;
+  fees_basis: string | null;
+  /** 그 달 날들의 모의 수수료표 계산 합 — 한 날이라도 못 내면 null + 그 날을 적은 사유. */
+  fees_restored: string | null;
+  fees_restored_blank_reason: string | null;
   unrealized_change: string | null;
   sessions: number | null;
   sessions_with_record: number | null;
   sessions_restored: number | null;
 }
+
+/** 수수료 두 값(서버 `fees` · `fees_restored`)을 가진 행 — 일 · 월. */
+export type PnlFees = Pick<PnlDay, 'fees' | 'fees_blank_reason' | 'fees_basis' | 'fees_restored' | 'fees_restored_blank_reason'>;
 
 export interface PnlData {
   market: 'KR' | 'US';
@@ -249,6 +257,9 @@ function month(value: unknown, path: string): PnlMonth {
     realized: s(o, 'realized', path),
     fees: s(o, 'fees', path),
     fees_blank_reason: why(o, 'fees', path),
+    fees_basis: s(o, 'fees_basis', path),
+    fees_restored: s(o, 'fees_restored', path),
+    fees_restored_blank_reason: why(o, 'fees_restored', path),
     unrealized_change: s(o, 'unrealized_change', path),
     sessions: n(o, 'sessions', path),
     sessions_with_record: n(o, 'sessions_with_record', path),
@@ -327,12 +338,16 @@ export function curvePoints(
   return start === null ? rows : [{ label: at ?? '시작', value: start, provisional: false, reason: null, restored: false, sessionsRestored: 0 }, ...rows];
 }
 
-/** 그날 수수료 줄 — 서버 `fees`(기준 `fees_basis`), 그리고 증권사 값이면 모의 수수료표 계산(`fees_restored`)을 다를 때 옆에. */
-export function feeLines(x: PnlDay): { label: string; value: string | null; why: string | null }[] {
+/**
+ * 수수료 줄(일 · 월) — 서버 `fees`(기준 `fees_basis`, 월은 기준 없이 그 달 날들의 합), 그리고 그 값이 수수료표 값이 아니면 모의 수수료표
+ * 계산(`fees_restored`)을 다를 때 옆에 — 계산하지 못했으면(null + 사유) 그 사유로.
+ */
+export function feeLines(x: PnlFees): { label: string; value: string | null; why: string | null }[] {
   const label = (basis: string | null) => (basis === FEES_BROKER ? '증권사 금일 제비용' : basis === FEES_SCHEDULE ? '모의 수수료표 계산' : '수수료 · 세금');
   const lines = [{ label: label(x.fees_basis), value: x.fees, why: x.fees_blank_reason }];
-  const differs = x.fees_restored !== null && (x.fees === null || decimal(x.fees) !== decimal(x.fees_restored));
-  if (x.fees_basis !== FEES_SCHEDULE && differs) lines.push({ label: label(FEES_SCHEDULE), value: x.fees_restored, why: null });
+  if (x.fees_basis === FEES_SCHEDULE) return lines;
+  if (x.fees_restored !== null && (x.fees === null || decimal(x.fees) !== decimal(x.fees_restored))) lines.push({ label: label(FEES_SCHEDULE), value: x.fees_restored, why: null });
+  else if (x.fees_restored === null && x.fees_restored_blank_reason) lines.push({ label: label(FEES_SCHEDULE), value: null, why: x.fees_restored_blank_reason });
   return lines;
 }
 
