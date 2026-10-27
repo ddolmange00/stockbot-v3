@@ -4,6 +4,7 @@
  * 같은 가격 출처(체결가 / 주문가)를 한 묶음으로 접는다. 수량은 더하고(글자만), 가격은 같으면 하나 · 다르면 범위로 옮긴다 — 새 값 없음.
  * 날짜 머리는 KST 날짜.
  */
+import type { PnlCells } from './fillPnl';
 
 /** 묶기 전 한 건(체결 행 · 체결 행 없는 체결 주문 · 주문). */
 export interface LedgerItem {
@@ -26,6 +27,10 @@ export interface LedgerItem {
   real: boolean;
   /** 주문 상태 코드(주문 목록만). */
   state?: string | null;
+  /** 체결 행의 실현손익 칸(체결 목록만 — 체결 행 없는 체결 주문 · 주문은 null). */
+  pnl?: PnlCells | null;
+  /** 러너 원장이 정정한 체결(체결 목록만). */
+  restated?: boolean;
 }
 
 export interface LedgerGroup {

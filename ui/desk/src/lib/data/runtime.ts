@@ -1235,6 +1235,45 @@ export interface FillRow {
   /** 이 체결을 낸 러너 후보(FIX-1021 B4 — 셋업 표 행 펼침의 타임라인). 싣지 않는 이전 서버 · 귀속 없는 체결이면 null. */
   candidate_id: string | null;
   blank_reason: string | null;
+  /**
+   * 매도 체결의 실현손익(정민님 10-27) — 러너 로트 원장이 그 매도로 더한 값(매도 대금 − 닫은 주식의 원가 − 함께 풀린 매수 수수료 − 매도
+   * 수수료, 그 매도 수수료의 뒤 정정 포함), 계좌 통화 10진 문자열. 매수 · 원장이 답하지 못한 매도는 null + `realized_blank_reason`.
+   * 계좌 응답(`ui.runtime_account.v1`)만 싣는다 — 포지션 · 시간선 응답과 이전 서버는 null(사유 null).
+   */
+  realized: string | null;
+  /** 손익률(%) — `realized ÷ realized_basis × 100`, 소수 둘째 자리(서버 계산). */
+  realized_pct: string | null;
+  /** 닫은 주식의 원가(원장의 원가 + 함께 풀린 매수 수수료) — 손익률의 분모. */
+  realized_basis: string | null;
+  realized_blank_reason: string | null;
+  realized_pct_blank_reason: string | null;
+  /** 러너 원장이 정정한 체결의 집행 장부 원본 — 이때 `price` · `fee` 는 이미 원장 값. 정정 없으면 null. */
+  restated: FillRestated | null;
+}
+
+/** 정정된 체결의 원본(서버 `restated`) — 집행 장부가 받은 체결가 · 수수료, 정정 말, 근거 원문, 시각. */
+export interface FillRestated {
+  price: string;
+  fee: string;
+  /** 무엇을 왜 고쳤는지 한 줄(서버 한국어). */
+  reason: string;
+  /** 정정 기록의 근거 원문(코드 · 거래 이름이 섞임 — 툴팁에만). */
+  source: string;
+  applied_at: string | null;
+  observed_at: string | null;
+}
+
+function parseFillRestated(value: unknown, path: string): FillRestated | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  return {
+    price: decimal(has(o, 'price', path), `${path}.price`),
+    fee: decimal(has(o, 'fee', path), `${path}.fee`),
+    reason: str(has(o, 'reason', path), `${path}.reason`),
+    source: str(has(o, 'source', path), `${path}.source`),
+    applied_at: timeOrNull(opt(o, 'applied_at'), `${path}.applied_at`),
+    observed_at: timeOrNull(opt(o, 'observed_at'), `${path}.observed_at`),
+  };
 }
 
 export function parseFillRow(value: unknown, path: string): FillRow {
@@ -1253,6 +1292,12 @@ export function parseFillRow(value: unknown, path: string): FillRow {
     occurred_at: timeOrNull(has(o, 'occurred_at', path), `${path}.occurred_at`),
     candidate_id: strOrNull(opt(o, 'candidate_id'), `${path}.candidate_id`),
     blank_reason: blankReasonRequired(o, path),
+    realized: decimalOrNull(opt(o, 'realized'), `${path}.realized`),
+    realized_pct: decimalOrNull(opt(o, 'realized_pct'), `${path}.realized_pct`),
+    realized_basis: decimalOrNull(opt(o, 'realized_basis'), `${path}.realized_basis`),
+    realized_blank_reason: strOrNull(opt(o, 'realized_blank_reason'), `${path}.realized_blank_reason`),
+    realized_pct_blank_reason: strOrNull(opt(o, 'realized_pct_blank_reason'), `${path}.realized_pct_blank_reason`),
+    restated: parseFillRestated(opt(o, 'restated'), `${path}.restated`),
   };
 }
 

@@ -17,6 +17,7 @@
     value = null,
     valueTone = null,
     note = null,
+    noteTone = null,
     label = null,
     lead = null,
     onopen,
@@ -37,6 +38,8 @@
     valueTone?: 'up' | 'down' | null;
     /** 숫자 아래 작은 한 줄. */
     note?: string | null;
+    /** 작은 줄의 의미 색(값과 다른 뜻의 등락 — 체결 줄의 실현손익) — 없으면 회색. */
+    noteTone?: 'up' | 'down' | null;
     /** 화면 낭독용 이름(없으면 title). */
     label?: string | null;
     /** 앞 원 안 짧은 글자(종목 코드 · 티커 머리글) — 목록이 종목일 때만. */
@@ -65,7 +68,7 @@
       {@render trail()}
     {:else}
       {#if value !== null}<span class="value tnum" class:up={valueTone === 'up'} class:down={valueTone === 'down'}>{value}</span>{/if}
-      {#if note}<span class="note">{note}</span>{/if}
+      {#if note}<span class="note" class:up={noteTone === 'up'} class:down={noteTone === 'down'}>{note}</span>{/if}
     {/if}
   </span>
 {/snippet}
@@ -197,5 +200,13 @@
     font-size: 13px;
     color: var(--ink3);
     white-space: nowrap;
+  }
+
+  .note.up {
+    color: var(--up);
+  }
+
+  .note.down {
+    color: var(--down);
   }
 </style>

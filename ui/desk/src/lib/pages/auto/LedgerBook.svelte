@@ -5,8 +5,10 @@
    * - 걸린 예약 · 대기 매수 · 미체결 주문은 여기서 뺐다(보유 · 주문 표의 줄을 누르면 뜨는 포지션 창이 그 로트의 걸린 주문을 보인다).
    * - 체결 = 집행 장부 체결 행. 체결 행이 없는 체결 주문(증권사 일별 주문 조회로만 체결을 확인한 주문)도 주문 행의 체결 수량으로 보인다.
    * - 집행 주문 = 시각 · 종목 · 매수/매도 · 목적(의도 id 의 목적 칸) · 수량/체결 · 가격 · 상태 표. 의도 id 원문은 툴팁으로만.
+   * 정민님 10-27 "매도했으면 얼마 수익인지 아니면 손실인지 금액이랑 손익률 퍼센트": 매도 체결마다 서버의 실현손익 · 손익률(러너 로트
+   * 원장, `fillPnl.ts`) — 행(PC 칸 · 폰 작은 줄)과 시트에. 원장이 정정한 체결은 원장의 체결가 · 수수료를 보이고 기록 원본은 시트 · 툴팁에.
    */
-  import type { RuntimeAccountData } from '../../data/runtime';
+  import type { FillRow, RuntimeAccountData } from '../../data/runtime';
   import { kstDay, kstHm, kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
@@ -23,6 +25,7 @@
   import { viewport } from '../../shell/viewport.svelte';
   import { fact } from './phoneFact';
   import { dayHead, groupRuns, leadOf, priceSpan, qtySum, type LedgerGroup, type LedgerItem } from './ledgerPhone';
+  import { fillPnl, groupPnl, NO_FILL_ROW_PNL, pctText, pnlAmount, restatedLine, type PnlCells, type PnlLine } from './fillPnl';
 
   let { d }: { d: RuntimeAccountData } = $props();
 
@@ -42,6 +45,8 @@
   };
   const orderTip = (o: OrderLine) => [o.brokerOrderId ? `증권사 주문번호 ${o.brokerOrderId}` : '증권사 주문번호 없음', o.intentId ? `러너 의도 ${o.intentId}` : null].filter(Boolean).join('\n');
 
+  /** 실현손익 통화 = 계좌 행의 통화(시장으로 추정하지 않는다). */
+  const currency = $derived(d.account?.currency ?? null);
   const orders = $derived((d.orders ?? []).map(orderLine));
   const byId = $derived(new Map(orders.map((o) => [o.key, o])));
   const filled = $derived(d.orders ? filledOrders(d.orders) : []);
@@ -51,11 +56,11 @@
   const fillLines = $derived.by(() => {
     const rows = (d.fills ?? []).map((f) => {
       const o = byId.get(f.order_id);
-      return { key: f.fill_id, at: f.occurred_at, name: f.name ?? f.symbol ?? f.instrument_id, sym: f.symbol, side: f.side, purpose: o ? purpose(o) : '—', qty: decimalText(f.qty), qtyNum: num(f.qty), shares: `${decimalText(f.qty)}주`, price: price(f.price), priceNum: num(f.price), fee: price(f.fee), real: true, tip: o ? orderTip(o) : null };
+      return { key: f.fill_id, at: f.occurred_at, name: f.name ?? f.symbol ?? f.instrument_id, sym: f.symbol, side: f.side, purpose: o ? purpose(o) : '—', qty: decimalText(f.qty), qtyNum: num(f.qty), shares: `${decimalText(f.qty)}주`, price: price(f.price), priceNum: num(f.price), fee: price(f.fee), real: true, tip: o ? orderTip(o) : null, pnl: f as PnlCells | null, pnlLine: fillPnl(f, currency), restated: f.restated };
     });
     for (const o of noFillRow) {
       // 체결 행 없이 증권사 일별 주문 조회로 체결 수량만 확인한 주문 — 가격 칸은 주문 가격(지정가 · 시장가), 수수료 칸은 비운다(사유는 줄 툴팁).
-      rows.push({ key: `o:${o.key}`, at: o.at, name: o.name, sym: o.symbol, side: o.side ?? '', purpose: purpose(o), qty: `${decimalText(o.filled ?? '0')}${o.qty && o.filled !== o.qty ? ` (주문 ${decimalText(o.qty)})` : ''}`, qtyNum: num(o.filled ?? '0'), shares: `${decimalText(o.filled ?? '0')}주${o.qty && o.filled !== o.qty ? ` (주문 ${decimalText(o.qty)}주)` : ''}`, price: o.limit ? `지정 ${price(o.limit)}` : '시장가', priceNum: null, fee: '', real: false, tip: [orderTip(o), '체결가 · 수수료 기록 없음 — 증권사 주문 조회로 체결 수량만 확인'].join('\n') });
+      rows.push({ key: `o:${o.key}`, at: o.at, name: o.name, sym: o.symbol, side: o.side ?? '', purpose: purpose(o), qty: `${decimalText(o.filled ?? '0')}${o.qty && o.filled !== o.qty ? ` (주문 ${decimalText(o.qty)})` : ''}`, qtyNum: num(o.filled ?? '0'), shares: `${decimalText(o.filled ?? '0')}주${o.qty && o.filled !== o.qty ? ` (주문 ${decimalText(o.qty)}주)` : ''}`, price: o.limit ? `지정 ${price(o.limit)}` : '시장가', priceNum: null, fee: '', real: false, tip: [orderTip(o), '체결가 · 수수료 기록 없음 — 증권사 주문 조회로 체결 수량만 확인'].join('\n'), pnl: null, pnlLine: o.side === 'SELL' ? NO_FILL_ROW_PNL : null, restated: null });
     }
     return rows.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
   });
@@ -76,7 +81,7 @@
   const dayOf = (iso: string) => kstDay(Date.parse(iso));
   const fillGroups = $derived(
     groupRuns(
-      fillLines.map((r): LedgerItem => ({ key: r.key, at: r.at, name: r.name, symbol: r.sym, side: r.side || null, purpose: r.purpose, qty: r.qtyNum, price: r.price, priceNum: r.real ? r.priceNum : null, real: r.real })),
+      fillLines.map((r): LedgerItem => ({ key: r.key, at: r.at, name: r.name, symbol: r.sym, side: r.side || null, purpose: r.purpose, qty: r.qtyNum, price: r.price, priceNum: r.real ? r.priceNum : null, real: r.real, pnl: r.pnl, restated: r.restated !== null })),
       dayOf,
     ),
   );
@@ -99,6 +104,26 @@
     return [span, g.purpose !== '—' ? g.purpose : null, g.items.length > 1 ? `${g.items.length}회` : null].filter(Boolean).join(' · ');
   }
   const fillValue = (g: LedgerGroup) => `${sideWord(g.side)} ${shareCount(qtySum(g), g)}`;
+  /** 매도 묶음의 실현손익 줄 — 매수 · 칸 없는 묶음은 null. 체결 행 없는 체결 주문 묶음은 그 말. */
+  function fillGroupPnl(g: LedgerGroup): PnlLine | null {
+    if (g.side !== 'SELL') return null;
+    if (!g.real) return NO_FILL_ROW_PNL;
+    const cells = g.items.map((it) => it.pnl ?? null);
+    return cells.every((c): c is PnlCells => c !== null) ? groupPnl(cells, currency) : null;
+  }
+  /** 매도 묶음은 작은 줄이 손익이라 가격을 회색 줄 끝으로 옮긴다(정정된 체결이 있으면 그 말도). */
+  function fillLine(g: LedgerGroup, pl: PnlLine | null): string {
+    const fixed = g.items.some((it) => it.restated) ? ' · 정정됨' : '';
+    return pl ? `${groupLine(g)} · ${priceSpan(g, priceFmt)}${fixed}` : `${groupLine(g)}${fixed}`;
+  }
+  /** 시트의 실현손익 · 손익률 두 줄(매도만) — 값이 없으면 서버 사유. */
+  function pnlFacts(pl: PnlLine | null, cells: PnlCells | null): Fact[] {
+    if (pl === null) return [];
+    const amount = cells?.realized != null ? pnlAmount(cells.realized, currency) : null;
+    const pct = cells?.realized_pct != null ? pctText(cells.realized_pct, 2) : null;
+    const why = cells?.realized_blank_reason ?? pl.tip ?? pl.why;
+    return [fact('실현손익', amount, why, null, pl.tone), fact('손익률', pct, cells?.realized_pct_blank_reason ?? why, null, pl.tone)];
+  }
   function orderValue(g: LedgerGroup): string {
     const f = qtySum(g);
     const o = qtySum(g, (it) => it.ordered);
@@ -131,22 +156,25 @@
       const key = sel.key;
       const g = (isFill ? fillGroups : orderGroups).find((x) => x.key === key);
       if (!g) return null;
+      const gp = isFill ? fillGroupPnl(g) : null;
       return {
         title: g.name,
         value: isFill ? fillValue(g) : orderValue(g),
         facts: [
           fact('구분', sideWord(g.side)),
           fact('목적', g.purpose !== '—' ? g.purpose : null, '목적 기록 없음'),
-          ...g.items.map((it) =>
-            fact(
+          ...(gp === null ? [] : [fact('실현손익 합계', gp.text, gp.tip ?? gp.why, null, gp.tone)]),
+          ...g.items.map((it) => {
+            const ipl = isFill && it.pnl ? fillPnl(it.pnl, currency) : null;
+            return fact(
               it.at ? stampOf(it.at) : '시각 없음',
               isFill
-                ? `${it.qty !== null ? `${it.qty.toLocaleString('ko-KR')}주` : '수량 없음'} · ${it.price}`
+                ? `${it.qty !== null ? `${it.qty.toLocaleString('ko-KR')}주` : '수량 없음'} · ${it.price}${ipl ? ` · ${ipl.text ?? ipl.why}` : ''}${it.restated ? ' · 정정됨' : ''}`
                 : `${it.qty !== null ? it.qty.toLocaleString('ko-KR') : '—'} / ${it.ordered != null ? `${it.ordered.toLocaleString('ko-KR')}주` : '—'} · ${it.state ? say('orderState', it.state) : '상태 없음'}`,
               null,
-              isFill && !it.real ? '체결가 기록 없음 — 주문 가격' : null,
-            ),
-          ),
+              isFill && !it.real ? '체결가 기록 없음 — 주문 가격' : (ipl?.tip ?? null),
+            );
+          }),
         ],
       };
     }
@@ -164,6 +192,8 @@
           fact('수량', r.shares),
           r.real ? fact('체결가', r.price) : fact('주문 가격', r.price, null, '체결가 기록 없음 — 증권사 주문 조회로 체결 수량만 확인'),
           fact('수수료', r.fee || null, '체결가 · 수수료 기록 없음(증권사 주문 조회로 체결 수량만 확인)'),
+          ...pnlFacts(r.pnlLine, r.pnl),
+          ...(r.restated ? [restatedFact(r.restated)] : []),
         ],
       };
     }
@@ -182,6 +212,17 @@
       ],
     };
   });
+
+  /** 정정된 체결의 한 줄 — 기록 원본(집행 장부)과 정정 말, 근거 원문 · 정정 시각은 툴팁. */
+  function restatedFact(rs: NonNullable<FillRow['restated']>): Fact {
+    const line = restatedLine(rs, price, price, stampOf);
+    return fact('정정됨', line.value, null, line.hint);
+  }
+  /** PC 표 체결가 칸의 정정 툴팁. */
+  function restatedTip(rs: NonNullable<FillRow['restated']>): string {
+    const line = restatedLine(rs, price, price, stampOf);
+    return `${line.value}\n${line.hint}`;
+  }
 
   const allAbsent = $derived(d.fills === null && d.orders === null);
   const absentReason = $derived([...new Set([d.book_blank_reason, d.execution_blank_reason].filter((r): r is string => !!r))].join(' · ') || NO_REASON);
@@ -204,15 +245,17 @@
       {#if fillGroups.some((g) => !g.real)}<p class="pnote">체결가 기록이 없는 건은 주문 가격으로 표시</p>{/if}
       <ul class="plist" aria-label="체결">
         {#each shownFills as g, i (g.key)}
+          {@const pl = fillGroupPnl(g)}
           {#if newDay(shownFills, i)}<li><PhoneHead level="group" title={dayHead(g.day, today)} /></li>{/if}
           <li>
             <PhoneRow
               title={g.name}
               lead={leadOf(g.name, g.symbol)}
-              line={groupLine(g)}
+              line={fillLine(g, pl)}
               value={fillValue(g)}
               valueTone={sideTone(g.side)}
-              note={priceSpan(g, priceFmt)}
+              note={pl ? (pl.text ?? pl.why) : priceSpan(g, priceFmt)}
+              noteTone={pl?.tone ?? null}
               label="{g.name} 체결 자세히"
               onopen={() => openGroup('fill', g)}
             />
@@ -225,7 +268,7 @@
     {:else}
       <div class="tbl-wrap">
         <table class="tbl m-stack">
-          <thead><tr><th>시각</th><th>종목</th><th>구분</th><th>목적</th><th class="num">수량</th><th class="num">체결가</th><th class="num">수수료</th></tr></thead>
+          <thead><tr><th>시각</th><th>종목</th><th>구분</th><th>목적</th><th class="num">수량</th><th class="num">체결가</th><th class="num">수수료</th><th class="num">실현손익</th></tr></thead>
           <tbody>
             {#each fillLines as r (r.key)}
               <tr use:tip={r.tip}>
@@ -234,8 +277,13 @@
                 <td class="side-{r.side}"><Term domain="side" code={r.side} /></td>
                 <td>{r.purpose}</td>
                 <td class="num tnum" data-l="수량">{r.qty}</td>
-                <td class="num tnum" class:dim={!r.real} data-l="체결가">{r.price}</td>
+                <td class="num tnum" class:dim={!r.real} data-l="체결가">{r.price}{#if r.restated}<span class="fix" use:tip={restatedTip(r.restated)}>정정됨</span>{/if}</td>
                 {#if r.fee}<td class="num tnum" data-l="수수료">{r.fee}</td>{:else}<td class="num"></td>{/if}
+                {#if r.pnlLine?.text}
+                  <td class="num tnum" class:up={r.pnlLine.tone === 'up'} class:down={r.pnlLine.tone === 'down'} use:tip={r.pnlLine.tip} data-l="실현손익">{r.pnlLine.text}</td>
+                {:else if r.pnlLine}
+                  <td class="num dim" use:tip={r.pnlLine.tip} data-l="실현손익">{r.pnlLine.why}</td>
+                {:else}<td class="num"></td>{/if}
               </tr>
             {/each}
           </tbody>
@@ -388,6 +436,21 @@
 
   .dim,
   .sub {
+    color: var(--ink3);
+  }
+
+  /* 실현손익 — 한국 관례(이익 빨강 · 손실 파랑). */
+  .tbl td.up {
+    color: var(--up);
+  }
+
+  .tbl td.down {
+    color: var(--down);
+  }
+
+  .fix {
+    margin-left: 6px;
+    font-size: var(--fs-12);
     color: var(--ink3);
   }
 
