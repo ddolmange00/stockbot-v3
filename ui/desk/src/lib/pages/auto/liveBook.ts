@@ -127,6 +127,10 @@ export interface LiveOrder {
   agreement_reason: string | null;
   /** 장부 수수료 ≠ 토스 수수료 + 세금(양쪽 체결 수량이 같을 때만 서버가 판정). */
   fee_differs: boolean | null;
+  /** 러너 요청의 계획 목적(`$.plan.purpose`) — 못 읽었으면 null(사유 `reasons.purpose`). */
+  purpose: string | null;
+  /** 증권사 기록을 장부에 들인 편입 주문인지(러너 요청 `$.adopted`) — 못 읽었으면 null. */
+  adopted: boolean | null;
   reasons: Reasons;
 }
 
@@ -292,6 +296,8 @@ function parseOrder(value: unknown, path: string): LiveOrder {
     agreement: oneOf(has(o, 'agreement', path), `${path}.agreement`, ORDER_AGREEMENTS),
     agreement_reason: s('agreement_reason'),
     fee_differs: boolOrNull(has(o, 'fee_differs', path), `${path}.fee_differs`),
+    purpose: strOrNull(opt(o, 'purpose') ?? null, `${path}.purpose`),
+    adopted: boolOrNull(opt(o, 'adopted') ?? null, `${path}.adopted`),
     reasons: reasonsOf(o),
   };
 }

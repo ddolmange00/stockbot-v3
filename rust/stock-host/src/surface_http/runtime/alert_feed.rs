@@ -695,7 +695,9 @@ fn runner_rows(
                     continue;
                 };
                 let purpose = if order.side == "SELL" {
-                    purposes.get(&order.intent_id).cloned().flatten()
+                    purposes
+                        .get(&order.intent_id)
+                        .and_then(|plan| plan.purpose.clone())
                 } else {
                     None
                 };

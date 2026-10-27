@@ -1724,40 +1724,63 @@ pub fn account_fills(conn: &Connection, account_id: &str, cap: usize) -> Sql<Vec
     rows.collect()
 }
 
-/// The purpose the runner's plan of each of `intent_ids` states (`runtime.sqlite`
-/// `execution_intents.request_json` `$.plan.purpose` — `ADD`, `REDUCE`, `PROTECTIVE_EXIT`,
-/// `EXIT`), in one query: an intent with no row is absent from the map, one whose field does not
-/// read maps to `None`.
+/// What the runner's request of one order states of its purpose ([`plan_purposes`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlanPurpose {
+    /// `$.plan.purpose` — `ADD`, `REDUCE`, `PROTECTIVE_EXIT`, `EXIT`; `None` when the field does
+    /// not read.
+    pub purpose: Option<String>,
+    /// The request carries the broker's record of an order it already made (`$.adopted`,
+    /// `IntentHandoff::adopted` — `stockctl paper adopt`): the order was taken into the books,
+    /// never sent, so a `BUY` of it is no new entry.
+    pub adopted: bool,
+}
+
+/// What the runner's request of each of `intent_ids` states (`runtime.sqlite`
+/// `execution_intents.request_json`: `$.plan.purpose` and whether `$.adopted` is set), in one
+/// query: an intent with no row is absent from the map.
 pub fn plan_purposes<'a>(
     runtime: &Connection,
     intent_ids: impl IntoIterator<Item = &'a str>,
-) -> Sql<BTreeMap<String, Option<String>>> {
+) -> Sql<BTreeMap<String, PlanPurpose>> {
     let ids: BTreeSet<&str> = intent_ids.into_iter().collect();
     if ids.is_empty() {
         return Ok(BTreeMap::new());
     }
     let ids = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string());
     let mut stmt = runtime.prepare(
-        "SELECT intent_id, json_extract(request_json, '$.plan.purpose') FROM execution_intents \
+        "SELECT intent_id, json_extract(request_json, '$.plan.purpose'), \
+         coalesce(json_type(request_json, '$.adopted') = 'object', 0) FROM execution_intents \
          WHERE intent_id IN (SELECT value FROM json_each(?1))",
     )?;
     let rows = stmt.query_map([ids], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        Ok((
+            r.get::<_, String>(0)?,
+            PlanPurpose {
+                purpose: r.get(1)?,
+                adopted: r.get(2)?,
+            },
+        ))
     })?;
     rows.collect()
 }
 
-/// Puts on each order row (`intent_id`, `side`) its plan's purpose ([`plan_purposes`] —
-/// `purposes`, or why it has none: `read_error` when the runner's intents did not read): a `SELL`
-/// is never read as an entry for want of it (2026-10-26: an adopted sell showed as 신규 진입).
+/// Puts on each order row (`intent_id`, `side`) its plan's purpose and whether it is an adopted
+/// broker order ([`plan_purposes`] — `purposes`, or why either is blank: `read_error` when the
+/// runner's intents did not read): a `SELL` is never read as an entry for want of it (2026-10-26:
+/// an adopted sell showed as 신규 진입), nor an adopted `BUY` (2026-10-27).
 pub fn put_purpose(
     row: &mut Row,
-    purposes: &BTreeMap<String, Option<String>>,
+    purposes: &BTreeMap<String, PlanPurpose>,
     read_error: Option<&str>,
 ) {
     let intent = row.get("intent_id").and_then(Value::as_str);
-    let found = intent.and_then(|id| purposes.get(id));
-    let why = match (found, read_error) {
+    let found = intent.and_then(|id| purposes.get(id)).cloned();
+    if let Some(found) = &found {
+        row.insert("adopted".into(), Value::Bool(found.adopted));
+    }
+    let found = found.map(|found| found.purpose);
+    let why = match (found.as_ref(), read_error) {
         (Some(Some(purpose)), _) => {
             row.insert("purpose".into(), Value::String(purpose.clone()));
             return;
@@ -1779,6 +1802,11 @@ pub fn put_purpose(
             "행 없음",
         ),
     };
+    if !row.contains_key("adopted") {
+        // No request read: whether the order was adopted is as unknown as its purpose.
+        row.insert("adopted".into(), Value::Null);
+        row.insert("adopted_blank_reason".into(), why.clone());
+    }
     row.insert("purpose".into(), Value::Null);
     row.insert("purpose_blank_reason".into(), why);
 }
@@ -1933,19 +1961,21 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE execution_intents (intent_id TEXT PRIMARY KEY, request_json TEXT);
              INSERT INTO execution_intents VALUES
-               ('adopt-sell:9#KR-PAPER', '{\"plan\":{\"purpose\":\"EXIT\"}}'),
-               ('e#KR-PAPER', '{\"plan\":{\"purpose\":\"ADD\"}}'),
+               ('adopt-sell:9#KR-PAPER', '{\"plan\":{\"purpose\":\"EXIT\"},\"adopted\":{\"broker_order_id\":\"kis-paper:1:9\"}}'),
+               ('buy:adopted#KR-PAPER', '{\"plan\":{\"purpose\":\"ADD\"},\"adopted\":{\"broker_order_id\":\"kis-paper:1:8\"}}'),
+               ('e#KR-PAPER', '{\"plan\":{\"purpose\":\"ADD\"},\"adopted\":null}'),
                ('bare#KR-PAPER', '{\"plan\":{}}');",
         )
         .unwrap();
         let ids = [
             "adopt-sell:9#KR-PAPER",
+            "buy:adopted#KR-PAPER",
             "e#KR-PAPER",
             "bare#KR-PAPER",
             "gone#KR-PAPER",
         ];
         let purposes = plan_purposes(&conn, ids).unwrap();
-        assert_eq!(purposes.len(), 3, "{purposes:?}");
+        assert_eq!(purposes.len(), 4, "{purposes:?}");
         let row = |id: &str, error: Option<&str>| {
             let mut row = Row::new();
             row.insert("intent_id".into(), Value::String(id.into()));
@@ -1953,14 +1983,25 @@ mod tests {
             row
         };
         assert_eq!(row("adopt-sell:9#KR-PAPER", None)["purpose"], "EXIT");
+        assert_eq!(row("adopt-sell:9#KR-PAPER", None)["adopted"], true);
+        // An adopted BUY states ADD and adopted: the desk reads it as no new entry.
+        let adopted_buy = row("buy:adopted#KR-PAPER", None);
+        assert_eq!(adopted_buy["purpose"], "ADD");
+        assert_eq!(adopted_buy["adopted"], true);
         assert_eq!(row("e#KR-PAPER", None)["purpose"], "ADD");
+        assert_eq!(row("e#KR-PAPER", None)["adopted"], false);
+        assert_eq!(row("bare#KR-PAPER", None)["adopted"], false);
         for (id, needle) in [("bare#KR-PAPER", "값 없음"), ("gone#KR-PAPER", "행 없음")] {
             let r = row(id, None);
             assert_eq!(r["purpose"], Value::Null, "{id}");
             assert_eq!(r["purpose_blank_reason"]["quality"], needle, "{id}");
         }
+        let gone = row("gone#KR-PAPER", None);
+        assert_eq!(gone["adopted"], Value::Null);
+        assert_eq!(gone["adopted_blank_reason"]["quality"], "행 없음");
         let unread = row("gone#KR-PAPER", Some("database is locked"));
         assert_eq!(unread["purpose_blank_reason"]["code"], "ERROR");
+        assert_eq!(unread["adopted_blank_reason"]["code"], "ERROR");
         assert!(plan_purposes(&conn, []).unwrap().is_empty());
     }
 

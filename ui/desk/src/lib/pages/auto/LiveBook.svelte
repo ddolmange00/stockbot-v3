@@ -14,6 +14,8 @@
   import Term from '../../widgets/Term.svelte';
   import LotOrigin from '../../shell/LotOrigin.svelte';
   import { backupOutcomeLine } from './live';
+  import { purposeOf } from './orderBook';
+  import { say } from '../../glossary';
   import { HOLDING_DIFFERS, ORDER_DIFFERS, bookCounts, liveBookPath, parseLiveBookModel, type LiveBookEnvelope } from './liveBook';
   import { decimalText, moneyText } from './view';
 
@@ -177,13 +179,15 @@
       {:else}
         <div class="tbl-wrap">
           <table class="tbl m-stack">
-            <thead><tr><th>시각</th><th>종목</th><th>구분</th><th class="num">수량 · 체결</th><th class="num">가격</th><th>집행</th><th>토스</th><th>맞춤</th><th class="num">수수료 · 세금</th></tr></thead>
+            <thead><tr><th>시각</th><th>종목</th><th>구분</th><th>목적</th><th class="num">수량 · 체결</th><th class="num">가격</th><th>집행</th><th>토스</th><th>맞춤</th><th class="num">수수료 · 세금</th></tr></thead>
             <tbody>
               {#each d.orders as o (o.order_id)}
+                {@const purpose = purposeOf(o.intent_id, o.side, o.purpose, o.adopted)}
                 <tr class:working={o.working}>
                   <td class="tnum">{stamp(o.updated_at)}</td>
                   <td class="m-lead">{o.name ?? o.symbol ?? o.instrument_id}</td>
                   <td><Term domain="side" code={o.side} /></td>
+                  <td data-l="목적">{#if purpose}{say('orderPurpose', purpose, purpose)}{:else}<span class="dim" use:tip={reasonText(o.reasons.purpose ?? o.reasons.adopted)}>—</span>{/if}</td>
                   <td class="num tnum" data-l="수량 · 체결">{decimalText(o.qty)} · {decimalText(o.filled_qty)}</td>
                   <td class="num tnum" data-l="가격">{o.limit_price ? decimalText(o.limit_price) : '시장가'}</td>
                   <td><Term domain="orderState" code={o.state} /></td>

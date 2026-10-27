@@ -3485,14 +3485,15 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PENDING_CANCEL: '거두는 중',
     UNKNOWN: '답을 잃음 — 토스 목록으로 확인 중',
   },
-  /** 집행 주문의 목적 — 러너 의도 id 의 목적 칸(`…#계좌:<목적>:<ns>`, 없으면 신규 진입). */
+  /** 집행 주문의 목적 — 서버가 실은 편입 여부 · 러너 의도 id 의 목적 칸(`…#계좌:<목적>:<ns>`) · 계획 목적(orderBook `purposeOf`). */
   orderPurpose: {
     ENTRY: '신규 진입',
-    // 의도 id 에 목적 칸이 없을 때 서버가 싣는 러너 계획 목적(`$.plan.purpose` — 매수 쪽 ADD 는 신규 진입)과 편입 매도.
+    // 의도 id 에 목적 칸이 없을 때 서버가 싣는 러너 계획 목적(`$.plan.purpose` — 편입 아닌 매수 쪽 ADD 는 신규 진입)과 편입 주문.
     REDUCE: '일부 매도',
     EXIT: '청산',
     PROTECTIVE_EXIT: '보호 청산',
     ADOPTED_SELL: '편입 매도(증권사 직접 거래)',
+    ADOPTED_BUY: '편입 매수(증권사 직접 거래)',
     LADDER_LEG: '분할매수',
     PYRAMID: '불타기',
     PROTECTIVE_STOP: '손절',

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { bookCounts, liveBookPath, parseLiveBookModel } from './liveBook';
+import { purposeOf } from './orderBook';
 
 // 서버 `runtime/live_book.rs` live_book_for 의 모양 — 칸의 빈 사유는 {code,text} 객체로 오고 가드가 문장으로 바꾼다.
 const na = (text: string) => ({ code: 'NOT_APPLICABLE', text });
@@ -311,5 +312,35 @@ describe('실거래 장부(ui.runtime_live_book.v1)', () => {
     (bad.data.holdings as Record<string, unknown>[])[0].agreement = 'SORT_OF';
     expect(() => parseLiveBookModel(bad)).toThrow();
     expect(liveBookPath('KR-LIVE-1')).toBe('/api/v1/runtime/live-book?account=KR-LIVE-1');
+  });
+
+  it('주문의 계획 목적 · 편입 여부는 서버 칸 그대로 — 편입 매수는 신규 진입이 아니고, 못 읽었으면 빈칸(2026-10-27)', () => {
+    const got = parseLiveBookModel(
+      envelope({
+        orders: [
+          order('MATCH', { order_id: 'o-a', purpose: 'ADD', adopted: true }),
+          order('MATCH', { order_id: 'o-e', purpose: 'ADD', adopted: false }),
+          order('MATCH', {
+            order_id: 'o-u',
+            purpose: null,
+            purpose_blank_reason: { code: 'UNJUDGEABLE', text: '주문의 집행 의도가 러너 기록에 없음 — 목적을 읽을 행이 없음' },
+            adopted: null,
+            adopted_blank_reason: { code: 'UNJUDGEABLE', text: '주문의 집행 의도가 러너 기록에 없음 — 목적을 읽을 행이 없음' },
+          }),
+          order('MATCH', { order_id: 'o-old' }),
+        ],
+      }),
+    ).data;
+    const by = new Map((got.orders ?? []).map((o) => [o.order_id, o]));
+    const purpose = (id: string) => {
+      const o = by.get(id)!;
+      return purposeOf(o.intent_id, o.side, o.purpose, o.adopted);
+    };
+    expect(purpose('o-a')).toBe('ADOPTED_BUY');
+    expect(purpose('o-e')).toBe('ENTRY');
+    expect(purpose('o-u')).toBeNull();
+    expect(by.get('o-u')!.reasons.purpose).toContain('러너 기록에 없음');
+    // 옛 서버(칸 없음) — 신규 진입으로 짐작하지 않는다.
+    expect(purpose('o-old')).toBeNull();
   });
 });

@@ -21,22 +21,34 @@ describe('주문 목적 — 매도는 신규 진입이 아니다(2026-10-26 편�
     expect(purposeOf('x#KR-SHADOW', 'SELL', 'ADD')).toBeNull();
   });
 
-  it('매수(또는 쪽 모름)로 #계좌 로 끝나면 신규 진입 — 계획 목적이 청산 쪽이면 그것', () => {
-    expect(purposeOf('entry:c-1@1#KR-SHADOW', 'BUY', 'ADD')).toBe('ENTRY');
-    expect(purposeOf('entry:c-1@1#KR-SHADOW', 'BUY', null)).toBe('ENTRY');
-    expect(purposeOf('entry:c-1@1#KR-SHADOW')).toBe('ENTRY');
+  it('신규 진입 = 편입 아니라고 서버가 말한 매수의 계획 목적 ADD 뿐 — 목적 · 편입 여부를 못 읽으면 빈칸', () => {
+    expect(purposeOf('entry:c-1@1#KR-SHADOW', 'BUY', 'ADD', false)).toBe('ENTRY');
+    expect(purposeOf('odd-id', 'BUY', 'ADD', false)).toBe('ENTRY');
+    // id 모양(`#계좌` 끝)만으로 신규 진입을 짐작하지 않는다.
+    expect(purposeOf('entry:c-1@1#KR-SHADOW', 'BUY', null, false)).toBeNull();
+    expect(purposeOf('entry:c-1@1#KR-SHADOW', 'BUY', 'ADD', null)).toBeNull();
+    expect(purposeOf('entry:c-1@1#KR-SHADOW')).toBeNull();
     expect(purposeOf('x#KR-SHADOW', null, 'EXIT')).toBe('EXIT');
-    expect(purposeOf('odd-id', 'BUY', 'ADD')).toBe('ENTRY');
     expect(purposeOf('odd-id', 'BUY', null)).toBeNull();
     expect(purposeOf(null)).toBeNull();
   });
 
-  it('주문 행은 서버 purpose 칸과 쪽을 함께 읽는다', () => {
-    const row = { order_id: 'o1', intent_id: 'adopt-sell:9#KR-PAPER', side: 'SELL', purpose: 'EXIT' };
+  it('편입 주문(서버 adopted)은 신규 진입이 아니다 — 매수 편입 매수, 매도 편입 매도(2026-10-27)', () => {
+    const id = 'buy:005930:HUMAN_MANUAL@1.0.0:CMD-adopt_0000034922:DAYS:1@1791868925000000000#KR-PAPER-1';
+    expect(purposeOf(id, 'BUY', 'ADD', true)).toBe('ADOPTED_BUY');
+    expect(purposeOf(id, 'SELL', 'EXIT', true)).toBe('ADOPTED_SELL');
+    expect(say('orderPurpose', 'ADOPTED_BUY')).not.toBe('신규 진입');
+    expect(say('orderPurpose', 'ADOPTED_BUY')).not.toBe('ADOPTED_BUY');
+  });
+
+  it('주문 행은 서버 purpose · adopted 칸과 쪽을 함께 읽는다', () => {
+    const row = { order_id: 'o1', intent_id: 'adopt-sell:9#KR-PAPER', side: 'SELL', purpose: 'EXIT', adopted: true };
     expect(orderLine(row, 0).purpose).toBe('ADOPTED_SELL');
-    const sell = { order_id: 'o2', intent_id: 'x#KR-PAPER', side: 'SELL', purpose: null, purpose_blank_reason: '주문의 집행 의도가 러너 기록에 없음' };
+    const sell = { order_id: 'o2', intent_id: 'x#KR-PAPER', side: 'SELL', purpose: null, purpose_blank_reason: '주문의 집행 의도가 러너 기록에 없음', adopted: null };
     expect(orderLine(sell, 1).purpose).toBeNull();
-    const buy = { order_id: 'o3', intent_id: 'x#KR-PAPER', side: 'BUY', purpose: 'ADD' };
+    const buy = { order_id: 'o3', intent_id: 'x#KR-PAPER', side: 'BUY', purpose: 'ADD', adopted: false };
     expect(orderLine(buy, 2).purpose).toBe('ENTRY');
+    const adopted = { order_id: 'o4', intent_id: 'buy:1#KR-PAPER-1', side: 'BUY', purpose: 'ADD', adopted: true };
+    expect(orderLine(adopted, 3).purpose).toBe('ADOPTED_BUY');
   });
 });

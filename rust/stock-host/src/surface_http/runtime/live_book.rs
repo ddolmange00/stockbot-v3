@@ -616,8 +616,8 @@ fn order_json(
     book: &ExecBook,
     toss: &TossRead,
     mismatch: Option<&str>,
-    instruments: &InstrumentMap,
-    names: &NameIndex,
+    (instruments, names): (&InstrumentMap, &NameIndex),
+    (purposes, purpose_error): (&BTreeMap<String, read::PlanPurpose>, Option<&str>),
 ) -> Value {
     let symbol = instruments.symbol(&order.instrument_id);
     let (name, name_why) = named(names, instruments.market(&order.instrument_id), symbol);
@@ -682,6 +682,11 @@ fn order_json(
         "agreement_reason": agreement_reason,
         "fee_differs": fee_differs,
     });
+    // The order's plan purpose and whether it was adopted, as the runner's request states them
+    // (`read::put_purpose` — the account page's rule): an adopted BUY is no new entry.
+    if let Value::Object(map) = &mut row {
+        read::put_purpose(map, purposes, purpose_error);
+    }
     let no_broker = || match (&toss.unread, agreement) {
         (Some(why), _) => unjudgeable(why.clone(), "토스 계좌 저장소", "읽지 못함"),
         (None, "NO_BROKER_ID") => {
@@ -971,22 +976,43 @@ pub fn live_book_for(
         }
         None => None,
     };
-    // Each live fill's candidate (FIX-1021 B4): its order's intent in the deployment's runner
+    // Each live fill's candidate (FIX-1021 B4) and each order's plan purpose and adoption (the
+    // runner's own request, `read::plan_purposes`): its order's intent in the deployment's runner
     // records.
-    let fill_candidates = match (&exec_conn, &book, home) {
-        (Some(exec), Some(book), Some(index)) => {
-            match read::open_checked(
+    let runner_records = match (&book, home) {
+        (Some(_), Some(index)) => {
+            let (db, conn) = read::open_checked(
                 &read.deployments[index].state_dir,
                 read::RUNTIME_DB,
                 RUNTIME_SCHEMA_VERSION,
-            )
-            .1
-            {
-                Some(runtime) => read::fill_candidates(&runtime, exec, &book.fills),
-                None => read::FillCandidates::new(),
-            }
+            );
+            conn.ok_or_else(|| {
+                db.reason
+                    .unwrap_or_else(|| format!("{}을 열지 못함", read::db_text(read::RUNTIME_DB)))
+            })
         }
+        (_, None) => Err(runtime_why
+            .clone()
+            .unwrap_or_else(|| "러너 장부에 이 계좌 행이 없음".to_string())),
+        (None, Some(_)) => Err(exec_why.clone()),
+    };
+    let fill_candidates = match (&exec_conn, &book, &runner_records) {
+        (Some(exec), Some(book), Ok(runtime)) => read::fill_candidates(runtime, exec, &book.fills),
         _ => read::FillCandidates::new(),
+    };
+    let (purposes, purpose_error) = match (&book, &runner_records) {
+        (Some(book), Ok(runtime)) => match read::plan_purposes(
+            runtime,
+            book.working
+                .iter()
+                .chain(&book.ended)
+                .map(|order| order.intent_id.as_str()),
+        ) {
+            Ok(purposes) => (purposes, None),
+            Err(error) => (BTreeMap::new(), Some(error.to_string())),
+        },
+        (_, Err(why)) => (BTreeMap::new(), Some(why.clone())),
+        (None, Ok(_)) => (BTreeMap::new(), None),
     };
 
     // The live execd's status file (the backup-stop outcomes).
@@ -1256,8 +1282,8 @@ pub fn live_book_for(
                         book,
                         &toss,
                         mismatch.as_deref(),
-                        &read.instruments,
-                        names,
+                        (&read.instruments, names),
+                        (&purposes, purpose_error.as_deref()),
                     )
                 })
                 .collect();

@@ -224,6 +224,7 @@
     "orders": [
       {
         "account_id": "KR-ACCT-1",
+        "adopted": false,
         "blank_reason": null,
         "broker_order_id": "sim:4b27348fcdcf9ca1145d7f61e9cb3135862fabb57bd9716a2c81eb6401d1b27f",
         "execution_mode": "SHADOW",
