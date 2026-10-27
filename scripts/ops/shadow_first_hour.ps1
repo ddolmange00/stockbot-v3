@@ -8,7 +8,8 @@
 
   쓰는 것: -OutDir(기본 C:\stock\tmp\shadow-first-hour)의 결과 사본(json·md) 하나뿐이다(-NoSave 면 그것도 없음).
   읽는 것: stockctl health · packages list(둘 다 읽기 전용), health\*.json, stack.log(step h 가 deploy 로그에 적은
-  offset 뒤만), sqlite(venv-dev python, mode=ro), deploy-init.txt, shadow_config.json, deploy.toml, sla.json,
+  offset 뒤만 — h 뒤에 회전했으면 h 때의 파일(h 뒤 첫 회전 파일)부터 그 뒤 회전 파일 · 지금 파일까지), stack.err.log(같은 줄의
+  launcher log offset 뒤 — log_capture 가 패닉 · 치명 오류 · 자식 종료 줄을 여기에 한 벌 더 적는다, 회전 없음), sqlite(venv-dev python, mode=ro), deploy-init.txt, shadow_config.json, deploy.toml, sla.json,
   예약 작업 3개, 데스크 GET 두 개, 성능 카운터, 공시 폴의 작업 로그·DART 호출 원장·lake events(dart_list_poll).
   env 파일은 열지도 존재를 보지도 않는다.
 
@@ -117,6 +118,61 @@ function Read-From([string]$Path, [int64]$Offset) {
 
 # ── 0. the stack log after step h ───────────────────────────────────────────
 
+# stockctl.toml [log] keep: the rotated stack.log files log_capture keeps (older ones are deleted).
+function Get-LogKeep {
+    $text = if (Test-Path -LiteralPath $CtlConfig) { Get-Content -LiteralPath $CtlConfig -Raw -Encoding UTF8 } else { '' }
+    if ($text -match '(?ms)^\[log\][^\[]*?^keep\s*=\s*(\d+)') { return [int]$Matches[1] }
+    return $null
+}
+
+# The rotated files of $Path (log_capture.rs: <stem>.<yyyyMMdd-HHmmss>[-N].log, stamped with the local time of the
+# rotation), oldest first.
+function Get-RotatedLogs([string]$Path) {
+    $dir = Split-Path -Parent $Path
+    $stem = [IO.Path]::GetFileNameWithoutExtension($Path)
+    $shape = '^{0}\.(?<s>\d{{8}}-\d{{6}})(?:-(?<n>\d+))?\.log$' -f [regex]::Escape($stem)
+    @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_.Name -match $shape) {
+            [pscustomobject]@{
+                File = $_
+                At   = [datetime]::ParseExact($Matches['s'], 'yyyyMMdd-HHmmss', $null)
+                N    = $(if ($Matches['n']) { [int]$Matches['n'] } else { 0 })
+            }
+        }
+    } | Sort-Object At, N)
+}
+
+# The stack log from step h on. The file live at h is the first one rotated at or after h: it is read from h's
+# offset, each later rotated file whole, then the live file whole. No rotation since h = the live file from the
+# offset. Complete = $false when h's file may be gone (all $Keep kept rotations are from after h - the oldest were
+# pruned) or h's instant is unknown.
+function Read-StackSince([string]$Path, [int64]$Offset, $Since, $Keep) {
+    $parts = @()
+    $text = ''
+    $complete = $true
+    $after = @()
+    if ($null -eq $Since) {
+        $complete = $false
+    } else {
+        $all = @(Get-RotatedLogs $Path)
+        $after = @($all | Where-Object { $_.At -ge $Since })
+        if ($after.Count -gt 0 -and $after.Count -eq $all.Count -and $null -ne $Keep -and $all.Count -ge $Keep) { $complete = $false }
+    }
+    for ($i = 0; $i -lt $after.Count; $i++) {
+        $from = if ($i -eq 0) { $Offset } else { 0 }
+        $text += Read-From $after[$i].File.FullName $from
+        $parts += ('{0} {1} 뒤' -f $after[$i].File.Name, $from)
+    }
+    if (Test-Path -LiteralPath $Path) {
+        $from = if ($after.Count -gt 0) { 0 } else { $Offset }
+        $text += Read-From $Path $from
+        $parts += ('{0} {1} 뒤' -f (Split-Path -Leaf $Path), $from)
+    } else {
+        $parts += ('{0} 없음' -f (Split-Path -Leaf $Path))
+    }
+    [pscustomobject]@{ Text = $text; Note = ($parts -join ' + '); Complete = $complete }
+}
+
 $deployLog = Join-Path $Logs "deploy-$Stamp.log"
 $hLine = $null
 if (Test-Path -LiteralPath $deployLog) {
@@ -124,33 +180,40 @@ if (Test-Path -LiteralPath $deployLog) {
 }
 $started = $null -ne $hLine
 $lines = @()
+$errLines = @()
+$errNote = 'step h 전'
 $hAt = $null
 $sliceNote = 'step h 전(deploy 로그에 stack log 줄 없음)'
+$sliceComplete = $true
 if ($started) {
     $stackLog = $hLine.Matches[0].Groups['p'].Value
     $offset = [int64]$hLine.Matches[0].Groups['o'].Value
     if ($hLine.Line -match '^(?<t>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})') { $hAt = [datetime]::ParseExact($Matches['t'], 'yyyy-MM-dd HH:mm:ss', $null) }
-    $text = ''
-    $live = Get-Item -LiteralPath $stackLog -ErrorAction SilentlyContinue
-    if ($live -and $live.Length -ge $offset) {
-        $text = Read-From $stackLog $offset
-        $sliceNote = "{0} offset {1} 뒤 {2:N0} B" -f $stackLog, $offset, ($live.Length - $offset)
+    $slice = Read-StackSince $stackLog $offset $hAt (Get-LogKeep)
+    $sliceNote = $slice.Note
+    $sliceComplete = $slice.Complete
+    if (-not $sliceComplete) { $sliceNote += ' — h 때의 파일이 지워졌을 수 있음(보관 회전 파일이 모두 h 뒤)' }
+    $lines = $slice.Text -split "`r?`n" | Where-Object { $_ }
+    # The launcher's file (runner-start.cmd's redirect, never rotated): the error stream log_capture copies there.
+    if ($hLine.Line -match 'launcher log (?<p>\S+) \(offset (?<o>\d+)\)') {
+        $errLog = $Matches['p']
+        $errOffset = [int64]$Matches['o']
+        if (Test-Path -LiteralPath $errLog) {
+            $errLines = (Read-From $errLog $errOffset) -split "`r?`n" | Where-Object { $_ }
+            $errNote = '{0} {1} 뒤 {2}줄' -f (Split-Path -Leaf $errLog), $errOffset, @($errLines).Count
+        } else {
+            $errNote = "$errLog 없음"
+        }
     } else {
-        # rotated after h: the newest rotated file from the offset, then the live file from its start
-        $dir = Split-Path -Parent $stackLog
-        $stem = [IO.Path]::GetFileNameWithoutExtension($stackLog)
-        $rot = Get-ChildItem -LiteralPath $dir -Filter "$stem.*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
-        if ($rot) { $text += Read-From $rot.FullName $offset }
-        if ($live) { $text += Read-From $stackLog 0 }
-        $sliceNote = "회전됨: {0} offset {1} 뒤 + {2}" -f $(if ($rot) { $rot.Name } else { '(회전 파일 없음)' }), $offset, $stackLog
+        $errNote = 'step h 줄에 launcher log offset 없음'
     }
-    $lines = $text -split "`r?`n" | Where-Object { $_ }
 }
 function Events([string]$Name) {
     $needle = '"event":"' + $Name + '"'
     @($lines | Where-Object { $_.Contains($needle) } | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } })
 }
-Add-Row '0' '스택 로그(h 뒤)' $(if ($started) { $PASS } else { $DOWN }) $sliceNote 'deploy 로그의 step h `stack log: … (offset N)` 뒤를 읽는다'
+$v0 = if (-not $started) { $DOWN } elseif ($sliceComplete) { $PASS } else { $UNKNOWN }
+Add-Row '0' '스택 로그(h 뒤)' $v0 $sliceNote 'deploy 로그의 step h `stack log: … (offset N)` 뒤 — h 뒤 회전이면 h 뒤 첫 회전 파일의 offset 뒤 · 그 뒤 회전 파일 · 지금 파일'
 
 # ── 1. 스택 상태 ─────────────────────────────────────────────────────────────
 
@@ -257,19 +320,27 @@ Add-Row '1c' 'execd 수명 상태' $v1c $m1c ('READY · DEGRADED 는 ① 미충�
 # ── 2. 부팅 기록 ─────────────────────────────────────────────────────────────
 
 if (-not $started) {
-    Add-Row '2' '부팅 기록' $DOWN 'step h 전' 'HOST_OPEN_STAGE runtime·execd · SHADOW_RUNNER_BOOTED 1줄 · 거부 패턴 0'
+    Add-Row '2' '부팅 기록' $DOWN 'step h 전' 'HOST_OPEN_STAGE runtime·execd · SHADOW_RUNNER_BOOTED 1줄 · 거부 패턴 0 · stack.err.log 패닉·비정상 종료 0'
 } else {
     $services = @(Events 'HOST_OPEN_STAGE' | ForEach-Object { "$($_.service)" } | Sort-Object -Unique)
     $booted = @(Events 'SHADOW_RUNNER_BOOTED')  # @(): one match must stay an array (PS 5.1 PSCustomObject has no .Count)
     $refusals = @($lines | Where-Object { $_ -match 'SHADOW_BOOT_REFUSED|HOST_COMPOSITION_REFUSED|old Python daemon' })
+    # stack.err.log after h: a panic, the runtime's last words, or a child that did not end cleanly
+    # (log_capture.rs Mirror — the copy outlives stack.log's rotation).
+    $deaths = @($errLines | Where-Object {
+        $_ -match "^thread '.*' panicked at |^fatal runtime error|^memory allocation of |has overflowed its stack" -or
+        ($_.Contains('"event":"STOCKCTL_CHILD_EXITED"') -and $_.Contains('"clean":false')) })
     $b = $booted | Select-Object -Last 1
-    $m2 = 'open stage services [{0}] · BOOTED {1}줄{2} · 거부 {3}줄' -f ($services -join ', '), $booted.Count,
+    $m2 = 'open stage services [{0}] · BOOTED {1}줄{2} · 거부 {3}줄 · 패닉·비정상 종료 {4}줄({5})' -f ($services -join ', '), $booted.Count,
         $(if ($b) { " (release {0}, config {1})" -f $b.release_identity, ("$($b.config_sha256)".Substring(0, [Math]::Min(12, "$($b.config_sha256)".Length))) } else { '' }),
-        $refusals.Count
+        $refusals.Count, $deaths.Count, $errNote
+    if ($deaths.Count -gt 0) { $m2 += ' — 첫 줄: ' + ("$($deaths[0])".Substring(0, [Math]::Min(160, "$($deaths[0])".Length))) }
     $hasRt = @($services | Where-Object { $_ -match '(?i)runtime' }).Count -gt 0
     $hasEx = @($services | Where-Object { $_ -match '(?i)execd' }).Count -gt 0
-    $v2 = if ($hasRt -and $hasEx -and $booted.Count -eq 1 -and $refusals.Count -eq 0) { $PASS } else { $FAIL }
-    Add-Row '2' '부팅 기록' $v2 $m2 'HOST_OPEN_STAGE runtime·execd · SHADOW_RUNNER_BOOTED 1줄 · 거부 패턴 0'
+    $v2 = if ($hasRt -and $hasEx -and $booted.Count -eq 1 -and $refusals.Count -eq 0 -and $deaths.Count -eq 0) { $PASS }
+        elseif (-not $sliceComplete -and $refusals.Count -eq 0 -and $deaths.Count -eq 0) { $UNKNOWN }
+        else { $FAIL }
+    Add-Row '2' '부팅 기록' $v2 $m2 'HOST_OPEN_STAGE runtime·execd · SHADOW_RUNNER_BOOTED 1줄 · 거부 패턴 0 · stack.err.log 패닉·비정상 종료 0'
 }
 
 # ── 3. 세대·패키지 ───────────────────────────────────────────────────────────
