@@ -14399,6 +14399,223 @@
       "legacy": false
     },
     {
+      "owner": "desk",
+      "code": "DESK_PNL_RESTORE_NO_CLOSE",
+      "ko": "그날 종가가 없어 마감을 복원하지 못함 — {session} {instrument}",
+      "detail": "그 세션 마감에 들고 있던 종목의 그날 일봉 종가가 레이크에 없음(아직 안 들어왔거나 월 색인을 데우는 중) — 다른 날 가격으로 메우지 않음",
+      "kind": "data_gap",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "session",
+          "type": "date"
+        },
+        {
+          "name": "instrument",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_RESTORE_NO_FILL_PRICE",
+      "ko": "증권사가 체결가를 적지 않은 주문이 있어 마감을 복원하지 못함 — {order}",
+      "detail": "체결 통보 없이 증권사 일별 주문 행으로만 센 체결인데, 그 행에 평균 체결가가 없거나 행의 체결 수량이 원장과 다름 — 주문 가격으로 메우지 않음",
+      "kind": "data_gap",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "order",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_RESTORE_ORDER_TWO_SESSIONS",
+      "ko": "한 주문의 체결이 두 세션에 걸쳐 있어 마감을 복원하지 못함 — {order}",
+      "detail": "증권사 일별 주문 행의 평균가는 주문 전체 값이라 세션별로 나누지 못함",
+      "kind": "data_gap",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "order",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_RESTORE_FILL_UNDATED",
+      "ko": "날짜를 모르는 체결이 있어 마감을 복원하지 못함 — {fills}건",
+      "detail": "체결 통보 시각도, 증권사 주문행 확인 시각도 없는 체결 — 어느 세션 현금·보유에 드는지 정하지 못함",
+      "kind": "data_gap",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "fills",
+          "type": "u64"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_RESTORE_SHORT_HOLDING",
+      "ko": "산 것보다 판 것이 많아 보유 수량이 맞지 않음 — {session} {instrument}",
+      "detail": "개설 뒤 체결 내역만으로 센 보유가 음수 — 빠진 체결이 있어 마감을 복원하지 않음",
+      "kind": "data_gap",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "session",
+          "type": "date"
+        },
+        {
+          "name": "instrument",
+          "type": "text"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_RESTORE_NO_FEE_SCHEDULE",
+      "ko": "모의투자 수수료표를 정하지 못해 마감을 복원하지 못함",
+      "detail": "배포 설정의 모의 계좌 선언에 시장이나 수수료표 시작일(cost_effective_from)이 없음",
+      "kind": "data_gap",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_RESTORE_NO_LAKE",
+      "ko": "이 조회는 일봉 종가를 읽지 않아 마감을 복원하지 못함",
+      "detail": null,
+      "kind": "data_gap",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
+      "code": "DESK_PNL_RESTORE_FILLS_UNREAD",
+      "ko": "체결 내역을 읽지 못해 마감을 복원하지 못함",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
       "owner": "disclosure",
       "code": "NO_DISCLOSURE_SNAPSHOT",
       "ko": "쓸 수 있는 공시 스냅숏이 없음",
