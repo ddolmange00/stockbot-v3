@@ -135,4 +135,19 @@ describe('ui.runtime_pnl.v1 가드', () => {
     expect(d.days.at(-1)!.provisional_reason).toBe(cause.text);
     expect(d.periods.since_opening.to_provisional_reason).toBe(cause.text);
   });
+
+  it('정정한 마감 = 정정 값 + 기록된 값 · 까닭(서버 close_restated · original · restatement, 10-28)', () => {
+    const raw = structuredClone(fixtureRuntime('a', { kind: 'pnl', market: 'US', account: 'paper' })) as { data: { days: Record<string, unknown>[] } };
+    const rec = raw.data.days.find((x) => x.close_basis === 'BROKER_ACCOUNT_DAY')!;
+    rec.close_restated = true;
+    rec.original = { close_total: '97655.1890', cash: '10336.5300', orderable: '7900.6300', read_at: '2026-10-27T20:00:15Z', source: 'US 합산' };
+    rec.restatement = { no: 1, cash: '10962.6300', orderable: '10962.6300', approval: '정민님 2026-10-28 08:1x KST 승인', cause: '증권사 정산 전 마감 기록', applied_at: '2026-10-28T06:40:00Z' };
+    const d = parseRuntimePnl(raw).data;
+    const x = d.days.find((y) => y.session === rec.session)!;
+    expect(x.close_restated).toBe(true);
+    expect(x.original?.close_total).toBe('97655.1890');
+    expect(x.restatement?.cause).toBe('증권사 정산 전 마감 기록');
+    // 정정이 없는 날은 그대로(false · null).
+    expect(d.days.filter((y) => y !== x).every((y) => !y.close_restated && y.original === null && y.restatement === null)).toBe(true);
+  });
 });

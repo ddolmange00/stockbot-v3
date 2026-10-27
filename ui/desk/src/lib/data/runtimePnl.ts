@@ -73,6 +73,24 @@ export interface PnlRestored {
   prices: PnlRestoredPrice[];
 }
 
+/** 정정 전 마감 기록(서버 `original`) — 기록된 행 그대로(행은 고쳐 쓰지 않는다). */
+export interface PnlOriginalClose {
+  close_total: string;
+  cash: string | null;
+  orderable: string | null;
+  read_at: string | null;
+  source: string | null;
+}
+
+/** 마감 정정(서버 `restatement`, 런타임 세대 31 `account_day_restatement`) — 승인 · 까닭 한 줄씩. */
+export interface PnlRestatement {
+  no: number | null;
+  cash: string | null;
+  approval: string;
+  cause: string;
+  applied_at: string | null;
+}
+
 /** 거래일 하루 — 마감 총평가 · 앞 마감 대비 변동 · 실현 · 수수료 · 평가 변동(파생). */
 export interface PnlDay {
   session: string;
@@ -84,6 +102,10 @@ export interface PnlDay {
   /** 마감 기준(BROKER_ACCOUNT_DAY · RESTORED_FROM_BROKER_FILLS · BROKER_BALANCE_NOW · TOSS_PNL_SAMPLE) — 옛 응답은 null. */
   close_basis: string | null;
   close_basis_text: string | null;
+  /** 정정한 마감(서버 `close_restated`) — `close_total` 은 정정 값, 기록된 값은 `original`. 옛 응답은 false. */
+  close_restated: boolean;
+  original: PnlOriginalClose | null;
+  restatement: PnlRestatement | null;
   change: string | null;
   change_blank_reason: string | null;
   change_pct: string | null;
@@ -203,6 +225,30 @@ function restoredOf(value: unknown, path: string): PnlRestored | null {
   };
 }
 
+function originalOf(value: unknown, path: string): PnlOriginalClose | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    close_total: str(has(o, 'close_total', path), `${path}.close_total`),
+    cash: s(o, 'cash', path),
+    orderable: s(o, 'orderable', path),
+    read_at: s(o, 'read_at', path),
+    source: s(o, 'source', path),
+  };
+}
+
+function restatementOf(value: unknown, path: string): PnlRestatement | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    no: n(o, 'no', path),
+    cash: s(o, 'cash', path),
+    approval: str(has(o, 'approval', path), `${path}.approval`),
+    cause: str(has(o, 'cause', path), `${path}.cause`),
+    applied_at: s(o, 'applied_at', path),
+  };
+}
+
 function day(value: unknown, path: string): PnlDay {
   const o = obj(value, path);
   return {
@@ -213,6 +259,9 @@ function day(value: unknown, path: string): PnlDay {
     close_total_blank_reason: why(o, 'close_total', path) ?? strOrNull(opt(o, 'blank_reason') ?? null, `${path}.blank_reason`),
     close_basis: s(o, 'close_basis', path),
     close_basis_text: s(o, 'close_basis_text', path),
+    close_restated: opt(o, 'close_restated') === true,
+    original: originalOf(opt(o, 'original'), `${path}.original`),
+    restatement: restatementOf(opt(o, 'restatement'), `${path}.restatement`),
     change: s(o, 'change', path),
     change_blank_reason: why(o, 'change', path),
     change_pct: s(o, 'change_pct', path),

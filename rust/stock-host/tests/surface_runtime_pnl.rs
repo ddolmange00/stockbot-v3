@@ -927,6 +927,129 @@ fn a_closed_us_session_without_its_row_is_provisional_with_the_settle_cause() {
     drop(world);
 }
 
+/// Generation 31 (정민님 2026-10-28, the US 10-27 close read before KIS's batch): a recorded close
+/// with a correction is the correction's total — the day's change from the session before and
+/// the next session's change from it both follow it — marked `close_restated`, the recorded row
+/// kept under `original` and the correction's cause under `restatement`; the basis stays the
+/// broker's record. A close without a correction is as recorded.
+#[test]
+fn a_corrected_close_is_the_correction_and_both_changes_follow_it() {
+    let mut world = World::new();
+    let now = world.tick();
+    world
+        .runtime()
+        .initialize_execution_account(&us(), Money::new(1_000_000_000, 4).unwrap(), now)
+        .unwrap();
+    let state = world.dir.0.clone();
+    let basis = "US 합산";
+    let runtime_db = state.join("runtime.sqlite");
+    write_days(
+        &runtime_db,
+        &[
+            day_row(
+                "US-ACCT-1",
+                "US",
+                "2026-10-26",
+                990_000_000,
+                4,
+                None,
+                basis,
+                "2026-10-26T20:05:00Z",
+            ),
+            day_row(
+                "US-ACCT-1",
+                "US",
+                "2026-10-27",
+                976_551_890,
+                4,
+                None,
+                basis,
+                "2026-10-27T20:00:15Z",
+            ),
+            day_row(
+                "US-ACCT-1",
+                "US",
+                "2026-10-28",
+                985_000_000,
+                4,
+                None,
+                basis,
+                "2026-10-28T20:00:15Z",
+            ),
+        ],
+    );
+    {
+        let mut conn = Connection::open(&runtime_db).expect("runtime.sqlite");
+        let tx = conn.transaction().expect("tx");
+        day_records::restate_account_day(
+            &tx,
+            &day_records::AccountDayCorrection {
+                session: "2026-10-27".into(),
+                account_id: "US-ACCT-1".into(),
+                market: "US".into(),
+                scale: 4,
+                total_eval_raw: 982_812_890,
+                cash_raw: 109_626_300,
+                orderable_raw: Some(109_626_300),
+                approval: "정민님 2026-10-28 08:1x KST 승인".into(),
+                cause: "증권사 정산 전 마감 기록".into(),
+                applied_at_ns: instant("2026-10-28T06:40:00Z"),
+            },
+        )
+        .expect("a correction");
+        tx.commit().expect("commit");
+    }
+    write_opening(
+        &state,
+        "US-ACCT-1",
+        MarketId::Us,
+        Money::new(1_000_000_000, 4).unwrap(),
+        "2026-10-21T17:39:00Z",
+    );
+    let shadow = state.join("shadow_config.json");
+    std::fs::write(
+        &shadow,
+        json!({"schema": "shadow_config.v1", "instruments": []}).to_string(),
+    )
+    .unwrap();
+    let config = RuntimeConfig {
+        state_dirs: vec![state.clone()],
+        shadow_configs: vec![shadow],
+    };
+    let calendar: Arc<dyn MarketCalendar + Send + Sync> =
+        Arc::new(UsRuleCalendar::new(BTreeSet::new(), "test-us"));
+    // 10-29 10:00 EDT: the 10-28 session is recorded; today is 10-29.
+    let out = normalized(
+        pnl::paper(
+            &config,
+            &NameIndex::default(),
+            None,
+            Some("US"),
+            Ok(calendar),
+            instant("2026-10-29T14:00:00Z") / 1_000,
+        ),
+        &state,
+    );
+    reasoned("runtime_pnl_us_restated", &out);
+    let data = &out["data"];
+    let fixed = day(data, "2026-10-27");
+    assert_eq!(fixed["close_total"], "98281.2890");
+    assert_eq!(fixed["close_basis"], pnl::BROKER_ACCOUNT_DAY);
+    assert_eq!(fixed["close_restated"], true);
+    assert_eq!(fixed["original"]["close_total"], "97655.1890");
+    // `day_row` records the total as its cash.
+    assert_eq!(fixed["original"]["cash"], "97655.1890");
+    assert_eq!(fixed["restatement"]["cause"], "증권사 정산 전 마감 기록");
+    assert_eq!(fixed["restatement"]["no"], 1);
+    // 10-27 from 10-26: 98,281.2890 − 99,000.0000; 10-28 from 10-27: 98,500.0000 − 98,281.2890.
+    assert_eq!(fixed["change"], "-718.7110");
+    let next = day(data, "2026-10-28");
+    assert_eq!(next["change"], "218.7110");
+    assert_eq!(next["change_from_session"], "2026-10-27");
+    assert!(next.get("close_restated").is_none(), "{next}");
+    drop(world);
+}
+
 /// The published `ui.account.v1` fields the Toss mapping reads (`account_toss`'s shapes).
 fn toss_account() -> Value {
     let point = |date: &str, value: Option<&str>, basis: &str| {

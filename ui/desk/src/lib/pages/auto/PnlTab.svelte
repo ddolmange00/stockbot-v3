@@ -333,7 +333,7 @@
       {#each [...d.days].reverse().slice(0, 30) as x (x.session)}
         <button type="button" class="dr press" aria-label="{dayTitle(x.session)} 자세히" onclick={() => (sel = x)}>
           <span class="dl">
-            <span class="dt tnum">{x.session.slice(5).replace('-', '.')}{x.provisional ? ' · 진행 중' : ''}{#if restoredDay(x)}<span class="tag">복원</span>{/if}</span>
+            <span class="dt tnum">{x.session.slice(5).replace('-', '.')}{x.provisional ? ' · 진행 중' : ''}{#if restoredDay(x)}<span class="tag">복원</span>{/if}{#if x.close_restated}<span class="tag" use:tip={x.restatement?.cause ?? null}>정정</span>{/if}</span>
             <span class="ds tnum">{x.close_total !== null ? `총평가 ${money(x.close_total)}` : firstClause(x.close_total_blank_reason) || '마감 기록 없음'}</span>
           </span>
           <span class="dv tnum dir-{dir(x.change)}" class:none={x.change === null}>{x.change !== null ? money(x.change, true) : x.close_total !== null ? '앞 마감 없음' : ''}<span class="go" aria-hidden="true">›</span></span>
@@ -346,6 +346,7 @@
         <div class="sh-head">
           <span class="sh-t tnum">{sel ? dayTitle(sel.session) : ''}</span>
           {#if sel && restoredDay(sel)}<span class="tag">복원</span>{/if}
+          {#if sel?.close_restated}<span class="tag">정정</span>{/if}
           {#if sel?.provisional}<span class="sh-a">{sel.provisional_reason ? '정산 전 잠정' : '진행 중'}</span>{/if}
         </div>
       {/snippet}
@@ -382,6 +383,9 @@
             {/each}
           </dl>
           {#if fees.length > 1 && ruleLine('fees_restored', 1)}<p class="sh-note">{ruleLine('fees_restored', 1)}</p>{/if}
+          {#if x.close_restated && x.original}
+            <p class="sh-note tnum">정정 전 마감 기록 {money(x.original.close_total)}{x.restatement ? ` — ${x.restatement.cause}` : ''}</p>
+          {/if}
           <!-- 복원한 날 = 그 계산, 복원하지 못한 날(마감 없음) = 채운 값과 빠진 값(정민님은 무엇이 빠졌는지 보고 싶어 함 — 2f 10-27). -->
           {#if x.restored && (restoredDay(x) || x.close_total === null)}
             {@const r = x.restored}

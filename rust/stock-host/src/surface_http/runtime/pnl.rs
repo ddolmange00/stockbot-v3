@@ -29,7 +29,7 @@
 //! | value | source | arithmetic here |
 //! |---|---|---|
 //! | `baseline` | `<state>/paper_account_openings.jsonl` (`PAPER_ACCOUNT_OPENINGS_FILE`, the account's last record): the deposit the ledger opened on, its instant; `session` = the last session completed at that instant, whose close the baseline stands for | none |
-//! | `days[].close_total` | `account_day.total_eval_raw` at its scale, `close_read_at` = `as_of_ns`, `close_source` = `source` (the broker answer, or the US basis) — the row as stored, never patched (KR 10-26 keeps the fees of its 20:51 read) | none |
+//! | `days[].close_total` | `account_day.total_eval_raw` at its scale, `close_read_at` = `as_of_ns`, `close_source` = `source` (the broker answer, or the US basis) — the row as stored, never patched (KR 10-26 keeps the fees of its 20:51 read); a close with a correction (`account_day_restatement`, generation 31) is the newest correction's total, with `close_restated` true, the recorded row in `original` and the correction's words in `restatement` ([`restated_point`]) | none |
 //! | `days[].change` | that close and the previous session's (the baseline for the session after the baseline session) | difference, and ÷ the previous × 100 at two places, half away from zero |
 //! | `days[].realized` | the runner's lot ledger replayed one event at a time (`execution::realized_by_fill`: each SELL's realized P&L net of fees, plus later `LOT_FEE` restatements of its fee; `FILL_PRICE` restatements are already the price it replays at), every lot event of the account — named fills and unnamed steps alike — dated by [`super::portfolio::fill_instants`] (`BROKER_FILL`: execd's fill notice; `EXECD_SEEN`: when execd observed the broker's order row that counted an unnamed step) | Σ of the sells dated that session at or after the opening |
 //! | `days[].fees` | `account_day.fees_raw` (KR 금일제비용, tax included; US the broker states none); a restored day the schedule's Σ over its fills | none / Σ |
@@ -59,7 +59,7 @@ use serde_json::{Map, Value, json};
 use stock_data::calendar::MarketCalendar;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
-use stock_domain::sqlite::day_records::{self, AccountDay};
+use stock_domain::sqlite::day_records::{self, AccountDay, AccountDayRestatement};
 
 use super::portfolio::{self, FillInstant};
 use super::portfolio_risk::sessions_at;
@@ -1230,6 +1230,46 @@ fn close_point(
     }
 }
 
+/// A recorded close with a later correction (runtime generation 31, `account_day_restatement`,
+/// 정민님 2026-10-28 — the US 10-27 close read before KIS's overnight batch): the close is the
+/// newest correction's total, so every change from or to it follows the correction; the day says
+/// so (`close_restated`), keeps the recorded row beside it (`original`: its total, cash, 주문가능현금,
+/// read instant and basis — the row itself is never rewritten) and the correction's own words
+/// (`restatement`: its number, cash, approval, cause and when it was applied). The basis stays the
+/// broker's record (`BROKER_ACCOUNT_DAY`).
+fn restated_point(mut point: Point, row: &AccountDay, newest: &AccountDayRestatement) -> Point {
+    let fixed = &newest.correction;
+    let money = |raw: i64, scale: u8| json!(Amt::new(i128::from(raw), scale).text());
+    point.value = Ok(Amt::new(i128::from(fixed.total_eval_raw), fixed.scale));
+    let mut original = Map::new();
+    original.insert("close_total".into(), money(row.total_eval_raw, row.scale));
+    original.insert("cash".into(), money(row.cash_raw, row.scale));
+    if let Some(orderable) = row.orderable_raw {
+        original.insert("orderable".into(), money(orderable, row.scale));
+    }
+    if let Some(at) = at_ns(row.as_of_ns) {
+        original.insert("read_at".into(), json!(at));
+    }
+    original.insert("source".into(), json!(row.source));
+    let mut restatement = Map::new();
+    restatement.insert("no".into(), json!(newest.restatement_no));
+    restatement.insert("cash".into(), money(fixed.cash_raw, fixed.scale));
+    if let Some(orderable) = fixed.orderable_raw {
+        restatement.insert("orderable".into(), money(orderable, fixed.scale));
+    }
+    restatement.insert("approval".into(), json!(fixed.approval));
+    restatement.insert("cause".into(), json!(fixed.cause));
+    if let Some(at) = at_ns(fixed.applied_at_ns) {
+        restatement.insert("applied_at".into(), json!(at));
+    }
+    point.extra.insert("close_restated".into(), json!(true));
+    point.extra.insert("original".into(), Value::Object(original));
+    point
+        .extra
+        .insert("restatement".into(), Value::Object(restatement));
+    point
+}
+
 /// The key a provisional point's cause rides in its `extra` (and so in its day row), and the
 /// `today` block and a period ending on it carry (`provisional_reason`, `to_provisional_reason`).
 const PROVISIONAL_REASON: &str = "provisional_reason";
@@ -2149,6 +2189,21 @@ pub fn paper(
             rows.insert(*session, row);
         }
     }
+    // Each recorded close's newest correction (generation 31, `account_day_restatement`).
+    let mut corrections: BTreeMap<NaiveDate, AccountDayRestatement> = BTreeMap::new();
+    for session in rows.keys() {
+        if let Some(newest) = day_records::account_day_restatements(
+            home.runtime,
+            &ymd(*session),
+            &account_id,
+            market,
+        )
+        .map_err(|error| Refused::Unavailable(format!("러너 DB 읽기 실패 — {error}")))?
+        .pop()
+        {
+            corrections.insert(*session, newest);
+        }
+    }
     let first_recorded = rows.keys().next().copied();
     // The fills: their instants, the realized replay and the broker fills, in one snapshot.
     let tx = home.runtime.unchecked_transaction().map_err(sql_refused)?;
@@ -2212,6 +2267,10 @@ pub fn paper(
         .iter()
         .filter(|s| **s <= last_closed)
         .map(|s| close_point(*s, rows.get(s), first_recorded, restored.get(s), &schedule))
+        .map(|point| match (rows.get(&point.date), corrections.get(&point.date)) {
+            (Some(row), Some(newest)) => restated_point(point, row, newest),
+            _ => point,
+        })
         .collect();
     // Today before its close is recorded: the broker book's total now.
     let recorded_today = today <= last_closed && rows.contains_key(&today);
