@@ -242,8 +242,8 @@ async fn read_models_carry_the_envelope_and_answer_304() {
     assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 13);
     // 21 through §17/§18 + §20 account · data_health · log_tail + §21 atlas (4)
     // + §21.1 sector tree + §21.2 sector graph (2) + the map's intraday (2, memo 2026-10-12).
-    // FIX-1021 B6: ui.watchlist.v1 deleted with its producer.
-    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 33);
+    // FIX-1021 B6: ui.watchlist.v1 deleted with its producer. + ui.market_direction.v1 (2026-10-27).
+    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 34);
     assert_eq!(health["data"]["assets"]["status"], "MISSING");
     assert_eq!(health["data"]["importer"]["alive"], true);
     assert_eq!(health["data"]["importer"]["blank_reason"], Value::Null);
