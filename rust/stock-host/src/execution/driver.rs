@@ -2420,12 +2420,14 @@ impl ExecdDriver {
             // The orders execd's book has sealed hold no cash in the broker's rows (US 미체결
             // 매수 금액): as the tick's book read them — one sealed this tick counts from the
             // next.
-            self.papers[paper].venue.note_execd_states(book.iter().filter_map(|booked| {
-                booked
-                    .record
-                    .order_id()
-                    .map(|id| (id.as_str(), booked.record.state()))
-            }));
+            self.papers[paper]
+                .venue
+                .note_execd_states(book.iter().filter_map(|booked| {
+                    booked
+                        .record
+                        .order_id()
+                        .map(|id| (id.as_str(), booked.record.state()))
+                }));
             let cash = self.papers[paper].venue.cash_observation(now.unix_ns);
             if self.papers[paper].venue.cash_due(&cash) {
                 match host.publish_broker_cash(cash.clone(), now) {

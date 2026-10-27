@@ -1234,7 +1234,8 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
     }
     {
         // The newest close row of each account; a session text that is no date is left out.
-        let mut stmt = tx.prepare("SELECT account_id, max(session) FROM account_day GROUP BY account_id")?;
+        let mut stmt =
+            tx.prepare("SELECT account_id, max(session) FROM account_day GROUP BY account_id")?;
         for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (account, session) = row?;
             if let Ok(session) = chrono::NaiveDate::parse_from_str(&session, "%Y-%m-%d") {

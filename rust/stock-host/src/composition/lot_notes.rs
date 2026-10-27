@@ -738,11 +738,21 @@ mod tests {
     fn the_first_read_after_the_close_stays_and_a_later_zero_fee_read_does_not_replace_it() {
         let mut book = NoteBook::default();
         let (fresh, why) = book
-            .account_day(&kr_read(CLOSE + MINUTE / 2, None), SESSION, CLOSE, not_asked)
+            .account_day(
+                &kr_read(CLOSE + MINUTE / 2, None),
+                SESSION,
+                CLOSE,
+                not_asked,
+            )
             .expect_err("a read without the day's fees is not complete");
         assert!(fresh && why.contains("금일제비용"), "{why}");
         let first = book
-            .account_day(&kr_read(CLOSE + MINUTE, Some(13_306)), SESSION, CLOSE, not_asked)
+            .account_day(
+                &kr_read(CLOSE + MINUTE, Some(13_306)),
+                SESSION,
+                CLOSE,
+                not_asked,
+            )
             .expect("complete")
             .expect("the session's row");
         assert_eq!(

@@ -1894,7 +1894,10 @@ impl KisPaperVenue {
     /// in `VTTS3035R` after KIS's overnight batch had released its hold into 주문가능현금 — the
     /// desk's US 총평가금액 counted $2,435.90 twice), so [`KisPaperVenue::us_unfilled_buys`]
     /// skips them.
-    pub fn note_execd_states<'a>(&mut self, orders: impl IntoIterator<Item = (&'a str, OrderState)>) {
+    pub fn note_execd_states<'a>(
+        &mut self,
+        orders: impl IntoIterator<Item = (&'a str, OrderState)>,
+    ) {
         self.execd_terminal = orders
             .into_iter()
             .filter(|(_, state)| state.is_terminal())
