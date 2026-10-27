@@ -442,7 +442,9 @@ fn the_account_answer_states_the_restated_sell_and_its_realized_pnl() {
     assert_eq!(sell["realized_basis"], (BUY + buy_fee).to_string());
     // (233,000 − 233,500 − buy fee − sell fee) ÷ (233,500 + buy fee), a loss.
     assert!(
-        sell["realized_pct"].as_str().is_some_and(|p| p.starts_with('-')),
+        sell["realized_pct"]
+            .as_str()
+            .is_some_and(|p| p.starts_with('-')),
         "{sell}"
     );
     // The buy was never restated and realizes nothing.

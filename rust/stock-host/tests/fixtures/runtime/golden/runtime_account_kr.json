@@ -138,6 +138,26 @@
         "order_id": "i-kr-1",
         "price": "1000",
         "qty": "30",
+        "realized": null,
+        "realized_basis": null,
+        "realized_basis_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "매수 체결 — 실현손익은 매도 체결에만 있음"
+        },
+        "realized_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "매수 체결 — 실현손익은 매도 체결에만 있음"
+        },
+        "realized_pct": null,
+        "realized_pct_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "매수 체결 — 실현손익은 매도 체결에만 있음"
+        },
+        "restated": null,
+        "restated_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "정정 기록 없음 — 집행 장부의 체결가 · 수수료 그대로"
+        },
         "side": "BUY",
         "symbol": "005930"
       }

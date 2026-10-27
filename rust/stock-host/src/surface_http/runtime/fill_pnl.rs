@@ -194,9 +194,9 @@ impl FillLedger {
                         RESTATEMENTS,
                         "읽지 못함",
                     ),
-                    None => blank::not_applicable(
-                        "정정 기록 없음 — 집행 장부의 체결가 · 수수료 그대로",
-                    ),
+                    None => {
+                        blank::not_applicable("정정 기록 없음 — 집행 장부의 체결가 · 수수료 그대로")
+                    }
                 };
                 map.insert("restated_blank_reason".into(), why);
             }
@@ -307,7 +307,11 @@ fn pct(realized: i128, basis: i128) -> Option<String> {
     let scaled = realized.checked_abs()?.checked_mul(20_000)?;
     let hundredths = (scaled / basis).checked_add(1)? / 2;
     Some(decimal128(
-        if realized < 0 { -hundredths } else { hundredths },
+        if realized < 0 {
+            -hundredths
+        } else {
+            hundredths
+        },
         2,
     ))
 }
@@ -330,10 +334,11 @@ fn add_decimal(text: &str, delta: i128, scale: u8) -> Option<String> {
     let raw: i128 = format!("{whole}{fraction}").parse().ok()?;
     let raw = if negative { -raw } else { raw };
     let wide = own.max(scale);
-    let at = |raw: i128, from: u8| {
-        raw.checked_mul(10_i128.checked_pow(u32::from(wide - from))?)
-    };
-    Some(decimal128(at(raw, own)?.checked_add(at(delta, scale)?)?, wide))
+    let at = |raw: i128, from: u8| raw.checked_mul(10_i128.checked_pow(u32::from(wide - from))?);
+    Some(decimal128(
+        at(raw, own)?.checked_add(at(delta, scale)?)?,
+        wide,
+    ))
 }
 
 /// `account`'s `FILL_PRICE` and `LOT_FEE` rows by fill id (none for a file without the table).
