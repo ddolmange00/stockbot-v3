@@ -765,6 +765,168 @@ fn golden_us_fees_are_blank_with_the_brokers_reason() {
     drop(world);
 }
 
+/// A KIS 모의 US broker book execd last published for `account`, as of `as_of`: no dollar total;
+/// one holding row of 평가금액 87,329.56, 주문가능현금 10,962.63, no buy working (the 2026-10-28
+/// 07:36 KST figures once IBM's expired buy is out).
+fn write_us_broker_book(dir: &Path, account: &str, as_of: i64, now: i64) {
+    let usd = |raw: i64| Money::new(raw, 4).unwrap();
+    let status = stock_host::execution::kis_venue::PaperVenueStatus {
+        account_id: account.to_string(),
+        venue: "KIS_PAPER",
+        state: "ENABLED",
+        reason_code: None,
+        order_capability: true,
+        new_risk_ready: true,
+        degraded: Vec::new(),
+        universe_generation: None,
+        manual_intervention: Vec::new(),
+        broker_cash: Some(stock_host::execution::BrokerCashObservation {
+            account_id: account.to_string(),
+            market: MarketId::Us,
+            venue: "KIS_PAPER".to_string(),
+            orderable_cash: Some(usd(109_626_300)),
+            deposit: Some(usd(0)),
+            as_of_ns: Some(as_of),
+            observed_at_ns: as_of,
+            valid_until_ns: now + 50 * NS,
+            source_tr: "VTTS3007R".to_string(),
+            quality: Quality::Healthy,
+            daily_new_risk_sent: None,
+            reason: None,
+            balance: Some(stock_host::execution::BrokerBalanceFacts {
+                source_tr: "VTTS3012R".to_string(),
+                as_of_ns: as_of,
+                held_instruments: Some(1),
+                total_eval: None,
+                fees_today: None,
+                buy_amount_today: None,
+                sell_amount_today: None,
+                unfilled_buy_amount: Some(usd(0)),
+                account_totals: std::collections::BTreeMap::new(),
+                holdings: vec![stock_host::execution::BrokerHoldingFacts {
+                    symbol: "LIN".to_string(),
+                    instrument_id: Some("US:LIN".to_string()),
+                    qty: Some(10),
+                    orderable_qty: Some(10),
+                    avg_price: Some("8800.0000".to_string()),
+                    price: Some("8732.9560".to_string()),
+                    purchase_amount: Some("88000.0000".to_string()),
+                    eval_amount: Some("87329.5600".to_string()),
+                    pnl: Some("-670.4400".to_string()),
+                    pnl_rate_pct: Some("-0.76".to_string()),
+                }],
+                active_after: Vec::new(),
+                orders_read: None,
+            }),
+            reads: None,
+        }),
+        notices_connected: Some(true),
+        account_truth: Some(Quality::Healthy),
+    };
+    let mut file = stock_host::shadow_config::PaperStatusFile::new(dir, true);
+    assert_eq!(file.step(&[status], time(now)), None);
+}
+
+/// 2026-10-28 (정민님 07:39 KST, 총손익 +$728.09): a US session that has closed but whose close
+/// row the runner has not taken yet — it waits for KIS's KST-morning batch, 07:45 KST at the
+/// earliest — stays today's provisional value with its cause beside it (`provisional_reason`
+/// on the day and `today`, `to_provisional_reason` on a period ending there): before 07:45 KST
+/// the batch may not have handed back the expired and cancelled buys' cash, from it the row
+/// waits for the cash to stand still. Once the row is in, the close is the broker's row and no
+/// cause is left.
+#[test]
+fn a_closed_us_session_without_its_row_is_provisional_with_the_settle_cause() {
+    let mut world = World::new();
+    let now = world.tick();
+    world
+        .runtime()
+        .initialize_execution_account(&us(), Money::new(1_000_000_000, 4).unwrap(), now)
+        .unwrap();
+    let state = world.dir.0.clone();
+    write_opening(
+        &state,
+        "US-ACCT-1",
+        MarketId::Us,
+        Money::new(1_000_000_000, 4).unwrap(),
+        "2026-10-21T17:39:00Z",
+    );
+    let shadow = state.join("shadow_config.json");
+    std::fs::write(
+        &shadow,
+        json!({"schema": "shadow_config.v1", "instruments": []}).to_string(),
+    )
+    .unwrap();
+    let config = RuntimeConfig {
+        state_dirs: vec![state.clone()],
+        shadow_configs: vec![shadow],
+    };
+    let answer = |now: &str| {
+        let calendar: Arc<dyn MarketCalendar + Send + Sync> =
+            Arc::new(UsRuleCalendar::new(BTreeSet::new(), "test-us"));
+        let now_ns = instant(now);
+        write_us_broker_book(&state, "US-ACCT-1", now_ns - 60 * NS, now_ns);
+        let out = normalized(
+            pnl::paper(
+                &config,
+                &NameIndex::default(),
+                None,
+                Some("US"),
+                Ok(calendar),
+                now_ns / 1_000,
+            ),
+            &state,
+        );
+        reasoned("runtime_pnl_us_unsettled", &out);
+        out["data"].clone()
+    };
+    let code = "DESK_PNL_US_SETTLE_PENDING{session=2026-10-26}";
+    // 07:36 KST 10-27 (18:36 EDT 10-26): the 10-26 session closed at 05:00 KST, no row yet.
+    let data = answer("2026-10-26T22:36:00Z");
+    assert_eq!(data["today"]["session"], "2026-10-26");
+    assert_eq!(data["today"]["provisional"], true);
+    assert_eq!(data["today"]["total"], "98292.1900");
+    assert_eq!(data["today"]["provisional_reason"]["reason_code"], code);
+    let text = data["today"]["provisional_reason"]["text"]
+        .as_str()
+        .expect("words");
+    assert!(text.contains("증권사 정산 전"), "{text}");
+    let row = day(&data, "2026-10-26");
+    assert_eq!(row["provisional"], true);
+    assert_eq!(row["close_basis"], pnl::BROKER_BALANCE_NOW);
+    assert_eq!(row["provisional_reason"]["reason_code"], code);
+    assert_eq!(
+        data["periods"]["since_opening"]["to_provisional_reason"]["reason_code"],
+        code
+    );
+    // 07:50 KST: past the floor, the runner still waiting for the cash to stand still.
+    let data = answer("2026-10-26T22:50:00Z");
+    let text = data["today"]["provisional_reason"]["text"]
+        .as_str()
+        .expect("words");
+    assert!(text.contains("마감 기록 전"), "{text}");
+    // The runner's row is in: the close is the broker's row, no cause left.
+    write_days(
+        &state.join("runtime.sqlite"),
+        &[day_row(
+            "US-ACCT-1",
+            "US",
+            "2026-10-26",
+            982_921_900,
+            4,
+            None,
+            "US 합산",
+            "2026-10-26T22:51:00Z",
+        )],
+    );
+    let data = answer("2026-10-26T22:55:00Z");
+    let row = day(&data, "2026-10-26");
+    assert_eq!(row["close_basis"], pnl::BROKER_ACCOUNT_DAY);
+    assert_eq!(row["close_total"], "98292.1900");
+    assert!(row.get("provisional_reason").is_none(), "{row}");
+    assert!(data["today"].get("provisional_reason").is_none());
+    drop(world);
+}
+
 /// The published `ui.account.v1` fields the Toss mapping reads (`account_toss`'s shapes).
 fn toss_account() -> Value {
     let point = |date: &str, value: Option<&str>, basis: &str| {

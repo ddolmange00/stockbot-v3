@@ -42,6 +42,7 @@ import {
   type Obj,
   type RowDefect,
 } from './guard';
+import { reasonSentence } from './reason';
 import { parseScoreCard, type ScoreCard } from './scoreCard';
 import { parseLotLines, type LotLines } from './lotLines';
 import { parseCandidateGradeOpt, parseCause, type CandidateGrade, type ReasonCause } from './candidateGrade';
@@ -1554,6 +1555,11 @@ export interface BrokerBook {
     total_eval_as_of: string | null;
     /** 서버가 증권사 값을 더해 총평가금액을 낸 경우의 기준 문장(미장 — 보유 평가금액 합 + 주문가능현금 + 미체결 매수 금액, 10-27). 증권사가 직접 적은 값이면 null. */
     total_eval_basis: string | null;
+    /**
+     * 총평가금액이 잠정인 까닭(서버 `total_eval_provisional_reason`, 10-28) — 미장 마감 뒤 마감 기록 전: KIS 모의 해외는 만료·취소된 매수에
+     * 묶인 금액을 KST 아침 일괄 정산에서야 주문가능현금에 돌려줌. 값은 그대로 두고 까닭만 단다. 잠정이 아니면 null.
+     */
+    total_eval_provisional_reason: string | null;
     as_of: string | null;
     quality: string | null;
     source_tr: string | null;
@@ -1660,6 +1666,14 @@ function parseBrokerBookRow(value: unknown, path: string): BrokerBookRow {
   };
 }
 
+/** `total_eval_provisional` 이 참일 때의 까닭 문장(사유 객체 `{code, text, …}` 또는 문장) — 아니면 null. */
+function provisionalCause(co: Obj, cp: string): string | null {
+  if (opt(co, 'total_eval_provisional') !== true) return null;
+  const v = opt(co, 'total_eval_provisional_reason');
+  if (typeof v === 'string') return v;
+  return reasonSentence(obj(v, `${cp}.total_eval_provisional_reason`), `${cp}.total_eval_provisional_reason`);
+}
+
 function parseBrokerBookOf(value: unknown, path: string, defects: RowDefect[]): BrokerBook {
   const o = obj(value, path);
   const c = has(o, 'cash', path);
@@ -1676,6 +1690,7 @@ function parseBrokerBookOf(value: unknown, path: string, defects: RowDefect[]): 
       total_eval_blank_reason: strOrNull(opt(co, 'total_eval_blank_reason') ?? null, `${cp}.total_eval_blank_reason`),
       total_eval_as_of: timeOrNull(opt(co, 'total_eval_as_of') ?? null, `${cp}.total_eval_as_of`),
       total_eval_basis: strOrNull(opt(co, 'total_eval_basis') ?? null, `${cp}.total_eval_basis`),
+      total_eval_provisional_reason: provisionalCause(co, cp),
       as_of: timeOrNull(has(co, 'as_of', cp), `${cp}.as_of`),
       quality: strOrNull(has(co, 'quality', cp), `${cp}.quality`),
       source_tr: strOrNull(has(co, 'source_tr', cp), `${cp}.source_tr`),

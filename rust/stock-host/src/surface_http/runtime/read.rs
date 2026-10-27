@@ -901,6 +901,10 @@ pub struct RuntimeFacts {
     pub packages: Packages,
     pub lease: Option<Lease>,
     pub defects: Vec<Defect>,
+    /// The newest session each account has a close row of (`account_day`), by account id —
+    /// what a closed session not yet recorded is judged against (`broker_book`'s provisional
+    /// US total).
+    pub account_days: BTreeMap<String, chrono::NaiveDate>,
 }
 
 /// `execution.sqlite fills`.
@@ -1227,6 +1231,16 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
             })
         })?;
         facts.accounts = rows.collect::<Sql<_>>()?;
+    }
+    {
+        // The newest close row of each account; a session text that is no date is left out.
+        let mut stmt = tx.prepare("SELECT account_id, max(session) FROM account_day GROUP BY account_id")?;
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (account, session) = row?;
+            if let Ok(session) = chrono::NaiveDate::parse_from_str(&session, "%Y-%m-%d") {
+                facts.account_days.insert(account, session);
+            }
+        }
     }
     {
         let mut stmt = tx.prepare(

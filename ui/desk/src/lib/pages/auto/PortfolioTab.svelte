@@ -297,7 +297,7 @@
                    그 자리의 사유, 아래 = 평가손익 · 수익률 한 줄, 주문가능현금은 작은 회색 줄. [계좌 자세히] = 시트(큰 숫자 + 숫자 칸 여섯,
                    미장처럼 서버가 증권사 값을 더한 총평가금액이면 그 기준 한 줄). -->
               {@const when = `${c.usable_now ? '증권사 잔고' : '지금 값 아님'}${asOf ? ` · ${kstStamp(asOf, now.minute)} 조회` : ''}`}
-              {@const totalSub = c.total_eval !== null ? when : `값 없음 — ${headClause(total.tip ?? NO_REASON).head}`}
+              {@const totalSub = c.total_eval !== null ? (c.total_eval_provisional_reason ? `정산 전 잠정 · ${when}` : when) : `값 없음 — ${headClause(total.tip ?? NO_REASON).head}`}
               {@const cell = (label: string, v: string | null, f: { tip: string | null }, hint: string | null = null) => ({ label, value: f.tip === null && v !== null ? amtNum(v, bk.currency) : null, unit: unitOf(bk.currency), why: f.tip ? headClause(f.tip).head : null, hint })}
               {@const pl = pnlLine(bk)}
               <PhoneBig label="총평가금액" value={c.total_eval !== null ? amtNum(c.total_eval, bk.currency) : '—'} unit={c.total_eval !== null ? unitOf(bk.currency) : null} sub={totalSub}>
@@ -312,6 +312,7 @@
                     <p class="ret tnum" class:up={pl.tone === 'up'} class:down={pl.tone === 'down'} use:tip={pl.tip}>{pl.text}</p>
                   </PhoneBig>
                   {#if c.total_eval_basis}<p class="sh-note">총평가금액 = {c.total_eval_basis.split(' — ')[0]}</p>{/if}
+                  {#if c.total_eval_provisional_reason}<p class="sh-note">{c.total_eval_provisional_reason}</p>{/if}
                   <PhoneStats
                     label="증권사 계좌"
                     stats={[
@@ -331,7 +332,7 @@
             {@const plDesk = pnlLine(bk)}
             <div class="seed" class:stale={!c.usable_now}>
               <dl class="hl">
-                <div><dt use:tip={'증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체(예수금 + 보유 평가)'}>총평가금액</dt><dd class="tnum big" use:tip={total.tip ?? c.total_eval_basis}>{total.text}</dd></div>
+                <div><dt use:tip={'증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체(예수금 + 보유 평가)'}>총평가금액</dt><dd class="tnum big" use:tip={total.tip ?? c.total_eval_provisional_reason ?? c.total_eval_basis}>{total.text}</dd></div>
                 <div><dt use:tip={'증권사 예수금 — 매수 대금은 결제(국장 D+2) 전까지 아직 빠지지 않음'}>예수금</dt><dd class="tnum" use:tip={dep.tip}>{dep.text}</dd></div>
                 <div><dt use:tip={'증권사가 지금 주문에 쓸 수 있다고 답한 현금'}>주문가능현금</dt><dd class="tnum" use:tip={ord.tip}>{ord.text}</dd></div>
                 <div><dt use:tip={'증권사 보유 행 합계 — 평가손익 합 ÷ 매입금액 합'}>평가손익 · 수익률</dt><dd class="tnum" class:up={plDesk.tone === 'up'} class:down={plDesk.tone === 'down'} use:tip={plDesk.tip}>{plDesk.text.replace(/^평가손익 /, '')}</dd></div>
@@ -342,7 +343,7 @@
                 <div><dt>오늘 매수 금액</dt><dd class="tnum" use:tip={buy.tip}>{buy.text}</dd></div>
                 <div><dt>오늘 매도 금액</dt><dd class="tnum" use:tip={sell.tip}>{sell.text}</dd></div>
               </dl>
-              <p class="eq tnum">증권사 잔고{c.total_eval_as_of ?? c.as_of ? ` ${kstStamp((c.total_eval_as_of ?? c.as_of)!, now.minute)} 조회` : ''}{#if !c.usable_now} · <span use:tip={c.blank_reason ? reasonText(c.blank_reason) : null}>지금 값이 아님 — {c.blank_reason ? reasonText(c.blank_reason) : qualityText(c.quality)}</span>{/if}</p>
+              <p class="eq tnum">증권사 잔고{c.total_eval_as_of ?? c.as_of ? ` ${kstStamp((c.total_eval_as_of ?? c.as_of)!, now.minute)} 조회` : ''}{#if c.total_eval_provisional_reason} · <span use:tip={c.total_eval_provisional_reason}>총평가 정산 전 잠정</span>{/if}{#if !c.usable_now} · <span use:tip={c.blank_reason ? reasonText(c.blank_reason) : null}>지금 값이 아님 — {c.blank_reason ? reasonText(c.blank_reason) : qualityText(c.quality)}</span>{/if}</p>
             </div>
             {#if src.tone !== 'ok'}<span class="aside" use:tip={src.tip}>{src.text}</span>{/if}
             {/if}

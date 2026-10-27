@@ -14006,6 +14006,36 @@
     },
     {
       "owner": "desk",
+      "code": "DESK_PNL_US_SETTLE_PENDING",
+      "ko": "미장 마감 기록 전 잠정값 — {session}",
+      "detail": "KIS 모의 해외는 만료·취소된 매수 주문에 묶인 금액을 KST 아침 일괄 정산(관측 07:28–07:36)에서야 주문가능현금에 돌려줌 — 마감 기록은 07:45 KST 이후, 주문가능현금이 5분간 그대로이고 집행기에 작동 중인 주문이 없을 때 남김",
+      "kind": "data_gap",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "data_health"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "session",
+          "type": "date"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [
+        "US"
+      ],
+      "market_note": "KIS 모의 해외 야간 정산",
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
       "code": "DESK_PNL_BEFORE_RECORDING",
       "ko": "마감 계좌 기록을 쌓기 전 세션 — {session}",
       "detail": "러너가 세션 마감 계좌 기록을 남기기 시작한 날보다 앞선 세션",

@@ -198,7 +198,7 @@
       {#if since?.change_pct}<span class="pct tnum dir-{dir(since.change_pct)}">{pctText(since.change_pct)}</span>{/if}
       {#if since?.change === null && since?.change_blank_reason}<span class="why">{since.change_blank_reason}</span>{/if}
       <span class="sub tnum">
-        {since?.from_session ?? ''} 시작 {money(since?.from_total ?? null)} → {since?.to_provisional ? '지금' : (since?.to_session ?? '')} {money(since?.to_total ?? null)}{since?.to_provisional ? ' (진행 중)' : ''}
+        {since?.from_session ?? ''} 시작 {money(since?.from_total ?? null)} → {since?.to_provisional ? '지금' : (since?.to_session ?? '')} {money(since?.to_total ?? null)}{since?.to_provisional ? ' (진행 중)' : ''}{#if since?.to_provisional_reason}<span class="prov" use:tip={since.to_provisional_reason}> · 정산 전 잠정</span>{/if}
       </span>
       {#if d.flows_unknown}<span class="why">입출금이 섞인 값 — 토스 계좌는 입출금 기록이 없어 손익과 가르지 못함</span>{/if}
     </section>
@@ -346,7 +346,7 @@
         <div class="sh-head">
           <span class="sh-t tnum">{sel ? dayTitle(sel.session) : ''}</span>
           {#if sel && restoredDay(sel)}<span class="tag">복원</span>{/if}
-          {#if sel?.provisional}<span class="sh-a">진행 중</span>{/if}
+          {#if sel?.provisional}<span class="sh-a">{sel.provisional_reason ? '정산 전 잠정' : '진행 중'}</span>{/if}
         </div>
       {/snippet}
       {#if sel}
@@ -354,7 +354,7 @@
         {@const fees = feeLines(x)}
         <div class="dsheet">
           {#if x.close_total !== null}
-            <PhoneBig label={x.provisional ? '지금 총평가' : '마감 총평가'} value={decimalText(x.close_total)} {unit} sub={x.close_basis_text}>
+            <PhoneBig label={x.provisional ? '지금 총평가' : '마감 총평가'} value={decimalText(x.close_total)} {unit} sub={x.provisional_reason ?? x.close_basis_text}>
               {#if x.change !== null}
                 <p class="ret tnum dir-{dir(x.change)}">{money(x.change, true)}{x.change_pct ? ` (${pctText(x.change_pct)})` : ''}<span class="ret-k">앞 거래일 대비</span></p>
               {:else if x.change_blank_reason}

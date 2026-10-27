@@ -19,15 +19,107 @@
 //! A figure the broker did not state is `null` with the reason (which answer, which field), never 0.
 //! The runner's own ledger (`execution_accounts`) is not the account's truth on screen and is not
 //! read here.
+//!
+//! **A US total between the close and its close row is provisional** (2026-10-28): KIS 모의 해외
+//! hands the cash its cancelled and expired buys held back to 주문가능현금 only in its KST morning
+//! batch, so from the US close until the runner records the session's close
+//! (`composition::lot_notes`, 07:45 KST at the earliest) the composed total may leave that cash
+//! out. Such a total keeps its figure with `total_eval_provisional: true` and the cause in
+//! `total_eval_provisional_reason` ([`UnsettledUsClose`]).
 
+use chrono::NaiveDate;
 use serde_json::{Map, Value, json};
+use stock_data::calendar::MarketCalendar;
+use stock_domain::market::MarketId;
 
 use super::RuntimeRead;
 use super::display::BrokerRows;
 use super::paper::{Exact, broker_cash_json, money_text, venue_read};
-use crate::surface_http::blank::{not_applicable, reason_nulls, unjudgeable};
+use crate::surface_http::blank::{not_applicable, not_ready, reason_nulls, unjudgeable};
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
+
+/// A KIS 모의 US session that has closed and whose close row the runner has not recorded yet
+/// (`composition::lot_notes`, module doc): until it does, a US total read after that close is
+/// provisional.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct UnsettledUsClose {
+    /// The session (its New York date).
+    pub session: NaiveDate,
+    /// Its regular close, wall ns.
+    pub close_ns: i64,
+    /// The first instant its close row may be read at (`composition::us_settle_floor_ns`).
+    pub floor_ns: i64,
+}
+
+impl UnsettledUsClose {
+    /// The last US session `calendar` has completed by `now_ns`, unless `recorded` — the newest
+    /// session the account has a close row of — is it or later. `None` when the calendar cannot
+    /// answer.
+    pub(super) fn at(
+        calendar: &dyn MarketCalendar,
+        now_ns: i64,
+        recorded: Option<NaiveDate>,
+    ) -> Option<UnsettledUsClose> {
+        let session = calendar.latest_completed_session(now_ns).ok()??;
+        if recorded.is_some_and(|recorded| recorded >= session) {
+            return None;
+        }
+        let close_ns = stock_data::resample::session_interval(
+            stock_domain::arrow_schema::Timeframe::D1,
+            calendar,
+            session,
+        )
+        .ok()??
+        .end_ns;
+        Some(UnsettledUsClose {
+            session,
+            close_ns,
+            floor_ns: crate::composition::us_settle_floor_ns(close_ns)?,
+        })
+    }
+
+    /// [`UnsettledUsClose::at`] for `account_id` of the deployment `index` of `read`: the
+    /// deployment's US calendar, and the newest close row its `runtime.sqlite` read states.
+    fn of_read(read: &RuntimeRead, index: usize, account_id: &str) -> Option<UnsettledUsClose> {
+        let (shadow, _) = crate::surface_http::outlook::shadow(&read.config).ok()?;
+        let calendar = shadow.market_calendar(MarketId::Us)?;
+        let recorded = read.deployments[index]
+            .facts
+            .as_ref()
+            .and_then(|facts| facts.account_days.get(account_id).copied());
+        UnsettledUsClose::at(calendar.as_ref(), read.now_ns(), recorded)
+    }
+
+    /// Why a US total read at `as_of_ns` is provisional: `None` unless it is a read of this
+    /// session (its New York date) at or after its close.
+    pub(super) fn reason(&self, as_of_ns: i64) -> Option<Value> {
+        let read_on = super::local_date("US", as_of_ns)?;
+        if read_on != self.session.format("%Y-%m-%d").to_string() || as_of_ns < self.close_ns {
+            return None;
+        }
+        Some(not_ready(self.words(as_of_ns), None, None, ""))
+    }
+
+    /// The cause in the owner's words for a read at `as_of_ns`: before the settle floor KIS's
+    /// batch has not run (the expired and cancelled buys' cash not back yet); from it the runner
+    /// waits for the cash to stand still with nothing working.
+    pub(super) fn words(&self, as_of_ns: i64) -> String {
+        if as_of_ns < self.floor_ns {
+            format!(
+                "증권사 정산 전 — {} 마감 뒤 만료·취소된 매수 주문에 묶인 금액이 아직 주문가능현금에 \
+                 돌아오지 않았을 수 있음(KIS 모의 해외는 KST 아침 일괄 정산 · 마감 기록은 07:45 KST 이후)",
+                self.session
+            )
+        } else {
+            format!(
+                "마감 기록 전 — 증권사 정산 뒤 주문가능현금이 5분간 그대로이고 집행기에 작동 중인 주문이 \
+                 없을 때 {} 마감 기록을 남김",
+                self.session
+            )
+        }
+    }
+}
 
 /// The broker's figures of the day `day` carries, when execd states them (FIX-1025 A4).
 pub const DAY_FIELDS: [&str; 3] = ["fees_today", "buy_amount_today", "sell_amount_today"];
@@ -68,6 +160,11 @@ pub(super) fn block_marked(
     currency: &str,
     names: &NameIndex,
 ) -> (Value, SourceFile, Option<BrokerRows>) {
+    let unsettled = if market == "US" {
+        UnsettledUsClose::of_read(read, index, account_id)
+    } else {
+        None
+    };
     block_in_marked(
         &read.deployments[index].state_dir,
         read.instruments.paper_decl(account_id),
@@ -76,12 +173,14 @@ pub(super) fn block_marked(
         account_id,
         currency,
         names,
+        unsettled,
     )
 }
 
 /// [`block`] of the deployment at `state_dir` (`decl` = the account's paper declaration) at
 /// `now_ns`, for a request-time read that holds no poll (`ui.runtime_pnl.v1`'s provisional
-/// total).
+/// total); `unsettled` = the US session closed and not yet recorded, when there is one.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn block_in(
     state_dir: &std::path::Path,
     decl: Option<&super::read::PaperDecl>,
@@ -90,13 +189,16 @@ pub(super) fn block_in(
     account_id: &str,
     currency: &str,
     names: &NameIndex,
+    unsettled: Option<UnsettledUsClose>,
 ) -> (Value, SourceFile) {
-    let (block, file, _) =
-        block_in_marked(state_dir, decl, now_ns, market, account_id, currency, names);
+    let (block, file, _) = block_in_marked(
+        state_dir, decl, now_ns, market, account_id, currency, names, unsettled,
+    );
     (block, file)
 }
 
 /// [`block_in`] and [`block_marked`]'s mark rows.
+#[allow(clippy::too_many_arguments)]
 fn block_in_marked(
     state_dir: &std::path::Path,
     decl: Option<&super::read::PaperDecl>,
@@ -105,6 +207,7 @@ fn block_in_marked(
     account_id: &str,
     currency: &str,
     names: &NameIndex,
+    unsettled: Option<UnsettledUsClose>,
 ) -> (Value, SourceFile, Option<BrokerRows>) {
     let venue = venue_read(state_dir, account_id, decl, now_ns);
     let (cash, cash_reason) = broker_cash_json(&venue, currency, now_ns);
@@ -178,18 +281,28 @@ fn block_in_marked(
     // total.
     let mut cash = cash;
     if market == "US" && cash.is_object() && cash.get("total_eval").is_none_or(Value::is_null) {
+        let balance_at = balance
+            .and_then(|b| b.get("as_of_ns"))
+            .and_then(Value::as_i64);
         us_total_eval(
             &mut cash,
             pnl_total["eval"].as_str(),
             balance
                 .and_then(|b| b.get("unfilled_buy_amount"))
                 .and_then(money_text),
-            balance
-                .and_then(|b| b.get("as_of_ns"))
-                .and_then(Value::as_i64)
+            balance_at
                 .and_then(super::at_ns)
                 .map_or(Value::Null, Value::String),
         );
+        // Between the close and the session's close row the composed total is provisional.
+        if let Some(reason) = balance_at
+            .zip(unsettled)
+            .and_then(|(at, unsettled)| unsettled.reason(at))
+            .filter(|_| cash["total_eval"].is_string())
+        {
+            cash["total_eval_provisional"] = json!(true);
+            cash["total_eval_provisional_reason"] = reason;
+        }
     }
     let mut out = json!({
         "account_id": account_id,
@@ -540,6 +653,53 @@ mod us_total_tests {
         );
         assert_eq!(cash["total_eval_as_of"], "2026-10-27T07:16:00Z");
         assert!(cash.get("total_eval_blank_reason").is_none());
+    }
+
+    fn utc(day: u32, hour: u32, minute: u32) -> i64 {
+        NaiveDate::from_ymd_opt(2026, 10, day)
+            .and_then(|date| date.and_hms_opt(hour, minute, 0))
+            .and_then(|at| at.and_utc().timestamp_nanos_opt())
+            .expect("an instant")
+    }
+
+    /// 2026-10-28 (정민님 07:39 KST, 총손익 +$728.09): the US session of 10-27 closed at 16:00 EDT
+    /// (05:00 KST) and its close row is taken from 07:45 KST. A total read after that close is
+    /// provisional until the row is in — before the floor because KIS's batch has not handed the
+    /// expired and cancelled buys' cash back, from it because the runner waits for the cash to
+    /// stand still — and a read before the close, or of the next New York date, is not.
+    #[test]
+    fn a_us_total_read_after_the_close_and_before_its_row_is_provisional_with_its_cause() {
+        let close = UnsettledUsClose {
+            session: NaiveDate::from_ymd_opt(2026, 10, 27).expect("a date"),
+            close_ns: utc(27, 20, 0),
+            floor_ns: crate::composition::us_settle_floor_ns(utc(27, 20, 0)).expect("a floor"),
+        };
+        assert_eq!(close.floor_ns, utc(27, 22, 45), "07:45 KST 10-28");
+        assert_eq!(close.reason(utc(27, 19, 59)), None, "before the close");
+        let before_batch = close.reason(utc(27, 20, 0)).expect("at the close");
+        assert_eq!(before_batch["code"], "NOT_READY");
+        let text = before_batch["text"].as_str().expect("words");
+        assert!(text.starts_with("증권사 정산 전"), "{text}");
+        assert!(text.contains("만료·취소된 매수 주문에 묶인 금액"), "{text}");
+        let waiting = close.reason(utc(27, 22, 50)).expect("after the floor");
+        assert!(
+            waiting["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("마감 기록 전")),
+            "{waiting}"
+        );
+        // 00:30 EDT 10-28: the next New York date — a read of another session.
+        assert_eq!(close.reason(utc(28, 4, 30)), None);
+
+        // The composed total keeps its figure and carries the marker beside it.
+        let mut cash = json!({"orderable_cash": "10962.6300", "total_eval": null});
+        us_total_eval(
+            &mut cash,
+            Some("87329.5600"),
+            Some("0.0000".to_string()),
+            json!("2026-10-27T22:36:08Z"),
+        );
+        assert_eq!(cash["total_eval"], "98292.1900");
     }
 
     #[test]

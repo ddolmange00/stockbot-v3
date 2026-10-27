@@ -43,6 +43,13 @@
 //! (`DESK_PNL_NO_DAY_ROW`, `DESK_PNL_BEFORE_RECORDING` before its first row), a period whose
 //! endpoint close is missing (the same code, naming that session), a fill without an instant.
 //! Each market in its own currency; nothing is converted.
+//!
+//! A US session that has closed but has no row yet — the runner takes a KIS 모의 US close only
+//! after KIS's KST-morning batch (`composition::lot_notes`, 07:45 KST at the earliest) — stays
+//! today's provisional point (`BROKER_BALANCE_NOW`) with its cause beside it:
+//! `provisional_reason` (`DESK_PNL_US_SETTLE_PENDING`, the day row and `today`) and
+//! `to_provisional_reason` (a period or month ending on it). Before the batch that value may
+//! leave out the cash the session's expired and cancelled buys held.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -70,8 +77,9 @@ pub const RUNTIME_PNL: &str = "ui.runtime_pnl.v1";
 /// The registry owner of this model's reasons.
 const OWNER: &str = "desk";
 /// Every reason code this model states (each pinned by a unit test against the registry).
-pub const REASON_CODES: [&str; 24] = [
+pub const REASON_CODES: [&str; 25] = [
     "DESK_PNL_NO_DAY_ROW",
+    "DESK_PNL_US_SETTLE_PENDING",
     "DESK_PNL_BEFORE_RECORDING",
     "DESK_PNL_NO_BROKER_TOTAL",
     "DESK_PNL_BROKER_READ_STALE",
@@ -675,6 +683,15 @@ impl Series {
         map.insert("start".into(), json!(ymd(start)));
         map.extend(from.json("from"));
         map.extend(to.json("to"));
+        if let Some(reason) = self
+            .points
+            .iter()
+            .rev()
+            .find(|p| p.date <= self.today)
+            .and_then(provisional_reason)
+        {
+            map.insert("to_provisional_reason".into(), reason);
+        }
         map.insert("change".into(), amt_value(&change));
         let pct = change
             .as_ref()
@@ -865,6 +882,9 @@ impl Series {
                 map.insert("month".into(), json!(format!("{year:04}-{month:02}")));
                 map.extend(from.json("from"));
                 map.extend(to.json("to"));
+                if let Some(reason) = provisional_reason(last) {
+                    map.insert("to_provisional_reason".into(), reason);
+                }
                 map.insert("change".into(), amt_value(&change));
                 map.insert("pct".into(), json!(pct));
                 match &change {
@@ -924,6 +944,9 @@ impl Series {
         let mut map = Map::new();
         map.insert("session".into(), json!(ymd(point.date)));
         map.insert("provisional".into(), json!(point.provisional));
+        if let Some(reason) = provisional_reason(point) {
+            map.insert("provisional_reason".into(), reason);
+        }
         map.insert("total".into(), amt_value(&point.value));
         if let Err(why) = &point.value {
             map.insert("total_blank_reason".into(), why.clone());
@@ -1205,6 +1228,19 @@ fn close_point(
         basis: Some(BROKER_ACCOUNT_DAY),
         extra,
     }
+}
+
+/// The key a provisional point's cause rides in its `extra` (and so in its day row), and the
+/// `today` block and a period ending on it carry (`provisional_reason`, `to_provisional_reason`).
+const PROVISIONAL_REASON: &str = "provisional_reason";
+
+/// Why `point` is provisional beyond "today, before its close" — a closed KIS 모의 US session not
+/// yet recorded (`DESK_PNL_US_SETTLE_PENDING`) — when it says.
+fn provisional_reason(point: &Point) -> Option<Value> {
+    point
+        .provisional
+        .then(|| point.extra.get(PROVISIONAL_REASON).cloned())
+        .flatten()
 }
 
 /// Today's provisional point from the broker book (`book` = [`super::broker_book::block_in`]).
@@ -2180,6 +2216,17 @@ pub fn paper(
     // Today before its close is recorded: the broker book's total now.
     let recorded_today = today <= last_closed && rows.contains_key(&today);
     if !recorded_today && today >= baseline_session && sessions.contains(&today) {
+        // A US session closed and not recorded yet waits for KIS's overnight batch
+        // (`composition::lot_notes`): its value now is provisional for that cause.
+        let unsettled = (market_id == MarketId::Us)
+            .then(|| {
+                super::broker_book::UnsettledUsClose::at(
+                    calendar.as_ref(),
+                    now_ns,
+                    rows.keys().next_back().copied(),
+                )
+            })
+            .flatten();
         let (book, file) = super::broker_book::block_in(
             home.state_dir,
             opened.instruments.paper_decl(&account_id),
@@ -2188,14 +2235,31 @@ pub fn paper(
             &account_id,
             &home.account.currency,
             names,
+            unsettled,
         );
         files.push(file);
-        let live = live_point(
+        let mut live = live_point(
             &book,
             market,
             today,
             restored_extra(restored.get(&today), &schedule),
         );
+        if let Some(unsettled) = unsettled.filter(|u| u.session == today) {
+            let read_ns = live
+                .read_at
+                .as_str()
+                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .and_then(|t| t.timestamp_nanos_opt())
+                .unwrap_or(now_ns);
+            live.extra.insert(
+                PROVISIONAL_REASON.into(),
+                why(
+                    "DESK_PNL_US_SETTLE_PENDING",
+                    &[("session", ymd(today))],
+                    Some(&unsettled.words(read_ns)),
+                ),
+            );
+        }
         match points.last_mut() {
             Some(last) if last.date == today => *last = live,
             _ => points.push(live),

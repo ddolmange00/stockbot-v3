@@ -14,6 +14,7 @@
  * - 곡선의 일 · 주 · 월은 서버가 묶은 목록을 바꿔 그릴 뿐(화면이 묶지 않는다).
  */
 import { fail, has, intOrNull, list, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type Obj } from './guard';
+import { reasonSentence } from './reason';
 
 export const RUNTIME_PNL_SCHEMA = 'ui.runtime_pnl.v1';
 export const PNL_PERIODS = ['today', 'week', 'month', 'year', 'since_opening'] as const;
@@ -29,6 +30,13 @@ export const FEES_SCHEDULE = 'PAPER_COST_SCHEDULE';
 const why = (o: Obj, key: string, path: string): string | null => strOrNull(opt(o, `${key}_blank_reason`) ?? null, `${path}.${key}_blank_reason`);
 const s = (o: Obj, key: string, path: string): string | null => strOrNull(opt(o, key) ?? null, `${path}.${key}`);
 const n = (o: Obj, key: string, path: string): number | null => intOrNull(opt(o, key) ?? null, `${path}.${key}`);
+/** 값이 있는데 잠정인 까닭(서버 `provisional_reason` · `to_provisional_reason` — 사유 객체 `{code, text, …}` 또는 문장) → 문장, 없으면 null. */
+function cause(o: Obj, key: string, path: string): string | null {
+  const v = opt(o, key);
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'string') return v;
+  return reasonSentence(obj(v, `${path}.${key}`), `${path}.${key}`);
+}
 function bool(value: unknown, path: string): boolean {
   if (typeof value !== 'boolean') fail(path, '불리언', value);
   return value;
@@ -69,6 +77,8 @@ export interface PnlRestored {
 export interface PnlDay {
   session: string;
   provisional: boolean;
+  /** 잠정값의 까닭 — 마감했지만 마감 기록 전인 미장 세션(서버 DESK_PNL_US_SETTLE_PENDING: 증권사 야간 정산 전). 없으면 null. */
+  provisional_reason: string | null;
   close_total: string | null;
   close_total_blank_reason: string | null;
   /** 마감 기준(BROKER_ACCOUNT_DAY · RESTORED_FROM_BROKER_FILLS · BROKER_BALANCE_NOW · TOSS_PNL_SAMPLE) — 옛 응답은 null. */
@@ -97,6 +107,8 @@ export interface PnlPeriod {
   to_session: string | null;
   to_total: string | null;
   to_provisional: boolean;
+  /** 끝 값이 잠정인 까닭(서버 `to_provisional_reason`) — 없으면 null. */
+  to_provisional_reason: string | null;
   from_basis: string | null;
   to_basis: string | null;
   change: string | null;
@@ -125,6 +137,7 @@ export interface PnlMonth {
   from_total: string | null;
   to_total: string | null;
   to_provisional: boolean;
+  to_provisional_reason: string | null;
   change: string | null;
   change_blank_reason: string | null;
   pct: string | null;
@@ -195,6 +208,7 @@ function day(value: unknown, path: string): PnlDay {
   return {
     session: str(has(o, 'session', path), `${path}.session`),
     provisional: bool(has(o, 'provisional', path), `${path}.provisional`),
+    provisional_reason: cause(o, 'provisional_reason', path),
     close_total: s(o, 'close_total', path),
     close_total_blank_reason: why(o, 'close_total', path) ?? strOrNull(opt(o, 'blank_reason') ?? null, `${path}.blank_reason`),
     close_basis: s(o, 'close_basis', path),
@@ -223,6 +237,7 @@ function period(value: unknown, path: string): PnlPeriod {
     to_session: s(o, 'to_session', path),
     to_total: s(o, 'to_total', path),
     to_provisional: opt(o, 'to_provisional') === true,
+    to_provisional_reason: cause(o, 'to_provisional_reason', path),
     from_basis: s(o, 'from_basis', path),
     to_basis: s(o, 'to_basis', path),
     change: s(o, 'change', path),
@@ -255,6 +270,7 @@ function month(value: unknown, path: string): PnlMonth {
     from_total: s(o, 'from_total', path),
     to_total: s(o, 'to_total', path),
     to_provisional: opt(o, 'to_provisional') === true,
+    to_provisional_reason: cause(o, 'to_provisional_reason', path),
     change: s(o, 'change', path),
     change_blank_reason: why(o, 'change', path),
     pct: s(o, 'pct', path),
