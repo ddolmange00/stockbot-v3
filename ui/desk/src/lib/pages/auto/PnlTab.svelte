@@ -397,7 +397,7 @@
               {#each r.prices as p (p.symbol)}
                 <div class="sub" class:miss={p.close === null}>
                   <dt class="tnum">{p.symbol} {p.qty !== null ? `${decimalText(p.qty)}주` : ''} × 종가</dt>
-                  <dd class="tnum">{p.close !== null ? money(p.close) : '종가 없음'}{#if p.bar_day}<small>{p.bar_day.slice(5).replace('-', '.')} 일봉</small>{/if}</dd>
+                  <dd class="tnum" use:tip={p.close === null ? p.close_blank_reason : null}>{p.close !== null ? money(p.close) : '종가 없음'}{#if p.bar_day}<small>{p.bar_day.slice(5).replace('-', '.')} 일봉</small>{/if}</dd>
                 </div>
               {/each}
               <div><dt>체결</dt><dd class="tnum">그날 {r.fill_count ?? '—'}건 · 개설 이후 {r.fills_through ?? '—'}건</dd></div>

@@ -46,7 +46,9 @@ export interface PnlBaseline {
 export interface PnlRestoredPrice {
   symbol: string;
   qty: string | null;
+  /** 그 세션 일봉 종가 — 없으면 null + 사유(그 종목이 복원을 막은 까닭). */
   close: string | null;
+  close_blank_reason: string | null;
   bar_day: string | null;
 }
 
@@ -168,7 +170,9 @@ export type PnlEnvelope = Envelope<typeof RUNTIME_PNL_SCHEMA, PnlData>;
 
 function restoredPrice(value: unknown, path: string): PnlRestoredPrice {
   const o = obj(value, path);
-  return { symbol: str(has(o, 'symbol', path), `${path}.symbol`), qty: s(o, 'qty', path), close: s(o, 'close', path), bar_day: s(o, 'bar_day', path) };
+  // 종가를 찾은 종목은 symbol · instrument_id 둘 다, 종가가 없는 종목은 instrument_id 만(서버 bd332b9f5 — 보유 종목 전부를 싣는다).
+  const symbol = s(o, 'symbol', path) ?? str(has(o, 'instrument_id', path), `${path}.instrument_id`);
+  return { symbol, qty: s(o, 'qty', path), close: s(o, 'close', path), close_blank_reason: why(o, 'close', path), bar_day: s(o, 'bar_day', path) };
 }
 
 function restoredOf(value: unknown, path: string): PnlRestored | null {

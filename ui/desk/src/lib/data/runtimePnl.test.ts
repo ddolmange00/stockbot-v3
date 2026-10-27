@@ -61,17 +61,28 @@ describe('ui.runtime_pnl.v1 가드', () => {
     expect(miss.restored?.total).toBeNull();
     expect(miss.restored?.holdings_value).toBeNull();
     expect(miss.restored?.holdings_value_blank_reason).toMatch(/035720/);
+    // 보유 종목은 종가가 없어도 목록에 — 수량과 종가 없음의 사유(symbol 없이 instrument_id 만 오는 행).
+    expect(miss.restored?.prices).toEqual([
+      { symbol: '035720', qty: '1', close: null, close_blank_reason: expect.stringMatching(/그 세션 일봉 없음/), bar_day: null },
+    ]);
   });
 
-  it('월 수수료 — 날들의 합, 수수료표 합이 오면 옆에(못 내면 그 사유)', () => {
+  it('월 수수료 — 증권사 합이 비면 사유, 그 옆에 수수료표 합(골든 10월 1,266원)', () => {
     const raw = structuredClone(fixtureRuntime('a', { kind: 'pnl', market: 'KR', account: 'paper' })) as { data: { months: Record<string, unknown>[] } };
-    const plain = parseRuntimePnl(structuredClone(raw)).data.months[0];
-    expect(plain.fees).toBeNull();
-    expect(feeLines(plain)).toEqual([{ label: '수수료 · 세금', value: null, why: plain.fees_blank_reason }]);
+    const oct = parseRuntimePnl(structuredClone(raw)).data.months[0];
+    expect(oct.fees).toBeNull();
+    expect(oct.fees_restored).toBe('1266');
+    expect(feeLines(oct)).toEqual([
+      { label: '수수료 · 세금', value: null, why: expect.stringMatching(/증권사가 그날 수수료를 적지 않음 — 2026-10-22/) },
+      { label: '모의 수수료표 계산', value: '1266', why: null },
+    ]);
 
-    raw.data.months[0].fees_restored = '1266';
-    expect(feeLines(parseRuntimePnl(structuredClone(raw)).data.months[0])[1]).toEqual({ label: '모의 수수료표 계산', value: '1266', why: null });
+    // 수수료표 합이 없는 옛 응답 = 한 줄.
+    delete raw.data.months[0].fees_restored;
+    delete raw.data.months[0].fees_restored_basis;
+    expect(feeLines(parseRuntimePnl(structuredClone(raw)).data.months[0])).toHaveLength(1);
 
+    // 못 낸 합 = null + 그 날을 적은 사유가 그 줄에.
     raw.data.months[0].fees_restored = null;
     raw.data.months[0].fees_restored_blank_reason = { code: 'NOT_READY', text: '그날 수수료를 계산하지 못함 — 2026-10-23' };
     expect(feeLines(parseRuntimePnl(raw).data.months[0])[1]).toEqual({ label: '모의 수수료표 계산', value: null, why: '그날 수수료를 계산하지 못함 — 2026-10-23' });
