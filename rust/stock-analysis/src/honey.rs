@@ -32,7 +32,8 @@
 //! | field | kind | meaning |
 //! |---|---|---|
 //! | `session` · `rule` | QTY | the session judged (`YYYYMMDD`) · [`HONEY_RULE_CODE`] |
-//! | `score_ppm` · `grade` | QTY / MISSING | the company score ×10⁶ · 0 S · 1 A · 2 B · 3 C; MISSING = no company item known |
+//! | `score_ppm` · `grade` | QTY / MISSING | the company score ×10⁶ · 0 S · 1 A · 2 B · 3 C; both MISSING = no company item known; `grade` alone MISSING = the evidence gate (`grade_cause`) |
+//! | `grade_cause` | QTY (gated only) | why a scored company has no grade ([`GRADE_CAUSES`]): 1 the earnings growth unknown · 2 the cash quality unknown — 근거 부족 (`honey.2026-10-27.2`); absent under `honey.2026-10-26.1` |
 //! | `coverage_ppm` · `listed` | QTY | the known weight ×10⁶ · 1 = graded S |
 //! | `since` | QTY / MISSING | listed only: the listed run's first session (`YYYYMMDD`) |
 //! | `f_<item>` · `<item>_cause` | QTY / MISSING · QTY | the item's f ×10⁶ (the market's items: [`ITEMS_KR`] / [`ITEMS_US`]), or MISSING and why: a story cause code (`crate::story_inputs::STORY_CAUSES`) or one of [`ITEM_CAUSES`] |
@@ -45,7 +46,7 @@ use stock_domain::market::MarketId;
 use stock_strategy::playbook::profile::StockGrade;
 use stock_strategy::playbook::story::{
     ADVERSE_CLEAR, CATALYST_FILING, EARN_GROWTH, EARN_SURPRISE, INSIDER_TREASURY, QUALITY,
-    StoryCard, honey_card, readings,
+    StoryCard, honey_card, honey_evidence_short, readings,
 };
 
 use crate::feature_commit::OwnedFeature;
@@ -56,8 +57,19 @@ use crate::story_inputs::{Cause, Reading, STORY_CAUSES, STORY_FIELDS, cause_fiel
 pub const SET_HONEY: &str = "scrin_honey";
 /// `feature_version` of every row of the set.
 pub const FEATURE_VERSION: &str = "1.0.0";
-/// `stock_strategy::playbook::story::HONEY_RULE` (`honey.2026-10-26.1`) as the `rule` row.
-pub const HONEY_RULE_CODE: i64 = 2_026_102_601;
+/// `stock_strategy::playbook::story::HONEY_RULE` (`honey.2026-10-27.2`, the evidence gate) as the
+/// `rule` row.
+pub const HONEY_RULE_CODE: i64 = 2_026_102_702;
+/// `stock_strategy::playbook::story::HONEY_RULE_V1` (`honey.2026-10-26.1`, before the gate) — the
+/// `rule` row of runs written under it, read as written.
+pub const HONEY_RULE_CODE_V1: i64 = 2_026_102_601;
+
+/// The `grade_cause` codes (`stock_strategy::playbook::story::honey_evidence_short`): a scored
+/// company left ungraded because an item of `HONEY_EVIDENCE` is unknown — 근거 부족.
+pub const GRADE_CAUSES: [(i64, &str); 2] = [
+    (1, "EVIDENCE_SHORT_EARN_GROWTH"),
+    (2, "EVIDENCE_SHORT_QUALITY"),
+];
 
 /// KR's company items, in the card's order.
 pub const ITEMS_KR: [&str; 5] = [
@@ -270,7 +282,13 @@ pub fn rows_of(
     let (card, causes) = judge(market, columns);
     out.push(qty("session", session));
     out.push(qty("rule", HONEY_RULE_CODE));
-    let grade = card.score_ppm.map(StockGrade::of_score_ppm);
+    // The evidence gate: a scored company without its earnings growth or its cash quality is not
+    // graded (근거 부족) — its score is kept, the reason written as `grade_cause`.
+    let short = card.score_ppm.and(honey_evidence_short(&card));
+    let grade = match short {
+        Some(_) => None,
+        None => card.score_ppm.map(StockGrade::of_score_ppm),
+    };
     match (card.score_ppm, grade) {
         (Some(score), Some(grade)) => {
             out.push(qty("score_ppm", i64::from(score)));
@@ -279,6 +297,15 @@ pub fn rows_of(
                 .position(|g| *g == grade)
                 .unwrap_or(3);
             out.push(qty("grade", code as i64));
+        }
+        (Some(score), None) => {
+            out.push(qty("score_ppm", i64::from(score)));
+            out.push(missing("grade", "QTY"));
+            let code = match short {
+                Some(item) if item == QUALITY => 2,
+                _ => 1,
+            };
+            out.push(qty("grade_cause", code));
         }
         _ => {
             out.push(missing("score_ppm", "QTY"));
@@ -450,9 +477,55 @@ mod tests {
         );
         assert_eq!(value(&rows, "earn_surprise_cause"), Some(901.0));
         assert_eq!(value(&rows, "tag_cheap").map(f64::is_nan), Some(true));
+        assert!(
+            value(&rows, "grade_cause").is_none(),
+            "nothing known is no score — not the gate"
+        );
         // Cash quality known false decides the cheap tag without the price.
         let [cheap, ..] = tags(&cols, &Err(Cause::NoBar));
         assert_eq!(cheap, Ok(false));
+    }
+
+    /// The evidence gate (`honey.2026-10-27.2`): the cash quality known but the earnings growth
+    /// not — the score is written, the grade is not (근거 부족, `grade_cause` 1), not listed; the
+    /// earnings growth known but the cash quality not — `grade_cause` 2.
+    #[test]
+    fn a_company_without_its_earnings_growth_or_cash_quality_is_scored_but_not_graded() {
+        let run = |cols: &BTreeMap<String, Result<f64, String>>| {
+            let mut rows = Vec::new();
+            rows_of(
+                MarketId::Kr,
+                "KR_GATE",
+                (1, 2),
+                20_261_027,
+                cols,
+                &Err(Cause::NoBar),
+                None,
+                &mut rows,
+            );
+            rows
+        };
+        let no_growth = run(&columns(&[
+            ("q_cash_quality", Ok(1.0)),
+            ("q_ey_pctile", Ok(0.75)),
+            ("q_earn_yield", Ok(0.08)),
+        ]));
+        assert_eq!(value(&no_growth, "rule"), Some(HONEY_RULE_CODE as f64));
+        assert!(value(&no_growth, "score_ppm").is_some_and(|s| !s.is_nan()));
+        assert_eq!(value(&no_growth, "grade").map(f64::is_nan), Some(true));
+        assert_eq!(value(&no_growth, "grade_cause"), Some(1.0));
+        assert_eq!(value(&no_growth, "listed"), Some(0.0));
+        assert_eq!(value(&no_growth, "since").map(f64::is_nan), Some(true));
+
+        let no_quality = run(&columns(&[
+            ("eg_turnaround", Ok(1.0)),
+            ("eg_oi_yoy_pct", Ok(12.0)),
+            ("eg_rev_yoy_pct", Ok(5.0)),
+        ]));
+        assert!(value(&no_quality, "score_ppm").is_some_and(|s| !s.is_nan()));
+        assert_eq!(value(&no_quality, "grade").map(f64::is_nan), Some(true));
+        assert_eq!(value(&no_quality, "grade_cause"), Some(2.0));
+        assert_eq!(GRADE_CAUSES[1], (2, "EVIDENCE_SHORT_QUALITY"));
     }
 
     /// The carry reads the newest earlier-session run and ignores a rerun of this session.

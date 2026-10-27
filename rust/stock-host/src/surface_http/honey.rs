@@ -40,7 +40,9 @@
 //!
 //! **Order**: `CANDIDATE`, `HELD`, `SETUP_BELOW`, `WAITING`, an unknown status last; within one,
 //! the score high to low, then the code. `counts` count the whole run (`names`, `scored`,
-//! `listed`, `grades` S · A · B · C) and the listed rows (`status` — every status key —, `tags` —
+//! `listed`, `grades` S · A · B · C, and `SHORT` — 근거 부족, scored but left ungraded by the
+//! evidence gate — for a run written under `honey.2026-10-27.2`; a `honey.2026-10-26.1` run is
+//! read as written, without it) and the listed rows (`status` — every status key —, `tags` —
 //! `CHEAP` · `PULLBACK` · `NEAR_HIGH`). An absent set is the block `null` with the reason; an
 //! unreadable one says the error.
 
@@ -54,7 +56,8 @@ use arrow::array::RecordBatch;
 use chrono::NaiveDate;
 use serde_json::{Map, Value, json};
 use stock_analysis::honey::{
-    FEATURE_VERSION, HONEY_RULE_CODE, ITEM_CAUSES, ITEMS_KR, ITEMS_US, SET_HONEY,
+    FEATURE_VERSION, HONEY_RULE_CODE, HONEY_RULE_CODE_V1, ITEM_CAUSES, ITEMS_KR, ITEMS_US,
+    SET_HONEY,
 };
 use stock_analysis::ingest::read_committed;
 use stock_analysis::story_inputs::STORY_CAUSES;
@@ -66,7 +69,7 @@ use stock_domain::lake::{
 use stock_domain::market::MarketId;
 use stock_domain::sqlite::day_records::CANDIDATE_DAY_GRADES;
 use stock_strategy::playbook::profile::StockGrade;
-use stock_strategy::playbook::story::HONEY_RULE;
+use stock_strategy::playbook::story::{HONEY_RULE, HONEY_RULE_V1};
 use stock_symbol::SymbolMaster;
 
 use super::analysis::bot::DayCards;
@@ -83,6 +86,9 @@ pub const HONEY_MISSING: &str =
     "꿀종목 판정 행 없음 — 장전 종목 판정 작업이 아직 첫 판정을 쓰지 않음 (features/scrin_honey)";
 /// A listed name's statuses, in the list's order (module doc).
 pub const STATUSES: [&str; 4] = ["CANDIDATE", "HELD", "SETUP_BELOW", "WAITING"];
+/// `counts.grades`' key of the scored companies the evidence gate left ungraded (근거 부족,
+/// `honey.2026-10-27.2`'s `grade_cause`) — present only for a run written under the gate.
+pub const GRADE_SHORT: &str = "SHORT";
 /// `days_basis`: the deployment's trading-day calendar.
 pub const DAYS_SESSIONS: &str = "SESSIONS";
 /// `days_basis`: calendar days (no calendar at hand).
@@ -156,6 +162,9 @@ struct Judged {
     rule: Option<i64>,
     score_ppm: Option<i64>,
     grade: Option<i64>,
+    /// `honey.2026-10-27.2`: a scored company left ungraded by the evidence gate (근거 부족) —
+    /// absent under the first rule.
+    grade_cause: Option<i64>,
     coverage_ppm: Option<i64>,
     listed: Option<i64>,
     since: Option<i64>,
@@ -257,6 +266,7 @@ fn parse(batches: &[RecordBatch], market: MarketId) -> Result<Option<Run>, Strin
                 "rule" => held.rule = qty(&row),
                 "score_ppm" => held.score_ppm = qty(&row),
                 "grade" => held.grade = qty(&row),
+                "grade_cause" => held.grade_cause = qty(&row),
                 "coverage_ppm" => held.coverage_ppm = qty(&row),
                 "listed" => held.listed = qty(&row),
                 "since" => held.since = qty(&row),
@@ -765,6 +775,11 @@ pub(super) fn block(
     let mut gaps = Vec::new();
 
     let mut grades: BTreeMap<&str, u64> = StockGrade::ALL.iter().map(|g| (g.code(), 0)).collect();
+    // 근거 부족 (`honey.2026-10-27.2`, the evidence gate): scored, not graded — a key of its own
+    // beside S · A · B · C, only for a run written under the gate (a first-rule run had none).
+    if run.names.values().any(|j| j.rule == Some(HONEY_RULE_CODE)) {
+        grades.insert(GRADE_SHORT, 0);
+    }
     let mut scored = 0_u64;
     let mut listed = Vec::new();
     for (id, judged) in &run.names {
@@ -773,6 +788,8 @@ pub(super) fn block(
         }
         if let Some(grade) = judged.grade.and_then(grade_of) {
             *grades.entry(grade).or_default() += 1;
+        } else if judged.grade_cause.is_some() {
+            *grades.entry(GRADE_SHORT).or_default() += 1;
         }
         if judged.listed == Some(1) {
             listed.push((id, judged));
@@ -1010,12 +1027,19 @@ pub(super) fn block(
         )),
         Ok(_) => {}
     }
-    let rule_known = rules.len() == 1 && rules.contains(&HONEY_RULE_CODE);
+    // The run's one rule, if this desk knows it — the gate's or the first one (a run written before
+    // the gate is read as written: no 근거 부족 key filled).
+    let rule_name = match rules.iter().copied().collect::<Vec<_>>().as_slice() {
+        [code] if *code == HONEY_RULE_CODE => Some(HONEY_RULE),
+        [code] if *code == HONEY_RULE_CODE_V1 => Some(HONEY_RULE_V1),
+        _ => None,
+    };
+    let rule_known = rule_name.is_some();
     if !rule_known {
         gaps.push(gap(
             "rule",
             format!(
-                "판정 행 규칙 {rules:?} — 이 데스크가 아는 {HONEY_RULE}({HONEY_RULE_CODE}) 와 다름"
+                "판정 행 규칙 {rules:?} — 이 데스크가 아는 {HONEY_RULE}({HONEY_RULE_CODE}) · {HONEY_RULE_V1}({HONEY_RULE_CODE_V1}) 와 다름"
             ),
         ));
     }
@@ -1042,7 +1066,7 @@ pub(super) fn block(
         "tags": tag_counts,
     });
     let mut block = json!({
-        "rule": rule_known.then_some(HONEY_RULE),
+        "rule": rule_name,
         "session": session.map(|d| d.to_string()),
         "produced_at": rfc3339_micros(run.available_at_ns.div_euclid(1_000)),
         "file": honey.path,
@@ -1055,7 +1079,9 @@ pub(super) fn block(
     let runner_why = overlay.blank.clone();
     blank::reason_nulls(&mut block, |key| match key {
         "rule" => blank::unjudgeable(
-            format!("판정 행 규칙 {rules:?} 이 {HONEY_RULE}({HONEY_RULE_CODE}) 가 아님"),
+            format!(
+                "판정 행 규칙 {rules:?} 이 {HONEY_RULE}({HONEY_RULE_CODE}) · {HONEY_RULE_V1}({HONEY_RULE_CODE_V1}) 가 아님"
+            ),
             "scrin_honey rule",
             "다른 규칙",
         ),

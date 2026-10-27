@@ -374,7 +374,7 @@ fn junk_and_story_rows_for_every_lane() {
     let rows = &honey["KR-000100000"];
     for (field, expect) in [
         ("session", Some(20_261_002.0)),
-        ("rule", Some(2_026_102_601.0)),
+        ("rule", Some(stock_analysis::honey::HONEY_RULE_CODE as f64)),
         ("listed", Some(0.0)),
         ("score_ppm", None),
         ("grade", None),

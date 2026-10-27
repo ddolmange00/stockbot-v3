@@ -172,8 +172,10 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     const env = goldenEnvelope('ui.screener.v1', 'f1a0c3e5b7d91c04', GOLDEN_NOW.a, screenerGolden as Parameters<typeof goldenEnvelope>[3]);
     const s = parseScreener(env).data;
     const kr = s.markets.KR.discover!;
-    expect(kr).toMatchObject({ rule: 'honey.2026-10-26.1', session: '2026-09-22' });
-    expect(kr.counts).toMatchObject({ names: 8, scored: 7, listed: 6, status: { CANDIDATE: 0, HELD: 0, SETUP_BELOW: 0, WAITING: 6 } });
+    expect(kr).toMatchObject({ rule: 'honey.2026-10-27.2', session: '2026-09-22' });
+    expect(kr.counts).toMatchObject({ names: 9, scored: 8, listed: 6, status: { CANDIDATE: 0, HELD: 0, SETUP_BELOW: 0, WAITING: 6 } });
+    // 근거 부족(evidence gate) — 점수는 있고 등급이 없는 회사의 칸.
+    expect(kr.counts.grades).toContainEqual(['SHORT', 1]);
     expect(kr.rows.map((r) => [r.code, r.status, r.grade])).toEqual([
       ['005930', 'WAITING', 'S'],
       ['444444', 'WAITING', 'S'],

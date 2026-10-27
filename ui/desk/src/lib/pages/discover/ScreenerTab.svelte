@@ -138,9 +138,9 @@
     sheetOpen = true;
   }
 
-  /** 등급별 수 한 줄(서버 수 · 서버 순서). */
+  /** 등급별 수 한 줄(서버 수 · 서버 순서). `SHORT` = 근거 부족(honey.2026-10-27.2 — 이익 성장 · 현금 품질 중 모름이라 등급을 매기지 않은 회사). */
   function gradeText(d: DiscoverTable): string {
-    return `등급 ${d.counts.grades.map(([k, n]) => `${k} ${countText(n)}`).join(' · ')}`;
+    return `등급 ${d.counts.grades.map(([k, n]) => `${k === 'SHORT' ? '근거 부족' : k} ${countText(n)}`).join(' · ')}`;
   }
 
   /** 시트의 회사 근거 칸 — 아는 값은 두 자리, 모르는 값은 원인의 말을 값 자리에(툴팁 = 항목 설명). */

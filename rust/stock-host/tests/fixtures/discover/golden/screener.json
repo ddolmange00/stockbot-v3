@@ -8,11 +8,12 @@
               "A": 1,
               "B": 0,
               "C": 0,
-              "S": 6
+              "S": 6,
+              "SHORT": 1
             },
             "listed": 6,
-            "names": 8,
-            "scored": 7,
+            "names": 9,
+            "scored": 8,
             "status": {
               "CANDIDATE": 0,
               "HELD": 0,
@@ -670,7 +671,7 @@
               }
             }
           ],
-          "rule": "honey.2026-10-26.1",
+          "rule": "honey.2026-10-27.2",
           "runner_session": null,
           "runner_session_blank_reason": {
             "code": "NOT_APPLICABLE",

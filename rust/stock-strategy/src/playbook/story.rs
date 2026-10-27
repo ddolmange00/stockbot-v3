@@ -77,6 +77,16 @@
 //! the V3 tables; a card with no known item has no score. The grade is the stock grade's ladder
 //! (`super::profile::StockGrade::of_score_ppm`); a 꿀종목 is a company graded S. No news item:
 //! the story run carries no tone for the whole market.
+//!
+//! ## The evidence gate ([`HONEY_RULE`] `honey.2026-10-27.2`)
+//!
+//! 정민님 2026-10-26 17:58 (agreed before the first run, the 10-27 KR distribution measured
+//! first): a company is graded only when both its earnings growth ([`EARN_GROWTH`]) and its cash
+//! quality ([`QUALITY`]) are known ([`HONEY_EVIDENCE`]) — either unknown is 근거 부족, no grade
+//! ([`honey_evidence_short`]); the score is still computed (unknown at 0.5) and kept. Measured on
+//! the 10-27 KR run (`honey.2026-10-26.1`, 2,763 scored): S 106 → 106 · A 557 → 474 · B 1,058 →
+//! 822 · C 1,042 → 357, 1,004 short. A 꿀종목 (S) needed both already. The grade stays display
+//! only — never a candidate's context, never combined.
 
 use stock_domain::market::MarketId;
 
@@ -96,8 +106,23 @@ pub const STORY_RULE_V2: &str = "story.2026-10-25.4";
 /// stock's own story under the V3 tables").
 pub const STORY_RULE_V3: &str = "story.2026-10-26.5";
 
-/// Rule version of the company grade (module doc, "The company grade — 꿀종목").
-pub const HONEY_RULE: &str = "honey.2026-10-26.1";
+/// Rule version of the company grade (module doc, "The company grade — 꿀종목" and "The evidence
+/// gate").
+pub const HONEY_RULE: &str = "honey.2026-10-27.2";
+
+/// The company grade's first rule, before the evidence gate — a run written under it stays read as
+/// written (its grade without the gate).
+pub const HONEY_RULE_V1: &str = "honey.2026-10-26.1";
+
+/// The items a company grade needs known (module doc, "The evidence gate"): the earnings growth and
+/// the cash quality.
+pub const HONEY_EVIDENCE: [&str; 2] = [EARN_GROWTH, QUALITY];
+
+/// The first item of [`HONEY_EVIDENCE`] `card` does not know — `Some` = 근거 부족, the card is not
+/// graded (module doc, "The evidence gate").
+pub fn honey_evidence_short(card: &StoryCard) -> Option<&'static str> {
+    HONEY_EVIDENCE.into_iter().find(|item| !card.known(item))
+}
 
 /// The story is in force from this coverage (FLOW §1-3: under half, `C = P`, recorded
 /// `STORY_COVERAGE_LOW`).
@@ -430,6 +455,7 @@ impl StoryCard {
         self.score_ppm.is_some()
             && (self.rule == STORY_RULE_V3
                 || self.rule == HONEY_RULE
+                || self.rule == HONEY_RULE_V1
                 || self.coverage_ppm >= STORY_IN_FORCE_PPM)
     }
 

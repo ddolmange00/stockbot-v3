@@ -521,8 +521,12 @@ fn the_v3_stock_story_drops_the_net_buying_and_counts_unknown_neutral() {
 #[test]
 fn the_company_grade_reads_the_company_items_only() {
     use stock_strategy::playbook::profile::StockGrade;
-    use stock_strategy::playbook::story::{HONEY_RULE, honey_card};
-    assert_eq!(HONEY_RULE, "honey.2026-10-26.1");
+    use stock_strategy::playbook::story::{
+        HONEY_EVIDENCE, HONEY_RULE, HONEY_RULE_V1, honey_card, honey_evidence_short,
+    };
+    assert_eq!(HONEY_RULE, "honey.2026-10-27.2");
+    assert_eq!(HONEY_RULE_V1, "honey.2026-10-26.1");
+    assert_eq!(HONEY_EVIDENCE, [EARN_GROWTH, QUALITY]);
     for (context, code) in [
         (StoryContext::HoneyKr, "HONEY_KR"),
         (StoryContext::HoneyUs, "HONEY_US"),
@@ -573,4 +577,14 @@ fn the_company_grade_reads_the_company_items_only() {
     let tape = honey_card(MarketId::Us, &[(SMART_MONEY_UD, Some(1.5))], &[]);
     assert_eq!(tape.context, StoryContext::HoneyUs);
     assert_eq!(tape.score_ppm, None, "no company item known: no grade");
+
+    // The evidence gate (honey.2026-10-27.2): graded only with both the earnings growth and the
+    // cash quality known — the score is kept either way.
+    assert_eq!(honey_evidence_short(&card), None);
+    let no_growth = honey_card(MarketId::Kr, &[(QUALITY, Some(0.9))], &[]);
+    assert!(no_growth.score_ppm.is_some(), "the score is still computed");
+    assert_eq!(honey_evidence_short(&no_growth), Some(EARN_GROWTH));
+    let no_quality = honey_card(MarketId::Kr, &[], &states);
+    assert!(no_quality.score_ppm.is_some());
+    assert_eq!(honey_evidence_short(&no_quality), Some(QUALITY));
 }

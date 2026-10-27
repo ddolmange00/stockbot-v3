@@ -192,8 +192,9 @@ fn utc_ns(day: &str, hour: u32, minute: u32) -> i64 {
 }
 
 /// The KR codes the 꿀종목 fixture names, in the symbol master's minting order.
-const HONEY_CODES: [&str; 9] = [
+const HONEY_CODES: [&str; 10] = [
     "005930", "000660", "111111", "222222", "444444", "666666", "333333", "777777", "555555",
+    "888888",
 ];
 
 /// The KR `scrin_honey` set as the story run commits it — the producer's own row writer
@@ -361,6 +362,20 @@ fn install_honey(repo: &LegacyRepo) {
     );
     write("333333", new, 20_260_922, Some(0.0), &price, None);
     write("777777", new, 20_260_922, None, &price, None);
+    // The evidence gate (honey.2026-10-27.2): the cash quality known, the earnings growth not —
+    // scored, not graded (근거 부족), counted under `SHORT`.
+    let mut no_growth = company(Some(0.75));
+    no_growth.retain(|field, _| !field.starts_with("eg_"));
+    rows_of(
+        MarketId::Kr,
+        &ids["888888"],
+        (new, new + 60_000_000_000),
+        20_260_922,
+        &no_growth,
+        &price,
+        None,
+        &mut rows,
+    );
     commit_features(
         &repo.root().join("data/lake/features"),
         rows,
@@ -771,8 +786,8 @@ fn golden_discover_models_are_the_runners_list() {
     assert_eq!(
         kr["counts"],
         json!({
-            "names": 8, "scored": 7, "listed": 6,
-            "grades": {"S": 6, "A": 1, "B": 0, "C": 0},
+            "names": 9, "scored": 8, "listed": 6,
+            "grades": {"S": 6, "A": 1, "B": 0, "C": 0, "SHORT": 1},
             "status": {"CANDIDATE": 0, "HELD": 0, "SETUP_BELOW": 0, "WAITING": 6},
             "tags": {"CHEAP": 5, "PULLBACK": 5, "NEAR_HIGH": 0},
         })
