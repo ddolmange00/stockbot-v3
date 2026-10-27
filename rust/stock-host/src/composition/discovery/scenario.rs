@@ -136,7 +136,7 @@ impl judge::Family for RevisionCtx {
             // ⑦: a factory that could not answer neither revises nor closes (the row holds).
             "next_support_found" => judge::truth(|c, _| match &c.next {
                 Some(Answer::Revised(..)) => Ok(true),
-                Some(Answer::None | Answer::Refused(_)) | None => Ok(false),
+                Some(Answer::None | Answer::Refused(_) | Answer::Lost(_)) | None => Ok(false),
                 Some(Answer::Unknown) => Err(input_missing("next_support")),
             }),
             "next_support_refused" => {
