@@ -1276,7 +1276,7 @@ impl Run<'_> {
                  리드(46)에게 알려 주세요.",
                 self.plan.code,
                 after.map_or_else(|| "읽지 못함".to_string(), |held| held.to_string()),
-                odno.as_deref().unwrap_or("주문번호 모름")
+                odno.as_deref().unwrap_or("증권사 답에 주문번호 없음")
             ));
             return (
                 "HOLDING_LEFT",
@@ -1593,7 +1593,7 @@ fn stop_left_note(code: &str, odno: Option<&str>) -> String {
         "모의 계좌에서 {code} 스톱지정가 매도 주문({})이 미체결로 남았는지 확인하고, 남았으면 취소해 주세요. \
          도구는 다시 보내지 않았습니다.",
         odno.map_or_else(
-            || "주문번호 모름".to_string(),
+            || "증권사 답에 주문번호 없음".to_string(),
             |odno| format!("주문번호 {odno}")
         )
     )
