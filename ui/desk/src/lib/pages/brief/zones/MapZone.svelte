@@ -181,7 +181,6 @@
           {#each [-3, -1, 0, 1, 3] as v (v)}<span><i style:background={bg(v)}></i>{v > 0 ? '+' : v < 0 ? '−' : ''}{Math.abs(v)}%</span>{/each}
           <span><i style:background="var(--s2)"></i>값 없음</span>
           {#if layout && layout.left_out > 0}<span>종목 수 0 · 섹터 없는 분야 {layout.left_out} 제외</span>{/if}
-          <span class="hint">작은 칸은 눌러서 이름 · 등락 보기</span>
         </p>
         {#if picked}
           {@const tail = pickedSector?.tail ? spark(pickedSector.tail.points) : null}
@@ -241,10 +240,6 @@
     width: 14px;
     height: 10px;
     border-radius: 2px;
-  }
-
-  .legend .hint {
-    margin-left: auto;
   }
 
   /* 절대 좌표 칸 — 겹치지 않는다(mapLayout.test). */

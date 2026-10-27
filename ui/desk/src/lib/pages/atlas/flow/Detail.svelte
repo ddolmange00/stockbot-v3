@@ -188,8 +188,6 @@
           <dt>사분면</dt><dd>{q ? `${quadrantWords(q, axes).name}${n !== null ? ` · ${n}거래일째` : ''}` : axes.rot ? '그 세션 서버 사분면 없음' : '두 창 값이 다 있어야 정해진다'}</dd>
           {#if item.spans.length}<dt>섹터 ETF 로 걸친 섹터</dt><dd>{item.spans.map(sectorName).join(' · ')}</dd>{/if}
         </dl>
-      {:else}
-        <p class="dim">그래프나 순위에서 고르면 그 대상의 위치가 나온다.</p>
       {/if}
       {#if axes.rot && item?.rot && item.rot.blank === null}
         {@const line = relLine(item.rot.rel)}

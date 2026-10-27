@@ -172,7 +172,7 @@
       <div class="pio-row">
         <PhoneRow
           title="피오트로스키 9항목"
-          line={pioScore?.coverage !== null && pioScore?.coverage !== undefined ? `관측 ${pioScore.coverage}/9 · 누르면 9항목` : '누르면 9항목 · 보류 사유'}
+          line={pioScore?.coverage !== null && pioScore?.coverage !== undefined ? `관측 ${pioScore.coverage}/9` : '보류'}
           value={pioScore?.score !== null && pioScore?.score !== undefined ? `${pioScore.score}/9` : null}
           onopen={() => (pioOpen = true)}
         />

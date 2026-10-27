@@ -233,7 +233,7 @@
               </div>
             {/each}
           </dl>
-          {#if plan.evidence.rule}<p class="src" use:tip={plan.evidence.rule}>통계 규칙 — 올리면 전문</p>{/if}
+          {#if plan.evidence.rule}<p class="src" use:tip={plan.evidence.rule}>통계 규칙</p>{/if}
         {/if}
 
         {#if plan.stop?.price}

@@ -43,7 +43,7 @@
     const stopped = r && (r.alive === false || r.lifecycle_state === 'STOPPED') && r.supervisor_observed_at ? ` · 러너 정지 기록 ${kstStamp(r.supervisor_observed_at, now.minute)}` : '';
     // 러너 가동 여부가 null 이면(정지 기록도 아님) 그 사유 — 배지가 lifecycle 말이나 '기록 없음'만 보일 때.
     const runnerBlank = data.mode === null && r?.alive !== true && r?.alive !== false && r?.lifecycle_state !== 'STOPPED' ? ` · 러너 가동 여부 값 없음: ${reasonText(r?.blank_reason ?? data.blank_reason)}` : '';
-    return `주문 ${cap}${reason}${stopped}${blank}${runnerBlank} · 누르면 운용 상태`;
+    return `주문 ${cap}${reason}${stopped}${blank}${runnerBlank}`;
   });
 
   /** 모드 배지의 접근 이름 — 받기 전에는 "불러오는 중", 조회 실패면 실패, 받은 뒤 null 이면 "미상". */
@@ -58,7 +58,7 @@
   const requests = $derived(data?.owner_requests ?? null);
   const requestsTip = $derived(
     requests
-      ? `조치 요청 열림 ${requests.open ?? '값 없음'} · 주의 ${requests.attention ?? '값 없음'}${requests.blank_reason ? ` · ${requests.blank_reason}` : requests.open === null || requests.attention === null ? ` · ${NO_REASON}` : ''} · 누르면 목록`
+      ? `조치 요청 열림 ${requests.open ?? '값 없음'} · 주의 ${requests.attention ?? '값 없음'}${requests.blank_reason ? ` · ${requests.blank_reason}` : requests.open === null || requests.attention === null ? ` · ${NO_REASON}` : ''}`
       : data
         ? `조치 요청 정보 없음 — ${reasonText(data.blank_reason)}`
         : null,
@@ -98,9 +98,9 @@
   const bellTip = $derived(
     desk.alertFeedKr.env === null && desk.alertFeedUs.env === null
       ? bellFailed.length
-        ? `알림 센터 — ${bellFailed.join(' · ')} 알림 조회 실패 · 누르면 원인`
+        ? `알림 센터 — ${bellFailed.join(' · ')} 알림 조회 실패`
         : '알림 센터 — 불러오는 중'
-      : `알림 센터 — 새 알림 ${unseen}건${unseenProtect ? ' · 보유 보호 포함' : ''}${bellFailed.length ? ` · ${bellFailed.join(' · ')} 조회 실패(그 시장은 세지 못함)` : ''} · 누르면 목록`,
+      : `알림 센터 — 새 알림 ${unseen}건${unseenProtect ? ' · 보유 보호 포함' : ''}${bellFailed.length ? ` · ${bellFailed.join(' · ')} 조회 실패(그 시장은 세지 못함)` : ''}`,
   );
 
   function openPalette(event: MouseEvent) {
@@ -228,7 +228,7 @@
       type="button"
       class="theme hide-sm"
       onclick={() => prefs.cycleTheme()}
-      use:tip={`화면 테마 — 지금 ${THEME_LABEL[prefs.theme]} · 누르면 다크 → 라이트 → 시스템`}
+      use:tip={`화면 테마 — 지금 ${THEME_LABEL[prefs.theme]}`}
       aria-label="화면 테마 {THEME_LABEL[prefs.theme]} — 바꾸기"
     >
       <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">

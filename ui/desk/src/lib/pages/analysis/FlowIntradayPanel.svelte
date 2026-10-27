@@ -140,7 +140,7 @@
     {#if error}
       <p class="err">장중 수급을 받지 못함 — {describeError(error)} {#if onretry}<button type="button" class="retry" onclick={onretry}>다시</button>{/if}</p>
     {:else}
-      <p class="dim">{pending ? '장중 수급 받는 중' : '종목을 고르면 받는다'}</p>
+      <p class="dim">{pending ? '장중 수급 받는 중' : '종목 없음'}</p>
     {/if}
   {:else}
     {#if error}<p class="err">갱신 실패 — {describeError(error)} · 아래는 마지막으로 받은 값</p>{/if}

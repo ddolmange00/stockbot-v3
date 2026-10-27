@@ -60,7 +60,7 @@
   /** 국장 줄 끝 게이지 = lake 의 KOSPI 공포·탐욕(DAT-22, 서버 산출). 미장 CNN 게이지는 2026-10-18 에 내렸다(머리 주석). */
   const GAUGE_LABEL = '국장 공탐지수';
   const GAUGE_TIP =
-    'KOSPI 공포·탐욕 — 7지표(모멘텀 · 주가 강도 · 시장 폭 · 풋/콜 · 변동성 · 정크본드 수요 · 안전자산 수요), 장중 실시간 — 0 공포 · 100 탐욕. 누르면 출처·추이·구성';
+    'KOSPI 공포·탐욕 — 7지표(모멘텀 · 주가 강도 · 시장 폭 · 풋/콜 · 변동성 · 정크본드 수요 · 안전자산 수요), 장중 실시간 — 0 공포 · 100 탐욕';
   const mc = $derived(desk.marketContext.env?.data ?? null);
   /** 국장 보드 칸(생산자 key) → 시장 폭·장전 예상 보드. */
   const BOARD_OF: Readonly<Record<string, 'kospi' | 'kosdaq'>> = { KOSPI: 'kospi', KOSDAQ: 'kosdaq' };

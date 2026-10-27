@@ -156,7 +156,7 @@
   function evidenceTip(e: ReportEvidence, drawn: string | null): string {
     const g = reportSay('gradeMeaning', e.grade);
     const shown = drawn !== null && drawn !== e.display ? ` · 리포트 표기 ${e.display}` : '';
-    return `${evidenceLabel(e).text}${shown} · 등급 ${e.grade}${g.known ? ` ${g.text}` : ''} · ${e.source} — 누르면 근거`;
+    return `${evidenceLabel(e).text}${shown} · 등급 ${e.grade}${g.known ? ` ${g.text}` : ''} · ${e.source}`;
   }
 
   /** 금액 행의 배율 하나(그 행 금액 칸의 가장 큰 절댓값) — 행 이름 칸이 없으면 배율을 보일 곳이 없어 칸마다 `display`. */

@@ -93,7 +93,7 @@
 <div class="ws" role="dialog" aria-modal="true" aria-label="{title} 차트 작업면">
   <header class="hd">
     <h2>{title} <span class="dim">차트 작업면</span></h2>
-    <button type="button" class="close" bind:this={closeBtn} onclick={onclose}>닫기 <kbd>Esc</kbd></button>
+    <button type="button" class="close" bind:this={closeBtn} onclick={onclose}>닫기</button>
   </header>
   <div class="body">
     <div class="main">
@@ -168,12 +168,6 @@
   .close:focus-visible {
     outline: 2px solid var(--pt);
     outline-offset: 2px;
-  }
-
-  kbd {
-    font-family: var(--f-mono);
-    font-size: var(--fs-12);
-    color: var(--ink3);
   }
 
   .body {

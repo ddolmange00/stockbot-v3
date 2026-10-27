@@ -327,7 +327,7 @@
         type="button"
         class="feed-err"
         onclick={() => retryTopic('indexStrip')}
-        use:tip={`갱신 실패 — ${describeError(strip.error)}. 마지막 수신값을 흐리게 표시 중. 누르면 다시 시도`}
+        use:tip={`갱신 실패 — ${describeError(strip.error)}`}
         aria-label="지수 테이프 갱신 실패 — 다시 시도"
       >
         <span class="err-dot" aria-hidden="true"></span>

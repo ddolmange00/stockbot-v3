@@ -33,7 +33,7 @@
 </script>
 
 {#if undigested > 0 && shown.length > 0}
-  <p class="nog" use:tip={'요지 = 공시 원문을 해석 생산자가 요약한 한 줄 — 없는 건은 행을 펼치면 원문 추출 문장·원문 링크'}>요지 — {undigested === shown.length ? '모든 행' : `${undigested}건`} 아직 없음</p>
+  <p class="nog">요지 — {undigested === shown.length ? '모든 행' : `${undigested}건`} 아직 없음</p>
 {/if}
 <ul class="dl">
   {#each shown as g (g.key)}

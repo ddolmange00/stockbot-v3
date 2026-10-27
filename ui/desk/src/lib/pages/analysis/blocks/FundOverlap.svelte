@@ -116,8 +116,6 @@
         </div>
       {/if}
     {/if}
-  {:else}
-    <p class="dim">비교할 ETF 를 고르면 두 ETF 의 최신 보고로 겹침을 본다.</p>
   {/if}
 </div>
 

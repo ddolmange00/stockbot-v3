@@ -1958,7 +1958,7 @@
         {#each hoverBreaks as mark (mark.status + mark.trade_date)}
           <span class="zone">
             {#each breakLines(mark) as text, k (k)}<span class:zh={k === 0}>{text}</span>{/each}
-            {#if mark.verdict?.evidence_url}<span>누르면 근거 열기</span>{/if}
+            
           </span>
         {/each}
       </div>

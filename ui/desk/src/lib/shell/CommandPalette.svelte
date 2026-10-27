@@ -336,7 +336,6 @@
   {/if}
 
   <footer class="foot">
-    <span class="keys"><kbd>↑</kbd><kbd>↓</kbd> 이동 · <kbd>Enter</kbd> 종목분석 · <kbd>Shift Enter</kbd> 퀵 드로어 · <kbd>Esc</kbd> 닫기</span>
     <span class="dict">
       {#if dict.env}
         종목 사전 {dict.env.count.toLocaleString('ko-KR')}종목 · {kstStamp(dict.env.generated_at)}
@@ -554,20 +553,9 @@
     color: var(--ink3);
   }
 
-  .keys {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-  }
-
   @media (max-width: 760px) {
     .palette {
       max-height: calc(100dvh - var(--panel-top, 0px) - 10px);
-    }
-
-    .keys {
-      display: none;
     }
   }
 </style>

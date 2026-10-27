@@ -280,7 +280,7 @@ export function holdingLines(
         name: h.name ?? h.symbol ?? h.instrument_id,
         code: h.symbol,
         meta,
-        nameTip: `${say('strategy', h.strategy, h.strategy)} ${h.package_version} · 누르면 로트 자세히`,
+        nameTip: `${say('strategy', h.strategy, h.strategy)} ${h.package_version}`,
         held,
         status: statusOf(h, held),
         // 수량도 증권사 값(FIX-1025 E5 — 계좌 = 증권사 그대로), 러너 장부 수량은 다를 때만 툴팁.

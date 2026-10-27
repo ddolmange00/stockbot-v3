@@ -182,8 +182,8 @@
     drawings = next;
     if (drawKey) saveFailed = !saveDrawings(drawKey, next);
   }
-  const TOOL_NOTE: Partial<Record<DrawTool, string>> = { trend: '추세선 · 차트에서 두 점을 누르세요', hline: '수평선 · 차트에서 한 점을 누르세요', rect: '사각형 · 두 꼭짓점을 누르세요', fib: '피보나치 되돌림 · 고점과 저점을 누르세요', text: '텍스트 · 적을 자리를 누르세요' };
-  const toolNote = $derived(TOOL_NOTE[tool] ? `${TOOL_NOTE[tool]}${magnet ? ' · 자석 켜짐(봉 시 · 고 · 저 · 종)' : ''}` : drawHidden && drawings.length ? `내 그림 ${drawings.length}개 숨김 · 눈 단추로 다시 표시` : null);
+  const TOOL_NOTE: Partial<Record<DrawTool, string>> = { trend: '추세선', hline: '수평선', rect: '사각형', fib: '피보나치 되돌림', text: '텍스트' };
+  const toolNote = $derived(TOOL_NOTE[tool] ? `${TOOL_NOTE[tool]}${magnet ? ' · 자석 켜짐(봉 시 · 고 · 저 · 종)' : ''}` : drawHidden && drawings.length ? `내 그림 ${drawings.length}개 숨김` : null);
   const TOOLS: readonly { key: DrawTool; label: string; d: string }[] = [
     { key: 'cross', label: '십자선', d: 'M12 3v18M3 12h18' },
     { key: 'trend', label: '추세선', d: 'M5 19L19 5M3.5 19a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M17.5 5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0' },
@@ -327,7 +327,7 @@
   function pickAnchor(index: number) {
     const ts = data?.row_ts?.[index];
     if (ts === undefined) {
-      pickNote = '실시간으로 덧붙인 봉은 앵커로 고를 수 없음 — 받은 봉을 누르세요';
+      pickNote = '실시간으로 덧붙인 봉은 앵커로 고를 수 없음';
       return;
     }
     picking = false;
@@ -650,7 +650,7 @@
       {#if v2 && toolNote}<span class="older">{toolNote}</span>{/if}
       {#if pending}<LoadingNote label={TF_LABEL[tf] ?? null} {since} />{/if}
       {#if olderBusy}<span class="older">지난 {pageUnit(data.tf)} 받는 중</span>{/if}
-      {#if pickNote}<span class="older">{pickNote}</span>{:else if picking}<span class="older">앵커로 쓸 봉을 누르세요</span>{/if}
+      {#if pickNote}<span class="older">{pickNote}</span>{/if}
       {#if data.market === 'US'}
         <Segmented label="차트 원천" options={[{ id: 'ours', label: '우리 차트' }, { id: 'tv', label: 'TradingView' }]} value={tvMode ? 'tv' : 'ours'} onchange={(v) => setView(v as 'ours' | 'tv')} />
       {/if}
@@ -770,7 +770,7 @@
         {#if marks.length}<span class="lg">▼ 공시 접수일(같은 날 여럿이면 숫자)</span>{/if}
         {#if marks.some((m) => m.hard)}<span class="lg warn">▼ 경고색 = 러너 공시 규칙이 신규 매수 차단 · 보유 청산 · 불타기 동결을 거는 공시</span>{/if}
         {#if pendingBreaks}<span class="lg">● 검증 대기 {pendingBreaks}곳(원장이 설명하지 못하는 큰 하루 변동 — 자르지 않고 이어 그림)</span>{/if}
-        {#if checkedBreaks}<span class="lg">● 검증됨 {checkedBreaks}곳(표식을 누르면 근거)</span>{/if}
+        {#if checkedBreaks}<span class="lg">● 검증됨 {checkedBreaks}곳</span>{/if}
         {#if focus && data.tf === 'D1' && !focusIn(ov?.setups, focus.key)}
           <span class="lg">고른 셋업 {focus.name} — 이 차트 겹침에 없음 <button type="button" class="unfocus" onclick={() => setupFocus.clear()}>지우기</button></span>
         {/if}
