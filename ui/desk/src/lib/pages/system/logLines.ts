@@ -4,6 +4,9 @@
  * 오류 · 경고는 데스크 화면과 같은 글자 모양 검사(`ERRORISH` · `WARNISH`, 판정 아님), 시각은 줄이 적은 값(시간대가 적힌 것만 KST 로 옮김).
  * 모양 셋: JSON 줄(`{"ts", "level", "logger", "msg"}` — 디스코드 표면), `2026-10-27T00:20:06Z [ingest_daily] …`(일봉 적재),
  * 시간대 없는 `2026-09-25 14:00:00 INFO …`(그대로 둔다). 그 밖은 원문이 곧 내용.
+ * 내용 속 긴 괄호 묶음은 개수로 접는다(10-28 — 미장 일봉 적재 `done market=US exit=0 results=[{…} 41개]` 가 폰 두 줄을 JSON 원문으로 채우던 것):
+ * 40자 넘는 `[…]` · `{…}`(따옴표 안 괄호는 셈에서 뺌)가 JSON 이면 배열 `[41건]` · 객체 `{키 N개}`, 짝은 맞는데 JSON 이 아니면(파이썬 repr 등)
+ * `[…]` · `{…}`. 세기만 하고 해석하지 않는다. 짧은 묶음 · 짝이 안 맞는 괄호는 그대로, 원문(`text` — 시트 · 데스크 줄)도 그대로.
  */
 
 /** 오류·경고로 보이는 줄(글자 모양만 — 판정 아님). 데스크 줄 강조 · 요약 수와 같은 검사. */
@@ -21,8 +24,64 @@ export interface LogLine {
   at: string | null;
   /** 시간대 없이 적힌 시각 글자('2026-09-25 14:00:00') — 옮기지 않고 그대로. */
   wall: string | null;
-  /** 보일 내용 — JSON 이면 msg, `[꼬리표]` 줄이면 꼬리표 뒤, 시간대 없는 시각 줄이면 시각 · 등급 뒤, 아니면 원문. */
+  /** 보일 내용 — JSON 이면 msg, `[꼬리표]` 줄이면 꼬리표 뒤, 시간대 없는 시각 줄이면 시각 · 등급 뒤, 아니면 원문. 긴 괄호 묶음은 개수로 접음(`foldPayloads`). */
   msg: string;
+}
+
+/** 이보다 긴 괄호 묶음만 접는다 — `{"exit": 0}` 같은 짧은 것은 읽히는 그대로. */
+const FOLD_OVER = 40;
+
+/** `start` 의 `[` · `{` 와 짝인 닫는 괄호 위치(따옴표 `"` · `'` 안은 셈에서 뺌, `\` 다음 글자는 건너뜀) — 짝이 없거나 어긋나면 -1. */
+function closingOf(s: string, start: number): number {
+  const want: string[] = [];
+  let quote: string | null = null;
+  for (let i = start; i < s.length; i++) {
+    const c = s[i];
+    if (quote !== null) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === '[') want.push(']');
+    else if (c === '{') want.push('}');
+    else if (c === ']' || c === '}') {
+      if (want.pop() !== c) return -1;
+      if (want.length === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** 묶음 하나를 개수로 — JSON 배열 `[N건]` · 객체 `{키 N개}`, JSON 이 아니면 `[…]` · `{…}`. */
+function foldSpan(span: string): string {
+  try {
+    const v: unknown = JSON.parse(span);
+    if (Array.isArray(v)) return `[${v.length}건]`;
+    if (v !== null && typeof v === 'object') return `{키 ${Object.keys(v).length}개}`;
+  } catch {
+    // 짝은 맞지만 JSON 이 아님(홑따옴표 repr 등) — 아래 말줄임.
+  }
+  return span.startsWith('[') ? '[…]' : '{…}';
+}
+
+/** 내용 속 바깥쪽 괄호 묶음 가운데 `FOLD_OVER` 자를 넘는 것을 개수로 접는다(머리말 참고). 짝이 안 맞는 괄호는 글자 그대로 두고 다음 글자부터 다시 찾는다. */
+export function foldPayloads(msg: string): string {
+  let out = '';
+  let i = 0;
+  while (i < msg.length) {
+    const c = msg[i];
+    const end = c === '[' || c === '{' ? closingOf(msg, i) : -1;
+    if (end < 0) {
+      out += c;
+      i++;
+      continue;
+    }
+    const span = msg.slice(i, end + 1);
+    out += span.length > FOLD_OVER ? foldSpan(span) : span;
+    i = end + 1;
+  }
+  return out;
 }
 
 /** 소수 초를 밀리초(셋째 자리)까지 — `2026-09-08T23:57:33.121072+00:00` 을 `Date.parse` 가 고르게 읽게. */
@@ -37,6 +96,12 @@ const ISO_HEAD = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:
 const WALL_HEAD = /^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})(?:[.,]\d+)?\s+(?:(?:DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)\s+)?(.*)$/;
 
 export function parseLogLine(text: string, no: number): LogLine {
+  const line = shapeOf(text, no);
+  return { ...line, msg: foldPayloads(line.msg) };
+}
+
+/** 모양 셋(머리말)으로 읽은 줄 — 내용은 아직 접기 전. */
+function shapeOf(text: string, no: number): LogLine {
   const base = { no, text, err: ERRORISH.test(text), warn: WARNISH.test(text) };
   const t = text.trim();
   if (t.startsWith('{')) {

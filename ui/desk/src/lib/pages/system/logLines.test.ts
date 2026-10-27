@@ -25,6 +25,36 @@ describe('로그 폰 줄(10-27)', () => {
     expect(parseLogLine('{"ts": broken', 2)).toMatchObject({ at: null, msg: '{"ts": broken' });
   });
 
+  it('긴 JSON 배열은 개수로(10-28 미장 일봉 적재 줄 — 세션 40 + 기준지수 1), 원문은 그대로', () => {
+    const days: string[] = [];
+    for (const d = new Date(Date.UTC(2026, 8, 1)); d.getTime() <= Date.UTC(2026, 9, 27); d.setUTCDate(d.getUTCDate() + 1)) {
+      const iso = d.toISOString().slice(0, 10);
+      if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6 && iso !== '2026-09-07') days.push(iso);
+    }
+    const results = [
+      ...days.map((date, i) => (i === days.length - 1 ? `{"date": "${date}", "exit": 0, "refill": []}` : `{"date": "${date}", "exit": 0, "skipped": true}`)),
+      '{"benchmark": "SPY", "exit": 0, "sessions": 40}',
+    ];
+    expect(days.length).toBe(40);
+    expect(results.length).toBe(41);
+    const text = `2026-10-27T21:40:12Z [ingest_daily] done market=US exit=0 results=[${results.join(', ')}]`;
+    const l = parseLogLine(text, 9);
+    expect(l).toMatchObject({ text, at: '2026-10-27T21:40:12.000Z', msg: 'done market=US exit=0 results=[41건]', err: false });
+  });
+
+  it('짧은 JSON 은 그대로, 따옴표 안 괄호는 셈에서 뺌, 짝은 맞는데 JSON 아닌 묶음(파이썬 repr)은 말줄임', () => {
+    expect(parseLogLine('2026-10-27T00:20:06Z [ingest_daily] done market=KR exit=0 refill=[] last={"exit": 0}', 1).msg).toBe('done market=KR exit=0 refill=[] last={"exit": 0}');
+    expect(parseLogLine('2026-10-27T00:20:06Z [ingest_daily] ids=["x]1", "y[2", "z}3", "w{4", "v5", "u6", "t7"] ok', 1).msg).toBe('ids=[7건] ok');
+    expect(parseLogLine("2026-09-25 14:00:00 INFO refill dates=['2026-09-01', '2026-09-02', '2026-09-03', '2026-09-04'] done", 1).msg).toBe('refill dates=[…] done');
+    expect(parseLogLine("2026-09-25 14:00:00 INFO state={'session': 'abc', 'seq': 42, 'resumed': True, 'shard': None}", 1).msg).toBe('state={…}');
+  });
+
+  it('긴 JSON 객체는 키 수로 — JSON 줄의 msg 안에서도', () => {
+    const text = JSON.stringify({ ts: '2026-09-08T23:57:33.121072+00:00', level: 'INFO', logger: 'discord.gateway', msg: 'gateway state {"session": "abc", "seq": 42, "resumed": true, "shard": null}' });
+    const l = parseLogLine(text, 2);
+    expect(l).toMatchObject({ text, at: '2026-09-08T23:57:33.121Z', msg: 'gateway state {키 4개}' });
+  });
+
   it('기본 로그 = 읽은 것 가운데 마지막 수정이 가장 늦은 것, 없으면 첫 로그', () => {
     const logs = [
       { id: 'discord', status: 'OK', modified_at: '2026-09-15T14:48:11.896758Z' },
