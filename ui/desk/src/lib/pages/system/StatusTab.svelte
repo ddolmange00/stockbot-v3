@@ -6,6 +6,8 @@
    * 글은 한국어만(2026-10-26 정민님 폰 점검): 서비스 id · PID · 실패 원문 · 경로 · 해시 · 세대 번호 · 값 없는 칸은 보이지 않는다.
    * 폰(≤ 760px, 정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 요약 줄 아래 큰 줄 여섯(`PhoneRow` — 프로세스 · 마지막 자료 ·
    * 배치 작업 · 안전 · 장부 · 전략 패키지 · 자료 세부, 오른쪽 숫자 하나) → 누르면 아래 시트에 데스크와 같은 표 · 목록. 운영 명령은 그 자리에.
+   * 10-27 폰 문법(정민님 "저런느낌좋아"): 첫 줄과 같은 말을 되풀이하던 요약 줄(프로세스 7/7 가동) 대신 구획 머리(`PhoneHead`) 셋 —
+   * 가동(오른쪽 = 운용 방식) · 운영 명령 · 전략 · 자료.
    */
   import { demandTopics, desk } from '../../data/client.svelte';
   import { currentError } from '../../data/protocol';
@@ -17,6 +19,7 @@
   import { serviceName } from '../../shell/processCaution';
   import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import PhoneHead from '../../widgets/PhoneHead.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import Term from '../../widgets/Term.svelte';
   import { viewport } from '../../shell/viewport.svelte';
@@ -178,6 +181,7 @@
 
 {#snippet cardHead()}<h2 class="sheet-h">{card ? CARD_TITLE[card] : ''}</h2>{/snippet}
 
+{#if !phone}
 <p class="sum">
   <span class="dot {sum.down.length ? 'crit' : sum.total ? 'ok' : ''}" aria-hidden="true"></span>
   <span>프로세스 <b class="m">{sum.up}/{sum.total}</b> 가동</span>
@@ -185,8 +189,12 @@
   {#if jobs.length}<span class="part">배치 작업 {jobs.length}개{#if sum.jobsFailed} · <b class="wn">실패 {sum.jobsFailed}</b>{/if}{#if sum.jobsBroken} · 기록 못 읽음 {sum.jobsBroken}{/if}</span>{/if}
   {#if d.execution_mode?.mode}<span class="part">운용 {say('execMode', d.execution_mode.mode)}</span>{/if}
 </p>
+{/if}
 
 {#if phone}
+  <!-- 폰(10-27 폰 문법): 요약 줄 대신 구획 머리 셋(가동 · 운영 명령 · 전략 · 자료) — 프로세스 수 · 멈춘 것 · 배치 실패는 첫 줄들이 말하고,
+       운용 방식은 머리 오른쪽에. -->
+  <PhoneHead title="가동" aside={d.execution_mode?.mode ? `운용 ${say('execMode', d.execution_mode.mode)}` : null} />
   <div class="plist">
     <PhoneRow
       title="프로세스"
@@ -221,11 +229,10 @@
     />
   </div>
 
-  <section class="sec" aria-label="운영 명령">
-    <h2 class="sh">운영 명령</h2>
-    <CommandBar scope="PLATFORM" owner="system-platform" />
-  </section>
+  <PhoneHead title="운영 명령" />
+  <CommandBar scope="PLATFORM" owner="system-platform" />
 
+  <PhoneHead title="전략 · 자료" />
   <div class="plist">
     <div use:tip={pkgWhy.raw}>
       <PhoneRow

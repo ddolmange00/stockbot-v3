@@ -3,17 +3,26 @@
    * 시스템 · 로그 — plan/UI.md §5.6 · §20 `ui.log_tail.v1` · TERDIEN 시안 SysLogs(10-19). 로그 파일이 바뀌면 서버가 끝부분(최근 줄 · 끝 64KB)을
    * 다시 읽어 게시하고 WS invalidate 로 알린다. 비밀 이름 뒤 값은 서버가 가린 채로 온다.
    * 화면이 하는 일: 프로세스 선택 · 찾기(보이는 줄 거르기) · 오류 줄 강조 · 오류만 · 자동 스크롤. 오류·경고 수 = 받은 꼬리 안 글자 모양 수(판정 아님).
-   * 폰(≤ 760px, 2026-10-26 — 페이지 안에 또 굴러가는 로그 상자가 겹쳐 두 번 굴려야 했던 것): 로그는 페이지와 한 스크롤(상자 높이 = 줄 수).
-   * 자동 스크롤은 로그 끝을 보고 있을 때만 새 줄을 따라 내려간다 — 처음 열 때 요약 · 고르기 줄을 밀어내지 않는다. 누르는 자리 44px · 입력 16px.
+   * 처음 여는 로그 = 읽은 로그 가운데 마지막 수정이 가장 늦은 것(`latestLog` — 41일 전 디스코드 표면을 먼저 열던 것, 10-27).
+   * 폰(≤ 760px, 10-27 폰 문법 — 정민님 "저런느낌좋아", 꼬리 118줄의 JSON 원문이 페이지를 44,000px 로 늘리던 것): 요약 = 숫자 칸 한 줄
+   * (오류 · 경고 · 마지막 기록), 줄은 최근 것부터 날짜 머리 밑에 한 줄 한 행(시각 · 오류/경고 | 내용 두 줄까지 — `logLines.ts`), 앞 20줄 +
+   * [더 보기] 50줄씩, 누르면 시트에 원문 전체. 최근 줄이 맨 위라 자동 스크롤 · 오류 강조 단추는 폰에 두지 않는다(오류 줄은 늘 표시).
+   * 누르는 자리 44px · 입력 16px.
    */
-  import { untrack } from 'svelte';
   import { demandTopics, desk } from '../../data/client.svelte';
-  import { ago, kstStamp } from '../../format';
+  import { ago, kstDay, kstStamp } from '../../format';
   import { now } from '../../now.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
+  import PhoneHead from '../../widgets/PhoneHead.svelte';
+  import { groupRunsBy, moreLabel, nextShown } from '../../widgets/phoneList';
+  import PhoneMore from '../../widgets/PhoneMore.svelte';
+  import PhoneStats from '../../widgets/PhoneStats.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import { viewport } from '../../shell/viewport.svelte';
+  import { dayHead } from '../auto/ledgerPhone';
+  import { latestLog, parseLogLine, type LogLine } from './logLines';
 
   $effect(() => demandTopics('system-logs', ['systemLogs']));
   const topic = $derived(desk.systemLogs);
@@ -25,9 +34,6 @@
   let errorsOnly = $state(false);
   let box = $state<HTMLElement | null>(null);
 
-  /** 오류·경고로 보이는 줄(글자 모양만 — 판정 아님). */
-  const ERRORISH = /\b(ERROR|CRITICAL|FATAL|Traceback|panicked|exit=[1-9])/;
-  const WARNISH = /\b(WARN|WARNING)\b/;
   /** 빠른 찾기 — 로그 글자(영어 원문)로 거르고, 단추 이름은 한국어. */
   const QUICK: readonly (readonly [string, string])[] = [
     ['ERROR', '오류'],
@@ -37,58 +43,70 @@
   ];
 
   const phone = $derived(viewport.narrow);
-  /** 폰: 로그 끝이 화면 아래(탭 바 위)에 보이는가 — 스크롤할 때마다 잰다. */
-  let nearEnd = $state(false);
-  function tabbarH(): number {
-    return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tabbar-h')) || 0;
-  }
-  function measureEnd() {
-    if (box) nearEnd = box.getBoundingClientRect().bottom - (innerHeight - tabbarH()) < 80;
-  }
-  $effect(() => {
-    if (!phone) return;
-    addEventListener('scroll', measureEnd, { passive: true });
-    return () => removeEventListener('scroll', measureEnd);
-  });
-  // 상자가 처음 그려질 때(프로세스를 바꿔 다시 그려질 때도) 한 번 잰다 — 스크롤하지 않아도 끝이 보이면 새 줄을 따라간다.
-  $effect(() => {
-    if (phone && box) requestAnimationFrame(measureEnd);
-  });
 
   $effect(() => {
-    // 새 줄이 오면 맨 아래로(자동 스크롤이 켜져 있을 때만).
+    // 새 줄이 오면 맨 아래로(자동 스크롤이 켜져 있을 때만 — 데스크 폭의 굴러가는 상자. 폰은 최근 줄이 맨 위).
     void topic.env?.snapshot_id;
     void selected;
     void errorsOnly;
-    if (!follow || !box) return;
-    if (!phone) {
-      box.scrollTop = box.scrollHeight;
-      return;
-    }
-    // 끝을 보고 있는지는 새 줄이 온 순간에만 본다(스크롤만으로는 끌어내리지 않는다).
-    if (untrack(() => nearEnd)) {
-      const b = box;
-      requestAnimationFrame(() => scrollTo({ top: scrollY + b.getBoundingClientRect().bottom - (innerHeight - tabbarH()) + 8 }));
-    }
+    if (phone || !follow || !box) return;
+    box.scrollTop = box.scrollHeight;
   });
+
+  // ── 폰: 최근 줄부터 앞 20줄 + [더 보기] 50줄씩 · 원문 시트 ──
+  const PFIRST = 20;
+  const PSTEP = 50;
+  let plimit = $state(PFIRST);
+  $effect(() => {
+    void selected;
+    void errorsOnly;
+    void query;
+    plimit = PFIRST;
+  });
+  /** 줄의 날짜 머리 열쇠 — 시간대가 적힌 시각은 KST 날짜, 시간대 없는 시각은 적힌 날짜, 시각이 없으면 ''(머리 없음). */
+  const dayKey = (l: LogLine) => (l.at ? kstDay(Date.parse(l.at)) : l.wall ? l.wall.slice(0, 10) : '');
+  /** 줄의 시각 글자 — 날짜는 머리가 말하므로 시각만(KST), 시간대 없는 시각은 적힌 그대로. */
+  const timeOf = (l: LogLine) => (l.at ? kstStamp(l.at, Date.parse(l.at)) : l.wall ? l.wall.slice(11) : null);
+  let rawLine = $state.raw<LogLine | null>(null);
+  let rawOpen = $state(false);
+  function openRaw(l: LogLine) {
+    rawLine = l;
+    rawOpen = true;
+  }
 </script>
+
+{#snippet rawHead()}<h2 class="raw-h">{rawLine ? `${rawLine.no}번째 줄` : '로그 줄'}</h2>{/snippet}
 
 <TopicBody state={topic} topic="systemLogs">
   {#snippet skeleton()}<SkLines lines={14} />{/snippet}
   {#snippet children(env)}
     {@const d = env.data}
-    {@const current = d.logs.find((l) => l.id === selected) ?? d.logs.find((l) => l.status === 'OK') ?? d.logs[0] ?? null}
-    {@const all = (current?.lines ?? []).map((text, i) => ({ no: i + 1, text, err: ERRORISH.test(text), warn: WARNISH.test(text) }))}
+    {@const current = d.logs.find((l) => l.id === selected) ?? latestLog(d.logs)}
+    {@const all = (current?.lines ?? []).map((text, i) => parseLogLine(text, i + 1))}
     {@const lines = all.filter((l) => (!errorsOnly || l.err) && (!query || l.text.toLowerCase().includes(query.toLowerCase())))}
     {@const errN = all.filter((l) => l.err).length}
     {@const warnN = all.filter((l) => l.warn && !l.err).length}
 
+    {#if phone}
+      <!-- 폰 요약 = 숫자 칸 한 줄(어느 로그인지는 아래 고르기 줄이 말한다). -->
+      {#if current?.lines}
+        <PhoneStats
+          label="{current.label} 요약"
+          stats={[
+            { label: '오류', value: String(errN), hint: `꼬리 ${all.length}줄 안 글자 모양 수` },
+            { label: '경고', value: String(warnN) },
+            current.modified_at ? { label: '마지막 기록', value: ago(current.modified_at, now.ms), hint: kstStamp(current.modified_at, now.ms) } : { label: '마지막 기록', value: null, why: '시각 없음' },
+          ]}
+        />
+      {/if}
+    {:else}
     <p class="sum">
       <span class="dot {current?.status !== 'OK' ? '' : errN ? 'warn' : 'ok'}" aria-hidden="true"></span>
       <span>{current ? current.label : '로그 없음'}</span>
       {#if current?.lines}<span class="part">꼬리 {all.length}줄 중 오류 <b class="m" class:wn={errN > 0}>{errN}</b> · 경고 <b class="m">{warnN}</b></span>{/if}
       {#if current?.modified_at}<span class="part">마지막 수정 <b class="m">{kstStamp(current.modified_at, now.ms)}</b> · {ago(current.modified_at, now.ms)}</span>{/if}
     </p>
+    {/if}
 
     <div class="ctl">
       <div class="procs" role="group" aria-label="프로세스">
@@ -104,9 +122,9 @@
         </div>
         <div class="quick">{#each QUICK as [q, name] (q)}<button type="button" class="qc" aria-pressed={query === q} onclick={() => (query = query === q ? '' : q)}>{name}</button>{/each}</div>
         <div class="toggles">
-          <label><input type="checkbox" bind:checked={highlight} /> 오류 강조</label>
+          {#if !phone}<label><input type="checkbox" bind:checked={highlight} /> 오류 강조</label>{/if}
           <label><input type="checkbox" bind:checked={errorsOnly} /> 오류만</label>
-          <label><input type="checkbox" bind:checked={follow} /> 자동 스크롤</label>
+          {#if !phone}<label><input type="checkbox" bind:checked={follow} /> 자동 스크롤</label>{/if}
         </div>
       {/if}
     </div>
@@ -114,6 +132,28 @@
     {#if current}
       {#if current.lines === null}
         <p class="blank"><Term domain="status" code={current.status} /> — {current.blank_reason ?? '로그를 읽지 못함'}</p>
+      {:else if phone}
+        <!-- 폰: 최근 줄부터, 날짜 머리 + 한 줄 한 행(시각 · 오류/경고 | 내용 두 줄까지), 누르면 원문 시트. -->
+        {@const newest = [...lines].reverse()}
+        {@const pmore = moreLabel(newest.length, plimit, PFIRST, '줄')}
+        <div class="plog" role="log" aria-label="{current.label} 로그 — 최근 줄부터">
+          {#each groupRunsBy(newest.slice(0, plimit), dayKey) as day (day.key + day.items[0].no)}
+            {#if day.key}<PhoneHead level="group" title={dayHead(day.key, kstDay(now.minute))} />{/if}
+            {#each day.items as l (l.no)}
+              {@const t = timeOf(l)}
+              <button type="button" class="lrow press" class:err={l.err} onclick={() => openRaw(l)}>
+                <span class="lmeta">
+                  {#if t}<span class="tnum">{t}</span>{/if}
+                  {#if l.err}<b class="lv">오류</b>{:else if l.warn}<b class="lv wn">경고</b>{/if}
+                </span>
+                <span class="lmsg">{l.msg}</span>
+              </button>
+            {/each}
+          {/each}
+          {#if lines.length === 0}<p class="blank">일치 0{query ? ` · 찾기 "${query}"` : ''}</p>{/if}
+        </div>
+        {#if pmore}<PhoneMore text={pmore} onclick={() => (plimit = nextShown(newest.length, plimit, PFIRST, PSTEP))} />{/if}
+        <p class="pfoot">꼬리 {all.length}줄 중 {lines.length}줄 · 서버가 최근 {d.line_cap}줄까지 읽음 · {d.masking}</p>
       {:else}
         <!-- 스크롤되는 로그 영역은 키보드로도 굴릴 수 있어야 한다(포커스 가능). -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -124,12 +164,22 @@
         <div class="foot">
           <span>표시 <span class="m">{lines.length}</span> / <span class="m">{all.length}</span></span>
           <span>최근 {d.line_cap}줄 · {d.masking}</span>
-          <span>{follow ? (phone && !nearEnd ? '자동 스크롤 — 끝까지 내리면 따라감' : '자동 스크롤 켜짐') : '자동 스크롤 멈춤'}</span>
+          <span>{follow ? '자동 스크롤 켜짐' : '자동 스크롤 멈춤'}</span>
         </div>
       {/if}
     {/if}
   {/snippet}
 </TopicBody>
+
+{#if phone && rawLine}
+  {@const l = rawLine}
+  <Sheet open={rawOpen} onclose={() => (rawOpen = false)} label="로그 줄 원문" head={rawHead}>
+    <div class="raw-b">
+      {#if l.at || l.wall}<p class="raw-t tnum">{l.at ? kstStamp(l.at, now.ms) : l.wall}{l.err ? ' · 오류 모양' : l.warn ? ' · 경고 모양' : ''}</p>{/if}
+      <pre class="raw">{l.text}</pre>
+    </div>
+  </Sheet>
+{/if}
 
 <style>
   .ctl {
@@ -297,19 +347,78 @@
       height: 20px;
       accent-color: var(--ink);
     }
-    /* 한 스크롤: 상자 높이 = 줄 수(페이지가 굴린다). */
-    .tail {
-      height: auto;
-      overflow: visible;
-      font-size: 13px;
+    /* 폰 줄(10-27 폰 문법): 굴러가는 상자 없이 페이지 한 스크롤, 한 줄 한 행 — 위 시각 · 오류/경고(작게), 아래 내용 두 줄까지. */
+    .plog {
+      border-top: 1px solid var(--line);
     }
-    .ln {
-      grid-template-columns: 32px minmax(0, 1fr);
+    .lrow {
+      display: grid;
+      gap: 2px;
+      width: 100%;
+      min-height: 56px;
+      padding: 8px 0;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      background: none;
+      color: var(--ink);
+      text-align: left;
+      font: inherit;
+      cursor: pointer;
+    }
+    .lmeta {
+      display: flex;
+      align-items: baseline;
       gap: 8px;
-      padding: 0 4px;
+      font-size: 12px;
+      color: var(--ink3);
     }
-    .foot {
+    .lv {
+      font-weight: 600;
+      color: var(--up);
+    }
+    .lv.wn {
+      color: var(--warn);
+    }
+    .lmsg {
+      display: -webkit-box;
+      overflow: hidden;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      font-size: 14px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .pfoot {
+      margin: 0;
+      padding: 8px 0 0;
       font-size: 13px;
+      color: var(--ink3);
+    }
+    .raw-h {
+      margin: 0;
+      padding: 0 4px 4px;
+      font-size: 18px;
+      font-weight: 600;
+    }
+    .raw-b {
+      display: grid;
+      gap: 8px;
+      padding: 0 16px 24px;
+    }
+    .raw-t {
+      margin: 0;
+      font-size: 13px;
+      color: var(--ink2);
+    }
+    .raw {
+      margin: 0;
+      padding: 12px;
+      border-radius: 8px;
+      background: var(--s2);
+      font: 12.5px/1.6 var(--f-mono);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
     }
   }
 </style>

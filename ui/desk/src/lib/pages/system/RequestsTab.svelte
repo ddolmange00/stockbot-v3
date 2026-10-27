@@ -6,6 +6,7 @@
    * 기준값 · 종목을 한국어로 옮긴다(`words.ts alertWords`). 등급 · 상태 · 횟수는 원장 값 그대로.
    * 폰(≤ 760px, 정민님 10-26): 요청 · 경보 한 건 = 한 행(`PhoneRow` — 할 일 · 경보 이름 | 급함 · 등급, 회색 줄 = 시각 · 내용).
    * 요청은 누르면 데스크와 같은 요청 창(P-12), 러너 경보는 시트에 등급 · 상태 · 처음 · 마지막 · 횟수 · 근거 줄. 개발 이름은 말로(`systemWords`).
+   * 10-27 폰 문법(정민님 "저런느낌좋아"): 요약 = 숫자 칸 한 줄(조치 요청 · 경보 등급별 수 · 화면 서버 경보), 러너 경보는 앞 5건 + [더 보기].
    */
   import type { OwnerRequestItem } from '../../data/contracts';
   import { desk } from '../../data/client.svelte';
@@ -17,7 +18,10 @@
   import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import FactList from '../../widgets/FactList.svelte';
+  import { firstShown, moreLabel, nextShown } from '../../widgets/phoneList';
+  import PhoneMore from '../../widgets/PhoneMore.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
+  import PhoneStats, { type Stat } from '../../widgets/PhoneStats.svelte';
   import Term from '../../widgets/Term.svelte';
   import { viewport } from '../../shell/viewport.svelte';
   import RequestModal from './RequestModal.svelte';
@@ -58,16 +62,35 @@
   let alertPick = $state.raw<AlertRow | null>(null);
   let alertOpen = $state(false);
   const stampOf = (iso: string | null | undefined) => (iso ? kstStamp(iso, now.minute) : null);
+  /** 러너 경보 앞 5건 — [더 보기]는 나머지 전부(경보는 수십 건 이하). */
+  const ALERT_FIRST = 5;
+  /** 펼친 경보 수(null = 앞 5건). */
+  let alertOpenN = $state<number | null>(null);
+  const alertShown = $derived(alertOpenN ?? firstShown(alerts.length, ALERT_FIRST));
+  const alertMore = $derived(moreLabel(alerts.length, alertShown, ALERT_FIRST, '건'));
+  const phoneStats = $derived.by<Stat[]>(() => {
+    const out: Stat[] = [{ label: '조치 요청', value: reqs ? String(reqs.open ?? reqs.items.length) : null, why: '받는 중' }];
+    const hint = openAlerts !== d.alerts.length ? `열림 ${openAlerts} / ${d.alerts.length}` : null;
+    if (bySeverity.length) for (const [sev, n] of bySeverity) out.push({ label: `경보 ${say('alertSeverity', sev, '등급 없음')}`, value: String(n), hint });
+    else out.push({ label: '러너 경보', value: '0' });
+    if (shell.length) out.push({ label: '화면 서버 경보', value: String(shell.length) });
+    return out;
+  });
 </script>
 
 {#snippet alertHead()}<h2 class="sheet-h">{alertPick?.w.title ?? '러너 경보'}</h2>{/snippet}
 
+{#if phone}
+  <!-- 폰 요약 = 숫자 칸 한 줄(10-27 폰 문법): 조치 요청 · 러너 경보 등급별 수(서버 등급 · 서버 순서) · 화면 서버 경보. 열림 수는 경보 칸 툴팁. -->
+  <PhoneStats stats={phoneStats} label="요청 · 알림 요약" />
+{:else}
 <p class="sum">
   <span class="dot {(reqs?.open ?? 0) > 0 || openAlerts > 0 ? 'warn' : 'ok'}" aria-hidden="true"></span>
   <span>조치 요청 <b class="m">{reqs?.open ?? reqs?.items.length ?? 0}</b>건</span>
   <span class="part">러너 경보 <b class="m">{d.alerts.length}</b>건{#if bySeverity.length} ({#each bySeverity as [sev, n], i (sev)}{i > 0 ? ' · ' : ''}<Term domain="alertSeverity" code={sev} /> <span class="m">{n}</span>{/each}){/if}{#if openAlerts !== d.alerts.length} · 열림 <b class="m">{openAlerts}</b>{/if}</span>
   {#if shell.length}<span class="part">화면 서버 경보 <b class="m">{shell.length}</b>건</span>{/if}
 </p>
+{/if}
 
 <section class="sec" aria-label="조치 요청">
   <h2 class="sh">조치 요청{#if reqs?.attention} <span class="mu">주의 {reqs.attention}</span>{/if}</h2>
@@ -107,8 +130,9 @@
   <h2 class="sh">러너 경보 <span class="mu">마지막 발생 늦은 순</span></h2>
   {#if d.alerts.length === 0}<p class="blank">러너 경보 없음</p>{/if}
   {#if d.alerts.length && phone}
+    <!-- 폰: 앞 5건 + [더 보기](서버 순서 — 마지막 발생 늦은 순). -->
     <div class="plist">
-      {#each alerts as row (row.a.state_dir + row.a.alert_id)}
+      {#each alerts.slice(0, alertShown) as row (row.a.state_dir + row.a.alert_id)}
         <PhoneRow
           title={row.w.title}
           line={[row.w.detail, row.a.last_seen ? `마지막 ${kstStamp(row.a.last_seen, now.minute)}` : null].filter(Boolean).join(' · ') || null}
@@ -122,6 +146,7 @@
         />
       {/each}
     </div>
+    {#if alertMore}<PhoneMore text={alertMore} onclick={() => (alertOpenN = nextShown(alerts.length, alertShown, ALERT_FIRST, alerts.length))} />{/if}
   {:else if d.alerts.length}
     <div class="tw">
       <table class="t m-stack">
