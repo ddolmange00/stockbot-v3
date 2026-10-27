@@ -690,6 +690,19 @@ impl Managed {
         if let Some(status) = exited {
             self.exit_code = status.code();
             self.running = None;
+            // Every exit, said once: a child killed without a word (out of memory, a kill)
+            // leaves this line, and `log_capture` copies it into the launcher's unrotated file
+            // beside a panic's text ([`log_capture::Mirror`]).
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": log_capture::CHILD_EXITED,
+                    "service": self.child.code(),
+                    "code": self.exit_code,
+                    "state": self.lifecycle_state(),
+                    "clean": self.ended_cleanly(),
+                })
+            );
             // A write that met the closing pipe is judged now that the exit it
             // announced is known ([`Managed::closing_write`]).
             if let Some(write) = self.closing_write.take()

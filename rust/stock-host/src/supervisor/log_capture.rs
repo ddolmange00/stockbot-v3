@@ -24,6 +24,18 @@
 //! rotation) beyond the newest `keep` are deleted — only names of that exact
 //! shape; nothing else in the directory is touched.
 //!
+//! # The error stream
+//!
+//! Rotation by bytes keeps hours, not days, when the stack is loud: on
+//! 2026-10-26 the 64 MiB files turned over every 20–60 minutes (the runner's
+//! `SHADOW_RUNNER_TICK` lines were ~99 % of the bytes), so the 14 kept reached
+//! back to 12:51 and the stock-runtime exit of 07:57 had no text left
+//! anywhere. A line of the error stream ([`Mirror`]: a panic's header and the
+//! lines after it, a fatal runtime error, an `ERROR` event, a child's refusal,
+//! [`CHILD_EXITED`]) is also written to the original stderr — the launcher's
+//! `stack.err.log`, which this module never rotates or prunes — so a death's
+//! words outlive the rotation. The rotated log keeps every line as before.
+//!
 //! Windows only (the one platform the supervisor runs on): [`install`] refuses
 //! elsewhere.
 
@@ -226,6 +238,89 @@ fn is_rotated_name(name: &str, stem: &str) -> bool {
     stamp_ok && suffix_ok
 }
 
+/// The supervisor's line for a child's exit (`supervisor.rs` `Managed::poll`).
+pub const CHILD_EXITED: &str = "STOCKCTL_CHILD_EXITED";
+
+/// Lines after a panic's header that still belong to it, at most (its message,
+/// the backtrace note, a short backtrace).
+const PANIC_TAIL: usize = 40;
+
+/// Which captured lines are the error stream (module doc, "The error stream"),
+/// line by line in the order the pipe gives them.
+#[derive(Debug, Default)]
+pub struct Mirror {
+    /// Lines still owed to the panic whose header was seen last.
+    panic_tail: usize,
+}
+
+impl Mirror {
+    /// Whether `line` (its bytes as captured, newline included) is of the
+    /// error stream:
+    ///
+    /// * a panic's header (`thread '…' panicked at …`) and the lines after it,
+    ///   up to the backtrace note (`note: run with …`) or [`PANIC_TAIL`] lines;
+    ///   a structured line (`{…}`) or a timestamped event ends it first — every
+    ///   child writes into one pipe, and those are another writer's;
+    /// * the runtime's last words: `fatal runtime error`, `memory allocation of`,
+    ///   `has overflowed its stack`;
+    /// * a child's refusal (`host startup/runtime refused`), an `ERROR` event of
+    ///   the services' `tracing` output;
+    /// * the structured lines of an exit or a refusal: [`CHILD_EXITED`],
+    ///   `HOST_COMPOSITION_REFUSED`, `SHADOW_BOOT_REFUSED`.
+    pub fn wants(&mut self, line: &[u8]) -> bool {
+        let structured = line.first() == Some(&b'{');
+        let event = stamped(line);
+        if find(line, b"' panicked at ").is_some() && line.starts_with(b"thread '") {
+            self.panic_tail = PANIC_TAIL;
+            return true;
+        }
+        if self.panic_tail > 0 {
+            if structured || event.is_some() {
+                self.panic_tail = 0;
+            } else {
+                self.panic_tail -= 1;
+                if line.starts_with(b"note: run with `RUST_BACKTRACE") {
+                    self.panic_tail = 0;
+                }
+                return true;
+            }
+        }
+        if structured {
+            return [CHILD_EXITED, "HOST_COMPOSITION_REFUSED", "SHADOW_BOOT_REFUSED"]
+                .iter()
+                .any(|name| find(line, format!("\"event\":\"{name}\"").as_bytes()).is_some());
+        }
+        if let Some(rest) = event {
+            return rest.trim_ascii_start().starts_with(b"ERROR ");
+        }
+        line.starts_with(b"host startup/runtime refused")
+            || line.starts_with(b"fatal runtime error")
+            || line.starts_with(b"memory allocation of ")
+            || find(line, b"has overflowed its stack").is_some()
+    }
+}
+
+/// The rest of a `tracing` line after its RFC 3339 instant
+/// (`2026-10-27T00:49:10.542271Z  WARN …`), `None` for any other line.
+fn stamped(line: &[u8]) -> Option<&[u8]> {
+    let digits = |range: std::ops::Range<usize>| {
+        line.get(range)
+            .is_some_and(|b| b.iter().all(u8::is_ascii_digit))
+    };
+    if !(digits(0..4) && line.get(4) == Some(&b'-') && line.get(10) == Some(&b'T')) {
+        return None;
+    }
+    let end = find(&line[..line.len().min(40)], b"Z ")?;
+    line.get(end + 1..)
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
 #[cfg(windows)]
 pub use windows::{Capture, install};
 
@@ -256,7 +351,7 @@ mod windows {
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, SetStdHandle};
     use windows_sys::Win32::System::Pipes::CreatePipe;
 
-    use super::{LogConfig, RotatingLog};
+    use super::{LogConfig, Mirror, RotatingLog};
 
     /// Pipe buffer: a burst of child output fits before a writer waits on the drain.
     const PIPE_BYTES: u32 = 1 << 20;
@@ -319,17 +414,20 @@ mod windows {
         })
     }
 
-    /// Reads lines until every write end is closed; a line the log refuses goes
-    /// to the original stderr.
+    /// Reads lines until every write end is closed; a line the log refuses, and
+    /// every line of the error stream ([`Mirror`]), goes to the original stderr.
     fn drain(reader: File, log: &mut RotatingLog, original: usize) {
         let mut reader = BufReader::with_capacity(64 * 1024, reader);
         let mut line = Vec::with_capacity(1024);
+        let mut mirror = Mirror::default();
         loop {
             line.clear();
             match reader.read_until(b'\n', &mut line) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
-                    if log.write_line(&line).is_err() {
+                    // Asked of every line: a panic's header opens its tail either way.
+                    let error_stream = mirror.wants(&line);
+                    if log.write_line(&line).is_err() || error_stream {
                         fallback(original, &line);
                     }
                 }
@@ -489,6 +587,46 @@ mod tests {
         ] {
             assert!(!is_rotated_name(name, "stack"), "{name}");
         }
+    }
+
+    /// The error stream out of interleaved children: a panic and its tail (cut by
+    /// another writer's line or the backtrace note), the runtime's last words, an
+    /// `ERROR` event, a refusal and the exit lines — and nothing of the bulk.
+    #[test]
+    fn the_mirror_takes_the_error_stream_and_leaves_the_bulk() {
+        let lines = [
+            ("2026-10-26T22:57:54.100000Z  INFO stock_stream::pipeline: bars committed\n", false),
+            ("{\"event\":\"SHADOW_RUNNER_TICK\",\"universe_excluded\":[{\"code\":\"X\"}]}\n", false),
+            ("thread 'main' panicked at stock-host/src/composition/runner.rs:120:9:\n", true),
+            ("index out of bounds: the len is 0 but the index is 0\n", true),
+            ("note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n", true),
+            ("plain line after the panic\n", false),
+            ("thread 'tokio-runtime-worker' panicked at src/x.rs:1:1:\n", true),
+            ("first message line\n", true),
+            ("2026-10-26T22:57:55.000000Z  WARN stock_stream::collector: HOT demand without a feed\n", false),
+            ("second writer's plain line\n", false),
+            ("2026-10-26T22:57:56.000000Z ERROR stock_stream::lake: commit failed\n", true),
+            ("fatal runtime error: stack overflow\n", true),
+            ("memory allocation of 1073741824 bytes failed\n", true),
+            ("thread 'main' has overflowed its stack\n", true),
+            ("host startup/runtime refused; no Python fallback: HOST_WRITER_FENCED\n", true),
+            ("{\"code\":1,\"event\":\"STOCKCTL_CHILD_EXITED\",\"service\":\"STOCK_RUNTIME\"}\n", true),
+            ("{\"detail\":\"x\",\"event\":\"HOST_COMPOSITION_REFUSED\"}\n", true),
+            ("{\"event\":\"SHADOW_BOOT_STAGE\",\"stage\":\"accounts\"}\n", false),
+            ("short\n", false),
+            ("2026-1\n", false),
+        ];
+        let mut mirror = Mirror::default();
+        for (line, wanted) in lines {
+            assert_eq!(mirror.wants(line.as_bytes()), wanted, "{line:?}");
+        }
+        // A panic tail ends after PANIC_TAIL lines with no note.
+        let mut mirror = Mirror::default();
+        assert!(mirror.wants(b"thread 'a' panicked at f.rs:1:1:\n"));
+        for _ in 0..PANIC_TAIL {
+            assert!(mirror.wants(b"   3: frame\n"));
+        }
+        assert!(!mirror.wants(b"   4: frame\n"));
     }
 
     /// Run only as the child of the next test (it replaces this process's stderr).
