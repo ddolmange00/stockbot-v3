@@ -96,9 +96,11 @@
   const since = $derived(d?.periods.since_opening ?? null);
   const pts = $derived(d ? curvePoints(d, scale) : []);
 
-  // 차트 좌표(서버 점 그대로 — 빈 점은 선을 끊고 점선으로 잇는다).
-  const W = 360;
-  const H = 180;
+  // 차트 좌표(서버 점 그대로 — 빈 점은 선을 끊고 점선으로 잇는다). 폭 = 차트 구획의 실제 폭(PC 에서 가운데 480px 로
+  // 줄어 양옆이 비던 것 — 정민님 10-28 "오른쪽 텅텅"), 폰 폭 이하는 360 × 180 그대로.
+  let chartW = $state(360);
+  const W = $derived(Math.max(360, Math.round(chartW)));
+  const H = $derived(W > 600 ? 240 : 180);
   const PAD = { l: 8, r: 8, t: 22, b: 22 };
   const geo = $derived.by(() => {
     const vals = pts.map((p) => p.value).filter((v): v is number => v !== null);
@@ -201,7 +203,7 @@
       {#if d.flows_unknown}<span class="why">입출금이 섞인 값 — 토스 계좌는 입출금 기록이 없어 손익과 가르지 못함</span>{/if}
     </section>
 
-    <section class="chart" aria-label="총평가금액 곡선">
+    <section class="chart" aria-label="총평가금액 곡선" bind:clientWidth={chartW}>
       <div class="seg" role="group" aria-label="차트 단위">
         {#each PNL_SCALES as s (s)}
           <button type="button" class="sb press" aria-pressed={scale === s} onclick={() => (scale = s)}>{SCALE_LABEL[s]}</button>
@@ -411,12 +413,76 @@
 </div>
 
 <style>
-  /* 한 열 — 넓은 화면에서도 읽는 폭(차트 · 달력이 늘어지지 않게). */
+  /* 폰 · 좁은 화면 = 한 열(읽는 폭 720). */
   .pnl {
     display: grid;
     gap: var(--sp-24);
     min-width: 0;
     max-width: 720px;
+  }
+
+  /* PC = 두 열(정민님 10-28 "pc화면 모바일화면은 배치 다르게"): 큰 숫자 | 오늘 · 이번 주 · 이번 달, 차트 | 달력, 월별 | 날짜별.
+     레퍼런스: Weezpr(넓은 곡선 옆 요약 열) · TradeZella(넓은 칸 월 달력). */
+  @media (min-width: 1100px) {
+    .pnl {
+      max-width: 1600px;
+      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+      grid-template-areas:
+        'pick   pick'
+        'hero   stats'
+        'chart  cal'
+        'months days';
+      column-gap: 48px;
+      align-items: start;
+    }
+
+    .pick {
+      grid-area: pick;
+    }
+
+    .hero {
+      grid-area: hero;
+    }
+
+    .stats {
+      grid-area: stats;
+      align-self: end;
+    }
+
+    .chart {
+      grid-area: chart;
+    }
+
+    .cal {
+      grid-area: cal;
+    }
+
+    .months {
+      grid-area: months;
+    }
+
+    .days {
+      grid-area: days;
+    }
+
+    .pnl > :global(.state),
+    .pnl > :global(p) {
+      grid-column: 1 / -1;
+    }
+
+    svg {
+      max-height: none;
+    }
+
+    .c {
+      min-height: 64px;
+      padding-top: 8px;
+      font-size: var(--fs-14, 14px);
+    }
+
+    .c i {
+      font-size: var(--fs-12);
+    }
   }
 
   .pick {
