@@ -1866,3 +1866,86 @@ fn a_provisional_us_daily_row_reaches_no_lane_or_decision_until_its_final_revisi
         decided(&calls)
     );
 }
+
+/// Lead 2026-10-27, the install after the US close (05:30 KST): a boot after D's close and before
+/// D's provisional row, over a lake holding the session before D at its final revision (revision
+/// 1, received at its close + 15 h 20 min, the provisional revision 0 beside it), serves that
+/// session as the lane's latest bar at the final revision and common truth reads it — so a
+/// scenario built before on its provisional statement meets the restated bar on the boot's first
+/// discovery pass (`discovery/scenario.rs` "A restated basis"; the planner's side is
+/// `setup_discovery.rs`), not only once D's final arrives.
+#[test]
+fn a_boot_after_the_close_serves_the_session_before_at_its_final_revision() {
+    const FULL: i64 = 23_400 * NS;
+    let days = sessions_from(wall(), 40);
+    let (previous, d, s) = days
+        .windows(3)
+        .find(|pair| {
+            pair[0].0.month() == pair[1].0.month()
+                && pair[1].2 - pair[1].1 == FULL
+                && pair[2].2 - pair[2].1 == FULL
+                && pair[1].1 > wall() + HOUR
+                && pair[2].1 - pair[1].2 > 16 * HOUR
+        })
+        .map(|pair| (pair[0], pair[1], pair[2]))
+        .expect("three full sessions ahead, a night between the last two");
+    let history = History::new(s.1);
+    assert_eq!(history.to(), d.0, "the history ends on D");
+    let provisional_at = previous.2 + 2 * HOUR + 15 * MINUTE;
+    let final_at = previous.2 + 15 * HOUR + 20 * MINUTE;
+    assert!(
+        final_at < d.1,
+        "the session before D is final before D opens"
+    );
+    let lake = Temp::new();
+    commit_expanded_months(
+        &lake.0,
+        "us-daily-final",
+        &history,
+        false,
+        Some(final_at + MINUTE),
+        &|row| {
+            if row.ts_ns == d.1 {
+                return Vec::new();
+            }
+            if row.ts_ns != previous.1 {
+                return vec![row];
+            }
+            let mut first = row.clone();
+            first.quality = "DEGRADED".into();
+            first.pit_available_at_ns = provisional_at;
+            let mut last = row;
+            last.revision = 1;
+            last.pit_available_at_ns = final_at;
+            vec![first, last]
+        },
+    );
+    let calls: Calls = Rc::default();
+    let mut rig = Rig::new();
+    rig.ahead_ns = d.2 + 30 * MINUTE - wall();
+    let mut at = rig.reboot_with(&lake.0, &history, Box::new(Recorder(Rc::clone(&calls))));
+    loop {
+        at += NS;
+        if !rig.tick_at(at).catching_up {
+            break;
+        }
+    }
+    let last = rig
+        .runner()
+        .bars()
+        .completed(INSTRUMENT, Timeframe::D1)
+        .last()
+        .map(|bar| {
+            (
+                bar.provenance.occurred_at_ns,
+                bar.provenance.revision,
+                bar.provenance.available_at_ns,
+            )
+        });
+    assert_eq!(
+        last,
+        Some((previous.2, 1, final_at)),
+        "the session before D, final"
+    );
+    assert_eq!(rig.held().latest_daily, Some(previous.2));
+}
