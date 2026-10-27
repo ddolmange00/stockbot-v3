@@ -3855,7 +3855,7 @@ function Step-O-Packages {
         Set-DeployState 'packages' ([pscustomobject]@{ previous_revision = $r.Previous; revision = $r.Revision; members = $r.Members })
     }
 
-    # 5. the ledger's fill restatements (정민님 2026-10-27, runtime generation 30): each fill the release's file names,
+    # 5. the ledger's fill restatements (owner 2026-10-27, runtime generation 30): each fill the release's file names,
     #    taken at a wrong price, set to the broker's price and fee - the account replayed, its later closes corrected
     #    (stockctl paper restate-fill, one transaction). The file is the release's bytes. A fill already restated is
     #    UNCHANGED, so a resumed o writes nothing again. A refusal writes nothing and is a WARNING, never a stop: the

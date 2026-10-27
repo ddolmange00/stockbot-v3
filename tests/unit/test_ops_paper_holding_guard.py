@@ -22,6 +22,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 COMMON = ROOT / "scripts" / "ops" / "opsbuttons" / "ops-common.ps1"
 SCHEMA = ROOT / "rust" / "stock-domain" / "migrations" / "runtime.sql"
+# The execution chain's tables in the same database (execution_intents, execution_truth, open_orders), read too.
+CHAIN = ROOT / "rust" / "stock-domain" / "migrations" / "execution_chain.sql"
 POWERSHELL = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
 
 pytestmark = pytest.mark.skipif(not POWERSHELL.exists(), reason="Windows PowerShell 5.1 is the buttons' shell")
@@ -65,6 +67,7 @@ def _row(conn: sqlite3.Connection, table: str, values: dict[str, object]) -> Non
 def _db(state: Path, positions: list[int] = (), orders: list[str] = ()) -> None:
     conn = sqlite3.connect(state / "runtime.sqlite")
     conn.executescript(SCHEMA.read_text(encoding="utf-8"))
+    conn.executescript(CHAIN.read_text(encoding="utf-8"))
     for i, qty in enumerate(positions):
         _row(conn, "open_positions", {"position_id": f"p{i}", "account_id": PAPER, "qty_raw": qty})
     for i, order_state in enumerate(orders):
