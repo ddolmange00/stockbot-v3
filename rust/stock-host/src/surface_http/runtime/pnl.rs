@@ -3,15 +3,28 @@
 //! from, for the desk's portfolio P&L screen. Read on request (no tick model). Display only:
 //! nothing here is an input to selection, entry or sizing.
 //!
-//! One `basis` per answer, never two spliced into one series:
+//! One `basis` per answer (`paper` broker-derived, `toss` the Toss samples), and one
+//! `close_basis` per day, always stated (`close_basis_text` in the owner's words) — a paper
+//! series may hold broker-recorded and restored closes side by side (정민님 10-27 "과거기록
+//! 남은거 있지 않냐 모의투자 내역보면 알텐데"), both read from the broker, never the runner's book:
 //!
-//! | `account` | `basis` | closes | provisional today |
+//! | `account` | `close_basis` | closes | provisional today |
 //! |---|---|---|---|
-//! | `paper` (default) | `BROKER_ACCOUNT_DAY` | `runtime.sqlite` `account_day` of the market's paper account ([`day_records::account_day`], one row per session: the broker's 총평가금액 of its first complete read after the close; US the broker's dollar pieces added, the basis in `source`) | the broker book's total now ([`super::broker_book::block_in`]: KR `tot_evlu_amt`, US the same dollar pieces) |
+//! | `paper` (default) | `BROKER_ACCOUNT_DAY` | `runtime.sqlite` `account_day` of the market's paper account ([`day_records::account_day`], one row per session: the broker's 총평가금액 of its first complete read after the close; US the broker's dollar pieces added, the basis in `source`) — kept wherever the session has one | `BROKER_BALANCE_NOW`: the broker book's total now ([`super::broker_book::block_in`]: KR `tot_evlu_amt`, US the same dollar pieces) |
+//! | `paper` | `RESTORED_FROM_BROKER_FILLS` | a session after the baseline session without a row: restored ([`restore`]) from the broker's fills since the opening ([`BrokerFill`]: a named fill's shares at the price the ledger replays it at; an order the broker's daily-order rows counted — its unnamed steps — at the rows' cumulative × average, `execution::unnamed_order_totals`) — opening deposit − buys + sells − fees through the session, plus the shares held at its close × **that session's** lake `D1` close (the highest knowable revision of that day; its source, revision and availability in `restored.prices[]`) | — |
 //! | `toss` | `TOSS_PNL_SAMPLE` | the published `ui.account.v1` market curve (`curve.markets.<M>.points`: the Toss follow-up's daily sample of that market's NAV, its currency, per KST day) | the curve's `LIVE_SNAPSHOT` point |
 //!
 //! The runner's own NAV (`runtime_nav_point`) is never read: it is the runner's book, not the
 //! broker's, so its `runtime_nav_restatement` corrections (generation 30) have no place here.
+//!
+//! Restored fees (`fees_restored`, and a restored day's `fees`) are the account's cost schedule
+//! (`PAPER_COST_SCHEDULE`, the version in `fees_restored_schedule`: KR the contest's commission
+//! and the sell tax, US KIS 모의 해외's `[U]` rates) on each fill's broker price and shares — the
+//! schedule execd books the account's named fills with. KIS 모의 states no fee of its own (KR
+//! 금일제비용 reads 0, US has no field), and an unnamed step's ledger fee is the plan's budget,
+//! not a fee, so neither is read. A missing input (no close for a held name, an order whose rows
+//! state no average, a fill without a date, no schedule) leaves the session blank with its
+//! `DESK_PNL_RESTORE_*` reason; nothing is filled in. Stored rows are never written.
 //!
 //! | value | source | arithmetic here |
 //! |---|---|---|
@@ -19,7 +32,8 @@
 //! | `days[].close_total` | `account_day.total_eval_raw` at its scale, `close_read_at` = `as_of_ns`, `close_source` = `source` (the broker answer, or the US basis) — the row as stored, never patched (KR 10-26 keeps the fees of its 20:51 read) | none |
 //! | `days[].change` | that close and the previous session's (the baseline for the session after the baseline session) | difference, and ÷ the previous × 100 at two places, half away from zero |
 //! | `days[].realized` | the runner's lot ledger replayed one event at a time (`execution::realized_by_fill`: each SELL's realized P&L net of fees, plus later `LOT_FEE` restatements of its fee; `FILL_PRICE` restatements are already the price it replays at), every lot event of the account — named fills and unnamed steps alike — dated by [`super::portfolio::fill_instants`] (`BROKER_FILL`: execd's fill notice; `EXECD_SEEN`: when execd observed the broker's order row that counted an unnamed step) | Σ of the sells dated that session at or after the opening |
-//! | `days[].fees` | `account_day.fees_raw` (KR 금일제비용, tax included; US the broker states none) | none |
+//! | `days[].fees` | `account_day.fees_raw` (KR 금일제비용, tax included; US the broker states none); a restored day the schedule's Σ over its fills | none / Σ |
+//! | `days[].fees_restored` · `restored` | every paper session after the baseline session: [`restore`]'s fees of the session's fills, and its whole restoration (`total`, `cash`, `holdings_value`, `fill_count`, `fills_through`, `prices[]`) — beside a broker row too, so the two can be compared | [`restore`] |
 //! | `days[].fees_runner_accrued` | the replayed lots' allocated fee of each fill dated that session (`RUNNER_ACCRUED`, the ledger's own schedule) | Σ |
 //! | `days[].unrealized_change` | `change` and `realized` | `change − realized` (`DERIVED`: a broker close difference less the runner's realized) |
 //! | `periods` · `months[]` · `curve` | the closes above | the change between the endpoint closes; realized Σ over the period's sessions |
@@ -45,6 +59,7 @@ use super::portfolio_risk::sessions_at;
 use super::read::Defect;
 use super::{Answer, Refused, at_ns, check_market, local_date, open_all, sql_refused};
 use crate::legacy_import::SourceStatus;
+use crate::surface_http::analysis::chart;
 use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
@@ -55,7 +70,7 @@ pub const RUNTIME_PNL: &str = "ui.runtime_pnl.v1";
 /// The registry owner of this model's reasons.
 const OWNER: &str = "desk";
 /// Every reason code this model states (each pinned by a unit test against the registry).
-pub const REASON_CODES: [&str; 16] = [
+pub const REASON_CODES: [&str; 24] = [
     "DESK_PNL_NO_DAY_ROW",
     "DESK_PNL_BEFORE_RECORDING",
     "DESK_PNL_NO_BROKER_TOTAL",
@@ -72,9 +87,39 @@ pub const REASON_CODES: [&str; 16] = [
     "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED",
     "DESK_PNL_TOSS_FEES_NOT_PUBLISHED",
     "DESK_PNL_TOSS_NOT_PUBLISHED",
+    "DESK_PNL_RESTORE_NO_CLOSE",
+    "DESK_PNL_RESTORE_NO_FILL_PRICE",
+    "DESK_PNL_RESTORE_ORDER_TWO_SESSIONS",
+    "DESK_PNL_RESTORE_FILL_UNDATED",
+    "DESK_PNL_RESTORE_SHORT_HOLDING",
+    "DESK_PNL_RESTORE_NO_FEE_SCHEDULE",
+    "DESK_PNL_RESTORE_NO_LAKE",
+    "DESK_PNL_RESTORE_FILLS_UNREAD",
 ];
 
 const LOTS: &str = "runtime.sqlite execution_lot_events";
+
+/// `close_basis` of a session close the broker recorded (`account_day`).
+pub const BROKER_ACCOUNT_DAY: &str = "BROKER_ACCOUNT_DAY";
+/// `close_basis` of a session close restored from the broker's fills and that session's closes.
+pub const RESTORED_FROM_BROKER_FILLS: &str = "RESTORED_FROM_BROKER_FILLS";
+/// `close_basis` of today's value before its close is recorded: the broker's balance now.
+pub const BROKER_BALANCE_NOW: &str = "BROKER_BALANCE_NOW";
+/// `close_basis` of a Toss sample day.
+pub const TOSS_PNL_SAMPLE: &str = "TOSS_PNL_SAMPLE";
+/// `fees_restored_basis`: the account's cost schedule on the broker's price and shares.
+pub const PAPER_COST_SCHEDULE: &str = "PAPER_COST_SCHEDULE";
+
+/// The owner's words for a `close_basis`.
+pub fn basis_text(basis: &str) -> &'static str {
+    match basis {
+        BROKER_ACCOUNT_DAY => "증권사 마감 잔고 기록",
+        RESTORED_FROM_BROKER_FILLS => "증권사 체결 내역과 그날 종가로 복원",
+        BROKER_BALANCE_NOW => "증권사 잔고 지금 값(마감 전 잠정)",
+        TOSS_PNL_SAMPLE => "토스 계좌 일별 표본",
+        _ => "",
+    }
+}
 
 // ── reasons ─────────────────────────────────────────────────────────────────
 
@@ -246,6 +291,11 @@ pub struct Point {
     pub fees: Result<Amt, Value>,
     /// What `fees` is.
     pub fees_basis: Value,
+    /// What the value is (`BROKER_ACCOUNT_DAY` · `RESTORED_FROM_BROKER_FILLS` ·
+    /// `BROKER_BALANCE_NOW` · `TOSS_PNL_SAMPLE`); `None` beside a blank value.
+    pub basis: Option<&'static str>,
+    /// Keys the day row carries besides (paper: `fees_restored`, `restored`).
+    pub extra: Map<String, Value>,
 }
 
 /// What a period's first endpoint stands on.
@@ -294,6 +344,7 @@ struct End {
     date: Option<NaiveDate>,
     value: Result<Amt, Value>,
     provisional: bool,
+    basis: Option<&'static str>,
 }
 
 impl End {
@@ -315,6 +366,14 @@ impl End {
             map.insert(format!("{prefix}_total_blank_reason"), why.clone());
         }
         map.insert(format!("{prefix}_provisional"), json!(self.provisional));
+        map.insert(format!("{prefix}_basis"), json!(self.basis));
+        if self.basis.is_none() {
+            let why = match &self.value {
+                Err(why) => why.clone(),
+                Ok(_) => blank::not_applicable("개설 금액 — 마감 값이 아님"),
+            };
+            map.insert(format!("{prefix}_basis_blank_reason"), why);
+        }
         map
     }
 }
@@ -331,6 +390,7 @@ impl Series {
                     date: Some(*session),
                     value: Ok(*amount),
                     provisional: false,
+                    basis: None,
                 }
             }
             (Start::FirstSample, None) => match self.points.iter().find(|p| p.value.is_ok()) {
@@ -339,6 +399,7 @@ impl Series {
                     date: Some(first.date),
                     value: first.value.clone(),
                     provisional: first.provisional,
+                    basis: first.basis,
                 },
                 None => End {
                     kind: "FIRST_SAMPLE",
@@ -349,6 +410,7 @@ impl Series {
                         Some("값이 있는 표본이 하나도 없음"),
                     )),
                     provisional: false,
+                    basis: None,
                 },
             },
             (_, Some(p)) => End {
@@ -360,6 +422,7 @@ impl Series {
                 date: Some(p.date),
                 value: p.value.clone(),
                 provisional: p.provisional,
+                basis: p.basis,
             },
             (Start::Baseline { .. }, None) => unreachable!("matched above"),
         }
@@ -380,6 +443,7 @@ impl Series {
                 date: Some(p.date),
                 value: p.value.clone(),
                 provisional: p.provisional,
+                basis: p.basis,
             })
     }
 
@@ -460,6 +524,11 @@ impl Series {
                 row.insert("close_total".into(), amt_value(&point.value));
                 row.insert("close_read_at".into(), point.read_at.clone());
                 row.insert("close_source".into(), point.source.clone());
+                row.insert("close_basis".into(), json!(point.basis));
+                row.insert(
+                    "close_basis_text".into(),
+                    json!(point.basis.map(basis_text)),
+                );
                 row.insert("provisional".into(), json!(point.provisional));
                 match &change {
                     Ok((change, from)) => {
@@ -511,6 +580,7 @@ impl Series {
                     row.insert("close_total_blank_reason".into(), why.clone());
                     row.insert("blank_reason".into(), why.clone());
                 }
+                row.extend(point.extra.clone());
                 let mut row = Value::Object(row);
                 blank::reason_nulls(&mut row, |key| point_blank(point, key));
                 row
@@ -527,6 +597,7 @@ impl Series {
                     date: Some(*session),
                     value: Ok(*amount),
                     provisional: false,
+                    basis: None,
                 },
                 Start::FirstSample => self.before(NaiveDate::MIN),
             }
@@ -538,6 +609,7 @@ impl Series {
             date: None,
             value: Err(blank::not_ready("기간 끝 값이 아직 없음", None, None, "")),
             provisional: false,
+            basis: None,
         });
         let realized = match self.period_realized.as_ref().map(|by| by.get(name)) {
             Some(Some(amount)) => (amount.clone(), None),
@@ -635,6 +707,10 @@ impl Series {
             map.insert("value_blank_reason".into(), why.clone());
         }
         map.insert("provisional".into(), json!(point.provisional));
+        map.insert("close_basis".into(), json!(point.basis));
+        if let Err(why) = &point.value {
+            map.insert("close_basis_blank_reason".into(), why.clone());
+        }
         map.insert("sessions".into(), json!(group.len()));
         map.insert(
             "sessions_with_record".into(),
@@ -645,6 +721,7 @@ impl Series {
                     .count()
             ),
         );
+        map.insert("sessions_restored".into(), json!(restored_count(group)));
         Value::Object(map)
     }
 
@@ -702,6 +779,7 @@ impl Series {
                     date: Some(last.date),
                     value: last.value.clone(),
                     provisional: last.provisional,
+                    basis: last.basis,
                 };
                 let change = diff(&to.value, &from.value);
                 let this_month = (year, month) == (self.today.year(), self.today.month());
@@ -766,6 +844,7 @@ impl Series {
                             .count()
                     ),
                 );
+                map.insert("sessions_restored".into(), json!(restored_count(&group)));
                 Value::Object(map)
             })
             .collect()
@@ -818,6 +897,14 @@ impl Series {
         data.insert("curve".into(), self.curve());
         data.insert("months".into(), Value::Array(self.months()));
     }
+}
+
+/// The points of `group` whose close is restored from the broker's fills.
+fn restored_count(group: &[&Point]) -> usize {
+    group
+        .iter()
+        .filter(|p| p.value.is_ok() && p.basis == Some(RESTORED_FROM_BROKER_FILLS))
+        .count()
 }
 
 /// Why a cell of `point`'s row beside its value is blank: the value's own reason when it has
@@ -985,13 +1072,33 @@ fn opening(
         })
 }
 
-/// The row of `session` or why none: before the account's first row
-/// (`DESK_PNL_BEFORE_RECORDING`), else `DESK_PNL_NO_DAY_ROW`.
+/// The close of `session`: the broker's row (`BROKER_ACCOUNT_DAY`, as stored), else the close
+/// restored from the broker's fills (`RESTORED_FROM_BROKER_FILLS`, [`restore`]) — blank with the
+/// restoration's reason when an input is missing — else, for a session nothing restores (the
+/// baseline session), why there is no row: before the account's first row
+/// (`DESK_PNL_BEFORE_RECORDING`), else `DESK_PNL_NO_DAY_ROW`. A broker-row day carries the
+/// restored fees beside its own (`fees_restored`).
 fn close_point(
     session: NaiveDate,
     row: Option<&AccountDay>,
     first_recorded: Option<NaiveDate>,
+    restored: Option<&Restored>,
+    schedule: &Option<String>,
 ) -> Point {
+    let extra = restored_extra(restored, schedule);
+    if let (None, Some(restored)) = (row, restored) {
+        return Point {
+            date: session,
+            value: restored.total.clone(),
+            provisional: false,
+            source: json!(RESTORED_FROM_BROKER_FILLS),
+            read_at: Value::Null,
+            fees: restored.fees.clone(),
+            fees_basis: json!(PAPER_COST_SCHEDULE),
+            basis: restored.total.is_ok().then_some(RESTORED_FROM_BROKER_FILLS),
+            extra,
+        };
+    }
     let Some(row) = row else {
         let reason = if first_recorded.is_none_or(|first| session < first) {
             why(
@@ -1013,6 +1120,8 @@ fn close_point(
             read_at: Value::Null,
             fees: Err(reason),
             fees_basis: Value::Null,
+            basis: None,
+            extra,
         };
     };
     let fees = match row.fees_raw {
@@ -1035,11 +1144,13 @@ fn close_point(
         } else {
             "BROKER_DAY_FEES"
         }),
+        basis: Some(BROKER_ACCOUNT_DAY),
+        extra,
     }
 }
 
 /// Today's provisional point from the broker book (`book` = [`super::broker_book::block_in`]).
-fn live_point(book: &Value, market: &str, session: NaiveDate) -> Point {
+fn live_point(book: &Value, market: &str, session: NaiveDate, extra: Map<String, Value>) -> Point {
     let cash = &book["cash"];
     let total = cash["total_eval"].as_str().and_then(Amt::parse);
     let read_at = cash["total_eval_as_of"].clone();
@@ -1077,6 +1188,7 @@ fn live_point(book: &Value, market: &str, session: NaiveDate) -> Point {
         .cloned()
         .unwrap_or_else(|| cash["total_eval_source_tr"].clone());
     let day_fees = book["day"]["fees_today"].as_str().and_then(Amt::parse);
+    let valued = value.is_ok();
     Point {
         date: session,
         value,
@@ -1091,23 +1203,22 @@ fn live_point(book: &Value, market: &str, session: NaiveDate) -> Point {
             )
         }),
         fees_basis: json!("BROKER_DAY_FEES_SO_FAR"),
+        basis: valued.then_some(BROKER_BALANCE_NOW),
+        extra,
     }
 }
 
-/// The account's fills, dated, from the replayed ledger; `Err` = why the realized figures do not
-/// read (a refused replay names the instrument).
+/// The account's fills, dated by `times` ([`portfolio::fill_instants`]), from the replayed ledger
+/// read in `tx`; `Err` = why the realized figures do not read (a refused replay names the
+/// instrument).
 fn account_fills(
-    runtime: &rusqlite::Connection,
-    execution: Option<&rusqlite::Connection>,
+    tx: &rusqlite::Connection,
+    times: &BTreeMap<String, (i64, FillInstant)>,
     account_id: &str,
     defects: &mut Vec<Defect>,
 ) -> Result<Result<Vec<DatedFill>, Value>, Refused> {
-    let tx = runtime.unchecked_transaction().map_err(sql_refused)?;
-    let (lots, failed) = portfolio::ledger(&tx, account_id, defects).map_err(sql_refused)?;
-    let times =
-        portfolio::fill_instants(&tx, execution, account_id, defects).map_err(sql_refused)?;
+    let (lots, failed) = portfolio::ledger(tx, account_id, defects).map_err(sql_refused)?;
     if let Some(instrument) = failed.first() {
-        tx.finish().map_err(sql_refused)?;
         return Ok(Err(why(
             "DESK_PNL_REALIZED_REPLAY_REFUSED",
             &[("instrument", instrument.replace([',', '=', '{', '}'], " "))],
@@ -1130,13 +1241,12 @@ fn account_fills(
         let replay = InstrumentId::new(instrument.clone())
             .map_err(|error| error.to_string())
             .and_then(|id| {
-                crate::execution::realized_by_fill(&tx, account_id, &id)
+                crate::execution::realized_by_fill(tx, account_id, &id)
                     .map_err(|error| error.to_string())
             });
         let rows = match replay {
             Ok(rows) => rows,
             Err(error) => {
-                tx.finish().map_err(sql_refused)?;
                 return Ok(Err(why(
                     "DESK_PNL_REALIZED_REPLAY_REFUSED",
                     &[("instrument", instrument.replace([',', '=', '{', '}'], " "))],
@@ -1155,8 +1265,520 @@ fn account_fills(
             });
         }
     }
-    tx.finish().map_err(sql_refused)?;
     Ok(Ok(out))
+}
+
+// ── paper: closes restored from the broker's fills ─────────────────────────
+
+/// One broker fill as the restored closes read it: a named fill (its notice's shares at the
+/// price the ledger replays it at), or a whole order the broker's daily-order rows counted
+/// (unnamed steps — and any named fill of the same order — at the rows' cumulative and average).
+#[derive(Clone, Debug)]
+pub struct BrokerFill {
+    /// The lot event's fill id, or the order id of an order read from its rows.
+    pub id: String,
+    /// Its instrument.
+    pub instrument_id: String,
+    /// Whether it sells.
+    pub sell: bool,
+    /// Whole shares.
+    pub qty: i128,
+    /// The session it is in, or why none.
+    pub session: Result<NaiveDate, Value>,
+    /// price × qty, or why there is none.
+    pub notional: Result<Amt, Value>,
+    /// Its fee at the account's cost schedule, or why none.
+    pub fee: Result<Amt, Value>,
+    /// The lot events it stands for.
+    pub events: usize,
+}
+
+/// One session restored from the broker's fills and that session's closes.
+#[derive(Clone, Debug)]
+pub struct Restored {
+    /// `cash + holdings_value`.
+    pub total: Result<Amt, Value>,
+    /// The opening deposit − buys + sells − fees of every fill through the session.
+    pub cash: Result<Amt, Value>,
+    /// Σ shares held at the session's close × that session's close.
+    pub holdings_value: Result<Amt, Value>,
+    /// Σ fees of the session's own fills.
+    pub fees: Result<Amt, Value>,
+    /// The lot events of the session's own fills.
+    pub fills: usize,
+    /// The lot events of every fill through the session.
+    pub fills_through: usize,
+    /// One price row per held instrument (`instrument_id`, `qty`, `close`, its bar).
+    pub prices: Vec<Value>,
+}
+
+impl Amt {
+    fn times(self, qty: i128) -> Option<Amt> {
+        Some(Amt::new(self.raw.checked_mul(qty)?, self.scale))
+    }
+}
+
+fn overflow() -> Value {
+    blank::unjudgeable("복원 합계가 정수 범위를 넘음", "복원 마감", "범위 밖")
+}
+
+fn arg_text(text: &str) -> String {
+    text.replace([',', '=', '{', '}'], " ")
+}
+
+/// The sessions' restored closes: for each, every fill through it moves the opening deposit
+/// (`− notional − fee` a buy, `+ notional − fee` a sell) and the shares held, and the shares held
+/// at the close are valued at `closes(instrument, session)` (that session's own close and the
+/// bar it is read from). The first missing input of a session blanks it with its reason — a fill
+/// without a date blanks every session (it may be in any of them); nothing is filled in.
+pub fn restore(
+    opening: Amt,
+    fills: &[BrokerFill],
+    sessions: &[NaiveDate],
+    closes: &mut dyn FnMut(&str, NaiveDate) -> Result<(Amt, Value), Value>,
+) -> BTreeMap<NaiveDate, Restored> {
+    let undated = fills.iter().filter(|f| f.session.is_err()).count();
+    let undated_why = fills.iter().find_map(|f| f.session.as_ref().err().cloned());
+    let mut out = BTreeMap::new();
+    for &session in sessions {
+        let own: Vec<&BrokerFill> = fills
+            .iter()
+            .filter(|f| f.session.as_ref().ok() == Some(&session))
+            .collect();
+        let fees = sum_all(own.iter().map(|f| &f.fee));
+        let mut cash: Result<Amt, Value> = match &undated_why {
+            Some(first) if undated > 1 => Err(why(
+                "DESK_PNL_RESTORE_FILL_UNDATED",
+                &[("fills", undated.to_string())],
+                why_text(first).as_deref(),
+            )),
+            Some(first) => Err(first.clone()),
+            None => Ok(opening),
+        };
+        let mut held: BTreeMap<&str, i128> = BTreeMap::new();
+        let mut through = 0;
+        for fill in fills
+            .iter()
+            .filter(|f| f.session.as_ref().is_ok_and(|d| *d <= session))
+        {
+            through += fill.events;
+            *held.entry(fill.instrument_id.as_str()).or_default() +=
+                if fill.sell { -fill.qty } else { fill.qty };
+            cash = cash.and_then(|cash| {
+                let notional = fill.notional.clone()?;
+                let fee = fill.fee.clone()?;
+                let moved = if fill.sell {
+                    cash.add(notional)
+                } else {
+                    cash.sub(notional)
+                };
+                moved.and_then(|c| c.sub(fee)).ok_or_else(overflow)
+            });
+        }
+        let mut value: Result<Amt, Value> = Ok(Amt::new(0, 0));
+        let mut prices = Vec::new();
+        for (instrument, qty) in held.iter().filter(|(_, q)| **q != 0) {
+            if *qty < 0 {
+                if value.is_ok() {
+                    value = Err(why(
+                        "DESK_PNL_RESTORE_SHORT_HOLDING",
+                        &[
+                            ("session", ymd(session)),
+                            ("instrument", arg_text(instrument)),
+                        ],
+                        Some(&format!("{qty}주")),
+                    ));
+                }
+                continue;
+            }
+            match closes(instrument, session) {
+                Ok((close, bar)) => {
+                    let mut row = json!({"instrument_id": instrument, "qty": qty.to_string(),
+                                         "close": close.text()});
+                    if let (Value::Object(row), Value::Object(bar)) = (&mut row, bar) {
+                        row.extend(bar);
+                    }
+                    prices.push(row);
+                    value = value.and_then(|v| {
+                        close
+                            .times(*qty)
+                            .and_then(|worth| v.add(worth))
+                            .ok_or_else(overflow)
+                    });
+                }
+                Err(missing) => {
+                    if value.is_ok() {
+                        value = Err(missing);
+                    }
+                }
+            }
+        }
+        let total = match (&cash, &value) {
+            (Ok(c), Ok(v)) => c.add(*v).ok_or_else(overflow),
+            (Err(why), _) | (_, Err(why)) => Err(why.clone()),
+        };
+        out.insert(
+            session,
+            Restored {
+                total,
+                cash,
+                holdings_value: value,
+                fees,
+                fills: own.iter().map(|f| f.events).sum(),
+                fills_through: through,
+                prices,
+            },
+        );
+    }
+    out
+}
+
+/// A reason's own sentence, to carry it as another reason's detail.
+fn why_text(reason: &Value) -> Option<String> {
+    reason["text"].as_str().map(str::to_string)
+}
+
+/// The account's cost schedule (the one execd books the account's fills with:
+/// `shadow_config::paper_costs` — KR the contest's, US KIS 모의 해외's), or why none.
+fn paper_costs(
+    decl: Option<&super::read::PaperDecl>,
+    market: &str,
+) -> Result<crate::execution::kis_venue::PaperCostSchedule, Value> {
+    use crate::execution::kis_venue::PaperCostSchedule;
+    let none = |detail: &str| why("DESK_PNL_RESTORE_NO_FEE_SCHEDULE", &[], Some(detail));
+    let decl = decl.ok_or_else(|| none("배포 설정에 이 계좌의 모의 선언 없음"))?;
+    let from = decl
+        .cost_effective_from
+        .as_deref()
+        .ok_or_else(|| none("모의 선언에 cost_effective_from 없음"))?;
+    let built = match decl.market.as_deref().unwrap_or(market) {
+        "KR" => PaperCostSchedule::kis_contest_2026(from),
+        "US" => PaperCostSchedule::kis_paper_us_2026(from),
+        other => return Err(none(&format!("모의 선언의 시장 {other}"))),
+    };
+    built.map_err(|error| none(&error.to_string()))
+}
+
+/// The schedule's version tag (`KR-KIS-PAPER-CONTEST-2026` · `US-KIS-PAPER-2026`).
+fn schedule_version(costs: &crate::execution::kis_venue::PaperCostSchedule) -> String {
+    match costs.schedule() {
+        stock_execution::FeeSchedule::Kr(model) => model.version().as_str().to_string(),
+        stock_execution::FeeSchedule::Us(model) => model.version().as_str().to_string(),
+    }
+}
+
+fn side_of(sell: bool) -> stock_position::Side {
+    if sell {
+        stock_position::Side::Sell
+    } else {
+        stock_position::Side::Buy
+    }
+}
+
+/// The fee of `qty` at `price` on `costs`, at the account's money scale.
+fn schedule_fee(
+    costs: &Result<crate::execution::kis_venue::PaperCostSchedule, Value>,
+    sell: bool,
+    price: Amt,
+    qty: i128,
+    money_scale: u8,
+) -> Result<Amt, Value> {
+    let costs = costs.as_ref().map_err(Clone::clone)?;
+    let unreadable = |detail: String| why("DESK_PNL_RESTORE_NO_FEE_SCHEDULE", &[], Some(&detail));
+    let price = stock_domain::numeric::Price::new(
+        i64::try_from(price.raw).map_err(|e| unreadable(e.to_string()))?,
+        price.scale,
+    )
+    .map_err(|e| unreadable(e.to_string()))?;
+    let qty = stock_domain::numeric::Qty::new(
+        i64::try_from(qty).map_err(|e| unreadable(e.to_string()))?,
+        0,
+    )
+    .map_err(|e| unreadable(e.to_string()))?;
+    costs
+        .fill_fee(side_of(sell), price, qty, money_scale)
+        .map(|fee| Amt::new(i128::from(fee.raw()), fee.scale()))
+        .map_err(|e| unreadable(format!("수수료표가 이 체결을 셈하지 못함 — {e}")))
+}
+
+/// The account's broker fills since `opened_at_ns` from the runtime's lot journal (`tx`) —
+/// [`BrokerFill`]: a named fill at the price the ledger replays it at
+/// ([`portfolio::fill_prices`], a `FILL_PRICE` restatement's where one corrected it); an order
+/// with an unnamed step at the broker's daily-order rows' cumulative and average
+/// ([`crate::execution::unnamed_order_totals`]), its shares the lot events' Σ (the two must
+/// agree). Each dated by its instant (`times`, [`portfolio::fill_instants`]); each fee at the
+/// account's cost schedule on that price. `Err` = the journal or the replay does not read.
+#[allow(clippy::too_many_arguments)]
+fn broker_fills(
+    tx: &rusqlite::Connection,
+    account_id: &str,
+    market: &str,
+    opened_at_ns: i64,
+    times: &BTreeMap<String, (i64, FillInstant)>,
+    costs: &Result<crate::execution::kis_venue::PaperCostSchedule, Value>,
+    money_scale: u8,
+) -> Result<Vec<BrokerFill>, Value> {
+    let unread = |detail: String| why("DESK_PNL_RESTORE_FILLS_UNREAD", &[], Some(&detail));
+    let prices = portfolio::fill_prices(tx, account_id).map_err(|e| unread(e.to_string()))?;
+    let totals = crate::execution::unnamed_order_totals(tx, account_id)
+        .map_err(|e| unread(format!("증권사 주문행 다시 세우기 실패 — {e}")))?;
+    let events: Vec<(String, String, String)> = {
+        let mut stmt = tx
+            .prepare(
+                "SELECT fill_id, instrument_id, allocator_json FROM execution_lot_events \
+                 WHERE account_id = ?1 ORDER BY causal_seq",
+            )
+            .map_err(|e| unread(e.to_string()))?;
+        stmt.query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .and_then(|rows| rows.collect())
+            .map_err(|e| unread(e.to_string()))?
+    };
+    let date = |at: i64| {
+        local_date(market, at).and_then(|d| NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
+    };
+    // order → (instrument, sell, Σ shares, lot events, sessions, undated events)
+    type Group = (String, bool, i128, usize, BTreeSet<NaiveDate>, usize);
+    let mut groups: BTreeMap<String, Group> = BTreeMap::new();
+    let mut out = Vec::new();
+    let unnamed_orders: BTreeSet<String> = events
+        .iter()
+        .filter_map(|(id, _, _)| {
+            id.strip_prefix(stock_execution::UNNAMED_FILL_PREFIX)
+                .and_then(|rest| rest.rsplit_once(':'))
+                .map(|(order, _)| order.to_string())
+        })
+        .collect();
+    for (fill_id, instrument, allocator) in &events {
+        let doc: Value = serde_json::from_str(allocator)
+            .map_err(|e| unread(format!("{fill_id} 의 원장 행을 읽지 못함 — {e}")))?;
+        let sell = match doc["side"].as_str() {
+            Some("SELL") => true,
+            Some("BUY") => false,
+            other => return Err(unread(format!("{fill_id} 의 매매 방향 {other:?}"))),
+        };
+        let order = doc["expected_order"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let qty = doc["fills"]
+            .as_array()
+            .and_then(|fills| fills.iter().find(|f| f["fill_id"] == fill_id.as_str()))
+            .filter(|f| f["qty"]["scale"] == 0)
+            .and_then(|f| f["qty"]["raw"].as_i64())
+            .map(i128::from)
+            .ok_or_else(|| unread(format!("{fill_id} 의 체결 수량이 원장 행에 없음")))?;
+        let at = times.get(fill_id).map(|(at, _)| *at);
+        if at.is_some_and(|at| at < opened_at_ns) {
+            continue;
+        }
+        let session = at.and_then(date);
+        if unnamed_orders.contains(&order) {
+            let group = groups
+                .entry(order.clone())
+                .or_insert_with(|| (instrument.clone(), sell, 0, 0, BTreeSet::new(), 0));
+            group.2 += qty;
+            group.3 += 1;
+            match session {
+                Some(day) => {
+                    group.4.insert(day);
+                }
+                None => group.5 += 1,
+            }
+            continue;
+        }
+        let price = prices
+            .get(fill_id)
+            .and_then(|p| Amt::parse(p))
+            .ok_or_else(|| unread(format!("{fill_id} 의 체결가 없음")));
+        let notional = price
+            .clone()
+            .and_then(|p| p.times(qty).ok_or_else(overflow));
+        let fee = price.and_then(|p| schedule_fee(costs, sell, p, qty, money_scale));
+        out.push(BrokerFill {
+            id: fill_id.clone(),
+            instrument_id: instrument.clone(),
+            sell,
+            qty,
+            session: session.ok_or_else(|| {
+                why(
+                    "DESK_PNL_RESTORE_FILL_UNDATED",
+                    &[("fills", "1".into())],
+                    Some(fill_id),
+                )
+            }),
+            notional,
+            fee,
+            events: 1,
+        });
+    }
+    for (order, (instrument, sell, qty, events, sessions, undated)) in groups {
+        let session = if undated > 0 {
+            Err(why(
+                "DESK_PNL_RESTORE_FILL_UNDATED",
+                &[("fills", undated.to_string())],
+                Some(&order),
+            ))
+        } else if sessions.len() == 1 {
+            Ok(*sessions.iter().next().expect("one session"))
+        } else {
+            Err(why(
+                "DESK_PNL_RESTORE_ORDER_TWO_SESSIONS",
+                &[("order", arg_text(&order))],
+                Some(
+                    &sessions
+                        .iter()
+                        .map(|d| ymd(*d))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                ),
+            ))
+        };
+        let no_price = |detail: String| {
+            why(
+                "DESK_PNL_RESTORE_NO_FILL_PRICE",
+                &[("order", arg_text(&order))],
+                Some(&detail),
+            )
+        };
+        let priced = match totals.get(&order) {
+            None => Err(no_price("증권사 주문행을 다시 세운 기록 없음".into())),
+            Some(t) if t.cumulative.scale() != 0 || i128::from(t.cumulative.raw()) != qty => {
+                Err(no_price(format!(
+                    "증권사 주문행 체결 {}주, 원장 {qty}주",
+                    t.cumulative.raw()
+                )))
+            }
+            Some(t) => match (t.notional, t.average) {
+                (Some(notional), Some(average)) => Ok((
+                    Amt::new(i128::from(notional.raw()), notional.scale()),
+                    Amt::new(i128::from(average.raw()), average.scale()),
+                )),
+                _ => Err(no_price("증권사 주문행에 평균 체결가 없음".into())),
+            },
+        };
+        let fee = priced
+            .clone()
+            .and_then(|(_, average)| schedule_fee(costs, sell, average, qty, money_scale));
+        out.push(BrokerFill {
+            id: order,
+            instrument_id: instrument,
+            sell,
+            qty,
+            session,
+            notional: priced.map(|(notional, _)| notional),
+            fee,
+            events,
+        });
+    }
+    Ok(out)
+}
+
+/// `(instrument, session) →` that session's own lake `D1` close and its bar, through the desk's
+/// daily index ([`chart::daily_tail_listed`], the highest knowable revision of the day) — one
+/// tail per instrument, read once per answer.
+struct LakeCloses<'a> {
+    reads: Option<&'a crate::surface_http::analysis::InstrumentReads>,
+    instruments: &'a super::read::InstrumentMap,
+    market: &'a str,
+    depth: usize,
+    now_ns: i64,
+    listing: Option<Result<chart::D1Listing, String>>,
+    tails: BTreeMap<String, Result<Vec<chart::DailyClose>, String>>,
+}
+
+impl LakeCloses<'_> {
+    fn close(&mut self, instrument: &str, session: NaiveDate) -> Result<(Amt, Value), Value> {
+        let missing = |detail: &str| {
+            why(
+                "DESK_PNL_RESTORE_NO_CLOSE",
+                &[
+                    ("session", ymd(session)),
+                    ("instrument", arg_text(instrument)),
+                ],
+                Some(detail),
+            )
+        };
+        let Some(reads) = self.reads else {
+            return Err(why("DESK_PNL_RESTORE_NO_LAKE", &[], None));
+        };
+        let symbol = match (
+            self.instruments.market(instrument),
+            self.instruments.symbol(instrument),
+        ) {
+            (Some(market), Some(symbol)) if market == self.market => symbol.to_string(),
+            (Some(market), Some(_)) => {
+                return Err(missing(&format!("배포 설정 종목 지도의 시장이 {market}")));
+            }
+            _ => return Err(missing("배포 설정 종목 지도에 이 종목의 기호가 없음")),
+        };
+        let market = self.market;
+        let listing = self
+            .listing
+            .get_or_insert_with(|| chart::d1_listing(reads, market));
+        let listing = match listing {
+            Ok(listing) => listing,
+            Err(error) => return Err(missing(error.as_str())),
+        };
+        let (depth, now_ns) = (self.depth, self.now_ns);
+        let tail = self.tails.entry(instrument.to_string()).or_insert_with(|| {
+            chart::daily_tail_listed(reads, market, &symbol, depth, now_ns, listing)
+        });
+        let rows = tail.as_ref().map_err(|error| missing(error.as_str()))?;
+        let day = ymd(session);
+        let bar = rows
+            .iter()
+            .find(|row| row.day == day)
+            .ok_or_else(|| missing("그 세션 일봉 없음"))?;
+        if bar.close <= 0 {
+            return Err(missing("그 세션 일봉 종가가 양수가 아님"));
+        }
+        Ok((
+            Amt::new(i128::from(bar.close), bar.scale),
+            json!({"symbol": symbol, "bar_day": bar.day, "source": "LAKE_D1",
+                   "source_id": bar.source_id, "revision": bar.revision,
+                   "available_at": at_ns(bar.available_ns)}),
+        ))
+    }
+}
+
+/// The `restored` block of a day row.
+fn restored_json(restored: &Restored, schedule: &Option<String>) -> Value {
+    let mut map = Map::new();
+    for (key, value) in [
+        ("total", &restored.total),
+        ("cash", &restored.cash),
+        ("holdings_value", &restored.holdings_value),
+        ("fees", &restored.fees),
+    ] {
+        map.insert(key.into(), amt_value(value));
+        if let Err(why) = value {
+            map.insert(format!("{key}_blank_reason"), why.clone());
+        }
+    }
+    map.insert("fees_basis".into(), json!(PAPER_COST_SCHEDULE));
+    map.insert("fee_schedule".into(), json!(schedule));
+    map.insert("fill_count".into(), json!(restored.fills));
+    map.insert("fills_through".into(), json!(restored.fills_through));
+    map.insert("prices".into(), json!(restored.prices));
+    map.insert("price_source".into(), json!("LAKE_D1"));
+    Value::Object(map)
+}
+
+/// `fees_restored` · `fees_restored_basis` · `fees_restored_schedule` · `restored` of a paper
+/// day from `restored` (`None` = the session was not restored: the baseline session).
+fn restored_extra(restored: Option<&Restored>, schedule: &Option<String>) -> Map<String, Value> {
+    let mut extra = Map::new();
+    let Some(restored) = restored else {
+        return extra;
+    };
+    extra.insert("fees_restored".into(), amt_value(&restored.fees));
+    if let Err(why) = &restored.fees {
+        extra.insert("fees_restored_blank_reason".into(), why.clone());
+    }
+    extra.insert("fees_restored_basis".into(), json!(PAPER_COST_SCHEDULE));
+    extra.insert("fees_restored_schedule".into(), json!(schedule));
+    extra.insert("restored".into(), restored_json(restored, schedule));
+    extra
 }
 
 fn shell(market: &str, account: &str, basis: &str) -> Map<String, Value> {
@@ -1176,6 +1798,8 @@ fn rules(data: &mut Map<String, Value>) {
             "unrealized_change": "평가손익 변동(DERIVED) = 변동 − 실현손익 — 증권사 마감 차이에서 러너 원장 실현손익을 뺀 파생값",
             "periods": "기간 변동 = 기간 끝 값(오늘이면 오늘 마감 기록, 없으면 증권사 잔고 지금 값 — 잠정) − 기간 시작 전 마지막 마감(개설 기준 세션 이전이면 개설 금액); 주 = ISO 주(월요일 시작), 달 = 지난달 마지막 마감부터",
             "fees": "수수료 = 증권사 그날 합계(국장 금일제비용, 세금 포함); 미장은 증권사가 적지 않아 비고, 러너 원장의 배분 수수료(RUNNER_ACCRUED)는 따로",
+            "restored": "복원 마감(RESTORED_FROM_BROKER_FILLS) = 개설 금액 − 매수 금액 + 매도 금액 − 수수료(그 세션까지 체결 전부) + 그 세션 마감 보유 수량 × 그 세션 일봉 종가; 체결 금액 = 체결 통보 수량 × 체결가, 통보 없이 증권사 일별 주문 행으로 센 체결은 주문 전체를 그 행의 체결 수량 × 평균가로; 증권사 마감 기록이 있는 날은 그 기록이 우선",
+            "fees_restored": "복원 수수료(PAPER_COST_SCHEDULE) = 모의투자 수수료표(국장 대회 규정 수수료 + 매도 제세금, 미장 해외 수수료표)로 체결마다 계산 — 모의 계좌는 증권사가 그날 수수료를 적지 않음(국장 0으로 읽힘)",
         }),
     );
 }
@@ -1185,6 +1809,7 @@ fn rules(data: &mut Map<String, Value>) {
 pub fn paper(
     config: &super::RuntimeConfig,
     names: &NameIndex,
+    reads: Option<&crate::surface_http::analysis::InstrumentReads>,
     market: Option<&str>,
     calendar: Result<Arc<dyn MarketCalendar + Send + Sync>, String>,
     now_us: i64,
@@ -1202,8 +1827,16 @@ pub fn paper(
     data.insert(
         "basis_text".into(),
         json!(
-            "증권사 계좌 마감 기록 — 세션마다 마감 뒤 첫 완전한 잔고 조회의 총평가금액"
+            "증권사 계좌 마감 기록 — 세션마다 마감 뒤 첫 완전한 잔고 조회의 총평가금액; 기록이 없는 지난 세션은 증권사 체결 내역과 그날 종가로 복원(날마다 기준을 적음)"
         ),
+    );
+    data.insert(
+        "close_bases".into(),
+        json!([
+            BROKER_ACCOUNT_DAY,
+            RESTORED_FROM_BROKER_FILLS,
+            BROKER_BALANCE_NOW
+        ]),
     );
     data.insert("flows_unknown".into(), json!(false));
     data.insert(
@@ -1312,10 +1945,66 @@ pub fn paper(
         }
     }
     let first_recorded = rows.keys().next().copied();
+    // The fills: their instants, the realized replay and the broker fills, in one snapshot.
+    let tx = home.runtime.unchecked_transaction().map_err(sql_refused)?;
+    let times = portfolio::fill_instants(&tx, home.execution, &account_id, &mut defects)
+        .map_err(sql_refused)?;
+    let replayed = account_fills(&tx, &times, &account_id, &mut defects)?;
+    let costs = paper_costs(opened.instruments.paper_decl(&account_id), market);
+    let schedule = costs.as_ref().ok().map(schedule_version);
+    let fills = broker_fills(
+        &tx,
+        &account_id,
+        market,
+        record.opened_at_ns,
+        &times,
+        &costs,
+        record.opening_cash.scale(),
+    );
+    tx.finish().map_err(sql_refused)?;
+    // Every session after the baseline session, restored from the broker's fills.
+    let restorable: Vec<NaiveDate> = sessions
+        .iter()
+        .copied()
+        .filter(|s| *s > baseline_session)
+        .collect();
+    let restored: BTreeMap<NaiveDate, Restored> = match &fills {
+        Ok(fills) => {
+            let mut lake = LakeCloses {
+                reads,
+                instruments: &opened.instruments,
+                market,
+                depth: sessions.len() + 5,
+                now_ns,
+                listing: None,
+                tails: BTreeMap::new(),
+            };
+            restore(amount, fills, &restorable, &mut |instrument, session| {
+                lake.close(instrument, session)
+            })
+        }
+        Err(why) => restorable
+            .iter()
+            .map(|s| {
+                (
+                    *s,
+                    Restored {
+                        total: Err(why.clone()),
+                        cash: Err(why.clone()),
+                        holdings_value: Err(why.clone()),
+                        fees: Err(why.clone()),
+                        fills: 0,
+                        fills_through: 0,
+                        prices: Vec::new(),
+                    },
+                )
+            })
+            .collect(),
+    };
     let mut points: Vec<Point> = sessions
         .iter()
         .filter(|s| **s <= last_closed)
-        .map(|s| close_point(*s, rows.get(s), first_recorded))
+        .map(|s| close_point(*s, rows.get(s), first_recorded, restored.get(s), &schedule))
         .collect();
     // Today before its close is recorded: the broker book's total now.
     let recorded_today = today <= last_closed && rows.contains_key(&today);
@@ -1330,7 +2019,12 @@ pub fn paper(
             names,
         );
         files.push(file);
-        let live = live_point(&book, market, today);
+        let live = live_point(
+            &book,
+            market,
+            today,
+            restored_extra(restored.get(&today), &schedule),
+        );
         match points.last_mut() {
             Some(last) if last.date == today => *last = live,
             _ => points.push(live),
@@ -1344,15 +2038,14 @@ pub fn paper(
         });
     }
     // Realized and accrued fees, dated.
-    let (realized, accrued, block) =
-        match account_fills(home.runtime, home.execution, &account_id, &mut defects)? {
-            Ok(fills) => date_fills(&fills, market, record.opened_at_ns),
-            Err(why) => (
-                Realized::Blank(why.clone()),
-                Err(why.clone()),
-                json!({"basis": "LOT_LEDGER_PER_FILL", "sells": null, "sells_blank_reason": why}),
-            ),
-        };
+    let (realized, accrued, block) = match replayed {
+        Ok(fills) => date_fills(&fills, market, record.opened_at_ns),
+        Err(why) => (
+            Realized::Blank(why.clone()),
+            Err(why.clone()),
+            json!({"basis": "LOT_LEDGER_PER_FILL", "sells": null, "sells_blank_reason": why}),
+        ),
+    };
     if home.execution.is_none() {
         defects.push(Defect {
             table: "fills",
@@ -1468,6 +2161,7 @@ pub fn toss(account: Option<&Value>, market: &str) -> Value {
                 Some(&detail),
             )
         });
+        let valued = value.is_ok();
         points.push(Point {
             date,
             value,
@@ -1476,6 +2170,8 @@ pub fn toss(account: Option<&Value>, market: &str) -> Value {
             read_at: Value::Null,
             fees: Err(fees_why.clone()),
             fees_basis: Value::Null,
+            basis: valued.then_some(TOSS_PNL_SAMPLE),
+            extra: Map::new(),
         });
     }
     // The follow-up samples every KST day: a day between two samples without one is a gap point,
@@ -1499,6 +2195,8 @@ pub fn toss(account: Option<&Value>, market: &str) -> Value {
                     read_at: Value::Null,
                     fees: Err(fees_why.clone()),
                     fees_basis: Value::Null,
+                    basis: None,
+                    extra: Map::new(),
                 });
                 day = missing.succ_opt();
             }
@@ -1588,6 +2286,7 @@ pub fn read(store: &Store, market: Option<&str>, account: Option<&str>, now_us: 
             paper(
                 store.runtime_config(),
                 &store.names(),
+                Some(store.instrument()),
                 Some(market),
                 calendar,
                 now_us,
@@ -1770,6 +2469,8 @@ mod tests {
             read_at: Value::Null,
             fees: Ok(Amt::new(1, 0)),
             fees_basis: json!("BROKER_DAY_FEES_INCL_TAX"),
+            basis: Some(BROKER_ACCOUNT_DAY),
+            extra: Map::new(),
         }
     }
 
@@ -1789,10 +2490,10 @@ mod tests {
 
     #[test]
     fn a_gap_blanks_its_change_and_the_next_and_the_period_names_the_missing_session() {
-        let gap = close_point(d(10, 21), None, Some(d(10, 20)));
+        let gap = close_point(d(10, 21), None, Some(d(10, 20)), None, &None);
         let s = series(
             vec![
-                close_point(d(10, 19), None, Some(d(10, 20))),
+                close_point(d(10, 19), None, Some(d(10, 20)), None, &None),
                 close(d(10, 20), 1_100),
                 gap,
                 close(d(10, 22), 1_050),
@@ -1839,11 +2540,15 @@ mod tests {
         assert_eq!(curve["week"][0]["sessions_with_record"], 2);
         // A month whose previous close is missing is blank naming it.
         let s = series(
-            vec![close_point(d(10, 19), None, None), close(d(10, 20), 1)],
+            vec![
+                close_point(d(10, 19), None, None, None, &None),
+                close(d(10, 20), 1),
+            ],
             d(11, 2),
         );
         let mut s = s;
-        s.points.push(close_point(d(10, 30), None, Some(d(10, 20))));
+        s.points
+            .push(close_point(d(10, 30), None, Some(d(10, 20)), None, &None));
         s.points.push(close(d(11, 2), 5));
         let months = s.months();
         let november = months.iter().find(|m| m["month"] == "2026-11").unwrap();
@@ -1873,7 +2578,7 @@ mod tests {
             source: "US 합산".into(),
             as_of_ns: 1,
         };
-        let point = close_point(d(10, 27), Some(&row), Some(d(10, 27)));
+        let point = close_point(d(10, 27), Some(&row), Some(d(10, 27)), None, &None);
         assert_eq!(point.value.unwrap().text(), "98657.7300");
         let why = point.fees.unwrap_err();
         assert_eq!(
@@ -1887,18 +2592,233 @@ mod tests {
     fn a_broker_read_of_another_day_is_not_todays_total() {
         let book = json!({"cash": {"total_eval": "100", "total_eval_as_of": "2026-10-26T07:00:00Z",
                                    "total_eval_source_tr": "VTTC8434R"}, "day": {}});
-        let live = live_point(&book, "KR", d(10, 27));
+        let live = live_point(&book, "KR", d(10, 27), Map::new());
         assert_eq!(
             live.value.unwrap_err()["reason_code"],
             "DESK_PNL_BROKER_READ_STALE{session=2026-10-27,read_on=2026-10-26}"
         );
         let book = json!({"cash": {"total_eval": null, "total_eval_blank_reason": {"code": "UNJUDGEABLE", "text": "잔고 응답 없음"}}, "day": {}});
-        let live = live_point(&book, "KR", d(10, 27));
+        let live = live_point(&book, "KR", d(10, 27), Map::new());
         let why = live.value.unwrap_err();
         assert_eq!(
             why["reason_code"],
             "DESK_PNL_NO_BROKER_TOTAL{session=2026-10-27}"
         );
         assert!(why["text"].as_str().unwrap().contains("잔고 응답 없음"));
+    }
+
+    fn bought(
+        id: &str,
+        instrument: &str,
+        day: NaiveDate,
+        qty: i128,
+        notional: i128,
+        fee: i128,
+    ) -> BrokerFill {
+        BrokerFill {
+            id: id.into(),
+            instrument_id: instrument.into(),
+            sell: false,
+            qty,
+            session: Ok(day),
+            notional: Ok(Amt::new(notional, 0)),
+            fee: Ok(Amt::new(fee, 0)),
+            events: 1,
+        }
+    }
+
+    fn sold(
+        id: &str,
+        instrument: &str,
+        day: NaiveDate,
+        qty: i128,
+        notional: i128,
+        fee: i128,
+    ) -> BrokerFill {
+        BrokerFill {
+            sell: true,
+            ..bought(id, instrument, day, qty, notional, fee)
+        }
+    }
+
+    /// `A` closes 110 on 10-21 and 120 on 10-22; `B` has no 10-22 close.
+    fn lake(instrument: &str, session: NaiveDate) -> Result<(Amt, Value), Value> {
+        match (instrument, session.day()) {
+            ("A", 21) => Ok((Amt::new(110, 0), json!({"bar_day": "2026-10-21"}))),
+            ("A", 22) => Ok((Amt::new(120, 0), json!({"bar_day": "2026-10-22"}))),
+            _ => Err(why(
+                "DESK_PNL_RESTORE_NO_CLOSE",
+                &[("session", ymd(session)), ("instrument", instrument.into())],
+                Some("그 세션 일봉 없음"),
+            )),
+        }
+    }
+
+    /// The cash path moves by every fill through the session, the shares held at its close are
+    /// valued at that session's close, and a held name without one blanks the total — not the
+    /// cash, not the session before.
+    #[test]
+    fn a_restored_close_is_cash_plus_shares_at_that_sessions_close() {
+        let fills = [
+            bought("a1", "A", d(10, 21), 10, 1_000, 1),
+            sold("a2", "A", d(10, 22), 4, 480, 2),
+            bought("b1", "B", d(10, 22), 5, 500, 1),
+        ];
+        let restored = restore(
+            Amt::new(1_000_000, 0),
+            &fills,
+            &[d(10, 20), d(10, 21), d(10, 22)],
+            &mut lake,
+        );
+        let before = &restored[&d(10, 20)];
+        assert_eq!(before.total.as_ref().unwrap().text(), "1000000");
+        assert_eq!(before.fees.as_ref().unwrap().text(), "0");
+        assert_eq!((before.fills, before.fills_through), (0, 0));
+        let first = &restored[&d(10, 21)];
+        assert_eq!(first.cash.as_ref().unwrap().text(), "998999");
+        assert_eq!(first.holdings_value.as_ref().unwrap().text(), "1100");
+        assert_eq!(first.total.as_ref().unwrap().text(), "1000099");
+        assert_eq!(first.prices[0]["qty"], "10");
+        assert_eq!(first.prices[0]["close"], "110");
+        assert_eq!(first.prices[0]["bar_day"], "2026-10-21");
+        let second = &restored[&d(10, 22)];
+        assert_eq!(second.cash.as_ref().unwrap().text(), "998976");
+        assert_eq!(second.fees.as_ref().unwrap().text(), "3");
+        assert_eq!((second.fills, second.fills_through), (2, 3));
+        assert_eq!(
+            second.total.as_ref().unwrap_err()["reason_code"],
+            "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-22,instrument=B}"
+        );
+        // A's price row is still shown beside the missing one.
+        assert_eq!(second.prices.len(), 1);
+        assert_eq!(second.prices[0]["close"], "120");
+    }
+
+    /// A fill without a broker price blanks its own session and every one after it, never the
+    /// sessions before; a fill without a date blanks every session; more sold than bought is a
+    /// missing fill, not a short.
+    #[test]
+    fn a_missing_input_blanks_only_the_sessions_it_reaches() {
+        let mut unpriced = bought("o1", "A", d(10, 22), 1, 0, 0);
+        unpriced.notional = Err(why(
+            "DESK_PNL_RESTORE_NO_FILL_PRICE",
+            &[("order", "kis-paper:20261022:0000004466".into())],
+            Some("증권사 주문행에 평균 체결가 없음"),
+        ));
+        let fills = [bought("a1", "A", d(10, 21), 10, 1_000, 1), unpriced];
+        let restored = restore(
+            Amt::new(5_000, 0),
+            &fills,
+            &[d(10, 21), d(10, 22)],
+            &mut lake,
+        );
+        assert_eq!(restored[&d(10, 21)].total.as_ref().unwrap().text(), "5099");
+        assert_eq!(
+            restored[&d(10, 22)].total.as_ref().unwrap_err()["reason_code"],
+            "DESK_PNL_RESTORE_NO_FILL_PRICE{order=kis-paper:20261022:0000004466}"
+        );
+        let mut undated = sold("u", "A", d(10, 22), 1, 100, 1);
+        undated.session = Err(why(
+            "DESK_PNL_RESTORE_FILL_UNDATED",
+            &[("fills", "1".into())],
+            Some("u"),
+        ));
+        let fills = [bought("a1", "A", d(10, 21), 10, 1_000, 1), undated];
+        let restored = restore(Amt::new(5_000, 0), &fills, &[d(10, 21)], &mut lake);
+        assert_eq!(
+            restored[&d(10, 21)].total.as_ref().unwrap_err()["reason_code"],
+            "DESK_PNL_RESTORE_FILL_UNDATED{fills=1}"
+        );
+        let fills = [sold("s", "A", d(10, 21), 3, 300, 1)];
+        let restored = restore(Amt::new(5_000, 0), &fills, &[d(10, 21)], &mut lake);
+        assert_eq!(
+            restored[&d(10, 21)].total.as_ref().unwrap_err()["reason_code"],
+            "DESK_PNL_RESTORE_SHORT_HOLDING{session=2026-10-21,instrument=A}"
+        );
+    }
+
+    /// A session with the broker's row keeps it and shows the restored fees beside; one without
+    /// takes the restored close under its own basis; a failed restoration is blank with its
+    /// reason and no basis.
+    #[test]
+    fn the_broker_row_wins_and_the_restored_close_fills_a_session_without_one() {
+        let fills = [bought("a1", "A", d(10, 21), 10, 1_000, 13)];
+        let restored = restore(
+            Amt::new(5_000, 0),
+            &fills,
+            &[d(10, 21), d(10, 22)],
+            &mut lake,
+        );
+        let schedule = Some("KR-KIS-PAPER-CONTEST-2026".to_string());
+        let row = AccountDay {
+            session: "2026-10-21".into(),
+            account_id: "KR-PAPER-1".into(),
+            market: "KR".into(),
+            currency: "KRW".into(),
+            scale: 0,
+            total_eval_raw: 5_090,
+            cash_raw: 1,
+            orderable_raw: None,
+            realized_pnl_raw: None,
+            fees_raw: Some(0),
+            tax_raw: None,
+            nav_raw: None,
+            source: "VTTC8434R".into(),
+            as_of_ns: 1,
+        };
+        let broker = close_point(
+            d(10, 21),
+            Some(&row),
+            Some(d(10, 21)),
+            restored.get(&d(10, 21)),
+            &schedule,
+        );
+        assert_eq!(broker.value.as_ref().unwrap().text(), "5090");
+        assert_eq!(broker.basis, Some(BROKER_ACCOUNT_DAY));
+        assert_eq!(broker.fees.as_ref().unwrap().text(), "0");
+        assert_eq!(broker.extra["fees_restored"], "13");
+        assert_eq!(broker.extra["fees_restored_basis"], PAPER_COST_SCHEDULE);
+        assert_eq!(broker.extra["restored"]["total"], "5087");
+        let gap = close_point(
+            d(10, 22),
+            None,
+            Some(d(10, 21)),
+            restored.get(&d(10, 22)),
+            &schedule,
+        );
+        assert_eq!(gap.value.as_ref().unwrap().text(), "5187");
+        assert_eq!(gap.basis, Some(RESTORED_FROM_BROKER_FILLS));
+        assert_eq!(gap.fees_basis, PAPER_COST_SCHEDULE);
+        assert_eq!(gap.extra["restored"]["fill_count"], 0);
+        assert_eq!(gap.extra["restored"]["fills_through"], 1);
+        let s = series(
+            vec![
+                close_point(d(10, 19), None, Some(d(10, 21)), None, &None),
+                broker,
+                gap,
+            ],
+            d(10, 22),
+        );
+        let rows = s.day_rows();
+        assert_eq!(rows[2]["close_basis"], RESTORED_FROM_BROKER_FILLS);
+        assert_eq!(
+            rows[2]["close_basis_text"],
+            "증권사 체결 내역과 그날 종가로 복원"
+        );
+        assert_eq!(rows[2]["change"], "97");
+        assert_eq!(rows[1]["close_basis"], BROKER_ACCOUNT_DAY);
+        assert!(blank::reasonless_nulls(&Value::Array(rows)).is_empty());
+        let missing = restore(
+            Amt::new(5_000, 0),
+            &[bought("b1", "B", d(10, 22), 1, 10, 1)],
+            &[d(10, 22)],
+            &mut lake,
+        );
+        let blank_day = close_point(d(10, 22), None, None, missing.get(&d(10, 22)), &schedule);
+        assert_eq!(blank_day.basis, None);
+        assert_eq!(
+            blank_day.value.unwrap_err()["reason_code"],
+            "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-22,instrument=B}"
+        );
     }
 }

@@ -357,6 +357,9 @@ pub struct PaperDecl {
     /// How long execd's cash observation may be used, ms (its heartbeat is
     /// half of it, so the status file is restated at least that often).
     pub cash_validity_ms: Option<u64>,
+    /// The first trading date of the account's cost schedule (`cost_effective_from`: the
+    /// schedule execd books the account's fills with, `shadow_config::paper_costs`).
+    pub cost_effective_from: Option<String>,
 }
 
 impl PaperDecl {
@@ -368,6 +371,7 @@ impl PaperDecl {
             contest: text("contest"),
             contest_lake_root: text("contest_lake_root").map(PathBuf::from),
             cash_validity_ms: item.get("cash_validity_ms").and_then(Value::as_u64),
+            cost_effective_from: text("cost_effective_from"),
         })
     }
 }

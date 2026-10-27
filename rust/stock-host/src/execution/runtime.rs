@@ -1110,6 +1110,45 @@ pub fn unnamed_step_instants(
     conn: &Connection,
     account: &str,
 ) -> std::result::Result<BTreeMap<String, i64>, DomainError> {
+    unnamed_replay(conn, account).map(|(instants, _)| instants)
+}
+
+/// What the broker's own rows say an order filled: the replayed record's cumulative, its
+/// notional and its average ([`stock_execution::OrderRecord`] after every event of the order).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderFillTotals {
+    /// `BUY` / `SELL`.
+    pub side: &'static str,
+    /// Shares the broker counted filled.
+    pub cumulative: Qty,
+    /// `Σ qty × price` — the exact named sum once every share is named, else the broker's
+    /// reported average × the cumulative (`adopt_broker_average`); `None` while the broker
+    /// reported no average for shares nobody named.
+    pub notional: Option<Money>,
+    /// The average that notional is read with.
+    pub average: Option<Price>,
+}
+
+/// `order id → OrderFillTotals` of every order `account`'s lot journal holds an unnamed step
+/// of, replayed as [`unnamed_step_instants`] replays them (the same pass): the broker
+/// daily-order rows' cumulative and average, which price the shares no fill notice named.
+///
+/// # Errors
+///
+/// As [`unnamed_step_instants`].
+pub fn unnamed_order_totals(
+    conn: &Connection,
+    account: &str,
+) -> std::result::Result<BTreeMap<String, OrderFillTotals>, DomainError> {
+    unnamed_replay(conn, account).map(|(_, totals)| totals)
+}
+
+type UnnamedReplay = (BTreeMap<String, i64>, BTreeMap<String, OrderFillTotals>);
+
+fn unnamed_replay(
+    conn: &Connection,
+    account: &str,
+) -> std::result::Result<UnnamedReplay, DomainError> {
     // The orders the journal's unnamed steps name.
     let orders: BTreeSet<String> = {
         let mut stmt = conn.prepare(
@@ -1126,8 +1165,9 @@ pub fn unnamed_step_instants(
             .collect()
     };
     let mut out = BTreeMap::new();
+    let mut totals = BTreeMap::new();
     if orders.is_empty() {
-        return Ok(out);
+        return Ok((out, totals));
     }
     let intents: Vec<(String, Option<String>)> = {
         let mut stmt = conn.prepare(
@@ -1178,8 +1218,19 @@ pub fn unnamed_step_instants(
                 .map_err(invalid)?;
             out.entry(whole.as_str().to_string()).or_insert(at);
         }
+        if let Some(order) = record.order_id() {
+            totals.insert(
+                order.as_str().to_string(),
+                OrderFillTotals {
+                    side: request.order.side().code(),
+                    cumulative: record.cumulative_filled(),
+                    notional: record.filled_notional(),
+                    average: record.avg_fill_price(),
+                },
+            );
+        }
     }
-    Ok(out)
+    Ok((out, totals))
 }
 
 /// Books `lot_fills` (`storage::Applied::lot_fills`: named fills and unnamed

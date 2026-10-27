@@ -2,14 +2,17 @@
 //! production writers filled:
 //!
 //! * **KR paper** — `stockctl paper adopt` enters two round trips of KR-PAPER-1 (005930 bought
-//!   10-20 and sold 10-21; 000660 bought 10-22 and sold 10-23 at ten times its price), then
-//!   `stockctl paper restate-fill` sets that sell to the price it filled at (runtime generation
-//!   30, the PAX shape); the runner's session rows are written by `day_records::write_account_day`
-//!   for 10-20, 10-21, 10-22 (no fees stated) and 10-26 — 10-23 has none — and the opening record
-//!   says the ledger opened after the 10-19 close; execd's status file holds the broker's total
-//!   of 10-27 10:59 KST. Read at 10-27 11:00 KST: the gap day is blank naming 10-23, the week's
-//!   first endpoint (the close before Monday 10-26 = 10-23) is missing so the week is blank, the
-//!   restated sell's realized P&L is the true price's, each sell dated by its fill notice.
+//!   10-20 and sold 10-21; 000660 bought 10-22 and sold 10-23 at ten times its price) and two
+//!   open lots (035720 bought 10-21, 035420 bought 10-26), then `stockctl paper restate-fill` sets
+//!   that sell to the price it filled at (runtime generation 30, the PAX shape); the runner's
+//!   session rows are written by `day_records::write_account_day` for 10-20, 10-22 (no fees
+//!   stated) and 10-26 (fees 0) — 10-21 and 10-23 have none — and the opening record says the
+//!   ledger opened after the 10-19 close; execd's status file holds the broker's total of 10-27
+//!   10:59 KST; the lake holds the KRX daily closes of 10-20…10-26 except 035720's 10-23. Read at
+//!   10-27 11:00 KST: 10-21 is restored from the fills (cash + 035720 at its 10-21 close), 10-23
+//!   is blank naming 035720's missing close, 10-26 keeps the broker's row and its 0 fees with the
+//!   schedule's fees beside, the week's first endpoint (10-23) is missing so the week is blank,
+//!   the restated sell's realized P&L is the true price's, each sell dated by its fill notice.
 //! * **US** — a runtime holding US-ACCT-1 only, its one session row (the broker's dollar pieces
 //!   added, no fees: KIS 모의 해외 states none): the fee is blank with the broker's reason.
 //! * **Toss** — the published `ui.account.v1` market curve and realized windows, mapped with
@@ -37,10 +40,12 @@ use stock_host::paper_adopt::{self, AdoptRequest};
 use stock_host::paper_restate;
 use stock_host::service::{HostService, Time};
 use stock_host::shadow_config::{PAPER_ACCOUNT_OPENINGS_FILE, PaperOpeningRecord};
+use stock_host::surface_http::analysis::InstrumentReads;
 use stock_host::surface_http::blank;
 use stock_host::surface_http::briefing::NameIndex;
 use stock_host::surface_http::runtime::{self, RuntimeConfig, pnl};
 use stock_runtime::lifecycle::ServiceKind;
+use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
 use world::{Temp, World, us};
 
 const NS: i64 = 1_000_000_000;
@@ -200,6 +205,54 @@ fn write_broker_total(execd: &Path, total: i64, as_of: i64, now: i64) {
     assert_eq!(file.step(&[status], time(now)), None);
 }
 
+/// The KRX daily row of `day`: labelled at 09:00 KST, received at 16:05 (`surface_analysis`'s).
+fn kr_row(instrument: &str, day: &str, close: i64) -> BarRow {
+    let at = |hour: u32, minute: u32| instant(&format!("{day}T{hour:02}:{minute:02}:00+09:00"));
+    let received = at(16, 5);
+    BarRow {
+        instrument_id: instrument.to_string(),
+        market: "KR".to_string(),
+        ts_ns: at(9, 0),
+        open: close - 500,
+        high: close + 1_000,
+        low: close - 1_500,
+        close,
+        price_scale: 0,
+        volume: 1_000,
+        turnover: Some(close * 1_000),
+        pit_available_at_ns: received,
+        quality: "HEALTHY".to_string(),
+        source_id: "krx_openapi".to_string(),
+        revision: 0,
+        ingested_at_ns: Some(received + NS),
+    }
+}
+
+/// The October KR `D1` month under `<root>/data/lake/canonical`: every held name's close of
+/// 10-20 … 10-26, except 035720's of 10-23.
+fn install_lake(root: &Path) {
+    let lake = root.join("data/lake/canonical");
+    std::fs::create_dir_all(&lake).unwrap();
+    let mut rows = vec![
+        kr_row("005930", "2026-10-20", 235_000),
+        kr_row("005930", "2026-10-21", 240_500),
+        kr_row("000660", "2026-10-22", 101_000),
+        kr_row("000660", "2026-10-23", 110_500),
+        kr_row("035720", "2026-10-21", 52_000),
+        kr_row("035720", "2026-10-22", 53_000),
+        kr_row("035720", "2026-10-26", 54_000),
+        kr_row("035420", "2026-10-26", 210_000),
+    ];
+    rows.sort_by_key(BarRow::key);
+    LakeWriter::new(&lake, "fixture-pnl")
+        .commit(&CommitUnit {
+            partition: "market=KR/tf=D1/period=2026-10".to_string(),
+            rows,
+            source_revisions: vec!["id-scheme:raw".to_string()],
+        })
+        .unwrap();
+}
+
 fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime/golden")
 }
@@ -308,7 +361,9 @@ fn kr_state(temp: &Temp) -> (PathBuf, PathBuf) {
             "schema": "shadow_config.v1",
             "paper": [{"account_id": ACCOUNT, "venue": "KIS_PAPER", "market": "KR",
                        "money_scale": 0, "cost_effective_from": "2026-10-12"}],
-            "live": []
+            "live": [],
+            "instruments": ["005930", "000660", "035720", "035420"].iter().map(|id| json!({
+                "instrument_id": id, "venue_symbol": {"market": "KR", "symbol": id}})).collect::<Vec<_>>()
         })
         .to_string(),
     )
@@ -331,7 +386,11 @@ fn kr_state(temp: &Temp) -> (PathBuf, PathBuf) {
                  "sell": order("0000034930", 240_000, "2026-10-21T10:00:00+09:00")},
                 {"instrument_id": "000660", "stop": 95_000, "note": "closed",
                  "buy": order("0000034940", 100_000, "2026-10-22T10:00:00+09:00"),
-                 "sell": order("0000034950", 1_100_000, "2026-10-23T10:00:00+09:00")}
+                 "sell": order("0000034950", 1_100_000, "2026-10-23T10:00:00+09:00")},
+                {"instrument_id": "035720", "stop": 45_000, "note": "open",
+                 "buy": order("0000034960", 50_000, "2026-10-21T11:00:00+09:00")},
+                {"instrument_id": "035420", "stop": 190_000, "note": "open",
+                 "buy": order("0000034970", 200_000, "2026-10-26T11:00:00+09:00")}
             ]
         })
         .to_string(),
@@ -370,7 +429,7 @@ fn kr_state(temp: &Temp) -> (PathBuf, PathBuf) {
     let report =
         paper_restate::restate_fill(&state, &restate, false, &At(t0 + 120 * NS)).expect("restated");
     assert_eq!(report.fills[0].outcome, "RESTATED");
-    // The runner's session rows: 10-23 has none.
+    // The runner's session rows: 10-21 and 10-23 have none.
     let src = "VTTC8434R";
     write_days(
         &state.join("runtime.sqlite"),
@@ -384,16 +443,6 @@ fn kr_state(temp: &Temp) -> (PathBuf, PathBuf) {
                 Some(1_000),
                 src,
                 "2026-10-20T15:41:00+09:00",
-            ),
-            day_row(
-                ACCOUNT,
-                "KR",
-                "2026-10-21",
-                100_004_000,
-                0,
-                Some(2_000),
-                src,
-                "2026-10-21T15:41:00+09:00",
             ),
             day_row(
                 ACCOUNT,
@@ -424,6 +473,7 @@ fn kr_state(temp: &Temp) -> (PathBuf, PathBuf) {
         Money::new(100_000_000, 0).unwrap(),
         "2026-10-19T16:24:00+09:00",
     );
+    install_lake(&temp.0);
     let now = instant("2026-10-27T11:00:00+09:00");
     write_broker_total(
         &execd,
@@ -443,9 +493,11 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
         shadow_configs: vec![shadow],
     };
     let now_us = instant("2026-10-27T11:00:00+09:00") / 1_000;
+    let reads = InstrumentReads::new(&temp.0);
     let answer = pnl::paper(
         &config,
         &NameIndex::default(),
+        Some(&reads),
         Some("KR"),
         Ok(kr_calendar()),
         now_us,
@@ -460,33 +512,93 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
         data["baseline"]["session"], "2026-10-19",
         "opened after the 10-19 close"
     );
-    // 10-19 is before the first row, 10-23 a gap after it.
+    // 10-19 is the baseline session, before the first row.
     assert_eq!(
         day(data, "2026-10-19")["close_total_blank_reason"]["reason_code"],
         "DESK_PNL_BEFORE_RECORDING{session=2026-10-19}"
     );
+    // 10-21 has no broker row: restored from the fills — the opening cash less 005930's buy and
+    // 035720's, plus 005930's sell, less each fill's fee at the contest schedule, plus 035720's
+    // share at its 10-21 close.
+    let fee = |sell: bool, notional: i64| {
+        let exact =
+            notional as f64 * 0.000_140_527 + if sell { notional as f64 * 0.002 } else { 0.0 };
+        exact.ceil() as i64
+    };
+    let restored = day(data, "2026-10-21");
+    assert_eq!(restored["close_basis"], pnl::RESTORED_FROM_BROKER_FILLS);
+    assert_eq!(
+        restored["close_basis_text"],
+        "증권사 체결 내역과 그날 종가로 복원"
+    );
+    let cash_10_21 = 100_000_000 - 233_500 - fee(false, 233_500) + 240_000
+        - fee(true, 240_000)
+        - 50_000
+        - fee(false, 50_000);
+    assert_eq!(restored["restored"]["cash"], cash_10_21.to_string());
+    assert_eq!(restored["restored"]["holdings_value"], "52000");
+    assert_eq!(restored["close_total"], (cash_10_21 + 52_000).to_string());
+    assert_eq!(restored["restored"]["fill_count"], 2);
+    assert_eq!(restored["restored"]["fills_through"], 3);
+    assert_eq!(restored["restored"]["prices"][0]["instrument_id"], "035720");
+    assert_eq!(restored["restored"]["prices"][0]["bar_day"], "2026-10-21");
+    assert_eq!(
+        restored["restored"]["prices"][0]["source_id"],
+        "krx_openapi"
+    );
+    assert_eq!(restored["fees_basis"], pnl::PAPER_COST_SCHEDULE);
+    assert_eq!(
+        restored["fees"],
+        (fee(true, 240_000) + fee(false, 50_000)).to_string()
+    );
+    assert_eq!(restored["change_from"], "CLOSE");
+    assert_eq!(restored["change_from_session"], "2026-10-20");
+    // 10-23 has no broker row and 035720 has no 10-23 close: blank, naming it.
     let gap = day(data, "2026-10-23");
     assert!(gap["close_total"].is_null());
+    assert!(gap["close_basis"].is_null());
     assert_eq!(
         gap["blank_reason"]["reason_code"],
-        "DESK_PNL_NO_DAY_ROW{session=2026-10-23}"
+        "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}"
     );
+    // The restored cash reads the restated sell at 110,000 (its fee at the schedule).
+    let cash_10_23 = cash_10_21 - 100_000 - fee(false, 100_000) + 110_000 - fee(true, 110_000);
+    assert_eq!(gap["restored"]["cash"], cash_10_23.to_string());
     // The first recorded session compares with the baseline; the session after a gap has none.
     assert_eq!(day(data, "2026-10-20")["change"], "-10000");
     assert_eq!(day(data, "2026-10-20")["change_from"], "BASELINE");
     assert_eq!(
-        day(data, "2026-10-26")["change_blank_reason"]["reason_code"],
-        "DESK_PNL_NO_DAY_ROW{session=2026-10-23}"
+        day(data, "2026-10-20")["close_basis"],
+        pnl::BROKER_ACCOUNT_DAY
     );
-    // KR 10-22 states no fees; 10-26's row is shown as stored (fees 0, its 20:51 read).
+    assert_eq!(
+        day(data, "2026-10-26")["change_blank_reason"]["reason_code"],
+        "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}"
+    );
+    // KR 10-22 states no fees; 10-26's row is shown as stored (fees 0, its 20:51 read) with the
+    // schedule's fees of its fills beside.
     assert_eq!(
         day(data, "2026-10-22")["fees_blank_reason"]["reason_code"],
         "DESK_PNL_BROKER_FEES_NOT_STATED{session=2026-10-22}"
     );
-    assert_eq!(day(data, "2026-10-26")["fees"], "0");
     assert_eq!(
-        day(data, "2026-10-26")["close_read_at"],
-        "2026-10-26T11:51:00.000000Z"
+        day(data, "2026-10-22")["fees_restored"],
+        fee(false, 100_000).to_string()
+    );
+    let broker = day(data, "2026-10-26");
+    assert_eq!(broker["close_basis"], pnl::BROKER_ACCOUNT_DAY);
+    assert_eq!(broker["close_total"], "100010000");
+    assert_eq!(broker["fees"], "0");
+    assert_eq!(broker["fees_restored"], fee(false, 200_000).to_string());
+    assert_eq!(broker["fees_restored_basis"], pnl::PAPER_COST_SCHEDULE);
+    assert_eq!(
+        broker["fees_restored_schedule"],
+        "KR-KIS-PAPER-CONTEST-2026"
+    );
+    assert_eq!(broker["close_read_at"], "2026-10-26T11:51:00.000000Z");
+    assert_eq!(
+        broker["restored"]["total"],
+        (cash_10_23 - 200_000 - fee(false, 200_000) + 54_000 + 210_000).to_string()
     );
     // Each sell dated by its fill notice; the restated one at the true price.
     let sells = data["realized"]["sells"].as_array().unwrap();
@@ -525,12 +637,23 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
     assert_eq!(week["from_session"], "2026-10-23");
     assert_eq!(
         week["change_blank_reason"]["reason_code"],
-        "DESK_PNL_NO_DAY_ROW{session=2026-10-23}"
+        "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}"
     );
     assert_eq!(data["periods"]["month"]["from"], "BASELINE");
     assert_eq!(data["periods"]["month"]["change"], "50000");
     let curve_day = data["curve"]["day"].as_array().unwrap();
     assert_eq!(curve_day.last().unwrap()["provisional"], true);
+    assert_eq!(
+        curve_day.last().unwrap()["close_basis"],
+        pnl::BROKER_BALANCE_NOW
+    );
+    assert_eq!(data["months"][0]["sessions_restored"], 1);
+    // Nothing stored moved: the runner's session rows are the three written.
+    let rows: i64 = Connection::open(state.join("runtime.sqlite"))
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM account_day", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 3);
     golden("runtime_pnl_kr", &out);
 }
 
@@ -584,6 +707,7 @@ fn golden_us_fees_are_blank_with_the_brokers_reason() {
         pnl::paper(
             &config,
             &NameIndex::default(),
+            None,
             Some("US"),
             Ok(calendar),
             now_us,
@@ -607,10 +731,13 @@ fn golden_us_fees_are_blank_with_the_brokers_reason() {
     );
     // No fill: nothing realized, a fact, not a blank.
     assert_eq!(row["realized"], "0");
-    assert_eq!(
-        day(data, "2026-10-21")["close_total_blank_reason"]["reason_code"],
-        "DESK_PNL_BEFORE_RECORDING{session=2026-10-21}"
-    );
+    // No fill and nothing held: a session without a row restores to the deposit, no close read.
+    let restored = day(data, "2026-10-21");
+    assert_eq!(restored["close_total"], "100000.0000");
+    assert_eq!(restored["close_basis"], pnl::RESTORED_FROM_BROKER_FILLS);
+    assert_eq!(restored["restored"]["fills_through"], 0);
+    assert_eq!(restored["change"], "0.0000");
+    assert_eq!(row["change_from_session"], "2026-10-23");
     assert_eq!(data["today"]["session"], "2026-10-27");
     assert_eq!(data["today"]["provisional"], true);
     assert_eq!(

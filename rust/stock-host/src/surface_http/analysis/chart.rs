@@ -4149,6 +4149,10 @@ pub struct DailyClose {
     pub scale: u8,
     /// When the bar became knowable (the lake row's `available_ns`).
     pub available_ns: i64,
+    /// The lake row's revision (the highest knowable of its day).
+    pub revision: u32,
+    /// The lake row's `source_id`, when the month names it.
+    pub source_id: Option<String>,
 }
 
 /// The `D1` month folders of `market`'s lake, newest first, with each one's current generation —
@@ -4192,23 +4196,28 @@ pub(crate) fn daily_tail_listed(
             found.pending.join(", ")
         ));
     }
-    let mut by_ts: BTreeMap<i64, Row> = BTreeMap::new();
+    let mut by_ts: BTreeMap<i64, (Row, Option<String>)> = BTreeMap::new();
     for (_, month) in &found.months {
         for row in month.of(symbol) {
             if row.available_ns > now_ns {
                 continue;
             }
             match by_ts.get(&row.ts_ns) {
-                Some(kept) if kept.revision >= row.revision => {}
+                Some((kept, _)) if kept.revision >= row.revision => {}
                 _ => {
-                    by_ts.insert(row.ts_ns, row);
+                    let source = month
+                        .sources
+                        .get(usize::from(row.source))
+                        .filter(|_| row.source != NO_SOURCE)
+                        .cloned();
+                    by_ts.insert(row.ts_ns, (row, source));
                 }
             }
         }
     }
     let rows: Vec<DailyClose> = by_ts
-        .values()
-        .filter_map(|row| {
+        .into_values()
+        .filter_map(|(row, source_id)| {
             Some(DailyClose {
                 day: local_date(market, row.ts_ns)?,
                 high: row.high,
@@ -4216,6 +4225,8 @@ pub(crate) fn daily_tail_listed(
                 close: row.close,
                 scale: row.scale,
                 available_ns: row.available_ns,
+                revision: row.revision,
+                source_id,
             })
         })
         .collect();
