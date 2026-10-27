@@ -170,6 +170,33 @@ def single_run(state_dir: Path, name: str, *, wait_s: float = 0.0) -> Iterator[b
         handle.close()
 
 
+#: How long one commit waits for its market's D1 lock (`market_d1_lock`) — the atlas pass holds
+#: it for one chunk's commit (seconds), the daily ingest for its whole run (under a minute).
+MARKET_D1_LOCK_WAIT_S = 900.0
+
+
+def market_d1_lock(
+    state_dir: Path,
+    market: str,
+    *,
+    wait_s: float = MARKET_D1_LOCK_WAIT_S,
+    sleep: Callable[[float], None] = time.sleep,
+    now_s: Callable[[], float] = time.time,
+):
+    """The one writer lock of a market's ``bars/market=<M>/tf=D1`` partitions (``<state>/ingest_daily.<M>.lock``,
+    ``scripts/ops/ingest_daily.py`` ``wait_lock``) — a job that commits there (the reference ETFs, the KR sector
+    indexes) holds it around each commit, so its generation never races the daily ingest's or the atlas pass's
+    CAS (2026-10-27 07:30 KST: the twelve ETF commits landed between the atlas chunk's read of CURRENT and its
+    commit, ``generation conflict … single-writer violation``). Raises RuntimeError when not held by ``wait_s``.
+    """
+    ops = str(Path(__file__).resolve().parents[1])
+    if ops not in sys.path:
+        sys.path.insert(0, ops)
+    import ingest_daily  # the lock's one implementation (scripts/ops)
+
+    return ingest_daily.wait_lock(Path(state_dir) / f"ingest_daily.{market}.lock", now_s, wait_s, sleep)
+
+
 #: Retired modules already loaded before the job and not its doing. Empty in a job process (its
 #: own imports count); an in-process test that shares ``sys.modules`` with other tests sets it.
 FENCE_BASELINE: frozenset[str] = frozenset()
@@ -310,6 +337,32 @@ def call_collector(
             log(f"{prefix} {line}")
         log(f"{prefix} collector exit={code if code is not None else 'raised'}")
     return code
+
+
+def call_collector_locked(
+    log: JobLog,
+    prefix: str,
+    run: Callable[..., int],
+    argv: list[str],
+    *,
+    state_dir: Path,
+    market: str,
+    sleep: Callable[[float], None] = time.sleep,
+    **kwargs,
+) -> int:
+    """:func:`call_collector` of a collector that commits to ``market``'s D1 partitions, under
+    :func:`market_d1_lock`. Not holding the lock in time is :data:`EXIT_USAGE` (logged, nothing
+    called); a collector's own exception still reaches :func:`guarded`."""
+    lock = market_d1_lock(state_dir, market, sleep=sleep)
+    try:
+        lock.__enter__()
+    except RuntimeError as exc:
+        log(f"{prefix} not called — {exc}")
+        return EXIT_USAGE
+    try:
+        return call_collector(log, prefix, run, argv, **kwargs)
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def add_common_arguments(parser: argparse.ArgumentParser, *, env_file: bool = True) -> None:

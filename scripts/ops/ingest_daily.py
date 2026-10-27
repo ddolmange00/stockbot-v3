@@ -239,6 +239,32 @@ def _run_lock(path: Path, now_s: Callable[[], float]):
     raise RuntimeError(f"잠금을 잡지 못했다({path})")
 
 
+@contextlib.contextmanager
+def wait_lock(path: Path, now_s: Callable[[], float], wait_s: float, sleep: Callable[[float], None]):
+    """:func:`_run_lock` 을 쥘 때까지 `wait_s` 동안 30초 간격으로 다시. 못 쥐면 RuntimeError.
+
+    한 시장 D1 파티션의 쓰기는 이 잠금 하나로 줄 선다 — 이 실행(종목 일봉 · 기준지수), 아틀라스·확정 실행
+    (`backfill_us_daily`, 커밋하는 동안만), 관측 ETF·KR 섹터 지수(`data_jobs/reference_etfs` ·
+    `kr_sector_indexes`, 커밋 한 번마다). 잠금 없이 같은 달 파티션에 커밋한 쪽이 있으면 다른 쪽의 CAS 가
+    "generation conflict … single-writer violation" 으로 진다(2026-10-27 07:30 KST: 07:30 관측 ETF 12개 커밋이
+    07:15 아틀라스 c4 와 겹쳐 2,567 종목의 10-26 봉이 20:20 확정 실행까지 비었다)."""
+    deadline = now_s() + wait_s
+    while True:
+        manager = _run_lock(path, now_s)
+        try:
+            manager.__enter__()
+        except RuntimeError:
+            if now_s() >= deadline:
+                raise
+            sleep(30.0)
+            continue
+        break
+    try:
+        yield
+    finally:
+        manager.__exit__(None, None, None)
+
+
 def _index_evidence(market: str, benchmark: Benchmark | None) -> list[tuple[str, str, str]]:
     """그 시장의 다른 지수(보드 기준지수 · KR 섹터 지수 46) = ``(instrument_id, source, scope)`` — 그 행과
     ``coverage:`` 표지는 종목 일봉의 증거가 아니다(Rust ``scan::day_states``). 섹터 지수 수집이 같은 달

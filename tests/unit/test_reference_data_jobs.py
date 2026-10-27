@@ -402,3 +402,61 @@ def test_kr_sector_indexes_tries_every_index_after_the_official_close(
     assert first[first.index("--market") + 1] == "KR"
     assert first[first.index("--to") + 1] == "2026-10-12"
     assert first[first.index("--history-sessions") + 1] == "5"
+
+
+def test_reference_etfs_commit_under_the_us_daily_lock_and_wait_for_its_holder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """10-27 07:30 KST: the ETF commits raced the 07:15 atlas pass's CAS on the US D1 partition. Each ETF's
+    ingest now runs only while it holds ``<state>/ingest_daily.US.lock`` — the lock the daily ingest and the
+    atlas pass commit under — and waits for another holder instead of committing past it."""
+    monkeypatch.chdir(tmp_path)
+    state = tmp_path / "state"
+    state.mkdir()
+    lock = state / "ingest_daily.US.lock"
+    lock.write_text('{"pid": 1, "at": 0}', encoding="utf-8")  # another writer is committing
+    waited: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waited.append(seconds)
+        lock.unlink()  # the other writer's commit returns
+
+    held: list[bool] = []
+
+    def ingest(argv: list[str]) -> int:
+        held.append(lock.exists())
+        return 0
+
+    def sessions(market: str, start, end):
+        return [(date(2026, 10, 2), 2 * 10**18)]
+
+    code = reference_etfs.main(
+        ["--cwd", str(tmp_path), "--state-dir", str(state), "--env-file", str(tmp_path / "none.env")],
+        ingest=ingest, sessions=sessions, now_ns=lambda: 2 * 10**18 + 90 * 60 * 10**9, sleep=sleep,
+    )  # fmt: skip
+    assert code == 0
+    assert waited == [30.0]  # the first ETF waited for the holder once
+    assert held == [True] * 12  # every ETF's commit ran under the lock
+    assert not lock.exists()  # and let it go
+
+
+def test_kr_sector_indexes_commit_under_the_kr_daily_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    state = tmp_path / "state"
+    lock = state / "ingest_daily.KR.lock"
+    held: list[bool] = []
+
+    def ingest(argv: list[str]) -> int:
+        held.append(lock.exists())
+        return 0
+
+    def sessions(market: str, start, end):
+        return [(date(2026, 10, 12), 10**18)]
+
+    code = kr_sector_indexes.main(
+        ["--cwd", str(tmp_path), "--state-dir", str(state), "--env-file", str(tmp_path / "none.env")],
+        ingest=ingest, sessions=sessions, now_ns=lambda: 10**18 + 240 * 60 * 10**9,
+    )  # fmt: skip
+    assert code == 0
+    assert held == [True] * 46
+    assert not lock.exists()

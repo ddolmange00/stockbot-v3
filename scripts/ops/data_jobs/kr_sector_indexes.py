@@ -30,7 +30,14 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _common import EXIT_USAGE, JobLog, add_common_arguments, call_collector, enter_cwd, run_job
+from _common import (
+    EXIT_USAGE,
+    JobLog,
+    add_common_arguments,
+    call_collector_locked,
+    enter_cwd,
+    run_job,
+)
 
 JOB = "kr_sector_indexes"
 SEOUL = ZoneInfo("Asia/Seoul")
@@ -57,7 +64,9 @@ def newest_settled_session(now_ns: int, settle_minutes: int, sessions) -> str | 
     return max(settled).isoformat() if settled else None
 
 
-def main(argv: list[str] | None = None, *, ingest=None, sessions=None, now_ns=time.time_ns) -> int:
+def main(
+    argv: list[str] | None = None, *, ingest=None, sessions=None, now_ns=time.time_ns, sleep=time.sleep
+) -> int:
     args = build_parser().parse_args(argv)
     enter_cwd(args.cwd)
     from stockbot_io.universe import (
@@ -99,7 +108,10 @@ def main(argv: list[str] | None = None, *, ingest=None, sessions=None, now_ns=ti
                 argv += ["--env-file", args.env_file]
             if args.dry_run:
                 argv.append("--dry-run")
-            code = call_collector(log, f"[{JOB}] {index}:", run, argv)
+            # One writer per D1 partition: under the KR daily ingest's lock (`market_d1_lock`).
+            code = call_collector_locked(
+                log, f"[{JOB}] {index}:", run, argv, state_dir=Path(args.state_dir), market="KR", sleep=sleep
+            )
             if code and not first_failure:
                 first_failure = code
         return first_failure

@@ -59,7 +59,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
 import json
 import os
@@ -418,24 +417,9 @@ def lineage_digest(end_iso: str, lines: Iterable[str]) -> str:
     return f"{PROVIDER_ID}:{end_iso}:{DIGEST_ENDPOINT}:{len(ordered_lines)}:{digest}"
 
 
-@contextlib.contextmanager
-def _wait_lock(path: Path, now_s: Callable[[], float], wait_s: float, sleep: Callable[[float], None]):
-    """매일 적재와 같은 잠금 — 쥐지 못하면 `wait_s` 동안 30초 간격으로 다시. 못 쥐면 RuntimeError."""
-    deadline = now_s() + wait_s
-    while True:
-        manager = ingest_daily._run_lock(path, now_s)
-        try:
-            manager.__enter__()
-        except RuntimeError:
-            if now_s() >= deadline:
-                raise
-            sleep(30.0)
-            continue
-        break
-    try:
-        yield
-    finally:
-        manager.__exit__(None, None, None)
+#: 매일 적재와 같은 잠금 — 쥐지 못하면 `wait_s` 동안 30초 간격으로 다시(정본 = `ingest_daily.wait_lock`;
+#: 이 이름은 `backfill_kr_values` · `backfill_us_values` 가 부른다).
+_wait_lock = ingest_daily.wait_lock
 
 
 def main(
