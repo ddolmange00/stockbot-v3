@@ -261,6 +261,84 @@ fn golden_portfolio_for_both_markets() {
     assert_eq!(kr["data"]["risk_budget"]["positions"], 1);
 }
 
+/// 2026-10-28 (01:30 KST, US session): 24 of 26 held rows were marked at the 10-26 close while
+/// the broker's rows in the same answer were seconds old. A held row's mark now takes the
+/// broker's 현재가 on the account's holding row of the balance answer the portfolio shows
+/// (`broker_holdings`, the same read): fresh = `BROKER_ROW` LIVE; five minutes old (no fresher
+/// quote, no newer close) = `BROKER_ROW` STALE with its own why; no row of the symbol, or no
+/// positive price on it = the chain as before.
+#[test]
+fn a_held_row_is_marked_by_the_brokers_holding_row() {
+    let fx = fixture();
+    let state = fx.world.dir.0.clone();
+    let now_ns = NOW_US * 1_000;
+    let read = || {
+        let (data, _) =
+            portfolio::portfolio(&fx.config, &fx.names, Some("KR"), NOW_US).expect("portfolio");
+        data
+    };
+    let answer = |rows: Value, as_of: i64| {
+        let doc = json!({
+            "schema": stock_host::shadow_config::PAPER_STATUS_SCHEMA,
+            "venues": [{
+                "account_id": ACCOUNT_KR,
+                "broker_cash": {"balance": {
+                    "source_tr": "VTTC8434R", "as_of_ns": as_of, "holdings": rows,
+                }},
+            }],
+        });
+        std::fs::write(
+            state.join(stock_host::shadow_config::PAPER_STATUS_FILE),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+        read()
+    };
+    let held = |price: &str| {
+        json!([{"symbol": "005930", "instrument_id": "KR:005930", "qty": 20, "price": price,
+                "purchase_amount": "20000"}])
+    };
+    // Before: no broker answer — the chain's own (no quote, no lake read: no mark).
+    let before = read();
+    let before_mark = before["holdings"][0]["valuation"]["mark"].clone();
+    assert_eq!(before_mark["status"], "MISSING", "{before_mark}");
+
+    // Fresh (2 s): the broker's row, live, and the lot valued at it (20 × 1 015).
+    let fresh = answer(held("1015"), now_ns - 2_000_000_000);
+    let lot = &fresh["holdings"][0]["valuation"];
+    assert_eq!(lot["mark"]["source"], "BROKER_ROW", "{lot}");
+    assert_eq!(lot["mark"]["price"], "1015", "{lot}");
+    assert_eq!(lot["mark"]["status"], "LIVE", "{lot}");
+    assert_eq!(lot["market_value"], "20300", "{lot}");
+    // The row the table shows beside the lot is that same answer's.
+    assert_eq!(fresh["broker_holdings"]["status"], "READY");
+    assert_eq!(fresh["holdings"][0]["broker"]["price"], "1015");
+
+    // Five minutes old: still the broker's row (nothing newer), marked stale, said so.
+    let stale = answer(held("1015"), now_ns - 300_000_000_000);
+    let mark = &stale["holdings"][0]["valuation"]["mark"];
+    assert_eq!(mark["source"], "BROKER_ROW", "{mark}");
+    assert_eq!(mark["status"], "STALE", "{mark}");
+    assert!(
+        mark["blank_reason"]
+            .as_str()
+            .is_some_and(|why| why.starts_with("증권사 잔고 현재가 기준(")),
+        "{mark}"
+    );
+
+    // No row of the symbol, or a row with no positive price: the chain as before — never 0.
+    for rows in [
+        json!([{"symbol": "000660", "qty": 5, "price": "200000", "purchase_amount": "1000000"}]),
+        held("0"),
+    ] {
+        let none = answer(rows, now_ns - 2_000_000_000);
+        let mark = &none["holdings"][0]["valuation"]["mark"];
+        assert_eq!(mark["source"], before_mark["source"], "{mark}");
+        assert_eq!(mark["price"], before_mark["price"], "{mark}");
+        assert_eq!(mark["status"], "MISSING", "{mark}");
+    }
+}
+
 #[test]
 fn an_unconfigured_or_unknown_market_is_said_not_emptied() {
     let names = NameIndex::default();
