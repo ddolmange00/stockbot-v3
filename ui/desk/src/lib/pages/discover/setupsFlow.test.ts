@@ -398,15 +398,18 @@ describe('셋업 표 밖 봇 후보 — 빈 이름표 대신 무엇인지(정민
 describe('폰 — 한 종목 한 행 + 시트(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다")', () => {
   const stamp = (iso: string) => `T${iso.slice(11, 16)}`;
 
-  it('행 = 이름 | 진입까지(큰 숫자), 한 줄 = 셋업 · 상태, 서버 후보 블록 · 무장은 강조색, 워치 대기는 회색', () => {
+  it('행 = 이름 | 진입까지(큰 숫자), 한 줄 = 셋업 · 상태, 무장 · 발화만 강조색(후보 · 워치는 묶음 머리가 말함), 대기는 회색', () => {
     const rows = mergeRows(kr(), lists([item(ID_005930, '005930', 'WATCH')], [item(ID_003490, '003490', 'CANDIDATE')]), [], true);
     const v0 = flowView(rows[0], 'KR', unread, NOW);
     const watch = phoneLine(v0, 0);
     expect(watch).toMatchObject({ title: v0.name, lineTone: 'plain', note: '진입까지', value: v0.dist.text });
     expect(watch.line).toContain('대기');
-    const cand = phoneLine(flowView(rows.find((r) => r.state === 'CANDIDATE')!, 'KR', unread, NOW), 2);
-    expect(cand.lineTone).toBe('accent');
+    const candView = flowView(rows.find((r) => r.state === 'CANDIDATE')!, 'KR', unread, NOW);
+    const cand = phoneLine(candView, 2);
     expect(cand.line).toMatch(/ 외 2$/);
+    // 후보 묶음이어도 러너 상태가 대기면 회색, 무장하면 강조색(오늘 행동할 일)
+    expect(phoneLine({ ...candView, state: v0.state }, 0).lineTone).toBe('plain');
+    expect(phoneLine({ ...candView, state: { ...candView.state, code: 'ARMED' } }, 0).lineTone).toBe('accent');
     // 셋업만 줄(러너 후보 없음 · 목록 밖) = 회색
     expect(phoneLine(flowView(rows.find((r) => r.state === 'SETUP_ONLY')!, 'KR', unread, NOW), 0).lineTone).toBe('plain');
   });

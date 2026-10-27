@@ -9,6 +9,9 @@
    * "S 0.85", 회색 한 줄 = 지금 상태(오늘 후보만 강조색), 작은 줄 = 편입 N일째). 누르면 아래 시트에 데스크 표의 나머지 전부(상태 · 전략 ·
    * 업종 · 근거 범위 · 회사 근거 칸(모르는 값은 원인의 말) · 가격 위치 두 숫자 · 꼬리표 · 편입 시작일)와 [종목 화면 열기].
    * 거름 = 시장 · 상태 칩 한 줄 · 꼬리표 칩 한 줄(누르는 높이 44px).
+   * 10-27 폰 문법(정민님 "저런느낌좋아" — 50줄이 구분 없이 이어지던 것): 상태 칩 '전체'면 상태 묶음(오늘 후보 · 보유 · 셋업 있음·등급 미달 ·
+   * 셋업 대기) 머리 밑에 앞 5줄 + [더 보기](50줄씩), 상태 칩 하나면 그 묶음만 앞 12줄. 줄 앞 원(이름 첫 글자 · 미장 티커), 회색 줄은 묶음
+   * 머리가 말한 상태를 되풀이하지 않는다(`phoneGroupLine`).
    */
   import type { DiscoverMarket, DiscoverRow, DiscoverTable, HoneyStatus, HoneyTag } from '../../data/discover';
   import { HONEY_STATUSES, HONEY_TAGS } from '../../data/discover';
@@ -24,6 +27,9 @@
   import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
+  import PhoneHead from '../../widgets/PhoneHead.svelte';
+  import { firstShown, groupInOrder, moreLabel, nextShown } from '../../widgets/phoneList';
+  import PhoneMore from '../../widgets/PhoneMore.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
@@ -36,7 +42,12 @@
   import type { DetailRequest } from '../../data/scenarioRequest';
   import { describeError } from '../../data/protocol';
   import { countText } from './view';
+  import { leadOf } from '../auto/ledgerPhone';
   import {
+    HONEY_GROUP_LABEL,
+    HONEY_GROUP_ORDER,
+    honeyGroupOf,
+    phoneGroupLine,
     STATUS_LABEL,
     STATUS_SHORT,
     TAG_LABEL,
@@ -77,6 +88,11 @@
     ].join('\n');
   }
 
+  /** 값이 없는 칸(서버 gaps — 칸 · 사유, 앞 20개). */
+  function gapsTip(d: DiscoverTable): string {
+    return d.gaps.slice(0, 20).map((g) => `${g.field} — ${g.reason}`).join('\n');
+  }
+
   function marketWord(m: DiscoverMarket): string {
     return m === 'KR' ? '국장' : '미장';
   }
@@ -88,15 +104,21 @@
 
   // 행이 가벼워 50행씩(2,000행 한 번에 그리기 방지 — 10-11 감사 그대로).
   const STEP = 50;
+  /** 폰 묶음마다 앞 몇 줄 — 묶음이 둘 이상이면 5(묶음 머리가 한 화면에 함께 보이게), 상태 칩 하나면 12. */
+  const FIRST_GROUPED = 5;
+  const FIRST_ALONE = 12;
   let status = $state<StatusId>('all');
   let tag = $state<TagId>('all');
   let limit = $state(STEP);
+  /** 폰 — 묶음마다 펼친 줄 수(없으면 앞 몇 줄). */
+  let shownBy = $state<Record<string, number>>({});
   let shownFor = '';
   $effect.pre(() => {
     const key = `${st.screenerMarket}|${status}|${tag}`;
     if (key !== shownFor) {
       shownFor = key;
       limit = STEP;
+      shownBy = {};
     }
   });
 
@@ -184,8 +206,8 @@
             {@const dropped = droppedCodes(market)}
             <!-- 요약 맨 위: 판정 세션 · 등급 수(서버 수). 규칙 · 생산 시각 · 판정 수는 툴팁(2026-10-26 정민님 폰 점검 — 개발 글은 툴팁으로). -->
             {#if phone}
-              <!-- 폰: 판정 세션 한 줄 — 등급 수 · 규칙 · 생산 시각은 누르면 뜨는 툴팁(숫자는 머리의 종목 수 하나). -->
-              <p class="line" use:tip={`${asofTip(d)}\n${gradeText(d)}`}>
+              <!-- 폰: 판정 세션 한 줄 — 등급 수 · 규칙 · 생산 시각 · 값이 없는 칸은 누르면 뜨는 툴팁(숫자는 머리의 종목 수 하나). -->
+              <p class="line" use:tip={[asofTip(d), gradeText(d), d.gaps.length ? `값이 없는 칸 ${d.gaps.length}\n${gapsTip(d)}` : ''].filter(Boolean).join('\n')}>
                 {#if d.session}{dateWord(d.session)} 세션 판정{:else}판정 세션 — {reasonText(d.reasons.session)}{/if}
               </p>
               <div class="pchips" role="group" aria-label="상태">
@@ -224,11 +246,13 @@
               </div>
             {/if}
 
-            {#if d.gaps.length || d.rows_truncated || dropped.length}
+            <!-- 폰은 값이 없는 칸 수를 판정 세션 줄의 툴팁으로(10-27 폰 문법 — 목록 위 사유 줄을 줄임), 받지 못한 종목 수는 그대로 보인다. -->
+            {@const gapsShown = phone ? 0 : d.gaps.length}
+            {#if gapsShown || d.rows_truncated || dropped.length}
               <p class="note">
                 {#if d.rows_truncated}<span use:tip={'서버 응답 크기 상한 — 앞 종목만 실림'}>{countText(d.rows_total_count)}종목 중 {d.rows.length}종목만 받음</span>{/if}
-                {#if d.gaps.length}{d.rows_truncated ? ' · ' : ''}<span use:tip={d.gaps.slice(0, 20).map((g) => `${g.field} — ${g.reason}`).join('\n')}>값이 없는 칸 {d.gaps.length}</span>{/if}
-                {#if dropped.length}{d.rows_truncated || d.gaps.length ? ' · ' : ''}<span use:tip={dropped.join(' · ')}>형식이 맞지 않아 뺀 종목 {dropped.length}</span>{/if}
+                {#if gapsShown}{d.rows_truncated ? ' · ' : ''}<span use:tip={gapsTip(d)}>값이 없는 칸 {d.gaps.length}</span>{/if}
+                {#if dropped.length}{d.rows_truncated || gapsShown ? ' · ' : ''}<span use:tip={dropped.join(' · ')}>형식이 맞지 않아 뺀 종목 {dropped.length}</span>{/if}
               </p>
             {/if}
 
@@ -239,24 +263,30 @@
                 <SkLines lines={8} />
               {/if}
             {:else if rows.length && phone}
-              <div class="plist">
-                {#each rows.slice(0, limit) as r (r.code)}
-                  {@const pl = phoneLine(r)}
-                  <PhoneRow
-                    title={r.name ?? r.code}
-                    aside={r.name ? r.code : null}
-                    line={pl.text}
-                    lineTone={pl.accent ? 'accent' : 'plain'}
-                    value={scoreWord(r)}
-                    note={r.days === null ? null : sinceCell(r).text}
-                    label="{r.name ?? r.code} 자세히"
-                    onopen={() => openSheet(market, r, cols)}
-                  />
-                {/each}
-              </div>
-              {#if rows.length > limit}
-                <button type="button" class="more pmore press" onclick={() => (limit += STEP)}>더 보기 · {rows.length - limit}종목 남음</button>
-              {/if}
+              <!-- 폰(10-27 폰 문법): 상태 묶음 머리(상태 칩 '전체'일 때 — 칩 하나를 고르면 칩이 상태를 말함) + 묶음마다 앞 몇 줄 + [더 보기].
+                   줄의 회색 말 = 상태 밖의 것(카드 등급 · 셋업 · 꼬리표 · 업종). -->
+              {@const pgs = groupInOrder(rows, honeyGroupOf, HONEY_GROUP_ORDER)}
+              {@const first = pgs.length > 1 ? FIRST_GROUPED : FIRST_ALONE}
+              {#each pgs as pg (pg.key)}
+                {@const n = shownBy[pg.key] ?? firstShown(pg.items.length, first)}
+                {@const ml = moreLabel(pg.items.length, n, first)}
+                {#if status === 'all'}<PhoneHead level="group" title={HONEY_GROUP_LABEL[pg.key]} aside="{pg.items.length.toLocaleString('ko-KR')}종목" />{/if}
+                <div class="plist">
+                  {#each pg.items.slice(0, n) as r (r.code)}
+                    <PhoneRow
+                      title={r.name ?? r.code}
+                      aside={r.name ? r.code : null}
+                      lead={leadOf(r.name ?? r.code, r.code)}
+                      line={phoneGroupLine(r)}
+                      value={scoreWord(r)}
+                      note={r.days === null ? null : sinceCell(r).text}
+                      label="{r.name ?? r.code} 자세히"
+                      onopen={() => openSheet(market, r, cols)}
+                    />
+                  {/each}
+                </div>
+                {#if ml}<PhoneMore text={ml} onclick={() => (shownBy = { ...shownBy, [pg.key]: nextShown(pg.items.length, n, first, STEP) })} />{/if}
+              {/each}
             {:else if rows.length}
               <div class="tbl-wrap">
                 <table class="tbl">
@@ -712,13 +742,6 @@
   .plist {
     display: grid;
     border-top: 1px solid var(--line);
-  }
-
-  .pmore {
-    justify-self: stretch;
-    min-height: 44px;
-    margin-top: 12px;
-    font-size: 15px;
   }
 
   /* 시트 — 머리(끄는 자리) = 상태 한 줄 + 전략, 몸통 = 이름 · 점수 · 편입 → 회사 근거 → 가격 위치 → 꼬리표 → [종목 화면 열기]. */

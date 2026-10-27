@@ -7,6 +7,7 @@
    * 폰(≤ 760px, 정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 한 종목 = 한 행(`PhoneRow` — 종목명 · 코드 | 현재가(오늘 등락
    * 색), 작은 줄 = 오늘 %, 회색 줄 = 다음 일정 · 없으면 최신 공시 · 뉴스 · 없으면 그 까닭). 누르면 아래 시트에 표 한 줄의 칸 전부(순서 · 표지 ·
    * 최근 알림 · 메모 · 현재가 · 오늘 · 공시 · 뉴스 · 다음 일정 · 봇 좌표)와 [종목 화면 열기] · [관심에서 빼기](한 번 더 눌러 확인 — 같은 원장 명령).
+   * 10-27 폰 문법(정민님 "저런느낌좋아"): 줄 앞 원(이름 첫 글자 · 미장 티커), 앞 12종목 + [더 보기].
    */
   import { untrack } from 'svelte';
   import type { InterestRow } from '../../data/lists';
@@ -21,9 +22,12 @@
   import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
+  import { firstShown, moreLabel, nextShown } from '../../widgets/phoneList';
+  import PhoneMore from '../../widgets/PhoneMore.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
+  import { leadOf } from '../auto/ledgerPhone';
   import { viewport } from '../../shell/viewport.svelte';
   import Section from '../auto/Section.svelte';
   import { priceText } from '../analysis/view';
@@ -71,6 +75,11 @@
     confirming = null;
     sheetOpen = true;
   }
+  /** 앞 12종목 — [더 보기]는 나머지 전부(관심은 손으로 넣은 목록). null = 앞 12종목. */
+  const FIRST = 12;
+  let openN = $state<number | null>(null);
+  const shownN = $derived(openN ?? firstShown(items.length, FIRST));
+  const moreText = $derived(moreLabel(items.length, shownN, FIRST));
   const toneOf = (r: InterestRow): 'up' | 'down' | null =>
     r.quote?.change_pct === null || r.quote?.change_pct === undefined ? null : r.quote.change_pct > 0 ? 'up' : r.quote.change_pct < 0 ? 'down' : null;
   const eventText = (r: InterestRow) => (r.next_event ? `${r.next_event.date} ${say('calendarKind', r.next_event.kind, r.next_event.title ?? r.next_event.kind)}` : null);
@@ -132,11 +141,13 @@
     {:else if items.length === 0}
       <p class="blank">{d.interest.ledger.blank_reason ?? '관심에 넣은 종목 없음 — 종목분석 머리의 ♥ 로 넣는다'}</p>
     {:else if phone}
+      <!-- 10-27 폰 문법: 앞 원(이름 첫 글자 · 미장 티커) · 앞 12종목 + [더 보기](관심 순서 그대로). -->
       <div class="plist" aria-label="관심 목록">
-        {#each items as r (r.symbol)}
+        {#each items.slice(0, shownN) as r (r.symbol)}
           <PhoneRow
             title={r.name ?? r.symbol}
             aside={r.symbol}
+            lead={leadOf(r.name ?? r.symbol, r.symbol)}
             line={rowLine(r)}
             value={r.quote ? priceText(r.quote.price) : '—'}
             valueTone={toneOf(r)}
@@ -146,6 +157,7 @@
           />
         {/each}
       </div>
+      {#if moreText}<PhoneMore text={moreText} onclick={() => (openN = nextShown(items.length, shownN, FIRST, items.length))} />{/if}
     {:else}
       <div class="tbl" role="table" aria-label="관심 목록">
         <div class="tr head" role="row">

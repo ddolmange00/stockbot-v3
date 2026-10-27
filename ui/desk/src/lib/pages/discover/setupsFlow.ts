@@ -421,7 +421,8 @@ export function flowTarget(v: Pick<FlowRowView, 'candidateId'>): Extract<Overlay
  * 셋업 이름 · 상태. 줄의 칸 가운데 무엇을 머리로 둘지만 고른다(값 · 판정을 만들지 않음). 나머지 칸은 `phoneFacts`(시트).
  * - 큰 숫자 = 진입까지 거리(서버 단위 그대로), 없으면 현재가, 둘 다 없으면 없음.
  * - 이름 옆 작은 글자 = 등급(A · B 처럼 짧은 글자만 — 긴 말은 시트에).
- * - 한 줄이 강조색(오늘 행동할 일)인 때 = 서버 후보 목록 블록의 줄(묶음 후보) 또는 러너가 무장 · 발화한 후보(서버 진입 상태).
+ * - 한 줄이 강조색(오늘 행동할 일)인 때 = 러너가 무장 · 발화 · 주문 대기한 후보(서버 진입 상태). 10-27 폰 문법부터 후보 · 워치는 묶음
+ *   머리가 말한다 — 후보 묶음 줄을 모두 강조색으로 칠하면(179줄) 강조가 뜻을 잃는다.
  */
 export interface PhoneLine {
   title: string;
@@ -443,7 +444,7 @@ export function phoneLine(v: FlowRowView, others: number): PhoneLine {
     title: v.name,
     aside: grade,
     line: line || null,
-    lineTone: v.group === 'CANDIDATE' || (v.state.code !== null && ACT_NOW.has(v.state.code)) ? 'accent' : 'plain',
+    lineTone: v.state.code !== null && ACT_NOW.has(v.state.code) ? 'accent' : 'plain',
     value,
     note: v.dist.text ? '진입까지' : v.price.text ? '현재가' : null,
   };

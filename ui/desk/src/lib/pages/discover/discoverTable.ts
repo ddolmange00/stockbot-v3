@@ -154,6 +154,32 @@ export function phoneLine(row: DiscoverRow): { text: string; accent: boolean } {
   return { text: row.reasons.status ?? NO_REASON, accent: false };
 }
 
+/** 폰 묶음 머리(10-27 폰 문법 — 상태 묶음 밑에 앞 몇 줄): 오늘 후보 → 보유 → 셋업 있음·등급 미달 → 셋업 대기, 상태 없는 행은 맨 뒤. */
+export const HONEY_GROUP_ORDER = ['CANDIDATE', 'HELD', 'SETUP_BELOW', 'WAITING', 'NONE'] as const;
+export type HoneyGroup = (typeof HONEY_GROUP_ORDER)[number];
+export const honeyGroupOf = (row: DiscoverRow): HoneyGroup => row.status ?? 'NONE';
+export const HONEY_GROUP_LABEL: Record<HoneyGroup, string> = {
+  CANDIDATE: '오늘 후보',
+  HELD: STATUS_LABEL.HELD,
+  SETUP_BELOW: STATUS_LABEL.SETUP_BELOW,
+  WAITING: STATUS_LABEL.WAITING,
+  NONE: '상태 없음',
+};
+
+/**
+ * 묶음 안 회색 줄 — 상태 말은 묶음 머리가 하므로 줄마다 되풀이하지 않고 그 밖의 것만: 후보 · 등급 미달 = 카드 등급 · 셋업, 보유 · 셋업 대기 =
+ * 업종 · 꼬리표(한 자리에 업종과 꼬리표가 번갈아 서지 않게 늘 같은 순서), 상태 없는 행 = 서버 사유. 값은 러너 카드 · 서버 꼬리표 그대로.
+ */
+export function phoneGroupLine(row: DiscoverRow): string | null {
+  if (row.status === null) return row.reasons.status ?? NO_REASON;
+  if (row.status === 'CANDIDATE' || row.status === 'SETUP_BELOW') {
+    const card = [row.card_grade === null ? null : `등급 ${row.card_grade}`, setupWord(row.setup)].filter((v): v is string => v !== null);
+    if (card.length) return card.join(' · ');
+  }
+  const parts = [row.sector, ...rowTags(row).map((t) => TAG_LABEL[t])].filter((v): v is string => v !== null);
+  return parts.length ? parts.join(' · ') : null;
+}
+
 /** 거르기: 상태 · 꼬리표(`all` = 거르지 않음) — 서버 순서 그대로 빼기만. */
 export function rowsOf(rows: readonly DiscoverRow[], status: HoneyStatus | 'all', tag: HoneyTag | 'all'): DiscoverRow[] {
   return rows.filter((r) => (status === 'all' || r.status === status) && (tag === 'all' || r.tags[tag] === true));

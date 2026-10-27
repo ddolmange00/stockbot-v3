@@ -8,7 +8,30 @@ import { parseScreener } from '../../data/discover';
 import { HONEY_DISCOVER } from '../../fixtures/honey';
 import { fixtureTopic } from '../../fixtures/index';
 import { UNKNOWN_TERM } from '../../glossary';
-import { STATUS_SHORT, causeText, dateWord, itemCell, itemColumns, itemLabel, phoneLine, priceFacts, rowTags, rowsOf, scoreWord, shareText, signedPct, sinceCell, statusCell, strategyWord, unitText } from './discoverTable';
+import { groupInOrder } from '../../widgets/phoneList';
+import {
+  HONEY_GROUP_LABEL,
+  HONEY_GROUP_ORDER,
+  STATUS_SHORT,
+  causeText,
+  dateWord,
+  honeyGroupOf,
+  itemCell,
+  itemColumns,
+  itemLabel,
+  phoneGroupLine,
+  phoneLine,
+  priceFacts,
+  rowTags,
+  rowsOf,
+  scoreWord,
+  shareText,
+  signedPct,
+  sinceCell,
+  statusCell,
+  strategyWord,
+  unitText,
+} from './discoverTable';
 
 const screener = () => {
   const env = structuredClone(fixtureTopic('a', 'screener')) as { data: { markets: Record<'KR' | 'US', Record<string, unknown>> } };
@@ -95,5 +118,18 @@ describe('꿀종목 표', () => {
     expect(phoneLine(waiting)).toEqual({ text: '셋업 대기 · 싸다', accent: false });
     expect(phoneLine({ ...waiting, status: null, reasons: { status: '러너 사실을 읽지 못함' } })).toEqual({ text: '러너 사실을 읽지 못함', accent: false });
     expect(Object.values(STATUS_SHORT)).toEqual(['후보', '보유', '셋업 미달', '대기']);
+  });
+
+  it('폰 묶음(10-27): 상태 묶음 순서 · 묶음 안 줄은 상태 말을 되풀이하지 않음 — 카드 등급 · 셋업, 업종 · 꼬리표', () => {
+    const [cand, held, below, waiting] = kr();
+    const groups = groupInOrder([waiting, below, cand, held, { ...waiting, status: null }], honeyGroupOf, HONEY_GROUP_ORDER);
+    expect(groups.map((g) => HONEY_GROUP_LABEL[g.key])).toEqual(['오늘 후보', '보유', '셋업 있음·등급 미달', '셋업 대기', '상태 없음']);
+    expect(phoneGroupLine(cand)).toBe('등급 A · 스윙 눌림 분할 진입');
+    expect(phoneGroupLine(below)).toBe('등급 C · 베이스 돌파');
+    expect(phoneGroupLine({ ...waiting, sector: '화학' })).toBe('화학 · 싸다');
+    expect(phoneGroupLine({ ...waiting, sector: null })).toBe('싸다');
+    expect(phoneGroupLine({ ...waiting, tags: { cheap: false, pullback: false, near_high: false }, sector: '화학' })).toBe('화학');
+    expect(phoneGroupLine({ ...waiting, tags: { cheap: null, pullback: false, near_high: false }, sector: null })).toBeNull();
+    expect(phoneGroupLine({ ...waiting, status: null, reasons: { status: '러너 사실을 읽지 못함' } })).toBe('러너 사실을 읽지 못함');
   });
 });

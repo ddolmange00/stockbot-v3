@@ -11,9 +11,11 @@
    *   + 세부(원형 · 버킷 · 자본 순위 · 러너 관문 · 목표 · 만료) + 그 종목 후보들의 타임라인(러너 사실 — `ui.runtime_auto.v1` timeline).
    * - 칩 `전체 · 워치 · 후보`(러너 목록 블록 — 기본 후보 + 워치) · `보유 n →` = 포트폴리오(보유 자세히는 포트폴리오에만). 주소 `?s=`.
    * - 거름 넷(셋업 · 타이밍 · 원형 · 버킷)은 서버가 건다. 시장(국장 · 미장)은 페이지 맨 위 한 곳(AutoPage).
-   * - 폰(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다 눈만 아프고 전달도 안되더라"): 한 종목 = 한 행(`PhoneRow` — 이름 |
-   *   진입까지, 회색 한 줄 = 셋업 · 상태), 30행씩 [더 보기]. 행을 누르면 아래 시트 = 칸 전부(`FactList`) + 펼침 내용(다른 셋업 · 가격
-   *   사다리 · 러너 기록 · 후보 기록). 거름 넷 · 셋업 표 요약은 [거르기] 시트, 빠진 종목은 한 행 → 시트. 데스크 폭은 표 그대로.
+   * - 폰(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다 눈만 아프고 전달도 안되더라"): 한 종목 = 한 행(`PhoneRow` — 앞 원 · 이름 |
+   *   진입까지, 회색 한 줄 = 셋업 · 상태). 10-27 폰 문법(정민님 "저런느낌좋아" — 30행이 구분 없이 이어지던 것): 묶음(보유 · 후보 · 워치 ·
+   *   목록 읽지 못함 · 셋업만 — 표의 정렬 순서) 머리 밑에 앞 몇 줄 + [더 보기](30행씩), 묶음 안 순서 = 서버 순서. 행을 누르면 아래 시트 =
+   *   칸 전부(`FactList`) + 펼침 내용(다른 셋업 · 가격 사다리 · 러너 기록 · 후보 기록). 거름 넷 · 셋업 표 요약은 [거르기] 시트, 빠진 종목은
+   *   한 행 → 시트. 데스크 폭은 표 그대로.
    */
   import { untrack } from 'svelte';
   import type { DetailRequest } from '../../data/scenarioRequest';
@@ -34,12 +36,16 @@
   import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import FactList from '../../widgets/FactList.svelte';
+  import PhoneHead from '../../widgets/PhoneHead.svelte';
+  import { firstShown, groupInOrder, moreLabel, nextShown } from '../../widgets/phoneList';
+  import PhoneMore from '../../widgets/PhoneMore.svelte';
   import PhoneRow from '../../widgets/PhoneRow.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
   import { setupFocus } from '../analysis/setupFocus.svelte';
   import { viewport } from '../../shell/viewport.svelte';
   import { gateCell } from '../auto/gates';
+  import { leadOf } from '../auto/ledgerPhone';
   import { GatesNow } from '../auto/gatesNow.svelte';
   import ScenarioBoard from '../auto/ScenarioBoard.svelte';
   import Section from '../auto/Section.svelte';
@@ -232,20 +238,32 @@
     else next.add(key);
     open = next;
   }
-  // ── 폰: 한 종목 시트(열린 동안 그 종목 줄을 쥔다 — 닫히는 동안에도 내용이 남게 열쇠는 지우지 않는다) · 거르기 시트 · 빠진 종목 시트 · 30행씩 ──
+  // ── 폰: 한 종목 시트(열린 동안 그 종목 줄을 쥔다 — 닫히는 동안에도 내용이 남게 열쇠는 지우지 않는다) · 거르기 시트 · 빠진 종목 시트 ·
+  //    묶음(보유 · 후보 · 워치 · …)마다 앞 몇 줄 + [더 보기] 30행씩 ──
   const PAGE = 30;
   let sheetKey = $state<string | null>(null);
   let sheetOpen = $state(false);
   let filterOpen = $state(false);
   let goneOpen = $state(false);
-  let limit = $state(PAGE);
-  // 칩 · 거름 · 시장이 바뀌면 처음 30행부터.
+  /** 묶음마다 펼친 줄 수(없으면 앞 몇 줄). */
+  let shownBy = $state<Record<string, number>>({});
+  // 칩 · 거름 · 시장이 바뀌면 묶음마다 앞 몇 줄부터.
   $effect(() => {
     void chips.join(',');
     void active;
     void market;
-    limit = PAGE;
+    shownBy = {};
   });
+  /** 묶음 이름 — 표의 정렬 순서(보유 → 후보 → 워치 → 목록 읽지 못함 → 셋업만). */
+  const GROUP_ORDER = ['HELD', 'CANDIDATE', 'WATCH', 'LIST_UNREAD', 'SETUP_ONLY'] as const;
+  const groupLabel = (k: FlowRowView['group']) => (k === 'LIST_UNREAD' ? unread.label : k === 'SETUP_ONLY' ? '셋업만' : k === 'HELD' ? '보유' : CHIP_LABEL[k]);
+  const phoneGroups = $derived(viewport.narrow ? groupInOrder(shown, (g) => g.views[0].group, GROUP_ORDER) : []);
+  /** 묶음이 둘 이상이면 묶음마다 앞 5줄(묶음 머리가 한 화면에 함께 보이게), 하나면 앞 12줄. */
+  const first = $derived(phoneGroups.length > 1 ? 5 : 12);
+  const shownOf = (k: string, total: number) => shownBy[k] ?? firstShown(total, first);
+  function moreIn(k: string, total: number) {
+    shownBy = { ...shownBy, [k]: nextShown(total, shownOf(k, total), first, PAGE) };
+  }
   const sheetGroup = $derived(sheetKey ? (shown.find((g) => g.key === sheetKey) ?? null) : null);
   function openSheet(key: string) {
     sheetKey = key;
@@ -371,16 +389,21 @@
         <p class="blank">오늘 후보 없음</p>
       {/if}
     {:else if viewport.narrow}
-      <!-- 폰: 한 종목 = 한 행(이름 | 진입까지), 누르면 그 종목 시트. 30행씩. -->
-      <ul class="plist" aria-label="오늘 셋업 {shown.length}종목">
-        {#each shown.slice(0, limit) as g (g.key)}
-          {@const pl = phoneLine(g.views[0], g.views.length - 1)}
-          <li><PhoneRow title={pl.title} aside={pl.aside} line={pl.line} lineTone={pl.lineTone} value={pl.value} note={pl.note} label="{pl.title} 셋업 자세히" onopen={() => openSheet(g.key)} /></li>
-        {/each}
-      </ul>
-      {#if shown.length > limit}
-        <button type="button" class="pmore" onclick={() => (limit += PAGE)}>더 보기 <span class="tnum">{limit.toLocaleString('ko-KR')} / {shown.length.toLocaleString('ko-KR')}</span></button>
-      {/if}
+      <!-- 폰: 묶음 머리(묶음이 둘 이상일 때) + 한 종목 = 한 행(앞 원 · 이름 | 진입까지), 묶음마다 앞 몇 줄 + [더 보기]. 누르면 그 종목 시트. -->
+      {#each phoneGroups as pg (pg.key)}
+        {@const n = shownOf(pg.key, pg.items.length)}
+        {@const ml = moreLabel(pg.items.length, n, first)}
+        <!-- 머리에 수를 두지 않는다 — 수는 칩이 보이고, 두 목록에 다 든 종목은 앞 묶음(후보)에 한 번만 서서 칩 수와 다른 말로 읽힌다
+             (정민님 10-26: 제목 190 · 칩 150). -->
+        {#if phoneGroups.length > 1}<PhoneHead level="group" title={groupLabel(pg.key)} />{/if}
+        <ul class="plist" aria-label="{groupLabel(pg.key)} {pg.items.length}종목">
+          {#each pg.items.slice(0, n) as g (g.key)}
+            {@const pl = phoneLine(g.views[0], g.views.length - 1)}
+            <li><PhoneRow title={pl.title} aside={pl.aside} lead={leadOf(pl.title, g.views[0].code)} line={pl.line} lineTone={pl.lineTone} value={pl.value} note={pl.note} label="{pl.title} 셋업 자세히" onopen={() => openSheet(g.key)} /></li>
+          {/each}
+        </ul>
+        {#if ml}<PhoneMore text={ml} onclick={() => moreIn(pg.key, pg.items.length)} />{/if}
+      {/each}
     {:else}
       <div class="scroll">
         <table>
@@ -987,7 +1010,8 @@
     white-space: nowrap;
   }
 
-  /* 폰 — 칩 한 줄(누르기 44px) + [거르기], 표 대신 한 종목 한 행(PhoneRow) · 시트. 표 · 거름 줄은 폰에서 그리지 않는다(마크업 분기). */
+  /* 폰 — 칩 한 줄(누르기 44px) + [거르기], 표 대신 묶음 머리(PhoneHead) + 한 종목 한 행(PhoneRow) + [더 보기](PhoneMore) · 시트.
+     표 · 거름 줄은 폰에서 그리지 않는다(마크업 분기). */
   @media (max-width: 760px) {
     .chips {
       flex-wrap: nowrap;
@@ -1026,23 +1050,6 @@
       margin: 0;
       padding: 0;
       list-style: none;
-    }
-
-    .pmore {
-      width: 100%;
-      min-height: 48px;
-      margin-top: 4px;
-      font-size: var(--fs-15);
-      color: var(--ink2);
-      background: none;
-      border: 0;
-      border-bottom: 1px solid var(--line);
-      cursor: pointer;
-    }
-
-    .pmore .tnum {
-      margin-left: 6px;
-      color: var(--ink3);
     }
 
     .sh-head {
