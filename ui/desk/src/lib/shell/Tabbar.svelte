@@ -49,7 +49,8 @@
       position: fixed;
       left: 0;
       right: 0;
-      bottom: 0;
+      /* iOS 26 에서 화면 가운데로 뜨는 어긋남은 측정값만큼 내린다(viewport.svelte.ts chromeDrift). */
+      bottom: calc(0px - var(--vv-bottom));
       z-index: var(--z-tabbar);
       display: grid;
       grid-template-columns: repeat(6, minmax(0, 1fr));

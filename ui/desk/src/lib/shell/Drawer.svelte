@@ -89,9 +89,9 @@
   /* TERDIEN 시안(MotionOverlay): 서랍은 오른쪽 끝에 붙은 판 — 머리 아래부터 바닥까지, 왼쪽 가는 선 + 그림자, 모서리 없음. */
   .drawer {
     position: fixed;
-    top: var(--masthead-h);
+    top: calc(var(--masthead-h) + var(--vv-top));
     right: 0;
-    bottom: 0;
+    bottom: calc(0px - var(--vv-bottom));
     z-index: var(--z-drawer);
     width: min(var(--w), 100vw);
     display: grid;
@@ -184,7 +184,7 @@
     .dscrim {
       display: block;
       position: fixed;
-      inset: 0;
+      inset: var(--vv-top) 0 calc(0px - var(--vv-bottom));
       z-index: calc(var(--z-drawer) - 1);
       background: var(--scrim);
       touch-action: none;
@@ -222,7 +222,7 @@
       top: auto;
       left: 0;
       right: 0;
-      bottom: 0;
+      bottom: calc(0px - var(--vv-bottom));
       width: 100%;
       max-height: 85vh;
       border-radius: var(--r-overlay) var(--r-overlay) 0 0;

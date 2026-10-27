@@ -10,6 +10,7 @@
   import { tick, type Snippet } from 'svelte';
   import { pageDef, type PageId } from '../nav';
   import { router } from '../router.svelte';
+  import { viewport } from '../shell/viewport.svelte';
   import Tabs from '../widgets/Tabs.svelte';
 
   let {
@@ -52,7 +53,8 @@
         return;
       }
       const el = nav;
-      const masthead = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--masthead-h')) || 0;
+      // 서브탭 줄이 붙는 자리 = 머리 높이 + iOS 26 어긋남 보정(viewport.drift) — 그 바로 아래로 올린다.
+      const masthead = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--masthead-h')) || 0) + viewport.drift.top;
       const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       window.scrollTo({ top: window.scrollY + el.getBoundingClientRect().top - masthead, behavior: reduce ? 'auto' : 'smooth' });
       // 머리(차트·호가)가 스크롤 도중 늦게 자라면 한 번만 바로잡는다.
@@ -149,7 +151,7 @@
   .tabs.below {
     margin-top: var(--sp-16);
     position: sticky;
-    top: var(--masthead-h);
+    top: calc(var(--masthead-h) + var(--vv-top));
     z-index: 5;
     background: var(--bg);
   }

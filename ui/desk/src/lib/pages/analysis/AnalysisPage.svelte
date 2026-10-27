@@ -32,8 +32,6 @@
   import { overlays } from '../../shell/overlay.svelte';
   import { recent } from '../../shell/recent.svelte';
   import { tip } from '../../shell/tooltip.svelte';
-  import Sheet from '../../shell/Sheet.svelte';
-  import FactList, { type Fact } from '../../widgets/FactList.svelte';
   import RollText from '../../widgets/RollText.svelte';
   import Term from '../../widgets/Term.svelte';
   import { viewport } from '../../shell/viewport.svelte';
@@ -571,20 +569,7 @@
   const sectorName = $derived(className('sector'));
   const industryName = $derived(className('industry'));
 
-  // 폰 머리(정민님 10-26): 이름 · 큰 가격 · 한 줄 — 나머지 분류 칸은 시트(데스크 머리의 칩 · 글자와 같은 값).
   const phone = $derived(viewport.narrow);
-  let infoOpen = $state(false);
-  const headFacts = $derived.by<Fact[]>(() => {
-    const out: Fact[] = [{ label: '종목 코드', value: symbol }];
-    const venue = field(identity, 'corp_class');
-    if (typeof venue === 'string') out.push({ label: '거래소', value: say('exchange', venue, venue) });
-    if (headData?.instrument_class && headData.instrument_class !== 'STOCK') out.push({ label: '종목 종류', value: say('instrumentClass', headData.instrument_class, headData.instrument_class), hint: '심볼 마스터가 적은 종목 종류' });
-    if (sectorName) out.push({ label: '섹터', value: sectorName.text, hint: sectorName.tip });
-    if (industryName) out.push({ label: '업종', value: industryName.text, hint: industryName.tip });
-    const alt = ref !== 'pending' && ref ? altName(ref) : null;
-    if (alt) out.push({ label: '다른 이름', value: alt });
-    return out;
-  });
 
   // 주문 상자(§9-6 · 정민님 10-19 변경 5)가 펼칠 때 미리 채울 값 — 손절선은 러너 시나리오 · 보유의 손절 자리(서버 레벨), 지정가는 실시간 현재가.
   const orderPrefill = $derived({ stop: botLevels.find((l) => l.tone === 'stop')?.price ?? null, price: liveQuote?.price ?? lastBar?.close ?? null });
@@ -705,7 +690,6 @@
   }
 </script>
 
-{#snippet infoHead()}<h3 class="sheet-h">{displayName ?? symbol}</h3>{/snippet}
 
 {#snippet valuationPart(m: 'KR' | 'US')}
   <h3 class="sub fin-side">밸류에이션</h3>
@@ -802,15 +786,8 @@
             <LoadingNote label="시세·1단 분석" since={head.state.since ?? chart.state.since} />
           {/if}
         </span>
-        {#if phone}
-          <!-- 폰(정민님 10-26 "조밀조밀 보여줄 필요가 없을거같다"): 이름 · 큰 가격 · 한 줄 — 코드 · 거래소 · 섹터 칩 · 업종 · 종목 종류 ·
-               다른 이름은 이 한 줄을 누르면 아래 시트에(섹터 칩 = 섹터 퀵을 여는 단추도 거기). -->
-          <button type="button" class="info-line press" aria-haspopup="dialog" onclick={() => (infoOpen = true)}>
-            <span class="mono">{symbol}</span>{#if sectorName}<span> · {sectorName.text}</span>{/if}
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
-          </button>
-        {:else}
-        <!-- 거래소는 가격 줄(세션 · 거래소)이 이미 말할 때 한 번만(정민님 10-20 "나스닥이 두 번") — 실시간 시세가 없을 때만 여기. -->
+        <!-- 거래소는 가격 줄(세션 · 거래소)이 이미 말할 때 한 번만(정민님 10-20 "나스닥이 두 번") — 실시간 시세가 없을 때만 여기.
+             폰도 같은 줄(정민님 10-27 "굳이 종목코드를 팝업으로 뜨게할 필요는 없을거같고"): 코드는 글자, 누르는 것은 섹터 칩 하나. -->
         <span class="code mono">{symbol}{#if !sessionText && field(identity, 'corp_class')} · <Term domain="exchange" code={field(identity, 'corp_class') as string} />{/if}</span>
         {#if headData?.instrument_class && headData.instrument_class !== 'STOCK'}
           <span class="alt" use:tip={'심볼 마스터가 적은 종목 종류'}>{say('instrumentClass', headData.instrument_class, headData.instrument_class)}</span>
@@ -821,27 +798,9 @@
         {#if industryName || (ref !== 'pending' && ref && altName(ref))}
           <span class="alt">{#if industryName}<span use:tip={industryName.tip}>{industryName.text}</span>{/if}{#if industryName && ref !== 'pending' && ref && altName(ref)} · {/if}{#if ref !== 'pending' && ref && altName(ref)}{altName(ref)}{/if}</span>
         {/if}
-        {/if}
         {#if ref === null && !displayName}<span class="note">{dictFailure ?? '종목 사전에 없음'}</span>{/if}
         <AnalysisRequestLine line={reqLine} busy={analysisRequest.busy} onretry={() => void analysisRequest.ask()} />
       </header>
-      {#if phone}
-        <Sheet open={infoOpen} onclose={() => (infoOpen = false)} label="종목 정보" head={infoHead}>
-          <div class="sheet-b">
-            <FactList facts={headFacts} label="종목 정보" />
-            {#if sectorName}
-              <button
-                type="button"
-                class="sheet-go press"
-                onclick={(e) => {
-                  infoOpen = false;
-                  openSector(e);
-                }}>섹터 {sectorName.text} 보기</button
-              >
-            {/if}
-          </div>
-        </Sheet>
-      {/if}
     {/if}
     {#if mkt && symbol}
       {@const hs = head.state}
@@ -1261,7 +1220,7 @@
   /* 위 고정 탭(v2): 머리 밑에 붙어 따라온다. 구획은 아래 가는 선 하나, 고른 탭 = 잉크 600 + 2px 밑줄(PageFrame 서브탭과 같은 말). */
   .atabs {
     position: sticky;
-    top: var(--masthead-h);
+    top: calc(var(--masthead-h) + var(--vv-top));
     z-index: 6;
     height: var(--analysis-tabs-h);
     --subtab-h: var(--analysis-tabs-h);
@@ -1337,50 +1296,17 @@
       font-size: 15px;
       line-height: 1.4;
     }
-  }
 
-  .info-line {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    min-height: 44px;
-    padding: 0;
-    border: 0;
-    background: none;
-    font: inherit;
-    font-size: 14px;
-    color: var(--ink2);
-    cursor: pointer;
-  }
+    /* 섹터 칩은 보이는 크기 그대로 두고 누르는 자리만 44px 로(위아래 투명 여유). */
+    .chip {
+      position: relative;
+    }
 
-  .info-line svg {
-    color: var(--ink3);
-  }
-
-  .sheet-h {
-    margin: 0;
-    padding: 0 4px 4px;
-    font-size: 18px;
-    font-weight: 700;
-    color: var(--ink);
-  }
-
-  .sheet-b {
-    display: grid;
-    padding: 0 16px 24px;
-  }
-
-  .sheet-go {
-    min-height: 48px;
-    margin-top: 16px;
-    border: 0;
-    border-radius: var(--r-ctl);
-    background: var(--s2);
-    font: inherit;
-    font-size: 15px;
-    font-weight: 600;
-    color: var(--ink);
-    cursor: pointer;
+    .chip::before {
+      content: '';
+      position: absolute;
+      inset: -12px -4px;
+    }
   }
 
   @media (max-width: 1100px) {

@@ -64,7 +64,7 @@
 <style>
   .scrim {
     position: fixed;
-    inset: 0;
+    inset: var(--vv-top) 0 calc(0px - var(--vv-bottom));
     z-index: var(--z-backdrop);
     background: var(--scrim);
     backdrop-filter: blur(6px);
@@ -81,7 +81,7 @@
   .modal {
     position: fixed;
     z-index: var(--z-modal);
-    top: max(48px, 8vh);
+    top: calc(max(48px, 8vh) + var(--vv-top));
     left: 50%;
     translate: -50% 0;
     width: min(720px, calc(100vw - 32px));

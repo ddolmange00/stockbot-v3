@@ -446,7 +446,7 @@
 <style>
   .splash {
     position: fixed;
-    inset: 0;
+    inset: var(--vv-top) 0 calc(0px - var(--vv-bottom));
     z-index: var(--z-splash);
     overflow: hidden;
   }

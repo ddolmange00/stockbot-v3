@@ -332,7 +332,7 @@
 
   .masthead {
     position: sticky;
-    top: 0;
+    top: var(--vv-top);
     z-index: var(--z-masthead);
   }
 

@@ -1962,7 +1962,7 @@
       left: 0 !important;
       right: 0 !important;
       top: auto !important;
-      bottom: 0 !important;
+      bottom: calc(0px - var(--vv-bottom)) !important;
       width: 100%;
       max-width: none;
       max-height: 85vh;
@@ -2010,7 +2010,7 @@
       left: auto !important;
       top: auto !important;
       right: 12px !important;
-      bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + 10px) !important;
+      bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + 10px - var(--vv-bottom)) !important;
       padding: 0 4px 0 6px;
     }
 

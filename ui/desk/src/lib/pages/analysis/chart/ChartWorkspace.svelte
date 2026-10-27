@@ -108,7 +108,7 @@
 <style>
   .ws {
     position: fixed;
-    inset: 0;
+    inset: var(--vv-top) 0 calc(0px - var(--vv-bottom));
     z-index: var(--z-modal);
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);

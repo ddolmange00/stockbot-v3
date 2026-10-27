@@ -232,7 +232,7 @@
   .load-failed {
     position: fixed;
     left: 50%;
-    top: 96px;
+    top: calc(96px + var(--vv-top));
     z-index: var(--z-modal);
     translate: -50% 0;
     display: flex;

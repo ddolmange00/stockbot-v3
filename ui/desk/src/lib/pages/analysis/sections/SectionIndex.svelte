@@ -111,7 +111,7 @@
   .idx {
     position: sticky;
     /* 종목분석 v2: 위 고정 탭(--analysis-tabs-h) 밑에 이어 붙는다. */
-    top: calc(var(--masthead-h) + var(--analysis-tabs-h, 0px));
+    top: calc(var(--masthead-h) + var(--analysis-tabs-h, 0px) + var(--vv-top));
     z-index: 5;
     background: var(--bg);
     border-bottom: 1px solid var(--line);

@@ -62,7 +62,7 @@
 <style>
   .scrim {
     position: fixed;
-    inset: 0;
+    inset: var(--vv-top) 0 calc(0px - var(--vv-bottom));
     z-index: var(--z-backdrop);
     background: var(--scrim);
     /* 막 위에서 시작한 손가락 움직임이 뒤 화면을 스크롤하지 않게. */
@@ -74,7 +74,7 @@
     position: fixed;
     left: 0;
     right: 0;
-    bottom: 0;
+    bottom: calc(0px - var(--vv-bottom));
     z-index: var(--z-modal);
     display: flex;
     flex-direction: column;

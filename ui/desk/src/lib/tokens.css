@@ -123,6 +123,9 @@
   --rail-w: 200px;
   --rail-w-collapsed: 56px;
   --tabbar-h: 60px;
+  /* 화면에 붙는 층(탭 바 · 머리 · 서브탭 줄 · 시트 · 막)의 iOS 26 어긋남 보정 — 평소 0, 측정한 어긋남만 viewport.svelte.ts 가 :root 에 쓴다. */
+  --vv-top: 0px;
+  --vv-bottom: 0px;
   --gutter: 16px;
 
   --z-rail: 10;

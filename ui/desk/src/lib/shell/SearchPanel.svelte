@@ -69,7 +69,7 @@
   /* TERDIEN 시안(MotionPalette): 상단 바 아래만 옅게 어두워진다(rgb 0 0 0 / .10, 240ms) — 상단 바는 그대로 읽힌다. */
   .scrim {
     position: fixed;
-    inset: 0;
+    inset: var(--vv-top) 0 calc(0px - var(--vv-bottom));
     z-index: var(--z-backdrop);
     background: linear-gradient(transparent var(--topbar-h), rgb(0 0 0 / 0.1) var(--topbar-h));
     animation: scrim-in var(--dur-palette) var(--ease) both;
