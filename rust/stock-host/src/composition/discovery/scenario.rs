@@ -397,10 +397,12 @@ impl<'r> Revisable<'r> {
 
     /// Decides the rows over the judged candidates and maps each to its effect, in order.
     pub(super) fn decide(self, judgment: &Judgment) -> Result<Vec<Option<Revision>>, String> {
+        // The rebuilds' memory left with `take_composed`.
         let Revisable {
             records,
             supply,
             ctxs,
+            composed: _,
         } = self;
         if ctxs.len() != records.len() {
             return Err("a revisable candidate left unjudged".to_owned());
