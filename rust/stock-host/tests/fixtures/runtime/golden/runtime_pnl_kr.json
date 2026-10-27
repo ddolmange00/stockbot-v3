@@ -93,7 +93,7 @@
           "provisional": true,
           "session": "2026-10-27",
           "sessions": 1,
-          "sessions_with_record": 1,
+          "sessions_with_record": 0,
           "value": "100050000"
         }
       ],
@@ -103,7 +103,7 @@
           "provisional": true,
           "session": "2026-10-27",
           "sessions": 6,
-          "sessions_with_record": 5,
+          "sessions_with_record": 4,
           "value": "100050000"
         }
       ],
@@ -138,7 +138,7 @@
           "provisional": true,
           "session": "2026-10-27",
           "sessions": 2,
-          "sessions_with_record": 2,
+          "sessions_with_record": 1,
           "value": "100050000"
         }
       ]
