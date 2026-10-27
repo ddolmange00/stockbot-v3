@@ -275,6 +275,8 @@ use candidate::{DiscoveryCtx, IntradayEnd};
 pub(in crate::composition) mod candidate;
 pub(in crate::composition) mod scenario;
 
+pub use scenario::phase as scenario_state;
+
 /// The instrument's daily breakout (`registry::capability`) and its keys.
 const BREAKOUT: &str = "STRUCTURE.BREAKOUT";
 const DETECTED_KEY: &str = "breakout_detected";
@@ -406,6 +408,10 @@ pub struct DiscoveryPlan {
     /// The next revision of a `SCENARIO_READY` candidate's scenario (TRADING-PIPELINE
     /// §7-3, the scenario machine's rows: [`scenario`]), with the instant it applies at.
     pub scenario_revisions: Vec<(CandidateId, ScenarioFacts, Pit4)>,
+    /// The restated D1 bars (end, revision) a ready candidate's first scenario was rebuilt on
+    /// this call, whatever the rebuild answered — the scan composes none of them again this boot
+    /// ([`scenario`], "A restated basis"; `ScanRuntime::note_basis_composed`).
+    pub basis_composed: Vec<(CandidateId, (i64, u32))>,
 }
 
 impl DiscoveryPlan {
@@ -418,6 +424,7 @@ impl DiscoveryPlan {
             scenario_facts: self.scenario_facts,
             scenario_notes: self.scenario_notes,
             scenario_revisions: self.scenario_revisions,
+            basis_composed: self.basis_composed,
             families: self.families,
             closes: self
                 .closes
@@ -1255,7 +1262,16 @@ fn decide_instrument(
             // TRADING-PIPELINE §7-3: a ready setup candidate's scenario may need its next
             // revision (the BRK pair after its breakout, the next support).
             if let Some(package) = revising(record, packages) {
-                revisable.judge(revised_at, package, view, setups, bars, at, &mut faults);
+                revisable.judge(
+                    revised_at,
+                    package,
+                    view,
+                    setups,
+                    scan.basis_composed(id),
+                    bars,
+                    at,
+                    &mut faults,
+                );
                 revision = Some(revised_at);
                 revised_at += 1;
             }
@@ -1314,6 +1330,7 @@ fn decide_instrument(
             revision,
         });
     }
+    plan.basis_composed.extend(revisable.take_composed());
     let revisions = revisable
         .decide(scan.judgment())
         .map_err(DiscoveryError::Judgment)?;

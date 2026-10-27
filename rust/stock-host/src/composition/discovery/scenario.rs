@@ -26,6 +26,23 @@
 //! revised (`revisable_setup`, and the registry refuses anything past `ARMED`): a lot keeps the `X`
 //! it froze.
 //!
+//! Each (candidate, restated bar revision) is composed at most once a boot (lead 2026-10-27, the
+//! tick's latency): a rebuild that ran — revised, the same facts, lost, a detection moved on, a
+//! horizon past, the PB-BRK fault — is handed to the runner with the plan
+//! ([`super::DiscoveryPlan::basis_composed`]) and the scan keeps it
+//! (`ScanRuntime::note_basis_composed`, memory only), so `d1_basis_restated` reads false for that
+//! bar revision from the next pass on; a later revision of the bar is composed once again. Only a
+//! rebuild that could not run (`compose_setup` waiting on an input) is tried on the next pass. A
+//! restart composes each once more.
+//!
+//! # The machine's state
+//!
+//! [`phase`] reads it off the scenario and its setup, never off the revision count alone (lead
+//! 2026-10-27): a support band's is `Support`; a PB-BRK pair's revised one is `BrkPb` (`s1`, or
+//! `s4`'s rebuild after its breakout — the only revisions a ready PB-BRK pair's scenario takes
+//! without a band); everything else is `Own`, the scenario as composed — `s4`'s rebuild of any
+//! other pair among them.
+//!
 //! The breakout and the break are the feature layer's (`after_breakout_now`,
 //! `after_breakout_at_ready`, `x_close_broken_since_ready`) over the D1 lane as the planner read it
 //! (completed bars available by now, every quality and scale); the factories stay computation
@@ -40,7 +57,7 @@ use std::collections::BTreeMap;
 
 use stock_data::bar::Bar;
 use stock_domain::arrow_schema::Timeframe;
-use stock_domain::candidate::CandidateTerminalReason;
+use stock_domain::candidate::{CandidateId, CandidateTerminalReason};
 use stock_domain::entry::EntryState;
 use stock_domain::numeric::Price;
 use stock_domain::time::Pit4;
@@ -48,11 +65,13 @@ use stock_features::{Sources, Subject, SubjectAnchors, params};
 use stock_judge::columns::input_missing;
 use stock_judge::machines::{Scenario, ScenarioState};
 use stock_judge::{Machine, Outcome};
+use stock_strategy::ir::NormalizedStrategyIr;
 use stock_strategy::lifecycle::{
     CandidateRecord, FIRST_SCENARIO_REVISION, FactoryRefusal, ScenarioFactory, ScenarioFacts,
     SetupStage, V2Inputs, V2Source, next_support_v2, setup_scenario_v2,
 };
 use stock_strategy::playbook::{self, Playbook};
+use stock_strategy::registry::policy::DiscoveryRule;
 
 use super::super::manage::judge::{self, Judgment, Number, StateArm, Truth};
 use super::super::scan::same_facts;
@@ -64,6 +83,9 @@ use super::{
 
 /// `s4`'s revision kind, the cause its note names.
 const D1_BASIS_REVISED: &str = "D1_BASIS_REVISED";
+
+/// A restated D1 bar as the rebuild's memory keys it: its end and its revision.
+pub(in crate::composition) type BasisBar = (i64, u32);
 
 /// Discovery's pass.
 pub(in crate::composition) const DISCOVERY: &str = "discovery";
@@ -92,6 +114,8 @@ enum Answer {
 
 /// One ready candidate as the scenario table's host arms read it on discovery's pass.
 pub(in crate::composition) struct RevisionCtx {
+    /// The machine's state of its scenario ([`phase`]).
+    state: ScenarioState,
     /// What the feature layer reads of it (E, the detection, ready, X, the buffer).
     subject: Subject,
     /// A WATCH or ARMED candidate of a SetupV2 package on a D1 scope.
@@ -108,8 +132,8 @@ pub(in crate::composition) struct RevisionCtx {
     brkpb: Option<Answer>,
     /// The next support's answer; `None` = not reached.
     next: Option<Answer>,
-    /// Its first scenario's D1 bar was restated after it was built (module doc, "A restated
-    /// basis").
+    /// Its first scenario's D1 bar was restated after it was built, and that bar revision was not
+    /// composed yet this boot (module doc, "A restated basis").
     restated: bool,
     /// The attach path's answer on the restated bar; `None` = not reached.
     basis: Option<Answer>,
@@ -169,13 +193,26 @@ impl judge::FeatureSubject for RevisionCtx {
     }
 }
 
-/// The scenario machine's state of a candidate's scenario: a support's, else revised, else its
-/// own.
-fn phase(record: &CandidateRecord) -> ScenarioState {
-    match record.scenario() {
-        Some(scenario) if scenario.coordinates().support().is_some() => ScenarioState::Support,
-        Some(scenario) if scenario.revision() != FIRST_SCENARIO_REVISION => ScenarioState::BrkPb,
-        _ => ScenarioState::Own,
+/// The scenario machine's state of a ready candidate's scenario of a package `ir` (module doc,
+/// "The machine's state"): a support band's, else a PB-BRK pair's revised one, else as composed.
+pub fn phase(record: &CandidateRecord, ir: &NormalizedStrategyIr) -> ScenarioState {
+    let Some(scenario) = record.scenario() else {
+        return ScenarioState::Own;
+    };
+    if scenario.coordinates().support().is_some() {
+        return ScenarioState::Support;
+    }
+    let pair_brk = ir
+        .discovery
+        .policy_ref
+        .as_ref()
+        .and_then(DiscoveryRule::of)
+        .and_then(|rule| rule.pair_of_scope(record.id().structural_scope()))
+        .is_some_and(|(setup, timing)| playbook::of_pair(setup, timing) == Some(Playbook::Brk));
+    if pair_brk && scenario.revision() != FIRST_SCENARIO_REVISION {
+        ScenarioState::BrkPb
+    } else {
+        ScenarioState::Own
     }
 }
 
@@ -188,17 +225,18 @@ fn held_d1(bars: &BarStore, instrument: &str, now: i64) -> Vec<(Bar, i64)> {
         .collect()
 }
 
-/// Whether `instrument`'s latest completed D1 bar available by `now` is a later statement of a
+/// `instrument`'s latest completed D1 bar available by `now` when it is a later statement of a
 /// session completed by `ready`, received after it (module doc, "A restated basis").
-fn d1_basis_restated(bars: &BarStore, instrument: &str, ready: i64, now: i64) -> bool {
+fn d1_basis_restated(bars: &BarStore, instrument: &str, ready: i64, now: i64) -> Option<BasisBar> {
     bars.completed(instrument, Timeframe::D1)
         .filter(|bar| bar.provenance.available_at_ns <= now)
         .last()
-        .is_some_and(|bar| {
+        .filter(|bar| {
             bar.provenance.revision >= 1
                 && bar.provenance.occurred_at_ns <= ready
                 && bar.provenance.available_at_ns > ready
         })
+        .map(|bar| (bar.provenance.occurred_at_ns, bar.provenance.revision))
 }
 
 /// The feature-layer subject of a ready candidate: its scenario's E and X, the detection and
@@ -239,6 +277,8 @@ pub(super) struct Revisable<'r> {
     records: Vec<&'r CandidateRecord>,
     supply: stock_features::Supply,
     ctxs: Vec<RevisionCtx>,
+    /// The restated bars rebuilt on this pass, by candidate (module doc, "A restated basis").
+    composed: Vec<(CandidateId, BasisBar)>,
 }
 
 impl<'r> Revisable<'r> {
@@ -270,12 +310,20 @@ impl<'r> Revisable<'r> {
             records,
             supply,
             ctxs: Vec::new(),
+            composed: Vec::new(),
         })
+    }
+
+    /// The restated bars rebuilt on this pass, by candidate — the plan hands them to the scan,
+    /// which composes none of them again this boot (module doc, "A restated basis").
+    pub(super) fn take_composed(&mut self) -> Vec<(CandidateId, BasisBar)> {
+        std::mem::take(&mut self.composed)
     }
 
     /// The `index`-th candidate's arms: the factories run when its rows can reach them, in the
     /// tag's order (the after-breakout revision, then the next support), then the rebuild on a
-    /// restated D1 bar over `setups` (the judged day's), their faults into `faults`.
+    /// restated D1 bar over `setups` (the judged day's) unless the scan composed that bar revision
+    /// already (`composed`), their faults into `faults`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn judge(
         &mut self,
@@ -283,6 +331,7 @@ impl<'r> Revisable<'r> {
         package: &Discovering<'_>,
         view: &TruthView,
         setups: &Setups<'_>,
+        composed: Option<BasisBar>,
         bars: &BarStore,
         at: Pit4,
         faults: &mut Vec<PlanFault>,
@@ -313,16 +362,26 @@ impl<'r> Revisable<'r> {
         let next = (revisable
             && (refused || (floor_known && row.truth("x_close_broken_since_ready") == Some(true))))
         .then(|| next_support(record, package, view, bars, at, faults));
-        // s4 / s4c's reach: a first scenario whose D1 bar was restated after it was built.
-        let restated = revisable
-            && first
-            && !support
-            && record.ready_at_ns().is_some_and(|ready| {
-                d1_basis_restated(bars, &view.instrument, ready, at.decision_at_ns())
-            });
-        let basis =
-            restated.then(|| rebuilt(record, package, view, setups, bars, at, pair_brk, faults));
+        // s4 / s4c's reach: a first scenario whose D1 bar was restated after it was built, that
+        // bar revision not composed yet.
+        let restated_bar = (revisable && first && !support)
+            .then(|| {
+                record.ready_at_ns().and_then(|ready| {
+                    d1_basis_restated(bars, &view.instrument, ready, at.decision_at_ns())
+                })
+            })
+            .flatten()
+            .filter(|bar| composed != Some(*bar));
+        let restated = restated_bar.is_some();
+        let basis = restated_bar.map(|bar| {
+            let (answer, ran) = rebuilt(record, package, view, setups, bars, at, pair_brk, faults);
+            if ran {
+                self.composed.push((record.id().clone(), bar));
+            }
+            answer
+        });
         self.ctxs.push(RevisionCtx {
+            state: phase(record, package.ir),
             subject: subject(record, package, view),
             revisable,
             first,
@@ -351,10 +410,10 @@ impl<'r> Revisable<'r> {
         }
         let judged = judge::matrix_over(judgment, Scenario::ID, DISCOVERY, &ctxs, supply)
             .map_err(|error| error.to_string())?;
-        let subjects: Vec<stock_judge::Subject<Scenario>> = records
+        let subjects: Vec<stock_judge::Subject<Scenario>> = ctxs
             .iter()
-            .map(|record| stock_judge::Subject {
-                state: phase(record),
+            .map(|ctx| stock_judge::Subject {
+                state: ctx.state,
                 event: Some(DISCOVERY.to_owned()),
             })
             .collect();
@@ -396,6 +455,7 @@ impl<'r> Revisable<'r> {
 /// path's answer — a scenario other than the current one revises, the same one does not; a lost
 /// structure closes (`s4c`); a detection that moved on, a horizon past or an input missing is the
 /// ordinary machinery's. A PB-BRK pair rebuilt before its breakout is not revised (a fault).
+/// With the answer, whether the rebuild ran (`false`: `compose_setup` waits on an input).
 #[allow(clippy::too_many_arguments)]
 fn rebuilt(
     record: &CandidateRecord,
@@ -406,11 +466,11 @@ fn rebuilt(
     at: Pit4,
     pair_brk: bool,
     faults: &mut Vec<PlanFault>,
-) -> Answer {
+) -> (Answer, bool) {
     let Some(scenario) = record.scenario() else {
-        return Answer::Unknown;
+        return (Answer::Unknown, false);
     };
-    match compose_setup(record, package, view, setups, bars, at, faults) {
+    let answer = match compose_setup(record, package, view, setups, bars, at, faults) {
         Step::AttachNoted(facts, mut note) => {
             if pair_brk && note.code != Playbook::BrkPb.code() {
                 faults.push(PlanFault {
@@ -422,20 +482,22 @@ fn rebuilt(
                         record.id()
                     ),
                 });
-                return Answer::None;
+                Answer::None
+            } else if same_facts(scenario, &facts) {
+                Answer::None
+            } else {
+                note.detail.push_str(&format!(
+                    " revision={} cause={D1_BASIS_REVISED}",
+                    scenario.revision() + 1
+                ));
+                Answer::Revised(Box::new(facts), note)
             }
-            if same_facts(scenario, &facts) {
-                return Answer::None;
-            }
-            note.detail.push_str(&format!(
-                " revision={} cause={D1_BASIS_REVISED}",
-                scenario.revision() + 1
-            ));
-            Answer::Revised(Box::new(facts), note)
         }
         Step::Close(CandidateTerminalReason::StructureLost, code) => Answer::Lost(code),
-        Step::Attach(_) | Step::Close(..) | Step::Wait => Answer::Unknown,
-    }
+        Step::Attach(_) | Step::Close(..) => Answer::Unknown,
+        Step::Wait => return (Answer::Unknown, false),
+    };
+    (answer, true)
 }
 
 /// The BRK pair's scenario after its breakout (TRADING-PIPELINE §7-3, the tag's `revise_setup`

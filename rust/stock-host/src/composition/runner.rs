@@ -802,6 +802,10 @@ pub struct Injected {
     /// tick's attaches, with the instant they apply at; their notes are in
     /// `scenario_notes`.
     pub scenario_revisions: Vec<(CandidateId, ScenarioFacts, Pit4)>,
+    /// The restated D1 bars (end, revision) the discovery planner rebuilt a ready candidate's
+    /// first scenario on (`discovery.rs` `DiscoveryPlan::basis_composed`): kept by the scan
+    /// (`ScanRuntime::note_basis_composed`), so each is composed once a boot. Not journaled.
+    pub basis_composed: Vec<(CandidateId, (i64, u32))>,
     /// The latest Family of an instrument.
     pub families: Vec<FamilyFact>,
     /// Candidates to close at the tick's instant, for a reason their producer
@@ -818,6 +822,7 @@ impl Injected {
         self.scenario_facts.extend(other.scenario_facts);
         self.scenario_notes.extend(other.scenario_notes);
         self.scenario_revisions.extend(other.scenario_revisions);
+        self.basis_composed.extend(other.basis_composed);
         self.discovery_faults.extend(other.discovery_faults);
         self.families.extend(other.families);
         self.closes.extend(other.closes);
@@ -12212,6 +12217,11 @@ impl Runner {
                 Ok(_) => {}
                 Err(error) => report.refuse("scan.on_scenario_revision", error.code(), &error),
             }
+        }
+        // `discovery/scenario.rs` "A restated basis": each restated bar revision a ready
+        // candidate's first scenario was rebuilt on is composed once a boot.
+        for (candidate, bar) in injected.basis_composed {
+            self.scan.note_basis_composed(candidate, bar);
         }
         for (candidate, why, code) in injected.closes {
             if code.trim().is_empty() {

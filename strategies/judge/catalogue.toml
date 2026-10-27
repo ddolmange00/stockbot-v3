@@ -2439,7 +2439,7 @@ note = "next_support_v2 refuses (any refusal but CalendarUnknown)"
 name = "d1_basis_restated"
 unknown = "skip"
 owner = "de"
-note = "the instrument's latest completed D1 bar is a later statement (revision 1 or more) of a session completed by the ready instant, received after it: the scenario read an earlier statement of it, or none (a provisional US bar withheld, lake_daily 'A provisional row'; lead 2026-10-27)"
+note = "the instrument's latest completed D1 bar is a later statement (revision 1 or more) of a session completed by the ready instant, received after it: the scenario read an earlier statement of it, or none (a provisional US bar withheld, lake_daily 'A provisional row'; lead 2026-10-27) - and that bar revision not composed yet this boot (each is rebuilt once, ScanRuntime::note_basis_composed)"
 
 [[predicate]]
 name = "basis_rebuild_ok"

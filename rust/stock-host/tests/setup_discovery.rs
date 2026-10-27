@@ -29,7 +29,9 @@
 //!   `OHLCV.M1`): a ready, unfilled first scenario whose D1 bar was restated
 //!   after it was built is rebuilt on the attach path once (`s4`), closed when
 //!   the restated day loses the pair (`s4c`), and left alone when the rebuild
-//!   is the same scenario or the entry triggered or filled (lead 2026-10-27).
+//!   is the same scenario or the entry triggered or filled; each restated bar
+//!   revision is composed once, and a rebuilt scenario's machine state is read
+//!   off the scenario, not its revision count (lead 2026-10-27).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
@@ -51,9 +53,12 @@ use stock_host::composition::derive::{
     SETUP_BUCKET_READY, SETUP_DETECTED_AT_NS, SETUP_ENTRY, SETUP_FIRED, SETUP_INVALIDATION,
     SETUP_PROXIMITY_OK, SETUPS, SETUPS_AS_OF, SETUPS_JUDGED, SETUPS_UNJUDGED, setup_key,
 };
-use stock_host::composition::discovery::{DiscoveryPlan, DiscoveryPlanner, PlannedClose};
+use stock_host::composition::discovery::{
+    DiscoveryPlan, DiscoveryPlanner, PlannedClose, scenario_state,
+};
 use stock_host::composition::scan::{ScanRuntime, ScenarioAttach};
 use stock_host::composition::{Admitted, BarStore, TruthView};
+use stock_judge::machines::ScenarioState;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::ir::{CompileContext, RuntimeState};
 use stock_strategy::lifecycle::{FIRST_SCENARIO_REVISION, OrderMark, SetupInputs, setup_scenario};
@@ -339,16 +344,20 @@ impl Market {
         );
     }
 
-    /// Friday's D1 bar restated: revision 1, received at `at`, closing at
-    /// `close` (the bars [`Market::new`] admits close at 10 050).
-    fn restate_friday(&mut self, at: i64, close: i64) {
+    /// Friday's D1 bar restated: `revision` (the one after the held one),
+    /// received at `at`, closing at `close` (the bars [`Market::new`] admits
+    /// close at 10 050).
+    fn restate_friday(&mut self, at: i64, close: i64, revision: u32) {
         let mut bar = bar_fact("OHLCV.D1", friday(), close);
         bar.available_at_ns = at;
         bar.ingested_at_ns = at;
-        bar.revision = 1;
+        bar.revision = revision;
         assert_eq!(
             self.bars.admit(&CapabilityId("OHLCV.D1".into()), &bar, at),
-            Ok(Admitted::Revised { from: 0, to: 1 })
+            Ok(Admitted::Revised {
+                from: revision - 1,
+                to: revision
+            })
         );
     }
 
@@ -439,8 +448,12 @@ impl Market {
             .expect("planned")
     }
 
-    /// Applies a plan as the runner does: signals, scenarios, closes.
+    /// Applies a plan as the runner does: signals, scenarios, closes, the
+    /// restated bars composed.
     fn apply(&mut self, plan: &DiscoveryPlan, now: i64) {
+        for (candidate, bar) in &plan.basis_composed {
+            self.scan.note_basis_composed(candidate.clone(), *bar);
+        }
         for (signal, strategy) in &plan.signals {
             let outputs = self
                 .scan
@@ -732,8 +745,9 @@ fn restated_lines() -> Lines {
 /// candidate and scenario id, revision 2, E 10 050, its note
 /// `cause=D1_BASIS_REVISED` — which the scan takes as the next revision
 /// (`on_scenario_revision`), the entry still WATCH and the ready instant
-/// unchanged; the pass after revises nothing more (only a first revision is
-/// rebuilt).
+/// unchanged, its machine state `Own` (B1 is no PB-BRK pair: the scenario as
+/// composed, though at revision 2); the pass after composes and revises
+/// nothing more.
 #[test]
 fn a_restated_d1_bar_rebuilds_an_unfilled_first_scenario_once() {
     let mut market = Market::new(&active(member_v2()), 10_050);
@@ -751,13 +765,14 @@ fn a_restated_d1_bar_rebuilds_an_unfilled_first_scenario_once() {
         "the bar stands: {plan:?}"
     );
 
-    market.restate_friday(restated_at(), 10_100);
+    market.restate_friday(restated_at(), 10_100, 1);
     let now = restated_at() + MINUTE;
     let plan = market.plan(now);
     assert!(
         plan.closes.is_empty() && plan.scenario_facts.is_empty(),
         "{plan:?}"
     );
+    assert_eq!(plan.basis_composed, [(id.clone(), (friday(), 1))]);
     assert_eq!(plan.scenario_revisions.len(), 1, "{plan:?}");
     let (candidate, facts, at) = &plan.scenario_revisions[0];
     assert_eq!(candidate, &id);
@@ -789,31 +804,62 @@ fn a_restated_d1_bar_rebuilds_an_unfilled_first_scenario_once() {
     let revised = market.scenario(&id);
     assert_eq!(revised.revision(), FIRST_SCENARIO_REVISION + 1);
     assert_eq!(revised.coordinates().entry(), px(10_050, 0));
+    market.apply(&plan, now);
     let record = market.scan.candidates().get(&id).expect("record");
     assert_eq!(record.entry(), Some(EntryState::Watch));
     assert_eq!(record.ready_at_ns(), Some(ready));
+    assert_eq!(
+        scenario_state(record, &PACKAGE_V2.compiled.frozen.ir),
+        ScenarioState::Own,
+        "read off the scenario, not its revision count"
+    );
 
     let again = market.plan(now + MINUTE);
     assert!(
-        again.scenario_revisions.is_empty() && again.closes.is_empty(),
+        again.scenario_revisions.is_empty()
+            && again.closes.is_empty()
+            && again.basis_composed.is_empty(),
         "rebuilt once: {again:?}"
     );
 }
 
 /// A restated bar whose rebuild is the scenario already held — the judged
 /// day's lines as they were, the bar's close unchanged — revises and closes
-/// nothing.
+/// nothing, and is composed once (lead 2026-10-27, the tick's latency): the
+/// plan hands the bar revision to the scan, and the next passes compose
+/// nothing. A later revision of the bar is composed once again.
 #[test]
-fn a_restated_bar_that_rebuilds_the_same_scenario_revises_nothing() {
+fn a_restated_bar_that_rebuilds_the_same_scenario_revises_nothing_and_composes_once() {
     let mut market = Market::new(&active(member_v2()), 10_050);
     let (id, _) = market.ready();
     let first = market.scenario(&id);
-    market.restate_friday(restated_at(), 10_050);
-    let plan = market.plan(restated_at() + MINUTE);
+    market.restate_friday(restated_at(), 10_050, 1);
+    let now = restated_at() + MINUTE;
+    let plan = market.plan(now);
     assert!(
         plan.scenario_revisions.is_empty() && plan.closes.is_empty(),
         "{plan:?}"
     );
+    assert_eq!(plan.basis_composed, [(id.clone(), (friday(), 1))]);
+    market.apply(&plan, now);
+    for pass in 1..=3 {
+        let again = market.plan(now + pass * MINUTE);
+        assert!(
+            again.basis_composed.is_empty()
+                && again.scenario_revisions.is_empty()
+                && again.closes.is_empty(),
+            "pass {pass} composes nothing: {again:?}"
+        );
+    }
+    assert_eq!(market.scenario(&id), first);
+
+    let later = restated_at() + 10 * MINUTE;
+    market.restate_friday(later, 10_050, 2);
+    let plan = market.plan(later + MINUTE);
+    assert_eq!(plan.basis_composed, [(id.clone(), (friday(), 2))]);
+    assert!(plan.scenario_revisions.is_empty(), "{plan:?}");
+    market.apply(&plan, later + MINUTE);
+    assert!(market.plan(later + 2 * MINUTE).basis_composed.is_empty());
     assert_eq!(market.scenario(&id), first);
 }
 
@@ -855,10 +901,11 @@ fn a_restated_bar_leaves_a_triggered_or_filled_candidates_scenario_alone() {
             judged(friday(), restated_at(), &[(B1, restated_lines())]),
             Quality::Healthy,
         );
-        market.restate_friday(restated_at(), 10_100);
+        market.restate_friday(restated_at(), 10_100, 1);
         let plan = market.plan(restated_at() + MINUTE);
         assert!(
-            plan.scenario_revisions.is_empty()
+            plan.basis_composed.is_empty()
+                && plan.scenario_revisions.is_empty()
                 && plan.closes.iter().all(|close| close.candidate != id),
             "{entry:?}: {plan:?}"
         );
@@ -888,9 +935,10 @@ fn a_restated_bar_that_loses_the_pair_closes_the_candidate() {
         "the bar stands: {plan:?}"
     );
 
-    market.restate_friday(restated_at(), 10_100);
+    market.restate_friday(restated_at(), 10_100, 1);
     let plan = market.plan(restated_at() + MINUTE);
     assert!(plan.scenario_revisions.is_empty(), "{plan:?}");
+    assert_eq!(plan.basis_composed, [(id.clone(), (friday(), 1))]);
     assert_eq!(
         plan.closes
             .iter()

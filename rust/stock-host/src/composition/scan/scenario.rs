@@ -8,9 +8,9 @@
 //! weakening — never its package's (§7 F-7).
 
 use stock_features::Subject;
-use stock_judge::machines::{Scenario, ScenarioState};
+use stock_judge::machines::Scenario;
 use stock_judge::{Cell, Machine, Outcome};
-use stock_strategy::lifecycle::{CandidateRecord, FIRST_SCENARIO_REVISION};
+use stock_strategy::lifecycle::CandidateRecord;
 use stock_strategy::registry::capability::CapabilityId;
 
 use super::super::manage::judge::{self, Judgment, Number, StateArm, Truth};
@@ -80,16 +80,6 @@ fn own_trigger_bar(package: &Package, context: &Context<'_>) -> Cell<bool> {
     }
 }
 
-/// The scenario machine's state of a candidate's scenario: a support's, else revised, else its
-/// own.
-fn phase(record: &CandidateRecord) -> ScenarioState {
-    match record.scenario() {
-        Some(scenario) if scenario.coordinates().support().is_some() => ScenarioState::Support,
-        Some(scenario) if scenario.revision() != FIRST_SCENARIO_REVISION => ScenarioState::BrkPb,
-        _ => ScenarioState::Own,
-    }
-}
-
 /// For each of `waiting` (with its feature-layer subject), whether the scenario machine weakens
 /// it on the entry's wait (module doc).
 pub(super) fn weakened(
@@ -106,7 +96,9 @@ pub(super) fn weakened(
     let states: Vec<stock_judge::Subject<Scenario>> = waiting
         .iter()
         .map(|(record, _)| stock_judge::Subject {
-            state: phase(record),
+            // Read off the scenario and its setup (`discovery/scenario.rs` "The machine's
+            // state").
+            state: super::super::discovery::scenario::phase(record, &package.ir),
             event: Some(ENTRY_WAIT.to_owned()),
         })
         .collect();

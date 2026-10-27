@@ -782,6 +782,10 @@ pub struct ScanRuntime {
     /// entries are not evaluated while parked (no arm, no trigger, no wait row); the TTL still
     /// expires them ([`ScanRuntime::on_timer`]).
     parked: std::collections::BTreeSet<String>,
+    /// The restated D1 bar (end, revision) each open ready candidate's first scenario was last
+    /// rebuilt on (`discovery/scenario.rs` "A restated basis"): composed once per bar revision.
+    /// Memory only, like `previews` — a restart composes each once more.
+    basis_composed: HashMap<CandidateId, (i64, u32)>,
 }
 
 impl ScanRuntime {
@@ -836,6 +840,7 @@ impl ScanRuntime {
             families: BTreeMap::new(),
             previews: HashMap::new(),
             parked: std::collections::BTreeSet::new(),
+            basis_composed: HashMap::new(),
             judgment,
         })
     }
@@ -885,6 +890,26 @@ impl ScanRuntime {
     /// The candidate registry.
     pub fn candidates(&self) -> &CandidateRegistry {
         &self.candidates
+    }
+
+    /// The restated D1 bar (end, revision) `candidate`'s first scenario was last rebuilt on this
+    /// boot ([`ScanRuntime::note_basis_composed`]).
+    pub(in crate::composition) fn basis_composed(
+        &self,
+        candidate: &CandidateId,
+    ) -> Option<(i64, u32)> {
+        self.basis_composed.get(candidate).copied()
+    }
+
+    /// Keeps that the discovery planner rebuilt `candidate`'s first scenario on the restated D1
+    /// bar `bar` (end, revision; `DiscoveryPlan::basis_composed`): the planner composes that bar
+    /// revision no more (`discovery/scenario.rs` "A restated basis"). Closed candidates are
+    /// forgotten.
+    pub fn note_basis_composed(&mut self, candidate: CandidateId, bar: (i64, u32)) {
+        let candidates = &self.candidates;
+        self.basis_composed
+            .retain(|id, _| candidates.get(id).is_some_and(CandidateRecord::is_open));
+        self.basis_composed.insert(candidate, bar);
     }
 
     /// What the gate preview drafts `candidate` from: its latest decision
