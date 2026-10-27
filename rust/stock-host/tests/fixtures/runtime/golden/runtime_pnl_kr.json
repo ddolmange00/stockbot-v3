@@ -12,7 +12,7 @@
       "source_tr": "VTTC8434R"
     },
     "basis": "BROKER_ACCOUNT_DAY",
-    "basis_text": "증권사 계좌 마감 기록(account_day) — 세션마다 마감 뒤 첫 완전한 잔고 조회의 총평가금액",
+    "basis_text": "증권사 계좌 마감 기록 — 세션마다 마감 뒤 첫 완전한 잔고 조회의 총평가금액",
     "currency": "KRW",
     "curve": {
       "day": [

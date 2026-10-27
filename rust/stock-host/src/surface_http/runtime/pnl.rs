@@ -1202,7 +1202,7 @@ pub fn paper(
     data.insert(
         "basis_text".into(),
         json!(
-            "증권사 계좌 마감 기록(account_day) — 세션마다 마감 뒤 첫 완전한 잔고 조회의 총평가금액"
+            "증권사 계좌 마감 기록 — 세션마다 마감 뒤 첫 완전한 잔고 조회의 총평가금액"
         ),
     );
     data.insert("flows_unknown".into(), json!(false));
