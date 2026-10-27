@@ -1,6 +1,6 @@
 /** 자료실 목록 제목 — PDF 첫 줄의 상투 문구 · 날짜 · 장식은 빼고 회사 이름을 앞에(2026-10-26 정민님 폰 점검). */
 import { describe, expect, it } from 'vitest';
-import { cleanTitle, reportHeadline } from './entry';
+import { cleanTitle, dateHead, reportHeadline } from './entry';
 
 describe('PDF 제목 정리', () => {
   it('뜻 없는 제목은 null', () => {
@@ -29,5 +29,15 @@ describe('목록 제목', () => {
     expect(reportHeadline({ ...base, title: '전고점 돌파 매매' }, '전략 자료').title).toBe('전고점 돌파 매매');
     expect(reportHeadline({ ...base, title: 'Prologue' }, '미분류').title).toBe('미분류');
     expect(reportHeadline({ ...base, name: 'A', title: 'x', summary: { thesis: '요약 한 줄' } }, '종목 리포트').line).toBe('요약 한 줄');
+  });
+});
+
+describe('폰 날짜 머리(10-27)', () => {
+  it('오늘 · 올해 · 다른 해 · 날짜 없음', () => {
+    expect(dateHead('2026-10-28', '2026-10-28')).toBe('오늘 · 10.28 수');
+    expect(dateHead('2026-10-23', '2026-10-28')).toBe('10.23 금');
+    expect(dateHead('2025-10-24', '2026-10-28')).toBe('2025.10.24 금');
+    expect(dateHead(null, '2026-10-28')).toBe('날짜 없음');
+    expect(dateHead('20261023', '2026-10-28')).toBe('날짜 없음');
   });
 });

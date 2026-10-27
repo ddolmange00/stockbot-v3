@@ -12,6 +12,8 @@
    * - 폰(≤ 760px, 정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 목록 한 건 = 한 행(`PhoneRow` — 제목 | 날짜, 회색 줄 = 둘째 줄,
    *   날짜 아래 종류). 누르면 아래 시트에 읽기 칸 전부(종류 · 날짜 · 제목 · 둘째 줄 · 종목분석 · 본문 · 같은 종목 자료). 목록 아래 읽기 칸은 그리지 않는다.
    *   찾기 16px · 종류는 한 줄(넘치면 옆으로 민다) · 누르는 자리 44px.
+   *   10-27 폰 문법(정민님 "저런느낌좋아" — 261건이 한 행씩 구분 없이 이어지던 것): 요약 = 숫자 칸 한 줄(`PhoneStats`), 목록 = 자료 날짜
+   *   머리(`dateHead`) + 한 건 한 행(앞 원 · 제목 | 종류 — 날짜는 머리가 말함), 앞 12건 + [더 보기] 30건씩.
    */
   import type { KnowledgeData, KnowledgeItem, ReportLibraryData, ReportRecord } from '../../data/atlas';
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
@@ -31,7 +33,12 @@
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import { viewport } from '../../shell/viewport.svelte';
   import PageFrame from '../PageFrame.svelte';
-  import { reportHeadline } from './entry';
+  import { dateHead, reportHeadline } from './entry';
+  import { leadOf } from '../auto/ledgerPhone';
+  import PhoneHead from '../../widgets/PhoneHead.svelte';
+  import { groupRunsBy, moreLabel, nextShown } from '../../widgets/phoneList';
+  import PhoneMore from '../../widgets/PhoneMore.svelte';
+  import PhoneStats, { type Stat } from '../../widgets/PhoneStats.svelte';
   import LibraryItemBody from './LibraryItemBody.svelte';
 
   let { tab }: { tab: string } = $props();
@@ -121,6 +128,15 @@
   let picked = $state<string | null>(null);
   const STEP = 60;
   let limit = $state(STEP);
+  /** 폰 — 앞 12건 + [더 보기] 30건씩(10-27 폰 문법: 한 구획 = 폰 한 화면). */
+  const PFIRST = 12;
+  const PSTEP = 30;
+  let plimit = $state(PFIRST);
+  /** 찾는 말 · 종류가 바뀌면 처음 줄 수부터. */
+  function resetLimits() {
+    limit = STEP;
+    plimit = PFIRST;
+  }
 
   const q = $derived(query.trim().toLowerCase());
   const matched = $derived(q ? entries.filter((e) => e.hay.includes(q)) : entries);
@@ -149,9 +165,16 @@
   /** 시트가 읽는 자료 — 거른 목록 밖(같은 종목 자료에서 고른 것)이어도 그대로. */
   const sheetSel = $derived(entries.find((e) => e.key === picked) ?? null);
   const sheetRelated = $derived(sheetSel?.symbol ? entries.filter((e) => e.key !== sheetSel.key && e.symbol?.code === sheetSel.symbol?.code).slice(0, 6) : []);
-  const thisYear = $derived(kstDay(now.minute).slice(0, 4));
-  /** 목록 오른쪽 날짜 — 올해면 "10.24", 아니면 "2025.10.24". */
-  const shortDate = (date: string | null) => (date ? (date.slice(0, 4) === thisYear ? date.slice(5) : date).replaceAll('-', '.') : null);
+  const today = $derived(kstDay(now.minute));
+  const pmore = $derived(moreLabel(list.length, plimit, PFIRST, '건'));
+  /** 폰 숫자 칸 — 자료 · 리포트 · 지식(최근 7일 증가는 칸 툴팁), 처리 대기 PDF 가 있으면 넷째 칸. */
+  const phoneStats = $derived.by<Stat[]>(() => {
+    const out: Stat[] = [{ label: '자료', value: nf.format((lib?.count ?? 0) + (kn?.total ?? 0)), unit: '건' }];
+    if (lib) out.push({ label: '리포트 · 전략', value: nf.format(lib.count) });
+    if (kn) out.push({ label: '지식', value: nf.format(kn.total), hint: week > 0 ? `최근 7일 +${nf.format(week)}` : null });
+    if (lib?.inbox.pending) out.push({ label: '처리 대기 PDF', value: nf.format(lib.inbox.pending) });
+    return out;
+  });
   function openRead(key: string) {
     picked = key;
     readOpen = true;
@@ -172,7 +195,10 @@
 
 <PageFrame page="library" {tab} tabHref={() => '/library'}>
   <div class="page">
-    <!-- 요약(맨 위) — 두 모델의 건수 · 최근 날짜 · 받은 편지함 대기 -->
+    <!-- 요약(맨 위) — 두 모델의 건수 · 최근 날짜 · 받은 편지함 대기. 폰 = 숫자 칸 한 줄(10-27 폰 문법 — 최근 날짜는 목록의 첫 날짜 머리가 말한다). -->
+    {#if phone && (lib || kn)}
+      <PhoneStats stats={phoneStats} label="자료 건수" />
+    {:else}
     <p class="sum">
       {#if lib || kn}
         <span>자료 <b class="m">{nf.format((lib?.count ?? 0) + (kn?.total ?? 0))}</b>건</span>
@@ -187,6 +213,7 @@
         <span class="part">자료 받는 중</span>
       {/if}
     </p>
+    {/if}
     {#if lib && lib.status !== 'OK'}<Blank reason={lib.blank_reason} />{/if}
     {#if kn && kn.status !== 'OK'}<Blank reason={kn.blank_reason} />{/if}
     {#if libError}<ErrorState error={libError} pending={desk.atlasLibrary.kind === 'loading'} onretry={() => retryTopic('atlasLibrary')} compact />{/if}
@@ -197,30 +224,38 @@
         <div class="find-row">
           <label class="srch">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
-            <input type="search" bind:value={query} oninput={() => (limit = STEP)} placeholder="제목 · 내용 · 종목 · 증권사" aria-label="자료 찾기" />
+            <input type="search" bind:value={query} oninput={resetLimits} placeholder="제목 · 내용 · 종목 · 증권사" aria-label="자료 찾기" />
           </label>
         </div>
         <div class="kinds" role="group" aria-label="종류">
-          <button type="button" aria-pressed={kind === null} onclick={() => ((kind = null), (limit = STEP))}>전체 <span class="m c">{countOf(null)}</span></button>
+          <button type="button" aria-pressed={kind === null} onclick={() => ((kind = null), resetLimits())}>전체 <span class="m c">{countOf(null)}</span></button>
           {#each kinds as k (k.id)}
-            <button type="button" aria-pressed={kind === k.id} onclick={() => ((kind = k.id), (limit = STEP))}>{k.label} <span class="m c">{countOf(k.id)}</span></button>
+            <button type="button" aria-pressed={kind === k.id} onclick={() => ((kind = k.id), resetLimits())}>{k.label} <span class="m c">{countOf(k.id)}</span></button>
           {/each}
         </div>
 
         <div class="list">
           {#if !lib && !kn && !libError && !knError}
             <SkLines lines={8} />
+          {:else if phone}
+            <!-- 폰(10-27 폰 문법): 자료 날짜 머리 + 한 건 한 행(앞 원 · 제목 | 종류), 앞 12건 + [더 보기] 30건씩. 날짜는 머리가 말한다. -->
+            {#each groupRunsBy(list.slice(0, plimit), (e) => e.date ?? '') as day (day.key + day.items[0].key)}
+              <PhoneHead level="group" title={dateHead(day.key || null, today)} aside={day.items.length > 1 ? `${day.items.length}건` : null} />
+              {#each day.items as e (e.key)}
+                <PhoneRow title={e.title} lead={leadOf(e.title, null)} line={e.line ?? e.kindLabel} note={e.line ? e.kindLabel : null} label="{e.title} 읽기" onopen={() => openRead(e.key)} />
+              {/each}
+            {/each}
+            {#if list.length === 0}
+              <p class="mu note">{entries.length ? '맞는 자료 없음 — 찾는 말이나 종류를 바꿔 보기' : '자료 없음'}</p>
+            {/if}
+            {#if pmore}<PhoneMore text={pmore} onclick={() => (plimit = nextShown(list.length, plimit, PFIRST, PSTEP))} />{/if}
           {:else}
             {#each list.slice(0, limit) as e (e.key)}
-              {#if phone}
-                <PhoneRow title={e.title} line={e.line ?? e.kindLabel} value={shortDate(e.date) ?? '날짜 없음'} note={e.line ? e.kindLabel : null} label="{e.title} 읽기" onopen={() => openRead(e.key)} />
-              {:else}
-                <button type="button" class="it" aria-pressed={sel?.key === e.key} onclick={() => pick(e.key)}>
-                  <span class="mt"><span>{e.kindLabel}</span><span class="m">{e.date ?? '날짜 없음'}</span></span>
-                  <span class="tt">{e.title}</span>
-                  {#if e.line}<span class="ln">{e.line}</span>{/if}
-                </button>
-              {/if}
+              <button type="button" class="it" aria-pressed={sel?.key === e.key} onclick={() => pick(e.key)}>
+                <span class="mt"><span>{e.kindLabel}</span><span class="m">{e.date ?? '날짜 없음'}</span></span>
+                <span class="tt">{e.title}</span>
+                {#if e.line}<span class="ln">{e.line}</span>{/if}
+              </button>
             {/each}
             {#if list.length === 0}
               <p class="mu note">{entries.length ? '맞는 자료 없음 — 찾는 말이나 종류를 바꿔 보기' : '자료 없음'}</p>
@@ -228,6 +263,8 @@
             {#if list.length > limit}
               <button type="button" class="more" onclick={() => (limit += STEP)}>더 보기 · {list.length - limit}건</button>
             {/if}
+          {/if}
+          {#if lib || kn || libError || knError}
             <ListCuts cuts={[...(lib?.cuts ?? []), ...(kn?.cuts ?? [])]} labels={{ items: '자료' }} />
             {#if (lib?.broken.length ?? 0) + (kn?.broken.length ?? 0) > 0}
               <details class="broken">

@@ -36,3 +36,16 @@ export function reportHeadline(r: { name: string | null; symbol: string | null; 
   const sub = [who && clean && clean !== who ? clean : null, r.broker].filter((x): x is string => !!x).join(' · ');
   return { title, line: r.summary?.thesis ?? (sub || null) };
 }
+
+/**
+ * 폰 날짜 머리(10-27 폰 문법 — 자료 261건이 한 행씩 구분 없이 이어지던 것): 자료 날짜(YYYY-MM-DD)로 묶은 머리. 오늘 = "오늘 · 10.28 화",
+ * 올해 = "10.24 금", 다른 해 = "2025.10.24 금", 날짜 없음 = "날짜 없음". 요일은 그 날짜의 달력 요일(시각 계산 없음).
+ */
+export function dateHead(date: string | null, today: string): string {
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return '날짜 없음';
+  const [y, m, d] = date.split('-').map(Number);
+  const wd = '일월화수목금토'[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+  const md = `${date.slice(5, 7)}.${date.slice(8, 10)}`;
+  if (date === today) return `오늘 · ${md} ${wd}`;
+  return date.slice(0, 4) === today.slice(0, 4) ? `${md} ${wd}` : `${date.slice(0, 4)}.${md} ${wd}`;
+}
