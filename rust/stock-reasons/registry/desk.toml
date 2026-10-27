@@ -3431,3 +3431,130 @@ severity = "info"
 measure = ["data_health"]
 markets = ["KR"]
 market_note = "KIS 국장 프로그램 매매 TR"
+
+# ui.runtime_pnl.v1 (runtime/pnl.rs, 10-27) — 포트폴리오 손익 화면의 빈 칸.
+[[reason]]
+code = "DESK_PNL_NO_DAY_ROW"
+ko = "그 세션의 마감 계좌 기록이 없음 — {session}"
+detail = "기록을 쌓기 시작한 뒤의 세션에 증권사 마감 잔고 행이 없음(마감 뒤 완전한 조회가 없었거나 조각이 빠짐)"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { session = "date" }
+
+[[reason]]
+code = "DESK_PNL_BEFORE_RECORDING"
+ko = "마감 계좌 기록을 쌓기 전 세션 — {session}"
+detail = "러너가 세션 마감 계좌 기록을 남기기 시작한 날보다 앞선 세션"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { session = "date" }
+
+[[reason]]
+code = "DESK_PNL_NO_BROKER_TOTAL"
+ko = "증권사 총평가금액이 없음 — {session}"
+detail = "집행기가 실은 잔고 응답에 총평가금액이 없거나 미장 달러 조각 중 하나가 빠짐"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { session = "date" }
+
+[[reason]]
+code = "DESK_PNL_BROKER_READ_STALE"
+ko = "증권사 잔고 조회가 그 세션 것이 아님 — {session} 세션, 조회 {read_on}"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { session = "date", read_on = "date" }
+
+[[reason]]
+code = "DESK_PNL_NO_BASELINE"
+ko = "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_PNL_BASELINE_SESSION"
+ko = "개설 기준 세션 — 개설 금액이 이 세션 마감 자리라 변동 없음({session})"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+args = { session = "date" }
+
+[[reason]]
+code = "DESK_PNL_BROKER_FEES_NOT_STATED"
+ko = "증권사가 그날 수수료를 적지 않음 — {session}"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { session = "date" }
+
+[[reason]]
+code = "DESK_PNL_REALIZED_UNDATED"
+ko = "체결 시각이 없는 체결이 있어 날짜별 실현손익을 나누지 못함 — {fills}건"
+detail = "체결 통보 시각(집행기 기록)도, 미지정 체결의 주문행 확인 시각도 없는 체결 — 어느 날 몫인지 정하지 못해 부분 합계를 내지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { fills = "u64" }
+
+[[reason]]
+code = "DESK_PNL_REALIZED_REPLAY_REFUSED"
+ko = "로트 원장을 다시 세우지 못해 실현손익이 없음 — {instrument}"
+kind = "fault"
+severity = "warn"
+measure = ["data_health"]
+args = { instrument = "text" }
+
+[[reason]]
+code = "DESK_PNL_NO_CALENDAR"
+ko = "거래소 달력이 없어 세션 목록을 세우지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_PNL_NO_ACCOUNT"
+ko = "이 시장의 모의 계좌를 찾지 못해 손익이 없음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_PNL_FIRST_SAMPLE"
+ko = "값이 있는 첫 표본 — 앞 날과 비교할 값 없음({date})"
+kind = "record"
+severity = "info"
+measure = ["data_health"]
+args = { date = "date" }
+
+[[reason]]
+code = "DESK_PNL_TOSS_NO_VALUE"
+ko = "그날 토스 표본 값이 없음 — {date}"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+args = { date = "date" }
+
+[[reason]]
+code = "DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED"
+ko = "토스 실현손익은 오늘 · 이번 주 · 이번 달 · 올해 합계로만 게시됨 — 이 칸의 값 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_PNL_TOSS_FEES_NOT_PUBLISHED"
+ko = "토스 일별 표본에 그날 수수료가 없음"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+
+[[reason]]
+code = "DESK_PNL_TOSS_NOT_PUBLISHED"
+ko = "토스 계좌 모델이 아직 게시되지 않음"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]

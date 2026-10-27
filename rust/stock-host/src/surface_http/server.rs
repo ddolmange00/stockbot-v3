@@ -40,6 +40,7 @@
 //! | `GET /api/v1/runtime/scenario-board?market=KR\|US[&rows=LOT\|CANDIDATE]` | `ui.scenario_board.v1` — every open scenario and open lot of the market's Shadow deployments in one read: E/X/H/target, mark and distance, entry state, wait label and expiry for a scenario; average, X, the stop in force, zone, ladder and (not held yet) the entry limit's distance for a lot; `rows=` keeps one kind (DESK-1018 C7, [`super::runtime::scenario_board`]) |
 //! | `GET /api/v1/runtime/portfolio-risk?market=KR\|US[&account=]` | `ui.portfolio_risk.v1` — the account's holdings as one book: sector exposure, portfolio beta and beta-adjusted exposure, pairwise correlation, and today's P&L per fill (the brokers' 일간 손익), read on request (same `account=` rule; [`super::runtime::portfolio_risk`], DESK-1018 C3) |
 //! | `GET /api/v1/runtime/alert-feed?market=KR\|US` | `ui.alert_feed.v1` — the desk alert centre: the market's state transitions of the last seven days derived from the runner's stores and the lake's filing lists (protective sells, holding events, candidate moves, interest filings), ×N folded and in four tiers, read on request and polled by the desk shell — no `/ws/v1` topic ([`super::runtime::alert_feed`], DESK-1018 C4) |
+//! | `GET /api/v1/runtime/pnl?market=KR\|US[&account=paper\|toss]` | `ui.runtime_pnl.v1` — the account's P&L by session, ISO week, month and year with the closes it is read from and a server-built curve: `paper` (default) on the broker's session closes (`account_day`) from the paper account's opening record, `toss` on the published Toss market curve (`flows_unknown`), read on request ([`super::runtime::pnl`]) |
 //! | `GET /api/v1/lists?market=KR\|US` | `ui.lists.v1` — the desk's three lists in one read: the owner's interest list (the desk ledger, its state), the runner's watch and today's candidate lists and today's moves between them (none kept since runtime generation 29: each `null` with that cause), and per symbol the alert centre's latest alert, the KRX designation, the quote, the newest filing and the next earnings date, read on request ([`super::runtime::lists`], DESK-1018 C9) |
 //! | `GET /api/v1/lists/moves?market=KR\|US[&offset=&snapshot=]` | `ui.lists_moves.v1` — one page of a market's list moves of today, which `ui.lists.v1` leaves out (`moves_paged`; [`super::runtime::lists::take_moves`]); always the last computation's, its `page.snapshot` saying which |
 //! | `GET /api/v1/runtime/paper?market=KR\|US&account=` | `ui.runtime_paper.v1` — a paper (모의투자) account's venue status, broker cash, unknown orders, reconcile divergence and contest conditions, read on request (blank `422`, unknown `404`; [`super::runtime::paper`]) |
@@ -191,6 +192,7 @@ pub fn router(state: AppState) -> Router {
             get(runtime_scenario_board),
         )
         .route("/api/v1/runtime/alert-feed", get(runtime_alert_feed))
+        .route("/api/v1/runtime/pnl", get(runtime_pnl))
         .route("/api/v1/lists", get(lists_model))
         .route("/api/v1/lists/moves", get(lists_moves))
         .route("/api/v1/runtime/paper", get(runtime_paper))
@@ -1585,6 +1587,24 @@ async fn runtime_portfolio_risk(
         runtime::portfolio_risk::PORTFOLIO_RISK,
         |store, pairs, now| {
             runtime::portfolio_risk::read(store, last(pairs, "market"), last(pairs, "account"), now)
+        },
+    )
+    .await
+}
+
+/// `ui.runtime_pnl.v1` ([`runtime::pnl`]): the account's P&L by session, week, month and year.
+async fn runtime_pnl(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read_with(
+        state,
+        query,
+        headers,
+        runtime::pnl::RUNTIME_PNL,
+        |store, pairs, now| {
+            runtime::pnl::read(store, last(pairs, "market"), last(pairs, "account"), now)
         },
     )
     .await

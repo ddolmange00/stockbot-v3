@@ -52,10 +52,30 @@ pub fn block(
     currency: &str,
     names: &NameIndex,
 ) -> (Value, SourceFile) {
-    let now_ns = read.now_ns();
-    let deployment = &read.deployments[index];
-    let decl = read.instruments.paper_decl(account_id);
-    let venue = venue_read(&deployment.state_dir, account_id, decl, now_ns);
+    block_in(
+        &read.deployments[index].state_dir,
+        read.instruments.paper_decl(account_id),
+        read.now_ns(),
+        market,
+        account_id,
+        currency,
+        names,
+    )
+}
+
+/// [`block`] of the deployment at `state_dir` (`decl` = the account's paper declaration) at
+/// `now_ns`, for a request-time read that holds no poll (`ui.runtime_pnl.v1`'s provisional
+/// total).
+pub(super) fn block_in(
+    state_dir: &std::path::Path,
+    decl: Option<&super::read::PaperDecl>,
+    now_ns: i64,
+    market: &str,
+    account_id: &str,
+    currency: &str,
+    names: &NameIndex,
+) -> (Value, SourceFile) {
+    let venue = venue_read(state_dir, account_id, decl, now_ns);
     let (cash, cash_reason) = broker_cash_json(&venue, currency, now_ns);
     let balance = venue
         .entry

@@ -42,6 +42,7 @@ pub mod lists;
 pub mod live;
 pub mod live_book;
 pub mod paper;
+pub mod pnl;
 pub mod portfolio;
 pub mod portfolio_risk;
 pub mod read;

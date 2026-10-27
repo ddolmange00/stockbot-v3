@@ -300,7 +300,7 @@ impl FillLedger {
 }
 
 /// `realized ÷ basis × 100` at two places, half away from zero; `None` for a basis ≤ 0.
-fn pct(realized: i128, basis: i128) -> Option<String> {
+pub(super) fn pct(realized: i128, basis: i128) -> Option<String> {
     if basis <= 0 {
         return None;
     }

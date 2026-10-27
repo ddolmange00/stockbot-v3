@@ -112,6 +112,8 @@ fn share_blank(whole: &str) -> Value {
 
 /// The market's account and the deployment holding it.
 pub(super) struct Home<'o> {
+    /// The deployment's state directory.
+    pub(super) state_dir: &'o std::path::Path,
     pub(super) runtime: &'o Connection,
     pub(super) execution: Option<&'o Connection>,
     pub(super) account: read::Account,
@@ -218,7 +220,7 @@ pub(super) fn home_for<'o>(
     named: Option<&str>,
 ) -> Result<Result<Home<'o>, String>, Refused> {
     let mut found: Vec<(Home<'o>, usize)> = Vec::new();
-    for (_, runtime, execution) in &opened.deployments {
+    for (state_dir, runtime, execution) in &opened.deployments {
         let Some(conn) = runtime else { continue };
         let accounts = accounts_of(conn, market).map_err(sql_refused)?;
         let siblings = accounts
@@ -228,6 +230,7 @@ pub(super) fn home_for<'o>(
         for account in accounts {
             found.push((
                 Home {
+                    state_dir,
                     runtime: conn,
                     execution: execution.as_ref(),
                     account,

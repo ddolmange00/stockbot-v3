@@ -5668,7 +5668,7 @@ impl RunnerPaper {
 
 /// Every [`PaperOpeningRecord`] on file under `state_dir`, in the order
 /// written; a line that does not read is not a record.
-fn opening_records(state_dir: &Path) -> Vec<PaperOpeningRecord> {
+pub(crate) fn opening_records(state_dir: &Path) -> Vec<PaperOpeningRecord> {
     std::fs::read_to_string(state_dir.join(PAPER_ACCOUNT_OPENINGS_FILE))
         .map(|text| {
             text.lines()

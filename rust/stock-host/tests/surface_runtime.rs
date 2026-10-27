@@ -2521,6 +2521,21 @@ async fn the_server_serves_runner_models_as_runtime_source() {
     assert_eq!(body["data"]["holdings"], Value::Null);
     let (status, _) = get(addr, "/api/v1/runtime/holding-events?market=JP").await;
     assert_eq!(status, 422);
+    // The P&L read: the paper account (default) and the Toss account answer, anything else is
+    // out of contract.
+    let (status, body) = get(addr, "/api/v1/runtime/pnl?market=KR").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["schema"], "ui.runtime_pnl.v1");
+    assert_eq!(body["source"]["kind"], "RUNTIME");
+    assert_eq!(body["data"]["basis"], "BROKER_ACCOUNT_DAY");
+    let (status, body) = get(addr, "/api/v1/runtime/pnl?market=US&account=toss").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["basis"], "TOSS_PNL_SAMPLE");
+    assert_eq!(body["data"]["flows_unknown"], true);
+    let (status, _) = get(addr, "/api/v1/runtime/pnl?market=KR&account=nope").await;
+    assert_eq!(status, 422);
+    let (status, _) = get(addr, "/api/v1/runtime/pnl?market=JP").await;
+    assert_eq!(status, 422);
     running.stop().await.unwrap();
 }
 
