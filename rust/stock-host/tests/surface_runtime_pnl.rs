@@ -92,7 +92,16 @@ fn kr_calendar() -> Arc<dyn MarketCalendar + Send + Sync> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn day_row(account: &str, market: &str, session: &str, total: i64, scale: u8, fees: Option<i64>, source: &str, as_of: &str) -> AccountDay {
+fn day_row(
+    account: &str,
+    market: &str,
+    session: &str,
+    total: i64,
+    scale: u8,
+    fees: Option<i64>,
+    source: &str,
+    as_of: &str,
+) -> AccountDay {
     AccountDay {
         session: session.into(),
         account_id: account.into(),
@@ -245,7 +254,10 @@ fn normalized(answer: runtime::Answer, state: &Path) -> Value {
 
 fn reasoned(name: &str, value: &Value) {
     let paths = blank::reasonless_nulls(value);
-    assert!(paths.is_empty(), "{name}: null without a reason at {paths:?}");
+    assert!(
+        paths.is_empty(),
+        "{name}: null without a reason at {paths:?}"
+    );
 }
 
 fn day<'v>(data: &'v Value, session: &str) -> &'v Value {
@@ -363,10 +375,46 @@ fn kr_state(temp: &Temp) -> (PathBuf, PathBuf) {
     write_days(
         &state.join("runtime.sqlite"),
         &[
-            day_row(ACCOUNT, "KR", "2026-10-20", 99_990_000, 0, Some(1_000), src, "2026-10-20T15:41:00+09:00"),
-            day_row(ACCOUNT, "KR", "2026-10-21", 100_004_000, 0, Some(2_000), src, "2026-10-21T15:41:00+09:00"),
-            day_row(ACCOUNT, "KR", "2026-10-22", 99_995_000, 0, None, src, "2026-10-22T15:41:00+09:00"),
-            day_row(ACCOUNT, "KR", "2026-10-26", 100_010_000, 0, Some(0), src, "2026-10-26T20:51:00+09:00"),
+            day_row(
+                ACCOUNT,
+                "KR",
+                "2026-10-20",
+                99_990_000,
+                0,
+                Some(1_000),
+                src,
+                "2026-10-20T15:41:00+09:00",
+            ),
+            day_row(
+                ACCOUNT,
+                "KR",
+                "2026-10-21",
+                100_004_000,
+                0,
+                Some(2_000),
+                src,
+                "2026-10-21T15:41:00+09:00",
+            ),
+            day_row(
+                ACCOUNT,
+                "KR",
+                "2026-10-22",
+                99_995_000,
+                0,
+                None,
+                src,
+                "2026-10-22T15:41:00+09:00",
+            ),
+            day_row(
+                ACCOUNT,
+                "KR",
+                "2026-10-26",
+                100_010_000,
+                0,
+                Some(0),
+                src,
+                "2026-10-26T20:51:00+09:00",
+            ),
         ],
     );
     write_opening(
@@ -377,7 +425,12 @@ fn kr_state(temp: &Temp) -> (PathBuf, PathBuf) {
         "2026-10-19T16:24:00+09:00",
     );
     let now = instant("2026-10-27T11:00:00+09:00");
-    write_broker_total(&execd, 100_050_000, instant("2026-10-27T10:59:00+09:00"), now);
+    write_broker_total(
+        &execd,
+        100_050_000,
+        instant("2026-10-27T10:59:00+09:00"),
+        now,
+    );
     (state, shadow)
 }
 
@@ -390,14 +443,23 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
         shadow_configs: vec![shadow],
     };
     let now_us = instant("2026-10-27T11:00:00+09:00") / 1_000;
-    let answer = pnl::paper(&config, &NameIndex::default(), Some("KR"), Ok(kr_calendar()), now_us);
+    let answer = pnl::paper(
+        &config,
+        &NameIndex::default(),
+        Some("KR"),
+        Ok(kr_calendar()),
+        now_us,
+    );
     let out = normalized(answer, &temp.0);
     reasoned("runtime_pnl_kr", &out);
     let data = &out["data"];
     assert_eq!(data["basis"], "BROKER_ACCOUNT_DAY");
     assert_eq!(data["account_id"], ACCOUNT);
     assert_eq!(data["baseline"]["amount"], "100000000");
-    assert_eq!(data["baseline"]["session"], "2026-10-19", "opened after the 10-19 close");
+    assert_eq!(
+        data["baseline"]["session"], "2026-10-19",
+        "opened after the 10-19 close"
+    );
     // 10-19 is before the first row, 10-23 a gap after it.
     assert_eq!(
         day(data, "2026-10-19")["close_total_blank_reason"]["reason_code"],
@@ -405,7 +467,10 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
     );
     let gap = day(data, "2026-10-23");
     assert!(gap["close_total"].is_null());
-    assert_eq!(gap["blank_reason"]["reason_code"], "DESK_PNL_NO_DAY_ROW{session=2026-10-23}");
+    assert_eq!(
+        gap["blank_reason"]["reason_code"],
+        "DESK_PNL_NO_DAY_ROW{session=2026-10-23}"
+    );
     // The first recorded session compares with the baseline; the session after a gap has none.
     assert_eq!(day(data, "2026-10-20")["change"], "-10000");
     assert_eq!(day(data, "2026-10-20")["change_from"], "BASELINE");
@@ -419,12 +484,18 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
         "DESK_PNL_BROKER_FEES_NOT_STATED{session=2026-10-22}"
     );
     assert_eq!(day(data, "2026-10-26")["fees"], "0");
-    assert_eq!(day(data, "2026-10-26")["close_read_at"], "2026-10-26T11:51:00Z");
+    assert_eq!(
+        day(data, "2026-10-26")["close_read_at"],
+        "2026-10-26T11:51:00.000000Z"
+    );
     // Each sell dated by its fill notice; the restated one at the true price.
     let sells = data["realized"]["sells"].as_array().unwrap();
     assert_eq!(sells.len(), 2);
     assert!(sells.iter().all(|s| s["date_source"] == "BROKER_FILL"));
-    let restated = sells.iter().find(|s| s["instrument_id"] == "000660").unwrap();
+    let restated = sells
+        .iter()
+        .find(|s| s["instrument_id"] == "000660")
+        .unwrap();
     assert_eq!(restated["session"], "2026-10-23");
     let gain: i64 = restated["realized"].as_str().unwrap().parse().unwrap();
     assert!(
@@ -441,7 +512,10 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(data["periods"]["since_opening"]["realized"], ledger.to_string());
+    assert_eq!(
+        data["periods"]["since_opening"]["realized"],
+        ledger.to_string()
+    );
     // Today is the broker's total now, provisional; the week's first endpoint (10-23) is missing.
     assert_eq!(data["today"]["provisional"], true);
     assert_eq!(data["today"]["total"], "100050000");
@@ -449,7 +523,10 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
     let week = &data["periods"]["week"];
     assert!(week["change"].is_null());
     assert_eq!(week["from_session"], "2026-10-23");
-    assert_eq!(week["change_blank_reason"]["reason_code"], "DESK_PNL_NO_DAY_ROW{session=2026-10-23}");
+    assert_eq!(
+        week["change_blank_reason"]["reason_code"],
+        "DESK_PNL_NO_DAY_ROW{session=2026-10-23}"
+    );
     assert_eq!(data["periods"]["month"]["from"], "BASELINE");
     assert_eq!(data["periods"]["month"]["change"], "50000");
     let curve_day = data["curve"]["day"].as_array().unwrap();
@@ -466,10 +543,20 @@ fn golden_us_fees_are_blank_with_the_brokers_reason() {
         .initialize_execution_account(&us(), Money::new(1_000_000_000, 4).unwrap(), now)
         .unwrap();
     let state = world.dir.0.clone();
-    let basis = "US 합산 — 총평가 = VTTS3012R Σ평가금액 + VTTS3007R 주문가능현금 + VTTS3035R 미체결매수";
+    let basis =
+        "US 합산 — 총평가 = VTTS3012R Σ평가금액 + VTTS3007R 주문가능현금 + VTTS3035R 미체결매수";
     write_days(
         &state.join("runtime.sqlite"),
-        &[day_row("US-ACCT-1", "US", "2026-10-26", 986_577_300, 4, None, basis, "2026-10-26T20:05:00Z")],
+        &[day_row(
+            "US-ACCT-1",
+            "US",
+            "2026-10-26",
+            986_577_300,
+            4,
+            None,
+            basis,
+            "2026-10-26T20:05:00Z",
+        )],
     );
     write_opening(
         &state,
@@ -479,7 +566,11 @@ fn golden_us_fees_are_blank_with_the_brokers_reason() {
         "2026-10-21T17:39:00Z",
     );
     let shadow = state.join("shadow_config.json");
-    std::fs::write(&shadow, json!({"schema": "shadow_config.v1", "instruments": []}).to_string()).unwrap();
+    std::fs::write(
+        &shadow,
+        json!({"schema": "shadow_config.v1", "instruments": []}).to_string(),
+    )
+    .unwrap();
     let config = RuntimeConfig {
         state_dirs: vec![state.clone()],
         shadow_configs: vec![shadow],
@@ -490,13 +581,22 @@ fn golden_us_fees_are_blank_with_the_brokers_reason() {
     // (no executor status file), so it is provisional and blank.
     let now_us = instant("2026-10-27T12:00:00Z") / 1_000;
     let out = normalized(
-        pnl::paper(&config, &NameIndex::default(), Some("US"), Ok(calendar), now_us),
+        pnl::paper(
+            &config,
+            &NameIndex::default(),
+            Some("US"),
+            Ok(calendar),
+            now_us,
+        ),
         &state,
     );
     reasoned("runtime_pnl_us", &out);
     let data = &out["data"];
     assert_eq!(data["currency"], "USD");
-    assert_eq!(data["baseline"]["session"], "2026-10-20", "opened in the 10-21 session");
+    assert_eq!(
+        data["baseline"]["session"], "2026-10-20",
+        "opened in the 10-21 session"
+    );
     let row = day(data, "2026-10-26");
     assert_eq!(row["close_total"], "98657.7300");
     assert_eq!(row["close_source"], basis);

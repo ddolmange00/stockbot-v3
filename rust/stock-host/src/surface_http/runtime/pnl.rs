@@ -154,12 +154,18 @@ impl Amt {
 
     fn add(self, other: Amt) -> Option<Amt> {
         let scale = self.scale.max(other.scale);
-        Some(Amt::new(self.at(scale)?.checked_add(other.at(scale)?)?, scale))
+        Some(Amt::new(
+            self.at(scale)?.checked_add(other.at(scale)?)?,
+            scale,
+        ))
     }
 
     fn sub(self, other: Amt) -> Option<Amt> {
         let scale = self.scale.max(other.scale);
-        Some(Amt::new(self.at(scale)?.checked_sub(other.at(scale)?)?, scale))
+        Some(Amt::new(
+            self.at(scale)?.checked_sub(other.at(scale)?)?,
+            scale,
+        ))
     }
 
     /// The decimal text.
@@ -204,15 +210,18 @@ fn amt_value(amount: &Result<Amt, Value>) -> Value {
 fn sum_all<'a>(items: impl IntoIterator<Item = &'a Result<Amt, Value>>) -> Result<Amt, Value> {
     let mut total = Amt::new(0, 0);
     for item in items {
-        total = total.add(*item.as_ref().map_err(Clone::clone)?).ok_or_else(|| {
-            blank::unjudgeable("합계가 정수 범위를 넘음", "손익 합계", "범위 밖")
-        })?;
+        total = total
+            .add(*item.as_ref().map_err(Clone::clone)?)
+            .ok_or_else(|| blank::unjudgeable("합계가 정수 범위를 넘음", "손익 합계", "범위 밖"))?;
     }
     Ok(total)
 }
 
 fn diff(to: &Result<Amt, Value>, from: &Result<Amt, Value>) -> Result<Amt, Value> {
-    let (to, from) = (to.as_ref().map_err(Clone::clone)?, from.as_ref().map_err(Clone::clone)?);
+    let (to, from) = (
+        to.as_ref().map_err(Clone::clone)?,
+        from.as_ref().map_err(Clone::clone)?,
+    );
     to.sub(*from)
         .ok_or_else(|| blank::unjudgeable("차이가 정수 범위를 넘음", "손익 차이", "범위 밖"))
 }
@@ -343,7 +352,11 @@ impl Series {
                 },
             },
             (_, Some(p)) => End {
-                kind: if p.provisional { "PROVISIONAL" } else { "CLOSE" },
+                kind: if p.provisional {
+                    "PROVISIONAL"
+                } else {
+                    "CLOSE"
+                },
                 date: Some(p.date),
                 value: p.value.clone(),
                 provisional: p.provisional,
@@ -354,12 +367,20 @@ impl Series {
 
     /// The endpoint at the last point on or before `date`.
     fn at(&self, date: NaiveDate) -> Option<End> {
-        self.points.iter().rev().find(|p| p.date <= date).map(|p| End {
-            kind: if p.provisional { "PROVISIONAL" } else { "CLOSE" },
-            date: Some(p.date),
-            value: p.value.clone(),
-            provisional: p.provisional,
-        })
+        self.points
+            .iter()
+            .rev()
+            .find(|p| p.date <= date)
+            .map(|p| End {
+                kind: if p.provisional {
+                    "PROVISIONAL"
+                } else {
+                    "CLOSE"
+                },
+                date: Some(p.date),
+                value: p.value.clone(),
+                provisional: p.provisional,
+            })
     }
 
     fn baseline_session(&self) -> Option<NaiveDate> {
@@ -399,7 +420,12 @@ impl Series {
 
     fn accrued_over(&self, from: NaiveDate, to: NaiveDate) -> Result<Amt, Value> {
         let days = self.accrued.as_ref().map_err(Clone::clone)?;
-        sum_all(&days.range(from..=to).map(|(_, v)| Ok(*v)).collect::<Vec<_>>())
+        sum_all(
+            &days
+                .range(from..=to)
+                .map(|(_, v)| Ok(*v))
+                .collect::<Vec<_>>(),
+        )
     }
 
     fn day_rows(&self) -> Vec<Value> {
@@ -438,7 +464,11 @@ impl Series {
                 match &change {
                     Ok((change, from)) => {
                         row.insert("change".into(), json!(change.text()));
-                        let pct = from.value.as_ref().ok().and_then(|base| pct_of(*change, *base));
+                        let pct = from
+                            .value
+                            .as_ref()
+                            .ok()
+                            .and_then(|base| pct_of(*change, *base));
                         row.insert("change_pct".into(), json!(pct));
                         if pct.is_none() {
                             row.insert(
@@ -481,7 +511,9 @@ impl Series {
                     row.insert("close_total_blank_reason".into(), why.clone());
                     row.insert("blank_reason".into(), why.clone());
                 }
-                Value::Object(row)
+                let mut row = Value::Object(row);
+                blank::reason_nulls(&mut row, |key| point_blank(point, key));
+                row
             })
             .collect()
     }
@@ -564,7 +596,8 @@ impl Series {
 
     fn periods(&self) -> Value {
         let today = self.today;
-        let monday = today - chrono::Duration::days(i64::from(today.weekday().num_days_from_monday()));
+        let monday =
+            today - chrono::Duration::days(i64::from(today.weekday().num_days_from_monday()));
         let month = today.with_day(1).unwrap_or(today);
         let year = NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap_or(today);
         let opening = self
@@ -656,7 +689,11 @@ impl Series {
                 let from = self.before(first_day);
                 let last = group[group.len() - 1];
                 let to = End {
-                    kind: if last.provisional { "PROVISIONAL" } else { "CLOSE" },
+                    kind: if last.provisional {
+                        "PROVISIONAL"
+                    } else {
+                        "CLOSE"
+                    },
                     date: Some(last.date),
                     value: last.value.clone(),
                     provisional: last.provisional,
@@ -668,7 +705,10 @@ impl Series {
                         Some(amount) if this_month => amount.clone(),
                         _ => Err(why("DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED", &[], None)),
                     },
-                    None => self.realized_over(from.realized_from(first_day), last.date).0,
+                    None => {
+                        self.realized_over(from.realized_from(first_day), last.date)
+                            .0
+                    }
                 };
                 let fees = sum_all(group.iter().map(|p| &p.fees));
                 let accrued = self.accrued_over(from.realized_from(first_day), last.date);
@@ -714,7 +754,12 @@ impl Series {
                 map.insert("sessions".into(), json!(group.len()));
                 map.insert(
                     "sessions_with_record".into(),
-                    json!(group.iter().filter(|p| p.value.is_ok() && !p.provisional).count()),
+                    json!(
+                        group
+                            .iter()
+                            .filter(|p| p.value.is_ok() && !p.provisional)
+                            .count()
+                    ),
                 );
                 Value::Object(map)
             })
@@ -755,7 +800,9 @@ impl Series {
                 blank::not_applicable("앞 종가가 0 이하 — 등락률을 내지 않음"),
             );
         }
-        Value::Object(map)
+        let mut out = Value::Object(map);
+        blank::reason_nulls(&mut out, |key| point_blank(point, key));
+        out
     }
 
     /// `days`, `today`, `periods`, `curve`, `months` into `data`.
@@ -765,6 +812,26 @@ impl Series {
         data.insert("periods".into(), self.periods());
         data.insert("curve".into(), self.curve());
         data.insert("months".into(), Value::Array(self.months()));
+    }
+}
+
+/// Why a cell of `point`'s row beside its value is blank: the value's own reason when it has
+/// none, else what the source does not carry.
+fn point_blank(point: &Point, key: &str) -> Value {
+    if let Err(why) = &point.value {
+        return why.clone();
+    }
+    match key {
+        "fees_basis" => point
+            .fees
+            .as_ref()
+            .err()
+            .cloned()
+            .unwrap_or_else(|| blank::not_applicable("수수료 기준 없음")),
+        "close_read_at" | "read_at" => {
+            blank::not_applicable("이 원천은 조회 시각을 싣지 않음 — 표본 날짜만")
+        }
+        _ => blank::not_applicable(format!("{key} — 이 원천에 없는 칸")),
     }
 }
 
@@ -844,9 +911,11 @@ pub fn date_fills(
                 Some(sum) => *slot = (sum, slot.1 + 1),
                 None => overflow = true,
             }
-            rows.push(json!({"fill_id": fill.fill_id, "instrument_id": fill.instrument_id,
+            rows.push(
+                json!({"fill_id": fill.fill_id, "instrument_id": fill.instrument_id,
                 "session": ymd(day), "at": at_ns(at), "date_source": date_source(instant),
-                "instant_kind": instant.code(), "realized": fill.realized.text()}));
+                "instant_kind": instant.code(), "realized": fill.realized.text()}),
+            );
         }
     }
     let realized_out = if overflow {
@@ -871,7 +940,11 @@ pub fn date_fills(
             Some("배분 수수료도 날짜를 가르지 못함"),
         ))
     } else if overflow {
-        Err(blank::unjudgeable("수수료 합계가 정수 범위를 넘음", LOTS, "범위 밖"))
+        Err(blank::unjudgeable(
+            "수수료 합계가 정수 범위를 넘음",
+            LOTS,
+            "범위 밖",
+        ))
     } else {
         Ok(accrued)
     };
@@ -1025,7 +1098,8 @@ fn account_fills(
 ) -> Result<Result<Vec<DatedFill>, Value>, Refused> {
     let tx = runtime.unchecked_transaction().map_err(sql_refused)?;
     let (lots, failed) = portfolio::ledger(&tx, account_id, defects).map_err(sql_refused)?;
-    let times = portfolio::fill_instants(&tx, execution, account_id, defects).map_err(sql_refused)?;
+    let times =
+        portfolio::fill_instants(&tx, execution, account_id, defects).map_err(sql_refused)?;
     if let Some(instrument) = failed.first() {
         tx.finish().map_err(sql_refused)?;
         return Ok(Err(why(
@@ -1121,10 +1195,15 @@ pub fn paper(
     let mut data = shell(market, "paper", "BROKER_ACCOUNT_DAY");
     data.insert(
         "basis_text".into(),
-        json!("증권사 계좌 마감 기록(account_day) — 세션마다 마감 뒤 첫 완전한 잔고 조회의 총평가금액"),
+        json!(
+            "증권사 계좌 마감 기록(account_day) — 세션마다 마감 뒤 첫 완전한 잔고 조회의 총평가금액"
+        ),
     );
     data.insert("flows_unknown".into(), json!(false));
-    data.insert("currency".into(), json!(if market == "US" { "USD" } else { "KRW" }));
+    data.insert(
+        "currency".into(),
+        json!(if market == "US" { "USD" } else { "KRW" }),
+    );
     rules(&mut data);
     let mut defects = Vec::new();
     let home = match portfolio::home_for(&opened, market, None)? {
@@ -1189,21 +1268,20 @@ pub fn paper(
         }),
     );
     // Today and the last closed session.
-    let (today, last_closed) = match sessions_at(calendar.as_ref(), market_id, now_ns).and_then(
-        |(today, _)| {
+    let (today, last_closed) =
+        match sessions_at(calendar.as_ref(), market_id, now_ns).and_then(|(today, _)| {
             calendar
                 .latest_completed_session(now_ns)
                 .map_err(unanswered)?
                 .map(|closed| (today, closed))
                 .ok_or_else(|| "거래소 달력에 완료된 세션 없음".to_string())
-        },
-    ) {
-        Ok(pair) => pair,
-        Err(reason) => {
-            let why = why("DESK_PNL_NO_CALENDAR", &[], Some(&reason));
-            return Ok((blank_rest(data, &why), files));
-        }
-    };
+        }) {
+            Ok(pair) => pair,
+            Err(reason) => {
+                let why = why("DESK_PNL_NO_CALENDAR", &[], Some(&reason));
+                return Ok((blank_rest(data, &why), files));
+            }
+        };
     data.insert("last_closed_session".into(), json!(ymd(last_closed)));
     // The sessions from the baseline session on, each with its row.
     let mut sessions = Vec::new();
@@ -1220,8 +1298,9 @@ pub fn paper(
     }
     let mut rows: BTreeMap<NaiveDate, AccountDay> = BTreeMap::new();
     for session in &sessions {
-        if let Some(row) = day_records::account_day(home.runtime, &ymd(*session), &account_id, market)
-            .map_err(|error| Refused::Unavailable(format!("러너 DB 읽기 실패 — {error}")))?
+        if let Some(row) =
+            day_records::account_day(home.runtime, &ymd(*session), &account_id, market)
+                .map_err(|error| Refused::Unavailable(format!("러너 DB 읽기 실패 — {error}")))?
         {
             rows.insert(*session, row);
         }
@@ -1298,7 +1377,9 @@ pub fn paper(
 
 /// `data` with every series block null for `why`.
 fn blank_rest(mut data: Map<String, Value>, why: &Value) -> Value {
-    for key in ["baseline", "days", "today", "periods", "curve", "months", "realized"] {
+    for key in [
+        "baseline", "days", "today", "periods", "curve", "months", "realized",
+    ] {
         data.entry(key.to_string()).or_insert(Value::Null);
         if data[key].is_null() {
             data.insert(format!("{key}_blank_reason"), why.clone());
@@ -1335,10 +1416,7 @@ pub fn toss(account: Option<&Value>, market: &str) -> Value {
         "account_id_blank_reason".into(),
         blank::not_applicable("토스 실계좌 — 계좌 번호는 화면에 싣지 않음"),
     );
-    data.insert(
-        "baseline".into(),
-        Value::Null,
-    );
+    data.insert("baseline".into(), Value::Null);
     data.insert(
         "baseline_blank_reason".into(),
         blank::not_applicable("토스 계좌는 개설 기록이 없음 — 기간 시작은 첫 표본"),
@@ -1372,8 +1450,17 @@ pub fn toss(account: Option<&Value>, market: &str) -> Value {
             let detail = raw["blank_reason"]
                 .as_str()
                 .map(str::to_string)
-                .unwrap_or_else(|| raw["blank_reason"]["text"].as_str().unwrap_or("").to_string());
-            why("DESK_PNL_TOSS_NO_VALUE", &[("date", ymd(date))], Some(&detail))
+                .unwrap_or_else(|| {
+                    raw["blank_reason"]["text"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string()
+                });
+            why(
+                "DESK_PNL_TOSS_NO_VALUE",
+                &[("date", ymd(date))],
+                Some(&detail),
+            )
         });
         points.push(Point {
             date,
@@ -1389,13 +1476,16 @@ pub fn toss(account: Option<&Value>, market: &str) -> Value {
     let mut windows = BTreeMap::new();
     for name in ["today", "week", "month", "year"] {
         let period = &realized["periods"][name];
-        let amount = period["amount"].as_str().and_then(Amt::parse).ok_or_else(|| {
-            let detail = period["blank_reason"]
-                .as_str()
-                .or_else(|| realized["blank_reason"].as_str())
-                .unwrap_or("토스 실현손익 칸 없음");
-            why("DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED", &[], Some(detail))
-        });
+        let amount = period["amount"]
+            .as_str()
+            .and_then(Amt::parse)
+            .ok_or_else(|| {
+                let detail = period["blank_reason"]
+                    .as_str()
+                    .or_else(|| realized["blank_reason"].as_str())
+                    .unwrap_or("토스 실현손익 칸 없음");
+                why("DESK_PNL_TOSS_REALIZED_NOT_PUBLISHED", &[], Some(detail))
+            });
         windows.insert(name.to_string(), amount);
     }
     let today = points.last().map(|p| p.date).or_else(|| {
@@ -1404,10 +1494,23 @@ pub fn toss(account: Option<&Value>, market: &str) -> Value {
             .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
     });
     let Some(today) = today else {
-        let why = why("DESK_PNL_TOSS_NO_VALUE", &[("date", "없음".into())], Some("표본 0건"));
+        let why = why(
+            "DESK_PNL_TOSS_NO_VALUE",
+            &[("date", "없음".into())],
+            Some("표본 0건"),
+        );
         return blank_rest(data, &why);
     };
-    data.insert("last_closed_session".into(), json!(points.iter().rev().find(|p| !p.provisional).map(|p| ymd(p.date))));
+    data.insert(
+        "last_closed_session".into(),
+        json!(
+            points
+                .iter()
+                .rev()
+                .find(|p| !p.provisional)
+                .map(|p| ymd(p.date))
+        ),
+    );
     data.insert(
         "realized".into(),
         json!({"basis": "TOSS_FIFO_WINDOWS", "tz_basis": realized["tz_basis"], "today": realized["today"],
@@ -1442,13 +1545,12 @@ pub fn read(store: &Store, market: Option<&str>, account: Option<&str>, now_us: 
             } else {
                 MarketId::Kr
             };
-            let calendar = super::super::outlook::shadow(store.runtime_config()).and_then(
-                |(shadow, _)| {
+            let calendar =
+                super::super::outlook::shadow(store.runtime_config()).and_then(|(shadow, _)| {
                     shadow.market_calendar(market_id).ok_or_else(|| {
                         format!("배포 설정(--shadow-config)에 {market} 거래소 달력 없음")
                     })
-                },
-            );
+                });
             paper(
                 store.runtime_config(),
                 &store.names(),
@@ -1518,8 +1620,15 @@ mod tests {
                 "{text}"
             );
         }
-        let reason = why("DESK_PNL_NO_DAY_ROW", &[("session", "2026-10-23".into())], None);
-        assert_eq!(reason["reason_code"], "DESK_PNL_NO_DAY_ROW{session=2026-10-23}");
+        let reason = why(
+            "DESK_PNL_NO_DAY_ROW",
+            &[("session", "2026-10-23".into())],
+            None,
+        );
+        assert_eq!(
+            reason["reason_code"],
+            "DESK_PNL_NO_DAY_ROW{session=2026-10-23}"
+        );
         assert_eq!(reason["cause"]["code"], "DESK_PNL_NO_DAY_ROW");
         assert!(reason["text"].as_str().unwrap().contains("2026-10-23"));
         assert!(!reason["text"].as_str().unwrap().contains('{'));
@@ -1532,7 +1641,10 @@ mod tests {
         assert_eq!(b.sub(a).unwrap().text(), "-1342.27000000");
         assert_eq!(Amt::parse("-12").unwrap().text(), "-12");
         assert!(Amt::parse("1e5").is_none());
-        assert_eq!(pct_of(Amt::new(-3_043_471, 0), Amt::new(99_998_975, 0)).as_deref(), Some("-3.04"));
+        assert_eq!(
+            pct_of(Amt::new(-3_043_471, 0), Amt::new(99_998_975, 0)).as_deref(),
+            Some("-3.04")
+        );
     }
 
     fn fill(id: &str, sell: bool, realized: i128, at: Option<(i64, FillInstant)>) -> DatedFill {
@@ -1556,24 +1668,44 @@ mod tests {
     #[test]
     fn an_unnamed_sell_is_dated_by_when_execd_saw_its_row() {
         let fills = [
-            fill("kis-paper:1", false, 0, Some((kst_10_21(0), FillInstant::Notice))),
-            fill("kis-paper:2", true, 500, Some((kst_10_21(1), FillInstant::Notice))),
+            fill(
+                "kis-paper:1",
+                false,
+                0,
+                Some((kst_10_21(0), FillInstant::Notice)),
+            ),
+            fill(
+                "kis-paper:2",
+                true,
+                500,
+                Some((kst_10_21(1), FillInstant::Notice)),
+            ),
             fill(
                 "unnamed:kis-paper:20261021:0000045553:3",
                 true,
                 -200,
                 Some((kst_10_21(24), FillInstant::Observed)),
             ),
-            fill("old", true, 999, Some((kst_10_21(-48), FillInstant::Notice))),
+            fill(
+                "old",
+                true,
+                999,
+                Some((kst_10_21(-48), FillInstant::Notice)),
+            ),
         ];
         let (realized, accrued, block) = date_fills(&fills, "KR", kst_10_21(-1));
-        let Realized::ByDate(days) = realized else { panic!("dated") };
+        let Realized::ByDate(days) = realized else {
+            panic!("dated")
+        };
         assert_eq!(days[&d(10, 21)], (Amt::new(500, 0), 1));
         assert_eq!(days[&d(10, 22)], (Amt::new(-200, 0), 1));
         assert_eq!(accrued.unwrap()[&d(10, 21)], Amt::new(20, 0));
         let sells = block["sells"].as_array().unwrap();
         assert_eq!(sells.len(), 2);
-        assert_eq!(sells[1]["fill_id"], "unnamed:kis-paper:20261021:0000045553:3");
+        assert_eq!(
+            sells[1]["fill_id"],
+            "unnamed:kis-paper:20261021:0000045553:3"
+        );
         assert_eq!(sells[1]["date_source"], "EXECD_SEEN");
         assert_eq!(sells[1]["session"], "2026-10-22");
         assert_eq!(sells[0]["date_source"], "BROKER_FILL");
@@ -1588,7 +1720,9 @@ mod tests {
             fill("unnamed:x:1", true, 1, None),
         ];
         let (realized, accrued, _) = date_fills(&fills, "KR", 0);
-        let Realized::Blank(why) = realized else { panic!("blank") };
+        let Realized::Blank(why) = realized else {
+            panic!("blank")
+        };
         assert_eq!(why["reason_code"], "DESK_PNL_REALIZED_UNDATED{fills=1}");
         assert!(accrued.is_err());
     }
@@ -1633,16 +1767,31 @@ mod tests {
             d(10, 26),
         );
         let rows = s.day_rows();
-        assert_eq!(rows[0]["change_blank_reason"]["cause"]["code"], "DESK_PNL_BASELINE_SESSION");
-        assert_eq!(rows[0]["close_total_blank_reason"]["reason_code"], "DESK_PNL_BEFORE_RECORDING{session=2026-10-19}");
+        assert_eq!(
+            rows[0]["change_blank_reason"]["cause"]["code"],
+            "DESK_PNL_BASELINE_SESSION"
+        );
+        assert_eq!(
+            rows[0]["close_total_blank_reason"]["reason_code"],
+            "DESK_PNL_BEFORE_RECORDING{session=2026-10-19}"
+        );
         // The session after the baseline session compares with the baseline.
-        assert_eq!((rows[1]["change"].as_str(), rows[1]["change_from"].as_str()), (Some("100"), Some("BASELINE")));
+        assert_eq!(
+            (rows[1]["change"].as_str(), rows[1]["change_from"].as_str()),
+            (Some("100"), Some("BASELINE"))
+        );
         assert_eq!(rows[1]["change_pct"], "10.00");
-        assert_eq!(rows[2]["blank_reason"]["reason_code"], "DESK_PNL_NO_DAY_ROW{session=2026-10-21}");
+        assert_eq!(
+            rows[2]["blank_reason"]["reason_code"],
+            "DESK_PNL_NO_DAY_ROW{session=2026-10-21}"
+        );
         assert_eq!(rows[2]["realized"], "30");
         // The day after a gap has no previous close.
         assert!(rows[3]["change"].is_null());
-        assert_eq!(rows[3]["change_blank_reason"]["reason_code"], "DESK_PNL_NO_DAY_ROW{session=2026-10-21}");
+        assert_eq!(
+            rows[3]["change_blank_reason"]["reason_code"],
+            "DESK_PNL_NO_DAY_ROW{session=2026-10-21}"
+        );
         let periods = s.periods();
         // The week of 10-26 starts after Friday 10-23, which has no point: the last before Monday
         // is 10-22.
@@ -1655,14 +1804,20 @@ mod tests {
         assert_eq!(curve["week"].as_array().unwrap().len(), 2);
         assert_eq!(curve["week"][0]["sessions_with_record"], 2);
         // A month whose previous close is missing is blank naming it.
-        let s = series(vec![close_point(d(10, 19), None, None), close(d(10, 20), 1)], d(11, 2));
+        let s = series(
+            vec![close_point(d(10, 19), None, None), close(d(10, 20), 1)],
+            d(11, 2),
+        );
         let mut s = s;
         s.points.push(close_point(d(10, 30), None, Some(d(10, 20))));
         s.points.push(close(d(11, 2), 5));
         let months = s.months();
         let november = months.iter().find(|m| m["month"] == "2026-11").unwrap();
         assert!(november["change"].is_null());
-        assert_eq!(november["change_blank_reason"]["reason_code"], "DESK_PNL_NO_DAY_ROW{session=2026-10-30}");
+        assert_eq!(
+            november["change_blank_reason"]["reason_code"],
+            "DESK_PNL_NO_DAY_ROW{session=2026-10-30}"
+        );
         assert!(blank::reasonless_nulls(&Value::Array(months)).is_empty());
     }
 
@@ -1687,7 +1842,10 @@ mod tests {
         let point = close_point(d(10, 27), Some(&row), Some(d(10, 27)));
         assert_eq!(point.value.unwrap().text(), "98657.7300");
         let why = point.fees.unwrap_err();
-        assert_eq!(why["reason_code"], "DESK_PNL_BROKER_FEES_NOT_STATED{session=2026-10-27}");
+        assert_eq!(
+            why["reason_code"],
+            "DESK_PNL_BROKER_FEES_NOT_STATED{session=2026-10-27}"
+        );
         assert!(why["text"].as_str().unwrap().contains("모의 해외"));
     }
 
@@ -1703,7 +1861,10 @@ mod tests {
         let book = json!({"cash": {"total_eval": null, "total_eval_blank_reason": {"code": "UNJUDGEABLE", "text": "잔고 응답 없음"}}, "day": {}});
         let live = live_point(&book, "KR", d(10, 27));
         let why = live.value.unwrap_err();
-        assert_eq!(why["reason_code"], "DESK_PNL_NO_BROKER_TOTAL{session=2026-10-27}");
+        assert_eq!(
+            why["reason_code"],
+            "DESK_PNL_NO_BROKER_TOTAL{session=2026-10-27}"
+        );
         assert!(why["text"].as_str().unwrap().contains("잔고 응답 없음"));
     }
 }
