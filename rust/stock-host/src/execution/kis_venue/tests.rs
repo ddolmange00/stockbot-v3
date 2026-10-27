@@ -261,6 +261,26 @@ fn read_exact(raw: &str) -> Option<Price> {
 }
 
 #[test]
+fn a_fill_ten_times_off_its_reference_is_a_decimal_slip_not_a_market() {
+    let us = |raw: i64| Price::new(raw, 4).unwrap();
+    let won = |raw: i64| Price::new(raw, 0).unwrap();
+    // US-PAPER-1 PAX 2026-10-26: $100,000 booked against a $10 reservation.
+    assert!(off_by_a_decimal(us(1_000_000_000), us(100_000)));
+    // One implied decimal either way is the factor of ten.
+    assert!(off_by_a_decimal(us(1_000_000), us(100_000)));
+    assert!(off_by_a_decimal(us(10_000), us(100_000)));
+    // A marketable sell 30 bp under its reference, a gap well past it: a market.
+    assert!(!off_by_a_decimal(us(99_700), us(100_000)));
+    assert!(!off_by_a_decimal(us(150_000), us(100_000)));
+    assert!(!off_by_a_decimal(us(20_000), us(100_000)));
+    // Across scales: a KRW fill against a reference stated at four places.
+    assert!(!off_by_a_decimal(won(72_600), us(726_000_000)));
+    assert!(off_by_a_decimal(won(726_000), us(726_000_000)));
+    // Nothing to judge by.
+    assert!(!off_by_a_decimal(won(72_600), won(0)));
+}
+
+#[test]
 fn a_us_order_row_states_its_cumulative_and_never_a_cancel_or_refusal() {
     let row = |pairs: &[(&'static str, &str)]| DailyCcldRow {
         fields: pairs

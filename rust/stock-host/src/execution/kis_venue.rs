@@ -25,9 +25,14 @@
 //! * the US account has no contest: every declared instrument of the market
 //!   may take new risk (the `universe` of [`KisPaperVenue::new`] is `None`);
 //! * a US fill's price is read exactly at the price scale
-//!   ([`US_PRICE_SCALE`], `ExecutionNotice::us_fill_price`), never rounded; an
-//!   order row's **average** over fills at several prices is put on the grid
-//!   against the account (`average_price`);
+//!   ([`US_PRICE_SCALE`], `ExecutionNotice::us_fill_price` — a point-less
+//!   `CNTG_UNPR` at `US_CNTG_UNPR_PLACES`), never rounded; an order row's
+//!   **average** over fills at several prices is put on the grid against the
+//!   account (`average_price`);
+//! * in both markets a fill notice [`DECIMAL_SLIP_FACTOR`] times off the
+//!   order's own price (its limit, or the plan's reservation price) is never
+//!   booked (`off_by_a_decimal`): the order waits for its broker row, which
+//!   states the fill with the broker's average;
 //! * the US cash is `VTTS3007R`'s `ord_psbl_frcr_amt` (buying power) and
 //!   `VTRP6504R`'s USD `frcr_dncl_amt_2` (deposit), the holdings `VTTS3012R`
 //!   of the three exchanges (whole only when all three answered), the order
@@ -871,6 +876,39 @@ fn split_broker_order_id(id: &str) -> Option<(String, String)> {
     (date.len() == 8 && !odno.is_empty()).then(|| (date.to_string(), odno.to_string()))
 }
 
+/// How far a fill notice's price may stand from its order's own price (limit or
+/// reservation) before it is read as a price at another decimal scale and not
+/// booked ([`off_by_a_decimal`]): one implied decimal is a factor of ten. A
+/// market never comes near it — KRX moves at most 30 % a day, and a paper
+/// order is a limit its fill meets or betters near the limit (a US `MARKET`
+/// `SELL` 30 bp under its reference). Measured 2026-10-27 over the 75 paper
+/// fills on file (`execution.sqlite`, both accounts): 74 within 0.97–1.00× of
+/// their order's price, and one 10,000× off — US-PAPER-1 PAX 2026-10-26, a
+/// point-less `CNTG_UNPR` `100000` booked as $100,000 against a $10.00
+/// reservation.
+pub const DECIMAL_SLIP_FACTOR: i128 = 10;
+
+/// Whether `fill` is [`DECIMAL_SLIP_FACTOR`] times `reference` or more, or that
+/// fraction of it or less. A non-positive price judges nothing.
+fn off_by_a_decimal(fill: Price, reference: Price) -> bool {
+    let at = |price: Price, scale: u8| {
+        10_i128
+            .checked_pow(u32::from(scale))
+            .and_then(|factor| i128::from(price.raw()).checked_mul(factor))
+    };
+    // Both at the sum of the two scales: `fill × 10^ref` against `ref × 10^fill`.
+    let (Some(fill_at), Some(reference_at)) =
+        (at(fill, reference.scale()), at(reference, fill.scale()))
+    else {
+        return false;
+    };
+    if fill_at <= 0 || reference_at <= 0 {
+        return false;
+    }
+    fill_at >= reference_at.saturating_mul(DECIMAL_SLIP_FACTOR)
+        || reference_at >= fill_at.saturating_mul(DECIMAL_SLIP_FACTOR)
+}
+
 /// A KRW price as `Price` at scale 0 — whole won, or `None`.
 fn won_price(value: KisDecimal) -> Option<Price> {
     Price::new(value.whole()?, 0).ok().filter(|p| p.raw() > 0)
@@ -1038,6 +1076,13 @@ struct PaperOrder {
     /// The KR order's pricing, which its cancel restates; `None` for a US
     /// order (its cancel states `"0"`).
     price: Option<OrderPrice>,
+    /// The price the order went against: a `LIMIT`'s own, else the plan's
+    /// reservation price ([`BrokerAdapter::admit_planned`] — what a US
+    /// `MARKET` `SELL`'s marketable limit is taken under). A fill notice
+    /// [`DECIMAL_SLIP_FACTOR`] times off it is not booked ([`off_by_a_decimal`]).
+    /// `None` when neither is known (a market order seated after a restart):
+    /// nothing to judge by.
+    reference: Option<Price>,
 }
 
 /// An order in its market's KIS body: order-cash (KR) or the overseas order
@@ -1762,6 +1807,13 @@ impl KisPaperVenue {
             (MarketId::Kr, ..) => Some(OrderPrice::Market),
         };
         let org_no = self.orders.get(&key).and_then(|held| held.org_no.clone());
+        let reference = order.limit_price().or_else(|| {
+            self.reference_prices
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(intent_id)
+                .copied()
+        });
         self.orders.insert(
             key.clone(),
             PaperOrder {
@@ -1771,6 +1823,7 @@ impl KisPaperVenue {
                 odno,
                 org_no,
                 price,
+                reference,
             },
         );
         self.by_intent.insert(intent_id.to_string(), key.clone());
@@ -2159,6 +2212,8 @@ impl KisPaperVenue {
                         "a fill notice of {} without a usable price: {reason}",
                         order.intent_id
                     ));
+                    // The fill is the broker's row's to state now.
+                    self.require_row(&order.intent_id);
                     return;
                 }
             },
@@ -2168,8 +2223,38 @@ impl KisPaperVenue {
                 "a fill notice of {} without a whole quantity and price",
                 order.intent_id
             ));
+            self.require_row(&order.intent_id);
             return;
         };
+        // A price [`DECIMAL_SLIP_FACTOR`] times off the order's own is a price
+        // read at another decimal scale (US-PAPER-1 PAX 2026-10-26: $10.00
+        // booked as $100,000, +$28.7M realized), never a fill: not booked, and
+        // the broker's row restates the order with its own average
+        // (`check_working`). Meanwhile the order stays working on execd's book
+        // (no second exit of its shares is sent) and the venue's status names
+        // the wait; neither new risk nor any other exit is held by it.
+        if let Some(reference) = order.reference
+            && off_by_a_decimal(price, reference)
+        {
+            let text = |price: Price| {
+                KisDecimal::from_units(price.raw(), price.scale()).map_or_else(
+                    || format!("{}e-{}", price.raw(), price.scale()),
+                    |v| v.to_string(),
+                )
+            };
+            anomalies.push(format!(
+                "a fill notice of {} states {} (CNTG_UNPR read {}) against the order's {}: a \
+                 price ten times off is never booked — the broker's row states the fill",
+                order.intent_id,
+                text(price),
+                notice
+                    .filled_price
+                    .map_or_else(|| "blank".to_string(), |v| v.to_string()),
+                text(reference)
+            ));
+            self.require_row(&order.intent_id);
+            return;
+        }
         if notice.side_code != side_code(order.side) {
             anomalies.push(format!(
                 "a fill notice of {} states side {:?}",

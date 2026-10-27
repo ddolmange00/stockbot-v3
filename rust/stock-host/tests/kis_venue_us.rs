@@ -4,8 +4,9 @@
 //! overseas order and cancel bodies and TR ids, a `MARKET` `SELL` stated as a
 //! marketable limit under the plan's reservation price, an instrument with no
 //! declared exchange refused by name, a US account with no contest admitting
-//! every US instrument, a `H0GSCNI9` fill read exactly at four places, and the
-//! USD cash read from the US answers.
+//! every US instrument, a `H0GSCNI9` fill read exactly at four places (and one
+//! ten times off the order's price never booked), and the USD cash read from
+//! the US answers.
 
 #[path = "support/paper.rs"]
 mod paper;
@@ -396,6 +397,54 @@ fn a_us_fill_notice_is_read_exactly_at_four_places_and_a_disagreement_is_an_anom
         panic!("a fill");
     };
     assert_eq!(price.raw(), 1_872_400);
+}
+
+#[test]
+fn a_us_fill_ten_times_off_the_orders_price_is_never_booked_and_the_row_is_asked_for() {
+    let io = FakeIo::default();
+    io.healthy_us(AT, "10000.00", "10000.00", "AAPL", 288);
+    let mut venue = venue(&io);
+    // The 2026-10-26 PAX exit: a protective market sell under a $10.00 reservation.
+    let order = intent("us-exit-px", AAPL, Side::Sell, OrderKind::Market, 288, None);
+    venue
+        .admit_planned(&order, Purpose::ProtectiveExit, Some(usd("10")))
+        .unwrap();
+    io.push_answer(accepted("0000035899"));
+    assert!(matches!(
+        venue.submit(&order, AT),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    assert!(!venue.gap_pending());
+
+    // Its notice stating a price at the wrong scale ($100,000 a share — the
+    // 2026-10-26 booking, written with a point so `us_fill_price` reads it as
+    // written): no fill, an anomaly, and the broker's row states the fill now.
+    io.push_notice(
+        us_fill_notice("0000035899", "AAPL", "01", 288, Some("100000.0000"), None),
+        AT + 1_000_000_000,
+    );
+    let poll = venue.poll(AT + 2_000_000_000);
+    assert!(poll.fills.is_empty(), "booked: {:?}", poll.fills);
+    assert_eq!(poll.anomalies.len(), 1);
+    assert!(
+        poll.anomalies[0].contains("ten times off"),
+        "{}",
+        poll.anomalies[0]
+    );
+    assert!(venue.gap_pending(), "the order waits for its broker row");
+
+    // The same fill at its price is booked.
+    io.push_notice(
+        us_fill_notice("0000035899", "AAPL", "01", 288, Some("10.0000"), None),
+        AT + 3_000_000_000,
+    );
+    let poll = venue.poll(AT + 4_000_000_000);
+    assert_eq!(poll.anomalies, Vec::<String>::new());
+    assert_eq!(poll.fills.len(), 1);
+    let OrderEvent::Fill { qty, price, .. } = &poll.fills[0].event else {
+        panic!("a fill");
+    };
+    assert_eq!((qty.raw(), price.raw(), price.scale()), (288, 100_000, 4));
 }
 
 #[test]
