@@ -10,7 +10,7 @@
  * - 값이 없으면 null + `<칸>_blank_reason`(응답 입구에서 문장으로). null 을 0 으로 바꾸지 않는다.
  * - 해석 도움말이며 측정된 매매 우위가 아니다 — 러너는 읽지 않는다.
  */
-import { arr, boolOrNull, has, intOrNull, list, num, numOrNull, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type Obj } from './guard';
+import { arr, boolOrNull, fail, has, intOrNull, list, num, numOrNull, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type Obj } from './guard';
 
 export const MARKET_DIRECTION_SCHEMA = 'ui.market_direction.v1';
 
@@ -103,6 +103,12 @@ export type MarketDirectionEnvelope = Envelope<typeof MARKET_DIRECTION_SCHEMA, M
 
 const why = (o: Obj, key: string, path: string): string | null => strOrNull(opt(o, `${key}_blank_reason`) ?? null, `${path}.${key}_blank_reason`);
 const leanOrNull = (v: unknown, path: string): LeanCode | null => (v === null || v === undefined ? null : oneOf(v, path, LEANS));
+/** 판정 점수 = 근거 기울기(+1 · 0 · −1)의 합 — 경계 쪽이면 음수(10-27 설치 실화면: 국장 −1 을 0 이상 가드가 거절해 구역 전체가 계약 불일치). */
+function signedIntOrNull(value: unknown, path: string): number | null {
+  const n = numOrNull(value, path);
+  if (n !== null && !Number.isInteger(n)) fail(path, '정수 또는 null', value);
+  return n;
+}
 
 function evidence(value: unknown, path: string): DirectionEvidence {
   const o = obj(value, path);
@@ -143,7 +149,7 @@ function market(value: unknown, path: string): DirectionMarket {
     verdict: leanOrNull(has(o, 'verdict', path), `${path}.verdict`),
     verdict_blank_reason: why(o, 'verdict', path),
     verdict_word: strOrNull(has(o, 'verdict_word', path), `${path}.verdict_word`),
-    score: intOrNull(has(o, 'score', path), `${path}.score`),
+    score: signedIntOrNull(has(o, 'score', path), `${path}.score`),
     sentence: strOrNull(has(o, 'sentence', path), `${path}.sentence`),
   };
 }

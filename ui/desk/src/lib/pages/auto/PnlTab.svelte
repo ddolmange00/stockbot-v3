@@ -917,11 +917,31 @@
   .mrow {
     display: flex;
     justify-content: space-between;
+    gap: 12px;
     min-height: 40px;
     align-items: center;
     padding-left: 12px;
     border-bottom: 1px solid var(--line);
     font-size: var(--fs-14, 14px);
     color: var(--ink2);
+  }
+
+  /* 이름은 한 줄 그대로, 값 칸(긴 사유 포함)이 줄어든다 — 10-27 실화면: 미장 사유가 길어 "수수료 · 세 / 금"으로 꺾임. */
+  .mrow > span:first-child {
+    flex: none;
+  }
+
+  .mrow > span:last-child {
+    min-width: 0;
+    text-align: right;
+  }
+
+  .mrow > span:last-child,
+  .st .sw {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
   }
 </style>

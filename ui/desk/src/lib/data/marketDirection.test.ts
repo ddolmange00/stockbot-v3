@@ -11,6 +11,19 @@ type Loose = Record<string, any>;
 const raw = (): Loose => structuredClone(fixtureTopic('a', 'marketDirection')) as Loose;
 
 describe('ui.market_direction.v1 가드', () => {
+  it('판정 점수는 음수도 받는다(경계 쪽 합) — 정수 아니면 거절', () => {
+    const r = raw();
+    r.data.markets[0].score = -1;
+    r.data.markets[1].score = -3;
+    const d = parseMarketDirection(r).data;
+    expect(directionOf(d, 'KR')!.score).toBe(-1);
+    expect(directionOf(d, 'US')!.score).toBe(-3);
+    const g = gauge(directionOf(d, 'US')!);
+    expect(g === null || Number.isFinite(g.needle)).toBe(true);
+    r.data.markets[0].score = -0.5;
+    expect(() => parseMarketDirection(r)).toThrow(ContractError);
+  });
+
   it('국장 · 미장 블록이 판정과 근거를 함께 싣는다', () => {
     const d = parseMarketDirection(raw()).data;
     const kr = directionOf(d, 'KR')!;

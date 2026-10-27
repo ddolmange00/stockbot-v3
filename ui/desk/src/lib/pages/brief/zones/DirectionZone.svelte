@@ -205,6 +205,8 @@
     line-height: 1.4;
     color: var(--ink2);
     text-wrap: balance;
+    /* 한국어는 어절 단위로 꺾는다(10-27 실화면: "코스 / 피"). */
+    word-break: keep-all;
   }
 
   .none,
