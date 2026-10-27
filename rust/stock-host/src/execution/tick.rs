@@ -215,8 +215,9 @@ pub struct DayRecords {
     /// that already has one, or a note in a slot already written, is skipped, never a refusal.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lot_notes: Vec<LotNote>,
-    /// Broker accounts at a session's close as the broker reported them (`account_day`): a
-    /// read older than the stored one is skipped, never a refusal.
+    /// Broker accounts at a session's close as the broker reported them (`account_day`): the
+    /// session's first complete read after the close; a read of a session that has its row is
+    /// skipped, never a refusal.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub account_days: Vec<AccountDay>,
     /// Closed lots whose `position_state` row goes once their `EXIT` note is on record
