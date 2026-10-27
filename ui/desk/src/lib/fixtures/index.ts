@@ -40,6 +40,7 @@ import { RUNTIME_GATES } from './runtimeGates';
 import { PORTFOLIO_RISK } from './portfolioRisk';
 import { SCENARIO_BOARD } from './scenarioBoard';
 import { MACRO_PANEL, MACRO_PANEL_NOW } from './macroPanel';
+import { MARKET_DIRECTION, MARKET_DIRECTION_NOW } from './marketDirection';
 import { SETUP_SCREEN } from './setups';
 import type { DetailRequest } from '../data/scenarioRequest';
 import safetyRunnerRust from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/safety_runner_rust.json';
@@ -201,6 +202,9 @@ export function fixtureTopic(variant: FixtureVariant, id: TopicId): unknown {
     // DESK-1018 C5 매크로 패널 — 손으로 쓴 견본(`macroPanel.ts`, Rust 골든은 G4 생산), 브리핑 주제라 now_a 만.
     case 'macroPanel':
       return variant === 'a' ? goldenEnvelope('ui.macro_panel.v1', 'f1a0c3e5b7d90a0e', MACRO_PANEL_NOW, MACRO_PANEL as unknown as Golden) : null;
+    // 브리핑 시장 방향 — 손으로 쓴 견본(`marketDirection.ts`), 브리핑 주제라 now_a 만.
+    case 'marketDirection':
+      return variant === 'a' ? goldenEnvelope('ui.market_direction.v1', 'f1a0c3e5b7d90a1d', MARKET_DIRECTION_NOW, MARKET_DIRECTION as unknown as Golden) : null;
     case 'alertFeedUs':
       return goldenEnvelope('ui.alert_feed.v1', 'f1a0c3e5b7d91f0c', RUNTIME_GOLDEN_NOW, alertFeedUs as Golden);
     default: {

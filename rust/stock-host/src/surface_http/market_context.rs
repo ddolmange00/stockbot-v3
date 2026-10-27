@@ -140,6 +140,17 @@ pub const MACRO_SERIES: [&str; 29] = [
     "us_macro_wti",
     "us_macro_brent",
 ];
+/// The market-direction model's features (`ui.market_direction.v1`) that need about a year of
+/// points beyond [`SERIES_FEATURES`] (VKOSPI and the KRX close counts of advancers and decliners
+/// are read from there): the K200 option put/call of volume (KRX), VIX (KIS), the Fed H.10 broad
+/// dollar and the 10-year Treasury yield. [`SERIES_POINTS`] kept each
+/// ([`LakeFeatures::direction_points`]); not part of this model's response.
+pub const DIRECTION_SERIES: [&str; 4] = [
+    "kr_opt_k200_put_call",
+    "us_idx_vix_ovrs_nmix_prpr",
+    "us_macro_usd_broad",
+    "us_rate_ust_10y",
+];
 /// The weekly-published US families (Fed H.10, EIA spot — `stock-filings public-macro`): one
 /// value per day, posted once a week.
 const US_WEEKLY_PREFIX: &str = "us_macro_";
@@ -448,6 +459,9 @@ struct MarketRead {
     /// The last [`MACRO_POINTS`] points of each [`MACRO_SERIES`] feature, by the series rule,
     /// oldest first.
     macro_series: BTreeMap<&'static str, Vec<Row>>,
+    /// The last [`SERIES_POINTS`] points of each [`DIRECTION_SERIES`] feature, by the series
+    /// rule, oldest first.
+    direction_series: BTreeMap<&'static str, Vec<Row>>,
     /// KST dates the collector judged closed (`kr_mkt_open_day` = 0).
     closed: BTreeSet<NaiveDate>,
     partitions: usize,
@@ -460,6 +474,7 @@ impl MarketRead {
         let mut series: BTreeMap<&'static str, Vec<&Row>> = BTreeMap::new();
         let mut daily: BTreeMap<&'static str, Vec<&Row>> = BTreeMap::new();
         let mut macro_series: BTreeMap<&'static str, Vec<&Row>> = BTreeMap::new();
+        let mut direction_series: BTreeMap<&'static str, Vec<&Row>> = BTreeMap::new();
         let mut closed = BTreeSet::new();
         for row in rows {
             let slot = latest.entry(row.feature_id.as_str()).or_insert(row);
@@ -477,6 +492,12 @@ impl MarketRead {
             if let Some(&name) = MACRO_SERIES.iter().find(|&&name| name == row.feature_id) {
                 macro_series.entry(name).or_default().push(row);
             }
+            if let Some(&name) = DIRECTION_SERIES
+                .iter()
+                .find(|&&name| name == row.feature_id)
+            {
+                direction_series.entry(name).or_default().push(row);
+            }
             if row.feature_id == KR_OPEN_DAY && row.value_raw == Some(0) {
                 closed.insert(kst(row.ts_ns).date_naive());
             }
@@ -488,6 +509,7 @@ impl MarketRead {
         self.series = served(series, SERIES_POINTS);
         self.daily = served(daily, 2);
         self.macro_series = served(macro_series, MACRO_POINTS);
+        self.direction_series = served(direction_series, SERIES_POINTS);
         self.closed = closed;
     }
 }
@@ -641,6 +663,31 @@ impl LakeFeatures {
                 })
             })
             .collect()
+    }
+
+    /// Every kept served point of a [`DIRECTION_SERIES`] or [`SERIES_FEATURES`] feature of
+    /// `market` (at most [`SERIES_POINTS`]), oldest first, by the series rule; empty when the lake
+    /// holds none (`ui.market_direction.v1`).
+    pub fn direction_points(&self, market: MarketId, feature_id: &str) -> Vec<MacroPoint> {
+        let Some(read) = self.markets.get(market.code()) else {
+            return Vec::new();
+        };
+        read.direction_series
+            .get(feature_id)
+            .or_else(|| read.series.get(feature_id))
+            .map(|points| {
+                points
+                    .iter()
+                    .filter_map(|row| {
+                        row.number().map(|value| MacroPoint {
+                            ts_ns: row.ts_ns,
+                            value,
+                            available_at_ns: row.available_at_ns,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The latest row of `feature_id` in `market` as `ui.market_context.v1`'s `latest` holds it

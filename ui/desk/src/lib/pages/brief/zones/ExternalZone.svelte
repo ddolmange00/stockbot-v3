@@ -9,6 +9,8 @@
    * 토큰화 시장 구획은 2026-10-18 에 내렸다 — 원천이 Bybit 뿐인데 약관 §6.3(k)가 자동 수집을 금지(원천 없는 항목은 화면에서 뺀다).
    * 2026-10-26 정민님 폰 점검: 구획마다 개수 줄(토큰화 n · 등록 n · 연결 안 됨 n · 행 n)과 접힌 상자를 없애고 행을 바로 보인다.
    * 행이 있는 구획만, 하나도 없으면 구획째 그리지 않는다. 개수 · 원천 상태는 머리 툴팁.
+   * 2026-10-27 정민님 "가격만 있으면 되는게 아니라 변동성이 중요한거야": 행마다 움직임 크기 한 줄(`ui.market_direction.v1` `night` —
+   * 토큰화 perp 는 그 종목 정규장 1년 하루 변동, 야간선물은 코스피 하루 변동과 견준 서버 문장)과 맨 위 K200 야간선물 행.
    */
   import { untrack } from 'svelte';
   import { desk, lookupSymbol } from '../../../data/client.svelte';
@@ -26,6 +28,7 @@
   import { observeOnly } from '../../../widgets/state/observe';
   import { direction, kstStamp, pct } from '../../../format';
   import Zone from '../Zone.svelte';
+  import { NIGHT_FUTURE_KEY, type NightRead } from '../../../data/marketDirection';
 
   let { folded, ontoggle }: { folded?: boolean; ontoggle?: () => void } = $props();
 
@@ -118,8 +121,13 @@
       }
     }
   });
+  /** 서버 움직임 크기(키 = 국장 종목코드 · 야간선물). */
+  const nightReads = $derived(new Map<string, NightRead>((desk.marketDirection.env?.data.night ?? []).map((n) => [n.key, n])));
+  const future = $derived(nightReads.get(NIGHT_FUTURE_KEY) ?? null);
+  const futureValue = (n: NightRead) => (n.price === null ? null : n.price.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  const toneOfChange = (v: number) => (v === 0 ? null : v > 0 ? ('up' as const) : ('down' as const));
   /** 폰 행 — 이름 · 큰 값(원화 환산가 · 순 포지션) · 작은 값(등락 · 최근 순매매) · 시트의 회색 줄(나머지 값). 값 없는 칸은 싣지 않는다. */
-  function phoneRow(key: Part['key'], r: Row): { name: string; value: string | null; tone: 'up' | 'down' | null; note: string | null; detail: string | null } {
+  function phoneRow(key: Part['key'], r: Row): { name: string; value: string | null; tone: 'up' | 'down' | null; note: string | null; detail: string | null; read: string | null } {
     const sym = sv(r, 'symbol');
     const name = sv(r, 'display_name') ?? sv(r, 'name') ?? (sym ? (looked[`${marketOf(key, sym)}:${sym}`] ?? sym) : '이름 없음');
     const toneOf = (v: number | null) => (v === null || v === 0 ? null : v > 0 ? ('up' as const) : ('down' as const));
@@ -134,14 +142,15 @@
         diff !== null ? `거래소 간 차 ${pct(diff)}` : null,
         src && term('source', src)?.known ? say('source', src) : null,
       ].filter((x): x is string => x !== null);
-      return { name, value: price === null ? null : `${Math.round(price).toLocaleString('ko-KR')}원`, tone: toneOf(chg), note: chg === null ? null : pct(chg), detail: detail.length ? detail.join(' · ') : null };
+      const read = sym ? (nightReads.get(sym)?.read ?? null) : null;
+      return { name, value: price === null ? null : `${Math.round(price).toLocaleString('ko-KR')}원`, tone: toneOf(chg), note: chg === null ? null : pct(chg), detail: detail.length ? detail.join(' · ') : null, read };
     }
     const net = nv(r, 'net_notional_usd');
     const recent = nv(r, 'recent_net_trade_usd');
     const long = nv(r, 'long_wallets');
     const short = nv(r, 'short_wallets');
     const detail = [long !== null ? `롱 지갑 ${long}` : null, short !== null ? `숏 지갑 ${short}` : null, recent !== null ? `최근 순매매 ${usd(recent)}` : null].filter((x): x is string => x !== null);
-    return { name, value: net === null ? null : `순 ${usd(net)}`, tone: toneOf(net), note: null, detail: detail.length ? detail.join(' · ') : null };
+    return { name, value: net === null ? null : `순 ${usd(net)}`, tone: toneOf(net), note: null, detail: detail.length ? detail.join(' · ') : null, read: null };
   }
   /** 코드 모양 글(영문 · 숫자 · 기호만, 빈칸 없음) — 원천 id 묶음. 폰 시트에 글자로 올리지 않는다. */
   const CODE_LIKE = /^[A-Za-z0-9_+.:/-]+$/;
@@ -167,6 +176,8 @@
     {#if close !== null}<span class="dim tnum">원주 종가 {Math.round(close).toLocaleString('ko-KR')}원{#if sv(r, 'close_date')} ({dayOf(sv(r, 'close_date'))}){/if}</span>{/if}
     {#if diff !== null}<span class="dim tnum">거래소 간 차 {pct(diff)}</span>{/if}
     {#if src && term('source', src)?.known}<span class="dim">{say('source', src)}</span>{/if}
+    {@const read = nightReads.get(sv(r, 'symbol') ?? '')?.read}
+    {#if read}<span class="rd">{read}</span>{/if}
   {:else if key === 'consensus'}
     {@const net = nv(r, 'net_notional_usd')}
     {@const recent = nv(r, 'recent_net_trade_usd')}
@@ -182,12 +193,18 @@
     {#snippet body(brief)}
     {#if brief}
       <!-- 폰 요약(2026-10-26 폰 문법) = 앞 세 행: 종목 이름 | 원화 환산가 · 등락(토큰화) 또는 순 포지션(합의). 나머지 값 · 원천 · 면책은 시트. -->
-      {#each phoneRows.slice(0, 3) as x, i (i)}
+      {#if future}
+        <PhoneRow title={future.name} line={future.read ?? future.basis} value={futureValue(future)} valueTone={toneOfChange(future.change_pct)} note={pct(future.change_pct)} />
+      {/if}
+      {#each phoneRows.slice(0, future ? 2 : 3) as x, i (i)}
         {@const pr = phoneRow(x.key, x.row)}
-        <PhoneRow title={pr.name} line={x.title} value={pr.value} valueTone={pr.tone} note={pr.note} />
+        <PhoneRow title={pr.name} line={pr.read ?? x.title} value={pr.value} valueTone={pr.tone} note={pr.note} />
       {/each}
     {:else if viewport.narrow}
       <!-- 시트 = 구획마다 원천 · 면책 한 줄 + 행 전부(값 · 원주 종가 · 거래소 간 차 · 지갑 수 · 최근 순매매를 회색 줄로). -->
+      {#if future}
+        <TextRow title={future.name} line={[future.read ?? future.read_blank_reason, future.basis].filter(Boolean).join(' · ')} value={futureValue(future)} valueTone={toneOfChange(future.change_pct)} aside={pct(future.change_pct)} />
+      {/if}
       {#each shown as p (p.key)}
         <section class="pp">
           <h3 class="t">{p.title}</h3>
@@ -195,11 +212,14 @@
           {#if p.note && !CODE_LIKE.test(p.note)}<p class="pn">{p.note}</p>{/if}
           {#each p.rows as r, i (i)}
             {@const pr = phoneRow(p.key, r)}
-            <TextRow title={pr.name} line={pr.detail} value={pr.value} valueTone={pr.tone} aside={pr.note} />
+            <TextRow title={pr.name} line={[pr.read, pr.detail].filter(Boolean).join(' · ') || null} value={pr.value} valueTone={pr.tone} aside={pr.note} />
           {/each}
         </section>
       {/each}
     {:else}
+    {#if future}
+      <p class="fut"><span class="nm">{future.name}</span> <b class="tnum">{futureValue(future) ?? '—'}</b> <span class="tnum dir-{direction(future.change_pct)}">{pct(future.change_pct)}</span> <span class="rd">{future.read ?? future.read_blank_reason ?? ''}</span></p>
+    {/if}
     <ul class="parts">
       {#each shown as p (p.key)}
         <li>
@@ -218,6 +238,19 @@
 {/if}
 
 <style>
+  /* 움직임 크기 한 줄(서버 문장) · 맨 위 야간선물 행. */
+  .rd {
+    color: var(--ink2);
+  }
+
+  .fut {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+    margin: 0 0 12px;
+  }
+
   /* 폰 시트의 구획(토큰화 주식 · 외부 포지션 합의) — 제목 · 원천 · 면책 한 줄 · 행. */
   .pp + .pp {
     margin-top: 20px;

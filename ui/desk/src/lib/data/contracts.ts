@@ -74,6 +74,8 @@ export const SCHEMA = {
   alertFeed: 'ui.alert_feed.v1',
   /** DESK-1018 C5 매크로 패널(물질화 모델 · WS 주제 `macro_panel`, 가드는 macroPanel.ts). */
   macroPanel: 'ui.macro_panel.v1',
+  /** 브리핑 시장 방향(정민님 2026-10-27 — 판정 + 근거 + 옵션 한 줄, 물질화 모델 · WS 주제 `market_direction`, 가드는 marketDirection.ts). */
+  marketDirection: 'ui.market_direction.v1',
 } as const;
 
 export type SchemaName = (typeof SCHEMA)[keyof typeof SCHEMA];

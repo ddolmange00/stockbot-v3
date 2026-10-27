@@ -11,6 +11,7 @@
 //! | `GET /api/v1/sector-flow` | `ui.sector_flow.v1` |
 //! | `GET /api/v1/market-context` | `ui.market_context.v1` |
 //! | `GET /api/v1/macro-panel` | `ui.macro_panel.v1` — the briefing's macro panel: rates and the Treasury curve, USD/KRW and the Fed H.10 dollar and currencies, VIX · VKOSPI · the K200 put/call ratio, WTI · Brent, QQQ and the sector SPDRs, the KR industry indexes; each cell value, change, twenty-point line, source, as-of, cadence and age, the items with no allowed source listed in `omitted` — materialized each tick from the market-context reader, the atlas tree's D1 closes and the map sweep, `/ws/v1` topic `macro_panel` ([`super::macro_panel`], DESK-1018 C5) |
+//! | `GET /api/v1/market-direction` | `ui.market_direction.v1` — the briefing's market direction: per market a verdict word (우호 · 중립 · 경계) with the evidence that made it, each item a level read against its own history and one line of meaning, and the K200 option chain's volatility read — a fixed display rule (`direction.2026-10-27.1`), never a runner input; materialized each tick from the market-context reader and the atlas tree's benchmark D1 closes, `/ws/v1` topic `market_direction` ([`super::market_direction`]) |
 //! | `GET /api/v1/calendar/reading?id=` | `ui.calendar_reading.v1` — one calendar row's release reading, which the list leaves out (`has_release_reading`; [`super::calendar_lists::compact`], FIX-1021 B8); unknown id `404` |
 //! | `GET /api/v1/calendar[?lists=HELD,INTEREST,…]` | `ui.calendar.v1` — with `lists=` the published calendar narrowed to those lists as its own snapshot ([`super::calendar_lists`], DESK-1018 C9; malformed `422`, unreadable `503`) |
 //! | `GET /api/v1/market-session` | `ui.market_session.v1` — both markets' session from the boot calendars, computed on request ([`super::market_session`]) |
@@ -156,6 +157,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/sector-flow", get(sector_flow))
         .route("/api/v1/market-context", get(market_context))
         .route("/api/v1/macro-panel", get(macro_panel))
+        .route("/api/v1/market-direction", get(market_direction))
         .route(
             "/api/v1/instrument/flow-intraday",
             get(instrument_flow_intraday),
@@ -463,6 +465,11 @@ async fn market_context(State(state): State<AppState>, headers: HeaderMap) -> Re
 /// `ui.macro_panel.v1` ([`super::macro_panel`], DESK-1018 C5).
 async fn macro_panel(State(state): State<AppState>, headers: HeaderMap) -> Response {
     respond(&state.store.model(Model::MacroPanel), &headers)
+}
+
+/// `ui.market_direction.v1` ([`super::market_direction`], 정민님 2026-10-27).
+async fn market_direction(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::MarketDirection), &headers)
 }
 
 /// `ui.instrument_flow_intraday.v1` ([`super::analysis::flow_intraday`], DESK-1018 C6).

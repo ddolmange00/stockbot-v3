@@ -50,6 +50,7 @@ pub const TOPICS: [&str; 30] = [
     "atlas_intraday_kr",
     "atlas_intraday_us",
     "macro_panel",
+    "market_direction",
 ];
 
 struct Client {

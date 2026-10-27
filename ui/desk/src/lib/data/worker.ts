@@ -35,6 +35,7 @@ import { parseRotation, rotationPath, type RotationRequest } from './atlasRotati
 import { parseNportSectorFlow, sectorFlowPath } from './nport';
 import { parseMarketContext } from './market_context';
 import { parseMacroPanel } from './macroPanel';
+import { parseMarketDirection } from './marketDirection';
 import { parseMarketSession } from './marketSession';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
 import { instrumentPath, isIntradayTf, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
@@ -126,6 +127,7 @@ const PARSERS: { [K in TopicId]: (raw: unknown) => TopicEnvelopes[K] } = {
   candidates: parseCandidates,
   marketContext: parseMarketContext,
   macroPanel: parseMacroPanel,
+  marketDirection: parseMarketDirection,
   runtimeAutoKr: parseRuntimeAuto,
   runtimeAutoUs: parseRuntimeAuto,
   runtimeAccountKr: parseRuntimeAccount,

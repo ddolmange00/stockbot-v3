@@ -11,9 +11,12 @@
    *   IV 스큐 — 문장에 근거 숫자)를 그대로 줄마다 그린다. 문장 없는 줄 · 해석 칸이 없는 응답 · 점이 둘 미만인 추이는 그리지 않는다
    *   (2026-10-26 정민님 폰 점검 — 서버 사유 문장으로 칸을 채우지 않는다. 화면이 문장을 짓지도 않는다).
    * 폰 요약 첫 칸 = 전 월물 미결제 풋/콜(`put_call_oi`) — 아래 해석 첫 줄은 근월물 풋/콜이라 이름에 "전 월물"을 밝힌다(두 값이 달라 보이지 않게).
+   * 맨 위 한 줄(정민님 2026-10-27 "그 수치가 나타내는게 뭔지 위험한지 호재인지 간단해석") = `ui.market_direction.v1` `options_read` —
+   *   변동성 수준(VKOSPI 이력 중 위치) · 전 월물 풋/콜 미결제의 최근 순위 · 우호/중립/경계(점 색만). 문장은 서버 그대로.
    */
   import { desk } from '../../../data/client.svelte';
   import { cellsById, expiryText } from '../../../data/macroPanel';
+  import { leanTone } from '../../../data/marketDirection';
   import PhoneRow from '../../../widgets/PhoneRow.svelte';
   import Sparkline from '../../../widgets/Sparkline.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
@@ -25,6 +28,7 @@
   let { compact = false }: { compact?: boolean } = $props();
 
   const topic = $derived(desk.macroPanel);
+  const read = $derived(desk.marketDirection.env?.data.options_read ?? null);
   const n2 = (v: number) => v.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const meta = $derived.by(() => {
     const k = topic.env?.data.k200_options;
@@ -40,6 +44,9 @@
     {#snippet children(env)}
       {@const pc = cellsById(env.data).get('kr_opt_k200_put_call') ?? null}
       {@const k = env.data.k200_options}
+      {#if read?.sentence}
+        <p class="read"><span class="lw"><i class="dot {leanTone(read.lean)}" aria-hidden="true"></i>{read.lean_word}</span>{read.sentence}</p>
+      {/if}
       {#if brief}
         <!-- 폰 요약(2026-10-26 폰 문법) = 두 행: 풋/콜 미결제(전 월물) | 비율 · 근월 등가격 | 행사가(콜 IV). 서버 해석 첫 줄은 그 아래 한 문단. -->
         {@const fx = k.expiries.find((e) => e.expiry === k.front_oi?.expiry) ?? k.expiries[0] ?? null}
@@ -84,6 +91,41 @@
 </Zone>
 
 <style>
+  /* 맨 위 해석 한 줄 — 판정 말 앞 점만 색(우호 · 경계), 문장은 줄을 바꾼다. */
+  .read {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 10px;
+    margin: 0 0 12px;
+    font-size: var(--fs-15);
+    line-height: 1.45;
+    color: var(--ink);
+    word-break: keep-all;
+  }
+
+  .lw {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-weight: 600;
+  }
+
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--ink3);
+  }
+
+  .dot.ok {
+    background: var(--ok);
+  }
+
+  .dot.warn {
+    background: var(--warn);
+  }
+
   /* 폰 요약의 서버 해석 첫 줄(줄을 바꾼다 — 문장 전부, 나머지 줄은 시트). */
   .one {
     margin: 10px 0 0;

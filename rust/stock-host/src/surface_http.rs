@@ -65,6 +65,7 @@ pub mod interest_list;
 pub mod live;
 pub mod macro_panel;
 pub mod market_context;
+pub mod market_direction;
 pub mod market_session;
 pub mod materializer;
 pub mod models;

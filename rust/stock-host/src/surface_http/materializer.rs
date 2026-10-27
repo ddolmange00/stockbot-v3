@@ -44,6 +44,7 @@ use super::envelope::{Effort, Published, SourceFile, canonical_json, content_id_
 use super::hub::Hub;
 use super::macro_panel;
 use super::market_context::{self, LakeFeatures};
+use super::market_direction;
 use super::models::{self, Context, HealthFacts, ModelOutput, OnsetMemory};
 use super::read_cache::{RUNTIME_KEYS, ReadCache, RuntimeAnswers};
 use super::runtime::{self, RuntimeConfig, RuntimeRead};
@@ -290,10 +291,13 @@ pub enum Model {
     /// `ui.macro_panel.v1` — rates, the dollar, volatility, crude, sector ETFs, KR industry
     /// indexes (DESK-1018 C5).
     MacroPanel,
+    /// `ui.market_direction.v1` — the briefing's market direction verdict with its evidence and
+    /// the K200 option volatility read (정민님 2026-10-27).
+    MarketDirection,
 }
 
 impl Model {
-    const ALL: [Model; 33] = [
+    const ALL: [Model; 34] = [
         Model::Safety,
         Model::IndexStrip,
         Model::Dictionary,
@@ -327,6 +331,7 @@ impl Model {
         Model::AtlasIntradayKr,
         Model::AtlasIntradayUs,
         Model::MacroPanel,
+        Model::MarketDirection,
     ];
 
     /// `(invalidation topic, schema)`. The two candidate views are separate
@@ -367,6 +372,7 @@ impl Model {
             Model::AtlasIntradayKr => ("atlas_intraday_kr", atlas::intraday::ATLAS_INTRADAY),
             Model::AtlasIntradayUs => ("atlas_intraday_us", atlas::intraday::ATLAS_INTRADAY),
             Model::MacroPanel => ("macro_panel", macro_panel::MACRO_PANEL),
+            Model::MarketDirection => ("market_direction", market_direction::MARKET_DIRECTION),
         }
     }
 
@@ -1171,12 +1177,15 @@ impl Materializer {
             self.kr_filings.refresh(now_us);
         }
         let mut readings = None;
-        let (mut built, onsets) = {
+        // `night_moves`: the night axis's moves the market direction reads
+        // (`briefing::night_moves`), taken from the same tick's view.
+        let (mut built, onsets, night_moves) = {
             let ctx = Context::with_memory(&self.importer, &OsProcessQuery, now_us, &self.onsets);
             let view = View::new(&ctx, &self.names)
                 .with_semantic(&semantic)
                 .with_break_verification(&break_counts)
                 .with_kr_filings(&self.kr_filings);
+            let night_moves = briefing::night_moves(&view);
             let calendar = if steady_due {
                 let (calendar, read) = super::calendar_lists::calendar(
                     &view,
@@ -1244,7 +1253,7 @@ impl Materializer {
                     },
                 ),
             ]);
-            (built, ctx.memory.clone())
+            (built, ctx.memory.clone(), night_moves)
         };
         self.onsets = onsets;
         if let Some(readings) = readings {
@@ -1383,6 +1392,20 @@ impl Materializer {
                     ),
                     lists: &self.macro_lists,
                     options: &self.k200_options,
+                },
+                now_us,
+            ),
+        ));
+        // 정민님 2026-10-27: the market direction over the same readers — the lake features and the
+        // atlas tree's benchmark D1 closes.
+        built.push((
+            Model::MarketDirection,
+            market_direction::model(
+                &market_direction::Inputs {
+                    lake: &self.lake,
+                    index: &macro_index,
+                    options: &self.k200_options,
+                    night: &night_moves,
                 },
                 now_us,
             ),

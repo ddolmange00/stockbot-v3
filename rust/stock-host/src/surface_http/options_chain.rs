@@ -226,6 +226,27 @@ impl K200Options {
         }
     }
 
+    /// The monthly put/call of open interest of every session this reader holds (the newest month's
+    /// rows — [`summarize`]'s `put_call_oi`, session by session), oldest first; a session whose
+    /// call side sums to 0 is left out (`ui.market_direction.v1`'s option read ranks today's among
+    /// them).
+    pub fn put_call_oi_sessions(&self) -> Vec<(NaiveDate, f64)> {
+        let mut days: Vec<NaiveDate> = self.observations.iter().map(|o| o.session).collect();
+        days.sort_unstable();
+        days.dedup();
+        days.into_iter()
+            .filter_map(|day| {
+                let rows: Vec<&OptionObservation> = self
+                    .observations
+                    .iter()
+                    .filter(|o| o.session == day && o.observed_at_ns.is_none())
+                    .collect();
+                let oi = sums(&rows, |r| r.open_interest);
+                ratio(oi.put, oi.call).map(|value| (day, value))
+            })
+            .collect()
+    }
+
     /// The block (module doc) at `now_ns`.
     pub fn block(&self, lake: &LakeFeatures, now_ns: i64) -> Value {
         let mut out = summarize(&self.observations);

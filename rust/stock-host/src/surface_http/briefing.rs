@@ -1126,6 +1126,63 @@ fn reason_section_block(block: &mut Value, section: Option<&Section>, name: &str
     });
 }
 
+/// One night-session move `ui.market_direction.v1` reads the size of (its `night` block): a
+/// tokenized perp's change against its KRX regular close, or the KOSPI200 night future's against
+/// its base price — as the night axis (`kr_night_live`, `desk_collect::night`) wrote it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NightMove {
+    /// The KR symbol of a tokenized perp, or [`NIGHT_FUTURE_KEY`].
+    pub key: String,
+    /// The row's name.
+    pub name: String,
+    /// The change in percent.
+    pub change_pct: f64,
+    /// The price the change is of (KRW for a perp, index points for the future).
+    pub price: Option<f64>,
+}
+
+/// [`NightMove::key`] of the KOSPI200 night future.
+pub const NIGHT_FUTURE_KEY: &str = "K200_NIGHT_FUTURE";
+
+/// The night axis's moves with a change (`kr_night_live` `tokenized` rows, then `night_futures`);
+/// a row without a change is left out — its zone row says why.
+pub fn night_moves(view: &View<'_>) -> Vec<NightMove> {
+    let (night, _) = view.state("kr_night_live");
+    let Some(night) = night else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(Value::Array(rows)) = night.get("tokenized") {
+        for row in rows {
+            let symbol = row.get("symbol").and_then(Value::as_str);
+            let change = row.get("change_pct").and_then(Value::as_f64);
+            if let (Some(symbol), Some(change)) = (symbol, change) {
+                out.push(NightMove {
+                    key: symbol.to_string(),
+                    name: row
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(symbol)
+                        .to_string(),
+                    change_pct: change,
+                    price: row.get("perp_krw").and_then(Value::as_f64),
+                });
+            }
+        }
+    }
+    if let Some(future) = night.get("night_futures")
+        && let Some(change) = future.get("change_pct").and_then(Value::as_f64)
+    {
+        out.push(NightMove {
+            key: NIGHT_FUTURE_KEY.to_string(),
+            name: "K200 야간선물".to_string(),
+            change_pct: change,
+            price: future.get("price").and_then(Value::as_f64),
+        });
+    }
+    out
+}
+
 /// `external` (J) — research only; producer disclaimers and statuses verbatim. No
 /// `tokenized_markets` block since the Bybit reads went (2026-10-18, Bybit's terms of service
 /// §6.3(k); `desk_collect` module doc): it had no other source.

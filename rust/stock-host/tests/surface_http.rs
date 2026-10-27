@@ -818,7 +818,8 @@ async fn websocket_says_hello_then_invalidates_on_change() {
             "atlas_graph_us",
             "atlas_intraday_kr",
             "atlas_intraday_us",
-            "macro_panel"
+            "macro_panel",
+            "market_direction"
         ])
     );
     let seq = hello["seq"].as_u64().unwrap();
