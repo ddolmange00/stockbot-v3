@@ -128,7 +128,7 @@ use stock_lake::commit::{CommitRequest, commit_partition_recovering};
 use stock_lake::d1_session::{self, SessionReport};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
-use stock_lake::reader::{Verify, read_partition};
+use stock_lake::reader::{StringEq, Verify, read_partition, read_partition_where};
 // Re-exported: a consumer of a committed generation has to be able to name the
 // version it read without depending on the lake crate itself.
 pub use stock_lake::schema::{BARS_V1, BARS_V2};
@@ -2233,6 +2233,91 @@ pub fn read_committed_bars_of(
         None,
         Some(instruments),
     )
+}
+
+/// [`read_committed_bars_in`] of **one** instrument of a partition that is not a `D1` one — the
+/// generation read through `stock_lake::reader::read_partition_where`: every file verified as the
+/// whole read verifies it (the sha256 of the whole file, its row count against its own metadata),
+/// a row group decoded only when its `instrument_id` statistics can hold the instrument and its
+/// rows then cut to it — before any row is decoded into a [`BarRow`]. A chart of one name no longer
+/// decodes every row of the market's minute day (2026-10-27: a cold KR `M5` first page decoded ~12
+/// day partitions of ~550 k rows each to keep one name's ~390 a day — 9–16.5 s on the desk; the
+/// KR minute files are written sorted by instrument in row groups of
+/// `stock_domain::lake::TARGET_ROW_GROUP_ROWS`, so one row group of five is decoded).
+///
+/// The rest is [`read_committed_bars_in`]'s: one generation (`CURRENT` read before the manifest
+/// and checked against the generation the files came from, a moved one read again up to
+/// [`COMMITTED_READ_ATTEMPTS`] times), `max_rows` refused from the manifest before a file is
+/// read, the manifest's commit instant, schema version and source revisions. A `D1` partition is
+/// refused — its session rule (`d1_session`) reads the whole month.
+pub fn read_committed_bars_in_one(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    max_rows: u64,
+    instrument: &str,
+) -> Result<Option<CommittedBars>, StreamError> {
+    if dataset == BARS_DATASET && d1_session::is_d1_partition(partition) {
+        return Err(StreamError::BarRow {
+            reason: format!(
+                "{partition}: a D1 partition is read whole (its session rule), not one instrument"
+            ),
+        });
+    }
+    let partition_dir = layout::partition_dir(root, dataset, partition)?;
+    let mut moved = Vec::with_capacity(COMMITTED_READ_ATTEMPTS);
+    for _ in 0..COMMITTED_READ_ATTEMPTS {
+        let Some(generation) = layout::read_current(&partition_dir)? else {
+            return Ok(None);
+        };
+        let manifest = stock_lake::reader::read_manifest_at(root, dataset, partition, generation)?;
+        let recorded = manifest.total_rows();
+        if recorded > max_rows {
+            return Err(StreamError::BarRow {
+                reason: format!(
+                    "{partition} generation {generation} records {recorded} rows, over the                      {max_rows} this reader holds"
+                ),
+            });
+        }
+        let outcome = read_partition_where(
+            root,
+            dataset,
+            partition,
+            Verify::Sha256,
+            StringEq {
+                column: "instrument_id",
+                value: instrument,
+            },
+        )?;
+        if outcome.generation != generation {
+            moved.push(format!("{generation}->{}", outcome.generation));
+            continue;
+        }
+        let quarantined = outcome
+            .quarantined
+            .iter()
+            .map(|file| format!("{}: {}", file.path, file.reason))
+            .collect();
+        let mut rows = Vec::new();
+        for batch in outcome.batches {
+            rows.append(&mut batch_to_rows(&batch)?);
+        }
+        return Ok(Some(CommittedBars {
+            generation,
+            committed_at_ns: manifest.committed_at_ns(),
+            schema_version: manifest.schema_version().to_string(),
+            source_revisions: manifest.source_revisions().to_vec(),
+            rows,
+            quarantined,
+            sessions: SessionReport::default(),
+        }));
+    }
+    Err(StreamError::BarRow {
+        reason: format!(
+            "{partition}: CURRENT moved during each of {COMMITTED_READ_ATTEMPTS} reads ({})",
+            moved.join(", ")
+        ),
+    })
 }
 
 fn read_committed_bars_keeping(

@@ -279,7 +279,7 @@ use stock_lake::layout;
 use stock_lake::schema::{BARS_REST_DATASET, BARS_REST_EXT_DATASET};
 use stock_stream::live::DisplaySession;
 use stock_stream::live::session::{kr_division, session_at};
-use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_in};
+use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_in, read_committed_bars_in_one};
 
 use super::flow_intraday::FlowLake;
 use super::{Instrument, InstrumentReads};
@@ -685,6 +685,7 @@ fn decode(market: &str, month: &str, lake: &Path) -> Result<Option<Month>, Strin
         BARS_DATASET,
         &format!("market={market}/tf=D1/{month}"),
         u64::MAX,
+        None,
     )
 }
 
@@ -692,16 +693,23 @@ fn decode(market: &str, month: &str, lake: &Path) -> Result<Option<Month>, Strin
 /// bars-shaped `dataset` — `bars`, or the extended-session minutes'
 /// `bars_ext`), refusing a generation of more than `max_rows` rows. Of several
 /// revisions of one instrument's bar label the highest is kept (what every
-/// answer takes of them), so the month holds one row per bar.
+/// answer takes of them), so the month holds one row per bar. `only` = one instrument's rows
+/// (an intraday partition — `read_committed_bars_in_one`: every file verified whole, only the row
+/// groups that can hold it decoded); `None` = every row.
 fn decode_partition(
     lake: &Path,
     dataset: &str,
     partition: &str,
     max_rows: u64,
+    only: Option<&str>,
 ) -> Result<Option<Month>, String> {
-    let Some(committed) =
-        read_committed_bars_in(lake, dataset, partition, max_rows).map_err(|e| e.to_string())?
-    else {
+    let read = match only {
+        Some(instrument) => {
+            read_committed_bars_in_one(lake, dataset, partition, max_rows, instrument)
+        }
+        None => read_committed_bars_in(lake, dataset, partition, max_rows),
+    };
+    let Some(committed) = read.map_err(|e| e.to_string())? else {
         return Ok(None);
     };
     let mut qualities: Vec<String> = Vec::new();
@@ -1275,42 +1283,13 @@ const INTRADAY_CACHE_PARTS: usize = 192;
 /// A generation holding more rows than this is refused before it is decoded.
 const INTRADAY_MAX_PARTITION_ROWS: u64 = 5_000_000;
 
-impl Month {
-    /// The same partition holding only `symbols`' rows.
-    fn thin(&self, symbols: &[Box<str>]) -> Month {
-        let mut index = HashMap::with_capacity(symbols.len());
-        let mut rows: Vec<Row> = Vec::new();
-        for symbol in symbols {
-            let of = self.of(symbol);
-            if of.is_empty() {
-                continue;
-            }
-            if let (Ok(start), Ok(len)) = (u32::try_from(rows.len()), u32::try_from(of.len())) {
-                index.insert(symbol.clone(), (start, len));
-                rows.extend(of);
-            }
-        }
-        Month {
-            generation: self.generation,
-            schema: self.schema.clone(),
-            id_schemes: self.id_schemes.clone(),
-            quarantined: self.quarantined.clone(),
-            qualities: self.qualities.clone(),
-            sources: self.sources.clone(),
-            sessions: self.sessions.clone(),
-            index,
-            rows: Stored::Plain(rows.into_boxed_slice()),
-        }
-    }
-}
-
-/// One cached intraday partition: its rows of the instruments `covered`
-/// names (an instrument covered without rows has none in the partition).
+/// One cached intraday partition at one generation: each asked instrument's rows, read on their
+/// own (an instrument held without rows has none in the partition).
 #[derive(Debug)]
 struct Thin {
-    month: Arc<Month>,
-    covered: HashSet<Box<str>>,
-    /// When it was stored (eviction order).
+    generation: u64,
+    by_symbol: HashMap<Box<str>, Arc<Month>>,
+    /// When an instrument was last added (eviction order).
     stamp: u64,
 }
 
@@ -1324,13 +1303,16 @@ struct IntradayHeld {
 
 /// Intraday partitions, shared by requests, keyed by the dataset, the
 /// partition path below it and the generation `CURRENT` names (a moved
-/// generation is decoded again). A KR minute partition holds about a million
-/// rows of every instrument, so a partition is kept **thinned** to the
-/// instruments asked for lately ([`INTRADAY_SYMBOLS`]): a second chart of an
-/// instrument — or its other timeframe — is answered from memory, and memory
-/// stays a few MB instead of whole partitions (2026-09-29: the whole-partition
-/// cache held about one KR day, so every M5 answer decoded ten partitions
-/// again, ~3 s).
+/// generation is read again). A KR minute partition holds about half a million
+/// rows of every instrument, so a partition is kept **thin**: the rows of the
+/// instruments asked for lately ([`INTRADAY_SYMBOLS`]), each read on its own
+/// when first asked — a second chart of an instrument, or its other timeframe,
+/// is answered from memory, and memory stays a few MB instead of whole
+/// partitions (2026-09-29: the whole-partition cache held about one KR day, so
+/// every M5 answer decoded ten partitions again, ~3 s). An instrument not held
+/// reads only its own rows of each partition (2026-10-27: it decoded every row
+/// of every partition and thinned them, 9–16.5 s for a cold KR M5 first page —
+/// `read_committed_bars_in_one`).
 #[derive(Debug, Default)]
 pub struct IntradayCache {
     held: Mutex<IntradayHeld>,
@@ -1346,7 +1328,7 @@ impl IntradayCache {
         symbol: &str,
     ) -> Result<Option<Arc<Month>>, String> {
         let key = format!("{dataset}/{partition}");
-        let wanted: Vec<Box<str>> = {
+        {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(at) = held.recent.iter().position(|s| &**s == symbol) {
                 let known = held.recent.remove(at);
@@ -1358,30 +1340,40 @@ impl IntradayCache {
                 }
             }
             if let Some(thin) = held.parts.get(&key)
-                && thin.month.generation == generation
-                && thin.covered.contains(symbol)
+                && thin.generation == generation
+                && let Some(month) = thin.by_symbol.get(symbol)
             {
-                return Ok(Some(Arc::clone(&thin.month)));
+                return Ok(Some(Arc::clone(month)));
             }
-            held.recent.iter().cloned().collect()
-        };
-        let Some(full) = decode_partition(lake, dataset, partition, INTRADAY_MAX_PARTITION_ROWS)?
+        }
+        let Some(month) = decode_partition(
+            lake,
+            dataset,
+            partition,
+            INTRADAY_MAX_PARTITION_ROWS,
+            Some(symbol),
+        )?
         else {
             return Ok(None);
         };
-        let month = Arc::new(full.thin(&wanted));
-        drop(full);
+        let month = Arc::new(month);
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         held.clock += 1;
         let stamp = held.clock;
-        held.parts.insert(
-            key,
-            Thin {
-                month: Arc::clone(&month),
-                covered: wanted.into_iter().collect(),
-                stamp,
-            },
-        );
+        let recent: HashSet<Box<str>> = held.recent.iter().cloned().collect();
+        let thin = held.parts.entry(key).or_insert_with(|| Thin {
+            generation: month.generation,
+            by_symbol: HashMap::new(),
+            stamp,
+        });
+        if thin.generation != month.generation {
+            thin.generation = month.generation;
+            thin.by_symbol.clear();
+        }
+        // Only the instruments still asked lately stay (memory bounded as before).
+        thin.by_symbol.retain(|name, _| recent.contains(name));
+        thin.by_symbol.insert(symbol.into(), Arc::clone(&month));
+        thin.stamp = stamp;
         while held.parts.len() > INTRADAY_CACHE_PARTS {
             let Some(oldest) = held
                 .parts
@@ -1403,14 +1395,18 @@ impl IntradayCache {
         held.parts
             .get(&format!("{dataset}/{partition}"))
             .is_some_and(|thin| {
-                thin.month.generation == generation && thin.covered.contains(symbol)
+                thin.generation == generation && thin.by_symbol.contains_key(symbol)
             })
     }
 
     /// Rows held (diagnostics and tests).
     pub fn rows(&self) -> usize {
         let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        held.parts.values().map(|thin| thin.month.row_count()).sum()
+        held.parts
+            .values()
+            .flat_map(|thin| thin.by_symbol.values())
+            .map(|month| month.row_count())
+            .sum()
     }
 
     /// Partitions held (diagnostics and tests).
