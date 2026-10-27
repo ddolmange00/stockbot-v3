@@ -1366,7 +1366,8 @@ pub struct Restored {
     pub fills: usize,
     /// The lot events of every fill through the session.
     pub fills_through: usize,
-    /// One price row per held instrument (`instrument_id`, `qty`, `close`, its bar).
+    /// One row per instrument held at the close (`instrument_id`, `qty`, `close` and its bar —
+    /// or `close` null with `close_blank_reason` where the session has none).
     pub prices: Vec<Value>,
 }
 
@@ -1440,15 +1441,18 @@ pub fn restore(
         let mut prices = Vec::new();
         for (instrument, qty) in held.iter().filter(|(_, q)| **q != 0) {
             if *qty < 0 {
+                let short = why(
+                    "DESK_PNL_RESTORE_SHORT_HOLDING",
+                    &[
+                        ("session", ymd(session)),
+                        ("instrument", arg_text(instrument)),
+                    ],
+                    Some(&format!("{qty}주")),
+                );
+                prices.push(json!({"instrument_id": instrument, "qty": qty.to_string(),
+                                   "close": null, "close_blank_reason": short}));
                 if value.is_ok() {
-                    value = Err(why(
-                        "DESK_PNL_RESTORE_SHORT_HOLDING",
-                        &[
-                            ("session", ymd(session)),
-                            ("instrument", arg_text(instrument)),
-                        ],
-                        Some(&format!("{qty}주")),
-                    ));
+                    value = Err(short);
                 }
                 continue;
             }
@@ -1468,6 +1472,9 @@ pub fn restore(
                     });
                 }
                 Err(missing) => {
+                    // Every held name is listed — the missing close says why beside its shares.
+                    prices.push(json!({"instrument_id": instrument, "qty": qty.to_string(),
+                                       "close": null, "close_blank_reason": missing}));
                     if value.is_ok() {
                         value = Err(missing);
                     }
@@ -2771,9 +2778,16 @@ mod tests {
             second.total.as_ref().unwrap_err()["reason_code"],
             "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-22,instrument=B}"
         );
-        // A's price row is still shown beside the missing one.
-        assert_eq!(second.prices.len(), 1);
+        // Every held name is listed: A at its close, B's close null with why, beside its shares.
+        assert_eq!(second.prices.len(), 2);
         assert_eq!(second.prices[0]["close"], "120");
+        assert_eq!(second.prices[1]["instrument_id"], "B");
+        assert_eq!(second.prices[1]["qty"], "5");
+        assert!(second.prices[1]["close"].is_null());
+        assert_eq!(
+            second.prices[1]["close_blank_reason"]["reason_code"],
+            "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-22,instrument=B}"
+        );
     }
 
     /// A fill without a broker price blanks its own session and every one after it, never the

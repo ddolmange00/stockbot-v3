@@ -568,6 +568,15 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
     // The restored cash reads the restated sell at 110,000 (its fee at the schedule).
     let cash_10_23 = cash_10_21 - 100_000 - fee(false, 100_000) + 110_000 - fee(true, 110_000);
     assert_eq!(gap["restored"]["cash"], cash_10_23.to_string());
+    // The held name is listed with its shares and its missing close (the desk draws it).
+    let held = &gap["restored"]["prices"][0];
+    assert_eq!(held["instrument_id"], "035720");
+    assert_eq!(held["qty"], "1");
+    assert!(held["close"].is_null());
+    assert_eq!(
+        held["close_blank_reason"]["reason_code"],
+        "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}"
+    );
     // The first recorded session compares with the baseline; the session after a gap has none.
     assert_eq!(day(data, "2026-10-20")["change"], "-10000");
     assert_eq!(day(data, "2026-10-20")["change_from"], "BASELINE");
