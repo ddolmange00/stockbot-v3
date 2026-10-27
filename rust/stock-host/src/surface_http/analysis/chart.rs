@@ -571,10 +571,6 @@ struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    fn is_empty(&self) -> bool {
-        self.start == self.end
-    }
-
     fn iter(&self) -> Rows<'a> {
         self.clone()
     }
@@ -5832,7 +5828,7 @@ mod completion_tests {
             format!("{:?}", rows[rows.len() - 1])
         );
         assert_eq!(month.of("X").len(), rows.len());
-        assert!(month.of("Y").is_empty());
+        assert_eq!(month.of("Y").len(), 0);
         assert!(month.row_bytes() < rows.len() * std::mem::size_of::<Row>());
     }
 
