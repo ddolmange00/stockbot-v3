@@ -711,7 +711,26 @@
             "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
           },
           "price_source": "LAKE_D1",
-          "prices": [],
+          "prices": [
+            {
+              "close": null,
+              "close_blank_reason": {
+                "cause": {
+                  "args": {
+                    "instrument": "035720",
+                    "session": "2026-10-23"
+                  },
+                  "code": "DESK_PNL_RESTORE_NO_CLOSE",
+                  "owner": "desk"
+                },
+                "code": "NOT_READY",
+                "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+                "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
+              },
+              "instrument_id": "035720",
+              "qty": "1"
+            }
+          ],
           "total": null,
           "total_blank_reason": {
             "cause": {
@@ -897,7 +916,26 @@
             "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-27 035720 — 그 세션 일봉 없음"
           },
           "price_source": "LAKE_D1",
-          "prices": [],
+          "prices": [
+            {
+              "close": null,
+              "close_blank_reason": {
+                "cause": {
+                  "args": {
+                    "instrument": "035720",
+                    "session": "2026-10-27"
+                  },
+                  "code": "DESK_PNL_RESTORE_NO_CLOSE",
+                  "owner": "desk"
+                },
+                "code": "NOT_READY",
+                "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-27,instrument=035720}",
+                "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-27 035720 — 그 세션 일봉 없음"
+              },
+              "instrument_id": "035720",
+              "qty": "1"
+            }
+          ],
           "total": null,
           "total_blank_reason": {
             "cause": {
@@ -937,6 +975,8 @@
           "reason_code": "DESK_PNL_BROKER_FEES_NOT_STATED{session=2026-10-22}",
           "text": "증권사가 그날 수수료를 적지 않음 — 2026-10-22"
         },
+        "fees_restored": "1266",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
         "fees_runner_accrued": "3385",
         "from": "BASELINE",
         "from_basis": null,
@@ -965,6 +1005,8 @@
       "month": {
         "change": "50000",
         "change_pct": "0.05",
+        "fees_restored": "1266",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
         "from": "BASELINE",
         "from_basis": null,
         "from_basis_blank_reason": {
@@ -987,6 +1029,8 @@
       "since_opening": {
         "change": "50000",
         "change_pct": "0.05",
+        "fees_restored": "1266",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
         "from": "BASELINE",
         "from_basis": null,
         "from_basis_blank_reason": {
@@ -1009,6 +1053,8 @@
       "today": {
         "change": "40000",
         "change_pct": "0.04",
+        "fees_restored": "0",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
         "from": "CLOSE",
         "from_basis": "BROKER_ACCOUNT_DAY",
         "from_provisional": false,
@@ -1053,6 +1099,8 @@
           "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
           "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
+        "fees_restored": "460",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
         "from": "CLOSE",
         "from_basis": null,
         "from_basis_blank_reason": {
@@ -1110,6 +1158,8 @@
       "year": {
         "change": "50000",
         "change_pct": "0.05",
+        "fees_restored": "1266",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
         "from": "BASELINE",
         "from_basis": null,
         "from_basis_blank_reason": {

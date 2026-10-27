@@ -870,6 +870,8 @@
           "reason_code": "DESK_PNL_BROKER_FEES_NOT_STATED{session=2026-10-26}",
           "text": "증권사가 그날 수수료를 적지 않음 — 2026-10-26 — 모의 해외 잔고 응답에는 그날 수수료 칸이 없음"
         },
+        "fees_restored": "0",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
         "fees_runner_accrued": "0",
         "from": "BASELINE",
         "from_basis": null,
@@ -970,6 +972,8 @@
           "reason_code": "DESK_PNL_NO_BROKER_TOTAL{session=2026-10-27}",
           "text": "증권사 총평가금액이 없음 — 2026-10-27 — 모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
+        "fees_restored": "0",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
         "from": "BASELINE",
         "from_basis": null,
         "from_basis_blank_reason": {
@@ -1052,6 +1056,8 @@
           "reason_code": "DESK_PNL_NO_BROKER_TOTAL{session=2026-10-27}",
           "text": "증권사 총평가금액이 없음 — 2026-10-27 — 모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
+        "fees_restored": "0",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
         "from": "BASELINE",
         "from_basis": null,
         "from_basis_blank_reason": {
@@ -1134,6 +1140,8 @@
           "reason_code": "DESK_PNL_NO_BROKER_TOTAL{session=2026-10-27}",
           "text": "증권사 총평가금액이 없음 — 2026-10-27 — 모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
+        "fees_restored": "0",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
         "from": "CLOSE",
         "from_basis": "BROKER_ACCOUNT_DAY",
         "from_provisional": false,
@@ -1212,6 +1220,8 @@
           "reason_code": "DESK_PNL_NO_BROKER_TOTAL{session=2026-10-27}",
           "text": "증권사 총평가금액이 없음 — 2026-10-27 — 모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
+        "fees_restored": "0",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
         "from": "CLOSE",
         "from_basis": "RESTORED_FROM_BROKER_FILLS",
         "from_provisional": false,
@@ -1290,6 +1300,8 @@
           "reason_code": "DESK_PNL_NO_BROKER_TOTAL{session=2026-10-27}",
           "text": "증권사 총평가금액이 없음 — 2026-10-27 — 모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
+        "fees_restored": "0",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
         "from": "BASELINE",
         "from_basis": null,
         "from_basis_blank_reason": {
