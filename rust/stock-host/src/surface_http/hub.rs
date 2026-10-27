@@ -18,8 +18,9 @@ pub const CLIENT_QUEUE: usize = 64;
 
 /// Invalidation topics, in `hello` order (§14, then §15 — the two candidate
 /// views are separate topics — then DAT-22's market context, then §16's
-/// runner models, then §17's stage-4 models, then §21's atlas, then DESK-1018 C5's macro panel).
-pub const TOPICS: [&str; 30] = [
+/// runner models, then §17's stage-4 models, then §21's atlas, then DESK-1018 C5's macro panel,
+/// then the market direction).
+pub const TOPICS: [&str; 31] = [
     "safety",
     "index_strip",
     "symbols",
