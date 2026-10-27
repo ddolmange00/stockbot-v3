@@ -1326,6 +1326,9 @@ fn arg_text(text: &str) -> String {
     text.replace([',', '=', '{', '}'], " ")
 }
 
+/// `(instrument, session) →` that session's own close and the bar it is read from, or why none.
+pub type CloseOf<'a> = dyn FnMut(&str, NaiveDate) -> Result<(Amt, Value), Value> + 'a;
+
 /// The sessions' restored closes: for each, every fill through it moves the opening deposit
 /// (`− notional − fee` a buy, `+ notional − fee` a sell) and the shares held, and the shares held
 /// at the close are valued at `closes(instrument, session)` (that session's own close and the
@@ -1335,7 +1338,7 @@ pub fn restore(
     opening: Amt,
     fills: &[BrokerFill],
     sessions: &[NaiveDate],
-    closes: &mut dyn FnMut(&str, NaiveDate) -> Result<(Amt, Value), Value>,
+    closes: &mut CloseOf<'_>,
 ) -> BTreeMap<NaiveDate, Restored> {
     let undated = fills.iter().filter(|f| f.session.is_err()).count();
     let undated_why = fills.iter().find_map(|f| f.session.as_ref().err().cloned());
