@@ -606,7 +606,7 @@
     {:else if part.kind === 'ext'}
       <button type="button" class="tg press" aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(지난 거래일 = 분봉 백필, 오늘 = 수집기가 이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
     {:else if part.kind === 'avwap'}
-      <button type="button" class="tg press" aria-pressed={picking} use:tip={'켠 뒤 차트의 봉을 누르면 그 봉부터의 앵커드 VWAP 을 서버가 그린다(일봉 · 분봉)'} onclick={() => ((picking = !picking), (pickNote = null), picking && (indicatorsOpen = false))}>앵커 VWAP</button>
+      <button type="button" class="tg press" aria-pressed={picking} onclick={() => ((picking = !picking), (pickNote = null), picking && (indicatorsOpen = false))}>앵커 VWAP</button>
     {:else if part.kind === 'unanchor'}
       <button type="button" class="tg press" use:tip={'고른 앵커를 지운다'} onclick={() => onanchor?.(null)}>앵커 지우기</button>
     {:else if part.kind === 'reading'}

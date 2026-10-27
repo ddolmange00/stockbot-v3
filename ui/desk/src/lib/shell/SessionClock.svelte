@@ -7,7 +7,6 @@
   import { clockText } from '../format';
   import { now } from '../now.svelte';
   import { prefs } from './prefs.svelte';
-  import { tip } from './tooltip.svelte';
 
   const zone = $derived(prefs.clockZone);
   const other = $derived<'KST' | 'ET'>(zone === 'KST' ? 'ET' : 'KST');
@@ -19,7 +18,6 @@
   class="clock"
   onclick={() => prefs.toggleClockZone()}
   aria-label="{zone} 시계 — 누르면 {other} 먼저"
-  use:tip={'브라우저 시계 기준. 누르면 KST ↔ ET 순서'}
 >
   <span class="z" aria-hidden="true">{zone}</span>
   <span class="t tnum" aria-hidden="true">{clockText(zone, now.ms)}</span>

@@ -163,7 +163,6 @@
   import { AxisPills, Callouts, Drawings, type AxisPillItem, type CalloutItem, type DrawingPaint } from './chartV2Primitives';
   import { TOOL_POINTS, pointIndex, snapPrice, type DrawPoint, type DrawTool, type Drawing } from './chartV2';
   import { TAP_SLOP_PX, axisDragSpan, beginAxisDrag, orderLineAt, scaleIntent, tapAfterRelease, type AxisDrag, type Tap } from './chartScale';
-  import { tip } from '../../shell/tooltip.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
 
   let {
@@ -1882,11 +1881,11 @@
     {#if pins && interactive}<div class="pins">{@render pins(pinApi)}</div>{/if}
     {#if interactive && axisSlot}
       <!-- 가격 칸 가격축 손잡이(투명) — 위아래로 끌기 = 세로 늘이기 · 줄이기, 두 번 누르기 = 자동 범위. 손가락 끌기가 페이지를 움직이지 않게 touch-action: none. -->
-      <div class="paxis" bind:this={axisEl} style:left="{axisSlot.left}px" style:width="{axisSlot.width}px" style:height="{axisSlot.height}px" aria-hidden="true" use:tip={'위아래로 끌면 세로 범위를 늘이고 줄인다 · 두 번 누르면 자동 범위'}></div>
+      <div class="paxis" bind:this={axisEl} style:left="{axisSlot.left}px" style:width="{axisSlot.width}px" style:height="{axisSlot.height}px" aria-hidden="true"></div>
     {/if}
     {#if manualScale && scaleSlot && scaleSlot.axis > 0}
       <!-- 가격축을 끌어 세로 범위를 맞춘 동안만 — 누르면 자동 범위로(가격축 두 번 누르기와 같다). -->
-      <button type="button" class="auto" style:top="{scaleSlot.bottom - 24}px" style:width="{scaleSlot.axis - 4}px" aria-label="가격축 자동 범위로" use:tip={'가격축 자동 범위로(가격축 두 번 누르기와 같다)'} onclick={setAutoScale}>자동</button>
+      <button type="button" class="auto" style:top="{scaleSlot.bottom - 24}px" style:width="{scaleSlot.axis - 4}px" aria-label="가격축 자동 범위로" onclick={setAutoScale}>자동</button>
     {/if}
     {#if interactive && legend}
       <div class="lgd tnum">
