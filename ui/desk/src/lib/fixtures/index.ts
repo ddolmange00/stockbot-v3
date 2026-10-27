@@ -22,6 +22,9 @@ import marketSessionB from '../../../../../rust/stock-host/tests/fixtures/market
 import dictionary from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/symbol_dictionary.json';
 import searchSamsung from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/symbol_search_samsung.json';
 import runtimeAccountKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_account_kr.json';
+import runtimePnlKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_pnl_kr.json';
+import runtimePnlTossKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_pnl_toss_kr.json';
+import runtimePnlUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_pnl_us.json';
 import runtimeAccountUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_account_us.json';
 import runtimeAutoKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_auto_kr.json';
 import runtimeAutoUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_auto_us.json';
@@ -289,6 +292,10 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR'
         ? wrap('ui.runtime_gates.v1', 'f1a0c3e5b7d91e03', RUNTIME_GATES.kr as unknown as Golden)
         : wrap('ui.runtime_gates.v1', 'f1a0c3e5b7d91e04', RUNTIME_GATES.us as unknown as Golden);
+    // 계좌 손익 — 생산자 골든(`surface_runtime_pnl.rs`): 모의 국장 · 미장(증권사 마감 기록, 빈 날 사유), 실계좌 = 토스 국장 표본(골든에 files 없음 → 빈 목록).
+    case 'pnl':
+      if (req.account === 'toss') return req.market === 'KR' ? wrap('ui.runtime_pnl.v1', 'f1a0c3e5b7d91f13', { files: [], ...runtimePnlTossKr } as Golden) : null;
+      return req.market === 'KR' ? wrap('ui.runtime_pnl.v1', 'f1a0c3e5b7d91f11', runtimePnlKr as Golden) : wrap('ui.runtime_pnl.v1', 'f1a0c3e5b7d91f12', runtimePnlUs as Golden);
     // DESK-1018 C3 포트 위험 — 손으로 쓴 견본(`portfolioRisk.ts`): 국장 = 보유 3 · 오늘 다 판 1 · 평가 전 1, 미장 = 계좌 없음.
     case 'portfolioRisk':
       return req.market === 'KR'

@@ -49,6 +49,8 @@ export const PAGES: readonly PageDef[] = [
     tabs: [
       { id: 'setups', label: '셋업' },
       { id: 'portfolio', label: '포트폴리오' },
+      // 정민님 2026-10-27 시안 V2 — 날짜별 · 기간별 손익과 성장 곡선(ui.runtime_pnl.v1).
+      { id: 'pnl', label: '수익' },
     ],
   },
   {

@@ -1,0 +1,262 @@
+/**
+ * `ui.runtime_pnl.v1` — 계좌 손익(정민님 2026-10-27 "일별 pnl 월별 pnl … 누적으로 보면서 성장을 한눈에 볼 수 있는 차트 … 일 주 월
+ * 단위로 나눠서 볼 수 있는 차트는 하나로", 시안 V2 = 자동매매 수익 탭). 생산자 = `stock-surface` `GET /api/v1/runtime/pnl?market=&account=`
+ * (요청 때 읽음 — `surface_http/runtime/pnl.rs`).
+ *
+ * 규칙
+ * - 금액은 서버 십진 문자열 그대로(화면은 더하거나 나누지 않는다). 기간 변동 · 달력 칸 · 곡선 점 · 월 합계 모두 서버 값.
+ * - 한 응답에 기준 하나(`basis`): 모의 = 증권사 마감 잔고 기록(BROKER_ACCOUNT_DAY), 실계좌 = 토스 표본(TOSS_PNL_SAMPLE). 섞지 않는다.
+ * - 값이 없으면 null + `<칸>_blank_reason`(응답 입구에서 문장으로) — 기록 없는 날은 빈 점 · 빈 칸으로 그리고 사유를 단다(0 이 아니다).
+ * - 곡선의 일 · 주 · 월은 서버가 묶은 목록을 바꿔 그릴 뿐(화면이 묶지 않는다).
+ */
+import { fail, has, intOrNull, list, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type Obj } from './guard';
+
+export const RUNTIME_PNL_SCHEMA = 'ui.runtime_pnl.v1';
+export const PNL_PERIODS = ['today', 'week', 'month', 'year', 'since_opening'] as const;
+export type PnlPeriodId = (typeof PNL_PERIODS)[number];
+export const PNL_SCALES = ['day', 'week', 'month'] as const;
+export type PnlScale = (typeof PNL_SCALES)[number];
+
+const why = (o: Obj, key: string, path: string): string | null => strOrNull(opt(o, `${key}_blank_reason`) ?? null, `${path}.${key}_blank_reason`);
+const s = (o: Obj, key: string, path: string): string | null => strOrNull(opt(o, key) ?? null, `${path}.${key}`);
+const n = (o: Obj, key: string, path: string): number | null => intOrNull(opt(o, key) ?? null, `${path}.${key}`);
+function bool(value: unknown, path: string): boolean {
+  if (typeof value !== 'boolean') fail(path, '불리언', value);
+  return value;
+}
+
+export interface PnlBaseline {
+  amount: string;
+  /** 개설 기준 세션(그 세션 마감 = 개설 금액). */
+  session: string | null;
+  opened_on: string | null;
+  source: string;
+}
+
+/** 거래일 하루 — 마감 총평가 · 앞 마감 대비 변동 · 실현 · 수수료 · 평가 변동(파생). */
+export interface PnlDay {
+  session: string;
+  provisional: boolean;
+  close_total: string | null;
+  close_total_blank_reason: string | null;
+  change: string | null;
+  change_blank_reason: string | null;
+  change_pct: string | null;
+  realized: string | null;
+  realized_sells: number | null;
+  fees: string | null;
+  fees_blank_reason: string | null;
+  unrealized_change: string | null;
+}
+
+/** 기간(오늘 · 이번 주 · 이번 달 · 올해 · 개설 이후) 변동. */
+export interface PnlPeriod {
+  start: string | null;
+  from_session: string | null;
+  from_total: string | null;
+  to_session: string | null;
+  to_total: string | null;
+  to_provisional: boolean;
+  change: string | null;
+  change_blank_reason: string | null;
+  change_pct: string | null;
+  realized: string | null;
+  unrealized_change: string | null;
+}
+
+/** 곡선 한 점(일 = 세션, 주 · 월 = 그 묶음의 마지막 마감). */
+export interface PnlPoint {
+  session: string | null;
+  from: string | null;
+  value: string | null;
+  value_blank_reason: string | null;
+  provisional: boolean;
+  sessions: number | null;
+  sessions_with_record: number | null;
+}
+
+export interface PnlMonth {
+  month: string;
+  from_total: string | null;
+  to_total: string | null;
+  to_provisional: boolean;
+  change: string | null;
+  change_blank_reason: string | null;
+  pct: string | null;
+  realized: string | null;
+  fees: string | null;
+  fees_blank_reason: string | null;
+  unrealized_change: string | null;
+  sessions: number | null;
+  sessions_with_record: number | null;
+}
+
+export interface PnlData {
+  market: 'KR' | 'US';
+  account: string;
+  currency: string;
+  basis: string;
+  basis_text: string | null;
+  /** 실계좌(토스)는 개설 기록이 없어 null + 사유 — 기간 시작은 첫 표본. */
+  baseline: PnlBaseline | null;
+  baseline_blank_reason: string | null;
+  curve: { start: { kind: string; session: string | null; value: string | null }; day: PnlPoint[]; week: PnlPoint[]; month: PnlPoint[] };
+  days: PnlDay[];
+  periods: Record<PnlPeriodId, PnlPeriod>;
+  months: PnlMonth[];
+  /** 입출금을 손익과 가를 수 없는 원천(토스) — 기간 변동에 입출금이 섞인다. */
+  flows_unknown: boolean;
+  last_closed_session: string | null;
+  rules: Record<string, string>;
+}
+
+export type PnlEnvelope = Envelope<typeof RUNTIME_PNL_SCHEMA, PnlData>;
+
+function day(value: unknown, path: string): PnlDay {
+  const o = obj(value, path);
+  return {
+    session: str(has(o, 'session', path), `${path}.session`),
+    provisional: bool(has(o, 'provisional', path), `${path}.provisional`),
+    close_total: s(o, 'close_total', path),
+    close_total_blank_reason: why(o, 'close_total', path) ?? strOrNull(opt(o, 'blank_reason') ?? null, `${path}.blank_reason`),
+    change: s(o, 'change', path),
+    change_blank_reason: why(o, 'change', path),
+    change_pct: s(o, 'change_pct', path),
+    realized: s(o, 'realized', path),
+    realized_sells: n(o, 'realized_sells', path),
+    fees: s(o, 'fees', path),
+    fees_blank_reason: why(o, 'fees', path),
+    unrealized_change: s(o, 'unrealized_change', path),
+  };
+}
+
+function period(value: unknown, path: string): PnlPeriod {
+  const o = obj(value, path);
+  return {
+    start: s(o, 'start', path),
+    from_session: s(o, 'from_session', path),
+    from_total: s(o, 'from_total', path),
+    to_session: s(o, 'to_session', path),
+    to_total: s(o, 'to_total', path),
+    to_provisional: opt(o, 'to_provisional') === true,
+    change: s(o, 'change', path),
+    change_blank_reason: why(o, 'change', path),
+    change_pct: s(o, 'change_pct', path),
+    realized: s(o, 'realized', path),
+    unrealized_change: s(o, 'unrealized_change', path),
+  };
+}
+
+function point(value: unknown, path: string): PnlPoint {
+  const o = obj(value, path);
+  return {
+    session: s(o, 'session', path),
+    from: s(o, 'from', path),
+    value: s(o, 'value', path),
+    value_blank_reason: why(o, 'value', path),
+    provisional: opt(o, 'provisional') === true,
+    sessions: n(o, 'sessions', path),
+    sessions_with_record: n(o, 'sessions_with_record', path),
+  };
+}
+
+function month(value: unknown, path: string): PnlMonth {
+  const o = obj(value, path);
+  return {
+    month: str(has(o, 'month', path), `${path}.month`),
+    from_total: s(o, 'from_total', path),
+    to_total: s(o, 'to_total', path),
+    to_provisional: opt(o, 'to_provisional') === true,
+    change: s(o, 'change', path),
+    change_blank_reason: why(o, 'change', path),
+    pct: s(o, 'pct', path),
+    realized: s(o, 'realized', path),
+    fees: s(o, 'fees', path),
+    fees_blank_reason: why(o, 'fees', path),
+    unrealized_change: s(o, 'unrealized_change', path),
+    sessions: n(o, 'sessions', path),
+    sessions_with_record: n(o, 'sessions_with_record', path),
+  };
+}
+
+export function parseRuntimePnl(raw: unknown): PnlEnvelope {
+  return parseEnvelope(raw, RUNTIME_PNL_SCHEMA, (value, path) => {
+    const o = obj(value, path);
+    const curve = obj(has(o, 'curve', path), `${path}.curve`);
+    const cp = `${path}.curve`;
+    const start = obj(has(curve, 'start', cp), `${cp}.start`);
+    const periods = obj(has(o, 'periods', path), `${path}.periods`);
+    const base = opt(o, 'baseline');
+    const rules = obj(opt(o, 'rules') ?? {}, `${path}.rules`);
+    return {
+      market: oneOf(has(o, 'market', path), `${path}.market`, ['KR', 'US'] as const),
+      account: str(has(o, 'account', path), `${path}.account`),
+      currency: str(has(o, 'currency', path), `${path}.currency`),
+      basis: str(has(o, 'basis', path), `${path}.basis`),
+      basis_text: s(o, 'basis_text', path),
+      baseline:
+        base === null || base === undefined
+          ? null
+          : (() => {
+              const b = obj(base, `${path}.baseline`);
+              const bp = `${path}.baseline`;
+              return { amount: str(has(b, 'amount', bp), `${bp}.amount`), session: s(b, 'session', bp), opened_on: s(b, 'opened_on', bp), source: str(has(b, 'source', bp), `${bp}.source`) };
+            })(),
+      baseline_blank_reason: why(o, 'baseline', path),
+      curve: {
+        start: { kind: str(has(start, 'kind', `${cp}.start`), `${cp}.start.kind`), session: s(start, 'session', `${cp}.start`), value: s(start, 'value', `${cp}.start`) },
+        day: list(has(curve, 'day', cp), `${cp}.day`, point),
+        week: list(has(curve, 'week', cp), `${cp}.week`, point),
+        month: list(has(curve, 'month', cp), `${cp}.month`, point),
+      },
+      days: list(has(o, 'days', path), `${path}.days`, day),
+      periods: Object.fromEntries(PNL_PERIODS.map((id) => [id, period(has(periods, id, `${path}.periods`), `${path}.periods.${id}`)])) as Record<PnlPeriodId, PnlPeriod>,
+      months: list(has(o, 'months', path), `${path}.months`, month),
+      flows_unknown: bool(has(o, 'flows_unknown', path), `${path}.flows_unknown`),
+      last_closed_session: s(o, 'last_closed_session', path),
+      rules: Object.fromEntries(Object.entries(rules).map(([k, v]) => [k, str(v, `${path}.rules.${k}`)])),
+    };
+  });
+}
+
+/** 십진 문자열 → 수(그리기 · 비교용 — 글자는 서버 문자열을 쓴다). 값 없으면 null. */
+export function decimal(v: string | null): number | null {
+  if (v === null) return null;
+  const x = Number(v);
+  return Number.isFinite(x) ? x : null;
+}
+
+/**
+ * 곡선 그리기 좌표 — 서버 점 순서 그대로, 시작점(개설 금액)을 맨 앞에. 빈 점(null)은 선을 끊는다. 개설 기준 세션의 점은 시작점이 그 값이라
+ * 겹쳐 세우지 않는다(그 세션 마감 = 개설 금액 — 서버 `curve.start`).
+ */
+export function curvePoints(d: PnlData, scale: PnlScale): { label: string; value: number | null; provisional: boolean; reason: string | null }[] {
+  const start = decimal(d.curve.start.value);
+  const at = d.curve.start.session;
+  const rows = d.curve[scale]
+    .filter((p) => start === null || at === null || (p.session ?? '') > at)
+    .map((p) => ({ label: p.session ?? p.from ?? '', value: decimal(p.value), provisional: p.provisional, reason: p.value_blank_reason }));
+  return start === null ? rows : [{ label: at ?? '시작', value: start, provisional: false, reason: null }, ...rows];
+}
+
+/** 한 달 달력 칸(월요일 시작 7칸 × 주) — 그 달의 각 날짜에 서버 일 행(없으면 null). */
+export function calendarWeeks(d: PnlData, ym: string): ({ date: string; day: PnlDay | null; inMonth: boolean } | null)[][] {
+  const [y, m] = ym.split('-').map(Number);
+  const first = new Date(Date.UTC(y, m - 1, 1));
+  const lead = (first.getUTCDay() + 6) % 7;
+  const days = new Map(d.days.map((x) => [x.session, x]));
+  const total = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const cells: ({ date: string; day: PnlDay | null; inMonth: boolean } | null)[] = Array.from({ length: lead }, () => null);
+  for (let i = 1; i <= total; i++) {
+    const date = `${ym}-${String(i).padStart(2, '0')}`;
+    cells.push({ date, day: days.get(date) ?? null, inMonth: true });
+  }
+  while (cells.length % 7) cells.push(null);
+  return Array.from({ length: cells.length / 7 }, (_, w) => cells.slice(w * 7, w * 7 + 7));
+}
+
+/** 응답의 달(YYYY-MM) 목록, 최신 먼저. */
+export function monthsOf(d: PnlData): string[] {
+  return [...new Set(d.days.map((x) => x.session.slice(0, 7)))].sort().reverse();
+}
+

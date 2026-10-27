@@ -66,6 +66,7 @@ import {
 import { parseHoldingEvents, type HoldingEventsEnvelope } from './holdingEvents';
 import { parseRuntimeGates, type GatesEnvelope } from './runtimeGates';
 import { parsePortfolioRisk, type PortfolioRiskEnvelope } from './portfolioRisk';
+import { parseRuntimePnl, type PnlEnvelope } from './runtimePnl';
 import { parseScenarioBoard, type ScenarioBoardEnvelope } from './scenarioBoard';
 
 export const RUNTIME_SCHEMA = {
@@ -85,6 +86,8 @@ export const RUNTIME_SCHEMA = {
   portfolioRisk: 'ui.portfolio_risk.v1',
   /** DESK-1018 C7 시나리오 보드(열린 시나리오·로트 전부 — 요청 때 읽음, `scenarioBoard.ts`). */
   scenarioBoard: 'ui.scenario_board.v1',
+  /** 계좌 손익 — 일 · 주 · 월 · 개설 이후 · 곡선(요청 때 읽음, `runtimePnl.ts` — 정민님 2026-10-27 수익 탭). */
+  pnl: 'ui.runtime_pnl.v1',
 } as const;
 
 export const MARKETS = ['KR', 'US'] as const;
@@ -2247,7 +2250,9 @@ export type RuntimeRequest =
   | { kind: 'gates'; market: RuntimeMarket }
   | { kind: 'portfolioRisk'; market: RuntimeMarket }
   /** `rows: 'LOT'` = 로트만(자동매매 보유 표 — 열린 시나리오 전부를 받지 않음). */
-  | { kind: 'scenarioBoard'; market: RuntimeMarket; rows?: 'LOT' };
+  | { kind: 'scenarioBoard'; market: RuntimeMarket; rows?: 'LOT' }
+  /** 계좌 손익(모의 = 증권사 마감 잔고 기록, 실계좌 = 토스 표본). */
+  | { kind: 'pnl'; market: RuntimeMarket; account: 'paper' | 'toss' };
 
 export function runtimePath(req: RuntimeRequest): string {
   switch (req.kind) {
@@ -2267,6 +2272,8 @@ export function runtimePath(req: RuntimeRequest): string {
       return `/api/v1/runtime/portfolio-risk?${new URLSearchParams({ market: req.market })}`;
     case 'scenarioBoard':
       return `/api/v1/runtime/scenario-board?${new URLSearchParams({ market: req.market, ...(req.rows ? { rows: req.rows } : {}) })}`;
+    case 'pnl':
+      return `/api/v1/runtime/pnl?${new URLSearchParams({ market: req.market, account: req.account })}`;
   }
 }
 
@@ -2278,7 +2285,8 @@ export type RuntimeDetailEnvelope =
   | HoldingEventsEnvelope
   | GatesEnvelope
   | PortfolioRiskEnvelope
-  | ScenarioBoardEnvelope;
+  | ScenarioBoardEnvelope
+  | PnlEnvelope;
 
 export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): RuntimeDetailEnvelope {
   switch (kind) {
@@ -2298,6 +2306,8 @@ export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): 
       return parsePortfolioRisk(raw);
     case 'scenarioBoard':
       return parseScenarioBoard(raw);
+    case 'pnl':
+      return parseRuntimePnl(raw);
   }
 }
 

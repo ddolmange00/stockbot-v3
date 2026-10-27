@@ -17,6 +17,7 @@
   import { discoverState } from '../discover/state.svelte';
   import MarketDesk from './MarketDesk.svelte';
   import PortfolioHost from './PortfolioHost.svelte';
+  import PnlTab from './PnlTab.svelte';
 
   let { tab }: { tab: string } = $props();
 
@@ -28,13 +29,15 @@
 </script>
 
 <PageFrame page="auto" {tab} tabHref={(t) => tabPath('auto', t)}>
-  <div class="body" class:pf={tab === 'portfolio'}>
+  <div class="body" class:pf={tab === 'portfolio' || tab === 'pnl'}>
   <!-- 시장 — 첫 줄(요약 · 계좌 줄) 오른쪽 끝에 얹는다(시안: 하위 탭 줄 오른쪽). 폰은 제 줄. -->
   <div class="mk">
     <Segmented label="시장" options={MARKETS} value={discoverState.market} onchange={(m: DiscoverMarket) => discoverState.setMarket(m)} />
   </div>
   {#if tab === 'portfolio'}
     <PortfolioHost market={discoverState.market} />
+  {:else if tab === 'pnl'}
+    <PnlTab market={discoverState.market} />
   {:else}
     {#key discoverState.market}
       <MarketDesk market={discoverState.market}>
@@ -62,7 +65,8 @@
 
   /* 첫 줄이 시장 선택 밑으로 들어가지 않게 — 요약 줄 · 계좌 줄 오른쪽을 비운다. */
   .body :global(.desk > .summary),
-  .body :global(.host > .pick:first-child) {
+  .body :global(.host > .pick:first-child),
+  .body :global(.pnl > .pick:first-child) {
     padding-right: 132px;
   }
 
