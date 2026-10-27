@@ -2,8 +2,8 @@
 //! production writers filled:
 //!
 //! * **KR paper** — `stockctl paper adopt` enters two round trips of KR-PAPER-1 (005930 bought
-//!   10-20 and sold 10-21; 000660 bought 10-22 and sold 10-23 at ten times its price) and two
-//!   open lots (035720 bought 10-21, 035420 bought 10-26), then `stockctl paper restate-fill` sets
+//!   10-20 and sold 10-21; 000660 bought 10-22 and sold 10-23 at ten times its price; 035420
+//!   bought and sold 10-26) and an open lot (035720 bought 10-21), then `stockctl paper restate-fill` sets
 //!   that sell to the price it filled at (runtime generation 30, the PAX shape); the runner's
 //!   session rows are written by `day_records::write_account_day` for 10-20, 10-22 (no fees
 //!   stated) and 10-26 (fees 0) — 10-21 and 10-23 have none — and the opening record says the
@@ -390,10 +390,11 @@ fn kr_state(temp: &Temp) -> (PathBuf, PathBuf) {
                 {"instrument_id": "000660", "stop": 95_000, "note": "closed",
                  "buy": order("0000034940", 100_000, "2026-10-22T10:00:00+09:00"),
                  "sell": order("0000034950", 1_100_000, "2026-10-23T10:00:00+09:00")},
+                {"instrument_id": "035420", "stop": 190_000, "note": "closed the same day",
+                 "buy": order("0000034970", 200_000, "2026-10-26T10:00:00+09:00"),
+                 "sell": order("0000034980", 201_000, "2026-10-26T14:00:00+09:00")},
                 {"instrument_id": "035720", "stop": 45_000, "note": "open",
-                 "buy": order("0000034960", 50_000, "2026-10-21T11:00:00+09:00")},
-                {"instrument_id": "035420", "stop": 190_000, "note": "open",
-                 "buy": order("0000034970", 200_000, "2026-10-26T11:00:00+09:00")}
+                 "buy": order("0000034960", 50_000, "2026-10-21T11:00:00+09:00")}
             ]
         })
         .to_string(),
@@ -592,7 +593,10 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
     assert_eq!(broker["close_basis"], pnl::BROKER_ACCOUNT_DAY);
     assert_eq!(broker["close_total"], "100010000");
     assert_eq!(broker["fees"], "0");
-    assert_eq!(broker["fees_restored"], fee(false, 200_000).to_string());
+    assert_eq!(
+        broker["fees_restored"],
+        (fee(false, 200_000) + fee(true, 201_000)).to_string()
+    );
     assert_eq!(broker["fees_restored_basis"], pnl::PAPER_COST_SCHEDULE);
     assert_eq!(
         broker["fees_restored_schedule"],
@@ -601,11 +605,12 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
     assert_eq!(broker["close_read_at"], "2026-10-26T11:51:00.000000Z");
     assert_eq!(
         broker["restored"]["total"],
-        (cash_10_23 - 200_000 - fee(false, 200_000) + 54_000 + 210_000).to_string()
+        (cash_10_23 - 200_000 - fee(false, 200_000) + 201_000 - fee(true, 201_000) + 54_000)
+            .to_string()
     );
     // Each sell dated by its fill notice; the restated one at the true price.
     let sells = data["realized"]["sells"].as_array().unwrap();
-    assert_eq!(sells.len(), 2);
+    assert_eq!(sells.len(), 3);
     assert!(sells.iter().all(|s| s["date_source"] == "BROKER_FILL"));
     let restated = sells
         .iter()

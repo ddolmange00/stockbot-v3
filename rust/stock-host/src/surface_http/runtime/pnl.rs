@@ -1083,7 +1083,7 @@ fn close_point(
     row: Option<&AccountDay>,
     first_recorded: Option<NaiveDate>,
     restored: Option<&Restored>,
-    schedule: &Option<String>,
+    schedule: &Result<String, Value>,
 ) -> Point {
     let extra = restored_extra(restored, schedule);
     if let (None, Some(restored)) = (row, restored) {
@@ -1742,7 +1742,7 @@ impl LakeCloses<'_> {
 }
 
 /// The `restored` block of a day row.
-fn restored_json(restored: &Restored, schedule: &Option<String>) -> Value {
+fn restored_json(restored: &Restored, schedule: &Result<String, Value>) -> Value {
     let mut map = Map::new();
     for (key, value) in [
         ("total", &restored.total),
@@ -1756,7 +1756,10 @@ fn restored_json(restored: &Restored, schedule: &Option<String>) -> Value {
         }
     }
     map.insert("fees_basis".into(), json!(PAPER_COST_SCHEDULE));
-    map.insert("fee_schedule".into(), json!(schedule));
+    map.insert("fee_schedule".into(), json!(schedule.as_ref().ok()));
+    if let Err(why) = schedule {
+        map.insert("fee_schedule_blank_reason".into(), why.clone());
+    }
     map.insert("fill_count".into(), json!(restored.fills));
     map.insert("fills_through".into(), json!(restored.fills_through));
     map.insert("prices".into(), json!(restored.prices));
@@ -1766,7 +1769,10 @@ fn restored_json(restored: &Restored, schedule: &Option<String>) -> Value {
 
 /// `fees_restored` · `fees_restored_basis` · `fees_restored_schedule` · `restored` of a paper
 /// day from `restored` (`None` = the session was not restored: the baseline session).
-fn restored_extra(restored: Option<&Restored>, schedule: &Option<String>) -> Map<String, Value> {
+fn restored_extra(
+    restored: Option<&Restored>,
+    schedule: &Result<String, Value>,
+) -> Map<String, Value> {
     let mut extra = Map::new();
     let Some(restored) = restored else {
         return extra;
@@ -1776,7 +1782,13 @@ fn restored_extra(restored: Option<&Restored>, schedule: &Option<String>) -> Map
         extra.insert("fees_restored_blank_reason".into(), why.clone());
     }
     extra.insert("fees_restored_basis".into(), json!(PAPER_COST_SCHEDULE));
-    extra.insert("fees_restored_schedule".into(), json!(schedule));
+    extra.insert(
+        "fees_restored_schedule".into(),
+        json!(schedule.as_ref().ok()),
+    );
+    if let Err(why) = schedule {
+        extra.insert("fees_restored_schedule_blank_reason".into(), why.clone());
+    }
     extra.insert("restored".into(), restored_json(restored, schedule));
     extra
 }
@@ -1951,7 +1963,7 @@ pub fn paper(
         .map_err(sql_refused)?;
     let replayed = account_fills(&tx, &times, &account_id, &mut defects)?;
     let costs = paper_costs(opened.instruments.paper_decl(&account_id), market);
-    let schedule = costs.as_ref().ok().map(schedule_version);
+    let schedule = costs.as_ref().map(schedule_version).map_err(Clone::clone);
     let fills = broker_fills(
         &tx,
         &account_id,
@@ -2325,6 +2337,10 @@ pub fn read(store: &Store, market: Option<&str>, account: Option<&str>, now_us: 
 mod tests {
     use super::*;
 
+    fn no_schedule() -> Result<String, Value> {
+        Err(why("DESK_PNL_RESTORE_NO_FEE_SCHEDULE", &[], Some("test")))
+    }
+
     fn d(month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, month, day).unwrap()
     }
@@ -2490,10 +2506,10 @@ mod tests {
 
     #[test]
     fn a_gap_blanks_its_change_and_the_next_and_the_period_names_the_missing_session() {
-        let gap = close_point(d(10, 21), None, Some(d(10, 20)), None, &None);
+        let gap = close_point(d(10, 21), None, Some(d(10, 20)), None, &no_schedule());
         let s = series(
             vec![
-                close_point(d(10, 19), None, Some(d(10, 20)), None, &None),
+                close_point(d(10, 19), None, Some(d(10, 20)), None, &no_schedule()),
                 close(d(10, 20), 1_100),
                 gap,
                 close(d(10, 22), 1_050),
@@ -2541,14 +2557,19 @@ mod tests {
         // A month whose previous close is missing is blank naming it.
         let s = series(
             vec![
-                close_point(d(10, 19), None, None, None, &None),
+                close_point(d(10, 19), None, None, None, &no_schedule()),
                 close(d(10, 20), 1),
             ],
             d(11, 2),
         );
         let mut s = s;
-        s.points
-            .push(close_point(d(10, 30), None, Some(d(10, 20)), None, &None));
+        s.points.push(close_point(
+            d(10, 30),
+            None,
+            Some(d(10, 20)),
+            None,
+            &no_schedule(),
+        ));
         s.points.push(close(d(11, 2), 5));
         let months = s.months();
         let november = months.iter().find(|m| m["month"] == "2026-11").unwrap();
@@ -2578,7 +2599,7 @@ mod tests {
             source: "US 합산".into(),
             as_of_ns: 1,
         };
-        let point = close_point(d(10, 27), Some(&row), Some(d(10, 27)), None, &None);
+        let point = close_point(d(10, 27), Some(&row), Some(d(10, 27)), None, &no_schedule());
         assert_eq!(point.value.unwrap().text(), "98657.7300");
         let why = point.fees.unwrap_err();
         assert_eq!(
@@ -2749,7 +2770,7 @@ mod tests {
             &[d(10, 21), d(10, 22)],
             &mut lake,
         );
-        let schedule = Some("KR-KIS-PAPER-CONTEST-2026".to_string());
+        let schedule: Result<String, Value> = Ok("KR-KIS-PAPER-CONTEST-2026".to_string());
         let row = AccountDay {
             session: "2026-10-21".into(),
             account_id: "KR-PAPER-1".into(),
@@ -2793,7 +2814,7 @@ mod tests {
         assert_eq!(gap.extra["restored"]["fills_through"], 1);
         let s = series(
             vec![
-                close_point(d(10, 19), None, Some(d(10, 21)), None, &None),
+                close_point(d(10, 19), None, Some(d(10, 21)), None, &no_schedule()),
                 broker,
                 gap,
             ],
