@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use stock_broker_kis::inquiry::{BuyingPower, Holding};
 use stock_broker_kis::net::{Balance, DailyCcld};
 use stock_broker_kis::order::{
-    AmbiguousStage, CashOrder, OrderOutcome, OrderSide, Pdno, RvseCnclOrder,
+    AmbiguousStage, CashOrder, OrderAnswer, OrderOutcome, OrderSide, Pdno, RvseCnclOrder,
 };
 use stock_broker_kis::value::KisDecimal;
 use stock_data::calendar::TradingDaySet;
@@ -66,6 +66,10 @@ struct Broker {
     daily: Vec<DailyCcldRow>,
     /// The answer's 상한가 (기준가 71,000: KRX's is 92,300).
     mxpr: &'static str,
+    /// The answer's 하한가 (KRX's is 49,700).
+    llam: &'static str,
+    /// A cancel row (`orgn_odno` = the order cancelled) per accepted cancel.
+    cancel_rows: bool,
 }
 
 impl Broker {
@@ -86,7 +90,41 @@ impl Broker {
             rows_on_accept: false,
             daily: Vec::new(),
             mxpr: "92300",
+            llam: "49700",
+            cancel_rows: false,
         }
+    }
+}
+
+/// The answer KIS gave, as the sender reads it.
+fn answer_of(outcome: &OrderOutcome) -> OrderAnswer {
+    match outcome {
+        OrderOutcome::Accepted {
+            odno,
+            org_no,
+            ord_time,
+            msg_cd,
+        } => OrderAnswer {
+            http_status: Some(200),
+            rt_cd: Some("0".to_string()),
+            msg_cd: Some(msg_cd.clone()),
+            msg1: Some("모의투자 매도주문이 완료 되었습니다.".to_string()),
+            odno: Some(odno.clone()),
+            org_no: org_no.clone(),
+            ord_time: ord_time.clone(),
+        },
+        OrderOutcome::Rejected {
+            http_status,
+            msg_cd,
+            msg,
+        } => OrderAnswer {
+            http_status: Some(*http_status),
+            rt_cd: Some("1".to_string()),
+            msg_cd: Some(msg_cd.clone()),
+            msg1: Some(msg.clone()),
+            ..OrderAnswer::default()
+        },
+        _ => OrderAnswer::default(),
     }
 }
 
@@ -148,7 +186,7 @@ impl OneNameBroker for Broker {
     fn price(&mut self, _pdno: &Pdno) -> Result<Value, String> {
         Ok(
             json!({ "rt_cd": "0", "output": { "vi_cls_code": self.vi, "ovtm_vi_cls_code": "N", "stck_prpr": "71500",
-                                              "stck_sdpr": "71000", "stck_mxpr": self.mxpr, "stck_llam": "49700" } }),
+                                              "stck_sdpr": "71000", "stck_mxpr": self.mxpr, "stck_llam": self.llam } }),
         )
     }
 
@@ -167,7 +205,7 @@ impl OneNameBroker for Broker {
         })
     }
 
-    fn send_cash(&mut self, order: &CashOrder) -> Result<OrderOutcome, String> {
+    fn send_cash(&mut self, order: &CashOrder) -> Result<(OrderOutcome, OrderAnswer), String> {
         self.sent.push(order.clone());
         let answer = self
             .cash_answers
@@ -201,19 +239,36 @@ impl OneNameBroker for Broker {
             self.fill_after = after;
             self.target = target;
         }
-        Ok(answer)
+        let echo = answer_of(&answer);
+        Ok((answer, echo))
     }
 
-    fn send_cancel(&mut self, order: &RvseCnclOrder) -> Result<OrderOutcome, String> {
+    fn send_cancel(
+        &mut self,
+        order: &RvseCnclOrder,
+    ) -> Result<(OrderOutcome, OrderAnswer), String> {
         self.cancels.push(order.clone());
         let answer = self
             .cancel_answers
             .pop_front()
             .unwrap_or_else(|| accepted("0000012399"));
-        if matches!(answer, OrderOutcome::Accepted { .. }) {
+        if let OrderOutcome::Accepted { odno, .. } = &answer {
             self.fill_after = None;
+            if self.cancel_rows {
+                self.daily.push(DailyCcldRow {
+                    fields: [
+                        ("odno", odno.clone()),
+                        ("orgn_odno", order.orig_odno.clone()),
+                        ("pdno", "005930".to_string()),
+                        ("rmn_qty", "0".to_string()),
+                    ]
+                    .into_iter()
+                    .collect(),
+                });
+            }
         }
-        Ok(answer)
+        let echo = answer_of(&answer);
+        Ok((answer, echo))
     }
 }
 
@@ -263,6 +318,7 @@ fn plan(send: bool) -> OneNamePlan {
         ),
         send,
         run_id: "paper-one-name-test".to_string(),
+        mode: OneNameMode::RoundTrip,
     }
 }
 
@@ -508,4 +564,226 @@ fn the_report_compares_the_brokers_daily_limits_with_the_rule() {
     broker.mxpr = "";
     let report = go(false, &mut broker, KillRead::Clear, kst(10, 10));
     assert_eq!(band(&report)["result"], json!("UNREADABLE:stck_mxpr"));
+}
+
+// ── the stop-limit probe (2026-10-27) ────────────────────────────────────────
+
+/// A probe plan: one share, the bin's default window 09:05–15:00.
+fn probe_plan(send: bool) -> OneNamePlan {
+    OneNamePlan {
+        window: (
+            NaiveTime::from_hms_opt(9, 5, 0).expect("time"),
+            NaiveTime::from_hms_opt(15, 0, 0).expect("time"),
+        ),
+        mode: OneNameMode::StopLimitProbe,
+        ..plan(send)
+    }
+}
+
+/// A broker holding five shares whose stop never fires.
+fn holding_broker() -> Broker {
+    let mut broker = Broker::new();
+    broker.held = 5;
+    broker.sell_fill_after = None;
+    broker
+}
+
+fn probe(send: bool, broker: &mut Broker, at: i64) -> OneNameReport {
+    let mut clock = Clock { now: at };
+    run(
+        &probe_plan(send),
+        &frame(),
+        broker,
+        &Kill(KillRead::Clear),
+        &mut clock,
+    )
+}
+
+fn step<'r>(report: &'r OneNameReport, name: &str) -> &'r Value {
+    &report
+        .steps
+        .iter()
+        .find(|step| step.step == name)
+        .unwrap_or_else(|| panic!("no {name} step: {report:#?}"))
+        .detail
+}
+
+/// 하한가 49,700 (tick 50): trigger 49,800, limit 49,700, both under the bid
+/// 71,400; the rehearsal reads and gates, sends nothing.
+#[test]
+fn a_probe_rehearsal_prices_the_stop_two_ticks_over_the_lower_limit_and_sends_nothing() {
+    let mut broker = holding_broker();
+    broker.capable = false;
+    let report = probe(false, &mut broker, kst(14, 50));
+    assert_eq!(report.outcome, "REHEARSAL", "{report:#?}");
+    assert_eq!(
+        (report.exit, report.mode),
+        (EXIT_REHEARSAL, "STOP_LIMIT_PROBE")
+    );
+    assert!(broker.sent.is_empty() && broker.cancels.is_empty());
+    assert_eq!(
+        step(&report, "stop_limit_prices"),
+        &json!({ "lower_limit": 49_700, "trigger": 49_800, "limit": 49_700,
+                 "ticks_above_lower_limit": 2 })
+    );
+    assert!(step(&report, "preflight_sell")["permit"].is_object());
+}
+
+/// ONE stop-limit SELL of one share, then one cancel restating it; paper's
+/// day's orders hold no row, so the cancel is taken but unconfirmed.
+#[test]
+fn a_probe_sends_one_stop_limit_and_cancels_it_at_once() {
+    let mut broker = holding_broker();
+    let report = probe(true, &mut broker, kst(10, 10));
+    let stop = OrderPrice::StopLimit {
+        trigger_won: 49_800,
+        limit_won: 49_700,
+    };
+    assert_eq!(broker.sent.len(), 1, "{report:#?}");
+    assert_eq!(
+        (
+            broker.sent[0].side,
+            broker.sent[0].qty,
+            broker.sent[0].price
+        ),
+        (OrderSide::Sell, 1, stop)
+    );
+    assert_eq!(broker.cancels.len(), 1);
+    assert_eq!(broker.cancels[0].orig_odno, "0000012345");
+    assert_eq!(
+        broker.cancels[0].action,
+        RvseCnclAction::Cancel { original: stop }
+    );
+    assert_eq!(broker.cancels[0].qty, RvseCnclQty::AllRemaining { qty: 1 });
+    assert_eq!(report.outcome, "CANCEL_UNCONFIRMED", "{report:#?}");
+    assert_eq!(report.exit, EXIT_UNKNOWN);
+    assert_eq!(
+        (report.holding_before, report.holding_after),
+        (Some(5), Some(5))
+    );
+    assert!(
+        report
+            .operator
+            .as_deref()
+            .is_some_and(|line| line.contains("0000012345"))
+    );
+    let sent = step(&report, "send_stop_limit");
+    assert_eq!(sent["answer"]["rt_cd"], json!("0"));
+    assert_eq!(sent["answer"]["odno"], json!("0000012345"));
+    assert!(sent["answer"]["msg1"].is_string());
+    assert_eq!(
+        step(&report, "daily_orders_after_cancel")["cancelled"],
+        json!(false)
+    );
+}
+
+/// With the day's orders' rows, the cancel row confirms it, and the resting
+/// row's stop-limit fields are stated.
+#[test]
+fn a_probe_whose_days_orders_show_the_cancel_is_confirmed() {
+    let mut broker = holding_broker();
+    broker.rows_on_accept = true;
+    broker.cancel_rows = true;
+    let report = probe(true, &mut broker, kst(10, 10));
+    assert_eq!(report.outcome, "STOP_LIMIT_CANCELLED", "{report:#?}");
+    assert_eq!(report.exit, EXIT_ROUND_TRIP);
+    assert_eq!((broker.sent.len(), broker.cancels.len()), (1, 1));
+    assert_eq!(
+        step(&report, "daily_orders_stop_resting")["row"]["fields"]["odno"],
+        json!("0000012345")
+    );
+    let after = step(&report, "daily_orders_after_cancel");
+    assert_eq!(after["cancelled"], json!(true));
+    assert_eq!(after["cancel_rows"].as_array().map(Vec::len), Some(1));
+    assert!(report.operator.is_none());
+}
+
+/// KIS refusing the stop-limit is the probe's answer: recorded as given,
+/// nothing cancelled.
+#[test]
+fn a_refused_stop_limit_is_the_probes_answer() {
+    let mut broker = holding_broker();
+    broker.cash_answers = VecDeque::from([OrderOutcome::Rejected {
+        http_status: 200,
+        msg_cd: "APBK0013".to_string(),
+        msg: "주문구분 오류".to_string(),
+    }]);
+    let report = probe(true, &mut broker, kst(10, 10));
+    assert_eq!(report.outcome, "BROKER_REFUSED", "{report:#?}");
+    assert_eq!(report.exit, EXIT_BROKER_REFUSED);
+    assert!(broker.cancels.is_empty());
+    let sent = step(&report, "send_stop_limit");
+    assert_eq!(sent["answer"]["msg_cd"], json!("APBK0013"));
+    assert_eq!(sent["answer"]["msg1"], json!("주문구분 오류"));
+}
+
+/// A cancel KIS refused leaves the stop resting: a person checks and cancels.
+#[test]
+fn a_refused_probe_cancel_goes_to_a_person() {
+    let mut broker = holding_broker();
+    broker.cancel_answers = VecDeque::from([OrderOutcome::Rejected {
+        http_status: 200,
+        msg_cd: "APBK0918".to_string(),
+        msg: "x".to_string(),
+    }]);
+    let report = probe(true, &mut broker, kst(10, 10));
+    assert_eq!(report.outcome, "UNKNOWN", "{report:#?}");
+    assert_eq!(broker.cancels.len(), 1, "a refusal is not resent");
+    assert!(
+        report
+            .operator
+            .as_deref()
+            .is_some_and(|line| line.contains("취소"))
+    );
+}
+
+/// Nothing held, nothing orderable, an unreadable 하한가, a trigger at the bid:
+/// refused before anything is sent.
+#[test]
+fn a_probe_without_a_held_share_or_a_lower_limit_sends_nothing() {
+    let mut broker = Broker::new();
+    let report = probe(true, &mut broker, kst(10, 10));
+    assert_eq!(report.outcome, "REFUSED", "{report:#?}");
+    assert!(report.reason.contains("orderable"), "{}", report.reason);
+    assert!(broker.sent.is_empty());
+
+    for llam in ["", "abc", "49701"] {
+        let mut broker = holding_broker();
+        broker.llam = llam;
+        let report = probe(true, &mut broker, kst(10, 10));
+        assert_eq!(report.outcome, "REFUSED", "{llam:?}: {report:#?}");
+        assert!(
+            report.reason.contains("stop-limit price"),
+            "{}",
+            report.reason
+        );
+        assert!(broker.sent.is_empty());
+    }
+
+    // 하한가 71,300: the trigger 71,500 is not below the bid 71,400.
+    let mut broker = holding_broker();
+    broker.llam = "71300";
+    let report = probe(true, &mut broker, kst(10, 10));
+    assert_eq!(report.outcome, "REFUSED", "{report:#?}");
+    assert!(report.reason.contains("could fire"), "{}", report.reason);
+    assert!(broker.sent.is_empty());
+
+    // Outside the window (15:10 KST).
+    let mut broker = holding_broker();
+    let report = probe(true, &mut broker, kst(15, 10));
+    assert_eq!(report.outcome, "REFUSED", "{report:#?}");
+    assert!(broker.sent.is_empty());
+}
+
+/// The 하한가 grid: two ticks across a band edge step on each band's own tick.
+#[test]
+fn the_trigger_steps_each_band_on_its_own_tick() {
+    assert_eq!(ticks_above(49_700, 2), Ok(49_800));
+    assert_eq!(ticks_above(49_950, 2), Ok(50_100));
+    assert_eq!(ticks_above(1_998, 2), Ok(2_000));
+    assert_eq!(
+        lower_limit(&json!({ "output": { "stck_llam": "49700" } })),
+        Ok(49_700)
+    );
+    assert!(lower_limit(&json!({ "output": {} })).is_err());
 }

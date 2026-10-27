@@ -15,14 +15,27 @@
 //! (`rust/stock-host/src/execution/shadow_adapter.rs` `build_payload`):
 //! `EXCG_ID_DVSN_CD = KRX` (`order_cash.py:62`; paper routes KRX only),
 //! `SLL_TYPE` `01` 일반매도 on a sell and blank on a buy (`:34, :63`),
-//! `CNDT_PRIC` blank (stop-limit only, `:64`). `ORD_DVSN` `00` 지정가 / `01`
+//! `CNDT_PRIC` blank but on a stop-limit (`:64` "조건가격 (스탑지정가호가 주문 시
+//! 사용)"). `ORD_DVSN` `00` 지정가 / `01`
 //! 시장가 (`legacy/Sample01/kis_domstk.py:54`), a market order's `ORD_UNPR`
 //! `"0"` (`examples_user/domestic_stock/domestic_stock_functions.py:4057`; the
 //! example refuses a blank price, `order_cash.py:96-97`). Quantities and prices
 //! are strings (`order_cash.py:43`).
 //!
+//! A stop-limit ([`OrderPrice::StopLimit`], 정민님 2026-10-27: a broker-resting
+//! protective sell while the runner is down) is `ORD_DVSN` `22` 스톱지정가 with
+//! `ORD_UNPR` its limit and `CNDT_PRIC` its trigger. The code is the KIS
+//! portal's `ORD_DVSN` table; whether the **paper** host takes `22` at all is
+//! `[U]` until the stop-limit probe (`kis-paper-one-name --stop-limit-probe`)
+//! answers. A sell only: the trigger at or above the limit.
+//!
 //! `order-rvsecncl` sends its ten keys (`order_rvsecncl/order_rvsecncl.py:113-124`)
-//! and `CNDT_PRIC` only when non-blank (`:127-128`) — unlike order-cash.
+//! and `CNDT_PRIC` only when non-blank (`:127-128`) — unlike order-cash. A
+//! cancel restates the original's pricing (`chk_order_rvsecncl.py:60-63`), so
+//! the cancel of a stop-limit sends `ORD_DVSN` `22`, its limit and its trigger
+//! as `CNDT_PRIC` — the sample makes the key optional, and this crate reads it
+//! as part of the order restated; whether the paper host needs or ignores it on
+//! a cancel is `[U]` (the probe's cancel settles it).
 //!
 //! # The answer
 //!
@@ -63,6 +76,9 @@ pub const ORD_DVSN_AFTER_BEST_IOC: &str = "45";
 pub const ORD_DVSN_AFTER_BEST_FOK: &str = "46";
 /// `ORD_DVSN` KRX애프터마켓 최우선지정가.
 pub const ORD_DVSN_AFTER_PRIORITY: &str = "47";
+/// `ORD_DVSN` 스톱지정가 (KIS portal order-cash `ORD_DVSN` table; `CNDT_PRIC` =
+/// 조건가격, `order_cash.py:64`). Paper acceptance `[U]` (module doc).
+pub const ORD_DVSN_STOP_LIMIT: &str = "22";
 /// `ORD_UNPR` of a market order (`domestic_stock_functions.py:4057`).
 pub const MARKET_ORD_UNPR: &str = "0";
 /// `EXCG_ID_DVSN_CD`: KRX (`order_cash.py:62`).
@@ -119,6 +135,16 @@ pub enum OrderPrice {
     /// does not state the after-market's `ORD_UNPR`; the first paper check
     /// settles whether the paper venue takes it at all.
     AfterMarketBest,
+    /// 스톱지정가 ([`ORD_DVSN_STOP_LIMIT`]): rests at the broker until the price
+    /// trades at or through `trigger_won` (`CNDT_PRIC`), then works as a limit
+    /// at `limit_won` (`ORD_UNPR`). Regular session, sell only, both positive
+    /// and `limit_won <= trigger_won` (module doc).
+    StopLimit {
+        /// 조건가격, whole 원.
+        trigger_won: u64,
+        /// 주문단가 once triggered, whole 원.
+        limit_won: u64,
+    },
 }
 
 impl OrderPrice {
@@ -127,6 +153,7 @@ impl OrderPrice {
             OrderPrice::Limit { .. } => ORD_DVSN_LIMIT,
             OrderPrice::Market => ORD_DVSN_MARKET,
             OrderPrice::AfterMarketBest => ORD_DVSN_AFTER_BEST,
+            OrderPrice::StopLimit { .. } => ORD_DVSN_STOP_LIMIT,
         }
     }
 
@@ -138,7 +165,43 @@ impl OrderPrice {
             }),
             OrderPrice::Limit { won } => Ok(won.to_string()),
             OrderPrice::Market | OrderPrice::AfterMarketBest => Ok(MARKET_ORD_UNPR.to_string()),
+            OrderPrice::StopLimit { limit_won, .. } => {
+                self.stop_limit()?;
+                Ok(limit_won.to_string())
+            }
         }
+    }
+
+    /// `CNDT_PRIC`: the trigger of a stop-limit, blank for every other pricing.
+    fn condition_price(self) -> Result<String, KisError> {
+        Ok(self
+            .stop_limit()?
+            .map_or_else(String::new, |(trigger, _)| trigger.to_string()))
+    }
+
+    /// A stop-limit's `(trigger, limit)`, checked: both positive and the limit
+    /// at or under the trigger (a sell's). `None` for every other pricing.
+    fn stop_limit(self) -> Result<Option<(u64, u64)>, KisError> {
+        let OrderPrice::StopLimit {
+            trigger_won,
+            limit_won,
+        } = self
+        else {
+            return Ok(None);
+        };
+        if trigger_won == 0 || limit_won == 0 {
+            return Err(KisError::InvalidRequest {
+                field: "CNDT_PRIC",
+                reason: "a stop-limit's trigger and limit must be positive".to_string(),
+            });
+        }
+        if limit_won > trigger_won {
+            return Err(KisError::InvalidRequest {
+                field: "ORD_UNPR",
+                reason: "a stop-limit sell's limit must not be above its trigger".to_string(),
+            });
+        }
+        Ok(Some((trigger_won, limit_won)))
     }
 }
 
@@ -234,7 +297,7 @@ struct CashBody<'a> {
     ord_unpr: String,
     excg_id_dvsn_cd: &'a str,
     sll_type: &'a str,
-    cndt_pric: &'a str,
+    cndt_pric: String,
 }
 
 fn serialize_body<T: Serialize>(body: &T) -> Result<String, KisError> {
@@ -258,11 +321,18 @@ fn positive_qty(qty: u64) -> Result<String, KisError> {
 ///
 /// # Errors
 ///
-/// [`KisError::InvalidRequest`] for a zero quantity or a zero limit price.
+/// [`KisError::InvalidRequest`] for a zero quantity, a zero limit price, and a
+/// stop-limit that is a buy, has a zero price or a limit above its trigger.
 pub fn cash_order_request(
     account: &PaperAccount,
     order: &CashOrder,
 ) -> Result<OrderRequest, KisError> {
+    if matches!(order.price, OrderPrice::StopLimit { .. }) && order.side != OrderSide::Sell {
+        return Err(KisError::InvalidRequest {
+            field: "ORD_DVSN",
+            reason: "a stop-limit is a protective sell only".to_string(),
+        });
+    }
     let body = CashBody {
         cano: account.cano().expose(),
         acnt_prdt_cd: account.product_code(),
@@ -275,7 +345,7 @@ pub fn cash_order_request(
             OrderSide::Sell => SLL_TYPE_ORDINARY,
             OrderSide::Buy => "",
         },
-        cndt_pric: "",
+        cndt_pric: order.price.condition_price()?,
     };
     Ok(OrderRequest {
         path: tr::ORDER_CASH_PATH,
@@ -344,6 +414,9 @@ struct RvseCnclBody<'a> {
     ord_unpr: String,
     qty_all_ord_yn: &'a str,
     excg_id_dvsn_cd: &'a str,
+    /// Only when non-blank (`order_rvsecncl.py:127-128`): a stop-limit's trigger.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    cndt_pric: String,
 }
 
 fn digits_field(value: &str, field: &'static str) -> Result<(), KisError> {
@@ -387,6 +460,7 @@ pub fn rvsecncl_request(
         ord_unpr: price.unit_price()?,
         qty_all_ord_yn: all,
         excg_id_dvsn_cd: EXCG_KRX,
+        cndt_pric: price.condition_price()?,
     };
     Ok(OrderRequest {
         path: tr::ORDER_RVSECNCL_PATH,
@@ -780,6 +854,53 @@ pub fn classify_order_response(http_status: u16, body: &[u8]) -> OrderOutcome {
     }
 }
 
+/// What KIS answered an order POST in its own words — the envelope's `rt_cd`,
+/// `msg_cd`, `msg1` and the `output`'s order identity — beside the
+/// [`OrderOutcome`] it classifies to, for a probe report that states the
+/// answer as given (the stop-limit probe, 2026-10-27). Only these keys are
+/// kept, so a key KIS adds later never reaches a report unread; `msg1` is
+/// bounded and its long digit runs masked as every kept message is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct OrderAnswer {
+    /// HTTP status, when a response arrived.
+    pub http_status: Option<u16>,
+    /// `rt_cd`, when the body had one.
+    pub rt_cd: Option<String>,
+    /// `msg_cd`.
+    pub msg_cd: Option<String>,
+    /// `msg1`.
+    pub msg1: Option<String>,
+    /// `output.ODNO`.
+    pub odno: Option<String>,
+    /// `output.KRX_FWDG_ORD_ORGNO`.
+    pub org_no: Option<String>,
+    /// `output.ORD_TMD`.
+    pub ord_time: Option<String>,
+}
+
+/// [`OrderAnswer`] of one response (no response: [`OrderAnswer::default`]).
+pub fn order_answer(http_status: u16, body: &[u8]) -> OrderAnswer {
+    let parsed = serde_json::from_slice::<Value>(body)
+        .ok()
+        .filter(Value::is_object);
+    let get = |key: &str| parsed.as_ref().and_then(|v| text(v, key));
+    let out = |key: &str| {
+        parsed
+            .as_ref()
+            .and_then(|v| v.get("output"))
+            .and_then(|o| text(o, key))
+    };
+    OrderAnswer {
+        http_status: Some(http_status),
+        rt_cd: get("rt_cd"),
+        msg_cd: get("msg_cd"),
+        msg1: get("msg1").map(|m| bounded_msg(&m)),
+        odno: out("ODNO"),
+        org_no: out("KRX_FWDG_ORD_ORGNO"),
+        ord_time: out("ORD_TMD"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -854,6 +975,131 @@ mod tests {
         assert_eq!(
             request.body(),
             r#"{"CANO":"50123456","ACNT_PRDT_CD":"01","PDNO":"005930","ORD_DVSN":"44","ORD_QTY":"2","ORD_UNPR":"0","EXCG_ID_DVSN_CD":"KRX","SLL_TYPE":"01","CNDT_PRIC":""}"#
+        );
+    }
+
+    /// 정민님 2026-10-27: a broker-resting protective sell is 스톱지정가 `22`, its
+    /// limit as `ORD_UNPR` and its trigger as `CNDT_PRIC`, still on KRX.
+    #[test]
+    fn a_stop_limit_sell_is_code_22_with_its_trigger_as_cndt_pric() {
+        let request = cash_order_request(
+            &account(),
+            &CashOrder {
+                pdno: samsung(),
+                side: OrderSide::Sell,
+                qty: 7,
+                price: OrderPrice::StopLimit {
+                    trigger_won: 68_000,
+                    limit_won: 61_200,
+                },
+            },
+        )
+        .expect("request");
+        assert_eq!(request.tr_id(), "VTTC0011U");
+        assert_eq!(
+            request.body(),
+            r#"{"CANO":"50123456","ACNT_PRDT_CD":"01","PDNO":"005930","ORD_DVSN":"22","ORD_QTY":"7","ORD_UNPR":"61200","EXCG_ID_DVSN_CD":"KRX","SLL_TYPE":"01","CNDT_PRIC":"68000"}"#
+        );
+        // The limit may equal the trigger.
+        let at = CashOrder {
+            pdno: samsung(),
+            side: OrderSide::Sell,
+            qty: 1,
+            price: OrderPrice::StopLimit {
+                trigger_won: 68_000,
+                limit_won: 68_000,
+            },
+        };
+        assert!(cash_order_request(&account(), &at).is_ok());
+        // A limit above the trigger, a zero price, a buy: no body.
+        for (side, trigger_won, limit_won) in [
+            (OrderSide::Sell, 68_000, 68_100),
+            (OrderSide::Sell, 0, 0),
+            (OrderSide::Sell, 68_000, 0),
+            (OrderSide::Buy, 68_000, 61_200),
+        ] {
+            let order = CashOrder {
+                pdno: samsung(),
+                side,
+                qty: 1,
+                price: OrderPrice::StopLimit {
+                    trigger_won,
+                    limit_won,
+                },
+            };
+            assert!(
+                cash_order_request(&account(), &order).is_err(),
+                "{side:?} {trigger_won}/{limit_won}"
+            );
+        }
+    }
+
+    /// The cancel of a stop-limit restates it whole: `22`, the limit, and the
+    /// trigger as the optional `CNDT_PRIC` after the ten keys (module doc).
+    #[test]
+    fn a_stop_limit_cancel_restates_code_22_and_its_trigger() {
+        let request = rvsecncl_request(
+            &account(),
+            &RvseCnclOrder {
+                org_no: "00950".to_string(),
+                orig_odno: "0000032360".to_string(),
+                action: RvseCnclAction::Cancel {
+                    original: OrderPrice::StopLimit {
+                        trigger_won: 68_000,
+                        limit_won: 61_200,
+                    },
+                },
+                qty: RvseCnclQty::AllRemaining { qty: 7 },
+            },
+        )
+        .expect("request");
+        assert_eq!(
+            request.body(),
+            r#"{"CANO":"50123456","ACNT_PRDT_CD":"01","KRX_FWDG_ORD_ORGNO":"00950","ORGN_ODNO":"0000032360","ORD_DVSN":"22","RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"7","ORD_UNPR":"61200","QTY_ALL_ORD_YN":"Y","EXCG_ID_DVSN_CD":"KRX","CNDT_PRIC":"68000"}"#
+        );
+        let inverted = RvseCnclOrder {
+            org_no: "00950".to_string(),
+            orig_odno: "1".to_string(),
+            action: RvseCnclAction::Cancel {
+                original: OrderPrice::StopLimit {
+                    trigger_won: 61_200,
+                    limit_won: 68_000,
+                },
+            },
+            qty: RvseCnclQty::AllRemaining { qty: 1 },
+        };
+        assert!(rvsecncl_request(&account(), &inverted).is_err());
+    }
+
+    /// The probe's verbatim reading keeps the envelope and the order identity
+    /// only.
+    #[test]
+    fn an_order_answer_keeps_the_envelope_and_the_order_identity() {
+        assert_eq!(
+            order_answer(200, BUY_FIXTURE.as_bytes()),
+            OrderAnswer {
+                http_status: Some(200),
+                rt_cd: Some("0".to_string()),
+                msg_cd: Some("40600000".to_string()),
+                msg1: Some("모의투자 매수주문이 완료 되었습니다.".to_string()),
+                odno: Some("0000032341".to_string()),
+                org_no: Some("00950".to_string()),
+                ord_time: Some("151358".to_string()),
+            }
+        );
+        let refused = order_answer(
+            200,
+            br#"{"rt_cd":"1","msg_cd":"APBK1234","msg1":" not taken ","output":{}}"#,
+        );
+        assert_eq!(refused.rt_cd.as_deref(), Some("1"));
+        assert_eq!(refused.msg1.as_deref(), Some("not taken"));
+        assert_eq!(refused.odno, None);
+        assert_eq!(
+            order_answer(502, b"<html>"),
+            OrderAnswer {
+                http_status: Some(502),
+                ..OrderAnswer::default()
+            }
         );
     }
 

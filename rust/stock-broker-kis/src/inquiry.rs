@@ -441,7 +441,12 @@ pub fn parse_buying_power(body: &Value) -> Result<BuyingPower, KisError> {
 /// Fields of a daily-order row kept by [`DailyCcldRow`] — names
 /// `chk_inquire_daily_ccld.py:22-57`. Contact and network fields
 /// (`ctac_tlno`, `inqr_ip_addr`, `ordr_empno`) are deliberately not kept.
-pub const DAILY_CCLD_ROW_FIELDS: [&str; 15] = [
+/// The last four state a stop-limit (2026-10-27): `ord_dvsn_cd` 주문구분코드
+/// (`chk_inquire_daily_ccld.py:40`), `stpm_cndt_pric` 스톱지정가조건가격 (`:56`),
+/// `stpm_efct_occr_dtmd` 스톱지정가효력발생상세시각 (`:57`) and `stpm_efct_occr_yn`
+/// 스톱지정가효력발생여부 (the portal's `data.csv`; not in the check script) —
+/// each optional: a row without one simply does not carry it.
+pub const DAILY_CCLD_ROW_FIELDS: [&str; 19] = [
     "ord_dt",
     "ord_gno_brno",
     "odno",
@@ -457,6 +462,10 @@ pub const DAILY_CCLD_ROW_FIELDS: [&str; 15] = [
     "tot_ccld_amt",
     "rmn_qty",
     "rjct_qty",
+    "ord_dvsn_cd",
+    "stpm_cndt_pric",
+    "stpm_efct_occr_yn",
+    "stpm_efct_occr_dtmd",
 ];
 
 /// One daily-order row (`output1`), as text: paper has never returned one
@@ -465,6 +474,41 @@ pub const DAILY_CCLD_ROW_FIELDS: [&str; 15] = [
 pub struct DailyCcldRow {
     /// The kept fields present on the row.
     pub fields: BTreeMap<&'static str, String>,
+}
+
+impl DailyCcldRow {
+    fn kept(&self, key: &str) -> Option<&str> {
+        self.fields
+            .get(key)
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+    }
+
+    /// `ord_dvsn_cd` (`22` on a stop-limit), when the row states it.
+    pub fn order_division(&self) -> Option<&str> {
+        self.kept("ord_dvsn_cd")
+    }
+
+    /// `stpm_cndt_pric`: a stop-limit's trigger as KIS holds it; `None` when
+    /// absent, blank or not a number (never zero for "none").
+    pub fn stop_condition_price(&self) -> Option<KisDecimal> {
+        self.kept("stpm_cndt_pric").and_then(KisDecimal::parse)
+    }
+
+    /// `stpm_efct_occr_yn`: whether the stop has triggered (`Y`/`N`); `None`
+    /// when absent or any other text.
+    pub fn stop_triggered(&self) -> Option<bool> {
+        match self.kept("stpm_efct_occr_yn")? {
+            "Y" => Some(true),
+            "N" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// `stpm_efct_occr_dtmd`: when the stop triggered, as KIS wrote it.
+    pub fn stop_triggered_at(&self) -> Option<&str> {
+        self.kept("stpm_efct_occr_dtmd")
+    }
 }
 
 /// The daily-order aggregate (`output2`, an object; fixture-confirmed names).
@@ -1126,6 +1170,44 @@ mod tests {
         assert_eq!(row.get("odno").map(String::as_str), Some("0000032811"));
         assert!(!row.contains_key("ctac_tlno"));
         assert!(!row.contains_key("inqr_ip_addr"));
+        // A row without the stop-limit fields states none of them.
+        let plain = &page.rows[0];
+        assert_eq!(plain.order_division(), None);
+        assert_eq!(plain.stop_condition_price(), None);
+        assert_eq!(plain.stop_triggered(), None);
+        assert_eq!(plain.stop_triggered_at(), None);
+    }
+
+    /// 2026-10-27: a stop-limit's row states its code, trigger and whether it
+    /// triggered; a blank or unknown value is no reading.
+    #[test]
+    fn daily_ccld_rows_read_the_stop_limit_fields_when_present() {
+        let body = serde_json::json!({
+            "rt_cd": "0", "msg_cd": "x",
+            "output1": [
+                {"odno": "0000032900", "ord_dvsn_cd": "22", "stpm_cndt_pric": "68000",
+                 "stpm_efct_occr_yn": "N", "stpm_efct_occr_dtmd": ""},
+                {"odno": "0000032901", "ord_dvsn_cd": "22", "stpm_cndt_pric": " ",
+                 "stpm_efct_occr_yn": "Y", "stpm_efct_occr_dtmd": "20261027101503123"},
+                {"odno": "0000032902", "stpm_efct_occr_yn": "?"}
+            ]
+        });
+        let page = parse_daily_ccld(&body).expect("parses");
+        let [first, second, third] = &page.rows[..] else {
+            panic!("three rows: {page:?}");
+        };
+        assert_eq!(first.order_division(), Some("22"));
+        assert_eq!(
+            first.stop_condition_price().and_then(KisDecimal::whole),
+            Some(68_000)
+        );
+        assert_eq!(first.stop_triggered(), Some(false));
+        assert_eq!(first.stop_triggered_at(), None);
+        assert_eq!(second.stop_condition_price(), None);
+        assert_eq!(second.stop_triggered(), Some(true));
+        assert_eq!(second.stop_triggered_at(), Some("20261027101503123"));
+        assert_eq!(third.stop_triggered(), None);
+        assert_eq!(third.order_division(), None);
     }
 
     #[test]

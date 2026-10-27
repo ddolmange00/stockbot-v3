@@ -73,6 +73,45 @@
 //!
 //! Every broker call is at least [`OneNamePlan::pace`] after the last (paper
 //! REST: one call a second per app key, and execd polls on the same key).
+//!
+//! # The stop-limit probe ([`OneNameMode::StopLimitProbe`], 정민님 2026-10-27)
+//!
+//! Whether the KIS paper host takes a 스톱지정가 (`ORD_DVSN` `22`, `CNDT_PRIC`
+//! the trigger) is `[U]`; the runner's broker-resting protective stop needs it.
+//! The probe asks once, with a stop that cannot fire:
+//!
+//! 1. the gates above (window — the bin's default 09:05–15:00 —, the regular
+//!    session with 15 minutes to spare, the kill `CLEAR`, the contest list);
+//! 2. the balance: the name held, at least one share of it orderable
+//!    (`ord_psbl_qty`); the day's orders: no working order on the name; the VI
+//!    state `CLEAR`, and the inquire-price answer's 하한가 `stck_llam`
+//!    (unreadable, off the tick grid → refused);
+//! 3. the price: trigger = 하한가 + 2 ticks, limit = 하한가; the trigger must
+//!    lie below the bid of a fresh book (else refused — the stop could fire);
+//!    preflight of the SELL (`LIMIT` at the limit, `Purpose::ProtectiveExit`);
+//!    a rehearsal ends here;
+//! 4. ONE `SELL` of one share as that stop-limit, KIS's answer recorded as
+//!    given ([`stock_broker_kis::order::OrderAnswer`]: `rt_cd`, `msg_cd`,
+//!    `msg1`, `ODNO`). A refusal is the probe's answer (`BROKER_REFUSED`); an
+//!    ambiguous answer is never resent — the day's orders are read for
+//!    [`CONFIRM_WINDOW`], and unseen it goes to a person;
+//! 5. taken: the day's orders are read (its row's `ord_dvsn_cd`,
+//!    `stpm_cndt_pric`, `stpm_efct_occr_yn`, `stpm_efct_occr_dtmd`), then the
+//!    order is cancelled at once, all of it, restating the stop-limit
+//!    (`RvseCnclAction::Cancel`), a rate-limited cancel resent as in step 5
+//!    above;
+//! 6. the balance over [`SETTLE_READS`] and the day's orders again: the
+//!    holding as before and the order cancelled (its row `cncl_yn` `Y`, or
+//!    nothing left and nothing filled, or a cancel row naming it) →
+//!    `STOP_LIMIT_CANCELLED`; the cancel taken but no row confirming it →
+//!    `CANCEL_UNCONFIRMED` (paper has not been seen to return daily-order rows,
+//!    so this is the likely reading — a person checks 미체결); the cancel not
+//!    taken → `UNKNOWN`; the holding moved → `HOLDING_LEFT`.
+//!
+//! The probe sells a share of a name the runner may manage: for the seconds the
+//! stop rests, that share is not orderable, and a protective sell the runner
+//! sends for the whole lot meanwhile may be refused by KIS for 주문가능수량 —
+//! the runner's backoff takes it again after the cancel.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -85,8 +124,8 @@ use stock_broker_kis::inquiry::{BuyingPower, DailyCcldRow};
 use stock_broker_kis::net::order::KisPaperOrderSender;
 use stock_broker_kis::net::{Balance, DailyCcld, KisPaperClient};
 use stock_broker_kis::order::{
-    CashOrder, OrderOutcome, OrderPrice, OrderSide, Pdno, RvseCnclAction, RvseCnclOrder,
-    RvseCnclQty,
+    CashOrder, OrderAnswer, OrderOutcome, OrderPrice, OrderSide, Pdno, RvseCnclAction,
+    RvseCnclOrder, RvseCnclQty,
 };
 use stock_broker_kis::value::parse_count;
 use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
@@ -128,6 +167,31 @@ pub const EXIT_UNKNOWN: i32 = 6;
 /// A rehearsal (no `--confirm-paper-one-name-test`): every read and the
 /// preflight passed; nothing was sent.
 pub const EXIT_REHEARSAL: i32 = 7;
+/// The stop-limit probe: KIS refused the stop-limit — the probe's answer,
+/// recorded as given; nothing rests.
+pub const EXIT_BROKER_REFUSED: i32 = 8;
+/// How far above the 하한가 the probe's trigger lies, in ticks.
+pub const PROBE_TRIGGER_TICKS: u32 = 2;
+
+/// What one run does.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum OneNameMode {
+    /// One marketable BUY and the SELL of what filled (module doc, "The sequence").
+    RoundTrip,
+    /// One stop-limit SELL that cannot fire, cancelled at once (module doc, "The
+    /// stop-limit probe").
+    StopLimitProbe,
+}
+
+impl OneNameMode {
+    /// The report's code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            OneNameMode::RoundTrip => "ROUND_TRIP",
+            OneNameMode::StopLimitProbe => "STOP_LIMIT_PROBE",
+        }
+    }
+}
 
 /// How long an ambiguous send is looked for in the balance and the day's
 /// orders before it is handed to a person.
@@ -170,6 +234,8 @@ pub struct OneNamePlan {
     pub send: bool,
     /// The run's label (order intent ids, the report).
     pub run_id: String,
+    /// Round trip or the stop-limit probe.
+    pub mode: OneNameMode,
 }
 
 /// What the deployment states for the account (`ShadowConfig::paper_frame`).
@@ -205,10 +271,13 @@ pub trait OneNameBroker {
     fn book(&mut self, pdno: &Pdno) -> Result<Value, String>;
     /// 주식일별주문체결조회 of `trade_date` (`YYYYMMDD`), every page.
     fn daily_orders(&mut self, trade_date: &str) -> Result<DailyCcld, String>;
-    /// One cash order, sent once. `Err` = refused before sending.
-    fn send_cash(&mut self, order: &CashOrder) -> Result<OrderOutcome, String>;
-    /// One cancel, sent once. `Err` = refused before sending.
-    fn send_cancel(&mut self, order: &RvseCnclOrder) -> Result<OrderOutcome, String>;
+    /// One cash order, sent once, with KIS's answer as given. `Err` = refused
+    /// before sending.
+    fn send_cash(&mut self, order: &CashOrder) -> Result<(OrderOutcome, OrderAnswer), String>;
+    /// One cancel, sent once, with KIS's answer as given. `Err` = refused before
+    /// sending.
+    fn send_cancel(&mut self, order: &RvseCnclOrder)
+    -> Result<(OrderOutcome, OrderAnswer), String>;
 }
 
 /// Wall time and waiting.
@@ -245,8 +314,11 @@ pub struct OneNameReport {
     pub qty: u64,
     /// Orders were to be sent.
     pub send: bool,
+    /// [`OneNameMode::code`].
+    pub mode: &'static str,
     /// `ROUND_TRIP`, `REHEARSAL`, `REFUSED`, `NOT_FILLED`, `HOLDING_LEFT`,
-    /// `UNKNOWN`.
+    /// `UNKNOWN`; the probe's `STOP_LIMIT_CANCELLED`, `CANCEL_UNCONFIRMED`,
+    /// `BROKER_REFUSED`.
     pub outcome: &'static str,
     /// The exit code.
     pub exit: i32,
@@ -323,6 +395,7 @@ pub fn run(
         code: plan.code.clone(),
         qty: plan.qty,
         send: plan.send,
+        mode: plan.mode.code(),
         outcome: "REFUSED",
         exit: EXIT_REFUSED,
         reason: String::new(),
@@ -395,6 +468,9 @@ impl Run<'_> {
     }
 
     fn drive(&mut self) -> Ending {
+        if self.plan.mode == OneNameMode::StopLimitProbe {
+            return self.probe();
+        }
         if let Err(reason) = self.gates() {
             return refused(reason);
         }
@@ -601,7 +677,8 @@ impl Run<'_> {
         }
     }
 
-    fn vi_clear(&mut self) -> Result<(), String> {
+    /// The VI state `CLEAR`; the inquire-price answer it was read from.
+    fn vi_clear(&mut self) -> Result<Value, String> {
         let body = self.broker.price(&self.pdno)?;
         let received = self.clock.now_ns();
         let row =
@@ -614,7 +691,7 @@ impl Run<'_> {
         let band = price_band_evidence(&body);
         self.note("price_band", band);
         match row.state {
-            ViObserved::Clear => Ok(()),
+            ViObserved::Clear => Ok(body),
             other => Err(format!(
                 "{}'s VI state is {} — no order",
                 self.plan.code,
@@ -798,10 +875,10 @@ impl Run<'_> {
                 self.note(label, json!({ "refused_before_send": refused }));
                 return LegEnd::Refused(refused);
             }
-            Ok(outcome) => {
+            Ok((outcome, answer)) => {
                 self.note(
                     label,
-                    json!({ "price": won, "qty": qty, "outcome": outcome }),
+                    json!({ "price": won, "qty": qty, "outcome": outcome, "answer": answer }),
                 );
                 match outcome {
                     OrderOutcome::Accepted { odno, org_no, .. } => Working {
@@ -832,7 +909,7 @@ impl Run<'_> {
         if filled >= qty {
             return LegEnd::Filled(qty);
         }
-        let cancelled = self.cancel(side, won, qty - filled, &working);
+        let cancelled = self.cancel(side, OrderPrice::Limit { won }, qty - filled, &working);
         // After the cancel: what filled, read again over a few seconds — a
         // fill the balance shows late counts (SB-58 S2).
         let mut settled: Option<u64> = None;
@@ -890,10 +967,17 @@ impl Run<'_> {
         filled
     }
 
-    /// Cancels the remainder: a definitive rate-limit refusal is resent up to
+    /// Cancels the remainder of the order priced `original` (restated, as the
+    /// cancel body requires): a definitive rate-limit refusal is resent up to
     /// [`CANCEL_RESENDS`] times; anything else is not. `true` when KIS
     /// accepted the cancel.
-    fn cancel(&mut self, side: OrderSide, won: u64, left: u64, working: &Working) -> bool {
+    fn cancel(
+        &mut self,
+        side: OrderSide,
+        original: OrderPrice,
+        left: u64,
+        working: &Working,
+    ) -> bool {
         let row = self.row_of(working);
         let odno = working
             .odno
@@ -913,9 +997,7 @@ impl Run<'_> {
         let order = RvseCnclOrder {
             org_no,
             orig_odno: odno,
-            action: RvseCnclAction::Cancel {
-                original: OrderPrice::Limit { won },
-            },
+            action: RvseCnclAction::Cancel { original },
             qty: RvseCnclQty::AllRemaining { qty: left },
         };
         for attempt in 0..=CANCEL_RESENDS {
@@ -927,11 +1009,13 @@ impl Run<'_> {
             self.note(
                 "cancel",
                 json!({ "side": format!("{side:?}"), "attempt": attempt,
-                        "outcome": outcome.as_ref().ok(), "refused_before_send": outcome.as_ref().err() }),
+                        "outcome": outcome.as_ref().ok().map(|(outcome, _)| outcome),
+                        "answer": outcome.as_ref().ok().map(|(_, answer)| answer),
+                        "refused_before_send": outcome.as_ref().err() }),
             );
             match outcome {
-                Ok(OrderOutcome::RateLimited { .. }) if attempt < CANCEL_RESENDS => {}
-                Ok(OrderOutcome::Accepted { .. }) => return true,
+                Ok((OrderOutcome::RateLimited { .. }, _)) if attempt < CANCEL_RESENDS => {}
+                Ok((OrderOutcome::Accepted { .. }, _)) => return true,
                 _ => return false,
             }
         }
@@ -1032,6 +1116,276 @@ impl Run<'_> {
         orders.rows.into_iter().find(|row| {
             field(row, "odno").is_some_and(|row_odno| odno_key(&row_odno) == odno_key(odno))
         })
+    }
+
+    /// The stop-limit probe (module doc, "The stop-limit probe").
+    fn probe(&mut self) -> Ending {
+        if let Err(reason) = self.gates() {
+            return refused(reason);
+        }
+        let (before, orderable) = match self.holding_orderable() {
+            Ok(read) => read,
+            Err(error) => return refused(format!("the balance cannot be read: {error}")),
+        };
+        self.report.holding_before = Some(before);
+        if orderable < self.plan.qty {
+            return refused(format!(
+                "{} holds {before} shares, {orderable} orderable: the probe sells {} held share",
+                self.plan.code, self.plan.qty
+            ));
+        }
+        if let Err(reason) = self.no_working_order() {
+            return refused(reason);
+        }
+        let price_body = match self.vi_clear() {
+            Ok(body) => body,
+            Err(reason) => return refused(reason),
+        };
+        let prices = lower_limit(&price_body).and_then(|lower| {
+            ticks_above(lower, PROBE_TRIGGER_TICKS).map(|trigger| (trigger, lower))
+        });
+        let (trigger, limit) = match prices {
+            Ok(prices) => prices,
+            Err(reason) => return refused(format!("no stop-limit price: {reason}")),
+        };
+        self.note(
+            "stop_limit_prices",
+            json!({ "lower_limit": limit, "trigger": trigger, "limit": limit,
+                    "ticks_above_lower_limit": PROBE_TRIGGER_TICKS }),
+        );
+        let quote = match self.quote("book_before_probe") {
+            Ok(quote) => quote,
+            Err(reason) => return refused(reason),
+        };
+        let Some(bid_won) = won_of(quote.bid()) else {
+            return refused(format!("the bid {:?} is not whole won", quote.bid()));
+        };
+        if trigger >= bid_won {
+            return refused(format!(
+                "the trigger {trigger} is not below the bid {bid_won}: the stop could fire at once"
+            ));
+        }
+        let qty = self.plan.qty;
+        if let Err(reason) = self.preflight(
+            Side::Sell,
+            Purpose::ProtectiveExit,
+            limit,
+            qty,
+            quote,
+            false,
+        ) {
+            return refused(reason);
+        }
+        if !self.plan.send {
+            return (
+                "REHEARSAL",
+                EXIT_REHEARSAL,
+                format!(
+                    "rehearsal: every read and the stop-limit SELL preflight (trigger {trigger}, limit \
+                     {limit}) passed; nothing was sent (--confirm-paper-one-name-test sends)"
+                ),
+            );
+        }
+        let price = OrderPrice::StopLimit {
+            trigger_won: trigger,
+            limit_won: limit,
+        };
+        let order = CashOrder {
+            pdno: self.pdno.clone(),
+            side: OrderSide::Sell,
+            qty,
+            price,
+        };
+        let sent_at = self.clock.now_ns();
+        let outcome = self.broker.send_cash(&order);
+        self.report.orders_sent += u32::from(outcome.is_ok());
+        let outcome = match outcome {
+            Err(refused_before) => {
+                self.note(
+                    "send_stop_limit",
+                    json!({ "refused_before_send": refused_before }),
+                );
+                return refused(format!("the stop-limit was not sent: {refused_before}"));
+            }
+            Ok((outcome, answer)) => {
+                self.note(
+                    "send_stop_limit",
+                    json!({ "ord_dvsn": "22", "trigger": trigger, "limit": limit, "qty": qty,
+                            "outcome": outcome, "answer": answer }),
+                );
+                outcome
+            }
+        };
+        let working = match outcome {
+            OrderOutcome::Accepted { odno, org_no, .. } => Working {
+                odno: Some(odno),
+                org_no,
+                sent_at_ns: sent_at,
+            },
+            OrderOutcome::Rejected {
+                http_status,
+                msg_cd,
+                msg,
+            } => {
+                return (
+                    "BROKER_REFUSED",
+                    EXIT_BROKER_REFUSED,
+                    format!(
+                        "KIS refused the stop-limit (HTTP {http_status}, {msg_cd}: {msg}); nothing rests"
+                    ),
+                );
+            }
+            OrderOutcome::AmbiguousSubmit { .. } => {
+                match self.confirm(OrderSide::Sell, qty, before, sent_at) {
+                    Some(working) => working,
+                    None => {
+                        self.report.operator = Some(stop_left_note(&self.plan.code, None));
+                        return (
+                            "UNKNOWN",
+                            EXIT_UNKNOWN,
+                            format!(
+                                "the stop-limit answer was ambiguous and the day's orders do not show it \
+                                 within {} s; not resent",
+                                CONFIRM_WINDOW.as_secs()
+                            ),
+                        );
+                    }
+                }
+            }
+            other => return refused(format!("the stop-limit was not taken: {other:?}")),
+        };
+        if let Some(odno) = &working.odno {
+            self.sent_odnos.push(odno.clone());
+        }
+        self.stop_rows("daily_orders_stop_resting", &working);
+        let cancelled = self.cancel(OrderSide::Sell, price, qty, &working);
+        let mut after: Option<u64> = None;
+        for pause in SETTLE_READS {
+            self.clock.sleep(pause);
+            if let Ok(held) = self.holding() {
+                // The lowest read counts: a fill the balance shows late is not missed.
+                after = Some(after.map_or(held, |seen| seen.min(held)));
+            }
+        }
+        self.report.holding_after = after;
+        let confirmed = self.stop_rows("daily_orders_after_cancel", &working);
+        let odno = working.odno.clone();
+        if after != Some(before) {
+            self.report.operator = Some(format!(
+                "{} 보유가 시험 전과 다릅니다(전 {before}, 후 {}). 스톱지정가 매도({})의 체결 여부를 확인하고 \
+                 리드(46)에게 알려 주세요.",
+                self.plan.code,
+                after.map_or_else(|| "읽지 못함".to_string(), |held| held.to_string()),
+                odno.as_deref().unwrap_or("주문번호 모름")
+            ));
+            return (
+                "HOLDING_LEFT",
+                EXIT_HOLDING_LEFT,
+                format!(
+                    "after the stop-limit's cancel the holding reads {after:?}, {before} before"
+                ),
+            );
+        }
+        if !cancelled {
+            self.report.operator = Some(stop_left_note(&self.plan.code, odno.as_deref()));
+            return (
+                "UNKNOWN",
+                EXIT_UNKNOWN,
+                "KIS took the stop-limit but not its cancel; not resent".to_string(),
+            );
+        }
+        if confirmed {
+            (
+                "STOP_LIMIT_CANCELLED",
+                EXIT_ROUND_TRIP,
+                format!(
+                    "KIS took the stop-limit (trigger {trigger}, limit {limit}) and its cancel; the day's \
+                     orders show it cancelled and the holding is {before} as before"
+                ),
+            )
+        } else {
+            self.report.operator = Some(stop_left_note(&self.plan.code, odno.as_deref()));
+            (
+                "CANCEL_UNCONFIRMED",
+                EXIT_UNKNOWN,
+                format!(
+                    "KIS took the stop-limit (trigger {trigger}, limit {limit}) and its cancel, and the \
+                     holding is {before} as before, but no day's-order row shows it cancelled"
+                ),
+            )
+        }
+    }
+
+    /// The name's holding and its orderable shares (`ord_psbl_qty`) in a fresh
+    /// balance answer; an unreadable `ord_psbl_qty` refuses.
+    fn holding_orderable(&mut self) -> Result<(u64, u64), String> {
+        let balance = self.broker.balance()?;
+        let (mut held, mut orderable) = (0_u64, 0_u64);
+        for row in balance
+            .holdings
+            .iter()
+            .filter(|row| row.pdno == self.plan.code)
+        {
+            let qty = row
+                .hldg_qty
+                .ok_or_else(|| format!("{}'s hldg_qty is unreadable", self.plan.code))?;
+            let free = row
+                .ord_psbl_qty
+                .ok_or_else(|| format!("{}'s ord_psbl_qty is unreadable", self.plan.code))?;
+            held = held.checked_add(qty).ok_or("holding overflow")?;
+            orderable = orderable.checked_add(free).ok_or("holding overflow")?;
+        }
+        self.note(
+            "balance",
+            json!({ "holding": held, "orderable": orderable, "pages": balance.pages }),
+        );
+        Ok((held, orderable))
+    }
+
+    /// The day's orders as they state `working` (step `step`): its row with every
+    /// kept field (the stop-limit's `ord_dvsn_cd` and `stpm_*` among them) and any
+    /// row naming it as `orgn_odno` (its cancel). `true` when they show it
+    /// cancelled: its row `cncl_yn` `Y`, or nothing left and nothing filled, or a
+    /// cancel row naming it.
+    fn stop_rows(&mut self, step: &'static str, working: &Working) -> bool {
+        let date = self.trade_date.clone();
+        let orders = match self.broker.daily_orders(&date) {
+            Ok(orders) => orders,
+            Err(error) => {
+                self.note(step, json!({ "error": error }));
+                return false;
+            }
+        };
+        let Some(odno) = working.odno.as_deref().map(odno_key) else {
+            self.note(
+                step,
+                json!({ "rows": orders.rows.len(), "skipped": "no order number" }),
+            );
+            return false;
+        };
+        let own = orders
+            .rows
+            .iter()
+            .find(|row| field(row, "odno").is_some_and(|row_odno| odno_key(&row_odno) == odno));
+        let cancels: Vec<&DailyCcldRow> = orders
+            .rows
+            .iter()
+            .filter(|row| field(row, "orgn_odno").is_some_and(|orgn| odno_key(&orgn) == odno))
+            .collect();
+        let cancelled = own.is_some_and(|row| {
+            field(row, "cncl_yn").as_deref() == Some("Y")
+                || (count(row, "rmn_qty") == Some(0) && count(row, "tot_ccld_qty") == Some(0))
+        }) || !cancels.is_empty();
+        self.note(
+            step,
+            json!({ "rows": orders.rows.len(), "msg_cd": orders.msg_cd, "row": own,
+                    "ord_dvsn_cd": own.and_then(DailyCcldRow::order_division),
+                    "stpm_cndt_pric": own.and_then(DailyCcldRow::stop_condition_price),
+                    "stpm_efct_occr_yn": own.and_then(DailyCcldRow::stop_triggered),
+                    "stpm_efct_occr_dtmd": own.and_then(DailyCcldRow::stop_triggered_at),
+                    "cancel_rows": cancels, "cancelled": cancelled }),
+        );
+        cancelled
     }
 
     /// Sells `qty` at the bid; `Ok((sold, why))` when the sale's fate is
@@ -1149,25 +1503,28 @@ impl OneNameBroker for KisOneNameBroker {
             .map_err(|error| error.to_string())
     }
 
-    fn send_cash(&mut self, order: &CashOrder) -> Result<OrderOutcome, String> {
+    fn send_cash(&mut self, order: &CashOrder) -> Result<(OrderOutcome, OrderAnswer), String> {
         self.wait();
         let client = &mut self.client;
         self.runtime
             .block_on(async move {
                 KisPaperOrderSender::new(client)?
-                    .submit_cash_order(order)
+                    .submit_cash_order_answered(order)
                     .await
             })
             .map_err(|error| error.to_string())
     }
 
-    fn send_cancel(&mut self, order: &RvseCnclOrder) -> Result<OrderOutcome, String> {
+    fn send_cancel(
+        &mut self,
+        order: &RvseCnclOrder,
+    ) -> Result<(OrderOutcome, OrderAnswer), String> {
         self.wait();
         let client = &mut self.client;
         self.runtime
             .block_on(async move {
                 KisPaperOrderSender::new(client)?
-                    .submit_rvsecncl(order)
+                    .submit_rvsecncl_answered(order)
                     .await
             })
             .map_err(|error| error.to_string())
@@ -1228,6 +1585,52 @@ fn price_band_evidence(body: &Value) -> Value {
     };
     json!({ "broker": broker, "computed": { "lower": lower.raw(), "upper": upper.raw() },
             "result": result })
+}
+
+/// What a person checks when the probe's stop-limit may still rest.
+fn stop_left_note(code: &str, odno: Option<&str>) -> String {
+    format!(
+        "모의 계좌에서 {code} 스톱지정가 매도 주문({})이 미체결로 남았는지 확인하고, 남았으면 취소해 주세요. \
+         도구는 다시 보내지 않았습니다.",
+        odno.map_or_else(
+            || "주문번호 모름".to_string(),
+            |odno| format!("주문번호 {odno}")
+        )
+    )
+}
+
+/// The inquire-price answer's 하한가 `stck_llam`, whole won on the KRX grid.
+fn lower_limit(body: &Value) -> Result<u64, String> {
+    let won = body["output"]["stck_llam"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .and_then(|text| text.parse::<u64>().ok())
+        .filter(|won| *won > 0)
+        .ok_or("the 하한가 stck_llam is absent, blank or not whole won")?;
+    let price = Fixed::new(i64::try_from(won).map_err(|_| "price overflow")?, 0)
+        .map_err(|error| error.to_string())?;
+    match stock_data::tick::is_tick_aligned(MarketId::Kr, price) {
+        Ok(true) => Ok(won),
+        Ok(false) => Err(format!("the 하한가 {won} is off the KRX tick grid")),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// `won` raised `ticks` steps on the KRX grid, each step its own band's tick.
+fn ticks_above(won: u64, ticks: u32) -> Result<u64, String> {
+    let mut price = Fixed::new(i64::try_from(won).map_err(|_| "price overflow")?, 0)
+        .map_err(|error| error.to_string())?;
+    for _ in 0..ticks {
+        let tick =
+            stock_data::tick::tick_size(MarketId::Kr, price).map_err(|error| error.to_string())?;
+        let raw = price
+            .raw()
+            .checked_add(tick.raw())
+            .ok_or("price overflow")?;
+        price = Fixed::new(raw, 0).map_err(|error| error.to_string())?;
+    }
+    u64::try_from(price.raw()).map_err(|_| "price overflow".to_string())
 }
 
 fn field(row: &DailyCcldRow, name: &str) -> Option<String> {

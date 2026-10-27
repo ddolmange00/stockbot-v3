@@ -16,6 +16,13 @@
 //! usage, 3 refused before sending, 4 BUY not filled and cancelled, 5 holding
 //! left, 6 unknown, 7 rehearsal).
 //!
+//! `--stop-limit-probe` (2026-10-27) runs the stop-limit probe instead
+//! (`paper_one_name` module doc): ONE SELL of one held share as a 스톱지정가 that
+//! cannot fire (trigger 하한가 + 2 ticks, limit 하한가), its answer recorded as
+//! KIS gave it, cancelled at once. `--pdno` names the code as `--code` does;
+//! `--qty` defaults to 1; the default window is 09:05-15:00. Exit codes as
+//! above, and 0 = taken and cancelled, 8 = KIS refused the stop-limit.
+//!
 //! Nothing here writes to `runtime.sqlite`, `execution.sqlite`, the lake or a
 //! token cache: the kill switch is read read-only (`RuntimeKillReader`), the
 //! token lives in memory.
@@ -32,7 +39,7 @@ use stock_domain::market::MarketId;
 use stock_host::execution::RuntimeKillReader;
 use stock_host::execution::kis_venue::{HANTOO_MTB_2026, load_contest_universe};
 use stock_host::execution::paper_one_name::{
-    EXIT_USAGE, KisOneNameBroker, OneNameClock, OneNameFrame, OneNamePlan, run,
+    EXIT_USAGE, KisOneNameBroker, OneNameClock, OneNameFrame, OneNameMode, OneNamePlan, run,
 };
 use stock_host::shadow_config::ShadowConfig;
 
@@ -42,9 +49,14 @@ usage:
                      --runtime-db <runtime.sqlite> --account <KR-PAPER-1> --code <005930>
                      --qty <1> --report <new file.json>
                      [--fill-timeout-s 60] [--pace-ms 2000] [--window 10:05-10:30]
-                     [--confirm-paper-one-name-test]";
+                     [--confirm-paper-one-name-test]
+  kis-paper-one-name --stop-limit-probe --shadow-config <shadow_config.json>
+                     --shadow-config-sha256 <hex> --runtime-db <runtime.sqlite>
+                     --account <KR-PAPER-1> --pdno <005930> --report <new file.json>
+                     [--pace-ms 2000] [--window 09:05-15:00] [--confirm-paper-one-name-test]";
 
 const CONFIRM: &str = "--confirm-paper-one-name-test";
+const PROBE: &str = "--stop-limit-probe";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -60,6 +72,7 @@ struct Args {
     pace: Duration,
     window: (NaiveTime, NaiveTime),
     confirm: bool,
+    mode: OneNameMode,
 }
 
 fn once<T>(slot: &mut Option<T>, key: &str, value: T) -> Result<()> {
@@ -96,13 +109,18 @@ fn parse(mut input: impl Iterator<Item = String>) -> Result<Args> {
     let (mut config, mut sha, mut db, mut account, mut code, mut qty, mut report) =
         (None, None, None, None, None, None, None);
     let (mut timeout, mut pace, mut span) = (None, None, None);
-    let mut confirm = false;
+    let (mut confirm, mut probe) = (false, false);
     while let Some(key) = input.next() {
-        if key == CONFIRM {
-            if confirm {
+        if key == CONFIRM || key == PROBE {
+            let flag = if key == CONFIRM {
+                &mut confirm
+            } else {
+                &mut probe
+            };
+            if *flag {
                 return Err(format!("duplicate argument {key}"));
             }
-            confirm = true;
+            *flag = true;
             continue;
         }
         let value = input
@@ -113,7 +131,7 @@ fn parse(mut input: impl Iterator<Item = String>) -> Result<Args> {
             "--shadow-config-sha256" => once(&mut sha, &key, value)?,
             "--runtime-db" => once(&mut db, &key, PathBuf::from(value))?,
             "--account" => once(&mut account, &key, value)?,
-            "--code" => once(&mut code, &key, value)?,
+            "--code" | "--pdno" => once(&mut code, &key, value)?,
             "--qty" => once(&mut qty, &key, number(&key, &value)?)?,
             "--report" => once(&mut report, &key, PathBuf::from(value))?,
             "--fill-timeout-s" => once(&mut timeout, &key, number(&key, &value)?)?,
@@ -126,6 +144,11 @@ fn parse(mut input: impl Iterator<Item = String>) -> Result<Args> {
     if pace < 1_000 {
         return Err("--pace-ms below 1000: paper REST takes one call a second".to_string());
     }
+    let mode = if probe {
+        OneNameMode::StopLimitProbe
+    } else {
+        OneNameMode::RoundTrip
+    };
     let timeout = timeout.unwrap_or(60);
     if !(10..=300).contains(&timeout) {
         return Err("--fill-timeout-s must lie in 10..=300".to_string());
@@ -136,15 +159,20 @@ fn parse(mut input: impl Iterator<Item = String>) -> Result<Args> {
         runtime_db: required(db, "--runtime-db")?,
         account: required(account, "--account")?,
         code: required(code, "--code")?,
-        qty: required(qty, "--qty")?,
+        qty: match (mode, qty) {
+            (OneNameMode::StopLimitProbe, None) => 1,
+            (_, qty) => required(qty, "--qty")?,
+        },
         report: required(report, "--report")?,
         fill_timeout: Duration::from_secs(timeout),
         pace: Duration::from_millis(pace),
-        window: match span {
-            Some(span) => span,
-            None => window("10:05-10:30")?,
+        window: match (span, mode) {
+            (Some(span), _) => span,
+            (None, OneNameMode::RoundTrip) => window("10:05-10:30")?,
+            (None, OneNameMode::StopLimitProbe) => window("09:05-15:00")?,
         },
         confirm,
+        mode,
     })
 }
 
@@ -235,7 +263,14 @@ fn main_inner() -> Result<i32> {
         pace: args.pace,
         window: args.window,
         send: args.confirm,
-        run_id: format!("paper-one-name-{stamp}"),
+        run_id: format!(
+            "{}-{stamp}",
+            match args.mode {
+                OneNameMode::RoundTrip => "paper-one-name",
+                OneNameMode::StopLimitProbe => "paper-stop-limit-probe",
+            }
+        ),
+        mode: args.mode,
     };
     let mut broker = KisOneNameBroker::open(&credentials, args.pace)?;
     let kills = RuntimeKillReader::new(&args.runtime_db);
@@ -244,7 +279,7 @@ fn main_inner() -> Result<i32> {
     // can fail, and a report that cannot be written goes to stdout whole.
     println!(
         "{}",
-        json!({ "outcome": report.outcome, "exit": report.exit, "reason": report.reason,
+        json!({ "mode": report.mode, "outcome": report.outcome, "exit": report.exit, "reason": report.reason,
                 "operator": report.operator, "report": args.report.display().to_string() })
     );
     let text = serde_json::to_string_pretty(&report)

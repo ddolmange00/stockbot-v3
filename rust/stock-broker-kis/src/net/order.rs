@@ -20,9 +20,9 @@ use crate::config::SubmitMode;
 use crate::error::KisError;
 use crate::market::PaperMarket;
 use crate::order::{
-    AmbiguousStage, CashOrder, OrderOutcome, OrderRequest, RvseCnclOrder, UsCancelOrder, UsOrder,
-    cash_order_request, classify_order_response, rvsecncl_request, us_cancel_request,
-    us_order_request,
+    AmbiguousStage, CashOrder, OrderAnswer, OrderOutcome, OrderRequest, RvseCnclOrder,
+    UsCancelOrder, UsOrder, cash_order_request, classify_order_response, order_answer,
+    rvsecncl_request, us_cancel_request, us_order_request,
 };
 
 use super::KisPaperClient;
@@ -99,7 +99,44 @@ impl<'a> KisPaperOrderSender<'a> {
         self.post(&request).await
     }
 
+    /// [`Self::submit_cash_order`], with KIS's answer as given ([`OrderAnswer`]) beside its
+    /// classification — for a probe that reports it verbatim. The same single send.
+    ///
+    /// # Errors
+    ///
+    /// Pre-send refusals only (module doc).
+    pub async fn submit_cash_order_answered(
+        &mut self,
+        order: &CashOrder,
+    ) -> Result<(OrderOutcome, OrderAnswer), KisError> {
+        self.client.require_market(PaperMarket::Kr, "order-cash")?;
+        let request = cash_order_request(self.client.account(), order)?;
+        self.post_answered(&request).await
+    }
+
+    /// [`Self::submit_rvsecncl`], with KIS's answer as given beside its classification.
+    ///
+    /// # Errors
+    ///
+    /// Pre-send refusals only (module doc).
+    pub async fn submit_rvsecncl_answered(
+        &mut self,
+        order: &RvseCnclOrder,
+    ) -> Result<(OrderOutcome, OrderAnswer), KisError> {
+        self.client
+            .require_market(PaperMarket::Kr, "order-rvsecncl")?;
+        let request = rvsecncl_request(self.client.account(), order)?;
+        self.post_answered(&request).await
+    }
+
     async fn post(&mut self, request: &OrderRequest) -> Result<OrderOutcome, KisError> {
+        Ok(self.post_answered(request).await?.0)
+    }
+
+    async fn post_answered(
+        &mut self,
+        request: &OrderRequest,
+    ) -> Result<(OrderOutcome, OrderAnswer), KisError> {
         let client = &mut *self.client;
         let (token, _) = client.access_token().await?;
         let url = client.url(request.path());
@@ -120,31 +157,43 @@ impl<'a> KisPaperOrderSender<'a> {
             .body(request.body().to_string())
             .send()
             .await;
-        let outcome = match sent {
-            Err(error) => OrderOutcome::AmbiguousSubmit {
-                stage: if error.is_connect() {
-                    AmbiguousStage::Connect
-                } else if error.is_timeout() {
-                    AmbiguousStage::Timeout
-                } else {
-                    AmbiguousStage::Send
+        let (outcome, answer) = match sent {
+            Err(error) => (
+                OrderOutcome::AmbiguousSubmit {
+                    stage: if error.is_connect() {
+                        AmbiguousStage::Connect
+                    } else if error.is_timeout() {
+                        AmbiguousStage::Timeout
+                    } else {
+                        AmbiguousStage::Send
+                    },
+                    http_status: None,
+                    msg_cd: None,
                 },
-                http_status: None,
-                msg_cd: None,
-            },
+                OrderAnswer::default(),
+            ),
             Ok(response) => {
                 let status = response.status().as_u16();
                 match response.bytes().await {
-                    Ok(bytes) => classify_order_response(status, &bytes),
-                    Err(error) => OrderOutcome::AmbiguousSubmit {
-                        stage: if error.is_timeout() {
-                            AmbiguousStage::Timeout
-                        } else {
-                            AmbiguousStage::ReadBody
+                    Ok(bytes) => (
+                        classify_order_response(status, &bytes),
+                        order_answer(status, &bytes),
+                    ),
+                    Err(error) => (
+                        OrderOutcome::AmbiguousSubmit {
+                            stage: if error.is_timeout() {
+                                AmbiguousStage::Timeout
+                            } else {
+                                AmbiguousStage::ReadBody
+                            },
+                            http_status: Some(status),
+                            msg_cd: None,
                         },
-                        http_status: Some(status),
-                        msg_cd: None,
-                    },
+                        OrderAnswer {
+                            http_status: Some(status),
+                            ..OrderAnswer::default()
+                        },
+                    ),
                 }
             }
         };
@@ -153,6 +202,6 @@ impl<'a> KisPaperOrderSender<'a> {
             OrderOutcome::RateLimited { .. } => client.stats.rate_limited += 1,
             _ => {}
         }
-        Ok(outcome)
+        Ok((outcome, answer))
     }
 }
