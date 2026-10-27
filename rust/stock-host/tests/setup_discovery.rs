@@ -822,10 +822,13 @@ fn a_restated_bar_that_rebuilds_the_same_scenario_revises_nothing() {
 /// as it was, with no revision and no close.
 #[test]
 fn a_restated_bar_leaves_a_triggered_or_filled_candidates_scenario_alone() {
-    for (entry, order) in [
-        (EntryState::Triggered, None),
+    // Each with the entry moves that reach it counted in the record's revision (WATCH → ARMED →
+    // TRIGGERED, then ORDER_PENDING → ACTIVE), as the registry's restore requires.
+    for (entry, moves, order) in [
+        (EntryState::Triggered, 2, None),
         (
             EntryState::Active,
+            4,
             Some(OrderMark {
                 intent_id: "intent-b1".to_string(),
                 at_ns: after_close() + 3 * MINUTE,
@@ -842,6 +845,7 @@ fn a_restated_bar_leaves_a_triggered_or_filled_candidates_scenario_alone() {
             .find(|record| record.id == id)
             .expect("the record");
         record.entry = Some(entry);
+        record.revision += moves;
         record.last_step_at_ns = Some(after_close() + 3 * MINUTE);
         record.order = order;
         market.scan = ScanRuntime::restore(&active(member_v2()), &capability::builtin(), snapshot)
