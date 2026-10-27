@@ -1357,6 +1357,11 @@ pub struct KisPaperVenue {
     /// When the sealed BUYs waiting for an average were last listed
     /// ([`KisPaperVenue::sealed_due`]).
     sealed_swept: Option<i64>,
+    /// Execd's orders of the account no longer working by its own book (`FILLED`,
+    /// `CANCELLED` — a `DAY` order's expiry is sealed `CANCELLED` — or `REJECTED`), keyed
+    /// `(trade date, ODNO without zeros)` as [`KisPaperVenue::note_execd_states`] last stated
+    /// them: their broker rows hold no cash ([`KisPaperVenue::us_unfilled_buys`]).
+    execd_terminal: BTreeSet<(String, String)>,
 }
 
 impl std::fmt::Debug for KisPaperVenue {
@@ -1454,6 +1459,7 @@ impl KisPaperVenue {
             calendar: None,
             sealed: BTreeMap::new(),
             sealed_swept: None,
+            execd_terminal: BTreeSet::new(),
         })
     }
 
@@ -1875,6 +1881,26 @@ impl KisPaperVenue {
         {
             order.org_no = Some(org_no.to_string());
         }
+    }
+
+    /// States which of execd's orders of this venue no longer work by execd's own book:
+    /// `orders` = each order's broker id (`kis-paper:<date>:<ODNO>`) and its record's state,
+    /// as the driver reads them from `HostService::account_book` — every working order and
+    /// every one sealed within the seat window. Replaces what was stated before. A broker id of
+    /// another venue is skipped.
+    ///
+    /// The broker's rows of a sealed order hold no cash any more (2026-10-28 US-PAPER-1: IBM
+    /// 10 @ 243.59, a `DAY` buy execd sealed `CANCELLED` at 16:00 ET, still stated 미체결수량 10
+    /// in `VTTS3035R` after KIS's overnight batch had released its hold into 주문가능현금 — the
+    /// desk's US 총평가금액 counted $2,435.90 twice), so [`KisPaperVenue::us_unfilled_buys`]
+    /// skips them.
+    pub fn note_execd_states<'a>(&mut self, orders: impl IntoIterator<Item = (&'a str, OrderState)>) {
+        self.execd_terminal = orders
+            .into_iter()
+            .filter(|(_, state)| state.is_terminal())
+            .filter_map(|(id, _)| split_broker_order_id(id))
+            .map(|(trade_date, odno)| (trade_date, odno_key(&odno)))
+            .collect();
     }
 
     /// Hands `intent_id` to an operator with `reason` (a fixed sentence), as
@@ -2894,8 +2920,16 @@ impl KisPaperVenue {
 
     /// 미체결 매수 금액 of today's US order rows (`VTTS3035R`): Σ `nccs_qty` × `ft_ord_unpr3`
     /// over the buy rows (`sll_buy_dvsn_cd` 02, not refused, not a cancel request) with an open
-    /// quantity, at the account's money scale. `None` without today's read, or when such a row's quantity or price is unreadable
-    /// or zero-priced — never a partial sum ([`BrokerBalanceFacts::unfilled_buy_amount`]).
+    /// quantity, at the account's money scale. `None` without today's read, or when such a row's
+    /// quantity or price is unreadable or zero-priced — never a partial sum
+    /// ([`BrokerBalanceFacts::unfilled_buy_amount`]).
+    ///
+    /// A row counts only while the order may still work: a row of one of execd's orders execd's
+    /// own book has sealed ([`KisPaperVenue::note_execd_states`] — matched by the row's `odno`
+    /// to the broker id's ODNO, zeros dropped, on the read's trade date) holds nothing, whatever
+    /// its 미체결수량 still says — the paper rows keep a `DAY` buy's open quantity after it
+    /// expired (2026-10-28 IBM, after KIS's overnight batch had released the hold). A row of an
+    /// order execd does not know (an order placed by hand) or holds working counts.
     fn us_unfilled_buys(&self, now_ns: i64) -> Option<Money> {
         let cache = self.io.account_cache_at(now_ns);
         let orders = cache.today_orders?;
@@ -2914,6 +2948,13 @@ impl KisPaperVenue {
             {
                 continue;
             }
+            // An order execd's book has sealed holds no cash.
+            if field("odno").is_some_and(|odno| {
+                self.execd_terminal
+                    .contains(&(orders.value.0.clone(), odno_key(odno)))
+            }) {
+                continue;
+            }
             let open = field("nccs_qty").and_then(stock_broker_kis::value::parse_count)?;
             if open == 0 {
                 continue;
@@ -2928,7 +2969,8 @@ impl KisPaperVenue {
     }
 
     /// Whether `observation` is worth a frame to the runner: another quality
-    /// or another figure than the last one published (the orderable cash, or
+    /// or another figure than the last one published (the orderable cash, the
+    /// cash working US buys hold — the account's session row adds it — or
     /// what the balance says is held — the runner opens a paper ledger only
     /// once it is known none is), or the last one half
     /// way to the end of its validity — a heartbeat, so the runner's copy
@@ -2954,8 +2996,14 @@ impl KisPaperVenue {
                                         <= self.config.cash_max_age_ns / 2
                                 })
                         });
+                let unfilled = |cash: &BrokerCashObservation| {
+                    cash.balance
+                        .as_ref()
+                        .and_then(|balance| balance.unfilled_buy_amount)
+                };
                 published.quality != observation.quality
                     || published.orderable_cash != observation.orderable_cash
+                    || unfilled(published) != unfilled(observation)
                     || published.held_instruments() != observation.held_instruments()
                     || reads_ok(published) != reads_ok(observation)
                     || reads_lapsing

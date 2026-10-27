@@ -813,6 +813,83 @@ fn us_working_buys_hold_the_open_quantity_times_the_order_price() {
     );
 }
 
+/// 2026-10-28 US-PAPER-1 (정민님 07:39 KST, 총손익 +$728.09 against unrealized −$712.82 and
+/// realized −$825.41): IBM 10 @ 243.59, a `DAY` buy execd sealed `CANCELLED` at 16:00 ET,
+/// still stated 미체결수량 10 in `VTTS3035R` after KIS's overnight batch had released its hold
+/// into 주문가능현금 (10,962.63 at 07:36 KST), so the desk counted $2,435.90 twice. A buy row
+/// of an order execd's book has sealed holds no cash; one execd holds working, or one it does
+/// not know (an order placed by hand), still counts — matched by the row's `odno` to the broker
+/// id's ODNO with its zeros dropped, on the read's trade date only.
+#[test]
+fn a_buy_row_execd_has_sealed_holds_no_cash_and_a_working_or_unknown_one_counts() {
+    use stock_domain::execution::OrderState;
+    let io = FakeIo::default();
+    // 07:36 KST 2026-10-28 = 18:36 EDT 2026-10-27: after KIS's batch, the New York date still
+    // 10-27.
+    let at = utc(2026, 10, 27, 22, 36);
+    io.healthy_us(at, "10962.63", "0", "IBM", 0);
+    let row = |odno: &str, open: &str, price: &str| stock_broker_kis::inquiry::DailyCcldRow {
+        fields: [
+            ("odno", odno.to_string()),
+            ("sll_buy_dvsn_cd", "02".to_string()),
+            ("nccs_qty", open.to_string()),
+            ("ft_ord_unpr3", price.to_string()),
+            ("rjct_rson", String::new()),
+            ("ft_ccld_qty", "0".to_string()),
+            ("ft_ccld_amt3", "0".to_string()),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    io.state()
+        .cache
+        .today_orders
+        .as_mut()
+        .expect("today's orders")
+        .value
+        .1
+        .rows = vec![
+        row("0000036052", "10", "243.59"),
+        row("0000036060", "3", "502.14"),
+        row("0000036099", "1", "100.00"),
+    ];
+    let mut venue = venue(&io);
+    let now = at + 1_000_000_000;
+    let unfilled = |venue: &KisPaperVenue| {
+        let held = venue
+            .cash_observation(now)
+            .balance
+            .expect("a fresh balance")
+            .unfilled_buy_amount
+            .expect("the working buys' cash");
+        (held.raw(), held.scale())
+    };
+    // Nothing stated of execd's book: every open buy row counts (243.59 × 10 + 502.14 × 3 +
+    // 100.00).
+    assert_eq!(unfilled(&venue), (40_423_200, 4));
+    venue.note_execd_states([
+        ("kis-paper:20261027:0000036052", OrderState::Cancelled),
+        ("kis-paper:20261027:36060", OrderState::Ack),
+        // Another day's order of the same number is not today's row.
+        ("kis-paper:20261026:0000036099", OrderState::Filled),
+    ]);
+    // IBM sealed: out. The working buy and the order execd does not know today: in.
+    assert_eq!(unfilled(&venue), (16_064_200, 4));
+    let cash = venue.cash_observation(now);
+    let orderable = cash.orderable_cash.expect("orderable");
+    assert_eq!((orderable.raw(), orderable.scale()), (109_626_300, 4));
+    // Every buy sealed: no cash held, a zero the rows state (not an absent figure).
+    venue.note_execd_states([
+        ("kis-paper:20261027:0000036052", OrderState::Cancelled),
+        ("kis-paper:20261027:0000036060", OrderState::Filled),
+        ("kis-paper:20261027:0000036099", OrderState::Rejected),
+    ]);
+    assert_eq!(unfilled(&venue), (0, 4));
+    // A later statement replaces the earlier one: IBM held working again counts.
+    venue.note_execd_states([("kis-paper:20261027:0000036052", OrderState::PendingCancel)]);
+    assert_eq!(unfilled(&venue), (40_423_200, 4));
+}
+
 #[test]
 fn a_us_trade_date_is_new_yorks() {
     // 2026-10-22 01:00 UTC is still 2026-10-21 in New York (21:00 EDT).
