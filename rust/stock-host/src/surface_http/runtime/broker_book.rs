@@ -23,6 +23,7 @@
 use serde_json::{Map, Value, json};
 
 use super::RuntimeRead;
+use super::display::BrokerRows;
 use super::paper::{Exact, broker_cash_json, money_text, venue_read};
 use crate::surface_http::blank::{not_applicable, reason_nulls, unjudgeable};
 use crate::surface_http::briefing::NameIndex;
@@ -52,7 +53,22 @@ pub fn block(
     currency: &str,
     names: &NameIndex,
 ) -> (Value, SourceFile) {
-    block_in(
+    let (block, file, _) = block_marked(read, index, market, account_id, currency, names);
+    (block, file)
+}
+
+/// [`block`], and its holding rows as a mark source of the symbols the account holds
+/// (`display::BROKER_ROW`) — the same answer the block shows (no second read), only when the
+/// block carries the broker's rows with their answer's instant and nothing against them.
+pub(super) fn block_marked(
+    read: &RuntimeRead,
+    index: usize,
+    market: &str,
+    account_id: &str,
+    currency: &str,
+    names: &NameIndex,
+) -> (Value, SourceFile, Option<BrokerRows>) {
+    block_in_marked(
         &read.deployments[index].state_dir,
         read.instruments.paper_decl(account_id),
         read.now_ns(),
@@ -75,6 +91,21 @@ pub(super) fn block_in(
     currency: &str,
     names: &NameIndex,
 ) -> (Value, SourceFile) {
+    let (block, file, _) =
+        block_in_marked(state_dir, decl, now_ns, market, account_id, currency, names);
+    (block, file)
+}
+
+/// [`block_in`] and [`block_marked`]'s mark rows.
+fn block_in_marked(
+    state_dir: &std::path::Path,
+    decl: Option<&super::read::PaperDecl>,
+    now_ns: i64,
+    market: &str,
+    account_id: &str,
+    currency: &str,
+    names: &NameIndex,
+) -> (Value, SourceFile, Option<BrokerRows>) {
     let venue = venue_read(state_dir, account_id, decl, now_ns);
     let (cash, cash_reason) = broker_cash_json(&venue, currency, now_ns);
     let balance = venue
@@ -192,7 +223,19 @@ pub(super) fn block_in(
         ),
         _ => not_applicable("해당 없음"),
     });
-    (out, venue.file)
+    // The rows the block shows, as the held symbols' mark source (`display::BROKER_ROW`): the
+    // balance answer's own rows (with the instrument execd resolved) at its instant — only when the
+    // block states nothing against them.
+    let marks = balance.filter(|_| holdings_why.is_null()).and_then(|b| {
+        let at = b.get("as_of_ns").and_then(Value::as_i64)?;
+        let rows = b.get("holdings").and_then(Value::as_array);
+        Some(BrokerRows::new(
+            market,
+            at,
+            rows.map_or(&[][..], Vec::as_slice),
+        ))
+    });
+    (out, venue.file, marks)
 }
 
 fn day_word(key: &str) -> &'static str {

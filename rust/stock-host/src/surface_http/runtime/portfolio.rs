@@ -683,10 +683,7 @@ pub fn portfolio_reading(
     // The broker's holding rows the answer shows are a held symbol's mark too (`BROKER_ROW`,
     // 2026-10-28): the same block, read once, so the table and `broker_holdings` agree.
     let (broker_holdings, broker_as_of_ns) = broker_holdings_json(config, &account.account_id);
-    let broker_rows = broker_as_of_ns
-        .filter(|_| broker_holdings["status"] == "READY")
-        .zip(broker_holdings["rows"].as_array())
-        .map(|(at, rows)| display::BrokerRows::new(market, at, rows));
+    let broker_rows = mark_rows(&broker_holdings, broker_as_of_ns, market);
     let marks = super::display::Book::new(
         config,
         &opened.instruments,
@@ -744,6 +741,26 @@ pub fn portfolio_reading(
         }),
         opened.files,
     ))
+}
+
+/// The `broker_holdings` block's rows (`block`, answered at `as_of_ns`) as the held symbols' mark
+/// source in `market` ([`display::BROKER_ROW`]) — only when the block is `READY`.
+fn mark_rows(block: &Value, as_of_ns: Option<i64>, market: &str) -> Option<display::BrokerRows> {
+    as_of_ns
+        .filter(|_| block["status"] == "READY")
+        .zip(block["rows"].as_array())
+        .map(|(at, rows)| display::BrokerRows::new(market, at, rows))
+}
+
+/// The broker holding rows of `account_id` ([`broker_holdings_json`]) as the held symbols' mark
+/// source in `market`, for an answer that shows no broker block of its own (the position detail).
+pub(super) fn broker_mark_rows(
+    config: &super::RuntimeConfig,
+    account_id: &str,
+    market: &str,
+) -> Option<display::BrokerRows> {
+    let (block, as_of_ns) = broker_holdings_json(config, account_id);
+    mark_rows(&block, as_of_ns, market)
 }
 
 /// `broker_holdings{status, account_id, source_tr, as_of, rows, blank_reason}`: the holding rows

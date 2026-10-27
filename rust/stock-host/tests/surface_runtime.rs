@@ -901,6 +901,139 @@ fn golden_runner_models_for_both_markets() {
     }
 }
 
+/// 2026-10-28: the desk's account feed (`ui.runtime_account.v1` — the phone portfolio and the
+/// commander center's account panels) marks a held lot by the broker's 현재가 on the account's
+/// holding row of the `broker_book` answer it shows (`BROKER_ROW`): fresh = LIVE; five minutes old
+/// with only an older quote = STALE, said so; no row of the symbol = the chain as before (the
+/// collector's print, stale). The position detail reads the same account's rows.
+#[test]
+fn the_account_feed_marks_a_held_lot_by_the_brokers_row() {
+    use stock_host::execution::{BrokerBalanceFacts, BrokerCashObservation, BrokerHoldingFacts};
+    let fx = fixture();
+    let state = fx.world.dir.0.clone();
+    // Ten minutes after the fixture's read: the collector's 005930 print (1 020) is stale.
+    let now_us = NOW_US + 600_000_000;
+    let now_ns = now_us * 1_000;
+    let holding = |symbol: &str, instrument: Option<&str>, price: &str| BrokerHoldingFacts {
+        symbol: symbol.to_string(),
+        instrument_id: instrument.map(str::to_string),
+        qty: Some(30),
+        orderable_qty: Some(30),
+        avg_price: Some("1000".to_string()),
+        price: Some(price.to_string()),
+        purchase_amount: Some("30000".to_string()),
+        eval_amount: None,
+        pnl: None,
+        pnl_rate_pct: None,
+    };
+    let answer = |broker: Option<(Vec<BrokerHoldingFacts>, i64)>| {
+        if let Some((holdings, as_of)) = broker {
+            let status = stock_host::execution::kis_venue::PaperVenueStatus {
+                account_id: ACCOUNT_KR.to_string(),
+                venue: "KIS_PAPER",
+                state: "ENABLED",
+                reason_code: None,
+                order_capability: true,
+                new_risk_ready: true,
+                degraded: Vec::new(),
+                universe_generation: None,
+                manual_intervention: Vec::new(),
+                broker_cash: Some(BrokerCashObservation {
+                    account_id: ACCOUNT_KR.to_string(),
+                    market: MarketId::Kr,
+                    venue: "KIS_PAPER".to_string(),
+                    orderable_cash: Some(Money::new(1_000_000, 0).unwrap()),
+                    deposit: Some(Money::new(1_000_000, 0).unwrap()),
+                    as_of_ns: Some(as_of),
+                    observed_at_ns: as_of,
+                    valid_until_ns: now_ns + 50_000_000_000,
+                    source_tr: "VTTC8908R".to_string(),
+                    quality: Quality::Healthy,
+                    daily_new_risk_sent: None,
+                    reason: None,
+                    balance: Some(BrokerBalanceFacts {
+                        source_tr: "VTTC8434R".to_string(),
+                        as_of_ns: as_of,
+                        held_instruments: Some(u32::try_from(holdings.len()).unwrap()),
+                        total_eval: Some(Money::new(1_030_000, 0).unwrap()),
+                        fees_today: None,
+                        buy_amount_today: None,
+                        sell_amount_today: None,
+                        unfilled_buy_amount: None,
+                        account_totals: std::collections::BTreeMap::new(),
+                        holdings,
+                        active_after: Vec::new(),
+                        orders_read: None,
+                    }),
+                    reads: None,
+                }),
+                notices_connected: Some(true),
+                account_truth: Some(Quality::Healthy),
+            };
+            write_status(&state, &[status], now_ns);
+        }
+        let read = RuntimeRead::poll(&fx.config, now_us);
+        let account = runtime::account(&read, "KR", &fx.names).data;
+        let (position, _) =
+            runtime::position(&fx.config, &fx.names, Some(&fx.kr_position), now_us, None)
+                .expect("position");
+        (account, position)
+    };
+    let mark_of = |account: &Value| account["lots"][0]["valuation"]["mark"].clone();
+
+    // Before any broker answer: the collector's print, ten minutes old (the chain as it was).
+    let (before, _) = answer(None);
+    let before = mark_of(&before);
+    assert_eq!(before["source"], runtime::display::LIVE_QUOTE, "{before}");
+    assert_eq!(before["status"], "STALE", "{before}");
+
+    // Fresh (2 s): the broker's row, live, and the lot valued at it (30 × 1 015).
+    let (fresh, position) = answer(Some((
+        vec![holding("005930", Some("KR:005930"), "1015")],
+        now_ns - 2_000_000_000,
+    )));
+    let lot = &fresh["lots"][0]["valuation"];
+    assert_eq!(lot["mark"]["source"], runtime::display::BROKER_ROW, "{lot}");
+    assert_eq!(lot["mark"]["price"], "1015", "{lot}");
+    assert_eq!(lot["mark"]["status"], "LIVE", "{lot}");
+    assert_eq!(lot["market_value"], "30450", "{lot}");
+    // The row it took is the one the answer's own broker book shows.
+    assert_eq!(fresh["broker_book"]["holdings"][0]["price"], "1015");
+    let detail = &position["position"]["valuation"]["mark"];
+    assert_eq!(detail["source"], runtime::display::BROKER_ROW, "{detail}");
+    assert_eq!(detail["status"], "LIVE", "{detail}");
+
+    // Five minutes old: newer than the stale print, so still the row — stale, said so.
+    let (stale, position) = answer(Some((
+        vec![holding("005930", Some("KR:005930"), "1015")],
+        now_ns - 300_000_000_000,
+    )));
+    let mark = mark_of(&stale);
+    assert_eq!(mark["source"], runtime::display::BROKER_ROW, "{mark}");
+    assert_eq!(mark["status"], "STALE", "{mark}");
+    assert!(
+        mark["blank_reason"]
+            .as_str()
+            .is_some_and(|why| why.starts_with("증권사 잔고 현재가 기준(")),
+        "{mark}"
+    );
+    let detail = &position["position"]["valuation"]["mark"];
+    assert_eq!(detail["source"], runtime::display::BROKER_ROW, "{detail}");
+    assert_eq!(detail["status"], "STALE", "{detail}");
+
+    // No row of the symbol: the chain as before — never 0.
+    let (none, position) = answer(Some((
+        vec![holding("000660", Some("KR:000660"), "200000")],
+        now_ns - 2_000_000_000,
+    )));
+    let mark = mark_of(&none);
+    assert_eq!(mark["source"], before["source"], "{mark}");
+    assert_eq!(mark["price"], before["price"], "{mark}");
+    assert_eq!(mark["status"], "STALE", "{mark}");
+    let detail = &position["position"]["valuation"]["mark"];
+    assert_eq!(detail["source"], before["source"], "{detail}");
+}
+
 /// FIX-1025 (정민님 "보이는 건 빠지면 안 됨"): the watch and candidate lists are the runner's own
 /// list rule over its open candidates as generation 29 keeps them — the ready KR and US
 /// candidates (entry `WATCH`) on the watch list, their scenario's entry against the live quote,

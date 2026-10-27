@@ -681,7 +681,9 @@ impl<'a> Book<'a> {
         }
         // A held symbol: the broker's 현재가 on the account's holding row, at the answer's instant
         // (AGENTS §2 — the broker's answer). No row, or no positive price on it, adds nothing.
-        if let Some(broker) = &self.broker {
+        // Another market's account holds none of this market's symbols: its rows say nothing here.
+        let broker = self.broker.as_ref().filter(|b| b.market == market);
+        if let Some(broker) = broker {
             match broker.find(market, instrument, symbol) {
                 Some(Some(price)) => seen.push((BROKER_ROW, price, broker.as_of_ns, None)),
                 Some(None) => missing.push("증권사 잔고 행에 양수 현재가 없음".into()),
@@ -737,7 +739,7 @@ impl<'a> Book<'a> {
             Some(day) => format!(
                 "{}({day}) — 수집기 실시간 시세 · 시세 스윕{}에 허용 {}초 안의 값 없음",
                 source_word(source),
-                if self.broker.is_some() {
+                if broker.is_some() {
                     " · 증권사 잔고 현재가"
                 } else {
                     ""

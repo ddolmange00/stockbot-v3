@@ -2480,8 +2480,6 @@ fn account_model(
     fx: Option<&Value>,
     reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> ModelOutput {
-    let book = display::Book::new(&read.config, &read.instruments, reads, read.now_ns());
-    let shown = book.display();
     let (source, _) = read.source_block_for(Some(market), pick);
     let scope = MarketScope::new(read, market, pick);
     let mut data = Map::new();
@@ -2506,9 +2504,11 @@ fn account_model(
     // The account as the broker states it (FIX-1025 E5) — the screen's account truth, beside the
     // selection's `broker` (the paper tab's broker fields, `insert_selection`).
     let mut files = read.files();
-    match scope.account {
+    // Its holding rows are the held symbols' mark too (`display::BROKER_ROW`, 2026-10-28): the
+    // same answer the block shows, read once.
+    let broker_rows = match scope.account {
         Some((index, account)) => {
-            let (broker, file) = broker_book::block(
+            let (broker, file, rows) = broker_book::block_marked(
                 read,
                 index,
                 market,
@@ -2519,6 +2519,7 @@ fn account_model(
             data.insert("broker_book".into(), broker);
             data.insert("broker_book_blank_reason".into(), Value::Null);
             files.push(file);
+            rows
         }
         None => {
             data.insert("broker_book".into(), Value::Null);
@@ -2531,8 +2532,12 @@ fn account_model(
                         .unwrap_or_else(|| "이 시장의 계좌를 정하지 못함".to_string())
                 ),
             );
+            None
         }
-    }
+    };
+    let book = display::Book::new(&read.config, &read.instruments, reads, read.now_ns())
+        .with_broker_rows(broker_rows);
+    let shown = book.display();
     data.insert(
         "control".into(),
         scope.account.map_or(Value::Null, |_| {
@@ -3821,14 +3826,19 @@ pub fn position(
         };
         let mut row = position_row(&position, &opened.instruments, names);
         let defects: Vec<read::Defect> = Vec::new();
+        let market = opened.instruments.market(&position.instrument_id);
+        // The lot is held: its account's broker holding rows (execd's last balance answer, the
+        // portfolio answer's reader) are its mark too (`display::BROKER_ROW`, 2026-10-28).
+        let broker_rows = market
+            .and_then(|market| portfolio::broker_mark_rows(config, &position.account_id, market));
         let book = display::Book::new(
             config,
             &opened.instruments,
             reads,
             now_us.saturating_mul(NANOS_PER_MICRO),
-        );
+        )
+        .with_broker_rows(broker_rows);
         display::decorate_position(&mut row, book.display());
-        let market = opened.instruments.market(&position.instrument_id);
         if let Value::Object(map) = &mut row {
             for (key, wire) in [
                 ("ladder", "ladder"),
