@@ -78,7 +78,7 @@ use stock_lake::{GenerationManifest, ManifestDraft};
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
 use stock_runtime::lifecycle::ServiceKind;
-use stock_strategy::registry::capability::CapabilityId;
+use stock_strategy::registry::capability::{CapabilityId, builtin};
 use stock_stream::pipeline::{BARS_DATASET, BarRow, CommitUnit, LakeWriter};
 use world::{Temp, clock_policy, synchronized};
 
@@ -1692,11 +1692,11 @@ fn a_refused_row_of_the_running_feed_is_said_and_contained_to_its_instrument() {
 /// 2026-10-27 lead (`lake_daily.rs`, "A provisional row"): KIS's US daily bar fetched mid
 /// after-hours (the 07:00 / 07:15 KST passes, ET 18:00-18:15) still counts extended-session
 /// prints — 648 US scenarios of 10-27 were built on such bars of 10-26 — so the ingest writes a
-/// bar received before its close + 15 h `DEGRADED`. The runner reads none of it: the warmup, the
-/// daily feed and every decided view hold the session before; the session enters the lane, common
-/// truth (its breakout included) and the decided views with its final revision — the 20:20 KST
-/// pass (ET 07:20), the first fetch after the rule's instant, `HEALTHY` and so the next revision
-/// even with the same prices.
+/// bar received before its close + 15 h `DEGRADED`. A running runner reads none of it: the
+/// generation that brings it is opened and the lane, common truth and every decided view keep the
+/// session before; the session enters them (its breakout included) with its final revision — the
+/// 20:20 KST pass (ET 07:20), the first fetch after the rule's instant, `HEALTHY` and so the next
+/// revision even with the same prices. A boot inside that window warms without it too.
 #[test]
 fn a_provisional_us_daily_row_reaches_no_lane_or_decision_until_its_final_revision() {
     const FULL: i64 = 23_400 * NS;
@@ -1707,14 +1707,42 @@ fn a_provisional_us_daily_row_reaches_no_lane_or_decision_until_its_final_revisi
             pair[0].0.month() == pair[1].0.month()
                 && pair[1].2 - pair[1].1 == FULL
                 && pair[2].2 - pair[2].1 == FULL
-                && pair[1].2 > wall() + HOUR
+                && pair[1].1 > wall() + HOUR
                 && pair[2].1 - pair[1].2 > 16 * HOUR
         })
         .map(|pair| (pair[0], pair[1], pair[2]))
         .expect("three full sessions ahead, a night between the last two");
     let history = History::new(s.1);
     assert_eq!(history.to(), d.0, "the history ends on D");
-    // 07:15 KST under EDT: 2 h 15 min after D's close.
+    let lake = Temp::new();
+    // The evening of the session before D: every bar through it, final.
+    commit_expanded_months(
+        &lake.0,
+        "us-daily-final",
+        &history,
+        false,
+        Some(previous.2 + 30 * MINUTE),
+        &|row| {
+            if row.ts_ns == d.1 {
+                Vec::new()
+            } else {
+                vec![row]
+            }
+        },
+    );
+    let calls: Calls = Rc::default();
+    let mut rig = Rig::new();
+    rig.ahead_ns = d.1 - 30 * MINUTE - wall();
+    let mut at = rig.reboot_with(&lake.0, &history, Box::new(Recorder(Rc::clone(&calls))));
+    loop {
+        at += NS;
+        if !rig.tick_at(at).catching_up {
+            break;
+        }
+    }
+    assert_eq!(rig.held().latest_daily, Some(previous.2));
+
+    // 07:15 KST under EDT: D's bar 2 h 15 min after its close, mid after-hours.
     let provisional_at = d.2 + 2 * HOUR + 15 * MINUTE;
     let provisional = move |mut row: BarRow| {
         if row.ts_ns == d.1 {
@@ -1723,7 +1751,6 @@ fn a_provisional_us_daily_row_reaches_no_lane_or_decision_until_its_final_revisi
         }
         row
     };
-    let lake = Temp::new();
     commit_expanded_months(
         &lake.0,
         "us-daily",
@@ -1732,16 +1759,10 @@ fn a_provisional_us_daily_row_reaches_no_lane_or_decision_until_its_final_revisi
         Some(provisional_at + 5 * MINUTE),
         &|row| vec![provisional(row)],
     );
-
-    let calls: Calls = Rc::default();
-    let mut rig = Rig::new();
-    rig.ahead_ns = provisional_at + 10 * MINUTE - wall();
-    let mut at = rig.reboot_with(&lake.0, &history, Box::new(Recorder(Rc::clone(&calls))));
-    loop {
+    let mut at = provisional_at + 5 * MINUTE + DAILY_PROBE_NS + NS;
+    for _ in 0..4 {
+        rig.tick_at(at);
         at += NS;
-        if !rig.tick_at(at).catching_up {
-            break;
-        }
     }
     let lane = |rig: &Rig| -> Vec<(i64, u32, i64)> {
         rig.runner()
@@ -1778,9 +1799,31 @@ fn a_provisional_us_daily_row_reaches_no_lane_or_decision_until_its_final_revisi
     let first = decided(&calls);
     assert!(!first.is_empty(), "{INSTRUMENT} is decided");
     assert!(
-        first.iter().all(|daily| *daily == Some(previous.2)),
+        !first.contains(&Some(d.2)),
         "no decision read D's provisional bar: {first:?}"
     );
+    // A boot inside the window warms the history without it as well.
+    let mut warm = BarStore::from_capabilities(&builtin())
+        .with_calendar(boot_inputs().calendar_handle(MarketId::Us))
+        .expect("the boot calendar");
+    let report = LakeDailyBackfill::new(
+        &boot_inputs(),
+        DailyHistory {
+            root: lake.0.clone(),
+            market: MarketId::Us,
+            route: "us-d1".into(),
+            provider: provider("LAKE_D1"),
+            ingest: IngestClock::GenerationCommit,
+            instruments: BTreeSet::from([INSTRUMENT.to_string(), LAST.to_string()]),
+            from: history.from(),
+            to: history.to(),
+        },
+    )
+    .expect("the backfill")
+    .backfill(&mut warm, provisional_at + 10 * MINUTE)
+    .expect("warmed");
+    assert_eq!(report.provisional, BTreeMap::from([(d.0, 2)]));
+    assert!(report.refused.is_empty());
 
     // The final pass: D's rows again, revision 1, HEALTHY, received at ET 07:20 — the
     // provisional revision 0 kept beside them.
@@ -1803,11 +1846,8 @@ fn a_provisional_us_daily_row_reaches_no_lane_or_decision_until_its_final_revisi
         },
     );
     let mut at = final_at + MINUTE + DAILY_PROBE_NS + NS;
-    for _ in 0..8 {
-        let report = rig.tick_at(at);
-        if !report.catching_up && report.inputs == 0 {
-            break;
-        }
+    for _ in 0..4 {
+        rig.tick_at(at);
         at += NS;
     }
     let after = lane(&rig);
