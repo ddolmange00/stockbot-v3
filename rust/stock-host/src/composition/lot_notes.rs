@@ -562,8 +562,9 @@ mod tests {
     /// and is stated once until it changes.
     #[test]
     fn a_us_day_with_a_missing_piece_has_no_row_and_states_why() {
+        type Strip = fn(&mut BrokerCashObservation);
         let at = CLOSE + MINUTE;
-        let cases: [(&str, fn(&mut BrokerCashObservation)); 5] = [
+        let cases: [(&str, Strip); 5] = [
             ("주문가능현금", |read| read.orderable_cash = None),
             ("미체결 매수 금액", |read| {
                 balance_mut(read).unfilled_buy_amount = None;
