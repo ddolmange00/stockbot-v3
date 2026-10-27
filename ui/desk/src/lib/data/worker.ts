@@ -37,7 +37,7 @@ import { parseMarketContext } from './market_context';
 import { parseMacroPanel } from './macroPanel';
 import { parseMarketSession } from './marketSession';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
-import { instrumentPath, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
+import { instrumentPath, isIntradayTf, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
 import { assertResearchHistoryRequest, RESEARCH_HISTORY_SCHEMA } from './researchHistory';
 import { detailPath, parseDetail, type DetailEnvelope, type DetailRequest } from './scenarioRequest';
 import { parseSetupScreen } from './setups';
@@ -808,7 +808,9 @@ async function instrument(id: number, req: InstrumentRequest): Promise<void> {
     return;
   }
   const cached = instrumentCache.get(path) ?? null;
-  const got = await fetchOnce(path, parse, cached?.etag ?? null);
+  // 분봉 차트는 서버가 처음 묶을 때 9–16초(KR M5 005930 16.5초, 데운 뒤 0.4초 — 10-27 실측) — 셋업 검색과 같은 20초.
+  const heavy = req.kind === 'chart' && req.tf !== undefined && isIntradayTf(req.tf);
+  const got = await fetchOnce(path, parse, cached?.etag ?? null, heavy ? HEAVY_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
   if (got.kind === 'error') {
     reply({ kind: 'error', error: got.error });
     return;

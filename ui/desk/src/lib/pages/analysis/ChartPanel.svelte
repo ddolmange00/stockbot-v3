@@ -44,6 +44,7 @@
   import EventPins from './chart/EventPins.svelte';
   import SetupSheet from './chart/SetupSheet.svelte';
   import { isPhone } from '../../shell/motion';
+  import { viewport } from '../../shell/viewport.svelte';
   import { faded, itemKey } from './setups';
   import Tabs from '../../widgets/Tabs.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
@@ -130,6 +131,9 @@
   ];
   /** 아이콘 종류 → 켜고 끄는 묶음. 셋업 · 패턴은 차트 도형(선 · 상자)도 함께 켜고 끈다. */
   const EVENT_GROUP: Readonly<Record<EventKind, Group>> = { setup: 'setup', past: 'past', pattern: 'pat', structure: 'struct', news: 'news', trade: 'trade' };
+  /** 폰 첫 화면 봉 수 — 120봉(데스크)이면 6월 고점(374,500)까지 담겨 오늘 값이 축 아래 17%에 눌린다(10-27 005930 220,750 — 5–7월 봉이 실제 KRX 값, 확인 끝). */
+  const PHONE_SPAN = 60;
+
   const GROUP_OF = new Map<OverlayKey, Group>([['ma', 'ind'], ['ema', 'ind'], ['range', 'ind'], ['zones', 'zone'], ['patterns', 'pat'], ['setups', 'setup']]);
   /** v2 아래 칸 지표 — 켜고 끄기 대신 칸마다 접기(정민님: 칸 켜기 줄 없앰). */
   const V2_PANES: ReadonlySet<OverlayKey> = new Set(['rsi', 'macd', 'cvd']);
@@ -701,6 +705,7 @@
         planZones={drawnZones}
         marks={v2 ? [] : marks}
         {height}
+        initialSpan={viewport.narrow ? PHONE_SPAN : undefined}
         overlays={drawnOverlays}
         {show}
         budget={lean}
