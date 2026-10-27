@@ -904,6 +904,9 @@ pub struct RuntimeFacts {
 pub struct Fill {
     pub fill_id: String,
     pub order_id: String,
+    /// The broker's fill id (`broker_fill_id`) — the id the runtime's lot events name the fill
+    /// by (`execution_lot_events.fill_id`); `None` where execd recorded none.
+    pub broker_fill_id: Option<String>,
     pub account_id: String,
     pub instrument_id: String,
     pub side: String,
@@ -1689,7 +1692,7 @@ pub fn runner_floors(
     Ok(out)
 }
 
-const FILL_COLUMNS: &str = "fill_id, order_id, account_id, instrument_id, side, qty_raw, qty_scale, price_raw, price_scale, fee_raw, fee_scale, attribution, occurred_at_ns";
+const FILL_COLUMNS: &str = "fill_id, order_id, account_id, instrument_id, side, qty_raw, qty_scale, price_raw, price_scale, fee_raw, fee_scale, attribution, occurred_at_ns, broker_fill_id";
 
 fn fill_of(r: &rusqlite::Row<'_>) -> Sql<Fill> {
     Ok(Fill {
@@ -1703,6 +1706,7 @@ fn fill_of(r: &rusqlite::Row<'_>) -> Sql<Fill> {
         fee: decimal(r.get(9)?, r.get(10)?),
         attribution: r.get(11)?,
         occurred_at_ns: r.get(12)?,
+        broker_fill_id: r.get(13)?,
     })
 }
 

@@ -647,65 +647,154 @@ pub(crate) fn apply_corporate_action(
 pub(crate) struct FillRealized {
     /// The broker fill the event names.
     pub(crate) fill_id: String,
-    /// Realized P&L the fill added, raw.
+    /// Whether the fill's allocations sell (`reduce_lot`): only a sell realizes.
+    pub(crate) sell: bool,
+    /// Realized P&L the fill added when it was applied, raw.
     pub(crate) realized: i128,
-    /// The scale of `realized`.
+    /// What the shares the fill closed had cost, as the ledger carried them, raw: the cost basis
+    /// `reduce_lot` removed plus the entry fee it released with them (the decrease of
+    /// `Σ cost_basis + entry_fee_basis` over the instrument's lots); 0 for an open.
+    pub(crate) basis: i128,
+    /// The realized P&L later broker restatements of this fill's fee on its lots moved
+    /// (`execution_restatements` `LOT_FEE` naming the fill, replayed after it), raw — a sell's
+    /// exit fee restated after the sell. 0 when none; never counted in `realized`.
+    pub(crate) restated: i128,
+    /// The scale of `realized`, `basis` and `restated`.
     pub(crate) scale: u8,
 }
 
+/// The widest money scale the ledger's lots carry (realized P&L, cost basis, entry fee).
+fn lot_scale(books: &Books) -> u8 {
+    books
+        .values()
+        .flat_map(|ledger| ledger.lots())
+        .flat_map(|lot| {
+            [
+                lot.realized_pnl().scale(),
+                lot.cost_basis().scale(),
+                lot.entry_fee_basis().scale(),
+            ]
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// `Σ pick(lot)` over every lot of the instrument's books, at `scale` (at least each lot's own).
+fn lot_sum(
+    books: &Books,
+    scale: u8,
+    pick: impl Fn(&stock_execution::PositionLot) -> Money,
+) -> i128 {
+    books
+        .values()
+        .flat_map(|ledger| ledger.lots())
+        .map(|lot| {
+            let money = pick(lot);
+            widen(i128::from(money.raw()), money.scale(), scale)
+        })
+        .sum()
+}
+
+/// The books' realized P&L, at `scale`.
+fn lot_realized(books: &Books, scale: u8) -> i128 {
+    lot_sum(books, scale, stock_execution::PositionLot::realized_pnl)
+}
+
+/// What the books' open shares cost as the ledger carries them — cost basis plus the entry fee
+/// still on them — at `scale`.
+fn lot_carried(books: &Books, scale: u8) -> i128 {
+    lot_sum(books, scale, stock_execution::PositionLot::cost_basis)
+        + lot_sum(books, scale, stock_execution::PositionLot::entry_fee_basis)
+}
+
+/// `raw` at `from` restated at `to` (`to ≥ from`).
+fn widen(raw: i128, from: u8, to: u8) -> i128 {
+    raw * 10_i128.pow(u32::from(to.saturating_sub(from)))
+}
+
+/// [`apply_actions_before`] one step at a time, for [`realized_by_fill`]: a fee restatement of
+/// a sell already replayed (`out`) moves that sell's `restated` by what it moved the realized P&L.
+fn replay_steps(
+    books: &mut Books,
+    out: &mut [FillRealized],
+    steps: &[PlacedStep],
+    next: &mut usize,
+    before: Option<i64>,
+) -> Result<()> {
+    while let Some(placed) = steps.get(*next) {
+        if before.is_some_and(|seq| placed.after >= seq) {
+            break;
+        }
+        let scale_before = lot_scale(books);
+        let was = lot_realized(books, scale_before);
+        apply_actions_before(books, std::slice::from_ref(placed), &mut 0, None)?;
+        *next += 1;
+        let LotStep::Fee { fill_id, .. } = &placed.step else {
+            continue;
+        };
+        let Some(row) = out
+            .iter_mut()
+            .rev()
+            .find(|row| row.sell && row.fill_id == fill_id.as_str())
+        else {
+            continue;
+        };
+        let scale = lot_scale(books).max(scale_before).max(row.scale);
+        let moved = lot_realized(books, scale) - widen(was, scale_before, scale);
+        for value in [&mut row.realized, &mut row.basis, &mut row.restated] {
+            *value = widen(*value, row.scale, scale);
+        }
+        row.scale = scale;
+        row.restated += moved;
+    }
+    Ok(())
+}
+
 /// [`books`], replayed one event at a time, returning what each event added to
-/// the instruments' realized P&L. The replay is the same: the ledger refuses
+/// the instruments' realized P&L and the cost basis it closed, and what later
+/// restatements of each fill's fee moved. The replay is the same: the ledger refuses
 /// what [`books`] refuses.
 pub(crate) fn realized_by_fill(
     conn: &Connection,
     account: &str,
     instrument: &stock_domain::instrument::InstrumentId,
 ) -> Result<Vec<FillRealized>> {
-    fn total(books: &Books) -> (i128, u8) {
-        let scale = books
-            .values()
-            .flat_map(|ledger| ledger.lots())
-            .map(|lot| lot.realized_pnl().scale())
-            .max()
-            .unwrap_or(0);
-        let raw = books
-            .values()
-            .flat_map(|ledger| ledger.lots())
-            .map(|lot| {
-                let pnl = lot.realized_pnl();
-                i128::from(pnl.raw()) * 10_i128.pow(u32::from(scale - pnl.scale()))
-            })
-            .sum();
-        (raw, scale)
-    }
     let mut books = BTreeMap::new();
-    let mut out = Vec::new();
+    let mut out: Vec<FillRealized> = Vec::new();
     // A capital action realizes nothing (the cash in lieu is not known yet): it is
     // replayed in order, and adds no row (`plan/LIVE.md` LIVE-12); a broker restatement is
-    // replayed in order too (FIX-1025 A10), its realized move no fill's.
-    let actions = lot_steps(conn, account, instrument)?;
+    // replayed in order too (FIX-1025 A10), its realized move no fill's `realized` — a
+    // restatement of a sell's fee is that sell's `restated`.
+    let steps = lot_steps(conn, account, instrument)?;
     let prices = restated_prices(conn, account)?;
     let mut next = 0;
     let mut stmt=conn.prepare("SELECT causal_seq,fill_id,allocator_json,price_raw,price_scale FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2 ORDER BY causal_seq")?;
     let mut rows = stmt.query(params![account, instrument.as_str()])?;
     while let Some(row) = rows.next()? {
-        apply_actions_before(&mut books, &actions, &mut next, Some(row.get(0)?))?;
+        replay_steps(&mut books, &mut out, &steps, &mut next, Some(row.get(0)?))?;
         let id = FillId::new(row.get::<_, String>(1)?).map_err(invalid)?;
         let allocator: FillAllocator = decode(&row.get::<_, String>(2)?)?;
         let price = match prices.get(id.as_str()) {
             Some(restated) => *restated,
             None => Price::new(row.get(3)?, row.get(4)?)?,
         };
-        let (before, before_scale) = total(&books);
+        let sell = allocator
+            .applied(&id)
+            .is_some_and(|allocations| allocations.iter().any(|a| a.side() == Side::Sell));
+        let from = lot_scale(&books);
+        let (was, had) = (lot_realized(&books, from), lot_carried(&books, from));
         apply_lots(&mut books, instrument, &allocator, &id, price)?;
-        let (after, scale) = total(&books);
-        let before = before * 10_i128.pow(u32::from(scale.saturating_sub(before_scale)));
+        let scale = lot_scale(&books).max(from);
         out.push(FillRealized {
             fill_id: id.as_str().to_string(),
-            realized: after - before,
+            sell,
+            realized: lot_realized(&books, scale) - widen(was, from, scale),
+            basis: widen(had, from, scale) - lot_carried(&books, scale),
+            restated: 0,
             scale,
         });
     }
+    replay_steps(&mut books, &mut out, &steps, &mut next, None)?;
     Ok(out)
 }
 

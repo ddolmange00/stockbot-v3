@@ -169,6 +169,11 @@ fn fixture() -> World {
 
 /// [`fixture`], committing `state` and `sidecar` as the runner's position.
 fn fixture_with(state: PositionState, sidecar: Value) -> World {
+    fixture_exiting_at(state, sidecar, 960)
+}
+
+/// [`fixture_with`], its protective exit of 6 filled at `exit` (fee 15).
+fn fixture_exiting_at(state: PositionState, sidecar: Value, exit: i64) -> World {
     let mut world = World::new();
     let now = world.tick();
     world
@@ -222,8 +227,8 @@ fn fixture_with(state: PositionState, sidecar: Value) -> World {
     );
     assert_eq!(world.local_qty(), 10);
 
-    // Protective exit of 6 at 960.
-    let mut exit = ScriptAdapter::filling_at("F-3", 960, 15);
+    // Protective exit of 6 at `exit`.
+    let mut exit = ScriptAdapter::filling_at("F-3", exit, 15);
     world.sell(
         "W01",
         "i-protect",
@@ -367,6 +372,80 @@ fn entry_partial_fill_protective_exit_and_restart_read_back_from_the_ledgers() {
     );
     // FIX-1025 E8: the portfolio no longer carries a contract-gap list.
     assert!(portfolio.get("gaps").is_none(), "{portfolio}");
+}
+
+/// 정민님 2026-10-27 ("체결 기록이 매도했으면 얼마 수익인지 아니면 손실인지 금액이랑 손익률"): the
+/// account answer's SELL fill carries the realized P&L the ledger booked for it and its rate of
+/// what the closed shares cost (6 × 1 000 + the 30 of entry fee released with them = 6 030) —
+/// the fixture's exit at 960, a loss (5 760 − 6 000 − 30 − 15 = −285, −4.73 %), and the same
+/// exit at 1 100, a gain (6 600 − 6 000 − 30 − 15 = 555, 9.20 %). A BUY carries none; a sell the
+/// ledger never applied — execd's unattributed fill, a fill with no broker id — is blank with
+/// why, never 0.
+#[test]
+fn a_sell_fill_carries_the_ledgers_realized_pnl_and_its_rate() {
+    for (exit, realized, pct) in [(960, "-285", "-4.73"), (1_100, "555", "9.20")] {
+        let world = fixture_exiting_at(held_state(), sidecar(), exit);
+        let read = RuntimeRead::poll(&config(&world), NOW_US);
+        let account = runtime::account(&read, "KR", &NameIndex::default()).data;
+        let fills = account["fills"].as_array().unwrap();
+        let sell = fills.iter().find(|f| f["side"] == "SELL").unwrap();
+        assert_eq!(sell["realized"], realized, "{sell}");
+        assert_eq!(sell["realized_basis"], "6030", "{sell}");
+        assert_eq!(sell["realized_pct"], pct, "{sell}");
+        assert_eq!(sell["price"], exit.to_string());
+        assert_eq!(sell["restated"], Value::Null);
+        assert_eq!(sell["restated_blank_reason"]["code"], "NOT_APPLICABLE");
+        let buys: Vec<&Value> = fills.iter().filter(|f| f["side"] == "BUY").collect();
+        assert_eq!(buys.len(), 2);
+        for buy in buys {
+            for cell in ["realized", "realized_pct", "realized_basis"] {
+                assert_eq!(buy[cell], Value::Null, "{buy}");
+                assert_eq!(
+                    buy[format!("{cell}_blank_reason")]["code"],
+                    "NOT_APPLICABLE"
+                );
+            }
+        }
+    }
+
+    // Two sells execd holds that the ledger never applied: one it could not attribute, one the
+    // broker gave no id.
+    let world = fixture();
+    let execution = rusqlite::Connection::open(world.dir.0.join("execution.sqlite")).unwrap();
+    for (fill, broker, attribution) in [
+        ("x-unattributed", Some("F-9"), "UNKNOWN_RECONCILED"),
+        ("x-no-broker-id", None, "ORDER_ID"),
+    ] {
+        execution
+            .execute(
+                "INSERT INTO fills (fill_id, order_id, broker_fill_id, account_id, instrument_id,                  side, qty_raw, qty_scale, price_raw, price_scale, fee_raw, fee_scale,                  attribution, occurred_at_ns, ingested_at_ns)                  SELECT ?1, order_id, ?2, account_id, instrument_id, 'SELL', 1, 0, 990, 0, 3, 0,                  ?3, occurred_at_ns + 1, ingested_at_ns + 1 FROM fills WHERE broker_fill_id = 'F-3'",
+                rusqlite::params![fill, broker, attribution],
+            )
+            .unwrap();
+    }
+    drop(execution);
+    let read = RuntimeRead::poll(&config(&world), NOW_US);
+    let account = runtime::account(&read, "KR", &NameIndex::default()).data;
+    let fills = account["fills"].as_array().unwrap();
+    let row = |id: &str| fills.iter().find(|f| f["fill_id"] == id).unwrap();
+    for (id, words) in [
+        ("x-unattributed", "주문에 귀속되지 않은 체결"),
+        ("x-no-broker-id", "증권사 체결 번호가 없는 체결"),
+    ] {
+        let sell = row(id);
+        for cell in ["realized", "realized_pct", "realized_basis"] {
+            assert_eq!(sell[cell], Value::Null, "{sell}");
+            let why = &sell[format!("{cell}_blank_reason")];
+            assert_eq!(why["code"], "UNJUDGEABLE", "{sell}");
+            assert!(why["text"].as_str().unwrap().contains(words), "{why}");
+        }
+    }
+    // The applied sell still answers beside them.
+    let applied = fills
+        .iter()
+        .find(|f| f["side"] == "SELL" && f["realized"].is_string())
+        .unwrap();
+    assert_eq!(applied["realized"], "-285");
 }
 
 #[test]

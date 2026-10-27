@@ -19,6 +19,8 @@ use stock_host::packages::{self, Member};
 use stock_host::paper_adopt::{self, AdoptRequest};
 use stock_host::paper_restate::{self, RestateError};
 use stock_host::service::{HostService, Time};
+use stock_host::surface_http::briefing::NameIndex;
+use stock_host::surface_http::runtime::{self, RuntimeConfig};
 use stock_position::Side;
 use stock_runtime::lifecycle::ServiceKind;
 
@@ -376,6 +378,78 @@ fn a_sell_taken_at_ten_times_its_price_is_restated_to_the_ledger_the_true_price_
         count(&runtime, "SELECT count(*) FROM runtime_nav_restatement"),
         1
     );
+}
+
+/// 정민님 2026-10-27: once restated, the account answer's sell states the price and fee the
+/// ledger holds, execd's original beside them with why and when, and the realized P&L the true
+/// price gives — the one round trip's, so the ledger's own account total — of what the share
+/// cost with its entry fee.
+#[test]
+fn the_account_answer_states_the_restated_sell_and_its_realized_pnl() {
+    let truth = adopted(SELL);
+    let true_realized = account(&truth.runtime()).1;
+    let execd_fees = |state: &State| -> (i64, i64) {
+        let execd = db(&state.state.join("paper-execd").join("execution.sqlite"));
+        let fee = |side: &str| -> i64 {
+            execd
+                .query_row(
+                    "SELECT fee_raw FROM fills WHERE account_id=?1 AND side=?2",
+                    [ACCOUNT, side],
+                    |r| r.get(0),
+                )
+                .expect("a fill's fee")
+        };
+        (fee("BUY"), fee("SELL"))
+    };
+    let (buy_fee, true_sell_fee) = execd_fees(&truth);
+    let state = adopted(WRONG);
+    let (_, wrong_sell_fee) = execd_fees(&state);
+    assert_ne!(wrong_sell_fee, true_sell_fee);
+    let (fill_id, _) = sell_event(&state.runtime());
+    let file = restate_file(&state, &fill_id, true_sell_fee);
+    paper_restate::restate_fill(&state.state, &file, false, &At(T0 + 120 * NS)).expect("run");
+
+    let config = RuntimeConfig {
+        state_dirs: vec![state.state.clone()],
+        shadow_configs: vec![state.temp.0.join("shadow_config.json")],
+    };
+    let (data, _) = runtime::account_named(
+        &config,
+        &NameIndex::default(),
+        Some("KR"),
+        Some(ACCOUNT),
+        (T0 + 300 * NS) / 1_000,
+        None,
+    )
+    .expect("the account answer");
+    let fills = data["fills"].as_array().expect("fills");
+    let sell = fills
+        .iter()
+        .find(|f| f["side"] == "SELL")
+        .expect("the sell");
+    assert_eq!(sell["price"], SELL.to_string(), "{sell}");
+    assert_eq!(sell["fee"], true_sell_fee.to_string(), "{sell}");
+    let restated = &sell["restated"];
+    assert_eq!(restated["price"], WRONG.to_string(), "{restated}");
+    assert_eq!(restated["fee"], wrong_sell_fee.to_string());
+    assert_eq!(restated["reason"], "증권사 기록으로 체결가 · 수수료 정정");
+    assert_eq!(
+        restated["source"],
+        "test: the broker's record states 233,000"
+    );
+    assert!(restated["applied_at"].is_string(), "{restated}");
+    assert_eq!(sell["realized"], true_realized.to_string(), "{sell}");
+    assert_eq!(sell["realized_basis"], (BUY + buy_fee).to_string());
+    // (233,000 − 233,500 − buy fee − sell fee) ÷ (233,500 + buy fee), a loss.
+    assert!(
+        sell["realized_pct"].as_str().is_some_and(|p| p.starts_with('-')),
+        "{sell}"
+    );
+    // The buy was never restated and realizes nothing.
+    let buy = fills.iter().find(|f| f["side"] == "BUY").expect("the buy");
+    assert_eq!(buy["restated"], serde_json::Value::Null);
+    assert_eq!(buy["restated_blank_reason"]["code"], "NOT_APPLICABLE");
+    assert_eq!(buy["realized_blank_reason"]["code"], "NOT_APPLICABLE");
 }
 
 #[test]

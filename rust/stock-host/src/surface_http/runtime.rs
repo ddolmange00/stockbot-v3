@@ -33,6 +33,7 @@ pub mod alert_feed;
 pub mod broker_book;
 pub mod display;
 pub mod evidence;
+pub mod fill_pnl;
 pub mod focus;
 pub mod gate;
 pub mod gates;
@@ -202,6 +203,9 @@ pub struct Deployment {
     /// Each read fill's candidate, by order id ([`read::fill_candidates`]); empty while either
     /// store is unread.
     pub fill_candidates: read::FillCandidates,
+    /// What the runner's ledger states of the fills an account answer carries — a sell's
+    /// realized P&L, a restated price and fee ([`fill_pnl::FillLedger`]).
+    pub fill_ledger: fill_pnl::FillLedger,
     /// Each account's `today_realized` ([`truth::today_realized`]), by
     /// account id; empty while `runtime.sqlite` is unread.
     pub today: BTreeMap<String, Value>,
@@ -259,6 +263,12 @@ fn read_deployment(state_dir: &std::path::Path, now_ns: i64) -> Deployment {
         }
         _ => read::FillCandidates::new(),
     };
+    let fill_ledger = match (&runtime_conn, &exec) {
+        (Some(conn), Some(exec)) => fill_pnl::FillLedger::read(conn, &exec.fills, ACCOUNT_FILLS),
+        _ => fill_pnl::FillLedger::unread(runtime.reason.clone().unwrap_or_else(|| {
+            format!("{}을 열지 못함", read::db_text(read::RUNTIME_DB))
+        })),
+    };
     // Each order's plan purpose, from the runner's own request (`execution_intents`), in one
     // query: what the order book says an order was for.
     let mut exec = exec;
@@ -301,6 +311,7 @@ fn read_deployment(state_dir: &std::path::Path, now_ns: i64) -> Deployment {
         facts,
         exec,
         fill_candidates,
+        fill_ledger,
         today,
         health: HealthDocs::read(state_dir),
     }
@@ -2699,12 +2710,21 @@ fn account_model(
                 .filter(|f| f.account_id == account_id)
                 .take(ACCOUNT_FILLS)
                 .map(|f| {
-                    fill_row(
+                    let mut row = fill_row(
                         f,
                         &read.instruments,
                         names,
                         home.map_or(&read::FillCandidates::new(), |d| &d.fill_candidates),
-                    )
+                    );
+                    match home {
+                        Some(home) => home.fill_ledger.put(&mut row, f),
+                        None => fill_pnl::FillLedger::unread(format!(
+                            "{}을 열지 못함",
+                            read::db_text(read::RUNTIME_DB)
+                        ))
+                        .put(&mut row, f),
+                    }
+                    row
                 })
                 .collect();
             data.insert("orders".into(), Value::Array(orders));
