@@ -287,9 +287,34 @@ pub(crate) fn books(
     account: &str,
     instrument: &stock_domain::instrument::InstrumentId,
 ) -> Result<Books> {
+    books_skipping(conn, account, instrument, &BTreeSet::new())
+}
+
+/// The instrument's realized P&L, raw at the widest scale its lots carry (with that scale), as
+/// its books replay without the `execution_restatements` rows `skip` names (by
+/// `restatement_seq`) — what a session close counted, when `skip` is the rows applied after it
+/// (`paper_restate`). An empty `skip` is the books as they are.
+pub(crate) fn realized_skipping(
+    conn: &Connection,
+    account: &str,
+    instrument: &stock_domain::instrument::InstrumentId,
+    skip: &BTreeSet<i64>,
+) -> Result<(i128, u8)> {
+    let books = books_skipping(conn, account, instrument, skip)?;
+    let scale = lot_scale(&books);
+    Ok((lot_realized(&books, scale), scale))
+}
+
+/// [`books`] without the restatement rows `skip` names ([`realized_skipping`]).
+fn books_skipping(
+    conn: &Connection,
+    account: &str,
+    instrument: &stock_domain::instrument::InstrumentId,
+    skip: &BTreeSet<i64>,
+) -> Result<Books> {
     let mut books = BTreeMap::new();
-    let actions = lot_steps(conn, account, instrument)?;
-    let prices = restated_prices(conn, account)?;
+    let actions = lot_steps(conn, account, instrument, skip)?;
+    let prices = restated_prices_skipping(conn, account, skip)?;
     let mut next = 0;
     let mut stmt=conn.prepare("SELECT causal_seq,fill_id,allocator_json,price_raw,price_scale FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2 ORDER BY causal_seq")?;
     let mut rows = stmt.query(params![account, instrument.as_str()])?;
@@ -338,12 +363,14 @@ struct PlacedStep {
 }
 
 /// Every step one pair's book replays between its lot events, in the order they were
-/// applied ([`PlacedStep`]): its capital actions and its broker restatements. Either table
-/// absent (an older generation, `revalue_account` as a migration repair) reads as empty.
+/// applied ([`PlacedStep`]): its capital actions and its broker restatements, but those `skip`
+/// names. Either table absent (an older generation, `revalue_account` as a migration repair)
+/// reads as empty.
 fn lot_steps(
     conn: &Connection,
     account: &str,
     instrument: &stock_domain::instrument::InstrumentId,
+    skip: &BTreeSet<i64>,
 ) -> Result<Vec<PlacedStep>> {
     let mut steps: Vec<PlacedStep> = lot_actions(conn, account, instrument)?
         .into_iter()
@@ -378,6 +405,9 @@ fn lot_steps(
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         for (seq, kind, lot, fill, qty, before, after_raw, scale, after, applied_at_ns) in rows {
+            if skip.contains(&seq) {
+                continue;
+            }
             let lot_id = LotId::new(lot).map_err(invalid)?;
             let step = match (kind.as_str(), fill, qty) {
                 ("LOT_BOOK", None, Some(qty)) => LotStep::Book {
@@ -765,7 +795,7 @@ pub(crate) fn realized_by_fill(
     // replayed in order, and adds no row (`plan/LIVE.md` LIVE-12); a broker restatement is
     // replayed in order too (FIX-1025 A10), its realized move no fill's `realized` — a
     // restatement of a sell's fee is that sell's `restated`.
-    let steps = lot_steps(conn, account, instrument)?;
+    let steps = lot_steps(conn, account, instrument, &BTreeSet::new())?;
     let prices = restated_prices(conn, account)?;
     let mut next = 0;
     let mut stmt=conn.prepare("SELECT causal_seq,fill_id,allocator_json,price_raw,price_scale FROM execution_lot_events WHERE account_id=?1 AND instrument_id=?2 ORDER BY causal_seq")?;
@@ -2080,23 +2110,36 @@ fn restate_fill_price(
 /// 30), by the lot event's fill id — the latest row's. Empty for a file without the table
 /// (`revalue_account` as a migration repair runs before generation 29 created it).
 pub(crate) fn restated_prices(conn: &Connection, account: &str) -> Result<BTreeMap<String, Price>> {
+    restated_prices_skipping(conn, account, &BTreeSet::new())
+}
+
+/// [`restated_prices`] without the rows `skip` names (by `restatement_seq`).
+fn restated_prices_skipping(
+    conn: &Connection,
+    account: &str,
+    skip: &BTreeSet<i64>,
+) -> Result<BTreeMap<String, Price>> {
     let mut prices = BTreeMap::new();
     if !table_exists(conn, "execution_restatements")? {
         return Ok(prices);
     }
     let mut stmt = conn.prepare(
-        "SELECT fill_id, after_raw, scale FROM execution_restatements \
+        "SELECT restatement_seq, fill_id, after_raw, scale FROM execution_restatements \
          WHERE account_id=?1 AND kind='FILL_PRICE' ORDER BY restatement_seq",
     )?;
     let rows = stmt.query_map([account], |r| {
         Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, u8>(2)?,
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, u8>(3)?,
         ))
     })?;
     for row in rows {
-        let (fill, raw, scale) = row?;
+        let (seq, fill, raw, scale) = row?;
+        if skip.contains(&seq) {
+            continue;
+        }
         prices.insert(fill, Price::new(raw, scale)?);
     }
     Ok(prices)

@@ -12,8 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::Connection;
 use stock_domain::error::DomainError;
-use stock_domain::numeric::{Price, Qty};
+use stock_domain::instrument::InstrumentId;
+use stock_domain::numeric::{Money, Price, Qty};
 use stock_domain::sqlite::{LeaseClock, LeasePolicy};
+use stock_execution::LotId;
+use stock_host::execution::Restatement;
 use stock_host::execution::kis_venue::PaperCostSchedule;
 use stock_host::packages::{self, Member};
 use stock_host::paper_adopt::{self, AdoptRequest};
@@ -21,7 +24,7 @@ use stock_host::paper_restate::{self, RestateError};
 use stock_host::service::{HostService, Time};
 use stock_host::surface_http::briefing::NameIndex;
 use stock_host::surface_http::runtime::{self, RuntimeConfig};
-use stock_position::Side;
+use stock_position::{FillId, Side};
 use stock_runtime::lifecycle::ServiceKind;
 
 const NS: i64 = 1_000_000_000;
@@ -93,6 +96,24 @@ impl State {
 }
 
 fn adopted(sell: i64) -> State {
+    adopted_lot(
+        serde_json::json!({
+            "instrument_id": "005930",
+            "stop": SELL,
+            "note": "closed",
+            "buy": {"odno": "0000034922", "org_no": "00950", "qty": 1, "limit_price": BUY,
+                    "submitted_at": "2026-10-13T14:22:05+09:00",
+                    "fills": [{"qty": 1, "price": BUY, "at": "2026-10-13T14:22:05+09:00"}]},
+            "sell": {"odno": "0000034930", "org_no": "00950", "qty": 1, "limit_price": sell,
+                     "submitted_at": "2026-10-13T14:22:11+09:00",
+                     "fills": [{"qty": 1, "price": sell, "at": "2026-10-13T14:22:11+09:00"}]}
+        }),
+        T0,
+    )
+}
+
+/// A paper state with `lot` adopted at `t0`.
+fn adopted_lot(lot: serde_json::Value, t0: i64) -> State {
     let temp = Temp::new();
     let state = temp.0.join("state");
     let execd = state.join("paper-execd");
@@ -101,17 +122,17 @@ fn adopted(sell: i64) -> State {
             dir,
             kind,
             SESSION,
-            time(T0 - 600 * NS),
+            time(t0 - 600 * NS),
             LeasePolicy::DEFAULT,
             60 * NS,
         )
         .expect("first boot opens");
-        host.release_offline(time(T0 - 599 * NS)).expect("released");
+        host.release_offline(time(t0 - 599 * NS)).expect("released");
     }
     packages::register(
         &state,
         &[repo("strategies/packages/HUMAN_MANUAL/1.0.0/strategy.toml")],
-        &At(T0 - 500 * NS),
+        &At(t0 - 500 * NS),
         "test",
     )
     .expect("HUMAN_MANUAL registers");
@@ -119,7 +140,7 @@ fn adopted(sell: i64) -> State {
         &state,
         &[Member::parse("HUMAN_MANUAL@1.0.0").expect("member")],
         0,
-        &At(T0 - 400 * NS),
+        &At(t0 - 400 * NS),
         "test",
     )
     .expect("HUMAN_MANUAL activates");
@@ -143,17 +164,7 @@ fn adopted(sell: i64) -> State {
             "account_id": ACCOUNT,
             "opening_cash": 100_000_000,
             "note": "a round trip whose sell the ledger may take at a wrong price",
-            "lots": [{
-                "instrument_id": "005930",
-                "stop": SELL,
-                "note": "closed",
-                "buy": {"odno": "0000034922", "org_no": "00950", "qty": 1, "limit_price": BUY,
-                        "submitted_at": "2026-10-13T14:22:05+09:00",
-                        "fills": [{"qty": 1, "price": BUY, "at": "2026-10-13T14:22:05+09:00"}]},
-                "sell": {"odno": "0000034930", "org_no": "00950", "qty": 1, "limit_price": sell,
-                         "submitted_at": "2026-10-13T14:22:11+09:00",
-                         "fills": [{"qty": 1, "price": sell, "at": "2026-10-13T14:22:11+09:00"}]}
-            }]
+            "lots": [lot]
         })
         .to_string(),
     )
@@ -166,7 +177,7 @@ fn adopted(sell: i64) -> State {
             file,
             check: false,
         },
-        T0,
+        t0,
     )
     .expect("adopted");
     State { temp, state }
@@ -199,12 +210,24 @@ fn sell_event(conn: &Connection) -> (String, i64) {
 
 /// A close of `date` at `closed_at`, as the runner's display pass records one.
 fn close(conn: &Connection, date: &str, closed_at: i64, book: i64) {
+    close_recorded(conn, date, closed_at, closed_at, book);
+}
+
+/// [`close`], recorded at `recorded_at`.
+fn close_recorded(conn: &Connection, date: &str, closed_at: i64, recorded_at: i64, book: i64) {
     conn.execute(
         "INSERT INTO runtime_nav_point (account_id, market, session_date, closed_at_ns, \
          recorded_at_ns, currency, scale, account_revision, book_at_cost_raw, flow_raw, \
          cumulative_flow_raw, flow_adjusted_raw, flow_basis, valuation_nav, valuation_reason) \
-         VALUES (?1,'KR',?2,?3,?3,'KRW',0,1,?4,0,0,?4,'OPENING_IMMUTABLE',?5,NULL)",
-        rusqlite::params![ACCOUNT, date, closed_at, book, book.to_string()],
+         VALUES (?1,'KR',?2,?3,?4,'KRW',0,1,?5,0,0,?5,'OPENING_IMMUTABLE',?6,NULL)",
+        rusqlite::params![
+            ACCOUNT,
+            date,
+            closed_at,
+            recorded_at,
+            book,
+            book.to_string()
+        ],
     )
     .expect("a close");
 }
@@ -498,5 +521,297 @@ fn the_repositorys_pax_restatement_states_the_schedules_fee() {
     assert_eq!(
         pax.fee,
         format!("{}.{:04}", fee.raw() / 10_000, fee.raw() % 10_000)
+    );
+}
+
+// ── KR-PAPER-1 2026-10-27: 028670's sell fees given back (정민님 2026-10-27 승인) ──────────────
+
+/// The approval every KR record of the repository's restate file names first.
+const FEE_APPROVAL: &str = "정민님 2026-10-27 승인(수수료 정정 기록 추가) — KIS 모의 국장은 \
+                            금일제비용을 0으로 답함(수수료 미기재); 0 정정을 수수료표 값으로 되돌림";
+
+/// 028670's protective sell of 2026-10-27 (order 16162) as KR-PAPER-1's ledger holds it — six
+/// fills, `(time, qty, price)` — whose fee-table fees the runner wrote to 0 at 18:59:48 KST from
+/// the paper balance's reset 금일제비용.
+const SELL_028670: [(&str, i64, i64); 6] = [
+    ("10:14:55", 16, 5_850),
+    ("10:14:56", 1, 5_855),
+    ("10:14:56", 24, 5_850),
+    ("10:15:00", 11, 5_850),
+    ("10:15:00", 2, 5_860),
+    ("10:15:01", 1_240, 5_850),
+];
+
+/// The fill id execd and the runtime gave each of them.
+fn sell_028670_ids() -> Vec<String> {
+    SELL_028670
+        .iter()
+        .map(|(at, qty, price)| {
+            format!(
+                "kis-paper:20261027:16162:{}:{qty}:{price}",
+                at.replace(':', "")
+            )
+        })
+        .collect()
+}
+
+/// The repository's restate file's KR-PAPER-1 records.
+fn kr_records() -> Vec<paper_restate::FillDecl> {
+    let text = std::fs::read_to_string(repo("scripts/ops/deploy/fill-restatements.v1.json"))
+        .expect("the restate file");
+    let file: paper_restate::RestateFile = serde_json::from_str(&text).expect("it reads");
+    file.fills
+        .into_iter()
+        .filter(|fill| fill.account_id == ACCOUNT)
+        .collect()
+}
+
+/// The repository's file gives each of 028670's six zeroed sell fills the fee the contest's fee
+/// table charges it — together the 16,207 won the runner wrote to 0 — at the price the ledger
+/// already holds (no price is restated), each naming the owner's approval.
+#[test]
+fn the_repositorys_kr_records_give_028670s_sell_its_table_fees() {
+    let records = kr_records();
+    let ids: Vec<&str> = records.iter().map(|fill| fill.fill_id.as_str()).collect();
+    assert_eq!(ids, sell_028670_ids());
+    let schedule = PaperCostSchedule::kis_contest_2026("2026-10-12").expect("schedule");
+    let mut total = 0;
+    for (fill, (_, qty, price)) in records.iter().zip(SELL_028670) {
+        assert_eq!(fill.instrument_id, "028670");
+        assert_eq!(fill.price, price.to_string());
+        let fee = schedule
+            .fill_fee(
+                Side::Sell,
+                Price::new(price, 0).expect("price"),
+                Qty::new(qty, 0).expect("qty"),
+                0,
+            )
+            .expect("fee");
+        assert_eq!(fill.fee, fee.raw().to_string(), "{}", fill.fill_id);
+        assert!(fill.source.starts_with(FEE_APPROVAL), "{}", fill.source);
+        total += fee.raw();
+    }
+    assert_eq!(total, 16_207);
+}
+
+/// KR-PAPER-1's 10-27 shape: 028670 bought on 10-26 and sold in six fills on 10-27, the 10-27
+/// close recorded at 15:30:05 with the table fees, the runner's six zero corrections after it
+/// (realized +16,207), a later close that counted them. The repository's KR records, run by
+/// `stockctl paper restate-fill`: six `LOT_FEE` rows appended (0 → the table fee, nothing
+/// deleted or updated), realized back by 16,207 to what the table fees give, the close that
+/// counted the zeros corrected by −16,207 and the 10-27 close — which never counted them — not
+/// at all. A second run is `UNCHANGED` and writes nothing.
+#[test]
+fn giving_the_zeroed_fees_back_moves_realized_by_16207_once() {
+    let t1 = kst("2026-10-28T20:00:00+09:00");
+    let fills: Vec<serde_json::Value> = SELL_028670
+        .iter()
+        .map(|(at, qty, price)| {
+            serde_json::json!({"qty": qty, "price": price, "at": format!("2026-10-27T{at}+09:00")})
+        })
+        .collect();
+    let state = adopted_lot(
+        serde_json::json!({
+            "instrument_id": "028670",
+            "stop": 5_850,
+            "note": "closed",
+            "buy": {"odno": "5482", "org_no": "00950", "qty": 1_294, "limit_price": 6_020,
+                    "submitted_at": "2026-10-26T09:05:10+09:00",
+                    "fills": [{"qty": 1_294, "price": 6_020, "at": "2026-10-26T09:05:10+09:00"}]},
+            "sell": {"odno": "16162", "org_no": "00950", "qty": 1_294, "limit_price": 5_850,
+                     "submitted_at": "2026-10-27T10:14:55+09:00", "fills": fills}
+        }),
+        t1,
+    );
+    let runtime = state.runtime();
+    let mut sells: Vec<String> = runtime
+        .prepare(
+            "SELECT fill_id FROM execution_lot_events \
+             WHERE account_id=?1 AND json_extract(allocator_json, '$.side') = 'SELL'",
+        )
+        .expect("sql")
+        .query_map([ACCOUNT], |r| r.get(0))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    sells.sort();
+    let mut ids = sell_028670_ids();
+    ids.sort();
+    assert_eq!(sells, ids, "the live fill ids");
+    let (_, table_realized, _, holds) = account(&runtime);
+    assert!(holds);
+    close_recorded(
+        &runtime,
+        "2026-10-27",
+        kst("2026-10-27T15:30:00+09:00"),
+        kst("2026-10-27T15:30:05+09:00"),
+        100_000_000,
+    );
+    let lot: String = runtime
+        .query_row(
+            "SELECT json_extract(allocator_json, '$.entries[0].lot_id') FROM execution_lot_events \
+             WHERE account_id=?1 AND json_extract(allocator_json, '$.side') = 'SELL' LIMIT 1",
+            [ACCOUNT],
+            |r| r.get(0),
+        )
+        .expect("the lot");
+    drop(runtime);
+
+    // The old build's six zero corrections.
+    let mut host = HostService::open(
+        &state.state,
+        ServiceKind::Runtime,
+        SESSION,
+        time(t1 + 30 * NS),
+        LeasePolicy::DEFAULT,
+        60 * NS,
+    )
+    .expect("runtime opens");
+    let zeros: Vec<Restatement> = sell_028670_ids()
+        .into_iter()
+        .map(|fill| Restatement::LotFee {
+            instrument: InstrumentId::new("028670").expect("instrument"),
+            lot_id: LotId::new(lot.clone()).expect("lot"),
+            fill_id: FillId::new(fill).expect("fill"),
+            fee: Money::new(0, 0).expect("0"),
+        })
+        .collect();
+    let zeroed = host
+        .restate(ACCOUNT, &zeros, t1 + 29 * NS, "VTTC8434R", t1 + 30 * NS)
+        .expect("the zeros");
+    assert_eq!(zeroed.written, 6, "{zeroed:?}");
+    host.release_offline(time(t1 + 31 * NS)).expect("released");
+    drop(host);
+    let runtime = state.runtime();
+    assert_eq!(account(&runtime).1, table_realized + 16_207);
+    // A close after the zeros: it counted them.
+    close_recorded(
+        &runtime,
+        "2026-10-28",
+        kst("2026-10-28T15:30:00+09:00"),
+        t1 + 60 * NS,
+        100_016_207,
+    );
+    drop(runtime);
+
+    // The repository's KR records, as step o runs them.
+    let file = state.temp.0.join("restate-kr.json");
+    let records: Vec<serde_json::Value> = kr_records()
+        .into_iter()
+        .map(|fill| {
+            serde_json::json!({"account_id": fill.account_id, "instrument_id": fill.instrument_id,
+                "fill_id": fill.fill_id, "price": fill.price, "fee": fill.fee,
+                "source": fill.source})
+        })
+        .collect();
+    std::fs::write(
+        &file,
+        serde_json::json!({"schema": paper_restate::RESTATE_SCHEMA, "fills": records}).to_string(),
+    )
+    .expect("restate file");
+    let report =
+        paper_restate::restate_fill(&state.state, &file, false, &At(t1 + 120 * NS)).expect("run");
+    assert_eq!(report.fills.len(), 6);
+    let mut moved = 0;
+    for fill in &report.fills {
+        assert_eq!(fill.outcome, "RESTATED", "{fill:?}");
+        assert_eq!(fill.price_before, fill.price_after, "no price restated");
+        assert_eq!(fill.closes, ["2026-10-28"], "{fill:?}");
+        moved += fill.realized_change.parse::<i64>().expect("a change");
+    }
+    assert_eq!(moved, -16_207);
+    let runtime = state.runtime();
+    let (_, realized, _, holds) = account(&runtime);
+    assert!(holds, "the identity holds");
+    assert_eq!(realized, table_realized, "what the table fees give");
+    // Appended: the six zeros stay, six rows give the fees back.
+    let rows: Vec<(String, i64, i64)> = runtime
+        .prepare(
+            "SELECT fill_id, before_raw, after_raw FROM execution_restatements \
+             WHERE kind='LOT_FEE' ORDER BY restatement_seq",
+        )
+        .expect("sql")
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    let fees: Vec<i64> = kr_records()
+        .iter()
+        .map(|fill| fill.fee.parse().expect("fee"))
+        .collect();
+    let want: Vec<(String, i64, i64)> = sell_028670_ids()
+        .into_iter()
+        .zip(&fees)
+        .map(|(fill, fee)| (fill, *fee, 0))
+        .chain(
+            sell_028670_ids()
+                .into_iter()
+                .zip(&fees)
+                .map(|(fill, fee)| (fill, 0, *fee)),
+        )
+        .collect();
+    assert_eq!(rows, want);
+    assert_eq!(
+        count(
+            &runtime,
+            "SELECT count(*) FROM execution_restatements WHERE kind='FILL_PRICE'"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &runtime,
+            "SELECT COALESCE(SUM(delta_raw), 0) FROM runtime_nav_restatement \
+             WHERE session_date='2026-10-28'"
+        ),
+        -16_207
+    );
+    assert_eq!(
+        count(
+            &runtime,
+            "SELECT count(*) FROM runtime_nav_restatement WHERE session_date<>'2026-10-28'"
+        ),
+        0,
+        "the 10-27 close counted the table fees"
+    );
+    drop(runtime);
+    let mut host = HostService::open(
+        &state.state,
+        ServiceKind::Runtime,
+        SESSION,
+        time(t1 + 180 * NS),
+        LeasePolicy::DEFAULT,
+        60 * NS,
+    )
+    .expect("runtime reopens");
+    assert_eq!(
+        host.nav_close_before(ACCOUNT, "2026-10-28").expect("close"),
+        Some((Some("100000000".to_owned()), 100_000_000, 0))
+    );
+    assert_eq!(
+        host.nav_close_before(ACCOUNT, "2026-10-29").expect("close"),
+        Some((Some("100016207".to_owned()), 100_016_207, -16_207))
+    );
+    host.release_offline(time(t1 + 181 * NS)).expect("released");
+
+    // Again (an install resumed): nothing to do.
+    let again =
+        paper_restate::restate_fill(&state.state, &file, false, &At(t1 + 240 * NS)).expect("again");
+    assert!(
+        again.fills.iter().all(|fill| fill.outcome == "UNCHANGED"
+            && fill.realized_change == "0"
+            && fill.closes.is_empty()),
+        "{:?}",
+        again.fills
+    );
+    let runtime = state.runtime();
+    assert_eq!(account(&runtime).1, table_realized);
+    assert_eq!(
+        count(&runtime, "SELECT count(*) FROM execution_restatements"),
+        12
+    );
+    assert_eq!(
+        count(&runtime, "SELECT count(*) FROM runtime_nav_restatement"),
+        6
     );
 }

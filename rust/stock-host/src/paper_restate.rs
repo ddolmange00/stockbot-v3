@@ -18,10 +18,13 @@
 //! * the fee: a `LOT_FEE` restatement of the fill on its lot ([`Restatement::LotFee`]);
 //! * the account's capital columns replayed from the books (cash and realized P&L move by the
 //!   change; the broker's restatement term does not);
-//! * every session close of the account recorded at or after the fill's instant gets one
-//!   `runtime_nav_restatement` row: the realized change, which that close counted. The close
-//!   itself stays as recorded (`runtime_nav_point` is immutable); its reader adds the rows
-//!   (`nav_close_before`, the daily loss limit's opening).
+//! * every session close of the account at or after the fill's instant that counted the fill
+//!   otherwise gets one `runtime_nav_restatement` row: what it counted of the fill set to what
+//!   it is now — the fill's restatements applied after the close was recorded (and after an
+//!   earlier run's correction of it), replayed out ([`close_changes`]). A close that already
+//!   counted the fill as restated (KR-PAPER-1 10-27: a fee given back that the runner zeroed
+//!   after that close) gets none. The close itself stays as recorded (`runtime_nav_point` is
+//!   immutable); its reader adds the rows (`nav_close_before`, the daily loss limit's opening).
 //!
 //! The lot event, execd's fill row and the order's record keep what was received. A fill whose
 //! price and fee are already the file's writes nothing (`UNCHANGED`), so a second run — an
@@ -425,7 +428,7 @@ fn restate_one(
         .checked_sub(realized_before)
         .ok_or_else(|| refuse("the realized change overflows".to_owned()))?;
     let mut closes = Vec::new();
-    if done.written > 0 && change != 0 {
+    if done.written > 0 {
         let seq: i64 = tx
             .query_row(
                 "SELECT max(restatement_seq) FROM execution_restatements WHERE account_id=?1",
@@ -433,32 +436,14 @@ fn restate_one(
                 |r| r.get(0),
             )
             .map_err(storage)?;
-        let mut stmt = tx
-            .prepare(
-                "SELECT session_date FROM runtime_nav_point \
-                 WHERE account_id=?1 AND closed_at_ns >= ?2 ORDER BY session_date",
-            )
-            .map_err(storage)?;
-        closes = stmt
-            .query_map(params![account, filled_at], |r| r.get::<_, String>(0))
-            .map_err(storage)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(storage)?;
-        for session_date in &closes {
+        for (session_date, delta) in close_changes(tx, fill, scale, filled_at)? {
             tx.execute(
                 "INSERT INTO runtime_nav_restatement (restatement_seq, account_id, session_date, \
                  scale, delta_raw, applied_at_ns, source) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                params![
-                    seq,
-                    account,
-                    session_date,
-                    scale,
-                    change,
-                    at_ns,
-                    fill.source
-                ],
+                params![seq, account, session_date, scale, delta, at_ns, fill.source],
             )
             .map_err(storage)?;
+            closes.push(session_date);
         }
     }
     Ok(FillOutcome {
@@ -474,6 +459,100 @@ fn restate_one(
         realized_change: shown(change, scale),
         closes,
     })
+}
+
+/// What each session close of the account at or after the fill's instant counted of the fill,
+/// set to what it is now: `(session_date, delta)` at the account's money `scale`, for each close
+/// the change moves. A close counted the fill as its restatements stood when the close was
+/// recorded (`recorded_at_ns`) and as an earlier run's correction of that close for this fill
+/// (a `runtime_nav_restatement` row naming one of its restatements) set it since — so what it
+/// did not count is the fill's rows applied after both: this run's, and any the runner wrote
+/// after the close without correcting it. Its count is the instrument's books replayed without
+/// those rows ([`crate::execution::realized_skipping`]). KR-PAPER-1 2026-10-27: the 10-27 close
+/// counted 028670's fee-table fees, the runner's zero corrections came 3.5 h after it, so giving
+/// the fees back moves that close by nothing.
+fn close_changes(
+    tx: &Transaction<'_>,
+    fill: &Planned,
+    scale: u8,
+    filled_at: i64,
+) -> Result<Vec<(String, i64)>, RestateError> {
+    let account = fill.account.as_str();
+    let refuse = |why: String| RestateError::Refused(format!("{account} {}: {why}", fill.fill_id));
+    let rows: Vec<(i64, i64)> = tx
+        .prepare(
+            "SELECT restatement_seq, applied_at_ns FROM execution_restatements \
+             WHERE account_id=?1 AND fill_id=?2 AND kind IN ('FILL_PRICE','LOT_FEE')",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map(params![account, fill.fill_id.as_str()], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect()
+        })
+        .map_err(storage)?;
+    let closes: Vec<(String, i64)> = tx
+        .prepare(
+            "SELECT session_date, recorded_at_ns FROM runtime_nav_point \
+             WHERE account_id=?1 AND closed_at_ns >= ?2 ORDER BY session_date",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map(params![account, filled_at], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .map_err(storage)?;
+    let (now, now_scale) = crate::execution::realized_skipping(
+        tx,
+        account,
+        &fill.instrument,
+        &std::collections::BTreeSet::new(),
+    )
+    .map_err(storage)?;
+    let now = at_scale(now, now_scale, scale)
+        .ok_or_else(|| refuse(format!("realized P&L off the account's scale {scale}")))?;
+    let mut changes = Vec::new();
+    for (session_date, recorded_at) in closes {
+        let corrected: Option<i64> = tx
+            .query_row(
+                "SELECT max(r.applied_at_ns) FROM runtime_nav_restatement n \
+                 JOIN execution_restatements r ON r.restatement_seq = n.restatement_seq \
+                 WHERE n.account_id=?1 AND n.session_date=?2 AND r.account_id=?1 \
+                 AND r.fill_id=?3",
+                params![account, session_date, fill.fill_id.as_str()],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        let counted_at = corrected.map_or(recorded_at, |at| at.max(recorded_at));
+        let skip: std::collections::BTreeSet<i64> = rows
+            .iter()
+            .filter(|(_, applied_at)| *applied_at > counted_at)
+            .map(|(seq, _)| *seq)
+            .collect();
+        if skip.is_empty() {
+            continue;
+        }
+        let (counted, counted_scale) =
+            crate::execution::realized_skipping(tx, account, &fill.instrument, &skip)
+                .map_err(storage)?;
+        let counted = at_scale(counted, counted_scale, scale)
+            .ok_or_else(|| refuse(format!("realized P&L off the account's scale {scale}")))?;
+        let delta = i64::try_from(now - counted)
+            .map_err(|_| refuse("the close's change overflows".to_owned()))?;
+        if delta != 0 {
+            changes.push((session_date, delta));
+        }
+    }
+    Ok(changes)
+}
+
+/// `raw` at scale `from` restated at `to`: exact, `None` when it is not (or overflows).
+fn at_scale(raw: i128, from: u8, to: u8) -> Option<i128> {
+    if from <= to {
+        raw.checked_mul(10_i128.checked_pow(u32::from(to - from))?)
+    } else {
+        let divisor = 10_i128.checked_pow(u32::from(from - to))?;
+        (raw % divisor == 0).then(|| raw / divisor)
+    }
 }
 
 /// `"10.0000"` → `(100000, 4)`: an optional sign, digits, an optional point and digits — the

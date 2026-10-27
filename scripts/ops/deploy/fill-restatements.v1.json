@@ -8,6 +8,54 @@
       "price": "10.0000",
       "fee": "7.3155",
       "source": "정민님 2026-10-27 승인(정정 기록 추가). PAX PROTECTIVE_STOP SELL 288, KIS 모의 해외 체결통보 2026-10-26 22:30:25 KST: CNTG_UNPR12 없는 기록의 CNTG_UNPR 100000 = 10.0000 (소수점 없는 값은 4자리 암묵, US_CNTG_UNPR_PLACES, db1597c3d) - 장부는 100000.0000 으로 받음. 근거: 증권사 VTTS3012R 10-27 sell_amount_today 2880.0000 = 288 x 10.0000, lake D1 PAX 2026-10-26 시가 10.0000. 수수료 = 모의 해외 수수료표 US-KIS-PAPER-2026 매도 288 @ 10.0000 (0.25% + SEC 0.00206% + TAF 0.000195/주, 0.0001 올림)."
+    },
+    {
+      "account_id": "KR-PAPER-1",
+      "instrument_id": "028670",
+      "fill_id": "kis-paper:20261027:16162:101455:16:5850",
+      "price": "5850",
+      "fee": "201",
+      "source": "정민님 2026-10-27 승인(수수료 정정 기록 추가) — KIS 모의 국장은 금일제비용을 0으로 답함(수수료 미기재); 0 정정을 수수료표 값으로 되돌림. 028670 PROTECTIVE_STOP SELL 16 @ 5850 (주문 16162, 2026-10-27 10:14:55 KST): runtime.sqlite execution_restatements #5 (LOT_FEE, VTTC8434R, 2026-10-27 18:59:48 KST 적용) 가 201 -> 0 으로 씀. 수수료 = 모의 국내 수수료표 KR-KIS-PAPER-CONTEST-2026 매도 16 x 5850 (수수료 0.0140527% + 매도 제세금 0.20%, 원 미만 올림) = 201."
+    },
+    {
+      "account_id": "KR-PAPER-1",
+      "instrument_id": "028670",
+      "fill_id": "kis-paper:20261027:16162:101456:1:5855",
+      "price": "5855",
+      "fee": "13",
+      "source": "정민님 2026-10-27 승인(수수료 정정 기록 추가) — KIS 모의 국장은 금일제비용을 0으로 답함(수수료 미기재); 0 정정을 수수료표 값으로 되돌림. 028670 PROTECTIVE_STOP SELL 1 @ 5855 (주문 16162, 2026-10-27 10:14:56 KST): runtime.sqlite execution_restatements #6 (LOT_FEE, VTTC8434R, 2026-10-27 18:59:48 KST 적용) 가 13 -> 0 으로 씀. 수수료 = 모의 국내 수수료표 KR-KIS-PAPER-CONTEST-2026 매도 1 x 5855 (수수료 0.0140527% + 매도 제세금 0.20%, 원 미만 올림) = 13."
+    },
+    {
+      "account_id": "KR-PAPER-1",
+      "instrument_id": "028670",
+      "fill_id": "kis-paper:20261027:16162:101456:24:5850",
+      "price": "5850",
+      "fee": "301",
+      "source": "정민님 2026-10-27 승인(수수료 정정 기록 추가) — KIS 모의 국장은 금일제비용을 0으로 답함(수수료 미기재); 0 정정을 수수료표 값으로 되돌림. 028670 PROTECTIVE_STOP SELL 24 @ 5850 (주문 16162, 2026-10-27 10:14:56 KST): runtime.sqlite execution_restatements #7 (LOT_FEE, VTTC8434R, 2026-10-27 18:59:48 KST 적용) 가 301 -> 0 으로 씀. 수수료 = 모의 국내 수수료표 KR-KIS-PAPER-CONTEST-2026 매도 24 x 5850 (수수료 0.0140527% + 매도 제세금 0.20%, 원 미만 올림) = 301."
+    },
+    {
+      "account_id": "KR-PAPER-1",
+      "instrument_id": "028670",
+      "fill_id": "kis-paper:20261027:16162:101500:11:5850",
+      "price": "5850",
+      "fee": "138",
+      "source": "정민님 2026-10-27 승인(수수료 정정 기록 추가) — KIS 모의 국장은 금일제비용을 0으로 답함(수수료 미기재); 0 정정을 수수료표 값으로 되돌림. 028670 PROTECTIVE_STOP SELL 11 @ 5850 (주문 16162, 2026-10-27 10:15:00 KST): runtime.sqlite execution_restatements #8 (LOT_FEE, VTTC8434R, 2026-10-27 18:59:48 KST 적용) 가 138 -> 0 으로 씀. 수수료 = 모의 국내 수수료표 KR-KIS-PAPER-CONTEST-2026 매도 11 x 5850 (수수료 0.0140527% + 매도 제세금 0.20%, 원 미만 올림) = 138."
+    },
+    {
+      "account_id": "KR-PAPER-1",
+      "instrument_id": "028670",
+      "fill_id": "kis-paper:20261027:16162:101500:2:5860",
+      "price": "5860",
+      "fee": "26",
+      "source": "정민님 2026-10-27 승인(수수료 정정 기록 추가) — KIS 모의 국장은 금일제비용을 0으로 답함(수수료 미기재); 0 정정을 수수료표 값으로 되돌림. 028670 PROTECTIVE_STOP SELL 2 @ 5860 (주문 16162, 2026-10-27 10:15:00 KST): runtime.sqlite execution_restatements #9 (LOT_FEE, VTTC8434R, 2026-10-27 18:59:48 KST 적용) 가 26 -> 0 으로 씀. 수수료 = 모의 국내 수수료표 KR-KIS-PAPER-CONTEST-2026 매도 2 x 5860 (수수료 0.0140527% + 매도 제세금 0.20%, 원 미만 올림) = 26."
+    },
+    {
+      "account_id": "KR-PAPER-1",
+      "instrument_id": "028670",
+      "fill_id": "kis-paper:20261027:16162:101501:1240:5850",
+      "price": "5850",
+      "fee": "15528",
+      "source": "정민님 2026-10-27 승인(수수료 정정 기록 추가) — KIS 모의 국장은 금일제비용을 0으로 답함(수수료 미기재); 0 정정을 수수료표 값으로 되돌림. 028670 PROTECTIVE_STOP SELL 1240 @ 5850 (주문 16162, 2026-10-27 10:15:01 KST): runtime.sqlite execution_restatements #10 (LOT_FEE, VTTC8434R, 2026-10-27 18:59:48 KST 적용) 가 15528 -> 0 으로 씀. 수수료 = 모의 국내 수수료표 KR-KIS-PAPER-CONTEST-2026 매도 1240 x 5850 (수수료 0.0140527% + 매도 제세금 0.20%, 원 미만 올림) = 15528."
     }
   ]
 }
