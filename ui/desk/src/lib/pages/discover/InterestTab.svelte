@@ -78,6 +78,11 @@
   /** 앞 12종목 — [더 보기]는 나머지 전부(관심은 손으로 넣은 목록). null = 앞 12종목. */
   const FIRST = 12;
   let openN = $state<number | null>(null);
+  // 시장을 바꾸면 앞 12종목부터.
+  $effect(() => {
+    void st.market;
+    openN = null;
+  });
   const shownN = $derived(openN ?? firstShown(items.length, FIRST));
   const moreText = $derived(moreLabel(items.length, shownN, FIRST));
   const toneOf = (r: InterestRow): 'up' | 'down' | null =>
