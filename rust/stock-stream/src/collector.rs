@@ -488,14 +488,15 @@ pub fn collector_state(inputs: StateInputs) -> CollectorState {
 
 /// Whether the feed is silent where silence is an outage ([`StateInputs::feed_stale`]):
 /// the pipeline's tracker is [`SeqState::Stale`] — no market-data record admitted for its
-/// tolerance — and `now_ns` is inside the served window's regular session
-/// ([`Window::in_regular_session`]). Pure.
+/// tolerance — and `now_ns` is inside the served window's continuous trading
+/// ([`Window::in_continuous_trading`]). Pure.
 ///
 /// The window also spans the lead, the pre-market, the after-market and the lag (the REST
-/// tape's minutes, `crate::schedule`); prints there are thin and a quiet feed is the market,
-/// not an outage.
+/// tape's minutes, `crate::schedule`), where prints are thin, and the KR closing call
+/// (15:20–15:30), which prints nothing until its one closing print: a quiet feed there is the
+/// market, not an outage.
 fn feed_silent(session: Option<&Window>, now_ns: i64, sequence: &SeqState) -> bool {
-    session.is_some_and(|window| window.in_regular_session(now_ns))
+    session.is_some_and(|window| window.in_continuous_trading(now_ns))
         && matches!(sequence, SeqState::Stale { .. })
 }
 
@@ -2032,8 +2033,9 @@ impl Collector {
                 refused: sum.refused + one.refused,
                 reconnects: sum.reconnects + one.reconnects,
             });
-        // Silence is judged inside the regular session only: before the open
-        // and after the close a quiet feed is the market, not an outage.
+        // Silence is judged inside continuous trading only: before the open,
+        // in the closing call and after the close a quiet feed is the market,
+        // not an outage.
         self.feed_stale = feed_silent(self.session.as_ref(), now_ns, &pipeline.sequence_state());
         self.feeds = links
             .iter()
@@ -3764,21 +3766,17 @@ mod tests {
         }
     }
 
-    /// 2026-10-28 06:58 KST = 17:58 EDT, the US after-market: the tracker's silence there is the
-    /// market and the collector stays STREAMING; the same silence at 15:41 EDT, in the regular
-    /// session, is FEED_STALE.
+    /// 2026-10-28 06:58 KST = 17:58 EDT, the US after-market, and 15:25 KST, the KR closing
+    /// call: the tracker's silence there is the market and the collector stays STREAMING; the
+    /// same silence in continuous trading (15:41 EDT, 15:19 KST) is FEED_STALE.
     #[test]
-    fn silence_outside_the_regular_session_is_not_a_stale_feed() {
+    fn silence_outside_continuous_trading_is_not_a_stale_feed() {
+        use CollectorState::{FeedStale, Streaming};
         let date = chrono::NaiveDate::from_ymd_opt(2026, 10, 27).expect("date");
-        let window = schedule::window_on(MarketId::Us, date, false).expect("window");
-        let et = |hour: u8, minute: u8| {
+        let at = |market: MarketId, hour: u8, minute: u8| {
             let minute =
                 stock_data::calendar::session::LocalMinute::new(hour, minute).expect("minute");
-            schedule::local_instant(MarketId::Us, date, minute).expect("instant")
-        };
-        let stale = SeqState::Stale {
-            since_ns: et(7, 0),
-            underlying: Box::new(SeqState::DegradedNoSequence),
+            schedule::local_instant(market, date, minute).expect("instant")
         };
         let streaming = StateInputs {
             in_window: true,
@@ -3787,16 +3785,24 @@ mod tests {
             held: 6,
             ..StateInputs::default()
         };
-        for (label, now_ns, expected) in [
-            ("pre-market 08:00 EDT", et(8, 0), CollectorState::Streaming),
-            ("regular 15:41 EDT", et(15, 41), CollectorState::FeedStale),
-            (
-                "after-market 17:58 EDT",
-                et(17, 58),
-                CollectorState::Streaming,
-            ),
+        let (us, kr) = (MarketId::Us, MarketId::Kr);
+        for (label, market, hour, minute, expected) in [
+            ("US pre-market 08:00 EDT", us, 8, 0, Streaming),
+            ("US continuous 15:41 EDT", us, 15, 41, FeedStale),
+            ("US after-market 17:58 EDT", us, 17, 58, Streaming),
+            ("KR continuous 10:00 KST", kr, 10, 0, FeedStale),
+            ("KR continuous 15:19 KST", kr, 15, 19, FeedStale),
+            ("KR closing call 15:20 KST", kr, 15, 20, Streaming),
+            ("KR closing call 15:25 KST", kr, 15, 25, Streaming),
+            ("KR after-market 16:30 KST", kr, 16, 30, Streaming),
         ] {
+            let now_ns = at(market, hour, minute);
+            let window = schedule::window_on(market, date, false).expect("window");
             assert!(window.contains(now_ns), "{label}");
+            let stale = SeqState::Stale {
+                since_ns: now_ns - 1,
+                underlying: Box::new(SeqState::DegradedNoSequence),
+            };
             let inputs = StateInputs {
                 feed_stale: feed_silent(Some(&window), now_ns, &stale),
                 ..streaming
@@ -3804,9 +3810,14 @@ mod tests {
             assert_eq!(collector_state(inputs), expected, "{label}");
         }
         // Prints arriving, or no window served: never stale.
+        let window = schedule::window_on(us, date, false).expect("window");
+        let stale = SeqState::Stale {
+            since_ns: at(us, 15, 40),
+            underlying: Box::new(SeqState::DegradedNoSequence),
+        };
         let flowing = SeqState::DegradedNoSequence;
-        assert!(!feed_silent(Some(&window), et(15, 41), &flowing));
-        assert!(!feed_silent(None, et(15, 41), &stale));
+        assert!(!feed_silent(Some(&window), at(us, 15, 41), &flowing));
+        assert!(!feed_silent(None, at(us, 15, 41), &stale));
     }
 
     #[test]

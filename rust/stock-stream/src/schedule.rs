@@ -13,12 +13,15 @@
 //! `SessionPolicy::RegularOnly` keeps the websocket pipeline's bars the
 //! regular session's whatever the window; the extended minutes are the REST
 //! tape's (`bars_rest_ext`). Each window also carries its regular session,
-//! `regular_open` → `session_complete` with no lead or lag
-//! ([`Window::in_regular_session`]): the only minutes in which the collector
-//! reads a silent feed as an outage — in the lead, the pre-market, the
-//! after-market and the lag a quiet tape is the market. Every boundary is one of
-//! `stock_data::calendar::session`'s named minutes (the dated
-//! `SessionHours`: `regular_open`, `pre_open`, `session_complete`, `closed`), resolved to an
+//! `regular_open` → `session_complete` with no lead or lag, and inside it its
+//! continuous trading, `regular_open` → `close_auction`
+//! ([`Window::in_continuous_trading`]): the only minutes in which the
+//! collector reads a silent feed as an outage — in the lead, the pre-market,
+//! the closing call (KR 15:20–15:30, no prints until its one), the
+//! after-market and the lag a quiet tape is the market. Every boundary is one
+//! of `stock_data::calendar::session`'s named minutes (the dated
+//! `SessionHours`: `regular_open`, `pre_open`, `close_auction`,
+//! `session_complete`, `closed`), resolved to an
 //! instant by `chrono-tz` for that date, so daylight saving moves the US
 //! window in Korean time without a single hour of offset written here.
 //!
@@ -115,9 +118,14 @@ pub struct Window {
     pub start_clamp: Option<ClampReason>,
     /// Why `end_ns` is earlier than `planned_end_ns`, when it is.
     pub end_clamp: Option<ClampReason>,
-    /// The regular session opens (the calendar's `regular_open`: KR 09:00
-    /// continuous matching, US 09:30), Unix nanoseconds — no lead.
+    /// The regular session and its continuous trading open (the calendar's
+    /// `regular_open`: KR 09:00 continuous matching, US 09:30), Unix
+    /// nanoseconds — no lead.
     pub regular_open_ns: i64,
+    /// Continuous trading ends (the calendar's `close_auction`: KR 15:20,
+    /// before the closing call; US the close itself, 16:00 or 13:00 on an
+    /// early close), Unix nanoseconds — no lag.
+    pub continuous_close_ns: i64,
     /// The regular session is complete (the calendar's `session_complete`:
     /// KR 15:30 after the closing print, US 16:00 or 13:00 on an early
     /// close), Unix nanoseconds — no lag.
@@ -135,11 +143,12 @@ impl Window {
         self.start_ns <= now_ns && now_ns < self.end_ns
     }
 
-    /// Whether `now_ns` is inside the regular session,
-    /// `[regular_open_ns, regular_close_ns)` — not the lead, the pre-market,
-    /// the after-market or the lag the socket window also spans.
-    pub const fn in_regular_session(&self, now_ns: i64) -> bool {
-        self.regular_open_ns <= now_ns && now_ns < self.regular_close_ns
+    /// Whether `now_ns` is inside continuous trading,
+    /// `[regular_open_ns, continuous_close_ns)` — not the lead, the
+    /// pre-market, the closing call, the after-market or the lag the socket
+    /// window also spans.
+    pub const fn in_continuous_trading(&self, now_ns: i64) -> bool {
+        self.regular_open_ns <= now_ns && now_ns < self.continuous_close_ns
     }
 }
 
@@ -247,6 +256,7 @@ fn window_with_hours(
         start_clamp: None,
         end_clamp: None,
         regular_open_ns: local_instant(market, date, hours.regular_open)?,
+        continuous_close_ns: local_instant(market, date, hours.close_auction)?,
         regular_close_ns: local_instant(market, date, hours.session_complete)?,
     })
 }
@@ -521,17 +531,19 @@ mod tests {
             .unwrap();
         // The window runs to the after-market's close (`closed`) + lag.
         assert_eq!(actual.end_ns, kst("2026-09-23 20:10"));
-        // The regular session follows the dated hours too.
+        // The regular session and its continuous trading follow the dated
+        // hours too.
         assert_eq!(actual.regular_open_ns, kst("2026-09-23 10:00"));
+        assert_eq!(actual.continuous_close_ns, kst("2026-09-23 16:20"));
         assert_eq!(actual.regular_close_ns, kst("2026-09-23 16:30"));
     }
 
     /// The minutes the collector judges a silent feed in (`crate::collector`):
-    /// the regular session, not the lead, the extended minutes or the lag.
-    /// 2026-10-28 06:58 KST — 17:58 EDT, the US after-market — is inside the
-    /// socket window and outside the regular session.
+    /// continuous trading, not the lead, the extended minutes, the KR closing
+    /// call or the lag. 2026-10-28 06:58 KST — 17:58 EDT, the US after-market
+    /// — is inside the socket window and outside continuous trading.
     #[test]
-    fn the_regular_session_leaves_out_the_lead_the_extended_minutes_and_the_lag() {
+    fn continuous_trading_leaves_out_the_closing_call_and_the_extended_minutes() {
         let kr_open: BTreeSet<NaiveDate> = [
             "2026-10-26",
             "2026-10-27",
@@ -548,7 +560,7 @@ mod tests {
         let calendars: [&dyn MarketCalendar; 2] = [&kr, &us];
 
         // US 2026-10-27 (EDT): the socket 07:10–19:50 EDT (20:10–08:50 KST,
-        // clamped), the regular session 09:30–16:00 EDT.
+        // clamped), continuous trading = the regular session, 09:30–16:00 EDT.
         let us_live = |at: &str| {
             plan(et(at), &calendars)
                 .expect("plan")
@@ -559,8 +571,9 @@ mod tests {
         let window = us_live("2026-10-27 17:58");
         assert_eq!(window.date, date("2026-10-27"));
         assert_eq!(window.regular_open_ns, et("2026-10-27 09:30"));
+        assert_eq!(window.continuous_close_ns, et("2026-10-27 16:00"));
         assert_eq!(window.regular_close_ns, et("2026-10-27 16:00"));
-        for (at, regular) in [
+        for (at, continuous) in [
             ("2026-10-27 08:00", false),
             ("2026-10-27 09:29", false),
             ("2026-10-27 09:30", true),
@@ -570,36 +583,42 @@ mod tests {
             ("2026-10-27 17:58", false),
         ] {
             assert_eq!(us_live(at), window, "{at}");
-            assert_eq!(window.in_regular_session(et(at)), regular, "{at}");
+            assert_eq!(window.in_continuous_trading(et(at)), continuous, "{at}");
         }
 
         // KR 2026-10-27: the socket 08:50–20:10 KST, the regular session
-        // 09:00–15:30 (its closing print included), the after-market outside.
+        // 09:00–15:30 (its closing print included), continuous trading
+        // 09:00–15:20 — the closing call and the after-market outside.
         let kr_window = plan(kst("2026-10-27 10:00"), &calendars)
             .expect("plan")
             .active
             .expect("KR live");
         assert_eq!(kr_window.market, MarketId::Kr);
         assert_eq!(kr_window.regular_open_ns, kst("2026-10-27 09:00"));
+        assert_eq!(kr_window.continuous_close_ns, kst("2026-10-27 15:20"));
         assert_eq!(kr_window.regular_close_ns, kst("2026-10-27 15:30"));
-        for (at, regular) in [
+        for (at, continuous) in [
             ("2026-10-27 08:55", false),
             ("2026-10-27 09:00", true),
             ("2026-10-27 10:00", true),
-            ("2026-10-27 15:29", true),
+            ("2026-10-27 15:19", true),
+            ("2026-10-27 15:20", false),
+            ("2026-10-27 15:25", false),
             ("2026-10-27 15:30", false),
             ("2026-10-27 16:30", false),
             ("2026-10-27 20:05", false),
         ] {
             assert!(kr_window.contains(kst(at)), "{at}");
-            assert_eq!(kr_window.in_regular_session(kst(at)), regular, "{at}");
+            assert_eq!(kr_window.in_continuous_trading(kst(at)), continuous, "{at}");
         }
 
-        // An early close ends the regular session at 13:00 ET.
+        // An early close ends continuous trading at 13:00 ET.
         let early = window_on(MarketId::Us, date("2026-11-27"), true).expect("window");
+        assert_eq!(early.continuous_close_ns, et("2026-11-27 13:00"));
         assert_eq!(early.regular_close_ns, et("2026-11-27 13:00"));
-        assert!(early.in_regular_session(et("2026-11-27 12:59")));
-        assert!(!early.in_regular_session(et("2026-11-27 13:30")));
+        assert!(early.in_continuous_trading(et("2026-11-27 12:59")));
+        assert!(!early.in_continuous_trading(et("2026-11-27 13:00")));
+        assert!(!early.in_continuous_trading(et("2026-11-27 13:30")));
     }
 
     #[test]
