@@ -607,4 +607,31 @@ fn a_sealed_order_only_a_broker_row_counted_does_not_hold_the_pair() {
     assert_eq!(restated.written, 1, "{restated:?}");
     assert_eq!(world.account(ACCOUNT_KR).cash, 9_000_000);
     assert!(identity_holds(&world));
+
+    // Execd's broker-truth verdict reads the same order clean (10-27: the paper
+    // execd held 154 such pairs DIVERGED_UNKNOWN with no cause), and a real
+    // divergence states its cause.
+    let truth = |world: &World| -> (String, String) {
+        world
+            .db(K::Execd)
+            .query_row(
+                "SELECT t.state, COALESCE((SELECT r.detail FROM execution_reconcile r \
+                 WHERE r.account_id=t.account_id AND r.instrument_id=t.instrument_id \
+                 AND r.order_id IS NULL ORDER BY r.opened_at_ns DESC, r.rowid DESC LIMIT 1), '') \
+                 FROM execution_truth t WHERE t.account_id=?1 AND t.instrument_id=?2",
+                [ACCOUNT_KR, instrument().as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    let mirror = world.mirror();
+    world.reconcile(ACCOUNT_KR, 10, mirror.clone());
+    assert_eq!(truth(&world).0, "MATCHED", "{:?}", truth(&world));
+    world.reconcile(ACCOUNT_KR, 9, mirror);
+    let (state, detail) = truth(&world);
+    assert_eq!(state, "DIVERGED_UNKNOWN");
+    assert!(
+        detail.contains("HOLDING_MISMATCH: the ledger's orders make 10, the broker shows 9"),
+        "{detail}"
+    );
 }

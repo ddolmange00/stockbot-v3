@@ -1597,6 +1597,9 @@ impl DurableExecution {
             && observation.valid_until_ns >= now.unix_ns
             && observation.position_qty.is_some();
         let mut expected_qty = 0_i64;
+        // The pair's orders that are not clean, each with what is not: the divergence's
+        // cause when nothing else names one.
+        let mut unclean: Vec<String> = Vec::new();
         // Each order's signed fills at its submission instant, for the capital-action
         // rule (LIVE-12, `stock_execution::corporate::expected_holding`); the market of
         // the pair from its orders' account.
@@ -1834,11 +1837,38 @@ impl DurableExecution {
             let (_, record) = self.writer.read(|conn| chain::load(conn, id))?;
             // The classifier's verdict is part of "clean": a restated order whose
             // identity or fill decomposition disagrees is a divergence even when
-            // the reducer had nothing left to replay.
+            // the reducer had nothing left to replay. Shares a broker row counted
+            // with no fill id naming them (`unattributed_filled`) are clean under a
+            // broker id — on their order's lot as its unnamed step, the runner's
+            // settled rule (`durable::runner`, 8fb0ab815): the KIS paper daily-order
+            // restatement seals every order that way, and before 2026-10-27 each one
+            // held its pair DIVERGED_UNKNOWN for good (668 open findings over 154
+            // pairs of the paper execd, the desk's "불일치 200종목").
+            let unnamed = record.unattributed_filled().raw() != 0 && record.order_id().is_none();
             let clean = record.state() == observed.state
-                && record.unattributed_filled().raw() == 0
+                && !unnamed
                 && record.pending_attribution().is_empty()
                 && classified.state == stock_domain::reconcile::ReconcileState::Matched;
+            if !clean {
+                let mut why = Vec::new();
+                if record.state() != observed.state {
+                    why.push(format!(
+                        "state {} vs broker {}",
+                        record.state().code(),
+                        observed.state.code()
+                    ));
+                }
+                if unnamed {
+                    why.push("shares counted with no broker id".to_owned());
+                }
+                if !record.pending_attribution().is_empty() {
+                    why.push("a fill held for attribution".to_owned());
+                }
+                if classified.state != stock_domain::reconcile::ReconcileState::Matched {
+                    why.push(classified.evidence.detail.clone());
+                }
+                unclean.push(format!("{id} ({})", why.join("; ")));
+            }
             matched &= clean;
             let signed = if request.order.side() == stock_position::Side::Buy {
                 record.cumulative_filled().raw()
@@ -1948,6 +1978,40 @@ impl DurableExecution {
             && observation
                 .position_qty
                 .is_some_and(|q| q.scale() == 0 && q.raw() == expected_qty);
+        // A divergence states its cause (never only "account/instrument reconcile").
+        if !matched && divergence_note.is_none() {
+            let mut why = Vec::new();
+            if observation.scope == ObservationScope::Partial {
+                why.push("ANSWER_PARTIAL: the broker answered part of the pair".to_owned());
+            }
+            if observation.valid_until_ns < now.unix_ns {
+                why.push("ANSWER_EXPIRED: the broker's answer is past its window".to_owned());
+            }
+            match observation.position_qty {
+                None => why.push("HOLDING_UNSTATED: the broker stated no holding".to_owned()),
+                Some(q) if q.scale() != 0 || q.raw() != expected_qty => why.push(format!(
+                    "HOLDING_MISMATCH: the ledger's orders make {expected_qty}, the broker shows {}",
+                    q.raw()
+                )),
+                Some(_) => {}
+            }
+            let foreign: Vec<&str> = observation
+                .orders
+                .iter()
+                .filter(|o| !ids.contains(&o.intent_id))
+                .map(|o| o.intent_id.as_str())
+                .collect();
+            if !foreign.is_empty() {
+                why.push(format!(
+                    "ORDER_NOT_OURS: the broker lists {}",
+                    foreign.join(", ")
+                ));
+            }
+            if !unclean.is_empty() {
+                why.push(format!("ORDER_UNSETTLED: {}", unclean.join(", ")));
+            }
+            divergence_note = Some(why.join(" · "));
+        }
         let repeat = confirming && matched;
         self.writer.write_transaction(|tx|{
             chain::store_truth(tx,&observation,matched)?;
