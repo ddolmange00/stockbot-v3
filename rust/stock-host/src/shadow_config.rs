@@ -4130,10 +4130,10 @@ struct RunnerLine<'a> {
     /// empty on every tick but the first of an anchor's.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     liquidity_floors: &'a [crate::composition::liquidity_floor::KrFloorReading],
-    /// The KR discoveries the §2 universe gate left out this tick
-    /// (`universe_gate.rs`).
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    universe_excluded: &'a [crate::composition::universe_gate::UniverseExclusion],
+    /// The KR and US discoveries the §2 gates left out this tick
+    /// (`universe_gate.rs`) — through [`RunnerLogMemo`], once per verdict.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    universe_excluded: Vec<&'a crate::composition::universe_gate::UniverseExclusion>,
     /// The HOT watch claims the same gates refused this tick (`WATCH_UNIVERSE_EXCLUDED`,
     /// `runner.rs` `judge_watch`): once per instrument and session.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -4141,9 +4141,10 @@ struct RunnerLine<'a> {
     /// The KRX ranking lists, when their snapshot moved (`ranks.rs`).
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     ranks: &'a [crate::composition::runner::RankReading],
-    /// The KR and US discoveries the §2 gates admitted, with `TURNOVER_MEAN_N:<n>`.
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    universe_admitted: &'a [crate::composition::universe_gate::UniverseExclusion],
+    /// The KR and US discoveries the §2 gates admitted, with `TURNOVER_MEAN_N:<n>`
+    /// — through [`RunnerLogMemo`], once per verdict.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    universe_admitted: Vec<&'a crate::composition::universe_gate::UniverseExclusion>,
     /// The KR sessions' X-1 floors computed this tick (`regular_sessions.rs`).
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     x1_floors: &'a [crate::composition::regular_sessions::KrX1Reading],
@@ -4207,18 +4208,86 @@ pub fn daily_feed_log(name: &str, provenance: &SourceProvenance) -> serde_json::
 /// management escalation, a closed candidate, a KR session floor set, a KR
 /// discovery the universe gate left out or a broker note of step ④¾
 /// (`TickReport::broker_notes`, FIX-1025 A10). `None` for a tick that carries
-/// none of them.
+/// none of them. Every gate verdict of the tick is in the line; the runner's
+/// loop logs through [`RunnerLogMemo`] instead.
 pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
+    runner_line(
+        report,
+        report.universe_excluded.iter().collect(),
+        report.universe_admitted.iter().collect(),
+    )
+}
+
+/// The §2 gates' verdicts already logged, so each reaches the log once
+/// (10-27: the producers signal the same discoveries every tick and the gates
+/// judge them again, so `universe_excluded` alone made a `SHADOW_RUNNER_TICK`
+/// line of ~43 KB a tick, `stack.log` rotated every 20–60 minutes and the
+/// rotation pruned the 07:57 death's words before anyone read them). A verdict
+/// is its instrument, strategy, session and code: one that changes (a
+/// `NOT_READY` that becomes `BELOW_LIQUIDITY`, an exclusion that is admitted
+/// later) is logged again. The day's records (`candidate_day_gate`) still take
+/// every verdict from the tick report itself.
+#[derive(Debug, Default)]
+pub struct RunnerLogMemo {
+    seen: BTreeSet<(bool, String, String, NaiveDate, &'static str)>,
+}
+
+/// How many sessions behind the newest verdict the memo keeps.
+const RUNNER_LOG_MEMO_DAYS: i64 = 7;
+
+impl RunnerLogMemo {
+    /// [`runner_log`] with the verdicts this memo has logged before left out.
+    pub fn line(&mut self, report: &TickReport) -> serde_json::Result<Option<String>> {
+        let excluded = self.fresh(false, &report.universe_excluded);
+        let admitted = self.fresh(true, &report.universe_admitted);
+        self.prune();
+        runner_line(report, excluded, admitted)
+    }
+
+    /// Forgets the verdicts of sessions more than [`RUNNER_LOG_MEMO_DAYS`]
+    /// behind the newest one it holds.
+    fn prune(&mut self) {
+        if let Some(newest) = self.seen.iter().map(|key| key.3).max() {
+            let floor = newest - chrono::Duration::days(RUNNER_LOG_MEMO_DAYS);
+            self.seen.retain(|key| key.3 >= floor);
+        }
+    }
+
+    fn fresh<'a>(
+        &mut self,
+        admitted: bool,
+        verdicts: &'a [crate::composition::universe_gate::UniverseExclusion],
+    ) -> Vec<&'a crate::composition::universe_gate::UniverseExclusion> {
+        verdicts
+            .iter()
+            .filter(|verdict| {
+                self.seen.insert((
+                    admitted,
+                    verdict.instrument.clone(),
+                    verdict.strategy.clone(),
+                    verdict.session,
+                    verdict.code,
+                ))
+            })
+            .collect()
+    }
+}
+
+fn runner_line<'a>(
+    report: &'a TickReport,
+    universe_excluded: Vec<&'a crate::composition::universe_gate::UniverseExclusion>,
+    universe_admitted: Vec<&'a crate::composition::universe_gate::UniverseExclusion>,
+) -> serde_json::Result<Option<String>> {
     if report.refused.is_none()
         && report.refusals.is_empty()
         && report.escalations.is_empty()
         && report.broker_notes.is_empty()
         && report.candidates_closed.is_empty()
         && report.liquidity_floors.is_empty()
-        && report.universe_excluded.is_empty()
+        && universe_excluded.is_empty()
         && report.watch_excluded.is_empty()
         && report.ranks.is_empty()
-        && report.universe_admitted.is_empty()
+        && universe_admitted.is_empty()
         && report.x1_floors.is_empty()
         && report.session_inputs.is_empty()
         && report.regular_sessions.is_empty()
@@ -4254,12 +4323,11 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
             })
             .collect(),
         broker_notes: &report.broker_notes,
-
         liquidity_floors: &report.liquidity_floors,
-        universe_excluded: &report.universe_excluded,
+        universe_excluded,
         watch_excluded: &report.watch_excluded,
         ranks: &report.ranks,
-        universe_admitted: &report.universe_admitted,
+        universe_admitted,
         x1_floors: &report.x1_floors,
         session_inputs: &report.session_inputs,
         regular_sessions: &report.regular_sessions,
@@ -5667,8 +5735,53 @@ fn write_account_status(
 
 #[cfg(test)]
 mod tests {
-    use super::{BookLine, book_holds, daily_universe};
+    use super::{BookLine, RunnerLogMemo, book_holds, daily_universe};
+    use crate::composition::universe_gate::UniverseExclusion;
+    use chrono::NaiveDate;
     use stock_domain::market::MarketId;
+
+    fn verdict(instrument: &str, month: u32, day: u32, code: &'static str) -> UniverseExclusion {
+        UniverseExclusion {
+            instrument: instrument.to_owned(),
+            strategy: "S1".to_owned(),
+            session: NaiveDate::from_ymd_opt(2026, month, day).expect("a date"),
+            code,
+            detail: format!("read on {month}-{day}"),
+        }
+    }
+
+    /// 10-27: a verdict the gates repeat every tick reaches the log once; a
+    /// changed one, or the same instrument admitted after it was excluded, again;
+    /// sessions a week behind the newest are forgotten.
+    #[test]
+    fn a_gate_verdict_reaches_the_runner_log_once() {
+        let mut memo = RunnerLogMemo::default();
+        let tick = [
+            verdict("005930", 10, 26, "NOT_READY"),
+            verdict("000660", 10, 26, "BELOW_LIQUIDITY"),
+        ];
+        assert_eq!(memo.fresh(false, &tick).len(), 2);
+        assert!(memo.fresh(false, &tick).is_empty());
+        let changed = [verdict("005930", 10, 26, "BELOW_LIQUIDITY")];
+        assert_eq!(memo.fresh(false, &changed).len(), 1);
+        let admitted = [verdict("005930", 10, 26, "TURNOVER_MEAN_N")];
+        assert_eq!(memo.fresh(true, &admitted).len(), 1);
+        assert!(memo.fresh(true, &admitted).is_empty());
+        let next_session = [verdict("005930", 10, 27, "BELOW_LIQUIDITY")];
+        assert_eq!(memo.fresh(false, &next_session).len(), 1);
+        memo.prune();
+        assert!(
+            memo.fresh(false, &tick).is_empty(),
+            "a week's verdicts are kept"
+        );
+        memo.fresh(false, &[verdict("035420", 11, 4, "NOT_READY")]);
+        memo.prune();
+        assert_eq!(
+            memo.fresh(false, &tick).len(),
+            2,
+            "the 10-26 verdicts were forgotten"
+        );
+    }
 
     /// SB-56: a market's daily lanes read its board benchmarks beside its market benchmark
     /// (one id once), and none of another market's.

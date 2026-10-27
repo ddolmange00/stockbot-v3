@@ -1678,6 +1678,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // The last failure logged per Shadow stage, and the last rollover: each is
     // logged once per episode.
     let (mut runner_fault, mut rollover_fault, mut driver_fault) = (None, None, None);
+    // The §2 gates' verdicts already in the log: each once.
+    let mut runner_log_memo = crate::shadow_config::RunnerLogMemo::default();
     // When execd's driver stall was last logged (monotonic ns), while it lasts.
     let mut stall_logged_mono: Option<i64> = None;
     let mut paper_fault = None;
@@ -2053,7 +2055,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                             sampler.note_stage(stage, elapsed);
                         }
                     }
-                    match crate::shadow_config::runner_log(&report) {
+                    match runner_log_memo.line(&report) {
                         Ok(Some(line)) => eprintln!("{line}"),
                         Ok(None) => {}
                         Err(_) => eprintln!("shadow runner tick log line refused"),
