@@ -1,7 +1,7 @@
 /**
  * `ui.market_direction.v1` 손 견본 — Rust 골든 전까지 개발 빌드 `?fixtures=` 와 vitest 용. 모양은 `surface_http/market_direction.rs`
  * 의 출력과 같다(근거 · 사유 · 판정 · 옵션 한 줄). 값은 견본이지 시세가 아니다.
- * 담은 경우: 국장 근거 넷(백분위 셋 + 추세) → 중립(우호 1 · 경계 1), 미장 = 추세 · VIX 관례 구간(백분위 없음 + 사유) · 달러 백분위 ·
+ * 담은 경우: 국장 근거 넷(백분위 셋 + 추세) → 중립(우호 1 · 경계 1), 미장 = 추세 · VIX 백분위(규칙 .2) · 달러 백분위 ·
  * 10년물 폭 → 우호, 판정 없음 사유는 테스트가 근거를 지워 만든다, 옵션 한 줄(체인 월물 풋/콜 미결제 — 이번 달 9거래일 중 순위).
  */
 const reason = (code: string, text: string) => ({ code, text });
@@ -21,7 +21,7 @@ const ev = (o: Record<string, unknown>) => ({
 
 export const MARKET_DIRECTION = {
   data: {
-    rule: 'direction.2026-10-27.1',
+    rule: 'direction.2026-10-27.2',
     markets: [
       {
         market: 'KR',
@@ -41,7 +41,7 @@ export const MARKET_DIRECTION = {
         market: 'US',
         evidence: [
           ev({ key: 'US_TREND', label: 'S&P 500 추세', value: 683.1, unit: 'WORD', percentile_blank_reason: reason('NOT_APPLICABLE', '추세는 백분위가 아니라 평균선 규칙으로 읽음'), window_points_blank_reason: reason('NOT_APPLICABLE', '추세는 백분위가 아니라 평균선 규칙으로 읽음'), lean: 'FAVORABLE', lean_word: '우호', band: '상승', meaning: '20일 · 60일 평균 위 — 상승 유지', how: '종가가 20일 평균 위 · 20일 평균이 60일 평균 위 · 20일 평균이 5일 전보다 높음 = 상승 우호, 모두 반대 = 하락 경계, 그 밖 횡보 중립', source: 'SPY 완료 일봉', as_of: '2026-10-24' }),
-          ev({ key: 'US_VIX', label: '변동성 · VIX', value: 18.39, unit: 'INDEX', percentile_blank_reason: reason('NOT_READY', 'VIX 이력 15일 — 1년 백분위는 252일부터(과거 백필 = 정민님 승인 대기)'), window_points_blank_reason: reason('NOT_READY', 'VIX 이력 15일 — 1년 백분위는 252일부터(과거 백필 = 정민님 승인 대기)'), lean: 'NEUTRAL', lean_word: '중립', band: '보통', meaning: '관례 구간 보통 — 1년 비교는 이력 15일이라 아직 없음', how: '관례 구간 — 15 아래 낮음 우호, 15–20 보통 중립, 20 위 높음 경계(1년 이력이 쌓이면 백분위로 바뀜)', source: 'VIX 종가(KIS 해외지수)', as_of: '2026-10-24' }),
+          ev({ key: 'US_VIX', label: '변동성 · VIX', value: 18.39, unit: 'INDEX', percentile: 61.3, window_points: 252, lean: 'NEUTRAL', lean_word: '중립', band: '보통', meaning: '1년 중 61.3% — 보통 수준', how: '높을수록 큰 흔들림을 예상 · 30% 아래 우호, 70% 위 경계', source: 'VIX 종가(KIS 해외지수)', as_of: '2026-10-24' }),
           ev({ key: 'US_DOLLAR_20D', label: '달러 · 20일', value: -1.42, unit: 'INDEX_CHANGE', percentile: 12.5, window_points: 240, lean: 'FAVORABLE', lean_word: '우호', band: '약세', meaning: '최근 240일 중 12.5% — 달러가 약해짐', how: '연준 H.10 광의 달러지수의 20점 변화 · 높을수록 달러 강세(위험자산 부담) · 80% 위 경계, 20% 아래 우호 · 주 1회 발표라 며칠 늦음', source: '연준 H.10 광의 달러지수', as_of: '2026-10-17' }),
           ev({ key: 'US_10Y_20D', label: '미 10년물 · 20일', value: 0.08, unit: 'PCT_POINT', percentile_blank_reason: reason('NOT_APPLICABLE', '금리 변화는 백분위가 아니라 고정 폭으로 읽음'), window_points_blank_reason: reason('NOT_APPLICABLE', '금리 변화는 백분위가 아니라 고정 폭으로 읽음'), lean: 'NEUTRAL', lean_word: '중립', band: '보합', meaning: '지금 4.16% · 20일 +0.08%p — 큰 움직임 없음', how: '10년 국채 금리의 20점 변화 · +0.25%p 이상 경계(금리 급등은 주식 부담), −0.25%p 이하 우호', source: '미 재무부 국채 금리(Treasury yields)', as_of: '2026-10-24' }),
         ],
@@ -71,6 +71,7 @@ export const MARKET_DIRECTION = {
     rules: {
       verdict: '근거마다 우호 +1 · 중립 0 · 경계 −1 → 합 +2 이상 우호, −2 이하 경계, 그 밖 중립 · 기울기를 읽은 근거가 3개 미만이면 판정 없음',
       percentile: '% = 최근 252거래일(모자라면 가진 점 전부, 120점 이상) 가운데 지금 값 이하인 점의 비율 · 30% 아래 · 70% 위를 낮음 · 높음으로 읽음(달러는 20 · 80)',
+      vix: 'VIX 는 VKOSPI 와 같은 백분위(30% 아래 우호 · 70% 위 경계) — 이력이 120일보다 짧은 동안만 관례 구간(15 · 20 · 30)',
       note: '해석 도움말 — 고정 규칙이며 측정된 매매 우위가 아님 · 러너의 선정 · 진입 · 수량에 쓰지 않음',
     },
   },

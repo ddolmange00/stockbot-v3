@@ -29,16 +29,18 @@
 //! | KR | 코스피 추세 | the KOSPI benchmark lane's completed closes | [`trend_of`]: 상승 우호 · 하락 경계 |
 //! | KR | 오른 종목 비율 · 5일 | KRX close counts of KOSPI advancers and decliners (`kr_breadth_kospi_adv_close` / `_dec_close`), five-session share of advancers — its percentile | ≥ 70 우호 · ≤ 30 경계 |
 //! | US | S&P 500 추세 | the SPY benchmark lane's completed closes | [`trend_of`] |
-//! | US | 변동성 · VIX | VIX close (KIS `FHKST03030100` N/VIX) — conventional bands until [`WINDOW`] points are held (15 days on 2026-10-27; the backfill waits for the owner) | < 15 우호 · 15–20 중립 · ≥ 20 경계 |
+//! | US | 변동성 · VIX | VIX close (KIS `FHKST03030100` N/VIX, `us_idx_vix_ovrs_nmix_prpr`) — its percentile ([`vix_item`]); below [`MIN_WINDOW`] closes the conventional bands ([`vix_band`]: < 15 우호 · 15–20 중립 · ≥ 20 경계) | ≤ 30 우호 · ≥ 70 경계 |
 //! | US | 달러 · 20일 | Fed H.10 broad dollar index (`us_macro_usd_broad`, weekly posting), change over 20 points — its percentile among the 20-point changes | ≥ 80 경계 (dollar strength weighs on risk assets) · ≤ 20 우호 |
 //! | US | 미 10년물 · 20일 | 10-year Treasury yield (`us_rate_ust_10y`), change over 20 points | ≥ +0.25 %p 경계 · ≤ −0.25 %p 우호 |
 //!
 //! The thresholds are stated conventions, neither fitted nor measured (31 session, 2026-10-27,
 //! for the owner's "간단해석"): the 30/70 cuts split a year's range into low · normal · high
 //! thirds; the VIX bands are the round levels market commentary commonly quotes (15 · 20 · 30),
-//! kept only until a year of VIX history allows the percentile rule; the 80/20 dollar cut keeps the
-//! weekly-posted dollar to its larger moves; a 25-basis-point move in a month is a large move for
-//! the 10-year yield. A changed threshold is a new rule version.
+//! now only the fallback below [`MIN_WINDOW`] closes (`.1` read VIX by the bands alone while the
+//! lake held 15 sessions; `.2`, 2026-10-27, reads its percentile like VKOSPI's after the
+//! owner-approved KIS history load left 333 sessions from 2025-07-01 — all KIS serves of VIX); the
+//! 80/20 dollar cut keeps the weekly-posted dollar to its larger moves; a 25-basis-point move in a
+//! month is a large move for the 10-year yield. A changed threshold is a new rule version.
 //!
 //! The night moves (`night`, KR): [`night_block`] — each night row's change sized against daily
 //! moves, a big rise 우호 and a big fall 경계.
@@ -65,7 +67,7 @@ use super::options_chain::K200Options;
 /// `ui.market_direction.v1`.
 pub const MARKET_DIRECTION: &str = "ui.market_direction.v1";
 /// The rule every verdict and lean of this model follows (module notes, "The rule").
-pub const DIRECTION_RULE: &str = "direction.2026-10-27.1";
+pub const DIRECTION_RULE: &str = "direction.2026-10-27.2";
 /// Points a percentile is read over: about a year of sessions.
 pub const WINDOW: usize = 252;
 /// The fewest points a percentile is read over.
@@ -581,6 +583,72 @@ fn kr_items(lake: &LakeFeatures, index: &AtlasIndex, now_ns: i64) -> Vec<Item> {
     items
 }
 
+/// VIX's item (direction.2026-10-27.2): its percentile, read like VKOSPI's, once [`MIN_WINDOW`]
+/// closes are held — the owner-approved history load of 2026-10-27 left 333 sessions from
+/// 2025-07-01, all KIS serves of VIX — else the conventional band ([`vix_band`]) with the count it
+/// waits for.
+fn vix_item(series: &[f64]) -> Item {
+    let source = "VIX 종가(KIS 해외지수)";
+    if series.len() >= MIN_WINDOW {
+        return percentile_item(
+            Item::new(
+                "US_VIX",
+                "변동성 · VIX",
+                "INDEX",
+                "높을수록 큰 흔들림을 예상 · 30% 아래 우호, 70% 위 경계",
+                source,
+            ),
+            series,
+            Lean::Caution,
+            ("변동성 높음", "변동성 낮음"),
+            |lean| match lean {
+                Lean::Caution => ("높음", "높은 수준"),
+                Lean::Favorable => ("낮음", "낮은 수준"),
+                Lean::Neutral => ("보통", "보통 수준"),
+            },
+        );
+    }
+    let mut item = Item::new(
+        "US_VIX",
+        "변동성 · VIX",
+        "INDEX",
+        "이력이 120일보다 짧은 동안 관례 구간 — 15 아래 낮음 우호, 15–20 보통 중립, 20 위 높음 경계",
+        source,
+    );
+    let Some(&last) = series.last() else {
+        item.why = Some(blank::not_ready(
+            "VIX 값이 아직 없음",
+            Some(0),
+            u64::try_from(MIN_WINDOW).ok(),
+            "일",
+        ));
+        return item;
+    };
+    let (band, lean) = vix_band(last);
+    item.value = Some(last);
+    item.lean = Some(lean);
+    item.band = Some(band);
+    item.phrase = match lean {
+        Lean::Favorable => Some("변동성 낮음"),
+        Lean::Caution => Some("변동성 높음"),
+        Lean::Neutral => None,
+    };
+    item.meaning = Some(format!(
+        "관례 구간 {band} — 이력 {}일이라 자기 이력과는 아직 견주지 않음",
+        series.len()
+    ));
+    item.why = Some(blank::not_ready(
+        format!(
+            "VIX 이력 {}/{MIN_WINDOW}일 — 모자라는 동안 관례 구간(15 · 20 · 30)으로 읽음",
+            series.len()
+        ),
+        u64::try_from(series.len()).ok(),
+        u64::try_from(MIN_WINDOW).ok(),
+        "일",
+    ));
+    item
+}
+
 /// The five-session share (%) of advancers among advancers and decliners, over the sessions both
 /// counts have, oldest first.
 pub fn advancer_shares(adv: &[MacroPoint], dec: &[MacroPoint]) -> Vec<f64> {
@@ -619,52 +687,15 @@ fn us_items(lake: &LakeFeatures, index: &AtlasIndex, now_ns: i64) -> Vec<Item> {
     )];
 
     let vix = lake.direction_points(US, "us_idx_vix_ovrs_nmix_prpr");
-    let mut item = Item::new(
-        "US_VIX",
-        "변동성 · VIX",
-        "INDEX",
-        "관례 구간 — 15 아래 낮음 우호, 15–20 보통 중립, 20 위 높음 경계(1년 이력이 쌓이면 백분위로 바뀜)",
-        "VIX 종가(KIS 해외지수)",
+    let mut item = vix_item(&values(&vix));
+    feature_clock(
+        &mut item,
+        lake,
+        US,
+        "us_idx_vix_ovrs_nmix_prpr",
+        &vix,
+        now_ns,
     );
-    if let Some(last) = vix.last() {
-        let (band, lean) = vix_band(last.value);
-        item.value = Some(last.value);
-        item.lean = Some(lean);
-        item.band = Some(band);
-        item.phrase = match lean {
-            Lean::Favorable => Some("변동성 낮음"),
-            Lean::Caution => Some("변동성 높음"),
-            Lean::Neutral => None,
-        };
-        item.meaning = Some(format!(
-            "관례 구간 {band} — 1년 비교는 이력 {}일이라 아직 없음",
-            vix.len()
-        ));
-        item.why = Some(blank::not_ready(
-            format!(
-                "VIX 이력 {}일 — 1년 백분위는 {WINDOW}일부터(과거 백필 = 정민님 승인 대기)",
-                vix.len()
-            ),
-            u64::try_from(vix.len()).ok(),
-            u64::try_from(WINDOW).ok(),
-            "일",
-        ));
-        feature_clock(
-            &mut item,
-            lake,
-            US,
-            "us_idx_vix_ovrs_nmix_prpr",
-            &vix,
-            now_ns,
-        );
-    } else {
-        item.why = Some(blank::not_ready(
-            "VIX 값이 아직 없음",
-            Some(0),
-            Some(1),
-            "일",
-        ));
-    }
     items.push(item);
 
     let usd = lake.direction_points(US, "us_macro_usd_broad");
@@ -1059,7 +1090,7 @@ pub fn model(inputs: &Inputs<'_>, now_us: i64) -> ModelOutput {
         "verdict": "근거마다 우호 +1 · 중립 0 · 경계 −1 → 합 +2 이상 우호, −2 이하 경계, 그 밖 중립 · 기울기를 읽은 근거가 3개 미만이면 판정 없음",
         "percentile": "% = 최근 252거래일(모자라면 가진 점 전부, 120점 이상) 가운데 지금 값 이하인 점의 비율 · 30% 아래 · 70% 위를 낮음 · 높음으로 읽음(달러는 20 · 80)",
         "trend": "종가 > 20일 평균 > 60일 평균이고 20일 평균이 5일 전보다 높으면 상승, 모두 반대면 하락, 그 밖 횡보",
-        "vix": "VIX 는 관례 구간(15 · 20 · 30) — 1년 이력이 쌓이면 백분위 규칙으로 바뀜(새 규칙 판본)",
+        "vix": "VIX 는 VKOSPI 와 같은 백분위(30% 아래 우호 · 70% 위 경계) — 이력이 120일보다 짧은 동안만 관례 구간(15 · 20 · 30)",
         "note": "해석 도움말 — 고정 규칙이며 측정된 매매 우위가 아님 · 러너의 선정 · 진입 · 수량에 쓰지 않음",
     });
     let mut files = vec![inputs.lake.lake_file(KR), inputs.lake.lake_file(US)];
@@ -1113,6 +1144,32 @@ mod tests {
         assert_eq!(vix_band(18.39), ("보통", Lean::Neutral));
         assert_eq!(vix_band(20.0).1, Lean::Caution);
         assert_eq!(vix_band(31.0).0, "매우 높음");
+    }
+
+    #[test]
+    fn vix_reads_its_percentile_once_min_window_closes_are_held() {
+        // 200 rising closes: today is the highest → 100 % → 경계 (high VIX = caution).
+        let rising: Vec<f64> = (1..=200).map(f64::from).collect();
+        let served = vix_item(&rising).served();
+        assert_eq!(served["percentile"], json!(100.0));
+        assert_eq!(served["window_points"], json!(200));
+        assert_eq!(served["lean"], json!(Lean::Caution.code()));
+        assert_eq!(served["band"], json!("높음"));
+        assert_eq!(served["meaning"], json!("최근 200일 중 100% — 높은 수준"));
+        assert!(served.get("percentile_blank_reason").is_none());
+
+        // 119 closes: the conventional band, the count it waits for — no approval left to wait on.
+        let short = vix_item(&[18.39; 119]).served();
+        assert_eq!(short["band"], json!("보통"));
+        assert_eq!(short["lean"], json!(Lean::Neutral.code()));
+        assert_eq!(short["percentile"], Value::Null);
+        let why = short["percentile_blank_reason"]["text"].as_str().unwrap();
+        assert!(why.starts_with("VIX 이력 119/120일"), "{why}");
+        assert!(!why.contains("승인"), "{why}");
+
+        let none = vix_item(&[]).served();
+        assert_eq!(none["value"], Value::Null);
+        assert_eq!(none["lean"], Value::Null);
     }
 
     #[test]

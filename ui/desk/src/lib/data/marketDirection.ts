@@ -1,7 +1,7 @@
 /**
  * `ui.market_direction.v1` — 브리핑 시장 방향(정민님 2026-10-27 "시장방향 근거에 snp 나스닥 vix만 보여지네 … 그래서 시장방향이 뭔데
  * 알수가없다", 옵션 "그 수치가 나타내는게 뭔지 위험한지 호재인지 간단해석"). 생산자 = `stock-surface` `GET /api/v1/market-direction`
- * (물질화 모델, `/ws/v1` 주제 `market_direction` — `surface_http/market_direction.rs`, 규칙 `direction.2026-10-27.1`).
+ * (물질화 모델, `/ws/v1` 주제 `market_direction` — `surface_http/market_direction.rs`, 규칙 `direction.2026-10-27.2`).
  *
  * 규칙
  * - 판정(우호 · 중립 · 경계) · 근거마다의 기울기 · 백분위 · 의미 문장 · 옵션 해석 문장은 모두 서버 값이다. 화면은 그리기만 한다

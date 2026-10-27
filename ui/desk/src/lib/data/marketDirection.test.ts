@@ -18,13 +18,18 @@ describe('ui.market_direction.v1 가드', () => {
     expect(kr.verdict_word).toBe('중립');
     expect(kr.evidence.map((e) => e.key)).toEqual(['KR_VKOSPI', 'KR_PUT_CALL_5D', 'KR_TREND', 'KR_BREADTH_5D']);
     expect(directionOf(d, 'US')!.verdict).toBe('FAVORABLE');
-    expect(d.rule).toBe('direction.2026-10-27.1');
+    expect(d.rule).toBe('direction.2026-10-27.2');
   });
 
   it('백분위 없는 근거는 null + 사유 — 0 이 아니다', () => {
-    const vix = directionOf(parseMarketDirection(raw()).data, 'US')!.evidence.find((e) => e.key === 'US_VIX')!;
-    expect(vix.percentile).toBeNull();
-    expect(vix.percentile_blank_reason).toMatch(/VIX 이력 15일/);
+    const us = directionOf(parseMarketDirection(raw()).data, 'US')!;
+    const y10 = us.evidence.find((e) => e.key === 'US_10Y_20D')!;
+    expect(y10.percentile).toBeNull();
+    expect(y10.percentile_blank_reason).toMatch(/고정 폭/);
+    // 규칙 .2: VIX 는 VKOSPI 와 같은 백분위(1년 이력 — 10-27 KIS 이력 적재).
+    const vix = us.evidence.find((e) => e.key === 'US_VIX')!;
+    expect(vix.percentile).toBe(61.3);
+    expect(vix.window_points).toBe(252);
     expect(vix.lean).toBe('NEUTRAL');
   });
 
