@@ -1731,7 +1731,7 @@ fn watch_dropped(record: &CandidateRecord) -> Option<String> {
     watching(record).then(|| "watch:DROPPED".to_owned())
 }
 
-fn same_facts(stored: &ScenarioEnvelope, facts: &ScenarioFacts) -> bool {
+pub(in crate::composition) fn same_facts(stored: &ScenarioEnvelope, facts: &ScenarioFacts) -> bool {
     let coordinates = stored.coordinates();
     stored.scenario_id() == facts.scenario_id
         && coordinates.entry() == facts.entry_price

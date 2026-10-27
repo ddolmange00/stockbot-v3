@@ -3,7 +3,28 @@
 //! after its breakout to PB-BRK-PB; `s2s` / `s2c` that revision refused — the support revision
 //! once on the same event, else the candidate closed `STRUCTURE_LOST`
 //! (`SCENARIO_REVISION_REFUSED:<code>`); `s3` / `s3r` the next support after `X` broke on a D1
-//! close since ready.
+//! close since ready; `s4` / `s4c` a first scenario whose D1 bar was restated after it was built,
+//! rebuilt on the attach path or, lost on the restated bar, closed.
+//!
+//! # A restated basis (`s4` / `s4c`, lead 2026-10-27)
+//!
+//! The US scenarios of 10-27 were built at 07:00 KST on 10-26 bars that still counted after-hours
+//! prints; the final bars came at 20:20 and re-derived the facts, and nothing re-planned E, X or
+//! H. The basis is read off the lane, stateless (a restart reads it the same): the instrument's
+//! latest completed D1 bar is a later statement (`revision >= 1`) of a session completed by the
+//! candidate's ready instant, received after it — the scenario read an earlier statement of that
+//! bar, or none (a provisional US bar is withheld, `lake_daily.rs` "A provisional row").
+//!
+//! The rebuild is the attach path itself (`compose_setup`: the judged day's lines, the stage,
+//! `setup_scenario_v2`) — the scenario as it would have been had the bar been final when it was
+//! built; the same facts revise nothing; a detection that moved on, a horizon past or an input
+//! missing is the ordinary machinery's (no revision, no close). Only a first revision is rebuilt,
+//! and only once: the revision number is the machine's memory (`phase`), and the rebuild's own
+//! revision is not first. A PB-BRK pair before its breakout is not rebuilt — its rebuilt scenario
+//! would read as `BrkPb` and `s1` (the BRK → BRK-PB revision) would never fire; that is a fault
+//! (`SCENARIO_REVISION_REFUSED`, reported once a day). A triggered or filled candidate is never
+//! revised (`revisable_setup`, and the registry refuses anything past `ARMED`): a lot keeps the `X`
+//! it froze.
 //!
 //! The breakout and the break are the feature layer's (`after_breakout_now`,
 //! `after_breakout_at_ready`, `x_close_broken_since_ready`) over the D1 lane as the planner read it
@@ -34,10 +55,15 @@ use stock_strategy::lifecycle::{
 use stock_strategy::playbook::{self, Playbook};
 
 use super::super::manage::judge::{self, Judgment, Number, StateArm, Truth};
+use super::super::scan::same_facts;
 use super::super::{BarStore, TruthView};
 use super::{
-    Discovering, PlanFault, ScenarioNote, confluence_bands, read_atr, scenario_note, weekly_atr,
+    Discovering, PlanFault, ScenarioNote, Setups, Step, compose_setup, confluence_bands, read_atr,
+    scenario_note, weekly_atr,
 };
+
+/// `s4`'s revision kind, the cause its note names.
+const D1_BASIS_REVISED: &str = "D1_BASIS_REVISED";
 
 /// Discovery's pass.
 pub(in crate::composition) const DISCOVERY: &str = "discovery";
@@ -58,6 +84,8 @@ enum Answer {
     None,
     /// It refused, with the code.
     Refused(&'static str),
+    /// The attach path on a restated bar lost the structure, with its code (`s4c`).
+    Lost(String),
     /// It could not answer: its calendar, an input missing.
     Unknown,
 }
@@ -80,6 +108,11 @@ pub(in crate::composition) struct RevisionCtx {
     brkpb: Option<Answer>,
     /// The next support's answer; `None` = not reached.
     next: Option<Answer>,
+    /// Its first scenario's D1 bar was restated after it was built (module doc, "A restated
+    /// basis").
+    restated: bool,
+    /// The attach path's answer on the restated bar; `None` = not reached.
+    basis: Option<Answer>,
 }
 
 impl judge::Family for RevisionCtx {
@@ -108,6 +141,14 @@ impl judge::Family for RevisionCtx {
             }),
             "next_support_refused" => {
                 judge::truth(|c, _| Ok(matches!(c.next, Some(Answer::Refused(_)))))
+            }
+            "d1_basis_restated" => judge::truth(|c, _| Ok(c.restated)),
+            // ⑦: a rebuild that could not answer neither revises nor closes (s4 / s4c hold).
+            "basis_rebuild_ok" => {
+                judge::truth(|c, _| Ok(matches!(c.basis, Some(Answer::Revised(..)))))
+            }
+            "basis_rebuild_refused" => {
+                judge::truth(|c, _| Ok(matches!(c.basis, Some(Answer::Lost(_)))))
             }
             _ => None,
         }
@@ -145,6 +186,19 @@ fn held_d1(bars: &BarStore, instrument: &str, now: i64) -> Vec<(Bar, i64)> {
         .filter(|bar| bar.provenance.available_at_ns <= now)
         .map(|bar| (*bar.bar, bar.provenance.occurred_at_ns))
         .collect()
+}
+
+/// Whether `instrument`'s latest completed D1 bar available by `now` is a later statement of a
+/// session completed by `ready`, received after it (module doc, "A restated basis").
+fn d1_basis_restated(bars: &BarStore, instrument: &str, ready: i64, now: i64) -> bool {
+    bars.completed(instrument, Timeframe::D1)
+        .filter(|bar| bar.provenance.available_at_ns <= now)
+        .last()
+        .is_some_and(|bar| {
+            bar.provenance.revision >= 1
+                && bar.provenance.occurred_at_ns <= ready
+                && bar.provenance.available_at_ns > ready
+        })
 }
 
 /// The feature-layer subject of a ready candidate: its scenario's E and X, the detection and
@@ -220,14 +274,15 @@ impl<'r> Revisable<'r> {
     }
 
     /// The `index`-th candidate's arms: the factories run when its rows can reach them, in the
-    /// tag's order (the after-breakout revision, then the next support), their faults into
-    /// `faults`.
+    /// tag's order (the after-breakout revision, then the next support), then the rebuild on a
+    /// restated D1 bar over `setups` (the judged day's), their faults into `faults`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn judge(
         &mut self,
         index: usize,
         package: &Discovering<'_>,
         view: &TruthView,
+        setups: &Setups<'_>,
         bars: &BarStore,
         at: Pit4,
         faults: &mut Vec<PlanFault>,
@@ -258,6 +313,15 @@ impl<'r> Revisable<'r> {
         let next = (revisable
             && (refused || (floor_known && row.truth("x_close_broken_since_ready") == Some(true))))
         .then(|| next_support(record, package, view, bars, at, faults));
+        // s4 / s4c's reach: a first scenario whose D1 bar was restated after it was built.
+        let restated = revisable
+            && first
+            && !support
+            && record.ready_at_ns().is_some_and(|ready| {
+                d1_basis_restated(bars, &view.instrument, ready, at.decision_at_ns())
+            });
+        let basis =
+            restated.then(|| rebuilt(record, package, view, setups, bars, at, pair_brk, faults));
         self.ctxs.push(RevisionCtx {
             subject: subject(record, package, view),
             revisable,
@@ -267,6 +331,8 @@ impl<'r> Revisable<'r> {
             floor_known,
             brkpb,
             next,
+            restated,
+            basis,
         });
     }
 
@@ -302,13 +368,19 @@ impl<'r> Revisable<'r> {
                     // ⑦: undecided = no revision, no close.
                     return None;
                 };
-                match (row.row.as_str(), ctx.brkpb, ctx.next) {
-                    ("s1", Some(Answer::Revised(facts, note)), _)
-                    | ("s2s" | "s3", _, Some(Answer::Revised(facts, note))) => {
+                match (row.row.as_str(), ctx.brkpb, ctx.next, ctx.basis) {
+                    ("s1", Some(Answer::Revised(facts, note)), _, _)
+                    | ("s2s" | "s3", _, Some(Answer::Revised(facts, note)), _)
+                    | ("s4", _, _, Some(Answer::Revised(facts, note))) => {
                         Some(Revision::Revise(facts, note))
                     }
                     // S7-7: refused, and no support band under X.
-                    ("s2c", Some(Answer::Refused(code)), _) => Some(Revision::Close(
+                    ("s2c", Some(Answer::Refused(code)), _, _) => Some(Revision::Close(
+                        CandidateTerminalReason::StructureLost,
+                        format!("SCENARIO_REVISION_REFUSED:{code}"),
+                    )),
+                    // The structure is lost on the restated bar.
+                    ("s4c", _, _, Some(Answer::Lost(code))) => Some(Revision::Close(
                         CandidateTerminalReason::StructureLost,
                         format!("SCENARIO_REVISION_REFUSED:{code}"),
                     )),
@@ -317,6 +389,52 @@ impl<'r> Revisable<'r> {
                 }
             })
             .collect())
+    }
+}
+
+/// The first scenario rebuilt on its restated D1 bar (module doc, "A restated basis"): the attach
+/// path's answer — a scenario other than the current one revises, the same one does not; a lost
+/// structure closes (`s4c`); a detection that moved on, a horizon past or an input missing is the
+/// ordinary machinery's. A PB-BRK pair rebuilt before its breakout is not revised (a fault).
+#[allow(clippy::too_many_arguments)]
+fn rebuilt(
+    record: &CandidateRecord,
+    package: &Discovering<'_>,
+    view: &TruthView,
+    setups: &Setups<'_>,
+    bars: &BarStore,
+    at: Pit4,
+    pair_brk: bool,
+    faults: &mut Vec<PlanFault>,
+) -> Answer {
+    let Some(scenario) = record.scenario() else {
+        return Answer::Unknown;
+    };
+    match compose_setup(record, package, view, setups, bars, at, faults) {
+        Step::AttachNoted(facts, mut note) => {
+            if pair_brk && note.code != Playbook::BrkPb.code() {
+                faults.push(PlanFault {
+                    scope: view.instrument.clone(),
+                    code: "SCENARIO_REVISION_REFUSED",
+                    detail: format!(
+                        "{}: {D1_BASIS_REVISED} not rebuilt — a PB-BRK pair before its breakout \
+                         keeps its first revision (s1 reads it)",
+                        record.id()
+                    ),
+                });
+                return Answer::None;
+            }
+            if same_facts(scenario, &facts) {
+                return Answer::None;
+            }
+            note.detail.push_str(&format!(
+                " revision={} cause={D1_BASIS_REVISED}",
+                scenario.revision() + 1
+            ));
+            Answer::Revised(Box::new(facts), note)
+        }
+        Step::Close(CandidateTerminalReason::StructureLost, code) => Answer::Lost(code),
+        Step::Attach(_) | Step::Close(..) | Step::Wait => Answer::Unknown,
     }
 }
 

@@ -1,7 +1,8 @@
 //! The scenario machine (`strategies/judge/scenario.toml`, design appendix E, map F9-F12): the
 //! BRK → BRK-PB revision, S7-7's refused revision (the support revision once, else closed), the
 //! next support after an X close break, the zone's strengthening (D3: new legs) and weakening,
-//! the pre-entry weakening record; and `revise` refused in any other machine's table.
+//! the pre-entry weakening record, a first scenario rebuilt on its restated D1 bar (lead
+//! 2026-10-27); and `revise` refused in any other machine's table.
 
 mod common;
 
@@ -71,6 +72,11 @@ when = "TRUE"
 /// | 7 | Own | entry_wait | X model, the first break under the trigger line | s7 |
 /// | 8 | Own | discovery | as 0, but the pair is not PB-BRK (`scan::after_breakout`'s first leg) | — |
 /// | 9 | Own | entry_wait | as 7, on a view whose own bar is not the trigger lane's (read once) | — |
+/// | 10 | Own | discovery | first revision, its D1 bar restated since ready, the rebuild differs | s4 (Own) |
+/// | 11 | Own | discovery | as 10, the rebuild loses the structure | s4c → Closed |
+/// | 12 | BrkPb | discovery | as 10, past the first revision (rebuilt once) | — |
+/// | 13 | Own | discovery | as 10, the rebuild the same scenario (or unknown) | — |
+/// | 14 | Own | discovery | as 10, and X broke since ready with a band below | s4 (before s3) |
 #[test]
 fn the_revisions_follow_the_traced_scenarios() {
     let catalogue = catalogue();
@@ -92,25 +98,33 @@ fn the_revisions_follow_the_traced_scenarios() {
         subject(ScenarioState::Own, "entry_wait"),
         subject(ScenarioState::Own, "discovery"),
         subject(ScenarioState::Own, "entry_wait"),
+        subject(ScenarioState::Own, "discovery"),
+        subject(ScenarioState::Own, "discovery"),
+        subject(ScenarioState::BrkPb, "discovery"),
+        subject(ScenarioState::Own, "discovery"),
+        subject(ScenarioState::Own, "discovery"),
     ];
     let input = MatrixInput {
         columns: ColumnInput::new(
-            10,
+            15,
             [
-                ("revisable_setup", pattern("TTTTT---T-")),
-                ("first_revision", pattern("TTTFT---T-")),
-                ("has_support", pattern("FFFFF---F-")),
-                ("pair_brk", pattern("TTTTT---F-")),
-                ("after_breakout_now", pattern("TTTTT---T-")),
-                ("after_breakout_at_ready", pattern("FFFFT---F-")),
-                ("brkpb_revision_ok", pattern("TFFFT---T-")),
-                ("brkpb_revision_refused", pattern("FTTFF---F-")),
-                ("next_support_found", pattern("FTFTF---F-")),
-                ("structure_floor_known", pattern("TTTTT---T-")),
-                ("x_close_broken_since_ready", pattern("FFFTF---F-")),
-                ("x_model", pattern("-------T-T")),
-                ("trigger_break_first", pattern("-------T-T")),
-                ("trigger_bar_own", pattern("-------T-F")),
+                ("revisable_setup", pattern("TTTTT---T-TTTTT")),
+                ("first_revision", pattern("TTTFT---T-TTFTT")),
+                ("has_support", pattern("FFFFF---F-FFFFF")),
+                ("pair_brk", pattern("TTTTT---F-FFFFF")),
+                ("after_breakout_now", pattern("TTTTT---T-FFFFF")),
+                ("after_breakout_at_ready", pattern("FFFFT---F-FFFFF")),
+                ("brkpb_revision_ok", pattern("TFFFT---T-FFFFF")),
+                ("brkpb_revision_refused", pattern("FTTFF---F-FFFFF")),
+                ("next_support_found", pattern("FTFTF---F-FFFFT")),
+                ("structure_floor_known", pattern("TTTTT---T-TTTTT")),
+                ("x_close_broken_since_ready", pattern("FFFTF---F-FFFFT")),
+                ("x_model", pattern("-------T-T-----")),
+                ("trigger_break_first", pattern("-------T-T-----")),
+                ("trigger_bar_own", pattern("-------T-F-----")),
+                ("d1_basis_restated", pattern("FFFFF---F-TTTTT")),
+                ("basis_rebuild_ok", pattern("FFFFF---F-TFTFT")),
+                ("basis_rebuild_refused", pattern("FFFFF---F-FTFFF")),
             ],
         )
         .expect("columns"),
@@ -122,7 +136,8 @@ fn the_revisions_follow_the_traced_scenarios() {
     assert_eq!(
         rows,
         [
-            "s1", "s2s", "s2c", "s3", "default", "s5", "s6", "s7", "default", "default"
+            "s1", "s2s", "s2c", "s3", "default", "s5", "s6", "s7", "default", "default", "s4",
+            "s4c", "default", "default", "s4"
         ]
     );
     let next = |index: usize| match &out[index].chain {
@@ -134,6 +149,9 @@ fn the_revisions_follow_the_traced_scenarios() {
     assert_eq!(next(2), ScenarioState::Closed);
     assert_eq!(next(3), ScenarioState::Support);
     assert_eq!(next(6), ScenarioState::Own);
+    assert_eq!(next(10), ScenarioState::Own);
+    assert_eq!(next(11), ScenarioState::Closed);
+    assert_eq!(next(14), ScenarioState::Own);
     if let Outcome::Decided(decision) = &out[5].chain {
         let spelled: Vec<String> = decision
             .actions

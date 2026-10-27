@@ -1255,7 +1255,7 @@ fn decide_instrument(
             // TRADING-PIPELINE §7-3: a ready setup candidate's scenario may need its next
             // revision (the BRK pair after its breakout, the next support).
             if let Some(package) = revising(record, packages) {
-                revisable.judge(revised_at, package, view, bars, at, &mut faults);
+                revisable.judge(revised_at, package, view, setups, bars, at, &mut faults);
                 revision = Some(revised_at);
                 revised_at += 1;
             }

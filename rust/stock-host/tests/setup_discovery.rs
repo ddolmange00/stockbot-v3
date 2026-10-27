@@ -24,7 +24,12 @@
 //! * a day that is not judged, or a fact the view does not report healthy,
 //!   decides nothing, and an unreadable fact is a fault;
 //! * a setup package takes no part in the Family, and a factory that does not
-//!   fit the rule's kind is a fault of the package.
+//!   fit the rule's kind is a fault of the package;
+//! * on `S04_SWING_RETEST@1.5.0` (`SETUP_SCENARIO_FACTORY_V2`, its last price on
+//!   `OHLCV.M1`): a ready, unfilled first scenario whose D1 bar was restated
+//!   after it was built is rebuilt on the attach path once (`s4`), closed when
+//!   the restated day loses the pair (`s4c`), and left alone when the rebuild
+//!   is the same scenario or the entry triggered or filled (lead 2026-10-27).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
@@ -36,10 +41,11 @@ use stock_data::resample::session_interval;
 use stock_data::screen::setups::{Timing, fact_id};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
+use stock_domain::entry::EntryState;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
-use stock_domain::scenario::Horizon;
+use stock_domain::scenario::{Horizon, ScenarioEnvelope};
 use stock_domain::time::Pit4;
 use stock_host::composition::derive::{
     SETUP_BUCKET_READY, SETUP_DETECTED_AT_NS, SETUP_ENTRY, SETUP_FIRED, SETUP_INVALIDATION,
@@ -50,7 +56,7 @@ use stock_host::composition::scan::{ScanRuntime, ScenarioAttach};
 use stock_host::composition::{Admitted, BarStore, TruthView};
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::ir::{CompileContext, RuntimeState};
-use stock_strategy::lifecycle::{SetupInputs, setup_scenario};
+use stock_strategy::lifecycle::{FIRST_SCENARIO_REVISION, OrderMark, SetupInputs, setup_scenario};
 use stock_strategy::registry::capability::{self, CapabilityId, RuntimeCapability};
 use stock_strategy::registry::policy::{PolicyKind, PolicyRef};
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
@@ -87,6 +93,14 @@ static PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
     )))
 });
 
+/// `S04_SWING_RETEST@1.5.0` as deployed: the same rule and pairs on
+/// `SETUP_SCENARIO_FACTORY_V2`, its last price on `OHLCV.M1` (`entry.price_tf`).
+static PACKAGE_V2: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(&lf(include_str!(
+        "../../../strategies/packages/S04_SWING_RETEST/1.5.0/strategy.toml"
+    )))
+});
+
 fn active(member: ActiveMember) -> ActiveSet {
     ActiveSet {
         revision: 1,
@@ -100,6 +114,14 @@ fn member() -> ActiveMember {
         package_id: PACKAGE.compiled.package_hash.clone(),
         runtime_state: RuntimeState::Active,
         verified: PACKAGE.clone(),
+    }
+}
+
+fn member_v2() -> ActiveMember {
+    ActiveMember {
+        package_id: PACKAGE_V2.compiled.package_hash.clone(),
+        runtime_state: RuntimeState::Active,
+        verified: PACKAGE_V2.clone(),
     }
 }
 
@@ -263,15 +285,15 @@ struct Market {
 }
 
 impl Market {
-    /// 30 daily bars ending Friday closing at 10 050, the `M15` bar ending at
-    /// Friday's close closing at `last`; on the view the setups fact naming
-    /// B1 and A2 and the ATR.
+    /// 30 daily bars ending Friday closing at 10 050, the `M15` and `M1` bars
+    /// ending at Friday's close closing at `last`; on the view the setups fact
+    /// naming B1 and A2 and the ATR.
     fn new(active: &ActiveSet, last: i64) -> Market {
         let calendar = calendar();
         let mut bars = BarStore::from_capabilities(&capability::builtin())
             .with_calendar(calendar.clone())
             .expect("calendar");
-        for timeframe in [Timeframe::M15, Timeframe::H1, Timeframe::W1] {
+        for timeframe in [Timeframe::M1, Timeframe::M15, Timeframe::H1, Timeframe::W1] {
             bars = bars.with_capacity(timeframe, 16).expect("capacity");
         }
         let mut market = Market {
@@ -296,6 +318,7 @@ impl Market {
             market.admit("OHLCV.D1", bar_fact("OHLCV.D1", *end, 10_050));
         }
         market.admit("OHLCV.M15", bar_fact("OHLCV.M15", friday(), last));
+        market.admit("OHLCV.M1", bar_fact("OHLCV.M1", friday(), last));
         market.carry(
             judged(
                 friday(),
@@ -314,6 +337,44 @@ impl Market {
             self.bars.admit(&CapabilityId(capability.into()), &bar, end),
             Ok(Admitted::Appended)
         );
+    }
+
+    /// Friday's D1 bar restated: revision 1, received at `at`, closing at
+    /// `close` (the bars [`Market::new`] admits close at 10 050).
+    fn restate_friday(&mut self, at: i64, close: i64) {
+        let mut bar = bar_fact("OHLCV.D1", friday(), close);
+        bar.available_at_ns = at;
+        bar.ingested_at_ns = at;
+        bar.revision = 1;
+        assert_eq!(
+            self.bars.admit(&CapabilityId("OHLCV.D1".into()), &bar, at),
+            Ok(Admitted::Revised { from: 0, to: 1 })
+        );
+    }
+
+    /// `id`'s scenario.
+    fn scenario(&self, id: &CandidateId) -> ScenarioEnvelope {
+        self.scan
+            .candidates()
+            .get(id)
+            .and_then(|record| record.scenario())
+            .cloned()
+            .expect("a scenario")
+    }
+
+    /// B1 observed after Friday's close and its scenario attached two minutes
+    /// later: the candidate and the instant it became ready.
+    fn ready(&mut self) -> (CandidateId, i64) {
+        let id = self.observed(after_close());
+        let ready = after_close() + 2 * MINUTE;
+        let plan = self.plan(ready);
+        assert_eq!(plan.scenario_facts.len(), 1, "{plan:?}");
+        self.apply(&plan, ready);
+        let record = self.scan.candidates().get(&id).expect("record");
+        assert_eq!(record.state(), CandidateState::ScenarioReady);
+        assert_eq!(record.entry(), Some(EntryState::Watch));
+        assert_eq!(self.scenario(&id).revision(), FIRST_SCENARIO_REVISION);
+        (id, ready)
     }
 
     /// The next views carry `fact`, reported at `quality`.
@@ -642,6 +703,200 @@ fn a_setup_factory_refusal_closes_the_candidate_with_its_code() {
             candidate: id,
             why: CandidateTerminalReason::StructureLost,
             code: "STOP_TOO_WIDE".to_string(),
+        }]
+    );
+}
+
+// ── a restated basis ────────────────────────────────────────────────────────
+
+/// Friday's final statement, received at 20:20 (the US final pass's hour; the
+/// rule is the lane's, not the market's).
+fn restated_at() -> i64 {
+    kst("2026-09-25", 20, 20)
+}
+
+/// B1's lines as the judged day reads them on the restated bar: E 10 053.5
+/// (10 050 on the KRX grid, T4 down), X 9 546.25.
+fn restated_lines() -> Lines {
+    Lines {
+        entry: px(100_535, 1),
+        invalidation: px(954_625, 2),
+    }
+}
+
+/// Lead 2026-10-27 (`discovery/scenario.rs` "A restated basis"): B1's first
+/// scenario was built at 15:47 on Friday's bar as first stated. The judged day
+/// re-derived with other lines while the bar stands revises nothing (the
+/// ordinary machinery leaves a ready scenario alone). Friday's bar restated at
+/// 20:20, the next pass rebuilds the scenario on the attach path — the same
+/// candidate and scenario id, revision 2, E 10 050, its note
+/// `cause=D1_BASIS_REVISED` — which the scan takes as the next revision
+/// (`on_scenario_revision`), the entry still WATCH and the ready instant
+/// unchanged; the pass after revises nothing more (only a first revision is
+/// rebuilt).
+#[test]
+fn a_restated_d1_bar_rebuilds_an_unfilled_first_scenario_once() {
+    let mut market = Market::new(&active(member_v2()), 10_050);
+    let (id, ready) = market.ready();
+    let first = market.scenario(&id);
+    assert_eq!(first.coordinates().entry(), px(10_000, 0));
+
+    market.carry(
+        judged(friday(), restated_at() - MINUTE, &[(B1, restated_lines())]),
+        Quality::Healthy,
+    );
+    let plan = market.plan(restated_at() - MINUTE / 2);
+    assert!(
+        plan.scenario_revisions.is_empty() && plan.closes.is_empty(),
+        "the bar stands: {plan:?}"
+    );
+
+    market.restate_friday(restated_at(), 10_100);
+    let now = restated_at() + MINUTE;
+    let plan = market.plan(now);
+    assert!(
+        plan.closes.is_empty() && plan.scenario_facts.is_empty(),
+        "{plan:?}"
+    );
+    assert_eq!(plan.scenario_revisions.len(), 1, "{plan:?}");
+    let (candidate, facts, at) = &plan.scenario_revisions[0];
+    assert_eq!(candidate, &id);
+    assert_eq!(*at, pit(now));
+    assert_eq!(facts.scenario_id, first.scenario_id());
+    assert_eq!(facts.entry_price, px(10_050, 0));
+    assert_ne!(facts.structure_floor, first.coordinates().structure_floor());
+    let note = plan
+        .scenario_notes
+        .iter()
+        .find(|note| &note.candidate == candidate)
+        .expect("the rebuild's note");
+    assert!(
+        note.detail.ends_with(&format!(
+            "revision={} cause=D1_BASIS_REVISED",
+            FIRST_SCENARIO_REVISION + 1
+        )),
+        "{}",
+        note.detail
+    );
+
+    assert!(matches!(
+        market
+            .scan
+            .on_scenario_revision(candidate, facts.clone(), *at)
+            .expect("revised"),
+        ScenarioAttach::Attached(_)
+    ));
+    let revised = market.scenario(&id);
+    assert_eq!(revised.revision(), FIRST_SCENARIO_REVISION + 1);
+    assert_eq!(revised.coordinates().entry(), px(10_050, 0));
+    let record = market.scan.candidates().get(&id).expect("record");
+    assert_eq!(record.entry(), Some(EntryState::Watch));
+    assert_eq!(record.ready_at_ns(), Some(ready));
+
+    let again = market.plan(now + MINUTE);
+    assert!(
+        again.scenario_revisions.is_empty() && again.closes.is_empty(),
+        "rebuilt once: {again:?}"
+    );
+}
+
+/// A restated bar whose rebuild is the scenario already held — the judged
+/// day's lines as they were, the bar's close unchanged — revises and closes
+/// nothing.
+#[test]
+fn a_restated_bar_that_rebuilds_the_same_scenario_revises_nothing() {
+    let mut market = Market::new(&active(member_v2()), 10_050);
+    let (id, _) = market.ready();
+    let first = market.scenario(&id);
+    market.restate_friday(restated_at(), 10_050);
+    let plan = market.plan(restated_at() + MINUTE);
+    assert!(
+        plan.scenario_revisions.is_empty() && plan.closes.is_empty(),
+        "{plan:?}"
+    );
+    assert_eq!(market.scenario(&id), first);
+}
+
+/// A triggered or filled candidate is never rebuilt: the restated bar and
+/// the judged day's new lines leave its scenario — the `X` the lot froze —
+/// as it was, with no revision and no close.
+#[test]
+fn a_restated_bar_leaves_a_triggered_or_filled_candidates_scenario_alone() {
+    for (entry, order) in [
+        (EntryState::Triggered, None),
+        (
+            EntryState::Active,
+            Some(OrderMark {
+                intent_id: "intent-b1".to_string(),
+                at_ns: after_close() + 3 * MINUTE,
+            }),
+        ),
+    ] {
+        let mut market = Market::new(&active(member_v2()), 10_050);
+        let (id, _) = market.ready();
+        let first = market.scenario(&id);
+        let mut snapshot = market.scan.snapshot();
+        let record = snapshot
+            .records
+            .iter_mut()
+            .find(|record| record.id == id)
+            .expect("the record");
+        record.entry = Some(entry);
+        record.last_step_at_ns = Some(after_close() + 3 * MINUTE);
+        record.order = order;
+        market.scan = ScanRuntime::restore(&active(member_v2()), &capability::builtin(), snapshot)
+            .expect("restored");
+
+        market.carry(
+            judged(friday(), restated_at(), &[(B1, restated_lines())]),
+            Quality::Healthy,
+        );
+        market.restate_friday(restated_at(), 10_100);
+        let plan = market.plan(restated_at() + MINUTE);
+        assert!(
+            plan.scenario_revisions.is_empty()
+                && plan.closes.iter().all(|close| close.candidate != id),
+            "{entry:?}: {plan:?}"
+        );
+        assert_eq!(market.scenario(&id), first, "{entry:?}");
+        assert_eq!(
+            market.scenario(&id).coordinates().structure_floor(),
+            first.coordinates().structure_floor()
+        );
+    }
+}
+
+/// The restated day no longer names B1: the rebuild loses the structure and
+/// the candidate closes `STRUCTURE_LOST`
+/// (`SCENARIO_REVISION_REFUSED:SETUP_NOT_LIVE`, `s4c`). The same judged day
+/// on a bar that stands closes nothing — a ready scenario is not re-composed.
+#[test]
+fn a_restated_bar_that_loses_the_pair_closes_the_candidate() {
+    let mut market = Market::new(&active(member_v2()), 10_050);
+    let (id, _) = market.ready();
+    market.carry(
+        judged(friday(), restated_at() - MINUTE, &[(B2, retest_lines())]),
+        Quality::Healthy,
+    );
+    let plan = market.plan(restated_at() - MINUTE / 2);
+    assert!(
+        plan.closes.is_empty() && plan.scenario_revisions.is_empty(),
+        "the bar stands: {plan:?}"
+    );
+
+    market.restate_friday(restated_at(), 10_100);
+    let plan = market.plan(restated_at() + MINUTE);
+    assert!(plan.scenario_revisions.is_empty(), "{plan:?}");
+    assert_eq!(
+        plan.closes
+            .iter()
+            .filter(|close| close.candidate == id)
+            .cloned()
+            .collect::<Vec<_>>(),
+        [PlannedClose {
+            candidate: id.clone(),
+            why: CandidateTerminalReason::StructureLost,
+            code: "SCENARIO_REVISION_REFUSED:SETUP_NOT_LIVE".to_string(),
         }]
     );
 }

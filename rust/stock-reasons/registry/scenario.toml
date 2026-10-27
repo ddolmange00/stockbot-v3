@@ -123,6 +123,14 @@ family = "ladder"
 legacy = true
 
 [[reason]]
+code = "SCENARIO_D1_BASIS_REVISED"
+ko = "시나리오가 선 일봉이 다시 확정돼 그 봉으로 다시 세움"
+detail = "준비된 첫 시나리오가 읽은 마지막 일봉이 그 뒤 정정됐거나 잠정 봉이라 빠져 있었다 — 확정 봉의 셋업 선으로 다시 만든 개정. 미장 일봉은 장 마감 15시간 뒤 확정분(한국 20:20 수집)부터 읽는다"
+kind = "decision"
+severity = "notice"
+measure = ["entry_funnel"]
+
+[[reason]]
 code = "SCENARIO_WEAKENED"
 ko = "시나리오 약화 — 기록"
 kind = "record"

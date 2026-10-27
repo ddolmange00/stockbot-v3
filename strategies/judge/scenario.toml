@@ -17,7 +17,7 @@
 
 [table]
 machine = "scenario"
-version = "scenario.2026-10-14.2"
+version = "scenario.2026-10-27.1"
 events = ["discovery", "zone_strengthen", "zone_weaken", "entry_wait"]
 
 [[row]]
@@ -43,6 +43,27 @@ id = "s2c"
 state = ["Own"]
 event = "discovery"
 when = "revisable_setup AND first_revision AND NOT has_support AND pair_brk AND after_breakout_now AND NOT after_breakout_at_ready AND brkpb_revision_refused AND NOT next_support_found"
+next = "Closed"
+do = ["record(SCENARIO_REVISION_REFUSED)", "candidate.close(STRUCTURE_LOST)"]
+code = "SCENARIO_REVISION_REFUSED"
+
+# Lead 2026-10-27 (US D1 provisional bars): the D1 bar the first scenario stood on was restated after
+# it was built - rebuilt on the attach path; lost on the restated bar, closed. Before s3: an X break
+# is judged against the rebuilt X. The revision number is the machine's memory, so only a first
+# revision is rebuilt (once), and a PB-BRK pair before its breakout is not (s1 reads first_revision).
+[[row]]
+id = "s4"
+state = ["Own"]
+event = "discovery"
+when = "revisable_setup AND first_revision AND NOT has_support AND d1_basis_restated AND basis_rebuild_ok"
+do = ["revise(D1_BASIS_REVISED)"]
+code = "SCENARIO_D1_BASIS_REVISED"
+
+[[row]]
+id = "s4c"
+state = ["Own"]
+event = "discovery"
+when = "revisable_setup AND first_revision AND NOT has_support AND d1_basis_restated AND basis_rebuild_refused"
 next = "Closed"
 do = ["record(SCENARIO_REVISION_REFUSED)", "candidate.close(STRUCTURE_LOST)"]
 code = "SCENARIO_REVISION_REFUSED"

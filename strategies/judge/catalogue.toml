@@ -2436,6 +2436,24 @@ owner = "de"
 note = "next_support_v2 refuses (any refusal but CalendarUnknown)"
 
 [[predicate]]
+name = "d1_basis_restated"
+unknown = "skip"
+owner = "de"
+note = "the instrument's latest completed D1 bar is a later statement (revision 1 or more) of a session completed by the ready instant, received after it: the scenario read an earlier statement of it, or none (a provisional US bar withheld, lake_daily 'A provisional row'; lead 2026-10-27)"
+
+[[predicate]]
+name = "basis_rebuild_ok"
+unknown = "skip"
+owner = "de"
+note = "the attach path (compose_setup: the judged day's lines, setup_scenario_v2) rebuilt on the restated bar answers a scenario other than the current one; a PB-BRK pair only at AfterBreakout (its first revision is s1's memory)"
+
+[[predicate]]
+name = "basis_rebuild_refused"
+unknown = "skip"
+owner = "de"
+note = "the attach path rebuilt on the restated bar loses the structure (the judged day no longer names the pair, or the factory refuses)"
+
+[[predicate]]
 name = "trigger_bar_own"
 unknown = "skip"
 owner = "de"

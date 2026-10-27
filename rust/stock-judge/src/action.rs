@@ -187,9 +187,13 @@ impl Verb {
             | Verb::CandidateClose => Args::Code,
             Verb::Emit => Args::Observation,
             Verb::Set => Args::MachineState,
-            Verb::Revise => {
-                Args::OneOf(&["BRK_TO_BRK_PB", "NEXT_SUPPORT", "STRENGTHENED", "WEAKENED"])
-            }
+            Verb::Revise => Args::OneOf(&[
+                "BRK_TO_BRK_PB",
+                "NEXT_SUPPORT",
+                "D1_BASIS_REVISED",
+                "STRENGTHENED",
+                "WEAKENED",
+            ]),
         }
     }
 
