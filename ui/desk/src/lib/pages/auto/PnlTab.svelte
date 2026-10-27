@@ -6,14 +6,18 @@
    * 값은 모두 서버 `ui.runtime_pnl.v1`(요청 때 읽음) — 화면은 단위 글자와 좌표만. 기록 없는 날은 빈 점 · 점선 칸으로 그리고 사유를 단다
    * (0 이 아니다). 모의 = 증권사 마감 잔고 기록 기준(개설 금액부터), 실계좌 = 토스 표본(입출금이 섞임 — 서버 `flows_unknown`).
    * 레퍼런스: 토스증권 수익 분석(월 수익 내역) · 바이낸스 손익 분석(일별 막대 ↔ 달력 · 누적) · Weezpr(기간 칩 + 누적 선 + 달력).
+   * 복원한 마감(증권사 체결 내역과 그날 종가 — 서버 `close_basis` RESTORED_FROM_BROKER_FILLS)은 조용히 가른다: 곡선 네모 점 · 달력 모서리 점 ·
+   * 날짜별 "복원" 꼬리표. 날짜를 누르면 그날 시트 — 마감 기준 문장 · 실현 · 평가 변화 · 수수료(증권사 값 옆에 모의 수수료표 계산) · 복원 내역.
    */
   import { desk, requestRuntime } from '../../data/client.svelte';
   import type { FetchError } from '../../data/protocol';
   import type { RuntimeMarket } from '../../data/runtime';
-  import { calendarWeeks, curvePoints, decimal, monthsOf, PNL_SCALES, type PnlEnvelope, type PnlPeriod, type PnlScale } from '../../data/runtimePnl';
+  import { calendarWeeks, curvePoints, decimal, feeLines, monthsOf, PNL_SCALES, RESTORED_CLOSE, type PnlDay, type PnlEnvelope, type PnlPeriod, type PnlScale } from '../../data/runtimePnl';
   import { PORTFOLIO_ACCOUNTS, type PortfolioAccount } from '../../nav';
   import { router } from '../../router.svelte';
+  import Sheet from '../../shell/Sheet.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import PhoneBig from '../../widgets/PhoneBig.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import LoadingNote from '../../widgets/state/LoadingNote.svelte';
@@ -144,6 +148,34 @@
     return [row('오늘', d.periods.today), row('이번 주', d.periods.week), row('이번 달', d.periods.month)];
   });
   const firstClause = (s: string | null) => (s ? s.split(' — ')[0] : '');
+
+  const restoredDay = (x: PnlDay) => x.close_basis === RESTORED_CLOSE;
+  const restoredPts = $derived(pts.filter((p) => p.restored).length);
+  const chartLegend = $derived.by(() => {
+    const gaps = pts.filter((p) => p.value === null).length;
+    return [
+      gaps ? `점선 = 마감 기록 없는 구간 ${gaps}${scale === 'day' ? '일' : '점'}` : null,
+      pts.at(-1)?.provisional ? '빈 점 = 오늘(진행 중)' : null,
+      restoredPts ? `네모 점 = 복원한 마감${scale === 'day' ? ` ${restoredPts}일` : ''}` : null,
+    ].filter((x): x is string => x !== null);
+  });
+  const monthHasRestored = $derived(weeks.flat().some((c) => c?.day && restoredDay(c.day)));
+  /** 서버 규칙 문장에서 코드 괄호를 뺀 첫 마디(화면 문장 — 규칙 원문은 서버 `rules`). */
+  const ruleLine = (key: string, part = 0) => {
+    const text = d?.rules[key];
+    if (!text) return null;
+    const clause = text.replace(/\([A-Z0-9_]+\)/g, '').split(/ — |; /)[part];
+    return clause ? clause.trim() : null;
+  };
+
+  // 날짜 시트 — 날짜별 줄 · 달력 칸을 누르면 그날.
+  let sel = $state.raw<PnlDay | null>(null);
+  const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
+  const dayTitle = (session: string) => {
+    const [y, m, dd] = session.split('-').map(Number);
+    return `${m}월 ${dd}일 (${WEEKDAY[new Date(Date.UTC(y, m - 1, dd)).getUTCDay()]})`;
+  };
+  const unit = $derived(krw ? '원' : (d?.currency ?? ''));
 </script>
 
 <div class="pnl">
@@ -181,18 +213,32 @@
           {#if geo.gaps}<path class="gap" d={geo.gaps} />{/if}
           {#if geo.solid}<path class="ln {lastTone}" d={geo.solid} />{/if}
           {#each geo.known as k, i (i)}
-            {#if k}<circle class="pt {lastTone}" class:prov={k.p.provisional} cx={k.x} cy={k.y} r={k.p.provisional ? 4 : 3} />{/if}
+            {#if k?.p.restored}
+              <rect class="pt {lastTone}" x={k.x - 3} y={k.y - 3} width="6" height="6" />
+            {:else if k}
+              <circle class="pt {lastTone}" class:prov={k.p.provisional} cx={k.x} cy={k.y} r={k.p.provisional ? 4 : 3} />
+            {/if}
           {/each}
           <text class="ax" x={PAD.l} y={H - 4}>{geo.first}</text>
           <text class="ax" x={W - PAD.r} y={H - 4} text-anchor="end">{pts.at(-1)?.provisional ? '지금' : geo.last}</text>
         </svg>
-        {#if pts.some((p) => p.value === null)}
-          <p class="note" use:tip={pts.filter((p) => p.value === null).map((p) => p.label).join(' · ')}>점선 = 그 사이 마감 기록 없음 {pts.filter((p) => p.value === null).length}{SCALE_LABEL[scale] === '일' ? '일' : '점'} · 빈 점 = 오늘(진행 중)</p>
+        {#if chartLegend.length}
+          <p
+            class="note"
+            use:tip={[
+              pts.some((p) => p.value === null) ? `기록 없음: ${pts.filter((p) => p.value === null).map((p) => p.label).join(' · ')}` : null,
+              restoredPts ? `복원: ${pts.filter((p) => p.restored).map((p) => p.label).join(' · ')}` : null,
+            ]
+              .filter(Boolean)
+              .join('\n') || null}
+          >
+            {chartLegend.join(' · ')}
+          </p>
         {/if}
       {:else}
         <p class="why">곡선에 그릴 점이 아직 없음</p>
       {/if}
-      <p class="note">{d.basis_text ?? d.basis}</p>
+      <p class="note" use:tip={d.basis_text}>{firstClause(d.basis_text) || d.basis}</p>
     </section>
 
     <section class="stats" aria-label="기간 손익">
@@ -229,22 +275,29 @@
                 <span class="c off">{Number(c.date.slice(8))}</span>
               {:else}
                 {@const v = c.day.change}
-                <span
-                  class="c tnum"
-                  class:nod={v === null}
+                {@const cd = c.day}
+                <button
+                  type="button"
+                  class="c tnum press"
+                  class:nod={cd.close_total === null}
                   class:up={dir(v) === 'up'}
                   class:down={dir(v) === 'down'}
                   class:now={c.date === today}
-                  use:tip={v === null ? (c.day.change_blank_reason ?? c.day.close_total_blank_reason) : `${c.date} · ${money(v, true)}${c.day.change_pct ? ` (${pctText(c.day.change_pct)})` : ''}${c.day.close_total ? ` · 마감 ${money(c.day.close_total)}` : ''}`}
+                  class:rst={restoredDay(cd)}
+                  aria-label="{dayTitle(c.date)} 자세히"
+                  use:tip={v === null ? (cd.change_blank_reason ?? cd.close_total_blank_reason) : `${c.date} · ${money(v, true)}${cd.change_pct ? ` (${pctText(cd.change_pct)})` : ''}${cd.close_total ? ` · 마감 ${money(cd.close_total)}` : ''}${restoredDay(cd) ? ' · 복원 마감' : ''}`}
+                  onclick={() => (sel = cd)}
                 >
                   {Number(c.date.slice(8))}
-                  <i>{v !== null ? short(v) : c.day.close_total !== null ? '첫 기록' : '없음'}</i>
-                </span>
+                  <i>{v !== null ? short(v) : cd.close_total !== null ? '—' : '없음'}</i>
+                </button>
               {/if}
             {/each}
           {/each}
         </div>
-        <p class="note">칸 = 그날 총평가 변화(앞 거래일 마감 대비, 빨강 이익 · 파랑 손실) · 테두리 = 오늘(진행 중) · 점선 = 그날 마감 기록 없음(칸을 누르면 사유)</p>
+        <p class="note">
+          칸 = 앞 거래일 마감 대비 총평가 변화 · 테두리 = 오늘 · 점선 = 마감 기록 없음{monthHasRestored ? ' · 모서리 점 = 복원한 마감' : ''} · 누르면 그날 자세히
+        </p>
       </section>
     {/if}
 
@@ -254,7 +307,7 @@
         <div class="mh">
           <div class="ml">
             <span class="mt">{m.month.replace('-', '년 ')}월{m.to_provisional ? ' · 진행 중' : ''}</span>
-            <span class="ms">거래일 {m.sessions ?? '—'} · 기록 {m.sessions_with_record ?? '—'}</span>
+            <span class="ms">거래일 {m.sessions ?? '—'} · 기록 {m.sessions_with_record ?? '—'}{m.sessions_restored ? `(복원 ${m.sessions_restored})` : ''}</span>
           </div>
           <div class="mr">
             {#if m.change !== null}
@@ -274,15 +327,78 @@
     <section class="days" aria-label="날짜별 손익">
       <h3>날짜별</h3>
       {#each [...d.days].reverse().slice(0, 30) as x (x.session)}
-        <div class="dr">
-          <div class="dl">
-            <span class="dt tnum">{x.session.slice(5).replace('-', '.')}{x.provisional ? ' · 진행 중' : ''}</span>
+        <button type="button" class="dr press" aria-label="{dayTitle(x.session)} 자세히" onclick={() => (sel = x)}>
+          <span class="dl">
+            <span class="dt tnum">{x.session.slice(5).replace('-', '.')}{x.provisional ? ' · 진행 중' : ''}{#if restoredDay(x)}<span class="tag">복원</span>{/if}</span>
             <span class="ds tnum">{x.close_total !== null ? `총평가 ${money(x.close_total)}` : firstClause(x.close_total_blank_reason) || '마감 기록 없음'}</span>
-          </div>
-          <span class="dv tnum dir-{dir(x.change)}" use:tip={x.change === null ? x.change_blank_reason : null}>{x.change !== null ? money(x.change, true) : x.close_total !== null ? '첫 기록' : ''}</span>
-        </div>
+          </span>
+          <span class="dv tnum dir-{dir(x.change)}" class:none={x.change === null}>{x.change !== null ? money(x.change, true) : x.close_total !== null ? '앞 마감 없음' : ''}<span class="go" aria-hidden="true">›</span></span>
+        </button>
       {/each}
     </section>
+
+    <Sheet open={sel !== null} onclose={() => (sel = null)} label="{sel ? dayTitle(sel.session) : '날짜'} 손익">
+      {#snippet head()}
+        <div class="sh-head">
+          <span class="sh-t tnum">{sel ? dayTitle(sel.session) : ''}</span>
+          {#if sel && restoredDay(sel)}<span class="tag">복원</span>{/if}
+          {#if sel?.provisional}<span class="sh-a">진행 중</span>{/if}
+        </div>
+      {/snippet}
+      {#if sel}
+        {@const x = sel}
+        {@const fees = feeLines(x)}
+        <div class="dsheet">
+          {#if x.close_total !== null}
+            <PhoneBig label={x.provisional ? '지금 총평가' : '마감 총평가'} value={decimalText(x.close_total)} {unit} sub={x.close_basis_text}>
+              {#if x.change !== null}
+                <p class="ret tnum dir-{dir(x.change)}">{money(x.change, true)}{x.change_pct ? ` (${pctText(x.change_pct)})` : ''}<span class="ret-k">앞 거래일 대비</span></p>
+              {:else if x.change_blank_reason}
+                <p class="why">앞 거래일 대비 없음 — {x.change_blank_reason}</p>
+              {/if}
+            </PhoneBig>
+          {:else}
+            <p class="why">{x.close_total_blank_reason ?? '마감 기록 없음'}</p>
+          {/if}
+          <dl class="kv">
+            <div>
+              <dt>실현손익</dt>
+              <dd class="tnum dir-{dir(x.realized)}">{money(x.realized, true)}{x.realized_sells ? ` · 매도 ${x.realized_sells}건` : ''}</dd>
+            </div>
+            <div>
+              <dt>평가손익 변화</dt>
+              <dd class="tnum dir-{dir(x.unrealized_change)}">{money(x.unrealized_change, true)}</dd>
+            </div>
+            {#each fees as fl (fl.label)}
+              <div>
+                <dt>{fl.label}</dt>
+                <dd class="tnum" use:tip={fl.value === null ? fl.why : null}>{fl.value !== null ? money(fl.value) : firstClause(fl.why) || '—'}</dd>
+              </div>
+            {/each}
+          </dl>
+          {#if fees.length > 1 && ruleLine('fees_restored', 1)}<p class="sh-note">{ruleLine('fees_restored', 1)}</p>{/if}
+          {#if restoredDay(x) && x.restored}
+            {@const r = x.restored}
+            <h4>복원 내역</h4>
+            <dl class="kv">
+              <div><dt>현금</dt><dd class="tnum">{money(r.cash)}</dd></div>
+              <div>
+                <dt>보유 평가</dt>
+                <dd class="tnum" use:tip={r.holdings_value === null ? r.holdings_value_blank_reason : null}>{r.holdings_value !== null ? money(r.holdings_value) : firstClause(r.holdings_value_blank_reason) || '—'}</dd>
+              </div>
+              {#each r.prices as p (p.symbol)}
+                <div class="sub">
+                  <dt class="tnum">{p.symbol} {p.qty !== null ? `${decimalText(p.qty)}주` : ''} × 종가</dt>
+                  <dd class="tnum">{money(p.close)}{#if p.bar_day}<small>{p.bar_day.slice(5).replace('-', '.')} 일봉</small>{/if}</dd>
+                </div>
+              {/each}
+              <div><dt>체결</dt><dd class="tnum">그날 {r.fill_count ?? '—'}건 · 개설 이후 {r.fills_through ?? '—'}건</dd></div>
+            </dl>
+            {#if ruleLine('restored')}<p class="sh-note">{ruleLine('restored')}</p>{/if}
+          {/if}
+        </div>
+      {/if}
+    </Sheet>
   {/if}
 </div>
 
@@ -515,16 +631,35 @@
   }
 
   .c {
+    position: relative;
     display: grid;
     justify-items: center;
     align-content: start;
     gap: 1px;
+    min-width: 0;
     min-height: 48px;
-    padding-top: 6px;
+    padding: 6px 0 0;
+    border: 0;
     border-radius: 8px;
+    font: inherit;
     font-size: var(--fs-13);
     color: var(--ink);
     background: var(--s1);
+  }
+
+  button.c {
+    cursor: pointer;
+  }
+
+  /* 복원한 마감 — 모서리 작은 네모(곡선의 네모 점과 같은 표지). */
+  .c.rst::after {
+    content: '';
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 4px;
+    height: 4px;
+    background: var(--ink3);
   }
 
   .c i {
@@ -583,6 +718,43 @@
     border-bottom: 1px solid var(--line);
   }
 
+  .dr {
+    width: 100%;
+    padding: 0;
+    border-width: 0 0 1px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .dv.none {
+    font-size: var(--fs-13);
+    font-weight: 400;
+    color: var(--ink3);
+  }
+
+  .go {
+    margin-left: 8px;
+    font-weight: 400;
+    color: var(--ink3);
+  }
+
+  /* 복원 꼬리표 — 조용히(흐린 글자 · 가는 테두리). */
+  .tag {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 0 4px;
+    border: 1px solid var(--line2);
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 16px;
+    color: var(--ink3);
+    vertical-align: 2px;
+  }
+
   .ml,
   .dl {
     display: grid;
@@ -617,6 +789,104 @@
 
   .mp {
     font-size: var(--fs-12);
+  }
+
+  .sh-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    width: 100%;
+    max-width: 688px;
+    margin-inline: auto;
+  }
+
+  .sh-t {
+    font-size: 19px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .sh-a {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .sh-head .tag {
+    margin-left: 0;
+    vertical-align: 0;
+  }
+
+  .dsheet {
+    display: grid;
+    gap: 8px;
+    width: 100%;
+    max-width: 720px;
+    margin-inline: auto;
+    padding: 0 16px 24px;
+  }
+
+  .ret {
+    margin: -4px 0 4px;
+    font-size: var(--fs-15);
+    font-weight: 600;
+  }
+
+  .ret-k {
+    margin-left: 6px;
+    font-size: var(--fs-12);
+    font-weight: 400;
+    color: var(--ink3);
+  }
+
+  .kv {
+    display: grid;
+    margin: 0;
+  }
+
+  .kv > div {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    min-height: 40px;
+    padding-block: 10px;
+    border-bottom: 1px solid var(--line);
+    font-size: var(--fs-14, 14px);
+  }
+
+  .kv dt {
+    color: var(--ink2);
+  }
+
+  .kv dd {
+    margin: 0;
+    text-align: right;
+    color: var(--ink);
+  }
+
+  .kv .sub {
+    min-height: 32px;
+    padding-left: 12px;
+    font-size: var(--fs-13);
+  }
+
+  .kv small {
+    margin-left: 6px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  h4 {
+    margin: 12px 0 0;
+    font-size: var(--fs-15);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .sh-note {
+    margin: 0;
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .mrow {

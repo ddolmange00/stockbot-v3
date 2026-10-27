@@ -6,6 +6,10 @@
  * 규칙
  * - 금액은 서버 십진 문자열 그대로(화면은 더하거나 나누지 않는다). 기간 변동 · 달력 칸 · 곡선 점 · 월 합계 모두 서버 값.
  * - 한 응답에 기준 하나(`basis`): 모의 = 증권사 마감 잔고 기록(BROKER_ACCOUNT_DAY), 실계좌 = 토스 표본(TOSS_PNL_SAMPLE). 섞지 않는다.
+ * - 마감은 날마다 기준을 단다(`close_basis`): 모의 계좌의 기록 없는 지난 세션은 증권사 체결 내역과 그날 종가로 복원한 마감
+ *   (RESTORED_FROM_BROKER_FILLS, 정민님 10-27 "과거기록 남은거 있지 않냐") — 화면은 그 날을 조용히 "복원"으로 가른다.
+ * - 수수료는 증권사 값(`fees`)과 모의 수수료표 계산(`fees_restored`)이 따로 온다 — 모의 계좌는 증권사가 수수료를 적지 않아(국장 0) 둘을
+ *   나란히 보인다(`feeLines`).
  * - 값이 없으면 null + `<칸>_blank_reason`(응답 입구에서 문장으로) — 기록 없는 날은 빈 점 · 빈 칸으로 그리고 사유를 단다(0 이 아니다).
  * - 곡선의 일 · 주 · 월은 서버가 묶은 목록을 바꿔 그릴 뿐(화면이 묶지 않는다).
  */
@@ -16,6 +20,11 @@ export const PNL_PERIODS = ['today', 'week', 'month', 'year', 'since_opening'] a
 export type PnlPeriodId = (typeof PNL_PERIODS)[number];
 export const PNL_SCALES = ['day', 'week', 'month'] as const;
 export type PnlScale = (typeof PNL_SCALES)[number];
+/** 체결 내역과 그날 종가로 복원한 마감(서버 `close_basis`). */
+export const RESTORED_CLOSE = 'RESTORED_FROM_BROKER_FILLS';
+/** 수수료 기준(서버 `fees_basis` · `fees_restored_basis`) — 증권사 금일 제비용 / 모의 수수료표 계산. */
+export const FEES_BROKER = 'BROKER_DAY_FEES_INCL_TAX';
+export const FEES_SCHEDULE = 'PAPER_COST_SCHEDULE';
 
 const why = (o: Obj, key: string, path: string): string | null => strOrNull(opt(o, `${key}_blank_reason`) ?? null, `${path}.${key}_blank_reason`);
 const s = (o: Obj, key: string, path: string): string | null => strOrNull(opt(o, key) ?? null, `${path}.${key}`);
@@ -33,12 +42,36 @@ export interface PnlBaseline {
   source: string;
 }
 
+/** 복원에 쓴 종가 한 줄 — 그 세션 마감 보유 수량 × 그 세션 일봉 종가. */
+export interface PnlRestoredPrice {
+  symbol: string;
+  qty: string | null;
+  close: string | null;
+  bar_day: string | null;
+}
+
+/** 그 세션까지의 체결로 다시 계산한 마감(서버 `restored`) — 현금 + 보유 평가. */
+export interface PnlRestored {
+  total: string | null;
+  total_blank_reason: string | null;
+  cash: string | null;
+  holdings_value: string | null;
+  holdings_value_blank_reason: string | null;
+  /** 그 세션 체결 수 · 개설 이후 그 세션까지 체결 수. */
+  fill_count: number | null;
+  fills_through: number | null;
+  prices: PnlRestoredPrice[];
+}
+
 /** 거래일 하루 — 마감 총평가 · 앞 마감 대비 변동 · 실현 · 수수료 · 평가 변동(파생). */
 export interface PnlDay {
   session: string;
   provisional: boolean;
   close_total: string | null;
   close_total_blank_reason: string | null;
+  /** 마감 기준(BROKER_ACCOUNT_DAY · RESTORED_FROM_BROKER_FILLS · BROKER_BALANCE_NOW · TOSS_PNL_SAMPLE) — 옛 응답은 null. */
+  close_basis: string | null;
+  close_basis_text: string | null;
   change: string | null;
   change_blank_reason: string | null;
   change_pct: string | null;
@@ -46,7 +79,12 @@ export interface PnlDay {
   realized_sells: number | null;
   fees: string | null;
   fees_blank_reason: string | null;
+  fees_basis: string | null;
+  /** 모의 수수료표로 그날 체결마다 계산한 수수료(증권사 값 옆에 비교용). */
+  fees_restored: string | null;
+  fees_restored_blank_reason: string | null;
   unrealized_change: string | null;
+  restored: PnlRestored | null;
 }
 
 /** 기간(오늘 · 이번 주 · 이번 달 · 올해 · 개설 이후) 변동. */
@@ -57,6 +95,8 @@ export interface PnlPeriod {
   to_session: string | null;
   to_total: string | null;
   to_provisional: boolean;
+  from_basis: string | null;
+  to_basis: string | null;
   change: string | null;
   change_blank_reason: string | null;
   change_pct: string | null;
@@ -71,8 +111,11 @@ export interface PnlPoint {
   value: string | null;
   value_blank_reason: string | null;
   provisional: boolean;
+  /** 그 점 값(묶음의 마지막 마감)의 기준. */
+  close_basis: string | null;
   sessions: number | null;
   sessions_with_record: number | null;
+  sessions_restored: number | null;
 }
 
 export interface PnlMonth {
@@ -89,6 +132,7 @@ export interface PnlMonth {
   unrealized_change: string | null;
   sessions: number | null;
   sessions_with_record: number | null;
+  sessions_restored: number | null;
 }
 
 export interface PnlData {
@@ -97,6 +141,8 @@ export interface PnlData {
   currency: string;
   basis: string;
   basis_text: string | null;
+  /** 이 응답에 나오는 마감 기준들. */
+  close_bases: string[];
   /** 실계좌(토스)는 개설 기록이 없어 null + 사유 — 기간 시작은 첫 표본. */
   baseline: PnlBaseline | null;
   baseline_blank_reason: string | null;
@@ -112,6 +158,26 @@ export interface PnlData {
 
 export type PnlEnvelope = Envelope<typeof RUNTIME_PNL_SCHEMA, PnlData>;
 
+function restoredPrice(value: unknown, path: string): PnlRestoredPrice {
+  const o = obj(value, path);
+  return { symbol: str(has(o, 'symbol', path), `${path}.symbol`), qty: s(o, 'qty', path), close: s(o, 'close', path), bar_day: s(o, 'bar_day', path) };
+}
+
+function restoredOf(value: unknown, path: string): PnlRestored | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    total: s(o, 'total', path),
+    total_blank_reason: why(o, 'total', path),
+    cash: s(o, 'cash', path),
+    holdings_value: s(o, 'holdings_value', path),
+    holdings_value_blank_reason: why(o, 'holdings_value', path),
+    fill_count: n(o, 'fill_count', path),
+    fills_through: n(o, 'fills_through', path),
+    prices: list(opt(o, 'prices') ?? [], `${path}.prices`, restoredPrice),
+  };
+}
+
 function day(value: unknown, path: string): PnlDay {
   const o = obj(value, path);
   return {
@@ -119,6 +185,8 @@ function day(value: unknown, path: string): PnlDay {
     provisional: bool(has(o, 'provisional', path), `${path}.provisional`),
     close_total: s(o, 'close_total', path),
     close_total_blank_reason: why(o, 'close_total', path) ?? strOrNull(opt(o, 'blank_reason') ?? null, `${path}.blank_reason`),
+    close_basis: s(o, 'close_basis', path),
+    close_basis_text: s(o, 'close_basis_text', path),
     change: s(o, 'change', path),
     change_blank_reason: why(o, 'change', path),
     change_pct: s(o, 'change_pct', path),
@@ -126,7 +194,11 @@ function day(value: unknown, path: string): PnlDay {
     realized_sells: n(o, 'realized_sells', path),
     fees: s(o, 'fees', path),
     fees_blank_reason: why(o, 'fees', path),
+    fees_basis: s(o, 'fees_basis', path),
+    fees_restored: s(o, 'fees_restored', path),
+    fees_restored_blank_reason: why(o, 'fees_restored', path),
     unrealized_change: s(o, 'unrealized_change', path),
+    restored: restoredOf(opt(o, 'restored'), `${path}.restored`),
   };
 }
 
@@ -139,6 +211,8 @@ function period(value: unknown, path: string): PnlPeriod {
     to_session: s(o, 'to_session', path),
     to_total: s(o, 'to_total', path),
     to_provisional: opt(o, 'to_provisional') === true,
+    from_basis: s(o, 'from_basis', path),
+    to_basis: s(o, 'to_basis', path),
     change: s(o, 'change', path),
     change_blank_reason: why(o, 'change', path),
     change_pct: s(o, 'change_pct', path),
@@ -155,8 +229,10 @@ function point(value: unknown, path: string): PnlPoint {
     value: s(o, 'value', path),
     value_blank_reason: why(o, 'value', path),
     provisional: opt(o, 'provisional') === true,
+    close_basis: s(o, 'close_basis', path),
     sessions: n(o, 'sessions', path),
     sessions_with_record: n(o, 'sessions_with_record', path),
+    sessions_restored: n(o, 'sessions_restored', path),
   };
 }
 
@@ -176,6 +252,7 @@ function month(value: unknown, path: string): PnlMonth {
     unrealized_change: s(o, 'unrealized_change', path),
     sessions: n(o, 'sessions', path),
     sessions_with_record: n(o, 'sessions_with_record', path),
+    sessions_restored: n(o, 'sessions_restored', path),
   };
 }
 
@@ -194,6 +271,7 @@ export function parseRuntimePnl(raw: unknown): PnlEnvelope {
       currency: str(has(o, 'currency', path), `${path}.currency`),
       basis: str(has(o, 'basis', path), `${path}.basis`),
       basis_text: s(o, 'basis_text', path),
+      close_bases: list(opt(o, 'close_bases') ?? [], `${path}.close_bases`, str),
       baseline:
         base === null || base === undefined
           ? null
@@ -230,13 +308,32 @@ export function decimal(v: string | null): number | null {
  * 곡선 그리기 좌표 — 서버 점 순서 그대로, 시작점(개설 금액)을 맨 앞에. 빈 점(null)은 선을 끊는다. 개설 기준 세션의 점은 시작점이 그 값이라
  * 겹쳐 세우지 않는다(그 세션 마감 = 개설 금액 — 서버 `curve.start`).
  */
-export function curvePoints(d: PnlData, scale: PnlScale): { label: string; value: number | null; provisional: boolean; reason: string | null }[] {
+export function curvePoints(
+  d: PnlData,
+  scale: PnlScale,
+): { label: string; value: number | null; provisional: boolean; reason: string | null; restored: boolean; sessionsRestored: number }[] {
   const start = decimal(d.curve.start.value);
   const at = d.curve.start.session;
   const rows = d.curve[scale]
     .filter((p) => start === null || at === null || (p.session ?? '') > at)
-    .map((p) => ({ label: p.session ?? p.from ?? '', value: decimal(p.value), provisional: p.provisional, reason: p.value_blank_reason }));
-  return start === null ? rows : [{ label: at ?? '시작', value: start, provisional: false, reason: null }, ...rows];
+    .map((p) => ({
+      label: p.session ?? p.from ?? '',
+      value: decimal(p.value),
+      provisional: p.provisional,
+      reason: p.value_blank_reason,
+      restored: p.close_basis === RESTORED_CLOSE,
+      sessionsRestored: p.sessions_restored ?? 0,
+    }));
+  return start === null ? rows : [{ label: at ?? '시작', value: start, provisional: false, reason: null, restored: false, sessionsRestored: 0 }, ...rows];
+}
+
+/** 그날 수수료 줄 — 서버 `fees`(기준 `fees_basis`), 그리고 증권사 값이면 모의 수수료표 계산(`fees_restored`)을 다를 때 옆에. */
+export function feeLines(x: PnlDay): { label: string; value: string | null; why: string | null }[] {
+  const label = (basis: string | null) => (basis === FEES_BROKER ? '증권사 금일 제비용' : basis === FEES_SCHEDULE ? '모의 수수료표 계산' : '수수료 · 세금');
+  const lines = [{ label: label(x.fees_basis), value: x.fees, why: x.fees_blank_reason }];
+  const differs = x.fees_restored !== null && (x.fees === null || decimal(x.fees) !== decimal(x.fees_restored));
+  if (x.fees_basis !== FEES_SCHEDULE && differs) lines.push({ label: label(FEES_SCHEDULE), value: x.fees_restored, why: null });
+  return lines;
 }
 
 /** 한 달 달력 칸(월요일 시작 7칸 × 주) — 그 달의 각 날짜에 서버 일 행(없으면 null). */
