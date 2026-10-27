@@ -1127,7 +1127,15 @@ pub struct OrderFillTotals {
     pub notional: Option<Money>,
     /// The average that notional is read with.
     pub average: Option<Price>,
+    /// The broker's average a sealed order's answer was restated with afterwards
+    /// (`DurableExecution::restate_sealed_average`, the event `<intent>:broker-average:<rev>`):
+    /// the reducer takes it attribute-only, so it never reaches `notional`; the last one.
+    pub restated_average: Option<Price>,
 }
+
+/// The event-id marker of a sealed order's average restatement
+/// (`service::durable::chain` `restate_sealed_average`: `{id}:broker-average:{revision}`).
+const RESTATED_AVERAGE_EVENT: &str = ":broker-average:";
 
 /// `order id → OrderFillTotals` of every order `account`'s lot journal holds an unnamed step
 /// of, replayed as [`unnamed_step_instants`] replays them (the same pass): the broker
@@ -1191,10 +1199,21 @@ fn unnamed_replay(
             .query_map([&intent], |r| r.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let mut last_seen: Option<i64> = None;
+        let mut restated_average: Option<Price> = None;
         for body in bodies {
             let update: ExecutionUpdate = decode(&body)?;
             let next = stock_execution::reduce_order(&record, &update.event).map_err(invalid)?;
             record = next.next;
+            if let stock_execution::OrderEvent::ReconcileResolved {
+                avg_fill_price: Some(average),
+                cumulative_filled,
+                ..
+            } = &update.event
+                && update.event_id.contains(RESTATED_AVERAGE_EVENT)
+                && *cumulative_filled == record.cumulative_filled()
+            {
+                restated_average = Some(*average);
+            }
             let unnamed = next.effects.iter().any(|effect| {
                 matches!(
                     effect,
@@ -1226,6 +1245,7 @@ fn unnamed_replay(
                     cumulative: record.cumulative_filled(),
                     notional: record.filled_notional(),
                     average: record.avg_fill_price(),
+                    restated_average,
                 },
             );
         }

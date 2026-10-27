@@ -1349,6 +1349,61 @@ pub struct BrokerFill {
     pub fee: Result<Amt, Value>,
     /// The lot events it stands for.
     pub events: usize,
+    /// What its price is (`BROKER_FILL_NOTICE` · `BROKER_ROW_AVERAGE` ·
+    /// `BROKER_ROW_RESTATED_AVERAGE`), `None` beside a missing price.
+    pub price_source: Option<&'static str>,
+}
+
+/// `price_source` of a named fill: the notice's price (a `FILL_PRICE` restatement's where one
+/// corrected it).
+pub const BROKER_FILL_NOTICE: &str = "BROKER_FILL_NOTICE";
+/// `price_source` of an order the broker's daily-order rows counted: the rows' average.
+pub const BROKER_ROW_AVERAGE: &str = "BROKER_ROW_AVERAGE";
+/// `price_source` of a sealed order whose rows stated no average: the broker's average its
+/// answer was restated with afterwards (`DurableExecution::restate_sealed_average`).
+pub const BROKER_ROW_RESTATED_AVERAGE: &str = "BROKER_ROW_RESTATED_AVERAGE";
+
+/// The price of an order the broker's daily-order rows counted (`qty` = the lot journal's
+/// shares of it): the rows' cumulative × average (`BROKER_ROW_AVERAGE`), else × the average a
+/// sealed order was restated with (`BROKER_ROW_RESTATED_AVERAGE`); `(notional, average,
+/// source)`, or why neither exists — the rows' share count must be the journal's.
+pub fn order_price(
+    order: &str,
+    totals: Option<&crate::execution::OrderFillTotals>,
+    qty: i128,
+) -> Result<(Amt, Amt, &'static str), Value> {
+    let no_price = |detail: String| {
+        why(
+            "DESK_PNL_RESTORE_NO_FILL_PRICE",
+            &[("order", arg_text(order))],
+            Some(&detail),
+        )
+    };
+    let money = |raw: i64, scale: u8| Amt::new(i128::from(raw), scale);
+    let Some(t) = totals else {
+        return Err(no_price("증권사 주문행을 다시 세운 기록 없음".into()));
+    };
+    if t.cumulative.scale() != 0 || i128::from(t.cumulative.raw()) != qty {
+        return Err(no_price(format!(
+            "증권사 주문행 체결 {}주, 원장 {qty}주",
+            t.cumulative.raw()
+        )));
+    }
+    if let (Some(notional), Some(average)) = (t.notional, t.average) {
+        return Ok((
+            money(notional.raw(), notional.scale()),
+            money(average.raw(), average.scale()),
+            BROKER_ROW_AVERAGE,
+        ));
+    }
+    if let Some(average) = t.restated_average {
+        let average = money(average.raw(), average.scale());
+        let notional = average.times(qty).ok_or_else(overflow)?;
+        return Ok((notional, average, BROKER_ROW_RESTATED_AVERAGE));
+    }
+    Err(no_price(
+        "증권사 주문행에 평균 체결가 없고 나중에 정정된 평균가도 없음".into(),
+    ))
 }
 
 /// One session restored from the broker's fills and that session's closes.
@@ -1366,6 +1421,8 @@ pub struct Restored {
     pub fills: usize,
     /// The lot events of every fill through the session.
     pub fills_through: usize,
+    /// `price_source → lot events` of the fills through the session.
+    pub price_sources: BTreeMap<&'static str, usize>,
     /// One row per instrument held at the close (`instrument_id`, `qty`, `close` and its bar —
     /// or `close` null with `close_blank_reason` where the session has none).
     pub prices: Vec<Value>,
@@ -1419,11 +1476,15 @@ pub fn restore(
         };
         let mut held: BTreeMap<&str, i128> = BTreeMap::new();
         let mut through = 0;
+        let mut price_sources: BTreeMap<&'static str, usize> = BTreeMap::new();
         for fill in fills
             .iter()
             .filter(|f| f.session.as_ref().is_ok_and(|d| *d <= session))
         {
             through += fill.events;
+            if let Some(source) = fill.price_source {
+                *price_sources.entry(source).or_default() += fill.events;
+            }
             *held.entry(fill.instrument_id.as_str()).or_default() +=
                 if fill.sell { -fill.qty } else { fill.qty };
             cash = cash.and_then(|cash| {
@@ -1494,6 +1555,7 @@ pub fn restore(
                 fees,
                 fills: own.iter().map(|f| f.events).sum(),
                 fills_through: through,
+                price_sources,
                 prices,
             },
         );
@@ -1661,6 +1723,7 @@ fn broker_fills(
         let notional = price
             .clone()
             .and_then(|p| p.times(qty).ok_or_else(overflow));
+        let price_source = price.is_ok().then_some(BROKER_FILL_NOTICE);
         let fee = price.and_then(|p| schedule_fee(costs, sell, p, qty, money_scale));
         out.push(BrokerFill {
             id: fill_id.clone(),
@@ -1677,6 +1740,7 @@ fn broker_fills(
             notional,
             fee,
             events: 1,
+            price_source,
         });
     }
     for (order, (instrument, sell, qty, events, sessions, undated)) in groups {
@@ -1701,41 +1765,21 @@ fn broker_fills(
                 ),
             ))
         };
-        let no_price = |detail: String| {
-            why(
-                "DESK_PNL_RESTORE_NO_FILL_PRICE",
-                &[("order", arg_text(&order))],
-                Some(&detail),
-            )
-        };
-        let priced = match totals.get(&order) {
-            None => Err(no_price("증권사 주문행을 다시 세운 기록 없음".into())),
-            Some(t) if t.cumulative.scale() != 0 || i128::from(t.cumulative.raw()) != qty => {
-                Err(no_price(format!(
-                    "증권사 주문행 체결 {}주, 원장 {qty}주",
-                    t.cumulative.raw()
-                )))
-            }
-            Some(t) => match (t.notional, t.average) {
-                (Some(notional), Some(average)) => Ok((
-                    Amt::new(i128::from(notional.raw()), notional.scale()),
-                    Amt::new(i128::from(average.raw()), average.scale()),
-                )),
-                _ => Err(no_price("증권사 주문행에 평균 체결가 없음".into())),
-            },
-        };
+        let priced = order_price(&order, totals.get(&order), qty);
         let fee = priced
             .clone()
-            .and_then(|(_, average)| schedule_fee(costs, sell, average, qty, money_scale));
+            .and_then(|(_, average, _)| schedule_fee(costs, sell, average, qty, money_scale));
+        let price_source = priced.as_ref().ok().map(|(_, _, source)| *source);
         out.push(BrokerFill {
             id: order,
             instrument_id: instrument,
             sell,
             qty,
             session,
-            notional: priced.map(|(notional, _)| notional),
+            notional: priced.map(|(notional, _, _)| notional),
             fee,
             events,
+            price_source,
         });
     }
     Ok(out)
@@ -1809,6 +1853,50 @@ impl LakeCloses<'_> {
     }
 }
 
+/// `restored_fills`: each broker fill the restored closes read, with its price source.
+fn fills_json(fills: &Result<Vec<BrokerFill>, Value>) -> Value {
+    let fills = match fills {
+        Ok(fills) => fills,
+        Err(why) => return json!({"fills": null, "fills_blank_reason": why}),
+    };
+    let rows: Vec<Value> = fills
+        .iter()
+        .map(|f| {
+            let mut row = Map::new();
+            row.insert("id".into(), json!(f.id));
+            row.insert("instrument_id".into(), json!(f.instrument_id));
+            row.insert("side".into(), json!(if f.sell { "SELL" } else { "BUY" }));
+            row.insert("qty".into(), json!(f.qty.to_string()));
+            row.insert("lot_events".into(), json!(f.events));
+            row.insert(
+                "session".into(),
+                json!(f.session.as_ref().ok().map(|d| ymd(*d))),
+            );
+            if let Err(why) = &f.session {
+                row.insert("session_blank_reason".into(), why.clone());
+            }
+            for (key, value) in [("notional", &f.notional), ("fee", &f.fee)] {
+                row.insert(key.into(), amt_value(value));
+                if let Err(why) = value {
+                    row.insert(format!("{key}_blank_reason"), why.clone());
+                }
+            }
+            row.insert("price_source".into(), json!(f.price_source));
+            if f.price_source.is_none() {
+                let why = f
+                    .notional
+                    .as_ref()
+                    .err()
+                    .cloned()
+                    .unwrap_or_else(|| blank::not_applicable("가격 출처 없음"));
+                row.insert("price_source_blank_reason".into(), why);
+            }
+            Value::Object(row)
+        })
+        .collect();
+    json!({"fills": rows, "fee_basis": PAPER_COST_SCHEDULE})
+}
+
 /// The `restored` block of a day row.
 fn restored_json(restored: &Restored, schedule: &Result<String, Value>) -> Value {
     let mut map = Map::new();
@@ -1830,6 +1918,7 @@ fn restored_json(restored: &Restored, schedule: &Result<String, Value>) -> Value
     }
     map.insert("fill_count".into(), json!(restored.fills));
     map.insert("fills_through".into(), json!(restored.fills_through));
+    map.insert("fill_price_sources".into(), json!(restored.price_sources));
     map.insert("prices".into(), json!(restored.prices));
     map.insert("price_source".into(), json!("LAKE_D1"));
     Value::Object(map)
@@ -2042,6 +2131,7 @@ pub fn paper(
         record.opening_cash.scale(),
     );
     tx.finish().map_err(sql_refused)?;
+    data.insert("restored_fills".into(), fills_json(&fills));
     // Every session after the baseline session, restored from the broker's fills.
     let restorable: Vec<NaiveDate> = sessions
         .iter()
@@ -2075,6 +2165,7 @@ pub fn paper(
                         fees: Err(why.clone()),
                         fills: 0,
                         fills_through: 0,
+                        price_sources: BTreeMap::new(),
                         prices: Vec::new(),
                     },
                 )
@@ -2713,6 +2804,7 @@ mod tests {
             notional: Ok(Amt::new(notional, 0)),
             fee: Ok(Amt::new(fee, 0)),
             events: 1,
+            price_source: Some(BROKER_FILL_NOTICE),
         }
     }
 
@@ -2958,5 +3050,44 @@ mod tests {
             blank_day.value.unwrap_err()["reason_code"],
             "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-22,instrument=B}"
         );
+    }
+
+    /// An order the broker's rows counted is priced at the rows' average, else at the average
+    /// its sealed answer was restated with (the US 10-21 TNL/KBR/MPC/GFL shape), else nothing.
+    #[test]
+    fn an_order_takes_the_rows_average_then_the_restated_one() {
+        use stock_domain::numeric::{Money, Price, Qty};
+        let order = "kis-paper:20261021:0000045552";
+        let totals = |notional: Option<i64>, average: Option<i64>, restated: Option<i64>| {
+            crate::execution::OrderFillTotals {
+                side: "BUY",
+                cumulative: Qty::new(63, 0).unwrap(),
+                notional: notional.map(|n| Money::new(n, 4).unwrap()),
+                average: average.map(|a| Price::new(a, 4).unwrap()),
+                restated_average: restated.map(|a| Price::new(a, 4).unwrap()),
+            }
+        };
+        let rows = totals(Some(295_509_060), Some(4_690_620), Some(4_000_000));
+        let (notional, average, source) = order_price(order, Some(&rows), 63).unwrap();
+        assert_eq!(
+            (notional.text().as_str(), average.text().as_str(), source),
+            ("29550.9060", "469.0620", BROKER_ROW_AVERAGE)
+        );
+        let sealed = totals(None, None, Some(4_690_620));
+        let (notional, _, source) = order_price(order, Some(&sealed), 63).unwrap();
+        assert_eq!(
+            (notional.text().as_str(), source),
+            ("29550.9060", BROKER_ROW_RESTATED_AVERAGE)
+        );
+        let none = totals(None, None, None);
+        assert_eq!(
+            order_price(order, Some(&none), 63).unwrap_err()["reason_code"],
+            "DESK_PNL_RESTORE_NO_FILL_PRICE{order=kis-paper:20261021:0000045552}"
+        );
+        assert_eq!(
+            order_price(order, Some(&sealed), 62).unwrap_err()["reason_code"],
+            "DESK_PNL_RESTORE_NO_FILL_PRICE{order=kis-paper:20261021:0000045552}"
+        );
+        assert!(order_price(order, None, 63).is_err());
     }
 }
