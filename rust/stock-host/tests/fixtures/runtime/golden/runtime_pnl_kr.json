@@ -12,15 +12,34 @@
       "source_tr": "VTTC8434R"
     },
     "basis": "BROKER_ACCOUNT_DAY",
-    "basis_text": "증권사 계좌 마감 기록 — 세션마다 마감 뒤 첫 완전한 잔고 조회의 총평가금액",
+    "basis_text": "증권사 계좌 마감 기록 — 세션마다 마감 뒤 첫 완전한 잔고 조회의 총평가금액; 기록이 없는 지난 세션은 증권사 체결 내역과 그날 종가로 복원(날마다 기준을 적음)",
+    "close_bases": [
+      "BROKER_ACCOUNT_DAY",
+      "RESTORED_FROM_BROKER_FILLS",
+      "BROKER_BALANCE_NOW"
+    ],
     "currency": "KRW",
     "curve": {
       "day": [
         {
+          "close_basis": null,
+          "close_basis_blank_reason": {
+            "cause": {
+              "args": {
+                "session": "2026-10-19"
+              },
+              "code": "DESK_PNL_BEFORE_RECORDING",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_BEFORE_RECORDING{session=2026-10-19}",
+            "text": "마감 계좌 기록을 쌓기 전 세션 — 2026-10-19 — 첫 기록 2026-10-20"
+          },
           "from": "2026-10-19",
           "provisional": false,
           "session": "2026-10-19",
           "sessions": 1,
+          "sessions_restored": 0,
           "sessions_with_record": 0,
           "value": null,
           "value_blank_reason": {
@@ -37,72 +56,100 @@
           }
         },
         {
+          "close_basis": "BROKER_ACCOUNT_DAY",
           "from": "2026-10-20",
           "provisional": false,
           "session": "2026-10-20",
           "sessions": 1,
+          "sessions_restored": 0,
           "sessions_with_record": 1,
           "value": "99990000"
         },
         {
+          "close_basis": "RESTORED_FROM_BROKER_FILLS",
           "from": "2026-10-21",
           "provisional": false,
           "session": "2026-10-21",
           "sessions": 1,
+          "sessions_restored": 1,
           "sessions_with_record": 1,
-          "value": "100004000"
+          "value": "100007945"
         },
         {
+          "close_basis": "BROKER_ACCOUNT_DAY",
           "from": "2026-10-22",
           "provisional": false,
           "session": "2026-10-22",
           "sessions": 1,
+          "sessions_restored": 0,
           "sessions_with_record": 1,
           "value": "99995000"
         },
         {
+          "close_basis": null,
+          "close_basis_blank_reason": {
+            "cause": {
+              "args": {
+                "instrument": "035720",
+                "session": "2026-10-23"
+              },
+              "code": "DESK_PNL_RESTORE_NO_CLOSE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+            "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
+          },
           "from": "2026-10-23",
           "provisional": false,
           "session": "2026-10-23",
           "sessions": 1,
+          "sessions_restored": 0,
           "sessions_with_record": 0,
           "value": null,
           "value_blank_reason": {
             "cause": {
               "args": {
+                "instrument": "035720",
                 "session": "2026-10-23"
               },
-              "code": "DESK_PNL_NO_DAY_ROW",
+              "code": "DESK_PNL_RESTORE_NO_CLOSE",
               "owner": "desk"
             },
             "code": "NOT_READY",
-            "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-            "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+            "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+            "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
           }
         },
         {
+          "close_basis": "BROKER_ACCOUNT_DAY",
           "from": "2026-10-26",
           "provisional": false,
           "session": "2026-10-26",
           "sessions": 1,
+          "sessions_restored": 0,
           "sessions_with_record": 1,
           "value": "100010000"
         },
         {
+          "close_basis": "BROKER_BALANCE_NOW",
           "from": "2026-10-27",
           "provisional": true,
           "session": "2026-10-27",
           "sessions": 1,
+          "sessions_restored": 0,
           "sessions_with_record": 0,
           "value": "100050000"
         }
       ],
       "month": [
         {
+          "close_basis": "BROKER_BALANCE_NOW",
           "from": "2026-10-20",
           "provisional": true,
           "session": "2026-10-27",
           "sessions": 6,
+          "sessions_restored": 1,
           "sessions_with_record": 4,
           "value": "100050000"
         }
@@ -114,30 +161,48 @@
       },
       "week": [
         {
+          "close_basis": null,
+          "close_basis_blank_reason": {
+            "cause": {
+              "args": {
+                "instrument": "035720",
+                "session": "2026-10-23"
+              },
+              "code": "DESK_PNL_RESTORE_NO_CLOSE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+            "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
+          },
           "from": "2026-10-20",
           "provisional": false,
           "session": "2026-10-23",
           "sessions": 4,
+          "sessions_restored": 1,
           "sessions_with_record": 3,
           "value": null,
           "value_blank_reason": {
             "cause": {
               "args": {
+                "instrument": "035720",
                 "session": "2026-10-23"
               },
-              "code": "DESK_PNL_NO_DAY_ROW",
+              "code": "DESK_PNL_RESTORE_NO_CLOSE",
               "owner": "desk"
             },
             "code": "NOT_READY",
-            "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-            "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+            "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+            "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
           }
         },
         {
+          "close_basis": "BROKER_BALANCE_NOW",
           "from": "2026-10-26",
           "provisional": true,
           "session": "2026-10-27",
           "sessions": 2,
+          "sessions_restored": 0,
           "sessions_with_record": 1,
           "value": "100050000"
         }
@@ -208,6 +273,32 @@
           "code": "NOT_APPLICABLE",
           "reason_code": "DESK_PNL_BASELINE_SESSION{session=2026-10-19}",
           "text": "개설 기준 세션 — 개설 금액이 이 세션 마감 자리라 변동 없음(2026-10-19)"
+        },
+        "close_basis": null,
+        "close_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "session": "2026-10-19"
+            },
+            "code": "DESK_PNL_BEFORE_RECORDING",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_BEFORE_RECORDING{session=2026-10-19}",
+          "text": "마감 계좌 기록을 쌓기 전 세션 — 2026-10-19 — 첫 기록 2026-10-20"
+        },
+        "close_basis_text": null,
+        "close_basis_text_blank_reason": {
+          "cause": {
+            "args": {
+              "session": "2026-10-19"
+            },
+            "code": "DESK_PNL_BEFORE_RECORDING",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_BEFORE_RECORDING{session=2026-10-19}",
+          "text": "마감 계좌 기록을 쌓기 전 세션 — 2026-10-19 — 첫 기록 2026-10-20"
         },
         "close_read_at": null,
         "close_read_at_blank_reason": {
@@ -299,42 +390,106 @@
         "change_from": "BASELINE",
         "change_from_session": "2026-10-19",
         "change_pct": "-0.01",
+        "close_basis": "BROKER_ACCOUNT_DAY",
+        "close_basis_text": "증권사 마감 잔고 기록",
         "close_read_at": "2026-10-20T06:41:00.000000Z",
         "close_source": "VTTC8434R",
         "close_total": "99990000",
         "fees": "1000",
         "fees_basis": "BROKER_DAY_FEES_INCL_TAX",
+        "fees_restored": "33",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
+        "fees_restored_schedule": "KR-KIS-PAPER-CONTEST-2026",
         "fees_runner_accrued": "33",
         "provisional": false,
         "realized": "0",
         "realized_sells": 0,
+        "restored": {
+          "cash": "99766467",
+          "fee_schedule": "KR-KIS-PAPER-CONTEST-2026",
+          "fees": "33",
+          "fees_basis": "PAPER_COST_SCHEDULE",
+          "fill_count": 1,
+          "fills_through": 1,
+          "holdings_value": "235000",
+          "price_source": "LAKE_D1",
+          "prices": [
+            {
+              "available_at": "2026-10-20T07:05:00.000000Z",
+              "bar_day": "2026-10-20",
+              "close": "235000",
+              "instrument_id": "005930",
+              "qty": "1",
+              "revision": 0,
+              "source": "LAKE_D1",
+              "source_id": "krx_openapi",
+              "symbol": "005930"
+            }
+          ],
+          "total": "100001467"
+        },
         "session": "2026-10-20",
         "unrealized_change": "-10000",
         "unrealized_change_basis": "DERIVED"
       },
       {
-        "change": "14000",
+        "change": "17945",
         "change_from": "CLOSE",
         "change_from_session": "2026-10-20",
-        "change_pct": "0.01",
-        "close_read_at": "2026-10-21T06:41:00.000000Z",
-        "close_source": "VTTC8434R",
-        "close_total": "100004000",
-        "fees": "2000",
-        "fees_basis": "BROKER_DAY_FEES_INCL_TAX",
-        "fees_runner_accrued": "514",
+        "change_pct": "0.02",
+        "close_basis": "RESTORED_FROM_BROKER_FILLS",
+        "close_basis_text": "증권사 체결 내역과 그날 종가로 복원",
+        "close_read_at": null,
+        "close_read_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 원천은 조회 시각을 싣지 않음 — 표본 날짜만"
+        },
+        "close_source": "RESTORED_FROM_BROKER_FILLS",
+        "close_total": "100007945",
+        "fees": "522",
+        "fees_basis": "PAPER_COST_SCHEDULE",
+        "fees_restored": "522",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
+        "fees_restored_schedule": "KR-KIS-PAPER-CONTEST-2026",
+        "fees_runner_accrued": "522",
         "provisional": false,
         "realized": "5953",
         "realized_sells": 1,
+        "restored": {
+          "cash": "99955945",
+          "fee_schedule": "KR-KIS-PAPER-CONTEST-2026",
+          "fees": "522",
+          "fees_basis": "PAPER_COST_SCHEDULE",
+          "fill_count": 2,
+          "fills_through": 3,
+          "holdings_value": "52000",
+          "price_source": "LAKE_D1",
+          "prices": [
+            {
+              "available_at": "2026-10-21T07:05:00.000000Z",
+              "bar_day": "2026-10-21",
+              "close": "52000",
+              "instrument_id": "035720",
+              "qty": "1",
+              "revision": 0,
+              "source": "LAKE_D1",
+              "source_id": "krx_openapi",
+              "symbol": "035720"
+            }
+          ],
+          "total": "100007945"
+        },
         "session": "2026-10-21",
-        "unrealized_change": "8047",
+        "unrealized_change": "11992",
         "unrealized_change_basis": "DERIVED"
       },
       {
-        "change": "-9000",
+        "change": "-12945",
         "change_from": "CLOSE",
         "change_from_session": "2026-10-21",
         "change_pct": "-0.01",
+        "close_basis": "BROKER_ACCOUNT_DAY",
+        "close_basis_text": "증권사 마감 잔고 기록",
         "close_read_at": "2026-10-22T06:41:00.000000Z",
         "close_source": "VTTC8434R",
         "close_total": "99995000",
@@ -352,162 +507,241 @@
           "reason_code": "DESK_PNL_BROKER_FEES_NOT_STATED{session=2026-10-22}",
           "text": "증권사가 그날 수수료를 적지 않음 — 2026-10-22"
         },
+        "fees_restored": "15",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
+        "fees_restored_schedule": "KR-KIS-PAPER-CONTEST-2026",
         "fees_runner_accrued": "15",
         "provisional": false,
         "realized": "0",
         "realized_sells": 0,
+        "restored": {
+          "cash": "99855930",
+          "fee_schedule": "KR-KIS-PAPER-CONTEST-2026",
+          "fees": "15",
+          "fees_basis": "PAPER_COST_SCHEDULE",
+          "fill_count": 1,
+          "fills_through": 4,
+          "holdings_value": "154000",
+          "price_source": "LAKE_D1",
+          "prices": [
+            {
+              "available_at": "2026-10-22T07:05:00.000000Z",
+              "bar_day": "2026-10-22",
+              "close": "101000",
+              "instrument_id": "000660",
+              "qty": "1",
+              "revision": 0,
+              "source": "LAKE_D1",
+              "source_id": "krx_openapi",
+              "symbol": "000660"
+            },
+            {
+              "available_at": "2026-10-22T07:05:00.000000Z",
+              "bar_day": "2026-10-22",
+              "close": "53000",
+              "instrument_id": "035720",
+              "qty": "1",
+              "revision": 0,
+              "source": "LAKE_D1",
+              "source_id": "krx_openapi",
+              "symbol": "035720"
+            }
+          ],
+          "total": "100009930"
+        },
         "session": "2026-10-22",
-        "unrealized_change": "-9000",
+        "unrealized_change": "-12945",
         "unrealized_change_basis": "DERIVED"
       },
       {
         "blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
         "change": null,
         "change_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
         "change_from": null,
         "change_from_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
         "change_from_session": null,
         "change_from_session_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
         "change_pct": null,
         "change_pct_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
+        },
+        "close_basis": null,
+        "close_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "instrument": "035720",
+              "session": "2026-10-23"
+            },
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
+        },
+        "close_basis_text": null,
+        "close_basis_text_blank_reason": {
+          "cause": {
+            "args": {
+              "instrument": "035720",
+              "session": "2026-10-23"
+            },
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
         "close_read_at": null,
         "close_read_at_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
-        "close_source": null,
-        "close_source_blank_reason": {
-          "cause": {
-            "args": {
-              "session": "2026-10-23"
-            },
-            "code": "DESK_PNL_NO_DAY_ROW",
-            "owner": "desk"
-          },
-          "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
-        },
+        "close_source": "RESTORED_FROM_BROKER_FILLS",
         "close_total": null,
         "close_total_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
-        "fees": null,
-        "fees_basis": null,
-        "fees_basis_blank_reason": {
-          "cause": {
-            "args": {
-              "session": "2026-10-23"
-            },
-            "code": "DESK_PNL_NO_DAY_ROW",
-            "owner": "desk"
-          },
-          "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
-        },
-        "fees_blank_reason": {
-          "cause": {
-            "args": {
-              "session": "2026-10-23"
-            },
-            "code": "DESK_PNL_NO_DAY_ROW",
-            "owner": "desk"
-          },
-          "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
-        },
+        "fees": "236",
+        "fees_basis": "PAPER_COST_SCHEDULE",
+        "fees_restored": "236",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
+        "fees_restored_schedule": "KR-KIS-PAPER-CONTEST-2026",
         "fees_runner_accrued": "2355",
         "provisional": false,
         "realized": "9952",
         "realized_sells": 1,
+        "restored": {
+          "cash": "99965694",
+          "fee_schedule": "KR-KIS-PAPER-CONTEST-2026",
+          "fees": "236",
+          "fees_basis": "PAPER_COST_SCHEDULE",
+          "fill_count": 1,
+          "fills_through": 5,
+          "holdings_value": null,
+          "holdings_value_blank_reason": {
+            "cause": {
+              "args": {
+                "instrument": "035720",
+                "session": "2026-10-23"
+              },
+              "code": "DESK_PNL_RESTORE_NO_CLOSE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+            "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
+          },
+          "price_source": "LAKE_D1",
+          "prices": [],
+          "total": null,
+          "total_blank_reason": {
+            "cause": {
+              "args": {
+                "instrument": "035720",
+                "session": "2026-10-23"
+              },
+              "code": "DESK_PNL_RESTORE_NO_CLOSE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+            "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
+          }
+        },
         "session": "2026-10-23",
         "unrealized_change": null,
         "unrealized_change_basis": "DERIVED",
         "unrealized_change_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         }
       },
       {
@@ -515,77 +749,111 @@
         "change_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
         "change_from": null,
         "change_from_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
         "change_from_session": null,
         "change_from_session_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
         "change_pct": null,
         "change_pct_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
+        "close_basis": "BROKER_ACCOUNT_DAY",
+        "close_basis_text": "증권사 마감 잔고 기록",
         "close_read_at": "2026-10-26T11:51:00.000000Z",
         "close_source": "VTTC8434R",
         "close_total": "100010000",
         "fees": "0",
         "fees_basis": "BROKER_DAY_FEES_INCL_TAX",
-        "fees_runner_accrued": "0",
+        "fees_restored": "460",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
+        "fees_restored_schedule": "KR-KIS-PAPER-CONTEST-2026",
+        "fees_runner_accrued": "460",
         "provisional": false,
-        "realized": "0",
-        "realized_sells": 0,
+        "realized": "540",
+        "realized_sells": 1,
+        "restored": {
+          "cash": "99966234",
+          "fee_schedule": "KR-KIS-PAPER-CONTEST-2026",
+          "fees": "460",
+          "fees_basis": "PAPER_COST_SCHEDULE",
+          "fill_count": 2,
+          "fills_through": 7,
+          "holdings_value": "54000",
+          "price_source": "LAKE_D1",
+          "prices": [
+            {
+              "available_at": "2026-10-26T07:05:00.000000Z",
+              "bar_day": "2026-10-26",
+              "close": "54000",
+              "instrument_id": "035720",
+              "qty": "1",
+              "revision": 0,
+              "source": "LAKE_D1",
+              "source_id": "krx_openapi",
+              "symbol": "035720"
+            }
+          ],
+          "total": "100020234"
+        },
         "session": "2026-10-26",
         "unrealized_change": null,
         "unrealized_change_basis": "DERIVED",
         "unrealized_change_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         }
       },
       {
@@ -593,15 +861,58 @@
         "change_from": "CLOSE",
         "change_from_session": "2026-10-26",
         "change_pct": "0.04",
+        "close_basis": "BROKER_BALANCE_NOW",
+        "close_basis_text": "증권사 잔고 지금 값(마감 전 잠정)",
         "close_read_at": "2026-10-27T01:59:00.000000Z",
         "close_source": "VTTC8434R",
         "close_total": "100050000",
         "fees": "1234",
         "fees_basis": "BROKER_DAY_FEES_SO_FAR",
+        "fees_restored": "0",
+        "fees_restored_basis": "PAPER_COST_SCHEDULE",
+        "fees_restored_schedule": "KR-KIS-PAPER-CONTEST-2026",
         "fees_runner_accrued": "0",
         "provisional": true,
         "realized": "0",
         "realized_sells": 0,
+        "restored": {
+          "cash": "99966234",
+          "fee_schedule": "KR-KIS-PAPER-CONTEST-2026",
+          "fees": "0",
+          "fees_basis": "PAPER_COST_SCHEDULE",
+          "fill_count": 0,
+          "fills_through": 7,
+          "holdings_value": null,
+          "holdings_value_blank_reason": {
+            "cause": {
+              "args": {
+                "instrument": "035720",
+                "session": "2026-10-27"
+              },
+              "code": "DESK_PNL_RESTORE_NO_CLOSE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-27,instrument=035720}",
+            "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-27 035720 — 그 세션 일봉 없음"
+          },
+          "price_source": "LAKE_D1",
+          "prices": [],
+          "total": null,
+          "total_blank_reason": {
+            "cause": {
+              "args": {
+                "instrument": "035720",
+                "session": "2026-10-27"
+              },
+              "code": "DESK_PNL_RESTORE_NO_CLOSE",
+              "owner": "desk"
+            },
+            "code": "NOT_READY",
+            "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-27,instrument=035720}",
+            "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-27 035720 — 그 세션 일봉 없음"
+          }
+        },
         "session": "2026-10-27",
         "unrealized_change": "40000",
         "unrealized_change_basis": "DERIVED"
@@ -626,21 +937,28 @@
           "reason_code": "DESK_PNL_BROKER_FEES_NOT_STATED{session=2026-10-22}",
           "text": "증권사가 그날 수수료를 적지 않음 — 2026-10-22"
         },
-        "fees_runner_accrued": "2917",
+        "fees_runner_accrued": "3385",
         "from": "BASELINE",
+        "from_basis": null,
+        "from_basis_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "개설 금액 — 마감 값이 아님"
+        },
         "from_provisional": false,
         "from_session": "2026-10-19",
         "from_total": "100000000",
         "month": "2026-10",
         "pct": "0.05",
-        "realized": "15905",
+        "realized": "16445",
         "sessions": 6,
+        "sessions_restored": 1,
         "sessions_with_record": 4,
         "to": "PROVISIONAL",
+        "to_basis": "BROKER_BALANCE_NOW",
         "to_provisional": true,
         "to_session": "2026-10-27",
         "to_total": "100050000",
-        "unrealized_change": "34095"
+        "unrealized_change": "33555"
       }
     ],
     "periods": {
@@ -648,38 +966,51 @@
         "change": "50000",
         "change_pct": "0.05",
         "from": "BASELINE",
+        "from_basis": null,
+        "from_basis_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "개설 금액 — 마감 값이 아님"
+        },
         "from_provisional": false,
         "from_session": "2026-10-19",
         "from_total": "100000000",
-        "realized": "15905",
-        "realized_sells": 2,
+        "realized": "16445",
+        "realized_sells": 3,
         "start": "2026-10-01",
         "to": "PROVISIONAL",
+        "to_basis": "BROKER_BALANCE_NOW",
         "to_provisional": true,
         "to_session": "2026-10-27",
         "to_total": "100050000",
-        "unrealized_change": "34095"
+        "unrealized_change": "33555"
       },
       "since_opening": {
         "change": "50000",
         "change_pct": "0.05",
         "from": "BASELINE",
+        "from_basis": null,
+        "from_basis_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "개설 금액 — 마감 값이 아님"
+        },
         "from_provisional": false,
         "from_session": "2026-10-19",
         "from_total": "100000000",
-        "realized": "15905",
-        "realized_sells": 2,
+        "realized": "16445",
+        "realized_sells": 3,
         "start": "2026-10-19",
         "to": "PROVISIONAL",
+        "to_basis": "BROKER_BALANCE_NOW",
         "to_provisional": true,
         "to_session": "2026-10-27",
         "to_total": "100050000",
-        "unrealized_change": "34095"
+        "unrealized_change": "33555"
       },
       "today": {
         "change": "40000",
         "change_pct": "0.04",
         "from": "CLOSE",
+        "from_basis": "BROKER_ACCOUNT_DAY",
         "from_provisional": false,
         "from_session": "2026-10-26",
         "from_total": "100010000",
@@ -687,6 +1018,7 @@
         "realized_sells": 0,
         "start": "2026-10-27",
         "to": "PROVISIONAL",
+        "to_basis": "BROKER_BALANCE_NOW",
         "to_provisional": true,
         "to_session": "2026-10-27",
         "to_total": "100050000",
@@ -697,48 +1029,66 @@
         "change_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
         "change_pct": null,
         "change_pct_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
         "from": "CLOSE",
+        "from_basis": null,
+        "from_basis_blank_reason": {
+          "cause": {
+            "args": {
+              "instrument": "035720",
+              "session": "2026-10-23"
+            },
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
+        },
         "from_provisional": false,
         "from_session": "2026-10-23",
         "from_total": null,
         "from_total_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         },
-        "realized": "0",
-        "realized_sells": 0,
+        "realized": "540",
+        "realized_sells": 1,
         "start": "2026-10-26",
         "to": "PROVISIONAL",
+        "to_basis": "BROKER_BALANCE_NOW",
         "to_provisional": true,
         "to_session": "2026-10-27",
         "to_total": "100050000",
@@ -746,38 +1096,45 @@
         "unrealized_change_blank_reason": {
           "cause": {
             "args": {
+              "instrument": "035720",
               "session": "2026-10-23"
             },
-            "code": "DESK_PNL_NO_DAY_ROW",
+            "code": "DESK_PNL_RESTORE_NO_CLOSE",
             "owner": "desk"
           },
           "code": "NOT_READY",
-          "reason_code": "DESK_PNL_NO_DAY_ROW{session=2026-10-23}",
-          "text": "그 세션의 마감 계좌 기록이 없음 — 2026-10-23"
+          "reason_code": "DESK_PNL_RESTORE_NO_CLOSE{session=2026-10-23,instrument=035720}",
+          "text": "그날 종가가 없어 마감을 복원하지 못함 — 2026-10-23 035720 — 그 세션 일봉 없음"
         }
       },
       "year": {
         "change": "50000",
         "change_pct": "0.05",
         "from": "BASELINE",
+        "from_basis": null,
+        "from_basis_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "개설 금액 — 마감 값이 아님"
+        },
         "from_provisional": false,
         "from_session": "2026-10-19",
         "from_total": "100000000",
-        "realized": "15905",
-        "realized_sells": 2,
+        "realized": "16445",
+        "realized_sells": 3,
         "start": "2026-01-01",
         "to": "PROVISIONAL",
+        "to_basis": "BROKER_BALANCE_NOW",
         "to_provisional": true,
         "to_session": "2026-10-27",
         "to_total": "100050000",
-        "unrealized_change": "34095"
+        "unrealized_change": "33555"
       }
     },
     "realized": {
       "basis": "LOT_LEDGER_PER_FILL",
       "before_opening_fills": 0,
       "date_sources": {
-        "BROKER_FILL": 2
+        "BROKER_FILL": 3
       },
       "sells": [
         {
@@ -797,6 +1154,15 @@
           "instrument_id": "000660",
           "realized": "9952",
           "session": "2026-10-23"
+        },
+        {
+          "at": "2026-10-26T05:00:00.000000Z",
+          "date_source": "BROKER_FILL",
+          "fill_id": "kis-paper:20261026:0000034980:140000:1:201000",
+          "instant_kind": "FILL_NOTICE",
+          "instrument_id": "035420",
+          "realized": "540",
+          "session": "2026-10-26"
         }
       ],
       "undated_fills": 0
@@ -805,14 +1171,17 @@
     "rules": {
       "change": "변동 = 그 세션 마감 총평가금액 − 앞 세션 마감 총평가금액(개설 기준 세션 다음 세션은 개설 금액); 등락률 = 변동 ÷ 앞 값 × 100(소수 둘째 자리, 반올림)",
       "fees": "수수료 = 증권사 그날 합계(국장 금일제비용, 세금 포함); 미장은 증권사가 적지 않아 비고, 러너 원장의 배분 수수료(RUNNER_ACCRUED)는 따로",
+      "fees_restored": "복원 수수료(PAPER_COST_SCHEDULE) = 모의투자 수수료표(국장 대회 규정 수수료 + 매도 제세금, 미장 해외 수수료표)로 체결마다 계산 — 모의 계좌는 증권사가 그날 수수료를 적지 않음(국장 0으로 읽힘)",
       "periods": "기간 변동 = 기간 끝 값(오늘이면 오늘 마감 기록, 없으면 증권사 잔고 지금 값 — 잠정) − 기간 시작 전 마지막 마감(개설 기준 세션 이전이면 개설 금액); 주 = ISO 주(월요일 시작), 달 = 지난달 마지막 마감부터",
       "realized": "실현손익 = 러너 로트 원장을 체결 하나씩 다시 세워 매도 체결마다 더해진 실현손익(수수료 · 세금 뺀 값, 그 매도의 수수료 정정 포함, 체결가 정정은 정정된 값으로 다시 셈) — 미지정 체결(unnamed)도 같음; 날짜 = 체결 통보 시각(BROKER_FILL) 또는 미지정 몫은 집행기가 증권사 주문행을 확인한 시각(EXECD_SEEN)의 시장 날짜; 개설 전 체결은 빼고, 로트 장부 정정(LOT_BOOK)처럼 체결에 붙지 않는 이동분은 들지 않음",
+      "restored": "복원 마감(RESTORED_FROM_BROKER_FILLS) = 개설 금액 − 매수 금액 + 매도 금액 − 수수료(그 세션까지 체결 전부) + 그 세션 마감 보유 수량 × 그 세션 일봉 종가; 체결 금액 = 체결 통보 수량 × 체결가, 통보 없이 증권사 일별 주문 행으로 센 체결은 주문 전체를 그 행의 체결 수량 × 평균가로; 증권사 마감 기록이 있는 날은 그 기록이 우선",
       "unrealized_change": "평가손익 변동(DERIVED) = 변동 − 실현손익 — 증권사 마감 차이에서 러너 원장 실현손익을 뺀 파생값"
     },
     "today": {
       "change": "40000",
       "change_pct": "0.04",
       "from": "CLOSE",
+      "from_basis": "BROKER_ACCOUNT_DAY",
       "from_provisional": false,
       "from_session": "2026-10-26",
       "from_total": "100010000",
@@ -825,10 +1194,10 @@
   },
   "files": [
     {
-      "blank_reason": "instruments 목록 없음",
+      "blank_reason": null,
       "name": "shadow_config",
       "path": "<state>/shadow_config.json",
-      "status": "UNREADABLE"
+      "status": "OK"
     },
     {
       "blank_reason": null,
