@@ -355,6 +355,10 @@ fn kr_state(temp: &Temp) -> (PathBuf, PathBuf) {
     )
     .expect("HUMAN_MANUAL activates");
     let shadow = temp.0.join("shadow_config.json");
+    let instruments: Vec<Value> = ["005930", "000660", "035720", "035420"]
+        .iter()
+        .map(|id| json!({"instrument_id": id, "venue_symbol": {"market": "KR", "symbol": id}}))
+        .collect();
     std::fs::write(
         &shadow,
         json!({
@@ -362,8 +366,7 @@ fn kr_state(temp: &Temp) -> (PathBuf, PathBuf) {
             "paper": [{"account_id": ACCOUNT, "venue": "KIS_PAPER", "market": "KR",
                        "money_scale": 0, "cost_effective_from": "2026-10-12"}],
             "live": [],
-            "instruments": ["005930", "000660", "035720", "035420"].iter().map(|id| json!({
-                "instrument_id": id, "venue_symbol": {"market": "KR", "symbol": id}})).collect::<Vec<_>>()
+            "instruments": instruments
         })
         .to_string(),
     )
