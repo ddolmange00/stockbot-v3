@@ -4115,8 +4115,10 @@ function Start-Desk {
         Start-Process -FilePath $Conhost -ArgumentList '--headless', 'cmd.exe', '/c', 'C:\stock\bin\desk-serve.cmd' -WindowStyle Hidden
     }
     if ($WhatIfPreference) { return }
+    # 900 s: the desk's first answer took 171 s (10-26), 269 s (10-27 a) and 427 s (10-27 b, under memory
+    # pressure) - install 20261027b aborted in step j at 300 s with the desk still warming.
     $started = Get-Date
-    while (((Get-Date) - $started).TotalSeconds -lt 300) {
+    while (((Get-Date) - $started).TotalSeconds -lt 900) {
         Start-Sleep -Seconds 5
         try {
             $r = Invoke-WebRequest $DeskHealthUrl -UseBasicParsing -TimeoutSec 10
@@ -4127,7 +4129,7 @@ function Start-Desk {
             }
         } catch { }
     }
-    Fail 'desk 127.0.0.1:9120/api/v1/health did not answer 200 within 300 s'
+    Fail 'desk 127.0.0.1:9120/api/v1/health did not answer 200 within 900 s'
 }
 
 function Step-J-Desk {
