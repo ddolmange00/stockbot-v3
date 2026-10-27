@@ -40,6 +40,7 @@
 //! | `GET /api/v1/runtime/portfolio-risk?market=KR\|US[&account=]` | `ui.portfolio_risk.v1` — the account's holdings as one book: sector exposure, portfolio beta and beta-adjusted exposure, pairwise correlation, and today's P&L per fill (the brokers' 일간 손익), read on request (same `account=` rule; [`super::runtime::portfolio_risk`], DESK-1018 C3) |
 //! | `GET /api/v1/runtime/alert-feed?market=KR\|US` | `ui.alert_feed.v1` — the desk alert centre: the market's state transitions of the last seven days derived from the runner's stores and the lake's filing lists (protective sells, holding events, candidate moves, interest filings), ×N folded and in four tiers, read on request and polled by the desk shell — no `/ws/v1` topic ([`super::runtime::alert_feed`], DESK-1018 C4) |
 //! | `GET /api/v1/lists?market=KR\|US` | `ui.lists.v1` — the desk's three lists in one read: the owner's interest list (the desk ledger, its state), the runner's watch and today's candidate lists and today's moves between them (none kept since runtime generation 29: each `null` with that cause), and per symbol the alert centre's latest alert, the KRX designation, the quote, the newest filing and the next earnings date, read on request ([`super::runtime::lists`], DESK-1018 C9) |
+//! | `GET /api/v1/lists/moves?market=KR\|US[&offset=&snapshot=]` | `ui.lists_moves.v1` — one page of a market's list moves of today, which `ui.lists.v1` leaves out (`moves_paged`; [`super::runtime::lists::take_moves`]); always the last computation's, its `page.snapshot` saying which |
 //! | `GET /api/v1/runtime/paper?market=KR\|US&account=` | `ui.runtime_paper.v1` — a paper (모의투자) account's venue status, broker cash, unknown orders, reconcile divergence and contest conditions, read on request (blank `422`, unknown `404`; [`super::runtime::paper`]) |
 //! | `GET /api/v1/runtime/live-book?account=` | `ui.runtime_live_book.v1` — one declared live account's book: holdings by lot (each lot's economic book and whether a person acted on an auto lot) beside Toss's position, the live execd's orders and fills beside Toss's row of each order (status, filled, commission, tax), its unresolved reconcile rows, the backup stops and their outcomes, the runner's realized and unrealized P&L at the declared fee schedule; agreement per holding and order, never one side picked, read on request ([`super::runtime::live_book`]) |
 //! | `GET /api/v1/runtime/live-accounts` | `ui.runtime_live_accounts.v1` — every live account the deployment declares with the live execd's status: the venue, the account's ON and the command it rests on, the six ON prerequisites as execd states them, new-risk readiness, broker cash, backup stops, or "실거래 계좌 미선언", read on request ([`super::runtime::live`]) |
@@ -189,6 +190,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/runtime/alert-feed", get(runtime_alert_feed))
         .route("/api/v1/lists", get(lists_model))
+        .route("/api/v1/lists/moves", get(lists_moves))
         .route("/api/v1/runtime/paper", get(runtime_paper))
         .route(
             "/api/v1/runtime/paper-accounts",
@@ -1611,6 +1613,54 @@ async fn lists_model(
         |store, pairs, now| runtime::lists::read(store, last(pairs, "market"), now),
     )
     .await
+}
+
+/// `ui.lists_moves.v1` — one page of a market's list moves of the last `ui.lists.v1` computation
+/// (`?market=KR|US`, `offset=` the first move, `snapshot=` the computation the client pages).
+async fn lists_moves(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    let pairs = match query_pairs(query) {
+        Ok(pairs) => pairs,
+        Err(refusal) => return refusal.response(),
+    };
+    let Some(market) = last(&pairs, "market").filter(|m| matches!(*m, "KR" | "US")) else {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_MARKET",
+            "market must be KR or US",
+        );
+    };
+    let offset = match last(&pairs, "offset").filter(|v| !v.is_empty()) {
+        None => 0,
+        Some(text) => match text.parse::<usize>() {
+            Ok(offset) => offset,
+            Err(_) => {
+                return json_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "INVALID_OFFSET",
+                    "offset 는 0 이상의 정수",
+                );
+            }
+        },
+    };
+    // The last computation's moves whatever `snapshot` the request names: the page says its own,
+    // and a client paging an older one sees it moved and starts over.
+    let kept = state.store.lists_moves(market);
+    let data = runtime::lists::moves_page(kept.as_deref(), market, offset);
+    respond(
+        &Published::build(
+            runtime::lists::LISTS_MOVES,
+            &data,
+            &[],
+            now_us(),
+            String::new(),
+            Effort::Dynamic,
+        ),
+        &headers,
+    )
 }
 
 async fn runtime_paper(

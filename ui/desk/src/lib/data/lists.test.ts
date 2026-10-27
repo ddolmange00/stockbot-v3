@@ -1,6 +1,6 @@
 /** `ui.lists.v1` 가드(DESK-1018 §3.7 C9) — 세 목록, 공통 칸, 사유 문장, 이동, 옛 판(null + 사유), 종목 묶기 · 오늘 빠짐. */
 import { describe, expect, it } from 'vitest';
-import { bySymbol, droppedToday, parseLists } from './lists';
+import { bySymbol, droppedToday, fetchLists, parseLists } from './lists';
 
 const why = (text: string, code = 'NOT_READY') => ({ code, text });
 
@@ -144,5 +144,60 @@ describe('ui.lists.v1', () => {
     const bad = structuredClone(base);
     (bad.watch.items[0] as Record<string, unknown>).list = 'FAVORITE';
     expect(() => parseLists(envelope(bad))).toThrow();
+  });
+
+  it('이동은 쪽으로 따로 와도 전부 — 첫 쪽부터 next_offset 이 없을 때까지 같은 snapshot 으로 이어 붙이고, 계산이 바뀌면 처음부터(2026-10-27, 200건에서 자르던 것)', async () => {
+    const all = Array.from({ length: 450 }, (_, i) => ({
+      ...base.moves[i % 2],
+      candidate_id: `c-${String(i).padStart(4, '0')}`,
+    }));
+    const lists = { ...structuredClone(base), moves: [], moves_paged: { total: all.length, snapshot: 'lists-KR-1' } };
+    const page = (snapshot: string, offset: number, size: number) => ({
+      schema: 'ui.lists_moves.v1',
+      snapshot_id: 'f1a0c3e5b7d92002',
+      generated_at: '2026-10-16T05:00:02.000000Z',
+      source: { kind: 'RUNTIME', files: [] },
+      data: {
+        market: 'KR',
+        moves: all.slice(offset, offset + size),
+        page: { offset, count: Math.min(size, all.length - offset), total: all.length, next_offset: offset + size < all.length ? offset + size : null, snapshot },
+      },
+    });
+    const urls: string[] = [];
+    let snapshot = 'lists-KR-1';
+    const fetcher = (async (url: string) => {
+      urls.push(url);
+      const u = new URL(url, 'http://desk');
+      if (u.pathname === '/api/v1/lists') return new Response(JSON.stringify(envelope(lists)), { status: 200 });
+      const offset = Number(u.searchParams.get('offset'));
+      // 두 번째 쪽을 줄 때 서버 계산이 한 번 바뀐다 — 화면은 처음부터 새 계산으로 다시 받는다.
+      if (offset === 200 && snapshot === 'lists-KR-1') snapshot = 'lists-KR-2';
+      return new Response(JSON.stringify(page(snapshot, offset, 200)), { status: 200 });
+    }) as unknown as typeof fetch;
+    const got = await fetchLists('KR', { fetcher });
+    expect(got.ok).toBe(true);
+    if (!got.ok) return;
+    const d = got.value.data;
+    expect(d.moves?.map((m) => m.candidate_id)).toEqual(all.map((m) => m.candidate_id));
+    expect(d.moves_blank_reason).toBeNull();
+    expect(d.moves_paged).toEqual({ total: 450, snapshot: 'lists-KR-1' });
+    expect(urls.filter((u) => u.includes('/lists/moves')).length).toBe(2 + 3);
+    // 쪽을 받지 못하면 이동은 null 과 그 까닭(빈 목록이 아니다).
+    const failing = (async (url: string) =>
+      url.startsWith('/api/v1/lists?')
+        ? new Response(JSON.stringify(envelope(lists)), { status: 200 })
+        : new Response(JSON.stringify({ error: '바쁨', error_code: 'DESK_BUSY' }), { status: 422 })) as unknown as typeof fetch;
+    const bad = await fetchLists('KR', { fetcher: failing, sleep: async () => {} });
+    expect(bad.ok && bad.value.data.moves).toBeNull();
+    expect(bad.ok && bad.value.data.moves_blank_reason).toContain('오늘 이동을 받지 못함');
+    // 옛 서버(이동이 답 안, moves_paged 없음)는 쪽을 묻지 않는다.
+    const old: string[] = [];
+    const oldFetcher = (async (url: string) => {
+      old.push(url);
+      return new Response(JSON.stringify(envelope(structuredClone(base))), { status: 200 });
+    }) as unknown as typeof fetch;
+    const o = await fetchLists('KR', { fetcher: oldFetcher });
+    expect(o.ok && o.value.data.moves?.length).toBe(2);
+    expect(old.length).toBe(1);
   });
 });

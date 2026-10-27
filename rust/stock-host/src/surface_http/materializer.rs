@@ -543,6 +543,9 @@ pub struct Store {
     /// The 꿀종목 rows of the last screener build (2026-10-26): the published model leaves
     /// them to `GET /api/v1/screener/rows` ([`super::discover::take_rows`]).
     screener_rows: RwLock<Arc<super::discover::ScreenerRows>>,
+    /// Today's list moves of each market's last `ui.lists.v1` computation (2026-10-27): the
+    /// answer leaves them to `GET /api/v1/lists/moves` ([`super::runtime::lists::take_moves`]).
+    lists_moves: Mutex<BTreeMap<String, Arc<super::runtime::lists::KeptMoves>>>,
     /// What the command surface reads of each state directory, as the last tick read it
     /// (FIX-1025 E17, [`super::command::TickNow`]).
     command_now: RwLock<Arc<Vec<super::command::TickNow>>>,
@@ -611,6 +614,7 @@ impl Store {
             runtime_answers: Arc::new(ReadCache::new(RUNTIME_KEYS)),
             calendar_readings: RwLock::new(Arc::new(super::calendar_lists::Readings::new())),
             screener_rows: RwLock::new(Arc::new(super::discover::ScreenerRows::default())),
+            lists_moves: Mutex::new(BTreeMap::new()),
             command_now: RwLock::new(Arc::new(Vec::new())),
         }
     }
@@ -629,6 +633,24 @@ impl Store {
     /// The 꿀종목 rows of the last screener build ([`super::discover::ScreenerRows`]).
     pub fn screener_rows(&self) -> Arc<super::discover::ScreenerRows> {
         read(&self.screener_rows)
+    }
+
+    /// Today's list moves of `market`'s last `ui.lists.v1` computation
+    /// ([`super::runtime::lists::KeptMoves`]; `None` before the first).
+    pub fn lists_moves(&self, market: &str) -> Option<Arc<super::runtime::lists::KeptMoves>> {
+        self.lists_moves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(market)
+            .cloned()
+    }
+
+    /// Keeps `moves` as `market`'s latest list moves.
+    pub fn keep_lists_moves(&self, market: &str, moves: super::runtime::lists::KeptMoves) {
+        self.lists_moves
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(market.to_owned(), Arc::new(moves));
     }
 
     /// The runner read models kept between requests ([`super::read_cache`]).

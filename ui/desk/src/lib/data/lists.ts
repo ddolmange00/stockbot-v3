@@ -8,9 +8,11 @@
  * - 값이 없으면 null + 그 칸의 서버 사유 문장. 같은 종목을 두 패키지가 보면 행이 둘(화면이 종목으로 묶는다).
  */
 import { has, list, listCut, listFocus, num, numOrNull, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type ListCut, type ListFocus, type Obj } from './guard';
-import { requestJson, type Result } from './http';
+import { requestJson, type RequestOptions, type Result } from './http';
 
 export const LISTS_SCHEMA = 'ui.lists.v1';
+/** 오늘 이동 한 쪽(`GET /api/v1/lists/moves`) — `ui.lists.v1` 은 이동을 싣지 않고 수와 `snapshot` 만 싣는다(2026-10-27, 200건에서 자르던 것). */
+export const LISTS_MOVES_SCHEMA = 'ui.lists_moves.v1';
 
 const MARKETS = ['KR', 'US'] as const;
 export const LIST_KINDS = ['WATCH', 'CANDIDATE'] as const;
@@ -136,11 +138,11 @@ export interface ListsData {
   interest: { ledger: { status: (typeof LEDGER_STATUSES)[number]; blank_reason: string | null }; items: InterestRow[] | null; items_blank_reason: string | null };
   watch: ListBlock;
   candidate: ListBlock;
-  /** null = 이동 기록을 읽지 못함(`moves_blank_reason`). */
+  /** null = 이동 기록을 읽지 못함 · 쪽을 다 받지 못함(`moves_blank_reason`). `fetchLists` 가 쪽을 다 받아 이어 붙인 전부. */
   moves: ListMove[] | null;
   moves_blank_reason: string | null;
-  /** 200건 넘으면 잘린 수. */
-  moves_total_count: number | null;
+  /** 이동이 쪽으로 따로 올 때 그 수와 계산(`snapshot`) — 옛 서버(이동이 답 안)면 null. */
+  moves_paged: { total: number; snapshot: string } | null;
   gaps: { field: string; reason: string }[];
   row_defects: { table: string; key: string; reason: string }[];
   why: Readonly<Record<string, string>>;
@@ -328,7 +330,12 @@ export function parseLists(raw: unknown): ListsEnvelope {
       candidate: block(o, 'candidate', path),
       moves: has(o, 'moves', path) === null ? null : list(has(o, 'moves', path), `${path}.moves`, move),
       moves_blank_reason: strOrNull(opt(o, 'moves_blank_reason'), `${path}.moves_blank_reason`),
-      moves_total_count: numOrNull(opt(o, 'moves_total_count'), `${path}.moves_total_count`),
+      moves_paged: (() => {
+        const v = opt(o, 'moves_paged');
+        if (v === null || v === undefined) return null;
+        const mp = obj(v, `${path}.moves_paged`);
+        return { total: num(has(mp, 'total', `${path}.moves_paged`), `${path}.moves_paged.total`), snapshot: str(has(mp, 'snapshot', `${path}.moves_paged`), `${path}.moves_paged.snapshot`) };
+      })(),
       gaps: opt(o, 'gaps') === null ? [] : list(opt(o, 'gaps'), `${path}.gaps`, (g, gp) => {
         const x = obj(g, gp);
         return { field: str(has(x, 'field', gp), `${gp}.field`), reason: str(has(x, 'reason', gp), `${gp}.reason`) };
@@ -342,9 +349,77 @@ export function parseLists(raw: unknown): ListsEnvelope {
   });
 }
 
-/** 한 시장의 세 목록(요청 때 읽음). */
-export function fetchLists(market: (typeof MARKETS)[number]): Promise<Result<ListsEnvelope>> {
-  return requestJson(`/api/v1/lists?${new URLSearchParams({ market })}`, { method: 'GET' }, parseLists);
+/** `ui.lists_moves.v1` 한 쪽 — 오늘 이동(서버 순서, 최근 먼저)과 쪽 정보. */
+export interface ListsMovesData {
+  market: (typeof MARKETS)[number];
+  moves: ListMove[];
+  page: { offset: number; count: number; total: number; next_offset: number | null; snapshot: string | null };
+  /** 서버가 아직 이 시장 목록을 계산한 적 없으면 그 까닭(`page.snapshot_blank_reason`). */
+  snapshot_blank_reason: string | null;
+}
+export type ListsMovesEnvelope = Envelope<typeof LISTS_MOVES_SCHEMA, ListsMovesData>;
+
+export function parseListsMoves(raw: unknown): ListsMovesEnvelope {
+  return parseEnvelope(raw, LISTS_MOVES_SCHEMA, (value, path) => {
+    const o = obj(value, path);
+    const pp = `${path}.page`;
+    const po = obj(has(o, 'page', path), pp);
+    return {
+      market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
+      moves: list(has(o, 'moves', path), `${path}.moves`, move),
+      page: {
+        offset: num(has(po, 'offset', pp), `${pp}.offset`),
+        count: num(has(po, 'count', pp), `${pp}.count`),
+        total: num(has(po, 'total', pp), `${pp}.total`),
+        next_offset: numOrNull(opt(po, 'next_offset'), `${pp}.next_offset`),
+        snapshot: strOrNull(opt(po, 'snapshot'), `${pp}.snapshot`),
+      },
+      snapshot_blank_reason: strOrNull(opt(po, 'snapshot_blank_reason'), `${pp}.snapshot_blank_reason`),
+    };
+  });
+}
+
+/** 쪽을 받다가 계산이 바뀌면(`snapshot`) 처음부터 다시 — 이만큼까지. */
+const MOVES_RESTARTS = 3;
+
+/**
+ * 한 시장의 오늘 이동 전부 — 첫 쪽부터 `next_offset` 이 없을 때까지 같은 `snapshot` 으로 받아 이어 붙인다. 중간에 서버 계산이 바뀌면
+ * (쪽의 `snapshot` 이 첫 쪽과 다름) 처음부터 다시 받는다. 받지 못하면 그 까닭 문장.
+ */
+export async function fetchListMoves(market: (typeof MARKETS)[number], opts: RequestOptions = {}): Promise<{ moves: ListMove[] } | { error: string }> {
+  for (let attempt = 0; attempt <= MOVES_RESTARTS; attempt++) {
+    const moves: ListMove[] = [];
+    let snapshot: string | null = null;
+    let offset: number | null = 0;
+    let moved = false;
+    while (offset !== null) {
+      const q: URLSearchParams = new URLSearchParams({ market, offset: String(offset) });
+      if (snapshot) q.set('snapshot', snapshot);
+      const got: Result<ListsMovesEnvelope> = await requestJson(`/api/v1/lists/moves?${q}`, { method: 'GET' }, parseListsMoves, opts);
+      if (!got.ok) return { error: `오늘 이동을 받지 못함 — ${got.error.message}` };
+      const page: ListsMovesData['page'] = got.value.data.page;
+      if (page.snapshot === null) return { error: got.value.data.snapshot_blank_reason ?? '오늘 이동을 받지 못함 — 서버가 이동을 계산한 적 없음' };
+      if (snapshot === null) snapshot = page.snapshot;
+      else if (page.snapshot !== snapshot) {
+        moved = true;
+        break;
+      }
+      moves.push(...got.value.data.moves);
+      offset = page.next_offset;
+    }
+    if (!moved) return { moves };
+  }
+  return { error: '오늘 이동을 받는 동안 서버 계산이 계속 바뀜 — 다음 읽기에 다시' };
+}
+
+/** 한 시장의 세 목록(요청 때 읽음) — 이동이 쪽으로 따로 오면(`moves_paged`) 쪽을 다 받아 `moves` 에 이어 붙인다. */
+export async function fetchLists(market: (typeof MARKETS)[number], opts: RequestOptions = {}): Promise<Result<ListsEnvelope>> {
+  const got = await requestJson(`/api/v1/lists?${new URLSearchParams({ market })}`, { method: 'GET' }, parseLists, opts);
+  if (!got.ok || got.value.data.moves_paged === null || got.value.data.moves === null) return got;
+  const paged = await fetchListMoves(market, opts);
+  const data: ListsData =
+    'moves' in paged ? { ...got.value.data, moves: paged.moves, moves_blank_reason: null } : { ...got.value.data, moves: null, moves_blank_reason: paged.error };
+  return { ...got, value: { ...got.value, data } };
 }
 
 /** 같은 종목의 행들(두 패키지가 같은 종목을 보면 둘) — 서버 순서를 지키며 종목으로 묶는다. */

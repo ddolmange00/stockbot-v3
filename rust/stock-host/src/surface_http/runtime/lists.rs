@@ -12,7 +12,7 @@
 //! | a row's coordinates | the candidate record's scenario (entry `E`, structure floor `X`, stop `H`, expiry) and their distance to the desk's mark in bp ([`super::display::Display::distance`]: the collector's live quote, the sweep, the dated daily close) |
 //! | `first_filter` | the junk filter's verdict on the row's instrument now ([`junk_screen`]: the runner's judge on the latest completed session's daily bar, read by [`candidate_lists::first_filter`]) — `PASS` (rules not judged counted), `UNJUDGED` with why; a rule holding takes the row off both lists (display only — the candidate keeps its life) |
 //! | `since` · `last_step_at` | the record keeps its last entry step only, and a wait that stays steps it too (the scan's every evaluation), so `since` is read off the instants that do not drift: a watch entry = its scenario's readiness, where the entry begins at `WATCH` (`SCENARIO_READY` — a candidate back on watch after a refused or unfilled entry keeps it: the return is not kept); an arm moved back = the close of the session it was last judged in (`SESSION_CLOSE`, [`demoted_at`] — `null` with why when that judgement was outside a session); a candidate-list row = the runner's arm instant when that arm was judged inside today's session (`CANDIDATE_ARMED` — `alert_event`, FIX-1025 E10: by the list rule the promotion is that instant, [`promoted_at`]), else `null` with why (an arm judged outside the session went on at its first evaluation in it, which nothing keeps). `last_step_at` = the record's last entry step (a trigger or an order is a real move; a watch or an arm, its latest evaluation) |
-//! | `moves` | today's moves (from the market-local midnight on, [`Day::moves_from`]), derived from those instants, never stored ([`moves_onto`]): `WATCH_ADDED` (a scenario ready today), `PROMOTED` (an arm judged in today's session, at the arm — `CANDIDATE_ARMED`), `DEMOTED` (an arm judged in a session that closed today, at the close), `DROPPED` (closed today — `LISTS_CANDIDATE_CLOSED{terminal=…}` at the close; or the entry filled today — `LISTS_LOT_OPENED`, at the fill's step), each with `at_basis`; newest first, at most [`MOVES_CAP`] (the cut counted). |
+//! | `moves` | today's moves (from the market-local midnight on, [`Day::moves_from`]), derived from those instants, never stored ([`moves_onto`]): `WATCH_ADDED` (a scenario ready today), `PROMOTED` (an arm judged in today's session, at the arm — `CANDIDATE_ARMED`), `DEMOTED` (an arm judged in a session that closed today, at the close), `DROPPED` (closed today — `LISTS_CANDIDATE_CLOSED{terminal=…}` at the close; or the entry filled today — `LISTS_LOT_OPENED`, at the fill's step), each with `at_basis`; newest first, every one: the answer carries `moves: []` and `moves_paged {total, snapshot}`, and `GET /api/v1/lists/moves` serves them in pages ([`take_moves`], [`moves_page`]; 2026-10-27 — they were cut at 200) |
 //! | `on` of an interest item | which of the lists hold the symbol and whether a lot holds shares of it (`position_state` not `CLOSED` with a quantity — `position_row`'s held rule), in `WATCH` · `CANDIDATE` · `HELD` order |
 //! | `latest_alert` | the alert centre's own feed as it last served it ([`super::alert_feed::feed_as_served`] — the kept `ui.alert_feed.v1` answer, else built once): the symbol's group with the newest `last_at` — its kind, tier and instant |
 //! | `flags` (KR) | the runner's designation reader ([`crate::composition::runner_inputs::LakeInputs::designation`] over the `LakeInputs` the 종합 tab already holds — `analysis::observed_tags::designations`), fresh from the latest completed KR session as the universe gate reads it ([`crate::composition::universe_gate::completed_session`]); US: not applicable by market |
@@ -65,9 +65,8 @@ use crate::surface_http::materializer::{Model, Store};
 
 /// `ui.lists.v1`.
 pub const LISTS_MODEL: &str = "ui.lists.v1";
-/// Moves a read carries, newest first: past it the oldest go and `moves_total_count` says how
-/// many there were.
-pub const MOVES_CAP: usize = super::LIST_CAP;
+/// `ui.lists_moves.v1` — one page of a market's list moves ([`moves_page`]).
+pub const LISTS_MOVES: &str = "ui.lists_moves.v1";
 /// The lists an interest item can be on, in the order `on` states them.
 pub const ON_ORDER: [&str; 3] = ["WATCH", "CANDIDATE", "HELD"];
 
@@ -1673,12 +1672,12 @@ pub fn assemble(
     data.insert("watch".into(), list_block(watch));
     data.insert("candidate".into(), list_block(candidate));
     match (&runner_blank, runner.moves_known) {
-        (None, true) => super::capped(
-            &mut data,
-            "moves",
-            runner.moves.into_iter().map(|(_, _, _, m)| m).collect(),
-            MOVES_CAP,
-        ),
+        (None, true) => {
+            data.insert(
+                "moves".into(),
+                Value::Array(runner.moves.into_iter().map(|(_, _, _, m)| m).collect()),
+            );
+        }
         (Some(why), _) => {
             data.insert("moves".into(), Value::Null);
             data.insert(
@@ -2028,7 +2027,62 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         &mut data,
         &super::focus::Focus::read(&config.state_dirs, now_ns),
     );
+    if let Some(moves) = take_moves(&mut data, format!("lists-{market}-{now_us}")) {
+        store.keep_lists_moves(market, moves);
+    }
     Ok((data, files))
+}
+
+/// Today's list moves of one `ui.lists.v1` computation, every one, newest first (2026-10-27: the
+/// answer cut them at 200 with `moves_truncated`). The answer carries none — `moves` is `[]` and
+/// `moves_paged` says how many and under which `snapshot` — and `GET /api/v1/lists/moves` serves
+/// them in pages ([`moves_page`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeptMoves {
+    pub snapshot: String,
+    pub moves: Vec<Value>,
+}
+
+/// Moves the `moves` of a computed `ui.lists.v1` data out (`None` when the answer has no move list
+/// — `moves` null with why, which stays as it is). `snapshot` names this computation.
+pub fn take_moves(data: &mut Value, snapshot: String) -> Option<KeptMoves> {
+    let map = data.as_object_mut()?;
+    if !map.get("moves").is_some_and(Value::is_array) {
+        return None;
+    }
+    let moves = match map.insert("moves".into(), Value::Array(Vec::new())) {
+        Some(Value::Array(moves)) => moves,
+        _ => Vec::new(),
+    };
+    map.insert(
+        "moves_paged".into(),
+        json!({"total": moves.len(), "snapshot": snapshot}),
+    );
+    Some(KeptMoves { snapshot, moves })
+}
+
+/// `ui.lists_moves.v1` data: the page of `market`'s kept moves at `offset` (whole moves, under the
+/// page budget, newest first). No computation kept yet (the server just started) = no move and
+/// that said: `snapshot` null with why.
+pub fn moves_page(kept: Option<&KeptMoves>, market: &str, offset: usize) -> Value {
+    use crate::surface_http::envelope::{PAGE_BUDGET, page_block, page_span};
+    let Some(kept) = kept else {
+        let mut page = page_block(0, 0, 0, "");
+        page["snapshot"] = Value::Null;
+        page["snapshot_blank_reason"] = blank::not_ready(
+            "이 시장의 세 목록을 서버가 아직 한 번도 계산하지 않음 — 목록을 먼저 읽어야 이동이 있음".to_string(),
+            None,
+            None,
+            "",
+        );
+        return json!({"market": market, "moves": [], "page": page});
+    };
+    let (start, end) = page_span(&kept.moves, offset, PAGE_BUDGET);
+    json!({
+        "market": market,
+        "moves": kept.moves[start..end].to_vec(),
+        "page": page_block(start, end, kept.moves.len(), &kept.snapshot),
+    })
 }
 
 /// 정민님 2026-10-22: the candidate list carries the rows near their line (or working) in full and
@@ -2294,6 +2348,43 @@ mod tests {
         );
         assert_eq!(promoted_at(List::Watch, &day, Some(armed)), None);
         assert_eq!(moves_onto(&wire, placed, &day, None).len(), 1);
+    }
+
+    /// Every move reaches the desk: the answer keeps none (`moves: []`, `moves_paged` says how many
+    /// and under which snapshot), the pages joined are every move in order, each page under the
+    /// envelope cap; a `null` move list stays `null`; no kept computation is said.
+    #[test]
+    fn moves_leave_the_answer_and_come_back_in_pages() {
+        let moves: Vec<Value> = (0..5_000)
+            .map(|i| json!({"candidate_id": format!("c-{i:05}"), "kind": "WATCH_ADDED", "pad": "x".repeat(300)}))
+            .collect();
+        let mut data = json!({"market": "KR", "moves": moves.clone()});
+        let kept = take_moves(&mut data, "lists-KR-1".into()).expect("a move list");
+        assert_eq!(data["moves"], json!([]));
+        assert_eq!(data["moves_paged"], json!({"total": 5_000, "snapshot": "lists-KR-1"}));
+        let (mut offset, mut seen, mut pages) = (0usize, Vec::new(), 0);
+        loop {
+            let page = moves_page(Some(&kept), "KR", offset);
+            assert!(page.to_string().len() < crate::surface_http::envelope::MAX_BODY_BYTES);
+            assert_eq!(page["page"]["snapshot"], "lists-KR-1");
+            assert_eq!(page["page"]["total"], 5_000);
+            seen.extend(page["moves"].as_array().unwrap().iter().cloned());
+            pages += 1;
+            match page["page"]["next_offset"].as_u64() {
+                Some(next) => offset = usize::try_from(next).unwrap(),
+                None => break,
+            }
+        }
+        assert!(pages >= 2, "{pages}");
+        assert_eq!(seen, moves);
+        let mut blank_moves = json!({"moves": null, "moves_blank_reason": {"code": "NOT_READY"}});
+        assert!(take_moves(&mut blank_moves, "s".into()).is_none());
+        assert!(blank_moves["moves"].is_null() && blank_moves.get("moves_paged").is_none());
+        let none = moves_page(None, "US", 0);
+        assert_eq!(none["moves"], json!([]));
+        assert!(none["page"]["snapshot"].is_null());
+        assert_eq!(none["page"]["snapshot_blank_reason"]["code"], "NOT_READY");
+        assert!(blank::reasonless_nulls(&none).is_empty(), "{none}");
     }
 
     /// A runtime with no open candidate: both lists read and empty (a count of 0, not `null`), no
