@@ -286,9 +286,13 @@ impl Mirror {
             }
         }
         if structured {
-            return [CHILD_EXITED, "HOST_COMPOSITION_REFUSED", "SHADOW_BOOT_REFUSED"]
-                .iter()
-                .any(|name| find(line, format!("\"event\":\"{name}\"").as_bytes()).is_some());
+            return [
+                CHILD_EXITED,
+                "HOST_COMPOSITION_REFUSED",
+                "SHADOW_BOOT_REFUSED",
+            ]
+            .iter()
+            .any(|name| find(line, format!("\"event\":\"{name}\"").as_bytes()).is_some());
         }
         if let Some(rest) = event {
             return rest.trim_ascii_start().starts_with(b"ERROR ");
@@ -594,31 +598,33 @@ mod tests {
     /// `ERROR` event, a refusal and the exit lines — and nothing of the bulk.
     #[test]
     fn the_mirror_takes_the_error_stream_and_leaves_the_bulk() {
+        // `+` = of the error stream, `-` = not; in pipe order (the panic tail is state).
         let lines = [
-            ("2026-10-26T22:57:54.100000Z  INFO stock_stream::pipeline: bars committed\n", false),
-            ("{\"event\":\"SHADOW_RUNNER_TICK\",\"universe_excluded\":[{\"code\":\"X\"}]}\n", false),
-            ("thread 'main' panicked at stock-host/src/composition/runner.rs:120:9:\n", true),
-            ("index out of bounds: the len is 0 but the index is 0\n", true),
-            ("note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n", true),
-            ("plain line after the panic\n", false),
-            ("thread 'tokio-runtime-worker' panicked at src/x.rs:1:1:\n", true),
-            ("first message line\n", true),
-            ("2026-10-26T22:57:55.000000Z  WARN stock_stream::collector: HOT demand without a feed\n", false),
-            ("second writer's plain line\n", false),
-            ("2026-10-26T22:57:56.000000Z ERROR stock_stream::lake: commit failed\n", true),
-            ("fatal runtime error: stack overflow\n", true),
-            ("memory allocation of 1073741824 bytes failed\n", true),
-            ("thread 'main' has overflowed its stack\n", true),
-            ("host startup/runtime refused; no Python fallback: HOST_WRITER_FENCED\n", true),
-            ("{\"code\":1,\"event\":\"STOCKCTL_CHILD_EXITED\",\"service\":\"STOCK_RUNTIME\"}\n", true),
-            ("{\"detail\":\"x\",\"event\":\"HOST_COMPOSITION_REFUSED\"}\n", true),
-            ("{\"event\":\"SHADOW_BOOT_STAGE\",\"stage\":\"accounts\"}\n", false),
-            ("short\n", false),
-            ("2026-1\n", false),
+            "-2026-10-26T22:57:54.100000Z  INFO stock_stream::pipeline: bars committed\n",
+            "-{\"event\":\"SHADOW_RUNNER_TICK\",\"universe_excluded\":[{\"code\":\"X\"}]}\n",
+            "+thread 'main' panicked at stock-host/src/composition/runner.rs:120:9:\n",
+            "+index out of bounds: the len is 0 but the index is 0\n",
+            "+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+            "-plain line after the panic\n",
+            "+thread 'tokio-runtime-worker' panicked at src/x.rs:1:1:\n",
+            "+first message line\n",
+            "-2026-10-26T22:57:55.000000Z  WARN stock_stream::collector: HOT demand\n",
+            "-second writer's plain line\n",
+            "+2026-10-26T22:57:56.000000Z ERROR stock_stream::lake: commit failed\n",
+            "+fatal runtime error: stack overflow\n",
+            "+memory allocation of 1073741824 bytes failed\n",
+            "+thread 'main' has overflowed its stack\n",
+            "+host startup/runtime refused; no Python fallback: HOST_WRITER_FENCED\n",
+            "+{\"code\":1,\"event\":\"STOCKCTL_CHILD_EXITED\",\"service\":\"STOCK_RUNTIME\"}\n",
+            "+{\"detail\":\"x\",\"event\":\"HOST_COMPOSITION_REFUSED\"}\n",
+            "-{\"event\":\"SHADOW_BOOT_STAGE\",\"stage\":\"accounts\"}\n",
+            "-short\n",
+            "-2026-1\n",
         ];
         let mut mirror = Mirror::default();
-        for (line, wanted) in lines {
-            assert_eq!(mirror.wants(line.as_bytes()), wanted, "{line:?}");
+        for marked in lines {
+            let (mark, line) = marked.split_at(1);
+            assert_eq!(mirror.wants(line.as_bytes()), mark == "+", "{line:?}");
         }
         // A panic tail ends after PANIC_TAIL lines with no note.
         let mut mirror = Mirror::default();
