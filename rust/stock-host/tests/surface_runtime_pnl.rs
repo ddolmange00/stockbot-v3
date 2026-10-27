@@ -641,7 +641,8 @@ fn toss_account() -> Value {
             point("2026-09-30", Some("1010000"), "MARKET_SAMPLE"),
             point("2026-10-01", None, "NOT_RECORDED"),
             point("2026-10-02", Some("1020000"), "CASH_ONLY"),
-            point("2026-10-24", Some("1030000"), "MARKET_SAMPLE"),
+            point("2026-10-25", Some("1030000"), "MARKET_SAMPLE"),
+            point("2026-10-26", Some("1035000"), "MARKET_SAMPLE"),
             point("2026-10-27", Some("1040000"), "LIVE_SNAPSHOT"),
         ], "stats": null, "blank_reason": null}}},
     })
@@ -670,8 +671,18 @@ fn golden_toss_maps_the_published_curve_with_flows_unknown() {
     );
     assert_eq!(data["today"]["provisional"], true);
     assert_eq!(data["periods"]["week"]["realized"], "1500");
-    assert_eq!(data["periods"]["week"]["from_session"], "2026-10-24");
+    assert_eq!(data["periods"]["week"]["from_session"], "2026-10-25");
     assert_eq!(data["periods"]["week"]["change"], "10000");
+    // A day the follow-up wrote no sample of is a gap point: no change spans it.
+    assert_eq!(
+        day(data, "2026-10-24")["blank_reason"]["reason_code"],
+        "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}"
+    );
+    assert_eq!(
+        day(data, "2026-10-25")["change_blank_reason"]["reason_code"],
+        "DESK_PNL_TOSS_NO_VALUE{date=2026-10-24}"
+    );
+    assert_eq!(data["periods"]["month"]["change"], "30000");
     // The month's first endpoint is the last sample of September.
     assert_eq!(data["periods"]["month"]["from_session"], "2026-09-30");
     assert_eq!(data["periods"]["since_opening"]["from"], "FIRST_SAMPLE");

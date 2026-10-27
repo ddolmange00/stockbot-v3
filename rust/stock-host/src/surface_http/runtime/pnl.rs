@@ -948,6 +948,7 @@ pub fn date_fills(
     } else {
         Ok(accrued)
     };
+    rows.sort_by(|a, b| a["at"].as_str().cmp(&b["at"].as_str()));
     let block = json!({
         "basis": "LOT_LEDGER_PER_FILL",
         "sells": rows,
@@ -1472,6 +1473,34 @@ pub fn toss(account: Option<&Value>, market: &str) -> Value {
             fees_basis: Value::Null,
         });
     }
+    // The follow-up samples every KST day: a day between two samples without one is a gap point,
+    // so no change spans it.
+    points.sort_by_key(|p| p.date);
+    let mut filled: Vec<Point> = Vec::with_capacity(points.len());
+    for point in points {
+        if let Some(last) = filled.last().map(|p| p.date) {
+            let mut day = last.succ_opt();
+            while let Some(missing) = day.filter(|d| *d < point.date) {
+                let why = why(
+                    "DESK_PNL_TOSS_NO_VALUE",
+                    &[("date", ymd(missing))],
+                    Some("그날 표본 없음"),
+                );
+                filled.push(Point {
+                    date: missing,
+                    value: Err(why),
+                    provisional: false,
+                    source: Value::Null,
+                    read_at: Value::Null,
+                    fees: Err(fees_why.clone()),
+                    fees_basis: Value::Null,
+                });
+                day = missing.succ_opt();
+            }
+        }
+        filled.push(point);
+    }
+    let points = filled;
     let realized = &account["markets"][market]["realized"];
     let mut windows = BTreeMap::new();
     for name in ["today", "week", "month", "year"] {
