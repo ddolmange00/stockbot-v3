@@ -1,0 +1,23 @@
+{
+  "schema": "stock_account_day_restatement.v1",
+  "days": [
+    {
+      "account_id": "US-PAPER-1",
+      "market": "US",
+      "session": "2026-10-27",
+      "scale": 4,
+      "original": {
+        "total_eval_raw": 976551890,
+        "cash_raw": 103365300,
+        "orderable_raw": 79006300
+      },
+      "restated": {
+        "total_eval_raw": 982812890,
+        "cash_raw": 109626300,
+        "orderable_raw": 109626300
+      },
+      "approval": "정민님 2026-10-28 08:1x KST 승인 (US 10-27 마감 정정 기록 추가)",
+      "cause": "증권사 정산 전 마감 기록 — 만료 매수 주문·체결 보류 금액 미반영, 정산 후 주문가능현금 10,962.63"
+    }
+  ]
+}

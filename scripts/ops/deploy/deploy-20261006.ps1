@@ -3895,6 +3895,30 @@ function Step-O-Packages {
             }
         }
     }
+
+    # 6. the recorded closes' corrections (owner 2026-10-28 08:1x KST, runtime generation 31): each close the release's
+    #    file names - its recorded account_day row must still say the file's original, scale included - gets one
+    #    account_day_restatement row (stockctl paper restate-day, one transaction); the row itself stays as recorded.
+    #    The file is the release's bytes. A close already corrected so is UNCHANGED, so a resumed o writes nothing again.
+    #    A refusal writes nothing and is a WARNING, never a stop: the desk's P&L then shows the recorded close.
+    $dayRel = 'scripts/ops/deploy/account-day-restatements.v1.json'
+    $dayFile = Join-Path $Repo $dayRel
+    if (Test-Path -LiteralPath $dayFile -PathType Leaf) {
+        Assert ((Invoke-Native 'git' @('-C', $Repo, 'diff', '--quiet', $release, '--', $dayRel)).ExitCode -eq 0) "$dayRel in $Repo differs from the release $release"
+        Invoke-Change "stockctl paper restate-day $dayRel" {
+            $rd = Invoke-Native $Ctl @('paper', 'restate-day', ($State.Replace('\', '/')), '--file', $dayFile) (Join-Path $Work 'restate-day.json')
+            $doc = $null
+            try { $doc = $rd.Text | ConvertFrom-Json } catch { }
+            if ($rd.ExitCode -eq 0 -and $doc -and $doc.ok -eq $true) {
+                foreach ($d in @($doc.days)) {
+                    Log ("  restate-day {0} {1} {2}: {3} #{4}, total {5} -> {6}" -f $d.account_id, $d.market, $d.session,
+                         $d.outcome, $d.restatement_no, $d.total_before, $d.total_after)
+                }
+            } else {
+                Log ("  WARNING restate-day exit {0}: {1} - nothing written, the recorded closes stay as they were" -f $rd.ExitCode, $rd.Text)
+            }
+        }
+    }
 }
 
 # Step v (FIX-1025 B7): VACUUM each state database right after o's first boot migrated it - generation 29 frees the

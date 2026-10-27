@@ -19,6 +19,7 @@ pub mod packages;
 pub mod paper_adopt;
 // `stockctl paper restate-fill`: a fill the ledger took at a wrong price, set to the broker's.
 pub mod paper_restate;
+pub mod paper_restate_day;
 pub mod readiness_probe;
 pub mod recovery;
 pub mod report;
