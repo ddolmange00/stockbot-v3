@@ -117,5 +117,22 @@ describe('ui.runtime_pnl.v1 가드', () => {
     const d = env('US').data;
     expect(d.currency).toBe('USD');
     expect(d.periods.since_opening.from_total).toBe(d.baseline!.amount);
+    // 마감 기록이 있는 날 · 오늘 진행 중은 잠정 까닭이 없다(null).
+    expect(d.days.every((x) => x.provisional_reason === null)).toBe(true);
+    expect(d.periods.since_opening.to_provisional_reason).toBeNull();
+  });
+
+  it('미장 마감 뒤 마감 기록 전 = 잠정 까닭(서버 사유 객체 → 문장, 10-28)', () => {
+    const raw = structuredClone(fixtureRuntime('a', { kind: 'pnl', market: 'US', account: 'paper' })) as {
+      data: { days: Record<string, unknown>[]; periods: Record<string, Record<string, unknown>> };
+    };
+    const cause = { code: 'NOT_READY', text: '미장 마감 기록 전 잠정값 — 2026-10-27 — 증권사 정산 전', reason_code: 'DESK_PNL_US_SETTLE_PENDING{session=2026-10-27}' };
+    const last = raw.data.days.at(-1)!;
+    last.provisional = true;
+    last.provisional_reason = cause;
+    raw.data.periods.since_opening.to_provisional_reason = cause;
+    const d = parseRuntimePnl(raw).data;
+    expect(d.days.at(-1)!.provisional_reason).toBe(cause.text);
+    expect(d.periods.since_opening.to_provisional_reason).toBe(cause.text);
   });
 });
