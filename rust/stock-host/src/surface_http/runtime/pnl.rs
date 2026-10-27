@@ -638,7 +638,12 @@ impl Series {
         map.insert("sessions".into(), json!(group.len()));
         map.insert(
             "sessions_with_record".into(),
-            json!(group.iter().filter(|p| p.value.is_ok()).count()),
+            json!(
+                group
+                    .iter()
+                    .filter(|p| p.value.is_ok() && !p.provisional)
+                    .count()
+            ),
         );
         Value::Object(map)
     }
