@@ -486,6 +486,19 @@ pub fn collector_state(inputs: StateInputs) -> CollectorState {
     CollectorState::Streaming
 }
 
+/// Whether the feed is silent where silence is an outage ([`StateInputs::feed_stale`]):
+/// the pipeline's tracker is [`SeqState::Stale`] — no market-data record admitted for its
+/// tolerance — and `now_ns` is inside the served window's regular session
+/// ([`Window::in_regular_session`]). Pure.
+///
+/// The window also spans the lead, the pre-market, the after-market and the lag (the REST
+/// tape's minutes, `crate::schedule`); prints there are thin and a quiet feed is the market,
+/// not an outage.
+fn feed_silent(session: Option<&Window>, now_ns: i64, sequence: &SeqState) -> bool {
+    session.is_some_and(|window| window.in_regular_session(now_ns))
+        && matches!(sequence, SeqState::Stale { .. })
+}
+
 /// A session window, as published.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WindowView {
@@ -2019,14 +2032,9 @@ impl Collector {
                 refused: sum.refused + one.refused,
                 reconnects: sum.reconnects + one.reconnects,
             });
-        // Silence is judged inside the trading session only: before the open
+        // Silence is judged inside the regular session only: before the open
         // and after the close a quiet feed is the market, not an outage.
-        let trading = self.session.as_ref().is_some_and(|window| {
-            let lead = i64::from(schedule::WINDOW_LEAD_MINUTES) * 60 * 1_000_000_000;
-            let lag = i64::from(schedule::WINDOW_LAG_MINUTES) * 60 * 1_000_000_000;
-            now_ns >= window.start_ns + lead && now_ns < window.end_ns - lag
-        });
-        self.feed_stale = trading && matches!(pipeline.sequence_state(), SeqState::Stale { .. });
+        self.feed_stale = feed_silent(self.session.as_ref(), now_ns, &pipeline.sequence_state());
         self.feeds = links
             .iter()
             .enumerate()
@@ -3754,6 +3762,51 @@ mod tests {
         ] {
             assert_eq!(collector_state(inputs), expected, "{label}");
         }
+    }
+
+    /// 2026-10-28 06:58 KST = 17:58 EDT, the US after-market: the tracker's silence there is the
+    /// market and the collector stays STREAMING; the same silence at 15:41 EDT, in the regular
+    /// session, is FEED_STALE.
+    #[test]
+    fn silence_outside_the_regular_session_is_not_a_stale_feed() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 10, 27).expect("date");
+        let window = schedule::window_on(MarketId::Us, date, false).expect("window");
+        let et = |hour: u8, minute: u8| {
+            let minute =
+                stock_data::calendar::session::LocalMinute::new(hour, minute).expect("minute");
+            schedule::local_instant(MarketId::Us, date, minute).expect("instant")
+        };
+        let stale = SeqState::Stale {
+            since_ns: et(7, 0),
+            underlying: Box::new(SeqState::DegradedNoSequence),
+        };
+        let streaming = StateInputs {
+            in_window: true,
+            demand: DemandStanding::Fresh,
+            wanted: 6,
+            held: 6,
+            ..StateInputs::default()
+        };
+        for (label, now_ns, expected) in [
+            ("pre-market 08:00 EDT", et(8, 0), CollectorState::Streaming),
+            ("regular 15:41 EDT", et(15, 41), CollectorState::FeedStale),
+            (
+                "after-market 17:58 EDT",
+                et(17, 58),
+                CollectorState::Streaming,
+            ),
+        ] {
+            assert!(window.contains(now_ns), "{label}");
+            let inputs = StateInputs {
+                feed_stale: feed_silent(Some(&window), now_ns, &stale),
+                ..streaming
+            };
+            assert_eq!(collector_state(inputs), expected, "{label}");
+        }
+        // Prints arriving, or no window served: never stale.
+        let flowing = SeqState::DegradedNoSequence;
+        assert!(!feed_silent(Some(&window), et(15, 41), &flowing));
+        assert!(!feed_silent(None, et(15, 41), &stale));
     }
 
     #[test]
