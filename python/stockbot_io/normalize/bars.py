@@ -249,6 +249,33 @@ def session_close_ns(market: str, date_iso: str) -> int:
         raise NormalizeError(str(exc)) from exc
 
 
+#: 잠정 일봉 규칙(`rust/stock-data/src/volume_basis.rs` ``PROVISIONAL_DAILY`` · ``DAILY_FINAL_AFTER_CLOSE_NS`` 와 같다):
+#: 이 원천·시장의 D1 행은 정규장 마감 + 15시간(US 16:00 ET 마감 → 다음 날 07:00 ET) 전에 받으면 아직 그 세션의
+#: 봉이 아니다 — KIS ``HHDFS76240000`` 은 애프터마켓 도중 체결까지 센 누적값을 준다(2026-10-21..26 실측: 07:00/07:15
+#: KST 수신분 14,866 쌍 중 8,759 가 20:20 KST 확정분과 달랐고 3,487 은 100bp 넘게, 10-26 고가가 확정보다 높은 종목
+#: 539 · 저가가 낮은 종목 626). KR 은 여기 없다 — KRX 보드는 다음 날 아침, KIS 지수는 18:30 KST 뒤에만 받는다(SB-66).
+PROVISIONAL_DAILY: frozenset[tuple[str, str]] = frozenset({("kis_overseas_dailyprice", "US")})
+DAILY_FINAL_AFTER_CLOSE_NS = 15 * 3_600_000_000_000
+
+
+def daily_final_ns(market: str, date_iso: str) -> int:
+    """그 거래일 D1 이 확정되는 시각(UTC ns) = 달력의 정규장 완료(조기폐장 포함) + 15시간."""
+    return session_close_ns(market, date_iso) + DAILY_FINAL_AFTER_CLOSE_NS
+
+
+def daily_quality(
+    source_id: str, market: str, date_iso: str, fetched_at_ns: int, quality: str
+) -> str:
+    """받은 시각으로 가른 D1 행의 품질 — 잠정 규칙의 원천·시장이 확정 전에 받은 행은 ``HEALTHY`` 가 아니라
+    ``DEGRADED`` 다(이미 ``DEGRADED`` 면 그대로). 확정 뒤 수신 · 다른 원천 · KR 은 받은 품질 그대로.
+
+    러너는 이 표지(``DEGRADED`` + 확정 전 수신)인 행을 그 세션의 봉으로 읽지 않는다(`lake_daily.rs` "A provisional
+    row") — 20:20 KST 확정 실행이 같은 값을 받아도 ``HEALTHY`` 라 값이 달라 ``revision + 1`` 로 남고, 그 행부터 읽는다."""
+    if (source_id, market) not in PROVISIONAL_DAILY or quality != QUALITY_HEALTHY:
+        return quality
+    return QUALITY_DEGRADED if fetched_at_ns < daily_final_ns(market, date_iso) else quality
+
+
 def decimal_of(text: str, what: str) -> Decimal:
     """`"1,234.5"` → `Decimal("1234.5")`. 비수치는 오류(0 대체 금지)."""
     cleaned = text.replace(",", "").strip()
@@ -327,6 +354,8 @@ __all__ = [
     "BAR_STATUS_NO_TRADE",
     "COVERAGE_MARKER_PREFIX",
     "COVERAGE_SCOPE_ALL",
+    "DAILY_FINAL_AFTER_CLOSE_NS",
+    "PROVISIONAL_DAILY",
     "QUALITY_DEGRADED",
     "QUALITY_HEALTHY",
     "BarConflictError",
@@ -339,6 +368,8 @@ __all__ = [
     "bars_row",
     "call_kernel",
     "coverage_marker",
+    "daily_final_ns",
+    "daily_quality",
     "decimal_of",
     "integer_of",
     "listed_scope",

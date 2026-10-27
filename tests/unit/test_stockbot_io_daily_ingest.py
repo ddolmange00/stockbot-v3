@@ -247,6 +247,59 @@ def test_us_daily_commits_traded_and_marks_no_trade_and_missing(tmp_path: Path) 
     )
 
 
+def test_us_daily_fetched_before_its_final_instant_is_provisional_and_the_final_fetch_is_a_revision(
+    tmp_path: Path,
+) -> None:
+    """2026-10-27 lead: a US session's bar fetched mid after-hours (the 07:00 / 07:15 KST passes, 18:00 ET) still
+    counts extended-session prints. It is written ``DEGRADED`` (provisional), never ``HEALTHY``; the final pass
+    (07:20 ET the next day, close + 15 h passed) writes the same prices ``HEALTHY`` — a different value, so the
+    next revision with its own receipt clock, which is the first row the runner reads as the session's bar."""
+    lake_root = tmp_path / "canonical"
+    universe = universe_file(tmp_path, [("AAPL", "NAS")])
+    final_pass = int(datetime(2026, 9, 26, 11, 20, tzinfo=UTC).timestamp()) * 10**9  # 07:20 EDT
+    for now in (US_NOW, final_pass):
+        with kis_client({"AAPL": [us_row()]}) as client:
+            code = main(
+                us_argv(lake_root, tmp_path, universe),
+                client=client,
+                now_ns=Clock(now),
+                environ=QUOTE_ENV,
+                sleep=lambda _s: None,
+            )
+        assert code == 0
+    rows = stockcore.lake_read_bars(str(lake_root), "US", "D1", US_DATE)["rows"]
+    by_revision = {row["revision"]: row for row in rows}
+    assert sorted(by_revision) == [0, 1], rows
+    provisional, final = by_revision[0], by_revision[1]
+    assert provisional["quality"] == "DEGRADED" and US_NOW < provisional["pit_available_at_ns"] < final_pass
+    assert final["quality"] == "HEALTHY" and final["pit_available_at_ns"] > final_pass
+    assert (final["close"], final["volume"]) == (provisional["close"], provisional["volume"])
+
+
+def test_daily_quality_marks_by_receipt_against_close_plus_fifteen_hours() -> None:
+    """The settle rule (`rust/stock-data/src/volume_basis.rs` ``DAILY_FINAL_AFTER_CLOSE_NS``): the calendar's
+    close (an early close included) + 15 h; only ``kis_overseas_dailyprice`` US; KR and other sources unchanged."""
+    from stockbot_io.normalize.bars import daily_final_ns, daily_quality
+
+    kis = "kis_overseas_dailyprice"
+    # 2026-10-26 (EDT): close 16:00 ET = 20:00 UTC → final 07:00 ET 10-27 = 11:00 UTC (20:00 KST).
+    final = daily_final_ns("US", "2026-10-26")
+    assert final == int(datetime(2026, 10, 27, 11, 0, tzinfo=UTC).timestamp()) * 10**9
+    seven_fifteen_kst = int(datetime(2026, 10, 26, 22, 15, tzinfo=UTC).timestamp()) * 10**9
+    assert daily_quality(kis, "US", "2026-10-26", seven_fifteen_kst, "HEALTHY") == "DEGRADED"
+    assert daily_quality(kis, "US", "2026-10-26", final - 1, "HEALTHY") == "DEGRADED"
+    assert daily_quality(kis, "US", "2026-10-26", final, "HEALTHY") == "HEALTHY"
+    # Missing turnover stays DEGRADED either side of the rule.
+    assert daily_quality(kis, "US", "2026-10-26", final, "DEGRADED") == "DEGRADED"
+    # An early close (2026-11-27, 13:00 ET = 18:00 UTC) is final 15 h after it: 04:00 ET 11-28.
+    assert daily_final_ns("US", "2026-11-27") == int(datetime(2026, 11, 28, 9, 0, tzinfo=UTC).timestamp()) * 10**9
+    # 2026-11-02 is under EST: close 16:00 ET = 21:00 UTC → final 07:00 ET = 12:00 UTC (21:00 KST).
+    assert daily_final_ns("US", "2026-11-02") == int(datetime(2026, 11, 3, 12, 0, tzinfo=UTC).timestamp()) * 10**9
+    # KR (its own rule, SB-66) and another source are never re-labelled.
+    assert daily_quality("kis_index_daily", "KR", "2026-10-26", 0, "HEALTHY") == "HEALTHY"
+    assert daily_quality("tiingo_eod", "US", "2026-10-26", seven_fifteen_kst, "HEALTHY") == "HEALTHY"
+
+
 def test_us_daily_calls_a_class_share_by_its_kis_symbol_and_writes_the_master_id(
     tmp_path: Path,
 ) -> None:

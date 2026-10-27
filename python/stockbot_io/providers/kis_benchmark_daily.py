@@ -25,7 +25,8 @@
 * KR 지수: `turnover` = 없음(`acml_tr_pbmn` 의 단위를 원천 문서가 말하지 않는다 — 원으로 추측하지 않는다),
   `quality` = HEALTHY(지수의 계약에 거래대금이 없다). `volume` = `acml_vol` 원문 정수(단위 = KIS 업종 거래량,
   원천이 단위를 말하지 않는다 — 게이트는 종가만 읽는다).
-* US: `tamt` 가 있으면 거래대금(행의 price_scale 로), 없으면 DEGRADED — `us/kis_daily.py` 와 같다.
+* US: `tamt` 가 있으면 거래대금(행의 price_scale 로), 없으면 DEGRADED — `us/kis_daily.py` 와 같다. 정규장 마감 +
+  15시간 전에 받은 행(애프터마켓 도중의 누적값)도 DEGRADED 다(`normalize.bars.daily_quality`, 잠정 봉).
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ from ..normalize.bars import (
     QUALITY_HEALTHY,
     NormalizeError,
     bars_row,
+    daily_quality,
     decimal_of,
     integer_of,
     session_open_ns,
@@ -366,6 +368,10 @@ class KisBenchmarkDailyProvider:
             else:
                 quality = QUALITY_DEGRADED
         iso = _iso(ymd)
+        # US: 확정 전(마감 + 15시간 전)에 받은 행은 잠정 봉 — HEALTHY 가 아니다(`daily_quality`, KR 은 그대로).
+        quality = daily_quality(
+            self.provider_id, self._benchmark.market, iso, payload.fetched_at_ns, quality
+        )
         return bars_row(
             instrument_id=self._benchmark.instrument_id,
             market=self._benchmark.market,

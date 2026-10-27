@@ -23,6 +23,9 @@ d8c7f793 2025-09-17 확인): ``GET /uapi/overseas-price/v1/quotations/dailyprice
   가격과 거래량이 모두 0 인 행, 그리고 가격이 있어도 거래량(``tvol``)이 0 인 행(KIS 의 직전 종가 평봉)은 체결 없음(`no_trade_symbols`)이다 — 달력이 거래일이라고 한 날에만
   묻기 때문이다. 처음 연속 :data:`ABORT_AFTER_FAILURES` 번이 모두 실패하면(자격·네트워크) 나머지를
   부르지 않고 :class:`ProviderError` 다.
+* **확정 전 = 잠정 봉**. 정규장 마감 + 15시간(다음 날 07:00 ET) 전에 받은 행은 애프터마켓까지 센 누적값이라
+  `DEGRADED` 로 쓴다(`normalize.bars.daily_quality`) — 러너는 그 행을 그 세션의 봉으로 읽지 않고, 20:20 KST 확정
+  실행(07:20 ET)의 `HEALTHY` 행(값이 같아도 revision + 1)부터 읽는다(2026-10-27 리드).
 * **자격 = 시세 전용 키**(`KisQuoteClient`, `KIS_QUOTE_*`) — GET · ``/quotations/`` 경로 · ``HH`` TR
   만 통과한다. 호출 간격·초당 한도 재시도·토큰 캐시는 그 클라이언트가 한다.
 """
@@ -41,6 +44,7 @@ from ...normalize.bars import (
     NormalizedBars,
     NormalizeError,
     bars_row,
+    daily_quality,
     decimal_of,
     integer_of,
     session_open_ns,
@@ -250,6 +254,8 @@ class KisUsDailyProvider:
             # 거래대금 결손 = 계약 미달이지 0 이 아니다.
             turnover = None
             quality = QUALITY_DEGRADED
+        # 확정 전(마감 + 15시간 전)에 받은 행은 애프터마켓까지 센 잠정 봉 — HEALTHY 가 아니다(`daily_quality`).
+        date_iso = f"{xymd[:4]}-{xymd[4:6]}-{xymd[6:]}"
         return bars_row(
             instrument_id=symbol,
             market=MARKET,
@@ -258,7 +264,7 @@ class KisUsDailyProvider:
             volume=volume,
             turnover=turnover,
             pit_available_at_ns=payload.fetched_at_ns,
-            quality=quality,
+            quality=daily_quality(PROVIDER_ID, MARKET, date_iso, payload.fetched_at_ns, quality),
             source_id=PROVIDER_ID,
         )
 

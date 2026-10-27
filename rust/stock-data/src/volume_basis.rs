@@ -599,6 +599,51 @@ pub fn daily_price_quality(
     }
 }
 
+/// How long after a session's regular close a daily bar of a [`PROVISIONAL_DAILY`] source is
+/// final: 15 hours — a US close at 16:00 ET is final from 07:00 ET the next day.
+///
+/// Measured 2026-10-21..26 (KIS `HHDFS76240000`, `kis_overseas_dailyprice`): a bar fetched at
+/// 18:00–18:30 ET (07:00 / 07:15 KST, mid after-hours) still counts extended-session prints —
+/// 8,759 of 14,866 symbol-days differed from the 07:20 ET fetch (20:20 KST under EDT), 3,487
+/// of them by more than 100 bp; on 10-26 the early high exceeded the final in 539 names and
+/// the early low was below it in 626 — while the 07:20 ET fetch is the regular-session bar: the
+/// next evening's 18:15 ET fetch re-observed it unchanged for all but one name a session
+/// (10-19..10-23, ~5,600 names each; lake generation 645). The earliest fetch proven final is
+/// 07:20 ET; 07:00 ET (close + 15 h) is the rule, before every scheduled final fetch and after
+/// every provisional one.
+pub const DAILY_FINAL_AFTER_CLOSE_NS: i64 = 15 * 3_600_000_000_000;
+
+/// The daily sources whose bar fetched before the session's close + [`DAILY_FINAL_AFTER_CLOSE_NS`]
+/// is provisional, by market: the ingest writes such a row `DEGRADED`
+/// (`python/stockbot_io/normalize/bars.py` `daily_quality`), never `HEALTHY`. KR is not here —
+/// its D1 rule is the source's own (the KRX board is published the next morning; the KIS index
+/// day is not collected before 18:30 KST, SB-66).
+pub const PROVISIONAL_DAILY: [(&str, MarketId); 1] = [("kis_overseas_dailyprice", MarketId::Us)];
+
+/// Whether a daily row is a provisional statement of its session's bar: a
+/// [`PROVISIONAL_DAILY`] source of `market`, labelled `DEGRADED` by its ingest and received
+/// (`pit_available_at_ns`) before `session_end_ns` + [`DAILY_FINAL_AFTER_CLOSE_NS`].
+///
+/// The label is what the ingest decided; the clock tells that `DEGRADED` apart from the
+/// source's other one (`tamt` absent), which a fetch after the final instant still carries. A
+/// row `HEALTHY` before the rule existed (2026-10-27) stays a row: history is not re-read. The
+/// final fetch of a provisional bar always lands as the next revision — its `HEALTHY` differs
+/// from the provisional `DEGRADED` even when the prices are the same
+/// (`bars_ingest::merge`: quality is a value).
+pub fn daily_provisional(
+    source_id: &str,
+    market: MarketId,
+    label: Quality,
+    pit_available_at_ns: i64,
+    session_end_ns: i64,
+) -> bool {
+    label == Quality::Degraded
+        && PROVISIONAL_DAILY
+            .iter()
+            .any(|(source, of)| *of == market && *source == source_id)
+        && pit_available_at_ns < session_end_ns.saturating_add(DAILY_FINAL_AFTER_CLOSE_NS)
+}
+
 // ── sessions ─────────────────────────────────────────────────────────────────
 
 /// The trading session a minute row belongs to (module doc).
@@ -1653,5 +1698,71 @@ mod tests {
             !turnover_within_bar(price, price, volume, 860_000),
             "the exact check is unchanged"
         );
+    }
+    #[test]
+    fn a_us_daily_row_received_before_close_plus_fifteen_hours_is_provisional() {
+        use super::{DAILY_FINAL_AFTER_CLOSE_NS, daily_provisional as provisional};
+        use stock_domain::market::MarketId;
+        use stock_domain::quality::Quality;
+        // 2026-10-26 (EDT): close 16:00 ET = 20:00 UTC; final from 07:00 ET 10-27 = 11:00 UTC.
+        let close = 1_793_044_800_000_000_000_i64;
+        let final_at = close + DAILY_FINAL_AFTER_CLOSE_NS;
+        assert_eq!(final_at, 1_793_098_800_000_000_000, "07:00 ET the next day");
+        let kis = "kis_overseas_dailyprice";
+        // 07:15 KST = 18:15 ET (mid after-hours): provisional.
+        let early = close + 2 * 3_600_000_000_000 + 15 * 60_000_000_000;
+        assert!(provisional(
+            kis,
+            MarketId::Us,
+            Quality::Degraded,
+            early,
+            close
+        ));
+        // One nanosecond before the rule's instant still is; at it and the 20:20 KST pass not.
+        assert!(provisional(
+            kis,
+            MarketId::Us,
+            Quality::Degraded,
+            final_at - 1,
+            close
+        ));
+        assert!(!provisional(
+            kis,
+            MarketId::Us,
+            Quality::Degraded,
+            final_at,
+            close
+        ));
+        let final_pass = final_at + 20 * 60_000_000_000;
+        assert!(!provisional(
+            kis,
+            MarketId::Us,
+            Quality::Degraded,
+            final_pass,
+            close
+        ));
+        // A HEALTHY label (history before the rule) is read as it was; KR and other sources
+        // keep their own rules.
+        assert!(!provisional(
+            kis,
+            MarketId::Us,
+            Quality::Healthy,
+            early,
+            close
+        ));
+        assert!(!provisional(
+            kis,
+            MarketId::Kr,
+            Quality::Degraded,
+            early,
+            close
+        ));
+        assert!(!provisional(
+            "tiingo_eod",
+            MarketId::Us,
+            Quality::Degraded,
+            early,
+            close
+        ));
     }
 }

@@ -92,6 +92,24 @@
 //! outside its partition's month, a missing receipt clock — still refuses the
 //! read whole.
 //!
+//! # A provisional row
+//!
+//! A US row of `kis_overseas_dailyprice` received before its session's close
+//! plus 15 hours (`stock_data::volume_basis::daily_provisional`, 07:00 ET the
+//! next day) is a running total of the extended session, not the session's
+//! bar: its ingest writes it `DEGRADED` (`normalize/bars.py` `daily_quality`),
+//! and its final fetch (us-daily-final, 07:20 ET) lands as the next revision.
+//! Both readers here, and the regime basis, **withhold** it: no fact, no bar,
+//! no refusal — the session is not in the lane until its final revision is,
+//! so no setup, scenario, ATR or regime reads a provisional bar
+//! (lead 2026-10-27: 648 US scenarios had been built at 07:00 KST on 10-26's
+//! provisional bars). It is counted ([`LakeDailySource::provisional`],
+//! [`BackfillReport::provisional`]), never skipped silently; a session whose
+//! final fetch never came reads as collected and not received (`MISSING`,
+//! a hole when inside the lane). KR is untouched — its D1 rule is the
+//! source's own (the KRX board next morning; the KIS index day after 18:30
+//! KST, SB-66).
+//!
 //! # Coverage: a traded day, a day without a trade, a day not received
 //!
 //! A `bars` price column is non-nullable, so a session an instrument did not
@@ -807,6 +825,30 @@ fn converted_at(
     *revision = (*revision).max(row.revision);
 }
 
+/// The session of `row` when it is a provisional statement of its bar (module
+/// doc, "A provisional row"): withheld by every reader of the daily lane.
+/// `None` for a final row, and for one whose session the calendar cannot
+/// place — the conversion refuses that one with its own reason.
+pub(crate) fn provisional_session(
+    row: &BarRow,
+    calendar: &dyn MarketCalendar,
+) -> Option<NaiveDate> {
+    if row.quality != Quality::Degraded.code() {
+        return None;
+    }
+    let market = MarketId::from_code(&row.market).ok()?;
+    let date = local_datetime(row.ts_ns, market_tz(market)).date_naive();
+    let day = session_interval(Timeframe::D1, calendar, date).ok()??;
+    stock_data::volume_basis::daily_provisional(
+        &row.source_id,
+        market,
+        Quality::Degraded,
+        row.pit_available_at_ns,
+        day.end_ns,
+    )
+    .then_some(date)
+}
+
 /// The source of each bar's revisions in one generation read — `(instrument_id,
 /// ts_ns)` → `(revision, source_id)` — for the quality of a revision that
 /// follows another (SB-9, [`stock_data::volume_basis::daily_price_quality`]): a
@@ -1102,6 +1144,7 @@ pub struct LakeDailySource {
     off_open: OffOpenLabels,
     sessions: SessionReport,
     refused: Vec<RefusedRow>,
+    provisional: Vec<(String, NaiveDate)>,
 }
 
 impl LakeDailySource {
@@ -1144,6 +1187,7 @@ impl LakeDailySource {
             Vec::with_capacity(committed.rows.len().min(universe.len().saturating_mul(31)));
         let mut off_open = OffOpenLabels::default();
         let mut refused = Vec::new();
+        let mut provisional = Vec::new();
         let mut converted = BTreeMap::new();
         let zone = market_tz(calendar.market());
         let previous =
@@ -1151,6 +1195,11 @@ impl LakeDailySource {
         for (index, row) in committed.rows.iter().enumerate() {
             if !universe.contains(&row.instrument_id) {
                 left.row(&row.instrument_id);
+                continue;
+            }
+            // Not the session's bar yet (module doc, "A provisional row").
+            if let Some(session) = provisional_session(row, calendar) {
+                provisional.push((row.instrument_id.clone(), session));
                 continue;
             }
             let ingested_at_ns = ingest_of(row, &committed, ingest)?;
@@ -1200,7 +1249,15 @@ impl LakeDailySource {
             off_open,
             sessions: committed.sessions,
             refused,
+            provisional,
         })
+    }
+
+    /// The universe's rows withheld as provisional statements of their
+    /// session's bar, `(instrument, session)` in the generation's row order
+    /// (module doc, "A provisional row"): no fact of them is emitted.
+    pub fn provisional(&self) -> &[(String, NaiveDate)] {
+        &self.provisional
     }
 
     /// The universe's rows the conversion refused, in the generation's row
@@ -1329,6 +1386,10 @@ pub struct BackfillReport {
     /// refused row") — each stated refused to the store
     /// ([`BarStore::refuse_session`]), in month then row order.
     pub refused: Vec<RefusedRow>,
+    /// The range's rows of the history's instruments withheld as provisional
+    /// statements of their session's bar (module doc, "A provisional row"),
+    /// by session: never admitted.
+    pub provisional: BTreeMap<NaiveDate, usize>,
     /// Rows of a cut lane before its `valid_from` (`stock_lake::lane_cuts`, DAT-30): another
     /// security's bars under the ticker — not in the holder's history, never admitted.
     pub lane_cut_rows: usize,
@@ -1630,6 +1691,7 @@ impl LakeDailyBackfill {
         let mut off_open = OffOpenLabels::default();
         let mut sessions = SessionReport::default();
         let mut refused = Vec::new();
+        let mut provisional: BTreeMap<NaiveDate, usize> = BTreeMap::new();
         // The one reader of lane cuts (the analysis loader reads the same file).
         let cuts = stock_lake::lane_cuts::LaneCuts::load(&history.root, market)
             .map_err(SourceError::Contract)?;
@@ -1757,6 +1819,13 @@ impl LakeDailyBackfill {
                     continue;
                 }
                 read += 1;
+                // Not the session's bar yet (module doc, "A provisional row"): neither a
+                // fact nor a refusal, and not pending — a session whose final row never
+                // came is collected and not received.
+                if provisional_session(row, calendar).is_some() {
+                    *provisional.entry(date).or_default() += 1;
+                    continue;
+                }
                 let ingested_at_ns = ingest_of(row, &committed, history.ingest)?;
                 let conversion = daily_fact_following(
                     row,
@@ -1903,6 +1972,7 @@ impl LakeDailyBackfill {
             off_open,
             sessions,
             refused,
+            provisional,
             lane_cut_rows,
             holes_noted,
             runs_cut,
@@ -2058,6 +2128,22 @@ impl super::runner::DailyBackfill for LakeDailyBackfill {
                         .map(|row| row.instrument.as_str())
                         .collect::<BTreeSet<_>>(),
                     "refused": RefusedRow::summary(&report.refused),
+                })
+            );
+        }
+        // Withheld, never silent (module doc, "A provisional row").
+        if !report.provisional.is_empty() {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "DAILY_BACKFILL_PROVISIONAL",
+                    "market": self.history.market.code(),
+                    "rows": report.provisional.values().sum::<usize>(),
+                    "sessions": report
+                        .provisional
+                        .iter()
+                        .map(|(session, rows)| format!("{session}:{rows}"))
+                        .collect::<Vec<_>>(),
                 })
             );
         }

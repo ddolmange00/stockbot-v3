@@ -711,6 +711,14 @@ def test_daily_us_run_records_the_final_spy_bar_as_a_revision_of_the_after_hours
     assert [r.url.params["SYMB"] for r in seen] == ["SPY"], "stock days already present are not called"
     assert seen[0].url.params["BYMD"] == "20260925"
     assert spy_last() == [(0, 6_570_000, 25_900_000), (1, 6_582_100, 61_000_000)]
+    # The after-hours row is provisional (DEGRADED, received before close + 15 h); the final one HEALTHY —
+    # the runner reads the session from revision 1 on (`lake_daily.rs` "A provisional row").
+    qualities = sorted(
+        (r["revision"], r["quality"])
+        for r in stockcore.lake_read_bars(str(lake_root), "US", "D1", "2026-09-25")["rows"]
+        if r["instrument_id"] == "SPY" and r["ts_ns"] == last_open
+    )
+    assert qualities == [(0, "DEGRADED"), (1, "HEALTHY")]
     revised = stockcore.lake_current_generation(str(lake_root), "bars", partition)
 
     seen.clear()

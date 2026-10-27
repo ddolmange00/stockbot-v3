@@ -4064,6 +4064,7 @@ impl Runner {
                 // Rows the conversion refused: contained to their instruments
                 // in the store, and said (`lake_daily.rs`, "A refused row").
                 RefusedRow::refuse_in(source.refused(), feed.market, &mut bars);
+                log_provisional(&name, &daily.partition, source.provisional());
                 if !source.refused().is_empty() {
                     eprintln!(
                         "{}",
@@ -6780,6 +6781,7 @@ impl Runner {
             .map_err(composition)?;
         let refused = source.refused().to_vec();
         RefusedRow::refuse_in(&refused, market, &mut self.bars);
+        log_provisional(name, &target, source.provisional());
         let provenance = source.provenance();
         let generation = provenance.generation;
         let slot = self
@@ -15986,6 +15988,31 @@ impl Slot {
 /// A daily feed's source at `now` (module doc of [`DailyFeed`]): the month's
 /// partition, or the month before's while the month holds no committed
 /// generation yet.
+/// A daily generation's rows withheld as provisional (`lake_daily.rs`, "A
+/// provisional row"), said once per generation opened — rows and sessions.
+fn log_provisional(name: &str, partition: &str, provisional: &[(String, NaiveDate)]) {
+    if provisional.is_empty() {
+        return;
+    }
+    let mut sessions: BTreeMap<NaiveDate, usize> = BTreeMap::new();
+    for (_, session) in provisional {
+        *sessions.entry(*session).or_default() += 1;
+    }
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "event": "DAILY_ROW_PROVISIONAL",
+            "source": name,
+            "partition": partition,
+            "rows": provisional.len(),
+            "sessions": sessions
+                .iter()
+                .map(|(session, rows)| format!("{session}:{rows}"))
+                .collect::<Vec<_>>(),
+        })
+    );
+}
+
 fn open_daily(
     root: &Path,
     feed: &DailyFeed,

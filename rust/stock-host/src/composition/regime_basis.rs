@@ -99,7 +99,7 @@ use stock_runtime::config::digest;
 use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
 
 use super::bars::HeldBar;
-use super::lake_daily::daily_fact;
+use super::lake_daily::{daily_fact, provisional_session};
 use super::plan::{BasisEvidence, BasisNotReady, BasisSector, Statistic};
 use stock_features::regime_window::{REGIME_WINDOW_DAYS, WindowRefusal, basis_regime_of};
 
@@ -683,10 +683,13 @@ impl RegimeBasisBook {
         // (basis, session) → the newest revision read, and the refusals.
         let mut converted: BTreeMap<(String, NaiveDate), u32> = BTreeMap::new();
         let mut refusals: Vec<(String, NaiveDate, u32, String)> = Vec::new();
+        // A provisional US row is not its session's bar (`lake_daily.rs`, "A provisional
+        // row"): the basis reads the session from its final revision on, as the lanes do.
         for row in committed
             .rows
             .iter()
             .filter(|row| wanted.contains(&row.instrument_id))
+            .filter(|row| provisional_session(row, calendar).is_none())
         {
             // The daily feed's conversion, then the store's bar: a refusal of
             // either is the basis's session, not the partition's (module doc,

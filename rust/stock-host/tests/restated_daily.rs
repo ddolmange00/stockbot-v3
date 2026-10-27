@@ -442,9 +442,25 @@ fn commit_edited_months(
     dated: Option<i64>,
     edit: &dyn Fn(&mut BarRow),
 ) {
+    commit_expanded_months(lake, writer, history, outside, dated, &|mut row| {
+        edit(&mut row);
+        vec![row]
+    });
+}
+
+/// [`commit_months`] with every row replaced by the rows `expand` makes of it — a bar's
+/// revisions side by side, as a generation holds them.
+fn commit_expanded_months(
+    lake: &Path,
+    writer: &str,
+    history: &History,
+    outside: bool,
+    dated: Option<i64>,
+    expand: &dyn Fn(BarRow) -> Vec<BarRow>,
+) {
     let mut writer = LakeWriter::without_row_ingest_clock(lake.to_path_buf(), writer);
-    for (partition, mut rows) in history.partitions(outside) {
-        rows.iter_mut().for_each(edit);
+    for (partition, rows) in history.partitions(outside) {
+        let rows: Vec<BarRow> = rows.into_iter().flat_map(expand).collect();
         let manifest = writer
             .commit(&CommitUnit {
                 partition: partition.clone(),
@@ -1671,4 +1687,142 @@ fn a_refused_row_of_the_running_feed_is_said_and_contained_to_its_instrument() {
     // Said once: the next probe over the same generation refuses nothing
     // (`Rig::tick_at` holds the tick to no producer refusal).
     rig.tick_at(commit + 2 * DAILY_PROBE_NS + 2 * NS);
+}
+
+/// 2026-10-27 lead (`lake_daily.rs`, "A provisional row"): KIS's US daily bar fetched mid
+/// after-hours (the 07:00 / 07:15 KST passes, ET 18:00-18:15) still counts extended-session
+/// prints — 648 US scenarios of 10-27 were built on such bars of 10-26 — so the ingest writes a
+/// bar received before its close + 15 h `DEGRADED`. The runner reads none of it: the warmup, the
+/// daily feed and every decided view hold the session before; the session enters the lane, common
+/// truth (its breakout included) and the decided views with its final revision — the 20:20 KST
+/// pass (ET 07:20), the first fetch after the rule's instant, `HEALTHY` and so the next revision
+/// even with the same prices.
+#[test]
+fn a_provisional_us_daily_row_reaches_no_lane_or_decision_until_its_final_revision() {
+    const FULL: i64 = 23_400 * NS;
+    let days = sessions_from(wall(), 40);
+    let (previous, d, s) = days
+        .windows(3)
+        .find(|pair| {
+            pair[0].0.month() == pair[1].0.month()
+                && pair[1].2 - pair[1].1 == FULL
+                && pair[2].2 - pair[2].1 == FULL
+                && pair[1].2 > wall() + HOUR
+                && pair[2].1 - pair[1].2 > 16 * HOUR
+        })
+        .map(|pair| (pair[0], pair[1], pair[2]))
+        .expect("three full sessions ahead, a night between the last two");
+    let history = History::new(s.1);
+    assert_eq!(history.to(), d.0, "the history ends on D");
+    // 07:15 KST under EDT: 2 h 15 min after D's close.
+    let provisional_at = d.2 + 2 * HOUR + 15 * MINUTE;
+    let provisional = move |mut row: BarRow| {
+        if row.ts_ns == d.1 {
+            row.quality = "DEGRADED".into();
+            row.pit_available_at_ns = provisional_at;
+        }
+        row
+    };
+    let lake = Temp::new();
+    commit_expanded_months(
+        &lake.0,
+        "us-daily",
+        &history,
+        false,
+        Some(provisional_at + 5 * MINUTE),
+        &|row| vec![provisional(row)],
+    );
+
+    let calls: Calls = Rc::default();
+    let mut rig = Rig::new();
+    rig.ahead_ns = provisional_at + 10 * MINUTE - wall();
+    let mut at = rig.reboot_with(&lake.0, &history, Box::new(Recorder(Rc::clone(&calls))));
+    loop {
+        at += NS;
+        if !rig.tick_at(at).catching_up {
+            break;
+        }
+    }
+    let lane = |rig: &Rig| -> Vec<(i64, u32, i64)> {
+        rig.runner()
+            .bars()
+            .completed(INSTRUMENT, Timeframe::D1)
+            .map(|bar| {
+                (
+                    bar.provenance.occurred_at_ns,
+                    bar.provenance.revision,
+                    bar.provenance.available_at_ns,
+                )
+            })
+            .collect()
+    };
+    let before = lane(&rig);
+    assert_eq!(before.len(), history.days.len() - 1, "D is not in the lane");
+    assert_eq!(before.last().map(|bar| bar.0), Some(previous.2));
+    let held = rig.held();
+    assert_eq!(
+        held.latest_daily,
+        Some(previous.2),
+        "D's provisional bar is no fact"
+    );
+    assert_ne!(held.breakout, Some(true), "D's breakout is not read off it");
+    let decided = |calls: &Calls| -> Vec<Option<i64>> {
+        calls
+            .borrow()
+            .iter()
+            .flatten()
+            .filter(|(instrument, _)| instrument == INSTRUMENT)
+            .map(|(_, daily)| *daily)
+            .collect()
+    };
+    let first = decided(&calls);
+    assert!(!first.is_empty(), "{INSTRUMENT} is decided");
+    assert!(
+        first.iter().all(|daily| *daily == Some(previous.2)),
+        "no decision read D's provisional bar: {first:?}"
+    );
+
+    // The final pass: D's rows again, revision 1, HEALTHY, received at ET 07:20 — the
+    // provisional revision 0 kept beside them.
+    let final_at = d.2 + 15 * HOUR + 20 * MINUTE;
+    assert!(final_at + 3 * DAILY_PROBE_NS < s.1, "before S opens");
+    commit_expanded_months(
+        &lake.0,
+        "us-daily-final",
+        &history,
+        false,
+        Some(final_at + MINUTE),
+        &|row| {
+            if row.ts_ns != d.1 {
+                return vec![row];
+            }
+            let mut last = row.clone();
+            last.revision = 1;
+            last.pit_available_at_ns = final_at;
+            vec![provisional(row), last]
+        },
+    );
+    let mut at = final_at + MINUTE + DAILY_PROBE_NS + NS;
+    for _ in 0..8 {
+        let report = rig.tick_at(at);
+        if !report.catching_up && report.inputs == 0 {
+            break;
+        }
+        at += NS;
+    }
+    let after = lane(&rig);
+    assert_eq!(after.len(), history.days.len(), "D entered the lane");
+    assert_eq!(
+        after.last(),
+        Some(&(d.2, 1, final_at)),
+        "at its final revision"
+    );
+    let held = rig.held();
+    assert_eq!(held.latest_daily, Some(d.2));
+    assert_eq!(held.breakout, Some(true), "D's breakout, off its final bar");
+    assert!(
+        decided(&calls).contains(&Some(d.2)),
+        "a decision reads D's final bar: {:?}",
+        decided(&calls)
+    );
 }
