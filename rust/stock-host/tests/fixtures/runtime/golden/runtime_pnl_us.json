@@ -444,6 +444,7 @@
           "fees": "0",
           "fees_basis": "PAPER_COST_SCHEDULE",
           "fill_count": 0,
+          "fill_price_sources": {},
           "fills_through": 0,
           "holdings_value": "0",
           "price_source": "LAKE_D1",
@@ -503,6 +504,7 @@
           "fees": "0",
           "fees_basis": "PAPER_COST_SCHEDULE",
           "fill_count": 0,
+          "fill_price_sources": {},
           "fills_through": 0,
           "holdings_value": "0",
           "price_source": "LAKE_D1",
@@ -562,6 +564,7 @@
           "fees": "0",
           "fees_basis": "PAPER_COST_SCHEDULE",
           "fill_count": 0,
+          "fill_price_sources": {},
           "fills_through": 0,
           "holdings_value": "0",
           "price_source": "LAKE_D1",
@@ -629,6 +632,7 @@
           "fees": "0",
           "fees_basis": "PAPER_COST_SCHEDULE",
           "fill_count": 0,
+          "fill_price_sources": {},
           "fills_through": 0,
           "holdings_value": "0",
           "price_source": "LAKE_D1",
@@ -816,6 +820,7 @@
           "fees": "0",
           "fees_basis": "PAPER_COST_SCHEDULE",
           "fill_count": 0,
+          "fill_price_sources": {},
           "fills_through": 0,
           "holdings_value": "0",
           "price_source": "LAKE_D1",
@@ -1364,6 +1369,10 @@
       "date_sources": {},
       "sells": [],
       "undated_fills": 0
+    },
+    "restored_fills": {
+      "fee_basis": "PAPER_COST_SCHEDULE",
+      "fills": []
     },
     "row_defects": [],
     "rules": {

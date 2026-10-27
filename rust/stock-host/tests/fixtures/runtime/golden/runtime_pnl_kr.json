@@ -410,6 +410,9 @@
           "fees": "33",
           "fees_basis": "PAPER_COST_SCHEDULE",
           "fill_count": 1,
+          "fill_price_sources": {
+            "BROKER_FILL_NOTICE": 1
+          },
           "fills_through": 1,
           "holdings_value": "235000",
           "price_source": "LAKE_D1",
@@ -461,6 +464,9 @@
           "fees": "522",
           "fees_basis": "PAPER_COST_SCHEDULE",
           "fill_count": 2,
+          "fill_price_sources": {
+            "BROKER_FILL_NOTICE": 3
+          },
           "fills_through": 3,
           "holdings_value": "52000",
           "price_source": "LAKE_D1",
@@ -520,6 +526,9 @@
           "fees": "15",
           "fees_basis": "PAPER_COST_SCHEDULE",
           "fill_count": 1,
+          "fill_price_sources": {
+            "BROKER_FILL_NOTICE": 4
+          },
           "fills_through": 4,
           "holdings_value": "154000",
           "price_source": "LAKE_D1",
@@ -695,6 +704,9 @@
           "fees": "236",
           "fees_basis": "PAPER_COST_SCHEDULE",
           "fill_count": 1,
+          "fill_price_sources": {
+            "BROKER_FILL_NOTICE": 5
+          },
           "fills_through": 5,
           "holdings_value": null,
           "holdings_value_blank_reason": {
@@ -840,6 +852,9 @@
           "fees": "460",
           "fees_basis": "PAPER_COST_SCHEDULE",
           "fill_count": 2,
+          "fill_price_sources": {
+            "BROKER_FILL_NOTICE": 7
+          },
           "fills_through": 7,
           "holdings_value": "54000",
           "price_source": "LAKE_D1",
@@ -900,6 +915,9 @@
           "fees": "0",
           "fees_basis": "PAPER_COST_SCHEDULE",
           "fill_count": 0,
+          "fill_price_sources": {
+            "BROKER_FILL_NOTICE": 7
+          },
           "fills_through": 7,
           "holdings_value": null,
           "holdings_value_blank_reason": {
@@ -1216,6 +1234,88 @@
         }
       ],
       "undated_fills": 0
+    },
+    "restored_fills": {
+      "fee_basis": "PAPER_COST_SCHEDULE",
+      "fills": [
+        {
+          "fee": "33",
+          "id": "kis-paper:20261020:0000034922:100000:1:233500",
+          "instrument_id": "005930",
+          "lot_events": 1,
+          "notional": "233500",
+          "price_source": "BROKER_FILL_NOTICE",
+          "qty": "1",
+          "session": "2026-10-20",
+          "side": "BUY"
+        },
+        {
+          "fee": "514",
+          "id": "kis-paper:20261021:0000034930:100000:1:240000",
+          "instrument_id": "005930",
+          "lot_events": 1,
+          "notional": "240000",
+          "price_source": "BROKER_FILL_NOTICE",
+          "qty": "1",
+          "session": "2026-10-21",
+          "side": "SELL"
+        },
+        {
+          "fee": "15",
+          "id": "kis-paper:20261022:0000034940:100000:1:100000",
+          "instrument_id": "000660",
+          "lot_events": 1,
+          "notional": "100000",
+          "price_source": "BROKER_FILL_NOTICE",
+          "qty": "1",
+          "session": "2026-10-22",
+          "side": "BUY"
+        },
+        {
+          "fee": "236",
+          "id": "kis-paper:20261023:0000034950:100000:1:1100000",
+          "instrument_id": "000660",
+          "lot_events": 1,
+          "notional": "110000",
+          "price_source": "BROKER_FILL_NOTICE",
+          "qty": "1",
+          "session": "2026-10-23",
+          "side": "SELL"
+        },
+        {
+          "fee": "29",
+          "id": "kis-paper:20261026:0000034970:100000:1:200000",
+          "instrument_id": "035420",
+          "lot_events": 1,
+          "notional": "200000",
+          "price_source": "BROKER_FILL_NOTICE",
+          "qty": "1",
+          "session": "2026-10-26",
+          "side": "BUY"
+        },
+        {
+          "fee": "431",
+          "id": "kis-paper:20261026:0000034980:140000:1:201000",
+          "instrument_id": "035420",
+          "lot_events": 1,
+          "notional": "201000",
+          "price_source": "BROKER_FILL_NOTICE",
+          "qty": "1",
+          "session": "2026-10-26",
+          "side": "SELL"
+        },
+        {
+          "fee": "8",
+          "id": "kis-paper:20261021:0000034960:110000:1:50000",
+          "instrument_id": "035720",
+          "lot_events": 1,
+          "notional": "50000",
+          "price_source": "BROKER_FILL_NOTICE",
+          "qty": "1",
+          "session": "2026-10-21",
+          "side": "BUY"
+        }
+      ]
     },
     "row_defects": [],
     "rules": {
