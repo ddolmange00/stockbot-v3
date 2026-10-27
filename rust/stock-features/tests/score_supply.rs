@@ -57,8 +57,9 @@ fn an_empty_supply_states_every_reading_once_and_each_a_cause() {
         supply.records
     );
     // 3 D1 volume + 5 geometry + breadth + 3 heat + 2 RS + 5 index + 9 KR flows + 3 intraday +
-    // rvol_tod + leader + 6 view + no_news + 11 book/flow + 4 draft + room + 3 zone.
-    assert_eq!(ids.len(), 59, "{ids:?}");
+    // rvol_tod + leader + 6 view (sma200_extension_pct since the V3 tables) + catalyst + no_news +
+    // 11 book/flow + 4 draft + room + 3 zone.
+    assert_eq!(ids.len(), 60, "{ids:?}");
     assert!(
         supply.stated.iter().all(|(_, reading)| reading.is_err()),
         "{:?}",
