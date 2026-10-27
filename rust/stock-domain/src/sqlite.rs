@@ -251,6 +251,13 @@ pub const RUNNER_CURSOR_DDL: &str = include_str!("../migrations/runner_cursor.sq
 /// recorded and its readers add the rows.
 pub const NAV_RESTATEMENT_DDL: &str = include_str!("../migrations/runtime_nav_restatement.sql");
 
+/// The corrections of recorded account closes (`migrations/account_day_restatement.sql`,
+/// generation 31, 정민님 2026-10-28): one row per correction of an `account_day` row,
+/// append-only — the row itself stays as recorded and its readers take the newest correction
+/// ([`day_records::account_day_restatements`]).
+pub const ACCOUNT_DAY_RESTATEMENT_DDL: &str =
+    include_str!("../migrations/account_day_restatement.sql");
+
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runtime.sql"),
@@ -275,6 +282,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/day_records.sql"),
     include_str!("../migrations/runner_cursor.sql"),
     include_str!("../migrations/runtime_nav_restatement.sql"),
+    include_str!("../migrations/account_day_restatement.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -436,7 +444,10 @@ pub const RUNTIME_DDL: &str = concat!(
 /// Generation 30 (정민님 2026-10-27) lets `execution_restatements` state a fill's price
 /// (`FILL_PRICE`, `migrate::RUNTIME_29_TO_30`): the table is rebuilt to widen its CHECK, every
 /// row carried verbatim. A generation-29 build refuses the file afterwards.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 30;
+/// Generation 31 (정민님 2026-10-28) adds the corrections of recorded account closes
+/// ([`ACCOUNT_DAY_RESTATEMENT_DDL`], `migrate::RUNTIME_30_TO_31`): additive, empty at migration,
+/// no table rebuilt. A generation-30 build refuses the file afterwards.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 31;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

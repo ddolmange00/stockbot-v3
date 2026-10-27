@@ -1035,7 +1035,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (26, 27),
             (27, 28),
             (28, 29),
-            (29, sqlite::RUNTIME_SCHEMA_VERSION)
+            (29, 30),
+            (30, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -3414,13 +3415,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (26, 27),
             (27, 28),
             (28, 29),
-            (29, sqlite::RUNTIME_SCHEMA_VERSION)
+            (29, 30),
+            (30, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 25],
+        vec![5; 26],
         "nothing is published until the whole path commits"
     );
 
@@ -4177,20 +4179,32 @@ fn identifiers(sql: &str) -> std::collections::BTreeSet<String> {
 /// concatenated in that release's order (`tests/fixtures/runtime_ddl_28.sql`).
 const RUNTIME_DDL_28: &str = include_str!("fixtures/runtime_ddl_28.sql");
 
-/// `RUNTIME_DDL` as generation 29 had it: today's without the closes' corrections
+/// `RUNTIME_DDL` as generation 30 had it: today's without the corrections of the recorded
+/// account closes (`sqlite::ACCOUNT_DAY_RESTATEMENT_DDL`, new at 31), found exactly once.
+fn runtime_ddl_30() -> String {
+    assert_eq!(
+        sqlite::RUNTIME_DDL
+            .matches(sqlite::ACCOUNT_DAY_RESTATEMENT_DDL)
+            .count(),
+        1,
+        "the account closes' corrections"
+    );
+    sqlite::RUNTIME_DDL.replace(sqlite::ACCOUNT_DAY_RESTATEMENT_DDL, "")
+}
+
+/// `RUNTIME_DDL` as generation 29 had it: generation 30's without the closes' corrections
 /// (`sqlite::NAV_RESTATEMENT_DDL`, new at 30) and with `execution_restatements` admitting no
 /// `FILL_PRICE` — the one object generation 30 changes
 /// (`migrations/steps/runtime_fill_price_29_to_30.sql`). Each cut is found exactly once, in
 /// the line endings the DDL was checked out with.
 fn runtime_ddl_29() -> String {
+    let at_30 = runtime_ddl_30();
     assert_eq!(
-        sqlite::RUNTIME_DDL
-            .matches(sqlite::NAV_RESTATEMENT_DDL)
-            .count(),
+        at_30.matches(sqlite::NAV_RESTATEMENT_DDL).count(),
         1,
         "the closes' corrections"
     );
-    let without = sqlite::RUNTIME_DDL.replace(sqlite::NAV_RESTATEMENT_DDL, "");
+    let without = at_30.replace(sqlite::NAV_RESTATEMENT_DDL, "");
     let ddl = without.as_str();
     let nl = if ddl.contains("\r\n") { "\r\n" } else { "\n" };
     let kinds_30 = "kind IN ('LOT_BOOK','LOT_FEE','CASH','LOT_ADOPTED','FILL_PRICE')),";
@@ -4225,7 +4239,7 @@ fn runtime_generation_30_is_generation_29_with_a_fill_price_restatement() {
     assert_eq!((report.from, report.to, report.steps_applied), (29, 30, 2));
     let migrated = schema_objects(&conn);
     let at_30 = Scratch::new("runtime-30-fresh");
-    let fresh = schema_objects(&fresh_file(&at_30, sqlite::RUNTIME_DDL, 30));
+    let fresh = schema_objects(&fresh_file(&at_30, &runtime_ddl_30(), 30));
     assert_eq!(migrated, fresh, "the step lands the generation-30 schema");
     let changed: Vec<(&str, &str, bool)> = fresh
         .iter()
@@ -4304,8 +4318,100 @@ fn runtime_generation_29_to_30_carries_every_restatement() {
         "a fill price states no quantity"
     );
     let before = schema_objects(&conn);
-    conn.execute_batch(sqlite::RUNTIME_DDL)
+    conn.execute_batch(&runtime_ddl_30())
         .expect("the generation-30 DDL runs over the migrated file");
+    assert_eq!(
+        schema_objects(&conn),
+        before,
+        "the open's DDL creates nothing new"
+    );
+}
+
+/// Generation 31 (정민님 2026-10-28): a fresh generation-30 file moved by the 30 → 31 step has
+/// exactly the objects — and the `CREATE` text of each — a file built from `RUNTIME_DDL` has;
+/// the account closes' corrections and their two triggers are new, nothing else moved and no
+/// table is rebuilt (the step is additive).
+#[test]
+fn runtime_generation_31_is_generation_30_with_the_account_closes_corrections() {
+    let at_30 = Scratch::new("runtime-30-fresh-31");
+    let mut conn = fresh_file(&at_30, &runtime_ddl_30(), 30);
+    let before = schema_objects(&conn);
+    let report = migrate::apply_plan(&mut conn, &[&migrate::RUNTIME_30_TO_31], 30, 31)
+        .expect("generation 30 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (30, 31, 1));
+    let migrated = schema_objects(&conn);
+    let at_31 = Scratch::new("runtime-31-fresh");
+    let fresh = schema_objects(&fresh_file(&at_31, sqlite::RUNTIME_DDL, 31));
+    assert_eq!(migrated, fresh, "the step lands the generation-31 schema");
+    let changed: Vec<(&str, &str, bool)> = fresh
+        .iter()
+        .filter(|(key, value)| before.get(*key) != Some(*value))
+        .map(|((kind, name), _)| {
+            (
+                kind.as_str(),
+                name.as_str(),
+                before.contains_key(&(kind.clone(), name.clone())),
+            )
+        })
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            ("table", "account_day_restatement", false),
+            ("trigger", "account_day_restatement_no_delete", false),
+            ("trigger", "account_day_restatement_no_update", false),
+        ]
+    );
+    assert!(
+        before.keys().all(|key| fresh.contains_key(key)),
+        "nothing goes"
+    );
+}
+
+/// Generation 31: the 30 → 31 step keeps every recorded close as it was, the corrections start
+/// empty, and a correction names a recorded close (the foreign key) and is append-only.
+#[test]
+fn runtime_generation_30_to_31_keeps_every_close_and_corrections_are_append_only() {
+    let scratch = Scratch::new("runtime-30-to-31");
+    let mut conn = fresh_file(&scratch, &runtime_ddl_30(), 30);
+    conn.execute_batch(
+        "INSERT INTO account_day (session,account_id,market,currency,scale,total_eval_raw,
+           cash_raw,orderable_raw,realized_pnl_raw,fees_raw,tax_raw,nav_raw,source,as_of_ns)
+         VALUES ('2026-10-27','US-PAPER-1','US','USD',4,976551890,103365300,79006300,
+           NULL,NULL,NULL,NULL,'US 합산',1793131215176472600);",
+    )
+    .expect("a generation-30 close");
+    let closes = dump(&conn, "account_day");
+    migrate::apply_plan(&mut conn, &[&migrate::RUNTIME_30_TO_31], 30, 31)
+        .expect("generation 30 migrates");
+    assert_eq!(user_version(scratch.path()), 31);
+    assert_eq!(dump(&conn, "account_day"), closes, "kept as recorded");
+    assert!(dump(&conn, "account_day_restatement").is_empty());
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .expect("foreign keys");
+    let correct = "INSERT INTO account_day_restatement (session,account_id,market,restatement_no,
+         scale,total_eval_raw,cash_raw,orderable_raw,approval,cause,applied_at_ns)
+         VALUES (?1,'US-PAPER-1','US',1,4,982812890,109626300,109626300,'owner','batch',1)";
+    conn.execute(correct, rusqlite::params!["2026-10-27"])
+        .expect("a recorded close is corrected");
+    assert!(
+        conn.execute(correct, rusqlite::params!["2026-10-26"])
+            .is_err(),
+        "a correction names a recorded close"
+    );
+    assert!(
+        conn.execute_batch("UPDATE account_day_restatement SET cash_raw = 0")
+            .is_err(),
+        "no update"
+    );
+    assert!(
+        conn.execute_batch("DELETE FROM account_day_restatement")
+            .is_err(),
+        "no delete"
+    );
+    let before = schema_objects(&conn);
+    conn.execute_batch(sqlite::RUNTIME_DDL)
+        .expect("the generation-31 DDL runs over the migrated file");
     assert_eq!(
         schema_objects(&conn),
         before,

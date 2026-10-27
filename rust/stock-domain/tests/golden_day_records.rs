@@ -505,6 +505,112 @@ fn the_account_close_is_one_row_per_session_and_keeps_unreported_values_null() {
     );
 }
 
+/// Generation 31 (정민님 2026-10-28): a recorded close is corrected by appending — the first
+/// correction is number 1, the same correction again writes nothing, another is number 2 — and
+/// the recorded row stays as it was. A close with no row, or a correction at another scale than
+/// the row's, is refused; the corrections read back oldest first after a reopen.
+#[test]
+fn a_recorded_close_is_corrected_by_appending_and_the_row_stays() {
+    let scratch = Scratch::new("account-restate");
+    let mut writer = scratch.open();
+    let close = AccountDay {
+        session: "2026-10-27".to_string(),
+        account_id: "US-PAPER-1".to_string(),
+        market: "US".to_string(),
+        currency: "USD".to_string(),
+        scale: 4,
+        total_eval_raw: 976_551_890,
+        cash_raw: 103_365_300,
+        orderable_raw: Some(79_006_300),
+        realized_pnl_raw: None,
+        fees_raw: None,
+        tax_raw: None,
+        nav_raw: None,
+        source: "US 합산".to_string(),
+        as_of_ns: NOON_NS,
+    };
+    let fixed = day_records::AccountDayCorrection {
+        session: close.session.clone(),
+        account_id: close.account_id.clone(),
+        market: close.market.clone(),
+        scale: 4,
+        total_eval_raw: 982_812_890,
+        cash_raw: 109_626_300,
+        orderable_raw: Some(109_626_300),
+        approval: "owner 10-28".to_string(),
+        cause: "before the batch".to_string(),
+        applied_at_ns: NOON_NS + 1,
+    };
+    let refused = writer
+        .write_transaction(|tx| day_records::restate_account_day(tx, &fixed))
+        .expect_err("no recorded close yet");
+    assert_eq!(invalid_field(refused), "account_day_restatement.session");
+    let written = writer
+        .write_transaction(|tx| {
+            day_records::write_account_day(tx, &close)?;
+            let first = day_records::restate_account_day(tx, &fixed)?;
+            let again = day_records::restate_account_day(
+                tx,
+                &day_records::AccountDayCorrection {
+                    applied_at_ns: NOON_NS + 2,
+                    ..fixed.clone()
+                },
+            )?;
+            let second = day_records::restate_account_day(
+                tx,
+                &day_records::AccountDayCorrection {
+                    total_eval_raw: 982_812_891,
+                    ..fixed.clone()
+                },
+            )?;
+            Ok((first, again, second))
+        })
+        .expect("written");
+    assert_eq!(
+        written,
+        (
+            (Written::Inserted, 1),
+            (Written::Unchanged, 1),
+            (Written::Inserted, 2)
+        )
+    );
+    let refused = writer
+        .write_transaction(|tx| {
+            day_records::restate_account_day(
+                tx,
+                &day_records::AccountDayCorrection {
+                    scale: 2,
+                    ..fixed.clone()
+                },
+            )
+        })
+        .expect_err("another scale");
+    assert_eq!(invalid_field(refused), "account_day_restatement.scale");
+    drop(writer);
+
+    let writer = scratch.open();
+    assert_eq!(
+        writer
+            .read(|conn| day_records::account_day(conn, "2026-10-27", "US-PAPER-1", "US"))
+            .expect("row"),
+        Some(close),
+        "the recorded row stays"
+    );
+    let corrections = writer
+        .read(|conn| {
+            day_records::account_day_restatements(conn, "2026-10-27", "US-PAPER-1", "US")
+        })
+        .expect("corrections");
+    assert_eq!(
+        corrections
+            .iter()
+            .map(|c| (c.restatement_no, c.correction.total_eval_raw))
+            .collect::<Vec<_>>(),
+        [(1, 982_812_890), (2, 982_812_891)]
+    );
+    assert_eq!(corrections[0].correction, fixed);
+}
+
 /// FIX-1025 E9: an A/B candidate's gate verdict is written when its codes move and only then (the
 /// numbers of a verdict that stays are not a new record), never moves the card's `updated_ns`, and
 /// a name without a row has no document to carry it. A name the gate left out is its own row,

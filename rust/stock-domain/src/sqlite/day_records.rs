@@ -7,7 +7,10 @@
 //! (`candidate_day.gate_*` of an A/B candidate — [`write_candidate_gate`] —,
 //! `candidate_day_gate` of a name the §2 gate left out — [`write_gate_name`])
 //! and the runner's alert instants no other fact keeps (`alert_event`,
-//! [`write_alert_event`]), FIX-1025 E9 · E10.
+//! [`write_alert_event`]), FIX-1025 E9 · E10; and, from generation 31, the
+//! corrections of a recorded account close, append-only
+//! (`account_day_restatement`, [`restate_account_day`] — the close's row
+//! itself is never rewritten).
 //!
 //! **Storage layer only.** The rows are built above this crate — the card
 //! from `plan::preview_card` / the standing rank's basis, the lot note from
@@ -1061,6 +1064,148 @@ pub fn account_day(
             },
         )
         .optional()?)
+}
+
+/// A correction of an account's recorded close (generation 31,
+/// `migrations/account_day_restatement.sql`), as asked for: the close's figures as they should
+/// have been, at the recorded row's scale, who approved it and why.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AccountDayCorrection {
+    pub session: String,
+    pub account_id: String,
+    pub market: String,
+    pub scale: u8,
+    pub total_eval_raw: i64,
+    pub cash_raw: i64,
+    pub orderable_raw: Option<i64>,
+    /// Who approved the correction, and when — one line.
+    pub approval: String,
+    /// Why the recorded close was wrong — one line.
+    pub cause: String,
+    pub applied_at_ns: i64,
+}
+
+/// A stored correction of an account's close: its number (1, 2, … per close; the highest is the
+/// one the close's readers take) and what it said.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AccountDayRestatement {
+    pub restatement_no: i64,
+    #[serde(flatten)]
+    pub correction: AccountDayCorrection,
+}
+
+/// Appends `correction` to its close's corrections: [`Written::Inserted`] as the next number,
+/// [`Written::Unchanged`] (nothing written) when the newest correction already states the same
+/// figures, approval and cause — so a resumed install writes nothing again. The close's own row
+/// is never touched.
+///
+/// # Errors
+///
+/// [`DomainError::InvalidField`] for a malformed correction, a close with no recorded row, or a
+/// scale other than the recorded row's; [`DomainError::Sqlite`] for any other SQLite failure.
+pub fn restate_account_day(
+    tx: &Transaction<'_>,
+    correction: &AccountDayCorrection,
+) -> Result<(Written, i64), DomainError> {
+    let row = correction;
+    require_date(&row.session, "account_day_restatement.session")?;
+    require_text(&row.account_id, 128, "account_day_restatement.account_id")?;
+    require_code(&row.market, &MARKETS, "account_day_restatement.market")?;
+    require_text(&row.approval, 256, "account_day_restatement.approval")?;
+    require_text(&row.cause, 1000, "account_day_restatement.cause")?;
+    require_instant(row.applied_at_ns, "account_day_restatement.applied_at_ns")?;
+    let Some(recorded) = account_day(tx, &row.session, &row.account_id, &row.market)? else {
+        return Err(invalid(
+            "account_day_restatement.session",
+            "the close has no recorded row to correct",
+        ));
+    };
+    if recorded.scale != row.scale {
+        return Err(invalid(
+            "account_day_restatement.scale",
+            &format!("must be the recorded row's scale {}", recorded.scale),
+        ));
+    }
+    let newest = account_day_restatements(tx, &row.session, &row.account_id, &row.market)?
+        .pop();
+    if let Some(newest) = &newest {
+        let said = &newest.correction;
+        if (
+            said.total_eval_raw,
+            said.cash_raw,
+            said.orderable_raw,
+            &said.approval,
+            &said.cause,
+        ) == (
+            row.total_eval_raw,
+            row.cash_raw,
+            row.orderable_raw,
+            &row.approval,
+            &row.cause,
+        ) {
+            return Ok((Written::Unchanged, newest.restatement_no));
+        }
+    }
+    let number = newest.map_or(1, |newest| newest.restatement_no + 1);
+    tx.execute(
+        "INSERT INTO account_day_restatement
+           (session, account_id, market, restatement_no, scale, total_eval_raw, cash_raw,
+            orderable_raw, approval, cause, applied_at_ns)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            row.session,
+            row.account_id,
+            row.market,
+            number,
+            row.scale,
+            row.total_eval_raw,
+            row.cash_raw,
+            row.orderable_raw,
+            row.approval,
+            row.cause,
+            row.applied_at_ns
+        ],
+    )?;
+    Ok((Written::Inserted, number))
+}
+
+/// Every correction of the account's close of `session`, oldest first (the last is the one the
+/// close's readers take); empty when it has none.
+///
+/// # Errors
+///
+/// [`DomainError::Sqlite`] when the rows cannot be read.
+pub fn account_day_restatements(
+    conn: &Connection,
+    session: &str,
+    account_id: &str,
+    market: &str,
+) -> Result<Vec<AccountDayRestatement>, DomainError> {
+    let mut stmt = conn.prepare(
+        "SELECT restatement_no, scale, total_eval_raw, cash_raw, orderable_raw, approval, cause,
+                applied_at_ns
+           FROM account_day_restatement
+          WHERE session = ?1 AND account_id = ?2 AND market = ?3
+          ORDER BY restatement_no",
+    )?;
+    let rows = stmt.query_map(params![session, account_id, market], |sql| {
+        Ok(AccountDayRestatement {
+            restatement_no: sql.get(0)?,
+            correction: AccountDayCorrection {
+                session: session.to_string(),
+                account_id: account_id.to_string(),
+                market: market.to_string(),
+                scale: sql.get(1)?,
+                total_eval_raw: sql.get(2)?,
+                cash_raw: sql.get(3)?,
+                orderable_raw: sql.get(4)?,
+                approval: sql.get(5)?,
+                cause: sql.get(6)?,
+                applied_at_ns: sql.get(7)?,
+            },
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 #[derive(Clone, Copy)]

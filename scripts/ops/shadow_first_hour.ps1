@@ -49,9 +49,9 @@ param(
     # still own open lots (stockctl packages list `held: true`); empty = none expected, any held
     # version is still listed and must be NO_NEW.
     [string[]]$ExpectHeld = @(),
-    # The release's generations (runtime 30 since 8fb0ab815 - FILL_PRICE restatement and the closes'
-    # corrections; execution 10 - plan/FIX-1025.md B7).
-    [int]$ExpectRuntimeGen = 30,
+    # The release's generations (runtime 31 since the account closes' corrections, 2026-10-28 - 30 was
+    # the FILL_PRICE restatement and the closes' corrections; execution 10 - plan/FIX-1025.md B7).
+    [int]$ExpectRuntimeGen = 31,
     [int]$ExpectExecGen = 10,
     # 결과 사본 — 저장소 밖(실행이 저장소에 추적 안 된 파일을 남기지 않게).
     [string]$OutDir = 'C:\stock\tmp\shadow-first-hour',

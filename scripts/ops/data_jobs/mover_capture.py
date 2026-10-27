@@ -9,7 +9,7 @@
 
 * 급등 = lake D1 수정주가 보기에서 전 세션 종가 대비 KR +15 % · US +20 % 이상 [U](KR ±30 % 한도 밖은
   설명 안 된 기업행위라 제외, 보기의 단절 뒤 세션도 제외 — 사유와 함께 로그).
-* 단계 = 러너 상태 폴더 ``runtime.sqlite``(읽기 전용, 세대 30)의 그날 기록 — A·B 후보 행(``candidate_day``)·
+* 단계 = 러너 상태 폴더 ``runtime.sqlite``(읽기 전용, 세대 31)의 그날 기록 — A·B 후보 행(``candidate_day``)·
   C·D 이름(``candidate_day_names``)·진입·청산 메모(``lot_note``)·lot 행(``position_state``) — NONE < CANDIDATE <
   WATCH < ENTRY < HELD. 진입 못 했으면 원인: C·D 등급(GRADE_NOT_ADMITTED) · 그날 C·D 로 내려감(GRADE_DROPPED) ·
   A·B 였지만 진입 없음(AB_NOT_ENTERED, 진입 안 한 이유는 기록하지 않음) · 후보가 아니면 장 전까지 봉의 셋업 판정

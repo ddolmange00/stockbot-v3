@@ -1144,6 +1144,17 @@ pub const RUNTIME_29_TO_30: Migration = Migration {
     steps: &[RUNTIME_FILL_PRICE_29_TO_30, super::NAV_RESTATEMENT_DDL],
 };
 
+/// `runtime.sqlite` generation 30 → 31 (정민님 2026-10-28): the corrections of recorded account
+/// closes arrive, empty ([`super::ACCOUNT_DAY_RESTATEMENT_DDL`]) — additive, `IF NOT EXISTS`
+/// throughout, no table rebuilt; every row stays as it is. A generation-30 build refuses the
+/// file afterwards, so a binary rollback across it needs the pre-migration copy of
+/// `runtime.sqlite`.
+pub const RUNTIME_30_TO_31: Migration = Migration {
+    from: 30,
+    to: 31,
+    steps: &[super::ACCOUNT_DAY_RESTATEMENT_DDL],
+};
+
 /// The execution table generation 10 no longer keeps: the three-arm shadow results
 /// (`plan/FIX-1025.md` B7). Its triggers go with it; `execution_reconcile` stays, read-only.
 pub const EXECUTION_DROP_9_TO_10: &str = "DROP TABLE IF EXISTS execution_shadow_results;\n";
@@ -1384,6 +1395,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     },
     RUNTIME_28_TO_29,
     RUNTIME_29_TO_30,
+    RUNTIME_30_TO_31,
 ];
 
 /// `execution.sqlite` generation 1 → 10.

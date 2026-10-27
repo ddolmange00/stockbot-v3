@@ -29,7 +29,7 @@
             "markets": [],
             "runtime": {
               "blank_reason": "러너 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전)",
-              "expected_generation": 30,
+              "expected_generation": 31,
               "generation": null,
               "status": "MISSING"
             },
