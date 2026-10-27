@@ -454,6 +454,54 @@ impl Series {
         }
     }
 
+    /// `fees_restored` · `fees_restored_basis` of `points` into `map`: Σ of each day's
+    /// restored fees (`fees_restored`, [`restore`]); blank with the first day's reason — naming
+    /// that day — when a day has none. Nothing for a Toss series (no fills are read).
+    fn put_fees_restored<'p>(
+        &self,
+        map: &mut Map<String, Value>,
+        points: impl IntoIterator<Item = &'p Point>,
+    ) {
+        if self.period_realized.is_some() {
+            return;
+        }
+        let mut total: Result<Amt, Value> = Ok(Amt::new(0, 0));
+        for point in points {
+            let day = point
+                .extra
+                .get("fees_restored")
+                .and_then(Value::as_str)
+                .and_then(Amt::parse);
+            let Some(day) = day else {
+                let mut reason = point
+                    .extra
+                    .get("fees_restored_blank_reason")
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        blank::not_applicable("복원하지 않은 세션 — 개설 기준 세션")
+                    });
+                let named = format!(
+                    "{} 세션의 복원 수수료가 없어 합계를 내지 않음 — {}",
+                    ymd(point.date),
+                    reason["text"].as_str().unwrap_or("사유 기록 없음")
+                );
+                if let Value::Object(fields) = &mut reason {
+                    fields.insert("text".into(), json!(named));
+                } else {
+                    reason = blank::not_ready(named, None, None, "");
+                }
+                total = Err(reason);
+                break;
+            };
+            total = total.and_then(|t| t.add(day).ok_or_else(overflow));
+        }
+        map.insert("fees_restored".into(), amt_value(&total));
+        map.insert("fees_restored_basis".into(), json!(PAPER_COST_SCHEDULE));
+        if let Err(why) = &total {
+            map.insert("fees_restored_blank_reason".into(), why.clone());
+        }
+    }
+
     /// Realized over `[from, to]`.
     fn realized_over(&self, from: NaiveDate, to: NaiveDate) -> (Result<Amt, Value>, usize) {
         match &self.realized {
@@ -663,6 +711,15 @@ impl Series {
         if let Err(why) = &unrealized {
             map.insert("unrealized_change_blank_reason".into(), why.clone());
         }
+        // The period's own sessions: from its first day (the baseline session's fills are
+        // before the opening) through today.
+        let baseline = self.baseline_session();
+        self.put_fees_restored(
+            &mut map,
+            self.points
+                .iter()
+                .filter(|p| p.date >= start && p.date <= self.today && Some(p.date) != baseline),
+        );
         Value::Object(map)
     }
 
@@ -834,6 +891,7 @@ impl Series {
                         map.insert(format!("{key}_blank_reason"), why.clone());
                     }
                 }
+                self.put_fees_restored(&mut map, group.iter().copied());
                 map.insert("sessions".into(), json!(group.len()));
                 map.insert(
                     "sessions_with_record".into(),
@@ -2832,6 +2890,48 @@ mod tests {
         assert_eq!(rows[2]["change"], "97");
         assert_eq!(rows[1]["close_basis"], BROKER_ACCOUNT_DAY);
         assert!(blank::reasonless_nulls(&Value::Array(rows)).is_empty());
+        // The month and the periods sum the days' restored fees (the baseline session has none
+        // and is not in them).
+        let months = s.months();
+        assert_eq!(months[0]["fees_restored"], "13");
+        assert_eq!(months[0]["fees_restored_basis"], PAPER_COST_SCHEDULE);
+        let periods = s.periods();
+        assert_eq!(periods["since_opening"]["fees_restored"], "13");
+        assert_eq!(periods["today"]["fees_restored"], "0");
+        // A day without restored fees blanks its month, naming the day.
+        let mut unpriced = bought("o1", "A", d(10, 22), 1, 0, 0);
+        unpriced.fee = Err(why(
+            "DESK_PNL_RESTORE_NO_FILL_PRICE",
+            &[("order", "kis-paper:20261022:0000004466".into())],
+            None,
+        ));
+        let gapped = restore(
+            Amt::new(5_000, 0),
+            &[bought("a1", "A", d(10, 21), 10, 1_000, 13), unpriced],
+            &[d(10, 21), d(10, 22)],
+            &mut lake,
+        );
+        let s = series(
+            vec![
+                close_point(d(10, 21), None, None, gapped.get(&d(10, 21)), &schedule),
+                close_point(d(10, 22), None, None, gapped.get(&d(10, 22)), &schedule),
+            ],
+            d(10, 22),
+        );
+        let month = &s.months()[0];
+        assert!(month["fees_restored"].is_null());
+        let why_blank = &month["fees_restored_blank_reason"];
+        assert_eq!(
+            why_blank["reason_code"],
+            "DESK_PNL_RESTORE_NO_FILL_PRICE{order=kis-paper:20261022:0000004466}"
+        );
+        assert!(
+            why_blank["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("2026-10-22 세션")
+        );
+        assert!(blank::reasonless_nulls(&Value::Array(s.months())).is_empty());
         let missing = restore(
             Amt::new(5_000, 0),
             &[bought("b1", "B", d(10, 22), 1, 10, 1)],
