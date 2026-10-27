@@ -2969,7 +2969,7 @@ fn setup_wait_value(
         Value::Null
     };
     let text = format!(
-        "기다리는 자리: 진입선 E {}{}(러너 후보 시나리오) · 조건: 패키지의 무장·발화 식 그대로(러너가 15분봉 마감마다 판정)",
+        "기다리는 자리: 진입선 {}{}(러너 후보 시나리오) · 조건: 패키지의 무장·발화 식 그대로(러너가 15분봉 마감마다 판정)",
         money(market, c.entry),
         zone.as_ref()
             .map_or(String::new(), |z| format!(" — {}", zone_words(market, z))),
@@ -5521,14 +5521,16 @@ fn summary_lines(
             // scenario, its entry line E — no chase band is stated. The package's
             // id and version stay in `package` (no raw id in a sentence, G1).
             let entry = str_of(&out["wait"], "trigger").and_then(|t| parse_price(t, close.scale()));
+            // In words (10-27 phone check, the desk's no-symbol rule): 진입선 without its
+            // chart letter E.
             let position = match entry {
                 Some(e) if close.raw() < e.raw() => format!(
-                    "진입선 E {}보다 {} 아래",
+                    "진입선 {}보다 {} 아래",
                     money(market, e),
                     bp(e, close, e).map_or("—".into(), pct_abs)
                 ),
                 Some(e) => format!(
-                    "진입선 E {} 위 {}",
+                    "진입선 {} 위 {}",
                     money(market, e),
                     bp(close, e, e).map_or("—".into(), pct_abs)
                 ),
