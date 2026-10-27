@@ -413,6 +413,17 @@ impl BrokerVenue {
         matches!(self, BrokerVenue::Toss)
     }
 
+    /// Whether the venue's day of fees and tax of 0 (KIS 잔고 `금일제비용`) is a statement that
+    /// nothing was charged. KIS 모의투자 states the day's figure while the day trades (KR-PAPER-1
+    /// 2026-10-27: 508, then 16,222) and answers 0 once it resets its day figures (about
+    /// 17:25 KST, the sold amount with it); its fill notices carry no fee, and its account's
+    /// declared fee table never charges 0 on a day with a fill — so its 0 states nothing and
+    /// each fill keeps the fee its table booked. A positive figure of it is the broker's.
+    /// A live venue's 0 is its statement.
+    pub const fn states_zero_day_fees(self) -> bool {
+        !self.is_paper()
+    }
+
     /// Whether an intent in `mode` may be sent to this venue at all: a paper
     /// venue takes `PAPER` only, a live venue the two real-money modes only.
     /// The counterfactual modes are sent nowhere.

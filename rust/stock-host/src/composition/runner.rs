@@ -14589,8 +14589,9 @@ impl Runner {
     ///   the reducer took it. One lot per pair: a pair the runner holds in two lots, or the ledger
     ///   in another lot, is named, not restated; a lot the ledger has no fill of yet is not one.
     /// * Fees (c): the broker's fees and tax of the day (`fees_today`) divided over the day's fills
-    ///   by notional (`LOT_FEE` rows); an answer that states none (KIS 모의 해외) leaves each fill
-    ///   its own fee, stated once a day (`BROKER_FEES_NOT_STATED`).
+    ///   by notional (`LOT_FEE` rows); an answer that states none (KIS 모의 해외), or a 0 from a
+    ///   venue whose 0 states nothing ([`stated_day_fees`]: KIS 모의 국내 after its day reset),
+    ///   leaves each fill its own fee, stated once a day (`BROKER_FEES_NOT_STATED`).
     /// * Cash (b): the ledger's free cash set to the broker's orderable cash less the buys sent
     ///   since that answer ([`broker_free_cash`], the figure the view's cash already is — a
     ///   `CASH` row), while the broker reads are fresh and the cash usable — so the durable
@@ -14848,7 +14849,7 @@ impl Runner {
                     .map(|unsettled| unsettled.is_empty())
             };
             let market = read.key.market();
-            match balance.fees_today {
+            match stated_day_fees(read.venue, balance.fees_today) {
                 Some(fees) => match settled(&*host, balance.as_of_ns) {
                     Ok(true) => {
                         if let Some(from_ns) = local_midnight_ns(market, balance.as_of_ns) {
@@ -14862,14 +14863,20 @@ impl Runner {
                 },
                 None => {
                     let day = local_date(market, balance.as_of_ns);
+                    let why = if balance.fees_today.is_some() {
+                        "states 금일제비용 0, which its venue answers once it resets the day's \
+                         figures (KIS 모의투자, about 17:25 KST) — not a figure"
+                    } else {
+                        "states no fees and tax of the day"
+                    };
                     refusals.insert(
                         format!("{account}:fees"),
                         (
                             account.clone(),
                             "BROKER_FEES_NOT_STATED",
                             format!(
-                                "{account} {day}: the broker's answer ({}) states no fees and tax \
-                                 of the day — each fill keeps its own fee",
+                                "{account} {day}: the broker's answer ({}) {why} — each fill \
+                                 keeps its own fee",
                                 balance.source_tr
                             ),
                         ),
@@ -16822,10 +16829,53 @@ fn frozen_sell_ceiling(
     Ok(held.saturating_sub(others).max(0))
 }
 
+/// The broker's fees and tax of the day as the ledger takes them ([`Runner::broker_restatements`]
+/// (c)): the answer's `fees_today`, unless it is 0 from a venue whose 0 states nothing
+/// ([`stock_execution::BrokerVenue::states_zero_day_fees`]: KIS 모의투자 answers 금일제비용 0 once
+/// it resets its day figures — KR-PAPER-1 2026-10-27 wrote 028670's six sell fills' 16,207 won of
+/// fee-table fees to 0 from it). A positive figure is the broker's, whatever the venue; a live
+/// venue's 0 is its statement. `None` = not stated: each fill keeps its own fee.
+fn stated_day_fees(
+    venue: Option<stock_execution::BrokerVenue>,
+    fees: Option<Money>,
+) -> Option<Money> {
+    fees.filter(|fees| {
+        fees.raw() != 0 || venue.is_some_and(stock_execution::BrokerVenue::states_zero_day_fees)
+    })
+}
+
 mod confirm;
 mod rank;
 mod resting;
 pub use resting::{PLAN_PER_SECTOR, RESTING_PER_SECTOR, RestingPass, RestingPolicy};
+
+#[cfg(test)]
+mod day_fees_gate {
+    use stock_domain::numeric::Money;
+    use stock_execution::BrokerVenue;
+
+    use super::stated_day_fees;
+
+    fn won(raw: i64) -> Option<Money> {
+        Some(Money::new(raw, 0).unwrap())
+    }
+
+    /// KIS 모의투자's 0 (its day reset) states nothing; its positive figure, and a live venue's
+    /// figure — 0 included — are the broker's; an answer without one states none.
+    #[test]
+    fn a_paper_zero_is_not_stated_and_a_live_zero_is() {
+        let paper = Some(BrokerVenue::KisPaper);
+        let live = Some(BrokerVenue::Toss);
+        assert_eq!(stated_day_fees(paper, won(0)), None, "the paper reset");
+        assert_eq!(stated_day_fees(paper, won(16_222)), won(16_222));
+        assert_eq!(stated_day_fees(paper, None), None);
+        assert_eq!(stated_day_fees(live, won(0)), won(0), "a live broker's 0");
+        assert_eq!(stated_day_fees(live, won(1_019)), won(1_019));
+        assert_eq!(stated_day_fees(live, None), None);
+        assert!(!BrokerVenue::KisPaper.states_zero_day_fees());
+        assert!(BrokerVenue::Toss.states_zero_day_fees());
+    }
+}
 
 #[cfg(test)]
 mod frozen_ceiling {

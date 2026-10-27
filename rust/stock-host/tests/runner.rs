@@ -5027,6 +5027,128 @@ fn a_lagging_answer_then_a_correct_one_changes_nothing() {
     assert_eq!(paper_lot_book(&rig), [format!("OPEN {SHARES}")]);
 }
 
+// ── the broker's day of fees on a paper account (zero-fee fix 2026-10-27) ──────────────────
+
+/// [`paper_holding`] whose balance answer states `fees` as the day's 금일제비용.
+fn paper_holding_fees(at: i64, fees: Option<i64>) -> BrokerCashObservation {
+    let mut cash = paper_holding(at, Some(SHARES));
+    cash.balance.as_mut().expect("the balance").fees_today =
+        fees.map(|fees| Money::new(fees, 0).unwrap());
+    cash
+}
+
+/// The paper account's `LOT_FEE` rows, `fill before→after`, in order.
+fn paper_fee_rows(rig: &Rig) -> Vec<String> {
+    rig.strings(&format!(
+        "SELECT fill_id || ' ' || before_raw || '->' || after_raw FROM execution_restatements \
+         WHERE account_id='{PAPER}' AND kind='LOT_FEE' ORDER BY restatement_seq"
+    ))
+}
+
+/// Whether `report` says the paper account's day of fees is not stated.
+fn fees_not_stated(report: &TickReport) -> bool {
+    report
+        .broker_notes
+        .iter()
+        .any(|note| note.account_id == PAPER && note.code == "BROKER_FEES_NOT_STATED")
+}
+
+/// KR-PAPER-1 2026-10-27: KIS 모의투자 answers 금일제비용 0 once it resets its day figures, and the
+/// runner divided that 0 over the day's settled fills — 028670's sell fees, 16,207 won of fee
+/// table, written to 0. A paper 0 states nothing: no `LOT_FEE` row, the fill keeps the 10 its
+/// fee table booked, and the account says so once (`BROKER_FEES_NOT_STATED`).
+#[test]
+fn a_paper_day_fee_of_zero_writes_no_correction_and_keeps_the_table_fee() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_lot_filled(&mut rig);
+
+    rig.send_cash(paper_holding_fees(day(9, 16, 0), Some(0)));
+    let zero = rig.tick(day(9, 16, 1));
+    assert!(fees_not_stated(&zero), "{:?}", zero.broker_notes);
+    assert!(
+        paper_fee_rows(&rig).is_empty(),
+        "{:?}",
+        paper_fee_rows(&rig)
+    );
+    // Read again on the next tick: still nothing written, said once.
+    let again = rig.tick(day(9, 16, 2));
+    assert!(
+        !fees_not_stated(&again),
+        "said once: {:?}",
+        again.broker_notes
+    );
+    assert!(paper_fee_rows(&rig).is_empty());
+}
+
+/// The same settled paper fill with a figure the broker does state (the day's 금일제비용 while
+/// it trades — 16,222 at 10:15 on 2026-10-27): the fill's fee is restated to it, as before.
+#[test]
+fn a_paper_day_fee_the_broker_states_still_corrects_the_fill() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_lot_filled(&mut rig);
+
+    rig.send_cash(paper_holding_fees(day(9, 16, 0), Some(25)));
+    let stated = rig.tick(day(9, 16, 1));
+    assert!(!fees_not_stated(&stated), "{:?}", stated.broker_notes);
+    assert_eq!(paper_fee_rows(&rig), ["kis-paper:F-IN 10->25"]);
+}
+
+/// A zero correction the old build wrote, then the appended row that gives the fill its table
+/// fee back: after a restart, the paper answer's 0 again writes nothing — the fee stays 10.
+#[test]
+fn an_existing_zero_correction_is_not_applied_again_after_a_restart() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_lot_filled(&mut rig);
+
+    // The old build: the 0 divided over the day's fill.
+    let at = day(9, 16, 0);
+    let zeroed = rig
+        .runtime()
+        .restate(
+            PAPER,
+            &[stock_host::execution::Restatement::DayFees {
+                from_ns: day(0, 0, 0),
+                fees: Money::new(0, 0).unwrap(),
+            }],
+            at - NS,
+            "VTTC8434R",
+            at,
+        )
+        .expect("the old build's zero");
+    assert_eq!(zeroed.written, 1, "{zeroed:?}");
+    // The appended repair: the fill's fee back to its table fee.
+    let lot = rig.strings(&format!(
+        "SELECT lot_id FROM execution_restatements WHERE account_id='{PAPER}' AND kind='LOT_FEE'"
+    ));
+    let repaired = rig
+        .runtime()
+        .restate(
+            PAPER,
+            &[stock_host::execution::Restatement::LotFee {
+                instrument: InstrumentId::new(INSTRUMENT).unwrap(),
+                lot_id: stock_execution::LotId::new(lot[0].clone()).unwrap(),
+                fill_id: FillId::new("kis-paper:F-IN").unwrap(),
+                fee: Money::new(10, 0).unwrap(),
+            }],
+            at + NS,
+            "the owner's repair",
+            at + NS,
+        )
+        .expect("the repair");
+    assert_eq!(repaired.written, 1, "{repaired:?}");
+    let rows = ["kis-paper:F-IN 10->0", "kis-paper:F-IN 0->10"];
+    assert_eq!(paper_fee_rows(&rig), rows);
+
+    rig.restart(day(9, 16, 10));
+    rig.send_cash(paper_holding_fees(day(9, 16, 20), Some(0)));
+    let zero = rig.tick(day(9, 16, 21));
+    assert!(fees_not_stated(&zero), "{:?}", zero.broker_notes);
+    assert_eq!(paper_fee_rows(&rig), rows, "the 0 is not applied again");
+}
+
 // ── a paper ledger opened by the broker's cash (`plan/LIVE.md` LIVE-13 U5c) ──
 
 use stock_host::execution::{BrokerBalanceFacts, BrokerCashObservation};
