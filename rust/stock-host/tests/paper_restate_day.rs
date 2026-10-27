@@ -141,8 +141,17 @@ fn the_us_1027_close_is_corrected_once_and_its_recorded_row_stays() {
         (day.total_before.as_str(), day.total_after.as_str()),
         ("97655.1890", "98281.2890")
     );
-    let line = paper_restate_day::render(&Ok(report.clone())).expect("line");
-    assert!(line.starts_with(r#"{"verb":"paper.restate-day","ok":true"#), "{line}");
+    let line: serde_json::Value =
+        serde_json::from_str(&paper_restate_day::render(&Ok(report.clone())).expect("line"))
+            .expect("one JSON line");
+    assert_eq!(
+        (&line["verb"], &line["ok"], &line["days"][0]["outcome"]),
+        (
+            &serde_json::json!("paper.restate-day"),
+            &serde_json::json!(true),
+            &serde_json::json!("RESTATED")
+        )
+    );
 
     let stored = corrections(&state);
     assert_eq!(stored.len(), 1);
