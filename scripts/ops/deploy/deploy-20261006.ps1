@@ -682,13 +682,28 @@ function Wait-FreeMemory {
 function Get-StackProcesses {
     $found = @()
     $launchers = @(Get-CimInstance Win32_Process -Filter "Name='stock-launch.exe'" | ForEach-Object { $_.ProcessId })
+    # pid -> parent pid of every process: stock-launch.exe runs a job's .cmd through cmd.exe, so the stack binary's
+    # direct parent is cmd.exe, not the launcher (10-27 install b: stock-stream.exe --credit-daily, started 17:40:00
+    # under stock-launch -> cmd.exe, read as a stack process; step c re-sent the stop for 5 min and aborted).
+    $parents = @{}
+    Get-CimInstance Win32_Process | ForEach-Object { $parents[[int]$_.ProcessId] = [int]$_.ParentProcessId }
+    $underLauncher = {
+        param([int]$processId)
+        $at = $processId
+        for ($depth = 0; $depth -lt 4; $depth++) {
+            if (-not $parents.ContainsKey($at)) { return $false }
+            $at = $parents[$at]
+            if ($launchers -contains $at) { return $true }
+        }
+        return $false
+    }
     foreach ($image in $ServiceImages) {
         $found += @(Get-CimInstance Win32_Process -Filter "Name='$image'" | ForEach-Object {
             # A data job runs a stack binary under stock-launch.exe (a scheduled task: e.g. stock-stream.exe
             # --credit-daily at 17:40 KST) - not a stockctl child, so no stockctl stop ends it (10-22 install j: step c
             # re-sent the stop for 4 min over a credit job).
             [pscustomobject]@{ Pid = $_.ProcessId; Name = $_.Name; CommandLine = $_.CommandLine; Path = $_.ExecutablePath
-                               DataJob = ($launchers -contains $_.ParentProcessId) }
+                               DataJob = (& $underLauncher $_.ProcessId) }
         })
     }
     return $found
@@ -1102,7 +1117,8 @@ function Get-RunnerProcesses {
 # Step c: a data job holding a stack binary (Get-StackProcesses .DataJob) is waited for - the install replaces that
 # binary, and a job ends on its own in minutes - up to $Seconds; one still running then is named and the step fails
 # (10-22: a credit job sat at 0 CPU for 10 min - hung - and was ended by hand). Never ended here: its writes are its own.
-function Wait-DataJobs([int]$Seconds = 600) {
+# 1200 s: the 17:40 credit job ran 633-818 s from 10-19 to 10-27.
+function Wait-DataJobs([int]$Seconds = 1200) {
     $jobs = @(Get-StackProcesses | Where-Object { $_.DataJob })
     if ($jobs.Count -eq 0) { return }
     Log ("data job(s) on stack binaries, waiting up to {0} s: {1}" -f $Seconds, (($jobs | ForEach-Object { "$($_.Name)#$($_.Pid) $($_.CommandLine)" }) -join '; '))
