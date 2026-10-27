@@ -2361,7 +2361,10 @@ mod tests {
         let mut data = json!({"market": "KR", "moves": moves.clone()});
         let kept = take_moves(&mut data, "lists-KR-1".into()).expect("a move list");
         assert_eq!(data["moves"], json!([]));
-        assert_eq!(data["moves_paged"], json!({"total": 5_000, "snapshot": "lists-KR-1"}));
+        assert_eq!(
+            data["moves_paged"],
+            json!({"total": 5_000, "snapshot": "lists-KR-1"})
+        );
         let (mut offset, mut seen, mut pages) = (0usize, Vec::new(), 0);
         loop {
             let page = moves_page(Some(&kept), "KR", offset);
