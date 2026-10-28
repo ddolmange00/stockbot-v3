@@ -899,11 +899,12 @@
     padding-right: 0;
   }
 
-  /* 1280 대 데스크 — 평가금액 칸이 더해진 15칸이 표 폭 안에 들게 칸 사이만 좁힌다(글자 크기는 그대로). */
+  /* 1280 대 데스크 — 평가금액 칸이 더해진 15칸이 표 폭 안에 들게 칸 사이만 좁힌다(글자 크기는 그대로). 표 칸 여백은 아래 `.tbl td`
+     (10px)가 정하므로 그보다 강한 `.tbl.hold` 로. */
   @media (max-width: 1360px) {
-    .hold th,
-    .hold td {
-      padding-right: 11px;
+    .tbl.hold th:not(:last-child),
+    .tbl.hold td:not(:last-child) {
+      padding-right: 7px;
     }
   }
 
