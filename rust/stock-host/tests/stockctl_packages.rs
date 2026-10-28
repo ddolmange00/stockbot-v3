@@ -2478,6 +2478,56 @@ fn supersede_is_refused_while_the_strategy_owns_a_lot() {
     assert_eq!(report.closed, 1);
 }
 
+/// Install 20261028f step o ("supersede S06_SWING_TREND_FOLLOW@1.6.0: OPEN_LOTS"): the strategy's
+/// one lot belongs to the version held `NO_NEW` beside the member, and the member owns candidates
+/// and no lot. Re-versioning the member — superseding it by a third version — closes its waiting
+/// candidate and refuses nothing for the held version's lot. Only the superseded version's own
+/// lots refuse: one pinned to its package, and one whose pin names none (the member's, as the hold
+/// path counts it); each refuses with nothing written until it closes.
+#[test]
+fn supersede_refuses_only_for_the_superseded_versions_own_lots() {
+    let state = State::booted("supersede-own-lots");
+    let mut hashes = register_all(&state);
+    let v3 = state.source(
+        "s04-v3.toml",
+        &s04_v2_text().replacen("version = \"2.0.0\"", "version = \"3.0.0\"", 1),
+    );
+    hashes.extend(register(&state, &[v3], 2));
+    activate(&state, &format!("{S04} {ACC}"), 0, 3).expect("revision 1");
+    state.open_lot("KR-1:lot-held", "S04_SWING_BREAKOUT", &hashes[S04], 7);
+    activate(&state, &format!("{S04}=NO_NEW {S04_V2} {ACC}"), 1, 4)
+        .expect("the old version held beside the new one");
+    let mut kernel = Kernel::new();
+    let waiting = kernel.discover(S04_V2, "000660", "BASE_A", 5);
+    state.record(&kernel.wire(&waiting));
+
+    // The member's own lot, pinned to its package: refused.
+    state.open_lot("KR-1:lot-member", "S04_SWING_BREAKOUT", &hashes[S04_V2], 3);
+    let refusal = supersede(&state, S04_V2, "3.0.0", 10).expect_err("the member's own lot");
+    assert_eq!(refusal.code(), "OPEN_LOTS", "{refusal}");
+    assert!(refusal.to_string().contains("1 open lot(s)"), "{refusal}");
+    assert_eq!(state.candidate_row(waiting.as_str()).0, "DISCOVERED");
+    assert_eq!(state.count("candidate_supersession"), 0);
+    state.close_lot("KR-1:lot-member");
+
+    // A managed lot whose pin names no package is the member's: refused.
+    state.managed_lot("KR-1:lot-unpinned", "S04_SWING_BREAKOUT", "OPEN");
+    let refusal = supersede(&state, S04_V2, "3.0.0", 11).expect_err("an unpinned lot");
+    assert_eq!(refusal.code(), "OPEN_LOTS", "{refusal}");
+    assert_eq!(state.count("candidate_supersession"), 0);
+    state.settle_managed_lot("KR-1:lot-unpinned", "CLOSED");
+
+    // Only the held version's lot is open: the member is superseded.
+    let report = supersede(&state, S04_V2, "3.0.0", 12).expect("the held version's lot is its own");
+    assert_eq!(report.closed, 1);
+    assert_eq!(
+        state.candidate_row(waiting.as_str()).1.as_deref(),
+        Some("SUPERSEDED")
+    );
+    assert_eq!(state.count("candidate_supersession"), 1);
+    assert_eq!(state.lease().1, 0, "released");
+}
+
 /// A version held `NO_NEW` beside the member at the successor (owner 2026-10-26)
 /// keeps its lot, its place in the set, and every candidate an order could
 /// touch — an entry past its trigger, the lot's instrument, an instrument with

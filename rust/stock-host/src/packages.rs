@@ -14,7 +14,7 @@
 //! | [`list`] | reads the active pointer and its members, read-only |
 //! | [`rollback`] | re-activates an earlier revision's membership ([`store::rollback_to`]) |
 //! | [`handover`] | reads, without claiming anything, what stands between the active set and a new version of a strategy, and the operator sequence of the handover the canon defines |
-//! | [`supersede`] | closes the open candidates of a strategy's deployed version `SUPERSEDED` by a registered new version, linked to it with who decided it — refused while the strategy owns a lot or anything works toward an order |
+//! | [`supersede`] | closes the open candidates of a strategy's deployed version `SUPERSEDED` by a registered new version, linked to it with who decided it — refused while that version owns a lot (a version held `NO_NEW` beside it keeps its own) or anything works toward an order |
 //!
 //! The package gates are the store's. Only a [`VerifiedPackage`] can enter a
 //! draft, and the only producer of one is [`load_spkg`], so an activation here
@@ -1224,9 +1224,13 @@ pub fn rollback(
 ///   activation would load;
 /// * `superseded` is registered and the active set deploys the strategy at it,
 ///   or at `by_version` already ([`PackagesError::NotCurrent`]);
-/// * the strategy owns no open lot ([`PackagesError::OpenLots`]) — unless the
-///   set deploys it at `by_version` and holds `superseded` `NO_NEW` beside it,
-///   for its lots (below);
+/// * `superseded` owns no open lot ([`PackagesError::OpenLots`]) — a lot pinned
+///   to its package, or one whose pin names none while it is the member (the
+///   hold path's attribution, [`handover`]); a version held `NO_NEW` beside the
+///   member keeps its own lots and refuses nothing (install 20261028f step o:
+///   S06 1.6.0 owned no lot, the held 1.5.0 did) — unless the set deploys the
+///   strategy at `by_version` and holds `superseded` `NO_NEW` beside it, for its
+///   lots (below);
 /// * nothing works toward an order ([`PackagesError::WorkingOrders`]): no open
 ///   candidate of the strategy, of any version, has an entry past its trigger
 ///   (`ORDER_PENDING`, `ACTIVE`, or `TRIGGERED` under a registered order
@@ -1884,7 +1888,22 @@ fn plan_supersession(
         }
     }
     if !held {
-        let open_lots = count(conn, OPEN_LOTS, strategy_id)?;
+        // `superseded`'s own lots (install 20261028f step o): those its pin names, and — while it
+        // is the member — those whose pin names no package, as `handover` counts the member's. A
+        // version held NO_NEW beside it keeps its own.
+        let package = registered_id(conn, superseded)
+            .map_err(PackagesError::Storage)?
+            .ok_or_else(|| PackagesError::NotRegistered {
+                package: superseded.to_string(),
+            })?;
+        let member = current.is_some_and(|member| member.version == superseded.version);
+        let lots = lots_by_package(conn, strategy_id)?;
+        let open_lots = lots.get(&Some(package)).copied().unwrap_or(0)
+            + if member {
+                lots.get(&None).copied().unwrap_or(0)
+            } else {
+                0
+            };
         if open_lots != 0 {
             return Err(PackagesError::OpenLots {
                 strategy_id: strategy_id.to_owned(),
