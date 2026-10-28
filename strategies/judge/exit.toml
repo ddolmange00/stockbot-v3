@@ -16,7 +16,7 @@
 
 [table]
 machine = "exit"
-version = "exit.2026-10-25.1"
+version = "exit.2026-10-28.1"
 params = ["anticipatory_rvol_min"]
 events = ["bar", "mark", "ext", "clock", "close_window", "disclosure", "human", "d1_settled", "candidate_closed"]
 
@@ -264,6 +264,21 @@ do = ["sell.reduce"]
 code = "HUMAN_REDUCE"
 
 # ── records ─────────────────────────────────────────────────────────────────────
+
+# 2026-10-28 (the position-management audit's #4, coordinator D): the closing judgement reads a
+# print before the close (KR: the last trade before the closing call; US: the judgement minute's)
+# - 000080 10-27: the 15:19 print 15,530 under X 15,611 latched XBrokenLoss, the day's close was
+# 15,660 over X, and the lot was sold the next morning. When that day's D1 close settles
+# (d1_settled) and does not break X by its buffer, the latched break goes back to Holding (recorded
+# EXIT_X_BREAK_UNLATCHED) - unless its sell sold a share or still works: then the decision stands.
+# The candidate it invalidated and the legs it wrote off stay so.
+[[row]]
+id = "x10u"
+state = ["XBrokenLoss", "XBrokenProfit"]
+event = "d1_settled"
+when = "x_settled_close_holds AND NOT x_exit_sold_part AND NOT lot_exiting_or_terminal"
+next = "Holding"
+code = "EXIT_X_BREAK_UNLATCHED"
 
 [[row]]
 id = "x10"

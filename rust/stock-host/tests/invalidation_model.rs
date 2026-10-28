@@ -2531,6 +2531,88 @@ fn the_judged_print_is_set_beside_the_actual_close() {
     );
 }
 
+/// 2026-10-28 (the position-management audit's #4, coordinator D — 000080 10-27: the 15:19 print
+/// under X, the close over it, sold the next morning): the day's judgement reads 9,700 under X
+/// 9,800 — `EXIT_BY_AVG_STOP_LOSS` latched, its sell sent and ended unfilled at the close. The next
+/// bar view carries the day's settled D1 close 9,850, over X: the latch goes back to Holding
+/// (`EXIT_X_BREAK_UNLATCHED`), and the next print sells nothing. A settled close of 9,700 confirms
+/// the break: the latch stands and the bar sells. A sell that sold a share keeps it too.
+#[test]
+fn a_settled_close_over_x_unlatches_the_judged_break() {
+    let latched = |lot: &mut Lot| {
+        let exit = lot.close(9_700, kst(15, 22, 0));
+        let (cause, plan) = one_plan(&exit);
+        assert_eq!(cause, Cause::ExitByAvgStopLoss);
+        let sell = plan.intents[0].intent_id().as_str().to_owned();
+        lot.ack(&sell, kst(15, 22, 1));
+        assert_eq!(lot.memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
+        sell
+    };
+
+    let mut lot = Lot::starter_filled();
+    let sell = latched(&mut lot);
+    lot.expire(&sell, kst(15, 30, 0));
+    let mut bars = store();
+    let held = bar_full(
+        &mut lot,
+        &mut bars,
+        kst_on(23, 9, 15, 0),
+        [9_900, 9_920, 9_880, 9_900],
+        None,
+        Some((kst(15, 30, 0), 9_850)),
+    );
+    assert!(
+        recorded(&held).contains(&"EXIT_X_BREAK_UNLATCHED"),
+        "{:?}",
+        held.outputs
+    );
+    assert_eq!(sells(&held), 0, "{:?}", held.outputs);
+    assert_eq!(lot.memory().x_exit(), None);
+    let next = lot.mark(9_890, kst_on(23, 9, 30, 0));
+    assert_eq!(sells(&next), 0, "{:?}", next.outputs);
+    assert_eq!(lot.state().qty(), shares(STARTER_QTY));
+
+    let mut lot = Lot::starter_filled();
+    let sell = latched(&mut lot);
+    lot.expire(&sell, kst(15, 30, 0));
+    let mut bars = store();
+    let broke = bar_full(
+        &mut lot,
+        &mut bars,
+        kst_on(23, 9, 15, 0),
+        [9_720, 9_740, 9_690, 9_710],
+        None,
+        Some((kst(15, 30, 0), 9_700)),
+    );
+    assert!(
+        !recorded(&broke).contains(&"EXIT_X_BREAK_UNLATCHED"),
+        "{:?}",
+        broke.outputs
+    );
+    assert_eq!(lot.memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
+
+    let mut lot = Lot::starter_filled();
+    let sell = latched(&mut lot);
+    lot.fill(&sell, "fill-x-part", 10, 9_700, kst(15, 25, 0));
+    lot.expire(&sell, kst(15, 30, 0));
+    assert_eq!(lot.state().qty(), shares(STARTER_QTY - 10));
+    let mut bars = store();
+    let sold = bar_full(
+        &mut lot,
+        &mut bars,
+        kst_on(23, 9, 15, 0),
+        [9_900, 9_920, 9_880, 9_900],
+        None,
+        Some((kst(15, 30, 0), 9_850)),
+    );
+    assert!(
+        !recorded(&sold).contains(&"EXIT_X_BREAK_UNLATCHED"),
+        "{:?}",
+        sold.outputs
+    );
+    assert_eq!(lot.memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
+}
+
 /// The closing judgement on a print no decision may read decides nothing —
 /// and says so (`INVALIDATION_JUDGEMENT` held `DATA_NOT_ACTIONABLE`) instead
 /// of passing in silence.

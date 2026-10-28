@@ -184,6 +184,14 @@ same_as = "gate:DATA_NOT_ACTIONABLE"
 legacy = true
 
 [[reason]]
+code = "EXIT_X_BREAK_UNLATCHED"
+ko = "무효선 종가 이탈 판정 해제 — 확정 종가가 무효선을 지킴"
+detail = "종가 판정은 동시호가 직전 체결가(미장은 판정 분)로 한다. 그날 일봉 종가가 확정되어 무효선 × (1 − 여유) 이상이면 걸어 둔 평단 기준 청산을 풀고 보유로 돌아간다. 그 매도가 한 주라도 팔았거나 아직 걸려 있으면 풀지 않는다(10-28 관리 감사: 000080 10-27 15:19 체결가 15,530 < X 15,611, 종가 15,660)"
+kind = "record"
+severity = "notice"
+measure = ["exit_attribution"]
+
+[[reason]]
 code = "INVALIDATION_JUDGEMENT"
 ko = "무효선 종가 판정 기록 — 판정 가격과 그날 실제 종가"
 detail = "매도가 아니다. 판정 가격 · 실제 종가 · 차이를 나란히 남긴다"

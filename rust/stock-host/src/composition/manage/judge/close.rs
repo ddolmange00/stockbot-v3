@@ -54,6 +54,9 @@ pub(in crate::composition::manage) struct CloseFacts {
     pub(super) date: Option<NaiveDate>,
     /// The day's judged print has its actual D1 close now and it is not recorded yet (x10).
     pub(super) x_close_to_record: bool,
+    /// That settled D1 close, on `d1_settled` (x10u: a latched X break it does not confirm is
+    /// dropped).
+    pub(super) settled_close: Option<Price>,
 }
 
 /// The judged print of the latest closing judgement and the actual D1 close of its day, once
@@ -206,6 +209,7 @@ pub(in crate::composition::manage) fn close_tick(
         in_span: true,
         date,
         x_close_to_record: false,
+        settled_close: None,
     };
     let before = exit_state(lot);
     let decided = {

@@ -525,6 +525,19 @@ impl Family for LotCtx<'_> {
                 }))
             }),
             "x_close_to_record" => truth(|c, _| Ok(c.close()?.x_close_to_record)),
+            // 2026-10-28 (coordinator D, x10u): the settled D1 close does not break the X line by
+            // its buffer; a closing judgement's X sell sold a share.
+            "x_settled_close_holds" => truth(|c, _| {
+                let Some(settled) = c.close()?.settled_close else {
+                    return Ok(false);
+                };
+                let Some((x, policy)) = super::super::x_line(c.lot, c.package) else {
+                    return Ok(false);
+                };
+                Ok(settled.scale() == x.scale()
+                    && !super::super::x_broken(settled, x, policy.buffer_bps))
+            }),
+            "x_exit_sold_part" => truth(|c, _| Ok(super::super::x_exit_sold(c.lot))),
             // ── the re-arm latch on a kill (kill_step) ──
             "kill_engaged" => truth(|c, _| c.kill.ok_or_else(|| input_missing("kill"))),
             // ── exit on the candidate's close (candidate_closed_step) ──

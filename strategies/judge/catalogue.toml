@@ -787,6 +787,18 @@ protective_skip_basis = "no human command = nothing to act on"
 owner = "de"
 
 [[predicate]]
+name = "x_settled_close_holds"
+unknown = "skip"
+owner = "de"
+note = "2026-10-28 (coordinator D): the judged day's settled D1 close (d1_settled) does not break the lot's X line by its buffer - the latched break was the pre-close print's (exit x10u)"
+
+[[predicate]]
+name = "x_exit_sold_part"
+unknown = "skip"
+owner = "de"
+note = "2026-10-28 (coordinator D): a closing judgement's X sell (EXIT_BY_AVG_STOP_LOSS / _TAKE_PROFIT) of the lot sold a share - its decision stands (exit x10u)"
+
+[[predicate]]
 name = "x_close_to_record"
 unknown = "skip"
 owner = "de"

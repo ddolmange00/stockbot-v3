@@ -1967,6 +1967,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     human_protect_full: '사람의 전량 보호 매도',
     human_protect_partial: '사람의 일부 보호 매도',
     x_close_to_record: '판정한 체결의 일봉 종가 기록 대기',
+    x_settled_close_holds: '판정한 날 일봉 종가가 확정되어 무효선 × (1 − 여유) 이상 — 걸어 둔 종가 이탈 청산을 푼다',
+    x_exit_sold_part: '종가 이탈 청산 매도가 이미 한 주 이상 팔림 — 판정 유지',
     ext_low_present: '연장 세션 저가 있음',
     atr_at_entry_known: '진입 때 ATR 알려짐',
     ext_session_known: '연장 세션 알려짐',

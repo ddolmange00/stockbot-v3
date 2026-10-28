@@ -17046,6 +17046,19 @@ pub fn x_broken(price: Price, x: Price, buffer_bps: u32) -> bool {
         < i128::from(x.raw()) * (i128::from(BP) - i128::from(buffer_bps))
 }
 
+/// 2026-10-28 (coordinator D, exit x10u): whether a closing judgement's X sell of `lot`
+/// (`EXIT_BY_AVG_STOP_LOSS` / `_TAKE_PROFIT`, named by its intent) sold a share — its decision then
+/// stands whatever the day's settled close.
+fn x_exit_sold(lot: &ManagedLot) -> bool {
+    lot.state.exit_orders().iter().any(|(order, exit)| {
+        exit.filled().raw() > 0
+            && matches!(
+                intent_cause_code(order.as_str()),
+                Some("EXIT_BY_AVG_STOP_LOSS" | "EXIT_BY_AVG_TAKE_PROFIT")
+            )
+    })
+}
+
 /// Whether a US X-model lot's close of `date` was judged already: a print
 /// read at its judgement instant, or the instant's `X_CONFIRM_NOT_READY`.
 fn x_judged_on(memory: &ManageMemory, date: NaiveDate) -> bool {

@@ -494,6 +494,7 @@ pub(in crate::composition::manage) fn bar_tick(
             in_span: false,
             date: None,
             x_close_to_record: true,
+            settled_close: Some(settled_close),
         };
         let before = exit_state(lot);
         let decided = {
@@ -546,6 +547,28 @@ pub(in crate::composition::manage) fn bar_tick(
             .any(|row| row.actions.iter().any(|action| action.verb == Verb::Record))
         {
             record_judged_close(work, lot, judged, settled_close, d1, &under)?;
+        }
+        // 2026-10-28 (coordinator D, x10u): the settled close holds X — a break the judged print
+        // latched goes back to Holding, its sell no longer wanted.
+        if let Outcome::Decided(decision) = &decided.chain
+            && decision.next != before
+        {
+            set_exit_state(lot, decision.next);
+            work.output(super::super::ManageOutput::Recorded {
+                position_id: lot.position_id.clone(),
+                cause: Cause::InvalidationJudgement,
+                code: decision
+                    .code
+                    .clone()
+                    .ok_or(ManageError::Internal("an exit transition without its code"))?,
+                detail: Some(format!(
+                    "the judged print {} broke X; the day's settled close {} holds it: the X sell \
+                     is dropped, the lot held",
+                    judged.raw(),
+                    settled_close.raw()
+                )),
+                intent_id: None,
+            });
         }
     }
     let params = match &package.grid {
