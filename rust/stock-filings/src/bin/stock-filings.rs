@@ -39,12 +39,14 @@
 //!      provider cache lacks, newest deadline first -> provider_cache source=dart; at most
 //!      --max-calls requests (capped at the daily limit); DART_API_KEY alone from the env file,
 //!      never printed; --dry-run plans, no call)
-//! stock-filings finnhub-earnings --data-root <data> --env-file <env> [--max-calls 600]
-//!     [--deadline-ns N] [--dry-run]
+//! stock-filings finnhub-earnings --data-root <data> --env-file <env> [--grade-fill <file>]
+//!     [--max-calls 600] [--deadline-ns N] [--dry-run]
 //!     (RPT-N3: Finnhub /stock/earnings of the US instruments never read or read a week ago ->
 //!      provider_cache source=finnhub earnings_<ticker>_<day>; a request a 1.25 s (the shared
 //!      pace); no request started past --deadline-ns; FINNHUB_API_KEY alone from the env file,
-//!      never printed; --dry-run plans, no call)
+//!      never printed; --dry-run plans, no call; --grade-fill: the file's names alone, the stock
+//!      grade's input fill (stock_analysis::grade_inputs) - the same plan rule, a name without a
+//!      CIK counted as grade_fill_no_cik)
 //! stock-filings finnhub-pass --data-root <data> --env-file <env> [--symbols-file <file>]
 //!     [--max-calls 3000] [--deadline-ns N] [--dry-run]
 //!     (the company_analysis US coverage — the stored US analyses and the file's interest
@@ -56,7 +58,9 @@
 //!      falls -> provider_cache source=finnhub calendar_<ticker>_<day> /
 //!      recommendation_<ticker>_<day> / profile_<ticker>_<day>; the oldest due first, a request a
 //!      1.25 s, none started past --deadline-ns (the rest = the next pass); FINNHUB_API_KEY alone
-//!      from the env file, never printed; --dry-run plans, no call)
+//!      from the env file, never printed; --dry-run plans, no call; --grade-fill <file> instead of
+//!      --symbols-file: the stock grade's input fill (stock_analysis::grade_inputs) - the file's
+//!      names alone, their company news alone, no stored analysis)
 //! stock-filings dart-ownership --data-root <data> --env-file <env> --symbols-file <file>
 //!     [--max-calls 500] [--dry-run]
 //!     (RPT-N5: OpenDART elestock + majorstock of each KR instrument in the file not read today,
@@ -219,10 +223,11 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      --data-root <data> [--env-file <env>] --symbols-file <file> \
                      [--max-calls 6000] [--max-mb 3000] [--deadline-ns N] [--dry-run] | \
                      stock-filings finnhub-earnings \
-                     --data-root <data> --env-file <env> [--max-calls 600] [--deadline-ns N] \
+                     --data-root <data> --env-file <env> [--grade-fill <file>] \
+                     [--max-calls 600] [--deadline-ns N] \
                      [--dry-run] | stock-filings finnhub-pass --data-root <data> \
-                     --env-file <env> [--symbols-file <file>] [--max-calls 3000] \
-                     [--deadline-ns N] [--dry-run] | \
+                     --env-file <env> [--symbols-file <file> | --grade-fill <file>] \
+                     [--max-calls 3000] [--deadline-ns N] [--dry-run] | \
                      stock-filings kis-consensus --data-root <data> --env-file <env> \
                      --token-cache-dir <dir> [--rest-rate N] [--max-calls 3000] [--dry-run] | \
                      stock-filings dart-ownership --data-root <data> --env-file <env> \
@@ -2099,10 +2104,12 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
     let (mut data_root, mut env_file, mut max_calls, mut dry_run) =
         (None::<PathBuf>, None::<PathBuf>, 600_usize, false);
     let mut deadline_ns = None::<i64>;
+    let mut grade_fill = None::<PathBuf>;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--data-root" => data_root = args.next().map(PathBuf::from),
             "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--grade-fill" => grade_fill = args.next().map(PathBuf::from),
             "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(value) if value > 0 => max_calls = value,
                 _ => {
@@ -2137,10 +2144,29 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
         );
         ExitCode::from(3)
     };
+    // The grade fill (stock_analysis::grade_inputs): the file's names alone, on the same plan rule
+    // (a name read within the week is not read again — its read says what it says).
+    let only = match &grade_fill {
+        Some(path) => match stock_filings::scope::read_symbols(path) {
+            Ok(symbols) => Some(symbols.into_iter().collect::<std::collections::BTreeSet<_>>()),
+            Err(why) => {
+                eprintln!("--grade-fill unreadable: {why}");
+                return ExitCode::from(1);
+            }
+        },
+        None => None,
+    };
     let instruments: Vec<String> = match stock_analysis::statements::us::ciks(&lake, now) {
-        Ok(ciks) => ciks.into_keys().collect(),
+        Ok(ciks) => ciks
+            .into_keys()
+            .filter(|ticker| only.as_ref().is_none_or(|names| names.contains(ticker)))
+            .collect(),
         Err(e) => return lake_error(e.to_string()),
     };
+    // A grade-fill name without a CIK has no earnings read: counted, never silently dropped.
+    let no_cik: Option<usize> = only
+        .as_ref()
+        .map(|names| names.len().saturating_sub(instruments.len()));
     let held = match held(&lake) {
         Ok(held) => held,
         Err(why) => return lake_error(why),
@@ -2154,7 +2180,8 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
             "{}",
             serde_json::json!({
                 "producer": "finnhub-earnings", "instruments": instruments.len(),
-                "held": held.len(), "planned": tickers.len(), "dry_run": dry_run,
+                "grade_fill_no_cik": no_cik, "held": held.len(), "planned": tickers.len(),
+                "dry_run": dry_run,
             })
         );
         return ExitCode::SUCCESS;
@@ -2204,6 +2231,7 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
                 "{}",
                 serde_json::json!({
                     "producer": "finnhub-earnings", "instruments": instruments.len(),
+                    "grade_fill_no_cik": no_cik,
                     "planned": done.planned, "calls": done.calls, "kept": done.kept,
                     "empty": done.empty, "failed": done.failed, "stopped": done.stopped,
                     "left": done.left,
@@ -2224,16 +2252,20 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
 /// 3 = the lake · 1 = usage.
 #[allow(clippy::too_many_lines)]
 fn finnhub_pass(mut args: impl Iterator<Item = String>) -> ExitCode {
-    use stock_filings::finnhub_pass::{Read, TIMEOUT, coverage, held, next_events, plan, run};
+    use stock_filings::finnhub_pass::{
+        Read, TIMEOUT, coverage, held, news_only, next_events, plan, run,
+    };
 
     let (mut data_root, mut env_file, mut symbols_file) =
         (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
+    let mut grade_fill = None::<PathBuf>;
     let (mut max_calls, mut deadline_ns, mut dry_run) = (3_000_usize, None::<i64>, false);
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--data-root" => data_root = args.next().map(PathBuf::from),
             "--env-file" => env_file = args.next().map(PathBuf::from),
             "--symbols-file" => symbols_file = args.next().map(PathBuf::from),
+            "--grade-fill" => grade_fill = args.next().map(PathBuf::from),
             "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(value) if value > 0 => max_calls = value,
                 _ => {
@@ -2267,15 +2299,25 @@ fn finnhub_pass(mut args: impl Iterator<Item = String>) -> ExitCode {
         );
         ExitCode::from(3)
     };
-    let analysed: Vec<String> = match stock_analysis::deep::index(&lake, "US") {
-        Ok(index) => index.into_iter().map(|identity| identity.symbol).collect(),
-        Err(e) => return lake_error(format!("analysis_deep US: {e}")),
+    if grade_fill.is_some() && symbols_file.is_some() {
+        eprintln!("--grade-fill reads its file's names alone, not beside --symbols-file; {USAGE}");
+        return ExitCode::from(1);
+    }
+    // The grade fill (stock_analysis::grade_inputs): the file's names alone, their news alone —
+    // never the stored analyses' coverage.
+    let analysed: Vec<String> = if grade_fill.is_some() {
+        Vec::new()
+    } else {
+        match stock_analysis::deep::index(&lake, "US") {
+            Ok(index) => index.into_iter().map(|identity| identity.symbol).collect(),
+            Err(e) => return lake_error(format!("analysis_deep US: {e}")),
+        }
     };
-    let interest = match &symbols_file {
+    let interest = match grade_fill.as_ref().or(symbols_file.as_ref()) {
         Some(path) => match stock_filings::scope::read_symbols(path) {
             Ok(symbols) => symbols,
             Err(why) => {
-                eprintln!("--symbols-file unreadable: {why}");
+                eprintln!("--symbols-file / --grade-fill unreadable: {why}");
                 return ExitCode::from(1);
             }
         },
@@ -2321,14 +2363,19 @@ fn finnhub_pass(mut args: impl Iterator<Item = String>) -> ExitCode {
         .with_timezone(&chrono_tz::America::New_York)
         .date_naive();
     let planned = plan(&tickers, &held_by, &next, today);
+    let planned = if grade_fill.is_some() {
+        news_only(planned)
+    } else {
+        planned
+    };
     let reads: usize = planned.iter().map(|(_, reads)| reads.len()).sum();
     if dry_run || planned.is_empty() {
         println!(
             "{}",
             serde_json::json!({
                 "producer": "finnhub-pass", "coverage": tickers.len(), "analysed": analysed_n,
-                "interest": interest_n, "planned": planned.len(), "reads": reads,
-                "dry_run": dry_run,
+                "interest": interest_n, "grade_fill": grade_fill.is_some(),
+                "planned": planned.len(), "reads": reads, "dry_run": dry_run,
             })
         );
         return ExitCode::SUCCESS;
@@ -2403,6 +2450,7 @@ fn finnhub_pass(mut args: impl Iterator<Item = String>) -> ExitCode {
                 serde_json::json!({
                     "producer": "finnhub-pass", "coverage": tickers.len(),
                     "analysed": analysed_n, "interest": interest_n,
+                    "grade_fill": grade_fill.is_some(),
                     "planned": done.planned, "reads": done.reads, "calls": done.calls,
                     "kept": done.kept, "empty": done.empty, "failed": done.failed,
                     "stopped": done.stopped, "left": done.left,

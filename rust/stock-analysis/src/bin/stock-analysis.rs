@@ -57,6 +57,19 @@
 //!                        axis scrin_select, STR-30; the junk hard filter's verdicts scrin_junk and
 //!                        the story score's measured inputs scrin_story, KR and US, FLOW-1018 §1-1 /
 //!                        §1-3 - the theme table is <data-root>/../config/theme_etfs.v1.json)
+//! stock-analysis grade-inputs --market KR|US --data-root <data>
+//!                        (--runtime-state <dir> [--runtime-state <dir>] | --symbols-file <file>)
+//!                        [--mode dry-run|commit] [--json <file>] [--out <dir>] [--as-of-ns N]
+//!                        (the stock grade's input fill, 정민님 2026-10-28 - grade_inputs: the names that
+//!                        need a grade - the market's newest candidate_day A/B rows and its held names
+//!                        (runtime.sqlite read only), or the file's - each grade item known now or its
+//!                        cause and the existing producer that reads it for that name; --json the
+//!                        record grade_inputs.v1, --out one <FETCH>.txt symbols file per producer
+//!                        (FINNHUB_EARNINGS, FINNHUB_NEWS, NAVER_NEWS, empty when none); --mode commit
+//!                        writes the names' scrin_story / scrin_honey rows (the story run of those names
+//!                        alone, refused before a whole-market run of the session:
+//!                        STORY_FULL_RUN_PENDING, recorded). Exit 0 done, 1 usage, 2 names or an input
+//!                        unreadable, 3 the lake)
 //! stock-analysis macro-window --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        (STRATEGY section 9 macro event window -> MKT:<M> <m>_mkt_macro_event_window)
 //! stock-analysis purge-naver --market KR|US --data-root <data> --stored-before <RFC3339|now-21d>
@@ -1780,6 +1793,116 @@ fn screen_inputs(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+/// `grade-inputs` (module doc; `stock_analysis::grade_inputs`): the names that need a stock grade,
+/// each grade item known or why not and the producer that reads it for that name — the record
+/// (`--json`), one symbols file per producer (`--out`), the names' story rows written with
+/// `--mode commit`; one JSON summary line on stdout.
+fn grade_inputs(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::grade_inputs::{self as gi, Fetch};
+    use stock_analysis::screen_inputs::{Clock, Roots};
+    let started = Instant::now();
+    let market = args.market.as_str();
+    let market_id = stock_domain::market::MarketId::from_code(market)
+        .map_err(|e| (1, format!("market: {e}")))?;
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
+    let clock = Clock::new(market, None, now).map_err(|e| (1, e.to_string()))?;
+    let mut header = serde_json::Map::new();
+    let names: std::collections::BTreeMap<String, std::collections::BTreeSet<&'static str>> =
+        match (&args.symbols_file, args.runtime_states.is_empty()) {
+            (Some(path), true) => {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|e| (1, format!("{}: {e}", path.display())))?;
+                header.insert("names_from".into(), "SYMBOLS_FILE".into());
+                text.lines()
+                    .map(|line| line.trim().trim_start_matches('\u{feff}'))
+                    .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                    .map(|line| {
+                        (
+                            stock_analysis::capture::ticker_of(line),
+                            std::collections::BTreeSet::from([gi::REQUESTED]),
+                        )
+                    })
+                    .collect()
+            }
+            (None, false) => {
+                let read = gi::runtime_names(&args.runtime_states, market).map_err(|e| (2, e))?;
+                header.insert("names_from".into(), "RUNTIME".into());
+                header.insert("candidate_session".into(), serde_json::json!(read.session));
+                header.insert("runtime_status".into(), serde_json::json!(read.status));
+                read.names
+            }
+            _ => {
+                return Err((
+                    1,
+                    "grade-inputs: one of --symbols-file or --runtime-state".to_owned(),
+                ));
+            }
+        };
+    let roots = Roots {
+        analysis: args.lake(),
+        canonical: args.data_root.join(CANONICAL_LAKE),
+        features: args.data_root.join("lake").join("features"),
+        state: args.data_root.join("state"),
+        theme_table: args
+            .data_root
+            .join("..")
+            .join(stock_analysis::theme_baskets::THEME_CONFIG),
+    };
+    let resolve = stock_analysis::adjust_check::master_lookup(
+        &roots.canonical,
+        market_id,
+        &args.symbol_provider,
+    )
+    .map_err(|e| (2, e.to_string()))?;
+    let restate = args.mode == "commit";
+    let plan = gi::plan(market, &roots, clock, &names, &resolve, restate).map_err(|e| {
+        let code = if matches!(e, stock_analysis::AnalysisError::Lake(_)) {
+            3
+        } else {
+            2
+        };
+        (code, e.to_string())
+    })?;
+    let lists = plan.fetch_lists();
+    if let Some(dir) = &args.out {
+        std::fs::create_dir_all(dir).map_err(|e| (2, format!("{}: {e}", dir.display())))?;
+        for fetch in Fetch::ALL {
+            let path = dir.join(format!("{}.txt", fetch.code()));
+            let mut text = String::new();
+            for symbol in lists.get(&fetch).into_iter().flatten() {
+                text.push_str(symbol);
+                text.push('\n');
+            }
+            std::fs::write(&path, text).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+        }
+    }
+    let doc = plan.to_json(&serde_json::Value::Object(header));
+    if let Some(path) = &args.json_out {
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    }
+    let counts: serde_json::Map<String, serde_json::Value> = lists
+        .iter()
+        .map(|(fetch, symbols)| (fetch.code().to_owned(), symbols.len().into()))
+        .collect();
+    let graded = plan.names.iter().filter(|n| n.grade.is_ok()).count();
+    println!(
+        "{}",
+        serde_json::json!({
+            "producer": "grade-inputs", "market": market, "names": plan.names.len(),
+            "graded": graded, "fetch": counts, "restated": !plan.writes.is_empty(),
+            "restate_refused": plan.restate_refused,
+        })
+    );
+    log(&format!(
+        "grade-inputs {market} names={} graded={graded} fetch={counts:?} restated={} ({:.2}s)",
+        plan.names.len(),
+        !plan.writes.is_empty(),
+        started.elapsed().as_secs_f64()
+    ));
+    Ok(())
+}
+
 /// The US core screen (`stock_analysis::us_core_screen`): the latest completed session's
 /// `core_screen.v1` into the analysis lake, then the forward ledger registered and settled.
 fn core_screen_us(args: &Args) -> Result<(), (u8, String)> {
@@ -2905,6 +3028,7 @@ fn main() -> ExitCode {
         "verify-charts" => verify_charts(&args),
         "verify-cache" => verify_cache(&args),
         "screen-inputs" => screen_inputs(&args),
+        "grade-inputs" => grade_inputs(&args),
         "macro-window" => macro_window(&args),
         "core-screen" => core_screen_us(&args),
         "statements" => statements(&args),

@@ -552,3 +552,157 @@ fn the_runner_counts_the_kr_news_tone_at_the_decision() {
         "NEWS_ITEMS_PAST_TERMS_WINDOW"
     );
 }
+
+fn roots_under(data: &Path) -> Roots {
+    Roots {
+        analysis: data.join("lake").join("analysis"),
+        canonical: data.join("lake").join("canonical"),
+        features: data.join("lake").join("features"),
+        state: data.join("state"),
+        theme_table: data.join("config").join("theme_etfs.v1.json"),
+    }
+}
+
+const STORY_ONLY: Families = Families {
+    fund: false,
+    flow: false,
+    short: false,
+    select: false,
+    junk: false,
+    story: true,
+};
+
+/// The committed `scrin_story` rows of October 2026 at `ts_ns`: the instruments holding one.
+fn story_instruments_at(features: &Path, ts_ns: i64) -> std::collections::BTreeSet<String> {
+    let partition = instrument_features_segment(MarketId::Kr, "scrin_story", "2026-10");
+    let (_, batches) = read_committed(features, "features", &partition)
+        .expect("read")
+        .expect("committed");
+    feature_rows(&batches)
+        .expect("rows")
+        .iter()
+        .filter(|row| row.ts_ns == ts_ns)
+        .map(|row| row.instrument_id.to_string())
+        .collect()
+}
+
+/// The grade fill's story run of named lanes (정민님 2026-10-28, `grade_inputs`): the rows of the
+/// names alone — the market-wide ranks still read over every lane — refused before a whole-market
+/// run judged the session (the 꿀종목 list reads the newest session as the whole run), committed
+/// after it, superseding only the named instrument.
+#[test]
+fn the_grade_fill_restates_the_named_lanes_alone_after_a_whole_run() {
+    let tmp = Temp::new("fill");
+    let roots = roots_under(&tmp.0);
+    write_bars(&roots.canonical);
+    let day = NaiveDate::from_ymd_opt(2026, 10, 5).expect("a date");
+    let first = Clock::new("KR", None, kst(day, 21)).expect("clock");
+    let names: std::collections::BTreeSet<String> = [ticker(3)].into_iter().collect();
+    let refused = si::story_rows_for("KR", &roots, first, &names, &resolve, false)
+        .expect_err("no whole-market run of the session yet");
+    assert!(
+        refused.to_string().contains(si::STORY_FULL_RUN_PENDING),
+        "{refused}"
+    );
+    let (_, dry) =
+        si::story_rows_for("KR", &roots, first, &names, &resolve, true).expect("a dry run");
+    assert!(!dry.is_empty());
+    assert!(dry.iter().all(|row| row.instrument_id == "KR-000100003"));
+    assert!(
+        dry.iter()
+            .any(|row| row.feature_id == "scrin_story__session"
+                && row.value_raw == Some(20_261_002))
+    );
+    assert!(dry.iter().any(|row| row.feature_id.starts_with("scrin_honey__")));
+    si::run("KR", &roots, first, STORY_ONLY, &resolve, false).expect("the whole run");
+    assert_eq!(story_instruments_at(&roots.features, first.cutoff_ns).len(), 100);
+    let later = Clock::new("KR", None, kst(day, 22)).expect("clock");
+    let (report, rows) = si::story_rows_for("KR", &roots, later, &names, &resolve, false)
+        .expect("committed after the whole run");
+    assert!(!report.writes.is_empty());
+    assert!(rows.iter().all(|row| row.instrument_id == "KR-000100003"));
+    assert_eq!(
+        story_instruments_at(&roots.features, later.cutoff_ns),
+        ["KR-000100003".to_string()].into_iter().collect()
+    );
+}
+
+/// The runner's names for the fill: the newest session's A/B rows still A/B and the held names of
+/// the market — not a row fallen to C, an older session, another market or a closed position.
+fn write_runtime(dir: &Path) {
+    std::fs::create_dir_all(dir).expect("state dir");
+    let conn = rusqlite::Connection::open(dir.join("runtime.sqlite")).expect("runtime");
+    conn.execute_batch(
+        "CREATE TABLE candidate_day (session TEXT, market TEXT, symbol TEXT, strategy TEXT,
+                                     grade TEXT, last_grade TEXT);
+         CREATE TABLE open_positions (market TEXT, instrument_id TEXT, qty_raw INTEGER);
+         INSERT INTO candidate_day VALUES
+           ('2026-10-05', 'KR', '100003', 'S1', 'A', NULL),
+           ('2026-10-05', 'KR', 'KRX:100005', 'S2', 'B', NULL),
+           ('2026-10-05', 'KR', '100005', 'S3', 'A', NULL),
+           ('2026-10-05', 'KR', '100009', 'S1', 'A', 'C'),
+           ('2026-10-02', 'KR', '100011', 'S1', 'A', NULL),
+           ('2026-10-05', 'US', 'AAPL', 'S1', 'A', NULL);
+         INSERT INTO open_positions VALUES ('KR', '100007', 10), ('KR', '100013', 0),
+                                           ('US', 'MSFT', 5);",
+    )
+    .expect("fixture rows");
+}
+
+/// The fill's plan over the synthetic market: the runner's names only (never another lane); the
+/// news of each — no KR item held — asked of the Naver producer with its cause; the earnings growth
+/// (no statement) missing with its cause and nothing asked; the US-only producers not asked in KR.
+#[test]
+fn the_grade_fill_plans_the_runners_names_only() {
+    use stock_analysis::grade_inputs::{self as gi, Fetch};
+    use stock_strategy::playbook::story;
+    let tmp = Temp::new("plan");
+    let roots = roots_under(&tmp.0);
+    write_bars(&roots.canonical);
+    let day = NaiveDate::from_ymd_opt(2026, 10, 5).expect("a date");
+    let clock = Clock::new("KR", None, kst(day, 21)).expect("clock");
+    si::run("KR", &roots, clock, STORY_ONLY, &resolve, false).expect("the whole run");
+    let state = tmp.0.join("runtime-state");
+    write_runtime(&state);
+    let read = gi::runtime_names(&[state], "KR").expect("runtime read");
+    assert_eq!(read.session.as_deref(), Some("2026-10-05"));
+    let tickers: Vec<&str> = read.names.keys().map(String::as_str).collect();
+    assert_eq!(tickers, ["100003", "100005", "100007"]);
+    assert_eq!(
+        read.names["100007"],
+        [gi::HELD].into_iter().collect::<std::collections::BTreeSet<_>>()
+    );
+    let plan = gi::plan("KR", &roots, clock, &read.names, &resolve, false).expect("plan");
+    assert!(plan.writes.is_empty(), "a plan writes nothing");
+    let lists = plan.fetch_lists();
+    assert_eq!(
+        lists.get(&Fetch::NaverNews).map(Vec::as_slice),
+        Some(["100003".to_string(), "100005".into(), "100007".into()].as_slice())
+    );
+    assert!(!lists.contains_key(&Fetch::FinnhubEarnings));
+    assert!(!lists.contains_key(&Fetch::FinnhubNews));
+    for name in &plan.names {
+        assert_eq!(name.story_session, Some(20_261_002), "{}", name.symbol);
+        let item = |id: &str| name.items.iter().find(|i| i.item == id).expect("an item");
+        let news = item(story::NEWS_TONE);
+        assert_eq!(
+            (news.known, news.cause.as_deref(), news.fetch),
+            (false, Some("NOT_IN_COVERAGE"), Some(Fetch::NaverNews))
+        );
+        let growth = item(story::EARN_GROWTH);
+        assert_eq!(
+            (growth.known, growth.cause.as_deref(), growth.not_fetched),
+            (false, Some("NO_STATEMENT"), Some(gi::NO_NAME_PRODUCER))
+        );
+    }
+    let doc = plan.to_json(&serde_json::json!({"names_from": "RUNTIME"}));
+    assert_eq!(doc["schema"], gi::SCHEMA);
+    assert_eq!(doc["fetch"]["NAVER_NEWS"].as_array().map(Vec::len), Some(3));
+    assert_eq!(doc["names"].as_array().map(Vec::len), Some(3));
+    // A name the market has no lane of: no rows, nothing asked.
+    let lone: BTreeMap<String, std::collections::BTreeSet<&'static str>> =
+        [("999999".to_string(), [gi::REQUESTED].into_iter().collect())].into();
+    let none = gi::plan("KR", &roots, clock, &lone, &resolve, false).expect("plan");
+    assert!(none.fetch_lists().is_empty());
+    assert_eq!(none.names[0].grade, Err("NO_D1_LANE".to_owned()));
+}

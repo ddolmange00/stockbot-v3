@@ -855,28 +855,7 @@ impl LakeInputs {
                 as_of: None,
             },
         };
-        let count = |part: fn(&stock_analysis::news_tone::ToneCounts) -> i64| {
-            tone.recent
-                .as_ref()
-                .map(|c| part(c) as f64)
-                .map_err(|cause| cause.name().to_owned())
-        };
-        vec![
-            (
-                "ns_as_of".to_owned(),
-                tone.as_of
-                    .and_then(stock_analysis::screen_sources::yyyymmdd)
-                    .map(|d| d as f64)
-                    .ok_or_else(|| Cause::NotInCoverage.name().to_owned()),
-            ),
-            ("ns_good_3d".to_owned(), count(|c| c.good)),
-            ("ns_bad_3d".to_owned(), count(|c| c.bad)),
-            ("ns_neutral_3d".to_owned(), count(|c| c.neutral)),
-            (
-                "ns_tone_rule".to_owned(),
-                Ok(stock_analysis::news_tone::RULE_CODE as f64),
-            ),
-        ]
+        stock_analysis::story_inputs::kr_news_columns(&tone)
     }
 
     fn refresh_features(&mut self, market: MarketId, now_ns: i64) -> Result<(), String> {

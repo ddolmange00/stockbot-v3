@@ -1876,17 +1876,21 @@ fn theme_book(
 }
 
 /// The `scrin_junk` and `scrin_story` rows of every lane of `market` at the session (the
-/// families' module docs), with the lineage lines of the inputs read.
+/// families' module docs) — of the lanes `only` names alone when it is given ([`story_rows_for`]:
+/// every market-wide input — the earnings-yield percentile, the theme ranks — still read over
+/// every lane) — with the lineage lines of the inputs read.
 ///
 /// # Errors
 ///
 /// An unreadable input.
+#[allow(clippy::too_many_arguments)]
 fn junk_story_rows(
     roots: &Roots,
     market: MarketId,
     clock: Clock,
     periods: &[PeriodRow],
     families: Families,
+    only: Option<&BTreeSet<String>>,
     resolve: &dyn Fn(&str, i64) -> Option<String>,
     report: &mut Report,
 ) -> Result<(Vec<OwnedFeature>, Vec<String>)> {
@@ -2190,6 +2194,9 @@ fn junk_story_rows(
     };
     let mut rows = Vec::new();
     for (k, (ticker, lane)) in daily.lanes.iter().enumerate() {
+        if only.is_some_and(|names| !names.contains(ticker)) {
+            continue;
+        }
         let Some(id) = resolve(ticker, clock.cutoff_ns) else {
             report.unresolved.insert(ticker.clone());
             continue;
@@ -2589,6 +2596,7 @@ pub fn run(
                 clock,
                 &periods,
                 families,
+                None,
                 resolve,
                 &mut report,
             )?;
@@ -2650,4 +2658,126 @@ pub fn run(
         dry_run,
     )?;
     Ok(report)
+}
+
+/// Why a names-only story run is not committed: no run of the whole market judged its session yet
+/// ([`story_rows_for`]).
+pub const STORY_FULL_RUN_PENDING: &str = "STORY_FULL_RUN_PENDING";
+
+/// The `scrin_story` rows (with their `scrin_honey` judgement) of the lanes `names` holds alone —
+/// the stock grade's input fill ([`crate::grade_inputs`], 정민님 2026-10-28: the names that need a
+/// grade, never the universe): every market-wide input (the earnings-yield percentile, the theme
+/// ranks, the feeds' coverage) is read over every lane as the whole run reads it, so a name's rows
+/// are the ones the whole run would write at this instant. Committed (`dry_run` false) only when a
+/// run of the whole market already judged the same session — some instrument outside `names` holds
+/// a committed `session` row of it — else [`STORY_FULL_RUN_PENDING`]: the 꿀종목 list reads the
+/// newest session a partition judged as the whole run (`stock-host` `surface_http::honey`), and a
+/// session first written for a handful of names would shrink it to them. Readers take each
+/// instrument's newest run, so the committed rows supersede the names' earlier ones of the session.
+///
+/// # Errors
+///
+/// An unreadable input, a refused commit, or [`STORY_FULL_RUN_PENDING`].
+pub fn story_rows_for(
+    market: &str,
+    roots: &Roots,
+    clock: Clock,
+    names: &BTreeSet<String>,
+    resolve: &dyn Fn(&str, i64) -> Option<String>,
+    dry_run: bool,
+) -> Result<(Report, Vec<OwnedFeature>)> {
+    let market_id = MarketId::from_code(market).map_err(|e| invalid(e.to_string()))?;
+    let mut report = Report::default();
+    let periods = read_periods(&roots.analysis, market)?;
+    let families = Families {
+        fund: false,
+        flow: false,
+        short: false,
+        select: false,
+        junk: false,
+        story: true,
+    };
+    let (rows, inputs) = junk_story_rows(
+        roots,
+        market_id,
+        clock,
+        &periods,
+        families,
+        Some(names),
+        resolve,
+        &mut report,
+    )?;
+    let mut lineage: Vec<String> = vec![
+        format!("rule:{SCREEN_INPUTS_RULE}"),
+        stock_symbol::id_scheme_marker("canonical"),
+        format!(
+            "as-of:{}:cutoff_ns={}",
+            date_label(clock.as_of),
+            clock.cutoff_ns
+        ),
+        format!("input:analysis/fundamental_periods/market={market}"),
+        format!(
+            "rule:{} grade-fill names={}",
+            crate::story_inputs::STORY_RULE,
+            names.len()
+        ),
+    ];
+    lineage.extend(inputs);
+    if dry_run || rows.is_empty() {
+        return Ok((report, rows));
+    }
+    let session_id = format!("{}__session", crate::story_inputs::SET_STORY);
+    let session = rows
+        .iter()
+        .find(|row| row.feature_id == session_id)
+        .and_then(|row| row.value_raw);
+    let own: BTreeSet<&str> = rows.iter().map(|row| row.instrument_id.as_str()).collect();
+    let day_of_key = |key: i64| {
+        chrono::NaiveDate::parse_from_str(&key.to_string(), "%Y%m%d")
+            .ok()
+            .map(date32)
+    };
+    let judged = match session.and_then(day_of_key) {
+        Some(day) => {
+            let batches = read_set_months(
+                &roots.features,
+                market_id,
+                crate::story_inputs::SET_STORY,
+                day,
+                day,
+            )?;
+            feature_rows(&batches)
+                .map_err(|e| invalid(format!("scrin_story: {e}")))?
+                .iter()
+                .any(|row| {
+                    row.feature_id == session_id
+                        && row.value_raw == session
+                        && !own.contains(row.instrument_id)
+                })
+        }
+        None => false,
+    };
+    if !judged {
+        return Err(invalid(format!(
+            "{STORY_FULL_RUN_PENDING}: no whole-market story run of {market} judged session {} yet",
+            session.map_or_else(|| "unknown".to_owned(), |key| key.to_string())
+        )));
+    }
+    report.writes = commit_features(
+        &roots.features,
+        rows.clone(),
+        |row| {
+            let set = stock_domain::lake::feature_set_of(&row.feature_id)
+                .ok_or_else(|| invalid(format!("{} names no set", row.feature_id)))?;
+            Ok(instrument_features_segment(
+                market_id,
+                set,
+                &month_of(row.ts_ns)?,
+            ))
+        },
+        WRITER_ID,
+        &lineage,
+        false,
+    )?;
+    Ok((report, rows))
 }
