@@ -33831,6 +33831,34 @@
     },
     {
       "owner": "gate",
+      "code": "GATE_STOCK_GRADE_NOT_ADMITTED",
+      "ko": "종목 등급 밖 — 셋업 점수는 통과했지만 종목 자체 등급이 S·A 가 아니어서(B·C 또는 등급 없음) 새로 진입하지 않음(관찰 목록에 남음)",
+      "detail": "종목 등급은 아는 이야기 항목만으로 매기고 몇 항목 중 몇 개를 썼는지 함께 적는다. 아는 항목이 하나도 없으면 등급 없음. 보유 중인 포지션은 등급과 관계없이 관리한다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "gate",
       "code": "GATE_GRADE_UNGRADED",
       "ko": "등급 없음 — 이 셋업의 점수표가 없어 등급을 매길 수 없으므로 진입하지 않음(관찰 목록에 남음)",
       "detail": "점수표를 고정한 새 패키지 판이 나오면 등급을 매긴다",

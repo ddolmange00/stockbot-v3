@@ -523,7 +523,7 @@ fn every_package_pm_is_the_priority_table_s() {
 /// `priority_row_missing` only at run time.
 #[test]
 fn every_playbook_version_pm_is_the_priority_table_s() {
-    const PLAYBOOK_VERSIONS: [(&str, &str); 55] = [
+    const PLAYBOOK_VERSIONS: [(&str, &str); 64] = [
         ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
         ("S03S_SWING_PULLBACK_BUY", "1.2.1"),
         ("S04_SWING_BREAKOUT", "1.6.0"),
@@ -583,6 +583,16 @@ fn every_playbook_version_pm_is_the_priority_table_s() {
         ("S12_STRUCTURE_PULLBACK", "1.3.0"),
         ("S13_EARLY_UPTREND", "1.2.0"),
         ("S14_ADVERSE_ABSORB", "1.2.0"),
+        // The 10-28 round (the stock grade gate declared; S11 1.4.0 has no pair row).
+        ("S03S_SWING_PULLBACK_BUY", "1.7.0"),
+        ("S04_SWING_BREAKOUT", "1.11.0"),
+        ("S04_SWING_RETEST", "1.6.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.7.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.7.0"),
+        ("S10_WYCKOFF_SPRING", "1.6.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.4.0"),
+        ("S13_EARLY_UPTREND", "1.3.0"),
+        ("S14_ADVERSE_ABSORB", "1.3.0"),
     ];
     let table: serde_json::Value =
         serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
@@ -1024,6 +1034,69 @@ fn the_v3_round_moves_only_the_score_pin() {
         assert_eq!(ir.data_contract, was.data_contract, "{name}");
         assert_eq!(ir.discovery, was.discovery, "{name}");
         assert_eq!(ir.entry, was.entry, "{name}");
+        assert_eq!(ir.exit_policy, was.exit_policy, "{name}");
+        assert_eq!(
+            ir.execution_requirements, was.execution_requirements,
+            "{name}"
+        );
+        assert_eq!(ir.validation_contract, was.validation_contract, "{name}");
+    }
+}
+
+/// The 10-28 round (정민님 2026-10-28 "S,A급 종목 골라서 들어가게 하자 … B등급은 굳이"), version by version
+/// against its predecessor: `[entry] stock_grades = ["S", "A"]` is declared and nothing else moves —
+/// the scenario, capital, position (the same PM axis, so the priority rows carry), data contract,
+/// discovery, exit, execution and validation are the predecessor's, and the entry is the
+/// predecessor's but for the declared grades. A package that declares none reads the rule's S · A.
+#[test]
+fn the_10_28_round_declares_only_the_stock_grades() {
+    use stock_strategy::playbook::profile::{ENTRY_STOCK_GRADES, StockGrade};
+    const ROUND: [(&str, &str, &str); 10] = [
+        ("S03S_SWING_PULLBACK_BUY", "1.6.0", "1.7.0"),
+        ("S04_SWING_BREAKOUT", "1.10.0", "1.11.0"),
+        ("S04_SWING_RETEST", "1.5.0", "1.6.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.6.0", "1.7.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.6.0", "1.7.0"),
+        ("S10_WYCKOFF_SPRING", "1.5.0", "1.6.0"),
+        ("S11_INTRADAY_MOMENTUM", "1.3.0", "1.4.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.3.0", "1.4.0"),
+        ("S13_EARLY_UPTREND", "1.2.0", "1.3.0"),
+        ("S14_ADVERSE_ABSORB", "1.2.0", "1.3.0"),
+    ];
+    let context = context();
+    for (id, old, new) in ROUND {
+        let name = format!("{id}@{new}");
+        let before = compiled_in(&package_source(id, old), &context);
+        let after = compiled_in(&package_source(id, new), &context);
+        let (was, ir) = (&before.frozen.ir, &after.frozen.ir);
+        assert_eq!(ir.identity.version, new, "{name}");
+        assert_eq!(was.entry.stock_grades, None, "{id}@{old}: none declared");
+        assert_eq!(
+            was.entry.admitted_stock_grades(),
+            ENTRY_STOCK_GRADES.to_vec(),
+            "{id}@{old}: the rule's S · A"
+        );
+        assert_eq!(
+            ir.entry.stock_grades,
+            Some(vec!["S".to_owned(), "A".to_owned()]),
+            "{name}"
+        );
+        assert_eq!(
+            ir.entry.admitted_stock_grades(),
+            vec![StockGrade::S, StockGrade::A],
+            "{name}"
+        );
+        let mut entry = was.entry.clone();
+        entry.stock_grades = ir.entry.stock_grades.clone();
+        assert_eq!(ir.entry, entry, "{name}: only the stock grades move");
+        assert_eq!(ir.scenario, was.scenario, "{name}");
+        assert_eq!(ir.capital_policy, was.capital_policy, "{name}");
+        assert_eq!(
+            after.abi.pm_policy_version, before.abi.pm_policy_version,
+            "{name}: the predecessor's pm axis"
+        );
+        assert_eq!(ir.data_contract, was.data_contract, "{name}");
+        assert_eq!(ir.discovery, was.discovery, "{name}");
         assert_eq!(ir.exit_policy, was.exit_policy, "{name}");
         assert_eq!(
             ir.execution_requirements, was.execution_requirements,
