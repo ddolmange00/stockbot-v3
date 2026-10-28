@@ -3633,6 +3633,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     LIVE_APPROVAL_CHANGED: '실거래 자동매매 켜짐 · 꺼짐',
     PROTECTIVE_SELL_PLACED: '보호 매도 제출',
     PROTECTIVE_SELL_FILLED: '보호 매도 체결',
+    EXIT_REJECTED: '매도 거부 — 주문 전 점검 또는 증권사가 청산 · 보호 매도를 받지 않음',
     TP1_HALF_STOP_SET: 'TP1 도달 · 절반 손절선 생김',
     TP1_HALF_STOP_FILLED: 'TP1 절반 손절 체결',
     BREAKEVEN_MOVE: '본절 이동',
@@ -3670,6 +3671,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   /** 알림 시각이 무엇의 시각인가(서버 `at_basis`). */
   alertAtBasis: {
     ORDER_SUBMITTED: '주문 제출 시각',
+    ORDER_REFUSED: '그날 그 매도가 처음 거부된 시각',
     FILL_OCCURRED: '체결 시각',
     PM_DECISION: '러너 관리 결정 시각',
     SCENARIO_READY: '후보 시나리오가 준비된 시각(워치에 오른 시각)',

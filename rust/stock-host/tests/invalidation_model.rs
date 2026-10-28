@@ -1517,7 +1517,26 @@ fn an_x_stop_loss_refused_on_the_market_data_goes_as_the_protective_sell_after_a
         denied("MARKET_QUALITY_NOT_HEALTHY"),
         kst(15, 22, 31),
     );
-    lot.exec(vec![refused]);
+    // FIX-1029: the repeat's escalation names the refuser's words after its own sentence.
+    let escalated: Vec<&str> = lot
+        .exec(vec![refused])
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Held {
+                reason: HoldReason::ReissueBackoff,
+                detail: Some(detail),
+                ..
+            } => Some(detail.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        escalated.len() == 1
+            && escalated[0].starts_with("MARKET_QUALITY_NOT_HEALTHY 2 times in a row")
+            && escalated[0].ends_with("; refused: x"),
+        "{escalated:?}"
+    );
 
     let past = lot.mark(9_720, kst(15, 23, 1));
     assert_eq!(

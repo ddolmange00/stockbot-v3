@@ -22,6 +22,7 @@
 //! | ① `HOLDING_PROTECTION` | `NEAR_STOP` · `NEAR_STOP_CLEARED` | the sell-slot read model `ui.sell_slot.v1` (`analysis::sell_slot::read`, the route's own function): each stop line's `near_stop` (stop + T2.5's `NEAR_STOP_DISARM` × entry D1 ATR14 — the model's value, never a copy) against the slot's `bid`, at or under = near (the model's own rule, `TpWindow::near`) — a live state, "Near the stop line" below |
 //! | | `TP1_HALF_STOP_FILLED` | a fill of the `TP1_GUARD_STOP` sell — the guarded half's protective sale (G2-T3 M1: ① like every protective fill; its placement is a `PROTECTIVE_SELL_PLACED`) |
 //! | | `PROTECTIVE_SELL_PLACED` · `PROTECTIVE_SELL_FILLED` | `execution.sqlite` `orders` (`submitted_at_ns`) / `fills` (`occurred_at_ns`) of a PM sell (`pm:<lot>:<cause>:<ns>`) whose plan's purpose is `PROTECTIVE_EXIT` (`runtime.sqlite` `execution_intents.request_json` `$.plan.purpose`, the runner's own stamp — a sell whose purpose does not read is shown here too and says so) |
+//! | | `EXIT_REJECTED` | `execution.sqlite` `execution_events` `PreflightDenied` (execd's checks — the order never left) or `Rejected` (the venue's answer, its code and message) of a PM `SELL` whose `orders` row ended `REJECTED`, whatever its plan's purpose: one row per exit — the lot's PM cause — and trading day, at its first refusal (`ORDER_REFUSED`), its text the count, the first and last instants and the last refusal's refuser, code and words, its `detail` the count per code (FIX-1029, `exit_rejected_rows`) |
 //! | ② `HOLDING_EVENT` | `TP1_HALF_STOP_SET` | `runtime.sqlite` `manage_hold_record` rows of reason `PM_TP1_GUARD_SET` — management's record of the TP1 touch that drew the guarded half's stop (FLOW-1018 §1-7, `ManageOutput::Recorded`), at the tick that decided it |
 //! | | `BREAKEVEN_MOVE` | `runtime.sqlite` `lot_note` `STOP_RAISE` notes of rule `BREAKEVEN_ARM` · `STRUCTURE_BREAKEVEN` — management's stop raise to break-even, its `from` → `level` (`values_json`), at the note's instant |
 //! | | `PYRAMID_ADD` | `execution.sqlite` `orders` BUY of a PM intent of cause `PYRAMID` (⑥.5 불타기) · `HUMAN_ADD` (a person's add), at the decision instant its id carries (`PM_DECISION`) — an add that was held (cash, cap) placed no order and is not here |
@@ -148,6 +149,7 @@ use stock_domain::sqlite::day_records;
 
 use super::display::HEARTBEAT_STALE_AFTER_NS;
 use super::read::{self, InstrumentMap};
+use crate::composition::manage;
 use super::{
     Answer, NANOS_PER_MICRO, RuntimeConfig, at_ns, check_market, local_date, market_id, named,
     open_all,
@@ -230,6 +232,9 @@ pub enum Kind {
     ProtectiveSellPlaced,
     /// A protective sell filled (each fill).
     ProtectiveSellFilled,
+    /// A PM sell refused — by execd's preflight or by the venue — one row per exit and trading
+    /// day, its count and the refuser's words (FIX-1029).
+    ExitRejected,
     /// TP1 touched: the half's stop is drawn.
     Tp1HalfStopSet,
     /// The TP1 half's stop sold.
@@ -272,12 +277,13 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, in tier order.
-    pub const ALL: [Kind; 24] = [
+    pub const ALL: [Kind; 25] = [
         Kind::LiveApprovalChanged,
         Kind::NearStop,
         Kind::NearStopCleared,
         Kind::ProtectiveSellPlaced,
         Kind::ProtectiveSellFilled,
+        Kind::ExitRejected,
         Kind::Tp1HalfStopSet,
         Kind::Tp1HalfStopFilled,
         Kind::BreakevenMove,
@@ -307,6 +313,7 @@ impl Kind {
             Kind::NearStopCleared => "NEAR_STOP_CLEARED",
             Kind::ProtectiveSellPlaced => "PROTECTIVE_SELL_PLACED",
             Kind::ProtectiveSellFilled => "PROTECTIVE_SELL_FILLED",
+            Kind::ExitRejected => "EXIT_REJECTED",
             Kind::Tp1HalfStopSet => "TP1_HALF_STOP_SET",
             Kind::Tp1HalfStopFilled => "TP1_HALF_STOP_FILLED",
             Kind::BreakevenMove => "BREAKEVEN_MOVE",
@@ -337,6 +344,7 @@ impl Kind {
             | Kind::NearStopCleared
             | Kind::ProtectiveSellPlaced
             | Kind::ProtectiveSellFilled
+            | Kind::ExitRejected
             | Kind::Tp1HalfStopFilled => Tier::HoldingProtection,
             Kind::Tp1HalfStopSet
             | Kind::BreakevenMove
@@ -365,6 +373,8 @@ pub const AT_RUNTIME_RECEIPT: &str = "RUNTIME_RECEIPT";
 pub const AT_ORDER_SUBMITTED: &str = "ORDER_SUBMITTED";
 /// The broker's fill instant.
 pub const AT_FILL: &str = "FILL_OCCURRED";
+/// The first refusal of the exit that trading day (execd's `PreflightDenied` / `Rejected` event).
+pub const AT_ORDER_REFUSED: &str = "ORDER_REFUSED";
 /// The runner's decision instant (the PM item id's `<ns>`).
 pub const AT_PM_DECISION: &str = "PM_DECISION";
 /// The candidate's scenario became ready — its entry began on the watch list.
@@ -566,6 +576,61 @@ fn pm_fills(conn: &Connection, market: &str, since: i64) -> rusqlite::Result<Vec
     rows.collect()
 }
 
+/// Who refused a PM sell (`execution_events`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refuser {
+    /// execd's preflight (`PreflightDenied`): the order never left.
+    Preflight,
+    /// The venue's answer (`Rejected`, `service::durable::chain::broker_rejection`).
+    Venue,
+}
+
+/// One refusal of a PM sell in the window: `(order_id, refused_at_ns, refuser, refusal)` — the
+/// refusal is execd's record as it wrote it (the deny's or the venue's JSON), read by the
+/// runner's own readers ([`crate::composition::manage::refusal_code`] ·
+/// [`crate::composition::manage::refusal_words`]).
+type PmRefusal = (String, i64, Refuser, String);
+
+/// Every refusal of a PM `SELL` of the market whose order ended `REJECTED` in the window, oldest
+/// first: the intent's `PreflightDenied` or `Rejected` event (`ix_execution_events_intent`).
+fn pm_refusals(conn: &Connection, market: &str, since: i64) -> rusqlite::Result<Vec<PmRefusal>> {
+    let mut stmt = conn.prepare(
+        "SELECT o.order_id, e.event_json, e.occurred_at_ns FROM orders o \
+         JOIN execution_events e ON e.intent_id = o.intent_id \
+         WHERE o.market = ?1 AND o.state = 'REJECTED' AND o.side = 'SELL' \
+         AND substr(o.intent_id, 1, 3) = 'pm:' AND o.updated_at_ns >= ?2 \
+         ORDER BY e.occurred_at_ns, e.causal_seq",
+    )?;
+    let rows = stmt.query_map(params![market, since], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (order_id, event, at) = row?;
+        let Ok(event) = serde_json::from_str::<Value>(&event) else {
+            continue;
+        };
+        let refusal = |key: &str| {
+            event
+                .get("event")
+                .and_then(|event| event.get(key))
+                .and_then(|refused| refused.get("reason"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        if let Some(reason) = refusal("PreflightDenied") {
+            out.push((order_id, at, Refuser::Preflight, reason));
+        } else if let Some(reason) = refusal("Rejected") {
+            out.push((order_id, at, Refuser::Venue, reason));
+        }
+    }
+    Ok(out)
+}
+
 /// What one deployment's runner stores gave for one market.
 #[derive(Default)]
 struct RunnerRead {
@@ -670,6 +735,7 @@ fn runner_rows(
             let etx = exec.unchecked_transaction()?;
             let orders = pm_orders(&etx, market, since)?;
             let fills = pm_fills(&etx, market, since)?;
+            let refusals = pm_refusals(&etx, market, since)?;
             etx.finish()?;
             // Every SELL's plan purpose in one query (`read::plan_purposes`).
             let purposes = read::plan_purposes(
@@ -815,6 +881,14 @@ fn runner_rows(
                     tone: None,
                     detail: None,
                 });
+            }
+            // ① a refused sell, one row per exit and trading day (FIX-1029).
+            for (mut row, (account, lot)) in
+                exit_rejected_rows(&refusals, &by_id, (instruments, market))
+            {
+                row.link = position_of(&account, &lot)
+                    .map_or(Link::Symbol, |(id, _)| Link::Position(id.clone()));
+                out.rows.push(row);
             }
             out.lines.push(source_line("execution_orders", "OK", None));
         }
@@ -962,6 +1036,172 @@ fn decision_row(
         tone: None,
         detail: None,
     })
+}
+
+/// The source of an `EXIT_REJECTED` row: execd's refusal events.
+const EXIT_REJECTED_SOURCE: &str = "execution.sqlite execution_events";
+
+/// ① `EXIT_REJECTED` (FIX-1029; KR-PAPER-1 006280 · 000080, 10-26–28: 239 refusals of their
+/// stop-loss sells, none of them on the desk — a refused order has no `submitted_at_ns`, so it
+/// was never a `PROTECTIVE_SELL_PLACED`). The refusals of one exit — a lot's PM cause on one
+/// trading day of the market — are one row: a refusal repeated each minute is the same state
+/// continuing (module doc), not a hundred rows that push the tier's other rows past its cap. The
+/// row is at the first refusal ([`AT_ORDER_REFUSED`]) and keyed by its order; its text is what
+/// was refused, how often and when, and the last refusal — who refused (execd's preflight, or
+/// the venue named in its record), the code as the runner reads it
+/// ([`manage::refusal_code`]) and the refuser's own words ([`manage::refusal_words`], an age in
+/// nanoseconds shown in seconds); its detail the count per code and those words as recorded.
+/// Every refused PM sell counts, whatever its plan's purpose: the stop-loss refused here was a
+/// discretionary `EXIT`. Each row comes with its account and lot, for the caller's link.
+fn exit_rejected_rows(
+    refusals: &[PmRefusal],
+    by_id: &HashMap<&str, (&PmOrder, &str, Option<String>)>,
+    (instruments, market): (&InstrumentMap, &str),
+) -> Vec<(Row, (String, String))> {
+    struct Episode<'a> {
+        /// The last refused order (its quantity and price are the row's).
+        order: &'a PmOrder,
+        cause: &'a str,
+        purpose: Option<&'a str>,
+        first: (&'a str, i64),
+        last: (i64, Refuser, &'a str),
+        count: usize,
+        codes: BTreeMap<String, usize>,
+    }
+    let Some(tz) = market_id(market).map(market_tz) else {
+        return Vec::new();
+    };
+    let mut episodes: BTreeMap<(&str, &str, &str, NaiveDate), Episode<'_>> = BTreeMap::new();
+    for (order_id, at, by, refusal) in refusals {
+        let Some(&(order, cause, ref purpose)) = by_id.get(order_id.as_str()) else {
+            continue;
+        };
+        let Some((lot, _, _)) = pm_id(&order.intent_id) else {
+            continue;
+        };
+        let date = local_datetime(*at, tz).date_naive();
+        let episode = episodes
+            .entry((order.account_id.as_str(), lot, cause, date))
+            .or_insert_with(|| Episode {
+                order,
+                cause,
+                purpose: purpose.as_deref(),
+                first: (order_id.as_str(), *at),
+                last: (*at, *by, refusal.as_str()),
+                count: 0,
+                codes: BTreeMap::new(),
+            });
+        episode.count += 1;
+        *episode.codes.entry(manage::refusal_code(refusal)).or_default() += 1;
+        if *at >= episode.last.0 {
+            episode.last = (*at, *by, refusal.as_str());
+            episode.order = order;
+            episode.purpose = purpose.as_deref();
+        }
+    }
+    let clock = |ns: i64| local_datetime(ns, tz).format("%H:%M:%S").to_string();
+    episodes
+        .into_iter()
+        .map(|((account, lot, _, _), episode)| {
+            let (last_at, by, refusal) = episode.last;
+            let what = match (episode.cause, episode.purpose) {
+                ("TP1_GUARD_STOP", _) => "TP1 절반 손절 매도",
+                (_, Some("PROTECTIVE_EXIT")) => "보호 매도",
+                (_, Some("EXIT")) => "청산 매도",
+                (_, Some("REDUCE")) => "일부 매도",
+                (_, None) => "매도(매도 목적 기록을 읽지 못함)",
+                (_, Some(_)) => "매도",
+            };
+            let span = if episode.count == 1 {
+                clock(episode.first.1)
+            } else {
+                format!("{}–{}", clock(episode.first.1), clock(last_at))
+            };
+            let refuser = match by {
+                Refuser::Preflight => "주문 전 점검(execd)".to_string(),
+                Refuser::Venue => serde_json::from_str::<Value>(refusal)
+                    .ok()
+                    .and_then(|record| record.get("venue")?.as_str().map(str::to_string))
+                    .map_or_else(|| "증권사".to_string(), |venue| format!("증권사({venue})")),
+            };
+            let words = manage::refusal_words(refusal);
+            let said = words
+                .as_deref()
+                .map_or_else(String::new, |words| format!(" — {}", ns_as_seconds(words)));
+            let order = episode.order;
+            let price = order.limit.as_ref().map_or("시장가".to_string(), |p| {
+                format!("지정가 {}", money(market, p))
+            });
+            let codes = episode
+                .codes
+                .iter()
+                .map(|(code, n)| format!("{code} {n}"))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let row = Row {
+                kind: Kind::ExitRejected,
+                state: episode.first.0.to_string(),
+                instrument_id: Some(order.instrument_id.clone()),
+                symbol: symbol_in(instruments, market, &order.instrument_id).map(str::to_string),
+                account_id: Some(account.to_string()),
+                at_ns: episode.first.1,
+                at_basis: AT_ORDER_REFUSED,
+                observed_ns: None,
+                text: format!(
+                    "{what} 거부 {}회 · {span} · 마지막 거부: {refuser} {}{said} · {}주 · {price}",
+                    episode.count,
+                    manage::refusal_code(refusal),
+                    order.qty
+                ),
+                cause: Some(episode.cause.to_string()),
+                source: EXIT_REJECTED_SOURCE,
+                source_id: episode.first.0.to_string(),
+                link: Link::Symbol,
+                strategy: None,
+                tone: None,
+                detail: Some(match words {
+                    Some(words) => format!("거부 사유별 {codes} · 마지막 거부 원문: {words}"),
+                    None => format!("거부 사유별 {codes}"),
+                }),
+            };
+            (row, (account.to_string(), lot.to_string()))
+        })
+        .collect()
+}
+
+/// `<digits>ns` → seconds to a tenth (`62236101300ns` → `62.2s`, `30000000000ns` → `30s`): the
+/// ages preflight states in nanoseconds, read at a glance; every other text is kept.
+fn ns_as_seconds(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        out.push_str(&rest[..start]);
+        let digits = &rest[start..];
+        let len = digits
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(digits.len());
+        let (digits, after) = digits.split_at(len);
+        let tail = after
+            .strip_prefix("ns")
+            .filter(|tail| !tail.starts_with(|c: char| c.is_ascii_alphanumeric()));
+        match (tail, digits.parse::<i64>()) {
+            (Some(tail), Ok(ns)) => {
+                let tenths = ns / 100_000_000;
+                if tenths % 10 == 0 {
+                    out.push_str(&format!("{}s", tenths / 10));
+                } else {
+                    out.push_str(&format!("{}.{}s", tenths / 10, tenths % 10));
+                }
+                rest = tail;
+            }
+            _ => {
+                out.push_str(digits);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// ② the TP1 touches that drew the guarded half's stop: management's `PM_TP1_GUARD_SET` records
@@ -3098,6 +3338,7 @@ fn fold(rows: &[Row]) -> Vec<Vec<usize>> {
 fn observed_blank(source: &str) -> Value {
     blank::not_applicable(match source {
         "execution.sqlite orders" => "execd 가 제출 시각을 기록한 행 — 따로 저장된 관측 시각 없음",
+        EXIT_REJECTED_SOURCE => "execd 가 거부를 기록한 사건 — 따로 저장된 관측 시각 없음",
         "runtime.sqlite candidate_record" => {
             "러너가 결정한 그 틱에 기록한 사실 — 따로 저장된 관측 시각 없음"
         }
@@ -4072,5 +4313,95 @@ mod tests {
         assert_eq!(retired, per_symbol(&a));
         assert!(retired.is_empty(), "{retired:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// FIX-1029: execd's refusals of one exit are one row per trading day — the lot's other exit,
+    /// or another day, is its own row; the text names the last refusal (who refused, its code,
+    /// its words with a preflight age in seconds), the detail counts each code; a venue's
+    /// rejection names the venue, its code under its class and its message.
+    #[test]
+    fn refusals_of_one_exit_are_one_row_per_trading_day() {
+        let order = |n: i64, cause: &str| PmOrder {
+            order_id: format!("o{n}"),
+            intent_id: format!("pm:lot-1#KR-PAPER-1:{cause}:{n}"),
+            account_id: "KR-PAPER-1".to_string(),
+            instrument_id: "006280".to_string(),
+            side: "SELL".to_string(),
+            qty: "31".to_string(),
+            limit: None,
+            submitted_at_ns: None,
+        };
+        let orders = [
+            order(1, "EXIT_BY_AVG_STOP_LOSS"),
+            order(2, "EXIT_BY_AVG_STOP_LOSS"),
+            order(3, "EXIT_BY_AVG_STOP_LOSS"),
+            order(4, "PROTECTIVE_STOP"),
+        ];
+        let by_id: HashMap<&str, (&PmOrder, &str, Option<String>)> = orders
+            .iter()
+            .zip(["EXIT", "EXIT", "EXIT", "PROTECTIVE_EXIT"])
+            .map(|(order, purpose)| {
+                let (_, cause, _) = pm_id(&order.intent_id).unwrap();
+                (
+                    order.order_id.as_str(),
+                    (order, cause, Some(purpose.to_string())),
+                )
+            })
+            .collect();
+        // 2026-10-26 15:20:04 KST.
+        let t0 = 1_792_995_604_000_000_000;
+        let market = r#"{"reason":"MARKET_QUALITY_NOT_HEALTHY","detail":"market data quality is STALE","escalate":false}"#;
+        let quote = r#"{"reason":"QUOTE_STALE","detail":"quote 62236101300ns old, tolerance 30000000000ns","escalate":false}"#;
+        let kis = r#"{"venue":"KIS_PAPER","class":"PERMANENT_REJECT","refusal":"PERMANENT_REJECT","code":"90000000","msg":"모의투자에서는 해당업무가 제공되지 않습니다."}"#;
+        let refusals: Vec<PmRefusal> = vec![
+            ("o1".into(), t0, Refuser::Preflight, market.into()),
+            (
+                "o2".into(),
+                t0 + 61 * SECOND_NS,
+                Refuser::Preflight,
+                quote.into(),
+            ),
+            ("o4".into(), t0 + 90 * SECOND_NS, Refuser::Venue, kis.into()),
+            ("o3".into(), t0 + DAY_NS, Refuser::Preflight, quote.into()),
+        ];
+        let mut rows = exit_rejected_rows(&refusals, &by_id, (&InstrumentMap::default(), "KR"));
+        rows.sort_by(|a, b| a.0.state.cmp(&b.0.state));
+        let states: Vec<&str> = rows.iter().map(|(row, _)| row.state.as_str()).collect();
+        assert_eq!(states, ["o1", "o3", "o4"]);
+        let (day, (account, lot)) = &rows[0];
+        assert_eq!(
+            (account.as_str(), lot.as_str()),
+            ("KR-PAPER-1", "lot-1#KR-PAPER-1")
+        );
+        assert_eq!(day.kind, Kind::ExitRejected);
+        assert_eq!(day.kind.tier(), Tier::HoldingProtection);
+        assert_eq!((day.at_ns, day.at_basis), (t0, AT_ORDER_REFUSED));
+        assert_eq!(day.cause.as_deref(), Some("EXIT_BY_AVG_STOP_LOSS"));
+        assert_eq!(
+            day.text,
+            "청산 매도 거부 2회 · 15:20:04–15:21:05 · 마지막 거부: 주문 전 점검(execd) QUOTE_STALE \
+             — quote 62.2s old, tolerance 30s · 31주 · 시장가"
+        );
+        assert_eq!(
+            day.detail.as_deref(),
+            Some(
+                "거부 사유별 MARKET_QUALITY_NOT_HEALTHY 1 · QUOTE_STALE 1 · 마지막 거부 원문: \
+                 quote 62236101300ns old, tolerance 30000000000ns"
+            )
+        );
+        assert_eq!(
+            rows[1].0.text,
+            "청산 매도 거부 1회 · 15:20:04 · 마지막 거부: 주문 전 점검(execd) QUOTE_STALE — quote \
+             62.2s old, tolerance 30s · 31주 · 시장가"
+        );
+        assert_eq!(
+            rows[2].0.text,
+            "보호 매도 거부 1회 · 15:21:34 · 마지막 거부: 증권사(KIS_PAPER) PERMANENT_REJECT: \
+             90000000 — 모의투자에서는 해당업무가 제공되지 않습니다. · 31주 · 시장가"
+        );
+        assert_eq!(
+            ns_as_seconds("HTTP422 · 7nsx · 1500000000ns"),
+            "HTTP422 · 7nsx · 1.5s"
+        );
     }
 }

@@ -3610,6 +3610,31 @@ fn assert_escalated(batch: &ManageBatch, code: &str, count: u32) {
     );
 }
 
+/// FIX-1029 (KR-PAPER-1 006280 · 000080, 10-26–28): a repeated refusal's escalation states why —
+/// the refuser's own words (preflight's `detail`, a venue's `msg`) end the `REISSUE_BACKOFF` text,
+/// whose head (`<CODE> <n> times in a row`) reads as before.
+#[test]
+fn a_repeated_refusal_states_the_refusers_words() {
+    let (mut h, _lot) = parity();
+    h.account().order_capable = false;
+    let code = "ORDER_CAPABILITY_DOWN";
+    let at = h.at(0, "10:00:00");
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    refuse_as(&mut h, &first, code, at + 1);
+    let t2 = at + 2 * NS;
+    let second = intent_of(&only_plan(&h.mark(INSTRUMENT, t2, 1_389)).1);
+    let found = details(&refuse_as(&mut h, &second, code, t2 + 1));
+    assert!(
+        found.len() == 1
+            && found[0].0 == HoldReason::ReissueBackoff
+            && found[0]
+                .1
+                .starts_with("ORDER_CAPABILITY_DOWN 2 times in a row")
+            && found[0].1.ends_with("or later; refused: d-7 test"),
+        "{found:?}"
+    );
+}
+
 /// D-7 (lead 46 2026-10-13): a refusal is counted on its own axis. Broker
 /// truth lapsing and coming back between `ORDER_CAPABILITY_DOWN` refusals is
 /// not what they were about: the count runs on (1 s → 2 s → 4 s), the wait

@@ -9879,7 +9879,8 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
             HoldReason::FailedToExecuteProtection,
             Some(format!(
                 "{code}: the venue refuses this exit as one order (protective sell {intent_id}) - \
-                 it is not planned again until a person acts on the lot or its shares change"
+                 it is not planned again until a person acts on the lot or its shares change{}",
+                refused_words(refusal)
             )),
         );
         return;
@@ -9968,7 +9969,8 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
             HoldReason::ReissueBackoff,
             Some(format!(
                 "{code} {refusals} times in a row (last {intent_id}): issued again at \
-                     {until_ns} or later"
+                     {until_ns} or later{}",
+                refused_words(refusal)
             )),
         );
         if let Some(backoff) = lot.memory.backoff.as_mut() {
@@ -10156,8 +10158,9 @@ fn exit_back_off(
             cause,
             HoldReason::ReissueBackoff,
             Some(format!(
-                "{code} {refusals} times in a row (last {intent_id}): the {} exit - {next}",
-                cause.code()
+                "{code} {refusals} times in a row (last {intent_id}): the {} exit - {next}{}",
+                cause.code(),
+                refused_words(refusal)
             )),
         );
     }
@@ -10459,6 +10462,34 @@ pub(crate) fn refusal_detail(refusal: &str) -> Option<String> {
     REFUSAL_DETAIL_CODES
         .contains(&code)
         .then(|| code.to_owned())
+}
+
+/// The most characters of a refusal's own words a hold or an alert carries ([`refusal_words`]).
+pub(crate) const REFUSAL_WORDS_MAX: usize = 200;
+
+/// The words a refusal record carries beside its code ([`refusal_code`]) — preflight's `detail`
+/// (`quote 62236101300ns old, tolerance 30000000000ns`), else the venue's `msg` (KIS
+/// `모의투자에서는 해당업무가 제공되지 않습니다.`; its digit runs masked by `broker_rejection`) —
+/// at most [`REFUSAL_WORDS_MAX`] characters; `None` when the record states none or does not read
+/// as JSON. FIX-1029 (KR-PAPER-1 006280 · 000080, 10-26–28: 239 refused exits whose holds named
+/// the code only): a refused exit's hold and its desk alert state why, in the refuser's words.
+pub(crate) fn refusal_words(refusal: &str) -> Option<String> {
+    let record: serde_json::Value = serde_json::from_str(refusal).ok()?;
+    ["detail", "msg"].into_iter().find_map(|key| {
+        record
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|words| !words.is_empty() && *words != "-")
+            .map(|words| words.chars().take(REFUSAL_WORDS_MAX).collect())
+    })
+}
+
+/// `; refused: <words>` for a hold's text when the refusal states any ([`refusal_words`]), else
+/// nothing — appended after the text's own sentence, so its head (`<CODE> <n> times in a row`)
+/// reads as before.
+fn refused_words(refusal: &str) -> String {
+    refusal_words(refusal).map_or_else(String::new, |words| format!("; refused: {words}"))
 }
 
 /// The wait after the `refusals`-th refusal in a row: the base, doubled per
