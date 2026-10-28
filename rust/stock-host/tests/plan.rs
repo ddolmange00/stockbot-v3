@@ -2814,9 +2814,9 @@ fn every_permutation_of_the_requests_plans_the_same_batch() {
     let at = at_default();
     let mut case = Case::new(at);
     // 2 000 000 of cash: three of five 638 757 requests fit whole (3 × 638 757
-    // = 1 916 271); the fourth buys what is left (FIX-1025 C5) — 83 729 pays
-    // 8 × 10 300 and its fee ⌈12.36⌉ + 7 (82 420), not 9 — and the 1 309 after
-    // it is not one share of the fifth, denied in the arbitration.
+    // = 1 916 271); the 83 729 left pays 8 of the fourth's 62 shares — under half
+    // (2026-10-28, lead decision) — so the fourth and the fifth are denied in the
+    // arbitration.
     case.account = account(2_000_000, 0, &[("KRX:999999", 8_000_000)]);
     let instruments = [
         "KRX:005930",
@@ -2830,16 +2830,17 @@ fn every_permutation_of_the_requests_plans_the_same_batch() {
     }
     let registry = case.registry();
     let (reference, reference_seq) = case.run().unwrap();
-    assert_eq!(reference.plans.len(), 4);
-    assert_eq!(reference.no_trades.len(), 1);
+    assert_eq!(reference.plans.len(), 3);
+    assert_eq!(reference.no_trades.len(), 2);
     let mut sizes: Vec<i64> = reference
         .plans
         .iter()
         .map(|plan| plan.intents[0].qty().raw())
         .collect();
     sizes.sort_unstable();
-    assert_eq!(sizes, [8, 62, 62, 62]);
-    assert_eq!(reference_seq, case.seq + 4 * 2 + 1);
+    assert_eq!(sizes, [62, 62, 62]);
+    // Each grant its two links, each denial its capital decision.
+    assert_eq!(reference_seq, case.seq + 3 * 2 + 2);
     let bytes = |batch: &PlanBatch| {
         serde_json::to_string(&(
             &batch.plans,
@@ -3096,7 +3097,8 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
     // D6). The starter's entry key the earlier: its first tranche of 540 675 takes the cash, and
     // what it left — 643 757 − 540 675 = 103 082 — pays 10 of the trigger's 62 shares, under half
     // (2026-10-28, lead decision): the trigger goes to the arbitration whole and is denied there,
-    // the starter granted — both in the one allocation, the triggers' batch's.
+    // the starter's grant its competing opportunity — both in the one allocation, the triggers'
+    // batch's.
     let (trigger, starter, plans, starts) = contest(at, true);
     let [grant] = starts.grants.as_slice() else {
         panic!("one starter granted, got {:?}", starts.skipped);
@@ -3113,7 +3115,7 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
     assert!(plans.plans.is_empty());
     assert_eq!(
         plans.directives,
-        vec![release(&trigger, NoTradeReason::CapitalDeny)]
+        vec![release(&trigger, NoTradeReason::CompetingOpportunity)]
     );
     let denial = row_of(&plans, &trigger)
         .capital_denial()
