@@ -382,15 +382,20 @@ pub(super) fn sell(
 
 /// 2026-10-28 (정민님 21:5x "익절 전에 판단 한 번 하는 거 아닌가? 그럴 거면 불타기를 해야지", item 6 —
 /// 000080 10-23: a protective stop lifted to about break-even sold, and another scenario of the
-/// same strategy bought back higher minutes later): a machine's non-structural exit is held for the
-/// tick while an entry of the instrument is armed or triggered (`InstrumentGates::entry_live`) —
-/// recorded `PM_EXIT_HELD_ENTRY_LIVE`, the stops named. Non-structural: a protective stop, the TP1
-/// guard's stop or a giveback whose stop in force sits over the lot's hard stop (the stop it opened
-/// with), the decision price still over that hard stop — at or under it nothing is held, so the
-/// structural stop still protects. The loss-cutting exits (`EXIT_QUOTE_FALLBACK_CAUSES`, the FIX-1028
-/// fallback), a person's and every other cause go as before. `None` = not held.
-fn entry_live_hold(lot: &ManagedLot, sell: &Sell, under: &Under<'_>) -> Option<String> {
-    if !under.instrument.entry_live || !matches!(sell.issuer, Issuer::Machine) {
+/// same strategy bought back higher minutes later): a machine's non-structural exit is held while
+/// an entry of the instrument is armed or triggered — recorded `PM_EXIT_HELD_ENTRY_LIVE`, the stops
+/// named. Non-structural: a protective stop, the TP1 guard's stop or a giveback whose stop in force
+/// sits over the lot's hard stop (the stop it opened with), the decision price still over that hard
+/// stop — at or under it nothing is held, so the structural stop still protects. The loss-cutting
+/// exits (`EXIT_QUOTE_FALLBACK_CAUSES`, the FIX-1028 fallback), the X and H judgments, a
+/// disclosure's, a person's and every other cause go as before. The coordinator's F (the
+/// position-management audit §5-2: held every tick the raised stop was off): only while the live
+/// signal's `X` (`InstrumentGates::entry_live_x`) is under the price — a broken signal is no
+/// support — and at most one M15 bar a session from the first hold (`ManageMemory::
+/// entry_live_hold`); after it the exit goes. `None` = not held.
+fn entry_live_hold(lot: &mut ManagedLot, sell: &Sell, under: &Under<'_>) -> Option<String> {
+    let live_x = under.instrument.entry_live_x?;
+    if !matches!(sell.issuer, Issuer::Machine) {
         return None;
     }
     if !matches!(
@@ -403,17 +408,36 @@ fn entry_live_hold(lot: &ManagedLot, sell: &Sell, under: &Under<'_>) -> Option<S
     let stop = lot.state.stop()?;
     let hard = lot.state.initial_stop()?;
     let price = sell.price?.price;
-    (stop.scale() == hard.scale()
-        && price.scale() == hard.scale()
+    let scale = hard.scale();
+    if !(stop.scale() == scale
+        && price.scale() == scale
+        && live_x.scale() == scale
         && stop.raw() > hard.raw()
-        && price.raw() > hard.raw())
-    .then(|| {
+        && price.raw() > hard.raw()
+        && live_x.raw() < price.raw())
+    {
+        return None;
+    }
+    let date = super::super::trading_date(under.calendar, under.now)?;
+    let since = match lot.memory.entry_live_hold {
+        Some(held) if held.date == date => held.since_ns,
+        _ => {
+            lot.memory.entry_live_hold = Some(super::super::EntryLiveHold {
+                date,
+                since_ns: under.now,
+            });
+            under.now
+        }
+    };
+    (under.now.saturating_sub(since) < super::super::ENTRY_LIVE_HOLD_NS).then(|| {
         format!(
-            "an entry of {} is armed or triggered: the stop {} sits over the hard stop {}, the price {} over it",
+            "an entry of {} is armed or triggered, its X {} under the price {}: the stop {} sits over \
+             the hard stop {} (held since {since}, one M15 bar a session)",
             lot.state.instrument_id().as_str(),
+            live_x.raw(),
+            price.raw(),
             stop.raw(),
-            hard.raw(),
-            price.raw()
+            hard.raw()
         )
     })
 }

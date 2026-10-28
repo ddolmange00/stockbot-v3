@@ -768,6 +768,19 @@ pub const EXIT_QUOTE_FALLBACK_CAUSES: [Cause; 3] = [
     Cause::AnticipatoryStop,
 ];
 
+/// 2026-10-28 (the coordinator's F, limiting item 6's hold): the trading session a lot's
+/// non-structural exit was first held on a live entry, and the instant — the hold lasts one M15
+/// bar ([`ENTRY_LIVE_HOLD_NS`]) from it, once a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntryLiveHold {
+    date: NaiveDate,
+    since_ns: i64,
+}
+
+/// One M15 bar: the longest a lot's non-structural exit waits on a live entry in a session.
+const ENTRY_LIVE_HOLD_NS: i64 = 15 * 60 * 1_000_000_000;
+
 /// A loss-cutting exit's re-entry cooldown on the lot it closed (2026-10-28, lead decision on the
 /// 10-28 entry diagnosis — 000080 re-bought 4 minutes after its stop-loss, 028670 the next day;
 /// [`ManageMemory::cooldown`]): the closing sell's cause and instant. It persists with the closed
@@ -1142,9 +1155,11 @@ pub enum HoldReason {
     SidecarUnrepresentable,
     /// 2026-10-28 (정민님 21:5x "익절 전에 판단 한 번 하는 거 아닌가?", item 6): a machine's
     /// non-structural exit — a protective stop, the TP1 guard's stop or a giveback at a stop raised
-    /// over the lot's hard stop, the price still over that hard stop — held for the tick while an
-    /// entry of the instrument is armed or triggered ([`InstrumentGates::entry_live`]); the hard
-    /// stop still protects, and the loss-cutting exits ([`EXIT_QUOTE_FALLBACK_CAUSES`]) go at once.
+    /// over the lot's hard stop, the price still over that hard stop — held while an entry of the
+    /// instrument is armed or triggered and its `X` is under the price
+    /// ([`InstrumentGates::entry_live_x`]), at most one M15 bar a session (the coordinator's F); the
+    /// hard stop still protects, and the loss-cutting exits ([`EXIT_QUOTE_FALLBACK_CAUSES`]), the X
+    /// and H judgments and a disclosure's go at once.
     #[serde(rename = "PM_EXIT_HELD_ENTRY_LIVE")]
     EntryLive,
 }
@@ -1965,11 +1980,13 @@ pub struct InstrumentGates {
     pub adv_turnover: Option<Money>,
     /// The instrument's volatility-interruption state (KRX VI) at the instant.
     pub vi: ViState,
-    /// 2026-10-28 (정민님 21:5x, item 6 — it replaces the retired T4 entry hold's field): an open
-    /// candidate of the instrument, of any strategy, has its entry `ARMED` or `TRIGGERED` (the
-    /// runner reads the scan's registry) — a machine's non-structural exit of the instrument's lot
-    /// waits a tick on it (`judge::effect`, [`HoldReason::EntryLive`]).
-    pub entry_live: bool,
+    /// 2026-10-28 (정민님 21:5x, item 6 — it replaces the retired T4 entry hold's field; the
+    /// coordinator's F): the lowest `X` (the scenario's structure floor) of the instrument's open
+    /// candidates, of any strategy, whose entry is `ARMED` or `TRIGGERED` (the runner reads the
+    /// scan's registry); `None` = no such signal, or none states an `X`. A machine's non-structural
+    /// exit of the instrument's lot waits on it only while that `X` is under the price, one M15
+    /// bar a session (`judge::effect`, [`HoldReason::EntryLive`]).
+    pub entry_live_x: Option<Price>,
     /// `STRATEGY.md` §4-1 약화 · §7-1c: a 감자 or 유증 filing since the entry
     /// of the instrument's lot (`disclosure.rs` `ExitMemo::freeze_trigger`).
     /// Its new legs are frozen — the runner's add block holds every send
@@ -1996,7 +2013,7 @@ impl InstrumentGates {
         vi: ViState::Unknown {
             why: ViUnknown::NoSource,
         },
-        entry_live: false,
+        entry_live_x: None,
         warn_freeze: false,
         price_band: Err(super::plan::NO_REFERENCE_CLOSE),
     };
@@ -3937,6 +3954,10 @@ pub struct ManageMemory {
     /// session and the whole next one ([`ManageRuntime::cooldown_gates`]); absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cooldown: Option<ReentryCooldown>,
+    /// 2026-10-28 (the coordinator's F): the session the lot's non-structural exit was first held on
+    /// a live entry (`HoldReason::EntryLive`) and when — at most one M15 bar of it a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    entry_live_hold: Option<EntryLiveHold>,
     /// FLOW-1018 §1-7 '프로필': the rebuy watch a swing lot leaves at a strong band's rejection
     /// ([`profile::RebuyWatch`]), in force once the lot is closed; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -10986,6 +11007,7 @@ fn open_lot(
         day_climax: None,
         rebuy: None,
         cooldown: None,
+        entry_live_hold: None,
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
         sidecar_contained: false,

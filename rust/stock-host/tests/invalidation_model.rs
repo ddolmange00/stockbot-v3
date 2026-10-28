@@ -770,7 +770,7 @@ impl Lot {
                             vi: ViState::Clear {
                                 last_active_ns: None,
                             },
-                            entry_live: false,
+                            entry_live_x: None,
                             warn_freeze: false,
                             price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
                         },

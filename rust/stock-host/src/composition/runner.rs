@@ -15470,19 +15470,26 @@ impl Runner {
                         // The collector's polled KRX VI state (`vi.rs`); the US
                         // has none.
                         vi: self.quotes.vi(market, &instrument, now_ns),
-                        // 2026-10-28 (item 6): an open candidate of the instrument has its entry
-                        // ARMED or TRIGGERED — a non-structural exit waits a tick on it.
-                        entry_live: self
+                        // 2026-10-28 (item 6, the coordinator's F): the lowest X of the instrument's
+                        // open candidates whose entry is ARMED or TRIGGERED — a non-structural exit
+                        // waits on it while it is under the price, one M15 bar a session.
+                        entry_live_x: self
                             .scan
                             .candidates()
                             .open_for_instrument(&instrument)
                             .iter()
-                            .any(|record| {
+                            .filter(|record| {
                                 matches!(
                                     record.entry(),
                                     Some(EntryState::Armed | EntryState::Triggered)
                                 )
-                            }),
+                            })
+                            .filter_map(|record| {
+                                record
+                                    .scenario()
+                                    .and_then(|scenario| scenario.coordinates().structure_floor())
+                            })
+                            .min_by_key(|x| x.raw()),
                         warn_freeze,
                         // D-5-BAND-MANAGE: the same daily limits the planner's
                         // entries carry.
