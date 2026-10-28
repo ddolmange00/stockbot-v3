@@ -8787,18 +8787,41 @@ fn note_unjudged_cause(
 /// (`judge::zone`) and the support-confirmed raise's floor ([`protected_raise`]). `None` when it
 /// overflows or prices off the band's scale.
 fn x_over_band(lot: &ManagedLot, lo: Price, buffer_bps: i64) -> Option<Price> {
-    let x_now = lot.memory.entry_structure_lo.map_or(i64::MIN, |x| x.raw());
+    x_over_band_of(lot.memory.entry_structure_lo, lo, buffer_bps)
+}
+
+/// [`x_over_band`] of the lot's `x`.
+fn x_over_band_of(x: Option<Price>, lo: Price, buffer_bps: i64) -> Option<Price> {
+    let x_now = x.map_or(i64::MIN, |x| x.raw());
     let x_band =
         i64::try_from(i128::from(lo.raw()) * i128::from(10_000 - buffer_bps) / 10_000).ok()?;
     Price::new(x_now.max(x_band), lo.scale()).ok()
 }
 
-/// The entry's cushion `X − H`: the zone's, else [`entry_x_cushion`] (`invalid_step`'s).
+/// The cushion a raise keeps under its structure (`invalid_step`'s, every `…_less_cushion`
+/// level): the entry's `X − H` — the zone's, else [`entry_x_cushion`] — and since 2026-10-29
+/// never less than one D1 ATR at entry ([`raise_cushion`]).
 fn entry_cushion(lot: &ManagedLot) -> Option<i64> {
-    match lot.memory.zone.as_ref() {
-        Some(zone) => Some(zone.cushion),
-        None => entry_x_cushion(lot),
-    }
+    let cushion = match lot.memory.zone.as_ref() {
+        Some(zone) => zone.cushion,
+        None => entry_x_cushion(lot)?,
+    };
+    Some(raise_cushion(
+        cushion,
+        lot.memory.atr_at_entry,
+        lot.state.avg_price().scale(),
+    ))
+}
+
+/// 2026-10-29 (the lead's 05:2x order, 정민님's PM rule: break-even only on the remainder after the
+/// TP1 partial; any other raise only to the structure less one ATR): `cushion` floored at the
+/// entry's D1 ATR `atr` (on the lot's grid `scale`; another grid or none floors nothing). PM-2's
+/// packages hold `X − H` = 1 ATR already; an older lot's 0.25–0.5 ATR raised EXPO's stop 74.72 →
+/// 76.07 (its band 76.945 less 50 bp less 0.49), 0.36 under its average 76.43, on a support
+/// confirmation after its one leg filled. It moves no stop down: only how far a raise goes.
+fn raise_cushion(cushion: i64, atr: Option<Price>, scale: u8) -> i64 {
+    atr.filter(|atr| atr.scale() == scale)
+        .map_or(cushion, |atr| cushion.max(atr.raw()))
 }
 
 /// `H` as a zone's record and the desk's zone block state it: `X` less the entry's cushion, never
@@ -8823,8 +8846,18 @@ fn entry_x_cushion(lot: &ManagedLot) -> Option<i64> {
 /// FLOW-1018 §1-6: the support-confirmed raise of `zone` — [`x_over_band`] of its low less the
 /// entry's cushion ([`entry_cushion`]); `None` at or under zero.
 fn protected_raise(lot: &ManagedLot, zone: &ProtectedZone, buffer_bps: i64) -> Option<Price> {
-    let floor = x_over_band(lot, zone.lo, buffer_bps)?;
-    let level = floor.raw().checked_sub(entry_cushion(lot)?)?;
+    protected_raise_of(
+        lot.memory.entry_structure_lo,
+        zone.lo,
+        buffer_bps,
+        entry_cushion(lot)?,
+    )
+}
+
+/// [`protected_raise`] of the lot's `x` and its raise `cushion`.
+fn protected_raise_of(x: Option<Price>, lo: Price, buffer_bps: i64, cushion: i64) -> Option<Price> {
+    let floor = x_over_band_of(x, lo, buffer_bps)?;
+    let level = floor.raw().checked_sub(cushion)?;
     (level > 0)
         .then(|| Price::new(level, floor.scale()).ok())
         .flatten()
@@ -17285,6 +17318,31 @@ fn withdrawable(lot: &ManagedLot) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-10-29 (EXPO, 10-28): a support-confirmed raise keeps one D1 ATR under the structure.
+    /// EXPO (S04 1.10.0, cushion `X − H` 0.25 ATR): X 75.21, its band's low 76.945, 50 bp → the
+    /// floor 76.5602; less the cushion 0.49 it raised the stop to 76.0702 (the stop in force
+    /// 76.07, 0.36 under the average 76.43); less one ATR 1.9219 it is 74.6383 — under the
+    /// average by more than an ATR, no near break-even. A cushion of an ATR or more (PM-2's) is
+    /// kept; another grid's ATR floors nothing.
+    #[test]
+    fn a_support_raise_keeps_one_atr_under_its_structure() {
+        let at = |raw: i64| Price::new(raw, 4).expect("price");
+        let cushion = raise_cushion(4_900, Some(at(19_219)), 4);
+        assert_eq!(cushion, 19_219);
+        assert_eq!(
+            protected_raise_of(Some(at(752_100)), at(769_450), 50, 4_900),
+            Some(at(760_702)),
+            "the cushion alone: EXPO's 76.07"
+        );
+        assert_eq!(
+            protected_raise_of(Some(at(752_100)), at(769_450), 50, cushion),
+            Some(at(746_383))
+        );
+        assert_eq!(raise_cushion(25_000, Some(at(19_219)), 4), 25_000);
+        assert_eq!(raise_cushion(4_900, Some(at(19_219)), 2), 4_900);
+        assert_eq!(raise_cushion(4_900, None, 4), 4_900);
+    }
 
     /// 2026-10-29 (audit item 6(b)): a zone's `H` is `X` less the cushion, never under the entry's
     /// hard stop — X 1,450 less 50 is 1,400 over a stop of 1,380; a re-anchored X 1,470 less the
