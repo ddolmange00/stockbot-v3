@@ -44,8 +44,8 @@
 //! A feed built [`ShadowMarketFeed::with_book`] hands every point the book the
 //! collector committed (the `quotes` dataset, `stock_stream::quotes`) as it was
 //! knowable at the point's instant — the runner's own reader (`LakeQuotes`,
-//! `composition/quotes.rs`), so the planner, the venue's preflight and its fills
-//! see one book: the newest row with `pit_available_at_ns` at or before the
+//! `composition/quotes.rs`), so the planner and the venue's fills see one book:
+//! the newest row with `pit_available_at_ns` at or before the
 //! point, `NORMAL` → `HEALTHY`, `STALE` → `STALE`, `LOCKED` → `DEGRADED`, and a
 //! `CROSSED`, `ONE_SIDED` or `EMPTY` book no book at all (never the one before
 //! it). The collector writes a book only when it changed, so points after the
@@ -66,6 +66,24 @@
 //! book that cannot be read is reported ([`FeedAdvance::degraded`], once per
 //! instrument and advance) and the instrument's points of that advance carry
 //! none.
+//!
+//! # The book at the order's instant (FIX-1029 Q)
+//!
+//! A point is a traded second, and a second's bar is on the lake only once the
+//! instrument's next print closes it: a name that prints every half minute has
+//! a last point half a minute old while its book moves every second (KR-PAPER-1
+//! 006280, 2026-10-28: the 09:00:51 bar committed at 09:01:23.8; preflight at
+//! 09:01:26.4 read the book of that point, row 09:00:50, `QUOTE_STALE` 36.4 s,
+//! while the lake held the book received at 09:01:25.8 — 153 refused exits on
+//! 10-26–28). So each advance also reads, with a second reader of the same
+//! `quotes` dataset that only moves forward (`LakeQuotes` re-decodes a
+//! partition for an instant earlier than the last it answered, and the points
+//! trail `now`), every regular tape's newest book knowable at `now` and hands it
+//! to the venue ([`ShadowExecutionAdapter::admit_live_book`]); preflight dates
+//! its quote by that book when it is newer than the point's
+//! ([`FeedAdvance::live_books`]). The fills, the points and check 8's market
+//! lane are unchanged. A book that answers none, or does not read
+//! ([`FeedAdvance::degraded`]), leaves the point's book.
 //!
 //! The session phase of a point is the market calendar's state at the bar's
 //! second ([`phase_of`]), restated by the VI lane in the regular session
@@ -1044,6 +1062,10 @@ pub struct FeedAdvance {
     /// Books stated `STALE` at a point because they were older than the
     /// quote tolerance at its instant.
     pub books_past_tolerance: usize,
+    /// Regular tapes whose newest book at `now` went to the venue for preflight (module doc,
+    /// "The book at the order's instant"). Left out of the serialized report while zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub live_books: usize,
     /// Of the points admitted, those the VI lane stated inside a VI call
     /// (module doc, "The VI lane"). Left out of the serialized report while
     /// zero, so a report without a VI reads as it did before the lane.
@@ -1087,6 +1109,7 @@ impl FeedAdvance {
         self.hints_missing += other.hints_missing;
         self.points_quoted += other.points_quoted;
         self.books_past_tolerance += other.books_past_tolerance;
+        self.live_books += other.live_books;
         self.points_in_vi_call += other.points_in_vi_call;
         self.points_vi_unknown += other.points_vi_unknown;
         self.markers += other.markers;
@@ -1325,9 +1348,44 @@ fn session_close_ns(
     local(u32::from(complete.hour()), u32::from(complete.minute())).map(Some)
 }
 
+/// Hands the venue every regular tape's newest book knowable at `now_ns` (module doc, "The book
+/// at the order's instant"): one the reader answers is admitted with its instant, one it answers
+/// none for is forgotten (preflight reads the point's), one it cannot read is forgotten and
+/// reported.
+fn live_books(
+    book: &mut Book,
+    tapes: &BTreeMap<String, InstrumentTape>,
+    market: MarketId,
+    adapter: &mut ShadowExecutionAdapter,
+    now_ns: i64,
+    report: &mut FeedAdvance,
+) {
+    for tape in tapes.values().filter(|tape| !tape.nxt) {
+        let instrument = &tape.instrument;
+        match book.live.quote(market, instrument.as_str(), now_ns) {
+            Ok(Some(quote)) => {
+                adapter.admit_live_book(instrument, quote, now_ns);
+                report.live_books += 1;
+            }
+            Ok(None) => adapter.forget_live_book(instrument),
+            Err(error) => {
+                adapter.forget_live_book(instrument);
+                report.degraded.push(format!(
+                    "the newest book of {} at {now_ns}: {error}",
+                    instrument.as_str()
+                ));
+            }
+        }
+    }
+}
+
 /// The collector's book on the tape (module doc, "The book").
 struct Book {
     quotes: Box<dyn QuoteSource + Send>,
+    /// The second reader of the same dataset, asked only at each advance's `now` (module doc,
+    /// "The book at the order's instant"): its instants only move forward, so it never decodes a
+    /// partition again for an earlier one, as the points' reader would.
+    live: Box<dyn QuoteSource + Send>,
     /// The deployment's quote tolerance (`StaleThresholds::quote_ns`).
     max_age_ns: i64,
     /// Instruments whose book could not be read in this advance: reported
@@ -1744,7 +1802,10 @@ impl ShadowMarketFeed {
     /// book"): each point carries what `quotes` answers at its instant —
     /// `LakeQuotes` over the `quotes` dataset in a deployment, the runner's
     /// own reader — stated `STALE` where it is older than `max_age_ns`, the
-    /// deployment's quote tolerance (`StaleThresholds::quote_ns`).
+    /// deployment's quote tolerance (`StaleThresholds::quote_ns`); and each
+    /// advance hands the venue every regular tape's newest book at its `now`
+    /// from `live`, a second reader of the same dataset (module doc, "The book
+    /// at the order's instant").
     ///
     /// # Errors
     ///
@@ -1752,6 +1813,7 @@ impl ShadowMarketFeed {
     pub fn with_book(
         mut self,
         quotes: Box<dyn QuoteSource + Send>,
+        live: Box<dyn QuoteSource + Send>,
         max_age_ns: i64,
     ) -> Result<ShadowMarketFeed, FeedError> {
         if max_age_ns <= 0 {
@@ -1761,6 +1823,7 @@ impl ShadowMarketFeed {
         }
         self.book = Some(Book {
             quotes,
+            live,
             max_age_ns,
             unread: BTreeSet::new(),
         });
@@ -1923,6 +1986,9 @@ impl ShadowMarketFeed {
                 &mut report,
             )?;
             close_session(tape, now.unix_ns, market, adapter, &*calendar, &mut report)?;
+        }
+        if let Some(book) = self.book.as_mut() {
+            live_books(book, &self.tapes, market, adapter, now.unix_ns, &mut report);
         }
         self.advance_extended(adapter, now.unix_ns, &mut report)?;
         Ok(report)

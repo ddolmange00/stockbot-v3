@@ -3073,9 +3073,9 @@ impl ShadowConfig {
             venue.s1_buckets,
         )
         .map_err(composition)?;
-        if let Some(book) = self.quotes.lake()? {
+        if let (Some(book), Some(live)) = (self.quotes.lake()?, self.quotes.lake()?) {
             feed = feed
-                .with_book(Box::new(book), self.quote_max_age_ns)
+                .with_book(Box::new(book), Box::new(live), self.quote_max_age_ns)
                 .map_err(composition)?;
         }
         let mut accounts = ShadowAccountConfig::new();

@@ -1965,7 +1965,11 @@ fn a_us_bar_at_cents_meets_the_book_at_the_us_price_scale_and_a_finer_one_is_ref
         Arc::new(stock_data::calendar::UsRuleCalendar::nyse("execd-driver-golden").unwrap());
     let mut feed = ShadowMarketFeed::new(&lake, MarketId::Us, us, Box::new(NoImpactHints))
         .unwrap()
-        .with_book(Box::new(LakeQuotes::new(&lake)), BOOK_TOLERANCE)
+        .with_book(
+            Box::new(LakeQuotes::new(&lake)),
+            Box::new(LakeQuotes::new(&lake)),
+            BOOK_TOLERANCE,
+        )
         .unwrap();
     feed.register(InstrumentId::new(AAPL).unwrap());
     let mut adapter = shadow_venue();
@@ -3625,7 +3629,11 @@ fn booked_driver(lake: &Path) -> ExecdDriver {
 /// [`booked_driver`] over whatever VI lane the lake already holds.
 fn vi_driver(lake: &Path) -> ExecdDriver {
     let feed = feed_over(lake, Box::new(LakeDailyHints::new(lake, MarketId::Kr)))
-        .with_book(Box::new(LakeQuotes::new(lake)), BOOK_TOLERANCE)
+        .with_book(
+            Box::new(LakeQuotes::new(lake)),
+            Box::new(LakeQuotes::new(lake)),
+            BOOK_TOLERANCE,
+        )
         .unwrap();
     let mut driver = ExecdDriver::new(shadow_venue(), feed, &accounts()).unwrap();
     driver.watch(ACCOUNT, instrument());
@@ -3971,6 +3979,54 @@ fn a_quiet_rest_book_is_fresh_from_its_query_and_stale_past_it() {
     let stale = run(70, 0, "book_rest_stale");
     assert_eq!(stale.order_state("int-sell"), "REJECTED");
     let events = stale.events("int-sell");
+    assert!(
+        events.iter().any(|event| event.contains("QUOTE_STALE")),
+        "{events:?}"
+    );
+}
+
+/// FIX-1029 Q (KR-PAPER-1 006280, 2026-10-28 09:01:26.4: `QUOTE_STALE` 36.4 s on the book of
+/// its last traded second while the lake held one received 0.6 s before): the name stops
+/// printing after second 9, so the tape's last point is 09:00:09.75 and its book 09:00:09.1 —
+/// 60.4 s old at 09:01:09.5, past the venue's 60 s. The collector keeps committing the moving
+/// book every second: preflight reads the newest one knowable at the order's instant (09:01:09.1,
+/// 0.4 s), and the discretionary MARKET SELL passes check 13. With the book quiet since second 9
+/// as well, the same sell is still refused `QUOTE_STALE` — the newest book is the old one. Left
+/// in `target/tmp/execd_driver/book_{live_after_last_print,quiet_after_last_print}.jsonl`.
+#[test]
+fn preflight_reads_the_newest_book_not_the_last_prints() {
+    const SELL_AT: i64 = 69;
+    let run = |books: Vec<QuoteRow>, name: &str| {
+        let mut rig = Rig::new();
+        commit_rows(&rig.lake, &s1_partition(INSTRUMENT), tape_through(10));
+        commit_daily(&rig.lake, history(INSTRUMENT, 21));
+        commit_book(&rig.lake, books);
+        let mut driver = booked_driver(&rig.lake);
+        let reports = sell_on_the_book(&mut rig, &mut driver, Purpose::Exit, SELL_AT, 0);
+        artifact(name, &reports);
+        (rig, reports)
+    };
+    let books = |through: i64| -> Vec<QuoteRow> {
+        (0..=through)
+            .map(|second| book_row(second, (PRICE - 500, 400), (PRICE, 400)))
+            .collect()
+    };
+
+    let (live, reports) = run(books(75), "book_live_after_last_print");
+    let events = live.events("int-sell");
+    assert!(
+        events
+            .iter()
+            .all(|event| !event.contains("PreflightDenied")),
+        "{events:?}"
+    );
+    assert_ne!(live.order_state("int-sell"), "REJECTED");
+    let (_, sell) = reports.last().unwrap();
+    assert_eq!(sell.feed.live_books, 1, "{:?}", sell.feed);
+
+    let (quiet, _) = run(books(9), "book_quiet_after_last_print");
+    assert_eq!(quiet.order_state("int-sell"), "REJECTED");
+    let events = quiet.events("int-sell");
     assert!(
         events.iter().any(|event| event.contains("QUOTE_STALE")),
         "{events:?}"
@@ -7039,6 +7095,10 @@ mod vi_tape {
             report.revisits.clear();
             report.reconcile_deferred_outbox = 0;
             report.reconcile_out_of_session = 0;
+            // Added after the witness was taken (FIX-1029 Q): how many tapes' newest book went to
+            // the venue for preflight — a count, not the tape, arms or fills (serialized only
+            // when non-zero, so the report reads as it did).
+            report.feed.live_books = 0;
             let line = serde_json::json!({ "tick": tick, "report": report }).to_string();
             hasher.update(line.len().to_string());
             hasher.update(line);
