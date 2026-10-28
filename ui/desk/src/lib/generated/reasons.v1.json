@@ -59516,6 +59516,29 @@
     },
     {
       "owner": "scenario",
+      "code": "SCENARIO_PRE_BREAKOUT",
+      "ko": "돌파 직전 선진입 — 피벗보다 1 D1 ATR 아래 박스 안에 지정가를 걸어 둠(체결 없이 피벗 위 종가로 돌파하면 돌파 후 눌림으로 바뀜)",
+      "detail": null,
+      "kind": "decision",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "scenario",
       "code": "STRUCTURE_LOST",
       "ko": "구조 이탈",
       "detail": "후보가 종결됐다 — 발견이 기댄 구조가 사라짐",
