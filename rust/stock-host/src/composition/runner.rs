@@ -2624,10 +2624,6 @@ pub struct Runner {
     /// (market code, session), each judged instrument's latest class
     /// (`junk_filter::census_class`); the two newest sessions of a market kept.
     junk_census: JunkCensus,
-    /// STR-31 v1.15-b: the instruments whose T4 entry hold the latest scan of
-    /// their view found pressed (`Scan::entry_hold_pressed`) — the next
-    /// management step's `InstrumentGates::entry_hold`.
-    entry_holds: BTreeSet<String>,
     /// §9-3 X3: what the views since the last tick stated of each instrument's playbook zone
     /// ([`super::human::playbook_band`]; `None` withdraws one), handed to the host before a
     /// person's orders are placed ([`HostService::state_playbook_bands`]). A view whose
@@ -4351,7 +4347,6 @@ impl Runner {
             setup_watch: BTreeMap::new(),
             rebuy_watch: BTreeMap::new(),
             junk_census: BTreeMap::new(),
-            entry_holds: BTreeSet::new(),
             band_statements: BTreeMap::new(),
             human_claims: BTreeMap::new(),
             truth_holds: BTreeMap::new(),
@@ -6087,14 +6082,6 @@ impl Runner {
             // candidates turned `OBSERVING` now.
             turned_observing = self.observing_instruments(Some(at.decision_at_ns()));
             self.measure_judge_lags(at.decision_at_ns(), &mut report);
-            // STR-31 v1.15-b: the T4 entry hold the next management step reads.
-            for view in decided.iter() {
-                if self.scan.entry_hold_pressed(view, &self.bars, at) {
-                    self.entry_holds.insert(view.instrument.clone());
-                } else {
-                    self.entry_holds.remove(&view.instrument);
-                }
-            }
             stage_mark(clock, &mut stage_from, &mut report, "tick.scan")?;
             wall_mark(&mut wall, &mut report, "wall.tick.scan");
             if !views.is_empty() {
@@ -15483,8 +15470,19 @@ impl Runner {
                         // The collector's polled KRX VI state (`vi.rs`); the US
                         // has none.
                         vi: self.quotes.vi(market, &instrument, now_ns),
-                        // STR-31 v1.15-b: the latest scan's T4 entry hold.
-                        entry_hold: self.entry_holds.contains(&instrument),
+                        // 2026-10-28 (item 6): an open candidate of the instrument has its entry
+                        // ARMED or TRIGGERED — a non-structural exit waits a tick on it.
+                        entry_live: self
+                            .scan
+                            .candidates()
+                            .open_for_instrument(&instrument)
+                            .iter()
+                            .any(|record| {
+                                matches!(
+                                    record.entry(),
+                                    Some(EntryState::Armed | EntryState::Triggered)
+                                )
+                            }),
                         warn_freeze,
                         // D-5-BAND-MANAGE: the same daily limits the planner's
                         // entries carry.

@@ -1140,11 +1140,18 @@ pub enum HoldReason {
     /// The refusal as detail.
     #[serde(rename = "SIDECAR_UNREPRESENTABLE")]
     SidecarUnrepresentable,
+    /// 2026-10-28 (정민님 21:5x "익절 전에 판단 한 번 하는 거 아닌가?", item 6): a machine's
+    /// non-structural exit — a protective stop, the TP1 guard's stop or a giveback at a stop raised
+    /// over the lot's hard stop, the price still over that hard stop — held for the tick while an
+    /// entry of the instrument is armed or triggered ([`InstrumentGates::entry_live`]); the hard
+    /// stop still protects, and the loss-cutting exits ([`EXIT_QUOTE_FALLBACK_CAUSES`]) go at once.
+    #[serde(rename = "PM_EXIT_HELD_ENTRY_LIVE")]
+    EntryLive,
 }
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 40] = [
+    pub const ALL: [HoldReason; 41] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -1185,6 +1192,7 @@ impl HoldReason {
         HoldReason::HumanSellResting,
         HoldReason::HumanBuyWorking,
         HoldReason::SidecarUnrepresentable,
+        HoldReason::EntryLive,
     ];
 
     /// Stable contract string.
@@ -1230,6 +1238,7 @@ impl HoldReason {
             HoldReason::HumanSellResting => "HUMAN_SELL_RESTING",
             HoldReason::HumanBuyWorking => "HUMAN_BUY_WORKING",
             HoldReason::SidecarUnrepresentable => "SIDECAR_UNREPRESENTABLE",
+            HoldReason::EntryLive => "PM_EXIT_HELD_ENTRY_LIVE",
         }
     }
 }
@@ -1956,9 +1965,11 @@ pub struct InstrumentGates {
     pub adv_turnover: Option<Money>,
     /// The instrument's volatility-interruption state (KRX VI) at the instant.
     pub vi: ViState,
-    /// Retired with the T4 entry hold (FIX-1021 §2-3, 2026-10-21): no judgment reads it — the
-    /// runner's `entry_holds` wiring (`Scan::entry_hold_pressed`, always false) goes with it.
-    pub entry_hold: bool,
+    /// 2026-10-28 (정민님 21:5x, item 6 — it replaces the retired T4 entry hold's field): an open
+    /// candidate of the instrument, of any strategy, has its entry `ARMED` or `TRIGGERED` (the
+    /// runner reads the scan's registry) — a machine's non-structural exit of the instrument's lot
+    /// waits a tick on it (`judge::effect`, [`HoldReason::EntryLive`]).
+    pub entry_live: bool,
     /// `STRATEGY.md` §4-1 약화 · §7-1c: a 감자 or 유증 filing since the entry
     /// of the instrument's lot (`disclosure.rs` `ExitMemo::freeze_trigger`).
     /// Its new legs are frozen — the runner's add block holds every send
@@ -1985,7 +1996,7 @@ impl InstrumentGates {
         vi: ViState::Unknown {
             why: ViUnknown::NoSource,
         },
-        entry_hold: false,
+        entry_live: false,
         warn_freeze: false,
         price_band: Err(super::plan::NO_REFERENCE_CLOSE),
     };

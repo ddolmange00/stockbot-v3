@@ -1438,13 +1438,6 @@ impl ScanRuntime {
         self.apply_plans(planned, at, seq, cursor)
     }
 
-    /// Retired with the T4 entry hold (FIX-1021 §2-3, 2026-10-21): no candidate is held, so no
-    /// view presses. The runner's `entry_holds` wiring that asks it (`runner.rs`, outside this
-    /// change) goes with this function and `InstrumentGates::entry_hold`.
-    pub fn entry_hold_pressed(&self, _: &TruthView, _: &BarStore, _: Pit4) -> bool {
-        false
-    }
-
     /// The candidates whose entries are not evaluated (정민님 2026-10-20 "A·B·C 등급까지만 — 왜 D
     /// 까지 계산하나"): the runner's grade floor (`Runner::park_below_grade_floor`). Replaces the
     /// set; an id that left it is evaluated again from the next view.

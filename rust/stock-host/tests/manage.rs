@@ -765,7 +765,7 @@ impl Harness {
                 vi: ViState::Clear {
                     last_active_ns: None,
                 },
-                entry_hold: false,
+                entry_live: false,
                 warn_freeze: false,
                 price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
             },
@@ -11204,6 +11204,37 @@ fn a_persons_stop_raise_only_raises() {
         matches!(&unknown, StopRaiseOutcome::Refused { code, .. } if code == "LOT_UNKNOWN"),
         "{unknown:?}"
     );
+}
+
+/// 2026-10-28 (정민님 21:5x "익절 전에 판단 한 번 하는 거 아닌가?", item 6): the stop raised to 1,480
+/// over the lot's hard stop 1,400 and a bar under it (low 1,470, close 1,475): with an entry of the
+/// instrument armed or triggered (`InstrumentGates::entry_live`) the protective exit waits the tick
+/// — held `PM_EXIT_HELD_ENTRY_LIVE`, nothing sold; the next bar under the hard stop (close 1,395)
+/// sells whatever the entry (the structural stop still protects). No entry live: the raised stop
+/// sells at once.
+#[test]
+fn a_raised_stop_waits_a_tick_on_a_live_entry_and_the_hard_stop_never_does() {
+    let dip = [1_490, 1_495, 1_470, 1_475];
+    let (mut h, lot) = parity();
+    h.stop_raise(&lot, 1_480, h.at(0, "09:10:00"));
+    h.instrument(INSTRUMENT).entry_live = true;
+    let batch = h.bar(0, 2, dip);
+    assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
+    assert!(
+        held(&batch).iter().any(|(_, cause, reason)| {
+            *cause == Cause::Rule(Rule::ProtectiveStop) && *reason == HoldReason::EntryLive
+        }),
+        "{:?}",
+        batch.outputs
+    );
+    assert_eq!(HoldReason::EntryLive.code(), "PM_EXIT_HELD_ENTRY_LIVE");
+    let batch = h.bar(0, 3, BREACH_BAR);
+    assert_eq!(only_plan(&batch).0, Cause::Rule(Rule::ProtectiveStop));
+
+    let (mut h, lot) = parity();
+    h.stop_raise(&lot, 1_480, h.at(0, "09:10:00"));
+    let batch = h.bar(0, 2, dip);
+    assert_eq!(only_plan(&batch).0, Cause::Rule(Rule::ProtectiveStop));
 }
 
 /// §9-3 U8 (lead 6e 10-15): a person's `ORDER_CANCEL` of their resting `REDUCE` is wanted under
