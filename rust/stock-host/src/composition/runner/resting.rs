@@ -722,7 +722,8 @@ mod tests {
 
     /// The lead's A/B rule (2026-10-21): the same resting scenario graded C or D places no order,
     /// graded A or B one; the grades are the policy's, one setting to widen. A playbook that does
-    /// not rest (a breakout, an event, momentum) is never the pass's.
+    /// not rest (an event, momentum) is never the pass's; PB-BRK rests (2026-10-28: its `E` the
+    /// pre-breakout line — the pass keeps a PB-BRK scenario with `E` at the pivot out before this).
     #[test]
     fn only_a_and_b_rest_by_default_and_the_policy_widens_it() {
         let policy = RestingPolicy::default();
@@ -734,10 +735,16 @@ mod tests {
             );
         }
         assert!(!eligible(None, Some(Playbook::Pull), &policy), "no grade");
-        for playbook in [Playbook::Pull, Playbook::Rev, Playbook::Ret, Playbook::BrkPb] {
+        for playbook in [
+            Playbook::Pull,
+            Playbook::Rev,
+            Playbook::Ret,
+            Playbook::BrkPb,
+            Playbook::Brk,
+        ] {
             assert!(eligible(Some("B"), Some(playbook), &policy), "{playbook:?}");
         }
-        for playbook in [Playbook::Brk, Playbook::Evt, Playbook::Mom] {
+        for playbook in [Playbook::Evt, Playbook::Mom] {
             assert!(!eligible(Some("A"), Some(playbook), &policy), "{playbook:?}");
         }
         let wider = RestingPolicy::new(["A", "B", "C"].map(str::to_owned), 5, 3).unwrap();
