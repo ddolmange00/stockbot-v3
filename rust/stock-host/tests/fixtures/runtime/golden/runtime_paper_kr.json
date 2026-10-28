@@ -40,6 +40,7 @@
       "market": "KR",
       "return": {
         "base": "100000000",
+        "base_label": "규정 기준 1억",
         "blank_reason": null,
         "formula": "{(총평가금액 − 1억)/1억}×100, 총평가금액 = 브로커 잔고의 총평가금액(KIS tot_evlu_amt) — 소수 둘째 자리 아래 버림",
         "inputs": {

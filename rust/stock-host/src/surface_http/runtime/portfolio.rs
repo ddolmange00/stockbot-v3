@@ -757,13 +757,22 @@ pub fn portfolio_reading(
     // 2026-10-28): the same block, read once, so the table and `broker_holdings` agree.
     let (broker_holdings, broker_as_of_ns) = broker_holdings_json(config, &account.account_id);
     let broker_rows = mark_rows(&broker_holdings, broker_as_of_ns, market);
+    // The answer's broker book (the `capital` and `pnl` blocks): one read, whose rows are the marks.
+    let broker_read = broker_read_of(
+        config,
+        &home,
+        &tx,
+        opened.instruments.paper_decl(&account.account_id),
+        names,
+        now_us,
+    );
     let marks = super::display::Book::new(
         config,
         &opened.instruments,
         reads,
         now_us.saturating_mul(super::NANOS_PER_MICRO),
     )
-    .with_broker_rows(broker_rows);
+    .with_broker_rows(broker_read.marks.clone().or(broker_rows));
     let shown = marks.display();
     let holdings: Vec<Value> = positions
         .iter()
@@ -796,16 +805,32 @@ pub fn portfolio_reading(
     let mut holdings = holdings;
     attach_broker_rows(&mut holdings, &broker_holdings);
     let risk_budget = super::truth::risk_budget_json(account, &positions);
-    let capital = capital_of(
-        config,
-        &home,
-        &tx,
-        opened.instruments.paper_decl(&account.account_id),
-        names,
-        now_us,
-    );
+    let capital = capital_of(&home, &tx, &broker_read.block, now_us);
 
     tx.finish().map_err(sql_refused)?;
+
+    // 정민님 2026-10-28: the account's P&L in one block (`account_pnl`), and each lot's row of it.
+    let now_ns = now_us.saturating_mul(super::NANOS_PER_MICRO);
+    let session = super::account_pnl::session_today(config, market, now_ns);
+    let realized = super::account_pnl::ledger_realized(
+        home.runtime,
+        home.execution,
+        home.state_dir,
+        account,
+        session.clone(),
+        now_ns,
+    );
+    let pnl = super::account_pnl::block(&super::account_pnl::Inputs {
+        account,
+        broker_book: &broker_read.block,
+        broker_why: None,
+        balance: broker_read.balance.as_ref(),
+        shown,
+        realized: Ok(&realized),
+        session,
+        now_ns,
+    });
+    super::account_pnl::attach_rows(&mut holdings, &pnl);
 
     Ok((
         json!({
@@ -817,6 +842,7 @@ pub fn portfolio_reading(
             "broker_holdings": broker_holdings,
             "risk_budget": risk_budget,
             "valuation": shown.account(&account.account_id),
+            "pnl": pnl,
             "capital": capital,
             "capital_blank_reason": null,
             "row_defects": defects_json(&defects),
@@ -826,18 +852,17 @@ pub fn portfolio_reading(
     ))
 }
 
-/// The account's `capital` block ([`super::capital`], 정민님 2026-10-28): the broker's book read
-/// now (`broker_book::block_in` — a US total between the close and its close row provisional),
-/// the account's live reservations and runtime heartbeat from `tx`, and the runner's plan
-/// reservation from the deployment's status file.
-fn capital_of(
+/// The account's broker book read now (`broker_book::block_in_marked` — a US total between the
+/// close and its close row provisional): the answer's one read for its `capital` and `pnl` blocks
+/// and its marks.
+fn broker_read_of(
     config: &super::RuntimeConfig,
     home: &Home<'_>,
     tx: &Connection,
     decl: Option<&read::PaperDecl>,
     names: &NameIndex,
     now_us: i64,
-) -> Value {
+) -> super::broker_book::BookRead {
     let account = &home.account;
     let market = account.market.as_str();
     let now_ns = now_us.saturating_mul(super::NANOS_PER_MICRO);
@@ -851,7 +876,7 @@ fn capital_of(
             )
         })
         .flatten();
-    let (book, _) = super::broker_book::block_in(
+    super::broker_book::block_in_marked(
         home.state_dir,
         decl,
         now_ns,
@@ -860,7 +885,15 @@ fn capital_of(
         &account.currency,
         names,
         unsettled,
-    );
+    )
+}
+
+/// The account's `capital` block ([`super::capital`], 정민님 2026-10-28): the answer's broker book
+/// (`book`, [`broker_read_of`]), the account's live reservations and runtime heartbeat from `tx`,
+/// and the runner's plan reservation from the deployment's status file.
+fn capital_of(home: &Home<'_>, tx: &Connection, book: &Value, now_us: i64) -> Value {
+    let account = &home.account;
+    let now_ns = now_us.saturating_mul(super::NANOS_PER_MICRO);
     let read_error = |what: &str, error: rusqlite::Error| {
         blank::error(
             format!("{what}을 읽지 못함"),
@@ -884,7 +917,7 @@ fn capital_of(
     };
     super::capital::block(&super::capital::Inputs {
         currency: &account.currency,
-        broker_book: &book,
+        broker_book: book,
         broker_why: None,
         working,
         read_at: at_ns(now_ns),

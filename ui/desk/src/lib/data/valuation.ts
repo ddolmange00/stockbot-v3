@@ -144,12 +144,10 @@ export function parseLotValuation(value: unknown, path: string): LotValuation | 
 /** 계좌 평가 — NAV = 증권사 총평가금액, 보유 합계 = 같은 잔고 응답의 보유 행 × 기준가(모든 행에 가격이 있을 때만). */
 export interface AccountValuation {
   nav_mark: string | null;
-  nav_after_close_fees: string | null;
   market_value: string | null;
-  unrealized_gross: string | null;
-  unrealized_net: string | null;
+  /** 평가손익 − 가정 청산 수수료만 — 실거래 장부(LiveBook)의 값. 모의 계좌 화면의 손익 값은 `pnl` 묶음(10-28). */
+  unrealized_after_close_fees: string | null;
   close_fees: string | null;
-  unrealized_net_bp_of_book: number | null;
   book_at_cost: string | null;
   /** `BROKER_HOLDINGS_AT_MARK` — 보유 합계의 기준. */
   holdings_basis: string | null;
@@ -169,12 +167,9 @@ export function parseAccountValuation(value: unknown, path: string): AccountValu
     const n = (k: string) => intOrNull(opt(o, k), `${p}.${k}`);
     return {
       nav_mark: d('nav_mark'),
-      nav_after_close_fees: d('nav_after_close_fees'),
       market_value: d('market_value'),
-      unrealized_gross: d('unrealized_gross'),
-      unrealized_net: d('unrealized_net'),
+      unrealized_after_close_fees: d('unrealized_after_close_fees'),
       close_fees: d('close_fees'),
-      unrealized_net_bp_of_book: signedIntOrNull(opt(o, 'unrealized_net_bp_of_book'), `${p}.unrealized_net_bp_of_book`),
       book_at_cost: d('book_at_cost'),
       holdings_basis: strOrNull(opt(o, 'holdings_basis'), `${p}.holdings_basis`),
       holdings_as_of: timeOrNull(opt(o, 'holdings_as_of'), `${p}.holdings_as_of`),

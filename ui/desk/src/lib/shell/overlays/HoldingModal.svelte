@@ -106,7 +106,6 @@
 
   const qtyText = (v: string) => `${priceText(v)}주`;
   const pctText = (v: string | null) => (v === null ? '' : `${decimalDirection(v) === 'up' ? '+' : ''}${priceText(v)}%`);
-  const bpPct = (bp: number | null) => (bp === null ? '' : `${bp > 0 ? '+' : bp < 0 ? '−' : ''}${(Math.abs(bp) / 100).toFixed(2)}%`);
   /** 원화 금액은 원 단위까지만(글자만 — 값은 서버 그대로). */
   const money = (v: string) => (market === 'KR' && v.includes('.') ? priceText(String(Math.round(Number(v)))) : priceText(v));
   const signedPrice = (v: string) => (decimalDirection(v) === 'up' ? `+${money(v)}` : money(v));
@@ -124,30 +123,44 @@
       .join(' · ');
   });
 
-  /** 머리 수 — 증권사 잔고 행이 있으면 그것, 없으면 러너 로트(그 까닭 툴팁). */
+  /**
+   * 이 종목의 계좌 손익 묶음 행(서버 `pnl.holdings[]`, 10-28 — 보유수량 × 기준가 − 매입금액: 포트폴리오 위 칸 · 보유 표 열과 같은 값). 같은
+   * 종목 로트가 여럿이면 종목 합.
+   */
+  const pnlRow = $derived.by(() => {
+    const rows = acct?.pnl?.holdings ?? [];
+    const sym = (s: string | null | undefined) => (s ?? '').replace('/', '.').toUpperCase();
+    return rows.find((r) => (p && r.instrument_id === p.instrument_id) || (symbol !== null && sym(r.symbol) === sym(symbol))) ?? null;
+  });
+  /**
+   * 머리 수 — 평가손익 · 수익률 · 기준가는 계좌 손익 묶음 행(그 값만 — 증권사 행 손익 · 러너 로트 손익으로 메우지 않는다, 10-28), 수량 · 평단은
+   * 증권사 잔고 행, 없으면 러너 로트(그 까닭 툴팁).
+   */
   const head = $derived.by(() => {
+    const pnlWhy = pnlRow ? pnlRow.blank_reason : (acct?.pnl_blank_reason ?? '계좌 손익 묶음에 이 종목 행 없음');
+    const pnl = pnlRow?.unrealized ?? null;
+    const pct = pctText(pnlRow?.unrealized_pct ?? null);
     if (broker) {
       return {
         source: `증권사 잔고${broker.as_of ? ` · ${agoText(broker.as_of, now.ms)}` : ''}`,
         qty: broker.qty !== null ? `${broker.qty}주` : '—',
         avg: priceText(broker.avg_price),
-        price: priceText(broker.price),
-        pnl: broker.pnl,
-        pct: pctText(broker.pnl_rate_pct),
-        tip: null as string | null,
+        price: priceText(pnlRow?.mark_price ?? broker.price),
+        pnl,
+        pct,
+        tip: pnl === null ? pnlWhy : null,
       };
     }
     if (!p) return null;
-    const v = p.valuation;
-    const c = markCell(v?.mark ?? null, now.ms);
+    const c = markCell(p.valuation?.mark ?? null, now.ms);
     return {
       source: '러너 장부',
       qty: qtyText(p.qty),
       avg: priceText(p.avg_price),
-      price: c.text,
-      pnl: v?.unrealized_net ?? null,
-      pct: bpPct(v?.unrealized_net_bp_of_cost ?? null),
-      tip: `증권사 잔고 행 없음 — ${brokerWhy ?? '이 창을 연 줄이 넘기지 않음'} · 러너 값(진입 · 가정 청산 수수료 뺌)`,
+      price: pnlRow?.mark_price ? priceText(pnlRow.mark_price) : c.text,
+      pnl,
+      pct,
+      tip: [`증권사 잔고 행 없음 — ${brokerWhy ?? '이 창을 연 줄이 넘기지 않음'}`, pnl === null ? pnlWhy : null].filter(Boolean).join(' · '),
     };
   });
 

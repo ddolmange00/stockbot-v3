@@ -6,6 +6,10 @@ import { describe, expect, it } from 'vitest';
 import { fixtureRuntime, fixtureTopic } from '../../fixtures/index';
 import { parseRuntimeAccount, parseRuntimeDetail, type RuntimePortfolioData } from '../../data/runtime';
 import { capCarried, capCells } from './capital';
+import type { AccountPnl } from '../../data/accountPnl';
+
+/** 같은 응답의 계좌 손익 묶음 — 보유 평가금액 칸은 이 묶음의 보유수량 × 기준가 합(10-28). */
+const PNL = { unrealized: { market_value: '79616540', as_of: '2026-10-28T03:20:41Z', source: 'BROKER_HOLDINGS_AT_MARK', blank_reason: null } } as unknown as AccountPnl;
 
 type Loose = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -45,7 +49,7 @@ describe('자금 — 서버 capital 그대로', () => {
     const d = account(capital());
     expect(d.capital?.working_buys.count).toBe(3);
     expect(d.capital?.total_eval.amount).toBe('97303955');
-    expect(capCells(d.capital!, false)).toEqual([
+    expect(capCells(d.capital!, false, PNL)).toEqual([
       { label: '보유 평가금액', value: '79,616,540', unit: '원', why: null, extra: null },
       { label: '투입 금액(매입)', value: '80,184,620', unit: '원', why: null, extra: null },
       { label: '추매 예약', value: '5,000', unit: '원', why: null, extra: null },
@@ -54,9 +58,17 @@ describe('자금 — 서버 capital 그대로', () => {
     ]);
   });
 
+  it('계좌 손익 묶음이 있으면 보유 평가 = 묶음의 보유수량 × 기준가 합(보유 표 평가금액 열 · 평가손익과 같은 기준가, 10-28)', () => {
+    const d = account(capital({}));
+    const pnl = { unrealized: { market_value: '72766500', as_of: '2026-10-28T05:35:37Z', source: 'BROKER_HOLDINGS_AT_MARK', blank_reason: null } } as unknown as AccountPnl;
+    expect(capCells(d.capital!, false, pnl)[0]).toMatchObject({ label: '보유 평가금액', value: '72,766,500', why: null });
+    const blank = { unrealized: { market_value: null, as_of: null, source: 'BROKER_HOLDINGS_AT_MARK', blank_reason: '기준가 없는 보유 1개 — 보유 합계를 싣지 않음' } } as unknown as AccountPnl;
+    expect(capCells(d.capital!, true, blank)[0]).toMatchObject({ value: null, why: '기준가 없는 보유 1개' });
+  });
+
   it('폰 = 짧은 이름 · 추매 부족은 0 보다 클 때만', () => {
     const d = account(capital({ addbuy_unfunded: figure('1250000') }));
-    const cells = capCells(d.capital!, true);
+    const cells = capCells(d.capital!, true, PNL);
     expect(cells.map((c) => c.label)).toEqual(['보유 평가', '투입 금액(매입)', '추매 예약', '걸린 매수', '신규 진입 가능', '추매 부족']);
     expect(cells.at(-1)).toMatchObject({ value: '1,250,000', unit: '원' });
   });
@@ -71,7 +83,7 @@ describe('자금 — 서버 capital 그대로', () => {
         invested: figure(null, { code: 'UNJUDGEABLE', text: '증권사 현금 응답 없음 — execd 미기동', input: 'x', quality: '값 없음' }),
       }),
     );
-    const cells = capCells(d.capital!, false);
+    const cells = capCells(d.capital!, false, PNL);
     const by = (label: string) => cells.find((c) => c.label === label)!;
     expect(by('신규 진입 가능')).toMatchObject({ value: null, why: '러너가 기동 뒤 아직 이 계좌를 읽지 않음' });
     expect(by('투입 금액(매입)').value).toBeNull();
@@ -83,7 +95,7 @@ describe('자금 — 서버 capital 그대로', () => {
 
   it('러너가 장부 현금으로 판단(장 마감 뒤 증권사 조회 만료) — 계획 칸은 값을 그대로 두고, 그 기준은 줄 하나', () => {
     const d = account(capital({ plan_cash_basis: 'LEDGER' }));
-    expect(capCells(d.capital!, false).find((c) => c.label === '신규 진입 가능')).toMatchObject({ value: '6,585', extra: null });
+    expect(capCells(d.capital!, false, PNL).find((c) => c.label === '신규 진입 가능')).toMatchObject({ value: '6,585', extra: null });
     expect(capCarried(d.capital!)).toBe('추매 예약 · 신규 진입 가능 — 마지막 조회 기준');
     expect(capCarried(account(capital({ plan_cash_basis: 'BROKER_ORDERABLE' })).capital!)).toBeNull();
     // 옛 서버(칸 없음)는 기준을 모름 — 줄을 만들지 않는다.
@@ -92,7 +104,7 @@ describe('자금 — 서버 capital 그대로', () => {
 
   it('미장 = 달러 소수 둘째 자리', () => {
     const d = account(capital({ currency: 'USD', free_cash: figure('45823.41') }));
-    expect(capCells(d.capital!, false).find((c) => c.label === '신규 진입 가능')).toMatchObject({ value: '45,823.41', unit: 'USD' });
+    expect(capCells(d.capital!, false, PNL).find((c) => c.label === '신규 진입 가능')).toMatchObject({ value: '45,823.41', unit: 'USD' });
   });
 
   it('옛 서버(블록 없음) · 빈 블록 · 형식 어긋남 — 모델은 살리고 사유', () => {

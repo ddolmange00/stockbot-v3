@@ -1,15 +1,14 @@
 /**
  * 자동매매 › 포트폴리오의 보유 · 주문 한 표(정민님 10-22 — "보유 · 주문 표가 셋으로 나뉘어 같은 종목을 되풀이", 계좌마다 표 하나).
  * 원천 셋을 로트(`position_id`) 한 줄로 잇는다 — 값은 서버 것 그대로, 여기서는 줄을 잇고 칸 글자를 고를 뿐이다:
- * - `ui.runtime_portfolio.v1` holdings — 로트 · 수량 · 평단(체결 전이면 진입 지정가) · 러너 기준가 · 평가손익 · 수익률(원가 = 평단 × 수량 대비,
- *   진입 수수료와 가정 청산 수수료를 뺀 값) ·
- *   손절 · 무효선 · 손절 상향 · 익절선.
- * - `ui.portfolio_risk.v1` holdings — 종목(`instrument_id`)의 평가 비중(평가액 ÷ 평가된 보유 합) · 오늘 % · 지수 대비 · 섹터 대비 · 베타 ·
- *   오늘 손익(기여). 한 종목에
- *   로트가 여럿이면 첫 보유 로트 줄에만(같은 사실을 두 번 보이지 않는다).
+ * - `ui.runtime_portfolio.v1` holdings — 로트 · 수량 · 평단(체결 전이면 진입 지정가) · 러너 기준가 · 손절 · 무효선 · 손절 상향 · 익절선, 그리고
+ *   평가손익 · 수익률 · 평가금액 = 그 종목의 계좌 손익 묶음 행(`pnl_row`, 10-28 — 보유수량 × 기준가 − 매입금액: 위 칸 평가손익과 같은 값의
+ *   행, 같은 종목의 첫 보유 로트에만). 러너 로트의 수수료 뺀 손익은 툴팁 둘째 줄.
+ * - `ui.portfolio_risk.v1` holdings — 종목(`instrument_id`)의 평가 비중(평가액 ÷ 평가된 보유 합) · 오늘 % · 지수 대비 · 섹터 대비 · 베타.
+ *   한 종목에 로트가 여럿이면 첫 보유 로트 줄에만(같은 사실을 두 번 보이지 않는다).
  * - `ui.scenario_board.v1?rows=LOT` — 로트의 다음 주문(계획 · 걸린 사다리 다리 · 불타기 · 본진입)과 체결 전 로트의 진입 지정가까지 거리(서버 bp).
  * - 증권사 잔고 행(`holdings[].broker`, 정민님 10-22 — "주문 들어간 평단이라던가 실제 손익 그런 거 그냥 호출해서") — 그 종목을 든 로트가
- *   하나면 수량 · 평단 · 평가금 · 평가손익 · 수익률을 증권사 값으로 보인다(러너 값은 툴팁). 로트가 여럿이면(증권사는 종목당 한 행) 러너 값 + 툴팁에 증권사 합.
+ *   하나면 수량 · 평단을 증권사 값으로 보인다(러너 값은 툴팁).
  * 체결 전 로트(서버 `held = false`)는 손익 칸을 비운다 — 수량 0 인 로트에 평가가 실려 와도 보이지 않는다(그 값은 보유가 아니다).
  * 정렬: 보유(평가 비중 큰 순 · 비중 없으면 뒤, 같으면 서버 순서) → 체결 전 로트(서버 순서).
  */
@@ -228,41 +227,35 @@ export function holdingLines(
     const qtyNote = b && b.qty !== null && String(b.qty) !== priceText(h.qty).replace(/,/g, '') ? `증권사 수량 ${b.qty}주 ≠ 러너 ${priceText(h.qty)}주` : null;
     const brokerAge = b?.as_of ? `증권사 잔고 ${kstStamp(b.as_of)} 조회` : '증권사 잔고';
     const manyNote = held && h.broker && (h.broker.lots_of_symbol ?? 1) > 1
-      ? `증권사 잔고는 종목 합 — ${h.broker.lots_of_symbol}로트 · ${h.broker.qty ?? '—'}주 · 평단 ${priceText(h.broker.avg_price)} · 손익 ${h.broker.pnl ? plus(h.broker.pnl) : '—'}`
+      ? `증권사 잔고는 종목 합 — ${h.broker.lots_of_symbol}로트 · ${h.broker.qty ?? '—'}주 · 평단 ${priceText(h.broker.avg_price)}`
       : held && h.broker && external !== null
-        ? `증권사 보유 ${h.broker.qty ?? '—'}주 중 ${external}주는 직접 보유분(자동매매 밖) — 로트는 자기 ${priceText(h.qty)}주만 관리 · 증권사 평단 ${priceText(h.broker.avg_price)} · 손익 ${h.broker.pnl ? plus(h.broker.pnl) : '—'}은 합산 값`
+        ? `증권사 보유 ${h.broker.qty ?? '—'}주 중 ${external}주는 직접 보유분(자동매매 밖) — 로트는 자기 ${priceText(h.qty)}주만 관리 · 평가손익은 종목 합`
         : null;
-    let bc: { pnl: DirCell; pnlPct: DirCell } | null = null;
-    if (b) {
-      const pnlB: DirCell = b.pnl !== null
-        ? { text: plus(b.pnl), dir: decimalDirection(b.pnl), tip: [brokerAge, qtyNote, runnerNote].filter(Boolean).join('\n') }
-        : { ...EMPTY_DIR, tip: `${brokerAge}에 평가손익 없음${runnerNote ? `\n${runnerNote}` : ''}` };
-      const pctB: DirCell = b.pnl_rate_pct !== null
-        ? { text: `${decimalDirection(b.pnl_rate_pct) === 'up' ? '+' : ''}${priceText(b.pnl_rate_pct)}%`, dir: decimalDirection(b.pnl_rate_pct), tip: `${brokerAge} 수익률(매입금액 대비)` }
-        : { ...EMPTY_DIR, tip: `${brokerAge}에 수익률 없음` };
-      bc = { pnl: pnlB, pnlPct: pctB };
-    }
+    // 10-28 한 곳 계산(정민님 — 옛 계산은 지운다): 평가손익 · 수익률 · 평가금액 = 이 종목의 계좌 손익 묶음 행(서버 `pnl_row` — 보유수량 ×
+    // 기준가 − 매입금액, 위 칸 평가손익과 같은 정의 · 같은 기준가). 행이 없으면 빈칸 + 서버 사유. 러너 로트의 수수료 뺀 값은 툴팁 둘째 줄.
+    const pr = held ? h.pnl_row : null;
+    const prWhy = h.pnl_row_blank_reason ?? NO_REASON;
     const pnl: DirCell = !held
       ? EMPTY_DIR
-      : v?.unrealized_net
-        ? {
-            text: plus(v.unrealized_net),
-            dir: decimalDirection(v.unrealized_net),
-            tip: [`평가손익 ${v.unrealized_net}(서버 값 — 진입 수수료와 가정 청산 수수료를 뺌)`, v.unrealized_gross ? `수수료 전 ${plus(v.unrealized_gross)}` : null, v.close_fee ? `가정 청산 수수료 ${priceText(v.close_fee)}` : null].filter(Boolean).join(' · '),
-          }
-        : { ...EMPTY_DIR, tip: v?.blank_reason ?? '러너가 이 로트의 평가를 게시하지 않음' };
+      : pr === null
+        ? { ...EMPTY_DIR, tip: prWhy }
+        : pr.unrealized !== null
+          ? { text: plus(pr.unrealized), dir: decimalDirection(pr.unrealized), tip: [manyNote, qtyNote, runnerNote].filter(Boolean).join('\n') || null }
+          : { ...EMPTY_DIR, tip: pr.blank_reason ?? NO_REASON };
     const pnlPct: DirCell = !held
       ? EMPTY_DIR
-      : v && v.unrealized_net_bp_of_cost !== null
-        ? { text: bpText(v.unrealized_net_bp_of_cost) ?? '', dir: numDir(v.unrealized_net_bp_of_cost), tip: `원가(평단 × 수량) 대비 · 진입 수수료와 가정 청산 수수료를 뺀 손익${v.r_multiple_bp !== null ? ` · R ${signed(v.r_multiple_bp / 100)}` : ''}` }
-        : { ...EMPTY_DIR, tip: v?.blank_reason ?? v?.r_blank_reason ?? '러너가 이 로트의 평가를 게시하지 않음' };
+      : pr === null
+        ? { ...EMPTY_DIR, tip: prWhy }
+        : pr.unrealized_pct !== null
+          ? { text: `${decimalDirection(pr.unrealized_pct) === 'up' ? '+' : ''}${priceText(pr.unrealized_pct)}%`, dir: decimalDirection(pr.unrealized_pct), tip: null }
+          : { ...EMPTY_DIR, tip: pr.blank_reason ?? NO_REASON };
     const evalAmt: Cell = !held
       ? EMPTY
-      : b && b.eval_amount !== null
-        ? { text: priceText(b.eval_amount), tip: `${brokerAge} 평가금액${b.purchase_amount !== null ? ` · 매입금액 ${priceText(b.purchase_amount)}` : ''}` }
-        : v?.market_value
-          ? { text: priceText(v.market_value), tip: `러너 평가액${manyNote ? `\n${manyNote}` : ''}` }
-          : { text: '', tip: v?.blank_reason ?? '러너가 이 로트의 평가를 게시하지 않음' };
+      : pr === null
+        ? { text: '', tip: prWhy }
+        : pr.market_value !== null
+          ? { text: priceText(pr.market_value), tip: pr.purchase !== null ? `매입금액 ${priceText(pr.purchase)}` : null }
+          : { text: '', tip: pr.blank_reason ?? NO_REASON };
     const entryGap: Cell | null = held
       ? null
       : lot?.entry_distance
@@ -293,8 +286,8 @@ export function holdingLines(
             : { text: priceText(h.avg_price), tip: [`원가 ${priceText(h.cost_basis)} · 러너 장부`, manyNote, held && !h.broker ? `증권사 잔고 행 — ${h.broker_blank_reason ?? NO_REASON}` : null].filter(Boolean).join('\n'), limit: false }
           : { text: priceText(h.avg_price), tip: '진입 지정가(체결 전 — 평단 아님)', limit: true },
         mark: markOf(h, nowMs),
-        pnl: bc ? bc.pnl : manyNote ? { ...pnl, tip: [pnl.tip, manyNote].filter(Boolean).join('\n') } : pnl,
-        pnlPct: bc ? bc.pnlPct : pnlPct,
+        pnl,
+        pnlPct,
         evalAmt,
         source: b ? 'broker' : 'runner',
         broker: held ? h.broker : null,

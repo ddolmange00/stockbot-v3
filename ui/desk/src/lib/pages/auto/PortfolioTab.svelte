@@ -14,6 +14,7 @@
   import { demandTopics, desk, exposeLive, requestRuntime } from '../../data/client.svelte';
   import type { FetchError } from '../../data/protocol';
   import type { RuntimeMarket, RuntimePortfolioData, RuntimePortfolioEnvelope } from '../../data/runtime';
+  import type { AccountPnl } from '../../data/accountPnl';
   import type { PortfolioRiskEnvelope } from '../../data/portfolioRisk';
   import type { ScenarioBoardEnvelope } from '../../data/scenarioBoard';
   import { describeError } from '../../data/protocol';
@@ -225,19 +226,25 @@
   }
   const unitOf = (currency: string | null) => (currency === 'KRW' ? '원' : (currency ?? ''));
   /**
-   * 보유 평가손익 한 줄(정민님 10-27 "포폴에 수익 퍼센트 … 당연히 있어야하는 기능") — 서버 `broker_book.pnl_total`(증권사 보유 행의
-   * 평가손익 합 · 매입금액 합에서 서버가 낸 수익률) 그대로. 빈 값은 사유 머리말(옛 서버 · 행 칸 빔 · 보유 없음).
+   * 보유 평가손익 한 줄(정민님 10-27 "포폴에 수익 퍼센트" · 10-28 "평단대비 손실이나 수익 얼만지만 중요하지") — 서버 계좌 손익 묶음
+   * `pnl.unrealized`(보유수량 × 기준가 − 증권사 매입금액, 수익률 = ÷ 매입금액) 그대로 — 보유 표의 평가손익 열과 같은 값의 합. 빈 값은
+   * 사유 머리말.
    */
-  function pnlLine(bk: { currency: string; pnl_total: { pnl: string | null; rate_pct: string | null; why: Readonly<Record<string, string>> } | null; pnl_total_blank_reason: string | null }): { text: string; tone: 'up' | 'down' | null; tip: string | null } {
-    const pt = bk.pnl_total;
-    if (pt === null || pt.pnl === null) {
-      const why = pt === null ? bk.pnl_total_blank_reason : (pt.why.pnl ?? null);
-      return { text: `평가손익 — ${headClause(why ? reasonText(why) : NO_REASON).head}`, tone: null, tip: why ? reasonText(why) : null };
+  function pnlLine(p: AccountPnl | null, why: string | null, currency: string): { text: string; tone: 'up' | 'down' | null; tip: string | null } {
+    const u = p?.unrealized ?? null;
+    if (u === null || u.amount === null) {
+      const reason = u?.blank_reason ?? why;
+      return { text: `평가손익 — ${headClause(reason ? reasonText(reason) : NO_REASON).head}`, tone: null, tip: reason ? reasonText(reason) : null };
     }
-    const n = Number(pt.pnl);
+    const n = Number(u.amount);
     const sign = n > 0 ? '+' : '';
-    const rate = pt.rate_pct !== null ? ` · ${Number(pt.rate_pct) > 0 ? '+' : ''}${decimalText(pt.rate_pct)}%` : '';
-    return { text: `평가손익 ${sign}${amt(pt.pnl, bk.currency)}${rate}`, tone: n > 0 ? 'up' : n < 0 ? 'down' : null, tip: pt.rate_pct === null && pt.why.rate_pct ? reasonText(pt.why.rate_pct) : '증권사 보유 행 합계 — 평가손익 합 ÷ 매입금액 합' };
+    const rate = u.pct !== null ? ` · ${Number(u.pct) > 0 ? '+' : ''}${decimalText(u.pct)}%` : '';
+    return { text: `${u.label} ${sign}${amt(u.amount, currency)}${rate}`, tone: n > 0 ? 'up' : n < 0 ? 'down' : null, tip: u.yardstick };
+  }
+  /** 총평가금액 — 서버 계좌 손익 묶음의 값(`pnl.total_eval`)만. 묶음이 없으면 빈칸 + 그 사유. */
+  function totalOf(p: AccountPnl | null, why: string | null): { value: string | null; why: string | null } {
+    if (p) return { value: p.total_eval.amount, why: p.total_eval.blank_reason };
+    return { value: null, why: why ?? NO_REASON };
   }
   /** 증권사가 적지 않은 금액 칸 — 글자는 '—', 툴팁은 그 칸의 사유(0 이 아니다). */
   function fig(v: string | null, currency: string, why: string | null | undefined): { text: string; tip: string | null } {
@@ -280,7 +287,8 @@
           {#if bk && bk.cash}
             <!-- 계좌 = 증권사 그대로(FIX-1025 E5, 정민님 10-25) — 화면은 더하거나 나누지 않는다. 러너 장부는 계좌 진실로 쓰지 않는다. -->
             {@const c = bk.cash}
-            {@const total = fig(c.total_eval, bk.currency, c.total_eval_blank_reason)}
+            {@const tv = totalOf(acc.data.pnl, acc.data.pnl_blank_reason)}
+            {@const total = fig(tv.value, bk.currency, tv.why)}
             {@const dep = fig(c.deposit, bk.currency, c.why.deposit)}
             {@const ord = fig(c.orderable_cash, bk.currency, c.why.orderable_cash)}
             {@const fee = fig(bk.day.fees_today, bk.currency, bk.day.why.fees_today)}
@@ -292,17 +300,17 @@
                    그 자리의 사유, 아래 = 평가손익 · 수익률 한 줄, 주문가능현금은 작은 회색 줄. [계좌 자세히] = 시트(큰 숫자 + 숫자 칸 여섯,
                    미장처럼 서버가 증권사 값을 더한 총평가금액이면 그 기준 한 줄). -->
               {@const when = `${c.usable_now ? '증권사 잔고' : '지금 값 아님'}${asOf ? ` · ${kstStamp(asOf, now.minute)} 조회` : ''}`}
-              {@const totalSub = c.total_eval !== null ? (c.total_eval_provisional_reason ? `정산 전 잠정 · ${when}` : when) : `값 없음 — ${headClause(total.tip ?? NO_REASON).head}`}
+              {@const totalSub = tv.value !== null ? (c.total_eval_provisional_reason ? `정산 전 잠정 · ${when}` : when) : `값 없음 — ${headClause(total.tip ?? NO_REASON).head}`}
               {@const cell = (label: string, v: string | null, f: { tip: string | null }, hint: string | null = null) => ({ label, value: f.tip === null && v !== null ? amtNum(v, bk.currency) : null, unit: unitOf(bk.currency), why: f.tip ? headClause(f.tip).head : null, hint })}
-              {@const pl = pnlLine(bk)}
-              <PhoneBig label="총평가금액" value={c.total_eval !== null ? amtNum(c.total_eval, bk.currency) : '—'} unit={c.total_eval !== null ? unitOf(bk.currency) : null} sub={totalSub}>
+              {@const pl = pnlLine(acc.data.pnl, acc.data.pnl_blank_reason, bk.currency)}
+              <PhoneBig label="총평가금액" value={tv.value !== null ? amtNum(tv.value, bk.currency) : '—'} unit={tv.value !== null ? unitOf(bk.currency) : null} sub={totalSub}>
                 <p class="ret tnum" class:up={pl.tone === 'up'} class:down={pl.tone === 'down'} use:tip={pl.tip}>{pl.text}</p>
                 <p class="minor tnum" use:tip={ord.tip}>주문가능 {ord.text}</p>
                 {@render acts()}
               </PhoneBig>
               <!-- 자금(10-28) — 총평가금액은 위 큰 숫자, 아래 칸 = 보유 평가 · 투입 · 추매 예약 · 걸린 매수 · 신규 진입 가능(· 추매 부족). 서버 `capital` 그대로. -->
               {#if acc.data.capital}
-                <PhoneStats label="자금" stats={capCells(acc.data.capital, true).map((x) => ({ label: x.label, value: x.value, unit: x.extra ? `${x.unit} · ${x.extra}` : x.unit, why: x.why }))} />
+                <PhoneStats label="자금" stats={capCells(acc.data.capital, true, acc.data.pnl, acc.data.pnl_blank_reason).map((x) => ({ label: x.label, value: x.value, unit: x.extra ? `${x.unit} · ${x.extra}` : x.unit, why: x.why }))} />
                 {#if capCarried(acc.data.capital)}<p class="minor">{capCarried(acc.data.capital)}</p>{/if}
               {:else}
                 <p class="minor">자금 — {headClause(reasonText(acc.data.capital_blank_reason)).head}</p>
@@ -310,7 +318,7 @@
               <Sheet open={seedOpen} onclose={() => (seedOpen = false)} label="증권사 계좌">
                 {#snippet head()}<div class="sh-head"><span class="sh-t">증권사 계좌</span><span class="sh-a">{MARKET_WORD[market]}</span></div>{/snippet}
                 <div class="psheet">
-                  <PhoneBig label="총평가금액" value={c.total_eval !== null ? amtNum(c.total_eval, bk.currency) : '—'} unit={c.total_eval !== null ? unitOf(bk.currency) : null} sub={totalSub}>
+                  <PhoneBig label="총평가금액" value={tv.value !== null ? amtNum(tv.value, bk.currency) : '—'} unit={tv.value !== null ? unitOf(bk.currency) : null} sub={totalSub}>
                     <p class="ret tnum" class:up={pl.tone === 'up'} class:down={pl.tone === 'down'} use:tip={pl.tip}>{pl.text}</p>
                   </PhoneBig>
                   {#if c.total_eval_basis}<p class="sh-note">총평가금액 = {c.total_eval_basis.split(' — ')[0]}</p>{/if}
@@ -331,13 +339,13 @@
                 </div>
               </Sheet>
             {:else}
-            {@const plDesk = pnlLine(bk)}
+            {@const plDesk = pnlLine(acc.data.pnl, acc.data.pnl_blank_reason, bk.currency)}
             <div class="seed" class:stale={!c.usable_now}>
               <dl class="hl">
                 <div><dt use:tip={'증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체(예수금 + 보유 평가)'}>총평가금액</dt><dd class="tnum big" use:tip={total.tip ?? c.total_eval_provisional_reason ?? c.total_eval_basis}>{total.text}</dd></div>
                 <div><dt use:tip={'증권사 예수금 — 매수 대금은 결제(국장 D+2) 전까지 아직 빠지지 않음'}>예수금</dt><dd class="tnum" use:tip={dep.tip}>{dep.text}</dd></div>
                 <div><dt use:tip={'증권사가 지금 주문에 쓸 수 있다고 답한 현금'}>주문가능현금</dt><dd class="tnum" use:tip={ord.tip}>{ord.text}</dd></div>
-                <div><dt use:tip={'증권사 보유 행 합계 — 평가손익 합 ÷ 매입금액 합'}>평가손익 · 수익률</dt><dd class="tnum" class:up={plDesk.tone === 'up'} class:down={plDesk.tone === 'down'} use:tip={plDesk.tip}>{plDesk.text.replace(/^평가손익 /, '')}</dd></div>
+                <div><dt>평가손익 · 수익률</dt><dd class="tnum" class:up={plDesk.tone === 'up'} class:down={plDesk.tone === 'down'} use:tip={plDesk.tip}>{plDesk.text.replace(/^평가손익 /, '')}</dd></div>
               </dl>
               <dl class="parts">
                 <div><dt>보유 종목</dt><dd class="tnum" use:tip={bk.holdings === null ? reasonText(bk.holdings_blank_reason) : null}>{bk.holdings === null ? '—' : `${bk.holdings.length}종목`}</dd></div>
@@ -348,7 +356,7 @@
               <!-- 자금(10-28) — 서버 `capital` 의 칸 그대로(더하거나 나누지 않음), 총평가금액은 위 큰 숫자, 값이 없으면 사유 머리말. -->
               {#if acc.data.capital}
                 <dl class="parts cap" aria-label="자금">
-                  {#each capCells(acc.data.capital, false) as x (x.label)}
+                  {#each capCells(acc.data.capital, false, acc.data.pnl, acc.data.pnl_blank_reason) as x (x.label)}
                     <div><dt>{x.label}</dt>{#if x.value !== null}<dd class="tnum">{x.value}{x.unit === '원' ? x.unit : ` ${x.unit}`}{#if x.extra}<span class="cx">{` · ${x.extra}`}</span>{/if}</dd>{:else}<dd class="why">{x.why}</dd>{/if}</div>
                   {/each}
                 </dl>

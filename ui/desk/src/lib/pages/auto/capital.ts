@@ -6,6 +6,7 @@
  */
 import { headClause, reasonText } from '../../blank';
 import type { Capital, CapitalFigure } from '../../data/runtime';
+import type { AccountPnl } from '../../data/accountPnl';
 import { decimalText } from './view';
 
 export interface CapCell {
@@ -30,8 +31,14 @@ export function capNum(v: string, currency: string): string {
 
 export const capUnit = (currency: string): string => (currency === 'KRW' ? '원' : currency);
 
-/** `cap` 의 칸들. `short` = 폰(칸 이름을 짧게). */
-export function capCells(cap: Capital, short: boolean): CapCell[] {
+/**
+ * `cap` 의 칸들. `short` = 폰(칸 이름을 짧게). 보유 평가금액 = 같은 응답의 계좌 손익 묶음 `pnl.unrealized.market_value`(보유수량 × 기준가의
+ * 합 = 보유 표 평가금액 열의 합 · 평가손익과 같은 기준가, 10-28) — 묶음이 없으면 빈칸 + `pnlWhy`.
+ */
+export function capCells(cap: Capital, short: boolean, pnl: AccountPnl | null, pnlWhy: string | null = null): CapCell[] {
+  const held: CapitalFigure = pnl
+    ? { amount: pnl.unrealized.market_value, as_of: pnl.unrealized.as_of, source: pnl.unrealized.source, blank_reason: pnl.unrealized.market_value === null ? (pnl.unrealized.blank_reason ?? '보유 평가 없음') : null }
+    : { amount: null, as_of: null, source: 'BROKER_HOLDINGS_AT_MARK', blank_reason: pnlWhy ?? '계좌 손익 묶음 없음' };
   const cell = (label: string, f: CapitalFigure, extra: string | null = null): CapCell => ({
     label,
     value: f.amount !== null ? capNum(f.amount, cap.currency) : null,
@@ -40,7 +47,7 @@ export function capCells(cap: Capital, short: boolean): CapCell[] {
     extra: f.amount !== null ? extra : null,
   });
   const out = [
-    cell(short ? '보유 평가' : '보유 평가금액', cap.holdings_value),
+    cell(short ? '보유 평가' : '보유 평가금액', held),
     cell('투입 금액(매입)', cap.invested),
     cell('추매 예약', cap.addbuy_reserved),
     cell(short ? '걸린 매수' : '걸린 매수 주문', cap.working_buys, cap.working_buys.count !== null ? `${cap.working_buys.count}건` : null),

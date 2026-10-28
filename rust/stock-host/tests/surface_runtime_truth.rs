@@ -316,13 +316,17 @@ fn entry_partial_fill_protective_exit_and_restart_read_back_from_the_ledgers() {
     // Today (KST 2023-11-15): the protective exit's realized P&L, net of the
     // released entry fee and the exit fee — the same figure the account row
     // carries, because it is the only SELL ever.
-    let today = &before["today_realized"];
-    assert_eq!(today["date"], "2023-11-15");
-    assert_eq!(today["currency"], "KRW");
+    // 2026-10-28: the account's `pnl` block (the P&L page's set) carries it.
+    let today = &before["pnl"]["realized_today"];
+    assert_eq!(today["session"], "2023-11-15", "{today}");
+    assert_eq!(before["pnl"]["currency"], "KRW");
     assert_eq!(today["amount"], "-285");
     assert_eq!(today["sells"], 1);
-    assert_eq!(today["unapplied"], 0);
     assert_eq!(today["blank_reason"], Value::Null);
+    assert!(
+        before.get("today_realized").is_none(),
+        "the old producer is gone"
+    );
 
     // The held position's management memory and its scenario link.
     let position = &before["positions"][0];
@@ -345,18 +349,24 @@ fn entry_partial_fill_protective_exit_and_restart_read_back_from_the_ledgers() {
 
     // The next KST day: a real zero, not a blank.
     let next = auto(&config, "KR", NEXT_DAY_US);
-    assert_eq!(next["today_realized"]["date"], "2023-11-16");
-    assert_eq!(next["today_realized"]["amount"], "0");
-    assert_eq!(next["today_realized"]["sells"], 0);
-    assert_eq!(next["today_realized"]["blank_reason"], Value::Null);
+    let next_today = &next["pnl"]["realized_today"];
+    assert_eq!(next_today["session"], "2023-11-16");
+    assert_eq!(next_today["amount"], "0");
+    assert_eq!(next_today["sells"], 0);
+    assert_eq!(next_today["blank_reason"], Value::Null);
 
     // Restart both processes: every figure is read back the same.
     world.restart_runtime();
     world.restart_execd();
     let after = auto(&config, "KR", NOW_US);
-    for key in ["risk_budget", "today_realized"] {
-        assert_eq!(before[key], after[key], "{key} changed across a restart");
-    }
+    assert_eq!(
+        before["risk_budget"], after["risk_budget"],
+        "risk_budget changed across a restart"
+    );
+    assert_eq!(
+        before["pnl"]["realized_today"], after["pnl"]["realized_today"],
+        "realized_today changed across a restart"
+    );
     assert_eq!(
         before["positions"][0]["thesis"],
         after["positions"][0]["thesis"]
@@ -465,9 +475,9 @@ fn an_empty_book_is_no_positions_and_a_real_zero_not_a_gap() {
             .unwrap()
             .contains("열린 포지션 없음")
     );
-    let today = &us["today_realized"];
-    assert_eq!(today["currency"], "USD");
-    assert_eq!(today["amount"], "0.00");
+    let today = &us["pnl"]["realized_today"];
+    assert_eq!(us["pnl"]["currency"], "USD");
+    assert_eq!(today["amount"], "0.00", "{today}");
     assert_eq!(today["sells"], 0);
     assert_eq!(us["positions"], json!([]));
     let gaps = gap_fields(&us);
@@ -486,11 +496,18 @@ fn without_execds_fills_today_is_unknown_never_zero() {
         let _ = std::fs::remove_file(world.dir.0.join(format!("execution.sqlite{suffix}")));
     }
     let kr = auto(&config, "KR", NOW_US);
-    let today = &kr["today_realized"];
-    // Without execd's fills the day of a SELL is not known: blank, with why.
+    let today = &kr["pnl"]["realized_today"];
+    // Without execd's fill notices the day of a named SELL is not known: blank, with why (the
+    // P&L page's own code).
     assert_eq!(today["amount"], Value::Null, "{today}");
     assert_eq!(today["sells"], Value::Null, "{today}");
-    assert!(today["blank_reason"].is_string(), "{today}");
+    assert_eq!(
+        today["blank_reason"]["reason_code"]
+            .as_str()
+            .map(|code| code.starts_with("DESK_PNL_REALIZED_UNDATED")),
+        Some(true),
+        "{today}"
+    );
     // The risk budget needs no execution file.
     assert_eq!(kr["risk_budget"]["used"], "500");
 }

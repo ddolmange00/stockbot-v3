@@ -82,8 +82,10 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
       expect(d.risk_budget?.basis).toBe('FROZEN_INITIAL_1R');
       expect(d.risk_budget?.reference.heat_warning_use).toBe('DISPLAY_ONLY');
       expect(d.risk_budget?.by_position).toHaveLength(1);
-      expect(d.today_realized?.sells).toBe(0);
-      expect(d.today_realized?.amount).not.toBeNull(); // 매도 없는 날 = "0"(빈칸 아님)
+      // 10-28: 오늘 실현은 계좌 손익 묶음(`pnl`, 손익 화면과 같은 원장 재생)의 값.
+      expect(d.pnl?.realized_today.sells).toBe(0);
+      expect(d.pnl?.realized_today.amount).not.toBeNull(); // 매도 없는 날 = "0"(빈칸 아님)
+      expect(d.pnl?.realized_today.label).toBe('오늘 실현');
       // 골든의 sidecar = 러너가 쓴 ManageMemory(픽스처가 소유자 타입으로 만든 기록) — 논지는 그 기록 그대로.
       expect(d.positions?.[0].thesis?.memory?.stage).toBe(market === 'KR' ? 'INITIAL_RISK' : 'TP1_LOCKED');
       expect(d.positions?.[0].thesis?.memory?.entry_structure_lo).toBe(market === 'KR' ? '960' : '40500');
@@ -105,6 +107,22 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
       const golden = fixtureRuntime('a', req);
       expect(golden, req.kind).not.toBeNull();
       expect(parseRuntimeDetail(req.kind, structuredClone(golden)).schema).toMatch(/^ui\.runtime_/);
+    }
+  });
+
+  it('계좌 손익 묶음(10-28) — 칸 이름 · 정의는 서버 글자, 모르는 값은 null + 사유(0 아님)', () => {
+    for (const key of ['runtimeAccountKr', 'runtimeAccountUs'] as const) {
+      const p = parseRuntimeAccount(raw(key)).data.pnl;
+      expect(p, key).not.toBeNull();
+      expect(p?.realized_today.label).toBe('오늘 실현');
+      expect(p?.realized_since_opening.label).toBe('누적 실현');
+      expect(p?.unrealized.label).toBe('평가손익');
+      expect(p?.since_opening.base_label).toBe('개설 기준(증권사 개설 기록)');
+      // 이 골든에는 증권사 잔고가 없다 — 평가손익 · 총평가금액은 빈칸 + 사유.
+      expect(p?.unrealized.amount).toBeNull();
+      expect(p?.unrealized.blank_reason).toBeTruthy();
+      expect(p?.total_eval.amount).toBeNull();
+      expect(p?.realized_today.amount).not.toBeNull();
     }
   });
 
@@ -142,19 +160,26 @@ describe('모르는 값은 null 로 남는다(0·빈 목록으로 바꾸지 않�
 
   it('러너 진실 블록 — 못 읽은 실현 손익은 null(0 아님), heat 기준선을 판정으로 보내면 거부, 옛 서버는 null', () => {
     const unread = raw('runtimeAutoKr');
-    unread.data.today_realized = { ...unread.data.today_realized, amount: null, sells: null, unapplied: null, blank_reason: '주문 실행 기록 없음' };
-    const tr = parseRuntimeAuto(unread).data.today_realized;
+    unread.data.pnl.realized_today = { ...unread.data.pnl.realized_today, amount: null, sells: null, blank_reason: '주문 실행 기록 없음' };
+    const tr = parseRuntimeAuto(unread).data.pnl?.realized_today;
     expect(tr?.amount).toBeNull();
     expect(tr?.blank_reason).toBe('주문 실행 기록 없음');
+    // 묶음 형식이 어긋나면 모델은 살리고 묶음만 null + 사유.
+    const broken = raw('runtimeAutoKr');
+    broken.data.pnl.realized_today.amount = 12;
+    const bd = parseRuntimeAuto(broken).data;
+    expect(bd.pnl).toBeNull();
+    expect(bd.pnl_blank_reason).toContain('계좌 손익 묶음 형식 오류');
     const gate = raw('runtimeAutoKr');
     gate.data.risk_budget.reference.heat_warning_use = 'BLOCK_ENTRY';
     expect(contractPath(() => parseRuntimeAuto(gate))).toBe('$.data.risk_budget.reference.heat_warning_use');
     const old = raw('runtimeAutoKr');
     delete old.data.risk_budget;
-    delete old.data.today_realized;
+    delete old.data.pnl;
     delete old.data.positions[0].thesis;
     const d = parseRuntimeAuto(old).data;
-    expect([d.risk_budget, d.today_realized, d.positions?.[0].thesis]).toEqual([null, null, null]);
+    expect([d.risk_budget, d.pnl, d.positions?.[0].thesis]).toEqual([null, null, null]);
+    expect(d.pnl_blank_reason).toContain('옛 서버');
     // 관리 기록이 읽히면 그대로(단계·주시 레벨·후보 상태), 화면이 덧붙이지 않는다.
     const read = raw('runtimeAutoKr');
     read.data.positions[0].thesis = {
@@ -310,24 +335,6 @@ describe('ui.runtime_account.v1 broker_book — 계좌 = 증권사 그대로(FIX
     expect(b.holdings?.[0].why.orderable_qty).toContain('주문가능수량');
     expect(b.day).toMatchObject({ fees_today: '150', sell_amount_today: null });
     expect(b.day.why.sell_amount_today).toBe('집행기가 싣지 않음');
-  });
-
-  it('보유 평가손익 합(pnl_total, 10-27) — 서버 값 그대로, 빈 합은 사유 · 옛 서버는 칸 없음 사유', () => {
-    const env = raw('runtimeAccountKr');
-    env.data.broker_book = book({
-      pnl_total: { pnl: '-282250', purchase: '28251650', eval: null, eval_blank_reason: 'HMM 의 평가금액', rate_pct: '-0.99', rows: 2, basis: '증권사 보유 행 합계 — 평가손익 합 ÷ 매입금액 합' },
-    });
-    env.data.broker_book_blank_reason = null;
-    const b = parseRuntimeAccount(env).data.broker_book!;
-    expect(b.pnl_total).toMatchObject({ pnl: '-282250', purchase: '28251650', eval: null, rate_pct: '-0.99', rows: 2 });
-    expect(b.pnl_total?.why.eval).toBe('HMM 의 평가금액');
-    expect(b.pnl_total_blank_reason).toBeNull();
-    const old = raw('runtimeAccountKr');
-    old.data.broker_book = book();
-    old.data.broker_book_blank_reason = null;
-    const o = parseRuntimeAccount(old).data.broker_book!;
-    expect(o.pnl_total).toBeNull();
-    expect(o.pnl_total_blank_reason).toContain('옛 서버');
   });
 
   it('옛 서버(블록 없음) · 빈 블록 · 형식 어긋남 — 계좌 모델은 살리고 사유', () => {

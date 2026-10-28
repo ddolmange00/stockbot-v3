@@ -144,7 +144,7 @@ fn text_form(code: &str, args: &[(&str, String)]) -> String {
 /// follows the registry row (a data gap or an unjudged input is `NOT_READY`, a fault
 /// `UNJUDGEABLE`, a record `NOT_APPLICABLE`), `text` is the row's sentence with its arguments,
 /// `cause` the reason (`{owner, code, args}`) and `reason_code` its text form.
-fn why(code: &str, args: &[(&str, String)], detail: Option<&str>) -> Value {
+pub(super) fn why(code: &str, args: &[(&str, String)], detail: Option<&str>) -> Value {
     let form = text_form(code, args);
     let parsed = stock_reasons::Owner::from_id(OWNER)
         .and_then(|owner| stock_reasons::ReasonRef::parse_text(owner, &form));
@@ -221,6 +221,17 @@ impl Amt {
         ))
     }
 
+    /// `self + other` at the wider scale; `None` past the integer range (the account `pnl` block's
+    /// sums, `super::account_pnl`).
+    pub fn plus(self, other: Amt) -> Option<Amt> {
+        self.add(other)
+    }
+
+    /// `self − other` at the wider scale; `None` past the integer range.
+    pub fn minus(self, other: Amt) -> Option<Amt> {
+        self.sub(other)
+    }
+
     /// The decimal text.
     pub fn text(self) -> String {
         portfolio::decimal128(self.raw, self.scale)
@@ -249,7 +260,7 @@ impl Amt {
 }
 
 /// `change ÷ base × 100` at two places, half away from zero ([`super::fill_pnl::pct`]).
-fn pct_of(change: Amt, base: Amt) -> Option<String> {
+pub(super) fn pct_of(change: Amt, base: Amt) -> Option<String> {
     let scale = change.scale.max(base.scale);
     super::fill_pnl::pct(change.at(scale)?, base.at(scale)?)
 }
@@ -1133,7 +1144,7 @@ pub fn date_fills(
 }
 
 /// The account's opening record (the last of the account on file), or why there is none.
-fn opening(
+pub(super) fn opening(
     state_dir: &std::path::Path,
     account_id: &str,
 ) -> Result<crate::shadow_config::PaperOpeningRecord, Value> {
@@ -1347,7 +1358,7 @@ fn live_point(book: &Value, market: &str, session: NaiveDate, extra: Map<String,
 /// The account's fills, dated by `times` ([`portfolio::fill_instants`]), from the replayed ledger
 /// read in `tx`; `Err` = why the realized figures do not read (a refused replay names the
 /// instrument).
-fn account_fills(
+pub(super) fn account_fills(
     tx: &rusqlite::Connection,
     times: &BTreeMap<String, (i64, FillInstant)>,
     account_id: &str,

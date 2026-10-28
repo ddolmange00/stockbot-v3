@@ -29,6 +29,7 @@
 //! ([`RuntimeRead::venue`]), and `account=` selects another (e.g. a live
 //! account).
 
+pub mod account_pnl;
 pub mod alert_feed;
 pub mod broker_book;
 pub mod capital;
@@ -208,9 +209,10 @@ pub struct Deployment {
     /// What the runner's ledger states of the fills an account answer carries — a sell's
     /// realized P&L, a restated price and fee ([`fill_pnl::FillLedger`]).
     pub fill_ledger: fill_pnl::FillLedger,
-    /// Each account's `today_realized` ([`truth::today_realized`]), by
-    /// account id; empty while `runtime.sqlite` is unread.
-    pub today: BTreeMap<String, Value>,
+    /// Each account's realized set — the P&L page's own replay, read once per poll
+    /// ([`account_pnl::ledger_realized`]) for the answers' `pnl` block — by account id; empty
+    /// while `runtime.sqlite` is unread.
+    pub realized: BTreeMap<String, account_pnl::LedgerRealized>,
     /// Published health documents.
     pub health: HealthDocs,
 }
@@ -233,8 +235,13 @@ impl Deployment {
     }
 }
 
-/// Reads one directory's databases (a failed read is the file's status).
-fn read_deployment(state_dir: &std::path::Path, now_ns: i64) -> Deployment {
+/// Reads one directory's databases (a failed read is the file's status); `sessions` = each
+/// market's session today ([`account_pnl::session_today`]).
+fn read_deployment(
+    state_dir: &std::path::Path,
+    now_ns: i64,
+    sessions: &BTreeMap<&str, Result<chrono::NaiveDate, String>>,
+) -> Deployment {
     let (mut runtime, runtime_conn) =
         read::open_checked(state_dir, read::RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
     let facts = runtime_conn
@@ -296,14 +303,26 @@ fn read_deployment(state_dir: &std::path::Path, now_ns: i64) -> Deployment {
             read::put_purpose(row, &purposes, error.as_deref());
         }
     }
-    let today = match (&runtime_conn, &facts) {
-        (Some(conn), Some(facts)) => truth::today_realized(
-            conn,
-            execution_conn.as_ref().filter(|_| exec.is_some()),
-            execution.reason.as_deref(),
-            &facts.accounts,
-            now_ns,
-        ),
+    let realized = match (&runtime_conn, &facts) {
+        (Some(conn), Some(facts)) => facts
+            .accounts
+            .iter()
+            .map(|account| {
+                let session = sessions
+                    .get(account.market.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| Err(format!("시장 {} 의 달력 없음", account.market)));
+                let set = account_pnl::ledger_realized(
+                    conn,
+                    execution_conn.as_ref().filter(|_| exec.is_some()),
+                    state_dir,
+                    account,
+                    session,
+                    now_ns,
+                );
+                (account.account_id.clone(), set)
+            })
+            .collect(),
         _ => BTreeMap::new(),
     };
     Deployment {
@@ -314,7 +333,7 @@ fn read_deployment(state_dir: &std::path::Path, now_ns: i64) -> Deployment {
         exec,
         fill_candidates,
         fill_ledger,
-        today,
+        realized,
         health: HealthDocs::read(state_dir),
     }
 }
@@ -460,13 +479,19 @@ impl RuntimeRead {
     /// Reads everything the published models need.
     pub fn poll(config: &RuntimeConfig, now_us: i64) -> RuntimeRead {
         let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
+        // Each market's session today on the deployment's calendar, once per poll (the `pnl`
+        // block's today figures are of it).
+        let sessions: BTreeMap<&str, Result<chrono::NaiveDate, String>> = MARKETS
+            .iter()
+            .map(|market| (*market, account_pnl::session_today(config, market, now_ns)))
+            .collect();
         RuntimeRead {
             config: config.clone(),
             instruments: InstrumentMap::load_cached(&config.shadow_configs),
             deployments: config
                 .state_dirs
                 .iter()
-                .map(|dir| read_deployment(dir, now_ns))
+                .map(|dir| read_deployment(dir, now_ns, &sessions))
                 .collect(),
             now_us,
         }
@@ -2226,10 +2251,23 @@ pub fn auto_for(
     names: &NameIndex,
     reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> ModelOutput {
-    let book = display::Book::new(&read.config, &read.instruments, reads, read.now_ns());
-    let shown = book.display();
     let (source, _) = read.source_block_for(Some(market), pick);
     let scope = MarketScope::new(read, market, pick);
+    // The account's broker read: its holding rows mark the held symbols (`display::BROKER_ROW`) and
+    // the `pnl` block reads it — the same marks and figures as the account answer's.
+    let broker_read = scope.account.map(|(index, account)| {
+        broker_book::block_marked(
+            read,
+            index,
+            market,
+            &account.account_id,
+            &account.currency,
+            names,
+        )
+    });
+    let book = display::Book::new(&read.config, &read.instruments, reads, read.now_ns())
+        .with_broker_rows(broker_read.as_ref().and_then(|r| r.marks.clone()));
+    let shown = book.display();
     let mut data = Map::new();
     data.insert("market".into(), Value::String(market.to_string()));
     data.insert("runtime_source".into(), source);
@@ -2332,7 +2370,7 @@ pub fn auto_for(
         scope.account,
         scope.home(read).and_then(|d| d.facts.as_ref()),
     ) {
-        (Some((index, account)), Some(facts)) => {
+        (Some((_, account)), Some(facts)) => {
             let candidate_of = |id: &str| {
                 facts
                     .open
@@ -2359,14 +2397,6 @@ pub fn auto_for(
                 "risk_budget".into(),
                 truth::risk_budget_json(account, &facts.positions),
             );
-            data.insert(
-                "today_realized".into(),
-                read.deployments[index]
-                    .today
-                    .get(&account.account_id)
-                    .cloned()
-                    .unwrap_or(Value::Null),
-            );
             data.insert("valuation".into(), shown.account(&account.account_id));
             data.insert(
                 "closed_positions".into(),
@@ -2385,18 +2415,17 @@ pub fn auto_for(
                 .account_reason
                 .clone()
                 .map_or(Value::Null, Value::String);
-            for key in [
-                "positions",
-                "risk_budget",
-                "today_realized",
-                "valuation",
-                "closed_positions",
-            ] {
+            for key in ["positions", "risk_budget", "valuation", "closed_positions"] {
                 data.insert(key.into(), Value::Null);
                 data.insert(format!("{key}_blank_reason"), why.clone());
             }
         }
     }
+    // The setup strip's 오늘 실현 · 누적 실현 are the account's `pnl` block (2026-10-28) — the same
+    // figures as the account answer's, the P&L page's and the fill list's total.
+    let (pnl_block, pnl_why) = pnl_of(read, &scope, broker_read.as_ref(), shown);
+    data.insert("pnl".into(), pnl_block);
+    data.insert("pnl_blank_reason".into(), pnl_why);
     data.insert("today".into(), today_json(read, &scope));
     data.insert(
         "timeline".into(),
@@ -2410,6 +2439,50 @@ pub fn auto_for(
         files: read.files(),
         volatile: &[],
     }
+}
+
+/// The `pnl` block ([`account_pnl`]) of the scope's account from the answer's one broker read
+/// (`broker`) and its marks (`shown`, a book built with that read's rows), and the poll's realized
+/// set; `(null, why)` without an account.
+fn pnl_of(
+    read: &RuntimeRead,
+    scope: &MarketScope<'_>,
+    broker: Option<&broker_book::BookRead>,
+    shown: display::Display<'_>,
+) -> (Value, Value) {
+    let (Some((index, account)), Some(broker)) = (scope.account, broker) else {
+        return (
+            Value::Null,
+            json!(
+                scope
+                    .account_reason
+                    .clone()
+                    .unwrap_or_else(|| "이 시장의 계좌를 정하지 못함".to_string())
+            ),
+        );
+    };
+    let deployment = &read.deployments[index];
+    let realized = deployment
+        .realized
+        .get(&account.account_id)
+        .ok_or_else(|| {
+            deployment
+                .runtime
+                .reason
+                .clone()
+                .unwrap_or_else(|| format!("{}을 읽지 못함", read::db_text(read::RUNTIME_DB)))
+        });
+    let block = account_pnl::block(&account_pnl::Inputs {
+        account,
+        broker_book: &broker.block,
+        broker_why: None,
+        balance: broker.balance.as_ref(),
+        shown,
+        realized,
+        session: account_pnl::session_today(&read.config, &account.market, read.now_ns()),
+        now_ns: read.now_ns(),
+    });
+    (block, Value::Null)
 }
 
 fn today_json(read: &RuntimeRead, scope: &MarketScope<'_>) -> Value {
@@ -2512,9 +2585,9 @@ fn account_model(
     let mut files = read.files();
     // Its holding rows are the held symbols' mark too (`display::BROKER_ROW`, 2026-10-28): the
     // same answer the block shows, read once.
-    let broker_rows = match scope.account {
+    let broker_read = match scope.account {
         Some((index, account)) => {
-            let (broker, file, rows) = broker_book::block_marked(
+            let book_read = broker_book::block_marked(
                 read,
                 index,
                 market,
@@ -2522,10 +2595,10 @@ fn account_model(
                 &account.currency,
                 names,
             );
-            data.insert("broker_book".into(), broker);
+            data.insert("broker_book".into(), book_read.block.clone());
             data.insert("broker_book_blank_reason".into(), Value::Null);
-            files.push(file);
-            rows
+            files.push(book_read.file.clone());
+            Some(book_read)
         }
         None => {
             data.insert("broker_book".into(), Value::Null);
@@ -2542,8 +2615,12 @@ fn account_model(
         }
     };
     let book = display::Book::new(&read.config, &read.instruments, reads, read.now_ns())
-        .with_broker_rows(broker_rows);
+        .with_broker_rows(broker_read.as_ref().and_then(|r| r.marks.clone()));
     let shown = book.display();
+    // 정민님 2026-10-28 ("한곳에서 불러서 계산"): the account's P&L in one block, from this read.
+    let (pnl_block, pnl_why) = pnl_of(read, &scope, broker_read.as_ref(), shown);
+    data.insert("pnl".into(), pnl_block);
+    data.insert("pnl_blank_reason".into(), pnl_why);
     data.insert(
         "control".into(),
         scope.account.map_or(Value::Null, |_| {

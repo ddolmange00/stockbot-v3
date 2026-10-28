@@ -32,11 +32,26 @@ const valued = (net: string, bp: number): LotValuation => ({
 });
 
 function lot(over: Partial<HoldingRow>): HoldingRow {
-  return { ...template(), ...over };
+  return { ...template(), pnl_row: null, pnl_row_blank_reason: '증권사 잔고에 이 종목 행 없음', ...over };
 }
 
-const SAMSUNG = lot({ position_id: 'KR-PAPER-1:lot-5', instrument_id: 'KR_005930', symbol: '005930', name: '삼성전자', qty: '30', held: true, avg_price: '70100', stop: '68000', valuation: valued('22000', 105) });
-const HYNIX = lot({ position_id: 'KR-PAPER-1:lot-7', instrument_id: 'KR_000660', symbol: '000660', name: 'SK하이닉스', qty: '5', held: true, avg_price: '209000', stop: '201500', valuation: valued('-3000', -29) });
+/** 계좌 손익 묶음의 이 종목 행(서버 `pnl_row` — 보유수량 × 기준가 − 매입금액). */
+const pnlRow = (unrealized: string | null, pct: string | null, value: string | null = '2172000'): NonNullable<HoldingRow['pnl_row']> => ({
+  instrument_id: 'KR_005930',
+  symbol: '005930',
+  qty: '30',
+  mark_price: '72400',
+  mark_source: 'BROKER_ROW',
+  market_value: value,
+  purchase: '2150000',
+  unrealized,
+  unrealized_pct: pct,
+  close_fee: '5000',
+  blank_reason: unrealized === null ? '기준가 없음 — 수집기 시세 없음' : null,
+});
+
+const SAMSUNG = lot({ position_id: 'KR-PAPER-1:lot-5', instrument_id: 'KR_005930', symbol: '005930', name: '삼성전자', qty: '30', held: true, avg_price: '70100', stop: '68000', valuation: valued('22000', 105), pnl_row: pnlRow('22000', '1.05'), pnl_row_blank_reason: null });
+const HYNIX = lot({ position_id: 'KR-PAPER-1:lot-7', instrument_id: 'KR_000660', symbol: '000660', name: 'SK하이닉스', qty: '5', held: true, avg_price: '209000', stop: '201500', valuation: valued('-3000', -29), pnl_row: { ...pnlRow('-3000', '-0.29', '1042000'), instrument_id: 'KR_000660', symbol: '000660' }, pnl_row_blank_reason: null });
 // 체결 전 로트 — 서버가 평가를 실어 보내도(검수 10-22 TNL · KBR · MPC) 손익 칸은 비운다.
 const WAITING = lot({
   position_id: 'KR-PAPER-1:lot-9',
@@ -106,7 +121,7 @@ describe('보유 · 주문 한 표', () => {
     expect(s.pnl).toMatchObject({ text: '+22,000', dir: 'up' });
     expect(s.pnlPct).toMatchObject({ text: '+1.05%', dir: 'up' });
     expect(h.pnl).toMatchObject({ text: '−3,000', dir: 'down' });
-    expect(h.pnlPct).toMatchObject({ text: '-0.29%', dir: 'down' });
+    expect(h.pnlPct).toMatchObject({ text: '−0.29%', dir: 'down' });
     expect(s.today).toMatchObject({ text: '+1.26%', dir: 'up', sub: null });
     expect(s.vsIndex).toMatchObject({ text: '+0.41%p', dir: 'up' });
     expect(s.vsSector.text).toBe('+0.16%p');
@@ -192,36 +207,44 @@ describe('보유 · 주문 한 표', () => {
     ...over,
   });
 
-  it('증권사 잔고 행 — 평단 · 평가금 · 평가손익 · 수익률은 증권사 값, 러너 값은 툴팁', () => {
+  it('증권사 잔고 행 — 수량 · 평단은 증권사 값, 평가손익 · 수익률 · 평가금액은 묶음 행(증권사 행 손익 칸은 쓰지 않음), 러너 값은 툴팁', () => {
     const [s] = holdingLines([{ ...SAMSUNG, broker: brokerRow(), broker_blank_reason: null }], null, null, NO_WHY, NOW);
     expect(s.source).toBe('broker');
     expect(s.price.text).toBe('70,050');
     expect(s.evalAmt.text).toBe('2,172,000');
-    expect(s.pnl).toMatchObject({ text: '+70,500', dir: 'up' });
-    expect(s.pnlPct).toMatchObject({ text: '+3.35%', dir: 'up' });
+    expect(s.pnl).toMatchObject({ text: '+22,000', dir: 'up' });
+    expect(s.pnlPct).toMatchObject({ text: '+1.05%', dir: 'up' });
     expect(s.pnl.tip).toContain('러너 장부 +22,000');
     expect(s.broker?.symbol).toBe('005930');
   });
 
-  it('증권사 손실 행 — 음수 방향 · 수량이 다르면 툴팁에 그 차이', () => {
-    const [s] = holdingLines([{ ...SAMSUNG, broker: brokerRow({ qty: 28, pnl: '-12000', pnl_rate_pct: '-0.57' }), broker_blank_reason: null }], null, null, NO_WHY, NOW);
+  it('손실 행 — 음수 방향 · 증권사 수량이 다르면 툴팁에 그 차이', () => {
+    const [s] = holdingLines([{ ...SAMSUNG, pnl_row: pnlRow('-12000', '-0.57'), broker: brokerRow({ qty: 28 }), broker_blank_reason: null }], null, null, NO_WHY, NOW);
     expect(s.pnl).toMatchObject({ text: '−12,000', dir: 'down' });
     expect(s.pnlPct).toMatchObject({ text: '−0.57%', dir: 'down' });
     expect(s.pnl.tip).toContain('증권사 수량 28주 ≠ 러너 30주');
   });
 
-  it('한 종목에 로트가 여럿 — 증권사는 종목 합이라 러너 값, 툴팁에 증권사 합', () => {
+  it('한 종목에 로트가 여럿 — 수량 · 평단은 러너 값, 평가손익은 묶음 행(종목 합), 툴팁에 증권사 합', () => {
     const [s] = holdingLines([{ ...SAMSUNG, broker: brokerRow({ lots_of_symbol: 2 }), broker_blank_reason: null }], null, null, NO_WHY, NOW);
     expect(s.source).toBe('runner');
     expect(s.pnl.text).toBe('+22,000');
     expect(s.pnl.tip).toContain('증권사 잔고는 종목 합 — 2로트');
   });
 
-  it('직접 보유분이 섞인 증권사 행 — 러너 값, 툴팁에 직접 보유 주식 수', () => {
+  it('직접 보유분이 섞인 증권사 행 — 러너 수량 · 평단, 툴팁에 직접 보유 주식 수', () => {
     const [s] = holdingLines([{ ...SAMSUNG, broker: brokerRow({ qty: 130, external_qty: 100 }), broker_blank_reason: null }], null, null, NO_WHY, NOW);
     expect(s.source).toBe('runner');
     expect(s.pnl.text).toBe('+22,000');
     expect(s.pnl.tip).toContain('100주는 직접 보유분');
+  });
+
+  it('묶음 행이 없는 보유 로트 = 평가손익 · 수익률 · 평가금액 빈칸 + 서버 사유(러너 · 증권사 값으로 메우지 않음)', () => {
+    const [s] = holdingLines([{ ...SAMSUNG, pnl_row: null, pnl_row_blank_reason: '증권사 잔고에 이 종목 행 없음 — 체결 반영 전' }], null, null, NO_WHY, NOW);
+    for (const cell of [s.pnl, s.pnlPct, s.evalAmt]) {
+      expect(cell.text).toBe('');
+      expect(cell.tip).toContain('증권사 잔고에 이 종목 행 없음');
+    }
   });
 
   it('증권사 행 없음 — 러너 값, 평단 툴팁에 그 까닭 · 체결 전 로트는 증권사 행을 넘기지 않음', () => {
@@ -231,6 +254,45 @@ describe('보유 · 주문 한 표', () => {
     expect(s.brokerWhy).toBe('execd 가 종목별 잔고 행을 보내지 않음');
     expect(w.broker).toBeNull();
     expect(w.evalAmt.text).toBe('');
+  });
+});
+
+describe('보유 표 평가손익 열 = 계좌 손익 묶음의 행(10-28 정민님 "한곳에서 불러서 계산")', () => {
+  const row = (unrealized: string | null, pct: string | null) => ({
+    instrument_id: 'KR_005930',
+    symbol: '005930',
+    qty: '30',
+    mark_price: '72400',
+    mark_source: 'BROKER_ROW',
+    market_value: '2172000',
+    purchase: '2103000',
+    unrealized,
+    unrealized_pct: pct,
+    close_fee: '5000',
+    blank_reason: unrealized === null ? '기준가 없음 — 수집기 시세 없음' : null,
+  });
+
+  it('묶음 행이 있으면 평가손익 · 수익률 · 평가금액은 그 행 값(러너 로트 값 · 증권사 행 손익이 아님)', () => {
+    const blocked = lot({ ...SAMSUNG, pnl_row: row('69000', '3.28'), pnl_row_blank_reason: null });
+    const [s] = holdingLines([blocked], risk(), null, NO_WHY, NOW);
+    expect(s.pnl).toMatchObject({ text: '+69,000', dir: 'up' });
+    expect(s.pnlPct).toMatchObject({ text: '+3.28%', dir: 'up' });
+    expect(s.evalAmt.text).toBe('2,172,000');
+    // 러너 장부(수수료 뺀) 값은 둘째 줄(툴팁)로만.
+    expect(s.pnl.tip).toContain('러너 장부 +22,000');
+  });
+
+  it('같은 종목 둘째 로트 · 기준가 없는 행 = 빈칸 + 서버 사유(0 아님)', () => {
+    const second = lot({ ...HYNIX, pnl_row: null, pnl_row_blank_reason: '같은 종목의 첫 보유 줄에 종목 합으로 실음(증권사는 종목당 한 행)' });
+    const unmarked = lot({ ...SAMSUNG, pnl_row: row(null, null), pnl_row_blank_reason: null });
+    const lines = holdingLines([second, unmarked], risk(), null, NO_WHY, NOW);
+    const a = lines.find((l) => l.key === second.position_id)!;
+    const b = lines.find((l) => l.key === unmarked.position_id)!;
+    for (const [line, why] of [[a, '같은 종목의 첫 보유 줄'], [b, '기준가 없음']] as const) {
+      expect(line.pnl.text).toBe('');
+      expect(line.pnl.tip).toContain(why);
+      expect(line.pnlPct.text).toBe('');
+    }
   });
 });
 
@@ -254,7 +316,7 @@ describe('폰 — 보유 한 행 + 시트(정민님 10-26 "모바일은 … 조�
   });
 
   it('평가금액이 없는 보유 행 = 평가손익이 큰 숫자(등락 색) · 수익률이 작은 줄', () => {
-    const bare = lot({ ...SAMSUNG, valuation: { ...valued('22000', 105), market_value: null } });
+    const bare = lot({ ...SAMSUNG, pnl_row: pnlRow('22000', '1.05', null) });
     const [s] = holdingLines([bare], risk(), null, NO_WHY, NOW);
     expect(s.evalAmt.text).toBe('');
     expect(holdingRow(s)).toMatchObject({ value: s.pnl.text, valueTone: 'up', note: s.pnlPct.text, noteTone: null });

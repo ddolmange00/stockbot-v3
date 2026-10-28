@@ -261,6 +261,8 @@ export interface ContestReturn {
   return_bp: number | null;
   total_eval: string | null;
   base: string;
+  /** 규정 기준 글자(서버 `base_label`, 10-28 — "규정 기준 1억": 계좌 손익의 개설 기준과 다른 잣대). 옛 서버 = null. */
+  base_label: string | null;
   /** 총평가금액의 출처 — 브로커 잔고 응답(KIS tot_evlu_amt)의 TR·시각. 옛 서버 = null. */
   total_eval_input: (ReturnInput & { source_tr: string | null }) | null;
   /** 참고 — 수익률 계산에 쓰지 않음(예수금은 결제 전 매수 대금을 포함). */
@@ -469,6 +471,7 @@ function parseReturn(value: unknown, path: string): ContestReturn {
     return_bp: intOrNullOf(has(r, 'return_bp', path), `${path}.return_bp`),
     total_eval: decimalOrNull(has(r, 'total_eval', path), `${path}.total_eval`),
     base: decimal(has(r, 'base', path), `${path}.base`),
+    base_label: typeof opt(r, 'base_label') === 'string' ? (opt(r, 'base_label') as string) : null,
     total_eval_input: parseTotalInput(opt(inputs, 'total_eval'), `${ip}.total_eval`),
     deposit: parseReturnInput(obj(has(inputs, 'deposit', ip), `${ip}.deposit`), `${ip}.deposit`, 'as_of'),
     holdings_value: parseReturnInput(obj(has(inputs, 'holdings_value', ip), `${ip}.holdings_value`), `${ip}.holdings_value`, 'published_at'),

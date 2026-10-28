@@ -278,13 +278,15 @@
         <section class="z2" aria-label="오늘 판독">
           {#if d.account && viewport.narrow}
             {@const a = d.account}
-            {@const tr = d.today_realized}
+            {@const tr = d.pnl?.realized_today ?? null}
+            {@const cum = d.pnl?.realized_since_opening ?? null}
             {@const v = d.valuation}
             {@const nWait = countOf(d.waiting, d.waiting_focus)}
             {@const nObs = countOf(d.observing, d.observing_focus)}
             {@const rb = d.risk_budget}
-            {@const realized = tr ? (tr.amount !== null ? moneyText(tr.amount, tr.currency ?? a.currency) : null) : moneyText(a.realized_pnl, a.currency)}
+            {@const realized = tr && tr.amount !== null ? moneyText(tr.amount, d.pnl?.currency ?? a.currency) : null}
             {@const rdir = decimalDirection(tr?.amount ?? null)}
+            {@const cdir = decimalDirection(cum?.amount ?? null)}
             <!-- 폰(10-27 폰 시안): 오늘 판독 = 숫자 칸 한 줄(오늘 실현 · 총평가금액 · 위험 예산 사용) + 아래 한 줄(매도 · 보유 · 대기),
                  칸을 누르면 판독 시트(다섯 칸 전부 + 위험 예산 막대). -->
             <div class="ph-rows">
@@ -292,7 +294,7 @@
               <PhoneStats
                 label="오늘 판독"
                 stats={[
-                  { label: tr ? '오늘 실현' : '누적 실현', value: realized, tone: rdir === 'up' || rdir === 'down' ? rdir : null, why: '값 없음', onopen: () => (readOpen = true) },
+                  { label: tr?.label ?? '오늘 실현', value: realized, tone: rdir === 'up' || rdir === 'down' ? rdir : null, why: headClause(tr?.blank_reason ?? d.pnl_blank_reason ?? '값 없음').head, onopen: () => (readOpen = true) },
                   { label: '총평가금액', value: c?.total_eval ? moneyText(c.total_eval, bk?.currency ?? a.currency) : null, why: c?.total_eval === null ? '증권사가 비워 둠' : '값 없음', onopen: () => (readOpen = true) },
                   { label: '위험 예산 사용', value: rb ? (pct2(rb.used_bp) ?? null) : null, why: rb ? '값 없음' : '예산 없음', onopen: () => (readOpen = true) },
                 ]}
@@ -305,8 +307,9 @@
                 <FactList
                   label="오늘 판독"
                   facts={[
-                    fact(tr ? '오늘 실현' : '누적 실현', realized, tr?.blank_reason, null, rdir === 'up' || rdir === 'down' ? rdir : null),
+                    fact(tr?.label ?? '오늘 실현', realized, tr?.blank_reason ?? d.pnl_blank_reason, null, rdir === 'up' || rdir === 'down' ? rdir : null),
                     ...(tr && tr.sells !== null ? [fact('오늘 매도', `${tr.sells}건`)] : []),
+                    fact(cum?.label ?? '누적 실현', cum && cum.amount !== null ? moneyText(cum.amount, d.pnl?.currency ?? a.currency) : null, cum?.blank_reason ?? d.pnl_blank_reason, null, cdir === 'up' || cdir === 'down' ? cdir : null),
                     fact('보유', heldCount(d.positions), null, '실보유가 아닌 열린 로트(진입 대기 · 진입 매수 결과 미확인 — 서버 held)는 보유에서 따로 센다'),
                     ...(v?.book_at_cost ? [fact('보유 원가', moneyText(v.book_at_cost, a.currency))] : []),
                     fact('대기', nWait === null ? null : nWait.toLocaleString('ko-KR'), focusLine(d.waiting_focus), focusLine(d.waiting_focus)),
@@ -324,15 +327,22 @@
             </Sheet>
           {:else if d.account}
             {@const a = d.account}
-            {@const tr = d.today_realized}
+            {@const tr = d.pnl?.realized_today ?? null}
+            {@const cum = d.pnl?.realized_since_opening ?? null}
+            {@const cur = d.pnl?.currency ?? a.currency}
             {@const v = d.valuation}
             {@const nWait = countOf(d.waiting, d.waiting_focus)}
             {@const nObs = countOf(d.observing, d.observing_focus)}
             <dl class="readout">
               <div>
-                <dt>{tr ? '오늘 실현' : '누적 실현'}</dt>
-                <dd class="tnum dir-{decimalDirection(tr?.amount ?? null)}" use:tip={tr?.blank_reason ?? null}>{tr && tr.amount !== null ? moneyText(tr.amount, tr.currency ?? a.currency) : (tr ? '—' : moneyText(a.realized_pnl, a.currency))}</dd>
+                <dt>{tr?.label ?? '오늘 실현'}</dt>
+                <dd class="tnum dir-{decimalDirection(tr?.amount ?? null)}" use:tip={tr?.blank_reason ?? d.pnl_blank_reason}>{tr && tr.amount !== null ? moneyText(tr.amount, cur) : '—'}</dd>
                 <dd class="s tnum">{tr && tr.sells !== null ? `매도 ${tr.sells}건` : ''}</dd>
+              </div>
+              <div>
+                <dt>{cum?.label ?? '누적 실현'}</dt>
+                <dd class="tnum dir-{decimalDirection(cum?.amount ?? null)}" use:tip={cum?.blank_reason ?? d.pnl_blank_reason}>{cum && cum.amount !== null ? moneyText(cum.amount, cur) : '—'}</dd>
+                <dd class="s tnum">{cum && cum.sells !== null ? `매도 ${cum.sells}건` : ''}</dd>
               </div>
               <div>
                 <dt>보유</dt>
