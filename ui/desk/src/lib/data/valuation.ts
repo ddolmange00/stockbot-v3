@@ -57,6 +57,10 @@ export interface MarkBlock {
   status: DisplayStatus;
   published_at: string | null;
   blank_reason: string | null;
+  /** 수집기 실시간 시세(LIVE_QUOTE)의 세션(DAY·PRE·REGULAR·AFTER) — 수집기가 적었을 때만 온다(2026-10-28). */
+  session: string | null;
+  /** 그 시세의 거래소·구분(BAQ·BAY·BAA 주간거래, NAS·NYS·AMS, J·UN). */
+  venue: string | null;
 }
 
 export function parseMark(value: unknown, path: string): MarkBlock | null {
@@ -70,6 +74,8 @@ export function parseMark(value: unknown, path: string): MarkBlock | null {
     status: oneOf(has(o, 'status', p), `${p}.status`, DISPLAY_STATUSES),
     published_at: timeOrNull(opt(o, 'published_at'), `${p}.published_at`),
     blank_reason: strOrNull(opt(o, 'blank_reason'), `${p}.blank_reason`),
+    session: strOrNull(opt(o, 'session'), `${p}.session`),
+    venue: strOrNull(opt(o, 'venue'), `${p}.venue`),
   }));
 }
 

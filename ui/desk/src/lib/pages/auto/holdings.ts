@@ -23,7 +23,7 @@ import { say } from '../../glossary';
 import type { Fact } from '../../widgets/FactList.svelte';
 import { priceText } from '../analysis/view';
 import { shareText } from './ledger';
-import { decimalDirection, markCell, notHeld, notHeldNote, raiseCell, tpCell } from './view';
+import { decimalDirection, extendedSession, markCell, notHeld, notHeldNote, raiseCell, tpCell } from './view';
 
 export type Dir = 'up' | 'down' | 'flat' | null;
 
@@ -101,7 +101,7 @@ function markOf(h: HoldingRow, nowMs: number): HoldingLine['mark'] {
   const mark = h.valuation?.mark ?? null;
   const c = markCell(mark, nowMs);
   if (mark === null || mark.price === null) return { text: '', tip: c.tip, stale: false, age: null };
-  const age = mark.source === 'D1_CLOSE' ? '일봉 종가' : c.stale ? agoText(mark.as_of, nowMs) : '실시간';
+  const age = mark.source === 'D1_CLOSE' ? '일봉 종가' : c.stale ? agoText(mark.as_of, nowMs) : (extendedSession(mark) ?? '실시간');
   return { text: priceText(mark.price), tip: c.tip, stale: c.stale, age };
 }
 

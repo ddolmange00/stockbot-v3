@@ -304,11 +304,25 @@ export const MARKET_WORD: Record<RuntimeMarket, string> = { KR: '국장', US: '�
 /** 러너 기준가의 시각이 무엇의 시각인지(2026-10-08 대표님 결정 — REST 호가 신선도는 조회 시각, 기준가는 사건 시각 그대로). */
 const MARK_TIME: Record<string, string> = { LIVE_QUOTE: '시세 시각', KIS_SWEEP: '스윕 수신 시각', BROKER_ROW: '잔고 응답 시각', BOOK_MID: '호가 사건 시각', TRADE: '체결 시각', D1_CLOSE: '일봉' };
 
+/** 수집기 시세가 정규장 밖 세션(주간거래 · 프리마켓 · 애프터마켓)의 체결가일 때 그 세션 말 — 아니면 null(2026-10-28). */
+export function extendedSession(mark: MarkBlock | null): string | null {
+  if (mark?.source !== 'LIVE_QUOTE' || mark.session === null || !['DAY', 'PRE', 'AFTER'].includes(mark.session)) return null;
+  return say('priceSession', mark.session, mark.session);
+}
+
+/** 기준가 원천 말 — 정규장 밖 수집기 시세는 "주간 거래 체결가 (BAQ)"처럼 세션과 거래소를 적는다. */
+function markSourceText(mark: MarkBlock): string {
+  const session = extendedSession(mark);
+  if (session !== null) return `${session} 체결가${mark.venue ? ` (${mark.venue})` : ''}`;
+  return say('markSource', mark.source, mark.source ?? (mark.blank_reason ? '원천 값 없음' : `원천 — ${NO_REASON}`));
+}
+
 export function markCell(mark: MarkBlock | null, nowMs: number): { text: string; stale: boolean; tip: string | null } {
   if (mark === null) return { text: '—', stale: false, tip: '이 조회 모델에는 러너 기준가가 없음(세대 10 이전 러너)' };
   if (mark.price === null) return { text: '—', stale: false, tip: mark.blank_reason };
+  const timeWord = extendedSession(mark) !== null ? '체결 시각' : (MARK_TIME[mark.source ?? ''] ?? '기준');
   const parts = [
-    `${say('markSource', mark.source, mark.source ?? (mark.blank_reason ? '원천 값 없음' : `원천 — ${NO_REASON}`))}${mark.as_of ? ` · ${MARK_TIME[mark.source ?? ''] ?? '기준'} ${kstStamp(mark.as_of, nowMs)}` : ''}`,
+    `${markSourceText(mark)}${mark.as_of ? ` · ${timeWord} ${kstStamp(mark.as_of, nowMs)}` : ''}`,
     mark.age_sec !== null ? `그 시각부터 ${mark.age_sec}초` : null,
     mark.blank_reason,
   ].filter(Boolean);

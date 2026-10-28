@@ -106,3 +106,23 @@ describe('보유 행 기준가 — 증권사 잔고 현재가(BROKER_ROW, 2026-1
     expect(cell.tip).toMatch(/시세 허용 30초를 넘은 값/);
   });
 });
+
+describe('주간거래 · 프리마켓 체결가 기준가(LIVE_QUOTE session · venue, 2026-10-28)', () => {
+  // 정민님 "주간거래 시세도 반영해" — 서버가 보유 미장 종목을 주간거래(BAQ·BAY·BAA) · 프리마켓 체결가로 평가하면 그 세션과 거래소를 적는다.
+  const now = Date.parse('2026-10-28T02:30:00Z');
+  const day = parseMark(
+    { price: '475.2500', source: 'LIVE_QUOTE', as_of: '2026-10-28T02:28:30Z', age_sec: 90, stale: false, status: 'LIVE', blank_reason: null, session: 'DAY', venue: 'BAY' },
+    'mark',
+  );
+  it('파서가 세션 · 거래소를 받고, 칸은 그 세션의 체결가 · 체결 시각이라 적는다', () => {
+    expect([day?.session, day?.venue]).toEqual(['DAY', 'BAY']);
+    expect(markCell(day, now).tip).toMatch(/^주간 거래 체결가 \(BAY\) · 체결 시각 /);
+    expect(markCell({ ...day!, session: 'PRE', venue: 'NYS' }, now).tip).toMatch(/^프리마켓 체결가 \(NYS\) · 체결 시각 /);
+  });
+  it('정규장 시세와 세션을 싣지 않은 답은 원천 말 그대로', () => {
+    expect(markCell({ ...day!, session: 'REGULAR', venue: 'NYS' }, now).tip).toMatch(/^수집기 실시간 시세 · 시세 시각 /);
+    const bare = parseMark({ price: '1020', source: 'LIVE_QUOTE', as_of: '2026-10-28T02:29:58Z', age_sec: 2, stale: false, status: 'LIVE', blank_reason: null }, 'mark');
+    expect([bare?.session, bare?.venue]).toEqual([null, null]);
+    expect(markCell(bare, now).tip).toMatch(/^수집기 실시간 시세 · 시세 시각 /);
+  });
+});

@@ -26,7 +26,7 @@ const valued = (net: string, bp: number): LotValuation => ({
   unrealized_net_bp_of_cost: bp,
   r_multiple_bp: 5400,
   close_fee_basis: 'HYPOTHETICAL_FULL_CLOSE_AT_MARK',
-  mark: { price: '72400', source: 'BOOK_MID', as_of: '2026-10-16T05:12:18.000Z', age_sec: 12, quality: 'HEALTHY', stale: false, status: 'LIVE', published_at: null, blank_reason: null },
+  mark: { price: '72400', source: 'BOOK_MID', as_of: '2026-10-16T05:12:18.000Z', age_sec: 12, quality: 'HEALTHY', stale: false, status: 'LIVE', published_at: null, blank_reason: null, session: null, venue: null },
   r_blank_reason: null,
   blank_reason: null,
 });
@@ -167,6 +167,11 @@ describe('보유 · 주문 한 표', () => {
     expect(holdingLines([old], null, null, NO_WHY, NOW)[0].mark).toMatchObject({ stale: true, age: '2분 전' });
     const d1 = { ...SAMSUNG, valuation: { ...valued('1', 1), mark: { ...valued('1', 1).mark!, source: 'D1_CLOSE' as const, status: 'STALE' as const, stale: true } } };
     expect(holdingLines([d1], null, null, NO_WHY, NOW)[0].mark.age).toBe('일봉 종가');
+    // 2026-10-28 — 주간거래 · 프리마켓 체결가로 평가한 보유는 '실시간' 대신 그 세션을 말한다.
+    const day = { ...SAMSUNG, valuation: { ...valued('1', 1), mark: { ...valued('1', 1).mark!, source: 'LIVE_QUOTE' as const, session: 'DAY', venue: 'BAQ' } } };
+    expect(holdingLines([day], null, null, NO_WHY, NOW)[0].mark).toMatchObject({ stale: false, age: '주간 거래' });
+    const regular = { ...SAMSUNG, valuation: { ...valued('1', 1), mark: { ...valued('1', 1).mark!, source: 'LIVE_QUOTE' as const, session: 'REGULAR', venue: 'NAS' } } };
+    expect(holdingLines([regular], null, null, NO_WHY, NOW)[0].mark.age).toBe('실시간');
     expect(agoText('2026-10-16T05:12:18.000Z', NOW)).toBe('12초 전');
     expect(agoText('2026-10-14T05:12:30.000Z', NOW)).toBe('2일 전');
   });
