@@ -961,7 +961,7 @@ fn the_repositorys_1022_1023_records_give_the_unnamed_steps_their_table_fees() {
     );
 }
 
-// ── the same cause, the rest of both paper accounts' unnamed steps (정민님 승인 확장 2026-10-28) ──
+// ── the same cause, KR-PAPER-1's other unnamed steps (정민님 승인 확장 2026-10-28) ──────────────
 
 /// The approval every same-cause record names first.
 const SAME_CAUSE_APPROVAL: &str = "정민님 2026-10-28 13:0x KST 승인 (10-22·23 국장 · 10-26 미장 PAX \
@@ -969,144 +969,75 @@ const SAME_CAUSE_APPROVAL: &str = "정민님 2026-10-28 13:0x KST 승인 (10-22�
                                    수수료) — 체결통보 없이 증권사 일별주문 행으로만 잡힌 \
                                    체결(unnamed step)이라 장부가 수수료 대신 ";
 
-/// Every other unnamed step of KR-PAPER-1 (10-26·27) and US-PAPER-1 (10-21..23) as the live
-/// ledger holds it — `(market, instrument, id after "unnamed:kis-paper:", side, qty, price raw
-/// (KR scale 0, US scale 4), the fee it was booked with at the account's money scale)`: a buy's
-/// share of its plan's fee budget, a sell's 0 (US: no commission, SEC fee or TAF).
+/// KR-PAPER-1's other unnamed steps (10-26·27) as the live ledger holds them — `(instrument, id
+/// after "unnamed:kis-paper:", side, qty, price, the fee it was booked with)`: a buy's share of
+/// its plan's fee budget, a sell's 0.
 #[rustfmt::skip]
-const SAME_CAUSE_STEPS: [(&str, &str, &str, Side, i64, i64, i64); 46] = [
-    ("KR", "028670", "20261026:0000005482:1296", Side::Buy, 5, 6018, 9),
-    ("KR", "056190", "20261026:0000005434:558", Side::Buy, 20, 25249, 90),
-    ("KR", "028670", "20261027:0000016162:1296", Side::Sell, 2, 5837, 0),
-    ("US", "MPC", "20261021:0000045552:63", Side::Buy, 63, 4709900, 741872),
-    ("US", "APA", "20261021:0000045553:197", Side::Buy, 197, 500400, 246693),
-    ("US", "ATO", "20261021:0000045556:16", Side::Buy, 16, 1674750, 67039),
-    ("US", "GFL", "20261021:0000045558:5", Side::Buy, 5, 437900, 5480),
-    ("US", "GFL", "20261021:0000045558:6", Side::Buy, 1, 437900, 1096),
-    ("US", "GFL", "20261021:0000045558:188", Side::Buy, 182, 438000, 199472),
-    ("US", "KBR", "20261021:0000045559:261", Side::Buy, 261, 371400, 242599),
-    ("US", "GFL", "20261021:0000045558:226", Side::Buy, 38, 438000, 41647),
-    ("US", "KBR", "20261021:0000045559:266", Side::Buy, 5, 371400, 4647),
-    ("US", "TNL", "20261021:0000045562:84", Side::Buy, 84, 671200, 141035),
-    ("US", "PAX", "20261021:0000045566:288", Side::Buy, 288, 119200, 86183),
-    ("US", "MNST", "20261021:0000045570:153", Side::Buy, 153, 467950, 179162),
-    ("US", "NOW", "20261021:0000045575:41", Side::Buy, 41, 1530600, 157450),
-    ("US", "STZ", "20261021:0000045576:7", Side::Buy, 7, 1313100, 23069),
-    ("US", "STZ", "20261021:0000045576:36", Side::Buy, 29, 1313100, 95568),
-    ("US", "CCK", "20261021:0000045579:28", Side::Buy, 28, 1153000, 80737),
-    ("US", "APA", "20261022:0000041525:30", Side::Sell, 30, 497400, 0),
-    ("US", "APA", "20261022:0000041525:197", Side::Sell, 167, 497239, 0),
-    ("US", "V", "20261022:0000041597:17", Side::Buy, 17, 4097368, 178873),
-    ("US", "COP", "20261022:0000041620:57", Side::Buy, 57, 1467100, 215374),
-    ("US", "COP", "20261022:0000042690:57", Side::Sell, 57, 1451600, 0),
-    ("US", "AIG", "20261022:0000042716:26", Side::Buy, 26, 823108, 53592),
-    ("US", "MPC", "20261022:0000042964:63", Side::Sell, 63, 4594200, 0),
-    ("US", "KBR", "20261022:0000044741:88", Side::Sell, 88, 394500, 0),
-    ("US", "ATO", "20261022:0000044806:5", Side::Sell, 5, 1723400, 0),
-    ("US", "STZ", "20261022:0000044863:12", Side::Sell, 12, 1384600, 0),
-    ("US", "ATO", "20261023:0000040522:11", Side::Sell, 11, 1725000, 0),
-    ("US", "CCK", "20261023:0000040524:28", Side::Sell, 28, 1168750, 0),
-    ("US", "KBR", "20261023:0000040526:37", Side::Sell, 37, 387800, 0),
-    ("US", "MNST", "20261023:0000040528:153", Side::Sell, 153, 465400, 0),
-    ("US", "KBR", "20261023:0000040526:89", Side::Sell, 52, 387800, 0),
-    ("US", "KBR", "20261023:0000040526:178", Side::Sell, 89, 387782, 0),
-    ("US", "ALV", "20261023:0000040555:4", Side::Buy, 4, 1104350, 11877),
-    ("US", "ALV", "20261023:0000040555:19", Side::Buy, 15, 1104001, 44538),
-    ("US", "MNST", "20261023:0000040564:67", Side::Buy, 67, 464320, 78004),
-    ("US", "WDS", "20261023:0000040580:21", Side::Buy, 21, 235500, 12385),
-    ("US", "WDS", "20261023:0000040580:324", Side::Buy, 303, 235451, 178693),
-    ("US", "V", "20261023:0000040738:17", Side::Sell, 17, 4081900, 0),
-    ("US", "GFL", "20261023:0000040847:226", Side::Sell, 226, 454633, 0),
-    ("US", "IBM", "20261023:0000040855:15", Side::Buy, 15, 2510900, 94177),
-    ("US", "OMCL", "20261023:0000040805:102", Side::Buy, 102, 371693, 94885),
-    ("US", "STZ", "20261023:0000040967:24", Side::Sell, 24, 1385050, 0),
-    ("US", "GFL", "20261023:0000041021:326", Side::Buy, 326, 461850, 381175),
+const SAME_CAUSE_STEPS: [(&str, &str, Side, i64, i64, i64); 3] = [
+    ("028670", "20261026:0000005482:1296", Side::Buy, 5, 6018, 9),
+    ("056190", "20261026:0000005434:558", Side::Buy, 20, 25249, 90),
+    ("028670", "20261027:0000016162:1296", Side::Sell, 2, 5837, 0),
 ];
 
-/// `raw` at `scale` as the restate file spells it (`"74.1810"`, `"25"`).
-fn spelled(raw: i64, scale: u32) -> String {
-    if scale == 0 {
-        return raw.to_string();
-    }
-    let unit = 10_i64.pow(scale);
-    format!(
-        "{}.{:0width$}",
-        raw / unit,
-        raw % unit,
-        width = scale as usize
-    )
-}
-
-/// The repository's file gives every other unnamed step of both paper accounts — the same
-/// cause, its fee the plan's budget — the fee table's fee of its shares at the price the ledger
-/// booked (no price restated): KR at the contest's table (money scale 0), US at the US paper
-/// table (0.25 % + SEC + TAF on a sell, money scale 4). Per day: KR 10-26 99 → 76, 10-27 0 → 25;
-/// US 10-21 $231.3749 → $231.1242, 10-22 $44.7839 → $177.3661, 10-23 $89.5734 → $188.9002.
+/// The repository's file gives KR-PAPER-1's other unnamed steps — the same cause, its fee the
+/// plan's budget — the contest table's fee of their shares at the price the ledger booked (no
+/// price restated): 10-26 99 → 76, 10-27 0 → 25. US-PAPER-1's unnamed steps get no record
+/// (lead decision 2026-10-28, AGENTS §2: with the US paper table's fees the ledger's cash would
+/// move away from the broker's — +$51.47 to about +$283 — so the broker did not charge them;
+/// the table is `[U]`, `kis_venue.rs` `kis_paper_us_2026`).
 #[test]
-fn the_repositorys_same_cause_records_give_the_other_unnamed_steps_their_table_fees() {
+fn the_repositorys_same_cause_records_give_the_other_kr_unnamed_steps_their_table_fees() {
     let records: Vec<paper_restate::FillDecl> = repository_records()
         .into_iter()
         .filter(|fill| fill.source.starts_with(SAME_CAUSE_APPROVAL))
         .collect();
     assert_eq!(records.len(), SAME_CAUSE_STEPS.len());
-    let kr = PaperCostSchedule::kis_contest_2026("2026-10-12").expect("KR schedule");
-    let us = PaperCostSchedule::kis_paper_us_2026("2026-10-21").expect("US schedule");
-    let mut sums = std::collections::BTreeMap::<(&str, &str), (i64, i64)>::new();
-    for (fill, (market, instrument, id, side, qty, price, booked)) in
-        records.iter().zip(SAME_CAUSE_STEPS)
-    {
-        let (account, schedule, scale) = match market {
-            "KR" => ("KR-PAPER-1", &kr, 0),
-            _ => ("US-PAPER-1", &us, 4),
-        };
-        assert_eq!(fill.account_id, account, "{id}");
+    let schedule = PaperCostSchedule::kis_contest_2026("2026-10-12").expect("schedule");
+    let mut sums = std::collections::BTreeMap::<&str, (i64, i64)>::new();
+    for (fill, (instrument, id, side, qty, price, booked)) in records.iter().zip(SAME_CAUSE_STEPS) {
+        assert_eq!(fill.account_id, ACCOUNT, "{id}");
         assert_eq!(fill.instrument_id, instrument, "{id}");
         assert_eq!(fill.fill_id, format!("unnamed:kis-paper:{id}"));
-        assert_eq!(
-            fill.price,
-            spelled(price, scale),
-            "{id}: the price as booked"
-        );
+        assert_eq!(fill.price, price.to_string(), "{id}: the price as booked");
         let want = schedule
             .fill_fee(
                 side,
-                Price::new(price, u8::try_from(scale).expect("scale")).expect("price"),
+                Price::new(price, 0).expect("price"),
                 Qty::new(qty, 0).expect("qty"),
-                u8::try_from(scale).expect("scale"),
+                0,
             )
             .expect("fee");
-        assert_eq!(fill.fee, spelled(want.raw(), scale), "{id}");
+        assert_eq!(fill.fee, want.raw().to_string(), "{id}");
         assert_ne!(
             want.raw(),
             booked,
             "{id}: only a fee the ledger holds otherwise"
         );
         assert!(
-            fill.source.len() <= 1000
-                && fill
-                    .source
-                    .ends_with(&format!("= {}.", spelled(want.raw(), scale))),
+            fill.source.len() <= 1000 && fill.source.ends_with(&format!("= {}.", want.raw())),
             "{}",
             fill.source
         );
-        let entry = sums.entry((market, &id[..8])).or_default();
+        let entry = sums.entry(&id[..8]).or_default();
         entry.0 += booked;
         entry.1 += want.raw();
     }
     assert_eq!(
         sums,
-        std::collections::BTreeMap::from([
-            (("KR", "20261026"), (99, 76)),
-            (("KR", "20261027"), (0, 25)),
-            (("US", "20261021"), (2_313_749, 2_311_242)),
-            (("US", "20261022"), (447_839, 1_773_661)),
-            (("US", "20261023"), (895_734, 1_889_002)),
-        ])
+        std::collections::BTreeMap::from([("20261026", (99, 76)), ("20261027", (0, 25))])
+    );
+    let all = repository_records();
+    // No US-PAPER-1 unnamed step is restated; PAX 10-26 is the US account's one record.
+    assert_eq!(
+        all.iter()
+            .filter(|fill| fill.account_id == "US-PAPER-1")
+            .map(|fill| fill.fill_id.as_str())
+            .collect::<Vec<_>>(),
+        ["kis-paper:20261026:35899:223024:288:1000000000"]
     );
     // No fill is named twice in the file.
-    let all = repository_records();
     let ids: std::collections::BTreeSet<&str> =
         all.iter().map(|fill| fill.fill_id.as_str()).collect();
     assert_eq!(ids.len(), all.len());
-    assert_eq!(all.len(), 7 + 49 + 46);
+    assert_eq!(all.len(), 7 + 49 + 3);
 }
