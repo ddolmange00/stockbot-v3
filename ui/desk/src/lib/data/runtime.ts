@@ -43,6 +43,7 @@ import {
   type RowDefect,
 } from './guard';
 import { reasonSentence } from './reason';
+import { parseAccountPnl, parsePnlRow, type AccountPnl, type PnlHolding } from './accountPnl';
 import { parseScoreCard, type ScoreCard } from './scoreCard';
 import { parseLotLines, type LotLines } from './lotLines';
 import { parseCandidateGradeOpt, parseCause, type CandidateGrade, type ReasonCause } from './candidateGrade';
@@ -604,31 +605,19 @@ export function parseRiskBudget(value: unknown, path: string): RiskBudget | null
   };
 }
 
-/** 오늘 실현 손익 — `amount: null` = 체결 원장을 못 읽음(0 아님, 사유는 blank_reason). */
-export interface TodayRealized {
-  date: string | null;
-  currency: string | null;
-  amount: string | null;
-  sells: number | null;
-  unapplied: number | null;
-  basis: string | null;
-  fee_basis: string | null;
-  blank_reason: string | null;
-}
-
-export function parseTodayRealized(value: unknown, path: string): TodayRealized | null {
-  if (value === null || value === undefined) return null;
-  const o = obj(value, path);
-  return {
-    date: strOrNull(opt(o, 'date'), `${path}.date`),
-    currency: strOrNull(opt(o, 'currency'), `${path}.currency`),
-    amount: decimalOrNull(has(o, 'amount', path), `${path}.amount`),
-    sells: intOrNull(opt(o, 'sells'), `${path}.sells`),
-    unapplied: intOrNull(opt(o, 'unapplied'), `${path}.unapplied`),
-    basis: strOrNull(opt(o, 'basis'), `${path}.basis`),
-    fee_basis: strOrNull(opt(o, 'fee_basis'), `${path}.fee_basis`),
-    blank_reason: strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`),
-  };
+/**
+ * 계좌 손익 묶음(서버 `pnl`, 2026-10-28 — `accountPnl.ts`) — 형식이 어긋나도 모델은 살리고 묶음만 null + 사유. 옛 서버(칸 없음) = null +
+ * 사유.
+ */
+export function parsePnlOf(o: Obj, path: string): { pnl: AccountPnl | null; pnl_blank_reason: string | null } {
+  if (!Object.prototype.hasOwnProperty.call(o, 'pnl')) return { pnl: null, pnl_blank_reason: '서버가 계좌 손익 묶음을 싣지 않음 — 옛 서버' };
+  const why = strOrNull(opt(o, 'pnl_blank_reason') ?? null, `${path}.pnl_blank_reason`);
+  try {
+    const pnl = parseAccountPnl(opt(o, 'pnl'), `${path}.pnl`);
+    return { pnl, pnl_blank_reason: pnl === null ? (why ?? '계좌 손익 묶음 없음') : null };
+  } catch (e) {
+    return { pnl: null, pnl_blank_reason: `계좌 손익 묶음 형식 오류 — ${e instanceof Error ? e.message : String(e)}` };
+  }
 }
 
 /** 로트의 기업행동 재기준 한 건(LIVE-12, 러너 리듀서 상태 그대로). */
@@ -1401,8 +1390,9 @@ export interface RuntimeAutoData {
   valuation: AccountValuation | null;
   /** 리스크 예산(Z2) — 옛 서버면 null. */
   risk_budget: RiskBudget | null;
-  /** 오늘 실현 손익(Z2) — 옛 서버면 null. */
-  today_realized: TodayRealized | null;
+  /** 계좌 손익 묶음(띠의 오늘 실현 · 누적 실현, 2026-10-28) — 옛 서버면 null + 사유. */
+  pnl: AccountPnl | null;
+  pnl_blank_reason: string | null;
   closed_positions: number | null;
   positions_blank_reason: string | null;
   today: { date: string; fills: { buy: number; sell: number } | null; fills_blank_reason: string | null } | null;
@@ -1470,7 +1460,7 @@ function parseAutoData(value: unknown, path: string): RuntimeAutoData {
     },
     funnel: parseFunnel(opt(o, 'funnel'), `${path}.funnel`),
     risk_budget: parseRiskBudget(opt(o, 'risk_budget'), `${path}.risk_budget`),
-    today_realized: parseTodayRealized(opt(o, 'today_realized'), `${path}.today_realized`),
+    ...parsePnlOf(o, path),
     positions: rowsOrNull(o, 'positions', path, parsePositionRow, defects, cuts, 'position_id'),
     valuation: parseAccountValuation(opt(o, 'valuation'), `${path}.valuation`),
     closed_positions: numOrNull(has(o, 'closed_positions', path), `${path}.closed_positions`),
@@ -1568,13 +1558,6 @@ export interface BrokerBook {
     why: Readonly<Record<string, string>>;
   } | null;
   cash_blank_reason: string | null;
-  /**
-   * 보유 평가손익 한 줄(정민님 10-27 "포폴에 수익 퍼센트" — 서버 `pnl_total`): 증권사 보유 행의 평가손익 합 · 매입금액 합 · 평가금액 합과
-   * 수익률(평가손익 합 ÷ 매입금액 합, % 둘째 자리 버림) — 서버가 증권사 행 글자로만 낸 값, 화면은 더하거나 나누지 않는다.
-   * 한 행이라도 칸이 비면 그 합은 null + 사유(일부 합 없음). 옛 서버 = null + `pnl_total_blank_reason`.
-   */
-  pnl_total: { pnl: string | null; purchase: string | null; eval: string | null; rate_pct: string | null; rows: number; basis: string; why: Readonly<Record<string, string>> } | null;
-  pnl_total_blank_reason: string | null;
   holdings: BrokerBookRow[] | null;
   holdings_blank_reason: string | null;
   holdings_as_of: string | null;
@@ -1591,6 +1574,9 @@ export interface RuntimeAccountData {
   /** 자금 한 덩어리(서버 `capital`, 10-28) — 없으면 null + `capital_blank_reason`. */
   capital: Capital | null;
   capital_blank_reason: string | null;
+  /** 계좌 손익 묶음(서버 `pnl`, 10-28 — 모든 화면의 손익 값) — 없으면 null + `pnl_blank_reason`. */
+  pnl: AccountPnl | null;
+  pnl_blank_reason: string | null;
   account: RuntimeAccount | null;
   account_blank_reason: string | null;
   control: RuntimeControl | null;
@@ -1705,34 +1691,11 @@ function parseBrokerBookOf(value: unknown, path: string, defects: RowDefect[]): 
   const h = has(o, 'holdings', path);
   const dp = `${path}.day`;
   const day = obj(has(o, 'day', path), dp);
-  // 보유 평가손익 합(10-27 서버 추가) — 옛 서버는 칸이 없다: null + 사유.
-  const hasPt = Object.prototype.hasOwnProperty.call(o, 'pnl_total');
-  const pt = hasPt ? o.pnl_total : null;
-  let pnlTotal: BrokerBook['pnl_total'] = null;
-  if (pt !== null && pt !== undefined) {
-    const pp = `${path}.pnl_total`;
-    const po = obj(pt, pp);
-    const rows = has(po, 'rows', pp);
-    if (typeof rows !== 'number' || !Number.isInteger(rows) || rows < 0) fail(`${pp}.rows`, '0 이상 정수', rows);
-    pnlTotal = {
-      pnl: decimalOrNull(has(po, 'pnl', pp), `${pp}.pnl`),
-      purchase: decimalOrNull(has(po, 'purchase', pp), `${pp}.purchase`),
-      eval: decimalOrNull(has(po, 'eval', pp), `${pp}.eval`),
-      rate_pct: decimalOrNull(has(po, 'rate_pct', pp), `${pp}.rate_pct`),
-      rows,
-      basis: str(has(po, 'basis', pp), `${pp}.basis`),
-      why: cellWhy(po, pp),
-    };
-  }
   return {
     account_id: str(has(o, 'account_id', path), `${path}.account_id`),
     currency: str(has(o, 'currency', path), `${path}.currency`),
     cash,
     cash_blank_reason: strOrNull(has(o, 'cash_blank_reason', path), `${path}.cash_blank_reason`),
-    pnl_total: pnlTotal,
-    pnl_total_blank_reason: hasPt
-      ? strOrNull(opt(o, 'pnl_total_blank_reason') ?? null, `${path}.pnl_total_blank_reason`)
-      : '서버가 보유 평가손익 합을 싣지 않음 — 이 데스크보다 옛 서버',
     holdings: h === null ? null : lenientList(h, `${path}.holdings`, parseBrokerBookRow, defects, looseId('symbol')),
     holdings_blank_reason: strOrNull(has(o, 'holdings_blank_reason', path), `${path}.holdings_blank_reason`),
     holdings_as_of: timeOrNull(has(o, 'holdings_as_of', path), `${path}.holdings_as_of`),
@@ -1859,6 +1822,7 @@ function parseAccountData(value: unknown, path: string): RuntimeAccountData {
     runtime_source: parseRuntimeSource(has(o, 'runtime_source', path), `${path}.runtime_source`),
     ...parseBrokerBook(o, path, defects),
     ...parseCapital(o, path),
+    ...parsePnlOf(o, path),
     account: parseAccount(has(o, 'account', path), `${path}.account`),
     account_blank_reason: strOrNull(has(o, 'account_blank_reason', path), `${path}.account_blank_reason`),
     control: parseControl(has(o, 'control', path), `${path}.control`),
@@ -2461,6 +2425,12 @@ export type HoldingRow = PositionRow & {
   /** 증권사 잔고 행(옛 서버·미보고면 null + 사유). */
   broker: BrokerHolding | null;
   broker_blank_reason: string | null;
+  /**
+   * 계좌 손익 묶음의 이 종목 행(서버 `pnl_row`, 10-28 — 보유수량 × 기준가 − 매입금액, 위 칸 평가손익과 같은 값의 행). 같은 종목의 첫 보유
+   * 로트에만 — 나머지 · 체결 전 · 옛 서버는 null + 사유.
+   */
+  pnl_row: PnlHolding | null;
+  pnl_row_blank_reason: string | null;
 };
 
 /** 계좌 단위 증권사 잔고 행 묶음(`broker_holdings`). */
@@ -2502,6 +2472,18 @@ function parseHoldingBroker(o: Obj, path: string): { broker: BrokerHolding | nul
   }
 }
 
+/** 보유 행의 `pnl_row` — 형식이 어긋나도 보유 행 자체는 살리고 사유를 남긴다. */
+function parseHoldingPnl(o: Obj, path: string): { pnl_row: PnlHolding | null; pnl_row_blank_reason: string | null } {
+  if (!Object.prototype.hasOwnProperty.call(o, 'pnl_row')) return { pnl_row: null, pnl_row_blank_reason: '서버가 계좌 손익 행을 싣지 않음 — 옛 서버' };
+  const why = strOrNull(opt(o, 'pnl_row_blank_reason') ?? null, `${path}.pnl_row_blank_reason`);
+  try {
+    const row = parsePnlRow(opt(o, 'pnl_row'), `${path}.pnl_row`);
+    return { pnl_row: row, pnl_row_blank_reason: row === null ? why : null };
+  } catch (e) {
+    return { pnl_row: null, pnl_row_blank_reason: `계좌 손익 행 형식 오류 — ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
 function parseBrokerHoldings(value: unknown, path: string, defects: RowDefect[]): BrokerHoldings | null {
   if (value === null || value === undefined) return null;
   const o = obj(value, path);
@@ -2529,6 +2511,9 @@ export interface RuntimePortfolioData {
   /** 자금 한 덩어리(서버 `capital`, 10-28) — 없으면 null + `capital_blank_reason`. */
   capital: Capital | null;
   capital_blank_reason: string | null;
+  /** 계좌 손익 묶음(서버 `pnl`, 10-28) — 없으면 null + `pnl_blank_reason`. */
+  pnl: AccountPnl | null;
+  pnl_blank_reason: string | null;
   row_defects: ServerDefect[];
   blank_reason: string | null;
   defects: RowDefect[];
@@ -2572,6 +2557,7 @@ export function parseRuntimePortfolio(raw: unknown): RuntimePortfolioEnvelope {
                 ...parsePositionRow(h, hp),
                 share_bp: intOrNull(has(obj(h, hp), 'share_bp', hp), `${hp}.share_bp`),
                 ...parseHoldingBroker(obj(h, hp), hp),
+                ...parseHoldingPnl(obj(h, hp), hp),
               }),
               defects,
               looseId('position_id'),
@@ -2580,6 +2566,7 @@ export function parseRuntimePortfolio(raw: unknown): RuntimePortfolioEnvelope {
       valuation: parseAccountValuation(opt(o, 'valuation'), `${path}.valuation`),
       risk_budget: parseRiskBudget(opt(o, 'risk_budget'), `${path}.risk_budget`),
       ...parseCapital(o, path),
+      ...parsePnlOf(o, path),
       row_defects: parseServerDefects(has(o, 'row_defects', path), `${path}.row_defects`),
       blank_reason: blankReasonRequired(o, path),
       defects,

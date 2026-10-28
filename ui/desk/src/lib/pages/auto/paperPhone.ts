@@ -48,7 +48,7 @@ export function contestRow(c: Contest, currency: string, stamp: Stamp): PaperLin
   }
   return {
     title: '대회 수익률',
-    aside: r.status !== 'LIVE' ? say('conditionStatus', r.status) : null,
+    aside: [r.base_label, r.status !== 'LIVE' ? say('conditionStatus', r.status) : null].filter(Boolean).join(' · ') || null,
     line: r.total_eval !== null ? `총평가 ${moneyText(r.total_eval, currency)}` : when,
     value: `${signedText(r.return_pct)}%`,
     tone: toneOf(r.return_pct),

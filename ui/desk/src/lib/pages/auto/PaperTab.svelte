@@ -256,7 +256,7 @@
         {@const c = pm.contest}
         {@const r = c.return}
         <div class="headline">
-          <span class="k">대회 수익률</span>
+          <span class="k">대회 수익률{#if r.base_label} <span class="dim">{r.base_label}</span>{/if}</span>
           {#if r.return_pct !== null}
             <span class="big tnum dir-{decimalDirection(r.return_pct)}" use:tip={r.formula}>{signedText(r.return_pct)}%</span>
             <!-- 총평가의 출처(증권사 조회 TR 이름 등)는 툴팁 — 화면에는 금액과 조회 시각만(정민님 10-26 "코드 글자 제거"). -->

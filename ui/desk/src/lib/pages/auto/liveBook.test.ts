@@ -223,9 +223,9 @@ function envelope(data: Record<string, unknown>) {
           nav_after_close_fees: '10016395',
           market_value: '720000',
           unrealized_gross: '20000',
-          unrealized_net: '17000',
+          unrealized_after_close_fees: '17000',
           close_fees: '1500',
-          unrealized_net_bp_of_book: 17,
+          unrealized_after_close_fees_bp_of_book: 17,
           book_at_cost: '10000000',
           holdings_basis: 'BROKER_HOLDINGS_AT_MARK',
           holdings_as_of: '2026-10-15T01:00:00Z',
@@ -269,7 +269,7 @@ describe('실거래 장부(ui.runtime_live_book.v1)', () => {
     expect(got.orders?.[2].reasons.broker).toContain('번호 전');
     expect(got.broker_only_orders?.[0].order_id).toBe('B9');
     expect(got.pnl.account?.realized_pnl).toBe('0');
-    expect(got.pnl.valuation?.unrealized_net).toBe('17000');
+    expect(got.pnl.valuation?.unrealized_after_close_fees).toBe('17000');
     expect(got.pnl.reasons.broker_realized).toContain('토스 계좌 전체');
   });
 

@@ -94,6 +94,19 @@
   };
 
   const since = $derived(d?.periods.since_opening ?? null);
+  /**
+   * 첫 줄 = 그 시장 계좌 주제의 계좌 손익 묶음(서버 `pnl`, 10-28 — 띠 · 포트폴리오 · 체결 기록 · 지휘소와 같은 값, 같은 시각): 큰 숫자 =
+   * 총손익(누적 실현 + 수수료 뺀 평가손익, 정민님 "현재까지 총 손익금액 실시간"), 그 아래 누적 실현 · 수수료 뺀 평가손익 · 오늘 실현, 대조 줄
+   * = 총평가 변동. 모의 계좌에만 있다 — 토스 · 옛 서버는 이 응답의 기간 값.
+   */
+  const block = $derived(account === 'paper' ? (accountTopic.env?.data.pnl ?? null) : null);
+  const hero = $derived(
+    account === 'paper'
+      ? block?.total_pnl
+        ? { label: block.total_pnl.label, change: block.total_pnl.amount, pct: block.total_pnl.pct, why: block.total_pnl.blank_reason }
+        : { label: '총손익', change: null, pct: null, why: accountTopic.env?.data.pnl_blank_reason ?? '계좌 손익 묶음 받는 중' }
+      : { label: null, change: since?.change ?? null, pct: since?.change_pct ?? null, why: since?.change_blank_reason ?? null },
+  );
   const pts = $derived(d ? curvePoints(d, scale) : []);
 
   // 차트 좌표(서버 점 그대로 — 빈 점은 선을 끊고 점선으로 잇는다). 폭 = 차트 구획의 실제 폭(PC 에서 가운데 480px 로
@@ -193,13 +206,24 @@
     {/if}
   {:else}
     <section class="hero" aria-label="개설 이후 손익">
-      <span class="lbl">{d.baseline ? '개설 이후 손익' : '첫 표본 이후 손익'}</span>
-      <span class="big tnum dir-{dir(since?.change ?? null)}">{money(since?.change ?? null, true)}</span>
-      {#if since?.change_pct}<span class="pct tnum dir-{dir(since.change_pct)}">{pctText(since.change_pct)}</span>{/if}
-      {#if since?.change === null && since?.change_blank_reason}<span class="why">{since.change_blank_reason}</span>{/if}
-      <span class="sub tnum">
-        {since?.from_session ?? ''} 시작 {money(since?.from_total ?? null)} → {since?.to_provisional ? '지금' : (since?.to_session ?? '')} {money(since?.to_total ?? null)}{since?.to_provisional ? ' (진행 중)' : ''}{#if since?.to_provisional_reason}<span class="prov" use:tip={since.to_provisional_reason}> · 정산 전 잠정</span>{/if}
-      </span>
+      <span class="lbl">{hero.label ?? (d.baseline ? '개설 이후 손익' : '첫 표본 이후 손익')}</span>
+      <span class="big tnum dir-{dir(hero.change)}">{money(hero.change, true)}</span>
+      {#if hero.pct}<span class="pct tnum dir-{dir(hero.pct)}">{pctText(hero.pct)}</span>{/if}
+      {#if hero.change === null && hero.why}<span class="why">{hero.why}</span>{/if}
+      {#if block}
+        <span class="sub tnum">
+          {#each [block.realized_since_opening, block.unrealized_after_fees, block.realized_today] as f (f.label)}
+            <span class="bf" use:tip={f.amount === null ? f.blank_reason : null}>{f.label} <span class="dir-{dir(f.amount)}">{f.amount === null ? '—' : money(f.amount, true)}</span></span>
+          {/each}
+        </span>
+        <span class="sub tnum">
+          {block.since_opening.label} {money(block.since_opening.amount, true)} · {block.since_opening.base_label} {money(block.since_opening.base)} → 총평가 {money(block.total_eval.amount)}{#if block.total_eval.provisional}<span class="prov" use:tip={block.total_eval.provisional_reason}> · 정산 전 잠정</span>{/if}
+        </span>
+      {:else if account !== 'paper'}
+        <span class="sub tnum">
+          {since?.from_session ?? ''} 시작 {money(since?.from_total ?? null)} → {since?.to_provisional ? '지금' : (since?.to_session ?? '')} {money(since?.to_total ?? null)}{since?.to_provisional ? ' (진행 중)' : ''}{#if since?.to_provisional_reason}<span class="prov" use:tip={since.to_provisional_reason}> · 정산 전 잠정</span>{/if}
+        </span>
+      {/if}
       {#if d.flows_unknown}<span class="why">입출금이 섞인 값 — 토스 계좌는 입출금 기록이 없어 손익과 가르지 못함</span>{/if}
     </section>
 
@@ -522,6 +546,10 @@
     margin: 0;
     font-size: var(--fs-13);
     color: var(--ink3);
+  }
+
+  .bf + .bf::before {
+    content: ' · ';
   }
 
   .why,

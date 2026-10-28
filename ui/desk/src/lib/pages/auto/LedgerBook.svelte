@@ -47,6 +47,21 @@
 
   /** 실현손익 통화 = 계좌 행의 통화(시장으로 추정하지 않는다). */
   const currency = $derived(d.account?.currency ?? null);
+  /** 오늘 실현 합계 한 줄 — 서버 계좌 손익 묶음 `pnl.realized_today` 그대로(행을 더하지 않는다). */
+  const todayTotal = $derived.by((): { text: string; tone: 'up' | 'down' | null; tip: string | null } => {
+    const tr = d.pnl?.realized_today ?? null;
+    const label = `${tr?.label ?? '오늘 실현'} 합계`;
+    if (tr === null || tr.amount === null) {
+      const why = tr?.blank_reason ?? d.pnl_blank_reason;
+      return { text: `${label} — ${why ? reasonText(why).split(' — ')[0] : NO_REASON}`, tone: null, tip: why ? reasonText(why) : null };
+    }
+    const n = Number(tr.amount);
+    return {
+      text: `${label} ${pnlAmount(tr.amount, d.pnl?.currency ?? currency)}${tr.sells !== null ? ` · 매도 ${tr.sells}건` : ''}`,
+      tone: n > 0 ? 'up' : n < 0 ? 'down' : null,
+      tip: tr.yardstick,
+    };
+  });
   const orders = $derived((d.orders ?? []).map(orderLine));
   const byId = $derived(new Map(orders.map((o) => [o.key, o])));
   const filled = $derived(d.orders ? filledOrders(d.orders) : []);
@@ -237,6 +252,8 @@
     {:else}
       <h3>체결 <span class="cnt tnum">{(d.fills?.length ?? 0) + noFillRow.length}건</span></h3>
     {/if}
+    <!-- 오늘 실현 합계(10-28) — 서버 계좌 손익 묶음의 값(미지정 체결 · 수수료 정정 포함, 아래 행의 화면 합이 아님). -->
+    <p class="total tnum" class:up={todayTotal.tone === 'up'} class:down={todayTotal.tone === 'down'} use:tip={todayTotal.tip}>{todayTotal.text}</p>
     {#if d.fills === null}
       <p class="blank" use:tip={reasonText(d.execution_blank_reason)}>체결 기록을 읽지 못함</p>
     {:else if d.fills.length === 0 && noFillRow.length === 0}
@@ -389,6 +406,20 @@
     font-size: var(--fs-13);
     color: var(--ink3);
     overflow-wrap: anywhere;
+  }
+
+  .total {
+    margin: 0;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .total.up {
+    color: var(--up);
+  }
+
+  .total.down {
+    color: var(--down);
   }
 
   .tbl-wrap {

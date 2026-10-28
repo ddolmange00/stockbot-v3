@@ -85,7 +85,7 @@
       <span>보유 {counts.held}종목</span>
       <span>진행 중 주문 {counts.working}건</span>
       <span use:tip={d.pnl.basis}>실현 {acct ? moneyText(acct.realized_pnl, currency) : reasonText(d.pnl.reasons.account)}</span>
-      <span use:tip={d.pnl.basis}>평가 {val?.unrealized_net ? moneyText(val.unrealized_net, currency) : reasonText(val?.blank_reason ?? d.pnl.reasons.valuation)}</span>
+      <span use:tip={d.pnl.basis}>평가 {val?.unrealized_after_close_fees ? moneyText(val.unrealized_after_close_fees, currency) : reasonText(val?.blank_reason ?? d.pnl.reasons.valuation)}</span>
       {#if counts.differs > 0}<span class="warn">토스와 보유 다름 {counts.differs}종목</span>{/if}
       {#if counts.orderDiffers > 0}<span class="warn">토스와 주문 다름 {counts.orderDiffers}건</span>{/if}
       {#if counts.feeDiffers > 0}<span class="warn">수수료 다름 {counts.feeDiffers}건</span>{/if}
@@ -261,7 +261,7 @@
       <dl class="facts">
         <div><dt>실현 손익</dt><dd class="tnum">{acct ? moneyText(acct.realized_pnl, currency) : reasonText(d.pnl.reasons.account)}</dd></div>
         <div><dt>누적 수수료</dt><dd class="tnum">{acct ? moneyText(acct.accrued_fee, currency) : reasonText(d.pnl.reasons.account)}</dd></div>
-        <div><dt>평가 손익</dt><dd class="tnum">{val?.unrealized_net ? `${moneyText(val.unrealized_net, currency)} (가정 청산 수수료 뺀 값)` : reasonText(val?.blank_reason ?? d.pnl.reasons.valuation)}</dd></div>
+        <div><dt>평가 손익</dt><dd class="tnum">{val?.unrealized_after_close_fees ? `${moneyText(val.unrealized_after_close_fees, currency)} (가정 청산 수수료 뺀 값)` : reasonText(val?.blank_reason ?? d.pnl.reasons.valuation)}</dd></div>
         <div><dt>평가 NAV</dt><dd class="tnum">{val?.nav_mark ? moneyText(val.nav_mark, currency) : reasonText(val?.blank_reason ?? d.pnl.reasons.valuation)}{#if val?.published_at}<span class="dim"> · {stamp(val.published_at)}</span>{/if}</dd></div>
         <div><dt>기준</dt><dd class="dim">{d.pnl.basis}</dd></div>
         <div><dt>토스 실현</dt><dd class="dim">{reasonText(d.pnl.reasons.broker_realized)}</dd></div>

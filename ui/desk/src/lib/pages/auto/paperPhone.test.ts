@@ -14,7 +14,8 @@ describe('폰 — 모의투자 한 행 + 시트', () => {
   it('대회 수익률 = 수익률 크게(부호 색) · 총평가 회색 줄 · 조회 시각 작은 줄; 시트는 기간 · 체결 · 매수 · 매도까지(계산식은 툴팁)', () => {
     const d = model();
     const c = d.contest!;
-    expect(contestRow(c, d.currency, stamp)).toEqual({ title: '대회 수익률', aside: null, line: '총평가 99,990,000원', value: '−0.01%', tone: 'down', note: expect.stringMatching(/조회$/) });
+    // 10-28: 규정 기준(1억)은 서버 글자 그대로 옆에 — 계좌 손익의 개설 기준과 다른 잣대.
+    expect(contestRow(c, d.currency, stamp)).toEqual({ title: '대회 수익률', aside: '규정 기준 1억', line: '총평가 99,990,000원', value: '−0.01%', tone: 'down', note: expect.stringMatching(/조회$/) });
     const facts = contestFacts(c, d.currency, stamp);
     expect(facts.map((f) => f.label)).toEqual(['대회 수익률', '총평가', '조회 시각', '대회 기간', '기간 안 체결', '매수', '매도']);
     expect(facts[0].hint).toMatch(/tot_evlu_amt/);
