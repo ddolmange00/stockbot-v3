@@ -292,18 +292,8 @@ pub async fn start_with_commands(
             }
         });
     }
-    let materializer = tokio::task::spawn_blocking(move || {
-        materializer.prime();
-        materializer
-    })
-    .await
-    .map_err(|error| ServeError::Io(std::io::Error::other(error.to_string())))?;
     let store = materializer.store();
-    // The readers the instrument page's first overview, plan and report data share, warmed on
-    // their own thread — the socket and every route do not wait for them.
-    analysis::spawn_warm_shared(Arc::clone(&store));
     let stop = Arc::new(AtomicBool::new(false));
-    let importer = materializer.spawn(Arc::clone(&stop))?;
     let assets = Arc::new(server::Assets::new(config.assets));
     let warming = Arc::clone(&assets);
     std::thread::Builder::new()
@@ -343,6 +333,31 @@ pub async fn start_with_commands(
         })
         .await
     });
+    // The first tick, while the socket answers (2026-10-28: serving began only after it, so a
+    // first tick that never landed left 9120 bound and silent): until it lands every `/api`
+    // route, health too, answers 503 `IMPORTER_FIRST_TICK` at once (`server::first_tick_gate`).
+    let primed = tokio::task::spawn_blocking(move || {
+        materializer.prime();
+        materializer
+    })
+    .await;
+    let materializer = match primed {
+        Ok(materializer) => materializer,
+        Err(error) => {
+            server.abort();
+            return Err(ServeError::Io(std::io::Error::other(error.to_string())));
+        }
+    };
+    // The readers the instrument page's first overview, plan and report data share, warmed on
+    // their own thread — the socket and every route do not wait for them.
+    analysis::spawn_warm_shared(Arc::clone(&store));
+    let importer = match materializer.spawn(Arc::clone(&stop)) {
+        Ok(importer) => importer,
+        Err(error) => {
+            server.abort();
+            return Err(error.into());
+        }
+    };
     Ok(Running {
         addr,
         hub,

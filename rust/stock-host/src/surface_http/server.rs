@@ -245,8 +245,40 @@ pub fn router(state: AppState) -> Router {
 ///
 /// [`Store::touch`]: super::materializer::Store::touch
 async fn note_request(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    state.store.touch(now_us());
+    let now = now_us();
+    state.store.touch(now);
+    if let Some(refused) = first_tick_gate(
+        request.uri().path(),
+        state.store.first_tick_running_us(now),
+    ) {
+        return refused;
+    }
     next.run(request).await
+}
+
+/// The socket answers while the importer's first tick runs (2026-10-28: a 79e3b59d8 desk bound
+/// 9120 and answered nothing for 900 s, its first tick never landing — the server started only
+/// after it). Until a tick has completed, every `/api` route — health too — answers 503
+/// `IMPORTER_FIRST_TICK` at once, with how long the first tick has run: nothing unpublished is
+/// served, nothing waits on it, and a desk whose first tick never lands reads unhealthy (the
+/// install's and the watchdog's 200 check) instead of silent. The assets and `/ws/v1` pass.
+fn first_tick_gate(path: &str, first_tick_running_us: Option<i64>) -> Option<Response> {
+    let running_us = first_tick_running_us?;
+    if !path.starts_with("/api/") {
+        return None;
+    }
+    let mut refused = json_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "IMPORTER_FIRST_TICK",
+        &format!(
+            "임포터 첫 틱 진행 중({} 초째) — 첫 게시 전이라 데스크 모델 없음",
+            running_us / 1_000_000
+        ),
+    );
+    refused
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
+    Some(refused)
 }
 
 pub(super) fn json_error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -2476,6 +2508,25 @@ mod tests {
         assert_eq!(min(runtime::alert_feed::ALERT_FEED), Some(30));
         assert_eq!(min(runtime::RUNTIME_ACCOUNT), Some(5));
         assert_eq!(min(runtime::live_book::RUNTIME_LIVE_BOOK), None);
+    }
+
+    /// Until the first tick lands every `/api` route, health too, answers 503
+    /// `IMPORTER_FIRST_TICK` at once; the assets and the WebSocket pass; after it nothing is gated.
+    #[test]
+    fn the_api_answers_first_tick_while_the_first_tick_runs() {
+        let refused = first_tick_gate("/api/v1/health", Some(42_500_000)).expect("gated");
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            refused.headers().get(header::RETRY_AFTER),
+            Some(&HeaderValue::from_static("2"))
+        );
+        for path in ["/api/v1/safety", "/api/v1/runtime/portfolio", "/api/v1/command"] {
+            assert!(first_tick_gate(path, Some(0)).is_some(), "{path}");
+        }
+        for path in ["/", "/index.html", "/assets/app.js", "/ws/v1"] {
+            assert!(first_tick_gate(path, Some(0)).is_none(), "{path}");
+        }
+        assert!(first_tick_gate("/api/v1/health", None).is_none());
     }
 
     #[test]

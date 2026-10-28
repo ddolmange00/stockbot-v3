@@ -579,7 +579,8 @@ impl Store {
                 .into_iter()
                 .map(|model| {
                     let (_, schema) = model.identity();
-                    // Replaced by the first tick, which runs before the socket accepts.
+                    // Replaced by the first tick; until it lands every `/api` route but health
+                    // answers `IMPORTER_FIRST_TICK` (`server::first_tick_gate`).
                     Slot {
                         schema,
                         kind: model.kind(),
@@ -823,6 +824,19 @@ impl Store {
         let last = (last_tick_us > 0).then_some(last_tick_us);
         let alive = running && importer_alive(self.status.ticks(), window_us, now_us);
         (alive, last)
+    }
+
+    /// While no tick has completed (nothing published yet): how long the first one has run, µs
+    /// (0 = not begun). `None` once the first tick landed.
+    pub fn first_tick_running_us(&self, now_us: i64) -> Option<i64> {
+        let ticks = self.status.ticks();
+        (ticks.completed_us <= 0).then(|| {
+            if ticks.started_us > 0 {
+                now_us.saturating_sub(ticks.started_us).max(0)
+            } else {
+                0
+            }
+        })
     }
 }
 
@@ -1533,8 +1547,9 @@ impl Materializer {
         }
     }
 
-    /// Runs the first tick now, so nothing is served unpublished, and marks
-    /// the importer running.
+    /// Runs the first tick now and marks the importer running. The socket answers meanwhile:
+    /// health and every other `/api` route say `IMPORTER_FIRST_TICK` until it lands
+    /// (`server::first_tick_gate`), so nothing is served unpublished and nothing waits on it.
     pub fn prime(&mut self) -> TickReport {
         self.store.status.running.store(true, Ordering::Release);
         self.tick(now_us())
