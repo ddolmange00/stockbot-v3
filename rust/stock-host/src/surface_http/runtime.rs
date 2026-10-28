@@ -31,6 +31,7 @@
 
 pub mod alert_feed;
 pub mod broker_book;
+pub mod capital;
 pub mod display;
 pub mod evidence;
 pub mod fill_pnl;
@@ -2697,6 +2698,55 @@ fn account_model(
             );
         }
     }
+    // 정민님 2026-10-28: the account's money in one block — the broker's total and holdings, the
+    // runner's working buys and plan reservation ([`capital`]).
+    let (capital, capital_why) = match scope.account {
+        Some((index, account)) => {
+            let deployment = &read.deployments[index];
+            let working = match data.get("reservations").and_then(Value::as_array) {
+                Some(rows) => capital::working_of(rows, &account.account_id),
+                None => Err(blank::unjudgeable(
+                    data.get("book_blank_reason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("러너 예약을 읽지 못함")
+                        .to_string(),
+                    "runtime.sqlite capital_reservations",
+                    "읽지 못함",
+                )),
+            };
+            let plan = capital::plan_read(
+                &deployment.state_dir,
+                &account.account_id,
+                u8::try_from(account.scale).unwrap_or(u8::MAX),
+                deployment
+                    .facts
+                    .as_ref()
+                    .and_then(|facts| facts.heartbeat.as_ref()),
+                read.now_ns(),
+            );
+            let block = capital::block(&capital::Inputs {
+                currency: &account.currency,
+                broker_book: data.get("broker_book").unwrap_or(&Value::Null),
+                broker_why: data.get("broker_book_blank_reason").and_then(Value::as_str),
+                valuation: data.get("valuation").unwrap_or(&Value::Null),
+                working,
+                read_at: at_ns(read.now_ns()),
+                plan,
+            });
+            (block, Value::Null)
+        }
+        None => (
+            Value::Null,
+            json!(
+                scope
+                    .account_reason
+                    .clone()
+                    .unwrap_or_else(|| "이 시장의 계좌를 정하지 못함".to_string())
+            ),
+        ),
+    };
+    data.insert("capital".into(), capital);
+    data.insert("capital_blank_reason".into(), capital_why);
     let live = read.instruments.is_live(&account_id);
     match exec {
         // A live account's orders and fills are its own execd's (`live-execd/execution.sqlite`),

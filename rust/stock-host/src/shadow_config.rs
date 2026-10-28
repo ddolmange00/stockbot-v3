@@ -5272,12 +5272,83 @@ pub struct PaperAccountStatus {
     pub tradable_not_ready: Option<String>,
 }
 
+/// The least time between two rewrites of [`PAPER_ACCOUNT_STATUS_FILE`] that only a plan
+/// reservation's figures moved ([`RunnerPaper`]): a cash answer or a leg's reach that flaps
+/// writes the file at most this often. A status change is written at once.
+pub const PLAN_RESERVE_REWRITE_NS: i64 = 5_000_000_000;
+/// [`PaperPlanReserveBlank::code`] of an account the runner does not plan (`EXCLUDED`): it
+/// reserves nothing.
+pub const PLAN_RESERVE_NOT_PLANNED: &str = "PLAN_RESERVE_NOT_PLANNED";
+/// [`PaperPlanReserveBlank::code`] of a planned account the runner has not read since it
+/// booted (no tick yet).
+pub const PLAN_RESERVE_NOT_READ: &str = "PLAN_RESERVE_NOT_READ";
+/// [`PaperPlanReserve::cash_basis`]: the cash judged is the broker's orderable cash less the
+/// buys the account sent after that answer (`runner::paper_cash`).
+pub const PLAN_CASH_BROKER: &str = "BROKER_ORDERABLE";
+/// [`PaperPlanReserve::cash_basis`]: the broker's cash was not usable that tick — the cash
+/// judged is the ledger's and the account's new risk is `NOT_READY`.
+pub const PLAN_CASH_LEDGER: &str = "LEDGER";
+
+/// A planned paper account's plan reservation as the runner last stated it (owner 2026-10-28
+/// "추매위해 남겨둔 금액은 얼마고 여유 금액은 얼마인지"; `runner::plan_reserve`): the cash judged,
+/// what the funded lots' planned main entries and ladder legs hold (`reserved`, moved from the
+/// free cash), what the unfunded ones would need (`unfunded`), the free cash new entries may still
+/// use (`available_for_new_entries` = cash − reserved, never negative), and each lot's line — at
+/// the account's money scale. The reach floor of each lot moves with every print and is left
+/// out. For a reader (the desk); never read back by a decision.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PaperPlanReserve {
+    /// The account's money scale.
+    pub scale: u8,
+    /// `runner::plan_reserve_figures`: `cash`, `reserved`, `unfunded`,
+    /// `available_for_new_entries`, `lots[]`.
+    #[serde(flatten)]
+    pub figures: serde_json::Map<String, serde_json::Value>,
+    /// [`PLAN_CASH_BROKER`] or [`PLAN_CASH_LEDGER`].
+    pub cash_basis: &'static str,
+    /// With [`PLAN_CASH_LEDGER`]: the code `paper_cash` refused the broker's cash with
+    /// (`BROKER_CASH_EXPIRED`, `BROKER_READ_STALE`, …).
+    pub ledger_cash_code: Option<String>,
+    /// The tick that stated these figures (wall ns): the file is rewritten when they move, so
+    /// they stand from this instant while the writer runs.
+    pub stated_at_ns: i64,
+}
+
+impl PaperPlanReserve {
+    /// The same figures on the same cash, whenever stated.
+    fn same(&self, other: &PaperPlanReserve) -> bool {
+        self.scale == other.scale
+            && self.figures == other.figures
+            && self.cash_basis == other.cash_basis
+            && self.ledger_cash_code == other.ledger_cash_code
+    }
+}
+
+/// Why an account's [`PAPER_ACCOUNT_STATUS_FILE`] entry carries no `plan_reserve`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PaperPlanReserveBlank {
+    /// [`PLAN_RESERVE_NOT_PLANNED`] or [`PLAN_RESERVE_NOT_READ`].
+    pub code: &'static str,
+    /// A fixed sentence.
+    pub detail: &'static str,
+}
+
+/// One account's entry of [`PAPER_ACCOUNT_STATUS_FILE`]: its status, and its plan reservation
+/// or why there is none.
+#[derive(Serialize)]
+struct PaperAccountEntry<'a> {
+    #[serde(flatten)]
+    status: &'a PaperAccountStatus,
+    plan_reserve: Option<&'a PaperPlanReserve>,
+    plan_reserve_blank: Option<PaperPlanReserveBlank>,
+}
+
 #[derive(Serialize)]
 struct PaperAccountStatusDocument<'a> {
     schema: &'static str,
     produced_at_ns: i64,
     producer: String,
-    accounts: &'a [PaperAccountStatus],
+    accounts: &'a [PaperAccountEntry<'a>],
 }
 
 #[derive(Serialize)]
@@ -5332,6 +5403,12 @@ struct PaperSeat {
 /// on change (a staging file renamed over it). A deployment declaring no
 /// paper account writes and logs nothing, unless a file of an earlier one is
 /// there: it is then restated with no account.
+///
+/// Each planned account's entry also carries its plan reservation as the last
+/// tick stated it ([`PaperPlanReserve`], owner 2026-10-28), for the desk: the
+/// file is rewritten when an account's first is stated and when those figures
+/// move — no line is logged for them — a move at most every
+/// [`PLAN_RESERVE_REWRITE_NS`] when nothing else changed.
 pub struct RunnerPaper {
     seats: Vec<PaperSeat>,
     state_dir: PathBuf,
@@ -5340,6 +5417,12 @@ pub struct RunnerPaper {
     file_due: bool,
     last_error: Option<String>,
     logged: BTreeMap<String, PaperAccountStatus>,
+    /// Each planned account's plan reservation as last stated, by account id.
+    reserves: BTreeMap<String, PaperPlanReserve>,
+    /// A plan reservation moved since the file was last written.
+    reserve_due: bool,
+    /// When the file was last written (wall ns).
+    written_ns: Option<i64>,
 }
 
 /// Whether `observation` opens a ledger at `now_ns` (see [`RunnerPaper`]),
@@ -5480,6 +5563,9 @@ impl RunnerPaper {
             file_due,
             last_error: None,
             logged: BTreeMap::new(),
+            reserves: BTreeMap::new(),
+            reserve_due: false,
+            written_ns: None,
         })
     }
 
@@ -5567,7 +5653,76 @@ impl RunnerPaper {
             // does not states what changed.
             self.open_seat(index, host, runner, now)?;
         }
+        self.restate_reserves(runner);
         Ok(self.publish(now))
+    }
+
+    /// Takes each planned account's plan reservation as the runner's last tick stated it
+    /// ([`Runner::plan_funding_stated`]): one first stated is due in the file at once, one whose
+    /// figures moved after the rewrite interval.
+    fn restate_reserves(&mut self, runner: &Runner) {
+        for seat in self.seats.iter().filter(|seat| seat.admitted) {
+            let account_id = seat.account.key.account_id();
+            let Some((funding, stated)) = runner.plan_funding_stated(account_id) else {
+                continue;
+            };
+            let serde_json::Value::Object(figures) =
+                crate::composition::runner::plan_reserve_figures(funding, seat.scale)
+            else {
+                continue;
+            };
+            let ledger_cash_code = stated.ledger_cash.as_deref().map(|why| {
+                why.split_once(':')
+                    .map_or(why, |(code, _)| code)
+                    .trim()
+                    .to_owned()
+            });
+            let reserve = PaperPlanReserve {
+                scale: seat.scale,
+                figures,
+                cash_basis: if ledger_cash_code.is_some() {
+                    PLAN_CASH_LEDGER
+                } else {
+                    PLAN_CASH_BROKER
+                },
+                ledger_cash_code,
+                stated_at_ns: stated.at_ns,
+            };
+            match self.reserves.get(account_id) {
+                // First stated: written at once.
+                None => self.file_due = true,
+                Some(last) if last.same(&reserve) => continue,
+                Some(_) => self.reserve_due = true,
+            }
+            self.reserves.insert(account_id.to_owned(), reserve);
+        }
+    }
+
+    /// Each account's file entry: its status beside its plan reservation, or why none.
+    fn entries<'a>(&'a self, statuses: &'a [PaperAccountStatus]) -> Vec<PaperAccountEntry<'a>> {
+        statuses
+            .iter()
+            .map(|status| {
+                let reserve = self.reserves.get(&status.account_id);
+                let blank = match (reserve, status.state) {
+                    (Some(_), _) => None,
+                    (None, PAPER_ACCOUNT_OPEN) => Some(PaperPlanReserveBlank {
+                        code: PLAN_RESERVE_NOT_READ,
+                        detail: "the runner has not read the account since it booted",
+                    }),
+                    (None, _) => Some(PaperPlanReserveBlank {
+                        code: PLAN_RESERVE_NOT_PLANNED,
+                        detail: "the runner does not plan the account (EXCLUDED): it reserves \
+                                 nothing",
+                    }),
+                };
+                PaperAccountEntry {
+                    status,
+                    plan_reserve: reserve,
+                    plan_reserve_blank: blank,
+                }
+            })
+            .collect()
     }
 
     fn open_seat(
@@ -5646,11 +5801,22 @@ impl RunnerPaper {
             self.logged
                 .insert(status.account_id.clone(), status.clone());
         }
-        if !lines.is_empty() || self.file_due {
+        // A plan reservation that moved alone waits out the rewrite interval.
+        let reserve_now = self.reserve_due
+            && self.written_ns.is_none_or(|at| {
+                now.unix_ns.saturating_sub(at) >= PLAN_RESERVE_REWRITE_NS
+            });
+        if !lines.is_empty() || self.file_due || reserve_now {
             self.file_due = true;
-            match write_account_status(&self.state_dir, &self.producer, &statuses, now) {
+            let written = {
+                let entries = self.entries(&statuses);
+                write_account_status(&self.state_dir, &self.producer, &entries, now)
+            };
+            match written {
                 Ok(()) => {
                     self.file_due = false;
+                    self.reserve_due = false;
+                    self.written_ns = Some(now.unix_ns);
                     self.last_error = None;
                 }
                 Err(error) => {
@@ -5696,7 +5862,7 @@ fn append_opening(state_dir: &Path, record: &PaperOpeningRecord) -> std::io::Res
 fn write_account_status(
     state_dir: &Path,
     producer: &str,
-    statuses: &[PaperAccountStatus],
+    statuses: &[PaperAccountEntry<'_>],
     now: Time,
 ) -> std::io::Result<()> {
     use std::io::Write;

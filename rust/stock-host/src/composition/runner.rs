@@ -2222,6 +2222,23 @@ struct AccountRead {
     /// The open lots' plan reservation ([`plan_reserve`]): already moved from `view`'s free
     /// cash to its hard reservations.
     funding: PlanFunding,
+    /// [`FundingStated::ledger_cash`]: why a broker account's free cash is its ledger's this
+    /// tick ([`paper_cash`] refused the broker's), `None` when it is its cash truth.
+    ledger_cash: Option<String>,
+}
+
+/// When an account's plan reservation was last stated ([`Runner::plan_funding_stated`]) and
+/// on what cash — for a reader beside the runner (`shadow_config::RunnerPaper`'s status file,
+/// owner 2026-10-28 "추매위해 남겨둔 금액 … 여유 금액"). No decision reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FundingStated {
+    /// The instant the tick read the accounts at (wall ns).
+    pub at_ns: i64,
+    /// `None` = the cash judged is the account's cash truth: a broker account's broker
+    /// orderable cash less the buys it sent after that answer ([`paper_cash`]), a Shadow
+    /// account's ledger. `Some(why)` = a broker account whose broker cash was not usable this
+    /// tick (its new risk `NOT_READY`): the cash judged is its ledger's.
+    pub ledger_cash: Option<String>,
 }
 
 impl AccountRead {
@@ -2781,6 +2798,9 @@ pub struct Runner {
     intraday_drain_due: bool,
     /// The gate preview ([`Runner::set_gate_preview`]); `None` = off.
     gate_preview: Option<GatePreviewState>,
+    /// When each account's plan reservation was last stated and on what cash
+    /// ([`Runner::plan_funding_stated`]), by account id.
+    funding_stated: BTreeMap<String, FundingStated>,
     /// The daily loss limit, ppm of the account's last close ([`Runner::set_daily_loss_limit`]);
     /// 0 = off.
     daily_loss_ppm: i64,
@@ -3622,6 +3642,19 @@ fn plan_reserve(manage: &ManageRuntime, view: &mut CapitalView) -> Result<PlanFu
 /// "대기(1 ATR 밖)") and the reach's floor (`reach_floor`, the last print less the entry ATR on
 /// the lot's price grid; null = no reach rule).
 fn plan_reserve_doc(funding: &PlanFunding, scale: u8) -> serde_json::Value {
+    let mut doc = plan_reserve_figures(funding, scale);
+    if let Some(lots) = doc.get_mut("lots").and_then(serde_json::Value::as_array_mut) {
+        for (row, lot) in lots.iter_mut().zip(&funding.lots) {
+            row["reach_floor"] = serde_json::json!(lot.reach_floor);
+        }
+    }
+    doc
+}
+
+/// [`plan_reserve_doc`]'s figures without the reach floor — what moves only when the cash, a
+/// plan or a leg's reach moves, not with every print — as the paper status file publishes them
+/// (`shadow_config::RunnerPaper`, owner 2026-10-28).
+pub(crate) fn plan_reserve_figures(funding: &PlanFunding, scale: u8) -> serde_json::Value {
     let amount = |raw: i64| super::valuation::decimal(i128::from(raw), scale);
     serde_json::json!({
         "cash": amount(funding.cash),
@@ -3632,7 +3665,6 @@ fn plan_reserve_doc(funding: &PlanFunding, scale: u8) -> serde_json::Value {
             "position_id": lot.position_id,
             "claim": amount(lot.claim),
             "waiting": amount(lot.waiting),
-            "reach_floor": lot.reach_floor,
             "funded": lot.funded,
             "why": lot.why,
         })).collect::<Vec<_>>(),
@@ -4360,6 +4392,7 @@ impl Runner {
             intraday_seeded: BTreeMap::new(),
             intraday_drain_due: false,
             gate_preview: None,
+            funding_stated: BTreeMap::new(),
             daily_loss_ppm: DAILY_LOSS_LIMIT_PPM,
             loss_since: std::sync::Mutex::new(BTreeMap::new()),
             day_book: super::day_book::DayBook::from_rows(&state.day_candidates, &state.day_names),
@@ -5891,7 +5924,7 @@ impl Runner {
 
         // ④ one read of every account, and the execution events.
         let mut reads = self.read_accounts(host, now)?;
-        self.state_plan_funding(&reads);
+        self.state_plan_funding(&reads, now);
         for read in &reads {
             if let Err(why) = &read.new_risk {
                 report
@@ -5923,7 +5956,7 @@ impl Runner {
         self.state_live_room(host, &gathered)?;
         if self.corporate_actions(host, &reads, at, &mut gathered, &mut report) {
             reads = self.read_accounts(host, now)?;
-            self.state_plan_funding(&reads);
+            self.state_plan_funding(&reads, now);
         }
         stage_mark(
             clock,
@@ -5936,7 +5969,7 @@ impl Runner {
         // ledger's, before any price is judged against them; a ledger that moved is read again.
         if self.broker_restatements(host, &reads, at, &mut gathered, &mut report) {
             reads = self.read_accounts(host, now)?;
-            self.state_plan_funding(&reads);
+            self.state_plan_funding(&reads, now);
         }
         stage_mark(
             clock,
@@ -9711,10 +9744,11 @@ impl Runner {
             // The ledger's own figures, before the broker's orderable cash lowers the free cash
             // (`paper_cash`) and the open plans reserve theirs: what the daily loss limit values.
             let ledger = view.clone();
-            let (new_risk, order_capable) = if account.is_shadow() {
-                (Ok(()), true)
+            let (new_risk, order_capable, ledger_cash) = if account.is_shadow() {
+                (Ok(()), true, None)
             } else {
                 let cash = paper_cash(account, &mut view, host, now.unix_ns);
+                let ledger_cash = cash.as_ref().err().cloned();
                 // Stale broker reads stop new risk only (FIX-1025 D2): the venue still takes
                 // orders, so a protective sell's capability wait is not held on them.
                 let capable = match &cash {
@@ -9733,7 +9767,7 @@ impl Runner {
                     .is_real_money()
                     .then(|| host.live_off(account.key.account_id()))
                     .flatten();
-                (off.map_or(cash, Err), capable)
+                (off.map_or(cash, Err), capable, ledger_cash)
             };
             // The open lots' plans hold their cash before anything is judged (owner 2026-10-22).
             let funding = plan_reserve(&self.manage, &mut view)?;
@@ -9820,19 +9854,43 @@ impl Runner {
                 venue: account.venue,
                 primary: primary.contains(account.key.account_id()),
                 funding,
+                ledger_cash,
             });
         }
         Ok(reads)
     }
 
-    /// States the reads' plan reservations to management ([`ManageRuntime::set_plan_funding`]).
-    fn state_plan_funding(&mut self, reads: &[AccountRead]) {
+    /// States the reads' plan reservations to management ([`ManageRuntime::set_plan_funding`]),
+    /// and when they were read (`now`) and on what cash ([`Runner::plan_funding_stated`]).
+    fn state_plan_funding(&mut self, reads: &[AccountRead], now: Time) {
         self.manage.set_plan_funding(
             reads
                 .iter()
                 .map(|read| (read.key.account_id().to_owned(), read.funding.clone()))
                 .collect(),
         );
+        self.funding_stated = reads
+            .iter()
+            .map(|read| {
+                (
+                    read.key.account_id().to_owned(),
+                    FundingStated {
+                        at_ns: now.unix_ns,
+                        ledger_cash: read.ledger_cash.clone(),
+                    },
+                )
+            })
+            .collect();
+    }
+
+    /// `account_id`'s plan reservation as the last tick stated it ([`plan_reserve`]) — the cash
+    /// it judged, what the funded lots' plans hold, what the unfunded ones would need, each lot —
+    /// with when and on what cash; `None` before the runner first read the account. For a
+    /// reader beside the runner (the paper status file); no decision reads it here.
+    pub fn plan_funding_stated(&self, account_id: &str) -> Option<(&PlanFunding, &FundingStated)> {
+        self.manage
+            .plan_funding_of(account_id)
+            .zip(self.funding_stated.get(account_id))
     }
 
     /// Whether `account` may open new risk in `instrument`: a Shadow account

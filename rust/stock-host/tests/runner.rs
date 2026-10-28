@@ -5455,6 +5455,131 @@ fn a_paper_ledger_never_opens_without_its_opening_record() {
     );
 }
 
+/// Owner 2026-10-28 ("추매위해 남겨둔 금액은 얼마고 여유 금액은 얼마인지"): a planned paper account's
+/// entry of the status file carries its plan reservation as the last tick stated it — the cash
+/// judged (the broker's orderable cash), what the lots' plans hold and the free cash new entries
+/// may use — and says why there is none while the account is not planned or not read yet. The
+/// figures moving rewrite the file without a status line, at most every
+/// `PLAN_RESERVE_REWRITE_NS`; a step with nothing moved writes nothing.
+#[test]
+fn the_status_file_carries_the_plan_reservation_of_each_planned_account() {
+    use stock_host::shadow_config::{
+        PAPER_ACCOUNT_STATUS_FILE, PLAN_CASH_BROKER, PLAN_RESERVE_NOT_PLANNED,
+        PLAN_RESERVE_NOT_READ, PLAN_RESERVE_REWRITE_NS,
+    };
+
+    let lake = lake();
+    let state = Temp::new();
+    let mut rig = Rig::new(&lake.0);
+    let boot = day(8, 55, 0);
+    let mut paper = RunnerPaper::new(
+        rig.runtime(),
+        declared_paper(),
+        &state.0,
+        "config-sha",
+        time(boot),
+    )
+    .expect("the paper account is read");
+    rig.boot(boot);
+    let file = |state: &Temp| -> Value {
+        serde_json::from_slice(
+            &std::fs::read(state.0.join(PAPER_ACCOUNT_STATUS_FILE)).expect("the status file"),
+        )
+        .expect("JSON")
+    };
+
+    // Not opened: nothing reserved, and why.
+    rig.paper_step(&mut paper, day(8, 55, 1));
+    let doc = file(&state);
+    assert!(doc["accounts"][0]["plan_reserve"].is_null(), "{doc}");
+    assert_eq!(
+        doc["accounts"][0]["plan_reserve_blank"]["code"],
+        PLAN_RESERVE_NOT_PLANNED
+    );
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+
+    // Opened at a step: planned, but no tick has read it yet.
+    let opened_at = day(9, 15, 0);
+    rig.send_cash(paper_cash(Quality::Healthy, opened_at, Some(Some(0))));
+    rig.paper_step(&mut paper, opened_at + MS);
+    let doc = file(&state);
+    assert!(doc["accounts"][0]["plan_reserve"].is_null(), "{doc}");
+    assert_eq!(
+        doc["accounts"][0]["plan_reserve_blank"]["code"],
+        PLAN_RESERVE_NOT_READ
+    );
+
+    // The next tick reads it: the broker's orderable cash, nothing held by a plan, all free.
+    let read_at = opened_at + NS;
+    rig.reconcile(0, Vec::new(), read_at);
+    rig.reconcile_account(PAPER, 0, Vec::new(), read_at);
+    rig.tick(read_at);
+    let first = read_at + NS;
+    assert!(
+        rig.paper_step(&mut paper, first).is_empty(),
+        "the reservation logs no status line"
+    );
+    let doc = file(&state);
+    let reserve = &doc["accounts"][0]["plan_reserve"];
+    assert_eq!(
+        (
+            &reserve["cash"],
+            &reserve["reserved"],
+            &reserve["unfunded"],
+            &reserve["available_for_new_entries"],
+            &reserve["scale"],
+            &reserve["cash_basis"],
+        ),
+        (
+            &json!(DEPOSIT.to_string()),
+            &json!("0"),
+            &json!("0"),
+            &json!(DEPOSIT.to_string()),
+            &json!(0),
+            &json!(PLAN_CASH_BROKER),
+        ),
+        "{doc}"
+    );
+    assert_eq!(reserve["lots"], json!([]));
+    assert!(reserve["ledger_cash_code"].is_null(), "{doc}");
+    let stated = reserve["stated_at_ns"].as_i64().expect("stated_at_ns");
+    assert!((read_at..first).contains(&stated), "{stated}");
+    assert!(doc["accounts"][0]["plan_reserve_blank"].is_null(), "{doc}");
+    let written = doc["produced_at_ns"].as_i64();
+    assert_eq!(written, Some(first));
+
+    // Nothing moved: no rewrite.
+    rig.tick(first + NS);
+    rig.paper_step(&mut paper, first + 2 * NS);
+    assert_eq!(file(&state)["produced_at_ns"].as_i64(), written);
+
+    // The broker's orderable cash falls (a buy rests at the broker): the figures move, the
+    // rewrite waits out the interval, then states them.
+    let moved_at = first + 3 * NS;
+    let mut lower = paper_cash(Quality::Healthy, moved_at, Some(Some(0)));
+    lower.orderable_cash = Some(Money::new(4_000_000, 0).unwrap());
+    rig.send_cash(lower);
+    rig.tick(moved_at + MS);
+    rig.paper_step(&mut paper, moved_at + 2 * MS);
+    assert_eq!(
+        file(&state)["produced_at_ns"].as_i64(),
+        written,
+        "within the interval"
+    );
+    let due = first + PLAN_RESERVE_REWRITE_NS;
+    rig.tick(due);
+    assert!(rig.paper_step(&mut paper, due + MS).is_empty());
+    let doc = file(&state);
+    assert_eq!(doc["produced_at_ns"].as_i64(), Some(due + MS));
+    let reserve = &doc["accounts"][0]["plan_reserve"];
+    assert_eq!(reserve["cash"], "4000000", "{doc}");
+    assert_eq!(reserve["available_for_new_entries"], "4000000", "{doc}");
+    let restated = reserve["stated_at_ns"].as_i64().expect("stated_at_ns");
+    assert!(restated > stated && restated <= due, "{restated}");
+}
+
 // ── capital actions on the held lot (LIVE-12, plan/LIVE.md) ─────────────────
 
 /// Commits one `kis_ksd` split row of the master id `id`: `ratio` new shares for old,

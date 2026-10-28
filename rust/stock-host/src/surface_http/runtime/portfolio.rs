@@ -613,6 +613,7 @@ pub fn portfolio_reading(
                     "market": market, "account": null, "account_blank_reason": reason,
                     "allocation": null, "holdings": null,
                     "valuation": null, "risk_budget": null,
+                    "capital": null, "capital_blank_reason": reason,
                     "row_defects": [],
                     "blank_reason": reason,
                 }),
@@ -723,6 +724,16 @@ pub fn portfolio_reading(
     let mut holdings = holdings;
     attach_broker_rows(&mut holdings, &broker_holdings);
     let risk_budget = super::truth::risk_budget_json(account, &positions);
+    let valuation = shown.account(&account.account_id);
+    let capital = capital_of(
+        config,
+        &home,
+        &tx,
+        opened.instruments.paper_decl(&account.account_id),
+        &valuation,
+        names,
+        now_us,
+    );
 
     tx.finish().map_err(sql_refused)?;
 
@@ -735,12 +746,77 @@ pub fn portfolio_reading(
             "holdings": holdings,
             "broker_holdings": broker_holdings,
             "risk_budget": risk_budget,
-            "valuation": shown.account(&account.account_id),
+            "valuation": valuation,
+            "capital": capital,
+            "capital_blank_reason": null,
             "row_defects": defects_json(&defects),
             "blank_reason": null,
         }),
         opened.files,
     ))
+}
+
+/// The account's `capital` block ([`super::capital`], 정민님 2026-10-28): the broker's book read
+/// now (`broker_book::block_in` — a US total between the close and its close row provisional),
+/// the account's live reservations and runtime heartbeat from `tx`, and the runner's plan
+/// reservation from the deployment's status file.
+fn capital_of(
+    config: &super::RuntimeConfig,
+    home: &Home<'_>,
+    tx: &Connection,
+    decl: Option<&read::PaperDecl>,
+    valuation: &Value,
+    names: &NameIndex,
+    now_us: i64,
+) -> Value {
+    let account = &home.account;
+    let market = account.market.as_str();
+    let now_ns = now_us.saturating_mul(super::NANOS_PER_MICRO);
+    let unsettled = (market == "US")
+        .then(|| {
+            super::broker_book::UnsettledUsClose::of_runtime(config, tx, &account.account_id, now_ns)
+        })
+        .flatten();
+    let (book, _) = super::broker_book::block_in(
+        home.state_dir,
+        decl,
+        now_ns,
+        market,
+        &account.account_id,
+        &account.currency,
+        names,
+        unsettled,
+    );
+    let read_error = |what: &str, error: rusqlite::Error| {
+        blank::error(
+            format!("{what}을 읽지 못함"),
+            "runtime.sqlite",
+            &error.to_string(),
+            None,
+        )
+    };
+    let working = super::capital::reservation_rows(tx, &account.account_id)
+        .map_err(|error| read_error("러너 예약", error))
+        .and_then(|rows| super::capital::working_of(&rows, &account.account_id));
+    let plan = match read::heartbeat(tx) {
+        Ok(beat) => super::capital::plan_read(
+            home.state_dir,
+            &account.account_id,
+            scale_of(account),
+            beat.as_ref(),
+            now_ns,
+        ),
+        Err(error) => Err(read_error("러너 heartbeat", error)),
+    };
+    super::capital::block(&super::capital::Inputs {
+        currency: &account.currency,
+        broker_book: &book,
+        broker_why: None,
+        valuation,
+        working,
+        read_at: at_ns(now_ns),
+        plan,
+    })
 }
 
 /// The `broker_holdings` block's rows (`block`, answered at `as_of_ns`) as the held symbols' mark

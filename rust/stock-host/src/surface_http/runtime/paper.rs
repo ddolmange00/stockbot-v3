@@ -195,11 +195,16 @@ impl Exact {
         })
     }
 
-    fn sub(self, other: Exact) -> Option<Exact> {
+    pub(super) fn sub(self, other: Exact) -> Option<Exact> {
         self.add(Exact {
             raw: other.raw.checked_neg()?,
             scale: other.scale,
         })
+    }
+
+    /// Whether it is zero, at whatever scale.
+    pub(super) const fn is_zero(self) -> bool {
+        self.raw == 0
     }
 
     pub(super) fn text(self) -> String {

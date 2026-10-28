@@ -91,6 +91,29 @@ impl UnsettledUsClose {
         UnsettledUsClose::at(calendar.as_ref(), read.now_ns(), recorded)
     }
 
+    /// [`UnsettledUsClose::at`] for a request-time read of `account_id` (the portfolio answer):
+    /// the deployment's US calendar, and the newest close row `runtime` (its `runtime.sqlite`)
+    /// holds of the account.
+    pub(super) fn of_runtime(
+        config: &super::RuntimeConfig,
+        runtime: &rusqlite::Connection,
+        account_id: &str,
+        now_ns: i64,
+    ) -> Option<UnsettledUsClose> {
+        let (shadow, _) = crate::surface_http::outlook::shadow(config).ok()?;
+        let calendar = shadow.market_calendar(MarketId::Us)?;
+        let recorded: Option<String> = runtime
+            .query_row(
+                "SELECT max(session) FROM account_day WHERE account_id = ?1",
+                [account_id],
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten();
+        let recorded = recorded.and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok());
+        UnsettledUsClose::at(calendar.as_ref(), now_ns, recorded)
+    }
+
     /// Why a US total read at `as_of_ns` is provisional: `None` unless it is a read of this
     /// session (its New York date) at or after its close.
     pub(super) fn reason(&self, as_of_ns: i64) -> Option<Value> {
