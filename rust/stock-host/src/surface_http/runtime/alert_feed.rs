@@ -173,8 +173,6 @@ pub const FOLD_WINDOW_NS: i64 = 10 * 60 * SECOND_NS;
 /// Rows a tier keeps, newest first (a bound, not a tuned figure): past it the oldest go and the
 /// tier's `cut` says how many.
 pub const TIER_ROW_CAP: usize = 100;
-/// How long one read of a symbol's news list is reused (the collectors read news daily).
-pub const NEWS_REUSE_NS: i64 = 60 * SECOND_NS;
 
 /// The four tiers (§3.4 "우선순위 4단"), in priority order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1676,10 +1674,6 @@ struct UsFiling {
     first_seen_ns: i64,
 }
 
-/// A read kept for reuse: when it was read, from which instant its rows start, the rows (or why
-/// they could not be read; `None` = the list was never collected).
-type Reused<T> = (i64, i64, Result<Option<Arc<T>>, String>);
-
 /// A lake list decoded at one committed generation (`CURRENT`; `None` = nothing committed) and
 /// kept until `CURRENT` names another: the rows a rule reads, every instant — the window
 /// (`since`, `now`) is applied when they are handed out, so a kept read answers exactly what a
@@ -1701,8 +1695,14 @@ type BucketCache = Mutex<HashMap<(PathBuf, u32), Held<Option<u64>, Vec<UsFiling>
 /// One symbol's news as the verdict reads it ([`tone_moves`]): each entry's receipt, its
 /// publication (an item's), and what it adds.
 type NewsEntries = Vec<(i64, Option<i64>, NewsEntry)>;
-/// The news lists, by analysis lake, market and symbol.
-type NewsCache = Mutex<HashMap<(PathBuf, String, String), Reused<NewsEntries>>>;
+/// One `company_news` partition (a market's month and bucket) decoded at one generation: each
+/// ticker's entries in the partition's row order ([`news_partition`]).
+type NewsPartition = HashMap<String, NewsEntries>;
+/// The `company_news` partitions, by analysis lake, market, month and bucket (2026-10-28: the
+/// alert feed read both months' bucket of every one of ~1,200 US symbols — ~2,400 verified
+/// decodes of 128 partitions, 31–42 s a US computation, again whenever the 60 s reuse of a
+/// symbol's read ran out; a partition moves once a day, at the news collection).
+type NewsCache = Mutex<HashMap<(PathBuf, String, String, u32), Held<Option<u64>, NewsPartition>>>;
 
 fn kr_cache() -> &'static KrCache {
     static CACHE: OnceLock<KrCache> = OnceLock::new();
@@ -1748,33 +1748,6 @@ fn held_at<K: std::hash::Hash + Eq + Clone, G: PartialEq + Clone, T>(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(key.clone(), (at, value.clone()));
-    value
-}
-
-/// The held entry of `cache` at `key` when it is younger than `max_age` and starts at or before
-/// `since`, else `read()` kept in its place.
-fn reuse<K: std::hash::Hash + Eq + Clone, T>(
-    cache: &Mutex<HashMap<K, Reused<T>>>,
-    key: &K,
-    now: i64,
-    since: i64,
-    max_age: i64,
-    read: impl FnOnce() -> Result<Option<Arc<T>>, String>,
-) -> Result<Option<Arc<T>>, String> {
-    {
-        let held = cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((at, from, value)) = held.get(key)
-            && now.saturating_sub(*at) < max_age
-            && *from <= since
-        {
-            return value.clone();
-        }
-    }
-    let value = read();
-    cache
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(key.clone(), (now, since, value.clone()));
     value
 }
 
@@ -2218,68 +2191,100 @@ fn tone_word(tone: Tone) -> &'static str {
     }
 }
 
-/// One symbol's news entries from `from` (`company_news.v1`, the screen's admission rule
-/// `screen_sources::news_entry` with each headline's tone in the market's language), reused for
-/// [`NEWS_REUSE_NS`].
+/// The months a symbol's news rows from `from` through `now` sit in, oldest first — an item's
+/// partition month is its UTC month of publication, a read's of its receipt (with a day's slack
+/// before `from`).
+fn news_months(from: i64, now: i64) -> Vec<String> {
+    let months: BTreeSet<String> = (0..)
+        .map(|back: i64| now - back * DAY_NS)
+        .take_while(|at| *at >= from - DAY_NS)
+        .map(|at| {
+            chrono::DateTime::from_timestamp_nanos(at)
+                .format("%Y-%m")
+                .to_string()
+        })
+        .collect();
+    months.into_iter().collect()
+}
+
+/// One `company_news` partition of `market` (its `month` and `bucket`) as the verdict reads it:
+/// each ticker's entries by the screen's admission rule (`screen_sources::news_entry`, each
+/// headline's tone in the market's language, no cutoff — the window is the verdict's), in the
+/// partition's row order. Decoded once per committed generation ([`held_at`] on `CURRENT`) and
+/// shared by every symbol of the bucket; a read that failed is kept for its generation too.
+fn news_partition(
+    analysis: &Path,
+    market: &str,
+    month: &str,
+    bucket: u32,
+) -> Result<Arc<NewsPartition>, String> {
+    let tz = stock_analysis::time::market_tz(market).map_err(|e| e.to_string())?;
+    let lang = stock_analysis::news_tone::Lang::of_market(market)
+        .ok_or_else(|| format!("뉴스 판정 말 사전이 없는 시장 {market}"))?;
+    let name = stock_analysis::company_news::partition(market, month, bucket);
+    let generation = stock_analysis::ingest::committed_generation(
+        analysis,
+        stock_lake::analysis_schema::COMPANY_NEWS_DATASET,
+        &name,
+    )
+    .map_err(|e| e.to_string())?;
+    held_at(
+        news_cache(),
+        &(
+            analysis.to_path_buf(),
+            market.to_string(),
+            month.to_string(),
+            bucket,
+        ),
+        generation,
+        || {
+            let rows =
+                stock_analysis::company_news::read_partition(analysis, market, month, bucket)
+                    .map_err(|e| e.to_string())?;
+            // KR: only the items about the company searched (`stock_analysis::news_relevance`,
+            // the company news' rule; no listed-name dictionary here — its fallback mode).
+            let names = stock_analysis::news_relevance::ListedNames::default();
+            let mut relevance = (lang == stock_analysis::news_tone::Lang::Ko)
+                .then(|| stock_analysis::news_relevance::Relevance::new(&names));
+            let mut by_ticker: NewsPartition = HashMap::new();
+            for row in &rows {
+                let Some(entry) = stock_analysis::screen_sources::news_entry(
+                    row,
+                    tz,
+                    lang,
+                    i64::MAX,
+                    relevance.as_mut(),
+                ) else {
+                    continue;
+                };
+                by_ticker.entry(row.ticker.clone()).or_default().push((
+                    row.available_at_ns,
+                    row.published_at_ns,
+                    entry,
+                ));
+            }
+            Ok((generation, by_ticker))
+        },
+    )
+}
+
+/// One symbol's news entries of the months from `from` through `now` (`company_news.v1`, its
+/// bucket of each month — [`news_partition`]), oldest month first.
 fn news_of(
     analysis: &Path,
     market: &str,
     symbol: &str,
     from: i64,
     now: i64,
-) -> Result<Option<Arc<NewsEntries>>, String> {
-    reuse(
-        news_cache(),
-        &(
-            analysis.to_path_buf(),
-            market.to_string(),
-            symbol.to_string(),
-        ),
-        now,
-        from,
-        NEWS_REUSE_NS,
-        || {
-            let tz = stock_analysis::time::market_tz(market).map_err(|e| e.to_string())?;
-            let lang = stock_analysis::news_tone::Lang::of_market(market)
-                .ok_or_else(|| format!("뉴스 판정 말 사전이 없는 시장 {market}"))?;
-            // A row's partition month: an item's UTC month of publication, a read's of receipt.
-            let months: BTreeSet<String> = (0..)
-                .map(|back: i64| now - back * DAY_NS)
-                .take_while(|at| *at >= from - DAY_NS)
-                .map(|at| {
-                    chrono::DateTime::from_timestamp_nanos(at)
-                        .format("%Y-%m")
-                        .to_string()
-                })
-                .collect();
-            let rows = stock_analysis::company_news::read_instrument(
-                analysis,
-                market,
-                symbol,
-                &months.into_iter().collect::<Vec<_>>(),
-            )
-            .map_err(|e| e.to_string())?;
-            // KR: only the items about the company searched (`stock_analysis::news_relevance`,
-            // the company news' rule; no listed-name dictionary here — its fallback mode).
-            let names = stock_analysis::news_relevance::ListedNames::default();
-            let mut relevance = (lang == stock_analysis::news_tone::Lang::Ko)
-                .then(|| stock_analysis::news_relevance::Relevance::new(&names));
-            Ok(Some(Arc::new(
-                rows.iter()
-                    .filter_map(|row| {
-                        let entry = stock_analysis::screen_sources::news_entry(
-                            row,
-                            tz,
-                            lang,
-                            i64::MAX,
-                            relevance.as_mut(),
-                        )?;
-                        Some((row.available_at_ns, row.published_at_ns, entry))
-                    })
-                    .collect(),
-            )))
-        },
-    )
+) -> Result<NewsEntries, String> {
+    let bucket = stock_analysis::statements::bucket_of(symbol);
+    let mut entries = NewsEntries::new();
+    for month in news_months(from, now) {
+        if let Some(found) = news_partition(analysis, market, &month, bucket)?.get(symbol) {
+            entries.extend_from_slice(found);
+        }
+    }
+    Ok(entries)
 }
 
 /// ② news verdict moves of `held` and ④ of `watched` not held (module doc, "News tone"), and the
@@ -2330,6 +2335,15 @@ fn news_rows(
     let from = since - i64::from(NEWS_RECENT_DAYS + NEWS_MAX_GAP_DAYS + 2) * DAY_NS;
     let day_of =
         |ns: i64| stock_analysis::time::session_date(tz, ns).map(stock_analysis::time::date32);
+    // The partitions of months the window has left are let go (each month's buckets are kept
+    // while a window reads them).
+    let months = news_months(from, now);
+    news_cache()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|(lake, held_market, month, _), _| {
+            *lake != analysis || held_market != market || months.contains(month)
+        });
     let mut broken: Vec<String> = Vec::new();
     let mut unread: Vec<&str> = Vec::new();
     for (symbol, is_held) in &symbols {
@@ -2338,7 +2352,7 @@ fn news_rows(
                 broken.push(format!("{symbol}: {why}"));
                 continue;
             }
-            Ok(entries) => entries.unwrap_or_default(),
+            Ok(entries) => entries,
         };
         if !entries
             .iter()
@@ -2448,7 +2462,7 @@ pub(crate) struct Filed {
 
 /// The newest filing of each of `symbols` in `market` knowable from `since` through `now`, read
 /// by the same lists and the same rules as ④ (KR `title_kept` without corrections, US `sec_kept`
-/// or adverse — `kr_filings`, `us_ciks`, `us_bucket`, their 60 s reuse): `Ok(None)` = none in the
+/// or adverse — `kr_filings`, `us_ciks`, `us_bucket`, each list decoded once per committed generation): `Ok(None)` = none in the
 /// window, the inner `Err` = why that symbol's filings are not read (a US ticker the filer list
 /// does not map, its bucket unreadable). The outer `Err` = the list as a whole is not read (a
 /// `blank::*` reason) — the lists model's `latest_news` cells (`super::lists`).
@@ -3186,6 +3200,8 @@ pub fn feed(
     now_us: i64,
 ) -> Answer {
     let market = check_market(market)?;
+    // Where a slow computation's time went (`blocking::Parts`: observation only).
+    let mut parts = crate::surface_http::blocking::Parts::new("alert_feed.read", market.to_string());
     let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
     let since = now_ns.saturating_sub(WINDOW_NS);
     let mut rows: Vec<Row> = Vec::new();
@@ -3276,10 +3292,12 @@ pub fn feed(
         ));
         blank_reason = Some(why);
     }
+    parts.mark("runner_rows");
 
     let (earnings, line, us_earnings) = earnings_rows(config, names, root, market, now_us, now_ns);
     rows.extend(earnings);
     sources.push(line);
+    parts.mark("earnings");
 
     let mut watched: BTreeSet<String> = candidates.difference(&held).cloned().collect();
     let since_us =
@@ -3340,15 +3358,21 @@ pub fn feed(
             )),
         )),
     }
+    parts.mark("interest");
+    parts.note("held", json!(held.len()));
+    parts.note("watched", json!(watched.len()));
     let (near, line) = near_stop_rows(config, market, now_us, now_ns, since);
     rows.extend(near);
     sources.push(line);
+    parts.mark("near_stop");
     let (filings, line) = filing_rows(root, market, &held, &watched, since, now_ns);
     rows.extend(filings);
     sources.push(line);
+    parts.mark("filings");
     let (news, line) = news_rows(root, market, &held, &watched, since, now_ns);
     rows.extend(news);
     sources.push(line);
+    parts.mark("news");
 
     // C11: the desk's own mute ledger. Unreadable or a row that does not read mutes nothing more
     // (`alert_mute::fold`) — every group is still served, a muted one marked and counted.
@@ -3378,6 +3402,7 @@ pub fn feed(
             )),
         )),
     }
+    parts.mark("mutes");
     let (rows, cut) = cap(dedupe(rows));
     let groups = fold(&rows);
     let muted = |group: &[usize]| {
@@ -3857,5 +3882,136 @@ mod tests {
             (moves[1].before, moves[1].tone),
             (Some(Tone::Bad), Tone::Neutral)
         );
+    }
+
+    /// The news list is decoded once per committed partition generation and shared by the
+    /// bucket's symbols (2026-10-28: ~1,200 US symbols each decoded both months' bucket afresh,
+    /// 31–42 s a computation): each symbol's entries are exactly the per-symbol read's
+    /// (`company_news::read_instrument` through the same admission rule); two symbols of one
+    /// bucket hold one decode; at the same generation nothing is read again (the generation's
+    /// file moved away, the answer stands); a commit that moves `CURRENT` is read afresh.
+    #[test]
+    fn news_partitions_are_decoded_once_per_generation() {
+        use chrono::NaiveDate;
+        use stock_analysis::company_news::{self, OK};
+        const HOUR: i64 = 3_600_000_000_000;
+        let root = std::env::temp_dir().join(format!("alert-news-gen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let analysis = root.join(stock_analysis::ANALYSIS_LAKE);
+        std::fs::create_dir_all(&analysis).unwrap();
+        // Two KR tickers of one bucket.
+        let codes: Vec<String> = (1..2_000).map(|n| format!("{n:06}")).collect();
+        let bucket = |code: &str| stock_analysis::statements::bucket_of(code);
+        let a = codes[0].clone();
+        let b = codes
+            .iter()
+            .skip(1)
+            .find(|code| bucket(code) == bucket(&a))
+            .unwrap()
+            .clone();
+        // 2023-11-15 07:13:20 Seoul.
+        let base = 1_700_000_000_000_000_000_i64;
+        let item = |ticker: &str, name: &str, title: &str, url: &str, received: i64| {
+            company_news::naver_item(
+                ticker,
+                &format!("KR:{ticker}"),
+                name,
+                "Tue, 14 Nov 2023 10:00:00 +0900",
+                base - 21 * HOUR - 800_000_000_000,
+                title,
+                "",
+                url,
+                received,
+                received,
+            )
+        };
+        let read = |ticker: &str, name: &str, day: u32, received: i64| {
+            company_news::naver_read_row(
+                ticker,
+                Some(&format!("KR:{ticker}")),
+                Some(name),
+                NaiveDate::from_ymd_opt(2023, 11, day).unwrap(),
+                Some(1),
+                OK,
+                received,
+                received,
+            )
+        };
+        company_news::commit(
+            &analysis,
+            vec![
+                item(&a, "카카오", "카카오 급락…투심 위축", "https://news.example/a1", base - HOUR),
+                read(&a, "카카오", 15, base - HOUR),
+                item(&b, "삼성전자", "삼성전자 신고가", "https://news.example/b1", base - HOUR),
+                read(&b, "삼성전자", 15, base - HOUR),
+            ],
+        )
+        .unwrap();
+        // A window inside one month (2023-11).
+        let (from, now) = (base - 5 * 24 * HOUR, base);
+        // The per-symbol read the feed made before, through the same rule.
+        let per_symbol = |ticker: &str| -> NewsEntries {
+            let tz = stock_analysis::time::market_tz("KR").unwrap();
+            let lang = stock_analysis::news_tone::Lang::of_market("KR").unwrap();
+            let names = stock_analysis::news_relevance::ListedNames::default();
+            let mut relevance = stock_analysis::news_relevance::Relevance::new(&names);
+            company_news::read_instrument(&analysis, "KR", ticker, &news_months(from, now))
+                .unwrap()
+                .iter()
+                .filter_map(|row| {
+                    let entry = stock_analysis::screen_sources::news_entry(
+                        row,
+                        tz,
+                        lang,
+                        i64::MAX,
+                        Some(&mut relevance),
+                    )?;
+                    Some((row.available_at_ns, row.published_at_ns, entry))
+                })
+                .collect()
+        };
+        let first_a = news_of(&analysis, "KR", &a, from, now).unwrap();
+        assert_eq!(first_a, per_symbol(&a));
+        assert_eq!(first_a.len(), 2, "{first_a:?}");
+        assert_eq!(news_of(&analysis, "KR", &b, from, now).unwrap(), per_symbol(&b));
+        let decodes = news_cache()
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|(lake, _, _, _)| *lake == analysis)
+            .count();
+        assert_eq!(decodes, 1, "one month, one bucket: one decode for both symbols");
+
+        // The generation's file moved away: the same generation answers from the decode.
+        let partition = company_news::partition("KR", "2023-11", bucket(&a));
+        let dir = stock_lake::layout::partition_dir(
+            &analysis,
+            stock_lake::analysis_schema::COMPANY_NEWS_DATASET,
+            &partition,
+        )
+        .unwrap();
+        let generation = stock_lake::layout::read_current(&dir).unwrap().unwrap();
+        let gen_dir = dir.join(format!("gen-{generation}"));
+        let aside = root.join("aside");
+        std::fs::rename(&gen_dir, &aside).unwrap();
+        assert_eq!(news_of(&analysis, "KR", &a, from, now).unwrap(), first_a);
+        std::fs::rename(&aside, &gen_dir).unwrap();
+
+        // A commit moves `CURRENT`: read afresh.
+        company_news::commit(
+            &analysis,
+            vec![item(
+                &a,
+                "카카오",
+                "카카오 유상증자 결정",
+                "https://news.example/a2",
+                base - HOUR / 2,
+            )],
+        )
+        .unwrap();
+        let moved = news_of(&analysis, "KR", &a, from, now).unwrap();
+        assert_eq!(moved, per_symbol(&a));
+        assert_eq!(moved.len(), 3, "{moved:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
