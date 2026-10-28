@@ -2837,8 +2837,14 @@ mod newer_book_tests {
         let now = 86 * SECOND;
         let point = Some(book(50 * SECOND));
         let fresh = book(85 * SECOND);
-        assert_eq!(newer_book(point, Some((fresh, 85 * SECOND)), now), Some(fresh));
-        assert_eq!(newer_book(None, Some((fresh, 85 * SECOND)), now), Some(fresh));
+        assert_eq!(
+            newer_book(point, Some((fresh, 85 * SECOND)), now),
+            Some(fresh)
+        );
+        assert_eq!(
+            newer_book(None, Some((fresh, 85 * SECOND)), now),
+            Some(fresh)
+        );
         assert_eq!(
             newer_book(point, Some((book(40 * SECOND), 85 * SECOND)), now),
             point,

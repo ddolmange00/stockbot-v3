@@ -7095,6 +7095,10 @@ mod vi_tape {
             report.revisits.clear();
             report.reconcile_deferred_outbox = 0;
             report.reconcile_out_of_session = 0;
+            // Added after the witness was taken (FIX-1029 Q): how many tapes' newest book went to
+            // the venue for preflight — a count, not the tape, arms or fills (serialized only
+            // when non-zero, so the report reads as it did).
+            report.feed.live_books = 0;
             let line = serde_json::json!({ "tick": tick, "report": report }).to_string();
             hasher.update(line.len().to_string());
             hasher.update(line);
