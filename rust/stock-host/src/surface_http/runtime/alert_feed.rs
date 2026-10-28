@@ -3210,7 +3210,8 @@ pub fn feed(
 ) -> Answer {
     let market = check_market(market)?;
     // Where a slow computation's time went (`blocking::Parts`: observation only).
-    let mut parts = crate::surface_http::blocking::Parts::new("alert_feed.read", market.to_string());
+    let mut parts =
+        crate::surface_http::blocking::Parts::new("alert_feed.read", market.to_string());
     let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
     let since = now_ns.saturating_sub(WINDOW_NS);
     let mut rows: Vec<Row> = Vec::new();
@@ -3949,9 +3950,21 @@ mod tests {
         company_news::commit(
             &analysis,
             vec![
-                item(&a, "카카오", "카카오 급락…투심 위축", "https://news.example/a1", base - HOUR),
+                item(
+                    &a,
+                    "카카오",
+                    "카카오 급락…투심 위축",
+                    "https://news.example/a1",
+                    base - HOUR,
+                ),
                 read(&a, "카카오", 15, base - HOUR),
-                item(&b, "삼성전자", "삼성전자 신고가", "https://news.example/b1", base - HOUR),
+                item(
+                    &b,
+                    "삼성전자",
+                    "삼성전자 신고가",
+                    "https://news.example/b1",
+                    base - HOUR,
+                ),
                 read(&b, "삼성전자", 15, base - HOUR),
             ],
         )
@@ -3993,7 +4006,10 @@ mod tests {
             .keys()
             .filter(|(lake, _, _, _)| *lake == analysis)
             .count();
-        assert_eq!(decodes, 1, "one month, one bucket: one decode for both symbols");
+        assert_eq!(
+            decodes, 1,
+            "one month, one bucket: one decode for both symbols"
+        );
 
         // The generation's file moved away: the same generation answers from the decode.
         let partition = company_news::partition("KR", "2023-11", bucket(&a));

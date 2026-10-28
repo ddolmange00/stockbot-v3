@@ -625,12 +625,10 @@ impl<'a> Book<'a> {
             .get_or_init(|| flow_intraday::quotes_lake(self.config))
             .as_ref()
             .map_err(Clone::clone)?;
-        let date = stock_data::calendar::local_datetime(
-            self.now_ns,
-            stock_data::calendar::market_tz(id),
-        )
-        .date_naive()
-        .to_string();
+        let date =
+            stock_data::calendar::local_datetime(self.now_ns, stock_data::calendar::market_tz(id))
+                .date_naive()
+                .to_string();
         let partition = stock_stream::quotes::quotes_partition(id, &date, symbol, *buckets)
             .map_err(|error| error.to_string())?;
         let Some(committed) =
@@ -2373,8 +2371,10 @@ mod tests {
             Some(BrokerRows::new(
                 "KR",
                 at,
-                &[json!({"symbol": "005930", "instrument_id": "KR:005930", "qty": 3,
-                         "price": "70100", "purchase_amount": "210000"})],
+                &[
+                    json!({"symbol": "005930", "instrument_id": "KR:005930", "qty": 3,
+                         "price": "70100", "purchase_amount": "210000"}),
+                ],
             ))
         };
 
@@ -2391,7 +2391,12 @@ mod tests {
             .with_broker_rows(held_row(now - 10 * second));
         let fresh = book.mark_of("KR:005930").unwrap();
         assert_eq!(
-            (fresh.source, price_text(fresh.price), fresh.stale, fresh.as_of_ns),
+            (
+                fresh.source,
+                price_text(fresh.price),
+                fresh.stale,
+                fresh.as_of_ns
+            ),
             (TRADE, "70500".to_string(), false, now - 2 * second)
         );
         assert_eq!(source_text(&fresh), "수집기 실시간 체결(1초 봉)");
@@ -2409,7 +2414,11 @@ mod tests {
             .unwrap();
         assert_eq!(unheld.source, D1_CLOSE);
         assert!(
-            !unheld.why.clone().unwrap_or_default().contains("체결 스트림"),
+            !unheld
+                .why
+                .clone()
+                .unwrap_or_default()
+                .contains("체결 스트림"),
             "{unheld:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -2448,7 +2457,11 @@ mod tests {
             .mark_of("KR:005930")
             .unwrap();
         assert_eq!(
-            (degraded.source, price_text(degraded.price), degraded.as_of_ns),
+            (
+                degraded.source,
+                price_text(degraded.price),
+                degraded.as_of_ns
+            ),
             (TRADE, "70200".to_string(), now - 5 * second)
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -2465,15 +2478,19 @@ mod tests {
             .with_broker_rows(Some(BrokerRows::new(
                 "KR",
                 instant("2026-10-26T12:00:00+09:00"),
-                &[json!({"symbol": "005930", "instrument_id": "KR:005930", "qty": 3,
-                         "price": "69000", "purchase_amount": "210000"})],
+                &[
+                    json!({"symbol": "005930", "instrument_id": "KR:005930", "qty": 3,
+                         "price": "69000", "purchase_amount": "210000"}),
+                ],
             )))
             .mark_of("KR:005930")
             .unwrap();
         assert_eq!((mark.source, mark.stale), (D1_CLOSE, true));
         let why = mark.why.unwrap_or_default();
         assert!(
-            why.contains("수집기 실시간 시세 · 수집기 체결 스트림 · 시세 스윕 · 증권사 잔고 현재가에 허용 "),
+            why.contains(
+                "수집기 실시간 시세 · 수집기 체결 스트림 · 시세 스윕 · 증권사 잔고 현재가에 허용 "
+            ),
             "{why}"
         );
         let _ = std::fs::remove_dir_all(&root);
