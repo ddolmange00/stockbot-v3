@@ -34,7 +34,7 @@
 //!      OpenDART document.xml -> events.v1 market=KR/source=dart_ir IR_SCHEDULED; DART_API_KEY
 //!      alone from the env file, never printed; --dry-run counts the filings to read, no call)
 //! stock-filings dart-statements --data-root <data> --env-file <env> [--grade-fill <file>]
-//!     [--max-calls 2000] [--dry-run]
+//!     [--max-calls 2000] [--deadline-ns N] [--dry-run]
 //!     (RPT-N1: the OpenDART full statements and treasury-stock reports the analysis lake's
 //!      provider cache lacks, newest deadline first -> provider_cache source=dart; at most
 //!      --max-calls requests (capped at the daily limit); DART_API_KEY alone from the env file,
@@ -218,7 +218,7 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      [--deadline-ns N] [--dry-run] | stock-filings ir-notices --data-root <data> --env-file <env> \
                      [--days 7] [--max-calls 200] [--dry-run] | stock-filings dart-statements \
                      --data-root <data> --env-file <env> [--grade-fill <file>] \
-                     [--max-calls 2000] [--dry-run] | \
+                     [--max-calls 2000] [--deadline-ns N] [--dry-run] | \
                      stock-filings sec-facts --data-root <data> --env-file <env> \
                      [--max-calls 6000] [--dry-run] | stock-filings sec-filings \
                      --data-root <data> [--env-file <env>] [--days 731] [--max-calls 15000] \
@@ -2800,6 +2800,7 @@ fn dart_statements(mut args: impl Iterator<Item = String>) -> ExitCode {
     let (mut data_root, mut env_file, mut max_calls, mut dry_run) =
         (None::<PathBuf>, None::<PathBuf>, 2_000_usize, false);
     let mut grade_fill = None::<PathBuf>;
+    let mut deadline_ns = None::<i64>;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--data-root" => data_root = args.next().map(PathBuf::from),
@@ -2809,6 +2810,13 @@ fn dart_statements(mut args: impl Iterator<Item = String>) -> ExitCode {
                 Some(value) if value > 0 && value <= DAILY_LIMIT => max_calls = value,
                 _ => {
                     eprintln!("--max-calls needs 1..={DAILY_LIMIT}; {USAGE}");
+                    return ExitCode::from(1);
+                }
+            },
+            "--deadline-ns" => match args.next().and_then(|v| v.parse::<i64>().ok()) {
+                Some(value) => deadline_ns = Some(value),
+                None => {
+                    eprintln!("--deadline-ns needs an instant (UTC ns); {USAGE}");
                     return ExitCode::from(1);
                 }
             },
@@ -2924,7 +2932,15 @@ fn dart_statements(mut args: impl Iterator<Item = String>) -> ExitCode {
     let Ok(client) = dart_client(TIMEOUT) else {
         return source_error("DISCLOSURE_HTTP_CLIENT");
     };
-    let outcome = runtime.block_on(run(&lake, &client, key, &asks, max_calls, now_ns));
+    let outcome = runtime.block_on(run(
+        &lake,
+        &client,
+        key,
+        &asks,
+        max_calls,
+        deadline_ns,
+        now_ns,
+    ));
     match outcome {
         Ok(done) => {
             println!(
@@ -2939,7 +2955,9 @@ fn dart_statements(mut args: impl Iterator<Item = String>) -> ExitCode {
                     "stopped": done.stopped, "left": done.left, "written": done.written,
                 })
             );
-            if done.failed.is_empty() && done.stopped.is_none() {
+            // A deadline stop is a whole run: what was read is kept, the rest is the next run's.
+            if done.failed.is_empty() && matches!(done.stopped.as_deref(), None | Some("DEADLINE"))
+            {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(2)
