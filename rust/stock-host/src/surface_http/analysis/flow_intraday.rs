@@ -215,8 +215,9 @@ pub struct FlowLake {
 }
 
 /// The deployment's quotes lake and its bucket count (`runner.quotes` of the first
-/// `--shadow-config`, source `LAKE`), or why none is named.
-fn quotes_lake(
+/// `--shadow-config`, source `LAKE`), or why none is named — also where the desk reads a held
+/// symbol's `OHLCV.S1` prints (`runtime::display`, `TRADE`).
+pub(crate) fn quotes_lake(
     config: &crate::surface_http::runtime::RuntimeConfig,
 ) -> Result<(std::path::PathBuf, u16), String> {
     let path = config
