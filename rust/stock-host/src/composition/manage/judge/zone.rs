@@ -13,7 +13,7 @@
 //!    Q2). A row left undecided holds under its cause; a broken band waiting for its retest
 //!    notes `ZONE_RETEST:M1_LANE_EMPTY` while the M1 lane is empty (CODEMAP A11).
 //! 3. Their moves and effects, in the tag's order — the memory (a watch takes the band, the
-//!    touch, a breakout's X', the broken band and the add it asks), the scenario's revision (`scenario` s5 / s6 on the revision compose derives from
+//!    touch, the broken band and the add it asks), the scenario's revision (`scenario` s5 / s6 on the revision compose derives from
 //!    the row: its `SCENARIO_REVISION` link), the event's record (the band's numbers and the
 //!    row's emits), the legs a breakout withdraws (`LEGS_WITHDRAWN_ON_ZONE_BREAKOUT`). A
 //!    rejection (r3) is recorded and weakens the scenario only (FLOW-1018 §1-7(g): no sell, no
@@ -23,15 +23,16 @@
 //!    the close stays over the support (a2b, a2r), else dropped (a1) — the event's add is asked
 //!    on its own bar, as the tag's post-processing did.
 //!
-//! Compose takes the zone's raise (r1 `h_prime`) and add with the other machines' (`bar.rs`); the
-//! zone sells nothing.
+//! Compose takes the zone's add with the other machines' (`bar.rs`); the zone sells nothing and,
+//! since 2026-10-28 (the position-management audit's #2, coordinator C), raises nothing and moves
+//! no X — a breakout's `X′` is its revision's legs' line alone.
 //!
 //! # D3 — the holding revision's legs (`STRATEGY.md` §7-3 "새 E·새 다리", lead 10-14)
 //!
 //! A breakout's revision (`scenario` s5 `ladder.revise(revised_legs)`) lays new legs under the
 //! band it broke: the setup ladder's own tranche rule (`plan_setup_ladder`) over `E′` (the band's
-//! high, down onto the tick grid), `X′` and the lot's stop as it stands (`H′` once the
-//! breakout's raise went through — the stop the reducer checks the legs against), sized on the
+//! high, down onto the tick grid), `X′ = max(X, ⌊lo × (1 − b)⌋)` (the legs' line; the lot's `X`
+//! stays) and the lot's stop as it stands (the stop the reducer checks the legs against), sized on the
 //! 1R the lot has left (`initial_risk_1r − total_committed_risk`), the instrument's notional cap
 //! (the account's, or a profile lot's own) less what it holds, and 1 % of ADV; every tranche a
 //! ladder leg (`z<rev>l<n>`), sent later by the ladder's l9 / l11. They wait (`revise` in the
@@ -387,7 +388,6 @@ fn act<M: Machine>(
     });
     let mut record = None;
     let mut withdraw = None;
-    let mut x_prime = None;
     // The memory.
     match acted.moved {
         Some(ZoneResistState::Idle) => {
@@ -413,13 +413,6 @@ fn act<M: Machine>(
     for action in &decision.actions {
         let arg = action.args.first().map(String::as_str);
         match (action.verb, arg) {
-            (Verb::SetX, _) => {
-                let lo = band
-                    .as_ref()
-                    .ok_or(ManageError::Internal("a breakout without its band"))?
-                    .lo;
-                x_prime = Some(x_prime_of(lot, lo, facts)?);
-            }
             (Verb::Set, Some("zone.support")) => {
                 next.broken = band.clone().map(|band| ZoneBand {
                     at_ns: facts.zone.m15_end.unwrap_or(zread.now),
@@ -457,13 +450,11 @@ fn act<M: Machine>(
             (other, _) => return Err(not_acted(acted.machine, &decision.row, other)),
         }
     }
-    if let Some(x) = x_prime {
-        lot.memory.entry_structure_lo = Some(x);
-    }
     // The scenario's revision, then the record, then the legs.
     if let (Some(kind), Some(band)) = (revision, &band) {
         let (link, lay) = revise(work, lot, &next, kind, band, zread)?;
-        if lay && let Some(x) = lot.memory.entry_structure_lo {
+        if lay {
+            let x = x_prime_of(lot, band.lo, facts)?;
             if let Some(waiting) = next.revise.take() {
                 revise_record(
                     work,
@@ -928,7 +919,8 @@ fn not_acted(machine: &str, row: &str, verb: Verb) -> ManageError {
     ))
 }
 
-/// The breakout's `X' = max(X, ⌊band low × (1 − b)⌋)`: the broken resistance is the new support.
+/// The breakout's `X' = max(X, ⌊band low × (1 − b)⌋)`: the broken resistance's line its revision's
+/// legs rest over (D3) — the lot's `X` is not moved (2026-10-28, coordinator C).
 fn x_prime_of(lot: &ManagedLot, lo: Price, facts: &BarFacts) -> Result<Price, ManageError> {
     super::super::x_over_band(lot, lo, i64::from(facts.zone.buffer_bps.unwrap_or(0)))
         .ok_or(ManageError::Internal("a zone line overflows"))

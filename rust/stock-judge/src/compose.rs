@@ -541,7 +541,7 @@ pub fn settle(
                         asks.push((row.row.clone(), action.clone(), row.code.clone()));
                     }
                 }
-                Verb::SetX | Verb::LadderRevise | Verb::RearmRung if sell.is_some() => {}
+                Verb::LadderRevise | Verb::RearmRung if sell.is_some() => {}
                 _ => effects.push((row.row.clone(), action.clone())),
             }
         }

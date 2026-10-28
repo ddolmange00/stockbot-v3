@@ -2673,9 +2673,6 @@ owner = "de"
 # before that it prices as it does now.
 
 [[level]]
-name = "h_prime"
-
-[[level]]
 name = "hl_less_cushion"
 
 [[level]]
@@ -2726,9 +2723,6 @@ name = "band_floor_less_cushion"
 [[level]]
 name = "day_climax_low"
 note = "G2 strategy audit L2: the low of the day lot's latest intraday climax bar (pm b10d)"
-
-[[level]]
-name = "x_prime"
 
 [[level]]
 name = "entry_bar_low"

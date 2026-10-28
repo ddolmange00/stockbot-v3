@@ -19,10 +19,18 @@
 # TP1 line's (the half's stop, tp1); a strong band under TP1 rejecting is held through ('바로 위가
 # 익절선이라고 ... 추세 좋으면 홀딩'); the weak one's M15 trail raise is gone too (G-7: before a true
 # break-even the stop moves on structure only). Retired: zone.tp (t1-t3), r3w, r4, r5.
+#
+# 2026-10-28 (the position-management audit's #2, coordinator C): a breakout (r1) no longer lifts
+# the lot - no set_x(x_prime), no raise_stop(h_prime). One M15 close over a band (000080's second
+# lot: a 60-won band under its average lifted X 15,010 -> 15,611 and the stop 14,830 -> 15,430 at
+# 09:17; 028670's stop 5,450 -> 5,860 25 minutes after its entry) undid the entry's X-room inside
+# the session. The breakout is still recorded, strengthens the scenario, withdraws the old legs,
+# marks the broken band the support to retest and asks its add; its revision lays the band's legs
+# under X' = max(X, floor(lo x (1 - b))) (D3) - X' is the legs' line, never the lot's.
 
 [table]
 machine = "zone.resist"
-version = "zone.resist.2026-10-18.1"
+version = "zone.resist.2026-10-28.1"
 params = ["rvol_min"]
 events = ["bar"]
 
@@ -38,8 +46,6 @@ event = "bar"
 when = "m15_fresh AND m15_close_gt_band_hi AND rvol_session_ge_min"
 next = "Idle"
 do = [
-  "raise_stop(h_prime)",
-  "set_x(x_prime)",
   "withdraw_legs(LEGS_WITHDRAWN_ON_ZONE_BREAKOUT)",
   "set(zone.support, Broken)",
   "set(zone.add, PendingBreakout)",

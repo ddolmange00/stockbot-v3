@@ -9486,19 +9486,6 @@ fn raises(batch: &ManageBatch) -> Vec<(&str, i128)> {
         .collect()
 }
 
-/// The one PM decision of `batch` that moved the stop.
-fn raise_link(batch: &ManageBatch) -> &TapeLink {
-    let found: Vec<&TapeLink> = batch
-        .links
-        .iter()
-        .filter(|link| {
-            link.item.kind() == StepKind::EntryPmIntent && link_number(link, "stop").is_some()
-        })
-        .collect();
-    assert_eq!(found.len(), 1, "one raise: {:?}", raises(batch));
-    found[0]
-}
-
 /// Lead 6e D1 (정민님 "저항선 닿고 하락"): a fall from under the watched band that never touched
 /// it is no rejection. A strong band, whose rejection over the average would sell the lot: bar
 /// 1 closes at 1,555 — within the approach, the band is watched — its high 1,557 short of the
@@ -10052,13 +10039,15 @@ fn a_persons_cancel_of_a_take_profit_holds_those_sales_for_the_session_and_never
 }
 
 /// TRADING-PIPELINE §12-1 breakout (lead 6e A2): bar 2's M15 close 1,585 over the watched band's
-/// 1,580 with the session RVOL (2.5 ≥ 1.5) re-opens the scenario under the band — `X'` =
-/// max(1,450, ⌊1,560 × (1 − 50 bp)⌋) = 1,552, `H'` = `X'` − 50 = 1,502 (`PM_ZONE_BREAKOUT`). The
-/// add the breakout asks for is a playbook add, held to FLOW-1018 §1-7's pyramid guard: before
-/// TP1 (no guard set) it does not go — it stays pending (`PM_ADD_ZONE_BREAKOUT`) until the guard
-/// holds.
+/// 1,580 with the session RVOL (2.5 ≥ 1.5) strengthens the scenario (`ZONE_BREAKOUT`, revision 2)
+/// — and, since 2026-10-28 (the position-management audit's #2, coordinator C: 000080's second lot
+/// had X lifted 15,010 → 15,611 by one M15 close over a 60-won band), moves neither the stop nor
+/// X: the stop stays `H` 1,400 and X 1,450 (the band's `X'` 1,552 is its revision's legs' line
+/// only), no raise. The add the breakout asks for is a playbook add, held to FLOW-1018 §1-7's
+/// pyramid guard: before TP1 (no guard set) it does not go — it stays pending
+/// (`PM_ADD_ZONE_BREAKOUT`) until the guard holds.
 #[test]
-fn a_zone_breakout_raises_the_stop_to_h_prime_and_its_add_waits_for_tp1() {
+fn a_zone_breakout_lifts_neither_the_stop_nor_x_and_its_add_waits_for_tp1() {
     let (mut h, lot) = zone_lot(&[]);
     open_gates(&mut h, INSTRUMENT);
     h.instrument(INSTRUMENT).book = Some(book(1_584, 1_585));
@@ -10069,25 +10058,21 @@ fn a_zone_breakout_raises_the_stop_to_h_prime_and_its_add_waits_for_tp1() {
         activity: Some(STRONG),
         ..zone_bar(2, [1_555, 1_590, 1_550, 1_585], band)
     });
-    assert_eq!(
-        raises(&breakout),
-        vec![(Rule::StructureBreakeven.code(), 1_502)]
-    );
-    let raise = raise_link(&breakout);
+    assert!(raises(&breakout).is_empty(), "{:?}", raises(&breakout));
+    let broke = zone_record_link(&breakout, "ZONE_BREAKOUT");
     for (label, value) in [
-        ("pm_reason_pm_zone_breakout", 1),
-        ("pm_level", 1_502),
         ("zone_rev", 2),
         ("zone_lo", 1_560),
         ("zone_hi", 1_580),
-        ("zone_x", 1_552),
+        ("zone_x", 1_450),
+        ("zone_h", 1_400),
     ] {
-        assert_eq!(link_number(raise, label), Some(value), "{label}");
+        assert_eq!(link_number(&broke, label), Some(value), "{label}");
     }
-    assert_eq!(h.state(&lot).stop(), Some(price(1_502)));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
     assert_eq!(
         h.lot(&lot).memory().entry_structure_lo(),
-        Some(price(1_552))
+        Some(price(1_450))
     );
     assert!(
         plans(&breakout).is_empty(),
@@ -10186,8 +10171,8 @@ fn a_zone_breakout_is_a_scenario_revision_on_the_tape_and_replays_to_the_same_li
     for (label, value) in [
         ("zone_event_breakout", 1),
         ("zone_rev", 2),
-        ("zone_x", 1_552),
-        ("zone_h", 1_502),
+        ("zone_x", 1_450),
+        ("zone_h", 1_400),
     ] {
         assert_eq!(link_number(&broke, label), Some(value), "breakout {label}");
     }
@@ -10221,7 +10206,7 @@ fn a_zone_breakout_is_a_scenario_revision_on_the_tape_and_replays_to_the_same_li
         Some(1)
     );
     assert!(names_the_band(revision));
-    assert!(names_the_band(raise_link(&breakout)));
+    assert!(raises(&breakout).is_empty(), "the breakout raises nothing");
     assert_eq!(
         h.lot(&lot)
             .memory()

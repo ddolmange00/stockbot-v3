@@ -38,8 +38,6 @@ enum Args {
 pub enum Verb {
     /// Raise the stop to a level (raise-only; compose takes the highest of a tick).
     RaiseStop,
-    /// Move the lot's invalidation line `X` to a level (the zone breakout's `X′`).
-    SetX,
     /// A protective full sell in the event's session.
     SellProtective,
     /// A discretionary full sell, with its exit reason.
@@ -99,9 +97,8 @@ pub enum Verb {
 
 impl Verb {
     /// Every verb.
-    pub const ALL: [Verb; 26] = [
+    pub const ALL: [Verb; 25] = [
         Verb::RaiseStop,
-        Verb::SetX,
         Verb::SellProtective,
         Verb::SellDiscretionary,
         Verb::SellReduce,
@@ -132,7 +129,6 @@ impl Verb {
     pub const fn spelling(self) -> &'static str {
         match self {
             Verb::RaiseStop => "raise_stop",
-            Verb::SetX => "set_x",
             Verb::SellProtective => "sell.protective",
             Verb::SellDiscretionary => "sell.discretionary",
             Verb::SellReduce => "sell.reduce",
@@ -162,9 +158,7 @@ impl Verb {
 
     const fn args(self) -> Args {
         match self {
-            Verb::RaiseStop | Verb::SetX | Verb::Freeze | Verb::LadderRevise | Verb::GuardSet => {
-                Args::Level
-            }
+            Verb::RaiseStop | Verb::Freeze | Verb::LadderRevise | Verb::GuardSet => Args::Level,
             Verb::SellProtective
             | Verb::SellReduce
             | Verb::SellGuard

@@ -13,7 +13,7 @@
 //! event = "bar.M15"                       # or a list; absent = every event
 //! when  = "m15_fresh AND m15_close_gt_band_hi AND rvol_session_ge_min"
 //! next  = "Idle"                          # absent = stays
-//! do    = ["raise_stop(h_prime)", "withdraw_legs(LEGS_WITHDRAWN_ON_ZONE_BREAKOUT)"]
+//! do    = ["withdraw_legs(LEGS_WITHDRAWN_ON_ZONE_BREAKOUT)", "record(ZONE_BREAKOUT)"]
 //! code  = "PM_ZONE_BREAKOUT"
 //! # independent = true                   # judged apart from the chain (a raise, an add)
 //! # protective  = true                   # a protective trigger: independent, and its skip

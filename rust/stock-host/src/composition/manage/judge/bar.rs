@@ -88,13 +88,12 @@ pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
 };
 
 /// The level functions a bar's raise may name.
-const BAR_LEVELS: [&str; 16] = [
+const BAR_LEVELS: [&str; 15] = [
     "breakeven",
     "protected_zone_lo_less_cushion",
     "hl_less_cushion",
     "trail_swing_low",
     "mom_day_low",
-    "h_prime",
     "brk_b2_raise",
     "rev_r2_raise",
     "entry_bar_low",
@@ -1168,11 +1167,10 @@ pub(in crate::composition::manage) fn bar_tick(
             .as_deref()
             .ok_or(ManageError::Internal("a raise row without its code"))?;
         // STR-32 WP6: a playbook raise says why the stop went there — `pm_reason_<code>` = 1
-        // and the variant's level before alignment (`pm_level`). The zone's and the core
-        // invalidation's raise as the variant's proposal did (`StructureBreakeven`, its row's
-        // code the reason); the zone's names its revision, the band and the new X (TRADING-
-        // PIPELINE §12-1: "어느 존·근거·사유 코드").
-        let proposed = matches!(planned.row.machine.as_str(), "zone.resist" | "invalid");
+        // and the variant's level before alignment (`pm_level`). The core invalidation's raise
+        // as the variant's proposal did (`StructureBreakeven`, its row's code the reason); the
+        // zone raises nothing since 2026-10-28 (coordinator C).
+        let proposed = planned.row.machine.as_str() == "invalid";
         let mut notes = Vec::new();
         if let Some(playbook) = &facts.playbook {
             let reason = if proposed {
@@ -1220,27 +1218,6 @@ pub(in crate::composition::manage) fn bar_tick(
                     .map_err(tape_error)?,
                 );
                 notes.push(observation("pm_level", planned.level)?);
-                if reason.starts_with("PM_ZONE")
-                    && let Some(zone) = &lot.memory.zone
-                {
-                    notes.push(
-                        NumericObservation::new("zone_rev", i128::from(zone.rev), 0)
-                            .map_err(tape_error)?,
-                    );
-                    if let Some(band) = &zone.last {
-                        notes.push(observation("zone_lo", band.lo)?);
-                        notes.push(observation("zone_hi", band.hi)?);
-                    }
-                    if let Some(x) = lot.memory.entry_structure_lo {
-                        notes.push(observation("zone_x", x)?);
-                    }
-                    if let Some(over) = zone.m5_close_over_hi {
-                        notes.push(
-                            NumericObservation::new("zone_m5_close_over_hi", i128::from(over), 0)
-                                .map_err(tape_error)?,
-                        );
-                    }
-                }
             }
         }
         let raise = Raise {

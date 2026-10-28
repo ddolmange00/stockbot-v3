@@ -63,13 +63,6 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
         "trail_swing_low" => row.number("trail_swing_low"),
         // PB-MOM after its first session: that session's structure low, as frozen.
         "mom_day_low" => c.lot.memory.mom_day_low.filter(|low| low.scale() == scale),
-        // A zone breakout's H': X' as the breakout left it less the entry's cushion; none at or
-        // under zero.
-        "h_prime" => {
-            let x = c.lot.memory.entry_structure_lo?;
-            let h = x.raw().saturating_sub(c.lot.memory.zone.as_ref()?.cushion);
-            (h > 0).then(|| Price::new(h, x.scale()).ok()).flatten()
-        }
         // A weak rejection's trail: the latest confirmed M15 swing low since the fill.
         // PB-BRK B2: the breakout band's floor `pivot − ⌈0.5 D1 ATR⌉ − (X − H)` (`invalid::brk_b2`),
         // frozen when B2 first holds; none at or under zero.
