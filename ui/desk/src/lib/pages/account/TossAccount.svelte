@@ -4,7 +4,7 @@
    * 받는 법: 페이지가 열려 있는 동안 `account` 주제를 요구하고, 스냅샷·주문 원장이 바뀌면 서버가 WS invalidate 를 보낸다(주기 조회 없음 —
    * 옛 5초 전체 폴링 폐지). 시장은 따로 본다(국장 = 원화 계좌 · 미장 = USD 계좌). 합산은 토스 원화 개요와 자본 스냅샷의 환산값뿐이고
    * "표시용"으로 적는다. 값·판정은 만들지 않는다: 손익·비중·실현은 서버(토스·FIFO 원장 규칙) 값, 화면은 자릿수·백분율 표기만.
-   * 폰(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 판독줄 = 계좌 NAV · 평가손익 · 오늘 손익 · 실현 손익 네 행(실현 기간
+   * 폰(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 판독줄 = 계좌 NAV · 평가손익 · 실현 손익 세 행(실현 기간
    * 넷은 시트), 보유 · 체결 · 계획 준수 표 = 한 종목 한 행(PhoneRow — 보유: 이름 | 평가손익 · 수익률 / 체결: 이름 | 가격 · 수량, 시각 ·
    * 매수·매도 / 계획: 이름 | 얼린 매수 점수, 처음 본 시각 · 진입 방식 — 계약에 '지킴 판정' 칸이 없어 준수 여부는 만들지 않는다), 누르면 그
    * 줄의 칸 전부 시트. 가로 스크롤 표는 폰에서 그리지 않는다. 데스크 폭은 그대로.
@@ -64,20 +64,13 @@
   type LeadPart = { text: string; cls: string };
 
   /**
-   * 요약 한 줄(합계 판독줄과 겹치지 않는 사실만 — 한 사실 한 곳): 시장 보유 수 · 오늘 기여 1위(서버 보유 행의 오늘 손익) · 손실 종목 수.
+   * 요약 한 줄(합계 판독줄과 겹치지 않는 사실만 — 한 사실 한 곳): 시장 보유 수 · 손실 종목 수(손익은 평단 대비만 — 정민님 10-28, 전일 대비 손익은 싣지 않는다).
    * 화면은 서버 값의 크기 비교·개수만 하고 새 판정을 만들지 않는다. 합산은 통화가 섞여 기여 비교를 하지 않는다.
    */
   function leadLine(d: AccountData, v: AccountView): LeadPart[] | null {
     const rows = holdingsOf(d, v);
     if (rows === null) return null;
     const parts: LeadPart[] = [{ text: `${VIEW_WORD[v]} 보유 ${rows.length}`, cls: '' }];
-    if (v !== 'ALL') {
-      const top = rows
-        .map((h) => ({ h, n: Number(h.daily_pnl) }))
-        .filter((x) => Number.isFinite(x.n) && x.n !== 0)
-        .sort((x, y) => y.n - x.n)[0];
-      if (top) parts.push({ text: `오늘 기여 1위 ${top.h.name} ${signedAmount(top.h.daily_pnl, top.h.currency)}`, cls: `dir-${decimalDirection(top.h.daily_pnl)}` });
-    }
     if (rows.length) parts.push({ text: `손실 ${rows.filter((h) => decimalDirection(h.pnl) === 'down').length}종목`, cls: '' });
     return parts;
   }
@@ -89,7 +82,7 @@
   }
 
   function rateTip(h: Holding): string {
-    return `평가손익률 원값 ${h.pnl_rate} · 비용 뒤 ${fracPct(h.pnl_rate_after_cost)} · 오늘 ${fracPct(h.daily_rate)}`;
+    return `평가손익률 원값 ${h.pnl_rate} · 비용 뒤 ${fracPct(h.pnl_rate_after_cost)}`;
   }
 
   // ── 폰: 한 행 → 시트(보유 · 체결 · 계획 준수 한 줄, 실현 기간). 닫히는 동안 내용이 남게 고른 줄은 지우지 않는다. ──
@@ -121,7 +114,6 @@
         fact('평가금액', amountText(h.market_value, h.currency)),
         fact('평가손익', signedAmount(h.pnl, h.currency), null, rateTip(h), toneOf(h.pnl)),
         fact('수익률', fracPct(h.pnl_rate), null, rateTip(h), toneOf(h.pnl)),
-        fact('오늘', `${signedAmount(h.daily_pnl, h.currency)} · ${fracPct(h.daily_rate)}`, null, null, toneOf(h.daily_pnl)),
         fact('비중', h.weight !== null ? fracPct(h.weight).replace(/^\+/, '') : null, h.weight_blank_reason, '그 시장 계좌 NAV(그 통화 예수금 + 보유 평가) 대비'),
       ],
     };
@@ -206,7 +198,6 @@
           <dl class="readout">
             <div><dt>토스 원화 개요 · 평가 <Mark tone="muted" label="원화 합계" reason="표시용 — 두 계좌는 따로 굴러가며 이 숫자로 판단하지 않는다(환산은 토스 · 자본 스냅샷이 한 값 그대로)" /></dt><dd class="tnum">{amountText(t.market_krw, 'KRW')}{#if t.blank_reason} <Mark label="토스 원화 개요" reason={t.blank_reason} />{/if}</dd></div>
             <div><dt>평가손익</dt><dd class="tnum dir-{decimalDirection(t.pnl_krw)}" >{signedAmount(t.pnl_krw, 'KRW')} · {fracPct(t.pnl_rate)}</dd></div>
-            <div><dt>오늘 손익</dt><dd class="tnum dir-{decimalDirection(t.daily_pnl_krw)}">{signedAmount(t.daily_pnl_krw, 'KRW')} · {fracPct(t.daily_pnl_rate)}</dd></div>
             <div>
               <dt>원화 환산 NAV{#if c?.kst_date} <span class="dim tnum">{c.kst_date.slice(5).replace('-', '.')}</span>{/if}</dt>
               <dd class="tnum">
@@ -224,11 +215,10 @@
           {@const t = m.totals}
           {#if viewport.narrow}
             {@const today = m.realized.periods?.today ?? null}
-            <!-- 폰: 판독줄 = 네 행(계좌 NAV · 평가손익 · 오늘 손익 · 실현 손익), 실현 기간 넷은 시트. -->
+            <!-- 폰: 판독줄 = 세 행(계좌 NAV · 평가손익 · 실현 손익), 실현 기간 넷은 시트. -->
             <div class="ph-rows">
               <PhoneRow title="{VIEW_WORD[view]} 계좌 NAV" line="예수금 {amountText(m.cash.amount, m.currency, m.cash.blank_reason ? '—' : NO_REASON)}" value={t ? amountText(t.nav, m.currency, t.nav_blank_reason ? '—' : NO_REASON) : '—'} />
               <PhoneRow title="평가손익" line="보유 평가 {t ? amountText(t.market_value, m.currency) : '—'}" value={t ? signedAmount(t.pnl, m.currency) : '—'} valueTone={toneOf(t?.pnl)} note={t ? fracPct(t.pnl_rate) : null} />
-              <PhoneRow title="오늘 손익" value={t ? signedAmount(t.daily_pnl, m.currency) : '—'} valueTone={toneOf(t?.daily_pnl)} />
               <PhoneRow
                 title="실현 손익"
                 line={PERIODS.filter((p) => p !== 'today').map((p) => { const w = m.realized.periods?.[p] ?? null; return `${PERIOD_WORD[p]} ${w ? signedAmount(w.amount, m.currency, '—') : '—'}`; }).join(' · ')}
@@ -264,7 +254,6 @@
             <div><dt>예수금</dt><dd class="tnum">{amountText(m.cash.amount, m.currency, m.cash.blank_reason ? '—' : NO_REASON)}</dd></div>
             <div><dt>보유 평가</dt><dd class="tnum">{t ? amountText(t.market_value, m.currency) : '—'}</dd></div>
             <div><dt>평가손익</dt><dd class="tnum dir-{decimalDirection(t?.pnl ?? null)}">{t ? `${signedAmount(t.pnl, m.currency)} · ${fracPct(t.pnl_rate)}` : '—'}</dd></div>
-            <div><dt>오늘 손익</dt><dd class="tnum dir-{decimalDirection(t?.daily_pnl ?? null)}">{t ? signedAmount(t.daily_pnl, m.currency) : '—'}</dd></div>
           </dl>
           {/if}
           {#if m.cash.blank_reason || t?.nav_blank_reason || t?.excluded_reason || m.totals_blank_reason}
@@ -310,7 +299,7 @@
           {:else if rows.length === 0}
             <p class="blank" use:tip={view === 'ALL' ? null : d.markets[view].holdings_blank_reason}>보유 없음</p>
           {:else if viewport.narrow}
-            <!-- 폰: 한 종목 한 행 — 이름 | 평가손익 · 수익률, 회색 줄 = 수량 · 평가금액. 누르면 그 줄의 칸 전부(현재가 · 평단 · 오늘 · 비중). -->
+            <!-- 폰: 한 종목 한 행 — 이름 | 평가손익 · 수익률, 회색 줄 = 수량 · 평가금액. 누르면 그 줄의 칸 전부(현재가 · 평단 · 비중). -->
             <ul class="plist" aria-label="보유">
               {#each rows as h (h.position_id)}
                 <li>
@@ -332,7 +321,7 @@
             <div class="tbl-wrap">
               <table class="tbl">
                 <thead>
-                  <tr><th>이름</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가금액</th><th class="num">평가손익</th><th class="num">수익률</th><th class="num">오늘</th><th class="wcol">비중</th></tr>
+                  <tr><th>이름</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가금액</th><th class="num">평가손익</th><th class="num">수익률</th><th class="wcol">비중</th></tr>
                 </thead>
                 <tbody>
                   {#each rows as h (h.position_id)}
@@ -347,7 +336,6 @@
                       <td class="num tnum">{amountText(h.market_value, h.currency)}</td>
                       <td class="num tnum dir-{decimalDirection(h.pnl)}" use:tip={rateTip(h)}>{signedAmount(h.pnl, h.currency)}</td>
                       <td class="num tnum dir-{decimalDirection(h.pnl)}">{fracPct(h.pnl_rate)}</td>
-                      <td class="num tnum dir-{decimalDirection(h.daily_pnl)}" use:tip={`오늘 ${fracPct(h.daily_rate)}`}>{signedAmount(h.daily_pnl, h.currency)}</td>
                       <td class="wcol" use:tip={h.weight_blank_reason}>
                         <span class="wbar"><span class="track" aria-hidden="true"><i style:width={weightBar(h.weight)}></i></span><span class="tnum wv">{h.weight !== null ? fracPct(h.weight).replace(/^\+/, '') : '—'}</span></span>
                       </td>
