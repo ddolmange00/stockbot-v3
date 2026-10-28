@@ -6503,10 +6503,11 @@ fn a_pyramid_add_takes_the_instrument_past_its_notional_cap() {
 /// 정민님 2026-10-21 "미장 불타기 켜라": a US lot that is not a playbook lot (SB-75 had turned
 /// ⑥.5 on for a US playbook lot only) — `S04_SWING_BREAKOUT@1.4.0`'s structural ladder — takes
 /// the §7-1b add under the same conditions as [`pyramid_lot`]'s KR lot, in cents on the same raw
-/// numbers: 100 at $15.00, H $14.00; the daily higher low raises the stop to $15.02, then the
-/// close $15.42 over the $15.35 swing high asks half the base, 50 at $15.42, in the New York
-/// `REGULAR` session. A US instrument has no VI (`ViState::NotApplicable`, the runner's) and its
-/// instrument cap is not read.
+/// numbers: 100 at $15.00, H $14.00; the daily higher low raises the stop to $15.02 — on a close of
+/// $16.10, a dollar of room over it (the entry's D1 ATR $1.00: 2026-10-28, a raise keeps one ATR
+/// under the price) — then the close $15.42 over the $15.35 swing high asks half the base, 50 at
+/// $15.42, in the New York `REGULAR` session. A US instrument has no VI
+/// (`ViState::NotApplicable`, the runner's) and its instrument cap is not read.
 #[test]
 fn a_us_ladder_lot_takes_the_structural_add_as_a_kr_lot_does() {
     let mut h = Harness::us(&LADDER);
@@ -6515,6 +6516,7 @@ fn a_us_ladder_lot_takes_the_structural_add_as_a_kr_lot_does() {
         Open {
             instrument: US_INSTRUMENT,
             structure_lo: Some(1_450),
+            atr: Some(1),
             ..Open::parity("US_PYR")
         },
     );
@@ -6547,7 +6549,7 @@ fn a_us_ladder_lot_takes_the_structural_add_as_a_kr_lot_does() {
         instrument: US_INSTRUMENT,
         ..BarSpec::at(7, index, ohlc)
     };
-    let raise = h.bar_with(us_bar(1, RAISE_BAR));
+    let raise = h.bar_with(us_bar(1, [1_538, 1_612, 1_536, 1_610]));
     assert_eq!(rung(&raise), Some(Rule::StructureBreakeven));
     assert!(plans(&raise).is_empty(), "no add on the raise's tick");
     assert_eq!(
@@ -8325,7 +8327,9 @@ fn no_structural_add_while_the_lot_can_still_lose() {
 /// is confirmed by the two hours after it, sits above break-even
 /// 1,500 + ⌈1,500 × 0.003⌉ = 1,505, and no daily higher low exists yet: the
 /// stop goes to break-even and no higher — the intraday stage lifts to
-/// break-even only.
+/// break-even only. 2026-10-28 (the position-management audit's #1): only with one D1 ATR of
+/// room under the price — at the close 1,522 the lift to 1,505 is held (1,505 > 1,522 − 30,
+/// `PM_RAISE_HELD_NO_ROOM`); at the close 1,540 it goes.
 #[test]
 fn an_intraday_confirmed_low_above_break_even_lifts_the_stop_to_break_even_only() {
     let (mut h, lot) = ladder_lot("LADDER_H1");
@@ -8353,7 +8357,18 @@ fn an_intraday_confirmed_low_above_break_even_lifts_the_stop_to_break_even_only(
         h.bars.admit(&h1, &bar, end + NS).expect("H1 bar");
     }
     // The decision after the fifth hour: MFE 26 is far under 1.5R = 150.
-    let batch = h.bar(0, 20, [1_520, 1_526, 1_518, 1_522]);
+    let held = h.bar(0, 20, [1_520, 1_526, 1_518, 1_522]);
+    assert_eq!(rung(&held), None, "{:?}", held.outputs);
+    assert!(
+        held.outputs.iter().any(|output| matches!(
+            output,
+            ManageOutput::Recorded { code, .. } if code == "PM_RAISE_HELD_NO_ROOM"
+        )),
+        "{:?}",
+        held.outputs
+    );
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
+    let batch = h.bar(0, 21, [1_522, 1_542, 1_520, 1_540]);
     assert_eq!(rung(&batch), Some(Rule::BreakevenArm));
     assert_eq!(moved_stop(&batch), Some(1_505));
     assert_eq!(h.state(&lot).stop(), Some(price(1_505)));
