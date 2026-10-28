@@ -523,7 +523,7 @@ fn every_package_pm_is_the_priority_table_s() {
 /// `priority_row_missing` only at run time.
 #[test]
 fn every_playbook_version_pm_is_the_priority_table_s() {
-    const PLAYBOOK_VERSIONS: [(&str, &str); 68] = [
+    const PLAYBOOK_VERSIONS: [(&str, &str); 79] = [
         ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
         ("S03S_SWING_PULLBACK_BUY", "1.2.1"),
         ("S04_SWING_BREAKOUT", "1.6.0"),
@@ -599,6 +599,18 @@ fn every_playbook_version_pm_is_the_priority_table_s() {
         // The pre-breakout round (2026-10-28).
         ("S04_SWING_BREAKOUT", "1.12.0"),
         ("S13_EARLY_UPTREND", "1.4.0"),
+        // The 10-29 cushion round (S11 1.5.0 has no pair row).
+        ("S03S_SWING_PULLBACK_BUY", "1.8.0"),
+        ("S04_SWING_BREAKOUT", "1.13.0"),
+        ("S04_SWING_RETEST", "1.7.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.8.0"),
+        ("S07_EVENT_GAP_FILL", "1.5.0"),
+        ("S08_EVENT_CONTINUATION", "1.5.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.8.0"),
+        ("S10_WYCKOFF_SPRING", "1.7.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.5.0"),
+        ("S13_EARLY_UPTREND", "1.5.0"),
+        ("S14_ADVERSE_ABSORB", "1.4.0"),
     ];
     let table: serde_json::Value =
         serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
@@ -1142,6 +1154,73 @@ fn the_pre_breakout_round_moves_only_the_version() {
             after.abi.pm_policy_version, before.abi.pm_policy_version,
             "{name}: the predecessor's pm axis"
         );
+        assert_eq!(ir.data_contract, was.data_contract, "{name}");
+        assert_eq!(ir.discovery, was.discovery, "{name}");
+        assert_eq!(ir.exit_policy, was.exit_policy, "{name}");
+        assert_eq!(
+            ir.execution_requirements, was.execution_requirements,
+            "{name}"
+        );
+        assert_eq!(ir.validation_contract, was.validation_contract, "{name}");
+    }
+}
+
+/// The 10-29 cushion round (the lead's PM-2 from the YouTube rulebook, inside the position-management
+/// audit's #6), version by version against its predecessor: the position policy is the
+/// predecessor's with `hard_stop_cushion_atr` 1.0 (it was 0.25 from FIX-1025 C6(d)) — a new
+/// scenario's intraday hard stop `H = X − 1.0 × D1 ATR` (X still judged on the D1 close), its size
+/// `1R ÷ (E − H)` smaller and the account's 1R the same — so each
+/// version has its own pm axis; the entry, scenario, capital, data contract, discovery, exit,
+/// execution and validation are the predecessor's.
+#[test]
+fn the_10_29_round_moves_only_the_hard_stop_cushion() {
+    const ROUND: [(&str, &str, &str); 12] = [
+        ("S03S_SWING_PULLBACK_BUY", "1.7.0", "1.8.0"),
+        ("S04_SWING_BREAKOUT", "1.12.0", "1.13.0"),
+        ("S04_SWING_RETEST", "1.6.0", "1.7.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.7.0", "1.8.0"),
+        ("S07_EVENT_GAP_FILL", "1.4.0", "1.5.0"),
+        ("S08_EVENT_CONTINUATION", "1.4.0", "1.5.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.7.0", "1.8.0"),
+        ("S10_WYCKOFF_SPRING", "1.6.0", "1.7.0"),
+        ("S11_INTRADAY_MOMENTUM", "1.4.0", "1.5.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.4.0", "1.5.0"),
+        ("S13_EARLY_UPTREND", "1.4.0", "1.5.0"),
+        ("S14_ADVERSE_ABSORB", "1.3.0", "1.4.0"),
+    ];
+    let context = context();
+    for (id, old, new) in ROUND {
+        let name = format!("{id}@{new}");
+        let before = compiled_in(&package_source(id, old), &context);
+        let after = compiled_in(&package_source(id, new), &context);
+        let (was, ir) = (&before.frozen.ir, &after.frozen.ir);
+        assert_eq!(ir.identity.version, new, "{name}");
+        let text = position_policy_params(was)
+            .expect("the predecessor's position policy")
+            .canonical_text();
+        let (from, to) = (
+            ";hard_stop_cushion_atr=250000;",
+            ";hard_stop_cushion_atr=1000000;",
+        );
+        assert_eq!(
+            text.matches(from).count(),
+            1,
+            "{id}@{old}: {from} in {text}"
+        );
+        assert_eq!(
+            position_policy_params(ir)
+                .expect("the position policy")
+                .canonical_text(),
+            text.replace(from, to),
+            "{name}: only the cushion moves"
+        );
+        assert_ne!(
+            after.abi.pm_policy_version, before.abi.pm_policy_version,
+            "{name}: its own pm axis"
+        );
+        assert_eq!(ir.entry, was.entry, "{name}");
+        assert_eq!(ir.scenario, was.scenario, "{name}");
+        assert_eq!(ir.capital_policy, was.capital_policy, "{name}");
         assert_eq!(ir.data_contract, was.data_contract, "{name}");
         assert_eq!(ir.discovery, was.discovery, "{name}");
         assert_eq!(ir.exit_policy, was.exit_policy, "{name}");
