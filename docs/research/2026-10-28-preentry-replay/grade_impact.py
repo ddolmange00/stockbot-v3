@@ -110,6 +110,9 @@ con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
 rows = con.execute("select session, market, symbol, strategy, setup, grade from candidate_day where grade in ('A','B')").fetchall()
 cd = pd.DataFrame(rows, columns=["session", "market", "symbol", "strategy", "setup", "grade"])
 last_sessions = cd.groupby("market").session.max().to_dict()
+for arg in sys.argv[1:]:  # MARKET=YYYY-MM-DD pins a session
+    mk, day = arg.split("=")
+    last_sessions[mk] = day
 print("latest candidate_day sessions:", last_sessions)
 for market in ["KR", "US"]:
     day = cd[(cd.market == market) & (cd.session == last_sessions[market])].drop_duplicates(["symbol"])
@@ -124,8 +127,9 @@ for market in ["KR", "US"]:
         iid = cmap.get(r.symbol)
         cols = vals.get(iid)
         if cols is None:
-            old["UNGRADED(no story run)"] += 1
-            new["UNGRADED(no story run)"] += 1
+            why = "UNMAPPED(code not in setup_events)" if iid is None else "NO_STORY_ROW"
+            old[why] += 1
+            new[why] += 1
             by_card[r.grade]["UNGRADED"] += 1
             continue
         rd = readings(market, lambda c: cols.get(c))
