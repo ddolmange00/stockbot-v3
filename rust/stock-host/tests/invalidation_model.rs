@@ -1518,8 +1518,8 @@ fn an_x_stop_loss_refused_on_the_market_data_goes_as_the_protective_sell_after_a
         kst(15, 22, 31),
     );
     // FIX-1029: the repeat's escalation names the refuser's words after its own sentence.
-    let escalated: Vec<&str> = lot
-        .exec(vec![refused])
+    let repeat = lot.exec(vec![refused]);
+    let escalated: Vec<&str> = repeat
         .outputs
         .iter()
         .filter_map(|output| match output {

@@ -1282,7 +1282,8 @@ fn refused_exits_are_one_exit_rejected_row_per_exit_and_day() {
         "거부 사유별 QUOTE_STALE 2 · 마지막 거부 원문: quote 90000000000ns old, tolerance \
          60000000000ns"
     );
-    assert_eq!(stop["link"]["drawer"], "runtimePosition");
+    // This world commits no runner position row (`position_state`): the symbol's drawer.
+    assert_eq!(stop["link"]["drawer"], "symbol");
     let sold = rows
         .iter()
         .find(|row| row["cause"] == "PROTECTIVE_STOP")
