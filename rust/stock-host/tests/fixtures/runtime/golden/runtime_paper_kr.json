@@ -17,6 +17,11 @@
       "source_tr": "VTTC8908R",
       "total_eval": "99990000",
       "total_eval_as_of": "2023-11-14T22:13:16.000000Z",
+      "total_eval_basis": null,
+      "total_eval_basis_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "증권사가 총평가금액을 적음 — 서버가 더하지 않음"
+      },
       "total_eval_blank_reason": null,
       "total_eval_source_tr": "VTTC8434R",
       "usable_now": true,
