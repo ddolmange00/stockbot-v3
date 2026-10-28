@@ -1641,6 +1641,29 @@ fn an_unfilled_day_leg_is_re_armed_the_next_session_with_x_unchanged() {
     assert_ne!(plan.intents[0].intent_id().as_str(), first);
 }
 
+/// 2026-10-29 (the lead's item 2: 047050's and 171090's legs, sent 10-28, ended by the broker's
+/// daily-order reconciliation at 16:00 KST — "a DAY order past its trade date"): a leg whose `DAY`
+/// order is stated ended after the close is re-armed at the next session's first print and laid at
+/// once, that print 10,500 standing 550 over it — more than the entry ATR (400): legs rest at any
+/// distance while the scenario lives (FIX-1025 C4's reach gone).
+#[test]
+fn a_day_leg_ended_after_the_close_is_re_armed_and_laid_however_far_the_print() {
+    let mut lot = Lot::starter_filled();
+    let first = one_plan(&lot.mark(9_990, kst(10, 6, 0))).1.intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    lot.ack(&first, kst(10, 6, 1));
+    lot.expire(&first, kst(16, 0, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
+    let next = lot.mark(10_500, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Working);
+    let (cause, plan) = one_plan(&next);
+    assert_eq!(cause, Cause::LadderLeg);
+    assert_eq!(plan.intents[0].limit(), Some(price(9_950)));
+    assert_eq!(plan.intents[0].qty(), shares(47));
+}
+
 /// PM 97 (2026-10-11): a leg the stop in force rose over stays reaped — the
 /// next session never re-arms it (`LADDER_REARM`), and a print inside its old
 /// band, over the stop, sends nothing: re-armed, it could only be folded
