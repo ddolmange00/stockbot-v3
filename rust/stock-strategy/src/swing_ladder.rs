@@ -91,6 +91,11 @@
 //!               else max(min(L0 − 2.0 ATR, leg1 − 0.75 ATR), X)
 //!               each on the tick grid (down); a leg less than 0.75 ATR under the tranche above
 //!               does not fit — it and every deeper leg are not laid
+//! under X     = 2026-10-29 (the lead's 06:5x order, 정민님 "3차진입까지"): short of two legs over X,
+//!               one more at the highest frozen support in [H + 0.25 ATR, X) at least 0.75 ATR
+//!               under the tranche above — never a fallback level there; X's close still ends
+//!               the whole lot, that leg with it (replay: KR +0.002 R, US −0.0007 R, each within
+//!               its noise; the third leg laid 7 → 14 % KR, 16 → 26 % US)
 //! weights     = starter 2 + one per leg not laid · each leg 1  (2:1:1; one leg 3:1; none 4 — the
 //!               starter alone on the whole B')                                             [U]
 //! qᵢ          = floor(wᵢ × B' / D) as V1, ≤ the ADV cap, a leg ≤ the tranche above; a leg at 0
@@ -200,6 +205,10 @@ pub const MAX_TRANCHES: usize = 3;
 /// The starter takes this share of the planned shares: one third
 /// (`STRATEGY.md` §5-2 "계획 1R 의 1/3"; legacy `first_tranche_fraction`).
 pub const STARTER_DENOMINATOR: i64 = 3;
+
+/// 2026-10-29 (the lead's 06:5x order): a leg under `X` ([`plan_entry_half`]) rests at or over
+/// `H` plus this share of the D1 ATR, ppm (0.25).
+pub const UNDER_X_LEG_FLOOR_ATR_PPM: i128 = 250_000;
 
 /// A price level as `raw × PPM` at the price's scale — exact for any ATR or
 /// retrace offset of a raw price.
@@ -946,6 +955,30 @@ pub fn plan_entry_half(
             }
             legs.push((price_raw, source));
             above = price_raw * PPM;
+        }
+        // 2026-10-29 (the lead's 06:5x order, 정민님 "3차진입까지"): short of two legs over X,
+        // one more may rest between X and H — only at a support the caller hands (a real band:
+        // no fallback level there), at or over H + 0.25 ATR and the gap under the tranche above.
+        // X's close still
+        // ends the whole lot, this leg with it; Σ qᵢ (pᵢ − H) ≤ B' as for every leg.
+        if legs.len() < MAX_LEGS {
+            let lowest = h * PPM + UNDER_X_LEG_FLOOR_ATR_PPM * atr;
+            let under_x = input
+                .supports_below
+                .iter()
+                .map(|level| level * PPM)
+                .filter(|level| *level >= lowest && *level < floor && above - level >= gap)
+                .max();
+            if let Some(level) = under_x {
+                let raw = i64::try_from(level.div_euclid(PPM)).map_err(|_| LadderRefusal::Tick)?;
+                let price = Price::new(raw, scale).map_err(|_| LadderRefusal::Tick)?;
+                let price = round_to_market_tick(input.market, price, RoundMode::Down)
+                    .map_err(|_| LadderRefusal::Tick)?;
+                let price_raw = i128::from(price.raw());
+                if price_raw * PPM >= lowest && price_raw < x && above - price_raw * PPM >= gap {
+                    legs.push((price_raw, LegSource::Structure));
+                }
+            }
         }
     }
     loop {

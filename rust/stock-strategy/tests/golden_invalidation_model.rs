@@ -614,6 +614,39 @@ fn the_v2_entry_is_the_starter_at_two_and_its_legs_stand_clear_of_the_tranche_ab
     assert_eq!((plan.planned_qty, plan.planned_notional), (25, 1_229_400));
 }
 
+/// 2026-10-29 (the lead's 06:5x order): short of two legs over X, a V2 plan lays one more between X
+/// and H — only at a frozen support, at or over H + 0.25 ATR and 0.75 ATR under the tranche above.
+/// Starter 50,000, X 49,000, H 48,000, ATR 1,000: leg 1 on the ATR at 49,000 = X; leg 2's ATR
+/// level falls on X, 0 under leg 1 — not laid. A support at 48,250 (H + 250, 750 under 49,000)
+/// is laid: weights 2 · 1 · 1, p − H = 2,000 · 1,000 · 250, D = 5,250, S = 197,250, B' = 100,000
+/// (cap × D / S = 106,463); q = 38 · 19 · 19, Σ qᵢ (pᵢ − H) = 99,750. No support, one at 48,200
+/// (under H + 0.25 ATR) or one at 48,600 (400 under leg 1): nothing under X.
+#[test]
+fn the_v2_ladder_lays_a_leg_under_x_only_at_a_support_over_h() {
+    let lines = (50_000, None, 49_000, 48_000);
+    let plan = |supports: &[i128]| {
+        ladder_on(
+            LadderGeometry::V2,
+            lines,
+            100_000,
+            4_000_000,
+            supports,
+            Some(1_000),
+        )
+        .expect("V2 plans")
+    };
+    let under = plan(&[48_250]);
+    assert_eq!(under.legs, [tranche(49_000, 19), tranche(48_250, 19)]);
+    assert_eq!(under.leg_sources, [LegSource::Atr, LegSource::Structure]);
+    assert_eq!(under.starter_qty, 38);
+    assert_eq!(under.planned_risk, 99_750);
+    for supports in [&[][..], &[48_200][..], &[48_600][..]] {
+        let plan = plan(supports);
+        assert_eq!(plan.legs.len(), 1, "{supports:?}");
+        assert_eq!(plan.legs[0].price, px(49_000), "{supports:?}");
+    }
+}
+
 /// FIX-1025 H2: no support at all — V1 lays no leg (ATR alone never invents one); V2 lays both on
 /// the ATR: leg1 = 49,800 − 1,000 = 48,800, leg2 = min(49,800 − 2,000, 48,800 − 750) = 47,800.
 /// No main → weights 2 · 1 · 1: p − H = 4,300 · 3,300 · 2,300, D = 14,200, S = 196,200, B' =

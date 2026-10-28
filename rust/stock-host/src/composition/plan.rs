@@ -5899,11 +5899,22 @@ fn size_entry_half(
     }
     let atr = scenario_atr(coordinates.stop().unwrap_or(stop), x, x_model);
     let frozen = coordinates.ladder_legs();
-    let supports: Vec<i128> = frozen
+    let mut supports: Vec<i128> = frozen
         .iter()
         .filter(|level| level.scale() == limit.scale())
         .map(|level| i128::from(level.raw()))
         .collect();
+    // 2026-10-29 (the lead's 06:5x order, 정민님 "3차진입까지"): the real support bands under X a
+    // leg may rest on between X and H (`plan_entry_half`) — the decision's `STRUCTURE.CONFLUENCE`
+    // bands, their upper edges; the scenario freezes none there (its X sits under its frozen legs).
+    if let Ok(zones) = &facts.zones {
+        supports.extend(
+            zones
+                .iter()
+                .filter(|zone| zone.1.scale() == limit.scale() && zone.1.raw() < x.raw())
+                .map(|zone| i128::from(zone.1.raw())),
+        );
+    }
     let context = context_axes(facts)?;
     // Decision h: the budget is the 1R alone; the chain is recorded.
     let budget = risk_budget(base, i128::from(risk_ppm));
@@ -5996,6 +6007,13 @@ fn size_entry_half(
         ),
     ];
     ladder_source(frozen, &mut numbers)?;
+    if let Some(under) = ladder.legs.iter().find(|leg| leg.price.raw() < x.raw()) {
+        numbers.push((
+            "ladder_leg_under_x",
+            i128::from(under.price.raw()),
+            under.price.scale(),
+        ));
+    }
     Ok(Ok(Sized {
         qty: i64::try_from(qty).map_err(internal)?,
         limit,

@@ -44,8 +44,8 @@ use stock_host::composition::plan::{
     MAX_STOP_WIDTH_BP, MacroDial, MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput,
     PlanMarket, PlanPolicy, RankEntry, RankHold, RankInput, RankTable, RebuyGate,
     SETUP_TYPE_RISK_TIERS_V1, SetupCapital, SizingContext, SkippedDraft, StarterBatch,
-    StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id,
-    hold_request_on, plan, plan_together, rank_of, standing_order, starter_draft,
+    StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, Zone, entry_intent_id,
+    entry_lot_id, hold_request_on, plan, plan_together, rank_of, standing_order, starter_draft,
     starter_intent_id, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
@@ -4903,6 +4903,61 @@ fn every_entry_on_the_v2_ladder_pin_is_staged_with_its_legs() {
     let batch = case.ok();
     assert_eq!(intents(&batch), [entry_intent_id(&c2, at)]);
     assert!(batch.setup_ladders.is_empty(), "one tranche, no legs");
+}
+
+/// 2026-10-29 (the lead's 06:5x order, 정민님 "3차진입까지"): short of two legs over X, the staged
+/// entry lays one more between X and H — only on a real support band (the decision's
+/// `STRUCTURE.CONFLUENCE` band, its upper edge), at or over H + 0.25 ATR and 0.75 ATR under the
+/// tranche above. C2 on S03S's V2 pin, E 10 000, X 9 400, H 9 200 (cushion 0.5 → ATR 400):
+///
+/// ```text
+/// over X     leg2 = max(min(9 600, 9 700), 9 400) = 9 600; leg3's ATR level falls on X 9 400,
+///            200 under leg2 — not laid
+/// under X    a band 9 250–9 300: 9 300 = H + 100 (0.25 ATR), 300 under 9 600 → laid
+///            weights 2 · 1 · 1, D = 1 600 + 400 + 100 = 2 100: q = 47 · 23 · 23, risk 49 100
+/// no band    weights 3 · 1, D = 2 400 + 400 = 2 800: q = 53 · 17
+/// ```
+#[test]
+fn a_staged_entry_lays_a_third_leg_under_x_only_on_a_support_band() {
+    let at = at_default();
+    let run = |zones: Result<Vec<Zone>, &'static str>| {
+        let mut case = setup_case(at);
+        case.active
+            .members
+            .insert(S03S.to_string(), on_ladder_v2(S03S));
+        let c2 = case.add_at_floor(
+            setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+            Geometry {
+                entry: 10_000,
+                stop: Some(9_200),
+                target: None,
+            },
+            Some(9_400),
+        );
+        case.facts("KRX:005930").zones = zones;
+        let batch = case.ok();
+        let intent = entry_intent_id(&c2, at);
+        let legs: Vec<(i64, i64)> = batch.setup_ladders[&intent]
+            .rungs
+            .iter()
+            .map(|rung| (rung.price.raw(), rung.qty.raw()))
+            .collect();
+        (
+            batch.plans[0].intents[0].qty().raw(),
+            legs,
+            numbers(capital_of(&batch, &c2, at)),
+        )
+    };
+    let band: Zone = (price(9_250), price(9_300), 3, 2, Ok(0.6), false);
+    let (first, legs, capital) = run(Ok(vec![band]));
+    assert_eq!(first, 47);
+    assert_eq!(legs, [(9_600, 23), (9_300, 23)]);
+    assert_eq!(capital["planned_risk"], (49_100, 0));
+    assert_eq!(capital["ladder_leg_under_x"], (9_300, 0));
+    let (first, legs, capital) = run(Err("NO_CONFLUENCE_FACT"));
+    assert_eq!(first, 53);
+    assert_eq!(legs, [(9_600, 17)]);
+    assert!(!capital.contains_key("ladder_leg_under_x"));
 }
 
 /// 2026-10-29 (the lead's 06:5x order): on the V2 ladder pin a setup ladder's legs keep 0.75 D1 ATR
