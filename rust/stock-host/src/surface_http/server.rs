@@ -247,10 +247,9 @@ pub fn router(state: AppState) -> Router {
 async fn note_request(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let now = now_us();
     state.store.touch(now);
-    if let Some(refused) = first_tick_gate(
-        request.uri().path(),
-        state.store.first_tick_running_us(now),
-    ) {
+    if let Some(refused) =
+        first_tick_gate(request.uri().path(), state.store.first_tick_running_us(now))
+    {
         return refused;
     }
     next.run(request).await
@@ -2537,7 +2536,13 @@ mod tests {
         for path in ["/api/v1/runtime/portfolio", "/api/v1/command"] {
             assert!(first_tick_gate(path, Some(0)).is_some(), "{path}");
         }
-        for path in ["/api/v1/health", "/", "/index.html", "/assets/app.js", "/ws/v1"] {
+        for path in [
+            "/api/v1/health",
+            "/",
+            "/index.html",
+            "/assets/app.js",
+            "/ws/v1",
+        ] {
             assert!(first_tick_gate(path, Some(0)).is_none(), "{path}");
         }
         assert!(first_tick_gate("/api/v1/safety", None).is_none());
