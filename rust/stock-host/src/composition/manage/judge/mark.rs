@@ -30,10 +30,10 @@ use stock_position::{ExitReason, PositionPhase, Rule};
 use super::super::{
     Cause, Decision, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManageGates,
     ManageOutput, ManagedLot, Mark, Work, actionable, before_rebase, deadline_passed,
-    fact_event_id, gates_of, hold, note_guard_covers, note_session, observation, observe_focus,
-    reduce, suspect_unrebased, tape_error, withdraw_invalidated_entry, withdraw_zone_legs,
+    fact_event_id, gates_of, hold, note_guard_covers, note_session, observe_focus,
+    suspect_unrebased, tape_error, withdraw_invalidated_entry, withdraw_zone_legs,
 };
-use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
+use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
 use super::memory::{
     exit_state, extended_state, set_exit_state, set_extended_state, set_tp1_state, tp1_state,
@@ -280,7 +280,7 @@ pub(in crate::composition::manage) fn mark_tick(
             tp1_tick(
                 work,
                 lot,
-                (package, &instrument, account, gates),
+                (package, &instrument, account),
                 (mark, price),
                 calendar,
                 now,
@@ -401,11 +401,10 @@ pub(in crate::composition::manage) fn mark_tick(
 fn tp1_tick(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
-    (package, instrument, account, gates): (
+    (package, instrument, account): (
         &super::super::PmPackage,
         &InstrumentGates,
         &super::super::AccountGates,
-        &ManageGates,
     ),
     (mark, price): (&Mark<'_>, DecisionPrice),
     calendar: &dyn MarketCalendar,
