@@ -72,6 +72,139 @@
       "source_tr": null,
       "status": "NOT_DECLARED"
     },
+    "capital": {
+      "addbuy_reserved": {
+        "amount": null,
+        "as_of": null,
+        "blank_reason": {
+          "code": "NOT_READY",
+          "text": "러너 모의 계좌 상태 파일 없음 — 러너가 기동하면 씀"
+        },
+        "source": "RUNNER_PLAN_RESERVE"
+      },
+      "addbuy_unfunded": {
+        "amount": null,
+        "as_of": null,
+        "blank_reason": {
+          "code": "NOT_READY",
+          "text": "러너 모의 계좌 상태 파일 없음 — 러너가 기동하면 씀"
+        },
+        "source": "RUNNER_PLAN_RESERVE"
+      },
+      "basis": "신규 진입 가능 + 추매 예약 = 러너가 판단한 현금(증권사 주문가능현금 − 그 응답 뒤 보낸 매수) · 증권사 주문가능현금은 걸린 매수 주문 금액을 이미 뺀 값 · 총평가금액 대조는 값이 모자라 하지 않음",
+      "check": {
+        "broker_cash_in_total": null,
+        "broker_cash_in_total_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "증권사 총평가금액 또는 보유 평가금액 합",
+          "quality": "값 없음",
+          "text": "증권사 총평가금액 또는 보유 평가금액 합 없음 — 대조하지 않음"
+        },
+        "gap": null,
+        "gap_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "대조할 값",
+          "quality": "값 없음",
+          "text": "대조할 값 없음 — 대조하지 않음"
+        },
+        "orderable_cash": null,
+        "orderable_cash_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "증권사 주문가능현금",
+          "quality": "값 없음",
+          "text": "증권사 주문가능현금 없음 — 대조하지 않음"
+        },
+        "plan_cash": null,
+        "plan_cash_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "러너 계획 예약",
+          "quality": "값 없음",
+          "text": "러너 계획 예약 없음 — 대조하지 않음"
+        },
+        "plan_cash_vs_orderable": null,
+        "plan_cash_vs_orderable_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "러너 계획 예약 또는 증권사 주문가능현금",
+          "quality": "값 없음",
+          "text": "러너 계획 예약 또는 증권사 주문가능현금 없음 — 대조하지 않음"
+        },
+        "plan_closes": null,
+        "plan_closes_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "러너 계획 예약",
+          "quality": "값 없음",
+          "text": "러너 계획 예약 없음 — 대조하지 않음"
+        },
+        "plan_parts": null,
+        "plan_parts_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "러너 계획 예약",
+          "quality": "값 없음",
+          "text": "러너 계획 예약 없음 — 대조하지 않음"
+        },
+        "runner_cash_parts": null,
+        "runner_cash_parts_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "러너 계획 예약 또는 걸린 매수 주문",
+          "quality": "값 없음",
+          "text": "러너 계획 예약 또는 걸린 매수 주문 없음 — 대조하지 않음"
+        }
+      },
+      "currency": "USD",
+      "free_cash": {
+        "amount": null,
+        "as_of": null,
+        "blank_reason": {
+          "code": "NOT_READY",
+          "text": "러너 모의 계좌 상태 파일 없음 — 러너가 기동하면 씀"
+        },
+        "source": "RUNNER_PLAN_RESERVE"
+      },
+      "holdings_value": {
+        "amount": null,
+        "as_of": null,
+        "blank_reason": {
+          "code": "NOT_READY",
+          "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+        },
+        "source": "DESK_MARKS"
+      },
+      "invested": {
+        "amount": null,
+        "as_of": null,
+        "blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "원천 응답",
+          "quality": "값 없음",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        },
+        "source": "BROKER_PURCHASE"
+      },
+      "plan_lots": null,
+      "plan_lots_blank_reason": {
+        "code": "NOT_READY",
+        "text": "러너 모의 계좌 상태 파일 없음 — 러너가 기동하면 씀"
+      },
+      "total_eval": {
+        "amount": null,
+        "as_of": null,
+        "blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "원천 응답",
+          "quality": "값 없음",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        },
+        "source": "BROKER_TOTAL_EVAL"
+      },
+      "working_buys": {
+        "amount": "0",
+        "as_of": "2023-11-14T22:13:21.000000Z",
+        "blank_reason": null,
+        "count": 0,
+        "source": "RUNNER_HARD_RESERVED"
+      }
+    },
+    "capital_blank_reason": null,
     "holdings": [],
     "market": "US",
     "risk_budget": {

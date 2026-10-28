@@ -774,7 +774,12 @@ fn capital_of(
     let now_ns = now_us.saturating_mul(super::NANOS_PER_MICRO);
     let unsettled = (market == "US")
         .then(|| {
-            super::broker_book::UnsettledUsClose::of_runtime(config, tx, &account.account_id, now_ns)
+            super::broker_book::UnsettledUsClose::of_runtime(
+                config,
+                tx,
+                &account.account_id,
+                now_ns,
+            )
         })
         .flatten();
     let (book, _) = super::broker_book::block_in(

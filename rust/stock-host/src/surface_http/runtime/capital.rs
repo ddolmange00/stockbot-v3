@@ -244,12 +244,9 @@ pub(super) fn plan_read(
             Some(crate::shadow_config::PLAN_RESERVE_NOT_PLANNED) => {
                 not_applicable("러너가 이 계좌를 계획하지 않음(제외) — 예약 없음")
             }
-            Some(crate::shadow_config::PLAN_RESERVE_NOT_READ) => not_ready(
-                "러너가 기동 뒤 아직 이 계좌를 읽지 않음",
-                None,
-                None,
-                "",
-            ),
+            Some(crate::shadow_config::PLAN_RESERVE_NOT_READ) => {
+                not_ready("러너가 기동 뒤 아직 이 계좌를 읽지 않음", None, None, "")
+            }
             _ => unjudgeable("러너가 계획 예약을 비워 씀", source, "값 없음"),
         });
     }
@@ -286,7 +283,8 @@ pub(super) fn plan_read(
             ));
         }
         (Some(_), Some(beat))
-            if now_ns.saturating_sub(beat.sent_at_ns) > super::display::HEARTBEAT_STALE_AFTER_NS =>
+            if now_ns.saturating_sub(beat.sent_at_ns)
+                > super::display::HEARTBEAT_STALE_AFTER_NS =>
         {
             return Err(stale(
                 format!(
@@ -299,7 +297,9 @@ pub(super) fn plan_read(
         _ => {}
     }
     if reserve["cash_basis"].as_str() != Some(crate::shadow_config::PLAN_CASH_BROKER) {
-        let code = reserve["ledger_cash_code"].as_str().unwrap_or("사유 코드 없음");
+        let code = reserve["ledger_cash_code"]
+            .as_str()
+            .unwrap_or("사유 코드 없음");
         return Err(not_ready(
             format!(
                 "증권사 현금을 쓸 수 없어({code}) 러너가 장부 현금으로 판단 — 신규 진입 멈춤, 증권사 현금이 돌아오면 다시 씀"
@@ -407,11 +407,7 @@ pub(super) fn block(inputs: &Inputs<'_>) -> Value {
         }),
         valuation["marks_oldest_as_of"].as_str().map(str::to_string),
         "DESK_MARKS",
-        || {
-            not_applicable(
-                "기준가로 평가한 보유 행이 없음 — 보유가 없거나 모든 행에 기준가가 없음",
-            )
-        },
+        || not_applicable("기준가로 평가한 보유 행이 없음 — 보유가 없거나 모든 행에 기준가가 없음"),
     );
 
     let pnl = &book["pnl_total"];
@@ -456,7 +452,13 @@ pub(super) fn block(inputs: &Inputs<'_>) -> Value {
             plan.clone().map(|p| pick(&p)),
             plan.as_ref().ok().and_then(|p| p.stated_at.clone()),
             "RUNNER_PLAN_RESERVE",
-            || unjudgeable("러너가 계획 예약 시각을 적지 않음", "stated_at_ns", "값 없음"),
+            || {
+                unjudgeable(
+                    "러너가 계획 예약 시각을 적지 않음",
+                    "stated_at_ns",
+                    "값 없음",
+                )
+            },
         )
     };
     let addbuy_reserved = plan_item(|p| p.reserved);
@@ -503,7 +505,9 @@ fn check(
         .map(Exact::is_zero);
     let vs_orderable = plan.zip(orderable).and_then(|(p, o)| p.cash.sub(o));
     let in_total = total.zip(holdings_eval).and_then(|(t, e)| t.sub(e));
-    let runner = parts.zip(working).and_then(|(parts, w)| parts.add(w.amount));
+    let runner = parts
+        .zip(working)
+        .and_then(|(parts, w)| parts.add(w.amount));
     let gap = in_total.zip(runner).and_then(|(t, r)| t.sub(r));
     let text = |v: Option<Exact>| v.map(Exact::text);
     let mut out = json!({
@@ -525,14 +529,20 @@ fn check(
             "runner_cash_parts" => "러너 계획 예약 또는 걸린 매수 주문",
             _ => "대조할 값",
         };
-        unjudgeable(format!("{missing} 없음 — 대조하지 않음"), missing, "값 없음")
+        unjudgeable(
+            format!("{missing} 없음 — 대조하지 않음"),
+            missing,
+            "값 없음",
+        )
     });
     let unfunded = plan.is_some_and(|p| !p.unfunded.is_zero());
     let mut basis = String::from(
         "신규 진입 가능 + 추매 예약 = 러너가 판단한 현금(증권사 주문가능현금 − 그 응답 뒤 보낸 매수)",
     );
     if unfunded {
-        basis.push_str(" · 추매 부족 = 현금이 담지 못한 계획 몫(현금을 잡지 않고, 그 다리는 걸지 않음)");
+        basis.push_str(
+            " · 추매 부족 = 현금이 담지 못한 계획 몫(현금을 잡지 않고, 그 다리는 걸지 않음)",
+        );
     }
     basis.push_str(" · 증권사 주문가능현금은 걸린 매수 주문 금액을 이미 뺀 값");
     match gap {
@@ -575,7 +585,8 @@ mod tests {
             "pnl_total": {"purchase": "80184620", "eval": "79616540", "pnl": "-568080"},
             "holdings_as_of": "2026-10-28T03:20:52Z",
         });
-        let valuation = json!({"market_value": "79620000", "marks_oldest_as_of": "2026-10-28T03:20:00Z"});
+        let valuation =
+            json!({"market_value": "79620000", "marks_oldest_as_of": "2026-10-28T03:20:00Z"});
         let rows = [
             json!({"reservation_id": "buy:253590", "account_id": "KR-PAPER-1", "amount": "7476045",
                    "reservation_class": "HARD_RESERVED", "state": "BROKER_ACK"}),
@@ -621,7 +632,10 @@ mod tests {
         assert_eq!(check["runner_cash_parts"], "17688169");
         assert_eq!(check["gap"], "-754");
         let basis = out["basis"].as_str().expect("basis");
-        assert!(basis.contains("신규 진입 가능 + 추매 예약 = 러너가 판단한 현금"), "{basis}");
+        assert!(
+            basis.contains("신규 진입 가능 + 추매 예약 = 러너가 판단한 현금"),
+            "{basis}"
+        );
         assert!(basis.contains("차이 -754"), "{basis}");
         assert!(
             crate::surface_http::blank::reasonless_nulls(&out).is_empty(),
@@ -641,9 +655,18 @@ mod tests {
             broker_why: Some("이 시장의 계좌를 정하지 못함"),
             valuation: &json!({"market_value": null, "market_value_blank_reason":
                 {"code": "NOT_READY", "text": "증권사 보유 없음"}}),
-            working: Err(unjudgeable("runtime.sqlite 를 읽지 못함", "runtime.sqlite", "값 없음")),
+            working: Err(unjudgeable(
+                "runtime.sqlite 를 읽지 못함",
+                "runtime.sqlite",
+                "값 없음",
+            )),
             read_at: None,
-            plan: Err(not_ready("러너가 기동 뒤 아직 이 계좌를 읽지 않음", None, None, "")),
+            plan: Err(not_ready(
+                "러너가 기동 뒤 아직 이 계좌를 읽지 않음",
+                None,
+                None,
+                "",
+            )),
         });
         for key in [
             "total_eval",
@@ -656,9 +679,15 @@ mod tests {
         ] {
             assert!(out[key]["amount"].is_null(), "{key}: {out}");
             let why = &out[key]["blank_reason"];
-            assert!(why["code"].is_string() && why["text"].is_string(), "{key}: {why}");
+            assert!(
+                why["code"].is_string() && why["text"].is_string(),
+                "{key}: {why}"
+            );
         }
-        assert_eq!(out["holdings_value"]["blank_reason"]["text"], "증권사 보유 없음");
+        assert_eq!(
+            out["holdings_value"]["blank_reason"]["text"],
+            "증권사 보유 없음"
+        );
         assert_eq!(
             out["free_cash"]["blank_reason"]["text"],
             "러너가 기동 뒤 아직 이 계좌를 읽지 않음"
@@ -727,12 +756,18 @@ mod tests {
         write(ledger, Value::Null);
         let why = read(Some(&beat(42, now))).unwrap_err();
         assert_eq!(why["code"], "NOT_READY");
-        assert!(why["text"].as_str().unwrap().contains("BROKER_READ_STALE"), "{why}");
+        assert!(
+            why["text"].as_str().unwrap().contains("BROKER_READ_STALE"),
+            "{why}"
+        );
         write(
             Value::Null,
             json!({"code": crate::shadow_config::PLAN_RESERVE_NOT_PLANNED, "detail": "x"}),
         );
-        assert_eq!(read(Some(&beat(42, now))).unwrap_err()["code"], "NOT_APPLICABLE");
+        assert_eq!(
+            read(Some(&beat(42, now))).unwrap_err()["code"],
+            "NOT_APPLICABLE"
+        );
         assert_eq!(
             plan_read(&dir, "US-PAPER-1", 0, Some(&beat(42, now)), now).unwrap_err()["code"],
             "UNJUDGEABLE"

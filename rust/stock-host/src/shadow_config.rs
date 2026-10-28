@@ -5803,9 +5803,9 @@ impl RunnerPaper {
         }
         // A plan reservation that moved alone waits out the rewrite interval.
         let reserve_now = self.reserve_due
-            && self.written_ns.is_none_or(|at| {
-                now.unix_ns.saturating_sub(at) >= PLAN_RESERVE_REWRITE_NS
-            });
+            && self
+                .written_ns
+                .is_none_or(|at| now.unix_ns.saturating_sub(at) >= PLAN_RESERVE_REWRITE_NS);
         if !lines.is_empty() || self.file_due || reserve_now {
             self.file_due = true;
             let written = {

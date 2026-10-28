@@ -3643,7 +3643,10 @@ fn plan_reserve(manage: &ManageRuntime, view: &mut CapitalView) -> Result<PlanFu
 /// the lot's price grid; null = no reach rule).
 fn plan_reserve_doc(funding: &PlanFunding, scale: u8) -> serde_json::Value {
     let mut doc = plan_reserve_figures(funding, scale);
-    if let Some(lots) = doc.get_mut("lots").and_then(serde_json::Value::as_array_mut) {
+    if let Some(lots) = doc
+        .get_mut("lots")
+        .and_then(serde_json::Value::as_array_mut)
+    {
         for (row, lot) in lots.iter_mut().zip(&funding.lots) {
             row["reach_floor"] = serde_json::json!(lot.reach_floor);
         }
