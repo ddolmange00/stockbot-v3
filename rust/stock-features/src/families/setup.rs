@@ -6,9 +6,10 @@
 //!
 //! * `setup_arm` / `setup_fire` — a SetupV2 package's playbook trigger table
 //!   (`playbook_entry::decide`) on the price lane (`SetupContext::price_tf`) and the candidate's
-//!   live print (`SubjectAnchors::live_print`): a resting rule (PB-PULL, PB-RET, PB-REV,
-//!   PB-BRK-PB) decides with or without them — its limit rests at `E` — and PB-BRK reads them for
-//!   the session's print at `E`. Otherwise the STR-31 timing kernel
+//!   live print (`SubjectAnchors::live_print`, the latest price when it is newer than the lane's
+//!   last bar): a resting rule (PB-PULL, PB-RET, PB-REV, PB-BRK-PB and — 2026-10-28 — PB-BRK
+//!   before its breakout, its `E` the factory's pre-breakout line) decides with or without them —
+//!   its limit rests at `E`. Otherwise the STR-31 timing kernel
 //!   (`setup_entry::arm_fire`) on the price lane; a signal-bar timing reads the lane since ready
 //!   instead. The table's rule is the support's playbook, else the pair's. A PB-BRK pair whose
 //!   breakout a D1 close confirmed (`after_breakout_now`, no support) trades as PB-BRK-PB. The
@@ -679,34 +680,6 @@ mod tests {
         let supplied = supply(sources, &["setup_arm", "setup_fire"], &subjects);
         assert_eq!(truths(&supplied, "setup_fire", 3), ok(&[true, false, true]));
         assert_eq!(truths(&supplied, "setup_arm", 3), ok(&[true, false, true]));
-    }
-
-    /// FIX-1021 §2-2: the candidate's live print fires PB-BRK — a print at E in the session, the
-    /// minute it is in not yet complete — and a print under E does not.
-    #[test]
-    fn the_live_print_fires_a_breakout() {
-        use stock_data::structure::playbook_entry::Tick;
-        let mut sources = market(&["000001", "000002"]);
-        for instrument in ["000001", "000002"] {
-            sources.set_bars(
-                MarketId::Kr,
-                instrument,
-                Timeframe::M1,
-                today(MIN, &[9_900, 9_950]),
-            );
-        }
-        let printed = |instrument: &str, high: i64| {
-            let mut subject = candidate(instrument, brk());
-            subject.anchors.live_print = Some(Tick {
-                at_ns: NOW - 1_000_000_000,
-                high: p(high),
-                close: p(high - 5),
-            });
-            subject
-        };
-        let subjects = [printed("000001", 10_010), printed("000002", 9_990)];
-        let supplied = supply(sources, &["setup_fire"], &subjects);
-        assert_eq!(truths(&supplied, "setup_fire", 2), ok(&[true, false]));
     }
 
     /// No sessions cannot place the instant: the sessions are an input.

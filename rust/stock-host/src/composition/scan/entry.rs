@@ -6,7 +6,7 @@
 //! ```text
 //! subjects   one per candidate (subject): the scenario's E, X, H, ready and the detection, the
 //!            pair and its support, the momentum anchor, the package's parameters, the view's
-//!            live print (live_print: OHLCV.S1, what a breakout fires on)
+//!            live print (live_print: OHLCV.S1, the playbook table's latest price)
 //! supply     the feature layer over the view's lanes (candidate_sources): the setup and
 //!            momentum kernels (setup_arm, setup_fire, setup_x_broken, mom_arm, mom_fire,
 //!            mom_x_broken), the chase record
@@ -350,18 +350,17 @@ pub(super) fn candidate_sources(
 }
 
 /// The view's latest live print (`OHLCV.S1`) on `entry`'s scale, when its quality may be decided
-/// on (`HEALTHY`, `DEGRADED`): what the playbook table's PB-BRK fires on without waiting for its
-/// minute to complete (FIX-1021 §2-2). `None` without one.
+/// on (`HEALTHY`, `DEGRADED`): the playbook table's latest price when it is newer than the lane's
+/// last bar (`playbook_entry` module doc). `None` without one.
 fn live_print(context: &Context<'_>, entry: Price) -> Option<Tick> {
     let fact = context.view.facts.get(&CapabilityId(PRINTS.to_owned()))?;
     if !matches!(fact.quality, Quality::Healthy | Quality::Degraded) {
         return None;
     }
-    let on_scale = |key: &str| fact.values.get(key)?.normalize_to(entry.scale()).ok();
+    let close = fact.values.get("close")?.normalize_to(entry.scale()).ok()?;
     Some(Tick {
         at_ns: fact.occurred_at_ns,
-        high: on_scale("high")?,
-        close: on_scale("close")?,
+        close,
     })
 }
 

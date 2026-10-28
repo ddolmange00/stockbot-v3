@@ -489,13 +489,23 @@ impl Runner {
                 pass.no_preview += 1;
                 continue;
             };
+            // 2026-10-28: PB-BRK rests on its pre-breakout line only (the V2 factory's
+            // `SCENARIO_PRE_BREAKOUT`, `E` a D1 ATR under the pivot). A PB-BRK scenario whose `E` is
+            // the pivot (a `SETUP_SCENARIO_FACTORY_V1` version's) is no resting kind — a buy limit
+            // at the pivot under the market would buy at once inside the base: the scan's own
+            // trigger enters it, as before.
+            let playbook = basis.playbook().filter(|playbook| {
+                *playbook != stock_strategy::playbook::Playbook::Brk
+                    || scenario.coordinates().support().is_some_and(|support| {
+                        support.cause == stock_domain::scenario::SupportRevision::PRE_BREAKOUT
+                    })
+            });
             if !eligible(
                 preview.scores.grade.as_deref(),
-                basis.playbook(),
+                playbook,
                 &self.resting_policy,
             ) {
-                if basis
-                    .playbook()
+                if playbook
                     .and_then(EntryKind::of_playbook)
                     .is_some_and(|kind| kind == EntryKind::Resting)
                 {

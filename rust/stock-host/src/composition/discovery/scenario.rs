@@ -199,7 +199,12 @@ pub fn phase(record: &CandidateRecord, ir: &NormalizedStrategyIr) -> ScenarioSta
     let Some(scenario) = record.scenario() else {
         return ScenarioState::Own;
     };
-    if scenario.coordinates().support().is_some() {
+    // A pre-breakout scenario (2026-10-28) is the pair's own, not a support band's.
+    if scenario
+        .coordinates()
+        .support()
+        .is_some_and(stock_domain::scenario::SupportRevision::is_band)
+    {
         return ScenarioState::Support;
     }
     let pair_brk = ir
@@ -259,7 +264,9 @@ fn subject(record: &CandidateRecord, package: &Discovering<'_>, view: &TruthView
         instrument: view.instrument.clone(),
         session: None,
         anchors: SubjectAnchors {
-            entry_e: coordinates.map(|coordinates| coordinates.entry()),
+            // The breakout columns read the line a breakout is confirmed over: a pre-breakout
+            // scenario's pivot, not its `E` inside the base (2026-10-28).
+            entry_e: coordinates.map(|coordinates| coordinates.breakout_line()),
             x: coordinates.and_then(|coordinates| coordinates.structure_floor()),
             ready_ns: record.ready_at_ns(),
             detected_ns: Some(record.created().occurred_at_ns()),
@@ -343,7 +350,12 @@ impl<'r> Revisable<'r> {
         let revisable = matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed))
             && ScenarioFactory::of(package.ir) == Ok(ScenarioFactory::SetupV2);
         let first = scenario.is_some_and(|scenario| scenario.revision() == FIRST_SCENARIO_REVISION);
-        let support = coordinates.is_some_and(|coordinates| coordinates.support().is_some());
+        // A support band's scenario (`has_support`); the pre-breakout line is the pair's own.
+        let support = coordinates.is_some_and(|coordinates| {
+            coordinates
+                .support()
+                .is_some_and(stock_domain::scenario::SupportRevision::is_band)
+        });
         let pair = package.rule.pair_of_scope(record.id().structural_scope());
         let pair_brk = pair
             .is_some_and(|(setup, timing)| playbook::of_pair(setup, timing) == Some(Playbook::Brk));
@@ -543,7 +555,8 @@ fn after_breakout(
         atr_14: atr,
         atr_w1: weekly_atr(ir, bars, instrument, daily.bar, calendar, atr.price_scale()),
         source: V2Source::Setup {
-            entry: coordinates.entry(),
+            // The pair's pivot: a pre-breakout scenario's `E` rests under it (2026-10-28).
+            entry: coordinates.breakout_line(),
             invalidation,
             detected_at_ns: record.created().occurred_at_ns(),
             timing,
@@ -638,9 +651,11 @@ fn next_support(
         },
         levels: confluence_bands(view, faults),
     };
+    // A support band's chain carries on; the pair's own scenario — a pre-breakout one among them,
+    // its pivot the definition's `E` (2026-10-28) — starts one.
     let (from_entry, depth) = match coordinates.support() {
-        Some(support) => (support.from_entry, support.depth.saturating_add(1)),
-        None => (coordinates.entry(), 1),
+        Some(support) if support.is_band() => (support.from_entry, support.depth.saturating_add(1)),
+        _ => (coordinates.breakout_line(), 1),
     };
     match next_support_v2(
         ir, record, &inputs, ceiling, from_entry, depth, now, calendar,

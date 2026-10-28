@@ -3392,20 +3392,18 @@ fn paced(lake: &Path) {
     );
 }
 
-/// STR-31 §4 (T2 row, S04 1.5.1's A2) and `STRATEGY.md` §4-1 EXIT_BY_AVG: the
-/// box breakout arms and fires on a completed `M15` close over `E × 1.001`
-/// only with the session's pace confirmed — the 09:15 bar closes under the
-/// box and fires no breakout (its close 9,950 is inside the breakout band,
-/// 300 bp under `E` 10,100, so S04's starter takes its first lot there under
-/// decision h, 정민님 2026-10-13); a print of 200,000 shares at 09:29 puts the RVOL
-/// over 2 (against the 1,000,000-share baseline at 29/390 of the session)
-/// and the turnover over the 10억 floor, and the 09:30 bar closing 10,150
-/// arms and fires: a `DAY` limit at the breakout cap `⌊E × 1.03⌋` on the grid
-/// = 10,400 — the starter lot's main entry (`manage.on_main_trigger`), so it
-/// fills into the starter's lot `lot:starter:<candidate>@<09:15>`. Filled at
-/// 10,150, the lot is judged in the closing call: the day's latest print,
-/// 9,740, is under `X × (1 − 50 bp)` = 9,751 and over `H` — the break is
-/// confirmed (one day) and, under the lot's average, sells the whole lot
+/// STR-31 §4 (T2 row, S04 1.5.1's A2 — a `SETUP_SCENARIO_FACTORY_V1` version, its `E` the pivot)
+/// and `STRATEGY.md` §4-1 EXIT_BY_AVG: the box breakout arms and fires on a completed `M15` close
+/// over `E × 1.001` only with the session's pace confirmed — the 09:15 bar closes under the box
+/// and fires no breakout (2026-10-28: no setup pair takes a starter any more, so nothing goes out
+/// in the band either; and a PB-BRK scenario whose `E` is the pivot is no resting kind — the
+/// planning pass rests only the V2 factory's pre-breakout line); a print of 200,000 shares at 09:29
+/// puts the RVOL over 2 (against the 1,000,000-share baseline at 29/390 of the session) and the
+/// turnover over the 10억 floor, and the 09:30 bar closing 10,150 arms and fires: the pair's own
+/// entry, its capital decision at that tick, a `DAY` limit at the breakout cap `⌊E × 1.03⌋` on the
+/// grid = 10,400, its lot `lot:<candidate>@<09:30>`. Filled at 10,150, the lot is judged in the
+/// closing call: the day's latest print, 9,740, is under `X × (1 − 50 bp)` = 9,751 and over `H` —
+/// the break is confirmed (one day) and, under the lot's average, sells the whole lot
 /// `EXIT_BY_AVG_STOP_LOSS` into the call — and not before it (15:19:40 judges nothing).
 #[test]
 fn t2_box_breakout_fills_and_exits_by_avg() {
@@ -3424,19 +3422,16 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
     ));
     let mut rig = Rig::new(&lake.0, Fixture::s04(&[t2]).taping(tape));
     let started = morning(&mut rig);
-    // Decision h (정민님 2026-10-13: an entry = one definition + one confirmation): under the box
-    // and inside the breakout band the starter goes out — on the 09:02 scenario tick, the 08:45
-    // close in the band (FIX-1025 D2: no wait for broker truth); the breakout itself does not,
-    // and the 09:15 close under the box adds nothing.
-    assert_eq!(
-        started,
-        [format!("starter:{}@{}", t2.candidate(), starter_at())],
-        "a close under the box takes the starter, not the breakout"
+    // 2026-10-28: no starter in the band (no setup pair takes one) and no resting limit at the
+    // pivot; the 09:15 close under the box fires nothing.
+    assert!(
+        started.is_empty(),
+        "no starter, no resting limit at the pivot: {started:?}"
     );
     let under = rig.tick(day(9, 15, 1));
     assert!(
         admitted_all(&under).is_empty(),
-        "the starter is out, no breakout under the box: {under:?}"
+        "no breakout under the box: {under:?}"
     );
 
     // The breakout on the session's pace.
@@ -3462,9 +3457,8 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
         "one arm, at the 09:30 tick"
     );
     rig.pump(at + 100 * MS);
-    // Decision h: the 09:02 starter's capital decision sized the whole plan; the 09:30 order is
-    // its main leg — no capital decision of its own — at the breakout cap.
-    let (_, numbers) = starter_capital_link(&rig, &t2.candidate(), starter_at());
+    // The pair's own entry: its capital decision at the 09:30 tick, at the breakout cap.
+    let (_, numbers) = capital_link(&rig, &t2.candidate(), at);
     assert_eq!(
         rig.order(&entry).intent().limit_price(),
         Some(price(10_400)),
@@ -3505,8 +3499,8 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
     let turnover = activity.values[SESSION_TURNOVER];
     assert_eq!(turnover.scale(), floor.scale());
     assert!(turnover.raw() >= floor.raw(), "{activity:?}");
-    // The main leg: the plan less the (unfilled) starter.
-    let shares = numbers["planned_qty"] - numbers["qty"];
+    // The whole plan.
+    let shares = numbers["qty"];
     assert_eq!(rig.order(&entry).intent().qty(), qty(shares));
     rig.drive(
         &entry,
@@ -3534,11 +3528,10 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
     );
     let close = day(15, 20, 1);
     let exit = rig.tick(close);
-    // The main leg filled into the starter's lot (decision h): the sell is that lot's.
+    // The entry's own lot.
     let sell = format!(
-        "pm:lot:starter:{}@{}:EXIT_BY_AVG_STOP_LOSS:{close}",
-        t2.candidate(),
-        starter_at()
+        "pm:lot:{}@{at}:EXIT_BY_AVG_STOP_LOSS:{close}",
+        t2.candidate()
     );
     assert_eq!(
         admitted_all(&exit),

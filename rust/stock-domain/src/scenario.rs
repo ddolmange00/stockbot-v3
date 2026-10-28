@@ -137,6 +137,14 @@ impl SupportRevision {
     /// 2026-10-28: a breakout pair before its breakout, entered by a resting limit inside its base
     /// under the pivot (`from_entry`) — the pre-breakout entry (PB-BRK on T4).
     pub const PRE_BREAKOUT: &'static str = "SCENARIO_PRE_BREAKOUT";
+
+    /// Whether the scenario moved the entry to a support band (`SCENARIO_BREAKOUT_TO_SUPPORT`,
+    /// `SCENARIO_NEXT_SUPPORT`) — not the pair's own pre-breakout line (`SCENARIO_PRE_BREAKOUT`),
+    /// which is the pair's first scenario: its breakout revision, its restated basis and its next
+    /// support read it as the pair's own, over its pivot ([`ScenarioCoordinates::breakout_line`]).
+    pub fn is_band(&self) -> bool {
+        self.cause != Self::PRE_BREAKOUT
+    }
 }
 
 /// Untrusted on-the-wire shape of [`ScenarioCoordinates`].
@@ -294,6 +302,15 @@ impl ScenarioCoordinates {
     /// The support scenario this is ([`SupportRevision`]); `None` for the pair's own.
     pub const fn support(&self) -> Option<&SupportRevision> {
         self.support.as_ref()
+    }
+
+    /// The line a breakout of this scenario is confirmed over: a pre-breakout scenario's pivot
+    /// (`support.from_entry`, 2026-10-28 — its `E` rests inside the base under it), else `E`.
+    pub fn breakout_line(&self) -> Price {
+        match &self.support {
+            Some(support) if !support.is_band() => support.from_entry,
+            _ => self.entry,
+        }
     }
 
     /// The `PB-MOM` anchor's trigger-bar completion; `None` for every other
@@ -579,5 +596,45 @@ impl ScenarioEnvelope {
     /// References into the typed policy library.
     pub fn policy_refs(&self) -> &[String] {
         &self.policy_refs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2026-10-28: a pre-breakout scenario is the pair's own (no support band) and a breakout of
+    /// it is confirmed over its pivot (`from_entry`), not over its `E` inside the base; a support
+    /// band's scenario and the pair's plain one break out over `E`.
+    #[test]
+    fn a_pre_breakout_scenario_breaks_out_over_its_pivot() {
+        let price = |raw: i64| Price::new(raw, 0).expect("a price");
+        let plain = ScenarioCoordinates::new(
+            price(49_100),
+            Some(price(47_600)),
+            None,
+            "setup_entry_line".to_owned(),
+            1,
+        )
+        .expect("coordinates");
+        assert_eq!(plain.breakout_line(), price(49_100));
+        let revision = |cause: &str| SupportRevision {
+            cause: cause.to_owned(),
+            playbook: "PB_BRK".to_owned(),
+            timing: "T4_LIMIT_AT_LINE".to_owned(),
+            from_entry: price(50_100),
+            depth: 1,
+        };
+        let pre = plain
+            .clone()
+            .with_support(revision(SupportRevision::PRE_BREAKOUT))
+            .expect("a pre-breakout scenario");
+        assert!(!pre.support().expect("its revision").is_band());
+        assert_eq!(pre.breakout_line(), price(50_100));
+        let band = plain
+            .with_support(revision(SupportRevision::BREAKOUT_TO_SUPPORT))
+            .expect("a support scenario");
+        assert!(band.support().expect("its revision").is_band());
+        assert_eq!(band.breakout_line(), price(49_100));
     }
 }

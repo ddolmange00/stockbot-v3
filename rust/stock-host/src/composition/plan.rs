@@ -2088,9 +2088,9 @@ impl Prepared<'_> {
     }
 
     fn limit_rule(&self, family: Option<Family>) -> LimitRule {
-        // FIX-1021 A3: the planning pass's resting limit is `E` itself; 2026-10-28: a PB-BRK
-        // draft rests at its pre-breakout `E` whatever drafted it.
-        if self.rests() || self.playbook() == Some(Playbook::Brk) {
+        // FIX-1021 A3: the planning pass's resting limit is `E` itself (2026-10-28: a pre-breakout
+        // scenario is a support one on T4 — its timing's limit is `E` too).
+        if self.rests() {
             return LimitRule::AtLine;
         }
         match (&self.setup, self.rule_archetype) {

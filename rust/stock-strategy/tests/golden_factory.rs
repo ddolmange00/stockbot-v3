@@ -1778,13 +1778,14 @@ static V2_BREAKOUT_WEEKLY: LazyLock<NormalizedStrategyIr> = LazyLock::new(|| {
 });
 
 /// FIX-1025 H1 (정민님 2026-10-25, APA 10-23): on the weekly stop rule `H` sits under the nearest
-/// strong D1/W1 support at least one D1 ATR under `E`. A2 T2, E 50,100, the pair's X 40,000, ATR
+/// strong D1/W1 support at least one D1 ATR under `E`. A2 T2 — its `E` the pre-breakout line
+/// (2026-10-28): the pivot 50,100 (50,012 up) less 1 D1 ATR = 49,100 — the pair's X 40,000, ATR
 /// 1,000, cushion 0.5 ATR, buffer 50 bp:
 ///
 /// ```text
-/// sup1 50,000–50,050 (5.000 D1)   X ⌊49,750⌋₅₀ = 49,750  H 49,250  E − H =   850 < 1 ATR: passed
-/// sup2 48,600–48,900 (5.000 D1)   X ⌊48,357⌋₅₀ = 48,350  H 47,850  E − H = 2,250: taken
-/// sup3 47,000–47,400 (6.000 W1)   X 46,750               H 46,250  E − H = 3,850 (V1's: the deepest within 8 %)
+/// sup1 49,000–49,050 (5.000 D1)   X ⌊48,755⌋₅₀ = 48,750  H 48,250  E − H =   850 < 1 ATR: passed
+/// sup2 47,600–47,900 (5.000 D1)   X ⌊47,362⌋₅₀ = 47,350  H 46,850  E − H = 2,250: taken
+/// sup3 46,000–46,400 (6.000 W1)   X ⌊45,770⌋₅₀ = 45,750  H 45,250  E − H = 3,850 (V1's: the deepest within 8 %)
 /// ```
 ///
 /// Then `E − H` 2,250 against 1.5 W1 ATR: W1 ATR 3,000 → 4,500, the scenario stands; W1 ATR 1,000
@@ -1793,11 +1794,11 @@ static V2_BREAKOUT_WEEKLY: LazyLock<NormalizedStrategyIr> = LazyLock::new(|| {
 #[test]
 fn v2_weekly_rule_puts_h_under_the_nearest_strong_support_a_d1_atr_away() {
     let bands = || {
-        let mut weekly = band(3, 47_000, 47_400, 6_000, BandState::Tested);
+        let mut weekly = band(3, 46_000, 46_400, 6_000, BandState::Tested);
         weekly.tfs = "W1+D1".to_owned();
         LevelInput::Bands(vec![
-            band(1, 50_000, 50_050, 5_000, BandState::Tested),
-            band(2, 48_600, 48_900, 5_000, BandState::Untested),
+            band(1, 49_000, 49_050, 5_000, BandState::Tested),
+            band(2, 47_600, 47_900, 5_000, BandState::Untested),
             weekly,
         ])
     };
@@ -1810,14 +1811,14 @@ fn v2_weekly_rule_puts_h_under_the_nearest_strong_support_a_d1_atr_away() {
     // V1's band rule (the pin off the weekly rule): the deepest band within the cap.
     let v1 = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a scenario");
     assert_eq!(v1.x_source, XSource::Band { k: 3 });
-    assert_eq!(lines(&v1), (px(50_100), Some(px(46_750)), Some(px(46_250))));
+    assert_eq!(lines(&v1), (px(49_100), Some(px(45_750)), Some(px(45_250))));
     assert!(!v1.weekly_atr_unknown, "off the rule: nothing to record");
 
     let unknown = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("a scenario");
     assert_eq!(unknown.x_source, XSource::Band { k: 2 });
     assert_eq!(
         lines(&unknown),
-        (px(50_100), Some(px(48_350)), Some(px(47_850)))
+        (px(49_100), Some(px(47_350)), Some(px(46_850)))
     );
     assert!(
         unknown.weekly_atr_unknown,
@@ -1833,15 +1834,15 @@ fn v2_weekly_rule_puts_h_under_the_nearest_strong_support_a_d1_atr_away() {
     assert_eq!(
         v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).map(|v2| v2.x_source),
         Err(FactoryRefusal::StopBeyondWeeklyRange {
-            entry: px(50_100),
-            hard_stop: px(47_850),
+            entry: px(49_100),
+            hard_stop: px(46_850),
             bound: px(1_500),
         })
     );
     assert_eq!(
         FactoryRefusal::StopBeyondWeeklyRange {
-            entry: px(50_100),
-            hard_stop: px(47_850),
+            entry: px(49_100),
+            hard_stop: px(46_850),
             bound: px(1_500),
         }
         .code(),
@@ -1849,19 +1850,19 @@ fn v2_weekly_rule_puts_h_under_the_nearest_strong_support_a_d1_atr_away() {
     );
 
     // sup2 weak, sup3 H1-only: no strong D1/W1 band — the variant's own X (V1's band rule).
-    let mut thin = band(3, 47_000, 47_400, 6_000, BandState::Tested);
+    let mut thin = band(3, 46_000, 46_400, 6_000, BandState::Tested);
     thin.tfs = "H1".to_owned();
     inputs.atr_w1 = None;
     inputs.levels = LevelInput::Bands(vec![
-        band(1, 50_000, 50_050, 5_000, BandState::Tested),
-        band(2, 48_600, 48_900, 900, BandState::Untested),
+        band(1, 49_000, 49_050, 5_000, BandState::Tested),
+        band(2, 47_600, 47_900, 900, BandState::Untested),
         thin,
     ]);
     let fallback = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("a scenario");
     assert_eq!(fallback.x_source, XSource::Band { k: 3 }, "the band rule's");
     assert_eq!(
         lines(&fallback),
-        (px(50_100), Some(px(46_750)), Some(px(46_250)))
+        (px(49_100), Some(px(45_750)), Some(px(45_250)))
     );
 }
 
@@ -1875,20 +1876,24 @@ fn v2_run(
 }
 
 /// 정민님 2026-10-13 03:2x (SB-44): `X` is the deepest band above the pair's
-/// `X` whose `lo × (1 − 50 bp)` keeps `H` within the 8 % cap. A2 T2, E 50,100
-/// (up), the pair's X 40,000 — V1 refuses it (H 39,500, 21 % wide):
+/// `X` whose `lo × (1 − 50 bp)` keeps `H` within the 8 % cap. A2 T2, E 49,100 — the pre-breakout
+/// line (2026-10-28): the pivot 50,100 (50,012 up) less 1 D1 ATR — the pair's X 40,000; V1 refuses
+/// it (H 39,500, 19.6 % wide):
 ///
 /// ```text
-/// sup3 44,000–44,500  X = ⌊44,000 × 0.995⌋₅₀ = 43,750  H = 43,250  E − H = 6,850 = 13.7 % > 8 %
-/// sup2 46,000–46,400  X = ⌊45,770⌋₅₀ = 45,750          H = 45,250  E − H = 4,850 =  9.7 % > 8 %
-/// sup1 48,000–48,500  X = ⌊47,760⌋₅₀ = 47,750          H = 47,250  E − H = 2,850 =  5.7 % ok
+/// sup3 43,000–43,500  X = ⌊43,000 × 0.995⌋₅₀ = 42,750  H = 42,250  E − H = 6,850 = 14.0 % > 8 %
+/// sup2 45,000–45,400  X = ⌊44,775⌋₅₀ = 44,750          H = 44,250  E − H = 4,850 =  9.9 % > 8 %
+/// sup1 47,000–47,500  X = ⌊46,765⌋₅₀ = 46,750          H = 46,250  E − H = 2,850 =  5.8 % ok
 /// ```
+///
+/// The scenario is the pre-breakout one: `SCENARIO_PRE_BREAKOUT`, PB_BRK on T4, its `from_entry`
+/// the pivot.
 #[test]
 fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
     let levels = LevelInput::Bands(vec![
-        band(1, 48_000, 48_500, 900, BandState::Tested),
-        band(2, 46_000, 46_400, 2_000, BandState::Untested),
-        band(3, 44_000, 44_500, 1_500, BandState::Tested),
+        band(1, 47_000, 47_500, 900, BandState::Tested),
+        band(2, 45_000, 45_400, 2_000, BandState::Untested),
+        band(3, 43_000, 43_500, 1_500, BandState::Tested),
     ]);
     let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, levels);
     let v2 = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a scenario");
@@ -1899,7 +1904,17 @@ fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
     let facts = &v2.scenario.facts;
     assert_eq!(
         (facts.entry_price, facts.structure_floor, facts.stop_price),
-        (px(50_100), Some(px(47_750)), Some(px(47_250)))
+        (px(49_100), Some(px(46_750)), Some(px(46_250)))
+    );
+    assert_eq!(
+        facts.support,
+        Some(SupportRevision {
+            cause: SupportRevision::PRE_BREAKOUT.to_owned(),
+            playbook: "PB_BRK".to_owned(),
+            timing: "T4_LIMIT_AT_LINE".to_owned(),
+            from_entry: px(50_100),
+            depth: 1,
+        })
     );
     assert_eq!(v2.scenario.provenance.factory, ScenarioFactory::SetupV2);
     assert_eq!(v2.scenario.provenance.detector_base_low, Some(px(40_000)));
@@ -1908,17 +1923,17 @@ fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
     assert_eq!(v2.legs, None, "legs are a T4 pullback's");
 
     // A BROKEN band is never X: with sup1 broken, no band keeps the breakout within its cap.
-    // 정민님 §19 ⑥ (lead 46): the breakout needs an `X` deeper than its structure (E − 0.5 ATR −
-    // cushion = 49,100), so it is no breakout scenario — the pullback to the strongest support
-    // band under the structure that fits the pair's cap, PB-PULL on T4
+    // 정민님 §19 ⑥ (lead 46): the breakout needs an `X` deeper than its structure (the pivot −
+    // 0.5 ATR − cushion = 49,100), so it is no breakout scenario — the pullback to the strongest
+    // support band under the structure that fits the pair's cap, PB-PULL on T4
     // (SCENARIO_BREAKOUT_TO_SUPPORT):
     //
-    // sup2 46,000–46,400 (2,000)  E 46,400  X ⌊45,770⌋₅₀ = 45,750 → 1 ATR room: 45,400  H 44,900
-    // sup3 44,000–44,500 (1,500)  E 44,500  X ⌊43,780⌋₅₀ = 43,750 → 43,500  H 43,000  — fits, weaker
+    // sup2 45,000–45,400 (2,000)  E 45,400  X ⌊44,775⌋₅₀ = 44,750 → 1 ATR room: 44,400  H 43,900
+    // sup3 43,000–43,500 (1,500)  E 43,500  X ⌊42,785⌋₅₀ = 42,750 → 42,500  H 42,000  — fits, weaker
     let broken = LevelInput::Bands(vec![
-        band(1, 48_000, 48_500, 900, BandState::Broken),
-        band(2, 46_000, 46_400, 2_000, BandState::Untested),
-        band(3, 44_000, 44_500, 1_500, BandState::Tested),
+        band(1, 47_000, 47_500, 900, BandState::Broken),
+        band(2, 45_000, 45_400, 2_000, BandState::Untested),
+        band(3, 43_000, 43_500, 1_500, BandState::Tested),
     ]);
     let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, broken);
     let support = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a support scenario");
@@ -1930,7 +1945,7 @@ fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
     let facts = &support.scenario.facts;
     assert_eq!(
         (facts.entry_price, facts.structure_floor, facts.stop_price),
-        (px(46_400), Some(px(45_400)), Some(px(44_900)))
+        (px(45_400), Some(px(44_400)), Some(px(43_900)))
     );
     assert_eq!(
         facts.support,
@@ -1951,12 +1966,12 @@ fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
     assert_eq!(support.scenario.provenance.support_zone, "sup2:D1+H1");
 
     // No band under the structure fits: refused as V1 refuses it.
-    let only_broken = LevelInput::Bands(vec![band(1, 48_000, 48_500, 900, BandState::Broken)]);
+    let only_broken = LevelInput::Bands(vec![band(1, 47_000, 47_500, 900, BandState::Broken)]);
     let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, only_broken);
     assert_eq!(
         v2_run(&V2_BREAKOUT, A2_T2, &inputs).map(|v2| v2.x_source),
         Err(FactoryRefusal::StopTooWide {
-            entry: px(50_100),
+            entry: px(49_100),
             hard_stop: px(39_500),
             cap_ppm: 80_000,
         }),
@@ -1965,27 +1980,28 @@ fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
 }
 
 /// FIX-1025 H1 (lead 10-25: no path skips the weekly check): the breakout turned support scenario
-/// takes the weekly stop rule as the breakout does. A2 T2, E 50,100, the pair's X 40,000, ATR
-/// 1,000, cushion 0.5 ATR, buffer 50 bp; sup1 broken. The breakout's own `X` (sup2's 46,050, H
-/// 45,550, 9.1 %) is over the 8 % cap, so it becomes the pullback to the strongest band that fits:
+/// takes the weekly stop rule as the breakout does. A2 T2, E 49,100 (the pre-breakout line,
+/// 2026-10-28: the pivot 50,100 less 1 D1 ATR), the pair's X 40,000, ATR 1,000, cushion 0.5 ATR,
+/// buffer 50 bp; sup1 broken. The breakout's own `X` (sup2's 45,050, H 44,550, 9.3 %) is over the
+/// 8 % cap, so it becomes the pullback to the strongest band that fits:
 ///
 /// ```text
-/// sup2 46,300–46,400 (7.000 D1)    E 46,400  own X 46,050 H 45,550: 850 < 1 ATR, passed →
-///                                            X ⌊43,780⌋₅₀ = 43,750 (sup3)  H 43,250  3,150 = 6.8 %
-/// sup3 44,000–44,500 (6.000 W1)    E 44,500  X 43,750 (its own)            H 43,250  1,250
+/// sup2 45,300–45,400 (7.000 D1)    E 45,400  own X 45,050 H 44,550: 850 < 1 ATR, passed →
+///                                            X ⌊42,785⌋₅₀ = 42,750 (sup3)  H 42,250  3,150 = 6.9 %
+/// sup3 43,000–43,500 (6.000 W1)    E 43,500  X 42,750 (its own)            H 42,250  1,250
 /// ```
 ///
-/// Off the rule sup2 enters on its own X (46,050) moved 1 D1 ATR under its E (2026-10-28 item 2):
-/// 45,400, H 44,900. On it: sup2 under sup3's X; W1 ATR 2,000 (bound 3,000) leaves sup2 out and
-/// sup3 is the scenario (its X 43,750 moved to 43,500, H 43,000); W1 ATR 800 (bound 1,200) leaves
+/// Off the rule sup2 enters on its own X (45,050) moved 1 D1 ATR under its E (2026-10-28 item 2):
+/// 44,400, H 43,900. On it: sup2 under sup3's X; W1 ATR 2,000 (bound 3,000) leaves sup2 out and
+/// sup3 is the scenario (its X 42,750 moved to 42,500, H 42,000); W1 ATR 800 (bound 1,200) leaves
 /// none — the strongest refused, sup2, is `SCENARIO_STOP_BEYOND_WEEKLY_RANGE`.
 #[test]
 fn v2_breakout_to_support_takes_the_weekly_stop_rule() {
-    let mut sup3 = band(3, 44_000, 44_500, 6_000, BandState::Tested);
+    let mut sup3 = band(3, 43_000, 43_500, 6_000, BandState::Tested);
     sup3.tfs = "W1+D1".to_owned();
     let levels = LevelInput::Bands(vec![
-        band(1, 48_000, 48_500, 900, BandState::Broken),
-        band(2, 46_300, 46_400, 7_000, BandState::Untested),
+        band(1, 47_000, 47_500, 900, BandState::Broken),
+        band(2, 45_300, 45_400, 7_000, BandState::Untested),
         sup3,
     ]);
     let lines = |v2: &PlaybookScenario| {
@@ -1999,7 +2015,7 @@ fn v2_breakout_to_support_takes_the_weekly_stop_rule() {
     assert_eq!(off.x_source, XSource::AtrRoom { from: "BAND" });
     assert_eq!(
         lines(&off),
-        (px(46_400), Some(px(45_400)), Some(px(44_900)))
+        (px(45_400), Some(px(44_400)), Some(px(43_900)))
     );
     assert!(!off.weekly_atr_unknown);
 
@@ -2016,7 +2032,7 @@ fn v2_breakout_to_support_takes_the_weekly_stop_rule() {
     assert_eq!(unknown.x_source, XSource::Band { k: 3 });
     assert_eq!(
         lines(&unknown),
-        (px(46_400), Some(px(43_750)), Some(px(43_250)))
+        (px(45_400), Some(px(42_750)), Some(px(42_250)))
     );
     assert_eq!(unknown.scenario.provenance.support_zone, "sup3:W1+D1");
     assert!(unknown.weekly_atr_unknown, "no W1 ATR: recorded");
@@ -2031,15 +2047,15 @@ fn v2_breakout_to_support_takes_the_weekly_stop_rule() {
     assert_eq!(next.x_source, XSource::AtrRoom { from: "BAND" });
     assert_eq!(
         lines(&next),
-        (px(44_500), Some(px(43_500)), Some(px(43_000)))
+        (px(43_500), Some(px(42_500)), Some(px(42_000)))
     );
 
     inputs.atr_w1 = Some(atr(800.0));
     assert_eq!(
         v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).map(|v2| v2.x_source),
         Err(FactoryRefusal::StopBeyondWeeklyRange {
-            entry: px(46_400),
-            hard_stop: px(43_250),
+            entry: px(45_400),
+            hard_stop: px(42_250),
             bound: px(1_200),
         })
     );
@@ -2317,28 +2333,43 @@ fn v2_brk_pb_x_is_the_breakout_band_low_under_the_buffer() {
 }
 
 /// 2026-10-28 (lead design item 2, 정민님 "손절을 한 칸으로 놔서"): the close-break line `X` — what the
-/// lot freezes as `entry_structure_lo` — sits at least 1 D1 ATR under `E`. A2 T2, E 50,100 (50,012
-/// up), ATR 1,000, cushion 0.5, buffer 50 bp: sup1 49,600–49,800 is the band rule's `X` ⌊49,352⌋₅₀ =
-/// 49,350, only 750 under `E` — it goes to `E − 1 ATR` = 49,100 (`ATR_ROOM_FROM_BAND`), H 48,600.
-/// A band already a full ATR under `E` stays where it is.
+/// lot freezes as `entry_structure_lo` — sits at least 1 D1 ATR under `E`. A2 T2, E 49,100 (the
+/// pre-breakout line, 2026-10-28: the pivot 50,100 — 50,012 up — less 1 D1 ATR), ATR 1,000, cushion
+/// 0.5, buffer 50 bp: sup1 48,600–48,800 is the band rule's `X` ⌊48,357⌋₅₀ = 48,350, only 750 under
+/// `E` — it goes to `E − 1 ATR` = 48,100 (`ATR_ROOM_FROM_BAND`), H 47,600. A band already a full
+/// ATR under `E` stays where it is. A band between `E` and the pivot (49,600–49,800) is over the
+/// entry: no `X` of the pre-breakout line — the setup's `X`, too wide, and no band under the
+/// structure to turn to: refused.
 #[test]
 fn v2_x_sits_at_least_one_d1_atr_under_e() {
-    let tight = LevelInput::Bands(vec![band(1, 49_600, 49_800, 5_000, BandState::Tested)]);
+    let tight = LevelInput::Bands(vec![band(1, 48_600, 48_800, 5_000, BandState::Tested)]);
     let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, tight);
     let v2 = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a scenario");
+    assert_eq!((v2.playbook, v2.variant), (Playbook::Brk, Variant::Brk));
     assert_eq!(v2.x_source, XSource::AtrRoom { from: "BAND" });
     assert_eq!(v2.x_source.code(), "ATR_ROOM_FROM_BAND");
     let facts = &v2.scenario.facts;
     assert_eq!(
         (facts.entry_price, facts.structure_floor, facts.stop_price),
-        (px(50_100), Some(px(49_100)), Some(px(48_600)))
+        (px(49_100), Some(px(48_100)), Some(px(47_600)))
     );
-    // A band 1,500 under E keeps its own X.
-    let room = LevelInput::Bands(vec![band(1, 48_800, 49_000, 5_000, BandState::Tested)]);
+    // A band 1,550 under E keeps its own X.
+    let room = LevelInput::Bands(vec![band(1, 47_800, 48_000, 5_000, BandState::Tested)]);
     let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, room);
     let v2 = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a scenario");
     assert_eq!(v2.x_source, XSource::Band { k: 1 });
-    assert_eq!(v2.scenario.facts.structure_floor, Some(px(48_550)));
+    assert_eq!(v2.scenario.facts.structure_floor, Some(px(47_550)));
+    // A band over the pre-breakout line sets no X.
+    let over = LevelInput::Bands(vec![band(1, 49_600, 49_800, 5_000, BandState::Tested)]);
+    let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, over);
+    assert_eq!(
+        v2_run(&V2_BREAKOUT, A2_T2, &inputs).map(|v2| v2.x_source),
+        Err(FactoryRefusal::StopTooWide {
+            entry: px(49_100),
+            hard_stop: px(39_500),
+            cap_ppm: 80_000,
+        })
+    );
 }
 
 /// [`pick_legs`] (STR-32 §2 `PB-PULL`): E 50,000, X 44,000, ATR 1,000 — the

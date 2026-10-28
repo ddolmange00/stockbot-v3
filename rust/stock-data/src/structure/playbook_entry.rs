@@ -112,13 +112,11 @@ pub struct Lanes<'a> {
 }
 
 /// The instrument's latest live print (the host's `OHLCV.S1`, the tape's one-second bar), on the
-/// lane's price scale: what PB-BRK fires on without waiting for a bar to complete.
+/// lane's price scale: the latest price when it is newer than the lane's last bar (module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tick {
     /// Its instant, UTC ns.
     pub at_ns: i64,
-    /// Its highest price.
-    pub high: Price,
     /// Its last price.
     pub close: Price,
 }

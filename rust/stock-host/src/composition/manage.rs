@@ -8782,8 +8782,9 @@ fn freeze_breakout(lot: &mut ManagedLot, bars: &BarStore, scale: u8, now: i64) {
 /// The breakout bar of a lot bought at `first` over `pivot` (STR-32 §2 PB-BRK): a completed
 /// D1 bar ending at or before the fill that closed over the pivot makes it a PB-BRK-PB entry
 /// ([`BreakoutBar::AfterConfirmed`]); else the latest completed M1 bar ending at or before
-/// the fill that closed over the pivot (`[U]`: the trigger's own bar, `playbook_entry`
-/// `Rule::Brk`), or [`BreakoutBar::NotHeld`].
+/// the fill that closed over the pivot (`[U]`: the trigger's own bar — `playbook_entry`'s
+/// print-at-the-pivot rule until 2026-10-28; the lots it opened keep their mark), or
+/// [`BreakoutBar::NotHeld`].
 fn breakout_bar(pivot: Price, first: i64, d1: &[(Bar, i64)], m1: &[(Bar, i64)]) -> BreakoutBar {
     let over = |bar: &Bar| bar.close().raw() > pivot.raw();
     if d1
