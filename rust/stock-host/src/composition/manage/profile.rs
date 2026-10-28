@@ -994,11 +994,12 @@ fn decide_profile(
     // Lead 10-18 (M7): a lot decided day on a grade whose entry waives the ladder — a B or C
     // breakout or pullback (H1, [`ladder_waived`]) or an accumulation pair not entered at B or C —
     // enters once without its ladder: its legs not filled are withdrawn; the shares filled stay.
-    // FIX-1025 H4(a) (lead 10-25): on the V2 ladder pin (`PmPackage::ladder_v2`) a B lot keeps
-    // its legs, as a B entry lays them; every earlier pin keeps its meaning.
+    // FIX-1025 H4(a) (lead 10-25) and 2026-10-29 (정민님 "3차진입까지"): on the V2 ladder pin
+    // (`PmPackage::ladder_v2`) no grade withdraws the legs — a B or C lot keeps them as its entry
+    // laid them; every earlier pin keeps its meaning.
     let every_entry_split = work.package(lot).is_ok_and(|package| package.ladder_v2);
     let waived = ladder_waived(family, Some(grade), every_entry_split)
-        || profile_of(family, Some(grade)).is_none();
+        || (!every_entry_split && profile_of(family, Some(grade)).is_none());
     let legs = profile == TradeProfile::Day && waived && has_open_legs(lot);
     if let Some(kept) = lot.memory.profile.as_mut() {
         kept.story_session = Some(session);

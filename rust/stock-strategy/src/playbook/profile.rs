@@ -637,22 +637,20 @@ pub const fn profile_of(family: SetupFamily, grade: Option<StockGrade>) -> Optio
 /// on its single-entry risk, never the split; an accumulation pair is not entered at all
 /// ([`profile_of`] `None`), F4 has no ladder, an ungraded or S/A stock keeps its ladder.
 ///
-/// FIX-1025 H4(a) (lead 10-25, 정민님 O15 '분할매수 개념'): `every_entry_split` — the package pins
-/// `SWING_INVALIDATION_LADDER_V2` — B no longer waives it: only A and B stocks are traded and
-/// every entry is split; a B lot stays day-profiled (the 10-18 table: its exits are the day
-/// rules), its legs planned as an A lot's are. An earlier pin keeps its meaning (AGENTS §3).
+/// FIX-1025 H4(a) (lead 10-25, 정민님 O15 '분할매수 개념') and 2026-10-29 (정민님 "3차진입까지",
+/// the lead's 05:2x order): `every_entry_split` — the package pins
+/// `SWING_INVALIDATION_LADDER_V2` — no grade waives it: every entry is split; a B or C lot stays
+/// day-profiled (the 10-18 table: its exits are the day rules), its legs planned as an A lot's
+/// are. An earlier pin keeps its meaning (AGENTS §3).
 #[must_use]
 pub const fn ladder_waived(
     family: SetupFamily,
     grade: Option<StockGrade>,
     every_entry_split: bool,
 ) -> bool {
-    matches!(family, SetupFamily::Breakout | SetupFamily::Pullback)
-        && match grade {
-            Some(StockGrade::C) => true,
-            Some(StockGrade::B) => !every_entry_split,
-            _ => false,
-        }
+    !every_entry_split
+        && matches!(family, SetupFamily::Breakout | SetupFamily::Pullback)
+        && matches!(grade, Some(StockGrade::B | StockGrade::C))
 }
 
 /// The profile an open lot of `family` takes at `grade` when it is first judged (the lot exists:
@@ -1155,13 +1153,13 @@ mod tests {
         assert_eq!(F::of(Playbook::Pull, Some("C1_HOLY_GRAIL")), F::Pullback);
         assert_eq!(F::of(Playbook::Rev, Some("E1_SPRING")), F::Pullback);
         // B·C pullbacks and breakouts enter once without the ladder; S·A and ungraded keep it —
-        // on the V2 ladder pin B keeps it too (FIX-1025 H4(a)).
+        // on the V2 ladder pin no grade waives it (FIX-1025 H4(a), 2026-10-29: C neither).
         use StockGrade as G;
         for split in [false, true] {
             assert_eq!(ladder_waived(F::Pullback, Some(G::B), split), !split);
             assert_eq!(ladder_waived(F::Breakout, Some(G::B), split), !split);
-            assert!(ladder_waived(F::Pullback, Some(G::C), split));
-            assert!(ladder_waived(F::Breakout, Some(G::C), split));
+            assert_eq!(ladder_waived(F::Pullback, Some(G::C), split), !split);
+            assert_eq!(ladder_waived(F::Breakout, Some(G::C), split), !split);
             assert!(!ladder_waived(F::Pullback, Some(G::A), split));
             assert!(!ladder_waived(F::Pullback, None, split));
         }
