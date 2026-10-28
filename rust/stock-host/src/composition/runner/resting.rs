@@ -167,6 +167,10 @@ pub struct RestingPass {
     /// Scan triggers of a resting playbook without a resting seat, released unplanned
     /// ([`RESTING_UNSEATED`]).
     pub unseated: Vec<String>,
+    /// 2026-10-28 (정민님 "S,A급 종목 골라서"): candidates of a resting playbook whose stock grade
+    /// the package does not admit (`entry.stock_grades`, S · A unless declared) — no seat, with
+    /// the grade or its cause (`GATE_STOCK_GRADE_NOT_ADMITTED` is the planner's own refusal).
+    pub stock_graded_out: Vec<(String, String)>,
 }
 
 /// The why_not marker of a scan trigger the pass released unplanned: its candidate's playbook
@@ -465,6 +469,37 @@ impl Runner {
                 {
                     graded_out.insert(id.as_str().to_owned());
                 }
+                continue;
+            }
+            // 2026-10-28: a stock graded outside the package's admitted stock grades takes no
+            // seat — the planner would refuse its draft (g19c6) and the seat would idle the
+            // session; it waits on the list, its grade or cause stated.
+            let admitted = self.active.members.get(id.strategy_id()).map(|member| {
+                member
+                    .verified
+                    .compiled
+                    .frozen
+                    .ir
+                    .entry
+                    .admitted_stock_grades()
+            });
+            let graded = basis.stock_grade();
+            if let Some(admitted) = admitted
+                && !graded
+                    .grade()
+                    .is_some_and(|grade| admitted.contains(&grade))
+            {
+                let stated = match &graded {
+                    stock_strategy::playbook::profile::Graded::Grade { grade, basis, .. } => {
+                        let (used, all) = basis.items();
+                        format!("{} {used}/{all}", grade.code())
+                    }
+                    stock_strategy::playbook::profile::Graded::Ungraded { cause } => {
+                        format!("UNGRADED {cause}")
+                    }
+                };
+                pass.stock_graded_out.push((id.as_str().to_owned(), stated));
+                graded_out.insert(id.as_str().to_owned());
                 continue;
             }
             members.push((record, scenario, basis));

@@ -9,8 +9,14 @@
 //!
 //! The stock's own grade is its story score `S` on the grade's own table ([`super::story::grade_story`],
 //! the same for every setup — G2 strategy audit M5), cut on the card grade's ladder ([`StockGrade::of_score_ppm`]: S ≥ 0.75 · A ≥ 0.55 · B ≥ 0.35 · C under
-//! [U]). A story not in force (coverage under half, no known item) grades nothing: the lot is
-//! [`Graded::Ungraded`] with the cause, never a grade made up. **The rule for an ungraded stock:
+//! [U]). **The grade is cut from the items that are known** (정민님 2026-10-28 "기업정보 없으면 그걸
+//! 빼고 산출해 … 그거 하나 없다고 등급 계산 안 되는 게 말이 되냐"; rule [`STOCK_GRADE_RULE`]): the
+//! card's score is `Σ w·f / Σ w` over its known items (the weights of the missing ones leave the
+//! denominator), and the grade carries which items it used, which it missed and why, and the
+//! known weight's share ([`GradeBasis`] — the desk's "B (4/6 항목)", the data side's list of what
+//! to fetch). Only a card with **no** known item grades nothing: [`Graded::Ungraded`] with the
+//! cause, never a grade made up (the coverage-under-half refusal, `STORY_COVERAGE_LOW`, is gone).
+//! **The rule for an ungraded stock:
 //! the swing profile** — today's management side — an accumulation ladder is not refused and no
 //! rebuy watch opens (the grade it needs is unknown). A lot set ungraded is "undecided" (미정):
 //! managed by the swing rules until its first grade decides its profile once by the table below
@@ -340,18 +346,88 @@ impl StockGrade {
     }
 }
 
+/// The stock grades a new entry is admitted at when the package declares none (`[entry]
+/// stock_grades`; 정민님 2026-10-28 "S,A급 종목 골라서 들어가게 하자 … 진짜 셋업 자리 확실하고 종목
+/// 탄탄한 애들 … B등급은 굳이"): S and A. A B, C or ungraded stock gets no new entry
+/// (`GATE_STOCK_GRADE_NOT_ADMITTED`); a held lot is managed whatever its grade.
+pub const ENTRY_STOCK_GRADES: [StockGrade; 2] = [StockGrade::S, StockGrade::A];
+
+/// The stock grade's rule (module doc): cut from the known items, the basis carried
+/// (`.2026-10-28.1`, 정민님 2026-10-28; before it a card under half coverage graded nothing). The
+/// capital link states it beside the grade.
+pub const STOCK_GRADE_RULE: &str = "stock-grade.2026-10-28.1";
+
+/// What a stock grade was cut from (module doc): the grade table's items it used and the ones it
+/// missed, each with its cause — the readings' (`<component>_cause`), else the card row's status
+/// (`NOT_SUPPLIED`, `UNKNOWN`, `NON_FINITE`, `DUPLICATE`) — and the used weight's share.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GradeBasis {
+    /// The items known (a value or a state), in table order.
+    pub used: Vec<&'static str>,
+    /// The items not known, in table order, each with its cause.
+    pub missing: Vec<(&'static str, String)>,
+    /// The known items' weight ÷ the table's weight, ppm (the card's coverage).
+    pub weight_used_ppm: u32,
+}
+
+impl GradeBasis {
+    /// The basis of `card` (module doc), `causes` its unknown items' causes — the readings'.
+    #[must_use]
+    pub fn of(card: &StoryCard, causes: &[(&'static str, String)]) -> GradeBasis {
+        let mut basis = GradeBasis {
+            weight_used_ppm: card.coverage_ppm,
+            ..GradeBasis::default()
+        };
+        for item in &card.per_item {
+            if item.f_ppm.is_some() {
+                basis.used.push(item.id);
+                continue;
+            }
+            let cause = causes
+                .iter()
+                .find(|(id, _)| *id == item.id)
+                .map(|(_, cause)| cause.clone())
+                .unwrap_or_else(|| status_cause(&item.status).to_owned());
+            basis.missing.push((item.id, cause));
+        }
+        basis
+    }
+
+    /// `used / (used + missing)` items, the desk's "4/6 항목".
+    #[must_use]
+    pub fn items(&self) -> (usize, usize) {
+        (self.used.len(), self.used.len() + self.missing.len())
+    }
+}
+
+/// A card row's status as a missing item's cause, when the readings name none.
+const fn status_cause(status: &super::score::IndicatorStatus) -> &'static str {
+    use super::score::IndicatorStatus;
+    match status {
+        IndicatorStatus::Unknown => "UNKNOWN",
+        IndicatorStatus::NotSupplied => "NOT_SUPPLIED",
+        IndicatorStatus::NonFinite => "NON_FINITE",
+        IndicatorStatus::Duplicate => "DUPLICATE",
+        IndicatorStatus::Known | IndicatorStatus::Stated(_) => "KNOWN",
+        IndicatorStatus::CountedInStory(_) => "COUNTED_IN_STORY",
+    }
+}
+
 /// A stock graded, or why not (module doc: never a grade made up).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Graded {
-    /// Its grade, and the story score it was cut from (ppm).
+    /// Its grade, the story score it was cut from (ppm) and what that score read.
     Grade {
         /// The grade.
         grade: StockGrade,
-        /// The story score, ppm.
+        /// The story score over the known items, ppm.
         story_ppm: u32,
+        /// The items it used and missed ([`GradeBasis`]).
+        basis: GradeBasis,
     },
-    /// No grade: the story is not in force — the cause (`STORY_COVERAGE_LOW`, or every item's
-    /// one cause such as `STORY_NOT_SUPPLIED` · `STORY_RUN_STALE`, else `STORY_NO_KNOWN_ITEM`).
+    /// No grade: no item of the grade table is known — every item's one cause such as
+    /// `STORY_NOT_SUPPLIED` · `STORY_RUN_STALE`, else `STORY_NO_KNOWN_ITEM` (or a caller's own,
+    /// `NO_STORY_CARD` · `HUMAN_LOT`).
     Ungraded {
         /// The cause.
         cause: String,
@@ -367,22 +443,26 @@ impl Graded {
             Graded::Ungraded { .. } => None,
         }
     }
+
+    /// What the grade read, when graded.
+    #[must_use]
+    pub const fn basis(&self) -> Option<&GradeBasis> {
+        match self {
+            Graded::Grade { basis, .. } => Some(basis),
+            Graded::Ungraded { .. } => None,
+        }
+    }
 }
 
-/// The grade of a story `card` (module doc), `causes` its unknown items' causes — the readings'.
+/// The grade of a story `card` (module doc), `causes` its unknown items' causes — the readings':
+/// the known items' score cut on the ladder, with its [`GradeBasis`]; no known item, ungraded.
 #[must_use]
 pub fn grade_of(card: &StoryCard, causes: &[(&'static str, String)]) -> Graded {
-    if card.in_force()
-        && let Some(story_ppm) = card.score_ppm
-    {
+    if let Some(story_ppm) = card.score_ppm {
         return Graded::Grade {
             grade: StockGrade::of_score_ppm(story_ppm),
             story_ppm,
-        };
-    }
-    if card.score_ppm.is_some() {
-        return Graded::Ungraded {
-            cause: "STORY_COVERAGE_LOW".to_owned(),
+            basis: GradeBasis::of(card, causes),
         };
     }
     // No known item: one cause shared by every unknown item names it (a run not supplied, stale).
@@ -844,9 +924,9 @@ mod tests {
         }
     }
 
-    /// A story not in force grades nothing — the cause, never a made-up grade.
+    /// No known item grades nothing — the cause, never a made-up grade.
     #[test]
-    fn a_story_out_of_force_is_ungraded_with_its_cause() {
+    fn no_known_item_is_ungraded_with_its_cause() {
         let none = story(StoryContext::Breakout, &[], &[]);
         let causes = [
             ("earn_growth", "STORY_NOT_SUPPLIED".to_owned()),
@@ -868,15 +948,59 @@ mod tests {
                 cause: "STORY_NO_KNOWN_ITEM".to_owned()
             }
         );
-        // One item known, coverage under half: scored, not in force.
-        let thin = story(StoryContext::Breakout, &[("earn_growth", Some(50.0))], &[]);
+    }
+
+    /// 정민님 2026-10-28: one item known, the rest missing — graded from that item, the coverage
+    /// and every missing item's cause stated (no `STORY_COVERAGE_LOW` refusal any more).
+    #[test]
+    fn a_thin_story_is_graded_from_its_known_items_with_the_basis() {
+        let thin = story(StoryContext::Grade, &[("earn_growth", Some(50.0))], &[]);
         assert!(thin.score_ppm.is_some() && !thin.in_force());
+        let causes = [("theme_lead", "NOT_IN_THEME_UNREAD".to_owned())];
+        let graded = grade_of(&thin, &causes);
         assert_eq!(
-            grade_of(&thin, &[]),
-            Graded::Ungraded {
-                cause: "STORY_COVERAGE_LOW".to_owned()
-            }
+            graded.grade(),
+            Some(StockGrade::S),
+            "earn growth +50 % alone: f = 1"
         );
+        let basis = graded.basis().expect("graded");
+        assert_eq!(basis.used, vec!["earn_growth"]);
+        assert_eq!(basis.weight_used_ppm, thin.coverage_ppm);
+        assert!(
+            basis.weight_used_ppm < 500_000,
+            "under half — graded all the same"
+        );
+        let (used, all) = basis.items();
+        assert_eq!((used, all), (1, thin.per_item.len()));
+        assert!(
+            basis
+                .missing
+                .contains(&("theme_lead", "NOT_IN_THEME_UNREAD".to_owned())),
+            "the readings' cause"
+        );
+        assert!(
+            basis
+                .missing
+                .iter()
+                .any(|(id, cause)| *id == "earn_surprise" && cause == "NOT_SUPPLIED"),
+            "no cause in the readings: the row's status — {:?}",
+            basis.missing
+        );
+        // Two of the grade's items known, one weak: the score is theirs alone, renormalized.
+        let two = story(
+            StoryContext::Grade,
+            &[("earn_growth", Some(50.0)), ("news_tone", Some(-2.0))],
+            &[],
+        );
+        let graded = grade_of(&two, &[]);
+        let Graded::Grade {
+            story_ppm, basis, ..
+        } = &graded
+        else {
+            panic!("graded: {graded:?}");
+        };
+        assert_eq!(basis.used.len(), 2);
+        assert!(*story_ppm > 0 && *story_ppm < 1_000_000, "{story_ppm}");
     }
 
     #[test]

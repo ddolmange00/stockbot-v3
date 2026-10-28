@@ -744,6 +744,7 @@ fn entry(can_arm: &str, can_trigger: &str, invalidate: Option<&str>) -> Normaliz
         t4_hold: None,
         t4_hold_zone_atr_ppm: None,
         accel: None,
+        stock_grades: None,
     }
 }
 

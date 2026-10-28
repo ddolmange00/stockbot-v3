@@ -135,6 +135,13 @@ message Entry {
   optional uint32 t4_hold_zone_atr_ppm = 9;
   // FIX-1021 §2-3: the acceleration re-price of leg 1; absent = none.
   optional EntryAccel accel = 10;
+  // 2026-10-28: the stock grades a new entry is admitted at; absent = the rule's S · A.
+  optional StockGradeGate stock_grades = 11;
+}
+
+// 2026-10-28: `[entry] stock_grades` — the stock grade codes (`S` `A` `B` `C`), as declared.
+message StockGradeGate {
+  repeated string grades = 1;
 }
 
 // FIX-1021 §2-3: `[entry] accel_drop_atr` · `accel_window_s` · `accel_turnover_x`.

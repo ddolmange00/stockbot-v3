@@ -427,6 +427,7 @@ impl Family for RequestCtx<'_> {
             | "entry_rebuy_above_exit"
             | "entry_score_below_threshold"
             | "entry_score_coverage_low"
+            | "entry_stock_grade_not_admitted"
             | "entry_size_capital_deny"
             | "entry_size_data_not_ready"
             | "entry_size_liquidity_deny"

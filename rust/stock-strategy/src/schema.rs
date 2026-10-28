@@ -115,6 +115,7 @@ pub const ENTRY_KEYS: &[&str] = &[
     "accel_drop_atr",
     "accel_window_s",
     "accel_turnover_x",
+    "stock_grades",
 ];
 /// `capital_policy` is a tagged `oneOf`; each branch declares its own keys.
 pub const CAPITAL_RISK_BASED_KEYS: &[&str] = &[
@@ -333,7 +334,44 @@ fn entry(table: &toml::Table) -> Result<RawEntry, CompileError> {
         t4_hold: optional_hold(table, SECTION)?,
         t4_hold_zone_atr_ppm: hold_zone(table, SECTION)?,
         accel: accel(table, SECTION)?,
+        stock_grades: stock_grades(table, SECTION)?,
     })
+}
+
+/// `entry.stock_grades` (정민님 2026-10-28 "S,A급 종목 골라서 들어가게 하자 … B등급은 굳이"): the stock
+/// grades (`playbook::profile::StockGrade` codes `S` `A` `B` `C`) a new entry is admitted at — a
+/// non-empty array, each code once.
+fn stock_grades(table: &toml::Table, section: &str) -> Result<Option<Vec<String>>, CompileError> {
+    const FIELD: &str = "stock_grades";
+    let Some(value) = table.get(FIELD) else {
+        return Ok(None);
+    };
+    let items = value
+        .as_array()
+        .filter(|items| !items.is_empty())
+        .ok_or_else(|| invalid_value(section, FIELD.to_owned(), value, "a non-empty array"))?;
+    let mut grades: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let code = item
+            .as_str()
+            .ok_or_else(|| invalid_value(section, FIELD.to_owned(), item, "type = string"))?;
+        if crate::playbook::profile::StockGrade::from_code(code).is_none() {
+            return Err(CompileError::InvalidEnum {
+                field: join(section, FIELD),
+                value: code.to_owned(),
+            });
+        }
+        if grades.iter().any(|held| held == code) {
+            return Err(CompileError::InvalidValue {
+                section: section.to_owned(),
+                field: FIELD.to_owned(),
+                value: code.to_owned(),
+                constraint: "uniqueItems = true".to_owned(),
+            });
+        }
+        grades.push(code.to_owned());
+    }
+    Ok(Some(grades))
 }
 
 /// `entry.accel_drop_atr` · `accel_window_s` · `accel_turnover_x` (FIX-1021 §2-3): one

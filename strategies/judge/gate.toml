@@ -56,7 +56,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-25.1"
+version = "gate.2026-10-28.1"
 events = ["request"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -831,6 +831,20 @@ when = "class_entry AND NOT class_starter AND entry_grade_ungraded"
 next = "Requested"
 do = ["record(GATE_GRADE_UNGRADED)", "candidate.release_trigger(WATCH_GRADE_NOT_ADMITTED)"]
 code = "GATE_GRADE_UNGRADED"
+
+# 정민님 2026-10-28 ("S,A급 종목 골라서 들어가게 하자 … B등급은 굳이 … 종목 선택 이유도 확실하고 근거도
+# 확실하니까"): a new entry only on a stock the package admits (entry.stock_grades, S and A unless
+# declared) - the stock's own grade (playbook::profile, cut from the story items that are known,
+# their coverage stated). A card that enters on a B, C or ungraded stock (no item of the grade
+# table known) is refused under the grade's own mark and stays on the list. A held lot is managed
+# whatever its grade.
+[[row]]
+id = "g19c6"
+event = "request"
+when = "class_entry AND NOT class_starter AND entry_stock_grade_not_admitted"
+next = "Requested"
+do = ["record(GATE_STOCK_GRADE_NOT_ADMITTED)", "candidate.release_trigger(WATCH_GRADE_NOT_ADMITTED)"]
+code = "GATE_STOCK_GRADE_NOT_ADMITTED"
 
 # FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '약한 종목 모아가기 진입 안 함'): an accumulation
 # pair - one whose definition is the split (D3; G2 strategy audit H1: the setup's identity, not a

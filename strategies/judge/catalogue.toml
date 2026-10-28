@@ -2553,6 +2553,12 @@ owner = "de"
 note = "FIX-1025 C2: the entry's card is over the threshold but its grade is not one runner.entry_grades admits (A and B by default) - no entry (GATE_GRADE_NOT_ADMITTED)"
 
 [[predicate]]
+name = "entry_stock_grade_not_admitted"
+unknown = "skip"
+owner = "de"
+note = "2026-10-28: the entry's card enters but its stock's own grade (S A B C from the known story items) is not one entry.stock_grades admits (S and A by default), or the stock has no grade - no new entry (GATE_STOCK_GRADE_NOT_ADMITTED)"
+
+[[predicate]]
 name = "entry_grade_ungraded"
 unknown = "skip"
 owner = "de"

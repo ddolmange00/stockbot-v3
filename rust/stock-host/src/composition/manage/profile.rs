@@ -823,8 +823,18 @@ fn judged_grade(
 /// The record's words of a grade.
 fn grade_words(graded: &Graded) -> String {
     match graded {
-        Graded::Grade { grade, story_ppm } => {
-            format!("grade {} (story {story_ppm} ppm)", grade.code())
+        Graded::Grade {
+            grade,
+            story_ppm,
+            basis,
+        } => {
+            let (used, all) = basis.items();
+            format!(
+                "grade {} (story {story_ppm} ppm, {used}/{all} items, weight {} ppm, rule {})",
+                grade.code(),
+                basis.weight_used_ppm,
+                stock_strategy::playbook::profile::STOCK_GRADE_RULE,
+            )
         }
         Graded::Ungraded { cause } => format!("ungraded: {cause}"),
     }
@@ -863,9 +873,9 @@ pub(super) fn observe_profile(
             (profile, graded, session, source)
         };
         let (grade, grade_cause, story_ppm) = match &graded {
-            Graded::Grade { grade, story_ppm } => {
-                (Some(grade.code().to_owned()), None, Some(*story_ppm))
-            }
+            Graded::Grade {
+                grade, story_ppm, ..
+            } => (Some(grade.code().to_owned()), None, Some(*story_ppm)),
             Graded::Ungraded { cause } => (None, Some(cause.clone()), None),
         };
         // G2 strategy audit M7: ungraded, the swing rules manage it until the first grade decides.
@@ -926,7 +936,9 @@ pub(super) fn observe_profile(
     if let Some(kept) = lot.memory.profile.as_mut() {
         kept.story_session = Some(session);
         match &graded {
-            Graded::Grade { grade, story_ppm } => {
+            Graded::Grade {
+                grade, story_ppm, ..
+            } => {
                 kept.grade = Some(grade.code().to_owned());
                 kept.grade_cause = None;
                 kept.story_ppm = Some(*story_ppm);
@@ -989,7 +1001,10 @@ fn decide_profile(
     let legs = profile == TradeProfile::Day && waived && has_open_legs(lot);
     if let Some(kept) = lot.memory.profile.as_mut() {
         kept.story_session = Some(session);
-        if let Graded::Grade { grade, story_ppm } = graded {
+        if let Graded::Grade {
+            grade, story_ppm, ..
+        } = graded
+        {
             kept.grade = Some(grade.code().to_owned());
             kept.grade_cause = None;
             kept.story_ppm = Some(*story_ppm);

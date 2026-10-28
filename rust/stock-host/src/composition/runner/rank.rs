@@ -131,6 +131,12 @@ impl RankBasis {
     pub(super) fn playbook(&self) -> Option<stock_strategy::playbook::Playbook> {
         self.card.score().map(|card| card.playbook)
     }
+
+    /// The stock's own grade its preview card gives, with its basis (the planning pass's seat
+    /// filter, `runner/resting.rs`).
+    pub(super) fn stock_grade(&self) -> stock_strategy::playbook::profile::Graded {
+        self.card.stock_grade()
+    }
 }
 
 impl Runner {

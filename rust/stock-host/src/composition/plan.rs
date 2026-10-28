@@ -486,8 +486,8 @@ use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
 use stock_strategy::lifecycle::{CandidateRegistry, ScenarioFactory};
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::profile::{
-    ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR, Graded, SetupFamily, grade_of,
-    ladder_waived, profile_of,
+    ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR, GradeBasis, Graded, SetupFamily,
+    StockGrade, grade_of, ladder_waived, profile_of,
 };
 use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
@@ -2054,6 +2054,9 @@ struct Prepared<'a> {
     /// (`SETUP_SCENARIO_FACTORY_V2`), so every draft of it has a playbook — one with no card has
     /// no score table (`g19c5`, `GATE_GRADE_UNGRADED`).
     graded: bool,
+    /// The stock grades the package admits a new entry at (`entry.stock_grades`, else S · A —
+    /// 정민님 2026-10-28; `g19c6`, [`stock_grade_refusal`]).
+    stock_grades: Vec<StockGrade>,
     /// The entry archetype the package's discovery rule declares, when it is not a setup
     /// rule (the intraday momentum rule: `BREAKOUT`, 300 bp) — the cap its trigger fires
     /// under ([`Prepared::limit_rule`]).
@@ -4038,6 +4041,7 @@ fn prepare_with<'a>(
         setup,
         card,
         graded: ScenarioFactory::of(&compiled.frozen.ir) == Ok(ScenarioFactory::SetupV2),
+        stock_grades: compiled.frozen.ir.entry.admitted_stock_grades(),
         rule_archetype: compiled
             .frozen
             .ir
@@ -4762,6 +4766,9 @@ enum ScoreRefusal {
     /// FIX-1025 C2 (`g19c5`, lead decision D7): a playbook package's risk-sized entry whose
     /// playbook has no score table (PB-EVT until a table is pinned) — no grade, no entry.
     Ungraded,
+    /// 정민님 2026-10-28 (`g19c6`): a card that enters on a stock whose grade the package does
+    /// not admit (B, C or ungraded under the S · A default) — no new entry.
+    StockGradeNotAdmitted,
 }
 
 /// FLOW-1018 §1-7 '구현 10-18 — 프로필': the draft's setup family
@@ -4818,6 +4825,71 @@ fn entry_grade(card: &PlaybookCard) -> Graded {
     }
 }
 
+/// 정민님 2026-10-28 (`g19c6`, "S,A급 종목 골라서 들어가게 하자 … B등급은 굳이"): a card that enters on a
+/// stock its story grades outside the package's admitted grades ([`Prepared::stock_grades`]: S · A
+/// unless declared) — B, C, or no grade at all (no item of the grade table known) — is refused
+/// `GATE_STOCK_GRADE_NOT_ADMITTED`, its grade, story score and basis stated (the used items of all,
+/// the known weight, every missing item with its cause). A draft without a card is `g19c5`'s.
+fn stock_grade_refusal(
+    entry: &Prepared<'_>,
+    full: &PlaybookCard,
+) -> Option<(ScoreRefusal, Refusal)> {
+    let graded = entry_grade(full);
+    if graded
+        .grade()
+        .is_some_and(|grade| entry.stock_grades.contains(&grade))
+    {
+        return None;
+    }
+    let admitted = entry
+        .stock_grades
+        .iter()
+        .map(|grade| grade.code())
+        .collect::<Vec<_>>()
+        .join("·");
+    let stated = match &graded {
+        Graded::Grade {
+            grade,
+            story_ppm,
+            basis,
+        } => {
+            let (used, all) = basis.items();
+            format!(
+                "grade {} (story_ppm {story_ppm}, {used}/{all} items, weight_used_ppm {}, missing {})",
+                grade.code(),
+                basis.weight_used_ppm,
+                missing_words(basis),
+            )
+        }
+        Graded::Ungraded { cause } => format!("ungraded ({cause})"),
+    };
+    Some((
+        ScoreRefusal::StockGradeNotAdmitted,
+        entry.refusal(
+            Gate::Size,
+            NoTradeReason::CapitalDeny,
+            format!(
+                "GATE_STOCK_GRADE_NOT_ADMITTED: {} stock {stated} is not an admitted stock grade ({admitted}, rule {}) - no new entry",
+                full.card.playbook.code(),
+                stock_strategy::playbook::profile::STOCK_GRADE_RULE,
+            ),
+        ),
+    ))
+}
+
+/// A grade basis' missing items as `id:CAUSE` joined by `,` (`none` when none).
+fn missing_words(basis: &GradeBasis) -> String {
+    if basis.missing.is_empty() {
+        return "none".to_owned();
+    }
+    basis
+        .missing
+        .iter()
+        .map(|(id, cause)| format!("{id}:{cause}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// FLOW-1018 §1-7 '프로필' (`g19c3`): a card that enters but whose draft is an accumulation ladder
 /// of a stock graded B or C — the profile table's "no entry". Ungraded is not refused.
 fn ladder_story_weak(entry: &Prepared<'_>, full: &PlaybookCard) -> Option<(ScoreRefusal, Refusal)> {
@@ -4826,7 +4898,10 @@ fn ladder_story_weak(entry: &Prepared<'_>, full: &PlaybookCard) -> Option<(Score
     if profile_of(family, graded.grade()).is_some() {
         return None;
     }
-    let Graded::Grade { grade, story_ppm } = graded else {
+    let Graded::Grade {
+        grade, story_ppm, ..
+    } = graded
+    else {
         return None;
     };
     Some((
@@ -4862,7 +4937,11 @@ fn profile_record(
     ));
     let graded = entry_grade(card);
     match &graded {
-        Graded::Grade { grade, story_ppm } => {
+        Graded::Grade {
+            grade,
+            story_ppm,
+            basis,
+        } => {
             evidence.push((
                 format!("stock_grade_{}", grade.code().to_ascii_lowercase()).into(),
                 1,
@@ -4870,6 +4949,26 @@ fn profile_record(
             ));
             // G2 strategy audit M5/M6: the grade's own story score — the cuts' measurement reads it.
             evidence.push(("stock_grade_story_ppm".into(), i128::from(*story_ppm), 6));
+            // 2026-10-28: what the grade read — the used items, the known weight, each missing one.
+            let (used, all) = basis.items();
+            evidence.push((
+                "stock_grade_items_used".into(),
+                i128::try_from(used).unwrap_or(i128::MAX),
+                0,
+            ));
+            evidence.push((
+                "stock_grade_items_all".into(),
+                i128::try_from(all).unwrap_or(i128::MAX),
+                0,
+            ));
+            evidence.push((
+                "stock_grade_weight_used_ppm".into(),
+                i128::from(basis.weight_used_ppm),
+                6,
+            ));
+            for (id, cause) in &basis.missing {
+                evidence.push((format!("stock_grade_missing_{id}__{cause}").into(), 1, 0));
+            }
         }
         Graded::Ungraded { cause } => {
             evidence.push((format!("stock_grade_unjudged__{cause}").into(), 1, 0));
@@ -5008,6 +5107,10 @@ fn below_threshold(
                     ),
                 ),
             ));
+        }
+        // 정민님 2026-10-28: a new entry only on a stock graded S or A (g19c6).
+        if let Some(refused) = stock_grade_refusal(entry, full) {
+            return Some(refused);
         }
         // FLOW-1018 §1-7 '프로필': a card that enters still holds a weak story's ladder (g19c3).
         return ladder_story_weak(entry, full);
@@ -5796,6 +5899,17 @@ impl HoldCard {
     /// The score card (`None` = the playbook has no table).
     pub(crate) fn score(&self) -> Option<&ScoreCard> {
         self.0.as_ref().map(|card| &card.card)
+    }
+
+    /// The stock's own grade the card's story gives, with its basis (`g19c6`, the planning pass's
+    /// seat filter): [`entry_grade`]'s; no card is ungraded (`NO_STORY_CARD`).
+    pub(crate) fn stock_grade(&self) -> Graded {
+        match &self.0 {
+            Some(card) => entry_grade(card),
+            None => Graded::Ungraded {
+                cause: "NO_STORY_CARD".to_owned(),
+            },
+        }
     }
 }
 
@@ -7695,6 +7809,7 @@ fn prepare_starter<'a>(
         setup,
         card,
         graded: ScenarioFactory::of(&compiled.frozen.ir) == Ok(ScenarioFactory::SetupV2),
+        stock_grades: compiled.frozen.ir.entry.admitted_stock_grades(),
         rule_archetype: compiled
             .frozen
             .ir

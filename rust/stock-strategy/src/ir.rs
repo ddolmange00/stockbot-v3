@@ -154,6 +154,9 @@ pub struct RawEntry {
     /// FIX-1021 §2-3: the acceleration re-price of leg 1 (`accel_*`, declared together).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accel: Option<EntryAccel>,
+    /// 정민님 2026-10-28: the stock grades a new entry is admitted at (`S` `A` `B` `C`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_grades: Option<Vec<String>>,
 }
 
 /// FIX-1021 §2-3 (정민님 2026-10-21 "하락 가속화 되는 중인 거 같다 싶으면 좀 더 좋은 자리로"): a
@@ -347,12 +350,30 @@ pub struct NormalizedEntry {
     /// FIX-1021 §2-3: the acceleration re-price of leg 1 ([`EntryAccel`]); absent = none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accel: Option<EntryAccel>,
+    /// 정민님 2026-10-28 ("S,A급 종목 골라서 들어가게 하자 … B등급은 굳이"): the stock grades
+    /// (`playbook::profile::StockGrade`) a new entry is admitted at, as declared; absent = the
+    /// rule's own `S` · `A` ([`NormalizedEntry::admitted_stock_grades`]) — one gate for every
+    /// package, the declaration only states it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_grades: Option<Vec<String>>,
 }
 
 impl NormalizedEntry {
     /// The timeframe the price conditions read: `price_tf`, else `trigger_tf`.
     pub fn price_timeframe(&self) -> Timeframe {
         self.price_tf.unwrap_or(self.trigger_tf)
+    }
+
+    /// The stock grades a new entry is admitted at: the declared `stock_grades`, else
+    /// [`crate::playbook::profile::ENTRY_STOCK_GRADES`] (`S` · `A`).
+    pub fn admitted_stock_grades(&self) -> Vec<crate::playbook::profile::StockGrade> {
+        match &self.stock_grades {
+            Some(codes) => codes
+                .iter()
+                .filter_map(|code| crate::playbook::profile::StockGrade::from_code(code))
+                .collect(),
+            None => crate::playbook::profile::ENTRY_STOCK_GRADES.to_vec(),
+        }
     }
 }
 

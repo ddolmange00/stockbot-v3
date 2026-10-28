@@ -296,6 +296,10 @@ impl Family for EntryCtx<'_> {
             "entry_grade_ungraded" => {
                 truth(|c, _| read(c).map(|r| matches!(r.score, Some((ScoreRefusal::Ungraded, _)))))
             }
+            // 2026-10-28: the stock's own grade outside the package's admitted grades (g19c6).
+            "entry_stock_grade_not_admitted" => truth(|c, _| {
+                read(c).map(|r| matches!(r.score, Some((ScoreRefusal::StockGradeNotAdmitted, _))))
+            }),
             "entry_rebuy_above_exit" => {
                 truth(|c, _| read(c).map(|r| rebuy_refusal(r.entry, r.input).is_some()))
             }
@@ -714,7 +718,8 @@ fn payload(code: &str, r: &Read<'_>) -> Option<Refusal> {
         | "SCORE_BELOW_THRESHOLD"
         | "GATE_LADDER_STORY_WEAK"
         | "GATE_GRADE_NOT_ADMITTED"
-        | "GATE_GRADE_UNGRADED" => r.score.map(|(_, refusal)| refusal.clone()),
+        | "GATE_GRADE_UNGRADED"
+        | "GATE_STOCK_GRADE_NOT_ADMITTED" => r.score.map(|(_, refusal)| refusal.clone()),
         "GATE_REBUY_ABOVE_EXIT" => rebuy_refusal(entry, input),
         "JUNK_ENTRY_BLOCKED" => junk_refusal(entry, input),
         "SAFETY_DENY" | "CAPITAL_DENY" | "LIQUIDITY_DENY" | "DATA_NOT_READY" => r.size.cloned(),
@@ -814,7 +819,7 @@ fn effect(
             })?,
         };
         // The marker the row releases it by, when it names one (`g19c1`/`g19c2`:
-        // WATCH_BELOW_THRESHOLD, `g19c3`: WATCH_STORY_WEAK, `g19c4`/`g19c5`:
+        // WATCH_BELOW_THRESHOLD, `g19c3`: WATCH_STORY_WEAK, `g19c4`/`g19c5`/`g19c6`:
         // WATCH_GRADE_NOT_ADMITTED).
         let marker = release_of(decision).map(str::to_owned);
         return Ok(Pass::Decided(Outcome::Refused(refusal, marker)));

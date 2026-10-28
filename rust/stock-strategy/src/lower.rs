@@ -634,6 +634,13 @@ fn entry(section: &NormalizedEntry) -> wire::Entry {
             window_s: accel.window_s,
             turnover_x_ppm: accel.turnover_x_ppm,
         }),
+        // 2026-10-28 (the stock grade gate): absent on the wire when absent in the IR, as above.
+        stock_grades: section
+            .stock_grades
+            .as_ref()
+            .map(|grades| wire::StockGradeGate {
+                grades: grades.clone(),
+            }),
     }
 }
 
