@@ -50,7 +50,7 @@ use stock_strategy::registry::policy::DiscoveryRule;
 use stock_strategy::swing_ladder::{
     InvalidationLadderInput, LadderGeometry, LadderRefusal, LegSource, PlannedTranche,
     SETUP_LADDER_PAIRS, SetupLadder, SetupLadderInput, plan_invalidation_ladder, plan_setup_ladder,
-    setup_ladder_prices,
+    plan_setup_ladder_on, setup_ladder_prices,
 };
 
 fn lf(source: &str) -> String {
@@ -1047,38 +1047,50 @@ fn setup_ladder(
         budget_1r: budget,
         notional_cap: cap,
         order_cap,
-        gap_atr: None,
+        v2_atr: None,
     })
 }
 
-/// 2026-10-29 (the lead's 06:5x order): on the V2 ladder pin (`gap_atr`) a setup ladder's leg less
-/// than 0.75 D1 ATR under the tranche above does not fit — it and every deeper one are not laid.
-/// E 50,000, X 46,000: the tranches 50,000 · 48,000 · 47,000. ATR 1,000 (gap 750) keeps all three;
-/// ATR 1,500 (gap 1,125) drops 47,000 (1,000 under 48,000); ATR 3,000 (gap 2,250) drops 48,000
-/// (2,000 under E) and every leg under it; no ATR, no rule.
+/// 2026-10-29 (the lead's 07:1x order): on the V2 ladder pin (`v2_atr`) a setup ladder places its
+/// legs as V2 does — the next support at least 0.75 ATR under the tranche above, else the ATR
+/// level (E less 1 and 2 ATR, held 0.75 ATR under the tranche above), never under H + 0.25 ATR.
+/// E 50,000, X 46,000, H 45,500; the setup geometry (no ATR) is 50,000 · 48,000 · 47,000.
+///
+/// ```text
+/// ATR 1,000   gap 750, floor 45,750     49,000 · 48,000
+/// ATR 1,500   gap 1,125, floor 45,875   48,500 · 47,000
+/// ATR 3,000   gap 2,250, floor 46,250   47,000; the next level 44,000 held at 46,250 is 750 under
+///                                       47,000 — not laid
+/// supports 49,600 · 48,800 at ATR 1,000: 49,600 is 400 under E (skipped), 48,800 is the first leg;
+///             none 750 under it → the ATR level min(48,000, 48,050) = 48,000
+/// ```
 #[test]
-fn a_v2_setup_ladder_keeps_its_legs_three_quarters_of_an_atr_apart() {
-    let prices = |gap_atr: Option<i128>| -> Vec<i64> {
-        plan_setup_ladder(&SetupLadderInput {
-            market: MarketId::Kr,
-            entry: px(50_000),
-            invalidation: px(46_000),
-            hard_stop: px(45_500),
-            budget_1r: 100_000,
-            notional_cap: 4_000_000,
-            order_cap: None,
-            gap_atr,
-        })
-        .expect("a ladder")
-        .tranches
-        .iter()
-        .map(|tranche| tranche.price.raw())
-        .collect()
+fn a_v2_setup_ladder_places_its_legs_three_quarters_of_an_atr_apart() {
+    let input = |v2_atr: Option<i128>| SetupLadderInput {
+        market: MarketId::Kr,
+        entry: px(50_000),
+        invalidation: px(46_000),
+        hard_stop: px(45_500),
+        budget_1r: 100_000,
+        notional_cap: 4_000_000,
+        order_cap: None,
+        v2_atr,
     };
-    assert_eq!(prices(None), [50_000, 48_000, 47_000]);
-    assert_eq!(prices(Some(1_000)), [50_000, 48_000, 47_000]);
-    assert_eq!(prices(Some(1_500)), [50_000, 48_000]);
-    assert_eq!(prices(Some(3_000)), [50_000]);
+    let prices = |ladder: SetupLadder| -> Vec<i64> {
+        ladder
+            .tranches
+            .iter()
+            .map(|tranche| tranche.price.raw())
+            .collect()
+    };
+    let plain = |v2_atr| prices(plan_setup_ladder(&input(v2_atr)).expect("a ladder"));
+    assert_eq!(plain(None), [50_000, 48_000, 47_000]);
+    assert_eq!(plain(Some(1_000)), [50_000, 49_000, 48_000]);
+    assert_eq!(plain(Some(1_500)), [50_000, 48_500, 47_000]);
+    assert_eq!(plain(Some(3_000)), [50_000, 47_000]);
+    let on_supports =
+        plan_setup_ladder_on(&input(Some(1_000)), &[px(49_600), px(48_800)]).expect("a ladder");
+    assert_eq!(prices(on_supports), [50_000, 48_800, 48_000]);
 }
 
 /// E 50,000, X 46,000, H 45,500, 1R 100,000 won, cap 4,000,000
@@ -1229,7 +1241,7 @@ fn setup_ladder_geometry_is_h_under_x_under_e_on_the_tick() {
             budget_1r: 100_000,
             notional_cap: 4_000_000,
             order_cap: None,
-            gap_atr: None,
+            v2_atr: None,
         }),
         Err(LadderRefusal::Geometry)
     );

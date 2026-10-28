@@ -1313,6 +1313,10 @@ pub struct InstrumentFacts {
     /// `res<k>_*`) as [`Zone`]s, or why they are not known — read for the
     /// draft's ladder legs' holds (the zone at its `E` is the feature layer's).
     pub zones: Result<Vec<Zone>, &'static str>,
+    /// 2026-10-29: when the bands of [`InstrumentFacts::zones`] were knowable (the
+    /// `STRUCTURE.CONFLUENCE` fact's `available_at_ns`) — the as-of a leg laid on one states
+    /// ([`size_entry_half`]); `None` without the fact.
+    pub zones_as_of_ns: Option<i64>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -6013,6 +6017,36 @@ fn size_entry_half(
             i128::from(under.price.raw()),
             under.price.scale(),
         ));
+        // Which band it rests on (the lead's 07:1x order): the `STRUCTURE.CONFLUENCE` band whose
+        // upper edge it is, its evidence and when the band was knowable.
+        if let Ok(zones) = &facts.zones
+            && let Some((lo, hi, evidence, timeframes, ..)) = zones.iter().find(|zone| {
+                zone.0.scale() == under.price.scale()
+                    && zone.0.raw() <= under.price.raw()
+                    && under.price.raw() <= zone.1.raw()
+            })
+        {
+            context.evidence.push((
+                "ladder_leg_under_x_source_structure_confluence".into(),
+                1,
+                0,
+            ));
+            numbers.push((
+                "ladder_leg_under_x_band_lo",
+                i128::from(lo.raw()),
+                lo.scale(),
+            ));
+            numbers.push((
+                "ladder_leg_under_x_band_hi",
+                i128::from(hi.raw()),
+                hi.scale(),
+            ));
+            numbers.push(("ladder_leg_under_x_band_evidence", i128::from(*evidence), 0));
+            numbers.push(("ladder_leg_under_x_band_tfs", i128::from(*timeframes), 0));
+            if let Some(as_of) = facts.zones_as_of_ns {
+                numbers.push(("ladder_leg_under_x_as_of_ns", i128::from(as_of), 0));
+            }
+        }
     }
     Ok(Ok(Sized {
         qty: i64::try_from(qty).map_err(internal)?,
@@ -6132,9 +6166,10 @@ fn size_setup_ladder(
     // STR-32 PB-PULL: the legs the scenario froze on evidence bands, else
     // the setup geometry (`ladder_levels_fallback`).
     let frozen = coordinates.ladder_legs();
-    // 2026-10-29: on the V2 ladder pin the legs keep 0.75 D1 ATR under the tranche above — the
+    // 2026-10-29: on the V2 ladder pin the legs are placed as V2's are (the next support 0.75 D1
+    // ATR under the tranche above, else the ATR level, never under H + 0.25 ATR) — on the
     // scenario's own ATR, read back from its cushion.
-    let gap_atr = usable
+    let v2_atr = usable
         .x_model
         .filter(|x_model| x_model.geometry.weights == TrancheWeights::EntryHalf)
         .and_then(|x_model| scenario_atr(coordinates.stop().unwrap_or(stop), x, x_model));
@@ -6148,7 +6183,7 @@ fn size_setup_ladder(
                 budget_1r: budget,
                 notional_cap: cap,
                 order_cap: adv_cap,
-                gap_atr,
+                v2_atr,
             },
             frozen,
         )
@@ -6232,6 +6267,14 @@ fn size_setup_ladder(
         ),
     ];
     ladder_source(frozen, &mut numbers)?;
+    // 2026-10-29: a V2 pin's leg may rest between X and H (`v2_ladder_prices`).
+    if let Some(under) = legs.iter().find(|leg| leg.price.raw() < x.raw()) {
+        numbers.push((
+            "ladder_leg_under_x",
+            i128::from(under.price.raw()),
+            under.price.scale(),
+        ));
+    }
     Ok(Ok(Sized {
         qty: i64::try_from(qty).map_err(internal)?,
         limit: head.price,

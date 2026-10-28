@@ -814,8 +814,9 @@ pub(super) fn lay_revised(
         order_cap: instrument
             .adv_turnover
             .map(|adv| i128::from(adv.raw()) * i128::from(ADV_PARTICIPATION_BP) / i128::from(BP)),
-        // 2026-10-29: on the V2 ladder pin the new legs keep 0.75 of the entry's D1 ATR apart.
-        gap_atr: package
+        // 2026-10-29: on the V2 ladder pin the new legs are placed as V2's are, on the entry's D1
+        // ATR.
+        v2_atr: package
             .ladder_v2
             .then_some(lot.memory.atr_at_entry)
             .flatten()

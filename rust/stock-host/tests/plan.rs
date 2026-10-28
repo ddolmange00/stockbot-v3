@@ -467,6 +467,7 @@ fn facts(at: i64) -> InstrumentFacts {
         price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
         broker_band: None,
         zones: Err("NO_CONFLUENCE_FACT"),
+        zones_as_of_ns: None,
     }
 }
 
@@ -4935,6 +4936,7 @@ fn a_staged_entry_lays_a_third_leg_under_x_only_on_a_support_band() {
             Some(9_400),
         );
         case.facts("KRX:005930").zones = zones;
+        case.facts("KRX:005930").zones_as_of_ns = Some(at - 60 * NS);
         let batch = case.ok();
         let intent = entry_intent_id(&c2, at);
         let legs: Vec<(i64, i64)> = batch.setup_ladders[&intent]
@@ -4954,22 +4956,37 @@ fn a_staged_entry_lays_a_third_leg_under_x_only_on_a_support_band() {
     assert_eq!(legs, [(9_600, 23), (9_300, 23)]);
     assert_eq!(capital["planned_risk"], (49_100, 0));
     assert_eq!(capital["ladder_leg_under_x"], (9_300, 0));
+    // Which band, from where and as of when.
+    assert_eq!(capital["ladder_leg_under_x_band_lo"], (9_250, 0));
+    assert_eq!(capital["ladder_leg_under_x_band_hi"], (9_300, 0));
+    assert_eq!(capital["ladder_leg_under_x_band_evidence"], (3, 0));
+    assert_eq!(capital["ladder_leg_under_x_band_tfs"], (2, 0));
+    assert_eq!(
+        capital["ladder_leg_under_x_as_of_ns"],
+        (i128::from(at - 60 * NS), 0)
+    );
+    assert_eq!(
+        capital["ladder_leg_under_x_source_structure_confluence"],
+        (1, 0)
+    );
     let (first, legs, capital) = run(Err("NO_CONFLUENCE_FACT"));
     assert_eq!(first, 53);
     assert_eq!(legs, [(9_600, 17)]);
     assert!(!capital.contains_key("ladder_leg_under_x"));
 }
 
-/// 2026-10-29 (the lead's 06:5x order): on the V2 ladder pin a setup ladder's legs keep 0.75 D1 ATR
-/// under the tranche above. C4 on S03S's V2 pin, E 10 000, X 9 400, H 9 200 (cushion 0.5 → ATR
-/// 400, gap 300): the tranches 10 000 · 9 700 · 9 550 — 9 550 is 150 under 9 700 and is not laid.
+/// 2026-10-29 (the lead's 07:1x order): on the V2 ladder pin a setup ladder places its legs as V2
+/// does — the next support 0.75 D1 ATR under the tranche above, else the ATR level, never under
+/// H + 0.25 ATR. C4 on S03S's V2 pin, E 10 000, X 9 400, H 9 200 (cushion 0.5 → ATR 400, gap
+/// 300, floor 9 300); the setup geometry would be 10 000 · 9 700 · 9 550 (150 apart):
 ///
 /// ```text
-/// D = 800 + 500 = 1 300   S = 19 700   budget = min(50 000, 3 000 000 × 1 300 / 19 700) = 50 000
-/// q = ⌊50 000 / 1 300⌋ = 38 a tranche   risk 49 400   claim 38 × 9 700 = 368 600
+/// legs     9 600 (E − 1 ATR) · max(min(9 200, 9 300), 9 300) = 9 300 (300 under, H + 0.25 ATR — under X)
+/// D = 800 + 400 + 100 = 1 300   S = 28 900   budget = min(50 000, 3 000 000 × 1 300 / 28 900) = 50 000
+/// q = ⌊50 000 / 1 300⌋ = 38 a tranche   risk 49 400   claim 38 × 9 600 + 38 × 9 300 = 718 200
 /// ```
 #[test]
-fn a_v2_setup_ladder_lays_no_leg_nearer_than_three_quarters_of_an_atr() {
+fn a_v2_setup_ladder_places_its_legs_three_quarters_of_an_atr_apart() {
     let at = at_default();
     let mut case = setup_case(at);
     case.active
@@ -4992,13 +5009,20 @@ fn a_v2_setup_ladder_lays_no_leg_nearer_than_three_quarters_of_an_atr() {
         .iter()
         .map(|rung| (rung.id.clone(), rung.price.raw(), rung.qty.raw()))
         .collect();
-    assert_eq!(legs, [("leg2".to_owned(), 9_700, 38)]);
+    assert_eq!(
+        legs,
+        [
+            ("leg2".to_owned(), 9_600, 38),
+            ("leg3".to_owned(), 9_300, 38)
+        ]
+    );
     let capital = numbers(capital_of(&batch, &c4, at));
     for (label, raw) in [
-        ("planned_qty", 76),
+        ("planned_qty", 114),
+        ("ladder_leg_under_x", 9_300),
         ("planned_risk", 49_400),
-        ("conditional_claim", 368_600),
-        ("planned_rungs_ladder", 1),
+        ("conditional_claim", 718_200),
+        ("planned_rungs_ladder", 2),
     ] {
         assert_eq!(capital[label], (raw, 0), "{label}");
     }

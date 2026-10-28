@@ -127,8 +127,11 @@
 //!
 //! ```text
 //! legs        = E · ⌊(E + X)/2⌋ · ⌊X + (E − X)/4⌋, each down onto the tick grid, kept only X < leg < the leg above
-//! gap         = on the V2 ladder pin (`gap_atr`, 2026-10-29) a leg less than 0.75 D1 ATR under the
-//!               tranche above is not laid, nor any deeper one
+//! V2 pin      = 2026-10-29 (the lead's 07:1x order, `v2_atr`): the legs are placed as V2's are — each
+//!               the next frozen support at least 0.75 D1 ATR under the tranche above, else the ATR
+//!               level (E less 1 and 2 ATR, held 0.75 ATR under the tranche above), never under
+//!               H + 0.25 ATR (so a leg may rest between X and H); a leg that does not fit is not
+//!               laid, nor any deeper one. Equal shares as below
 //! weights     = 1 each: equal shares, so quantities are non-increasing (STRATEGY.md:303)
 //! D           = Σ (pᵢ − H)          S = Σ pᵢ
 //! B'          = min(B, floor(notional_cap × D / S))
@@ -1111,12 +1114,12 @@ pub struct SetupLadderInput {
     /// The notional one order may take (1 % of ADV, raw money); `None` =
     /// unknown, not clipped.
     pub order_cap: Option<i128>,
-    /// 2026-10-29 (the lead's 06:5x order, 정민님 "spacing ≥ 0.75 D1 ATR"): the D1 ATR (raw) a
-    /// package pinning `SWING_INVALIDATION_LADDER_V2` spaces its legs by — a leg less than
-    /// [`LadderGeometry::V2`]'s 0.75 ATR under the tranche above does not fit, and it and every
-    /// deeper leg are not laid (`plan_entry_half`'s rule); `None` = no gap rule (an earlier pin
-    /// keeps its meaning).
-    pub gap_atr: Option<i128>,
+    /// 2026-10-29 (the lead's 06:5x and 07:1x orders, 정민님 "spacing ≥ 0.75 D1 ATR"): the D1 ATR
+    /// (raw) a package pinning `SWING_INVALIDATION_LADDER_V2` places its legs by
+    /// ([`v2_ladder_prices`]: the next support at least 0.75 ATR under the tranche above, else the
+    /// ATR level, never under `H` + 0.25 ATR); `None` = the setup geometry (an earlier pin keeps
+    /// its meaning).
+    pub v2_atr: Option<i128>,
 }
 
 /// [`plan_setup_ladder`]'s plan.
@@ -1192,16 +1195,10 @@ fn setup_ladder_at(
     if input.hard_stop.scale() != input.entry.scale() || !(0 < h && h < x) || input.budget_1r <= 0 {
         return Err(LadderRefusal::Geometry);
     }
-    let mut prices = ladder_prices(input.market, input.entry, input.invalidation, legs)?;
-    if let Some(atr) = input.gap_atr.filter(|atr| *atr > 0) {
-        let gap = LadderGeometry::V2.min_gap_ppm * atr;
-        if let Some(cut) = prices
-            .windows(2)
-            .position(|pair| (i128::from(pair[0].raw()) - i128::from(pair[1].raw())) * PPM < gap)
-        {
-            prices.truncate(cut + 1);
-        }
-    }
+    let mut prices = match input.v2_atr.filter(|atr| *atr > 0) {
+        Some(atr) => v2_ladder_prices(input, legs.unwrap_or_default(), atr)?,
+        None => ladder_prices(input.market, input.entry, input.invalidation, legs)?,
+    };
     loop {
         let d: i128 = prices.iter().map(|price| i128::from(price.raw()) - h).sum();
         let s: i128 = prices.iter().map(|price| i128::from(price.raw())).sum();
@@ -1232,6 +1229,60 @@ fn setup_ladder_at(
             planned_notional: qty * s,
         });
     }
+}
+
+/// The V2 pin's setup ladder prices (module doc, "The setup ladder", 2026-10-29): `E`, then up to
+/// two legs, each the nearest of the frozen `supports` at least 0.75 `atr` under the tranche above,
+/// else the ATR level — `E` less 1 and 2 `atr`, held 0.75 `atr` under the tranche above — never
+/// under `H` + 0.25 `atr` (the first tick at or over it); a leg that does not fit is not laid,
+/// nor any deeper one.
+fn v2_ladder_prices(
+    input: &SetupLadderInput,
+    supports: &[Price],
+    atr: i128,
+) -> Result<Vec<Price>, LadderRefusal> {
+    let geometry = LadderGeometry::V2;
+    let scale = input.entry.scale();
+    let entry = i128::from(input.entry.raw()) * PPM;
+    let lowest = i128::from(input.hard_stop.raw()) * PPM + UNDER_X_LEG_FLOOR_ATR_PPM * atr;
+    let gap = geometry.min_gap_ppm * atr;
+    let mut below: Vec<Level> = supports
+        .iter()
+        .filter(|support| support.scale() == scale)
+        .map(|support| i128::from(support.raw()) * PPM)
+        .filter(|level| *level >= lowest && *level < entry)
+        .collect();
+    below.sort_unstable_by(|left, right| right.cmp(left));
+    let mut prices = vec![input.entry];
+    let mut above = entry;
+    for k in [geometry.k1_ppm, geometry.k2_ppm] {
+        let level = match below.iter().copied().find(|level| above - level >= gap) {
+            Some(level) => level,
+            None => (entry - k * atr).min(above - gap).max(lowest),
+        };
+        let raw = i64::try_from(level.div_euclid(PPM)).map_err(|_| LadderRefusal::Tick)?;
+        let price = Price::new(raw, scale).map_err(|_| LadderRefusal::Tick)?;
+        let mut price = round_to_market_tick(input.market, price, RoundMode::Down)
+            .map_err(|_| LadderRefusal::Tick)?;
+        if i128::from(price.raw()) * PPM < lowest {
+            // Held at a floor off the grid: the first tick at or over it.
+            let floor = i64::try_from((lowest + PPM - 1).div_euclid(PPM))
+                .map_err(|_| LadderRefusal::Tick)?;
+            price = round_to_market_tick(
+                input.market,
+                Price::new(floor, scale).map_err(|_| LadderRefusal::Tick)?,
+                RoundMode::Up,
+            )
+            .map_err(|_| LadderRefusal::Tick)?;
+        }
+        let level = i128::from(price.raw()) * PPM;
+        if level < lowest || above - level < gap {
+            break;
+        }
+        prices.push(price);
+        above = level;
+    }
+    Ok(prices)
 }
 
 /// Every leg at least `gap` below the leg above it.
