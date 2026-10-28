@@ -107,7 +107,7 @@ describe('보유 · 주문 한 표', () => {
     expect(s.pnlPct).toMatchObject({ text: '+1.05%', dir: 'up' });
     expect(h.pnl).toMatchObject({ text: '−3,000', dir: 'down' });
     expect(h.pnlPct).toMatchObject({ text: '-0.29%', dir: 'down' });
-    expect(s.today).toMatchObject({ text: '+1.26%', dir: 'up', sub: '+27,000' });
+    expect(s.today).toMatchObject({ text: '+1.26%', dir: 'up', sub: null });
     expect(s.vsIndex).toMatchObject({ text: '+0.41%p', dir: 'up' });
     expect(s.vsSector.text).toBe('+0.16%p');
     expect(s.beta.text).toBe('1.08');

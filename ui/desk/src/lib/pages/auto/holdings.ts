@@ -157,7 +157,6 @@ function riskCells(r: RiskHolding | null, whyNone: string, d: PortfolioRiskData 
   }
   const bench = d?.benchmark.instrument_id ?? '기준 종목';
   const benchToday = d?.strength.benchmark_today_pct ?? null;
-  const day = r.day;
   return {
     today: {
       text: r.today_pct !== null ? `${signed(r.today_pct)}%` : '',
@@ -167,7 +166,7 @@ function riskCells(r: RiskHolding | null, whyNone: string, d: PortfolioRiskData 
       ]
         .filter(Boolean)
         .join('\n'),
-      sub: day ? plus(String(day.gross)) : null,
+      sub: null,
     },
     vsIndex: {
       text: r.vs_index_pp !== null ? pp(r.vs_index_pp) : '',

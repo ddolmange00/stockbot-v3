@@ -42,9 +42,6 @@
     const s = Math.abs(v).toLocaleString('ko-KR', { minimumFractionDigits: digits, maximumFractionDigits: digits });
     return `${v < 0 ? '−' : ''}${s}`;
   }
-  function signed(v: number): string {
-    return `${v > 0 ? '+' : ''}${money(v)}`;
-  }
   const dir = (v: number | null) => (v === null ? null : v > 0 ? 'up' : v < 0 ? 'down' : 'flat');
   const fixed = (v: number, n: number) => (v < 0 ? `−${Math.abs(v).toFixed(n)}` : v.toFixed(n));
 
@@ -152,15 +149,9 @@
         </div>
       {/if}
 
-      {#if d.excluded.length || d.holdings.some((h) => !h.held)}
+      {#if d.excluded.length}
         <div class="centre">
           <ul class="excl">
-            {#if d.holdings.some((h) => !h.held)}
-              <li class="head">오늘 다 판 종목(실현)</li>
-              {#each d.holdings as h (h.instrument_id)}
-                {#if !h.held}<li><span class="mono">{h.symbol ?? h.instrument_id}</span> {#if h.day}<span class="tnum dir-{dir(h.day.gross)}">{signed(h.day.gross)}{unit}</span>{:else if h.day_blank_reason}{h.day_blank_reason}{/if}</li>{/if}
-              {/each}
-            {/if}
             {#each d.excluded as e (e.instrument_id)}<li use:tip={e.reason}><span class="mono">{e.symbol ?? e.instrument_id}</span> 계산에서 빠짐</li>{/each}
           </ul>
         </div>
@@ -223,13 +214,11 @@
   }
 
   /* 한국 관례: 상승 빨강 · 하락 파랑 — 칸 기본 글자색(.sum dd · .tbl td)보다 구체적으로. */
-  .sum dd.dir-up,
-  .excl .dir-up {
+  .sum dd.dir-up {
     color: var(--up);
   }
 
-  .sum dd.dir-down,
-  .excl .dir-down {
+  .sum dd.dir-down {
     color: var(--down);
   }
 
@@ -319,11 +308,6 @@
     list-style: none;
     font-size: var(--fs-12);
     color: var(--ink3);
-  }
-
-  .excl .head {
-    color: var(--ink2);
-    font-weight: 600;
   }
 
   h3 {
