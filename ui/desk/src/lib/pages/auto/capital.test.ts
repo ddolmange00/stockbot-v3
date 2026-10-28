@@ -41,11 +41,11 @@ const account = (cap: Loose | null, why: string | null = null) => {
 };
 
 describe('자금 — 서버 capital 그대로', () => {
-  it('PC = 총평가금액 · 보유 평가금액 · 투입 금액(매입) · 추매 예약 · 걸린 매수 주문(건수) · 신규 진입 가능 — 단위만 붙인 서버 값', () => {
+  it('PC = 보유 평가금액 · 투입 금액(매입) · 추매 예약 · 걸린 매수 주문(건수) · 신규 진입 가능 — 단위만 붙인 서버 값(총평가금액은 위 큰 숫자)', () => {
     const d = account(capital());
     expect(d.capital?.working_buys.count).toBe(3);
-    expect(capCells(d.capital!, true)).toEqual([
-      { label: '총평가금액', value: '97,303,955', unit: '원', why: null, extra: null },
+    expect(d.capital?.total_eval.amount).toBe('97303955');
+    expect(capCells(d.capital!, false)).toEqual([
       { label: '보유 평가금액', value: '79,616,540', unit: '원', why: null, extra: null },
       { label: '투입 금액(매입)', value: '80,184,620', unit: '원', why: null, extra: null },
       { label: '추매 예약', value: '5,000', unit: '원', why: null, extra: null },
@@ -54,9 +54,9 @@ describe('자금 — 서버 capital 그대로', () => {
     ]);
   });
 
-  it('폰 = 총평가금액은 위 큰 숫자라 빼고 짧은 이름 · 추매 부족은 0 보다 클 때만', () => {
+  it('폰 = 짧은 이름 · 추매 부족은 0 보다 클 때만', () => {
     const d = account(capital({ addbuy_unfunded: figure('1250000') }));
-    const cells = capCells(d.capital!, false);
+    const cells = capCells(d.capital!, true);
     expect(cells.map((c) => c.label)).toEqual(['보유 평가', '투입 금액(매입)', '추매 예약', '걸린 매수', '신규 진입 가능', '추매 부족']);
     expect(cells.at(-1)).toMatchObject({ value: '1,250,000', unit: '원' });
   });
@@ -68,14 +68,14 @@ describe('자금 — 서버 capital 그대로', () => {
         free_cash: figure(null, why),
         addbuy_reserved: figure(null, why),
         addbuy_unfunded: figure(null, why),
-        total_eval: figure(null, { code: 'UNJUDGEABLE', text: '증권사 현금 응답 없음 — execd 미기동', input: 'x', quality: '값 없음' }),
+        invested: figure(null, { code: 'UNJUDGEABLE', text: '증권사 현금 응답 없음 — execd 미기동', input: 'x', quality: '값 없음' }),
       }),
     );
-    const cells = capCells(d.capital!, true);
+    const cells = capCells(d.capital!, false);
     const by = (label: string) => cells.find((c) => c.label === label)!;
     expect(by('신규 진입 가능')).toMatchObject({ value: null, why: '러너가 기동 뒤 아직 이 계좌를 읽지 않음' });
-    expect(by('총평가금액').value).toBeNull();
-    expect(by('총평가금액').why).toContain('증권사 현금 응답 없음');
+    expect(by('투입 금액(매입)').value).toBeNull();
+    expect(by('투입 금액(매입)').why).toContain('증권사 현금 응답 없음');
     expect(cells.some((c) => c.value === '0')).toBe(false);
     // 부족 값을 모르면 칸을 만들지 않는다(0 보다 큰지 알 수 없음).
     expect(cells.map((c) => c.label)).not.toContain('추매 부족');
@@ -83,7 +83,7 @@ describe('자금 — 서버 capital 그대로', () => {
 
   it('미장 = 달러 소수 둘째 자리', () => {
     const d = account(capital({ currency: 'USD', free_cash: figure('45823.41') }));
-    expect(capCells(d.capital!, true).find((c) => c.label === '신규 진입 가능')).toMatchObject({ value: '45,823.41', unit: 'USD' });
+    expect(capCells(d.capital!, false).find((c) => c.label === '신규 진입 가능')).toMatchObject({ value: '45,823.41', unit: 'USD' });
   });
 
   it('옛 서버(블록 없음) · 빈 블록 · 형식 어긋남 — 모델은 살리고 사유', () => {

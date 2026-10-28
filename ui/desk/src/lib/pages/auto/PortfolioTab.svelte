@@ -302,7 +302,7 @@
               </PhoneBig>
               <!-- 자금(10-28) — 총평가금액은 위 큰 숫자, 아래 칸 = 보유 평가 · 투입 · 추매 예약 · 걸린 매수 · 신규 진입 가능(· 추매 부족). 서버 `capital` 그대로. -->
               {#if acc.data.capital}
-                <PhoneStats label="자금" stats={capCells(acc.data.capital, false).map((x) => ({ label: x.label, value: x.value, unit: x.extra ? `${x.unit} · ${x.extra}` : x.unit, why: x.why }))} />
+                <PhoneStats label="자금" stats={capCells(acc.data.capital, true).map((x) => ({ label: x.label, value: x.value, unit: x.extra ? `${x.unit} · ${x.extra}` : x.unit, why: x.why }))} />
               {:else}
                 <p class="minor">자금 — {headClause(reasonText(acc.data.capital_blank_reason)).head}</p>
               {/if}
@@ -344,11 +344,11 @@
                 <div><dt>오늘 매수 금액</dt><dd class="tnum" use:tip={buy.tip}>{buy.text}</dd></div>
                 <div><dt>오늘 매도 금액</dt><dd class="tnum" use:tip={sell.tip}>{sell.text}</dd></div>
               </dl>
-              <!-- 자금(10-28) — 서버 `capital` 의 칸 그대로(더하거나 나누지 않음), 값이 없으면 사유 머리말. -->
+              <!-- 자금(10-28) — 서버 `capital` 의 칸 그대로(더하거나 나누지 않음), 총평가금액은 위 큰 숫자, 값이 없으면 사유 머리말. -->
               {#if acc.data.capital}
                 <dl class="parts cap" aria-label="자금">
-                  {#each capCells(acc.data.capital, true) as x (x.label)}
-                    <div><dt>{x.label}</dt>{#if x.value !== null}<dd class="tnum">{x.value}{x.unit === '원' ? x.unit : ` ${x.unit}`}{#if x.extra}<span class="cx"> · {x.extra}</span>{/if}</dd>{:else}<dd class="why">{x.why}</dd>{/if}</div>
+                  {#each capCells(acc.data.capital, false) as x (x.label)}
+                    <div><dt>{x.label}</dt>{#if x.value !== null}<dd class="tnum">{x.value}{x.unit === '원' ? x.unit : ` ${x.unit}`}{#if x.extra}<span class="cx">{` · ${x.extra}`}</span>{/if}</dd>{:else}<dd class="why">{x.why}</dd>{/if}</div>
                   {/each}
                 </dl>
               {:else}
@@ -897,6 +897,14 @@
   .hold th:last-child,
   .hold td:last-child {
     padding-right: 0;
+  }
+
+  /* 1280 대 데스크 — 평가금액 칸이 더해진 15칸이 표 폭 안에 들게 칸 사이만 좁힌다(글자 크기는 그대로). */
+  @media (max-width: 1360px) {
+    .hold th,
+    .hold td {
+      padding-right: 11px;
+    }
   }
 
   .hold .who {
