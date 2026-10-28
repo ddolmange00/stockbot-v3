@@ -312,33 +312,17 @@ pub(super) fn block_in_marked(
         Some(rows) => holdings_total(rows),
         None => Value::Null,
     };
-    // The US total (정민님 2026-10-27 "왜 미장은 총 평가금액이 없냐" · "핵심인건데"): KIS 모의 해외
-    // states none in dollars — its totals block is KRW-scale and mixes currencies, so it is not
-    // read — and funds the account as orderable USD (USD deposit 0). So the total is the broker's
-    // own dollar pieces added: the holdings' value (Σ 평가금액 of the rows), the orderable cash
-    // (`VTTS3007R`) and the cash today's working buys hold (execd's `unfilled_buy_amount`,
-    // `VTTS3035R`). A missing piece leaves it empty with the pieces there are — never a partial
-    // total.
+    // The US total is the broker's dollar pieces added in the cash cell every reader shares
+    // (`paper::us_total_eval` — the account card, the P&L block, the combined NAV, the order preview).
     let mut cash = cash;
-    if market == "US" && cash.is_object() && cash.get("total_eval").is_none_or(Value::is_null) {
+    if market == "US" && cash["total_eval_basis"].is_string() {
+        // Between the close and the session's close row the composed total is provisional.
         let balance_at = balance
             .and_then(|b| b.get("as_of_ns"))
             .and_then(Value::as_i64);
-        us_total_eval(
-            &mut cash,
-            holdings_total["eval"].as_str(),
-            balance
-                .and_then(|b| b.get("unfilled_buy_amount"))
-                .and_then(money_text),
-            balance_at
-                .and_then(super::at_ns)
-                .map_or(Value::Null, Value::String),
-        );
-        // Between the close and the session's close row the composed total is provisional.
         if let Some(reason) = balance_at
             .zip(unsettled)
             .and_then(|(at, unsettled)| unsettled.reason(at))
-            .filter(|_| cash["total_eval"].is_string())
         {
             cash["total_eval_provisional"] = json!(true);
             cash["total_eval_provisional_reason"] = reason;
@@ -420,68 +404,8 @@ fn holding_word(key: &str) -> &'static str {
     }
 }
 
-/// The US `cash.total_eval` from the broker's dollar pieces (see [`block`]): Σ 평가금액 of the
-/// holding rows (`holdings_eval`), the orderable cash already in `cash`, and `unfilled` — the cash
-/// working buys hold. All three or none: a missing piece leaves the total null with the pieces
-/// named.
-fn us_total_eval(
-    cash: &mut Value,
-    holdings_eval: Option<&str>,
-    unfilled: Option<String>,
-    as_of: Value,
-) {
-    let parts = [
-        ("보유 평가금액 합", holdings_eval.map(str::to_string)),
-        (
-            "주문가능현금",
-            cash["orderable_cash"].as_str().map(str::to_string),
-        ),
-        ("미체결 매수 금액", unfilled),
-    ];
-    let total = parts.iter().try_fold(Exact::default(), |acc, (_, text)| {
-        acc.add(Exact::parse(text.as_deref()?)?)
-    });
-    if let Some(total) = total {
-        cash["total_eval"] = json!(total.text());
-        cash["total_eval_basis"] = json!(
-            "보유 평가금액 합 + 주문가능현금 + 미체결 매수 금액 — 증권사 달러 값을 서버가 더함(모의 해외는 달러 총평가금액을 적지 않음)"
-        );
-        cash["total_eval_as_of"] = as_of;
-        if let Some(map) = cash.as_object_mut() {
-            map.remove("total_eval_blank_reason");
-        }
-        return;
-    }
-    let have: Vec<String> = parts
-        .iter()
-        .filter_map(|(name, text)| text.as_ref().map(|t| format!("{name} {t}")))
-        .collect();
-    let missing: Vec<&str> = parts
-        .iter()
-        .filter(|(_, text)| text.is_none())
-        .map(|(name, _)| *name)
-        .collect();
-    let missing = if missing.is_empty() {
-        "읽을 수 있는 금액 글자".to_string()
-    } else {
-        missing.join(" · ")
-    };
-    cash["total_eval_blank_reason"] = unjudgeable(
-        format!(
-            "미장 총평가금액을 내지 않음 — {missing} 값이 없음(있는 값: {}) · 일부만 더하지 않음",
-            if have.is_empty() {
-                "없음".to_string()
-            } else {
-                have.join(" · ")
-            }
-        ),
-        "paper_venue_status.json broker_cash",
-        "값 없음",
-    );
-}
-
 /// The holdings' sums (`holdings_total`): Σ 매입금액 and Σ 평가금액 of the broker rows
-/// (`holding_row` output — the broker's own texts) — what the `capital` block and the US total read.
+/// (`holding_row` output — the broker's own texts) — what the `capital` block reads.
 /// A row missing a figure leaves that sum empty with the row named — never a partial sum. No rows =
 /// nothing held. The holdings' P&L is the answer's `pnl` block (`account_pnl`, 2026-10-28), not a sum
 /// of the broker's 평가손익 rows here.
@@ -652,27 +576,6 @@ mod tests {
 mod us_total_tests {
     use super::*;
 
-    #[test]
-    fn the_us_total_is_holdings_value_plus_orderable_cash_plus_working_buys() {
-        let mut cash = json!({"orderable_cash": "44343.3300", "total_eval": null,
-            "total_eval_blank_reason": "x"});
-        us_total_eval(
-            &mut cash,
-            Some("49432.54000000"),
-            Some("4881.8600".to_string()),
-            json!("2026-10-27T07:16:00Z"),
-        );
-        assert_eq!(cash["total_eval"], "98657.73000000");
-        assert!(
-            cash["total_eval_basis"]
-                .as_str()
-                .unwrap()
-                .starts_with("보유 평가금액 합 + 주문가능현금 + 미체결 매수 금액")
-        );
-        assert_eq!(cash["total_eval_as_of"], "2026-10-27T07:16:00Z");
-        assert!(cash.get("total_eval_blank_reason").is_none());
-    }
-
     fn utc(day: u32, hour: u32, minute: u32) -> i64 {
         NaiveDate::from_ymd_opt(2026, 10, day)
             .and_then(|date| date.and_hms_opt(hour, minute, 0))
@@ -708,26 +611,5 @@ mod us_total_tests {
         );
         // 00:30 EDT 10-28: the next New York date — a read of another session.
         assert_eq!(close.reason(utc(28, 4, 30)), None);
-
-        // The composed total keeps its figure and carries the marker beside it.
-        let mut cash = json!({"orderable_cash": "10962.6300", "total_eval": null});
-        us_total_eval(
-            &mut cash,
-            Some("87329.5600"),
-            Some("0.0000".to_string()),
-            json!("2026-10-27T22:36:08Z"),
-        );
-        assert_eq!(cash["total_eval"], "98292.1900");
-    }
-
-    #[test]
-    fn a_missing_piece_leaves_the_us_total_empty_with_the_pieces_named() {
-        let mut cash = json!({"orderable_cash": "44343.3300", "total_eval": null});
-        us_total_eval(&mut cash, Some("49432.54"), None, Value::Null);
-        assert!(cash["total_eval"].is_null());
-        let why = cash["total_eval_blank_reason"].to_string();
-        assert!(why.contains("미체결 매수 금액 값이 없음"), "{why}");
-        assert!(why.contains("보유 평가금액 합 49432.54"), "{why}");
-        assert!(why.contains("주문가능현금 44343.3300"), "{why}");
     }
 }

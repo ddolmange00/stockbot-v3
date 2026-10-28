@@ -944,22 +944,46 @@ pub(crate) fn broker_cash_of(
         reasons.push("execd 상태 파일이 낡음".to_string());
     }
     // The broker's own total (KIS 잔고 총평가금액), from the balance answer execd published
-    // beside the cash while it was fresh (`BrokerBalanceFacts::total_eval`).
+    // beside the cash while it was fresh (`BrokerBalanceFacts::total_eval`). A US account's
+    // answer states none in dollars, so it is the broker's dollar pieces added
+    // ([`us_total_eval`]) — here, the one reader of execd's cash, so the account card, the P&L
+    // block, the combined NAV and the order preview all state the same total.
     let balance = cash.get("balance").filter(|b| b.is_object());
-    let total_eval = balance
-        .and_then(|b| b.get("total_eval"))
-        .and_then(money_of)
+    let stated = balance.and_then(|b| b.get("total_eval")).and_then(money_of);
+    let composed = match (stated, balance) {
+        // KIS 모의 해외 only — Toss states its own (`toss_venue` cap basis).
+        (None, Some(b))
+            if currency == "USD"
+                && cash.get("venue").and_then(Value::as_str) == Some("KIS_PAPER") =>
+        {
+            Some(us_total_eval(b, cash))
+        }
+        _ => None,
+    };
+    let total_eval = stated
+        .or_else(|| composed.as_ref().and_then(|c| c.as_ref().ok().copied()))
         .map(Exact::text);
-    let total_eval_why = match (balance, &total_eval) {
-        (_, Some(_)) => Value::Null,
-        (None, None) => unjudgeable(
+    let total_eval_basis = match &composed {
+        Some(Ok(_)) => json!(US_TOTAL_EVAL_BASIS),
+        _ => Value::Null,
+    };
+    let total_eval_why = match (balance, &total_eval, &composed) {
+        (_, Some(_), _) => Value::Null,
+        (None, None, _) => unjudgeable(
             "execd 가 신선한 잔고 응답을 싣지 않음 — 잔고 조회가 아직 없거나 허용 시간보다 오래됨",
             &format!("{file} broker_cash.balance"),
             "값 없음",
         ),
-        (Some(b), None) => unjudgeable(
+        (Some(_), None, Some(Err(missing))) => unjudgeable(
             format!(
-                "잔고 응답({})의 총평가금액을 execd 가 싣지 않음 — 국장 잔고 tot_evlu_amt 만 읽음(미장 잔고의 총평가 칸은 응답 확인 전)",
+                "모의 해외 잔고 응답은 달러 총평가금액을 적지 않아 보유 평가금액 합 · 주문가능현금 · 미체결 매수 금액을 더하는데 {missing} — 일부만 더하지 않음"
+            ),
+            &format!("{file} broker_cash.balance"),
+            "값 없음",
+        ),
+        (Some(b), None, _) => unjudgeable(
+            format!(
+                "잔고 응답({})의 총평가금액을 execd 가 싣지 않음",
                 b.get("source_tr")
                     .and_then(Value::as_str)
                     .unwrap_or("TR 칸 없음")
@@ -973,6 +997,7 @@ pub(crate) fn broker_cash_of(
         "deposit": amount("deposit"),
         "total_eval": total_eval,
         "total_eval_blank_reason": total_eval_why,
+        "total_eval_basis": total_eval_basis,
         "total_eval_as_of": at_value(balance.and_then(|b| b.get("as_of_ns")).and_then(Value::as_i64)),
         "total_eval_source_tr": balance.and_then(|b| b.get("source_tr")).cloned().unwrap_or(Value::Null),
         "currency": currency,
@@ -989,6 +1014,10 @@ pub(crate) fn broker_cash_of(
         "reason" if quality == Some("HEALTHY") => {
             not_applicable("브로커 현금 품질 정상 — 품질 사유 없음")
         }
+        "total_eval_basis" if stated.is_some() => {
+            not_applicable("증권사가 총평가금액을 적음 — 서버가 더하지 않음")
+        }
+        "total_eval_basis" => not_applicable("총평가금액 없음 — 더한 근거 없음"),
         _ => unjudgeable(
             format!("execd 가 브로커 현금의 {key} 를 싣지 않음"),
             &format!("{file} broker_cash"),
@@ -996,6 +1025,66 @@ pub(crate) fn broker_cash_of(
         ),
     });
     (out, None)
+}
+
+/// How a US account's total is made ([`us_total_eval`]).
+pub(super) const US_TOTAL_EVAL_BASIS: &str = "보유 평가금액 합 + 주문가능현금 + 미체결 매수 금액 — 증권사 달러 값을 서버가 더함(모의 해외는 달러 총평가금액을 적지 않음)";
+
+/// A US account's total (정민님 2026-10-27 "왜 미장은 총 평가금액이 없냐" · "핵심인건데"): KIS 모의
+/// 해외 states none in dollars — its totals block (`account_totals`) is KRW-scale and mixes
+/// currencies, so it is not read — and funds the account as orderable USD (USD deposit 0). So the
+/// total is the broker's own dollar pieces added: Σ 평가금액 of the balance's holding rows
+/// (`VTTS3012R`, every row the answer counts), the orderable cash (`VTTS3007R`) and the cash
+/// today's working buys hold (execd's `unfilled_buy_amount`, `VTTS3035R`). Every piece or none:
+/// `Err` names the missing pieces, never a partial total.
+fn us_total_eval(balance: &Value, cash: &Value) -> Result<Exact, String> {
+    let mut missing: Vec<String> = Vec::new();
+    let rows = balance
+        .get("holdings")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let counted = balance.get("held_instruments").and_then(Value::as_u64);
+    if let Some(counted) = counted.filter(|n| usize::try_from(*n).ok() != Some(rows.len())) {
+        missing.push(format!(
+            "보유 행이 {}개뿐(응답이 센 종목 {counted}개)",
+            rows.len()
+        ));
+    }
+    let mut held = Some(Exact::default());
+    for row in rows {
+        match row
+            .get("eval_amount")
+            .and_then(Value::as_str)
+            .and_then(Exact::parse)
+        {
+            Some(value) => held = held.and_then(|sum| sum.add(value)),
+            None => {
+                held = None;
+                missing.push(format!(
+                    "{} 의 평가금액 없음",
+                    row.get("symbol").and_then(Value::as_str).unwrap_or("—")
+                ));
+            }
+        }
+    }
+    let orderable = cash.get("orderable_cash").and_then(money_of);
+    if orderable.is_none() {
+        missing.push("주문가능현금 없음".to_string());
+    }
+    let unfilled = balance.get("unfilled_buy_amount").and_then(money_of);
+    if unfilled.is_none() {
+        missing.push("미체결 매수 금액 없음(주문 조회 전이거나 가격 없는 매수 행)".to_string());
+    }
+    if !missing.is_empty() {
+        return Err(missing.join(" · "));
+    }
+    match (held, orderable, unfilled) {
+        (Some(held), Some(orderable), Some(unfilled)) => held
+            .add(orderable)
+            .and_then(|sum| sum.add(unfilled))
+            .ok_or_else(|| "합이 자릿수를 넘음".to_string()),
+        _ => Err("합이 자릿수를 넘음".to_string()),
+    }
 }
 
 // ── unknown orders · divergence ─────────────────────────────────────────────
@@ -1329,7 +1418,10 @@ fn contest_return(
             "as_of": cash.get("total_eval_as_of").cloned().unwrap_or(Value::Null),
             "source": "EXECD_BROKER_BALANCE",
             "source_tr": cash.get("total_eval_source_tr").cloned().unwrap_or(Value::Null),
-            "source_note": "execd 가 러너에 마지막으로 게시한 브로커 잔고 응답의 총평가금액(KIS 잔고 tot_evlu_amt — 결제 전 매수 대금을 뺀 예수금 + 유가 평가)",
+            "source_note": cash.get("total_eval_basis").and_then(Value::as_str).map_or_else(
+                || "execd 가 러너에 마지막으로 게시한 브로커 잔고 응답의 총평가금액(KIS 잔고 tot_evlu_amt — 결제 전 매수 대금을 뺀 예수금 + 유가 평가)".to_string(),
+                |basis| format!("execd 가 러너에 마지막으로 게시한 브로커 잔고 응답 — {basis}"),
+            ),
             "blank_reason": total_why,
         },
         "deposit": {
@@ -1515,12 +1607,8 @@ pub fn paper_for(
                     let symbol_of =
                         |instrument: &str| read.instruments.symbol(instrument).map(str::to_string);
                     let mut contest = contest_progress(rules, &fills, &symbol_of, list);
-                    let book = super::display::Book::new(
-                        config,
-                        &read.instruments,
-                        None,
-                        read.now_ns(),
-                    );
+                    let book =
+                        super::display::Book::new(config, &read.instruments, None, read.now_ns());
                     let shown = book.display();
                     contest["return"] = contest_return(
                         rules,
@@ -2188,8 +2276,9 @@ mod tests {
     }
 
     /// Each account's broker cash states its own balance's total: the KR account's
-    /// `tot_evlu_amt` (`VTTC8434R`), the US account (another app key, `VTTS3012R`) none —
-    /// with why, never a figure of the other account's.
+    /// `tot_evlu_amt` (`VTTC8434R`); the US account (another app key, `VTTS3012R`) states none
+    /// in dollars, so its total is its own dollar pieces added — a missing piece leaves it empty
+    /// with the piece named, never a figure of the other account's.
     #[test]
     fn each_accounts_cash_states_its_own_balances_total() {
         let entry = |market: &str, tr: &str, total: Option<i64>| {
@@ -2209,16 +2298,106 @@ mod tests {
         assert_eq!(cash["total_eval"], "99990000");
         assert_eq!(cash["total_eval_source_tr"], "VTTC8434R");
         assert_eq!(cash["total_eval_blank_reason"], Value::Null);
+        assert_eq!(cash["total_eval_basis"], Value::Null);
+        assert!(
+            crate::surface_http::blank::reasonless_nulls(&cash).is_empty(),
+            "{cash}"
+        );
         let us = entry("US", "VTTS3012R", None);
         let (cash, _) = broker_cash_of(Some(&us), "-", false, "모의 venue 가", "f", "USD", 2_000);
         assert_eq!(cash["total_eval"], Value::Null);
+        let why = cash["total_eval_blank_reason"]["text"].as_str().unwrap();
+        assert!(why.contains("보유 행이 0개뿐(응답이 센 종목 1개)"), "{why}");
+        assert!(why.contains("미체결 매수 금액 없음"), "{why}");
+        assert!(!why.contains("99990000"), "{why}");
         assert!(
-            cash["total_eval_blank_reason"]["text"]
-                .as_str()
-                .unwrap()
-                .contains("VTTS3012R"),
+            crate::surface_http::blank::reasonless_nulls(&cash).is_empty(),
             "{cash}"
         );
+    }
+
+    fn us_entry(rows: Value, held: u64, unfilled: Option<i64>) -> Value {
+        let mut balance = json!({"source_tr": "VTTS3012R", "as_of_ns": 1_000,
+            "held_instruments": held, "holdings": rows});
+        if let Some(raw) = unfilled {
+            balance["unfilled_buy_amount"] = json!({"raw": raw, "scale": 4});
+        }
+        json!({"state": "ENABLED", "broker_cash": {
+            "account_id": "US-PAPER-1", "market": "US", "venue": "KIS_PAPER",
+            "orderable_cash": {"raw": 443_433_300_i64, "scale": 4}, "deposit": {"raw": 0, "scale": 4},
+            "as_of_ns": 1_000, "observed_at_ns": 1_000, "valid_until_ns": 9_000,
+            "source_tr": "VTTS3007R", "quality": "HEALTHY", "balance": balance}})
+    }
+
+    /// 2026-10-29 03:02 (정민님 폰 "두 시장 합산"): the US NAV was '—' while the account card
+    /// showed $102,318.71 — the card added the dollar pieces, the shared cash cell did not. The
+    /// cell now adds them, so every reader states the same total: Σ 평가금액 of the rows +
+    /// 주문가능현금 + 미체결 매수 금액, its basis named and the answer's TR and time kept.
+    #[test]
+    fn the_us_total_is_holdings_value_plus_orderable_cash_plus_working_buys() {
+        let rows = json!([
+            {"symbol": "EXEL", "eval_amount": "2442.18500000"},
+            {"symbol": "ANF", "eval_amount": "46990.35500000"},
+        ]);
+        let us = us_entry(rows, 2, Some(48_818_600));
+        let (cash, why) = broker_cash_of(Some(&us), "-", false, "모의 venue 가", "f", "USD", 2_000);
+        assert_eq!(why, None);
+        // 2442.185 + 46990.355 + 44343.33 + 4881.86
+        assert_eq!(cash["total_eval"], "98657.73000000");
+        assert_eq!(cash["total_eval_basis"], US_TOTAL_EVAL_BASIS);
+        assert_eq!(cash["total_eval_source_tr"], "VTTS3012R");
+        assert_eq!(cash["total_eval_blank_reason"], Value::Null);
+        assert!(cash["total_eval_as_of"].is_string(), "{cash}");
+        assert!(
+            crate::surface_http::blank::reasonless_nulls(&cash).is_empty(),
+            "{cash}"
+        );
+        // Nothing held: the cash alone.
+        let (cash, _) = broker_cash_of(
+            Some(&us_entry(json!([]), 0, Some(0))),
+            "-",
+            false,
+            "모의 venue 가",
+            "f",
+            "USD",
+            2_000,
+        );
+        assert_eq!(cash["total_eval"], "44343.3300");
+    }
+
+    #[test]
+    fn a_missing_us_piece_leaves_the_total_empty_with_the_piece_named() {
+        // No working-buy amount (an open buy row without a price, or no orders read yet).
+        let rows = json!([{"symbol": "EXEL", "eval_amount": "2442.18500000"}]);
+        let (cash, _) = broker_cash_of(
+            Some(&us_entry(rows, 1, None)),
+            "-",
+            false,
+            "모의 venue 가",
+            "f",
+            "USD",
+            2_000,
+        );
+        assert!(cash["total_eval"].is_null());
+        assert!(cash["total_eval_basis"].is_null());
+        let why = cash["total_eval_blank_reason"]["text"].as_str().unwrap();
+        assert!(why.contains("미체결 매수 금액 없음"), "{why}");
+        assert!(why.contains("일부만 더하지 않음"), "{why}");
+        // A row without its 평가금액, and an answer that counts more names than it lists.
+        let rows = json!([{"symbol": "EXEL"}]);
+        let (cash, _) = broker_cash_of(
+            Some(&us_entry(rows, 3, Some(0))),
+            "-",
+            false,
+            "모의 venue 가",
+            "f",
+            "USD",
+            2_000,
+        );
+        assert!(cash["total_eval"].is_null());
+        let why = cash["total_eval_blank_reason"]["text"].as_str().unwrap();
+        assert!(why.contains("EXEL 의 평가금액 없음"), "{why}");
+        assert!(why.contains("보유 행이 1개뿐(응답이 센 종목 3개)"), "{why}");
         assert!(
             crate::surface_http::blank::reasonless_nulls(&cash).is_empty(),
             "{cash}"
