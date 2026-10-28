@@ -153,6 +153,7 @@ describe('그리기 보조(판정 없음)', () => {
     for (const g of [...kr.gaps, ...us.gaps]) expect(term('alertGap', g.code)?.known, g.code).toBe(true);
     for (const basis of [
       'ORDER_SUBMITTED',
+      'ORDER_REFUSED',
       'FILL_OCCURRED',
       'PM_DECISION',
       'SCENARIO_READY',

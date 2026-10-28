@@ -1181,3 +1181,120 @@ fn golden_interest_list() {
     let expected: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(actual, expected, "golden interest_list differs");
 }
+
+/// FIX-1029 (KR-PAPER-1 006280 · 000080, 10-26–28: 239 refusals of their stop-loss sells, none on
+/// the desk): a PM sell refused — by execd's preflight (`QUOTE_STALE`: a book 90 s old against the
+/// deployment's 60 s) or by the venue (`Rejected`, KIS paper's `90000000` as `broker_rejection`
+/// writes it) — is a ① `EXIT_REJECTED` row through execd's and the runtime's own writers, one per
+/// exit and trading day: the stop-loss refused twice is one row of 2 naming preflight, its code and
+/// its words (the ages in seconds), the count per code beside it; the protective sell refused by
+/// the venue is its own row naming the venue, its code and its message.
+#[test]
+fn refused_exits_are_one_exit_rejected_row_per_exit_and_day() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    let mut buy = ScriptAdapter::filling("fill-kr-1");
+    world.buy("W01", "i-kr-1", "lot-kr-1", 30, &mut buy, 1);
+    let seq = world.runtime().runner_state().unwrap().issued_seq;
+    let minute = 60_000_000_000;
+    let mut first = String::new();
+    for (n, at) in [(1, BASE_NS - 2 * minute), (2, BASE_NS - minute)] {
+        let mut stale = ScriptAdapter::filling("never-sent");
+        stale.quote_age_ns = 90_000_000_000;
+        let id = world.sell(
+            "W01",
+            &format!("pm:lot-kr-1:EXIT_BY_AVG_STOP_LOSS:{at}"),
+            "lot-kr-1",
+            30,
+            Purpose::Exit,
+            &mut stale,
+            seq + n,
+        );
+        assert_eq!(world.order_state(&id), "REJECTED");
+        assert_eq!(stale.calls, 0, "preflight refused it: nothing left");
+        if first.is_empty() {
+            first = id;
+        }
+    }
+    let kis = json!({
+        "venue": "KIS_PAPER",
+        "class": "PERMANENT_REJECT",
+        "refusal": "PERMANENT_REJECT",
+        "code": "90000000",
+        "msg": "모의투자에서는 해당업무가 제공되지 않습니다.",
+    })
+    .to_string();
+    let mut venue = ScriptAdapter::new(vec![Ok(vec![OrderEvent::Rejected { reason: kis }])]);
+    let protective = world.sell(
+        "W01",
+        &format!("pm:lot-kr-1:PROTECTIVE_STOP:{BASE_NS}"),
+        "lot-kr-1",
+        30,
+        Purpose::ProtectiveExit,
+        &mut venue,
+        seq + 3,
+    );
+    assert_eq!(world.order_state(&protective), "REJECTED");
+
+    let root = world.dir.0.join("repo");
+    std::fs::create_dir_all(root.join("data/state")).unwrap();
+    let config = RuntimeConfig {
+        state_dirs: vec![world.dir.0.clone()],
+        shadow_configs: vec![shadow_config(&world.dir.0)],
+    };
+    let (data, _) = alert_feed::feed(
+        &config,
+        &NameIndex::default(),
+        &root,
+        Some("KR"),
+        NOW_US,
+    )
+    .unwrap();
+    let paths = blank::reasonless_nulls(&data);
+    assert!(paths.is_empty(), "null without a reason at {paths:?}");
+    let rows: Vec<&Value> = data["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|group| group["members"].as_array().unwrap())
+        .filter(|row| row["kind"] == "EXIT_REJECTED")
+        .collect();
+    assert_eq!(rows.len(), 2, "one row per exit: {rows:#?}");
+    let stop = rows
+        .iter()
+        .find(|row| row["cause"] == "EXIT_BY_AVG_STOP_LOSS")
+        .expect("the stop-loss's row");
+    assert_eq!(stop["tier_code"], "HOLDING_PROTECTION");
+    assert_eq!(stop["symbol"], "005930");
+    assert_eq!(stop["state"], first.as_str(), "keyed by its first refusal");
+    assert_eq!(stop["at_basis"], "ORDER_REFUSED");
+    let text = stop["text"].as_str().unwrap();
+    assert!(text.starts_with("청산 매도 거부 2회 · "), "{text}");
+    assert!(
+        text.ends_with(
+            " · 마지막 거부: 주문 전 점검(execd) QUOTE_STALE — quote 90s old, tolerance 60s · \
+             30주 · 시장가"
+        ),
+        "{text}"
+    );
+    assert_eq!(
+        stop["detail"],
+        "거부 사유별 QUOTE_STALE 2 · 마지막 거부 원문: quote 90000000000ns old, tolerance \
+         60000000000ns"
+    );
+    // This world commits no runner position row (`position_state`): the symbol's drawer.
+    assert_eq!(stop["link"]["drawer"], "symbol");
+    let sold = rows
+        .iter()
+        .find(|row| row["cause"] == "PROTECTIVE_STOP")
+        .expect("the protective sell's row");
+    let text = sold["text"].as_str().unwrap();
+    assert!(text.starts_with("보호 매도 거부 1회 · "), "{text}");
+    assert!(
+        text.ends_with(
+            " · 마지막 거부: 증권사(KIS_PAPER) PERMANENT_REJECT: 90000000 — 모의투자에서는 \
+             해당업무가 제공되지 않습니다. · 30주 · 시장가"
+        ),
+        "{text}"
+    );
+}

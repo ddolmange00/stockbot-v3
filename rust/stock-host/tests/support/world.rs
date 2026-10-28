@@ -280,6 +280,9 @@ pub struct ScriptAdapter {
     pub position_revision: u64,
     pub kill: KillState,
     pub account_truth: Quality,
+    /// How old the book preflight reads is at the drive (`0` = fresh): past the deployment's
+    /// 60 s quote tolerance a discretionary `MARKET` sell is refused `QUOTE_STALE`.
+    pub quote_age_ns: i64,
     pub responses: Vec<Result<Vec<OrderEvent>, String>>,
     pub calls: usize,
     pub payloads: usize,
@@ -295,6 +298,7 @@ impl ScriptAdapter {
             position_revision: 0,
             kill: KillState::Clear,
             account_truth: Quality::Healthy,
+            quote_age_ns: 0,
             responses,
             calls: 0,
             payloads: 0,
@@ -368,7 +372,7 @@ impl ExecutionAdapter for ScriptAdapter {
                     price(PRICE),
                     qty(10_000),
                     qty(10_000),
-                    now_ns,
+                    now_ns - self.quote_age_ns,
                     Quality::Healthy,
                 )
                 .map_err(|deny| deny.to_string())?,
