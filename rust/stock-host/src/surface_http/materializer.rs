@@ -884,7 +884,19 @@ fn mark(parts: &mut Option<Parts>, part: &'static str) {
     if let Some(parts) = parts {
         parts.mark(part);
     }
+    let primed_at = PRIME_STARTED_US.load(std::sync::atomic::Ordering::Relaxed);
+    if primed_at > 0 {
+        eprintln!(
+            "stock-surface: first tick — {part} done at {} ms",
+            self::now_us().saturating_sub(primed_at) / 1_000
+        );
+    }
 }
+
+/// When the first tick ([`Materializer::prime`]) began, µs; 0 outside it. While it runs every
+/// part it finishes is said on stderr at once (2026-10-28: a first tick that never landed left no
+/// line to say where it stood — the traced tick's line is written when the tick ends).
+static PRIME_STARTED_US: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 /// The importer thread's state.
 pub struct Materializer {
@@ -1552,7 +1564,15 @@ impl Materializer {
     /// (`server::first_tick_gate`), so nothing is served unpublished and nothing waits on it.
     pub fn prime(&mut self) -> TickReport {
         self.store.status.running.store(true, Ordering::Release);
-        self.tick(now_us())
+        let started = now_us();
+        PRIME_STARTED_US.store(started, Ordering::Relaxed);
+        let report = self.tick(started);
+        PRIME_STARTED_US.store(0, Ordering::Relaxed);
+        eprintln!(
+            "stock-surface: first tick landed in {} ms",
+            now_us().saturating_sub(started) / 1_000
+        );
+        report
     }
 
     /// Runs [`Materializer::tick`] every `poll` on a dedicated thread until
