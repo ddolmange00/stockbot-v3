@@ -1014,7 +1014,38 @@ fn setup_ladder(
         budget_1r: budget,
         notional_cap: cap,
         order_cap,
+        gap_atr: None,
     })
+}
+
+/// 2026-10-29 (the lead's 06:5x order): on the V2 ladder pin (`gap_atr`) a setup ladder's leg less
+/// than 0.75 D1 ATR under the tranche above does not fit — it and every deeper one are not laid.
+/// E 50,000, X 46,000: the tranches 50,000 · 48,000 · 47,000. ATR 1,000 (gap 750) keeps all three;
+/// ATR 1,500 (gap 1,125) drops 47,000 (1,000 under 48,000); ATR 3,000 (gap 2,250) drops 48,000
+/// (2,000 under E) and every leg under it; no ATR, no rule.
+#[test]
+fn a_v2_setup_ladder_keeps_its_legs_three_quarters_of_an_atr_apart() {
+    let prices = |gap_atr: Option<i128>| -> Vec<i64> {
+        plan_setup_ladder(&SetupLadderInput {
+            market: MarketId::Kr,
+            entry: px(50_000),
+            invalidation: px(46_000),
+            hard_stop: px(45_500),
+            budget_1r: 100_000,
+            notional_cap: 4_000_000,
+            order_cap: None,
+            gap_atr,
+        })
+        .expect("a ladder")
+        .tranches
+        .iter()
+        .map(|tranche| tranche.price.raw())
+        .collect()
+    };
+    assert_eq!(prices(None), [50_000, 48_000, 47_000]);
+    assert_eq!(prices(Some(1_000)), [50_000, 48_000, 47_000]);
+    assert_eq!(prices(Some(1_500)), [50_000, 48_000]);
+    assert_eq!(prices(Some(3_000)), [50_000]);
 }
 
 /// E 50,000, X 46,000, H 45,500, 1R 100,000 won, cap 4,000,000
@@ -1165,6 +1196,7 @@ fn setup_ladder_geometry_is_h_under_x_under_e_on_the_tick() {
             budget_1r: 100_000,
             notional_cap: 4_000_000,
             order_cap: None,
+            gap_atr: None,
         }),
         Err(LadderRefusal::Geometry)
     );

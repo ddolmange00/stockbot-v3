@@ -122,6 +122,8 @@
 //!
 //! ```text
 //! legs        = E · ⌊(E + X)/2⌋ · ⌊X + (E − X)/4⌋, each down onto the tick grid, kept only X < leg < the leg above
+//! gap         = on the V2 ladder pin (`gap_atr`, 2026-10-29) a leg less than 0.75 D1 ATR under the
+//!               tranche above is not laid, nor any deeper one
 //! weights     = 1 each: equal shares, so quantities are non-increasing (STRATEGY.md:303)
 //! D           = Σ (pᵢ − H)          S = Σ pᵢ
 //! B'          = min(B, floor(notional_cap × D / S))
@@ -1076,6 +1078,12 @@ pub struct SetupLadderInput {
     /// The notional one order may take (1 % of ADV, raw money); `None` =
     /// unknown, not clipped.
     pub order_cap: Option<i128>,
+    /// 2026-10-29 (the lead's 06:5x order, 정민님 "spacing ≥ 0.75 D1 ATR"): the D1 ATR (raw) a
+    /// package pinning `SWING_INVALIDATION_LADDER_V2` spaces its legs by — a leg less than
+    /// [`LadderGeometry::V2`]'s 0.75 ATR under the tranche above does not fit, and it and every
+    /// deeper leg are not laid (`plan_entry_half`'s rule); `None` = no gap rule (an earlier pin
+    /// keeps its meaning).
+    pub gap_atr: Option<i128>,
 }
 
 /// [`plan_setup_ladder`]'s plan.
@@ -1152,6 +1160,15 @@ fn setup_ladder_at(
         return Err(LadderRefusal::Geometry);
     }
     let mut prices = ladder_prices(input.market, input.entry, input.invalidation, legs)?;
+    if let Some(atr) = input.gap_atr.filter(|atr| *atr > 0) {
+        let gap = LadderGeometry::V2.min_gap_ppm * atr;
+        if let Some(cut) = prices
+            .windows(2)
+            .position(|pair| (i128::from(pair[0].raw()) - i128::from(pair[1].raw())) * PPM < gap)
+        {
+            prices.truncate(cut + 1);
+        }
+    }
     loop {
         let d: i128 = prices.iter().map(|price| i128::from(price.raw()) - h).sum();
         let s: i128 = prices.iter().map(|price| i128::from(price.raw())).sum();

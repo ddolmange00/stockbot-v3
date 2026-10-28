@@ -4896,6 +4896,50 @@ fn every_entry_on_the_v2_ladder_pin_is_staged_with_its_legs() {
     assert!(batch.setup_ladders.is_empty(), "one tranche, no legs");
 }
 
+/// 2026-10-29 (the lead's 06:5x order): on the V2 ladder pin a setup ladder's legs keep 0.75 D1 ATR
+/// under the tranche above. C4 on S03S's V2 pin, E 10 000, X 9 400, H 9 200 (cushion 0.5 → ATR
+/// 400, gap 300): the tranches 10 000 · 9 700 · 9 550 — 9 550 is 150 under 9 700 and is not laid.
+///
+/// ```text
+/// D = 800 + 500 = 1 300   S = 19 700   budget = min(50 000, 3 000 000 × 1 300 / 19 700) = 50 000
+/// q = ⌊50 000 / 1 300⌋ = 38 a tranche   risk 49 400   claim 38 × 9 700 = 368 600
+/// ```
+#[test]
+fn a_v2_setup_ladder_lays_no_leg_nearer_than_three_quarters_of_an_atr() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    case.active
+        .members
+        .insert(S03S.to_string(), on_ladder_v2(S03S));
+    let c4 = case.add_at_floor(
+        setup_candidate("KRX:005930", "C4_SUPPORT_ZONE", "T4"),
+        Geometry {
+            entry: 10_000,
+            stop: Some(9_200),
+            target: None,
+        },
+        Some(9_400),
+    );
+    let batch = case.ok();
+    let intent = entry_intent_id(&c4, at);
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 38);
+    let legs: Vec<(String, i64, i64)> = batch.setup_ladders[&intent]
+        .rungs
+        .iter()
+        .map(|rung| (rung.id.clone(), rung.price.raw(), rung.qty.raw()))
+        .collect();
+    assert_eq!(legs, [("leg2".to_owned(), 9_700, 38)]);
+    let capital = numbers(capital_of(&batch, &c4, at));
+    for (label, raw) in [
+        ("planned_qty", 76),
+        ("planned_risk", 49_400),
+        ("conditional_claim", 368_600),
+        ("planned_rungs_ladder", 1),
+    ] {
+        assert_eq!(capital[label], (raw, 0), "{label}");
+    }
+}
+
 /// 2026-10-29 (the lead's 05:2x order; KR legs held `LOT_PLAN_UNFUNDED` 682 · 249 · 1,272 times
 /// on 10-26..28, MMSI's third leg sent 43 of 92 shares, WOR's 5 of 101): the room holds the whole
 /// plan — the first tranche gives way, not the legs. The staged C2 plan above (55 at 10 000 with

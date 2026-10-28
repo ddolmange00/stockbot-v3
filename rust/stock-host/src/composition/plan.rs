@@ -5873,15 +5873,7 @@ fn size_entry_half(
             ),
         );
     }
-    // The scenario's ATR: the factory put `H = X − ⌈cushion × ATR⌉` — the scenario's own stop,
-    // not the plan's (the initial-stop floor may have put that lower, [`plan_stop`]).
-    let structure_stop = coordinates.stop().unwrap_or(stop);
-    let atr = (structure_stop.scale() == x.scale() && x_model.cushion_ppm > 0)
-        .then(|| {
-            (i128::from(x.raw()) - i128::from(structure_stop.raw())) * PPM
-                / i128::from(x_model.cushion_ppm)
-        })
-        .filter(|atr| *atr > 0);
+    let atr = scenario_atr(coordinates.stop().unwrap_or(stop), x, x_model);
     let frozen = coordinates.ladder_legs();
     let supports: Vec<i128> = frozen
         .iter()
@@ -6011,6 +6003,19 @@ fn size_entry_half(
     }))
 }
 
+/// The scenario's D1 ATR (raw): the factory put `H = X − ⌈cushion × ATR⌉` on the scenario's own
+/// stop `structure_stop` — not the plan's (the initial-stop floor may have put that lower,
+/// [`plan_stop`]) — so `(X − H) ÷ hard_stop_cushion_atr`; `None` without a cushion, off the grid
+/// or at or under zero.
+fn scenario_atr(structure_stop: Price, x: Price, x_model: XModel) -> Option<i128> {
+    (structure_stop.scale() == x.scale() && x_model.cushion_ppm > 0)
+        .then(|| {
+            (i128::from(x.raw()) - i128::from(structure_stop.raw())) * PPM
+                / i128::from(x_model.cushion_ppm)
+        })
+        .filter(|atr| *atr > 0)
+}
+
 /// [`size`] for a setup ladder pair — C4 · D2 · D3, each on T4
 /// (`plan/impl/STR-31-setups.md` §4 "Ladders"; module doc, "Setup entries"):
 /// [`plan_setup_ladder`] over the scenario's frozen `E`, `X` and `H` —
@@ -6085,6 +6090,12 @@ fn size_setup_ladder(
     // STR-32 PB-PULL: the legs the scenario froze on evidence bands, else
     // the setup geometry (`ladder_levels_fallback`).
     let frozen = coordinates.ladder_legs();
+    // 2026-10-29: on the V2 ladder pin the legs keep 0.75 D1 ATR under the tranche above — the
+    // scenario's own ATR, read back from its cushion.
+    let gap_atr = usable
+        .x_model
+        .filter(|x_model| x_model.geometry.weights == TrancheWeights::EntryHalf)
+        .and_then(|x_model| scenario_atr(coordinates.stop().unwrap_or(stop), x, x_model));
     let ladder_at = |budget: i128| {
         plan_setup_ladder_on(
             &SetupLadderInput {
@@ -6095,6 +6106,7 @@ fn size_setup_ladder(
                 budget_1r: budget,
                 notional_cap: cap,
                 order_cap: adv_cap,
+                gap_atr,
             },
             frozen,
         )
