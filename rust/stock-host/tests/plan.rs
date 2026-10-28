@@ -5287,6 +5287,11 @@ fn a_new_entry_needs_a_stock_graded_s_or_a_where_the_package_declares_it() {
     assert_eq!(capital["stock_grade_s"], (1, 0), "{capital:?}");
     assert_eq!(capital["stock_grade_items_used"], (7, 0), "{capital:?}");
     assert_eq!(capital["stock_grade_items_all"], (7, 0), "{capital:?}");
+    assert_eq!(
+        capital["stock_grade_story_session"],
+        (20_260_921, 0),
+        "the run's as-of: {capital:?}"
+    );
 
     // C and no story: refused at g19c6, on the watch list.
     for (story, stated) in [(Some(STORY_C), "grade C"), (None, "ungraded")] {

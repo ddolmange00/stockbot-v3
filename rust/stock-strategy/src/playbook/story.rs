@@ -593,6 +593,10 @@ pub struct StoryReadings {
     pub states: Vec<(&'static str, &'static str, u32)>,
     /// `(item, cause)` of every unknown item.
     pub causes: Vec<(&'static str, String)>,
+    /// The session the run these items were read from judged (its as-of) — `None` when no run
+    /// was read (2026-10-28: a grade made before the session's run is readable states the older
+    /// run it was cut from).
+    pub session: Option<chrono::NaiveDate>,
 }
 
 impl StoryReadings {

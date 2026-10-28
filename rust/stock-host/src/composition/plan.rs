@@ -4852,10 +4852,12 @@ fn stock_grade_refusal(
         } => {
             let (used, all) = basis.items();
             format!(
-                "grade {} (story_ppm {story_ppm}, {used}/{all} items, weight_used_ppm {}, missing {})",
+                "grade {} (story_ppm {story_ppm}, {used}/{all} items, weight_used_ppm {}, missing {}, story run {})",
                 grade.code(),
                 basis.weight_used_ppm,
                 missing_words(basis),
+                full.story_session
+                    .map_or_else(|| "none".to_owned(), |session| session.to_string()),
             )
         }
         Graded::Ungraded { cause } => format!("ungraded ({cause})"),
@@ -4946,7 +4948,17 @@ fn profile_record(
             ));
             // G2 strategy audit M5/M6: the grade's own story score — the cuts' measurement reads it.
             evidence.push(("stock_grade_story_ppm".into(), i128::from(*story_ppm), 6));
-            // 2026-10-28: what the grade read — the used items, the known weight, each missing one.
+            // 2026-10-28: what the grade read — the run's as-of, the used items, the known weight,
+            // each missing one.
+            if let Some(session) = card.story_session {
+                evidence.push((
+                    "stock_grade_story_session".into(),
+                    i128::from(session.year()) * 10_000
+                        + i128::from(session.month()) * 100
+                        + i128::from(session.day()),
+                    0,
+                ));
+            }
             let (used, all) = basis.items();
             evidence.push((
                 "stock_grade_items_used".into(),
@@ -6133,6 +6145,9 @@ struct PlaybookCard {
     records: Vec<(&'static str, u8, StatedRecord)>,
     /// `(item, cause)` of every story item the supply did not know (FLOW-1018 §1-3).
     story_causes: Vec<(&'static str, String)>,
+    /// The session the story run read judged (its as-of; 2026-10-28: the session before the last
+    /// completed one while today's run is not readable); `None` = no run read.
+    story_session: Option<NaiveDate>,
 }
 
 /// A record row's reading: the value, or `(cause, number)`.
@@ -6175,6 +6190,7 @@ impl PlaybookCard {
             hold_basis: supply.hold_basis.filter(|_| reads_hold),
             sector_stamps: supply.sector_stamps,
             records,
+            story_session: supply.inputs.story.session,
             story_causes: supply.inputs.story.causes,
         }
     }
@@ -6220,6 +6236,7 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         sector_stamps,
         records,
         story_causes,
+        story_session: _,
     } = card;
     // Lead 46 (owner decision 12): what the sector rows read and the sector's regime, recorded.
     for (label, value, scale) in sector_stamps {

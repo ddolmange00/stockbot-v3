@@ -185,6 +185,11 @@ fn story_readings(
     .0
 }
 
+/// How many sessions before the last completed one a story run may have judged and still be read
+/// (2026-10-28, `story_readings_on`): one — the run of the session before, read while today's
+/// run is not readable yet, its as-of stated ([`StoryReadings::session`]).
+pub const STORY_RUN_MAX_LAG_SESSIONS: usize = 1;
+
 /// [`story_readings`] on `calendar` (`None` = `CALENDAR_NOT_SUPPLIED`), with the session of the
 /// run read (`None` when no run was read).
 fn story_readings_on(
@@ -205,15 +210,26 @@ fn story_readings_on(
     let Some(day) = decision_day(calendar, market, now_ns) else {
         return (StoryReadings::unknown("CALENDAR_NOT_SUPPLIED"), None);
     };
-    if run.session < day.previous_session {
+    // 2026-10-28 (the data agent's measurement: KR 146 of 265 and US 273 of 447 day rows were
+    // written before their session's story run was readable — KR's runs at 08:20, readable about
+    // 08:35, after the 08:30 batch; the US run at 20:45 KST, after the 04:00 ET batch): the
+    // newest readable run is read when it judged the last completed session or the one before it
+    // ([`STORY_RUN_MAX_LAG_SESSIONS`]), its session stated as the items' as-of; older is stale.
+    let Some(oldest) = (0..STORY_RUN_MAX_LAG_SESSIONS).try_fold(day.previous_session, |at, _| {
+        crate::regular_sessions::previous_session(calendar, at)
+    }) else {
+        return (StoryReadings::unknown("CALENDAR_NOT_SUPPLIED"), None);
+    };
+    if run.session < oldest {
         return (StoryReadings::unknown("STORY_RUN_STALE"), None);
     }
-    let readings = story::readings(market, |field| {
+    let mut readings = story::readings(market, |field| {
         run.columns
             .get(field)
             .cloned()
             .unwrap_or_else(|| Err("ROW_ABSENT".to_owned()))
     });
+    readings.session = Some(run.session);
     (readings, Some(run.session))
 }
 

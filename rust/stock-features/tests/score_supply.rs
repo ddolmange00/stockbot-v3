@@ -136,9 +136,11 @@ fn the_index_context_replaces_the_sector_rows_in_place() {
 
 /// FLOW-1018 §1-3: the story items read the instrument's handed `scrin_story` run — every item
 /// unknown with why when none is handed (`STORY_NOT_SUPPLIED`), when the reader found none (its
-/// code) or when the run judged a session older than the last completed one (`STORY_RUN_STALE`:
-/// 2026-10-09 against Monday 2026-10-12); a fresh run's columns become the items, a column the run
-/// lacks `ROW_ABSENT`.
+/// code) or when the run judged a session older than the one before the last completed one
+/// (`STORY_RUN_STALE`: 2026-10-08 against Monday 2026-10-12 — 2026-10-28: the run of the session
+/// before it, Friday 10-09, is read with its as-of, the plan passes running before the session's
+/// own run is readable); a fresh run's columns become the items, a column the run lacks
+/// `ROW_ABSENT`.
 #[test]
 fn the_story_items_read_a_fresh_run_only() {
     use stock_features::score_inputs::Missing;
@@ -184,10 +186,22 @@ fn the_story_items_read_a_fresh_run_only() {
             ("q_cash_quality".to_owned(), Err("NO_STATEMENT".to_owned())),
         ]),
     };
-    sources.set_story(MarketId::Us, "NASDAQ:AAPL", Ok(run("2026-10-09")));
+    sources.set_story(MarketId::Us, "NASDAQ:AAPL", Ok(run("2026-10-08")));
     causes_all(&sources, "STORY_RUN_STALE");
+    sources.set_story(MarketId::Us, "NASDAQ:AAPL", Ok(run("2026-10-09")));
+    let lagged = score_supply(&sources, &subject(), NOW).inputs.story;
+    assert_eq!(
+        lagged.session,
+        Some(chrono::NaiveDate::from_ymd_opt(2026, 10, 9).expect("date")),
+        "the session before the last completed one: read, its as-of stated"
+    );
+    assert!(lagged.inputs.contains(&(NEWS_TONE, Some(3.0))));
     sources.set_story(MarketId::Us, "NASDAQ:AAPL", Ok(run("2026-10-12")));
     let story = score_supply(&sources, &subject(), NOW).inputs.story;
+    assert_eq!(
+        story.session,
+        Some(chrono::NaiveDate::from_ymd_opt(2026, 10, 12).expect("date"))
+    );
     // 3 good headlines, no bad, in three days: +3 (G2 strategy audit M9: no 60-day base).
     assert!(story.inputs.contains(&(NEWS_TONE, Some(3.0))));
     assert!(story.inputs.contains(&(ADVERSE_CLEAR, Some(1.0))));
