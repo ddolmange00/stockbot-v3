@@ -62,9 +62,10 @@ use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, EntryOpening, ExecutionFact, ForecastContext,
     HoldReason, InstrumentGates, LadderOrigin, LotLinesOutcome, LotLinesRequest, ManageBatch,
     ManageGates, ManageOutput, ManageRuntime, Mark, PlannedRung, QuoteState, StarterPlan,
-    StopRaiseOutcome, StopRaiseRequest, TicketLine, TicketLines, ViState, X_EXIT_QUOTE_FALLBACK,
-    X_EXIT_QUOTE_WAIT_NS, line_qty, stop_lines_in_force, x_broken,
+    StopRaiseOutcome, StopRaiseRequest, TicketLine, TicketLines, ViState, line_qty,
+    stop_lines_in_force, x_broken,
 };
+use stock_host::composition::manage::{EXIT_QUOTE_FALLBACK, EXIT_QUOTE_WAIT_NS};
 use stock_host::composition::plan::{
     GateInput, InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket,
     PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_UNSTATED, SetupCapital, SizingContext,
@@ -1448,17 +1449,17 @@ fn denied(code: &str) -> OrderEvent {
 
 /// Whether `batch` records the `X` stop-loss going as the protective sell (FIX-1028).
 fn fell_back(batch: &ManageBatch) -> bool {
-    recorded(batch).contains(&X_EXIT_QUOTE_FALLBACK)
+    recorded(batch).contains(&EXIT_QUOTE_FALLBACK)
 }
 
 /// FIX-1028 (KR-PAPER-1 006280, 10-26/27: the `X` stop-loss decided 15:20 waited two sessions on
-/// the quote): the `X` stop-loss held `QUOTE_UNUSABLE` waits at most `X_EXIT_QUOTE_WAIT_NS` (60 s)
+/// the quote): the `X` stop-loss held `QUOTE_UNUSABLE` waits at most `EXIT_QUOTE_WAIT_NS` (60 s)
 /// that day — at 59 s nothing goes, at 60 s the same cause goes as the protective `MARKET` sell,
-/// recorded once a day (`PM_X_EXIT_QUOTE_FALLBACK`). While it works nothing more goes; refused, it
+/// recorded once a day (`PM_EXIT_QUOTE_FALLBACK`). While it works nothing more goes; refused, it
 /// goes again as the protective sell once its own backoff is out, not recorded again.
 #[test]
 fn an_x_stop_loss_held_on_the_quote_goes_as_the_protective_sell_after_a_minute() {
-    assert_eq!(X_EXIT_QUOTE_WAIT_NS, 60 * NS);
+    assert_eq!(EXIT_QUOTE_WAIT_NS, 60 * NS);
     let mut lot = Lot::starter_filled();
     lot.instrument().quote = QuoteState::Unusable;
     let held = lot.close(9_700, kst(15, 22, 0));

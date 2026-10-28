@@ -3,9 +3,9 @@
 //! it, a protective sell the venue refused `STALE_POSITION_REVISION` issued again
 //! (`reissue_step`: the refused sell's cause, the protective gates; a lot leaving or gone has
 //! nothing left to re-issue). Both go through the gate as a protective request; no print is read
-//! or fed. So does, before the deadline and with no re-issue waiting, a lot's `X` stop-loss that
-//! waited out the market's data (FIX-1028, `X_EXIT_QUOTE_WAIT_NS`): asked as its decided sell, the
-//! effector sells it as the protective one.
+//! or fed. So does, before the deadline and with no re-issue waiting, a lot's loss-cutting exit
+//! that waited out the market's data (FIX-1028, `EXIT_QUOTE_WAIT_NS`): asked as its decided sell,
+//! the effector sells it as the protective one.
 
 use stock_data::calendar::{MarketCalendar, SessionState};
 use stock_domain::numeric::Price;
@@ -16,7 +16,7 @@ use stock_runtime::event::EventId;
 
 use super::super::{
     Cause, InstrumentGates, Judge, ManageError, ManageGates, ManagedLot, Work, deadline_passed,
-    gates_of, tape_error, x_quote_fallback_due,
+    gates_of, quote_fallback_due, tape_error,
 };
 use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::lot::LotCtx;
@@ -74,19 +74,19 @@ pub(in crate::composition::manage) fn clock_tick(
 
     if !deadline_passed(lot, now) {
         let Some(reissue) = lot.memory.reissue.clone() else {
-            // FIX-1028: the `X` stop-loss that waited out the market's data is sold on the clock
+            // FIX-1028: a loss-cutting exit that waited out the market's data is sold on the clock
             // too — a quiet name prints nothing to try it on. Asked as the decided discretionary
             // sell (no print read); the effector sells it as the protective one
-            // (`effect::x_quote_fallback`).
+            // (`effect::quote_fallback`).
             if under.matching_ok
                 && under.context.session.is_regular()
-                && x_quote_fallback_due(lot, &instrument, now)
+                && let Some(cause) = quote_fallback_due(lot, &instrument, now)
             {
-                let fact =
-                    EventId::new(format!("x_exit:{}", lot.lot_id.as_str())).map_err(tape_error)?;
+                let id = format!("quote_wait:{}:{}", cause.code(), lot.lot_id.as_str());
+                let fact = EventId::new(id).map_err(tape_error)?;
                 let sell = Sell {
                     request: SellRequest {
-                        cause: Cause::ExitByAvgStopLoss,
+                        cause,
                         class: SellClass::Discretionary,
                         human: false,
                         qty: None,
