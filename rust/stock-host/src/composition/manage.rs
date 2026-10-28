@@ -417,7 +417,7 @@
 //! | price | the closed trigger bar's close | – |
 //! | VWAP | `SESSION.ACTIVITY` `session_turnover / session_volume` of the current session | the fact is not `HEALTHY` (a `DEGRADED` total misses bars), another session's, or from after the instant |
 //! | day high/low | the session's completed trigger bars | none completed yet today |
-//! | structure level | `entry_structure_lo`, frozen when the lot opens: the scenario's `structure_floor` (the swing factory's stop floor — the support zone's low, else the breakout level; the legacy `structure_lo = _structure_stop`), kept only below the entry's limit (the legacy `< entry_px` guard); persisted in the sidecar | the scenario states none (an injected one without it, one attached before the field existed), or it is at or above the limit |
+//! | structure level | `entry_structure_lo`, frozen when the lot opens: the scenario's `structure_floor` (the swing factory's stop floor — the support zone's low, else the breakout level; the legacy `structure_lo = _structure_stop`), kept only below the entry's limit (the legacy `< entry_px` guard); on a lot judged on `X` on the close, re-anchored once at the first fill to `min(X, average − 1 D1 ATR at entry)` while that stays over the hard stop (2026-10-29, `reanchor_x`; the scenario's `X` kept as `scenario_x` for the cushion); persisted in the sidecar | the scenario states none (an injected one without it, one attached before the field existed), or it is at or above the limit |
 //! | RSI | Wilder RSI(14) of the completed daily closes of the 80 calendar days before today (the legacy indicator feed's window) | fewer than 15 closes, or the newest older than 6 days |
 //! | RVOL | `SESSION.ACTIVITY` `tick_rvol` | the fact may not be decided on |
 //! | bars held, entry, R, high water | the lot | – |
@@ -1348,7 +1348,8 @@ pub enum Cause {
     /// §4-1 the closing judgement of `X` itself, never a sell: a judgement
     /// the print could not support (held `DATA_NOT_ACTIONABLE`), and the
     /// judged print set beside the day's actual close (module doc,
-    /// "Invalidation model").
+    /// "Invalidation model"); since 2026-10-29 (the position-management audit's
+    /// 6(b)) also `X` re-anchored at the first fill, or kept there (`reanchor_x`).
     InvalidationJudgement,
     /// STR-32 §2 PB-BRK 실패 돌파: since 2026-10-29 (the position-management
     /// audit's #8) a completed D1 close under the pivot less half the lot's D1 ATR
@@ -3970,6 +3971,11 @@ pub struct ManageMemory {
     /// sale registered, or a portion of no share) — once a lot; reset when the sale ends unsold.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     first_part_taken: bool,
+    /// 2026-10-29 (the position-management audit's item 6(b)): the scenario's `X`, kept when the
+    /// first fill re-anchored `entry_structure_lo` under it ([`reanchor_x`]) — the entry's cushion
+    /// stays the scenario's `X − H` ([`entry_x_cushion`]); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scenario_x: Option<Price>,
     /// FLOW-1018 §1-7 '프로필': the rebuy watch a swing lot leaves at a strong band's rejection
     /// ([`profile::RebuyWatch`]), in force once the lot is closed; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8787,18 +8793,31 @@ fn x_over_band(lot: &ManagedLot, lo: Price, buffer_bps: i64) -> Option<Price> {
     Price::new(x_now.max(x_band), lo.scale()).ok()
 }
 
-/// The entry's cushion `X − H`: the zone's, else the entry structure low less the initial stop
-/// (`invalid_step`'s).
+/// The entry's cushion `X − H`: the zone's, else [`entry_x_cushion`] (`invalid_step`'s).
 fn entry_cushion(lot: &ManagedLot) -> Option<i64> {
-    match (
-        lot.memory.zone.as_ref(),
-        lot.memory.entry_structure_lo,
-        lot.state.initial_stop(),
-    ) {
-        (Some(zone), _, _) => Some(zone.cushion),
-        (None, Some(x), Some(h)) => Some(x.raw().saturating_sub(h.raw()).max(0)),
-        _ => None,
+    match lot.memory.zone.as_ref() {
+        Some(zone) => Some(zone.cushion),
+        None => entry_x_cushion(lot),
     }
+}
+
+/// `H` as a zone's record and the desk's zone block state it: `X` less the entry's cushion, never
+/// under the entry's hard stop `initial` — the stop a first fill's re-anchored `X` keeps
+/// ([`reanchor_x`]). Raw at `x`'s scale.
+pub(crate) fn zone_hard_stop(x: Price, cushion: i64, initial: Option<Price>) -> i64 {
+    let under = x.raw().saturating_sub(cushion);
+    initial
+        .filter(|stop| stop.scale() == x.scale())
+        .map_or(under, |stop| under.max(stop.raw()))
+}
+
+/// The scenario's cushion `X − H`, at or over zero: its `X` — the one the first fill re-anchored
+/// ([`ManageMemory::scenario_x`]), else the entry structure low — less the initial stop; `None`
+/// without either.
+fn entry_x_cushion(lot: &ManagedLot) -> Option<i64> {
+    let x = lot.memory.scenario_x.or(lot.memory.entry_structure_lo)?;
+    let h = lot.state.initial_stop()?;
+    Some(x.raw().saturating_sub(h.raw()).max(0))
 }
 
 /// FLOW-1018 §1-6: the support-confirmed raise of `zone` — [`x_over_band`] of its low less the
@@ -11085,6 +11104,7 @@ fn open_lot(
         cooldown: None,
         entry_live_hold: None,
         first_part_taken: false,
+        scenario_x: None,
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
         sidecar_contained: false,
@@ -11913,7 +11933,7 @@ fn reconcile(
             Quality::Healthy,
             &HoldPolicy,
         )?;
-        note_fills(lot, fact);
+        note_fills(work, lot, fact);
         price_reconciled(lot, answer);
     }
     // An answer the books cannot state is escalated whether or not the lot is
@@ -12061,14 +12081,83 @@ fn restate_reconcile(
 /// starts the bar high-water window. (The TP lattice's stage move is retired with
 /// it, K3: no judgment table takes a profit by `TAKE_PROFIT_1` / `_2`, and `stage`
 /// stays `INITIAL_RISK` — what the judgment layer's shape holds.)
-fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) {
+fn note_fills(work: &mut Work<'_>, lot: &mut ManagedLot, fact: &ExecutionFact) {
     let bought = lot
         .state
         .entry()
         .is_some_and(|entry| entry.order().cumulative_filled().raw() > 0);
     if bought && lot.memory.first_fill_ns.is_none() {
         lot.memory.first_fill_ns = Some(fact.occurred_at_ns);
+        let judged_on_x = lot.memory.ticket.is_none()
+            && work
+                .package(lot)
+                .is_ok_and(|package| package.invalidation.is_some());
+        if judged_on_x && let Some(detail) = reanchor_x(lot) {
+            work.output(ManageOutput::Recorded {
+                position_id: lot.position_id.clone(),
+                cause: Cause::InvalidationJudgement,
+                code: X_REANCHORED_AT_FILL.to_owned(),
+                detail: Some(detail),
+                intent_id: None,
+            });
+        }
     }
+}
+
+/// The record of the X re-anchored at the first fill, or kept there ([`reanchor_x`]).
+const X_REANCHORED_AT_FILL: &str = "PM_X_REANCHORED_AT_FILL";
+
+/// 2026-10-29 (the position-management audit's item 6(b), the coordinator's 15:40 scope): at the
+/// first fill the close-break line `X` (`entry_structure_lo`) is re-anchored to the fill —
+/// `min(X, average − 1 D1 ATR at entry)`, down on the market's tick grid. The scenario's X-room
+/// (`X ≤ E − 1 ATR`) is `E`'s, and a starter or a T4 limit that fills under `E` held X less than
+/// an ATR under its average (CATY 0.47 ATR). Host memory only, once, on a lot its package judges on
+/// X on the close (`SWING_PM_V3`) and no person's lines: the hard stop `H` never moves (a stop is
+/// never lowered — the lead's / owner's call), so a line at or under `H` is not taken and X stays
+/// (recorded); the scenario's X is kept ([`ManageMemory::scenario_x`]) so the entry's cushion
+/// stays the scenario's `X − H` ([`entry_x_cushion`]) — every level a cushion under a band or a
+/// pivot keeps its width. `None` = nothing to say: X already an ATR or more under the average, or
+/// no ATR at entry, X or `H` on the average's scale.
+fn reanchor_x(lot: &mut ManagedLot) -> Option<String> {
+    let x = lot.memory.entry_structure_lo?;
+    let atr = lot.memory.atr_at_entry?;
+    let hard = lot.state.initial_stop()?;
+    let average = lot.state.avg_price();
+    let scale = average.scale();
+    if atr.scale() != scale || x.scale() != scale || hard.scale() != scale || atr.raw() <= 0 {
+        return None;
+    }
+    let room = average.raw().checked_sub(atr.raw())?;
+    if room >= x.raw() {
+        return None;
+    }
+    let line = stock_data::tick::round_to_market_tick(
+        lot.market(),
+        Price::new(room, scale).ok()?,
+        RoundMode::Down,
+    )
+    .ok()?;
+    if line.raw() <= hard.raw() {
+        return Some(format!(
+            "X {} stays: the fill's average {} less one D1 ATR at entry {} is {}, at or under the \
+             hard stop {}",
+            x.raw(),
+            average.raw(),
+            atr.raw(),
+            line.raw(),
+            hard.raw()
+        ));
+    }
+    lot.memory.scenario_x = Some(x);
+    lot.memory.entry_structure_lo = Some(line);
+    Some(format!(
+        "X {} -> {}: the fill's average {} less one D1 ATR at entry {} (the hard stop {} stays)",
+        x.raw(),
+        line.raw(),
+        average.raw(),
+        atr.raw(),
+        hard.raw()
+    ))
 }
 
 /// G3 8th audit A-2 N-1(a) (lead 10-19): a system partial sale (`system_reduce`) whose order
@@ -12429,7 +12518,7 @@ fn apply_fill(
     lot.memory.backoff = None;
     lot.memory.protect_refused.clear();
     lot.memory.exit_refused.clear();
-    note_fills(lot, fact);
+    note_fills(work, lot, fact);
     // Owner ticket design 2026-10-19: a higher stop line's sale takes its shares off the lines,
     // the highest first — the lines it sold.
     if fact.side == Side::Sell
@@ -13499,6 +13588,7 @@ impl ManageMemory {
         memory.atr_at_entry = some(self.atr_at_entry)?;
         memory.target_at_entry = some(self.target_at_entry)?;
         memory.entry_structure_lo = some(self.entry_structure_lo)?;
+        memory.scenario_x = some(self.scenario_x)?;
         memory.risk_anchor = some(self.risk_anchor)?;
         for mark in &mut memory.focus {
             mark.level = one(mark.level)?;

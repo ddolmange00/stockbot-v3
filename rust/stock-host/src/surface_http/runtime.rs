@@ -1188,8 +1188,8 @@ fn published_sidecar(sidecar: &Value, held: bool) -> Value {
 /// * `zone{rev, x, h, support, watch, last, retested, pending_add, m5_close_over_hi, touched,
 ///   take_profit, noted, revision_link}` — `x` the lot's invalidation line now
 ///   (`entry_structure_lo`: after a breakout the broken band's low less the buffer), `h` = `x`
-///   less the entry's cushion (the hard stop the revision plans; the stop in force is the row's
-///   `stop`), `support` the band last broken, `watch` the band the price came near, `last` the
+///   less the entry's cushion, never under the entry's hard stop (`manage::zone_hard_stop`: the
+///   hard stop the revision plans; the stop in force is the row's `stop`), `support` the band last broken, `watch` the band the price came near, `last` the
 ///   band of the last event (breakout, rejection or retest), `touched` whether the watched band
 ///   was touched (a rejection needs it), `take_profit` a strong rejection's take-profit not out
 ///   yet, `noted` the last event recorded only, `revision_link` the lot's latest zone revision
@@ -1241,7 +1241,12 @@ fn scenario_now(map: &mut Map<String, Value>, position: &Position, held: bool) {
     map.insert("scenario_revision_now_basis".into(), json!("ZONE_MACHINE"));
     let x = memory.entry_structure_lo();
     let h = x.and_then(|x| {
-        stock_domain::numeric::Price::new(x.raw().saturating_sub(zone.cushion), x.scale()).ok()
+        let h = crate::composition::manage::zone_hard_stop(
+            x,
+            zone.cushion,
+            position.state.initial_stop(),
+        );
+        stock_domain::numeric::Price::new(h, x.scale()).ok()
     });
     let broken = zone.broken.is_some();
     let mut block = json!({

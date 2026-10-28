@@ -199,12 +199,12 @@ pub(super) fn zone_stage(
     let set = judgment.set();
     // 1. The memory.
     if lot.memory.zone.is_none() {
-        let (Some(x), Some(h)) = (lot.memory.entry_structure_lo, lot.state.initial_stop()) else {
+        let Some(cushion) = super::super::entry_x_cushion(lot) else {
             return Ok(None);
         };
         lot.memory.zone = Some(ZoneMemory {
             rev: lot.state.pin().originating_scenario_revision(),
-            cushion: x.raw().saturating_sub(h.raw()).max(0),
+            cushion,
             ..ZoneMemory::default()
         });
     }
@@ -478,7 +478,7 @@ fn act<M: Machine>(
     }
     lot.memory.zone = Some(next.clone());
     if let (Some(mark), Some(band)) = (record, &band) {
-        let mut notes = zone_notes(&next, band, lot.memory.entry_structure_lo)?;
+        let mut notes = zone_notes(&next, band, lot)?;
         for name in emits
             .iter()
             .filter(|name| !BAND_NOTES.contains(&name.as_str()))
@@ -928,11 +928,11 @@ fn x_prime_of(lot: &ManagedLot, lo: Price, facts: &BarFacts) -> Result<Price, Ma
 
 /// The numbers a zone event's record and revision carry (CODEMAP A5, the desk's "어느 존·근거"):
 /// the lot's scenario revision after the event, the band's edges and strength (scale 3), and
-/// `X` and `H` (`X` less the entry's cushion) as they stand after it.
+/// `X` and `H` as they stand after it ([`super::super::zone_hard_stop`]).
 pub(super) fn zone_notes(
     zone: &ZoneMemory,
     band: &ZoneBand,
-    x: Option<Price>,
+    lot: &ManagedLot,
 ) -> Result<Vec<NumericObservation>, ManageError> {
     let mut notes = vec![
         NumericObservation::new("zone_rev", i128::from(zone.rev), 0).map_err(tape_error)?,
@@ -945,9 +945,9 @@ pub(super) fn zone_notes(
                 .map_err(tape_error)?,
         );
     }
-    if let Some(x) = x {
+    if let Some(x) = lot.memory.entry_structure_lo {
         notes.push(observation("zone_x", x)?);
-        let h = x.raw().saturating_sub(zone.cushion);
+        let h = super::super::zone_hard_stop(x, zone.cushion, lot.state.initial_stop());
         if h > 0 {
             notes.push(observation("zone_h", Price::new(h, x.scale())?)?);
         }
@@ -1025,7 +1025,7 @@ fn zone_revision_link(
         )
         .map_err(tape_error)?,
     ];
-    numeric.extend(zone_notes(zone, band, x)?);
+    numeric.extend(zone_notes(zone, band, lot)?);
     let mut lines = vec![
         lot.position_id.as_str().to_owned(),
         kind.code().to_owned(),

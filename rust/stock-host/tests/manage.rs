@@ -10103,6 +10103,61 @@ fn a_zone_breakout_lifts_neither_the_stop_nor_x_and_its_add_waits_for_tp1() {
     assert_eq!(zone.pending_add, Some("PM_ADD_ZONE_BREAKOUT"));
 }
 
+/// 2026-10-29 (the position-management audit's item 6(b)): at the first fill X is re-anchored to
+/// the fill — `min(X, average − 1 D1 ATR at entry)`, recorded `PM_X_REANCHORED_AT_FILL`: a
+/// playbook lot (`SWING_PM_V4`, judged on X on the close) filled at 1,500 with X 1,480 and the
+/// entry ATR 30 holds X 1,470, its hard stop 1,400 where it was; X 1,450 is an ATR under already
+/// and stays, nothing recorded; with the hard stop at 1,465 and the ATR 40 the line 1,460 is at or
+/// under the stop — X stays 1,480, recorded. A `SWING_PM_V1` lot (no X model) keeps its 1,480.
+#[test]
+fn the_first_fill_reanchors_x_an_atr_under_its_average_never_under_the_hard_stop() {
+    let x_of = |package: &'static VerifiedPackage, open: Open<'static>| {
+        let mut h = Harness::new(package);
+        let lot = h.open(package, open);
+        let batch = h.fill_entry(&lot);
+        let recorded = batch.outputs.iter().any(|output| {
+            matches!(output, ManageOutput::Recorded { code, cause: Cause::InvalidationJudgement, .. }
+                if code == "PM_X_REANCHORED_AT_FILL")
+        });
+        let held = h.lot(&lot);
+        assert_eq!(
+            held.state().initial_stop(),
+            Some(price(open.stop)),
+            "{}",
+            open.tag
+        );
+        (held.memory().entry_structure_lo(), recorded)
+    };
+    let x_1480 = Open {
+        structure_lo: Some(1_480),
+        ..Open::parity("X_REANCHOR")
+    };
+    assert_eq!(x_of(&PLAYBOOK, x_1480), (Some(price(1_470)), true));
+    assert_eq!(
+        x_of(
+            &PLAYBOOK,
+            Open {
+                structure_lo: Some(1_450),
+                ..Open::parity("X_KEPT")
+            }
+        ),
+        (Some(price(1_450)), false)
+    );
+    assert_eq!(
+        x_of(
+            &PLAYBOOK,
+            Open {
+                structure_lo: Some(1_480),
+                stop: 1_465,
+                atr: Some(40),
+                ..Open::parity("X_OVER_H")
+            }
+        ),
+        (Some(price(1_480)), true)
+    );
+    assert_eq!(x_of(&CANONICAL, x_1480), (Some(price(1_480)), false));
+}
+
 /// 2026-10-29 (the lead's PM-1, the YouTube rulebook): a swing playbook lot — 100 at 1,500, its D1
 /// ATR at entry 30, no band and no swing high in the window: TP1 at the cap 1,500 + 3 × 30 = 1,590,
 /// drawn on its first bar. A print of 1,592 touches it — the first partial due (`PM_TP1_PART_DUE`),

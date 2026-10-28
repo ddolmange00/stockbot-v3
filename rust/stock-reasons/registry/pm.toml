@@ -719,6 +719,15 @@ severity = "notice"
 measure = ["pm_events"]
 
 [[reason]]
+code = "PM_X_REANCHORED_AT_FILL"
+ko = "첫 체결 때 무효선 X 를 체결 평단 − 진입 일봉 ATR 1 배로 다시 묶음(더 낮을 때만), 하드 손절은 그대로"
+detail = "관리 감사 항목 6(b)(10-29): 시나리오의 X 여유(X ≤ E − 1 ATR)는 E 기준이라 E 아래에서 체결된 스타터·T4 는 평단에서 1 ATR 이 안 될 수 있다. X 를 종가로 판정하는 패키지(SWING_PM_V3 이후)의 사람 선 없는 로트에 첫 체결 때 한 번. 그 선이 하드 손절 이하이면 X 를 그대로 둔다(기록). 하드 손절과 진입 쿠션(시나리오 X − H)은 바뀌지 않는다"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
 code = "PM_RAISE_CAPPED_BEFORE_TP1"
 ko = "손절 올림을 본절 한 틱 아래로 자름 — TP1 첫 일부 익절이 팔리기 전"
 detail = "리드 결정 PM-1(10-29): TP1 에서 첫 일부(스윙 3분의 1 · 단타 절반)가 팔리기 전에는 손절이 평단 + 왕복 비용에 닿지 않는다. 구조 상향은 그 선 한 틱 아래까지만 간다. 에피소드당 한 번 기록"

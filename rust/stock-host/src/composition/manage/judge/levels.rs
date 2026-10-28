@@ -70,11 +70,12 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
                 brk_b2_floor(pivot, c.bar?.ladder?.daily_atr?, c.cushion()?)
             }
         },
-        // PB-REV R2: the spring's low `X` as it stands, frozen when R2 first holds.
+        // PB-REV R2: the spring's low — the scenario's `X` (a first fill's re-anchor moves only the
+        // close-break line, `reanchor_x`) — frozen when R2 first holds.
         "rev_r2_raise" => match c.invalid_raise_or_taken(Invalidation::RevR2) {
             (Some(frozen), _) => Some(frozen),
             (None, true) => None,
-            (None, false) => c.lot.memory.entry_structure_lo,
+            (None, false) => c.lot.memory.scenario_x.or(c.lot.memory.entry_structure_lo),
         },
         // PB-MOM: the low of the M1 bar the entry filled in, as frozen — on the freeze event the
         // feature layer's reading of it.
