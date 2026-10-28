@@ -129,8 +129,14 @@
 //! legs ride on the lot ([`PlanBatch::setup_ladders`]) and follow the band and
 //! re-arm rules (`manage.rs`, "Invalidation model"). The capital link states
 //! `x_line`, `planned_qty`, `planned_notional`, `planned_risk`,
-//! `conditional_claim` and `planned_rungs_ladder`. Only a T2 pair takes a
-//! starter (§4 table, [`takes_starter`]).
+//! `conditional_claim` and `planned_rungs_ladder`. A setup package takes no
+//! starter since 10-28 ([`takes_starter`]).
+//!
+//! **Every other entry of a V2-ladder package is staged** (2026-10-29, 정민님 "3차진입까지",
+//! [`size_entry_half`]): a package pinning `SWING_INVALIDATION_LADDER_V2` buys its first
+//! tranche at the draft's own limit and lays up to two legs under it at the scenario's frozen
+//! supports (else the ATR fallback), each at least 0.75 D1 ATR under the tranche above and never
+//! under `X`, 2:1:1, `Σ qᵢ (pᵢ − H) ≤ 1R`; the legs ride on the lot as a setup ladder's do.
 //!
 //! A pair a `SWING_PM_V5` ladder profile governs in the account's market
 //! (`plan/impl/STR-31-setups.md` v1.15 §4 'C3 profile', 정민님 2026-10-12 —
@@ -2773,6 +2779,9 @@ struct XModel {
     /// The §4-1 ladder its tranche policy pins (FIX-1025 H2: `SWING_INVALIDATION_LADDER_V2` =
     /// [`LadderGeometry::V2`], else V1).
     geometry: LadderGeometry,
+    /// The package's `hard_stop_cushion_atr` (ppm): the scenario's ATR read back from its
+    /// cushion (`(X − H) ÷ cushion`, [`size_entry_half`]); 0 = none stated.
+    cushion_ppm: u32,
 }
 
 /// The §4-1 model a package declares, if it does.
@@ -2782,6 +2791,7 @@ fn x_model_of(ir: &NormalizedStrategyIr) -> Option<XModel> {
             cap_ppm: v3.stop_width_cap_ppm(),
             playbook_factory: ScenarioFactory::of(ir) == Ok(ScenarioFactory::SetupV2),
             geometry: ladder_geometry_of(&ir.capital_policy),
+            cushion_ppm: v3.hard_stop_cushion_atr_ppm(),
         }),
         Err(_) => None,
     }
@@ -4870,9 +4880,9 @@ fn setup_family(entry: &Prepared<'_>, playbook: Playbook) -> SetupFamily {
 
 /// G2 strategy audit H1 (lead 10-18): an entry whose package lays a ladder for its pair (the
 /// setup ladder or the market's profile) but whose stock its card grades B or C enters once at
-/// `E`, without the ladder — a day trade ([`ladder_waived`]; FIX-1025 H4(a), lead 10-25: a B
-/// stock keeps its ladder on a package pinning `SWING_INVALIDATION_LADDER_V2`, every earlier pin
-/// keeps its meaning); recorded on the capital link (`ladder_waived_day_entry`).
+/// `E`, without the ladder — a day trade ([`ladder_waived`]; FIX-1025 H4(a), lead 10-25, and
+/// 2026-10-29: no grade waives it on a package pinning `SWING_INVALIDATION_LADDER_V2`, every
+/// earlier pin keeps its meaning); recorded on the capital link (`ladder_waived_day_entry`).
 fn waives_ladder(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> bool {
     let laid = entry
         .setup
@@ -5487,6 +5497,20 @@ fn size_tiered(
             ),
         );
     }
+    // 2026-10-29: every entry of a package pinning the V2 ladder is staged ([`size_entry_half`]).
+    if let Some(x_model) = usable.x_model
+        && x_model.geometry.weights == TrancheWeights::EntryHalf
+        && let Some(x) = coordinates.structure_floor()
+    {
+        return size_entry_half(
+            entry,
+            usable,
+            input,
+            (base, stop, risk_ppm),
+            x_model,
+            (limit, x),
+        );
+    }
     // The §5-3 chain: the reward/risk axis times the axes the instant knows
     // (grade has no producer: 1.0), clamped — recorded, never applied
     // (정민님 2026-10-13 03:0x, module doc "Sizing").
@@ -5585,6 +5609,197 @@ fn size_tiered(
         designation_unobserved: false,
         initial_stop: None,
         ladder: None,
+        rank_above: None,
+    }))
+}
+
+/// 2026-10-29 (정민님 10-25 "분할 개념", 10-29 "3차진입까지 내가 구현하라 했잖아"; the lead's 05:2x
+/// order): [`size`] for every other draft of a package pinning `SWING_INVALIDATION_LADDER_V2`
+/// ([`TrancheWeights::EntryHalf`]) — its entry is staged, never one whole buy. The request is the
+/// first tranche at the draft's own limit `L0` (its rule's chase cap over `E`, a T4's `E`); the
+/// legs are [`plan_invalidation_ladder`]'s V2 plan under it — the scenario's frozen supports
+/// (`ladder_legs`) at least 0.75 D1 ATR under the tranche above and never under `X`, else the ATR
+/// fallback (`L0` less 1 and 2 ATR) — on the scenario's own ATR, read back from its cushion
+/// (`(X − H) ÷ hard_stop_cushion_atr`); weights 2:1:1 (a leg not laid folds into the first),
+/// `Σ qᵢ (pᵢ − H) ≤ 1R` within the notional cap and ADV 1 %. The legs ride on the lot
+/// ([`LadderOrigin::Setup`]: the entry is the candidate's own) and rest, re-armed each session,
+/// while the scenario lives. Before it such an entry — a setup package's T2 breakout once its
+/// starter ended (10-28, [`takes_starter`]), a retest, a spring, a trend entry — planned no leg:
+/// 25 of the 38 lots opened 10-26..28.
+fn size_entry_half(
+    entry: &Prepared<'_>,
+    usable: &Usable<'_>,
+    input: &PlanInput<'_>,
+    (base, stop, risk_ppm): (i64, Price, u32),
+    x_model: XModel,
+    (limit, x): (Price, Price),
+) -> Judged {
+    let refuse_liquidity = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Liquidity, reason, condition)))
+    };
+    let facts = usable.facts;
+    let market = input.account.account.market();
+    let coordinates = entry.draft.scenario.coordinates();
+    let limit_raw = i128::from(limit.raw());
+    let base = i128::from(base);
+    let cap = base * i128::from(input.policy.limits.per_instrument_ppm()) / PPM;
+    if cap / limit_raw < 1 {
+        return refuse_liquidity(
+            NoTradeReason::CapitalDeny,
+            format!(
+                "the notional cap {cap} is below one share at {}",
+                limit.raw()
+            ),
+        );
+    }
+    let adv_cap = facts
+        .adv_turnover
+        .map(|adv| i128::from(adv.raw()) * i128::from(ADV_PARTICIPATION_BP) / BP);
+    if let Some(order_cap) = adv_cap
+        && order_cap / limit_raw < 1
+    {
+        return refuse_liquidity(
+            NoTradeReason::LiquidityDeny,
+            format!(
+                "{ADV_PARTICIPATION_BP} bp of ADV is {order_cap}, below one share at {}",
+                limit.raw()
+            ),
+        );
+    }
+    // The scenario's ATR: the factory put `H = X − ⌈cushion × ATR⌉` — the scenario's own stop,
+    // not the plan's (the initial-stop floor may have put that lower, [`plan_stop`]).
+    let structure_stop = coordinates.stop().unwrap_or(stop);
+    let atr = (structure_stop.scale() == x.scale() && x_model.cushion_ppm > 0)
+        .then(|| {
+            (i128::from(x.raw()) - i128::from(structure_stop.raw())) * PPM
+                / i128::from(x_model.cushion_ppm)
+        })
+        .filter(|atr| *atr > 0);
+    let frozen = coordinates.ladder_legs();
+    let supports: Vec<i128> = frozen
+        .iter()
+        .filter(|level| level.scale() == limit.scale())
+        .map(|level| i128::from(level.raw()))
+        .collect();
+    let context = context_axes(facts)?;
+    // Decision h: the budget is the 1R alone; the chain is recorded.
+    let budget = risk_budget(base, i128::from(risk_ppm));
+    let ladder = match plan_invalidation_ladder(&InvalidationLadderInput {
+        market,
+        starter_limit: limit,
+        main_limit: None,
+        invalidation: x,
+        hard_stop: stop,
+        budget_1r: budget,
+        notional_cap: cap,
+        order_cap: adv_cap,
+        supports_below: &supports,
+        atr,
+        geometry: x_model.geometry,
+    }) {
+        Ok(ladder) => ladder,
+        Err(refusal) => {
+            let reason = match refusal {
+                LadderRefusal::NoShares => NoTradeReason::CapitalDeny,
+                _ => NoTradeReason::SafetyDeny,
+            };
+            return Ok(Err(entry.refusal(
+                Gate::Size,
+                reason,
+                format!(
+                    "{}: no staged plan for 1R {budget} from {} over X {} and H {}",
+                    refusal.code(),
+                    limit.raw(),
+                    x.raw(),
+                    stop.raw()
+                ),
+            )));
+        }
+    };
+    // Reward/risk on the planned average: recorded in `final_mult` only.
+    let rr_ppm = match coordinates.target() {
+        None => PPM,
+        Some(target) => {
+            let average = ladder.planned_notional / i128::from(ladder.planned_qty);
+            let reward = i128::from(target.raw()) - average;
+            let risk = average - i128::from(stop.raw());
+            if reward < 3 * risk { RR_HALF_PPM } else { PPM }
+        }
+    };
+    let final_mult = recorded_mult(&context, rr_ppm);
+    let mut context = context;
+    spread_record(facts.quote, &mut context.evidence);
+    upper_limit_record(market, facts.price_band, limit, &mut context.evidence);
+    band_mismatch_record(facts.price_band, facts.broker_band, &mut context.evidence);
+    if !frozen.is_empty() {
+        leg_holds(
+            &facts.zones,
+            ladder.legs.iter().map(|leg| leg.price),
+            &mut context.evidence,
+        );
+    }
+    let qty = i128::from(ladder.starter_qty);
+    let scale = input.account.snapshot.scale();
+    let money = |raw: i128| -> Result<Money, PlanError> {
+        Money::new(i64::try_from(raw).map_err(internal)?, scale).map_err(internal)
+    };
+    let mut rungs = Vec::with_capacity(ladder.legs.len());
+    let mut conditional_claim: i128 = 0;
+    for (position, leg) in ladder.legs.iter().enumerate() {
+        conditional_claim += i128::from(leg.qty) * i128::from(leg.price.raw());
+        rungs.push(PlannedRung {
+            id: format!("leg{}", position + 2),
+            kind: RungKind::Ladder,
+            price: leg.price,
+            qty: Qty::new(leg.qty, 0).map_err(internal)?,
+        });
+    }
+    let notional = qty * limit_raw;
+    let fee_budget = money(fee_budget(notional, qty, &input.policy.fees))?;
+    let sector = match &facts.sector {
+        Some(sector) => sector.clone(),
+        None => SectorId::new(UNCLASSIFIED_SECTOR).map_err(internal)?,
+    };
+    let mut numbers = vec![
+        ("x_line", i128::from(x.raw()), x.scale()),
+        ("planned_qty", i128::from(ladder.planned_qty), 0),
+        ("planned_notional", ladder.planned_notional, scale),
+        ("planned_risk", ladder.planned_risk, scale),
+        ("conditional_claim", conditional_claim, scale),
+        (
+            "planned_rungs_ladder",
+            i128::try_from(ladder.legs.len()).map_err(internal)?,
+            0,
+        ),
+    ];
+    ladder_source(frozen, &mut numbers)?;
+    Ok(Ok(Sized {
+        qty: i64::try_from(qty).map_err(internal)?,
+        limit,
+        sector,
+        budget_1r: i64::try_from(budget).map_err(internal)?,
+        final_mult_ppm: i64::try_from(final_mult).map_err(internal)?,
+        axes: context.numbers,
+        evidence: context.evidence,
+        requested: money(notional + i128::from(fee_budget.raw()))?,
+        exposure: money(notional)?,
+        loss: money(qty * (limit_raw - i128::from(stop.raw())))?,
+        fee_budget,
+        adv_cap_qty: adv_cap
+            .map(|order_cap| i64::try_from(order_cap / limit_raw).map_err(internal))
+            .transpose()?,
+        // The gate stamps the replay's exemptions its row took (`gate::decide`).
+        designation_unobserved: false,
+        initial_stop: None,
+        ladder: Some(Box::new(LadderSized {
+            plan: StarterPlan {
+                budget_1r: money(budget)?,
+                rungs,
+                origin: LadderOrigin::Setup,
+            },
+            tranches: u8::try_from(1 + ladder.legs.len()).map_err(internal)?,
+            numbers,
+        })),
         rank_above: None,
     }))
 }
@@ -5829,6 +6044,7 @@ fn size_profile_ladder(
         cap_ppm: profile.stop_width_cap_ppm(),
         playbook_factory: false,
         geometry: LadderGeometry::V1,
+        cushion_ppm,
     };
     if let Some(condition) = x_width_refusal(line, stop, pair_cap) {
         return refuse(NoTradeReason::SafetyDeny, condition);

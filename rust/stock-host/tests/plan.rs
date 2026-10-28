@@ -63,6 +63,7 @@ use stock_strategy::accumulate::Grade;
 use stock_strategy::ir::{CompileContext, RuntimeState};
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DecisionMark, OrderMark};
 use stock_strategy::playbook::Playbook;
+use stock_strategy::registry::policy::X_MODEL_TRANCHE_V2;
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
 use stock_strategy::swing_ladder::StarterGrade;
 use stock_strategy::{VerifiedPackage, compile_and_lower, load_spkg};
@@ -4804,6 +4805,110 @@ fn a_ladder_without_its_x_is_refused_by_name() {
     let c2 = case.add_id(
         setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
         geometry,
+    );
+    let batch = case.ok();
+    assert_eq!(intents(&batch), [entry_intent_id(&c2, at)]);
+    assert!(batch.setup_ladders.is_empty(), "one tranche, no legs");
+}
+
+/// `strategy`'s member on the V2 ladder pin (`SWING_INVALIDATION_LADDER_V2`), its risk budget and
+/// loss policies kept.
+fn on_ladder_v2(strategy: &str) -> ActiveMember {
+    let CapitalPolicy::RiskBased {
+        risk_budget_policy_ref,
+        loss_definition_ref,
+        ..
+    } = &package(strategy).compiled.frozen.ir.capital_policy
+    else {
+        panic!("{strategy} is RISK_BASED");
+    };
+    let v2 = CapitalPolicy::risk_based(
+        risk_budget_policy_ref,
+        X_MODEL_TRANCHE_V2,
+        loss_definition_ref,
+    )
+    .expect("the V2 capital policy");
+    member(strategy, Some(v2))
+}
+
+/// 2026-10-29 (정민님 "3차진입까지 내가 구현하라 했잖아", the lead's 05:2x order; 25 of the 38 lots
+/// opened 10-26..28 planned no leg): a package pinning `SWING_INVALIDATION_LADDER_V2` stages
+/// every entry — a plain T4 pair (C2, no setup ladder, no profile; the `buy:` path, where the
+/// S04 breakouts, retests, springs and trend entries went without a leg) buys its first tranche
+/// at `E` and lays its legs under it on the lot, as a setup ladder's ride:
+///
+/// ```text
+/// E = 10 000, X = 9 500, H = 9 400            cushion 0.5 ATR → ATR = 100 / 0.5 = 200
+/// legs (no frozen support: the ATR fallback, each ≥ 0.75 ATR = 150 under the tranche above)
+///          leg2 = max(min(10 000 − 200, 10 000 − 150), X) = 9 800
+///          leg3 = max(min(10 000 − 400, 9 800 − 150), X) = 9 600
+/// weights  2 : 1 : 1   D = 2 × 600 + 400 + 200 = 1 800   S = 39 400
+/// budget   = min(50 000, 3 000 000 × 1 800 / 39 400 = 137 055) = 50 000
+/// q        = ⌊2 × 50 000 / 1 800⌋ = 55 · ⌊50 000 / 1 800⌋ = 27 · 27
+/// risk     = 55 × 600 + 27 × 400 + 27 × 200 = 49 200 ≤ 1R
+/// claim    = 27 × 9 800 + 27 × 9 600 = 523 800
+/// ```
+///
+/// The same draft on the V1 pin is one tranche at `E` with no leg (its pin keeps its meaning).
+#[test]
+fn every_entry_on_the_v2_ladder_pin_is_staged_with_its_legs() {
+    let at = at_default();
+    let geometry = Geometry {
+        entry: 10_000,
+        stop: Some(9_400),
+        target: None,
+    };
+    let mut case = setup_case(at);
+    case.active
+        .members
+        .insert(S03S.to_string(), on_ladder_v2(S03S));
+    let c2 = case.add_at_floor(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        geometry,
+        Some(9_500),
+    );
+    let batch = case.ok();
+    let intent = entry_intent_id(&c2, at);
+    assert_eq!(intents(&batch), std::slice::from_ref(&intent));
+    let order = &batch.plans[0].intents[0];
+    assert_eq!(order.limit(), Some(price(10_000)), "the first tranche at E");
+    assert_eq!(order.qty(), Qty::new(55, 0).expect("qty"));
+    let ladder = &batch.setup_ladders[&intent];
+    assert_eq!(ladder.origin, LadderOrigin::Setup);
+    assert_eq!(ladder.budget_1r, money(50_000), "the whole plan's 1R");
+    let legs: Vec<(&str, RungKind, Price, Qty)> = ladder
+        .rungs
+        .iter()
+        .map(|rung| (rung.id.as_str(), rung.kind, rung.price, rung.qty))
+        .collect();
+    let q = Qty::new(27, 0).expect("qty");
+    assert_eq!(
+        legs,
+        [
+            ("leg2", RungKind::Ladder, price(9_800), q),
+            ("leg3", RungKind::Ladder, price(9_600), q),
+        ]
+    );
+    let numbers = numbers(capital_of(&batch, &c2, at));
+    for (label, raw) in [
+        ("qty", 55),
+        ("limit", 10_000),
+        ("x_line", 9_500),
+        ("planned_qty", 109),
+        ("planned_risk", 49_200),
+        ("conditional_claim", 523_800),
+        ("planned_rungs_ladder", 2),
+        ("ladder_levels_fallback", 1),
+    ] {
+        assert_eq!(numbers[label], (raw, 0), "{label}");
+    }
+
+    // The V1 pin: one tranche at E, no leg.
+    let mut case = setup_case(at);
+    let c2 = case.add_at_floor(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        geometry,
+        Some(9_500),
     );
     let batch = case.ok();
     assert_eq!(intents(&batch), [entry_intent_id(&c2, at)]);
