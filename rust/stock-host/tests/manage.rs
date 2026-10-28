@@ -78,6 +78,7 @@ use stock_host::composition::manage::{
 use stock_host::composition::manage::{
     CORPORATE_ACTION_UNRESOLVED, CorporateFacts, CorporateWatch, LotActionRequest, SUSPECT_WAIT_NS,
 };
+use stock_host::composition::manage::{EXIT_QUOTE_FALLBACK, EXIT_QUOTE_WAIT_NS};
 use stock_host::composition::manage::{
     LotLinesOutcome, LotLinesRequest, TicketLine, stop_lines_in_force,
 };
@@ -6914,6 +6915,89 @@ fn the_anticipatory_stop_ignores_the_entry_gates_and_waits_for_fresh_truth() {
     );
 }
 
+/// Whether `batch` records `cause` going as the protective sell after its wait on the market's
+/// data (FIX-1028, `PM_EXIT_QUOTE_FALLBACK`).
+fn fell_back(batch: &ManageBatch, cause: Cause) -> bool {
+    batch.outputs.iter().any(|output| {
+        matches!(
+            output,
+            ManageOutput::Recorded { cause: recorded, code, .. }
+                if *recorded == cause && code == EXIT_QUOTE_FALLBACK
+        )
+    })
+}
+
+/// ① decided on the bar that closes at `open + 5 BAR` (its decision a second later), the quote
+/// `quote` and the market `age` old then: the lot and that decision's instant.
+fn anticipatory_held(tag: &'static str, quote: QuoteState, age: i64) -> (Harness, Lot, i64) {
+    let (mut h, lot) = early_exit_lot(tag);
+    h.bar_with(under(0, 2, 1_445, Some(2.0)));
+    h.bar_with(under(0, 3, 1_440, Some(2.0)));
+    h.instrument(INSTRUMENT).quote = quote;
+    h.market_age = age;
+    let held_exit = h.bar_with(under(0, 4, 1_438, Some(2.0)));
+    assert!(plans(&held_exit).is_empty(), "{:?}", held_exit.outputs);
+    let reason = if age > 0 {
+        HoldReason::StaleEscalation
+    } else {
+        HoldReason::QuoteUnusable
+    };
+    assert!(
+        held(&held_exit).contains(&(lot.position_id.clone(), Cause::AnticipatoryStop, reason)),
+        "{:?}",
+        held_exit.outputs
+    );
+    let decided = h.open_at(0, 0) + 5 * BAR + NS;
+    (h, lot, decided)
+}
+
+/// FIX-1028: ① held on the quote (`QUOTE_UNUSABLE`) waits at most `EXIT_QUOTE_WAIT_NS` (60 s). No
+/// bar asks it again before the next one, so the engine clock sells it at the minute — the
+/// protective `MARKET` sell of the whole lot, recorded once; at 59 s nothing goes. A later bar
+/// that does not sell it withdraws the wait: the decision it waited on no longer stands.
+#[test]
+fn a_held_anticipatory_stop_goes_as_the_protective_sell_after_a_minute() {
+    assert_eq!(EXIT_QUOTE_WAIT_NS, MINUTE);
+    let (mut h, lot, decided) = anticipatory_held("ANT_QUOTE", QuoteState::Unusable, 0);
+    let early = h.clock(decided + EXIT_QUOTE_WAIT_NS - NS);
+    assert!(plans(&early).is_empty(), "{:?}", early.outputs);
+    let sent = h.clock(decided + EXIT_QUOTE_WAIT_NS);
+    let (cause, plan) = only_plan(&sent);
+    assert_eq!(cause, Cause::AnticipatoryStop);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert!(
+        fell_back(&sent, Cause::AnticipatoryStop),
+        "{:?}",
+        sent.outputs
+    );
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+
+    let (mut h, lot, _) = anticipatory_held("ANT_QUOTE_GONE", QuoteState::Unusable, 0);
+    let back = h.bar_with(under(0, 5, 1_460, Some(2.0)));
+    assert!(plans(&back).is_empty(), "{:?}", back.outputs);
+    let after = h.clock(h.open_at(0, 0) + 6 * BAR + 2 * NS);
+    assert!(plans(&after).is_empty(), "{:?}", after.outputs);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+}
+
+/// FIX-1028, the market's age: ① held `STALE_ESCALATION` on a market 30 minutes old waits the same
+/// minute, then goes as the protective sell while the market stays that old.
+#[test]
+fn an_anticipatory_stop_held_on_a_stale_market_goes_as_the_protective_sell_after_a_minute() {
+    let (mut h, _, decided) = anticipatory_held("ANT_STALE", QuoteState::Usable, 30 * MINUTE);
+    let early = h.clock(decided + EXIT_QUOTE_WAIT_NS - NS);
+    assert!(plans(&early).is_empty(), "{:?}", early.outputs);
+    let sent = h.clock(decided + EXIT_QUOTE_WAIT_NS);
+    let (cause, plan) = only_plan(&sent);
+    assert_eq!(cause, Cause::AnticipatoryStop);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert!(
+        fell_back(&sent, Cause::AnticipatoryStop),
+        "{:?}",
+        sent.outputs
+    );
+}
+
 /// A lot without a frozen structural level has no ① (the legacy's
 /// `no_structure_level`), and the stop still protects it.
 #[test]
@@ -7688,6 +7772,58 @@ fn a_us_break_at_the_instant_sells_before_the_close() {
     assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
     assert_eq!(h.lot(&lot).memory().x_confirm(), None);
     assert_eq!(h.lot(&lot).memory().x_not_ready(), None);
+}
+
+/// FIX-1028, US: the `X` stop-loss judged at 15:55 and held on the quote goes as the protective
+/// `MARKET` sell at 15:56 — its plan carries the judged print as the reservation price, which the
+/// KIS paper US venue states its marketable limit 30 bp under (`kis_venue_us.rs`
+/// `a_us_market_sell_is_a_marketable_limit_under_the_plans_reservation_price`) — and only inside
+/// the regular session: one judged at 15:59:30 has no minute left before the 16:00 close, and
+/// nothing is sent after it.
+#[test]
+fn a_us_x_stop_loss_held_on_the_quote_goes_protective_inside_the_regular_session_only() {
+    let (mut h, lot) = us_x_lot(&X_MODEL, "US_X_QUOTE");
+    h.instrument(US_INSTRUMENT).quote = QuoteState::Unusable;
+    let held_exit = h.close_confirm_us(h.at(0, "15:55:00"), 14_400);
+    assert!(plans(&held_exit).is_empty(), "{:?}", held_exit.outputs);
+    assert!(
+        held(&held_exit).contains(&(
+            lot.position_id.clone(),
+            Cause::ExitByAvgStopLoss,
+            HoldReason::QuoteUnusable
+        )),
+        "{:?}",
+        held_exit.outputs
+    );
+    let early = h.clock(h.at(0, "15:55:59"));
+    assert!(plans(&early).is_empty(), "{:?}", early.outputs);
+    let sent = h.clock(h.at(0, "15:56:00"));
+    let (cause, plan) = only_plan(&sent);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert_eq!(plan.reservation_price, h.px(14_400));
+    assert!(
+        fell_back(&sent, Cause::ExitByAvgStopLoss),
+        "{:?}",
+        sent.outputs
+    );
+
+    let (mut h, lot) = us_x_lot(&X_MODEL, "US_X_QUOTE_LATE");
+    h.instrument(US_INSTRUMENT).quote = QuoteState::Unusable;
+    let late = h.close_confirm_us(h.at(0, "15:59:30"), 14_400);
+    assert!(plans(&late).is_empty(), "{:?}", late.outputs);
+    assert_eq!(
+        h.lot(&lot).memory().x_exit(),
+        Some(Cause::ExitByAvgStopLoss)
+    );
+    let after = h.clock(h.at(0, "16:00:30"));
+    assert!(plans(&after).is_empty(), "{:?}", after.outputs);
+    assert!(
+        !fell_back(&after, Cause::ExitByAvgStopLoss),
+        "{:?}",
+        after.outputs
+    );
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
 }
 
 /// §4-1 US on an early close (the session engine's calendar, 13:00 New York

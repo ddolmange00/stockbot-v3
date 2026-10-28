@@ -151,6 +151,7 @@
 //! | market event unknown or ≥ 30 min old | passes | `STALE_ESCALATION` | `STALE_ESCALATION` | passes |
 //! | quote absent | passes (a protective `MARKET` sell) | `QUOTE_UNUSABLE` | passes (a `LIMIT` needs none) | passes |
 //! | quote stale or unhealthy | passes | `QUOTE_UNUSABLE` | `QUOTE_UNUSABLE` | passes |
+//! | a loss-cutting exit ([`EXIT_QUOTE_FALLBACK_CAUSES`]) held or refused on the quote or the market's lane for [`EXIT_QUOTE_WAIT_NS`] that trading day (FIX-1028) | — | goes as the protective sell of the same cause (`PM_EXIT_QUOTE_FALLBACK`, once a day and cause): this column no longer applies to it | — | — |
 //! | another sell of the account and instrument working | `EXIT_WORKING`, resting take-profits asked to cancel first; 10 s past the protection deadline `PROTECTION_OVERDUE`, escalated once with the working sells (audit #5 HIGH-3) | `EXIT_WORKING` | `EXIT_WORKING` | passes |
 //! | a person's `BUY` of the account and instrument works — their `ADD`, their `NEW_ENTRY`, a part-filled one's remainder (lead decision 10, safety audit #7 F6) | passes — the protective exit cancels it with the lot's other buys | `HUMAN_BUY_WORKING`: never sent, so nothing of the person's is cancelled | passes | passes |
 //! | a protective sell was refused and its backoff runs | `REISSUE_BACKOFF` (the refusal as detail) | passes | passes | passes |
@@ -244,7 +245,13 @@
 //! `QUOTE_REQUIRED`) waits for the next fresh book instead (FIX-1025 D2, TNL
 //! 10-23): the instrument's book newer than the refusal ends the wait, and
 //! the sell is judged again on it; no newer book keeps the timer. A protective
-//! sell meets no quote check (preflight exempts it), so none waits on one.
+//! sell meets no quote check (preflight exempts it), so none waits on one. The
+//! loss-cutting ones ([`EXIT_QUOTE_FALLBACK_CAUSES`]: the `X` stop-loss, a
+//! starter's invalidation, the anticipatory stop) wait on the market's data —
+//! a gate hold or a preflight refusal on the quote or the market's lane — at
+//! most [`EXIT_QUOTE_WAIT_NS`] that trading day, then go as the protective sell
+//! of the same cause (FIX-1028, `PM_EXIT_QUOTE_FALLBACK`, once a day and
+//! cause), on the next print, bar, closing-window tick or engine clock.
 //!
 //! # Unknown broker truth
 //!
@@ -494,7 +501,7 @@
 //! |---|---|
 //! | `H` intraday | unchanged ③: any print at or under the stop in force is the protective exit — no kill, A11 or VI gate holds it |
 //! | `X` on the close | replaces §7-1 ③ 종가확정 이탈: in the KR closing-auction window the latest print is judged against `X × (1 − invalidation_confirm_buffer_bps)` once per trading day (the latest judgement of the day counts) — in the US at one fixed instant, below; `invalidation_confirm_bars` such days in a row confirm the break ([`XConfirm`]) |
-//! | EXIT_BY_AVG | the confirmed break decides the whole lot's exit by the print against the lot's average ([`exit_by_avg`]): under it `EXIT_BY_AVG_STOP_LOSS` (reason `THESIS_INVALIDATED`), at or above it `EXIT_BY_AVG_TAKE_PROFIT` (reason `TAKE_PROFIT`); a discretionary `MARKET` sell into the call, never held by kill, A11 or VI. Held by another gate it stays decided (`x_exit` in the sidecar) and every later print tries it again; a lot holding nothing yet withdraws its entry |
+//! | EXIT_BY_AVG | the confirmed break decides the whole lot's exit by the print against the lot's average ([`exit_by_avg`]): under it `EXIT_BY_AVG_STOP_LOSS` (reason `THESIS_INVALIDATED`), at or above it `EXIT_BY_AVG_TAKE_PROFIT` (reason `TAKE_PROFIT`); a discretionary `MARKET` sell into the call, never held by kill, A11 or VI. Held by another gate it stays decided (`x_exit` in the sidecar) and every later print tries it again; a lot holding nothing yet withdraws its entry. `EXIT_BY_AVG_STOP_LOSS` held or refused on the market's data waits at most [`EXIT_QUOTE_WAIT_NS`] (60 s) that trading day, then goes as the protective `MARKET` sell of the same cause — on the next print, closing-window tick or engine clock (FIX-1028) |
 //! | indicators | never invalidate: ③.42 still needs a close under `X`, ① still runs in `X`'s focus zone only, and no leg is refused for them |
 //! | main entry | the legs stay (no `MAIN_WITHDRAWS_LEGS`) — the plan was sized for every tranche at once |
 //! | legs | leave by structure only — no time ends them (정민님 10-06; before the first fill the candidate's Horizon bounds the plan). A leg whose `DAY` order the venue ended unfilled (`REAPED`, nothing bought, `CANCELLED` with no cancel asked here) is re-armed on a later trading day at the same price and size (`RungRearmed`, cause `LADDER_REARM`) while no EXIT_BY_AVG is decided and the kill latch is clear; the gap rule then judges it as any planned leg. A leg a kill, a pyramid arm or an exit withdrew is not re-armed |
@@ -748,6 +755,39 @@ pub const REISSUE_BACKOFF_BASE_MS: u32 = 1_000;
 /// prior: a minute keeps a halted or refused lot retried a few dozen times an
 /// hour instead of every tick, and still well inside one trigger bar.
 pub const REISSUE_BACKOFF_CAP_MS: u32 = 60_000;
+
+/// The system's loss-cutting discretionary exits — `MARKET` sells of the whole lot that the gate
+/// and preflight hold on the market's data while a protective sell passes — which wait on that
+/// data at most [`EXIT_QUOTE_WAIT_NS`] (FIX-1028): the close-confirmed `X` break's stop-loss
+/// (`EXIT_BY_AVG_STOP_LOSS`), a starter's invalidation exit (`THESIS_INVALIDATED`, exit `x6c`/`x6`)
+/// and the anticipatory stop (`ANTICIPATORY_STOP`, exit `x5`). `EXIT_BY_AVG_TAKE_PROFIT` is not one:
+/// a take-profit held on a stale quote leaves the stop in place.
+pub const EXIT_QUOTE_FALLBACK_CAUSES: [Cause; 3] = [
+    Cause::ExitByAvgStopLoss,
+    Cause::ThesisInvalidated,
+    Cause::AnticipatoryStop,
+];
+
+/// How long a loss-cutting exit ([`EXIT_QUOTE_FALLBACK_CAUSES`]) waits on the market's data
+/// before it goes as the protective sell, in ns (FIX-1028, KR-PAPER-1 006280 2026-10-26/27: its
+/// `X` stop-loss, decided 15:20 on 10-26, was held two sessions on `MARKET_QUALITY_NOT_HEALTHY`
+/// and ~40 `QUOTE_STALE` refusals): measured from its cause's first hold or refusal of the trading
+/// day for the quote (`QUOTE_UNUSABLE`, preflight's `QUOTE_STALE`, `QUOTE_QUALITY_NOT_HEALTHY`,
+/// `QUOTE_REQUIRED`) or the market's lane (`STALE_ESCALATION`, preflight's
+/// `MARKET_QUALITY_NOT_HEALTHY`, `MARKET_STALE`), inside the regular session's matching window.
+/// Past it, while the data still holds it, the next decision on the lot — a print, a bar, the
+/// closing-window tick, or the engine clock ([`ManageRuntime::on_clock`]) — sells it as the
+/// protective sell of the same cause, which preflight passes on a stale or unhealthy quote and
+/// market (checks 8 and 13) and the venue sends as the protective `MARKET` sell it already sends
+/// (KR: `OrderPrice::Market`; US: the marketable limit under the plan's reservation price). Every
+/// other gate a protective sell meets stays: kill (it refuses no exit), a working sell
+/// (`EXIT_WORKING`), the durable ledger and the broker's holding, the lot's protective backoff.
+/// `[U]` prior: one minute — the discretionary backoff's cap — then no longer.
+pub const EXIT_QUOTE_WAIT_NS: i64 = 60 * 1_000_000_000;
+
+/// The record of a loss-cutting exit that waited out the market's data and goes as the
+/// protective sell ([`EXIT_QUOTE_WAIT_NS`]); once a trading day and cause.
+pub const EXIT_QUOTE_FALLBACK: &str = "PM_EXIT_QUOTE_FALLBACK";
 
 /// The candidate's why_not marker when its entry order ended with nothing
 /// filled (`ScanRuntime::release_order`).
@@ -3546,6 +3586,36 @@ struct ExitRefused {
     quote_refused_at_ns: Option<i64>,
 }
 
+/// FIX-1028: a loss-cutting exit's wait on the market's data ([`EXIT_QUOTE_WAIT_NS`]) — the
+/// runtime's working view only, never in the sidecar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct QuoteWait {
+    /// The market-local trading day it runs on: another day waits afresh.
+    date: NaiveDate,
+    /// The first hold or refusal of that day for the quote or the market's lane.
+    since_ns: i64,
+    /// The latest word on the sell when it is such a hold or refusal: cleared when a sell of the
+    /// cause passes the gate, or is refused for anything else.
+    blocked: Option<WaitBlock>,
+    /// [`EXIT_QUOTE_FALLBACK`] was recorded that day.
+    noted: bool,
+}
+
+/// What last held a loss-cutting exit on the market's data ([`QuoteWait`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaitBlock {
+    /// The gate held it `QUOTE_UNUSABLE`: still so while the instrument's quote is not usable
+    /// (a usable one sends the discretionary sell as before).
+    Quote,
+    /// The gate held it `STALE_ESCALATION`: still so while the market event is unknown or at
+    /// least [`ESCALATE_TIER_NS`] old.
+    Market,
+    /// Preflight refused its sell on the quote or the market's lane ([`is_freshness_refusal`]):
+    /// the runner's book says nothing of the tape preflight judged, so only a sell that passes
+    /// ends it.
+    Refused,
+}
+
 /// A recorded hold, so the same one is not recorded twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3703,6 +3773,11 @@ pub struct ManageMemory {
     /// restart: a restarted runner records it once again.
     #[serde(skip)]
     open_check_noted: Option<NaiveDate>,
+    /// FIX-1028: each loss-cutting exit's wait on the market's data that trading day, by cause
+    /// code ([`EXIT_QUOTE_WAIT_NS`]). Not kept across a restart: a restarted runner waits once
+    /// more, at most the bound.
+    #[serde(skip)]
+    quote_waits: BTreeMap<String, QuoteWait>,
     /// A whole protective sell refused `STALE_POSITION_REVISION`, to be
     /// issued again by the next engine clock (module doc, "Re-issue
     /// backoff"); absent otherwise, so every sidecar written before it reads
@@ -5727,7 +5802,9 @@ impl ManageRuntime {
     /// Advances the engine clock for every lot of the calendar's market whose
     /// `PM_PROTECTION` deadline has passed: its fallback protective exit, or
     /// the hold that keeps it waiting (module doc, "Cancel first"). A lot
-    /// whose books refuse its fallback is frozen alone.
+    /// whose books refuse its fallback is frozen alone. FIX-1028: also a lot
+    /// whose loss-cutting exit waited out the market's data
+    /// ([`EXIT_QUOTE_WAIT_NS`]) — its protective sell.
     pub fn on_clock(
         &mut self,
         calendar: &dyn MarketCalendar,
@@ -5747,7 +5824,18 @@ impl ManageRuntime {
             .values()
             .filter(|lot| {
                 lot.market() == market
-                    && (deadline_passed(lot, now) || lot.memory.reissue.is_some())
+                    && (deadline_passed(lot, now)
+                        || lot.memory.reissue.is_some()
+                        || quote_fallback_due(
+                            lot,
+                            gates
+                                .accounts
+                                .get(lot.account.account_id())
+                                .and_then(|account| account.instruments.get(lot.instrument()))
+                                .unwrap_or(&InstrumentGates::UNKNOWN),
+                            now,
+                        )
+                        .is_some())
             })
             .map(|lot| lot.position_id.clone())
             .collect();
@@ -10012,6 +10100,14 @@ fn exit_back_off(
     }
     let cause = ticket.cause;
     let date = ticket.issued.date;
+    // FIX-1028: a loss-cutting exit refused on the market's data waits on it at most the bound.
+    if EXIT_QUOTE_FALLBACK_CAUSES.contains(&cause) {
+        if is_freshness_refusal(refusal) {
+            arm_quote_wait(lot, cause, date, at_ns, WaitBlock::Refused);
+        } else {
+            clear_quote_block(lot, cause);
+        }
+    }
     let code = refusal_code(refusal);
     let parked = NON_RETRYABLE.contains(&code.as_str());
     let kept = refusal_detail(refusal).is_some();
@@ -10116,6 +10212,124 @@ fn is_quote_refusal(refusal: &str) -> bool {
     ]
     .iter()
     .any(|reason| reason.code() == code)
+}
+
+/// Whether a recorded refusal is one of the market's data that a protective sell is not refused
+/// for: preflight's quote check (check 13: `QUOTE_STALE`, `QUOTE_QUALITY_NOT_HEALTHY`,
+/// `QUOTE_REQUIRED`) or its market check (check 8: `MARKET_QUALITY_NOT_HEALTHY`, `MARKET_STALE`)
+/// — FIX-1028, [`EXIT_QUOTE_WAIT_NS`]. Wider than [`is_quote_refusal`], whose wait a fresh book
+/// ends: no book ends a market lane's.
+fn is_freshness_refusal(refusal: &str) -> bool {
+    let code = refusal_code(refusal);
+    let market = [DenyReason::MarketQualityNotHealthy, DenyReason::MarketStale];
+    is_quote_refusal(refusal) || market.iter().any(|reason| reason.code() == code)
+}
+
+/// FIX-1028: `lot`'s loss-cutting exit of `cause` ([`EXIT_QUOTE_FALLBACK_CAUSES`]) was held or
+/// refused on the market's data (`block`) at `at_ns` of the trading day `date` — its wait starts
+/// unless one runs that day.
+pub(in crate::composition::manage) fn arm_quote_wait(
+    lot: &mut ManagedLot,
+    cause: Cause,
+    date: NaiveDate,
+    at_ns: i64,
+    block: WaitBlock,
+) {
+    match lot.memory.quote_waits.get_mut(cause.code()) {
+        Some(wait) if wait.date == date => wait.blocked = Some(block),
+        _ => {
+            lot.memory.quote_waits.insert(
+                cause.code().to_owned(),
+                QuoteWait {
+                    date,
+                    since_ns: at_ns,
+                    blocked: Some(block),
+                    noted: false,
+                },
+            );
+        }
+    }
+}
+
+/// FIX-1028: a sell of `lot`'s loss-cutting exit of `cause` passed the gate, or was refused for
+/// anything but the market's data — the data no longer holds it (a refusal on it blocks it again,
+/// [`exit_back_off`]); the day's wait is kept.
+pub(in crate::composition::manage) fn clear_quote_block(lot: &mut ManagedLot, cause: Cause) {
+    if let Some(wait) = lot.memory.quote_waits.get_mut(cause.code()) {
+        wait.blocked = None;
+    }
+}
+
+/// FIX-1028: `lot`'s decision of the loss-cutting exit of `cause` no longer stands (a newer bar did
+/// not sell the anticipatory stop) — its wait goes.
+pub(in crate::composition::manage) fn drop_quote_wait(lot: &mut ManagedLot, cause: Cause) {
+    lot.memory.quote_waits.remove(cause.code());
+}
+
+/// FIX-1028: since when `lot`'s loss-cutting exit of `cause` has waited on the market's data on
+/// the trading day `date`, once that wait reached [`EXIT_QUOTE_WAIT_NS`] at `now` and the data
+/// still holds it ([`WaitBlock`], read against the instrument's `gates`) — its sell goes as the
+/// protective one; `None` = it goes on as before (no wait that day, the bound not reached, or the
+/// data no longer holding it: a usable quote sends the discretionary sell).
+pub(in crate::composition::manage) fn quote_fallback_since(
+    lot: &ManagedLot,
+    cause: Cause,
+    gates: &InstrumentGates,
+    date: NaiveDate,
+    now: i64,
+) -> Option<i64> {
+    let wait = lot
+        .memory
+        .quote_waits
+        .get(cause.code())
+        .filter(|wait| wait.date == date)?;
+    let held = match wait.blocked? {
+        WaitBlock::Quote => gates.quote != QuoteState::Usable,
+        WaitBlock::Market => gates
+            .market_event_ns
+            .is_none_or(|event| now.saturating_sub(event) >= ESCALATE_TIER_NS),
+        WaitBlock::Refused => true,
+    };
+    (held && now.saturating_sub(wait.since_ns) >= EXIT_QUOTE_WAIT_NS).then_some(wait.since_ns)
+}
+
+/// FIX-1028: whether `lot` still wants out under `cause` with no print or bar to ask it again:
+/// the `X` stop-loss decided (`x_exit`), a starter's invalidation wanted (`exit_wanted`), an
+/// anticipatory stop whose wait stands (a newer bar that does not sell it withdraws the wait,
+/// [`drop_quote_wait`]).
+fn wants_out(lot: &ManagedLot, cause: Cause) -> bool {
+    match cause {
+        Cause::ExitByAvgStopLoss => lot.memory.x_exit == Some(cause),
+        Cause::ThesisInvalidated => lot
+            .memory
+            .ladder
+            .as_ref()
+            .is_some_and(|ladder| ladder.exit_wanted),
+        Cause::AnticipatoryStop => true,
+        _ => false,
+    }
+}
+
+/// FIX-1028: the loss-cutting exit the engine clock sells for `lot` at `now`, if any — one it
+/// still wants ([`wants_out`]), the lot holding shares and not leaving yet, its wait on the
+/// market's data past the bound ([`quote_fallback_since`] under its instrument's `gates`): a
+/// quiet name prints nothing to try it on.
+pub(in crate::composition::manage) fn quote_fallback_due(
+    lot: &ManagedLot,
+    gates: &InstrumentGates,
+    now: i64,
+) -> Option<Cause> {
+    if !matches!(
+        lot.state.phase(),
+        PositionPhase::Open | PositionPhase::Reducing
+    ) || lot.state.qty().raw() <= 0
+    {
+        return None;
+    }
+    let date = local_datetime(now, market_tz(lot.market())).date_naive();
+    EXIT_QUOTE_FALLBACK_CAUSES.into_iter().find(|&cause| {
+        wants_out(lot, cause) && quote_fallback_since(lot, cause, gates, date, now).is_some()
+    })
 }
 
 /// Whether a recorded refusal is preflight's `STALE_POSITION_REVISION`.
@@ -10557,6 +10771,7 @@ fn open_lot(
         last_add_ns: None,
         last_print: None,
         open_check_noted: None,
+        quote_waits: BTreeMap::new(),
         reissue: None,
         // A support scenario is no breakout (TRADING-PIPELINE §7-3): no breakout mark. A
         // person's PB-BRK lot breaks out of its entry `E` (§9-3 X3).

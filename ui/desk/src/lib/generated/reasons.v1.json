@@ -46820,6 +46820,34 @@
     },
     {
       "owner": "pm",
+      "code": "PM_EXIT_QUOTE_FALLBACK",
+      "ko": "손실을 끊는 청산이 시세 상태에 막혀 그날 1분을 기다림 — 신선한 호가가 필요 없는 보호 매도(시장가)로 보냄",
+      "detail": "무효선 종가 이탈 손절, 스타터 무효화 청산, 선제손절이 호가가 오래됐거나 시장 상태가 건강하지 않아 보류·거절된 지 1분이 지나면 같은 사유의 보호 매도로 나간다. 정규장 체결 시간 안에서만이다. 킬, 걸려 있는 매도, 장부·증권사 보유 수량 확인은 그대로다",
+      "kind": "record",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "pm",
       "code": "PM_BREAKEVEN_DAY_STRUCTURE",
       "ko": "단타 빠른 본절 — 트레일 봉의 확정 저점이 평단 + 왕복 비용 위라 손절을 그 선으로",
       "detail": null,
