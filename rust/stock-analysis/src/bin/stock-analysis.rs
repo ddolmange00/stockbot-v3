@@ -430,7 +430,8 @@ fn parse() -> Option<Args> {
             "--before" => args.before = Some(PathBuf::from(value)),
             "--outcomes" => args.outcomes = Some(PathBuf::from(value)),
             "--trigger" => {
-                args.trigger = matches!(value.as_str(), "batch" | "request").then_some(value)?;
+                args.trigger =
+                    Some(matches!(value.as_str(), "batch" | "request").then_some(value)?);
             }
             "--markets" => args.markets = Some(list(&value, true)).filter(|m| !m.is_empty()),
             "--symbols" => args.symbols = Some(list(&value, false)).filter(|s| !s.is_empty()),
