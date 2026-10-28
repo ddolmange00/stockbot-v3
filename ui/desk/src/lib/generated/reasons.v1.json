@@ -33672,6 +33672,29 @@
     },
     {
       "owner": "gate",
+      "code": "PM_EXIT_HELD_ENTRY_LIVE",
+      "ko": "같은 종목 진입 신호가 살아 있어 이번 틱은 비구조 청산(올린 보호 손절·TP1 지킴 손절·이익 반납)을 보류",
+      "detail": "올린 손절이 처음 손절선(H) 위이고 가격도 그 위일 때만 보류한다. 가격이 처음 손절선에 닿으면 그대로 나가고, X 이탈 손절 같은 손실 차단 청산은 보류하지 않는다(정민님 10-28 21:5x 000080 사례)",
+      "kind": "wait",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "gate",
       "code": "HUMAN_BUY_WORKING",
       "ko": "사람이 건 같은 종목 매수가 진행 중이라 시스템의 재량 청산 보류",
       "detail": "사람의 매수(추가 · 신규 · 남은 수량)를 취소할 수 있는 것은 시스템의 보호 청산뿐이다. 그 매수가 끝나면 재량 청산이 나간다. 손절 같은 보호 청산은 보류되지 않는다",
