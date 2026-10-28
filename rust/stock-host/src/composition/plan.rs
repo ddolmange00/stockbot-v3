@@ -5701,9 +5701,12 @@ fn size_tiered(
             ),
         );
     }
-    // 2026-10-29: every entry of a package pinning the V2 ladder is staged ([`size_entry_half`]).
+    // 2026-10-29: every entry of a package pinning the V2 ladder is staged ([`size_entry_half`]) —
+    // but PB-MOM's: its scenario's cushion is an M3 ATR's, not a D1 one ([`plan_stop`]), so the
+    // legs' D1 spacing cannot be read from it; its one entry is the marketable limit at its trigger.
     if let Some(x_model) = usable.x_model
         && x_model.geometry.weights == TrancheWeights::EntryHalf
+        && entry.playbook() != Some(Playbook::Mom)
         && let Some(x) = coordinates.structure_floor()
     {
         return size_entry_half(

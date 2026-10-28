@@ -5863,10 +5863,37 @@ fn a_momentum_draft_is_priced_by_its_rule_cap() {
         ],
         &[],
     );
-    case.raw.score.insert("KRX:005930".to_owned(), score);
+    case.raw
+        .score
+        .insert("KRX:005930".to_owned(), score.clone());
     let batch = case.ok();
     assert_eq!(intents(&batch), [entry_intent_id(&id, at)]);
     assert_eq!(batch.plans[0].intents[0].limit(), Some(price(10_300)));
+
+    // 2026-10-29: on the V2 ladder pin, its X stated, PB-MOM still enters once — its cushion is
+    // an M3 ATR's, which cannot space D1 legs (the staged entry is every other playbook's).
+    let mut case = Case::new(at);
+    case.active
+        .members
+        .insert(S11.to_string(), on_ladder_v2(S11));
+    let id = case.add_at_floor(
+        CandidateId::new(
+            "KRX:005930",
+            S11,
+            "1.0.0",
+            "M1_INTRADAY_MOMENTUM",
+            Horizon::Intraday,
+            1,
+        )
+        .expect("candidate id"),
+        BASE_GEOMETRY,
+        Some(9_600),
+    );
+    case.facts("KRX:005930").family = None;
+    case.raw.score.insert("KRX:005930".to_owned(), score);
+    let batch = case.ok();
+    assert_eq!(intents(&batch), [entry_intent_id(&id, at)]);
+    assert!(batch.setup_ladders.is_empty(), "PB-MOM: one entry, no legs");
 }
 
 /// STR-32 §0-3 5: the threshold sits at 0.35 — a score of 0.3125 with ample

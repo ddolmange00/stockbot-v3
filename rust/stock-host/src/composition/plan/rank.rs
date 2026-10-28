@@ -31,8 +31,10 @@
 //! above it; short of it the request buys the whole shares that cash pays (`cash_clipped_from_qty`),
 //! and under one share it is refused [`RANK_RESERVED`] when holders above take the room, else it
 //! goes to the arbitration whole, which denies it `INSUFFICIENT_CASH` (the capital counterfactual).
-//! Whether the whole plan (the legs, a starter's main entry) fits is recorded
-//! (`plan_fits_cash`), never a refusal (`GATE_PLAN_UNFUNDED` was until 10-25). Pyramid adds above
+//! The first tranche's ladder legs take the room with it (2026-10-29): the first tranche gives way
+//! to them, and a plan under half its shares with the first tranche alone held is refused
+//! `GATE_PLAN_UNFUNDED`; whether the whole plan (a starter's main entry too) fits is recorded
+//! (`plan_fits_cash`). Pyramid adds above
 //! the entry are never part of a plan. The planner drops, as it judges a draft, the holds of the
 //! tick's own drafts (one tick keeps its arbitration), of an instrument the account holds or buys,
 //! and of a sector's holders past the seats [`super::SECTOR_HOLD_CAP`] leaves
