@@ -1008,13 +1008,7 @@ note = "no ladder rung planned, working or cancel-pending (ladder_legs_done; des
 name = "legs_filled"
 unknown = "skip"
 owner = "de"
-note = "FIX-1025 H4: every ladder rung filled (ladder_legs_filled) - false on a lot with no ladder leg (2026-10-28 audit #3: a single-entry lot waits for the +1 ATR) - a leg discarded before it rested or reaped is not; what a stop raise into the planned legs' band waits for (028670 2026-10-26: a discarded leg passed legs_done and the support raise lifted the stop inside the band)"
-
-[[predicate]]
-name = "price_over_entry_plus_1atr"
-unknown = "skip"
-owner = "de"
-note = "FIX-1025 H4: the price strictly over the lot's average plus one D1 ATR14 (the bar's daily ATR, else the ATR frozen at the entry) - with legs_done, what lets a stop raise land inside the planned legs' band. No ATR on the lot's scale = not over (skip): the raise waits; it gates a raise, never an exit"
+note = "FIX-1025 H4: every ladder rung filled (ladder_legs_filled) - false on a lot with no ladder leg (2026-10-28 audit #3; since 10-29 it waits for its TP1 partial, first_part_sold) - a leg discarded before it rested or reaped is not; what a stop raise into the planned legs' band waits for (028670 2026-10-26: a discarded leg passed legs_done and the support raise lifted the stop inside the band)"
 
 [[predicate]]
 name = "trail_swing_low_known"

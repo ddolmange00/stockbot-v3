@@ -402,7 +402,7 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
 /// | profile_swing | F | F | F | T | T | F | T |
 /// | pm_variant_mom | T | F | F | F | F | F | F |
 /// | legs_done | T | T | F | T | T | — | — |
-/// | price_over_entry_plus_1atr | F | F | T | F | F | — | — |
+/// | first_part_sold | F | F | T | F | F | — | — |
 /// | trail_swing_low_known | T | T | F | F | F | — | — |
 /// | day_trail_started | F | T | F | — | — | — | — |
 /// | day_climax_seen | F | F | T | — | — | — | — |
@@ -433,7 +433,7 @@ fn the_profile_rows_follow_the_traced_subjects() {
             ("pm_variant_mom", pattern("TFFFFFF")),
             ("legs_done", pattern("TTFTT--")),
             ("legs_filled", pattern("TTFTT--")),
-            ("price_over_entry_plus_1atr", pattern("FFTFF--")),
+            ("first_part_sold", pattern("FFTFF--")),
             ("trail_swing_low_known", pattern("TTFFF--")),
             ("day_trail_started", pattern("FTF----")),
             ("day_climax_seen", pattern("FFT----")),
@@ -501,8 +501,9 @@ fn the_profile_rows_follow_the_traced_subjects() {
     assert!(out[6].refusals.is_empty());
 }
 
-/// FIX-1025 H4 (정민님 2026-10-25, APA 10-23): a raise that can land inside the planned legs'
-/// band waits until the legs are filled or the price stands one D1 ATR over the average — a leg
+/// FIX-1025 H4 (정민님 2026-10-25, APA 10-23) and 2026-10-29 (정민님: no stop raise before the legs
+/// fill): a raise that can land inside the planned legs' band waits until the legs are filled or
+/// the TP1 partial sold — the price one ATR over the average no longer lets it through; a leg
 /// written off before it rested is done but not filled (6: 028670 2026-10-26, its discarded leg 2
 /// let `b1s_struct` lift the stop inside the band).
 ///
@@ -511,13 +512,13 @@ fn the_profile_rows_follow_the_traced_subjects() {
 /// | profile_day / profile_swing | T / F | T / F | F / T | F / T | F / T | F / T | F / T |
 /// | legs_done | F | F | F | F | F | T | T |
 /// | legs_filled | F | F | F | F | F | T | F |
-/// | price_over_entry_plus_1atr | F | T | F | T | F | F | F |
+/// | first_part_sold | F | T | F | T | F | F | F |
 /// | trail_swing_low_known | T | T | — | — | — | — | — |
 /// | day_climax_seen | T | T | — | — | — | — | — |
 /// | band_breakout_floor_known | — | — | T | T | — | — | — |
 /// | the support-confirmed true break-even | — | — | — | — | T | T | T |
 #[test]
-fn a_raise_into_the_unfilled_legs_waits_for_the_legs_or_one_atr() {
+fn a_raise_into_the_unfilled_legs_waits_for_the_legs_or_the_tp1_part() {
     let catalogue = catalogue();
     let table = Table::<Pm>::load(PM, &catalogue, &Spelled).expect("pm");
     let subjects: Vec<Subject<Pm>> = (0..7)
@@ -538,7 +539,7 @@ fn a_raise_into_the_unfilled_legs_waits_for_the_legs_or_one_atr() {
             ("pm_variant_mom", pattern("FFFFFFF")),
             ("legs_done", pattern("FFFFFTT")),
             ("legs_filled", pattern("FFFFFTF")),
-            ("price_over_entry_plus_1atr", pattern("FTFTFFF")),
+            ("first_part_sold", pattern("FTFTFFF")),
             ("trail_swing_low_known", pattern("TT-----")),
             ("day_trail_started", pattern("FF-----")),
             ("day_climax_seen", pattern("TT-----")),
@@ -564,9 +565,9 @@ fn a_raise_into_the_unfilled_legs_waits_for_the_legs_or_one_atr() {
     };
     let atoms = AtomMatrix::build(&catalogue, &input, &table.predicates()).expect("atoms");
     let out = decide_batch(&table, &subjects, &atoms).expect("decided");
-    // 0: a day lot, legs unfilled, the price under one ATR over the average: the climax low waits.
+    // 0: a day lot, legs unfilled, no TP1 partial: the climax low waits.
     assert!(independent_rows(&out[0]).is_empty(), "{:?}", out[0]);
-    // 1: the same lot one ATR up: it raises.
+    // 1: the same lot once its TP1 partial sold: it raises.
     assert_eq!(independent_rows(&out[1]), ["b10d"]);
     // 2/3: a swing lot's band floor - waits, then raises.
     assert!(independent_rows(&out[2]).is_empty(), "{:?}", out[2]);

@@ -842,31 +842,6 @@ impl Family for LotCtx<'_> {
             }),
             "legs_done" => truth(|c, _| Ok(ladder_legs_done(&c.lot.state))),
             "legs_filled" => truth(|c, _| Ok(ladder_legs_filled(&c.lot.state))),
-            // FIX-1025 H4: the price strictly over the lot's average plus one D1 ATR — the bar's
-            // daily ATR, else the one frozen at the entry; none on the lot's scale is not over.
-            "price_over_entry_plus_1atr" => truth(|c, _| {
-                let price = c.price.ok_or_else(|| input_missing("bars"))?.price;
-                let avg = c.lot.state.avg_price();
-                let atr = c
-                    .bar()
-                    .ok()
-                    .and_then(|bar| bar.ladder)
-                    .and_then(|facts| facts.daily_atr)
-                    .filter(|atr| atr.scale() == avg.scale())
-                    .or_else(|| {
-                        c.lot
-                            .memory
-                            .atr_at_entry
-                            .filter(|atr| atr.scale() == avg.scale())
-                    });
-                let Some(atr) = atr else {
-                    return Ok(false);
-                };
-                if price.scale() != avg.scale() {
-                    return Err(input_unsupported("bars"));
-                }
-                Ok(i128::from(price.raw()) > i128::from(avg.raw()) + i128::from(atr.raw()))
-            }),
             "trail_swing_low_known" => truth(|_, row| Ok(row.number("trail_swing_low").is_some())),
             "mom_after_first_session" => truth(|c, _| {
                 let Some(playbook) = c.bar()?.playbook.as_ref() else {

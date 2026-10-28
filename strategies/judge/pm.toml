@@ -37,21 +37,24 @@
 # average switch (old b2) and the M15 trail after a true break-even (old b3) are retired: one trail
 # a profile. Both profiles: the support-confirmed raise (b1s_*) and PB-MOM's day low (b4).
 #
-# FIX-1025 H4 (정민님 2026-10-25 "손절선이 타이트 ... APA 너무 빨리 손절"): a stop raise that can land
-# inside the planned legs' band - the day climax (b10d), the band floor
-# (b9_band) and the support-confirmed raise (b1s_*) - waits until the ladder's legs are filled or the
-# price stands one D1 ATR over the lot's average (`legs_filled OR price_over_entry_plus_1atr`; a leg
-# discarded before it rested is not filled - 028670 10-26 read legs_done and lifted the stop; a lot
-# with no ladder leg has none filled - 2026-10-28 audit #3: a single-entry lot waits for the +1 ATR): before
-# that the raise would sit over an unfilled leg and l8 would fold it (APA 10-23: b10d raised the stop
-# to 49.81 over the 49.85 leg's band, sold at the next open, the legs' price came the day after).
+# FIX-1025 H4 (정민님 2026-10-25 "손절선이 타이트 ... APA 너무 빨리 손절") and 2026-10-29 (정민님
+# "3차진입까지", the lead's 05:2x order: no stop raise before the legs fill; the legs work while the
+# scenario lives): a stop raise that can land inside the planned legs' band - the day climax (b10d),
+# the band floor (b9_band) and the support-confirmed raise (b1s_*) - waits until the ladder's legs
+# are filled or the TP1 partial sold (`legs_filled OR first_part_sold`: the partial withdraws the
+# legs left, PM-1; 10-25's "or the price one D1 ATR over the average" is gone - such a raise reached
+# over a working leg and l8c folded it). A leg discarded before it rested is not filled (028670
+# 10-26 read legs_done and lifted the stop); a lot with no ladder leg has none filled - it waits for
+# its TP1 partial. Before that the raise would sit over an unfilled leg and l8 would fold it (APA
+# 10-23: b10d raised the stop to 49.81 over the 49.85 leg's band, sold at the next open, the legs'
+# price came the day after).
 # Rows that already read legs_done (b3m, b3d, b3s) and the TP1-gated b6_heat are unchanged. An
 # unknown ATR is not "over" (skip): the raise waits - a raise is not a protective exit, and the
 # protective stop already standing keeps protecting.
 
 [table]
 machine = "pm"
-version = "pm.2026-10-29.2"
+version = "pm.2026-10-29.3"
 params = ["rvol_min"]
 events = ["bar"]
 
@@ -112,7 +115,7 @@ code = "BREAKEVEN_ARM"
 id = "b1s_struct"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND (legs_filled OR price_over_entry_plus_1atr) AND protected_zone_frozen AND m5_reclaim_protected AND trigger_close_gt_zone_hi AND zone_raise_gt_stop"
+when = "playbook_lot AND pb_risk_defined AND (legs_filled OR first_part_sold) AND protected_zone_frozen AND m5_reclaim_protected AND trigger_close_gt_zone_hi AND zone_raise_gt_stop"
 do = ["raise_stop(protected_zone_lo_less_cushion)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
@@ -176,7 +179,7 @@ code = "STRUCTURE_BREAKEVEN"
 id = "b10d"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_day AND (legs_filled OR price_over_entry_plus_1atr) AND day_climax_seen"
+when = "playbook_lot AND pb_risk_defined AND profile_day AND (legs_filled OR first_part_sold) AND day_climax_seen"
 do = ["raise_stop(day_climax_low)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
@@ -207,7 +210,7 @@ code = "STRUCTURE_BREAKEVEN"
 id = "b9_band"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_swing AND (legs_filled OR price_over_entry_plus_1atr) AND band_breakout_floor_known"
+when = "playbook_lot AND pb_risk_defined AND profile_swing AND (legs_filled OR first_part_sold) AND band_breakout_floor_known"
 do = ["raise_stop(band_floor_less_cushion)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
