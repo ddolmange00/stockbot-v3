@@ -568,6 +568,10 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
     // The restored cash reads the restated sell at 110,000 (its fee at the schedule).
     let cash_10_23 = cash_10_21 - 100_000 - fee(false, 100_000) + 110_000 - fee(true, 110_000);
     assert_eq!(gap["restored"]["cash"], cash_10_23.to_string());
+    // The runner's fee of that sell is the one its ledger holds after the restatement (the
+    // restate file's 33, its `LOT_FEE` row), not the 2,355 booked on the wrong price (owner
+    // 2026-10-28: the desk showed US-PAPER-1 PAX's $72,593 after the ledger held $7.3155).
+    assert_eq!(gap["fees_runner_accrued"], "33");
     // The held name is listed with its shares and its missing close (the desk draws it).
     let held = &gap["restored"]["prices"][0];
     assert_eq!(held["instrument_id"], "035720");

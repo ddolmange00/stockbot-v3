@@ -694,7 +694,7 @@
         "fees_restored": "236",
         "fees_restored_basis": "PAPER_COST_SCHEDULE",
         "fees_restored_schedule": "KR-KIS-PAPER-CONTEST-2026",
-        "fees_runner_accrued": "2355",
+        "fees_runner_accrued": "33",
         "provisional": false,
         "realized": "9952",
         "realized_sells": 1,
@@ -995,7 +995,7 @@
         },
         "fees_restored": "1266",
         "fees_restored_basis": "PAPER_COST_SCHEDULE",
-        "fees_runner_accrued": "3385",
+        "fees_runner_accrued": "1063",
         "from": "BASELINE",
         "from_basis": null,
         "from_basis_blank_reason": {

@@ -405,7 +405,72 @@ pub(super) struct LotFill {
     pub(super) fill_id: String,
     pub(super) side: &'static str,
     pub(super) qty: Fixed,
+    /// The fee the lot carries for the fill now: the allocation's as booked plus every
+    /// `LOT_FEE` restatement's change of it (`after − before`, the lot's own rows) — the fee
+    /// the replayed ledger's cash and realized P&L hold ([`lot_fee_changes`]).
     pub(super) fee: Fixed,
+}
+
+/// `(lot_id, fill_id) →` the summed change of `account_id`'s `LOT_FEE` restatement rows
+/// (`after − before`, at their scale) — the broker's day-fee shares the runner wrote and
+/// `stockctl paper restate-fill`'s fee-table fees (owner 2026-10-28: US-PAPER-1 PAX 10-26
+/// $72,593.3362 → $7.3155 held in the ledger, while the booked allocation still said the
+/// former). Empty for a file without the table (before generation 29).
+fn lot_fee_changes(
+    conn: &Connection,
+    account_id: &str,
+) -> rusqlite::Result<BTreeMap<(String, String), Fixed>> {
+    let mut out = BTreeMap::new();
+    let exists: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='execution_restatements'",
+        [],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        return Ok(out);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT lot_id, fill_id, SUM(after_raw - before_raw), scale FROM execution_restatements \
+         WHERE account_id = ?1 AND kind = 'LOT_FEE' AND fill_id IS NOT NULL \
+         GROUP BY lot_id, fill_id, scale",
+    )?;
+    let rows = stmt.query_map([account_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, u8>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (lot, fill, change, scale) = row?;
+        let change = Fixed::new(change, scale).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                3,
+                rusqlite::types::Type::Integer,
+                Box::new(error),
+            )
+        })?;
+        out.insert((lot, fill), change);
+    }
+    Ok(out)
+}
+
+/// `fee` moved by `change` at the wider of the two scales; `fee` as it is when the sum leaves
+/// the contract (none does: a restatement's scale is the lot's money scale).
+fn restated_fee(fee: Fixed, change: Option<&Fixed>) -> Fixed {
+    let Some(change) = change else {
+        return fee;
+    };
+    let scale = fee.scale().max(change.scale());
+    match (fee.normalize_to(scale), change.normalize_to(scale)) {
+        (Ok(fee_at), Ok(change_at)) => fee_at
+            .raw()
+            .checked_add(change_at.raw())
+            .and_then(|raw| Fixed::new(raw, scale).ok())
+            .unwrap_or(fee),
+        _ => fee,
+    }
 }
 
 /// One lot of the account's replayed `LotLedger`.
@@ -435,6 +500,7 @@ pub(super) fn ledger(
         stmt.query_map([account_id], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?
     };
+    let fee_changes = lot_fee_changes(conn, account_id)?;
     let mut lots = Vec::new();
     let mut failed = Vec::new();
     for instrument in instruments {
@@ -471,7 +537,13 @@ pub(super) fn ledger(
                             fill_id: a.fill_id().as_str().to_string(),
                             side: a.side().code(),
                             qty: a.allocated_qty(),
-                            fee: a.allocated_fee(),
+                            fee: restated_fee(
+                                a.allocated_fee(),
+                                fee_changes.get(&(
+                                    lot.lot_id().as_str().to_string(),
+                                    a.fill_id().as_str().to_string(),
+                                )),
+                            ),
                         })
                         .collect(),
                 });

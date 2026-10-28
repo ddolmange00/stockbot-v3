@@ -34,7 +34,7 @@
 //! | `days[].realized` | the runner's lot ledger replayed one event at a time (`execution::realized_by_fill`: each SELL's realized P&L net of fees, plus later `LOT_FEE` restatements of its fee; `FILL_PRICE` restatements are already the price it replays at), every lot event of the account — named fills and unnamed steps alike — dated by [`super::portfolio::fill_instants`] (`BROKER_FILL`: execd's fill notice; `EXECD_SEEN`: when execd observed the broker's order row that counted an unnamed step) | Σ of the sells dated that session at or after the opening |
 //! | `days[].fees` | `account_day.fees_raw` (KR 금일제비용, tax included; US the broker states none); a restored day the schedule's Σ over its fills | none / Σ |
 //! | `days[].fees_restored` · `restored` | every paper session after the baseline session: [`restore`]'s fees of the session's fills, and its whole restoration (`total`, `cash`, `holdings_value`, `fill_count`, `fills_through`, `prices[]`) — beside a broker row too, so the two can be compared | [`restore`] |
-//! | `days[].fees_runner_accrued` | the replayed lots' allocated fee of each fill dated that session (`RUNNER_ACCRUED`, the ledger's own schedule) | Σ |
+//! | `days[].fees_runner_accrued` | the replayed lots' fee of each fill dated that session (`RUNNER_ACCRUED`, the ledger's own schedule): the allocation's as booked plus its `LOT_FEE` restatements' change ([`super::portfolio::ledger`]) — the fee the ledger's cash and realized P&L hold | Σ |
 //! | `days[].unrealized_change` | `change` and `realized` | `change − realized` (`DERIVED`: a broker close difference less the runner's realized) |
 //! | `periods` · `months[]` · `curve` | the closes above | the change between the endpoint closes; realized Σ over the period's sessions |
 //!
