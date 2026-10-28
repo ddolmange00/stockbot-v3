@@ -707,6 +707,38 @@ fn the_grade_fill_plans_the_runners_names_only() {
     assert_eq!(doc["schema"], gi::SCHEMA);
     assert_eq!(doc["fetch"]["NAVER_NEWS"].as_array().map(Vec::len), Some(3));
     assert_eq!(doc["names"].as_array().map(Vec::len), Some(3));
+    // A fetched input is used: once the store holds a complete Naver read of 100003 today, the plan
+    // counts its news (no item: a known neutral tone) and asks the Naver producer for the other two.
+    let news_read = stock_analysis::company_news::naver_read_row(
+        "100003",
+        Some("KR-000100003"),
+        Some("합성"),
+        day,
+        Some(0),
+        stock_analysis::company_news::OK,
+        kst(day, 20),
+        kst(day, 20),
+    );
+    stock_analysis::company_news::commit(&roots.analysis, vec![news_read]).expect("a KR news read");
+    let after = gi::plan("KR", &roots, clock, &read.names, &resolve, false).expect("plan");
+    assert_eq!(
+        after
+            .fetch_lists()
+            .get(&Fetch::NaverNews)
+            .map(Vec::as_slice),
+        Some(["100005".to_string(), "100007".into()].as_slice())
+    );
+    let fetched = after
+        .names
+        .iter()
+        .find(|name| name.symbol == "100003")
+        .expect("100003");
+    let news = fetched
+        .items
+        .iter()
+        .find(|item| item.item == story::NEWS_TONE)
+        .expect("news");
+    assert_eq!((news.known, news.cause.as_deref()), (true, None));
     // A name the market has no lane of: no rows, nothing asked.
     let lone: BTreeMap<String, std::collections::BTreeSet<&'static str>> =
         [("999999".to_string(), [gi::REQUESTED].into_iter().collect())].into();
