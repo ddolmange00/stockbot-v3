@@ -4923,9 +4923,9 @@ fn every_entry_on_the_v2_ladder_pin_is_staged_with_its_legs() {
 /// ```text
 /// 900 000 free   the legs kept: 900 000 − 523 800 = 376 200 pays 37 (370 000 + fee 56 + 36 = 370 092)
 ///                 37 ≥ the largest leg 27 → 37 · 27 · 27, the plan 893 892 ≤ 900 000
-/// 600 000 free   the first would be 7 (76 200), under the largest leg: every rung held by
-///                 600 000 / 1 073 937 → ⌊27 × …⌋ = 15 · 15 (291 000); 309 000 pays 30 → 30 · 15 · 15
-/// 300 000 free   the plan's shares under half (16 · 7 · 7 = 30 of 109) and the first tranche
+/// 600 000 free   the first would be 7 (76 200), under the largest leg: the first and each leg at
+///                 most L shares, L × 29 400 + fee ≤ 600 000 → L = 20 (588 049) → 20 · 20 · 20
+/// 300 000 free   L = 10 (294 024): 30 of the plan's 109 shares, under half, and the first tranche
 ///                 alone not held: the arbitration's own denial (INSUFFICIENT_CASH), nothing ordered
 /// ```
 #[test]
@@ -4978,10 +4978,10 @@ fn an_unfunded_plan_shrinks_its_first_tranche_not_its_legs() {
     let (case, c2) = run(600_000);
     let batch = case.ok();
     let intent = entry_intent_id(&c2, at);
-    assert_eq!(batch.plans[0].intents[0].qty().raw(), 30);
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 20);
     assert_eq!(
         legs(&batch, &intent),
-        [("leg2".to_owned(), 15), ("leg3".to_owned(), 15)]
+        [("leg2".to_owned(), 20), ("leg3".to_owned(), 20)]
     );
     let capital = numbers(capital_of(&batch, &c2, at));
     assert_eq!(capital["cash_plan_scaled"], (1, 0));
@@ -7079,36 +7079,49 @@ fn c4_with_cash(at: i64, cash: i64) -> (Case, CandidateId) {
     (case, c4)
 }
 
-/// FIX-1025 C5 (D6, 정민님 O3 10-25): whether a new entry's whole plan fits the free cash (the
-/// runner's free cash is already net of the open lots' reservations) is recorded, never a refusal
-/// (`GATE_PLAN_UNFUNDED` until 10-25): 998 664 does not fit 998 663 — the first tranche of
-/// 340 084 is planned, `plan_fits_cash` = 0 — and fits 998 664 (= 1). Short of the first tranche
-/// itself (340 083 free) it buys 33 at `E`: 330 000 and its fee ⌈49.5⌉ + 32 = 82 (330 082; 34
-/// would need 340 084), its two legs of 34 held to 33 (`cash_legs_clipped`; a leg is never
-/// larger than its entry), the clipped plan 330 082 + 33 × 9 750 + 33 × 9 620 = 969 292 not fitting.
+/// 2026-10-29 (the lead's 05:2x order; FIX-1025 C5's record-only fit of 10-25 replaced): the
+/// room holds the C4 ladder's first tranche and its legs (34 at 10 000 with its fee 340 084; legs
+/// 34 × 9 750 + 34 × 9 620 = 658 580; 998 664 in all). 998 664 free holds it whole. 998 663 does
+/// not: the first would be 33, under its legs of 34 — the first and each leg at most 33, 330 082 +
+/// 33 × 19 370 = 969 292 (34 would need 998 664), the plan held (`plan_fits_cash` 1). 340 083 free
+/// holds 11 of each (323 097) — 33 of the plan's 102 shares, under half, the first tranche alone
+/// (340 084) not held: the arbitration's own denial, nothing ordered.
 #[test]
-fn an_entry_whose_whole_plan_does_not_fit_the_cash_is_recorded_not_refused() {
+fn an_entry_whose_legs_the_cash_does_not_hold_gives_way_in_its_first_tranche() {
     let at = at_default();
-    for (cash, fits) in [(998_663, 0), (998_664, 1)] {
-        let (case, c4) = c4_with_cash(at, cash);
-        let batch = case.ok();
-        assert_eq!(intents(&batch), [entry_intent_id(&c4, at)], "{cash}");
-        let capital = numbers(capital_of(&batch, &c4, at));
-        assert_eq!(capital["requested"], (340_084, 0));
-        assert_eq!(capital["plan_beyond_entry"], (658_580, 0));
-        assert_eq!(capital["plan_fits_cash"], (fits, 0), "{cash}");
-        assert_eq!(capital["cash_for_entry"], (i128::from(cash), 0));
-    }
+    let (case, c4) = c4_with_cash(at, 998_664);
+    let batch = case.ok();
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 34);
+    let capital = numbers(capital_of(&batch, &c4, at));
+    assert_eq!(capital["requested"], (340_084, 0));
+    assert_eq!(capital["plan_beyond_entry"], (658_580, 0));
+    assert_eq!(capital["plan_fits_cash"], (1, 0));
+    assert_eq!(capital["cash_for_entry"], (998_664, 0));
 
-    let (case, c4) = c4_with_cash(at, 340_083);
+    let (case, c4) = c4_with_cash(at, 998_663);
     let batch = case.ok();
     assert_eq!(intents(&batch), [entry_intent_id(&c4, at)]);
     assert_eq!(batch.plans[0].intents[0].qty().raw(), 33);
+    let intent = entry_intent_id(&c4, at);
+    let legs: Vec<i64> = batch.setup_ladders[&intent]
+        .rungs
+        .iter()
+        .map(|rung| rung.qty.raw())
+        .collect();
+    assert_eq!(legs, [33, 33]);
     let capital = numbers(capital_of(&batch, &c4, at));
     assert_eq!(capital["cash_clipped_from_qty"], (34, 0));
     assert_eq!(capital["requested"], (330_082, 0));
-    assert_eq!(capital["cash_legs_clipped"], (2, 0));
-    assert_eq!(capital["plan_fits_cash"], (0, 0));
+    assert_eq!(capital["cash_plan_scaled"], (1, 0));
+    assert_eq!(capital["plan_fits_cash"], (1, 0));
+
+    let (case, c4) = c4_with_cash(at, 340_083);
+    let (batch, _) = case.run().unwrap();
+    assert!(batch.plans.is_empty());
+    assert_eq!(
+        batch.directives,
+        vec![release(&c4, NoTradeReason::CapitalDeny)]
+    );
 }
 
 /// The standing rank protects a better-ranked candidate's first tranche (FIX-1025 C5, D6 — its
