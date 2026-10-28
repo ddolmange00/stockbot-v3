@@ -678,6 +678,217 @@ fn golden_paper_kr_series_with_a_gap_a_restated_sell_and_a_provisional_today() {
     golden("runtime_pnl_kr", &out);
 }
 
+/// The broker book of [`write_broker_total`] holding 035720 (1 share bought at 50,000, the
+/// broker's 현재가 52,000), read at `as_of`.
+fn write_broker_book_holding(execd: &Path, total: i64, as_of: i64, now: i64) {
+    let row = stock_host::execution::BrokerHoldingFacts {
+        symbol: "035720".into(),
+        instrument_id: Some("035720".into()),
+        qty: Some(1),
+        orderable_qty: Some(1),
+        avg_price: Some("50000".into()),
+        price: Some("52000".into()),
+        purchase_amount: Some("50000".into()),
+        eval_amount: Some("52000".into()),
+        pnl: Some("2000".into()),
+        pnl_rate_pct: Some("4.00".into()),
+    };
+    write_broker_total(execd, total, as_of, now);
+    // The same answer with its holding row (the writer above states none held).
+    let path = execd.join(stock_host::shadow_config::PAPER_STATUS_FILE);
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let balance = &mut file["venues"][0]["broker_cash"]["balance"];
+    balance["held_instruments"] = json!(1);
+    balance["holdings"] = json!([row]);
+    std::fs::write(&path, serde_json::to_string(&file).unwrap()).unwrap();
+}
+
+/// 정민님 2026-10-28 ("왤케 장부 맞는게없냐 도대체 한곳에서 불러서 계산하는게 아니야??"): on one fixture
+/// every screen's figure is the account's one `pnl` block — the setup strip (`ui.runtime_auto.v1`),
+/// the account answer (`ui.runtime_account.v1`, whose fill rows' realized P&L sum to its today), the
+/// portfolio (`ui.runtime_portfolio.v1`, whose holding rows sum to its unrealized) and the P&L page
+/// (`ui.runtime_pnl.v1` today and since the opening) agree to the won. Read 10-26 15:00 KST: 035420
+/// was bought at 10:00 and sold at 14:00 (realized 540 after fees), 005930 and 000660 sold before
+/// (since the opening 5,953 + 9,952 + 540 = 16,445), 035720 held (52,000 − 50,000 = 2,000).
+#[test]
+fn every_screen_reads_one_pnl_block_and_the_figures_agree_to_the_won() {
+    let temp = Temp::new();
+    let (state, shadow) = kr_state(&temp);
+    let now = instant("2026-10-26T15:00:00+09:00");
+    write_broker_book_holding(&state.join("paper-execd"), 100_010_000, now - 10 * NS, now);
+    let config = RuntimeConfig {
+        state_dirs: vec![state.clone()],
+        shadow_configs: vec![shadow],
+    };
+    let now_us = now / 1_000;
+    let read = runtime::RuntimeRead::poll(&config, now_us);
+    let names = NameIndex::default();
+    let account = runtime::account(&read, "KR", &names).data;
+    let auto = runtime::auto(&read, "KR", &names).data;
+    let (portfolio, _) = runtime::portfolio::portfolio(&config, &names, Some("KR"), now_us)
+        .expect("portfolio answers");
+    let (page, _) = pnl::paper(&config, &names, None, Some("KR"), Ok(kr_calendar()), now_us)
+        .expect("pnl answers");
+    let block = &account["pnl"];
+    reasoned("account pnl", block);
+    reasoned("auto pnl", &auto["pnl"]);
+    reasoned("portfolio pnl", &portfolio["pnl"]);
+
+    // Realized today: the strip, the block, the P&L page, the fill rows.
+    let today = &block["realized_today"];
+    assert_eq!(today["amount"], "540", "{today}");
+    assert_eq!(today["session"], "2026-10-26");
+    assert_eq!(today["sells"], 1);
+    assert_eq!(today["label"], "오늘 실현");
+    assert_eq!(auto["pnl"]["realized_today"]["amount"], today["amount"]);
+    assert_eq!(
+        portfolio["pnl"]["realized_today"]["amount"],
+        today["amount"]
+    );
+    assert_eq!(page["periods"]["today"]["realized"], today["amount"]);
+    let fills_today: i64 = account["fills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["side"] == "SELL")
+        .filter(|f| {
+            f["occurred_at"]
+                .as_str()
+                .is_some_and(|at| at.starts_with("2026-10-26"))
+        })
+        .map(|f| f["realized"].as_str().unwrap().parse::<i64>().unwrap())
+        .sum();
+    assert_eq!(fills_today.to_string(), today["amount"]);
+
+    // No whole-ledger replay (정민님 "장부 전체 훑을 일인가?"): the realized figures read the stored
+    // account row and today's fills, replaying only the instrument a sell touched today — not
+    // 005930, 000660 (sold earlier) or 035720 (held).
+    assert_eq!(
+        block["basis"]["ledger_replayed"],
+        json!(["035420"]),
+        "{}",
+        block["basis"]
+    );
+    assert_eq!(auto["pnl"]["basis"]["ledger_replayed"], json!(["035420"]));
+    assert_eq!(
+        block["realized_since_opening"]["source"],
+        "LOT_LEDGER_ACCOUNT_ROW"
+    );
+
+    // Realized since the opening: the block, the strip, the P&L page.
+    let since = &block["realized_since_opening"];
+    assert_eq!(since["amount"], "16445", "{since}");
+    assert_eq!(
+        auto["pnl"]["realized_since_opening"]["amount"],
+        since["amount"]
+    );
+    assert_eq!(
+        page["periods"]["since_opening"]["realized"],
+        since["amount"]
+    );
+
+    // The opening is the broker's recorded one (the P&L page's baseline).
+    let opening = &block["since_opening"];
+    assert_eq!(opening["base"], "100000000");
+    assert_eq!(opening["base"], page["baseline"]["amount"]);
+    assert_eq!(opening["base_source"], "PAPER_OPENING_RECORD");
+    assert_eq!(block["total_eval"]["amount"], "100010000");
+    assert_eq!(block["total_eval"]["source"], "BROKER_TOTAL_EVAL");
+    assert_eq!(opening["amount"], "10000");
+    assert_eq!(opening["pct"], "0.01");
+
+    // Unrealized: Σ qty × mark − 매입금액 of the broker's rows; the rows sum to it, and the
+    // portfolio's lot rows carry the same row (the table's column sums to the top cell).
+    let unrealized = &block["unrealized"];
+    assert_eq!(unrealized["amount"], "2000", "{unrealized}");
+    assert_eq!(unrealized["pct"], "4.00");
+    let rows: i64 = block["holdings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["unrealized"].as_str().unwrap().parse::<i64>().unwrap())
+        .sum();
+    assert_eq!(rows.to_string(), unrealized["amount"]);
+    let column: i64 = portfolio["holdings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h["pnl_row"]["unrealized"].as_str())
+        .map(|t| t.parse::<i64>().unwrap())
+        .sum();
+    assert_eq!(column.to_string(), unrealized["amount"]);
+    assert_eq!(
+        portfolio["pnl"]["unrealized"]["amount"],
+        unrealized["amount"]
+    );
+    assert_eq!(auto["pnl"]["unrealized"]["amount"], unrealized["amount"]);
+
+    // After fees: the entry fee still on the open lot is the ledger's (035720's 50,000 buy); this
+    // fixture's deployment file is not a full deployment, so the account has no fee schedule for
+    // the hypothetical close fee — the after-fees figure and the identity's gap are blank with
+    // that reason, never 0.
+    let after = &block["unrealized_after_fees"];
+    assert!(
+        after["entry_fees"]
+            .as_str()
+            .is_some_and(|fee| fee.parse::<i64>().unwrap() > 0),
+        "{after}"
+    );
+    assert!(after["amount"].is_null(), "{after}");
+    let why = after["blank_reason"]["text"].as_str().unwrap_or_default();
+    assert!(why.contains("수수료 표"), "{after}");
+    let basis = &block["basis"];
+    assert!(basis["gap"].is_null(), "{basis}");
+    assert!(basis["gap_blank_reason"]["text"].is_string(), "{basis}");
+    // The headline total P&L = realized since the opening + unrealized after fees — blank with the
+    // after-fees reason here (no fee schedule), never the NAV change (that is `basis.nav_change`).
+    let total = &block["total_pnl"];
+    assert_eq!(total["label"], "총손익");
+    assert!(total["amount"].is_null(), "{total}");
+    assert!(
+        total["blank_reason"]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("수수료 표")),
+        "{total}"
+    );
+    assert_eq!(basis["nav_change"], "10000");
+    assert_eq!(auto["pnl"]["total_pnl"], block["total_pnl"]);
+    // The broker's own fees of the day, the ledger's beside them.
+    assert_eq!(block["fees_today"]["amount"], "1234");
+    assert_eq!(
+        block["fees_today"]["ledger_amount"],
+        day(&page, "2026-10-26")["fees_runner_accrued"]
+    );
+}
+
+/// Without the opening record the figures since the opening are blank with the P&L page's own
+/// code — never 0 — while today's realized still reads.
+#[test]
+fn without_the_opening_record_since_the_opening_is_blank_with_its_code() {
+    let temp = Temp::new();
+    let (state, shadow) = kr_state(&temp);
+    std::fs::remove_file(state.join(PAPER_ACCOUNT_OPENINGS_FILE)).unwrap();
+    let now = instant("2026-10-26T15:00:00+09:00");
+    write_broker_book_holding(&state.join("paper-execd"), 100_010_000, now - 10 * NS, now);
+    let config = RuntimeConfig {
+        state_dirs: vec![state],
+        shadow_configs: vec![shadow],
+    };
+    let read = runtime::RuntimeRead::poll(&config, now / 1_000);
+    let block = &runtime::account(&read, "KR", &NameIndex::default()).data["pnl"];
+    reasoned("account pnl", block);
+    for key in ["since_opening", "realized_since_opening"] {
+        assert!(block[key]["amount"].is_null(), "{key}: {}", block[key]);
+        assert_eq!(
+            block[key]["blank_reason"]["reason_code"], "DESK_PNL_NO_BASELINE",
+            "{key}: {}",
+            block[key]
+        );
+    }
+    assert_eq!(block["realized_today"]["amount"], "540");
+    assert!(block["basis"]["gap"].is_null());
+}
+
 #[test]
 fn golden_us_fees_are_blank_with_the_brokers_reason() {
     let mut world = World::new();

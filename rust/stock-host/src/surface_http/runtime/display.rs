@@ -14,7 +14,7 @@
 //! | distance | the scenario's entry / stop / target (the candidate row's `scenario`) − the mark, and that in bp of the mark floored (`LEVEL_MINUS_MARK_BP_OF_MARK`, the runner's basis) |
 //! | lot | the runner's own lot figures (`composition::valuation::lot_figures`): the lot journal's shares, exact cost and entry fee still on them (`execution_lot_events` replayed by [`crate::execution::books`] — the fill cost; exec's broker restatement of a lot's shares and cost (FIX-1025 A4, `execution_restatements` `LOT_BOOK`) replays into it once `books` reads that table; `cost_basis_source` = the runner's lot journal: the broker states holdings per symbol, not per lot), `qty × mark`, the fee the account's schedule charges a hypothetical full close at the mark; the R multiple of the net figure against the lot's frozen 1R (`position_state`). Value and gross need only the lot and the mark: with no fee schedule (the deployment file does not read) they stand, and only the fee-dependent cells (close fee, net, its bp, R) say the schedule is missing |
 //! | 52-week range | the last [`WEEK52_SESSIONS`] completed daily bars the lake holds (the desk's month index), the mark's place in it |
-//! | account | NAV = the broker's 총평가금액 (execd's balance answer, `BROKER_TOTAL_EVAL` — the order preview's own reader); the holdings beside it are the broker's holding rows of that same answer (`BROKER_HOLDINGS_AT_MARK`, AGENTS §2): Σ `qty × mark` (the mark above; a stale or missing one gives way to the broker's own 현재가 of the answer when the answer is newer — `BROKER_BALANCE`, dated), Σ unrealized against the broker's 매입금액 (fees out: the entry fees already left the cash — so the account's net is gross − close fees, while a lot's net also subtracts the entry fee still on its shares), Σ the hypothetical full close's fee; only when every row has a price. `book_at_cost` = the ledger's cash + reserved + deployed + entry fees |
+//! | account | NAV = the broker's 총평가금액 (execd's balance answer, `BROKER_TOTAL_EVAL` — the order preview's own reader); the holdings beside it are the broker's holding rows of that same answer (`BROKER_HOLDINGS_AT_MARK`, AGENTS §2): Σ `qty × mark` (the mark above; a stale or missing one gives way to the broker's own 현재가 of the answer when the answer is newer — `BROKER_BALANCE`, dated), Σ unrealized against the broker's 매입금액 (fees out: the entry fees already left the cash — so the account's `unrealized_after_close_fees` is gross − close fees, while a lot's `unrealized_net` also subtracts the entry fee still on its shares; the name `unrealized_net` is the lot's only, 2026-10-28), Σ the hypothetical full close's fee; only when every row has a price. `book_at_cost` = the ledger's cash + reserved + deployed + entry fees. The same rows of an answer's own broker read, with each row's 매입금액, value and close fee, feed the account's `pnl` block ([`Display::holdings_at`], `account_pnl`) |
 //!
 //! Every ratio is basis points floored toward negative infinity; every amount is exact at the
 //! widest scale its inputs carry, as a decimal string. Nothing is a judgement: no score, no grade.
@@ -288,38 +288,45 @@ type AccountBook = ((i128, u8), String);
 
 /// What an account's broker holdings are worth at the marks ([`holdings_figures`]).
 #[derive(Debug)]
-struct Holdings {
-    scale: u8,
+pub(super) struct Holdings {
+    pub(super) scale: u8,
     /// Σ `qty × mark`, or why not (a row with no price at all).
-    value: Result<i128, String>,
+    pub(super) value: Result<i128, String>,
     /// Σ (`qty × mark` − the broker's 매입금액).
-    gross: Result<i128, String>,
+    pub(super) gross: Result<i128, String>,
     /// Σ the hypothetical full close's fee at the mark, or why not.
-    fees: Result<i128, String>,
+    pub(super) fees: Result<i128, String>,
+    /// Σ the broker's own 평가금액 of the rows (at its 현재가), or why not.
+    pub(super) broker_value: Result<i128, String>,
     /// Rows holding shares.
-    rows: usize,
+    pub(super) rows: usize,
     /// Rows marked within the quote tolerance.
-    live: usize,
+    pub(super) live: usize,
     /// Rows marked by a stale mark or the broker's own price of the answer.
-    stale: usize,
+    pub(super) stale: usize,
     /// The stale rows, in words.
-    stale_whys: Vec<String>,
+    pub(super) stale_whys: Vec<String>,
     /// Each row holding shares, in the answer's order: its value at its mark (at `scale`), or
     /// why it has no mark.
-    each: Vec<HoldingRow>,
+    pub(super) each: Vec<HoldingRow>,
 }
 
 /// One broker holding row at its mark ([`Holdings::each`]).
 #[derive(Debug)]
-struct HoldingRow {
+pub(super) struct HoldingRow {
     /// The instrument execd resolved the row to, when it did.
-    instrument_id: Option<String>,
+    pub(super) instrument_id: Option<String>,
     /// The broker's symbol.
-    symbol: String,
+    pub(super) symbol: String,
     /// The broker's 보유수량.
-    qty: i64,
+    pub(super) qty: i64,
     /// Its mark and `qty × mark` at [`Holdings::scale`], or why it has no mark.
-    marked: Result<(Mark, i128), String>,
+    pub(super) marked: Result<(Mark, i128), String>,
+    /// The broker's 매입금액 at [`Holdings::scale`], or why it does not read.
+    pub(super) purchase: Result<i128, String>,
+    /// The hypothetical full close's fee of the row at its mark, at [`Holdings::scale`], or why
+    /// not.
+    pub(super) close_fee: Result<i128, String>,
 }
 
 /// One broker holding's mark: the book's (live quote, sweep, daily close) when fresh; when it is
@@ -381,16 +388,20 @@ fn holdings_figures(
         price: Price,
         qty: Qty,
         purchase: Result<(i128, u8), String>,
+        broker_value: Option<(i128, u8)>,
         stale: Option<String>,
     }
+    /// One row as seen: the broker's row, its shares, its mark (or why none), its 매입금액.
+    type SeenRow<'r> = (
+        &'r crate::execution::BrokerHoldingFacts,
+        Qty,
+        Result<Mark, String>,
+        Result<(i128, u8), String>,
+    );
     let mut marked = Vec::new();
     let mut unmarked = Vec::new();
     // `(row, its mark or why none)` of every row holding shares, in the answer's order.
-    let mut seen: Vec<(
-        &crate::execution::BrokerHoldingFacts,
-        i64,
-        Result<Mark, String>,
-    )> = Vec::new();
+    let mut seen: Vec<SeenRow<'_>> = Vec::new();
     for row in &rows {
         let Some(qty) = row.qty.filter(|q| *q > 0) else {
             continue;
@@ -410,18 +421,25 @@ fn holdings_figures(
             Ok(mark) => marked.push(Row {
                 price: mark.price,
                 qty,
-                purchase,
+                purchase: purchase.clone(),
+                broker_value: row.eval_amount.as_deref().and_then(parse_decimal),
                 stale: mark
                     .stale
                     .then(|| format!("{} — {}", row.symbol, mark.why.clone().unwrap_or_default())),
             }),
             Err(why) => unmarked.push(format!("{} — {why}", row.symbol)),
         }
-        seen.push((row, qty.raw(), found));
+        seen.push((row, qty, found, purchase));
     }
     let scale = marked
         .iter()
-        .flat_map(|r| [r.price.scale(), r.purchase.as_ref().map_or(0, |p| p.1)])
+        .flat_map(|r| {
+            [
+                r.price.scale(),
+                r.purchase.as_ref().map_or(0, |p| p.1),
+                r.broker_value.map_or(0, |b| b.1),
+            ]
+        })
         .chain([money_scale])
         .max()
         .unwrap_or(money_scale);
@@ -453,30 +471,46 @@ fn holdings_figures(
             .checked_sub(widen(raw, at, scale).ok_or_else(overflow)?)
             .ok_or_else(overflow)
     });
+    // The hypothetical full close's fee of `qty` at `price` — the lot kernel's fee step.
+    let close_fee = |price: Price, qty: Qty| -> Result<i128, String> {
+        let schedule = fees
+            .as_ref()
+            .map_err(|why| format!("청산 수수료 — {why}"))?;
+        let fee = schedule
+            .fill_fee(Side::Sell, price, qty)
+            .map_err(|_| missing_text("FEE_REFUSED"))?;
+        let fee = crate::execution::fee_at_scale(fee, money_scale)
+            .map_err(|_| missing_text("ARITHMETIC"))?;
+        widen(i128::from(fee.raw()), fee.scale(), scale).ok_or_else(overflow)
+    };
     let fees = match fees {
         Err(why) => Err(format!("청산 수수료 — {why}")),
-        Ok(schedule) => sum(&|r| {
-            let fee = schedule
-                .fill_fee(Side::Sell, r.price, r.qty)
-                .map_err(|_| missing_text("FEE_REFUSED"))?;
-            let fee = crate::execution::fee_at_scale(fee, money_scale)
-                .map_err(|_| missing_text("ARITHMETIC"))?;
-            widen(i128::from(fee.raw()), fee.scale(), scale).ok_or_else(overflow)
-        }),
+        Ok(_) => sum(&|r| close_fee(r.price, r.qty)),
     };
+    let broker_value = sum(&|r| {
+        let (raw, at) = r
+            .broker_value
+            .ok_or_else(|| "증권사 잔고 응답이 평가금액을 적지 않은 보유 행이 있음".to_string())?;
+        widen(raw, at, scale).ok_or_else(overflow)
+    });
     let stale_whys: Vec<String> = marked.iter().filter_map(|r| r.stale.clone()).collect();
     let each = seen
         .into_iter()
-        .map(|(row, qty, found)| HoldingRow {
+        .map(|(row, qty, found, purchase)| HoldingRow {
             instrument_id: row.instrument_id.clone(),
             symbol: row.symbol.clone(),
-            qty,
+            qty: qty.raw(),
+            close_fee: match &found {
+                Ok(mark) => close_fee(mark.price, qty),
+                Err(why) => Err(why.clone()),
+            },
             marked: found.and_then(|mark| {
                 let value = widen(i128::from(mark.price.raw()), mark.price.scale(), scale)
-                    .and_then(|p| p.checked_mul(i128::from(qty)))
+                    .and_then(|p| p.checked_mul(i128::from(qty.raw())))
                     .ok_or_else(overflow)?;
                 Ok((mark, value))
             }),
+            purchase: purchase.and_then(|(raw, at)| widen(raw, at, scale).ok_or_else(overflow)),
         })
         .collect();
     Ok(Holdings {
@@ -484,6 +518,7 @@ fn holdings_figures(
         value,
         gross,
         fees,
+        broker_value,
         rows: marked.len() + unmarked.len(),
         live: marked.len() - stale_whys.len(),
         stale: stale_whys.len(),
@@ -1061,6 +1096,30 @@ impl<'a> Display<'a> {
         out
     }
 
+    /// [`Self::mark_json`] for a sibling model (`account_pnl`'s holding rows).
+    pub(super) fn mark_cell(&self, mark: &Mark) -> Value {
+        self.mark_json(mark)
+    }
+
+    /// The account's broker holding rows of `balance` (execd's `broker_cash.balance` as the
+    /// answer's `broker_book` read it — `holdings[]`, `as_of_ns`) at this book's marks, at
+    /// `money_scale` under the account's fee schedule ([`holdings_figures`]): the figures the
+    /// `pnl` block (`account_pnl`) states, from the same read as its broker book.
+    pub(super) fn holdings_at(
+        &self,
+        account_id: &str,
+        market: &str,
+        balance: &Value,
+        money_scale: u8,
+    ) -> Result<Holdings, String> {
+        let fees = self.book.fees(account_id);
+        let mark_of = |row: &crate::execution::BrokerHoldingFacts| match &row.instrument_id {
+            Some(instrument) => self.book.mark_of(instrument),
+            None => self.book.mark_of_symbol(market, &row.symbol),
+        };
+        holdings_figures(balance, &mark_of, &fees, money_scale)
+    }
+
     /// `distance{entry, stop, target, basis, blank_reason}` of a candidate row's scenario — each
     /// level `{price, distance, distance_bp}`.
     pub fn distance(&self, row: &Value) -> Value {
@@ -1274,11 +1333,14 @@ impl<'a> Display<'a> {
         })
     }
 
-    /// `valuation{nav_mark, nav_basis, nav_as_of, nav_after_close_fees, market_value,
-    /// unrealized_gross, unrealized_net, close_fees, unrealized_net_bp_of_book, book_at_cost,
-    /// holdings_basis, holdings_as_of, holdings, holdings_marked_live, holdings_marked_stale,
-    /// holding_rows, published_at, status, blank_reason}` of an account (module doc, "account");
-    /// a blank cell carries its own `<cell>_blank_reason`, the row's sentence joins them.
+    /// `valuation{nav_mark, nav_basis, nav_as_of, market_value, unrealized_after_close_fees,
+    /// close_fees, book_at_cost, holdings_basis, holdings_as_of, holdings, holdings_marked_live,
+    /// holdings_marked_stale, holding_rows, published_at, status, blank_reason}` of an account
+    /// (module doc, "account"); a blank cell carries its own `<cell>_blank_reason`, the row's
+    /// sentence joins them. `unrealized_after_close_fees` = gross − the hypothetical close fees
+    /// only — the live book's figure (`live_book`); the paper answers' P&L figures are the answer's
+    /// `pnl` block (`account_pnl`), and the gross, NAV-after-fees and bp-of-book duplicates went
+    /// with it (2026-10-28, 정민님 "기존 … 코드는 … 지워").
     /// `holding_rows[]` = each broker holding row `{instrument_id, symbol, qty, mark,
     /// market_value}` — the broker's 보유수량 at the desk's mark, the row the sums add up
     /// (`ui.portfolio_risk.v1` weighs the book on them).
@@ -1289,9 +1351,8 @@ impl<'a> Display<'a> {
             Err(why) => {
                 return json!({
                     "nav_mark": null, "nav_basis": null, "nav_as_of": null,
-                    "nav_after_close_fees": null, "market_value": null,
-                    "unrealized_gross": null, "unrealized_net": null, "close_fees": null,
-                    "unrealized_net_bp_of_book": null, "book_at_cost": null,
+                    "market_value": null, "unrealized_after_close_fees": null,
+                    "close_fees": null, "book_at_cost": null,
                     "holdings_basis": null, "holdings_as_of": null, "holdings": null,
                     "holdings_marked_live": null, "holdings_marked_stale": null,
                     "mark_sources": null, "mark_sessions": null, "marks_oldest_as_of": null,
@@ -1384,20 +1445,6 @@ impl<'a> Display<'a> {
                 h.stale_whys.join("; ")
             ));
         }
-        let after_fees: Result<String, String> = (|| {
-            let nav_text = nav_mark
-                .as_deref()
-                .ok_or_else(|| nav_why.clone().unwrap_or_default())?;
-            let (n, ns) = parse_decimal(nav_text)
-                .ok_or_else(|| "총평가금액을 숫자로 읽지 못함".to_string())?;
-            let fees = fees_sum.clone()?;
-            let s = ns.max(scale);
-            widen(n, ns, s)
-                .zip(widen(fees, scale, s))
-                .and_then(|(n, f)| n.checked_sub(f))
-                .map(|v| decimal(v, s))
-                .ok_or_else(|| "금액 계산이 정수 범위를 넘음".to_string())
-        })();
         let text = |v: &Result<i128, String>| v.as_ref().ok().map(|v| decimal(*v, scale));
         let holding_rows: Option<Vec<Value>> = held.as_ref().ok().map(|h| {
             h.each
@@ -1467,12 +1514,9 @@ impl<'a> Display<'a> {
             "nav_mark": nav_mark,
             "nav_basis": nav_mark.as_ref().map(|_| NAV_BASIS),
             "nav_as_of": nav_as_of,
-            "nav_after_close_fees": after_fees.as_ref().ok(),
             "market_value": text(&value),
-            "unrealized_gross": text(&gross),
-            "unrealized_net": text(&net),
+            "unrealized_after_close_fees": text(&net),
             "close_fees": text(&fees_sum),
-            "unrealized_net_bp_of_book": net.as_ref().ok().and_then(|n| bp(*n, book_at_cost?)),
             "book_at_cost": book_at_cost.map(|b| decimal(b, scale)),
             "holdings_basis": held.is_ok().then_some(HOLDINGS_BASIS),
             "holdings_as_of": holdings_as_of,
@@ -1493,10 +1537,8 @@ impl<'a> Display<'a> {
             let why = match field {
                 "nav_mark" | "nav_basis" | "nav_as_of" | "published_at" => cell(nav_why.as_ref()),
                 "market_value" => cell(value.as_ref().err()),
-                "unrealized_gross" => cell(gross.as_ref().err()),
                 "close_fees" => cell(fees_sum.as_ref().err()),
-                "unrealized_net" | "unrealized_net_bp_of_book" => cell(net.as_ref().err()),
-                "nav_after_close_fees" => cell(after_fees.as_ref().err()),
+                "unrealized_after_close_fees" => cell(net.as_ref().err()),
                 "holdings_basis"
                 | "holdings"
                 | "holdings_marked_live"

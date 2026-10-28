@@ -1,13 +1,12 @@
 //! Account truths the runner-source models used to state as producer gaps
 //! (`docs/research/2026-10-08-stage1-readiness.md` §4.4): the risk budget in
-//! use, today's realized P&L, and the management (PM/thesis) state of an open
+//! use and the management (PM/thesis) state of an open
 //! position — each read from the ledgers the runtime itself keeps, never a
 //! figure the surface invents.
 //!
 //! | figure | source | arithmetic here |
 //! |---|---|---|
 //! | `risk_budget` | `position_state` (`PositionState::initial_risk_1r` — the frozen 1R, `total_committed_risk`, `planned_risk`) and `execution_accounts` (cash, reserved, deployed) | sums of one account's amounts; shares in basis points of the planner's capital base, floored |
-//! | `today_realized` | `execution_lot_events` replayed by the runtime's own ledger rebuild, one event at a time (`execution::realized_by_fill`), and execd's `fills.occurred_at_ns` | the sum of the realized P&L each of today's SELL fills added |
 //! | `thesis` | `position_state.sidecar_json` read as the runner's `ManageMemory`, and the originating candidate's record | none — projection |
 //!
 //! Capital is per market and per account: every figure is in its account's
@@ -27,23 +26,16 @@
 //! `STRATEGY.md` §6 heat line (6 % of account capital) is a display-only
 //! warning line since STR-22: carried as a reference, never judged here.
 //!
-//! **Today's realized P&L.** A lot's realized P&L is what `reduce_lot` booked:
-//! proceeds less the removed cost, the released share of the entry fee and the
-//! exit fee — net of fees, with the KR sell tax inside the venue's one `fee`
-//! value (the `tax_split` gap). A SELL fill counts for the market-local date
-//! execd recorded it on; a fill execd holds that the runtime's ledger has not
-//! applied yet is counted as `unapplied`, never guessed.
+//! Today's realized P&L moved to the account's `pnl` block (`super::account_pnl`, 2026-10-28):
+//! the P&L page's own set — named fills, unnamed steps and fee restatements — so the setup strip,
+//! the fill list and the P&L page state one figure.
 
-use std::collections::BTreeMap;
-
-use rusqlite::Connection;
 use serde_json::{Value, json};
-use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::Fixed;
 use stock_strategy::lifecycle::CandidateRecordWire;
 
 use super::read::{self, Position, fixed};
-use super::{at_ns, at_value, local_date};
+use super::{at_ns, at_value};
 use crate::composition::manage::ManageMemory;
 use crate::composition::plan::RISK_BUDGETS;
 use crate::surface_http::blank;
@@ -51,10 +43,6 @@ use crate::surface_http::blank;
 /// `STRATEGY.md` §6 포트 총 오픈 리스크(heat) 경고선: 6 % of account capital,
 /// a display line (STR-22 removed the block).
 pub const HEAT_WARNING_BP: i64 = 600;
-
-/// How far back the poll looks for today's SELL fills before the exact
-/// market-local date check (two days covers any market's local midnight).
-const TODAY_LOOKBACK_NS: i64 = 2 * 24 * 3_600 * 1_000_000_000;
 
 /// An exact amount at a scale (amounts of different scales are summed at the
 /// widest).
@@ -235,143 +223,6 @@ pub fn risk_budget_json<'p>(
         },
         "by_position": rows,
         "blank_reason": super::join(&reasons),
-    })
-}
-
-// ── today's realized P&L ────────────────────────────────────────────────────
-
-/// `today_realized{…}` of every account of a deployment, by account id — read
-/// once per poll from the runtime's ledger and execd's fills.
-pub fn today_realized(
-    runtime: &Connection,
-    execution: Option<&Connection>,
-    execution_reason: Option<&str>,
-    accounts: &[read::Account],
-    now_ns: i64,
-) -> BTreeMap<String, Value> {
-    accounts
-        .iter()
-        .map(|account| {
-            let value = today_of(runtime, execution, execution_reason, account, now_ns);
-            (account.account_id.clone(), value)
-        })
-        .collect()
-}
-
-fn today_of(
-    runtime: &Connection,
-    execution: Option<&Connection>,
-    execution_reason: Option<&str>,
-    account: &read::Account,
-    now_ns: i64,
-) -> Value {
-    let date = local_date(&account.market, now_ns);
-    let blank = |reason: String| {
-        json!({
-            "date": date, "currency": account.currency, "amount": null, "sells": null,
-            "unapplied": null, "basis": "LOT_LEDGER_REDUCE_NET_OF_FEES",
-            "fee_basis": "FEE_INCLUDES_TAX", "blank_reason": reason,
-        })
-    };
-    let Some(date_text) = date.clone() else {
-        return blank(format!(
-            "시장 {} 의 현지 날짜를 정할 수 없음",
-            account.market
-        ));
-    };
-    let Some(exec) = execution else {
-        return blank(format!(
-            "{} — 체결 시각을 몰라 오늘 몫을 가를 수 없음",
-            execution_reason.unwrap_or("execution.sqlite 을 읽지 못함")
-        ));
-    };
-    // Today's SELL fills execd recorded for the account, by instrument.
-    let sells: Result<Vec<(Option<String>, String)>, rusqlite::Error> = (|| {
-        let mut stmt = exec.prepare(
-            "SELECT broker_fill_id, instrument_id, occurred_at_ns FROM fills \
-             WHERE account_id = ?1 AND side = 'SELL' AND occurred_at_ns >= ?2 \
-             ORDER BY occurred_at_ns, fill_id",
-        )?;
-        let rows = stmt.query_map(
-            rusqlite::params![account.account_id, now_ns.saturating_sub(TODAY_LOOKBACK_NS)],
-            |r| {
-                Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                ))
-            },
-        )?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (fill, instrument, at) = row?;
-            if local_date(&account.market, at).as_deref() == Some(date_text.as_str()) {
-                out.push((fill, instrument));
-            }
-        }
-        Ok(out)
-    })();
-    let sells = match sells {
-        Ok(sells) => sells,
-        Err(error) => return blank(format!("execution.sqlite fills 읽기 실패 — {error}")),
-    };
-    let mut by_instrument: BTreeMap<String, Vec<Option<String>>> = BTreeMap::new();
-    for (fill, instrument) in sells {
-        by_instrument.entry(instrument).or_default().push(fill);
-    }
-    let mut total = Amt::of(0, account_scale(account));
-    let (mut applied, mut unapplied) = (0_usize, 0_usize);
-    for (instrument, fills) in by_instrument {
-        let replay = InstrumentId::new(instrument.clone())
-            .map_err(|error| error.to_string())
-            .and_then(|id| {
-                crate::execution::realized_by_fill(runtime, &account.account_id, &id)
-                    .map_err(|error| error.to_string())
-            });
-        let events = match replay {
-            Ok(events) => events,
-            Err(reason) => {
-                return blank(format!(
-                    "{instrument} 의 로트 원장을 다시 세울 수 없음 — {reason}"
-                ));
-            }
-        };
-        let deltas: BTreeMap<&str, Amt> = events
-            .iter()
-            .map(|e| {
-                (
-                    e.fill_id.as_str(),
-                    Amt {
-                        raw: e.realized,
-                        scale: e.scale,
-                    },
-                )
-            })
-            .collect();
-        for fill in fills {
-            match fill.as_deref().and_then(|f| deltas.get(f)) {
-                Some(delta) => {
-                    applied += 1;
-                    match total.add(*delta) {
-                        Some(sum) => total = sum,
-                        None => return blank("금액 합계가 정수 범위를 넘음".to_string()),
-                    }
-                }
-                None => unapplied += 1,
-            }
-        }
-    }
-    json!({
-        "date": date_text,
-        "currency": account.currency,
-        "amount": total.text(),
-        "sells": applied,
-        "unapplied": unapplied,
-        "basis": "LOT_LEDGER_REDUCE_NET_OF_FEES",
-        "fee_basis": "FEE_INCLUDES_TAX",
-        "blank_reason": (unapplied > 0).then(|| format!(
-            "execd 가 기록한 오늘 매도 체결 {unapplied}건이 아직 러너 로트 원장에 반영되지 않아 합계에서 빠짐"
-        )),
     })
 }
 

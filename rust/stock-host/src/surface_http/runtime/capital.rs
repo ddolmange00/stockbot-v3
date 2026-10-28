@@ -6,8 +6,8 @@
 //! | field | source |
 //! |---|---|
 //! | `total_eval` | the broker's 총평가금액 (`broker_book.cash.total_eval` — KR `tot_evlu_amt`, US the broker's dollar pieces added) |
-//! | `holdings_value` | `broker_book.pnl_total.eval` — Σ 평가금액 of the broker's holding rows: the figures the holdings table's 평가금액 column shows and the broker's total is made of (the desk's own `valuation.market_value` needs the broker's total, which execd does not carry for a US account, so it would be blank there) |
-//! | `invested` | `broker_book.pnl_total.purchase` — Σ 매입금액 of the broker's holding rows |
+//! | `holdings_value` | `broker_book.holdings_total.eval` — Σ 평가금액 of the broker's holding rows: the figures the holdings table's 평가금액 column shows and the broker's total is made of (the desk's own `valuation.market_value` needs the broker's total, which execd does not carry for a US account, so it would be blank there) |
+//! | `invested` | `broker_book.holdings_total.purchase` — Σ 매입금액 of the broker's holding rows |
 //! | `working_buys` | Σ `amount` and the count of the account's live `HARD_RESERVED` capital reservations (`runtime.sqlite`): the cash the runner holds for the buys it sent that still work — new entries and ladder legs |
 //! | `addbuy_reserved` | the runner's plan reservation (`paper_account_status.json` `accounts[].plan_reserve.reserved`): what the open lots' planned main entries and ladder legs not yet sent hold |
 //! | `addbuy_unfunded` | `plan_reserve.unfunded`: what the plans the cash could not hold would need |
@@ -392,37 +392,37 @@ pub(super) fn block(inputs: &Inputs<'_>) -> Value {
         total_eval["provisional_reason"] = provisional.clone();
     }
 
-    let pnl = &book["pnl_total"];
+    let sums = &book["holdings_total"];
     let holdings_as_of = book["holdings_as_of"].as_str().map(str::to_string);
     let holdings_value = item(
-        exact(&pnl["eval"]).ok_or_else(|| {
-            if pnl.is_object() {
-                reason_of(pnl.get("eval_blank_reason"), || {
+        exact(&sums["eval"]).ok_or_else(|| {
+            if sums.is_object() {
+                reason_of(sums.get("eval_blank_reason"), || {
                     unjudgeable(
                         "증권사 보유 행의 평가금액 합 없음",
-                        "pnl_total.eval",
+                        "holdings_total.eval",
                         "값 없음",
                     )
                 })
             } else {
-                reason_of(book.get("pnl_total_blank_reason"), no_cash)
+                reason_of(book.get("holdings_total_blank_reason"), no_cash)
             }
         }),
         holdings_as_of.clone(),
         "BROKER_EVAL_SUM",
         || unjudgeable("증권사 잔고 응답 시각 없음", "holdings_as_of", "값 없음"),
     );
-    let purchase = exact(&pnl["purchase"]).ok_or_else(|| {
-        if pnl.is_object() {
-            reason_of(pnl.get("purchase_blank_reason"), || {
+    let purchase = exact(&sums["purchase"]).ok_or_else(|| {
+        if sums.is_object() {
+            reason_of(sums.get("purchase_blank_reason"), || {
                 unjudgeable(
                     "증권사 보유 행의 매입금액 합 없음",
-                    "pnl_total.purchase",
+                    "holdings_total.purchase",
                     "값 없음",
                 )
             })
         } else {
-            reason_of(book.get("pnl_total_blank_reason"), no_cash)
+            reason_of(book.get("holdings_total_blank_reason"), no_cash)
         }
     });
     let invested = item(purchase, holdings_as_of, "BROKER_PURCHASE", || {
@@ -467,7 +467,7 @@ pub(super) fn block(inputs: &Inputs<'_>) -> Value {
         plan.as_ref().ok(),
         exact(&cash["orderable_cash"]),
         total.as_ref().ok().copied(),
-        exact(&pnl["eval"]),
+        exact(&sums["eval"]),
         inputs.working.as_ref().ok().copied(),
     );
     json!({
@@ -599,7 +599,7 @@ mod tests {
         let book = json!({
             "cash": {"total_eval": "97303955", "total_eval_as_of": "2026-10-28T03:20:52Z",
                      "as_of": "2026-10-28T03:20:41Z", "orderable_cash": "11585", "deposit": "2076494"},
-            "pnl_total": {"purchase": "80184620", "eval": "79616540", "pnl": "-568080"},
+            "holdings_total": {"purchase": "80184620", "eval": "79616540"},
             "holdings_as_of": "2026-10-28T03:20:52Z",
         });
         let rows = [

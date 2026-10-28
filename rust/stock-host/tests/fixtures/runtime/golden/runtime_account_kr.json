@@ -73,8 +73,8 @@
         "quality": "값 없음",
         "text": "집행기가 신선한 잔고 응답을 싣지 않음"
       },
-      "pnl_total": null,
-      "pnl_total_blank_reason": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음",
+      "holdings_total": null,
+      "holdings_total_blank_reason": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음",
       "venue_state": null,
       "venue_state_blank_reason": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
     },
@@ -415,6 +415,304 @@
       }
     ],
     "pending_buys": [],
+    "pnl": {
+      "account_id": "KR-ACCT-1",
+      "basis": {
+        "currency": "KRW",
+        "gap": null,
+        "gap_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json broker_cash.balance",
+          "quality": "값 없음",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        },
+        "gap_close_fees": null,
+        "gap_close_fees_blank_reason": {
+          "code": "NOT_READY",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        },
+        "gap_rest": null,
+        "gap_rest_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json broker_cash.balance",
+          "quality": "값 없음",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        },
+        "gap_text": "차이 = 지금 판다고 친 매도 수수료 · 세금(아직 내지 않아 총평가금액에 없음) + 나머지(증권사 장부와 러너 원장의 차이 — 미지정 체결의 수수료 예산 · 정정 등, 그리고 총평가금액의 증권사 현재가와 평가손익의 기준가 차이)",
+        "identity": "총평가 변동(총평가금액 − 개설 기준) = 총손익(누적 실현 + 수수료 뺀 평가손익) + 차이",
+        "ledger_replayed": [],
+        "nav_change": null,
+        "nav_change_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json broker_cash.balance",
+          "quality": "값 없음",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        }
+      },
+      "currency": "KRW",
+      "fees_today": {
+        "amount": null,
+        "amount_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "amount — 이 값에 해당 없음"
+        },
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 값을 적은 원천이 시각을 싣지 않음"
+        },
+        "blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json broker_cash.balance",
+          "quality": "값 없음",
+          "text": "집행기가 신선한 잔고 응답을 싣지 않아 그날 합계도 없음"
+        },
+        "label": "오늘 수수료",
+        "ledger_amount": "50",
+        "ledger_label": "러너 원장 수수료",
+        "ledger_yardstick": "러너 원장이 오늘 체결마다 든 수수료 · 세금의 합(수수료 정정 포함) — 실현손익이 뺀 수수료",
+        "source": "BROKER_DAY_FEES",
+        "yardstick": "오늘 수수료 = 증권사가 적은 그날 수수료 합계(세금 포함)"
+      },
+      "holdings": [],
+      "market": "KR",
+      "read_at": "2023-11-14T22:13:21.000000Z",
+      "realized_since_opening": {
+        "amount": null,
+        "amount_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "amount — 이 값에 해당 없음"
+        },
+        "as_of": "2023-11-14T22:13:21.000000Z",
+        "before_opening": "0",
+        "blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_NO_BASELINE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_NO_BASELINE",
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — paper_account_openings.jsonl 에 KR-ACCT-1 기록 없음"
+        },
+        "from": null,
+        "from_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "from — 이 값에 해당 없음"
+        },
+        "label": "누적 실현",
+        "sells": null,
+        "sells_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "누적 매도 건수는 세지 않음 — 원장에 저장된 계좌 실현손익을 읽음"
+        },
+        "source": "LOT_LEDGER_ACCOUNT_ROW",
+        "stored": "0",
+        "yardstick": "누적 실현손익 = 러너 원장에 저장된 계좌 실현손익(매도마다 매도 금액 − 평단 원가 − 수수료 · 세금, 미지정 체결 · 수수료 정정 포함) − 개설 전 매도의 실현손익"
+      },
+      "realized_today": {
+        "amount": "0",
+        "as_of": "2023-11-14T22:13:21.000000Z",
+        "blank_reason": null,
+        "label": "오늘 실현",
+        "sells": 0,
+        "session": "2023-11-15",
+        "session_basis": "MARKET_LOCAL_DATE",
+        "session_basis_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "거래소 달력이 오늘 세션을 답하지 못해 시장 현지 날짜로 셈 — 배포 설정 거부 — missing field `boot` at line 59 column 1"
+        },
+        "source": "LOT_LEDGER_PER_FILL",
+        "yardstick": "오늘 실현손익 = 오늘 매도마다 (매도 금액 − 평단 원가 − 수수료 · 세금), 러너 로트 원장 — 미지정 체결 · 수수료 정정 포함"
+      },
+      "since_opening": {
+        "amount": null,
+        "amount_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "amount — 이 값에 해당 없음"
+        },
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 값을 적은 원천이 시각을 싣지 않음"
+        },
+        "base": null,
+        "base_at": null,
+        "base_at_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_NO_BASELINE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_NO_BASELINE",
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — paper_account_openings.jsonl 에 KR-ACCT-1 기록 없음"
+        },
+        "base_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_NO_BASELINE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_NO_BASELINE",
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — paper_account_openings.jsonl 에 KR-ACCT-1 기록 없음"
+        },
+        "base_label": "개설 기준(증권사 개설 기록)",
+        "base_source": "PAPER_OPENING_RECORD",
+        "blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json broker_cash.balance",
+          "quality": "값 없음",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        },
+        "label": "총평가 변동",
+        "pct": null,
+        "pct_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "pct — 이 값에 해당 없음"
+        },
+        "source": "PAPER_OPENING_RECORD",
+        "yardstick": "총평가 변동 = 총평가금액 − 개설 기준(증권사가 개설 때 적은 예수금) — 총손익과의 대조"
+      },
+      "total_eval": {
+        "amount": null,
+        "amount_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "amount — 이 값에 해당 없음"
+        },
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 값을 적은 원천이 시각을 싣지 않음"
+        },
+        "blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json broker_cash.balance",
+          "quality": "값 없음",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        },
+        "broker_total": null,
+        "broker_total_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json broker_cash.balance",
+          "quality": "값 없음",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        },
+        "label": "총평가금액",
+        "provisional": false,
+        "source": "BROKER_TOTAL_EVAL",
+        "yardstick": "총평가금액 = 증권사 총평가금액"
+      },
+      "total_pnl": {
+        "amount": null,
+        "amount_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "amount — 이 값에 해당 없음"
+        },
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 값을 적은 원천이 시각을 싣지 않음"
+        },
+        "base": null,
+        "base_blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_NO_BASELINE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_NO_BASELINE",
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — paper_account_openings.jsonl 에 KR-ACCT-1 기록 없음"
+        },
+        "base_label": "개설 기준(증권사 개설 기록)",
+        "blank_reason": {
+          "cause": {
+            "args": {},
+            "code": "DESK_PNL_NO_BASELINE",
+            "owner": "desk"
+          },
+          "code": "NOT_READY",
+          "reason_code": "DESK_PNL_NO_BASELINE",
+          "text": "모의 계좌 개설 기록이 없어 손익 기준 금액이 없음 — paper_account_openings.jsonl 에 KR-ACCT-1 기록 없음"
+        },
+        "label": "총손익",
+        "pct": null,
+        "pct_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "pct — 이 값에 해당 없음"
+        },
+        "source": "REALIZED_PLUS_UNREALIZED_AFTER_FEES",
+        "yardstick": "총손익 = 누적 실현 + 수수료 뺀 평가손익(보유수량 × (기준가 − 평단) − 보유 로트 매수 수수료 − 지금 판다고 친 매도 수수료 · 세금); 수익률 = ÷ 개설 기준 × 100"
+      },
+      "unrealized": {
+        "amount": null,
+        "amount_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "amount — 이 값에 해당 없음"
+        },
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 값을 적은 원천이 시각을 싣지 않음"
+        },
+        "blank_reason": {
+          "code": "NOT_READY",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        },
+        "label": "평가손익",
+        "market_value": null,
+        "market_value_blank_reason": {
+          "code": "NOT_READY",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        },
+        "marks_oldest_as_of": null,
+        "marks_oldest_as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "marks_oldest_as_of — 이 값에 해당 없음"
+        },
+        "pct": null,
+        "pct_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "pct — 이 값에 해당 없음"
+        },
+        "purchase": null,
+        "purchase_blank_reason": {
+          "code": "NOT_READY",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        },
+        "rows": 0,
+        "source": "BROKER_HOLDINGS_AT_MARK",
+        "yardstick": "평가손익 = 보유수량 × 기준가 − 증권사 매입금액(평단 대비 · 수수료 전)"
+      },
+      "unrealized_after_fees": {
+        "amount": null,
+        "amount_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "amount — 이 값에 해당 없음"
+        },
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 값을 적은 원천이 시각을 싣지 않음"
+        },
+        "blank_reason": {
+          "code": "NOT_READY",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        },
+        "close_fees": null,
+        "close_fees_blank_reason": {
+          "code": "NOT_READY",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
+        },
+        "entry_fees": "50",
+        "label": "수수료 뺀 평가손익",
+        "source": "BROKER_HOLDINGS_AT_MARK_LESS_FEES",
+        "yardstick": "수수료 뺀 평가손익 = 평가손익 − 보유 로트 매수 수수료(러너 원장) − 지금 판다고 친 매도 수수료·세금"
+      }
+    },
+    "pnl_blank_reason": null,
     "reservations": [],
     "row_defects": [],
     "runtime_source": {
@@ -504,11 +802,6 @@
         "code": "NOT_READY",
         "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
       },
-      "nav_after_close_fees": null,
-      "nav_after_close_fees_blank_reason": {
-        "code": "NOT_READY",
-        "text": "계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
-      },
       "nav_as_of": null,
       "nav_as_of_blank_reason": {
         "code": "NOT_READY",
@@ -530,18 +823,8 @@
         "text": "계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
       },
       "status": "MISSING",
-      "unrealized_gross": null,
-      "unrealized_gross_blank_reason": {
-        "code": "NOT_READY",
-        "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
-      },
-      "unrealized_net": null,
-      "unrealized_net_blank_reason": {
-        "code": "NOT_READY",
-        "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
-      },
-      "unrealized_net_bp_of_book": null,
-      "unrealized_net_bp_of_book_blank_reason": {
+      "unrealized_after_close_fees": null,
+      "unrealized_after_close_fees_blank_reason": {
         "code": "NOT_READY",
         "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
       }

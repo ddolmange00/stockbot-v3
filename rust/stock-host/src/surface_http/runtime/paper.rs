@@ -1383,6 +1383,13 @@ fn contest_return(
         "return_bp": bp.and_then(|bp| i64::try_from(bp).ok()),
         "total_eval": value.map(Exact::text),
         "base": rules.base_capital.to_string(),
+        // 2026-10-28: the contest's rule base, said as such — the account's own P&L is against its
+        // recorded opening (`pnl.since_opening`, `account_pnl`), a different yardstick.
+        "base_label": if rules.base_capital % 100_000_000 == 0 {
+            format!("규정 기준 {}억", rules.base_capital / 100_000_000)
+        } else {
+            format!("규정 기준 {}원", rules.base_capital)
+        },
         "inputs": inputs,
         "formula": "{(총평가금액 − 1억)/1억}×100, 총평가금액 = 브로커 잔고의 총평가금액(KIS tot_evlu_amt) — 소수 둘째 자리 아래 버림",
         "blank_reason": join(&if value.is_none() { missing } else { stale }),
