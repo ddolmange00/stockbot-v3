@@ -2558,7 +2558,7 @@ fn supersede_of_a_lotless_member_ignores_a_held_versions_active_candidate() {
         intent_id: "INT-A".to_owned(),
         at_ns: T0 + 8 * SECOND,
     });
-    active_row.revision = 5;
+    active_row.revision = 6;
     state.record(&active_row);
     let before = state.candidate_row(held_active.as_str());
     let waiting = kernel.discover(S04_V2, "KR:035420", "BASE_B", 5);
