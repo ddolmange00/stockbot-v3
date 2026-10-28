@@ -406,7 +406,7 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
 /// | trail_swing_low_known | T | T | F | F | F | — | — |
 /// | day_trail_started | F | T | F | — | — | — | — |
 /// | day_climax_seen | F | F | T | — | — | — | — |
-/// | tp1_sold_or_waived · true_breakeven_done | — | — | — | T · F | F · T | T · — | T · — |
+/// | tp1_sold_or_waived · true_breakeven_done | — | — | — · T | T · F | F · T | T · — | T · — |
 /// | swing_trail_known | — | — | — | T | T | — | — |
 /// | band_breakout_floor_known | — | — | — | T | F | — | — |
 /// | the pullback-high add and the pyramid guard | — | — | — | — | — | T | T |
@@ -438,7 +438,7 @@ fn the_profile_rows_follow_the_traced_subjects() {
             ("day_trail_started", pattern("FTF----")),
             ("day_climax_seen", pattern("FFT----")),
             ("tp1_sold_or_waived", pattern("---TFTT")),
-            ("true_breakeven_done", pattern("---FT--")),
+            ("true_breakeven_done", pattern("--TFT--")),
             ("swing_trail_known", pattern("---TT--")),
             ("band_breakout_floor_known", pattern("---TF--")),
             ("pyramid_enabled", pattern(adds)),
@@ -540,6 +540,8 @@ fn a_raise_into_the_unfilled_legs_waits_for_the_legs_or_the_tp1_part() {
             ("legs_done", pattern("FFFFFTT")),
             ("legs_filled", pattern("FFFFFTF")),
             ("first_part_sold", pattern("FTFTFFF")),
+            // The rest's break-even already taken (pm b2be): the row under test alone raises.
+            ("true_breakeven_done", pattern("FTFTFFF")),
             ("trail_swing_low_known", pattern("TT-----")),
             ("day_trail_started", pattern("FF-----")),
             ("day_climax_seen", pattern("TT-----")),
