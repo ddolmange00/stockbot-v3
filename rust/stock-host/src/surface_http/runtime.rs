@@ -1896,6 +1896,20 @@ fn lot_is_held(lot: &read::Lot) -> bool {
     lot.qty.bytes().any(|b| (b'1'..=b'9').contains(&b))
 }
 
+/// Whether an execd order row executed (the account record's rows): execd holds a fill row of it,
+/// or its filled quantity is positive, or that quantity is unknown (never read as zero).
+fn executed(row: &read::Row) -> bool {
+    if row.get("has_fill_row") == Some(&Value::Bool(true)) {
+        return true;
+    }
+    match row.get("filled_qty") {
+        Some(Value::String(qty)) => {
+            !qty.starts_with('-') && qty.bytes().any(|b| (b'1'..=b'9').contains(&b))
+        }
+        _ => true,
+    }
+}
+
 pub(super) fn interest_parts(read: &RuntimeRead, market: &str) -> (Vec<String>, Vec<String>) {
     let held_ids = read
         .deployments
@@ -2845,15 +2859,6 @@ fn account_model(
             // of its own — or when its filled quantity is unknown (never read as zero). An order that
             // executed nothing is no row: ended (rejected, cancelled unfilled) it is counted in
             // `unexecuted_orders`; working, it is the account's `open_orders` (the position window).
-            let executed = |row: &read::Row| {
-                row.get("has_fill_row") == Some(&Value::Bool(true))
-                    || match row.get("filled_qty") {
-                        Some(Value::String(qty)) => {
-                            !qty.starts_with('-') && qty.bytes().any(|b| (b'1'..=b'9').contains(&b))
-                        }
-                        _ => true,
-                    }
-            };
             let orders: Vec<Value> = exec
                 .orders
                 .iter()
