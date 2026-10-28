@@ -597,9 +597,7 @@ fn a_recorded_close_is_corrected_by_appending_and_the_row_stays() {
         "the recorded row stays"
     );
     let corrections = writer
-        .read(|conn| {
-            day_records::account_day_restatements(conn, "2026-10-27", "US-PAPER-1", "US")
-        })
+        .read(|conn| day_records::account_day_restatements(conn, "2026-10-27", "US-PAPER-1", "US"))
         .expect("corrections");
     assert_eq!(
         corrections

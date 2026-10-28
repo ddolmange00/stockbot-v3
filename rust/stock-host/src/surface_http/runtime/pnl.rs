@@ -1263,7 +1263,9 @@ fn restated_point(mut point: Point, row: &AccountDay, newest: &AccountDayRestate
         restatement.insert("applied_at".into(), json!(at));
     }
     point.extra.insert("close_restated".into(), json!(true));
-    point.extra.insert("original".into(), Value::Object(original));
+    point
+        .extra
+        .insert("original".into(), Value::Object(original));
     point
         .extra
         .insert("restatement".into(), Value::Object(restatement));
@@ -2192,14 +2194,10 @@ pub fn paper(
     // Each recorded close's newest correction (generation 31, `account_day_restatement`).
     let mut corrections: BTreeMap<NaiveDate, AccountDayRestatement> = BTreeMap::new();
     for session in rows.keys() {
-        if let Some(newest) = day_records::account_day_restatements(
-            home.runtime,
-            &ymd(*session),
-            &account_id,
-            market,
-        )
-        .map_err(|error| Refused::Unavailable(format!("러너 DB 읽기 실패 — {error}")))?
-        .pop()
+        if let Some(newest) =
+            day_records::account_day_restatements(home.runtime, &ymd(*session), &account_id, market)
+                .map_err(|error| Refused::Unavailable(format!("러너 DB 읽기 실패 — {error}")))?
+                .pop()
         {
             corrections.insert(*session, newest);
         }
@@ -2267,10 +2265,12 @@ pub fn paper(
         .iter()
         .filter(|s| **s <= last_closed)
         .map(|s| close_point(*s, rows.get(s), first_recorded, restored.get(s), &schedule))
-        .map(|point| match (rows.get(&point.date), corrections.get(&point.date)) {
-            (Some(row), Some(newest)) => restated_point(point, row, newest),
-            _ => point,
-        })
+        .map(
+            |point| match (rows.get(&point.date), corrections.get(&point.date)) {
+                (Some(row), Some(newest)) => restated_point(point, row, newest),
+                _ => point,
+            },
+        )
         .collect();
     // Today before its close is recorded: the broker book's total now.
     let recorded_today = today <= last_closed && rows.contains_key(&today);

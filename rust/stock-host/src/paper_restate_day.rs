@@ -327,17 +327,13 @@ fn restate_one(
             day.scale
         )));
     }
-    let before = day_records::account_day_restatements(
-        tx,
-        &day.session,
-        &day.account_id,
-        &day.market,
-    )
-    .map_err(RestateDayError::Storage)?
-    .pop()
-    .map_or(recorded.total_eval_raw, |newest| {
-        newest.correction.total_eval_raw
-    });
+    let before =
+        day_records::account_day_restatements(tx, &day.session, &day.account_id, &day.market)
+            .map_err(RestateDayError::Storage)?
+            .pop()
+            .map_or(recorded.total_eval_raw, |newest| {
+                newest.correction.total_eval_raw
+            });
     let (written, restatement_no) = day_records::restate_account_day(
         tx,
         &AccountDayCorrection {

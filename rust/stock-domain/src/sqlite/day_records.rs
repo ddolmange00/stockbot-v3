@@ -1126,8 +1126,7 @@ pub fn restate_account_day(
             &format!("must be the recorded row's scale {}", recorded.scale),
         ));
     }
-    let newest = account_day_restatements(tx, &row.session, &row.account_id, &row.market)?
-        .pop();
+    let newest = account_day_restatements(tx, &row.session, &row.account_id, &row.market)?.pop();
     if let Some(newest) = &newest {
         let said = &newest.correction;
         if (

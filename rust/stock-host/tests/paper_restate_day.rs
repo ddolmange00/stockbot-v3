@@ -72,8 +72,9 @@ fn recorded() -> AccountDay {
         fees_raw: None,
         tax_raw: None,
         nav_raw: None,
-        source: "US 합산 — 총평가 = VTTS3012R Σ평가금액 + VTTS3007R 주문가능현금 + VTTS3035R 미체결매수"
-            .into(),
+        source:
+            "US 합산 — 총평가 = VTTS3012R Σ평가금액 + VTTS3007R 주문가능현금 + VTTS3035R 미체결매수"
+                .into(),
         as_of_ns: 1_793_131_215_176_472_600,
     }
 }
@@ -118,8 +119,7 @@ fn the_us_1027_close_is_corrected_once_and_its_recorded_row_stays() {
     let state = state(&temp, &recorded());
     let file = repo(FILE);
     // --check: what it would write, nothing written.
-    let checked =
-        paper_restate_day::restate_day(&state, &file, true, &At(T0)).expect("checked");
+    let checked = paper_restate_day::restate_day(&state, &file, true, &At(T0)).expect("checked");
     assert!(checked.check);
     assert_eq!(checked.days[0].outcome, "RESTATED");
     assert!(corrections(&state).is_empty(), "--check writes nothing");
@@ -157,18 +157,26 @@ fn the_us_1027_close_is_corrected_once_and_its_recorded_row_stays() {
     assert_eq!(stored.len(), 1);
     let fixed = &stored[0].correction;
     assert_eq!(
-        (fixed.scale, fixed.total_eval_raw, fixed.cash_raw, fixed.orderable_raw),
+        (
+            fixed.scale,
+            fixed.total_eval_raw,
+            fixed.cash_raw,
+            fixed.orderable_raw
+        ),
         (4, 982_812_890, 109_626_300, Some(109_626_300))
     );
     assert_eq!(
         fixed.approval,
         "정민님 2026-10-28 08:1x KST 승인 (US 10-27 마감 정정 기록 추가)"
     );
-    assert!(fixed.cause.starts_with("증권사 정산 전 마감 기록"), "{}", fixed.cause);
+    assert!(
+        fixed.cause.starts_with("증권사 정산 전 마감 기록"),
+        "{}",
+        fixed.cause
+    );
     assert_eq!(fixed.applied_at_ns, T0 + NS);
     assert_eq!(
-        day_records::account_day(&runtime(&state), "2026-10-27", "US-PAPER-1", "US")
-            .expect("row"),
+        day_records::account_day(&runtime(&state), "2026-10-27", "US-PAPER-1", "US").expect("row"),
         Some(recorded()),
         "the recorded row stays"
     );
@@ -181,7 +189,10 @@ fn the_us_1027_close_is_corrected_once_and_its_recorded_row_stays() {
         ("UNCHANGED", 1)
     );
     assert_eq!(
-        (again.days[0].total_before.as_str(), again.days[0].total_after.as_str()),
+        (
+            again.days[0].total_before.as_str(),
+            again.days[0].total_after.as_str()
+        ),
         ("98281.2890", "98281.2890")
     );
     assert_eq!(corrections(&state).len(), 1);
@@ -215,9 +226,12 @@ fn a_close_that_is_not_the_files_original_is_refused_and_nothing_is_written() {
     ] {
         let temp = Temp::new();
         let state = state(&temp, &close);
-        let refused = paper_restate_day::restate_day(&state, &file, false, &At(T0))
-            .expect_err("refused");
-        assert!(matches!(refused, RestateDayError::Refused(_)), "{what}: {refused}");
+        let refused =
+            paper_restate_day::restate_day(&state, &file, false, &At(T0)).expect_err("refused");
+        assert!(
+            matches!(refused, RestateDayError::Refused(_)),
+            "{what}: {refused}"
+        );
         assert_eq!(refused.code(), "DAY_RESTATE_REFUSED", "{what}");
         assert!(corrections(&state).is_empty(), "{what}: nothing written");
     }
@@ -248,7 +262,10 @@ fn the_repositorys_record_is_the_recorded_holdings_plus_the_settled_cash() {
     assert_eq!(holdings, 873_186_590, "87,318.6590 held at the close");
     assert_eq!(day.restated.cash_raw, 109_626_300, "10,962.63");
     assert_eq!(day.restated.orderable_raw, Some(day.restated.cash_raw));
-    assert_eq!(day.restated.total_eval_raw, holdings + day.restated.cash_raw);
+    assert_eq!(
+        day.restated.total_eval_raw,
+        holdings + day.restated.cash_raw
+    );
     assert!(day.cause.contains("10,962.63"), "{}", day.cause);
     let original = recorded();
     assert_eq!(
