@@ -156,10 +156,12 @@
         "amount": null,
         "as_of": null,
         "blank_reason": {
-          "code": "NOT_READY",
-          "text": "증권사 보유 없음 — 계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+          "code": "UNJUDGEABLE",
+          "input": "원천 응답",
+          "quality": "값 없음",
+          "text": "모의 venue 미선언 — 배포 설정에 이 계좌의 paper 선언도, execd 상태 파일도 없음"
         },
-        "source": "DESK_MARKS"
+        "source": "BROKER_EVAL_SUM"
       },
       "invested": {
         "amount": null,
