@@ -954,7 +954,12 @@ pub(super) fn zone_notes(
     }
     if let Some(x) = lot.memory.entry_structure_lo {
         notes.push(observation("zone_x", x)?);
-        let h = super::super::zone_hard_stop(x, zone.cushion, lot.state.initial_stop());
+        let h = super::super::zone_hard_stop(
+            x,
+            zone.cushion,
+            lot.memory.atr_at_entry,
+            lot.state.initial_stop(),
+        );
         if h > 0 {
             notes.push(observation("zone_h", Price::new(h, x.scale())?)?);
         }

@@ -8753,11 +8753,19 @@ fn raise_cushion(cushion: i64, atr: Option<Price>, scale: u8) -> i64 {
         .map_or(cushion, |atr| cushion.max(atr.raw()))
 }
 
-/// `H` as a zone's record and the desk's zone block state it: `X` less the entry's cushion, never
-/// under the entry's hard stop `initial` — the stop a first fill's re-anchored `X` keeps
-/// ([`reanchor_x`]). Raw at `x`'s scale.
-pub(crate) fn zone_hard_stop(x: Price, cushion: i64, initial: Option<Price>) -> i64 {
-    let under = x.raw().saturating_sub(cushion);
+/// `H` as a zone's record and the desk's zone block state it: `X` less the raise cushion the
+/// runner's raises keep — the entry's `cushion` floored at its D1 ATR `atr` ([`raise_cushion`],
+/// 2026-10-29) — never under the entry's hard stop `initial`, the stop a first fill's re-anchored
+/// `X` keeps ([`reanchor_x`]). Raw at `x`'s scale.
+pub(crate) fn zone_hard_stop(
+    x: Price,
+    cushion: i64,
+    atr: Option<Price>,
+    initial: Option<Price>,
+) -> i64 {
+    let under = x
+        .raw()
+        .saturating_sub(raise_cushion(cushion, atr, x.scale()));
     initial
         .filter(|stop| stop.scale() == x.scale())
         .map_or(under, |stop| under.max(stop.raw()))
@@ -17271,18 +17279,30 @@ mod tests {
         assert_eq!(raise_cushion(4_900, None, 4), 4_900);
     }
 
-    /// 2026-10-29 (audit item 6(b)): a zone's `H` is `X` less the cushion, never under the entry's
-    /// hard stop — X 1,450 less 50 is 1,400 over a stop of 1,380; a re-anchored X 1,470 less the
-    /// scenario's 100 (1,370) states the stop 1,400 it kept; off its scale the stop is not read.
+    /// 2026-10-29 (audit item 6(b); the lead's 06:5x order): a zone's `H` is `X` less the raise
+    /// cushion, never under the entry's hard stop — X 1,450 less 50 is 1,400 over a stop of 1,380;
+    /// a re-anchored X 1,470 less the scenario's 100 (1,370) states the stop 1,400 it kept; off its
+    /// scale the stop is not read; with an entry ATR of 120 the cushion of 50 is floored at 120
+    /// (1,450 − 120 = 1,330 over a stop of 1,300).
     #[test]
     fn a_zone_states_no_hard_stop_under_the_entrys() {
         let at = |raw: i64, scale: u8| Price::new(raw, scale).expect("price");
-        assert_eq!(zone_hard_stop(at(1_450, 0), 50, Some(at(1_380, 0))), 1_400);
-        assert_eq!(zone_hard_stop(at(1_470, 0), 100, Some(at(1_400, 0))), 1_400);
-        assert_eq!(zone_hard_stop(at(1_470, 0), 100, None), 1_370);
         assert_eq!(
-            zone_hard_stop(at(1_470, 0), 100, Some(at(140_000, 2))),
+            zone_hard_stop(at(1_450, 0), 50, None, Some(at(1_380, 0))),
+            1_400
+        );
+        assert_eq!(
+            zone_hard_stop(at(1_470, 0), 100, None, Some(at(1_400, 0))),
+            1_400
+        );
+        assert_eq!(zone_hard_stop(at(1_470, 0), 100, None, None), 1_370);
+        assert_eq!(
+            zone_hard_stop(at(1_470, 0), 100, None, Some(at(140_000, 2))),
             1_370
+        );
+        assert_eq!(
+            zone_hard_stop(at(1_450, 0), 50, Some(at(120, 0)), Some(at(1_300, 0))),
+            1_330
         );
     }
 
