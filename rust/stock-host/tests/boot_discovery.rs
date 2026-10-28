@@ -764,6 +764,83 @@ fn a_boot_decides_on_the_live_breakout_its_history_holds() {
     assert_eq!(rig.rows(), rows, "no second candidate");
 }
 
+/// 2026-10-28 (install 20261028g): S04 re-versioned — 1.0.0 held `NO_NEW` beside a new 2.0.0
+/// member, the instrument holding 1.0.0's open candidate. The boot's view is taken all the same
+/// (the held version's candidate is no member's) and 2.0.0 discovers the live breakout on it at the
+/// first tick, the held candidate kept as it was; a further restart takes no view (2.0.0's own
+/// candidate is open) and discovers nothing again. (Here the held candidate stays `OBSERVING` —
+/// the fixture holds no trigger close — so before the fix its follow-up view would have carried
+/// the instrument too; a held `SCENARIO_READY` candidate, the production case, owes none: the
+/// boot's view is the only one.)
+#[test]
+fn a_boot_discovers_for_the_new_version_beside_a_held_versions_open_candidate() {
+    let mut rig = Rig::new(momentum_base());
+    rig.boot(evening(16, 0, 0), planner());
+    assert_eq!(rig.tick(evening(20, 0, 0)).inputs, 1);
+    let held = rig.candidates();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(held[0].0.contains(&format!("{S04}@1.0.0")), "{held:?}");
+
+    // The platform stops; S04 2.0.0 registers and the set re-versions S04 with 1.0.0 held.
+    let stop = evening(20, 15, 0);
+    rig.runner.take();
+    rig.runtime()
+        .release_offline(time(stop))
+        .expect("the stopped platform releases");
+    drop(rig.runtime.take());
+    let v2 = rig.dir.0.join("s04-v2.toml");
+    let text = std::fs::read_to_string(s04_source()).expect("the package");
+    let renamed = text.replacen("version = \"1.0.0\"", "version = \"2.0.0\"", 1);
+    assert_ne!(renamed, text);
+    std::fs::write(&v2, renamed).expect("S04 2.0.0 written");
+    packages::register(&rig.dir.0, &[v2], &At(stop + NS), "boot-discovery")
+        .expect("S04 2.0.0 registers");
+    packages::activate(
+        &rig.dir.0,
+        &[
+            Member::parse(&format!("{S04}@1.0.0=NO_NEW")).expect("member"),
+            Member::parse(&format!("{S04}@2.0.0")).expect("member"),
+        ],
+        1,
+        &At(stop + 2 * NS),
+        "boot-discovery",
+    )
+    .expect("S04 re-versioned, 1.0.0 held");
+
+    let boot = stop + 3 * NS;
+    rig.open_runtime(boot);
+    rig.boot(boot, planner());
+    let first = rig.tick(boot + 5 * NS);
+    assert_eq!(first.inputs, 0, "no fact arrives");
+    assert_eq!(
+        first.boot_views, 1,
+        "the held version's candidate keeps no boot view from the new member"
+    );
+    assert_eq!(
+        first.followup_views, 0,
+        "the boot's view carries the instrument"
+    );
+    let candidates = rig.candidates();
+    assert_eq!(candidates.len(), 2, "{candidates:?}");
+    assert!(
+        candidates.contains(&held[0]),
+        "the held candidate as it was"
+    );
+    let new = candidates
+        .iter()
+        .find(|candidate| candidate.0.contains(&format!("{S04}@2.0.0")))
+        .expect("2.0.0 discovered");
+    assert_eq!(new.1, CandidateState::Observing);
+    assert_eq!(new.2, detected_at(), "the detection's instant");
+    let rows = rig.rows();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+
+    rig.boot(boot + HOUR, planner());
+    let again = rig.tick(boot + HOUR + 5 * NS);
+    assert_eq!(again.boot_views, 0, "2.0.0's own candidate is open");
+    assert_eq!(rig.rows(), rows, "nothing discovered again");
+}
+
 /// A history without a live detection: the boot's views are decided on and
 /// nothing is discovered.
 #[test]

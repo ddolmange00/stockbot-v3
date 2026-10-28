@@ -63,7 +63,9 @@
 //!    demand the candidates make). So the first tick that decides also hands
 //!    the decision inputs and the scan common truth's view, at the tick's
 //!    instant, of every instrument a view has shown since the boot that the
-//!    tick's own views do not carry and that has no open candidate
+//!    tick's own views do not carry and that has no open candidate of a deployed member's version
+//!    — a candidate of a version held `NO_NEW` beside its re-versioned member keeps nothing from
+//!    the new version's discovery (2026-10-28, install 20261028g)
 //!    ([`TickReport::boot_views`]); management never sees them. What an
 //!    uninterrupted runner signalled already is not signalled again — the
 //!    discovery planner reads what was signalled back from the candidate
@@ -178,7 +180,7 @@
 //! and waits otherwise, exactly as on a delivered view; the entry is decided
 //! on the next delivered view. The first tick that decides after a boot owes
 //! it to every instrument with an `OBSERVING` candidate (the boot's views skip
-//! instruments with open candidates), so a restarted runner owes what an
+//! instruments with open candidates of a member's version), so a restarted runner owes what an
 //! uninterrupted one owed. A refused commit owes it again.
 //!
 //! # No journal
@@ -7724,20 +7726,25 @@ impl Runner {
     /// The boot's views (module doc, "Boot" step 6): common truth's view at
     /// `at_ns` of every instrument a view has shown since the boot — the
     /// journal replay's and the daily warmup's included — that the tick's own
-    /// views do not carry and that has no open candidate, or whose views were
-    /// withheld while a restated daily feed caught up, in id order
-    /// (`delivery_seq` 0: none of them is a delivery).
+    /// views do not carry and that has no open candidate of a deployed member's version, or whose
+    /// views were withheld while a restated daily feed caught up, in id order
+    /// (`delivery_seq` 0: none of them is a delivery). A candidate of a version held `NO_NEW`
+    /// beside its strategy's member, or of a strategy the set no longer deploys, is no member's:
+    /// the members discover on its instrument at the boot as on any other (2026-10-28 — install
+    /// 20261028g re-versioned the packages and their new versions discovered nothing at the boot
+    /// on every instrument an old version's waiting candidate held, until its next fact).
     fn boot_views(&self, drained: &[TruthView], at_ns: i64) -> Result<Vec<TruthView>> {
         let carried: BTreeSet<&str> = drained.iter().map(|v| v.instrument.as_str()).collect();
         let mut views = Vec::new();
         for (instrument, market) in &self.markets {
             if carried.contains(instrument.as_str())
                 || (!self.withheld.contains(instrument)
-                    && !self
+                    && self
                         .scan
                         .candidates()
                         .open_for_instrument(instrument)
-                        .is_empty())
+                        .iter()
+                        .any(|record| self.member_version(record.id())))
             {
                 continue;
             }
@@ -7748,6 +7755,17 @@ impl Runner {
             );
         }
         Ok(views)
+    }
+
+    /// Whether `id` is of its strategy's deployed member's version (not a version held `NO_NEW`
+    /// beside it, nor a strategy the set no longer deploys).
+    fn member_version(&self, id: &stock_domain::candidate::CandidateId) -> bool {
+        self.active
+            .members
+            .get(id.strategy_id())
+            .is_some_and(|member| {
+                member.verified.compiled.frozen.ir.identity.version == id.strategy_version()
+            })
     }
 
     /// [`TickReport::setups_not_healthy`] of `views`: each view whose
