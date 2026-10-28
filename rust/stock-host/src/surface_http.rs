@@ -335,7 +335,8 @@ pub async fn start_with_commands(
     });
     // The first tick, while the socket answers (2026-10-28: serving began only after it, so a
     // first tick that never landed left 9120 bound and silent): until it lands every `/api`
-    // route, health too, answers 503 `IMPORTER_FIRST_TICK` at once (`server::first_tick_gate`).
+    // route but health answers 503 `IMPORTER_FIRST_TICK` at once (`server::first_tick_gate`) and
+    // health says the first tick is running.
     let primed = tokio::task::spawn_blocking(move || {
         materializer.prime();
         materializer

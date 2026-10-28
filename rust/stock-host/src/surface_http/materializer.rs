@@ -1560,8 +1560,9 @@ impl Materializer {
     }
 
     /// Runs the first tick now and marks the importer running. The socket answers meanwhile:
-    /// health and every other `/api` route say `IMPORTER_FIRST_TICK` until it lands
-    /// (`server::first_tick_gate`), so nothing is served unpublished and nothing waits on it.
+    /// every `/api` route but health says `IMPORTER_FIRST_TICK` until it lands and health says
+    /// the first tick runs (`server::first_tick_gate`) — nothing unpublished is served and
+    /// nothing waits on it.
     pub fn prime(&mut self) -> TickReport {
         self.store.status.running.store(true, Ordering::Release);
         let started = now_us();
