@@ -26,6 +26,8 @@ Two triggers, one job:
    writes in the KR session (08:25~15:40 KST, :func:`kr_company_news.in_session`): a run inside it asks nothing
    (``KR_SESSION_NO_LAKE_WRITES``); the fetch deadline is the earliest of ``--deadline-kst``, the next 08:25 KST less
    :data:`PRODUCE_MARGIN_S` (the consensus commit must land before it) and the fetch limit less :data:`FETCH_MARGIN_S`.
+   A KR run that may fetch first runs the KR news's 21-day prune (Naver Search API terms K1, ``kr_company_news.prune`` — the
+   same step that job runs first, every run): the items this job stores are pruned on the same rule.
 3. produce — ``stock-analysis consensus --market US --mode commit`` after an earnings read (the reads into ``consensus.v1``).
 4. after — ``stock-analysis grade-inputs`` again on the same names (``--mode commit`` with ``--restate``).
 5. record — one JSON line per run in ``<data>/state/grade_inputs/<M>-<market date>.jsonl`` (:data:`KEEP_DAYS`): per name and grade
@@ -53,6 +55,7 @@ import _refdata as rd
 from _common import single_run
 from _logkeep import prune_dated_logs
 from kr_company_news import in_session, next_session_ns
+from kr_company_news import prune as prune_kr_news
 
 JOB = "grade_inputs"
 KST = timezone(timedelta(hours=9))
@@ -61,7 +64,7 @@ DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
 DEFAULT_SURFACE_BIN = r"C:\stock\bin\stock-surface.exe"
 #: producer code (``grade_inputs::Fetch``) -> its market.
 PRODUCERS = {"FINNHUB_EARNINGS": "US", "FINNHUB_NEWS": "US", "NAVER_NEWS": "KR"}
-TIMEOUTS = {"plan": 900, "fetch": 2400, "produce": 900, "after": 900}
+TIMEOUTS = {"plan": 900, "prune": 900, "fetch": 2400, "produce": 900, "after": 900}
 #: The fetches stop this long before the analysis lake closes (08:25 KST): the consensus commit lands before it.
 PRODUCE_MARGIN_S = 180
 #: A fetch's ``--deadline-ns`` is at most its start + the fetch limit less this — it stops itself and prints its summary.
@@ -72,15 +75,28 @@ NS = 1_000_000_000
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="stock grade input fill (the names that need a grade, only what they lack)")
+    parser = argparse.ArgumentParser(
+        description="stock grade input fill (the names that need a grade, only what they lack)"
+    )
     parser.add_argument("--market", required=True, choices=("KR", "US"))
     parser.add_argument("--data-root", default=str(rd.default_data_root()))
     parser.add_argument("--runtime-state", action="append", default=[])
-    parser.add_argument("--symbol", default=None, help="one name (a 종목분석 request) instead of the runner's names")
-    parser.add_argument("--env-file", default="env/trade.env",
-                        help="FINNHUB_API_KEY · NAVER_CLIENT_ID · NAVER_CLIENT_SECRET 가 든 env 파일(바이너리가 이름으로만 읽는다)")
-    parser.add_argument("--restate", action="store_true", help="write the names' story rows after the fetch")
-    parser.add_argument("--deadline-kst", default=None, help="HH:MM of the run's Seoul day: no fetch started past it")
+    parser.add_argument(
+        "--symbol", default=None, help="one name (a 종목분석 request) instead of the runner's names"
+    )
+    parser.add_argument(
+        "--env-file",
+        default="env/trade.env",
+        help="FINNHUB_API_KEY · NAVER_CLIENT_ID · NAVER_CLIENT_SECRET 가 든 env 파일(바이너리가 이름으로만 읽는다)",
+    )
+    parser.add_argument(
+        "--restate", action="store_true", help="write the names' story rows after the fetch"
+    )
+    parser.add_argument(
+        "--deadline-kst",
+        default=None,
+        help="HH:MM of the run's Seoul day: no fetch started past it",
+    )
     parser.add_argument("--max-calls", type=int, default=None)
     parser.add_argument("--compute-bin", default=DEFAULT_COMPUTE_BIN)
     parser.add_argument("--filings-bin", default=DEFAULT_FILINGS_BIN)
@@ -113,7 +129,9 @@ def run_step(command: list[str], step: str, log) -> tuple[int, list[str]]:
     lines = (proc.stdout + proc.stderr).splitlines()
     for line in lines:
         log(line)
-    log(f"{step}: {Path(command[0]).name} {command[1]} exit={proc.returncode} ({time.monotonic() - started:.1f}s)")
+    log(
+        f"{step}: {Path(command[0]).name} {command[1]} exit={proc.returncode} ({time.monotonic() - started:.1f}s)"
+    )
     return proc.returncode, lines
 
 
@@ -131,14 +149,23 @@ def summary_of(lines: list[str]) -> dict | None:
     return None
 
 
-def fetch_command(code: str, args: argparse.Namespace, data_root: Path, names: Path, deadline_ns: int) -> list[str]:
+def fetch_command(
+    code: str, args: argparse.Namespace, data_root: Path, names: Path, deadline_ns: int
+) -> list[str]:
     """The producer ``code``'s one-name-set read (module doc, step 2)."""
     if code == "NAVER_NEWS":
         command = [args.surface_bin, "kr-company-news", "--data-root", str(data_root),
                    "--producer-env-file", args.env_file]  # fmt: skip
     else:
         verb = "finnhub-earnings" if code == "FINNHUB_EARNINGS" else "finnhub-pass"
-        command = [args.filings_bin, verb, "--data-root", str(data_root), "--env-file", args.env_file]
+        command = [
+            args.filings_bin,
+            verb,
+            "--data-root",
+            str(data_root),
+            "--env-file",
+            args.env_file,
+        ]
     command += ["--grade-fill", str(names), "--deadline-ns", str(deadline_ns)]
     if args.max_calls:
         command += ["--max-calls", str(args.max_calls)]
@@ -173,7 +200,11 @@ def merge(before: dict, after: dict | None, outcomes: dict[str, dict]) -> list[d
                    "asked": asked, "not_fetched": item.get("not_fetched")}  # fmt: skip
             if asked:
                 row["outcome"] = outcome_text(outcomes.get(asked, {"skipped": "NOT_PLANNED"}))
-            row["after"] = state_of(later_items[item["item"]]) if item["item"] in later_items else "NOT_JUDGED_AFTER"
+            row["after"] = (
+                state_of(later_items[item["item"]])
+                if item["item"] in later_items
+                else "NOT_JUDGED_AFTER"
+            )
             items.append(row)
         out.append({
             "symbol": name["symbol"], "sources": name.get("sources"),
@@ -247,10 +278,19 @@ def _run(args, data_root: Path, started: datetime, clock, step, log, trigger: st
             return rd.EXIT_USAGE
         if now_ns >= deadline:
             blocked = "DEADLINE_PASSED"
+    pruned = None
+    if args.market == "KR" and not blocked:
+        pruned = prune_kr_news(
+            args, data_root, lambda command, kind, log: step(command, kind, log)[0], log
+        )
     outcomes: dict[str, dict] = {}
     for code_name, market in PRODUCERS.items():
         names = work / f"{code_name}.txt"
-        symbols = [s for s in names.read_text(encoding="utf-8").splitlines() if s.strip()] if names.is_file() else []
+        symbols = (
+            [s for s in names.read_text(encoding="utf-8").splitlines() if s.strip()]
+            if names.is_file()
+            else []
+        )
         if market != args.market or not symbols:
             continue
         if blocked:
@@ -262,7 +302,9 @@ def _run(args, data_root: Path, started: datetime, clock, step, log, trigger: st
             outcomes[code_name] = {"asked": len(symbols), "skipped": "PRODUCER_NOT_DEPLOYED"}
             log(f"{code_name}: 실행 파일 없음 {binary}")
             continue
-        fetched, lines = step(fetch_command(code_name, args, data_root, names, deadline), "fetch", log)
+        fetched, lines = step(
+            fetch_command(code_name, args, data_root, names, deadline), "fetch", log
+        )
         outcomes[code_name] = {"asked": len(symbols), "exit": fetched, "summary": summary_of(lines)}
 
     # 3. produce — the earnings reads into consensus.v1, before the analysis lake closes.
@@ -278,7 +320,9 @@ def _run(args, data_root: Path, started: datetime, clock, step, log, trigger: st
 
     # 4. after — the same names again (their story rows written with --restate).
     names_file = work / "names.txt"
-    names_file.write_text("".join(f"{n['symbol']}\n" for n in before.get("names", [])), encoding="utf-8")
+    names_file.write_text(
+        "".join(f"{n['symbol']}\n" for n in before.get("names", [])), encoding="utf-8"
+    )
     after = None
     after_exit = None
     if before.get("names"):
@@ -297,7 +341,7 @@ def _run(args, data_root: Path, started: datetime, clock, step, log, trigger: st
         "candidate_session": before.get("candidate_session"), "names_from": before.get("names_from"),
         "runtime_status": before.get("runtime_status"),
         "fetch_deadline": rd.utc_iso(datetime.fromtimestamp(deadline / NS, tz=UTC)), "fetch_blocked": blocked,
-        "fetch": outcomes, "produce": produce, "after_exit": after_exit,
+        "kr_news_prune_exit": pruned, "fetch": outcomes, "produce": produce, "after_exit": after_exit,
         "after_basis": ("RESTATED" if (after or {}).get("restated") else
                         f"NOT_RESTATED:{(after or {}).get('restate_refused')}" if args.restate else
                         "JUDGED_NOT_WRITTEN — the market's whole story run at its slot writes it"),
@@ -320,7 +364,7 @@ def _run(args, data_root: Path, started: datetime, clock, step, log, trigger: st
         f"등급 {record['summary']['graded_before']} → {record['summary']['graded_after']}")  # fmt: skip
     failed = any(o.get("exit") not in (None, 0) for o in outcomes.values())
     failed = failed or (produce is not None and produce.get("exit") not in (None, 0))
-    failed = failed or (after_exit not in (None, 0))
+    failed = failed or (after_exit not in (None, 0)) or (pruned not in (None, 0))
     return rd.EXIT_PARTIAL if failed else rd.EXIT_OK
 
 

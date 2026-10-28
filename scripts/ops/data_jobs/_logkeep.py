@@ -25,7 +25,11 @@ def prune_dated_logs(
     ``.jsonl`` records too) older than ``keep_days`` before ``today``; return their names."""
     cutoff = today - timedelta(days=keep_days)
     removed: list[str] = []
-    dated = _DATED if suffix == ".log" else re.compile(rf"^(?:.+-)?(\d{{4}}-\d{{2}}-\d{{2}}){re.escape(suffix)}$")
+    dated = (
+        _DATED
+        if suffix == ".log"
+        else re.compile(rf"^(?:.+-)?(\d{{4}}-\d{{2}}-\d{{2}}){re.escape(suffix)}$")
+    )
     try:
         entries = list(Path(directory).iterdir())
     except OSError:

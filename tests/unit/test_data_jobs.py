@@ -975,7 +975,7 @@ def test_grade_inputs_job_fetches_the_survivors_missing_inputs_only(tmp_path):
     # Each producer got the plan's file of its names — the survivors that lack its input, nobody else.
     assert bins.passed == {"finnhub-earnings": ["AAPL"], "finnhub-pass": ["AAPL"]}
     deadline = int(datetime(2026, 10, 28, 11, 58, tzinfo=UTC).timestamp()) * 1_000_000_000
-    for kind, command in bins.calls[1:3]:
+    for _kind, command in bins.calls[1:3]:
         assert command[command.index("--deadline-ns") + 1] == str(deadline)
         assert command[command.index("--env-file") + 1] == "env/trade.env"  # the path, never its values
     assert bins.calls[3][1][1:3] == ["consensus", "--market"]
@@ -1001,8 +1001,8 @@ def test_grade_inputs_job_fetches_the_survivors_missing_inputs_only(tmp_path):
 
 def test_grade_inputs_job_asks_nothing_inside_the_kr_session_and_restates_a_request(tmp_path):
     """The analysis lake takes no writes in the KR session (08:25~15:40 KST): a run inside it asks no producer and
-    records why (``KR_SESSION_NO_LAKE_WRITES``), the item staying missing with its cause. A desk request (``--symbol``)
-    plans that one name and writes its story rows after (``--mode commit``)."""
+    records why (``KR_SESSION_NO_LAKE_WRITES``), the item staying missing with its cause — and prunes nothing either. A
+    desk request (``--symbol``) plans that one name and writes its story rows after (``--mode commit``)."""
     from datetime import UTC, datetime
 
     module = _load("grade_inputs")
@@ -1027,8 +1027,11 @@ def test_grade_inputs_job_asks_nothing_inside_the_kr_session_and_restates_a_requ
     bins.calls.clear()
     outside = datetime(2026, 10, 28, 8, 0, tzinfo=UTC)  # 17:00 KST
     assert module.main(argv, clock=lambda: outside, step=bins.step) == 0
-    assert [kind for kind, _ in bins.calls] == ["plan", "fetch", "after"]
-    fetch = bins.calls[1][1]
+    # The KR news's 21-day prune first (terms K1, kr_company_news.prune), then the one-name read.
+    assert [kind for kind, _ in bins.calls] == ["plan", "prune", "fetch", "after"]
+    assert bins.calls[1][1][1:3] == ["prune-news", "--market"]
+    assert _grade_record(data_root, "KR")["kr_news_prune_exit"] == 0
+    fetch = bins.calls[2][1]
     assert fetch[1] == "kr-company-news" and fetch[fetch.index("--producer-env-file") + 1] == "env/trade.env"
     assert bins.passed["kr-company-news"] == ["005930"]
     # A plan that did not run asks nothing and records nothing.
