@@ -5414,6 +5414,67 @@ fn the_grade_fill_record_decides_over_a_run_no_newer_than_it() {
     assert!(condition.contains("story run 2026-09-21"), "{condition}");
 }
 
+/// 2026-10-28 (coordinator: the event packages get the S/A gate too): a draft with no score card
+/// (S04's here, as S07 / S08's PB-EVT) on a package that declares `[entry] stock_grades` is graded
+/// from the sources alone, in the order every card follows (record, then the story run with its
+/// as-of, then ungraded): an S story enters; a C story and no story at all are refused at g19c6,
+/// "(no score card)" in the condition. A package declaring none gates nothing (the C stock enters).
+#[test]
+fn a_draft_without_a_card_is_gated_on_the_stocks_own_grade() {
+    let at = at_default();
+    let story_day = NaiveDate::from_ymd_opt(2026, 9, 21).expect("the run's session");
+    let case_with = |story: Option<&[(&str, f64)]>, declared: bool| {
+        let mut case = Case::new(at);
+        if declared {
+            case.active
+                .members
+                .get_mut(S04)
+                .expect("the S04 member")
+                .verified
+                .compiled
+                .frozen
+                .ir
+                .entry
+                .stock_grades = Some(vec!["S".to_owned(), "A".to_owned()]);
+        }
+        let id = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+        let score = default_score(at, "KRX:000660");
+        let score = match story {
+            Some(columns) => score.with_story(story_day, columns),
+            None => score,
+        };
+        case.raw.score.insert("KRX:000660".to_owned(), score);
+        (case, id)
+    };
+
+    let (case, _) = case_with(Some(STORY_S), true);
+    assert_eq!(case.ok().plans.len(), 1, "an S stock enters without a card");
+
+    for (story, stated) in [(Some(STORY_C), "grade C"), (None, "ungraded")] {
+        let (case, id) = case_with(story, true);
+        let row = assert_refused_by(
+            &case,
+            &id,
+            CandidateDirective::ReleaseTrigger {
+                candidate: id.clone(),
+                reason: NoTradeReason::CapitalDeny,
+                marker: Some("WATCH_GRADE_NOT_ADMITTED".to_owned()),
+            },
+        );
+        let condition = row.missing_condition().unwrap_or_default().to_owned();
+        assert!(
+            condition.starts_with(&format!(
+                "GATE_STOCK_GRADE_NOT_ADMITTED: BASE (no score card) stock {stated}"
+            )),
+            "{condition}"
+        );
+        assert!(condition.contains("(S·A, rule stock-grade."), "{condition}");
+    }
+
+    let (case, _) = case_with(Some(STORY_C), false);
+    assert_eq!(case.ok().plans.len(), 1, "no declaration, no gate");
+}
+
 /// Lead 46 pre-install review 8 (decision h, one order): the grade orders every draft of a
 /// tick, setup or not. A C2 T4 setup draft scored C ([`C_GRADE_PULL`], admitted here: the entry
 /// grades widened to C) is judged after a breakout draft with no card

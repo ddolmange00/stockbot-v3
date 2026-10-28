@@ -262,6 +262,28 @@ pub fn held_story(
     }
 }
 
+/// 2026-10-28 (the S/A gate on every new entry): `instrument`'s stock grade read from `sources` alone,
+/// for a draft whose playbook has no score card (PB-EVT) — the grade fill's record when it is no
+/// older than the story run read (`StockGradeRecord::supersedes`), else the run's grade card
+/// (`story::grade_story` → `profile::grade_of`, the run's as-of one session back at most), else
+/// ungraded with the readings' cause. The one order every card follows.
+pub fn stock_grade_of(
+    sources: &Sources,
+    market: stock_domain::market::MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> stock_strategy::playbook::profile::Graded {
+    let readings = story_readings(sources, market, instrument, now_ns);
+    if let Some(record) = sources
+        .grade_record(market, instrument)
+        .filter(|record| record.supersedes(readings.session))
+    {
+        return record.graded.clone();
+    }
+    let card = story::grade_story(&readings.inputs, &readings.states);
+    stock_strategy::playbook::profile::grade_of(&card, &readings.causes)
+}
+
 /// [`held_story`]'s answer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeldStory {

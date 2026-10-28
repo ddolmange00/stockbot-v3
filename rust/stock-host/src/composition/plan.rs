@@ -2054,6 +2054,10 @@ struct Prepared<'a> {
     /// The stock grades the package admits a new entry at (`entry.stock_grades`, 정민님 2026-10-28;
     /// `g19c6`, [`stock_grade_refusal`]); `None` = the package gates no stock grade.
     stock_grades: Option<Vec<StockGrade>>,
+    /// 2026-10-28: the stock's grade for a draft with no score card (PB-EVT), read from the gate
+    /// table's sources (`stock_features::score_supply::stock_grade_of` — record, then run, then
+    /// ungraded); `None` = not read (no card wanted it, or a given preview card).
+    cardless_grade: Option<Graded>,
     /// The entry archetype the package's discovery rule declares, when it is not a setup
     /// rule (the intraday momentum rule: `BREAKOUT`, 300 bp) — the cap its trigger fires
     /// under ([`Prepared::limit_rule`]).
@@ -4015,10 +4019,27 @@ fn prepare_with<'a>(
         setup.timing = timing;
     }
     // STR-32 §0-2: the playbook card, for a draft the planner can size.
+    let read_sources = match &card {
+        Card::Read(sources) => Some(*sources),
+        Card::Given(_) => None,
+    };
     let card = match (&usable, card) {
         (Ok(_), Card::Read(sources)) => card_of(draft, &compiled.frozen.ir, input, sources, now)?,
         (Ok(_), Card::Given(card)) => *card,
         (Err(_), _) => None,
+    };
+    // 2026-10-28: a package that gates stock grades but whose draft has no card (PB-EVT) still
+    // reads the stock's grade — the same record, run and as-of order as a card's.
+    let cardless_grade = match (&card, read_sources) {
+        (None, Some(sources)) if compiled.frozen.ir.entry.stock_grades.is_some() => {
+            Some(stock_features::score_supply::stock_grade_of(
+                sources,
+                input.market.market,
+                candidate.instrument_id(),
+                now,
+            ))
+        }
+        _ => None,
     };
     Ok(Prepared {
         draft,
@@ -4043,6 +4064,7 @@ fn prepare_with<'a>(
         card,
         graded: ScenarioFactory::of(&compiled.frozen.ir) == Ok(ScenarioFactory::SetupV2),
         stock_grades: compiled.frozen.ir.entry.admitted_stock_grades(),
+        cardless_grade,
         rule_archetype: compiled
             .frozen
             .ir
@@ -4900,6 +4922,51 @@ fn stock_grade_refusal(
     ))
 }
 
+/// 2026-10-28 (`g19c6` for a draft with no score card — PB-EVT, 정민님 "S,A급 종목만, 모든 새 진입"): the
+/// stock's grade read from the sources ([`Prepared::cardless_grade`]) outside the package's
+/// admitted grades refuses `GATE_STOCK_GRADE_NOT_ADMITTED` as a card's does; a grade not read
+/// (a given preview card) judges nothing here.
+fn cardless_stock_grade_refusal(entry: &Prepared<'_>) -> Option<(ScoreRefusal, Refusal)> {
+    let admitted = entry.stock_grades.as_ref()?;
+    let graded = entry.cardless_grade.as_ref()?;
+    if admits_stock_grade(graded, admitted) {
+        return None;
+    }
+    let admitted = admitted
+        .iter()
+        .map(|grade| grade.code())
+        .collect::<Vec<_>>()
+        .join("·");
+    let stated = match graded {
+        Graded::Grade {
+            grade,
+            story_ppm,
+            basis,
+        } => {
+            let (used, all) = basis.items();
+            format!(
+                "grade {} (story_ppm {story_ppm}, {used}/{all} items, weight_used_ppm {}, missing {})",
+                grade.code(),
+                basis.weight_used_ppm,
+                missing_words(basis),
+            )
+        }
+        Graded::Ungraded { cause } => format!("ungraded ({cause})"),
+    };
+    Some((
+        ScoreRefusal::StockGradeNotAdmitted,
+        entry.refusal(
+            Gate::Size,
+            NoTradeReason::CapitalDeny,
+            format!(
+                "GATE_STOCK_GRADE_NOT_ADMITTED: {} (no score card) stock {stated} is not an admitted stock grade ({admitted}, rule {}) - no new entry",
+                entry.draft.candidate_id.structural_scope(),
+                stock_strategy::playbook::profile::STOCK_GRADE_RULE,
+            ),
+        ),
+    ))
+}
+
 /// A grade basis' missing items as `id:CAUSE` joined by `,` (`none` when none).
 fn missing_words(basis: &GradeBasis) -> String {
     if basis.missing.is_empty() {
@@ -5123,6 +5190,10 @@ fn below_threshold(
     grades: &EntryGrades,
 ) -> Option<(ScoreRefusal, Refusal)> {
     let Some(full) = card else {
+        // 2026-10-28: a draft without a card on a package that gates stock grades (PB-EVT).
+        if let Some(refused) = cardless_stock_grade_refusal(entry) {
+            return Some(refused);
+        }
         return ungraded(entry);
     };
     let card = &full.card;
@@ -7840,6 +7911,16 @@ fn prepare_starter<'a>(
         Ok(_) => card_of(draft, &compiled.frozen.ir, input, sources, now)?,
         Err(_) => None,
     };
+    // 2026-10-28: the stock grade of a draft with no card, as `prepare_with`'s.
+    let cardless_grade =
+        (card.is_none() && compiled.frozen.ir.entry.stock_grades.is_some()).then(|| {
+            stock_features::score_supply::stock_grade_of(
+                sources,
+                input.market.market,
+                candidate.instrument_id(),
+                now,
+            )
+        });
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,
@@ -7863,6 +7944,7 @@ fn prepare_starter<'a>(
         card,
         graded: ScenarioFactory::of(&compiled.frozen.ir) == Ok(ScenarioFactory::SetupV2),
         stock_grades: compiled.frozen.ir.entry.admitted_stock_grades(),
+        cardless_grade,
         rule_archetype: compiled
             .frozen
             .ir

@@ -31,7 +31,8 @@
     "FIX-1021 (2026-10-21, the entry round): S04 1.8.0, S04R 1.3.0, S03S / S06 / S09 1.4.0, S10 1.3.0 and S12 1.1.0 (entries rest at E, the T4 hold gone, M15 optional, the accel keys) carry their predecessors' rows - ranks, values and statuses as they were; their position policies are unchanged, so every pm is the predecessor's.",
     "FIX-1025 C6(d) (2026-10-25): the V2-pin round - S03S / S06 / S09 1.5.0, S04 1.9.0, S04R / S10 1.4.0, S07 / S08 1.3.0 (playbook PM, EVT_PLAYBOOK_PM_PACKAGES), S12 1.2.0, S13 / S14 1.1.0 carry their predecessors' rows (rank, value, status as they were), each with its own pm (hard_stop_cushion_atr 0.25, stop_width_cap_pct 20, profile weights 2,1,1 and leg gap 0.75) and cap C20; S11 1.2.0 has no pair row (as 1.1.0).",
     "V3 score tables (2026-10-26): the V3-pin round - S03S / S06 / S09 1.6.0, S04 1.10.0, S04R / S10 1.5.0, S12 1.3.0, S13 / S14 1.2.0 carry their predecessors' rows (rank, value, status, cap_variant as they were); only [scenario] score_policy_ref moves (PLAYBOOK_SCORE_V2 -> V3), so every pm is the predecessor's; S11 1.3.0 has no pair row (as 1.2.0).",
-    "2026-10-28 round (stock grade S/A entry gate declared, [entry] stock_grades): S03S / S06 / S09 1.7.0, S04 1.11.0, S04R / S10 1.6.0, S12 1.4.0, S13 / S14 1.3.0 carry their predecessors' rows - the same PM axis"
+    "2026-10-28 round (stock grade S/A entry gate declared, [entry] stock_grades): S03S / S06 / S09 1.7.0, S04 1.11.0, S04R / S10 1.6.0, S12 1.4.0, S13 / S14 1.3.0 carry their predecessors' rows - the same PM axis",
+    "10-28 follow-up round: S07 / S08 1.4.0 declare the stock grade gate (read without a card)"
   ],
   "pm_axes": [
     {
@@ -4934,6 +4935,51 @@
       "prereg_rank": 36,
       "rank": 36,
       "value_ppm": 0,
+      "max_concurrent": 2,
+      "ladder_dependent": false,
+      "measurement": null
+    },
+    {
+      "setup": "F3_GAPDOWN_RECLAIM",
+      "timing": "T6_AT_CLOSE",
+      "package": "S07_EVENT_GAP_FILL@1.4.0",
+      "cap_variant": "C20",
+      "pm": "4.0.0+SWING_PM_V4@1.0.0#e2b14da6610cd975c5f08b839e0887660b537d2dbb3c01a0e96b83d7687b48a0+playbook-pm.2026-10-19.1",
+      "source": "PREREGISTERED",
+      "status": "MEASUREMENT_INSUFFICIENT",
+      "prereg_rank": 33,
+      "rank": 23,
+      "value_ppm": -84791,
+      "max_concurrent": 2,
+      "ladder_dependent": false,
+      "measurement": null
+    },
+    {
+      "setup": "F2_POST_GAP_PULLBACK",
+      "timing": "T4_LIMIT_AT_LINE",
+      "package": "S08_EVENT_CONTINUATION@1.4.0",
+      "cap_variant": "C20",
+      "pm": "4.0.0+SWING_PM_V4@1.0.0#aad78cdbf4dd2da31ae4ac0b1cde0c57f2a4f622373648cddd331d6bef381631+playbook-pm.2026-10-19.1",
+      "source": "PREREGISTERED",
+      "status": "MEASUREMENT_INSUFFICIENT",
+      "prereg_rank": 32,
+      "rank": 26,
+      "value_ppm": -133150,
+      "max_concurrent": 2,
+      "ladder_dependent": false,
+      "measurement": null
+    },
+    {
+      "setup": "F1_EPISODIC_PIVOT",
+      "timing": "T1_OPEN_RANGE",
+      "package": "S08_EVENT_CONTINUATION@1.4.0",
+      "cap_variant": "C20",
+      "pm": "4.0.0+SWING_PM_V4@1.0.0#aad78cdbf4dd2da31ae4ac0b1cde0c57f2a4f622373648cddd331d6bef381631+playbook-pm.2026-10-19.1",
+      "source": "PREREGISTERED",
+      "status": "MEASUREMENT_INSUFFICIENT",
+      "prereg_rank": 31,
+      "rank": 29,
+      "value_ppm": -281918,
       "max_concurrent": 2,
       "ladder_dependent": false,
       "measurement": null

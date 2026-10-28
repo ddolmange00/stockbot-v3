@@ -523,7 +523,7 @@ fn every_package_pm_is_the_priority_table_s() {
 /// `priority_row_missing` only at run time.
 #[test]
 fn every_playbook_version_pm_is_the_priority_table_s() {
-    const PLAYBOOK_VERSIONS: [(&str, &str); 64] = [
+    const PLAYBOOK_VERSIONS: [(&str, &str); 66] = [
         ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
         ("S03S_SWING_PULLBACK_BUY", "1.2.1"),
         ("S04_SWING_BREAKOUT", "1.6.0"),
@@ -593,6 +593,9 @@ fn every_playbook_version_pm_is_the_priority_table_s() {
         ("S12_STRUCTURE_PULLBACK", "1.4.0"),
         ("S13_EARLY_UPTREND", "1.3.0"),
         ("S14_ADVERSE_ABSORB", "1.3.0"),
+        // The event packages' gate round (2026-10-28).
+        ("S07_EVENT_GAP_FILL", "1.4.0"),
+        ("S08_EVENT_CONTINUATION", "1.4.0"),
     ];
     let table: serde_json::Value =
         serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
@@ -1048,10 +1051,14 @@ fn the_v3_round_moves_only_the_score_pin() {
 /// the scenario, capital, position (the same PM axis, so the priority rows carry), data contract,
 /// discovery, exit, execution and validation are the predecessor's, and the entry is the
 /// predecessor's but for the declared grades. A package that declares none gates no stock grade.
+/// S07 / S08 1.4.0 are the follow-up (their PB-EVT drafts have no card: the planner reads the
+/// stock's grade from the sources alone).
 #[test]
 fn the_10_28_round_declares_only_the_stock_grades() {
     use stock_strategy::playbook::profile::StockGrade;
-    const ROUND: [(&str, &str, &str); 10] = [
+    const ROUND: [(&str, &str, &str); 12] = [
+        ("S07_EVENT_GAP_FILL", "1.3.0", "1.4.0"),
+        ("S08_EVENT_CONTINUATION", "1.3.0", "1.4.0"),
         ("S03S_SWING_PULLBACK_BUY", "1.6.0", "1.7.0"),
         ("S04_SWING_BREAKOUT", "1.10.0", "1.11.0"),
         ("S04_SWING_RETEST", "1.5.0", "1.6.0"),
