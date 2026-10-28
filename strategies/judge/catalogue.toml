@@ -905,6 +905,7 @@ note = "adds taken < the playbook variant's max_adds"
 [[predicate]]
 name = "stop_ge_avg"
 unknown = "skip"
+under_not = "judgment state the host always has (the lot's stop in force and its average): never unknown"
 owner = "de"
 note = "the stop at or above the average; read on the raised stop when the add follows a raise in the tick (compose step 3)"
 
