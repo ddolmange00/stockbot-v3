@@ -697,7 +697,7 @@ fn the_grade_fill_plans_the_runners_names_only() {
     );
     // The records against the plan: 100003's news FETCHED_NOW, the others' still MISSING with the
     // producer's outcome; the earnings growth MISSING (the statement lands at the next
-    // analysis_universe), the up/down volume PRESENT.
+    // analysis_universe).
     let asked = gi::asked_of(&doc);
     let outcomes: BTreeMap<String, String> = [
         ("NAVER_NEWS".to_owned(), "EXIT_0".to_owned()),
@@ -725,7 +725,16 @@ fn the_grade_fill_plans_the_runners_names_only() {
             Some("EXIT_0".to_owned())
         )
     );
-    assert_eq!(state_of("100005", story::SMART_MONEY_UD).0, gi::PRESENT);
+    // The up/down volume needs 50 bars (the synthetic market holds 24): missing, its cause kept,
+    // nothing asked (no one-name producer).
+    assert_eq!(
+        state_of("100005", story::SMART_MONEY_UD),
+        (
+            gi::MISSING.to_owned(),
+            Some("D1_HISTORY_SHORT".to_owned()),
+            None
+        )
+    );
     assert_eq!(
         state_of("100007", story::EARN_GROWTH).1.as_deref(),
         Some("NO_STATEMENT")
