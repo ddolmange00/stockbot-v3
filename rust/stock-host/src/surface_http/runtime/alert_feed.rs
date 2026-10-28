@@ -2268,19 +2268,27 @@ fn news_partition(
     )
 }
 
-/// One symbol's news entries of the months from `from` through `now` (`company_news.v1`, its
-/// bucket of each month — [`news_partition`]), oldest month first.
+/// The partitions one computation has looked at, by month and bucket: each `CURRENT` is probed
+/// once per computation, not once per symbol of its bucket.
+type NewsSeen = HashMap<(String, u32), Result<Arc<NewsPartition>, String>>;
+
+/// One symbol's news entries of `months` (`company_news.v1`, its bucket of each month —
+/// [`news_partition`], through the computation's `seen`), oldest month first.
 fn news_of(
     analysis: &Path,
     market: &str,
     symbol: &str,
-    from: i64,
-    now: i64,
+    months: &[String],
+    seen: &mut NewsSeen,
 ) -> Result<NewsEntries, String> {
     let bucket = stock_analysis::statements::bucket_of(symbol);
     let mut entries = NewsEntries::new();
-    for month in news_months(from, now) {
-        if let Some(found) = news_partition(analysis, market, &month, bucket)?.get(symbol) {
+    for month in months {
+        let partition = seen
+            .entry((month.clone(), bucket))
+            .or_insert_with(|| news_partition(analysis, market, month, bucket))
+            .clone()?;
+        if let Some(found) = partition.get(symbol) {
             entries.extend_from_slice(found);
         }
     }
@@ -2344,10 +2352,11 @@ fn news_rows(
         .retain(|(lake, held_market, month, _), _| {
             *lake != analysis || held_market != market || months.contains(month)
         });
+    let mut seen = NewsSeen::new();
     let mut broken: Vec<String> = Vec::new();
     let mut unread: Vec<&str> = Vec::new();
     for (symbol, is_held) in &symbols {
-        let entries = match news_of(&analysis, market, symbol, from, now) {
+        let entries = match news_of(&analysis, market, symbol, &months, &mut seen) {
             Err(why) => {
                 broken.push(format!("{symbol}: {why}"));
                 continue;
@@ -3970,10 +3979,14 @@ mod tests {
                 })
                 .collect()
         };
-        let first_a = news_of(&analysis, "KR", &a, from, now).unwrap();
+        let months = news_months(from, now);
+        // One computation's view (`news_rows` keeps one per computation).
+        let entries_of =
+            |ticker: &str| news_of(&analysis, "KR", ticker, &months, &mut NewsSeen::new());
+        let first_a = entries_of(&a).unwrap();
         assert_eq!(first_a, per_symbol(&a));
         assert_eq!(first_a.len(), 2, "{first_a:?}");
-        assert_eq!(news_of(&analysis, "KR", &b, from, now).unwrap(), per_symbol(&b));
+        assert_eq!(entries_of(&b).unwrap(), per_symbol(&b));
         let decodes = news_cache()
             .lock()
             .unwrap()
@@ -3994,7 +4007,7 @@ mod tests {
         let gen_dir = dir.join(format!("gen-{generation}"));
         let aside = root.join("aside");
         std::fs::rename(&gen_dir, &aside).unwrap();
-        assert_eq!(news_of(&analysis, "KR", &a, from, now).unwrap(), first_a);
+        assert_eq!(entries_of(&a).unwrap(), first_a);
         std::fs::rename(&aside, &gen_dir).unwrap();
 
         // A commit moves `CURRENT`: read afresh.
@@ -4009,7 +4022,7 @@ mod tests {
             )],
         )
         .unwrap();
-        let moved = news_of(&analysis, "KR", &a, from, now).unwrap();
+        let moved = entries_of(&a).unwrap();
         assert_eq!(moved, per_symbol(&a));
         assert_eq!(moved.len(), 3, "{moved:?}");
         let _ = std::fs::remove_dir_all(&root);
