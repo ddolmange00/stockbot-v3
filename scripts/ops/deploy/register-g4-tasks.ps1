@@ -41,7 +41,12 @@
     ownership_kr / _us     STOCK Data ownership KR / US             daily 18:20 / 07:30  data-job.cmd ownership --market KR|US --env-file env\trade.env + the runner pair
                                                                                    (6E:191; KR adds --max-calls 300 - per fetch verb, 4 verbs)
     business_reports_kr/_us STOCK Data business_reports KR / US     daily 19:00 / 08:30  data-job.cmd business_reports --market KR|US --env-file env\trade.env (6E:108, 192)
-    finnhub                STOCK Data finnhub                       daily   07:00  data-job.cmd finnhub --env-file env\trade.env + the runner pair (6E:188)
+    finnhub                STOCK Data finnhub                       daily   18:00  data-job.cmd finnhub --env-file env\trade.env + the runner pair
+                                                                                   --deadline-kst 20:40 (6E:188; evening, owner 2026-10-28)
+    grade_inputs_kr        STOCK Data grade_inputs KR               Mon-Fri 07:40  data-job.cmd grade_inputs --market KR --runtime-state C:/stock/state
+                                                                                   --env-file env\trade.env --deadline-kst 08:12 (owner 2026-10-28)
+    grade_inputs_us        STOCK Data grade_inputs US               Tue-Sat 21:00  ... --market US ... --deadline-after-min 20 (08:00 ET: us_task_clock.py
+                                                                                   anchors it, 22:00 KST under EST)
     mover_capture_kr / _us STOCK Data mover_capture KR / US         daily 19:10 / 08:10  data-job.cmd mover_capture --market KR|US (6E:111)
     open_gap_forecast      STOCK Data open_gap_forecast             Mon-Fri 07:40  data-job.cmd open_gap_forecast (FIX-1025, owner 2026-10-25)
     kr_sector_indexes      STOCK Ingest D1 KR sector indexes        Mon-Fri 18:45  kr-sector-indexes.cmd (6E:112: "after 18:30")
@@ -269,9 +274,22 @@ $Specs = @(
     (NewTask 'business_reports_us' 'STOCK Data business_reports US' "$DataJob business_reports --market US $EnvArg" $EveryDay @('08:30') 'PT3H40M' `
         'SEC 10-K of every US filer (4,000 calls / 3,000 MB a run) -> relations, segments, risk_factors' @($NeedDataJob, (JobNeed 'business_reports'), $NeedFilings, $NeedAnalysis) `
         $SecAgentNote),
-    (NewTask 'finnhub' 'STOCK Data finnhub' "$DataJob finnhub $EnvArg $Pair" $EveryDay @('07:00') 'PT3H40M' `
-        'Finnhub pass + earnings (reads stop at 08:25 KST) -> company_news.v1, consensus.v1 US; the 16:10 stand-alone task is not registered' `
-        @($NeedDataJob, (JobNeed 'finnhub'), $NeedFilings, $NeedAnalysis, $NeedSurface)),
+    (NewTask 'finnhub' 'STOCK Data finnhub' "$DataJob finnhub $EnvArg $Pair --deadline-kst 20:40" $EveryDay @('18:00') 'PT3H40M' `
+        'Finnhub pass + earnings (reads stop at 20:37 KST) then consensus.v1 US before the US story run (screen_inputs US 20:45 EDT / 21:45 EST KST); evening slot, owner 2026-10-28 17:2x (was 07:00 - the produce never ran 10-21..27)' `
+        @($NeedDataJob, (JobNeed 'finnhub' 'next_session_ns'), $NeedFilings, $NeedAnalysis, $NeedSurface)),
+    (NewTask 'grade_inputs_kr' 'STOCK Data grade_inputs KR' "$DataJob grade_inputs --market KR --runtime-state C:/stock/state $EnvArg --deadline-kst 08:12" $MonFri @('07:40') 'PT2H10M' `
+        'stock grade inputs of the KR survivors (candidate_day A/B + held): Naver news (K1 prune first) and DART statements of the names that lack them, then their grade records (data\state\grade_inputs\KR-<date>.records.json) before the 08:30 order pass; owner 2026-10-28' `
+        @($NeedDataJob, (JobNeed 'grade_inputs' 'DART_STATEMENTS'),
+          (Need (Join-Path $Bin 'stock-analysis.exe') "this release's stock-analysis.exe (grade-inputs, deploy step f)" 'grade_records.v1'),
+          (Need (Join-Path $Bin 'stock-filings.exe') 'stock-filings.exe with dart-statements --grade-fill' '--grade-fill'),
+          (Need (Join-Path $Bin 'stock-surface.exe') 'stock-surface.exe with kr-company-news --grade-fill' '--grade-fill')) `
+        'env\trade.env must hold DART_API_KEY, NAVER_CLIENT_ID, NAVER_CLIENT_SECRET (nothing here reads it); the morning chain step 5b refreshes the records on the S-1 board'),
+    (NewTask 'grade_inputs_us' 'STOCK Data grade_inputs US' "$DataJob grade_inputs --market US --runtime-state C:/stock/state $EnvArg --deadline-after-min 20" $TueSat @('21:00') 'PT2H10M' `
+        'stock grade inputs of the US survivors: Finnhub earnings and news of the names that lack them, consensus, then their grade records (data\state\grade_inputs\US-<date>.records.json) - 08:00 ET, after the US story run is readable, before the order pass (us_task_clock.py moves it with New York)' `
+        @($NeedDataJob, (JobNeed 'grade_inputs' 'DART_STATEMENTS'),
+          (Need (Join-Path $Bin 'stock-analysis.exe') "this release's stock-analysis.exe (grade-inputs, deploy step f)" 'grade_records.v1'),
+          (Need (Join-Path $Bin 'stock-filings.exe') 'stock-filings.exe with finnhub-earnings / finnhub-pass --grade-fill' '--grade-fill')) `
+        'env\trade.env must hold FINNHUB_API_KEY (nothing here reads it)'),
     (NewTask 'mover_capture_kr' 'STOCK Data mover_capture KR' "$DataJob mover_capture --market KR" $EveryDay @('19:10') 'PT1H40M' `
         'missed movers of the last 3 settled KR sessions -> analysis mover_capture (measurement only)' @($NeedDataJob, (JobNeed 'mover_capture'), $NeedAnalysis)),
     (NewTask 'mover_capture_us' 'STOCK Data mover_capture US' "$DataJob mover_capture --market US" $EveryDay @('08:10') 'PT1H40M' `

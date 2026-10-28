@@ -27,9 +27,10 @@ one request per instrument the owner opens without an analysis (or with one olde
    :data:`OWNERSHIP_MAX_CALLS` requests at most; a failure is logged, never the request's. The
    scheduled ownership run covers it too (the requests are in its scope), a day later at most.
 5. then that instrument's stock-grade inputs (정민님 2026-10-28: "종목분석할 때 나오는 종목만 … 그때그때 필요한 거만 호출")
-   — ``grade_inputs.py --symbol <S> --restate`` in its own process: the grade items the name lacks, read by their
-   one-name producers (US surprise and news, KR news), then its story rows rewritten from what arrived; the run's
-   record is ``<data>/state/grade_inputs/<M>-<date>.jsonl``. A failure is logged, never the request's.
+   — ``grade_inputs.py --symbol <S>`` in its own process: the grade items the name lacks, read by their one-name
+   producers (US surprise and news, KR news and statements), then its grade record written from what arrived
+   (``<data>/state/grade_inputs/<M>-<market date>.records.json``, the one the desk reads for the instrument; the run's
+   history beside it, ``.jsonl``). A failure is logged, never the request's.
 
 An empty queue ends at once with no log line (the ``worker`` row only). A run that finds another
 holding the lock ends silently (that run drains the queue). ``--watch-seconds N`` keeps polling every
@@ -426,7 +427,7 @@ def fetch_ownership(market: str, symbol: str, env_file: str | None, data_root: P
 def fill_grade_inputs(market: str, symbol: str, env_file: str | None, data_root: Path, log: JobLog) -> None:
     """Module doc, step 5: one instrument's stock-grade inputs, its own process; never raises."""
     command = [sys.executable, str(GRADE_JOB), "--market", market, "--symbol", symbol,
-               "--data-root", str(data_root), "--restate"]  # fmt: skip
+               "--data-root", str(data_root)]  # fmt: skip
     if env_file:
         command += ["--env-file", str(env_file)]
     try:

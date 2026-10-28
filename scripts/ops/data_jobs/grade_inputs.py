@@ -3,42 +3,47 @@
 
     python scripts/ops/data_jobs/grade_inputs.py --market KR|US
         (--runtime-state C:/stock/state [--runtime-state ...] | --symbol <ticker>)
-        [--env-file env\\trade.env] [--data-root data] [--restate] [--deadline-kst HH:MM] [--max-calls N]
-        [--compute-bin ...] [--filings-bin ...] [--surface-bin ...]
+        [--env-file env\\trade.env] [--data-root data] [--deadline-kst HH:MM | --deadline-after-min N]
+        [--max-calls N] [--compute-bin ...] [--filings-bin ...] [--surface-bin ...]
 
 정민님 2026-10-28 15:4x "없으면 호출을 해. 그 위 필터에서 거르고 걸러서 나온 애들 등급 정하면 되잖아", 16:0x "모든 종목 전부를
 한 번에 하라는 게 아니라 종목분석할 때 나오는 종목만 가지고 그때그때 필요한 거만 호출해서 … 자동매매에 필요한 종목은 미리 해두고".
-Two triggers, one job:
+Two triggers, one job, one artifact — the grade record of each name (``stock-analysis grade-inputs``, ``grade_records.v1``,
+``<data>/state/grade_inputs/<M>-<market date>.records.json``): the planner reads the funnel's survivors' records, the desk
+the opened instrument's. Nothing in the lakes is rewritten for a grade (a story generation is a month partition).
 
 * batch (``--runtime-state``): the funnel's survivors — the A/B rows of the market's newest ``candidate_day`` session that did not
-  fall to C/D — and the market's held names (a held lot's grade decides its profile), read by ``stock-analysis grade-inputs`` from
-  ``runtime.sqlite`` read-only. Scheduled before the market's whole story run, so that run — the stored result the runner and the
-  desk read — holds what arrived; ``--restate`` writes the names' story rows at once instead (a slot after the whole run).
-* request (``--symbol``, run by ``analysis_requests.py`` after it answers a 종목분석 request): that one name, ``--restate`` — its
-  ``scrin_story`` / ``scrin_honey`` rows rewritten from what arrived.
+  fall to C/D — and the market's held names (a held lot's grade decides its profile), read by the plan from ``runtime.sqlite``
+  read-only; scheduled before the market's order-placing pass.
+* request (``--symbol``, run by ``analysis_requests.py`` after it answers a 종목분석 request): that one name.
 
 1. plan — ``stock-analysis grade-inputs`` (``rust/stock-analysis/src/grade_inputs.rs``): each name's grade items known now or their
-   cause, and per producer the names it can read (``FINNHUB_EARNINGS`` · ``FINNHUB_NEWS`` in the US, ``NAVER_NEWS`` in KR; no other
-   item has a one-name producer — the record says why per item).
+   cause, and per producer the names it can read (``FINNHUB_EARNINGS`` · ``FINNHUB_NEWS`` in the US; ``NAVER_NEWS`` ·
+   ``DART_STATEMENTS`` in KR; no other item has a one-name producer — the record says why per item).
 2. fetch — each producer with its names alone (``--grade-fill``), on its own pace and due rule, none started past the deadline:
-   ``stock-filings finnhub-earnings`` / ``finnhub-pass`` (``FINNHUB_API_KEY`` read by name from ``--env-file`` by the binary) and
-   ``stock-surface kr-company-news`` (``NAVER_CLIENT_ID`` · ``NAVER_CLIENT_SECRET`` from the same file). The analysis lake takes no
-   writes in the KR session (08:25~15:40 KST, :func:`kr_company_news.in_session`): a run inside it asks nothing
-   (``KR_SESSION_NO_LAKE_WRITES``); the fetch deadline is the earliest of ``--deadline-kst``, the next 08:25 KST less
-   :data:`PRODUCE_MARGIN_S` (the consensus commit must land before it) and the fetch limit less :data:`FETCH_MARGIN_S`.
-   A KR run that may fetch first runs the KR news's 21-day prune (Naver Search API terms K1, ``kr_company_news.prune`` — the
-   same step that job runs first, every run): the items this job stores are pruned on the same rule.
+   ``stock-filings finnhub-earnings`` / ``finnhub-pass`` (``FINNHUB_API_KEY`` read by name from ``--env-file`` by the binary),
+   ``stock-surface kr-company-news`` (``NAVER_CLIENT_ID`` · ``NAVER_CLIENT_SECRET``) and ``stock-filings dart-statements``
+   (``DART_API_KEY``, at most :data:`DART_MAX_CALLS` requests — the key's day is shared, register-g4-tasks.ps1's budget). The
+   analysis lake takes no writes in the KR session (08:25~15:40 KST, :func:`kr_company_news.in_session`): a run inside it asks
+   nothing (``KR_SESSION_NO_LAKE_WRITES``); the fetch deadline is the earliest of ``--deadline-kst`` (the run's Seoul day) or
+   ``--deadline-after-min`` (from the start — a slot on the New York clock, ``us_task_clock.py``), the next 08:25 KST less
+   :data:`PRODUCE_MARGIN_S` (the consensus commit must land before it) and the fetch limit less :data:`FETCH_MARGIN_S`. A KR
+   run that may fetch first runs the KR news's 21-day prune (Naver Search API terms K1, ``kr_company_news.prune`` — the same
+   step that job runs first, every run): the items this job stores are pruned on the same rule.
 3. produce — ``stock-analysis consensus --market US --mode commit`` after an earnings read (the reads into ``consensus.v1``).
-4. after — ``stock-analysis grade-inputs`` again on the same names (``--mode commit`` with ``--restate``), only when a
-   producer ran (no new input: the before judgement stands, no story generation written for nothing).
-5. record — one JSON line per run in ``<data>/state/grade_inputs/<M>-<market date>.jsonl`` (:data:`KEEP_DAYS`): per name and grade
+   A DART statement reaches ``fundamental_periods`` at the next ``analysis_universe KR`` (the morning chain's step 5): the
+   record states its item missing until then, with the read's outcome.
+4. record — ``stock-analysis grade-inputs --before <plan> --outcomes <file> --trigger <batch|request>``: the plan's names judged
+   again with what arrived and their grade records written (under one lock a market, :data:`RECORD_LOCK_WAIT_S`).
+5. history — one JSON line per run in ``<data>/state/grade_inputs/<M>-<market date>.jsonl`` (:data:`KEEP_DAYS`): per name and grade
    item ``before`` (``KNOWN`` or the cause), ``asked`` (the producer, or why none) with the producer's ``outcome`` (its exit and summary
    line), ``after`` (``KNOWN`` or the cause) — a cause is never 0 or blank.
 
 The env file is never read here (its path is passed). No trading authority: no order, no account; the runtime database is read
 only, by the plan's binary.
 
-Exit: 0 done · 1 usage · 2 the plan did not run · 3 a fetch or the produce failed or stopped short (the record says which).
+Exit: 0 done · 1 usage · 2 the plan did not run · 3 a fetch, the produce or the record failed or stopped short (the history says
+which).
 """
 
 from __future__ import annotations
@@ -63,14 +68,24 @@ KST = timezone(timedelta(hours=9))
 DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
 DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
 DEFAULT_SURFACE_BIN = r"C:\stock\bin\stock-surface.exe"
-#: producer code (``grade_inputs::Fetch``) -> its market.
-PRODUCERS = {"FINNHUB_EARNINGS": "US", "FINNHUB_NEWS": "US", "NAVER_NEWS": "KR"}
-TIMEOUTS = {"plan": 900, "prune": 900, "fetch": 2400, "produce": 900, "after": 900}
+#: producer code (``grade_inputs::Fetch``) -> its market, in the order they run.
+PRODUCERS = {
+    "FINNHUB_EARNINGS": "US",
+    "FINNHUB_NEWS": "US",
+    "NAVER_NEWS": "KR",
+    "DART_STATEMENTS": "KR",
+}
+TIMEOUTS = {"plan": 900, "prune": 900, "fetch": 2400, "produce": 900, "record": 900}
 #: The fetches stop this long before the analysis lake closes (08:25 KST): the consensus commit lands before it.
 PRODUCE_MARGIN_S = 180
 #: A fetch's ``--deadline-ns`` is at most its start + the fetch limit less this — it stops itself and prints its summary.
 FETCH_MARGIN_S = 120
-#: Days of records kept.
+#: DART requests one run asks at most (the survivors' missing reports, newest deadline first; the key's 20,000 a day are
+#: shared — register-g4-tasks.ps1's budget leaves ~2,000).
+DART_MAX_CALLS = 300
+#: How long the record step waits for the market's record lock (a batch and a request writing the same day's file).
+RECORD_LOCK_WAIT_S = 120.0
+#: Days of history kept.
 KEEP_DAYS = 90
 NS = 1_000_000_000
 
@@ -88,15 +103,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--env-file",
         default="env/trade.env",
-        help="FINNHUB_API_KEY · NAVER_CLIENT_ID · NAVER_CLIENT_SECRET 가 든 env 파일(바이너리가 이름으로만 읽는다)",
+        help="FINNHUB_API_KEY · NAVER_CLIENT_ID · NAVER_CLIENT_SECRET · DART_API_KEY 가 든 env 파일(바이너리가 이름으로만 읽는다)",
     )
-    parser.add_argument(
-        "--restate", action="store_true", help="write the names' story rows after the fetch"
-    )
-    parser.add_argument(
+    deadline = parser.add_mutually_exclusive_group()
+    deadline.add_argument(
         "--deadline-kst",
         default=None,
         help="HH:MM of the run's Seoul day: no fetch started past it",
+    )
+    deadline.add_argument(
+        "--deadline-after-min",
+        type=int,
+        default=None,
+        help="minutes from the start: no fetch started past them (a slot on the New York clock)",
     )
     parser.add_argument("--max-calls", type=int, default=None)
     parser.add_argument("--compute-bin", default=DEFAULT_COMPUTE_BIN)
@@ -158,7 +177,8 @@ def fetch_command(
         command = [args.surface_bin, "kr-company-news", "--data-root", str(data_root),
                    "--producer-env-file", args.env_file]  # fmt: skip
     else:
-        verb = "finnhub-earnings" if code == "FINNHUB_EARNINGS" else "finnhub-pass"
+        verb = {"FINNHUB_EARNINGS": "finnhub-earnings", "FINNHUB_NEWS": "finnhub-pass",
+                "DART_STATEMENTS": "dart-statements"}[code]  # fmt: skip
         command = [
             args.filings_bin,
             verb,
@@ -168,13 +188,14 @@ def fetch_command(
             args.env_file,
         ]
     command += ["--grade-fill", str(names), "--deadline-ns", str(deadline_ns)]
-    if args.max_calls:
-        command += ["--max-calls", str(args.max_calls)]
+    max_calls = args.max_calls or (DART_MAX_CALLS if code == "DART_STATEMENTS" else None)
+    if max_calls:
+        command += ["--max-calls", str(max_calls)]
     return command
 
 
 def state_of(item: dict) -> str:
-    """An item's state as the record states it: ``KNOWN`` or its cause."""
+    """An item's state as the history states it: ``KNOWN`` or its cause."""
     return "KNOWN" if item.get("known") else (item.get("cause") or "CAUSE_NOT_STATED")
 
 
@@ -238,15 +259,34 @@ def main(argv: list[str] | None = None, *, clock=None, step=run_step) -> int:
         return _run(args, data_root, started, clock, step, log, trigger)
 
 
+def _deadline(args, started: datetime, now: datetime) -> tuple[int, str | None]:
+    """The fetch deadline (module doc, step 2) and why nothing may be fetched, if so."""
+    now_ns = int(now.timestamp() * NS)
+    deadline = min(
+        next_session_ns(now) - PRODUCE_MARGIN_S * NS,
+        now_ns + (TIMEOUTS["fetch"] - FETCH_MARGIN_S) * NS,
+    )
+    if in_session(now):
+        return deadline, "KR_SESSION_NO_LAKE_WRITES"
+    if args.deadline_kst:
+        deadline = min(deadline, kst_ns(started, args.deadline_kst))
+    if args.deadline_after_min is not None:
+        deadline = min(deadline, int(started.timestamp() * NS) + args.deadline_after_min * 60 * NS)
+    return deadline, ("DEADLINE_PASSED" if now_ns >= deadline else None)
+
+
 def _run(args, data_root: Path, started: datetime, clock, step, log, trigger: str) -> int:
-    for name, binary in (("compute", args.compute_bin),):
-        if not Path(binary).is_file():
-            log(f"실행 파일 없음({name}): {binary} — 배포 전에는 계획하지 않는다")
-            return rd.EXIT_SOURCE
+    if not Path(args.compute_bin).is_file():
+        log(f"실행 파일 없음(compute): {args.compute_bin} — 배포 전에는 계획하지 않는다")
+        return rd.EXIT_SOURCE
     work = data_root / "state" / JOB / "work" / f"{args.market}-{trigger}"
     work.mkdir(parents=True, exist_ok=True)
-    before_path, after_path = work / "before.json", work / "after.json"
-    for stale in (before_path, after_path):
+    before_path, after_path, outcomes_path = (
+        work / "before.json",
+        work / "after.json",
+        work / "outcomes.json",
+    )
+    for stale in (before_path, after_path, outcomes_path):
         stale.unlink(missing_ok=True)
     plan = [args.compute_bin, "grade-inputs", "--market", args.market, "--data-root", str(data_root),
             "--json", str(before_path), "--out", str(work)]  # fmt: skip
@@ -264,21 +304,11 @@ def _run(args, data_root: Path, started: datetime, clock, step, log, trigger: st
         return rd.EXIT_SOURCE
 
     # 2. fetch — each producer with its names alone, inside the analysis lake's write window.
-    now = clock()
-    now_ns = int(now.timestamp() * NS)
-    lake_close = next_session_ns(now) - PRODUCE_MARGIN_S * NS
-    deadline = min(lake_close, now_ns + (TIMEOUTS["fetch"] - FETCH_MARGIN_S) * NS)
-    blocked = None
-    if in_session(now):
-        blocked = "KR_SESSION_NO_LAKE_WRITES"
-    elif args.deadline_kst:
-        try:
-            deadline = min(deadline, kst_ns(started, args.deadline_kst))
-        except ValueError:
-            log(f"--deadline-kst {args.deadline_kst!r}: HH:MM 이어야 한다")
-            return rd.EXIT_USAGE
-        if now_ns >= deadline:
-            blocked = "DEADLINE_PASSED"
+    try:
+        deadline, blocked = _deadline(args, started, clock())
+    except ValueError:
+        log(f"--deadline-kst {args.deadline_kst!r}: HH:MM 이어야 한다")
+        return rd.EXIT_USAGE
     pruned = None
     if args.market == "KR" and not blocked:
         pruned = prune_kr_news(
@@ -319,37 +349,37 @@ def _run(args, data_root: Path, started: datetime, clock, step, log, trigger: st
                                     "--mode", "commit"], "produce", log)  # fmt: skip
             produce = {"exit": produced}
 
-    # 4. after — the same names again (their story rows written with --restate), only when a producer ran: with no new
-    # input the stores are what the plan read — the before judgement stands and no generation is written for nothing
-    # (each story commit rewrites the month partition: ~13 MB KR on 2026-10-28).
-    names_file = work / "names.txt"
-    names_file.write_text(
-        "".join(f"{n['symbol']}\n" for n in before.get("names", [])), encoding="utf-8"
-    )
-    ran = any("exit" in outcome for outcome in outcomes.values())
-    after = None if ran else before
-    after_exit = None
-    if ran and before.get("names"):
+    # 4. record — the plan's names judged again with what arrived; their grade records written.
+    after = None
+    record_exit = None
+    if before.get("names"):
+        words = {code_name: outcome_text(outcome) for code_name, outcome in outcomes.items()}
+        outcomes_path.write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
         command = [args.compute_bin, "grade-inputs", "--market", args.market, "--data-root", str(data_root),
-                   "--symbols-file", str(names_file), "--json", str(after_path)]  # fmt: skip
-        if args.restate:
-            command += ["--mode", "commit"]
-        after_exit, _ = step(command, "after", log)
-        after = rd.read_json(after_path) if after_exit == 0 else None
+                   "--before", str(before_path), "--outcomes", str(outcomes_path), "--trigger", trigger,
+                   "--json", str(after_path)]  # fmt: skip
+        with single_run(
+            data_root / "state", f"{JOB}-{args.market}-records", wait_s=RECORD_LOCK_WAIT_S
+        ) as locked:
+            if locked:
+                record_exit, _ = step(command, "record", log)
+                after = rd.read_json(after_path) if record_exit == 0 else None
+            else:
+                record_exit = -1
+                log(
+                    f"기록 잠금을 {RECORD_LOCK_WAIT_S:.0f}s 안에 얻지 못함 — 이번 판정은 기록하지 않는다"
+                )
 
-    # 5. record.
+    # 5. history.
     names = merge(before, after, outcomes)
-    record = {
+    history = {
         "schema": "grade_inputs_run.v1", "job": JOB, "market": args.market, "trigger": trigger,
         "started_at": rd.utc_iso(started), "finished_at": rd.utc_iso(clock()),
         "candidate_session": before.get("candidate_session"), "names_from": before.get("names_from"),
         "runtime_status": before.get("runtime_status"),
         "fetch_deadline": rd.utc_iso(datetime.fromtimestamp(deadline / NS, tz=UTC)), "fetch_blocked": blocked,
-        "kr_news_prune_exit": pruned, "fetch": outcomes, "produce": produce, "after_exit": after_exit,
-        "after_basis": ("NO_PRODUCER_RAN — the before judgement stands" if not ran else
-                        "RESTATED" if (after or {}).get("restated") else
-                        f"NOT_RESTATED:{(after or {}).get('restate_refused')}" if args.restate else
-                        "JUDGED_NOT_WRITTEN — the market's whole story run at its slot writes it"),
+        "kr_news_prune_exit": pruned, "fetch": outcomes, "produce": produce, "record_exit": record_exit,
+        "records_file": (after or {}).get("records_file"), "records_bytes": (after or {}).get("records_bytes"),
         "names": names,
         "summary": {
             "names": len(names),
@@ -361,15 +391,17 @@ def _run(args, data_root: Path, started: datetime, clock, step, log, trigger: st
     }  # fmt: skip
     out_dir = data_root / "state" / JOB
     out_dir.mkdir(parents=True, exist_ok=True)
-    record_path = out_dir / f"{args.market}-{rd.local_date(args.market, started)}.jsonl"
-    with open(record_path, "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    history_path = out_dir / f"{args.market}-{rd.local_date(args.market, started)}.jsonl"
+    with open(history_path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(history, ensure_ascii=False, sort_keys=True) + "\n")
     prune_dated_logs(out_dir, started.astimezone(UTC).date(), KEEP_DAYS, suffix=".jsonl")
-    log(f"기록 {record_path.name}: 종목 {record['summary']['names']} · 이번에 채움 {record['summary']['fetched_now']} · "
-        f"등급 {record['summary']['graded_before']} → {record['summary']['graded_after']}")  # fmt: skip
+    prune_dated_logs(out_dir, started.astimezone(UTC).date(), KEEP_DAYS, suffix=".records.json")
+    log(f"기록 {history['records_file']} ({history['records_bytes']} B) · 종목 {history['summary']['names']} · "
+        f"이번에 채움 {history['summary']['fetched_now']} · 등급 {history['summary']['graded_before']} → "
+        f"{history['summary']['graded_after']}")  # fmt: skip
     failed = any(o.get("exit") not in (None, 0) for o in outcomes.values())
     failed = failed or (produce is not None and produce.get("exit") not in (None, 0))
-    failed = failed or (after_exit not in (None, 0)) or (pruned not in (None, 0))
+    failed = failed or (record_exit not in (None, 0)) or (pruned not in (None, 0))
     return rd.EXIT_PARTIAL if failed else rd.EXIT_OK
 
 
