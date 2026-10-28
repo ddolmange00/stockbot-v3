@@ -1913,11 +1913,15 @@ fn plan_supersession(
     }
     let (mut candidates, mut rows) = restored(conn)?;
     let intents = registered_intents(conn)?;
+    // The superseded version's own entries past their trigger (install 20261029a step o, 06:39:
+    // an older version held NO_NEW keeps working its lot's candidate, which never refuses the
+    // member's re-versioning — the held path's `kept` reads the same version).
     let in_flight: Vec<&str> = candidates
         .iter()
         .filter(|record| {
             record.is_open()
                 && record.id().strategy_id() == strategy_id
+                && record.id().strategy_version() == superseded.version
                 && match record.entry() {
                     // A trigger no order intent carries works toward nothing: the runner's boot
                     // sends it back to `WATCH` (`ScanRuntime::release_unplanned`, row `r1`).

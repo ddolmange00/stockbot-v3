@@ -2528,6 +2528,57 @@ fn supersede_refuses_only_for_the_superseded_versions_own_lots() {
     assert_eq!(state.lease().1, 0, "released");
 }
 
+/// Install 20261029a step o (06:39, "supersede S06_SWING_TREND_FOLLOW@1.6.0: WORKING_ORDERS — 1 of
+/// them have an entry past its trigger (011200:S06_SWING_TREND_FOLLOW@1.5.0 …)"): the version held
+/// `NO_NEW` beside the member owns a lot and its candidate is `ACTIVE` on it; the member owns no lot
+/// and one waiting candidate. Superseding the member counts only its own entries past their
+/// trigger: it passes, closes the member's waiting candidate, and leaves the held version's
+/// `ACTIVE` candidate as it was.
+#[test]
+fn supersede_of_a_lotless_member_ignores_a_held_versions_active_candidate() {
+    let state = State::booted("supersede-held-active");
+    let mut hashes = register_all(&state);
+    let v3 = state.source(
+        "s04-v3.toml",
+        &s04_v2_text().replacen("version = \"2.0.0\"", "version = \"3.0.0\"", 1),
+    );
+    hashes.extend(register(&state, &[v3], 2));
+    activate(&state, &format!("{S04} {ACC}"), 0, 3).expect("revision 1");
+    state.open_lot("KR-1:lot-held", "S04_SWING_BREAKOUT", &hashes[S04], 7);
+    activate(&state, &format!("{S04}=NO_NEW {S04_V2} {ACC}"), 1, 4)
+        .expect("the old version held beside the new one");
+    let mut kernel = Kernel::new();
+    let held_active = kernel.discover(S04, "KR:000660", "BASE_A", 5);
+    kernel.observe(&held_active, 6);
+    kernel.ready(&held_active, "scn-a", 7, 86_407);
+    let mut active_row = kernel.wire(&held_active);
+    active_row.entry = Some(EntryState::Active);
+    active_row.last_step_at_ns = Some(T0 + 8 * SECOND);
+    active_row.order = Some(OrderMark {
+        intent_id: "INT-A".to_owned(),
+        at_ns: T0 + 8 * SECOND,
+    });
+    active_row.revision = 5;
+    state.record(&active_row);
+    let before = state.candidate_row(held_active.as_str());
+    let waiting = kernel.discover(S04_V2, "KR:035420", "BASE_B", 5);
+    state.record(&kernel.wire(&waiting));
+
+    let report = supersede(&state, S04_V2, "3.0.0", 10)
+        .expect("the held version's ACTIVE candidate is not the member's");
+    assert_eq!(report.closed, 1);
+    assert_eq!(
+        state.candidate_row(waiting.as_str()).1.as_deref(),
+        Some("SUPERSEDED")
+    );
+    assert_eq!(
+        state.candidate_row(held_active.as_str()),
+        before,
+        "the held version's candidate untouched"
+    );
+    assert_eq!(state.count("candidate_supersession"), 1);
+}
+
 /// A version held `NO_NEW` beside the member at the successor (owner 2026-10-26)
 /// keeps its lot, its place in the set, and every candidate an order could
 /// touch — an entry past its trigger, the lot's instrument, an instrument with
