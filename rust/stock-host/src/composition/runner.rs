@@ -2663,6 +2663,9 @@ pub struct Runner {
     /// revision (`runner/resting.rs`, "When"). Not restored: a restart judges each once more —
     /// the ledger holds one order per instrument whatever is judged again.
     pass_seen: resting::PassSeen,
+    /// 2026-10-28 (lead decision): the planning pass's drafts refused for cash, with the free cash
+    /// they were refused on (`runner/resting.rs` [`resting::CashWaits`]).
+    cash_waits: resting::CashWaits,
     /// The pass's drafts of this tick, by entry decision (`PositionPin::entry_decision_id`), with
     /// the accounts that plan each (FIX-1021 A8: one account's draft is no other's).
     pass_accounts: BTreeMap<String, BTreeSet<String>>,
@@ -4355,6 +4358,7 @@ impl Runner {
             paper_truth_lapsed: BTreeMap::new(),
             resting_policy: RestingPolicy::default(),
             pass_seen: resting::PassSeen::new(),
+            cash_waits: resting::CashWaits::new(),
             pass_accounts: BTreeMap::new(),
             mid_tick_every: MID_TICK_PUMP_EVERY,
             disclosure_exits: disclosure::ExitMemo::default(),
@@ -12859,11 +12863,23 @@ impl Runner {
                 .map(|row| {
                     (
                         row.candidate_id().as_str().to_owned(),
-                        row.missing_condition().unwrap_or_default().to_owned(),
+                        row.missing_condition()
+                            .map(str::to_owned)
+                            .or_else(|| {
+                                row.capital_denial()
+                                    .map(|denial| format!("CAPITAL_DENY:{}", denial.reason_code()))
+                            })
+                            .unwrap_or_default(),
                     )
                 })
                 .collect();
-            self.mark_pass_judged(&account, market, &mine, &refusals, now_ns);
+            self.mark_pass_judged(
+                &account,
+                market,
+                &mine,
+                &refusals,
+                (read.view.cash_available.raw(), now_ns),
+            );
             // The decisions' links, reported (no tape is stored): each draft's own — its trigger's
             // decision, which the batch's hang under — then the batch's and its starters'.
             let mut reported: BTreeSet<String> = report

@@ -62,8 +62,8 @@
 //! | 5 | ADV 1 % leaves below one share (a spread above 50 bp of the mid is stamped `spread_above_cap`, not refused — decision h) | `LIQUIDITY_DENY` |
 //! | 5 | the notional cap leaves below one share | `CAPITAL_DENY` (policy) |
 //! | 5 | a new instrument of a sector in which the account already holds, is buying or sized earlier this tick [`SECTOR_HOLD_CAP`] distinct instruments (`SECTOR_HOLD_CAP{sector=…,held=…}`, before the size; an instrument of no sector is not capped) | `CAPITAL_DENY` (policy) |
-//! | 5 | the standing rank ([`PlanInput::rank`], after the size): better-ranked candidates waiting near their lines hold first tranches and the free cash less the tick's earlier requests (in the capital order) and those holds buys not one share of the request (`GATE_RANK_RESERVED{rank=…,above=…,reserved=…}`, "Capital priority"); fewer than it asks, it buys what the cash pays (`cash_clipped_from_qty`, FIX-1025 C5) | `CAPITAL_DENY` + `COMPETING_OPPORTUNITY` (policy) naming the best holder |
-//! | 6 | no holder above, and the free cash less the tick's earlier requests buys not one share: the request goes to the arbitration whole, which denies it (`INSUFFICIENT_CASH`, FIX-1025 C5); whether the whole plan fits is recorded (`plan_fits_cash`), never refused | `CAPITAL_DENY` (capital) + `COMPETING_OPPORTUNITY` naming the earlier grant |
+//! | 5 | the standing rank ([`PlanInput::rank`], after the size): better-ranked candidates waiting near their lines hold first tranches and the free cash less the tick's earlier requests (in the capital order) and those holds buys under half the request's shares (`GATE_RANK_RESERVED{rank=…,above=…,reserved=…}`, "Capital priority"); fewer than it asks but at least half, it buys what the cash pays (`cash_clipped_from_qty`, FIX-1025 C5; the half, lead decision 2026-10-28) | `CAPITAL_DENY` + `COMPETING_OPPORTUNITY` (policy) naming the best holder |
+//! | 6 | no holder above, and the free cash less the tick's earlier requests buys under half the request's shares (2026-10-28 — not one share before): the request goes to the arbitration whole, which denies it (`INSUFFICIENT_CASH`, FIX-1025 C5) and the planning pass drafts it again once the account's free cash grew; whether the whole plan fits is recorded (`plan_fits_cash`), never refused | `CAPITAL_DENY` (capital) + `COMPETING_OPPORTUNITY` naming the earlier grant |
 //! | 4T | `TARGET_WEIGHT`: no decided `HIDDEN_GEM.GRADE` | `DATA_NOT_READY` |
 //! | 4T | `TARGET_WEIGHT`: the limit cannot be placed; grade `C`; the tranche sizes below one share (`CAPITAL_DENY`), ADV 1 % leaves below one share (`LIQUIDITY_DENY`), the 10 % name cap or the 40 % sum of names above 5 % leaves none (`CAPITAL_DENY`) — see "ACCUMULATE sizing" | as named |
 //! | 4T | `TARGET_WEIGHT` sized: `ACCUMULATE_UNMANAGED` — no ACCUMULATE lot management exists yet, so the sized tranche is stated and not ordered | `SAFETY_DENY` |
@@ -2407,15 +2407,17 @@ fn grade_order(entry: &Prepared<'_>) -> (u8, std::cmp::Reverse<u32>, bool) {
     )
 }
 
-/// The capital order's key (module doc, "Capital priority"; 정민님 2026-10-20): the grade, then the
-/// sector composite ([`role::Composite::order`]: a known one before an unknown one, the higher
-/// first — a tick of one draft has none), then the score (what orders the drafts whose composite
-/// is not known, as before it) — the entry key breaks what is left. The sector role sizes; it
-/// orders nothing.
+/// The capital order's key (module doc, "Capital priority"; 정민님 2026-10-20): the stock's own
+/// grade first (2026-10-28, lead decision on the capital starvation: S before A, then B, C,
+/// ungraded — [`stock_grade_rank`]), then the card's grade, then the sector composite
+/// ([`role::Composite::order`]: a known one before an unknown one, the higher first — a tick of one
+/// draft has none), then the score (what orders the drafts whose composite is not known, as before
+/// it) — the entry key breaks what is left. The sector role sizes; it orders nothing.
 fn capital_order(
     entry: &Prepared<'_>,
     composites: &role::Composites,
 ) -> (
+    u8,
     u8,
     bool,
     std::cmp::Reverse<u32>,
@@ -2426,7 +2428,32 @@ fn capital_order(
     let (unknown, composite) = composites
         .get(&entry.intent_id)
         .map_or((true, std::cmp::Reverse(0)), |composite| composite.order());
-    (grade, unknown, composite, score, unscored)
+    (
+        stock_grade_rank(entry),
+        grade,
+        unknown,
+        composite,
+        score,
+        unscored,
+    )
+}
+
+/// The stock's own grade's place in the capital order (2026-10-28, lead decision): S 0, A 1, B 2,
+/// C 3, ungraded 4 — read as the gate reads it (the card's [`entry_grade`], else a cardless draft's
+/// [`Prepared::cardless_grade`]).
+fn stock_grade_rank(entry: &Prepared<'_>) -> u8 {
+    let graded = match (&entry.card, &entry.cardless_grade) {
+        (Some(card), _) => Some(entry_grade(card)),
+        (None, Some(graded)) => Some(graded.clone()),
+        (None, None) => None,
+    };
+    match graded.and_then(|graded| graded.grade()) {
+        Some(StockGrade::S) => 0,
+        Some(StockGrade::A) => 1,
+        Some(StockGrade::B) => 2,
+        Some(StockGrade::C) => 3,
+        None => 4,
+    }
 }
 
 /// The tick's drafts of both sides as the sector composite reads them ([`role::composites`]):
@@ -3075,8 +3102,10 @@ fn rank_check(
 /// reservation, the runner's `plan_reserve`) its betters left, less what the better-ranked
 /// waiting candidates above it hold (their first tranches, [`rank_check`]). A first tranche the
 /// room does not hold buys the whole shares it pays (limit and fee; a setup ladder's or a
-/// starter's legs held to it, never larger than the entry), noted `cash_clipped_from_qty`; under
-/// one share, when holders above take the room it is refused `GATE_RANK_RESERVED` (naming the
+/// starter's legs held to it, never larger than the entry), noted `cash_clipped_from_qty` — when
+/// that is at least half its shares (2026-10-28, lead decision on the capital starvation: 10-28
+/// 삼성E&A ₩64,910 and 팬오션 ₩6,061, one share each, while ₩17.7M sat in working buys); under
+/// half, when holders above take the room it is refused `GATE_RANK_RESERVED` (naming the
 /// best of them), else it goes to the arbitration whole, which denies it `INSUFFICIENT_CASH`
 /// (the capital counterfactual, the earlier grant its competing opportunity) — either way the
 /// trigger is released and fires again when cash frees. Whether the whole plan (the first
@@ -3132,7 +3161,9 @@ fn fit_in_order(
         if requested > fit {
             let limit = i128::from(sized.limit.raw());
             let shares = affordable_entry(fit, limit, i128::from(sized.qty), fees);
-            if shares < 1 {
+            // 2026-10-28 (lead decision): under half the shares is no order this pass — it waits
+            // with its seat for the cash to free, as not one share did.
+            if i128::from(shares) * 2 < i128::from(sized.qty) {
                 if let Some(above) = above.as_ref().filter(|above| above.holders > 0) {
                     let mut refusal = entry.refusal(
                         Gate::Liquidity,
@@ -3149,6 +3180,9 @@ fn fit_in_order(
                 sized
                     .evidence
                     .push(("cash_for_entry".into(), fit.max(0), scale));
+                sized
+                    .evidence
+                    .push(("cash_buys_qty".into(), i128::from(shares), 0));
                 kept.push((side, entry));
                 continue;
             }

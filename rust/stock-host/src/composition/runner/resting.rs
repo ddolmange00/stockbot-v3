@@ -178,8 +178,18 @@ pub struct RestingPass {
 /// rests and it holds no resting seat (module doc, "Which").
 pub const RESTING_UNSEATED: &str = "CANDIDATE_RESTING_UNSEATED";
 
+/// The refusal text the runner gives [`Runner::mark_pass_judged`] for a draft the arbitration denied
+/// for cash (a capital row has no missing condition of its own).
+pub(super) const CASH_SHORT: &str = "CAPITAL_DENY:INSUFFICIENT_CASH";
+
 /// `(account, candidate)` → the session date and scenario revision the account judged it for.
 pub(super) type PassSeen = BTreeMap<(String, String), (NaiveDate, u32)>;
+
+/// 2026-10-28 (lead decision, capital starvation): the account's free cash each pass draft was
+/// refused for cash on (`INSUFFICIENT_CASH`, `GATE_RANK_RESERVED` — under half its shares, module
+/// doc "Which"), by (account, candidate) — the pass drafts it again in the same session and
+/// revision once the free cash grew past it; it keeps its seat meanwhile.
+pub(super) type CashWaits = BTreeMap<(String, String), i64>;
 
 /// 정민님 2026-10-28 17:2x ("미장 후보는 저녁에 한 번, 넉넉하게" — not crammed into the morning): the US
 /// day's batch is computed once after the evening's story run (20:45 KST, readable about 21:00) and
@@ -337,14 +347,23 @@ impl Runner {
             }
             let date = local_date(market, now);
             // The accounts of the market that take new risk now; a past session's marks leave.
-            let accounts: Vec<(String, bool, bool)> = reads
+            let accounts: Vec<(String, bool, bool, i64)> = reads
                 .iter()
                 .filter(|read| read.key.market() == market && read.new_risk.is_ok())
-                .map(|read| (read.key.account_id().to_owned(), read.primary, read.is_shadow()))
+                .map(|read| {
+                    (
+                        read.key.account_id().to_owned(),
+                        read.primary,
+                        read.is_shadow(),
+                        read.view.cash_available.raw(),
+                    )
+                })
                 .collect();
             self.pass_seen.retain(|(account, _), (day, _)| {
                 *day >= date || !accounts.iter().any(|(held, ..)| held == account)
             });
+            let seen = &self.pass_seen;
+            self.cash_waits.retain(|key, _| seen.contains_key(key));
             let mut pass = RestingPass {
                 market: market.code(),
                 ..RestingPass::default()
@@ -382,11 +401,14 @@ impl Runner {
                 let waiting = matches!(ranked.entry, Some(EntryState::Watch | EntryState::Armed));
                 let mut needs: BTreeSet<String> = BTreeSet::new();
                 let mut trigger = false;
-                for (account, primary, shadow) in &accounts {
-                    if self.pass_seen.get(&(account.clone(), id.clone()))
-                        == Some(&(date, ranked.revision))
-                    {
-                        continue;
+                for (account, primary, shadow, cash) in &accounts {
+                    let key = (account.clone(), id.clone());
+                    if self.pass_seen.get(&key) == Some(&(date, ranked.revision)) {
+                        // Refused for cash: drafted again once the free cash grew past it.
+                        if !self.cash_waits.get(&key).is_some_and(|was| cash > was) {
+                            continue;
+                        }
+                        self.cash_waits.remove(&key);
                     }
                     if !*shadow && !self.tradable(account, ranked.id.instrument_id()) {
                         continue;
@@ -603,7 +625,7 @@ impl Runner {
         market: MarketId,
         drafts: &[EntryIntentDraft],
         refusals: &[(String, String)],
-        now_ns: i64,
+        (free_cash, now_ns): (i64, i64),
     ) {
         let date = local_date(market, now_ns);
         let again: BTreeSet<&str> = refusals
@@ -616,6 +638,14 @@ impl Runner {
         for candidate in &again {
             self.pass_seen
                 .remove(&(account.to_owned(), (*candidate).to_owned()));
+        }
+        // 2026-10-28 (lead decision): a draft refused for cash — under half its shares — waits for
+        // the free cash to grow past what it was refused on (`CashWaits`).
+        for (candidate, condition) in refusals {
+            if condition == CASH_SHORT || condition.starts_with(super::super::plan::RANK_RESERVED) {
+                self.cash_waits
+                    .insert((account.to_owned(), candidate.clone()), free_cash);
+            }
         }
         for draft in drafts {
             let candidate = draft.candidate_id.as_str();

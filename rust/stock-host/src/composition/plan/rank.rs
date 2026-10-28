@@ -263,8 +263,8 @@ pub(super) fn condition(above: &Above, cash: i128, requested: i128) -> String {
         .as_ref()
         .map_or("none", |candidate| candidate.as_str());
     format!(
-        "{RANK_RESERVED}{{rank={},above={},reserved={}}}: the request of {requested} buys not one \
-         share of the free cash of {cash} less the first tranches of the {} better-ranked \
+        "{RANK_RESERVED}{{rank={},above={},reserved={}}}: the request of {requested} buys under half \
+         its shares of the free cash of {cash} less the first tranches of the {} better-ranked \
          candidates waiting near their entry lines ({}; the best {first}) — it waits for cash, a \
          better one \
          leaving or entering frees its hold",

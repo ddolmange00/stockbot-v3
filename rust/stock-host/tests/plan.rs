@@ -2635,60 +2635,136 @@ fn the_fee_budget_covers_every_split_of_the_order() {
 
 // ── arbitration ─────────────────────────────────────────────────────────────
 
-/// FIX-1025 C5 (D6, 정민님 O3 "돈이 모자라면 살 수 있는 만큼"): a request the free cash does not
-/// pay buys the whole shares it does. The base is held at 10 000 000 by a position so every
-/// request sizes at 62 shares = 62 × 10 300 + 157 = 638 757 with its fee. On 300 000 free it buys
-/// 29: 29 × 10 300 = 298 700 and its fee budget ⌈44.805⌉ + 28 = 73 — 298 773 (30 would need
-/// 309 000) — noted `cash_clipped_from_qty` = 62.
+/// FIX-1025 C5 (D6, 정민님 O3 "돈이 모자라면 살 수 있는 만큼") held to half (2026-10-28, lead decision on
+/// the capital starvation — 10-28 삼성E&A ₩64,910 and 팬오션 ₩6,061, one share each): a request the
+/// free cash does not pay buys the whole shares it does when they are at least half its own. The
+/// base is held at 10 000 000 by a position so every request sizes at 62 shares = 62 × 10 300 + 157
+/// = 638 757 with its fee. On 330 000 free it buys 32 (half is 31): 32 × 10 300 = 329 600 and its
+/// fee budget ⌈49.44⌉ + 31 = 81 — 329 681 (33 would need 339 900) — noted `cash_clipped_from_qty`
+/// = 62.
 ///
-/// Not one share of it (10 000 free, under 10 300 and its fee): the request goes to the
-/// arbitration whole — `CAPITAL_DENY`, a capital counterfactual carrying the arbitration's
-/// precise denial, released.
+/// Under half of it — 29 shares on 300 000 free, or not one on 10 000 — the request goes to the
+/// arbitration whole: `CAPITAL_DENY`, a capital counterfactual carrying the arbitration's precise
+/// denial, released, the shares the cash would have bought on its link (`cash_buys_qty`). The cash
+/// freed, a later pass funds it whole.
 #[test]
-fn a_request_short_of_cash_buys_what_the_cash_pays_and_not_one_share_is_a_capital_denial() {
+fn a_request_short_of_cash_buys_what_the_cash_pays_from_half_its_shares_and_under_half_is_a_capital_denial()
+ {
     let at = at_default();
     let mut case = Case::new(at);
-    case.account = account(300_000, 0, &[("KRX:999999", 9_700_000)]);
+    case.account = account(330_000, 0, &[("KRX:999999", 9_670_000)]);
     let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
     let batch = case.ok();
     assert_eq!(intents(&batch), [entry_intent_id(&id, at)]);
-    assert_eq!(batch.plans[0].intents[0].qty().raw(), 29);
-    assert_eq!(batch.plans[0].fee_budget, money(73));
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 32);
+    assert_eq!(batch.plans[0].fee_budget, money(81));
     let capital = numbers(capital_of(&batch, &id, at));
-    assert_eq!(capital["requested"], (298_773, 0));
+    assert_eq!(capital["requested"], (329_681, 0));
     assert_eq!(capital["cash_clipped_from_qty"], (62, 0));
-    assert_eq!(capital["cash_for_entry"], (300_000, 0));
+    assert_eq!(capital["cash_for_entry"], (330_000, 0));
     assert_eq!(capital["plan_fits_cash"], (1, 0));
     assert!(batch.allocation.as_ref().unwrap().record.grants[0].is_granted());
 
+    for (free, buys) in [(300_000, 29), (10_000, 0)] {
+        let mut case = Case::new(at);
+        case.account = account(free, 0, &[("KRX:999999", 10_000_000 - free)]);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        let (batch, seq) = case.run().unwrap();
+        assert!(batch.plans.is_empty(), "{free}");
+        assert_eq!(
+            batch.directives,
+            vec![release(&id, NoTradeReason::CapitalDeny)]
+        );
+        let row = row_of(&batch, &id);
+        assert_eq!(row.counterfactual(), Counterfactual::Capital);
+        assert_eq!(row.reasons(), [NoTradeReason::CapitalDeny]);
+        let denial = row.capital_denial().expect("the capital axis");
+        assert_eq!(denial.reason_code(), "INSUFFICIENT_CASH");
+        assert_eq!(denial.requested(), money(638_757));
+        assert_eq!(denial.granted(), money(0));
+        assert!(row.competing_opportunity().is_none());
+        let allocation = batch.allocation.as_ref().unwrap();
+        assert!(
+            row.evidence_refs()
+                .contains(&format!("allocation:{}", allocation.record.allocation_hash))
+        );
+        // The refused request still leaves its capital decision on the tape.
+        let [capital] = batch.links.as_slice() else {
+            panic!("one capital link");
+        };
+        assert_eq!(numbers(capital)["granted"], (0, 0));
+        assert_eq!(numbers(capital)["cash_buys_qty"], (buys, 0), "{free}");
+        assert_eq!(seq, case.seq + 1);
+    }
+
+    // The cash freed: a later pass funds it whole.
     let mut case = Case::new(at);
-    case.account = account(10_000, 0, &[("KRX:999999", 9_990_000)]);
+    case.account = account(700_000, 0, &[("KRX:999999", 9_300_000)]);
     let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-    let (batch, seq) = case.run().unwrap();
-    assert!(batch.plans.is_empty());
-    assert_eq!(
-        batch.directives,
-        vec![release(&id, NoTradeReason::CapitalDeny)]
-    );
-    let row = row_of(&batch, &id);
-    assert_eq!(row.counterfactual(), Counterfactual::Capital);
-    assert_eq!(row.reasons(), [NoTradeReason::CapitalDeny]);
-    let denial = row.capital_denial().expect("the capital axis");
-    assert_eq!(denial.reason_code(), "INSUFFICIENT_CASH");
-    assert_eq!(denial.requested(), money(638_757));
-    assert_eq!(denial.granted(), money(0));
-    assert!(row.competing_opportunity().is_none());
-    let allocation = batch.allocation.as_ref().unwrap();
-    assert!(
-        row.evidence_refs()
-            .contains(&format!("allocation:{}", allocation.record.allocation_hash))
-    );
-    // The refused request still leaves its capital decision on the tape.
-    let [capital] = batch.links.as_slice() else {
-        panic!("one capital link");
+    let batch = case.ok();
+    assert_eq!(intents(&batch), [entry_intent_id(&id, at)]);
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 62);
+}
+
+/// 2026-10-28 (lead decision, capital starvation): the stock's own grade orders the capital first —
+/// S before A, then the card, the composite and the score as before. Two S04 entries of a package
+/// declaring S·A, cash for one whole (900 000 free on the 10 000 000 base): the S stock takes its
+/// 62 shares whatever its entry key, and the A stock is left 261 243 — 25 of its 62 shares, under
+/// half — denied in the arbitration, nothing ordered. The grades swapped, the order swaps.
+#[test]
+fn the_stock_grade_orders_the_capital_and_a_remainder_under_half_orders_nothing() {
+    let at = at_default();
+    let story_day = NaiveDate::from_ymd_opt(2026, 9, 21).expect("the run's session");
+    let case_with = |s_on: &str| {
+        let mut case = Case::new(at);
+        case.active
+            .members
+            .get_mut(S04)
+            .expect("the S04 member")
+            .verified
+            .compiled
+            .frozen
+            .ir
+            .entry
+            .stock_grades = Some(vec!["S".to_owned(), "A".to_owned()]);
+        case.account = account(900_000, 0, &[("KRX:999999", 9_100_000)]);
+        let first = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        let second = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+        for instrument in ["KRX:005930", "KRX:000660"] {
+            let story: &[(&str, f64)] = if instrument == s_on {
+                STORY_S
+            } else {
+                &[("eg_oi_yoy_pct", 30.0)]
+            };
+            case.raw.score.insert(
+                instrument.to_owned(),
+                default_score(at, instrument).with_story(story_day, story),
+            );
+        }
+        (case, first, second)
     };
-    assert_eq!(numbers(capital)["granted"], (0, 0));
-    assert_eq!(seq, case.seq + 1);
+    for (s_on, s_index) in [("KRX:000660", 1), ("KRX:005930", 0)] {
+        let (case, first, second) = case_with(s_on);
+        let ids = [first, second];
+        let batch = case.ok();
+        assert_eq!(
+            intents(&batch),
+            [entry_intent_id(&ids[s_index], at)],
+            "the S stock first: {s_on}"
+        );
+        assert_eq!(batch.plans[0].intents[0].qty().raw(), 62, "its whole size");
+        let left = &ids[1 - s_index];
+        let denial = row_of(&batch, left)
+            .capital_denial()
+            .expect("the A stock denied")
+            .reason_code()
+            .to_owned();
+        assert_eq!(denial, "INSUFFICIENT_CASH");
+        assert_eq!(
+            numbers(capital_of(&batch, left, at))["cash_buys_qty"],
+            (25, 0)
+        );
+    }
 }
 
 /// Two requests of 638 757 on 645 000 of cash (a 10 000 000 base): the
@@ -3018,8 +3094,9 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
 
     // Two instruments, the cards equal, the first tranches in one capital order (FIX-1025 C5,
     // D6). The starter's entry key the earlier: its first tranche of 540 675 takes the cash, and
-    // the trigger buys what it left — 643 757 − 540 675 = 103 082 pays 10 × 10 300 and the fee
-    // ⌈15.45⌉ + 9 (103 025), not 11 — both in the one allocation, the triggers' batch's.
+    // what it left — 643 757 − 540 675 = 103 082 — pays 10 of the trigger's 62 shares, under half
+    // (2026-10-28, lead decision): the trigger goes to the arbitration whole and is denied there,
+    // the starter granted — both in the one allocation, the triggers' batch's.
     let (trigger, starter, plans, starts) = contest(at, true);
     let [grant] = starts.grants.as_slice() else {
         panic!("one starter granted, got {:?}", starts.skipped);
@@ -3033,21 +3110,32 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
             + grant.plan.fee_budget.raw(),
         540_675
     );
-    assert_eq!(intents(&plans), [entry_intent_id(&trigger, at)]);
-    assert_eq!(plans.plans[0].intents[0].qty().raw(), 10);
-    assert_eq!(plans.directives, vec![ordered(&trigger, at)]);
-    let capital = numbers(capital_of(&plans, &trigger, at));
-    assert_eq!(capital["cash_clipped_from_qty"], (62, 0));
-    assert_eq!(capital["requested"], (103_025, 0));
+    assert!(plans.plans.is_empty());
+    assert_eq!(
+        plans.directives,
+        vec![release(&trigger, NoTradeReason::CapitalDeny)]
+    );
+    let denial = row_of(&plans, &trigger)
+        .capital_denial()
+        .expect("the capital axis")
+        .reason_code()
+        .to_owned();
+    assert_eq!(denial, "INSUFFICIENT_CASH");
+    assert_eq!(
+        numbers(capital_of(&plans, &trigger, at))["cash_buys_qty"],
+        (10, 0)
+    );
     assert!(starts.allocation.is_none());
     let allocation = plans.allocation.as_ref().expect("the tick's allocation");
     assert_eq!(allocation.record.grants.len(), 2);
-    assert!(
+    assert_eq!(
         allocation
             .record
             .grants
             .iter()
-            .all(|grant| grant.is_granted())
+            .filter(|grant| grant.is_granted())
+            .count(),
+        1
     );
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
 
