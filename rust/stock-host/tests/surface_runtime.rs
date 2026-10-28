@@ -919,7 +919,8 @@ fn the_account_feed_leaves_out_a_lot_sold_to_zero() {
     assert_eq!(lots_of(), vec![fx.kr_position.clone()]);
     let conn = rusqlite::Connection::open(fx.world.dir.0.join("runtime.sqlite")).unwrap();
     conn.execute(
-        "UPDATE open_positions SET qty_raw = 0 WHERE position_id = ?1",
+        // As the runner seals a sold lot: shares to zero under the next state revision.
+        "UPDATE open_positions SET qty_raw = 0, state_revision = state_revision + 1 WHERE position_id = ?1",
         [fx.kr_position.as_str()],
     )
     .unwrap();
