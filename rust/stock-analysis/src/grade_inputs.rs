@@ -2,8 +2,10 @@
 //! 나온 애들 등급 정하면 되잖아"; 16:0x: "모든 종목 전부를 한 번에 하라는 게 아니라 종목분석할 때 나오는
 //! 종목만 가지고 그때그때 필요한 거만 호출해서 … 자동매매에 필요한 종목은 미리 해두고"): for the names that need
 //! a stock grade, which of its inputs each lacks now, why, and which existing producer can fetch it
-//! for that name — the plan the `grade_inputs` data job runs (`scripts/ops/data_jobs/grade_inputs.py`),
-//! and, run again after the fetch, the record of what arrived. `stock-analysis grade-inputs`.
+//! for that name — the plan the `grade_inputs` data job runs (`scripts/ops/data_jobs/grade_inputs.py`);
+//! run again after the fetch, the grade of each name with what arrived, stored as one small record
+//! per name ([`GradeRecord`], a file a market-day — [`records_path`]) that the planner reads for the
+//! funnel's survivors and the desk for the instrument it opens. `stock-analysis grade-inputs`.
 //!
 //! # The names — never the universe
 //!
@@ -16,15 +18,15 @@
 //!
 //! # The items — the grade's own table, as the runner reads it
 //!
-//! The stock grade's items are its table's ([`StoryContext::Grade`], `stock_strategy::playbook::
-//! story`), each judged on the name's `scrin_story` rows **as the story run would write them now**
-//! ([`crate::screen_inputs::story_rows_for`] over the stores, the market-wide ranks over every lane)
-//! and read by the runner's own reader ([`story::readings`] on [`crate::story_inputs::run_value`]);
-//! KR's news from the held `company_news.v1` KR items counted at the instant
-//! ([`crate::story_inputs::kr_news_tone`], [`crate::story_inputs::kr_news_columns`] — the KR run
-//! writes no `ns_*` row, the runner counts at the decision). The grade the card gives
-//! ([`grade_of`]) and its coverage are recorded beside the items — the strategy's rule, read, never
-//! decided here.
+//! The stock grade's items are its table's ([`grade_table`]), each judged on the name's
+//! `scrin_story` columns **as the story run would compute them now**
+//! ([`crate::screen_inputs::story_rows_for`] over the stores, the market-wide ranks over every lane,
+//! nothing written) and read by the runner's own reader ([`story::readings`] on
+//! [`crate::story_inputs::run_value`]); KR's news from the held `company_news.v1` KR items counted at
+//! the instant ([`crate::story_inputs::kr_news_tone`], [`crate::story_inputs::kr_news_columns`] — the
+//! KR run writes no `ns_*` row, the runner counts at the decision). The grade and its coverage are
+//! the strategy's functions' answer on those readings ([`grade_card`] — the one place this module
+//! calls into the grade), read, never decided here.
 //!
 //! # What can be fetched for one name ([`fetch_of`])
 //!
@@ -33,37 +35,101 @@
 //! | `earn_surprise` (US) | `NO_SURPRISE_ROW` · `SURPRISE_STALE` · `SOURCE_NOT_ACTIVE` · `ROW_ABSENT` | `stock-filings finnhub-earnings --grade-fill`, then `stock-analysis consensus --market US` |
 //! | `news_tone` (US) | a read missing, stale or short ([`NEWS_FETCH_CAUSES`]) | `stock-filings finnhub-pass --grade-fill` (the company news alone) |
 //! | `news_tone` (KR) | the same | `stock-surface kr-company-news --grade-fill` (Naver, outside the KR session) |
-//! | every other item, or another cause | — | none: `NO_NAME_PRODUCER` (the statements, the filings feeds, the flows and the KR estimates are scheduled market passes; the theme baskets and the 13F are market-wide sources) or `CAUSE_NOT_A_MISSING_READ` (the read exists and says so — `ESTIMATE_ZERO`, `BASE_NOT_POSITIVE` …) |
+//! | `earn_growth` (KR) | `NO_STATEMENT` · `PERIOD_BASE_MISSING` (a report the cache lacks) | `stock-filings dart-statements --grade-fill` (OpenDART `fnlttSinglAcntAll` of the name's missing reports) — it reaches `fundamental_periods` at the next `analysis_universe KR` (the morning chain's step 5) |
+//! | every other item, or another cause | — | none: `NO_NAME_PRODUCER` (the US statements' missing tags, the filings feeds, the flows and the KR estimates are scheduled market passes; the theme baskets and the 13F are market-wide sources) or `CAUSE_NOT_A_MISSING_READ` (the read exists and says so — `ESTIMATE_ZERO`, `BASE_NOT_POSITIVE`, `INPUT_MISSING` …) |
 //!
-//! A name the symbol master does not resolve, or without a D1 lane, has no story rows: every item
+//! A name the symbol master does not resolve, or without a D1 lane, has no story columns: every item
 //! `NO_STORY_ROWS`, nothing fetched (no read would give it a grade).
 //!
-//! # The record ([`Plan::to_json`], schema [`SCHEMA`])
+//! # The plan document ([`Plan::to_json`], schema [`SCHEMA`])
 //!
 //! Per name: its sources, the story session judged, each grade item (`known`, or its `cause`, and
 //! the `fetch` asked or why `not_fetched`), the card's `coverage_ppm` and `grade` (or the ungraded
 //! cause); per producer the names asked. A cause is never 0 and never blank.
+//!
+//! # The grade record ([`GradeRecord`], schema [`RECORD_SCHEMA`])
+//!
+//! `<data>/state/grade_inputs/<M>-<YYYY-MM-DD>.records.json` ([`records_path`], the market's local
+//! date of the judgement): one JSON object, `records` by symbol, each the newest judgement of that
+//! name that day — market, symbol, as-of, the story session, the grade (or the ungraded cause) and
+//! coverage, and per grade item `PRESENT` · `FETCHED_NOW` (missing at the plan, known after the
+//! fetch) · `MISSING` with its cause, the producer asked and its outcome, or why none was. Written
+//! whole through a temporary file and a rename ([`write_records`]); the job holds one lock a market
+//! around it. Nothing in the lakes is written: a story generation rewrites a month partition, a
+//! record rewrites one small file.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use stock_domain::market::MarketId;
-use stock_strategy::playbook::profile::{Graded, grade_of};
-use stock_strategy::playbook::story::{self, NEWS_TONE, StoryContext};
+use stock_strategy::playbook::score::Indicator;
+use stock_strategy::playbook::story::{self, NEWS_TONE, StoryContext, StoryReadings};
 
 use crate::error::{Result, invalid};
-use crate::feature_commit::{OwnedFeature, PartitionWrite};
-use crate::screen_inputs::{Clock, Roots, STORY_FULL_RUN_PENDING, story_rows_for};
+use crate::feature_commit::OwnedFeature;
+use crate::screen_inputs::{Clock, Roots, story_rows_for};
 use crate::story_inputs::{
     self as si, STORY_FIELDS, cause_field, held_news, kr_news_columns, kr_news_tone, run_value,
 };
 
-/// Rule version of the plan (names, items, the fetch table).
-pub const GRADE_INPUTS_RULE: &str = "grade-inputs.2026-10-28.1";
-/// The document's schema.
+/// Rule version of the plan (names, items, the fetch table, the record).
+pub const GRADE_INPUTS_RULE: &str = "grade-inputs.2026-10-28.2";
+/// The plan document's schema.
 pub const SCHEMA: &str = "grade_inputs.v1";
+/// The grade record file's schema.
+pub const RECORD_SCHEMA: &str = "grade_records.v1";
+
+// ── the strategy's grade: the one place this module calls into it ──────────────────────────────
+
+/// The stock grade's items, in table order (`stock_strategy::playbook::story::StoryContext::Grade`).
+pub fn grade_table() -> &'static [Indicator] {
+    StoryContext::Grade.table()
+}
+
+/// The grade card's code (the record's `grade_table`).
+pub fn grade_table_code() -> &'static str {
+    StoryContext::Grade.code()
+}
+
+/// A grade: its code (`S` · `A` · `B` · `C`) and the story score it was cut from (ppm), or why there
+/// is none.
+pub type Grade = std::result::Result<(&'static str, u32), String>;
+
+/// What the strategy's grade says of one name ([`grade_card`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GradeCard {
+    /// The card's coverage, ppm.
+    pub coverage_ppm: u32,
+    /// The [`grade_table`] items the card knows.
+    pub known: BTreeSet<&'static str>,
+    /// The grade, or the ungraded cause.
+    pub grade: Grade,
+}
+
+/// The grade of one name's `readings`: the card (`story::grade_story`) and its grade
+/// (`profile::grade_of`).
+pub fn grade_card(readings: &StoryReadings) -> GradeCard {
+    use stock_strategy::playbook::profile::{Graded, grade_of};
+    let card = story::grade_story(&readings.inputs, &readings.states);
+    let grade = match grade_of(&card, &readings.causes) {
+        Graded::Grade { grade, story_ppm } => Ok((grade.code(), story_ppm)),
+        Graded::Ungraded { cause } => Err(cause),
+    };
+    GradeCard {
+        coverage_ppm: card.coverage_ppm,
+        known: grade_table()
+            .iter()
+            .filter(|row| card.known(row.id))
+            .map(|row| row.id)
+            .collect(),
+        grade,
+    }
+}
+
+// ── what can be fetched for one name ──────────────────────────────────────────────────────────
 
 /// The news causes a read fixes: no read, a stale or partial one, a window the reads start inside.
 pub const NEWS_FETCH_CAUSES: [&str; 7] = [
@@ -84,6 +150,10 @@ pub const SURPRISE_FETCH_CAUSES: [&str; 4] = [
     "ROW_ABSENT",
 ];
 
+/// The KR earnings-growth causes a report the cache lacks explains (`stock-filings dart-statements`
+/// asks a name's missing reports; `INPUT_MISSING` — a value the filed statement lacks — no read fixes).
+pub const STATEMENT_FETCH_CAUSES: [&str; 2] = ["NO_STATEMENT", "PERIOD_BASE_MISSING"];
+
 /// An existing producer that reads one name's input ([`fetch_of`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Fetch {
@@ -93,11 +163,18 @@ pub enum Fetch {
     FinnhubNews,
     /// `stock-surface kr-company-news --grade-fill`.
     NaverNews,
+    /// `stock-filings dart-statements --grade-fill`.
+    DartStatements,
 }
 
 impl Fetch {
     /// Every producer, in the order the job runs them.
-    pub const ALL: [Fetch; 3] = [Fetch::FinnhubEarnings, Fetch::FinnhubNews, Fetch::NaverNews];
+    pub const ALL: [Fetch; 4] = [
+        Fetch::FinnhubEarnings,
+        Fetch::FinnhubNews,
+        Fetch::NaverNews,
+        Fetch::DartStatements,
+    ];
 
     /// Stable code (the record's and the symbols file's name).
     pub const fn code(self) -> &'static str {
@@ -105,6 +182,7 @@ impl Fetch {
             Fetch::FinnhubEarnings => "FINNHUB_EARNINGS",
             Fetch::FinnhubNews => "FINNHUB_NEWS",
             Fetch::NaverNews => "NAVER_NEWS",
+            Fetch::DartStatements => "DART_STATEMENTS",
         }
     }
 }
@@ -113,7 +191,7 @@ impl Fetch {
 pub const NO_NAME_PRODUCER: &str = "NO_NAME_PRODUCER";
 /// See [`NO_NAME_PRODUCER`].
 pub const CAUSE_NOT_A_MISSING_READ: &str = "CAUSE_NOT_A_MISSING_READ";
-/// A name without story rows (unresolved, or no D1 lane).
+/// A name without story columns (unresolved, or no D1 lane).
 pub const NO_STORY_ROWS: &str = "NO_STORY_ROWS";
 
 /// The producer that can read `item` of one name in `market` missing for `cause`, or why none
@@ -123,21 +201,24 @@ pub fn fetch_of(
     item: &str,
     cause: &str,
 ) -> std::result::Result<Fetch, &'static str> {
+    let only = |causes: &[&str], fetch: Fetch| {
+        causes
+            .contains(&cause)
+            .then_some(fetch)
+            .ok_or(CAUSE_NOT_A_MISSING_READ)
+    };
     match (market, item) {
-        (MarketId::Us, story::EARN_SURPRISE) => SURPRISE_FETCH_CAUSES
-            .contains(&cause)
-            .then_some(Fetch::FinnhubEarnings)
-            .ok_or(CAUSE_NOT_A_MISSING_READ),
-        (_, NEWS_TONE) => NEWS_FETCH_CAUSES
-            .contains(&cause)
-            .then_some(match market {
-                MarketId::Us => Fetch::FinnhubNews,
-                MarketId::Kr => Fetch::NaverNews,
-            })
-            .ok_or(CAUSE_NOT_A_MISSING_READ),
+        (MarketId::Us, story::EARN_SURPRISE) => {
+            only(&SURPRISE_FETCH_CAUSES, Fetch::FinnhubEarnings)
+        }
+        (MarketId::Us, NEWS_TONE) => only(&NEWS_FETCH_CAUSES, Fetch::FinnhubNews),
+        (MarketId::Kr, NEWS_TONE) => only(&NEWS_FETCH_CAUSES, Fetch::NaverNews),
+        (MarketId::Kr, story::EARN_GROWTH) => only(&STATEMENT_FETCH_CAUSES, Fetch::DartStatements),
         _ => Err(NO_NAME_PRODUCER),
     }
 }
+
+// ── the names ─────────────────────────────────────────────────────────────────────────────────
 
 /// Where a name comes from (module doc, "The names").
 pub const CANDIDATE_DAY: &str = "CANDIDATE_DAY";
@@ -253,10 +334,12 @@ fn read_one(db: &Path, market: &str, out: &mut RuntimeNames) -> std::result::Res
     Ok(())
 }
 
+// ── one name judged ───────────────────────────────────────────────────────────────────────────
+
 /// One grade item of one name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ItemState {
-    /// The item ([`StoryContext::Grade`]'s row id).
+    /// The item ([`grade_table`]'s row id).
     pub item: &'static str,
     /// Its weight in the grade's table, ppm.
     pub weight_ppm: u32,
@@ -279,14 +362,14 @@ pub struct NameState {
     pub sources: BTreeSet<&'static str>,
     /// The canonical id, when the master resolves it.
     pub instrument_id: Option<String>,
-    /// The session its story rows judge (`YYYYMMDD`), when it has rows.
+    /// The session its story columns judge (`YYYYMMDD`), when it has them.
     pub story_session: Option<i64>,
     /// The grade's items, in table order.
     pub items: Vec<ItemState>,
-    /// The grade card's coverage, ppm (`None` without rows).
+    /// The grade card's coverage, ppm (`None` without story columns).
     pub coverage_ppm: Option<u32>,
     /// The grade, or the ungraded cause.
-    pub grade: std::result::Result<(&'static str, u32), String>,
+    pub grade: Grade,
 }
 
 /// The `scrin_story` columns of one instrument's `rows` — `scrin_story__<field>` → the value, or why
@@ -317,31 +400,25 @@ pub fn story_columns(rows: &[&OwnedFeature]) -> BTreeMap<String, std::result::Re
         .collect()
 }
 
+/// One name's judgement on its story `columns`: the grade items, the card's coverage and the grade.
+pub type Judged = (Vec<ItemState>, u32, Grade);
+
 /// One name's grade items on its story `columns` (module doc, "The items").
 pub fn judge(
     market: MarketId,
     columns: &BTreeMap<String, std::result::Result<f64, String>>,
-) -> (
-    Vec<ItemState>,
-    u32,
-    std::result::Result<(&'static str, u32), String>,
-) {
+) -> Judged {
     let readings = story::readings(market, |field| {
         columns
             .get(field)
             .cloned()
             .unwrap_or_else(|| Err("ROW_ABSENT".to_owned()))
     });
-    let card = story::grade_story(&readings.inputs, &readings.states);
-    let grade = match grade_of(&card, &readings.causes) {
-        Graded::Grade { grade, story_ppm } => Ok((grade.code(), story_ppm)),
-        Graded::Ungraded { cause } => Err(cause),
-    };
-    let items = StoryContext::Grade
-        .table()
+    let card = grade_card(&readings);
+    let items = grade_table()
         .iter()
         .map(|row| {
-            if card.known(row.id) {
+            if card.known.contains(row.id) {
                 return ItemState {
                     item: row.id,
                     weight_ppm: row.weight_ppm,
@@ -370,13 +447,12 @@ pub fn judge(
             }
         })
         .collect();
-    (items, card.coverage_ppm, grade)
+    (items, card.coverage_ppm, card.grade)
 }
 
-/// Every grade item of a name with no story rows ([`NO_STORY_ROWS`] with `why`).
+/// Every grade item of a name with no story columns ([`NO_STORY_ROWS`] with `why`).
 fn no_rows(why: &str) -> Vec<ItemState> {
-    StoryContext::Grade
-        .table()
+    grade_table()
         .iter()
         .map(|row| ItemState {
             item: row.id,
@@ -394,14 +470,10 @@ fn no_rows(why: &str) -> Vec<ItemState> {
 pub struct Plan {
     /// The market.
     pub market: MarketId,
-    /// The instant judged at (the story rows' cutoff).
+    /// The instant judged at (the story columns' cutoff).
     pub at_ns: i64,
     /// The names judged, by ticker.
     pub names: Vec<NameState>,
-    /// The story rows were committed (a restate), and their writes.
-    pub writes: Vec<PartitionWrite>,
-    /// Why a restate asked for was not committed.
-    pub restate_refused: Option<String>,
     /// What the inputs said about themselves.
     pub notes: Vec<String>,
 }
@@ -419,7 +491,7 @@ impl Plan {
         out
     }
 
-    /// The record (module doc, "The record").
+    /// The plan document (module doc, "The plan document").
     pub fn to_json(&self, header: &Value) -> Value {
         let names: Vec<Value> = self
             .names
@@ -453,22 +525,10 @@ impl Plan {
             .into_iter()
             .map(|(fetch, symbols)| (fetch.code().to_owned(), json!(symbols)))
             .collect();
-        let writes: Vec<Value> = self
-            .writes
-            .iter()
-            .map(|w| {
-                json!({
-                    "partition": w.partition, "offered": w.offered, "added": w.added,
-                    "reobserved": w.reobserved, "conflicts": w.conflicts, "generation": w.generation,
-                })
-            })
-            .collect();
         let mut doc = json!({
             "schema": SCHEMA, "rule": GRADE_INPUTS_RULE, "story_rule": si::STORY_RULE,
-            "grade_table": StoryContext::Grade.code(), "market": self.market.code(),
-            "at_ns": self.at_ns, "names": names, "fetch": fetch,
-            "restated": !self.writes.is_empty(), "writes": writes,
-            "restate_refused": self.restate_refused, "notes": self.notes,
+            "grade_table": grade_table_code(), "market": self.market.code(),
+            "at_ns": self.at_ns, "names": names, "fetch": fetch, "notes": self.notes,
         });
         if let (Some(doc), Some(header)) = (doc.as_object_mut(), header.as_object()) {
             for (key, value) in header {
@@ -525,32 +585,21 @@ fn kr_news(
         .collect())
 }
 
-/// Judges `names` of `market` at `clock` (module doc) — committing their story rows when `restate`
-/// (refused before a whole-market run of the session, [`STORY_FULL_RUN_PENDING`]: judged without
-/// the commit, the refusal recorded).
+/// Judges `names` of `market` at `clock` (module doc) — nothing written.
 ///
 /// # Errors
 ///
-/// An unreadable input or a refused commit other than [`STORY_FULL_RUN_PENDING`].
+/// An unreadable input.
 pub fn plan(
     market: &str,
     roots: &Roots,
     clock: Clock,
     names: &BTreeMap<String, BTreeSet<&'static str>>,
     resolve: &dyn Fn(&str, i64) -> Option<String>,
-    restate: bool,
 ) -> Result<Plan> {
     let market_id = MarketId::from_code(market).map_err(|e| invalid(e.to_string()))?;
     let tickers: BTreeSet<String> = names.keys().cloned().collect();
-    let mut restate_refused = None;
-    let (report, rows) = match story_rows_for(market, roots, clock, &tickers, resolve, !restate) {
-        Ok(done) => done,
-        Err(e) if restate && e.to_string().contains(STORY_FULL_RUN_PENDING) => {
-            restate_refused = Some(e.to_string());
-            story_rows_for(market, roots, clock, &tickers, resolve, true)?
-        }
-        Err(e) => return Err(e),
-    };
+    let (report, rows) = story_rows_for(market, roots, clock, &tickers, resolve)?;
     let news = if market_id == MarketId::Kr {
         kr_news(roots, clock, &tickers)?
     } else {
@@ -611,14 +660,262 @@ pub fn plan(
         market: market_id,
         at_ns: clock.cutoff_ns,
         names: judged,
-        writes: if restate_refused.is_some() {
-            Vec::new()
-        } else {
-            report.writes
-        },
-        restate_refused,
         notes: report.notes,
     })
+}
+
+// ── the grade record ──────────────────────────────────────────────────────────────────────────
+
+/// An item present at the plan (module doc, "The grade record").
+pub const PRESENT: &str = "PRESENT";
+/// An item missing at the plan and known after the fetch.
+pub const FETCHED_NOW: &str = "FETCHED_NOW";
+/// An item missing after the fetch.
+pub const MISSING: &str = "MISSING";
+
+/// One grade item of a [`GradeRecord`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordItem {
+    /// The item ([`grade_table`]'s row id).
+    pub item: String,
+    /// Its weight in the grade's table, ppm.
+    pub weight_ppm: u32,
+    /// [`PRESENT`] · [`FETCHED_NOW`] · [`MISSING`].
+    pub state: String,
+    /// Why it is missing ([`MISSING`] only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// The producer asked for it at the plan ([`Fetch::code`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
+    /// That producer's outcome as the job states it (`EXIT_0`, `EXIT_2:<stop>`, `NOT_RUN:<why>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    /// Why no producer was asked ([`NO_NAME_PRODUCER`] …), when it is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_fetched: Option<String>,
+}
+
+/// One name's grade with what arrived (module doc, "The grade record").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GradeRecord {
+    /// `KR` · `US`.
+    pub market: String,
+    /// The lake ticker.
+    pub symbol: String,
+    /// The canonical id, when the master resolves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument_id: Option<String>,
+    /// The judgement's instant (UTC ns).
+    pub as_of_ns: i64,
+    /// The session its story columns judge (`YYYYMMDD`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub story_session: Option<i64>,
+    /// [`GRADE_INPUTS_RULE`].
+    pub rule: String,
+    /// [`grade_table_code`].
+    pub grade_table: String,
+    /// Where the name came from ([`CANDIDATE_DAY`], [`HELD`], [`REQUESTED`]).
+    pub sources: Vec<String>,
+    /// `batch` (the runner's names) or `request` (the desk's).
+    pub trigger: String,
+    /// The grade (`S` · `A` · `B` · `C`), when graded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<String>,
+    /// The story score the grade was cut from, ppm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub story_ppm: Option<u32>,
+    /// Why there is no grade, when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ungraded: Option<String>,
+    /// The grade card's coverage, ppm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage_ppm: Option<u32>,
+    /// The grade's items, in table order.
+    pub items: Vec<RecordItem>,
+}
+
+/// One market-day's records ([`records_path`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordDay {
+    /// [`RECORD_SCHEMA`].
+    pub schema: String,
+    /// `KR` · `US`.
+    pub market: String,
+    /// The market's local date, `YYYY-MM-DD`.
+    pub day: String,
+    /// Symbol → its newest record of the day.
+    pub records: BTreeMap<String, GradeRecord>,
+}
+
+/// The record file of `market`'s local `day` (`YYYY-MM-DD`) under `<data>/state`.
+pub fn records_path(state: &Path, market: MarketId, day: &str) -> PathBuf {
+    state
+        .join("grade_inputs")
+        .join(format!("{}-{day}.records.json", market.code()))
+}
+
+/// The market's local date of `at_ns` (`YYYY-MM-DD`).
+///
+/// # Errors
+///
+/// An instant out of range.
+pub fn market_day(market: MarketId, at_ns: i64) -> Result<String> {
+    let tz = crate::time::market_tz(market.code())?;
+    crate::time::session_date(tz, at_ns)
+        .map(|day| day.format("%Y-%m-%d").to_string())
+        .ok_or_else(|| invalid("an instant out of range"))
+}
+
+/// The record file at `path`, `None` when there is none.
+///
+/// # Errors
+///
+/// A file that does not read, or not of [`RECORD_SCHEMA`].
+pub fn read_records(path: &Path) -> Result<Option<RecordDay>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(invalid(format!("{}: {e}", path.display()))),
+    };
+    let day: RecordDay =
+        serde_json::from_slice(&bytes).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    if day.schema != RECORD_SCHEMA {
+        return Err(invalid(format!(
+            "{}: schema {} is not {RECORD_SCHEMA}",
+            path.display(),
+            day.schema
+        )));
+    }
+    Ok(Some(day))
+}
+
+/// Puts `records` into the record file of `market`'s `day` at `path` — each replacing that symbol's
+/// earlier record of the day — written whole through a temporary file and a rename; the file's size
+/// in bytes back. The caller holds the market's record lock.
+///
+/// # Errors
+///
+/// An existing file that does not read, or a write that fails.
+pub fn write_records(
+    path: &Path,
+    market: MarketId,
+    day: &str,
+    records: Vec<GradeRecord>,
+) -> Result<u64> {
+    let mut file = read_records(path)?.unwrap_or_else(|| RecordDay {
+        schema: RECORD_SCHEMA.to_owned(),
+        market: market.code().to_owned(),
+        day: day.to_owned(),
+        records: BTreeMap::new(),
+    });
+    for record in records {
+        file.records.insert(record.symbol.clone(), record);
+    }
+    let bytes = serde_json::to_vec(&file).map_err(|e| invalid(e.to_string()))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| invalid(format!("{}: {e}", dir.display())))?;
+    }
+    let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
+    std::fs::write(&tmp, &bytes).map_err(|e| invalid(format!("{}: {e}", tmp.display())))?;
+    std::fs::rename(&tmp, path).map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+    Ok(bytes.len() as u64)
+}
+
+/// What the plan asked of one name (the plan document read back): item → (known at the plan, the
+/// producer asked).
+pub type Asked = BTreeMap<String, BTreeMap<String, (bool, Option<String>)>>;
+
+/// The plan document's `names` read back as [`Asked`] ([`Plan::to_json`]'s own shape).
+pub fn asked_of(doc: &Value) -> Asked {
+    let mut out = Asked::new();
+    for name in doc["names"].as_array().into_iter().flatten() {
+        let Some(symbol) = name["symbol"].as_str() else {
+            continue;
+        };
+        let items = out.entry(symbol.to_owned()).or_default();
+        for item in name["items"].as_array().into_iter().flatten() {
+            if let Some(id) = item["item"].as_str() {
+                items.insert(
+                    id.to_owned(),
+                    (
+                        item["known"].as_bool().unwrap_or(false),
+                        item["fetch"].as_str().map(str::to_owned),
+                    ),
+                );
+            }
+        }
+    }
+    out
+}
+
+impl Plan {
+    /// The grade records of the names judged (module doc, "The grade record"): against what the plan
+    /// `asked` (`None` — no plan before: every known item [`PRESENT`]) and each producer's `outcomes`
+    /// (code → the job's outcome word).
+    pub fn records(
+        &self,
+        asked: Option<&Asked>,
+        outcomes: &BTreeMap<String, String>,
+        trigger: &str,
+    ) -> Vec<GradeRecord> {
+        self.names
+            .iter()
+            .map(|name| {
+                let before = asked.and_then(|asked| asked.get(&name.symbol));
+                let items = name
+                    .items
+                    .iter()
+                    .map(|item| {
+                        let (known_before, asked_code) = before
+                            .and_then(|items| items.get(item.item))
+                            .cloned()
+                            .unwrap_or((item.known, None));
+                        let state = match (item.known, known_before) {
+                            (true, false) => FETCHED_NOW,
+                            (true, true) => PRESENT,
+                            (false, _) => MISSING,
+                        };
+                        let outcome = asked_code.as_ref().map(|code| {
+                            outcomes
+                                .get(code)
+                                .cloned()
+                                .unwrap_or_else(|| "NOT_RUN:NO_OUTCOME_STATED".to_owned())
+                        });
+                        RecordItem {
+                            item: item.item.to_owned(),
+                            weight_ppm: item.weight_ppm,
+                            state: state.to_owned(),
+                            cause: item.cause.clone(),
+                            asked: asked_code,
+                            outcome,
+                            not_fetched: item.not_fetched.map(str::to_owned),
+                        }
+                    })
+                    .collect();
+                let (grade, story_ppm, ungraded) = match &name.grade {
+                    Ok((grade, ppm)) => (Some((*grade).to_owned()), Some(*ppm), None),
+                    Err(cause) => (None, None, Some(cause.clone())),
+                };
+                GradeRecord {
+                    market: self.market.code().to_owned(),
+                    symbol: name.symbol.clone(),
+                    instrument_id: name.instrument_id.clone(),
+                    as_of_ns: self.at_ns,
+                    story_session: name.story_session,
+                    rule: GRADE_INPUTS_RULE.to_owned(),
+                    grade_table: grade_table_code().to_owned(),
+                    sources: name.sources.iter().map(|s| (*s).to_owned()).collect(),
+                    trigger: trigger.to_owned(),
+                    grade,
+                    story_ppm,
+                    ungraded,
+                    coverage_ppm: name.coverage_ppm,
+                    items,
+                }
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -629,13 +926,14 @@ mod tests {
     use stock_strategy::playbook::story;
 
     use super::{
-        CAUSE_NOT_A_MISSING_READ, Fetch, NO_NAME_PRODUCER, RuntimeNames, fetch_of, judge,
-        runtime_names,
+        CAUSE_NOT_A_MISSING_READ, FETCHED_NOW, Fetch, ItemState, MISSING, NO_NAME_PRODUCER,
+        NameState, PRESENT, Plan, RECORD_SCHEMA, RuntimeNames, asked_of, fetch_of, judge,
+        read_records, records_path, runtime_names, write_records,
     };
 
-    /// The fetch table: the US surprise and both markets' news are read for one name; the theme,
-    /// the 13F and the statements are not (market-wide or scheduled sources); a read that says
-    /// what it says is not read again.
+    /// The fetch table: the US surprise, both markets' news and the KR statements a report explains
+    /// are read for one name; the theme, the 13F and the US statements are not (market-wide or
+    /// scheduled sources); a read that says what it says is not read again.
     #[test]
     fn only_a_missing_read_of_a_name_producer_is_fetched() {
         use MarketId::{Kr, Us};
@@ -664,6 +962,18 @@ mod tests {
             Err(CAUSE_NOT_A_MISSING_READ)
         );
         assert_eq!(
+            fetch_of(Kr, story::EARN_GROWTH, "PERIOD_BASE_MISSING"),
+            Ok(Fetch::DartStatements)
+        );
+        assert_eq!(
+            fetch_of(Kr, story::EARN_GROWTH, "INPUT_MISSING"),
+            Err(CAUSE_NOT_A_MISSING_READ)
+        );
+        assert_eq!(
+            fetch_of(Us, story::EARN_GROWTH, "INPUT_MISSING"),
+            Err(NO_NAME_PRODUCER)
+        );
+        assert_eq!(
             fetch_of(Us, story::THEME_LEAD, "SOURCE_NOT_ACTIVE"),
             Err(NO_NAME_PRODUCER)
         );
@@ -671,13 +981,9 @@ mod tests {
             fetch_of(Us, story::SMART_MONEY_NET, "SOURCE_NOT_ACTIVE"),
             Err(NO_NAME_PRODUCER)
         );
-        assert_eq!(
-            fetch_of(Kr, story::EARN_GROWTH, "NO_STATEMENT"),
-            Err(NO_NAME_PRODUCER)
-        );
     }
 
-    /// A US name whose story run knows its earnings and filings but not its surprise or its news:
+    /// A US name whose story columns know its earnings and filings but not its surprise or its news:
     /// both are asked, each of its own producer, with the cause kept; the theme and the 13F are
     /// missing with their cause and nothing asked; known items carry no cause.
     #[test]
@@ -716,12 +1022,112 @@ mod tests {
             (Some("SOURCE_NOT_ACTIVE"), None, Some(NO_NAME_PRODUCER))
         );
         // earnings 0.20 + filings 0.15 + up/down 0.10 known: the card's coverage. The grade is the
-        // strategy's rule on that card (`profile::grade_of`), read as it answers — a grade, or an
-        // ungraded cause that is never blank.
+        // strategy's rule on that card (`grade_card`), read as it answers — a grade, or an ungraded
+        // cause that is never blank.
         assert_eq!(coverage, 450_000);
         if let Err(cause) = &grade {
             assert!(!cause.is_empty());
         }
+    }
+
+    fn item(id: &'static str, known: bool, fetch: Option<Fetch>) -> ItemState {
+        ItemState {
+            item: id,
+            weight_ppm: 150_000,
+            known,
+            cause: (!known).then(|| "READ_STALE".to_owned()),
+            fetch,
+            not_fetched: None,
+        }
+    }
+
+    /// The record: an item known at the plan is PRESENT, one missing at the plan and known after
+    /// the fetch FETCHED_NOW, one still missing MISSING with its cause, the producer asked and its
+    /// outcome; the file holds each symbol's newest record of the day and is small (about 1 KB a
+    /// name).
+    #[test]
+    fn the_record_states_present_fetched_now_and_missing() {
+        let before = Plan {
+            market: MarketId::Us,
+            at_ns: 1,
+            names: vec![NameState {
+                symbol: "AAPL".to_owned(),
+                sources: ["CANDIDATE_DAY"].into_iter().collect(),
+                instrument_id: Some("US-1".to_owned()),
+                story_session: Some(20_261_027),
+                items: vec![
+                    item(story::EARN_GROWTH, true, None),
+                    item(story::EARN_SURPRISE, false, Some(Fetch::FinnhubEarnings)),
+                    item(story::NEWS_TONE, false, Some(Fetch::FinnhubNews)),
+                ],
+                coverage_ppm: Some(450_000),
+                grade: Err("STORY_COVERAGE_LOW".to_owned()),
+            }],
+            notes: Vec::new(),
+        };
+        let asked = asked_of(&before.to_json(&serde_json::json!({})));
+        let mut after = before.clone();
+        after.at_ns = 2;
+        after.names[0].items[1] = item(story::EARN_SURPRISE, true, None);
+        after.names[0].items[2] = item(story::NEWS_TONE, false, Some(Fetch::FinnhubNews));
+        after.names[0].grade = Ok(("A", 600_000));
+        let outcomes: BTreeMap<String, String> = [
+            ("FINNHUB_EARNINGS".to_owned(), "EXIT_0".to_owned()),
+            (
+                "FINNHUB_NEWS".to_owned(),
+                "EXIT_2:FINNHUB_RATE_LIMITED".to_owned(),
+            ),
+        ]
+        .into();
+        let records = after.records(Some(&asked), &outcomes, "batch");
+        let record = &records[0];
+        assert_eq!(
+            (record.grade.as_deref(), record.ungraded.as_deref()),
+            (Some("A"), None)
+        );
+        let states: Vec<(&str, &str)> = record
+            .items
+            .iter()
+            .map(|i| (i.item.as_str(), i.state.as_str()))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (story::EARN_GROWTH, PRESENT),
+                (story::EARN_SURPRISE, FETCHED_NOW),
+                (story::NEWS_TONE, MISSING)
+            ]
+        );
+        let news = &record.items[2];
+        assert_eq!(
+            (
+                news.cause.as_deref(),
+                news.asked.as_deref(),
+                news.outcome.as_deref()
+            ),
+            (
+                Some("READ_STALE"),
+                Some("FINNHUB_NEWS"),
+                Some("EXIT_2:FINNHUB_RATE_LIMITED")
+            )
+        );
+        assert_eq!(record.items[1].outcome.as_deref(), Some("EXIT_0"));
+        // The file: one record a symbol, the newest wins; read back as written.
+        let dir = std::env::temp_dir().join(format!("grade-records-{}", std::process::id()));
+        let path = records_path(&dir, MarketId::Us, "2026-10-28");
+        let size =
+            write_records(&path, MarketId::Us, "2026-10-28", records.clone()).expect("write");
+        let mut later = records[0].clone();
+        later.as_of_ns = 3;
+        let size_again =
+            write_records(&path, MarketId::Us, "2026-10-28", vec![later.clone()]).expect("rewrite");
+        let read = read_records(&path).expect("read").expect("a file");
+        assert_eq!(read.schema, RECORD_SCHEMA);
+        assert_eq!(read.records.len(), 1);
+        assert_eq!(read.records["AAPL"], later);
+        assert!(size < 1_500 && size_again < 1_500, "{size} {size_again}");
+        eprintln!("grade record file with one name: {size_again} bytes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The runtime reader: no directory read is an error, never an empty list.

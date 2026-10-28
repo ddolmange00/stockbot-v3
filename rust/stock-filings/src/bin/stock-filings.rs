@@ -33,12 +33,14 @@
 //!     (the DART poll's 기업설명회(IR)개최 filings of the last days not yet read -> their
 //!      OpenDART document.xml -> events.v1 market=KR/source=dart_ir IR_SCHEDULED; DART_API_KEY
 //!      alone from the env file, never printed; --dry-run counts the filings to read, no call)
-//! stock-filings dart-statements --data-root <data> --env-file <env> [--max-calls 2000]
-//!     [--dry-run]
+//! stock-filings dart-statements --data-root <data> --env-file <env> [--grade-fill <file>]
+//!     [--max-calls 2000] [--dry-run]
 //!     (RPT-N1: the OpenDART full statements and treasury-stock reports the analysis lake's
 //!      provider cache lacks, newest deadline first -> provider_cache source=dart; at most
 //!      --max-calls requests (capped at the daily limit); DART_API_KEY alone from the env file,
-//!      never printed; --dry-run plans, no call)
+//!      never printed; --dry-run plans, no call; --grade-fill: the file's names' filers alone, the
+//!      stock grade's input fill (stock_analysis::grade_inputs) - a name without a corp code
+//!      counted as grade_fill_no_corp)
 //! stock-filings finnhub-earnings --data-root <data> --env-file <env> [--grade-fill <file>]
 //!     [--max-calls 600] [--deadline-ns N] [--dry-run]
 //!     (RPT-N3: Finnhub /stock/earnings of the US instruments never read or read a week ago ->
@@ -215,7 +217,8 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      [--env-file <env>] [--symbols-file <file>] [--max-calls 900] \
                      [--deadline-ns N] [--dry-run] | stock-filings ir-notices --data-root <data> --env-file <env> \
                      [--days 7] [--max-calls 200] [--dry-run] | stock-filings dart-statements \
-                     --data-root <data> --env-file <env> [--max-calls 2000] [--dry-run] | \
+                     --data-root <data> --env-file <env> [--grade-fill <file>] \
+                     [--max-calls 2000] [--dry-run] | \
                      stock-filings sec-facts --data-root <data> --env-file <env> \
                      [--max-calls 6000] [--dry-run] | stock-filings sec-filings \
                      --data-root <data> [--env-file <env>] [--days 731] [--max-calls 15000] \
@@ -2796,10 +2799,12 @@ fn dart_statements(mut args: impl Iterator<Item = String>) -> ExitCode {
 
     let (mut data_root, mut env_file, mut max_calls, mut dry_run) =
         (None::<PathBuf>, None::<PathBuf>, 2_000_usize, false);
+    let mut grade_fill = None::<PathBuf>;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--data-root" => data_root = args.next().map(PathBuf::from),
             "--env-file" => env_file = args.next().map(PathBuf::from),
+            "--grade-fill" => grade_fill = args.next().map(PathBuf::from),
             "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(value) if value > 0 && value <= DAILY_LIMIT => max_calls = value,
                 _ => {
@@ -2829,10 +2834,25 @@ fn dart_statements(mut args: impl Iterator<Item = String>) -> ExitCode {
     };
     // The filers: each instrument's corp code, its fiscal month (December when the reference
     // states none — a non-December filer's quarter then asks early and is asked again).
-    let instruments = match stock_analysis::statements::kr::corp_codes(&lake, now) {
+    let mut instruments = match stock_analysis::statements::kr::corp_codes(&lake, now) {
         Ok(instruments) => instruments,
         Err(e) => return lake_error(e.to_string()),
     };
+    // The grade fill (stock_analysis::grade_inputs): the file's names' filers alone, on the same plan
+    // rule (their missing reports, newest deadline first); a name without a corp code counted.
+    let mut grade_fill_no_corp = None::<usize>;
+    if let Some(path) = &grade_fill {
+        let names = match stock_filings::scope::read_symbols(path) {
+            Ok(names) => names,
+            Err(why) => {
+                eprintln!("--grade-fill unreadable: {why}");
+                return ExitCode::from(1);
+            }
+        };
+        let wanted: std::collections::BTreeSet<&str> = names.iter().map(String::as_str).collect();
+        instruments.retain(|ticker, _| wanted.contains(ticker.as_str()));
+        grade_fill_no_corp = Some(wanted.len().saturating_sub(instruments.len()));
+    }
     let months = match stock_analysis::read::fiscal_months_for(&lake, "KR", now, None) {
         Ok(months) => months,
         Err(e) => return lake_error(e.to_string()),
@@ -2866,6 +2886,7 @@ fn dart_statements(mut args: impl Iterator<Item = String>) -> ExitCode {
             serde_json::json!({
                 "producer": "dart-statements", "filers": filers.len(),
                 "instruments_without_fiscal_month": without_month,
+                "grade_fill_no_corp": grade_fill_no_corp,
                 "held_financial": held.financial.len(), "held_treasury": held.treasury.len(),
                 "held_asked": held.asked.len(), "planned": asks.len(),
                 "statements_to_ask": statements, "treasury_to_ask": treasury,
@@ -2911,6 +2932,7 @@ fn dart_statements(mut args: impl Iterator<Item = String>) -> ExitCode {
                 serde_json::json!({
                     "producer": "dart-statements", "filers": filers.len(),
                     "instruments_without_fiscal_month": without_month,
+                    "grade_fill_no_corp": grade_fill_no_corp,
                     "planned": done.planned, "calls": done.calls,
                     "financial": done.financial, "treasury": done.treasury,
                     "asked_without_answer": done.asked, "failed": done.failed,
