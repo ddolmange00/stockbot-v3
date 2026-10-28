@@ -612,11 +612,12 @@ async fn held_us_lots_are_priced_on_the_session_exchange_outside_the_regular_ses
             .venue,
         "BAA"
     );
+    assert_eq!(live.view(api.now).fault, None, "{:?}", live.view(api.now));
     let row = |reader: &LiveReader, symbol: &str| {
         reader
             .watch(MarketId::Us, symbol)
             .expect("watch")
-            .expect("row")
+            .unwrap_or_else(|| panic!("no watch row of {symbol}"))
     };
     let aapl_row = row(&reader, "AAPL");
     assert_eq!(
@@ -677,7 +678,8 @@ async fn held_us_lots_are_priced_on_the_session_exchange_outside_the_regular_ses
     );
     assert_eq!(row(&reader, "SPY").state, WatchState::Idle);
 
-    // Tuesday 10:00 ET — the regular session — and 17:00 ET — the after-market: no held call.
+    // Tuesday 10:00 ET — the regular session — and 17:00 ET — the after-market: no held call,
+    // the rows idle (and, 7 h on, pruned with the idle rows: `live::store` retention).
     for (date, hms) in [("20260929", "100000"), ("20260929", "170000")] {
         let before = api.calls.len();
         api.now = local_ns(MarketId::Us, date, hms).expect("instant");
@@ -689,7 +691,11 @@ async fn held_us_lots_are_priced_on_the_session_exchange_outside_the_regular_ses
             "{hms}: {:?}",
             &api.calls[before..]
         );
-        assert_eq!(row(&reader, "AAPL").state, WatchState::Idle);
+        let idle = reader.watch(MarketId::Us, "AAPL").expect("watch");
+        assert!(
+            idle.as_ref().is_none_or(|r| r.state == WatchState::Idle),
+            "{idle:?}"
+        );
     }
 
     // Wednesday 05:00 ET — the pre-market: the listing's own exchange.
