@@ -54,10 +54,11 @@ use stock_runtime::tape::NumericObservation;
 use super::super::{
     AccountGates, AddPrefix, Added, CancelReason, Cause, Decision, HoldEvidence, HoldReason,
     HumanSell, InstrumentGates, IssueContext, LADDER_LEG_PARTIAL, LAST_MINUTE, ManageError,
-    ManageGates, ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms,
-    backoff_holds, cancel_first, cancel_first_frames, emit_add, emit_exit, escalate,
+    ManageGates, ManageOutput, ManagedLot, ShortLeg, WaitBlock, Work, X_EXIT_QUOTE_FALLBACK,
+    X_EXIT_QUOTE_WAIT_NS, absorb, absorb_noting, arm_x_quote_wait, arms, backoff_holds,
+    cancel_first, cancel_first_frames, clear_x_quote_block, emit_add, emit_exit, escalate,
     exit_backed_off, feed_price, hold, hold_with, human_backed_off, live_outbox_full, observation,
-    pm_link, protection_overdue, reduce, withdraw_system_buys, withdrawable,
+    pm_link, protection_overdue, reduce, withdraw_system_buys, withdrawable, x_quote_fallback_since,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
@@ -261,6 +262,12 @@ pub(super) fn sell(
     sell: &Sell,
     under: &Under<'_>,
 ) -> Result<bool, ManageError> {
+    // FIX-1028: the `X` stop-loss that waited out the market's data goes as the protective sell.
+    let promoted = x_quote_fallback(work, lot, sell, under);
+    let sell = promoted.as_ref().unwrap_or(sell);
+    let x_wait = sell.request.cause == Cause::ExitByAvgStopLoss
+        && sell.request.class == SellClass::Discretionary
+        && matches!(sell.issuer, Issuer::Machine);
     let cause = sell.request.cause;
     let matching = under.matching_ok;
     if sell.early && lot.state.qty().raw() <= 0 {
@@ -328,6 +335,15 @@ pub(super) fn sell(
             {
                 lot.memory.protect_waiting_ns = Some(under.now);
             }
+            // FIX-1028: the `X` stop-loss held for the quote or the market's lane starts its wait.
+            let block = match reason {
+                HoldReason::QuoteUnusable => Some(WaitBlock::Quote),
+                HoldReason::StaleEscalation => Some(WaitBlock::Market),
+                _ => None,
+            };
+            if x_wait && let Some(block) = block {
+                arm_x_quote_wait(lot, under.context.date, under.now, block);
+            }
             hold_with(work, lot, cause, reason, detail);
             if fed_when_held(sell.feed, sell.price, matching, armed, Some(reason)) {
                 feed(work, lot, sell.price, sell.structure_low, sell, under.now)?;
@@ -342,6 +358,9 @@ pub(super) fn sell(
         }
         Gated::Pass => {
             record_unknowns(work, lot, cause, &unknowns);
+            if x_wait {
+                clear_x_quote_block(lot);
+            }
             if let Issuer::Human(command, _) = &sell.issuer
                 && lot.state.phase() == PositionPhase::Exiting
             {
@@ -354,6 +373,67 @@ pub(super) fn sell(
             exit(work, lot, sell, under).map(|()| true)
         }
     }
+}
+
+/// FIX-1028 ([`super::super::X_EXIT_QUOTE_WAIT_NS`]; KR-PAPER-1 006280 10-26/27): the system's
+/// `X` stop-loss (`EXIT_BY_AVG_STOP_LOSS`, a discretionary `MARKET` sell) whose wait on the
+/// market's data that trading day reached the bound and still holds it goes as the protective
+/// sell of the same cause — the gate's protective column, `ExitRequested{PROTECTIVE}`, so
+/// preflight passes it on a stale or unhealthy quote and market and the venue sends its
+/// protective `MARKET` sell; recorded once a day (`PM_X_EXIT_QUOTE_FALLBACK`). Only while an
+/// order may match in the regular session (the KR closing call included): the wait is the
+/// regular session's, and it sends nothing into an extended one. `None` = `sell` goes as it is:
+/// any other sell, outside that window, no wait that day, the bound not reached, or the latest
+/// word on it no hold of the data (a fresh quote keeps the discretionary sell).
+fn x_quote_fallback(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    sell: &Sell,
+    under: &Under<'_>,
+) -> Option<Sell> {
+    if sell.request.cause != Cause::ExitByAvgStopLoss
+        || sell.request.class != SellClass::Discretionary
+        || !matches!(sell.issuer, Issuer::Machine)
+        || lot.state.qty().raw() <= 0
+        || !under.matching_ok
+        || !under.context.session.is_regular()
+    {
+        return None;
+    }
+    let since = x_quote_fallback_since(lot, under.instrument, under.context.date, under.now)?;
+    if let Some(wait) = lot.memory.x_quote_wait.as_mut()
+        && !wait.noted
+    {
+        wait.noted = true;
+        work.output(ManageOutput::Recorded {
+            position_id: lot.position_id.clone(),
+            cause: sell.request.cause,
+            code: X_EXIT_QUOTE_FALLBACK.to_owned(),
+            detail: Some(format!(
+                "the {} sell has waited on the market's data since {since} ({} s, bound {} s): it \
+                 goes as the protective MARKET sell, which needs no fresh quote",
+                sell.request.cause.code(),
+                under.now.saturating_sub(since) / 1_000_000_000,
+                X_EXIT_QUOTE_WAIT_NS / 1_000_000_000
+            )),
+            intent_id: None,
+        });
+    }
+    Some(Sell {
+        request: SellRequest {
+            class: SellClass::Protective,
+            ..sell.request
+        },
+        reason: ExitReason::Protective,
+        feed: sell.feed,
+        early: sell.early,
+        price: sell.price,
+        structure_low: sell.structure_low,
+        facts: sell.facts.clone(),
+        source_seq: sell.source_seq,
+        details: sell.details.clone(),
+        issuer: Issuer::Machine,
+    })
 }
 
 /// A raise refused because its stop is at or over the price (`raise`): the record's code.
