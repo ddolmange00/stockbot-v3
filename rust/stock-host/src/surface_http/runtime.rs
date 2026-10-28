@@ -2728,7 +2728,6 @@ fn account_model(
                 currency: &account.currency,
                 broker_book: data.get("broker_book").unwrap_or(&Value::Null),
                 broker_why: data.get("broker_book_blank_reason").and_then(Value::as_str),
-                valuation: data.get("valuation").unwrap_or(&Value::Null),
                 working,
                 read_at: at_ns(read.now_ns()),
                 plan,

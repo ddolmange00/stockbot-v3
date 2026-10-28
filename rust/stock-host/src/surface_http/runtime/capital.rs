@@ -6,7 +6,7 @@
 //! | field | source |
 //! |---|---|
 //! | `total_eval` | the broker's 총평가금액 (`broker_book.cash.total_eval` — KR `tot_evlu_amt`, US the broker's dollar pieces added) |
-//! | `holdings_value` | `valuation.market_value` — the broker's 보유수량 at the desk's marks, the holdings table's |
+//! | `holdings_value` | `broker_book.pnl_total.eval` — Σ 평가금액 of the broker's holding rows: the figures the holdings table's 평가금액 column shows and the broker's total is made of (the desk's own `valuation.market_value` needs the broker's total, which execd does not carry for a US account, so it would be blank there) |
 //! | `invested` | `broker_book.pnl_total.purchase` — Σ 매입금액 of the broker's holding rows |
 //! | `working_buys` | Σ `amount` and the count of the account's live `HARD_RESERVED` capital reservations (`runtime.sqlite`): the cash the runner holds for the buys it sent that still work — new entries and ladder legs |
 //! | `addbuy_reserved` | the runner's plan reservation (`paper_account_status.json` `accounts[].plan_reserve.reserved`): what the open lots' planned main entries and ladder legs not yet sent hold |
@@ -74,8 +74,6 @@ pub(super) struct Inputs<'a> {
     pub broker_book: &'a Value,
     /// Why there is no `broker_book`.
     pub broker_why: Option<&'a str>,
-    /// The account's `valuation` (`display::Book::account`).
-    pub valuation: &'a Value,
     /// The account's working buys, or why they were not read.
     pub working: Result<Working, Value>,
     /// The instant the reservations were read at (RFC 3339).
@@ -394,22 +392,26 @@ pub(super) fn block(inputs: &Inputs<'_>) -> Value {
         total_eval["provisional_reason"] = provisional.clone();
     }
 
-    let valuation = inputs.valuation;
-    let holdings_value = item(
-        exact(&valuation["market_value"]).ok_or_else(|| {
-            reason_of(
-                valuation
-                    .get("market_value_blank_reason")
-                    .or(valuation.get("blank_reason")),
-                || unjudgeable("보유 평가금액 없음", "valuation.market_value", "값 없음"),
-            )
-        }),
-        valuation["marks_oldest_as_of"].as_str().map(str::to_string),
-        "DESK_MARKS",
-        || not_applicable("기준가로 평가한 보유 행이 없음 — 보유가 없거나 모든 행에 기준가가 없음"),
-    );
-
     let pnl = &book["pnl_total"];
+    let holdings_as_of = book["holdings_as_of"].as_str().map(str::to_string);
+    let holdings_value = item(
+        exact(&pnl["eval"]).ok_or_else(|| {
+            if pnl.is_object() {
+                reason_of(pnl.get("eval_blank_reason"), || {
+                    unjudgeable(
+                        "증권사 보유 행의 평가금액 합 없음",
+                        "pnl_total.eval",
+                        "값 없음",
+                    )
+                })
+            } else {
+                reason_of(book.get("pnl_total_blank_reason"), no_cash)
+            }
+        }),
+        holdings_as_of.clone(),
+        "BROKER_EVAL_SUM",
+        || unjudgeable("증권사 잔고 응답 시각 없음", "holdings_as_of", "값 없음"),
+    );
     let purchase = exact(&pnl["purchase"]).ok_or_else(|| {
         if pnl.is_object() {
             reason_of(pnl.get("purchase_blank_reason"), || {
@@ -423,12 +425,9 @@ pub(super) fn block(inputs: &Inputs<'_>) -> Value {
             reason_of(book.get("pnl_total_blank_reason"), no_cash)
         }
     });
-    let invested = item(
-        purchase,
-        book["holdings_as_of"].as_str().map(str::to_string),
-        "BROKER_PURCHASE",
-        || unjudgeable("증권사 잔고 응답 시각 없음", "holdings_as_of", "값 없음"),
-    );
+    let invested = item(purchase, holdings_as_of, "BROKER_PURCHASE", || {
+        unjudgeable("증권사 잔고 응답 시각 없음", "holdings_as_of", "값 없음")
+    });
 
     let read_at = inputs.read_at.clone();
     let mut working_buys = item(
@@ -603,8 +602,6 @@ mod tests {
             "pnl_total": {"purchase": "80184620", "eval": "79616540", "pnl": "-568080"},
             "holdings_as_of": "2026-10-28T03:20:52Z",
         });
-        let valuation =
-            json!({"market_value": "79620000", "marks_oldest_as_of": "2026-10-28T03:20:00Z"});
         let rows = [
             json!({"reservation_id": "buy:253590", "account_id": "KR-PAPER-1", "amount": "7476045",
                    "reservation_class": "HARD_RESERVED", "state": "BROKER_ACK"}),
@@ -627,14 +624,13 @@ mod tests {
             currency: "KRW",
             broker_book: &book,
             broker_why: None,
-            valuation: &valuation,
             working,
             read_at: Some("2026-10-28T03:21:00Z".into()),
             plan: Ok(plan("11585", "5000", "0", "6585")),
         });
         let amount = |key: &str| out[key]["amount"].clone();
         assert_eq!(amount("total_eval"), "97303955");
-        assert_eq!(amount("holdings_value"), "79620000");
+        assert_eq!(amount("holdings_value"), "79616540");
         assert_eq!(amount("invested"), "80184620");
         assert_eq!(amount("working_buys"), "17676584");
         assert_eq!(out["working_buys"]["count"], 3);
@@ -664,8 +660,8 @@ mod tests {
         );
     }
 
-    /// No figure is 0 for unknown: a runner that has not stated its plan, a broker that sent no
-    /// cash and no valuation leave each figure blank with its reason, and the relations blank with
+    /// No figure is 0 for unknown: a runner that has not stated its plan and a broker that sent no
+    /// cash leave each figure blank with its reason, and the relations blank with
     /// what is missing.
     #[test]
     fn a_figure_nobody_states_is_blank_with_its_reason() {
@@ -673,8 +669,6 @@ mod tests {
             currency: "USD",
             broker_book: &Value::Null,
             broker_why: Some("이 시장의 계좌를 정하지 못함"),
-            valuation: &json!({"market_value": null, "market_value_blank_reason":
-                {"code": "NOT_READY", "text": "증권사 보유 없음"}}),
             working: Err(unjudgeable(
                 "runtime.sqlite 를 읽지 못함",
                 "runtime.sqlite",
@@ -704,10 +698,6 @@ mod tests {
                 "{key}: {why}"
             );
         }
-        assert_eq!(
-            out["holdings_value"]["blank_reason"]["text"],
-            "증권사 보유 없음"
-        );
         assert_eq!(
             out["free_cash"]["blank_reason"]["text"],
             "러너가 기동 뒤 아직 이 계좌를 읽지 않음"
@@ -783,7 +773,6 @@ mod tests {
             currency: "KRW",
             broker_book: &Value::Null,
             broker_why: Some("x"),
-            valuation: &Value::Null,
             working: Ok(Working {
                 amount: Exact::default(),
                 count: 0,

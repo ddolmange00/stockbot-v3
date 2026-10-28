@@ -724,13 +724,11 @@ pub fn portfolio_reading(
     let mut holdings = holdings;
     attach_broker_rows(&mut holdings, &broker_holdings);
     let risk_budget = super::truth::risk_budget_json(account, &positions);
-    let valuation = shown.account(&account.account_id);
     let capital = capital_of(
         config,
         &home,
         &tx,
         opened.instruments.paper_decl(&account.account_id),
-        &valuation,
         names,
         now_us,
     );
@@ -746,7 +744,7 @@ pub fn portfolio_reading(
             "holdings": holdings,
             "broker_holdings": broker_holdings,
             "risk_budget": risk_budget,
-            "valuation": valuation,
+            "valuation": shown.account(&account.account_id),
             "capital": capital,
             "capital_blank_reason": null,
             "row_defects": defects_json(&defects),
@@ -765,7 +763,6 @@ fn capital_of(
     home: &Home<'_>,
     tx: &Connection,
     decl: Option<&read::PaperDecl>,
-    valuation: &Value,
     names: &NameIndex,
     now_us: i64,
 ) -> Value {
@@ -817,7 +814,6 @@ fn capital_of(
         currency: &account.currency,
         broker_book: &book,
         broker_why: None,
-        valuation,
         working,
         read_at: at_ns(now_ns),
         plan,
