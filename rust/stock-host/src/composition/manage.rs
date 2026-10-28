@@ -17286,6 +17286,21 @@ fn withdrawable(lot: &ManagedLot) -> bool {
 mod tests {
     use super::*;
 
+    /// 2026-10-29 (audit item 6(b)): a zone's `H` is `X` less the cushion, never under the entry's
+    /// hard stop — X 1,450 less 50 is 1,400 over a stop of 1,380; a re-anchored X 1,470 less the
+    /// scenario's 100 (1,370) states the stop 1,400 it kept; off its scale the stop is not read.
+    #[test]
+    fn a_zone_states_no_hard_stop_under_the_entrys() {
+        let at = |raw: i64, scale: u8| Price::new(raw, scale).expect("price");
+        assert_eq!(zone_hard_stop(at(1_450, 0), 50, Some(at(1_380, 0))), 1_400);
+        assert_eq!(zone_hard_stop(at(1_470, 0), 100, Some(at(1_400, 0))), 1_400);
+        assert_eq!(zone_hard_stop(at(1_470, 0), 100, None), 1_370);
+        assert_eq!(
+            zone_hard_stop(at(1_470, 0), 100, Some(at(140_000, 2))),
+            1_370
+        );
+    }
+
     /// 2026-10-28 (coordinator B): the H4 wait's legs filled — none on a lot with no ladder leg
     /// (a pyramid add or the main entry is no leg), every leg filled otherwise.
     #[test]
