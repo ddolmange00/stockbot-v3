@@ -1092,7 +1092,12 @@ pub(in crate::composition::manage) fn bar_tick(
     // FIX-1028: a bar that does not sell the anticipatory stop withdraws its wait on the market's
     // data — the decision it waited on no longer stands.
     let anticipatory = Some(Cause::AnticipatoryStop.code());
-    if settled.sell.as_ref().and_then(|planned| planned.code.as_deref()) != anticipatory {
+    if settled
+        .sell
+        .as_ref()
+        .and_then(|planned| planned.code.as_deref())
+        != anticipatory
+    {
         super::super::drop_quote_wait(lot, Cause::AnticipatoryStop);
     }
 

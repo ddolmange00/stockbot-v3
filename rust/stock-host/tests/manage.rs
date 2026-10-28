@@ -6965,7 +6965,11 @@ fn a_held_anticipatory_stop_goes_as_the_protective_sell_after_a_minute() {
     let (cause, plan) = only_plan(&sent);
     assert_eq!(cause, Cause::AnticipatoryStop);
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
-    assert!(fell_back(&sent, Cause::AnticipatoryStop), "{:?}", sent.outputs);
+    assert!(
+        fell_back(&sent, Cause::AnticipatoryStop),
+        "{:?}",
+        sent.outputs
+    );
     assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
 
     let (mut h, lot, _) = anticipatory_held("ANT_QUOTE_GONE", QuoteState::Unusable, 0);
@@ -6987,7 +6991,11 @@ fn an_anticipatory_stop_held_on_a_stale_market_goes_as_the_protective_sell_after
     let (cause, plan) = only_plan(&sent);
     assert_eq!(cause, Cause::AnticipatoryStop);
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
-    assert!(fell_back(&sent, Cause::AnticipatoryStop), "{:?}", sent.outputs);
+    assert!(
+        fell_back(&sent, Cause::AnticipatoryStop),
+        "{:?}",
+        sent.outputs
+    );
 }
 
 /// A lot without a frozen structural level has no ① (the legacy's
@@ -7794,16 +7802,27 @@ fn a_us_x_stop_loss_held_on_the_quote_goes_protective_inside_the_regular_session
     assert_eq!(cause, Cause::ExitByAvgStopLoss);
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
     assert_eq!(plan.reservation_price, h.px(14_400));
-    assert!(fell_back(&sent, Cause::ExitByAvgStopLoss), "{:?}", sent.outputs);
+    assert!(
+        fell_back(&sent, Cause::ExitByAvgStopLoss),
+        "{:?}",
+        sent.outputs
+    );
 
     let (mut h, lot) = us_x_lot(&X_MODEL, "US_X_QUOTE_LATE");
     h.instrument(US_INSTRUMENT).quote = QuoteState::Unusable;
     let late = h.close_confirm_us(h.at(0, "15:59:30"), 14_400);
     assert!(plans(&late).is_empty(), "{:?}", late.outputs);
-    assert_eq!(h.lot(&lot).memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
+    assert_eq!(
+        h.lot(&lot).memory().x_exit(),
+        Some(Cause::ExitByAvgStopLoss)
+    );
     let after = h.clock(h.at(0, "16:00:30"));
     assert!(plans(&after).is_empty(), "{:?}", after.outputs);
-    assert!(!fell_back(&after, Cause::ExitByAvgStopLoss), "{:?}", after.outputs);
+    assert!(
+        !fell_back(&after, Cause::ExitByAvgStopLoss),
+        "{:?}",
+        after.outputs
+    );
     assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
 }
 
