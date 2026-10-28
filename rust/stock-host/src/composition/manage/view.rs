@@ -39,7 +39,7 @@ use serde_json::{Map, Value, json};
 use stock_judge::machines::{Extended, ExtendedState, Ladder, RungState};
 use stock_judge::table::owner_of;
 use stock_judge::{AtomMatrix, AtomTruth, Decisions, Machine, Outcome, Subject, Table};
-use stock_position::{RungKind, RungStatus};
+use stock_position::RungStatus;
 
 use super::{ManageError, ManageRuntime, ManagedLot};
 use crate::execution::{JudgeEntityKind, JudgeLastDecision, JudgeViewRow};
