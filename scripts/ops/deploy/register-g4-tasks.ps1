@@ -41,8 +41,8 @@
     ownership_kr / _us     STOCK Data ownership KR / US             daily 18:20 / 07:30  data-job.cmd ownership --market KR|US --env-file env\trade.env + the runner pair
                                                                                    (6E:191; KR adds --max-calls 300 - per fetch verb, 4 verbs)
     business_reports_kr/_us STOCK Data business_reports KR / US     daily 19:00 / 08:30  data-job.cmd business_reports --market KR|US --env-file env\trade.env (6E:108, 192)
-    finnhub                STOCK Data finnhub                       daily   18:00  data-job.cmd finnhub --env-file env\trade.env + the runner pair
-                                                                                   --deadline-kst 20:40 (6E:188; evening, owner 2026-10-28)
+    finnhub                STOCK Data finnhub                       daily   07:00  data-job.cmd finnhub --env-file env\trade.env + the runner pair
+                                                                                   (6E:188; the job caps its deadline at 08:25 KST; owner 2026-10-28: stays at 07:00)
     grade_inputs_kr        STOCK Data grade_inputs KR               Mon-Fri 07:40  data-job.cmd grade_inputs --market KR --runtime-state C:/stock/state
                                                                                    --env-file env\trade.env --deadline-kst 08:12 (owner 2026-10-28)
     grade_inputs_us        STOCK Data grade_inputs US               Tue-Sat 21:00  ... --market US ... --deadline-after-min 20 (08:00 ET: us_task_clock.py
@@ -274,8 +274,8 @@ $Specs = @(
     (NewTask 'business_reports_us' 'STOCK Data business_reports US' "$DataJob business_reports --market US $EnvArg" $EveryDay @('08:30') 'PT3H40M' `
         'SEC 10-K of every US filer (4,000 calls / 3,000 MB a run) -> relations, segments, risk_factors' @($NeedDataJob, (JobNeed 'business_reports'), $NeedFilings, $NeedAnalysis) `
         $SecAgentNote),
-    (NewTask 'finnhub' 'STOCK Data finnhub' "$DataJob finnhub $EnvArg $Pair --deadline-kst 20:40" $EveryDay @('18:00') 'PT3H40M' `
-        'Finnhub pass + earnings (reads stop at 20:37 KST) then consensus.v1 US before the US story run (screen_inputs US 20:45 EDT / 21:45 EST KST); evening slot, owner 2026-10-28 17:2x (was 07:00 - the produce never ran 10-21..27)' `
+    (NewTask 'finnhub' 'STOCK Data finnhub' "$DataJob finnhub $EnvArg $Pair" $EveryDay @('07:00') 'PT3H40M' `
+        'Finnhub pass + earnings (the job caps its deadline at the next KR session, 08:25 KST, reads stop 08:22) then consensus.v1 US; stays at 07:00 (owner 2026-10-28 21:1x: the evening move needs an elevated shell - not changed)' `
         @($NeedDataJob, (JobNeed 'finnhub' 'next_session_ns'), $NeedFilings, $NeedAnalysis, $NeedSurface)),
     (NewTask 'grade_inputs_kr' 'STOCK Data grade_inputs KR' "$DataJob grade_inputs --market KR --runtime-state C:/stock/state $EnvArg --deadline-kst 08:12" $MonFri @('07:40') 'PT2H10M' `
         'stock grade inputs of the KR survivors (candidate_day A/B + held): Naver news (K1 prune first) and DART statements of the names that lack them, then their grade records (data\state\grade_inputs\KR-<date>.records.json) before the 08:30 order pass; owner 2026-10-28' `
