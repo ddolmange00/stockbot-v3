@@ -510,18 +510,6 @@ fn auto_take_profit() -> Value {
                 "sells": "THIRD",
                 "text": "단타 로트가 급등하면 급등 자체로 3분의 1을 판다 — 로트당 한 번",
             },
-            {
-                "row": "x14s",
-                "code": "EXIT_TP1_PART",
-                "sells": "THIRD",
-                "text": "스윙 로트가 TP1 에 닿으면 다음 봉에 3분의 1을 판다 — 로트당 한 번, 팔린 뒤 나머지 손절은 평단 + 왕복 비용",
-            },
-            {
-                "row": "x14d",
-                "code": "EXIT_TP1_PART",
-                "sells": "HALF",
-                "text": "단타 로트가 TP1 에 닿으면 다음 봉에 절반을 판다 — 로트당 한 번, 팔린 뒤 나머지 손절은 평단 + 왕복 비용",
-            },
         ],
         "order": "시스템의 시장가 매도 — 완료된 봉에서 판단해 그때 나감, 매도 자리에 미리 걸어 두는 익절선이 아님",
         "tp2": "TP2 선은 그려지고 기록되지만 닿아도 팔지 않음 — 로트 위의 강한 저항대(TP1 · TP2 선 포함) 전부가 이 판단의 대상",
@@ -1278,8 +1266,6 @@ mod tests {
                 ("x11", "EXIT_BAND_REJECT_TAKE_PROFIT", "WHOLE_LOT"),
                 ("x12", "EXIT_BAND_UNCLEAR_HALF", "HALF"),
                 ("x13", "EXIT_DAY_SURGE_PART", "THIRD"),
-                ("x14s", "EXIT_TP1_PART", "THIRD"),
-                ("x14d", "EXIT_TP1_PART", "HALF"),
             ]
         );
         for key in ["order", "tp2", "person_lot"] {
