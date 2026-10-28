@@ -29,6 +29,30 @@
 //! changes the previous venue keeps being polled for [`TAIL_NS`], so the
 //! closing minute it prints after the boundary is not lost.
 //!
+//! # Held lots outside the regular session
+//!
+//! The account's holdings are valued on the desk at a mark the surface picks
+//! (`stock-host` `surface_http::runtime::display`), and a US lot nobody has
+//! opened has no live quote here — its mark is the broker's 현재가 on the
+//! balance row, which stays at the 20:00 ET last through the KIS day market
+//! (measured 2026-10-28 07:2x–10:14 KST: all 26 held US rows unchanged). So
+//! the watch also follows the **price** of each US lot the runtime's demand
+//! holds (`hot_demand.v1` `OPEN_POSITION`, handed in by the collector as
+//! [`LiveInput::HeldUs`]) while the US clock is in [`FOLLOW_SESSIONS`]: one
+//! `HHDFS76200100` call on the session's exchange (`BAQ`/`BAY`/`BAA` in the
+//! day market, the listing's in the pre-market) every [`FOLLOW_EVERY_NS`] —
+//! no minutes, no backfill, no book (the order door's best quote never reads
+//! a day-market book: only `price`, `prev_close` and the venue's stated time
+//! are written). Not in the regular session or the after-market: the broker's
+//! row moves then (it carried the after-hours last on 10-28). A lot the desk
+//! watches is the watched instrument's (one writer per quote row). Its calls
+//! rank behind every call of a watched instrument, history pages included:
+//! 26 lots ≈ 1.3 calls/s of the client's pace. Its watch row carries its
+//! standing (`FAILING` on failed calls, as below); a failed call leaves the
+//! last quote as it was — it ages, nothing is invented. **Display only**: the
+//! runner reads neither this file nor these prices (its extended-session
+//! guard reads the held lane's lake minutes, `crate::held_lane`).
+//!
 //! # Failure
 //!
 //! A failed call is the instrument's: its state turns `FAILING` with the
@@ -93,6 +117,14 @@ pub const US_MAX_PAGES_PER_DAY: usize = 10;
 pub const DEFAULT_LIVE_RATE_PER_SEC: u32 = 3;
 /// How often the watch logs its counters.
 pub const REPORT_EVERY_NS: i64 = 60 * SECOND_NS;
+/// How often a followed lot's price is asked (module doc, "Held lots"): below the marks'
+/// 30 s quote tolerance, so a lot asked on time is never stale between two answers.
+pub const FOLLOW_EVERY_NS: i64 = 20 * SECOND_NS;
+/// How often a lot the session's exchange answered empty for (it does not carry the ticker) is
+/// asked again.
+pub const FOLLOW_NOT_CARRIED_EVERY_NS: i64 = 5 * 60 * SECOND_NS;
+/// The US sessions a held lot's price is followed in.
+pub const FOLLOW_SESSIONS: [DisplaySession; 2] = [DisplaySession::Day, DisplaySession::Pre];
 
 const SECOND_NS: i64 = 1_000_000_000;
 const MINUTE_NS: i64 = 60 * SECOND_NS;
@@ -380,17 +412,13 @@ impl Watched {
     }
 
     fn state(&self, now_ns: i64) -> WatchState {
-        if self.detail.is_some()
-            && self
-                .last_ok_ns
-                .is_none_or(|ok| now_ns - ok > RETRY_MAX_NS || self.failures >= 3)
-        {
-            WatchState::Failing
-        } else if self.quote.is_none() {
-            WatchState::Starting
-        } else {
-            WatchState::Live
-        }
+        call_state(
+            self.detail.is_some(),
+            self.last_ok_ns,
+            self.failures,
+            self.quote.is_some(),
+            now_ns,
+        )
     }
 
     fn cached_dates(&self) -> Vec<String> {
@@ -433,20 +461,7 @@ impl Watched {
     /// The watch row, when something a reader shows changed.
     fn changed_row(&mut self, now_ns: i64) -> Option<WatchRow> {
         let row = self.row(now_ns);
-        let same = self.written.as_ref().is_some_and(|held| {
-            held.state == row.state
-                && held.tier == row.tier
-                && held.session == row.session
-                && held.venue == row.venue
-                && held.detail == row.detail
-                && held.first_quote_ns == row.first_quote_ns
-                && held.cached_dates == row.cached_dates
-        });
-        if same {
-            return None;
-        }
-        self.written = Some(row.clone());
-        Some(row)
+        changed(&mut self.written, row)
     }
 
     /// The bars of `bars` that differ from what was written.
@@ -560,8 +575,7 @@ impl Watched {
 
     fn fail(&mut self, now_ns: i64, error: &StreamError) {
         self.failures = self.failures.saturating_add(1);
-        let wait = (SECOND_NS << self.failures.min(5)).min(RETRY_MAX_NS);
-        self.retry_at_ns = now_ns + wait;
+        self.retry_at_ns = now_ns + retry_wait_ns(self.failures);
         self.detail = Some(error.to_string());
         tracing::warn!(
             market = self.market.code(),
@@ -580,6 +594,202 @@ impl Watched {
     }
 }
 
+/// Where an instrument stands from its calls (both tiers): `FAILING` once its last calls failed
+/// for longer than [`RETRY_MAX_NS`] or three times running, `STARTING` until a price arrived.
+fn call_state(
+    failing: bool,
+    last_ok_ns: Option<i64>,
+    failures: u32,
+    quoted: bool,
+    now_ns: i64,
+) -> WatchState {
+    if failing && last_ok_ns.is_none_or(|ok| now_ns - ok > RETRY_MAX_NS || failures >= 3) {
+        WatchState::Failing
+    } else if !quoted {
+        WatchState::Starting
+    } else {
+        WatchState::Live
+    }
+}
+
+/// The wait after the `failures`th failure in a row: `2^n` seconds, at most [`RETRY_MAX_NS`].
+fn retry_wait_ns(failures: u32) -> i64 {
+    (SECOND_NS << failures.min(5)).min(RETRY_MAX_NS)
+}
+
+/// `row`, when something a reader shows differs from what `written` holds (then held).
+fn changed(written: &mut Option<WatchRow>, row: WatchRow) -> Option<WatchRow> {
+    let same = written.as_ref().is_some_and(|held| {
+        held.state == row.state
+            && held.tier == row.tier
+            && held.session == row.session
+            && held.venue == row.venue
+            && held.detail == row.detail
+            && held.first_quote_ns == row.first_quote_ns
+            && held.cached_dates == row.cached_dates
+    });
+    if same {
+        return None;
+    }
+    *written = Some(row.clone());
+    Some(row)
+}
+
+// ── a held lot, price only ───────────────────────────────────────────────────
+
+/// A US lot the runtime holds, its price followed in [`FOLLOW_SESSIONS`] (module doc, "Held
+/// lots").
+#[derive(Clone, Debug)]
+struct Followed {
+    symbol: String,
+    /// The listing venue; the day market's exchange is its `day_code`.
+    venue: UsVenue,
+    /// The session it is followed in now; `None` = not followed now (another session, or the
+    /// desk watches it).
+    session: Option<DisplaySession>,
+    /// When this stretch of following began.
+    since_ns: i64,
+    next_ns: i64,
+    quote: Option<LiveQuote>,
+    first_quote_ns: Option<i64>,
+    failures: u32,
+    retry_at_ns: i64,
+    last_ok_ns: Option<i64>,
+    /// Why the last calls failed.
+    detail: Option<String>,
+    /// An answer that is no failure and gave no price (the exchange does not carry the ticker).
+    note: Option<String>,
+    calls: u64,
+    written: Option<WatchRow>,
+}
+
+impl Followed {
+    fn new(symbol: String, venue: UsVenue) -> Followed {
+        Followed {
+            symbol,
+            venue,
+            session: None,
+            since_ns: 0,
+            next_ns: 0,
+            quote: None,
+            first_quote_ns: None,
+            failures: 0,
+            retry_at_ns: 0,
+            last_ok_ns: None,
+            detail: None,
+            note: None,
+            calls: 0,
+            written: None,
+        }
+    }
+
+    /// The exchange asked in the session followed now.
+    fn exchange(&self) -> Option<&'static str> {
+        self.session.map(|session| us_exchange(self.venue, session))
+    }
+
+    fn row(&self, now_ns: i64) -> WatchRow {
+        let followed = self.session.is_some();
+        WatchRow {
+            market: MarketId::Us,
+            symbol: self.symbol.clone(),
+            state: if followed {
+                call_state(
+                    self.detail.is_some(),
+                    self.last_ok_ns,
+                    self.failures,
+                    self.quote.is_some(),
+                    now_ns,
+                )
+            } else {
+                WatchState::Idle
+            },
+            tier: if followed && self.quote.is_some() {
+                Tier::Rest
+            } else {
+                Tier::None
+            },
+            session: self.session,
+            venue: self.exchange().map(str::to_string),
+            detail: self.detail.clone().or_else(|| self.note.clone()),
+            watched_since_ns: self.since_ns,
+            first_quote_ns: self.first_quote_ns,
+            // No minutes are cached for a followed lot.
+            cached_dates: Vec::new(),
+            calls: self.calls,
+            updated_at_ns: now_ns,
+        }
+    }
+
+    fn changed_row(&mut self, now_ns: i64) -> Option<WatchRow> {
+        let row = self.row(now_ns);
+        changed(&mut self.written, row)
+    }
+
+    /// The last price `exchange` stated at `received_ns` in `session`, as a price-only quote (no
+    /// book). Whether the quote changed — its receipt does on every answer, which is what keeps
+    /// the mark fresh.
+    fn take_price(
+        &mut self,
+        exchange: &str,
+        session: DisplaySession,
+        facts: &QuoteFacts,
+        received_ns: i64,
+    ) -> bool {
+        let Some(price) = facts.price else {
+            return false;
+        };
+        if self
+            .quote
+            .as_ref()
+            .and_then(|q| q.price_received_ns)
+            .is_some_and(|held| held > received_ns)
+        {
+            return false;
+        }
+        let next = LiveQuote {
+            market: MarketId::Us,
+            symbol: self.symbol.clone(),
+            session: Some(session),
+            venue: exchange.to_string(),
+            source: QuoteSource::KisRest,
+            price_scale: crate::live::fetch::US_SCALE,
+            facts: QuoteFacts {
+                price: Some(price),
+                prev_close: facts.prev_close,
+                quoted_at_ns: facts.quoted_at_ns,
+                ..QuoteFacts::default()
+            },
+            price_received_ns: Some(received_ns),
+            book_received_ns: None,
+        };
+        self.first_quote_ns.get_or_insert(received_ns);
+        let changed = self.quote.as_ref() != Some(&next);
+        self.quote = Some(next);
+        changed
+    }
+
+    fn fail(&mut self, now_ns: i64, error: &StreamError) {
+        self.failures = self.failures.saturating_add(1);
+        self.retry_at_ns = now_ns + retry_wait_ns(self.failures);
+        self.detail = Some(error.to_string());
+        tracing::warn!(
+            symbol = %self.symbol,
+            failures = self.failures,
+            error = %error,
+            "live view: held lot price call failed"
+        );
+    }
+
+    fn succeed(&mut self, now_ns: i64) {
+        self.failures = 0;
+        self.retry_at_ns = 0;
+        self.last_ok_ns = Some(now_ns);
+        self.detail = None;
+        self.note = None;
+    }
+}
+
 // ── actions ──────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -592,6 +802,8 @@ enum Action {
     Latest(usize),
     /// A backfill page of a venue.
     Page(usize),
+    /// A held lot's price (its index in the followed lots, not the watched instruments).
+    Follow(usize),
 }
 
 impl Action {
@@ -600,6 +812,8 @@ impl Action {
             Action::Probe => 0,
             Action::Book | Action::Latest(_) => 1,
             Action::Page(_) => 3,
+            // Behind every call of an instrument the desk watches (module doc, "Held lots").
+            Action::Follow(_) => 4,
         }
     }
 }
@@ -612,6 +826,11 @@ impl Action {
 pub struct LiveView {
     /// Instruments followed.
     pub watching: Vec<LiveViewLine>,
+    /// The US lots whose price is followed (module doc, "Held lots"): `IDLE` outside
+    /// [`FOLLOW_SESSIONS`] and while the desk watches the lot.
+    pub following: Vec<LiveViewLine>,
+    /// Held US lots without a listing venue — not followed.
+    pub following_unsupported: usize,
     /// The cache could not be written, or the desk's document not read.
     pub fault: Option<String>,
 }
@@ -666,6 +885,15 @@ pub enum LiveInput {
         /// When the frame arrived.
         received_ns: i64,
     },
+    /// The US lots the runtime's demand holds (`hot_demand.v1` `OPEN_POSITION`,
+    /// `crate::held_lane::held_targets_of`), the whole list each time: their price is followed
+    /// in [`FOLLOW_SESSIONS`].
+    HeldUs {
+        /// `(ticker, listing venue)`.
+        lots: Vec<(String, UsVenue)>,
+        /// Held US ids without a listing venue (not followed).
+        unsupported: usize,
+    },
 }
 
 /// Configuration of the watch.
@@ -689,6 +917,9 @@ pub struct LiveWatch {
     demand_read_at_ns: i64,
     demand_mtime: Option<std::time::SystemTime>,
     demand: Vec<UiWatch>,
+    /// The held US lots whose price is followed (module doc, "Held lots").
+    followed: Vec<Followed>,
+    follow_unsupported: usize,
     fault: Option<String>,
     calls: u64,
     report_at_ns: i64,
@@ -721,6 +952,8 @@ impl LiveWatch {
             demand_read_at_ns: i64::MIN,
             demand_mtime: None,
             demand: Vec::new(),
+            followed: Vec::new(),
+            follow_unsupported: 0,
             fault: None,
             calls: 0,
             report_at_ns: now_ns + REPORT_EVERY_NS,
@@ -745,7 +978,55 @@ impl LiveWatch {
                     tier: w.tier(now_ns),
                 })
                 .collect(),
+            following: self
+                .followed
+                .iter()
+                .map(|f| {
+                    let row = f.row(now_ns);
+                    LiveViewLine {
+                        market: MarketId::Us,
+                        symbol: f.symbol.clone(),
+                        state: row.state,
+                        tier: row.tier,
+                    }
+                })
+                .collect(),
+            following_unsupported: self.follow_unsupported,
             fault: self.fault.clone(),
+        }
+    }
+
+    /// Follows exactly the held US lots `lots` from now ([`LiveInput::HeldUs`]): a lot no longer
+    /// held stops, and its row goes `IDLE` (pruned with the idle rows) unless the desk watches it.
+    pub fn set_followed(&mut self, lots: Vec<(String, UsVenue)>, unsupported: usize, now_ns: i64) {
+        self.follow_unsupported = unsupported;
+        if !self.config.markets.contains(&MarketId::Us) {
+            return;
+        }
+        let mut dropped: Vec<Followed> = Vec::new();
+        self.followed.retain(|f| {
+            let keep = lots.iter().any(|(symbol, _)| *symbol == f.symbol);
+            if !keep {
+                dropped.push(f.clone());
+            }
+            keep
+        });
+        for mut gone in dropped {
+            if gone.session.take().is_some() {
+                let row = gone.row(now_ns);
+                self.write(Some(&row), None, &[]);
+            }
+        }
+        for (symbol, venue) in lots {
+            match self.followed.iter_mut().find(|f| f.symbol == symbol) {
+                // A venue that changed asks the new exchange next.
+                Some(held) if held.venue != venue => {
+                    held.venue = venue;
+                    held.next_ns = now_ns;
+                }
+                Some(_) => {}
+                None => self.followed.push(Followed::new(symbol, venue)),
+            }
         }
     }
 
@@ -915,6 +1196,7 @@ impl LiveWatch {
                 let row = w.changed_row(now_ns);
                 self.write(row.as_ref(), quote.as_ref(), &[]);
             }
+            LiveInput::HeldUs { lots, unsupported } => self.set_followed(lots, unsupported, now_ns),
         }
     }
 
@@ -953,6 +1235,48 @@ impl LiveWatch {
             }
             w.active = active;
             w.session = session;
+        }
+        self.follow_clock_held(now_ns);
+    }
+
+    /// Which held lots are followed now, and in which session (module doc, "Held lots"): the US
+    /// clock in [`FOLLOW_SESSIONS`], and the desk not watching the lot. A lot that stops being
+    /// followed because the session moved on goes `IDLE`; one the desk now watches is left to
+    /// the watched instrument's rows.
+    fn follow_clock_held(&mut self, now_ns: i64) {
+        if self.followed.is_empty() {
+            return;
+        }
+        let (clock, _) = self.config.calendars.clock(MarketId::Us, now_ns);
+        let session = clock.filter(|s| FOLLOW_SESSIONS.contains(s));
+        let mut idle: Vec<WatchRow> = Vec::new();
+        for f in &mut self.followed {
+            let watched = self
+                .watched
+                .iter()
+                .any(|w| w.market == MarketId::Us && w.symbol == f.symbol);
+            let next = if watched { None } else { session };
+            if next == f.session {
+                continue;
+            }
+            let was = f.session;
+            f.session = next;
+            if next.is_some() {
+                if was.is_none() {
+                    f.since_ns = now_ns;
+                }
+                // Another exchange, or following again: ask now, and write the row afresh.
+                f.next_ns = now_ns;
+                f.written = None;
+            } else if watched {
+                f.written = None;
+            } else {
+                idle.push(f.row(now_ns));
+                f.written = None;
+            }
+        }
+        for row in idle {
+            self.write(Some(&row), None, &[]);
         }
     }
 
@@ -993,6 +1317,12 @@ impl LiveWatch {
                 }
             }
         }
+        for (index, f) in self.followed.iter().enumerate() {
+            if f.session.is_some() && f.retry_at_ns <= now_ns && f.next_ns <= now_ns {
+                let action = Action::Follow(index);
+                out.push((action.priority(), f.next_ns, index, action));
+            }
+        }
         out.sort_by_key(|(priority, due, index, _)| (*priority, *due, *index));
         out
     }
@@ -1026,6 +1356,13 @@ impl LiveWatch {
                 self.write(Some(&row), None, &[]);
             }
         }
+        for lot in 0..self.followed.len() {
+            if self.followed[lot].session.is_some()
+                && let Some(row) = self.followed[lot].changed_row(now)
+            {
+                self.write(Some(&row), None, &[]);
+            }
+        }
         if now >= self.report_at_ns {
             self.report_at_ns = now + REPORT_EVERY_NS;
             let stats = api.stats();
@@ -1050,6 +1387,9 @@ impl LiveWatch {
         index: usize,
         action: Action,
     ) -> Result<(), StreamError> {
+        if let Action::Follow(lot) = action {
+            return self.follow(api, lot).await;
+        }
         self.calls += 1;
         self.watched[index].calls += 1;
         let now = api.now_ns()?;
@@ -1058,6 +1398,8 @@ impl LiveWatch {
             Action::Book => self.book(api, index, now).await,
             Action::Latest(feed) => self.latest(api, index, feed, now).await,
             Action::Page(feed) => self.page(api, index, feed).await,
+            // Returned above: a held lot is not a watched instrument.
+            Action::Follow(_) => Ok((false, Vec::new())),
         };
         let now = api.now_ns()?;
         let w = &mut self.watched[index];
@@ -1075,6 +1417,48 @@ impl LiveWatch {
                 self.write(row.as_ref(), None, &[]);
             }
         }
+        Ok(())
+    }
+
+    /// A held lot's last price on the exchange of the session it is followed in (module doc,
+    /// "Held lots"): a price-only quote when the exchange states one; an empty answer (the
+    /// exchange does not carry the ticker) is no failure and is asked again after
+    /// [`FOLLOW_NOT_CARRIED_EVERY_NS`]; a failed call leaves the last quote as it was.
+    async fn follow<A: QuoteApi>(&mut self, api: &mut A, lot: usize) -> Result<(), StreamError> {
+        let now = api.now_ns()?;
+        let f = &mut self.followed[lot];
+        let (Some(session), Some(exchange)) = (f.session, f.exchange()) else {
+            return Ok(());
+        };
+        self.calls += 1;
+        f.calls += 1;
+        f.next_ns = now + FOLLOW_EVERY_NS;
+        let outcome = us_book(api, &f.symbol, exchange).await;
+        let now = api.now_ns()?;
+        let mut quote = None;
+        match outcome {
+            Ok((body, received)) => {
+                f.succeed(now);
+                match us_book_facts(&body, received) {
+                    Some(facts) => {
+                        if f.take_price(exchange, session, &facts, received) {
+                            quote.clone_from(&f.quote);
+                        }
+                    }
+                    None => {
+                        f.next_ns = now + FOLLOW_NOT_CARRIED_EVERY_NS;
+                        f.note = Some(format!(
+                            "KIS {exchange} 가 {} 를 싣지 않음(빈 답) — {}초 뒤 다시 물음",
+                            f.symbol,
+                            FOLLOW_NOT_CARRIED_EVERY_NS / SECOND_NS
+                        ));
+                    }
+                }
+            }
+            Err(error) => f.fail(now, &error),
+        }
+        let row = f.changed_row(now);
+        self.write(row.as_ref(), quote.as_ref(), &[]);
         Ok(())
     }
 

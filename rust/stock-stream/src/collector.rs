@@ -172,7 +172,9 @@ use crate::commit_lane::{
 use crate::config::{EnvFile, SessionSpec, StreamCredentials};
 use crate::coverage::{COVERAGE_COMMIT_EVERY_NS, CoverageTracker, CoverageWriter};
 use crate::error::StreamError;
-use crate::held_lane::{HeldLaneConfig, HeldLaneInput, HeldLaneView, LaneGates, held_targets};
+use crate::held_lane::{
+    HeldLaneConfig, HeldLaneInput, HeldLaneView, LaneGates, held_targets, held_targets_of,
+};
 use crate::hot::{BookFeed, HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
 use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
 use crate::investor_intraday::{
@@ -907,6 +909,8 @@ struct Collector {
     printed: Option<String>,
     /// The live watch task.
     live: Option<LiveLink>,
+    /// The held US lots last handed to the live watch, and the held ids without a venue.
+    live_followed: Option<(Vec<(String, UsVenue)>, usize)>,
     sweep: Option<SweepLink>,
     /// The held lane task (`crate::held_lane`).
     held_lane: Option<HeldLaneLink>,
@@ -1614,6 +1618,45 @@ impl Collector {
             self.demand_view.unplaced = 0;
         }
         self.send_held_targets();
+        self.send_followed_lots();
+    }
+
+    /// Hands the live watch the US lots of the demand as last read (`OPEN_POSITION` only — their
+    /// price is followed outside the regular session, `crate::live::watch` "Held lots"), when the
+    /// list changed. A full input queue is tried again at the next read.
+    fn send_followed_lots(&mut self) {
+        let Some(link) = &self.live else {
+            return;
+        };
+        if !self.options.markets.contains(&MarketId::Us) {
+            return;
+        }
+        let (targets, unsupported) = held_targets_of(
+            self.demand.as_ref(),
+            &self.options.us_venues,
+            MarketId::Us,
+            &[DemandReason::OpenPosition],
+        );
+        let lots: Vec<(String, UsVenue)> = targets
+            .into_iter()
+            .filter_map(|target| Some((target.instrument_id, target.us_venue?)))
+            .collect();
+        if self
+            .live_followed
+            .as_ref()
+            .is_some_and(|(sent, held)| *sent == lots && *held == unsupported)
+        {
+            return;
+        }
+        match link.inputs.try_send(LiveInput::HeldUs {
+            lots: lots.clone(),
+            unsupported,
+        }) {
+            Ok(()) => self.live_followed = Some((lots, unsupported)),
+            Err(error) => {
+                tracing::warn!(error = %error, "live view: held lots not handed over; tried again");
+            }
+        }
     }
 
     /// Hands the held lane the lots and working orders of the demand as last read
@@ -3531,6 +3574,7 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         fault: None,
         printed: None,
         live,
+        live_followed: None,
         sweep,
         held_lane,
         ui: Vec::new(),

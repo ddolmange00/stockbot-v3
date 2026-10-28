@@ -469,6 +469,248 @@ async fn a_us_listing_is_found_by_asking_and_each_session_by_its_exchange() {
     let _ = std::fs::remove_dir_all(&state);
 }
 
+fn us_book_answer(rsym: &str, base: &str, last: &str, dymd: &str, dhms: &str) -> Value {
+    json!({
+        "output1": {"rsym": rsym, "base": base, "last": last, "open": last, "high": last,
+                    "low": last, "dymd": dymd, "dhms": dhms},
+        "output2": {"pbid1": last, "pask1": last, "vbid1": "5", "vask1": "7"},
+    })
+}
+
+/// The held US lots' prices (`live::watch` "Held lots"): followed in the day market on the
+/// listing's day exchange (`BAQ`/`BAY`/`BAA`) and in the pre-market on the listing's own, never in
+/// the regular session or the after-market; price only (no book reaches the cache); behind every
+/// call of an instrument the desk watches, and not at all for a lot the desk watches; an empty
+/// answer is no failure, a failed call is the lot's `FAILING` and leaves no quote; a lot no
+/// longer held goes `IDLE`.
+#[tokio::test]
+async fn held_us_lots_are_priced_on_the_session_exchange_outside_the_regular_session() {
+    use stock_stream::hot::UsVenue;
+    use stock_stream::live::LiveInput;
+    let state = dir("held");
+    // Monday 22:00 ET: the day market of Tuesday's session (11:00 KST Tuesday).
+    let day = local_ns(MarketId::Us, "20260928", "220000").expect("instant");
+    demand(
+        &state,
+        day,
+        &[(MarketId::Us, "NVDA", Some("NAS"))],
+        60 * SECOND,
+    );
+    let route: Route = Box::new(|tr, p| {
+        let excd = p.get("EXCD").map_or("", String::as_str);
+        let symb = p.get("SYMB").map_or("", String::as_str);
+        match (tr, excd, symb) {
+            ("HHDFS76200100", "BAQ", "NVDA") => Some(us_book_answer(
+                "DBAQNVDA", "180.0000", "181.5000", "20260929", "110000",
+            )),
+            ("HHDFS76950200", _, "NVDA") => Some(json!({"output2": []})),
+            ("HHDFS76200100", "BAQ", "AAPL") => Some(us_book_answer(
+                "DBAQAAPL", "255.0000", "257.1200", "20260929", "110000",
+            )),
+            // The day market does not carry it: an empty answer.
+            ("HHDFS76200100", "BAY", "KO") => {
+                Some(json!({"output1": {"rsym": "", "last": ""}, "output2": {}}))
+            }
+            ("HHDFS76200100", "BAA", "SPY") => Some(us_book_answer(
+                "DBAASPY", "660.0000", "661.0000", "20260929", "110000",
+            )),
+            ("HHDFS76200100", "NAS", "AAPL") => Some(us_book_answer(
+                "DNASAAPL", "258.0000", "259.0000", "20260930", "180000",
+            )),
+            ("HHDFS76200100", "NYS", "KO") => Some(us_book_answer(
+                "DNYSKO", "68.0000", "68.2500", "20260930", "180000",
+            )),
+            // MSFT: no answer routed — every call fails.
+            _ => None,
+        }
+    });
+    let mut api = Routed::new(day, route);
+    let mut live = LiveWatch::open(
+        LiveConfig {
+            state_dir: state.clone(),
+            markets: vec![MarketId::Us],
+            us_venues: BTreeMap::new(),
+            calendars: LiveCalendars::default(),
+        },
+        day,
+    )
+    .expect("open");
+    let lots = |names: &[(&str, UsVenue)]| LiveInput::HeldUs {
+        lots: names.iter().map(|(s, v)| ((*s).to_string(), *v)).collect(),
+        unsupported: 1,
+    };
+    live.on_input(
+        lots(&[
+            ("AAPL", UsVenue::Nas),
+            ("KO", UsVenue::Nys),
+            ("SPY", UsVenue::Ams),
+            ("MSFT", UsVenue::Nas),
+            // Held and watched on the desk: the watched instrument's alone.
+            ("NVDA", UsVenue::Nas),
+        ]),
+        day,
+    );
+    run(&mut live, &mut api, 8).await;
+    let asked = |api: &Routed, excd: &str, symb: &str| {
+        api.calls
+            .iter()
+            .filter(|c| {
+                c.0 == "HHDFS76200100" && param(c, "EXCD") == excd && param(c, "SYMB") == symb
+            })
+            .count()
+    };
+    let first_held = api
+        .calls
+        .iter()
+        .position(|c| param(c, "SYMB") != "NVDA")
+        .expect("a held lot asked");
+    // The watched instrument's book and both newest pages come first.
+    assert!(first_held >= 3, "calls: {:?}", api.calls);
+    assert_eq!(
+        asked(&api, "BAQ", "NVDA"),
+        1,
+        "the watched book only, once in 2 s"
+    );
+    for (excd, symb) in [
+        ("BAQ", "AAPL"),
+        ("BAY", "KO"),
+        ("BAA", "SPY"),
+        ("BAQ", "MSFT"),
+    ] {
+        assert_eq!(asked(&api, excd, symb), 1, "{symb} on {excd}");
+    }
+    assert!(
+        api.calls
+            .iter()
+            .all(|c| param(c, "SYMB") == "NVDA" || c.0 == "HHDFS76200100"),
+        "no minute page of a held lot"
+    );
+    let reader = LiveReader::open(&state).expect("reader").expect("cache");
+    let aapl = reader
+        .quote(MarketId::Us, "AAPL")
+        .expect("quote")
+        .expect("some")
+        .quote;
+    assert_eq!(aapl.session, Some(DisplaySession::Day));
+    assert_eq!(aapl.venue, "BAQ");
+    assert_eq!(aapl.facts.price, Some(2_571_200));
+    assert_eq!(aapl.facts.prev_close, Some(2_550_000));
+    assert_eq!(
+        aapl.facts.quoted_at_ns,
+        local_ns(MarketId::Kr, "20260929", "110000")
+    );
+    // Price only: no day-market book reaches the cache.
+    assert_eq!((aapl.facts.bid, aapl.facts.ask), (None, None));
+    assert!(aapl.facts.levels.is_empty() && aapl.book_received_ns.is_none());
+    let first_receipt = aapl.price_received_ns.expect("received");
+    assert_eq!(
+        reader
+            .quote(MarketId::Us, "SPY")
+            .expect("quote")
+            .expect("some")
+            .quote
+            .venue,
+        "BAA"
+    );
+    let row = |reader: &LiveReader, symbol: &str| {
+        reader
+            .watch(MarketId::Us, symbol)
+            .expect("watch")
+            .expect("row")
+    };
+    let aapl_row = row(&reader, "AAPL");
+    assert_eq!(
+        (aapl_row.state, aapl_row.tier, aapl_row.session),
+        (WatchState::Live, Tier::Rest, Some(DisplaySession::Day))
+    );
+    assert_eq!(aapl_row.venue.as_deref(), Some("BAQ"));
+    assert!(aapl_row.cached_dates.is_empty());
+    let ko = row(&reader, "KO");
+    assert_eq!(
+        ko.state,
+        WatchState::Starting,
+        "an empty answer is no failure"
+    );
+    assert!(ko.detail.as_deref().is_some_and(|d| d.contains("BAY")));
+    assert!(reader.quote(MarketId::Us, "KO").expect("quote").is_none());
+    let msft = row(&reader, "MSFT");
+    assert_eq!(msft.state, WatchState::Failing);
+    assert!(msft.detail.is_some());
+    assert!(reader.quote(MarketId::Us, "MSFT").expect("quote").is_none());
+    let view = live.view(api.now);
+    assert_eq!(view.following.len(), 5);
+    assert_eq!(view.following_unsupported, 1);
+
+    // 20 s on: asked again, the quote's receipt moves; SPY is no longer held and goes idle.
+    live.on_input(
+        lots(&[
+            ("AAPL", UsVenue::Nas),
+            ("KO", UsVenue::Nys),
+            ("MSFT", UsVenue::Nas),
+            ("NVDA", UsVenue::Nas),
+        ]),
+        api.now,
+    );
+    api.now = day + 21 * SECOND;
+    // Keep the desk's lease of NVDA.
+    demand(
+        &state,
+        api.now,
+        &[(MarketId::Us, "NVDA", Some("NAS"))],
+        60 * SECOND,
+    );
+    run(&mut live, &mut api, 8).await;
+    assert_eq!(asked(&api, "BAQ", "AAPL"), 2);
+    assert_eq!(
+        asked(&api, "BAY", "KO"),
+        1,
+        "an empty answer is asked again in minutes"
+    );
+    assert!(
+        reader
+            .quote(MarketId::Us, "AAPL")
+            .expect("quote")
+            .expect("some")
+            .quote
+            .price_received_ns
+            .is_some_and(|at| at > first_receipt)
+    );
+    assert_eq!(row(&reader, "SPY").state, WatchState::Idle);
+
+    // Tuesday 10:00 ET — the regular session — and 17:00 ET — the after-market: no held call.
+    for (date, hms) in [("20260929", "100000"), ("20260929", "170000")] {
+        let before = api.calls.len();
+        api.now = local_ns(MarketId::Us, date, hms).expect("instant");
+        run(&mut live, &mut api, 8).await;
+        assert!(
+            api.calls[before..]
+                .iter()
+                .all(|c| param(c, "SYMB") == "NVDA"),
+            "{hms}: {:?}",
+            &api.calls[before..]
+        );
+        assert_eq!(row(&reader, "AAPL").state, WatchState::Idle);
+    }
+
+    // Wednesday 05:00 ET — the pre-market: the listing's own exchange.
+    api.now = local_ns(MarketId::Us, "20260930", "050000").expect("instant");
+    run(&mut live, &mut api, 8).await;
+    assert_eq!(asked(&api, "NAS", "AAPL"), 1);
+    assert_eq!(asked(&api, "NYS", "KO"), 1, "a new session asks at once");
+    let ko = reader
+        .quote(MarketId::Us, "KO")
+        .expect("quote")
+        .expect("some")
+        .quote;
+    assert_eq!(
+        (ko.session, ko.venue.as_str(), ko.facts.price),
+        (Some(DisplaySession::Pre), "NYS", Some(682_500))
+    );
+    drop(reader);
+    drop(live);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
 fn claim(id: &str, reason: DemandReason, at: i64) -> Demand {
     Demand {
         instrument_id: InstrumentId::new(id).expect("id"),

@@ -202,6 +202,22 @@ pub fn held_targets(
     us_venues: &BTreeMap<String, UsVenue>,
     market: MarketId,
 ) -> (Vec<TapeTarget>, usize) {
+    held_targets_of(
+        document,
+        us_venues,
+        market,
+        &[DemandReason::OpenPosition, DemandReason::PendingOrder],
+    )
+}
+
+/// [`held_targets`] of the entries of `reasons` only (the desk's live watch follows the lots'
+/// prices: `OPEN_POSITION` alone, `crate::live::watch`).
+pub fn held_targets_of(
+    document: Option<&HotDemandDocument>,
+    us_venues: &BTreeMap<String, UsVenue>,
+    market: MarketId,
+    reasons: &[DemandReason],
+) -> (Vec<TapeTarget>, usize) {
     let Some(document) = document else {
         return (Vec::new(), 0);
     };
@@ -223,10 +239,7 @@ pub fn held_targets(
     let mut targets: Vec<TapeTarget> = Vec::new();
     let mut unsupported: BTreeSet<&str> = BTreeSet::new();
     for entry in entries {
-        if !matches!(
-            entry.reason,
-            DemandReason::OpenPosition | DemandReason::PendingOrder
-        ) {
+        if !reasons.contains(&entry.reason) {
             continue;
         }
         let Ok(wire) = wire_instrument(&entry.instrument_id, Some(market)) else {
@@ -923,6 +936,27 @@ mod tests {
         );
         assert_eq!(us_unsupported, 1, "ZZZZ: no venue anywhere");
         assert_eq!(held_targets(None, &map, MarketId::Us), (Vec::new(), 0));
+        // The live watch's held lots: the lots alone — KO is only a working order.
+        let (lots, lots_unsupported) = held_targets_of(
+            Some(&document),
+            &map,
+            MarketId::Us,
+            &[DemandReason::OpenPosition],
+        );
+        let mut got: Vec<(String, Option<UsVenue>)> = lots
+            .iter()
+            .map(|t| (t.instrument_id.clone(), t.us_venue))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                ("AAPL".to_string(), Some(UsVenue::Nas)),
+                ("MSFT".to_string(), Some(UsVenue::Nas)),
+                ("XOM".to_string(), Some(UsVenue::Nys)),
+            ]
+        );
+        assert_eq!(lots_unsupported, 1, "ZZZZ: no venue anywhere");
     }
 
     /// The spans the lane serves, at the windows' edges: the KR NXT pre-market, the US pre- and
