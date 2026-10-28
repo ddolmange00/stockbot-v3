@@ -344,7 +344,7 @@ param(
     # [entry] stock_grades = ["S", "A"] (only that key moves) - S03S / S06 / S09 1.7.0, S04 1.11.0, S04R / S10 1.6.0,
     # S11 / S12 1.4.0, S13 / S14 1.3.0; S07 / S08 stay at 1.3.0 (no card to grade).
     [string[]]$PackageSet = @('S03S_SWING_PULLBACK_BUY@1.7.0', 'S04_SWING_BREAKOUT@1.11.0', 'S04_SWING_RETEST@1.6.0',
-                              'S06_SWING_TREND_FOLLOW@1.7.0', 'S07_EVENT_GAP_FILL@1.3.0', 'S08_EVENT_CONTINUATION@1.3.0',
+                              'S06_SWING_TREND_FOLLOW@1.6.0', 'S07_EVENT_GAP_FILL@1.3.0', 'S08_EVENT_CONTINUATION@1.3.0',
                               'S09_VALUE_PULLBACK_BUY@1.7.0', 'S10_WYCKOFF_SPRING@1.6.0', 'S11_INTRADAY_MOMENTUM@1.4.0',
                               'S12_STRUCTURE_PULLBACK@1.4.0', 'S13_EARLY_UPTREND@1.3.0', 'S14_ADVERSE_ABSORB@1.3.0',
                               'HUMAN_MANUAL@1.0.0'),
