@@ -795,6 +795,7 @@ note = "2026-10-28 (coordinator D): the judged day's settled D1 close (d1_settle
 [[predicate]]
 name = "x_exit_sold_part"
 unknown = "skip"
+under_not = "judgment state the host always has (the lot's exit orders and the causes their intents name): never unknown"
 owner = "de"
 note = "2026-10-28 (coordinator D): a closing judgement's X sell (EXIT_BY_AVG_STOP_LOSS / _TAKE_PROFIT) of the lot sold a share - its decision stands (exit x10u)"
 
