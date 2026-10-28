@@ -100,7 +100,7 @@ pub fn source_text(mark: &Mark) -> String {
 /// The extended sessions of a live quote, in words (`stock_stream::live::DisplaySession` codes).
 fn session_word(session: &str) -> Option<&'static str> {
     match session {
-        "DAY" => Some("주간거래"),
+        "DAY" => Some("주간 거래"),
         "PRE" => Some("프리마켓"),
         "AFTER" => Some("애프터마켓"),
         _ => None,
@@ -2183,7 +2183,7 @@ mod tests {
             (day.session, day.venue.as_deref()),
             (Some("DAY"), Some("BAY"))
         );
-        assert_eq!(source_text(&day), "수집기 주간거래 체결가(BAY)");
+        assert_eq!(source_text(&day), "수집기 주간 거래 체결가(BAY)");
         let cell = held.display().mark("US:BRK.B");
         assert_eq!(
             (

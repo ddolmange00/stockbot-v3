@@ -11,7 +11,8 @@
         "price": "1020",
         "source": "LIVE_QUOTE",
         "stale": false,
-        "status": "LIVE"
+        "status": "LIVE",
+        "venue": "J"
       },
       "decision": null,
       "decision_blank_reason": {

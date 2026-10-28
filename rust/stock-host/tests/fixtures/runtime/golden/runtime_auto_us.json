@@ -758,8 +758,23 @@
         "code": "NOT_READY",
         "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
       },
+      "mark_sessions": null,
+      "mark_sessions_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "mark_sources": null,
+      "mark_sources_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
       "market_value": null,
       "market_value_blank_reason": {
+        "code": "NOT_READY",
+        "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
+      },
+      "marks_oldest_as_of": null,
+      "marks_oldest_as_of_blank_reason": {
         "code": "NOT_READY",
         "text": "증권사 보유 없음 — 계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음"
       },
@@ -817,7 +832,8 @@
           "price": "23210",
           "source": "LIVE_QUOTE",
           "stale": true,
-          "status": "STALE"
+          "status": "STALE",
+          "venue": "J"
         },
         "decision": null,
         "decision_blank_reason": {
