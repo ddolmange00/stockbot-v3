@@ -40,7 +40,8 @@
 # inside the planned legs' band - the break-evens (b8be, b8s), the day climax (b10d), the band floor
 # (b9_band) and the support-confirmed raise (b1s_*) - waits until the ladder's legs are filled or the
 # price stands one D1 ATR over the lot's average (`legs_filled OR price_over_entry_plus_1atr`; a leg
-# discarded before it rested is not filled - 028670 10-26 read legs_done and lifted the stop): before
+# discarded before it rested is not filled - 028670 10-26 read legs_done and lifted the stop; a lot
+# with no ladder leg has none filled - 2026-10-28 audit #3: a single-entry lot waits for the +1 ATR): before
 # that the raise would sit over an unfilled leg and l8 would fold it (APA 10-23: b10d raised the stop
 # to 49.81 over the 49.85 leg's band, sold at the next open, the legs' price came the day after).
 # Rows that already read legs_done (b3m, b3d, b3s) and the TP1-gated b6_heat are unchanged. An

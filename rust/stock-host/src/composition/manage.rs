@@ -8084,13 +8084,28 @@ fn ladder_legs_done(state: &PositionState) -> bool {
 /// reaped is not (FIX-1025 H4 "마지막 다리 체결 뒤": the raise into the legs' band waits for the
 /// fills, else for one ATR). [`ladder_legs_done`] counted a discarded leg as done: 028670 10-26
 /// 09:15 the price ran through leg 2 before it rested, the leg was discarded and `b1s_struct`
-/// raised the stop 5,450 → 5,860 inside the legs' band at 09:30.
+/// raised the stop 5,450 → 5,860 inside the legs' band at 09:30. A lot with no ladder leg has none
+/// filled (2026-10-28, the position-management audit's #3, coordinator B: it read vacuously true,
+/// so a single-entry lot — 056190 · 028050 · ANF · KBR · FMX — had its stop raised on the entry
+/// day; the raise now waits for the price one ATR over the average, as H4 meant).
 fn ladder_legs_filled(state: &PositionState) -> bool {
-    state
-        .ladder()
-        .rungs()
-        .iter()
-        .all(|rung| rung.kind() != RungKind::Ladder || matches!(rung.status(), RungStatus::Filled))
+    legs_filled(
+        state
+            .ladder()
+            .rungs()
+            .iter()
+            .map(|rung| (rung.kind(), rung.status())),
+    )
+}
+
+/// [`ladder_legs_filled`] over the lot's rungs `(kind, status)`: one ladder leg or more, each
+/// `FILLED`.
+fn legs_filled(rungs: impl IntoIterator<Item = (RungKind, RungStatus)>) -> bool {
+    let mut legs = rungs
+        .into_iter()
+        .filter(|(kind, _)| *kind == RungKind::Ladder)
+        .peekable();
+    legs.peek().is_some() && legs.all(|(_, status)| status == RungStatus::Filled)
 }
 
 /// A `STRUCTURE.CONFLUENCE` band as the zone machine keeps it: its edges, af's stable id when
@@ -17058,6 +17073,23 @@ fn withdrawable(lot: &ManagedLot) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-10-28 (coordinator B): the H4 wait's legs filled — none on a lot with no ladder leg
+    /// (a pyramid add or the main entry is no leg), every leg filled otherwise.
+    #[test]
+    fn a_lot_with_no_ladder_leg_has_none_filled() {
+        use RungKind::{Ladder, Main, Pyramid};
+        use RungStatus::{Discarded, Filled, Planned};
+        assert!(!legs_filled([]));
+        assert!(!legs_filled([(Main, Filled), (Pyramid, Filled)]));
+        assert!(legs_filled([
+            (Main, Filled),
+            (Ladder, Filled),
+            (Ladder, Filled)
+        ]));
+        assert!(!legs_filled([(Ladder, Filled), (Ladder, Discarded)]));
+        assert!(!legs_filled([(Ladder, Planned)]));
+    }
 
     /// 2026-10-28 (lead decision; the owner 22:0x): every closing sell starts the cooldown — a
     /// protective stop wherever it filled — and no take-profit does.
