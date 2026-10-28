@@ -3488,6 +3488,7 @@ fn booked_ack(plan: &ExecutionPlan, order_id: &str) -> stock_host::execution::dr
             order,
             mode: ExecutionMode::LimitedLive,
             adopted: None,
+            fees: None,
         },
         record,
         allocator: None,

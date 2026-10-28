@@ -13,7 +13,7 @@ use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::execution::OrderState;
 use stock_domain::sqlite::LeaseClock;
 use stock_execution::{
-    LotId, OrderEvent, OrderIntent, OrderRecord, PaperVenue, PaperVenueAuthority,
+    AccountKey, LotId, OrderEvent, OrderIntent, OrderRecord, PaperVenue, PaperVenueAuthority,
 };
 use stock_host::execution::kis_venue::PaperCostSchedule;
 use stock_host::execution::{
@@ -797,4 +797,215 @@ fn restate_fill_takes_an_unnamed_steps_fee_at_its_broker_rows_instant() {
         world.count(K::Runtime, "SELECT count(*) FROM execution_restatements"),
         1
     );
+}
+
+// ── an unnamed step books the fee table's fee (owner 2026-10-28) ────────────────────────────────
+
+/// Shares `account` holds by the runtime's lots.
+fn held(world: &World, account: &str) -> i64 {
+    world
+        .db(K::Runtime)
+        .query_row(
+            "SELECT COALESCE(sum(qty_raw),0) FROM open_positions WHERE account_id=?1",
+            [account],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A paper order of 10 `lot-1` shares on `account`, `side`, that only the broker's daily-order
+/// row fills (`FILLED` 10 @ `PRICE`, under broker order `order`): returns the unnamed step's
+/// fee and price as the runtime's lot event booked them, and the fee its `allocator_json` on
+/// execd's file states.
+fn row_filled(
+    world: &mut World,
+    account: &AccountKey,
+    intent: &str,
+    side: Side,
+    purpose: Purpose,
+    order: &str,
+) -> (i64, i64, i64) {
+    let held_now = held(world, account.account_id());
+    let mirror = world.mirror();
+    world.reconcile(account.account_id(), held_now, mirror);
+    let revision = world.account_revision(account.account_id());
+    let id = world
+        .submit_as(
+            plan("W01", intent, "lot-1", account, side, 10, purpose, revision, 0, 10),
+            ExecutionMode::Paper,
+        )
+        .unwrap();
+    world.pump();
+    let broker_id = OrderId::new(order).unwrap();
+    let mut broker = AcceptingBroker(broker_id.clone());
+    let mut preflight = ScriptAdapter::new(vec![Err("a paper order is never simulated".into())]);
+    let authority = PaperVenueAuthority::new(
+        PaperVenue::KisPaper,
+        account.account_id(),
+        true,
+        Some("owner"),
+    );
+    let now = world.tick();
+    world
+        .execd()
+        .drive_broker_execution(
+            &id,
+            &mut preflight,
+            &mut broker,
+            Some(&authority),
+            now,
+            CrashPoint::None,
+        )
+        .unwrap();
+    world.pump();
+    let now = world.tick();
+    world
+        .execd()
+        .resolve_broker_row(
+            &id,
+            &BrokerResolution {
+                broker_order_id: Some(broker_id),
+                observed: OrderState::Filled,
+                cumulative_filled: qty(10),
+                avg_fill_price: Some(price(PRICE)),
+                cancelled: Some(qty(0)),
+                broker_org_no: Some("00950".into()),
+                evidence: "daily-order row".into(),
+            },
+            now,
+        )
+        .unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "FILLED");
+    let step = format!("unnamed:{order}:10");
+    let (fee, step_price): (i64, i64) = world
+        .db(K::Runtime)
+        .query_row(
+            "SELECT json_extract(allocator_json, '$.fills[0].fee.raw'), price_raw \
+             FROM execution_lot_events WHERE account_id=?1 AND fill_id=?2",
+            [account.account_id(), step.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let execd_fee: i64 = world
+        .db(K::Execd)
+        .query_row(
+            "SELECT json_extract(f.value, '$.fee.raw') FROM execution_intents i, \
+             json_each(i.allocator_json, '$.fills') f \
+             WHERE i.intent_id=?1 AND json_extract(f.value, '$.fill_id')=?2",
+            [id.as_str(), step.as_str()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    (fee, step_price, execd_fee)
+}
+
+/// `account`'s round trip — bought and sold 10 @ `PRICE`, each order filled only by the
+/// broker's daily-order row — with the runtime declaring `costs` for the account: the handoffs
+/// carry the schedule, and each unnamed step books the schedule's fee of its shares at its
+/// price on both files (KR the 0.20 % sell tax, US the SEC fee and TAF on the sell), not the
+/// plan's fee budget (`FEE` both ways; a sell plan's is 0 live). The lot closes with realized
+/// = −(buy fee + sell fee), no fee basis left, and the account conserved.
+fn unnamed_round_trip_books_the_schedules_fees(
+    account: AccountKey,
+    costs: PaperCostSchedule,
+    buy_order: &str,
+    sell_order: &str,
+) -> (i64, i64) {
+    let mut world = World::new();
+    world.initialize(&account);
+    world
+        .runtime()
+        .declare_account_fees([(account.account_id().to_owned(), costs.schedule().clone())]);
+    let want = |side| {
+        costs
+            .fill_fee(side, price(PRICE), qty(10), 0)
+            .unwrap()
+            .raw()
+    };
+    let (buy_fee, buy_price, buy_execd) =
+        row_filled(&mut world, &account, "p-buy", Side::Buy, Purpose::Add, buy_order);
+    assert_eq!(buy_price, PRICE);
+    assert_eq!(buy_fee, want(Side::Buy), "the buy step");
+    assert_eq!(buy_execd, buy_fee, "execd's file counts the step alike");
+    assert_ne!(buy_fee, FEE, "not the plan's budget");
+    let handoff: String = world
+        .db(K::Runtime)
+        .query_row(
+            "SELECT json_extract(request_json, '$.fees.market') FROM execution_intents \
+             WHERE intent_id LIKE 'p-buy%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(handoff, account.market().code(), "the handoff carries the schedule");
+    let (sell_fee, sell_price, sell_execd) = row_filled(
+        &mut world,
+        &account,
+        "p-sell",
+        Side::Sell,
+        Purpose::Exit,
+        sell_order,
+    );
+    assert_eq!(sell_price, PRICE);
+    assert_eq!(sell_fee, want(Side::Sell), "the sell step");
+    assert_eq!(sell_execd, sell_fee);
+    let closed = world.account(account.account_id());
+    assert_eq!(held(&world, account.account_id()), 0);
+    assert_eq!(closed.realized_pnl, -(buy_fee + sell_fee), "{closed:?}");
+    assert_eq!(closed.open_fee_basis, 0, "{closed:?}");
+    assert_eq!(closed.accrued_fee, buy_fee + sell_fee, "{closed:?}");
+    assert!(closed.conserved(), "{closed:?}");
+    (buy_fee, sell_fee)
+}
+
+/// KR: 10 × 1,000 bought — 0.0140527 % = 1.41 → 2; sold — + 0.20 % tax = 21.41 → 22.
+#[test]
+fn a_kr_unnamed_step_books_the_contest_tables_fee_buy_and_sell() {
+    let fees = unnamed_round_trip_books_the_schedules_fees(
+        kr(),
+        PaperCostSchedule::kis_contest_2026("2026-10-12").unwrap(),
+        "kis-paper:20261022:0000032601",
+        "kis-paper:20261022:0000032602",
+    );
+    assert_eq!(fees, (2, 22));
+}
+
+/// US: 10 × 1,000 bought — 0.25 % = 25; sold — 25 + SEC 0.206 + TAF 0.00195 → 26.
+#[test]
+fn a_us_unnamed_step_books_the_us_paper_tables_fee_buy_and_sell() {
+    let fees = unnamed_round_trip_books_the_schedules_fees(
+        us(),
+        PaperCostSchedule::kis_paper_us_2026("2026-10-21").unwrap(),
+        "kis-paper:20261022:0000032611",
+        "kis-paper:20261022:0000032612",
+    );
+    assert_eq!(fees, (25, 26));
+}
+
+/// A named fill keeps the fee its venue stated (`FEE`) with the schedule declared: only an
+/// unnamed step — which no venue fee comes with — is charged the schedule.
+#[test]
+fn a_named_fill_keeps_its_venues_fee_with_the_schedule_declared() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    let costs = PaperCostSchedule::kis_contest_2026("2026-10-12").unwrap();
+    world
+        .runtime()
+        .declare_account_fees([(ACCOUNT_KR.to_owned(), costs.schedule().clone())]);
+    let mut entry = ScriptAdapter::filling("F-IN");
+    world.buy("W01", "i-open", "lot-1", 10, &mut entry, 10);
+    let fee: i64 = world
+        .db(K::Runtime)
+        .query_row(
+            "SELECT json_extract(allocator_json, '$.fills[0].fee.raw') FROM execution_lot_events \
+             WHERE account_id=?1 AND fill_id='F-IN'",
+            [ACCOUNT_KR],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(fee, FEE);
+    let open = world.account(ACCOUNT_KR);
+    assert_eq!(open.cash, OPENING - 10 * PRICE - FEE, "{open:?}");
+    assert!(open.conserved(), "{open:?}");
 }

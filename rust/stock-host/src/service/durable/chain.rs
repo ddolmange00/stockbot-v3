@@ -480,11 +480,16 @@ impl DurableExecution {
         fault: CrashPoint,
     ) -> Result<String> {
         self.owner(ServiceKind::Runtime)?;
+        let fees = plan
+            .intents
+            .first()
+            .and_then(|intent| self.account_fees(intent.account().account_id()));
         let request = IntentHandoff {
             order: plan.order()?,
             plan,
             mode,
             adopted,
+            fees,
         };
         // A live mode goes out only in `LIMITED_LIVE` for an account the
         // deployment declares live (`declare_live_accounts`, STAGE-BOUNDARIES

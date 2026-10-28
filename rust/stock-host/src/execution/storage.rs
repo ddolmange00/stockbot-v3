@@ -117,8 +117,10 @@ fn lot_fill(
 ///   an answer with no average — the order's own bound: its limit, else the
 ///   plan's reservation price. A bound, not a fill price; the step's id says
 ///   it is unnamed.
-/// * fee — the plan's fee budget, pro rata over the order's cumulative
-///   ([`budget_fee`]): the broker states no fee for a row's cumulative.
+/// * fee — the broker states no fee for a row's cumulative: the account's cost schedule the
+///   handoff carries, on the step's shares at that price ([`step_fee`], owner 2026-10-28), as
+///   the venue charges a named fill; a handoff without one, the plan's fee budget pro rata
+///   over the order's cumulative ([`budget_fee`]).
 pub(crate) fn unnamed_step(
     request: &IntentHandoff,
     before: &OrderRecord,
@@ -146,7 +148,13 @@ pub(crate) fn unnamed_step(
         qty.raw(),
         side,
     )?;
-    let fee = budget_fee(request, cumulative.raw() - qty.raw(), cumulative.raw())?;
+    let fee = step_fee(
+        request,
+        price,
+        qty,
+        cumulative.raw() - qty.raw(),
+        cumulative.raw(),
+    )?;
     Ok(Some(BrokerFill {
         fill_id,
         order_id,
@@ -184,6 +192,30 @@ pub(crate) fn step_price(
         .order
         .limit_price()
         .unwrap_or(request.plan.reservation_price))
+}
+
+/// The fee of an unnamed step — `qty` shares at `price`, the order's shares `from..to` of its
+/// cumulative — at the plan's money scale: the account's cost schedule the handoff carries
+/// (`IntentHandoff::fees`) through the schedule's own fill fee (commission; KR the 0.20 % sell
+/// tax, US the SEC fee and TAF on a sell), rounded up to the money scale as every fill of the
+/// venue is (`fee_at_scale`) — what `stockctl paper restate-fill` restated the 10-22·23 steps
+/// to. A handoff without a schedule (written before 2026-10-28, or an account the runtime
+/// declared none for) keeps the plan's fee budget share ([`budget_fee`]), as it was booked.
+pub(crate) fn step_fee(
+    request: &IntentHandoff,
+    price: Price,
+    qty: Qty,
+    from: i64,
+    to: i64,
+) -> Result<Money> {
+    let Some(fees) = &request.fees else {
+        return budget_fee(request, from, to);
+    };
+    let exact = fees
+        .schedule()?
+        .fill_fee(request.order.side(), price, qty)
+        .map_err(invalid)?;
+    crate::execution::fee_at_scale(exact, request.plan.fee_budget.scale())
 }
 
 /// The plan's fee budget for the order's shares `from..to` of its

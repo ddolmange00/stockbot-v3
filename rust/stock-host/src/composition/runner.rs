@@ -4982,6 +4982,24 @@ impl Runner {
             .collect()
     }
 
+    /// The cost schedule each broker account's venue books its fills with (its `fees`: a paper
+    /// account's `PaperCostSchedule`, a live account's `order_fees`), by account id — what the
+    /// deployment declares to the durable layer (`HostService::declare_account_fees`) so an
+    /// unnamed step of the account's orders is charged the schedule's fee, not the plan's fee
+    /// budget (owner 2026-10-28). A Shadow account has none: its venue names every fill.
+    pub fn broker_account_fees(&self) -> Vec<(String, FeeSchedule)> {
+        self.accounts
+            .iter()
+            .filter(|account| account.venue.is_some())
+            .map(|account| {
+                (
+                    account.key.account_id().to_owned(),
+                    account.policy.fees.clone(),
+                )
+            })
+            .collect()
+    }
+
     /// The scan, as it stands.
     pub fn scan(&self) -> &ScanRuntime {
         &self.scan

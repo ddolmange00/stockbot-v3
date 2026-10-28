@@ -142,9 +142,28 @@ pub(super) struct DurableExecution {
     /// Empty — the default — and no plan ever goes out live, as before live
     /// existed. Execd's own send still needs the account's ON (check 5).
     live_accounts: BTreeSet<String>,
+    /// Runtime: each account's cost schedule as its venue books fills
+    /// ([`Self::declare_account_fees`]): the handoffs of its plans carry it
+    /// (`IntentHandoff::fees`). Empty — the default — and no handoff carries one, as before.
+    account_fees: BTreeMap<String, crate::execution::HandoffFees>,
 }
 
 impl DurableExecution {
+    /// Runtime: the cost schedule each account's venue books its fills with, replacing any
+    /// earlier set: every handoff of the account's plans from now on carries it, and an
+    /// unnamed step of the order is charged it (`storage::step_fee`, owner 2026-10-28).
+    pub(super) fn declare_account_fees(
+        &mut self,
+        fees: BTreeMap<String, crate::execution::HandoffFees>,
+    ) {
+        self.account_fees = fees;
+    }
+
+    /// The cost schedule the handoffs of `account`'s plans carry, if the runtime declared one.
+    pub(super) fn account_fees(&self, account: &str) -> Option<crate::execution::HandoffFees> {
+        self.account_fees.get(account).cloned()
+    }
+
     /// Runtime: the accounts whose plans may be handed off in `LIMITED_LIVE`
     /// (the operator file's `[[live]]` entries), replacing any earlier set.
     pub(super) fn declare_live_accounts(&mut self, accounts: BTreeSet<String>) {
@@ -283,6 +302,7 @@ impl DurableExecution {
             tally: crate::observability::HostTally::default(),
             share_actions: None,
             live_accounts: BTreeSet::new(),
+            account_fees: BTreeMap::new(),
         };
         {
             // Shares broker rows counted before 2026-10-21 got no lot (lead D3):

@@ -990,8 +990,8 @@ pub(crate) struct UnnamedBacklog {
 /// step for its whole unnamed quantity, under the deterministic id
 /// `unnamed:<order>:<cumulative>` ([`stock_execution::unnamed_fill_id`]),
 /// priced from what the record's notional holds beyond its named fills
-/// (`storage::step_price`) and charged its share of the plan's fee budget
-/// (`storage::budget_fee`), at the instant of the order's last event. The
+/// (`storage::step_price`) and charged as `storage::unnamed_step` charges a step
+/// (`storage::step_fee`), at the instant of the order's last event. The
 /// reservation, the account and the pair's truth are restated as an
 /// execution event would restate them.
 ///
@@ -1069,7 +1069,13 @@ fn book_unnamed_order(tx: &Transaction<'_>, id: &str, lots: bool) -> Result<bool
         unnamed.raw(),
         order.side(),
     )?;
-    let fee = budget_fee(&request, cumulative.raw() - unnamed.raw(), cumulative.raw())?;
+    let fee = step_fee(
+        &request,
+        price,
+        unnamed,
+        cumulative.raw() - unnamed.raw(),
+        cumulative.raw(),
+    )?;
     let fill = stock_execution::BrokerFill {
         fill_id: stock_execution::unnamed_fill_id(&order_id, cumulative).map_err(invalid)?,
         order_id,

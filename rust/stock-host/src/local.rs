@@ -1208,6 +1208,10 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         }),
                 );
             }
+            // Each broker account's cost schedule (owner 2026-10-28): its handoffs carry it, so
+            // an unnamed step of its orders — shares only the broker's daily-order row counted
+            // — is charged the schedule's fee, as its venue charges a named fill.
+            host.declare_account_fees(runner.broker_account_fees());
             let mut booted = serde_json::json!({
                 "event": "SHADOW_RUNNER_BOOTED", "config_sha256": config.sha256(),
                 "release_identity": release, "tick_seq": runner.tick_seq(),

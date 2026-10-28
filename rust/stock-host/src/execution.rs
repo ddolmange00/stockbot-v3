@@ -196,6 +196,128 @@ pub struct IntentHandoff {
     /// handoff's document, so each one on file reads and hashes as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adopted: Option<AdoptedOrder>,
+    /// The cost schedule the account's venue books its fills with, as the runtime declares it
+    /// (`HostService::declare_account_fees`, owner 2026-10-28): what an unnamed step of the
+    /// order — shares only the broker's daily-order row counted, so no fill notice and no fee
+    /// of the venue's — is charged ([`HandoffFees`], `storage::step_fee`). Absent from a handoff
+    /// of an account the runtime declared none for, and from every one written before, so
+    /// those read and hash as before (their steps keep the plan's fee budget).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fees: Option<HandoffFees>,
+}
+
+/// An account's cost schedule ([`stock_execution::FeeSchedule`]) as an [`IntentHandoff`]
+/// carries it: the schedule's own version, effective date and rates, read from it
+/// ([`HandoffFees::of`]) and rebuilt through its constructor ([`HandoffFees::schedule`]) — no
+/// rate is restated here. KR-PAPER-1 2026-10-22·23 / US-PAPER-1 2026-10-21..23: the unnamed steps
+/// booked the plan's fee budget (a buy's `ceil(qty × limit × commission) + (qty − 1)` share, a
+/// sell's 0 — no sell tax) where the venue charges the schedule's fee.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "market")]
+pub enum HandoffFees {
+    /// KR cash equity ([`stock_data::cost::KrCostModel`]).
+    #[serde(rename = "KR")]
+    Kr {
+        /// The schedule's version (`KR-KIS-PAPER-CONTEST-2026`, …).
+        version: String,
+        /// Its effective date (ISO).
+        effective_from: String,
+        /// Commission, both sides, as a fraction of notional.
+        commission_rate: Price,
+        /// 증권거래세 on the sell, as a fraction of notional.
+        tax_rate: Price,
+        /// Per-side MARKET slippage (never charged on a fill).
+        slippage_rate: Price,
+    },
+    /// US cash equity ([`stock_data::cost::UsCostModel`]).
+    #[serde(rename = "US")]
+    Us {
+        /// The schedule's version (`US-KIS-PAPER-2026`, …).
+        version: String,
+        /// Its effective date (ISO).
+        effective_from: String,
+        /// Commission, both sides, as a fraction of notional.
+        commission_rate: Price,
+        /// SEC fee on the sell, as a fraction of notional.
+        sec_fee_rate: Price,
+        /// FINRA TAF on the sell, per share.
+        taf_per_share: Money,
+        /// The TAF's cap per trade.
+        taf_cap_per_trade: Money,
+        /// Per-side MARKET slippage (never charged on a fill).
+        slippage_rate: Price,
+    },
+}
+
+impl HandoffFees {
+    /// `schedule` as a handoff carries it.
+    pub fn of(schedule: &stock_execution::FeeSchedule) -> HandoffFees {
+        match schedule {
+            stock_execution::FeeSchedule::Kr(model) => HandoffFees::Kr {
+                version: model.version().as_str().to_owned(),
+                effective_from: model.effective_from().to_owned(),
+                commission_rate: model.commission_rate(),
+                tax_rate: model.tax_rate(),
+                slippage_rate: model.slippage_rate(),
+            },
+            stock_execution::FeeSchedule::Us(model) => HandoffFees::Us {
+                version: model.version().as_str().to_owned(),
+                effective_from: model.effective_from().to_owned(),
+                commission_rate: model.commission_rate(),
+                sec_fee_rate: model.sec_fee_rate(),
+                taf_per_share: model.taf_per_share(),
+                taf_cap_per_trade: model.taf_cap_per_trade(),
+                slippage_rate: model.slippage_rate(),
+            },
+        }
+    }
+
+    /// The schedule again, through its own constructor (which refuses what it always refuses).
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] for a version, a date or a rate the model refuses.
+    pub fn schedule(&self) -> Result<stock_execution::FeeSchedule> {
+        use stock_data::cost::{CostModelVersion, KrCostModel, UsCostModel};
+        Ok(match self {
+            HandoffFees::Kr {
+                version,
+                effective_from,
+                commission_rate,
+                tax_rate,
+                slippage_rate,
+            } => stock_execution::FeeSchedule::Kr(
+                KrCostModel::new(
+                    CostModelVersion::new(version.clone()).map_err(invalid)?,
+                    effective_from.clone(),
+                    *commission_rate,
+                    *tax_rate,
+                    *slippage_rate,
+                )
+                .map_err(invalid)?,
+            ),
+            HandoffFees::Us {
+                version,
+                effective_from,
+                commission_rate,
+                sec_fee_rate,
+                taf_per_share,
+                taf_cap_per_trade,
+                slippage_rate,
+            } => stock_execution::FeeSchedule::Us(
+                UsCostModel::new(
+                    CostModelVersion::new(version.clone()).map_err(invalid)?,
+                    effective_from.clone(),
+                    *commission_rate,
+                    *sec_fee_rate,
+                    *taf_per_share,
+                    *taf_cap_per_trade,
+                    *slippage_rate,
+                )
+                .map_err(invalid)?,
+            ),
+        })
+    }
 }
 
 /// What the broker did with an order this platform never sent (`crate::paper_adopt`, owner

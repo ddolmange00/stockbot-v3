@@ -334,6 +334,10 @@ impl DurableExecution {
                 plan: plan.clone(),
                 mode: plan_mode,
                 adopted: None,
+                fees: plan
+                    .intents
+                    .first()
+                    .and_then(|intent| self.account_fees(intent.account().account_id())),
             };
             handoff
                 .validate()

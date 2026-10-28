@@ -1139,6 +1139,23 @@ impl HostService {
             .declare_live_accounts(accounts.into_iter().collect());
     }
 
+    /// Runtime: the cost schedule each account's venue books its fills with (the runner's
+    /// accounts' `fees`), replacing any earlier set. Every handoff of an account's plans from
+    /// now on carries it (`IntentHandoff::fees`), so an unnamed step of the order — shares only
+    /// the broker's daily-order row counted — is charged the schedule's fee of its shares at its
+    /// price, as a named fill of the venue is, not the plan's fee budget (owner 2026-10-28;
+    /// KR-PAPER-1 10-22·23, US-PAPER-1 10-21..23). An account without one keeps the budget.
+    pub fn declare_account_fees(
+        &mut self,
+        fees: impl IntoIterator<Item = (String, stock_execution::FeeSchedule)>,
+    ) {
+        let fees = fees
+            .into_iter()
+            .map(|(account, schedule)| (account, crate::execution::HandoffFees::of(&schedule)))
+            .collect();
+        self.durable.declare_account_fees(fees);
+    }
+
     /// Runtime: the ON terms of each declared live account (§9-2) — its venue,
     /// its declaration's sha256 and its cash validity — replacing any earlier
     /// set. A `LIVE_ENABLE` of an account not here is refused
