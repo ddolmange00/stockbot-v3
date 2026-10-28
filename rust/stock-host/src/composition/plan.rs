@@ -4767,7 +4767,7 @@ enum ScoreRefusal {
     /// playbook has no score table (PB-EVT until a table is pinned) — no grade, no entry.
     Ungraded,
     /// 정민님 2026-10-28 (`g19c6`): a card that enters on a stock whose grade the package does
-    /// not admit (B, C or ungraded under the S · A default) — no new entry.
+    /// not admit (B, C or ungraded where it declares S · A) — no new entry.
     StockGradeNotAdmitted,
 }
 
