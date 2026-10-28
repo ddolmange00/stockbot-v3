@@ -321,15 +321,28 @@ export function holdingLines(
 
 /** 표 머리 한 줄 — 보유 n · 체결 전 m. */
 /**
- * 폰 보유 한 행(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다"): 이름 | 평가손익(큰 숫자, 등락 색) · 수익률(작은 줄),
- * 회색 한 줄 = 수량 · 평단. 체결 전 로트 = 상태 · 지정가 | 진입까지 거리. 표의 나머지 칸은 `holdingFacts`(시트).
+ * 폰 보유 한 행(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다", 10-28 토스 내 주식): 이름 | 평가금액(큰 숫자) · 그 아래
+ * 평가손익(수익률)(등락 색), 회색 한 줄 = 수량 · 평단. 평가금액이 없으면 평가손익이 큰 숫자 · 수익률이 작은 줄. 체결 전 로트 = 상태 · 지정가 |
+ * 진입까지 거리. 표의 나머지 칸은 `holdingFacts`(시트).
  */
-export function holdingRow(l: HoldingLine): { title: string; line: string; value: string | null; valueTone: 'up' | 'down' | null; note: string | null } {
+export function holdingRow(l: HoldingLine): {
+  title: string;
+  line: string;
+  value: string | null;
+  valueTone: 'up' | 'down' | null;
+  note: string | null;
+  noteTone: 'up' | 'down' | null;
+} {
   if (l.held) {
     const dir = l.pnl.dir === 'up' || l.pnl.dir === 'down' ? l.pnl.dir : null;
-    return { title: l.name, line: `${l.qty.text ? `${l.qty.text}주` : '수량 —'} · 평단 ${l.price.text || '—'}`, value: l.pnl.text || l.evalAmt.text || null, valueTone: l.pnl.text ? dir : null, note: l.pnl.text ? l.pnlPct.text || null : l.evalAmt.text ? '평가금액' : null };
+    const line = `${l.qty.text ? `${l.qty.text}주` : '수량 —'} · 평단 ${l.price.text || '—'}`;
+    if (l.evalAmt.text) {
+      const pnl = l.pnl.text ? `${l.pnl.text}${l.pnlPct.text ? ` (${l.pnlPct.text})` : ''}` : l.pnlPct.text || null;
+      return { title: l.name, line, value: l.evalAmt.text, valueTone: null, note: pnl, noteTone: pnl ? dir : null };
+    }
+    return { title: l.name, line, value: l.pnl.text || null, valueTone: l.pnl.text ? dir : null, note: l.pnl.text ? l.pnlPct.text || null : null, noteTone: null };
   }
-  return { title: l.name, line: `${l.status.text} · 지정가 ${l.price.text || '—'}`, value: l.entryGap?.text || null, valueTone: null, note: l.entryGap?.text ? '진입까지' : null };
+  return { title: l.name, line: `${l.status.text} · 지정가 ${l.price.text || '—'}`, value: l.entryGap?.text || null, valueTone: null, note: l.entryGap?.text ? '진입까지' : null, noteTone: null };
 }
 
 /**

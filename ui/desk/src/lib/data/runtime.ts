@@ -1588,6 +1588,9 @@ export interface RuntimeAccountData {
   /** 증권사가 적은 계좌(화면의 계좌 진실, 서버 `broker_book`) — 없으면 null + `broker_book_blank_reason`. 옛 서버는 null + 사유. */
   broker_book: BrokerBook | null;
   broker_book_blank_reason: string | null;
+  /** 자금 한 덩어리(서버 `capital`, 10-28) — 없으면 null + `capital_blank_reason`. */
+  capital: Capital | null;
+  capital_blank_reason: string | null;
   account: RuntimeAccount | null;
   account_blank_reason: string | null;
   control: RuntimeControl | null;
@@ -1743,6 +1746,83 @@ function parseBrokerBookOf(value: unknown, path: string, defects: RowDefect[]): 
   };
 }
 
+/** 자금 한 칸(서버 `runtime::capital`) — 금액 · 그 시각 · 원천, 금액이 없으면 null + 사유(0 이 아니다). */
+export interface CapitalFigure {
+  amount: string | null;
+  as_of: string | null;
+  source: string;
+  blank_reason: string | null;
+}
+
+/**
+ * 계좌의 자금 한 덩어리(정민님 2026-10-28 "전체 총 평가금액, 보유주식들 평가금액 … 지금 들어가있는 금액이 총 얼마이고 추매위해 남겨둔 금액은
+ * 얼마고 여유 금액은 얼마인지") — 서버가 각 주인의 값을 그대로 모은 것: 총평가금액(증권사) · 보유 평가금액(표의 기준가) · 투입 금액(증권사 매입금액 합) ·
+ * 걸린 매수 주문(러너 예약 합 · 건수) · 추매 예약 · 추매 부족 · 신규 진입 가능(러너 계획 예약). 화면은 더하거나 나누지 않는다.
+ */
+export interface Capital {
+  currency: string;
+  total_eval: CapitalFigure & { provisional_reason: string | null };
+  holdings_value: CapitalFigure;
+  invested: CapitalFigure;
+  working_buys: CapitalFigure & { count: number | null };
+  addbuy_reserved: CapitalFigure;
+  addbuy_unfunded: CapitalFigure;
+  free_cash: CapitalFigure;
+  /** 값들이 어떻게 맞물리는지(서버 문장). */
+  basis: string;
+}
+
+function parseCapitalFigure(value: unknown, path: string): CapitalFigure {
+  const o = obj(value, path);
+  const amount = decimalOrNull(has(o, 'amount', path), `${path}.amount`);
+  const why = strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`);
+  if (amount === null && why === null) fail(`${path}.blank_reason`, '금액이 없으면 사유', why);
+  return {
+    amount,
+    as_of: timeOrNull(has(o, 'as_of', path), `${path}.as_of`),
+    source: str(has(o, 'source', path), `${path}.source`),
+    blank_reason: why,
+  };
+}
+
+function parseCapitalOf(value: unknown, path: string): Capital {
+  const o = obj(value, path);
+  const f = (key: string) => parseCapitalFigure(has(o, key, path), `${path}.${key}`);
+  const tp = `${path}.total_eval`;
+  const total = obj(has(o, 'total_eval', path), tp);
+  const prov = opt(total, 'provisional_reason');
+  const wp = `${path}.working_buys`;
+  const working = obj(has(o, 'working_buys', path), wp);
+  return {
+    currency: str(has(o, 'currency', path), `${path}.currency`),
+    total_eval: {
+      ...f('total_eval'),
+      provisional_reason: prov === undefined || prov === null ? null : typeof prov === 'string' ? prov : reasonSentence(obj(prov, `${tp}.provisional_reason`), `${tp}.provisional_reason`),
+    },
+    holdings_value: f('holdings_value'),
+    invested: f('invested'),
+    working_buys: { ...f('working_buys'), count: intOrNull(has(working, 'count', wp), `${wp}.count`) },
+    addbuy_reserved: f('addbuy_reserved'),
+    addbuy_unfunded: f('addbuy_unfunded'),
+    free_cash: f('free_cash'),
+    basis: str(has(o, 'basis', path), `${path}.basis`),
+  };
+}
+
+/** 계좌 · 포트폴리오 모델의 `capital` 블록 — 형식이 어긋나도 모델 자체는 살리고 사유를 남긴다. 옛 서버(블록 없음)는 null + 사유. */
+export function parseCapital(o: Obj, path: string): { capital: Capital | null; capital_blank_reason: string | null } {
+  const why = strOrNull(opt(o, 'capital_blank_reason') ?? null, `${path}.capital_blank_reason`);
+  if (!Object.prototype.hasOwnProperty.call(o, 'capital')) return { capital: null, capital_blank_reason: why ?? '서버가 자금 블록을 싣지 않음 — 이 데스크보다 옛 서버' };
+  const raw = o.capital;
+  if (raw === null) return { capital: null, capital_blank_reason: why ?? '자금 블록이 비었는데 서버가 사유를 싣지 않음' };
+  try {
+    return { capital: parseCapitalOf(raw, `${path}.capital`), capital_blank_reason: null };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return { capital: null, capital_blank_reason: `자금 블록의 형식이 어긋남 — ${msg}` };
+  }
+}
+
 /** 계좌 모델의 `broker_book` 블록 — 형식이 어긋나도 계좌 모델 자체는 살리고 사유를 남긴다. 옛 서버(블록 없음)는 null + 사유. */
 function parseBrokerBook(o: Obj, path: string, defects: RowDefect[]): { broker_book: BrokerBook | null; broker_book_blank_reason: string | null } {
   const why = strOrNull(opt(o, 'broker_book_blank_reason') ?? null, `${path}.broker_book_blank_reason`);
@@ -1775,6 +1855,7 @@ function parseAccountData(value: unknown, path: string): RuntimeAccountData {
     market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
     runtime_source: parseRuntimeSource(has(o, 'runtime_source', path), `${path}.runtime_source`),
     ...parseBrokerBook(o, path, defects),
+    ...parseCapital(o, path),
     account: parseAccount(has(o, 'account', path), `${path}.account`),
     account_blank_reason: strOrNull(has(o, 'account_blank_reason', path), `${path}.account_blank_reason`),
     control: parseControl(has(o, 'control', path), `${path}.control`),
@@ -2442,6 +2523,9 @@ export interface RuntimePortfolioData {
   valuation: AccountValuation | null;
   /** 리스크 예산(P3) — 옛 서버면 null. */
   risk_budget: RiskBudget | null;
+  /** 자금 한 덩어리(서버 `capital`, 10-28) — 없으면 null + `capital_blank_reason`. */
+  capital: Capital | null;
+  capital_blank_reason: string | null;
   row_defects: ServerDefect[];
   blank_reason: string | null;
   defects: RowDefect[];
@@ -2492,6 +2576,7 @@ export function parseRuntimePortfolio(raw: unknown): RuntimePortfolioEnvelope {
       broker_holdings: parseBrokerHoldings(opt(o, 'broker_holdings'), `${path}.broker_holdings`, defects),
       valuation: parseAccountValuation(opt(o, 'valuation'), `${path}.valuation`),
       risk_budget: parseRiskBudget(opt(o, 'risk_budget'), `${path}.risk_budget`),
+      ...parseCapital(o, path),
       row_defects: parseServerDefects(has(o, 'row_defects', path), `${path}.row_defects`),
       blank_reason: blankReasonRequired(o, path),
       defects,

@@ -235,12 +235,29 @@ describe('보유 · 주문 한 표', () => {
 });
 
 describe('폰 — 보유 한 행 + 시트(정민님 10-26 "모바일은 … 조밀조밀 보여줄 필요가 없을거같다")', () => {
-  it('보유 행 = 이름 | 평가손익(등락 색) · 수익률, 회색 줄 = 수량 · 평단 / 체결 전 = 상태 · 지정가 | 진입까지', () => {
-    const [s, , w] = holdingLines([SAMSUNG, HYNIX, WAITING], risk(), null, NO_WHY, NOW);
-    expect(holdingRow(s)).toEqual({ title: '삼성전자', line: `${s.qty.text}주 · 평단 ${s.price.text}`, value: s.pnl.text, valueTone: 'up', note: s.pnlPct.text });
+  it('보유 행 = 이름 | 평가금액(큰 숫자) · 그 아래 평가손익(수익률)(등락 색), 회색 줄 = 수량 · 평단 / 체결 전 = 상태 · 지정가 | 진입까지', () => {
+    const [s, h, w] = holdingLines([SAMSUNG, HYNIX, WAITING], risk(), null, NO_WHY, NOW);
+    expect(s.evalAmt.text).toBe('2,172,000');
+    expect(holdingRow(s)).toEqual({
+      title: '삼성전자',
+      line: `${s.qty.text}주 · 평단 ${s.price.text}`,
+      value: s.evalAmt.text,
+      valueTone: null,
+      note: `${s.pnl.text} (${s.pnlPct.text})`,
+      noteTone: 'up',
+    });
+    expect(holdingRow(h)).toMatchObject({ value: h.evalAmt.text, noteTone: 'down' });
     const wr = holdingRow(w);
     expect(wr.line.startsWith(w.status.text)).toBe(true);
     expect(wr.valueTone).toBeNull();
+    expect(wr.noteTone).toBeNull();
+  });
+
+  it('평가금액이 없는 보유 행 = 평가손익이 큰 숫자(등락 색) · 수익률이 작은 줄', () => {
+    const bare = lot({ ...SAMSUNG, valuation: { ...valued('22000', 105), market_value: null } });
+    const [s] = holdingLines([bare], risk(), null, NO_WHY, NOW);
+    expect(s.evalAmt.text).toBe('');
+    expect(holdingRow(s)).toMatchObject({ value: s.pnl.text, valueTone: 'up', note: s.pnlPct.text, noteTone: null });
   });
 
   it('시트 = 데스크 표 칸 전부(폰 표에서 숨기던 상태 · 현재가 · 오늘 · 지수 대비 · 섹터 대비 · 베타 · 손절 · 다음 주문 · 비중 포함), 값 없는 칸은 사유가 있을 때만', () => {

@@ -1,0 +1,110 @@
+/**
+ * 자금 한 줄(정민님 2026-10-28 "지금 들어가있는 금액이 총 얼마이고 추매위해 남겨둔 금액은 얼마고 여유 금액은 얼마인지") — 서버 `capital` 을
+ * 글자로만 바꾼다: 값은 서버 그대로, 빈 칸은 숫자 0 이 아니라 사유 머리말, 추매 부족은 0 보다 클 때만. 계좌 · 포트폴리오 두 모델 모두 같은 블록.
+ */
+import { describe, expect, it } from 'vitest';
+import { fixtureRuntime, fixtureTopic } from '../../fixtures/index';
+import { parseRuntimeAccount, parseRuntimeDetail, type RuntimePortfolioData } from '../../data/runtime';
+import { capCells } from './capital';
+
+type Loose = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+const figure = (amount: string | null, why: unknown = null, over: Loose = {}): Loose => ({
+  amount,
+  as_of: amount === null ? null : '2026-10-28T03:20:41Z',
+  source: 'X',
+  blank_reason: amount === null ? why : null,
+  ...over,
+});
+
+/** 2026-10-28 12:20 KST 국장 모의 계좌의 실측 값(총평가 97,303,955 · 걸린 매수 3건 17,676,584 · 주문가능 11,585). */
+const capital = (over: Loose = {}): Loose => ({
+  currency: 'KRW',
+  total_eval: figure('97303955'),
+  holdings_value: figure('79616540'),
+  invested: figure('80184620'),
+  working_buys: { ...figure('17676584'), count: 3 },
+  addbuy_reserved: figure('5000'),
+  addbuy_unfunded: figure('0'),
+  free_cash: figure('6585'),
+  plan_lots: 2,
+  check: { gap: '-754' },
+  basis: '신규 진입 가능 + 추매 예약 = 러너가 판단한 현금',
+  ...over,
+});
+
+const account = (cap: Loose | null, why: string | null = null) => {
+  const env = structuredClone(fixtureTopic('a', 'runtimeAccountKr')) as Loose;
+  env.data.capital = cap;
+  env.data.capital_blank_reason = why;
+  return parseRuntimeAccount(env).data;
+};
+
+describe('자금 — 서버 capital 그대로', () => {
+  it('PC = 총평가금액 · 보유 평가금액 · 투입 금액(매입) · 추매 예약 · 걸린 매수 주문(건수) · 신규 진입 가능 — 단위만 붙인 서버 값', () => {
+    const d = account(capital());
+    expect(d.capital?.working_buys.count).toBe(3);
+    expect(capCells(d.capital!, true)).toEqual([
+      { label: '총평가금액', value: '97,303,955', unit: '원', why: null, extra: null },
+      { label: '보유 평가금액', value: '79,616,540', unit: '원', why: null, extra: null },
+      { label: '투입 금액(매입)', value: '80,184,620', unit: '원', why: null, extra: null },
+      { label: '추매 예약', value: '5,000', unit: '원', why: null, extra: null },
+      { label: '걸린 매수 주문', value: '17,676,584', unit: '원', why: null, extra: '3건' },
+      { label: '신규 진입 가능', value: '6,585', unit: '원', why: null, extra: null },
+    ]);
+  });
+
+  it('폰 = 총평가금액은 위 큰 숫자라 빼고 짧은 이름 · 추매 부족은 0 보다 클 때만', () => {
+    const d = account(capital({ addbuy_unfunded: figure('1250000') }));
+    const cells = capCells(d.capital!, false);
+    expect(cells.map((c) => c.label)).toEqual(['보유 평가', '투입 금액(매입)', '추매 예약', '걸린 매수', '신규 진입 가능', '추매 부족']);
+    expect(cells.at(-1)).toMatchObject({ value: '1,250,000', unit: '원' });
+  });
+
+  it('값이 없는 칸 = 사유 머리말(숫자 0 이 아님) — 러너 상태 파일 없음 · 증권사 응답 없음', () => {
+    const why = { code: 'NOT_READY', text: '러너가 기동 뒤 아직 이 계좌를 읽지 않음' };
+    const d = account(
+      capital({
+        free_cash: figure(null, why),
+        addbuy_reserved: figure(null, why),
+        addbuy_unfunded: figure(null, why),
+        total_eval: figure(null, { code: 'UNJUDGEABLE', text: '증권사 현금 응답 없음 — execd 미기동', input: 'x', quality: '값 없음' }),
+      }),
+    );
+    const cells = capCells(d.capital!, true);
+    const by = (label: string) => cells.find((c) => c.label === label)!;
+    expect(by('신규 진입 가능')).toMatchObject({ value: null, why: '러너가 기동 뒤 아직 이 계좌를 읽지 않음' });
+    expect(by('총평가금액').value).toBeNull();
+    expect(by('총평가금액').why).toContain('증권사 현금 응답 없음');
+    expect(cells.some((c) => c.value === '0')).toBe(false);
+    // 부족 값을 모르면 칸을 만들지 않는다(0 보다 큰지 알 수 없음).
+    expect(cells.map((c) => c.label)).not.toContain('추매 부족');
+  });
+
+  it('미장 = 달러 소수 둘째 자리', () => {
+    const d = account(capital({ currency: 'USD', free_cash: figure('45823.41') }));
+    expect(capCells(d.capital!, true).find((c) => c.label === '신규 진입 가능')).toMatchObject({ value: '45,823.41', unit: 'USD' });
+  });
+
+  it('옛 서버(블록 없음) · 빈 블록 · 형식 어긋남 — 모델은 살리고 사유', () => {
+    const env = structuredClone(fixtureTopic('a', 'runtimeAccountKr')) as Loose;
+    delete env.data.capital;
+    delete env.data.capital_blank_reason;
+    expect(parseRuntimeAccount(env).data.capital_blank_reason).toContain('옛 서버');
+    expect(account(null, '이 시장의 계좌를 정하지 못함')).toMatchObject({ capital: null, capital_blank_reason: '이 시장의 계좌를 정하지 못함' });
+    const bad = account(capital({ free_cash: { amount: null, as_of: null, source: 'X', blank_reason: null } }));
+    expect(bad.capital).toBeNull();
+    expect(bad.capital_blank_reason).toContain('형식이 어긋남');
+  });
+
+  it('생산자 골든(계좌 · 포트폴리오) — 둘 다 capital 을 싣고, 러너 상태 파일이 없는 고정값은 칸마다 사유', () => {
+    const acc = parseRuntimeAccount(structuredClone(fixtureTopic('a', 'runtimeAccountKr'))).data;
+    const pf = parseRuntimeDetail('portfolio', fixtureRuntime('a', { kind: 'portfolio', market: 'KR' })).data as RuntimePortfolioData;
+    for (const cap of [acc.capital, pf.capital]) {
+      expect(cap).not.toBeNull();
+      expect(cap!.free_cash.amount).toBeNull();
+      expect(cap!.free_cash.blank_reason).toContain('러너 모의 계좌 상태 파일 없음');
+      expect(cap!.basis).toContain('신규 진입 가능 + 추매 예약');
+    }
+  });
+});

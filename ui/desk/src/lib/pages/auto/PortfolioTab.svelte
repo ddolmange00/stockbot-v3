@@ -41,6 +41,7 @@
   import PortfolioRisk from './PortfolioRisk.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
   import { holdingFacts, holdingLines, holdingRow, holdingsHead, type HoldingLine } from './holdings';
+  import { capCells } from './capital';
   import { viewport } from '../../shell/viewport.svelte';
   import { leadOf } from './ledgerPhone';
   import { MARKET_WORD, absentShort, donutArcs as arcs, decimalText, moneyText, sourceLine } from './view';
@@ -299,6 +300,12 @@
                 <p class="minor tnum" use:tip={ord.tip}>주문가능 {ord.text}</p>
                 {@render acts()}
               </PhoneBig>
+              <!-- 자금(10-28) — 총평가금액은 위 큰 숫자, 아래 칸 = 보유 평가 · 투입 · 추매 예약 · 걸린 매수 · 신규 진입 가능(· 추매 부족). 서버 `capital` 그대로. -->
+              {#if acc.data.capital}
+                <PhoneStats label="자금" stats={capCells(acc.data.capital, false).map((x) => ({ label: x.label, value: x.value, unit: x.extra ? `${x.unit} · ${x.extra}` : x.unit, why: x.why }))} />
+              {:else}
+                <p class="minor">자금 — {headClause(reasonText(acc.data.capital_blank_reason)).head}</p>
+              {/if}
               <Sheet open={seedOpen} onclose={() => (seedOpen = false)} label="증권사 계좌">
                 {#snippet head()}<div class="sh-head"><span class="sh-t">증권사 계좌</span><span class="sh-a">{MARKET_WORD[market]}</span></div>{/snippet}
                 <div class="psheet">
@@ -337,6 +344,16 @@
                 <div><dt>오늘 매수 금액</dt><dd class="tnum" use:tip={buy.tip}>{buy.text}</dd></div>
                 <div><dt>오늘 매도 금액</dt><dd class="tnum" use:tip={sell.tip}>{sell.text}</dd></div>
               </dl>
+              <!-- 자금(10-28) — 서버 `capital` 의 칸 그대로(더하거나 나누지 않음), 값이 없으면 사유 머리말. -->
+              {#if acc.data.capital}
+                <dl class="parts cap" aria-label="자금">
+                  {#each capCells(acc.data.capital, true) as x (x.label)}
+                    <div><dt>{x.label}</dt>{#if x.value !== null}<dd class="tnum">{x.value}{x.unit === '원' ? x.unit : ` ${x.unit}`}{#if x.extra}<span class="cx"> · {x.extra}</span>{/if}</dd>{:else}<dd class="why">{x.why}</dd>{/if}</div>
+                  {/each}
+                </dl>
+              {:else}
+                <p class="eq">자금 — {headClause(reasonText(acc.data.capital_blank_reason)).head}</p>
+              {/if}
               <p class="eq tnum">증권사 잔고{c.total_eval_as_of ?? c.as_of ? ` ${kstStamp((c.total_eval_as_of ?? c.as_of)!, now.minute)} 조회` : ''}{#if c.total_eval_provisional_reason} · <span use:tip={c.total_eval_provisional_reason}>총평가 정산 전 잠정</span>{/if}{#if !c.usable_now} · <span use:tip={c.blank_reason ? reasonText(c.blank_reason) : null}>지금 값이 아님 — {c.blank_reason ? reasonText(c.blank_reason) : qualityText(c.quality)}</span>{/if}</p>
             </div>
             {#if src.tone !== 'ok'}<span class="aside" use:tip={src.tip}>{src.text}</span>{/if}
@@ -371,11 +388,11 @@
         {:else}
           {#if brokerHead}<p class="src-line" use:tip={brokerHead.tip}>{brokerHead.text}</p>{/if}
           {#if viewport.narrow}
-          <!-- 폰 = 한 종목 한 행(정민님 10-26): 이름 | 평가손익 · 수익률, 회색 줄 = 수량 · 평단. 누르면 보유 시트(표의 칸 전부 + 포지션 창). -->
+          <!-- 폰 = 한 종목 한 행(정민님 10-26 · 10-28 토스 내 주식): 이름 | 평가금액 · 그 아래 평가손익(수익률), 회색 줄 = 수량 · 평단. 누르면 보유 시트(표의 칸 전부 + 포지션 창). -->
           <ul class="mlist" aria-label="보유 목록">
             {#each holdAll ? lines : lines.slice(0, HOLD_FIRST) as l (l.key)}
               {@const r = holdingRow(l)}
-              <li><PhoneRow title={r.title} lead={leadOf(l.name, l.code)} line={r.line} value={r.value} valueTone={r.valueTone} note={r.note} label="{l.name} 보유 자세히" onopen={() => openHold(l.key)} /></li>
+              <li><PhoneRow title={r.title} lead={leadOf(l.name, l.code)} line={r.line} value={r.value} valueTone={r.valueTone} note={r.note} noteTone={r.noteTone} label="{l.name} 보유 자세히" onopen={() => openHold(l.key)} /></li>
             {/each}
           </ul>
           {#if lines.length > HOLD_FIRST}
@@ -391,6 +408,7 @@
                   <th class="num">수량</th>
                   <th class="num" use:tip={'보유 = 평단, 체결 전 = 진입 지정가'}>평단 · 지정가</th>
                   <th class="num" use:tip={'러너 기준가 — 밑 글자는 그 값의 나이'}>현재가</th>
+                  <th class="num">평가금액</th>
                   <th class="num" use:tip={'러너 표시 평가 — 진입 수수료와 가정 청산 수수료를 뺀 값'}>평가손익</th>
                   <th class="num" use:tip={'원가(평단 × 수량) 대비, 진입 · 가정 청산 수수료 뺌 — 체결 전 로트는 진입 지정가까지 거리'}>수익률</th>
                   <th class="num" use:tip={riskData?.rules.strength ?? null}>오늘</th>
@@ -413,6 +431,8 @@
                     <td class="num tnum" class:empty={!l.qty.text} data-l="수량" use:tip={l.qty.tip}>{l.qty.text}</td>
                     <td class="num tnum" data-l={l.price.limit ? '지정가' : '평단'} use:tip={l.price.tip}>{l.price.text}{#if l.price.limit}<span class="sub lbl">지정가</span>{/if}</td>
                     <td class="num tnum" class:stale={l.mark.stale} class:empty={!l.mark.text} data-l="현재가" use:tip={l.mark.tip}>{l.mark.text}{#if l.mark.age}<span class="sub">{l.mark.age}</span>{/if}</td>
+                    <!-- 평가금액(10-28) — 이 로트의 서버 평가금액 그대로(증권사 행이 있으면 그 값). 보유인데 값이 없으면 사유 머리말. -->
+                    <td class="num tnum" class:empty={!l.held} data-l="평가금액">{#if l.evalAmt.text}{l.evalAmt.text}{:else if l.held}<span class="sub">{headClause(l.evalAmt.tip ?? NO_REASON).head}</span>{/if}</td>
                     {#if l.held}
                       <td class="num tnum dir-{l.pnl.dir}" class:empty={!l.pnl.text} data-l="평가손익" use:tip={l.pnl.tip}>{l.pnl.text}</td>
                       <td class="num tnum dir-{l.pnlPct.dir}" class:empty={!l.pnlPct.text} data-l="수익률" use:tip={l.pnlPct.tip}>{l.pnlPct.text}</td>
@@ -621,6 +641,17 @@
   .seed .parts {
     padding-top: 10px;
     border-top: 1px solid var(--line);
+  }
+
+  /* 자금 줄의 빈 칸 = 사유 머리말(작은 회색 — 숫자 0 이 아니다), 걸린 매수 건수 = 금액 옆 작은 글자. */
+  .seed dd.why {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .seed .cx {
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .seed .eq {
