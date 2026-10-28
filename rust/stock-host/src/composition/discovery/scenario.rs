@@ -643,7 +643,8 @@ fn next_support(
         // FIX-1025 H1 (lead 10-25): the support revision takes the weekly stop rule too.
         atr_w1: weekly_atr(ir, bars, instrument, daily.bar, calendar, atr.price_scale()),
         source: V2Source::Setup {
-            entry: coordinates.entry(),
+            // The definition's line (the revision's provenance): a pre-breakout scenario's pivot.
+            entry: coordinates.breakout_line(),
             invalidation: x,
             detected_at_ns: record.created().occurred_at_ns(),
             timing,
