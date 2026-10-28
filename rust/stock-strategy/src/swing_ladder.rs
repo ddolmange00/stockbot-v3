@@ -959,8 +959,8 @@ pub fn plan_entry_half(
         // 2026-10-29 (the lead's 06:5x order, 정민님 "3차진입까지"): short of two legs over X,
         // one more may rest between X and H — only at a support the caller hands (a real band:
         // no fallback level there), at or over H + 0.25 ATR and the gap under the tranche above.
-        // X's close still
-        // ends the whole lot, this leg with it; Σ qᵢ (pᵢ − H) ≤ B' as for every leg.
+        // X's close still ends the whole lot, this leg with it; Σ qᵢ (pᵢ − H) ≤ B' as for every
+        // leg.
         if legs.len() < MAX_LEGS {
             let lowest = h * PPM + UNDER_X_LEG_FLOOR_ATR_PPM * atr;
             let under_x = input
