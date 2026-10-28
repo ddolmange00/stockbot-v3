@@ -56,12 +56,6 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
     if lot.state.phase().is_terminal() {
         return Ok(());
     }
-    // FIX-1025 C4: the plan reservation's reach is measured from the lot's latest print.
-    if super::super::actionable(mark.fact.quality)
-        && mark.price.scale() == lot.state.avg_price().scale()
-    {
-        lot.memory.last_print = Some(mark.price);
-    }
     let judgment = work.judgment;
     let package = work.package(lot)?;
     let now = at.decision_at_ns();

@@ -94,37 +94,25 @@ describe('봇 판단 표(G13)', () => {
     ]);
   });
 
-  it('FIX-1025 H5 계획 다리의 예약 범위 · 수량 · 하한 — 러너가 실은 그대로, 없으면 null', () => {
+  it('계획 다리의 발동가 · 수량 — 러너가 실은 그대로, 없으면 null', () => {
     const ladder = parseJudgeRow(
       {
         ...base,
         machine: 'ladder',
         state: 'Ladder',
         state_args: {
-          reserve_reach_floor: 990000,
-          reach_floor: '9900.00',
           rungs: [
-            { id: 'leg2', kind: 'LADDER', state: 'Planned', trigger: '9850.00', qty: '111', reserve_reach: 'OUT_OF_REACH' },
-            { id: 'leg3', kind: 'LADDER', state: 'Planned', trigger: '9950.00', qty: '111', reserve_reach: 'IN_REACH' },
+            { id: 'leg2', kind: 'LADDER', state: 'Planned', trigger: '9850.00', qty: '111' },
             { id: 'l1', kind: 'LADDER', state: 'Working', trigger: '10000.00' },
           ],
         },
       },
       '$.judge[0]',
     );
-    expect(ladder.reach_floor).toBe('9900.00');
-    expect(ladder.rungs.map((r) => [r.id, r.reach, r.qty])).toEqual([
-      ['leg2', 'OUT_OF_REACH', '111'],
-      ['leg3', 'IN_REACH', '111'],
-      ['l1', null, null],
+    expect(ladder.rungs.map((r) => [r.id, r.trigger, r.qty])).toEqual([
+      ['leg2', '9850.00', '111'],
+      ['l1', '10000.00', null],
     ]);
-    // 하한을 러너가 모르면(체결가 · 진입 ATR 없음) null — 화면이 계산하지 않는다.
-    const noFloor = parseJudgeRow({ ...base, machine: 'ladder', state: 'Ladder', state_args: { rungs: [] } }, '$.judge[0]');
-    expect(noFloor.reach_floor).toBeNull();
-    // 범위는 닫힌 집합 — 모르는 값은 계약 위반
-    expect(() =>
-      parseJudgeRow({ ...base, machine: 'ladder', state: 'Ladder', state_args: { rungs: [{ id: 'x', state: 'Planned', reserve_reach: 'NEAR' }] } }, '$.judge[0]'),
-    ).toThrow();
   });
 
   it('모르는 참값은 계약 위반 — 화면이 짐작하지 않는다', () => {

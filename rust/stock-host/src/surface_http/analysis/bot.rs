@@ -381,9 +381,7 @@ pub const JUDGE_NO_LAST: &str = "이 기계가 아직 기본 행 밖의 결정�
 /// rows wait for on the event last decided (de c800a3a93), the table it was judged by and when.
 /// The ladder row's rungs carry their own `last` / `waiting` (design appendix D): each rung's
 /// last decision's instant reads as the row's (`at`), its trigger and planned shares as decimals
-/// (`trigger`, `qty`). FIX-1025 H5: a planned rung's `reserve_reach` passes as the runner stated
-/// it, and the row's `reserve_reach_floor` (raw on the lot's price grid) also reads as a decimal
-/// (`reach_floor`) on the rungs' grid. The desk words the state; it judges nothing.
+/// (`trigger`, `qty`). The desk words the state; it judges nothing.
 fn judge_json(row: &JudgeViewRow) -> Value {
     let at = |ns: i64| rfc3339_micros(ns.div_euclid(1_000));
     let mut out = json!({
@@ -416,18 +414,6 @@ fn judge_json(row: &JudgeViewRow) -> Value {
             value.get("scale")?.as_i64()?,
         ))
     };
-    // The grid the rungs' triggers are on — one for every rung, else none.
-    let mut grids = out["state_args"]["rungs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|rung| rung["trigger_price"]["scale"].as_i64());
-    let grid = grids
-        .next()
-        .filter(|first| grids.all(|scale| scale == *first));
-    if let (Some(floor), Some(grid)) = (out["state_args"]["reserve_reach_floor"].as_i64(), grid) {
-        out["state_args"]["reach_floor"] = Value::String(decimal(floor, grid));
-    }
     if let Some(rungs) = out["state_args"]
         .get_mut("rungs")
         .and_then(Value::as_array_mut)
@@ -983,30 +969,20 @@ mod tests {
         assert_eq!(rungs[1]["trigger"], "66000");
         assert!(rungs[1].get("last").is_none() && rungs[1].get("waiting").is_none());
         assert_eq!(ladder["last_blank_reason"], JUDGE_NO_LAST);
-        // No floor stated (and the rungs on two grids): no decimal floor.
-        assert!(ladder["state_args"].get("reach_floor").is_none());
     }
 
-    /// FIX-1025 H5: a planned leg's reach passes through, its shares and the reach floor read as
-    /// decimals on the rungs' grid.
+    /// A planned leg's trigger and shares read as decimals on its grid.
     #[test]
-    fn a_planned_legs_reach_and_the_floor_read_as_the_runner_states_them() {
+    fn a_planned_legs_trigger_and_shares_read_as_decimals() {
         let ladder = judge_json(&row(
             "ladder",
-            json!({"reserve_reach_floor": 990000, "rungs": [
+            json!({"rungs": [
                 {"id": "leg2", "kind": "LADDER", "trigger_price": {"raw": 985000, "scale": 2},
-                 "planned_qty": {"raw": 111, "scale": 0}, "state": "Planned",
-                 "reserve_reach": "OUT_OF_REACH"},
-                {"id": "leg3", "kind": "LADDER", "trigger_price": {"raw": 995000, "scale": 2},
-                 "planned_qty": {"raw": 111, "scale": 0}, "state": "Planned",
-                 "reserve_reach": "IN_REACH"}
+                 "planned_qty": {"raw": 111, "scale": 0}, "state": "Planned"}
             ]}),
         ));
-        assert_eq!(ladder["state_args"]["reach_floor"], "9900.00");
-        assert_eq!(ladder["state_args"]["reserve_reach_floor"], 990000);
         let rungs = ladder["state_args"]["rungs"].as_array().unwrap();
+        assert_eq!(rungs[0]["trigger"], "9850.00");
         assert_eq!(rungs[0]["qty"], "111");
-        assert_eq!(rungs[0]["reserve_reach"], "OUT_OF_REACH");
-        assert_eq!(rungs[1]["reserve_reach"], "IN_REACH");
     }
 }

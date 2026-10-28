@@ -3636,28 +3636,10 @@ fn plan_reserve(manage: &ManageRuntime, view: &mut CapitalView) -> Result<PlanFu
     Ok(funding)
 }
 
-/// The `plan_reserve` document of an account's valuation row (owner 2026-10-22), for the desk:
-/// the cash judged, what the funded plans hold, what the unfunded ones would need, the free
-/// cash new entries may use, and each lot's line — with its legs out of the reserve's reach
-/// (FIX-1025 C4: `waiting`, more than one entry ATR under the last print, no cash held, the desk's
-/// "대기(1 ATR 밖)") and the reach's floor (`reach_floor`, the last print less the entry ATR on
-/// the lot's price grid; null = no reach rule).
-fn plan_reserve_doc(funding: &PlanFunding, scale: u8) -> serde_json::Value {
-    let mut doc = plan_reserve_figures(funding, scale);
-    if let Some(lots) = doc
-        .get_mut("lots")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for (row, lot) in lots.iter_mut().zip(&funding.lots) {
-            row["reach_floor"] = serde_json::json!(lot.reach_floor);
-        }
-    }
-    doc
-}
-
-/// [`plan_reserve_doc`]'s figures without the reach floor — what moves only when the cash, a
-/// plan or a leg's reach moves, not with every print — as the paper status file publishes them
-/// (`shadow_config::RunnerPaper`, owner 2026-10-28).
+/// The `plan_reserve` document of an account's valuation row (owner 2026-10-22), for the desk —
+/// and the paper status file (`shadow_config::RunnerPaper`, owner 2026-10-28): the cash judged,
+/// what the funded plans hold, what the unfunded ones would need, the free cash new entries may
+/// use, and each lot's line.
 pub(crate) fn plan_reserve_figures(funding: &PlanFunding, scale: u8) -> serde_json::Value {
     let amount = |raw: i64| super::valuation::decimal(i128::from(raw), scale);
     serde_json::json!({
@@ -3668,7 +3650,6 @@ pub(crate) fn plan_reserve_figures(funding: &PlanFunding, scale: u8) -> serde_js
         "lots": funding.lots.iter().map(|lot| serde_json::json!({
             "position_id": lot.position_id,
             "claim": amount(lot.claim),
-            "waiting": amount(lot.waiting),
             "funded": lot.funded,
             "why": lot.why,
         })).collect::<Vec<_>>(),
@@ -5629,7 +5610,10 @@ impl Runner {
             if let Some(doc) = row.doc.as_object_mut() {
                 doc.insert("capital_base".into(), capital_base_doc(view, &held, now_ns));
                 if let Some(funding) = self.manage.plan_funding_of(key.account_id()) {
-                    doc.insert("plan_reserve".into(), plan_reserve_doc(funding, view.scale));
+                    doc.insert(
+                        "plan_reserve".into(),
+                        plan_reserve_figures(funding, view.scale),
+                    );
                 }
             }
             snapshot.rows.push(row);

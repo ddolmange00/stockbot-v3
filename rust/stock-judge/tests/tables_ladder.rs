@@ -145,7 +145,6 @@ fn a_print_moves_the_legs_as_the_traced_rungs() {
             ("rearm_allowed", pattern("FFFFFF F FTF")),
             ("rung_rearmable", pattern("FFFFFF F FTF")),
             ("first_planned_leg", pattern("TFFFTF F FFF")),
-            ("leg_within_reserve_atr", pattern("TTTTTT F TTT")),
             (
                 "mark",
                 whole(&[
@@ -235,11 +234,11 @@ fn a_print_moves_the_legs_as_the_traced_rungs() {
     assert_eq!(chain_actions(&out[9]), ["Record(LADDER_LEG_PARTIAL)"]);
 }
 
-/// FIX-1025 C4 (D5): l11 rests the next leg only within one entry ATR under the print
-/// (`leg_within_reserve_atr`). Two lots' next planned leg at 102 under a print of 103, stop 100,
-/// floor 105: in reach it rests (l11, `ask_add(LEG)`), out of reach it stays Planned (default).
+/// 2026-10-29 (정민님 "3차진입까지", the lead's 05:2x order): l11 rests the next leg at any
+/// distance from the print — FIX-1025 C4's one-ATR reach is gone. Two lots' next planned leg at
+/// 102, stop 100, floor 105, under a print of 103 and of 200: both rest (l11, `ask_add(LEG)`).
 #[test]
-fn the_next_leg_rests_only_within_one_atr_of_the_print() {
+fn the_next_leg_rests_at_any_distance_from_the_print() {
     let catalogue = catalogue();
     let ladder = Table::<Ladder>::load(LADDER, &catalogue, &Spelled).expect("ladder");
     let subjects = vec![rung(RungState::Planned, "mark"); 2];
@@ -263,8 +262,7 @@ fn the_next_leg_rests_only_within_one_atr_of_the_print() {
             ("entry_is_live", pattern("FF")),
             ("mark_actionable", pattern("TT")),
             ("first_planned_leg", pattern("TT")),
-            ("leg_within_reserve_atr", pattern("TF")),
-            ("mark", whole(&[Some(103); 2])),
+            ("mark", whole(&[Some(103), Some(200)])),
             ("stop", whole(&[Some(100); 2])),
             ("avg_price", whole(&[Some(100); 2])),
             ("leg_trigger", whole(&[Some(102); 2])),
@@ -274,9 +272,13 @@ fn the_next_leg_rests_only_within_one_atr_of_the_print() {
     let atoms = AtomMatrix::build(&catalogue, &tick, &ladder.predicates()).expect("atoms");
     let out = decide_batch(&ladder, &subjects, &atoms).expect("decided");
     let rows: Vec<String> = out.iter().map(chain_row).collect();
-    assert_eq!(rows, ["l11", "default"]);
+    assert_eq!(rows, ["l11", "l11"]);
     assert_eq!(chain_actions(&out[0]), ["AskAdd(LEG)"]);
-    assert!(chain_actions(&out[1]).is_empty(), "out of reach: Planned");
+    assert_eq!(
+        chain_actions(&out[1]),
+        ["AskAdd(LEG)"],
+        "far under the print: rests too"
+    );
 }
 
 /// Lead int78 (10-19): a print at or under the person's highest stop line in force (their
@@ -581,7 +583,6 @@ fn what_a_rungs_rows_wait_for_is_the_matrix_read_by_branch() {
             ("rearm_allowed", falses()),
             ("rung_rearmable", falses()),
             ("first_planned_leg", falses()),
-            ("leg_within_reserve_atr", falses()),
             ("mark", whole(&[Some(95), Some(95), Some(105)])),
             ("stop", whole(&[Some(90); 3])),
             ("avg_price", whole(&[Some(100); 3])),

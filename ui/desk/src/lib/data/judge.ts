@@ -15,8 +15,6 @@ const isRecord = (v: unknown): v is Readonly<Record<string, unknown>> => typeof 
 export const JUDGE_TRUTHS = ['T', 'F', 'U'] as const;
 
 /** FIX-1025 H5 — 계획 다리의 현금 예약 범위(러너 C4 규칙: 현재가 − 진입 ATR 이상이면 범위 안). */
-export const RESERVE_REACH = ['IN_REACH', 'OUT_OF_REACH'] as const;
-export type ReserveReach = (typeof RESERVE_REACH)[number];
 
 /** 원자 하나의 참 · 거짓 · 모름과(있으면) 모름 · 거짓의 원인 코드. */
 export interface JudgeAtom {
@@ -53,8 +51,6 @@ export interface JudgeRung {
   trigger: string | null;
   /** 계획 수량(서버 10진). */
   qty: string | null;
-  /** 계획 다리 · 본 진입의 현금 예약 범위 — 계획 상태가 아니면 null(러너가 싣지 않음). */
-  reach: ReserveReach | null;
   last: JudgeLast | null;
   waiting: JudgeWait[] | null;
 }
@@ -74,8 +70,6 @@ export interface JudgeRow {
   waiting: JudgeWait[];
   /** 사다리 행의 다리들(다른 기계는 빈 목록). */
   rungs: JudgeRung[];
-  /** 사다리 행의 예약 범위 하한 = 마지막 체결가 − 진입 ATR(서버 10진) — 러너가 둘 중 하나를 모르면 null. */
-  reach_floor: string | null;
   table_hash: string;
   decided_at: string | null;
 }
@@ -133,7 +127,6 @@ function parseRungs(args: JsonObject | null, path: string): JudgeRung[] {
       state: str(has(o, 'state', p), `${p}.state`),
       trigger: typeof o.trigger === 'string' ? o.trigger : null,
       qty: typeof o.qty === 'string' ? o.qty : null,
-      reach: o.reserve_reach === undefined || o.reserve_reach === null ? null : oneOf(o.reserve_reach, `${p}.reserve_reach`, RESERVE_REACH),
       last: last === undefined || last === null ? null : parseLast(last, `${p}.last`),
       waiting: waiting === undefined || waiting === null ? null : parseWaits(waiting, `${p}.waiting`),
     };
@@ -158,7 +151,6 @@ export function parseJudgeRow(value: unknown, path: string): JudgeRow {
     last_blank_reason: strOrNull(opt(o, 'last_blank_reason') ?? null, `${path}.last_blank_reason`),
     waiting: waiting === null || waiting === undefined ? [] : parseWaits(waiting, `${path}.waiting`),
     rungs: parseRungs(stateArgs, `${path}.state_args`),
-    reach_floor: strOrNull(stateArgs?.reach_floor ?? null, `${path}.state_args.reach_floor`),
     table_hash: str(has(o, 'table_hash', path), `${path}.table_hash`),
     decided_at: timeOrNull(opt(o, 'decided_at') ?? null, `${path}.decided_at`),
   };

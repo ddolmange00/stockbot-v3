@@ -5294,8 +5294,7 @@ pub const PLAN_CASH_LEDGER: &str = "LEDGER";
 /// what the funded lots' planned main entries and ladder legs hold (`reserved`, moved from the
 /// free cash), what the unfunded ones would need (`unfunded`), the free cash new entries may still
 /// use (`available_for_new_entries` = cash − reserved, never negative), and each lot's line — at
-/// the account's money scale. The reach floor of each lot moves with every print and is left
-/// out. For a reader (the desk); never read back by a decision.
+/// the account's money scale. For a reader (the desk); never read back by a decision.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PaperPlanReserve {
     /// The account's money scale.
