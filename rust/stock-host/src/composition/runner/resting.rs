@@ -7,8 +7,9 @@
 //! # When
 //!
 //! On every deciding tick inside its market's entry window — the pre-open order window
-//! (`extended_hours::pre_open_window`: KR from 08:30, the US pre-market; the limit rests for the
-//! opening auction) and the regular session until a minute before its end — each candidate is
+//! (`extended_hours::pre_open_window`: KR from 08:30; the US from [`US_BATCH_LEAD_NS`] before its
+//! regular open — 2026-10-28, the evening batch after the story run and the grade fill, 정민님 17:2x;
+//! the limit rests for the opening auction) and the regular session until a minute before its end — each candidate is
 //! judged once per session and scenario revision per account ([`PassSeen`]): the first tick of the
 //! window is the day's batch, a scenario made or revised later is judged the tick it appears. A
 //! `DAY` limit dies with its session (the clock withdraws it a minute before the close,
@@ -180,10 +181,40 @@ pub const RESTING_UNSEATED: &str = "CANDIDATE_RESTING_UNSEATED";
 /// `(account, candidate)` → the session date and scenario revision the account judged it for.
 pub(super) type PassSeen = BTreeMap<(String, String), (NaiveDate, u32)>;
 
-/// Whether `calendar`'s market takes an entry at `now_ns` (module doc, "When"): its pre-open
-/// order window, or the regular session a minute from its end.
+/// 정민님 2026-10-28 17:2x ("미장 후보는 저녁에 한 번, 넉넉하게" — not crammed into the morning): the US
+/// day's batch is computed once after the evening's story run (20:45 KST, readable about 21:00) and
+/// the grade fill for the funnel's survivors (about 21:00–21:20): its window opens this long before
+/// the regular open — the session calendar's own open, so daylight saving moves it (22:30 KST →
+/// 21:30 until 10-31, 23:30 → 22:30 from 11-02) — and it is done well before the open. 60 min [U].
+pub const US_BATCH_LEAD_NS: i64 = 60 * 60 * 1_000_000_000;
+
+/// Whether `now_ns` lies in the part of its market's pre-open order window an entry is planned
+/// in (module doc, "When"): KR's whole window (from 08:30), the US one from [`US_BATCH_LEAD_NS`]
+/// before its regular open — not from the pre-market's start (04:00 ET). The planner's session
+/// gate reads the same (`InstrumentFacts::pre_open_orders`), so no entry is ordered before the
+/// batch.
+pub(super) fn pre_open_batch(calendar: &dyn MarketCalendar, now_ns: i64) -> bool {
+    if !crate::execution::extended_hours::in_pre_open_window(calendar, now_ns) {
+        return false;
+    }
+    match calendar.market() {
+        MarketId::Kr => true,
+        MarketId::Us => {
+            let date = stock_data::calendar::session::local_datetime(
+                now_ns,
+                stock_data::calendar::session::market_tz(MarketId::Us),
+            )
+            .date_naive();
+            crate::execution::extended_hours::pre_open_window(calendar, date)
+                .is_some_and(|window| now_ns >= window.close_ns.saturating_sub(US_BATCH_LEAD_NS))
+        }
+    }
+}
+
+/// Whether `calendar`'s market takes an entry at `now_ns` (module doc, "When"): its pre-open batch
+/// ([`pre_open_batch`]) or the regular session a minute from its end.
 pub(super) fn entry_window(calendar: &dyn MarketCalendar, now_ns: i64) -> bool {
-    if crate::execution::extended_hours::in_pre_open_window(calendar, now_ns) {
+    if pre_open_batch(calendar, now_ns) {
         return true;
     }
     calendar.session_state(now_ns).ok() == Some(SessionState::Regular)
@@ -598,6 +629,46 @@ mod tests {
     use stock_strategy::playbook::Playbook;
 
     use super::*;
+
+    /// 2026-10-28 (정민님 17:2x): the US batch window opens 60 minutes before the regular open (the
+    /// NYSE calendar's 09:30 ET — 21:30 KST on 2026-10-28, daylight saving), not at the pre-market's
+    /// 04:00 ET; the regular session takes entries as before, and a minute before its close none.
+    #[test]
+    fn the_us_batch_window_opens_an_hour_before_the_open() {
+        use chrono::TimeZone;
+        let nyse = stock_data::calendar::UsRuleCalendar::nyse("resting-window").expect("NYSE");
+        let et = |h: u32, m: u32| {
+            stock_data::calendar::session::market_tz(MarketId::Us)
+                .with_ymd_and_hms(2026, 10, 28, h, m, 0)
+                .single()
+                .expect("an ET instant")
+                .timestamp_nanos_opt()
+                .expect("ns")
+        };
+        assert!(
+            !entry_window(&nyse, et(4, 30)),
+            "the pre-market's start: no batch yet"
+        );
+        assert!(
+            !entry_window(&nyse, et(8, 29)),
+            "the evening's story run and fill: not yet"
+        );
+        assert!(
+            entry_window(&nyse, et(8, 30)),
+            "an hour before the open: the batch"
+        );
+        assert!(entry_window(&nyse, et(9, 15)));
+        assert!(entry_window(&nyse, et(10, 0)), "the regular session");
+        assert!(
+            !entry_window(&nyse, et(15, 59)),
+            "a minute before the close"
+        );
+        assert!(
+            !pre_open_batch(&nyse, et(8, 0)),
+            "the planner's gate reads the same"
+        );
+        assert!(pre_open_batch(&nyse, et(9, 0)));
+    }
 
     /// 정민님 2026-10-21 (A3 "섹터 상한"): seven A/B names of one sector, ranked → the best five
     /// keep a scenario and the best three of them rest a limit; another sector and the

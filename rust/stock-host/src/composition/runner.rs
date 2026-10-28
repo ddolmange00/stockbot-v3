@@ -9987,7 +9987,9 @@ impl Runner {
                 .calendar(market)
                 .session_state(now_ns.saturating_add(super::plan::ENTRY_CLOSE_LEAD_NS))
                 .ok(),
-            pre_open_orders: crate::execution::extended_hours::in_pre_open_window(
+            // 2026-10-28 (정민님 17:2x): the planning pass's batch window — the US one an hour
+            // before its open (`resting::pre_open_batch`), KR's whole pre-open window.
+            pre_open_orders: resting::pre_open_batch(
                 self.composition.boot.calendar(market),
                 now_ns,
             ),
