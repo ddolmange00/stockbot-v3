@@ -51,6 +51,7 @@ pub mod feature_commit;
 pub mod filing_findings;
 pub mod filings;
 pub mod fiscal_calendar;
+pub mod grade_inputs;
 pub mod ingest;
 pub mod ixbrl;
 pub mod honey;

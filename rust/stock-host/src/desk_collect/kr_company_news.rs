@@ -7,7 +7,9 @@
 //!
 //! * The coverage: the stored KR analyses (`stock_analysis::deep::index`) and the interest symbols
 //!   (`--symbols-file`), each read once a Seoul day — never read first, then the longest unread
-//!   ([`plan`]).
+//!   ([`plan`]). `--grade-fill <file>` instead: the file's names alone, no stored analysis — the
+//!   stock grade's input fill (`stock_analysis::grade_inputs`, 정민님 2026-10-28: the names that
+//!   need a grade, only what they lack), on the same once-a-day rule.
 //! * The query: the OpenDART company profile's `stock_name` (the name the retired Python producer
 //!   searched, kept so the relevance rule tuned on it holds), read
 //!   from the analysis lake's provider cache (`source=dart`, `company_<corp code>`, the profile the
@@ -58,7 +60,8 @@ pub const FLUSH: usize = 100;
 pub const DEFAULT_MAX_CALLS: usize = 2_000;
 
 const USAGE: &str = "stock-surface kr-company-news --data-root <data> --producer-env-file <env> \
-                     [--symbols-file <file>] [--max-calls 2000] [--deadline-ns N] [--dry-run]";
+                     [--symbols-file <file> | --grade-fill <file>] [--max-calls 2000] \
+                     [--deadline-ns N] [--dry-run]";
 
 /// The coverage tickers due (module doc): never read first, then the longest unread; a ticker read
 /// on `today` waits.
@@ -399,6 +402,7 @@ fn item_ns(item: &serde_json::Map<String, Value>) -> Option<i64> {
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     let (mut data_root, mut env_file, mut symbols_file) =
         (None::<PathBuf>, None::<PathBuf>, None::<PathBuf>);
+    let mut grade_fill = None::<PathBuf>;
     let (mut max_calls, mut deadline_ns, mut dry_run) = (DEFAULT_MAX_CALLS, None::<i64>, false);
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
@@ -406,6 +410,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             "--data-root" => data_root = args.next().map(PathBuf::from),
             "--producer-env-file" => env_file = args.next().map(PathBuf::from),
             "--symbols-file" => symbols_file = args.next().map(PathBuf::from),
+            "--grade-fill" => grade_fill = args.next().map(PathBuf::from),
             "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(value) if value > 0 => max_calls = value,
                 _ => {
@@ -440,15 +445,27 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         );
         ExitCode::from(3)
     };
-    let analysed: Vec<String> = match stock_analysis::deep::index(&lake, KR) {
-        Ok(index) => index.into_iter().map(|identity| identity.symbol).collect(),
-        Err(e) => return lake_error(format!("analysis_deep KR: {e}")),
+    if grade_fill.is_some() && symbols_file.is_some() {
+        eprintln!("--grade-fill reads its file's names alone, not beside --symbols-file; {USAGE}");
+        return ExitCode::from(1);
+    }
+    // The grade fill (module doc): the file's names alone — never the stored analyses' coverage.
+    let analysed: Vec<String> = if grade_fill.is_some() {
+        Vec::new()
+    } else {
+        match stock_analysis::deep::index(&lake, KR) {
+            Ok(index) => index.into_iter().map(|identity| identity.symbol).collect(),
+            Err(e) => return lake_error(format!("analysis_deep KR: {e}")),
+        }
     };
-    let interest = match &symbols_file {
+    let interest = match grade_fill.as_ref().or(symbols_file.as_ref()) {
         Some(path) => match std::fs::read_to_string(path) {
             Ok(text) => symbols_of(&text),
             Err(why) => {
-                eprintln!("--symbols-file unreadable: {}: {why}", path.display());
+                eprintln!(
+                    "--symbols-file / --grade-fill unreadable: {}: {why}",
+                    path.display()
+                );
                 return ExitCode::from(1);
             }
         },

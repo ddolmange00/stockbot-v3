@@ -976,6 +976,37 @@ pub fn kr_news_tone(held: &[HeldNews], at_ns: i64, read_ns: i64) -> NewsTone {
     news_tone(&tones, newest, as_of)
 }
 
+/// The KR story run's news columns at a decision ([`kr_news_tone`]'s `tone` — the KR run writes no
+/// `ns_*` row, its readers count the held items at the decision): `ns_as_of` (`NOT_IN_COVERAGE`
+/// without a read), `ns_good_3d` · `ns_bad_3d` · `ns_neutral_3d` (the recent window's counts or its
+/// cause) and `ns_tone_rule` ([`crate::news_tone::RULE_CODE`]) — the runner's (`stock-host`
+/// `runner_inputs::LakeInputs::story_run`) and the grade fill's ([`crate::grade_inputs`]) one
+/// reading.
+pub fn kr_news_columns(tone: &NewsTone) -> Vec<(String, std::result::Result<f64, String>)> {
+    let count = |part: fn(&ToneCounts) -> i64| {
+        tone.recent
+            .as_ref()
+            .map(|c| part(c) as f64)
+            .map_err(|cause| cause.name().to_owned())
+    };
+    vec![
+        (
+            "ns_as_of".to_owned(),
+            tone.as_of
+                .and_then(crate::screen_sources::yyyymmdd)
+                .map(|d| d as f64)
+                .ok_or_else(|| Cause::NotInCoverage.name().to_owned()),
+        ),
+        ("ns_good_3d".to_owned(), count(|c| c.good)),
+        ("ns_bad_3d".to_owned(), count(|c| c.bad)),
+        ("ns_neutral_3d".to_owned(), count(|c| c.neutral)),
+        (
+            "ns_tone_rule".to_owned(),
+            Ok(crate::news_tone::RULE_CODE as f64),
+        ),
+    ]
+}
+
 // ── theme_lead ──────────────────────────────────────────────────────────────
 
 /// A basket's return: the members' returns weighted by their weight, when the known members carry

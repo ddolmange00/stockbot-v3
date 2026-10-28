@@ -830,11 +830,12 @@ def test_open_data_keeps_what_a_killed_producer_printed():
 
 
 def test_finnhub_job_runs_the_pass_then_earnings_then_consensus_before_the_deadline(tmp_path):
-    """company_analysis US port (8f 2026-10-15): one daily Finnhub run — the pass (with the interest scope when the
-    runner pairs are given), the earnings, then the consensus commit; every read stops at 08:22 KST of the run's Seoul
-    day (08:25 less the produce margin), so the consensus commit lands before 08:25 even when both reads ran to their
-    deadline (10-21..27 it never ran); a run started after 08:25 reads nothing (the analysis lake takes no writes in the
-    KR session)."""
+    """company_analysis US port (8f 2026-10-15), moved to the evening (정민님 2026-10-28 17:2x): one daily Finnhub run
+    from 18:00 KST — the pass (with the interest scope when the runner pairs are given), the earnings, then the
+    consensus commit. Each read stops at its fetch limit (start + 85 min) or ``--deadline-kst`` 20:40 less the produce
+    margin (20:37), the earlier, so the consensus commit lands before the US story run (20:45 KST under EDT) even when
+    both reads ran to their deadline (10-21..27 it never ran); a run started inside the KR session (a caught-up start)
+    or past the deadline reads nothing."""
     from datetime import UTC, datetime
 
     module = _load("finnhub")
@@ -842,7 +843,7 @@ def test_finnhub_job_runs_the_pass_then_earnings_then_consensus_before_the_deadl
     for path in bins.values():
         path.write_text("", encoding="utf-8")
     calls: list[list[str]] = []
-    now = {"at": datetime(2026, 10, 14, 22, 0, tzinfo=UTC)}  # 2026-10-15 07:00 KST
+    now = {"at": datetime(2026, 10, 15, 9, 0, tzinfo=UTC)}  # 2026-10-15 18:00 KST
 
     def step(command, kind, log):
         calls.append(list(command))
@@ -852,31 +853,211 @@ def test_finnhub_job_runs_the_pass_then_earnings_then_consensus_before_the_deadl
             now["at"] = max(now["at"], datetime.fromtimestamp(stop / 1e9, tz=UTC))
         return 0
 
+    def ns(hour: int, minute: int) -> str:
+        return str(int(datetime(2026, 10, 15, hour, minute, tzinfo=UTC).timestamp()) * 1_000_000_000)
+
     base = ["--env-file", str(tmp_path / "trade.env"), "--data-root", str(tmp_path / "data"),
             "--surface-bin", str(bins["surface"]), "--filings-bin", str(bins["filings"]),
-            "--compute-bin", str(bins["compute"])]  # fmt: skip
+            "--compute-bin", str(bins["compute"]), "--deadline-kst", "20:40"]  # fmt: skip
     at = now["at"]
-    deadline = str(int(datetime(2026, 10, 14, 23, 22, tzinfo=UTC).timestamp()) * 1_000_000_000)
     paired = [*base, "--runtime-state", "S", "--shadow-config", "C"]
     assert module.main(paired, clock=lambda: now["at"], step=step) == 0
     steps = ["interest-symbols", "finnhub-pass", "finnhub-earnings", "consensus"]
     assert [c[1] for c in calls] == steps
     pass_call, earnings_call = calls[1], calls[2]
-    assert pass_call[pass_call.index("--deadline-ns") + 1] == deadline
+    assert pass_call[pass_call.index("--deadline-ns") + 1] == ns(10, 25)  # 19:25 KST: start + the fetch limit
     assert pass_call[pass_call.index("--symbols-file") + 1].endswith("scope_US.txt")
     assert "--symbols-file" not in earnings_call
-    assert earnings_call[earnings_call.index("--deadline-ns") + 1] == deadline
-    # Both reads ran to the fetch deadline (08:22) and the consensus still committed — before 08:25.
-    assert now["at"] == datetime(2026, 10, 14, 23, 22, tzinfo=UTC)
+    assert earnings_call[earnings_call.index("--deadline-ns") + 1] == ns(11, 37)  # 20:37 KST: 20:40 less the margin
+    # Both reads ran to their deadline and the consensus still committed — before 20:40.
+    assert now["at"] == datetime(2026, 10, 15, 11, 37, tzinfo=UTC)
     calls.clear()
     now["at"] = at
     assert module.main(base, clock=lambda: now["at"], step=step) == 0
     assert [c[1] for c in calls] == ["finnhub-pass", "finnhub-earnings", "consensus"]
     assert "--symbols-file" not in calls[0]
     calls.clear()
-    late = datetime(2026, 10, 14, 23, 30, tzinfo=UTC)  # 08:30 KST
+    in_session = datetime(2026, 10, 15, 3, 0, tzinfo=UTC)  # 12:00 KST: the analysis lake takes no writes
+    assert module.main(base, clock=lambda: in_session, step=step) == 0
+    late = datetime(2026, 10, 15, 11, 45, tzinfo=UTC)  # 20:45 KST: past the deadline
     assert module.main(base, clock=lambda: late, step=step) == 0
     assert calls == []
+
+
+def _grade_item(item, known=False, cause=None, fetch=None, not_fetched=None, weight=150000):
+    return {"item": item, "weight_ppm": weight, "known": known, "cause": cause, "fetch": fetch,
+            "not_fetched": not_fetched}  # fmt: skip
+
+
+def _grade_doc(names, **header):
+    """A ``stock-analysis grade-inputs`` plan document (``grade_inputs.v1``) of ``names``: (symbol, sources, items, grade)."""
+    doc = {"schema": "grade_inputs.v1", "names": [], **header}
+    for symbol, sources, items, grade in names:
+        doc["names"].append({"symbol": symbol, "sources": sources, "items": items, "coverage_ppm": 600000,
+                             "grade": grade, "ungraded": None if grade else "STORY_COVERAGE_LOW"})  # fmt: skip
+    return doc
+
+
+class _GradeBinaries:
+    """The grade fill's binaries stood in: the plan writes its document and one symbols file per producer (as
+    ``stock-analysis grade-inputs --out`` does), the fetches answer with their summary line, the record step writes the
+    after document (with the record file it reports) and keeps the outcomes it was handed."""
+
+    def __init__(self, tmp_path, before, files, after, fetch_exits=None, summaries=None):
+        self.bins = {name: tmp_path / f"{name}.exe" for name in ("compute", "filings", "surface")}
+        for path in self.bins.values():
+            path.write_text("", encoding="utf-8")
+        self.before, self.files, self.after = before, files, after
+        self.fetch_exits, self.summaries = fetch_exits or {}, summaries or {}
+        self.calls: list[tuple[str, list[str]]] = []
+        self.passed: dict[str, list[str]] = {}
+        self.outcomes: dict | None = None
+
+    def argv(self):
+        return ["--compute-bin", str(self.bins["compute"]), "--filings-bin", str(self.bins["filings"]),
+                "--surface-bin", str(self.bins["surface"])]  # fmt: skip
+
+    def step(self, command, kind, log):
+        self.calls.append((kind, list(command)))
+        if kind == "plan":
+            Path(command[command.index("--json") + 1]).write_text(json.dumps(self.before), encoding="utf-8")
+            out = Path(command[command.index("--out") + 1])
+            for code in ("FINNHUB_EARNINGS", "FINNHUB_NEWS", "NAVER_NEWS", "DART_STATEMENTS"):
+                (out / f"{code}.txt").write_text("".join(f"{s}\n" for s in self.files.get(code, [])), encoding="utf-8")
+            return 0, ['{"producer": "grade-inputs"}']
+        if kind == "fetch":
+            verb = command[1]
+            names = Path(command[command.index("--grade-fill") + 1])
+            self.passed[verb] = names.read_text(encoding="utf-8").split()
+            summary = {"producer": verb, **self.summaries.get(verb, {})}
+            return self.fetch_exits.get(verb, 0), [json.dumps(summary)]
+        if kind == "record":
+            self.outcomes = json.loads(Path(command[command.index("--outcomes") + 1]).read_text(encoding="utf-8"))
+            after = {**self.after, "records_file": "data/state/grade_inputs/X.records.json", "records_bytes": 1234}
+            Path(command[command.index("--json") + 1]).write_text(json.dumps(after), encoding="utf-8")
+            return 0, []
+        return 0, []
+
+
+def _grade_history(data_root: Path, market: str) -> dict:
+    path = next((data_root / "state" / "grade_inputs").glob(f"{market}-*.jsonl"))
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return json.loads(lines[-1])
+
+
+def test_grade_inputs_job_fetches_the_survivors_missing_inputs_only(tmp_path):
+    """정민님 2026-10-28: the funnel's survivors only, only what they lack. The plan (``stock-analysis grade-inputs`` on the
+    runner's names) lists per producer the names it can read; each producer is run on exactly that file (never another
+    name), the earnings reads produced into consensus; the record step judges the plan's names again (``--before``) and
+    writes their grade records with each producer's outcome. A fetched input is known after; a failed fetch leaves its
+    item missing with its cause and the producer's outcome; an item no one-name producer reads is recorded with why. On
+    the New York clock the deadline is minutes from the start (``--deadline-after-min``)."""
+    from datetime import UTC, datetime
+
+    module = _load("grade_inputs")
+    t = _grade_item
+    before = _grade_doc([
+        ("AAPL", ["CANDIDATE_DAY"], [t("earn_growth", known=True), t("earn_surprise", cause="NO_SURPRISE_ROW",
+                                                                     fetch="FINNHUB_EARNINGS"),
+                                     t("news_tone", cause="READ_STALE", fetch="FINNHUB_NEWS"),
+                                     t("theme_lead", cause="SOURCE_NOT_ACTIVE", not_fetched="NO_NAME_PRODUCER")], None),
+        ("MSFT", ["HELD"], [t("earn_growth", known=True), t("news_tone", known=True)], "A"),
+    ], names_from="RUNTIME", candidate_session="2026-10-28")  # fmt: skip
+    after = _grade_doc([
+        ("AAPL", ["CANDIDATE_DAY"], [t("earn_growth", known=True), t("earn_surprise", known=True),
+                                     t("news_tone", cause="READ_STALE", fetch="FINNHUB_NEWS"),
+                                     t("theme_lead", cause="SOURCE_NOT_ACTIVE", not_fetched="NO_NAME_PRODUCER")], "A"),
+        ("MSFT", ["HELD"], [t("earn_growth", known=True), t("news_tone", known=True)], "A"),
+    ])  # fmt: skip
+    bins = _GradeBinaries(tmp_path, before, {"FINNHUB_EARNINGS": ["AAPL"], "FINNHUB_NEWS": ["AAPL"]}, after,
+                          fetch_exits={"finnhub-pass": 2},
+                          summaries={"finnhub-earnings": {"kept": 1}, "finnhub-pass": {"stopped": "FINNHUB_RATE_LIMITED"}})  # fmt: skip
+    data_root = tmp_path / "data"
+    at = datetime(2026, 10, 28, 12, 0, tzinfo=UTC)  # 21:00 KST (08:00 ET): outside the KR session
+    argv = ["--market", "US", "--data-root", str(data_root), "--runtime-state", "C:/stock/state",
+            "--env-file", "env/trade.env", "--deadline-after-min", "20", *bins.argv()]  # fmt: skip
+    assert module.main(argv, clock=lambda: at, step=bins.step) == 3  # the news read stopped short
+    kinds = [kind for kind, _ in bins.calls]
+    assert kinds == ["plan", "fetch", "fetch", "produce", "record"]
+    plan = bins.calls[0][1]
+    assert plan[plan.index("--runtime-state") + 1] == "C:/stock/state" and "--symbols-file" not in plan
+    # Each producer got the plan's file of its names — the survivors that lack its input, nobody else.
+    assert bins.passed == {"finnhub-earnings": ["AAPL"], "finnhub-pass": ["AAPL"]}
+    deadline = int(datetime(2026, 10, 28, 12, 20, tzinfo=UTC).timestamp()) * 1_000_000_000
+    for _kind, command in bins.calls[1:3]:
+        assert command[command.index("--deadline-ns") + 1] == str(deadline)
+        assert command[command.index("--env-file") + 1] == "env/trade.env"  # the path, never its values
+    assert bins.calls[3][1][1:3] == ["consensus", "--market"]
+    record = bins.calls[4][1]
+    assert record[record.index("--before") + 1].endswith("before.json")
+    assert record[record.index("--trigger") + 1] == "batch"
+    assert "--mode" not in record  # a record, nothing in the lakes
+    assert bins.outcomes == {"FINNHUB_EARNINGS": "EXIT_0", "FINNHUB_NEWS": "EXIT_2:FINNHUB_RATE_LIMITED"}
+    history = _grade_history(data_root, "US")
+    assert history["trigger"] == "batch" and history["candidate_session"] == "2026-10-28"
+    assert history["records_bytes"] == 1234 and history["record_exit"] == 0
+    aapl = next(n for n in history["names"] if n["symbol"] == "AAPL")
+    items = {row["item"]: row for row in aapl["items"]}
+    assert items["earn_surprise"] == {"item": "earn_surprise", "before": "NO_SURPRISE_ROW", "asked": "FINNHUB_EARNINGS",
+                                      "not_fetched": None, "outcome": "EXIT_0", "after": "KNOWN"}  # fmt: skip
+    assert items["news_tone"]["outcome"] == "EXIT_2:FINNHUB_RATE_LIMITED"
+    assert items["news_tone"]["after"] == "READ_STALE"
+    assert items["theme_lead"]["asked"] is None and items["theme_lead"]["not_fetched"] == "NO_NAME_PRODUCER"
+    assert aapl["fetched_now"] == ["earn_surprise"]
+    assert aapl["still_missing"] == ["news_tone", "theme_lead"]
+    assert aapl["grade_before"] == "UNGRADED:STORY_COVERAGE_LOW" and aapl["grade_after"] == "A"
+    assert history["summary"] == {"names": 2, "fetched_now": 1, "graded_before": 1, "graded_after": 2}
+
+
+def test_grade_inputs_job_asks_nothing_inside_the_kr_session_and_records_a_request(tmp_path):
+    """The analysis lake takes no writes in the KR session (08:25~15:40 KST): a run inside it asks no producer and
+    records why (``KR_SESSION_NO_LAKE_WRITES``), the item staying missing with its cause — and prunes nothing either;
+    the grade record is still written (the stores as they are). A desk request (``--symbol``) plans that one name.
+    Outside the session a KR run prunes the KR news first (terms K1), then reads the news and the DART statements of the
+    names that lack them (the statements capped at the key's share)."""
+    from datetime import UTC, datetime
+
+    module = _load("grade_inputs")
+    t = _grade_item
+    doc = _grade_doc([("005930", ["REQUESTED"], [t("news_tone", cause="NOT_IN_COVERAGE", fetch="NAVER_NEWS"),
+                                                 t("earn_growth", cause="PERIOD_BASE_MISSING",
+                                                   fetch="DART_STATEMENTS")], None)])  # fmt: skip
+    bins = _GradeBinaries(tmp_path, doc, {"NAVER_NEWS": ["005930"], "DART_STATEMENTS": ["005930"]}, doc)
+    data_root = tmp_path / "data"
+    inside = datetime(2026, 10, 28, 1, 0, tzinfo=UTC)  # 10:00 KST
+    argv = ["--market", "KR", "--data-root", str(data_root), "--symbol", "005930", *bins.argv()]
+    assert module.main(argv, clock=lambda: inside, step=bins.step) == 0
+    assert [kind for kind, _ in bins.calls] == ["plan", "record"]
+    plan = bins.calls[0][1]
+    requested = Path(plan[plan.index("--symbols-file") + 1])
+    assert requested.read_text(encoding="utf-8").split() == ["005930"]
+    assert bins.calls[1][1][bins.calls[1][1].index("--trigger") + 1] == "request"
+    assert bins.outcomes == {"NAVER_NEWS": "NOT_RUN:KR_SESSION_NO_LAKE_WRITES",
+                             "DART_STATEMENTS": "NOT_RUN:KR_SESSION_NO_LAKE_WRITES"}  # fmt: skip
+    history = _grade_history(data_root, "KR")
+    assert history["trigger"] == "request" and history["fetch_blocked"] == "KR_SESSION_NO_LAKE_WRITES"
+    item = history["names"][0]["items"][0]
+    assert item["outcome"] == "NOT_RUN:KR_SESSION_NO_LAKE_WRITES" and item["after"] == "NOT_IN_COVERAGE"
+    # Outside the session: the 21-day prune first, then the one-name reads, then the record.
+    bins.calls.clear()
+    outside = datetime(2026, 10, 27, 22, 40, tzinfo=UTC)  # 07:40 KST
+    kr_argv = [*argv, "--deadline-kst", "08:12"]
+    assert module.main(kr_argv, clock=lambda: outside, step=bins.step) == 0
+    assert [kind for kind, _ in bins.calls] == ["plan", "prune", "fetch", "fetch", "record"]
+    assert bins.calls[1][1][1:3] == ["prune-news", "--market"]
+    news, statements = bins.calls[2][1], bins.calls[3][1]
+    assert news[1] == "kr-company-news" and news[news.index("--producer-env-file") + 1] == "env/trade.env"
+    assert statements[1] == "dart-statements" and statements[statements.index("--max-calls") + 1] == "300"
+    deadline = int(datetime(2026, 10, 27, 23, 12, tzinfo=UTC).timestamp()) * 1_000_000_000  # 08:12 KST
+    assert statements[statements.index("--deadline-ns") + 1] == str(deadline)
+    assert bins.passed == {"kr-company-news": ["005930"], "dart-statements": ["005930"]}
+    assert _grade_history(data_root, "KR")["kr_news_prune_exit"] == 0
+    # A plan that did not run asks nothing and records nothing.
+
+    def failing(command, kind, log):
+        return 2, []
+
+    assert module.main(argv, clock=lambda: outside, step=failing) == 2
 
 
 def test_kr_company_news_job_runs_the_pass_outside_the_kr_session(tmp_path):
@@ -2173,10 +2354,13 @@ def test_analysis_requests_answer_one_request_and_score_that_instrument(in_proce
         scored.append((market, symbol))
         return "written"
 
+    filled: list[tuple[str, str]] = []
     assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for, score_for=score,
-                       ownership_for=lambda market, symbol: fetched.append((market, symbol))) == _common.EXIT_OK
+                       ownership_for=lambda market, symbol: fetched.append((market, symbol)),
+                       grade_fill_for=lambda market, symbol: filled.append((market, symbol))) == _common.EXIT_OK
     assert built == ["US"]
     assert fetched == [("US", "NVDA")]  # the answered instrument's ownership filings (RPT-N5)
+    assert filled == [("US", "NVDA")]   # then its stock-grade inputs, that one name (정민님 2026-10-28)
     assert scored == [("US", "NVDA")]   # that one instrument's scores, after its analysis
     rows = _rows(module, state)
     assert rows[nvda][:2] == ("DONE", None) and rows[nvda][2] == "analysis-us-nvda-1"
@@ -2234,9 +2418,11 @@ def test_analysis_requests_record_the_failure_reason_once(in_process):
         return analyze
 
     fetched: list[tuple[str, str]] = []
+    filled: list[tuple[str, str]] = []
     assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for,
-                       ownership_for=lambda market, symbol: fetched.append((market, symbol))) == _common.EXIT_PROVIDER
-    assert fetched == []  # a failed request fetches nothing
+                       ownership_for=lambda market, symbol: fetched.append((market, symbol)),
+                       grade_fill_for=lambda market, symbol: filled.append((market, symbol))) == _common.EXIT_PROVIDER
+    assert fetched == [] and filled == []  # a failed request fetches nothing
     rows = _rows(module, state)
     assert rows[kr][:2] == ("FAILED", "원천 조회·저장 중 멈춤(RuntimeError)")
     assert rows[us][:2] == ("FAILED", "미장 분석 조립기(stock-analysis)가 설치되지 않음")

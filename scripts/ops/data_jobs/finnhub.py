@@ -4,7 +4,7 @@
     python scripts/ops/data_jobs/finnhub.py --env-file <env> [--data-root data]
         [--runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json ...]
         [--surface-bin C:\\stock\\bin\\stock-surface.exe] [--filings-bin C:\\stock\\bin\\stock-filings.exe]
-        [--compute-bin C:\\stock\\bin\\stock-analysis.exe] [--deadline-kst 08:25] [--max-calls N]
+        [--compute-bin C:\\stock\\bin\\stock-analysis.exe] [--deadline-kst 20:40] [--max-calls N]
 
 1. Scope: ``stock-surface interest-symbols --market US`` (held, open candidates, analysis and report requests) writes
    ``<data>/state/finnhub/scope_US.txt``; without the ``--runtime-state``/``--shadow-config`` pairs there is no such
@@ -15,18 +15,22 @@
    recommendation every 7 days, profile every 30 days, a never-read ticker's recommendation and profile spread by its
    hash), then ``stock-filings finnhub-earnings`` (each US instrument with a CIK a week apart). Both pace at one request
    per 1.25 s — the key's 60 a minute is shared with the desk's watchlist news and the US market brief — and start no
-   request past the fetch deadline: ``--deadline-kst`` (default 08:25) of the run's Seoul day less
-   :data:`PRODUCE_MARGIN_S` — the analysis lake takes no writes in the KR session, and the produce below must commit
-   before it — or the fetch limit less :data:`FETCH_MARGIN_S` when that comes first. A pass the deadline stopped exits
-   0; the next run reads the rest first.
+   request past the fetch deadline: ``--deadline-kst`` (default 20:40) of the run's Seoul day less
+   :data:`PRODUCE_MARGIN_S` — the produce below must commit before it (the evening slot: before ``screen_inputs US``,
+   20:45 KST under EDT · 21:45 under EST, reads ``consensus.v1``) — the next KR session's start (08:25 KST: the
+   analysis lake takes no writes in the KR session), or the fetch limit less :data:`FETCH_MARGIN_S`, whichever comes
+   first. A run that starts inside the KR session (08:25~15:40 KST, a caught-up start) reads nothing. A pass the
+   deadline stopped exits 0; the next run reads the rest first.
 3. Produce: ``stock-analysis consensus --market US --mode commit`` — the reads into ``consensus.v1`` (Alpha Vantage
-   estimates, Finnhub surprises and recommendation counts), when ``--deadline-kst`` has not passed. Before the margin
+   estimates, Finnhub surprises and recommendation counts), when the deadline has not passed. Before the margin
    (2026-10-28) both fetches ran to 08:25 itself and this step was skipped every day from 10-21 to 10-27 — the week's
    earnings reads never reached ``consensus.v1`` (the story's ``es_surprise_pct``: ``NO_SURPRISE_ROW`` for 317 of the
    372 US candidates of 10-27).
 
 The key (``FINNHUB_API_KEY``) is read by name from the env file by the binaries — this job never reads it.
-Recommended slot: daily 07:00 KST (after the New York close; the pass ends before 08:25).
+Slot (정민님 2026-10-28 17:2x: the US work in the evening): daily 18:00 KST with ``--deadline-kst 20:40`` — after the
+New York close in both seasons, the analysis lake writable from 15:40, the produce before the US story run; the
+2h40 window (07:00~08:25 left the earnings reads 4 minutes: 251 a day) lets the earnings sweep read ~2,000 more.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _refdata as rd
+from kr_company_news import in_session, next_session_ns
 
 JOB = "finnhub"
 MARKET = "US"
@@ -47,7 +52,7 @@ KST = timezone(timedelta(hours=9))
 DEFAULT_SURFACE_BIN = r"C:\stock\bin\stock-surface.exe"
 DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
 DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
-DEFAULT_DEADLINE_KST = "08:25"
+DEFAULT_DEADLINE_KST = "20:40"
 #: the Finnhub reads in order (each a stock-filings command).
 FETCH = ("finnhub-pass", "finnhub-earnings")
 TIMEOUTS = {"scope": 300, "fetch": 5400, "produce": 1800}
@@ -135,9 +140,14 @@ def main(argv: list[str] | None = None, *, clock=None, step=run_step) -> int:
     except ValueError:
         log(f"--deadline-kst {args.deadline_kst!r}: HH:MM 이어야 한다")
         return rd.EXIT_USAGE
+    if in_session(started):
+        log("KR 장중(08:25~15:40 KST) — 분석 lake 쓰기 금지, 받지 않고 끝낸다")
+        return rd.EXIT_OK
+    # The analysis lake closes again at the next KR session's start, whatever the argument says.
+    deadline = min(deadline, next_session_ns(started))
     started_ns = int(started.timestamp() * 1_000_000_000)
     if started_ns >= deadline:
-        log(f"마감({args.deadline_kst} KST)이 지났다 — 장중 분석 lake 쓰기 금지, 받지 않고 끝낸다")
+        log(f"마감({args.deadline_kst} KST)이 지났다 — 받지 않고 끝낸다")
         return rd.EXIT_OK
     binaries = [("filings", args.filings_bin), ("compute", args.compute_bin)]
     if args.runtime_state:
@@ -168,7 +178,9 @@ def main(argv: list[str] | None = None, *, clock=None, step=run_step) -> int:
     partial = False
     fetch_deadline = deadline - PRODUCE_MARGIN_S * 1_000_000_000
     for verb in FETCH:
-        limit_ns = int(clock().timestamp() * 1_000_000_000) + int((TIMEOUTS["fetch"] - FETCH_MARGIN_S) * 1_000_000_000)
+        limit_ns = int(clock().timestamp() * 1_000_000_000) + int(
+            (TIMEOUTS["fetch"] - FETCH_MARGIN_S) * 1_000_000_000
+        )
         command = [args.filings_bin, verb, "--data-root", str(data_root), "--env-file", args.env_file,
                    "--deadline-ns", str(min(fetch_deadline, limit_ns))]  # fmt: skip
         if verb == "finnhub-pass" and symbols_file is not None:

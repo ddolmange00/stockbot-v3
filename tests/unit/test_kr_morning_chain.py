@@ -68,6 +68,8 @@ DEPENDENTS = [
     "data-job.cmd market_context --phase krx",
     "data-job.cmd options_chain --mode daily",
     "analysis-universe.cmd KR",
+    # The survivors' stock-grade records on S's board, before the 08:30 order pass (owner 2026-10-28).
+    "data-job.cmd grade_inputs --market KR --runtime-state C:/stock/state --env-file env\\trade.env",
     "data-job.cmd core_screen --market KR --env-file env\\trade.env",
     "py-module.cmd scripts.ops.backfill_kr_values --lake-root data\\lake\\canonical --state-dir data\\state",
     # C1-4: the morning universe refresh, staged (universe-stage.ps1).

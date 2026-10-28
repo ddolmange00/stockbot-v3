@@ -14,8 +14,10 @@ rem 2. The dependents, each run whatever the one before it did (independent inpu
 rem    regular_session_values KR (lake only, the kernels' regular-session volume of S - before setup_facts, which
 rem    reads it; owner decision 2026-10-12) - setup_facts KR (~10 s) - screen_inputs KR (~20 s, S's lending settled at 07:00) - market_context krx breadth
 rem    (~60 s) - options_chain daily (KOSPI200 option board, 2 KRX Open API calls a session; exit 4 = S's board not out
-rem    yet, the next run asks again) - analysis_universe KR (~2 min) - core_screen KR (seconds) - KR daily_values (0 KRX calls while every
-rem    traded bar states its turnover; fills a future gap, DAT-28).
+rem    yet, the next run asks again) - analysis_universe KR (~2 min) - grade_inputs KR (the survivors' stock-grade
+rem    records judged again on S's board and on the statements analysis_universe just staged, before the 08:30 order
+rem    pass; inside 08:25-15:40 it fetches nothing, only records; owner 2026-10-28) - core_screen KR (seconds) - KR
+rem    daily_values (0 KRX calls while every traded bar states its turnover; fills a future gap, DAT-28).
 rem 3. The universe stage (universe-stage.cmd -> universe-stage.ps1, C1-4): stockctl deploy init --stage resolves
 rem    the deployment's universe from today's board into C:\stock\deploy\staged (the live files untouched),
 rem    checks the manifest and the universe diff, and promotes only with the stack down - with it up the runner
@@ -54,6 +56,7 @@ call :step "3 screen_inputs KR" "%BIN%\data-job.cmd" screen_inputs --market KR
 call :step "4 market_context krx" "%BIN%\data-job.cmd" market_context --phase krx
 call :step "4b options_chain" "%BIN%\data-job.cmd" options_chain --mode daily
 call :step "5 analysis_universe KR" "%BIN%\analysis-universe.cmd" KR
+call :step "5b grade_inputs KR" "%BIN%\data-job.cmd" grade_inputs --market KR --runtime-state C:/stock/state --env-file env\trade.env
 call :step "6 core_screen KR" "%BIN%\data-job.cmd" core_screen --market KR --env-file env\trade.env
 call :step "7 kr daily_values" "%BIN%\py-module.cmd" scripts.ops.backfill_kr_values --lake-root data\lake\canonical --state-dir data\state
 call "%BIN%\universe-stage.cmd" -Caller kr-morning-chain

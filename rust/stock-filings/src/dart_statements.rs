@@ -344,8 +344,9 @@ pub struct Run {
     pub written: usize,
 }
 
-/// Asks `asks` with `key` (at most `max_calls` requests), writing each answer into the cache of
-/// `lake` (module doc). `now_ns` stamps each entry.
+/// Asks `asks` with `key` (at most `max_calls` requests, no report started at or past
+/// `deadline_ns` — `DEADLINE`), writing each answer into the cache of `lake` (module doc). `now_ns`
+/// stamps each entry.
 ///
 /// # Errors
 ///
@@ -356,6 +357,7 @@ pub async fn run(
     key: &str,
     asks: &[Ask],
     max_calls: usize,
+    deadline_ns: Option<i64>,
     now_ns: impl Fn() -> i64,
 ) -> Result<Run, String> {
     let max_calls = max_calls.min(DAILY_LIMIT);
@@ -382,6 +384,10 @@ pub async fn run(
         // The worst case: CFS without data, then OFS, then the treasury report.
         let needed = 2 * usize::from(ask_one.statements) + usize::from(ask_one.treasury);
         if run.calls + needed > max_calls {
+            break;
+        }
+        if deadline_ns.is_some_and(|deadline| now_ns() >= deadline) {
+            run.stopped = Some("DEADLINE".to_owned());
             break;
         }
         reached += 1;

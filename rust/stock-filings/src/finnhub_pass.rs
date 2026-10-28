@@ -312,6 +312,17 @@ pub fn plan(
         .collect()
 }
 
+/// The grade fill's reads (`--grade-fill`, `stock_analysis::grade_inputs`, 정민님 2026-10-28: the
+/// names that need a grade, only what they lack): of `planned`, the company news alone — the read
+/// the stock grade's `news_tone` needs —, a ticker with no news due dropped (read today already).
+pub fn news_only(planned: Vec<(String, Vec<Read>)>) -> Vec<(String, Vec<Read>)> {
+    planned
+        .into_iter()
+        .filter(|(_, reads)| reads.contains(&Read::News))
+        .map(|(ticker, _)| (ticker, vec![Read::News]))
+        .collect()
+}
+
 /// The coverage: the stored analyses' symbols, then the interest symbols, each once.
 pub fn coverage(analysed: Vec<String>, interest: Vec<String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -683,6 +694,24 @@ mod tests {
                 vec!["MSFT".into(), " NVDA ".into(), String::new()]
             ),
             ["AAPL", "MSFT", "NVDA"]
+        );
+    }
+
+    /// The grade fill reads the company news alone: a ticker's other due reads are left for the
+    /// daily pass, a ticker whose news was read today is not asked.
+    #[test]
+    fn the_grade_fill_reads_the_news_alone() {
+        let planned = vec![
+            ("AAPL".to_owned(), vec![Read::News, Read::Calendar]),
+            ("MSFT".to_owned(), vec![Read::Recommendation]),
+            ("NVDA".to_owned(), vec![Read::News]),
+        ];
+        assert_eq!(
+            super::news_only(planned),
+            [
+                ("AAPL".to_owned(), vec![Read::News]),
+                ("NVDA".to_owned(), vec![Read::News])
+            ]
         );
     }
 }
