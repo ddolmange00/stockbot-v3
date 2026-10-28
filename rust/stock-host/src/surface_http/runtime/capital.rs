@@ -53,6 +53,10 @@ pub(super) struct Plan {
     available: Exact,
     lots: usize,
     stated_at: Option<String>,
+    /// `Some(code)` = the tick judged the ledger's cash: the broker's was not usable (`code`,
+    /// e.g. `BROKER_CASH_EXPIRED` after the close). The ledger's cash is the broker's free cash
+    /// restated each tick it is usable, so it is the last broker figure carried on.
+    ledger: Option<String>,
 }
 
 /// The account's working buys: their summed amount and count.
@@ -296,19 +300,13 @@ pub(super) fn plan_read(
         }
         _ => {}
     }
-    if reserve["cash_basis"].as_str() != Some(crate::shadow_config::PLAN_CASH_BROKER) {
-        let code = reserve["ledger_cash_code"]
-            .as_str()
-            .unwrap_or("사유 코드 없음");
-        return Err(not_ready(
-            format!(
-                "증권사 현금을 쓸 수 없어({code}) 러너가 장부 현금으로 판단 — 신규 진입 멈춤, 증권사 현금이 돌아오면 다시 씀"
-            ),
-            None,
-            None,
-            "",
-        ));
-    }
+    let ledger = (reserve["cash_basis"].as_str() != Some(crate::shadow_config::PLAN_CASH_BROKER))
+        .then(|| {
+            reserve["ledger_cash_code"]
+                .as_str()
+                .unwrap_or("사유 코드 없음")
+                .to_string()
+        });
     if reserve["scale"].as_u64() != Some(u64::from(scale)) {
         return Err(unjudgeable(
             format!(
@@ -335,6 +333,7 @@ pub(super) fn plan_read(
         available: figure("available_for_new_entries")?,
         lots: reserve["lots"].as_array().map_or(0, Vec::len),
         stated_at: reserve["stated_at_ns"].as_i64().and_then(super::at_ns),
+        ledger,
     })
 }
 
@@ -483,6 +482,19 @@ pub(super) fn block(inputs: &Inputs<'_>) -> Value {
         "free_cash": free_cash,
         "plan_lots": plan.as_ref().ok().map(|p| p.lots),
         "plan_lots_blank_reason": plan.as_ref().err(),
+        // What the runner judged the plan against: the broker's free cash, or — its read not usable
+        // (after the close: `BROKER_CASH_EXPIRED`) — the ledger's, the last broker figure carried on.
+        "plan_cash_basis": plan.as_ref().ok().map(|p| if p.ledger.is_some() {
+            crate::shadow_config::PLAN_CASH_LEDGER
+        } else {
+            crate::shadow_config::PLAN_CASH_BROKER
+        }),
+        "plan_cash_basis_blank_reason": plan.as_ref().err(),
+        "plan_ledger_code": plan.as_ref().ok().and_then(|p| p.ledger.clone()),
+        "plan_ledger_code_blank_reason": match plan {
+            Ok(_) => not_applicable("증권사 현금 기준 — 장부로 판단한 사유 없음"),
+            Err(why) => why.clone(),
+        },
         "check": check,
         "basis": basis,
     })
@@ -539,6 +551,11 @@ fn check(
     let mut basis = String::from(
         "신규 진입 가능 + 추매 예약 = 러너가 판단한 현금(증권사 주문가능현금 − 그 응답 뒤 보낸 매수)",
     );
+    if let Some(code) = plan.and_then(|p| p.ledger.as_deref()) {
+        basis.push_str(&format!(
+            " · 이번 판단은 증권사 현금을 쓸 수 없어({code}) 장부 현금 — 마지막 증권사 값에서 이어진 값"
+        ));
+    }
     if unfunded {
         basis.push_str(
             " · 추매 부족 = 현금이 담지 못한 계획 몫(현금을 잡지 않고, 그 다리는 걸지 않음)",
@@ -568,6 +585,7 @@ mod tests {
             available: e(available),
             lots: 2,
             stated_at: Some("2026-10-28T03:20:41Z".into()),
+            ledger: None,
         }
     }
 
@@ -624,6 +642,8 @@ mod tests {
         assert_eq!(amount("addbuy_unfunded"), "0");
         assert_eq!(amount("free_cash"), "6585");
         assert_eq!(out["free_cash"]["as_of"], "2026-10-28T03:20:41Z");
+        assert_eq!(out["plan_cash_basis"], "BROKER_ORDERABLE");
+        assert!(out["plan_ledger_code"].is_null());
         let check = &out["check"];
         assert_eq!(check["plan_parts"], "11585");
         assert_eq!(check["plan_closes"], true);
@@ -754,11 +774,31 @@ mod tests {
         ledger["cash_basis"] = json!("LEDGER");
         ledger["ledger_cash_code"] = json!("BROKER_READ_STALE");
         write(ledger, Value::Null);
-        let why = read(Some(&beat(42, now))).unwrap_err();
-        assert_eq!(why["code"], "NOT_READY");
+        // After the close the broker's read expires: the figures stand, judged on the ledger's
+        // cash (the last broker figure carried on), and say so.
+        let carried = read(Some(&beat(42, now))).expect("the figures on the ledger's cash");
+        assert_eq!(carried.ledger.as_deref(), Some("BROKER_READ_STALE"));
+        assert_eq!(carried.available.text(), "6585");
+        let out = block(&Inputs {
+            currency: "KRW",
+            broker_book: &Value::Null,
+            broker_why: Some("x"),
+            valuation: &Value::Null,
+            working: Ok(Working {
+                amount: Exact::default(),
+                count: 0,
+            }),
+            read_at: None,
+            plan: Ok(carried),
+        });
+        assert_eq!(out["free_cash"]["amount"], "6585");
+        assert_eq!(out["plan_cash_basis"], "LEDGER");
+        assert_eq!(out["plan_ledger_code"], "BROKER_READ_STALE");
         assert!(
-            why["text"].as_str().unwrap().contains("BROKER_READ_STALE"),
-            "{why}"
+            out["basis"]
+                .as_str()
+                .is_some_and(|b| b.contains("장부 현금")),
+            "{out}"
         );
         write(
             Value::Null,

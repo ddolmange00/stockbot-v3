@@ -39,14 +39,16 @@ export function capCells(cap: Capital, short: boolean): CapCell[] {
     why: f.amount === null ? headClause(reasonText(f.blank_reason)).head : null,
     extra: f.amount !== null ? extra : null,
   });
+  // 러너가 증권사 현금을 못 쓴 판단(장 마감 뒤 등) — 계획 칸은 마지막 증권사 조회 값에서 이어진 장부 현금 기준(서버 `plan_cash_basis`).
+  const carried = cap.plan_cash_basis === 'LEDGER' ? '마지막 조회 기준' : null;
   const out = [
     cell(short ? '보유 평가' : '보유 평가금액', cap.holdings_value),
     cell('투입 금액(매입)', cap.invested),
-    cell('추매 예약', cap.addbuy_reserved),
+    cell('추매 예약', cap.addbuy_reserved, carried),
     cell(short ? '걸린 매수' : '걸린 매수 주문', cap.working_buys, cap.working_buys.count !== null ? `${cap.working_buys.count}건` : null),
-    cell('신규 진입 가능', cap.free_cash),
+    cell('신규 진입 가능', cap.free_cash, carried),
   ];
   const lack = cap.addbuy_unfunded.amount;
-  if (lack !== null && Number(lack) > 0) out.push(cell('추매 부족', cap.addbuy_unfunded));
+  if (lack !== null && Number(lack) > 0) out.push(cell('추매 부족', cap.addbuy_unfunded, carried));
   return out;
 }

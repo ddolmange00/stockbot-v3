@@ -1768,6 +1768,8 @@ export interface Capital {
   addbuy_reserved: CapitalFigure;
   addbuy_unfunded: CapitalFigure;
   free_cash: CapitalFigure;
+  /** 러너 계획 예약이 판단한 현금 — `BROKER_ORDERABLE`(증권사) · `LEDGER`(증권사 현금을 못 써 마지막 증권사 값에서 이어진 장부 현금) · 모르면 null. */
+  plan_cash_basis: string | null;
   /** 값들이 어떻게 맞물리는지(서버 문장). */
   basis: string;
 }
@@ -1805,6 +1807,7 @@ function parseCapitalOf(value: unknown, path: string): Capital {
     addbuy_reserved: f('addbuy_reserved'),
     addbuy_unfunded: f('addbuy_unfunded'),
     free_cash: f('free_cash'),
+    plan_cash_basis: strOrNull(opt(o, 'plan_cash_basis') ?? null, `${path}.plan_cash_basis`),
     basis: str(has(o, 'basis', path), `${path}.basis`),
   };
 }
