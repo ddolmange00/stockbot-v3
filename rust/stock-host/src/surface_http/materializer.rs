@@ -38,6 +38,7 @@ use serde_json::Value;
 
 use super::account_toss::{self, TossReader};
 use super::atlas::{self, Atlas, AtlasIndex};
+use super::blocking::Parts;
 use super::briefing::{self, NameIndex, View};
 use super::discover::{self, DiscoverFiles};
 use super::envelope::{Effort, Published, SourceFile, canonical_json, content_id_of, stable_key};
@@ -847,6 +848,30 @@ pub struct TickReport {
     pub invalidated: Vec<(&'static str, String)>,
 }
 
+/// Unix seconds of the last importer tick traced by part ([`Materializer::tick`]).
+static TICK_TRACED_S: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// A [`Parts`] for this tick when none was traced in the last minute (2026-10-28: a tick took
+/// 2-10 s at a 1 s poll — the importer ran back to back; one traced tick a minute names where its
+/// time goes without a line a tick). Observation only.
+fn tick_parts() -> Option<Parts> {
+    use std::sync::atomic::Ordering;
+    let now_s = self::now_us() / 1_000_000;
+    let last = TICK_TRACED_S.load(Ordering::Relaxed);
+    (now_s.saturating_sub(last) >= 60
+        && TICK_TRACED_S
+            .compare_exchange(last, now_s, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok())
+    .then(|| Parts::new("importer.tick", String::new()))
+}
+
+/// Ends `part` of a traced tick.
+fn mark(parts: &mut Option<Parts>, part: &'static str) {
+    if let Some(parts) = parts {
+        parts.mark(part);
+    }
+}
+
 /// The importer thread's state.
 pub struct Materializer {
     importer: Importer,
@@ -1094,6 +1119,7 @@ impl Materializer {
     pub fn tick(&mut self, now_us: i64) -> TickReport {
         // The wall clock, as at the end ([`ImporterStatus::ticked`]): `now_us` may be a test's.
         self.store.status.started(self::now_us());
+        let mut parts = tick_parts();
         let changed = self.importer.poll_at(now_us);
         let mut report = TickReport::default();
         let dictionary_changed = self.refdata.poll();
@@ -1125,12 +1151,15 @@ impl Materializer {
                     .cloned(),
             );
         }
+        mark(&mut parts, "poll");
         self.lake.refresh(now_us);
         self.discover_files.refresh(&self.root);
+        mark(&mut parts, "lake");
         // The runner adapter (plan/UI.md §16): read-only, every tick; with a
         // deployment named, `runner` is the Rust runner's. The §17 models join
         // the scan export with it.
         let runtime_read = RuntimeRead::poll(&self.facts.runtime, now_us);
+        mark(&mut parts, "runtime_read");
         write(
             &self.store.command_now,
             super::command::TickNow::of(&runtime_read),
@@ -1176,6 +1205,7 @@ impl Materializer {
             // A month's partition is decoded again only when its generation moved.
             self.kr_filings.refresh(now_us);
         }
+        mark(&mut parts, "system");
         let mut readings = None;
         // `night_moves`: the night axis's moves the market direction reads
         // (`briefing::night_moves`), taken from the same tick's view.
@@ -1255,6 +1285,7 @@ impl Materializer {
             ]);
             (built, ctx.memory.clone(), night_moves)
         };
+        mark(&mut parts, "export_models");
         self.onsets = onsets;
         if let Some(readings) = readings {
             write(&self.store.calendar_readings, readings);
@@ -1315,6 +1346,7 @@ impl Materializer {
         {
             session_briefs::apply(brief, &self.session_briefs, now_us);
         }
+        mark(&mut parts, "runner_joins");
         // The display-only USD/KRW of the combined view is the rate the
         // market strip already shows (`ui.index_strip.v1` item `USDKRW`).
         let fx = built
@@ -1340,6 +1372,7 @@ impl Materializer {
             }
         }
         built.push((Model::RuntimeSystem, runtime::system(&runtime_read)));
+        mark(&mut parts, "runtime_models");
         // Stage 6 (plan/UI.md §20): the Toss account (its store re-read when a
         // commit moved it) and the system page's data and log models (each
         // file re-read only when it changed).
@@ -1353,6 +1386,7 @@ impl Materializer {
             system_ext::data_health(&self.system, &self.importer, &runtime_read),
         ));
         built.push((Model::LogTail, system_ext::log_tail(&self.system)));
+        mark(&mut parts, "account_data_health");
         // The atlas (plan/UI.md §21): republished only when its inputs moved.
         let atlas = self.atlas.tick(now_us, &runtime_read, &self.names);
         *self
@@ -1373,7 +1407,9 @@ impl Materializer {
                 built.push((model, output));
             }
         }
+        mark(&mut parts, "atlas");
         built.extend(self.sweep_tick(now_us));
+        mark(&mut parts, "sweep");
         // DESK-1018 C5: the macro panel over the same readers — the lake features, the atlas
         // tree's D1 closes and the map sweep's last snapshot.
         self.macro_lists.refresh(now_us);
@@ -1410,6 +1446,7 @@ impl Materializer {
                 now_us,
             ),
         ));
+        mark(&mut parts, "macro_direction");
         for (model, output) in &built {
             if !steady_due && STEADY_MODELS.contains(model) {
                 continue;
@@ -1418,6 +1455,7 @@ impl Materializer {
                 report.invalidated.push((model.identity().0, id));
             }
         }
+        mark(&mut parts, "publish");
         if index_changed {
             self.prebuild_reports();
         }
