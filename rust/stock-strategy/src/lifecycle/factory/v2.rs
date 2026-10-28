@@ -803,6 +803,7 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
         entry: Price,
         x: Price,
         x_k: u8,
+        roomed: bool,
         stop: Price,
         cushion: Price,
     }
@@ -842,7 +843,9 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
             _ => (x, band.k),
         };
         // 2026-10-28 (item 2): the room rule on every path.
-        let x = room_x(market, entry, x, inputs.atr_14, lane)?.unwrap_or(x);
+        let roomed = room_x(market, entry, x, inputs.atr_14, lane)?;
+        let x = roomed.unwrap_or(x);
+        let roomed = roomed.is_some();
         if x.raw() <= 0 {
             continue;
         }
@@ -876,6 +879,7 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
                 entry,
                 x,
                 x_k,
+                roomed,
                 stop,
                 cushion,
             });
@@ -885,6 +889,7 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
         entry,
         x,
         x_k,
+        roomed,
         stop,
         cushion,
         ..
@@ -922,7 +927,11 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
         },
         playbook: Playbook::Pull,
         variant: Variant::Pull,
-        x_source: XSource::Band { k: x_k },
+        x_source: if roomed {
+            XSource::AtrRoom { from: "BAND" }
+        } else {
+            XSource::Band { k: x_k }
+        },
         stale_breakout: breakout_is_stale(inputs.last_price, entry)?,
         entry_unreachable: entry_unreachable(inputs.last_price, entry, inputs.atr_14)?,
         legs: None,
