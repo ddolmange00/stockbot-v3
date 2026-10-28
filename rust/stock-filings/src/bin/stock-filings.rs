@@ -2148,7 +2148,11 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
     // (a name read within the week is not read again — its read says what it says).
     let only = match &grade_fill {
         Some(path) => match stock_filings::scope::read_symbols(path) {
-            Ok(symbols) => Some(symbols.into_iter().collect::<std::collections::BTreeSet<_>>()),
+            Ok(symbols) => Some(
+                symbols
+                    .into_iter()
+                    .collect::<std::collections::BTreeSet<_>>(),
+            ),
             Err(why) => {
                 eprintln!("--grade-fill unreadable: {why}");
                 return ExitCode::from(1);

@@ -162,10 +162,7 @@ pub struct RuntimeNames {
 /// # Errors
 ///
 /// No directory read: the names cannot be told (never an empty list in their place).
-pub fn runtime_names(
-    dirs: &[PathBuf],
-    market: &str,
-) -> std::result::Result<RuntimeNames, String> {
+pub fn runtime_names(dirs: &[PathBuf], market: &str) -> std::result::Result<RuntimeNames, String> {
     let mut out = RuntimeNames::default();
     let mut read = 0;
     for dir in dirs {
@@ -324,7 +321,11 @@ pub fn story_columns(rows: &[&OwnedFeature]) -> BTreeMap<String, std::result::Re
 pub fn judge(
     market: MarketId,
     columns: &BTreeMap<String, std::result::Result<f64, String>>,
-) -> (Vec<ItemState>, u32, std::result::Result<(&'static str, u32), String>) {
+) -> (
+    Vec<ItemState>,
+    u32,
+    std::result::Result<(&'static str, u32), String>,
+) {
     let readings = story::readings(market, |field| {
         columns
             .get(field)
@@ -478,6 +479,9 @@ impl Plan {
     }
 }
 
+/// One name's KR news columns (`story_inputs::kr_news_columns`).
+type NewsColumns = Vec<(String, std::result::Result<f64, String>)>;
+
 /// The KR news columns of every name in `tickers` at the clock (module doc, "The items"): the held
 /// `company_news.v1` KR items of the days the runner holds, about the company searched, counted as
 /// the runner counts them at a decision.
@@ -485,7 +489,7 @@ fn kr_news(
     roots: &Roots,
     clock: Clock,
     tickers: &BTreeSet<String>,
-) -> Result<HashMap<String, Vec<(String, std::result::Result<f64, String>)>>> {
+) -> Result<HashMap<String, NewsColumns>> {
     use crate::company_news::{KR, read_market_month};
     let day = clock.as_of;
     let references = crate::compute::read_references(
@@ -554,7 +558,10 @@ pub fn plan(
     };
     let mut by_id: HashMap<&str, Vec<&OwnedFeature>> = HashMap::new();
     for row in &rows {
-        by_id.entry(row.instrument_id.as_str()).or_default().push(row);
+        by_id
+            .entry(row.instrument_id.as_str())
+            .or_default()
+            .push(row);
     }
     let session_id = format!("{}__session", si::SET_STORY);
     let judged = names

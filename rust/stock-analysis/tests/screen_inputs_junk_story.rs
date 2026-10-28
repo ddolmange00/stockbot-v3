@@ -609,13 +609,19 @@ fn the_grade_fill_restates_the_named_lanes_alone_after_a_whole_run() {
     assert!(!dry.is_empty());
     assert!(dry.iter().all(|row| row.instrument_id == "KR-000100003"));
     assert!(
-        dry.iter()
-            .any(|row| row.feature_id == "scrin_story__session"
-                && row.value_raw == Some(20_261_002))
+        dry.iter().any(
+            |row| row.feature_id == "scrin_story__session" && row.value_raw == Some(20_261_002)
+        )
     );
-    assert!(dry.iter().any(|row| row.feature_id.starts_with("scrin_honey__")));
+    assert!(
+        dry.iter()
+            .any(|row| row.feature_id.starts_with("scrin_honey__"))
+    );
     si::run("KR", &roots, first, STORY_ONLY, &resolve, false).expect("the whole run");
-    assert_eq!(story_instruments_at(&roots.features, first.cutoff_ns).len(), 100);
+    assert_eq!(
+        story_instruments_at(&roots.features, first.cutoff_ns).len(),
+        100
+    );
     let later = Clock::new("KR", None, kst(day, 22)).expect("clock");
     let (report, rows) = si::story_rows_for("KR", &roots, later, &names, &resolve, false)
         .expect("committed after the whole run");
@@ -670,7 +676,9 @@ fn the_grade_fill_plans_the_runners_names_only() {
     assert_eq!(tickers, ["100003", "100005", "100007"]);
     assert_eq!(
         read.names["100007"],
-        [gi::HELD].into_iter().collect::<std::collections::BTreeSet<_>>()
+        [gi::HELD]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
     );
     let plan = gi::plan("KR", &roots, clock, &read.names, &resolve, false).expect("plan");
     assert!(plan.writes.is_empty(), "a plan writes nothing");
