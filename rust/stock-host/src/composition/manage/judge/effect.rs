@@ -58,7 +58,8 @@ use super::super::{
     X_EXIT_QUOTE_WAIT_NS, absorb, absorb_noting, arm_x_quote_wait, arms, backoff_holds,
     cancel_first, cancel_first_frames, clear_x_quote_block, emit_add, emit_exit, escalate,
     exit_backed_off, feed_price, hold, hold_with, human_backed_off, live_outbox_full, observation,
-    pm_link, protection_overdue, reduce, withdraw_system_buys, withdrawable, x_quote_fallback_since,
+    pm_link, protection_overdue, reduce, withdraw_system_buys, withdrawable,
+    x_quote_fallback_since,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,

@@ -82,8 +82,8 @@ pub(in crate::composition::manage) fn clock_tick(
                 && under.context.session.is_regular()
                 && x_quote_fallback_due(lot, &instrument, now)
             {
-                let fact = EventId::new(format!("x_exit:{}", lot.lot_id.as_str()))
-                    .map_err(tape_error)?;
+                let fact =
+                    EventId::new(format!("x_exit:{}", lot.lot_id.as_str())).map_err(tape_error)?;
                 let sell = Sell {
                     request: SellRequest {
                         cause: Cause::ExitByAvgStopLoss,

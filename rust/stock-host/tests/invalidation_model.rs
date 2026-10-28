@@ -850,6 +850,11 @@ impl Lot {
             OrderEvent::Submitted { .. } => order.state = OrderState::Submitted,
             OrderEvent::Ack => order.state = OrderState::Ack,
             OrderEvent::Unknown { .. } => order.state = OrderState::UnknownRecovery,
+            // Refused before any venue worked it: what was left of the order is cancelled.
+            OrderEvent::PreflightDenied { .. } | OrderEvent::Rejected { .. } => {
+                order.cancelled = order.qty - order.filled;
+                order.state = OrderState::Rejected;
+            }
             OrderEvent::ReconcileResolved {
                 observed,
                 cumulative_filled,
@@ -1543,7 +1548,10 @@ fn the_clock_sells_a_held_x_stop_loss_after_a_minute_under_kill_and_to_the_ledge
     assert_eq!(sells(&early), 0, "{:?}", early.outputs);
 
     let sent = lot.clock_with(kst(15, 23, 0), None);
-    assert_eq!(sell_plan(&sent), (Purpose::ProtectiveExit, None, shares(50)));
+    assert_eq!(
+        sell_plan(&sent),
+        (Purpose::ProtectiveExit, None, shares(50))
+    );
     assert!(fell_back(&sent), "{:?}", sent.outputs);
     assert_eq!(lot.state().phase(), PositionPhase::Exiting);
     assert_eq!(sells(&lot.clock_with(kst(15, 23, 5), None)), 0);
