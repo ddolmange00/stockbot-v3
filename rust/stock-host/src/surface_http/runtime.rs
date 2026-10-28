@@ -1865,6 +1865,11 @@ pub(super) fn market_candidates<'r>(
 /// the `deploy.rs` held rule, oldest first) and the open candidates' that are not held, each
 /// symbol once — the one rule the desk's calendar and the `interest-symbols` command
 /// (`super::interest`) both read. A stopped runner's last statement is what its database holds.
+/// Whether a lot still holds shares — a fully sold lot keeps its row at zero (`qty` "0").
+fn lot_is_held(lot: &read::Lot) -> bool {
+    lot.qty.bytes().any(|b| (b'1'..=b'9').contains(&b))
+}
+
 pub(super) fn interest_parts(read: &RuntimeRead, market: &str) -> (Vec<String>, Vec<String>) {
     let held_ids = read
         .deployments
@@ -1875,7 +1880,7 @@ pub(super) fn interest_parts(read: &RuntimeRead, market: &str) -> (Vec<String>, 
                 .lots
                 .iter()
                 .rev()
-                .filter(|lot| lot.qty.bytes().any(|b| (b'1'..=b'9').contains(&b)))
+                .filter(|lot| lot_is_held(lot))
                 .map(|lot| lot.instrument_id.as_str())
         });
     let open_ids = market_candidates(read, market, true)
@@ -2588,10 +2593,12 @@ fn account_model(
     };
     match facts {
         Some(facts) if scope.account.is_some() => {
+            // Held lots only: a fully sold lot keeps its open_positions row at zero shares, and the
+            // order ticket read such a row as a holding ("보유 0주", 정민님 10-28).
             let lots: Vec<Value> = facts
                 .lots
                 .iter()
-                .filter(|lot| lot.account_id == account_id)
+                .filter(|lot| lot.account_id == account_id && lot_is_held(lot))
                 .map(|lot| {
                     let symbol = read.instruments.symbol(&lot.instrument_id);
                     let (name, reason) = named(names, Some(lot.market.as_str()), symbol);

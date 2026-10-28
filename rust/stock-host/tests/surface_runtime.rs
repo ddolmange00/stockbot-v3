@@ -901,6 +901,32 @@ fn golden_runner_models_for_both_markets() {
     }
 }
 
+/// 2026-10-28 (정민님 "보유주식 0주가 잡히는건 뭐지"): a fully sold lot keeps its open_positions row
+/// at zero shares; the account feed lists held lots only, so the order ticket no longer reads such a
+/// row as "보유 0주".
+#[test]
+fn the_account_feed_leaves_out_a_lot_sold_to_zero() {
+    let fx = fixture();
+    let lots_of = || {
+        let read = RuntimeRead::poll(&fx.config, NOW_US);
+        runtime::account(&read, "KR", &fx.names).data["lots"]
+            .as_array()
+            .expect("lots")
+            .iter()
+            .map(|lot| lot["position_id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lots_of(), vec![fx.kr_position.clone()]);
+    let conn = rusqlite::Connection::open(fx.world.dir.0.join("runtime.sqlite")).unwrap();
+    conn.execute(
+        "UPDATE open_positions SET qty_raw = 0 WHERE position_id = ?1",
+        [fx.kr_position.as_str()],
+    )
+    .unwrap();
+    drop(conn);
+    assert_eq!(lots_of(), Vec::<String>::new());
+}
+
 /// 2026-10-28: the desk's account feed (`ui.runtime_account.v1` — the phone portfolio and the
 /// commander center's account panels) marks a held lot by the broker's 현재가 on the account's
 /// holding row of the `broker_book` answer it shows (`BROKER_ROW`): fresh = LIVE; five minutes old
