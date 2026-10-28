@@ -1675,7 +1675,17 @@ fn the_account_record_lists_executions_and_counts_orders_that_executed_nothing()
         plant_order(&conn, "o-broker", "i-0", i, "sc-0", 4, 4, "FILLED", at(0));
         plant_order(&conn, "o-filled", "i-1", i, "sc-1", 10, 10, "FILLED", at(1));
         plant_fill(&conn, "f-1", "o-filled", i, 10, 200_000, at(1));
-        plant_order(&conn, "o-partial", "i-2", i, "sc-2", 10, 3, "CANCELLED", at(2));
+        plant_order(
+            &conn,
+            "o-partial",
+            "i-2",
+            i,
+            "sc-2",
+            10,
+            3,
+            "CANCELLED",
+            at(2),
+        );
         plant_fill(&conn, "f-2", "o-partial", i, 3, 200_000, at(2));
         plant_order(&conn, "o-noted", "i-3", i, "sc-3", 5, 0, "CANCELLED", at(3));
         plant_fill(&conn, "f-3", "o-noted", i, 5, 200_000, at(3));
