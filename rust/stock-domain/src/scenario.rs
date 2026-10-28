@@ -134,6 +134,9 @@ impl SupportRevision {
     pub const BREAKOUT_TO_SUPPORT: &'static str = "SCENARIO_BREAKOUT_TO_SUPPORT";
     /// The cause of a revision: `X` broke on a D1 close before any entry.
     pub const NEXT_SUPPORT: &'static str = "SCENARIO_NEXT_SUPPORT";
+    /// 2026-10-28: a breakout pair before its breakout, entered by a resting limit inside its base
+    /// under the pivot (`from_entry`) — the pre-breakout entry (PB-BRK on T4).
+    pub const PRE_BREAKOUT: &'static str = "SCENARIO_PRE_BREAKOUT";
 }
 
 /// Untrusted on-the-wire shape of [`ScenarioCoordinates`].
@@ -268,6 +271,7 @@ impl ScenarioCoordinates {
         };
         if support.cause != SupportRevision::BREAKOUT_TO_SUPPORT
             && support.cause != SupportRevision::NEXT_SUPPORT
+            && support.cause != SupportRevision::PRE_BREAKOUT
         {
             return Err(refuse("an unknown cause"));
         }

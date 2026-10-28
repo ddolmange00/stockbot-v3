@@ -246,7 +246,9 @@ fn table_rule(ctx: &Ctx<'_>, i: usize, setup: &SetupContext, timing: Timing) -> 
         {
             Rule::BrkPb
         }
-        Some(Playbook::Brk | Playbook::BrkPb) => Rule::Brk,
+        // 2026-10-28: a breakout pair before its breakout rests its limit inside the base (the
+        // factory's pre-breakout `E`) — the print-at-the-pivot rule is gone.
+        Some(Playbook::Brk | Playbook::BrkPb) => Rule::Resting,
         Some(Playbook::Evt) => Rule::Evt(timing),
         Some(Playbook::Mom) | None => return Err(Gap::Undefined("no_setup_playbook")),
     })
@@ -600,11 +602,11 @@ mod tests {
         truths.iter().copied().map(Ok).collect()
     }
 
-    /// One PB-BRK table run feeds arm, fire, the chase column and the explanation: a print at E in
-    /// the session fires (FIX-1021 §2-2: the bar's high, not its close); a latest close past
-    /// `E × 1.01` arms but is held back, recorded `chase_exceeded`.
+    /// 2026-10-28: a PB-BRK pair before its breakout rests its limit at `E` (the factory's
+    /// pre-breakout line) — it fires whatever the price over `X`, nothing is held back for a chase
+    /// and nothing is recorded.
     #[test]
-    fn one_table_run_feeds_arm_fire_the_chase_and_the_record() {
+    fn a_breakout_pair_rests_its_limit_before_its_breakout() {
         let mut sources = market(&["000001", "000002"]);
         sources.set_bars(
             MarketId::Kr,
@@ -622,21 +624,18 @@ mod tests {
         let names = ["setup_arm", "setup_fire", "entry_chase_exceeded"];
         let supplied = supply(sources, &names, &subjects);
         assert_eq!(truths(&supplied, "setup_arm", 2), ok(&[true, true]));
-        assert_eq!(truths(&supplied, "setup_fire", 2), ok(&[true, false]));
+        assert_eq!(truths(&supplied, "setup_fire", 2), ok(&[true, true]));
         assert_eq!(
             truths(&supplied, "entry_chase_exceeded", 2),
-            ok(&[false, true])
+            ok(&[false, false])
         );
         let records = |i: usize| {
             supplied
                 .explanation(i)
                 .and_then(|explanation| explanation.entry_records.clone())
         };
-        assert_eq!(records(0), Some(vec![("close_location_ppm", 500_000)]));
-        assert_eq!(
-            records(1),
-            Some(vec![("close_location_ppm", 500_000), ("chase_exceeded", 1)])
-        );
+        assert_eq!(records(0), Some(Vec::new()));
+        assert_eq!(records(1), Some(Vec::new()));
     }
 
     /// A D1 close over E after the detection makes the PB-BRK pair PB-BRK-PB, which rests its

@@ -4736,11 +4736,11 @@ fn the_setup_screens_rank_is_the_planners() {
     );
 }
 
-/// STR-31 §4 table ("starters allowed" on T2 only): of a setup package only
-/// a T2 pair takes a starter; every candidate of a package that is not one
-/// does.
+/// 2026-10-28 (the pre-breakout entry): no setup pair takes a starter any more — the T2 pairs were
+/// the breakout pairs, whose entry is the resting limit inside the base; every candidate of a
+/// package that is not a setup one still does.
 #[test]
-fn only_a_t2_setup_pair_takes_a_starter() {
+fn no_setup_pair_takes_a_starter() {
     let s03s = &package(S03S).compiled.frozen.ir;
     for (setup, short) in [("C3_SMA50_FIRST_TOUCH", "T4"), ("C5_H2_PULLBACK", "T5")] {
         assert!(
@@ -4758,7 +4758,7 @@ fn only_a_t2_setup_pair_takes_a_starter() {
         CandidateId::new("KRX:005930", S04, "1.5.0", scope, Horizon::Days, 1).expect("candidate id")
     };
     let ir = &breakout.compiled.frozen.ir;
-    assert!(takes_starter(ir, &pair("D1_SETUP_A1_52W_HIGH_T2")));
+    assert!(!takes_starter(ir, &pair("D1_SETUP_A1_52W_HIGH_T2")));
     assert!(!takes_starter(ir, &pair("D1_SETUP_A5_HIGH_TIGHT_FLAG_T3")));
 }
 

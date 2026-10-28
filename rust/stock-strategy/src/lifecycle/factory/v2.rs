@@ -11,6 +11,7 @@
 //! | step | rule |
 //! |---|---|
 //! | playbook | the pair's ([`crate::playbook::of_pair`]); a pair after its confirmed breakout ([`SetupStage::AfterBreakout`]) is `PB-BRK-PB`; a [`V2Source::Momentum`] input is `PB-MOM`. `PB-EVT` pairs have no V2 variant (`UNSUPPORTED_PLAYBOOK`) |
+//! | pre-breakout entry (2026-10-28, 정민님 "돌파 직전에 사서 돌파하는 걸 봐야지", coordinator decision) | `BRK` (a `PB-BRK` pair before its confirmed breakout): `E` = the pivot less [`PRE_BREAKOUT_OFFSET_ATR_PPM`] of the D1 ATR on the tick grid, down — never under the pair's `X` (up) — a resting limit inside the base (`SCENARIO_PRE_BREAKOUT`, `PB_BRK` on `T4`, the pivot its `from_entry`); every rule below reads that `E`, the breakout structure's floor the pivot. No limit fills before a D1 close over the pivot: the pair moves to `PB-BRK-PB` (no chase) |
 //! | `X` by variant | `PULL`, `BRK`: the **band rule** below over the pair's `X` · `BRK-PB`: `(E − 0.5 ATR) × (1 − b)` — the breakout band's low under the buffer · `RET` (2026-10-22): the band rule over the pair's `X` (bands of the scope's timeframe or higher, as `PULL`); no band: the pair's `X` within the cap, else `E × (1 − b)` — an M15 close under the level · `REV`: the pair's `X` (the spring or breakdown low) · `MOM`: the anchor's invalidation (the M3 swing low or VWAP − buffer) |
 //! | band rule (정민님 2026-10-13 03:2x, SB-44) | of the support bands of `STRUCTURE.CONFLUENCE` that are not `BROKEN` and lie strictly between the pair's `X` and `E` (`lo > X`, `hi < E`), the deepest whose `lo × (1 − b)` gives a hard stop within the pair's width cap: `X = lo × (1 − b)` on the tick grid, down. No band, or none within the cap: the pair's `X` ([`XSource::Setup`]) — the setup geometry, as V1 |
 //! | `H` | `X − cushion × ATR` — the D1 ATR, `MOM` the anchor's `stop_atr` |
@@ -60,6 +61,11 @@ use crate::registry::policy::{DiscoveryKind, DiscoveryRule};
 
 /// Basis points per unit.
 const BP: i128 = 10_000;
+
+/// 2026-10-28 (the pre-breakout entry, coordinator decision on 정민님 16:3x): how far under the pivot a
+/// `PB-BRK` pair rests its limit, in D1 ATR (1.0 — the replay's m, chosen on the sessions before its
+/// evaluation window; `plan/impl/STR-32-playbooks.md` §2-2) [U].
+pub const PRE_BREAKOUT_OFFSET_ATR_PPM: u32 = 1_000_000;
 
 /// `BRK-PB`: half the breakout band below the pivot, in ATR (STR-32 §2 "돌파
 /// 구간(피벗 ± 0.5 ATR)").
@@ -464,7 +470,15 @@ fn v2_facts(
         None => Some(model.stop_width_cap_ppm()),
     }
     .ok_or(FactoryRefusal::NoHardStopCushion)?;
-    let entry = lines.entry;
+    // 2026-10-28 (module doc, "pre-breakout entry"): a PB-BRK pair before its breakout rests its
+    // limit inside the base; the pivot stays the breakout structure's anchor.
+    let pivot = lines.entry;
+    let pre_breakout = lines.variant == Variant::Brk;
+    let entry = if pre_breakout {
+        pre_breakout_entry(inputs.market, pivot, lines.published_x, inputs.atr_14, lane)?
+    } else {
+        pivot
+    };
     let stop_atr = match &inputs.source {
         V2Source::Momentum(anchor) => anchor.stop_atr,
         V2Source::Setup { .. } => inputs.atr_14,
@@ -486,7 +500,7 @@ fn v2_facts(
             lane,
         )?
         .to_price_delta(RoundMode::Up)?;
-        Some(i128::from(entry.raw()) - i128::from(half.raw()) - i128::from(cushion.raw()))
+        Some(i128::from(pivot.raw()) - i128::from(half.raw()) - i128::from(cushion.raw()))
     } else {
         None
     };
@@ -662,7 +676,7 @@ fn v2_facts(
                 cause: stock_domain::scenario::SupportRevision::BREAKOUT_TO_SUPPORT.to_owned(),
                 playbook: Playbook::Pull.code().to_owned(),
                 timing: Timing::LimitAtLine.code().to_owned(),
-                from_entry: entry,
+                from_entry: pivot,
                 depth: 1,
             };
             let made = support_facts(&SupportInputs {
@@ -734,7 +748,13 @@ fn v2_facts(
                     V2Source::Momentum(anchor) => Some(anchor.observed_at_ns),
                     V2Source::Setup { .. } => None,
                 },
-                support: None,
+                support: pre_breakout.then(|| stock_domain::scenario::SupportRevision {
+                    cause: stock_domain::scenario::SupportRevision::PRE_BREAKOUT.to_owned(),
+                    playbook: Playbook::Brk.code().to_owned(),
+                    timing: Timing::LimitAtLine.code().to_owned(),
+                    from_entry: pivot,
+                    depth: 1,
+                }),
             },
             provenance: SwingProvenance {
                 factory,
@@ -1152,6 +1172,31 @@ fn lines(
             })
         }
     }
+}
+
+/// 2026-10-28 (module doc, "pre-breakout entry"): `pivot − ⌈`[`PRE_BREAKOUT_OFFSET_ATR_PPM`]` ×
+/// atr⌉` on the tick grid, down, never under the pair's published `X` on the grid, up.
+fn pre_breakout_entry(
+    market: MarketId,
+    pivot: Price,
+    published_x: Price,
+    atr: AtrValue,
+    lane: u8,
+) -> Result<Price, FactoryRefusal> {
+    let offset = AtrValue::new(
+        f64::from(PRE_BREAKOUT_OFFSET_ATR_PPM) / f64::from(PPM) * atr.stat(),
+        lane,
+    )?
+    .to_price_delta(RoundMode::Up)?;
+    let floor = on_lane_tick(market, published_x, RoundMode::Up, lane, "invalidation")?;
+    let raw = (pivot.raw() - offset.raw()).max(floor.raw());
+    if raw <= 0 {
+        return Err(FactoryRefusal::DegenerateEntry {
+            breakout_level: pivot,
+        });
+    }
+    let line = Fixed::new(raw, lane).map_err(KernelError::from)?;
+    on_lane_tick(market, line, RoundMode::Down, lane, "entry")
 }
 
 /// `price × (1 − b)` on the tick grid, down, on the lane's scale.

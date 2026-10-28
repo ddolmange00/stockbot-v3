@@ -1741,10 +1741,9 @@ pub struct GateInput<'a> {
 pub(crate) enum EntryKind {
     /// A `DAY` limit at `E` placed ahead by the planning pass (`runner/resting.rs`) — at the
     /// pre-open for the opening auction, and when the scenario is made or revised — and left to
-    /// the exchange: pull-limit, pull-reclaim, reversal, retest, breakout-pullback.
+    /// the exchange: pull-limit, pull-reclaim, reversal, retest, breakout-pullback and — 2026-10-28
+    /// — breakout (its `E` the pre-breakout line inside the base; the print-at-`E` chase is gone).
     Resting,
-    /// A limit at `E × (1 + cap)` sent the moment a print touches `E`: breakout.
-    BreakoutTouch,
 }
 
 /// The [`EntryKind`] of a trigger rule's spelling (`pull-limit`, `pull-reclaim`, `reversal`,
@@ -1752,10 +1751,8 @@ pub(crate) enum EntryKind {
 /// a momentum's, which the scan's own trigger enters.
 pub(crate) fn entry_kind_of(rule: &str) -> Option<EntryKind> {
     Some(match rule {
-        "pull-limit" | "pull-reclaim" | "reversal" | "retest" | "breakout-pullback" => {
-            EntryKind::Resting
-        }
-        "breakout" => EntryKind::BreakoutTouch,
+        "pull-limit" | "pull-reclaim" | "reversal" | "retest" | "breakout-pullback"
+        | "breakout" => EntryKind::Resting,
         _ => return None,
     })
 }
@@ -2087,8 +2084,9 @@ impl Prepared<'_> {
     }
 
     fn limit_rule(&self, family: Option<Family>) -> LimitRule {
-        // FIX-1021 A3: the planning pass's resting limit is `E` itself.
-        if self.rests() {
+        // FIX-1021 A3: the planning pass's resting limit is `E` itself; 2026-10-28: a PB-BRK
+        // draft rests at its pre-breakout `E` whatever drafted it.
+        if self.rests() || self.playbook() == Some(Playbook::Brk) {
             return LimitRule::AtLine;
         }
         match (&self.setup, self.rule_archetype) {
@@ -2337,21 +2335,24 @@ pub fn rank_of(
 }
 
 /// Whether a starter (`STRATEGY.md` §5-2) may be planned for `candidate` of
-/// the package `ir`: always for a package that is not a setup package; for a
-/// setup package only on a T2 pair (`plan/impl/STR-31-setups.md` §4 table,
-/// "starters allowed") — a T4 order rests at its line and the ladders take no
-/// starter third, and T1 · T3 · T5 · T6 order by their own kernels; never for
-/// the intraday momentum package, whose one entry is the marketable limit at
-/// its trigger (`plan/impl/STR-32-playbooks.md` §2 `PB-MOM`) — a starter would
-/// enter on the list alone.
-pub fn takes_starter(ir: &NormalizedStrategyIr, candidate: &CandidateId) -> bool {
-    match ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of) {
-        Some(rule) if rule.kind() == DiscoveryKind::Setups => rule
-            .pair_of_scope(candidate.structural_scope())
-            .is_some_and(|(_, timing)| timing == Timing::LineCross),
-        Some(rule) if rule.kind() == DiscoveryKind::IntradayMomentum => false,
-        _ => true,
-    }
+/// the package `ir`: always for a package that is not a setup package; never
+/// for a setup package — 2026-10-28: its T2 pairs (the only ones that took a
+/// starter) are breakout pairs, whose entry is now the resting limit inside the
+/// base (the factory's pre-breakout `E`), which an intraday starter under the
+/// pivot would pre-empt — nor for the intraday momentum package, whose one
+/// entry is the marketable limit at its trigger (`plan/impl/STR-32-playbooks.md`
+/// §2 `PB-MOM`) — a starter would enter on the list alone.
+pub fn takes_starter(ir: &NormalizedStrategyIr, _candidate: &CandidateId) -> bool {
+    !ir.discovery
+        .policy_ref
+        .as_ref()
+        .and_then(DiscoveryRule::of)
+        .is_some_and(|rule| {
+            matches!(
+                rule.kind(),
+                DiscoveryKind::Setups | DiscoveryKind::IntradayMomentum
+            )
+        })
 }
 
 /// A draft's place by its playbook card (STR-32 §0-2, 정민님 2026-10-13

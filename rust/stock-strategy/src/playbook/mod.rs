@@ -50,7 +50,8 @@ pub const PLAYBOOK_RULE: &str = "playbook.2026-10-18.1";
 pub enum Playbook {
     /// `PB-PULL`: swing pullback, legs resting on evidence bands.
     Pull,
-    /// `PB-BRK`: base breakout, an M1 close over the pivot.
+    /// `PB-BRK`: base breakout — 2026-10-28: a resting limit inside the base under the pivot
+    /// (the pre-breakout entry, `factory::v2`), the print-at-pivot entry gone.
     Brk,
     /// `PB-BRK-PB`: the first light-volume pullback after a confirmed breakout.
     BrkPb,
