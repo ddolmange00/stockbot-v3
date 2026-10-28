@@ -412,6 +412,136 @@ fn raise_level<'m>(machines: &'m [MachineDecisions], row: &RowRef) -> Option<&'m
         .map(String::as_str)
 }
 
+/// The judged day's actual close settled (exit `d1_settled`: x10 records the judged print beside
+/// it, x10u drops a latched X break the close does not confirm) — on every bar view the runner
+/// hands the lot, before its own trigger bar is looked for: the D1 close comes on its provider
+/// route at no bar of the lot's (2026-10-28, coordinator D: a KR lot's next M15 bar is the next
+/// morning's 09:15, after the first prints that retry a latched sale; the runner hands the views
+/// before the prints each tick).
+fn settle_day(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    input: &BarView<'_>,
+) -> Result<(), ManageError> {
+    let judgment = work.judgment;
+    let package = work.package(lot)?;
+    if package.invalidation.is_none()
+        || matches!(
+            lot.state.phase(),
+            PositionPhase::Closed | PositionPhase::Exiting | PositionPhase::UnknownRecovery
+        )
+        || lot.state.qty().raw() <= 0
+        || lot.memory.contradicted
+    {
+        return Ok(());
+    }
+    let view = input.view;
+    let Some((judged, settled_close, d1)) = judged_close(lot, view, input.calendar) else {
+        return Ok(());
+    };
+    let tf = package.trigger_tf;
+    let now = input.at.decision_at_ns();
+    let account = gates_of(input.gates, lot)?;
+    let judge = Judge::new(account, lot, view.session, now, input.calendar);
+    let instrument = account
+        .instruments
+        .get(lot.instrument())
+        .copied()
+        .unwrap_or(InstrumentGates::UNKNOWN);
+    let under = Under {
+        gates: input.gates,
+        account,
+        instrument: &instrument,
+        session: view.session,
+        calendar: input.calendar,
+        now,
+        manage_ok: judge.session_ok,
+        matching_ok: judge.matching_ok,
+        context: judge.context(),
+    };
+    let close_facts = CloseFacts {
+        in_span: false,
+        date: None,
+        x_close_to_record: true,
+        settled_close: Some(settled_close),
+    };
+    let before = exit_state(lot);
+    let decided = {
+        let ctx = LotCtx {
+            lot,
+            package,
+            instrument: &instrument,
+            price: None,
+            suspected: false,
+            bar: None,
+            close: Some(&close_facts),
+            ext: None,
+            command: None,
+            invalidated: None,
+            kill: None,
+            now,
+        };
+        let lanes = lanes(lot, input, tf, &account.sources);
+        let sources = lot_sources(
+            judgment,
+            Exit::ID,
+            "d1_settled",
+            &lanes,
+            input.calendar,
+            now,
+        )?;
+        let judged_matrix = matrix(
+            judgment,
+            Exit::ID,
+            "d1_settled",
+            std::slice::from_ref(&ctx),
+            sources,
+            now,
+        )?;
+        decide_lot(
+            &work.traces,
+            lot,
+            &judgment.set().exit,
+            Subject {
+                state: before,
+                event: Some("d1_settled".to_owned()),
+            },
+            &judged_matrix.atoms,
+            now,
+        )?
+    };
+    if decided
+        .independent
+        .iter()
+        .any(|row| row.actions.iter().any(|action| action.verb == Verb::Record))
+    {
+        record_judged_close(work, lot, judged, settled_close, d1, &under)?;
+    }
+    // 2026-10-28 (coordinator D, x10u): the settled close holds X — a break the judged print
+    // latched goes back to Holding, its sell no longer wanted.
+    if let Outcome::Decided(decision) = &decided.chain
+        && decision.next != before
+    {
+        set_exit_state(lot, decision.next);
+        work.output(super::super::ManageOutput::Recorded {
+            position_id: lot.position_id.clone(),
+            cause: Cause::InvalidationJudgement,
+            code: decision
+                .code
+                .clone()
+                .ok_or(ManageError::Internal("an exit transition without its code"))?,
+            detail: Some(format!(
+                "the judged print {} broke X; the day's settled close {} holds it: the X sell \
+                 is dropped, the lot held",
+                judged.raw(),
+                settled_close.raw()
+            )),
+            intent_id: None,
+        });
+    }
+    Ok(())
+}
+
 /// The machines of one bar for `lot`, composed and acted on (module doc).
 #[allow(clippy::too_many_lines)]
 pub(in crate::composition::manage) fn bar_tick(
@@ -426,6 +556,7 @@ pub(in crate::composition::manage) fn bar_tick(
         return Err(ManageError::BarStoreUnfit(tf));
     }
     let view = input.view;
+    settle_day(work, lot, input)?;
     let Some((capability, fact)) = view
         .facts
         .iter()
@@ -486,91 +617,6 @@ pub(in crate::composition::manage) fn bar_tick(
         matching_ok: judge.matching_ok,
         context: judge.context(),
     };
-    // The judged day's actual close settled: exit x10 records the judged print beside it.
-    if package.invalidation.is_some()
-        && let Some((judged, settled_close, d1)) = judged_close(lot, view, input.calendar)
-    {
-        let close_facts = CloseFacts {
-            in_span: false,
-            date: None,
-            x_close_to_record: true,
-            settled_close: Some(settled_close),
-        };
-        let before = exit_state(lot);
-        let decided = {
-            let ctx = LotCtx {
-                lot,
-                package,
-                instrument: &instrument,
-                price: None,
-                suspected: false,
-                bar: None,
-                close: Some(&close_facts),
-                ext: None,
-                command: None,
-                invalidated: None,
-                kill: None,
-                now,
-            };
-            let lanes = lanes(lot, input, tf, &account.sources);
-            let sources = lot_sources(
-                judgment,
-                Exit::ID,
-                "d1_settled",
-                &lanes,
-                input.calendar,
-                now,
-            )?;
-            let judged_matrix = matrix(
-                judgment,
-                Exit::ID,
-                "d1_settled",
-                std::slice::from_ref(&ctx),
-                sources,
-                now,
-            )?;
-            decide_lot(
-                &work.traces,
-                lot,
-                &judgment.set().exit,
-                Subject {
-                    state: before,
-                    event: Some("d1_settled".to_owned()),
-                },
-                &judged_matrix.atoms,
-                now,
-            )?
-        };
-        if decided
-            .independent
-            .iter()
-            .any(|row| row.actions.iter().any(|action| action.verb == Verb::Record))
-        {
-            record_judged_close(work, lot, judged, settled_close, d1, &under)?;
-        }
-        // 2026-10-28 (coordinator D, x10u): the settled close holds X — a break the judged print
-        // latched goes back to Holding, its sell no longer wanted.
-        if let Outcome::Decided(decision) = &decided.chain
-            && decision.next != before
-        {
-            set_exit_state(lot, decision.next);
-            work.output(super::super::ManageOutput::Recorded {
-                position_id: lot.position_id.clone(),
-                cause: Cause::InvalidationJudgement,
-                code: decision
-                    .code
-                    .clone()
-                    .ok_or(ManageError::Internal("an exit transition without its code"))?,
-                detail: Some(format!(
-                    "the judged print {} broke X; the day's settled close {} holds it: the X sell \
-                     is dropped, the lot held",
-                    judged.raw(),
-                    settled_close.raw()
-                )),
-                intent_id: None,
-            });
-        }
-    }
     let params = match &package.grid {
         Grid::Swing(params) => params,
         Grid::Accumulate => {
