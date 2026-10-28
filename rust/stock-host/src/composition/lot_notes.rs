@@ -9,7 +9,9 @@
 //! lot and any note once a slot, so a restarted runner that states one again changes nothing.
 //!
 //! **Closed lots** (B10): every lot the boot finds closed without an `EXIT` note — closed by a
-//! build before this one — is noted so (`CLOSED_BEFORE_LOT_NOTES`), in the first commit. A closed
+//! build before this one — is noted in the first commit with the cause of the sell that closed it
+//! (`ManagedLot::closing_exit`: its exit ticket's, 2026-10-28 item 7 — 000080's 10-23 protective
+//! stop was noted without one), `CLOSED_BEFORE_LOT_NOTES` only for a lot with no exit ticket. A closed
 //! lot whose `EXIT` note an earlier commit put on record is dropped at its market's next session
 //! close: its `position_state` row goes in that tick's commit (`DayRecords::pruned`, the store
 //! deleting only a closed row with its `EXIT` note) and the runtime forgets it
@@ -118,6 +120,21 @@ impl NoteBook {
             .filter(|lot| lot.state().phase().is_terminal())
         {
             let pin = lot.state().pin();
+            // 2026-10-28 (item 7): the closing sell's cause, from the lot's own exit ticket.
+            let (rule, text, values) = match lot.closing_exit() {
+                Some((intent, code)) => {
+                    let text = super::manage::rule_ko(&code)
+                        .map_or_else(|| "보유 관리 규칙에 따른 청산".to_owned(), str::to_owned);
+                    let mut values = serde_json::Map::new();
+                    values.insert("intent".into(), serde_json::Value::from(intent));
+                    (code, text, values)
+                }
+                None => (
+                    CLOSED_BEFORE_LOT_NOTES.to_owned(),
+                    "청산 — 보유분 기록을 남기기 전에 닫혀 청산 사유가 없음".to_owned(),
+                    serde_json::Map::new(),
+                ),
+            };
             book.boot_exits.push(LotNoteDraft {
                 position_id: lot.position_id().to_owned(),
                 lot_id: lot.lot_id().as_str().to_owned(),
@@ -136,9 +153,9 @@ impl NoteBook {
                 } else {
                     boot_ns
                 },
-                rule: CLOSED_BEFORE_LOT_NOTES.to_owned(),
-                text: "청산 — 보유분 기록을 남기기 전에 닫혀 청산 사유가 없음".to_owned(),
-                values: serde_json::Map::new(),
+                rule,
+                text,
+                values,
             });
         }
         book

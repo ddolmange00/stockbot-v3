@@ -470,11 +470,11 @@ do = ["record(INSTRUMENT_TAKEN)"]
 code = "INSTRUMENT_TAKEN"
 
 # 2026-10-28 (lead decision on the 10-28 entry diagnosis: 000080 re-bought 4 minutes after its
-# stop-loss, 028670 the next day): after a loss-cutting exit closed a lot of the instrument -
-# EXIT_BY_AVG_STOP_LOSS, THESIS_INVALIDATED, ANTICIPATORY_STOP, the failed breakout, the protection
-# deadline, the after-hours breach, a protective stop under the average - no new entry of it from
-# any strategy for the rest of that session and the whole next one. A take-profit or a stop in
-# profit starts none. Read off the closed lots the runtime restores (a restart keeps it).
+# stop, 028670 the next day; the owner 22:0x: a stop is a stop): after any stop exit closed a lot
+# of the instrument - EXIT_BY_AVG_STOP_LOSS, THESIS_INVALIDATED, ANTICIPATORY_STOP, a protective
+# stop wherever it filled, the failed breakout ... - no new entry of it from any strategy for the
+# rest of that session and the whole next one. Only the take-profit family starts none. Read off
+# the closed lots the runtime restores (a restart keeps it).
 [[row]]
 id = "g12k"
 event = "request"

@@ -2309,7 +2309,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     entry_grade_ungraded: '등급을 매기는 패키지인데 플레이북에 점수 표가 없음 — 등급 없음',
     entry_stock_grade_not_admitted: '셋업 점수는 통과했지만 종목 자체 등급이 진입 허용 등급(기본 S · A) 밖이거나 등급 없음',
     entry_ladder_story_weak: '모으기 사다리인데 카드 이야기 등급이 B · C',
-    entry_reentry_cooldown: '손절로 정리한 종목 — 그 세션 나머지와 다음 세션은 어떤 전략으로도 새로 사지 않음',
+    entry_reentry_cooldown: '손절(익절이 아닌 청산)로 정리한 종목 — 그 세션 나머지와 다음 세션은 어떤 전략으로도 새로 사지 않음',
     entry_rebuy_above_exit: '재매수 관찰 중인데 진입 E 가 익절 가격 아래가 아니거나 지지 셋업이 아님',
     entry_junk_now: '진입 종목이 지금 잡주 규칙에 걸림',
     add_junk_now: '보유 종목이 지금 잡주 규칙에 걸림 — 모든 새 매수 멈춤',

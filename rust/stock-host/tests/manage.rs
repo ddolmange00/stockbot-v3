@@ -7143,8 +7143,22 @@ fn a_stop_loss_exit_starts_a_reentry_cooldown_through_the_next_session() {
     assert_eq!(cause, Cause::ExitByAvgStopLoss);
     let exit = intent_of(&plan);
     h.submit(&exit, close + 1);
-    h.fill(&exit, "fill-stop", 100, 1_442, close + 2);
+    let closed = h.fill(&exit, "fill-stop", 100, 1_442, close + 2);
     assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
+    // Item 7 (2026-10-28): the lot closed by its first exit — its EXIT note names the cause, and so
+    // does the closing sell a boot reads off the closed lot (`ManagedLot::closing_exit`).
+    assert!(
+        closed
+            .notes
+            .iter()
+            .any(|note| note.rule == "EXIT_BY_AVG_STOP_LOSS"),
+        "{:?}",
+        closed.notes
+    );
+    assert_eq!(
+        h.lot(&lot).closing_exit(),
+        Some((exit.clone(), "EXIT_BY_AVG_STOP_LOSS".to_owned()))
+    );
 
     for (day, hms, held) in [
         (0, "15:40:00", true),
@@ -7174,6 +7188,11 @@ fn a_stop_loss_exit_starts_a_reentry_cooldown_through_the_next_session() {
     assert!(
         gates(&h, h.at(1, "10:00:00")).contains_key(&instrument),
         "a restart keeps it"
+    );
+    assert_eq!(
+        h.lot(&lot).closing_exit(),
+        Some((exit.clone(), "EXIT_BY_AVG_STOP_LOSS".to_owned())),
+        "the closed lot restored keeps its closing sell's cause"
     );
     assert!(!gates(&h, h.at(2, "09:00:00")).contains_key(&instrument));
 }

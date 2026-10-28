@@ -2568,7 +2568,7 @@ note = "FIX-1025 C2 (lead D7): a graded (playbook factory) package's risk-sized 
 name = "entry_reentry_cooldown"
 unknown = "skip"
 owner = "de"
-note = "2026-10-28 (lead decision): a loss-cutting exit closed a lot of the instrument this session or the last trading session (PlanMarket::cooldown, read off the closed lots the runtime restores) - no new entry of any strategy (GATE_REENTRY_COOLDOWN)"
+note = "2026-10-28 (lead decision; the owner 22:0x): a stop exit - any closing sell but a take-profit - closed a lot of the instrument this session or the last trading session (PlanMarket::cooldown, read off the closed lots the runtime restores) - no new entry of any strategy (GATE_REENTRY_COOLDOWN)"
 
 [[predicate]]
 name = "entry_rebuy_above_exit"

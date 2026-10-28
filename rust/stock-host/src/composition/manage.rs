@@ -781,23 +781,41 @@ pub struct ReentryCooldown {
     pub exit_at_ns: i64,
 }
 
-/// Whether a lot closed by a sell of `cause` cut a loss — a re-entry cooldown's start (2026-10-28,
-/// lead decision): every [`EXIT_QUOTE_FALLBACK_CAUSES`] (the `X` stop-loss, a starter's
-/// invalidation, the anticipatory stop), the failed breakout, the protection deadline and the
-/// after-hours breach always; a protective stop (§7-1 ③, the TP1 guard's, a person's stop line)
-/// only when `stop`, the stop in force, sat under `average` — one at or over it is a trailing exit
-/// in profit. A take-profit, a disclosure's, a time or a person's own exit never.
-fn cuts_a_loss(cause: Cause, stop: Option<Price>, average: Price) -> bool {
-    if EXIT_QUOTE_FALLBACK_CAUSES.contains(&cause) {
-        return true;
-    }
-    match cause {
-        Cause::FailedBreakout | Cause::ProtectionDeadline | Cause::AfterHoursBreach => true,
-        Cause::Rule(Rule::ProtectiveStop) | Cause::Tp1GuardStop | Cause::HumanStopLine => {
-            stop.is_some_and(|stop| stop.scale() == average.scale() && stop.raw() < average.raw())
-        }
-        _ => false,
-    }
+/// Whether a lot closed by a sell of `cause` starts its instrument's re-entry cooldown (2026-10-28,
+/// lead decision; the owner 22:0x on 000080's 10-23 protective stop that sold flat after fees — a
+/// stop is a stop): every closing sell — the loss-cutting ones ([`EXIT_QUOTE_FALLBACK_CAUSES`]), a
+/// protective stop wherever it filled, over the average too — but the take-profit family:
+/// `EXIT_BY_AVG_TAKE_PROFIT`, the zone's and the band's rejection take-profits, the band's unclear
+/// half, the day surge's part, TP1 / TP2 and FLOW-1018's TP2 line, the scenario target and a
+/// person's take-profit line.
+fn starts_cooldown(cause: Cause) -> bool {
+    !matches!(
+        cause,
+        Cause::ExitByAvgTakeProfit
+            | Cause::ZoneRejectTakeProfit
+            | Cause::BandRejectTakeProfit
+            | Cause::BandUnclearHalf
+            | Cause::DaySurgePart
+            | Cause::Tp2TakeProfit
+            | Cause::TargetReached
+            | Cause::HumanTp
+            | Cause::Rule(Rule::TakeProfit1 | Rule::TakeProfit2)
+    )
+}
+
+/// The cause code a `pm:` sell's intent id names (`pm:<lot>:<CODE>:<decided_at_ns>`), for a sell
+/// whose ticket the lot does not hold (2026-10-28 item 7: every `EXIT` note names its cause).
+fn intent_cause_code(intent_id: &str) -> Option<&str> {
+    let rest = intent_id.strip_prefix("pm:")?;
+    let mut parts = rest.rsplit(':');
+    let at = parts.next()?;
+    let code = parts.next()?;
+    (at.bytes().all(|byte| byte.is_ascii_digit())
+        && !code.is_empty()
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'))
+    .then_some(code)
 }
 
 /// How long a loss-cutting exit ([`EXIT_QUOTE_FALLBACK_CAUSES`]) waits on the market's data
@@ -3904,7 +3922,7 @@ pub struct ManageMemory {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     day_climax: Option<profile::ClimaxMemory>,
     /// 2026-10-28 (lead decision, the re-entry cooldown): the loss-cutting exit that closed the lot
-    /// ([`cuts_a_loss`]) — no new entry of its instrument, of any strategy, for the rest of that
+    /// ([`starts_cooldown`]) — no new entry of its instrument, of any strategy, for the rest of that
     /// session and the whole next one ([`ManageRuntime::cooldown_gates`]); absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cooldown: Option<ReentryCooldown>,
@@ -4741,6 +4759,30 @@ impl ManagedLot {
     /// `<account>:<lot>`.
     pub fn position_id(&self) -> &str {
         &self.position_id
+    }
+
+    /// The sell that closed the lot — its intent id and its cause's code — for an `EXIT` note
+    /// stated after the close (2026-10-28 item 7, `lot_notes.rs`'s boot notes): the latest exit
+    /// ticket that filled (the latest decision instant its intent id ends with), else the latest
+    /// one at all; the cause the ticket was issued under, else the one its intent id names. `None`
+    /// without an exit ticket.
+    pub fn closing_exit(&self) -> Option<(String, String)> {
+        let at = |intent: &str| {
+            intent
+                .rsplit(':')
+                .next()
+                .and_then(|at| at.parse::<i64>().ok())
+                .unwrap_or(0)
+        };
+        let latest = |filled: bool| {
+            self.memory
+                .exits
+                .iter()
+                .filter(|(_, ticket)| !filled || ticket.order.state == Some(OrderState::Filled))
+                .max_by_key(|(intent, _)| at(intent))
+                .map(|(intent, ticket)| (intent.clone(), ticket.cause.code().to_owned()))
+        };
+        latest(true).or_else(|| latest(false))
     }
 
     /// An open starter lot of `candidate` whose main entry is still planned.
@@ -12531,7 +12573,7 @@ fn close_out(
     // 2026-10-28 (lead decision): a loss-cutting exit starts its instrument's re-entry cooldown.
     if bought_any
         && let Some(cause) = fact.and_then(|fact| lot.memory.exit_cause(&fact.intent_id))
-        && cuts_a_loss(cause, lot.state.stop(), lot.state.avg_price())
+        && starts_cooldown(cause)
     {
         lot.memory.cooldown = Some(ReentryCooldown {
             cause: cause.code().to_owned(),
@@ -12582,7 +12624,7 @@ fn price_value(price: Price) -> serde_json::Value {
 }
 
 /// The registry's Korean line of a management or exit rule's code, when it has one.
-fn rule_ko(code: &str) -> Option<&'static str> {
+pub(super) fn rule_ko(code: &str) -> Option<&'static str> {
     ["pm", "exit"].into_iter().find_map(|owner| {
         stock_reasons::Owner::from_id(owner)
             .and_then(|owner| stock_reasons::Reason::parse(owner, code))
@@ -12703,10 +12745,19 @@ fn note_exit(
             rule_ko(cause.code())
                 .map_or_else(|| "보유 관리 규칙에 따른 청산".to_owned(), str::to_owned),
         ),
-        (Some(_), None) => (
-            Cause::Execution.code().to_owned(),
-            "체결로 보유가 모두 정리됨".to_owned(),
-        ),
+        // 2026-10-28 (item 7): a sell the lot holds no ticket of still names its cause when its
+        // intent id does.
+        (Some(fact), None) => match intent_cause_code(&fact.intent_id) {
+            Some(code) => (
+                code.to_owned(),
+                rule_ko(code)
+                    .map_or_else(|| "보유 관리 규칙에 따른 청산".to_owned(), str::to_owned),
+            ),
+            None => (
+                Cause::Execution.code().to_owned(),
+                "체결로 보유가 모두 정리됨".to_owned(),
+            ),
+        },
     };
     let mut values = serde_json::Map::new();
     if let Some(fact) = fact {
@@ -16997,13 +17048,10 @@ fn withdrawable(lot: &ManagedLot) -> bool {
 mod tests {
     use super::*;
 
-    /// 2026-10-28 (lead decision, the re-entry cooldown): which closing sells cut a loss — the
-    /// loss-cutting exits always; a protective stop only under the average (at or over it, a
-    /// trailing exit in profit); a take-profit, a time stop or a person's exit never.
+    /// 2026-10-28 (lead decision; the owner 22:0x): every closing sell starts the cooldown — a
+    /// protective stop wherever it filled — and no take-profit does.
     #[test]
-    fn only_a_loss_cutting_exit_starts_a_cooldown() {
-        let price = |raw: i64| Price::new(raw, 0).expect("price");
-        let average = price(10_000);
+    fn every_stop_exit_starts_a_cooldown_and_no_take_profit_does() {
         for cause in [
             Cause::ExitByAvgStopLoss,
             Cause::ThesisInvalidated,
@@ -17011,39 +17059,45 @@ mod tests {
             Cause::FailedBreakout,
             Cause::ProtectionDeadline,
             Cause::AfterHoursBreach,
-        ] {
-            assert!(cuts_a_loss(cause, None, average), "{cause:?}");
-        }
-        for cause in [
             Cause::Rule(Rule::ProtectiveStop),
+            Cause::Rule(Rule::Giveback),
             Cause::Tp1GuardStop,
             Cause::HumanStopLine,
+            Cause::HumanProtect,
         ] {
-            assert!(cuts_a_loss(cause, Some(price(9_500)), average), "{cause:?}");
-            assert!(
-                !cuts_a_loss(cause, Some(price(10_000)), average),
-                "{cause:?}"
-            );
-            assert!(
-                !cuts_a_loss(cause, Some(price(10_400)), average),
-                "{cause:?}"
-            );
+            assert!(starts_cooldown(cause), "{cause:?}");
         }
         for cause in [
             Cause::ExitByAvgTakeProfit,
             Cause::ZoneRejectTakeProfit,
             Cause::BandRejectTakeProfit,
+            Cause::BandUnclearHalf,
+            Cause::DaySurgePart,
             Cause::Tp2TakeProfit,
             Cause::TargetReached,
-            Cause::HumanProtect,
-            Cause::AdverseDisclosure,
-            Cause::Rule(Rule::TimeStop),
+            Cause::HumanTp,
+            Cause::Rule(Rule::TakeProfit1),
+            Cause::Rule(Rule::TakeProfit2),
         ] {
-            assert!(
-                !cuts_a_loss(cause, Some(price(9_500)), average),
-                "{cause:?}"
-            );
+            assert!(!starts_cooldown(cause), "{cause:?}");
         }
+    }
+
+    /// 2026-10-28 (item 7): a `pm:` sell's intent id names its cause; any other id names none.
+    #[test]
+    fn a_pm_intent_names_its_cause() {
+        assert_eq!(
+            intent_cause_code(
+                "pm:lot:starter:000080:S04_SWING_BREAKOUT@1.8.0:D1_SETUP_A2_BOX_BREAKOUT_T2:DAYS:1@1792713903586830900:PROTECTIVE_STOP:1792725981618981800"
+            ),
+            Some("PROTECTIVE_STOP")
+        );
+        assert_eq!(
+            intent_cause_code("pm:lot:x:EXIT_BY_AVG_STOP_LOSS:17"),
+            Some("EXIT_BY_AVG_STOP_LOSS")
+        );
+        assert_eq!(intent_cause_code("buy:KRX:005930@1"), None);
+        assert_eq!(intent_cause_code("pm:lot:x:not_a_code:17"), None);
     }
 
     /// FLOW-1018 §1-5 rule 4 (lead 10-18): the absorption add of a 유증 A the lot trimmed on is
