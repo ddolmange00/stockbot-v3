@@ -10202,15 +10202,8 @@ fn is_quote_refusal(refusal: &str) -> bool {
 /// ends: no book ends a market lane's.
 fn is_freshness_refusal(refusal: &str) -> bool {
     let code = refusal_code(refusal);
-    [
-        DenyReason::QuoteStale,
-        DenyReason::QuoteQualityNotHealthy,
-        DenyReason::QuoteRequired,
-        DenyReason::MarketQualityNotHealthy,
-        DenyReason::MarketStale,
-    ]
-    .iter()
-    .any(|reason| reason.code() == code)
+    let market = [DenyReason::MarketQualityNotHealthy, DenyReason::MarketStale];
+    is_quote_refusal(refusal) || market.iter().any(|reason| reason.code() == code)
 }
 
 /// FIX-1028: the `X` stop-loss of `lot` was held or refused on the market's data (`block`) at
