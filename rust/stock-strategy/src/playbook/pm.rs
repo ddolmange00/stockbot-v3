@@ -332,7 +332,8 @@ pub const MOM_DAY_LOW_CODE: &str = "PM_MOM_DAY_LOW";
 /// D1 low or the last confirmed intraday low, the higher, less the cushion.
 pub const OVERHEAT_TIGHTEN_CODE: &str = "PM_OVERHEAT_TIGHTEN";
 
-/// FLOW-1018 §1-7 '프로필' (swing): the D1 confirmed higher low less ⌈0.3 D1 ATR⌉ (pm `b3s`).
+/// FLOW-1018 §1-7 '프로필' (swing): the swing trail — the higher of the D1 confirmed higher low less
+/// ⌈0.5 D1 ATR⌉ and the highest D1 close since the fill less ⌈2 D1 ATR⌉ (pm `b3s`, 2026-10-29).
 pub const SWING_LOW_D1_CODE: &str = "PM_SWING_LOW_D1";
 /// FLOW-1018 §1-7 '프로필' (swing): a strong band broken out of, confirmed — the stop to just under
 /// the band (pm `b9_band`).

@@ -2263,7 +2263,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     profile_day: '관리 프로필 = 단타',
     profile_swing: '관리 프로필 = 스윙',
     day_trail_started: '단타 로트 트레일 시작(TP1 도달 · 급등 잡힘 · 진짜 본절로 TP 선 면제)',
-    d1_higher_low_known: '체결 뒤 확정 일봉 높은 저점과 일봉 ATR 알려짐(스윙 트레일 기준)',
+    swing_trail_known: '스윙 트레일 가격 있음 — 일봉 ATR 과 확정 일봉 높은 저점 또는 체결 뒤 일봉 종가',
+    swing_third_due: '체결 뒤 일봉 종가가 평단 + 진입 일봉 ATR 2 배 이상, 3분의 1 익절 전',
+    swing_third_taken: '스윙 +2 ATR 3분의 1 익절 끝남 — 추적 손절 시작',
     day_climax_seen: '단타 로트 장중 클라이맥스 잡힘(15분봉 범위 ≥ ATR 2 배 · 같은 시각 거래량 3 배 이상 · 평단 위 마감)',
     day_surge_part_due: '급등 몫 1/3 아직 안 팔았고 진짜 본절 있음',
     // 강한 지지·저항대
@@ -3504,6 +3506,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PROTECTIVE_STOP: '손절',
     PROTECTION_DEADLINE: '보호 기한 청산',
     EXIT_DAY_SURGE_PART: '급등 부분 익절',
+    EXIT_SWING_THIRD_PART: '스윙 +2 ATR 3분의 1 익절',
     FAILED_BREAKOUT: '돌파 실패 청산',
     TAKE_PROFIT: '익절',
     INVALIDATION: '무효화 청산',

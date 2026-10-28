@@ -27,7 +27,7 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
         // FIX-1025 H6: the pullback-low pyramid's stop ([`pyramid_pullback_stop`]).
         "pyramid_pullback_stop" => pyramid_pullback_stop(c, row),
         // FLOW-1018 §1-7 '구현 10-18 — 프로필': the swing trail, a swing breakout's floor.
-        "d1_hl_less_cushion" => swing_trail(c),
+        "swing_trail_level" => swing_trail(c),
         "band_floor_less_cushion" => band_floor(c.lot),
         // G2 strategy audit L2: the low of the day lot's latest intraday climax bar.
         "day_climax_low" => c
@@ -131,12 +131,18 @@ pub(super) fn protected_zone_level(c: &LotCtx<'_>) -> Option<Price> {
     super::super::protected_raise(c.lot, zone, buffer)
 }
 
-/// FLOW-1018 §1-7 '구현 10-18 — 프로필' (swing): the D1 confirmed higher low since the fill less
-/// ⌈0.3 D1 ATR14⌉ (`playbook::profile::swing_trail_level` over the bar's `ladder_facts`); none
-/// without either.
+/// FLOW-1018 §1-7 '구현 10-18 — 프로필' (swing; 2026-10-29, the position-management audit's #9): the
+/// higher of the D1 confirmed higher low since the fill less ⌈0.5 D1 ATR14⌉ and the highest D1
+/// close since the fill less ⌈2 D1 ATR14⌉ (`playbook::profile::swing_trail_level` over the bar's
+/// `ladder_facts` and `highest_d1_close`); none without the ATR or both.
 pub(super) fn swing_trail(c: &LotCtx<'_>) -> Option<Price> {
-    let facts = c.bar?.ladder?;
-    stock_strategy::playbook::profile::swing_trail_level(facts.daily_higher_low?, facts.daily_atr?)
+    let bar = c.bar?;
+    let facts = bar.ladder?;
+    stock_strategy::playbook::profile::swing_trail_level(
+        facts.daily_higher_low,
+        bar.highest_d1_close,
+        facts.daily_atr?,
+    )
 }
 
 /// FLOW-1018 §1-7 '프로필' (swing): a strong band broken out of, confirmed — the floor just under

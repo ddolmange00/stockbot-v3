@@ -98,7 +98,7 @@ const BAR_LEVELS: [&str; 13] = [
     "entry_bar_low",
     "overheat_tighten_level",
     "absorb_x_less_cushion",
-    "d1_hl_less_cushion",
+    "swing_trail_level",
     "band_floor_less_cushion",
     "day_climax_low",
     "pyramid_pullback_stop",
@@ -140,8 +140,11 @@ pub(in crate::composition::manage) struct BarFacts {
     /// The latest completed D1 bar's low (FLOW-1018 §1-7 overheat tighten's level).
     pub(super) prior_d1_low: Option<Price>,
     /// The latest completed D1 bar's close and end, UTC ns (2026-10-29: the failed breakout's
-    /// judgment, `breakout_failed_d1`).
+    /// judgment, `breakout_failed_d1`; the swing third's, `swing_third_due`).
     pub(super) last_d1: Option<(Price, i64)>,
+    /// The highest completed D1 close of the bars ended after the lot's first fill (2026-10-29:
+    /// the swing trail's chandelier, `swing_trail_level`).
+    pub(super) highest_d1_close: Option<Price>,
     /// FLOW-1018 §1-5 rule 4: the fired absorption reclaim's (F4) invalidation, from the view's
     /// judged `STRUCTURE.SETUPS` — the absorption add's floor less the cushion.
     pub(super) absorb_x: Option<Price>,
@@ -293,6 +296,7 @@ fn mark_part_taken(lot: &mut ManagedLot, cause: Cause) {
                 surge.part_taken = true;
             }
         }
+        Cause::SwingThirdPart => lot.memory.swing_third_taken = true,
         _ => {}
     }
 }
@@ -847,9 +851,15 @@ pub(in crate::composition::manage) fn bar_tick(
         _ => ZoneLanes::default(),
     };
     let held = held_setups(view, scale);
-    let last_daily = readable_bars(input.bars, lot.instrument(), Timeframe::D1, scale, now)
-        .last()
-        .copied();
+    let daily = readable_bars(input.bars, lot.instrument(), Timeframe::D1, scale, now);
+    let last_daily = daily.last().copied();
+    let highest_d1_close = lot.memory.first_fill_ns.and_then(|first| {
+        daily
+            .iter()
+            .filter(|(_, end)| *end > first)
+            .map(|(daily, _)| daily.close())
+            .max_by_key(|close| close.raw())
+    });
     let facts = BarFacts {
         judgeable: judge.session_ok && actionable(quality),
         x_focus,
@@ -863,6 +873,7 @@ pub(in crate::composition::manage) fn bar_tick(
         event_bar_end_ns: bar.provenance.occurred_at_ns,
         prior_d1_low: last_daily.map(|(daily, _)| daily.low()),
         last_d1: last_daily.map(|(daily, end)| (daily.close(), end)),
+        highest_d1_close,
         absorb_x: held.as_ref().and_then(|(_, named)| {
             named
                 .iter()
@@ -1266,7 +1277,7 @@ pub(in crate::composition::manage) fn bar_tick(
                     Some("overheat_tighten_level") => Some(playbook_pm::OVERHEAT_TIGHTEN_CODE),
                     Some("absorb_x_less_cushion") => Some(playbook_pm::ABSORB_FLOOR_CODE),
                     // FLOW-1018 §1-7 '구현 10-18 — 프로필'.
-                    Some("d1_hl_less_cushion") => Some(playbook_pm::SWING_LOW_D1_CODE),
+                    Some("swing_trail_level") => Some(playbook_pm::SWING_LOW_D1_CODE),
                     Some("band_floor_less_cushion") => Some(playbook_pm::BAND_BREAKOUT_FLOOR_CODE),
                     // G2 strategy audit L2: the day lot's intraday climax bar's low.
                     Some("day_climax_low") => Some(playbook_pm::DAY_CLIMAX_CODE),

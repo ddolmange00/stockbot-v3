@@ -143,15 +143,17 @@ when = "playbook_lot AND pb_risk_defined AND profile_day AND legs_done AND day_t
 do = ["raise_stop(trail_swing_low)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
-# Swing: after TP1 (the guard set, or waived), the D1 confirmed higher low less ceil(0.3 D1 ATR)
-# (STRATEGY §7-1 step 2) - the day's noise never trails a swing. G2 strategy audit L1 (lead
-# 10-18): TP1 only - a true break-even before TP1 keeps the lot on its support and structure.
+# Swing: after TP1 (the guard set, or waived) or the +2 ATR third (exit x14), the higher of the D1
+# confirmed higher low less ceil(0.5 D1 ATR) and the highest D1 close since the fill less ceil(2 D1
+# ATR) - the day's noise never trails a swing (2026-10-29, the position-management audit's #9: the
+# cushion 0.3 -> 0.5 and the 2-ATR chandelier; the raise's room floor of 1 entry ATR over it). G2
+# strategy audit L1 (lead 10-18): a true break-even alone does not start it.
 [[row]]
 id = "b3s"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_swing AND legs_done AND tp1_guard_or_waived AND d1_higher_low_known"
-do = ["raise_stop(d1_hl_less_cushion)", "emit(pm_reason)"]
+when = "playbook_lot AND pb_risk_defined AND profile_swing AND legs_done AND (tp1_guard_or_waived OR swing_third_taken) AND swing_trail_known"
+do = ["raise_stop(swing_trail_level)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
 # 2026-10-29 (the position-management audit's #4): b8be (the fast break-even - the trail lane's

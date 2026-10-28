@@ -809,6 +809,7 @@ fn starts_cooldown(cause: Cause) -> bool {
             | Cause::BandRejectTakeProfit
             | Cause::BandUnclearHalf
             | Cause::DaySurgePart
+            | Cause::SwingThirdPart
             | Cause::Tp2TakeProfit
             | Cause::TargetReached
             | Cause::HumanTp
@@ -1403,9 +1404,13 @@ pub enum Cause {
     /// FLOW-1018 §1-7 '프로필': a swing lot's unclear verdict at a strong band — half the lot's
     /// take-profit, the TP1 guard's shares when the guard is set (exit `x12`, once a lot).
     BandUnclearHalf,
-    /// FLOW-1018 §1-7 '프로필': a day lot's surge — a third's take-profit once its break-even stands
-    /// (exit `x13`, once a lot).
+    /// FLOW-1018 §1-7 '프로필': a day lot's surge — a third's take-profit on the surge itself (exit
+    /// `x13`, once a lot; 2026-10-29: the break-even it waited for, pm `b8s`, is gone).
     DaySurgePart,
+    /// 2026-10-29 (the position-management audit's #9): a swing lot's completed D1 close 2 D1 ATR
+    /// (at entry) over its average — a third's take-profit (exit `x14`, once a lot); the trail
+    /// runs after it.
+    SwingThirdPart,
 }
 
 impl Cause {
@@ -1454,6 +1459,7 @@ impl Cause {
             Cause::BandRejectTakeProfit => "EXIT_BAND_REJECT_TAKE_PROFIT",
             Cause::BandUnclearHalf => "EXIT_BAND_UNCLEAR_HALF",
             Cause::DaySurgePart => "EXIT_DAY_SURGE_PART",
+            Cause::SwingThirdPart => "EXIT_SWING_THIRD_PART",
         }
     }
 
@@ -1497,6 +1503,7 @@ impl Cause {
             "EXIT_BAND_REJECT_TAKE_PROFIT" => Cause::BandRejectTakeProfit,
             "EXIT_BAND_UNCLEAR_HALF" => Cause::BandUnclearHalf,
             "EXIT_DAY_SURGE_PART" => Cause::DaySurgePart,
+            "EXIT_SWING_THIRD_PART" => Cause::SwingThirdPart,
             other => match (
                 stock_strategy::playbook::pm::Invalidation::from_code(other),
                 ZoneMark::from_code(other),
@@ -3959,6 +3966,10 @@ pub struct ManageMemory {
     /// a live entry (`HoldReason::EntryLive`) and when — at most one M15 bar of it a session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     entry_live_hold: Option<EntryLiveHold>,
+    /// 2026-10-29 (the position-management audit's #9): the swing lot's +2 ATR third taken (exit
+    /// `x14`'s sale registered, or a third of no share) — once a lot; the swing trail runs after it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    swing_third_taken: bool,
     /// FLOW-1018 §1-7 '프로필': the rebuy watch a swing lot leaves at a strong band's rejection
     /// ([`profile::RebuyWatch`]), in force once the lot is closed; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -10391,7 +10402,7 @@ const UNSOLD_CANCEL: &str = "the venue ended the sale with nothing sold";
 pub(super) const fn system_reduce(cause: Cause) -> bool {
     matches!(
         cause,
-        Cause::AdverseReduce | Cause::BandUnclearHalf | Cause::DaySurgePart
+        Cause::AdverseReduce | Cause::BandUnclearHalf | Cause::DaySurgePart | Cause::SwingThirdPart
     )
 }
 
@@ -11073,6 +11084,7 @@ fn open_lot(
         rebuy: None,
         cooldown: None,
         entry_live_hold: None,
+        swing_third_taken: false,
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
         sidecar_contained: false,
@@ -12110,6 +12122,7 @@ fn restore_part(
                 surge.part_taken = false;
             }
         }
+        Cause::SwingThirdPart => lot.memory.swing_third_taken = false,
         Cause::AdverseReduce => {
             let trimmed: Vec<String> = lot
                 .memory
@@ -17216,6 +17229,7 @@ mod tests {
             Cause::BandRejectTakeProfit,
             Cause::BandUnclearHalf,
             Cause::DaySurgePart,
+            Cause::SwingThirdPart,
             Cause::Tp2TakeProfit,
             Cause::TargetReached,
             Cause::HumanTp,
@@ -17558,6 +17572,7 @@ mod tests {
                 Cause::BandRejectTakeProfit,
                 Cause::BandUnclearHalf,
                 Cause::DaySurgePart,
+                Cause::SwingThirdPart,
             ])
             .chain(stock_strategy::playbook::pm::Invalidation::ALL.map(Cause::PlaybookInvalid))
             .chain(ZoneMark::ALL.map(Cause::Zone))

@@ -16,7 +16,7 @@
 
 [table]
 machine = "exit"
-version = "exit.2026-10-29.2"
+version = "exit.2026-10-29.3"
 params = ["anticipatory_rvol_min"]
 events = ["bar", "mark", "ext", "clock", "close_window", "disclosure", "human", "d1_settled", "candidate_closed"]
 
@@ -236,6 +236,19 @@ event = "bar"
 when = "day_surge_part_due AND NOT human_manual_lot AND lot_holds_shares AND NOT lot_exiting_or_terminal AND NOT ca_suspect_active AND NOT person_take_profit_held"
 do = ["sell.part(THIRD, TAKE_PROFIT)"]
 code = "EXIT_DAY_SURGE_PART"
+
+# 2026-10-29 (the position-management audit's #9, the coordinator - 15:40): a swing lot whose
+# completed D1 close since the fill stands 2 D1 ATR (at entry) over its average takes a third,
+# once a lot; the swing trail (pm b3s) runs after it. The audit's replay: of the trades that
+# reached +2 ATR, the share that kept +1 ATR or more went 30 -> 60 % (KR), 45 -> 65 % (US). An
+# ATR-multiple partial, not a fixed price target; a person's lot sells none (as x12, x13).
+[[row]]
+id = "x14"
+independent = true
+event = "bar"
+when = "swing_third_due AND profile_swing AND NOT human_manual_lot AND lot_holds_shares AND NOT lot_exiting_or_terminal AND NOT ca_suspect_active AND NOT person_take_profit_held"
+do = ["sell.part(THIRD, TAKE_PROFIT)"]
+code = "EXIT_SWING_THIRD_PART"
 
 # ── a reduce filing's third (FLOW-1018 §1-5) ─────────────────────────────────────
 # 감자·불성실공시·유증·CB/BW since the entry (the existential six are x1's, whole): a third of the

@@ -408,7 +408,7 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
 /// | day_trail_started | F | T | F | — | — | — | — |
 /// | day_climax_seen | F | F | T | — | — | — | — |
 /// | tp1_guard_or_waived · true_breakeven_done | — | — | — | T · F | F · T | T · — | T · — |
-/// | d1_higher_low_known | — | — | — | T | T | — | — |
+/// | swing_trail_known | — | — | — | T | T | — | — |
 /// | band_breakout_floor_known | — | — | — | T | F | — | — |
 /// | the pullback-high add and the pyramid guard | — | — | — | — | — | T | T |
 #[test]
@@ -440,7 +440,8 @@ fn the_profile_rows_follow_the_traced_subjects() {
             ("day_climax_seen", pattern("FFT----")),
             ("tp1_guard_or_waived", pattern("---TFTT")),
             ("true_breakeven_done", pattern("---FT--")),
-            ("d1_higher_low_known", pattern("---TT--")),
+            ("swing_trail_known", pattern("---TT--")),
+            ("swing_third_taken", pattern("---FF--")),
             ("band_breakout_floor_known", pattern("---TF--")),
             ("pyramid_enabled", pattern(adds)),
             ("sleeve_swing", pattern(adds)),

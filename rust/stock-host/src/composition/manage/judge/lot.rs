@@ -770,7 +770,26 @@ impl Family for LotCtx<'_> {
                     _ => false,
                 })
             }),
-            "d1_higher_low_known" => truth(|c, _| Ok(super::levels::swing_trail(c).is_some())),
+            "swing_trail_known" => truth(|c, _| Ok(super::levels::swing_trail(c).is_some())),
+            // 2026-10-29 (the position-management audit's #9): the swing third — a completed D1
+            // close since the fill 2 D1 ATR (at entry) over the average, not taken yet; taken.
+            "swing_third_due" => truth(|c, _| {
+                let (Some((close, end)), Some(first), Some(atr)) = (
+                    c.bar()?.last_d1,
+                    c.lot.memory.first_fill_ns,
+                    c.lot.memory.atr_at_entry,
+                ) else {
+                    return Ok(false);
+                };
+                Ok(!c.lot.memory.swing_third_taken
+                    && end > first
+                    && stock_strategy::playbook::profile::swing_third_due(
+                        close,
+                        c.lot.state.avg_price(),
+                        atr,
+                    ))
+            }),
+            "swing_third_taken" => truth(|c, _| Ok(c.lot.memory.swing_third_taken)),
             // G2 strategy audit L2: a day lot's intraday climax latched (pm `b10d`).
             "day_climax_seen" => truth(|c, _| Ok(c.lot.memory.day_climax.is_some())),
             // The surge's third: once, on the surge itself (2026-10-29, audit #4: the break-even

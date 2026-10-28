@@ -746,7 +746,7 @@ retired = { since = "2026-10-29", why = "관리 감사 #4 — pm b8s 삭제: 급
 
 [[reason]]
 code = "PM_SWING_LOW_D1"
-ko = "스윙 일봉 트레일 — 확정된 일봉 높은 저점 아래 0.3 ATR 로 손절 상향"
+ko = "스윙 일봉 트레일 — 확정 일봉 높은 저점 − 0.5 ATR 와 체결 뒤 최고 일봉 종가 − 2 ATR 중 높은 쪽으로 손절 상향"
 kind = "decision"
 severity = "notice"
 measure = ["pm_events"]

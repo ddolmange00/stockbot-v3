@@ -1069,10 +1069,22 @@ owner = "de"
 note = "a day lot's trail runs: its TP1 reached (pm.tp1 Lined), its surge latched, or its TP lines waived and the trail lane's confirmed swing low at or over the average plus the round trip (2026-10-29: no break-even lift starts it - b8be is gone)"
 
 [[predicate]]
-name = "d1_higher_low_known"
+name = "swing_trail_known"
 unknown = "skip"
 owner = "de"
-note = "the D1 confirmed higher low since the fill and the D1 ATR14 price (ladder_facts' daily_higher_low, daily_atr): the swing trail's level"
+note = "2026-10-29 (audit #9): the swing trail prices - the D1 ATR14 known and the D1 confirmed higher low since the fill or a completed D1 close since it (the chandelier): pm b3s's level swing_trail_level"
+
+[[predicate]]
+name = "swing_third_due"
+unknown = "skip"
+owner = "de"
+note = "2026-10-29 (audit #9): the latest completed D1 close, its bar ended after the first fill, at or over the average plus ceil(2 x the lot's D1 ATR at entry), the third not taken yet: exit x14"
+
+[[predicate]]
+name = "swing_third_taken"
+unknown = "skip"
+owner = "de"
+note = "2026-10-29 (audit #9): the swing lot's +2 ATR third taken (x14's sale registered, or a third of no share): pm b3s's trail starts"
 
 [[predicate]]
 name = "day_climax_seen"
@@ -2706,7 +2718,7 @@ name = "overheat_tighten_level"
 # profile's break-even (the average plus the round trip, up on the tick grid), a swing breakout's
 # floor (floor(band lo x (1 - b)) less the entry's cushion).
 [[level]]
-name = "d1_hl_less_cushion"
+name = "swing_trail_level"
 
 [[level]]
 name = "band_floor_less_cushion"

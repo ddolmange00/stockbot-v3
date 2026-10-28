@@ -193,6 +193,7 @@ pub(super) const fn person_holds(cause: Cause) -> bool {
             | Cause::BandRejectTakeProfit
             | Cause::BandUnclearHalf
             | Cause::DaySurgePart
+            | Cause::SwingThirdPart
             | Cause::AdverseReduce
     )
 }

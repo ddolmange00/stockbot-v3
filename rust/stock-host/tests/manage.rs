@@ -10103,6 +10103,49 @@ fn a_zone_breakout_lifts_neither_the_stop_nor_x_and_its_add_waits_for_tp1() {
     assert_eq!(zone.pending_add, Some("PM_ADD_ZONE_BREAKOUT"));
 }
 
+/// 2026-10-29 (the position-management audit's #9): a swing playbook lot — 100 at 1,500, its D1 ATR
+/// at entry 30 — whose day-0 D1 close 1,570 stands over 1,500 + ⌈2 × 30⌉ = 1,560 takes a third on
+/// day 1's first bar (`EXIT_SWING_THIRD_PART`, 33 shares), once; its trail then runs on the next
+/// bar (pm `b3s`): the highest D1 close since the fill less ⌈2 D1 ATR14⌉, under the raise's room
+/// floor (the close 1,575 less the entry ATR 30).
+#[test]
+fn a_swing_lot_takes_a_third_two_atr_up_and_then_trails() {
+    let (mut h, lot) = zone_lot(&[]);
+    open_gates(&mut h, INSTRUMENT);
+    h.instrument(INSTRUMENT).book = Some(book(1_569, 1_570));
+    ladder_days(&mut h, 0, &[[1_545, 1_575, 1_570]]);
+    let third = h.bar_with(BarSpec::at(1, 1, [1_565, 1_575, 1_560, 1_570]));
+    let sold: Vec<_> = plans(&third)
+        .into_iter()
+        .filter(|(_, cause, _)| *cause == Cause::SwingThirdPart)
+        .collect();
+    assert_eq!(sold.len(), 1, "{:?}", third.outputs);
+    let (side, qty, _, _) = order_of(&sold[0].2);
+    assert_eq!((side, qty), (Side::Sell, 33));
+    let intent = intent_of(&sold[0].2);
+    let at = h.at(1, "09:15:05");
+    h.submit(&intent, at);
+    h.fill(&intent, "fill-third", 33, 1_570, at);
+    assert_eq!(h.state(&lot).qty(), shares(67));
+
+    let trail = h.bar_with(BarSpec::at(1, 2, [1_570, 1_580, 1_566, 1_575]));
+    assert!(
+        !plans(&trail)
+            .iter()
+            .any(|(_, cause, _)| *cause == Cause::SwingThirdPart),
+        "once a lot: {:?}",
+        trail.outputs
+    );
+    assert_eq!(
+        rung(&trail),
+        Some(Rule::StructureBreakeven),
+        "{:?}",
+        trail.outputs
+    );
+    let stop = h.state(&lot).stop().expect("stop").raw();
+    assert!(stop > 1_400 && stop <= 1_545, "{stop}");
+}
+
 /// One run of the breakout above (`restart`: the runtime restored from its snapshot between the
 /// watch and the breakout): the harness, the lot and the two bars' batches.
 fn zone_breakout_run(restart: bool) -> (Harness, Lot, ManageBatch, ManageBatch) {

@@ -46,7 +46,8 @@
 //! |---|---|---|
 //! | break-even | fast: the trail lane's confirmed low over the average plus the round trip · a surge ([`day_surge`], 2 × D1 ATR over the prior close) | late: the support-confirmed raise only (no intraday or 1.5 R fallback) |
 //! | at TP1 | the whole lot's stop to `TP1 − ⌈0.3·D⌉` (a line, every share) | the TP1 guard (half at `TP1 − ⌈0.3·D⌉`), the rest on structure |
-//! | trail | the trail lane's confirmed swing low (M15; PB-MOM's M3) after TP1 or the surge | the D1 confirmed higher low less ⌈0.3 D1 ATR⌉ ([`SWING_TRAIL_CUSHION_ATR_PPM`]) after TP1 only (G2 strategy audit L1: a true break-even alone does not start it) |
+//! | trail | the trail lane's confirmed swing low (M15; PB-MOM's M3) after TP1 or the surge | the higher of the D1 confirmed higher low less ⌈0.5 D1 ATR⌉ and the highest D1 close since the fill less ⌈2 D1 ATR⌉ ([`swing_trail_level`]) after TP1 or the +2 ATR third (G2 strategy audit L1: a true break-even alone does not start it) |
+//! | the third | — | a completed D1 close 2 D1 ATR (at entry) over the average: a third, once a lot ([`swing_third_due`], exit `x14`; 2026-10-29) |
 //! | climax | the surge: a third taken ([`DAY_SURGE_PART`]) and the M15 trail started · the intraday climax ([`day_climax`], G2 strategy audit L2): a completed M15 bar of range ≥ 2 M15 ATR on ≥ 3 × its time's volume closing over the average — the stop to its low, raise-only [U] | the D1 overheat tighten |
 //! | pyramid | none | while the stop is at or over the average (the pyramid guard) |
 //!
@@ -127,9 +128,21 @@ pub fn day_climax(bar: &Bar, atr: Price, expected: i64, average: Price) -> bool 
         && bar.close().raw() > average.raw()
 }
 
-/// The swing trail's cushion under the D1 confirmed higher low, D1 ATR14 ppm (0.3, STRATEGY §7-1
-/// step 2's cushion) [U].
-pub const SWING_TRAIL_CUSHION_ATR_PPM: u32 = 300_000;
+/// The swing trail's cushion under the D1 confirmed higher low, D1 ATR14 ppm — 0.5 since
+/// 2026-10-29 (the position-management audit's #9, the coordinator: "higher low − 0.5 ATR with the
+/// 1-ATR room floor"; it was 0.3, STRATEGY §7-1 step 2's) [U].
+pub const SWING_TRAIL_CUSHION_ATR_PPM: u32 = 500_000;
+
+/// 2026-10-29 (the position-management audit's #9): the swing trail's chandelier — the highest
+/// completed D1 close since the fill less this many D1 ATR14, ppm (2.0) [U]. The audit's replay:
+/// a 2-ATR chandelier kept ≥ +1 ATR on 60 % (KR) / 65 % (US) of the trades that reached +2 ATR,
+/// against 30 % / 45 % before; 3 ATR kept fewer.
+pub const SWING_CHANDELIER_ATR_PPM: u32 = 2_000_000;
+
+/// 2026-10-29 (the position-management audit's #9): a swing lot takes a third once a completed D1
+/// close stands this many of its D1 ATRs at entry over its average, ppm (2.0) [U] — once a lot
+/// ([`swing_third_due`]); the trail then runs ([`swing_trail_level`]).
+pub const SWING_THIRD_ATR_PPM: u32 = 2_000_000;
 
 /// A long upper wick: the wick over the body's top at least this share of the bar's range, ppm
 /// (0.5) [U].
@@ -712,19 +725,39 @@ pub fn surge_base(prior_close: Price, average: Price) -> Price {
     }
 }
 
-/// The swing trail's level: the D1 confirmed higher low `low` less ⌈0.3 D1 ATR14 `atr`⌉
-/// ([`SWING_TRAIL_CUSHION_ATR_PPM`]); `None` off one scale, at or under zero.
-#[must_use]
-pub fn swing_trail_level(low: Price, atr: Price) -> Option<Price> {
-    if low.scale() != atr.scale() || atr.raw() <= 0 {
+/// `price` less ⌈`ppm` × `atr`⌉; `None` off `atr`'s scale, at or under zero.
+fn less_atr(price: Price, atr: Price, ppm: u32) -> Option<i64> {
+    if price.scale() != atr.scale() || atr.raw() <= 0 {
         return None;
     }
-    let cushion =
-        (i128::from(atr.raw()) * i128::from(SWING_TRAIL_CUSHION_ATR_PPM) + 999_999) / 1_000_000;
-    let level = i64::try_from(i128::from(low.raw()) - cushion).ok()?;
-    (level > 0)
-        .then(|| Price::new(level, low.scale()).ok())
-        .flatten()
+    let cushion = (i128::from(atr.raw()) * i128::from(ppm) + 999_999) / 1_000_000;
+    i64::try_from(i128::from(price.raw()) - cushion)
+        .ok()
+        .filter(|level| *level > 0)
+}
+
+/// The swing trail's level (2026-10-29, the position-management audit's #9): the higher of the D1
+/// confirmed higher low `low` less ⌈0.5 D1 ATR14 `atr`⌉ ([`SWING_TRAIL_CUSHION_ATR_PPM`]) and the
+/// chandelier, the highest completed D1 close since the fill `highest` less ⌈2 D1 ATR14⌉
+/// ([`SWING_CHANDELIER_ATR_PPM`]); either alone when the other is unknown. `None` with neither,
+/// off one scale, at or under zero. The host's raise keeps its room floor over it.
+#[must_use]
+pub fn swing_trail_level(low: Option<Price>, highest: Option<Price>, atr: Price) -> Option<Price> {
+    let higher_low = low.and_then(|low| less_atr(low, atr, SWING_TRAIL_CUSHION_ATR_PPM));
+    let chandelier = highest.and_then(|high| less_atr(high, atr, SWING_CHANDELIER_ATR_PPM));
+    let level = higher_low.max(chandelier)?;
+    Price::new(level, atr.scale()).ok()
+}
+
+/// Whether a swing lot's completed D1 `close` stands [`SWING_THIRD_ATR_PPM`] of its D1 ATR at entry
+/// `atr` over its `average` (rounded up) — the third's line (exit `x14`); `false` off one scale.
+#[must_use]
+pub fn swing_third_due(close: Price, average: Price, atr: Price) -> bool {
+    if close.scale() != average.scale() || atr.scale() != average.scale() || atr.raw() <= 0 {
+        return false;
+    }
+    let lift = (i128::from(atr.raw()) * i128::from(SWING_THIRD_ATR_PPM) + 999_999) / 1_000_000;
+    i128::from(close.raw()) >= i128::from(average.raw()) + lift
 }
 
 /// A band's edges on the lot's price scale.
@@ -1252,10 +1285,36 @@ mod tests {
     }
 
     #[test]
-    fn the_swing_trail_is_the_higher_low_less_a_rounded_up_cushion() {
-        // ⌈0.3 × 333⌉ = 100.
-        assert_eq!(swing_trail_level(p(10_000), p(333)), Some(p(9_900)));
-        assert_eq!(swing_trail_level(p(100), p(1_000)), None);
+    fn the_swing_trail_is_the_higher_of_the_higher_low_and_the_chandelier() {
+        // ⌈0.5 × 333⌉ = 167; ⌈2 × 333⌉ = 666.
+        assert_eq!(
+            swing_trail_level(Some(p(10_000)), None, p(333)),
+            Some(p(9_833))
+        );
+        assert_eq!(
+            swing_trail_level(None, Some(p(10_600)), p(333)),
+            Some(p(9_934))
+        );
+        assert_eq!(
+            swing_trail_level(Some(p(10_000)), Some(p(10_600)), p(333)),
+            Some(p(9_934)),
+            "the chandelier over the higher low"
+        );
+        assert_eq!(
+            swing_trail_level(Some(p(10_000)), Some(p(10_300)), p(333)),
+            Some(p(9_833)),
+            "the higher low over the chandelier"
+        );
+        assert_eq!(swing_trail_level(Some(p(100)), None, p(1_000)), None);
+        assert_eq!(swing_trail_level(None, None, p(333)), None);
+    }
+
+    #[test]
+    fn the_swing_third_is_two_atr_over_the_average() {
+        // 10,000 + ⌈2 × 333⌉ = 10,666.
+        assert!(swing_third_due(p(10_666), p(10_000), p(333)));
+        assert!(!swing_third_due(p(10_665), p(10_000), p(333)));
+        assert!(!swing_third_due(p(10_700), p(10_000), p(0)));
     }
 
     /// One definition and one confirmation (module doc table).
