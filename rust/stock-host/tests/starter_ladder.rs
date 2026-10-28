@@ -1857,6 +1857,51 @@ fn a_refused_invalidation_exit_is_sold_again_on_the_next_fresh_book() {
     assert_eq!(buy_or_sell(&fresh).intents[0].qty(), shares(111));
 }
 
+/// FIX-1028: the starter's invalidation exit (`x6c`, then `x6` on each print) held on the quote
+/// (`QUOTE_UNUSABLE`) waits at most `EXIT_QUOTE_WAIT_NS` (60 s) that day: at 59 s a print sends
+/// nothing, at 60 s the same cause goes as the protective `MARKET` sell of the whole lot, recorded
+/// once (`PM_EXIT_QUOTE_FALLBACK`).
+#[test]
+fn a_starter_invalidation_held_on_the_quote_goes_as_the_protective_sell_after_a_minute() {
+    use stock_host::composition::manage::{EXIT_QUOTE_FALLBACK, EXIT_QUOTE_WAIT_NS};
+    assert_eq!(EXIT_QUOTE_WAIT_NS, MINUTE);
+    let mut lot = Lot::starter_filled();
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .instruments
+        .get_mut(INSTRUMENT)
+        .expect("instrument")
+        .quote = QuoteState::Unusable;
+    let held = close_invalidated(&mut lot, kst(10, 30, 0));
+    assert!(!plans_any(&held), "{:?}", held.outputs);
+    assert!(
+        holds(&held).contains(&(Cause::ThesisInvalidated, HoldReason::QuoteUnusable)),
+        "{:?}",
+        held.outputs
+    );
+    let waiting = lot.mark(9_950, kst(10, 30, 59));
+    assert!(!plans_any(&waiting), "{:?}", waiting.outputs);
+
+    let sent = lot.mark(9_950, kst(10, 31, 0));
+    let plan = buy_or_sell(&sent);
+    assert_eq!(plan.intents[0].side(), Side::Sell);
+    assert_eq!(plan.purpose, Purpose::ProtectiveExit);
+    assert_eq!(plan.intents[0].limit(), None);
+    assert_eq!(plan.intents[0].qty(), shares(111));
+    assert!(
+        sent.outputs.iter().any(|output| matches!(
+            output,
+            ManageOutput::Recorded { cause: Cause::ThesisInvalidated, code, .. }
+                if code == EXIT_QUOTE_FALLBACK
+        )),
+        "{:?}",
+        sent.outputs
+    );
+    assert_eq!(lot.state().phase(), PositionPhase::Exiting);
+}
+
 /// The scan closed the candidate invalidated at `at` (`ManageRuntime::on_candidate_closed`), the
 /// market seen then; the batch taken.
 fn close_invalidated(lot: &mut Lot, at: i64) -> ManageBatch {

@@ -65,6 +65,7 @@ use stock_host::composition::manage::{
     StopRaiseOutcome, StopRaiseRequest, TicketLine, TicketLines, ViState, line_qty,
     stop_lines_in_force, x_broken,
 };
+use stock_host::composition::manage::{EXIT_QUOTE_FALLBACK, EXIT_QUOTE_WAIT_NS};
 use stock_host::composition::plan::{
     GateInput, InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket,
     PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_UNSTATED, SetupCapital, SizingContext,
@@ -850,6 +851,11 @@ impl Lot {
             OrderEvent::Submitted { .. } => order.state = OrderState::Submitted,
             OrderEvent::Ack => order.state = OrderState::Ack,
             OrderEvent::Unknown { .. } => order.state = OrderState::UnknownRecovery,
+            // Refused before any venue worked it: what was left of the order is cancelled.
+            OrderEvent::PreflightDenied { .. } | OrderEvent::Rejected { .. } => {
+                order.cancelled = order.qty - order.filled;
+                order.state = OrderState::Rejected;
+            }
             OrderEvent::ReconcileResolved {
                 observed,
                 cumulative_filled,
@@ -1413,9 +1419,143 @@ fn a_held_exit_by_average_is_tried_again_on_the_next_print() {
     let (cause, plan) = one_plan(&sent);
     assert_eq!(cause, Cause::ExitByAvgStopLoss);
     assert_eq!(plan.intents[0].side(), Side::Sell);
+    // FIX-1028: a usable quote keeps the discretionary sell, past the minute too.
+    assert_eq!(plan.purpose, Purpose::Exit);
+    assert!(!fell_back(&sent), "{:?}", sent.outputs);
     assert_eq!(lot.state().phase(), PositionPhase::Exiting);
     // Leaving: the next print sends nothing more.
     assert_eq!(sells(&lot.mark(9_710, kst(15, 24, 0))), 0);
+}
+
+/// The one sell plan of `batch`: its purpose, its limit (`None` = `MARKET`) and its shares.
+fn sell_plan(batch: &ManageBatch) -> (Purpose, Option<Price>, Qty) {
+    let (cause, plan) = one_plan(batch);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    assert_eq!(plan.intents[0].side(), Side::Sell);
+    (plan.purpose, plan.intents[0].limit(), plan.intents[0].qty())
+}
+
+/// The intent id of the one plan of `batch`.
+fn plan_intent(batch: &ManageBatch) -> String {
+    one_plan(batch).1.intents[0].intent_id().as_str().to_owned()
+}
+
+/// A preflight refusal `code` as execd records it.
+fn denied(code: &str) -> OrderEvent {
+    OrderEvent::PreflightDenied {
+        reason: format!(r#"{{"reason":"{code}","detail":"x"}}"#),
+    }
+}
+
+/// Whether `batch` records the `X` stop-loss going as the protective sell (FIX-1028).
+fn fell_back(batch: &ManageBatch) -> bool {
+    recorded(batch).contains(&EXIT_QUOTE_FALLBACK)
+}
+
+/// FIX-1028 (KR-PAPER-1 006280, 10-26/27: the `X` stop-loss decided 15:20 waited two sessions on
+/// the quote): the `X` stop-loss held `QUOTE_UNUSABLE` waits at most `EXIT_QUOTE_WAIT_NS` (60 s)
+/// that day — at 59 s nothing goes, at 60 s the same cause goes as the protective `MARKET` sell,
+/// recorded once a day (`PM_EXIT_QUOTE_FALLBACK`). While it works nothing more goes; refused, it
+/// goes again as the protective sell once its own backoff is out, not recorded again.
+#[test]
+fn an_x_stop_loss_held_on_the_quote_goes_as_the_protective_sell_after_a_minute() {
+    assert_eq!(EXIT_QUOTE_WAIT_NS, 60 * NS);
+    let mut lot = Lot::starter_filled();
+    lot.instrument().quote = QuoteState::Unusable;
+    let held = lot.close(9_700, kst(15, 22, 0));
+    assert_eq!(
+        holds(&held),
+        vec![(Cause::ExitByAvgStopLoss, HoldReason::QuoteUnusable)]
+    );
+    let waiting = lot.mark(9_720, kst(15, 22, 59));
+    assert_eq!(sells(&waiting), 0, "{:?}", waiting.outputs);
+    assert!(!fell_back(&waiting), "{:?}", waiting.outputs);
+
+    let sent = lot.mark(9_720, kst(15, 23, 0));
+    assert_eq!(
+        sell_plan(&sent),
+        (Purpose::ProtectiveExit, None, shares(STARTER_QTY))
+    );
+    assert!(fell_back(&sent), "{:?}", sent.outputs);
+    assert_eq!(lot.state().phase(), PositionPhase::Exiting);
+    // Working: no second sell on a print or on the clock.
+    assert_eq!(sells(&lot.mark(9_710, kst(15, 23, 2))), 0);
+    assert_eq!(sells(&lot.clock_with(kst(15, 23, 3), None)), 0);
+
+    // Refused: protective again once its backoff is out, recorded once a day.
+    let intent = plan_intent(&sent);
+    let refused = lot.fact(&intent, denied("SESSION_CLOSED"), kst(15, 23, 5));
+    lot.exec(vec![refused]);
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    let again = lot.mark(9_710, kst(15, 23, 20));
+    assert_eq!(
+        sell_plan(&again),
+        (Purpose::ProtectiveExit, None, shares(STARTER_QTY))
+    );
+    assert!(!fell_back(&again), "once a day: {:?}", again.outputs);
+}
+
+/// FIX-1028: preflight refusing the `X` stop-loss on the quote (`QUOTE_STALE`) and then on the
+/// market's lane (`MARKET_QUALITY_NOT_HEALTHY`, 10-26's 15:20–15:30 refusals) while the runner's
+/// own quote is usable: inside the minute from the first refusal it goes as before,
+/// discretionary; past it, as the protective sell.
+#[test]
+fn an_x_stop_loss_refused_on_the_market_data_goes_as_the_protective_sell_after_a_minute() {
+    let mut lot = Lot::starter_filled();
+    let first = lot.close(9_700, kst(15, 22, 0));
+    assert_eq!(sell_plan(&first).0, Purpose::Exit);
+    let intent = plan_intent(&first);
+    let refused = lot.fact(&intent, denied("QUOTE_STALE"), kst(15, 22, 1));
+    lot.exec(vec![refused]);
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+
+    let inside = lot.mark(9_720, kst(15, 22, 30));
+    assert_eq!(sell_plan(&inside).0, Purpose::Exit, "inside the minute");
+    let intent = plan_intent(&inside);
+    let refused = lot.fact(
+        &intent,
+        denied("MARKET_QUALITY_NOT_HEALTHY"),
+        kst(15, 22, 31),
+    );
+    lot.exec(vec![refused]);
+
+    let past = lot.mark(9_720, kst(15, 23, 1));
+    assert_eq!(
+        sell_plan(&past),
+        (Purpose::ProtectiveExit, None, shares(STARTER_QTY))
+    );
+    assert!(fell_back(&past), "{:?}", past.outputs);
+}
+
+/// FIX-1028: a quiet name prints nothing to try the held `X` stop-loss on — the engine clock
+/// sells it once the minute is out, under the kill switch too (it refuses no exit), and no more
+/// than the durable ledger holds; then nothing more while it works.
+#[test]
+fn the_clock_sells_a_held_x_stop_loss_after_a_minute_under_kill_and_to_the_ledger() {
+    let mut lot = Lot::starter_filled();
+    lot.ledger(50);
+    lot.instrument().quote = QuoteState::Unusable;
+    {
+        let account = lot.gates.accounts.get_mut(ACCOUNT).expect("account");
+        account.new_risk_block = Some("kill switch ENGAGED".to_owned());
+    }
+    let held = lot.close(9_700, kst(15, 22, 0));
+    assert!(
+        holds(&held).contains(&(Cause::ExitByAvgStopLoss, HoldReason::QuoteUnusable)),
+        "{:?}",
+        held.outputs
+    );
+    let early = lot.clock_with(kst(15, 22, 59), None);
+    assert_eq!(sells(&early), 0, "{:?}", early.outputs);
+
+    let sent = lot.clock_with(kst(15, 23, 0), None);
+    assert_eq!(
+        sell_plan(&sent),
+        (Purpose::ProtectiveExit, None, shares(50))
+    );
+    assert!(fell_back(&sent), "{:?}", sent.outputs);
+    assert_eq!(lot.state().phase(), PositionPhase::Exiting);
+    assert_eq!(sells(&lot.clock_with(kst(15, 23, 5), None)), 0);
 }
 
 /// §4-1 ③ H: a print at or under H is the protective exit whatever new risk
