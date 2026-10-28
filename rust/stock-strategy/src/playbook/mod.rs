@@ -147,18 +147,21 @@ impl Variant {
 /// setup type table, and S08's T4 entry hold), managed alike; 1.3.0 = 1.2.0 in FIX-1025 C6(d)'s
 /// V2-pin round (`SWING_INVALIDATION_LADDER_V2`: H6's pullback-low pyramid among them), managed
 /// alike; 1.4.0 = 1.3.0 with the stock grade gate declared (`[entry] stock_grades`, 2026-10-28),
-/// managed alike.
-pub const EVT_PLAYBOOK_PM_PACKAGES: [(&str, &str); 10] = [
+/// managed alike; 1.5.0 = 1.4.0 with `hard_stop_cushion_atr` 1.0 (the 10-29 cushion round, the
+/// lead's PM-2), managed alike.
+pub const EVT_PLAYBOOK_PM_PACKAGES: [(&str, &str); 12] = [
     ("S07_EVENT_GAP_FILL", "1.1.0"),
     ("S07_EVENT_GAP_FILL", "1.1.1"),
     ("S07_EVENT_GAP_FILL", "1.2.0"),
     ("S07_EVENT_GAP_FILL", "1.3.0"),
     ("S07_EVENT_GAP_FILL", "1.4.0"),
+    ("S07_EVENT_GAP_FILL", "1.5.0"),
     ("S08_EVENT_CONTINUATION", "1.1.0"),
     ("S08_EVENT_CONTINUATION", "1.1.1"),
     ("S08_EVENT_CONTINUATION", "1.2.0"),
     ("S08_EVENT_CONTINUATION", "1.3.0"),
     ("S08_EVENT_CONTINUATION", "1.4.0"),
+    ("S08_EVENT_CONTINUATION", "1.5.0"),
 ];
 
 /// Whether `ir`'s lots are managed by the playbook PM variants (`pm`): a package that pins
