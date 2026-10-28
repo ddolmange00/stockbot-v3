@@ -10,7 +10,7 @@
 //!
 //! | cell | source |
 //! |---|---|
-//! | mark | the newest observation within the deployment's quote tolerance (`quote_max_age_ns`, the value the planner and preflight hold a quote to) of the collector's live quote (`live_view.v2.sqlite` `quote`, KIS WebSocket / REST — `LIVE_QUOTE`), the map sweep's KIS quote (`live_sweep.v1.sqlite` — `KIS_SWEEP`) and, for a symbol the account holds, the broker's 현재가 on its holding row of the account's balance answer at the answer's instant (`BROKER_ROW` — a book built with [`BrokerRows`]: the portfolio answer threads the `broker_holdings` block it shows, 2026-10-28: the desk's lists cover only watched names and the sweep only the US top N, so 24 of 26 held US rows were marked at the 10-26 close while the broker's rows were minutes old); with none fresh, the newest of those and the last completed daily close the lake holds (`D1_CLOSE`, dated at the bar's availability, its trade date in the sentence), marked `STALE` — a weekend's mark is Friday's close, said to be Friday's close. No observation at all = no mark, and every figure that needs one says which source had nothing |
+//! | mark | the newest observation within the deployment's quote tolerance (`quote_max_age_ns`, the value the planner and preflight hold a quote to) of the collector's live quote (`live_view.v2.sqlite` `quote`, KIS WebSocket / REST — `LIVE_QUOTE`), the map sweep's KIS quote (`live_sweep.v1.sqlite` — `KIS_SWEEP`) and, for a symbol the account holds, the broker's 현재가 on its holding row of the account's balance answer at the answer's instant (`BROKER_ROW` — a book built with [`BrokerRows`]: the portfolio answer threads the `broker_holdings` block it shows, 2026-10-28: the desk's lists cover only watched names and the sweep only the US top N, so 24 of 26 held US rows were marked at the 10-26 close while the broker's rows were minutes old). A live quote is dated by the venue's own time and fresh by the newer of that and its receipt (a REST answer received now states the last price now — the desk's 2026-10-08 rule); it carries its session and exchange (`session`, `venue`). A fresh US live quote of the day market or the pre-market ([`BROKER_ROW_FROZEN_SESSIONS`] — the collector follows every held US lot's price then, `stock_stream::live::watch` "Held lots") outranks the broker's row whatever their instants: the row's instant is its answer's, refreshed every few seconds, while its 현재가 stays at the 20:00 ET last through the KIS day market (measured 2026-10-28 07:2x–10:14 KST, all 26 held US rows unchanged; the pre-market behaviour of the row is unmeasured); with none fresh, the newest of those and the last completed daily close the lake holds (`D1_CLOSE`, dated at the bar's availability, its trade date in the sentence), marked `STALE` — a weekend's mark is Friday's close, said to be Friday's close. No observation at all = no mark, and every figure that needs one says which source had nothing |
 //! | distance | the scenario's entry / stop / target (the candidate row's `scenario`) − the mark, and that in bp of the mark floored (`LEVEL_MINUS_MARK_BP_OF_MARK`, the runner's basis) |
 //! | lot | the runner's own lot figures (`composition::valuation::lot_figures`): the lot journal's shares, exact cost and entry fee still on them (`execution_lot_events` replayed by [`crate::execution::books`] — the fill cost; exec's broker restatement of a lot's shares and cost (FIX-1025 A4, `execution_restatements` `LOT_BOOK`) replays into it once `books` reads that table; `cost_basis_source` = the runner's lot journal: the broker states holdings per symbol, not per lot), `qty × mark`, the fee the account's schedule charges a hypothetical full close at the mark; the R multiple of the net figure against the lot's frozen 1R (`position_state`). Value and gross need only the lot and the mark: with no fee schedule (the deployment file does not read) they stand, and only the fee-dependent cells (close fee, net, its bp, R) say the schedule is missing |
 //! | 52-week range | the last [`WEEK52_SESSIONS`] completed daily bars the lake holds (the desk's month index), the mark's place in it |
@@ -94,8 +94,34 @@ fn source_word(source: &str) -> &'static str {
 pub fn source_text(mark: &Mark) -> String {
     mark.why
         .clone()
-        .unwrap_or_else(|| source_word(mark.source).to_string())
+        .unwrap_or_else(|| mark_word(mark.source, mark.session, mark.venue.as_deref()))
 }
+
+/// The extended sessions of a live quote, in words (`stock_stream::live::DisplaySession` codes).
+fn session_word(session: &str) -> Option<&'static str> {
+    match session {
+        "DAY" => Some("주간거래"),
+        "PRE" => Some("프리마켓"),
+        "AFTER" => Some("애프터마켓"),
+        _ => None,
+    }
+}
+
+/// A mark's source in words — a live quote of an extended session says which session and which
+/// exchange printed it.
+fn mark_word(source: &str, session: Option<&str>, venue: Option<&str>) -> String {
+    match (source, session.and_then(session_word)) {
+        (LIVE_QUOTE, Some(session)) => match venue {
+            Some(venue) => format!("수집기 {session} 체결가({venue})"),
+            None => format!("수집기 {session} 체결가"),
+        },
+        _ => source_word(source).to_string(),
+    }
+}
+
+/// The US sessions in which a fresh live quote outranks the account's broker row whatever their
+/// instants (module doc, "mark").
+pub const BROKER_ROW_FROZEN_SESSIONS: [&str; 2] = ["DAY", "PRE"];
 
 fn missing_text(code: &str) -> String {
     match code {
@@ -133,6 +159,51 @@ pub struct Mark {
     pub stale: bool,
     /// Why it is stale, in words.
     pub why: Option<String>,
+    /// A live quote's session (`DAY`, `PRE`, `REGULAR`, `AFTER`), when the collector stated it.
+    pub session: Option<&'static str>,
+    /// A live quote's exchange or division (`BAQ`, `NAS`, `J`, `UN`, …).
+    pub venue: Option<String>,
+}
+
+/// One observation a mark is chosen from ([`Book::observe_symbol`]).
+struct Seen {
+    source: &'static str,
+    price: Price,
+    /// The observation's own instant (the mark's `as_of`).
+    at: i64,
+    /// The instant its freshness is judged at: a live quote's receipt when newer than `at`.
+    fresh_at: i64,
+    /// A daily close's trade date.
+    day: Option<String>,
+    /// A live quote's session and venue.
+    session: Option<&'static str>,
+    venue: Option<String>,
+}
+
+impl Seen {
+    fn plain(source: &'static str, price: Price, at: i64) -> Seen {
+        Seen {
+            source,
+            price,
+            at,
+            fresh_at: at,
+            day: None,
+            session: None,
+            venue: None,
+        }
+    }
+
+    fn mark(&self, stale: bool, why: Option<String>) -> Mark {
+        Mark {
+            price: self.price,
+            source: self.source,
+            as_of_ns: self.at,
+            stale,
+            why,
+            session: self.session,
+            venue: self.venue.clone(),
+        }
+    }
 }
 
 /// A broker's decimal text as a positive price — `None` for no text, a text that does not read, or
@@ -270,6 +341,8 @@ fn holding_mark(
                 "증권사 잔고 응답의 현재가({}) — {why}",
                 kst_text_or_raw(at.div_euclid(1_000))
             )),
+            session: None,
+            venue: None,
         })
     };
     match found {
@@ -634,17 +707,30 @@ impl<'a> Book<'a> {
         } else {
             ("KR", MarketId::Kr)
         };
-        // `(source, price, as_of, trade date of a daily close)`, in preference order.
-        let mut seen: Vec<(&'static str, Price, i64, Option<String>)> = Vec::new();
+        // In preference order on equal instants.
+        let mut seen: Vec<Seen> = Vec::new();
         let mut missing: Vec<String> = Vec::new();
         match self.live() {
             Ok(Some(reader)) => match reader.quote(id, symbol) {
                 Ok(Some(stored)) => {
                     let quote = &stored.quote;
+                    // The mark's instant is the venue's own (its stated time, else the receipt);
+                    // its freshness is the newer of that and the receipt — a REST answer received
+                    // now states the last price now, however long ago that price printed (the
+                    // desk's rule of 2026-10-08: a REST quote is fresh by its query, a mark is
+                    // dated by its event).
                     let at = quote.facts.quoted_at_ns.or(quote.price_received_ns);
                     match (quote.facts.price.filter(|p| *p > 0), at) {
                         (Some(raw), Some(at)) => match Price::new(raw, quote.price_scale) {
-                            Ok(price) => seen.push((LIVE_QUOTE, price, at, None)),
+                            Ok(price) => seen.push(Seen {
+                                source: LIVE_QUOTE,
+                                price,
+                                at,
+                                fresh_at: quote.price_received_ns.map_or(at, |r| r.max(at)),
+                                day: None,
+                                session: quote.session.map(|s| s.code()),
+                                venue: Some(quote.venue.clone()).filter(|v| !v.is_empty()),
+                            }),
                             Err(error) => missing.push(format!(
                                 "수집기 실시간 시세의 현재가가 가격 형식이 아님 — {error}"
                             )),
@@ -666,7 +752,7 @@ impl<'a> Book<'a> {
             None => match sweep.rows(market).stocks.get(symbol) {
                 Some(stock) => match stock.quote.price.filter(|p| *p > 0) {
                     Some(raw) => match Price::new(raw, stock.quote.price_scale) {
-                        Ok(price) => seen.push((KIS_SWEEP, price, stock.received_ns, None)),
+                        Ok(price) => seen.push(Seen::plain(KIS_SWEEP, price, stock.received_ns)),
                         Err(error) => {
                             missing.push(format!("시세 스윕의 현재가가 가격 형식이 아님 — {error}"))
                         }
@@ -685,7 +771,7 @@ impl<'a> Book<'a> {
         let broker = self.broker.as_ref().filter(|b| b.market == market);
         if let Some(broker) = broker {
             match broker.find(market, instrument, symbol) {
-                Some(Some(price)) => seen.push((BROKER_ROW, price, broker.as_of_ns, None)),
+                Some(Some(price)) => seen.push(Seen::plain(BROKER_ROW, price, broker.as_of_ns)),
                 Some(None) => missing.push("증권사 잔고 행에 양수 현재가 없음".into()),
                 None => missing.push("증권사 잔고 응답에 이 종목 행 없음".into()),
             }
@@ -695,13 +781,16 @@ impl<'a> Book<'a> {
         let fresh = |at: i64| at <= now && now.saturating_sub(at) <= tolerance;
         // A fresh live or sweep quote wins below whatever the daily close says, so the lake is
         // read only when neither is fresh (a candidate list marks every row: 2026-10-27).
-        let quoted = seen.iter().any(|(_, _, at, _)| fresh(*at));
+        let quoted = seen.iter().any(|o| fresh(o.fresh_at));
         if !quoted {
             match self.daily_symbol(market, symbol, 1) {
                 Ok(rows) => match rows.last() {
                     Some(last) => match Price::new(last.close, last.scale) {
                         Ok(price) if last.close > 0 => {
-                            seen.push((D1_CLOSE, price, last.available_ns, Some(last.day.clone())));
+                            seen.push(Seen {
+                                day: Some(last.day.clone()),
+                                ..Seen::plain(D1_CLOSE, price, last.available_ns)
+                            });
                         }
                         _ => {
                             missing.push(format!("lake 일봉 {} 종가가 양수 가격이 아님", last.day))
@@ -712,33 +801,36 @@ impl<'a> Book<'a> {
                 Err(why) => missing.push(format!("직전 일봉 종가 — {why}")),
             }
         }
-        let newest = |live_only: bool| {
+        let newest = |pick: &dyn Fn(&Seen) -> bool| {
             seen.iter()
-                .filter(|(source, _, at, _)| !live_only || (*source != D1_CLOSE && fresh(*at)))
-                .fold(
-                    None::<&(&'static str, Price, i64, Option<String>)>,
-                    |kept, o| match kept {
-                        Some(k) if k.2 >= o.2 => Some(k),
-                        _ => Some(o),
-                    },
-                )
+                .filter(|o| pick(o))
+                .fold(None::<&Seen>, |kept, o| match kept {
+                    Some(k) if k.at >= o.at => Some(k),
+                    _ => Some(o),
+                })
         };
-        if let Some(&(source, price, at, _)) = newest(true) {
-            return Ok(Mark {
-                price,
-                source,
-                as_of_ns: at,
-                stale: false,
-                why: None,
-            });
+        let live = |o: &Seen| o.source != D1_CLOSE && fresh(o.fresh_at);
+        // A US quote the collector took in the day market or the pre-market outranks the broker's
+        // row whatever their instants: the row's instant is its balance answer's (seconds old,
+        // refreshed every few seconds) while its 현재가 stays at the 20:00 ET last through the day
+        // market (measured 2026-10-28 07:2x–10:14 KST: all 26 held US rows unchanged).
+        let extended = |o: &Seen| {
+            market == "US"
+                && o.source == LIVE_QUOTE
+                && o.session
+                    .is_some_and(|s| BROKER_ROW_FROZEN_SESSIONS.contains(&s))
+                && live(o)
+        };
+        if let Some(o) = newest(&extended).or_else(|| newest(&live)) {
+            return Ok(o.mark(false, None));
         }
-        let Some(&(source, price, at, ref day)) = newest(false) else {
+        let Some(o) = newest(&|_| true) else {
             return Err(format!("기준가 없음 — {}", missing.join("; ")));
         };
-        let why = match day {
+        let why = match &o.day {
             Some(day) => format!(
                 "{}({day}) — 수집기 실시간 시세 · 시세 스윕{}에 허용 {}초 안의 값 없음",
-                source_word(source),
+                source_word(o.source),
                 if broker.is_some() {
                     " · 증권사 잔고 현재가"
                 } else {
@@ -748,18 +840,12 @@ impl<'a> Book<'a> {
             ),
             None => format!(
                 "{} 기준({}) — 시세 허용 {}초를 넘은 값",
-                source_word(source),
-                kst_text_or_raw(at.div_euclid(1_000)),
+                mark_word(o.source, o.session, o.venue.as_deref()),
+                kst_text_or_raw(o.at.div_euclid(1_000)),
                 tolerance / 1_000_000_000
             ),
         };
-        Ok(Mark {
-            price,
-            source,
-            as_of_ns: at,
-            stale: true,
-            why: Some(why),
-        })
+        Ok(o.mark(true, Some(why)))
     }
 
     fn runtimes(&self) -> &[Option<Connection>] {
@@ -954,8 +1040,10 @@ impl<'a> Display<'a> {
     }
 
     /// [`Self::mark`]'s cell of a mark found.
+    /// A live quote's `session` and `venue` are there when the collector stated them (absent, not
+    /// null, for every other source: a null needs a reason, and there is none to state).
     fn mark_json(&self, mark: &Mark) -> Value {
-        json!({
+        let mut out = json!({
             "price": price_text(mark.price),
             "source": mark.source,
             "as_of": at_ns(mark.as_of_ns),
@@ -963,7 +1051,14 @@ impl<'a> Display<'a> {
             "stale": mark.stale,
             "status": if mark.stale { "STALE" } else { "LIVE" },
             "blank_reason": mark.why,
-        })
+        });
+        if let Some(session) = mark.session {
+            out["session"] = json!(session);
+        }
+        if let Some(venue) = &mark.venue {
+            out["venue"] = json!(venue);
+        }
+        out
     }
 
     /// `distance{entry, stop, target, basis, blank_reason}` of a candidate row's scenario — each
@@ -1199,6 +1294,7 @@ impl<'a> Display<'a> {
                     "unrealized_net_bp_of_book": null, "book_at_cost": null,
                     "holdings_basis": null, "holdings_as_of": null, "holdings": null,
                     "holdings_marked_live": null, "holdings_marked_stale": null,
+                    "mark_sources": null, "mark_sessions": null, "marks_oldest_as_of": null,
                     "holding_rows": null,
                     "published_at": null, "status": "MISSING", "blank_reason": why,
                 });
@@ -1338,6 +1434,35 @@ impl<'a> Display<'a> {
                 })
                 .collect()
         });
+        // What the holdings' marks were (a reader shows how the sums were valued — e.g. the
+        // commander's 보유 평가손익 on the day market's prints): rows per mark source, the live
+        // quotes' rows per session, and the oldest mark's instant.
+        let marks: Option<Vec<&Mark>> = held.as_ref().ok().map(|h| {
+            h.each
+                .iter()
+                .filter_map(|row| row.marked.as_ref().ok().map(|(mark, _)| mark))
+                .collect()
+        });
+        let mark_sources = marks.as_ref().map(|marks| {
+            let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+            for mark in marks {
+                *counts.entry(mark.source).or_default() += 1;
+            }
+            counts
+        });
+        let mark_sessions = marks.as_ref().map(|marks| {
+            let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+            for mark in marks.iter().filter(|m| m.source == LIVE_QUOTE) {
+                if let Some(session) = mark.session {
+                    *counts.entry(session).or_default() += 1;
+                }
+            }
+            counts
+        });
+        let marks_oldest_as_of = marks
+            .as_ref()
+            .and_then(|marks| marks.iter().map(|m| m.as_of_ns).min())
+            .and_then(at_ns);
         let mut out = json!({
             "nav_mark": nav_mark,
             "nav_basis": nav_mark.as_ref().map(|_| NAV_BASIS),
@@ -1354,6 +1479,9 @@ impl<'a> Display<'a> {
             "holdings": held.as_ref().ok().map(|h| h.rows),
             "holdings_marked_live": held.as_ref().ok().map(|h| h.live),
             "holdings_marked_stale": held.as_ref().ok().map(|h| h.stale),
+            "mark_sources": mark_sources,
+            "mark_sessions": mark_sessions,
+            "marks_oldest_as_of": marks_oldest_as_of,
             "holding_rows": holding_rows,
             "published_at": nav_as_of,
             "status": if nav_mark.is_none() { "MISSING" } else if nav_stale || value.is_err() || held.as_ref().is_ok_and(|h| h.stale > 0) { "STALE" } else { "LIVE" },
@@ -1373,7 +1501,14 @@ impl<'a> Display<'a> {
                 | "holdings"
                 | "holdings_marked_live"
                 | "holdings_marked_stale"
+                | "mark_sources"
+                | "mark_sessions"
                 | "holding_rows" => cell(held_why),
+                "marks_oldest_as_of" => cell(held_why).or_else(|| {
+                    Some(blank::not_applicable(
+                        "기준가로 평가한 보유 행이 없음 — 보유가 없거나 모든 행에 기준가가 없음",
+                    ))
+                }),
                 "holdings_as_of" => cell(held_why).or_else(|| {
                     Some(blank::unjudgeable(
                         "증권사 잔고 응답에 응답 시각이 없음",
@@ -1690,6 +1825,8 @@ mod tests {
             as_of_ns: at,
             stale,
             why: stale.then(|| "낡은 시세".to_string()),
+            session: None,
+            venue: None,
         }
     }
 
@@ -1985,6 +2122,98 @@ mod tests {
             "{none}"
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 2026-10-28 (정민님 "주간거래 시세도 반영해"): in the KIS day market the broker's US row is
+    /// seconds old by its answer but its 현재가 is the 20:00 ET last, so the collector's day-market
+    /// quote of a held lot outranks it whatever the instants — fresh by its receipt (the venue's
+    /// own time, the mark's `as_of`, may be older than the tolerance), its session and exchange
+    /// carried to the cell. In the regular session the newest still wins; a day-market quote past
+    /// the tolerance gives way to the fresh row.
+    #[test]
+    fn a_held_us_lot_is_marked_by_the_day_market_quote_over_the_brokers_newer_row() {
+        use stock_stream::live::DisplaySession;
+        use stock_stream::live::fetch::QuoteFacts;
+        use stock_stream::live::store::{LiveQuote, LiveStore, QuoteSource};
+        let (root, config, instruments) = broker_row_world("day-market");
+        let reads = InstrumentReads::new(&root);
+        let now = instant("2026-10-28T11:30:00+09:00");
+        let mut store = LiveStore::open(&config.state_dirs[0]).unwrap();
+        let mut put = |session: DisplaySession, venue: &str, received: i64| {
+            let quote = LiveQuote {
+                market: MarketId::Us,
+                symbol: "BRK.B".to_string(),
+                session: Some(session),
+                venue: venue.to_string(),
+                source: QuoteSource::KisRest,
+                price_scale: 4,
+                facts: QuoteFacts {
+                    price: Some(4_752_500),
+                    // The venue's stated time: 90 s ago (a thin day-market name).
+                    quoted_at_ns: Some(now - 90_000_000_000),
+                    ..QuoteFacts::default()
+                },
+                price_received_ns: Some(received),
+                book_received_ns: None,
+            };
+            store.write(None, Some(&quote), &[]).unwrap();
+        };
+        let book = || {
+            Book::new(&config, &instruments, Some(&reads), now).with_broker_rows(Some(
+                BrokerRows::new(
+                    "US",
+                    now - 2_000_000_000,
+                    &[json!({"symbol": "BRK/B", "qty": 3, "price": "471.25",
+                             "purchase_amount": "1400"})],
+                ),
+            ))
+        };
+
+        // Day market, received 10 s ago, the broker's row 2 s old: the quote.
+        put(DisplaySession::Day, "BAY", now - 10_000_000_000);
+        let held = book();
+        let day = held.mark_of("US:BRK.B").unwrap();
+        assert_eq!(
+            (day.source, day.price, day.stale),
+            (LIVE_QUOTE, Price::new(4_752_500, 4).unwrap(), false)
+        );
+        assert_eq!(day.as_of_ns, now - 90_000_000_000, "dated by the venue");
+        assert_eq!(
+            (day.session, day.venue.as_deref()),
+            (Some("DAY"), Some("BAY"))
+        );
+        assert_eq!(source_text(&day), "수집기 주간거래 체결가(BAY)");
+        let cell = held.display().mark("US:BRK.B");
+        assert_eq!(
+            (
+                cell["source"].as_str(),
+                cell["session"].as_str(),
+                cell["venue"].as_str()
+            ),
+            (Some(LIVE_QUOTE), Some("DAY"), Some("BAY"))
+        );
+        assert_eq!(cell["status"], "LIVE");
+
+        // The pre-market (row behaviour unmeasured): the same rule.
+        put(DisplaySession::Pre, "NYS", now - 10_000_000_000);
+        let pre = book().mark_of("US:BRK.B").unwrap();
+        assert_eq!((pre.source, pre.session), (LIVE_QUOTE, Some("PRE")));
+
+        // The regular session: the newest wins — the broker's row, 8 s newer.
+        put(DisplaySession::Regular, "NYS", now - 10_000_000_000);
+        let regular = book().mark_of("US:BRK.B").unwrap();
+        assert_eq!(
+            (regular.source, regular.price, regular.session),
+            (BROKER_ROW, Price::new(47_125, 2).unwrap(), None)
+        );
+
+        // A day-market quote received 40 s ago (past the 30 s tolerance): the fresh row.
+        put(DisplaySession::Day, "BAY", now - 40_000_000_000);
+        let lapsed = book().mark_of("US:BRK.B").unwrap();
+        assert_eq!((lapsed.source, lapsed.stale), (BROKER_ROW, false));
+
+        drop(store);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
