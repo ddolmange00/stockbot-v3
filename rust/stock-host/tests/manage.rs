@@ -8231,6 +8231,66 @@ fn a_structural_add_follows_a_higher_low_and_a_close_above_the_swing_high() {
     );
 }
 
+/// 2026-10-28 (the position-management audit's #1, coordinator A): a raise keeps the price room
+/// — the structural raise to 1,502 of the add geometry above, on a lot whose D1 ATR at entry is 50
+/// (no profile: a swing lot's 1.0 ATR), is held at the close 1,540 (1,502 > 1,540 − 50 = 1,490):
+/// the stop stays 1,400, recorded `PM_RAISE_HELD_NO_ROOM` once for the episode (the next held bar
+/// records nothing new). At the close 1,555 (1,505 ≥ 1,502) it goes.
+#[test]
+fn a_raise_without_one_atr_of_room_under_the_price_waits() {
+    let (mut h, lot) = filled(
+        &LADDER,
+        Open {
+            atr: Some(50),
+            structure_lo: Some(1_450),
+            ..Open::parity("LADDER_ROOM")
+        },
+    );
+    h.bars = ladder_bars();
+    open_gates(&mut h, INSTRUMENT);
+    add_geometry(&mut h);
+    let records = |batch: &ManageBatch| -> Vec<(String, Option<String>)> {
+        batch
+            .outputs
+            .iter()
+            .filter_map(|output| match output {
+                ManageOutput::Recorded { code, detail, .. } => Some((code.clone(), detail.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let held = h.bar(7, 1, RAISE_BAR);
+    assert_eq!(rung(&held), None, "{:?}", held.outputs);
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
+    let said = records(&held);
+    let (_, detail) = said
+        .iter()
+        .find(|(code, _)| code == "PM_RAISE_HELD_NO_ROOM")
+        .unwrap_or_else(|| panic!("{:?}", held.outputs));
+    let detail = detail.as_deref().expect("detail");
+    assert!(
+        detail.contains("1502") && detail.contains("1490") && detail.contains("a swing"),
+        "{detail}"
+    );
+    let again = h.bar(7, 2, [1_540, 1_543, 1_538, 1_541]);
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
+    assert!(
+        !records(&again)
+            .iter()
+            .any(|(code, _)| code == "PM_RAISE_HELD_NO_ROOM"),
+        "once an episode: {:?}",
+        again.outputs
+    );
+    let room = h.bar(7, 3, [1_550, 1_558, 1_548, 1_555]);
+    assert_eq!(
+        rung(&room),
+        Some(Rule::StructureBreakeven),
+        "{:?}",
+        room.outputs
+    );
+    assert_eq!(h.state(&lot).stop(), Some(price(1_502)));
+}
+
 /// §7-1b: no add while the stop is under the average — the same geometry with
 /// the higher low at 1,500 puts the stop at 1,494.
 #[test]

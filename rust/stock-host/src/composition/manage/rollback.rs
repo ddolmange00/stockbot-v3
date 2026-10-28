@@ -355,6 +355,17 @@ pub fn rollback_sidecar(
             super::judge::RAISE_THROUGH_LEG_KEY
         ));
     }
+    // 2026-10-28: and the room floor's.
+    if memory
+        .unjudged
+        .remove(super::judge::RAISE_NO_ROOM_KEY)
+        .is_some()
+    {
+        changes.push(format!(
+            "the raise guard's mark {} cleared",
+            super::judge::RAISE_NO_ROOM_KEY
+        ));
+    }
     // LOW ⑥: a TP1 line sale's retry latch is the unit's (its state became Waived above).
     if let Some(tp) = memory.tp.as_mut()
         && tp.line_sale

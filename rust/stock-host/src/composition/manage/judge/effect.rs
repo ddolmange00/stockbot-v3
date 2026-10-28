@@ -50,6 +50,7 @@ use stock_position::{
 use stock_runtime::event::EventId;
 use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::NumericObservation;
+use stock_strategy::playbook::profile::TradeProfile;
 
 use super::super::{
     AccountGates, AddPrefix, Added, CancelReason, Cause, Decision, EXIT_QUOTE_FALLBACK,
@@ -502,6 +503,69 @@ pub(super) const RAISE_THROUGH_LADDER_LEG: &str = "PM_RAISE_THROUGH_LADDER_LEG";
 /// The episode mark of [`RAISE_THROUGH_LADDER_LEG`] in the lot's `unjudged` map.
 pub(in crate::composition::manage) const RAISE_THROUGH_LEG_KEY: &str = "RAISE:THROUGH_LADDER_LEG";
 
+/// A raise held because its stop leaves the price too little room (`raise`): the record's code.
+pub(super) const RAISE_HELD_NO_ROOM: &str = "PM_RAISE_HELD_NO_ROOM";
+
+/// The episode mark of [`RAISE_HELD_NO_ROOM`] in the lot's `unjudged` map: recorded once until a
+/// raise goes through.
+pub(in crate::composition::manage) const RAISE_NO_ROOM_KEY: &str = "RAISE:NO_ROOM";
+
+/// The room a raised stop leaves under the decision price, in the lot's D1 ATR frozen at entry
+/// (2026-10-28, the position-management audit's #1 — 9 of 26 exits 10-21–10-28 were stops raised
+/// within ±0.5 ATR of the average): a swing lot's, and a lot without a profile's, 1.0; a day lot's
+/// 0.5 (ppm).
+const fn raise_room_ppm(profile: Option<TradeProfile>) -> i128 {
+    match profile {
+        Some(TradeProfile::Day) => 500_000,
+        _ => 1_000_000,
+    }
+}
+
+/// Why `raise` breaks the room floor — its stop over the decision price less
+/// [`raise_room_ppm`] × the lot's D1 ATR at entry, rounded up — or cannot be held to it (no ATR
+/// at entry, a level off the price's scale); `None` = it keeps the room.
+pub(super) fn raise_without_room(lot: &ManagedLot, raise: &Raise) -> Option<String> {
+    let price = raise.price.price;
+    let profile = super::super::profile::lot_profile(lot);
+    let Some(atr) = lot
+        .memory
+        .atr_at_entry
+        .filter(|atr| atr.scale() == price.scale() && atr.raw() > 0)
+    else {
+        return Some(format!(
+            "the stop {} cannot be held to its room under the price {}: the lot has no D1 ATR at \
+             entry on the price's scale",
+            raise.to.raw(),
+            price.raw()
+        ));
+    };
+    if raise.to.scale() != price.scale() {
+        return Some(format!(
+            "the stop {} is off the price {}'s scale",
+            raise.to.raw(),
+            price.raw()
+        ));
+    }
+    let ppm = raise_room_ppm(profile);
+    let room = (i128::from(atr.raw()) * ppm + 999_999).div_euclid(1_000_000);
+    let floor = i128::from(price.raw()) - room;
+    (i128::from(raise.to.raw()) > floor).then(|| {
+        format!(
+            "the stop {} is over {floor} = the price {} less {} x the D1 ATR at entry {} ({} lot): \
+             not raised",
+            raise.to.raw(),
+            price.raw(),
+            if ppm == 1_000_000 { "1.0" } else { "0.5" },
+            atr.raw(),
+            if matches!(profile, Some(TradeProfile::Day)) {
+                "a day"
+            } else {
+                "a swing"
+            }
+        )
+    })
+}
+
 /// The lowest armed, unfilled LADDER leg (planned, working or cancel-pending) a stop at `to` would
 /// reach (`to ≥` the leg) while `to` is still under the lot's average; `None` = the raise may go
 /// (no such leg, or `to` is at or over the average: the lot can no longer lose).
@@ -596,6 +660,29 @@ pub(super) fn raise(
         return Ok(false);
     }
     lot.memory.unjudged.remove(RAISE_THROUGH_LEG_KEY);
+    // 2026-10-28 (the position-management audit's #1, the coordinator's A): every raise_stop keeps
+    // the price room over the stop — a stop over the decision price less 1.0 D1 ATR (a swing lot)
+    // or 0.5 (a day lot) is not raised. The stop in force stays (never lowered); the TP1 guard
+    // (`guard.set`) and X (`set_x`) are other paths. Recorded once per episode
+    // (`PM_RAISE_HELD_NO_ROOM`), asked again on the next decision.
+    if let Some(detail) = raise_without_room(lot, raise) {
+        let fresh = lot
+            .memory
+            .unjudged
+            .insert(RAISE_NO_ROOM_KEY.to_owned(), under.now)
+            .is_none();
+        if fresh {
+            work.output(ManageOutput::Recorded {
+                position_id: lot.position_id.clone(),
+                cause: raise.cause,
+                code: RAISE_HELD_NO_ROOM.to_owned(),
+                detail: Some(detail),
+                intent_id: None,
+            });
+        }
+        return Ok(false);
+    }
+    lot.memory.unjudged.remove(RAISE_NO_ROOM_KEY);
     let matching = under.matching_ok;
     let armed = lot.state.protection_due_ns().is_some();
     let price = Some(raise.price);
