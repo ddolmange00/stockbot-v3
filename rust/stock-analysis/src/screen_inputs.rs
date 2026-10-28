@@ -2739,12 +2739,13 @@ pub fn story_rows_for(
     };
     let judged = match session.and_then(day_of_key) {
         Some(day) => {
+            // Rows partition by their run instant's month: from the session through the run's day.
             let batches = read_set_months(
                 &roots.features,
                 market_id,
                 crate::story_inputs::SET_STORY,
                 day,
-                day,
+                clock.as_of.max(day),
             )?;
             feature_rows(&batches)
                 .map_err(|e| invalid(format!("scrin_story: {e}")))?

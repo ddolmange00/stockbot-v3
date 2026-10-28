@@ -29,7 +29,8 @@ Two triggers, one job:
    A KR run that may fetch first runs the KR news's 21-day prune (Naver Search API terms K1, ``kr_company_news.prune`` — the
    same step that job runs first, every run): the items this job stores are pruned on the same rule.
 3. produce — ``stock-analysis consensus --market US --mode commit`` after an earnings read (the reads into ``consensus.v1``).
-4. after — ``stock-analysis grade-inputs`` again on the same names (``--mode commit`` with ``--restate``).
+4. after — ``stock-analysis grade-inputs`` again on the same names (``--mode commit`` with ``--restate``), only when a
+   producer ran (no new input: the before judgement stands, no story generation written for nothing).
 5. record — one JSON line per run in ``<data>/state/grade_inputs/<M>-<market date>.jsonl`` (:data:`KEEP_DAYS`): per name and grade
    item ``before`` (``KNOWN`` or the cause), ``asked`` (the producer, or why none) with the producer's ``outcome`` (its exit and summary
    line), ``after`` (``KNOWN`` or the cause) — a cause is never 0 or blank.
@@ -318,14 +319,17 @@ def _run(args, data_root: Path, started: datetime, clock, step, log, trigger: st
                                     "--mode", "commit"], "produce", log)  # fmt: skip
             produce = {"exit": produced}
 
-    # 4. after — the same names again (their story rows written with --restate).
+    # 4. after — the same names again (their story rows written with --restate), only when a producer ran: with no new
+    # input the stores are what the plan read — the before judgement stands and no generation is written for nothing
+    # (each story commit rewrites the month partition: ~13 MB KR on 2026-10-28).
     names_file = work / "names.txt"
     names_file.write_text(
         "".join(f"{n['symbol']}\n" for n in before.get("names", [])), encoding="utf-8"
     )
-    after = None
+    ran = any("exit" in outcome for outcome in outcomes.values())
+    after = None if ran else before
     after_exit = None
-    if before.get("names"):
+    if ran and before.get("names"):
         command = [args.compute_bin, "grade-inputs", "--market", args.market, "--data-root", str(data_root),
                    "--symbols-file", str(names_file), "--json", str(after_path)]  # fmt: skip
         if args.restate:
@@ -342,7 +346,8 @@ def _run(args, data_root: Path, started: datetime, clock, step, log, trigger: st
         "runtime_status": before.get("runtime_status"),
         "fetch_deadline": rd.utc_iso(datetime.fromtimestamp(deadline / NS, tz=UTC)), "fetch_blocked": blocked,
         "kr_news_prune_exit": pruned, "fetch": outcomes, "produce": produce, "after_exit": after_exit,
-        "after_basis": ("RESTATED" if (after or {}).get("restated") else
+        "after_basis": ("NO_PRODUCER_RAN — the before judgement stands" if not ran else
+                        "RESTATED" if (after or {}).get("restated") else
                         f"NOT_RESTATED:{(after or {}).get('restate_refused')}" if args.restate else
                         "JUDGED_NOT_WRITTEN — the market's whole story run at its slot writes it"),
         "names": names,

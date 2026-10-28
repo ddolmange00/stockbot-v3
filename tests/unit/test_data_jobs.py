@@ -1013,16 +1013,16 @@ def test_grade_inputs_job_asks_nothing_inside_the_kr_session_and_restates_a_requ
     inside = datetime(2026, 10, 28, 1, 0, tzinfo=UTC)  # 10:00 KST
     argv = ["--market", "KR", "--data-root", str(data_root), "--symbol", "005930", "--restate", *bins.argv()]
     assert module.main(argv, clock=lambda: inside, step=bins.step) == 0
-    assert [kind for kind, _ in bins.calls] == ["plan", "after"]
+    # Nothing ran: no after-plan and no story rows written for nothing — the before judgement stands.
+    assert [kind for kind, _ in bins.calls] == ["plan"]
     plan = bins.calls[0][1]
     requested = Path(plan[plan.index("--symbols-file") + 1])
     assert requested.read_text(encoding="utf-8").split() == ["005930"]
-    assert bins.calls[1][1][-2:] == ["--mode", "commit"]
     record = _grade_record(data_root, "KR")
     assert record["trigger"] == "request" and record["fetch_blocked"] == "KR_SESSION_NO_LAKE_WRITES"
     item = record["names"][0]["items"][0]
     assert item["outcome"] == "NOT_RUN:KR_SESSION_NO_LAKE_WRITES" and item["after"] == "NOT_IN_COVERAGE"
-    assert record["after_basis"] == "RESTATED"
+    assert record["after_basis"].startswith("NO_PRODUCER_RAN")
     # Outside the session the same request asks the Naver producer with that one name.
     bins.calls.clear()
     outside = datetime(2026, 10, 28, 8, 0, tzinfo=UTC)  # 17:00 KST
@@ -1030,7 +1030,9 @@ def test_grade_inputs_job_asks_nothing_inside_the_kr_session_and_restates_a_requ
     # The KR news's 21-day prune first (terms K1, kr_company_news.prune), then the one-name read.
     assert [kind for kind, _ in bins.calls] == ["plan", "prune", "fetch", "after"]
     assert bins.calls[1][1][1:3] == ["prune-news", "--market"]
-    assert _grade_record(data_root, "KR")["kr_news_prune_exit"] == 0
+    assert bins.calls[3][1][-2:] == ["--mode", "commit"]  # the request's story rows written from what arrived
+    record = _grade_record(data_root, "KR")
+    assert record["kr_news_prune_exit"] == 0 and record["after_basis"] == "RESTATED"
     fetch = bins.calls[2][1]
     assert fetch[1] == "kr-company-news" and fetch[fetch.index("--producer-env-file") + 1] == "env/trade.env"
     assert bins.passed["kr-company-news"] == ["005930"]
