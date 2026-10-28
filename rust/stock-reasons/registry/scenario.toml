@@ -888,6 +888,13 @@ args = { detail = "text?" }
 legacy = true
 
 [[reason]]
+code = "SCENARIO_PRE_BREAKOUT"
+ko = "돌파 직전 선진입 — 피벗보다 1 D1 ATR 아래 박스 안에 지정가를 걸어 둠(체결 없이 피벗 위 종가로 돌파하면 돌파 후 눌림으로 바뀜)"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
 code = "STRUCTURE_LOST"
 same_as = "candidate:STRUCTURE_LOST"
 ko = "구조 이탈"
