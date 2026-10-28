@@ -2298,10 +2298,36 @@ fn v2_brk_pb_x_is_the_breakout_band_low_under_the_buffer() {
     );
 }
 
+/// 2026-10-28 (lead design item 2, 정민님 "손절을 한 칸으로 놔서"): the close-break line `X` — what the
+/// lot freezes as `entry_structure_lo` — sits at least 1 D1 ATR under `E`. A2 T2, E 50,100 (50,012
+/// up), ATR 1,000, cushion 0.5, buffer 50 bp: sup1 49,600–49,800 is the band rule's `X` ⌊49,352⌋₅₀ =
+/// 49,350, only 750 under `E` — it goes to `E − 1 ATR` = 49,100 (`ATR_ROOM_FROM_BAND`), H 48,600.
+/// A band already a full ATR under `E` stays where it is.
+#[test]
+fn v2_x_sits_at_least_one_d1_atr_under_e() {
+    let tight = LevelInput::Bands(vec![band(1, 49_600, 49_800, 5_000, BandState::Tested)]);
+    let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, tight);
+    let v2 = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a scenario");
+    assert_eq!(v2.x_source, XSource::AtrRoom { from: "BAND" });
+    assert_eq!(v2.x_source.code(), "ATR_ROOM_FROM_BAND");
+    let facts = &v2.scenario.facts;
+    assert_eq!(
+        (facts.entry_price, facts.structure_floor, facts.stop_price),
+        (px(50_100), Some(px(49_100)), Some(px(48_600)))
+    );
+    // A band 1,500 under E keeps its own X.
+    let room = LevelInput::Bands(vec![band(1, 48_800, 49_000, 5_000, BandState::Tested)]);
+    let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, room);
+    let v2 = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a scenario");
+    assert_eq!(v2.x_source, XSource::Band { k: 1 });
+    assert_eq!(v2.scenario.facts.structure_floor, Some(px(48_550)));
+}
+
 /// [`pick_legs`] (STR-32 §2 `PB-PULL`): E 50,000, X 44,000, ATR 1,000 — the
 /// gap 500, so a band whose top is over 49,500 is no leg; a broken band never
-/// is. Leg 3 = the strongest (sup3, 3,000), leg 2 = the strongest at least the
-/// gap over it (sup2 48,400 over sup4).
+/// is; and (2026-10-28 item 3) a band under the strong-support strength (4.159, H1's) never is —
+/// sup4 (2.000) is passed. Leg 3 = the strongest (sup3, 6.000), leg 2 = the strongest at least the
+/// gap over it (sup2 48,400, 5.000). Only weak bands in range: no leg (the setup geometry).
 #[test]
 fn legs_sit_on_the_strongest_bands_between_x_and_e() {
     let pick = |levels: &LevelInput| {
@@ -2325,14 +2351,24 @@ fn legs_sit_on_the_strongest_bands_between_x_and_e() {
     );
     let bands = LevelInput::Bands(vec![
         band(1, 49_700, 49_800, 9_000, BandState::Untested),
-        band(2, 48_000, 48_400, 1_500, BandState::Tested),
-        band(3, 46_500, 47_000, 3_000, BandState::Tested),
+        band(2, 48_000, 48_400, 5_000, BandState::Tested),
+        band(3, 46_500, 47_000, 6_000, BandState::Tested),
         band(4, 45_000, 45_300, 2_000, BandState::Flipped),
         band(5, 44_500, 44_800, 9_000, BandState::Broken),
     ]);
     assert_eq!(
         pick(&bands),
         LegPlan::Bands(vec![(px(48_400), 2), (px(47_000), 3)])
+    );
+    // The same bands under the strong strength: no leg on them.
+    let weak = LevelInput::Bands(vec![
+        band(2, 48_000, 48_400, 1_500, BandState::Tested),
+        band(3, 46_500, 47_000, 3_000, BandState::Tested),
+        band(4, 45_000, 45_300, 2_000, BandState::Flipped),
+    ]);
+    assert_eq!(
+        pick(&weak),
+        LegPlan::Fallback(FallbackReason::NoBandInRange)
     );
     // Only bands too close to E or under X: no leg.
     let none = LevelInput::Bands(vec![
@@ -2379,13 +2415,13 @@ fn v2_pullback_x_is_a_band_of_its_own_timeframe() {
 }
 
 /// A C4 T4 pullback (8 % cap): X walks up the bands to sup2 (sup4 11.5 %,
-/// sup3 8.5 % wide), X = 47,750, H = 47,250; the legs are the usable bands
-/// between X and E = 50,000 less the 500 gap — sup2's top 48,400 alone, frozen
-/// on the facts.
+/// sup3 8.5 % wide), X = 47,750; the legs are the strong usable bands between X and E = 50,000
+/// less the 500 gap — sup2's top 48,400 alone, frozen on the facts; then (2026-10-28 item 3) X goes
+/// 1 D1 ATR under that deepest leg: 47,400 (`ATR_ROOM_FROM_LEG`), H = 46,900.
 #[test]
 fn v2_pullback_freezes_its_band_legs_on_the_facts() {
     let levels = LevelInput::Bands(vec![
-        band(2, 48_000, 48_400, 1_500, BandState::Tested),
+        band(2, 48_000, 48_400, 5_000, BandState::Tested),
         band(3, 46_500, 47_000, 3_000, BandState::Tested),
         band(4, 45_000, 45_300, 2_000, BandState::Flipped),
     ]);
@@ -2393,12 +2429,13 @@ fn v2_pullback_freezes_its_band_legs_on_the_facts() {
     let v2 = v2_run(&V2_PULLBACK, "D1_SETUP_C4_SUPPORT_ZONE_T4", &inputs).expect("a scenario");
     assert_eq!(
         (v2.playbook, v2.x_source),
-        (Playbook::Pull, XSource::Band { k: 2 })
+        (Playbook::Pull, XSource::AtrRoom { from: "LEG" })
     );
+    assert_eq!(v2.x_source.code(), "ATR_ROOM_FROM_LEG");
     let facts = &v2.scenario.facts;
     assert_eq!(
         (facts.entry_price, facts.structure_floor, facts.stop_price),
-        (px(50_000), Some(px(47_750)), Some(px(47_250)))
+        (px(50_000), Some(px(47_400)), Some(px(46_900)))
     );
     assert_eq!(v2.legs, Some(LegPlan::Bands(vec![(px(48_400), 2)])));
     assert_eq!(facts.ladder_legs, vec![px(48_400)]);

@@ -15,9 +15,10 @@
 //! | band rule (정민님 2026-10-13 03:2x, SB-44) | of the support bands of `STRUCTURE.CONFLUENCE` that are not `BROKEN` and lie strictly between the pair's `X` and `E` (`lo > X`, `hi < E`), the deepest whose `lo × (1 − b)` gives a hard stop within the pair's width cap: `X = lo × (1 − b)` on the tick grid, down. No band, or none within the cap: the pair's `X` ([`XSource::Setup`]) — the setup geometry, as V1 |
 //! | `H` | `X − cushion × ATR` — the D1 ATR, `MOM` the anchor's `stop_atr` |
 //! | `H` under the weekly structure (FIX-1025 H1, a package on `SWING_INVALIDATION_LADDER_V2` — [`weekly_stop_rule`]) | `PULL`, `BRK`, `BRK-PB`, `RET`: `X` = the nearest **strong** support band (strength ≥ [`STRONG_SUPPORT_MIN_STRENGTH_MILLI`], a `D1` or `W1` band, not `BROKEN`, its top at or under `E`) under the buffer, the next one down while `E − H` < [`STOP_MIN_DISTANCE_ATR_PPM`] D1 ATR; none: the variant's own `X` above. Then `E − H` over [`STOP_MAX_WEEKLY_ATR_PPM`] W1 ATR is no entry ([`FactoryRefusal::StopBeyondWeeklyRange`]); no weekly ATR is recorded ([`PlaybookScenario::weekly_atr_unknown`]), never a refusal |
+//! | `X` room (2026-10-28, 정민님 "손절을 한 칸으로 놔서", lead design item 2) | `PULL`, `BRK`, `BRK-PB`, `RET`, `REV`, after every rule above: `X = min(X, E − ⌈`[`X_MIN_ROOM_ATR_PPM`]` × ATR⌉)` on the tick grid, down — the close-break line (the lot's frozen `entry_structure_lo`) never less than 1 D1 ATR under the entry ([`XSource::AtrRoom`] when it moved; `H = X − cushion` follows). The support scenarios take it on each band's `X` alike |
 //! | width | `E − H` above the pair's cap of `E` is `STOP_TOO_WIDE` (kept: 정민님 2026-10-13 03:2x "상한 유지 + X 정의 고침") |
 //! | stale, reach | **recorded, not refused** (정민님 2026-10-13 03:0x): [`PlaybookScenario::stale_breakout`], [`PlaybookScenario::entry_unreachable`]; the chase cap stops the order |
-//! | legs (`PULL`, `RET`; T4 only) | [`pick_legs`] between `X` and `E` (module doc there) |
+//! | legs (`PULL`, `RET`; T4 only) | [`pick_legs`] between `X` and `E` (module doc there): strong bands only; then `X` at least 1 D1 ATR under the deepest band leg (2026-10-28 item 3), before the width cap |
 //! | expiry | the 5th trading day as V1; `MOM` the anchor's session close |
 //!
 //! **Support scenarios** (TRADING-PIPELINE §7-3, 정민님 §19 ⑥ and lead 46 L2, approved 2026-10-13):
@@ -81,6 +82,13 @@ pub const STOP_MIN_DISTANCE_ATR_PPM: u32 = 1_000_000;
 
 /// FIX-1025 H1: the widest `E − H`, in W1 ATR — wider is "위험 대비 자리 아님", no entry (1.5 [U]).
 pub const STOP_MAX_WEEKLY_ATR_PPM: u32 = 1_500_000;
+
+/// 2026-10-28 (lead design item 2, 정민님 "손절을 한 칸으로 놔서"): the least room between `E` and the
+/// close-break line `X`, in D1 ATR (1.0 [U]) — the entry diagnosis of 10-28: the paper breakouts'
+/// `X` 0.34–0.73 ATR under the fill, stopped on the day's noise; the replay of the last 60
+/// sessions (`plan/impl/STR-32-playbooks.md` §2-2) stopped within two sessions 5.3 % of fills
+/// with it against 6.3 % without.
+pub const X_MIN_ROOM_ATR_PPM: u32 = 1_000_000;
 
 /// The narrowest gap between two legs, and between a leg and `E`, in D1 ATR
 /// (STR-32 §2 `min_leg_gap_atr`; the C3 profile's 0.5, design 15891514 §1:
@@ -275,6 +283,12 @@ pub enum XSource {
     BreakoutBand,
     /// `MOM`: the anchor's invalidation.
     Momentum(MomStop),
+    /// The room rule moved `X` down to `E − 1 D1 ATR` ([`X_MIN_ROOM_ATR_PPM`]); `from` is the
+    /// source of the line it moved.
+    AtrRoom {
+        /// What `X` was before the room rule.
+        from: &'static str,
+    },
 }
 
 impl XSource {
@@ -287,6 +301,7 @@ impl XSource {
             XSource::BreakoutBand => "BREAKOUT_BAND".to_owned(),
             XSource::Momentum(MomStop::M3SwingLow) => "MOM_M3_SWING_LOW".to_owned(),
             XSource::Momentum(MomStop::VwapBuffer) => "MOM_VWAP_BUFFER".to_owned(),
+            XSource::AtrRoom { from } => format!("ATR_ROOM_FROM_{from}"),
         }
     }
 }
@@ -575,6 +590,23 @@ fn v2_facts(
     } else {
         (x, x_source)
     };
+    // 2026-10-28 (item 2): the close-break line at least 1 D1 ATR under `E`.
+    let (x, x_source) = if matches!(
+        lines.variant,
+        Variant::Pull | Variant::Brk | Variant::BrkPb | Variant::Ret | Variant::Rev
+    ) {
+        match room_x(inputs.market, entry, x, inputs.atr_14, lane)? {
+            Some(roomed) => (
+                roomed,
+                XSource::AtrRoom {
+                    from: x_source.room_code(),
+                },
+            ),
+            None => (x, x_source),
+        }
+    } else {
+        (x, x_source)
+    };
     if x.raw() <= 0 {
         return Err(FactoryRefusal::NoInvalidationStructure {
             reason: "the invalidation line is not above zero",
@@ -583,6 +615,34 @@ fn v2_facts(
     if x.raw() >= entry.raw() {
         return Err(FactoryRefusal::NoInvalidationStructure {
             reason: "the invalidation line is not below the entry",
+        });
+    }
+    let legs = match (lines.variant, lines.pair) {
+        (Variant::Pull | Variant::Ret, Some((_, Timing::LimitAtLine))) => Some(pick_legs(
+            inputs.market,
+            entry,
+            x,
+            &inputs.levels,
+            inputs.atr_14,
+            lane,
+        )?),
+        _ => None,
+    };
+    // 2026-10-28 (item 3, 정민님 "하락하다가 유의미한 빗각이나 지지선 닿을 때 매수하면서 모아가는 거"): the
+    // ladder's stop under its deepest leg with the room — never a tick under a leg.
+    let (x, x_source) = match &legs {
+        Some(LegPlan::Bands(placed)) => match placed.last() {
+            Some((deepest, _)) => match room_x(inputs.market, *deepest, x, inputs.atr_14, lane)? {
+                Some(roomed) => (roomed, XSource::AtrRoom { from: "LEG" }),
+                None => (x, x_source),
+            },
+            None => (x, x_source),
+        },
+        _ => (x, x_source),
+    };
+    if x.raw() <= 0 {
+        return Err(FactoryRefusal::NoInvalidationStructure {
+            reason: "the invalidation line is not above zero",
         });
     }
     let (stop, cushion) = hard_stop(inputs.market, x, stop_atr, cushion_ppm)?;
@@ -653,17 +713,6 @@ fn v2_facts(
     let expiry_at_ns = match &inputs.source {
         V2Source::Momentum(anchor) => anchor.session_close_ns,
         V2Source::Setup { .. } => queue_expiry(calendar, created_at_ns)?,
-    };
-    let legs = match (lines.variant, lines.pair) {
-        (Variant::Pull | Variant::Ret, Some((_, Timing::LimitAtLine))) => Some(pick_legs(
-            inputs.market,
-            entry,
-            x,
-            &inputs.levels,
-            inputs.atr_14,
-            lane,
-        )?),
-        _ => None,
     };
     // Band legs are frozen on the scenario (`coordinates.ladder_legs`); a
     // fallback leaves them empty and the planner draws the setup geometry.
@@ -792,6 +841,11 @@ fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, 
             Some((x, XSource::Band { k })) => (x, k),
             _ => (x, band.k),
         };
+        // 2026-10-28 (item 2): the room rule on every path.
+        let x = room_x(market, entry, x, inputs.atr_14, lane)?.unwrap_or(x);
+        if x.raw() <= 0 {
+            continue;
+        }
         let Ok((stop, cushion)) = hard_stop(market, x, inputs.atr_14, given.cushion_ppm) else {
             continue;
         };
@@ -1139,6 +1193,54 @@ pub fn weekly_stop_rule(ir: &NormalizedStrategyIr) -> bool {
     )
 }
 
+/// 2026-10-28 (module doc, "`X` room"): `E − ⌈`[`X_MIN_ROOM_ATR_PPM`]` × atr⌉` on the tick grid, down,
+/// when `x` lies over it — `Some` the moved line; `None` when `x` already has the room.
+fn room_x(
+    market: MarketId,
+    entry: Price,
+    x: Price,
+    atr: AtrValue,
+    lane: u8,
+) -> Result<Option<Price>, FactoryRefusal> {
+    let room = AtrValue::new(
+        f64::from(X_MIN_ROOM_ATR_PPM) / f64::from(PPM) * atr.stat(),
+        lane,
+    )?
+    .to_price_delta(RoundMode::Up)?;
+    let limit = i128::from(entry.raw()) - i128::from(room.raw());
+    if i128::from(x.raw()) <= limit {
+        return Ok(None);
+    }
+    let raw = i64::try_from(limit).map_err(|_| KernelError::Overflow)?;
+    if raw <= 0 {
+        return Err(FactoryRefusal::NoInvalidationStructure {
+            reason: "the room under the entry reaches zero",
+        });
+    }
+    let line = Fixed::new(raw, lane).map_err(KernelError::from)?;
+    Ok(Some(on_lane_tick(
+        market,
+        line,
+        RoundMode::Down,
+        lane,
+        "invalidation",
+    )?))
+}
+
+impl XSource {
+    /// The bare source the room rule names when it moved this `X` (`XSource::AtrRoom`).
+    const fn room_code(self) -> &'static str {
+        match self {
+            XSource::Setup => "SETUP",
+            XSource::Band { .. } => "BAND",
+            XSource::Level => "LEVEL",
+            XSource::BreakoutBand => "BREAKOUT_BAND",
+            XSource::Momentum(_) => "MOM",
+            XSource::AtrRoom { from } => from,
+        }
+    }
+}
+
 /// FIX-1025 H1 (module doc): `X` on the nearest strong `D1`/`W1` support band under `E` (its top
 /// at or under `E` — a support scenario's own band counts, not `BROKEN`, strength ≥ [`STRONG_SUPPORT_MIN_STRENGTH_MILLI`]) — its low under the
 /// buffer — passing each whose `H` lies less than [`STOP_MIN_DISTANCE_ATR_PPM`] D1 ATR under
@@ -1273,11 +1375,14 @@ fn band_tfs(levels: &LevelInput, k: u8) -> String {
 
 /// A laddered pullback's legs (STR-32 §2 `PB-PULL`, WP3 U2): of the usable
 /// support bands strictly between `X` and `E` whose top is at least
-/// [`MIN_LEG_GAP_ATR_PPM`] of D1 ATR under `E`, leg 3 is the strongest (ties:
-/// the deeper), leg 2 the strongest whose top is at least the gap over leg 3's
-/// and the gap under `E`. A leg's price is its band's top on the tick grid,
-/// down. No fact: [`FallbackReason::NoConfluenceFact`]; no usable band:
-/// [`FallbackReason::NoBandInRange`] — the setup geometry either way.
+/// [`MIN_LEG_GAP_ATR_PPM`] of D1 ATR under `E` **and whose strength is a strong support's**
+/// ([`STRONG_SUPPORT_MIN_STRENGTH_MILLI`], H1's; 2026-10-28 item 3 — the 10-28 diagnosis: 12 KR
+/// pullback / downtrend-ladder lots, one positive, legs on weak bands), leg 3 is the strongest
+/// (ties: the deeper), leg 2 the strongest whose top is at least the gap over leg 3's and the
+/// gap under `E`. A leg's price is its band's top on the tick grid, down. No fact:
+/// [`FallbackReason::NoConfluenceFact`]; no strong band in range:
+/// [`FallbackReason::NoBandInRange`] — the setup geometry either way. The factory then puts `X`
+/// at least 1 D1 ATR under the deepest band leg ([`XSource::AtrRoom`] `LEG`).
 pub fn pick_legs(
     market: MarketId,
     entry: Price,
@@ -1298,7 +1403,9 @@ pub fn pick_legs(
     let ceiling = entry.raw() - gap;
     let usable: Vec<(Price, &LevelBand)> = usable_bands(market, bands, x, entry, lane)?
         .into_iter()
-        .filter(|(_, hi, _)| hi.raw() <= ceiling)
+        .filter(|(_, hi, band)| {
+            hi.raw() <= ceiling && band.strength >= STRONG_SUPPORT_MIN_STRENGTH_MILLI
+        })
         .map(|(_, hi, band)| (hi, band))
         .collect();
     let Some((leg3, band3)) = strongest(usable.iter()) else {
