@@ -780,6 +780,11 @@ pub struct ShadowExecutionAdapter {
     /// The US exchange of each instrument (a US venue only).
     exchanges: BTreeMap<String, UsExchange>,
     tapes: BTreeMap<String, Vec<MarketSnapshot>>,
+    /// FIX-1029 Q: per instrument, the newest book of its regular session the feed read at its
+    /// last advance and the instant it read it at ([`ShadowExecutionAdapter::admit_live_book`]) —
+    /// what preflight's quote is when it is newer than the tape point's book
+    /// ([`ShadowExecutionAdapter::market_inputs`]).
+    live_books: BTreeMap<String, (PreflightQuote, i64)>,
     /// The instant each order was submitted at, fixed once it was.
     submissions: BTreeMap<String, i64>,
     /// The instant of the last preflight of an order not submitted yet.
@@ -812,6 +817,7 @@ impl ShadowExecutionAdapter {
             symbols: BTreeMap::new(),
             exchanges: BTreeMap::new(),
             tapes: BTreeMap::new(),
+            live_books: BTreeMap::new(),
             submissions: BTreeMap::new(),
             pending: BTreeMap::new(),
             plans: BTreeMap::new(),
@@ -980,6 +986,46 @@ impl ShadowExecutionAdapter {
         snapshot: MarketSnapshot,
     ) -> Result<(), DomainError> {
         self.observe_on(tape_key(instrument, OrderSession::NxtAfter), snapshot)
+    }
+
+    /// FIX-1029 Q: the newest book of `instrument`'s regular session knowable at `read_at_ns`, as
+    /// the feed read it at its advance (`market_feed`, "The book at the order's instant"): dated
+    /// by its own freshness clock (`PreflightQuote::as_of_ns` — a streamed book's event time, a
+    /// REST snapshot's receipt). Preflight reads it from `read_at_ns` on, when it is newer than
+    /// the tape point's book.
+    pub fn admit_live_book(
+        &mut self,
+        instrument: &InstrumentId,
+        quote: PreflightQuote,
+        read_at_ns: i64,
+    ) {
+        self.live_books
+            .insert(instrument.as_str().to_string(), (quote, read_at_ns));
+    }
+
+    /// FIX-1029 Q: the feed's last read of `instrument`'s newest book answered none (or could
+    /// not read): preflight reads the tape point's book alone.
+    pub fn forget_live_book(&mut self, instrument: &InstrumentId) {
+        self.live_books.remove(instrument.as_str());
+    }
+
+    /// FIX-1029 Q: preflight's quote of `instrument` for an order of `session` at `now_ns`
+    /// ([`newer_book`]): the newest book read at the feed's last advance
+    /// ([`ShadowExecutionAdapter::admit_live_book`]) for an order of the regular session, else
+    /// `point`, the book the tape's last point carries, as before.
+    fn newest_book(
+        &self,
+        instrument: &InstrumentId,
+        session: OrderSession,
+        point: Option<PreflightQuote>,
+        now_ns: i64,
+    ) -> Option<PreflightQuote> {
+        let live = self
+            .live_books
+            .get(instrument.as_str())
+            .filter(|_| session.is_regular())
+            .copied();
+        newer_book(point, live, now_ns)
     }
 
     /// Appends `snapshot` to the venue's tape `key` ([`tape_key`]).
@@ -1422,7 +1468,11 @@ impl ShadowExecutionAdapter {
     /// order of a day waits until one NXT minute is on it): the session and instrument
     /// status the point's phase states, the market state (the lane's quality,
     /// the account's own kill switch, the venue's stale tiers) and the quote
-    /// dated at its book's own observation, so check 13 judges its age. The
+    /// dated at its book's own observation, so check 13 judges its age — the
+    /// newest book the feed read at its last advance when it is newer than the
+    /// point's (FIX-1029 Q, [`ShadowExecutionAdapter::newest_book`]: a point is a
+    /// traded second, and a name that has not printed for a while still has a
+    /// live book). The
     /// Shadow venue's preflight and a paper venue priced on this tape
     /// (`kis_venue::PaperPreflight`) read the market through this one
     /// function, so the two are never told different stories about one
@@ -1472,7 +1522,7 @@ impl ShadowExecutionAdapter {
         {
             session_open = true;
         }
-        let quote = match snapshot.book() {
+        let point = match snapshot.book() {
             None => None,
             Some((book, observed_at_ns)) => Some(
                 PreflightQuote::new(
@@ -1486,6 +1536,7 @@ impl ShadowExecutionAdapter {
                 .map_err(|deny| deny.to_string())?,
             ),
         };
+        let quote = self.newest_book(instrument, session, point, now_ns);
         Ok(MarketInputs {
             session_open,
             instrument_status,
@@ -1611,6 +1662,25 @@ fn tape_key(instrument: &InstrumentId, session: OrderSession) -> String {
         format!("{}{NXT_TAPE_SUFFIX}", instrument.as_str())
     } else {
         instrument.as_str().to_string()
+    }
+}
+
+/// FIX-1029 Q ([`ShadowExecutionAdapter::newest_book`]): `live` — a book and the instant the
+/// feed read it at — when it was read at or before `now_ns`, is dated at or before it, and is no
+/// older than `point` (the tape point's book); else `point`. A book read after `now_ns` was not
+/// knowable at the order's instant.
+fn newer_book(
+    point: Option<PreflightQuote>,
+    live: Option<(PreflightQuote, i64)>,
+    now_ns: i64,
+) -> Option<PreflightQuote> {
+    let live = live
+        .filter(|(quote, read_at_ns)| *read_at_ns <= now_ns && quote.as_of_ns() <= now_ns)
+        .map(|(quote, _)| quote);
+    match (point, live) {
+        (Some(point), Some(live)) if live.as_of_ns() < point.as_of_ns() => Some(point),
+        (_, Some(live)) => Some(live),
+        (point, None) => point,
     }
 }
 
@@ -2737,5 +2807,54 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
             Ok(events)
         };
         answer().map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod newer_book_tests {
+    use super::*;
+
+    const SECOND: i64 = 1_000_000_000;
+
+    fn book(as_of_ns: i64) -> PreflightQuote {
+        PreflightQuote::new(
+            Price::new(129_400, 0).unwrap(),
+            Price::new(129_500, 0).unwrap(),
+            Qty::new(400, 0).unwrap(),
+            Qty::new(400, 0).unwrap(),
+            as_of_ns,
+            Quality::Healthy,
+        )
+        .unwrap()
+    }
+
+    /// FIX-1029 Q (KR-PAPER-1 006280 2026-10-28 09:01:26.4: the point's book 09:00:50, the lake's
+    /// newest 09:01:25): the book the feed read at its advance is preflight's quote when it is
+    /// newer than the point's; an older one, one read after the order's instant or dated after
+    /// it, and none at all leave the point's book; with no point book the newest is the quote.
+    #[test]
+    fn the_newest_book_knowable_at_the_order_is_the_quote() {
+        let now = 86 * SECOND;
+        let point = Some(book(50 * SECOND));
+        let fresh = book(85 * SECOND);
+        assert_eq!(newer_book(point, Some((fresh, 85 * SECOND)), now), Some(fresh));
+        assert_eq!(newer_book(None, Some((fresh, 85 * SECOND)), now), Some(fresh));
+        assert_eq!(
+            newer_book(point, Some((book(40 * SECOND), 85 * SECOND)), now),
+            point,
+            "an older book than the point's"
+        );
+        assert_eq!(
+            newer_book(point, Some((fresh, 87 * SECOND)), now),
+            point,
+            "read after the order's instant"
+        );
+        assert_eq!(
+            newer_book(point, Some((book(90 * SECOND), 85 * SECOND)), now),
+            point,
+            "dated after the order's instant"
+        );
+        assert_eq!(newer_book(point, None, now), point);
+        assert_eq!(newer_book(None, None, now), None);
     }
 }
