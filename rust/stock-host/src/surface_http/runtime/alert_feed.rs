@@ -1589,13 +1589,12 @@ pub(crate) fn junk_health_block(config: &RuntimeConfig, now_ns: i64) -> Value {
             continue;
         };
         for market in ["KR", "US"] {
-            match day_records::alert_events(&conn, market, since) {
+            // The census rows alone (the window holds ~50,000 arm instants a market).
+            match day_records::alert_events_of(&conn, market, day_records::ALERT_CENSUS_KIND, since)
+            {
                 Ok(events) => {
                     read_any = true;
-                    for event in events
-                        .into_iter()
-                        .filter(|e| e.kind == day_records::ALERT_CENSUS_KIND)
-                    {
+                    for event in events {
                         let newer = newest.get(market).is_none_or(|held| {
                             (&event.session, event.at_ns) > (&held.session, held.at_ns)
                         });

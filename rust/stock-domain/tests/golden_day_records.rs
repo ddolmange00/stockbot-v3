@@ -767,6 +767,25 @@ fn an_alert_instant_is_written_once_and_a_census_is_one_row() {
         .read(|conn| day_records::alert_events(conn, "KR", 0))
         .expect("rows");
     assert_eq!(read, vec![armed.clone(), census(NOON_NS, 12)]);
+    // One kind alone (the census reader, the lists' arms): the same rows, the others left out.
+    let (censuses, arms, none) = writer
+        .read(|conn| {
+            Ok((
+                day_records::alert_events_of(conn, "KR", day_records::ALERT_CENSUS_KIND, 0)?,
+                day_records::alert_events_of(conn, "KR", "CANDIDATE_ARMED", 0)?,
+                day_records::alert_events_of(conn, "US", "CANDIDATE_ARMED", 0)?,
+            ))
+        })
+        .expect("rows");
+    assert_eq!(censuses, vec![census(NOON_NS, 12)]);
+    assert_eq!(arms, vec![armed.clone()]);
+    assert!(none.is_empty());
+    let late = writer
+        .read(|conn| {
+            day_records::alert_events_of(conn, "KR", "CANDIDATE_ARMED", MORNING_NS + 1)
+        })
+        .expect("rows");
+    assert!(late.is_empty(), "an instant before `since` is not read");
     let pruned = writer
         .write_transaction(|tx| day_records::prune_before(tx, MORNING_NS + 1))
         .expect("pruned");

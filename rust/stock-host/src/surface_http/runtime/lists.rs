@@ -786,10 +786,9 @@ pub(crate) fn read_runner(
         // The runner's arm instants inside today's session (`alert_event`, FIX-1025 E10): a
         // candidate-list row's `since` and its `PROMOTED` move; the newest arm of each candidate.
         let armed: BTreeMap<String, i64> = match day.session {
-            Some((open, _)) => day_records::alert_events(&tx, market, open)
+            Some((open, _)) => day_records::alert_events_of(&tx, market, "CANDIDATE_ARMED", open)
                 .map_err(day_refused)?
                 .into_iter()
-                .filter(|event| event.kind == "CANDIDATE_ARMED")
                 .map(|event| (event.subject, event.at_ns))
                 .collect(),
             None => BTreeMap::new(),

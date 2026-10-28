@@ -404,11 +404,44 @@ pub fn alert_events(
     market: &str,
     since_ns: i64,
 ) -> Result<Vec<AlertEvent>, DomainError> {
-    let mut stmt = conn.prepare(
+    read_alert_events(
+        conn,
         "SELECT market, kind, subject, symbol, session, at_ns, code, detail_json
            FROM alert_event WHERE market = ?1 AND at_ns >= ?2 ORDER BY at_ns, kind, subject",
-    )?;
-    let rows = stmt.query_map(params![market, since_ns], |sql| {
+        params![market, since_ns],
+    )
+}
+
+/// The alert instants of one `kind` of `market` at or after `since_ns`, oldest first — what a
+/// reader of one kind reads instead of the whole window (2026-10-28: the desk's data-health model
+/// read both markets' ~96,000 instants on every importer tick to find their eight junk censuses).
+///
+/// # Errors
+///
+/// [`DomainError::Sqlite`] when the rows cannot be read.
+pub fn alert_events_of(
+    conn: &Connection,
+    market: &str,
+    kind: &str,
+    since_ns: i64,
+) -> Result<Vec<AlertEvent>, DomainError> {
+    read_alert_events(
+        conn,
+        "SELECT market, kind, subject, symbol, session, at_ns, code, detail_json
+           FROM alert_event WHERE market = ?1 AND kind = ?3 AND at_ns >= ?2
+          ORDER BY at_ns, kind, subject",
+        params![market, since_ns, kind],
+    )
+}
+
+/// The `alert_event` rows `sql` selects (the columns in [`AlertEvent`]'s order).
+fn read_alert_events(
+    conn: &Connection,
+    sql: &str,
+    args: impl rusqlite::Params,
+) -> Result<Vec<AlertEvent>, DomainError> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(args, |sql| {
         Ok(AlertEvent {
             market: sql.get(0)?,
             kind: sql.get(1)?,
