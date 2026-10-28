@@ -3095,50 +3095,31 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
 
     // Two instruments, the cards equal, the first tranches in one capital order (FIX-1025 C5,
-    // D6). The starter's entry key the earlier: its first tranche of 540 675 takes the cash, and
-    // what it left — 643 757 − 540 675 = 103 082 — pays 10 of the trigger's 62 shares, under half
-    // (2026-10-28, lead decision): the trigger goes to the arbitration whole and is denied there,
-    // the starter's grant its competing opportunity — both in the one allocation, the triggers'
-    // batch's.
+    // D6; 2026-10-29: the room holds a first tranche and its ladder legs). The starter's entry
+    // key the earlier: its first tranche of 540 675 and its legs of 1 048 650 are not held by
+    // 643 757 — even at the flat level under half its shares, its first tranche alone held: it is
+    // refused GATE_PLAN_UNFUNDED and waits for cash, taking none of the room; the trigger then
+    // takes its 638 757 whole.
     let (trigger, starter, plans, starts) = contest(at, true);
-    let [grant] = starts.grants.as_slice() else {
-        panic!("one starter granted, got {:?}", starts.skipped);
+    assert!(starts.grants.is_empty());
+    let [skipped] = starts.skipped.as_slice() else {
+        panic!("one starter skipped, got {:?}", starts.skipped);
     };
-    assert_eq!(
-        grant.plan.intents[0].intent_id().as_str(),
-        starter_intent_id(&starter, at)
+    assert_eq!(skipped.candidate, starter);
+    assert_eq!(skipped.code, "STARTER_REFUSED");
+    assert!(
+        skipped
+            .detail
+            .starts_with("CAPITAL_DENY: GATE_PLAN_UNFUNDED{plan=1589325,cash=643757}"),
+        "{}",
+        skipped.detail
     );
+    assert_eq!(intents(&plans), [entry_intent_id(&trigger, at)]);
+    assert_eq!(plans.plans[0].intents[0].qty().raw(), 62);
+    assert_eq!(plans.directives, vec![ordered(&trigger, at)]);
     assert_eq!(
-        grant.plan.intents[0].qty().raw() * grant.plan.reservation_price.raw()
-            + grant.plan.fee_budget.raw(),
-        540_675
-    );
-    assert!(plans.plans.is_empty());
-    assert_eq!(
-        plans.directives,
-        vec![release(&trigger, NoTradeReason::CompetingOpportunity)]
-    );
-    let denial = row_of(&plans, &trigger)
-        .capital_denial()
-        .expect("the capital axis")
-        .reason_code()
-        .to_owned();
-    assert_eq!(denial, "INSUFFICIENT_CASH");
-    assert_eq!(
-        numbers(capital_of(&plans, &trigger, at))["cash_buys_qty"],
-        (10, 0)
-    );
-    assert!(starts.allocation.is_none());
-    let allocation = plans.allocation.as_ref().expect("the tick's allocation");
-    assert_eq!(allocation.record.grants.len(), 2);
-    assert_eq!(
-        allocation
-            .record
-            .grants
-            .iter()
-            .filter(|grant| grant.is_granted())
-            .count(),
-        1
+        allocation_order(&plans),
+        [(entry_intent_id(&trigger, at), true)]
     );
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
 
