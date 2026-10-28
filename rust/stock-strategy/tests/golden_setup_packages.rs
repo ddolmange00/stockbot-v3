@@ -523,7 +523,7 @@ fn every_package_pm_is_the_priority_table_s() {
 /// `priority_row_missing` only at run time.
 #[test]
 fn every_playbook_version_pm_is_the_priority_table_s() {
-    const PLAYBOOK_VERSIONS: [(&str, &str); 66] = [
+    const PLAYBOOK_VERSIONS: [(&str, &str); 68] = [
         ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
         ("S03S_SWING_PULLBACK_BUY", "1.2.1"),
         ("S04_SWING_BREAKOUT", "1.6.0"),
@@ -596,6 +596,9 @@ fn every_playbook_version_pm_is_the_priority_table_s() {
         // The event packages' gate round (2026-10-28).
         ("S07_EVENT_GAP_FILL", "1.4.0"),
         ("S08_EVENT_CONTINUATION", "1.4.0"),
+        // The pre-breakout round (2026-10-28).
+        ("S04_SWING_BREAKOUT", "1.12.0"),
+        ("S13_EARLY_UPTREND", "1.4.0"),
     ];
     let table: serde_json::Value =
         serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
@@ -1096,6 +1099,43 @@ fn the_10_28_round_declares_only_the_stock_grades() {
         let mut entry = was.entry.clone();
         entry.stock_grades = ir.entry.stock_grades.clone();
         assert_eq!(ir.entry, entry, "{name}: only the stock grades move");
+        assert_eq!(ir.scenario, was.scenario, "{name}");
+        assert_eq!(ir.capital_policy, was.capital_policy, "{name}");
+        assert_eq!(
+            after.abi.pm_policy_version, before.abi.pm_policy_version,
+            "{name}: the predecessor's pm axis"
+        );
+        assert_eq!(ir.data_contract, was.data_contract, "{name}");
+        assert_eq!(ir.discovery, was.discovery, "{name}");
+        assert_eq!(ir.exit_policy, was.exit_policy, "{name}");
+        assert_eq!(
+            ir.execution_requirements, was.execution_requirements,
+            "{name}"
+        );
+        assert_eq!(ir.validation_contract, was.validation_contract, "{name}");
+    }
+}
+
+/// The pre-breakout round (2026-10-28 follow-up, coordinator decision on 정민님 16:3x "돌파 직전에 사서
+/// 돌파하는 걸 봐야지"): S04 1.12.0 and S13 1.4.0 — the packages whose discovery rules emit PB-BRK
+/// pairs — compile to their predecessors' rules: the entry moved in the V2 factory's code (`E` the
+/// pivot less 1 D1 ATR, `SCENARIO_PRE_BREAKOUT`). The version boundary leaves the scenarios made
+/// before it (`E` at the pivot) to the predecessor, `NO_NEW`, and parts the forward measurement's
+/// lots by version.
+#[test]
+fn the_pre_breakout_round_moves_only_the_version() {
+    const ROUND: [(&str, &str, &str); 2] = [
+        ("S04_SWING_BREAKOUT", "1.11.0", "1.12.0"),
+        ("S13_EARLY_UPTREND", "1.3.0", "1.4.0"),
+    ];
+    let context = context();
+    for (id, old, new) in ROUND {
+        let name = format!("{id}@{new}");
+        let before = compiled_in(&package_source(id, old), &context);
+        let after = compiled_in(&package_source(id, new), &context);
+        let (was, ir) = (&before.frozen.ir, &after.frozen.ir);
+        assert_eq!(ir.identity.version, new, "{name}");
+        assert_eq!(ir.entry, was.entry, "{name}");
         assert_eq!(ir.scenario, was.scenario, "{name}");
         assert_eq!(ir.capital_policy, was.capital_policy, "{name}");
         assert_eq!(
