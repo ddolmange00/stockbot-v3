@@ -235,6 +235,7 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
         )]),
         held_sectors: BTreeMap::new(),
         rebuy: BTreeMap::new(),
+        cooldown: BTreeMap::new(),
         junk: BTreeMap::new(),
     };
     let account = PlanAccount {

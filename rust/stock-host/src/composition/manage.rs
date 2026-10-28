@@ -768,6 +768,38 @@ pub const EXIT_QUOTE_FALLBACK_CAUSES: [Cause; 3] = [
     Cause::AnticipatoryStop,
 ];
 
+/// A loss-cutting exit's re-entry cooldown on the lot it closed (2026-10-28, lead decision on the
+/// 10-28 entry diagnosis — 000080 re-bought 4 minutes after its stop-loss, 028670 the next day;
+/// [`ManageMemory::cooldown`]): the closing sell's cause and instant. It persists with the closed
+/// lot, so a restart restores it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReentryCooldown {
+    /// The closing sell's cause code (`EXIT_BY_AVG_STOP_LOSS` …).
+    pub cause: String,
+    /// The instant the lot closed, UTC ns.
+    pub exit_at_ns: i64,
+}
+
+/// Whether a lot closed by a sell of `cause` cut a loss — a re-entry cooldown's start (2026-10-28,
+/// lead decision): every [`EXIT_QUOTE_FALLBACK_CAUSES`] (the `X` stop-loss, a starter's
+/// invalidation, the anticipatory stop), the failed breakout, the protection deadline and the
+/// after-hours breach always; a protective stop (§7-1 ③, the TP1 guard's, a person's stop line)
+/// only when `stop`, the stop in force, sat under `average` — one at or over it is a trailing exit
+/// in profit. A take-profit, a disclosure's, a time or a person's own exit never.
+fn cuts_a_loss(cause: Cause, stop: Option<Price>, average: Price) -> bool {
+    if EXIT_QUOTE_FALLBACK_CAUSES.contains(&cause) {
+        return true;
+    }
+    match cause {
+        Cause::FailedBreakout | Cause::ProtectionDeadline | Cause::AfterHoursBreach => true,
+        Cause::Rule(Rule::ProtectiveStop) | Cause::Tp1GuardStop | Cause::HumanStopLine => {
+            stop.is_some_and(|stop| stop.scale() == average.scale() && stop.raw() < average.raw())
+        }
+        _ => false,
+    }
+}
+
 /// How long a loss-cutting exit ([`EXIT_QUOTE_FALLBACK_CAUSES`]) waits on the market's data
 /// before it goes as the protective sell, in ns (FIX-1028, KR-PAPER-1 006280 2026-10-26/27: its
 /// `X` stop-loss, decided 15:20 on 10-26, was held two sessions on `MARKET_QUALITY_NOT_HEALTHY`
@@ -3871,6 +3903,11 @@ pub struct ManageMemory {
     /// ([`profile::ClimaxMemory`]) — pm `b10d` raises the stop to its low; absent until one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     day_climax: Option<profile::ClimaxMemory>,
+    /// 2026-10-28 (lead decision, the re-entry cooldown): the loss-cutting exit that closed the lot
+    /// ([`cuts_a_loss`]) — no new entry of its instrument, of any strategy, for the rest of that
+    /// session and the whole next one ([`ManageRuntime::cooldown_gates`]); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cooldown: Option<ReentryCooldown>,
     /// FLOW-1018 §1-7 '프로필': the rebuy watch a swing lot leaves at a strong band's rejection
     /// ([`profile::RebuyWatch`]), in force once the lot is closed; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6553,6 +6590,60 @@ impl ManageRuntime {
     /// watch has not passed its last session at `now` — whatever its support (a split not carried
     /// yet would read as the support broken): the runner reads their capital actions so the watch
     /// is carried across them ([`ManageRuntime::on_corporate_actions`]).
+    /// 2026-10-28 (lead decision, the re-entry cooldown): `account_id`'s instruments on
+    /// `calendar`'s market a loss-cutting exit closed a lot of ([`ManageMemory::cooldown`]) whose
+    /// cooldown is in force at `now` — the exit's market-local session and the next trading session
+    /// — by instrument, the latest exit's; what the planner's `g12k` reads
+    /// (`PlanMarket::cooldown`). Read off the closed lots the runtime restores, so a restart keeps
+    /// it. A calendar that cannot name the next session keeps the cooldown in force.
+    pub fn cooldown_gates(
+        &self,
+        account_id: &str,
+        calendar: &dyn MarketCalendar,
+        now: i64,
+    ) -> BTreeMap<String, super::plan::CooldownGate> {
+        use chrono::Datelike;
+        let market = calendar.market();
+        let tz = market_tz(market);
+        let day = |date: NaiveDate| {
+            i64::from(date.year()) * 10_000 + i64::from(date.month()) * 100 + i64::from(date.day())
+        };
+        let today = local_datetime(now, tz).date_naive();
+        let mut gates: BTreeMap<String, (i64, super::plan::CooldownGate)> = BTreeMap::new();
+        for lot in self.book.lots.values().filter(|lot| {
+            lot.account.account_id() == account_id
+                && lot.market() == market
+                && lot.state.phase().is_terminal()
+        }) {
+            let Some(cooldown) = lot.memory.cooldown.as_ref() else {
+                continue;
+            };
+            let exit_day = local_datetime(cooldown.exit_at_ns, tz).date_naive();
+            let until = stock_data::calendar::trading_days::add_trading_days(calendar, exit_day, 1)
+                .ok()
+                .flatten();
+            if until.is_some_and(|until| today > until) {
+                continue;
+            }
+            let gate = super::plan::CooldownGate {
+                cause: cooldown.cause.clone(),
+                exit_day: day(exit_day),
+                until_day: until.map(day),
+                lot_id: lot.lot_id.as_str().to_owned(),
+            };
+            let later = gates
+                .get(lot.instrument())
+                .is_none_or(|(kept, _)| cooldown.exit_at_ns >= *kept);
+            if later {
+                gates.insert(lot.instrument().to_owned(), (cooldown.exit_at_ns, gate));
+            }
+        }
+        gates
+            .into_iter()
+            .map(|(instrument, (_, gate))| (instrument, gate))
+            .collect()
+    }
+
     pub fn rebuy_watch_instruments(&self, account_id: &str, now: i64) -> BTreeSet<String> {
         self.book
             .lots
@@ -10826,6 +10917,7 @@ fn open_lot(
         day_surge: None,
         day_climax: None,
         rebuy: None,
+        cooldown: None,
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
         sidecar_contained: false,
@@ -12435,6 +12527,16 @@ fn close_out(
         )
         .map_err(tape_error)?;
         work.link(&lot.account, TapeLink::new(Some(parent), Vec::new(), item));
+    }
+    // 2026-10-28 (lead decision): a loss-cutting exit starts its instrument's re-entry cooldown.
+    if bought_any
+        && let Some(cause) = fact.and_then(|fact| lot.memory.exit_cause(&fact.intent_id))
+        && cuts_a_loss(cause, lot.state.stop(), lot.state.avg_price())
+    {
+        lot.memory.cooldown = Some(ReentryCooldown {
+            cause: cause.code().to_owned(),
+            exit_at_ns: at_ns,
+        });
     }
     note_exit(work, lot, fact, at_ns, bought_any);
     work.output(ManageOutput::Closed {
@@ -16894,6 +16996,55 @@ fn withdrawable(lot: &ManagedLot) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-10-28 (lead decision, the re-entry cooldown): which closing sells cut a loss — the
+    /// loss-cutting exits always; a protective stop only under the average (at or over it, a
+    /// trailing exit in profit); a take-profit, a time stop or a person's exit never.
+    #[test]
+    fn only_a_loss_cutting_exit_starts_a_cooldown() {
+        let price = |raw: i64| Price::new(raw, 0).expect("price");
+        let average = price(10_000);
+        for cause in [
+            Cause::ExitByAvgStopLoss,
+            Cause::ThesisInvalidated,
+            Cause::AnticipatoryStop,
+            Cause::FailedBreakout,
+            Cause::ProtectionDeadline,
+            Cause::AfterHoursBreach,
+        ] {
+            assert!(cuts_a_loss(cause, None, average), "{cause:?}");
+        }
+        for cause in [
+            Cause::Rule(Rule::ProtectiveStop),
+            Cause::Tp1GuardStop,
+            Cause::HumanStopLine,
+        ] {
+            assert!(cuts_a_loss(cause, Some(price(9_500)), average), "{cause:?}");
+            assert!(
+                !cuts_a_loss(cause, Some(price(10_000)), average),
+                "{cause:?}"
+            );
+            assert!(
+                !cuts_a_loss(cause, Some(price(10_400)), average),
+                "{cause:?}"
+            );
+        }
+        for cause in [
+            Cause::ExitByAvgTakeProfit,
+            Cause::ZoneRejectTakeProfit,
+            Cause::BandRejectTakeProfit,
+            Cause::Tp2TakeProfit,
+            Cause::TargetReached,
+            Cause::HumanProtect,
+            Cause::AdverseDisclosure,
+            Cause::Rule(Rule::TimeStop),
+        ] {
+            assert!(
+                !cuts_a_loss(cause, Some(price(9_500)), average),
+                "{cause:?}"
+            );
+        }
+    }
 
     /// FLOW-1018 §1-5 rule 4 (lead 10-18): the absorption add of a 유증 A the lot trimmed on is
     /// spared the warn freeze while A alone freezes the lot (or nothing does) — and held once a 감자

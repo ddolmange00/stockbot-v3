@@ -7119,6 +7119,65 @@ fn an_x_lots_close_break_is_judged_in_the_closing_call_while_orders_match() {
     }
 }
 
+/// 2026-10-28 (lead decision, the re-entry cooldown): an X-model lot sold `EXIT_BY_AVG_STOP_LOSS`
+/// in the closing call (1,442 under X × (1 − 50 bp), under the 1,500 average) and filled closes with
+/// a cooldown on its instrument — named by `ManageRuntime::cooldown_gates` the rest of that session
+/// (day 0) and the whole next one (day 1), gone the session after (day 2); a restart (the closed
+/// lot restored from its `position_state` row) keeps it. A lot still open, or another account,
+/// names none.
+#[test]
+fn a_stop_loss_exit_starts_a_reentry_cooldown_through_the_next_session() {
+    let (mut h, lot) = filled(
+        &X_MODEL,
+        Open {
+            structure_lo: Some(1_450),
+            ..Open::parity("X_COOLDOWN")
+        },
+    );
+    let instrument = h.state(&lot).instrument_id().as_str().to_owned();
+    let gates = |h: &Harness, at: i64| h.manage.cooldown_gates(ACCOUNT, &h.calendar, at);
+    let close = h.at(0, "15:25:00");
+    assert!(gates(&h, close).is_empty(), "an open lot names none");
+    let batch = h.close_confirm(close, 1_442, h.at(0, "15:19:59"));
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    let exit = intent_of(&plan);
+    h.submit(&exit, close + 1);
+    h.fill(&exit, "fill-stop", 100, 1_442, close + 2);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
+
+    for (day, hms, held) in [
+        (0, "15:40:00", true),
+        (1, "09:00:00", true),
+        (1, "15:30:00", true),
+        (2, "09:00:00", false),
+    ] {
+        assert_eq!(
+            gates(&h, h.at(day, hms)).contains_key(&instrument),
+            held,
+            "day {day} {hms}"
+        );
+    }
+    let gate = gates(&h, h.at(1, "10:00:00"))
+        .remove(&instrument)
+        .expect("in force");
+    assert_eq!(gate.cause, "EXIT_BY_AVG_STOP_LOSS");
+    assert!(gate.until_day.is_some_and(|until| until > gate.exit_day));
+    assert!(
+        h.manage
+            .cooldown_gates("KR-ACCT-OTHER", &h.calendar, h.at(1, "10:00:00"))
+            .is_empty(),
+        "another account's"
+    );
+
+    h.restart();
+    assert!(
+        gates(&h, h.at(1, "10:00:00")).contains_key(&instrument),
+        "a restart keeps it"
+    );
+    assert!(!gates(&h, h.at(2, "09:00:00")).contains_key(&instrument));
+}
+
 /// ③ = the X confirmation reads only today's print: yesterday's last trade is not this close, so
 /// a KR lot waits for the next one. A decided `EXIT_BY_AVG` held (no fresh truth) is tried again on
 /// the next tick of the window, and the gates of new risk — the kill, a VI — never hold it (a

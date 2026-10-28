@@ -1639,6 +1639,11 @@ pub struct PlanMarket {
     /// band's rejection, its stock graded S or A, closed; an entry of the instrument whose `E` is
     /// not under the exit's price is held (`GATE_REBUY_ABOVE_EXIT`, [`RebuyGate`]).
     pub rebuy: BTreeMap<String, RebuyGate>,
+    /// 2026-10-28 (lead decision, the re-entry cooldown): the account's instruments a loss-cutting
+    /// exit closed a lot of this session or the last trading session, by instrument id — no new
+    /// entry of them, of any strategy (`GATE_REENTRY_COOLDOWN`, [`CooldownGate`]; the runner reads
+    /// it off the closed lots, `ManageRuntime::cooldown_gates`).
+    pub cooldown: BTreeMap<String, CooldownGate>,
     /// FLOW-1018 §1-1 (T1.1; lead 10-18: "잡주 거르개를 못 넘으면 등급 무관 진입 없음"): the
     /// drafts' instruments a junk rule now holds for, by instrument id — a candidate whose stock
     /// turned junk after its discovery does not enter (`JUNK_ENTRY_BLOCKED`, [`JunkHold`]). A
@@ -1655,6 +1660,24 @@ pub struct JunkHold {
     /// Every holding rule, with its cause and as-of, and the run.
     pub detail: String,
 }
+
+/// One re-entry cooldown in force (2026-10-28, [`PlanMarket::cooldown`]): the loss-cutting exit that
+/// closed a lot of the instrument.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CooldownGate {
+    /// The closing sell's cause code (`EXIT_BY_AVG_STOP_LOSS` …).
+    pub cause: String,
+    /// The exit's market-local session, `YYYYMMDD`.
+    pub exit_day: i64,
+    /// The cooldown's last session, `YYYYMMDD` — the trading session after the exit's; `None` when
+    /// the calendar could not name it (in force until it can).
+    pub until_day: Option<i64>,
+    /// The closed lot.
+    pub lot_id: String,
+}
+
+/// The re-entry cooldown's refusal code (2026-10-28, lead decision).
+pub const REENTRY_COOLDOWN: &str = "GATE_REENTRY_COOLDOWN";
 
 /// One rebuy watch in force (FLOW-1018 §1-7 '프로필', [`PlanMarket::rebuy`]; the runner reads it
 /// off the closed lot, `manage/profile.rs` `rebuy_gate`: the watch's last session not passed, its
@@ -5103,6 +5126,25 @@ fn junk_refusal(entry: &Prepared<'_>, input: &PlanInput<'_>) -> Option<Refusal> 
             "JUNK_ENTRY_BLOCKED: {} fails the first filter now - {} ({}); no entry whatever the \
              grade",
             entry.instrument, hold.rule, hold.detail
+        ),
+    ))
+}
+
+/// 2026-10-28 (lead decision, `g12k`): an entry of an instrument a loss-cutting exit closed a lot of
+/// this session or the last ([`PlanMarket::cooldown`]) — no new entry of any strategy; `None`
+/// outside a cooldown.
+fn cooldown_refusal(entry: &Prepared<'_>, input: &PlanInput<'_>) -> Option<Refusal> {
+    let gate = input.market.cooldown.get(entry.instrument.as_str())?;
+    let until = gate.until_day.map_or_else(
+        || "the next session (the calendar did not name it)".to_owned(),
+        |day| day.to_string(),
+    );
+    Some(entry.refusal(
+        Gate::Instrument,
+        NoTradeReason::SafetyDeny,
+        format!(
+            "{REENTRY_COOLDOWN}: {} {} closed lot {} on {} - no new entry of any strategy through {until}",
+            entry.instrument, gate.cause, gate.lot_id, gate.exit_day
         ),
     ))
 }

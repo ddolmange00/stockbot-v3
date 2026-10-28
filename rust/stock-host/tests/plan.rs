@@ -40,7 +40,7 @@ use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::LadderOrigin;
 use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
-    DesignationGate, EntryGrades, GateInput, InstrumentFacts, JunkHold, LiveCaps,
+    CooldownGate, DesignationGate, EntryGrades, GateInput, InstrumentFacts, JunkHold, LiveCaps,
     MAX_STOP_WIDTH_BP, MacroDial, MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput,
     PlanMarket, PlanPolicy, RankEntry, RankHold, RankInput, RankTable, RebuyGate,
     SETUP_TYPE_RISK_TIERS_V1, SetupCapital, SizingContext, SkippedDraft, StarterBatch,
@@ -2038,6 +2038,60 @@ fn an_entry_of_a_stock_turned_junk_is_refused() {
     clean.add("KRX:005930", "BASE", BASE_GEOMETRY);
     let (batch, _) = clean.run().expect("plans");
     assert_eq!(batch.plans.len(), 1, "no junk hold: it plans on");
+}
+
+/// 2026-10-28 (lead decision, `g12k`): an instrument a loss-cutting exit closed a lot of this session
+/// or the last takes no new entry of any strategy — a setup pair's and an S04 entry alike are refused
+/// `SAFETY_DENY` (`GATE_REENTRY_COOLDOWN`, the exit's cause, its lot and the cooldown's last session
+/// in the condition); another instrument plans, and so does this one once the runner's
+/// `ManageRuntime::cooldown_gates` no longer names it.
+#[test]
+fn a_loss_cutting_exit_holds_the_instrument_from_any_new_entry() {
+    let at = at_default();
+    let cooldown = |case: &mut Case| {
+        case.market.cooldown.insert(
+            "KRX:005930".to_owned(),
+            CooldownGate {
+                cause: "EXIT_BY_AVG_STOP_LOSS".to_owned(),
+                exit_day: 20_260_921,
+                until_day: Some(20_260_922),
+                lot_id: "LOT-STOP-1".to_owned(),
+            },
+        );
+    };
+    let refused = |case: &Case, id: &CandidateId| {
+        let row = assert_refused(case, id, NoTradeReason::SafetyDeny);
+        let condition = row.missing_condition().unwrap_or_default();
+        assert!(
+            condition.starts_with(
+                "GATE_REENTRY_COOLDOWN: KRX:005930 EXIT_BY_AVG_STOP_LOSS closed lot LOT-STOP-1 on \
+                 20260921 - no new entry of any strategy through 20260922"
+            ),
+            "{condition}"
+        );
+    };
+
+    let mut case = setup_case(at);
+    let id = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    cooldown(&mut case);
+    refused(&case, &id);
+
+    let mut case = Case::new(at);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    cooldown(&mut case);
+    refused(&case, &id);
+
+    let mut case = Case::new(at);
+    case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+    cooldown(&mut case);
+    assert_eq!(case.ok().plans.len(), 1, "another instrument plans");
+
+    let mut case = Case::new(at);
+    case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    assert_eq!(case.ok().plans.len(), 1, "no cooldown: it plans");
 }
 
 /// FLOW-1018 §1-7 '프로필' (`g12r`; G2 strategy audit M2, lead 10-18): in a rebuy watch the

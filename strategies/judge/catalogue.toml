@@ -2565,6 +2565,12 @@ owner = "de"
 note = "FIX-1025 C2 (lead D7): a graded (playbook factory) package's risk-sized entry whose playbook has no score table - no grade, no entry (GATE_GRADE_UNGRADED)"
 
 [[predicate]]
+name = "entry_reentry_cooldown"
+unknown = "skip"
+owner = "de"
+note = "2026-10-28 (lead decision): a loss-cutting exit closed a lot of the instrument this session or the last trading session (PlanMarket::cooldown, read off the closed lots the runtime restores) - no new entry of any strategy (GATE_REENTRY_COOLDOWN)"
+
+[[predicate]]
 name = "entry_rebuy_above_exit"
 unknown = "skip"
 owner = "de"

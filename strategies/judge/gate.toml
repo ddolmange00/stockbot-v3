@@ -56,7 +56,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-28.1"
+version = "gate.2026-10-28.2"
 events = ["request"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -468,6 +468,20 @@ when = "class_entry AND instrument_claimed_earlier"
 next = "Requested"
 do = ["record(INSTRUMENT_TAKEN)"]
 code = "INSTRUMENT_TAKEN"
+
+# 2026-10-28 (lead decision on the 10-28 entry diagnosis: 000080 re-bought 4 minutes after its
+# stop-loss, 028670 the next day): after a loss-cutting exit closed a lot of the instrument -
+# EXIT_BY_AVG_STOP_LOSS, THESIS_INVALIDATED, ANTICIPATORY_STOP, the failed breakout, the protection
+# deadline, the after-hours breach, a protective stop under the average - no new entry of it from
+# any strategy for the rest of that session and the whole next one. A take-profit or a stop in
+# profit starts none. Read off the closed lots the runtime restores (a restart keeps it).
+[[row]]
+id = "g12k"
+event = "request"
+when = "class_entry AND entry_reentry_cooldown"
+next = "Requested"
+do = ["record(GATE_REENTRY_COOLDOWN)"]
+code = "GATE_REENTRY_COOLDOWN"
 
 # FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '재매수 대기'): a swing lot that took its whole
 # profit on a strong band's rejection, its stock graded S or A, leaves a watch of 5 sessions: an

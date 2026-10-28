@@ -12558,6 +12558,13 @@ impl Runner {
                 // entry of the instrument whose E is not under the exit's price, or no support
                 // setup's, is held (`g12r`).
                 rebuy: self.manage.rebuy_gates(&account, &self.bars, now_ns),
+                // 2026-10-28 (lead decision): the account's instruments a loss-cutting exit closed
+                // a lot of this session or the last — no new entry of any strategy (`g12k`).
+                cooldown: self.manage.cooldown_gates(
+                    &account,
+                    self.composition.boot.calendar(market),
+                    now_ns,
+                ),
                 // FLOW-1018 §1-1 (T1.1, lead 10-18): the drafts' instruments the junk filter
                 // holds for now — a candidate that turned junk after its discovery does not enter
                 // (`g12j`).
@@ -13343,6 +13350,17 @@ impl Runner {
             rebuy: self
                 .manage
                 .rebuy_gates(&preview_account.account, &self.bars, now_ns)
+                .into_iter()
+                .filter(|(held, _)| held == instrument)
+                .collect(),
+            // 2026-10-28: the instrument's re-entry cooldown on the preview's account (`g12k`).
+            cooldown: self
+                .manage
+                .cooldown_gates(
+                    &preview_account.account,
+                    self.composition.boot.calendar(market),
+                    now_ns,
+                )
                 .into_iter()
                 .filter(|(held, _)| held == instrument)
                 .collect(),

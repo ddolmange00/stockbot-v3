@@ -425,6 +425,7 @@ impl Family for RequestCtx<'_> {
             | "entry_junk_now"
             | "entry_ladder_story_weak"
             | "entry_rebuy_above_exit"
+            | "entry_reentry_cooldown"
             | "entry_score_below_threshold"
             | "entry_score_coverage_low"
             | "entry_stock_grade_not_admitted"
