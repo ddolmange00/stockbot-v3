@@ -236,7 +236,6 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "pullback_high" => held::pullback_high,
         "pullback_high_broken" => held::pullback_high_broken,
         "brk_pb_reclaim" => held::brk_pb_reclaim,
-        "breakout_failed" => held::breakout_failed,
         "m15_close" => held::m15_close,
         "session_structure_low_m3" => held::session_structure_low_m3,
         "fill_bar_low" => invalid::fill_bar_low,

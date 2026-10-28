@@ -340,14 +340,6 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "that reclaim invalidated: an M5 close under the zone's floor came first, so it can never confirm (FLOW-1018 §1-6)",
     ),
     col(
-        "breakout_failed",
-        Bool,
-        Kernel,
-        "bars_m15",
-        &[],
-        "confirm::failed_breakout(M15, breakout_bar, pivot, buffer) confirmed",
-    ),
-    col(
         "trail_close",
         PRICE,
         Anchored,

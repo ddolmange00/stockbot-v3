@@ -1950,7 +1950,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     mark_actionable: '현재가로 행동 가능',
     pm_no_positive_r: '결정가에서 양의 R 없음',
     price_suspected: '결정가에 자본 변동 의심',
-    breakout_failed: '돌파 실패 확정',
+    breakout_failed_d1: '돌파 실패 확정 — 돌파 뒤 일봉 종가가 피벗 − 진입 ATR 절반 아래',
     bar_judgeable: '판단할 수 있는 봉',
     failed_breakout_applies: '돌파 실패 규칙 적용 대상',
     playbook_lot: '플레이북 관리 로트',

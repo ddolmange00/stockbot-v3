@@ -497,6 +497,15 @@ impl Family for LotCtx<'_> {
                 Ok(c.package.invalidation.is_some()
                     && c.lot.memory.breakout.is_some_and(|mark| mark.bar.is_some()))
             }),
+            // 2026-10-29 (the position-management audit's #8): PB-BRK's failed breakout on a
+            // completed D1 close (`d1_breakout_failed`).
+            "breakout_failed_d1" => truth(|c, _| {
+                Ok(super::super::d1_breakout_failed(
+                    c.lot.memory.breakout.as_ref(),
+                    c.bar()?.last_d1,
+                    c.lot.memory.atr_at_entry,
+                ))
+            }),
             "bar_judgeable" => truth(|c, _| Ok(c.bar()?.judgeable)),
             "x_focus" => truth(|c, _| Ok(c.bar()?.x_focus)),
             "x_known" => truth(|c, _| Ok(c.lot.memory.entry_structure_lo.is_some())),

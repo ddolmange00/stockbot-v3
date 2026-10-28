@@ -686,11 +686,11 @@ owner = "de"
 note = "the decision print cannot be a trade on the lot's basis - a capital action the lot has not taken (suspect_unrebased: the hold CORPORATE_ACTION_SUSPECTED is the scheduler's record); false without a print"
 
 [[predicate]]
-name = "breakout_failed"
-unknown = "skip+note"
-protective_skip_basis = "today failed_breakout needs the frozen breakout bar (Found) and M15 bars after it; without them nothing is judged and BREAKOUT_BAR:M1_LANE_EMPTY is noted"
-owner = "8f"
-note = "kernel stock_data::confirm::failed_breakout == Confirmed"
+name = "breakout_failed_d1"
+unknown = "skip"
+protective_skip_basis = "never unknown: false without a frozen breakout bar (Found), a completed D1 close since it or the lot's D1 ATR at entry - the stop and X still protect"
+owner = "de"
+note = "2026-10-29 (the position-management audit's #8): the latest completed D1 close, its bar ended after the frozen breakout bar, under the pivot less ceil(0.5 x the lot's D1 ATR at entry) (manage.rs d1_breakout_failed)"
 
 [[predicate]]
 name = "bar_judgeable"

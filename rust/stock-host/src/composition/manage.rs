@@ -1349,10 +1349,11 @@ pub enum Cause {
     /// judged print set beside the day's actual close (module doc,
     /// "Invalidation model").
     InvalidationJudgement,
-    /// STR-32 §2 PB-BRK 실패 돌파: an M15 close under `pivot × (1 − buffer)`
-    /// once the breakout bar's low was traded under (`stock_data::confirm::
-    /// failed_breakout`) — the whole lot leaves before the failure rides down
-    /// to `H` (the exit table's `breakout_failed`, a feature column).
+    /// STR-32 §2 PB-BRK 실패 돌파: since 2026-10-29 (the position-management
+    /// audit's #8) a completed D1 close under the pivot less half the lot's D1 ATR
+    /// at entry, on a D1 bar ended after the breakout bar ([`d1_breakout_failed`],
+    /// the exit table's `breakout_failed_d1`) — the whole lot leaves before the
+    /// failure rides down to `H`.
     FailedBreakout,
     /// TRADING-PIPELINE §12-1 (lead 46 2026-10-13): the planned and resting ladder legs a
     /// zone breakout withdraws — the zone machine starts there, legs filled or not
@@ -3864,7 +3865,7 @@ pub struct ManageMemory {
     reissue: Option<Reissue>,
     /// A PB-BRK lot's breakout ([`BreakoutMark`]): its pivot — the scenario's `E` — frozen
     /// at the entry, and the breakout bar frozen at the first decision after the fill, for
-    /// the failed-breakout exit (`breakout_failed`) and the PM-BRK add; absent for every
+    /// the failed-breakout exit (`breakout_failed_d1`) and the PM-BRK add; absent for every
     /// other lot, so every sidecar written before it reads and writes as it did (an older
     /// binary refuses a sidecar that carries it: roll back with none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -8993,6 +8994,39 @@ struct BreakoutMark {
     /// What the first decision after the fill found ([`breakout_bar`]); absent until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bar: Option<BreakoutBar>,
+}
+
+/// 2026-10-29: the failed breakout's line under the pivot, in the lot's D1 ATR at entry (0.5,
+/// rounded up) — [`d1_breakout_failed`].
+const FAILED_BREAKOUT_D1_ATR_PPM: i128 = 500_000;
+
+/// 2026-10-29 (the position-management audit's #8, coordinator — COP 10-22: −1.06 % on one M15
+/// close, +3.89 % three sessions later; DBX seven minutes after its entry): PB-BRK's failed
+/// breakout is a completed D1 close under the pivot less half the lot's D1 ATR at entry (rounded
+/// up), the D1 bar ended after the frozen breakout bar's end — the day before it never counts.
+/// The M15 close under the pivot's buffer it replaces is gone (stock-features' `breakout_failed`).
+/// `false` without a frozen breakout bar (`AfterConfirmed`: a PB-BRK-PB entry, no failed-breakout
+/// exit), without a D1 close since it, or without an ATR at entry on the pivot's scale.
+fn d1_breakout_failed(
+    mark: Option<&BreakoutMark>,
+    last_d1: Option<(Price, i64)>,
+    atr: Option<Price>,
+) -> bool {
+    let Some(BreakoutMark {
+        pivot,
+        bar: Some(BreakoutBar::Found { end_ns, .. }),
+    }) = mark
+    else {
+        return false;
+    };
+    let (Some((close, end)), Some(atr)) = (last_d1, atr) else {
+        return false;
+    };
+    if end <= *end_ns || close.scale() != pivot.scale() || atr.scale() != pivot.scale() {
+        return false;
+    }
+    let half = (i128::from(atr.raw()) * FAILED_BREAKOUT_D1_ATR_PPM + 999_999).div_euclid(1_000_000);
+    i128::from(close.raw()) < i128::from(pivot.raw()) - half
 }
 
 /// The breakout bar of a PB-BRK lot ([`breakout_bar`]).
@@ -17684,34 +17718,14 @@ mod tests {
         );
     }
 
-    /// The failed-breakout verdict the exit table's `breakout_failed` reads (stock-features
-    /// `families::held::breakout_failed`): the kernel over the completed M15 bars `(bar, end)`
-    /// that began at or after the frozen breakout bar's end.
-    fn breakout_failed(
-        pivot: Price,
-        low: Price,
-        end_ns: i64,
-        buffer_bps: u32,
-        m15: &[(Bar, i64)],
-    ) -> bool {
-        let after: Vec<Bar> = m15
-            .iter()
-            .filter(|(bar, _)| bar.ts_ns() >= end_ns)
-            .map(|(bar, _)| *bar)
-            .collect();
-        matches!(
-            stock_data::confirm::failed_breakout(&after, pivot, buffer_bps, low),
-            Ok(stock_data::confirm::Decision::Confirmed(_))
-        )
-    }
-
-    /// PB-BRK 실패 돌파: pivot 10,000, buffer 50 bp (floor 9,950). The breakout M1 bar
-    /// (low 9,900, a long wick) closed over the pivot before the fill and is frozen. An M15
-    /// close of 9,940 with the breakout low still held (low 9,930) is no failure; once a bar
-    /// trades under 9,900 and closes under 9,950 it is — on any later day, the bar frozen. A
-    /// D1 close over the pivot before the fill makes it a PB-BRK-PB entry: never.
+    /// PB-BRK 실패 돌파 (2026-10-29, the position-management audit's #8): pivot 10,000, the D1
+    /// ATR at entry 100 — the line 10,000 − ⌈50⌉ = 9,950. The breakout M1 bar (low 9,900, a long
+    /// wick) closed over the pivot before the fill and is frozen. An M15 close under the line is
+    /// nothing now; the breakout day's D1 close 9,960 is no failure, 9,940 is — and the D1 close of
+    /// the day before the breakout never counts; no ATR at entry, no D1 since, or a PB-BRK-PB entry
+    /// (a D1 close over the pivot before the fill): never.
     #[test]
-    fn a_breakout_fails_on_an_m15_close_under_the_buffer_after_its_bar_low() {
+    fn a_breakout_fails_on_a_d1_close_under_half_an_atr_below_its_pivot() {
         let p = |raw: i64| Price::new(raw, 0).expect("price");
         let minute = 60_000_000_000_i64;
         let bar = |start: i64, open: i64, high: i64, low: i64, close: i64| {
@@ -17726,10 +17740,6 @@ mod tests {
             ),
         ];
         let first = t0 + 2 * minute + 1;
-        let m15_bar = |k: i64, low: i64, close: i64| {
-            let start = t0 + 15 * minute * k;
-            (bar(start, 10_000, 10_060, low, close), start + 15 * minute)
-        };
         let pivot = p(10_000);
         let found = breakout_bar(pivot, first, &[], &m1);
         assert_eq!(
@@ -17739,18 +17749,45 @@ mod tests {
                 end_ns: t0 + 2 * minute
             }
         );
-        let BreakoutBar::Found { low, end_ns } = found else {
+        let BreakoutBar::Found { end_ns, .. } = found else {
             unreachable!("found above")
         };
-        let held = vec![m15_bar(1, 9_930, 9_940)];
-        assert!(!breakout_failed(pivot, low, end_ns, 50, &held));
-        let broke = vec![m15_bar(1, 9_930, 9_990), m15_bar(2, 9_890, 9_920)];
-        assert!(breakout_failed(pivot, low, end_ns, 50, &broke));
-        // The next session: the M1 lane no longer holds the breakout bar, the frozen one
-        // judges the day's M15 bars.
+        let mark = BreakoutMark {
+            pivot,
+            bar: Some(found),
+        };
+        let atr = Some(p(100));
         let day = minute * 60 * 24;
-        let next_day = vec![m15_bar(96, 9_890, 9_920)];
-        assert!(breakout_failed(pivot, low, end_ns, 50, &next_day));
+        let close_of_day = end_ns + 6 * 60 * minute;
+        assert!(!d1_breakout_failed(Some(&mark), None, atr));
+        assert!(!d1_breakout_failed(
+            Some(&mark),
+            Some((p(9_960), close_of_day)),
+            atr
+        ));
+        assert!(d1_breakout_failed(
+            Some(&mark),
+            Some((p(9_940), close_of_day)),
+            atr
+        ));
+        assert!(
+            !d1_breakout_failed(Some(&mark), Some((p(9_800), end_ns - day)), atr),
+            "the day before the breakout"
+        );
+        assert!(!d1_breakout_failed(
+            Some(&mark),
+            Some((p(9_940), close_of_day)),
+            None
+        ));
+        let pb = BreakoutMark {
+            pivot,
+            bar: Some(BreakoutBar::AfterConfirmed),
+        };
+        assert!(!d1_breakout_failed(
+            Some(&pb),
+            Some((p(9_000), close_of_day)),
+            atr
+        ));
         assert_eq!(
             breakout_bar(pivot, first + day, &[], &[]),
             BreakoutBar::NotHeld

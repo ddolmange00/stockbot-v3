@@ -20,8 +20,6 @@
 //!   reached the breakout band's top (`pivot + ⌊ATR × BRK_PB_BAND_ATR⌋`) starts the pullback; the
 //!   M5 reclaim over the band's floor (`pivot − the same`, less the `X` buffer) confirmed on the
 //!   latest bar;
-//! * `breakout_failed` — PB-BRK's failed breakout (`confirm::failed_breakout`) over the completed
-//!   M15 bars begun at or after the frozen breakout bar's end, the `X` buffer;
 //! * `m15_close` — the latest completed M15 bar's close;
 //! * `session_structure_low_m3` — PB-MOM's structure low of its first session (A10, the host's
 //!   `mom_day_low`; STR-32 §2 "마감 뒤에는 그날 구조 저점을 H 로 하는 스윙 관리"): once that session
@@ -371,34 +369,6 @@ pub(super) fn brk_pb_reclaim(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell
             Ok(Value::Bool(false))
         }
         Err(_) => Err(undefined(F, "reclaim_refused")),
-    }
-}
-
-/// `breakout_failed` (module doc).
-pub(super) fn breakout_failed(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
-    const F: &str = "breakout_failed";
-    let (Some(pivot), Some(breakout)) = (subject.anchors.pivot, subject.anchors.breakout_bar)
-    else {
-        return Err(undefined(F, "no_breakout_bar"));
-    };
-    let buffer_bp = subject
-        .params
-        .get(params::INVALIDATION_BUFFER_BPS)
-        .copied()
-        .ok_or_else(|| missing("package"))?;
-    let buffer_bp = u32::try_from(buffer_bp).map_err(|_| undefined(F, "param_out_of_range"))?;
-    let after: Vec<Bar> = ctx
-        .bars(subject, Timeframe::M15, "bars_m15")?
-        .iter()
-        .map(|(bar, _)| *bar)
-        .filter(|bar| bar.ts_ns() >= breakout.end_ns)
-        .collect();
-    match confirm::failed_breakout(&after, pivot, buffer_bp, breakout.low) {
-        Ok(Decision::Confirmed(_)) => Ok(Value::Bool(true)),
-        Ok(Decision::Invalidated(_) | Decision::NotYet) => Ok(Value::Bool(false)),
-        Ok(Decision::Unknown(confirm::Unknown::NoBars)) => Err(warmup(F, 0, 1)),
-        Ok(Decision::Unknown(_)) => Err(undefined(F, "bars_cannot_decide")),
-        Err(_) => Err(undefined(F, "failed_breakout_refused")),
     }
 }
 
@@ -975,16 +945,11 @@ mod tests {
             lot
         };
         let subjects = [brk, unfrozen];
-        let names = ["brk_pb_reclaim", "breakout_failed"];
+        let names = ["brk_pb_reclaim"];
         let on_the_reclaim = supply(sources.clone(), &names, &subjects, first + 10 * MIN);
         assert_eq!(cell(&on_the_reclaim, "brk_pb_reclaim", 0), Ok(1));
         let later = supply(sources, &names, &subjects, first + 30 * MIN);
         assert_eq!(cell(&later, "brk_pb_reclaim", 0), Ok(0));
-        assert_eq!(cell(&later, "breakout_failed", 0), Ok(1));
-        assert_eq!(
-            cell(&later, "breakout_failed", 1),
-            Err("FEATURE_UNDEFINED{feature=breakout_failed,why=no_breakout_bar}".to_owned())
-        );
     }
 
     /// FIX-1025 H6: a lot filled on day 20 after twenty flat days (range 20): the run to 10,600 on

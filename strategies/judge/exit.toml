@@ -16,7 +16,7 @@
 
 [table]
 machine = "exit"
-version = "exit.2026-10-28.2"
+version = "exit.2026-10-29.1"
 params = ["anticipatory_rvol_min"]
 events = ["bar", "mark", "ext", "clock", "close_window", "disclosure", "human", "d1_settled", "candidate_closed"]
 
@@ -80,11 +80,16 @@ when = "human_lines_set AND price_le_human_line_raw AND lot_holds_shares AND NOT
 do = ["sell.guard"]
 code = "EXIT_HUMAN_STOP_LINE"
 
+# 2026-10-29 (the position-management audit's #8): PB-BRK's failed breakout is a completed D1 close
+# under the pivot less ceil(0.5 x the lot's D1 ATR at entry), on a D1 bar ended after the breakout
+# bar - no longer one M15 close under the pivot's buffer (COP 10-22 sold -1.06 %, +3.89 % three
+# sessions later; DBX seven minutes after its entry). The KR D1 lands before the next open: the
+# exit goes on the next session's first bar.
 [[row]]
 id = "x4"
 protective = true
 event = "bar"
-when = "bar_judgeable AND failed_breakout_applies AND breakout_failed"
+when = "bar_judgeable AND failed_breakout_applies AND breakout_failed_d1"
 do = ["sell.protective"]
 code = "FAILED_BREAKOUT"
 

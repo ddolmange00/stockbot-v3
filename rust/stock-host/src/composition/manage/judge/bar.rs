@@ -141,6 +141,9 @@ pub(in crate::composition::manage) struct BarFacts {
     pub(super) event_bar_end_ns: i64,
     /// The latest completed D1 bar's low (FLOW-1018 §1-7 overheat tighten's level).
     pub(super) prior_d1_low: Option<Price>,
+    /// The latest completed D1 bar's close and end, UTC ns (2026-10-29: the failed breakout's
+    /// judgment, `breakout_failed_d1`).
+    pub(super) last_d1: Option<(Price, i64)>,
     /// FLOW-1018 §1-5 rule 4: the fired absorption reclaim's (F4) invalidation, from the view's
     /// judged `STRUCTURE.SETUPS` — the absorption add's floor less the cushion.
     pub(super) absorb_x: Option<Price>,
@@ -846,6 +849,9 @@ pub(in crate::composition::manage) fn bar_tick(
         _ => ZoneLanes::default(),
     };
     let held = held_setups(view, scale);
+    let last_daily = readable_bars(input.bars, lot.instrument(), Timeframe::D1, scale, now)
+        .last()
+        .copied();
     let facts = BarFacts {
         judgeable: judge.session_ok && actionable(quality),
         x_focus,
@@ -857,9 +863,8 @@ pub(in crate::composition::manage) fn bar_tick(
         playbook,
         zone: zone_lanes,
         event_bar_end_ns: bar.provenance.occurred_at_ns,
-        prior_d1_low: readable_bars(input.bars, lot.instrument(), Timeframe::D1, scale, now)
-            .last()
-            .map(|(daily, _)| daily.low()),
+        prior_d1_low: last_daily.map(|(daily, _)| daily.low()),
+        last_d1: last_daily.map(|(daily, end)| (daily.close(), end)),
         absorb_x: held.as_ref().and_then(|(_, named)| {
             named
                 .iter()
