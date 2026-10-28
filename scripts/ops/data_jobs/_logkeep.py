@@ -18,16 +18,24 @@ KEEP_DAYS = 90
 _DATED = re.compile(r"^(?:.+-)?(\d{4}-\d{2}-\d{2})\.log$")
 
 
-def prune_dated_logs(directory: Path, today: date, keep_days: int = KEEP_DAYS) -> list[str]:
-    """Remove ``directory``'s dated logs older than ``keep_days`` before ``today``; return their names."""
+def prune_dated_logs(
+    directory: Path, today: date, keep_days: int = KEEP_DAYS, *, suffix: str = ".log"
+) -> list[str]:
+    """Remove ``directory``'s dated files (``[<prefix>-]<YYYY-MM-DD><suffix>``, the logs by default — the grade fill's
+    ``.jsonl`` records too) older than ``keep_days`` before ``today``; return their names."""
     cutoff = today - timedelta(days=keep_days)
     removed: list[str] = []
+    dated = (
+        _DATED
+        if suffix == ".log"
+        else re.compile(rf"^(?:.+-)?(\d{{4}}-\d{{2}}-\d{{2}}){re.escape(suffix)}$")
+    )
     try:
         entries = list(Path(directory).iterdir())
     except OSError:
         return removed
     for path in entries:
-        match = _DATED.match(path.name)
+        match = dated.match(path.name)
         if not match or not path.is_file():
             continue
         try:

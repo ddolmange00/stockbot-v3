@@ -1876,17 +1876,21 @@ fn theme_book(
 }
 
 /// The `scrin_junk` and `scrin_story` rows of every lane of `market` at the session (the
-/// families' module docs), with the lineage lines of the inputs read.
+/// families' module docs) — of the lanes `only` names alone when it is given ([`story_rows_for`]:
+/// every market-wide input — the earnings-yield percentile, the theme ranks — still read over
+/// every lane) — with the lineage lines of the inputs read.
 ///
 /// # Errors
 ///
 /// An unreadable input.
+#[allow(clippy::too_many_arguments)]
 fn junk_story_rows(
     roots: &Roots,
     market: MarketId,
     clock: Clock,
     periods: &[PeriodRow],
     families: Families,
+    only: Option<&BTreeSet<String>>,
     resolve: &dyn Fn(&str, i64) -> Option<String>,
     report: &mut Report,
 ) -> Result<(Vec<OwnedFeature>, Vec<String>)> {
@@ -2190,6 +2194,9 @@ fn junk_story_rows(
     };
     let mut rows = Vec::new();
     for (k, (ticker, lane)) in daily.lanes.iter().enumerate() {
+        if only.is_some_and(|names| !names.contains(ticker)) {
+            continue;
+        }
         let Some(id) = resolve(ticker, clock.cutoff_ns) else {
             report.unresolved.insert(ticker.clone());
             continue;
@@ -2589,6 +2596,7 @@ pub fn run(
                 clock,
                 &periods,
                 families,
+                None,
                 resolve,
                 &mut report,
             )?;
@@ -2650,4 +2658,44 @@ pub fn run(
         dry_run,
     )?;
     Ok(report)
+}
+
+/// The `scrin_story` rows (with their `scrin_honey` judgement) of the lanes `names` holds alone, as
+/// the whole run would compute them at `clock` — written nowhere: the stock grade's input fill reads
+/// them ([`crate::grade_inputs`], 정민님 2026-10-28: the names that need a grade, never the universe).
+/// Every market-wide input (the earnings-yield percentile, the theme ranks, the feeds' coverage) is
+/// read over every lane as the whole run reads it.
+///
+/// # Errors
+///
+/// An unreadable input.
+pub fn story_rows_for(
+    market: &str,
+    roots: &Roots,
+    clock: Clock,
+    names: &BTreeSet<String>,
+    resolve: &dyn Fn(&str, i64) -> Option<String>,
+) -> Result<(Report, Vec<OwnedFeature>)> {
+    let market_id = MarketId::from_code(market).map_err(|e| invalid(e.to_string()))?;
+    let mut report = Report::default();
+    let periods = read_periods(&roots.analysis, market)?;
+    let families = Families {
+        fund: false,
+        flow: false,
+        short: false,
+        select: false,
+        junk: false,
+        story: true,
+    };
+    let (rows, _) = junk_story_rows(
+        roots,
+        market_id,
+        clock,
+        &periods,
+        families,
+        Some(names),
+        resolve,
+        &mut report,
+    )?;
+    Ok((report, rows))
 }

@@ -26,6 +26,11 @@ one request per instrument the owner opens without an analysis (or with one olde
    that instrument's ownership filings (RPT-N5) — ``ownership.py --symbol`` in its own process,
    :data:`OWNERSHIP_MAX_CALLS` requests at most; a failure is logged, never the request's. The
    scheduled ownership run covers it too (the requests are in its scope), a day later at most.
+5. then that instrument's stock-grade inputs (정민님 2026-10-28: "종목분석할 때 나오는 종목만 … 그때그때 필요한 거만 호출")
+   — ``grade_inputs.py --symbol <S>`` in its own process: the grade items the name lacks, read by their one-name
+   producers (US surprise and news, KR news and statements), then its grade record written from what arrived
+   (``<data>/state/grade_inputs/<M>-<market date>.records.json``, the one the desk reads for the instrument; the run's
+   history beside it, ``.jsonl``). A failure is logged, never the request's.
 
 An empty queue ends at once with no log line (the ``worker`` row only). A run that finds another
 holding the lock ends silently (that run drains the queue). ``--watch-seconds N`` keeps polling every
@@ -86,6 +91,10 @@ OWNERSHIP_MAX_CALLS = {"KR": 50, "US": 300}
 OWNERSHIP_TIMEOUT_SECONDS = 900
 #: ``ownership.py --deadline-ns`` = this job's limit less this: its steps end before the limit (no step left running).
 OWNERSHIP_MARGIN_S = 60
+#: The grade input fill one answered request runs (module doc, step 5) and its limit (a name: two reads at most, the
+#: consensus produce and one name's story rows).
+GRADE_JOB = Path(__file__).resolve().parent / "grade_inputs.py"
+GRADE_TIMEOUT_SECONDS = 600
 #: The scorer: ``stock-analysis scores`` (the batch job ``analysis-scores.cmd`` runs the same code).
 DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
 #: One instrument's scores read the whole market's peers (stage 1 and every stored analysis).
@@ -415,6 +424,34 @@ def fetch_ownership(market: str, symbol: str, env_file: str | None, data_root: P
     log(f"[{JOB}] {market}:{symbol} ownership exit={proc.returncode}")
 
 
+def fill_grade_inputs(market: str, symbol: str, env_file: str | None, data_root: Path, log: JobLog) -> None:
+    """Module doc, step 5: one instrument's stock-grade inputs, its own process; never raises."""
+    command = [sys.executable, str(GRADE_JOB), "--market", market, "--symbol", symbol,
+               "--data-root", str(data_root)]  # fmt: skip
+    if env_file:
+        command += ["--env-file", str(env_file)]
+    try:
+        proc = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=GRADE_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        for line in timed_out_lines(exc):
+            if line.strip():
+                log(f"[{JOB}] {market}:{symbol} grade inputs: {line}")
+        log(f"[{JOB}] {market}:{symbol} grade inputs not filled — timeout ({GRADE_TIMEOUT_SECONDS}s)")
+        return
+    except OSError as exc:
+        log(f"[{JOB}] {market}:{symbol} grade inputs not filled — {type(exc).__name__}")
+        return
+    log(f"[{JOB}] {market}:{symbol} grade inputs exit={proc.returncode}")
+
+
 def stage_times(analyzed: float, sections: dict[str, float], scored: float) -> str:
     """Where one request's time went, for the log: the analysis (its section loaders run at once —
     each one's own wall time, slowest first; their sum exceeds the total) and the scores."""
@@ -530,10 +567,12 @@ def main(
     monotonic: Callable[[], float] = time.monotonic,
     ownership_for: Callable[[str, str], None] | None = None,
     score_for: Callable[[str, str], str] | None = None,
+    grade_fill_for: Callable[[str, str], None] | None = None,
 ) -> int:
-    """``ownership_for`` = the step-4 fetch (market, symbol), ``score_for`` = the scorer (market, symbol)
-    → outcome; by default the live ones (``fetch_ownership`` · :func:`score_instrument` with
-    ``--compute-bin``) with the live analyzer and none with an injected one (tests' fakes)."""
+    """``ownership_for`` = the step-4 fetch (market, symbol), ``grade_fill_for`` = the step-5 fill (market, symbol),
+    ``score_for`` = the scorer (market, symbol) → outcome; by default the live ones (``fetch_ownership`` ·
+    :func:`fill_grade_inputs` · :func:`score_instrument` with ``--compute-bin``) with the live analyzer and none with
+    an injected one (tests' fakes)."""
     args = build_parser().parse_args(argv)
     enter_cwd(args.cwd)
     from stockbot.shared.paths import resolve_observe_dir, resolve_state_dir
@@ -549,17 +588,20 @@ def main(
         conn = open_queue(state_dir)
         try:
             return _run(args, conn, settings, missing, state_dir, data_root, clock,
-                        analyzer_for, sleep, monotonic, ownership_for, score_for)
+                        analyzer_for, sleep, monotonic, ownership_for, score_for, grade_fill_for)
         finally:
             conn.close()
 
 
 def _run(args, conn, settings, missing, state_dir, data_root, clock, analyzer_for, sleep,
-         monotonic, ownership_for=None, score_for=None) -> int:
+         monotonic, ownership_for=None, score_for=None, grade_fill_for=None) -> int:
     log = JobLog(state_dir, JOB)
     if ownership_for is None and analyzer_for is None:
         def ownership_for(market: str, symbol: str) -> None:
             fetch_ownership(market, symbol, args.env_file, data_root, log)
+    if grade_fill_for is None and analyzer_for is None:
+        def grade_fill_for(market: str, symbol: str) -> None:
+            fill_grade_inputs(market, symbol, args.env_file, data_root, log)
     if score_for is None and analyzer_for is None:
         def score_for(market: str, symbol: str) -> str:
             return score_instrument(args.compute_bin, data_root, market, symbol, log)
@@ -638,6 +680,8 @@ def _run(args, conn, settings, missing, state_dir, data_root, clock, analyzer_fo
             log(f"[{JOB}] {request.request_id} {request.market}:{request.symbol} done")
             if ownership_for is not None:
                 ownership_for(request.market, request.symbol)
+            if grade_fill_for is not None:
+                grade_fill_for(request.market, request.symbol)
             return True
         current.clear()
         finish(conn, request.request_id, ok=False, now_us=to_us(clock()), detail=detail)

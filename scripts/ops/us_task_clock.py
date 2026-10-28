@@ -77,6 +77,12 @@ ANCHORS: tuple[Anchor, ...] = (
     _a("STOCK Data screen_inputs US", "07:45", TUE_SAT, "after the final pass"),
     _a("STOCK Data setup_facts US", "07:50", TUE_SAT, "after the final pass"),
     _a("STOCK Ref core_screen US", "07:55", TUE_SAT, "after the final pass"),
+    _a(
+        "STOCK Data grade_inputs US",
+        "08:00",
+        TUE_SAT,
+        "the survivors' grade records after the story run is readable, before the order pass",
+    ),
     # Session-relative, every day.
     _a("STOCK Data company_analysis US", "08:40", None, "premarket"),
     _a("STOCK Data company_analysis US", "12:30", None, "midday"),
