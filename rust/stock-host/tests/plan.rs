@@ -3110,10 +3110,19 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
     assert!(
         skipped
             .detail
-            .starts_with("CAPITAL_DENY: GATE_PLAN_UNFUNDED{plan=1589325,cash=643757}"),
+            .starts_with("CAPITAL_DENY: GATE_PLAN_UNFUNDED{plan=1589325,cash=643757}: "),
         "{}",
         skipped.detail
     );
+    // Which plan and what cash: the candidate, the first tranche, every leg and the free cash.
+    for part in [
+        starter.as_str(),
+        "the first tranche 54 × 10010",
+        "leg2 ",
+        "643757",
+    ] {
+        assert!(skipped.detail.contains(part), "{part}: {}", skipped.detail);
+    }
     assert_eq!(intents(&plans), [entry_intent_id(&trigger, at)]);
     assert_eq!(plans.plans[0].intents[0].qty().raw(), 62);
     assert_eq!(plans.directives, vec![ordered(&trigger, at)]);

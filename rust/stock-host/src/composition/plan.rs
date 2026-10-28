@@ -3206,18 +3206,26 @@ fn fit_in_order(
                 // order this pass (the arbitration would grant the first tranche whole, its legs
                 // unfunded); it waits for cash.
                 if requested <= fit {
+                    let laid = legs_text(match &starter {
+                        Some((plan_rungs, _)) => Some(&**plan_rungs),
+                        None => sized.ladder.as_ref().map(|ladder| &ladder.plan),
+                    });
                     refused.push((
                         side,
                         entry.refusal(
                             Gate::Liquidity,
                             NoTradeReason::CapitalDeny,
                             format!(
-                                "{PLAN_UNFUNDED}{{plan={},cash={}}}: the first tranche of \
-                                 {requested} fits the free cash of {fit}, the plan with its \
-                                 legs' {legs} buys under half its shares there — it waits for \
-                                 cash (the legs are funded at the entry)",
+                                "{PLAN_UNFUNDED}{{plan={},cash={}}}: {} — the first tranche \
+                                 {} × {} ({requested} with its fee) and the legs {laid} \
+                                 ({legs}) — buys under half its shares on the free cash of \
+                                 {fit}, which holds the first tranche alone; it waits for cash \
+                                 (the legs are funded at the entry)",
                                 requested.saturating_add(legs),
-                                fit.max(0)
+                                fit.max(0),
+                                entry.draft.candidate_id,
+                                sized.qty,
+                                sized.limit.raw(),
                             ),
                         ),
                     ));
@@ -3301,6 +3309,22 @@ struct Shrink {
     scaled: Option<Vec<(usize, i64)>>,
     planned_before: i128,
     planned_after: i128,
+}
+
+/// `plan`'s ladder legs as a refusal states them: `leg2 27 × 9800 · leg3 27 × 9600` (raw prices);
+/// `none` without one.
+fn legs_text(plan: Option<&StarterPlan>) -> String {
+    let legs: Vec<String> = plan
+        .into_iter()
+        .flat_map(|plan| plan.rungs.iter())
+        .filter(|rung| rung.kind == RungKind::Ladder)
+        .map(|rung| format!("{} {} × {}", rung.id, rung.qty.raw(), rung.price.raw()))
+        .collect();
+    if legs.is_empty() {
+        "none".to_owned()
+    } else {
+        legs.join(" · ")
+    }
 }
 
 /// The ladder legs' money `plan` holds beyond its first tranche (`Σ qty × price` of its `LADDER`
