@@ -95,6 +95,7 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
   it('계좌 · 시스템 · 요청 때 읽는 세 모델', () => {
     expect(parseRuntimeAccount(raw('runtimeAccountKr')).data.fills?.length).toBe(1);
     expect(parseRuntimeAccount(raw('runtimeAccountUs')).data.fills).toEqual([]);
+    expect(parseRuntimeAccount(raw('runtimeAccountKr')).data.unexecuted_orders).toEqual([]);
     const health = parseRuntimeHealth(raw('runtimeSystem')).data;
     expect(health.services.map((s) => s.service)).toEqual(['STOCK_EXECD', 'STOCK_RUNTIME', 'STOCK_SURFACE']);
     expect(health.gaps.map((g) => g.field)).toContain('collector');
@@ -352,5 +353,17 @@ describe('ui.runtime_account.v1 broker_book — 계좌 = 증권사 그대로(FIX
     const d = parseRuntimeAccount(bad).data;
     expect(d.broker_book).toBeNull();
     expect(d.broker_book_blank_reason).toContain('형식이 어긋남');
+  });
+});
+
+describe('계좌 기록의 체결 없이 끝난 주문(10-28) — 상태별 수, 행 아님', () => {
+  it('서버 수를 그대로 받고 · 그 전 서버(칸 없음)는 null · 모르는 상태는 계약 불일치', () => {
+    const env = raw('runtimeAccountKr');
+    env.data.unexecuted_orders = [{ state: 'REJECTED', count: 244, last_at: '2026-10-28T00:02:32.000000Z' }];
+    expect(parseRuntimeAccount(env).data.unexecuted_orders).toEqual([{ state: 'REJECTED', count: 244, last_at: '2026-10-28T00:02:32.000000Z' }]);
+    delete env.data.unexecuted_orders;
+    expect(parseRuntimeAccount(env).data.unexecuted_orders).toBeNull();
+    env.data.unexecuted_orders = [{ state: 'FILLED', count: 1, last_at: null }];
+    expect(() => parseRuntimeAccount(env)).toThrow(ContractError);
   });
 });

@@ -1648,6 +1648,85 @@ fn kst_ns(date: &str, hour: i64, minute: i64) -> i64 {
     days * DAY + hour * HOUR + minute * 60_000_000_000 - 9 * HOUR
 }
 
+/// 2026-10-28 (정민님 "매수 0 매도 0 이딴 게 체결기록에 왜 있노"): the account's order and fill
+/// record (`ui.runtime_account.v1` `orders` · `fills`) lists executions. Every zero source of the
+/// live ledger is planted: a rejected order and an unfilled cancelled one (no row — counted by
+/// state in `unexecuted_orders`, with the newest one's instant), a working order with nothing
+/// filled (no row — the account's `open_orders`); a filled order, one cancelled after a partial
+/// fill, one whose filled quantity says 0 but which has a fill row and one filled by the broker's
+/// order answer alone are rows, each saying whether execd holds a fill row of it (`has_fill_row`,
+/// read in the ledger — not from the capped fill list); every fill row has shares.
+#[test]
+fn the_account_record_lists_executions_and_counts_orders_that_executed_nothing() {
+    let fx = fixture();
+    let paper = paper_deployment("PAPER");
+    let mut config = fx.config.clone();
+    config.state_dirs.push(paper.dir.0.clone());
+    config
+        .shadow_configs
+        .push(paper_shadow_config(&paper.dir.0, 60_000));
+    let i = "KR:000660";
+    {
+        let conn = paper.db(stock_runtime::lifecycle::ServiceKind::Execd);
+        conn.pragma_update(None, "ignore_check_constraints", true)
+            .unwrap();
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        let at = |minute| kst_ns("2026-10-28", 9, minute);
+        plant_order(&conn, "o-broker", "i-0", i, "sc-0", 4, 4, "FILLED", at(0));
+        plant_order(&conn, "o-filled", "i-1", i, "sc-1", 10, 10, "FILLED", at(1));
+        plant_fill(&conn, "f-1", "o-filled", i, 10, 200_000, at(1));
+        plant_order(&conn, "o-partial", "i-2", i, "sc-2", 10, 3, "CANCELLED", at(2));
+        plant_fill(&conn, "f-2", "o-partial", i, 3, 200_000, at(2));
+        plant_order(&conn, "o-noted", "i-3", i, "sc-3", 5, 0, "CANCELLED", at(3));
+        plant_fill(&conn, "f-3", "o-noted", i, 5, 200_000, at(3));
+        plant_order(&conn, "o-rej-1", "i-4", i, "sc-4", 31, 0, "REJECTED", at(4));
+        plant_order(&conn, "o-rej-2", "i-5", i, "sc-5", 31, 0, "REJECTED", at(6));
+        plant_order(&conn, "o-cxl", "i-6", i, "sc-6", 93, 0, "CANCELLED", at(5));
+        plant_order(&conn, "o-work", "i-7", i, "sc-7", 7, 0, "ACK", at(7));
+    }
+    let (data, _) = runtime::account_named(
+        &config,
+        &fx.names,
+        Some("KR"),
+        Some(PAPER_ACCOUNT),
+        NOW_US,
+        None,
+    )
+    .unwrap();
+    let orders: Vec<(&str, &Value)> = data["orders"]
+        .as_array()
+        .expect("orders")
+        .iter()
+        .map(|o| (o["order_id"].as_str().unwrap(), &o["has_fill_row"]))
+        .collect();
+    let (yes, no) = (Value::Bool(true), Value::Bool(false));
+    assert_eq!(
+        orders,
+        [
+            ("o-noted", &yes),
+            ("o-partial", &yes),
+            ("o-filled", &yes),
+            ("o-broker", &no)
+        ],
+        "{}",
+        data["orders"]
+    );
+    let fills = data["fills"].as_array().expect("fills");
+    assert_eq!(fills.len(), 3);
+    for fill in fills {
+        let qty = fill["qty"].as_str().unwrap();
+        assert!(qty.bytes().any(|b| (b'1'..=b'9').contains(&b)), "{fill}");
+    }
+    assert_eq!(
+        data["unexecuted_orders"],
+        json!([
+            {"state": "CANCELLED", "count": 1, "last_at": "2026-10-28T00:05:00.000000Z"},
+            {"state": "REJECTED", "count": 2, "last_at": "2026-10-28T00:06:00.000000Z"},
+        ])
+    );
+    assert_eq!(data["unexecuted_orders_blank_reason"], Value::Null);
+}
+
 /// Plants a PAPER BUY order of the paper account (the CHECK off, as the
 /// helper plants the heartbeat).
 #[allow(clippy::too_many_arguments)]

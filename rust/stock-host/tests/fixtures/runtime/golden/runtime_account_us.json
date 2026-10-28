@@ -609,6 +609,8 @@
       "kind": "RUNTIME",
       "status": "READY"
     },
+    "unexecuted_orders": [],
+    "unexecuted_orders_blank_reason": null,
     "valuation": {
       "blank_reason": "계좌 US-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음",
       "book_at_cost": "15000.00",

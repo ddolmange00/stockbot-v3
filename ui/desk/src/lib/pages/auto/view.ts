@@ -38,6 +38,15 @@ export function notHeldNote(r: HeldFacts): { short: string; tip: string } {
   return reason ? { short: reason.split(' — ')[0], tip: reason } : { short: '진입 주문 대기', tip: '수량 0 인 열린 로트 — 진입 주문이 걸려 있고 체결 없음(옛 서버: 서버 사유 칸 없음)' };
 }
 
+/**
+ * 오늘 체결 수 글자(서버 `today.fills`) — 체결이 있는 쪽만("매수 3 · 매도 34", "매도 34"), 하나도 없으면 "없음"
+ * (정민님 10-28 "매수 0 매도 0 이딴 게" — 0 건을 매수 0 · 매도 0 으로 늘어놓지 않는다). 값은 서버 그대로.
+ */
+export function fillsTodayText(fills: { buy: number; sell: number }): string {
+  const parts = [fills.buy ? `매수 ${fills.buy.toLocaleString('ko-KR')}` : null, fills.sell ? `매도 ${fills.sell.toLocaleString('ko-KR')}` : null];
+  return parts.filter(Boolean).join(' · ') || '없음';
+}
+
 /** 보유 칸 글자 — 실보유 로트 수와 진입 대기 로트 수를 따로. 목록이 null 이면 '—'. */
 export function heldCount(rows: readonly HeldFacts[] | null): string {
   if (rows === null) return '—';

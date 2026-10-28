@@ -2829,6 +2829,7 @@ fn account_model(
         // never this deployment's Shadow / paper book: an empty list here would read as none.
         _ if live && scope.account.is_some() => {
             data.insert("orders".into(), Value::Null);
+            data.insert("unexecuted_orders".into(), Value::Null);
             data.insert("fills".into(), Value::Null);
             data.insert(
                 "execution_blank_reason".into(),
@@ -2839,10 +2840,40 @@ fn account_model(
             );
         }
         Some(exec) if scope.account.is_some() => {
-            let orders: Vec<Value> = mine(&exec.orders)
-                .into_iter()
+            // The order and fill record lists executions (정민님 2026-10-28 "매수 0 매도 0 이딴 게
+            // 체결기록에 왜 있노"): an order is a row when it executed — a filled share, or a fill row
+            // of its own — or when its filled quantity is unknown (never read as zero). An order that
+            // executed nothing is no row: ended (rejected, cancelled unfilled) it is counted in
+            // `unexecuted_orders`; working, it is the account's `open_orders` (the position window).
+            let executed = |row: &read::Row| {
+                row.get("has_fill_row") == Some(&Value::Bool(true))
+                    || match row.get("filled_qty") {
+                        Some(Value::String(qty)) => {
+                            !qty.starts_with('-') && qty.bytes().any(|b| (b'1'..=b'9').contains(&b))
+                        }
+                        _ => true,
+                    }
+            };
+            let orders: Vec<Value> = exec
+                .orders
+                .iter()
+                .filter(|(account, row)| *account == account_id && executed(row))
                 .take(ACCOUNT_ORDERS)
+                .map(|(_, row)| with_names(row.clone()))
                 .collect();
+            let unexecuted: Vec<Value> = exec
+                .unexecuted
+                .iter()
+                .filter(|u| u.account_id == account_id)
+                .map(|u| {
+                    json!({
+                        "state": u.state,
+                        "count": u.count,
+                        "last_at": rfc3339_micros(u.last_at_ns.div_euclid(1_000)),
+                    })
+                })
+                .collect();
+            data.insert("unexecuted_orders".into(), Value::Array(unexecuted));
             let fills: Vec<Value> = exec
                 .fills
                 .iter()
@@ -2872,6 +2903,7 @@ fn account_model(
         }
         _ => {
             data.insert("orders".into(), Value::Null);
+            data.insert("unexecuted_orders".into(), Value::Null);
             data.insert("fills".into(), Value::Null);
             data.insert(
                 "execution_blank_reason".into(),
@@ -2881,6 +2913,15 @@ fn account_model(
             );
         }
     }
+    // No count of unexecuted orders where the orders were not read: the record's reason.
+    let unexecuted_why = match data.get("unexecuted_orders") {
+        Some(Value::Array(_)) => Value::Null,
+        _ => data
+            .get("execution_blank_reason")
+            .cloned()
+            .unwrap_or(Value::Null),
+    };
+    data.insert("unexecuted_orders_blank_reason".into(), unexecuted_why);
     let mut defects: Vec<&read::Defect> = Vec::new();
     if let Some(facts) = facts {
         defects.extend(facts.defects.iter().filter(|d| d.table == "position_state"));

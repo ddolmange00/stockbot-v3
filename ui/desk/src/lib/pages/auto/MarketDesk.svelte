@@ -45,7 +45,7 @@
   import { fact } from './phoneFact';
   import { SellSlotTracker, chartSlots } from '../analysis/sellSlotChart.svelte';
   import { closestEntry, closestStop } from './summary';
-  import { MARKET_WORD, absentShort, controlLine, decimalDirection, heldCount, moneyText, sourceLine, stations, type Tone } from './view';
+  import { MARKET_WORD, absentShort, controlLine, decimalDirection, fillsTodayText, heldCount, moneyText, sourceLine, stations, type Tone } from './view';
 
   /**
    * `board` = 자동매매 › 셋업의 오늘 후보 한 표(SetupsTab — FIX-1021 B4, 옛 진입선 근처 · 셋업 보드 · 보유 · 타임라인을 합침). 인자 =
@@ -314,7 +314,7 @@
                     ...(v?.book_at_cost ? [fact('보유 원가', moneyText(v.book_at_cost, a.currency))] : []),
                     fact('대기', nWait === null ? null : nWait.toLocaleString('ko-KR'), focusLine(d.waiting_focus), focusLine(d.waiting_focus)),
                     ...(nObs ? [fact('관찰', nObs.toLocaleString('ko-KR'), null, focusLine(d.observing_focus))] : []),
-                    fact('체결 매수 · 매도', d.today?.fills ? `${d.today.fills.buy} · ${d.today.fills.sell}` : null, d.today?.fills_blank_reason),
+                    fact('오늘 체결', d.today?.fills ? fillsTodayText(d.today.fills) : null, d.today?.fills_blank_reason),
                     fact('총평가금액', c?.total_eval ? moneyText(c.total_eval, bk?.currency ?? a.currency) : null, c ? (c.total_eval === null ? reasonText(c.total_eval_blank_reason) : c.usable_now ? null : reasonText(c.blank_reason)) : reasonText(brokerBook.why), '증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체'),
                     ...(c && c.total_eval && !c.usable_now ? [fact('총평가금액 상태', null, reasonText(c.blank_reason))] : []),
                     ...(c && c.total_eval && c.total_eval_provisional_reason ? [fact('총평가금액 상태', '정산 전 잠정', null, c.total_eval_provisional_reason)] : []),
@@ -356,8 +356,8 @@
               </div>
               <div>
                 <dt>체결</dt>
-                <dd class="tnum" use:tip={d.today?.fills_blank_reason ?? null}>{d.today?.fills ? `${d.today.fills.buy} · ${d.today.fills.sell}` : '—'}</dd>
-                <dd class="s tnum">매수 · 매도</dd>
+                <dd class="tnum" use:tip={d.today?.fills_blank_reason ?? null}>{d.today?.fills ? fillsTodayText(d.today.fills) : '—'}</dd>
+                <dd class="s tnum">오늘</dd>
               </div>
               <div>
                 <!-- 계좌 = 증권사 그대로(FIX-1025 E5) — 러너 NAV 대신 증권사 잔고의 총평가금액. -->

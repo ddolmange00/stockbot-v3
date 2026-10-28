@@ -7,6 +7,8 @@
    * - 집행 주문 = 시각 · 종목 · 매수/매도 · 목적(의도 id 의 목적 칸) · 수량/체결 · 가격 · 상태 표. 의도 id 원문은 툴팁으로만.
    * 정민님 10-27 "매도했으면 얼마 수익인지 아니면 손실인지 금액이랑 손익률 퍼센트": 매도 체결마다 서버의 실현손익 · 손익률(러너 로트
    * 원장, `fillPnl.ts`) — 행(PC 칸 · 폰 작은 줄)과 시트에. 원장이 정정한 체결은 원장의 체결가 · 수수료를 보이고 기록 원본은 시트 · 툴팁에.
+   * 정민님 10-28 "매수 0 매도 0 이딴 게 체결기록에 왜 있노": 주문 = 체결한 주문만(서버 `orders`). 거부 · 체결 없는 취소는 행이 아니라
+   * 서버의 상태별 수(`unexecuted_orders`) 한 줄로. 체결 수량을 모르는 주문은 0 이 아니라 '—'.
    */
   import type { FillRow, RuntimeAccountData } from '../../data/runtime';
   import { kstDay, kstHm, kstStamp } from '../../format';
@@ -16,7 +18,7 @@
   import Term from '../../widgets/Term.svelte';
   import { decimalText } from './view';
   import { NO_REASON, reasonText } from '../../blank';
-  import { filledOrders, orderLine, ordersWithoutFillRows, type OrderLine } from './orderBook';
+  import { filledOrders, orderLine, ordersWithoutFillRows, unexecutedLine, type OrderLine } from './orderBook';
   import Sheet from '../../shell/Sheet.svelte';
   import FactList, { type Fact } from '../../widgets/FactList.svelte';
   import PhoneHead from '../../widgets/PhoneHead.svelte';
@@ -65,7 +67,9 @@
   const orders = $derived((d.orders ?? []).map(orderLine));
   const byId = $derived(new Map(orders.map((o) => [o.key, o])));
   const filled = $derived(d.orders ? filledOrders(d.orders) : []);
-  const noFillRow = $derived(d.fills ? ordersWithoutFillRows(filled, d.fills) : []);
+  const noFillRow = $derived(d.fills ? ordersWithoutFillRows(filled) : []);
+  /** 체결 없이 끝난 주문 한 줄(서버 상태별 수) — 행으로 그리지 않는다. */
+  const unexecuted = $derived(unexecutedLine(d.unexecuted_orders, (s) => say('orderState', s)));
 
   /** 체결 한 표 — 집행 장부 체결 행과 체결 행 없는 체결 주문을 시각 최근 순으로. */
   const fillLines = $derived.by(() => {
@@ -83,7 +87,7 @@
   // ── 폰 시트: 한 건 = 시각 · 구분 · 목적 · 수량 · 가격 · 수수료(주문 = 체결 / 주문 · 상태), 묶음 = 건마다 한 줄.
   //    증권사 주문번호 · 의도 id 는 시트에서도 툴팁에만.
   const sideWord = (side: string | null) => (side ? say('side', side) : '구분 없음');
-  const filledText = (o: OrderLine) => `${o.filled ? decimalText(o.filled) : '0'} / ${o.qty ? `${decimalText(o.qty)}주` : '—'}`;
+  const filledText = (o: OrderLine) => `${o.filled ? decimalText(o.filled) : '—'} / ${o.qty ? `${decimalText(o.qty)}주` : '—'}`;
   const orderPrice = (o: OrderLine) => (o.limit ? price(o.limit) : o.kind === 'MARKET' ? '시장가' : null);
 
   // ── 폰 묶음(10-27 폰 시안, 정민님 "저런느낌좋아"): 날짜 머리 + 이어지는 같은 종목 · 매수/매도 · 목적을 한 줄로(ledgerPhone.ts),
@@ -102,7 +106,7 @@
   );
   const orderGroups = $derived(
     groupRuns(
-      orders.map((o): LedgerItem => ({ key: o.key, at: o.at, name: o.name, symbol: o.symbol, side: o.side, purpose: purpose(o), qty: num(o.filled ?? '0'), ordered: num(o.qty), price: orderPrice(o) ?? '가격 기록 없음', priceNum: null, real: false, state: o.state })),
+      orders.map((o): LedgerItem => ({ key: o.key, at: o.at, name: o.name, symbol: o.symbol, side: o.side, purpose: purpose(o), qty: num(o.filled), ordered: num(o.qty), price: orderPrice(o) ?? '가격 기록 없음', priceNum: null, real: false, state: o.state })),
       dayOf,
     ),
   );
@@ -313,6 +317,7 @@
     {:else}
       <h3>주문 <span class="cnt tnum">{orders.length}건</span></h3>
     {/if}
+    {#if unexecuted}<p class="idle tnum" use:tip={unexecuted.lastAt ? `마지막 ${stampOf(unexecuted.lastAt)}` : null}>{unexecuted.text}</p>{/if}
     {#if d.orders === null}
       <p class="blank" use:tip={reasonText(d.execution_blank_reason)}>주문 기록을 읽지 못함</p>
     {:else if orders.length === 0}
@@ -349,7 +354,7 @@
                 <td class="m-lead">{o.name}</td>
                 <td class="side-{o.side}"><Term domain="side" code={o.side} /></td>
                 <td>{purpose(o)}</td>
-                <td class="num tnum" data-l="체결 / 주문">{o.filled ? decimalText(o.filled) : '0'} / {o.qty ? `${decimalText(o.qty)}주` : '—'}</td>
+                <td class="num tnum" data-l="체결 / 주문">{filledText(o)}</td>
                 <td class="num tnum" data-l="가격">{o.limit ? price(o.limit) : o.kind === 'MARKET' ? '시장가' : '—'}</td>
                 <td data-l="상태"><Term domain="orderState" code={o.state} /></td>
               </tr>
@@ -406,6 +411,12 @@
     font-size: var(--fs-13);
     color: var(--ink3);
     overflow-wrap: anywhere;
+  }
+
+  .idle {
+    margin: 0 0 6px;
+    font-size: var(--fs-13);
+    color: var(--ink3);
   }
 
   .total {

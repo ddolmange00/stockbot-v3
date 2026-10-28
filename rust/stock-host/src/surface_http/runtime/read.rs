@@ -930,9 +930,28 @@ pub struct Fill {
 pub struct ExecFacts {
     /// The newest [`ROW_CAP`] fills.
     pub fills: Vec<Fill>,
-    /// The newest [`ROW_CAP`] orders, as JSON rows, with their account.
+    /// The newest [`ROW_CAP`] orders, as JSON rows, with their account; `has_fill_row` = execd
+    /// holds a fill row of the order.
     pub orders: Vec<(String, Row)>,
+    /// Each account's orders that ended with nothing executed, by state ([`Unexecuted`]).
+    pub unexecuted: Vec<Unexecuted>,
     pub lease: Option<Lease>,
+}
+
+/// An account's orders that ended executing nothing — `REJECTED`, or `CANCELLED` with no share
+/// filled and no fill row — in one state: how many and the newest one's last change. The desk's
+/// order and fill record lists executions; these are counted beside it, not listed as `0 / N`
+/// rows (정민님 2026-10-28 "매수 0 매도 0 이딴 게 체결기록에 왜 있노").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unexecuted {
+    /// The account.
+    pub account_id: String,
+    /// `CANCELLED` or `REJECTED`.
+    pub state: String,
+    /// How many orders.
+    pub count: i64,
+    /// The newest one's `updated_at_ns`.
+    pub last_at_ns: i64,
 }
 
 // ── queries ─────────────────────────────────────────────────────────────────
@@ -1950,7 +1969,8 @@ pub fn exec_facts(conn: &Connection) -> Sql<ExecFacts> {
         &tx,
         &format!(
             "SELECT order_id, broker_order_id, intent_id, account_id, instrument_id, side, order_kind, qty_raw, qty_scale, filled_qty_raw, \
-             limit_price_raw, price_scale, state, execution_mode, submitted_at_ns, updated_at_ns FROM orders \
+             limit_price_raw, price_scale, state, execution_mode, submitted_at_ns, updated_at_ns, \
+             EXISTS (SELECT 1 FROM fills f WHERE f.order_id = orders.order_id) AS has_fill_row FROM orders \
              ORDER BY updated_at_ns DESC, order_id LIMIT {ROW_CAP}"
         ),
         &[],
@@ -1964,9 +1984,33 @@ pub fn exec_facts(conn: &Connection) -> Sql<ExecFacts> {
             let value = row.remove(raw).and_then(|v| v.as_i64()).map_or(Value::Null, |raw| Value::String(decimal(raw, s)));
             row.insert(name.to_string(), value);
         }
+        // Whether execd holds a fill row of the order - read here, not from a capped fill list.
+        let has_fill_row = row.remove("has_fill_row").and_then(|v| v.as_i64());
+        row.insert(
+            "has_fill_row".to_string(),
+            has_fill_row.map_or(Value::Null, |n| Value::Bool(n != 0)),
+        );
         (account, row)
     })
     .collect();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT account_id, state, count(*), max(updated_at_ns) FROM orders o \
+             WHERE state IN ('CANCELLED', 'REJECTED') AND filled_qty_raw = 0 \
+             AND NOT EXISTS (SELECT 1 FROM fills f WHERE f.order_id = o.order_id) \
+             GROUP BY account_id, state ORDER BY account_id, state",
+        )?;
+        facts.unexecuted = stmt
+            .query_map([], |r| {
+                Ok(Unexecuted {
+                    account_id: r.get(0)?,
+                    state: r.get(1)?,
+                    count: r.get(2)?,
+                    last_at_ns: r.get(3)?,
+                })
+            })?
+            .collect::<Sql<_>>()?;
+    }
     facts.lease = lease(&tx, EXECUTION_DB)?;
     tx.finish()?;
     Ok(facts)

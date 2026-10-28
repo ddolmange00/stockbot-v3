@@ -395,6 +395,7 @@
         "broker_order_id": "sim:4b27348fcdcf9ca1145d7f61e9cb3135862fabb57bd9716a2c81eb6401d1b27f",
         "execution_mode": "SHADOW",
         "filled_qty": "30",
+        "has_fill_row": true,
         "instrument_id": "KR:005930",
         "intent_id": "i-kr-1",
         "limit_price": null,
@@ -744,6 +745,8 @@
       "kind": "RUNTIME",
       "status": "READY"
     },
+    "unexecuted_orders": [],
+    "unexecuted_orders_blank_reason": null,
     "valuation": {
       "blank_reason": "계좌 KR-ACCT-1 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님 — 증권사 총평가금액을 찾을 곳 없음",
       "book_at_cost": "10000000",

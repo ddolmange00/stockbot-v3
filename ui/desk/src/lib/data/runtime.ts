@@ -1590,12 +1590,31 @@ export interface RuntimeAccountData {
   pending_buys: BookRow[] | null;
   open_orders: BookRow[] | null;
   book_blank_reason: string | null;
+  /** 체결한 주문만(체결 수량 > 0 · 체결 행 있음 · 체결 수량 모름) — 아무것도 체결하지 않은 주문은 행이 아니다(서버, 10-28). */
   orders: BookRow[] | null;
+  /** 체결 없이 끝난 주문(거부 · 체결 없는 취소)의 상태별 수 — 행으로 싣지 않는다. 그 전 서버 · 읽지 못함 = null. */
+  unexecuted_orders: UnexecutedOrders[] | null;
   fills: FillRow[] | null;
   execution_blank_reason: string | null;
   gaps: Gap[];
   row_defects: ServerDefect[];
   defects: RowDefect[];
+}
+
+/** 체결 없이 끝난 주문 — 한 상태의 수와 가장 늦은 것의 마지막 변화 시각. */
+export interface UnexecutedOrders {
+  state: 'CANCELLED' | 'REJECTED';
+  count: number;
+  last_at: string | null;
+}
+
+function parseUnexecuted(value: unknown, path: string): UnexecutedOrders {
+  const o = obj(value, path);
+  return {
+    state: oneOf(has(o, 'state', path), `${path}.state`, ['CANCELLED', 'REJECTED'] as const),
+    count: num(has(o, 'count', path), `${path}.count`),
+    last_at: timeOrNull(has(o, 'last_at', path), `${path}.last_at`),
+  };
 }
 
 export type RuntimeAccountEnvelope = Envelope<typeof RUNTIME_SCHEMA.account, RuntimeAccountData>;
@@ -1817,6 +1836,7 @@ function parseAccountData(value: unknown, path: string): RuntimeAccountData {
   };
   const lots = has(o, 'lots', path);
   const fills = has(o, 'fills', path);
+  const unexecuted = opt(o, 'unexecuted_orders');
   return {
     market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
     runtime_source: parseRuntimeSource(has(o, 'runtime_source', path), `${path}.runtime_source`),
@@ -1835,6 +1855,7 @@ function parseAccountData(value: unknown, path: string): RuntimeAccountData {
     open_orders: book('open_orders', 'intent_id'),
     book_blank_reason: strOrNull(has(o, 'book_blank_reason', path), `${path}.book_blank_reason`),
     orders: book('orders', 'order_id'),
+    unexecuted_orders: unexecuted === null ? null : list(unexecuted, `${path}.unexecuted_orders`, parseUnexecuted),
     fills: fills === null ? null : lenientList(fills, `${path}.fills`, parseFillRow, defects, looseId('fill_id')),
     execution_blank_reason: strOrNull(has(o, 'execution_blank_reason', path), `${path}.execution_blank_reason`),
     gaps: parseGaps(has(o, 'gaps', path), `${path}.gaps`),

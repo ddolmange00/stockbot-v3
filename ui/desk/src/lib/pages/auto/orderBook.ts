@@ -5,7 +5,7 @@
  * - 체결 = 집행 장부의 체결 행. 그 행이 없는 체결 주문(증권사 일별 주문 조회로만 체결을 안 주문)은 주문 행의 체결 수량으로 보이고,
  *   체결가가 없는 까닭을 그 수와 함께 한 줄로 적는다.
  */
-import type { BookRow, FillRow } from '../../data/runtime';
+import type { BookRow, UnexecutedOrders } from '../../data/runtime';
 
 /** 증권사 직접 거래를 러너 장부에 편입한 매도의 의도 id 머리(`stockctl paper adopt` — `adopt-sell:<증권사 주문번호>#<계좌>`). */
 const ADOPTED_SELL_PREFIX = 'adopt-sell:';
@@ -53,6 +53,8 @@ export interface OrderLine {
   state: string | null;
   brokerOrderId: string | null;
   intentId: string | null;
+  /** execd 장부에 이 주문의 체결 행이 있는지(서버 `has_fill_row`) — 모르면 null. */
+  hasFillRow: boolean | null;
 }
 
 export function orderLine(row: BookRow, i: number): OrderLine {
@@ -71,6 +73,7 @@ export function orderLine(row: BookRow, i: number): OrderLine {
     state: str(row, 'state'),
     brokerOrderId: str(row, 'broker_order_id'),
     intentId: str(row, 'intent_id'),
+    hasFillRow: typeof row.has_fill_row === 'boolean' ? row.has_fill_row : null,
   };
 }
 
@@ -81,8 +84,25 @@ export function filledOrders(orders: BookRow[]): OrderLine[] {
   return orders.map(orderLine).filter((o) => positive(o.filled));
 }
 
-/** 체결 행이 없는 체결 주문 수 — 체결 행의 주문 id 와 맞춰 본다. */
-export function ordersWithoutFillRows(filled: OrderLine[], fills: FillRow[]): OrderLine[] {
-  const seen = new Set(fills.map((f) => f.order_id).filter((x): x is string => typeof x === 'string'));
-  return filled.filter((o) => !seen.has(o.key));
+/**
+ * 체결 없이 끝난 주문 한 줄(정민님 10-28 "매수 0 매도 0 이딴 게 체결기록에 왜 있노") — 서버가 이 주문들을 행으로 싣지 않고 상태별
+ * 수(`unexecuted_orders`)로 싣는다. "체결 없이 끝난 주문 251건 · 거부 244 · 취소 7", 가장 늦은 것의 시각은 따로. 없으면 null.
+ */
+export function unexecutedLine(
+  rows: readonly UnexecutedOrders[] | null,
+  stateWord: (state: string) => string,
+): { text: string; lastAt: string | null } | null {
+  if (rows === null || rows.length === 0) return null;
+  const total = rows.reduce((sum, r) => sum + r.count, 0);
+  const parts = rows.map((r) => `${stateWord(r.state)} ${r.count.toLocaleString('ko-KR')}`);
+  const lastAt = rows.map((r) => r.last_at).filter((at): at is string => at !== null).sort().at(-1) ?? null;
+  return { text: `체결 없이 끝난 주문 ${total.toLocaleString('ko-KR')}건 · ${parts.join(' · ')}`, lastAt };
+}
+
+/**
+ * 체결 행이 없는 체결 주문 — 서버가 장부에서 읽은 `has_fill_row` 가 false 인 것만. 화면의 체결 목록(최근 100건)과 맞추지 않는다:
+ * 그 목록 밖으로 밀린 체결의 주문을 "체결 행 없음"으로 잘못 말했다(10-28 국장 5건). 모르면(null) 그렇다고 말하지 않는다.
+ */
+export function ordersWithoutFillRows(filled: OrderLine[]): OrderLine[] {
+  return filled.filter((o) => o.hasFillRow === false);
 }

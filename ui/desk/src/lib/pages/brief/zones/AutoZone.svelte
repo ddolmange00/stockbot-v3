@@ -18,6 +18,7 @@
   import { viewport } from '../../../shell/viewport.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import { systemWords } from '../../system/words';
+  import { fillsTodayText } from '../../auto/view';
   import { V2_ZONES } from '../board';
   import TopicBody from '../TopicBody.svelte';
   import Zone from '../Zone.svelte';
@@ -50,7 +51,7 @@
         })
       : [{ label: '후보 단계', value: null, why: d.candidates_blank_reason ?? '후보 단계 정보 없음' }];
     out.push(
-      { label: say('runnerFunnel', 'FILLS_TODAY'), value: d.today?.fills ? `매수 ${d.today.fills.buy} · 매도 ${d.today.fills.sell}` : null, why: d.today?.fills_blank_reason ?? '오늘 체결 정보 없음' },
+      { label: say('runnerFunnel', 'FILLS_TODAY'), value: d.today?.fills ? fillsTodayText(d.today.fills) : null, why: d.today?.fills_blank_reason ?? '오늘 체결 정보 없음' },
       { label: '보유', value: d.positions === null ? null : `${d.positions.length}종목`, why: d.positions_blank_reason ?? '목록을 읽지 못함' },
     );
     if (d.control?.kill.engaged || d.control?.paused) {
@@ -107,7 +108,7 @@
       {#if !brief && !viewport.narrow}
       <dl class="tv-kv kv">
         <dt>오늘 체결</dt>
-        <dd use:tip={d.today?.fills_blank_reason ?? null}>{#if d.today?.fills}매수 {d.today.fills.buy} · 매도 {d.today.fills.sell}{:else}—{/if}</dd>
+        <dd use:tip={d.today?.fills_blank_reason ?? null}>{d.today?.fills ? fillsTodayText(d.today.fills) : '—'}</dd>
         <dt>보유</dt>
         <dd use:tip={d.positions === null ? d.positions_blank_reason : null}>{d.positions === null ? '목록을 읽지 못함' : `${d.positions.length}종목`}</dd>
         {#if d.control?.kill.engaged || d.control?.paused}

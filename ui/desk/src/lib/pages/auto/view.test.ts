@@ -3,7 +3,7 @@ import { normalizeReasons } from '../../data/reason';
 import { parseCandidateRow, parsePositionRow } from '../../data/runtime';
 import runtimeAutoKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_auto_kr.json';
 import runtimeCandidateKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
-import { controlLine, decimalText, heldCount, notHeld, notHeldNote, raiseCell, scenarioCell, zeroQty, zoneCell } from './view';
+import { controlLine, decimalText, fillsTodayText, heldCount, notHeld, notHeldNote, raiseCell, scenarioCell, zeroQty, zoneCell } from './view';
 
 describe('수량 0 열린 로트(검수 G-07)', () => {
   it('서버 10진 문자열이 0 인지만 본다', () => {
@@ -149,5 +149,14 @@ describe('화면 숫자 표기(정민님 10-26 — 92.3500 같은 넷째 자리 
     const ok = controlLine({ state: 'OK', kill: { engaged: false, reason: null, actor: null }, paused: false, blank_reason: null } as never, null);
     expect(ok.text).toBe('긴급정지 해제 · 신규 진입 가능');
     expect(ok.text).not.toContain('KILL');
+  });
+});
+
+describe('오늘 체결 수 — 0 건 쪽은 늘어놓지 않는다(정민님 10-28 "매수 0 매도 0 이딴 게")', () => {
+  it('있는 쪽만, 하나도 없으면 없음', () => {
+    expect(fillsTodayText({ buy: 3, sell: 34 })).toBe('매수 3 · 매도 34');
+    expect(fillsTodayText({ buy: 0, sell: 34 })).toBe('매도 34');
+    expect(fillsTodayText({ buy: 1200, sell: 0 })).toBe('매수 1,200');
+    expect(fillsTodayText({ buy: 0, sell: 0 })).toBe('없음');
   });
 });
