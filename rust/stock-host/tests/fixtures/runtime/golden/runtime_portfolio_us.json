@@ -180,6 +180,16 @@
         },
         "source": "BROKER_PURCHASE"
       },
+      "plan_cash_basis": null,
+      "plan_cash_basis_blank_reason": {
+        "code": "NOT_READY",
+        "text": "러너 모의 계좌 상태 파일 없음 — 러너가 기동하면 씀"
+      },
+      "plan_ledger_code": null,
+      "plan_ledger_code_blank_reason": {
+        "code": "NOT_READY",
+        "text": "러너 모의 계좌 상태 파일 없음 — 러너가 기동하면 씀"
+      },
       "plan_lots": null,
       "plan_lots_blank_reason": {
         "code": "NOT_READY",
