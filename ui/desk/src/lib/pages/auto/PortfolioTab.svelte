@@ -41,7 +41,7 @@
   import PortfolioRisk from './PortfolioRisk.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
   import { holdingFacts, holdingLines, holdingRow, holdingsHead, type HoldingLine } from './holdings';
-  import { capCells } from './capital';
+  import { capCarried, capCells } from './capital';
   import { viewport } from '../../shell/viewport.svelte';
   import { leadOf } from './ledgerPhone';
   import { MARKET_WORD, absentShort, donutArcs as arcs, decimalText, moneyText, sourceLine } from './view';
@@ -303,6 +303,7 @@
               <!-- 자금(10-28) — 총평가금액은 위 큰 숫자, 아래 칸 = 보유 평가 · 투입 · 추매 예약 · 걸린 매수 · 신규 진입 가능(· 추매 부족). 서버 `capital` 그대로. -->
               {#if acc.data.capital}
                 <PhoneStats label="자금" stats={capCells(acc.data.capital, true).map((x) => ({ label: x.label, value: x.value, unit: x.extra ? `${x.unit} · ${x.extra}` : x.unit, why: x.why }))} />
+                {#if capCarried(acc.data.capital)}<p class="minor">{capCarried(acc.data.capital)}</p>{/if}
               {:else}
                 <p class="minor">자금 — {headClause(reasonText(acc.data.capital_blank_reason)).head}</p>
               {/if}
@@ -351,6 +352,7 @@
                     <div><dt>{x.label}</dt>{#if x.value !== null}<dd class="tnum">{x.value}{x.unit === '원' ? x.unit : ` ${x.unit}`}{#if x.extra}<span class="cx">{` · ${x.extra}`}</span>{/if}</dd>{:else}<dd class="why">{x.why}</dd>{/if}</div>
                   {/each}
                 </dl>
+                {#if capCarried(acc.data.capital)}<p class="eq">{capCarried(acc.data.capital)}</p>{/if}
               {:else}
                 <p class="eq">자금 — {headClause(reasonText(acc.data.capital_blank_reason)).head}</p>
               {/if}

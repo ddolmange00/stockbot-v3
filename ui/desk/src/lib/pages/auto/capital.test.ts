@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureRuntime, fixtureTopic } from '../../fixtures/index';
 import { parseRuntimeAccount, parseRuntimeDetail, type RuntimePortfolioData } from '../../data/runtime';
-import { capCells } from './capital';
+import { capCarried, capCells } from './capital';
 
 type Loose = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -81,14 +81,13 @@ describe('자금 — 서버 capital 그대로', () => {
     expect(cells.map((c) => c.label)).not.toContain('추매 부족');
   });
 
-  it('러너가 장부 현금으로 판단(장 마감 뒤 증권사 조회 만료) — 계획 칸은 값을 그대로 두고 마지막 조회 기준이라 붙임', () => {
-    const d = account(capital({ plan_cash_basis: 'LEDGER', addbuy_unfunded: figure('700') }));
-    const cells = capCells(d.capital!, false);
-    const by = (label: string) => cells.find((c) => c.label === label)!;
-    for (const label of ['추매 예약', '신규 진입 가능', '추매 부족']) expect(by(label).extra).toBe('마지막 조회 기준');
-    expect(by('신규 진입 가능').value).toBe('6,585');
-    expect(by('보유 평가금액').extra).toBeNull();
-    expect(capCells(account(capital({ plan_cash_basis: 'BROKER_ORDERABLE' })).capital!, false).find((c) => c.label === '신규 진입 가능')!.extra).toBeNull();
+  it('러너가 장부 현금으로 판단(장 마감 뒤 증권사 조회 만료) — 계획 칸은 값을 그대로 두고, 그 기준은 줄 하나', () => {
+    const d = account(capital({ plan_cash_basis: 'LEDGER' }));
+    expect(capCells(d.capital!, false).find((c) => c.label === '신규 진입 가능')).toMatchObject({ value: '6,585', extra: null });
+    expect(capCarried(d.capital!)).toBe('추매 예약 · 신규 진입 가능 — 마지막 조회 기준');
+    expect(capCarried(account(capital({ plan_cash_basis: 'BROKER_ORDERABLE' })).capital!)).toBeNull();
+    // 옛 서버(칸 없음)는 기준을 모름 — 줄을 만들지 않는다.
+    expect(capCarried(account(capital()).capital!)).toBeNull();
   });
 
   it('미장 = 달러 소수 둘째 자리', () => {
