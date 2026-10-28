@@ -547,8 +547,14 @@ const fn raise_room_ppm(profile: Option<TradeProfile>) -> i128 {
 
 /// Why `raise` breaks the room floor — its stop over the decision price less
 /// [`raise_room_ppm`] × the lot's D1 ATR at entry, rounded up — or cannot be held to it (no ATR
-/// at entry, a level off the price's scale); `None` = it keeps the room.
+/// at entry, a level off the price's scale); `None` = it keeps the room. The stop an add brings
+/// (`PYRAMID`: b5_pb's pullback stop, b7_absorb's floor — the add is decided on it and its own rows
+/// hold it to the average cap and the frozen 1R) is not a trail and keeps no floor (the audit's
+/// list of the rows the floor covers names neither).
 pub(super) fn raise_without_room(lot: &ManagedLot, raise: &Raise) -> Option<String> {
+    if raise.cause == Cause::Rule(stock_position::Rule::Pyramid) {
+        return None;
+    }
     let price = raise.price.price;
     let profile = super::super::profile::lot_profile(lot);
     let Some(atr) = lot

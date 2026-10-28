@@ -1256,13 +1256,18 @@ pub(in crate::composition::manage) fn bar_tick(
             source_seq: view.delivery_seq,
             notes,
         };
-        if !effect::raise(work, lot, judgment, &raise, &under)? {
+        // 2026-10-28: a raise the room floor holds leaves the stop where it stands — the bar goes
+        // on to its add, decided on that stop (compose's), as on a bar with no raise.
+        let without_room = effect::raise_without_room(lot, &raise).is_some();
+        if effect::raise(work, lot, judgment, &raise, &under)? {
+            raised = true;
+        } else if !without_room {
             // A held raise: nothing more on this bar (`bar_step`).
             return Ok(());
         }
-        raised = true;
         // FLOW-1018 §1-6: a support-confirmed raise uses its zone; the next is looked for over it.
-        if planned.row.machine == Pm::ID
+        if raised
+            && planned.row.machine == Pm::ID
             && planned.row.row.starts_with("b1s_")
             && let Some(zone) = lot.memory.protected_zone.as_mut()
         {
