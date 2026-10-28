@@ -332,11 +332,6 @@ pub const MOM_DAY_LOW_CODE: &str = "PM_MOM_DAY_LOW";
 /// D1 low or the last confirmed intraday low, the higher, less the cushion.
 pub const OVERHEAT_TIGHTEN_CODE: &str = "PM_OVERHEAT_TIGHTEN";
 
-/// FLOW-1018 §1-7 '프로필' (day): the fast break-even — the trail lane's confirmed swing low at or
-/// over the average plus the round trip raises the stop to that line (pm `b8be`).
-pub const DAY_BREAKEVEN_STRUCTURE_CODE: &str = "PM_BREAKEVEN_DAY_STRUCTURE";
-/// FLOW-1018 §1-7 '프로필' (day): the surge's break-even (pm `b8s`, before its third is taken).
-pub const DAY_BREAKEVEN_SURGE_CODE: &str = "PM_BREAKEVEN_DAY_SURGE";
 /// FLOW-1018 §1-7 '프로필' (swing): the D1 confirmed higher low less ⌈0.3 D1 ATR⌉ (pm `b3s`).
 pub const SWING_LOW_D1_CODE: &str = "PM_SWING_LOW_D1";
 /// FLOW-1018 §1-7 '프로필' (swing): a strong band broken out of, confirmed — the stop to just under
@@ -494,7 +489,7 @@ pub const NEXT_SUPPORT_LINK: &str = "SCENARIO_NEXT_SUPPORT";
 /// zone machine's (the desk's evidence reader lists them as the categories of `pm_reason`,
 /// `stock-host` `surface_http/runtime/evidence.rs`). `PM_BREAKEVEN_1R` and `PM_BREAKEVEN` stay
 /// for the rows rule `.4` and before wrote (no raise records them from rule `2026-10-18.1` on).
-pub const RECORD_CODES: [&str; 24] = [
+pub const RECORD_CODES: [&str; 22] = [
     "PM_BREAKEVEN_1R",
     "PM_BREAKEVEN",
     BREAKEVEN_SUPPORT_CONFIRMED_CODE,
@@ -512,8 +507,6 @@ pub const RECORD_CODES: [&str; 24] = [
     Invalidation::BrkB2.code(),
     Invalidation::RevR2.code(),
     Invalidation::MomM2.code(),
-    DAY_BREAKEVEN_STRUCTURE_CODE,
-    DAY_BREAKEVEN_SURGE_CODE,
     SWING_LOW_D1_CODE,
     BAND_BREAKOUT_FLOOR_CODE,
     TP1_LINE_CODE,

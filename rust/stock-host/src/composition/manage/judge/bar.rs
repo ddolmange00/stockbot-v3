@@ -88,8 +88,7 @@ pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
 };
 
 /// The level functions a bar's raise may name.
-const BAR_LEVELS: [&str; 15] = [
-    "breakeven",
+const BAR_LEVELS: [&str; 13] = [
     "protected_zone_lo_less_cushion",
     "hl_less_cushion",
     "trail_swing_low",
@@ -100,7 +99,6 @@ const BAR_LEVELS: [&str; 15] = [
     "overheat_tighten_level",
     "absorb_x_less_cushion",
     "d1_hl_less_cushion",
-    "true_breakeven",
     "band_floor_less_cushion",
     "day_climax_low",
     "pyramid_pullback_stop",
@@ -1269,11 +1267,6 @@ pub(in crate::composition::manage) fn bar_tick(
                     Some("absorb_x_less_cushion") => Some(playbook_pm::ABSORB_FLOOR_CODE),
                     // FLOW-1018 §1-7 '구현 10-18 — 프로필'.
                     Some("d1_hl_less_cushion") => Some(playbook_pm::SWING_LOW_D1_CODE),
-                    Some("true_breakeven") => Some(if planned.row.row == "b8s" {
-                        playbook_pm::DAY_BREAKEVEN_SURGE_CODE
-                    } else {
-                        playbook_pm::DAY_BREAKEVEN_STRUCTURE_CODE
-                    }),
                     Some("band_floor_less_cushion") => Some(playbook_pm::BAND_BREAKOUT_FLOOR_CODE),
                     // G2 strategy audit L2: the day lot's intraday climax bar's low.
                     Some("day_climax_low") => Some(playbook_pm::DAY_CLIMAX_CODE),

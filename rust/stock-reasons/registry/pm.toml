@@ -734,6 +734,7 @@ ko = "단타 빠른 본절 — 트레일 봉의 확정 저점이 평단 + 왕복
 kind = "decision"
 severity = "notice"
 measure = ["pm_events"]
+retired = { since = "2026-10-29", why = "관리 감사 #4 — 장중 사건으로 손절을 평단 + 비용에 붙이던 pm b8be 삭제(000080 10-23), 옛 기록 읽기용" }
 
 [[reason]]
 code = "PM_BREAKEVEN_DAY_SURGE"
@@ -741,6 +742,7 @@ ko = "단타 급등 본절 — 장중 종가가 전일 종가보다 일봉 ATR �
 kind = "decision"
 severity = "notice"
 measure = ["pm_events"]
+retired = { since = "2026-10-29", why = "관리 감사 #4 — pm b8s 삭제: 급등의 3분의 1 익절(x13)은 본절을 기다리지 않음, 옛 기록 읽기용" }
 
 [[reason]]
 code = "PM_SWING_LOW_D1"

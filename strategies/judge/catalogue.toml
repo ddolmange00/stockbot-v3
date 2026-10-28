@@ -850,7 +850,8 @@ note = "account axis capability: the account takes orders in this extended sessi
 # ── pm (design appendix B) ─────────────────────────────────────────────────────
 # The V4 ladder's predicates are computed by the judgment layer with today's kernels, so the
 # open V4 lots keep their exact semantics: reverse_signal_fires = giveback::should_reverse_signal_exit,
-# structure_raise_ready / breakeven_raise_ready = ladder::raise_candidate's two stages,
+# structure_raise_ready = ladder::raise_candidate's stage 2 (the break-even stages went with v3,
+# 2026-10-29),
 # the structural add's atoms = ladder::propose_structural_add's checks in their order.
 
 [[predicate]]
@@ -872,12 +873,6 @@ name = "structure_raise_ready"
 unknown = "skip"
 owner = "de"
 note = "raise_candidate stage 2: the daily higher low and the D1 ATR known, HL - ceil(cushion_atr * ATR) > 0 and below the mark"
-
-[[predicate]]
-name = "breakeven_raise_ready"
-unknown = "skip"
-owner = "de"
-note = "raise_candidate stages 1 / 1': break-even below the mark and (no daily higher low and the intraday low at or above break-even, or MFE >= breakeven_fallback_mfe_r)"
 
 [[predicate]]
 name = "pyramid_enabled"
@@ -1071,25 +1066,13 @@ note = "the lot's management profile is swing (스윙): S or A, an ungraded stoc
 name = "day_trail_started"
 unknown = "skip"
 owner = "de"
-note = "a day lot's trail runs: its TP1 reached (pm.tp1 Lined), its surge latched, or its TP lines waived with a true break-even"
+note = "a day lot's trail runs: its TP1 reached (pm.tp1 Lined), its surge latched, or its TP lines waived and the trail lane's confirmed swing low at or over the average plus the round trip (2026-10-29: no break-even lift starts it - b8be is gone)"
 
 [[predicate]]
 name = "d1_higher_low_known"
 unknown = "skip"
 owner = "de"
 note = "the D1 confirmed higher low since the fill and the D1 ATR14 price (ladder_facts' daily_higher_low, daily_atr): the swing trail's level"
-
-[[predicate]]
-name = "day_structure_over_be"
-unknown = "skip"
-owner = "de"
-note = "the trail lane's confirmed swing low (8f's trail_swing_low) at or over the average plus the round trip: the day profile's fast break-even"
-
-[[predicate]]
-name = "day_surge_seen"
-unknown = "skip"
-owner = "de"
-note = "a day lot's surge latched (a completed trigger close 2 x D1 ATR14 over the prior D1 close, once a lot)"
 
 [[predicate]]
 name = "day_climax_seen"
@@ -1101,7 +1084,7 @@ note = "G2 strategy audit L2: a day lot's intraday climax latched - a completed 
 name = "day_surge_part_due"
 unknown = "skip"
 owner = "de"
-note = "the surge's third not taken yet and a true break-even stands: exit x13 (break-even first, then the part)"
+note = "the surge latched and its third not taken yet: exit x13 on the surge itself (2026-10-29: no break-even wait - b8s is gone)"
 
 [[predicate]]
 name = "band_breakout_floor_known"
@@ -2690,9 +2673,6 @@ owner = "de"
 name = "hl_less_cushion"
 
 [[level]]
-name = "breakeven"
-
-[[level]]
 name = "trail_swing_low"
 note = "8f's trail_swing_low: the trail timeframe's last confirmed fractal low since the fill (pivot_bars)"
 
@@ -2727,9 +2707,6 @@ name = "overheat_tighten_level"
 # floor (floor(band lo x (1 - b)) less the entry's cushion).
 [[level]]
 name = "d1_hl_less_cushion"
-
-[[level]]
-name = "true_breakeven"
 
 [[level]]
 name = "band_floor_less_cushion"

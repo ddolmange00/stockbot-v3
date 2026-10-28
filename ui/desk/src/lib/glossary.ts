@@ -1978,7 +1978,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     accumulate_lot: '손절 없는 모으기 로트',
     reverse_signal_fires: '반대 신호 청산 발동',
     structure_raise_ready: '구조 손절 올림 준비됨',
-    breakeven_raise_ready: '본절 손절 올림 준비됨',
     pyramid_enabled: '불타기 켜짐',
     sleeve_swing: '스윙 슬리브',
     adds_lt_max: '추가 횟수 < 사다리 최대',
@@ -2265,8 +2264,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     profile_swing: '관리 프로필 = 스윙',
     day_trail_started: '단타 로트 트레일 시작(TP1 도달 · 급등 잡힘 · 진짜 본절로 TP 선 면제)',
     d1_higher_low_known: '체결 뒤 확정 일봉 높은 저점과 일봉 ATR 알려짐(스윙 트레일 기준)',
-    day_structure_over_be: '확정 스윙 저점 ≥ 평단 + 왕복 비용(단타 빠른 본절)',
-    day_surge_seen: '단타 로트 급등 잡힘(완료 발동 종가가 전일 종가 + 일봉 ATR 2 배 위, 로트당 한 번)',
     day_climax_seen: '단타 로트 장중 클라이맥스 잡힘(15분봉 범위 ≥ ATR 2 배 · 같은 시각 거래량 3 배 이상 · 평단 위 마감)',
     day_surge_part_due: '급등 몫 1/3 아직 안 팔았고 진짜 본절 있음',
     // 강한 지지·저항대

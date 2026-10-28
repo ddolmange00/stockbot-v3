@@ -2865,26 +2865,28 @@ fn a_lot_that_sells_out_ends_in_an_outcome_link() {
 // ── gates the others do not reach ───────────────────────────────────────────
 
 /// K3 left a `SWING_PM_V1` lot no raise and no take-profit on a bar, so the window is shown on
-/// a V4 lot's break-even raise (stage 1′): the close 1,650 is 150 = 1.5R over the 1,500 average
-/// (R 100), break-even 1,500 + ⌈1,500 × 0.003⌉ = 1,505. Inside the window it moves the stop; the
-/// same raise after 15:40 is held `SESSION_CLOSED` (gate g5s).
+/// a V4 lot's structure raise (stage 2; the break-even stage went with pm `v3`, 2026-10-29): the
+/// add geometry's daily higher low 1,508 less ⌈0.3 × 20⌉ = 1,502, at the close 1,540 (one entry
+/// ATR of room). Inside the window it moves the stop; the same raise after 15:40 is held
+/// `SESSION_CLOSED` (gate g5s).
 #[test]
 fn the_manage_window_ends_at_15_40() {
     // Bar 25 closes 15:30 (the closing auction, inside); bar 26 closes 15:45.
-    let one_and_a_half_r = [1_640, 1_660, 1_635, 1_650];
     let (mut h, lot) = ladder_lot("LADDER_WINDOW_IN");
-    let inside = h.bar(0, 25, one_and_a_half_r);
-    assert_eq!(rung(&inside), Some(Rule::BreakevenArm));
-    assert_eq!(h.state(&lot).stop(), Some(price(1_505)));
+    add_geometry(&mut h);
+    let inside = h.bar(7, 25, RAISE_BAR);
+    assert_eq!(rung(&inside), Some(Rule::StructureBreakeven));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_502)));
 
     let (mut h, lot) = ladder_lot("LADDER_WINDOW_OUT");
-    let outside = h.bar(0, 26, one_and_a_half_r);
+    add_geometry(&mut h);
+    let outside = h.bar(7, 26, RAISE_BAR);
     assert!(plans(&outside).is_empty());
     assert_eq!(
         held(&outside),
         vec![(
             lot.position_id.clone(),
-            Cause::Rule(Rule::BreakevenArm),
+            Cause::Rule(Rule::StructureBreakeven),
             HoldReason::SessionClosed
         )]
     );
@@ -5938,13 +5940,13 @@ fn a_structural_add_records_its_sizing_and_its_fill_reanchors_r() {
     h.restart();
     assert_eq!(h.lot(&lot).memory().risk_anchor(), Some(price(1_502)));
 
-    // The re-anchored R arms break-even sooner (stage 1′): R = 1,514 − 1,502 = 12, 1.5R = 18
-    // under the excursion 1,552 − 1,514 = 38; break-even 1,514 + ⌈1,514 × 0.003⌉ = 1,519 under the
-    // 1,550 mark. Nothing more is bought: one higher low brings one add (§7-1b) — the grid's
-    // second add, half the first, has no V4 counterpart before a new higher low.
+    // No break-even on the re-anchored R (the V4 stage 1′ went with pm `v3`, 2026-10-29): the
+    // later bar raises nothing, the stop stays 1,502. Nothing more is bought: one higher low
+    // brings one add (§7-1b) — the grid's second add, half the first, has no V4 counterpart
+    // before a new higher low.
     let later = h.bar(7, 3, [1_545, 1_552, 1_544, 1_550]);
-    assert_eq!(rung(&later), Some(Rule::BreakevenArm));
-    assert_eq!(h.state(&lot).stop(), Some(price(1_519)));
+    assert_eq!(rung(&later), None, "{:?}", later.outputs);
+    assert_eq!(h.state(&lot).stop(), Some(price(1_502)));
     assert!(plans(&later).is_empty(), "{:?}", later.outputs);
     assert!(
         !decided(&later, Cause::Rule(Rule::Pyramid)),
@@ -8187,18 +8189,18 @@ fn time_alone_never_exits_a_ladder_lot() {
     assert_eq!(h.state(&lot).qty(), shares(100));
 }
 
-/// §7-1d: no take-profit. +1R and +3R sell nothing; at MFE ≥ 1.5R the stop
-/// goes to break-even, the average plus the 30 bp round trip:
-/// 1,500 + ⌈4.5⌉ = 1,505.
+/// §7-1d: no take-profit. +1R and +3R sell nothing — and, since 2026-10-29 (the
+/// position-management audit's #4: pm `v3` is gone), MFE ≥ 1.5R no longer pins the stop to
+/// break-even: with no daily higher low it stays `H` 1,400.
 #[test]
-fn a_ladder_lot_takes_no_profit_and_locks_break_even_at_one_and_a_half_r() {
+fn a_ladder_lot_takes_no_profit_and_no_break_even_lock() {
     let (mut h, lot) = ladder_lot("LADDER_TP");
     let one_r = h.bar(0, 1, [1_590, 1_610, 1_585, 1_600]);
     assert!(plans(&one_r).is_empty(), "+1R sells nothing");
     let three_r = h.bar(0, 2, [1_790, 1_810, 1_780, 1_800]);
     assert!(plans(&three_r).is_empty(), "+3R sells nothing");
-    assert_eq!(rung(&three_r), Some(Rule::BreakevenArm));
-    assert_eq!(moved_stop(&three_r), Some(1_505));
+    assert_eq!(rung(&three_r), None, "{:?}", three_r.outputs);
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
     assert_eq!(h.state(&lot).qty(), shares(100));
 }
 
@@ -8348,15 +8350,12 @@ fn no_structural_add_while_the_lot_can_still_lose() {
     );
 }
 
-/// §7-1 단계 1: the entry day's H1 low 1,507 (the third hour, 11:00–12:00 KST)
-/// is confirmed by the two hours after it, sits above break-even
-/// 1,500 + ⌈1,500 × 0.003⌉ = 1,505, and no daily higher low exists yet: the
-/// stop goes to break-even and no higher — the intraday stage lifts to
-/// break-even only. 2026-10-28 (the position-management audit's #1): only with one D1 ATR of
-/// room under the price — at the close 1,522 the lift to 1,505 is held (1,505 > 1,522 − 30,
-/// `PM_RAISE_HELD_NO_ROOM`); at the close 1,540 it goes.
+/// 2026-10-29 (the position-management audit's #4): the V4 intraday break-even stage is gone with
+/// pm `v3` — the entry day's H1 low 1,507, confirmed by the two hours after it and over the
+/// break-even 1,505, lifts nothing (no daily higher low: no structure raise either), at 1,522 or
+/// at 1,540; the stop stays `H` 1,400.
 #[test]
-fn an_intraday_confirmed_low_above_break_even_lifts_the_stop_to_break_even_only() {
+fn an_intraday_confirmed_low_above_break_even_lifts_nothing_any_more() {
     let (mut h, lot) = ladder_lot("LADDER_H1");
     let h1 = CapabilityId("OHLCV.H1".to_owned());
     let open = h.open_at(0, 0);
@@ -8381,22 +8380,15 @@ fn an_intraday_confirmed_low_above_break_even_lifts_the_stop_to_break_even_only(
         );
         h.bars.admit(&h1, &bar, end + NS).expect("H1 bar");
     }
-    // The decision after the fifth hour: MFE 26 is far under 1.5R = 150.
-    let held = h.bar(0, 20, [1_520, 1_526, 1_518, 1_522]);
-    assert_eq!(rung(&held), None, "{:?}", held.outputs);
-    assert!(
-        held.outputs.iter().any(|output| matches!(
-            output,
-            ManageOutput::Recorded { code, .. } if code == "PM_RAISE_HELD_NO_ROOM"
-        )),
-        "{:?}",
-        held.outputs
-    );
+    for (index, bar) in [
+        (20, [1_520, 1_526, 1_518, 1_522]),
+        (21, [1_522, 1_542, 1_520, 1_540]),
+    ] {
+        let batch = h.bar(0, index, bar);
+        assert_eq!(rung(&batch), None, "{:?}", batch.outputs);
+        assert_eq!(moved_stop(&batch), None);
+    }
     assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
-    let batch = h.bar(0, 21, [1_522, 1_542, 1_520, 1_540]);
-    assert_eq!(rung(&batch), Some(Rule::BreakevenArm));
-    assert_eq!(moved_stop(&batch), Some(1_505));
-    assert_eq!(h.state(&lot).stop(), Some(price(1_505)));
 }
 
 // ── capital actions on held lots (LIVE-12, plan/LIVE.md) ────────────────────

@@ -56,9 +56,9 @@
 //! # The surge ([`observe_surge`])
 //!
 //! A day lot whose completed trigger bar closes at least 2 × D1 ATR14 over the prior completed D1
-//! close surged — once a lot (`PM_DAY_SURGE`): the stop goes to the average plus the round trip (pm
-//! `b8s`), then a third is taken (exit `x13`, once the break-even stands), and the M15 trail
-//! starts (pm `b3d` — the climax tighten).
+//! close surged — once a lot (`PM_DAY_SURGE`): a third is taken on the surge itself (exit `x13`;
+//! 2026-10-29, audit #4: the break-even it waited for, pm `b8s`, is gone), and the M15 trail starts
+//! (pm `b3d` — the climax tighten).
 //!
 //! # The climax ([`observe_climax`])
 //!

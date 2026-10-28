@@ -18,8 +18,7 @@ use stock_judge::columns::{input_missing, input_unsupported};
 use stock_position::policies::LotGeometry;
 use stock_position::policies::giveback::{ReverseSignalInputs, should_reverse_signal_exit};
 use stock_position::policies::ladder::{
-    LadderParams, RaiseInputs, absorb_add_qty, average_cap, breakeven_stage, sized_add_within,
-    structure_stage,
+    LadderParams, RaiseInputs, absorb_add_qty, average_cap, sized_add_within, structure_stage,
 };
 use stock_position::policies::pyramid::{PyramidInputs, PyramidRefusal, PyramidVerdict};
 use stock_position::{PositionError, PositionPhase, RungKind, RungStatus, Sleeve, StrategyParams};
@@ -86,7 +85,7 @@ fn bars() -> String {
     input_missing("bars_trigger")
 }
 
-/// A V4 raise stage (`ladder::structure_stage`, `ladder::breakeven_stage`).
+/// A V4 raise stage (`ladder::structure_stage`).
 type Stage = fn(&RaiseInputs<'_>) -> Result<Option<Price>, PositionError>;
 
 impl LotCtx<'_> {
@@ -322,6 +321,16 @@ impl LotCtx<'_> {
     }
 
     /// The stop in force at or over the average plus the round trip — a true break-even.
+    /// The trail lane's confirmed swing low (8f's `trail_swing_low`) at or over the average plus
+    /// the round trip (a day lot's trail start once its TP lines are waived).
+    fn trail_low_over_breakeven(&self, row: &FeatureRow<'_>) -> Cell<bool> {
+        let (Some(low), Some(line)) = (row.number("trail_swing_low"), self.true_breakeven_line()?)
+        else {
+            return Ok(false);
+        };
+        Ok(low.scale() == self.lot.state.avg_price().scale() && i128::from(low.raw()) >= line)
+    }
+
     fn true_breakeven_done(&self) -> Cell<bool> {
         let (Some(line), Some(stop)) = (self.true_breakeven_line()?, self.lot.state.stop()) else {
             return Ok(false);
@@ -596,7 +605,6 @@ impl Family for LotCtx<'_> {
                 .map_err(|_| bars())
             }),
             "structure_raise_ready" => truth(|c, _| c.raise_ready(structure_stage)),
-            "breakeven_raise_ready" => truth(|c, _| c.raise_ready(breakeven_stage)),
             "pyramid_enabled" => {
                 truth(|c, _| Ok(c.bar()?.pyramid_on && c.lot.state.pyramid_book().is_some()))
             }
@@ -750,37 +758,29 @@ impl Family for LotCtx<'_> {
             "profile_swing" => truth(|c, _| Ok(c.profile() == Some(TradeProfile::Swing))),
             // A day lot's trail runs from TP1 (its whole stop at the line), its surge, or — no TP
             // lines to touch — a true break-even.
-            "day_trail_started" => truth(|c, _| {
+            // 2026-10-29 (audit #4): a day lot whose TP lines are waived starts its trail once the
+            // trail lane's confirmed low stands over the average plus the round trip — the trail
+            // (b3d) takes that low itself; no break-even lift (b8be) starts it any more.
+            "day_trail_started" => truth(|c, row| {
                 let state = c.lot.memory.tp.as_ref().map(|tp| tp.state.as_str());
                 Ok(match state {
                     Some("Lined") => true,
                     _ if c.lot.memory.day_surge.is_some() => true,
-                    Some("Waived") => c.true_breakeven_done()?,
+                    Some("Waived") => c.trail_low_over_breakeven(row)?,
                     _ => false,
                 })
             }),
             "d1_higher_low_known" => truth(|c, _| Ok(super::levels::swing_trail(c).is_some())),
-            "day_structure_over_be" => truth(|c, row| {
-                let (Some(low), Some(line)) =
-                    (row.number("trail_swing_low"), c.true_breakeven_line()?)
-                else {
-                    return Ok(false);
-                };
-                Ok(low.scale() == c.lot.state.avg_price().scale() && i128::from(low.raw()) >= line)
-            }),
-            "day_surge_seen" => truth(|c, _| Ok(c.lot.memory.day_surge.is_some())),
             // G2 strategy audit L2: a day lot's intraday climax latched (pm `b10d`).
             "day_climax_seen" => truth(|c, _| Ok(c.lot.memory.day_climax.is_some())),
-            // The surge's third: once, and only once its break-even stands (raise first, then the
-            // part — the tick's sell would drop the tick's raise).
+            // The surge's third: once, on the surge itself (2026-10-29, audit #4: the break-even
+            // it waited for, b8s, is gone).
             "day_surge_part_due" => truth(|c, _| {
-                let due = c
-                    .lot
+                Ok(c.lot
                     .memory
                     .day_surge
                     .as_ref()
-                    .is_some_and(|surge| !surge.part_taken);
-                Ok(due && c.true_breakeven_done()?)
+                    .is_some_and(|surge| !surge.part_taken))
             }),
             "band_breakout_floor_known" => {
                 truth(|c, _| Ok(super::levels::band_floor(c.lot).is_some()))

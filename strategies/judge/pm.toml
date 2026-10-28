@@ -19,16 +19,17 @@
 #
 # A raise's tape cause is its row code (the lattice rule); the variant's reason
 # (PM_BREAKEVEN_SUPPORT_CONFIRMED, PM_STRUCTURE_SUPPORT_CONFIRMED, PM_SWING_LOW_M3/M15, PM_SWING_LOW_D1,
-# PM_BREAKEVEN_DAY_STRUCTURE, PM_BREAKEVEN_DAY_SURGE, PM_BAND_BREAKOUT_FLOOR, PM_DAY_CLIMAX_TIGHTEN,
-# PM_MOM_DAY_LOW) is the
+# PM_BAND_BREAKOUT_FLOOR, PM_DAY_CLIMAX_TIGHTEN, PM_MOM_DAY_LOW) is the
 # level function's,
 # emitted as pm_reason by the effector.
 
 # FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 2026-10-18 '익절·관리 = 셋업 × 종목 등급별 두 프로필'): a
 # playbook lot's break-even, trail, climax tighten and adds are its profile's (host `profile.rs`:
 # set at its first actionable bar from its setup family x stock grade, day -> swing promotion one
-# way). Day: break-even fast (b8be: the trail lane's confirmed low over the average plus the round
-# trip; b8s: the surge), the trail lane's swing low after TP1 or the surge (b3d - the climax
+# way). Day: no break-even lift (2026-10-29, the position-management audit's #4: b8be and b8s pinned
+# the stop to the average plus the round trip on intraday events - 000080 10-23 was b8be), the
+# trail lane's swing low after TP1, the surge, or - its TP lines waived - once that low stands over
+# the average plus the round trip (b3d - the climax
 # tighten), the intraday climax bar's low (b10d - G2 strategy audit L2), PB-MOM's own trail from
 # the entry (b3m), no adds. Swing: break-even on support only (b1s_*), the D1 confirmed higher low
 # after TP1 only (b3s - G2 strategy audit L1: a true break-even alone does not start it), the D1 overheat
@@ -37,7 +38,7 @@
 # a profile. Both profiles: the support-confirmed raise (b1s_*) and PB-MOM's day low (b4).
 #
 # FIX-1025 H4 (정민님 2026-10-25 "손절선이 타이트 ... APA 너무 빨리 손절"): a stop raise that can land
-# inside the planned legs' band - the break-evens (b8be, b8s), the day climax (b10d), the band floor
+# inside the planned legs' band - the day climax (b10d), the band floor
 # (b9_band) and the support-confirmed raise (b1s_*) - waits until the ladder's legs are filled or the
 # price stands one D1 ATR over the lot's average (`legs_filled OR price_over_entry_plus_1atr`; a leg
 # discarded before it rested is not filled - 028670 10-26 read legs_done and lifted the stop; a lot
@@ -50,7 +51,7 @@
 
 [table]
 machine = "pm"
-version = "pm.2026-10-25.2"
+version = "pm.2026-10-29.1"
 params = ["rvol_min"]
 events = ["bar"]
 
@@ -72,13 +73,9 @@ when = "NOT playbook_lot AND structure_raise_ready"
 do = ["raise_stop(hl_less_cushion)"]
 code = "STRUCTURE_BREAKEVEN"
 
-[[row]]
-id = "v3"
-independent = true
-event = "bar"
-when = "NOT playbook_lot AND breakeven_raise_ready"
-do = ["raise_stop(breakeven)"]
-code = "BREAKEVEN_ARM"
+# 2026-10-29 (the position-management audit's #4): v3, the V4 break-even (the intraday H1 low over
+# the average plus the round trip, or MFE 1.5R), is gone - a V4 lot (today a person's lot) lifts
+# its stop on the daily higher low alone (v2).
 
 # The V4 structural add is a system add: never on a person's lot (HUMAN_MANUAL with no playbook is
 # V4-managed - raises, breakeven and trail only; lead 10-18).
@@ -157,27 +154,12 @@ when = "playbook_lot AND pb_risk_defined AND profile_swing AND legs_done AND tp1
 do = ["raise_stop(d1_hl_less_cushion)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
-# Day: the fast break-even - the trail lane's confirmed swing low at or over the average plus the
-# round trip (정민님 10-18 '장중 고점 구조가 평단+비용 위'): the stop to that line. A stop already
-# there is no raise (compose drops it).
-[[row]]
-id = "b8be"
-independent = true
-event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_day AND (legs_filled OR price_over_entry_plus_1atr) AND trail_swing_low_known AND day_structure_over_be"
-do = ["raise_stop(true_breakeven)", "emit(pm_reason)"]
-code = "BREAKEVEN_ARM"
-
-# Day: the surge (the completed trigger close 2 x D1 ATR14 or more over the prior D1 close, latched
-# once a lot by the host) - the break-even first; its third is the exit table's (x13) once the
-# break-even stands.
-[[row]]
-id = "b8s"
-independent = true
-event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_day AND (legs_filled OR price_over_entry_plus_1atr) AND day_surge_seen"
-do = ["raise_stop(true_breakeven)", "emit(pm_reason)"]
-code = "BREAKEVEN_ARM"
+# 2026-10-29 (the position-management audit's #4): b8be (the fast break-even - the trail lane's
+# confirmed low over the average plus the round trip) and b8s (the surge's break-even) are gone:
+# both pinned a day lot's stop to the average plus the round trip on an intraday event, inside the
+# day's noise (000080 10-23: b8be 15,820, sold 12:26, re-bought minutes later). The day trail
+# (b3d) takes that low itself, under the raise's room floor; the surge's third (exit x13) no longer
+# waits for a break-even.
 
 # Day: the intraday climax (G2 strategy audit L2, lead 10-18 [U]) - a completed M15 bar of range
 # 2 M15 ATR14 or more on 3 x its time-of-day volume or more, closing over the average, latched by

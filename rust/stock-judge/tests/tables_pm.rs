@@ -22,7 +22,6 @@ use stock_strategy::eval::{Column, ColumnInput};
 /// | human_manual_lot | F | F | F | F | F | F | F | F | F | F | F |
 /// | reverse_signal_fires | T | F | F | F | F | F | F | F | F | F | F |
 /// | structure_raise_ready | T | T | F | F | F | F | F | F | F | F | F |
-/// | breakeven_raise_ready | F | T | F | F | F | F | F | F | F | F | F |
 /// | pyramid_enabled | T | T | T | T | F | F | F | F | T | T | T |
 /// | sleeve_swing | T | T | T | T | T | T | T | T | T | T | T |
 /// | adds_lt_max | T | T | T | T | T | T | T | T | T | T | T |
@@ -69,7 +68,6 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
             ("pyramid_rule_v1", pattern(all)),
             ("reverse_signal_fires", pattern("TFFFFFFFFFF")),
             ("structure_raise_ready", pattern("TTFFFFFFFFF")),
-            ("breakeven_raise_ready", pattern("FTFFFFFFFFF")),
             ("pyramid_enabled", pattern("TTTTFFFFTTT")),
             ("sleeve_swing", pattern(all)),
             ("adds_lt_max", pattern(all)),
@@ -200,8 +198,9 @@ fn the_pm_table_follows_the_traced_subjects() {
 
     // 0: V4 - the reverse signal and the structure raise both true (compose sells).
     assert_eq!(independent_rows(&out[0]), ["v1", "v2", "v4"]);
-    // 1: V4 - both raise stages and the structural add.
-    assert_eq!(independent_rows(&out[1]), ["v2", "v3", "v4"]);
+    // 1: V4 - the structure raise and the structural add (the break-even stage, v3, is gone:
+    // 2026-10-29, the position-management audit's #4).
+    assert_eq!(independent_rows(&out[1]), ["v2", "v4"]);
     // 2: V4 - the add asked and refused on the stop under the average.
     assert!(independent_rows(&out[2]).is_empty());
     assert_eq!(
@@ -252,8 +251,8 @@ fn price(raw: i64) -> Price {
     Price::new(raw, 0).expect("price")
 }
 
-/// Subject 1 composed: the structure raise (100) and break-even (100) tie → the structure row;
-/// it moves the stop (90), so the V4 lot's structural add is suppressed this tick.
+/// Subject 1 composed: the structure raise (100) moves the stop (90), so the V4 lot's structural
+/// add is suppressed this tick.
 #[test]
 fn a_v4_tick_whose_raise_moves_the_stop_adds_nothing() {
     let catalogue = catalogue();
@@ -264,7 +263,7 @@ fn a_v4_tick_whose_raise_moves_the_stop_adds_nothing() {
     let out = decide_batch(&table, &subjects, &atoms).expect("decided");
     let machines = [MachineDecisions::of(&out[1], PmState::Live)];
     let levels = |name: &str| match name {
-        "hl_less_cushion" | "breakeven" => Some(price(100)),
+        "hl_less_cushion" => Some(price(100)),
         _ => None,
     };
     let align = |level: Price| Some(level);
@@ -393,8 +392,8 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
 }
 
 /// FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 2026-10-18): the profile's rows — the day lot's own
-/// trail (PB-MOM's from the entry, the others' from TP1 or the surge), its fast break-even and its
-/// surge's break-even, its intraday climax's low (G2 strategy audit L2); the swing lot's D1 trail
+/// trail (PB-MOM's from the entry, the others' from TP1 or the surge; no break-even lift since
+/// 2026-10-29, audit #4), its intraday climax's low (G2 strategy audit L2); the swing lot's D1 trail
 /// after TP1 only (none before TP1, a true break-even alone included — G2 strategy audit L1) and
 /// its strong band's floor; a day lot's add refused by its profile, the swing lot's asked.
 ///
@@ -407,8 +406,6 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
 /// | price_over_entry_plus_1atr | F | F | T | F | F | — | — |
 /// | trail_swing_low_known | T | T | F | F | F | — | — |
 /// | day_trail_started | F | T | F | — | — | — | — |
-/// | day_structure_over_be | F | T | F | — | — | — | — |
-/// | day_surge_seen | F | F | T | — | — | — | — |
 /// | day_climax_seen | F | F | T | — | — | — | — |
 /// | tp1_guard_or_waived · true_breakeven_done | — | — | — | T · F | F · T | T · — | T · — |
 /// | d1_higher_low_known | — | — | — | T | T | — | — |
@@ -440,8 +437,6 @@ fn the_profile_rows_follow_the_traced_subjects() {
             ("price_over_entry_plus_1atr", pattern("FFTFF--")),
             ("trail_swing_low_known", pattern("TTFFF--")),
             ("day_trail_started", pattern("FTF----")),
-            ("day_structure_over_be", pattern("FTF----")),
-            ("day_surge_seen", pattern("FFT----")),
             ("day_climax_seen", pattern("FFT----")),
             ("tp1_guard_or_waived", pattern("---TFTT")),
             ("true_breakeven_done", pattern("---FT--")),
@@ -487,12 +482,10 @@ fn the_profile_rows_follow_the_traced_subjects() {
     let out = decide_batch(&table, &subjects, &atoms).expect("decided");
     // 0: a day PB-MOM lot - its own trail from the entry, no break-even wait.
     assert_eq!(independent_rows(&out[0]), ["b3m"]);
-    // 1: a day lot past TP1 - the trail lane's swing low, and the fast break-even (its confirmed
-    // low over the average plus the round trip).
-    assert_eq!(independent_rows(&out[1]), ["b3d", "b8be"]);
-    // 2: a day lot that surged - the break-even first (its third is the exit table's) - and
-    // whose intraday climax latched: the climax bar's low (L2).
-    assert_eq!(independent_rows(&out[2]), ["b8s", "b10d"]);
+    // 1: a day lot past TP1 - the trail lane's swing low.
+    assert_eq!(independent_rows(&out[1]), ["b3d"]);
+    // 2: a day lot whose intraday climax latched: the climax bar's low (L2).
+    assert_eq!(independent_rows(&out[2]), ["b10d"]);
     // 3: a swing lot past TP1 - the D1 higher-low trail, and a strong band broken out of.
     assert_eq!(independent_rows(&out[3]), ["b3s", "b9_band"]);
     // 4: a swing lot before TP1 with a true break-even - no trail (L1: TP1 only; support and
@@ -520,8 +513,8 @@ fn the_profile_rows_follow_the_traced_subjects() {
 /// | legs_done | F | F | F | F | F | T | T |
 /// | legs_filled | F | F | F | F | F | T | F |
 /// | price_over_entry_plus_1atr | F | T | F | T | F | F | F |
-/// | trail_swing_low_known · day_structure_over_be | T · T | T · T | — | — | — | — | — |
-/// | day_surge_seen · day_climax_seen | T · T | T · T | — | — | — | — | — |
+/// | trail_swing_low_known | T | T | — | — | — | — | — |
+/// | day_climax_seen | T | T | — | — | — | — | — |
 /// | band_breakout_floor_known | — | — | T | T | — | — | — |
 /// | the support-confirmed true break-even | — | — | — | — | T | T | T |
 #[test]
@@ -548,9 +541,7 @@ fn a_raise_into_the_unfilled_legs_waits_for_the_legs_or_one_atr() {
             ("legs_filled", pattern("FFFFFTF")),
             ("price_over_entry_plus_1atr", pattern("FTFTFFF")),
             ("trail_swing_low_known", pattern("TT-----")),
-            ("day_structure_over_be", pattern("TT-----")),
             ("day_trail_started", pattern("FF-----")),
-            ("day_surge_seen", pattern("TT-----")),
             ("day_climax_seen", pattern("TT-----")),
             ("band_breakout_floor_known", pattern("--TT---")),
             ("tp1_guard_or_waived", pattern("--FF---")),
@@ -575,11 +566,10 @@ fn a_raise_into_the_unfilled_legs_waits_for_the_legs_or_one_atr() {
     };
     let atoms = AtomMatrix::build(&catalogue, &input, &table.predicates()).expect("atoms");
     let out = decide_batch(&table, &subjects, &atoms).expect("decided");
-    // 0: a day lot, legs unfilled, the price under one ATR over the average: the break-evens and
-    // the climax low wait.
+    // 0: a day lot, legs unfilled, the price under one ATR over the average: the climax low waits.
     assert!(independent_rows(&out[0]).is_empty(), "{:?}", out[0]);
-    // 1: the same lot one ATR up: they raise.
-    assert_eq!(independent_rows(&out[1]), ["b8be", "b8s", "b10d"]);
+    // 1: the same lot one ATR up: it raises.
+    assert_eq!(independent_rows(&out[1]), ["b10d"]);
     // 2/3: a swing lot's band floor - waits, then raises.
     assert!(independent_rows(&out[2]).is_empty(), "{:?}", out[2]);
     assert_eq!(independent_rows(&out[3]), ["b9_band"]);

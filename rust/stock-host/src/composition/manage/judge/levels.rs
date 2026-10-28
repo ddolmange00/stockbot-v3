@@ -6,7 +6,7 @@
 
 use stock_domain::numeric::Price;
 use stock_position::policies::align_stop;
-use stock_position::policies::ladder::{breakeven_level, structure_level};
+use stock_position::policies::ladder::structure_level;
 use stock_strategy::lifecycle::BRK_PB_BAND_ATR_PPM;
 use stock_strategy::playbook::pm::{Invalidation, MovingAverage, PYRAMID_PULLBACK_STOP_ATR_PPM};
 
@@ -18,9 +18,6 @@ use super::lot::LotCtx;
 pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<Price> {
     let scale = c.lot.state.avg_price().scale();
     match name {
-        // V4 stages 1 / 1': the average plus the round trip, rounded up. A playbook lot has no
-        // MFE break-even any more (FLOW-1018 §1-6): its raise is the support-confirmed one below.
-        "breakeven" => breakeven_level(c.lot.state.avg_price(), c.v4()?.breakeven_cost).ok(),
         // FLOW-1018 §1-6: the support-confirmed raise ([`protected_zone_level`]).
         "protected_zone_lo_less_cushion" => protected_zone_level(c),
         // FLOW-1018 §1-7: the TP1 guard's line; the overheat tighten.
@@ -29,10 +26,8 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
         "absorb_x_less_cushion" => absorb_floor(c),
         // FIX-1025 H6: the pullback-low pyramid's stop ([`pyramid_pullback_stop`]).
         "pyramid_pullback_stop" => pyramid_pullback_stop(c, row),
-        // FLOW-1018 §1-7 '구현 10-18 — 프로필': the swing trail, the day break-even, a swing
-        // breakout's floor.
+        // FLOW-1018 §1-7 '구현 10-18 — 프로필': the swing trail, a swing breakout's floor.
         "d1_hl_less_cushion" => swing_trail(c),
-        "true_breakeven" => true_breakeven_level(c),
         "band_floor_less_cushion" => band_floor(c.lot),
         // G2 strategy audit L2: the low of the day lot's latest intraday climax bar.
         "day_climax_low" => c
@@ -142,21 +137,6 @@ pub(super) fn protected_zone_level(c: &LotCtx<'_>) -> Option<Price> {
 pub(super) fn swing_trail(c: &LotCtx<'_>) -> Option<Price> {
     let facts = c.bar?.ladder?;
     stock_strategy::playbook::profile::swing_trail_level(facts.daily_higher_low?, facts.daily_atr?)
-}
-
-/// FLOW-1018 §1-7 '프로필' (day): the average plus the round trip a true break-even keeps, up on
-/// the market's tick grid — a stop aligned down from it is still at or over the line
-/// (`true_breakeven_done` then holds); none for a lot that is no playbook lot on this bar.
-fn true_breakeven_level(c: &LotCtx<'_>) -> Option<Price> {
-    let line = c.true_breakeven_line().ok()??;
-    let scale = c.lot.state.avg_price().scale();
-    let exact = Price::new(i64::try_from(line).ok()?, scale).ok()?;
-    stock_data::tick::round_to_market_tick(
-        c.lot.market(),
-        exact,
-        stock_domain::numeric::RoundMode::Up,
-    )
-    .ok()
 }
 
 /// FLOW-1018 §1-7 '프로필' (swing): a strong band broken out of, confirmed — the floor just under
