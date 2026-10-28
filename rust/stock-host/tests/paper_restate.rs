@@ -954,7 +954,11 @@ fn the_repositorys_1022_1023_records_give_the_unnamed_steps_their_table_fees() {
         .filter(|fill| fill.account_id == ACCOUNT)
         .count();
     assert_eq!(kr, kr_records().len() + records.len() + 3);
-    assert_eq!(kr, 6 + 49 + 3, "028670's six, the 49 steps, 10-26·27's three");
+    assert_eq!(
+        kr,
+        6 + 49 + 3,
+        "028670's six, the 49 steps, 10-26·27's three"
+    );
 }
 
 // ── the same cause, the rest of both paper accounts' unnamed steps (정민님 승인 확장 2026-10-28) ──
@@ -1058,7 +1062,11 @@ fn the_repositorys_same_cause_records_give_the_other_unnamed_steps_their_table_f
         assert_eq!(fill.account_id, account, "{id}");
         assert_eq!(fill.instrument_id, instrument, "{id}");
         assert_eq!(fill.fill_id, format!("unnamed:kis-paper:{id}"));
-        assert_eq!(fill.price, spelled(price, scale), "{id}: the price as booked");
+        assert_eq!(
+            fill.price,
+            spelled(price, scale),
+            "{id}: the price as booked"
+        );
         let want = schedule
             .fill_fee(
                 side,
@@ -1068,7 +1076,11 @@ fn the_repositorys_same_cause_records_give_the_other_unnamed_steps_their_table_f
             )
             .expect("fee");
         assert_eq!(fill.fee, spelled(want.raw(), scale), "{id}");
-        assert_ne!(want.raw(), booked, "{id}: only a fee the ledger holds otherwise");
+        assert_ne!(
+            want.raw(),
+            booked,
+            "{id}: only a fee the ledger holds otherwise"
+        );
         assert!(
             fill.source.len() <= 1000
                 && fill

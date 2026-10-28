@@ -831,7 +831,9 @@ fn row_filled(
     let revision = world.account_revision(account.account_id());
     let id = world
         .submit_as(
-            plan("W01", intent, "lot-1", account, side, 10, purpose, revision, 0, 10),
+            plan(
+                "W01", intent, "lot-1", account, side, 10, purpose, revision, 0, 10,
+            ),
             ExecutionMode::Paper,
         )
         .unwrap();
@@ -923,8 +925,14 @@ fn unnamed_round_trip_books_the_schedules_fees(
             .unwrap()
             .raw()
     };
-    let (buy_fee, buy_price, buy_execd) =
-        row_filled(&mut world, &account, "p-buy", Side::Buy, Purpose::Add, buy_order);
+    let (buy_fee, buy_price, buy_execd) = row_filled(
+        &mut world,
+        &account,
+        "p-buy",
+        Side::Buy,
+        Purpose::Add,
+        buy_order,
+    );
     assert_eq!(buy_price, PRICE);
     assert_eq!(buy_fee, want(Side::Buy), "the buy step");
     assert_eq!(buy_execd, buy_fee, "execd's file counts the step alike");
@@ -938,7 +946,11 @@ fn unnamed_round_trip_books_the_schedules_fees(
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(handoff, account.market().code(), "the handoff carries the schedule");
+    assert_eq!(
+        handoff,
+        account.market().code(),
+        "the handoff carries the schedule"
+    );
     let (sell_fee, sell_price, sell_execd) = row_filled(
         &mut world,
         &account,
