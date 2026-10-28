@@ -723,12 +723,17 @@ fn tp1_tick(
                         ),
                     );
                 } else {
-                    record(
-                        work,
-                        lot,
-                        Tp1Mark::Deferred,
-                        format!("the gate held the TP1 line's raise to {}", to.raw()),
-                    );
+                    // 2026-10-28 (with the raise's room floor, `PM_RAISE_HELD_NO_ROOM`, a day
+                    // lot's line raise is held on many prints): recorded when the state moves,
+                    // never on every print it stays held — as the line sale above.
+                    if before != Tp1State::Deferred {
+                        record(
+                            work,
+                            lot,
+                            Tp1Mark::Deferred,
+                            format!("the gate held the TP1 line's raise to {}", to.raw()),
+                        );
+                    }
                     next = Tp1State::Deferred;
                 }
             }
