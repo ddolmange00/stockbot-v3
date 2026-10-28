@@ -38,6 +38,7 @@ use serde_json::Value;
 
 use super::account_toss::{self, TossReader};
 use super::atlas::{self, Atlas, AtlasIndex};
+use super::blocking::Parts;
 use super::briefing::{self, NameIndex, View};
 use super::discover::{self, DiscoverFiles};
 use super::envelope::{Effort, Published, SourceFile, canonical_json, content_id_of, stable_key};
@@ -51,7 +52,6 @@ use super::runtime::{self, RuntimeConfig, RuntimeRead};
 use super::semantic::{SemanticOverlay, SemanticReader};
 use super::session_briefs::{self, SessionBriefs};
 use super::system_ext::{self, SystemReader};
-use super::blocking::Parts;
 use crate::legacy_import::reports::{Catalog, ReportEntry};
 use crate::legacy_import::rules::OsProcessQuery;
 use crate::legacy_import::universe::UniverseItem;

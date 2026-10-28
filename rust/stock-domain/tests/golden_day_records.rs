@@ -781,9 +781,7 @@ fn an_alert_instant_is_written_once_and_a_census_is_one_row() {
     assert_eq!(arms, vec![armed.clone()]);
     assert!(none.is_empty());
     let late = writer
-        .read(|conn| {
-            day_records::alert_events_of(conn, "KR", "CANDIDATE_ARMED", MORNING_NS + 1)
-        })
+        .read(|conn| day_records::alert_events_of(conn, "KR", "CANDIDATE_ARMED", MORNING_NS + 1))
         .expect("rows");
     assert!(late.is_empty(), "an instant before `since` is not read");
     let pruned = writer
