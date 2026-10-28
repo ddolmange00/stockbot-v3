@@ -4034,7 +4034,7 @@ fn prepare_with<'a>(
         (None, Some(sources)) if compiled.frozen.ir.entry.stock_grades.is_some() => {
             Some(stock_features::score_supply::stock_grade_of(
                 sources,
-                input.market.market,
+                input.account.account.market(),
                 candidate.instrument_id(),
                 now,
             ))
@@ -7916,7 +7916,7 @@ fn prepare_starter<'a>(
         (card.is_none() && compiled.frozen.ir.entry.stock_grades.is_some()).then(|| {
             stock_features::score_supply::stock_grade_of(
                 sources,
-                input.market.market,
+                input.account.account.market(),
                 candidate.instrument_id(),
                 now,
             )
