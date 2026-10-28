@@ -1787,6 +1787,25 @@ fn invalidation_after_the_starter_exits_it() {
     assert_eq!(lot.state().phase(), PositionPhase::Exiting);
 }
 
+/// 2026-10-28 (the position-management audit's #10, coordinator E — GFL 10-23: a starter sold at
+/// +2.56R on its candidate's invalidation, its stop over its average): the starter's stop raised to
+/// its average 10,000 (a person's raise) — the scenario invalidated sells nothing, the lot stays
+/// open on its own stop and a later print sells nothing either.
+#[test]
+fn a_starter_whose_stop_is_at_its_average_is_kept_when_its_scenario_is_invalidated() {
+    let mut lot = Lot::starter_filled();
+    lot.mark(10_200, kst(10, 15, 0));
+    lot.stop_raise(10_000, kst(10, 20, 0));
+    assert_eq!(lot.state().stop(), Some(price(10_000)));
+    let batch = close_invalidated(&mut lot, kst(10, 30, 0));
+    assert!(!plans_any(&batch), "{:?}", batch.outputs);
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    assert_eq!(lot.state().qty(), shares(111));
+    let later = lot.mark(10_150, kst(10, 31, 0));
+    assert!(!plans_any(&later), "{:?}", later.outputs);
+    assert_eq!(lot.state().qty(), shares(111));
+}
+
 /// FIX-1025 D1 · D2 (TNL 10-23: the starter's invalidation exit refused `QUOTE_STALE` was never
 /// sold again): the want outlives a print while the sell works and the sell's refusal; a refusal
 /// of preflight's quote check waits for a book newer than it — an older book keeps the wait, a

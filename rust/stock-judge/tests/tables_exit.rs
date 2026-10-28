@@ -355,6 +355,7 @@ fn the_extended_table_sells_where_it_orders_and_judges_again_at_the_open_where_i
 /// | 3 | StarterExitWanted | mark | — | F | T | — (the ladder reads nothing on the print) |
 /// | 4 | StarterExitWanted | mark | — | T | F | — (kept StarterExitWanted) |
 /// | 5 | XBrokenLoss | mark | — | T | F | — |
+/// | 6 | Holding | candidate_closed | T | F | F | — (2026-10-28, coordinator E: its stop at or over the average) |
 #[test]
 fn the_starter_exit_is_wanted_until_the_lot_is_closed() {
     let catalogue = catalogue();
@@ -372,14 +373,16 @@ fn the_starter_exit_is_wanted_until_the_lot_is_closed() {
         subject(ExitState::StarterExitWanted, "mark"),
         subject(ExitState::StarterExitWanted, "mark"),
         subject(ExitState::XBrokenLoss, "mark"),
+        subject(ExitState::Holding, "candidate_closed"),
     ];
     let columns = ColumnInput::new(
-        6,
+        7,
         [
-            ("scenario_invalidated", pattern("TF----")),
-            ("ladder_lot", pattern("TTTTTT")),
-            ("lot_exiting_or_terminal", pattern("FFFFTT")),
-            ("ca_suspect_active", pattern("FFFTFF")),
+            ("scenario_invalidated", pattern("TF----T")),
+            ("ladder_lot", pattern("TTTTTTT")),
+            ("lot_exiting_or_terminal", pattern("FFFFTTF")),
+            ("ca_suspect_active", pattern("FFFTFFF")),
+            ("stop_ge_avg", pattern("FF----T")),
         ],
     )
     .expect("columns");
@@ -396,6 +399,7 @@ fn the_starter_exit_is_wanted_until_the_lot_is_closed() {
         assert_eq!(decision.code.as_deref(), Some("THESIS_INVALIDATED"));
     }
     assert_eq!(chain_row(&out[1]), "default");
+    assert_eq!(chain_row(&out[6]), "default", "a protected starter is kept");
     assert_eq!(independent_rows(&out[2]), ["x6"]);
     assert!(independent_rows(&out[3]).is_empty());
     assert_eq!(chain_row(&out[4]), "default");

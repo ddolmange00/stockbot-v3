@@ -16,7 +16,7 @@
 
 [table]
 machine = "exit"
-version = "exit.2026-10-28.1"
+version = "exit.2026-10-28.2"
 params = ["anticipatory_rvol_min"]
 events = ["bar", "mark", "ext", "clock", "close_window", "disclosure", "human", "d1_settled", "candidate_closed"]
 
@@ -104,11 +104,15 @@ code = "ANTICIPATORY_STOP"
 # early returns are its guards) until the lot is closed — a sell that works holds the next one
 # back (x6 reads the lot exiting), a refused or unsold one does not end the want (FIX-1025 D1,
 # TNL 10-23: its QUOTE_STALE refusal was never tried again once a print had left the state).
+# 2026-10-28 (the position-management audit's #10, coordinator E - GFL 10-23: the starter sold at
+# +2.56R on its D1 candidate's THESIS_INVALIDATED, its stop 45.20 over the average 43.80): a starter
+# whose stop stands at or over its average is already protected - its own stop manages it, and
+# the invalidation sells nothing.
 [[row]]
 id = "x6c"
 state = ["Holding"]
 event = "candidate_closed"
-when = "scenario_invalidated AND ladder_lot AND NOT lot_exiting_or_terminal"
+when = "scenario_invalidated AND ladder_lot AND NOT lot_exiting_or_terminal AND NOT stop_ge_avg"
 next = "StarterExitWanted"
 do = ["sell.discretionary(THESIS_INVALIDATED)"]
 code = "THESIS_INVALIDATED"
