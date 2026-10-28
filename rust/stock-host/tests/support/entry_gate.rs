@@ -492,6 +492,8 @@ pub struct ScoreRaw {
     kr_flows: Option<KrFlows>,
     /// The instrument's story run (`scrin_story` columns), when the case states one.
     story: Option<stock_features::sources::StoryRun>,
+    /// The instrument's grade-fill record, when the case states one.
+    grade_record: Option<stock_strategy::playbook::profile::StockGradeRecord>,
 }
 
 impl ScoreRaw {
@@ -636,6 +638,9 @@ impl ScoreRaw {
         if let Some(story) = &self.story {
             sources.set_story(market, instrument, Ok(story.clone()));
         }
+        if let Some(record) = &self.grade_record {
+            sources.set_grade_record(market, instrument, record.clone());
+        }
         if self.calendar {
             sources.set_calendar(calendar(market));
         }
@@ -653,6 +658,15 @@ impl ScoreRaw {
                 .collect(),
         });
         self.calendar = true;
+        self
+    }
+
+    /// The same readings with the instrument's grade-fill record stated (2026-10-28).
+    pub fn with_grade_record(
+        mut self,
+        record: stock_strategy::playbook::profile::StockGradeRecord,
+    ) -> ScoreRaw {
+        self.grade_record = Some(record);
         self
     }
 

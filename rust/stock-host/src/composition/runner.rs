@@ -9987,7 +9987,7 @@ impl Runner {
                 .calendar(market)
                 .session_state(now_ns.saturating_add(super::plan::ENTRY_CLOSE_LEAD_NS))
                 .ok(),
-            // 2026-10-28 (정민님 17:2x): the planning pass's batch window — the US one an hour
+            // 2026-10-28 (정민님 17:2x): the planning pass's batch window — the US one 65 minutes
             // before its open (`resting::pre_open_batch`), KR's whole pre-open window.
             pre_open_orders: resting::pre_open_batch(
                 self.composition.boot.calendar(market),
@@ -10204,6 +10204,11 @@ impl Runner {
     /// FLOW-1018 §1-3: `instrument`'s story inputs — its latest `scrin_story` run, or why there is
     /// none ([`super::runner_inputs::LakeInputs::story_run`]).
     fn story_source(&self, sources: &mut Sources, market: MarketId, instrument: &str, now_ns: i64) {
+        // 2026-10-28: the grade fill's record of the name, which the planner prefers to the story
+        // run's grade when it is no older (`StockGradeRecord::supersedes`).
+        if let Some(record) = self.lake_inputs.grade_record(market, instrument, now_ns) {
+            sources.set_grade_record(market, instrument, record);
+        }
         sources.set_story(
             market,
             instrument,

@@ -418,6 +418,35 @@ const fn status_cause(status: &super::score::IndicatorStatus) -> &'static str {
     }
 }
 
+/// A stock grade the grade fill judged for one name (2026-10-28, `stock-analysis grade-inputs`, its
+/// per-symbol record `grade_records.v1`) — computed from the stores with the inputs it fetched for
+/// the funnel's survivors, so it does not wait for the session's story run: the grade (or its
+/// cause) with what it read, the session its story columns judge and its instant. The planner takes
+/// it over the story run's grade when it judges a session at least as new ([`Self::supersedes`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockGradeRecord {
+    /// The grade with its basis, or the cause there is none.
+    pub graded: Graded,
+    /// The session its story columns judge; `None` = not stated.
+    pub story_session: Option<chrono::NaiveDate>,
+    /// When it was judged (UTC ns).
+    pub as_of_ns: i64,
+}
+
+impl StockGradeRecord {
+    /// Whether it decides the stock grade over a story run that judged `run_session` (`None` = no
+    /// run read): a record that states its session and it is at least the run's — the record read
+    /// the same stores and what the fill fetched on top.
+    #[must_use]
+    pub fn supersedes(&self, run_session: Option<chrono::NaiveDate>) -> bool {
+        match (self.story_session, run_session) {
+            (Some(record), Some(run)) => record >= run,
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+}
+
 /// A stock graded, or why not (module doc: never a grade made up).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Graded {
@@ -953,6 +982,29 @@ mod tests {
                 cause: "STORY_NO_KNOWN_ITEM".to_owned()
             }
         );
+    }
+
+    /// 2026-10-28: the grade fill's record decides over a story run of an older or the same session,
+    /// never over a newer one, and never when it states no session.
+    #[test]
+    fn a_grade_record_supersedes_a_run_no_newer_than_it() {
+        let day = |d: u32| chrono::NaiveDate::from_ymd_opt(2026, 10, d).expect("date");
+        let record = StockGradeRecord {
+            graded: Graded::Ungraded {
+                cause: "NO_STORY_ROWS".to_owned(),
+            },
+            story_session: Some(day(27)),
+            as_of_ns: 1,
+        };
+        assert!(record.supersedes(None));
+        assert!(record.supersedes(Some(day(26))));
+        assert!(record.supersedes(Some(day(27))));
+        assert!(!record.supersedes(Some(day(28))));
+        let unstated = StockGradeRecord {
+            story_session: None,
+            ..record
+        };
+        assert!(!unstated.supersedes(None));
     }
 
     /// 정민님 2026-10-28 (`[entry] stock_grades`): S and A are admitted at S · A; B, C and an

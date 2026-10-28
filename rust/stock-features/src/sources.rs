@@ -800,6 +800,7 @@ pub struct Sources {
     calendars: HashMap<MarketId, CalendarHandle>,
     kr_list_receipts: Option<Arc<Vec<ListReceipt>>>,
     story: HashMap<(MarketId, String), Result<StoryRun, crate::score_inputs::Missing>>,
+    grade_records: HashMap<(MarketId, String), stock_strategy::playbook::profile::StockGradeRecord>,
     minute_flow: HashMap<(MarketId, String), Result<Option<MinuteFlow>, String>>,
     tod_profiles: HashMap<(MarketId, String), TodProfiles>,
 }
@@ -1053,6 +1054,28 @@ impl Sources {
         self.story.get(&(market, instrument.to_owned()))
     }
 
+    /// The instrument's grade-fill record (2026-10-28, `stock-analysis grade-inputs`), when the
+    /// host read one: the planner prefers it to the story run's grade when it is no older.
+    pub fn set_grade_record(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        record: stock_strategy::playbook::profile::StockGradeRecord,
+    ) {
+        self.grade_records
+            .insert((market, instrument.to_owned()), record);
+    }
+
+    /// The instrument's grade-fill record as handed; `None` = none.
+    #[must_use]
+    pub fn grade_record(
+        &self,
+        market: MarketId,
+        instrument: &str,
+    ) -> Option<&stock_strategy::playbook::profile::StockGradeRecord> {
+        self.grade_records.get(&(market, instrument.to_owned()))
+    }
+
     /// The market's sector context inputs — only where the deployment has a basis table (none:
     /// no sector context, the rows read the members).
     pub fn set_sector_indexes(&mut self, market: MarketId, indexes: SectorIndexes) {
@@ -1163,6 +1186,7 @@ impl Sources {
                 .unwrap_or_default(),
             kr_list_receipts: self.kr_list_receipts.clone(),
             story: one(&self.story, &key),
+            grade_records: one(&self.grade_records, &key),
             minute_flow: one(&self.minute_flow, &key),
             tod_profiles: one(&self.tod_profiles, &key),
         }

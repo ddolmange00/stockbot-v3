@@ -529,6 +529,89 @@ pub struct LakeInputs {
     schedule: Vec<ScheduleRow>,
     /// `dataset/partition` → the generation read.
     read: BTreeMap<String, u64>,
+    /// 2026-10-28: the grade fill's per-symbol records by market ([`LakeInputs::grade_record`]).
+    grade_records: BTreeMap<&'static str, GradeRecordBook>,
+}
+
+/// One market's grade-fill records as last read (2026-10-28, `stock-analysis grade-inputs`,
+/// `<data>/state/grade_inputs/<M>-<day>.records.json`): each file read with its modified time, and
+/// the newest record of every symbol over them.
+#[derive(Default)]
+struct GradeRecordBook {
+    files: BTreeMap<
+        PathBuf,
+        (
+            std::time::SystemTime,
+            stock_analysis::grade_inputs::RecordDay,
+        ),
+    >,
+}
+
+/// How many market-local days back the grade-fill record files are read (the evening chain writes
+/// the day before the session it plans; a weekend and a holiday before it) [U].
+const GRADE_RECORD_DAYS: u64 = 4;
+
+/// A grade-fill record as the planner reads it ([`StockGradeRecord`]): the grade with its basis
+/// (the items present or fetched, the missing ones with their causes, the coverage), or the record's
+/// cause; a grade the strategy does not spell, or one without its story score, is no grade
+/// (`GRADE_RECORD_UNREADABLE`).
+fn stock_grade_record(
+    record: &stock_analysis::grade_inputs::GradeRecord,
+) -> stock_strategy::playbook::profile::StockGradeRecord {
+    use stock_analysis::grade_inputs::{MISSING, grade_table};
+    use stock_strategy::playbook::profile::{GradeBasis, Graded, StockGrade, StockGradeRecord};
+    let id_of = |item: &str| {
+        grade_table()
+            .iter()
+            .map(|row| row.id)
+            .find(|id| *id == item)
+    };
+    let mut basis = GradeBasis {
+        weight_used_ppm: record.coverage_ppm.unwrap_or(0),
+        ..GradeBasis::default()
+    };
+    for item in &record.items {
+        let Some(id) = id_of(&item.item) else {
+            continue;
+        };
+        if item.state == MISSING {
+            basis
+                .missing
+                .push((id, item.cause.clone().unwrap_or_else(|| MISSING.to_owned())));
+        } else {
+            basis.used.push(id);
+        }
+    }
+    let graded = match (
+        record.grade.as_deref().and_then(StockGrade::from_code),
+        record.story_ppm,
+        &record.ungraded,
+    ) {
+        (Some(grade), Some(story_ppm), _) => Graded::Grade {
+            grade,
+            story_ppm,
+            basis,
+        },
+        (None, _, Some(cause)) if record.grade.is_none() => Graded::Ungraded {
+            cause: cause.clone(),
+        },
+        _ => Graded::Ungraded {
+            cause: "GRADE_RECORD_UNREADABLE".to_owned(),
+        },
+    };
+    let story_session = record.story_session.and_then(|yyyymmdd| {
+        let (year, rest) = (yyyymmdd / 10_000, yyyymmdd % 10_000);
+        NaiveDate::from_ymd_opt(
+            i32::try_from(year).ok()?,
+            u32::try_from(rest / 100).ok()?,
+            u32::try_from(rest % 100).ok()?,
+        )
+    });
+    StockGradeRecord {
+        graded,
+        story_session,
+        as_of_ns: record.as_of_ns,
+    }
 }
 
 impl core::fmt::Debug for LakeInputs {
@@ -668,11 +751,92 @@ impl LakeInputs {
         if let Err(problem) = self.refresh_schedule(now_ns) {
             problems.push(problem);
         }
+        for &market in markets {
+            if let Err(problem) = self.refresh_grade_records(market, now_ns) {
+                problems.push(problem);
+            }
+        }
         if problems.is_empty() {
             Ok(())
         } else {
             Err(problems.join("; "))
         }
+    }
+
+    /// The grade-fill record files of `market`'s last [`GRADE_RECORD_DAYS`] local days under the
+    /// repo data root's `state/grade_inputs` (the features lake's `<data>/lake/features` two levels
+    /// up — the data job writes there, never under the install's state), each read again only when
+    /// its modified time moved; a file that does not read keeps what was read before and says so.
+    fn refresh_grade_records(&mut self, market: MarketId, now_ns: i64) -> Result<(), String> {
+        let Some(state) = self
+            .features
+            .as_deref()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .map(|data| data.join("state"))
+        else {
+            return Ok(());
+        };
+        let today = local_date(market, now_ns);
+        let book = self.grade_records.entry(market.code()).or_default();
+        let mut problems = Vec::new();
+        let mut wanted = BTreeSet::new();
+        for back in 0..=GRADE_RECORD_DAYS {
+            let Some(day) = today.checked_sub_days(chrono::Days::new(back)) else {
+                continue;
+            };
+            let path = stock_analysis::grade_inputs::records_path(
+                &state,
+                market,
+                &day.format("%Y-%m-%d").to_string(),
+            );
+            wanted.insert(path.clone());
+            let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
+                book.files.remove(&path);
+                continue;
+            };
+            if book
+                .files
+                .get(&path)
+                .is_some_and(|(held, _)| *held == modified)
+            {
+                continue;
+            }
+            match stock_analysis::grade_inputs::read_records(&path) {
+                Ok(Some(records)) => {
+                    book.files.insert(path, (modified, records));
+                }
+                Ok(None) => {
+                    book.files.remove(&path);
+                }
+                Err(error) => problems.push(format!("GRADE_RECORDS_UNREADABLE {error}")),
+            }
+        }
+        book.files.retain(|path, _| wanted.contains(path));
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// `ticker`'s newest grade-fill record of `market` judged at or before `at_ns` (2026-10-28 — the
+    /// planner prefers it to the story run's grade when it judges a session no older,
+    /// `StockGradeRecord::supersedes`); `None` when no file read holds one.
+    pub fn grade_record(
+        &self,
+        market: MarketId,
+        ticker: &str,
+        at_ns: i64,
+    ) -> Option<stock_strategy::playbook::profile::StockGradeRecord> {
+        self.grade_records
+            .get(market.code())?
+            .files
+            .values()
+            .filter_map(|(_, day)| day.records.get(ticker))
+            .filter(|record| record.as_of_ns <= at_ns)
+            .max_by_key(|record| record.as_of_ns)
+            .map(stock_grade_record)
     }
 
     /// [`LakeInputs::refresh`] of what the candidate tags read — the symbol

@@ -184,9 +184,10 @@ pub(super) type PassSeen = BTreeMap<(String, String), (NaiveDate, u32)>;
 /// 정민님 2026-10-28 17:2x ("미장 후보는 저녁에 한 번, 넉넉하게" — not crammed into the morning): the US
 /// day's batch is computed once after the evening's story run (20:45 KST, readable about 21:00) and
 /// the grade fill for the funnel's survivors (about 21:00–21:20): its window opens this long before
-/// the regular open — the session calendar's own open, so daylight saving moves it (22:30 KST →
-/// 21:30 until 10-31, 23:30 → 22:30 from 11-02) — and it is done well before the open. 60 min [U].
-pub const US_BATCH_LEAD_NS: i64 = 60 * 60 * 1_000_000_000;
+/// the regular open — the session calendar's own 09:30 ET, so daylight saving moves it: 08:25 ET =
+/// 21:25 KST until 10-31, 22:25 KST from 11-02, as the data jobs' New York clock (`us_task_clock`)
+/// — and it is done more than 30 minutes before the open. 65 min [U].
+pub const US_BATCH_LEAD_NS: i64 = 65 * 60 * 1_000_000_000;
 
 /// Whether `now_ns` lies in the part of its market's pre-open order window an entry is planned
 /// in (module doc, "When"): KR's whole window (from 08:30), the US one from [`US_BATCH_LEAD_NS`]
@@ -630,8 +631,8 @@ mod tests {
 
     use super::*;
 
-    /// 2026-10-28 (정민님 17:2x): the US batch window opens 60 minutes before the regular open (the
-    /// NYSE calendar's 09:30 ET — 21:30 KST on 2026-10-28, daylight saving), not at the pre-market's
+    /// 2026-10-28 (정민님 17:2x): the US batch window opens 65 minutes before the regular open (the
+    /// NYSE calendar's 09:30 ET — 21:25 KST on 2026-10-28, daylight saving), not at the pre-market's
     /// 04:00 ET; the regular session takes entries as before, and a minute before its close none.
     #[test]
     fn the_us_batch_window_opens_an_hour_before_the_open() {
@@ -650,12 +651,12 @@ mod tests {
             "the pre-market's start: no batch yet"
         );
         assert!(
-            !entry_window(&nyse, et(8, 29)),
+            !entry_window(&nyse, et(8, 24)),
             "the evening's story run and fill: not yet"
         );
         assert!(
-            entry_window(&nyse, et(8, 30)),
-            "an hour before the open: the batch"
+            entry_window(&nyse, et(8, 25)),
+            "65 minutes before the open: the batch"
         );
         assert!(entry_window(&nyse, et(9, 15)));
         assert!(entry_window(&nyse, et(10, 0)), "the regular session");

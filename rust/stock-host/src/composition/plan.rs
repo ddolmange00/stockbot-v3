@@ -4813,9 +4813,23 @@ fn waives_ladder(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> bool {
     })
 }
 
+/// The record that decides the card's stock grade (2026-10-28): the grade fill's, when it judges a
+/// session no older than the story run read (`StockGradeRecord::supersedes`); `None` = the run's.
+fn deciding_record(
+    card: &PlaybookCard,
+) -> Option<&stock_strategy::playbook::profile::StockGradeRecord> {
+    card.grade_record
+        .as_ref()
+        .filter(|record| record.supersedes(card.story_session))
+}
+
 /// FLOW-1018 §1-7 '프로필': the stock grade the card's story gives (`grade_of`); no story card is
-/// ungraded (`NO_STORY_CARD`).
+/// ungraded (`NO_STORY_CARD`). 2026-10-28: the grade fill's record decides instead when it is no
+/// older than the story run ([`deciding_record`]).
 fn entry_grade(card: &PlaybookCard) -> Graded {
+    if let Some(record) = deciding_record(card) {
+        return record.graded.clone();
+    }
     // G2 strategy audit M5: the grade's own table, whatever the candidate's context.
     match &card.card.grade_story {
         Some(story) => grade_of(story, &card.story_causes),
@@ -4856,8 +4870,17 @@ fn stock_grade_refusal(
                 grade.code(),
                 basis.weight_used_ppm,
                 missing_words(basis),
-                full.story_session
-                    .map_or_else(|| "none".to_owned(), |session| session.to_string()),
+                match deciding_record(full) {
+                    Some(record) => format!(
+                        "record {}",
+                        record
+                            .story_session
+                            .map_or_else(|| "none".to_owned(), |session| session.to_string())
+                    ),
+                    None => full
+                        .story_session
+                        .map_or_else(|| "none".to_owned(), |session| session.to_string()),
+                },
             )
         }
         Graded::Ungraded { cause } => format!("ungraded ({cause})"),
@@ -4950,7 +4973,12 @@ fn profile_record(
             evidence.push(("stock_grade_story_ppm".into(), i128::from(*story_ppm), 6));
             // 2026-10-28: what the grade read — the run's as-of, the used items, the known weight,
             // each missing one.
-            if let Some(session) = card.story_session {
+            let record = deciding_record(card);
+            if record.is_some() {
+                evidence.push(("stock_grade_from_record".into(), 1, 0));
+            }
+            if let Some(session) = record.map_or(card.story_session, |record| record.story_session)
+            {
                 evidence.push((
                     "stock_grade_story_session".into(),
                     i128::from(session.year()) * 10_000
@@ -6070,6 +6098,9 @@ fn card_on(
     };
     let supply = stock_features::score_supply(&sources, &subject, now);
     subject.score = Some(supply.inputs.clone());
+    let grade_record = sources
+        .grade_record(market, candidate.instrument_id())
+        .cloned();
     let supplied = FeatureLayer::new(sources)
         .supply(&["score_known"], &[subject], AsOf::at(now))
         .map_err(internal)?;
@@ -6079,7 +6110,9 @@ fn card_on(
     else {
         return Ok(None);
     };
-    Ok(Some(PlaybookCard::of(card, supply)))
+    let mut full = PlaybookCard::of(card, supply);
+    full.grade_record = grade_record;
+    Ok(Some(full))
 }
 
 /// One `STRUCTURE.CONFLUENCE` band: `(lo, hi, evidence_n, timeframes, hold, inside)` — the hold
@@ -6148,6 +6181,9 @@ struct PlaybookCard {
     /// The session the story run read judged (its as-of; 2026-10-28: the session before the last
     /// completed one while today's run is not readable); `None` = no run read.
     story_session: Option<NaiveDate>,
+    /// The grade fill's record of the name (2026-10-28), when the host read one: it decides the
+    /// stock grade over a story run of an older or the same session ([`entry_grade`]).
+    grade_record: Option<stock_strategy::playbook::profile::StockGradeRecord>,
 }
 
 /// A record row's reading: the value, or `(cause, number)`.
@@ -6192,6 +6228,7 @@ impl PlaybookCard {
             records,
             story_session: supply.inputs.story.session,
             story_causes: supply.inputs.story.causes,
+            grade_record: None,
         }
     }
 }
@@ -6237,6 +6274,7 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         records,
         story_causes,
         story_session: _,
+        grade_record: _,
     } = card;
     // Lead 46 (owner decision 12): what the sector rows read and the sector's regime, recorded.
     for (label, value, scale) in sector_stamps {

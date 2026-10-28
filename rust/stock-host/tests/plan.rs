@@ -5338,6 +5338,82 @@ fn a_new_entry_needs_a_stock_graded_s_or_a_where_the_package_declares_it() {
     assert_eq!(case.ok().plans.len(), 1, "no declaration, no gate");
 }
 
+/// 2026-10-28 (the grade fill): the per-symbol record decides the stock grade over a story run of
+/// the same or an older session — a C story run (09-21) with an A record of 09-21 enters, the
+/// capital link stating `stock_grade_from_record`; a record of an older session (09-18) leaves the
+/// run's C, refused at g19c6 with 'story run 2026-09-21'.
+#[test]
+fn the_grade_fill_record_decides_over_a_run_no_newer_than_it() {
+    use stock_strategy::playbook::profile::{GradeBasis, Graded, StockGrade, StockGradeRecord};
+    let at = at_default();
+    let story_day = NaiveDate::from_ymd_opt(2026, 9, 21).expect("the run's session");
+    let record = |session: NaiveDate| StockGradeRecord {
+        graded: Graded::Grade {
+            grade: StockGrade::A,
+            story_ppm: 600_000,
+            basis: GradeBasis {
+                used: vec!["earn_growth", "news_tone"],
+                missing: vec![("earn_surprise", "NO_SURPRISE_ROW".to_owned())],
+                weight_used_ppm: 350_000,
+            },
+        },
+        story_session: Some(session),
+        as_of_ns: at - 3_600 * 1_000_000_000,
+    };
+    let case_with = |record: StockGradeRecord| {
+        let mut case = setup_case(at);
+        case.active
+            .members
+            .get_mut(S03S)
+            .expect("the S03S member")
+            .verified
+            .compiled
+            .frozen
+            .ir
+            .entry
+            .stock_grades = Some(vec!["S".to_owned(), "A".to_owned()]);
+        let id = case.add_id(
+            setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+            BASE_GEOMETRY,
+        );
+        let score = pull_score(at, BEST_PULL, &[])
+            .with_story(story_day, STORY_C)
+            .with_grade_record(record);
+        case.raw.score.insert("KRX:005930".to_owned(), score);
+        (case, id)
+    };
+
+    let (case, id) = case_with(record(story_day));
+    let batch = case.ok();
+    assert_eq!(batch.plans.len(), 1, "the record's A enters");
+    let capital = numbers(capital_of(&batch, &id, at));
+    assert_eq!(capital["stock_grade_a"], (1, 0), "{capital:?}");
+    assert_eq!(capital["stock_grade_from_record"], (1, 0), "{capital:?}");
+    assert_eq!(
+        capital["stock_grade_missing_earn_surprise__NO_SURPRISE_ROW"],
+        (1, 0),
+        "{capital:?}"
+    );
+
+    let older = NaiveDate::from_ymd_opt(2026, 9, 18).expect("an older session");
+    let (case, id) = case_with(record(older));
+    let row = assert_refused_by(
+        &case,
+        &id,
+        CandidateDirective::ReleaseTrigger {
+            candidate: id.clone(),
+            reason: NoTradeReason::CapitalDeny,
+            marker: Some("WATCH_GRADE_NOT_ADMITTED".to_owned()),
+        },
+    );
+    let condition = row.missing_condition().unwrap_or_default().to_owned();
+    assert!(
+        condition.starts_with("GATE_STOCK_GRADE_NOT_ADMITTED: PB_PULL stock grade C"),
+        "{condition}"
+    );
+    assert!(condition.contains("story run 2026-09-21"), "{condition}");
+}
+
 /// Lead 46 pre-install review 8 (decision h, one order): the grade orders every draft of a
 /// tick, setup or not. A C2 T4 setup draft scored C ([`C_GRADE_PULL`], admitted here: the entry
 /// grades widened to C) is judged after a breakout draft with no card
