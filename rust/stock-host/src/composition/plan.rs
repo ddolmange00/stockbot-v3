@@ -487,7 +487,7 @@ use stock_strategy::lifecycle::{CandidateRegistry, ScenarioFactory};
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::profile::{
     ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, EVENT_BREAKOUT_PAIR, GradeBasis, Graded, SetupFamily,
-    StockGrade, grade_of, ladder_waived, profile_of,
+    StockGrade, admits_stock_grade, grade_of, ladder_waived, profile_of,
 };
 use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
@@ -2054,9 +2054,9 @@ struct Prepared<'a> {
     /// (`SETUP_SCENARIO_FACTORY_V2`), so every draft of it has a playbook — one with no card has
     /// no score table (`g19c5`, `GATE_GRADE_UNGRADED`).
     graded: bool,
-    /// The stock grades the package admits a new entry at (`entry.stock_grades`, else S · A —
-    /// 정민님 2026-10-28; `g19c6`, [`stock_grade_refusal`]).
-    stock_grades: Vec<StockGrade>,
+    /// The stock grades the package admits a new entry at (`entry.stock_grades`, 정민님 2026-10-28;
+    /// `g19c6`, [`stock_grade_refusal`]); `None` = the package gates no stock grade.
+    stock_grades: Option<Vec<StockGrade>>,
     /// The entry archetype the package's discovery rule declares, when it is not a setup
     /// rule (the intraday momentum rule: `BREAKOUT`, 300 bp) — the cap its trigger fires
     /// under ([`Prepared::limit_rule`]).
@@ -4826,23 +4826,20 @@ fn entry_grade(card: &PlaybookCard) -> Graded {
 }
 
 /// 정민님 2026-10-28 (`g19c6`, "S,A급 종목 골라서 들어가게 하자 … B등급은 굳이"): a card that enters on a
-/// stock its story grades outside the package's admitted grades ([`Prepared::stock_grades`]: S · A
-/// unless declared) — B, C, or no grade at all (no item of the grade table known) — is refused
+/// stock its story grades outside the package's admitted grades ([`Prepared::stock_grades`], the
+/// 10-28 round's S · A) — B, C, or no grade at all (no item of the grade table known) — is refused
 /// `GATE_STOCK_GRADE_NOT_ADMITTED`, its grade, story score and basis stated (the used items of all,
 /// the known weight, every missing item with its cause). A draft without a card is `g19c5`'s.
 fn stock_grade_refusal(
     entry: &Prepared<'_>,
     full: &PlaybookCard,
 ) -> Option<(ScoreRefusal, Refusal)> {
+    let admitted = entry.stock_grades.as_ref()?;
     let graded = entry_grade(full);
-    if graded
-        .grade()
-        .is_some_and(|grade| entry.stock_grades.contains(&grade))
-    {
+    if admits_stock_grade(&graded, admitted) {
         return None;
     }
-    let admitted = entry
-        .stock_grades
+    let admitted = admitted
         .iter()
         .map(|grade| grade.code())
         .collect::<Vec<_>>()

@@ -490,6 +490,8 @@ pub struct ScoreRaw {
     calendar: bool,
     /// The KR flow books' answers.
     kr_flows: Option<KrFlows>,
+    /// The instrument's story run (`scrin_story` columns), when the case states one.
+    story: Option<stock_features::sources::StoryRun>,
 }
 
 impl ScoreRaw {
@@ -631,9 +633,27 @@ impl ScoreRaw {
         if let Some(flows) = &self.kr_flows {
             sources.set_kr_flows(market, instrument, flows.clone());
         }
+        if let Some(story) = &self.story {
+            sources.set_story(market, instrument, Ok(story.clone()));
+        }
         if self.calendar {
             sources.set_calendar(calendar(market));
         }
+    }
+
+    /// The same readings with the instrument's story run of `session` stated — `columns` its
+    /// `scrin_story` fields by name, every other field absent (`ROW_ABSENT`) — and the market's
+    /// calendar, which the story's freshness reads (2026-10-28: the stock grade).
+    pub fn with_story(mut self, session: NaiveDate, columns: &[(&str, f64)]) -> ScoreRaw {
+        self.story = Some(stock_features::sources::StoryRun {
+            session,
+            columns: columns
+                .iter()
+                .map(|(field, value)| ((*field).to_owned(), Ok(*value)))
+                .collect(),
+        });
+        self.calendar = true;
+        self
     }
 
     /// `disclosures` with the decision day's filings the catalyst reads among its polled ones.

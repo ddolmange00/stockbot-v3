@@ -5207,6 +5207,132 @@ fn a_grade_c_card_enters_only_where_the_entry_grades_admit_c() {
     assert!(EntryGrades::new(["E".to_owned()]).is_err());
 }
 
+/// The story run's fields of a stock its grade table grades S (every item at f = 1: operating
+/// profit +50 %, surprise +20 %, a fresh positive filing of severity 30, two good headlines,
+/// the top theme, up/down volume 1.5 and net buying 20 % of ADV).
+const STORY_S: &[(&str, f64)] = &[
+    ("eg_turnaround", 0.0),
+    ("eg_oi_yoy_pct", 50.0),
+    ("eg_rev_yoy_pct", 10.0),
+    ("es_surprise_pct", 20.0),
+    ("cf_count", 1.0),
+    ("cf_severity", 30.0),
+    ("cf_age", 0.0),
+    ("ns_tone_rule", 2_026_101_901.0),
+    ("ns_good_3d", 2.0),
+    ("ns_bad_3d", 0.0),
+    ("tl_themes", 1.0),
+    ("tl_top_pct", 0.1),
+    ("sm_ud_ratio50", 1.5),
+    ("sm_net20_adv_pct", 20.0),
+];
+
+/// The same fields of a stock its grade table grades C (every item at f = 0).
+const STORY_C: &[(&str, f64)] = &[
+    ("eg_turnaround", 0.0),
+    ("eg_oi_yoy_pct", 0.0),
+    ("eg_rev_yoy_pct", 10.0),
+    ("es_surprise_pct", 0.0),
+    ("cf_count", 0.0),
+    ("ns_tone_rule", 2_026_101_901.0),
+    ("ns_good_3d", 0.0),
+    ("ns_bad_3d", 2.0),
+    ("tl_themes", 0.0),
+    ("sm_ud_ratio50", 1.0),
+    ("sm_net20_adv_pct", 0.0),
+];
+
+/// 정민님 2026-10-28 ("S,A급 종목 골라서 들어가게 하자 … B등급은 굳이"): a package declaring `[entry]
+/// stock_grades = ["S", "A"]` enters a card on a stock its story grades S, and refuses the same
+/// card on a stock graded C or with no story at all — `GATE_STOCK_GRADE_NOT_ADMITTED`, a
+/// `CAPITAL_DENY` policy row released `WATCH_GRADE_NOT_ADMITTED`, its grade and basis in the
+/// condition. One known item grades the stock from that item (operating profit +30 %: f 0.6, A),
+/// the coverage stated — 1 of 7 items. A package declaring none gates no stock grade.
+#[test]
+fn a_new_entry_needs_a_stock_graded_s_or_a_where_the_package_declares_it() {
+    let at = at_default();
+    let story_day = NaiveDate::from_ymd_opt(2026, 9, 21).expect("the run's session");
+    let case_with = |story: Option<&[(&str, f64)]>, declared: bool| {
+        let mut case = setup_case(at);
+        if declared {
+            case.active
+                .members
+                .get_mut(S03S)
+                .expect("the S03S member")
+                .verified
+                .compiled
+                .frozen
+                .ir
+                .entry
+                .stock_grades = Some(vec!["S".to_owned(), "A".to_owned()]);
+        }
+        let id = case.add_id(
+            setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+            BASE_GEOMETRY,
+        );
+        let score = pull_score(at, BEST_PULL, &[]);
+        let score = match story {
+            Some(columns) => score.with_story(story_day, columns),
+            None => score,
+        };
+        case.raw.score.insert("KRX:005930".to_owned(), score);
+        (case, id)
+    };
+
+    // S: it enters, the capital link states the grade and its basis.
+    let (case, id) = case_with(Some(STORY_S), true);
+    let batch = case.ok();
+    assert_eq!(batch.plans.len(), 1, "an S stock enters");
+    let capital = numbers(capital_of(&batch, &id, at));
+    assert_eq!(capital["stock_grade_s"], (1, 0), "{capital:?}");
+    assert_eq!(capital["stock_grade_items_used"], (7, 0), "{capital:?}");
+    assert_eq!(capital["stock_grade_items_all"], (7, 0), "{capital:?}");
+
+    // C and no story: refused at g19c6, on the watch list.
+    for (story, stated) in [(Some(STORY_C), "grade C"), (None, "ungraded")] {
+        let (case, id) = case_with(story, true);
+        let row = assert_refused_by(
+            &case,
+            &id,
+            CandidateDirective::ReleaseTrigger {
+                candidate: id.clone(),
+                reason: NoTradeReason::CapitalDeny,
+                marker: Some("WATCH_GRADE_NOT_ADMITTED".to_owned()),
+            },
+        );
+        let condition = row.missing_condition().unwrap_or_default().to_owned();
+        assert!(
+            condition.starts_with(&format!(
+                "GATE_STOCK_GRADE_NOT_ADMITTED: PB_PULL stock {stated}"
+            )),
+            "{condition}"
+        );
+        assert!(condition.contains("(S·A, rule stock-grade."), "{condition}");
+    }
+
+    // One item known: graded from it (A), 1 of 7 items, the rest missing with their causes.
+    let (case, id) = case_with(Some(&[("eg_oi_yoy_pct", 30.0)]), true);
+    let batch = case.ok();
+    assert_eq!(batch.plans.len(), 1, "an A stock enters on one known item");
+    let capital = numbers(capital_of(&batch, &id, at));
+    assert_eq!(capital["stock_grade_a"], (1, 0), "{capital:?}");
+    assert_eq!(capital["stock_grade_items_used"], (1, 0), "{capital:?}");
+    assert_eq!(
+        capital["stock_grade_weight_used_ppm"],
+        (200_000, 6),
+        "{capital:?}"
+    );
+    assert_eq!(
+        capital["stock_grade_missing_earn_surprise__ROW_ABSENT"],
+        (1, 0),
+        "{capital:?}"
+    );
+
+    // Not declared: no stock grade gate (a C stock's card enters as before).
+    let (case, _) = case_with(Some(STORY_C), false);
+    assert_eq!(case.ok().plans.len(), 1, "no declaration, no gate");
+}
+
 /// Lead 46 pre-install review 8 (decision h, one order): the grade orders every draft of a
 /// tick, setup or not. A C2 T4 setup draft scored C ([`C_GRADE_PULL`], admitted here: the entry
 /// grades widened to C) is judged after a breakout draft with no card

@@ -351,9 +351,9 @@ pub struct NormalizedEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accel: Option<EntryAccel>,
     /// 정민님 2026-10-28 ("S,A급 종목 골라서 들어가게 하자 … B등급은 굳이"): the stock grades
-    /// (`playbook::profile::StockGrade`) a new entry is admitted at, as declared; absent = the
-    /// rule's own `S` · `A` ([`NormalizedEntry::admitted_stock_grades`]) — one gate for every
-    /// package, the declaration only states it.
+    /// (`playbook::profile::StockGrade`) a new entry is admitted at, as declared
+    /// ([`NormalizedEntry::admitted_stock_grades`]); absent = no stock grade gate (the versions
+    /// published before the rule — every version the 10-28 round activates declares `S` · `A`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock_grades: Option<Vec<String>>,
 }
@@ -364,16 +364,15 @@ impl NormalizedEntry {
         self.price_tf.unwrap_or(self.trigger_tf)
     }
 
-    /// The stock grades a new entry is admitted at: the declared `stock_grades`, else
-    /// [`crate::playbook::profile::ENTRY_STOCK_GRADES`] (`S` · `A`).
-    pub fn admitted_stock_grades(&self) -> Vec<crate::playbook::profile::StockGrade> {
-        match &self.stock_grades {
-            Some(codes) => codes
+    /// The stock grades a new entry is admitted at: the declared `stock_grades`; `None` = the
+    /// package declares none and gates no stock grade.
+    pub fn admitted_stock_grades(&self) -> Option<Vec<crate::playbook::profile::StockGrade>> {
+        self.stock_grades.as_ref().map(|codes| {
+            codes
                 .iter()
                 .filter_map(|code| crate::playbook::profile::StockGrade::from_code(code))
-                .collect(),
-            None => crate::playbook::profile::ENTRY_STOCK_GRADES.to_vec(),
-        }
+                .collect()
+        })
     }
 }
 

@@ -346,11 +346,16 @@ impl StockGrade {
     }
 }
 
-/// The stock grades a new entry is admitted at when the package declares none (`[entry]
+/// Whether a stock `graded` so is admitted to a new entry at the `admitted` grades (`[entry]
 /// stock_grades`; 정민님 2026-10-28 "S,A급 종목 골라서 들어가게 하자 … 진짜 셋업 자리 확실하고 종목
-/// 탄탄한 애들 … B등급은 굳이"): S and A. A B, C or ungraded stock gets no new entry
-/// (`GATE_STOCK_GRADE_NOT_ADMITTED`); a held lot is managed whatever its grade.
-pub const ENTRY_STOCK_GRADES: [StockGrade; 2] = [StockGrade::S, StockGrade::A];
+/// 탄탄한 애들 … B등급은 굳이"): its grade is one of them; an ungraded stock never is
+/// (`GATE_STOCK_GRADE_NOT_ADMITTED` in the planner). A held lot is managed whatever its grade.
+#[must_use]
+pub fn admits_stock_grade(graded: &Graded, admitted: &[StockGrade]) -> bool {
+    graded
+        .grade()
+        .is_some_and(|grade| admitted.contains(&grade))
+}
 
 /// The stock grade's rule (module doc): cut from the known items, the basis carried
 /// (`.2026-10-28.1`, 정민님 2026-10-28; before it a card under half coverage graded nothing). The
@@ -948,6 +953,31 @@ mod tests {
                 cause: "STORY_NO_KNOWN_ITEM".to_owned()
             }
         );
+    }
+
+    /// 정민님 2026-10-28 (`[entry] stock_grades`): S and A are admitted at S · A; B, C and an
+    /// ungraded stock are not; at S · A · B a B is.
+    #[test]
+    fn the_stock_grade_admission_is_the_grade_alone() {
+        let graded = |grade| Graded::Grade {
+            grade,
+            story_ppm: 600_000,
+            basis: GradeBasis::default(),
+        };
+        let sa = [StockGrade::S, StockGrade::A];
+        assert!(admits_stock_grade(&graded(StockGrade::S), &sa));
+        assert!(admits_stock_grade(&graded(StockGrade::A), &sa));
+        assert!(!admits_stock_grade(&graded(StockGrade::B), &sa));
+        assert!(!admits_stock_grade(&graded(StockGrade::C), &sa));
+        let ungraded = Graded::Ungraded {
+            cause: "STORY_NOT_SUPPLIED".to_owned(),
+        };
+        assert!(!admits_stock_grade(&ungraded, &sa));
+        assert!(!admits_stock_grade(&ungraded, &StockGrade::ALL));
+        assert!(admits_stock_grade(
+            &graded(StockGrade::B),
+            &[StockGrade::S, StockGrade::A, StockGrade::B]
+        ));
     }
 
     /// 정민님 2026-10-28: one item known, the rest missing — graded from that item, the coverage

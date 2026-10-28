@@ -474,25 +474,32 @@ impl Runner {
             // 2026-10-28: a stock graded outside the package's admitted stock grades takes no
             // seat — the planner would refuse its draft (g19c6) and the seat would idle the
             // session; it waits on the list, its grade or cause stated.
-            let admitted = self.active.members.get(id.strategy_id()).map(|member| {
-                member
-                    .verified
-                    .compiled
-                    .frozen
-                    .ir
-                    .entry
-                    .admitted_stock_grades()
-            });
+            let admitted = self
+                .active
+                .members
+                .get(id.strategy_id())
+                .and_then(|member| {
+                    member
+                        .verified
+                        .compiled
+                        .frozen
+                        .ir
+                        .entry
+                        .admitted_stock_grades()
+                });
             let graded = basis.stock_grade();
             if let Some(admitted) = admitted
-                && !graded
-                    .grade()
-                    .is_some_and(|grade| admitted.contains(&grade))
+                && !stock_strategy::playbook::profile::admits_stock_grade(&graded, &admitted)
             {
                 let stated = match &graded {
                     stock_strategy::playbook::profile::Graded::Grade { grade, basis, .. } => {
                         let (used, all) = basis.items();
-                        format!("{} {used}/{all}", grade.code())
+                        let missing: Vec<&str> = basis.missing.iter().map(|(id, _)| *id).collect();
+                        format!(
+                            "{} {used}/{all} missing {}",
+                            grade.code(),
+                            missing.join(",")
+                        )
                     }
                     stock_strategy::playbook::profile::Graded::Ungraded { cause } => {
                         format!("UNGRADED {cause}")

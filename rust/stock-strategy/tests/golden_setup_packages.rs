@@ -1047,10 +1047,10 @@ fn the_v3_round_moves_only_the_score_pin() {
 /// against its predecessor: `[entry] stock_grades = ["S", "A"]` is declared and nothing else moves —
 /// the scenario, capital, position (the same PM axis, so the priority rows carry), data contract,
 /// discovery, exit, execution and validation are the predecessor's, and the entry is the
-/// predecessor's but for the declared grades. A package that declares none reads the rule's S · A.
+/// predecessor's but for the declared grades. A package that declares none gates no stock grade.
 #[test]
 fn the_10_28_round_declares_only_the_stock_grades() {
-    use stock_strategy::playbook::profile::{ENTRY_STOCK_GRADES, StockGrade};
+    use stock_strategy::playbook::profile::StockGrade;
     const ROUND: [(&str, &str, &str); 10] = [
         ("S03S_SWING_PULLBACK_BUY", "1.6.0", "1.7.0"),
         ("S04_SWING_BREAKOUT", "1.10.0", "1.11.0"),
@@ -1073,8 +1073,8 @@ fn the_10_28_round_declares_only_the_stock_grades() {
         assert_eq!(was.entry.stock_grades, None, "{id}@{old}: none declared");
         assert_eq!(
             was.entry.admitted_stock_grades(),
-            ENTRY_STOCK_GRADES.to_vec(),
-            "{id}@{old}: the rule's S · A"
+            None,
+            "{id}@{old}: no gate"
         );
         assert_eq!(
             ir.entry.stock_grades,
@@ -1083,7 +1083,7 @@ fn the_10_28_round_declares_only_the_stock_grades() {
         );
         assert_eq!(
             ir.entry.admitted_stock_grades(),
-            vec![StockGrade::S, StockGrade::A],
+            Some(vec![StockGrade::S, StockGrade::A]),
             "{name}"
         );
         let mut entry = was.entry.clone();

@@ -259,7 +259,7 @@
           "maximum": 100
         },
         "stock_grades": {
-          "description": "2026-10-28 (정민님 'S,A급 종목 골라서 들어가게 하자 … B등급은 굳이'): 새 진입을 받는 종목 등급(playbook::profile::StockGrade — 아는 이야기 항목으로 매긴 S·A·B·C). 미선언 = 규칙의 S·A. 등급 못 매김(아는 항목 0개)은 받지 않는다.",
+          "description": "2026-10-28 (정민님 'S,A급 종목 골라서 들어가게 하자 … B등급은 굳이'): 새 진입을 받는 종목 등급(playbook::profile::StockGrade — 아는 이야기 항목으로 매긴 S·A·B·C). 미선언 = 종목 등급 관문 없음(규칙 이전 판). 등급 못 매김(아는 항목 0개)은 받지 않는다.",
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,

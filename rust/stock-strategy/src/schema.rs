@@ -340,7 +340,7 @@ fn entry(table: &toml::Table) -> Result<RawEntry, CompileError> {
 
 /// `entry.stock_grades` (정민님 2026-10-28 "S,A급 종목 골라서 들어가게 하자 … B등급은 굳이"): the stock
 /// grades (`playbook::profile::StockGrade` codes `S` `A` `B` `C`) a new entry is admitted at — a
-/// non-empty array, each code once.
+/// non-empty array, each code once; absent = no stock grade gate.
 fn stock_grades(table: &toml::Table, section: &str) -> Result<Option<Vec<String>>, CompileError> {
     const FIELD: &str = "stock_grades";
     let Some(value) = table.get(FIELD) else {
