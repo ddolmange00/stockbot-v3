@@ -34,12 +34,11 @@ use stock_strategy::eval::{Column, ColumnInput};
 /// | protected_zone_frozen | F | F | F | T | F | T | T | F | F | F | F |
 /// | m5_reclaim_protected | F | F | F | T | F | T | F | F | F | F | F |
 /// | zone_raise_gt_stop | F | F | F | T | F | T | T | F | F | F | F |
-/// | zone_raise_ge_true_be | F | F | F | T | F | F | F | F | F | F | F |
 /// | m5_reclaim_protected_failed | F | F | F | F | F | F | T | F | F | F | F |
 /// | pb_add_pullback_high_break | F | F | F | T | F | F | F | F | T | F | F |
 /// | pullback_high_broken | — | — | — | T | — | — | — | — | T | — | — |
 /// | adds_lt_pb_max | F | F | F | T | F | F | F | F | T | T | T |
-/// | tp1_guard_or_waived | F | F | F | T | F | F | F | T | F | T | F |
+/// | tp1_sold_or_waived | F | F | F | T | F | F | F | T | F | T | F |
 /// | pullback_since_last_add_or_tp1 | F | F | F | T | F | F | F | F | T | T | T |
 /// | price_clear_of_upper_limit | F | F | F | T | F | F | F | F | T | T | T |
 /// | room_over_stop | F | F | F | T | F | F | F | F | T | T | T |
@@ -80,12 +79,11 @@ fn tick() -> (Vec<Subject<Pm>>, MatrixInput) {
             ("protected_zone_frozen", pattern("FFFTFTTFFFF")),
             ("m5_reclaim_protected", pattern("FFFTFTFFFFF")),
             ("zone_raise_gt_stop", pattern("FFFTFTTFFFF")),
-            ("zone_raise_ge_true_be", pattern("FFFTFFFFFFF")),
             ("m5_reclaim_protected_failed", pattern("FFFFFFTFFFF")),
             ("pb_add_pullback_high_break", pattern("FFFTFFFFTFF")),
             ("pullback_high_broken", pattern("---T----T--")),
             ("adds_lt_pb_max", pattern("FFFTFFFFTTT")),
-            ("tp1_guard_or_waived", pattern("FFFTFFFTFTF")),
+            ("tp1_sold_or_waived", pattern("FFFTFFFTFTF")),
             ("pullback_since_last_add_or_tp1", pattern("FFFTFFFFTTT")),
             ("price_clear_of_upper_limit", pattern("FFFTFFFFTTT")),
             ("room_over_stop", pattern("FFFTFFFFTTT")),
@@ -207,11 +205,12 @@ fn the_pm_table_follows_the_traced_subjects() {
         out[2].refusals,
         [("v4".to_owned(), "stop_below_average".to_owned())]
     );
-    // 3: a PM-PULL lot - the support-confirmed true break-even (FLOW-1018 §1-6) and the
+    // 3: a PM-PULL lot - the support-confirmed raise (FLOW-1018 §1-6; a true break-even's level
+    // is clipped by the host before the TP1 partial, the lead's PM-1) and the
     // pullback-high add with the pyramid guard held (FLOW-1018 §1-7: past TP1, a pullback since,
     // not overheated, clear of the upper limit, room over the stop, the average kept under it);
     // the V4 rows do not apply, and nothing is recorded refused for them.
-    assert_eq!(independent_rows(&out[3]), ["b1s_true", "b5_pull"]);
+    assert_eq!(independent_rows(&out[3]), ["b1s_struct", "b5_pull"]);
     assert!(out[3].refusals.is_empty());
     // 4: a V4 lot whose market does not pyramid, nothing else true: nothing (an ACCUMULATE lot
     //    is the bar scheduler's hold, not a pm row).
@@ -343,7 +342,7 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
             ("pb_add_pullback_high_break", pattern(person)),
             ("held_brk_setup_fired", pattern(person)),
             ("pullback_high_broken", pattern(person)),
-            ("tp1_guard_or_waived", pattern(person)),
+            ("tp1_sold_or_waived", pattern(person)),
             ("pullback_since_last_add_or_tp1", pattern(person)),
             ("price_clear_of_upper_limit", pattern(person)),
             ("room_over_stop", pattern(person)),
@@ -407,7 +406,7 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
 /// | trail_swing_low_known | T | T | F | F | F | — | — |
 /// | day_trail_started | F | T | F | — | — | — | — |
 /// | day_climax_seen | F | F | T | — | — | — | — |
-/// | tp1_guard_or_waived · true_breakeven_done | — | — | — | T · F | F · T | T · — | T · — |
+/// | tp1_sold_or_waived · true_breakeven_done | — | — | — | T · F | F · T | T · — | T · — |
 /// | swing_trail_known | — | — | — | T | T | — | — |
 /// | band_breakout_floor_known | — | — | — | T | F | — | — |
 /// | the pullback-high add and the pyramid guard | — | — | — | — | — | T | T |
@@ -438,10 +437,9 @@ fn the_profile_rows_follow_the_traced_subjects() {
             ("trail_swing_low_known", pattern("TTFFF--")),
             ("day_trail_started", pattern("FTF----")),
             ("day_climax_seen", pattern("FFT----")),
-            ("tp1_guard_or_waived", pattern("---TFTT")),
+            ("tp1_sold_or_waived", pattern("---TFTT")),
             ("true_breakeven_done", pattern("---FT--")),
             ("swing_trail_known", pattern("---TT--")),
-            ("swing_third_taken", pattern("---FF--")),
             ("band_breakout_floor_known", pattern("---TF--")),
             ("pyramid_enabled", pattern(adds)),
             ("sleeve_swing", pattern(adds)),
@@ -545,11 +543,10 @@ fn a_raise_into_the_unfilled_legs_waits_for_the_legs_or_one_atr() {
             ("day_trail_started", pattern("FF-----")),
             ("day_climax_seen", pattern("TT-----")),
             ("band_breakout_floor_known", pattern("--TT---")),
-            ("tp1_guard_or_waived", pattern("--FF---")),
+            ("tp1_sold_or_waived", pattern("--FF---")),
             ("protected_zone_frozen", pattern(support)),
             ("m5_reclaim_protected", pattern(support)),
             ("zone_raise_gt_stop", pattern(support)),
-            ("zone_raise_ge_true_be", pattern(support)),
             (
                 "trigger_close",
                 Column::Number(vec![None, None, None, None, num(105), num(105), num(105)]),
@@ -577,7 +574,7 @@ fn a_raise_into_the_unfilled_legs_waits_for_the_legs_or_one_atr() {
     // 4/5: the support-confirmed break-even - waits with legs unfilled, raises once they are
     // filled.
     assert!(independent_rows(&out[4]).is_empty(), "{:?}", out[4]);
-    assert_eq!(independent_rows(&out[5]), ["b1s_true"]);
+    assert_eq!(independent_rows(&out[5]), ["b1s_struct"]);
     // 6: a leg discarded before it rested - done, not filled: the raise still waits.
     assert!(independent_rows(&out[6]).is_empty(), "{:?}", out[6]);
 }
@@ -638,7 +635,7 @@ fn a_pinned_lot_adds_on_a_confirmed_pullback_low_in_a_held_trend() {
             // The older rows' trigger and guard, all held: only the pin decides which reads them.
             ("pb_add_pullback_high_break", pattern(all)),
             ("pullback_high_broken", pattern(all)),
-            ("tp1_guard_or_waived", pattern(all)),
+            ("tp1_sold_or_waived", pattern(all)),
             ("pullback_since_last_add_or_tp1", pattern(all)),
             ("overheat_known", pattern(all)),
             ("room_over_stop", pattern(all)),

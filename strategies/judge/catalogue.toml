@@ -566,10 +566,10 @@ owner = "de"
 note = "FLOW-1018 §1-7: the lot holds two shares or more (a guard of half is one share at least)"
 
 [[predicate]]
-name = "tp1_guard_or_waived"
+name = "tp1_sold_or_waived"
 unknown = "skip"
 owner = "de"
-note = "FLOW-1018 §1-7 pyramid guard 1: the TP1 guard set (pm.tp1 Guarded), the day line set (Lined - G2 strategy audit M8: after TP1 too, a promoted lot's overheat and pyramid rows read it; a day lot's rows need profile_swing), or waived with a true break-even"
+note = "FLOW-1018 §1-7 pyramid guard 1, 2026-10-29 (PM-1): after TP1 - the lot's first partial taken (PartDue; x14s / x14d), an older lot's guard or day line (Guarded, Lined), or waived with a true break-even"
 
 [[predicate]]
 name = "pullback_since_last_add_or_tp1"
@@ -656,13 +656,6 @@ definition = "d1_close > overheat_line"
 unknown = "skip"
 owner = "de"
 note = "FLOW-1018 §1-7 overheat tighten: the D1 close over the overheat line (overheat_clear's complement, read positively)"
-
-[[predicate]]
-name = "tp1_guard_blocked"
-unknown = "skip"
-under_not = "judgment state the host always has (the lot's phase and orders, as the reducer reads them): never unknown"
-owner = "de"
-note = "FLOW-1018 §1-7: the reducer would refuse Tp1GuardSet - the lot not OPEN (a sale works), its entry or a leg working, or an unknown buy"
 
 [[predicate]]
 name = "mark_actionable"
@@ -980,15 +973,9 @@ owner = "de"
 note = "the support-confirmed level (protected_zone_lo_less_cushion) over the stop in force"
 
 [[predicate]]
-name = "zone_raise_ge_true_be"
-unknown = "skip"
-under_not = "judgment state the host always has (the level and the average plus the round trip; an unpriced level makes zone_raise_gt_stop false first): never unknown"
-owner = "de"
-note = "the support-confirmed level at or over the average plus the round trip - a true break-even"
-
-[[predicate]]
 name = "true_breakeven_done"
 unknown = "skip"
+under_not = "judgment state the host always has (the stop in force and the average plus the round trip; no playbook facts reads false): never unknown"
 owner = "de"
 note = "FLOW-1018 §1-6: the stop in force at or over the average plus the round trip (the playbook variant's cost)"
 
@@ -1075,16 +1062,16 @@ owner = "de"
 note = "2026-10-29 (audit #9): the swing trail prices - the D1 ATR14 known and the D1 confirmed higher low since the fill or a completed D1 close since it (the chandelier): pm b3s's level swing_trail_level"
 
 [[predicate]]
-name = "swing_third_due"
+name = "tp1_part_due"
 unknown = "skip"
 owner = "de"
-note = "2026-10-29 (audit #9): the latest completed D1 close, its bar ended after the first fill, at or over the average plus ceil(2 x the lot's D1 ATR at entry), the third not taken yet: exit x14"
+note = "2026-10-29 (the lead's PM-1): TP1 reached (pm.tp1 PartDue) and the lot's first partial not taken yet: exit x14s (a swing lot's third) / x14d (a day lot's half)"
 
 [[predicate]]
-name = "swing_third_taken"
+name = "first_part_sold"
 unknown = "skip"
 owner = "de"
-note = "2026-10-29 (audit #9): the swing lot's +2 ATR third taken (x14's sale registered, or a third of no share): pm b3s's trail starts"
+note = "2026-10-29 (the lead's PM-1): the lot's TP1 partial (EXIT_TP1_PART) sold a share - its rest's break-even, pm b2be; no raise is clipped under it any more"
 
 [[predicate]]
 name = "day_climax_seen"
@@ -2700,9 +2687,6 @@ name = "mom_day_low"
 name = "protected_zone_lo_less_cushion"
 
 # FLOW-1018 §1-7: the TP1 guard's line, TP1 - ceil(0.3 D) (playbook::tp1::split_line).
-[[level]]
-name = "tp1_guard_line"
-
 # FLOW-1018 §1-7: the overheat tighten (levels.rs overheat_tighten_level).
 [[level]]
 name = "absorb_x_less_cushion"
@@ -2719,6 +2703,9 @@ name = "overheat_tighten_level"
 # floor (floor(band lo x (1 - b)) less the entry's cushion).
 [[level]]
 name = "swing_trail_level"
+
+[[level]]
+name = "breakeven_after_tp1"
 
 [[level]]
 name = "band_floor_less_cushion"

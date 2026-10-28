@@ -25,9 +25,9 @@
 //! average for PB-PULL and PB-REV — is dipped into and reclaimed on M5 (the zone machine's
 //! `confirm::reclaim`), the trigger close back over the zone; the stop then goes to
 //! `max(X, ⌊zone low × (1 − b)⌋) − cushion` (the zone breakout's `X′` less the entry's cushion),
-//! a true break-even when that is at or over the average plus the round trip
-//! ([`BREAKEVEN_SUPPORT_CONFIRMED_CODE`]), a structural raise under it otherwise
-//! ([`STRUCTURE_SUPPORT_CONFIRMED_CODE`]). The zone and the rows are the host's (`stock-host`
+//! a structural raise ([`STRUCTURE_SUPPORT_CONFIRMED_CODE`]) — since 2026-10-29 (the lead's PM-1)
+//! never at or over the average plus the round trip before the lot's TP1 partial sold (the host
+//! clips it; the break-even after it is [`BREAKEVEN_AFTER_TP1_CODE`]). The zone and the rows are the host's (`stock-host`
 //! `composition/manage`, `strategies/judge/pm.toml` `b1s_*`): this module states the codes and the
 //! waits below.
 //!
@@ -318,9 +318,9 @@ pub const HELD_BREAKOUT_ADD_CODE: &str = "PM_ADD_HELD_BREAKOUT_SETUP";
 pub const ABSORB_ADD_CODE: &str = "PM_ADD_ABSORB_RECLAIM";
 /// FLOW-1018 §1-5 rule 4: the raise to the absorption reclaim's floor before its add.
 pub const ABSORB_FLOOR_CODE: &str = "PM_ABSORB_FLOOR";
-/// The support-confirmed raise at or over the average plus the round trip — a true break-even
-/// (module doc, FLOW-1018 §1-6).
-pub const BREAKEVEN_SUPPORT_CONFIRMED_CODE: &str = "PM_BREAKEVEN_SUPPORT_CONFIRMED";
+/// 2026-10-29 (the lead's PM-1): the rest's break-even once the lot's first partial at TP1
+/// sold — the average plus the round trip (pm `b2be`).
+pub const BREAKEVEN_AFTER_TP1_CODE: &str = "PM_BREAKEVEN_AFTER_TP1";
 /// The support-confirmed raise under the average plus the round trip — structural, no break-even.
 pub const STRUCTURE_SUPPORT_CONFIRMED_CODE: &str = "PM_STRUCTURE_SUPPORT_CONFIRMED";
 /// PB-MOM's raise to its first session's structure low once that session ended (module doc,
@@ -493,7 +493,7 @@ pub const NEXT_SUPPORT_LINK: &str = "SCENARIO_NEXT_SUPPORT";
 pub const RECORD_CODES: [&str; 22] = [
     "PM_BREAKEVEN_1R",
     "PM_BREAKEVEN",
-    BREAKEVEN_SUPPORT_CONFIRMED_CODE,
+    BREAKEVEN_AFTER_TP1_CODE,
     STRUCTURE_SUPPORT_CONFIRMED_CODE,
     "PM_SWING_LOW_M3",
     "PM_SWING_LOW_M15",
@@ -594,7 +594,7 @@ mod tests {
             "PM_EMA10"
         );
         for code in [
-            BREAKEVEN_SUPPORT_CONFIRMED_CODE,
+            BREAKEVEN_AFTER_TP1_CODE,
             STRUCTURE_SUPPORT_CONFIRMED_CODE,
             "PM_BREAKEVEN_1R",
         ] {

@@ -243,5 +243,10 @@ machine!(
         /// FLOW-1018 §1-7 '구현 10-18 — 프로필': a day lot's TP1 reached — the whole lot's stop
         /// raised to the TP1 line (no guard: every share leaves at the line).
         Lined,
+        /// 2026-10-29 (the lead's PM-1, the YouTube rulebook): TP1 reached — the lot's first
+        /// partial (a swing lot's third, a day lot's half) is the exit table's on its next bar
+        /// (`x14s`, `x14d`) and the rest's stop goes to break-even once it sold. Since then a touch
+        /// sets no guard and raises no line (`Guarded`, `Lined` and `Deferred` are older lots').
+        PartDue,
     ]
 );

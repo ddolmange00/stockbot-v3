@@ -392,11 +392,11 @@ pub(in crate::composition::manage) fn mark_tick(
     effect::sell(work, lot, judgment, &sell, &under).map(|_| ())
 }
 
-/// FLOW-1018 §1-7: the `pm.tp1` machine on a print of a held playbook lot whose TP lines are
-/// drawn and whose guard is not set yet (`Set`, `Deferred`): the touch sets the guard — half the
-/// shares, at `TP1 − ⌈0.3·D⌉` (the reducer's `Tp1GuardSet`) — and withdraws the legs; a touch
-/// while a sale or a buy works is recorded with what blocks it and retried on each print; fewer
-/// than two shares waives it. A refusal of the reducer is recorded as a deferral, never dropped.
+/// FLOW-1018 §1-7: the `pm.tp1` machine on a print of a held playbook lot whose TP lines are drawn
+/// and whose touch is not judged yet (`Set`, `Deferred`): since 2026-10-29 (the lead's PM-1) the
+/// touch makes the first partial due (`PartDue`, the exit table's `x14s` / `x14d` sell it on the
+/// lot's next bar) and withdraws the legs; no guard is set and no line raised any more (a lot that
+/// holds one keeps it).
 #[allow(clippy::too_many_lines)]
 fn tp1_tick(
     work: &mut Work<'_>,
@@ -412,31 +412,7 @@ fn tp1_tick(
     now: i64,
 ) -> Result<(), ManageError> {
     use stock_strategy::playbook::tp1::Tp1Mark;
-    let mut before = tp1_state(lot)?;
-    // G2 safety audit 2 LOW ⑥: the TP1 line's sale ended and the lot still holds shares (no
-    // line sale working, not leaving): asked again — Deferred, so this print raises the line
-    // or sells again.
-    // A person's cancel of that sale holds it for the session (lead decision 10-18).
-    if before == Tp1State::Lined
-        && line_sale_ended(lot)
-        && !super::super::profile::person_hold_today(lot, now)
-    {
-        if let Some(tp) = lot.memory.tp.as_mut() {
-            tp.line_sale = false;
-        }
-        set_tp1_state(lot, Tp1State::Deferred);
-        work.output(ManageOutput::Recorded {
-            position_id: lot.position_id.clone(),
-            cause: Cause::Tp1(Tp1Mark::LineSellRetry),
-            code: Tp1Mark::LineSellRetry.code().to_owned(),
-            detail: Some(format!(
-                "the TP1 line's sale ended with {} shares held: asked again",
-                lot.state.qty().raw()
-            )),
-            intent_id: None,
-        });
-        before = Tp1State::Deferred;
-    }
+    let before = tp1_state(lot)?;
     if !matches!(before, Tp1State::Set | Tp1State::Deferred) {
         return Ok(());
     }
@@ -505,238 +481,9 @@ fn tp1_tick(
             intent_id: None,
         });
     }
-    let mut next = decision.next;
+    let next = decision.next;
     for action in &decision.actions {
         match action.verb {
-            Verb::GuardSet => {
-                // G2 audit MED-1(b): a line that cannot be priced waives the guard — recorded,
-                // never an error that would freeze the lot's protection.
-                let Some(line) = super::levels::tp1_guard_line(lot) else {
-                    record(
-                        work,
-                        lot,
-                        Tp1Mark::LineUnknown,
-                        "the TP1 guard's line cannot be priced (TP1 less 0.3 D at or under zero)"
-                            .to_owned(),
-                    );
-                    next = Tp1State::Waived;
-                    break;
-                };
-                let qty = stock_domain::numeric::Qty::new(lot.state.qty().raw() / 2, 0)?;
-                let link = format!(
-                    "pm:{}:{}:{now}",
-                    lot.lot_id.as_str(),
-                    Tp1Mark::GuardSet.code()
-                );
-                let ordering = work.key(
-                    stock_runtime::queue::PriorityClass::Position,
-                    mark.delivery_seq,
-                    format!("tp1_guard_set:{}:{now}", lot.lot_id.as_str()),
-                )?;
-                let event = stock_position::PositionEvent::Tp1GuardSet {
-                    ordering,
-                    qty,
-                    line,
-                    link,
-                };
-                match reduce(
-                    lot,
-                    &event,
-                    stock_domain::quality::Quality::Healthy,
-                    &stock_position::HoldPolicy,
-                ) {
-                    Ok(_) => record(
-                        work,
-                        lot,
-                        Tp1Mark::GuardSet,
-                        format!(
-                            "{} of {} shares guarded at {} (TP1 {})",
-                            qty.raw(),
-                            lot.state.qty().raw(),
-                            line.raw(),
-                            lot.memory
-                                .tp
-                                .as_ref()
-                                .and_then(|tp| tp.tp1)
-                                .map_or(0, |tp1| tp1.raw())
-                        ),
-                    ),
-                    Err(refused) => {
-                        // Lead requirement 2: never a silent skip — the touch waits, recorded.
-                        record(
-                            work,
-                            lot,
-                            Tp1Mark::Deferred,
-                            format!("the reducer refused the guard: {refused}"),
-                        );
-                        next = Tp1State::Deferred;
-                    }
-                }
-            }
-            Verb::RaiseStop => {
-                // FLOW-1018 §1-7 '구현 10-18 — 프로필' (day): every share's stop to the TP1 line,
-                // raise-only, through the gate's raise rows; a line that cannot be priced waives,
-                // a raise the gate holds is deferred and asked again on the next print (d1line).
-                let line = super::levels::tp1_guard_line(lot)
-                    .and_then(|line| stock_position::policies::align_stop(lot.market(), line).ok())
-                    .filter(|line| line.scale() == lot.state.avg_price().scale() && line.raw() > 0);
-                let Some(to) = line else {
-                    record(
-                        work,
-                        lot,
-                        Tp1Mark::LineUnknown,
-                        "the TP1 line cannot be priced (TP1 less 0.3 D at or under zero, or off \
-                         the lot's grid)"
-                            .to_owned(),
-                    );
-                    next = Tp1State::Waived;
-                    break;
-                };
-                let tp1 = lot
-                    .memory
-                    .tp
-                    .as_ref()
-                    .and_then(|tp| tp.tp1)
-                    .map_or(0, |tp1| tp1.raw());
-                // With the line on the lot's scale and over zero, a held lot (never closed here)
-                // and the stop under the line, the reducer's stop update (`on_stop_update`:
-                // closed · scale · positive · raise-only, no phase refusal) cannot refuse — a
-                // working sale or buy does not hold it.
-                if lot.state.stop().is_some_and(|stop| stop.raw() >= to.raw()) {
-                    record(
-                        work,
-                        lot,
-                        Tp1Mark::LineSet,
-                        format!(
-                            "TP1 {tp1} touched at {}: the stop is at or over the line {} already",
-                            mark.price.raw(),
-                            to.raw()
-                        ),
-                    );
-                    continue;
-                }
-                let under = Under {
-                    gates,
-                    account,
-                    instrument,
-                    session: mark.session,
-                    calendar,
-                    now,
-                    manage_ok: judge.session_ok,
-                    matching_ok: judge.matching_ok,
-                    context: judge.context(),
-                };
-                // G2 audits 10-18 (safety LOW 5 · strategy H2): the price is at or under the line
-                // already (a deferred raise asked again after the gate let it go, a gap): a stop is
-                // never raised at or over the price — the touch's earned profit is taken instead,
-                // the whole lot sold as its own take-profit (`PM_TP1_LINE_SELL`); a sale the gate
-                // holds is asked again on the next print (Deferred → d1line).
-                if price.price.scale() == to.scale() && price.price.raw() <= to.raw() {
-                    // Lead decision 10-18: a person cancelled the system's take-profit sale this
-                    // session — none is sent again before the next (the stop stands).
-                    if super::super::profile::person_hold_today(lot, now) {
-                        continue;
-                    }
-                    // LOW ⑥: under the average the sale is no profit (as M12's rejection).
-                    let reason = if price.price.scale() == lot.state.avg_price().scale()
-                        && price.price.raw() < lot.state.avg_price().raw()
-                    {
-                        ExitReason::ThesisInvalidated
-                    } else {
-                        ExitReason::TakeProfit
-                    };
-                    let sell = Sell {
-                        request: SellRequest {
-                            cause: Cause::Tp1(Tp1Mark::LineSell),
-                            class: SellClass::Discretionary,
-                            human: false,
-                            qty: None,
-                            origin: SellOrigin::Decided,
-                        },
-                        reason,
-                        feed: Feed::Always,
-                        early: false,
-                        price: Some(price),
-                        structure_low: None,
-                        facts: vec![fact_event_id(mark.fact).map_err(tape_error)?],
-                        source_seq: mark.delivery_seq,
-                        details: Vec::new(),
-                        issuer: Issuer::Machine,
-                    };
-                    let sent = effect::sell(work, lot, judgment, &sell, &under)?;
-                    // LOW (safety recheck): recorded when the state moves — the sale sent, or
-                    // the first hold — never on every print a gate keeps holding it.
-                    if sent || before != Tp1State::Deferred {
-                        record(
-                            work,
-                            lot,
-                            Tp1Mark::LineSell,
-                            format!(
-                                "TP1 {tp1}: the price {} is at or under the line {} — the whole lot sold \
-                                 as the take-profit{}",
-                                price.price.raw(),
-                                to.raw(),
-                                if sent {
-                                    ""
-                                } else {
-                                    " (held: asked again on the next print)"
-                                }
-                            ),
-                        );
-                    }
-                    if sent && let Some(tp) = lot.memory.tp.as_mut() {
-                        tp.line_sale = true;
-                    }
-                    next = if sent {
-                        Tp1State::Lined
-                    } else {
-                        Tp1State::Deferred
-                    };
-                    continue;
-                }
-                let raise = Raise {
-                    cause: Cause::Tp1(Tp1Mark::LineSet),
-                    to,
-                    price,
-                    structure_low: None,
-                    facts: vec![fact_event_id(mark.fact).map_err(tape_error)?],
-                    source_seq: mark.delivery_seq,
-                    notes: vec![
-                        stock_runtime::tape::NumericObservation::new(
-                            format!("pm_reason_{}", Tp1Mark::LineSet.code().to_ascii_lowercase()),
-                            1,
-                            0,
-                        )
-                        .map_err(tape_error)?,
-                        observation("pm_level", to)?,
-                    ],
-                };
-                if effect::raise(work, lot, judgment, &raise, &under)? {
-                    record(
-                        work,
-                        lot,
-                        Tp1Mark::LineSet,
-                        format!(
-                            "TP1 {tp1} touched at {}: every share's stop to the line {}",
-                            mark.price.raw(),
-                            to.raw()
-                        ),
-                    );
-                } else {
-                    // 2026-10-28 (with the raise's room floor, `PM_RAISE_HELD_NO_ROOM`, a day
-                    // lot's line raise is held on many prints): recorded when the state moves,
-                    // never on every print it stays held — as the line sale above.
-                    if before != Tp1State::Deferred {
-                        record(
-                            work,
-                            lot,
-                            Tp1Mark::Deferred,
-                            format!("the gate held the TP1 line's raise to {}", to.raw()),
-                        );
-                    }
-                    next = Tp1State::Deferred;
-                }
-            }
             Verb::WithdrawLegs => {
                 let decision = Decision {
                     cause: Cause::Tp1(Tp1Mark::LegsWithdrawn),
@@ -755,14 +502,15 @@ fn tp1_tick(
                 let mark_of = Tp1Mark::from_code(code).ok_or_else(|| {
                     ManageError::Judgment(format!("pm.tp1: `{code}` is no TP1 record"))
                 })?;
-                let detail = match mark_of {
-                    Tp1Mark::Deferred => format!(
-                        "TP1 touched at {} while {}",
-                        mark.price.raw(),
-                        super::lot::tp1_guard_blocker(lot).unwrap_or("NOTHING")
-                    ),
-                    _ => format!("TP1 touched at {}", mark.price.raw()),
-                };
+                let detail = format!(
+                    "TP1 {} touched at {}",
+                    lot.memory
+                        .tp
+                        .as_ref()
+                        .and_then(|tp| tp.tp1)
+                        .map_or(0, |tp1| tp1.raw()),
+                    mark.price.raw()
+                );
                 record(work, lot, mark_of, detail);
             }
             other => {
@@ -776,29 +524,17 @@ fn tp1_tick(
     }
     if next != before {
         set_tp1_state(lot, next);
-        // FLOW-1018 §1-7 pyramid guard 2: a lot guarded, lined (G2 M8) or waived counts its
-        // first add's pullback from here.
-        if matches!(next, Tp1State::Guarded | Tp1State::Lined | Tp1State::Waived)
-            && let Some(tp) = lot.memory.tp.as_mut()
+        // FLOW-1018 §1-7 pyramid guard 2: a lot whose TP1 was reached (its partial due, or an
+        // older lot guarded or lined) or waived counts its first add's pullback from here.
+        if matches!(
+            next,
+            Tp1State::PartDue | Tp1State::Guarded | Tp1State::Lined | Tp1State::Waived
+        ) && let Some(tp) = lot.memory.tp.as_mut()
         {
             tp.pyramid_since_ns = Some(now);
         }
     }
     Ok(())
-}
-
-/// G2 safety audit 2 LOW ⑥: a day lot's TP1 line sale went out (the TP memory's `line_sale`)
-/// and ended with the lot still holding shares — no line sale working, the lot open.
-fn line_sale_ended(lot: &ManagedLot) -> bool {
-    use stock_strategy::playbook::tp1::Tp1Mark;
-    lot.memory.tp.as_ref().is_some_and(|tp| tp.line_sale)
-        && lot.state.qty().raw() > 0
-        && !lot.state.phase().is_terminal()
-        && !lot
-            .memory
-            .exits
-            .values()
-            .any(|ticket| ticket.cause == Cause::Tp1(Tp1Mark::LineSell) && ticket.order.working())
 }
 
 /// FLOW-1018 §1-7 (G2 audit MED-2, lead requirement 2): a print at or over TP1 the `pm.tp1`

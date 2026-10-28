@@ -809,7 +809,7 @@ fn starts_cooldown(cause: Cause) -> bool {
             | Cause::BandRejectTakeProfit
             | Cause::BandUnclearHalf
             | Cause::DaySurgePart
-            | Cause::SwingThirdPart
+            | Cause::Tp1Part
             | Cause::Tp2TakeProfit
             | Cause::TargetReached
             | Cause::HumanTp
@@ -1407,10 +1407,10 @@ pub enum Cause {
     /// FLOW-1018 §1-7 '프로필': a day lot's surge — a third's take-profit on the surge itself (exit
     /// `x13`, once a lot; 2026-10-29: the break-even it waited for, pm `b8s`, is gone).
     DaySurgePart,
-    /// 2026-10-29 (the position-management audit's #9): a swing lot's completed D1 close 2 D1 ATR
-    /// (at entry) over its average — a third's take-profit (exit `x14`, once a lot); the trail
-    /// runs after it.
-    SwingThirdPart,
+    /// 2026-10-29 (the lead's PM-1, the YouTube rulebook): a playbook lot's TP1 reached — its first
+    /// partial, a swing lot's third or a day lot's half (exit `x14s`, `x14d`, once a lot); the rest's
+    /// stop goes to break-even once it sold (pm `b2be`).
+    Tp1Part,
 }
 
 impl Cause {
@@ -1459,7 +1459,7 @@ impl Cause {
             Cause::BandRejectTakeProfit => "EXIT_BAND_REJECT_TAKE_PROFIT",
             Cause::BandUnclearHalf => "EXIT_BAND_UNCLEAR_HALF",
             Cause::DaySurgePart => "EXIT_DAY_SURGE_PART",
-            Cause::SwingThirdPart => "EXIT_SWING_THIRD_PART",
+            Cause::Tp1Part => "EXIT_TP1_PART",
         }
     }
 
@@ -1503,7 +1503,7 @@ impl Cause {
             "EXIT_BAND_REJECT_TAKE_PROFIT" => Cause::BandRejectTakeProfit,
             "EXIT_BAND_UNCLEAR_HALF" => Cause::BandUnclearHalf,
             "EXIT_DAY_SURGE_PART" => Cause::DaySurgePart,
-            "EXIT_SWING_THIRD_PART" => Cause::SwingThirdPart,
+            "EXIT_TP1_PART" => Cause::Tp1Part,
             other => match (
                 stock_strategy::playbook::pm::Invalidation::from_code(other),
                 ZoneMark::from_code(other),
@@ -3966,10 +3966,10 @@ pub struct ManageMemory {
     /// a live entry (`HoldReason::EntryLive`) and when — at most one M15 bar of it a session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     entry_live_hold: Option<EntryLiveHold>,
-    /// 2026-10-29 (the position-management audit's #9): the swing lot's +2 ATR third taken (exit
-    /// `x14`'s sale registered, or a third of no share) — once a lot; the swing trail runs after it.
+    /// 2026-10-29 (the lead's PM-1): the lot's first partial at TP1 taken (exit `x14s` / `x14d`'s
+    /// sale registered, or a portion of no share) — once a lot; reset when the sale ends unsold.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    swing_third_taken: bool,
+    first_part_taken: bool,
     /// FLOW-1018 §1-7 '프로필': the rebuy watch a swing lot leaves at a strong band's rejection
     /// ([`profile::RebuyWatch`]), in force once the lot is closed; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -10402,7 +10402,7 @@ const UNSOLD_CANCEL: &str = "the venue ended the sale with nothing sold";
 pub(super) const fn system_reduce(cause: Cause) -> bool {
     matches!(
         cause,
-        Cause::AdverseReduce | Cause::BandUnclearHalf | Cause::DaySurgePart | Cause::SwingThirdPart
+        Cause::AdverseReduce | Cause::BandUnclearHalf | Cause::DaySurgePart | Cause::Tp1Part
     )
 }
 
@@ -11084,7 +11084,7 @@ fn open_lot(
         rebuy: None,
         cooldown: None,
         entry_live_hold: None,
-        swing_third_taken: false,
+        first_part_taken: false,
         // A lot opened in the judgment layer's shape has no older document (design §12-1 C).
         legacy: None,
         sidecar_contained: false,
@@ -12122,7 +12122,7 @@ fn restore_part(
                 surge.part_taken = false;
             }
         }
-        Cause::SwingThirdPart => lot.memory.swing_third_taken = false,
+        Cause::Tp1Part => lot.memory.first_part_taken = false,
         Cause::AdverseReduce => {
             let trimmed: Vec<String> = lot
                 .memory
@@ -17146,6 +17146,15 @@ pub fn x_broken(price: Price, x: Price, buffer_bps: u32) -> bool {
         < i128::from(x.raw()) * (i128::from(BP) - i128::from(buffer_bps))
 }
 
+/// 2026-10-29 (the lead's PM-1): whether the lot's first partial at TP1 sold a share (an
+/// `EXIT_TP1_PART` sale with a fill) — the rest's break-even then stands (pm `b2be`) and no raise
+/// is clipped under it any more.
+fn first_part_sold(lot: &ManagedLot) -> bool {
+    lot.state.exit_orders().iter().any(|(order, exit)| {
+        exit.filled().raw() > 0 && intent_cause_code(order.as_str()) == Some("EXIT_TP1_PART")
+    })
+}
+
 /// 2026-10-28 (coordinator D, exit x10u): whether a closing judgement's X sell of `lot`
 /// (`EXIT_BY_AVG_STOP_LOSS` / `_TAKE_PROFIT`, named by its intent) sold a share — its decision then
 /// stands whatever the day's settled close.
@@ -17229,7 +17238,7 @@ mod tests {
             Cause::BandRejectTakeProfit,
             Cause::BandUnclearHalf,
             Cause::DaySurgePart,
-            Cause::SwingThirdPart,
+            Cause::Tp1Part,
             Cause::Tp2TakeProfit,
             Cause::TargetReached,
             Cause::HumanTp,
@@ -17572,7 +17581,7 @@ mod tests {
                 Cause::BandRejectTakeProfit,
                 Cause::BandUnclearHalf,
                 Cause::DaySurgePart,
-                Cause::SwingThirdPart,
+                Cause::Tp1Part,
             ])
             .chain(stock_strategy::playbook::pm::Invalidation::ALL.map(Cause::PlaybookInvalid))
             .chain(ZoneMark::ALL.map(Cause::Zone))

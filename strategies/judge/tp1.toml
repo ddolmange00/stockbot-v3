@@ -1,100 +1,52 @@
-# FLOW-1018 §1-7 (정민님 2026-10-18 #7; lead T1.7 decision 10-18: one lot, the TP1 guard - the lot
-# split is dropped): a playbook lot's TP1. TP1 and TP2 are drawn once, at the first bar after the
-# fill, by the host (stock_strategy::playbook::tp1::locate over the scenario's entry line E, the D1
-# ATR frozen at entry, the STRUCTURE.CONFLUENCE resistance bands and the confirmed D1 swing highs),
-# which moves the machine Unset -> Set (Waived when they cannot be drawn). TP1 sells nothing: the
-# first actionable print at or over it guards half the shares at TP1 - ceil(0.3 D) (guard.set ->
-# the reducer's Tp1GuardSet) and withdraws the legs still planned or resting; the guarded half
-# leaves at that line (exit x3g) or at TP2 (the host's take-profit watch); the rest stays on
-# structure (the support-confirmed break-even, the zone breakout's X', the core invalidation).
+# FLOW-1018 §1-7 (정민님 2026-10-18 #7): a playbook lot's TP1. TP1 and TP2 are drawn once, at the
+# first bar after the fill, by the host (stock_strategy::playbook::tp1::locate over the scenario's
+# entry line E, the D1 ATR frozen at entry, the STRUCTURE.CONFLUENCE resistance bands and the
+# confirmed D1 swing highs), which moves the machine Unset -> Set (Waived when they cannot be drawn).
 #
-# FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 2026-10-18): the touch is the lot's profile's. A swing lot
-# guards half its shares (the rows above, as before); a day lot raises its whole stop to the same
-# line, TP1 - ceil(0.3 D) (t1line, d1line: raise_stop(tp1_guard_line) - every share leaves there,
-# raise-only, through the gate's raise rows; the host records PM_TP1_LINE_SET, a raise the gate
-# holds is deferred and asked again on the next print) and withdraws the legs. TP2 is drawn and
-# recorded only: the strong band judgment (host `profile.rs`, exit x11/x12) takes the profit over
-# TP1, TP2 included.
+# 2026-10-29 (the lead's PM-1, the YouTube rulebook - both channels: break-even only on what is left
+# after a real first sale at the first wall; 돈깡's account melted on 0.7-1.5 % and break-even
+# stops): the first actionable print at or over TP1 makes the lot's first partial due (PartDue,
+# PM_TP1_PART_DUE) and withdraws the legs still planned or resting; the exit table sells it on the
+# lot's next bar (x14s: a swing lot's third, x14d: a day lot's half, through the gate - a held sale
+# is asked again), and once it sold the rest's stop goes to the average plus the round trip (pm
+# b2be). Before that sale no raise reaches that line (the host clips it one tick under). No guard
+# is set and no line raised any more: the guard (Tp1GuardSet, x3g, TP2's guard sale) and the day
+# line stay for the lots that already hold them (Guarded, Lined), and a lot Deferred under the old
+# guard goes PartDue on its next print. TP2 is drawn and recorded only: the strong band judgment
+# (host `profile.rs`, exit x11/x12) takes the profit over TP1, TP2 included. A touch the machine does
+# not judge (a frozen lot, an exit chose the print) defers it (Deferred, the host's), PartDue next.
 #
-# States: Unset - Set - Deferred - Guarded | Waived | Lined. Event: mark (a print).
-# A touch while a sale or a buy of the lot works never disappears (lead requirement 2): it is
-# recorded with its cause (PM_TP1_GUARD_DEFERRED, the host names it) and the legs are withdrawn so
-# the buy side clears; the guard is set on the first print nothing blocks it any more, wherever the
-# price is then (the touch happened). Fewer than two shares: no guard, structure only (Waived).
+# States: Unset - Set - PartDue | Waived (and the older Deferred - Guarded | Lined). Event: mark.
 
 [table]
 machine = "pm.tp1"
-version = "pm.tp1.2026-10-18.2"
+version = "pm.tp1.2026-10-29.1"
 events = ["mark"]
 
 [[row]]
 id = "t0"
-state = ["Unset", "Guarded", "Waived", "Lined"]
+state = ["Unset", "Guarded", "Waived", "Lined", "PartDue"]
 event = "mark"
 when = "TRUE"
 
 [[row]]
-id = "t1line"
+id = "t1part"
 state = ["Set"]
 event = "mark"
-when = "mark_actionable AND mark_ge_tp1 AND profile_day"
-next = "Lined"
-do = ["raise_stop(tp1_guard_line)", "withdraw_legs(PM_TP1_LEGS_WITHDRAWN)"]
-code = "PM_TP1_LINE_SET"
+when = "mark_actionable AND mark_ge_tp1"
+next = "PartDue"
+do = ["record(PM_TP1_PART_DUE)", "withdraw_legs(PM_TP1_LEGS_WITHDRAWN)"]
+code = "PM_TP1_PART_DUE"
 
+# A lot deferred under the old guard: its touch happened - the partial is due now.
 [[row]]
-id = "t1waive"
-state = ["Set"]
-event = "mark"
-when = "mark_actionable AND mark_ge_tp1 AND NOT profile_day AND NOT lot_qty_ge_2"
-next = "Waived"
-do = ["record(PM_TP1_WAIVED_QTY)"]
-code = "PM_TP1_WAIVED_QTY"
-
-[[row]]
-id = "t1defer"
-state = ["Set"]
-event = "mark"
-when = "mark_actionable AND mark_ge_tp1 AND NOT profile_day AND tp1_guard_blocked"
-next = "Deferred"
-do = ["record(PM_TP1_GUARD_DEFERRED)", "withdraw_legs(PM_TP1_LEGS_WITHDRAWN)"]
-code = "PM_TP1_GUARD_DEFERRED"
-
-[[row]]
-id = "t1guard"
-state = ["Set"]
-event = "mark"
-when = "mark_actionable AND mark_ge_tp1 AND NOT profile_day AND NOT tp1_guard_blocked"
-next = "Guarded"
-do = ["guard.set(tp1_guard_line)", "withdraw_legs(PM_TP1_LEGS_WITHDRAWN)"]
-code = "PM_TP1_GUARD_SET"
-
-[[row]]
-id = "d1line"
+id = "d1part"
 state = ["Deferred"]
 event = "mark"
-when = "profile_day"
-next = "Lined"
-do = ["raise_stop(tp1_guard_line)"]
-code = "PM_TP1_LINE_SET"
-
-[[row]]
-id = "d1waive"
-state = ["Deferred"]
-event = "mark"
-when = "NOT profile_day AND NOT lot_qty_ge_2"
-next = "Waived"
-do = ["record(PM_TP1_WAIVED_QTY)"]
-code = "PM_TP1_WAIVED_QTY"
-
-[[row]]
-id = "d1guard"
-state = ["Deferred"]
-event = "mark"
-when = "NOT profile_day AND NOT tp1_guard_blocked"
-next = "Guarded"
-do = ["guard.set(tp1_guard_line)"]
-code = "PM_TP1_GUARD_SET"
+when = "TRUE"
+next = "PartDue"
+do = ["record(PM_TP1_PART_DUE)", "withdraw_legs(PM_TP1_LEGS_WITHDRAWN)"]
+code = "PM_TP1_PART_DUE"
 
 [[row]]
 id = "default"

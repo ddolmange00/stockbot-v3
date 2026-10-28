@@ -157,6 +157,7 @@ detail = "FLOW-1018 §1-6: 지킬 존을 되눌렀다가 M5 로 되찾고 종가
 kind = "decision"
 severity = "notice"
 measure = ["pm_events"]
+retired = { since = "2026-10-29", why = "리드 결정 PM-1(유튜브 규칙집) — TP1 첫 일부 익절 전 본절 없음: pm b1s_true 삭제, 옛 기록 읽기용" }
 
 [[reason]]
 code = "PM_PROTECTED_ZONE_FAILED"
@@ -709,6 +710,29 @@ kind = "record"
 severity = "info"
 measure = ["pm_events"]
 args = { detail = "text?" }
+
+[[reason]]
+code = "PM_TP1_PART_DUE"
+ko = "TP1 도달 — 첫 일부 익절을 다음 봉에(스윙 3분의 1 · 단타 절반)"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
+
+[[reason]]
+code = "PM_RAISE_CAPPED_BEFORE_TP1"
+ko = "손절 올림을 본절 한 틱 아래로 자름 — TP1 첫 일부 익절이 팔리기 전"
+detail = "리드 결정 PM-1(10-29): TP1 에서 첫 일부(스윙 3분의 1 · 단타 절반)가 팔리기 전에는 손절이 평단 + 왕복 비용에 닿지 않는다. 구조 상향은 그 선 한 틱 아래까지만 간다. 에피소드당 한 번 기록"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_BREAKEVEN_AFTER_TP1"
+ko = "TP1 첫 일부 익절이 팔린 뒤 나머지 손절을 평단 + 왕복 비용으로"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events"]
 
 [[reason]]
 code = "PM_RAISE_HELD_NO_ROOM"

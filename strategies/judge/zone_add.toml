@@ -28,7 +28,7 @@ next = "None"
 id = "a2b"
 state = ["PendingBreakout"]
 event = "bar"
-when = "NOT human_manual_lot AND pyramid_rule_v1 AND profile_swing AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND add_keeps_average_under_stop"
+when = "NOT human_manual_lot AND pyramid_rule_v1 AND profile_swing AND tp1_sold_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND add_keeps_average_under_stop"
 do = ["ask_add(PM_ADD_ZONE_BREAKOUT)"]
 code = "PM_ADD_ZONE_BREAKOUT"
 
@@ -36,7 +36,7 @@ code = "PM_ADD_ZONE_BREAKOUT"
 id = "a2r"
 state = ["PendingRetest"]
 event = "bar"
-when = "NOT human_manual_lot AND pyramid_rule_v1 AND profile_swing AND tp1_guard_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND add_keeps_average_under_stop"
+when = "NOT human_manual_lot AND pyramid_rule_v1 AND profile_swing AND tp1_sold_or_waived AND pullback_since_last_add_or_tp1 AND overheat_known AND overheat_clear AND price_clear_of_upper_limit AND room_over_stop AND add_keeps_average_under_stop"
 do = ["ask_add(PM_ADD_ZONE_RETEST)"]
 code = "PM_ADD_ZONE_RETEST"
 

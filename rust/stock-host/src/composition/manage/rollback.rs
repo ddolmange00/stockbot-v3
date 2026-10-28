@@ -90,7 +90,7 @@ fn new_codes() -> BTreeSet<&'static str> {
         Cause::BandRejectTakeProfit,
         Cause::BandUnclearHalf,
         Cause::DaySurgePart,
-        Cause::SwingThirdPart,
+        Cause::Tp1Part,
         Cause::HumanStopLine,
         Cause::LegWithdrawnBelowStop,
         Cause::LegWithdrawnByPerson,
@@ -109,7 +109,7 @@ fn is_new(cause: Cause) -> bool {
             | Cause::BandRejectTakeProfit
             | Cause::BandUnclearHalf
             | Cause::DaySurgePart
-            | Cause::SwingThirdPart
+            | Cause::Tp1Part
             | Cause::HumanStopLine
             | Cause::LegWithdrawnBelowStop
             | Cause::LegWithdrawnByPerson
@@ -122,9 +122,7 @@ fn old_sell_cause(cause: Cause) -> Option<Cause> {
         Cause::BandRejectTakeProfit | Cause::Tp1(Tp1Mark::LineSell) => {
             Some(Cause::ExitByAvgTakeProfit)
         }
-        Cause::BandUnclearHalf | Cause::DaySurgePart | Cause::SwingThirdPart => {
-            Some(Cause::Tp2TakeProfit)
-        }
+        Cause::BandUnclearHalf | Cause::DaySurgePart | Cause::Tp1Part => Some(Cause::Tp2TakeProfit),
         Cause::HumanStopLine => Some(Cause::HumanReduce),
         _ => None,
     }

@@ -4,7 +4,7 @@
 # discretionary exits; a human command last (the effector binds it to the working exit).
 
 [compose]
-version = "compose.2026-10-29.2"
+version = "compose.2026-10-29.3"
 
 sell = [
   "exit.x1",
@@ -27,7 +27,8 @@ sell = [
   "exit.x11r",
   "exit.x12",
   "exit.x13",
-  "exit.x14",
+  "exit.x14s",
+  "exit.x14d",
   "exit.x1r",
   "exit.x9f",
   "exit.x9p",
@@ -37,7 +38,7 @@ sell = [
 # (raise_candidate keeps it unless break-even is strictly higher).
 raise = [
   "pm.v2",
-  "pm.b1s_true",
+  "pm.b2be",
   "pm.b1s_struct",
   "pm.b10d",
   "pm.b3m",
@@ -48,8 +49,6 @@ raise = [
   "pm.b9_band",
   "pm.b7_absorb",
   "pm.b5_pb",
-  "pm.tp1.t1line",
-  "pm.tp1.d1line",
   "invalid.brk_b2",
   "invalid.brk_b2_kept",
   "invalid.rev_r2",

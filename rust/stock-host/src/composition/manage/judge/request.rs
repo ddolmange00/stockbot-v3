@@ -223,7 +223,7 @@ fn reads_print(sell: &SellRequest) -> bool {
                 | Cause::BandRejectTakeProfit
                 | Cause::BandUnclearHalf
                 | Cause::DaySurgePart
-                | Cause::SwingThirdPart
+                | Cause::Tp1Part
         )
 }
 

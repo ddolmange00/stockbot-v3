@@ -10103,47 +10103,63 @@ fn a_zone_breakout_lifts_neither_the_stop_nor_x_and_its_add_waits_for_tp1() {
     assert_eq!(zone.pending_add, Some("PM_ADD_ZONE_BREAKOUT"));
 }
 
-/// 2026-10-29 (the position-management audit's #9): a swing playbook lot — 100 at 1,500, its D1 ATR
-/// at entry 30 — whose day-0 D1 close 1,570 stands over 1,500 + ⌈2 × 30⌉ = 1,560 takes a third on
-/// day 1's first bar (`EXIT_SWING_THIRD_PART`, 33 shares), once; its trail then runs on the next
-/// bar (pm `b3s`): the highest D1 close since the fill less ⌈2 D1 ATR14⌉, under the raise's room
-/// floor (the close 1,575 less the entry ATR 30).
+/// 2026-10-29 (the lead's PM-1, the YouTube rulebook): a swing playbook lot — 100 at 1,500, its D1
+/// ATR at entry 30, no band and no swing high in the window: TP1 at the cap 1,500 + 3 × 30 = 1,590,
+/// drawn on its first bar. A print of 1,592 touches it — the first partial due (`PM_TP1_PART_DUE`),
+/// nothing sold on the print; the next bar sells a third (`EXIT_TP1_PART`, 33 shares), once. Once it
+/// filled, the rest's stop goes to the average plus the round trip (pm `b2be`, `BREAKEVEN_ARM`),
+/// with the room floor's ATR of room under the close 1,595.
 #[test]
-fn a_swing_lot_takes_a_third_two_atr_up_and_then_trails() {
+fn a_tp1_touch_sells_a_third_on_the_next_bar_and_then_the_rest_goes_to_break_even() {
     let (mut h, lot) = zone_lot(&[]);
     open_gates(&mut h, INSTRUMENT);
-    h.instrument(INSTRUMENT).book = Some(book(1_569, 1_570));
-    ladder_days(&mut h, 0, &[[1_545, 1_575, 1_570]]);
-    let third = h.bar_with(BarSpec::at(1, 1, [1_565, 1_575, 1_560, 1_570]));
-    let sold: Vec<_> = plans(&third)
+    h.instrument(INSTRUMENT).book = Some(book(1_589, 1_590));
+    let drawn = h.bar_with(BarSpec::at(0, 1, [1_500, 1_520, 1_495, 1_515]));
+    assert!(plans(&drawn).is_empty(), "{:?}", drawn.outputs);
+    let tp1 = h.lot(&lot).sidecar().expect("sidecar").to_string();
+    assert!(tp1.contains("1590"), "TP1 at the cap: {tp1}");
+    let touch = h.mark(INSTRUMENT, h.at(0, "09:40:00"), 1_592);
+    assert!(
+        plans(&touch).is_empty(),
+        "nothing sold on the print: {:?}",
+        touch.outputs
+    );
+    assert!(
+        touch.outputs.iter().any(|output| matches!(
+            output,
+            ManageOutput::Recorded { code, .. } if code == "PM_TP1_PART_DUE"
+        )),
+        "{:?}",
+        touch.outputs
+    );
+    let part = h.bar_with(BarSpec::at(0, 2, [1_585, 1_595, 1_580, 1_590]));
+    let sold: Vec<_> = plans(&part)
         .into_iter()
-        .filter(|(_, cause, _)| *cause == Cause::SwingThirdPart)
+        .filter(|(_, cause, _)| *cause == Cause::Tp1Part)
         .collect();
-    assert_eq!(sold.len(), 1, "{:?}", third.outputs);
+    assert_eq!(sold.len(), 1, "{:?}", part.outputs);
     let (side, qty, _, _) = order_of(&sold[0].2);
     assert_eq!((side, qty), (Side::Sell, 33));
     let intent = intent_of(&sold[0].2);
-    let at = h.at(1, "09:15:05");
+    let at = h.at(0, "09:45:05");
     h.submit(&intent, at);
-    h.fill(&intent, "fill-third", 33, 1_570, at);
+    h.fill(&intent, "fill-tp1-part", 33, 1_590, at);
     assert_eq!(h.state(&lot).qty(), shares(67));
 
-    let trail = h.bar_with(BarSpec::at(1, 2, [1_570, 1_580, 1_566, 1_575]));
+    let even = h.bar_with(BarSpec::at(0, 3, [1_590, 1_600, 1_585, 1_595]));
     assert!(
-        !plans(&trail)
+        !plans(&even)
             .iter()
-            .any(|(_, cause, _)| *cause == Cause::SwingThirdPart),
+            .any(|(_, cause, _)| *cause == Cause::Tp1Part),
         "once a lot: {:?}",
-        trail.outputs
+        even.outputs
     );
-    assert_eq!(
-        rung(&trail),
-        Some(Rule::StructureBreakeven),
-        "{:?}",
-        trail.outputs
-    );
+    assert_eq!(rung(&even), Some(Rule::BreakevenArm), "{:?}", even.outputs);
     let stop = h.state(&lot).stop().expect("stop").raw();
-    assert!(stop > 1_400 && stop <= 1_545, "{stop}");
+    assert!(
+        (1_500..=1_510).contains(&stop),
+        "the average plus the round trip: {stop}"
+    );
 }
 
 /// One run of the breakout above (`restart`: the runtime restored from its snapshot between the

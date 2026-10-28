@@ -692,8 +692,8 @@ pub(super) fn raise(
     lot.memory.unjudged.remove(RAISE_THROUGH_LEG_KEY);
     // 2026-10-28 (the position-management audit's #1, the coordinator's A): every raise_stop keeps
     // the price room over the stop — a stop over the decision price less 1.0 D1 ATR (a swing lot)
-    // or 0.5 (a day lot) is not raised. The stop in force stays (never lowered); the TP1 guard
-    // (`guard.set`) and X (`set_x`) are other paths. Recorded once per episode
+    // or 0.5 (a day lot) is not raised. The stop in force stays (never lowered). Recorded once per
+    // episode
     // (`PM_RAISE_HELD_NO_ROOM`), asked again on the next decision.
     if let Some(detail) = raise_without_room(lot, raise) {
         let fresh = lot

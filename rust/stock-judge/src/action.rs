@@ -52,8 +52,6 @@ pub enum Verb {
     /// a strong band) and `sell.part(THIRD, TAKE_PROFIT)` (a day lot's surge), on a bar. The host
     /// takes `ADVERSE` on a filing's event only and `TAKE_PROFIT` on a bar's only.
     SellPart,
-    /// FLOW-1018 §1-7: set the TP1 guard — half the lot's shares guarded at a level.
-    GuardSet,
     /// Ask for an add: a structural, ladder-leg or main entry, or a playbook trigger code.
     AskAdd,
     /// Withdraw the lot's planned and resting legs, with the cause.
@@ -97,14 +95,13 @@ pub enum Verb {
 
 impl Verb {
     /// Every verb.
-    pub const ALL: [Verb; 25] = [
+    pub const ALL: [Verb; 24] = [
         Verb::RaiseStop,
         Verb::SellProtective,
         Verb::SellDiscretionary,
         Verb::SellReduce,
         Verb::SellGuard,
         Verb::SellPart,
-        Verb::GuardSet,
         Verb::AskAdd,
         Verb::WithdrawLegs,
         Verb::DiscardRung,
@@ -134,7 +131,6 @@ impl Verb {
             Verb::SellReduce => "sell.reduce",
             Verb::SellGuard => "sell.guard",
             Verb::SellPart => "sell.part",
-            Verb::GuardSet => "guard.set",
             Verb::AskAdd => "ask_add",
             Verb::WithdrawLegs => "withdraw_legs",
             Verb::DiscardRung => "discard_rung",
@@ -158,7 +154,7 @@ impl Verb {
 
     const fn args(self) -> Args {
         match self {
-            Verb::RaiseStop | Verb::Freeze | Verb::LadderRevise | Verb::GuardSet => Args::Level,
+            Verb::RaiseStop | Verb::Freeze | Verb::LadderRevise => Args::Level,
             Verb::SellProtective
             | Verb::SellReduce
             | Verb::SellGuard

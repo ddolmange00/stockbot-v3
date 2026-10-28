@@ -88,7 +88,7 @@ pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
 };
 
 /// The level functions a bar's raise may name.
-const BAR_LEVELS: [&str; 13] = [
+const BAR_LEVELS: [&str; 14] = [
     "protected_zone_lo_less_cushion",
     "hl_less_cushion",
     "trail_swing_low",
@@ -99,6 +99,7 @@ const BAR_LEVELS: [&str; 13] = [
     "overheat_tighten_level",
     "absorb_x_less_cushion",
     "swing_trail_level",
+    "breakeven_after_tp1",
     "band_floor_less_cushion",
     "day_climax_low",
     "pyramid_pullback_stop",
@@ -140,7 +141,7 @@ pub(in crate::composition::manage) struct BarFacts {
     /// The latest completed D1 bar's low (FLOW-1018 §1-7 overheat tighten's level).
     pub(super) prior_d1_low: Option<Price>,
     /// The latest completed D1 bar's close and end, UTC ns (2026-10-29: the failed breakout's
-    /// judgment, `breakout_failed_d1`; the swing third's, `swing_third_due`).
+    /// judgment, `breakout_failed_d1`).
     pub(super) last_d1: Option<(Price, i64)>,
     /// The highest completed D1 close of the bars ended after the lot's first fill (2026-10-29:
     /// the swing trail's chandelier, `swing_trail_level`).
@@ -296,7 +297,7 @@ fn mark_part_taken(lot: &mut ManagedLot, cause: Cause) {
                 surge.part_taken = true;
             }
         }
-        Cause::SwingThirdPart => lot.memory.swing_third_taken = true,
+        Cause::Tp1Part => lot.memory.first_part_taken = true,
         _ => {}
     }
 }
@@ -545,6 +546,32 @@ fn settle_day(
         });
     }
     Ok(())
+}
+
+/// A raise clipped under the break-even before the TP1 partial sold (the lead's PM-1a): the
+/// record's code, and its episode mark in the lot's `unjudged` map.
+const RAISE_CAPPED_BEFORE_TP1: &str = "PM_RAISE_CAPPED_BEFORE_TP1";
+const RAISE_CAPPED_KEY: &str = "RAISE:CAPPED_BEFORE_TP1";
+
+/// 2026-10-29 (the lead's PM-1a): the highest stop a raise may reach before the lot's first
+/// partial at TP1 sold — one tick under the average plus the playbook's round trip, on the market's
+/// grid; `None` once it sold, for an older lot past TP1 (guarded or lined), for a lot that is no
+/// playbook lot on this bar, or off its scale.
+fn pre_tp1_cap(lot: &ManagedLot, facts: &BarFacts) -> Option<Price> {
+    if super::super::first_part_sold(lot)
+        || matches!(
+            lot.memory.tp.as_ref().map(|tp| tp.state.as_str()),
+            Some("Guarded" | "Lined")
+        )
+    {
+        return None;
+    }
+    let playbook = facts.playbook.as_ref()?;
+    let average = lot.state.avg_price();
+    let line = i128::from(average.raw())
+        + i128::from(average.raw()) * i128::from(playbook.breakeven_cost_bps) / 10_000;
+    let under = Price::new(i64::try_from(line - 1).ok()?, average.scale()).ok()?;
+    stock_data::tick::round_to_market_tick(lot.market(), under, RoundMode::Down).ok()
 }
 
 /// The machines of one bar for `lot`, composed and acted on (module doc).
@@ -1243,8 +1270,45 @@ pub(in crate::composition::manage) fn bar_tick(
     // ── the raise ──
     let mut raised = false;
     if let Some(planned) = settled.raise.as_ref().filter(|_| settled.raise_moves_stop) {
-        let to = align(planned.level)
+        let mut to = align(planned.level)
             .ok_or(ManageError::Internal("a raise compose moved off its grid"))?;
+        // 2026-10-29 (the lead's PM-1a, the YouTube rulebook): before the lot's first partial at
+        // TP1 sold, no raise reaches the average plus the round trip — clipped one tick under that
+        // line, its structural part landing (recorded once an episode); an older lot past TP1
+        // (guarded or lined) is not clipped.
+        let mut clipped_away = false;
+        match pre_tp1_cap(lot, &facts) {
+            Some(cap) if cap.scale() == to.scale() && to.raw() > cap.raw() => {
+                if lot
+                    .memory
+                    .unjudged
+                    .insert(RAISE_CAPPED_KEY.to_owned(), now)
+                    .is_none()
+                {
+                    work.output(super::super::ManageOutput::Recorded {
+                        position_id: lot.position_id.clone(),
+                        cause: Cause::Lattice,
+                        code: RAISE_CAPPED_BEFORE_TP1.to_owned(),
+                        detail: Some(format!(
+                            "{}: the stop {} clipped to {} - one tick under the average plus the \
+                             round trip until the TP1 partial sells",
+                            planned.row.row,
+                            to.raw(),
+                            cap.raw()
+                        )),
+                        intent_id: None,
+                    });
+                }
+                clipped_away = lot
+                    .state
+                    .stop()
+                    .is_some_and(|stop| stop.scale() == cap.scale() && stop.raw() >= cap.raw());
+                to = cap;
+            }
+            _ => {
+                lot.memory.unjudged.remove(RAISE_CAPPED_KEY);
+            }
+        }
         let code = planned
             .code
             .as_deref()
@@ -1262,12 +1326,9 @@ pub(in crate::composition::manage) fn bar_tick(
                 match raise_level(&machines, &planned.row) {
                     // FLOW-1018 §1-6: the support-confirmed raise — a true break-even or not.
                     Some("protected_zone_lo_less_cushion") => {
-                        Some(if planned.row.row == "b1s_true" {
-                            playbook_pm::BREAKEVEN_SUPPORT_CONFIRMED_CODE
-                        } else {
-                            playbook_pm::STRUCTURE_SUPPORT_CONFIRMED_CODE
-                        })
+                        Some(playbook_pm::STRUCTURE_SUPPORT_CONFIRMED_CODE)
                     }
+                    Some("breakeven_after_tp1") => Some(playbook_pm::BREAKEVEN_AFTER_TP1_CODE),
                     Some("trail_swing_low") => Some(playbook_pm::record_code(
                         RaiseReason::SwingLow,
                         &playbook.params,
@@ -1314,7 +1375,9 @@ pub(in crate::composition::manage) fn bar_tick(
         // 2026-10-28: a raise the room floor holds leaves the stop where it stands — the bar goes
         // on to its add, decided on that stop (compose's), as on a bar with no raise.
         let without_room = effect::raise_without_room(lot, &raise).is_some();
-        if effect::raise(work, lot, judgment, &raise, &under)? {
+        if clipped_away {
+            // The clipped level is no raise: the stop stands, the bar goes on to its add.
+        } else if effect::raise(work, lot, judgment, &raise, &under)? {
             raised = true;
         } else if !without_room {
             // A held raise: nothing more on this bar (`bar_step`).

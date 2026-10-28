@@ -411,46 +411,6 @@ impl LotCtx<'_> {
     }
 }
 
-/// FLOW-1018 §1-7: what would make the reducer refuse the TP1 guard now (`Tp1GuardSet`) — the
-/// lot not `OPEN` (a sale works), its entry or a leg working, an unknown buy — named for the
-/// deferral's record; `None` when nothing does.
-pub(super) fn tp1_guard_blocker(lot: &ManagedLot) -> Option<&'static str> {
-    if lot.state.stop().is_none() {
-        return Some("NO_STOP");
-    }
-    if lot.state.phase() != PositionPhase::Open {
-        return Some("SALE_WORKING");
-    }
-    if lot
-        .state
-        .entry()
-        .is_some_and(|entry| entry.status().is_open())
-    {
-        return Some("ENTRY_WORKING");
-    }
-    if lot
-        .state
-        .ladder()
-        .rungs()
-        .iter()
-        .any(|rung| rung.status().is_open())
-    {
-        return Some("LEG_WORKING");
-    }
-    if lot.state.has_unknown_buy() {
-        return Some("BUY_UNKNOWN");
-    }
-    if lot
-        .state
-        .exit_orders()
-        .values()
-        .any(|sale| sale.outstanding_raw() > 0)
-    {
-        return Some("SALE_WORKING");
-    }
-    None
-}
-
 impl Family for LotCtx<'_> {
     fn features(machine: &str, event: &str) -> &'static [&'static str] {
         match (machine, event) {
@@ -671,15 +631,17 @@ impl Family for LotCtx<'_> {
                 })
             }
             "lot_qty_ge_2" => truth(|c, _| Ok(c.lot.state.qty().raw() >= 2)),
-            "tp1_guard_blocked" => truth(|c, _| Ok(tp1_guard_blocker(c.lot).is_some())),
             // ── FLOW-1018 §1-7: the pyramid guard ('안전할 때만') ──
             // 1: after TP1 — the guard set, the day line set (G2 strategy audit M8: `Lined` is
             //    after TP1 too — a lot promoted to swing then reads its overheat and pyramid rows;
             //    a day lot still adds nothing, its rows' `profile_swing`), or waived (fewer than
             //    two shares, no lines) with a true break-even.
-            "tp1_guard_or_waived" => truth(|c, _| {
+            // 2026-10-29 (the lead's PM-1): after TP1 — the lot's first partial taken (PartDue), or an
+            // older lot guarded or lined; waived (no lines) with a true break-even.
+            "tp1_sold_or_waived" => truth(|c, _| {
                 Ok(match c.lot.memory.tp.as_ref().map(|tp| tp.state.as_str()) {
                     Some("Guarded" | "Lined") => true,
+                    Some("PartDue") => c.lot.memory.first_part_taken,
                     Some("Waived") => c.true_breakeven_done()?,
                     _ => false,
                 })
@@ -765,31 +727,21 @@ impl Family for LotCtx<'_> {
                 let state = c.lot.memory.tp.as_ref().map(|tp| tp.state.as_str());
                 Ok(match state {
                     Some("Lined") => true,
+                    // 2026-10-29 (PM-1): the TP1 half taken.
+                    Some("PartDue") if c.lot.memory.first_part_taken => true,
                     _ if c.lot.memory.day_surge.is_some() => true,
                     Some("Waived") => c.trail_low_over_breakeven(row)?,
                     _ => false,
                 })
             }),
             "swing_trail_known" => truth(|c, _| Ok(super::levels::swing_trail(c).is_some())),
-            // 2026-10-29 (the position-management audit's #9): the swing third — a completed D1
-            // close since the fill 2 D1 ATR (at entry) over the average, not taken yet; taken.
-            "swing_third_due" => truth(|c, _| {
-                let (Some((close, end)), Some(first), Some(atr)) = (
-                    c.bar()?.last_d1,
-                    c.lot.memory.first_fill_ns,
-                    c.lot.memory.atr_at_entry,
-                ) else {
-                    return Ok(false);
-                };
-                Ok(!c.lot.memory.swing_third_taken
-                    && end > first
-                    && stock_strategy::playbook::profile::swing_third_due(
-                        close,
-                        c.lot.state.avg_price(),
-                        atr,
-                    ))
+            // 2026-10-29 (the lead's PM-1): TP1 reached (pm.tp1 PartDue), its partial not taken yet
+            // (exit x14s / x14d); the partial sold (a fill) — the rest's break-even (pm b2be).
+            "tp1_part_due" => truth(|c, _| {
+                Ok(!c.lot.memory.first_part_taken
+                    && c.lot.memory.tp.as_ref().map(|tp| tp.state.as_str()) == Some("PartDue"))
             }),
-            "swing_third_taken" => truth(|c, _| Ok(c.lot.memory.swing_third_taken)),
+            "first_part_sold" => truth(|c, _| Ok(super::super::first_part_sold(c.lot))),
             // G2 strategy audit L2: a day lot's intraday climax latched (pm `b10d`).
             "day_climax_seen" => truth(|c, _| Ok(c.lot.memory.day_climax.is_some())),
             // The surge's third: once, on the surge itself (2026-10-29, audit #4: the break-even
@@ -856,16 +808,6 @@ impl Family for LotCtx<'_> {
                     return Ok(false);
                 };
                 Ok(level.scale() == stop.scale() && level.raw() > stop.raw())
-            }),
-            "zone_raise_ge_true_be" => truth(|c, _| {
-                let (Some(level), Some(line)) = (
-                    super::levels::protected_zone_level(c),
-                    c.true_breakeven_line()?,
-                ) else {
-                    return Ok(false);
-                };
-                Ok(level.scale() == c.lot.state.avg_price().scale()
-                    && i128::from(level.raw()) >= line)
             }),
             "true_breakeven_done" => truth(|c, _| c.true_breakeven_done()),
             "pm_variant_mom" => truth(|c, _| {

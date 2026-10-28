@@ -188,11 +188,15 @@ pub enum Tp1Mark {
     /// G2 safety audit 2 LOW ⑥: the TP1 line's sale ended with the lot still holding shares —
     /// asked again (`PM_TP1_LINE_SELL_RETRY`, the day lot's own word).
     LineSellRetry,
+    /// 2026-10-29 (the lead's PM-1): TP1 touched — the first partial due (`PM_TP1_PART_DUE`; the
+    /// exit table sells it on the lot's next bar). `GuardSet`, `Deferred`'s guard wait, `WaivedQty`,
+    /// `LineSet`, `LineSell` and `LineSellRetry` are older lots' records, no longer made.
+    PartDue,
 }
 
 impl Tp1Mark {
     /// Every record.
-    pub const ALL: [Tp1Mark; 10] = [
+    pub const ALL: [Tp1Mark; 11] = [
         Tp1Mark::Set,
         Tp1Mark::LineUnknown,
         Tp1Mark::GuardSet,
@@ -203,6 +207,7 @@ impl Tp1Mark {
         Tp1Mark::LineSet,
         Tp1Mark::LineSell,
         Tp1Mark::LineSellRetry,
+        Tp1Mark::PartDue,
     ];
 
     /// The reason registry's code (owner `pm`).
@@ -219,6 +224,7 @@ impl Tp1Mark {
             Tp1Mark::LineSet => "PM_TP1_LINE_SET",
             Tp1Mark::LineSell => "PM_TP1_LINE_SELL",
             Tp1Mark::LineSellRetry => "PM_TP1_LINE_SELL_RETRY",
+            Tp1Mark::PartDue => "PM_TP1_PART_DUE",
         }
     }
 

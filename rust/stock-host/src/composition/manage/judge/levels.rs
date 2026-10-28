@@ -21,11 +21,12 @@ pub(super) fn level(name: &str, c: &LotCtx<'_>, row: &FeatureRow<'_>) -> Option<
         // FLOW-1018 §1-6: the support-confirmed raise ([`protected_zone_level`]).
         "protected_zone_lo_less_cushion" => protected_zone_level(c),
         // FLOW-1018 §1-7: the TP1 guard's line; the overheat tighten.
-        "tp1_guard_line" => tp1_guard_line(c.lot),
         "overheat_tighten_level" => overheat_tighten_level(c),
         "absorb_x_less_cushion" => absorb_floor(c),
         // FIX-1025 H6: the pullback-low pyramid's stop ([`pyramid_pullback_stop`]).
         "pyramid_pullback_stop" => pyramid_pullback_stop(c, row),
+        // 2026-10-29 (the lead's PM-1): the rest's break-even once the TP1 partial sold.
+        "breakeven_after_tp1" => breakeven_after_tp1(c),
         // FLOW-1018 §1-7 '구현 10-18 — 프로필': the swing trail, a swing breakout's floor.
         "swing_trail_level" => swing_trail(c),
         "band_floor_less_cushion" => band_floor(c.lot),
@@ -145,6 +146,21 @@ pub(super) fn swing_trail(c: &LotCtx<'_>) -> Option<Price> {
     )
 }
 
+/// 2026-10-29 (the lead's PM-1): the average plus the round trip a true break-even keeps, up on the
+/// market's tick grid — a stop aligned down from it is still at or over the line
+/// (`true_breakeven_done` then holds); none for a lot that is no playbook lot on this bar.
+fn breakeven_after_tp1(c: &LotCtx<'_>) -> Option<Price> {
+    let line = c.true_breakeven_line().ok()??;
+    let scale = c.lot.state.avg_price().scale();
+    let exact = Price::new(i64::try_from(line).ok()?, scale).ok()?;
+    stock_data::tick::round_to_market_tick(
+        c.lot.market(),
+        exact,
+        stock_domain::numeric::RoundMode::Up,
+    )
+    .ok()
+}
+
 /// FLOW-1018 §1-7 '프로필' (swing): a strong band broken out of, confirmed — the floor just under
 /// it (`manage/profile.rs` `BandMemory::breakout_floor`), on the lot's scale.
 pub(super) fn band_floor(lot: &super::super::ManagedLot) -> Option<Price> {
@@ -154,14 +170,6 @@ pub(super) fn band_floor(lot: &super::super::ManagedLot) -> Option<Price> {
         .as_ref()?
         .breakout_floor
         .filter(|floor| floor.scale() == scale)
-}
-
-/// FLOW-1018 §1-7: the TP1 guard's line, `TP1 − ⌈0.3·D⌉` (`playbook::tp1::split_line`) over the
-/// lot's TP1 and the D1 ATR frozen at entry; none before the lines are drawn.
-pub(super) fn tp1_guard_line(lot: &super::super::ManagedLot) -> Option<Price> {
-    let tp1 = lot.memory.tp.as_ref()?.tp1?;
-    let d = lot.memory.atr_at_entry?;
-    stock_strategy::playbook::tp1::split_line(tp1, d)
 }
 
 /// FLOW-1018 §1-7 (G-8, STRATEGY §7-1 step 3): the overheat tighten — the prior completed D1

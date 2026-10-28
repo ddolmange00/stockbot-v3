@@ -1,7 +1,6 @@
-//! The TP1 guard's tables (`plan/impl/FLOW-1018.md` §1-7; lead T1.7 decision: one lot, the
-//! guard): `pm.tp1` on hand-traced prints — the touch guards half (and withdraws the legs), a
-//! touch while a sale or a buy works is deferred and recorded and the guard set once nothing
-//! blocks it, fewer than two shares waives it — and exit `x3g`, the guard's stop, ranked right
+//! TP1's tables (`plan/impl/FLOW-1018.md` §1-7; 2026-10-29, the lead's PM-1): `pm.tp1` on
+//! hand-traced prints — the touch makes the lot's first partial due (and withdraws the legs), an
+//! older lot's deferred touch too — and exit `x3g`, an older lot's guard's stop, ranked right
 //! after the lot's own stop.
 
 mod common;
@@ -40,18 +39,17 @@ fn the_tp1_table_loads_and_its_rows_are_ranked() {
         .expect("ranked");
 }
 
-/// | # | state | actionable | mark / TP1 | ≥ 2 shares | blocked | row |
-/// |---|---|---|---|---|---|---|
-/// | 0 | Set | T | 110 / 108 | T | F | t1guard → Guarded |
-/// | 1 | Set | T | 110 / 108 | T | T | t1defer → Deferred |
-/// | 2 | Set | T | 110 / 108 | F | F | t1waive → Waived |
-/// | 3 | Set | T | 105 / 108 | T | F | default |
-/// | 4 | Deferred | T | 100 / 108 | T | F | d1guard → Guarded (the touch happened) |
-/// | 5 | Deferred | T | 110 / 108 | T | T | default (still blocked) |
-/// | 6 | Guarded | T | 110 / 108 | T | F | t0 |
-/// | 7 | Set, a day lot | T | 110 / 108 | T | T | t1line → Lined (FLOW-1018 §1-7 '프로필': every share's stop to the line) |
-/// | 8 | Deferred, a day lot | T | 100 / 108 | T | F | d1line → Lined |
-/// | 9 | Lined | T | 110 / 108 | T | F | t0 |
+/// 2026-10-29 (the lead's PM-1): the touch makes the first partial due — no guard, no line.
+///
+/// | # | state | actionable | mark / TP1 | row |
+/// |---|---|---|---|---|
+/// | 0 | Set | T | 110 / 108 | t1part → PartDue |
+/// | 1 | Set | T | 105 / 108 | default |
+/// | 2 | Set | F | 110 / 108 | default (an unactionable print touches nothing) |
+/// | 3 | Deferred (an older lot's) | T | 100 / 108 | d1part → PartDue (the touch happened) |
+/// | 4 | Guarded (an older lot's) | T | 110 / 108 | t0 |
+/// | 5 | Lined (an older lot's) | T | 110 / 108 | t0 |
+/// | 6 | PartDue | T | 110 / 108 | t0 |
 #[test]
 fn the_tp1_table_follows_the_traced_prints() {
     let catalogue = catalogue();
@@ -60,38 +58,29 @@ fn the_tp1_table_follows_the_traced_prints() {
         mark(Tp1State::Set),
         mark(Tp1State::Set),
         mark(Tp1State::Set),
-        mark(Tp1State::Set),
-        mark(Tp1State::Deferred),
         mark(Tp1State::Deferred),
         mark(Tp1State::Guarded),
-        mark(Tp1State::Set),
-        mark(Tp1State::Deferred),
         mark(Tp1State::Lined),
+        mark(Tp1State::PartDue),
     ];
     let input = MatrixInput {
         columns: ColumnInput::new(
-            10,
+            7,
             [
-                ("mark_actionable", pattern("TTTTTTTTTT")),
+                ("mark_actionable", pattern("TTFTTTT")),
                 (
                     "mark_raw",
                     Column::Number(vec![
                         num(110),
-                        num(110),
-                        num(110),
                         num(105),
-                        num(100),
-                        num(110),
-                        num(110),
                         num(110),
                         num(100),
+                        num(110),
+                        num(110),
                         num(110),
                     ]),
                 ),
-                ("tp1_line", Column::Number(vec![num(108); 10])),
-                ("lot_qty_ge_2", pattern("TTFTTTTTTT")),
-                ("tp1_guard_blocked", pattern("FTFFFTFTFF")),
-                ("profile_day", pattern("FFFFFFFTTT")),
+                ("tp1_line", Column::Number(vec![num(108); 7])),
             ],
         )
         .expect("columns"),
@@ -102,60 +91,30 @@ fn the_tp1_table_follows_the_traced_prints() {
     let rows: Vec<String> = out.iter().map(chain_row).collect();
     assert_eq!(
         rows,
-        [
-            "t1guard", "t1defer", "t1waive", "default", "d1guard", "default", "t0", "t1line",
-            "d1line", "t0"
-        ]
+        ["t1part", "default", "default", "d1part", "t0", "t0", "t0"]
     );
     let next = |i: usize| match &out[i].chain {
         Outcome::Decided(decision) => Some(decision.next),
         _ => None,
     };
-    assert_eq!(next(0), Some(Tp1State::Guarded));
-    assert_eq!(next(1), Some(Tp1State::Deferred));
-    assert_eq!(next(2), Some(Tp1State::Waived));
-    assert_eq!(next(4), Some(Tp1State::Guarded));
-    assert_eq!(next(7), Some(Tp1State::Lined));
-    assert_eq!(next(8), Some(Tp1State::Lined));
-    if let Outcome::Decided(decision) = &out[7].chain {
-        let verbs: Vec<(Verb, Vec<String>)> = decision
-            .actions
-            .iter()
-            .map(|action| (action.verb, action.args.clone()))
-            .collect();
-        assert_eq!(
-            verbs,
-            [
-                (Verb::RaiseStop, vec!["tp1_guard_line".to_owned()]),
-                (Verb::WithdrawLegs, vec!["PM_TP1_LEGS_WITHDRAWN".to_owned()]),
-            ],
-            "a day lot's TP1 sells nothing either: every share's stop to the line"
-        );
-    }
-    if let Outcome::Decided(decision) = &out[0].chain {
-        let verbs: Vec<(Verb, Vec<String>)> = decision
-            .actions
-            .iter()
-            .map(|action| (action.verb, action.args.clone()))
-            .collect();
-        assert_eq!(
-            verbs,
-            [
-                (Verb::GuardSet, vec!["tp1_guard_line".to_owned()]),
-                (Verb::WithdrawLegs, vec!["PM_TP1_LEGS_WITHDRAWN".to_owned()]),
-            ],
-            "TP1 sells nothing: the guard, and the legs withdrawn"
-        );
-    }
-    if let Outcome::Decided(decision) = &out[1].chain {
-        assert!(
-            decision
+    assert_eq!(next(0), Some(Tp1State::PartDue));
+    assert_eq!(next(3), Some(Tp1State::PartDue));
+    for i in [0, 3] {
+        if let Outcome::Decided(decision) = &out[i].chain {
+            let verbs: Vec<(Verb, Vec<String>)> = decision
                 .actions
                 .iter()
-                .any(|action| action.verb == Verb::Record
-                    && action.args == ["PM_TP1_GUARD_DEFERRED"]),
-            "a deferred touch is recorded, never dropped"
-        );
+                .map(|action| (action.verb, action.args.clone()))
+                .collect();
+            assert_eq!(
+                verbs,
+                [
+                    (Verb::Record, vec!["PM_TP1_PART_DUE".to_owned()]),
+                    (Verb::WithdrawLegs, vec!["PM_TP1_LEGS_WITHDRAWN".to_owned()]),
+                ],
+                "the touch sells on the next bar (exit x14s / x14d): recorded, the legs withdrawn"
+            );
+        }
     }
 }
 

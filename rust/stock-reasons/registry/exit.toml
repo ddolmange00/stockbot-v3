@@ -236,9 +236,9 @@ severity = "notice"
 measure = ["exit_attribution"]
 
 [[reason]]
-code = "EXIT_SWING_THIRD_PART"
-ko = "스윙 — 일봉 종가가 평단 + 진입 일봉 ATR 2 배 위, 보유의 3분의 1 익절(로트에 한 번), 나머지는 추적 손절"
-detail = "관리 감사 #9(10-29): 완료된 일봉 종가 기준. 그 뒤 손절은 일봉 높은 저점 − 0.5 ATR 와 체결 뒤 최고 일봉 종가 − 2 ATR 중 높은 쪽으로 올린다(현재가에서 진입 ATR 1 배 여유). 사람 로트는 팔지 않는다"
+code = "EXIT_TP1_PART"
+ko = "TP1 도달 — 첫 일부 익절(스윙 3분의 1 · 단타 절반, 로트에 한 번), 팔린 뒤 나머지 손절은 평단 + 왕복 비용"
+detail = "리드 결정 PM-1(10-29, 유튜브 규칙집): 첫 벽(TP1)에서 실제로 일부를 판 뒤에만 나머지를 본절에 둔다. TP1 은 체결가 터치로 잡고 다음 봉에 판다. 그 전에는 어떤 손절 상향도 평단 + 왕복 비용에 닿지 않는다(한 틱 아래로 자름). 사람 로트는 팔지 않는다"
 kind = "decision"
 severity = "notice"
 measure = ["exit_attribution"]
