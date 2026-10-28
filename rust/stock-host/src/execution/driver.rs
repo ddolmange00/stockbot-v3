@@ -2428,6 +2428,8 @@ impl ExecdDriver {
                         .order_id()
                         .map(|id| (id.as_str(), booked.record.state()))
                 }));
+            // US: the trade date's opening cash, what the working buys' hold is counted from.
+            self.papers[paper].venue.note_day_open_cash(now.unix_ns);
             let cash = self.papers[paper].venue.cash_observation(now.unix_ns);
             if self.papers[paper].venue.cash_due(&cash) {
                 match host.publish_broker_cash(cash.clone(), now) {

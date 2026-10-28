@@ -976,7 +976,7 @@ pub(crate) fn broker_cash_of(
         ),
         (Some(_), None, Some(Err(missing))) => unjudgeable(
             format!(
-                "모의 해외 잔고 응답은 달러 총평가금액을 적지 않아 보유 평가금액 합 · 주문가능현금 · 미체결 매수 금액을 더하는데 {missing} — 일부만 더하지 않음"
+                "모의 해외 잔고 응답은 달러 총평가금액을 적지 않아 보유 평가금액 합 · 주문가능현금 · 걸린 매수가 묶은 현금을 더하는데 {missing} — 일부만 더하지 않음"
             ),
             &format!("{file} broker_cash.balance"),
             "값 없음",
@@ -1028,14 +1028,16 @@ pub(crate) fn broker_cash_of(
 }
 
 /// How a US account's total is made ([`us_total_eval`]).
-pub(super) const US_TOTAL_EVAL_BASIS: &str = "보유 평가금액 합 + 주문가능현금 + 미체결 매수 금액 — 증권사 달러 값을 서버가 더함(모의 해외는 달러 총평가금액을 적지 않음)";
+pub(super) const US_TOTAL_EVAL_BASIS: &str = "보유 평가금액 합 + 주문가능현금 + 걸린 매수가 묶은 현금 — 증권사 달러 값을 서버가 더함(모의 해외는 달러 총평가금액을 적지 않음 · 묶은 현금 = 거래일 시작 주문가능현금 + 오늘 매도 − 매수 − 수수료표 수수료 − 지금 주문가능현금, 걸린 매수 없으면 0)";
 
 /// A US account's total (정민님 2026-10-27 "왜 미장은 총 평가금액이 없냐" · "핵심인건데"): KIS 모의
 /// 해외 states none in dollars — its totals block (`account_totals`) is KRW-scale and mixes
 /// currencies, so it is not read — and funds the account as orderable USD (USD deposit 0). So the
 /// total is the broker's own dollar pieces added: Σ 평가금액 of the balance's holding rows
 /// (`VTTS3012R`, every row the answer counts), the orderable cash (`VTTS3007R`) and the cash
-/// today's working buys hold (execd's `unfilled_buy_amount`, `VTTS3035R`). Every piece or none:
+/// today's working buys hold out of it (execd's `unfilled_buy_amount`: zero with none working,
+/// else the day's flows from the trade date's opening cash less the orderable cash — KIS's hold
+/// is not 미체결수량 × 주문단가, 2026-10-29). Every piece or none:
 /// `Err` names the missing pieces, never a partial total.
 fn us_total_eval(balance: &Value, cash: &Value) -> Result<Exact, String> {
     let mut missing: Vec<String> = Vec::new();
@@ -1073,7 +1075,7 @@ fn us_total_eval(balance: &Value, cash: &Value) -> Result<Exact, String> {
     }
     let unfilled = balance.get("unfilled_buy_amount").and_then(money_of);
     if unfilled.is_none() {
-        missing.push("미체결 매수 금액 없음(주문 조회 전이거나 가격 없는 매수 행)".to_string());
+        missing.push("걸린 매수가 묶은 현금 없음(오늘 주문 조회 전, 걸린 매수가 있는데 execd 가 거래일 시작 현금을 보지 못함, 또는 읽지 못한 주문 행)".to_string());
     }
     if !missing.is_empty() {
         return Err(missing.join(" · "));
@@ -2308,7 +2310,7 @@ mod tests {
         assert_eq!(cash["total_eval"], Value::Null);
         let why = cash["total_eval_blank_reason"]["text"].as_str().unwrap();
         assert!(why.contains("보유 행이 0개뿐(응답이 센 종목 1개)"), "{why}");
-        assert!(why.contains("미체결 매수 금액 없음"), "{why}");
+        assert!(why.contains("걸린 매수가 묶은 현금 없음"), "{why}");
         assert!(!why.contains("99990000"), "{why}");
         assert!(
             crate::surface_http::blank::reasonless_nulls(&cash).is_empty(),
@@ -2381,7 +2383,7 @@ mod tests {
         assert!(cash["total_eval"].is_null());
         assert!(cash["total_eval_basis"].is_null());
         let why = cash["total_eval_blank_reason"]["text"].as_str().unwrap();
-        assert!(why.contains("미체결 매수 금액 없음"), "{why}");
+        assert!(why.contains("걸린 매수가 묶은 현금 없음"), "{why}");
         assert!(why.contains("일부만 더하지 않음"), "{why}");
         // A row without its 평가금액, and an answer that counts more names than it lists.
         let rows = json!([{"symbol": "EXEL"}]);

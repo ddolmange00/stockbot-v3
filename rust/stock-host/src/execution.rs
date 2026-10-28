@@ -1137,17 +1137,17 @@ pub struct BrokerBalanceFacts {
     /// today's order rows' `ft_ccld_amt3` of sells, `VTTS3035R`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sell_amount_today: Option<Money>,
-    /// 미체결 매수 금액 — the cash the account's working buy orders hold, as the
-    /// broker's today's-orders rows state it (US `VTTS3035R`: Σ 미체결수량
-    /// `nccs_qty` × 주문단가 `ft_ord_unpr3` over the buy rows, `sll_buy_dvsn_cd`
-    /// 02), at the account's money scale. KIS 모의 해외 funds the account as
-    /// orderable USD (its USD deposit stays 0), and a working buy takes its
-    /// amount out of that orderable figure — so the desk's US 총평가금액 is the
-    /// holdings' value + orderable cash + this (정민님 2026-10-27 "왜 미장은 총
-    /// 평가금액이 없냐"). `None` when not read (KR: the broker states
-    /// 총평가금액 itself; a read of another day) or when a buy row with an open
-    /// quantity has no readable price — never a partial sum. Absent from the
-    /// frame when `None`.
+    /// The cash the account's working buy orders hold out of 주문가능현금 (US), at the
+    /// account's money scale. KIS 모의 해외 funds the account as orderable USD (its USD
+    /// deposit stays 0), so the desk's US 총평가금액 is the holdings' value + orderable cash +
+    /// this (정민님 2026-10-27 "왜 미장은 총평가금액이 없냐"). Zero with no working buy in
+    /// today's order rows (`VTTS3035R`); with working buys, the account's cash by the day's
+    /// flows (the trade date's opening 주문가능현금 + sold − bought − fees by the fee schedule)
+    /// less 주문가능현금 — KIS's hold is not their 미체결수량 × 주문단가 (2026-10-29: ~$4,650
+    /// less, the total counted it twice), `KisPaperVenue::us_unfilled_buys`. `None` when not
+    /// read (KR: the broker states 총평가금액 itself; a read of another day), when working
+    /// buys meet no opening cash of the date, or when a figure is unreadable — never a partial
+    /// sum. Absent from the frame when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfilled_buy_amount: Option<Money>,
     /// The account-totals block of the answer as the broker wrote it, by KIS

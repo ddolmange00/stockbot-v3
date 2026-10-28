@@ -1362,6 +1362,19 @@ pub struct KisPaperVenue {
     /// `(trade date, ODNO without zeros)` as [`KisPaperVenue::note_execd_states`] last stated
     /// them: their broker rows hold no cash ([`KisPaperVenue::us_unfilled_buys`]).
     execd_terminal: BTreeSet<(String, String)>,
+    /// US: the account's cash at the start of its trade date
+    /// ([`KisPaperVenue::note_day_open_cash`]) — what [`KisPaperVenue::us_unfilled_buys`] counts
+    /// the day's flows from.
+    day_open_cash: Option<DayOpenCash>,
+}
+
+/// 주문가능현금 (`VTTS3007R`) of a US trade date read before any order row of that date
+/// existed ([`KisPaperVenue::note_day_open_cash`]): KIS's overnight batch has settled the account
+/// by then (07:28–07:36 KST, before the ET date turns), and nothing of the date holds or moves it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DayOpenCash {
+    trade_date: String,
+    cash: Money,
 }
 
 impl std::fmt::Debug for KisPaperVenue {
@@ -1460,6 +1473,7 @@ impl KisPaperVenue {
             sealed: BTreeMap::new(),
             sealed_swept: None,
             execd_terminal: BTreeSet::new(),
+            day_open_cash: None,
         })
     }
 
@@ -1904,6 +1918,43 @@ impl KisPaperVenue {
             .filter_map(|(id, _)| split_broker_order_id(id))
             .map(|(trade_date, odno)| (trade_date, odno_key(&odno)))
             .collect();
+    }
+
+    /// US: notes the account's cash at the start of its trade date — 주문가능현금 (`VTTS3007R`)
+    /// read on the date, no later than a today's-orders read (`VTTS3035R`) of the date with no
+    /// row at all, so no order of the date had held or moved it. Called each tick before
+    /// [`KisPaperVenue::cash_observation`]; the newest such reading stands until the date's first
+    /// row, then stays for the date. KR: nothing (the broker states 총평가금액 itself).
+    pub fn note_day_open_cash(&mut self, now_ns: i64) {
+        if self.paper_market() != PaperMarket::Us {
+            return;
+        }
+        let cache = self.io.account_cache_at(now_ns);
+        let (Some(orders), Some(power)) = (cache.today_orders, cache.us_buying_power) else {
+            return;
+        };
+        let today = self.trade_date(now_ns);
+        if orders.value.0 != today
+            || !orders.value.1.rows.is_empty()
+            || orders.at_ns > now_ns
+            || power.at_ns > orders.at_ns
+            || self.trade_date(power.at_ns) != today
+        {
+            return;
+        }
+        let scale = self.config.money_scale;
+        if let Some(cash) = power
+            .value
+            .ord_psbl_frcr_amt
+            .and_then(|value| value.units_at(scale))
+            .filter(|raw| *raw >= 0)
+            .and_then(|raw| Money::new(raw, scale).ok())
+        {
+            self.day_open_cash = Some(DayOpenCash {
+                trade_date: today,
+                cash,
+            });
+        }
     }
 
     /// Hands `intent_id` to an operator with `reason` (a fixed sentence), as
@@ -2832,7 +2883,11 @@ impl KisPaperVenue {
                 let unheld = balance
                     .as_ref()
                     .is_some_and(|facts| facts.held_instruments == Some(0));
-                if unheld { orderable.or(deposit) } else { deposit }
+                if unheld {
+                    orderable.or(deposit)
+                } else {
+                    deposit
+                }
             }
             (_, deposit) => deposit,
         };
@@ -2921,26 +2976,35 @@ impl KisPaperVenue {
         ))
     }
 
-    /// 미체결 매수 금액 of today's US order rows (`VTTS3035R`): Σ `nccs_qty` × `ft_ord_unpr3`
-    /// over the buy rows (`sll_buy_dvsn_cd` 02, not refused, not a cancel request) with an open
-    /// quantity, at the account's money scale. `None` without today's read, or when such a row's
-    /// quantity or price is unreadable or zero-priced — never a partial sum
-    /// ([`BrokerBalanceFacts::unfilled_buy_amount`]).
+    /// The cash the US account's working buys hold out of 주문가능현금 as of `now_ns`
+    /// ([`BrokerBalanceFacts::unfilled_buy_amount`]), at the account's money scale.
     ///
-    /// A row counts only while the order may still work: a row of one of execd's orders execd's
-    /// own book has sealed ([`KisPaperVenue::note_execd_states`] — matched by the row's `odno`
-    /// to the broker id's ODNO, zeros dropped, on the read's trade date) holds nothing, whatever
-    /// its 미체결수량 still says — the paper rows keep a `DAY` buy's open quantity after it
-    /// expired (2026-10-28 IBM, after KIS's overnight batch had released the hold). A row of an
-    /// order execd does not know (an order placed by hand) or holds working counts.
+    /// No working buy in today's order rows (`VTTS3035R`): zero — 주문가능현금 is then the
+    /// account's cash. A buy row works while it is a buy (`sll_buy_dvsn_cd` 02), not refused,
+    /// not a cancel request, has an open quantity, and is not one of execd's orders execd's own
+    /// book has sealed ([`KisPaperVenue::note_execd_states`] — the paper rows keep a `DAY` buy's
+    /// open quantity after it expired, 2026-10-28 IBM).
+    ///
+    /// With working buys, what KIS 모의 해외 holds for them is not their 미체결수량 × 주문단가:
+    /// it held more than that on 10-28 04:21 KST and less on 10-29 (seven buys of $7,390.58,
+    /// about $2,725 taken out of 주문가능현금; GLBE $2,738.96 sent 22:34 KST moved it not at all —
+    /// the desk's US total counted ~$4,650 twice, 정민님 "왜 총 시드가 늘어나냐"). So the hold is
+    /// the account's cash by the day's flows less 주문가능현금: the cash at the start of the
+    /// trade date ([`KisPaperVenue::note_day_open_cash`]) + today's sold − today's bought
+    /// (`ft_ccld_amt3`, [`KisPaperVenue::us_day_amounts`]) − their fees by the account's fee
+    /// schedule (`[U]` — KIS states no US paper fee; its schedule is the honest prior), never
+    /// below zero (the schedule may charge a little more than KIS does). `None` without today's
+    /// read, without the date's opening cash (execd started after the date's first order), or
+    /// when a figure it needs is unreadable — never a partial sum.
     fn us_unfilled_buys(&self, now_ns: i64) -> Option<Money> {
         let cache = self.io.account_cache_at(now_ns);
         let orders = cache.today_orders?;
-        if orders.value.0 != self.trade_date(now_ns) {
+        let today = self.trade_date(now_ns);
+        if orders.value.0 != today {
             return None;
         }
         let scale = self.config.money_scale;
-        let mut held = 0_i64;
+        let mut working = false;
         for row in &orders.value.1.rows {
             let field = |name: &str| row.fields.get(name).map(|value| value.trim());
             // A refused order or a cancel request row holds no cash (`rjct_rson`,
@@ -2958,17 +3022,52 @@ impl KisPaperVenue {
             }) {
                 continue;
             }
-            let open = field("nccs_qty").and_then(stock_broker_kis::value::parse_count)?;
-            if open == 0 {
+            if field("nccs_qty").and_then(stock_broker_kis::value::parse_count)? > 0 {
+                working = true;
+            }
+        }
+        if !working {
+            return Money::new(0, scale).ok();
+        }
+        let open = self
+            .day_open_cash
+            .as_ref()
+            .filter(|open| open.trade_date == today && open.cash.scale() == scale)?;
+        let (bought, sold) = self.us_day_amounts(now_ns)?;
+        let mut fees = 0_i64;
+        for row in &orders.value.1.rows {
+            let field = |name: &str| row.fields.get(name).map(|value| value.trim());
+            let filled = field("ft_ccld_qty")
+                .and_then(stock_broker_kis::value::parse_count)
+                .unwrap_or(0);
+            if filled == 0 {
                 continue;
             }
-            let price = field("ft_ord_unpr3")
+            let side = match field("sll_buy_dvsn_cd") {
+                Some("02") => Side::Buy,
+                Some("01") => Side::Sell,
+                _ => return None,
+            };
+            let price = field("ft_ccld_unpr3")
                 .and_then(KisDecimal::parse)
-                .and_then(|value| value.units_at(scale))
-                .filter(|raw| *raw > 0)?;
-            held = held.checked_add(price.checked_mul(i64::try_from(open).ok()?)?)?;
+                .and_then(|value| average_price(MarketId::Us, value, side))?;
+            let qty = Qty::new(i64::try_from(filled).ok()?, 0).ok()?;
+            let fee = self.config.costs.fill_fee(side, price, qty, scale).ok()?;
+            fees = fees.checked_add(fee.raw())?;
         }
-        Money::new(held, scale).ok()
+        let orderable = cache
+            .us_buying_power
+            .as_ref()
+            .filter(|power| power.at_ns <= now_ns)
+            .and_then(|power| power.value.ord_psbl_frcr_amt)
+            .and_then(|value| value.units_at(scale))?;
+        let cash = open
+            .cash
+            .raw()
+            .checked_add(sold.raw())?
+            .checked_sub(bought.raw())?
+            .checked_sub(fees)?;
+        Money::new(cash.checked_sub(orderable)?.max(0), scale).ok()
     }
 
     /// Whether `observation` is worth a frame to the runner: another quality
