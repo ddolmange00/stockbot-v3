@@ -1290,6 +1290,11 @@ fn compute(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
         }
     };
     let filters = Filters::of(pairs);
+    // Where a slow computation's time went (`blocking::Parts`: observation only).
+    let mut parts = crate::surface_http::blocking::Parts::new(
+        "setup_screen.compute",
+        market.code().to_string(),
+    );
     let root = store.instrument().root();
     let features = root.join("data").join(LAKE_FEATURES);
     let set_path = format!(
@@ -1370,6 +1375,7 @@ fn compute(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
             );
         }
     };
+    parts.mark("latest_run");
     let canonical = root.join("data").join(LAKE_CANONICAL);
     let master = match stock_symbol::arrow_io::load_committed_cached(&canonical, market) {
         Ok(master) => Ok(master),
@@ -1381,7 +1387,9 @@ fn compute(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
             Err(e.to_string())
         }
     };
+    parts.mark("master");
     let join = runner_index(store.runtime_config(), market);
+    parts.mark("runner_index");
     if join.status != "READY"
         && let Some(reason) = &join.reason
     {
@@ -1393,6 +1401,7 @@ fn compute(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
         .configured()
         .then(|| InstrumentMap::load_cached(&config.shadow_configs));
     let gates = GateBook::load(config, now_ns);
+    parts.mark("gates");
     let mut rows = rows_of(
         &run,
         market,
@@ -1402,6 +1411,8 @@ fn compute(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
         instruments.as_ref(),
         &gates,
     );
+    parts.mark("rows");
+    parts.note("rows", json!(rows.len()));
     let unnamed = rows.iter().filter(|r| r.symbol.is_none()).count();
     if unnamed > 0 && master.is_ok() {
         gaps.push(gap(
@@ -1414,6 +1425,7 @@ fn compute(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
     }
     let facet_counts = facets(&rows, join.unjoined.as_ref());
     gaps.extend(rank_rows(&mut rows, store.runtime_config(), now_ns));
+    parts.mark("rank");
     rows.retain(|row| filters.keeps(row));
     order(&mut rows);
     // Each row's price now (FIX-1021 B4): the lists' quote column over the rows' symbols — the
@@ -1432,6 +1444,7 @@ fn compute(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
             &mut quote_sources,
         )
     };
+    parts.mark("quotes");
     let rows_json: Vec<Value> = rows
         .iter()
         .map(|row| {

@@ -1882,6 +1882,8 @@ fn calendar_data(store: &Store) -> Result<Value, Value> {
 /// `ui.lists.v1` of `market` at `now_us` (module doc).
 pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
     let market = check_market(market)?;
+    // Where a slow computation's time went (`blocking::Parts`: observation only).
+    let mut parts = crate::surface_http::blocking::Parts::new("lists.read", market.to_string());
     let names = store.names();
     let config = store.runtime_config();
     let root = store.instrument().root();
@@ -1896,6 +1898,7 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         Some(store.instrument()),
         now_ns,
     );
+    parts.mark("open");
     let mut screen = junk_screen(root, config, market, now_ns);
     let (admitted, _) = crate::surface_http::analysis::bot::entry_grades(config);
     let (runner, screen_problem) = read_runner(
@@ -1905,6 +1908,8 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         book.display(),
         &mut screen,
     )?;
+    parts.mark("runner");
+    parts.note("rows", json!(runner.rows.len()));
     sources.push(match (&calendar_why, day.session) {
         (Some(why), _) => source_line("calendar_session", "NOT_READY", Some(why.clone())),
         (None, None) => source_line(
@@ -1956,6 +1961,7 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
 
     // The alert centre's feed as it last served it (`alert_feed::feed_as_served`), else built once.
     let feed = super::alert_feed::feed_as_served(store, market, now_us);
+    parts.mark("alert_feed");
     let alert = match &feed {
         Ok((data, _)) => {
             sources.push(source_line("alert_feed", "OK", None));
@@ -1977,6 +1983,7 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         }
     };
     let flags = flags(root, store, market, &symbols, now_ns, &mut sources);
+    parts.mark("flags");
     let quote = quotes(
         store,
         (market, Some(&book)),
@@ -1985,6 +1992,7 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         &mut files,
         &mut sources,
     );
+    parts.mark("quotes");
     let news = news_column(super::alert_feed::newest_filings(
         root,
         market,
@@ -1992,6 +2000,7 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         now_ns.saturating_sub(super::alert_feed::WINDOW_NS),
         now_ns,
     ));
+    parts.mark("filings");
     sources.push(match &news.otherwise {
         why if why["code"] == "NOT_APPLICABLE" => source_line("filings", "OK", None),
         why => source_line("filings", "NOT_READY", text_of(why)),
