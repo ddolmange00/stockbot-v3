@@ -43,8 +43,9 @@ export function notHeldNote(r: HeldFacts): { short: string; tip: string } {
  * (정민님 10-28 "매수 0 매도 0 이딴 게" — 0 건을 매수 0 · 매도 0 으로 늘어놓지 않는다). 값은 서버 그대로.
  */
 export function fillsTodayText(fills: { buy: number; sell: number }): string {
+  if (fills.buy === 0 && fills.sell === 0) return '없음';
   const parts = [fills.buy ? `매수 ${fills.buy.toLocaleString('ko-KR')}` : null, fills.sell ? `매도 ${fills.sell.toLocaleString('ko-KR')}` : null];
-  return parts.filter(Boolean).join(' · ') || '없음';
+  return parts.filter(Boolean).join(' · ');
 }
 
 /** 보유 칸 글자 — 실보유 로트 수와 진입 대기 로트 수를 따로. 목록이 null 이면 '—'. */
