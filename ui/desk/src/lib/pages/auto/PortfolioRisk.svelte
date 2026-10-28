@@ -48,14 +48,6 @@
   const dir = (v: number | null) => (v === null ? null : v > 0 ? 'up' : v < 0 ? 'down' : 'flat');
   const fixed = (v: number, n: number) => (v < 0 ? `−${Math.abs(v).toFixed(n)}` : v.toFixed(n));
 
-  /** 오늘 손익을 보유 중 · 오늘 다 판 종목으로 — 종목별 서버 값(day.gross)의 합. 종목 값이 하나라도 없으면 나누지 않는다. */
-  const split = $derived.by(() => {
-    if (!d || d.summary.day_gross === null || d.holdings.some((h) => !h.day)) return null;
-    let held = 0;
-    let sold = 0;
-    for (const h of d.holdings) (h.held ? (held += h.day!.gross) : (sold += h.day!.gross));
-    return { held: Math.round(held * 100) / 100, sold: Math.round(sold * 100) / 100 };
-  });
   /** 섹터 조각 — 무채색 단계(색은 등락에만 쓴다). */
   const sectorArcs = $derived(d ? donutArcs(d.sectors.map((s) => ({ key: s.id, share_bp: s.weight_bp }))) : []);
   const shade = (i: number) => `color-mix(in srgb, var(--ink) ${Math.max(18, 92 - i * 14)}%, transparent)`;
@@ -109,18 +101,6 @@
     {@const s = d.summary}
     {@const head = strengthHead(d)}
     <dl class="sum">
-      <div>
-        <dt use:tip={d.rules.day}>오늘 손익</dt>
-        {#if s.day_gross !== null}
-          <dd class="tnum dir-{dir(s.day_gross)}">{signed(s.day_gross)}{unit}</dd>
-          <dd class="sub tnum">수수료·세금 {s.day_fees !== null ? money(s.day_fees) : '—'} · 순 {s.day_net !== null ? signed(s.day_net) : '—'}</dd>
-          {#if split}
-            <dd class="sub tnum" use:tip={'종목별 오늘 손익(서버 값)을 보유 중 · 오늘 다 판 종목으로 나눈 합 — 두 합 = 오늘 손익'}>보유 중 <span class="dir-{dir(split.held)}">{signed(split.held)}</span> · 오늘 판 종목 <span class="dir-{dir(split.sold)}">{signed(split.sold)}</span></dd>
-          {/if}
-        {:else}
-          <dd class="why">{s.day_gross_blank_reason ?? '—'}</dd>
-        {/if}
-      </div>
       <div>
         <dt use:tip={head.tip}>기준 지수 오늘</dt>
         <dd class="tnum dir-{dir(d.strength.benchmark_today_pct)}">{d.strength.benchmark_today_pct !== null ? pct(d.strength.benchmark_today_pct) : '—'}</dd>
@@ -244,13 +224,11 @@
 
   /* 한국 관례: 상승 빨강 · 하락 파랑 — 칸 기본 글자색(.sum dd · .tbl td)보다 구체적으로. */
   .sum dd.dir-up,
-  .sum .sub .dir-up,
   .excl .dir-up {
     color: var(--up);
   }
 
   .sum dd.dir-down,
-  .sum .sub .dir-down,
   .excl .dir-down {
     color: var(--down);
   }

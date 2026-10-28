@@ -180,12 +180,6 @@
   /** 폰 보유 — 첫 화면은 평가 비중 큰 앞 종목만, 나머지는 [더 보기](10-27 폰 시안 — 14종목이 한 화면 반을 채웠다). */
   const HOLD_FIRST = 5;
   let holdAll = $state(false);
-  /** 포트 위험 금액 글자(국장 원 · 미장 소수 둘째 자리, 부호) — PortfolioRisk 의 글자와 같은 모양. */
-  function riskMoney(v: number): string {
-    const digits = market === 'KR' ? 0 : 2;
-    const s = Math.abs(v).toLocaleString('ko-KR', { minimumFractionDigits: digits, maximumFractionDigits: digits });
-    return `${v > 0 ? '+' : v < 0 ? '−' : ''}${s}${market === 'KR' ? '원' : ' USD'}`;
-  }
 
   /** 증권사 잔고 기준인 보유 줄 수 — 표 머리 한 줄. */
   const brokerShown = $derived(lines.filter((l) => l.held && l.source === 'broker').length);
@@ -513,13 +507,6 @@
           label="위험 · 배분"
           stats={[
             { label: '위험 예산 사용', value: rb?.used_bp != null ? `${(rb.used_bp / 100).toFixed(2)}` : null, unit: '%', why: d.allocation ? '예산 값 없음' : '배분 값 없음', onopen: () => openBlock('alloc') },
-            {
-              label: '오늘 손익',
-              value: rs?.day_gross != null ? riskMoney(rs.day_gross) : null,
-              tone: rs?.day_gross != null && rs.day_gross !== 0 ? (rs.day_gross > 0 ? 'up' : 'down') : null,
-              why: riskData ? '손익 값 없음' : riskError ? '읽지 못함' : '받는 중',
-              onopen: () => openBlock('risk'),
-            },
             { label: '전략 패키지', value: packages ? String(packages.members.length) : null, unit: '개', why: '받는 중', onopen: () => openBlock('pkg') },
           ]}
         />

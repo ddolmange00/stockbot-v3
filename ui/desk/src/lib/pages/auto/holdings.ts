@@ -164,7 +164,6 @@ function riskCells(r: RiskHolding | null, whyNone: string, d: PortfolioRiskData 
       dir: numDir(r.today_pct),
       tip: [
         r.today_pct === null ? (r.today_pct_blank_reason ?? NO_REASON) : `러너 기준가 ÷ 기준 세션 종가${r.base_close !== null ? ` ${priceText(String(r.base_close))}` : ''} − 1`,
-        day ? `오늘 손익(기여) ${plus(String(day.gross))} — 기준 세션 보유 ${day.prev_qty}주 · 오늘 매수 ${day.bought}주 · 오늘 매도 ${day.sold}주 · 수수료·세금 ${priceText(String(day.fees))}` : r.day_blank_reason ? `오늘 손익 — ${r.day_blank_reason}` : null,
       ]
         .filter(Boolean)
         .join('\n'),
