@@ -555,14 +555,21 @@ fn sell_028670_ids() -> Vec<String> {
         .collect()
 }
 
-/// The repository's restate file's KR-PAPER-1 records.
-fn kr_records() -> Vec<paper_restate::FillDecl> {
+/// The repository's restate file's records.
+fn repository_records() -> Vec<paper_restate::FillDecl> {
     let text = std::fs::read_to_string(repo("scripts/ops/deploy/fill-restatements.v1.json"))
         .expect("the restate file");
     let file: paper_restate::RestateFile = serde_json::from_str(&text).expect("it reads");
     file.fills
+}
+
+/// The repository's restate file's KR-PAPER-1 records of 028670's 10-27 sell (order 16162).
+fn kr_records() -> Vec<paper_restate::FillDecl> {
+    repository_records()
         .into_iter()
-        .filter(|fill| fill.account_id == ACCOUNT)
+        .filter(|fill| {
+            fill.account_id == ACCOUNT && fill.fill_id.starts_with("kis-paper:20261027:16162:")
+        })
         .collect()
 }
 
@@ -814,4 +821,138 @@ fn giving_the_zeroed_fees_back_moves_realized_by_16207_once() {
         count(&runtime, "SELECT count(*) FROM runtime_nav_restatement"),
         6
     );
+}
+
+// ── KR-PAPER-1 2026-10-22·23: the unnamed steps' fees (정민님 2026-10-28 13:0x 승인) ────────────
+
+/// The approval every 10-22·23 record of the repository's restate file names first.
+const STEP_FEE_APPROVAL: &str = "정민님 2026-10-28 13:0x KST 승인 (10-22·23 국장 · 10-26 미장 PAX \
+                                 수수료 정정 기록 추가) — 체결통보 없이 증권사 일별주문 행으로만 \
+                                 잡힌 체결(unnamed step)이라 장부가 수수료 대신 ";
+
+/// KR-PAPER-1's lot events of 2026-10-22 and 10-23 as the live ledger holds them — every one an
+/// unnamed step (`unnamed:kis-paper:<date>:<ODNO>:<cumulative>`: no fill notice, the broker's
+/// daily-order row counted the shares) — `(instrument, id after "unnamed:kis-paper:", side, qty,
+/// price, the fee it was booked with)`: a buy's share of its plan's fee budget, a sell's 0.
+#[rustfmt::skip]
+const STEPS_1022_1023: [(&str, &str, Side, i64, i64, i64); 49] = [
+    ("067310", "20261022:0000004466:261", Side::Buy, 261, 38451, 1677),
+    ("067310", "20261022:0000004466:277", Side::Buy, 16, 38503, 102),
+    ("018880", "20261022:0000004607:146", Side::Buy, 146, 3810, 226),
+    ("096530", "20261022:0000004599:20", Side::Buy, 20, 35200, 121),
+    ("018880", "20261022:0000004607:1396", Side::Buy, 1250, 3810, 1933),
+    ("096530", "20261022:0000004599:216", Side::Buy, 196, 35150, 1185),
+    ("018880", "20261022:0000004607:3794", Side::Buy, 2398, 3812, 3709),
+    ("096530", "20261022:0000004599:376", Side::Buy, 160, 35159, 967),
+    ("096530", "20261022:0000005184:376", Side::Sell, 376, 34345, 0),
+    ("006280", "20261022:0000036243:31", Side::Buy, 31, 131600, 605),
+    ("215200", "20261022:0000038355:139", Side::Buy, 139, 39350, 912),
+    ("215200", "20261022:0000038355:182", Side::Buy, 43, 39397, 282),
+    ("215200", "20261022:0000038833:1", Side::Buy, 1, 39250, 7),
+    ("215200", "20261022:0000038833:2", Side::Buy, 1, 39250, 7),
+    ("018880", "20261023:0000002371:2989", Side::Sell, 2989, 3675, 0),
+    ("018880", "20261023:0000002371:3794", Side::Sell, 805, 3670, 0),
+    ("096770", "20261023:0000003340:87", Side::Buy, 87, 138401, 1791),
+    ("000080", "20261023:0000005363:5", Side::Buy, 5, 15780, 17),
+    ("000080", "20261023:0000005363:9", Side::Buy, 4, 15780, 12),
+    ("000080", "20261023:0000005363:14", Side::Buy, 5, 15780, 16),
+    ("000080", "20261023:0000005363:24", Side::Buy, 10, 15780, 33),
+    ("000080", "20261023:0000005363:33", Side::Buy, 9, 15766, 29),
+    ("000080", "20261023:0000005363:43", Side::Buy, 10, 15781, 32),
+    ("000080", "20261023:0000005363:87", Side::Buy, 44, 15779, 141),
+    ("000080", "20261023:0000005363:95", Side::Buy, 8, 15778, 26),
+    ("000080", "20261023:0000005363:140", Side::Buy, 45, 15772, 144),
+    ("067310", "20261023:0000005805:277", Side::Sell, 277, 34998, 0),
+    ("000080", "20261023:0000005363:148", Side::Buy, 8, 15758, 26),
+    ("000080", "20261023:0000005363:262", Side::Buy, 114, 15750, 366),
+    ("121600", "20261023:0000008635:1", Side::Buy, 1, 55400, 10),
+    ("121600", "20261023:0000008635:8", Side::Buy, 7, 55414, 63),
+    ("121600", "20261023:0000008635:16", Side::Buy, 8, 55300, 72),
+    ("121600", "20261023:0000008635:29", Side::Buy, 13, 55200, 118),
+    ("121600", "20261023:0000008635:42", Side::Buy, 13, 55093, 118),
+    ("121600", "20261023:0000008635:47", Side::Buy, 5, 55095, 45),
+    ("121600", "20261023:0000008635:113", Side::Buy, 66, 55005, 597),
+    ("121600", "20261023:0000008635:157", Side::Buy, 44, 55099, 398),
+    ("121600", "20261023:0000008635:197", Side::Buy, 40, 55039, 362),
+    ("121600", "20261023:0000008635:217", Side::Buy, 20, 55202, 181),
+    ("121600", "20261023:0000008635:229", Side::Buy, 12, 55189, 109),
+    ("121600", "20261023:0000008635:320", Side::Buy, 91, 55299, 823),
+    ("000080", "20261023:0000027218:148", Side::Sell, 148, 15810, 0),
+    ("000080", "20261023:0000027218:190", Side::Sell, 42, 15800, 0),
+    ("000080", "20261023:0000027218:262", Side::Sell, 72, 15811, 0),
+    ("000080", "20261023:0000027466:14", Side::Buy, 14, 15820, 46),
+    ("000080", "20261023:0000027466:190", Side::Buy, 176, 15820, 567),
+    ("000080", "20261023:0000027466:210", Side::Buy, 20, 15820, 64),
+    ("000080", "20261023:0000027466:260", Side::Buy, 50, 15820, 161),
+    ("121600", "20261023:0000037907:320", Side::Sell, 320, 55800, 0),
+];
+
+/// The repository's file gives each of KR-PAPER-1's 49 unnamed steps of 10-22·23 the fee the
+/// contest's fee table charges its shares at the price the ledger booked it at (no price is
+/// restated): buys down from the plan's budget, sells up from 0 by the commission and the 0.20%
+/// sell tax — 10-22 11,733 → 34,628, 10-23 6,367 → 103,025 (119,553 more in all; per step, each
+/// rounded up, so 5 and 13 above the desk's per-order restoration 34,623 / 103,012). Each names
+/// the owner's approval; the file's KR-PAPER-1 records are these and 028670's six, nothing else.
+#[test]
+fn the_repositorys_1022_1023_records_give_the_unnamed_steps_their_table_fees() {
+    let records: Vec<paper_restate::FillDecl> = repository_records()
+        .into_iter()
+        .filter(|fill| fill.account_id == ACCOUNT && fill.source.starts_with(STEP_FEE_APPROVAL))
+        .collect();
+    let ids: Vec<String> = STEPS_1022_1023
+        .iter()
+        .map(|(_, id, ..)| format!("unnamed:kis-paper:{id}"))
+        .collect();
+    assert_eq!(
+        records
+            .iter()
+            .map(|fill| fill.fill_id.clone())
+            .collect::<Vec<_>>(),
+        ids
+    );
+    let schedule = PaperCostSchedule::kis_contest_2026("2026-10-12").expect("schedule");
+    let (mut booked, mut table) = (
+        std::collections::BTreeMap::<&str, i64>::new(),
+        std::collections::BTreeMap::<&str, i64>::new(),
+    );
+    for (fill, (instrument, id, side, qty, price, fee)) in records.iter().zip(STEPS_1022_1023) {
+        assert_eq!(fill.instrument_id, instrument, "{id}");
+        assert_eq!(fill.price, price.to_string(), "{id}: the price as booked");
+        let want = schedule
+            .fill_fee(
+                side,
+                Price::new(price, 0).expect("price"),
+                Qty::new(qty, 0).expect("qty"),
+                0,
+            )
+            .expect("fee");
+        assert_eq!(fill.fee, want.raw().to_string(), "{id}");
+        assert_ne!(
+            want.raw(),
+            fee,
+            "{id}: only a fee the ledger holds otherwise"
+        );
+        assert!(
+            fill.source.len() <= 1000 && fill.source.contains(&format!("= {}.", want.raw())),
+            "{}",
+            fill.source
+        );
+        let day = &id[..8];
+        *booked.entry(day).or_default() += fee;
+        *table.entry(day).or_default() += want.raw();
+    }
+    assert_eq!(
+        booked,
+        std::collections::BTreeMap::from([("20261022", 11_733), ("20261023", 6_367)])
+    );
+    assert_eq!(
+        table,
+        std::collections::BTreeMap::from([("20261022", 34_628), ("20261023", 103_025)])
+    );
+    let kr = repository_records()
+        .into_iter()
+        .filter(|fill| fill.account_id == ACCOUNT)
+        .count();
+    assert_eq!(kr, kr_records().len() + records.len());
+    assert_eq!(kr, 6 + 49);
 }

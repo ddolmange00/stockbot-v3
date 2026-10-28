@@ -9,9 +9,11 @@
 //! ```
 //!
 //! The file ([`RESTATE_SCHEMA`]) names each fill by its lot event's id, with the price and the
-//! fee it filled at and the evidence (`source`). For each, in **one** transaction under the
-//! runtime's writer lease (`runtime.sqlite` of `<state-dir>`, this build's generation only, a
-//! held lease refused — `stockctl packages`' rules):
+//! fee it filled at and the evidence (`source`) — a named fill, or an unnamed step
+//! (`unnamed:<order>:<cumulative>`: shares only the broker's daily-order row counted, booked
+//! with the plan's fee budget for a fee; KR-PAPER-1 2026-10-22·23, 정민님 2026-10-28). For each,
+//! in **one** transaction under the runtime's writer lease (`runtime.sqlite` of `<state-dir>`,
+//! this build's generation only, a held lease refused — `stockctl packages`' rules):
 //!
 //! * the price: a `FILL_PRICE` restatement ([`Restatement::FillPrice`]) — every rebuild of the
 //!   lot book replays the fill at it;
@@ -380,7 +382,11 @@ fn restate_one(
         Some(restated) => restated,
         None => Price::new(recorded_raw, recorded_scale).map_err(storage)?,
     };
-    // When the fill reached the runtime: the closes recorded from then on counted it.
+    // When the fill reached the runtime: the closes recorded from then on counted it. A named
+    // fill: its Fill event. An unnamed step (`unnamed:<order>:<cumulative>` — shares only the
+    // broker's daily-order row counted, no fill notice, so no Fill event names it; KR-PAPER-1
+    // 2026-10-22·23): the event whose broker row booked it, the instant execd observed that row
+    // (`execution::unnamed_step_instants`, the instant the desk dates the step by).
     let filled_at: Option<i64> = tx
         .query_row(
             "SELECT min(e.occurred_at_ns) FROM execution_events e \
@@ -390,8 +396,22 @@ fn restate_one(
             |r| r.get(0),
         )
         .map_err(storage)?;
-    let Some(filled_at) = filled_at else {
-        return Err(refuse("no Fill event names the fill".to_owned()));
+    let filled_at = match filled_at {
+        Some(at) => at,
+        None if fill
+            .fill_id
+            .as_str()
+            .starts_with(stock_execution::UNNAMED_FILL_PREFIX) =>
+        {
+            crate::execution::unnamed_step_instants(tx, account)
+                .map_err(storage)?
+                .get(fill.fill_id.as_str())
+                .copied()
+                .ok_or_else(|| {
+                    refuse("no broker row of its order booked the unnamed step".to_owned())
+                })?
+        }
+        None => return Err(refuse("no Fill event names the fill".to_owned())),
     };
     let done = crate::execution::restate(
         tx,

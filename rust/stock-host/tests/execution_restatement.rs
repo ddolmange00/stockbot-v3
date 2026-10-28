@@ -8,15 +8,19 @@
 #[path = "support/world.rs"]
 mod world;
 
+use stock_domain::error::DomainError;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::execution::OrderState;
+use stock_domain::sqlite::LeaseClock;
 use stock_execution::{
     LotId, OrderEvent, OrderIntent, OrderRecord, PaperVenue, PaperVenueAuthority,
 };
+use stock_host::execution::kis_venue::PaperCostSchedule;
 use stock_host::execution::{
     BrokerAdapter, BrokerBalanceFacts, BrokerCancelOutcome, BrokerOrderFilled, BrokerOrdersRead,
     BrokerResolution, BrokerSubmitOutcome, CrashPoint, Restatement, VenueDeny,
 };
+use stock_host::paper_restate;
 use stock_position::{FillId, OrderId, Purpose, Side};
 use stock_runtime::lifecycle::ServiceKind as K;
 use world::*;
@@ -633,5 +637,164 @@ fn a_sealed_order_only_a_broker_row_counted_does_not_hold_the_pair() {
     assert!(
         detail.contains("HOLDING_MISMATCH: the ledger's orders make 10, the broker shows 9"),
         "{detail}"
+    );
+}
+
+/// A wall clock stopped at one instant (`stockctl paper restate-fill` claims the lease at it).
+struct At(i64);
+
+impl LeaseClock for At {
+    fn now_ns(&self) -> Result<i64, DomainError> {
+        Ok(self.0)
+    }
+}
+
+/// KR-PAPER-1 2026-10-22·23 (정민님 2026-10-28 13:0x 승인): `stockctl paper restate-fill` gives an
+/// unnamed step — shares only the broker's daily-order row counted, so no `Fill` event names
+/// them — the fee table's fee in place of the plan's fee budget it was booked with. The step's
+/// instant is the broker row's (`unnamed_step_instants`) instead of a refusal for want of a
+/// `Fill` event: one `LOT_FEE` row 50 → 2 at the price as booked (no `FILL_PRICE`); the lot still
+/// holds the shares, so its entry fee basis and the cash move by 48 and the realized P&L does
+/// not; the identity holds; a second run is `UNCHANGED` and writes nothing.
+#[test]
+fn restate_fill_takes_an_unnamed_steps_fee_at_its_broker_rows_instant() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    let revision = world.account_revision(ACCOUNT_KR);
+    let id = world
+        .submit_as(
+            plan(
+                "W01",
+                "p-step",
+                "lot-1",
+                &kr(),
+                Side::Buy,
+                10,
+                Purpose::Add,
+                revision,
+                0,
+                10,
+            ),
+            ExecutionMode::Paper,
+        )
+        .unwrap();
+    world.pump();
+    let broker_id = OrderId::new("kis-paper:20261022:0000032601").unwrap();
+    let mut broker = AcceptingBroker(broker_id.clone());
+    let mut preflight = ScriptAdapter::new(vec![Err("a paper order is never simulated".into())]);
+    let authority = PaperVenueAuthority::new(PaperVenue::KisPaper, ACCOUNT_KR, true, Some("owner"));
+    let now = world.tick();
+    world
+        .execd()
+        .drive_broker_execution(
+            &id,
+            &mut preflight,
+            &mut broker,
+            Some(&authority),
+            now,
+            CrashPoint::None,
+        )
+        .unwrap();
+    world.pump();
+    let now = world.tick();
+    world
+        .execd()
+        .resolve_broker_row(
+            &id,
+            &BrokerResolution {
+                broker_order_id: Some(broker_id),
+                observed: OrderState::Filled,
+                cumulative_filled: qty(10),
+                avg_fill_price: Some(price(PRICE)),
+                cancelled: Some(qty(0)),
+                broker_org_no: Some("00950".into()),
+                evidence: "daily-order row".into(),
+            },
+            now,
+        )
+        .unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "FILLED");
+
+    // The step as the live ones are booked: the plan's budget for a fee, the row's average.
+    let step = "unnamed:kis-paper:20261022:0000032601:10";
+    let (booked_fee, booked_price): (i64, i64) = world
+        .db(K::Runtime)
+        .query_row(
+            "SELECT json_extract(allocator_json, '$.fills[0].fee.raw'), price_raw \
+             FROM execution_lot_events WHERE account_id=?1 AND fill_id=?2",
+            [ACCOUNT_KR, step],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((booked_fee, booked_price), (FEE, PRICE));
+    assert_eq!(
+        world.count(
+            K::Runtime,
+            "SELECT count(*) FROM execution_events WHERE json_type(event_json, '$.event.Fill') \
+             IS NOT NULL"
+        ),
+        0,
+        "no Fill event names the step"
+    );
+    let before = world.account(ACCOUNT_KR);
+
+    // The platform stopped, as the install's step o runs it.
+    let now = world.tick();
+    let mut runtime = world.runtime.take().unwrap();
+    runtime.release_offline(now).unwrap();
+    drop(runtime);
+    let fee = PaperCostSchedule::kis_contest_2026("2026-10-12")
+        .unwrap()
+        .fill_fee(Side::Buy, price(PRICE), qty(10), 0)
+        .unwrap();
+    assert_eq!(fee.raw(), 2, "10 × 1,000 × 0.0140527 %, rounded up");
+    let file = world.dir.0.join("restate-step.json");
+    std::fs::write(
+        &file,
+        serde_json::json!({"schema": paper_restate::RESTATE_SCHEMA, "fills": [{
+            "account_id": ACCOUNT_KR, "instrument_id": instrument().as_str(), "fill_id": step,
+            "price": PRICE.to_string(), "fee": fee.raw().to_string(),
+            "source": "test: the fee table's fee of an unnamed step"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let at = world.tick().unix_ns;
+    let report = paper_restate::restate_fill(&world.dir.0, &file, false, &At(at)).unwrap();
+    assert_eq!(report.fills.len(), 1);
+    let done = &report.fills[0];
+    assert_eq!(done.outcome, "RESTATED", "{done:?}");
+    assert_eq!(
+        (done.price_before.as_str(), done.price_after.as_str()),
+        ("1000", "1000")
+    );
+    assert_eq!(done.realized_change, "0", "{done:?}");
+    assert!(done.closes.is_empty(), "{done:?}");
+    let rows: Vec<(String, String, i64, i64)> = world
+        .db(K::Runtime)
+        .prepare(
+            "SELECT kind, fill_id, before_raw, after_raw FROM execution_restatements \
+             WHERE kind IN ('LOT_FEE', 'FILL_PRICE') ORDER BY restatement_seq",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows, vec![("LOT_FEE".to_owned(), step.to_owned(), FEE, 2)]);
+    let after = world.account(ACCOUNT_KR);
+    assert_eq!(after.cash, before.cash + FEE - 2);
+    assert_eq!(after.open_fee_basis, before.open_fee_basis - FEE + 2);
+    assert_eq!(after.realized_pnl, before.realized_pnl);
+    assert!(identity_holds(&world));
+
+    // Again (an install resumed): nothing to do.
+    let at = world.tick().unix_ns;
+    let again = paper_restate::restate_fill(&world.dir.0, &file, false, &At(at)).unwrap();
+    assert_eq!(again.fills[0].outcome, "UNCHANGED", "{:?}", again.fills);
+    assert_eq!(
+        world.count(K::Runtime, "SELECT count(*) FROM execution_restatements"),
+        1
     );
 }
