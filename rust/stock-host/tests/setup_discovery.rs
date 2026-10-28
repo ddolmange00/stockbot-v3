@@ -106,6 +106,29 @@ static PACKAGE_V2: LazyLock<VerifiedPackage> = LazyLock::new(|| {
     )))
 });
 
+/// `S04_SWING_BREAKOUT@1.12.0` as deployed (2026-10-28): `D1_SETUPS_BREAKOUT_V2` on
+/// `SETUP_SCENARIO_FACTORY_V2` — its PB-BRK pairs' first scenario is the pre-breakout line.
+static PACKAGE_BRK: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(&lf(include_str!(
+        "../../../strategies/packages/S04_SWING_BREAKOUT/1.12.0/strategy.toml"
+    )))
+});
+
+fn active_brk() -> ActiveSet {
+    ActiveSet {
+        revision: 1,
+        held: Default::default(),
+        members: BTreeMap::from([(
+            "S04_SWING_BREAKOUT".to_string(),
+            ActiveMember {
+                package_id: PACKAGE_BRK.compiled.package_hash.clone(),
+                runtime_state: RuntimeState::Active,
+                verified: PACKAGE_BRK.clone(),
+            },
+        )]),
+    }
+}
+
 fn active(member: ActiveMember) -> ActiveSet {
     ActiveSet {
         revision: 1,
@@ -861,6 +884,135 @@ fn a_restated_bar_that_rebuilds_the_same_scenario_revises_nothing_and_composes_o
     market.apply(&plan, later + MINUTE);
     assert!(market.plan(later + 2 * MINUTE).basis_composed.is_empty());
     assert_eq!(market.scenario(&id), first);
+}
+
+/// 2026-10-28 (the pre-breakout entry, coordinator's follow-up): A2 on S04 1.12.0, its lines E
+/// 10 103.5 (the pivot 10 110, T2 up) and X 9 496.25 (9 490), ATR 200, Friday's closes 10 050 under
+/// the pivot. Its first scenario is the pre-breakout line — `E` = 10 110 − 200 = 9 910, X 9 490,
+/// `SCENARIO_PRE_BREAKOUT` (PB_BRK on T4, `from_entry` 10 110) — the pair's own (`Own`).
+///
+/// Monday closes 10 200, over the pivot, with the scenario's DAY limit out (`ORDER_PENDING`, no
+/// fill): the machine revises nothing — the limit stays at 9 910, nothing chases the breakout. The
+/// order ends unfilled at the close (`WATCH`, `ENTRY_ORDER_ENDED_UNFILLED`): the next pass revises
+/// the pair to PB-BRK-PB (`s1`, `cause=BRK_TO_BRK_PB`) — the breakout read over the pivot, not over
+/// 9 910 — `E` the pivot 10 110 (under Monday's close: a pullback limit, no chase), X its breakout
+/// band 10 010 × (1 − 50 bp) → 9 950 moved 1 D1 ATR under E (9 910), H 9 860, no support; its machine
+/// state `BrkPb`. A runner tick applies discovery's revisions before its planning pass
+/// (`Runner::tick` ⑥ then the pass), so a batch tick places the revised limit, not the old one.
+#[test]
+fn a_pre_breakout_scenario_moves_to_brk_pb_on_a_close_over_its_pivot_once_its_order_is_gone() {
+    let brk_lines = Lines {
+        entry: px(101_035, 1),
+        invalidation: px(949_625, 2),
+    };
+    let mut market = Market::new(&active_brk(), 10_050);
+    market.carry(
+        judged(friday(), friday(), &[(A2, brk_lines)]),
+        Quality::Healthy,
+    );
+    let (id, _) = market.ready();
+    let first = market.scenario(&id);
+    let coordinates = first.coordinates();
+    assert_eq!(coordinates.entry(), px(9_910, 0));
+    assert_eq!(coordinates.structure_floor(), Some(px(9_490, 0)));
+    assert_eq!(
+        coordinates.support(),
+        Some(&stock_domain::scenario::SupportRevision {
+            cause: stock_domain::scenario::SupportRevision::PRE_BREAKOUT.to_owned(),
+            playbook: "PB_BRK".to_owned(),
+            timing: "T4_LIMIT_AT_LINE".to_owned(),
+            from_entry: px(10_110, 0),
+            depth: 1,
+        })
+    );
+    assert_eq!(coordinates.breakout_line(), px(10_110, 0));
+    let ir = &PACKAGE_BRK.compiled.frozen.ir;
+    let record = market.scan.candidates().get(&id).expect("record");
+    assert_eq!(scenario_state(record, ir), ScenarioState::Own);
+
+    // The scenario's DAY limit is out (WATCH → ARMED → TRIGGERED → ORDER_PENDING).
+    let ready_snapshot = market.scan.snapshot();
+    let mut snapshot = ready_snapshot.clone();
+    let pending = snapshot
+        .records
+        .iter_mut()
+        .find(|record| record.id == id)
+        .expect("the record");
+    pending.entry = Some(EntryState::OrderPending);
+    pending.revision += 3;
+    pending.last_step_at_ns = Some(kst("2026-09-28", 8, 30));
+    pending.order = Some(OrderMark {
+        intent_id: "intent-pre-breakout".to_string(),
+        at_ns: kst("2026-09-28", 8, 30),
+    });
+    market.scan =
+        ScanRuntime::restore(&active_brk(), &capability::builtin(), snapshot).expect("restored");
+
+    // Monday closes over the pivot; the limit was not filled.
+    market.admit(
+        "OHLCV.D1",
+        bar_fact("OHLCV.D1", close("2026-09-28"), 10_200),
+    );
+    let plan = market.plan(kst("2026-09-28", 15, 45));
+    assert!(
+        plan.scenario_revisions.is_empty() && plan.closes.iter().all(|close| close.candidate != id),
+        "the order is out: no revision, no chase: {plan:?}"
+    );
+    assert_eq!(market.scenario(&id), first);
+
+    // The DAY order ended unfilled at the close: back to WATCH (ORDER_PENDING → WATCH).
+    let mut snapshot = ready_snapshot;
+    let watching = snapshot
+        .records
+        .iter_mut()
+        .find(|record| record.id == id)
+        .expect("the record");
+    watching.entry = Some(EntryState::Watch);
+    watching.revision += 4;
+    watching.last_step_at_ns = Some(close("2026-09-28"));
+    market.scan =
+        ScanRuntime::restore(&active_brk(), &capability::builtin(), snapshot).expect("restored");
+    let now = kst("2026-09-28", 16, 0);
+    let plan = market.plan(now);
+    assert!(
+        plan.closes.iter().all(|close| close.candidate != id),
+        "{plan:?}"
+    );
+    assert_eq!(plan.scenario_revisions.len(), 1, "{plan:?}");
+    let (candidate, facts, at) = &plan.scenario_revisions[0];
+    assert_eq!(candidate, &id);
+    assert_eq!(facts.scenario_id, first.scenario_id());
+    assert_eq!(
+        facts.entry_price,
+        px(10_110, 0),
+        "the pivot, under the close"
+    );
+    assert!(facts.entry_price.raw() < 10_200, "no chase");
+    assert_eq!(facts.structure_floor, Some(px(9_910, 0)));
+    assert_eq!(facts.stop_price, Some(px(9_860, 0)));
+    assert_eq!(facts.support, None, "PB-BRK-PB is the pair's own");
+    let note = plan
+        .scenario_notes
+        .iter()
+        .find(|note| &note.candidate == candidate)
+        .expect("the revision's note");
+    assert!(
+        note.detail.ends_with(&format!(
+            "revision={} cause=BRK_TO_BRK_PB",
+            FIRST_SCENARIO_REVISION + 1
+        )),
+        "{}",
+        note.detail
+    );
+    assert!(matches!(
+        market
+            .scan
+            .on_scenario_revision(candidate, facts.clone(), *at)
+            .expect("revised"),
+        ScenarioAttach::Attached(_)
+    ));
+    let record = market.scan.candidates().get(&id).expect("record");
+    assert_eq!(scenario_state(record, ir), ScenarioState::BrkPb);
 }
 
 /// A triggered or filled candidate is never rebuilt: the restated bar and
