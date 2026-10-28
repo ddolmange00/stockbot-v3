@@ -28,9 +28,9 @@
    372 US candidates of 10-27).
 
 The key (``FINNHUB_API_KEY``) is read by name from the env file by the binaries — this job never reads it.
-Slot (정민님 2026-10-28 17:2x: the US work in the evening): daily 18:00 KST with ``--deadline-kst 20:40`` — after the
-New York close in both seasons, the analysis lake writable from 15:40, the produce before the US story run; the
-2h40 window (07:00~08:25 left the earnings reads 4 minutes: 251 a day) lets the earnings sweep read ~2,000 more.
+Slot: the registered task runs daily 07:00 KST with no ``--deadline-kst`` (정민님 2026-10-28 21:1x: the evening move
+needs an elevated shell - not changed), so the deadline is the next KR session's start, 08:25 KST. Run at 18:00 with
+``--deadline-kst 20:40`` it would end before the US story run with a 2h40 window for the earnings sweep.
 """
 
 from __future__ import annotations
