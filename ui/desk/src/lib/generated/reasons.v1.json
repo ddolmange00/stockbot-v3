@@ -33747,6 +33747,34 @@
     },
     {
       "owner": "gate",
+      "code": "GATE_REENTRY_COOLDOWN",
+      "ko": "손절 뒤 재진입 대기 — 손실을 끊고 정리한 종목은 그 세션 나머지와 다음 세션 동안 어떤 전략으로도 새로 사지 않음",
+      "detail": "대상 청산: X 종가 이탈 손절·시나리오 무효 청산·선제 손절·실패 돌파·보호 기한·시간외 이탈·평단 아래의 보호 손절. 익절과 평단 이상의 손절(이익 보전)은 대상이 아니다. 닫힌 보유 기록에서 읽어 재시작해도 이어진다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "gate",
       "code": "GATE_REBUY_ABOVE_EXIT",
       "ko": "재매수 대기 중 — 익절가보다 아래의 지지 셋업 진입만 다시 산다(이 진입은 익절가 이상이거나 지지 셋업이 아님)",
       "detail": "강한 띠 거부로 전량 익절한 스윙 보유분이 남긴 5거래일 관찰. 지지 셋업 = 지지선에 거는 지정가 진입(돌파 리테스트·지지 존·피보·FVG·추세선). 지지 종가 이탈·기간 끝·등급이 A 밑이면 끝난다",
