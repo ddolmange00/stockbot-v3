@@ -1701,7 +1701,13 @@ type NewsPartition = HashMap<String, NewsEntries>;
 /// alert feed read both months' bucket of every one of ~1,200 US symbols — ~2,400 verified
 /// decodes of 128 partitions, 31–42 s a US computation, again whenever the 60 s reuse of a
 /// symbol's read ran out; a partition moves once a day, at the news collection).
-type NewsCache = Mutex<HashMap<(PathBuf, String, String, u32), Held<Option<u64>, NewsPartition>>>;
+type NewsCache =
+    Mutex<HashMap<(PathBuf, String, String, u32), Held<NewsGeneration, NewsPartition>>>;
+/// What a news partition's decode stands for: the generation `CURRENT` names and whether the
+/// partition carries a retire marker — a partition retired under the terms keeps its `CURRENT`
+/// until the lake's gc and reads as nothing (`company_news::read_partition`), so a decode from
+/// before its retirement is not served after it.
+type NewsGeneration = (Option<u64>, bool);
 
 fn kr_cache() -> &'static KrCache {
     static CACHE: OnceLock<KrCache> = OnceLock::new();
@@ -2221,12 +2227,18 @@ fn news_partition(
     let lang = stock_analysis::news_tone::Lang::of_market(market)
         .ok_or_else(|| format!("뉴스 판정 말 사전이 없는 시장 {market}"))?;
     let name = stock_analysis::company_news::partition(market, month, bucket);
-    let generation = stock_analysis::ingest::committed_generation(
+    let dir = stock_lake::layout::partition_dir(
         analysis,
         stock_lake::analysis_schema::COMPANY_NEWS_DATASET,
         &name,
     )
     .map_err(|e| e.to_string())?;
+    let generation: NewsGeneration = (
+        stock_lake::layout::read_current(&dir).map_err(|e| e.to_string())?,
+        stock_lake::retire::read_marker(&dir)
+            .map_err(|e| e.to_string())?
+            .is_some(),
+    );
     held_at(
         news_cache(),
         &(
@@ -3898,7 +3910,8 @@ mod tests {
     /// 31–42 s a computation): each symbol's entries are exactly the per-symbol read's
     /// (`company_news::read_instrument` through the same admission rule); two symbols of one
     /// bucket hold one decode; at the same generation nothing is read again (the generation's
-    /// file moved away, the answer stands); a commit that moves `CURRENT` is read afresh.
+    /// file moved away, the answer stands); a commit that moves `CURRENT` is read afresh; a
+    /// partition retired under the terms (its `CURRENT` kept until the gc) reads as nothing.
     #[test]
     fn news_partitions_are_decoded_once_per_generation() {
         use chrono::NaiveDate;
@@ -4040,6 +4053,24 @@ mod tests {
         let moved = entries_of(&a).unwrap();
         assert_eq!(moved, per_symbol(&a));
         assert_eq!(moved.len(), 3, "{moved:?}");
+
+        // Retired under the terms (its `CURRENT` kept until the gc): nothing, as a fresh read.
+        let generation = stock_lake::layout::read_current(&dir).unwrap().unwrap();
+        stock_lake::retire::retire_partition(&stock_lake::retire::RetireRequest {
+            root: &analysis,
+            dataset: stock_lake::analysis_schema::COMPANY_NEWS_DATASET,
+            partition: &partition,
+            generation,
+            successors: &[],
+            cause: stock_lake::retire::RetireCause::TermsExpiry,
+            writer_id: company_news::PRUNE_WRITER,
+            reason: "terms K1",
+            now_ns: base,
+        })
+        .unwrap();
+        let retired = entries_of(&a).unwrap();
+        assert_eq!(retired, per_symbol(&a));
+        assert!(retired.is_empty(), "{retired:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
