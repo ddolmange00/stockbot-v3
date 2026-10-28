@@ -4915,6 +4915,87 @@ fn every_entry_on_the_v2_ladder_pin_is_staged_with_its_legs() {
     assert!(batch.setup_ladders.is_empty(), "one tranche, no legs");
 }
 
+/// 2026-10-29 (the lead's 05:2x order; KR legs held `LOT_PLAN_UNFUNDED` 682 · 249 · 1,272 times
+/// on 10-26..28, MMSI's third leg sent 43 of 92 shares, WOR's 5 of 101): the room holds the whole
+/// plan — the first tranche gives way, not the legs. The staged C2 plan above (55 at 10 000 with
+/// its fee 550 137; legs 27 × 9 800 + 27 × 9 600 = 523 800; 1 073 937 in all) on less cash:
+///
+/// ```text
+/// 900 000 free   the legs kept: 900 000 − 523 800 = 376 200 pays 37 (370 000 + fee 56 + 36 = 370 092)
+///                 37 ≥ the largest leg 27 → 37 · 27 · 27, the plan 893 892 ≤ 900 000
+/// 600 000 free   the first would be 7 (76 200), under the largest leg: every rung held by
+///                 600 000 / 1 073 937 → ⌊27 × …⌋ = 15 · 15 (291 000); 309 000 pays 30 → 30 · 15 · 15
+/// 300 000 free   the plan's shares under half (16 · 7 · 7 = 30 of 109) and the first tranche
+///                 alone not held: the arbitration's own denial (INSUFFICIENT_CASH), nothing ordered
+/// ```
+#[test]
+fn an_unfunded_plan_shrinks_its_first_tranche_not_its_legs() {
+    let at = at_default();
+    let geometry = Geometry {
+        entry: 10_000,
+        stop: Some(9_400),
+        target: None,
+    };
+    let run = |free: i64| {
+        let mut case = setup_case(at);
+        case.active
+            .members
+            .insert(S03S.to_string(), on_ladder_v2(S03S));
+        case.account = account(free, 0, &[("KRX:999999", 10_000_000 - free)]);
+        let c2 = case.add_at_floor(
+            setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+            geometry,
+            Some(9_500),
+        );
+        (case, c2)
+    };
+    let legs = |batch: &PlanBatch, intent: &str| -> Vec<(String, i64)> {
+        batch.setup_ladders[intent]
+            .rungs
+            .iter()
+            .map(|rung| (rung.id.clone(), rung.qty.raw()))
+            .collect()
+    };
+
+    let (case, c2) = run(900_000);
+    let batch = case.ok();
+    let intent = entry_intent_id(&c2, at);
+    assert_eq!(
+        batch.plans[0].intents[0].qty().raw(),
+        37,
+        "the first gives way"
+    );
+    assert_eq!(
+        legs(&batch, &intent),
+        [("leg2".to_owned(), 27), ("leg3".to_owned(), 27)],
+        "the legs kept"
+    );
+    let capital = numbers(capital_of(&batch, &c2, at));
+    assert_eq!(capital["cash_clipped_from_qty"], (55, 0));
+    assert_eq!(capital["plan_fits_cash"], (1, 0));
+    assert!(!capital.contains_key("cash_plan_scaled"));
+
+    let (case, c2) = run(600_000);
+    let batch = case.ok();
+    let intent = entry_intent_id(&c2, at);
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 30);
+    assert_eq!(
+        legs(&batch, &intent),
+        [("leg2".to_owned(), 15), ("leg3".to_owned(), 15)]
+    );
+    let capital = numbers(capital_of(&batch, &c2, at));
+    assert_eq!(capital["cash_plan_scaled"], (1, 0));
+    assert_eq!(capital["plan_fits_cash"], (1, 0));
+
+    let (case, c2) = run(300_000);
+    let (batch, _) = case.run().unwrap();
+    assert!(batch.plans.is_empty());
+    assert_eq!(
+        batch.directives,
+        vec![release(&c2, NoTradeReason::CapitalDeny)]
+    );
+}
+
 /// 5a's seam: the setup screen's capital rank is read through the planner's
 /// own row — the rank the capital link states, `None` where the planner
 /// stamps `priority_row_missing` (no table, or a row measured under another

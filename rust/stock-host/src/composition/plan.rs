@@ -3118,10 +3118,15 @@ fn rank_check(
 /// half, when holders above take the room it is refused `GATE_RANK_RESERVED` (naming the
 /// best of them), else it goes to the arbitration whole, which denies it `INSUFFICIENT_CASH`
 /// (the capital counterfactual, the earlier grant its competing opportunity) — either way the
-/// trigger is released and fires again when cash frees. Whether the whole plan (the first
-/// tranche and the legs or main entry beyond it) fits the room is a record, never a refusal
-/// (`plan_fits_cash`; `GATE_PLAN_UNFUNDED` was, until 10-25). A starter a trigger of its
-/// instrument supersedes takes nothing. Returns the refused, removed from `order`.
+/// trigger is released and fires again when cash frees. 2026-10-29 (the lead's 05:2x order, 정민님
+/// "3차진입까지"; KR legs held `LOT_PLAN_UNFUNDED` 682 · 249 · 1,272 times on 10-26..28): the room
+/// holds the **whole plan** — the first tranche and every leg or main entry beyond it — and the
+/// plan takes it all from the room. A plan the room does not hold keeps its legs and gives way
+/// in the first tranche ([`shrink_for_legs`]), never under its largest ladder leg (the ladder is
+/// non-increasing); short even then, the whole plan is held to the room, every rung by the same
+/// share and the first tranche what is left. The half rule above judges the plan's shares
+/// (`cash_clipped_from_qty`, `cash_plan_scaled`). A starter a trigger of its instrument
+/// supersedes takes nothing. Returns the refused, removed from `order`.
 fn fit_in_order(
     order: &mut Vec<(StageSide, &Prepared<'_>)>,
     outcomes: &mut [Outcome],
@@ -3168,12 +3173,19 @@ fn fit_in_order(
         let fit = room.saturating_sub(reserved);
         let requested = i128::from(sized.requested.raw());
         let scale = sized.requested.scale();
-        if requested > fit {
+        if requested.saturating_add(plan) > fit {
             let limit = i128::from(sized.limit.raw());
-            let shares = affordable_entry(fit, limit, i128::from(sized.qty), fees);
+            let shrink = {
+                let rungs = match &starter {
+                    Some((plan_rungs, _)) => Some(&**plan_rungs),
+                    None => sized.ladder.as_ref().map(|ladder| &ladder.plan),
+                };
+                shrink_for_legs(rungs, (fit, requested, plan), limit, sized.qty, fees)
+            };
+            let shares = shrink.shares;
             // 2026-10-28 (lead decision): under half the shares is no order this pass — it waits
-            // with its seat for the cash to free, as not one share did.
-            if i128::from(shares) * 2 < i128::from(sized.qty) {
+            // with its seat for the cash to free, as not one share did (10-29: the plan's shares).
+            if shrink.planned_after * 2 < shrink.planned_before || shares < 1 {
                 if let Some(above) = above.as_ref().filter(|above| above.holders > 0) {
                     let mut refusal = entry.refusal(
                         Gate::Liquidity,
@@ -3182,6 +3194,27 @@ fn fit_in_order(
                     );
                     refusal.competing = above.first.clone().or_else(|| best.clone()).map(Box::new);
                     refused.push((side, refusal));
+                    continue;
+                }
+                // 2026-10-29: the first tranche alone fits, the plan with its legs does not — no
+                // order this pass (the arbitration would grant the first tranche whole, its legs
+                // unfunded); it waits for cash.
+                if requested <= fit {
+                    refused.push((
+                        side,
+                        entry.refusal(
+                            Gate::Liquidity,
+                            NoTradeReason::CapitalDeny,
+                            format!(
+                                "{PLAN_UNFUNDED}{{plan={},cash={}}}: the first tranche of \
+                                 {requested} fits the free cash of {fit}, the plan with its \
+                                 legs' {plan} buys under half its shares there — it waits for \
+                                 cash (the legs are funded at the entry)",
+                                requested.saturating_add(plan),
+                                fit.max(0)
+                            ),
+                        ),
+                    ));
                     continue;
                 }
                 // Not one share and no holder above: the arbitration's own cash denial, on the
@@ -3196,15 +3229,17 @@ fn fit_in_order(
                 kept.push((side, entry));
                 continue;
             }
-            cash_clip(sized, shares, fees)?;
+            if shares < sized.qty {
+                cash_clip(sized, shares, fees)?;
+            }
+            if shrink.scaled.is_some() {
+                sized.evidence.push(("cash_plan_scaled".into(), 1, 0));
+            }
             match starter {
                 Some((plan_rungs, claim)) => {
+                    scale_rungs(plan_rungs, shrink.scaled.as_deref())?;
                     let legs = clip_plan_legs(plan_rungs, sized.qty)?;
-                    *claim = plan_rungs
-                        .rungs
-                        .iter()
-                        .map(|rung| i128::from(rung.qty.raw()) * i128::from(rung.price.raw()))
-                        .sum();
+                    *claim = rungs_notional(plan_rungs);
                     if legs > 0 {
                         sized.evidence.push(("cash_legs_clipped".into(), legs, 0));
                     }
@@ -3212,6 +3247,7 @@ fn fit_in_order(
                 }
                 None => {
                     if let Some(ladder) = sized.ladder.as_mut() {
+                        scale_rungs(&mut ladder.plan, shrink.scaled.as_deref())?;
                         let legs = clip_plan_legs(&mut ladder.plan, sized.qty)?;
                         if legs > 0 {
                             sized.evidence.push(("cash_legs_clipped".into(), legs, 0));
@@ -3229,7 +3265,8 @@ fn fit_in_order(
         sized
             .evidence
             .push(("cash_for_entry".into(), fit.max(0), scale));
-        room = room.saturating_sub(requested);
+        // The whole plan takes its room: the legs' cash is the lot's (2026-10-29).
+        room = room.saturating_sub(requested.saturating_add(plan));
         if best.is_none() {
             best = Some(entry.draft.candidate_id.clone());
         }
@@ -3237,6 +3274,125 @@ fn fit_in_order(
     }
     *order = kept;
     Ok(refused)
+}
+
+/// 2026-10-29: a plan whose first tranche fits the room but whose legs leave it under half its
+/// shares ([`fit_in_order`]).
+const PLAN_UNFUNDED: &str = "GATE_PLAN_UNFUNDED";
+
+/// How a plan the room does not hold is fitted to it ([`fit_in_order`], 2026-10-29): the first
+/// tranche's shares, every rung's new shares when the whole plan had to be scaled (`None` = the
+/// rungs kept), and the plan's shares before and after (the half rule).
+struct Shrink {
+    shares: i64,
+    scaled: Option<Vec<i64>>,
+    planned_before: i128,
+    planned_after: i128,
+}
+
+/// [`Shrink`] of a request of `qty` at `limit` (its `requested` with the fee) planning `beyond`
+/// past it in `plan`'s rungs, on `fit`: ① the legs kept, the first tranche the whole shares the
+/// room pays beside them — not under the largest ladder leg (a profile's legs, money-weighted,
+/// set no floor); ② short of that, every rung held by `fit / (requested + beyond)` (floored) and
+/// the first tranche the whole shares what is left pays.
+fn shrink_for_legs(
+    plan: Option<&StarterPlan>,
+    (fit, requested, beyond): (i128, i128, i128),
+    limit: i128,
+    qty: i64,
+    fees: &FeeSchedule,
+) -> Shrink {
+    let rungs: Vec<(RungKind, i128, i128)> = plan.map_or_else(Vec::new, |plan| {
+        plan.rungs
+            .iter()
+            .map(|rung| {
+                (
+                    rung.kind,
+                    i128::from(rung.qty.raw()),
+                    i128::from(rung.price.raw()),
+                )
+            })
+            .collect()
+    });
+    let profile = plan.is_some_and(|plan| matches!(plan.origin, LadderOrigin::Profile { .. }));
+    let largest_leg = if profile {
+        0
+    } else {
+        rungs
+            .iter()
+            .filter(|(kind, ..)| *kind == RungKind::Ladder)
+            .map(|(_, qty, _)| *qty)
+            .max()
+            .unwrap_or(0)
+    };
+    let planned_before = i128::from(qty) + rungs.iter().map(|(_, qty, _)| *qty).sum::<i128>();
+    let wanted = i128::from(qty);
+    let first = affordable_entry(fit.saturating_sub(beyond), limit, wanted, fees);
+    if i128::from(first) >= largest_leg.max(1) {
+        return Shrink {
+            shares: first,
+            scaled: None,
+            planned_before,
+            planned_after: planned_before - wanted + i128::from(first),
+        };
+    }
+    let whole = requested.saturating_add(beyond).max(1);
+    let held: Vec<i128> = rungs
+        .iter()
+        .map(|(_, rung_qty, _)| rung_qty * fit.max(0) / whole)
+        .collect();
+    let held_beyond: i128 = held
+        .iter()
+        .zip(&rungs)
+        .map(|(qty, (_, _, price))| qty * price)
+        .sum();
+    let shares = affordable_entry(fit.saturating_sub(held_beyond), limit, wanted, fees);
+    let kept: Vec<i64> = held
+        .iter()
+        .zip(&rungs)
+        .map(|(qty, (kind, ..))| {
+            let qty = if *kind == RungKind::Ladder && !profile {
+                (*qty).min(i128::from(shares))
+            } else {
+                *qty
+            };
+            i64::try_from(qty.max(0)).unwrap_or(0)
+        })
+        .collect();
+    let planned_after = i128::from(shares) + kept.iter().map(|qty| i128::from(*qty)).sum::<i128>();
+    Shrink {
+        shares,
+        scaled: Some(kept),
+        planned_before,
+        planned_after,
+    }
+}
+
+/// `plan`'s rungs held to `scaled` (in rung order, [`Shrink::scaled`]); a rung held to no share is
+/// dropped. `None` keeps them.
+fn scale_rungs(plan: &mut StarterPlan, scaled: Option<&[i64]>) -> Result<(), PlanError> {
+    let Some(scaled) = scaled else {
+        return Ok(());
+    };
+    let mut kept = Vec::with_capacity(plan.rungs.len());
+    for (rung, qty) in plan.rungs.drain(..).zip(scaled) {
+        if *qty > 0 {
+            kept.push(PlannedRung {
+                qty: Qty::new(*qty, rung.qty.scale()).map_err(internal)?,
+                ..rung
+            });
+        }
+    }
+    plan.rungs = kept;
+    Ok(())
+}
+
+/// `Σ qty × price` of `plan`'s rungs (account money raw).
+fn rungs_notional(plan: &StarterPlan) -> i128 {
+    plan.rungs
+        .iter()
+        .map(|rung| i128::from(rung.qty.raw()) * i128::from(rung.price.raw()))
+        .sum()
 }
 
 /// The whole shares of an entry of `wanted` at `limit` that `room` pays with their fee budget
