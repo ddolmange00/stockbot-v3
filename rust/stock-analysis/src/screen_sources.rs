@@ -1517,8 +1517,7 @@ fn sec_decoded(analysis: &Path, from_day: i32) -> Result<Option<Arc<SecDecoded>>
 /// knowledge is `from_day` or later (the rows before it are never built).
 fn sec_bucket(analysis: &Path, bucket: u32, from_day: i32, tz: chrono_tz::Tz) -> Result<SecBucket> {
     let (filers_at, reads) = crate::sec_filings::read_filers_held(analysis, bucket)?;
-    let in_window =
-        |known: i64| session_date(tz, known).is_some_and(|day| date32(day) >= from_day);
+    let in_window = |known: i64| session_date(tz, known).is_some_and(|day| date32(day) >= from_day);
     let (filings_at, filings) =
         crate::sec_filings::read_filings_held_where(analysis, bucket, in_window)?;
     #[cfg(test)]
@@ -1865,10 +1864,8 @@ mod tests {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!(
-            "sa-sources-{name}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("sa-sources-{name}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp lake");
         Lake(dir)
     }
@@ -2004,11 +2001,41 @@ mod tests {
             day = day.succ_opt().expect("a day");
         }
         let titles = [
-            ("20260915000001", "005930", "유상증자결정", "2026-09-15", at("2026-09-15", 7)),
-            ("20261027000002", "005930", "유상증자결정", "2026-10-27", at("2026-10-27", 6)),
-            ("20261027000003", "005930", "[기재정정]유상증자결정", "2026-10-27", at("2026-10-27", 8)),
-            ("20261028000004", "000660", "감자결정", "2026-10-28", at("2026-10-28", 5)),
-            ("20261028000005", "000660", "기업설명회(IR)개최", "2026-10-28", at("2026-10-28", 5)),
+            (
+                "20260915000001",
+                "005930",
+                "유상증자결정",
+                "2026-09-15",
+                at("2026-09-15", 7),
+            ),
+            (
+                "20261027000002",
+                "005930",
+                "유상증자결정",
+                "2026-10-27",
+                at("2026-10-27", 6),
+            ),
+            (
+                "20261027000003",
+                "005930",
+                "[기재정정]유상증자결정",
+                "2026-10-27",
+                at("2026-10-27", 8),
+            ),
+            (
+                "20261028000004",
+                "000660",
+                "감자결정",
+                "2026-10-28",
+                at("2026-10-28", 5),
+            ),
+            (
+                "20261028000005",
+                "000660",
+                "기업설명회(IR)개최",
+                "2026-10-28",
+                at("2026-10-28", 5),
+            ),
         ];
         for (no, stock, title, day, received) in titles {
             rows.push(filing(&dart_entry(no, stock, title, day), received, received).expect("row"));
@@ -2026,9 +2053,15 @@ mod tests {
         let again = read_dart_shared(analysis, clock("2026-10-29", now + 1), from_day)
             .expect("read")
             .expect("collected");
-        assert!(Arc::ptr_eq(&first, &again), "no stamp passed: the kept titles");
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "no stamp passed: the kept titles"
+        );
         assert_eq!(decodes().0 - before.0, 2, "nothing decoded again");
-        assert_eq!(Some((*first).clone()), dart_as_read_whole(analysis, today, from_day));
+        assert_eq!(
+            Some((*first).clone()),
+            dart_as_read_whole(analysis, today, from_day)
+        );
 
         // Every cutoff around the rows' stamps and two as-of dates: the whole read's answer.
         for (as_of, cutoff) in [
@@ -2047,7 +2080,11 @@ mod tests {
             assert_eq!(shared.map(|t| (*t).clone()), whole, "{as_of} {cutoff}");
             assert_eq!(read_dart(analysis, clock, from_day).expect("read"), whole);
         }
-        assert_eq!(decodes().0 - before.0, 2, "the cutoffs and as-of dates decode nothing");
+        assert_eq!(
+            decodes().0 - before.0,
+            2,
+            "the cutoffs and as-of dates decode nothing"
+        );
 
         // A new title in October: that month alone decodes again, and it is read.
         commit(
@@ -2067,7 +2104,10 @@ mod tests {
             .expect("collected");
         assert_eq!(decodes().0 - before.0, 3, "October alone decoded again");
         assert!(moved.by_ticker.contains_key("035720"));
-        assert_eq!(Some((*moved).clone()), dart_as_read_whole(analysis, today, from_day));
+        assert_eq!(
+            Some((*moved).clone()),
+            dart_as_read_whole(analysis, today, from_day)
+        );
     }
 
     /// `read_sec` as it read before the buckets were kept one by one and windowed (2026-10-29):
@@ -2208,12 +2248,40 @@ mod tests {
             analysis,
             bucket_of(msft),
             vec![
-                sec_filing(msft, "0000789019-26-000001", "8-K", Some("3.02"), Some(at("2026-10-27", 14)), at("2026-10-27", 15)),
+                sec_filing(
+                    msft,
+                    "0000789019-26-000001",
+                    "8-K",
+                    Some("3.02"),
+                    Some(at("2026-10-27", 14)),
+                    at("2026-10-27", 15),
+                ),
                 // Before the window: dropped unbuilt, as the whole read drops it.
-                sec_filing(msft, "0000789019-26-000002", "8-K", Some("3.02"), Some(at("2026-06-01", 14)), at("2026-06-01", 15)),
+                sec_filing(
+                    msft,
+                    "0000789019-26-000002",
+                    "8-K",
+                    Some("3.02"),
+                    Some(at("2026-06-01", 14)),
+                    at("2026-06-01", 15),
+                ),
                 // No acceptance stated: known at its first sighting.
-                sec_filing(msft, "0000789019-26-000003", "424B5", None, None, at("2026-10-28", 16)),
-                sec_filing(msft, "0000789019-26-000004", "10-Q", None, Some(at("2026-10-27", 20)), at("2026-10-27", 21)),
+                sec_filing(
+                    msft,
+                    "0000789019-26-000003",
+                    "424B5",
+                    None,
+                    None,
+                    at("2026-10-28", 16),
+                ),
+                sec_filing(
+                    msft,
+                    "0000789019-26-000004",
+                    "10-Q",
+                    None,
+                    Some(at("2026-10-27", 20)),
+                    at("2026-10-27", 21),
+                ),
             ],
             vec![
                 sec_read(msft, at("2026-10-20", 10), &["MSFT"]),
@@ -2225,7 +2293,14 @@ mod tests {
         commit(
             analysis,
             bucket_of(nvda),
-            vec![sec_filing(nvda, "0001045810-26-000001", "8-K", Some("3.03"), Some(at("2026-10-26", 13)), at("2026-10-26", 14))],
+            vec![sec_filing(
+                nvda,
+                "0001045810-26-000001",
+                "8-K",
+                Some("3.03"),
+                Some(at("2026-10-26", 13)),
+                at("2026-10-26", 14),
+            )],
             vec![sec_read(nvda, at("2026-10-27", 10), &["NVDA"])],
             at("2026-10-27", 10),
         )
@@ -2243,9 +2318,15 @@ mod tests {
         let again = read_sec_shared(analysis, clock("2026-10-29", now + 1), from_day)
             .expect("read")
             .expect("collected");
-        assert!(Arc::ptr_eq(&first, &again), "no stamp passed: the kept book");
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "no stamp passed: the kept book"
+        );
         assert_eq!(decodes().1 - before.1, buckets, "nothing decoded again");
-        assert_eq!(Some((*first).clone()), sec_as_read_whole(analysis, today, from_day));
+        assert_eq!(
+            Some((*first).clone()),
+            sec_as_read_whole(analysis, today, from_day)
+        );
         assert_eq!(first.cik_of.get("MSFTW"), Some(&msft));
 
         for (as_of, cutoff) in [
@@ -2264,7 +2345,11 @@ mod tests {
             assert_eq!(shared.map(|b| (*b).clone()), whole, "{as_of} {cutoff}");
             assert_eq!(read_sec(analysis, clock, from_day).expect("read"), whole);
         }
-        assert_eq!(decodes().1 - before.1, buckets, "the cutoffs decode nothing");
+        assert_eq!(
+            decodes().1 - before.1,
+            buckets,
+            "the cutoffs decode nothing"
+        );
 
         // An earlier as-of date reaches before the kept floor: every bucket decodes again from
         // its window, as the store always did, and answers as the whole read.
@@ -2275,13 +2360,24 @@ mod tests {
             shared.map(|b| (*b).clone()),
             sec_as_read_whole(analysis, earlier, earlier_from)
         );
-        assert_eq!(decodes().1 - before.1, 2 * buckets, "decoded again from the earlier floor");
+        assert_eq!(
+            decodes().1 - before.1,
+            2 * buckets,
+            "decoded again from the earlier floor"
+        );
 
         // NVDA's bucket moves: it alone decodes again, and the new filing is read.
         commit(
             analysis,
             bucket_of(nvda),
-            vec![sec_filing(nvda, "0001045810-26-000002", "8-K", Some("3.02"), Some(at("2026-10-29", 13)), at("2026-10-29", 14))],
+            vec![sec_filing(
+                nvda,
+                "0001045810-26-000002",
+                "8-K",
+                Some("3.02"),
+                Some(at("2026-10-29", 13)),
+                at("2026-10-29", 14),
+            )],
             vec![],
             at("2026-10-29", 14),
         )
@@ -2295,6 +2391,9 @@ mod tests {
             "NVDA's bucket alone decoded again"
         );
         assert_eq!(moved.of(Some(nvda), from_day).count(), 2);
-        assert_eq!(Some((*moved).clone()), sec_as_read_whole(analysis, today, from_day));
+        assert_eq!(
+            Some((*moved).clone()),
+            sec_as_read_whole(analysis, today, from_day)
+        );
     }
 }
