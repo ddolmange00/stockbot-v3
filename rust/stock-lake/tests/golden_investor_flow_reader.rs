@@ -19,8 +19,8 @@ use stock_domain::canonical::{
 };
 use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::investor_flows::{
-    FlowCell, FlowReadMode, INVESTOR_FLOW_ADMISSION_DELAY_NS, INVESTOR_FLOW_SETTLEMENT_NS,
-    read_recent, read_window,
+    FlowCache, FlowCell, FlowReadMode, INVESTOR_FLOW_ADMISSION_DELAY_NS,
+    INVESTOR_FLOW_SETTLEMENT_NS, read_recent, read_window,
 };
 use stock_lake::schema;
 
@@ -34,6 +34,11 @@ const CLOSE2: i64 = CLOSE1 + 86_400_000_000_000;
 /// The backfill import, weeks later.
 const IMPORTED: i64 = CLOSE1 + 20 * 86_400_000_000_000;
 const MILLION: i64 = 1_000_000;
+const DAY: i64 = 86_400_000_000_000;
+/// The month after `PARTITION`, its first session (2026-10-01) and that session's 15:30 KST.
+const OCTOBER: &str = "market=KR/period=2026-10";
+const O1: i32 = S1 + 17;
+const CLOSE_O1: i64 = CLOSE1 + 17 * DAY;
 
 fn day(days: i32) -> NaiveDate {
     NaiveDate::from_ymd_opt(1970, 1, 1).unwrap() + chrono::Days::new(days as u64)
@@ -62,6 +67,11 @@ struct Spec {
 }
 
 fn commit(root: &std::path::Path, specs: &[Spec]) {
+    commit_to(root, PARTITION, 0, specs);
+}
+
+/// Commits `specs` as the generation after `expected_prev` of `partition`.
+fn commit_to(root: &std::path::Path, partition: &str, expected_prev: u64, specs: &[Spec]) {
     let ids: Vec<String> = specs
         .iter()
         .map(|s| {
@@ -115,11 +125,11 @@ fn commit(root: &std::path::Path, specs: &[Spec]) {
     commit_partition(&CommitRequest {
         root,
         dataset: "investor_flows",
-        partition: PARTITION,
+        partition,
         batches: &[batch],
         schema_version: schema::INVESTOR_FLOWS_V1,
         key_columns: &["flow_id"],
-        expected_prev: 0,
+        expected_prev,
         writer_id: "golden",
         source_revisions: &[],
         heartbeat_rows: None,
@@ -144,6 +154,12 @@ fn spec(ticker: &str, session: i32, acquisition: &'static str, ingested: i64) ->
 /// was never written; `005930` was restated (revision 1, ingested later).
 fn lake() -> TempRoot {
     let root = TempRoot::new("investor-flow-reader");
+    commit(root.path(), &lake_specs());
+    root
+}
+
+/// The rows of [`lake`].
+fn lake_specs() -> Vec<Spec> {
     let daily_in = CLOSE1 + 190 * 60 * 1_000_000_000;
     let mut specs: Vec<Spec> = (1..=120)
         .map(|i| spec(&format!("{i:06}"), S1, "DAILY", daily_in))
@@ -161,8 +177,7 @@ fn lake() -> TempRoot {
         "DAILY",
         CLOSE2 + 190 * 60 * 1_000_000_000,
     ));
-    commit(root.path(), &specs);
-    root
+    specs
 }
 
 #[test]
@@ -337,4 +352,115 @@ fn the_newest_covered_sessions_come_from_the_partitions_on_disk() {
     let bare = TempRoot::new("investor-flow-reader-bare");
     let none = read_recent(bare.path(), "000777", 30, cutoff, FlowReadMode::Live).expect("read");
     assert!(none.sessions.is_empty() && none.complete_through().is_none());
+}
+
+/// [`lake`] and an October: the 120 tickers and `005930` with a DAILY row of its first session.
+fn two_months() -> TempRoot {
+    let root = lake();
+    let ingested = CLOSE_O1 + 190 * 60 * 1_000_000_000;
+    let specs: Vec<Spec> = (1..=120)
+        .map(|i| format!("{i:06}"))
+        .chain(["005930".to_owned()])
+        .map(|ticker| Spec {
+            close: CLOSE_O1,
+            ..spec(&ticker, O1, "DAILY", ingested)
+        })
+        .collect();
+    commit_to(root.path(), OCTOBER, 0, &specs);
+    root
+}
+
+/// The desk's cache answers every window as the scan does — before anything is knowable, between
+/// two revisions, with the backfill, after everything; a ticker with rows, one that did not trade,
+/// one never written — and reads each month generation once; a month whose `CURRENT` moves is
+/// read once more and its new row is there.
+#[test]
+fn the_cache_answers_as_the_scan_and_reads_each_month_generation_once() {
+    let root = two_months();
+    let cache = FlowCache::new(6);
+    let tickers = ["000001", "000777", "000888", "000999", "005930", "777777"];
+    let admitted = CLOSE1 + 190 * 60 * 1_000_000_000 + INVESTOR_FLOW_ADMISSION_DELAY_NS;
+    let cutoffs = [
+        CLOSE1 - 40 * DAY,
+        admitted - 1,
+        admitted,
+        admitted + 2 * DAY,
+        IMPORTED + INVESTOR_FLOW_ADMISSION_DELAY_NS,
+        CLOSE1 + 60 * DAY,
+    ];
+    let sessions = [day(S1), day(S2), day(O1)];
+    let same_as_the_scan = || {
+        for cutoff in cutoffs {
+            for ticker in tickers {
+                assert_eq!(
+                    cache.recent(root.path(), ticker, 30, cutoff),
+                    read_recent(root.path(), ticker, 30, cutoff, FlowReadMode::Live),
+                    "{ticker} at {cutoff}"
+                );
+            }
+            assert_eq!(
+                cache.window(root.path(), &tickers, &sessions, cutoff),
+                read_window(
+                    root.path(),
+                    Some(&tickers),
+                    &sessions,
+                    cutoff,
+                    FlowReadMode::Live
+                ),
+                "the window at {cutoff}"
+            );
+        }
+    };
+    same_as_the_scan();
+    assert_eq!(cache.partition_reads(), 2, "each month read once");
+    same_as_the_scan();
+    assert_eq!(
+        cache.partition_reads(),
+        2,
+        "nothing read again while the generations stand"
+    );
+    // September's second generation adds `000888`.
+    let daily_in = CLOSE1 + 190 * 60 * 1_000_000_000;
+    let mut specs = lake_specs();
+    specs.push(spec("000888", S1, "DAILY", daily_in));
+    commit_to(root.path(), PARTITION, 1, &specs);
+    same_as_the_scan();
+    assert_eq!(
+        cache.partition_reads(),
+        3,
+        "only the month whose CURRENT moved"
+    );
+    let after = cache
+        .recent(root.path(), "000888", 30, CLOSE1 + 60 * DAY)
+        .expect("read");
+    assert!(matches!(after.cells["000888"][0], FlowCell::Flow(_)));
+    assert!(after.partitions.contains(&(PARTITION.to_owned(), 2)));
+}
+
+/// Readers asking a cold cache together wait for one read of each month generation.
+#[test]
+fn concurrent_first_readers_read_a_month_generation_once() {
+    let root = two_months();
+    let cache = FlowCache::new(6);
+    let start = std::sync::Barrier::new(8);
+    let cutoff = CLOSE1 + 60 * DAY;
+    let (start, cache, lake) = (&start, &cache, root.path());
+    let windows: Vec<_> = std::thread::scope(|s| {
+        let readers: Vec<_> = (0..8)
+            .map(|_| {
+                s.spawn(move || {
+                    start.wait();
+                    cache.recent(lake, "005930", 30, cutoff)
+                })
+            })
+            .collect();
+        readers
+            .into_iter()
+            .map(|r| r.join().expect("reader"))
+            .collect()
+    });
+    assert_eq!(cache.partition_reads(), 2, "two months, each read once");
+    let scan = read_recent(root.path(), "005930", 30, cutoff, FlowReadMode::Live);
+    assert!(scan.is_ok());
+    assert!(windows.iter().all(|w| *w == scan));
 }

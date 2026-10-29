@@ -138,3 +138,46 @@ fn verified_files_are_the_committed_files_that_pass_the_reads_checks() {
     assert!(bad.files.is_empty());
     assert_eq!(bad.quarantined.len(), 1);
 }
+
+/// 2026-10-29 (desk speed): a file whose digest matched is not hashed again in this process while
+/// its length and modified time hold. A same-length rewrite that keeps the modified time still reads
+/// as verified (the digest pass was skipped); the same rewrite with the modified time moved is
+/// hashed again and quarantined as a checksum mismatch.
+#[test]
+fn a_file_is_hashed_once_while_its_length_and_modified_time_hold() {
+    let root = TempRoot::new("sealed-once");
+    committed(&root);
+    let first = verified_files(root.path(), "bars", PARTITION, Verify::Sha256).expect("files");
+    assert!(first.quarantined.is_empty(), "{:?}", first.quarantined);
+    let file = stock_lake::layout::generation_dir(&partition_dir(root.path()), 1)
+        .join(&generation_files(root.path(), 1)[0]);
+    let modified = fs::metadata(&file)
+        .expect("meta")
+        .modified()
+        .expect("mtime");
+    let mut bytes = fs::read(&file).expect("file");
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xFF;
+    fs::write(&file, &bytes).expect("rewritten");
+    let reopen = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .expect("open")
+    };
+    reopen().set_modified(modified).expect("mtime kept");
+    let kept = verified_files(root.path(), "bars", PARTITION, Verify::Sha256).expect("files");
+    assert!(kept.quarantined.is_empty(), "{:?}", kept.quarantined);
+    reopen()
+        .set_modified(modified + std::time::Duration::from_secs(1))
+        .expect("mtime moved");
+    let moved = verified_files(root.path(), "bars", PARTITION, Verify::Sha256).expect("files");
+    assert!(
+        matches!(
+            moved.quarantined.as_slice(),
+            [q] if matches!(q.reason, stock_lake::reader::QuarantineReason::ChecksumMismatch { .. })
+        ),
+        "{:?}",
+        moved.quarantined
+    );
+}

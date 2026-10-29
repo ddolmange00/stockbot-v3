@@ -403,6 +403,44 @@ impl PriceBasisBook {
         Ok(changed)
     }
 
+    /// Whether [`PriceBasisBook::refresh`] of `market` at `now_ns` would read
+    /// nothing — its own comparison (the ledger key, the factor window's
+    /// committed generations, the tickers the ledger reaches) made on the
+    /// committed generations alone: no ledger, no partition and no copy of
+    /// the ledger is read, and `self` is not changed, so a reader sharing a
+    /// book checks it with no lock held. `Ok(false)`: a refresh would read
+    /// again (or `market` was never read); `Err`: the read a refresh would
+    /// fail on first, in its words. A book stated by parts is always current
+    /// (its refresh reads nothing).
+    pub fn is_current(&self, market: MarketId, now_ns: i64) -> Result<bool, String> {
+        let Some(root) = self.root.as_deref() else {
+            return Ok(true);
+        };
+        let actions_read = price_basis::ledger_key(root, market)
+            .map_err(|error| format!("{CORPORATE_ACTIONS_DATASET} {}: {error}", market.code()))?;
+        let Some(held) = self.markets.get(market.code()) else {
+            return Ok(false);
+        };
+        if held.actions_read != actions_read {
+            return Ok(false);
+        }
+        let window = if held.ledger.is_empty() {
+            Vec::new()
+        } else {
+            generations(
+                root,
+                BARS_DATASET,
+                &window_partitions(market, local_date(market, now_ns)),
+            )?
+        };
+        Ok(held.bars_generations() == window
+            && held
+                .read_for
+                .iter()
+                .map(String::as_str)
+                .eq(held.ledger.tickers()))
+    }
+
     /// `D1` partitions of `market` read for the bar sources, with their
     /// generations (diagnostics and tests).
     pub fn bars_read(&self, market: MarketId) -> Vec<(String, u64)> {

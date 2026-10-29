@@ -1325,6 +1325,39 @@ fn list_word(code: &str) -> &'static str {
     }
 }
 
+/// The candidate close rows of `rows` ([`candidate_rows`]) by candidate id: their indices in row
+/// order. Built once per read so that folding a list drop into its close row is one lookup —
+/// 2026-10-29 the fold searched every row for every drop and built a `Link` (a `String` copy) per
+/// row compared: US 8,875 drops × 14,733 close rows in the window ≈ 10⁸ copies, `runner_rows` up
+/// to 44 s; KR 2,442 × 4,937, 3–6 s.
+fn close_rows(rows: &[Row]) -> HashMap<String, Vec<usize>> {
+    let mut out: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        if row.kind == Kind::CandidateDropped
+            && let Link::Candidate(candidate) = &row.link
+        {
+            out.entry(candidate.clone()).or_default().push(index);
+        }
+    }
+    out
+}
+
+/// The first close row of `candidate` in `rows` within [`FOLD_WINDOW_NS`] of `at` — what a
+/// search of `rows` in order finds — through `closes`, [`close_rows`] of the same `rows` (rows
+/// pushed after it are list moves, never closes).
+fn close_row_of(
+    closes: &HashMap<String, Vec<usize>>,
+    rows: &[Row],
+    candidate: &str,
+    at: i64,
+) -> Option<usize> {
+    closes
+        .get(candidate)?
+        .iter()
+        .copied()
+        .find(|&index| (at - rows[index].at_ns).abs() < FOLD_WINDOW_NS)
+}
+
 /// ③'s list moves in the window (module doc, "List moves"): each candidate's moves by the lists'
 /// own rule, its reason in the registry's words; a drop that is a close row already
 /// ([`candidate_rows`], the same candidate within [`FOLD_WINDOW_NS`]) is folded into that row.
@@ -1382,6 +1415,7 @@ fn list_move_rows(
             }),
         }
     }
+    let closes = close_rows(&out.rows);
     let mut folded = 0usize;
     for (c, (at, code, (from_list, to_list), basis), why) in moves {
         let kind = match code {
@@ -1407,12 +1441,9 @@ fn list_move_rows(
             list_word(to_list)
         );
         if kind == Kind::ListDropped
-            && let Some(close) = out.rows.iter_mut().find(|row| {
-                row.kind == Kind::CandidateDropped
-                    && row.link == Link::Candidate(candidate.clone())
-                    && (at - row.at_ns).abs() < FOLD_WINDOW_NS
-            })
+            && let Some(index) = close_row_of(&closes, &out.rows, &candidate, at)
         {
+            let close = &mut out.rows[index];
             close.detail = Some(match close.detail.take() {
                 Some(before) => format!("{before} · {note}"),
                 None => note,
@@ -3837,6 +3868,78 @@ mod tests {
                 vec!["r1"],
             ]
         );
+    }
+
+    /// A list drop folds into the close row a search of the rows in order finds (the search the
+    /// index replaced, 2026-10-29): the candidate's first close row within the fold window, none
+    /// for a candidate without one or outside the window, never a row of another kind or link.
+    #[test]
+    fn a_drop_folds_into_the_close_row_the_search_in_order_finds() {
+        let minute = 60 * SECOND_NS;
+        let close_at = |n: i64| n * 7 * minute;
+        let linked = |kind: Kind, candidate: &str, state: String, at_ns: i64| Row {
+            link: Link::Candidate(candidate.to_string()),
+            ..row(kind, "005930", &state, at_ns)
+        };
+        let mut rows = vec![row(Kind::ProtectiveSellFilled, "005930", "f1", 0)];
+        for n in 0..600_i64 {
+            let candidate = format!("c{}", n % 250);
+            let at = close_at(n);
+            rows.push(linked(
+                Kind::CandidateDropped,
+                &candidate,
+                format!("{candidate}@{n}"),
+                at,
+            ));
+            // The same candidate under another kind: never a close row.
+            rows.push(linked(
+                Kind::CandidateArmed,
+                &candidate,
+                format!("a{n}"),
+                at,
+            ));
+            // A second close of the candidate two minutes on, later in the rows.
+            if n % 3 == 0 {
+                rows.push(linked(
+                    Kind::CandidateDropped,
+                    &candidate,
+                    format!("{candidate}@{n}+2"),
+                    at + 2 * minute,
+                ));
+            }
+            // A close row linked to its symbol: never the candidate's.
+            if n % 5 == 0 {
+                rows.push(row(Kind::CandidateDropped, "005930", &format!("s{n}"), at));
+            }
+        }
+        let closes = close_rows(&rows);
+        let searched = |candidate: &str, at: i64| {
+            rows.iter().position(|row| {
+                row.kind == Kind::CandidateDropped
+                    && row.link == Link::Candidate(candidate.to_string())
+                    && (at - row.at_ns).abs() < FOLD_WINDOW_NS
+            })
+        };
+        let (mut found, mut second) = (0, 0);
+        for n in 0..650_i64 {
+            let candidate = if n < 600 {
+                format!("c{}", n % 250)
+            } else {
+                format!("none{n}")
+            };
+            for offset in [-11, -10, -9, 0, 9, 10, 11, 12] {
+                let at = close_at(n % 600) + offset * minute;
+                let indexed = close_row_of(&closes, &rows, &candidate, at);
+                assert_eq!(indexed, searched(&candidate, at), "{candidate} at {at}");
+                if let Some(index) = indexed {
+                    found += 1;
+                    second += usize::from(rows[index].state.ends_with("+2"));
+                }
+            }
+        }
+        // Both paths of the search are crossed: a first close, and a second one past the first's
+        // window.
+        assert!(found > 0 && second > 0, "found {found}, second {second}");
     }
 
     #[test]
