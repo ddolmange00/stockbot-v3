@@ -34,6 +34,15 @@ pub enum Verify {
     /// The default, because a rename returning on Windows does not mean the
     /// bytes reached the device: a file whose content was only partly written
     /// can still decode and still be wrong.
+    ///
+    /// Once per file per process (2026-10-29, desk speed): a committed
+    /// generation's files are never rewritten, so a file whose digest matched
+    /// its manifest entry is not hashed again while its length and modified
+    /// time are the ones it had when it matched (module `sealed`). Any write to the
+    /// file moves its modified time and the next read hashes it whole again.
+    /// Before this, the desk hashed every whole-market minute file of 20 days
+    /// to read one instrument's rows, on every new instrument (06:28 UTC: a
+    /// cold one-minute chart 19.9 s).
     #[default]
     Sha256,
     /// Decode the Parquet and check the row count, but do not hash.
@@ -536,7 +545,9 @@ pub(crate) fn read_committed_manifest(
 /// One open handle serves both passes: the digest streams the file in 64 KiB
 /// chunks, then the handle is rewound and the decoder streams it again. Neither
 /// pass puts the file in memory and neither re-opens it, so the bytes hashed and
-/// the bytes decoded are the same bytes.
+/// the bytes decoded are the same bytes. A file this process already hashed and
+/// that still has the length and modified time it had then is decoded without
+/// the digest pass ([`Verify::Sha256`]).
 fn read_verified_file(
     path: &Path,
     expected_rows: u64,
@@ -588,16 +599,25 @@ fn open_verified(
     };
 
     if verify == Verify::Sha256 {
-        let (actual, _) = layout::sha256_reader(&mut file)
-            .map_err(|err| QuarantineReason::Unreadable(format!("read failed: {err}")))?;
-        if actual != expected_sha256 {
-            return Err(QuarantineReason::ChecksumMismatch {
-                expected: expected_sha256.to_string(),
-                actual,
-            });
+        let stamp = sealed::Stamp::of(&file);
+        if !stamp
+            .as_ref()
+            .is_some_and(|stamp| sealed::holds(path, expected_sha256, stamp))
+        {
+            let (actual, _) = layout::sha256_reader(&mut file)
+                .map_err(|err| QuarantineReason::Unreadable(format!("read failed: {err}")))?;
+            if actual != expected_sha256 {
+                return Err(QuarantineReason::ChecksumMismatch {
+                    expected: expected_sha256.to_string(),
+                    actual,
+                });
+            }
+            commit::rewind(&mut file, path)
+                .map_err(|err| QuarantineReason::Unreadable(err.to_string()))?;
+            if let Some(stamp) = stamp {
+                sealed::seal(path, expected_sha256, stamp);
+            }
         }
-        commit::rewind(&mut file, path)
-            .map_err(|err| QuarantineReason::Unreadable(err.to_string()))?;
     }
 
     let builder = ParquetRecordBatchReaderBuilder::try_new(file)
@@ -606,6 +626,66 @@ fn open_verified(
     schema::compare_fields(contract, &found, &path.display().to_string())
         .map_err(|err| QuarantineReason::SchemaMismatch(err.to_string()))?;
     Ok(builder)
+}
+
+/// The files this process has hashed and found equal to their manifest entry
+/// ([`Verify::Sha256`], once per file per process): each with the length and
+/// modified time it had when it matched. A file is trusted again only under the
+/// same path, the same expected digest, the same length and the same modified
+/// time; anything else is hashed whole again. A platform without a modified
+/// time seals nothing (every read hashes).
+mod sealed {
+    use std::collections::HashMap;
+    use std::fs::File;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, OnceLock, PoisonError};
+    use std::time::SystemTime;
+
+    /// More files than this and the set starts over (a long-running reader
+    /// walks through many generations; collected ones are never read again).
+    const MAX_SEALED: usize = 262_144;
+
+    /// What a file looked like when its digest matched.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(super) struct Stamp {
+        len: u64,
+        modified: SystemTime,
+    }
+
+    impl Stamp {
+        /// The open file's length and modified time (`None` when the platform
+        /// cannot say).
+        pub(super) fn of(file: &File) -> Option<Stamp> {
+            let meta = file.metadata().ok()?;
+            Some(Stamp {
+                len: meta.len(),
+                modified: meta.modified().ok()?,
+            })
+        }
+    }
+
+    fn held() -> &'static Mutex<HashMap<PathBuf, (String, Stamp)>> {
+        static HELD: OnceLock<Mutex<HashMap<PathBuf, (String, Stamp)>>> = OnceLock::new();
+        HELD.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    /// Whether `path` matched `sha256` in this process and still looks as it did.
+    pub(super) fn holds(path: &Path, sha256: &str, stamp: &Stamp) -> bool {
+        held()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(path)
+            .is_some_and(|(sealed, at)| sealed == sha256 && at == stamp)
+    }
+
+    /// Records that `path`, looking as `stamp` says, matched `sha256`.
+    pub(super) fn seal(path: &Path, sha256: &str, stamp: Stamp) {
+        let mut held = held().lock().unwrap_or_else(PoisonError::into_inner);
+        if held.len() >= MAX_SEALED {
+            held.clear();
+        }
+        held.insert(path.to_path_buf(), (sha256.to_string(), stamp));
+    }
 }
 
 /// The rows of a verified file's open reader where `only` holds: the row
