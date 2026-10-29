@@ -333,10 +333,16 @@ pub async fn start_with_commands(
         })
         .await
     });
+    // The readers the instrument page's first overview, plan and report data share, and each
+    // market's page books, warmed on their own thread — beside the first tick (2026-10-29: started
+    // after it, the books were ready 517 s + 226 s after a restart), the socket and every route do
+    // not wait for them.
+    analysis::spawn_warm_shared(Arc::clone(&store));
     // The first tick, while the socket answers (2026-10-28: serving began only after it, so a
     // first tick that never landed left 9120 bound and silent): until it lands every `/api`
     // route but health answers 503 `IMPORTER_FIRST_TICK` at once (`server::first_tick_gate`) and
-    // health says the first tick is running.
+    // health says the first tick is running — but the instrument page's request-time reads, once
+    // the tick has stated the names and the semantic overlay they join (`Store::pages_ready`).
     let primed = tokio::task::spawn_blocking(move || {
         materializer.prime();
         materializer
@@ -349,9 +355,6 @@ pub async fn start_with_commands(
             return Err(ServeError::Io(std::io::Error::other(error.to_string())));
         }
     };
-    // The readers the instrument page's first overview, plan and report data share, warmed on
-    // their own thread — the socket and every route do not wait for them.
-    analysis::spawn_warm_shared(Arc::clone(&store));
     let importer = match materializer.spawn(Arc::clone(&stop)) {
         Ok(importer) => importer,
         Err(error) => {

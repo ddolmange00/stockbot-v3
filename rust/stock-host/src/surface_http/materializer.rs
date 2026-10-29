@@ -538,6 +538,9 @@ pub struct Store {
     /// The semantic overlays of the last tick (plan/UI.md §24) — the
     /// instrument page joins them at request time.
     semantic: RwLock<Arc<SemanticOverlay>>,
+    /// The first tick has stated what the instrument page's request-time reads join from it —
+    /// the names and the semantic overlay ([`Store::pages_ready`]).
+    pages_ready: AtomicBool,
     /// When a request last reached the server (µs, [`Store::touch`]).
     last_request_us: AtomicI64,
     /// Wakes the importer out of its wait: a request after a quiet spell, stop.
@@ -617,6 +620,7 @@ impl Store {
             atlas: RwLock::new(Atlas::new(Path::new("")).index()),
             rotations: atlas::rotation::Cache::default(),
             semantic: RwLock::new(Arc::new(SemanticOverlay::default())),
+            pages_ready: AtomicBool::new(false),
             last_request_us: AtomicI64::new(0),
             wake: (Mutex::new(false), Condvar::new()),
             runtime_answers: Arc::new(ReadCache::new(RUNTIME_KEYS)),
@@ -837,6 +841,15 @@ impl Store {
                 0
             }
         })
+    }
+
+    /// Whether the instrument page's request-time reads have what they join from a tick: the
+    /// names and the semantic overlay, stated early in the first tick (2026-10-29: the page waited
+    /// 517 s on a first tick whose export models and atlas it never reads; the names landed at
+    /// 8 s and the overlay at ~40 s). The atlas the head's related block reads states its own
+    /// blank reason until the tick builds it ("임포터가 아직 한 번도 틱을 마치지 못함").
+    pub fn pages_ready(&self) -> bool {
+        self.pages_ready.load(Ordering::Acquire)
     }
 }
 
@@ -1201,6 +1214,9 @@ impl Materializer {
                 .write()
                 .unwrap_or_else(PoisonError::into_inner) = self.semantic.overlay();
         }
+        // The names (above) and the overlay are stated: the instrument page's request-time reads
+        // may answer before the rest of a first tick lands (`server::first_tick_gate`).
+        self.store.pages_ready.store(true, Ordering::Release);
         let semantic = self.semantic.overlay();
         let steady_age = now_us.saturating_sub(self.steady.0);
         let files_key = self.discover_files.fingerprint();

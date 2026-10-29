@@ -247,9 +247,12 @@ pub fn router(state: AppState) -> Router {
 async fn note_request(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let now = now_us();
     state.store.touch(now);
-    if let Some(refused) =
-        first_tick_gate(request.uri().path(), state.store.first_tick_running_us(now))
-    {
+    let page_read = request.method() == Method::GET && state.store.pages_ready();
+    if let Some(refused) = first_tick_gate(
+        request.uri().path(),
+        page_read,
+        state.store.first_tick_running_us(now),
+    ) {
         return refused;
     }
     next.run(request).await
@@ -261,9 +264,21 @@ async fn note_request(State(state): State<AppState>, request: Request, next: Nex
 /// `IMPORTER_FIRST_TICK` at once, with how long the first tick has run: nothing unpublished is
 /// served and nothing waits on it. Health answers as it does for a stopped importer — 200, its
 /// `importer.blank_reason` naming the first tick and its seconds. The assets and `/ws/v1` pass.
-fn first_tick_gate(path: &str, first_tick_running_us: Option<i64>) -> Option<Response> {
+///
+/// The instrument page's GET routes ([`instrument_page`]) pass too once `page_read` — a GET while
+/// the tick has stated the names and the semantic overlay they join (`Store::pages_ready`): they
+/// read no published model, only their own readers, so nothing unpublished is served
+/// (2026-10-29: the stock page waited 517 s on a first tick it reads nothing of).
+fn first_tick_gate(
+    path: &str,
+    page_read: bool,
+    first_tick_running_us: Option<i64>,
+) -> Option<Response> {
     let running_us = first_tick_running_us?;
     if !path.starts_with("/api/") || path == "/api/v1/health" {
+        return None;
+    }
+    if page_read && instrument_page(path) {
         return None;
     }
     let mut refused = json_error(
@@ -275,6 +290,15 @@ fn first_tick_gate(path: &str, first_tick_running_us: Option<i64>) -> Option<Res
         .headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
     Some(refused)
+}
+
+/// The instrument page's request-time routes (`analysis.rs`, `symbol_plan.rs`, `outlook.rs`,
+/// `company_report.rs`, the flow panel): `/api/v1/instrument` and below, and the runner's view of
+/// one instrument.
+fn instrument_page(path: &str) -> bool {
+    path == "/api/v1/instrument"
+        || path.starts_with("/api/v1/instrument/")
+        || path == "/api/v1/runtime/instrument"
 }
 
 /// The first tick running for `running_us`, said.
@@ -2527,14 +2551,14 @@ mod tests {
     /// is gated.
     #[test]
     fn the_api_answers_first_tick_while_the_first_tick_runs() {
-        let refused = first_tick_gate("/api/v1/safety", Some(42_500_000)).expect("gated");
+        let refused = first_tick_gate("/api/v1/safety", false, Some(42_500_000)).expect("gated");
         assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             refused.headers().get(header::RETRY_AFTER),
             Some(&HeaderValue::from_static("2"))
         );
         for path in ["/api/v1/runtime/portfolio", "/api/v1/command"] {
-            assert!(first_tick_gate(path, Some(0)).is_some(), "{path}");
+            assert!(first_tick_gate(path, false, Some(0)).is_some(), "{path}");
         }
         for path in [
             "/api/v1/health",
@@ -2543,10 +2567,38 @@ mod tests {
             "/assets/app.js",
             "/ws/v1",
         ] {
-            assert!(first_tick_gate(path, Some(0)).is_none(), "{path}");
+            assert!(first_tick_gate(path, false, Some(0)).is_none(), "{path}");
         }
-        assert!(first_tick_gate("/api/v1/safety", None).is_none());
+        assert!(first_tick_gate("/api/v1/safety", false, None).is_none());
         assert!(first_tick_text(42_500_000).contains("42 초째"));
+    }
+
+    /// 2026-10-29: the instrument page's GET routes answer during a first tick once it stated
+    /// the names and the semantic overlay (`page_read`); every other `/api` route stays gated, and
+    /// before that the page is gated too.
+    #[test]
+    fn the_instrument_page_answers_during_a_first_tick_once_its_inputs_are_stated() {
+        let page = [
+            "/api/v1/instrument",
+            "/api/v1/instrument/chart",
+            "/api/v1/instrument/plan",
+            "/api/v1/instrument/quick",
+            "/api/v1/instrument/flow-intraday",
+            "/api/v1/runtime/instrument",
+        ];
+        for path in page {
+            assert!(first_tick_gate(path, true, Some(0)).is_none(), "{path}");
+            assert!(first_tick_gate(path, false, Some(0)).is_some(), "{path}");
+        }
+        for path in [
+            "/api/v1/safety",
+            "/api/v1/runtime/portfolio",
+            "/api/v1/runtime/instruments",
+            "/api/v1/instruments",
+            "/api/v1/command",
+        ] {
+            assert!(first_tick_gate(path, true, Some(0)).is_some(), "{path}");
+        }
     }
 
     #[test]
