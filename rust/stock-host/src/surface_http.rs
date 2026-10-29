@@ -307,7 +307,7 @@ pub async fn start_with_commands(
     // is the first `--runtime-state` — the one `stockctl` starts it in.
     let live = live::LiveHub::new(config.runtime.state_dirs.first().cloned(), Arc::clone(&hub));
     live.spawn(Arc::clone(&stop))?;
-    let app = server::router(AppState {
+    let state = AppState {
         store: Arc::clone(&store),
         analysis_requests,
         company_reports,
@@ -319,7 +319,11 @@ pub async fn start_with_commands(
             commands.bind(addr);
             Arc::new(commands)
         },
-    });
+    };
+    // The 자동매매 page's runner reads, computed into the kept answers once the first tick has
+    // stated the names (`server::spawn_runtime_warm`) — never blocking the start or a route.
+    server::spawn_runtime_warm(state.clone());
+    let app = server::router(state);
     let (shutdown, signal) = oneshot::channel::<()>();
     let server = tokio::spawn(async move {
         // Peer addresses reach the handlers (`ConnectInfo`) so the command
