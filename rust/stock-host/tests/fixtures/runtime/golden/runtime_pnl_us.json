@@ -1367,6 +1367,8 @@
       "basis": "LOT_LEDGER_PER_FILL",
       "before_opening_fills": 0,
       "date_sources": {},
+      "sales_days": [],
+      "sales_months": [],
       "sells": [],
       "undated_fills": 0
     },

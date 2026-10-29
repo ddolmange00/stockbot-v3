@@ -1204,6 +1204,113 @@
       "date_sources": {
         "BROKER_FILL": 3
       },
+      "sales_days": [
+        {
+          "basis": "200029",
+          "instruments": [
+            {
+              "basis": "200029",
+              "days": 1,
+              "instrument_id": "035420",
+              "name": null,
+              "name_blank_reason": "종목명 사전에 035420 없음",
+              "orders": 1,
+              "pct": "0.27",
+              "realized": "540",
+              "symbol": "035420"
+            }
+          ],
+          "orders": 1,
+          "pct": "0.27",
+          "realized": "540",
+          "session": "2026-10-26"
+        },
+        {
+          "basis": "100015",
+          "instruments": [
+            {
+              "basis": "100015",
+              "days": 1,
+              "instrument_id": "000660",
+              "name": null,
+              "name_blank_reason": "종목명 사전에 000660 없음",
+              "orders": 1,
+              "pct": "9.95",
+              "realized": "9952",
+              "symbol": "000660"
+            }
+          ],
+          "orders": 1,
+          "pct": "9.95",
+          "realized": "9952",
+          "session": "2026-10-23"
+        },
+        {
+          "basis": "233533",
+          "instruments": [
+            {
+              "basis": "233533",
+              "days": 1,
+              "instrument_id": "005930",
+              "name": null,
+              "name_blank_reason": "종목명 사전에 005930 없음",
+              "orders": 1,
+              "pct": "2.55",
+              "realized": "5953",
+              "symbol": "005930"
+            }
+          ],
+          "orders": 1,
+          "pct": "2.55",
+          "realized": "5953",
+          "session": "2026-10-21"
+        }
+      ],
+      "sales_months": [
+        {
+          "basis": "533577",
+          "days": 3,
+          "instruments": [
+            {
+              "basis": "100015",
+              "days": 1,
+              "instrument_id": "000660",
+              "name": null,
+              "name_blank_reason": "종목명 사전에 000660 없음",
+              "orders": 1,
+              "pct": "9.95",
+              "realized": "9952",
+              "symbol": "000660"
+            },
+            {
+              "basis": "233533",
+              "days": 1,
+              "instrument_id": "005930",
+              "name": null,
+              "name_blank_reason": "종목명 사전에 005930 없음",
+              "orders": 1,
+              "pct": "2.55",
+              "realized": "5953",
+              "symbol": "005930"
+            },
+            {
+              "basis": "200029",
+              "days": 1,
+              "instrument_id": "035420",
+              "name": null,
+              "name_blank_reason": "종목명 사전에 035420 없음",
+              "orders": 1,
+              "pct": "0.27",
+              "realized": "540",
+              "symbol": "035420"
+            }
+          ],
+          "month": "2026-10",
+          "orders": 3,
+          "pct": "3.08",
+          "realized": "16445"
+        }
+      ],
       "sells": [
         {
           "at": "2026-10-21T01:00:00.000000Z",
