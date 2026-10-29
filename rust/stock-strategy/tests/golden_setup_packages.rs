@@ -523,7 +523,7 @@ fn every_package_pm_is_the_priority_table_s() {
 /// `priority_row_missing` only at run time.
 #[test]
 fn every_playbook_version_pm_is_the_priority_table_s() {
-    const PLAYBOOK_VERSIONS: [(&str, &str); 79] = [
+    const PLAYBOOK_VERSIONS: [(&str, &str); 88] = [
         ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
         ("S03S_SWING_PULLBACK_BUY", "1.2.1"),
         ("S04_SWING_BREAKOUT", "1.6.0"),
@@ -611,6 +611,16 @@ fn every_playbook_version_pm_is_the_priority_table_s() {
         ("S12_STRUCTURE_PULLBACK", "1.5.0"),
         ("S13_EARLY_UPTREND", "1.5.0"),
         ("S14_ADVERSE_ABSORB", "1.4.0"),
+        // The 10-29 V4-pin round (S11 1.6.0 has no pair row).
+        ("S03S_SWING_PULLBACK_BUY", "1.9.0"),
+        ("S04_SWING_BREAKOUT", "1.14.0"),
+        ("S04_SWING_RETEST", "1.8.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.9.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.9.0"),
+        ("S10_WYCKOFF_SPRING", "1.8.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.6.0"),
+        ("S13_EARLY_UPTREND", "1.6.0"),
+        ("S14_ADVERSE_ABSORB", "1.5.0"),
     ];
     let table: serde_json::Value =
         serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
@@ -1048,6 +1058,69 @@ fn the_v3_round_moves_only_the_score_pin() {
         assert_eq!(
             after.abi.pm_policy_version, before.abi.pm_policy_version,
             "{name}: the predecessor's pm axis"
+        );
+        assert_eq!(ir.data_contract, was.data_contract, "{name}");
+        assert_eq!(ir.discovery, was.discovery, "{name}");
+        assert_eq!(ir.entry, was.entry, "{name}");
+        assert_eq!(ir.exit_policy, was.exit_policy, "{name}");
+        assert_eq!(
+            ir.execution_requirements, was.execution_requirements,
+            "{name}"
+        );
+        assert_eq!(ir.validation_contract, was.validation_contract, "{name}");
+    }
+}
+
+/// The 10-29 V4-pin round (lead, the grade diagnosis's G2), version by version against its
+/// predecessor: `[scenario] score_policy_ref` PLAYBOOK_SCORE_V3 → PLAYBOOK_SCORE_V4 and nothing
+/// else — the scenario but for the pin, capital, position (the same PM axis, so the priority rows
+/// carry), data contract, discovery, entry, exit, execution and validation are the predecessor's.
+#[test]
+fn the_v4_round_moves_only_the_score_pin() {
+    use stock_strategy::playbook::score::ScoreTables;
+    const ROUND: [(&str, &str, &str); 10] = [
+        ("S03S_SWING_PULLBACK_BUY", "1.8.0", "1.9.0"),
+        ("S04_SWING_BREAKOUT", "1.13.0", "1.14.0"),
+        ("S04_SWING_RETEST", "1.7.0", "1.8.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.8.0", "1.9.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.8.0", "1.9.0"),
+        ("S10_WYCKOFF_SPRING", "1.7.0", "1.8.0"),
+        ("S11_INTRADAY_MOMENTUM", "1.5.0", "1.6.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.5.0", "1.6.0"),
+        ("S13_EARLY_UPTREND", "1.5.0", "1.6.0"),
+        ("S14_ADVERSE_ABSORB", "1.4.0", "1.5.0"),
+    ];
+    let context = context();
+    for (id, old, new) in ROUND {
+        let name = format!("{id}@{new}");
+        let before = compiled_in(&package_source(id, old), &context);
+        let after = compiled_in(&package_source(id, new), &context);
+        let (was, ir) = (&before.frozen.ir, &after.frozen.ir);
+        assert_eq!(ir.identity.version, new, "{name}");
+        assert_eq!(ScoreTables::of(was), ScoreTables::V3, "{id}@{old}");
+        assert_eq!(ScoreTables::of(ir), ScoreTables::V4, "{name}");
+        let score = ir.scenario.score_policy.as_ref().expect("the score pin");
+        assert_eq!(score.id, policy::PLAYBOOK_SCORE_V4, "{name}");
+        let mut scenario = was.scenario.clone();
+        scenario.score_policy = ir.scenario.score_policy.clone();
+        assert_eq!(ir.scenario, scenario, "{name}: only the score pin moves");
+        assert_eq!(ir.capital_policy, was.capital_policy, "{name}");
+        assert_eq!(
+            position_policy_params(ir)
+                .expect("the position policy")
+                .canonical_text(),
+            position_policy_params(was)
+                .expect("the predecessor's position policy")
+                .canonical_text(),
+            "{name}"
+        );
+        assert_eq!(
+            after.abi.pm_policy_version, before.abi.pm_policy_version,
+            "{name}: the predecessor's pm axis"
+        );
+        assert_ne!(
+            after.abi.scenario_factory_version, before.abi.scenario_factory_version,
+            "{name}: the score and story rules are in the fingerprint"
         );
         assert_eq!(ir.data_contract, was.data_contract, "{name}");
         assert_eq!(ir.discovery, was.discovery, "{name}");
