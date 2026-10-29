@@ -2148,7 +2148,7 @@ pub(crate) fn universe_of(
 pub(crate) type GateAt<'a> = &'a dyn Fn(Option<&str>) -> (Value, Option<String>);
 
 /// The runner's recorded gate of `inst` by verdict day (`judged_at`, `YYYY-MM-DD`), read once from
-/// the deployments' rows ([`GateBook`]).
+/// the deployments' rows of the instrument ([`GateBook::load_for`]).
 fn runner_gate_of(
     config: &RuntimeConfig,
     inst: &Instrument,
@@ -2156,12 +2156,12 @@ fn runner_gate_of(
     let now_ns = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
-    let book = GateBook::load(config, now_ns);
     let ids = if config.configured() {
         InstrumentMap::load_cached(&config.shadow_configs).ids_of(inst.market, &inst.symbol)
     } else {
         Vec::new()
     };
+    let book = GateBook::load_for(config, now_ns, inst.market, &ids);
     let market = inst.market.to_string();
     move |day: Option<&str>| match day.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) {
         Some(day) => book.judge(&market, &ids, day),
