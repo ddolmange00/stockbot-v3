@@ -1307,14 +1307,8 @@ fn us_feed_at_production_scale() {
     };
     for pass in 1..=2 {
         let started = std::time::Instant::now();
-        let (data, _) = alert_feed::feed(
-            &config,
-            &NameIndex::default(),
-            &root,
-            Some("US"),
-            NOW_US,
-        )
-        .unwrap();
+        let (data, _) =
+            alert_feed::feed(&config, &NameIndex::default(), &root, Some("US"), NOW_US).unwrap();
         eprintln!(
             "US feed pass {pass}: {} ms · ③ {}",
             started.elapsed().as_millis(),
@@ -1322,7 +1316,10 @@ fn us_feed_at_production_scale() {
         );
     }
     for entry in std::fs::read_dir(&logs).into_iter().flatten().flatten() {
-        eprintln!("{}", std::fs::read_to_string(entry.path()).unwrap_or_default());
+        eprintln!(
+            "{}",
+            std::fs::read_to_string(entry.path()).unwrap_or_default()
+        );
     }
 }
 

@@ -3892,7 +3892,12 @@ mod tests {
                 at,
             ));
             // The same candidate under another kind: never a close row.
-            rows.push(linked(Kind::CandidateArmed, &candidate, format!("a{n}"), at));
+            rows.push(linked(
+                Kind::CandidateArmed,
+                &candidate,
+                format!("a{n}"),
+                at,
+            ));
             // A second close of the candidate two minutes on, later in the rows.
             if n % 3 == 0 {
                 rows.push(linked(
