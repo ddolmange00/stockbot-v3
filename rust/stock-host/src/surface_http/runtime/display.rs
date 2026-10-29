@@ -24,9 +24,10 @@
 //! `USDKRW`). It is labelled display-only: the markets never share capital (`STRATEGY.md` §1),
 //! and no rate reaches a sizing path.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
@@ -584,6 +585,32 @@ pub struct Book<'a> {
     /// Each market's lake `D1` month listing, read once per answer ([`chart::d1_listing`]).
     d1_listings: RefCell<BTreeMap<&'static str, Arc<Result<chart::D1Listing, String>>>>,
     runtimes: OnceCell<Vec<Option<Connection>>>,
+    /// How long this book's marks spent reading each source (observation only,
+    /// [`Book::source_reads`]).
+    took: Cell<SourceTook>,
+}
+
+/// The time a [`Book`]'s marks spent on each source, and how many symbols read it.
+#[derive(Clone, Copy, Debug, Default)]
+struct SourceTook {
+    live: (Duration, u32),
+    trade: (Duration, u32),
+    sweep: (Duration, u32),
+    daily: (Duration, u32),
+}
+
+/// A mark source [`SourceTook`] times.
+#[derive(Clone, Copy, Debug)]
+enum Source {
+    Live,
+    Trade,
+    Sweep,
+    Daily,
+}
+
+/// `{ms, reads}` of one source.
+fn took_json((took, reads): (Duration, u32)) -> Value {
+    json!({"ms": u64::try_from(took.as_millis()).unwrap_or(u64::MAX), "reads": reads})
 }
 
 impl<'a> Book<'a> {
@@ -608,7 +635,35 @@ impl<'a> Book<'a> {
             broker: None,
             d1_listings: RefCell::new(BTreeMap::new()),
             runtimes: OnceCell::new(),
+            took: Cell::new(SourceTook::default()),
         }
+    }
+
+    /// Where this book's marks spent their time so far, per source — `{live, trade, sweep, d1}`,
+    /// each `{ms, reads}` (`reads` = the symbols that consulted it) — for a slow read's
+    /// `blocking::Parts` note. Observation only.
+    pub fn source_reads(&self) -> Value {
+        let took = self.took.get();
+        json!({
+            "live": took_json(took.live),
+            "trade": took_json(took.trade),
+            "sweep": took_json(took.sweep),
+            "d1": took_json(took.daily),
+        })
+    }
+
+    /// Adds the time since `started` to `source`'s, and one read.
+    fn timed(&self, started: Instant, source: Source) {
+        let mut took = self.took.get();
+        let slot = match source {
+            Source::Live => &mut took.live,
+            Source::Trade => &mut took.trade,
+            Source::Sweep => &mut took.sweep,
+            Source::Daily => &mut took.daily,
+        };
+        slot.0 += started.elapsed();
+        slot.1 += 1;
+        self.took.set(took);
     }
 
     /// The same book with the account's broker holding rows of the answer (the block the answer
@@ -811,6 +866,7 @@ impl<'a> Book<'a> {
         // In preference order on equal instants.
         let mut seen: Vec<Seen> = Vec::new();
         let mut missing: Vec<String> = Vec::new();
+        let started = Instant::now();
         match self.live() {
             Ok(Some(reader)) => match reader.quote(id, symbol) {
                 Ok(Some(stored)) => {
@@ -847,19 +903,24 @@ impl<'a> Book<'a> {
             Ok(None) => missing.push("수집기 실시간 시세 파일 없음(수집기 미기동)".into()),
             Err(why) => missing.push(why.clone()),
         }
+        self.timed(started, Source::Live);
         // A held symbol (a row of the account's broker answer — AGENTS §2, the broker states the
         // holdings): the collector's HOT stream print. Only the held: a candidate list marks every
         // row and a lake read each would be a scan of the universe.
         let broker = self.broker.as_ref().filter(|b| b.market == market);
         let held = broker.and_then(|b| b.find(market, instrument, symbol));
         if held.is_some() {
+            let started = Instant::now();
             match self.hot_print(id, symbol) {
                 Ok(Some(print)) => seen.push(print),
                 Ok(None) => missing.push("수집기 체결 스트림에 오늘 이 종목 1초 봉 없음".into()),
                 Err(why) => missing.push(format!("수집기 체결 스트림 — {why}")),
             }
+            self.timed(started, Source::Trade);
         }
+        let started = Instant::now();
         let sweep = self.sweep(market);
+        self.timed(started, Source::Sweep);
         match &sweep.blank {
             Some(why) => missing.push(format!("시세 스윕 — {why}")),
             None => match sweep.rows(market).stocks.get(symbol) {
@@ -895,7 +956,10 @@ impl<'a> Book<'a> {
         // read only when neither is fresh (a candidate list marks every row: 2026-10-27).
         let quoted = seen.iter().any(|o| fresh(o.fresh_at));
         if !quoted {
-            match self.daily_symbol(market, symbol, 1) {
+            let started = Instant::now();
+            let daily = self.daily_symbol(market, symbol, 1);
+            self.timed(started, Source::Daily);
+            match daily {
                 Ok(rows) => match rows.last() {
                     Some(last) => match Price::new(last.close, last.scale) {
                         Ok(price) if last.close > 0 => {

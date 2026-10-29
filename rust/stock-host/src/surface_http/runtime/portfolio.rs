@@ -33,6 +33,24 @@ use crate::surface_http::briefing::NameIndex;
 /// `ui.runtime_portfolio.v1`.
 pub const RUNTIME_PORTFOLIO: &str = "ui.runtime_portfolio.v1";
 
+/// The route a slow [`portfolio_reading`] names in the serve log's `SLOW_PARTS` line
+/// (`blocking::Parts`; the portfolio and the portfolio-risk answers both compute it).
+const TRACE_ROUTE: &str = "portfolio.read";
+
+/// How many holdings each mark source marked (`valuation.mark.source`; `NONE` = no mark) — a
+/// slow read's note: which sources the marks came from (a `D1_CLOSE` is a lake daily read).
+fn mark_sources(holdings: &[Value]) -> Value {
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for row in holdings {
+        let source = row["valuation"]["mark"]["source"]
+            .as_str()
+            .unwrap_or("NONE")
+            .to_string();
+        *counts.entry(source).or_default() += 1;
+    }
+    json!(counts)
+}
+
 // ── amounts ─────────────────────────────────────────────────────────────────
 
 /// `raw` at `scale` as a decimal string (the i128 twin of [`read::decimal`]).
@@ -674,8 +692,14 @@ pub fn portfolio_reading(
     reads: Option<&crate::surface_http::analysis::InstrumentReads>,
 ) -> Answer {
     let market = check_market(market)?;
+    // Where a slow recomputation's time went (`blocking::Parts`: observation only — 2026-10-29
+    // the KR and US answers took 15.1 s and 15.2 s at 22:19 with no part named). Declared first,
+    // so it is dropped — and writes its line — last.
+    let mut parts = crate::surface_http::blocking::Parts::new(TRACE_ROUTE, market.to_string());
     let opened = open_all(config);
+    parts.mark("open");
     let found = home_for(&opened, market, account)?;
+    parts.mark("home");
     let mut defects = Vec::new();
     let home = match found {
         Ok(home) => home,
@@ -694,6 +718,7 @@ pub fn portfolio_reading(
         }
     };
     let account = &home.account;
+    parts.note("account", json!(account.account_id));
     let tx = home.runtime.unchecked_transaction().map_err(sql_refused)?;
     let book = Sum::of(account.cash, scale_of(account))
         .add(Sum::of(account.reserved, scale_of(account)))
@@ -706,6 +731,8 @@ pub fn portfolio_reading(
         .into_iter()
         .filter(|p| !p.state.phase().is_terminal())
         .collect();
+    parts.mark("positions");
+    parts.note("positions", json!(positions.len()));
     let mut sleeves: BTreeMap<&'static str, (usize, Sum)> = [
         ("SWING", (0, Sum::default())),
         ("ACCUMULATE", (0, Sum::default())),
@@ -766,6 +793,7 @@ pub fn portfolio_reading(
         names,
         now_us,
     );
+    parts.mark("broker");
     let marks = super::display::Book::new(
         config,
         &opened.instruments,
@@ -774,11 +802,18 @@ pub fn portfolio_reading(
     )
     .with_broker_rows(broker_read.marks.clone().or(broker_rows));
     let shown = marks.display();
+    parts.mark("book");
     let holdings: Vec<Value> = positions
         .iter()
         .map(|p| {
             let mut row = position_row(p, &opened.instruments, names);
+            parts.mark("rows");
+            // The lot's mark first (the book keeps it: `decorate_position` reads the same one),
+            // so the mark sources' reads are timed apart from the lot's ledger figures.
+            let _ = marks.mark_of(&p.instrument_id);
+            parts.mark("marks");
             display::decorate_position(&mut row, shown);
+            parts.mark("values");
             if let Value::Object(map) = &mut row {
                 let share = share_bp(Sum::fixed(p.state.cost_basis()), book);
                 if share.is_null() {
@@ -792,26 +827,31 @@ pub fn portfolio_reading(
                     "thesis".into(),
                     super::truth::thesis_json(p, |id| super::candidate_record(&tx, id)),
                 );
+                parts.mark("thesis");
                 // T1.7: a capital action moved the person's take-profit line or dropped a memory.
                 super::evidence::insert_rebase_notes(map, &tx, &p.position_id);
                 // §15 / E11: why the stop went where it is — the lot's newest raise note.
                 let notes = stock_domain::sqlite::day_records::lot_notes(&tx, &p.lot_id)
                     .map_err(|error| error.to_string());
                 super::evidence::insert_last_raise(map, notes);
+                parts.mark("notes");
             }
             row
         })
         .collect();
+    parts.note("mark_sources", mark_sources(&holdings));
     let mut holdings = holdings;
     attach_broker_rows(&mut holdings, &broker_holdings);
     let risk_budget = super::truth::risk_budget_json(account, &positions);
     let capital = capital_of(&home, &tx, &broker_read.block, now_us);
 
     tx.finish().map_err(sql_refused)?;
+    parts.mark("capital");
 
     // 정민님 2026-10-28: the account's P&L in one block (`account_pnl`), and each lot's row of it.
     let now_ns = now_us.saturating_mul(super::NANOS_PER_MICRO);
     let session = super::account_pnl::session_today(config, market, now_ns);
+    parts.mark("session");
     let realized = super::account_pnl::ledger_realized(
         home.runtime,
         home.execution,
@@ -820,6 +860,8 @@ pub fn portfolio_reading(
         session.clone(),
         now_ns,
     );
+    parts.mark("realized");
+    parts.note("replayed", json!(realized.replayed.len()));
     let pnl = super::account_pnl::block(&super::account_pnl::Inputs {
         account,
         broker_book: &broker_read.block,
@@ -831,6 +873,8 @@ pub fn portfolio_reading(
         now_ns,
     });
     super::account_pnl::attach_rows(&mut holdings, &pnl);
+    parts.mark("pnl");
+    parts.note("mark_reads", marks.source_reads());
 
     Ok((
         json!({
