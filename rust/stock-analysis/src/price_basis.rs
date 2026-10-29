@@ -710,6 +710,9 @@ type Ledgers = HashMap<(PathBuf, &'static str), (LedgerKey, Arc<Ledger>)>;
 /// A partition's migration lineage, by lake root and partition.
 type Lineages = HashMap<(PathBuf, String), (u64, Arc<BasisLineage>)>;
 
+/// The lock of a slot being read, by lake root and slot name.
+type Reading = HashMap<(PathBuf, String), Arc<Mutex<()>>>;
+
 /// The ledgers and `D1` migration lineages of canonical lakes, each read once
 /// per committed generation — for a reader that asks per request (the chart
 /// route, `stock-host` `surface_http/analysis/chart`). A request reads only
@@ -725,7 +728,7 @@ pub struct BasisCache {
     lineages: Mutex<Lineages>,
     /// The slot being read, by lake root and slot name (`ledger:<M>`,
     /// `lineage:<partition>`).
-    reading: Mutex<HashMap<(PathBuf, String), Arc<Mutex<()>>>>,
+    reading: Mutex<Reading>,
 }
 
 impl BasisCache {
@@ -737,7 +740,12 @@ impl BasisCache {
 
     /// `read()` while no other read of `slot` runs: a request that waited for
     /// one looks again (`read` checks what is held first).
-    fn one_read<T>(&self, root: &Path, slot: String, read: impl FnOnce() -> Result<T>) -> Result<T> {
+    fn one_read<T>(
+        &self,
+        root: &Path,
+        slot: String,
+        read: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         let reading = Arc::clone(
             self.reading
                 .lock()
