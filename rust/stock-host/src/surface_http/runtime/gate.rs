@@ -122,7 +122,13 @@ impl GateBook {
     fn read_each(
         config: &RuntimeConfig,
         now_ns: i64,
-        mut read: impl FnMut(&mut GateBook, &Path, &Connection, &InstrumentMap, i64) -> Result<(), String>,
+        mut read: impl FnMut(
+            &mut GateBook,
+            &Path,
+            &Connection,
+            &InstrumentMap,
+            i64,
+        ) -> Result<(), String>,
     ) -> Arc<GateBook> {
         if !config.configured() {
             return Arc::new(GateBook::blank(
@@ -237,8 +243,8 @@ impl GateBook {
         for name in names {
             self.verdict(name);
         }
-        let newest =
-            newest_session(&snapshot, market).map_err(|e| format!("러너 일일 기록 읽기 실패 — {e}"))?;
+        let newest = newest_session(&snapshot, market)
+            .map_err(|e| format!("러너 일일 기록 읽기 실패 — {e}"))?;
         match newest.map(|text| NaiveDate::parse_from_str(&text, "%Y-%m-%d")) {
             Some(Ok(session)) => self.note_session(market, session),
             // The newest session the records name is no date (the whole book skips it): the
@@ -669,7 +675,9 @@ fn candidate_index(dir: &Path, conn: &Connection) -> rusqlite::Result<Arc<Candid
         if whole {
             index.by_created.push(entry);
         } else {
-            let at = index.by_created.partition_point(|(c, ..)| *c <= created_at_ns);
+            let at = index
+                .by_created
+                .partition_point(|(c, ..)| *c <= created_at_ns);
             index.by_created.insert(at, entry);
         }
         #[cfg(test)]
@@ -1108,12 +1116,42 @@ mod tests {
             }
         };
         for name in [
-            gate("2026-10-27", "KR", "000157", UNIVERSE_EXCLUDED, utc("2026-10-27", 1)),
-            gate("2026-10-27", "KR", "028300", SETUPS_NOT_HEALTHY, utc("2026-10-27", 1)),
-            gate("2026-10-27", "KR", "003490", UNIVERSE_EXCLUDED, utc("2026-10-27", 5)),
-            gate("2026-10-26", "US", "AAPL", UNIVERSE_EXCLUDED, utc("2026-10-26", 14)),
+            gate(
+                "2026-10-27",
+                "KR",
+                "000157",
+                UNIVERSE_EXCLUDED,
+                utc("2026-10-27", 1),
+            ),
+            gate(
+                "2026-10-27",
+                "KR",
+                "028300",
+                SETUPS_NOT_HEALTHY,
+                utc("2026-10-27", 1),
+            ),
+            gate(
+                "2026-10-27",
+                "KR",
+                "003490",
+                UNIVERSE_EXCLUDED,
+                utc("2026-10-27", 5),
+            ),
+            gate(
+                "2026-10-26",
+                "US",
+                "AAPL",
+                UNIVERSE_EXCLUDED,
+                utc("2026-10-26", 14),
+            ),
             // Judged before the window.
-            gate("2026-09-01", "KR", "000157", UNIVERSE_EXCLUDED, utc("2026-09-01", 1)),
+            gate(
+                "2026-09-01",
+                "KR",
+                "000157",
+                UNIVERSE_EXCLUDED,
+                utc("2026-09-01", 1),
+            ),
         ] {
             day_records::write_gate_name(&tx, &name).expect("verdict");
         }
@@ -1122,12 +1160,48 @@ mod tests {
         // before the window; 005930 discovered on 10-28 (KR) — after the newest day record — and
         // once on 10-27 though decided on 10-28; 000660 later still, unparsed; NVDA on 10-27
         // (New York, 10-28 in Seoul).
-        candidate(&conn, "003490:S03S@1:BASE:DAYS:1", utc("2026-10-27", 5), utc("2026-10-27", 5), true);
-        candidate(&conn, "003490:S04@1:BASE:DAYS:1", utc("2026-09-01", 1), utc("2026-09-01", 1), true);
-        candidate(&conn, "005930:S04@1:BASE:DAYS:1", utc("2026-10-28", 0), utc("2026-10-28", 1), true);
-        candidate(&conn, "005930:S03S@1:BASE:DAYS:1", utc("2026-10-27", 5), utc("2026-10-28", 2), true);
-        candidate(&conn, "000660:S04@1:BASE:DAYS:1", utc("2026-10-29", 1), utc("2026-10-29", 1), false);
-        candidate(&conn, "NVDA:S04@1:BASE:DAYS:1", utc("2026-10-27", 15), utc("2026-10-27", 15), true);
+        candidate(
+            &conn,
+            "003490:S03S@1:BASE:DAYS:1",
+            utc("2026-10-27", 5),
+            utc("2026-10-27", 5),
+            true,
+        );
+        candidate(
+            &conn,
+            "003490:S04@1:BASE:DAYS:1",
+            utc("2026-09-01", 1),
+            utc("2026-09-01", 1),
+            true,
+        );
+        candidate(
+            &conn,
+            "005930:S04@1:BASE:DAYS:1",
+            utc("2026-10-28", 0),
+            utc("2026-10-28", 1),
+            true,
+        );
+        candidate(
+            &conn,
+            "005930:S03S@1:BASE:DAYS:1",
+            utc("2026-10-27", 5),
+            utc("2026-10-28", 2),
+            true,
+        );
+        candidate(
+            &conn,
+            "000660:S04@1:BASE:DAYS:1",
+            utc("2026-10-29", 1),
+            utc("2026-10-29", 1),
+            false,
+        );
+        candidate(
+            &conn,
+            "NVDA:S04@1:BASE:DAYS:1",
+            utc("2026-10-27", 15),
+            utc("2026-10-27", 15),
+            true,
+        );
         let now = utc("2026-10-29", 6);
         let since = now - CANDIDATE_WINDOW_NS;
         let days: Vec<NaiveDate> = (0..14)
@@ -1168,7 +1242,13 @@ mod tests {
             "2026-10-27"
         );
         // A new candidate: the rows past the index alone are read.
-        candidate(&conn, "028300:S04@1:BASE:DAYS:1", utc("2026-10-29", 2), utc("2026-10-29", 2), true);
+        candidate(
+            &conn,
+            "028300:S04@1:BASE:DAYS:1",
+            utc("2026-10-29", 2),
+            utc("2026-10-29", 2),
+            true,
+        );
         let whole = same(&conn, "after an insert");
         assert_eq!(index_reads().0 - before.0, 1, "no whole read again");
         assert_eq!(index_reads().1 - before.1, 7, "the one new row");
