@@ -1374,9 +1374,9 @@ impl Atlas {
         // The US sector and cap: the runner's sources (T4.12 switch constants).
         let us_universe_changed = self.us_universe.poll(&root, sources::parse_us_universe);
         trace("atlas_us_universe");
-        let us_reference_changed = self
-            .us_reference
-            .poll(&root, now_us, us_reference::UsSources::RUNNER);
+        let us_reference_changed =
+            self.us_reference
+                .poll(&root, now_us, us_reference::UsSources::RUNNER);
         trace("atlas_us_reference");
         let us_changed = us_universe_changed
             | us_reference_changed
