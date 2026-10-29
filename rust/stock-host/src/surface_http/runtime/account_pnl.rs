@@ -226,7 +226,9 @@ pub fn ledger_realized(
             ));
         }
         // The realized P&L of those instruments' sells, replayed one instrument at a time.
-        let (mut today, mut sells, mut before) = (Amt::new(0, scale), 0_usize, Amt::new(0, scale));
+        // Today's sells are counted by order, not by the broker's partial fills (`pnl::sell_order_key`).
+        let (mut today, mut sells, mut before) =
+            (Amt::new(0, scale), BTreeSet::new(), Amt::new(0, scale));
         for instrument in &sell_instruments {
             let id = stock_domain::instrument::InstrumentId::new(instrument.clone()).map_err(
                 |error| {
@@ -260,7 +262,7 @@ pub fn ledger_realized(
                     before = before.plus(amount).ok_or_else(overflow)?;
                 } else if date_of(*at) == Some(day) {
                     today = today.plus(amount).ok_or_else(overflow)?;
-                    sells += 1;
+                    sells.insert(pnl::sell_order_key(&row.fill_id));
                 }
             }
         }
@@ -273,7 +275,7 @@ pub fn ledger_realized(
         )?;
         tx.finish().map_err(|e| sql_why(&e))?;
         Ok(Dated {
-            today: (today, sells),
+            today: (today, sells.len()),
             fees,
             before,
         })

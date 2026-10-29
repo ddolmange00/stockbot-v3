@@ -1047,6 +1047,30 @@ pub fn date_source(instant: FillInstant) -> &'static str {
     }
 }
 
+/// The order a sell fill belongs to: `kis-paper:<date>:<ODNO>`, its zeros dropped, for a named
+/// fill (`kis-paper:<date>:<ODNO>:<time>:<qty>:<price>`) and an unnamed step
+/// (`unnamed:kis-paper:<date>:<ODNO>:<cumulative>`) alike; any other id is its own order. The
+/// desk counts a day's sells by order, not by the broker's partial fills (정민님 2026-10-29 "뭔
+/// 매도 62건이냐": one SFA take-profit order filled in 62 pieces).
+pub(super) fn sell_order_key(fill_id: &str) -> String {
+    let id = fill_id.strip_prefix("unnamed:").unwrap_or(fill_id);
+    let mut parts = id.split(':');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(venue), Some(date), Some(odno))
+            if venue == crate::execution::kis_venue::BROKER_ORDER_PREFIX
+                && date.len() == 8
+                && !odno.is_empty() =>
+        {
+            let odno = odno.trim_start_matches('0');
+            format!(
+                "{venue}:{date}:{}",
+                if odno.is_empty() { "0" } else { odno }
+            )
+        }
+        _ => fill_id.to_owned(),
+    }
+}
+
 /// The realized and accrued figures by market-local date, and the `realized` block: the fills
 /// after `opened_at_ns`, each dated by its instant; a fill without one blanks every day (it may
 /// be any of them).
@@ -1059,6 +1083,7 @@ pub fn date_fills(
         local_date(market, at).and_then(|d| NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok())
     };
     let mut realized: BTreeMap<NaiveDate, (Amt, usize)> = BTreeMap::new();
+    let mut orders: BTreeMap<NaiveDate, BTreeSet<String>> = BTreeMap::new();
     let mut accrued: BTreeMap<NaiveDate, Amt> = BTreeMap::new();
     let mut rows = Vec::new();
     let (mut undated, mut undated_sells, mut before) = (0_u64, 0_u64, 0_u64);
@@ -1092,15 +1117,23 @@ pub fn date_fills(
             *sources.entry(date_source(instant)).or_default() += 1;
             let slot = realized.entry(day).or_insert((Amt::new(0, 0), 0));
             match slot.0.add(fill.realized) {
-                Some(sum) => *slot = (sum, slot.1 + 1),
+                Some(sum) => slot.0 = sum,
                 None => overflow = true,
             }
+            orders
+                .entry(day)
+                .or_default()
+                .insert(sell_order_key(&fill.fill_id));
             rows.push(
                 json!({"fill_id": fill.fill_id, "instrument_id": fill.instrument_id,
                 "session": ymd(day), "at": at_ns(at), "date_source": date_source(instant),
                 "instant_kind": instant.code(), "realized": fill.realized.text()}),
             );
         }
+    }
+    // A day's sells = its sell orders, not the broker's partial fills of them.
+    for (day, slot) in &mut realized {
+        slot.1 = orders.get(day).map_or(0, BTreeSet::len);
     }
     let realized_out = if overflow {
         Realized::Blank(blank::unjudgeable(
@@ -2753,6 +2786,40 @@ mod tests {
         assert_eq!(sells[0]["date_source"], "BROKER_FILL");
         assert_eq!(block["before_opening_fills"], 1);
         assert_eq!(block["date_sources"]["EXECD_SEEN"], 1);
+    }
+
+    /// 정민님 10-29 "뭔 매도 62건이냐": one take-profit order filled in many pieces is one sell —
+    /// a day's sells count its sell orders (`sell_order_key`), named fills and an unnamed step of
+    /// the same ODNO (zeros or not) alike; the realized sum is every fill's.
+    #[test]
+    fn a_days_sells_count_orders_not_partial_fills() {
+        let at = |m: i64| Some((kst_10_21(1) + m * 60_000_000_000, FillInstant::Notice));
+        let fills = [
+            fill("kis-paper:20261021:12885:093811:11:26550", true, 100, at(0)),
+            fill("kis-paper:20261021:12885:093814:25:26600", true, 200, at(1)),
+            fill("unnamed:kis-paper:20261021:0000012885:44", true, 50, at(2)),
+            fill("kis-paper:20261021:12901:094500:5:26700", true, 30, at(3)),
+            fill("kis-paper:20261021:12885:093900:3:26550", false, 0, at(4)),
+        ];
+        let (realized, _, block) = date_fills(&fills, "KR", kst_10_21(-1));
+        let Realized::ByDate(days) = realized else {
+            panic!("dated")
+        };
+        assert_eq!(
+            days[&d(10, 21)],
+            (Amt::new(380, 0), 2),
+            "two sell orders, four fills"
+        );
+        assert_eq!(
+            block["sells"].as_array().unwrap().len(),
+            4,
+            "every fill still listed"
+        );
+        assert_eq!(
+            sell_order_key("unnamed:kis-paper:20261021:0000012885:44"),
+            sell_order_key("kis-paper:20261021:12885:093811:11:26550")
+        );
+        assert_eq!(sell_order_key("toss:abc"), "toss:abc");
     }
 
     #[test]
