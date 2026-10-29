@@ -725,15 +725,11 @@ fn the_grade_fill_plans_the_runners_names_only() {
             Some("EXIT_0".to_owned())
         )
     );
-    // The up/down volume needs 50 bars (the synthetic market holds 24): missing, its cause kept,
-    // nothing asked (no one-name producer).
-    assert_eq!(
-        state_of("100005", story::SMART_MONEY_UD),
-        (
-            gi::MISSING.to_owned(),
-            Some("D1_HISTORY_SHORT".to_owned()),
-            None
-        )
+    // The up/down volume is no grade item since `stock-grade.2026-10-29.2`: no record names it.
+    assert!(
+        records
+            .iter()
+            .all(|r| r.items.iter().all(|i| i.item != story::SMART_MONEY_UD))
     );
     assert_eq!(
         state_of("100007", story::EARN_GROWTH).1.as_deref(),
