@@ -5652,7 +5652,8 @@ fn a_grade_c_card_enters_only_where_the_entry_grades_admit_c() {
 
 /// The story run's fields of a stock its grade table grades S (every item at f = 1: operating
 /// profit +50 %, surprise +20 %, a fresh positive filing of severity 30, two good headlines,
-/// the top theme, up/down volume 1.5 and net buying 20 % of ADV).
+/// the top theme and net buying 20 % of ADV; the up/down volume 1.5 the run also carries is no
+/// grade item since `stock-grade.2026-10-29.2`).
 const STORY_S: &[(&str, f64)] = &[
     ("eg_turnaround", 0.0),
     ("eg_oi_yoy_pct", 50.0),
@@ -5690,7 +5691,7 @@ const STORY_C: &[(&str, f64)] = &[
 /// card on a stock graded C or with no story at all — `GATE_STOCK_GRADE_NOT_ADMITTED`, a
 /// `CAPITAL_DENY` policy row released `WATCH_GRADE_NOT_ADMITTED`, its grade and basis in the
 /// condition. One known item grades the stock from that item (operating profit +30 %: f 0.6, A),
-/// the coverage stated — 1 of 7 items. A package declaring none gates no stock grade.
+/// the coverage stated — 1 of 6 items. A package declaring none gates no stock grade.
 #[test]
 fn a_new_entry_needs_a_stock_graded_s_or_a_where_the_package_declares_it() {
     let at = at_default();
@@ -5728,8 +5729,8 @@ fn a_new_entry_needs_a_stock_graded_s_or_a_where_the_package_declares_it() {
     assert_eq!(batch.plans.len(), 1, "an S stock enters");
     let capital = numbers(capital_of(&batch, &id, at));
     assert_eq!(capital["stock_grade_s"], (1, 0), "{capital:?}");
-    assert_eq!(capital["stock_grade_items_used"], (7, 0), "{capital:?}");
-    assert_eq!(capital["stock_grade_items_all"], (7, 0), "{capital:?}");
+    assert_eq!(capital["stock_grade_items_used"], (6, 0), "{capital:?}");
+    assert_eq!(capital["stock_grade_items_all"], (6, 0), "{capital:?}");
     assert_eq!(
         capital["stock_grade_story_session"],
         (20_260_921, 0),
@@ -5758,7 +5759,7 @@ fn a_new_entry_needs_a_stock_graded_s_or_a_where_the_package_declares_it() {
         assert!(condition.contains("(S·A, rule stock-grade."), "{condition}");
     }
 
-    // One item known: graded from it (A), 1 of 7 items, the rest missing with their causes.
+    // One item known: graded from it (A), 1 of 6 items, the rest missing with their causes.
     let (case, id) = case_with(Some(&[("eg_oi_yoy_pct", 30.0)]), true);
     let batch = case.ok();
     assert_eq!(batch.plans.len(), 1, "an A stock enters on one known item");
@@ -5767,7 +5768,7 @@ fn a_new_entry_needs_a_stock_graded_s_or_a_where_the_package_declares_it() {
     assert_eq!(capital["stock_grade_items_used"], (1, 0), "{capital:?}");
     assert_eq!(
         capital["stock_grade_weight_used_ppm"],
-        (200_000, 6),
+        (222_222, 6),
         "{capital:?}"
     );
     assert_eq!(

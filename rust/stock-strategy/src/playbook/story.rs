@@ -34,10 +34,15 @@
 //! # The stock grade's own table ([`StoryContext::Grade`], [`grade_story`])
 //!
 //! G2 strategy audit M5 (lead 10-18): the stock grade (`super::profile`, S · A · B · C) is cut
-//! from its own table, the same for every setup — earnings growth 0.20, the surprise 0.15, the
-//! filings 0.15, the theme's lead 0.15, the institutions' and foreigners' accumulation 0.10 + 0.10,
-//! the news' tone 0.15 [U] — never the candidate's context (a pullback context weighs no filing
-//! and no news: its grade would read a different stock). Its coverage rule is the story's.
+//! from its own table, the same for every setup — never the candidate's context (a pullback
+//! context weighs no filing and no news: its grade would read a different stock). The table is
+//! versioned by `super::profile::STOCK_GRADE_RULE`, not [`STORY_RULE`] (that rule is a token of
+//! the V1 packages' fingerprints, and the grade weighs no candidate). Since
+//! `stock-grade.2026-10-29.2` (lead 2026-10-29) it has no up/down-volume item: earnings growth
+//! 2/9, the surprise · the filings · the theme's lead · the news' tone 1/6 each, the large
+//! holders' net buying 1/9 — 10-18's 0.20 · 0.15 · 0.15 · 0.15 · 0.15 · 0.10 with the up/down
+//! volume's 0.10 left out, the rest in the same ratios [U] (`super::profile::STOCK_GRADE_RULE`
+//! states the measurement). The V2 / V3 stock stories keep their up/down volume.
 //!
 //! # The stock's own story under the V2 tables ([`StoryContext::Stock`], [`stock_story`])
 //!
@@ -96,7 +101,9 @@ use super::score::{
 };
 use crate::policy_params::PPM;
 
-/// Rule version of this module (bump on any change of an item, anchor, weight or context).
+/// Rule version of this module (bump on any change of an item, anchor, weight or context) — the
+/// grade's own table excepted: [`StoryContext::Grade`] is versioned by
+/// `super::profile::STOCK_GRADE_RULE` (module doc).
 pub const STORY_RULE: &str = "story.2026-10-18.3";
 
 /// Rule version of the stock's own story ([`StoryContext::Stock`], the V2 table set's `S`).
@@ -316,15 +323,17 @@ const HONEY_US: [Indicator; 6] = [
     adverse(111_111),
 ];
 
-/// The stock grade's own table (module doc, G2 strategy audit M5): the same for every setup.
-const GRADE: [Indicator; 7] = [
-    earn_growth(200_000),
-    earn_surprise(150_000),
-    catalyst(150_000),
-    theme(150_000),
-    ud(100_000),
-    net(100_000),
-    news(150_000),
+/// The stock grade's own table (module doc, G2 strategy audit M5): the same for every setup; no
+/// up/down volume since `stock-grade.2026-10-29.2` (`super::profile::STOCK_GRADE_RULE`) — 10-18's
+/// weights with it left out, rescaled to 10⁶ in the same ratios (2/9 · 1/6 · 1/6 · 1/6 · 1/9 ·
+/// 1/6; the ppm remainder on the news).
+const GRADE: [Indicator; 6] = [
+    earn_growth(222_222),
+    earn_surprise(166_667),
+    catalyst(166_667),
+    theme(166_667),
+    net(111_111),
+    news(166_666),
 ];
 
 /// A candidate's story context: its playbook's family — or the stock grade's own table.

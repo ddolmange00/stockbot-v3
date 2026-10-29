@@ -42,22 +42,27 @@ fn context_table_rows_sum_to_one() {
     assert_eq!(StoryContext::of(Playbook::Rev), StoryContext::Reversal);
     assert_eq!(StoryContext::of(Playbook::Evt), StoryContext::Event);
     // G2 strategy audit M5: the grade's own table — every item of it once, summing to one, weighing
-    // no candidate, never a playbook's context.
+    // no candidate, never a playbook's context. `stock-grade.2026-10-29.2`: no up/down volume (the
+    // V2 / V3 stock stories keep it), the rest in 10-18's ratios 20 : 15 : 15 : 15 : 10 : 15.
     let grade = StoryContext::Grade.table();
     assert_eq!(grade.iter().map(|row| row.weight_ppm).sum::<u32>(), PPM);
-    let mut ids: Vec<&str> = grade.iter().map(|row| row.id).collect();
-    ids.sort_unstable();
+    let weights: Vec<(&str, u32)> = grade.iter().map(|row| (row.id, row.weight_ppm)).collect();
     assert_eq!(
-        ids,
+        weights,
         [
-            CATALYST_FILING,
-            EARN_GROWTH,
-            EARN_SURPRISE,
-            NEWS_TONE,
-            SMART_MONEY_NET,
-            SMART_MONEY_UD,
-            THEME_LEAD
+            (EARN_GROWTH, 222_222),
+            (EARN_SURPRISE, 166_667),
+            (CATALYST_FILING, 166_667),
+            (THEME_LEAD, 166_667),
+            (SMART_MONEY_NET, 111_111),
+            (NEWS_TONE, 166_666)
         ]
+    );
+    assert!(!grade.iter().any(|row| row.id == SMART_MONEY_UD));
+    assert!(
+        [StoryContext::StockKrV3, StoryContext::StockUsV3, StoryContext::Stock]
+            .iter()
+            .all(|context| context.table().iter().any(|row| row.id == SMART_MONEY_UD))
     );
     assert_eq!(StoryContext::Grade.w_story_ppm(), 0);
     assert!(!StoryContext::ALL.contains(&StoryContext::Grade));
@@ -75,8 +80,8 @@ fn the_grade_card_is_the_same_for_every_context() {
     ];
     let grade = grade_story(&inputs, &[]);
     assert_eq!(grade.context, StoryContext::Grade);
-    // Known: growth .20 + filings .15 + news .15 + theme .15 = .65 of the weight, every f 1.
-    assert_eq!((grade.score_ppm, grade.coverage_ppm), (Some(PPM), 650_000));
+    // Known: growth 2/9 + filings, news and theme 1/6 each = 13/18 of the weight, every f 1.
+    assert_eq!((grade.score_ppm, grade.coverage_ppm), (Some(PPM), 722_222));
     let pullback = story(StoryContext::Pullback, &inputs, &[]);
     assert_ne!(
         pullback.coverage_ppm, grade.coverage_ppm,

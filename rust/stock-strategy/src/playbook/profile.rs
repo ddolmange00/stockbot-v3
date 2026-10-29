@@ -367,8 +367,20 @@ pub fn admits_stock_grade(graded: &Graded, admitted: &[StockGrade]) -> bool {
 
 /// The stock grade's rule (module doc): cut from the known items, the basis carried
 /// (`.2026-10-28.1`, 정민님 2026-10-28; before it a card under half coverage graded nothing). The
-/// capital link states it beside the grade.
-pub const STOCK_GRADE_RULE: &str = "stock-grade.2026-10-28.1";
+/// capital link states it beside the grade. It versions the grade's own table
+/// (`super::story::StoryContext::Grade`).
+///
+/// `.2026-10-29.2` (lead 2026-10-29): the up/down-volume item (`smart_money_ud_ratio`) is out of
+/// the grade's table — the other items keep 10-18's ratios. Measured negative in both windows,
+/// the item's IC over the next five sessions: KR −0.118 (fit, t −8.1) / −0.057 (holdout,
+/// t −2.3), US −0.035 (fit, t −3.7) / −0.024 (holdout, t −1.2). With it out and the US 8-K 1.01
+/// no catalyst (`stock_strategy::disclosure::MATERIAL_AGREEMENT`), the researcher's
+/// pre-specified check of exactly those two changes: US S/A − B/C over five sessions, fit
+/// −0.47 → +0.18 %p, holdout −0.39 → +0.50 %p (t 2.18); KR not worse (fit +0.12 → +0.53,
+/// holdout +0.12 → +0.22) — source `scratchpad gradecheck\us\g1_out.txt` (`g1.py`). The holdout
+/// was not clean: the item ICs had been looked at before this variant was chosen. The live
+/// records re-check it weekly.
+pub const STOCK_GRADE_RULE: &str = "stock-grade.2026-10-29.2";
 
 /// What a stock grade was cut from (module doc): the grade table's items it used and the ones it
 /// missed, each with its cause — the readings' (`<component>_cause`), else the card row's status

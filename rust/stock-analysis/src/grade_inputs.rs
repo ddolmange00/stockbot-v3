@@ -1023,10 +1023,11 @@ mod tests {
             (theme.cause.as_deref(), theme.fetch, theme.not_fetched),
             (Some("SOURCE_NOT_ACTIVE"), None, Some(NO_NAME_PRODUCER))
         );
-        // earnings 0.20 + filings 0.15 + up/down 0.10 known: the card's coverage. The grade is the
-        // strategy's rule on that card (`grade_card`), read as it answers — a grade, or an ungraded
-        // cause that is never blank.
-        assert_eq!(coverage, 450_000);
+        // earnings 2/9 + filings 1/6 known: the card's coverage (the up/down volume is no grade item
+        // since `stock-grade.2026-10-29.2`, known or not). The grade is the strategy's rule on that
+        // card (`grade_card`), read as it answers — a grade, or an ungraded cause that is never
+        // blank.
+        assert_eq!(coverage, 388_889);
         if let Err(cause) = &grade {
             assert!(!cause.is_empty());
         }
