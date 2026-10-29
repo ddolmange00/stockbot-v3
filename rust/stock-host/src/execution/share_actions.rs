@@ -428,12 +428,35 @@ fn share_actions_of(
         if boundary > now_ns {
             continue;
         }
-        // Shares move by the reciprocal of the price factor.
-        let out_of_range = || ShareActionsError::Ledger("share factor out of range".to_string());
-        let (num, den) = (
-            i64::try_from(price.den()).map_err(|_| out_of_range())?,
-            i64::try_from(price.num()).map_err(|_| out_of_range())?,
-        );
+        // Shares move by the reciprocal of the price factor. A share factor the lot's arithmetic
+        // cannot state exactly (a term past `QTY_FACTOR_TERM_LIMIT` or `i64`) is no factor here:
+        // the action is unresolved, as one the ledger states no factor for — the broker's holding
+        // decides it for a lot it reaches (`manage::corporate_step`, adds held meanwhile), a lot
+        // opened since is not reached, and a baseline window over it is none (review E-X2). It no
+        // longer refuses every action of the instrument (10-27..29: US OUT's 2024-11-15 bonus
+        // issue 10409165303/10000000000 refused the runner's corporate actions read on every tick,
+        // and with it OUT's RVOL and time-of-day baselines, for a lot opened two years after it).
+        let factor = match (i64::try_from(price.den()), i64::try_from(price.num())) {
+            (Ok(num), Ok(den)) => QtyFactor::new(num, den).map_err(|e| e.to_string()),
+            _ => Err("a term past i64".to_string()),
+        };
+        let factor = match factor {
+            Ok(factor) => factor,
+            Err(why) => {
+                out.unresolved.push(UnresolvedAction {
+                    identity: format!("{}:{date}:SHARE", action.instrument_id),
+                    date: date.to_string(),
+                    boundary_ns: boundary,
+                    status: format!(
+                        "SHARE_FACTOR_UNREPRESENTABLE: shares {}:{} per share — {why}",
+                        price.den(),
+                        price.num()
+                    ),
+                    rows: action.rows.clone(),
+                });
+                continue;
+            }
+        };
         out.known.push(KnownAction {
             identity: format!("{}:{date}:SHARE", action.instrument_id),
             revision: action
@@ -446,8 +469,7 @@ fn share_actions_of(
             ex_date: date.to_string(),
             share: ShareAction {
                 boundary_ns: boundary,
-                factor: QtyFactor::new(num, den)
-                    .map_err(|e| ShareActionsError::Ledger(e.to_string()))?,
+                factor,
             },
             prior: None,
         });
@@ -490,6 +512,39 @@ mod tests {
     }
 
     const DAY: i64 = 86_400_000_000_000;
+
+    /// A share factor past the lot arithmetic's term limit (10-27..29: US OUT's 2024-11-15
+    /// bonus issue 10409165303/10000000000) is an unresolved action of its date, not a refusal
+    /// of every action of the instrument: the split beside it stays known with its factor.
+    #[test]
+    fn an_unrepresentable_share_factor_is_unresolved_not_a_refused_read() {
+        let bonus_ex = "2024-11-15";
+        let split_ex = "2026-10-12";
+        let known_at = kst_midnight(bonus_ex) - DAY;
+        let book = ledger(vec![
+            row(
+                CorporateActionKind::BonusIssue,
+                bonus_ex,
+                (10_409_165_303, 10_000_000_000),
+                known_at,
+            ),
+            row(CorporateActionKind::Split, split_ex, (2, 1), known_at),
+        ]);
+        let now = kst_midnight(split_ex) + 1;
+        let read = share_actions(&book, MarketId::Kr, "005930", now).expect("read, not refused");
+        assert_eq!(read.known.len(), 1, "{read:?}");
+        assert_eq!(read.known[0].ex_date, split_ex);
+        assert_eq!(read.known[0].share.factor, QtyFactor::new(2, 1).unwrap());
+        assert_eq!(read.unresolved.len(), 1, "{read:?}");
+        let bonus = &read.unresolved[0];
+        assert_eq!(bonus.date, bonus_ex);
+        assert_eq!(bonus.boundary_ns, kst_midnight(bonus_ex));
+        assert!(
+            bonus.status.starts_with("SHARE_FACTOR_UNREPRESENTABLE: "),
+            "{}",
+            bonus.status
+        );
+    }
 
     /// A 2:1 split counts from its ex-date's KST midnight with the share factor 2/1, and
     /// only once its row is knowable; a split ex tomorrow does not count yet; a dividend
