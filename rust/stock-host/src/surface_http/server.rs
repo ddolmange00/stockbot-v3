@@ -2681,7 +2681,11 @@ mod tests {
         assert!(pass("/api/v1/candidates", &[]));
         assert!(pass("/api/v1/candidates", &[("view", "top5")]));
         assert!(!pass("/api/v1/candidates", &[("view", "full")]));
-        for path in ["/api/v1/briefing", "/api/v1/calendar/reading", "/api/v1/screener/rows"] {
+        for path in [
+            "/api/v1/briefing",
+            "/api/v1/calendar/reading",
+            "/api/v1/screener/rows",
+        ] {
             assert!(!pass(path, &[]), "{path}");
         }
         // Reads more than published models: the whole first tick, published or not.
@@ -2716,7 +2720,11 @@ mod tests {
             "/api/v1/runtime/account",
         ] {
             let models = route_models(path, &[]).expect(path);
-            assert_eq!(models.len(), if path.contains("search") { 1 } else { 2 }, "{path}");
+            assert_eq!(
+                models.len(),
+                if path.contains("search") { 1 } else { 2 },
+                "{path}"
+            );
         }
     }
 

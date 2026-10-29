@@ -1544,12 +1544,11 @@ impl Materializer {
         built.append(&mut ahead);
         mark(&mut parts, "export_models");
         // The atlas (plan/UI.md §21): republished only when its inputs moved.
-        let atlas = self.atlas.tick_traced(
-            now_us,
-            &runtime_read,
-            &self.names,
-            &mut |part| mark(&mut parts, part),
-        );
+        let atlas = self
+            .atlas
+            .tick_traced(now_us, &runtime_read, &self.names, &mut |part| {
+                mark(&mut parts, part)
+            });
         *self
             .store
             .atlas
@@ -1780,7 +1779,11 @@ mod tests {
         assert!(store.published(Model::Briefing));
         assert!(!store.published(Model::Safety));
         assert_eq!(store.model(Model::Briefing).snapshot_id, id);
-        assert!(materializer.publish(Model::Briefing, &output, 2_000).is_none());
+        assert!(
+            materializer
+                .publish(Model::Briefing, &output, 2_000)
+                .is_none()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
