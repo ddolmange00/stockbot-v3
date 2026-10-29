@@ -1953,10 +1953,13 @@ fn context_of<'a>(f4: Option<&'a F4Feed>, days: &[i32]) -> ScanContext<'a> {
 }
 
 /// F4's feed of `symbol` in `market` as of `now_ns` ([`F4Feed`]), read below the repo `root`
-/// (`data/lake/analysis`, the lake's `setup-facts` input) on every call — no cache (FIX-1025 E16:
-/// the instrument page's setups are the premarket batch's, a chart reads its one instrument's feed
-/// once). `None` = no feed: the clock or a partition could not be read (logged), and F4 is absent
-/// `EVENTS_UNSTATED`, as with a feed that does not cover the window.
+/// (`data/lake/analysis`, the lake's `setup-facts` input) on every call. The market's list is
+/// decoded once per committed generation and its book built once per cutoff signature
+/// (`stock_analysis::screen_sources::read_dart_shared` · `read_sec_shared`), so each call answers
+/// what a fresh read would without decoding the whole market's list again (2026-10-29: 492 ms KR,
+/// 20.7 s US cold, three calls a page). `None` = no feed: the clock or a partition could not be
+/// read (logged), and F4 is absent `EVENTS_UNSTATED`, as with a feed that does not cover the
+/// window.
 pub(crate) fn f4_feed(root: &Path, market: &str, symbol: &str, now_ns: i64) -> Option<F4Feed> {
     let market = super::market_key(market);
     let clock = match Clock::new(market, None, now_ns) {

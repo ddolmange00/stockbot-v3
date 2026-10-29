@@ -480,7 +480,8 @@ pub fn adverse_feeds<'a>(
     let mut feeds = ScanFeeds::default();
     match market {
         MarketId::Kr => {
-            let Some(dart) = crate::screen_sources::read_dart(analysis, clock, from_day)? else {
+            let Some(dart) = crate::screen_sources::read_dart_shared(analysis, clock, from_day)?
+            else {
                 return Ok(feeds);
             };
             for id in ids {
@@ -501,7 +502,8 @@ pub fn adverse_feeds<'a>(
             }
         }
         MarketId::Us => {
-            let Some(book) = crate::screen_sources::read_sec(analysis, clock, from_day)? else {
+            let Some(book) = crate::screen_sources::read_sec_shared(analysis, clock, from_day)?
+            else {
                 return Ok(feeds);
             };
             for id in ids {
