@@ -1090,9 +1090,16 @@ mod tests {
             .collect();
         std::fs::write(&config, json!({"instruments": listed}).to_string()).expect("config");
         let instruments = InstrumentMap::load(std::slice::from_ref(&config));
-        let mut conn = Connection::open_in_memory().expect("memory");
+        // The deployment's runtime database, at the generation the desk reads.
+        let mut conn = Connection::open(dir.join(super::super::read::RUNTIME_DB)).expect("file");
         conn.execute_batch(stock_domain::sqlite::RUNTIME_DDL)
             .expect("runtime");
+        conn.pragma_update(
+            None,
+            "user_version",
+            stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+        )
+        .expect("generation");
         conn.execute_batch(
             "INSERT INTO candidate_day (session, market, symbol, strategy, setup, grade, \
                score_ppm, indicators_json, first_seen_ns, updated_ns) VALUES \
@@ -1256,6 +1263,28 @@ mod tests {
             whole.judge("KR", &["028300".into()], date("2026-10-29")).0["status"],
             "ADMITTED"
         );
+        // Through the deployment as the chart reads it (`load_for` → `open_all` → the state
+        // directory's database, read-only): the whole book's answers, the index not read again.
+        let deployment = RuntimeConfig {
+            state_dirs: vec![dir.clone()],
+            shadow_configs: vec![config.clone()],
+        };
+        let loaded = GateBook::load(&deployment, now);
+        assert!(loaded.blank.is_none(), "{:?}", loaded.blank);
+        for (symbol, market) in names.iter().copied().chain([("NONE", "KR")]) {
+            let ids = instruments.ids_of(market, symbol);
+            let part = GateBook::load_for(&deployment, now, market, &ids);
+            for day in &days {
+                assert_eq!(
+                    part.judge(market, &ids, *day),
+                    loaded.judge(market, &ids, *day),
+                    "deployment: {market}:{symbol} at {day}"
+                );
+            }
+        }
+        assert_eq!(index_reads().0 - before.0, 1, "the deployment's index is the one kept");
+        assert_eq!(index_reads().1 - before.1, 7);
+        drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
