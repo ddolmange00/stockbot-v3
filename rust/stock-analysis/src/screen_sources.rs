@@ -483,49 +483,211 @@ pub fn control_change_title(title: &str) -> bool {
 ///
 /// An unreadable partition.
 pub fn read_dart(analysis: &Path, clock: Clock, from_day: i32) -> Result<Option<DartTitles>> {
+    let months = dart_window(analysis, clock, from_day)?;
+    Ok(dart_titles(&months, clock, from_day))
+}
+
+/// [`read_dart`] built once per held month, window and cutoff signature and then served from
+/// memory: the same titles, shared (`Kept`). The cutoff keeps a row by its `available_at_ns`, so
+/// two cutoffs with as many of the window's stamps at or below them (`DartMonth::stamps`) keep
+/// the same rows — a kept answer is what a fresh read gives.
+///
+/// 2026-10-29 (desk, KR): every daily chart, quick drawer and plan of a KR symbol decoded the
+/// window's two or three months of the whole market's DART list to keep the one symbol's titles
+/// (F4 feed 492 ms, the quick drawer's `mini_overlay` 1,014 ms cold and 1,147 ms warm).
+///
+/// # Errors
+///
+/// An unreadable partition.
+pub fn read_dart_shared(
+    analysis: &Path,
+    clock: Clock,
+    from_day: i32,
+) -> Result<Option<Arc<DartTitles>>> {
+    static KEPT: Kept<DartKey, Option<Arc<DartTitles>>> = Kept::new();
+    let months = dart_window(analysis, clock, from_day)?;
+    let key = DartKey {
+        analysis: analysis.to_path_buf(),
+        cuts: months
+            .iter()
+            .map(|m| m.stamps.partition_point(|at| *at <= clock.cutoff_ns))
+            .collect(),
+        months,
+        from_day,
+        as_of: clock.as_of,
+    };
+    Ok(KEPT.get(key, |key| {
+        dart_titles(&key.months, clock, from_day).map(Arc::new)
+    }))
+}
+
+/// What a kept [`read_dart_shared`] answer was built from.
+struct DartKey {
+    analysis: std::path::PathBuf,
+    /// The held months of the window, in order (by identity: a moved generation is another).
+    months: Vec<Arc<DartMonth>>,
+    /// Per month, its stamps at or below the cutoff.
+    cuts: Vec<usize>,
+    from_day: i32,
+    as_of: i32,
+}
+
+impl PartialEq for DartKey {
+    fn eq(&self, other: &DartKey) -> bool {
+        self.analysis == other.analysis
+            && self.cuts == other.cuts
+            && self.from_day == other.from_day
+            && self.as_of == other.as_of
+            && self.months.len() == other.months.len()
+            && self
+                .months
+                .iter()
+                .zip(&other.months)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+    }
+}
+
+/// The held months of the DART window ([`read_dart`]): `from_day − 7` through the as-of date.
+fn dart_window(analysis: &Path, clock: Clock, from_day: i32) -> Result<Vec<Arc<DartMonth>>> {
     let (Some(from), Some(to)) = (date_of(from_day - 7), date_of(clock.as_of)) else {
         return Err(invalid("dart_filings: window out of range"));
     };
+    crate::dart_filings::months(from, to)
+        .iter()
+        .map(|month| dart_month(analysis, month))
+        .collect()
+}
+
+/// One DART month as the readers keep it ([`dart_month`]): the rows [`dart_titles`] can use, in
+/// the partition's order, before the cutoff and the as-of date are applied.
+struct DartMonth {
+    /// The generation `CURRENT` named when it was decoded (`None` = nothing committed).
+    generation: Option<u64>,
+    /// The partition held rows (a month the list counts as read).
+    listed: bool,
+    rows: Vec<DartHeld>,
+    /// The rows' `available_at_ns`, ascending.
+    stamps: Vec<i64>,
+}
+
+/// One usable row of a DART month: its first complete instant, its receipt day and what it is.
+struct DartHeld {
+    available_at_ns: i64,
+    day: i32,
+    row: DartRow,
+}
+
+enum DartRow {
+    /// A read that saw the whole day's list of the class.
+    Complete(String),
+    /// A rule-read title that is no correction, of the ticker.
+    Filing(String, KrFiling),
+}
+
+/// The DART month `month` of `analysis`, kept per committed generation: its `CURRENT` (a few
+/// bytes) is compared, and only a moved generation decodes again — one decode at a time, a
+/// concurrent request waits for it and takes its result.
+fn dart_month(analysis: &Path, month: &str) -> Result<Arc<DartMonth>> {
+    type Held = HashMap<(std::path::PathBuf, String), Arc<DartMonth>>;
+    static HELD: OnceLock<Mutex<Held>> = OnceLock::new();
+    static LOADING: Mutex<()> = Mutex::new(());
+    let generation = crate::dart_filings::month_generation(analysis, month)?;
+    let key = (analysis.to_path_buf(), month.to_owned());
+    let held = HELD.get_or_init(|| Mutex::new(HashMap::new()));
+    let current = || {
+        held.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+            .filter(|kept| kept.generation == generation)
+            .cloned()
+    };
+    if let Some(kept) = current() {
+        return Ok(kept);
+    }
+    let _one = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(kept) = current() {
+        return Ok(kept);
+    }
+    let (generation, rows) = crate::dart_filings::read_month_held(analysis, month)?;
+    #[cfg(test)]
+    tests::DECODES.with(|n| n.set((n.get().0 + 1, n.get().1)));
+    let listed = !rows.is_empty();
+    let mut kept = Vec::new();
+    for row in rows {
+        if row.is_read() {
+            if row.is_complete() {
+                kept.push(DartHeld {
+                    available_at_ns: row.available_at_ns,
+                    day: row.rcept_dt,
+                    row: DartRow::Complete(row.corp_cls),
+                });
+            }
+            continue;
+        }
+        let (Some(ticker), Some(title), Some(receipt)) =
+            (row.stock_code, row.report_nm, row.rcept_no)
+        else {
+            continue;
+        };
+        if is_correction(&title) || !title_kept(&title) {
+            continue;
+        }
+        kept.push(DartHeld {
+            available_at_ns: row.available_at_ns,
+            day: row.rcept_dt,
+            row: DartRow::Filing(
+                ticker,
+                KrFiling {
+                    receipt,
+                    day: row.rcept_dt,
+                    endpoint: "DART".to_string(),
+                    title,
+                    purpose: None,
+                },
+            ),
+        });
+    }
+    let mut stamps: Vec<i64> = kept.iter().map(|row| row.available_at_ns).collect();
+    stamps.sort_unstable();
+    let month = Arc::new(DartMonth {
+        generation,
+        listed,
+        rows: kept,
+        stamps,
+    });
+    held.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key, Arc::clone(&month));
+    Ok(month)
+}
+
+/// The DART titles of the held `months` as of `clock` ([`read_dart`]'s rule).
+fn dart_titles(months: &[Arc<DartMonth>], clock: Clock, from_day: i32) -> Option<DartTitles> {
     let mut out = DartTitles::default();
     let mut classes: BTreeMap<i32, BTreeSet<String>> = BTreeMap::new();
-    for month in crate::dart_filings::months(from, to) {
-        let rows = crate::dart_filings::read_month(analysis, &month)?;
-        if rows.is_empty() {
+    for month in months {
+        if !month.listed {
             continue;
         }
         out.months_read += 1;
-        for row in rows {
-            if row.available_at_ns > clock.cutoff_ns || row.rcept_dt > clock.as_of {
+        for held in &month.rows {
+            if held.available_at_ns > clock.cutoff_ns || held.day > clock.as_of {
                 continue;
             }
-            if row.is_read() {
-                if row.is_complete() {
-                    classes
-                        .entry(row.rcept_dt)
-                        .or_default()
-                        .insert(row.corp_cls);
+            match &held.row {
+                DartRow::Complete(class) => {
+                    classes.entry(held.day).or_default().insert(class.clone());
                 }
-                continue;
+                DartRow::Filing(ticker, filing) => out
+                    .by_ticker
+                    .entry(ticker.clone())
+                    .or_default()
+                    .push(filing.clone()),
             }
-            let (Some(ticker), Some(title), Some(receipt)) =
-                (row.stock_code, row.report_nm, row.rcept_no)
-            else {
-                continue;
-            };
-            if is_correction(&title) || !title_kept(&title) {
-                continue;
-            }
-            out.by_ticker.entry(ticker).or_default().push(KrFiling {
-                receipt,
-                day: row.rcept_dt,
-                endpoint: "DART".to_string(),
-                title,
-                purpose: None,
-            });
         }
     }
     if out.months_read == 0 {
-        return Ok(None);
+        return None;
     }
     let complete: BTreeSet<i32> = classes
         .into_iter()
@@ -546,7 +708,46 @@ pub fn read_dart(analysis: &Path, clock: Clock, from_day: i32) -> Result<Option<
         day -= 1;
     }
     out.since = since;
-    Ok(Some(out))
+    Some(out)
+}
+
+/// One answer kept with what it was built from: a reader asking with an equal key gets it at
+/// once; a reader with another key builds — one build at a time, a concurrent reader waits for it
+/// and takes its answer when the key is its own. Only the last key is kept.
+struct Kept<K, V> {
+    slot: Mutex<Option<(K, V)>>,
+    building: Mutex<()>,
+}
+
+impl<K: PartialEq, V: Clone> Kept<K, V> {
+    const fn new() -> Kept<K, V> {
+        Kept {
+            slot: Mutex::new(None),
+            building: Mutex::new(()),
+        }
+    }
+
+    /// The answer of `key`, `build` making it when none is kept for it.
+    fn get(&self, key: K, build: impl FnOnce(&K) -> V) -> V {
+        let kept = |key: &K| {
+            self.slot
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .filter(|(kept, _)| kept == key)
+                .map(|(_, value)| value.clone())
+        };
+        if let Some(value) = kept(&key) {
+            return value;
+        }
+        let _one = self.building.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(value) = kept(&key) {
+            return value;
+        }
+        let value = build(&key);
+        *self.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((key, value.clone()));
+        value
+    }
 }
 
 // ── kr_status history ───────────────────────────────────────────────────────
@@ -1109,11 +1310,68 @@ pub fn sec_kept(text: &str) -> bool {
 ///
 /// An unreadable bucket.
 pub fn read_sec(analysis: &Path, clock: Clock, from_day: i32) -> Result<Option<SecBook>> {
+    Ok(sec_decoded(analysis, from_day)?.map(|held| sec_book(&held, clock, from_day)))
+}
+
+/// [`read_sec`] built once per decoded store, window and cutoff signature and then served from
+/// memory: the same book, shared (`Kept`). The cutoff keeps a read by its `read_at_ns` and a
+/// filing by the later of its acceptance and first sighting, so two cutoffs with as many of the
+/// store's stamps at or below them (`SecDecoded::stamps`) keep the same rows — a kept book is
+/// what a fresh read gives.
+///
+/// 2026-10-29 (desk, US): with the store decoded, every daily chart, quick drawer and plan of a US
+/// symbol still rebuilt the whole market's book (every filer read scanned, the latest of each
+/// cloned, the ticker map) to keep one ticker — the F4 feed's 113 ms when warm, three times a page.
+///
+/// # Errors
+///
+/// An unreadable bucket.
+pub fn read_sec_shared(
+    analysis: &Path,
+    clock: Clock,
+    from_day: i32,
+) -> Result<Option<Arc<SecBook>>> {
+    static KEPT: Kept<SecKey, Arc<SecBook>> = Kept::new();
     let Some(held) = sec_decoded(analysis, from_day)? else {
         return Ok(None);
     };
+    let key = SecKey {
+        analysis: analysis.to_path_buf(),
+        cut: held.stamps.partition_point(|at| *at <= clock.cutoff_ns),
+        held,
+        from_day,
+        as_of: clock.as_of,
+    };
+    Ok(Some(KEPT.get(key, |key| {
+        Arc::new(sec_book(&key.held, clock, from_day))
+    })))
+}
+
+/// What a kept [`read_sec_shared`] book was built from.
+struct SecKey {
+    analysis: std::path::PathBuf,
+    /// The decoded store (by identity: a moved generation is another).
+    held: Arc<SecDecoded>,
+    /// Its stamps at or below the cutoff.
+    cut: usize,
+    from_day: i32,
+    as_of: i32,
+}
+
+impl PartialEq for SecKey {
+    fn eq(&self, other: &SecKey) -> bool {
+        self.analysis == other.analysis
+            && Arc::ptr_eq(&self.held, &other.held)
+            && self.cut == other.cut
+            && self.from_day == other.from_day
+            && self.as_of == other.as_of
+    }
+}
+
+/// The book of the decoded store as of `clock` ([`read_sec`]'s rule).
+fn sec_book(held: &SecDecoded, clock: Clock, from_day: i32) -> SecBook {
     let mut out = SecBook::default();
-    for read in &held.reads {
+    for read in held.buckets.iter().flat_map(|bucket| &bucket.reads) {
         if read.read_at_ns > clock.cutoff_ns {
             continue;
         }
@@ -1125,7 +1383,7 @@ pub fn read_sec(analysis: &Path, clock: Clock, from_day: i32) -> Result<Option<S
             out.latest.insert(read.cik, read.clone());
         }
     }
-    for f in &held.filings {
+    for f in held.buckets.iter().flat_map(|bucket| &bucket.filings) {
         if f.known_ns > clock.cutoff_ns || f.first_seen_ns > clock.cutoff_ns {
             continue;
         }
@@ -1143,7 +1401,7 @@ pub fn read_sec(analysis: &Path, clock: Clock, from_day: i32) -> Result<Option<S
             }
         }
     }
-    Ok(Some(out))
+    out
 }
 
 /// One kept SEC filing of the decoded store ([`sec_decoded`]), before the cutoff is applied.
@@ -1154,25 +1412,38 @@ struct HeldSecFiling {
     filing: SecFiling,
 }
 
-/// The 64 buckets' filer reads and rule-read filings from `floor_day`, decoded at the generations
-/// `CURRENT` named (`gens`: per bucket `(filings, filers)`).
-struct SecDecoded {
-    gens: Vec<(Option<u64>, Option<u64>)>,
+/// One bucket's filer reads and rule-read filings from `floor_day`, decoded at the generations
+/// `CURRENT` named (`gens`: `(filings, filers)`).
+struct SecBucket {
+    gens: (Option<u64>, Option<u64>),
     floor_day: i32,
     reads: Vec<crate::sec_filings::FilerRow>,
     filings: Vec<HeldSecFiling>,
 }
 
-/// The decoded SEC store of `analysis`, kept per committed generation: every bucket's `CURRENT`
-/// (a few bytes each) is compared, and only a moved generation (or a request reaching before the
-/// kept floor) decodes again — one decode at a time, a concurrent request waits for it. The cutoff
-/// and the window are applied by the reader ([`read_sec`]), so a kept store answers what a fresh
-/// read would. `None` when no bucket is committed.
+/// The 64 buckets, in bucket order, and every row's cutoff stamp.
+struct SecDecoded {
+    buckets: Vec<Arc<SecBucket>>,
+    /// Ascending: each read's `read_at_ns`, each filing's later of `known_ns` and
+    /// `first_seen_ns` — what [`read_sec`]'s cutoff compares.
+    stamps: Vec<i64>,
+}
+
+/// The decoded SEC store of `analysis`, kept per committed generation of each bucket: every
+/// bucket's `CURRENT` (a few bytes each) is compared, and only a bucket whose generation moved (or
+/// a request reaching before its kept floor) decodes again — the other buckets are kept as they
+/// are; one decode at a time, a concurrent request waits for it. The cutoff and the window are
+/// applied by the reader ([`read_sec`]), so a kept store answers what a fresh read would. `None`
+/// when no bucket is committed.
 ///
 /// 2026-10-20 (desk, US session): every first daily chart, quick drawer and plan of a US symbol
 /// decoded and SHA-256 verified the 64 buckets (138 MB, 3.81 M rows) to keep the handful of the
 /// symbol's 45-day window — 9–23 s each, several at once when a page opened (the F4 feed's cache
 /// was per symbol). The alert feed had the same cost (`alert_feed.rs` `held_at`, 42555d96f).
+/// 2026-10-29: the store was still decoded whole when any one bucket moved — the filings run
+/// rewrites the buckets one after another, so a US page opened during it decoded all 64 again
+/// (F4 feed 20,684 ms cold, NVDA 07:21 UTC); a bucket's filings are now built only inside the
+/// window ([`crate::sec_filings::read_filings_held_where`]).
 fn sec_decoded(analysis: &Path, from_day: i32) -> Result<Option<Arc<SecDecoded>>> {
     type Held = HashMap<std::path::PathBuf, Arc<SecDecoded>>;
     static HELD: OnceLock<Mutex<Held>> = OnceLock::new();
@@ -1187,62 +1458,100 @@ fn sec_decoded(analysis: &Path, from_day: i32) -> Result<Option<Arc<SecDecoded>>
     if gens.iter().all(|(f, r)| f.is_none() && r.is_none()) {
         return Ok(None);
     }
+    let stands = |bucket: &SecBucket, probed: &(Option<u64>, Option<u64>)| {
+        bucket.gens == *probed && bucket.floor_day <= from_day
+    };
     let held = HELD.get_or_init(|| Mutex::new(HashMap::new()));
-    let current = |held: &Mutex<Held>| {
+    let kept = || {
         held.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(analysis)
-            .filter(|kept| kept.gens == gens && kept.floor_day <= from_day)
             .cloned()
     };
-    if let Some(kept) = current(held) {
+    let current = |kept: Option<Arc<SecDecoded>>| {
+        kept.filter(|kept| {
+            kept.buckets.len() == gens.len()
+                && kept.buckets.iter().zip(&gens).all(|(b, g)| stands(b, g))
+        })
+    };
+    if let Some(kept) = current(kept()) {
         return Ok(Some(kept));
     }
     let _one = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(kept) = current(held) {
+    let before = kept();
+    if let Some(kept) = current(before.clone()) {
         return Ok(Some(kept));
     }
     let tz = market_tz("US")?;
-    let mut decoded = SecDecoded {
-        gens: Vec::with_capacity(gens.len()),
-        floor_day: from_day,
-        reads: Vec::new(),
-        filings: Vec::new(),
-    };
-    for bucket in 0..crate::sec_filings::BUCKETS {
-        let (filers_at, reads) = crate::sec_filings::read_filers_held(analysis, bucket)?;
-        let (filings_at, filings) = crate::sec_filings::read_filings_held(analysis, bucket)?;
-        decoded.gens.push((filings_at, filers_at));
-        decoded.reads.extend(reads);
-        for filing in filings {
-            let known = filing.knowable_at_ns();
-            let Some(day) = session_date(tz, known).map(date32) else {
-                continue;
-            };
-            if day < from_day {
-                continue;
-            }
-            let text = filing.form_items();
-            if !sec_kept(&text) {
-                continue;
-            }
-            decoded.filings.push(HeldSecFiling {
-                cik: filing.cik,
-                known_ns: known,
-                first_seen_ns: filing.first_seen_ns,
-                filing: SecFiling {
-                    day,
-                    accession: filing.accession,
-                    text,
-                },
-            });
-        }
+    let mut buckets = Vec::with_capacity(gens.len());
+    for (bucket, probed) in (0..crate::sec_filings::BUCKETS).zip(&gens) {
+        let standing = before
+            .as_ref()
+            .and_then(|kept| kept.buckets.get(bucket as usize))
+            .filter(|kept| stands(kept, probed));
+        buckets.push(match standing {
+            Some(kept) => Arc::clone(kept),
+            None => Arc::new(sec_bucket(analysis, bucket, from_day, tz)?),
+        });
     }
-    let decoded = Arc::new(decoded);
+    let mut stamps: Vec<i64> = buckets
+        .iter()
+        .flat_map(|bucket| {
+            let reads = bucket.reads.iter().map(|read| read.read_at_ns);
+            let filings = bucket
+                .filings
+                .iter()
+                .map(|f| f.known_ns.max(f.first_seen_ns));
+            reads.chain(filings)
+        })
+        .collect();
+    stamps.sort_unstable();
+    let decoded = Arc::new(SecDecoded { buckets, stamps });
     held.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(analysis.to_path_buf(), Arc::clone(&decoded));
     Ok(Some(decoded))
+}
+
+/// One bucket decoded: every filer read, and the rule-read filings whose New York day of
+/// knowledge is `from_day` or later (the rows before it are never built).
+fn sec_bucket(analysis: &Path, bucket: u32, from_day: i32, tz: chrono_tz::Tz) -> Result<SecBucket> {
+    let (filers_at, reads) = crate::sec_filings::read_filers_held(analysis, bucket)?;
+    let in_window = |known: i64| session_date(tz, known).is_some_and(|day| date32(day) >= from_day);
+    let (filings_at, filings) =
+        crate::sec_filings::read_filings_held_where(analysis, bucket, in_window)?;
+    #[cfg(test)]
+    tests::DECODES.with(|n| n.set((n.get().0, n.get().1 + 1)));
+    let mut kept = Vec::new();
+    for filing in filings {
+        let known = filing.knowable_at_ns();
+        let Some(day) = session_date(tz, known).map(date32) else {
+            continue;
+        };
+        if day < from_day {
+            continue;
+        }
+        let text = filing.form_items();
+        if !sec_kept(&text) {
+            continue;
+        }
+        kept.push(HeldSecFiling {
+            cik: filing.cik,
+            known_ns: known,
+            first_seen_ns: filing.first_seen_ns,
+            filing: SecFiling {
+                day,
+                accession: filing.accession,
+                text,
+            },
+        });
+    }
+    Ok(SecBucket {
+        gens: (filings_at, filers_at),
+        floor_day: from_day,
+        reads,
+        filings: kept,
+    })
 }
 
 /// The 8-K 3.01 readings of the SEC events (`events` `source=sec_edgar`, `FILING_8K`'s
@@ -1531,5 +1840,560 @@ mod tests {
             Shares::Unjudged(JunkCause::InputMissing)
         );
         assert_eq!(yyyymmdd(day("2026-10-18")), Some(20_261_018));
+    }
+
+    thread_local! {
+        /// `(DART months, SEC buckets)` decoded on this thread ([`dart_month`], [`sec_bucket`]).
+        pub(super) static DECODES: std::cell::Cell<(usize, usize)> =
+            const { std::cell::Cell::new((0, 0)) };
+    }
+
+    fn decodes() -> (usize, usize) {
+        DECODES.with(std::cell::Cell::get)
+    }
+
+    struct Lake(std::path::PathBuf);
+
+    impl Drop for Lake {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn lake(name: &str) -> Lake {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("sa-sources-{name}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp lake");
+        Lake(dir)
+    }
+
+    fn naive(text: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("a date")
+    }
+
+    /// UTC ns of `day` (`YYYY-MM-DD`) at `hour`:00.
+    fn at(day: &str, hour: u32) -> i64 {
+        naive(day)
+            .and_hms_opt(hour, 0, 0)
+            .expect("an hour")
+            .and_utc()
+            .timestamp_nanos_opt()
+            .expect("in range")
+    }
+
+    fn clock(as_of: &str, cutoff_ns: i64) -> Clock {
+        Clock {
+            as_of: date32(naive(as_of)),
+            cutoff_ns,
+            now_ns: cutoff_ns,
+        }
+    }
+
+    /// `read_dart` as it read before the months were kept (2026-10-29): every month of the window
+    /// decoded on each call — the reference the kept reader must equal.
+    fn dart_as_read_whole(analysis: &Path, clock: Clock, from_day: i32) -> Option<DartTitles> {
+        let from = date_of(from_day - 7).expect("in range");
+        let to = date_of(clock.as_of).expect("in range");
+        let mut out = DartTitles::default();
+        let mut classes: BTreeMap<i32, BTreeSet<String>> = BTreeMap::new();
+        for month in crate::dart_filings::months(from, to) {
+            let rows = crate::dart_filings::read_month(analysis, &month).expect("month");
+            if rows.is_empty() {
+                continue;
+            }
+            out.months_read += 1;
+            for row in rows {
+                if row.available_at_ns > clock.cutoff_ns || row.rcept_dt > clock.as_of {
+                    continue;
+                }
+                if row.is_read() {
+                    if row.is_complete() {
+                        classes
+                            .entry(row.rcept_dt)
+                            .or_default()
+                            .insert(row.corp_cls);
+                    }
+                    continue;
+                }
+                let (Some(ticker), Some(title), Some(receipt)) =
+                    (row.stock_code, row.report_nm, row.rcept_no)
+                else {
+                    continue;
+                };
+                if is_correction(&title) || !title_kept(&title) {
+                    continue;
+                }
+                out.by_ticker.entry(ticker).or_default().push(KrFiling {
+                    receipt,
+                    day: row.rcept_dt,
+                    endpoint: "DART".to_string(),
+                    title,
+                    purpose: None,
+                });
+            }
+        }
+        if out.months_read == 0 {
+            return None;
+        }
+        let complete: BTreeSet<i32> = classes
+            .into_iter()
+            .filter(|(_, c)| c.len() == crate::dart_filings::CLASSES.len())
+            .map(|(day, _)| day)
+            .collect();
+        let floor = from_day - 7;
+        let mut since = None;
+        let mut day = clock.as_of - 1;
+        while day >= floor {
+            let weekday = date_of(day).map(|d| d.weekday());
+            let required = !matches!(weekday, Some(Weekday::Sat | Weekday::Sun));
+            if required && !complete.contains(&day) {
+                break;
+            }
+            since = Some(day);
+            day -= 1;
+        }
+        out.since = since;
+        Some(out)
+    }
+
+    fn dart_entry(rcept_no: &str, stock: &str, title: &str, day: &str) -> Value {
+        serde_json::json!({"rcept_no": rcept_no, "corp_code": "00126380", "corp_name": "test",
+            "stock_code": stock, "corp_cls": "Y", "report_nm": title, "flr_nm": "test",
+            "rcept_dt": day.replace('-', ""), "rm": ""})
+    }
+
+    /// The KR list is decoded once per month generation and the titles built once per cutoff
+    /// signature; every answer equals the whole read's at every cutoff and as-of date, and a moved
+    /// month decodes that month alone.
+    #[test]
+    fn the_dart_list_is_kept_per_month_generation_and_answers_as_a_whole_read() {
+        use crate::dart_filings::{EMPTY, INCOMPLETE, OK, commit, filing, read_row};
+        let lake = lake("dart");
+        let analysis = lake.0.as_path();
+        let mut rows = Vec::new();
+        // Complete reads of every class for the weekdays 09-14 … 10-28, received the evening of
+        // their day; 10-23's K read only EMPTY-complete, 10-26's N read not complete.
+        let mut day = naive("2026-09-14");
+        let last = naive("2026-10-28");
+        while day <= last {
+            if !matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
+                let label = day.format("%Y-%m-%d").to_string();
+                for class in crate::dart_filings::CLASSES {
+                    let status = match (label.as_str(), class) {
+                        ("2026-10-23", "K") => EMPTY,
+                        ("2026-10-26", "N") => INCOMPLETE,
+                        _ => OK,
+                    };
+                    rows.push(read_row(
+                        day,
+                        class,
+                        status,
+                        Some(1),
+                        Some(1),
+                        at(&label, 12),
+                        at(&label, 12),
+                    ));
+                }
+            }
+            day = day.succ_opt().expect("a day");
+        }
+        let titles = [
+            (
+                "20260915000001",
+                "005930",
+                "유상증자결정",
+                "2026-09-15",
+                at("2026-09-15", 7),
+            ),
+            (
+                "20261027000002",
+                "005930",
+                "유상증자결정",
+                "2026-10-27",
+                at("2026-10-27", 6),
+            ),
+            (
+                "20261027000003",
+                "005930",
+                "[기재정정]유상증자결정",
+                "2026-10-27",
+                at("2026-10-27", 8),
+            ),
+            (
+                "20261028000004",
+                "000660",
+                "감자결정",
+                "2026-10-28",
+                at("2026-10-28", 5),
+            ),
+            (
+                "20261028000005",
+                "000660",
+                "기업설명회(IR)개최",
+                "2026-10-28",
+                at("2026-10-28", 5),
+            ),
+        ];
+        for (no, stock, title, day, received) in titles {
+            rows.push(filing(&dart_entry(no, stock, title, day), received, received).expect("row"));
+        }
+        commit(analysis, rows).expect("commit");
+        let now = at("2026-10-29", 3);
+        let today = clock("2026-10-29", now);
+        let from_day = today.as_of - 45;
+
+        let before = decodes();
+        let first = read_dart_shared(analysis, today, from_day)
+            .expect("read")
+            .expect("collected");
+        assert_eq!(decodes().0 - before.0, 2, "09 and 10 decoded once each");
+        let again = read_dart_shared(analysis, clock("2026-10-29", now + 1), from_day)
+            .expect("read")
+            .expect("collected");
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "no stamp passed: the kept titles"
+        );
+        assert_eq!(decodes().0 - before.0, 2, "nothing decoded again");
+        assert_eq!(
+            Some((*first).clone()),
+            dart_as_read_whole(analysis, today, from_day)
+        );
+
+        // Every cutoff around the rows' stamps and two as-of dates: the whole read's answer.
+        for (as_of, cutoff) in [
+            ("2026-10-29", at("2026-10-27", 5)),
+            ("2026-10-29", at("2026-10-27", 6)),
+            ("2026-10-29", at("2026-10-27", 7)),
+            ("2026-10-29", at("2026-10-28", 4)),
+            ("2026-10-29", now),
+            ("2026-10-28", at("2026-10-28", 4)),
+            ("2026-10-28", at("2026-10-28", 23)),
+        ] {
+            let clock = clock(as_of, cutoff);
+            let from_day = clock.as_of - 45;
+            let whole = dart_as_read_whole(analysis, clock, from_day);
+            let shared = read_dart_shared(analysis, clock, from_day).expect("read");
+            assert_eq!(shared.map(|t| (*t).clone()), whole, "{as_of} {cutoff}");
+            assert_eq!(read_dart(analysis, clock, from_day).expect("read"), whole);
+        }
+        assert_eq!(
+            decodes().0 - before.0,
+            2,
+            "the cutoffs and as-of dates decode nothing"
+        );
+
+        // A new title in October: that month alone decodes again, and it is read.
+        commit(
+            analysis,
+            vec![
+                filing(
+                    &dart_entry("20261028000006", "035720", "유상증자결정", "2026-10-28"),
+                    at("2026-10-28", 9),
+                    at("2026-10-28", 9),
+                )
+                .expect("row"),
+            ],
+        )
+        .expect("commit");
+        let moved = read_dart_shared(analysis, today, from_day)
+            .expect("read")
+            .expect("collected");
+        assert_eq!(decodes().0 - before.0, 3, "October alone decoded again");
+        assert!(moved.by_ticker.contains_key("035720"));
+        assert_eq!(
+            Some((*moved).clone()),
+            dart_as_read_whole(analysis, today, from_day)
+        );
+    }
+
+    /// `read_sec` as it read before the buckets were kept one by one and windowed (2026-10-29):
+    /// every bucket's every filing decoded — the reference the kept reader must equal.
+    fn sec_as_read_whole(analysis: &Path, clock: Clock, from_day: i32) -> Option<SecBook> {
+        let tz = market_tz("US").expect("US");
+        let mut reads = Vec::new();
+        let mut held = Vec::new();
+        let mut any = false;
+        for bucket in 0..crate::sec_filings::BUCKETS {
+            let (filers_at, filer_rows) =
+                crate::sec_filings::read_filers_held(analysis, bucket).expect("filers");
+            let (filings_at, filings) =
+                crate::sec_filings::read_filings_held(analysis, bucket).expect("filings");
+            any |= filers_at.is_some() || filings_at.is_some();
+            reads.extend(filer_rows);
+            for filing in filings {
+                let known = filing.knowable_at_ns();
+                let Some(day) = session_date(tz, known).map(date32) else {
+                    continue;
+                };
+                if day < from_day {
+                    continue;
+                }
+                let text = filing.form_items();
+                if !sec_kept(&text) {
+                    continue;
+                }
+                held.push((
+                    filing.cik,
+                    known,
+                    filing.first_seen_ns,
+                    SecFiling {
+                        day,
+                        accession: filing.accession,
+                        text,
+                    },
+                ));
+            }
+        }
+        if !any {
+            return None;
+        }
+        let mut out = SecBook::default();
+        for read in &reads {
+            if read.read_at_ns > clock.cutoff_ns {
+                continue;
+            }
+            let newer = out
+                .latest
+                .get(&read.cik)
+                .is_none_or(|kept| kept.read_at_ns < read.read_at_ns);
+            if newer {
+                out.latest.insert(read.cik, read.clone());
+            }
+        }
+        for (cik, known, first_seen, filing) in &held {
+            if *known > clock.cutoff_ns || *first_seen > clock.cutoff_ns {
+                continue;
+            }
+            if !(from_day..=clock.as_of).contains(&filing.day) {
+                continue;
+            }
+            out.filings.entry(*cik).or_default().push(filing.clone());
+        }
+        let mut stamped: HashMap<String, i64> = HashMap::new();
+        for (cik, read) in &out.latest {
+            for ticker in &read.tickers {
+                if stamped.get(ticker).is_none_or(|at| *at < read.read_at_ns) {
+                    stamped.insert(ticker.clone(), read.read_at_ns);
+                    out.cik_of.insert(ticker.clone(), *cik);
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn sec_filing(
+        cik: i64,
+        accession: &str,
+        form: &str,
+        items: Option<&str>,
+        accepted: Option<i64>,
+        first_seen: i64,
+    ) -> crate::sec_filings::FilingRow {
+        crate::sec_filings::FilingRow {
+            cik,
+            accession: accession.into(),
+            form: form.into(),
+            filing_date: date32(naive("2026-10-27")),
+            report_date: None,
+            accepted_at_ns: accepted,
+            primary_document: Some("doc.htm".into()),
+            primary_doc_description: Some(form.into()),
+            items: items.map(str::to_owned),
+            size: Some(1_000),
+            is_xbrl: Some(false),
+            is_inline_xbrl: Some(false),
+            first_seen_ns: first_seen,
+            last_seen_ns: first_seen,
+            collected_at_ns: first_seen,
+        }
+    }
+
+    fn sec_read(cik: i64, read_at_ns: i64, tickers: &[&str]) -> crate::sec_filings::FilerRow {
+        crate::sec_filings::FilerRow {
+            cik,
+            read_at_ns,
+            name: Some("test".into()),
+            sic: Some("7372".into()),
+            sic_description: None,
+            entity_type: Some("operating".into()),
+            category: None,
+            fiscal_year_end: None,
+            state_of_incorporation: None,
+            tickers: tickers.iter().map(|t| (*t).to_owned()).collect(),
+            exchanges: vec!["Nasdaq".into()],
+            recent_count: 10,
+            pages: 0,
+            pages_read: 0,
+            covered_from: Some(date32(naive("2025-01-02"))),
+            history_complete: true,
+            collected_at_ns: read_at_ns,
+        }
+    }
+
+    /// The US store decodes a bucket once per generation and builds the book once per cutoff
+    /// signature; every book equals the whole read's at every cutoff, and a moved bucket decodes
+    /// that bucket alone — the filings before the window are never built, and still absent.
+    #[test]
+    fn the_sec_store_is_kept_per_bucket_and_answers_as_a_whole_read() {
+        use crate::sec_filings::{bucket_of, commit};
+        let lake = lake("sec");
+        let analysis = lake.0.as_path();
+        let (msft, nvda) = (789_019_i64, 1_045_810_i64);
+        assert_ne!(bucket_of(msft), bucket_of(nvda));
+        commit(
+            analysis,
+            bucket_of(msft),
+            vec![
+                sec_filing(
+                    msft,
+                    "0000789019-26-000001",
+                    "8-K",
+                    Some("3.02"),
+                    Some(at("2026-10-27", 14)),
+                    at("2026-10-27", 15),
+                ),
+                // Before the window: dropped unbuilt, as the whole read drops it.
+                sec_filing(
+                    msft,
+                    "0000789019-26-000002",
+                    "8-K",
+                    Some("3.02"),
+                    Some(at("2026-06-01", 14)),
+                    at("2026-06-01", 15),
+                ),
+                // No acceptance stated: known at its first sighting.
+                sec_filing(
+                    msft,
+                    "0000789019-26-000003",
+                    "424B5",
+                    None,
+                    None,
+                    at("2026-10-28", 16),
+                ),
+                sec_filing(
+                    msft,
+                    "0000789019-26-000004",
+                    "10-Q",
+                    None,
+                    Some(at("2026-10-27", 20)),
+                    at("2026-10-27", 21),
+                ),
+            ],
+            vec![
+                sec_read(msft, at("2026-10-20", 10), &["MSFT"]),
+                sec_read(msft, at("2026-10-28", 10), &["MSFT", "MSFTW"]),
+            ],
+            at("2026-10-28", 10),
+        )
+        .expect("commit msft");
+        commit(
+            analysis,
+            bucket_of(nvda),
+            vec![sec_filing(
+                nvda,
+                "0001045810-26-000001",
+                "8-K",
+                Some("3.03"),
+                Some(at("2026-10-26", 13)),
+                at("2026-10-26", 14),
+            )],
+            vec![sec_read(nvda, at("2026-10-27", 10), &["NVDA"])],
+            at("2026-10-27", 10),
+        )
+        .expect("commit nvda");
+        let now = at("2026-10-29", 20);
+        let today = clock("2026-10-29", now);
+        let from_day = today.as_of - 45;
+
+        let before = decodes();
+        let first = read_sec_shared(analysis, today, from_day)
+            .expect("read")
+            .expect("collected");
+        let buckets = crate::sec_filings::BUCKETS as usize;
+        assert_eq!(decodes().1 - before.1, buckets, "every bucket decoded once");
+        let again = read_sec_shared(analysis, clock("2026-10-29", now + 1), from_day)
+            .expect("read")
+            .expect("collected");
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "no stamp passed: the kept book"
+        );
+        assert_eq!(decodes().1 - before.1, buckets, "nothing decoded again");
+        assert_eq!(
+            Some((*first).clone()),
+            sec_as_read_whole(analysis, today, from_day)
+        );
+        assert_eq!(first.cik_of.get("MSFTW"), Some(&msft));
+
+        for (as_of, cutoff) in [
+            ("2026-10-29", at("2026-10-26", 13)),
+            ("2026-10-29", at("2026-10-26", 14)),
+            ("2026-10-29", at("2026-10-27", 14)),
+            ("2026-10-29", at("2026-10-27", 15)),
+            ("2026-10-29", at("2026-10-28", 9)),
+            ("2026-10-29", at("2026-10-28", 10)),
+            ("2026-10-29", at("2026-10-28", 16)),
+            ("2026-10-29", now),
+        ] {
+            let clock = clock(as_of, cutoff);
+            let whole = sec_as_read_whole(analysis, clock, from_day);
+            let shared = read_sec_shared(analysis, clock, from_day).expect("read");
+            assert_eq!(shared.map(|b| (*b).clone()), whole, "{as_of} {cutoff}");
+            assert_eq!(read_sec(analysis, clock, from_day).expect("read"), whole);
+        }
+        assert_eq!(
+            decodes().1 - before.1,
+            buckets,
+            "the cutoffs decode nothing"
+        );
+
+        // An earlier as-of date reaches before the kept floor: every bucket decodes again from
+        // its window, as the store always did, and answers as the whole read.
+        let earlier = clock("2026-10-27", at("2026-10-27", 23));
+        let earlier_from = earlier.as_of - 45;
+        let shared = read_sec_shared(analysis, earlier, earlier_from).expect("read");
+        assert_eq!(
+            shared.map(|b| (*b).clone()),
+            sec_as_read_whole(analysis, earlier, earlier_from)
+        );
+        assert_eq!(
+            decodes().1 - before.1,
+            2 * buckets,
+            "decoded again from the earlier floor"
+        );
+
+        // NVDA's bucket moves: it alone decodes again, and the new filing is read.
+        commit(
+            analysis,
+            bucket_of(nvda),
+            vec![sec_filing(
+                nvda,
+                "0001045810-26-000002",
+                "8-K",
+                Some("3.02"),
+                Some(at("2026-10-29", 13)),
+                at("2026-10-29", 14),
+            )],
+            vec![],
+            at("2026-10-29", 14),
+        )
+        .expect("commit nvda again");
+        let moved = read_sec_shared(analysis, today, from_day)
+            .expect("read")
+            .expect("collected");
+        assert_eq!(
+            decodes().1 - before.1,
+            2 * buckets + 1,
+            "NVDA's bucket alone decoded again"
+        );
+        assert_eq!(moved.of(Some(nvda), from_day).count(), 2);
+        assert_eq!(
+            Some((*moved).clone()),
+            sec_as_read_whole(analysis, today, from_day)
+        );
     }
 }

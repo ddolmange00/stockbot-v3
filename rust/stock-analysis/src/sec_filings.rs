@@ -544,6 +544,21 @@ pub fn filings_batch(rows: &[FilingRow]) -> Result<RecordBatch> {
 ///
 /// A column the contract does not have.
 pub fn filing_rows_of(batch: &RecordBatch) -> Result<Vec<FilingRow>> {
+    filing_rows_where(batch, |_| true)
+}
+
+/// The `sec_filings` rows of one batch whose knowable instant ([`FilingRow::knowable_at_ns`]:
+/// `accepted_at_ns`, else `first_seen_ns`) `keep` admits — [`filing_rows_of`] without building
+/// the rows a window reader drops at once (a bucket holds every filing since each filer's first,
+/// a 45-day reader keeps a few percent of them).
+///
+/// # Errors
+///
+/// A column the contract does not have.
+pub fn filing_rows_where(
+    batch: &RecordBatch,
+    mut keep: impl FnMut(i64) -> bool,
+) -> Result<Vec<FilingRow>> {
     let s = |name: &str| column::<StringArray>(batch, name);
     let i = |name: &str| column::<Int64Array>(batch, name);
     let (accession, form, document, description, items) = (
@@ -567,6 +582,7 @@ pub fn filing_rows_of(batch: &RecordBatch) -> Result<Vec<FilingRow>> {
     let inline = column::<BooleanArray>(batch, "is_inline_xbrl")?;
     let owned = |array: &StringArray, k: usize| opt_str(array, k).map(str::to_owned);
     Ok((0..batch.num_rows())
+        .filter(|&k| keep(opt_i64(accepted, k).unwrap_or_else(|| first.value(k))))
         .map(|k| FilingRow {
             cik: cik.value(k),
             accession: accession.value(k).to_owned(),
@@ -688,7 +704,7 @@ pub fn filer_rows_of(batch: &RecordBatch) -> Result<Vec<FilerRow>> {
 ///
 /// The partition cannot be read or did not verify.
 pub fn read_filings(lake: &Path, bucket: u32) -> Result<Vec<FilingRow>> {
-    Ok(held_filings(lake, bucket)?.1)
+    Ok(held_filings(lake, bucket, |_| true)?.1)
 }
 
 /// The generation `CURRENT` names for one bucket's filings (`None` = nothing committed).
@@ -715,7 +731,21 @@ pub fn filers_generation(lake: &Path, bucket: u32) -> Result<Option<u64>> {
 ///
 /// The partition cannot be read or did not verify.
 pub fn read_filings_held(lake: &Path, bucket: u32) -> Result<(Option<u64>, Vec<FilingRow>)> {
-    held_filings(lake, bucket)
+    held_filings(lake, bucket, |_| true)
+}
+
+/// [`read_filings_held`] of the filings whose knowable instant `keep` admits
+/// ([`filing_rows_where`]).
+///
+/// # Errors
+///
+/// The partition cannot be read or did not verify.
+pub fn read_filings_held_where(
+    lake: &Path,
+    bucket: u32,
+    keep: impl FnMut(i64) -> bool,
+) -> Result<(Option<u64>, Vec<FilingRow>)> {
+    held_filings(lake, bucket, keep)
 }
 
 /// One bucket's filer reads with the generation they were read at.
@@ -727,8 +757,12 @@ pub fn read_filers_held(lake: &Path, bucket: u32) -> Result<(Option<u64>, Vec<Fi
     held_filers(lake, bucket)
 }
 
-/// The current generation of one bucket's filings and its rows.
-fn held_filings(lake: &Path, bucket: u32) -> Result<(Option<u64>, Vec<FilingRow>)> {
+/// The current generation of one bucket's filings and its rows `keep` admits.
+fn held_filings(
+    lake: &Path,
+    bucket: u32,
+    mut keep: impl FnMut(i64) -> bool,
+) -> Result<(Option<u64>, Vec<FilingRow>)> {
     let Some((generation, batches)) =
         read_committed(lake, SEC_FILINGS_DATASET, &partition(bucket))?
     else {
@@ -736,7 +770,7 @@ fn held_filings(lake: &Path, bucket: u32) -> Result<(Option<u64>, Vec<FilingRow>
     };
     let mut out = Vec::new();
     for batch in &batches {
-        out.extend(filing_rows_of(batch)?);
+        out.extend(filing_rows_where(batch, &mut keep)?);
     }
     Ok((Some(generation), out))
 }
@@ -870,7 +904,7 @@ pub fn commit(
     let filed = if filings.is_empty() {
         None
     } else {
-        let (superseded, held) = held_filings(lake, bucket)?;
+        let (superseded, held) = held_filings(lake, bucket, |_| true)?;
         let report = commit_one(
             lake,
             SEC_FILINGS_DATASET,

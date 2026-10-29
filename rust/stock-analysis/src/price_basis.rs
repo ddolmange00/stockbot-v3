@@ -710,15 +710,25 @@ type Ledgers = HashMap<(PathBuf, &'static str), (LedgerKey, Arc<Ledger>)>;
 /// A partition's migration lineage, by lake root and partition.
 type Lineages = HashMap<(PathBuf, String), (u64, Arc<BasisLineage>)>;
 
+/// The lock of a slot being read, by lake root and slot name.
+type Reading = HashMap<(PathBuf, String), Arc<Mutex<()>>>;
+
 /// The ledgers and `D1` migration lineages of canonical lakes, each read once
 /// per committed generation — for a reader that asks per request (the chart
 /// route, `stock-host` `surface_http/analysis/chart`). A request reads only
 /// the `CURRENT` of the partitions involved; a generation that moved is read
-/// again, never served from the older one.
+/// again, never served from the older one. One read of a ledger or a lineage
+/// at a time: a request that finds its slot being read waits for that read and
+/// takes it when it is of its generation (2026-10-29: concurrent cold requests
+/// each read the same ledger and lineages — the chart's `chart_basis` 16–20 s
+/// under load).
 #[derive(Debug, Default)]
 pub struct BasisCache {
     ledgers: Mutex<Ledgers>,
     lineages: Mutex<Lineages>,
+    /// The slot being read, by lake root and slot name (`ledger:<M>`,
+    /// `lineage:<partition>`).
+    reading: Mutex<Reading>,
 }
 
 impl BasisCache {
@@ -728,30 +738,57 @@ impl BasisCache {
         CACHE.get_or_init(BasisCache::default)
     }
 
+    /// `read()` while no other read of `slot` runs: a request that waited for
+    /// one looks again (`read` checks what is held first).
+    fn one_read<T>(
+        &self,
+        root: &Path,
+        slot: String,
+        read: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let reading = Arc::clone(
+            self.reading
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry((root.to_path_buf(), slot))
+                .or_default(),
+        );
+        let _one = reading.lock().unwrap_or_else(PoisonError::into_inner);
+        read()
+    }
+
     /// The ledger of `market` in the canonical lake `root` ([`load_ledger`])
     /// as committed now.
     pub fn ledger(&self, root: &Path, market: MarketId) -> Result<Arc<Ledger>> {
-        let key = ledger_key(root, market)?;
         let slot = (root.to_path_buf(), market.code());
-        if let Some((held, ledger)) = self
-            .ledgers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&slot)
-            && *held == key
-        {
-            return Ok(Arc::clone(ledger));
+        let held = |key: &LedgerKey| {
+            self.ledgers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&slot)
+                .filter(|(held, _)| held == key)
+                .map(|(_, ledger)| Arc::clone(ledger))
+        };
+        if let Some(ledger) = held(&ledger_key(root, market)?) {
+            return Ok(ledger);
         }
-        let ledger = Arc::new(if key.0.is_empty() && key.1.is_empty() {
-            Ledger::default()
-        } else {
-            load_ledger(root, market)?
-        });
-        self.ledgers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(slot, (key, Arc::clone(&ledger)));
-        Ok(ledger)
+        self.one_read(root, format!("ledger:{}", market.code()), || {
+            // The key again: a read this one waited for may have read it.
+            let key = ledger_key(root, market)?;
+            if let Some(ledger) = held(&key) {
+                return Ok(ledger);
+            }
+            let ledger = Arc::new(if key.0.is_empty() && key.1.is_empty() {
+                Ledger::default()
+            } else {
+                load_ledger(root, market)?
+            });
+            self.ledgers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(slot.clone(), (key, Arc::clone(&ledger)));
+            Ok(ledger)
+        })
     }
 
     /// The migration lineage of the `bars` partitions `partitions`
@@ -761,23 +798,27 @@ impl BasisCache {
         let mut parts = Vec::with_capacity(partitions.len());
         for (partition, generation) in partitions {
             let slot = (root.to_path_buf(), partition.clone());
-            let held = self
-                .lineages
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&slot)
-                .filter(|(at, _)| at == generation)
-                .map(|(_, lineage)| Arc::clone(lineage));
-            let lineage = match held {
+            let held = || {
+                self.lineages
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&slot)
+                    .filter(|(at, _)| at == generation)
+                    .map(|(_, lineage)| Arc::clone(lineage))
+            };
+            let lineage = match held() {
                 Some(lineage) => lineage,
-                None => {
+                None => self.one_read(root, format!("lineage:{partition}"), || {
+                    if let Some(lineage) = held() {
+                        return Ok(lineage);
+                    }
                     let read = Arc::new(BasisLineage::read(root, std::slice::from_ref(partition))?);
                     self.lineages
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .insert(slot, (*generation, Arc::clone(&read)));
-                    read
-                }
+                        .insert(slot.clone(), (*generation, Arc::clone(&read)));
+                    Ok(read)
+                })?,
             };
             parts.push(lineage);
         }
