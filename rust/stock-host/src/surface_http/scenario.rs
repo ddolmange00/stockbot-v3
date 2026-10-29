@@ -62,7 +62,7 @@
 //! with its E · X · H — so a second package's candidate is never dropped.
 //! The shape is additive to v1 (no field removed or retyped).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -75,6 +75,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::get;
 use serde_json::{Value, json};
+use stock_analysis::price_basis::{LedgerKey, ledger_key};
 use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz, trading_days_between};
 use stock_data::indicators::{AtrValue, wilder_atr};
@@ -488,16 +489,152 @@ pub(super) fn history_with(
 // ── the price basis ──────────────────────────────────────────────────────────
 
 /// The runner's price basis (`derive_basis.rs`) over the deployment's lake
-/// root, held for the process: each request refreshes the market it reads,
-/// which reads again only what moved — on an unchanged lake, the committed
-/// generations only. The markets refreshed at least once are kept beside it:
-/// a market never read is not the runner's basis, whatever the book says.
-static PRICE_BASIS: Mutex<Option<HeldBasis>> = Mutex::new(None);
+/// root, held for the process, one book per lake root and market
+/// ([`BasisSlot`]): each request refreshes the market it reads, which reads
+/// again only what moved — on an unchanged lake, the committed generations
+/// only. A market never read successfully has no book: it is not the
+/// runner's basis ([`BASIS_NOT_READ`]).
+///
+/// No request waits on another's lake read unless it needs that read's
+/// result (2026-10-29: one global lock held across the refresh and the lane
+/// view serialized every plan of both markets behind one cold read — KR
+/// 014280 `on_basis` 51.8 s, 0053F0 26.8 s of it waiting, against 230 ms
+/// alone). A request checks the book it holds against the lake with no lock
+/// held ([`PriceBasisBook::is_current`]) and computes its lanes on that book
+/// (an `Arc`); only when the lake moved does it take its market's
+/// single-flight lock, where the request ahead may already have read it.
+static PRICE_BASIS: Mutex<BTreeMap<PathBuf, Arc<RootBasis>>> = Mutex::new(BTreeMap::new());
 
-struct HeldBasis {
-    root: PathBuf,
-    book: PriceBasisBook,
-    read: BTreeSet<&'static str>,
+/// How long a failed read of a market is answered from its record while the
+/// ledger key it failed on has not moved: the same reason without reading the
+/// whole ledger again on every request (a refresh error does not say whether
+/// it was the ledger or a `D1` partition, so a partition that heals under an
+/// unchanged ledger key is read again after this at the latest).
+const FAILED_READ_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The books of one lake root, one per market.
+#[derive(Default)]
+struct RootBasis {
+    kr: BasisSlot,
+    us: BasisSlot,
+}
+
+/// One market's price basis over one lake root.
+#[derive(Default)]
+struct BasisSlot {
+    /// The book of the market's last successful read; `None` until one
+    /// succeeded. Locked only to copy or swap the `Arc`, never across a read.
+    book: Mutex<Option<Arc<PriceBasisBook>>>,
+    /// Held by the one request reading the market again (single flight),
+    /// with the read that last failed.
+    reading: Mutex<Option<FailedRead>>,
+    /// `refresh` calls made (diagnostics and tests).
+    reads: std::sync::atomic::AtomicU64,
+}
+
+/// A refresh that failed, on the ledger key read just before it.
+struct FailedRead {
+    key: LedgerKey,
+    error: String,
+    at: std::time::Instant,
+}
+
+impl RootBasis {
+    /// The books over `root` (the lock is held only to find them).
+    fn of(root: &Path) -> Arc<RootBasis> {
+        let mut roots = PRICE_BASIS.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(roots.entry(root.to_path_buf()).or_default())
+    }
+
+    fn slot(&self, market: MarketId) -> &BasisSlot {
+        match market {
+            MarketId::Kr => &self.kr,
+            MarketId::Us => &self.us,
+        }
+    }
+}
+
+impl BasisSlot {
+    /// The book held now.
+    fn held(&self) -> Option<Arc<PriceBasisBook>> {
+        self.book
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The held book when the lake has not moved since it was read.
+    fn current_book(&self, market: MarketId, now_ns: i64) -> Option<Arc<PriceBasisBook>> {
+        self.held()
+            .filter(|book| matches!(book.is_current(market, now_ns), Ok(true)))
+    }
+
+    /// `market`'s book refreshed as of `now_ns` (what `refresh` of the held
+    /// book gives) and why a refresh failed: the book read before stays (the
+    /// runner keeps the basis it holds); `None` = no read ever succeeded.
+    fn refreshed(
+        &self,
+        root: &Path,
+        market: MarketId,
+        now_ns: i64,
+    ) -> (Option<Arc<PriceBasisBook>>, Option<String>) {
+        if let Some(book) = self.current_book(market, now_ns) {
+            return (Some(book), None);
+        }
+        let mut failed = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
+        // The request ahead may have read what moved.
+        if let Some(book) = self.current_book(market, now_ns) {
+            return (Some(book), None);
+        }
+        let key = ledger_key(root, market).ok();
+        if let (Some(key), Some(last)) = (&key, failed.as_ref())
+            && last.key == *key
+            && last.at.elapsed() < FAILED_READ_RETRY
+        {
+            return (self.held(), Some(last.error.clone()));
+        }
+        // Read on a book of this request's own: a request still computing on
+        // the held one keeps it. Taken out of the slot — a request arriving
+        // meanwhile waits above for this read, which it needs — so it is
+        // moved, not copied, unless such a request still holds it.
+        let taken = self
+            .book
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let had = taken.is_some();
+        let (mut book, shared) = match taken {
+            None => (PriceBasisBook::from_lake(root.to_path_buf()), None),
+            Some(held) => match Arc::try_unwrap(held) {
+                Ok(book) => (book, None),
+                Err(shared) => ((*shared).clone(), Some(shared)),
+            },
+        };
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (kept, refused) = match book.refresh(&[market], now_ns) {
+            Ok(_) => {
+                *failed = None;
+                (Some(Arc::new(book)), None)
+            }
+            Err(error) => {
+                if let Some(key) = key {
+                    *failed = Some(FailedRead {
+                        key,
+                        error: error.clone(),
+                        at: std::time::Instant::now(),
+                    });
+                }
+                // A failed refresh leaves every market's basis as it was
+                // (only its partition-read count moves): the book read
+                // before goes back.
+                let before = shared.or_else(|| had.then(|| Arc::new(book)));
+                (before, Some(error))
+            }
+        };
+        *self.book.lock().unwrap_or_else(PoisonError::into_inner) = kept.clone();
+        (kept, refused)
+    }
 }
 
 /// `basis.price_basis.code`: the bars are the stored lane — as the runner's
@@ -563,27 +700,16 @@ impl BasisLanes {
 
 impl History {
     /// `instrument`'s lanes on the runner's price basis as of `now_ns`
-    /// ([`lanes_on_basis`] over the process's book, refreshed first).
+    /// ([`lanes_on_basis`] over the process's book of `market`, refreshed
+    /// first — [`PRICE_BASIS`]: computed on a shared book, no lock held).
     pub(super) fn on_basis(&self, instrument: &str, market: MarketId, now_ns: i64) -> BasisLanes {
         let d1 = self.lane(instrument, Timeframe::D1);
         let w1 = self.lane(instrument, Timeframe::W1);
-        let mut held = PRICE_BASIS.lock().unwrap_or_else(PoisonError::into_inner);
-        if held.as_ref().is_none_or(|held| held.root != self.lake_root) {
-            *held = Some(HeldBasis {
-                root: self.lake_root.clone(),
-                book: PriceBasisBook::from_lake(self.lake_root.clone()),
-                read: BTreeSet::new(),
-            });
-        }
-        let held = held.as_mut().expect("set above");
-        let refused = match held.book.refresh(&[market], now_ns) {
-            Ok(_) => {
-                held.read.insert(market.code());
-                None
-            }
-            Err(error) => Some(error),
-        };
-        if !held.read.contains(market.code()) {
+        let books = RootBasis::of(&self.lake_root);
+        let (book, refused) = books
+            .slot(market)
+            .refreshed(&self.lake_root, market, now_ns);
+        let Some(book) = book else {
             let reason = format!(
                 "기업행위 원장을 읽지 못함 — 저장된 일봉 그대로 계산(러너는 분할·병합을 수정한 봉으로 판단): {}",
                 refused.unwrap_or_default()
@@ -594,11 +720,11 @@ impl History {
                 basis: json!({"code": BASIS_NOT_READ, "reason": reason}),
                 not_read: Some(reason),
             };
-        }
+        };
         let mut lanes = lanes_on_basis(
             &d1,
             &w1,
-            &held.book,
+            &book,
             (market, instrument),
             self.calendar.as_ref(),
             now_ns,
@@ -2552,6 +2678,9 @@ fn sizing(ir: &NormalizedStrategyIr, market: MarketId) -> Value {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
 
     use chrono::{Datelike, NaiveDate};
     use stock_data::calendar::TradingDaySet;
@@ -2844,5 +2973,123 @@ mod tests {
         for bad in ["", ".x", "a/b", "ABCDEFGHIJKLMNOPQ"] {
             assert!(request(Some("KR"), Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    // ── the price basis held for the process ──────────────────────────────
+
+    /// An empty canonical lake of this test's own.
+    fn lake(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "scenario-basis-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("lake root");
+        root
+    }
+
+    /// `market`'s `corporate_actions` partition committed at `generation`
+    /// with nothing behind it: the ledger key reads it, the ledger does not.
+    fn unreadable_actions(root: &Path, market: MarketId, generation: u64) {
+        let dir = root
+            .join("corporate_actions")
+            .join(format!("market={}", market.code()))
+            .join("period=2024");
+        std::fs::create_dir_all(&dir).expect("partition");
+        std::fs::write(dir.join("CURRENT"), generation.to_string()).expect("CURRENT");
+    }
+
+    /// No bars over `root`: the lanes are empty, the answer is the book's.
+    fn bare(root: &Path) -> History {
+        History {
+            store: BarStore::from_capabilities(&stock_strategy::registry::capability::builtin()),
+            calendar: Arc::new(calendar()),
+            config: String::new(),
+            lake_root: root.to_path_buf(),
+        }
+    }
+
+    fn now() -> i64 {
+        at_ns("2026-09-25", 7)
+    }
+
+    /// `on_basis` of `market` over `root`, on a thread of its own.
+    fn spawn_on_basis(root: &Path, market: MarketId) -> Receiver<BasisLanes> {
+        let (sent, answer) = channel();
+        let root = root.to_path_buf();
+        std::thread::spawn(move || {
+            let _ = sent.send(bare(&root).on_basis("005930", market, now()));
+        });
+        answer
+    }
+
+    #[test]
+    fn a_read_in_flight_holds_up_only_the_requests_that_need_it() {
+        let root = lake("flight");
+        let first = bare(&root).on_basis("005930", MarketId::Kr, now());
+        assert_eq!(first.basis, json!({"code": STORED_LANE, "reached": false}));
+        let books = RootBasis::of(&root);
+        let reads = books.kr.reads.load(Relaxed);
+        assert_eq!(reads, 1);
+
+        // A KR read in flight: its single-flight lock held.
+        let in_flight = books.kr.reading.lock().unwrap();
+        let kr = spawn_on_basis(&root, MarketId::Kr)
+            .recv_timeout(Duration::from_secs(20))
+            .expect("a KR request on a current book takes no lock");
+        assert_eq!(kr.basis, first.basis);
+        assert_eq!(books.kr.reads.load(Relaxed), reads, "a current book is not read");
+        let us = spawn_on_basis(&root, MarketId::Us)
+            .recv_timeout(Duration::from_secs(20))
+            .expect("a US request never waits on a KR read");
+        assert_eq!(us.basis, json!({"code": STORED_LANE, "reached": false}));
+        assert_eq!(books.us.reads.load(Relaxed), 1);
+
+        // The KR ledger moves: a KR request needs the read in flight.
+        unreadable_actions(&root, MarketId::Kr, 1);
+        let waiting = spawn_on_basis(&root, MarketId::Kr);
+        assert!(
+            waiting.recv_timeout(Duration::from_millis(300)).is_err(),
+            "a request on a moved book waits for the read in flight"
+        );
+        drop(in_flight);
+        let after = waiting
+            .recv_timeout(Duration::from_secs(20))
+            .expect("answers once the read in flight is done");
+        // That read fails: the book read before stays, and says so.
+        assert_eq!(after.basis["code"], STORED_LANE);
+        assert_eq!(after.not_read, None);
+        let refused = after.basis["refresh_refused"].as_str().expect("refused");
+        assert!(
+            refused.starts_with("원장 다시 읽기 실패 — 직전에 읽은 원장으로 계산: ledger KR:"),
+            "{refused}"
+        );
+        assert_eq!(books.kr.reads.load(Relaxed), reads + 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_read_is_not_repeated_while_its_ledger_key_stands() {
+        let root = lake("failed");
+        unreadable_actions(&root, MarketId::Kr, 1);
+        let first = bare(&root).on_basis("005930", MarketId::Kr, now());
+        assert_eq!(first.basis["code"], BASIS_NOT_READ);
+        let reason = first.not_read.clone().expect("why");
+        assert!(reason.contains(": ledger KR:"), "{reason}");
+        assert_eq!(first.basis["reason"], reason.as_str());
+        let books = RootBasis::of(&root);
+        assert_eq!(books.kr.reads.load(Relaxed), 1);
+
+        let again = bare(&root).on_basis("005930", MarketId::Kr, now());
+        assert_eq!(again.basis, first.basis, "the same reason, word for word");
+        assert_eq!(again.not_read, first.not_read);
+        assert_eq!(books.kr.reads.load(Relaxed), 1, "the unchanged key is not read again");
+
+        // The ledger key moves: read again.
+        unreadable_actions(&root, MarketId::Kr, 2);
+        let moved = bare(&root).on_basis("005930", MarketId::Kr, now());
+        assert_eq!(moved.basis["code"], BASIS_NOT_READ);
+        assert_eq!(books.kr.reads.load(Relaxed), 2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
