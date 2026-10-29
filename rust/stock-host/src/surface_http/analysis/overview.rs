@@ -4204,7 +4204,8 @@ mod tests {
                 .map(stock_analysis::news_tone::Tone::code)
         };
         assert_eq!(tone_of(&dart, &kr), Some("BAD"));
-        assert_eq!(tone_of(&sec, &us), Some("GOOD"));
+        // An 8-K 1.01 is recorded, no positive (2026-10-29): 중립.
+        assert_eq!(tone_of(&sec, &us), Some("NEUTRAL"));
         let bankrupt = row(json!({"form_type": "8-K", "filing_items": ["1.03"]}));
         assert_eq!(tone_of(&bankrupt, &us), Some("BAD"));
         let offering = row(json!({"form_type": "424B5"}));
