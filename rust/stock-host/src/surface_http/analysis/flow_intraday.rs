@@ -216,14 +216,40 @@ pub struct FlowLake {
 
 /// The deployment's quotes lake and its bucket count (`runner.quotes` of the first
 /// `--shadow-config`, source `LAKE`), or why none is named — also where the desk reads a held
-/// symbol's `OHLCV.S1` prints (`runtime::display`, `TRADE`).
+/// symbol's `OHLCV.S1` prints (`runtime::display`, `TRADE`). The file (1.4 MB on 2026-10-29) is
+/// parsed once per stamp — its path, length and modified time, the rule the deployment's other
+/// readers keep it by (`outlook::shadow`, `InstrumentMap::load_cached`) — not once per answer
+/// with a held lot.
 pub(crate) fn quotes_lake(
     config: &crate::surface_http::runtime::RuntimeConfig,
 ) -> Result<(std::path::PathBuf, u16), String> {
-    let path = config
-        .shadow_configs
-        .first()
-        .ok_or_else(|| "배포 설정(--shadow-config)이 없어 quotes lake 경로가 정해지지 않음".to_string())?;
+    type Stamp = (std::path::PathBuf, u64, std::time::SystemTime);
+    static KEPT: Mutex<Option<(Stamp, (std::path::PathBuf, u16))>> = Mutex::new(None);
+    let path = config.shadow_configs.first().ok_or_else(|| {
+        "배포 설정(--shadow-config)이 없어 quotes lake 경로가 정해지지 않음".to_string()
+    })?;
+    // Read before the file, so a write after it moves the stamp the next read compares.
+    let stamp: Option<Stamp> = std::fs::metadata(path)
+        .ok()
+        .and_then(|meta| Some((path.clone(), meta.len(), meta.modified().ok()?)));
+    if let Some(stamp) = &stamp
+        && let Some((_, found)) = KEPT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|(kept, _)| kept == stamp)
+    {
+        return Ok(found.clone());
+    }
+    let found = quotes_lake_read(path)?;
+    if let Some(stamp) = stamp {
+        *KEPT.lock().unwrap_or_else(PoisonError::into_inner) = Some((stamp, found.clone()));
+    }
+    Ok(found)
+}
+
+/// [`quotes_lake`] read from the file at `path`.
+fn quotes_lake_read(path: &std::path::Path) -> Result<(std::path::PathBuf, u16), String> {
     let doc: serde_json::Value = std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())

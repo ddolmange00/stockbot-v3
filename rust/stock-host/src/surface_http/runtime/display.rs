@@ -24,9 +24,11 @@
 //! `USDKRW`). It is labelled display-only: the markets never share capital (`STRATEGY.md` §1),
 //! and no rate reaches a sizing path.
 
-use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
@@ -565,6 +567,142 @@ fn bare_figures(lot: &OpenLot, mark: Price, money_scale: u8) -> Option<(u8, i128
     Some((scale, value, value.checked_sub(cost)?))
 }
 
+/// The newest `HEALTHY` `S1` print of one symbol in one committed generation ([`hot_newest`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HotPrint {
+    close: i64,
+    price_scale: u8,
+    ts_ns: i64,
+}
+
+/// What [`hot_newest`] keeps of one symbol in one partition: the generation it read and that
+/// generation's manifest digest (the manifest names each file and its sha256 — a committed
+/// generation is never rewritten, a new commit is a new generation), the symbol's newest
+/// `HEALTHY` print in it, and from when that is the answer at any instant.
+struct HotKept {
+    generation: u64,
+    manifest: String,
+    newest: Option<HotPrint>,
+    /// The latest `pit_available_at_ns` among the symbol's `HEALTHY` rows of the generation
+    /// (`i64::MIN` = none): at or after it no row is still unknowable, so `newest` stands.
+    knowable_from: i64,
+}
+
+/// `(lake root, partition, symbol)`.
+type HotKey = (std::path::PathBuf, String, String);
+
+/// Symbols [`HOT_KEPT`] holds at most (one per held symbol and day); past it the set starts over.
+const HOT_KEPT_MAX: usize = 4_096;
+
+/// The held symbols' newest prints, by partition generation ([`hot_newest`]).
+static HOT_KEPT: Mutex<Option<HashMap<HotKey, HotKept>>> = Mutex::new(None);
+
+/// `(generation, manifest digest)` of `partition`'s committed generation now, or `None` when that
+/// cannot be told (no `CURRENT`, a manifest that does not read — the read then says why).
+fn hot_stamp(root: &Path, partition: &str) -> Option<(u64, String)> {
+    use stock_stream::pipeline::BARS_DATASET;
+    let dir = stock_lake::layout::partition_dir(root, BARS_DATASET, partition).ok()?;
+    let generation = stock_lake::layout::read_current(&dir).ok()??;
+    let manifest =
+        stock_lake::reader::read_manifest_at(root, BARS_DATASET, partition, generation).ok()?;
+    Some((generation, manifest.manifest_sha256().to_string()))
+}
+
+/// The newest `HEALTHY` `OHLCV.S1` print of `symbol` in `partition` knowable at `now_ns`
+/// ([`Book::hot_print`]; `None` = none) and whether the kept print answered (no partition read),
+/// read once per committed generation of the
+/// partition: every answer with a held lot read the symbol's bucket of the day whole and turned
+/// the symbol's rows into `BarRow`s to keep one (2026-10-29 KR: 11 lots, ~93 k rows a
+/// recomputation, the portfolio recomputed about every minute, and the account and position
+/// answers the same again), though a committed generation never changes — the KR buckets stand
+/// still from the evening on, a US one moves every few seconds while the market trades. A
+/// generation read is the same rows read again, so the kept print is the read's own answer; it
+/// is kept only when every one of the symbol's `HEALTHY` rows was knowable at the read (the
+/// answer is then the same at any later instant) and served only for the same generation and
+/// manifest. A read that fails, or that has a file it could not verify, is never kept and says
+/// why as before.
+fn hot_newest(
+    root: &Path,
+    partition: &str,
+    symbol: &str,
+    now_ns: i64,
+) -> Result<(Option<HotPrint>, bool), String> {
+    use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_in_one};
+    let key: HotKey = (
+        root.to_path_buf(),
+        partition.to_string(),
+        symbol.to_string(),
+    );
+    let stamp = hot_stamp(root, partition);
+    if let Some((generation, manifest)) = &stamp
+        && let Some(held) = HOT_KEPT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|kept| kept.get(&key))
+            .filter(|held| {
+                held.generation == *generation
+                    && held.manifest == *manifest
+                    && now_ns >= held.knowable_from
+            })
+    {
+        return Ok((held.newest, true));
+    }
+    let Some(committed) =
+        read_committed_bars_in_one(root, BARS_DATASET, partition, u64::MAX, symbol)
+            .map_err(|error| format!("{partition}: {error}"))?
+    else {
+        return Ok((None, false));
+    };
+    if !committed.quarantined.is_empty() {
+        return Err(format!(
+            "{partition}: 검증되지 않은 파일 — {}",
+            committed.quarantined.join("; ")
+        ));
+    }
+    // The symbol's `HEALTHY` rows in the read's order; the print is the newest of those knowable
+    // now (the last of equal `(ts_ns, revision)`, as `max_by_key` keeps it).
+    let healthy: Vec<_> = committed
+        .rows
+        .iter()
+        .filter(|row| row.instrument_id == symbol && row.quality == "HEALTHY")
+        .collect();
+    let newest = healthy
+        .iter()
+        .filter(|row| row.pit_available_at_ns <= now_ns)
+        .max_by_key(|row| (row.ts_ns, row.revision))
+        .map(|row| HotPrint {
+            close: row.close,
+            price_scale: row.price_scale,
+            ts_ns: row.ts_ns,
+        });
+    let knowable_from = healthy
+        .iter()
+        .map(|row| row.pit_available_at_ns)
+        .max()
+        .unwrap_or(i64::MIN);
+    if let Some((generation, manifest)) = stamp
+        && generation == committed.generation
+        && now_ns >= knowable_from
+    {
+        let mut kept = HOT_KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = kept.get_or_insert_with(HashMap::new);
+        if kept.len() >= HOT_KEPT_MAX && !kept.contains_key(&key) {
+            kept.clear();
+        }
+        kept.insert(
+            key,
+            HotKept {
+                generation,
+                manifest,
+                newest,
+                knowable_from,
+            },
+        );
+    }
+    Ok((newest, false))
+}
+
 /// One answer's view of the producers (module doc): opened once, read lazily, each instrument's
 /// mark chosen once.
 pub struct Book<'a> {
@@ -584,6 +722,34 @@ pub struct Book<'a> {
     /// Each market's lake `D1` month listing, read once per answer ([`chart::d1_listing`]).
     d1_listings: RefCell<BTreeMap<&'static str, Arc<Result<chart::D1Listing, String>>>>,
     runtimes: OnceCell<Vec<Option<Connection>>>,
+    /// How long this book's marks spent reading each source (observation only,
+    /// [`Book::source_reads`]).
+    took: Cell<SourceTook>,
+}
+
+/// The time a [`Book`]'s marks spent on each source and how many symbols consulted it, and how
+/// many HOT prints the kept generation answered without a partition read ([`hot_newest`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct SourceTook {
+    live: (Duration, u32),
+    trade: (Duration, u32),
+    trade_kept: u32,
+    sweep: (Duration, u32),
+    daily: (Duration, u32),
+}
+
+/// A mark source [`SourceTook`] times.
+#[derive(Clone, Copy, Debug)]
+enum Source {
+    Live,
+    Trade,
+    Sweep,
+    Daily,
+}
+
+/// `{ms, calls}` of one source.
+fn took_json((took, calls): (Duration, u32)) -> Value {
+    json!({"ms": u64::try_from(took.as_millis()).unwrap_or(u64::MAX), "calls": calls})
 }
 
 impl<'a> Book<'a> {
@@ -608,7 +774,38 @@ impl<'a> Book<'a> {
             broker: None,
             d1_listings: RefCell::new(BTreeMap::new()),
             runtimes: OnceCell::new(),
+            took: Cell::new(SourceTook::default()),
         }
+    }
+
+    /// Where this book's marks spent their time so far, per source — `{live, trade, sweep, d1}`,
+    /// each `{ms, calls}` (`calls` = the symbols that consulted it; `trade.kept` = the HOT prints
+    /// a kept generation answered without reading the lake) — for a slow read's
+    /// `blocking::Parts` note. Observation only.
+    pub fn source_reads(&self) -> Value {
+        let took = self.took.get();
+        let mut trade = took_json(took.trade);
+        trade["kept"] = json!(took.trade_kept);
+        json!({
+            "live": took_json(took.live),
+            "trade": trade,
+            "sweep": took_json(took.sweep),
+            "d1": took_json(took.daily),
+        })
+    }
+
+    /// Adds the time since `started` to `source`'s, and one call.
+    fn timed(&self, started: Instant, source: Source) {
+        let mut took = self.took.get();
+        let slot = match source {
+            Source::Live => &mut took.live,
+            Source::Trade => &mut took.trade,
+            Source::Sweep => &mut took.sweep,
+            Source::Daily => &mut took.daily,
+        };
+        slot.0 += started.elapsed();
+        slot.1 += 1;
+        self.took.set(took);
     }
 
     /// The same book with the account's broker holding rows of the answer (the block the answer
@@ -649,11 +846,11 @@ impl<'a> Book<'a> {
     /// `OPEN_POSITION`): the lake and bucket count the deployment names for the runner's book
     /// (`runner.quotes`, [`flow_intraday::quotes_lake`] — the prints share the book's partitions,
     /// `stock_stream::quotes::quotes_partition`), the symbol's one bucket of the day, only the row
-    /// groups that can hold it decoded (`read_committed_bars_in_one`). Dated at the print's interval
-    /// end, the runner's `TRADE` as-of; a print is fresh by that instant alone — a name that stops
-    /// printing ages like a quiet book. `Ok(None)` = no print of the symbol today.
+    /// groups that can hold it decoded (`read_committed_bars_in_one`), kept per committed
+    /// generation across answers ([`hot_newest`]). Dated at the print's interval end, the runner's
+    /// `TRADE` as-of; a print is fresh by that instant alone — a name that stops printing ages like
+    /// a quiet book. `Ok(None)` = no print of the symbol today.
     fn hot_print(&self, id: MarketId, symbol: &str) -> Result<Option<Seen>, String> {
-        use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_in_one};
         const S1_NS: i64 = 1_000_000_000;
         let (root, buckets) = self
             .hot
@@ -666,28 +863,13 @@ impl<'a> Book<'a> {
                 .to_string();
         let partition = stock_stream::quotes::quotes_partition(id, &date, symbol, *buckets)
             .map_err(|error| error.to_string())?;
-        let Some(committed) =
-            read_committed_bars_in_one(root, BARS_DATASET, &partition, u64::MAX, symbol)
-                .map_err(|error| format!("{partition}: {error}"))?
-        else {
-            return Ok(None);
-        };
-        if !committed.quarantined.is_empty() {
-            return Err(format!(
-                "{partition}: 검증되지 않은 파일 — {}",
-                committed.quarantined.join("; ")
-            ));
+        let (newest, kept) = hot_newest(root, &partition, symbol, self.now_ns)?;
+        if kept {
+            let mut took = self.took.get();
+            took.trade_kept += 1;
+            self.took.set(took);
         }
-        let Some(print) = committed
-            .rows
-            .iter()
-            .filter(|row| {
-                row.instrument_id == symbol
-                    && row.pit_available_at_ns <= self.now_ns
-                    && row.quality == "HEALTHY"
-            })
-            .max_by_key(|row| (row.ts_ns, row.revision))
-        else {
+        let Some(print) = newest else {
             return Ok(None);
         };
         let price = Price::new(print.close, print.price_scale)
@@ -811,6 +993,7 @@ impl<'a> Book<'a> {
         // In preference order on equal instants.
         let mut seen: Vec<Seen> = Vec::new();
         let mut missing: Vec<String> = Vec::new();
+        let started = Instant::now();
         match self.live() {
             Ok(Some(reader)) => match reader.quote(id, symbol) {
                 Ok(Some(stored)) => {
@@ -847,19 +1030,24 @@ impl<'a> Book<'a> {
             Ok(None) => missing.push("수집기 실시간 시세 파일 없음(수집기 미기동)".into()),
             Err(why) => missing.push(why.clone()),
         }
+        self.timed(started, Source::Live);
         // A held symbol (a row of the account's broker answer — AGENTS §2, the broker states the
         // holdings): the collector's HOT stream print. Only the held: a candidate list marks every
         // row and a lake read each would be a scan of the universe.
         let broker = self.broker.as_ref().filter(|b| b.market == market);
         let held = broker.and_then(|b| b.find(market, instrument, symbol));
         if held.is_some() {
+            let started = Instant::now();
             match self.hot_print(id, symbol) {
                 Ok(Some(print)) => seen.push(print),
                 Ok(None) => missing.push("수집기 체결 스트림에 오늘 이 종목 1초 봉 없음".into()),
                 Err(why) => missing.push(format!("수집기 체결 스트림 — {why}")),
             }
+            self.timed(started, Source::Trade);
         }
+        let started = Instant::now();
         let sweep = self.sweep(market);
+        self.timed(started, Source::Sweep);
         match &sweep.blank {
             Some(why) => missing.push(format!("시세 스윕 — {why}")),
             None => match sweep.rows(market).stocks.get(symbol) {
@@ -895,7 +1083,10 @@ impl<'a> Book<'a> {
         // read only when neither is fresh (a candidate list marks every row: 2026-10-27).
         let quoted = seen.iter().any(|o| fresh(o.fresh_at));
         if !quoted {
-            match self.daily_symbol(market, symbol, 1) {
+            let started = Instant::now();
+            let daily = self.daily_symbol(market, symbol, 1);
+            self.timed(started, Source::Daily);
+            match daily {
                 Ok(rows) => match rows.last() {
                     Some(last) => match Price::new(last.close, last.scale) {
                         Ok(price) if last.close > 0 => {
@@ -2348,7 +2539,6 @@ mod tests {
         tag: &str,
         prints: &[(i64, i64, &str)],
     ) -> (std::path::PathBuf, RuntimeConfig, InstrumentMap) {
-        use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
         let (root, config, _) = broker_row_world(tag);
         let lake = root.join("data/lake/canonical");
         let path = config.shadow_configs[0].clone();
@@ -2362,16 +2552,27 @@ mod tests {
                                   "buckets": 16}},
         });
         std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
-        let partition =
-            stock_stream::quotes::quotes_partition(MarketId::Kr, "2026-10-27", "005930", 16)
-                .unwrap();
-        let second = 1_000_000_000;
         if prints.is_empty() {
             return (root, config, InstrumentMap::load(&[path]));
         }
-        LakeWriter::new(&lake, "fixture-hot")
+        commit_hot(&lake, prints);
+        let instruments = InstrumentMap::load(&[path]);
+        (root, config, instruments)
+    }
+
+    /// The `S1` partition of `005930` on 2026-10-27 that [`hot_world`] commits to.
+    fn hot_partition() -> String {
+        stock_stream::quotes::quotes_partition(MarketId::Kr, "2026-10-27", "005930", 16).unwrap()
+    }
+
+    /// Commits `prints` (`(interval start, close, quality)`, each knowable a second after its
+    /// start) into [`hot_partition`] of `lake`, merged with what it holds: one new generation.
+    fn commit_hot(lake: &std::path::Path, prints: &[(i64, i64, &str)]) {
+        use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
+        let second = 1_000_000_000;
+        LakeWriter::new(lake, "fixture-hot")
             .commit(&CommitUnit {
-                partition,
+                partition: hot_partition(),
                 rows: prints
                     .iter()
                     .map(|(ts, close, quality)| BarRow {
@@ -2395,8 +2596,6 @@ mod tests {
                 source_revisions: vec!["id-scheme:raw".to_string()],
             })
             .unwrap();
-        let instruments = InstrumentMap::load(&[path]);
-        (root, config, instruments)
     }
 
     /// 2026-10-28 (정민님 "보유 종목들 시세 실시간 스트림은 가능하잖아"): a held lot is marked by
@@ -2535,6 +2734,78 @@ mod tests {
             ),
             "{why}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 2026-10-29 (the holdings page 15 s): a held symbol's print is read once per committed
+    /// generation of its partition, not once per answer. A new commit is read afresh; a second
+    /// answer over the same generation is marked by the kept print without reading the partition
+    /// (its data files are gone here, so a read would fail); and an instant before every row of
+    /// the generation is knowable is never answered from the kept print.
+    #[test]
+    fn a_held_symbols_print_is_read_once_per_committed_generation() {
+        let now = instant("2026-10-27T10:00:00+09:00");
+        let second = 1_000_000_000;
+        let (root, config, instruments) =
+            hot_world("hot-kept", &[(now - 4 * second, 70_300, "HEALTHY")]);
+        let reads = InstrumentReads::new(&root);
+        let mark = |at: i64| {
+            let book = Book::new(&config, &instruments, Some(&reads), at).with_broker_rows(Some(
+                BrokerRows::new(
+                    "KR",
+                    now - 20 * second,
+                    &[
+                        json!({"symbol": "005930", "instrument_id": "KR:005930", "qty": 3,
+                             "price": "70100", "purchase_amount": "210000"}),
+                    ],
+                ),
+            ));
+            let mark = book.mark_of("KR:005930").unwrap();
+            (mark, book.source_reads()["trade"]["kept"].clone())
+        };
+        // `(source, price, as of, whether the kept print answered)`.
+        let seen = |(mark, kept): (Mark, Value)| {
+            (mark.source, price_text(mark.price), mark.as_of_ns, kept)
+        };
+        assert_eq!(
+            seen(mark(now)),
+            (TRADE, "70300".to_string(), now - 3 * second, json!(0))
+        );
+        // The same generation again: the kept print, no read.
+        assert_eq!(
+            seen(mark(now)),
+            (TRADE, "70300".to_string(), now - 3 * second, json!(1))
+        );
+
+        // A new commit is a new generation: read afresh.
+        let lake = root.join("data/lake/canonical");
+        commit_hot(&lake, &[(now - 2 * second, 70_500, "HEALTHY")]);
+        assert_eq!(
+            seen(mark(now)),
+            (TRADE, "70500".to_string(), now - second, json!(0))
+        );
+
+        // The generation's data files gone (a read of them fails): the kept print answers.
+        let dir = stock_lake::layout::partition_dir(
+            &lake,
+            stock_stream::pipeline::BARS_DATASET,
+            &hot_partition(),
+        )
+        .unwrap();
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            if entry.file_name().to_string_lossy().starts_with("gen-") {
+                std::fs::remove_dir_all(entry.path()).unwrap();
+            }
+        }
+        assert_eq!(
+            seen(mark(now)),
+            (TRADE, "70500".to_string(), now - second, json!(1))
+        );
+
+        // Before the newest print is knowable the kept one is not the answer: the partition is
+        // read, its files do not read, the stream adds no mark — the broker's row stands.
+        let (early, _) = mark(now - second - 1);
+        assert_eq!((early.source, early.stale), (BROKER_ROW, false));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

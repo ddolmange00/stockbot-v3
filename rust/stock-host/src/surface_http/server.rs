@@ -1625,6 +1625,47 @@ async fn runtime_position(
     .await
 }
 
+/// The runner reads the 자동매매 page and the top bar open with (`market` each, `account=paper`
+/// for the P&L), each market's: computed once at `serve` start into the kept answers
+/// (`Store::runtime_answers`) through the routes themselves, so the first visit after a restart
+/// is served at once (2026-10-29: the first portfolio after the 19:46 restart took 15.1 s - a
+/// kept answer is served at once, but none was kept yet). Waits until the first tick has stated
+/// the names the rows join (`Store::pages_ready`); the answers then follow the cache's rules like
+/// any other (`read_cache`). Each pass is logged with its time.
+pub(super) fn spawn_runtime_warm(state: AppState) {
+    tokio::spawn(async move {
+        while !state.store.pages_ready() {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        let started = std::time::Instant::now();
+        let query = |pairs: &[(&str, &str)]| -> QueryPairs {
+            Ok(Query(
+                pairs
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                    .collect(),
+            ))
+        };
+        for market in ["KR", "US"] {
+            let by_market = [("market", market)];
+            let paper = [("market", market), ("account", "paper")];
+            let s = || State(state.clone());
+            let h = HeaderMap::new;
+            runtime_portfolio(s(), query(&by_market), h()).await;
+            runtime_portfolio_risk(s(), query(&by_market), h()).await;
+            runtime_pnl(s(), query(&paper), h()).await;
+            runtime_gates(s(), query(&by_market), h()).await;
+            runtime_scenario_board(s(), query(&by_market), h()).await;
+            runtime_holding_events(s(), query(&by_market), h()).await;
+            runtime_alert_feed(s(), query(&by_market), h()).await;
+        }
+        eprintln!(
+            "stock-surface: runtime page reads warmed in {} ms",
+            started.elapsed().as_millis()
+        );
+    });
+}
+
 async fn runtime_portfolio(
     State(state): State<AppState>,
     query: QueryPairs,
