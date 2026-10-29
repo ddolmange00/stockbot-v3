@@ -1282,7 +1282,11 @@ mod tests {
                 );
             }
         }
-        assert_eq!(index_reads().0 - before.0, 1, "the deployment's index is the one kept");
+        assert_eq!(
+            index_reads().0 - before.0,
+            1,
+            "the deployment's index is the one kept"
+        );
         assert_eq!(index_reads().1 - before.1, 7);
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
