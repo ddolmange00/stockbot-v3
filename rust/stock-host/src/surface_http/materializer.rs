@@ -377,6 +377,11 @@ impl Model {
         }
     }
 
+    /// Its invalidation topic.
+    pub const fn topic(self) -> &'static str {
+        self.identity().0
+    }
+
     /// `source.kind`: the runner adapter's models are `RUNTIME`, the rest the
     /// legacy importer's.
     const fn kind(self) -> &'static str {
@@ -582,8 +587,9 @@ impl Store {
                 .into_iter()
                 .map(|model| {
                     let (_, schema) = model.identity();
-                    // Replaced by the first tick; until it lands every `/api` route but health
-                    // answers `IMPORTER_FIRST_TICK` (`server::first_tick_gate`).
+                    // Replaced by the first tick, which publishes each model as it is built;
+                    // until then a route reading it answers `IMPORTER_FIRST_TICK`
+                    // (`server::first_tick_gate`).
                     Slot {
                         schema,
                         kind: model.kind(),
@@ -754,6 +760,13 @@ impl Store {
     /// The last published snapshot of `model`.
     pub fn model(&self, model: Model) -> Arc<Published> {
         read(&self.slot(model).published)
+    }
+
+    /// Whether `model` has been published (its slot holds a built snapshot, not the placeholder
+    /// the store starts with): the first tick publishes each model as soon as it is built, and a
+    /// route reading only published models answers once they are (`server::first_tick_gate`).
+    pub fn published(&self, model: Model) -> bool {
+        self.slot(model).published_at_us.load(Ordering::Acquire) > 0
     }
 
     /// `ui.safety.v1`.
@@ -1130,10 +1143,10 @@ impl Materializer {
         if read(&slot.published).stable_key == key {
             return None;
         }
-        if republish_held(model, slot.published_at_us.load(Ordering::Acquire), now_us) {
+        let last = slot.published_at_us.load(Ordering::Acquire);
+        if republish_held(model, last, now_us) {
             return None;
         }
-        let last = slot.published_at_us.swap(now_us, Ordering::AcqRel);
         let live = last > 0 && now_us.saturating_sub(last) < LIVE_WINDOW_US;
         let published = Published::build_prepared(
             slot.kind,
@@ -1151,14 +1164,75 @@ impl Materializer {
         );
         let id = published.snapshot_id.clone();
         write(&slot.published, published);
+        // Stamped after the snapshot is in its slot: a reader that sees the stamp
+        // ([`Store::published`]) reads the snapshot, never the placeholder. One writer: this
+        // thread.
+        slot.published_at_us.store(now_us, Ordering::Release);
         Some(id)
     }
 
+    /// On the first tick ([`Materializer::prime`]): publishes `output` as `model` now and
+    /// invalidates its topic at once, `said` keeping what was invalidated — a page waits for its
+    /// own models, not for the slowest model of a cold tick (2026-10-29: every page but the stock
+    /// page waited 207–517 s; the export models took 13–297 s of it and the atlas 104–163 s). Any
+    /// other tick publishes at its end, as before. The end publishes the same output again, which
+    /// is no change.
+    fn publish_early(
+        &self,
+        early: bool,
+        model: Model,
+        output: &ModelOutput,
+        now_us: i64,
+        said: &mut Vec<(&'static str, String)>,
+    ) {
+        if !early {
+            return;
+        }
+        if let Some(id) = self.publish(model, output, now_us) {
+            self.hub.broadcast(model.topic(), &id);
+            said.push((model.topic(), id));
+        }
+    }
+
+    /// The joins of a built export model, before it is kept: the runner's facts on the safety
+    /// model, the reference producers' sector-flow additions, the runner's own candidates (the
+    /// Python scans are retired), the per-market session briefs on the briefing, and a fresh
+    /// screener build's 꿀종목 rows, which leave the model for the paged route (named by this
+    /// build's instant; a kept build is `Null`).
+    fn join(&self, model: Model, output: &mut ModelOutput, read: &RuntimeRead, now_us: i64) {
+        match model {
+            Model::Safety => super::safety::apply_runtime(output, read),
+            Model::SectorFlow => self.refdata.augment_sector_flow(output),
+            Model::CandidatesTop5 | Model::CandidatesFull => discover::apply_runner_candidates(
+                output,
+                read,
+                &self.names,
+                (model == Model::CandidatesTop5).then_some(briefing::TOP_CANDIDATES),
+                Some(self.store.instrument()),
+            ),
+            Model::Briefing => session_briefs::apply(output, &self.session_briefs, now_us),
+            Model::Screener if !output.data.is_null() => {
+                let rows =
+                    super::discover::take_rows(&mut output.data, format!("screener-{now_us}"));
+                write(&self.store.screener_rows, rows);
+            }
+            _ => {}
+        }
+    }
+
     /// One poll: re-import changed files, rebuild, publish, invalidate.
+    ///
+    /// Each model is marked as it is built (its topic, [`mark`]) and the atlas names its steps:
+    /// the traced tick's line and the first tick's stderr say which model took the time. The first
+    /// tick publishes each model as soon as it is built and joined
+    /// ([`Materializer::publish_early`]).
     pub fn tick(&mut self, now_us: i64) -> TickReport {
         // The wall clock, as at the end ([`ImporterStatus::ticked`]): `now_us` may be a test's.
         self.store.status.started(self::now_us());
         let mut parts = tick_parts();
+        let early = self.first;
+        // What the first tick invalidated as it published (already broadcast).
+        let mut said: Vec<(&'static str, String)> = Vec::new();
         let changed = self.importer.poll_at(now_us);
         let mut report = TickReport::default();
         let dictionary_changed = self.refdata.poll();
@@ -1189,6 +1263,26 @@ impl Materializer {
                     .loaded()
                     .cloned(),
             );
+        }
+        // The universe the search reads and the symbol dictionary, with the names they go with.
+        let symbol_files = models::symbol_files(&self.importer);
+        let dictionary = masters_changed.then(|| {
+            let s = &self.importer.sources;
+            let universe = Universe {
+                kr: s.kr_master.outcome.clone(),
+                us: s.us_master.outcome.clone(),
+                files: symbol_files.clone(),
+            };
+            let dictionary = ModelOutput {
+                data: models::dictionary(&universe.kr, &universe.us),
+                files: symbol_files.clone(),
+                volatile: &[],
+            };
+            write(&self.store.universe, universe);
+            dictionary
+        });
+        if let Some(dictionary) = &dictionary {
+            self.publish_early(early, Model::Dictionary, dictionary, now_us, &mut said);
         }
         mark(&mut parts, "poll");
         self.lake.refresh(now_us);
@@ -1247,100 +1341,193 @@ impl Materializer {
             // A month's partition is decoded again only when its generation moved.
             self.kr_filings.refresh(now_us);
         }
+        // The briefing's per-market session briefs (§15 note 2026-09-27) and the Toss account
+        // store (re-read when a commit moved it), read before the models that join them.
+        self.session_briefs.refresh();
+        self.toss.poll();
         mark(&mut parts, "system");
-        let mut readings = None;
+        // In the order they are published at the tick's end (the health model's per-source rows
+        // take each source's first `source.files` entry in this order). The runner's and the
+        // system page's models are built right after the strip they read (`ahead`) — on a first
+        // tick they do not wait for the export models — and kept in their place after them.
+        let mut built: Vec<(Model, ModelOutput)> = Vec::new();
+        let mut ahead: Vec<(Model, ModelOutput)> = Vec::new();
         // `night_moves`: the night axis's moves the market direction reads
         // (`briefing::night_moves`), taken from the same tick's view.
-        let (mut built, onsets, night_moves) = {
+        let (onsets, night_moves) = {
             let ctx = Context::with_memory(&self.importer, &OsProcessQuery, now_us, &self.onsets);
             let view = View::new(&ctx, &self.names)
                 .with_semantic(&semantic)
                 .with_break_verification(&break_counts)
                 .with_kr_filings(&self.kr_filings);
             let night_moves = briefing::night_moves(&view);
-            let calendar = if steady_due {
-                let (calendar, read) = super::calendar_lists::calendar(
-                    &view,
-                    &super::calendar_lists::Members::of(
-                        &runtime_read,
-                        self.calendar_lists(now_us),
-                        super::calendar_lists::interest_members(&self.root),
-                    ),
+            // A built model: joined, published at once on a first tick, kept, marked.
+            let mut keep = |parts: &mut Option<Parts>,
+                            into: &mut Vec<(Model, ModelOutput)>,
+                            model: Model,
+                            mut output: ModelOutput| {
+                self.join(model, &mut output, &runtime_read, now_us);
+                self.publish_early(early, model, &output, now_us, &mut said);
+                into.push((model, output));
+                mark(parts, model.topic());
+            };
+            keep(&mut parts, &mut built, Model::Safety, models::safety(&ctx));
+            keep(
+                &mut parts,
+                &mut built,
+                Model::IndexStrip,
+                models::index_strip(&ctx, &self.lake),
+            );
+            // The display-only USD/KRW of the combined view is the rate the
+            // market strip already shows (`ui.index_strip.v1` item `USDKRW`).
+            let fx = built
+                .iter()
+                .find(|(model, _)| *model == Model::IndexStrip)
+                .map_or_else(
+                    || runtime::display::fx_from_strip(&Value::Null),
+                    |(_, strip)| runtime::display::fx_from_strip(&strip.data),
                 );
-                readings = Some(read);
+            for market in runtime::MARKETS {
+                if let (Some(auto), Some(account)) =
+                    (Model::runtime_auto(market), Model::runtime_account(market))
+                {
+                    let reads = Some(self.store.instrument());
+                    keep(
+                        &mut parts,
+                        &mut ahead,
+                        auto,
+                        runtime::auto_reading(&runtime_read, market, &self.names, reads),
+                    );
+                    keep(
+                        &mut parts,
+                        &mut ahead,
+                        account,
+                        runtime::account_with_fx(&runtime_read, market, &self.names, &fx, reads),
+                    );
+                }
+            }
+            keep(
+                &mut parts,
+                &mut ahead,
+                Model::RuntimeSystem,
+                runtime::system(&runtime_read),
+            );
+            // Stage 6 (plan/UI.md §20): the Toss account and the system page's data and log
+            // models (each file re-read only when it changed).
+            keep(
+                &mut parts,
+                &mut ahead,
+                Model::Account,
+                account_toss::account(&self.toss, &self.names, now_us),
+            );
+            keep(
+                &mut parts,
+                &mut ahead,
+                Model::DataHealth,
+                system_ext::data_health(&self.system, &self.importer, &runtime_read),
+            );
+            keep(
+                &mut parts,
+                &mut ahead,
+                Model::LogTail,
+                system_ext::log_tail(&self.system),
+            );
+            keep(
+                &mut parts,
+                &mut built,
+                Model::Briefing,
+                briefing::briefing(&view),
+            );
+            keep(
+                &mut parts,
+                &mut built,
+                Model::SectorFlow,
+                briefing::sector_flow(&view),
+            );
+            let calendar = if steady_due {
+                let lists = self.calendar_lists(now_us);
+                let interest = super::calendar_lists::interest_members(&self.root);
+                mark(&mut parts, "calendar_lists");
+                let (calendar, readings) = super::calendar_lists::calendar(
+                    &view,
+                    &super::calendar_lists::Members::of(&runtime_read, lists, interest),
+                );
+                // The rows' release readings, before the calendar is published: the reading
+                // route reads them.
+                write(&self.store.calendar_readings, readings);
                 calendar
             } else {
                 steady_kept(Model::Calendar)
             };
-            let mut built: Vec<(Model, ModelOutput)> = vec![
-                (Model::Safety, models::safety(&ctx)),
-                (Model::IndexStrip, models::index_strip(&ctx, &self.lake)),
-                (Model::Briefing, briefing::briefing(&view)),
-                (Model::SectorFlow, briefing::sector_flow(&view)),
-                (Model::Calendar, calendar),
-                (
-                    Model::EventRadar,
-                    if steady_due {
-                        briefing::event_radar(&view)
-                    } else {
-                        steady_kept(Model::EventRadar)
-                    },
-                ),
-                (Model::Automation, briefing::automation(&view)),
-                (
-                    Model::CandidatesTop5,
-                    briefing::candidates(&view, Some(briefing::TOP_CANDIDATES)),
-                ),
-                (Model::CandidatesFull, briefing::candidates(&view, None)),
-                (Model::SessionReports, briefing::report_index(&view)),
-            ];
+            keep(&mut parts, &mut built, Model::Calendar, calendar);
+            keep(
+                &mut parts,
+                &mut built,
+                Model::EventRadar,
+                if steady_due {
+                    briefing::event_radar(&view)
+                } else {
+                    steady_kept(Model::EventRadar)
+                },
+            );
+            keep(
+                &mut parts,
+                &mut built,
+                Model::Automation,
+                briefing::automation(&view),
+            );
+            keep(
+                &mut parts,
+                &mut built,
+                Model::CandidatesTop5,
+                briefing::candidates(&view, Some(briefing::TOP_CANDIDATES)),
+            );
+            keep(
+                &mut parts,
+                &mut built,
+                Model::CandidatesFull,
+                briefing::candidates(&view, None),
+            );
+            keep(
+                &mut parts,
+                &mut built,
+                Model::SessionReports,
+                briefing::report_index(&view),
+            );
             // §17: the 시장 후보 page's models.
-            built.extend([
-                (
-                    Model::DiscoverKr,
+            for (model, market) in [(Model::DiscoverKr, "KR"), (Model::DiscoverUs, "US")] {
+                keep(
+                    &mut parts,
+                    &mut built,
+                    model,
                     discover::discover(
                         &view,
                         &runtime_read,
                         &self.discover_files,
-                        "KR",
+                        market,
                         Some(self.store.instrument()),
                     ),
-                ),
-                (
-                    Model::DiscoverUs,
-                    discover::discover(
-                        &view,
-                        &runtime_read,
-                        &self.discover_files,
-                        "US",
-                        Some(self.store.instrument()),
-                    ),
-                ),
-                (
-                    Model::Screener,
-                    if steady_due {
-                        discover::screener(&view, &runtime_read, &self.discover_files)
-                    } else {
-                        steady_kept(Model::Screener)
-                    },
-                ),
-            ]);
-            (built, ctx.memory.clone(), night_moves)
+                );
+            }
+            keep(
+                &mut parts,
+                &mut built,
+                Model::Screener,
+                if steady_due {
+                    discover::screener(&view, &runtime_read, &self.discover_files)
+                } else {
+                    steady_kept(Model::Screener)
+                },
+            );
+            keep(
+                &mut parts,
+                &mut built,
+                Model::MarketContext,
+                market_context::market_context(&self.lake, now_us),
+            );
+            (ctx.memory.clone(), night_moves)
         };
-        mark(&mut parts, "export_models");
         self.onsets = onsets;
-        if let Some(readings) = readings {
-            write(&self.store.calendar_readings, readings);
-        }
-        // A fresh screener build (a kept one is `Null`): its 꿀종목 rows leave the model for the
-        // paged route, named by this build's instant.
-        if let Some((_, screener)) = built
-            .iter_mut()
-            .find(|(model, output)| *model == Model::Screener && !output.data.is_null())
-        {
-            let rows = super::discover::take_rows(&mut screener.data, format!("screener-{now_us}"));
-            write(&self.store.screener_rows, rows);
-        }
         if steady_due {
             self.steady = (
                 now_us,
@@ -1352,85 +1539,15 @@ impl Materializer {
                     .collect(),
             );
         }
-        if let Some((_, flow)) = built
-            .iter_mut()
-            .find(|(model, _)| *model == Model::SectorFlow)
-        {
-            self.refdata.augment_sector_flow(flow);
-        }
-        built.push((
-            Model::MarketContext,
-            market_context::market_context(&self.lake, now_us),
-        ));
-        if let Some((_, safety)) = built.iter_mut().find(|(model, _)| *model == Model::Safety) {
-            super::safety::apply_runtime(safety, &runtime_read);
-        }
-        // The briefing's candidates are the runner's own (the Python scans are retired).
-        for (model, output) in built.iter_mut() {
-            let limit = match model {
-                Model::CandidatesTop5 => Some(briefing::TOP_CANDIDATES),
-                Model::CandidatesFull => None,
-                _ => continue,
-            };
-            discover::apply_runner_candidates(
-                output,
-                &runtime_read,
-                &self.names,
-                limit,
-                Some(self.store.instrument()),
-            );
-        }
-        // The briefing's per-market session briefs (§15 note 2026-09-27).
-        self.session_briefs.refresh();
-        if let Some((_, brief)) = built
-            .iter_mut()
-            .find(|(model, _)| *model == Model::Briefing)
-        {
-            session_briefs::apply(brief, &self.session_briefs, now_us);
-        }
-        mark(&mut parts, "runner_joins");
-        // The display-only USD/KRW of the combined view is the rate the
-        // market strip already shows (`ui.index_strip.v1` item `USDKRW`).
-        let fx = built
-            .iter()
-            .find(|(model, _)| *model == Model::IndexStrip)
-            .map_or_else(
-                || runtime::display::fx_from_strip(&Value::Null),
-                |(_, strip)| runtime::display::fx_from_strip(&strip.data),
-            );
-        for market in runtime::MARKETS {
-            if let (Some(auto), Some(account)) =
-                (Model::runtime_auto(market), Model::runtime_account(market))
-            {
-                let reads = Some(self.store.instrument());
-                built.push((
-                    auto,
-                    runtime::auto_reading(&runtime_read, market, &self.names, reads),
-                ));
-                built.push((
-                    account,
-                    runtime::account_with_fx(&runtime_read, market, &self.names, &fx, reads),
-                ));
-            }
-        }
-        built.push((Model::RuntimeSystem, runtime::system(&runtime_read)));
-        mark(&mut parts, "runtime_models");
-        // Stage 6 (plan/UI.md §20): the Toss account (its store re-read when a
-        // commit moved it) and the system page's data and log models (each
-        // file re-read only when it changed).
-        self.toss.poll();
-        built.push((
-            Model::Account,
-            account_toss::account(&self.toss, &self.names, now_us),
-        ));
-        built.push((
-            Model::DataHealth,
-            system_ext::data_health(&self.system, &self.importer, &runtime_read),
-        ));
-        built.push((Model::LogTail, system_ext::log_tail(&self.system)));
-        mark(&mut parts, "account_data_health");
+        built.append(&mut ahead);
+        mark(&mut parts, "export_models");
         // The atlas (plan/UI.md §21): republished only when its inputs moved.
-        let atlas = self.atlas.tick(now_us, &runtime_read, &self.names);
+        let atlas = self.atlas.tick_traced(
+            now_us,
+            &runtime_read,
+            &self.names,
+            &mut |part| mark(&mut parts, part),
+        );
         *self
             .store
             .atlas
@@ -1446,78 +1563,68 @@ impl Materializer {
             (Model::AtlasGraphUs, atlas.graph_us),
         ] {
             if let Some(output) = output {
+                self.publish_early(early, model, &output, now_us, &mut said);
                 built.push((model, output));
             }
         }
         mark(&mut parts, "atlas");
-        built.extend(self.sweep_tick(now_us));
+        for (model, output) in self.sweep_tick(now_us) {
+            self.publish_early(early, model, &output, now_us, &mut said);
+            built.push((model, output));
+        }
         mark(&mut parts, "sweep");
         // DESK-1018 C5: the macro panel over the same readers — the lake features, the atlas
         // tree's D1 closes and the map sweep's last snapshot.
         self.macro_lists.refresh(now_us);
         self.k200_options.refresh(now_us);
         let macro_index = self.atlas.index();
-        built.push((
-            Model::MacroPanel,
-            macro_panel::model(
-                &macro_panel::Inputs {
-                    lake: &self.lake,
-                    index: &macro_index,
-                    sweep: self.sweep.snapshot.as_deref(),
-                    sessions: (
-                        self.sweep.sessions.0.as_deref(),
-                        self.sweep.sessions.1.as_deref(),
-                    ),
-                    lists: &self.macro_lists,
-                    options: &self.k200_options,
-                },
-                now_us,
-            ),
-        ));
+        let macro_panel = macro_panel::model(
+            &macro_panel::Inputs {
+                lake: &self.lake,
+                index: &macro_index,
+                sweep: self.sweep.snapshot.as_deref(),
+                sessions: (
+                    self.sweep.sessions.0.as_deref(),
+                    self.sweep.sessions.1.as_deref(),
+                ),
+                lists: &self.macro_lists,
+                options: &self.k200_options,
+            },
+            now_us,
+        );
+        self.publish_early(early, Model::MacroPanel, &macro_panel, now_us, &mut said);
+        built.push((Model::MacroPanel, macro_panel));
+        mark(&mut parts, Model::MacroPanel.topic());
         // 정민님 2026-10-27: the market direction over the same readers — the lake features and the
         // atlas tree's benchmark D1 closes.
-        built.push((
-            Model::MarketDirection,
-            market_direction::model(
-                &market_direction::Inputs {
-                    lake: &self.lake,
-                    index: &macro_index,
-                    options: &self.k200_options,
-                    night: &night_moves,
-                },
-                now_us,
-            ),
-        ));
-        mark(&mut parts, "macro_direction");
+        let direction = market_direction::model(
+            &market_direction::Inputs {
+                lake: &self.lake,
+                index: &macro_index,
+                options: &self.k200_options,
+                night: &night_moves,
+            },
+            now_us,
+        );
+        self.publish_early(early, Model::MarketDirection, &direction, now_us, &mut said);
+        built.push((Model::MarketDirection, direction));
+        mark(&mut parts, Model::MarketDirection.topic());
         for (model, output) in &built {
             if !steady_due && STEADY_MODELS.contains(model) {
                 continue;
             }
             if let Some(id) = self.publish(*model, output, now_us) {
-                report.invalidated.push((model.identity().0, id));
+                report.invalidated.push((model.topic(), id));
             }
+        }
+        if let Some(dictionary) = &dictionary
+            && let Some(id) = self.publish(Model::Dictionary, dictionary, now_us)
+        {
+            report.invalidated.push((Model::Dictionary.topic(), id));
         }
         mark(&mut parts, "publish");
         if index_changed {
             self.prebuild_reports();
-        }
-        let symbol_files = models::symbol_files(&self.importer);
-        if masters_changed {
-            let s = &self.importer.sources;
-            let universe = Universe {
-                kr: s.kr_master.outcome.clone(),
-                us: s.us_master.outcome.clone(),
-                files: symbol_files.clone(),
-            };
-            let dictionary = ModelOutput {
-                data: models::dictionary(&universe.kr, &universe.us),
-                files: symbol_files.clone(),
-                volatile: &[],
-            };
-            write(&self.store.universe, universe);
-            if let Some(id) = self.publish(Model::Dictionary, &dictionary, now_us) {
-                report.invalidated.push(("symbols", id));
-            }
         }
         let mut groups: Vec<&[SourceFile]> =
             built.iter().map(|(_, output)| &output.files[..]).collect();
@@ -1554,6 +1661,9 @@ impl Materializer {
         for (topic, id) in &report.invalidated {
             self.hub.broadcast(topic, id);
         }
+        // The first tick's own, said as each was published, come first.
+        let late = std::mem::replace(&mut report.invalidated, said);
+        report.invalidated.extend(late);
         // The wall clock at the end: `now_us` is when the tick began (or a
         // test's clock), and a long import must not age the last completed tick.
         self.store.status.ticked(self::now_us());
@@ -1576,9 +1686,10 @@ impl Materializer {
     }
 
     /// Runs the first tick now and marks the importer running. The socket answers meanwhile:
-    /// every `/api` route but health says `IMPORTER_FIRST_TICK` until it lands and health says
-    /// the first tick runs (`server::first_tick_gate`) — nothing unpublished is served and
-    /// nothing waits on it.
+    /// a route of published models answers once they are published (the first tick publishes
+    /// each as it is built), every other `/api` route but health says `IMPORTER_FIRST_TICK` until
+    /// it lands, and health says the first tick runs (`server::first_tick_gate`) — nothing
+    /// unpublished is served and nothing waits on it.
     pub fn prime(&mut self) -> TickReport {
         self.store.status.running.store(true, Ordering::Release);
         let started = now_us();
@@ -1630,6 +1741,72 @@ impl Materializer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch_materializer(tag: &str) -> (PathBuf, Materializer) {
+        let root = std::env::temp_dir().join(format!("materializer-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let facts = ProcessFacts {
+            bind: "127.0.0.1:0".to_string(),
+            started_at_us: 1,
+            poll: Duration::from_secs(1),
+            assets: root.join("assets"),
+            runtime: RuntimeConfig::default(),
+        };
+        let materializer = Materializer::new(&root, Arc::new(Hub::default()), facts);
+        (root, materializer)
+    }
+
+    /// A model reads unpublished until the importer publishes it, and published once its snapshot
+    /// is in its slot (the first tick's per-model gate reads this, `server::first_tick_gate`); the
+    /// same output again is no new snapshot (the first tick publishes early, then at its end).
+    #[test]
+    fn a_model_reads_published_once_its_snapshot_is_in_its_slot() {
+        let (root, materializer) = scratch_materializer("published");
+        let store = materializer.store();
+        assert!(Model::ALL.iter().all(|model| !store.published(*model)));
+        let output = ModelOutput {
+            data: serde_json::json!({"rows": []}),
+            files: Vec::new(),
+            volatile: &[],
+        };
+        let id = materializer
+            .publish(Model::Briefing, &output, 1_000)
+            .expect("the first publish");
+        assert!(store.published(Model::Briefing));
+        assert!(!store.published(Model::Safety));
+        assert_eq!(store.model(Model::Briefing).snapshot_id, id);
+        assert!(materializer.publish(Model::Briefing, &output, 2_000).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 2026-10-29: the first tick publishes each model as it is built. When it lands every model
+    /// it invalidated is published under the id it said, and no topic is said twice (the end of
+    /// the tick publishes the same outputs again, which is no change).
+    #[test]
+    fn the_first_tick_publishes_and_says_each_model_once() {
+        let (root, mut materializer) = scratch_materializer("first-tick");
+        let store = materializer.store();
+        let report = materializer.prime();
+        assert!(!report.invalidated.is_empty());
+        let mut topics: Vec<&str> = report.invalidated.iter().map(|(topic, _)| *topic).collect();
+        topics.sort_unstable();
+        let said = topics.len();
+        topics.dedup();
+        assert_eq!(topics.len(), said, "{:?}", report.invalidated);
+        for (topic, id) in &report.invalidated {
+            let model = *Model::ALL
+                .iter()
+                .find(|model| model.topic() == *topic)
+                .unwrap_or_else(|| panic!("{topic} names no model"));
+            assert!(store.published(model), "{topic}");
+            assert_eq!(&store.model(model).snapshot_id, id, "{topic}");
+        }
+        for model in [Model::Safety, Model::Dictionary, Model::Briefing, Model::RuntimeSystem] {
+            assert!(topics.contains(&model.topic()), "{}", model.topic());
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// `importer.alive` (2026-10-26: it flipped every ~20 s while 40 s ticks completed): a tick
     /// completed within the window, or a tick running that began within the window or within

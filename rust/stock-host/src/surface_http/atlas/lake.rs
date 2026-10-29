@@ -15,10 +15,15 @@
 //! with its point-in-time availability, quality and revision ([`DailyClose`])
 //! — the relative-strength input of §21.1. Which of them is knowable at a
 //! given instant is the reader's decision ([`usable_closes`]), not the lake's.
+//!
+//! The months that moved are decoded [`DECODE_THREADS`] at a time: a cold start
+//! decodes every month of both markets, and each lands under its own key, so
+//! what the reader holds is the same however the decodes interleave.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use stock_domain::lake::LAKE_CANONICAL;
 use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
@@ -34,6 +39,11 @@ pub const LAKE_POLL_US: i64 = 60_000_000;
 pub const RECENT_PERIODS: usize = 16;
 /// The quality a close must carry to be used.
 pub const HEALTHY: &str = "HEALTHY";
+/// Month partitions decoded at once (2026-10-29: the desk's first tick decoded
+/// all 404 `D1` months of both markets — ~400 MB of parquet, each verified and
+/// decoded whole — one after another, and its atlas took 104–163 s). Bounded:
+/// the runner shares the machine, and a US month is ~150 k rows decoded at once.
+pub const DECODE_THREADS: usize = 4;
 
 /// One committed daily row of an instrument, as the relative-strength reader
 /// needs it.
@@ -166,6 +176,11 @@ impl LakeCoverage {
     /// Re-reads moved partitions when [`LAKE_POLL_US`] has passed; whether
     /// the coverage or the kept closes changed.
     pub fn refresh(&mut self, now_us: i64) -> bool {
+        self.refresh_with(now_us, DECODE_THREADS)
+    }
+
+    /// [`LakeCoverage::refresh`], the moved months decoded `threads` at a time.
+    fn refresh_with(&mut self, now_us: i64, threads: usize) -> bool {
         if self
             .last_poll_us
             .is_some_and(|last| now_us.saturating_sub(last) < LAKE_POLL_US && now_us >= last)
@@ -176,6 +191,10 @@ impl LakeCoverage {
         let mut changed = false;
         let mut markets = BTreeMap::new();
         let mut series_moved: Vec<&'static str> = Vec::new();
+        // Each market's listing and pointers first, with the months to decode; then the decodes;
+        // then each market's coverage over what is held.
+        let mut listed: Vec<(&'static str, MarketCoverage, bool)> = Vec::new();
+        let mut jobs: Vec<Decode> = Vec::new();
         for market in ["KR", "US"] {
             let dir = self
                 .root
@@ -237,11 +256,20 @@ impl LakeCoverage {
                 }
                 changed = true;
                 moved = true;
-                self.partitions.insert(
+                jobs.push(Decode {
                     key,
-                    read_partition(&self.root, market, &partition, generation, keep_closes),
-                );
+                    market,
+                    partition,
+                    generation,
+                    keep_closes,
+                });
             }
+            listed.push((market, coverage, moved));
+        }
+        for (job, partition) in jobs.iter().zip(decode_all(&self.root, &jobs, threads)) {
+            self.partitions.insert(job.key.clone(), partition);
+        }
+        for (market, mut coverage, moved) in listed {
             if moved || !self.series.contains_key(market) {
                 series_moved.push(market);
             }
@@ -296,6 +324,61 @@ impl LakeCoverage {
         }
         changed
     }
+}
+
+/// One month partition [`LakeCoverage::refresh`] decodes.
+struct Decode {
+    key: (String, String),
+    market: &'static str,
+    partition: String,
+    generation: u64,
+    keep_closes: bool,
+}
+
+/// Decodes `jobs`, `threads` at a time (this thread one of them), each result at its job's index.
+/// A helper thread the OS refuses leaves its share to the others; a decode that panics panics here.
+fn decode_all(root: &Path, jobs: &[Decode], threads: usize) -> Vec<Partition> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(job) = jobs.get(index) else {
+                break;
+            };
+            done.push((
+                index,
+                read_partition(
+                    root,
+                    job.market,
+                    &job.partition,
+                    job.generation,
+                    job.keep_closes,
+                ),
+            ));
+        }
+        done
+    };
+    let mut done = std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..threads.min(jobs.len()))
+            .filter_map(|n| {
+                std::thread::Builder::new()
+                    .name(format!("atlas-lake-{n}"))
+                    .spawn_scoped(scope, work)
+                    .ok()
+            })
+            .collect();
+        let mut done = work();
+        for helper in helpers {
+            match helper.join() {
+                Ok(more) => done.extend(more),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        done
+    });
+    done.sort_by_key(|(index, _)| *index);
+    done.into_iter().map(|(_, partition)| partition).collect()
 }
 
 fn read_partition(
@@ -408,5 +491,93 @@ mod tests {
         assert_eq!(pending, None);
         assert_eq!(date_text(20260924), "2026-09-24");
         assert_eq!(date_number("2026-09-24"), Some(20260924));
+    }
+
+    /// 2026-10-29: the months are decoded several at a time. The coverage and the kept closes
+    /// are those of one decode at a time, months that did not move are not decoded again, and a
+    /// month whose generation moved is.
+    #[test]
+    fn months_decoded_at_once_hold_what_one_at_a_time_holds() {
+        use stock_domain::arrow_schema::Timeframe;
+        use stock_domain::lake::bars_partition;
+        use stock_domain::market::MarketId;
+        use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
+
+        let root = std::env::temp_dir().join(format!("atlas-lake-decode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lake = root.join("data").join(LAKE_CANONICAL);
+        let commit = |market: MarketId, month: u32, close_base: i64| {
+            let code = market.code();
+            let mut rows = Vec::new();
+            for (n, instrument) in ["AAA", "BBB", "CCC"].iter().enumerate() {
+                for day in [2_u32, 3, 6, 7] {
+                    let label = chrono::NaiveDate::from_ymd_opt(2026, month, day)
+                        .unwrap()
+                        .and_hms_opt(if market == MarketId::Kr { 0 } else { 13 }, 30, 0)
+                        .unwrap()
+                        .and_utc()
+                        .timestamp_nanos_opt()
+                        .unwrap();
+                    let close = close_base + i64::try_from(n).unwrap() * 100 + i64::from(day);
+                    rows.push(BarRow {
+                        instrument_id: (*instrument).to_string(),
+                        market: code.to_string(),
+                        ts_ns: label,
+                        open: close,
+                        high: close,
+                        low: close,
+                        close,
+                        price_scale: 0,
+                        volume: 1_000,
+                        turnover: None,
+                        pit_available_at_ns: label + 8 * 3_600_000_000_000,
+                        quality: HEALTHY.to_string(),
+                        source_id: SOURCE_ID.to_string(),
+                        revision: 0,
+                        ingested_at_ns: Some(label + 8 * 3_600_000_000_000),
+                    });
+                }
+            }
+            let domain =
+                bars_partition(market, Timeframe::D1, &format!("2026-{month:02}-01")).unwrap();
+            let partition = stock_lake::layout::from_domain_partition("bars", &domain).unwrap();
+            LakeWriter::new(&lake, "atlas-lake-decode")
+                .commit(&CommitUnit {
+                    partition,
+                    rows,
+                    source_revisions: Vec::new(),
+                })
+                .unwrap();
+        };
+        for month in 1..=9 {
+            commit(MarketId::Kr, month, 10_000);
+            commit(MarketId::Us, month, 100);
+        }
+        let now = 1_900_000_000_000_000;
+        let mut one = LakeCoverage::new(&root);
+        let mut four = LakeCoverage::new(&root);
+        assert!(one.refresh_with(now, 1));
+        assert!(four.refresh_with(now, DECODE_THREADS));
+        assert_eq!(four.markets, one.markets);
+        assert_eq!(four.series, one.series);
+        let kr = &four.markets["KR"];
+        assert_eq!(kr.partitions, 9);
+        assert!(kr.reasons.is_empty(), "{:?}", kr.reasons);
+        assert_eq!(kr.instruments["BBB"].sessions, 36);
+        assert_eq!(kr.instruments["BBB"].first, "2026-01-02");
+        assert_eq!(kr.instruments["BBB"].last, "2026-09-07");
+        assert_eq!(four.series["US"]["CCC"].len(), 36);
+
+        // Nothing moved: nothing is decoded and nothing changed.
+        let later = now + LAKE_POLL_US;
+        assert!(!four.refresh_with(later, DECODE_THREADS));
+        // One month moved: that month is decoded again, at once or one at a time alike.
+        commit(MarketId::Us, 9, 500);
+        let again = later + LAKE_POLL_US;
+        assert!(one.refresh_with(again, 1));
+        assert!(four.refresh_with(again, DECODE_THREADS));
+        assert_eq!(four.markets, one.markets);
+        assert_eq!(four.series, one.series);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

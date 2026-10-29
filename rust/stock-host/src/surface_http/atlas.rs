@@ -1350,6 +1350,19 @@ impl Atlas {
         runtime: &RuntimeRead,
         names: &Arc<NameIndex>,
     ) -> AtlasTick {
+        self.tick_traced(now_us, runtime, names, &mut |_| {})
+    }
+
+    /// [`Atlas::tick`], naming each step to `trace` as it ends (`atlas_<step>`): the importer's
+    /// traced tick and its first tick say which step took the time (2026-10-29: a first tick's
+    /// atlas took 104–163 s, its steady ticks 0.3–1.3 s, with nothing to say where).
+    pub fn tick_traced(
+        &mut self,
+        now_us: i64,
+        runtime: &RuntimeRead,
+        names: &Arc<NameIndex>,
+        trace: &mut dyn FnMut(&'static str),
+    ) -> AtlasTick {
         let root = self.root.clone();
         let kr_changed = self.kr_master.poll(&root, sources::parse_kr_master)
             | self.sector_names.poll(&root, sources::parse_sector_names)
@@ -1357,20 +1370,31 @@ impl Atlas {
             | self.kr_holdings.poll(&root, sources::parse_kr_holdings);
         let declared_changed = self.taxonomy.poll(&root, taxonomy::parse_taxonomy)
             | self.benchmarks.poll(&root, taxonomy::parse_benchmarks);
+        trace("atlas_kr_sources");
         // The US sector and cap: the runner's sources (T4.12 switch constants).
-        let us_changed = self.us_universe.poll(&root, sources::parse_us_universe)
-            | self
-                .us_reference
-                .poll(&root, now_us, us_reference::UsSources::RUNNER)
+        let us_universe_changed = self.us_universe.poll(&root, sources::parse_us_universe);
+        trace("atlas_us_universe");
+        let us_reference_changed = self
+            .us_reference
+            .poll(&root, now_us, us_reference::UsSources::RUNNER);
+        trace("atlas_us_reference");
+        let us_changed = us_universe_changed
+            | us_reference_changed
             | self.holdings.poll(&root, sources::parse_holdings);
         let links_changed = self.links.poll(&root, sources::parse_links);
+        trace("atlas_us_sources");
         let lake_changed = self.lake.refresh(now_us);
+        trace("atlas_lake");
         let supply_changed = self.supply.poll(now_us);
+        trace("atlas_supply");
         let themes_changed = self.themes.poll(now_us);
+        trace("atlas_themes");
         // Read by the rotation as of the tree's instant: a new set rebuilds the tree so that instant
         // is not older than the caps just received (no published model reads the caps).
         let caps_changed = self.caps.poll(now_us);
+        trace("atlas_caps");
         let logos_changed = self.logos.refresh(now_us);
+        trace("atlas_logos");
         let analysis_due = self
             .analysis_poll_us
             .is_none_or(|last| now_us < last || now_us - last >= ANALYSIS_POLL_US);
@@ -1390,6 +1414,7 @@ impl Atlas {
                 }
             }
         }
+        trace("atlas_analysis");
         let names_changed = self
             .names
             .as_ref()
@@ -1397,6 +1422,7 @@ impl Atlas {
         self.names = Some(Arc::clone(names));
         let knowledge_changed = self.knowledge.refresh(&root) | names_changed;
         let library_changed = self.library.refresh(&root) | names_changed;
+        trace("atlas_knowledge_library");
         let first = std::mem::replace(&mut self.first, false);
 
         let old = Arc::clone(&self.index);
@@ -1411,6 +1437,7 @@ impl Atlas {
         } else {
             Arc::clone(&old.kr)
         };
+        trace("atlas_kr_graph");
         let us = if first || us_changed || links_changed || declared_changed {
             Arc::new(us_graph(
                 &self.us_universe,
@@ -1422,6 +1449,7 @@ impl Atlas {
         } else {
             Arc::clone(&old.us)
         };
+        trace("atlas_us_graph");
         let bot_kr = bot_facts(runtime, "KR");
         let bot_us = bot_facts(runtime, "US");
         let lake_file = lake_file(&self.lake.markets, self.lake.rel);
@@ -1463,6 +1491,7 @@ impl Atlas {
         } else {
             Arc::clone(&old.tree)
         };
+        trace("atlas_tree");
         let facts_changed = tree_changed || analysis_changed;
         let facts = if facts_changed {
             Arc::new(graph::build(&graph::FactInputs {
@@ -1474,6 +1503,7 @@ impl Atlas {
         } else {
             Arc::clone(&old.facts)
         };
+        trace("atlas_facts");
         let index = AtlasIndex {
             kr: Arc::clone(&kr),
             us: Arc::clone(&us),
@@ -1511,6 +1541,7 @@ impl Atlas {
         if map_changed("US") {
             tick.map_us = Some(map_model(&index, "US", now_ns));
         }
+        trace("atlas_maps");
         if first || knowledge_changed {
             let (data, files) = self.knowledge.model(names);
             tick.knowledge = Some(ModelOutput {
@@ -1527,6 +1558,7 @@ impl Atlas {
                 volatile: &[],
             });
         }
+        trace("atlas_knowledge_library_models");
         // The runner's sections (and whether the runner could be read) are
         // in the tree and the graphs (`rs_runner`).
         let runner_changed = |market: &str| {
@@ -1541,6 +1573,7 @@ impl Atlas {
         {
             tick.sectors = Some(sectors_model(&index));
         }
+        trace("atlas_sectors_model");
         if facts_changed
             || links_changed
             || supply_changed
@@ -1552,6 +1585,7 @@ impl Atlas {
             tick.graph_kr = Some(graph_model(&index, "KR"));
             tick.graph_us = Some(graph_model(&index, "US"));
         }
+        trace("atlas_graph_models");
         self.index = Arc::new(index);
         tick
     }
