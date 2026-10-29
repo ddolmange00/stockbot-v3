@@ -43,7 +43,7 @@ pub const HEALTHY: &str = "HEALTHY";
 /// all 404 `D1` months of both markets — ~400 MB of parquet, each verified and
 /// decoded whole — one after another, and its atlas took 104–163 s). Bounded:
 /// the runner shares the machine, and a US month is ~150 k rows decoded at once.
-pub const DECODE_THREADS: usize = 4;
+pub const DECODE_THREADS: usize = 2;
 
 /// One committed daily row of an instrument, as the relative-strength reader
 /// needs it.

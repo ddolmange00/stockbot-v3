@@ -378,7 +378,20 @@ fn instrument_page(path: &str) -> bool {
     path == "/api/v1/instrument"
         || path.starts_with("/api/v1/instrument/")
         || path == "/api/v1/runtime/instrument"
+        || RUNTIME_PAGE_READS.contains(&path)
 }
+
+/// The 자동매매 page's runner reads that join nothing a tick builds but the names
+/// (`runtime_read_with` over the runner's stores, the instrument readers and the names): they
+/// answer with the instrument page once `page_read` (2026-10-29). The portfolio risk (the atlas'
+/// sectors) and the P&L (a published model) wait for the tick like every other route.
+const RUNTIME_PAGE_READS: [&str; 5] = [
+    "/api/v1/runtime/portfolio",
+    "/api/v1/runtime/gates",
+    "/api/v1/runtime/scenario-board",
+    "/api/v1/runtime/holding-events",
+    "/api/v1/runtime/alert-feed",
+];
 
 /// The first tick running for `running_us`, said.
 fn first_tick_text(running_us: i64) -> String {
@@ -2781,6 +2794,11 @@ mod tests {
             "/api/v1/instrument/quick",
             "/api/v1/instrument/flow-intraday",
             "/api/v1/runtime/instrument",
+            "/api/v1/runtime/portfolio",
+            "/api/v1/runtime/gates",
+            "/api/v1/runtime/scenario-board",
+            "/api/v1/runtime/holding-events",
+            "/api/v1/runtime/alert-feed",
         ];
         for path in page {
             assert!(gate(path, true, Some(0)).is_none(), "{path}");
@@ -2788,7 +2806,8 @@ mod tests {
         }
         for path in [
             "/api/v1/safety",
-            "/api/v1/runtime/portfolio",
+            "/api/v1/runtime/portfolio-risk",
+            "/api/v1/runtime/pnl",
             "/api/v1/runtime/instruments",
             "/api/v1/instruments",
             "/api/v1/command",
