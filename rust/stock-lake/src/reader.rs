@@ -643,7 +643,8 @@ mod sealed {
 
     /// More files than this and the set starts over (a long-running reader
     /// walks through many generations; collected ones are never read again).
-    const MAX_SEALED: usize = 262_144;
+    /// About 300 bytes a file: at most ~20 MB.
+    const MAX_SEALED: usize = 65_536;
 
     /// What a file looked like when its digest matched.
     #[derive(Clone, Copy, PartialEq, Eq)]
