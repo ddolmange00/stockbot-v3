@@ -42,8 +42,10 @@
 //!      stock grade's input fill (stock_analysis::grade_inputs) - a name without a corp code
 //!      counted as grade_fill_no_corp)
 //! stock-filings finnhub-earnings --data-root <data> --env-file <env> [--grade-fill <file>]
-//!     [--max-calls 600] [--deadline-ns N] [--dry-run]
-//!     (RPT-N3: Finnhub /stock/earnings of the US instruments never read or read a week ago ->
+//!     [--priority-file <file>] [--max-calls 600] [--deadline-ns N] [--dry-run]
+//!     (RPT-N3: Finnhub /stock/earnings of the US instruments never read, or read before an
+//!      earnings date the stored calendar states (no calendar stored: a week ago) - the
+//!      --priority-file names first (held, scenario-stage candidates), then the oldest read ->
 //!      provider_cache source=finnhub earnings_<ticker>_<day>; a request a 1.25 s (the shared
 //!      pace); no request started past --deadline-ns; FINNHUB_API_KEY alone from the env file,
 //!      never printed; --dry-run plans, no call; --grade-fill: the file's names alone, the stock
@@ -227,7 +229,7 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      [--max-calls 6000] [--max-mb 3000] [--deadline-ns N] [--dry-run] | \
                      stock-filings finnhub-earnings \
                      --data-root <data> --env-file <env> [--grade-fill <file>] \
-                     [--max-calls 600] [--deadline-ns N] \
+                     [--priority-file <file>] [--max-calls 600] [--deadline-ns N] \
                      [--dry-run] | stock-filings finnhub-pass --data-root <data> \
                      --env-file <env> [--symbols-file <file> | --grade-fill <file>] \
                      [--max-calls 3000] [--deadline-ns N] [--dry-run] | \
@@ -2108,11 +2110,13 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
         (None::<PathBuf>, None::<PathBuf>, 600_usize, false);
     let mut deadline_ns = None::<i64>;
     let mut grade_fill = None::<PathBuf>;
+    let mut priority_file = None::<PathBuf>;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--data-root" => data_root = args.next().map(PathBuf::from),
             "--env-file" => env_file = args.next().map(PathBuf::from),
             "--grade-fill" => grade_fill = args.next().map(PathBuf::from),
+            "--priority-file" => priority_file = args.next().map(PathBuf::from),
             "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
                 Some(value) if value > 0 => max_calls = value,
                 _ => {
@@ -2174,20 +2178,53 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
     let no_cik: Option<usize> = only
         .as_ref()
         .map(|names| names.len().saturating_sub(instruments.len()));
+    // The priority names (the runner's held and scenario-stage names, `stock-surface
+    // interest-symbols --priority-out`): read first when due; one without a CIK counted.
+    let priority: Vec<String> = match &priority_file {
+        Some(path) => match stock_filings::scope::read_symbols(path) {
+            Ok(symbols) => symbols,
+            Err(why) => {
+                eprintln!("--priority-file unreadable: {why}");
+                return ExitCode::from(1);
+            }
+        },
+        None => Vec::new(),
+    };
     let held = match held(&lake) {
         Ok(held) => held,
         Err(why) => return lake_error(why),
     };
+    // The earnings schedule `finnhub-pass` stores: each ticker's latest calendar read's dates.
+    let schedules: std::collections::HashMap<String, Vec<chrono::NaiveDate>> =
+        match stock_filings::finnhub_pass::calendars(&lake) {
+            Ok(calendars) => calendars
+                .into_iter()
+                .map(|(ticker, (_, dates))| (ticker, dates))
+                .collect(),
+            Err(why) => return lake_error(why),
+        };
     let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
         .with_timezone(&chrono_tz::America::New_York)
         .date_naive();
-    let tickers = plan(&instruments, &held, today);
+    let tickers = plan(&instruments, &held, &schedules, &priority, today);
+    let universe: std::collections::HashSet<&String> = instruments.iter().collect();
+    let priority_no_cik = priority.iter().filter(|t| !universe.contains(t)).count();
+    let priority_planned = tickers
+        .iter()
+        .take_while(|ticker| priority.contains(ticker))
+        .count();
+    let scheduled = instruments
+        .iter()
+        .filter(|ticker| schedules.contains_key(*ticker))
+        .count();
     if dry_run || tickers.is_empty() {
         println!(
             "{}",
             serde_json::json!({
                 "producer": "finnhub-earnings", "instruments": instruments.len(),
-                "grade_fill_no_cik": no_cik, "held": held.len(), "planned": tickers.len(),
+                "grade_fill_no_cik": no_cik, "held": held.len(), "scheduled": scheduled,
+                "priority": priority.len(), "priority_planned": priority_planned,
+                "priority_no_cik": priority_no_cik, "planned": tickers.len(),
                 "dry_run": dry_run,
             })
         );
@@ -2238,7 +2275,9 @@ fn finnhub_earnings(mut args: impl Iterator<Item = String>) -> ExitCode {
                 "{}",
                 serde_json::json!({
                     "producer": "finnhub-earnings", "instruments": instruments.len(),
-                    "grade_fill_no_cik": no_cik,
+                    "grade_fill_no_cik": no_cik, "scheduled": scheduled,
+                    "priority": priority.len(), "priority_planned": priority_planned,
+                    "priority_no_cik": priority_no_cik,
                     "planned": done.planned, "calls": done.calls, "kept": done.kept,
                     "empty": done.empty, "failed": done.failed, "stopped": done.stopped,
                     "left": done.left,

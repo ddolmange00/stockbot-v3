@@ -7,13 +7,18 @@
         [--compute-bin C:\\stock\\bin\\stock-analysis.exe] [--deadline-kst 20:40] [--max-calls N]
 
 1. Scope: ``stock-surface interest-symbols --market US`` (held, open candidates, analysis and report requests) writes
-   ``<data>/state/finnhub/scope_US.txt``; without the ``--runtime-state``/``--shadow-config`` pairs there is no such
-   file and the pass reads the stored analyses alone (logged). ``stock-filings finnhub-pass`` adds the stored US
+   ``<data>/state/finnhub/scope_US.txt`` and, ``--priority-out``, ``priority_US.txt`` (the held names, then the
+   candidates at the scenario stage); without the ``--runtime-state``/``--shadow-config`` pairs there are no such
+   files and the pass reads the stored analyses alone (logged). ``stock-filings finnhub-pass`` adds the stored US
    analyses (``analysis_deep``) itself.
-2. ``stock-filings finnhub-pass`` (company news daily into ``company_news.v1``, the earnings calendar daily within 14 days
-   of the next event else weekly,
+2. ``stock-filings finnhub-earnings`` first, on its own budget (:data:`EARNINGS_BUDGET_S`; lead 2026-10-29 ①): the
+   priority file's names first, then the oldest read; a name is read again after its earnings date (the calendar
+   ``finnhub-pass`` stores; a week for a name without one). Then ``stock-filings finnhub-pass`` (company news daily
+   into ``company_news.v1``, the earnings calendar daily within 14 days of the next event else weekly,
    recommendation every 7 days, profile every 30 days, a never-read ticker's recommendation and profile spread by its
-   hash), then ``stock-filings finnhub-earnings`` (each US instrument with a CIK a week apart). Both pace at one request
+   hash) with the rest of the window. Until 2026-10-29 the pass ran first (~3,000 calls, 78 min on 10-28) and the
+   surprise fetch got what was left before the deadline: 0–360 reads a day against ~5,000 planned (141 of 5,355 on
+   10-28). Both pace at one request
    per 1.25 s — the key's 60 a minute is shared with the desk's watchlist news and the US market brief — and start no
    request past the fetch deadline: ``--deadline-kst`` (default 20:40) of the run's Seoul day less
    :data:`PRODUCE_MARGIN_S` — the produce below must commit before it (the evening slot: before ``screen_inputs US``,
@@ -53,8 +58,16 @@ DEFAULT_SURFACE_BIN = r"C:\stock\bin\stock-surface.exe"
 DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
 DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
 DEFAULT_DEADLINE_KST = "20:40"
-#: the Finnhub reads in order (each a stock-filings command).
-FETCH = ("finnhub-pass", "finnhub-earnings")
+#: the Finnhub reads in order (each a stock-filings command) — the surprise fetch first, on its own budget.
+FETCH = ("finnhub-earnings", "finnhub-pass")
+#: The surprise fetch's own budget (lead 2026-10-29 ①): 20 min ≈ 960 requests at 1.25 s. The 07:00 → 08:22 KST window
+#: holds ~3,900 requests; the pass needs ~3,000 a day (10-28: 3,000 in 78 min — 1,828 names' news daily plus the
+#: calendar, recommendation and profile reads) and keeps the remaining ~62 min (~2,950). The surprise fetch needs, a
+#: day: the priority names due, the ~1,800 scheduled names after their earnings dates (two reads an event), the
+#: ~4,400 without a schedule weekly (~630) and the never-read backlog (3,945 on 10-29, cleared in ~5–6 days).
+EARNINGS_BUDGET_S = 1200
+#: The budget's requests at the shared pace (1.25 s): the binary's own default (600) would stop it first.
+EARNINGS_MAX_CALLS = EARNINGS_BUDGET_S * 4 // 5
 TIMEOUTS = {"scope": 300, "fetch": 5400, "produce": 1800}
 #: Each fetch's ``--deadline-ns`` is at most its start + the fetch limit less this: a run that starts early (its 08:25
 #: deadline past the limit) still stops itself, commits and prints its summary instead of being killed.
@@ -159,10 +172,13 @@ def main(argv: list[str] | None = None, *, clock=None, step=run_step) -> int:
     scope_dir = data_root / "state" / JOB
     scope_dir.mkdir(parents=True, exist_ok=True)
     symbols_file: Path | None = None
+    priority_file: Path | None = None
     if args.runtime_state:
         symbols_file = scope_dir / f"scope_{MARKET}.txt"
+        priority_file = scope_dir / f"priority_{MARKET}.txt"
         command = [args.surface_bin, "interest-symbols", "--repo-root", args.repo_root,
-                   "--market", MARKET, "--out", str(symbols_file)]  # fmt: skip
+                   "--market", MARKET, "--out", str(symbols_file),
+                   "--priority-out", str(priority_file)]  # fmt: skip
         for state in args.runtime_state:
             command += ["--runtime-state", state]
         for config in args.shadow_config:
@@ -178,14 +194,20 @@ def main(argv: list[str] | None = None, *, clock=None, step=run_step) -> int:
     partial = False
     fetch_deadline = deadline - PRODUCE_MARGIN_S * 1_000_000_000
     for verb in FETCH:
-        limit_ns = int(clock().timestamp() * 1_000_000_000) + int(
-            (TIMEOUTS["fetch"] - FETCH_MARGIN_S) * 1_000_000_000
-        )
+        now_ns = int(clock().timestamp() * 1_000_000_000)
+        limit_ns = now_ns + int((TIMEOUTS["fetch"] - FETCH_MARGIN_S) * 1_000_000_000)
+        stop_ns = min(fetch_deadline, limit_ns)
+        if verb == "finnhub-earnings":
+            stop_ns = min(stop_ns, now_ns + EARNINGS_BUDGET_S * 1_000_000_000)
         command = [args.filings_bin, verb, "--data-root", str(data_root), "--env-file", args.env_file,
-                   "--deadline-ns", str(min(fetch_deadline, limit_ns))]  # fmt: skip
+                   "--deadline-ns", str(stop_ns)]  # fmt: skip
         if verb == "finnhub-pass" and symbols_file is not None:
             command += ["--symbols-file", str(symbols_file)]
-        if args.max_calls:
+        if verb == "finnhub-earnings" and priority_file is not None:
+            command += ["--priority-file", str(priority_file)]
+        if verb == "finnhub-earnings":
+            command += ["--max-calls", str(args.max_calls or EARNINGS_MAX_CALLS)]
+        elif args.max_calls:
             command += ["--max-calls", str(args.max_calls)]
         fetched = step(command, "fetch", log)
         if fetched == 1:

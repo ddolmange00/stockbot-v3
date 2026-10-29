@@ -209,6 +209,26 @@ pub fn held(lake: &Path, read: Read) -> Result<HashMap<String, NaiveDate>, Strin
 ///
 /// A partition that cannot be read.
 pub fn next_events(lake: &Path) -> Result<HashMap<String, NaiveDate>, String> {
+    Ok(calendars(lake)?
+        .into_iter()
+        .filter_map(|(ticker, (day, dates))| {
+            dates
+                .into_iter()
+                .find(|date| *date >= day)
+                .map(|next| (ticker, next))
+        })
+        .collect())
+}
+
+/// Each ticker's latest calendar read: its day and every event `date` it lists, ascending (the
+/// earnings history back [`CALENDAR_BACK_DAYS`] and the upcoming event) — the schedule
+/// `finnhub-earnings` re-reads a surprise by (`crate::finnhub_earnings::plan`). A read listing no
+/// event is absent. The `calendar` partitions read once.
+///
+/// # Errors
+///
+/// A partition that cannot be read.
+pub fn calendars(lake: &Path) -> Result<HashMap<String, (NaiveDate, Vec<NaiveDate>)>, String> {
     let mut latest: HashMap<String, (NaiveDate, String)> = HashMap::new();
     for bucket in 0..buckets_of(Read::Calendar.kind()) {
         let partition = format!("source=finnhub/kind=calendar/bucket={bucket:04}");
@@ -228,16 +248,17 @@ pub fn next_events(lake: &Path) -> Result<HashMap<String, NaiveDate>, String> {
         let Ok(record) = serde_json::from_str::<Value>(&record) else {
             continue;
         };
-        let next = record["payload"]["earningsCalendar"]
+        let mut dates: Vec<NaiveDate> = record["payload"]["earningsCalendar"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|event| event["date"].as_str())
             .filter_map(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
-            .filter(|date| *date >= day)
-            .min();
-        if let Some(next) = next {
-            out.insert(ticker, next);
+            .collect();
+        dates.sort_unstable();
+        dates.dedup();
+        if !dates.is_empty() {
+            out.insert(ticker, (day, dates));
         }
     }
     Ok(out)

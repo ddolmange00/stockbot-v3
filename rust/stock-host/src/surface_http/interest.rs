@@ -7,6 +7,7 @@
 //! ```text
 //! stock-surface interest-symbols --repo-root <repo> --runtime-state <dir> [--runtime-state …]
 //!     --shadow-config <file> [--shadow-config …] --market KR|US --out <file> [--request-hours 72]
+//!     [--priority-out <file>]
 //! ```
 //!
 //! 1. held — `open_positions` with a quantity, oldest first;
@@ -19,6 +20,11 @@
 //!    above (a collection target only: the runner never reads it). It only adds: a ledger that
 //!    does not read adds nothing and never blocks parts 1–3 — the file is written, the JSON line
 //!    says `interest_list_status = UNREADABLE` with the cause, and stderr says it too.
+//!
+//! `--priority-out` (lead 2026-10-29, `stock-filings finnhub-earnings --priority-file`) also writes
+//! the priority names: the held ones (part 1), then the open candidates at the scenario stage
+//! (`SCENARIO_READY`) not held ([`super::runtime::interest_priority`]) — written the same way,
+//! after `--out`.
 //!
 //! One symbol per line, each once, written atomically (a temporary file beside `--out`, synced,
 //! renamed over it). An empty set is an empty file. Nothing is written — exit 2 — when the set
@@ -37,7 +43,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, params};
 use serde_json::json;
 
-use super::runtime::{RuntimeConfig, RuntimeRead, interest_parts};
+use super::runtime::{RuntimeConfig, RuntimeRead, interest_parts, interest_priority};
 use crate::legacy_import::SourceStatus;
 
 /// The arguments of one run.
@@ -55,6 +61,8 @@ pub struct InterestArgs {
     pub out: PathBuf,
     /// `--request-hours`.
     pub request_hours: i64,
+    /// `--priority-out`: where the priority names go, when given.
+    pub priority_out: Option<PathBuf>,
 }
 
 impl InterestArgs {
@@ -65,6 +73,7 @@ impl InterestArgs {
     /// An unknown flag, a missing value or flag, a market other than KR / US.
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<InterestArgs, String> {
         let (mut repo, mut market, mut out, mut hours) = (None, None, None, 72_i64);
+        let mut priority_out = None;
         let (mut state_dirs, mut shadow_configs) = (Vec::new(), Vec::new());
         let mut iter = args.into_iter();
         while let Some(flag) = iter.next() {
@@ -82,6 +91,9 @@ impl InterestArgs {
                     });
                 }
                 "--out" => out = Some(PathBuf::from(value("--out")?)),
+                "--priority-out" => {
+                    priority_out = Some(PathBuf::from(value("--priority-out")?));
+                }
                 "--request-hours" => {
                     let raw = value("--request-hours")?;
                     hours = raw
@@ -107,6 +119,7 @@ impl InterestArgs {
             market: market.ok_or("--market is required")?,
             out: out.ok_or("--out is required")?,
             request_hours: hours,
+            priority_out,
         })
     }
 }
@@ -126,6 +139,8 @@ pub struct Interest {
     pub owner_row_defects: usize,
     /// Why the interest ledger did not read (part 4 then adds nothing); `None` = read or absent.
     pub owner_unread: Option<String>,
+    /// The priority names: held, then the scenario-stage candidates not held (module doc).
+    pub priority: Vec<String>,
 }
 
 impl Interest {
@@ -209,6 +224,7 @@ pub fn interest(args: &InterestArgs, now_us: i64) -> Result<Interest, String> {
         return Err(unread.join("; "));
     }
     let (held, open) = interest_parts(&read, args.market);
+    let priority = interest_priority(&read, args.market);
     let since_us = now_us.saturating_sub(args.request_hours.saturating_mul(3_600_000_000));
     let mut asked = requested(
         &args.repo_root.join(super::analysis_request::DB_FILE),
@@ -264,6 +280,7 @@ pub fn interest(args: &InterestArgs, now_us: i64) -> Result<Interest, String> {
         owner,
         owner_row_defects,
         owner_unread,
+        priority,
     })
 }
 
@@ -301,6 +318,20 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
         );
         return ExitCode::from(2);
     }
+    if let Some(path) = &args.priority_out {
+        let mut text = String::new();
+        for symbol in &set.priority {
+            text.push_str(symbol);
+            text.push('\n');
+        }
+        if let Err(error) = stock_broker_view::ledger::write_atomic(path, text.as_bytes()) {
+            eprintln!(
+                "stock-surface interest-symbols: {} not written — {error}",
+                path.display()
+            );
+            return ExitCode::from(2);
+        }
+    }
     println!(
         "{}",
         json!({
@@ -316,6 +347,8 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             "interest_list_status": if set.owner_unread.is_some() { "UNREADABLE" } else { "OK" },
             "interest_list_blank_reason": set.owner_unread,
             "written": set.symbols().len(),
+            "priority_out": args.priority_out,
+            "priority": args.priority_out.as_ref().map(|_| set.priority.len()),
         })
     );
     ExitCode::SUCCESS
@@ -345,6 +378,23 @@ mod tests {
         ])
         .expect("parsed");
         assert_eq!((ok.market, ok.request_hours), ("US", 72));
+        assert_eq!(ok.priority_out, None);
+        let with = parse(&[
+            "--repo-root",
+            "r",
+            "--runtime-state",
+            "s",
+            "--shadow-config",
+            "c",
+            "--market",
+            "US",
+            "--out",
+            "o",
+            "--priority-out",
+            "p",
+        ])
+        .expect("parsed");
+        assert_eq!(with.priority_out, Some(PathBuf::from("p")));
         assert!(parse(&["--repo-root", "r", "--market", "KR", "--out", "o"]).is_err());
         assert!(
             parse(&[
