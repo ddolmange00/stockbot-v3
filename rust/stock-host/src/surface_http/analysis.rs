@@ -347,9 +347,72 @@ pub fn spawn_warm_shared(store: Arc<Store>) {
             }
             // No instrument warm loop (FIX-1025 E16): the plan, outlook and scenario of a name the
             // runner does not hold are the premarket batch's (`prepared`), read from one file.
+            warm_market_books(&store);
         });
     if let Err(why) = spawned {
         eprintln!("stock-surface: shared readers not warmed — no thread: {why}");
+    }
+}
+
+/// The names whose page builds each market's shared books at `serve` start ([`warm_market_books`]):
+/// listed, liquid, always in the lake.
+const WARM_NAMES: [(&str, &str); 2] = [("KR", "005930"), ("US", "AAPL")];
+
+/// The instrument page's market-wide books, built once on the warm thread (2026-10-29, after
+/// install 20261029b: the first KR page after a restart took 61 s and the first US one 38 s — the
+/// plan's price-basis book, KR 38.7 s / US 34.2 s, the F4 SEC book 13.5 s, the minute files' first
+/// digest 14.5 s — while the next name opened in 2.4–2.8 s). One page of one name per market
+/// ([`WARM_NAMES`]) — the plan, the head, the daily chart with its runner join and the one-minute
+/// chart with the extended sessions, through the request path itself — builds every book they share
+/// (price basis, F4 DART / SEC, investor flows, the basis ledger and lineage, the runner gate index,
+/// the sealed lake files); each stays keyed by its own inputs, so a later request reads it only
+/// while it holds. Not an instrument warm loop (FIX-1025 E16): the name's own answers are a
+/// by-product. Runs beside the importer's first tick — the plan needs the name index only for the
+/// display name. Each market's time is logged; nothing it reads is published.
+fn warm_market_books(store: &Store) {
+    for (market, symbol) in WARM_NAMES {
+        let Ok(inst) = instrument(Some(market), Some(symbol)) else {
+            continue;
+        };
+        let started = std::time::Instant::now();
+        let now = super::materializer::now_us();
+        let root = store.instrument().root().to_path_buf();
+        let names = store.names();
+        let inputs = super::outlook::Inputs {
+            config: store.runtime_config(),
+            root: &root,
+            names: &names,
+        };
+        let plan = super::symbol_plan::read(&inputs, store.instrument(), &inst, now).is_ok();
+        let head = quick::read(store, &inst, now).is_ok();
+        let flow = flow_intraday::flow_lake(store);
+        let daily = chart::read_tf_page_anchored(
+            store.instrument(),
+            &inst,
+            chart::Tf::D1,
+            chart::DEFAULT_BARS,
+            false,
+            None,
+            None,
+            Some(&flow),
+        )
+        .map(|answer| chart::setups::join_runner(answer, store.runtime_config(), &inst))
+        .is_ok();
+        let minutes = chart::read_tf_page_anchored(
+            store.instrument(),
+            &inst,
+            chart::Tf::M1,
+            chart::DEFAULT_BARS,
+            true,
+            None,
+            None,
+            Some(&flow),
+        )
+        .is_ok();
+        eprintln!(
+            "stock-surface: {market} page books warmed on {symbol} in {} ms (plan {plan}, head {head}, daily {daily}, minutes {minutes})",
+            started.elapsed().as_millis()
+        );
     }
 }
 
