@@ -11,7 +11,8 @@
    * 서버의 상태별 수(`unexecuted_orders`) 한 줄로. 체결 수량을 모르는 주문은 0 이 아니라 '—'.
    */
   import type { FillRow, RuntimeAccountData } from '../../data/runtime';
-  import { kstDay, kstHm, kstStamp } from '../../format';
+  import { requestRuntime } from '../../data/client.svelte';
+  import { kstHm, kstStamp, marketDay } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
@@ -96,8 +97,23 @@
   const ORDER_FIRST = 5;
   let fillAll = $state(false);
   let orderAll = $state(false);
-  const today = $derived(kstDay(now.minute));
-  const dayOf = (iso: string) => kstDay(Date.parse(iso));
+  // 날짜 = 그 시장의 현지 날짜(미장 = 뉴욕 — 서버가 하루 실현손익을 묶는 날짜와 같아 한 세션이 둘로 쪼개지지 않는다, 10-29).
+  const today = $derived(marketDay(d.market, now.minute));
+  const dayOf = (iso: string) => marketDay(d.market, Date.parse(iso));
+  /** 날짜별 실현손익(서버 `ui.runtime_pnl.v1` 판매수익 일 합계 그대로) — 그날 판 것이 없으면 키가 없다. */
+  let dayRealized = $state.raw<Map<string, string>>(new Map());
+  const pnlTrigger = $derived(`${d.market}|${d.pnl?.realized_today?.amount ?? ''}|${d.pnl?.realized_today?.sells ?? ''}`);
+  let pnlSeq = 0;
+  $effect(() => {
+    void pnlTrigger;
+    const mine = ++pnlSeq;
+    // 이 기록은 모의 계좌의 것(PaperTab) — 판매수익도 모의 계좌의 값.
+    void requestRuntime({ kind: 'pnl', market: d.market, account: 'paper' }).then((outcome) => {
+      if (mine !== pnlSeq || outcome.kind === 'error' || outcome.env.schema !== 'ui.runtime_pnl.v1') return;
+      const days = outcome.env.data.sales?.days ?? [];
+      dayRealized = new Map(days.filter((x) => x.realized !== null).map((x) => [x.session, x.realized as string]));
+    });
+  });
   const fillGroups = $derived(
     groupRuns(
       fillLines.map((r): LedgerItem => ({ key: r.key, at: r.at, name: r.name, symbol: r.sym, side: r.side || null, purpose: r.purpose, qty: r.qtyNum, price: r.price, priceNum: r.real ? r.priceNum : null, real: r.real, pnl: r.pnl, restated: r.restated !== null })),
@@ -267,7 +283,14 @@
       <ul class="plist" aria-label="체결">
         {#each shownFills as g, i (g.key)}
           {@const pl = fillGroupPnl(g)}
-          {#if newDay(shownFills, i)}<li><PhoneHead level="group" title={dayHead(g.day, today)} /></li>{/if}
+          {#if newDay(shownFills, i)}
+            <!-- 날짜 머리 오른쪽 = 그날 실현손익(정민님 10-29 "날짜별로 옆에 그날 얼마 손익났는지") — 서버 판매수익 일 합계 그대로. -->
+            {@const dr = dayRealized.get(g.day) ?? null}
+            <li class="dhead">
+              <span class="dh-t">{dayHead(g.day, today)}</span>
+              {#if dr}<span class="dh-v tnum" class:up={Number(dr) > 0} class:down={Number(dr) < 0}>실현 {pnlAmount(dr, currency)}</span>{/if}
+            </li>
+          {/if}
           <li>
             <PhoneRow
               title={g.name}
@@ -430,6 +453,34 @@
   }
 
   .total.down {
+    color: var(--down);
+  }
+
+  /* 날짜 머리(폰) — 왼쪽 날짜, 오른쪽 그날 실현손익(10-29). */
+  .dhead {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 0 2px;
+  }
+
+  .dh-t {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink2);
+  }
+
+  .dh-v {
+    font-size: var(--fs-14, 14px);
+    font-weight: 600;
+  }
+
+  .dh-v.up {
+    color: var(--up);
+  }
+
+  .dh-v.down {
     color: var(--down);
   }
 

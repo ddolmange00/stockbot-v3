@@ -99,6 +99,16 @@ export function kstDay(ms: number = Date.now()): string {
   return dateKst.format(new Date(ms));
 }
 
+const dateEt = new Intl.DateTimeFormat('en-CA', { timeZone: ET, year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/**
+ * 그 시장의 현지 날짜 "YYYY-MM-DD"(국장 = KST, 미장 = 뉴욕) — 서버가 하루 실현손익을 묶는 날짜(`runtime::local_date`)와 같다.
+ * 미장 한 세션(KST 22:30–05:00)이 KST 두 날짜로 쪼개지지 않는다.
+ */
+export function marketDay(market: 'KR' | 'US', ms: number = Date.now()): string {
+  return (market === 'US' ? dateEt : dateKst).format(new Date(ms));
+}
+
 export function clockText(zone: 'KST' | 'ET', ms: number): string {
   const d = new Date(ms);
   return zone === 'KST' ? parts(timeKst, d) : parts(timeEt, d);
