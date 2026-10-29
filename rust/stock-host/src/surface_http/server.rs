@@ -247,13 +247,21 @@ pub fn router(state: AppState) -> Router {
 async fn note_request(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let now = now_us();
     state.store.touch(now);
-    let page_read = request.method() == Method::GET && state.store.pages_ready();
-    if let Some(refused) = first_tick_gate(
-        request.uri().path(),
-        page_read,
-        state.store.first_tick_running_us(now),
-    ) {
-        return refused;
+    if let Some(running_us) = state.store.first_tick_running_us(now) {
+        let page_read = request.method() == Method::GET && state.store.pages_ready();
+        // The query as the handlers read it: a route naming a market waits for that market's.
+        let pairs = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
+            .map(|Query(pairs)| pairs)
+            .unwrap_or_default();
+        if let Some(refused) = first_tick_gate(
+            request.uri().path(),
+            &pairs,
+            page_read,
+            Some(running_us),
+            &|model| state.store.published(model),
+        ) {
+            return refused;
+        }
     }
     next.run(request).await
 }
@@ -269,10 +277,17 @@ async fn note_request(State(state): State<AppState>, request: Request, next: Nex
 /// the tick has stated the names and the semantic overlay they join (`Store::pages_ready`): they
 /// read no published model, only their own readers, so nothing unpublished is served
 /// (2026-10-29: the stock page waited 517 s on a first tick it reads nothing of).
+///
+/// A route that answers from published models alone ([`route_models`]) passes once those models
+/// are `published` — the first tick publishes each as it is built — and until then says which it
+/// waits for ("첫 적재 중"; 2026-10-29: every other page waited 207–517 s for the slowest model of
+/// the tick). Every other route waits for the whole first tick, as before.
 fn first_tick_gate(
     path: &str,
+    pairs: &[(String, String)],
     page_read: bool,
     first_tick_running_us: Option<i64>,
+    published: &dyn Fn(Model) -> bool,
 ) -> Option<Response> {
     let running_us = first_tick_running_us?;
     if !path.starts_with("/api/") || path == "/api/v1/health" {
@@ -281,15 +296,79 @@ fn first_tick_gate(
     if page_read && instrument_page(path) {
         return None;
     }
+    let text = match route_models(path, pairs) {
+        Some(models) => {
+            let waiting: Vec<&str> = models
+                .into_iter()
+                .filter(|model| !published(*model))
+                .map(Model::topic)
+                .collect();
+            if waiting.is_empty() {
+                return None;
+            }
+            format!(
+                "임포터 첫 틱 진행 중({} 초째) — {} 첫 적재 중",
+                running_us / 1_000_000,
+                waiting.join(", ")
+            )
+        }
+        None => first_tick_text(running_us),
+    };
     let mut refused = json_error(
         StatusCode::SERVICE_UNAVAILABLE,
         "IMPORTER_FIRST_TICK",
-        &first_tick_text(running_us),
+        &text,
     );
     refused
         .headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
     Some(refused)
+}
+
+/// The published models a route answers from and nothing else — its handler reads their slots
+/// (and what the importer writes before publishing them: the universe before the dictionary, the
+/// calendar's readings before the calendar, the 꿀종목 rows before the screener). A route naming a
+/// market (`market=`) reads that market's model; without one it is refused by its handler, and
+/// waits here for both. `runtime/auto` and `runtime/account` naming an account read the runner at
+/// request time over the names the tick stated first, and wait for the market's model all the
+/// same. `None` = a route that reads more than published models.
+fn route_models(path: &str, pairs: &[(String, String)]) -> Option<Vec<Model>> {
+    let by_market = |pick: fn(&str) -> Option<Model>| match last(pairs, "market").and_then(pick) {
+        Some(model) => vec![model],
+        None => ["KR", "US"].into_iter().filter_map(pick).collect(),
+    };
+    let model = match path {
+        "/api/v1/safety" => Model::Safety,
+        "/api/v1/index-strip" => Model::IndexStrip,
+        "/api/v1/symbols/dictionary" | "/api/v1/symbols/search" => Model::Dictionary,
+        "/api/v1/briefing" => Model::Briefing,
+        "/api/v1/sector-flow" => Model::SectorFlow,
+        "/api/v1/market-context" => Model::MarketContext,
+        "/api/v1/macro-panel" => Model::MacroPanel,
+        "/api/v1/market-direction" => Model::MarketDirection,
+        "/api/v1/calendar" | "/api/v1/calendar/reading" => Model::Calendar,
+        "/api/v1/events" => Model::EventRadar,
+        "/api/v1/automation/summary" => Model::Automation,
+        "/api/v1/candidates" if last(pairs, "view") == Some("full") => Model::CandidatesFull,
+        "/api/v1/candidates" => Model::CandidatesTop5,
+        "/api/v1/briefing/reports" => Model::SessionReports,
+        "/api/v1/runtime/system" => Model::RuntimeSystem,
+        "/api/v1/screener" | "/api/v1/screener/rows" => Model::Screener,
+        "/api/v1/account" => Model::Account,
+        "/api/v1/system/data" => Model::DataHealth,
+        "/api/v1/system/logs" => Model::LogTail,
+        "/api/v1/atlas/sectors" => Model::AtlasSectors,
+        "/api/v1/atlas/knowledge" => Model::AtlasKnowledge,
+        "/api/v1/atlas/library" => Model::AtlasLibrary,
+        "/api/v1/runtime/auto" => return Some(by_market(Model::runtime_auto)),
+        "/api/v1/runtime/account" => return Some(by_market(Model::runtime_account)),
+        "/api/v1/discover" => return Some(by_market(Model::discover)),
+        "/api/v1/atlas/map" => return Some(by_market(Model::atlas_map)),
+        "/api/v1/atlas/intraday" => return Some(by_market(Model::atlas_intraday)),
+        "/api/v1/atlas/graph" => return Some(by_market(Model::atlas_graph)),
+        _ => return None,
+    };
+    Some(vec![model])
 }
 
 /// The instrument page's request-time routes (`analysis.rs`, `symbol_plan.rs`, `outlook.rs`,
@@ -299,7 +378,20 @@ fn instrument_page(path: &str) -> bool {
     path == "/api/v1/instrument"
         || path.starts_with("/api/v1/instrument/")
         || path == "/api/v1/runtime/instrument"
+        || RUNTIME_PAGE_READS.contains(&path)
 }
+
+/// The 자동매매 page's runner reads that join nothing a tick builds but the names
+/// (`runtime_read_with` over the runner's stores, the instrument readers and the names): they
+/// answer with the instrument page once `page_read` (2026-10-29). The portfolio risk (the atlas'
+/// sectors) and the P&L (a published model) wait for the tick like every other route.
+const RUNTIME_PAGE_READS: [&str; 5] = [
+    "/api/v1/runtime/portfolio",
+    "/api/v1/runtime/gates",
+    "/api/v1/runtime/scenario-board",
+    "/api/v1/runtime/holding-events",
+    "/api/v1/runtime/alert-feed",
+];
 
 /// The first tick running for `running_us`, said.
 fn first_tick_text(running_us: i64) -> String {
@@ -2587,19 +2679,24 @@ mod tests {
         assert_eq!(min(runtime::live_book::RUNTIME_LIVE_BOOK), None);
     }
 
+    /// [`first_tick_gate`] with no query and nothing published yet.
+    fn gate(path: &str, page_read: bool, running_us: Option<i64>) -> Option<Response> {
+        first_tick_gate(path, &[], page_read, running_us, &|_| false)
+    }
+
     /// Until the first tick lands every `/api` route but health answers 503
-    /// `IMPORTER_FIRST_TICK` at once; health, the assets and the WebSocket pass; after it nothing
-    /// is gated.
+    /// `IMPORTER_FIRST_TICK` at once while nothing is published; health, the assets and the
+    /// WebSocket pass; after it nothing is gated.
     #[test]
     fn the_api_answers_first_tick_while_the_first_tick_runs() {
-        let refused = first_tick_gate("/api/v1/safety", false, Some(42_500_000)).expect("gated");
+        let refused = gate("/api/v1/safety", false, Some(42_500_000)).expect("gated");
         assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             refused.headers().get(header::RETRY_AFTER),
             Some(&HeaderValue::from_static("2"))
         );
         for path in ["/api/v1/runtime/portfolio", "/api/v1/command"] {
-            assert!(first_tick_gate(path, false, Some(0)).is_some(), "{path}");
+            assert!(gate(path, false, Some(0)).is_some(), "{path}");
         }
         for path in [
             "/api/v1/health",
@@ -2608,10 +2705,81 @@ mod tests {
             "/assets/app.js",
             "/ws/v1",
         ] {
-            assert!(first_tick_gate(path, false, Some(0)).is_none(), "{path}");
+            assert!(gate(path, false, Some(0)).is_none(), "{path}");
         }
-        assert!(first_tick_gate("/api/v1/safety", false, None).is_none());
+        assert!(gate("/api/v1/safety", false, None).is_none());
         assert!(first_tick_text(42_500_000).contains("42 초째"));
+    }
+
+    /// 2026-10-29: the first tick publishes each model as it is built. A route that answers from
+    /// published models alone passes once they are published and until then says which it waits
+    /// for; a route naming a market waits for that market's model only (both without one); a
+    /// route that reads more than published models waits for the whole first tick.
+    #[test]
+    fn a_route_of_published_models_answers_once_they_are_published() {
+        let published = [Model::Safety, Model::RuntimeAutoKr, Model::CandidatesTop5];
+        let is_published = |model: Model| published.contains(&model);
+        let query = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect()
+        };
+        let pass = |path: &str, pairs: &[(&str, &str)]| {
+            first_tick_gate(path, &query(pairs), false, Some(5_000_000), &is_published).is_none()
+        };
+        assert!(pass("/api/v1/safety", &[]));
+        assert!(pass("/api/v1/runtime/auto", &[("market", "KR")]));
+        assert!(!pass("/api/v1/runtime/auto", &[("market", "US")]));
+        assert!(!pass("/api/v1/runtime/auto", &[]), "no market: both");
+        assert!(pass("/api/v1/candidates", &[]));
+        assert!(pass("/api/v1/candidates", &[("view", "top5")]));
+        assert!(!pass("/api/v1/candidates", &[("view", "full")]));
+        for path in [
+            "/api/v1/briefing",
+            "/api/v1/calendar/reading",
+            "/api/v1/screener/rows",
+        ] {
+            assert!(!pass(path, &[]), "{path}");
+        }
+        // Reads more than published models: the whole first tick, published or not.
+        let everything = |_: Model| true;
+        for path in [
+            "/api/v1/runtime/portfolio",
+            "/api/v1/lists",
+            "/api/v1/atlas/relations",
+            "/api/v1/briefing/report",
+        ] {
+            assert!(
+                first_tick_gate(path, &[], false, Some(0), &everything).is_some(),
+                "{path}"
+            );
+        }
+        // The refusal names what the route waits for.
+        let refused = first_tick_gate(
+            "/api/v1/discover",
+            &query(&[("market", "US")]),
+            false,
+            Some(7_000_000),
+            &is_published,
+        )
+        .expect("discover_us is not published");
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        // Every mapped route names models the store has.
+        for path in [
+            "/api/v1/symbols/search",
+            "/api/v1/atlas/map",
+            "/api/v1/atlas/graph",
+            "/api/v1/atlas/intraday",
+            "/api/v1/runtime/account",
+        ] {
+            let models = route_models(path, &[]).expect(path);
+            assert_eq!(
+                models.len(),
+                if path.contains("search") { 1 } else { 2 },
+                "{path}"
+            );
+        }
     }
 
     /// 2026-10-29: the instrument page's GET routes answer during a first tick once it stated
@@ -2626,19 +2794,25 @@ mod tests {
             "/api/v1/instrument/quick",
             "/api/v1/instrument/flow-intraday",
             "/api/v1/runtime/instrument",
+            "/api/v1/runtime/portfolio",
+            "/api/v1/runtime/gates",
+            "/api/v1/runtime/scenario-board",
+            "/api/v1/runtime/holding-events",
+            "/api/v1/runtime/alert-feed",
         ];
         for path in page {
-            assert!(first_tick_gate(path, true, Some(0)).is_none(), "{path}");
-            assert!(first_tick_gate(path, false, Some(0)).is_some(), "{path}");
+            assert!(gate(path, true, Some(0)).is_none(), "{path}");
+            assert!(gate(path, false, Some(0)).is_some(), "{path}");
         }
         for path in [
             "/api/v1/safety",
-            "/api/v1/runtime/portfolio",
+            "/api/v1/runtime/portfolio-risk",
+            "/api/v1/runtime/pnl",
             "/api/v1/runtime/instruments",
             "/api/v1/instruments",
             "/api/v1/command",
         ] {
-            assert!(first_tick_gate(path, true, Some(0)).is_some(), "{path}");
+            assert!(gate(path, true, Some(0)).is_some(), "{path}");
         }
     }
 

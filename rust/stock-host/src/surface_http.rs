@@ -346,7 +346,8 @@ pub async fn start_with_commands(
     // first tick that never landed left 9120 bound and silent): until it lands every `/api`
     // route but health answers 503 `IMPORTER_FIRST_TICK` at once (`server::first_tick_gate`) and
     // health says the first tick is running — but the instrument page's request-time reads, once
-    // the tick has stated the names and the semantic overlay they join (`Store::pages_ready`).
+    // the tick has stated the names and the semantic overlay they join (`Store::pages_ready`), and
+    // a route of published models once the tick has published them (it publishes each as built).
     let primed = tokio::task::spawn_blocking(move || {
         materializer.prime();
         materializer
