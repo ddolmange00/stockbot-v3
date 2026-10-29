@@ -3860,6 +3860,45 @@ fn the_warmer_reads_the_price_basis_so_the_first_daily_answer_reads_nothing_more
     }
 }
 
+/// Concurrent cold requests of a market's price basis share one read (2026-10-29: each read the
+/// same ledger, the chart's `chart_basis` 16–20 s under load): every request gets the one ledger
+/// read, and every month's lineage is held once at its generation.
+#[test]
+fn concurrent_cold_requests_share_one_price_basis_read() {
+    use stock_analysis::price_basis::BasisCache;
+    use stock_domain::market::MarketId;
+
+    let repo = legacy_repo::LegacyRepo::empty("chart-basis-herd");
+    let lake = chart::lake_root(repo.root());
+    std::fs::create_dir_all(&lake).unwrap();
+    let rows = split_series("005930");
+    let ex_day = rows[SPLIT_AT].0.clone();
+    install_series(&lake, rows);
+    commit_split_ledger(&lake, "005930", &ex_day, false);
+    let cache = BasisCache::global();
+    assert!(cache.held_ledger(&lake, MarketId::Kr).is_none());
+    let barrier = std::sync::Barrier::new(8);
+    let ledgers: Vec<Arc<_>> = std::thread::scope(|s| {
+        let readers: Vec<_> = (0..8)
+            .map(|_| {
+                s.spawn(|| {
+                    barrier.wait();
+                    cache.ledger(&lake, MarketId::Kr).expect("ledger")
+                })
+            })
+            .collect();
+        readers
+            .into_iter()
+            .map(|reader| reader.join().expect("reader"))
+            .collect()
+    });
+    let held = cache.held_ledger(&lake, MarketId::Kr).expect("held");
+    assert!(
+        ledgers.iter().all(|ledger| Arc::ptr_eq(ledger, &held)),
+        "one ledger read, shared by every request"
+    );
+}
+
 /// Commits `rows` as one `M1` partition per trading day.
 fn install_minutes(lake: &Path, rows: Vec<(String, BarRow)>) {
     let mut days: std::collections::BTreeMap<String, Vec<BarRow>> = Default::default();
