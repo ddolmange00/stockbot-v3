@@ -174,7 +174,6 @@
       restoredPts ? `네모 점 = 복원한 마감${scale === 'day' ? ` ${restoredPts}일` : ''}` : null,
     ].filter((x): x is string => x !== null);
   });
-  const monthHasRestored = $derived(weeks.flat().some((c) => c?.day && restoredDay(c.day)));
   /** 서버 규칙 문장에서 코드 괄호를 뺀 첫 마디(화면 문장 — 규칙 원문은 서버 `rules`). */
   const ruleLine = (key: string, part = 0) => {
     const text = d?.rules[key];
@@ -190,7 +189,6 @@
     const [y, m, dd] = session.split('-').map(Number);
     return `${m}월 ${dd}일 (${WEEKDAY[new Date(Date.UTC(y, m - 1, dd)).getUTCDay()]})`;
   };
-  const unit = $derived(krw ? '원' : (d?.currency ?? ''));
 </script>
 
 <div class="pnl">
@@ -268,14 +266,14 @@
     </section>
 
     <section class="stats" aria-label="기간 손익">
+      <!-- 기간 칸 = 그 기간 실현손익(10-29 — 손익은 평단 대비만, 총평가 변화는 툴팁). -->
       {#each strip as x (x.label)}
         <div class="st">
-          <span class="sl">{x.label}</span>
-          {#if x.p.change !== null}
-            <span class="sv tnum dir-{dir(x.p.change)}">{money(x.p.change, true)}</span>
-            <span class="sp tnum dir-{dir(x.p.change_pct)}">{pctText(x.p.change_pct) ?? ''}</span>
+          <span class="sl">{x.label} 실현</span>
+          {#if x.p.realized !== null}
+            <span class="sv tnum dir-{dir(x.p.realized)}" use:tip={x.p.change !== null ? `총평가 변동 ${money(x.p.change, true)}${x.p.change_pct ? ` (${pctText(x.p.change_pct)})` : ''}` : null}>{money(x.p.realized, true)}</span>
           {:else}
-            <span class="sw" use:tip={x.p.change_blank_reason}>{firstClause(x.p.change_blank_reason) || '값 없음'}</span>
+            <span class="sw">값 없음</span>
           {/if}
         </div>
       {/each}
@@ -300,29 +298,29 @@
               {:else if !c.day}
                 <span class="c off">{Number(c.date.slice(8))}</span>
               {:else}
-                {@const v = c.day.change}
+                <!-- 칸 = 그날 실현손익(정민님 10-29 "오늘 매도수익 양수인데 왜 음수냐" · 10-28 손익 = 평단 대비만 — 앞 거래일 대비 총평가 변화는 손익으로 쓰지 않는다). -->
                 {@const cd = c.day}
+                {@const v = cd.realized}
+                {@const sold = (cd.realized_sells ?? 0) > 0}
                 <button
                   type="button"
                   class="c tnum press"
-                  class:nod={cd.close_total === null}
-                  class:up={dir(v) === 'up'}
-                  class:down={dir(v) === 'down'}
+                  class:up={sold && dir(v) === 'up'}
+                  class:down={sold && dir(v) === 'down'}
                   class:now={c.date === today}
-                  class:rst={restoredDay(cd)}
                   aria-label="{dayTitle(c.date)} 자세히"
-                  use:tip={v === null ? (cd.change_blank_reason ?? cd.close_total_blank_reason) : `${c.date} · ${money(v, true)}${cd.change_pct ? ` (${pctText(cd.change_pct)})` : ''}${cd.close_total ? ` · 마감 ${money(cd.close_total)}` : ''}${restoredDay(cd) ? ' · 복원 마감' : ''}`}
+                  use:tip={v === null ? '실현손익 없음' : `${c.date} · 실현 ${money(v, true)} · 매도 ${cd.realized_sells ?? 0}건`}
                   onclick={() => (sel = cd)}
                 >
                   {Number(c.date.slice(8))}
-                  <i>{v !== null ? short(v) : cd.close_total !== null ? '—' : '없음'}</i>
+                  <i>{v === null ? '—' : sold ? short(v) : '매도 없음'}</i>
                 </button>
               {/if}
             {/each}
           {/each}
         </div>
         <p class="note">
-          칸 = 앞 거래일 마감 대비 총평가 변화 · 테두리 = 오늘 · 점선 = 마감 기록 없음{monthHasRestored ? ' · 모서리 점 = 복원한 마감' : ''}
+          칸 = 그날 실현손익(매도 금액 − 평단 원가 − 수수료·세금) · 테두리 = 오늘
         </p>
       </section>
     {/if}
@@ -335,17 +333,21 @@
             <span class="mt">{m.month.replace('-', '년 ')}월{m.to_provisional ? ' · 진행 중' : ''}</span>
             <span class="ms">거래일 {m.sessions ?? '—'} · 기록 {m.sessions_with_record ?? '—'}{m.sessions_restored ? `(복원 ${m.sessions_restored})` : ''}</span>
           </div>
+          <!-- 월 큰 숫자 = 그달 실현손익 합(수익 일지 — 10-29). 총평가 변동은 아래 줄. -->
           <div class="mr">
-            {#if m.change !== null}
-              <span class="mv tnum dir-{dir(m.change)}">{money(m.change, true)}</span>
-              <span class="mp tnum dir-{dir(m.pct)}">{pctText(m.pct) ?? ''}</span>
-            {:else}
-              <span class="sw" use:tip={m.change_blank_reason}>{firstClause(m.change_blank_reason) || '값 없음'}</span>
-            {/if}
+            <span class="mv tnum dir-{dir(m.realized)}">{money(m.realized, true)}</span>
+            <span class="mp">실현손익</span>
           </div>
         </div>
-        <div class="mrow"><span>실현손익</span><span class="tnum dir-{dir(m.realized)}">{money(m.realized, true)}</span></div>
         <div class="mrow"><span>평가손익 변화</span><span class="tnum dir-{dir(m.unrealized_change)}">{money(m.unrealized_change, true)}</span></div>
+        <div class="mrow">
+          <span>총평가 변동</span>
+          {#if m.change !== null}
+            <span class="tnum dir-{dir(m.change)}">{money(m.change, true)}{m.pct ? ` (${pctText(m.pct)})` : ''}</span>
+          {:else}
+            <span use:tip={m.change_blank_reason}>{firstClause(m.change_blank_reason) || '값 없음'}</span>
+          {/if}
+        </div>
         {#each feeLines(m) as fl (fl.label)}
           <div class="mrow"><span>{fl.label}</span><span class="tnum" use:tip={fl.value === null ? fl.why : null}>{fl.value !== null ? money(fl.value) : firstClause(fl.why) || '—'}</span></div>
         {/each}
@@ -358,9 +360,10 @@
         <button type="button" class="dr press" aria-label="{dayTitle(x.session)} 자세히" onclick={() => (sel = x)}>
           <span class="dl">
             <span class="dt tnum">{x.session.slice(5).replace('-', '.')}{x.provisional ? ' · 진행 중' : ''}{#if restoredDay(x)}<span class="tag">복원</span>{/if}{#if x.close_restated}<span class="tag" use:tip={x.restatement?.cause ?? null}>정정</span>{/if}</span>
-            <span class="ds tnum">{x.close_total !== null ? `총평가 ${money(x.close_total)}` : firstClause(x.close_total_blank_reason) || '마감 기록 없음'}</span>
+            <span class="ds tnum">{(x.realized_sells ?? 0) > 0 ? `매도 ${x.realized_sells}건` : '매도 없음'}{x.close_total !== null ? ` · 총평가 ${money(x.close_total)}` : ''}</span>
           </span>
-          <span class="dv tnum dir-{dir(x.change)}" class:none={x.change === null}>{x.change !== null ? money(x.change, true) : x.close_total !== null ? '앞 마감 없음' : ''}<span class="go" aria-hidden="true">›</span></span>
+          <!-- 날짜별 값 = 그날 실현손익(10-29). -->
+          <span class="dv tnum dir-{dir((x.realized_sells ?? 0) > 0 ? x.realized : null)}" class:none={x.realized === null}>{x.realized !== null ? money(x.realized, true) : '—'}<span class="go" aria-hidden="true">›</span></span>
         </button>
       {/each}
     </section>
@@ -378,26 +381,12 @@
         {@const x = sel}
         {@const fees = feeLines(x)}
         <div class="dsheet">
-          {#if x.close_total !== null}
-            <PhoneBig label={x.provisional ? '지금 총평가' : '마감 총평가'} value={decimalText(x.close_total)} {unit} sub={x.provisional_reason ?? x.close_basis_text}>
-              {#if x.change !== null}
-                <p class="ret tnum dir-{dir(x.change)}">{money(x.change, true)}{x.change_pct ? ` (${pctText(x.change_pct)})` : ''}<span class="ret-k">앞 거래일 대비</span></p>
-              {:else if x.change_blank_reason}
-                <p class="why">앞 거래일 대비 없음 — {x.change_blank_reason}</p>
-              {/if}
-            </PhoneBig>
-          {:else}
-            <!-- 복원을 시도한 날은 첫 마디만 — 빠진 값은 아래 복원 내역의 그 줄에. -->
-            <p class="why">{(x.restored ? firstClause(x.close_total_blank_reason) : x.close_total_blank_reason) || '마감 기록 없음'}</p>
-          {/if}
+          <!-- 날짜 시트 큰 숫자 = 그날 실현손익(10-29) — 앞 거래일 대비 총평가 변화는 손익으로 보이지 않는다(10-28). -->
+          <PhoneBig label="실현손익" value={x.realized !== null ? money(x.realized, true) : '—'} sub={(x.realized_sells ?? 0) > 0 ? `매도 ${x.realized_sells}건 · 매도 금액 − 평단 원가 − 수수료·세금` : '이날 매도 없음'} />
           <dl class="kv">
             <div>
-              <dt>실현손익</dt>
-              <dd class="tnum dir-{dir(x.realized)}">{money(x.realized, true)}{x.realized_sells ? ` · 매도 ${x.realized_sells}건` : ''}</dd>
-            </div>
-            <div>
-              <dt>평가손익 변화</dt>
-              <dd class="tnum dir-{dir(x.unrealized_change)}">{money(x.unrealized_change, true)}</dd>
+              <dt>{x.provisional ? '지금 총평가' : '마감 총평가'}</dt>
+              <dd class="tnum" use:tip={x.close_total === null ? x.close_total_blank_reason : (x.provisional_reason ?? x.close_basis_text)}>{x.close_total !== null ? money(x.close_total) : firstClause(x.close_total_blank_reason) || '마감 기록 없음'}</dd>
             </div>
             {#each fees as fl (fl.label)}
               <div>
@@ -682,10 +671,6 @@
     font-weight: 600;
   }
 
-  .sp {
-    font-size: var(--fs-12);
-  }
-
   h3 {
     margin: 0;
     font-size: var(--fs-16, 16px);
@@ -758,15 +743,6 @@
   }
 
   /* 복원한 마감 — 모서리 작은 네모(곡선의 네모 점과 같은 표지). */
-  .c.rst::after {
-    content: '';
-    position: absolute;
-    top: 5px;
-    right: 5px;
-    width: 4px;
-    height: 4px;
-    background: var(--ink3);
-  }
 
   .c i {
     font-style: normal;
@@ -780,10 +756,6 @@
     opacity: 0.6;
   }
 
-  .c.nod {
-    background: none;
-    border: 1px dashed var(--line2);
-  }
 
   .c.up {
     background: color-mix(in oklch, var(--up) 12%, var(--bg));
@@ -931,18 +903,6 @@
     padding: 0 16px 24px;
   }
 
-  .ret {
-    margin: -4px 0 4px;
-    font-size: var(--fs-15);
-    font-weight: 600;
-  }
-
-  .ret-k {
-    margin-left: 6px;
-    font-size: var(--fs-12);
-    font-weight: 400;
-    color: var(--ink3);
-  }
 
   .kv {
     display: grid;
