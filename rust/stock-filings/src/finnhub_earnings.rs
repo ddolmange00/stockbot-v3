@@ -6,8 +6,19 @@
 //! `stock-analysis consensus --market US`.
 //!
 //! * The instruments: the US instruments with a CIK (`stock_analysis::statements::us::ciks`).
-//! * What is asked ([`plan`]): an instrument never read, then the longest unread one — each read
-//!   again once [`FRESH_DAYS`] passed.
+//! * When one is due ([`due`], lead 2026-10-29 ③): never read; else after its earnings date —
+//!   the schedule `finnhub-pass` already stores (its latest `/calendar/earnings` read,
+//!   [`crate::finnhub_pass::calendars`]): an event dated on or after the last read and on or
+//!   before today. The job runs about 18:00 New York time, so the event day's own read is read
+//!   once more the next run (an after-close report may not be posted yet); then it waits for
+//!   the next event. An instrument with no stored schedule (outside `finnhub-pass`'s coverage)
+//!   is read again once [`FRESH_DAYS`] passed. Read today: not due.
+//! * The order ([`plan`], ②): the priority names first — `--priority-file`, the runner's held
+//!   names and its candidates at the scenario stage (`stock-surface interest-symbols
+//!   --priority-out`), in that file's order —, then the rest, the oldest read first (never read
+//!   first). Before 2026-10-29 the plan was the never-read alphabetically, then the oldest, every
+//!   name each week: 5,214 of 6,212 planned on 10-29 and 0–360 reads a day — the candidates'
+//!   surprise was `NO_SURPRISE_ROW` for 87.5 % of them.
 //! * Pace: a request start every [`SPACING`] — the free plan's 60 calls a minute is shared with
 //!   `finnhub-pass`, the desk's watchlist news and the US market brief
 //!   ([`crate::finnhub_pass::SPACING`]). A 401 or 403 (the key refused), a 429 or the deadline
@@ -15,7 +26,7 @@
 //! * The key (`FINNHUB_API_KEY`, read by name from the env file) rides in the query only: no
 //!   error line carries the URL.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -28,7 +39,7 @@ use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of, entry, pu
 pub const URL: &str = "https://finnhub.io/api/v1/stock/earnings";
 /// One request start per this — the shared Finnhub pace (48 a minute).
 pub const SPACING: Duration = crate::finnhub_pass::SPACING;
-/// An instrument read this many days ago is read again.
+/// An instrument with no stored earnings schedule read this many days ago is read again ([`due`]).
 pub const FRESH_DAYS: i64 = 7;
 /// One response's limit.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
@@ -70,22 +81,57 @@ pub fn held(lake: &Path) -> Result<HashMap<String, NaiveDate>, String> {
     Ok(out)
 }
 
-/// What to read (module doc): never read first, then the longest unread past [`FRESH_DAYS`].
+/// Whether an instrument last read on `last`, whose stored schedule lists `events` (ascending;
+/// `None` = no schedule stored), is due `today` (module doc): never read; else not read today, and
+/// an event on or after the last read and on or before today — or, with no schedule,
+/// [`FRESH_DAYS`] passed.
+pub fn due(last: Option<NaiveDate>, events: Option<&[NaiveDate]>, today: NaiveDate) -> bool {
+    let Some(last) = last else {
+        return true;
+    };
+    if last >= today {
+        return false;
+    }
+    match events {
+        Some(events) => events.iter().any(|event| last <= *event && *event <= today),
+        None => (today - last).num_days() >= FRESH_DAYS,
+    }
+}
+
+/// What to read, in order (module doc): of `instruments`, the due ones ([`due`] on `held`, their
+/// last reads, and `schedules`, the stored event dates) — `priority`'s first, in its order, each
+/// once; then the rest, never read first, then the oldest read, then by ticker.
 pub fn plan(
     instruments: &[String],
     held: &HashMap<String, NaiveDate>,
+    schedules: &HashMap<String, Vec<NaiveDate>>,
+    priority: &[String],
     today: NaiveDate,
 ) -> Vec<String> {
-    let mut out: Vec<(Option<NaiveDate>, &String)> = instruments
+    let is_due = |ticker: &String| {
+        due(
+            held.get(ticker).copied(),
+            schedules.get(ticker).map(Vec::as_slice),
+            today,
+        )
+    };
+    let known: HashSet<&String> = instruments.iter().collect();
+    let mut first: Vec<String> = Vec::new();
+    for ticker in priority {
+        if known.contains(ticker) && !first.contains(ticker) && is_due(ticker) {
+            first.push(ticker.clone());
+        }
+    }
+    let mut rest: Vec<(Option<NaiveDate>, &String)> = instruments
         .iter()
-        .filter_map(|ticker| match held.get(ticker) {
-            None => Some((None, ticker)),
-            Some(day) if (today - *day).num_days() >= FRESH_DAYS => Some((Some(*day), ticker)),
-            Some(_) => None,
-        })
+        .filter(|ticker| !first.contains(ticker) && is_due(ticker))
+        .map(|ticker| (held.get(ticker).copied(), ticker))
         .collect();
-    out.sort();
-    out.into_iter().map(|(_, ticker)| ticker.clone()).collect()
+    rest.sort();
+    first
+        .into_iter()
+        .chain(rest.into_iter().map(|(_, ticker)| ticker.clone()))
+        .collect()
 }
 
 /// What [`run`] did.
@@ -216,7 +262,7 @@ mod tests {
 
     use chrono::NaiveDate;
 
-    use super::{key, key_parts, plan};
+    use super::{due, key, key_parts, plan};
 
     fn day(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("a date")
@@ -231,21 +277,66 @@ mod tests {
         assert_eq!(key_parts("asked_x"), None);
     }
 
-    /// Never read first, then the longest unread past the week; one read this week waits.
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    /// Lead 2026-10-29 ③: re-read after the earnings date the stored schedule states — the event
+    /// day's evening read and the next run's, then nothing until the next event; read before an
+    /// event that has not come, not due however old; never read, due; read today, not due; no
+    /// schedule stored, the week.
     #[test]
-    fn the_plan_reads_the_unread_first() {
-        let tickers: Vec<String> = ["AAPL", "MSFT", "NEW", "OLD"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+    fn a_surprise_is_read_again_after_its_earnings_date() {
+        let events = [day("2026-07-29"), day("2026-10-28"), day("2027-01-27")];
+        let events = Some(&events[..]);
+        // Read before the event, the event today (the evening run): due.
+        assert!(due(Some(day("2026-10-20")), events, day("2026-10-28")));
+        // Read on the event day: due once more the next day, then not.
+        assert!(due(Some(day("2026-10-28")), events, day("2026-10-29")));
+        assert!(!due(Some(day("2026-10-29")), events, day("2026-10-30")));
+        assert!(!due(Some(day("2026-10-29")), events, day("2027-01-26")));
+        assert!(due(Some(day("2026-10-29")), events, day("2027-01-27")));
+        // Read after July's event, October's not come: not due though 80 days old.
+        assert!(!due(Some(day("2026-08-01")), events, day("2026-10-20")));
+        // Never read: due; read today: not.
+        assert!(due(None, events, day("2026-10-20")));
+        assert!(!due(Some(day("2026-10-28")), events, day("2026-10-28")));
+        // No schedule stored: the week.
+        assert!(!due(Some(day("2026-10-22")), None, day("2026-10-28")));
+        assert!(due(Some(day("2026-10-21")), None, day("2026-10-28")));
+    }
+
+    /// Lead 2026-10-29 ②: the priority names that are due first, in the priority file's order
+    /// (held, then the scenario-stage candidates) — one not due or without a CIK is not read —,
+    /// then the rest, never read first, then the oldest read.
+    #[test]
+    fn the_plan_reads_the_priority_names_first_then_the_oldest() {
+        let today = day("2026-10-28");
+        let tickers = names(&["AAPL", "HELD", "MSFT", "NEW", "OLD", "READY", "WAIT"]);
         let held = HashMap::from([
             ("AAPL".to_owned(), day("2026-10-10")),
+            ("HELD".to_owned(), day("2026-10-27")),
             ("MSFT".to_owned(), day("2026-10-01")),
             ("OLD".to_owned(), day("2026-09-01")),
+            ("READY".to_owned(), day("2026-10-20")),
+            ("WAIT".to_owned(), day("2026-10-27")),
         ]);
+        // HELD and READY reported yesterday; WAIT reports in January; the others have no
+        // schedule stored (AAPL, MSFT and OLD past the week, NEW never read).
+        let schedules = HashMap::from([
+            ("HELD".to_owned(), vec![day("2026-10-27")]),
+            ("READY".to_owned(), vec![day("2026-10-27")]),
+            ("WAIT".to_owned(), vec![day("2026-07-25"), day("2027-01-25")]),
+        ]);
+        let priority = names(&["HELD", "WAIT", "NOCIK", "READY", "HELD"]);
         assert_eq!(
-            plan(&tickers, &held, day("2026-10-14")),
-            ["NEW", "OLD", "MSFT"]
+            plan(&tickers, &held, &schedules, &priority, today),
+            ["HELD", "READY", "NEW", "OLD", "MSFT", "AAPL"]
+        );
+        // No priority file: the oldest first, as before.
+        assert_eq!(
+            plan(&tickers, &held, &schedules, &[], today),
+            ["NEW", "OLD", "MSFT", "AAPL", "READY", "HELD"]
         );
     }
 }

@@ -1486,32 +1486,17 @@ impl Inputs {
         book.latest.get(&self.cik(ticker)?)?.name.as_deref()
     }
 
-    /// The US filings of one instrument the story reads, from `from`: a positive and a negative
-    /// entry per filing where it has one (8-K 1.01 `major_contract` +20 for the catalyst; the
-    /// primary classification or a counted offering for the adverse filings).
+    /// The US filings of one instrument the story reads, from `from`: the adverse ones (the
+    /// primary classification or a counted offering). No US filing is a positive: an 8-K 1.01 is
+    /// recorded, not the catalyst (`stock_strategy::disclosure::MATERIAL_AGREEMENT`, 2026-10-29),
+    /// so the catalyst over a covering feed is a known 0.
     fn us_filings(&self, ticker: &str, from: i32) -> Vec<crate::story_inputs::Classified> {
-        use stock_strategy::disclosure::{categories_8k, classify, classify_offering};
         let Some(book) = &self.sec else {
             return Vec::new();
         };
-        let mut out = Vec::new();
-        for filing in book.of(self.cik(ticker), from) {
-            if categories_8k(&filing.text).is_some_and(|c| c.contains(&"major_contract")) {
-                out.push(crate::story_inputs::Classified {
-                    day: filing.day,
-                    severity: 20,
-                });
-            }
-            let severity = classify_offering(&filing.text)
-                .map_or_else(|| classify(&filing.text).severity, |c| c.severity);
-            if severity < 0 {
-                out.push(crate::story_inputs::Classified {
-                    day: filing.day,
-                    severity,
-                });
-            }
-        }
-        out
+        crate::story_inputs::us_classified(
+            book.of(self.cik(ticker), from).map(|filing| (filing.day, filing.text.as_str())),
+        )
     }
 
     /// The KR filings of one instrument the story reads: the DART list's and the DS005

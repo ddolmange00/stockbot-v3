@@ -518,6 +518,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     inquiry: '조회공시',
     litigation: '소송 · 가처분',
     major_contract: '단일판매 · 공급계약',
+    material_agreement: '중요 계약 체결(8-K 1.01 · 기록만)',
+    control_change: '지배권 변경(8-K 5.01 · 기록만)',
     treasury_acquire: '자기주식 취득',
     free_share: '무상증자',
     merger_halt: '합병 심사 중 거래정지',

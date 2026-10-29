@@ -34,10 +34,15 @@
 //! # The stock grade's own table ([`StoryContext::Grade`], [`grade_story`])
 //!
 //! G2 strategy audit M5 (lead 10-18): the stock grade (`super::profile`, S · A · B · C) is cut
-//! from its own table, the same for every setup — earnings growth 0.20, the surprise 0.15, the
-//! filings 0.15, the theme's lead 0.15, the institutions' and foreigners' accumulation 0.10 + 0.10,
-//! the news' tone 0.15 [U] — never the candidate's context (a pullback context weighs no filing
-//! and no news: its grade would read a different stock). Its coverage rule is the story's.
+//! from its own table, the same for every setup — never the candidate's context (a pullback
+//! context weighs no filing and no news: its grade would read a different stock). The table is
+//! versioned by `super::profile::STOCK_GRADE_RULE`, not [`STORY_RULE`] (that rule is a token of
+//! the V1 packages' fingerprints, and the grade weighs no candidate). Since
+//! `stock-grade.2026-10-29.2` (lead 2026-10-29) it has no up/down-volume item: earnings growth
+//! 2/9, the surprise · the filings · the theme's lead · the news' tone 1/6 each, the large
+//! holders' net buying 1/9 — 10-18's 0.20 · 0.15 · 0.15 · 0.15 · 0.15 · 0.10 with the up/down
+//! volume's 0.10 left out, the rest in the same ratios [U] (`super::profile::STOCK_GRADE_RULE`
+//! states the measurement). The V2 / V3 stock stories keep their up/down volume.
 //!
 //! # The stock's own story under the V2 tables ([`StoryContext::Stock`], [`stock_story`])
 //!
@@ -61,6 +66,21 @@
 //! catalyst and the adverse filings 1/3; US earnings growth and quality · the surprise · the
 //! up/down volume · the catalyst and the adverse filings 1/4 each. An unknown item counts at
 //! 0.5 (`super::score::UnknownRule::Neutral`), and the story is in force whenever it has a score.
+//!
+//! # The stock's own story under the V4 tables ([`stock_story_v4`], 2026-10-29)
+//!
+//! Rule [`STORY_RULE_V4`], per market ([`StoryContext::StockKrV4`], [`StoryContext::StockUsV4`]):
+//! V3's items less the up/down volume (lead 2026-10-29, the grade diagnosis: its IC over the next
+//! five sessions KR −0.118 / −0.057, US −0.035 / −0.024, fit / holdout), the groups at equal
+//! weight over what is left [U]: KR earnings growth and quality 1/2 · the catalyst and the
+//! adverse filings 1/2; US earnings growth and quality 1/3 · the surprise 1/3 · the catalyst and
+//! the adverse filings 1/3 — each group split equally over its items; an unknown item at 0.5 as
+//! under V3 (the US catalyst reads no 8-K 1.01 since `story-inputs.2026-10-29.1`). Measured on
+//! `S` alone, the top tercile less the bottom over five sessions (the researcher's pre-specified
+//! G2, `scratchpad gradecheck\us\g23_out.txt`): US fit −0.31 → +0.00 %p (t 0.03), holdout
+//! +0.22 → +1.22 %p (t 3.93); KR fit −0.47 → +1.22 %p (t 4.14), holdout +0.50 → +0.81 %p
+//! (t 1.91). Not a clean holdout: the item ICs had been looked at before the variant was
+//! chosen; the live records re-check it weekly.
 //!
 //! # The company grade — 꿀종목 ([`honey_card`], 2026-10-26)
 //!
@@ -96,7 +116,9 @@ use super::score::{
 };
 use crate::policy_params::PPM;
 
-/// Rule version of this module (bump on any change of an item, anchor, weight or context).
+/// Rule version of this module (bump on any change of an item, anchor, weight or context) — the
+/// grade's own table excepted: [`StoryContext::Grade`] is versioned by
+/// `super::profile::STOCK_GRADE_RULE` (module doc).
 pub const STORY_RULE: &str = "story.2026-10-18.3";
 
 /// Rule version of the stock's own story ([`StoryContext::Stock`], the V2 table set's `S`).
@@ -105,6 +127,10 @@ pub const STORY_RULE_V2: &str = "story.2026-10-25.4";
 /// Rule version of the stock's own story per market under the V3 tables (module doc, "The
 /// stock's own story under the V3 tables").
 pub const STORY_RULE_V3: &str = "story.2026-10-26.5";
+
+/// Rule version of the stock's own story per market under the V4 tables (module doc, "The
+/// stock's own story under the V4 tables").
+pub const STORY_RULE_V4: &str = "story.2026-10-29.6";
 
 /// Rule version of the company grade (module doc, "The company grade — 꿀종목" and "The evidence
 /// gate").
@@ -293,6 +319,25 @@ const STOCK_US_V3: [Indicator; 6] = [
     adverse(125_000),
 ];
 
+/// KR's own story under the V4 tables (module doc, "The stock's own story under the V4 tables"):
+/// earnings growth and quality 1/2 · the catalyst and the adverse filings 1/2 [U].
+const STOCK_KR_V4: [Indicator; 4] = [
+    earn_growth(250_000),
+    quality(250_000),
+    catalyst(250_000),
+    adverse(250_000),
+];
+
+/// The US's own story under the V4 tables: earnings growth and quality 1/3 · the surprise 1/3 ·
+/// the catalyst and the adverse filings 1/3 [U].
+const STOCK_US_V4: [Indicator; 5] = [
+    earn_growth(166_667),
+    quality(166_667),
+    earn_surprise(333_333),
+    catalyst(166_667),
+    adverse(166_666),
+];
+
 /// KR's company grade (module doc, "The company grade — 꿀종목"): the earnings growth 1/3 · the
 /// cash quality and the earnings yield 1/3 · the catalyst, the treasury buying and no adverse
 /// filing 1/9 each [U].
@@ -316,15 +361,17 @@ const HONEY_US: [Indicator; 6] = [
     adverse(111_111),
 ];
 
-/// The stock grade's own table (module doc, G2 strategy audit M5): the same for every setup.
-const GRADE: [Indicator; 7] = [
-    earn_growth(200_000),
-    earn_surprise(150_000),
-    catalyst(150_000),
-    theme(150_000),
-    ud(100_000),
-    net(100_000),
-    news(150_000),
+/// The stock grade's own table (module doc, G2 strategy audit M5): the same for every setup; no
+/// up/down volume since `stock-grade.2026-10-29.2` (`super::profile::STOCK_GRADE_RULE`) — 10-18's
+/// weights with it left out, rescaled to 10⁶ in the same ratios (2/9 · 1/6 · 1/6 · 1/6 · 1/9 ·
+/// 1/6; the ppm remainder on the news).
+const GRADE: [Indicator; 6] = [
+    earn_growth(222_222),
+    earn_surprise(166_667),
+    catalyst(166_667),
+    theme(166_667),
+    net(111_111),
+    news(166_666),
 ];
 
 /// A candidate's story context: its playbook's family — or the stock grade's own table.
@@ -348,6 +395,10 @@ pub enum StoryContext {
     StockKrV3,
     /// The US's own story under the V3 tables ([`stock_story_v3`]).
     StockUsV3,
+    /// KR's own story under the V4 tables ([`stock_story_v4`]).
+    StockKrV4,
+    /// The US's own story under the V4 tables ([`stock_story_v4`]).
+    StockUsV4,
     /// KR's company grade ([`honey_card`]) — never a candidate's context, never combined.
     HoneyKr,
     /// The US company grade ([`honey_card`]).
@@ -386,6 +437,8 @@ impl StoryContext {
             StoryContext::Stock => "STOCK",
             StoryContext::StockKrV3 => "STOCK_KR_V3",
             StoryContext::StockUsV3 => "STOCK_US_V3",
+            StoryContext::StockKrV4 => "STOCK_KR_V4",
+            StoryContext::StockUsV4 => "STOCK_US_V4",
             StoryContext::HoneyKr => "HONEY_KR",
             StoryContext::HoneyUs => "HONEY_US",
         }
@@ -404,6 +457,8 @@ impl StoryContext {
             | StoryContext::Stock
             | StoryContext::StockKrV3
             | StoryContext::StockUsV3
+            | StoryContext::StockKrV4
+            | StoryContext::StockUsV4
             | StoryContext::HoneyKr
             | StoryContext::HoneyUs => 0,
         }
@@ -420,6 +475,8 @@ impl StoryContext {
             StoryContext::Stock => &STOCK,
             StoryContext::StockKrV3 => &STOCK_KR_V3,
             StoryContext::StockUsV3 => &STOCK_US_V3,
+            StoryContext::StockKrV4 => &STOCK_KR_V4,
+            StoryContext::StockUsV4 => &STOCK_US_V4,
             StoryContext::HoneyKr => &HONEY_KR,
             StoryContext::HoneyUs => &HONEY_US,
         }
@@ -454,6 +511,7 @@ impl StoryCard {
     pub fn in_force(&self) -> bool {
         self.score_ppm.is_some()
             && (self.rule == STORY_RULE_V3
+                || self.rule == STORY_RULE_V4
                 || self.rule == HONEY_RULE
                 || self.rule == HONEY_RULE_V1
                 || self.coverage_ppm >= STORY_IN_FORCE_PPM)
@@ -537,13 +595,40 @@ pub fn stock_story_v3(
         MarketId::Kr => StoryContext::StockKrV3,
         MarketId::Us => StoryContext::StockUsV3,
     };
+    neutral_story((STORY_RULE_V3, context), w_ppm, inputs, states)
+}
+
+/// The stock's own story card under the V4 tables (module doc, "The stock's own story under the
+/// V4 tables"): `market`'s items ([`StoryContext::StockKrV4`] / [`StoryContext::StockUsV4`]) on
+/// `inputs` and `states`, every unknown item at 0.5, weighed in `C` at `w_ppm` (the playbook
+/// table's column), rule [`STORY_RULE_V4`].
+pub fn stock_story_v4(
+    market: MarketId,
+    w_ppm: u32,
+    inputs: &[(&str, Option<f64>)],
+    states: &[(&str, &'static str, u32)],
+) -> StoryCard {
+    let context = match market {
+        MarketId::Kr => StoryContext::StockKrV4,
+        MarketId::Us => StoryContext::StockUsV4,
+    };
+    neutral_story((STORY_RULE_V4, context), w_ppm, inputs, states)
+}
+
+/// `context`'s card under `rule`, every unknown item at 0.5 (the V3 and V4 stock stories).
+fn neutral_story(
+    (rule, context): (&'static str, StoryContext),
+    w_ppm: u32,
+    inputs: &[(&str, Option<f64>)],
+    states: &[(&str, &'static str, u32)],
+) -> StoryCard {
     let Weighed {
         per_indicator,
         score_ppm,
         coverage_ppm,
     } = weigh_with(context.table(), inputs, states, &[], UnknownRule::Neutral);
     StoryCard {
-        rule: STORY_RULE_V3,
+        rule,
         context,
         w_ppm,
         per_item: per_indicator,

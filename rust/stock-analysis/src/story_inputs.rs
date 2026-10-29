@@ -16,7 +16,7 @@
 //! |---|---|---|---|---|
 //! | `earn_growth` | `eg_oi_yoy_pct` STAT % · `eg_rev_yoy_pct` STAT % · `eg_turnaround` QTY 1/0 · `eg_period` QTY `YYYYQ` · `eg_as_of` QTY `YYYYMMDD` · `eg_cause` | the newest three-month quarter or annual statement against the same period a year before, one currency; YoY = `(now / base − 1) × 100` over a positive base (a base ≤ 0: `BASE_NOT_POSITIVE`, `eg_turnaround` decides — loss to profit = 1); `eg_period` = fiscal year × 10 + quarter (4 = the annual statement) | `fundamental_periods` (DART) | same (SEC companyfacts) |
 //! | `earn_surprise` | `es_surprise_pct` STAT % · `es_period_end` QTY · `es_as_of` QTY · `es_cause` | `(actual − estimate) / |estimate| × 100` of EPS — US: the newest reported quarter against its consensus; KR ([`kr_surprise`]): the newest annual statement against the KIS house estimate of that year made before its receipt (`ESTIMATE_HISTORY_SHORT` while the estimate history starts after the result — `kr_est` from 2026-10); a result more than [`SURPRISE_STALE_DAYS`] (US quarter end) or [`KR_SURPRISE_STALE_DAYS`] (KR receipt) old is `SURPRISE_STALE` | `consensus.v1` `ESTIMATE` (`kis_estimate_perform`) | `consensus.v1` `SURPRISE` (Finnhub) |
-//! | `catalyst_filing` | `cf_severity` QTY · `cf_age` QTY sessions · `cf_count` QTY · `cf_as_of` QTY · `cf_cause` | the positive filings (`stock_strategy::disclosure::classify` severity > 0: 공급계약 +20 · 자기주식취득 +30 · 무상증자 +10 / 8-K 1.01 +20) received in the last [`CATALYST_SESSIONS`] sessions; the strongest by severity × (5 − age) / 5, its age (0 = the session); 0 when a covering feed has none | DART titles + DS005 | `sec_filings.v1` (coverage: the filer's read, `SEC_*` causes) |
+//! | `catalyst_filing` | `cf_severity` QTY · `cf_age` QTY sessions · `cf_count` QTY · `cf_as_of` QTY · `cf_cause` | the positive filings (`stock_strategy::disclosure::classify` severity > 0: 공급계약 +20 · 자기주식취득 +30 · 무상증자 +10; the US none — an 8-K 1.01 is recorded, not a positive, since `story-inputs.2026-10-29.1`) received in the last [`CATALYST_SESSIONS`] sessions; the strongest by severity × (5 − age) / 5, its age (0 = the session); 0 when a covering feed has none | DART titles + DS005 | `sec_filings.v1` (coverage: the filer's read, `SEC_*` causes) |
 //! | `news_tone` | `ns_as_of` QTY (the newest complete read day) · `ns_good_3d` · `ns_bad_3d` · `ns_neutral_3d` QTY · `ns_tone_rule` QTY ([`crate::news_tone::RULE_CODE`]) · `ns_cause` — **US only** (KR: no row; the runner counts at the decision, [`kr_news_tone`]) | the headlines published on the [`NEWS_RECENT_DAYS`] completed days before the newest read, by tone ([`crate::news_tone`]: 호재 · 악재 · 중립 — a code word list, no item text kept, nothing to an LLM; [`news_tone`]), every one of the days counted ([`news_windows`]); KR items only about the company searched ([`crate::news_relevance`]). News by content, not by count (정민님 2026-10-18 저녁 ②): no count, count ratio (retired at `.3`) or 60-day base (retired at `2026-10-19.1`, G2 strategy M9) is a story input | **nothing stored** (G2-T4 2026-10-19, terms K1 2.3: a count or tone derived from a Naver item may not outlive its 21 days, and features rows are append-only and pinned by the trials that read them — lead (b)): the runner reads the held `company_news.v1` KR rows ([`held_news`]) and counts the decision's windows ([`kr_news_tone`], the same rule as the screen and `news_activity`); a replay reaching before the days the store holds whole is `NEWS_ITEMS_PAST_TERMS_WINDOW` | `company_news.v1` US items (Finnhub: personal use, no retention limit — the addendum's C2), the same windows, stored |
 //! | `theme_lead` | `tl_themes` QTY · `tl_top_pct` STAT 0–1 · `tl_theme_ret20_pct` STAT % · `tl_weight_bp` QTY · `tl_as_of` QTY · `tl_cause` | the theme baskets that hold it (`crate::theme_baskets`), each basket's 20-session weighted return, ranked in the market: `tl_top_pct` = the share of themes above its best one (0 = the top theme); not held by any = `tl_themes` 0, `NOT_IN_THEME` | `kr_etf_holdings.v1` | N-PORT |
 //! | `smart_money_flow` | KR `sm_net5_adv_pct` STAT % · `sm_net20_adv_pct` STAT % · `sm_streak` QTY · US `sm_13f_change_pct` STAT % · `sm_flow_as_of` QTY · `sm_flow_cause` · both `sm_ud_ratio50` STAT · `sm_ud_cause` | KR: foreign + institution net KRW over the last 5 / 20 sessions ÷ the 20-session mean traded value × 100, and the consecutive sessions of a positive net; both: up-day volume ÷ down-day volume over the last [`UD_BARS`] bars | `investor_flows.v1` + D1 | 13F (`SOURCE_NOT_ACTIVE`) + D1 |
@@ -52,9 +52,13 @@ pub const SET_STORY: &str = "scrin_story";
 /// searched ([`crate::news_relevance`] — the retired Python's filter; news tone rule `2026-10-19.1`).
 /// `2026-10-19.3`: KR writes no `ns_*` row — the runner counts the held items at the decision
 /// ([`kr_news_tone`], lead 2026-10-19 (b)); cause 35 `NEWS_ITEMS_PAST_TERMS_WINDOW`.
-pub const STORY_RULE: &str = "story-inputs.2026-10-19.3";
+/// `2026-10-29.1`: the US `catalyst_filing` counts no 8-K 1.01 (+20 before) — the item is a
+/// record category (`stock_strategy::disclosure::MATERIAL_AGREEMENT`; lead 2026-10-29, measured:
+/// a US name with a 1.01 in the last five sessions trailed the setup pool by 1.2–1.7 % over five
+/// sessions), so a covered US name's catalyst is a known 0.
+pub const STORY_RULE: &str = "story-inputs.2026-10-29.1";
 /// [`STORY_RULE`] as the `rule` row's number.
-pub const STORY_RULE_CODE: i64 = 2_026_101_903;
+pub const STORY_RULE_CODE: i64 = 2_026_102_901;
 /// `feature_version` of every row of the set.
 pub const FEATURE_VERSION: &str = "1.0.0";
 
@@ -632,6 +636,23 @@ pub struct Classified {
 
 /// How far back a feed is complete: `Ok(day)` = from that day through the session.
 pub type FeedCoverage = Result<i32, Cause>;
+
+/// The US filings the story reads of `(day, form and items)` (`sec_filings.v1`, the kernel's
+/// spelling `8-K:3.02,9.01`): the adverse ones only — the primary classification, or a counted
+/// offering's. No US filing is a positive (an 8-K 1.01 is recorded, not the catalyst —
+/// `stock_strategy::disclosure::MATERIAL_AGREEMENT`, rule `2026-10-29.1`), so `catalyst_filing`
+/// over a covering feed is a known 0.
+pub fn us_classified<'a>(filings: impl IntoIterator<Item = (i32, &'a str)>) -> Vec<Classified> {
+    use stock_strategy::disclosure::{classify, classify_offering};
+    filings
+        .into_iter()
+        .filter_map(|(day, text)| {
+            let severity =
+                classify_offering(text).map_or_else(|| classify(text).severity, |c| c.severity);
+            (severity < 0).then_some(Classified { day, severity })
+        })
+        .collect()
+}
 
 /// Whether a feed decides "none" over a window starting `from`.
 fn none_decided(coverage: FeedCoverage, from: i32) -> Reading<()> {
@@ -1441,6 +1462,52 @@ mod tests {
         assert_eq!(short.severity, Err(Cause::WindowShort));
         let inactive = catalyst(&[], Err(Cause::SourceNotActive), &sessions);
         assert_eq!(inactive.severity, Err(Cause::SourceNotActive));
+    }
+
+    /// Rule `2026-10-29.1` (lead, the US grade diagnosis): an 8-K 1.01 — with 9.01 or with 2.03 —
+    /// is no positive, so a covered US name holding only such filings in the window has a known 0
+    /// catalyst (count 0), never the +20 it read before; an offering or a 3.02 is still the adverse
+    /// filing it was.
+    #[test]
+    fn a_us_material_agreement_is_no_catalyst() {
+        let sessions: Vec<i32> = [
+            "2026-10-12",
+            "2026-10-13",
+            "2026-10-14",
+            "2026-10-15",
+            "2026-10-16",
+        ]
+        .iter()
+        .copied()
+        .map(day)
+        .collect();
+        let filed = us_classified([
+            (day("2026-10-15"), "8-K:1.01,9.01"),
+            (day("2026-10-16"), "8-K:1.01,2.03"),
+            (day("2026-10-16"), "8-K:1.01,2.03,9.01"),
+        ]);
+        assert_eq!(filed, Vec::new());
+        let c = catalyst(&filed, Ok(day("2026-10-01")), &sessions);
+        assert_eq!(
+            (c.severity, c.count, c.as_of),
+            (Ok(0), Some(0), Some(day("2026-10-16")))
+        );
+        assert_eq!(
+            us_classified([
+                (day("2026-10-14"), "8-K:1.01,3.02"),
+                (day("2026-10-14"), "424B5:"),
+            ]),
+            [
+                Classified {
+                    day: day("2026-10-14"),
+                    severity: -40,
+                },
+                Classified {
+                    day: day("2026-10-14"),
+                    severity: -40,
+                },
+            ]
+        );
     }
 
     /// [`news_windows`] over the item counts (`news_activity`'s `recent_items` / `base_items`).

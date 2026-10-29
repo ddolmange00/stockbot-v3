@@ -129,6 +129,19 @@
 //!   bought while the price stood −0.024 t −3.8); KR's EPS surprise leaves KR's `S` (KIS states
 //!   FY estimates only from 2025-10: no surprise can be read before the FY2026 results).
 //! * PB-REV, PB-MOM and PB-EVT read their V2 tables.
+//!
+//! # The V4 set (2026-10-29, lead — the grade diagnosis's G2)
+//!
+//! [`ScoreTables::V4`], rule [`SCORE_RULE_V4`], pinned by
+//! [`crate::registry::policy::PLAYBOOK_SCORE_V4`]: the V3 tables row for row (unknown =
+//! neutral, the same playbook tables and `w`), and the stock's own story `S` without the
+//! up/down volume (`super::story::stock_story_v4`, rule `story::STORY_RULE_V4`): KR earnings
+//! growth and quality 1/2 · the catalyst and the adverse filings 1/2; US earnings growth and
+//! quality 1/3 · the surprise 1/3 · the catalyst and the adverse filings 1/3. Measured on `S`
+//! alone (the top tercile less the bottom over five sessions, `scratchpad gradecheck\us\g23_out.txt`):
+//! US fit −0.31 → +0.00 %p (t 0.03), holdout +0.22 → +1.22 %p (t 3.93); KR fit −0.47 → +1.22 %p
+//! (t 4.14), holdout +0.50 → +0.81 %p (t 1.91) — not a clean holdout (the item ICs had been
+//! looked at before the variant was chosen); the live records re-check it weekly.
 
 use std::cmp::Ordering;
 
@@ -148,6 +161,9 @@ pub const SCORE_RULE_V2: &str = "playbook_score.2026-10-25.10";
 /// Rule version of the [`ScoreTables::V3`] set (module doc, "The V3 set").
 pub const SCORE_RULE_V3: &str = "playbook_score.2026-10-26.11";
 
+/// Rule version of the [`ScoreTables::V4`] set (module doc, "The V4 set").
+pub const SCORE_RULE_V4: &str = "playbook_score.2026-10-29.12";
+
 /// The `f` an unknown row counts at under [`UnknownRule::Neutral`] (module doc, "The V3 set").
 pub const NEUTRAL_F_PPM: u32 = 500_000;
 
@@ -157,7 +173,7 @@ pub const NEUTRAL_F_PPM: u32 = 500_000;
 pub enum UnknownRule {
     /// Out of both sums (V1, V2): the score is the known rows' alone.
     Excluded,
-    /// In both sums at [`NEUTRAL_F_PPM`] (V3).
+    /// In both sums at [`NEUTRAL_F_PPM`] (V3, V4).
     Neutral,
 }
 
@@ -173,6 +189,9 @@ pub enum ScoreTables {
     /// The tables of rule [`SCORE_RULE_V3`] and story rule `story::STORY_RULE_V3` (module doc,
     /// "The V3 set"): unknown = neutral.
     V3,
+    /// V3's tables under rule [`SCORE_RULE_V4`] and story rule `story::STORY_RULE_V4` (module
+    /// doc, "The V4 set"): the stock story without the up/down volume.
+    V4,
 }
 
 impl ScoreTables {
@@ -182,23 +201,27 @@ impl ScoreTables {
     }
 
     /// The set a score pin names: [`crate::registry::policy::PLAYBOOK_SCORE_V2`] = V2,
-    /// [`crate::registry::policy::PLAYBOOK_SCORE_V3`] = V3, none = V1 (the resolver admits no
+    /// [`crate::registry::policy::PLAYBOOK_SCORE_V3`] = V3,
+    /// [`crate::registry::policy::PLAYBOOK_SCORE_V4`] = V4, none = V1 (the resolver admits no
     /// other id of the kind).
     pub fn of_pin(pin: Option<&crate::registry::policy::PolicyRef>) -> ScoreTables {
         match pin {
             Some(pin) if pin.id == crate::registry::policy::PLAYBOOK_SCORE_V2 => ScoreTables::V2,
             Some(pin) if pin.id == crate::registry::policy::PLAYBOOK_SCORE_V3 => ScoreTables::V3,
+            Some(pin) if pin.id == crate::registry::policy::PLAYBOOK_SCORE_V4 => ScoreTables::V4,
             _ => ScoreTables::V1,
         }
     }
 
     /// The set a card's [`ScoreCard::rule`] names ([`SCORE_RULE_V2`] = V2, [`SCORE_RULE_V3`] =
-    /// V3, else V1).
+    /// V3, [`SCORE_RULE_V4`] = V4, else V1).
     pub fn of_rule(rule: &str) -> ScoreTables {
         if rule == SCORE_RULE_V2 {
             ScoreTables::V2
         } else if rule == SCORE_RULE_V3 {
             ScoreTables::V3
+        } else if rule == SCORE_RULE_V4 {
+            ScoreTables::V4
         } else {
             ScoreTables::V1
         }
@@ -208,7 +231,7 @@ impl ScoreTables {
     pub const fn unknown_rule(self) -> UnknownRule {
         match self {
             ScoreTables::V1 | ScoreTables::V2 => UnknownRule::Excluded,
-            ScoreTables::V3 => UnknownRule::Neutral,
+            ScoreTables::V3 | ScoreTables::V4 => UnknownRule::Neutral,
         }
     }
 
@@ -218,6 +241,7 @@ impl ScoreTables {
             ScoreTables::V1 => SCORE_RULE,
             ScoreTables::V2 => SCORE_RULE_V2,
             ScoreTables::V3 => SCORE_RULE_V3,
+            ScoreTables::V4 => SCORE_RULE_V4,
         }
     }
 
@@ -227,12 +251,13 @@ impl ScoreTables {
             ScoreTables::V1 => super::story::STORY_RULE,
             ScoreTables::V2 => super::story::STORY_RULE_V2,
             ScoreTables::V3 => super::story::STORY_RULE_V3,
+            ScoreTables::V4 => super::story::STORY_RULE_V4,
         }
     }
 
     /// The table `playbook` is scored by in `regime` under this set ([`table_in`] for V1, the
-    /// playbook's one [`TableV2`] for V2 and V3 — every playbook has one); `None` = no table
-    /// (PB-EVT under V1).
+    /// playbook's one [`TableV2`] for V2, V3 and V4 — V4 reads V3's, every playbook has one);
+    /// `None` = no table (PB-EVT under V1).
     pub fn table(
         self,
         playbook: Playbook,
@@ -241,7 +266,7 @@ impl ScoreTables {
         match self {
             ScoreTables::V1 => table_in(playbook, regime),
             ScoreTables::V2 => Some(table_v2(playbook).rows),
-            ScoreTables::V3 => Some(table_v3(playbook).rows),
+            ScoreTables::V3 | ScoreTables::V4 => Some(table_v3(playbook).rows),
         }
     }
 }
@@ -2149,7 +2174,8 @@ pub fn score_combined(
 /// the playbook's context story and the regime's table; under V2 the playbook's one table and the
 /// stock's own story `S` ([`super::story::stock_story`]) at the table's `w`; under V3 the same
 /// with `market`'s own story items ([`super::story::stock_story_v3`]) and every unknown row
-/// neutral (module doc, "The V3 set"). The stock grade's
+/// neutral (module doc, "The V3 set"); under V4 V3's tables and the V4 story
+/// ([`super::story::stock_story_v4`], module doc "The V4 set"). The stock grade's
 /// card beside it ([`ScoreCard::grade_story`], what the trade profile is cut from) is the grade
 /// table's under both sets: the held lot's profile reads the same table (`stock-features`
 /// `held_story`). `None` when the set has no table for the playbook (PB-EVT under V1).
@@ -2172,6 +2198,12 @@ pub fn score_combined_in(
             super::story::stock_story(table_v2(playbook).w_story_ppm, story_inputs, story_states)
         }
         ScoreTables::V3 => super::story::stock_story_v3(
+            market,
+            table_v3(playbook).w_story_ppm,
+            story_inputs,
+            story_states,
+        ),
+        ScoreTables::V4 => super::story::stock_story_v4(
             market,
             table_v3(playbook).w_story_ppm,
             story_inputs,

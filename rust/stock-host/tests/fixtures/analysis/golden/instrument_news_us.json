@@ -430,13 +430,13 @@
               "what": "8-K · 1.01 중요계약 체결 · 2.03 직접금융 의무·부외약정 · 7.01 Regulation FD 공시"
             },
             "kernel": {
-              "category": "major_contract",
+              "category": "material_agreement",
               "effects": [
-                "CATALYST"
+                "NONE"
               ],
-              "matched_keyword": "8-K Item 1.01",
+              "matched_keyword": "8-K Item 1.01 (기록: 중요 계약 체결)",
               "reversed": false,
-              "severity": 20
+              "severity": 0
             },
             "market": "US",
             "provider_text": null,
@@ -472,9 +472,9 @@
               }
             ],
             "title": "8-K · 1.01 중요계약 체결 · 2.03 직접금융 의무·부외약정 · 7.01 Regulation FD 공시",
-            "tone": "GOOD",
+            "tone": "NEUTRAL",
             "tone_terms": [
-              "8-K Item 1.01"
+              "8-K Item 1.01 (기록: 중요 계약 체결)"
             ],
             "type": "DISCLOSURE"
           }

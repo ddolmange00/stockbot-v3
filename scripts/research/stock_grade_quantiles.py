@@ -6,8 +6,9 @@
 무엇을 재나:
 * 표본 = features lake 의 `scrin_story` 실행 전부(시장별 `features/market=<M>/scope=INSTRUMENT/set=scrin_story`, 기간마다 CURRENT 세대) —
   (종목, 실행 시각) 한 행 = 한 번의 등급 판정. 같은 시각의 같은 열이 여럿이면 가장 늦게 쓰인 행(available_at_ns 최대).
-* S = 등급 전용 표(`stock-strategy` `playbook::story::StoryContext::Grade`, story.2026-10-18.3)로 자른 스토리 점수 — 실적 성장 .20 ·
-  서프라이즈 .15 · 중요 공시 .15 · 테마 주도 .15 · 수급 .10 + .10 · 뉴스 어조 .15. 항목 정규화는 `playbook::story::readings` 와 같다
+* S = 등급 전용 표(`stock-strategy` `playbook::story::StoryContext::Grade`, stock-grade.2026-10-29.2)로 자른 스토리 점수 — 실적 성장
+  2/9 · 서프라이즈 · 중요 공시 · 테마 주도 · 뉴스 어조 1/6 씩 · 큰손 순매수 1/9(상승일 ÷ 하락일 거래량은 10-29 부터 등급 항목 아님 —
+  10-18 의 .20 · .15 · .15 · .15 · .10 · .15 비율 그대로). 항목 정규화는 `playbook::story::readings` 와 같다
   (아래 `ITEMS` — Rust 를 바꾸면 여기도 바꾸고 `selfcheck` 가 `golden_story` 의 등급 시험 값을 다시 맞춘다). 아는 항목 가중 합이
   0.5 미만이면 등급 없음(`STORY_COVERAGE_LOW`), 아는 항목 0 이면 `STORY_NO_KNOWN_ITEM` — 둘 다 분위에서 빠지고 수만 센다.
 * 보고: 시장별 실행 수 · 등급 없음 비율(원인별) · 등급이 선 S 의 분위(p5 … p95) · 지금 문턱(S ≥ .75 · A ≥ .55 · B ≥ .35)이 만드는
@@ -86,10 +87,6 @@ def item_theme(col, market):
     return linear(col("tl_top_pct"), 0.5, 0.1)
 
 
-def item_ud(col, market):
-    return linear(col("sm_ud_ratio50"), 1.0, 1.5)
-
-
 def item_net(col, market):
     return linear(col("sm_net20_adv_pct" if market == "KR" else "sm_13f_change_pct"), 0.0, 20.0)
 
@@ -104,15 +101,14 @@ def item_news(col, market):
     return linear(good - bad, -2.0, 2.0)
 
 
-# story::GRADE — (item, weight, f).
+# story::GRADE (stock-grade.2026-10-29.2) — (item, weight, f); the Rust ppm weights.
 ITEMS = (
-    ("earn_growth", 0.20, item_earn_growth),
-    ("earn_surprise", 0.15, item_surprise),
-    ("catalyst_filing", 0.15, item_catalyst),
-    ("theme_lead", 0.15, item_theme),
-    ("smart_money_ud_ratio", 0.10, item_ud),
-    ("smart_money_net_buy", 0.10, item_net),
-    ("news_tone", 0.15, item_news),
+    ("earn_growth", 0.222222, item_earn_growth),
+    ("earn_surprise", 0.166667, item_surprise),
+    ("catalyst_filing", 0.166667, item_catalyst),
+    ("theme_lead", 0.166667, item_theme),
+    ("smart_money_net_buy", 0.111111, item_net),
+    ("news_tone", 0.166666, item_news),
 )
 
 
@@ -137,9 +133,9 @@ def selfcheck() -> int:
     cols = {"eg_oi_yoy_pct": 50.0, "cf_count": 1.0, "cf_severity": 30.0, "cf_age": 0.0, "tl_themes": 1.0,
             "tl_top_pct": 0.1, "ns_tone_rule": float(NEWS_TONE_RULE_CODE), "ns_good_3d": 2.0, "ns_bad_3d": 0.0}
     s, cov, cause = grade_score(cols.get, "KR")
-    assert cause is None and abs(s - 1.0) < 1e-12 and abs(cov - 0.65) < 1e-12, (s, cov, cause)
+    assert cause is None and abs(s - 1.0) < 1e-12 and abs(cov - 0.722222) < 1e-12, (s, cov, cause)
     assert linear(0.0, -2.0, 2.0) == 0.5, "no headline = 0.5"
-    print("selfcheck ok: S 1.0 coverage 0.65 (golden_story)")
+    print("selfcheck ok: S 1.0 coverage 0.722222 (golden_story)")
     return 0
 
 

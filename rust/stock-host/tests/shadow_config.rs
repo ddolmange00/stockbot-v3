@@ -3361,7 +3361,7 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
     assert!(unpinned.setup_priority().is_none());
     assert_eq!(
         read.rows().len(),
-        31 + 28 + 3 + 12 + 6 + 25 + 31 + 5 + 31 + 36 + 33 + 33 + 3 + 13 + 36,
+        31 + 28 + 3 + 12 + 6 + 25 + 31 + 5 + 31 + 36 + 33 + 33 + 3 + 13 + 36 + 33,
         "the 31 runner pairs (decision c: A4 and E2 out), their 28 rows carried into the STR-32 \
          playbook versions (PREREGISTERED), and the 3 PB-EVT rows of S07 / S08 1.1.0 under the \
          playbook PM (lead 46 C3 review 3, e5337c5d8), and S04 1.6.0's 12 rows carried into 1.6.1 \
@@ -3371,7 +3371,7 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
          and the V6 package round's 31 rows carried (FLOW-1018 §1-9, T1.9: S03S / S06 / S09 \
          1.3.0 on SWING_PM_V6, S04R / S08 1.2.0 with the T4 entry hold, S04 1.7.0 and S07 / S10 \
          1.2.0 on the setup type table) and its 5 new-pair rows (S12 C7 / C8 / D4, S13 E5, S14 F4 \
-         1.0.0, ranked 32-36), and the FIX-1021 round's 31 rows carried (resting limits at E, no setup hold: S04 1.8.0, S04R 1.3.0, S03S / S06 / S09 1.4.0, S10 1.3.0, S12 1.1.0), and FIX-1025 C6(d)'s V2-pin round's 36 rows carried (S03S / S06 / S09 1.5.0, S04 1.9.0, S04R / S10 1.4.0, S07 / S08 1.3.0, S12 1.2.0, S13 / S14 1.1.0), and the V3-pin round's 33 rows carried (S03S / S06 / S09 1.6.0, S04 1.10.0, S04R / S10 1.5.0, S12 1.3.0, S13 / S14 1.2.0 - only the score pin moves), and the 10-28 round's 33 rows carried (S03S / S06 / S09 1.7.0, S04 1.11.0, S04R / S10 1.6.0, S12 1.4.0, S13 / S14 1.3.0 - the stock grade gate declared), and the follow-up round's 3 rows carried (S07 / S08 1.4.0 - the gate read without a card), and the pre-breakout round's 13 rows carried (S04 1.12.0, S13 1.4.0 - the version only), and the 10-29 cushion round's 36 rows carried (S03S / S06 / S09 1.8.0, S04 1.13.0, S04R / S10 1.7.0, S07 / S08 / S12 / S13 1.5.0, S14 1.4.0 - hard_stop_cushion_atr 1.0, a new pm axis)"
+         1.0.0, ranked 32-36), and the FIX-1021 round's 31 rows carried (resting limits at E, no setup hold: S04 1.8.0, S04R 1.3.0, S03S / S06 / S09 1.4.0, S10 1.3.0, S12 1.1.0), and FIX-1025 C6(d)'s V2-pin round's 36 rows carried (S03S / S06 / S09 1.5.0, S04 1.9.0, S04R / S10 1.4.0, S07 / S08 1.3.0, S12 1.2.0, S13 / S14 1.1.0), and the V3-pin round's 33 rows carried (S03S / S06 / S09 1.6.0, S04 1.10.0, S04R / S10 1.5.0, S12 1.3.0, S13 / S14 1.2.0 - only the score pin moves), and the 10-28 round's 33 rows carried (S03S / S06 / S09 1.7.0, S04 1.11.0, S04R / S10 1.6.0, S12 1.4.0, S13 / S14 1.3.0 - the stock grade gate declared), and the follow-up round's 3 rows carried (S07 / S08 1.4.0 - the gate read without a card), and the pre-breakout round's 13 rows carried (S04 1.12.0, S13 1.4.0 - the version only), and the 10-29 cushion round's 36 rows carried (S03S / S06 / S09 1.8.0, S04 1.13.0, S04R / S10 1.7.0, S07 / S08 / S12 / S13 1.5.0, S14 1.4.0 - hard_stop_cushion_atr 1.0, a new pm axis), and the 10-29 V4-pin round's 33 rows carried (S03S / S06 / S09 1.9.0, S04 1.14.0, S04R / S10 1.8.0, S12 / S13 1.6.0, S14 1.5.0 - only the score pin moves)"
     );
     let a2 = read
         .row(

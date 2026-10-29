@@ -10,7 +10,8 @@ use stock_domain::market::MarketId;
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{
     self, BRK, BRK_PB, COVERAGE_CAP_PPM, Grade, IndicatorStatus, MOM, Norm, PULL, REV,
-    RegimeBucket, SCORE_RULE, SCORE_RULE_V2, SCORE_RULE_V3, ScoreCard, ScoreTables, all_tables,
+    RegimeBucket, SCORE_RULE, SCORE_RULE_V2, SCORE_RULE_V3, SCORE_RULE_V4, ScoreCard, ScoreTables,
+    all_tables,
     all_tables_v2, all_tables_v3, allocation_order, group_of, table, table_in, table_v2, table_v3,
 };
 
@@ -1150,4 +1151,84 @@ fn a_v3_card_counts_the_unknown_rows_neutral() {
         "no known row: no score, neutral or not"
     );
     assert_eq!(blank.grade, Grade::D);
+}
+
+/// The V4 set (2026-10-29, the grade diagnosis's G2): V3's tables row for row, unknown neutral,
+/// and the stock story without the up/down volume — KR earnings growth and quality 1/2 · the
+/// catalyst and the adverse filings 1/2; US earnings growth and quality 1/3 · the surprise 1/3 ·
+/// the catalyst and the adverse filings 1/3. A PB-PULL card (`trend_d1_hh_hl` f 0.8, the rest
+/// neutral: `P = 512,500`) with earnings growth known at 1 and the up/down volume supplied at 1.5
+/// (f 1 if it were read): US `S = ⌊166,667 + 833,333 × 0.5⌋ = 583,333`, `C = ⌊0.3 × 583,333 +
+/// 0.7 × 512,500⌋ = 533,749`; KR `S = 250,000 + 750,000 × 0.5 = 625,000`, `C = 546,250`.
+#[test]
+fn the_v4_set_reads_v3s_tables_and_a_story_without_the_up_down_volume() {
+    use stock_strategy::playbook::story::{
+        ADVERSE_CLEAR, CATALYST_FILING, EARN_GROWTH, EARN_SURPRISE, QUALITY, SMART_MONEY_UD,
+        STORY_RULE_V4, StoryContext,
+    };
+    assert_eq!(SCORE_RULE_V4, "playbook_score.2026-10-29.12");
+    assert_eq!(STORY_RULE_V4, "story.2026-10-29.6");
+    assert_eq!(ScoreTables::of_rule(SCORE_RULE_V4), ScoreTables::V4);
+    assert_eq!(ScoreTables::V4.rule(), SCORE_RULE_V4);
+    assert_eq!(ScoreTables::V4.story_rule(), STORY_RULE_V4);
+    assert_eq!(ScoreTables::V4.unknown_rule(), score::UnknownRule::Neutral);
+    for playbook in Playbook::ALL {
+        for bucket in [None, Some(RegimeBucket::HighVol)] {
+            assert_eq!(
+                ScoreTables::V4.table(playbook, bucket),
+                ScoreTables::V3.table(playbook, bucket),
+                "{playbook:?}"
+            );
+        }
+    }
+    let weights = |context: StoryContext| {
+        context
+            .table()
+            .iter()
+            .map(|row| (row.id, row.weight_ppm))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        weights(StoryContext::StockKrV4),
+        [
+            (EARN_GROWTH, 250_000),
+            (QUALITY, 250_000),
+            (CATALYST_FILING, 250_000),
+            (ADVERSE_CLEAR, 250_000)
+        ]
+    );
+    assert_eq!(
+        weights(StoryContext::StockUsV4),
+        [
+            (EARN_GROWTH, 166_667),
+            (QUALITY, 166_667),
+            (EARN_SURPRISE, 333_333),
+            (CATALYST_FILING, 166_667),
+            (ADVERSE_CLEAR, 166_666)
+        ]
+    );
+    let pull: Vec<(&str, &'static str, u32)> = vec![("trend_d1_hh_hl", "TEST", 800_000)];
+    let story: Vec<(&str, &'static str, u32)> = vec![(EARN_GROWTH, "TEST", 1_000_000)];
+    for (market, context, s_ppm, c_ppm) in [
+        (MarketId::Us, StoryContext::StockUsV4, 583_333, 533_749),
+        (MarketId::Kr, StoryContext::StockKrV4, 625_000, 546_250),
+    ] {
+        let card = score::score_combined_in(
+            ScoreTables::V4,
+            market,
+            Playbook::Pull,
+            None,
+            (&[], &pull),
+            (&[(SMART_MONEY_UD, Some(1.5))], &story),
+        )
+        .expect("a V4 table");
+        assert_eq!(card.rule, SCORE_RULE_V4);
+        assert_eq!(card.playbook_score_ppm, Some(512_500));
+        let s = card.story.as_ref().expect("the story");
+        assert_eq!((s.rule, s.context), (STORY_RULE_V4, context));
+        assert!(s.in_force(), "a V4 story with a score is in force");
+        assert!(s.per_item.iter().all(|item| item.id != SMART_MONEY_UD));
+        assert_eq!(s.score_ppm, Some(s_ppm), "{market:?}");
+        assert_eq!(card.score_ppm, Some(c_ppm), "{market:?}");
+    }
 }

@@ -1938,6 +1938,25 @@ pub(super) fn interest_parts(read: &RuntimeRead, market: &str) -> (Vec<String>, 
     (held, open)
 }
 
+/// The runner's priority names in `market` (`stock-surface interest-symbols --priority-out`, lead
+/// 2026-10-29 — what `stock-filings finnhub-earnings` reads first): the held venue symbols
+/// ([`interest_parts`]' first part), then the open candidates at the scenario stage
+/// (`SCENARIO_READY`) not held, each symbol once.
+pub(super) fn interest_priority(read: &RuntimeRead, market: &str) -> Vec<String> {
+    let (held, _) = interest_parts(read, market);
+    let ready = market_candidates(read, market, true)
+        .into_iter()
+        .filter(|(candidate, _)| {
+            matches!(
+                candidate.record.state,
+                stock_domain::candidate::CandidateState::ScenarioReady
+            )
+        })
+        .map(|(candidate, _)| candidate.instrument_id.as_str());
+    let scenario = venue_symbols(read, market, ready, &held);
+    held.into_iter().chain(scenario).collect()
+}
+
 /// The venue symbols of `ids` in `market`, in order, each once and none of `known`.
 fn venue_symbols<'a>(
     read: &RuntimeRead,

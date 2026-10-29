@@ -58,8 +58,8 @@ fn screen_inputs_rule_version_golden() {
     assert_eq!(SCREEN_INPUTS_RULE, "screen-inputs.2026-10-19.1");
     assert_eq!(JUNK_RULE, "junk.2026-10-18.1");
     assert_eq!(JUNK_RULE_CODE, 2_026_101_801);
-    assert_eq!(STORY_RULE, "story-inputs.2026-10-19.3");
-    assert_eq!(STORY_RULE_CODE, 2_026_101_903);
+    assert_eq!(STORY_RULE, "story-inputs.2026-10-29.1");
+    assert_eq!(STORY_RULE_CODE, 2_026_102_901);
     assert_eq!(
         RULES
             .map(|(field, code)| format!("{field}:{code}"))
@@ -725,15 +725,11 @@ fn the_grade_fill_plans_the_runners_names_only() {
             Some("EXIT_0".to_owned())
         )
     );
-    // The up/down volume needs 50 bars (the synthetic market holds 24): missing, its cause kept,
-    // nothing asked (no one-name producer).
-    assert_eq!(
-        state_of("100005", story::SMART_MONEY_UD),
-        (
-            gi::MISSING.to_owned(),
-            Some("D1_HISTORY_SHORT".to_owned()),
-            None
-        )
+    // The up/down volume is no grade item since `stock-grade.2026-10-29.2`: no record names it.
+    assert!(
+        records
+            .iter()
+            .all(|r| r.items.iter().all(|i| i.item != story::SMART_MONEY_UD))
     );
     assert_eq!(
         state_of("100007", story::EARN_GROWTH).1.as_deref(),
