@@ -2979,10 +2979,8 @@ mod tests {
 
     /// An empty canonical lake of this test's own.
     fn lake(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "scenario-basis-{name}-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("scenario-basis-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("lake root");
         root
@@ -3038,7 +3036,11 @@ mod tests {
             .recv_timeout(Duration::from_secs(20))
             .expect("a KR request on a current book takes no lock");
         assert_eq!(kr.basis, first.basis);
-        assert_eq!(books.kr.reads.load(Relaxed), reads, "a current book is not read");
+        assert_eq!(
+            books.kr.reads.load(Relaxed),
+            reads,
+            "a current book is not read"
+        );
         let us = spawn_on_basis(&root, MarketId::Us)
             .recv_timeout(Duration::from_secs(20))
             .expect("a US request never waits on a KR read");
@@ -3083,7 +3085,11 @@ mod tests {
         let again = bare(&root).on_basis("005930", MarketId::Kr, now());
         assert_eq!(again.basis, first.basis, "the same reason, word for word");
         assert_eq!(again.not_read, first.not_read);
-        assert_eq!(books.kr.reads.load(Relaxed), 1, "the unchanged key is not read again");
+        assert_eq!(
+            books.kr.reads.load(Relaxed),
+            1,
+            "the unchanged key is not read again"
+        );
 
         // The ledger key moves: read again.
         unreadable_actions(&root, MarketId::Kr, 2);

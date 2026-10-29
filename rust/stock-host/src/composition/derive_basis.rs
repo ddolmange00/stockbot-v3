@@ -416,9 +416,8 @@ impl PriceBasisBook {
         let Some(root) = self.root.as_deref() else {
             return Ok(true);
         };
-        let actions_read = price_basis::ledger_key(root, market).map_err(|error| {
-            format!("{CORPORATE_ACTIONS_DATASET} {}: {error}", market.code())
-        })?;
+        let actions_read = price_basis::ledger_key(root, market)
+            .map_err(|error| format!("{CORPORATE_ACTIONS_DATASET} {}: {error}", market.code()))?;
         let Some(held) = self.markets.get(market.code()) else {
             return Ok(false);
         };
