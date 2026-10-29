@@ -139,9 +139,9 @@
 //! growth and quality 1/2 · the catalyst and the adverse filings 1/2; US earnings growth and
 //! quality 1/3 · the surprise 1/3 · the catalyst and the adverse filings 1/3. Measured on `S`
 //! alone (the top tercile less the bottom over five sessions, `scratchpad gradecheck\us\g23_out.txt`):
-//! US holdout +0.22 → +1.22 %p (t 3.93); KR fit −0.47 → +1.22 %p (t 4.14), holdout +0.50 → +0.81
-//! %p (t 1.91) — not a clean holdout (the item ICs had been looked at before the variant was
-//! chosen); the live records re-check it weekly.
+//! US fit −0.31 → +0.00 %p (t 0.03), holdout +0.22 → +1.22 %p (t 3.93); KR fit −0.47 → +1.22 %p
+//! (t 4.14), holdout +0.50 → +0.81 %p (t 1.91) — not a clean holdout (the item ICs had been
+//! looked at before the variant was chosen); the live records re-check it weekly.
 
 use std::cmp::Ordering;
 

@@ -77,9 +77,10 @@
 //! the adverse filings 1/3 — each group split equally over its items; an unknown item at 0.5 as
 //! under V3 (the US catalyst reads no 8-K 1.01 since `story-inputs.2026-10-29.1`). Measured on
 //! `S` alone, the top tercile less the bottom over five sessions (the researcher's pre-specified
-//! G2, `scratchpad gradecheck\us\g23_out.txt`): US holdout +0.22 → +1.22 %p (t 3.93); KR fit
-//! −0.47 → +1.22 %p (t 4.14), holdout +0.50 → +0.81 %p (t 1.91). Not a clean holdout: the item
-//! ICs had been looked at before the variant was chosen; the live records re-check it weekly.
+//! G2, `scratchpad gradecheck\us\g23_out.txt`): US fit −0.31 → +0.00 %p (t 0.03), holdout
+//! +0.22 → +1.22 %p (t 3.93); KR fit −0.47 → +1.22 %p (t 4.14), holdout +0.50 → +0.81 %p
+//! (t 1.91). Not a clean holdout: the item ICs had been looked at before the variant was
+//! chosen; the live records re-check it weekly.
 //!
 //! # The company grade — 꿀종목 ([`honey_card`], 2026-10-26)
 //!
