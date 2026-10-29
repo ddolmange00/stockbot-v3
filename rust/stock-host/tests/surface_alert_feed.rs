@@ -1182,6 +1182,150 @@ fn golden_interest_list() {
     assert_eq!(actual, expected, "golden interest_list differs");
 }
 
+/// The US feed at the live deployment's scale — a read-only count of its `runtime.sqlite` on
+/// 2026-10-29 (US: 2,469 open candidates ready, 21,016 closed in the window, 8,875 of them listed
+/// before they closed, 14,733 of them drops; 76,112 arms) — timed, its parts as the serve log
+/// writes them (`SLOW_PARTS`, a read of a second or more). Timing only: `cargo test -p stock-host
+/// --test surface_alert_feed -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing at production scale (--ignored --nocapture)"]
+fn us_feed_at_production_scale() {
+    const SYMBOLS: usize = 2_500;
+    const CLOSES: usize = 8;
+    let mut world = World::new();
+    world.initialize(&kr());
+    let mut registry = CandidateRegistry::new();
+    let mut open = Vec::new();
+    for s in 0..SYMBOLS {
+        let instrument = format!("US:Z{s:04}");
+        let mut t = BASE_NS - 6 * 24 * HOUR + i64::try_from(s).unwrap();
+        for k in 0..CLOSES {
+            let id = discover(&mut registry, &instrument, t);
+            // Half listed (a scenario ready, then armed) before they close; a quarter superseded
+            // (no drop row), the rest drops.
+            if k % 2 == 0 {
+                ready_and_armed(
+                    &mut registry,
+                    &id,
+                    &format!("z{s}-{k}"),
+                    (t + HOUR, t + 2 * HOUR),
+                );
+            }
+            let why = if k % 4 == 3 {
+                CandidateTerminalReason::Superseded
+            } else {
+                CandidateTerminalReason::StructureLost
+            };
+            registry.close(&id, why, t + 3 * HOUR).unwrap();
+            t += 4 * HOUR;
+        }
+        let id = discover(&mut registry, &instrument, t);
+        ready_and_armed(
+            &mut registry,
+            &id,
+            &format!("z{s}"),
+            (t + HOUR, t + 2 * HOUR),
+        );
+        open.push(id);
+    }
+    let candidates: Vec<CandidateCommit> = registry
+        .records()
+        .into_iter()
+        .map(|record| CandidateCommit {
+            record,
+            expected_row_version: None,
+        })
+        .collect();
+    let seq = world.runtime().runner_state().unwrap().issued_seq;
+    let now = world.tick();
+    let tick = TickCommit {
+        tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
+        issued_seq: seq,
+        day: Default::default(),
+        execution_cursor: None,
+        candidates,
+        families: Vec::new(),
+        allocations: Vec::new(),
+        positions: Vec::new(),
+        plans: Vec::new(),
+        cancels: Vec::new(),
+        holds: Vec::new(),
+        human: Vec::new(),
+        human_waits: Vec::new(),
+        judge_view: Vec::new(),
+    };
+    world
+        .runtime()
+        .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+        .unwrap();
+    // The arms: 76,000 instants six seconds apart over the window, the open candidates in turn.
+    {
+        use stock_domain::sqlite::day_records::{AlertEvent, write_alert_event};
+        let mut conn = world.db(stock_runtime::lifecycle::ServiceKind::Runtime);
+        let tx = conn.transaction().unwrap();
+        for n in 0..76_000_i64 {
+            let id = &open[usize::try_from(n).unwrap() % open.len()];
+            write_alert_event(
+                &tx,
+                &AlertEvent {
+                    market: "US".into(),
+                    kind: "CANDIDATE_ARMED".into(),
+                    subject: id.as_str().into(),
+                    symbol: Some(id.instrument_id().to_string()),
+                    session: "2023-11-14".into(),
+                    at_ns: BASE_NS - 6 * 24 * HOUR + n * 6_000_000_000,
+                    code: "W01".into(),
+                    detail_json: json!({"strategy": "W01@1.0.0"}).to_string(),
+                },
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let now = world.tick();
+    world
+        .runtime()
+        .write_runtime_heartbeat(4101, 7, ExecutionMode::Shadow, now)
+        .unwrap();
+    let path = world.dir.0.join("shadow_config.json");
+    let instruments: Vec<Value> = (0..SYMBOLS)
+        .map(|s| json!({"instrument_id": format!("US:Z{s:04}"), "venue_symbol": {"market": "US", "symbol": format!("Z{s:04}"), "valid_from_ns": 0, "valid_to_ns": null}}))
+        .collect();
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&json!({"schema": "shadow_config.v1", "instruments": instruments}))
+            .unwrap(),
+    )
+    .unwrap();
+    let root = world.dir.0.join("repo");
+    std::fs::create_dir_all(root.join("data/state")).unwrap();
+    let logs = world.dir.0.join("logs");
+    stock_host::surface_http::blocking::set_log_dir(logs.clone());
+    let config = RuntimeConfig {
+        state_dirs: vec![world.dir.0.clone()],
+        shadow_configs: vec![path],
+    };
+    for pass in 1..=2 {
+        let started = std::time::Instant::now();
+        let (data, _) = alert_feed::feed(
+            &config,
+            &NameIndex::default(),
+            &root,
+            Some("US"),
+            NOW_US,
+        )
+        .unwrap();
+        eprintln!(
+            "US feed pass {pass}: {} ms · ③ {}",
+            started.elapsed().as_millis(),
+            data["counts"]["CANDIDATE"]
+        );
+    }
+    for entry in std::fs::read_dir(&logs).into_iter().flatten().flatten() {
+        eprintln!("{}", std::fs::read_to_string(entry.path()).unwrap_or_default());
+    }
+}
+
 /// FIX-1029 (KR-PAPER-1 006280 · 000080, 10-26–28: 239 refusals of their stop-loss sells, none on
 /// the desk): a PM sell refused — by execd's preflight (`QUOTE_STALE`: a book 90 s old against the
 /// deployment's 60 s) or by the venue (`Rejected`, KIS paper's `90000000` as `broker_rejection`
