@@ -915,7 +915,7 @@ fn a_polled_block_filing_blocks_new_risk_the_same_session() {
 #[test]
 fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read() {
     use stock_features::disclosure_readings::{
-        CatalystReading, DAY_UNREAD_CAUSE, SEC_SOURCE, catalyst, decision_day,
+        CatalystReading, DAY_UNREAD_CAUSE, SEC_SOURCE, catalyst, catalyst_reading, decision_day,
     };
     use stock_features::{DisclosureFeed, DisclosureSource, ListReceipt, SecReceipt};
     let calendar = calendar();
@@ -1020,8 +1020,9 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
             other => panic!("{other:?}"),
         }
     }
-    // The US: the day's 8-Ks (decision day = the New York date, 2026-09-21 at 21:08 EDT); 1.01
-    // is the positive the KR supply contract is.
+    // The US: the day's 8-Ks (decision day = the New York date, 2026-09-21 at 21:08 EDT); a 1.01
+    // is held as the day's filing and is no positive (a record category since 2026-10-29): the
+    // catalyst is a known 0.
     let us = |polled: Vec<stock_strategy::disclosure::PolledFiling>, receipts: Vec<SecReceipt>| {
         DisclosureSource {
             feed: DisclosureFeed::SecReceipts(receipts),
@@ -1037,20 +1038,26 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
         )],
         Vec::new(),
     );
-    match catalyst(
+    let reading = catalyst(
         Some(&agreement),
         &[],
         day(MarketId::Us, admitted),
         MarketId::Us,
         admitted,
-    ) {
+    );
+    match &reading {
         CatalystReading::Read { today, source, .. } => {
             assert_eq!(today.len(), 1);
-            assert!(today[0].classification.severity > 0, "{today:?}");
+            assert_eq!(today[0].classification.category, "material_agreement");
+            assert_eq!(today[0].classification.severity, 0, "{today:?}");
             assert_eq!(source.as_deref(), Some(SEC_SOURCE));
         }
         other => panic!("{other:?}"),
     }
+    assert_eq!(
+        catalyst_reading(&reading).expect("a filing of the day held"),
+        0.0
+    );
     // The US without an 8-K today: the instrument's SEC fetch receipt of the New York decision
     // day covers it; none — unread.
     let fetched = admitted - 600 * NS;

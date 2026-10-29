@@ -42,7 +42,7 @@
 //! items as the KR category of the same event (`stock_strategy::disclosure::SEC_8K_ITEMS` —
 //! 4.02 / 1.03 block and exit, 3.01 by the poll's reading of its text — a delisting notice
 //! blocks and exits, a voluntary transfer is recorded, unread it blocks new risk only
-//! (`runner_inputs::sec_title`) — 3.02 / 3.03 freeze, 1.01 the catalyst's positive), the
+//! (`runner_inputs::sec_title`) — 3.02 / 3.03 freeze, 1.01 and 5.01 recorded — no 8-K item is the catalyst's positive since 2026-10-29), the
 //! runner hands the instrument's 8-K events (lake `events`, SB-54) as the polled filings — each
 //! usable from its receipt, the same session — and the A11 window's "clear" needs the SEC fetch
 //! receipts to cover it ([`us_feed`]): the union of what the knowable receipts read, as the

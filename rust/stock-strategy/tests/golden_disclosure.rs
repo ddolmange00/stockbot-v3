@@ -25,8 +25,8 @@ use stock_strategy::accumulate::thesis::{Disclosure, block_category};
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
 use stock_strategy::disclosure::{
     CONTROL_CHANGE, CORPORATE_ACTION_UNFOLLOWED, DELISTING_MERGER, EXIT_CATEGORIES, EntryGate,
-    ExitTrigger, FREEZE_CATEGORIES, FreezeTrigger, LISTING_READING_DELISTING, MERGER_HALT,
-    PolledFiling, REDUCE_CATEGORIES, ReduceTrigger, SEC_8K_ITEMS, SEC_OFFERING_FORMS,
+    ExitTrigger, FREEZE_CATEGORIES, FreezeTrigger, LISTING_READING_DELISTING, MATERIAL_AGREEMENT,
+    MERGER_HALT, PolledFiling, REDUCE_CATEGORIES, ReduceTrigger, SEC_8K_ITEMS, SEC_OFFERING_FORMS,
     SEC_OFFERING_NOT_COUNTED, SecOffering, categories_8k, classify, classify_8k, classify_offering,
     entry_gate, entry_gate_polled, exit_trigger, exit_trigger_polled, freeze_filings_polled,
     freeze_trigger, freeze_trigger_polled, listing_reading_suffix, merger_cause,
@@ -849,7 +849,7 @@ fn an_8k_reads_as_the_kr_category_of_its_event() {
         ("8-K:3.03", "capital_reduction", false, false, true),
         ("8-K:3.02,9.01", "rights_issue", false, false, true),
         ("8-K:3.03,5.03", "capital_reduction", false, false, true),
-        ("8-K:1.01,9.01", "major_contract", false, false, false),
+        ("8-K:1.01,9.01", "material_agreement", false, false, false),
         ("8-K:2.02,9.01", "neutral", false, false, false),
         ("8-K:", "neutral", false, false, false),
     ];
@@ -860,9 +860,10 @@ fn an_8k_reads_as_the_kr_category_of_its_event() {
         assert_eq!(c.exits(), exits, "{title}");
         assert_eq!(c.freezes(), freezes, "{title}");
     }
-    assert!(
-        classify("8-K:1.01").severity > 0,
-        "1.01 is the catalyst's positive"
+    assert_eq!(
+        classify("8-K:1.01").severity,
+        0,
+        "1.01 is recorded, no positive (2026-10-29)"
     );
     // The most negative of several items.
     assert_eq!(classify("8-K:1.01,3.02,4.02").category, "audit_rejection");
@@ -910,8 +911,8 @@ fn an_8k_reads_as_the_kr_category_of_its_event() {
 }
 
 /// 8-K Item 5.01 is a record category: no severity, the primary only when no scored item is
-/// named (a 1.01 catalyst stays the catalyst), and every item's category is counted by
-/// `categories_8k`. The SEC offering forms read as 유상증자 (`rights_issue`) with their kind; the
+/// named (among the record categories, the first item named), and every item's category is
+/// counted by `categories_8k`. The SEC offering forms read as 유상증자 (`rights_issue`) with their kind; the
 /// notes' pricing supplements, resales, automatic shelves and amendments do not (FLOW-1018 §1-1
 /// J3 · J6, §1-5 G-5).
 #[test]
@@ -921,10 +922,11 @@ fn the_control_change_is_recorded_and_offerings_read_as_rights_issues() {
     assert_eq!(control.severity, 0);
     assert!(!control.blocks_entry() && !control.warns());
     assert!(!control.exits() && !control.freezes());
-    // A scored item stays the primary: the catalyst is not hidden by the record.
+    // Two record items: the first named is the primary, still no severity.
     let both = classify("8-K:1.01,5.01");
-    assert_eq!(both.category, "major_contract");
-    assert!(both.severity > 0);
+    assert_eq!(both.category, MATERIAL_AGREEMENT);
+    assert_eq!(both.severity, 0);
+    // A scored item stays the primary over a record.
     assert_eq!(classify("8-K:5.01,3.02").category, "rights_issue");
     // A counter reads every item, each once, in item order.
     assert_eq!(
@@ -964,4 +966,43 @@ fn the_control_change_is_recorded_and_offerings_read_as_rights_issues() {
         classify("주요사항보고서(유상증자결정)").category,
         "rights_issue"
     );
+}
+
+/// 8-K Item 1.01 (a material definitive agreement) is recorded, not a positive catalyst (lead
+/// 2026-10-29, the US grade diagnosis: a US name with a 1.01 in the last five sessions trailed the
+/// setup pool by 1.2–1.7 % over five sessions). With 9.01 (the exhibits) or 2.03 (a direct
+/// financial obligation — a credit agreement's twin item) the filing stays a fact — its category
+/// read and counted, its item shown — and carries no severity: it never blocks, warns, freezes,
+/// exits or reads as a positive. Beside a scored item, the scored item is the primary and the
+/// 1.01 is still counted. The KR 단일판매·공급계약 title keeps its +20.
+#[test]
+fn a_material_agreement_is_recorded_not_a_catalyst() {
+    for title in [
+        "8-K:1.01,9.01",
+        "8-K:1.01,2.03",
+        "8-K:1.01,2.03,9.01",
+        "8-K/A:1.01",
+    ] {
+        let reading = classify(title);
+        assert_eq!(reading.category, MATERIAL_AGREEMENT, "{title}");
+        assert_eq!(reading.severity, 0, "{title}");
+        assert_eq!(
+            reading.matched_keyword, "8-K Item 1.01 (기록: 중요 계약 체결)",
+            "{title}"
+        );
+        assert!(!reading.blocks_entry() && !reading.warns(), "{title}");
+        assert!(!reading.exits() && !reading.freezes(), "{title}");
+        assert_eq!(
+            categories_8k(title),
+            Some(vec![MATERIAL_AGREEMENT]),
+            "{title}"
+        );
+    }
+    assert_eq!(classify("8-K:1.01,3.02").category, "rights_issue");
+    assert_eq!(
+        categories_8k("8-K:1.01,3.02"),
+        Some(vec![MATERIAL_AGREEMENT, "rights_issue"])
+    );
+    let kr = classify("단일판매ㆍ공급계약체결");
+    assert_eq!((kr.category, kr.severity), ("major_contract", 20));
 }

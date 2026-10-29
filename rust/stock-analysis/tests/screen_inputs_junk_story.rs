@@ -58,8 +58,8 @@ fn screen_inputs_rule_version_golden() {
     assert_eq!(SCREEN_INPUTS_RULE, "screen-inputs.2026-10-19.1");
     assert_eq!(JUNK_RULE, "junk.2026-10-18.1");
     assert_eq!(JUNK_RULE_CODE, 2_026_101_801);
-    assert_eq!(STORY_RULE, "story-inputs.2026-10-19.3");
-    assert_eq!(STORY_RULE_CODE, 2_026_101_903);
+    assert_eq!(STORY_RULE, "story-inputs.2026-10-29.1");
+    assert_eq!(STORY_RULE_CODE, 2_026_102_901);
     assert_eq!(
         RULES
             .map(|(field, code)| format!("{field}:{code}"))

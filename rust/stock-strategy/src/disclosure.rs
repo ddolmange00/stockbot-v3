@@ -87,7 +87,8 @@
 //! [`classify`] reads the 8-K items of [`SEC_8K_ITEMS`] as the KR category of the same event —
 //! the item titles are the SEC's Form 8-K (sec.gov/files/form8-k.pdf, SEC 873 (02-25), read
 //! 2026-10-14) — so the A11 block, the ⑤ exit, the freeze and the catalyst read 8-Ks with the
-//! one table. Several items: the most negative (as the KR primary). An 8-K with none of them is
+//! one table (no 8-K item is a positive since 2026-10-29: 1.01 is recorded, below). Several
+//! items: the most negative (as the KR primary). An 8-K with none of them is
 //! neutral; an offering form is `rights_issue` ("SEC offering forms", below); another form
 //! (10-K, 10-Q, 4) is read as a KR title would be (nothing matches).
 //! Not mapped, no 8-K item states them: 횡령·배임 (a press release or Item 8.01 at most) and
@@ -111,7 +112,10 @@
 //! Item 5.01 (a change in control of the registrant — the KR 최대주주변경's twin) is a **record
 //! category** ([`CONTROL_CHANGE`], [`RECORD_CATEGORIES`]; FLOW-1018 §1-1 J6): no severity, so it
 //! never blocks, warns, freezes or exits, and it is an 8-K's primary only when no scored item is
-//! named — an 8-K of 1.01 and 5.01 stays the 1.01 catalyst. A counter of 8-K events (the junk
+//! named. Item 1.01 (a material definitive agreement) is one too since 2026-10-29
+//! ([`MATERIAL_AGREEMENT`], lead, measured: a US 1.01 is no positive catalyst) — no 8-K item is
+//! positive, so the catalyst reads none; among record categories the first item named is the
+//! primary (`8-K:1.01,5.01` reads [`MATERIAL_AGREEMENT`]). A counter of 8-K events (the junk
 //! filter's J3 · J5 · J6) reads every item's category with [`categories_8k`], where the one
 //! primary would hide a second item.
 //!
@@ -327,7 +331,7 @@ pub fn listing_reading_suffix(reading: &str) -> String {
 /// | 3.01 | Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard; Transfer of Listing | 본문 판별: [`LISTING_READING_DELISTING`] → `delisting`(신규 금지 + 청산), [`LISTING_READING_TRANSFER`] → 기록만, 판별 없음 → [`LISTING_NOTICE_UNJUDGED`] (신규 금지만) |
 /// | 3.03 | Material Modification to Rights of Security Holders | `capital_reduction` (감자·주식병합 — a reverse split is filed here) |
 /// | 3.02 | Unregistered Sales of Equity Securities | `rights_issue` (유상증자 — dilution) |
-/// | 1.01 | Entry into a Material Definitive Agreement | `major_contract` (단일판매·공급계약) |
+/// | 1.01 | Entry into a Material Definitive Agreement | [`MATERIAL_AGREEMENT`] (중요 계약 체결 — 기록만, 심각도 없음: 호재 아님, 2026-10-29 측정) |
 /// | 5.01 | Changes in Control of Registrant | [`CONTROL_CHANGE`] (최대주주변경 — 기록만, 심각도 없음) |
 pub const SEC_8K_ITEMS: [(&str, &str, &str); 7] = [
     ("4.02", "audit_rejection", "8-K Item 4.02"),
@@ -339,7 +343,7 @@ pub const SEC_8K_ITEMS: [(&str, &str, &str); 7] = [
     ),
     ("3.03", "capital_reduction", "8-K Item 3.03"),
     ("3.02", "rights_issue", "8-K Item 3.02"),
-    ("1.01", "major_contract", "8-K Item 1.01"),
+    ("1.01", MATERIAL_AGREEMENT, "8-K Item 1.01 (기록: 중요 계약 체결)"),
     ("5.01", CONTROL_CHANGE, "8-K Item 5.01 (기록: 지배권 변경)"),
 ];
 
@@ -347,9 +351,19 @@ pub const SEC_8K_ITEMS: [(&str, &str, &str); 7] = [
 /// §1-1 J6): a record category (module doc, "SEC Form 8-K").
 pub const CONTROL_CHANGE: &str = "control_change";
 
+/// An entry into a material definitive agreement (8-K Item 1.01): a record category (module doc,
+/// "SEC Form 8-K") — the filing stays a fact (listed, counted, shown), and no positive catalyst
+/// (lead 2026-10-29, the US grade diagnosis): it was read as the KR 단일판매·공급계약 (+20) from
+/// 2026-10-14 (owner D5), and a US name with a 1.01 filed in the last five sessions trailed the
+/// setup pool by 1.2–1.7 % over the next five sessions (t −4.2 / −3.6; `gradecheck`
+/// `RESULTS_US.md`: −1.28 % pool excess, n 2,735 over 140 days). A US 1.01 names any material
+/// contract — a credit agreement, a lease, an amendment, a merger agreement — not a sale.
+pub const MATERIAL_AGREEMENT: &str = "material_agreement";
+
 /// The categories that carry no severity (module doc, "SEC Form 8-K"): recorded and counted,
-/// never scored — an 8-K's primary only when no scored item is named.
-pub const RECORD_CATEGORIES: [&str; 1] = [CONTROL_CHANGE];
+/// never scored — an 8-K's primary only when no scored item is named (among them, the first item
+/// named).
+pub const RECORD_CATEGORIES: [&str; 2] = [CONTROL_CHANGE, MATERIAL_AGREEMENT];
 
 /// The severity of a category: [`CATEGORIES`]'; [`LISTING_NOTICE_UNJUDGED`]'s is
 /// [`BLOCK_THRESHOLD`]; a record category's (and an unknown one's) `0`.

@@ -945,7 +945,7 @@ mod tests {
         assert_eq!(of("거래정지 해제"), Tone::Neutral);
         assert_eq!(of("기업설명회(IR)개최"), Tone::Neutral);
         assert_eq!(of("8-K:1.03,9.01"), Tone::Bad);
-        assert_eq!(of("8-K:1.01"), Tone::Good);
+        assert_eq!(of("8-K:1.01"), Tone::Neutral);
         assert_eq!(of("8-K:5.01"), Tone::Neutral);
         assert_eq!(of("8-K:2.02,9.01"), Tone::Neutral);
     }
