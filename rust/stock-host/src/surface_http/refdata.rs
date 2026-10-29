@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
 use serde_json::{Map, Value, json};
-use stock_lake::investor_flows::{FlowCell, FlowReadMode, read_recent};
+use stock_lake::investor_flows::{FlowCache, FlowCell};
 
 use super::analysis::Instrument;
 use super::blank;
@@ -74,6 +74,15 @@ const DAILY_ROWS: usize = 30;
 /// Sessions `investor_daily.stats` reads (the newest the dataset covers) — longer than the rows
 /// carried, so a percentile has a real sample.
 const STATS_SESSIONS: usize = 60;
+/// Month generations of `investor_flows` the desk holds indexed (a [`STATS_SESSIONS`] window
+/// reads four months today, five around long holidays), ~20 MB the largest month (2026-10:
+/// 82k rows).
+const FLOW_MONTHS_HELD: usize = 6;
+/// The `investor_flows` months the desk has read, each generation once, for every instrument
+/// request after it ([`FlowCache`]) — 2026-10-29: every KR head and section request scanned the
+/// same four whole-market months again (1.1–1.4 s warm, 4.2 s cold, ~10 s under a page's
+/// parallel sections).
+static INVESTOR_FLOW_MONTHS: FlowCache = FlowCache::new(FLOW_MONTHS_HELD);
 /// A percentile needs at least this many known sessions, else it is null with the reason.
 const STATS_MIN_SAMPLE: usize = 20;
 /// Groups `investor_daily.stats` covers (the desk's three lines).
@@ -1457,7 +1466,7 @@ fn dataset_row(date: NaiveDate, cell: &FlowCell) -> Option<Value> {
 
 /// The settled daily rows of `inst` from the canonical `investor_flows`
 /// dataset, read LIVE at the request instant: the newest [`DAILY_ROWS`]
-/// sessions the dataset covers ([`read_recent`]), the ticker's contiguous
+/// sessions the dataset covers ([`FlowCache::recent`]), the ticker's contiguous
 /// known span ending at the newest (a not-traded session is 0 in every group,
 /// an unknown one ends the span). → (latest, daily, why `latest` is null, receipt).
 /// The canonical window read: its sessions and this instrument's cells.
@@ -1480,12 +1489,11 @@ fn dataset_daily(
         .ok()
         .and_then(|d| i64::try_from(d.as_nanos()).ok())
         .unwrap_or(i64::MAX);
-    let window = match read_recent(
+    let window = match INVESTOR_FLOW_MONTHS.recent(
         &root.join(CANONICAL_LAKE_REL),
         &inst.symbol,
         STATS_SESSIONS,
         now_ns,
-        FlowReadMode::Live,
     ) {
         Ok(window) => window,
         Err(error) => {
