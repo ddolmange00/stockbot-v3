@@ -518,6 +518,83 @@ fn the_v3_stock_story_drops_the_net_buying_and_counts_unknown_neutral() {
     assert!(!blank.in_force());
 }
 
+/// The V4 stock story (2026-10-29, the grade diagnosis's G2): V3's items less the up/down volume —
+/// KR earnings growth and quality 1/2 · the catalyst and the adverse filings 1/2, US earnings
+/// growth and quality · the surprise · the catalyst and the adverse filings 1/3 each — summing to
+/// 10⁶, never a candidate context, an unknown item at 0.5. The V3 stories keep the up/down volume
+/// (the V3 packages' lots are scored as they were). KR with the quality known at 1 (cash quality,
+/// the top earnings yield) and the up/down volume at 1.5: `S = ⌊250,000 + 750,000 × 0.5⌋ =
+/// 625,000`, coverage 250,000 — the up/down volume read nowhere.
+#[test]
+fn the_v4_stock_story_drops_the_up_down_volume() {
+    use stock_strategy::playbook::story::{STORY_RULE_V4, stock_story_v4};
+    assert_eq!(STORY_RULE_V4, "story.2026-10-29.6");
+    for (context, code, groups) in [
+        (StoryContext::StockKrV4, "STOCK_KR_V4", 2_u32),
+        (StoryContext::StockUsV4, "STOCK_US_V4", 3),
+    ] {
+        let table = context.table();
+        assert_eq!(table.iter().map(|row| row.weight_ppm).sum::<u32>(), PPM);
+        assert!(table.iter().all(|row| ITEMS.contains(&row.id)));
+        assert!(
+            table
+                .iter()
+                .all(|row| row.id != SMART_MONEY_UD && row.id != SMART_MONEY_NET),
+            "{code}"
+        );
+        let weight = |ids: &[&str]| -> u32 {
+            table
+                .iter()
+                .filter(|row| ids.contains(&row.id))
+                .map(|row| row.weight_ppm)
+                .sum()
+        };
+        let share = PPM / groups;
+        for group in [
+            &[EARN_GROWTH, QUALITY][..],
+            &[CATALYST_FILING, ADVERSE_CLEAR],
+        ] {
+            assert!(weight(group).abs_diff(share) <= 1, "{code} {group:?}");
+        }
+        assert!(!StoryContext::ALL.contains(&context));
+        assert_eq!(context.code(), code);
+        assert_eq!(context.w_story_ppm(), 0);
+    }
+    assert!(
+        StoryContext::StockKrV4
+            .table()
+            .iter()
+            .all(|row| row.id != EARN_SURPRISE)
+    );
+    assert_eq!(
+        StoryContext::StockUsV4
+            .table()
+            .iter()
+            .find(|row| row.id == EARN_SURPRISE)
+            .map(|row| row.weight_ppm),
+        Some(333_333)
+    );
+    for context in [StoryContext::StockKrV3, StoryContext::StockUsV3] {
+        assert!(context.table().iter().any(|row| row.id == SMART_MONEY_UD));
+    }
+    let card = stock_story_v4(
+        MarketId::Kr,
+        300_000,
+        &[(SMART_MONEY_UD, Some(1.5))],
+        &[(QUALITY, "TEST", PPM)],
+    );
+    assert_eq!(card.rule, STORY_RULE_V4);
+    assert_eq!(card.context, StoryContext::StockKrV4);
+    assert_eq!(card.w_ppm, 300_000);
+    assert_eq!(card.coverage_ppm, 250_000);
+    assert_eq!(card.score_ppm, Some(625_000));
+    assert!(card.in_force());
+    let blank = stock_story_v4(MarketId::Us, 300_000, &[], &[]);
+    assert_eq!(blank.context, StoryContext::StockUsV4);
+    assert_eq!(blank.score_ppm, None);
+    assert!(!blank.in_force());
+}
+
 /// The company grade (꿀종목, 정민님 2026-10-26): the company items only — no up/down volume, no
 /// net buying, no theme, no news — at equal groups summing to 10⁶, never a candidate context,
 /// weighing nothing; an unknown item counts at 0.5. KR with the earnings growth a turnaround

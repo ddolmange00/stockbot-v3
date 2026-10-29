@@ -481,6 +481,12 @@ pub const PLAYBOOK_SCORE_V2: &str = "PLAYBOOK_SCORE_V2";
 /// [`SETUP_SCENARIO_FACTORY_V2`], as [`PLAYBOOK_SCORE_V2`].
 pub const PLAYBOOK_SCORE_V3: &str = "PLAYBOOK_SCORE_V3";
 
+/// The V4 score tables (2026-10-29, lead — the grade diagnosis's G2): a playbook package that
+/// pins it scores its cards on `crate::playbook::score::ScoreTables::V4` — V3's tables, and the
+/// stock's own story `S` without the up/down volume (`score.rs` module doc, "The V4 set").
+/// Pinned only beside [`SETUP_SCENARIO_FACTORY_V2`], as [`PLAYBOOK_SCORE_V2`].
+pub const PLAYBOOK_SCORE_V4: &str = "PLAYBOOK_SCORE_V4";
+
 /// The risk budget by setup type (FLOW-1018 §1-4): a `SWING_PM_V6` package's profile ladder's
 /// planned loss is its T-III base (`policy_params`, "SWING_PM_V6").
 pub const SETUP_TYPE_RISK_TIERS: &str = "SETUP_TYPE_RISK_TIERS_V1";
@@ -1004,7 +1010,7 @@ fn check_score_fit(package: &ResolvedPackage) -> Result<(), CompileError> {
 /// | [`CompileError::PolicyIncompatible`], axis `entry.trigger_tf` | a setup rule with a T1 pair, and an `entry.trigger_tf` other than `M1` ([`DiscoveryRule::required_trigger_tf`]): the opening range is read on M1 bars. An undeclared trigger timeframe is `EXPAND_DEFAULTS`'s refusal |
 /// | [`CompileError::PolicyIncompatible`], axis `entry.eligible_families` | a setup rule, and a declared Family gate: Family v0 classifies only the breakout rule's detections, so the gate could never pass |
 /// | [`CompileError::PolicyIncompatible`], axis `scenario.policy_refs` | a setup rule whose package pins any scenario factory but exactly [`SETUP_SCENARIO_FACTORY`] (no other factory reads a setup pair), or the breakout rule beside [`SETUP_SCENARIO_FACTORY`] (its candidates carry no setup pair) |
-/// | [`CompileError::PolicyIncompatible`], axis `scenario.score_policy_ref` | a score table pin ([`PLAYBOOK_SCORE_V2`], [`PLAYBOOK_SCORE_V3`]) beside a factory other than [`SETUP_SCENARIO_FACTORY_V2`]: only a playbook package has cards to score |
+/// | [`CompileError::PolicyIncompatible`], axis `scenario.score_policy_ref` | a score table pin ([`PLAYBOOK_SCORE_V2`], [`PLAYBOOK_SCORE_V3`], [`PLAYBOOK_SCORE_V4`]) beside a factory other than [`SETUP_SCENARIO_FACTORY_V2`]: only a playbook package has cards to score |
 ///
 /// The detection bars and, for a setup rule, [`SETUPS_CAPABILITY`] are
 /// `required[]` declarations through the registered policy's
@@ -1563,6 +1569,13 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //           StockUsV3)
         //   tier A: the tables and the scorer are built in this program.
         leaf(PLAYBOOK_SCORE_V3, PolicyKind::Score, Tier::A),
+        // The V4 score tables (2026-10-29): V3's tables, the stock story without the up/down
+        // volume.
+        //   canon:  the lead's G2 (scratchpad gradecheck us g23_out.txt)
+        //   rust:   stock_strategy::playbook::score (ScoreTables::V4), playbook::story (StockKrV4,
+        //           StockUsV4)
+        //   tier A: the tables and the scorer are built in this program.
+        leaf(PLAYBOOK_SCORE_V4, PolicyKind::Score, Tier::A),
         // Risk budget: 0.5 % of NAV per position before grade multipliers.
         //   canon:  STRATEGY.md:230 (per-name risk 1R = 0.5 % NAV)
         //   python: stockbot/shared/quant/risk_sizer.py:122 risk_per_trade_pct = 0.5
