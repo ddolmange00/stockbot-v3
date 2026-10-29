@@ -1174,9 +1174,9 @@ impl Materializer {
     /// On the first tick ([`Materializer::prime`]): publishes `output` as `model` now and
     /// invalidates its topic at once, `said` keeping what was invalidated — a page waits for its
     /// own models, not for the slowest model of a cold tick (2026-10-29: every page but the stock
-    /// page waited 207–517 s; the export models took 13–297 s of it and the atlas 104–163 s). Any
-    /// other tick publishes at its end, as before. The end publishes the same output again, which
-    /// is no change.
+    /// page waited 207–517 s; the export models took 13–297 s of it and the atlas 104–163 s).
+    /// Every model the first tick builds is published here, and its end publishes none again; any
+    /// other tick publishes at its end, as before.
     fn publish_early(
         &self,
         early: bool,
@@ -1286,8 +1286,10 @@ impl Materializer {
         }
         mark(&mut parts, "poll");
         self.lake.refresh(now_us);
-        self.discover_files.refresh(&self.root);
         mark(&mut parts, "lake");
+        // The core screens, tag edges and 꿀종목 runs the §17 models read.
+        self.discover_files.refresh(&self.root);
+        mark(&mut parts, "discover_files");
         // The runner adapter (plan/UI.md §16): read-only, every tick; with a
         // deployment named, `runner` is the Rust runner's. The §17 models join
         // the scan export with it.
@@ -1609,15 +1611,17 @@ impl Materializer {
         self.publish_early(early, Model::MarketDirection, &direction, now_us, &mut said);
         built.push((Model::MarketDirection, direction));
         mark(&mut parts, Model::MarketDirection.topic());
+        // The first tick published each model as it was built: none is serialized again here.
         for (model, output) in &built {
-            if !steady_due && STEADY_MODELS.contains(model) {
+            if early || (!steady_due && STEADY_MODELS.contains(model)) {
                 continue;
             }
             if let Some(id) = self.publish(*model, output, now_us) {
                 report.invalidated.push((model.topic(), id));
             }
         }
-        if let Some(dictionary) = &dictionary
+        if !early
+            && let Some(dictionary) = &dictionary
             && let Some(id) = self.publish(Model::Dictionary, dictionary, now_us)
         {
             report.invalidated.push((Model::Dictionary.topic(), id));
@@ -1781,8 +1785,7 @@ mod tests {
     }
 
     /// 2026-10-29: the first tick publishes each model as it is built. When it lands every model
-    /// it invalidated is published under the id it said, and no topic is said twice (the end of
-    /// the tick publishes the same outputs again, which is no change).
+    /// it invalidated is published under the id it said, and no topic is said twice.
     #[test]
     fn the_first_tick_publishes_and_says_each_model_once() {
         let (root, mut materializer) = scratch_materializer("first-tick");
@@ -1802,8 +1805,12 @@ mod tests {
             assert!(store.published(model), "{topic}");
             assert_eq!(&store.model(model).snapshot_id, id, "{topic}");
         }
-        for model in [Model::Safety, Model::Dictionary, Model::Briefing, Model::RuntimeSystem] {
-            assert!(topics.contains(&model.topic()), "{}", model.topic());
+        // Every model the tick built is published (the end publishes none again): all but the
+        // map sweep's, which needs a runner state directory.
+        for model in Model::ALL {
+            let swept = matches!(model, Model::AtlasIntradayKr | Model::AtlasIntradayUs);
+            assert_eq!(store.published(model), !swept, "{}", model.topic());
+            assert_eq!(topics.contains(&model.topic()), !swept, "{}", model.topic());
         }
         let _ = std::fs::remove_dir_all(&root);
     }
