@@ -23,9 +23,6 @@ export const PNL_SCALES = ['day', 'week', 'month'] as const;
 export type PnlScale = (typeof PNL_SCALES)[number];
 /** 체결 내역과 그날 종가로 복원한 마감(서버 `close_basis`). */
 export const RESTORED_CLOSE = 'RESTORED_FROM_BROKER_FILLS';
-/** 수수료 기준(서버 `fees_basis` · `fees_restored_basis`) — 증권사 금일 제비용 / 모의 수수료표 계산. */
-export const FEES_BROKER = 'BROKER_DAY_FEES_INCL_TAX';
-export const FEES_SCHEDULE = 'PAPER_COST_SCHEDULE';
 
 const why = (o: Obj, key: string, path: string): string | null => strOrNull(opt(o, `${key}_blank_reason`) ?? null, `${path}.${key}_blank_reason`);
 const s = (o: Obj, key: string, path: string): string | null => strOrNull(opt(o, key) ?? null, `${path}.${key}`);
@@ -177,8 +174,6 @@ export interface PnlMonth {
   sessions_restored: number | null;
 }
 
-/** 수수료 두 값(서버 `fees` · `fees_restored`)을 가진 행 — 일 · 월. */
-export type PnlFees = Pick<PnlDay, 'fees' | 'fees_blank_reason' | 'fees_basis' | 'fees_restored' | 'fees_restored_blank_reason'>;
 
 export interface PnlData {
   market: 'KR' | 'US';
@@ -199,9 +194,97 @@ export interface PnlData {
   flows_unknown: boolean;
   last_closed_session: string | null;
   rules: Record<string, string>;
+  /** 판매수익(서버 `realized.sales_days` · `sales_months`) — 없으면(토스 · 옛 서버 · 실현 미판정) null + 사유. */
+  sales: PnlSales | null;
+  sales_blank_reason: string | null;
+}
+
+/** 판매수익 한 줄 — 한 종목이 그날(또는 그달) 판 것의 합: 실현손익(수수료 · 세금 뺀 값), 판 주식의 원가, 수익률, 매도 주문 수. */
+export interface PnlSaleRow {
+  instrument_id: string;
+  symbol: string | null;
+  name: string | null;
+  realized: string | null;
+  basis: string | null;
+  pct: string | null;
+  orders: number | null;
+  days: number | null;
+}
+
+/** 판매수익 하루(서버 `sales_days`) — 그날 합계와 종목 줄. */
+export interface PnlSaleDay {
+  session: string;
+  realized: string | null;
+  pct: string | null;
+  orders: number | null;
+  instruments: PnlSaleRow[];
+}
+
+/** 판매수익 한 달(서버 `sales_months`) — 그달 합계와 종목별 합계 줄. */
+export interface PnlSaleMonth {
+  month: string;
+  realized: string | null;
+  pct: string | null;
+  orders: number | null;
+  days: number | null;
+  instruments: PnlSaleRow[];
+}
+
+export interface PnlSales {
+  days: PnlSaleDay[];
+  months: PnlSaleMonth[];
 }
 
 export type PnlEnvelope = Envelope<typeof RUNTIME_PNL_SCHEMA, PnlData>;
+
+function saleRow(value: unknown, path: string): PnlSaleRow {
+  const o = obj(value, path);
+  return {
+    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
+    symbol: s(o, 'symbol', path),
+    name: s(o, 'name', path),
+    realized: s(o, 'realized', path),
+    basis: s(o, 'basis', path),
+    pct: s(o, 'pct', path),
+    orders: n(o, 'orders', path),
+    days: n(o, 'days', path),
+  };
+}
+
+function saleDay(value: unknown, path: string): PnlSaleDay {
+  const o = obj(value, path);
+  return {
+    session: str(has(o, 'session', path), `${path}.session`),
+    realized: s(o, 'realized', path),
+    pct: s(o, 'pct', path),
+    orders: n(o, 'orders', path),
+    instruments: list(has(o, 'instruments', path), `${path}.instruments`, saleRow),
+  };
+}
+
+function saleMonth(value: unknown, path: string): PnlSaleMonth {
+  const o = obj(value, path);
+  return {
+    month: str(has(o, 'month', path), `${path}.month`),
+    realized: s(o, 'realized', path),
+    pct: s(o, 'pct', path),
+    orders: n(o, 'orders', path),
+    days: n(o, 'days', path),
+    instruments: list(has(o, 'instruments', path), `${path}.instruments`, saleRow),
+  };
+}
+
+/** `realized` 묶음의 판매수익 — 두 목록이 다 있으면 그것, 아니면 null 과 사유(묶음 사유 · 없으면 옛 서버). */
+function salesOf(value: unknown, path: string): { sales: PnlSales | null; why: string | null } {
+  if (value === null || value === undefined) return { sales: null, why: '서버가 판매수익을 싣지 않음' };
+  const o = obj(value, path);
+  const days = opt(o, 'sales_days');
+  const months = opt(o, 'sales_months');
+  if (Array.isArray(days) && Array.isArray(months)) {
+    return { sales: { days: list(days, `${path}.sales_days`, saleDay), months: list(months, `${path}.sales_months`, saleMonth) }, why: null };
+  }
+  return { sales: null, why: why(o, 'sales', path) ?? '서버가 판매수익을 싣지 않음' };
+}
 
 function restoredPrice(value: unknown, path: string): PnlRestoredPrice {
   const o = obj(value, path);
@@ -345,6 +428,7 @@ export function parseRuntimePnl(raw: unknown): PnlEnvelope {
     const periods = obj(has(o, 'periods', path), `${path}.periods`);
     const base = opt(o, 'baseline');
     const rules = obj(opt(o, 'rules') ?? {}, `${path}.rules`);
+    const sales = salesOf(opt(o, 'realized'), `${path}.realized`);
     return {
       market: oneOf(has(o, 'market', path), `${path}.market`, ['KR', 'US'] as const),
       account: str(has(o, 'account', path), `${path}.account`),
@@ -373,6 +457,8 @@ export function parseRuntimePnl(raw: unknown): PnlEnvelope {
       flows_unknown: bool(has(o, 'flows_unknown', path), `${path}.flows_unknown`),
       last_closed_session: s(o, 'last_closed_session', path),
       rules: Object.fromEntries(Object.entries(rules).map(([k, v]) => [k, str(v, `${path}.rules.${k}`)])),
+      sales: sales.sales,
+      sales_blank_reason: sales.why,
     };
   });
 }
@@ -407,37 +493,4 @@ export function curvePoints(
   return start === null ? rows : [{ label: at ?? '시작', value: start, provisional: false, reason: null, restored: false, sessionsRestored: 0 }, ...rows];
 }
 
-/**
- * 수수료 줄(일 · 월) — 서버 `fees`(기준 `fees_basis`, 월은 기준 없이 그 달 날들의 합), 그리고 그 값이 수수료표 값이 아니면 모의 수수료표
- * 계산(`fees_restored`)을 다를 때 옆에 — 계산하지 못했으면(null + 사유) 그 사유로.
- */
-export function feeLines(x: PnlFees): { label: string; value: string | null; why: string | null }[] {
-  const label = (basis: string | null) => (basis === FEES_BROKER ? '증권사 금일 제비용' : basis === FEES_SCHEDULE ? '모의 수수료표 계산' : '수수료 · 세금');
-  const lines = [{ label: label(x.fees_basis), value: x.fees, why: x.fees_blank_reason }];
-  if (x.fees_basis === FEES_SCHEDULE) return lines;
-  if (x.fees_restored !== null && (x.fees === null || decimal(x.fees) !== decimal(x.fees_restored))) lines.push({ label: label(FEES_SCHEDULE), value: x.fees_restored, why: null });
-  else if (x.fees_restored === null && x.fees_restored_blank_reason) lines.push({ label: label(FEES_SCHEDULE), value: null, why: x.fees_restored_blank_reason });
-  return lines;
-}
-
-/** 한 달 달력 칸(월요일 시작 7칸 × 주) — 그 달의 각 날짜에 서버 일 행(없으면 null). */
-export function calendarWeeks(d: PnlData, ym: string): ({ date: string; day: PnlDay | null; inMonth: boolean } | null)[][] {
-  const [y, m] = ym.split('-').map(Number);
-  const first = new Date(Date.UTC(y, m - 1, 1));
-  const lead = (first.getUTCDay() + 6) % 7;
-  const days = new Map(d.days.map((x) => [x.session, x]));
-  const total = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  const cells: ({ date: string; day: PnlDay | null; inMonth: boolean } | null)[] = Array.from({ length: lead }, () => null);
-  for (let i = 1; i <= total; i++) {
-    const date = `${ym}-${String(i).padStart(2, '0')}`;
-    cells.push({ date, day: days.get(date) ?? null, inMonth: true });
-  }
-  while (cells.length % 7) cells.push(null);
-  return Array.from({ length: cells.length / 7 }, (_, w) => cells.slice(w * 7, w * 7 + 7));
-}
-
-/** 응답의 달(YYYY-MM) 목록, 최신 먼저. */
-export function monthsOf(d: PnlData): string[] {
-  return [...new Set(d.days.map((x) => x.session.slice(0, 7)))].sort().reverse();
-}
 

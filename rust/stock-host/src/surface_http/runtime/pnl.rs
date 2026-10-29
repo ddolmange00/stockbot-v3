@@ -1032,6 +1032,9 @@ pub struct DatedFill {
     pub sell: bool,
     /// What it realized (sells; 0 for a buy), with later fee restatements.
     pub realized: Amt,
+    /// What the shares it sold had cost, with the entry fee released with them (the ledger's
+    /// `basis`; 0 for a buy) — the base of a sale's return on the 판매수익 rows.
+    pub basis: Amt,
     /// The fee the replayed lots allocated to it.
     pub fee: Amt,
     /// Its instant and what that instant is.
@@ -1084,6 +1087,7 @@ pub fn date_fills(
     };
     let mut realized: BTreeMap<NaiveDate, (Amt, usize)> = BTreeMap::new();
     let mut orders: BTreeMap<NaiveDate, BTreeSet<String>> = BTreeMap::new();
+    let mut sales: BTreeMap<NaiveDate, BTreeMap<String, Sales>> = BTreeMap::new();
     let mut accrued: BTreeMap<NaiveDate, Amt> = BTreeMap::new();
     let mut rows = Vec::new();
     let (mut undated, mut undated_sells, mut before) = (0_u64, 0_u64, 0_u64);
@@ -1124,6 +1128,19 @@ pub fn date_fills(
                 .entry(day)
                 .or_default()
                 .insert(sell_order_key(&fill.fill_id));
+            let sale = sales
+                .entry(day)
+                .or_default()
+                .entry(fill.instrument_id.clone())
+                .or_insert_with(Sales::default);
+            match (sale.realized.add(fill.realized), sale.basis.add(fill.basis)) {
+                (Some(realized), Some(basis)) => {
+                    sale.realized = realized;
+                    sale.basis = basis;
+                }
+                _ => overflow = true,
+            }
+            sale.orders.insert(sell_order_key(&fill.fill_id));
             rows.push(
                 json!({"fill_id": fill.fill_id, "instrument_id": fill.instrument_id,
                 "session": ymd(day), "at": at_ns(at), "date_source": date_source(instant),
@@ -1166,14 +1183,162 @@ pub fn date_fills(
         Ok(accrued)
     };
     rows.sort_by(|a, b| a["at"].as_str().cmp(&b["at"].as_str()));
-    let block = json!({
+    let mut block = json!({
         "basis": "LOT_LEDGER_PER_FILL",
         "sells": rows,
         "date_sources": sources,
         "undated_fills": undated,
         "before_opening_fills": before,
     });
+    // The 판매수익 lists: blank with the realized figures' own reason when those do not read.
+    let lists = match &realized_out {
+        Realized::ByDate(_) => sales_lists(&sales)
+            .ok_or_else(|| blank::unjudgeable("판매수익 합계가 정수 범위를 넘음", LOTS, "범위 밖")),
+        Realized::Blank(why) => Err(why.clone()),
+    };
+    match lists {
+        Ok((days, months)) => {
+            block["sales_days"] = days;
+            block["sales_months"] = months;
+        }
+        Err(why) => {
+            block["sales_days"] = Value::Null;
+            block["sales_months"] = Value::Null;
+            block["sales_blank_reason"] = why;
+        }
+    }
     (realized_out, accrued_out, block)
+}
+
+/// Names the 판매수익 rows' instruments: `symbol` (the id without its market prefix) and `name`,
+/// else `name_blank_reason`.
+fn name_sales(block: &mut Value, names: &NameIndex, market: &str) {
+    for key in ["sales_days", "sales_months"] {
+        let Some(list) = block.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for head in list {
+            let Some(rows) = head.get_mut("instruments").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for row in rows {
+                let id = row["instrument_id"].as_str().unwrap_or_default().to_owned();
+                let symbol = id
+                    .split_once(':')
+                    .map_or(id.as_str(), |(_, s)| s)
+                    .to_owned();
+                let (name, why) = super::named(names, Some(market), Some(&symbol));
+                row["symbol"] = json!(symbol);
+                row["name"] = name;
+                if let Some(why) = why {
+                    row["name_blank_reason"] = json!(why);
+                }
+            }
+        }
+    }
+}
+
+/// One instrument's sales over a day or a month (the 판매수익 rows): what they realized net of
+/// fees and taxes, what the shares sold had cost with their entry fee, and the sell orders.
+#[derive(Clone, Debug)]
+struct Sales {
+    realized: Amt,
+    basis: Amt,
+    orders: BTreeSet<String>,
+}
+
+impl Default for Sales {
+    fn default() -> Self {
+        Sales {
+            realized: Amt::new(0, 0),
+            basis: Amt::new(0, 0),
+            orders: BTreeSet::new(),
+        }
+    }
+}
+
+impl Sales {
+    /// Adds `other` in; `None` past the integer range.
+    fn merge(&mut self, other: &Sales) -> Option<()> {
+        self.realized = self.realized.add(other.realized)?;
+        self.basis = self.basis.add(other.basis)?;
+        self.orders.extend(other.orders.iter().cloned());
+        Some(())
+    }
+
+    /// `realized`, `basis`, `pct` (realized ÷ basis × 100) and `orders`.
+    fn fields(&self) -> Map<String, Value> {
+        let mut out = Map::new();
+        out.insert("realized".into(), json!(self.realized.text()));
+        out.insert("basis".into(), json!(self.basis.text()));
+        out.insert("pct".into(), json!(pct_of(self.realized, self.basis)));
+        out.insert("orders".into(), json!(self.orders.len()));
+        out
+    }
+}
+
+/// An instrument's rows, the largest realized first.
+fn sales_instruments(by: &BTreeMap<String, (Sales, usize)>) -> Vec<Value> {
+    let mut rows: Vec<(&String, &(Sales, usize))> = by.iter().collect();
+    rows.sort_by(|a, b| {
+        let at = |s: &Sales| s.realized.at(18).unwrap_or(0);
+        at(&b.1.0).cmp(&at(&a.1.0)).then_with(|| a.0.cmp(b.0))
+    });
+    rows.into_iter()
+        .map(|(instrument, (sales, days))| {
+            let mut row = sales.fields();
+            row.insert("instrument_id".into(), json!(instrument));
+            row.insert("days".into(), json!(days));
+            Value::Object(row)
+        })
+        .collect()
+}
+
+/// The 판매수익 lists (정민님 2026-10-29, the Toss 판매수익 screen as the reference: "그날 판
+/// 거에 대해서 … 여러 건이면 그 한날에 분할매도해서 수익을 봐도 합해서"): `sales_days` = each
+/// day's sales by instrument, a day's sells of one name summed into its one row, newest day
+/// first; `sales_months` = each month's by instrument, newest first. Every total is stated here —
+/// the desk adds nothing. `None` past the integer range.
+fn sales_lists(sales: &BTreeMap<NaiveDate, BTreeMap<String, Sales>>) -> Option<(Value, Value)> {
+    let mut days = Vec::new();
+    let mut months: BTreeMap<String, BTreeMap<String, (Sales, usize)>> = BTreeMap::new();
+    for (day, by) in sales.iter().rev() {
+        let mut total = Sales::default();
+        let mut rows: BTreeMap<String, (Sales, usize)> = BTreeMap::new();
+        for (instrument, sale) in by {
+            total.merge(sale)?;
+            rows.insert(instrument.clone(), (sale.clone(), 1));
+            let month = months.entry(day.format("%Y-%m").to_string()).or_default();
+            let slot = month.entry(instrument.clone()).or_default();
+            slot.0.merge(sale)?;
+            slot.1 += 1;
+        }
+        let mut head = total.fields();
+        head.insert("session".into(), json!(ymd(*day)));
+        head.insert("instruments".into(), json!(sales_instruments(&rows)));
+        days.push(Value::Object(head));
+    }
+    let mut month_rows = Vec::new();
+    for (month, by) in months.iter().rev() {
+        let mut total = Sales::default();
+        for (sale, _) in by.values() {
+            total.merge(sale)?;
+        }
+        let mut head = total.fields();
+        head.insert("month".into(), json!(month));
+        head.insert(
+            "days".into(),
+            json!(
+                sales
+                    .keys()
+                    .filter(|d| d.format("%Y-%m").to_string() == *month)
+                    .count()
+            ),
+        );
+        head.insert("instruments".into(), json!(sales_instruments(by)));
+        month_rows.push(Value::Object(head));
+    }
+    Some((Value::Array(days), Value::Array(month_rows)))
 }
 
 /// The account's opening record (the last of the account on file), or why there is none.
@@ -1437,6 +1602,7 @@ pub(super) fn account_fills(
         for row in rows {
             out.push(DatedFill {
                 realized: Amt::new(row.realized + row.restated, row.scale),
+                basis: Amt::new(row.basis, row.scale),
                 fee: fees.get(&row.fill_id).copied().unwrap_or(Amt::new(0, 0)),
                 at: times.get(&row.fill_id).copied(),
                 sell: row.sell,
@@ -2376,7 +2542,7 @@ pub fn paper(
         });
     }
     // Realized and accrued fees, dated.
-    let (realized, accrued, block) = match replayed {
+    let (realized, accrued, mut block) = match replayed {
         Ok(fills) => date_fills(&fills, market, record.opened_at_ns),
         Err(why) => (
             Realized::Blank(why.clone()),
@@ -2391,6 +2557,7 @@ pub fn paper(
             reason: "execution.sqlite 를 읽지 못해 체결 통보 시각 없음 — 이름 있는 체결의 날짜를 가르지 못함".into(),
         });
     }
+    name_sales(&mut block, names, market);
     data.insert("realized".into(), block);
     let series = Series {
         points,
@@ -2728,6 +2895,7 @@ mod tests {
             instrument_id: "KR:005930".into(),
             sell,
             realized: Amt::new(realized, 0),
+            basis: Amt::new(if sell { 10_000 } else { 0 }, 0),
             fee: Amt::new(10, 0),
             at,
         }
@@ -2820,6 +2988,21 @@ mod tests {
             sell_order_key("kis-paper:20261021:12885:093811:11:26550")
         );
         assert_eq!(sell_order_key("toss:abc"), "toss:abc");
+        // The 판매수익 lists: the day's four sell fills of one name are one row, summed.
+        let day = &block["sales_days"][0];
+        assert_eq!(day["session"], "2026-10-21");
+        assert_eq!(day["realized"], "380");
+        assert_eq!(day["orders"], 2);
+        let row = &day["instruments"][0];
+        assert_eq!(row["instrument_id"], "KR:005930");
+        assert_eq!(row["realized"], "380");
+        assert_eq!(row["basis"], "40000");
+        assert_eq!(row["pct"], "0.95");
+        assert_eq!(day["instruments"].as_array().unwrap().len(), 1);
+        let month = &block["sales_months"][0];
+        assert_eq!(month["month"], "2026-10");
+        assert_eq!(month["realized"], "380");
+        assert_eq!(month["instruments"][0]["days"], 1);
     }
 
     #[test]

@@ -1,10 +1,10 @@
 /**
  * `ui.runtime_pnl.v1` 가드 — 생산자 골든(국장 · 미장 모의, 토스 국장)을 봉투째 통과시키고, 빈 날 · 빈 기간은 null + 사유(0 이 아니다),
- * 곡선은 서버 묶음 그대로(시작점 = 개설 금액), 달력은 그 달 날짜에 서버 일 행을 놓는지 본다.
+ * 곡선은 서버 묶음 그대로(시작점 = 개설 금액), 판매수익은 서버 일 · 월 목록 그대로인지 본다.
  */
 import { describe, expect, it } from 'vitest';
 import { fixtureRuntime } from '../fixtures/index';
-import { calendarWeeks, curvePoints, feeLines, monthsOf, parseRuntimePnl, RESTORED_CLOSE } from './runtimePnl';
+import { curvePoints, parseRuntimePnl, RESTORED_CLOSE } from './runtimePnl';
 
 const env = (market: 'KR' | 'US', account: 'paper' | 'toss' = 'paper') => parseRuntimePnl(structuredClone(fixtureRuntime('a', { kind: 'pnl', market, account })));
 
@@ -27,7 +27,7 @@ describe('ui.runtime_pnl.v1 가드', () => {
     expect(gap.value_blank_reason).toBeTruthy();
   });
 
-  it('지난 세션 복원 — 날마다 마감 기준, 복원 내역, 증권사 0 수수료 옆에 수수료표 값', () => {
+  it('지난 세션 복원 — 날마다 마감 기준, 복원 내역', () => {
     const d = env('KR').data;
     const day = (s: string) => d.days.find((x) => x.session === s)!;
     expect(d.close_bases).toContain(RESTORED_CLOSE);
@@ -40,16 +40,6 @@ describe('ui.runtime_pnl.v1 가드', () => {
     expect(curvePoints(d, 'day').find((p) => p.label === '2026-10-21')?.restored).toBe(true);
     expect(curvePoints(d, 'day').find((p) => p.label === '2026-10-20')?.restored).toBe(false);
     expect(d.months[0].sessions_restored).toBe(1);
-
-    // 증권사 마감 기록 날: 증권사 금일 제비용 0 · 모의 수수료표 460 을 나란히.
-    const broker = day('2026-10-26');
-    expect(broker.close_basis).toBe('BROKER_ACCOUNT_DAY');
-    expect(feeLines(broker)).toEqual([
-      { label: '증권사 금일 제비용', value: '0', why: null },
-      { label: '모의 수수료표 계산', value: '460', why: null },
-    ]);
-    // 복원한 날의 수수료는 이미 수수료표 값 — 한 줄.
-    expect(feeLines(rst)).toEqual([{ label: '모의 수수료표 계산', value: '522', why: null }]);
 
     // 복원하지 못한 날 = null + 사유(0 이 아니다).
     const miss = day('2026-10-23');
@@ -67,27 +57,6 @@ describe('ui.runtime_pnl.v1 가드', () => {
     ]);
   });
 
-  it('월 수수료 — 증권사 합이 비면 사유, 그 옆에 수수료표 합(골든 10월 1,266원)', () => {
-    const raw = structuredClone(fixtureRuntime('a', { kind: 'pnl', market: 'KR', account: 'paper' })) as { data: { months: Record<string, unknown>[] } };
-    const oct = parseRuntimePnl(structuredClone(raw)).data.months[0];
-    expect(oct.fees).toBeNull();
-    expect(oct.fees_restored).toBe('1266');
-    expect(feeLines(oct)).toEqual([
-      { label: '수수료 · 세금', value: null, why: expect.stringMatching(/증권사가 그날 수수료를 적지 않음 — 2026-10-22/) },
-      { label: '모의 수수료표 계산', value: '1266', why: null },
-    ]);
-
-    // 수수료표 합이 없는 옛 응답 = 한 줄.
-    delete raw.data.months[0].fees_restored;
-    delete raw.data.months[0].fees_restored_basis;
-    expect(feeLines(parseRuntimePnl(structuredClone(raw)).data.months[0])).toHaveLength(1);
-
-    // 못 낸 합 = null + 그 날을 적은 사유가 그 줄에.
-    raw.data.months[0].fees_restored = null;
-    raw.data.months[0].fees_restored_blank_reason = { code: 'NOT_READY', text: '그날 수수료를 계산하지 못함 — 2026-10-23' };
-    expect(feeLines(parseRuntimePnl(raw).data.months[0])[1]).toEqual({ label: '모의 수수료표 계산', value: null, why: '그날 수수료를 계산하지 못함 — 2026-10-23' });
-  });
-
   it('기준 칸이 없는 옛 응답도 읽는다(null)', () => {
     const raw = structuredClone(fixtureRuntime('a', { kind: 'pnl', market: 'KR', account: 'paper' })) as { data: { days: Record<string, unknown>[]; close_bases?: unknown } };
     delete raw.data.close_bases;
@@ -97,13 +66,24 @@ describe('ui.runtime_pnl.v1 가드', () => {
     expect(d.days.every((x) => x.close_basis === null && x.restored === null && x.fees_restored === null)).toBe(true);
   });
 
-  it('달력 = 월요일 시작 7칸, 그 달 날짜에 서버 일 행', () => {
+  it('판매수익 = 서버 일 · 월 목록 그대로(정민님 10-29 토스 판매수익 레퍼런스 — 하루에 나눠 판 것은 종목 한 줄)', () => {
     const d = env('KR').data;
-    const ym = monthsOf(d)[0];
-    const weeks = calendarWeeks(d, ym);
-    expect(weeks.every((w) => w.length === 7)).toBe(true);
-    const cells = weeks.flat().filter((c) => c?.day);
-    expect(cells.length).toBe(d.days.filter((x) => x.session.startsWith(ym)).length);
+    expect(d.sales).not.toBeNull();
+    const days = d.sales!.days;
+    expect(days.length).toBeGreaterThan(0);
+    // 최신 날 먼저, 날마다 종목 줄 — 한 종목은 하루에 한 줄.
+    expect([...days.map((x) => x.session)].sort().reverse()).toEqual(days.map((x) => x.session));
+    for (const day of days) {
+      const ids = day.instruments.map((r) => r.instrument_id);
+      expect(new Set(ids).size).toBe(ids.length);
+    }
+    expect(d.sales!.months[0].month).toBe(days[0].session.slice(0, 7));
+  });
+
+  it('판매수익이 없는 응답(토스 · 옛 서버) = null + 사유', () => {
+    const d = env('KR', 'toss').data;
+    expect(d.sales).toBeNull();
+    expect(d.sales_blank_reason).toBeTruthy();
   });
 
   it('토스 = 표본 기준, 개설 기록 없음(null) · 입출금 섞임 표시', () => {
