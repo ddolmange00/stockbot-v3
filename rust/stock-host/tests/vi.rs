@@ -9,7 +9,9 @@
 //! a correction of an answer replaces it once knowable; a silent poll (no row
 //! for 30 s), an unreadable answer, no row at all and an unreadable partition
 //! are each unknown — and unknown holds; a gap longer than 30 s restarts the
-//! clear run; the US has no VI; and `LakeQuotes` answers the same.
+//! clear run, 90 s between two answers inside 09:01–15:15 Seoul (the window
+//! whose VIs all lasted 121 s or more); the US has no VI; and `LakeQuotes`
+//! answers the same.
 
 use std::path::{Path, PathBuf};
 
@@ -163,8 +165,9 @@ fn the_hold_follows_the_polled_answers_through_a_vi_and_its_resume() {
 
 /// What the runner could not have known is not read: an answer received
 /// after the instant asked; a correction (revision 1) replaces its answer once
-/// knowable; an unreadable newest answer is unknown; a gap longer than 30 s
-/// restarts the clear run, and the hold with it.
+/// knowable; an unreadable newest answer is unknown; a gap longer than 90 s
+/// inside 09:01–15:15 Seoul, or 30 s outside it, restarts the clear run, and
+/// the hold with it.
 #[test]
 fn only_knowable_answers_are_read_and_gaps_restart_the_clear_run() {
     let mut late = answer(SAMSUNG, T0 + 70 * NS, Some("1"));
@@ -214,24 +217,52 @@ fn only_knowable_answers_are_read_and_gaps_restart_the_clear_run() {
         }
     );
 
-    // 10:00:00–10:01:00 clear, silent until 10:01:40, clear again.
+    // 10:00:00–10:01:00 clear, silent until 10:02:31, clear again.
     let mut gap = clear_every_10s(T0, T0 + 60 * NS);
-    gap.extend(clear_every_10s(T0 + 100 * NS, T0 + 120 * NS));
+    gap.extend(clear_every_10s(T0 + 151 * NS, T0 + 171 * NS));
     assert_eq!(
-        vi_state_at(&gap, T0 + 120 * NS),
+        vi_state_at(&gap, T0 + 171 * NS),
         ViState::Clear {
-            last_active_ns: Some(T0 + 100 * NS)
+            last_active_ns: Some(T0 + 151 * NS)
         },
-        "40 s of silence: what happened in it is unknown"
+        "91 s of silence: a VI could have come and gone in it"
     );
-    let mut close = clear_every_10s(T0, T0 + 60 * NS);
-    close.extend(clear_every_10s(T0 + 90 * NS, T0 + 120 * NS));
+    // Inside 09:01–15:15 no VI measured lasted under 121 s: 40 s and 90 s keep the run.
+    for silence in [40, 90] {
+        let mut close = clear_every_10s(T0, T0 + 60 * NS);
+        close.extend(clear_every_10s(
+            T0 + (60 + silence) * NS,
+            T0 + (80 + silence) * NS,
+        ));
+        assert_eq!(
+            vi_state_at(&close, T0 + (80 + silence) * NS),
+            ViState::Clear {
+                last_active_ns: Some(T0)
+            },
+            "{silence} s between answers inside the window keeps the run"
+        );
+    }
+    // Past 15:15 the closing call cuts VIs short: 30 s again, 15:14:30 → 15:15:30 restarts.
+    let late = T0 + (5 * 3600 + 14 * 60 + 30) * NS;
+    let mut rows = clear_every_10s(late - 60 * NS, late);
+    rows.extend(clear_every_10s(late + 60 * NS, late + 80 * NS));
     assert_eq!(
-        vi_state_at(&close, T0 + 120 * NS),
+        vi_state_at(&rows, late + 80 * NS),
         ViState::Clear {
-            last_active_ns: Some(T0)
+            last_active_ns: Some(late + 60 * NS)
         },
-        "30 s between answers keeps the run"
+        "60 s across 15:15 restarts the run"
+    );
+    // Before 09:01 too: 09:00:30 → 09:01:30 restarts.
+    let early = T0 - (58 * 60 + 30) * NS;
+    let mut rows = vec![answer(SAMSUNG, early - 60 * NS, Some("N"))];
+    rows.extend(clear_every_10s(early, early + 20 * NS));
+    assert_eq!(
+        vi_state_at(&rows, early + 20 * NS),
+        ViState::Clear {
+            last_active_ns: Some(early)
+        },
+        "60 s from 09:00:30 restarts the run"
     );
 }
 

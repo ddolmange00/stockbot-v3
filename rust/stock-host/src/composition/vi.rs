@@ -32,8 +32,11 @@
 //! | the newest `ACTIVE` | `Active` |
 //! | the newest `CLEAR` | `Clear { last_active_ns: Some(s) }`, `s` = the first row of the unbroken run of `CLEAR` rows ending at the newest |
 //!
-//! A run is unbroken while two neighbouring rows are at most
-//! [`VI_MAX_AGE_NS`] apart and every row of it is `CLEAR`. Its first row is
+//! A run is unbroken while every row of it is `CLEAR` and two neighbouring
+//! rows are close enough that no VI fits between them unseen
+//! ([`stock_features::vi_run_continues`], the feature layer's rule too): at
+//! most 30 s apart, or at most 90 s with both inside 09:01–15:15 Seoul, where
+//! no VI measured lasted under 121 s. Its first row is
 //! the latest instant a VI may still have been in force: either the row
 //! before it said `ACTIVE` (the VI ended between the two, and the first clear
 //! answer is the latest bound), or nothing before it is known — the day's
@@ -61,15 +64,23 @@ use stock_domain::lake::{INTRADAY_DEFAULT_BUCKETS, MAX_BUCKETS};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_execution::PriceBand;
+pub use stock_features::VI_MAX_AGE_NS;
+use stock_features::vi_run_continues;
 use stock_lake::layout;
-pub use stock_stream::vi::VI_MAX_AGE_NS;
 use stock_stream::vi::{VI_STATE_DATASET, ViObserved, ViRow, read_committed_vi, vi_partition};
 
 use crate::service::{HostError, Result};
 
+// The collector sizes its poll against the readers' stale bound: one value.
+const _: () = assert!(
+    stock_stream::vi::VI_MAX_AGE_NS == VI_MAX_AGE_NS,
+    "the collector's VI_MAX_AGE_NS is the readers' (stock_features)"
+);
+
 /// The hold after a VI ends before new risk may go out, in ns — `STRATEGY.md`
-/// §5-1 X-3 "VI 발동/재개 60초 보류" (legacy `entry_confirm.vi_resume_hold_sec`).
-pub const VI_RESUME_HOLD_NS: i64 = 60 * 1_000_000_000;
+/// §5-1 X-3 "VI 발동/재개 60초 보류" (legacy `entry_confirm.vi_resume_hold_sec`);
+/// the feature layer's `RESUMING` span, one value.
+pub const VI_RESUME_HOLD_NS: i64 = stock_features::VI_RESUME_NS;
 
 /// Why the VI state of an instrument is not known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,9 +233,7 @@ pub fn vi_state_at(rows: &[ViRow], at_ns: i64) -> ViState {
                 let [(before_ns, before), (after_ns, _)] = pair else {
                     break;
                 };
-                if *before != ViObserved::Clear
-                    || after_ns.saturating_sub(*before_ns) > VI_MAX_AGE_NS
-                {
+                if *before != ViObserved::Clear || !vi_run_continues(*before_ns, *after_ns) {
                     break;
                 }
                 start = *before_ns;
