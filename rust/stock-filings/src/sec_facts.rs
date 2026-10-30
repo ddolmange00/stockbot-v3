@@ -724,7 +724,7 @@ SC 13G      SOME HOLDER                                                   765432
     /// contact the requests name never printed.
     #[test]
     fn an_answer_excerpt_is_one_bounded_line_without_the_contact() {
-        let page = b"<html>\n  <title>SEC.gov | Request Rate Threshold Exceeded</title>\r\n\t            <p>ops@example.com Mozilla</p></html>";
+        let page = b"<html>\n  <title>SEC.gov | Request Rate Threshold Exceeded</title>\r\n\t<p>ops@example.com Mozilla</p></html>";
         assert_eq!(
             answer_excerpt(403, page, "ops@example.com Mozilla"),
             "status=403 bytes=105 body=\"<html> <title>SEC.gov | Request Rate Threshold \
