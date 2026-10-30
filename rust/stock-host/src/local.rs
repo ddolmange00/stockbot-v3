@@ -3562,12 +3562,21 @@ mod tests {
         let high = AtomicI64::new(i64::MIN);
         assert_eq!(held_wall(&high, 1_000_000_000_000), 1_000_000_000_000);
         // 63 ms and 2 µs back (07:12–08:35 2026-10-30): held at the newest reading.
-        assert_eq!(held_wall(&high, 1_000_000_000_000 - 63_000_000), 1_000_000_000_000);
-        assert_eq!(held_wall(&high, 1_000_000_000_000 - 2_000), 1_000_000_000_000);
+        assert_eq!(
+            held_wall(&high, 1_000_000_000_000 - 63_000_000),
+            1_000_000_000_000
+        );
+        assert_eq!(
+            held_wall(&high, 1_000_000_000_000 - 2_000),
+            1_000_000_000_000
+        );
         // Forward again: read as is, and it is the new high.
         assert_eq!(held_wall(&high, 1_000_000_000_500), 1_000_000_000_500);
         // Exactly the budget back: held; past it: passed through (refused downstream).
-        assert_eq!(held_wall(&high, 1_000_000_000_500 - WALL_HOLD_NS), 1_000_000_000_500);
+        assert_eq!(
+            held_wall(&high, 1_000_000_000_500 - WALL_HOLD_NS),
+            1_000_000_000_500
+        );
         let far = 1_000_000_000_500 - WALL_HOLD_NS - 1;
         assert_eq!(held_wall(&high, far), far);
     }
