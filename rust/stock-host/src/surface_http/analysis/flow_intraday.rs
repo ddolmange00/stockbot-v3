@@ -37,8 +37,9 @@
 //!
 //! Every request probes each block's `CURRENT` (a few bytes, up to [`LOOKBACK_DAYS`] dates) and
 //! decodes a partition again only when its generation moved ([`FlowCache`]): in the session the
-//! collector commits often, so a poll every 15 s decodes the instrument's bucket of `quotes` (about
-//! a sixteenth of the day's rows) and `trade_flow` once per moved generation. The answer is bounded:
+//! collector commits often, so a poll every 15 s decodes the instrument's own rows of its `quotes`
+//! bucket and of the session's `investor_intraday` (`read_committed_*_of`: only the rows of the
+//! instrument become rows) and its `trade_flow` bucket once per moved generation. The answer is bounded:
 //! [`TAPE_ROWS`] prints with the cut counted, [`HEAT_MINUTES`] heatmap minutes, one row a minute of
 //! the session otherwise. It carries no request clock, so an unchanged answer is a `304`.
 
@@ -55,14 +56,14 @@ use stock_lake::layout;
 use stock_stream::flow::{FlowRow, SIDE_BIVL_ASVL_DELTA, TRADE_FLOW_DATASET, read_committed_flow};
 use stock_stream::investor_intraday::{
     INVESTOR_INTRADAY_DATASET, InvestorIntradayRow, investor_partition,
-    read_committed_investor_intraday, rows_as_of,
+    read_committed_investor_intraday_of, rows_as_of,
 };
 use stock_stream::large_prints::{
     LargePrintRow, RELATIVE_MIN_PRINTS, RELATIVE_MULTIPLE, TRADE_PRINTS_LARGE_DATASET, floor_of,
     read_committed_large_prints,
 };
 use stock_stream::quotes::{
-    LADDER_LEVELS, QUOTES_DATASET, QuoteRow, quotes_partition, read_committed_quotes,
+    LADDER_LEVELS, QUOTES_DATASET, QuoteRow, quotes_partition, read_committed_quotes_of,
 };
 use stock_stream::tape::TAPE_SOURCE_ID;
 
@@ -91,8 +92,9 @@ const MINUTE_NS: i64 = 60_000_000_000;
 /// The lake root of the collector's datasets, repository-relative.
 const LAKE_REL: &str = "data/lake/canonical";
 
-/// Decoded partitions kept between requests, keyed by partition (and symbol for the book digest),
-/// each with the generation it was read at.
+/// Decoded partitions kept between requests, keyed by partition (and symbol for the book digest
+/// and the investor rows — one instrument's rows of the partition), each with the generation it
+/// was read at.
 #[derive(Debug, Default)]
 pub struct FlowCache {
     held: Mutex<Held>,
@@ -357,6 +359,11 @@ pub(crate) fn flow_seconds(
 
 /// `GET /api/v1/instrument/flow-intraday` (module doc).
 pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
+    // Each block's share of a slow read (`blocking::Parts`, `SLOW_PARTS`).
+    let mut timing = crate::surface_http::blocking::Parts::new(
+        "flow_intraday.read",
+        format!("{}:{}", inst.market, inst.symbol),
+    );
     let now_ns = now_us.saturating_mul(1_000);
     let market = if inst.market == "US" {
         MarketId::Us
@@ -371,8 +378,10 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
     } = flow_lake(store);
     let cache = store.instrument().flow_cache();
     let today = local_datetime(now_ns, market_tz(market)).date_naive();
+    timing.mark("flow_lake");
     let state = session_state(store, inst.market, now_ns);
     let live = in_session(state.as_deref());
+    timing.mark("session_state");
     let ctx = Ctx {
         lake: &lake,
         buckets,
@@ -386,9 +395,12 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
     };
     let book = book_block(&ctx);
     let streamed = book.streamed;
+    timing.mark("book");
     let mut gaps = Vec::new();
     let investor = if market == MarketId::Kr {
-        investor_block(&ctx)
+        let block = investor_block(&ctx);
+        timing.mark("investor");
+        block
     } else {
         gaps.push(json!({
             "field": "investor",
@@ -401,7 +413,9 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
         })
     };
     let strength = strength_block(&ctx);
+    timing.mark("strength");
     let prints = prints_block(&ctx, streamed);
+    timing.mark("prints");
     let short_volume = if market == MarketId::Us {
         gaps.push(json!({
             "field": "short_volume",
@@ -459,6 +473,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
         status: SourceStatus::Ok,
         blank_reason: lake_note,
     }];
+    timing.mark("assemble");
     Ok((data, files))
 }
 
@@ -530,13 +545,18 @@ fn investor_block(ctx: &Ctx<'_>) -> Value {
         Err(why) => return lake_error("investor_intraday", &why),
     };
     let lake = ctx.lake.to_path_buf();
+    // The instrument's own rows of the session (every revision): the key of `rows_as_of` holds
+    // the instrument, so its rows as of now are the whole session's as of now cut to it
+    // (2026-10-30: every request took the latest revision of all 273 k rows of every polled
+    // instrument, cloning four strings a row, then kept one name's — ~1 s warm).
+    let key = format!("{partition}#{}", ctx.symbol);
     let rows = cached(
         ctx.cache,
         |held| &mut held.investor,
-        &partition,
+        &key,
         generation,
         || {
-            let committed = read_committed_investor_intraday(&lake, &partition)
+            let committed = read_committed_investor_intraday_of(&lake, &partition, ctx.symbol)
                 .map_err(|error| error.to_string())?;
             let Some(committed) = committed else {
                 return Ok(None);
@@ -1071,8 +1091,8 @@ fn book_block(ctx: &Ctx<'_>) -> Book {
         &key,
         generation,
         || {
-            let committed =
-                read_committed_quotes(&lake, &partition).map_err(|error| error.to_string())?;
+            let committed = read_committed_quotes_of(&lake, &partition, &symbol)
+                .map_err(|error| error.to_string())?;
             let Some(committed) = committed else {
                 return Ok(None);
             };
