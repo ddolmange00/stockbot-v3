@@ -38,10 +38,11 @@
 //! Every request probes each block's `CURRENT` (a few bytes, up to [`LOOKBACK_DAYS`] dates) and
 //! decodes a partition again only when its generation moved ([`FlowCache`]): in the session the
 //! collector commits often, so a poll every 15 s decodes the instrument's own rows of its `quotes`
-//! bucket and of the session's `investor_intraday` (`read_committed_*_of`: only the rows of the
-//! instrument become rows) and its `trade_flow` bucket once per moved generation. The answer is bounded:
-//! [`TAPE_ROWS`] prints with the cut counted, [`HEAT_MINUTES`] heatmap minutes, one row a minute of
-//! the session otherwise. It carries no request clock, so an unchanged answer is a `304`.
+//! bucket and of the session's `investor_intraday` (`read_committed_*_of`: only the instrument's
+//! rows are decoded into rows) and its `trade_flow` bucket once per moved generation. The answer
+//! is bounded: [`TAPE_ROWS`] prints with the cut counted, [`HEAT_MINUTES`] heatmap minutes, one row
+//! a minute of the session otherwise. It carries no request clock, so an unchanged answer is a
+//! `304`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -548,7 +549,8 @@ fn investor_block(ctx: &Ctx<'_>) -> Value {
     // The instrument's own rows of the session (every revision): the key of `rows_as_of` holds
     // the instrument, so its rows as of now are the whole session's as of now cut to it
     // (2026-10-30: every request took the latest revision of all 273 k rows of every polled
-    // instrument, cloning four strings a row, then kept one name's — ~1 s warm).
+    // instrument, cloning four strings a row, then kept one name's — a repeated KR panel request
+    // still took ~1 s).
     let key = format!("{partition}#{}", ctx.symbol);
     let rows = cached(
         ctx.cache,
