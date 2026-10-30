@@ -408,3 +408,131 @@ fn lineage_generations_keep_what_the_reader_needs() {
     let corrupt = map(&[(1, None), (2, Some(&migration)), (3, Some(&ingest))]);
     assert_eq!(lineage_generations(&corrupt), keep(&[2]));
 }
+
+// ── a walk continued after the partition moved ──────────────────────────────
+
+/// Every commit (and every change gc or a lost file makes) followed by the kept
+/// walk continued and by a fresh walk: the two read the same lineage — across
+/// migration generations (one right after a resume point, so its predecessor's
+/// rows come from the walk's own carry), a legacy entry added beside ingest
+/// lineage, a generation tombstoned after it was walked, a manifest lost after
+/// it was walked, a migration after a gap, and a `CURRENT` that went back.
+#[test]
+fn a_continued_walk_reads_what_a_fresh_walk_reads() {
+    use stock_lake::price_basis::LineageWalk;
+
+    let temp = TempRoot::new("price-basis-continued");
+    let root = temp.path();
+    let dir = layout::partition_dir(root, DATASET, PARTITION).expect("dir");
+    let check = |walk: LineageWalk, what: &str| -> LineageWalk {
+        let continued = walk.resume(root, DATASET, PARTITION).expect("continue");
+        let fresh = migration_lineage(root, DATASET, PARTITION).expect("fresh walk");
+        assert_eq!(continued.lineage(), &fresh, "{what}");
+        assert_eq!(continued.walked(), fresh.current, "{what}");
+        // Continued again with nothing moved: the same, nothing read.
+        let again = continued
+            .clone()
+            .resume(root, DATASET, PARTITION)
+            .expect("again");
+        assert_eq!(again.lineage(), &fresh, "{what} (again)");
+        continued
+    };
+
+    let raw = with_source(
+        &[
+            bar("AAA", 10 * DAY, 100_000, 0),
+            bar("ZZZ", 10 * DAY, 50_000, 0),
+        ],
+        RAW,
+    );
+    let ledger = with_source(
+        &[bar("AAA", DAY, 90_000, 0), bar("BBB", DAY, 40_000, 0)],
+        LEDGER,
+    );
+    let chart = with_source(&[bar("CCC", 2 * DAY, 30_000, 0)], CHART);
+    let later = with_source(&[bar("AAA", 11 * DAY, 101_000, 0)], RAW);
+    let last = with_source(&[bar("AAA", 12 * DAY, 102_000, 0)], RAW);
+    let extra = with_source(&[bar("DDD", 3 * DAY, 20_000, 0)], "provider_extra_history");
+
+    let mut lineage = strings(&["id-scheme:raw", COVERAGE]);
+    let mut batches = vec![raw];
+    commit(root, PARTITION, &batches, 0, &lineage);
+    let walk = check(LineageWalk::new(), "1: raw prints");
+    assert_eq!(walk.walked(), 1);
+
+    // 2: a migration generation — the walk stops on it.
+    lineage.push(LEDGER_LINEAGE.to_string());
+    batches.push(ledger);
+    commit(root, PARTITION, &batches, 1, &lineage);
+    let walk = check(walk, "2: migration");
+    assert_eq!(walk.lineage().migration_generations, vec![2]);
+
+    // 3: a migration right after the resume point.
+    lineage.push(CHART_LINEAGE.to_string());
+    batches.push(chart);
+    commit(root, PARTITION, &batches, 2, &lineage);
+    let walk = check(walk, "3: migration after a migration");
+    assert_eq!(walk.lineage().migration_generations, vec![2, 3]);
+    assert_eq!(walk.lineage().migrated_sources, sources(&[CHART, LEDGER]));
+
+    // 4, 5: two ingest generations at once.
+    lineage.push("coverage:D1:2026-09-11:kis_overseas_dailyprice:all".to_string());
+    batches.push(later);
+    commit(root, PARTITION, &batches, 3, &lineage);
+    lineage.push("coverage:D1:2026-09-12:kis_overseas_dailyprice:all".to_string());
+    batches.push(last);
+    commit(root, PARTITION, &batches, 4, &lineage);
+    let walk = check(walk, "4-5: ingest");
+
+    // 6: a legacy entry beside ingest lineage — unexplained.
+    let mut mixed = lineage.clone();
+    mixed.push("legacy-chart-series:bars_mixed".to_string());
+    mixed.push("coverage:D1:2026-09-13:kis_overseas_dailyprice:all".to_string());
+    commit(root, PARTITION, &batches, 5, &mixed);
+    let walk = check(walk, "6: legacy beside ingest");
+    assert_eq!(unreadable_at(walk.lineage()), vec![6]);
+
+    // gc (by hand, without the lineage rule) tombstones generation 4 after it
+    // was walked: the walk sees it went and reads from generation 1 again.
+    collect_by_hand(root, 4);
+    let walk = check(walk, "4 tombstoned after it was walked");
+    assert_eq!(unreadable_at(walk.lineage()), vec![6]);
+
+    // 7: an ingest generation after the gap.
+    commit(root, PARTITION, &batches, 6, &mixed);
+    let walk = check(walk, "7: after a tombstone");
+
+    // Generation 5's manifest lost after it was walked: generation 6's
+    // unexplained entry now has no predecessor to be told by.
+    std::fs::remove_file(layout::manifest_path(&dir, 5)).expect("lose manifest 5");
+    let walk = check(walk, "5 lost after it was walked");
+    assert!(
+        walk.lineage().unreadable[0]
+            .1
+            .contains("generation 5 has no manifest"),
+        "{:?}",
+        walk.lineage().unreadable
+    );
+
+    // 8: a migration after the losses — its predecessor (7) is read from disk.
+    let mut migrated = mixed.clone();
+    migrated.push("legacy-chart-series:bars_extra".to_string());
+    batches.push(extra);
+    commit(root, PARTITION, &batches, 7, &migrated);
+    let walk = check(walk, "8: migration after a gap");
+    assert!(walk.lineage().migration_generations.contains(&8));
+    assert!(
+        walk.lineage()
+            .migrated_sources
+            .contains("provider_extra_history")
+    );
+
+    // 9: ingest on top, then CURRENT set back below the walk.
+    let mut ingest = migrated.clone();
+    ingest.push("coverage:D1:2026-09-14:kis_overseas_dailyprice:all".to_string());
+    commit(root, PARTITION, &batches, 8, &ingest);
+    let walk = check(walk, "9: ingest");
+    std::fs::write(layout::current_path(&dir), b"3").expect("CURRENT back to 3");
+    let walk = check(walk, "CURRENT below the walk");
+    assert_eq!(walk.walked(), 3);
+}

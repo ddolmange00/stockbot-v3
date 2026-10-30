@@ -59,7 +59,9 @@ use stock_domain::canonical::{
     visit_corporate_action_rows,
 };
 use stock_domain::market::MarketId;
-use stock_lake::price_basis::{committed_periods, migration_lineage};
+use stock_lake::price_basis::{
+    LineageWalk, MigrationLineage, committed_periods, migration_lineage,
+};
 use stock_lake::reader::{Verify, read_partition};
 use stock_symbol::{CanonicalId, SymbolMaster};
 
@@ -493,16 +495,21 @@ impl BasisLineage {
     pub fn read(root: &Path, partitions: &[String]) -> Result<BasisLineage> {
         let mut out = BasisLineage::default();
         for partition in partitions {
-            let lineage = migration_lineage(root, BARS_DATASET, partition)?;
-            out.migrated.extend(lineage.migrated_sources);
-            out.unreadable.extend(
-                lineage
-                    .unreadable
-                    .into_iter()
-                    .map(|(generation, why)| format!("{partition} gen {generation}: {why}")),
-            );
+            out.add(partition, &migration_lineage(root, BARS_DATASET, partition)?);
         }
         Ok(out)
+    }
+
+    /// `partition`'s migration lineage added — what [`BasisLineage::read`] takes of it.
+    fn add(&mut self, partition: &str, lineage: &MigrationLineage) {
+        self.migrated
+            .extend(lineage.migrated_sources.iter().cloned());
+        self.unreadable.extend(
+            lineage
+                .unreadable
+                .iter()
+                .map(|(generation, why)| format!("{partition} gen {generation}: {why}")),
+        );
     }
 
     /// The lineage of several partitions read apart (each its own
@@ -710,6 +717,15 @@ type Ledgers = HashMap<(PathBuf, &'static str), (LedgerKey, Arc<Ledger>)>;
 /// A partition's migration lineage, by lake root and partition.
 type Lineages = HashMap<(PathBuf, String), (u64, Arc<BasisLineage>)>;
 
+/// A partition's lineage walk kept to be continued, by lake root and partition.
+type Walks = HashMap<(PathBuf, String), LineageWalk>;
+
+/// A partition's lineage walk is kept ([`BasisCache::lineage`]) once it read this many generations:
+/// a shorter one is read again whole for little (2026-10-30: the `D1` months with 16 or more
+/// generations were the newest 16 KR and 14 US months — the current KR month at 508, the US one
+/// at 746 — every older month at 2–15).
+pub const KEEP_WALK_FROM: u64 = 16;
+
 /// The lock of a slot being read, by lake root and slot name.
 type Reading = HashMap<(PathBuf, String), Arc<Mutex<()>>>;
 
@@ -721,11 +737,17 @@ type Reading = HashMap<(PathBuf, String), Arc<Mutex<()>>>;
 /// at a time: a request that finds its slot being read waits for that read and
 /// takes it when it is of its generation (2026-10-29: concurrent cold requests
 /// each read the same ledger and lineages — the chart's `chart_basis` 16–20 s
-/// under load).
+/// under load). A partition's lineage walk is kept ([`KEEP_WALK_FROM`]) and
+/// continued from the generation it reached when the partition moves
+/// (`stock_lake::price_basis::LineageWalk`, which reads what a walk from
+/// generation 1 reads): a commit costs the generations it added, not the
+/// partition's whole history (2026-10-30: the first KR page after a `D1`
+/// commit, `chart_basis` 12.6 s — a walk of 508 manifests, 71.8 MB).
 #[derive(Debug, Default)]
 pub struct BasisCache {
     ledgers: Mutex<Ledgers>,
     lineages: Mutex<Lineages>,
+    walks: Mutex<Walks>,
     /// The slot being read, by lake root and slot name (`ledger:<M>`,
     /// `lineage:<partition>`).
     reading: Mutex<Reading>,
@@ -812,7 +834,24 @@ impl BasisCache {
                     if let Some(lineage) = held() {
                         return Ok(lineage);
                     }
-                    let read = Arc::new(BasisLineage::read(root, std::slice::from_ref(partition))?);
+                    // `BasisLineage::read` of the partition, the kept walk continued.
+                    let kept = self
+                        .walks
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&slot);
+                    let walk = kept
+                        .unwrap_or_default()
+                        .resume(root, BARS_DATASET, partition)?;
+                    let mut read = BasisLineage::default();
+                    read.add(partition, walk.lineage());
+                    let read = Arc::new(read);
+                    if walk.walked() >= KEEP_WALK_FROM {
+                        self.walks
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(slot.clone(), walk);
+                    }
                     self.lineages
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -843,5 +882,15 @@ impl BasisCache {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&(root.to_path_buf(), partition.to_string()))
             .map(|(generation, lineage)| (*generation, Arc::clone(lineage)))
+    }
+
+    /// The generation the kept lineage walk of `partition` under `root` reached, when one is
+    /// kept ([`KEEP_WALK_FROM`]; diagnostics and tests).
+    pub fn held_walk(&self, root: &Path, partition: &str) -> Option<u64> {
+        self.walks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(root.to_path_buf(), partition.to_string()))
+            .map(LineageWalk::walked)
     }
 }
