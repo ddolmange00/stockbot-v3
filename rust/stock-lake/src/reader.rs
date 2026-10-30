@@ -18,7 +18,8 @@ use std::path::Path;
 
 use arrow::array::RecordBatch;
 use arrow::datatypes::Schema;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
+use parquet::file::metadata::PageIndexPolicy;
 
 use crate::commit;
 use crate::error::LakeError;
@@ -142,7 +143,9 @@ pub struct StringEq<'a> {
 /// sha256 of the whole file (streamed) and its row count — here the count of
 /// the file's own metadata, since the skipped row groups are not decoded.
 /// A row group is decoded only when its statistics for the column can hold
-/// the value (no statistics = decoded); its rows are then filtered.
+/// the value (no statistics = decoded), and in it only the pages whose page
+/// statistics can (the file's column index; none = every page); the column is
+/// decoded first and the other columns only at the rows that hold the value.
 pub fn read_partition_where(
     root: &Path,
     dataset: &str,
@@ -165,6 +168,89 @@ pub fn read_partition_where(
         verify,
         Some(only),
     )
+}
+
+/// What a reader reads one committed generation's files by, taken from the generation's manifest
+/// after it was read and checked whole ([`read_manifest_at`]: its own digest, its partition, a
+/// known schema version): the files with their digests and row counts, the schema version, the
+/// commit instant. Kept by a reader that reads the same generation again for one value at a time
+/// ([`read_files_where`] — the desk's minute chart, one instrument per request), so the manifest
+/// is parsed once per generation, not once per value: a `bars` minute day's manifest lists about
+/// 7,000 source revisions, 1.1–1.6 MB of JSON parsed, re-serialized and hashed on every read
+/// (2026-10-30).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenerationFiles {
+    dataset: String,
+    partition: String,
+    generation: u64,
+    schema_version: String,
+    committed_at_ns: i64,
+    files: Vec<manifest::FileEntry>,
+}
+
+impl GenerationFiles {
+    /// The files `manifest` lists, as it lists them.
+    pub fn of(manifest: &GenerationManifest) -> GenerationFiles {
+        GenerationFiles {
+            dataset: manifest.dataset().to_string(),
+            partition: manifest.partition().to_string(),
+            generation: manifest.generation(),
+            schema_version: manifest.schema_version().to_string(),
+            committed_at_ns: manifest.committed_at_ns(),
+            files: manifest.files().to_vec(),
+        }
+    }
+
+    /// Logical dataset.
+    pub fn dataset(&self) -> &str {
+        &self.dataset
+    }
+
+    /// Partition path below the dataset.
+    pub fn partition(&self) -> &str {
+        &self.partition
+    }
+
+    /// Generation number.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Schema contract version.
+    pub fn schema_version(&self) -> &str {
+        &self.schema_version
+    }
+
+    /// Commit wall clock, nanoseconds since the unix epoch.
+    pub fn committed_at_ns(&self) -> i64 {
+        self.committed_at_ns
+    }
+
+    /// Total rows across every file, as the manifest recorded them.
+    pub fn total_rows(&self) -> u64 {
+        self.files.iter().map(manifest::FileEntry::rows).sum()
+    }
+}
+
+/// [`read_partition_where`] of the generation `files` names (a generation a caller read
+/// [`GenerationFiles`] of before, or just now from the manifest `CURRENT` names): only its files,
+/// each verified exactly as [`read_partition_where`] verifies it. `CURRENT` is not read — the
+/// caller names the generation. A generation whose files were already collected comes back with
+/// them quarantined as missing, never as an empty success ([`read_generation`]'s contract).
+///
+/// # Errors
+///
+/// As [`read_partition_where`]: a retired partition, a filter column that is not a `Utf8` column
+/// of the contract, a schema version this build does not know.
+pub fn read_files_where(
+    root: &Path,
+    files: &GenerationFiles,
+    verify: Verify,
+    only: StringEq<'_>,
+) -> Result<ReadOutcome, LakeError> {
+    let partition_dir = layout::partition_dir(root, &files.dataset, &files.partition)?;
+    crate::retire::refuse_if_retired(&partition_dir)?;
+    read_listed(&partition_dir, files, verify, Some(only))
 }
 
 /// Reads the committed generation of a partition.
@@ -239,18 +325,19 @@ pub fn verified_files(
             layout::generation_dir_name(generation),
             entry.path()
         );
-        let checked = open_verified(&path, entry.sha256(), verify, &contract).and_then(|builder| {
-            let declared =
-                u64::try_from(builder.metadata().file_metadata().num_rows()).unwrap_or(u64::MAX);
-            if declared == entry.rows() {
-                Ok(declared)
-            } else {
-                Err(QuarantineReason::RowCountMismatch {
-                    expected: entry.rows(),
-                    actual: declared,
-                })
-            }
-        });
+        let checked =
+            open_verified(&path, entry.sha256(), verify, &contract, false).and_then(|builder| {
+                let declared = u64::try_from(builder.metadata().file_metadata().num_rows())
+                    .unwrap_or(u64::MAX);
+                if declared == entry.rows() {
+                    Ok(declared)
+                } else {
+                    Err(QuarantineReason::RowCountMismatch {
+                        expected: entry.rows(),
+                        actual: declared,
+                    })
+                }
+            });
         match checked {
             Ok(n) => {
                 rows += n;
@@ -307,7 +394,18 @@ fn read_filtered_at(
     only: Option<StringEq<'_>>,
 ) -> Result<ReadOutcome, LakeError> {
     let manifest = read_committed_manifest(partition_dir, dataset, partition, generation)?;
-    let contract = schema::expected_schema(manifest.dataset(), manifest.schema_version())?;
+    read_listed(partition_dir, &GenerationFiles::of(&manifest), verify, only)
+}
+
+/// The files `files` lists, each verified and read (filtered by `only`), in manifest order.
+fn read_listed(
+    partition_dir: &Path,
+    files: &GenerationFiles,
+    verify: Verify,
+    only: Option<StringEq<'_>>,
+) -> Result<ReadOutcome, LakeError> {
+    let generation = files.generation;
+    let contract = schema::expected_schema(&files.dataset, &files.schema_version)?;
     if let Some(only) = only {
         match contract.field_with_name(only.column) {
             Ok(field) if field.data_type() == &arrow::datatypes::DataType::Utf8 => {}
@@ -318,7 +416,7 @@ fn read_filtered_at(
                         "{} is {:?} in {}, not Utf8",
                         only.column,
                         field.data_type(),
-                        manifest.schema_version()
+                        files.schema_version
                     ),
                 });
             }
@@ -327,8 +425,7 @@ fn read_filtered_at(
                     field: "only.column".to_string(),
                     reason: format!(
                         "{} is not a column of {}",
-                        only.column,
-                        manifest.schema_version()
+                        only.column, files.schema_version
                     ),
                 });
             }
@@ -339,7 +436,7 @@ fn read_filtered_at(
     let mut batches = Vec::new();
     let mut quarantined = Vec::new();
 
-    for entry in manifest.files() {
+    for entry in &files.files {
         let path = generation_dir.join(entry.path());
         let relative = format!(
             "{}/{}",
@@ -445,7 +542,7 @@ pub fn visit_partition<E>(
                 reason,
             });
         };
-        let builder = match open_verified(&path, entry.sha256(), verify, &contract) {
+        let builder = match open_verified(&path, entry.sha256(), verify, &contract, false) {
             Ok(builder) => builder,
             Err(reason) => {
                 quarantine(reason);
@@ -556,7 +653,7 @@ fn read_verified_file(
     contract: &Schema,
     only: Option<StringEq<'_>>,
 ) -> Result<Vec<RecordBatch>, QuarantineReason> {
-    let builder = open_verified(path, expected_sha256, verify, contract)?;
+    let builder = open_verified(path, expected_sha256, verify, contract, only.is_some())?;
     if let Some(only) = only {
         return read_matching(builder, expected_rows, only);
     }
@@ -583,12 +680,15 @@ fn read_verified_file(
 /// The opening half of [`read_verified_file`], shared with [`visit_partition`]:
 /// the file opened, its sha256 streamed and compared (with [`Verify::Sha256`]),
 /// the handle rewound, the Parquet footer read and its schema compared with the
-/// contract. Nothing is decoded yet.
+/// contract. Nothing is decoded yet. `page_index` = the page index (column and
+/// offset indexes) read too when the file has one ([`read_matching`] skips pages
+/// by it).
 fn open_verified(
     path: &Path,
     expected_sha256: &str,
     verify: Verify,
     contract: &Schema,
+    page_index: bool,
 ) -> Result<ParquetRecordBatchReaderBuilder<File>, QuarantineReason> {
     let mut file = match File::open(path) {
         Ok(file) => file,
@@ -620,7 +720,12 @@ fn open_verified(
         }
     }
 
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
+    let options = ArrowReaderOptions::new().with_page_index_policy(if page_index {
+        PageIndexPolicy::Optional
+    } else {
+        PageIndexPolicy::Skip
+    });
+    let builder = ParquetRecordBatchReaderBuilder::try_new_with_options(file, options)
         .map_err(|err| QuarantineReason::Unreadable(err.to_string()))?;
     let found = builder.schema().clone();
     schema::compare_fields(contract, &found, &path.display().to_string())
@@ -691,15 +796,25 @@ mod sealed {
 
 /// The rows of a verified file's open reader where `only` holds: the row
 /// count checked against the file's metadata, the row groups whose
-/// statistics exclude the value skipped, the others decoded and filtered.
+/// statistics exclude the value skipped, and in the others the pages whose
+/// page statistics (the column index, when the file has one) exclude it.
+/// The filter column is decoded first, over the pages left, and every other
+/// column only where it holds the value (a Parquet row filter): a page it
+/// selects no row of is not decoded at all. 2026-10-30: one instrument of a
+/// KR minute day (5 row groups of ~112 k rows, sorted by instrument) decoded
+/// a whole row group of every column for its ~390 rows; of a US day (one row
+/// group of ~990 k rows) every row; of each of the REST tape's 16 hash buckets
+/// (one row group each, statistics spanning every instrument) every row —
+/// 0.4–1.6 s of a cold desk minute chart.
 fn read_matching(
     builder: ParquetRecordBatchReaderBuilder<File>,
     expected_rows: u64,
     only: StringEq<'_>,
 ) -> Result<Vec<RecordBatch>, QuarantineReason> {
-    use arrow::array::{BooleanArray, Scalar, StringArray};
-    use arrow::compute::filter_record_batch;
+    use arrow::array::{Scalar, StringArray};
     use arrow::compute::kernels::cmp::eq;
+    use parquet::arrow::ProjectionMask;
+    use parquet::arrow::arrow_reader::{ArrowPredicateFn, RowFilter, RowSelection};
 
     let metadata = builder.metadata().clone();
     let declared = u64::try_from(metadata.file_metadata().num_rows()).unwrap_or(u64::MAX);
@@ -719,39 +834,119 @@ fn read_matching(
             QuarantineReason::Unreadable(format!("no parquet column {}", only.column))
         })?;
     let value = only.value.as_bytes();
-    let groups: Vec<usize> = metadata
-        .row_groups()
-        .iter()
-        .enumerate()
-        .filter(|(_, group)| {
-            let Some(stats) = group.column(leaf).statistics() else {
-                return true;
-            };
-            match (stats.min_bytes_opt(), stats.max_bytes_opt()) {
-                (Some(min), Some(max)) => min <= value && value <= max,
-                _ => true,
-            }
-        })
-        .map(|(index, _)| index)
-        .collect();
+    // The row groups that can hold the value, and over their rows (concatenated in order) the
+    // ranges of the pages that can.
+    let mut groups: Vec<usize> = Vec::new();
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut kept_rows = 0usize;
+    for (index, group) in metadata.row_groups().iter().enumerate() {
+        if !may_hold(
+            group
+                .column(leaf)
+                .statistics()
+                .and_then(|stats| Some((stats.min_bytes_opt()?, stats.max_bytes_opt()?))),
+            value,
+        ) {
+            continue;
+        }
+        let rows = usize::try_from(group.num_rows()).map_err(|_| {
+            QuarantineReason::Unreadable(format!(
+                "row group {index} declares {} rows",
+                group.num_rows()
+            ))
+        })?;
+        match candidate_pages(&metadata, index, leaf, rows, value) {
+            // No page of the group can hold it: the group is not read.
+            Some(pages) if pages.is_empty() => continue,
+            Some(pages) => ranges.extend(
+                pages
+                    .into_iter()
+                    .map(|page| kept_rows + page.start..kept_rows + page.end),
+            ),
+            None => ranges.push(kept_rows..kept_rows + rows),
+        }
+        groups.push(index);
+        kept_rows += rows;
+    }
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let wanted = Scalar::new(StringArray::from(vec![only.value.to_string()]));
+    let predicate = ArrowPredicateFn::new(
+        ProjectionMask::leaves(metadata.file_metadata().schema_descr(), [leaf]),
+        move |batch: RecordBatch| eq(batch.column(0), &wanted),
+    );
     let reader = builder
         .with_row_groups(groups)
+        .with_row_selection(RowSelection::from_consecutive_ranges(
+            ranges.into_iter(),
+            kept_rows,
+        ))
+        .with_row_filter(RowFilter::new(vec![Box::new(predicate)]))
         .build()
         .map_err(|err| QuarantineReason::Unreadable(err.to_string()))?;
-    let wanted = Scalar::new(StringArray::from(vec![only.value]));
     let mut batches = Vec::new();
     for batch in reader {
         let batch = batch.map_err(|err| QuarantineReason::Unreadable(err.to_string()))?;
-        let column = batch
-            .column_by_name(only.column)
-            .ok_or_else(|| QuarantineReason::Unreadable(format!("no column {}", only.column)))?;
-        let keep: BooleanArray =
-            eq(column, &wanted).map_err(|err| QuarantineReason::Unreadable(err.to_string()))?;
-        let kept = filter_record_batch(&batch, &keep)
-            .map_err(|err| QuarantineReason::Unreadable(err.to_string()))?;
-        if kept.num_rows() > 0 {
-            batches.push(kept);
+        if batch.num_rows() > 0 {
+            batches.push(batch);
         }
     }
     Ok(batches)
+}
+
+/// Whether a chunk or page whose statistics are `bounds` (`(min, max)`; `None` = not stated) can
+/// hold `value`: inside the bounds, or nothing stated.
+fn may_hold(bounds: Option<(&[u8], &[u8])>, value: &[u8]) -> bool {
+    bounds.is_none_or(|(min, max)| min <= value && value <= max)
+}
+
+/// The row ranges (within row group `group` of `rows` rows) of the pages of column `leaf` whose
+/// page statistics can hold `value` — from the file's column index and offset index; `None` when
+/// the file has no usable page index for the column (every row of the group is read). A page
+/// whose values are all null cannot hold a value.
+fn candidate_pages(
+    metadata: &parquet::file::metadata::ParquetMetaData,
+    group: usize,
+    leaf: usize,
+    rows: usize,
+    value: &[u8],
+) -> Option<Vec<std::ops::Range<usize>>> {
+    use parquet::file::page_index::column_index::ColumnIndexMetaData;
+
+    let index = metadata.column_index()?.get(group)?.get(leaf)?;
+    let locations = metadata
+        .offset_index()?
+        .get(group)?
+        .get(leaf)?
+        .page_locations();
+    let ColumnIndexMetaData::BYTE_ARRAY(bounds) = index else {
+        return None;
+    };
+    // Pages that cover the group from its first row, one bound each — anything else is not
+    // used to skip a row.
+    if u64::try_from(locations.len()).ok()? != index.num_pages()
+        || locations.first()?.first_row_index != 0
+    {
+        return None;
+    }
+    let mut pages = Vec::new();
+    for (page, location) in locations.iter().enumerate() {
+        let start = usize::try_from(location.first_row_index).ok()?;
+        let end = match locations.get(page + 1) {
+            Some(next) => usize::try_from(next.first_row_index).ok()?,
+            None => rows,
+        };
+        if start > end || end > rows {
+            return None;
+        }
+        if index.is_null_page(page) {
+            continue;
+        }
+        let stated = bounds.min_value(page).zip(bounds.max_value(page));
+        if may_hold(stated, value) {
+            pages.push(start..end);
+        }
+    }
+    Some(pages)
 }

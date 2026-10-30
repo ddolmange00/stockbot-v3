@@ -36,7 +36,7 @@ use stock_stream::config::SessionSpec;
 use stock_stream::pipeline::{DEFAULT_QUOTE_SLA_NS, FrameOutcome, Pipeline, PipelineConfig};
 use stock_stream::quotes::{
     LadderLevel, QUOTES_V3, QuoteCommitUnit, QuoteRow, QuoteWriter, quotes_partition,
-    read_committed_quotes,
+    read_committed_quotes, read_committed_quotes_of,
 };
 
 use common::{TempRoot, provider_fixture_lines};
@@ -890,8 +890,10 @@ fn a_print_is_the_book_of_a_name_off_the_book_feed() {
     let book = off_book.latest_quote(&samsung).expect("the print's book");
     assert_eq!(
         (
-            book.bid().map(|level| (level.price().raw(), level.size().raw())),
-            book.ask().map(|level| (level.price().raw(), level.size().raw()))
+            book.bid()
+                .map(|level| (level.price().raw(), level.size().raw())),
+            book.ask()
+                .map(|level| (level.price().raw(), level.size().raw()))
         ),
         (Some((70_000, 980)), Some((70_010, 1_200)))
     );
@@ -994,4 +996,71 @@ fn a_dead_writers_lock_does_not_stop_the_next_commit() {
             at(10) + 600 * MS
         )]
     );
+}
+
+/// 2026-10-30 (the desk's flow panel): one instrument's committed books of a bucket are exactly
+/// the rows the whole read holds of it, in the same order — the same generation, schema version,
+/// provenance and quarantine report; an instrument the bucket does not hold reads as no rows.
+#[test]
+fn one_instruments_books_are_the_whole_reads() {
+    let root = TempRoot::new("quotes-of");
+    let first = "005930";
+    let bucket = partition(first);
+    let second = (1..10_000)
+        .map(|n| format!("{n:06}"))
+        .find(|code| code != first && partition(code) == bucket)
+        .expect("a second instrument of the bucket");
+    let mut rows = Vec::new();
+    for (instrument, seconds) in [(first, [1, 2, 3]), (second.as_str(), [1, 4, 5])] {
+        for second_past_open in seconds {
+            rows.push(QuoteRow {
+                instrument_id: instrument.to_string(),
+                ..normal_row(
+                    second_past_open,
+                    (70_000, 10),
+                    (70_100, 20),
+                    at(second_past_open) + 10 * MS,
+                )
+            });
+        }
+    }
+    rows.sort_by(|a, b| {
+        (a.instrument_id.as_str(), a.ts_ns, a.revision).cmp(&(
+            b.instrument_id.as_str(),
+            b.ts_ns,
+            b.revision,
+        ))
+    });
+    let mut writer = QuoteWriter::new(root.path(), "golden-quotes-of");
+    writer
+        .commit(&QuoteCommitUnit {
+            partition: bucket.clone(),
+            rows,
+            source_revisions: vec![
+                "id-scheme:raw".to_string(),
+                format!("kis-ws:H0STASP0:{SESSION_DATE}"),
+            ],
+        })
+        .expect("commit");
+    let whole = read_committed_quotes(root.path(), &bucket)
+        .expect("read")
+        .expect("committed");
+    assert_eq!(whole.rows.len(), 6);
+    for instrument in [first, second.as_str(), "999999"] {
+        let one = read_committed_quotes_of(root.path(), &bucket, instrument)
+            .expect("read")
+            .expect("committed");
+        assert_eq!(one.generation, whole.generation);
+        assert_eq!(one.committed_at_ns, whole.committed_at_ns);
+        assert_eq!(one.schema_version, whole.schema_version);
+        assert_eq!(one.source_revisions, whole.source_revisions);
+        assert_eq!(one.quarantined, whole.quarantined);
+        let expected: Vec<QuoteRow> = whole
+            .rows
+            .iter()
+            .filter(|row| row.instrument_id == instrument)
+            .cloned()
+            .collect();
+        assert_eq!(one.rows, expected, "{instrument}");
+    }
 }

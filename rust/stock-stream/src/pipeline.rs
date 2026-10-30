@@ -128,7 +128,9 @@ use stock_lake::commit::{CommitRequest, commit_partition_recovering};
 use stock_lake::d1_session::{self, SessionReport};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
-use stock_lake::reader::{StringEq, Verify, read_partition, read_partition_where};
+use stock_lake::reader::{QuarantineReason, StringEq, Verify, read_files_where, read_partition};
+// The generation a one-instrument read hands back (`CommittedOne::files`).
+pub use stock_lake::reader::GenerationFiles;
 // Re-exported: a consumer of a committed generation has to be able to name the
 // version it read without depending on the lake crate itself.
 pub use stock_lake::schema::{BARS_V1, BARS_V2};
@@ -2236,18 +2238,20 @@ pub fn read_committed_bars_of(
 }
 
 /// [`read_committed_bars_in`] of **one** instrument of a partition that is not a `D1` one — the
-/// generation read through `stock_lake::reader::read_partition_where`: every file verified as the
-/// whole read verifies it (the sha256 of the whole file, its row count against its own metadata),
-/// a row group decoded only when its `instrument_id` statistics can hold the instrument and its
-/// rows then cut to it — before any row is decoded into a [`BarRow`]. A chart of one name no longer
+/// generation's files read through `stock_lake::reader::read_files_where`: every file verified as
+/// the whole read verifies it (the sha256 of the whole file, its row count against its own
+/// metadata), a row group and a page decoded only when its `instrument_id` statistics can hold the
+/// instrument and its rows then cut to it — before any row is decoded into a [`BarRow`]. A chart of one name no longer
 /// decodes every row of the market's minute day (2026-10-27: a cold KR `M5` first page decoded ~12
 /// day partitions of ~550 k rows each to keep one name's ~390 a day — 9–16.5 s on the desk; the
 /// KR minute files are written sorted by instrument in row groups of
 /// `stock_domain::lake::TARGET_ROW_GROUP_ROWS`, so one row group of five is decoded).
 ///
-/// The rest is [`read_committed_bars_in`]'s: one generation (`CURRENT` read before the manifest
-/// and checked against the generation the files came from, a moved one read again up to
-/// [`COMMITTED_READ_ATTEMPTS`] times), `max_rows` refused from the manifest before a file is
+/// The rest is [`read_committed_bars_in`]'s: one generation — `CURRENT` read once, the manifest
+/// it names read once (2026-10-30: it was parsed twice, a `bars` minute day's 1.1–1.6 MB of JSON
+/// each time) and exactly that generation's files read; a generation collected before its files
+/// were read (a file missing while `CURRENT` moved on) is read again at the new `CURRENT`, up to
+/// [`COMMITTED_READ_ATTEMPTS`] times — `max_rows` refused from the manifest before a file is
 /// read, the manifest's commit instant, schema version and source revisions. A `D1` partition is
 /// refused — its session rule (`d1_session`) reads the whole month.
 pub fn read_committed_bars_in_one(
@@ -2257,53 +2261,22 @@ pub fn read_committed_bars_in_one(
     max_rows: u64,
     instrument: &str,
 ) -> Result<Option<CommittedBars>, StreamError> {
-    if dataset == BARS_DATASET && d1_session::is_d1_partition(partition) {
-        return Err(StreamError::BarRow {
-            reason: format!(
-                "{partition}: a D1 partition is read whole (its session rule), not one instrument"
-            ),
-        });
-    }
+    refuse_d1_one(dataset, partition)?;
     let partition_dir = layout::partition_dir(root, dataset, partition)?;
     let mut moved = Vec::with_capacity(COMMITTED_READ_ATTEMPTS);
     for _ in 0..COMMITTED_READ_ATTEMPTS {
-        let Some(generation) = layout::read_current(&partition_dir)? else {
+        let Some((manifest, files)) =
+            committed_manifest_within(root, dataset, partition, &partition_dir, max_rows)?
+        else {
             return Ok(None);
         };
-        let manifest = stock_lake::reader::read_manifest_at(root, dataset, partition, generation)?;
-        let recorded = manifest.total_rows();
-        if recorded > max_rows {
-            return Err(StreamError::BarRow {
-                reason: format!(
-                    "{partition} generation {generation} records {recorded} rows, over the                      {max_rows} this reader holds"
-                ),
-            });
-        }
-        let outcome = read_partition_where(
-            root,
-            dataset,
-            partition,
-            Verify::Sha256,
-            StringEq {
-                column: "instrument_id",
-                value: instrument,
-            },
-        )?;
-        if outcome.generation != generation {
-            moved.push(format!("{generation}->{}", outcome.generation));
+        let Some((rows, quarantined)) =
+            generation_rows_of(root, &partition_dir, &files, instrument, &mut moved)?
+        else {
             continue;
-        }
-        let quarantined = outcome
-            .quarantined
-            .iter()
-            .map(|file| format!("{}: {}", file.path, file.reason))
-            .collect();
-        let mut rows = Vec::new();
-        for batch in outcome.batches {
-            rows.append(&mut batch_to_rows(&batch)?);
-        }
+        };
         return Ok(Some(CommittedBars {
-            generation,
+            generation: files.generation(),
             committed_at_ns: manifest.committed_at_ns(),
             schema_version: manifest.schema_version().to_string(),
             source_revisions: manifest.source_revisions().to_vec(),
@@ -2312,12 +2285,160 @@ pub fn read_committed_bars_in_one(
             sessions: SessionReport::default(),
         }));
     }
-    Err(StreamError::BarRow {
+    Err(moved_error(partition, &moved))
+}
+
+/// One instrument's rows of one committed generation ([`read_committed_bars_one`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommittedOne {
+    /// The generation read: its files as its manifest lists them, its schema version and commit
+    /// instant — what a caller hands back as `known` to read another instrument of it.
+    pub files: GenerationFiles,
+    /// The instrument's rows of every file that verified, in manifest order.
+    pub rows: Vec<BarRow>,
+    /// `path: reason` of every file that did not verify.
+    pub quarantined: Vec<String>,
+}
+
+/// [`read_committed_bars_in_one`] for a caller that reads one generation for instrument after
+/// instrument (the desk's minute chart): `known` = the [`GenerationFiles`] of a generation it read
+/// before and that is still the one `CURRENT` names (the caller just read `CURRENT` itself) — its
+/// files are read without reading `CURRENT` or the manifest again; without it, as
+/// [`read_committed_bars_in_one`] (one `CURRENT`, one manifest, `max_rows` refused before a file is
+/// read). Either way a generation collected before its files were read is read again at the new
+/// `CURRENT`. The manifest's source revisions are not part of the answer.
+pub fn read_committed_bars_one(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    max_rows: u64,
+    instrument: &str,
+    known: Option<&GenerationFiles>,
+) -> Result<Option<CommittedOne>, StreamError> {
+    refuse_d1_one(dataset, partition)?;
+    let partition_dir = layout::partition_dir(root, dataset, partition)?;
+    let mut moved = Vec::with_capacity(COMMITTED_READ_ATTEMPTS);
+    let mut known =
+        known.filter(|files| files.dataset() == dataset && files.partition() == partition);
+    for _ in 0..COMMITTED_READ_ATTEMPTS {
+        let files = match known.take() {
+            Some(files) => files.clone(),
+            None => {
+                match committed_manifest_within(root, dataset, partition, &partition_dir, max_rows)?
+                {
+                    Some((_, files)) => files,
+                    None => return Ok(None),
+                }
+            }
+        };
+        let Some((rows, quarantined)) =
+            generation_rows_of(root, &partition_dir, &files, instrument, &mut moved)?
+        else {
+            continue;
+        };
+        return Ok(Some(CommittedOne {
+            files,
+            rows,
+            quarantined,
+        }));
+    }
+    Err(moved_error(partition, &moved))
+}
+
+/// A `D1` partition is read whole (its session rule), never one instrument of it.
+fn refuse_d1_one(dataset: &str, partition: &str) -> Result<(), StreamError> {
+    if dataset == BARS_DATASET && d1_session::is_d1_partition(partition) {
+        return Err(StreamError::BarRow {
+            reason: format!(
+                "{partition}: a D1 partition is read whole (its session rule), not one instrument"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// The manifest of the generation `CURRENT` names (read once) and its [`GenerationFiles`] —
+/// `None` when nothing is committed; a generation recording more than `max_rows` rows refused.
+fn committed_manifest_within(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    partition_dir: &Path,
+    max_rows: u64,
+) -> Result<Option<(GenerationManifest, GenerationFiles)>, StreamError> {
+    let Some(generation) = layout::read_current(partition_dir)? else {
+        return Ok(None);
+    };
+    let manifest = stock_lake::reader::read_manifest_at(root, dataset, partition, generation)?;
+    let recorded = manifest.total_rows();
+    if recorded > max_rows {
+        return Err(StreamError::BarRow {
+            reason: format!(
+                "{partition} generation {generation} records {recorded} rows, over the \
+                 {max_rows} this reader holds"
+            ),
+        });
+    }
+    let files = GenerationFiles::of(&manifest);
+    Ok(Some((manifest, files)))
+}
+
+/// One instrument's rows of a generation and `path: reason` of each file that did not verify.
+type InstrumentRows = (Vec<BarRow>, Vec<String>);
+
+/// `instrument`'s rows of the generation `files` names and the files that did not verify —
+/// `None` (the move noted in `moved`) when a file is missing because `CURRENT` moved on and the
+/// generation was collected: the caller reads the new one.
+fn generation_rows_of(
+    root: &Path,
+    partition_dir: &Path,
+    files: &GenerationFiles,
+    instrument: &str,
+    moved: &mut Vec<String>,
+) -> Result<Option<InstrumentRows>, StreamError> {
+    let outcome = read_files_where(
+        root,
+        files,
+        Verify::Sha256,
+        StringEq {
+            column: "instrument_id",
+            value: instrument,
+        },
+    )?;
+    if outcome
+        .quarantined
+        .iter()
+        .any(|file| file.reason == QuarantineReason::Missing)
+    {
+        let now = layout::read_current(partition_dir)?;
+        if now != Some(files.generation()) {
+            moved.push(format!(
+                "{}->{}",
+                files.generation(),
+                now.map_or_else(|| "none".to_string(), |g| g.to_string())
+            ));
+            return Ok(None);
+        }
+    }
+    let quarantined = outcome
+        .quarantined
+        .iter()
+        .map(|file| format!("{}: {}", file.path, file.reason))
+        .collect();
+    let mut rows = Vec::new();
+    for batch in outcome.batches {
+        rows.append(&mut batch_to_rows(&batch)?);
+    }
+    Ok(Some((rows, quarantined)))
+}
+
+fn moved_error(partition: &str, moved: &[String]) -> StreamError {
+    StreamError::BarRow {
         reason: format!(
             "{partition}: CURRENT moved during each of {COMMITTED_READ_ATTEMPTS} reads ({})",
             moved.join(", ")
         ),
-    })
+    }
 }
 
 fn read_committed_bars_keeping(
