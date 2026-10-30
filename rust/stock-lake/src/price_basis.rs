@@ -287,14 +287,12 @@ impl LineageWalk {
             dataset: dataset.to_string(),
             partition: partition.to_string(),
         })?;
-        let mut walk = if self.walked() == 0
-            || current < self.walked()
-            || !self.reads_the_same(&dir)?
-        {
-            LineageWalk::new()
-        } else {
-            self
-        };
+        let mut walk =
+            if self.walked() == 0 || current < self.walked() || !self.reads_the_same(&dir)? {
+                LineageWalk::new()
+            } else {
+                self
+            };
         for generation in walk.walked() + 1..=current {
             walk.step(root, dataset, partition, generation)?;
         }

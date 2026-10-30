@@ -51,7 +51,11 @@ fn batch(rows: &[(&str, i64, &str)]) -> RecordBatch {
             Arc::new(ints(&|day| 10_000 + day)),
             Arc::new(rows.iter().map(|_| None::<i64>).collect::<Int64Array>()),
             Arc::new(ints(&|day| day * DAY + 1)),
-            Arc::new(rows.iter().map(|_| Some("HEALTHY")).collect::<StringArray>()),
+            Arc::new(
+                rows.iter()
+                    .map(|_| Some("HEALTHY"))
+                    .collect::<StringArray>(),
+            ),
             Arc::new(rows.iter().map(|r| Some(r.2)).collect::<StringArray>()),
             Arc::new(rows.iter().map(|_| Some(0_u32)).collect::<UInt32Array>()),
         ],
@@ -118,7 +122,11 @@ fn a_moved_partition_is_read_by_continuing_its_walk() {
     let first = read(at);
     assert_eq!(first.is_migrated("kis_daily_history"), Some(true));
     assert_eq!(first.is_migrated("krx_openapi"), Some(false));
-    assert_eq!(cache.held_walk(root, PARTITION), Some(at), "the walk is kept");
+    assert_eq!(
+        cache.held_walk(root, PARTITION),
+        Some(at),
+        "the walk is kept"
+    );
 
     // Ingest: the walk continues.
     rows.push(("000660", 30_000, "krx_openapi"));

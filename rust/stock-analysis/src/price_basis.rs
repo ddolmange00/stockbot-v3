@@ -495,7 +495,10 @@ impl BasisLineage {
     pub fn read(root: &Path, partitions: &[String]) -> Result<BasisLineage> {
         let mut out = BasisLineage::default();
         for partition in partitions {
-            out.add(partition, &migration_lineage(root, BARS_DATASET, partition)?);
+            out.add(
+                partition,
+                &migration_lineage(root, BARS_DATASET, partition)?,
+            );
         }
         Ok(out)
     }
