@@ -624,6 +624,11 @@ impl BasisSlot {
                 Err(shared) => ((*shared).clone(), Some(shared)),
             },
         };
+        // A moved partition's rows from the process's month index where it answers exactly
+        // (`PriceBasisBook::reading_months_from`) — once the index is shared.
+        if let Some(months) = super::analysis::chart::months_of(root) {
+            book = book.reading_months_from(months);
+        }
         self.reads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (kept, refused) = match book.refresh(&[market], now_ns) {
@@ -648,6 +653,23 @@ impl BasisSlot {
         };
         *self.book.lock().unwrap_or_else(PoisonError::into_inner) = kept.clone();
         (kept, refused)
+    }
+}
+
+/// Brings the process's price-basis book of `market` over the lake root `root` up to the lake
+/// as of `now_ns` — the read the plan's next request would make ([`BasisSlot::refreshed`]) —
+/// for the warm thread after a `D1` or ledger commit (`analysis::watch_daily_months`). The `D1`
+/// partitions it read (`PriceBasisBook::partition_reads`, 0 = nothing moved), or why the read
+/// failed (the book read before stays, as on a request).
+pub(super) fn warm_basis(root: &Path, market: MarketId, now_ns: i64) -> Result<u64, String> {
+    let books = RootBasis::of(root);
+    let slot = books.slot(market);
+    let before = slot.held().map_or(0, |book| book.partition_reads());
+    match slot.refreshed(root, market, now_ns) {
+        (_, Some(refused)) => Err(refused),
+        (book, None) => Ok(book
+            .map_or(0, |book| book.partition_reads())
+            .saturating_sub(before)),
     }
 }
 

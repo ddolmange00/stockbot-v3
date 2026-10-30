@@ -3192,3 +3192,480 @@ fn the_month_index_answers_a_few_instruments_exactly_or_not_at_all() {
             .expect("committed")
     );
 }
+
+// ── the desk's price-basis book over the month index ────────────────────────
+
+/// The symbol master listing SAMSUNG, HYNIX and LG (each its venue ticker) in the canonical
+/// lake `root`: their canonical ids by ticker.
+fn list_board(root: &Path) -> BTreeMap<&'static str, String> {
+    use stock_symbol::arrow_io::{self, CommitLedger};
+    use stock_symbol::{Alias, EventKind, ListingEvent, NewListingEvent, SymbolMaster, Venue};
+
+    let listed_ns = kst("2024-01-02", 9, 0);
+    let mut master = SymbolMaster::new();
+    let mut ids = BTreeMap::new();
+    let mut events = Vec::new();
+    for (k, ticker) in [SAMSUNG, HYNIX, LG].into_iter().enumerate() {
+        let id = master
+            .mint(MarketId::Kr, "fixture-basis", "fixture-basis-rev")
+            .expect("mint");
+        events.push(
+            ListingEvent::new(NewListingEvent {
+                event_id: format!("krx-listing-{k}"),
+                revision: 0,
+                kind: EventKind::Listed,
+                instrument: id.clone(),
+                provider_id: "kis".into(),
+                alias: Alias::Venue {
+                    venue: Venue::Krx,
+                    provider_symbol: ticker.to_string(),
+                },
+                valid_from_ns: listed_ns,
+                valid_to_ns: None,
+                source_id: "symbol-master-fixture".into(),
+                source_revision: "universe-1".into(),
+                occurred_at_ns: listed_ns,
+                available_at_ns: listed_ns,
+                ingested_at_ns: listed_ns,
+                supersedes: None,
+            })
+            .expect("listing"),
+        );
+        ids.insert(ticker, id.as_str().to_string());
+    }
+    arrow_io::commit(&CommitLedger {
+        root,
+        market: MarketId::Kr,
+        period: "2024",
+        events: &events,
+        writer_id: "fixture-basis",
+        source_revisions: &[stock_symbol::id_scheme_marker("canonical")],
+        expected_prev: 0,
+    })
+    .expect("the symbol master");
+    ids
+}
+
+/// The KR `corporate_actions` year 2025 in `root` as generation `expected_prev + 1`: a 2:1
+/// split of each of `ids` (canonical ids), ex on 2025-05-20, received a week before.
+fn commit_splits(root: &Path, ids: &[&str], expected_prev: u64) {
+    use stock_domain::canonical::{CorporateActionRow, corporate_actions_batch};
+    use stock_lake::commit::{CommitRequest, commit_partition};
+
+    let known_ns = kst("2025-05-13", 18, 0);
+    let keys: Vec<(String, String, String)> = ids
+        .iter()
+        .map(|id| {
+            (
+                format!("fixture:{id}:SPLIT:r0"),
+                format!("fixture:{id}"),
+                format!("fixture:{id}:0"),
+            )
+        })
+        .collect();
+    let rows: Vec<CorporateActionRow<'_>> = ids
+        .iter()
+        .zip(&keys)
+        .map(|(id, (row_id, action_id, revision))| CorporateActionRow {
+            action_row_id: row_id,
+            action_id,
+            record_kind: "RAW_EVENT",
+            instrument_id: id,
+            action_kind: "SPLIT",
+            ex_date: Some(stock_analysis::time::date32(date("2025-05-20"))),
+            record_date: None,
+            pay_date: None,
+            ratio_num: Some(2),
+            ratio_den: Some(1),
+            cash_amount_raw: None,
+            cash_amount_scale: None,
+            currency: None,
+            announced_at_ns: None,
+            effective_at_ns: None,
+            available_at_ns: Some(known_ns),
+            available_date: None,
+            availability_policy: "EXACT",
+            ingested_at_ns: known_ns,
+            factor_price_num: None,
+            factor_price_den: None,
+            factor_qty_num: None,
+            factor_qty_den: None,
+            factor_policy_version: None,
+            derived_from_action_id: None,
+            source_id: "fixture",
+            source_revision: revision,
+            revision: 0,
+            supersedes: None,
+            quality: "HEALTHY",
+        })
+        .collect();
+    commit_partition(&CommitRequest {
+        root,
+        dataset: "corporate_actions",
+        partition: "market=KR/period=2025",
+        batches: &[corporate_actions_batch(&rows).expect("batch")],
+        schema_version: stock_lake::schema::CORPORATE_ACTIONS_V1,
+        key_columns: &["action_row_id"],
+        expected_prev,
+        writer_id: "fixture-basis",
+        source_revisions: &["fixture".to_string()],
+        heartbeat_rows: None,
+    })
+    .expect("the corporate actions");
+}
+
+/// The months of the basis book test: April with HYNIX's 04-15 printed again under the
+/// delayed-open label (a split session: the month index answers nothing of April), May with
+/// HYNIX's 05-14 traded nothing (the index answers May for SAMSUNG and LG, not HYNIX), June with
+/// SAMSUNG's 06-02 corrected twice by another source; `lg_corrected` = LG's 06-04 too.
+fn basis_months(writer: &mut LakeWriter, months: &[&str], lg_corrected: bool) {
+    let open = kr_open_days();
+    for month in months {
+        let first = date(&format!("{month}-01"));
+        let last = (first + chrono::Months::new(1))
+            .pred_opt()
+            .expect("month end");
+        let mut rows = Vec::new();
+        for (k, day) in open
+            .range(first..=last)
+            .map(|day| day.to_string())
+            .enumerate()
+        {
+            for (instrument, base) in [(SAMSUNG, 50_000), (HYNIX, 200_000), (LG, 80_000)] {
+                rows.push(kr_row(
+                    instrument,
+                    &day,
+                    base + 10 * k as i64,
+                    1_000 + k as i64,
+                ));
+            }
+        }
+        let corrected = |instrument: &str, day: &str, revision: u32, close: i64| {
+            let mut row = kr_row(instrument, day, close, 7_000 + i64::from(revision));
+            row.revision = revision;
+            row.source_id = format!("kis_rest_{revision}");
+            row.pit_available_at_ns = kst(day, 18, 0) + i64::from(revision) * 86_400 * NS;
+            row.ingested_at_ns = Some(row.pit_available_at_ns + NS);
+            row
+        };
+        match *month {
+            "2025-04" => {
+                let mut late = rows
+                    .iter()
+                    .find(|row| row.instrument_id == HYNIX && row.ts_ns == kst("2025-04-15", 9, 0))
+                    .cloned()
+                    .expect("the session");
+                late.ts_ns = kst("2025-04-15", 10, 0);
+                rows.push(late);
+            }
+            "2025-05" => {
+                let quiet = rows
+                    .iter_mut()
+                    .find(|row| row.instrument_id == HYNIX && row.ts_ns == kst("2025-05-14", 9, 0))
+                    .expect("the session");
+                quiet.volume = 0;
+                quiet.turnover = Some(0);
+            }
+            "2025-06" => {
+                rows.push(corrected(SAMSUNG, "2025-06-02", 1, 51_111));
+                rows.push(corrected(SAMSUNG, "2025-06-02", 2, 52_222));
+                if lg_corrected {
+                    rows.push(corrected(LG, "2025-06-04", 1, 81_111));
+                }
+            }
+            _ => {}
+        }
+        commit(writer, &format!("market=KR/tf=D1/period={month}"), rows);
+    }
+}
+
+/// The desk's price-basis book (`PriceBasisBook::sharing_lineage` + `reading_months_from` the
+/// month index) holds what a book of the lake holds — each reached ticker's bar source and
+/// receipt day on every session, the months read and their generations — whichever way each
+/// month was read: from the index (June; May for SAMSUNG and LG), from the lake for the ticker
+/// the index does not answer for (May's no-trade HYNIX), from the lake for all (April's split
+/// session). Then the ledger reaches two more tickers: each month that stood is read for those
+/// two only (one read per month, the index answering where it can) and the book is what a book
+/// read anew holds, and current. Then June is committed again with LG's 06-04 corrected: only
+/// June is read again, and the book is again a new book's. The runner's book (the lake only)
+/// reads the same each time.
+#[test]
+fn the_desks_price_basis_book_holds_what_a_book_of_the_lake_holds() {
+    use std::sync::Arc;
+    use stock_host::composition::derive_basis::PriceBasisBook;
+    use stock_host::surface_http::analysis::chart::{D1Index, months_of, share_months};
+
+    const KR: MarketId = MarketId::Kr;
+    let lake = Temp::new();
+    let root = lake.root();
+    let mut writer = LakeWriter::new(root, "fixture-basis");
+    basis_months(&mut writer, &["2025-04", "2025-05", "2025-06"], false);
+    let ids = list_board(root);
+    commit_splits(root, &[ids[SAMSUNG].as_str()], 0);
+
+    let index = Arc::new(D1Index::default());
+    share_months(root, &index);
+    index.warm(root, "KR");
+    let counted = Arc::new(Counted {
+        months: months_of(root).expect("the index is shared"),
+        answered: AtomicU64::new(0),
+    });
+    let now = kst("2025-07-01", 12, 0);
+    let day = |text: &str| stock_analysis::time::date32(date(text));
+    let sessions: Vec<i32> = kr_open_days()
+        .range(date("2025-04-01")..=date("2025-06-30"))
+        .map(|day| stock_analysis::time::date32(*day))
+        .collect();
+    let lake_book = || {
+        let mut book = PriceBasisBook::from_lake(root.to_path_buf());
+        book.refresh(&[KR], now).expect("a book of the lake");
+        book
+    };
+    let same = |held: &PriceBasisBook, read: &PriceBasisBook, step: &str| {
+        assert_eq!(held.bars_read(KR), read.bars_read(KR), "{step}");
+        assert_eq!(held.rows(KR), read.rows(KR), "{step}");
+        for ticker in [SAMSUNG, HYNIX, LG] {
+            assert_eq!(
+                held.bar_sources(KR, ticker, &sessions),
+                read.bar_sources(KR, ticker, &sessions),
+                "{step} {ticker}"
+            );
+        }
+    };
+
+    let mut desk = PriceBasisBook::from_lake(root.to_path_buf())
+        .sharing_lineage()
+        .reading_months_from(counted.clone());
+    let mut runner = PriceBasisBook::from_lake(root.to_path_buf());
+    desk.refresh(&[KR], now).expect("the desk's book");
+    runner.refresh(&[KR], now).expect("the runner's book");
+    let first = lake_book();
+    assert_eq!(first.bars_read(KR).len(), 3, "{:?}", first.bars_read(KR));
+    same(&desk, &first, "first read");
+    same(&runner, &first, "first read, the runner's way");
+    assert!(
+        counted.answered.load(Ordering::Relaxed) > 0,
+        "June and May (SAMSUNG) from the index"
+    );
+    // SAMSUNG's corrected 06-02 is the correction's source, received on its own day.
+    let (names, received) = desk.bar_sources(KR, SAMSUNG, &[day("2025-06-02")]);
+    assert_eq!(names, ["kis_rest_2"]);
+    assert_eq!(received, [day("2025-06-04")]);
+
+    // The ledger reaches HYNIX and LG as well: the months that stood are topped up.
+    commit_splits(
+        root,
+        &[ids[SAMSUNG].as_str(), ids[HYNIX].as_str(), ids[LG].as_str()],
+        1,
+    );
+    index.warm(root, "KR");
+    assert!(
+        !desk.is_current(KR, now).expect("a stamp"),
+        "the ledger moved"
+    );
+    let (desk_reads, runner_reads) = (desk.partition_reads(), runner.partition_reads());
+    desk.refresh(&[KR], now).expect("the desk's book again");
+    runner.refresh(&[KR], now).expect("the runner's book again");
+    assert_eq!(
+        desk.partition_reads(),
+        desk_reads + 3,
+        "each month topped up"
+    );
+    assert_eq!(
+        runner.partition_reads(),
+        runner_reads + 3,
+        "each month topped up"
+    );
+    let second = lake_book();
+    assert_eq!(second.rows(KR), 3);
+    same(&desk, &second, "the ledger reaches three");
+    same(
+        &runner,
+        &second,
+        "the ledger reaches three, the runner's way",
+    );
+    assert!(desk.is_current(KR, now).expect("a stamp"));
+    let (hynix, _) = desk.bar_sources(KR, HYNIX, &[day("2025-05-13"), day("2025-05-14")]);
+    assert_eq!(hynix, ["krx_openapi", ""], "the no-trade session is no bar");
+
+    // June again, LG's 06-04 corrected: only June is read again.
+    basis_months(&mut writer, &["2025-06"], true);
+    index.warm(root, "KR");
+    let (desk_reads, runner_reads) = (desk.partition_reads(), runner.partition_reads());
+    desk.refresh(&[KR], now)
+        .expect("the desk's book on a moved month");
+    runner
+        .refresh(&[KR], now)
+        .expect("the runner's book on a moved month");
+    assert_eq!(desk.partition_reads(), desk_reads + 1);
+    assert_eq!(runner.partition_reads(), runner_reads + 1);
+    let third = lake_book();
+    same(&desk, &third, "June moved");
+    same(&runner, &third, "June moved, the runner's way");
+    let (lg, _) = desk.bar_sources(KR, LG, &[day("2025-06-04")]);
+    assert_eq!(lg, ["kis_rest_1"]);
+}
+
+/// The plan's price-basis book at a market's scale, timed (2026-10-30: the first KR plan after the
+/// 20:40 corporate-actions commit spent `on_basis` 4.3 s — five new tickers read every month again
+/// whole — and each US `D1` commit 1.6 s): 2,000 instruments over three months, the ledger
+/// reaching 600 of them; then the ledger reaching five more, then one month committed again. The
+/// desk's book (over the month index) against the runner's (the lake), and a book read anew — the
+/// read every month whole that both did before. Timing only: `cargo test -p stock-host --test
+/// lake_daily price_basis_book_at_scale -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing at a market's scale (--ignored --nocapture)"]
+fn price_basis_book_at_scale() {
+    use std::sync::Arc;
+    use std::time::Instant;
+    use stock_host::composition::derive_basis::PriceBasisBook;
+    use stock_host::surface_http::analysis::chart::{D1Index, months_of, share_months};
+    use stock_symbol::arrow_io::{self, CommitLedger};
+    use stock_symbol::{Alias, EventKind, ListingEvent, NewListingEvent, SymbolMaster, Venue};
+
+    const KR: MarketId = MarketId::Kr;
+    const NAMES: usize = 2_000;
+    let lake = Temp::new();
+    let root = lake.root();
+    let tickers: Vec<String> = (0..NAMES)
+        .map(|n| format!("KRX:{:06}", 100_000 + n))
+        .collect();
+    let open = kr_open_days();
+    let month_rows = |month: &str, revised: bool| {
+        let first = date(&format!("{month}-01"));
+        let last = (first + chrono::Months::new(1))
+            .pred_opt()
+            .expect("month end");
+        let mut rows = Vec::new();
+        for (k, day) in open
+            .range(first..=last)
+            .map(|day| day.to_string())
+            .enumerate()
+        {
+            for (n, ticker) in tickers.iter().enumerate() {
+                let base = 10_000 + 10 * n as i64;
+                rows.push(kr_row(ticker, &day, base + k as i64, 1_000 + k as i64));
+                if revised && k == 3 && n % 10 == 0 {
+                    let mut row = kr_row(ticker, &day, base + 7, 2_000);
+                    row.revision = 1;
+                    row.source_id = "kis_rest".to_string();
+                    rows.push(row);
+                }
+            }
+        }
+        rows
+    };
+    let mut writer = LakeWriter::new(root, "fixture-basis-scale");
+    for month in ["2025-04", "2025-05", "2025-06"] {
+        commit(
+            &mut writer,
+            &format!("market=KR/tf=D1/period={month}"),
+            month_rows(month, false),
+        );
+    }
+    let listed_ns = kst("2024-01-02", 9, 0);
+    let mut master = SymbolMaster::new();
+    let mut events = Vec::new();
+    let mut ids = Vec::new();
+    for (k, ticker) in tickers.iter().enumerate() {
+        let id = master
+            .mint(MarketId::Kr, "fixture-basis", "fixture-basis-rev")
+            .expect("mint");
+        events.push(
+            ListingEvent::new(NewListingEvent {
+                event_id: format!("krx-listing-{k}"),
+                revision: 0,
+                kind: EventKind::Listed,
+                instrument: id.clone(),
+                provider_id: "kis".into(),
+                alias: Alias::Venue {
+                    venue: Venue::Krx,
+                    provider_symbol: ticker.clone(),
+                },
+                valid_from_ns: listed_ns,
+                valid_to_ns: None,
+                source_id: "symbol-master-fixture".into(),
+                source_revision: "universe-1".into(),
+                occurred_at_ns: listed_ns,
+                available_at_ns: listed_ns,
+                ingested_at_ns: listed_ns,
+                supersedes: None,
+            })
+            .expect("listing"),
+        );
+        ids.push(id.as_str().to_string());
+    }
+    arrow_io::commit(&CommitLedger {
+        root,
+        market: MarketId::Kr,
+        period: "2024",
+        events: &events,
+        writer_id: "fixture-basis",
+        source_revisions: &[stock_symbol::id_scheme_marker("canonical")],
+        expected_prev: 0,
+    })
+    .expect("the symbol master");
+    let reached = |count: usize| -> Vec<&str> {
+        ids.iter()
+            .step_by(3)
+            .take(count)
+            .map(String::as_str)
+            .collect()
+    };
+    commit_splits(root, &reached(600), 0);
+
+    let index = Arc::new(D1Index::default());
+    share_months(root, &index);
+    let started = Instant::now();
+    index.warm(root, "KR");
+    eprintln!("month index warmed: {} ms", started.elapsed().as_millis());
+    let months = months_of(root).expect("the index is shared");
+    let now = kst("2025-07-01", 12, 0);
+    let mut desk = PriceBasisBook::from_lake(root.to_path_buf())
+        .sharing_lineage()
+        .reading_months_from(months);
+    let mut runner = PriceBasisBook::from_lake(root.to_path_buf());
+    let timed = |label: &str, book: &mut PriceBasisBook| {
+        let reads = book.partition_reads();
+        let started = Instant::now();
+        book.refresh(&[KR], now).expect("a refresh");
+        eprintln!(
+            "{label}: {} ms, {} D1 partitions read",
+            started.elapsed().as_millis(),
+            book.partition_reads() - reads
+        );
+    };
+    let anew = |label: &str| {
+        let mut book = PriceBasisBook::from_lake(root.to_path_buf());
+        let started = Instant::now();
+        book.refresh(&[KR], now).expect("a book of the lake");
+        eprintln!(
+            "{label}, a book read anew (every month whole): {} ms",
+            started.elapsed().as_millis()
+        );
+    };
+    timed("first read, the desk's book", &mut desk);
+    timed("first read, the runner's book", &mut runner);
+    timed("nothing moved, the desk's book", &mut desk);
+
+    commit_splits(root, &reached(605), 1);
+    index.warm(root, "KR");
+    timed("the ledger reaches 5 more, the desk's book", &mut desk);
+    timed("the ledger reaches 5 more, the runner's book", &mut runner);
+    anew("the ledger reaches 5 more");
+
+    commit(
+        &mut writer,
+        "market=KR/tf=D1/period=2025-06",
+        month_rows("2025-06", true),
+    );
+    let started = Instant::now();
+    index.warm(root, "KR");
+    eprintln!(
+        "June committed again: month index warmed in {} ms",
+        started.elapsed().as_millis()
+    );
+    timed("June committed again, the desk's book", &mut desk);
+    timed("June committed again, the runner's book", &mut runner);
+    anew("June committed again");
+}
