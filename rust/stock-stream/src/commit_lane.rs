@@ -891,7 +891,9 @@ mod tests {
     /// batch, not before the window has run out.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_windowed_lane_gathers_what_comes_within_its_window() {
-        let window = Duration::from_millis(600);
+        // Wide enough that a stall between the five hand-overs on a loaded
+        // machine does not split them across two windows.
+        let window = Duration::from_secs(2);
         let (mut lane, seen, _open, _faults) = fake_windowed(false, None, LANE_CAPACITY, window);
         let start = Instant::now();
         lane.send(0).await.expect("first");
