@@ -2908,3 +2908,287 @@ fn a_probe_reads_a_rewritten_month_as_of_its_instant_or_says_it_cannot() {
         "{read:?}"
     );
 }
+
+// ── the month index (the desk's per-symbol history) ─────────────────────────
+
+/// Four KR months for the desk's month index (`surface_http::analysis::chart::D1Index`):
+/// March with its data file damaged (the generation's files do not verify), April with HYNIX's
+/// 2025-04-15 printed again under the delayed-open label (a split session the `D1` rule resolves),
+/// May with HYNIX's 2025-05-14 traded nothing (the rule drops the session), June a `bars.v1`
+/// generation (no row clock) with SAMSUNG's 2025-06-02 corrected twice.
+fn index_lake() -> Temp {
+    let lake = Temp::new();
+    let mut v2 = LakeWriter::new(lake.root(), "fixture-index");
+    let mut v1 = LakeWriter::without_row_ingest_clock(lake.root(), "fixture-index-v1");
+    let open = kr_open_days();
+    for (month, first, last) in [
+        ("2025-03", "2025-03-01", "2025-03-31"),
+        ("2025-04", "2025-04-01", "2025-04-30"),
+        ("2025-05", "2025-05-01", "2025-05-31"),
+        ("2025-06", "2025-06-01", "2025-06-30"),
+    ] {
+        let mut rows = Vec::new();
+        for (k, day) in open
+            .range(date(first)..=date(last))
+            .map(|day| day.to_string())
+            .enumerate()
+        {
+            for (instrument, base) in [(SAMSUNG, 50_000), (HYNIX, 200_000), (LG, 80_000)] {
+                rows.push(kr_row(
+                    instrument,
+                    &day,
+                    base + 10 * k as i64,
+                    1_000 + k as i64,
+                ));
+            }
+        }
+        match month {
+            "2025-04" => {
+                let mut late = rows
+                    .iter()
+                    .find(|row| row.instrument_id == HYNIX && row.ts_ns == kst("2025-04-15", 9, 0))
+                    .cloned()
+                    .expect("the session");
+                late.ts_ns = kst("2025-04-15", 10, 0);
+                rows.push(late);
+            }
+            "2025-05" => {
+                let quiet = rows
+                    .iter_mut()
+                    .find(|row| row.instrument_id == HYNIX && row.ts_ns == kst("2025-05-14", 9, 0))
+                    .expect("the session");
+                quiet.volume = 0;
+                quiet.turnover = Some(0);
+            }
+            "2025-06" => {
+                let mut first = kr_row(SAMSUNG, "2025-06-02", 51_111, 7_777);
+                first.revision = 1;
+                first.pit_available_at_ns = kst("2025-06-02", 18, 0);
+                let mut second = kr_row(SAMSUNG, "2025-06-02", 52_222, 8_888);
+                second.revision = 2;
+                second.pit_available_at_ns = kst("2025-06-20", 18, 0);
+                rows.push(first);
+                rows.push(second);
+            }
+            _ => {}
+        }
+        let writer = if month == "2025-06" { &mut v1 } else { &mut v2 };
+        commit(writer, &format!("market=KR/tf=D1/period={month}"), rows);
+    }
+    let march = lake
+        .root()
+        .join("bars")
+        .join("market=KR/tf=D1/period=2025-03");
+    let data = files(&march)
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|ext| ext == "parquet"))
+        .expect("a data file");
+    let mut bytes = fs::read(&data).expect("data bytes");
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xFF;
+    fs::write(&data, bytes).expect("damaged");
+    lake
+}
+
+/// A month source that counts the months it answered.
+struct Counted {
+    months: std::sync::Arc<dyn stock_host::composition::lake_daily::CommittedMonths>,
+    answered: AtomicU64,
+}
+
+impl stock_host::composition::lake_daily::CommittedMonths for Counted {
+    fn committed_of(
+        &self,
+        root: &Path,
+        partition: &str,
+        instruments: &BTreeSet<String>,
+    ) -> Option<stock_stream::pipeline::CommittedBars> {
+        let held = self.months.committed_of(root, partition, instruments);
+        if held.is_some() {
+            self.answered.fetch_add(1, Ordering::Relaxed);
+        }
+        held
+    }
+}
+
+/// The desk's per-symbol history from its month index (`chart::D1Index::committed_of`) is
+/// exactly the read of a few instruments (`read_committed_bars_of`) — every revision in the
+/// read's order, the `D1` rule's report, provenance and quarantined files, on both schemas — or
+/// it does not answer: not for a month whose session the rule split, not for an instrument the
+/// rule dropped a session of (others of the month still answer), not for a month whose `CURRENT`
+/// moved since it was decoded. A backfill reading through it admits the same bars, weeks and
+/// report as one reading the lake.
+#[test]
+fn the_month_index_answers_a_few_instruments_exactly_or_not_at_all() {
+    use std::sync::Arc;
+    use stock_host::surface_http::analysis::chart::{D1Index, months_of, share_months};
+    use stock_stream::pipeline::read_committed_bars_of;
+
+    let lake = index_lake();
+    let root = lake.root();
+    let index = Arc::new(D1Index::default());
+    index.warm(root, "KR");
+    assert_eq!(index.len(), 4, "every month held");
+
+    let sets: [&[&str]; 5] = [
+        &[SAMSUNG],
+        &[HYNIX],
+        &[HYNIX, SAMSUNG],
+        &[LG, SAMSUNG],
+        &["KRX:999999"],
+    ];
+    let mut answered = Vec::new();
+    for month in ["2025-03", "2025-04", "2025-05", "2025-06"] {
+        let partition = format!("market=KR/tf=D1/period={month}");
+        for set in sets {
+            let instruments: BTreeSet<String> = set.iter().map(|id| (*id).to_string()).collect();
+            let read = read_committed_bars_of(root, &partition, &instruments)
+                .expect("read")
+                .expect("committed");
+            if let Some(held) = index.committed_of(root, &partition, &instruments) {
+                assert_eq!(held, read, "{partition} {set:?}");
+                answered.push(format!("{month} {}", set.join("+")));
+            }
+        }
+    }
+    assert_eq!(
+        answered,
+        [
+            "2025-03 KRX:005930",
+            "2025-03 KRX:000660",
+            "2025-03 KRX:000660+KRX:005930",
+            "2025-03 KRX:066570+KRX:005930",
+            "2025-03 KRX:999999",
+            "2025-05 KRX:005930",
+            "2025-05 KRX:066570+KRX:005930",
+            "2025-05 KRX:999999",
+            "2025-06 KRX:005930",
+            "2025-06 KRX:000660",
+            "2025-06 KRX:000660+KRX:005930",
+            "2025-06 KRX:066570+KRX:005930",
+            "2025-06 KRX:999999",
+        ]
+    );
+    // What the answers carried: the damaged file, every revision, the row clock where written.
+    let only = |id: &str| BTreeSet::from([id.to_string()]);
+    let march = index
+        .committed_of(root, "market=KR/tf=D1/period=2025-03", &only(SAMSUNG))
+        .expect("March");
+    assert!(
+        march.rows.is_empty() && march.quarantined.len() == 1,
+        "{march:?}"
+    );
+    let june = index
+        .committed_of(root, "market=KR/tf=D1/period=2025-06", &only(SAMSUNG))
+        .expect("June");
+    let corrected: Vec<u32> = june
+        .rows
+        .iter()
+        .filter(|row| row.ts_ns == kst("2025-06-02", 9, 0))
+        .map(|row| row.revision)
+        .collect();
+    assert_eq!(corrected, [0, 1, 2]);
+    assert!(june.rows.iter().all(|row| row.ingested_at_ns.is_none()));
+    let may = index
+        .committed_of(root, "market=KR/tf=D1/period=2025-05", &only(SAMSUNG))
+        .expect("May");
+    assert!(may.rows.iter().all(|row| row.ingested_at_ns.is_some()));
+
+    // A backfill reading through the shared index admits what one reading the lake admits.
+    share_months(root, &index);
+    let months = months_of(root).expect("the index is shared");
+    let doc = document(&ROUTES);
+    let truth = composition(&doc);
+    let until = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|now| i64::try_from(now.as_nanos()).ok())
+        .expect("now");
+    for (instruments, served) in [(&[SAMSUNG, HYNIX][..], 1), (&[SAMSUNG][..], 2)] {
+        let history = DailyHistory {
+            ingest: IngestClock::GenerationCommit,
+            instruments: instruments.iter().map(|id| (*id).to_string()).collect(),
+            ..history(root, "2025-04-01", "2025-06-30")
+        };
+        let backfill = || {
+            LakeDailyBackfill::new(&boot(&doc), history.clone())
+                .expect("a backfill")
+                .reading_only_its_instruments()
+        };
+        let mut read_bars = store(&truth, true);
+        let read_report = backfill()
+            .backfill(&mut read_bars, until)
+            .expect("read from the lake");
+        let counted = Arc::new(Counted {
+            months: Arc::clone(&months),
+            answered: AtomicU64::new(0),
+        });
+        let mut held_bars = store(&truth, true);
+        let held_report = backfill()
+            .reading_months_from(counted.clone())
+            .backfill(&mut held_bars, until)
+            .expect("read from the index");
+        assert_eq!(
+            counted.answered.load(Ordering::Relaxed),
+            served,
+            "{instruments:?}: June (and May without HYNIX) from the index"
+        );
+        assert_eq!(held_report, read_report, "{instruments:?}");
+        assert!(read_report.daily > 0, "{read_report:?}");
+        for instrument in instruments {
+            for timeframe in [Timeframe::D1, Timeframe::W1] {
+                let len = read_bars.completed_len(instrument, timeframe);
+                assert!(len > 0, "{instrument} {timeframe:?} warmed");
+                assert_eq!(held_bars.completed_len(instrument, timeframe), len);
+                assert_eq!(
+                    held_bars.bars(instrument, timeframe, len),
+                    read_bars.bars(instrument, timeframe, len),
+                    "{instrument} {timeframe:?}"
+                );
+            }
+        }
+    }
+
+    // A month whose CURRENT moved since it was decoded is read, never served from the older one:
+    // June committed again, the same rows under the next generation.
+    let instruments = only(SAMSUNG);
+    let june_partition = "market=KR/tf=D1/period=2025-06";
+    let outcome = stock_lake::reader::read_partition(
+        root,
+        "bars",
+        june_partition,
+        stock_lake::reader::Verify::Sha256,
+    )
+    .expect("June read");
+    let manifest =
+        stock_lake::reader::read_manifest_at(root, "bars", june_partition, outcome.generation)
+            .expect("June manifest");
+    stock_lake::commit::commit_partition(&stock_lake::commit::CommitRequest {
+        root,
+        dataset: "bars",
+        partition: june_partition,
+        batches: &outcome.batches,
+        schema_version: manifest.schema_version(),
+        key_columns: &["instrument_id", "ts_ns", "revision"],
+        expected_prev: outcome.generation,
+        writer_id: "fixture-index-move",
+        source_revisions: manifest.source_revisions(),
+        heartbeat_rows: None,
+    })
+    .expect("June again");
+    assert!(
+        index
+            .committed_of(root, june_partition, &instruments)
+            .is_none()
+    );
+    index.warm(root, "KR");
+    let moved = index
+        .committed_of(root, june_partition, &instruments)
+        .expect("warm again");
+    assert_eq!(
+        moved,
+        read_committed_bars_of(root, june_partition, &instruments)
+            .expect("read")
+            .expect("committed")
+    );
+}

@@ -285,6 +285,8 @@ use super::flow_intraday::FlowLake;
 use super::{Instrument, InstrumentReads};
 
 pub(crate) mod cvd;
+mod daily_rows;
+pub use daily_rows::{months_of, share as share_months};
 pub(crate) mod edge;
 pub(crate) mod ema;
 mod intraday_basis;
@@ -544,6 +546,10 @@ struct Month {
     /// `instrument → (start, len)` in `rows`.
     index: HashMap<Box<str>, (u32, u32)>,
     rows: Stored,
+    /// What a daily month holds beyond one row per label for the desk's per-symbol history
+    /// (`daily_rows`): `None` = the month does not answer for it (an intraday partition, or a
+    /// daily month the `D1` rule cut a split session of, or one not read in its writer's order).
+    plan: Option<Box<daily_rows::PlanRows>>,
 }
 
 /// A month's rows: a daily month packed (held for long — every daily bar of
@@ -712,10 +718,19 @@ fn decode_partition(
     let mut sources: Vec<String> = Vec::new();
     // The session dates a daily month holds (an intraday partition needs none).
     let daily = partition.contains("/tf=D1/");
+    // A whole daily month of `bars` also answers the desk's per-symbol history (`daily_rows`).
+    let mut plan = (daily && only.is_none() && dataset == BARS_DATASET).then(|| {
+        daily_rows::PlanCheck::new(
+            partition_market(partition),
+            committed.committed_at_ns,
+            &committed.sessions,
+        )
+    });
     let mut labels: HashSet<i64> = HashSet::new();
     let mut ids: HashMap<String, u32> = HashMap::new();
     let mut names: Vec<Box<str>> = Vec::new();
-    let mut keyed: Vec<(u32, Row)> = Vec::with_capacity(committed.rows.len());
+    // Each row with its `ingested_at_ns` ([`daily_rows::NO_INGESTED`] = none).
+    let mut keyed: Vec<(u32, Row, i64)> = Vec::with_capacity(committed.rows.len());
     for bar in committed.rows {
         let quality = match qualities.iter().position(|q| *q == bar.quality) {
             Some(i) => i,
@@ -734,6 +749,10 @@ fn decode_partition(
         if daily {
             labels.insert(bar.ts_ns);
         }
+        let ingested = match plan.as_mut() {
+            Some(check) => check.row(&bar, quality, source),
+            None => daily_rows::NO_INGESTED,
+        };
         let id = match ids.get(&bar.instrument_id) {
             Some(id) => *id,
             None => {
@@ -762,6 +781,7 @@ fn decode_partition(
                     .filter(|index| *index != NO_SOURCE)
                     .unwrap_or(NO_SOURCE),
             },
+            ingested,
         ));
     }
     drop(ids);
@@ -773,21 +793,34 @@ fn decode_partition(
         .collect();
     sessions.sort_unstable();
     sessions.dedup();
-    // Instrument, then time, the highest revision first — then one row per label.
-    keyed.sort_unstable_by(|(a, ra), (b, rb)| {
+    // Instrument, then time, the highest revision first — then one row per label (the lower
+    // revisions kept aside for the per-symbol history when the month answers for it).
+    keyed.sort_unstable_by(|(a, ra, _), (b, rb, _)| {
         a.cmp(b)
             .then(ra.ts_ns.cmp(&rb.ts_ns))
             .then(rb.revision.cmp(&ra.revision))
     });
-    keyed.dedup_by(|(b, rb), (a, ra)| a == b && ra.ts_ns == rb.ts_ns);
+    let mut lower: Vec<(u32, Row, i64)> = Vec::new();
+    let keep_lower = plan.as_ref().is_some_and(daily_rows::PlanCheck::answers);
+    keyed.dedup_by(|(b, rb, ib), (a, ra, _)| {
+        let same = a == b && ra.ts_ns == rb.ts_ns;
+        if same && keep_lower {
+            lower.push((*b, *rb, *ib));
+        }
+        same
+    });
     let mut index: HashMap<Box<str>, (u32, u32)> = HashMap::with_capacity(names.len());
     let mut rows: Vec<Row> = Vec::with_capacity(keyed.len());
+    let mut ingested: Vec<i64> = Vec::new();
     let mut at = 0usize;
     while at < keyed.len() {
         let id = keyed[at].0;
         let start = rows.len();
         while at < keyed.len() && keyed[at].0 == id {
             rows.push(keyed[at].1);
+            if keep_lower {
+                ingested.push(keyed[at].2);
+            }
             at += 1;
         }
         let len = rows.len() - start;
@@ -800,6 +833,9 @@ fn decode_partition(
         }
     }
     drop(keyed);
+    let plan = plan
+        .filter(daily_rows::PlanCheck::answers)
+        .map(|check| Box::new(check.finish(&names, ingested, lower)));
     let rows = if daily {
         pack(&rows)
     } else {
@@ -821,6 +857,7 @@ fn decode_partition(
         sessions: sessions.into_boxed_slice(),
         index,
         rows,
+        plan,
     }))
 }
 
@@ -871,6 +908,9 @@ type Key = (&'static str, String);
 /// A month that could not be read: `(generation, when, why)`.
 type Failure = (Option<u64>, Instant, String);
 
+/// A month's manifest `source_revisions` at one generation (`daily_rows`).
+type Manifests = HashMap<Key, (u64, Arc<Vec<String>>)>;
+
 /// The shared month index (see the module notes).
 #[derive(Debug, Default)]
 pub struct D1Index {
@@ -879,6 +919,9 @@ pub struct D1Index {
     failed: Mutex<HashMap<Key, Failure>>,
     /// Months being decoded right now (a second reader waits for the index).
     loading: Mutex<HashSet<Key>>,
+    /// The `source_revisions` of a month's manifest at one generation, read for the per-symbol
+    /// history (`daily_rows`) — only the months it asked for.
+    manifests: Mutex<Manifests>,
     /// A warmer thread is running, per market.
     warming: [AtomicBool; 2],
 }
@@ -5811,6 +5854,7 @@ mod completion_tests {
             sessions: Box::new([]),
             index: HashMap::from([(Box::from("X"), (0, u32::try_from(rows.len()).unwrap()))]),
             rows: pack(&rows),
+            plan: None,
         };
         // 70,000 distinct availabilities: the last 4,464 past the u16 table, plus rows 1–6 and 8.
         let Stored::Packed { wide, .. } = &month.rows else {

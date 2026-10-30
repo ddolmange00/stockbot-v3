@@ -1026,15 +1026,36 @@ fn daily_fact_following(
     Ok((fact, label))
 }
 
+/// Where a reader of a few instruments' daily history
+/// ([`LakeDailyBackfill::reading_only_its_instruments`]) takes a month it would
+/// otherwise read (`stock_stream::pipeline::read_committed_bars_of`): the desk's
+/// month index, which holds every `D1` month decoded once per committed
+/// generation (`surface_http::analysis::chart::D1Index`). Set only by the desk
+/// ([`LakeDailyBackfill::reading_months_from`]); a boot backfill reads the lake.
+pub trait CommittedMonths: Send + Sync {
+    /// Exactly what `read_committed_bars_of(root, partition, instruments)`
+    /// gives now — the same generation, rows (every revision, in the read's
+    /// order), sessions report, provenance and quarantines — or `None`, and the
+    /// month is read.
+    fn committed_of(
+        &self,
+        root: &Path,
+        partition: &str,
+        instruments: &BTreeSet<String>,
+    ) -> Option<CommittedBars>;
+}
+
 /// Opens the committed generation of a daily partition and checks what the
 /// ingest clock needs of it — [`LakeReplaySource`](super::LakeReplaySource)'s
-/// rules, on a `tf=D1` partition of the calendar's market.
+/// rules, on a `tf=D1` partition of the calendar's market. `months` answers a
+/// read of `only` instead of the lake when it can ([`CommittedMonths`]).
 fn committed(
     root: &Path,
     partition: &str,
     market: MarketId,
     ingest: IngestClock,
     only: Option<&BTreeSet<String>>,
+    months: Option<&dyn CommittedMonths>,
 ) -> Result<CommittedBars, SourceError> {
     let segments: Vec<&str> = partition.split('/').collect();
     let market_segment = format!("market={}", market.code());
@@ -1044,7 +1065,12 @@ fn committed(
         )));
     }
     let read = match only {
-        Some(instruments) => read_committed_bars_of(root, partition, instruments),
+        Some(instruments) => {
+            match months.and_then(|months| months.committed_of(root, partition, instruments)) {
+                Some(held) => Ok(Some(held)),
+                None => read_committed_bars_of(root, partition, instruments),
+            }
+        }
         None => read_committed_bars(root, partition),
     };
     let committed = read?.ok_or_else(|| {
@@ -1172,7 +1198,7 @@ impl LakeDailySource {
         universe: &BTreeSet<String>,
     ) -> Result<Self, SourceError> {
         check_universe(universe, "daily source")?;
-        let committed = committed(root, partition, calendar.market(), ingest, None)?;
+        let committed = committed(root, partition, calendar.market(), ingest, None, None)?;
         whole(partition, &committed)?;
         let mut left = LeftOut::default();
         let mut coverage = DailyCoverage::of(
@@ -1456,6 +1482,9 @@ pub struct LakeDailyBackfill {
     /// Decode only the history's instruments' rows of each month
     /// ([`LakeDailyBackfill::reading_only_its_instruments`]).
     only_its_instruments: bool,
+    /// Where such a reader takes a month from first
+    /// ([`LakeDailyBackfill::reading_months_from`]).
+    months: Option<Arc<dyn CommittedMonths>>,
 }
 
 impl core::fmt::Debug for LakeDailyBackfill {
@@ -1507,6 +1536,7 @@ impl LakeDailyBackfill {
             calendar,
             as_of: None,
             only_its_instruments: false,
+            months: None,
         })
     }
 
@@ -1518,6 +1548,18 @@ impl LakeDailyBackfill {
     #[must_use]
     pub fn reading_only_its_instruments(mut self) -> Self {
         self.only_its_instruments = true;
+        self
+    }
+
+    /// A backfill reading only its instruments that takes each month from
+    /// `months` when it answers ([`CommittedMonths`]: exactly the rows the read
+    /// gives) and reads the lake otherwise — the desk's per-symbol history over
+    /// its month index (2026-10-30: `symbol_plan.read` `bars` 3.2–4.8 s for each
+    /// new symbol, every whole-market month of 26 read to keep one instrument).
+    /// A boot's backfill never sets it.
+    #[must_use]
+    pub fn reading_months_from(mut self, months: Arc<dyn CommittedMonths>) -> Self {
+        self.months = Some(months);
         self
     }
 
@@ -1718,7 +1760,14 @@ impl LakeDailyBackfill {
         while month <= history.to {
             let partition = daily_partition(market, month)?;
             let only = self.only_its_instruments.then_some(&history.instruments);
-            let committed = committed(&history.root, &partition, market, history.ingest, only)?;
+            let committed = committed(
+                &history.root,
+                &partition,
+                market,
+                history.ingest,
+                only,
+                only.and(self.months.as_deref()),
+            )?;
             // The readiness probe: the month as it stood at `until_ns`.
             let committed =
                 if self.as_of.is_some() && commit_clock && committed.committed_at_ns > until_ns {

@@ -92,11 +92,14 @@ pub struct InstrumentReads {
 }
 
 impl InstrumentReads {
-    /// Reads below `root` (the `--repo-root`).
+    /// Reads below `root` (the `--repo-root`). The month index is shared with the per-symbol
+    /// daily history readers of the same lake (`chart::months_of`).
     pub fn new(root: &Path) -> InstrumentReads {
+        let index = Arc::new(chart::D1Index::default());
+        chart::share_months(&chart::lake_root(root), &index);
         InstrumentReads {
             root: root.to_path_buf(),
-            index: Arc::new(chart::D1Index::default()),
+            index,
             intraday: Arc::new(chart::IntradayCache::default()),
             live_state: None,
             flow: Arc::new(flow_intraday::FlowCache::default()),
@@ -347,7 +350,10 @@ pub fn spawn_warm_shared(store: Arc<Store>) {
             }
             // No instrument warm loop (FIX-1025 E16): the plan, outlook and scenario of a name the
             // runner does not hold are the premarket batch's (`prepared`), read from one file.
+            let canonical = chart::lake_root(store.instrument().root());
+            let mut seen = WARM_NAMES.map(|(market, _)| newest_daily_month(&canonical, market));
             warm_market_books(&store);
+            watch_daily_months(&store, &canonical, &mut seen);
         });
     if let Err(why) = spawned {
         eprintln!("stock-surface: shared readers not warmed — no thread: {why}");
@@ -371,48 +377,117 @@ const WARM_NAMES: [(&str, &str); 2] = [("KR", "005930"), ("US", "AAPL")];
 /// display name. Each market's time is logged; nothing it reads is published.
 fn warm_market_books(store: &Store) {
     for (market, symbol) in WARM_NAMES {
-        let Ok(inst) = instrument(Some(market), Some(symbol)) else {
-            continue;
-        };
-        let started = std::time::Instant::now();
-        let now = super::materializer::now_us();
-        let root = store.instrument().root().to_path_buf();
-        let names = store.names();
-        let inputs = super::outlook::Inputs {
-            config: store.runtime_config(),
-            root: &root,
-            names: &names,
-        };
-        let plan = super::symbol_plan::read(&inputs, store.instrument(), &inst, now).is_ok();
-        let head = quick::read(store, &inst, now).is_ok();
-        let flow = flow_intraday::flow_lake(store);
-        let daily = chart::read_tf_page_anchored(
-            store.instrument(),
-            &inst,
-            chart::Tf::D1,
-            chart::DEFAULT_BARS,
-            false,
-            None,
-            None,
-            Some(&flow),
-        )
-        .map(|answer| chart::setups::join_runner(answer, store.runtime_config(), &inst))
-        .is_ok();
-        let minutes = chart::read_tf_page_anchored(
-            store.instrument(),
-            &inst,
-            chart::Tf::M1,
-            chart::DEFAULT_BARS,
-            true,
-            None,
-            None,
-            Some(&flow),
-        )
-        .is_ok();
-        eprintln!(
-            "stock-surface: {market} page books warmed on {symbol} in {} ms (plan {plan}, head {head}, daily {daily}, minutes {minutes})",
-            started.elapsed().as_millis()
-        );
+        warm_market_book(store, market, symbol);
+    }
+}
+
+/// [`warm_market_books`] of one market, on `symbol`'s page.
+fn warm_market_book(store: &Store, market: &str, symbol: &str) {
+    let Ok(inst) = instrument(Some(market), Some(symbol)) else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    let now = super::materializer::now_us();
+    let root = store.instrument().root().to_path_buf();
+    let names = store.names();
+    let inputs = super::outlook::Inputs {
+        config: store.runtime_config(),
+        root: &root,
+        names: &names,
+    };
+    let plan = super::symbol_plan::read(&inputs, store.instrument(), &inst, now).is_ok();
+    let head = quick::read(store, &inst, now).is_ok();
+    let flow = flow_intraday::flow_lake(store);
+    let daily = chart::read_tf_page_anchored(
+        store.instrument(),
+        &inst,
+        chart::Tf::D1,
+        chart::DEFAULT_BARS,
+        false,
+        None,
+        None,
+        Some(&flow),
+    )
+    .map(|answer| chart::setups::join_runner(answer, store.runtime_config(), &inst))
+    .is_ok();
+    let minutes = chart::read_tf_page_anchored(
+        store.instrument(),
+        &inst,
+        chart::Tf::M1,
+        chart::DEFAULT_BARS,
+        true,
+        None,
+        None,
+        Some(&flow),
+    )
+    .is_ok();
+    eprintln!(
+        "stock-surface: {market} page books warmed on {symbol} in {} ms (plan {plan}, head {head}, daily {daily}, minutes {minutes})",
+        started.elapsed().as_millis()
+    );
+}
+
+/// How often the warm thread looks for a moved newest `D1` month ([`watch_daily_months`]).
+const DAILY_WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The newest `period=YYYY-MM` of `market`'s `D1` months under the canonical lake `lake`, and the
+/// generation its `CURRENT` names (`None` = none committed, or not readable now).
+fn newest_daily_month(lake: &Path, market: &str) -> Option<(String, u64)> {
+    let dir = lake
+        .join(stock_stream::pipeline::BARS_DATASET)
+        .join(format!("market={market}"))
+        .join("tf=D1");
+    let newest = std::fs::read_dir(&dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with("period="))
+        .max()?;
+    let generation = stock_lake::layout::read_current(&dir.join(&newest)).ok()??;
+    Some((newest, generation))
+}
+
+/// After the start's warm-up, the warm thread looks every [`DAILY_WATCH_EVERY`] at each market's
+/// newest `D1` month (one listing and one `CURRENT` read): when its generation moved (`seen` = what
+/// it last saw, read before the start's warm-up so a commit during it counts), the market's month
+/// index is warmed (the moved month decoded again, the basis ledger and the lineage — its walk
+/// continued) and its page books are built again on its warm name ([`warm_market_book`]: the plan's
+/// history and price-basis book, the head, the charts) — so the first page after a `D1` commit does
+/// not build them (2026-10-30 13:53 KST: the first KR page after the 08:15 commit took 14.9 s,
+/// `chart_basis` 12.6 s and `on_basis` 9.1 s of one shared rebuild). One market at a time on this one
+/// thread, each rebuild logged with its time (a panic in one is caught and logged; the watcher
+/// stays); a commit during a rebuild is seen on the next look.
+fn watch_daily_months(store: &Store, lake: &Path, seen: &mut [Option<(String, u64)>; 2]) -> ! {
+    loop {
+        std::thread::sleep(DAILY_WATCH_EVERY);
+        for ((market, symbol), seen) in WARM_NAMES.iter().zip(seen.iter_mut()) {
+            let Some((month, generation)) = newest_daily_month(lake, market) else {
+                continue;
+            };
+            let was = match seen.as_ref() {
+                Some((held, at)) if *held == month && *at == generation => continue,
+                Some((held, at)) => format!("{held} gen {at}"),
+                None => "none".to_owned(),
+            };
+            let started = std::time::Instant::now();
+            // A rebuild that panics is logged and looked at again on the next commit; the
+            // watcher stays.
+            let rebuilt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store.instrument().index().warm(lake, market);
+                eprintln!(
+                    "stock-surface: {market} D1 {month} moved ({was} -> gen {generation}): month index and basis warmed in {} ms",
+                    started.elapsed().as_millis()
+                );
+                warm_market_book(store, market, symbol);
+            }));
+            if rebuilt.is_err() {
+                eprintln!(
+                    "stock-surface: {market} D1 {month} moved ({was} -> gen {generation}): the rebuild panicked after {} ms — the next request builds what it needs",
+                    started.elapsed().as_millis()
+                );
+            }
+            *seen = Some((month, generation));
+        }
     }
 }
 

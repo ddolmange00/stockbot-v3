@@ -41,7 +41,9 @@
 //! never collected, so on a lake gc maintains rule 3 does not fire. A consumer
 //! that caches a lineage by the partition's committed generation stays correct:
 //! the walk reads only generations `<= CURRENT`, which a commit never changes
-//! and gc no longer removes from the lineage.
+//! and gc no longer removes from the lineage. One that keeps the walk itself
+//! ([`LineageWalk`]) reads only the generations committed since when `CURRENT`
+//! moves.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -187,44 +189,162 @@ fn generation_sources(
 
 /// Walks every generation's manifest of one partition and reads the rows of
 /// its migration generations and of the generation before each (module doc).
-/// Read-only.
+/// Read-only. A reader that asks again after the partition moved continues a
+/// kept walk instead ([`LineageWalk::resume`]).
 pub fn migration_lineage(
     root: &Path,
     dataset: &str,
     partition: &str,
 ) -> Result<MigrationLineage, LakeError> {
-    let dir = layout::partition_dir(root, dataset, partition)?;
-    let current = layout::read_current(&dir)?.ok_or_else(|| LakeError::NotCommitted {
-        dataset: dataset.to_string(),
-        partition: partition.to_string(),
-    })?;
-    let mut lineage = MigrationLineage {
-        current,
-        ..MigrationLineage::default()
-    };
-    // Lineage of generation `g - 1`; `None` = it has no manifest.
-    let mut previous: Option<Vec<String>> = Some(Vec::new());
-    // Legacy entries a recognised migration generation added (rule 3), and
-    // those already reported as unexplained.
-    let mut explained: BTreeSet<String> = BTreeSet::new();
-    let mut reported: BTreeSet<String> = BTreeSet::new();
-    // The rows of the last migration generation read: the predecessor of the
-    // next generation when that one is a migration generation too.
-    let mut last_read: Option<(u64, BTreeSet<String>, Option<String>)> = None;
-    for generation in 1..=current {
+    Ok(LineageWalk::new()
+        .resume(root, dataset, partition)?
+        .into_lineage())
+}
+
+/// A [`migration_lineage`] walk a reader keeps, to continue it when the
+/// partition's `CURRENT` moves: the lineage of generations `1..=walked` and the
+/// state the walk carries from one generation to the next (2026-10-30: a KR `D1`
+/// month at generation 508, about 49 commits a day, 71.8 MB of manifests — the
+/// walk from generation 1 after each commit cost the desk's first stock page
+/// 9–12 s).
+///
+/// A walk read through generation `N` and continued from `N + 1` reads what one
+/// walk from generation 1 reads, because what it carries is all that the later
+/// generations are read against — the lineage of generation `N` (or that it had
+/// no manifest), the legacy entries explained and reported so far, and the rows
+/// of the last migration generation read — and generations `1..=N` say what they
+/// said: a published manifest and the files it lists are never rewritten, and
+/// gc collects a generation by renaming its manifest to a tombstone, so a
+/// generation that went is seen. [`LineageWalk::resume`] lists the partition's
+/// manifests once and walks from generation 1 again when the generations `<= N`
+/// that have a manifest are not the ones the walk read (a tombstone since, or a
+/// manifest back), or when `CURRENT` is below `N`.
+#[derive(Clone, Debug)]
+pub struct LineageWalk {
+    /// The lineage of generations `1..=lineage.current` (`0` = none walked).
+    lineage: MigrationLineage,
+    /// Lineage of the last generation walked; `None` = it had no manifest.
+    previous: Option<Vec<String>>,
+    /// Legacy entries a recognised migration generation added (rule 3).
+    explained: BTreeSet<String>,
+    /// Legacy entries already reported as unexplained.
+    reported: BTreeSet<String>,
+    /// The rows of the last migration generation read: the predecessor of the
+    /// next generation when that one is a migration generation too.
+    last_read: Option<(u64, BTreeSet<String>, Option<String>)>,
+    /// Generations walked that had no manifest.
+    missing: BTreeSet<u64>,
+}
+
+impl Default for LineageWalk {
+    fn default() -> Self {
+        LineageWalk::new()
+    }
+}
+
+impl LineageWalk {
+    /// A walk that has read nothing.
+    pub fn new() -> LineageWalk {
+        LineageWalk {
+            lineage: MigrationLineage::default(),
+            previous: Some(Vec::new()),
+            explained: BTreeSet::new(),
+            reported: BTreeSet::new(),
+            last_read: None,
+            missing: BTreeSet::new(),
+        }
+    }
+
+    /// The last generation walked (`0` = none).
+    pub fn walked(&self) -> u64 {
+        self.lineage.current
+    }
+
+    /// The lineage of the generations walked.
+    pub fn lineage(&self) -> &MigrationLineage {
+        &self.lineage
+    }
+
+    /// The lineage of the generations walked, taken.
+    pub fn into_lineage(self) -> MigrationLineage {
+        self.lineage
+    }
+
+    /// This walk continued through the partition's `CURRENT` — what
+    /// [`migration_lineage`] reads now (type doc). Reads `CURRENT`, lists the
+    /// manifests once when generations were walked before, and reads only the
+    /// manifests (and migration rows) of generations not walked yet. An error
+    /// is [`migration_lineage`]'s; the walk is consumed by it, so a reader starts
+    /// again from a new one.
+    pub fn resume(
+        self,
+        root: &Path,
+        dataset: &str,
+        partition: &str,
+    ) -> Result<LineageWalk, LakeError> {
+        let dir = layout::partition_dir(root, dataset, partition)?;
+        let current = layout::read_current(&dir)?.ok_or_else(|| LakeError::NotCommitted {
+            dataset: dataset.to_string(),
+            partition: partition.to_string(),
+        })?;
+        let mut walk =
+            if self.walked() == 0 || current < self.walked() || !self.reads_the_same(&dir)? {
+                LineageWalk::new()
+            } else {
+                self
+            };
+        for generation in walk.walked() + 1..=current {
+            walk.step(root, dataset, partition, generation)?;
+        }
+        walk.lineage.current = current;
+        Ok(walk)
+    }
+
+    /// Whether the generations `1..=walked` that have a manifest now are the
+    /// ones that had one when they were walked (one listing).
+    fn reads_the_same(&self, dir: &Path) -> Result<bool, LakeError> {
+        let walked = self.walked();
+        let mut present: u64 = 0;
+        for (name, _) in layout::list_dir(&dir.join(layout::MANIFEST_DIR))? {
+            let Some(generation) = layout::parse_manifest_file(&name) else {
+                continue;
+            };
+            if generation == 0 || generation > walked {
+                continue;
+            }
+            if self.missing.contains(&generation) {
+                return Ok(false);
+            }
+            present += 1;
+        }
+        Ok(present + self.missing.len() as u64 == walked)
+    }
+
+    /// Reads generation `generation` (the one after the last walked) into the
+    /// walk (module doc).
+    fn step(
+        &mut self,
+        root: &Path,
+        dataset: &str,
+        partition: &str,
+        generation: u64,
+    ) -> Result<(), LakeError> {
         let manifest = match read_manifest_at(root, dataset, partition, generation) {
             Ok(manifest) => manifest,
             // Every generation below CURRENT was published (sequential
             // numbering); a missing manifest was collected or lost. Rule 3
             // decides whether that matters.
             Err(LakeError::ManifestMissing { .. }) => {
-                previous = None;
-                continue;
+                self.previous = None;
+                self.missing.insert(generation);
+                self.lineage.current = generation;
+                return Ok(());
             }
             Err(err) => return Err(err),
         };
         let entries = manifest.source_revisions().to_vec();
-        if let Some(before) = previous.as_deref()
+        let lineage = &mut self.lineage;
+        if let Some(before) = self.previous.as_deref()
             && is_migration_generation(before, &entries)
         {
             lineage.migration_generations.push(generation);
@@ -235,7 +355,7 @@ pub fn migration_lineage(
             if generation == 1 {
                 lineage.migrated_sources.extend(sources.iter().cloned());
             } else {
-                let prior = match last_read.take() {
+                let prior = match self.last_read.take() {
                     Some((read, prior, why)) if read == generation - 1 => (prior, why),
                     _ => generation_sources(root, dataset, partition, generation - 1)?,
                 };
@@ -254,7 +374,7 @@ pub fn migration_lineage(
                 }
             }
             let before: BTreeSet<&str> = before.iter().map(String::as_str).collect();
-            explained.extend(
+            self.explained.extend(
                 entries
                     .iter()
                     .filter(|entry| {
@@ -262,18 +382,18 @@ pub fn migration_lineage(
                     })
                     .cloned(),
             );
-            last_read = Some((generation, sources, quarantined));
+            self.last_read = Some((generation, sources, quarantined));
         }
         let orphans: Vec<&String> = entries
             .iter()
             .filter(|entry| {
                 entry.starts_with(LEGACY_LINEAGE_PREFIX)
-                    && !explained.contains(entry.as_str())
-                    && !reported.contains(entry.as_str())
+                    && !self.explained.contains(entry.as_str())
+                    && !self.reported.contains(entry.as_str())
             })
             .collect();
         if let Some(first) = orphans.first() {
-            let why = if previous.is_none() {
+            let why = if self.previous.is_none() {
                 format!("generation {} has no manifest (collected?)", generation - 1)
             } else {
                 "it was not added by a migration-only generation".to_string()
@@ -288,11 +408,12 @@ pub fn migration_lineage(
                     if orphans.len() > 1 { ", …" } else { "" },
                 ),
             ));
-            reported.extend(orphans.into_iter().cloned());
+            self.reported.extend(orphans.into_iter().cloned());
         }
-        previous = Some(entries);
+        self.previous = Some(entries);
+        lineage.current = generation;
+        Ok(())
     }
-    Ok(lineage)
 }
 
 /// `period=…` partitions of `dataset/market=<market>` that have a committed
