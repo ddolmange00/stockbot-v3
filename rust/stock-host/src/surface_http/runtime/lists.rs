@@ -292,6 +292,12 @@ impl Day {
         stock_features::sector_context::today_bounds(calendar, self.market, at_ns)
     }
 
+    /// The deployment's calendar the day was read on (`None` = it does not read): what a value
+    /// read through [`Day::session_of`] was read on (the alert feed's kept moves).
+    pub(crate) fn calendar(&self) -> Option<&Arc<dyn MarketCalendar + Send + Sync>> {
+        self.calendar.as_ref()
+    }
+
     /// The same day with its moves read from `from` on (the alert feed's window).
     #[must_use]
     pub fn moving_from(mut self, from: i64) -> Day {
@@ -354,8 +360,23 @@ pub fn place_wire(
     session: Option<(i64, i64)>,
     now_ns: i64,
 ) -> Result<Result<(List, &'static str), String>, String> {
-    let registry = CandidateRegistry::restore(vec![wire.clone()])
-        .map_err(|error| format!("후보 기록을 후보 기계로 다시 세우지 못함 — {error}"))?;
+    place_restored(&restore_wire(wire)?, wire, session, now_ns)
+}
+
+/// The registry's own reader of `wire` — what [`place_wire`] places (a reader that keeps the
+/// record restores it once: the alert feed).
+pub(crate) fn restore_wire(wire: &CandidateRecordWire) -> Result<CandidateRegistry, String> {
+    CandidateRegistry::restore(vec![wire.clone()])
+        .map_err(|error| format!("후보 기록을 후보 기계로 다시 세우지 못함 — {error}"))
+}
+
+/// [`place_wire`] of `wire` as [`restore_wire`] restored it into `registry`.
+pub(crate) fn place_restored(
+    registry: &CandidateRegistry,
+    wire: &CandidateRecordWire,
+    session: Option<(i64, i64)>,
+    now_ns: i64,
+) -> Result<Result<(List, &'static str), String>, String> {
     let record = registry
         .get(&wire.id)
         .ok_or_else(|| "다시 세운 후보 기계에 이 후보가 없음".to_string())?;
