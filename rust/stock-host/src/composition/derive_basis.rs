@@ -338,6 +338,7 @@ impl PriceBasisBook {
             )]),
             generation: 1,
             partition_reads: 0,
+            shared_lineage: false,
         }
     }
 
