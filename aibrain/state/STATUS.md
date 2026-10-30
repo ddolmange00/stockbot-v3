@@ -7,7 +7,7 @@
 
 현재: **[2026-10-30 18:11 — 설치 20261030b 끝(72466fc69): 시계 1 s 이내 역행 흡수 · lake 툼스톤 안 남김·REST 테이프 10 s 묶음 커밋·bars_rest_coverage 5세션 보존 · 가격 기준 계보 이어 걷기·일봉 판본 이동 시 다시 데우기 · 계획 bars 월 색인 · 기존 툼스톤 2,034,433개(1.19 GB) 1회 삭제 18:26 · Ollama·쿠팡윙스(대시보드·자동 반영 작업·로그온 자동시작) 끔 18:4x]**
 가동: **[Shadow SERVING(18:10 부팅 391 s) · 데스크 첫 적재 880 s(툼스톤 삭제·LLM 15.6 GB로 메모리 0.8 GB까지 밀린 때, 정상 아님) · 메모리 정리 뒤 20:19 처음 여는 종목 1.0–5.0 s·다시 0.4–0.7 s(계획 bars 1.1 s) · 커널 nonpaged 1.71 GB(13:55 1.58 → 시간당 ~20 MB, 관찰 짧음)]**
-다음: **[① 처음 여는 국장 종목 남은 1–3 s 부품(f4_feed 1.3 s·extras_with_scores 1.4–1.7 s·flow_intraday 2.5 s·미장 M1 확장 구간 1.3–2.5 s) ② 데스크 private 6.5 GB 분해 ③ 커널 누수 재측정(밤·미장 중) ④ Defender lake 제외(관리자 PowerShell, 정민님) · 미착수: VI·ir_notices·analysis_scores·sec-10k]**
+다음: **[① 처음 여는 국장 종목 남은 1–3 s 부품(f4_feed 1.3 s·extras_with_scores 1.4–1.7 s·flow_intraday 2.5 s·미장 M1 확장 구간 1.3–2.5 s) ② 데스크 private 6.5 GB 분해 ③ 커널 누수 재측정(밤·미장 중) · Defender lake 제외 17:30 적용됨(정민님) · 미착수: VI·ir_notices·analysis_scores·sec-10k]**
 결정 대기: **없음(10-30: 툼스톤 1회 삭제 승인·실행 · LLM·쿠팡 끔 · 코인 러너 OFF 유지)**
 
 ## backlog 요약
