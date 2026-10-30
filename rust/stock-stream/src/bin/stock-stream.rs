@@ -107,6 +107,18 @@
 //! (re-made under the locks at the time of the apply).
 //!
 //! ```text
+//! stock-stream --lake-gc --tombstones-only --lake-root <lake> [--dataset <name|all>]
+//!              [--older-than-days <n>] [--tombstone-age-hours <h>] [--dry-run | --apply]
+//! ```
+//!
+//! The tombstones only (`stock_stream::lake_gc::tombstone_pass`): those whose
+//! generation's data is gone and that are at least `<h>` hours old (default
+//! 24, the passes' own rule; `0` = every one whose data is gone). No manifest
+//! is read and no generation collected; a dry run lists two directories per
+//! partition and opens no file — what a one-time cleanup of the tombstones
+//! written before 2026-10-30 would remove.
+//!
+//! ```text
 //! stock-stream --lake-gc --retired --lake-root <lake> --dataset <name>
 //!              --runtime-db <runtime.sqlite> [--dry-run | --apply]
 //! ```
@@ -203,11 +215,15 @@ REST probe (no websocket):
                [--lake-root <isolated lake>] [--session-date <date>]
 
 lake gc sweep (no KIS; dry run unless --apply):
-  stock-stream --lake-gc --lake-root <lake> [--dataset <quotes|bars|bars_rest|bars_rest_ext|bars_nxt|vi_state|stream_coverage|all>]
+  stock-stream --lake-gc --lake-root <lake> [--dataset <quotes|bars|bars_rest|bars_rest_ext|bars_nxt|bars_rest_coverage|vi_state|stream_coverage|all>]
                [--older-than-days <n>] [--runtime-db <runtime.sqlite>] [--dry-run | --apply]
+               [--tombstones-only [--tombstone-age-hours <h>]]
   --older-than-days <n>  only sessions dated n or more days before today (market-local; default 0)
   --runtime-db <path>    the runtime's runtime.sqlite: trial pins of bars (S1) and bars_rest;
                          without it those two datasets are skipped
+  --tombstones-only      only the tombstones whose data is gone (no manifest read, nothing
+                         collected; the dry run opens no file)
+  --tombstone-age-hours <h>  with --tombstones-only: at least this old (default 24; 0 = any age)
   stock-stream --lake-gc --retired --lake-root <lake> --dataset <name> --runtime-db <runtime.sqlite>
                [--dry-run | --apply]
   --retired              the dataset's RETIRED partitions only (CURRENT included, an hour after
@@ -503,11 +519,25 @@ fn lake_gc_sweep(argv: Vec<String>) -> Result<(), StreamError> {
     let mut dry_run = false;
     let mut apply = false;
     let mut retired = false;
+    let mut tombstones_only = false;
+    let mut tombstone_age_hours: Option<u32> = None;
     let mut iter = argv.into_iter().skip(1);
     while let Some(flag) = iter.next() {
         match flag.as_str() {
             "--lake-gc" => {}
             "--retired" => retired = true,
+            "--tombstones-only" => tombstones_only = true,
+            "--tombstone-age-hours" => {
+                tombstone_age_hours = Some(
+                    value(&mut iter, "--tombstone-age-hours")?
+                        .trim()
+                        .parse()
+                        .map_err(|_| StreamError::Config {
+                            field: "--tombstone-age-hours",
+                            reason: "is not an hour count".to_string(),
+                        })?,
+                );
+            }
             "--dry-run" => dry_run = true,
             "--apply" => apply = true,
             "--lake-root" => lake_root = Some(PathBuf::from(value(&mut iter, "--lake-root")?)),
@@ -546,6 +576,18 @@ fn lake_gc_sweep(argv: Vec<String>) -> Result<(), StreamError> {
             reason: format!("{} is not a directory", root.display()),
         });
     }
+    if tombstone_age_hours.is_some() && !tombstones_only {
+        return Err(StreamError::Config {
+            field: "--tombstone-age-hours",
+            reason: "applies to --tombstones-only".to_string(),
+        });
+    }
+    if retired && tombstones_only {
+        return Err(StreamError::Config {
+            field: "--tombstones-only",
+            reason: "and --retired name different sweeps".to_string(),
+        });
+    }
     if retired {
         return retired_sweep(&root, &dataset, runtime_db, apply);
     }
@@ -581,10 +623,18 @@ fn lake_gc_sweep(argv: Vec<String>) -> Result<(), StreamError> {
         mode = ?mode,
         partitions = partitions.len(),
         older_than_days,
+        tombstones_only,
         "lake gc sweep"
     );
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    let results = lake_gc::run_pass(&root, &partitions, now_ns, &authority, mode, &cancel);
+    let results = if tombstones_only {
+        let min_age_ns = tombstone_age_hours.map_or(lake_gc::TOMBSTONE_PURGE_AGE_NS, |hours| {
+            i64::from(hours) * 3_600 * 1_000_000_000
+        });
+        lake_gc::tombstone_pass(&root, &partitions, now_ns, min_age_ns, mode, &cancel)
+    } else {
+        lake_gc::run_pass(&root, &partitions, now_ns, &authority, mode, &cancel)
+    };
     let mode_code = if apply { "APPLY" } else { "DRY_RUN" };
     let mut by_date: BTreeMap<(&'static str, String, String), lake_gc::GcTotals> = BTreeMap::new();
     for (part, outcome) in &results {

@@ -2,7 +2,9 @@
 //!
 //! The collector commits every intraday partition it writes as a **snapshot
 //! generation** — the whole day of that bucket so far — every
-//! [`crate::pipeline::DEFAULT_BATCH_INTERVAL_NS`] (5 s) or 512 rows. That is
+//! [`crate::pipeline::DEFAULT_BATCH_INTERVAL_NS`] (5 s) or 512 rows from the
+//! socket, at most every [`crate::commit_lane::TAPE_COMMIT_WINDOW`] (10 s)
+//! from the REST tape. That is
 //! the lake's design (`stock_lake` module doc) and readers depend on it: a
 //! reader resolves `CURRENT` and reads one self-contained generation. What was
 //! missing is the other half, `stock_lake::compaction::gc`: superseded
@@ -58,7 +60,7 @@
 //! | datasets | kept |
 //! |---|---|
 //! | `bars` S1, `quotes`, `trade_flow`, `trade_prints_large`, `open_auction` | the pass's own session date ([`Retention::Session`]): an earlier date goes at the next session's first pass |
-//! | `bars_rest`, `bars_rest_ext`, `bars_nxt` (M1) | the newest [`M1_RETENTION_SESSIONS`] session dates ([`Retention::Sessions`]), the runner's intraday seed depth (`stock-host` `lake_intraday.rs` `MAX_SEED_SESSIONS`) |
+//! | `bars_rest`, `bars_rest_ext`, `bars_nxt`, `bars_rest_coverage` (M1) | the newest [`M1_RETENTION_SESSIONS`] session dates ([`Retention::Sessions`]), the runner's intraday seed depth (`stock-host` `lake_intraday.rs` `MAX_SEED_SESSIONS`); `bars_rest_coverage` vouches for `bars_rest`'s minutes and is kept as long as they are (its reader, `stock-host` `rest_coverage.rs`, reads the session and the one before) |
 //! | `vi_state`, `rank_snap`, `sector_index_snap`, `investor_intraday`, `stream_coverage` | every date ([`Retention::Kept`]): readers of earlier dates exist (`stock-analysis` mover capture reads `rank_snap`, the desk's intraday flow reads `investor_intraday` of any date) |
 //!
 //! A date after the pass's session date is never touched. The provider's
@@ -68,24 +70,30 @@
 //! # Tombstones
 //!
 //! gc renames a collected generation's manifest to
-//! `_manifests/gen-<n>.json.tombstone` before deleting `gen-<n>/`, and nothing
-//! in the lake ever removed the tombstone: one file per commit per day, ≈
-//! 280,000 of them once the history is swept. The only reader is
-//! `stock_lake::recover`, which deletes `gen-<n>/` when gc died between the
-//! rename and the deletion; readers follow `CURRENT`, commit never reuses a
-//! number behind `CURRENT`, and the price-basis lineage reads live manifests
-//! only (`stock_lake::compaction::plan_tombstone_purge`). So a tombstone is
-//! purged when its generation is behind `CURRENT`, its `gen-<n>/` is gone
-//! (the recover case is never touched) and its file is at least
-//! [`TOMBSTONE_PURGE_AGE_NS`] (one day) old by its modification time, which a
-//! rename keeps: the manifest's write, i.e. the generation's commit. The day
-//! keeps a session's record of what was collected through the session and the
-//! next one; a pass purges before it collects, so the tombstones a pass
-//! writes stay until the next pass and a dry run reports exactly what an
-//! apply purges. A collector's passes cover its own session's date, whose
-//! tombstones are never a day old, so its post-session pass also purges the
-//! tombstones (only — no generation is collected there) of the market's
-//! earlier dates.
+//! `_manifests/gen-<n>.json.tombstone` before deleting `gen-<n>/`. The only
+//! reader is `stock_lake::recover`, which deletes `gen-<n>/` when gc died
+//! between the rename and the deletion; readers follow `CURRENT`, commit
+//! never reuses a number behind `CURRENT`, and the price-basis lineage reads
+//! live manifests only (`stock_lake::compaction::plan_tombstone_purge`).
+//!
+//! A pass therefore removes each tombstone right after its generation's data
+//! (`DeferredSweep::finish_removing_tombstones`): a collected generation
+//! leaves no file. Until 2026-10-30 the tombstone stayed a day, one standing
+//! file per commit — 5,490 in one US `quotes` bucket of the 10-29 session,
+//! ≈ 270,000 for the KR day of 10-30 — and the post-session pass that was to purge an
+//! earlier date's never ran after a restart (it is queued in memory, between
+//! windows): `bars_rest` KR 10-27 still held 1,368 of its 1,371 on 10-30.
+//!
+//! What can still leave one is a crash between the data deletion and the
+//! tombstone's removal, or a lake written before. Those are purged when the
+//! generation is behind `CURRENT`, its `gen-<n>/` is gone (the recover case
+//! is never touched) and the file is at least [`TOMBSTONE_PURGE_AGE_NS`] (one
+//! day) old by its modification time, which a rename keeps: the manifest's
+//! write, i.e. the generation's commit — by every pass of its date (before it
+//! collects, so a dry run reports exactly what an apply purges) and by the
+//! post-session pass for the market's earlier dates. [`tombstone_pass`] is
+//! the same purge with any age, as a dry run or an apply, over any listed
+//! partitions (`stock-stream --lake-gc --tombstones-only`).
 //!
 //! # Grace values
 //!
@@ -189,8 +197,9 @@ impl StreamDataset {
 
 /// Every dataset and timeframe the collector writes
 /// (`collector.rs` `serve`: `LakeWriter` S1, `QuoteWriter`, the tape's two
-/// `LakeWriter::for_dataset` M1 writers, `ViWriter`).
-pub const STREAM_DATASETS: [StreamDataset; 13] = [
+/// `LakeWriter::for_dataset` M1 writers and its `RestCoverageWriter`,
+/// `ViWriter`).
+pub const STREAM_DATASETS: [StreamDataset; 14] = [
     StreamDataset {
         name: crate::quotes::QUOTES_DATASET,
         timeframe: "S1",
@@ -231,6 +240,17 @@ pub const STREAM_DATASETS: [StreamDataset; 13] = [
     },
     StreamDataset {
         name: crate::nxt::NXT_DATASET,
+        timeframe: "M1",
+        retention: Retention::Sessions(M1_RETENTION_SESSIONS),
+    },
+    // What the REST tape received (`crate::rest_coverage`): a snapshot
+    // generation per commit like every dataset here, whose superseded ones no
+    // reader reads (`stock-host` `rest_coverage.rs` reads `CURRENT`). Not
+    // listed before 2026-10-30, so nothing collected them: KR 10-20..10-30
+    // stood at ≈ 342,000 generations, each a directory, a Parquet file and a
+    // manifest.
+    StreamDataset {
+        name: crate::rest_coverage::BARS_REST_COVERAGE_DATASET,
         timeframe: "M1",
         retention: Retention::Sessions(M1_RETENTION_SESSIONS),
     },
@@ -324,8 +344,9 @@ pub struct PartitionGc {
     pub blocked_generations: u64,
     /// Bytes of [`PartitionGc::blocked_generations`].
     pub blocked_bytes: u64,
-    /// Tombstones removed (apply) or that would be (plan) — module doc,
-    /// "Tombstones".
+    /// Tombstones left behind and removed by age (apply) or that would be
+    /// (plan) — module doc, "Tombstones". A generation this pass collects
+    /// takes its own tombstone with it and is counted in `generations` only.
     pub tombstones: u64,
     /// Bytes of those tombstone files.
     pub tombstone_bytes: u64,
@@ -545,12 +566,35 @@ pub fn partitions_before(
     Ok(found)
 }
 
-/// Purges the tombstones of `partitions` (module doc, "Tombstones") and
-/// collects nothing.
+/// Purges the tombstones of `partitions` that are [`TOMBSTONE_PURGE_AGE_NS`]
+/// old (module doc, "Tombstones") and collects nothing.
 pub fn purge_pass(
     root: &Path,
     partitions: &[StreamPartition],
     now_ns: i64,
+    cancel: &AtomicBool,
+) -> Vec<PartitionResult> {
+    tombstone_pass(
+        root,
+        partitions,
+        now_ns,
+        TOMBSTONE_PURGE_AGE_NS,
+        GcMode::Apply,
+        cancel,
+    )
+}
+
+/// The tombstones of `partitions` whose data is gone and that are at least
+/// `min_age_ns` old: counted ([`GcMode::Plan`]: two directory listings per
+/// partition, no lock, no file opened) or removed ([`GcMode::Apply`], in
+/// chunks of [`MAX_COLLECT_PER_LOCK`] under the partition lock). Collects no
+/// generation. A partition the lake refuses is its skip reason.
+pub fn tombstone_pass(
+    root: &Path,
+    partitions: &[StreamPartition],
+    now_ns: i64,
+    min_age_ns: i64,
+    mode: GcMode,
     cancel: &AtomicBool,
 ) -> Vec<PartitionResult> {
     let mut results = Vec::with_capacity(partitions.len());
@@ -559,10 +603,19 @@ pub fn purge_pass(
             break;
         }
         let mut out = PartitionGc::default();
-        note_purge(
-            &mut out,
-            purge_partition_tombstones(root, part, now_ns, cancel),
-        );
+        let outcome = match mode {
+            GcMode::Plan => plan_tombstone_purge(
+                root,
+                part.dataset.name,
+                &part.partition,
+                min_age_ns,
+                now_ns,
+            )
+            .map(|plan| (plan.purgeable.len() as u64, plan.bytes))
+            .map_err(|error| format!("lake refused: {error}")),
+            GcMode::Apply => purge_partition_tombstones(root, part, now_ns, min_age_ns, cancel),
+        };
+        note_purge(&mut out, outcome);
         results.push((part.clone(), out));
     }
     results
@@ -698,23 +751,18 @@ fn plan_partition(root: &Path, part: &StreamPartition, now_ns: i64) -> Partition
     out
 }
 
-/// Purges a partition's tombstones that are past [`TOMBSTONE_PURGE_AGE_NS`]
-/// and whose data is gone, in chunks of [`MAX_COLLECT_PER_LOCK`] under the
+/// Purges a partition's tombstones that are at least `min_age_ns` old and
+/// whose data is gone, in chunks of [`MAX_COLLECT_PER_LOCK`] under the
 /// partition lock. Returns `(purged, bytes)`, or why it stopped.
 fn purge_partition_tombstones(
     root: &Path,
     part: &StreamPartition,
     now_ns: i64,
+    min_age_ns: i64,
     cancel: &AtomicBool,
 ) -> Result<(u64, u64), String> {
-    let plan = plan_tombstone_purge(
-        root,
-        part.dataset.name,
-        &part.partition,
-        TOMBSTONE_PURGE_AGE_NS,
-        now_ns,
-    )
-    .map_err(|error| format!("lake refused: {error}"))?;
+    let plan = plan_tombstone_purge(root, part.dataset.name, &part.partition, min_age_ns, now_ns)
+        .map_err(|error| format!("lake refused: {error}"))?;
     let average = plan
         .bytes
         .checked_div(plan.purgeable.len() as u64)
@@ -757,9 +805,11 @@ fn collect_partition(
     now_ns: i64,
     cancel: &AtomicBool,
 ) -> PartitionGc {
-    // Tombstones first: those of this pass's own collection stay until the
-    // next one, so a dry run reports exactly what an apply purges.
-    let purged = purge_partition_tombstones(root, part, now_ns, cancel);
+    // Tombstones left behind (a crash between a data deletion and its
+    // tombstone's removal, a lake written before) first: this pass's own
+    // collection leaves none, so a dry run reports exactly what an apply
+    // purges.
+    let purged = purge_partition_tombstones(root, part, now_ns, TOMBSTONE_PURGE_AGE_NS, cancel);
     let (mut out, planned) = match plan_one(root, part, now_ns) {
         Ok(planned) => planned,
         Err(mut skipped) => {
@@ -790,7 +840,8 @@ fn collect_partition(
                 )
             })
             .collect();
-        match sweep.finish() {
+        // Each tombstone goes with its data (module doc, "Tombstones").
+        match sweep.finish_removing_tombstones() {
             Ok(report) => {
                 out.generations += report.collected.len() as u64;
                 out.bytes += report
@@ -801,7 +852,8 @@ fn collect_partition(
             }
             Err(error) => {
                 // The manifests are tombstoned and unreachable already; their
-                // data is `stock_lake::recover`'s to remove.
+                // data is `stock_lake::recover`'s to remove, and a tombstone
+                // whose data went the age purge's.
                 out.skipped = Some(format!("deletion failed: {error}"));
                 break;
             }

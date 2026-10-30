@@ -16,6 +16,7 @@ use common::TempRoot;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::lake::{INTRADAY_DEFAULT_BUCKETS, bars_partition_bucketed};
 use stock_domain::market::MarketId;
+use stock_lake::compaction::{DEFAULT_MIN_GRACE_NS, GcRequest};
 use stock_lake::layout;
 use stock_lake::reader::{Verify, read_generation, read_manifest_at};
 use stock_provider::quote::QuoteQualityKind;
@@ -284,6 +285,11 @@ fn a_session_pass_keeps_current_and_what_a_reader_may_still_hold() {
     assert_eq!(outcome.generations, 11, "{outcome:?}");
     assert_eq!(outcome.bytes, expected_bytes);
     assert_eq!(generations(root.path(), QUOTES_DATASET, &quotes), vec![12]);
+    assert_eq!(
+        manifest_files(root.path(), QUOTES_DATASET, &quotes),
+        vec!["gen-0000000012.json"],
+        "a collected generation takes its tombstone with it"
+    );
     let current =
         stock_lake::reader::read_partition(root.path(), QUOTES_DATASET, &quotes, Verify::Sha256)
             .expect("CURRENT reads");
@@ -405,19 +411,22 @@ fn manifest_files(root: &Path, dataset: &str, partition: &str) -> Vec<String> {
     names
 }
 
-/// The tombstones a pass leaves are purged by a later one once they are a
-/// day old — reported by the dry run, removed exactly by the apply — and the
-/// collector's tombstone-only pass over earlier dates removes tombstones and
-/// nothing else.
+/// 2026-10-30: a pass removes each tombstone with its generation's data, so a
+/// collected generation leaves no file (it left one per commit for a day:
+/// 5,490 in one US `quotes` bucket of 10-29). Tombstones left behind — a
+/// crash between a data deletion and its tombstone's removal, a lake written
+/// before — are counted at any age by the tombstone pass's dry run without a
+/// file touched, go a day later by the passes' own rule (dry run = apply), and
+/// the post-session pass over earlier dates removes them and nothing else.
 #[test]
-fn tombstones_go_a_day_later_and_the_earlier_dates_pass_touches_nothing_else() {
+fn collected_generations_leave_no_tombstone_and_left_ones_go_a_day_later() {
     let root = TempRoot::new("lake-gc-tombstones");
     let day_one = commit_quotes(root.path(), DAY_ONE, 5);
     let day_two = commit_quotes(root.path(), DAY_TWO, 3);
     let now = committed_at(root.path(), QUOTES_DATASET, &day_two, 3) + 3_600 * SECOND;
     let one_day = lake_gc::TOMBSTONE_PURGE_AGE_NS;
 
-    // Collect day one only; its four tombstones are young.
+    // Day one's pass: four generations go, and no tombstone stays.
     let first = lake_gc::session_partitions(root.path(), MarketId::Kr, DAY_ONE).expect("list");
     let applied = lake_gc::run_pass(
         root.path(),
@@ -430,45 +439,168 @@ fn tombstones_go_a_day_later_and_the_earlier_dates_pass_touches_nothing_else() {
     let done = result_of(&applied, QUOTES_DATASET, &day_one);
     assert_eq!((done.generations, done.tombstones), (4, 0));
     assert_eq!(
-        manifest_files(root.path(), QUOTES_DATASET, &day_one).len(),
-        5
+        manifest_files(root.path(), QUOTES_DATASET, &day_one),
+        vec!["gen-0000000005.json"]
+    );
+    assert_eq!(generations(root.path(), QUOTES_DATASET, &day_one), vec![5]);
+
+    // Day two as a lake written before: the lake's own gc, which keeps its
+    // tombstones, took generation 1; generation 2 is pinned there and stays.
+    let legacy = stock_lake::compaction::gc(&GcRequest {
+        root: root.path(),
+        dataset: QUOTES_DATASET,
+        partition: &day_two,
+        grace_ns: STREAM_GC_GRACE_NS,
+        min_grace_ns: DEFAULT_MIN_GRACE_NS,
+        quarantine_grace_ns: i64::MAX,
+        now_ns: now,
+        pinned: &[2],
+    })
+    .expect("gc as before");
+    assert_eq!(legacy.collected, vec![1]);
+    assert_eq!(
+        manifest_files(root.path(), QUOTES_DATASET, &day_two),
+        vec![
+            "gen-0000000001.json.tombstone",
+            "gen-0000000002.json",
+            "gen-0000000003.json"
+        ]
     );
 
-    // A day later: the dry run reports them, the apply removes exactly those.
-    let later = now + one_day + SECOND;
+    // The tombstone pass at any age counts it, touching nothing; the passes'
+    // own rule does not yet.
+    let second = lake_gc::session_partitions(root.path(), MarketId::Kr, DAY_TWO).expect("list");
     let before = tree(root.path());
+    let any_age = lake_gc::tombstone_pass(root.path(), &second, now, 0, GcMode::Plan, &no_cancel());
+    let counted = result_of(&any_age, QUOTES_DATASET, &day_two);
+    assert_eq!((counted.generations, counted.tombstones), (0, 1));
+    assert!(counted.tombstone_bytes > 0);
+    let young = lake_gc::tombstone_pass(
+        root.path(),
+        &second,
+        now,
+        one_day,
+        GcMode::Plan,
+        &no_cancel(),
+    );
+    assert_eq!(result_of(&young, QUOTES_DATASET, &day_two).tombstones, 0);
+    assert_eq!(tree(root.path()), before, "counting removes nothing");
+
+    // A day later: a pass's dry run reports it (and the pinned generation it
+    // would now collect, since a session pass reads no pin).
+    let later = now + one_day + SECOND;
     let plan = lake_gc::run_pass(
         root.path(),
-        &first,
+        &second,
         later,
         &PinAuthority::Absent,
         GcMode::Plan,
         &no_cancel(),
     );
     assert_eq!(tree(root.path()), before);
-    let planned = result_of(&plan, QUOTES_DATASET, &day_one);
-    assert_eq!((planned.generations, planned.tombstones), (0, 4));
-    assert!(planned.tombstone_bytes > 0);
+    let planned = result_of(&plan, QUOTES_DATASET, &day_two);
+    assert_eq!((planned.generations, planned.tombstones), (1, 1));
+    assert_eq!(planned.tombstone_bytes, counted.tombstone_bytes);
 
-    // The collector's post-session pass of day two purges day one's
-    // tombstones and collects nothing there; day two is not "earlier".
-    let earlier = lake_gc::partitions_before(root.path(), MarketId::Kr, DAY_TWO).expect("list");
-    assert_eq!(earlier.len(), 1, "{earlier:?}");
+    // The post-session pass of a later date purges the earlier dates'
+    // tombstones and collects nothing.
+    let earlier =
+        lake_gc::partitions_before(root.path(), MarketId::Kr, "2026-09-23").expect("list");
+    assert_eq!(earlier.len(), 2, "{earlier:?}");
     let purged = lake_gc::purge_pass(root.path(), &earlier, later, &no_cancel());
-    let done = result_of(&purged, QUOTES_DATASET, &day_one);
+    let done = result_of(&purged, QUOTES_DATASET, &day_two);
     assert_eq!(
         (done.generations, done.tombstones, done.tombstone_bytes),
-        (0, 4, planned.tombstone_bytes)
+        (0, 1, planned.tombstone_bytes)
     );
+    assert_eq!(result_of(&purged, QUOTES_DATASET, &day_one).tombstones, 0);
     assert_eq!(
-        manifest_files(root.path(), QUOTES_DATASET, &day_one),
-        vec!["gen-0000000005.json"]
+        manifest_files(root.path(), QUOTES_DATASET, &day_two),
+        vec!["gen-0000000002.json", "gen-0000000003.json"]
     );
-    assert_eq!(generations(root.path(), QUOTES_DATASET, &day_one), vec![5]);
-    // Day two's superseded generations are untouched by a tombstone pass.
     assert_eq!(
         generations(root.path(), QUOTES_DATASET, &day_two),
-        vec![1, 2, 3]
+        vec![2, 3],
+        "the superseded generation is untouched by a tombstone pass"
+    );
+}
+
+/// `bars_rest_coverage` is a collector dataset (2026-10-30: none of its
+/// generations had been collected since 10-20): a session pass takes its
+/// superseded generations by the same grace, `CURRENT` reads whole with every
+/// statement, and it is kept as long as the `bars_rest` minutes it vouches
+/// for.
+#[test]
+fn rest_coverage_is_collected_and_kept_as_long_as_its_minutes() {
+    use stock_stream::rest_coverage::{
+        BARS_REST_COVERAGE_DATASET, RestCoverage, RestCoverageUnit, RestCoverageWriter,
+        read_committed_rest_coverage, rest_coverage_partition,
+    };
+    assert_eq!(
+        lake_gc::stream_dataset(BARS_REST_COVERAGE_DATASET)
+            .map(|dataset| (dataset.timeframe, dataset.retention)),
+        lake_gc::stream_dataset(stock_stream::tape::TAPE_DATASET)
+            .map(|dataset| (dataset.timeframe, dataset.retention)),
+    );
+    assert_eq!(
+        lake_gc::stream_dataset(BARS_REST_COVERAGE_DATASET).map(|dataset| dataset.retention),
+        Some(Retention::Sessions(M1_RETENTION_SESSIONS))
+    );
+
+    let root = TempRoot::new("lake-gc-rest-coverage");
+    let partition = rest_coverage_partition(MarketId::Kr, DAY_ONE, "005930", INTRADAY_DEFAULT_BUCKETS)
+        .expect("partition");
+    let mut writer = RestCoverageWriter::new(root.path(), "golden-lake-gc-coverage");
+    for minute in 1..=4 {
+        let through = kst(DAY_ONE, 0) + minute * MINUTE;
+        writer
+            .commit(&RestCoverageUnit {
+                partition: partition.clone(),
+                statements: vec![RestCoverage {
+                    instrument_id: "005930".to_string(),
+                    market: "KR".to_string(),
+                    through_end_ns: through,
+                    received_ns: through + 2 * SECOND,
+                }],
+            })
+            .expect("coverage generation commits");
+    }
+    let past = committed_at(root.path(), BARS_REST_COVERAGE_DATASET, &partition, 4)
+        + STREAM_GC_GRACE_NS
+        + SECOND;
+    let partitions =
+        lake_gc::session_partitions(root.path(), MarketId::Kr, DAY_ONE).expect("partitions");
+    assert_eq!(partitions.len(), 1, "{partitions:?}");
+    let results = lake_gc::run_pass(
+        root.path(),
+        &partitions,
+        past,
+        &PinAuthority::Absent,
+        GcMode::Apply,
+        &no_cancel(),
+    );
+    let outcome = result_of(&results, BARS_REST_COVERAGE_DATASET, &partition);
+    assert_eq!(
+        (outcome.generations, outcome.skipped.as_deref()),
+        (3, None),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        generations(root.path(), BARS_REST_COVERAGE_DATASET, &partition),
+        vec![4]
+    );
+    assert_eq!(
+        manifest_files(root.path(), BARS_REST_COVERAGE_DATASET, &partition),
+        vec!["gen-0000000004.json"]
+    );
+    let (generation, rows) = read_committed_rest_coverage(root.path(), &partition)
+        .expect("reads")
+        .expect("committed");
+    assert_eq!(generation, 4);
+    assert_eq!(
+        rows.iter().map(|row| row.revision).collect::<Vec<_>>(),
+        [0, 1, 2, 3],
+        "the snapshot holds every statement"
     );
 }
 

@@ -166,8 +166,8 @@ use tokio::sync::{mpsc, watch};
 
 use crate::commit_lane::{
     LANE_CAPACITY, Lane, QuoteJob, SLOT_BARS, SLOT_EXT, SLOT_TAPE_BOOKS, SocketJob, SocketWriter,
-    TapeWriter, WriterView, investor_lane_writer, rank_lane_writer, sector_index_lane_writer,
-    vi_lane_writer,
+    TAPE_COMMIT_WINDOW, TapeWriter, WriterView, investor_lane_writer, rank_lane_writer,
+    sector_index_lane_writer, vi_lane_writer,
 };
 use crate::config::{EnvFile, SessionSpec, StreamCredentials};
 use crate::coverage::{COVERAGE_COMMIT_EVERY_NS, CoverageTracker, CoverageWriter};
@@ -2410,7 +2410,9 @@ impl Collector {
         if let (Some(bars), Some(ext_bars), Some(coverage)) =
             (tape_writer, tape_ext_writer, tape_coverage_writer)
         {
-            lanes.tape = Some(Lane::spawn(
+            // Windowed: at most one commit per bucket per `TAPE_COMMIT_WINDOW`
+            // (`crate::commit_lane`, "The tape lane's window").
+            lanes.tape = Some(Lane::spawn_windowed(
                 "bars_rest",
                 TapeWriter {
                     bars,
@@ -2420,6 +2422,7 @@ impl Collector {
                     open_auction: tape_open_auction_writer,
                 },
                 LANE_CAPACITY,
+                TAPE_COMMIT_WINDOW,
                 fault_tx.clone(),
             )?);
         }

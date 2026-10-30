@@ -42,11 +42,53 @@
 //!
 //! A full channel makes [`Lane::send`] wait — the loop slows rather than drop
 //! rows — and the wait is counted and timed in the lane's [`WriterView`].
+//!
+//! # The tape lane's window
+//!
+//! The REST tape hands over a batch per poll, and its lane committed each as
+//! it came: measured 2026-10-29/30, US `bars_rest` took 126,315 generations in
+//! one session (≈ 20 a minute per bucket) and KR 51,636 (≈ 8), `bars_rest_coverage`
+//! KR 27,000–61,000 a day — each a generation directory, a Parquet file and a
+//! manifest, besides the lock, staging and `CURRENT` files of the commit. The
+//! kernel's nonpaged pool grew ≈ 118 MB an hour in sessions, in the tags of
+//! per-file structures — file objects, NTFS FCBs, filter stream contexts
+//! (2026-10-30).
+//!
+//! [`Lane::spawn_windowed`] gathers instead: at most one batch per window,
+//! counted from the previous batch's start (after a quiet stretch the first
+//! batch goes at once), each partition committed once in it. The tape lane's
+//! window is [`TAPE_COMMIT_WINDOW`], 10 s — at most 6 commits a minute per
+//! bucket. What bounds it:
+//!
+//! * the REST book (`crate::tape`, "The REST book"): a name the socket does not
+//!   carry is sized on the book the tape fetched with its minutes, judged by
+//!   its receipt against the runner's 30 s quote tolerance, and the runner
+//!   decides once the minute is on the lake — the window adds up to its length
+//!   to that book's age at the decision; 10 s leaves two thirds of the
+//!   tolerance to everything else;
+//! * the runner's minute lanes (`stock-host` `lake_tail.rs`): a minute is polled
+//!   0–60 s after it ends; the window adds at most 10 s to that;
+//! * the extended-session stops and the open-call check (`stock-host`
+//!   `extended_tape.rs`) read `bars_rest_ext`, `bars_nxt` and `open_auction`
+//!   with the commit cycle as their latency: a batch that carries any of them
+//!   is urgent ([`LaneWriter::urgent`]) and ends the wait at once, with what was
+//!   gathered before it.
+//!
+//! A crash loses what the window holds, at most 10 s of polls, and nothing a
+//! restart cannot fetch again: a restarted tape's first contact pages every
+//! lane back to the session's open (`crate::tape`, "A minute is complete").
+//! A close ([`Lane::close`], a window's end) ends the wait at once.
+//!
+//! The socket's lanes keep no window: `bars` S1, `quotes` and `trade_flow` are
+//! read by the runner's planner, management and preflight at the decision
+//! instant against the 30 s quote tolerance (FIX-1029 Q: 153 exits refused at
+//! a 36 s book) and by execd's fills, and a socket row not committed before a
+//! crash is not fetched again.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use stock_domain::market::MarketId;
@@ -60,7 +102,7 @@ use crate::large_prints::LargePrintCommitUnit;
 use crate::pipeline::{CommitUnit, LakeWriter};
 use crate::quotes::{QuoteCommitUnit, QuoteWriter};
 use crate::ranks::{RankCommitUnit, RankWriter};
-use crate::rest_coverage::RestCoverageWriter;
+use crate::rest_coverage::{RestCoverageUnit, RestCoverageWriter};
 use crate::sector_index::{SectorIndexCommitUnit, SectorIndexWriter};
 use crate::tape::TapeBatch;
 use crate::vi::{ViCommitUnit, ViWriter};
@@ -69,6 +111,11 @@ use crate::vi::{ViCommitUnit, ViWriter};
 pub const LANE_CAPACITY: usize = 1024;
 /// Most jobs one drained batch takes.
 pub const MAX_BATCH_JOBS: usize = 4096;
+/// The REST tape lane's window (module doc, "The tape lane's window").
+pub const TAPE_COMMIT_WINDOW: Duration = Duration::from_secs(10);
+/// How often a windowed lane looks for an urgent job or a close while it
+/// waits.
+const WINDOW_POLL: Duration = Duration::from_millis(50);
 
 /// Counters of one lane, shared by its thread and the loop.
 #[derive(Debug, Default)]
@@ -151,6 +198,13 @@ pub trait LaneWriter: Send + 'static {
     ///
     /// The writer's: fatal to the lane and to the window.
     fn commit_batch(&mut self, jobs: Vec<Self::Job>, stats: &LaneStats) -> Result<(), StreamError>;
+
+    /// Whether `job` ends a windowed lane's wait ([`Lane::spawn_windowed`]): a
+    /// reader on a protective path takes the commit cycle as its latency.
+    /// Without a window nothing waits.
+    fn urgent(_job: &Self::Job) -> bool {
+        false
+    }
 }
 
 /// A writer thread and the bounded channel that feeds it.
@@ -180,12 +234,32 @@ impl<J: Send + 'static> Lane<J> {
         capacity: usize,
         faults: mpsc::UnboundedSender<&'static str>,
     ) -> Result<Lane<J>, StreamError> {
+        Lane::spawn_windowed(name, writer, capacity, Duration::ZERO, faults)
+    }
+
+    /// [`Lane::spawn`] with a window (module doc, "The tape lane's window"):
+    /// a batch starts at least `window` after the previous one started,
+    /// gathering what is handed over meanwhile — unless a job is urgent
+    /// ([`LaneWriter::urgent`]), the batch is full ([`MAX_BATCH_JOBS`]) or the
+    /// lane is closing, any of which commits at once. `Duration::ZERO` is
+    /// [`Lane::spawn`].
+    ///
+    /// # Errors
+    ///
+    /// The thread could not be started.
+    pub fn spawn_windowed<W: LaneWriter<Job = J>>(
+        name: &'static str,
+        writer: W,
+        capacity: usize,
+        window: Duration,
+        faults: mpsc::UnboundedSender<&'static str>,
+    ) -> Result<Lane<J>, StreamError> {
         let (sender, receiver) = mpsc::channel::<J>(capacity.max(1));
         let stats = Arc::new(LaneStats::default());
         let thread_stats = Arc::clone(&stats);
         let thread = std::thread::Builder::new()
             .name(format!("commit-{name}"))
-            .spawn(move || run_lane(name, writer, receiver, &thread_stats, &faults))
+            .spawn(move || run_lane(name, writer, receiver, window, &thread_stats, &faults))
             .map_err(|error| StreamError::Io {
                 path: format!("<commit lane {name}>"),
                 kind: error.kind().to_string(),
@@ -321,23 +395,56 @@ fn micros(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
 
+/// Takes what is queued into `jobs`, up to [`MAX_BATCH_JOBS`] in all, noting
+/// an urgent one. `true` once the channel is closed and drained.
+fn drain<W: LaneWriter>(
+    receiver: &mut mpsc::Receiver<W::Job>,
+    jobs: &mut Vec<W::Job>,
+    urgent: &mut bool,
+) -> bool {
+    while jobs.len() < MAX_BATCH_JOBS {
+        match receiver.try_recv() {
+            Ok(job) => {
+                *urgent |= W::urgent(&job);
+                jobs.push(job);
+            }
+            Err(mpsc::error::TryRecvError::Empty) => return false,
+            Err(mpsc::error::TryRecvError::Disconnected) => return true,
+        }
+    }
+    false
+}
+
 fn run_lane<W: LaneWriter>(
     name: &'static str,
     mut writer: W,
     mut receiver: mpsc::Receiver<W::Job>,
+    window: Duration,
     stats: &LaneStats,
     faults: &mpsc::UnboundedSender<&'static str>,
 ) {
+    let mut last_started: Option<Instant> = None;
     while let Some(first) = receiver.blocking_recv() {
+        let mut urgent = W::urgent(&first);
         let mut jobs = vec![first];
-        while jobs.len() < MAX_BATCH_JOBS {
-            match receiver.try_recv() {
-                Ok(job) => jobs.push(job),
-                Err(_) => break,
+        let mut closed = drain::<W>(&mut receiver, &mut jobs, &mut urgent);
+        // The window (module doc): wait out the rest of it since the previous
+        // batch started, gathering, unless something must go now.
+        if let Some(due) = last_started.and_then(|at| at.checked_add(window)) {
+            while !urgent && !closed && jobs.len() < MAX_BATCH_JOBS {
+                let Some(left) = due
+                    .checked_duration_since(Instant::now())
+                    .filter(|left| !left.is_zero())
+                else {
+                    break;
+                };
+                std::thread::sleep(left.min(WINDOW_POLL));
+                closed = drain::<W>(&mut receiver, &mut jobs, &mut urgent);
             }
         }
         let count = jobs.len() as u64;
         let started = Instant::now();
+        last_started = Some(started);
         match writer.commit_batch(jobs, stats) {
             Ok(()) => {
                 let took = micros(started);
@@ -402,6 +509,22 @@ partition_unit!(CommitUnit);
 partition_unit!(QuoteCommitUnit);
 partition_unit!(FlowCommitUnit);
 partition_unit!(LargePrintCommitUnit);
+
+/// The REST tape's coverage statements: `RestCoverageWriter::commit` takes a
+/// unit's statements one by one against the partition's held state, so the
+/// concatenation in queue order numbers every revision as the sequence of
+/// commits would.
+impl PartitionUnit for RestCoverageUnit {
+    fn partition(&self) -> &str {
+        &self.partition
+    }
+    fn row_count(&self) -> usize {
+        self.statements.len()
+    }
+    fn absorb(&mut self, later: Self) {
+        self.statements.extend(later.statements);
+    }
+}
 
 /// One unit per partition, in the order each partition first appears, rows in
 /// queue order.
@@ -603,10 +726,18 @@ impl LaneWriter for TapeWriter {
             None => {}
         }
         // After every bar of the batch: coverage never vouches ahead of them.
-        for unit in &coverage {
+        // One commit per partition, like the bars (it was one per poll).
+        for unit in &coalesce(coverage) {
             self.coverage.commit(unit)?;
         }
         Ok(())
+    }
+
+    /// The extended-session minutes and the opening call's expected prices
+    /// are read on protective paths with the commit cycle as their latency
+    /// (module doc, "The tape lane's window").
+    fn urgent(job: &TapeBatch) -> bool {
+        !job.ext_bars.is_empty() || !job.nxt_bars.is_empty() || !job.open_auction.is_empty()
     }
 }
 
@@ -704,7 +835,14 @@ mod tests {
             stats.add_rows(SLOT_BARS, rows);
             Ok(())
         }
+
+        fn urgent(job: &u32) -> bool {
+            *job >= URGENT
+        }
     }
+
+    /// A [`Fake`] job at or above this is urgent.
+    const URGENT: u32 = 1_000;
 
     /// The lane, what it committed, the gate's opener, the fault channel.
     type FakeLane = (
@@ -715,10 +853,19 @@ mod tests {
     );
 
     fn fake(gated: bool, fail_on: Option<u32>, capacity: usize) -> FakeLane {
+        fake_windowed(gated, fail_on, capacity, Duration::ZERO)
+    }
+
+    fn fake_windowed(
+        gated: bool,
+        fail_on: Option<u32>,
+        capacity: usize,
+        window: Duration,
+    ) -> FakeLane {
         let (batches, seen) = std_mpsc::channel();
         let (open, gate) = std_mpsc::channel();
         let (faults, faulted) = mpsc::unbounded_channel();
-        let lane = Lane::spawn(
+        let lane = Lane::spawn_windowed(
             "fake",
             Fake {
                 batches,
@@ -726,10 +873,90 @@ mod tests {
                 fail_on,
             },
             capacity,
+            window,
             faults,
         )
         .expect("lane");
         (lane, seen, gated.then_some(open), faulted)
+    }
+
+    /// The next batch the writer committed, waiting at most 10 s for it.
+    fn next_batch(seen: &std_mpsc::Receiver<Vec<u32>>) -> Vec<u32> {
+        tokio::task::block_in_place(|| seen.recv_timeout(Duration::from_secs(10)))
+            .expect("a batch within 10 s")
+    }
+
+    /// (e) The tape lane's window: the first batch goes at once; what is
+    /// handed over within the window after it is gathered and committed as one
+    /// batch, not before the window has run out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_windowed_lane_gathers_what_comes_within_its_window() {
+        let window = Duration::from_millis(600);
+        let (mut lane, seen, _open, _faults) = fake_windowed(false, None, LANE_CAPACITY, window);
+        let start = Instant::now();
+        lane.send(0).await.expect("first");
+        assert_eq!(next_batch(&seen), [0]);
+        assert!(
+            start.elapsed() < window,
+            "the first batch waited: {:?}",
+            start.elapsed()
+        );
+        for job in 1..=5 {
+            lane.send(job).await.expect("handed over");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            next_batch(&seen),
+            (1..=5).collect::<Vec<_>>(),
+            "one batch for the window"
+        );
+        assert!(
+            start.elapsed() >= window,
+            "committed before the window ran out: {:?}",
+            start.elapsed()
+        );
+        tokio::task::block_in_place(|| lane.close()).expect("close");
+        assert_eq!(lane.view().batches_committed, 2);
+    }
+
+    /// (f) An urgent job ends the wait at once, with what was gathered
+    /// before it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_urgent_job_ends_the_window_at_once() {
+        let window = Duration::from_secs(60);
+        let (mut lane, seen, _open, _faults) = fake_windowed(false, None, LANE_CAPACITY, window);
+        lane.send(0).await.expect("first");
+        assert_eq!(next_batch(&seen), [0]);
+        let start = Instant::now();
+        lane.send(1).await.expect("gathered");
+        lane.send(URGENT).await.expect("urgent");
+        assert_eq!(next_batch(&seen), [1, URGENT]);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the urgent job waited: {:?}",
+            start.elapsed()
+        );
+        tokio::task::block_in_place(|| lane.close()).expect("close");
+    }
+
+    /// (g) A close inside the window commits what was gathered at once: a
+    /// stop or a window's end never waits it out, and loses nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_ends_the_window_at_once() {
+        let window = Duration::from_secs(60);
+        let (mut lane, seen, _open, _faults) = fake_windowed(false, None, LANE_CAPACITY, window);
+        lane.send(0).await.expect("first");
+        assert_eq!(next_batch(&seen), [0]);
+        lane.send(1).await.expect("gathered");
+        lane.send(2).await.expect("gathered");
+        let start = Instant::now();
+        tokio::task::block_in_place(|| lane.close()).expect("close");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the close waited: {:?}",
+            start.elapsed()
+        );
+        assert_eq!(seen.try_iter().flatten().collect::<Vec<_>>(), [1, 2]);
     }
 
     /// (a) A writer stuck in a commit does not hold up the hand-over: the loop
@@ -968,5 +1195,119 @@ mod tests {
         assert_eq!(read.generation, 1);
         assert_eq!(read.rows.len(), 3, "the generation holds every row");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "stock-stream-tests/{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&root).expect("temp root");
+        root
+    }
+
+    fn tape_writer(root: &std::path::Path) -> TapeWriter {
+        use stock_domain::arrow_schema::Timeframe;
+        TapeWriter {
+            bars: LakeWriter::for_dataset(
+                root,
+                "commit-lane-test",
+                crate::tape::TAPE_DATASET,
+                Timeframe::M1,
+            ),
+            ext_bars: LakeWriter::for_dataset(
+                root,
+                "commit-lane-test",
+                crate::tape::TAPE_EXT_DATASET,
+                Timeframe::M1,
+            ),
+            nxt_bars: None,
+            coverage: RestCoverageWriter::new(root, "commit-lane-test"),
+            open_auction: None,
+        }
+    }
+
+    /// One poll's coverage statement, as a tape batch.
+    fn coverage_batch(partition: &str, minute: i64) -> TapeBatch {
+        let through = OPEN_NS + minute * 60 * SECOND;
+        TapeBatch {
+            coverage: vec![RestCoverageUnit {
+                partition: partition.to_string(),
+                statements: vec![crate::rest_coverage::RestCoverage {
+                    instrument_id: "005930".to_string(),
+                    market: "KR".to_string(),
+                    through_end_ns: through,
+                    received_ns: through + 2 * SECOND,
+                }],
+            }],
+            ..TapeBatch::default()
+        }
+    }
+
+    /// (h) The tape lane commits the coverage of one partition once per batch
+    /// (it committed once per poll): the rows and revisions are those the
+    /// sequence of commits leaves, in one generation instead of three. Only a
+    /// batch with extended-session minutes, NXT minutes or opening-call prices
+    /// ends the window.
+    #[test]
+    fn the_tape_lane_coalesces_coverage_and_hurries_only_protective_reads() {
+        let partition = crate::rest_coverage::rest_coverage_partition(
+            MarketId::Kr,
+            "2026-10-22",
+            "005930",
+            stock_domain::lake::INTRADAY_DEFAULT_BUCKETS,
+        )
+        .expect("partition");
+        let batches = || (1..=3).map(|minute| coverage_batch(&partition, minute));
+
+        let coalesced_root = temp_root("tape-coverage-once");
+        let mut once = tape_writer(&coalesced_root);
+        once.commit_batch(batches().collect(), &LaneStats::default())
+            .expect("one batch");
+        let sequence_root = temp_root("tape-coverage-each");
+        let mut each = tape_writer(&sequence_root);
+        for batch in batches() {
+            each.commit_batch(vec![batch], &LaneStats::default())
+                .expect("a batch each");
+        }
+        let read = |root: &std::path::Path| {
+            crate::rest_coverage::read_committed_rest_coverage(root, &partition)
+                .expect("reads")
+                .expect("committed")
+        };
+        let (once_generation, once_rows) = read(&coalesced_root);
+        let (each_generation, each_rows) = read(&sequence_root);
+        assert_eq!((once_generation, each_generation), (1, 3));
+        assert_eq!(once_rows, each_rows, "the same statements and revisions");
+        assert_eq!(
+            once_rows.iter().map(|row| row.revision).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+
+        assert!(!TapeWriter::urgent(&coverage_batch(&partition, 1)));
+        let regular = TapeBatch {
+            bars: vec![CommitUnit {
+                partition: partition.clone(),
+                rows: vec![bar("005930", OPEN_NS)],
+                source_revisions: vec![RAW.to_string()],
+            }],
+            ..TapeBatch::default()
+        };
+        assert!(!TapeWriter::urgent(&regular), "regular minutes wait");
+        let extended = TapeBatch {
+            ext_bars: regular.bars.clone(),
+            ..TapeBatch::default()
+        };
+        assert!(TapeWriter::urgent(&extended), "extended-session minutes go");
+        let nxt = TapeBatch {
+            nxt_bars: regular.bars.clone(),
+            ..TapeBatch::default()
+        };
+        assert!(TapeWriter::urgent(&nxt), "NXT minutes go");
+        let _ = std::fs::remove_dir_all(&coalesced_root);
+        let _ = std::fs::remove_dir_all(&sequence_root);
     }
 }
