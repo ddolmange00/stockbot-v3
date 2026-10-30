@@ -575,7 +575,10 @@ fn a_sweep_removing_tombstones_leaves_none_and_a_crash_in_between_is_purged() {
         purge_tombstones(crashed.path(), DATASET, PARTITION, &plan.purgeable).expect("purge"),
         vec![1, 2]
     );
-    assert_eq!(manifest_entries(crashed.path()), vec!["gen-0000000003.json"]);
+    assert_eq!(
+        manifest_entries(crashed.path()),
+        vec!["gen-0000000003.json"]
+    );
 }
 
 /// A pinned generation survives its grace window, because a replay is still

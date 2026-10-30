@@ -604,15 +604,11 @@ pub fn tombstone_pass(
         }
         let mut out = PartitionGc::default();
         let outcome = match mode {
-            GcMode::Plan => plan_tombstone_purge(
-                root,
-                part.dataset.name,
-                &part.partition,
-                min_age_ns,
-                now_ns,
-            )
-            .map(|plan| (plan.purgeable.len() as u64, plan.bytes))
-            .map_err(|error| format!("lake refused: {error}")),
+            GcMode::Plan => {
+                plan_tombstone_purge(root, part.dataset.name, &part.partition, min_age_ns, now_ns)
+                    .map(|plan| (plan.purgeable.len() as u64, plan.bytes))
+                    .map_err(|error| format!("lake refused: {error}"))
+            }
             GcMode::Apply => purge_partition_tombstones(root, part, now_ns, min_age_ns, cancel),
         };
         note_purge(&mut out, outcome);

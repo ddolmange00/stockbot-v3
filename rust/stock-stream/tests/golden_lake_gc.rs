@@ -548,8 +548,9 @@ fn rest_coverage_is_collected_and_kept_as_long_as_its_minutes() {
     );
 
     let root = TempRoot::new("lake-gc-rest-coverage");
-    let partition = rest_coverage_partition(MarketId::Kr, DAY_ONE, "005930", INTRADAY_DEFAULT_BUCKETS)
-        .expect("partition");
+    let partition =
+        rest_coverage_partition(MarketId::Kr, DAY_ONE, "005930", INTRADAY_DEFAULT_BUCKETS)
+            .expect("partition");
     let mut writer = RestCoverageWriter::new(root.path(), "golden-lake-gc-coverage");
     for minute in 1..=4 {
         let through = kst(DAY_ONE, 0) + minute * MINUTE;
