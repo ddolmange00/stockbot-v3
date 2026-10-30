@@ -18,9 +18,10 @@
 //! * `vi_state` — the KRX volatility interruption (`vi.rs` `vi_state_at` and `vi_hold`): of the
 //!   answers knowable now, per answer instant the highest revision; none → `NO_OBSERVATION`, the
 //!   newest older than [`VI_MAX_AGE_NS`] → `STALE`, an unreadable answer → `UNREADABLE`, `ACTIVE`,
-//!   or a run of `CLEAR` answers (no gap over [`VI_MAX_AGE_NS`]) that started less than
-//!   [`VI_RESUME_NS`] ago → `RESUMING`, else `CLEAR`. The day's first clear answer and the first
-//!   after a gap also start a run (the host's reading, kept). No VI source → `NO_SOURCE`, an
+//!   or a run of `CLEAR` answers (no gap the run cannot bridge, [`vi_run_continues`]: 30 s, 90 s
+//!   between two answers inside 09:01–15:15 Seoul) that started less than [`VI_RESUME_NS`] ago →
+//!   `RESUMING`, else `CLEAR`. The day's first clear answer and the first after a gap also start
+//!   a run (the host's reading, kept). No VI source → `NO_SOURCE`, an
 //!   unreadable lake → `LAKE_UNREADABLE`; a market without VI (US) → `CLEAR`.
 //! * `designation_state` — the KRX designation (`stock_data::kr_status::classify_features` over
 //!   the `kr_status` fields): `BLOCKED`, `CLEAR`, `UNKNOWN` (a field missing or a code outside the
@@ -39,11 +40,51 @@ use crate::anchors::Subject;
 use crate::sources::{DesignationSource, ViObservation, ViObserved, ViSource};
 use crate::supply::{DesignationExplanation, QuoteExplanation, TruthExplanation, ViExplanation};
 
-/// A VI answer older than this is stale (the collector's `VI_MAX_AGE_NS`).
+/// A VI answer older than this is stale. The readers' one definition — this layer's `vi_state`
+/// and the host's `composition/vi.rs` `vi_state_at` read it here; the collector sizes its poll
+/// against it (`stock_stream::vi::VI_MAX_AGE_NS`, held equal by an assertion in the host, which
+/// depends on both crates: this one cannot depend on the collector's).
 pub const VI_MAX_AGE_NS: i64 = 30_000_000_000;
 /// After a VI clears, new risk waits this long (`STRATEGY.md` §5-1 X-3, the host's
 /// `VI_RESUME_HOLD_NS`) — the `RESUMING` span, the column key's parameter.
 pub const VI_RESUME_NS: i64 = 60_000_000_000;
+/// Two neighbouring `CLEAR` answers further apart than this break a clear run
+/// ([`vi_run_continues`]) — what happened between them is unknown — unless both lie in
+/// [`VI_MEASURED_WINDOW_KST_S`].
+pub const VI_RUN_GAP_NS: i64 = 30_000_000_000;
+/// The run gap between two `CLEAR` answers that both lie in [`VI_MEASURED_WINDOW_KST_S`]: below
+/// the shortest VI measured there, so no whole VI fits between them unseen. Measured on the
+/// `kis_vi` job's rows (lake `events` `source=kis_vi`, 2026-09-14..10-30, 31 sessions): of 3,291
+/// VIs triggered 09:01:00–15:15:00 none lasted under 121 s (`vi_cncl_hour − cntg_vi_hour`); those
+/// triggered 09:00–09:01 lasted 113 s at least; after 15:15 the 15:20 closing call cuts them (56
+/// of 104 under 121 s, the shortest 5 s) — outside the window the gap stays [`VI_RUN_GAP_NS`].
+/// Why it matters: the poll's answers came 40 s apart (2026-10-30), and every gap over 30 s
+/// restarted the run and its 60 s hold.
+pub const VI_RUN_GAP_MEASURED_NS: i64 = 90_000_000_000;
+/// The window [`VI_RUN_GAP_MEASURED_NS`] was measured in: Seoul seconds of the day, both ends
+/// included — 09:01:00 to 15:15:00.
+pub const VI_MEASURED_WINDOW_KST_S: (u32, u32) = (9 * 3600 + 60, 15 * 3600 + 15 * 60);
+
+/// Whether two neighbouring `CLEAR` answers received at `before_ns` and `after_ns` keep one clear
+/// run: at most [`VI_RUN_GAP_NS`] apart, or at most [`VI_RUN_GAP_MEASURED_NS`] apart with both in
+/// [`VI_MEASURED_WINDOW_KST_S`]. The rule of both readers (`vi_state` here, the host's
+/// `vi_state_at`).
+pub fn vi_run_continues(before_ns: i64, after_ns: i64) -> bool {
+    let gap = after_ns.saturating_sub(before_ns);
+    if gap <= VI_RUN_GAP_NS {
+        return true;
+    }
+    gap <= VI_RUN_GAP_MEASURED_NS && in_measured_window(before_ns) && in_measured_window(after_ns)
+}
+
+/// Whether `at_ns` falls in [`VI_MEASURED_WINDOW_KST_S`].
+fn in_measured_window(at_ns: i64) -> bool {
+    use chrono::Timelike;
+    let local =
+        stock_data::calendar::local_datetime(at_ns, stock_data::calendar::market_tz(MarketId::Kr));
+    let (from, to) = VI_MEASURED_WINDOW_KST_S;
+    (from..=to).contains(&local.num_seconds_from_midnight())
+}
 
 /// A `MATCHED` broker answer stamped up to this long after the decision instant still admits
 /// new risk: the truth table keeps each pair's latest answer only, so a renewal landing during a
@@ -193,9 +234,7 @@ fn vi_code(rows: &[ViObservation], at_ns: i64) -> (&'static str, Option<i64>) {
                 let [(before_ns, before), (after_ns, _)] = pair else {
                     break;
                 };
-                if *before != ViObserved::Clear
-                    || after_ns.saturating_sub(*before_ns) > VI_MAX_AGE_NS
-                {
+                if *before != ViObserved::Clear || !vi_run_continues(*before_ns, *after_ns) {
                     break;
                 }
                 start = *before_ns;
@@ -459,6 +498,92 @@ mod tests {
         assert_eq!(
             codes(&sources, "vi_state", &["G"], 100 * S),
             ["INPUT_MISSING{input=vi_state}"]
+        );
+    }
+
+    /// 2026-09-22 (a Tuesday) at `h:m:s` Seoul.
+    fn kst(h: i64, m: i64, s: i64) -> i64 {
+        (1_790_002_800 + h * 3600 + m * 60 + s) * S
+    }
+
+    /// A clear run bridges 90 s between two answers only when both lie in 09:01:00–15:15:00
+    /// Seoul (the measured window, both ends in); elsewhere, and over 90 s, 30 s.
+    #[test]
+    fn a_clear_run_bridges_90_s_inside_the_measured_window_only() {
+        use super::vi_run_continues;
+        let cases = [
+            ((10, 0, 0), (10, 0, 30), true, "30 s anywhere"),
+            ((10, 0, 0), (10, 1, 30), true, "90 s inside"),
+            ((10, 0, 0), (10, 1, 31), false, "91 s"),
+            ((9, 1, 0), (9, 2, 0), true, "from the window's first second"),
+            ((9, 0, 30), (9, 1, 30), false, "60 s from before 09:01"),
+            ((8, 59, 0), (9, 1, 30), false, "08:59 to 09:01:30"),
+            ((8, 59, 0), (8, 59, 30), true, "30 s before the window"),
+            (
+                (15, 14, 0),
+                (15, 15, 0),
+                true,
+                "to the window's last second",
+            ),
+            ((15, 14, 30), (15, 15, 30), false, "60 s past 15:15"),
+            ((15, 14, 50), (15, 15, 20), true, "30 s across 15:15"),
+        ];
+        for ((h0, m0, s0), (h1, m1, s1), keeps, why) in cases {
+            assert_eq!(
+                vi_run_continues(kst(h0, m0, s0), kst(h1, m1, s1)),
+                keeps,
+                "{why}"
+            );
+        }
+    }
+
+    /// The layer's `vi_state` over answers 40 s apart (the poll's 2026-10-30 spacing): inside the
+    /// window the run stands and the instrument reads `CLEAR`; a run reaching past 15:15 restarts
+    /// at the first answer after it.
+    #[test]
+    fn vi_state_keeps_a_40_s_spaced_run_inside_the_window() {
+        let clear_at = |at: &[i64]| {
+            ViSource::Rows(
+                at.iter()
+                    .map(|ts| ViObservation {
+                        ts_ns: *ts,
+                        available_ns: *ts,
+                        revision: 0,
+                        observed: ViObserved::Clear,
+                    })
+                    .collect(),
+            )
+        };
+        let mut sources = Sources::default();
+        sources.set_vi(
+            MarketId::Kr,
+            "W",
+            clear_at(&[kst(10, 0, 0), kst(10, 0, 40), kst(10, 1, 20), kst(10, 2, 0)]),
+        );
+        sources.set_vi(
+            MarketId::Kr,
+            "L",
+            clear_at(&[
+                kst(15, 13, 0),
+                kst(15, 13, 40),
+                kst(15, 14, 20),
+                kst(15, 15, 0),
+                kst(15, 15, 40),
+            ]),
+        );
+        assert_eq!(
+            codes(&sources, "vi_state", &["W"], kst(10, 2, 0)),
+            ["CLEAR"]
+        );
+        assert_eq!(
+            codes(&sources, "vi_state", &["L"], kst(15, 15, 0)),
+            ["CLEAR"],
+            "120 s of run up to 15:15:00"
+        );
+        assert_eq!(
+            codes(&sources, "vi_state", &["L"], kst(15, 15, 40)),
+            ["RESUMING"],
+            "15:15:40 is past the window: 40 s from 15:15:00 breaks the run"
         );
     }
 

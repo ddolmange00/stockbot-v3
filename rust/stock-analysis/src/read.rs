@@ -1197,6 +1197,31 @@ fn document(
         }
         section["member_revisions"] = json!(members);
     }
+    // Every period the document states is pinned by the section that vouches for it: the
+    // section's revision is the digest of exactly these periods (`compute` `fundamentals_revision`,
+    // each period's `source_revision`), and its members name them. A deep analysis laid over a
+    // stage 1 holding a newer period takes this section with these periods ([`merge_deep`]), and
+    // the score contract requires each period's revision among the section's pins. Until
+    // 2026-10-30 only Piotroski's pair and the valuation input were members: every laid document
+    // whose stage 1 held a newer period was refused ("financial period revision is not pinned by
+    // usable evidence" — 6 KR and 12 US documents in the 10-29/30 batches: every stored document
+    // whose stage 1 held a newer period, and no other).
+    if let Some(section) = sections
+        .iter_mut()
+        .find(|s| s["section"] == "fundamentals" && s.get("revision").is_some())
+    {
+        let mut members = section["member_revisions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for revision in periods.iter().filter_map(|p| p["source_revision"].as_str()) {
+            let revision = json!(revision);
+            if !members.contains(&revision) {
+                members.push(revision);
+            }
+        }
+        section["member_revisions"] = json!(members);
+    }
     for name in DEEP_SECTIONS {
         if market == "US" && matches!(name, "credit_balance" | "investor_flow") {
             continue;

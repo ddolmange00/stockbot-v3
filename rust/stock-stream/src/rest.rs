@@ -532,15 +532,101 @@ impl KisRest {
     }
 }
 
+/// Which class a call of a [`RestTurns`] waits in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnClass {
+    /// The VI head's calls (`crate::vi`): every other turn while both classes wait.
+    Priority,
+    /// Everything else: the tapes, the book, ranking, index and investor polls.
+    Normal,
+}
+
+/// Turns on one held value for two classes of callers ([`SharedRest`]).
+///
+/// While both classes wait, the turns alternate one to one; a class waiting
+/// alone takes every turn; inside a class the turns go first come, first
+/// served. Three fair (FIFO) locks make it: a priority caller queues at
+/// `next`, a normal caller at `normal` first and then at `next`, so at most
+/// one normal caller ever waits at `next` — between two priority turns goes
+/// at most one normal turn, and a normal turn is never more than one priority
+/// turn away. Nothing is preempted: a turn runs to its end.
+#[derive(Debug)]
+pub struct RestTurns<T> {
+    value: tokio::sync::Mutex<T>,
+    /// The gate of the next turn.
+    next: tokio::sync::Mutex<()>,
+    /// The normal class's queue before the gate.
+    normal: tokio::sync::Mutex<()>,
+}
+
+/// One turn of a [`RestTurns`]: the value, until dropped.
+#[derive(Debug)]
+pub struct Turn<'a, T> {
+    // Declared first, dropped first: the value goes to the next turn before
+    // this normal caller's place in its queue is given up.
+    value: tokio::sync::MutexGuard<'a, T>,
+    _normal: Option<tokio::sync::MutexGuard<'a, ()>>,
+}
+
+impl<T> std::ops::Deref for Turn<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> std::ops::DerefMut for Turn<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+}
+
+impl<T> RestTurns<T> {
+    /// Turns on `value`.
+    pub fn new(value: T) -> RestTurns<T> {
+        RestTurns {
+            value: tokio::sync::Mutex::new(value),
+            next: tokio::sync::Mutex::new(()),
+            normal: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Waits for a turn of `class` (type doc).
+    pub async fn take(&self, class: TurnClass) -> Turn<'_, T> {
+        let normal = match class {
+            TurnClass::Priority => None,
+            TurnClass::Normal => Some(self.normal.lock().await),
+        };
+        let next = self.next.lock().await;
+        let value = self.value.lock().await;
+        drop(next);
+        Turn {
+            value,
+            _normal: normal,
+        }
+    }
+}
+
 /// One [`KisRest`] shared by the tasks of one process that spend the same
-/// budget — the REST tape and the VI poll (`crate::vi`): every call takes the
-/// client in turn, so the client's one pacer ([`RestConfig::rate_per_sec`],
-/// its rate-refusal back-off included) bounds the sum of both, and its one
-/// held token serves both. The lock is fair (FIFO), so neither task starves
-/// the other: a waiting call goes out next.
+/// budget — a REST tape, the polls beside it (book, ranking, index, investor)
+/// and the VI poll (`crate::vi`): every call takes the client in turn, so the
+/// client's one pacer ([`RestConfig::rate_per_sec`], its rate-refusal
+/// back-off included) bounds the sum of all, and its one held token serves
+/// all. The turns are [`RestTurns`]: the VI head's calls
+/// ([`SharedRest::get_priority`]) alternate one to one with everyone else's
+/// while both wait, and the others share theirs first come, first served.
+///
+/// Why two classes: one fair queue gave each busy task `1/k` of the turns, and
+/// the VI poll, one of three or four tasks on the second key's client, was
+/// answered about once a second instead of the 4 its sweep was sized for — on
+/// 2026-10-30 its head names were polled 40 s apart (median) and the runner
+/// read them stale (`VI_STALE`) 88–95 % of the session. The VI head asks at
+/// most `crate::vi::VI_SWEEP_CALLS` per period, so its class never holds more
+/// than half the pacer for long.
 #[derive(Clone)]
 pub struct SharedRest {
-    client: std::sync::Arc<tokio::sync::Mutex<KisRest>>,
+    client: std::sync::Arc<RestTurns<KisRest>>,
     /// The client's counters after the last call any holder finished.
     stats: std::sync::Arc<std::sync::Mutex<RestStats>>,
 }
@@ -558,7 +644,7 @@ impl SharedRest {
     pub fn new(client: KisRest) -> SharedRest {
         let stats = client.stats();
         SharedRest {
-            client: std::sync::Arc::new(tokio::sync::Mutex::new(client)),
+            client: std::sync::Arc::new(RestTurns::new(client)),
             stats: std::sync::Arc::new(std::sync::Mutex::new(stats)),
         }
     }
@@ -570,7 +656,7 @@ impl SharedRest {
             .map_or_else(|poisoned| *poisoned.into_inner(), |stats| *stats)
     }
 
-    /// [`KisRest::get`] on the shared client, in turn.
+    /// [`KisRest::get`] on the shared client, in a normal turn.
     ///
     /// # Errors
     ///
@@ -581,7 +667,32 @@ impl SharedRest {
         tr_id: &str,
         params: &[(&str, &str)],
     ) -> Result<Value, StreamError> {
-        let mut client = self.client.lock().await;
+        self.call(TurnClass::Normal, path, tr_id, params).await
+    }
+
+    /// [`KisRest::get`] on the shared client, in a priority turn (the VI
+    /// head's, type doc).
+    ///
+    /// # Errors
+    ///
+    /// As [`KisRest::get`].
+    pub async fn get_priority(
+        &self,
+        path: &str,
+        tr_id: &str,
+        params: &[(&str, &str)],
+    ) -> Result<Value, StreamError> {
+        self.call(TurnClass::Priority, path, tr_id, params).await
+    }
+
+    async fn call(
+        &self,
+        class: TurnClass,
+        path: &str,
+        tr_id: &str,
+        params: &[(&str, &str)],
+    ) -> Result<Value, StreamError> {
+        let mut client = self.client.take(class).await;
         let answer = client.get(path, tr_id, params).await;
         let stats = client.stats();
         drop(client);
@@ -634,6 +745,53 @@ mod tests {
             ]),
             "FID_ETC_CLS_CODE=&FID_INPUT_ISCD=005930&K=a%20b%2Fc"
         );
+    }
+
+    /// Runs `tasks` (`(class, label, turns)`) against one [`RestTurns`], each
+    /// turn 100 ms long, and returns the labels in the order the turns ran.
+    async fn turn_order(tasks: &[(TurnClass, char, usize)]) -> String {
+        let turns = std::sync::Arc::new(RestTurns::new(String::new()));
+        let mut handles = Vec::new();
+        for &(class, label, count) in tasks {
+            let turns = std::sync::Arc::clone(&turns);
+            handles.push(tokio::spawn(async move {
+                for _ in 0..count {
+                    let mut turn = turns.take(class).await;
+                    turn.push(label);
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }));
+        }
+        for handle in handles {
+            handle.await.expect("task");
+        }
+        let turn = turns.take(TurnClass::Normal).await;
+        String::clone(&turn)
+    }
+
+    /// While both classes wait the turns alternate one to one, whatever the
+    /// number of normal callers; a class alone takes every turn.
+    #[tokio::test(start_paused = true)]
+    async fn the_two_classes_alternate_and_a_lone_class_takes_every_turn() {
+        // The VI head (P) against one tape (T): P T P T …, then the tape's rest alone.
+        let order = turn_order(&[(TurnClass::Priority, 'P', 4), (TurnClass::Normal, 'T', 6)]).await;
+        assert_eq!(order, "PTPTPTPTTT");
+        // Against three normal callers the head still has every other turn, and the
+        // three share theirs in turn: one queue gave the head a quarter.
+        let order = turn_order(&[
+            (TurnClass::Priority, 'P', 4),
+            (TurnClass::Normal, 'A', 3),
+            (TurnClass::Normal, 'B', 3),
+            (TurnClass::Normal, 'C', 3),
+        ])
+        .await;
+        assert_eq!(&order[..8], "PAPBPCPA", "{order}");
+        assert_eq!(order.len(), 13);
+        // Priority alone, normal alone: nothing waits for the other class.
+        let order = turn_order(&[(TurnClass::Priority, 'P', 3)]).await;
+        assert_eq!(order, "PPP");
+        let order = turn_order(&[(TurnClass::Normal, 'A', 2), (TurnClass::Normal, 'B', 2)]).await;
+        assert_eq!(order, "ABAB");
     }
 
     /// The cache file name is the Python client's for the same key.

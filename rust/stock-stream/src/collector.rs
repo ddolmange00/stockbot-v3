@@ -2427,6 +2427,8 @@ impl Collector {
             )?);
         }
         if let Some(writer) = vi_writer {
+            // No window: the runner's X-3 gate reads a VI row at the commit cycle, and the
+            // poll already hands over once a sweep (`crate::vi`, "Hand-over").
             lanes.vi = Some(Lane::spawn(
                 "vi",
                 vi_lane_writer(writer),

@@ -27,13 +27,15 @@ use stock_stream::config::SessionSpec;
 use stock_stream::error::StreamError;
 use stock_stream::hot_demand::{PRIORITY_OBSERVING, PRIORITY_SCENARIO_READY};
 use stock_stream::rest::RestStats;
-use stock_stream::tape::QuoteApi;
+use stock_stream::tape::{QuoteApi, TapeEvent};
 use stock_stream::vi::{
     KR_PRICE_PATH, KR_PRICE_TR, VI_CALLS_PER_SEC, VI_MAX_AGE_NS, VI_POLL_PERIOD, VI_SOURCE_ID,
     VI_STATE_DATASET, VI_SWEEP_CALLS, ViCommitUnit, ViObserved, ViPoll, ViRow, ViSessionPhase,
-    ViWriter, kr_standard_phase, parse_kr_vi, parse_kr_vi_in, read_committed_vi, vi_commit_units,
-    vi_partition, vi_period, vi_session_phase, vi_state_of, vi_sweep_targets, vi_targets,
+    ViWriter, kr_standard_phase, parse_kr_vi, parse_kr_vi_in, read_committed_vi, run as vi_run,
+    vi_commit_units, vi_partition, vi_period, vi_session_phase, vi_state_of, vi_sweep_targets,
+    vi_targets,
 };
+use tokio::sync::{mpsc, watch};
 
 const SECOND: i64 = 1_000_000_000;
 /// 2026-09-28 10:00:00 KST.
@@ -48,15 +50,29 @@ struct Scripted {
     answers: VecDeque<Result<Value, StreamError>>,
     now: i64,
     calls: Vec<Call>,
+    /// Per call, whether it was asked in a priority turn.
+    priority: Vec<bool>,
 }
 
-impl QuoteApi for Scripted {
-    fn get(
+impl Scripted {
+    fn new(answers: impl IntoIterator<Item = Result<Value, StreamError>>) -> Scripted {
+        Scripted {
+            answers: answers.into_iter().collect(),
+            now: T0,
+            calls: Vec::new(),
+            priority: Vec::new(),
+        }
+    }
+
+    /// Records one call and takes its scripted answer.
+    fn answer(
         &mut self,
         path: &str,
         tr_id: &str,
         params: &[(&str, &str)],
-    ) -> impl std::future::Future<Output = Result<Value, StreamError>> + Send {
+        priority: bool,
+    ) -> Result<Value, StreamError> {
+        self.priority.push(priority);
         self.calls.push((
             path.to_string(),
             tr_id.to_string(),
@@ -66,12 +82,31 @@ impl QuoteApi for Scripted {
                 .collect(),
         ));
         self.now += SECOND / 10;
-        let answer = self.answers.pop_front().unwrap_or_else(|| {
+        self.answers.pop_front().unwrap_or_else(|| {
             Err(StreamError::Rest {
                 reason: "nothing scripted".to_string(),
             })
-        });
-        std::future::ready(answer)
+        })
+    }
+}
+
+impl QuoteApi for Scripted {
+    fn get(
+        &mut self,
+        path: &str,
+        tr_id: &str,
+        params: &[(&str, &str)],
+    ) -> impl std::future::Future<Output = Result<Value, StreamError>> + Send {
+        std::future::ready(self.answer(path, tr_id, params, false))
+    }
+
+    fn get_priority(
+        &mut self,
+        path: &str,
+        tr_id: &str,
+        params: &[(&str, &str)],
+    ) -> impl std::future::Future<Output = Result<Value, StreamError>> + Send {
+        std::future::ready(self.answer(path, tr_id, params, true))
     }
 
     fn now_ns(&self) -> Result<i64, StreamError> {
@@ -308,18 +343,14 @@ fn an_inquire_price_answer_becomes_a_row_at_its_receipt() {
 /// sweep goes on; the rows are grouped into the instruments' partitions.
 #[tokio::test]
 async fn a_sweep_polls_each_target_once_and_a_failed_call_writes_no_row() {
-    let mut api = Scripted {
-        answers: VecDeque::from([
-            Ok(answer(Some("N"), Some("N"))),
-            Err(StreamError::Rest {
-                reason: "FHKST01010100: HTTP 500 rt_cd=- msg_cd=-".into(),
-            }),
-            Ok(answer(Some("2"), Some("N"))),
-            Ok(answer(Some("N"), Some("1"))),
-        ]),
-        now: T0,
-        calls: Vec::new(),
-    };
+    let mut api = Scripted::new([
+        Ok(answer(Some("N"), Some("N"))),
+        Err(StreamError::Rest {
+            reason: "FHKST01010100: HTTP 500 rt_cd=- msg_cd=-".into(),
+        }),
+        Ok(answer(Some("2"), Some("N"))),
+        Ok(answer(Some("N"), Some("1"))),
+    ]);
     let mut poll = ViPoll::new(kr_session(), 16);
     let targets = vec![
         "005930".to_string(),
@@ -391,6 +422,115 @@ async fn a_sweep_polls_each_target_once_and_a_failed_call_writes_no_row() {
     assert_eq!(view.errors.len(), 1);
     assert!(view.errors[0].starts_with("000660: "));
     assert_eq!(view.period_ms, 10_000);
+}
+
+/// Fifty targets: 32 at the head, 8 of the 18 behind it a sweep.
+fn fifty() -> Vec<String> {
+    (0..50).map(|i| format!("{:06}", 100 + i)).collect()
+}
+
+fn ids(units: &[ViCommitUnit]) -> Vec<String> {
+    let mut ids: Vec<String> = units
+        .iter()
+        .flat_map(|unit| unit.rows.iter().map(|row| row.instrument_id.clone()))
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// The head is handed over as soon as it has answered, asked in the shared
+/// client's priority turns; the tail is asked in normal turns and its rows ride
+/// the next head's hand-over; what is held at the end is handed over then.
+#[tokio::test]
+async fn the_head_is_handed_over_first_and_the_tail_rides_the_next_head() {
+    let targets = fifty();
+    let mut api = Scripted::new((0..80).map(|_| Ok(answer(Some("N"), Some("N")))));
+    let mut poll = ViPoll::new(kr_session(), 16);
+
+    let head = poll.sweep_head(&mut api, &targets).await.expect("head");
+    assert_eq!(
+        ids(&head),
+        targets[..32],
+        "the head alone, before the tail is asked"
+    );
+    assert_eq!(api.calls.len(), 32);
+    assert!(
+        api.priority.iter().all(|priority| *priority),
+        "the head's turns are priority"
+    );
+    assert_eq!(poll.view().head_ms, 3_200, "32 calls of 100 ms");
+
+    poll.sweep_tail(&mut api).await.expect("tail");
+    assert_eq!(api.calls.len(), 40);
+    assert!(
+        api.priority[32..].iter().all(|priority| !priority),
+        "the tail's are normal"
+    );
+    let view = poll.view();
+    assert_eq!(
+        (view.sweeps, view.head, view.tail, view.polled),
+        (1, 32, 18, 40)
+    );
+    assert_eq!(view.last_sweep_ms, 4_000);
+
+    // The next head hands over its own rows and the tail the last sweep held.
+    let next = poll.sweep_head(&mut api, &targets).await.expect("head 2");
+    let mut want: Vec<String> = targets[..40].to_vec();
+    want.sort();
+    assert_eq!(ids(&next), want);
+    let tail_rows: Vec<i64> = next
+        .iter()
+        .flat_map(|unit| &unit.rows)
+        .filter(|row| targets[32..40].contains(&row.instrument_id))
+        .map(|row| row.ts_ns)
+        .collect();
+    assert!(
+        tail_rows.iter().all(|ts| *ts <= T0 + 40 * SECOND / 10),
+        "the held rows keep their own receipt"
+    );
+    poll.sweep_tail(&mut api).await.expect("tail 2");
+    assert_eq!(ids(&poll.take_held().expect("held")), targets[40..48]);
+    assert!(poll.take_held().expect("empty").is_empty());
+    // A whole sweep returns every row it answered.
+    let mut api = Scripted::new((0..40).map(|_| Ok(answer(Some("N"), Some("N")))));
+    let mut poll = ViPoll::new(kr_session(), 16);
+    let all = poll.sweep(&mut api, &targets).await.expect("sweep");
+    assert_eq!(ids(&all).len(), 40);
+}
+
+/// The poll's run hands the head over, then the health, and on a stop the
+/// tail rows it still holds — nothing answered is lost.
+#[tokio::test(start_paused = true)]
+async fn a_stop_hands_over_the_held_tail() {
+    let targets = fifty();
+    let api = Scripted::new((0..40).map(|_| Ok(answer(Some("N"), Some("N")))));
+    let (events_tx, mut events) = mpsc::channel(16);
+    let (_plan, plan) = watch::channel(targets.clone());
+    let (stop, stop_rx) = watch::channel(false);
+    let task = tokio::spawn(vi_run(
+        api,
+        ViPoll::new(kr_session(), 16),
+        plan,
+        events_tx,
+        stop_rx,
+    ));
+    match events.recv().await {
+        Some(TapeEvent::Vi(units)) => assert_eq!(ids(&units), targets[..32]),
+        other => panic!("first the head: {other:?}"),
+    }
+    match events.recv().await {
+        Some(TapeEvent::ViView(view)) => {
+            assert_eq!((view.head, view.polled, view.head_ms), (32, 40, 3_200));
+        }
+        other => panic!("then the health: {other:?}"),
+    }
+    stop.send(true).expect("stop");
+    match events.recv().await {
+        Some(TapeEvent::Vi(units)) => assert_eq!(ids(&units), targets[32..40]),
+        other => panic!("the held tail on the stop: {other:?}"),
+    }
+    assert!(events.recv().await.is_none(), "and nothing after");
+    task.await.expect("join").expect("run");
 }
 
 fn demand(id: &str, reason: DemandReason, urgency: u64, at: i64) -> Demand {

@@ -19,7 +19,16 @@
 //!   dated from the day before the cutoff's back [`HISTORY_DAYS`], newest first, at most
 //!   [`HISTORY_LIMIT`]; each with its EPS and revenue, the EPS surprise and the 1/5/20-session
 //!   reaction on the pinned completed bars (BMO from the close before the day, else from the day's
-//!   close). Records and revision (`json.dumps(sort_keys, ensure_ascii)`) are the Python's.
+//!   close). Records and revision (`json.dumps(sort_keys, ensure_ascii)`) are the Python's, but for
+//!   one departure: **one row per day** ([`one_per_day`]). Finnhub lists one announcement under two
+//!   fiscal labels at times (AZZ 2026-10-13 as Q2 2027 and Q3 2026, the same figures) and the
+//!   Python wrote a record for each, under one `record_id` — the `us_research` contract refuses a
+//!   component with a repeated id, and the whole document failed scoring (AZZ, CMC, IDT, SCHL, WOR
+//!   in the 2026-10-26..30 batches). Of 11,489 kept reads (2026-10-30) 24 held a day twice: 12 the
+//!   same figures, 7 past days an actual beside an estimate-only row, 5 future days two estimate
+//!   rows. A day's rows
+//!   that state an actual EPS (else an actual revenue) are kept; rows that then state the same
+//!   figures are one record; rows that still differ leave the day out, named in `blank_reason`.
 
 use std::path::Path;
 
@@ -304,6 +313,42 @@ pub fn upcoming_from(request: &Request, read: &CalendarRead) -> Outcome {
     })
 }
 
+/// One row per announcement day (module doc, "History"): of a day's rows those stating an actual
+/// EPS, else those stating an actual revenue, else all; one when they then state the same figures
+/// (hour, EPS and revenue, actual and estimate), none when they do not — the day returned beside.
+fn one_per_day(rows: Vec<Event>) -> (Vec<Event>, Vec<String>) {
+    let figures = |e: &Event| {
+        (
+            e.hour.clone(),
+            e.eps_actual,
+            e.eps_estimate,
+            e.revenue_actual,
+            e.revenue_estimate,
+        )
+    };
+    let mut by_day: std::collections::BTreeMap<String, Vec<Event>> =
+        std::collections::BTreeMap::new();
+    for row in rows {
+        by_day.entry(row.date.clone()).or_default().push(row);
+    }
+    let mut kept = Vec::new();
+    let mut ambiguous = Vec::new();
+    for (day, mut same) in by_day {
+        if same.iter().any(|e| e.eps_actual.is_some()) {
+            same.retain(|e| e.eps_actual.is_some());
+        } else if same.iter().any(|e| e.revenue_actual.is_some()) {
+            same.retain(|e| e.revenue_actual.is_some());
+        }
+        let first = same.remove(0);
+        if same.iter().all(|e| figures(e) == figures(&first)) {
+            kept.push(first);
+        } else {
+            ambiguous.push(day);
+        }
+    }
+    (kept, ambiguous)
+}
+
 /// `earnings_history` of `request` from `read` and the pinned completed bars `pinned` (`bar_set_id`,
 /// bars; module doc).
 pub fn history_from(
@@ -321,7 +366,7 @@ pub fn history_from(
     let (events, malformed) = events(&read.rows);
     let end = date_label(request.et_day() - 1);
     let start = date_label(request.et_day() - 1 - HISTORY_DAYS);
-    let mut rows: Vec<Event> = events
+    let rows: Vec<Event> = events
         .into_iter()
         .filter(|e| start <= e.date && e.date <= end)
         .collect();
@@ -336,6 +381,7 @@ pub fn history_from(
             true,
         );
     }
+    let (mut rows, ambiguous) = one_per_day(rows);
     rows.sort_by(|a, b| b.date.cmp(&a.date));
     rows.truncate(HISTORY_LIMIT);
     let dated: Vec<(String, f64)> = bars.iter().map(|b| (b.date(), b.ohlcv.close)).collect();
@@ -436,6 +482,12 @@ pub fn history_from(
     let mut blank = Vec::new();
     if records.is_empty() {
         blank.push("과거 발표일·실제/예상치 행이 없습니다.".to_string());
+    }
+    if !ambiguous.is_empty() {
+        blank.push(format!(
+            "같은 날 서로 다른 실적 행이 있어 뺀 발표일: {}",
+            ambiguous.join(", ")
+        ));
     }
     blank.extend(stale.clone());
     Component {
@@ -554,5 +606,80 @@ mod tests {
             upcoming_from(&request, &broken).err(),
             Some(Fail::Broken("ValueError".into()))
         );
+    }
+
+    /// One announcement listed twice is one record (module doc, "History"): the same figures
+    /// under two fiscal labels (AZZ's 2026-10-13 pair), an actual beside an estimate-only row
+    /// (CMC's 2026-10-15 pair — the actual stands); two rows still differing leave the day out,
+    /// named in `blank_reason`. The ids stay unique, as the `us_research` contract requires.
+    #[test]
+    fn one_announcement_listed_twice_is_one_record() {
+        // 2026-10-15T07:21Z = 03:21 ET: the history ends 2026-10-14.
+        let request = Request::new("AAPL", 1_792_048_863_123_456_000);
+        let calendar = read(json!([
+            {"date": "2026-10-13", "symbol": "AAPL", "hour": "amc", "quarter": 2, "year": 2027,
+             "epsActual": 2, "epsEstimate": 1.8695, "revenueActual": 486_892_000,
+             "revenueEstimate": 468_116_143},
+            {"date": "2026-10-13", "symbol": "AAPL", "hour": "amc", "quarter": 3, "year": 2026,
+             "epsActual": 2, "epsEstimate": 1.8695, "revenueActual": 486_892_000,
+             "revenueEstimate": 468_116_143},
+            {"date": "2026-10-08", "symbol": "AAPL", "hour": "bmo", "quarter": 3, "year": 2026,
+             "epsActual": 2.09, "epsEstimate": 1.9933, "revenueActual": 2_658_334_000_i64,
+             "revenueEstimate": 2_598_088_942_i64},
+            {"date": "2026-10-08", "symbol": "AAPL", "hour": "bmo", "quarter": 4, "year": 2026,
+             "epsEstimate": 1.7007, "revenueEstimate": 2_575_892_718_i64},
+            {"date": "2026-07-30", "symbol": "AAPL", "hour": "amc", "epsActual": 1.6,
+             "epsEstimate": 1.5},
+            {"date": "2026-07-15", "symbol": "AAPL", "hour": "amc", "epsActual": 0.57},
+            {"date": "2026-07-15", "symbol": "AAPL", "hour": "amc", "epsActual": 0.6},
+        ]));
+        let bars: Vec<DayBar> = ["2026-07-14", "2026-07-15", "2026-07-30", "2026-10-13"]
+            .iter()
+            .map(|day| DayBar {
+                day: parse_date(day).expect("day"),
+                ohlcv: Ohlcv {
+                    open: 10.0,
+                    high: 12.0,
+                    low: 9.0,
+                    close: 10.0,
+                    volume: 1.0,
+                },
+            })
+            .collect();
+        let history = history_from(&request, &calendar, Some(("bars_x", &bars)));
+        assert_eq!(history.health, "LIVE");
+        assert_eq!(
+            history.record_ids,
+            [
+                "earnings:AAPL:2026-10-13",
+                "earnings:AAPL:2026-10-08",
+                "earnings:AAPL:2026-07-30",
+            ]
+        );
+        assert_eq!(history.records.len(), 3);
+        let eps_actual = history.records[1]
+            .as_dict()
+            .and_then(|r| r.get("metrics"))
+            .and_then(PyValue::as_list)
+            .and_then(|metrics| {
+                metrics
+                    .iter()
+                    .filter_map(PyValue::as_dict)
+                    .find(|m| m.get("key").and_then(PyValue::as_str) == Some("eps_actual"))
+                    .and_then(|m| m.get("value").and_then(PyValue::as_number))
+            });
+        assert_eq!(eps_actual, Some(2.09), "the row with the actual stands");
+        assert_eq!(
+            history.blank_reason.as_deref(),
+            Some("같은 날 서로 다른 실적 행이 있어 뺀 발표일: 2026-07-15")
+        );
+        // A read without a repeated day is what it was.
+        let plain = read(json!([
+            {"date": "2026-07-30", "symbol": "AAPL", "hour": "amc", "epsActual": 1.6,
+             "epsEstimate": 1.5},
+        ]));
+        let history = history_from(&request, &plain, Some(("bars_x", &bars)));
+        assert_eq!(history.record_ids, ["earnings:AAPL:2026-07-30"]);
+        assert_eq!(history.blank_reason, None);
     }
 }

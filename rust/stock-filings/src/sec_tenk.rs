@@ -41,7 +41,18 @@
 //! * Caps per run: `max_calls` requests and `max_bytes` received (the index, submissions,
 //!   documents, headers); a filer not reached waits for the next run, a filer the caps cut short
 //!   leaves no ask.
-//! * Pace: the shared [`crate::sec_facts::Throttle`]; a refusal ([`crate::sec_facts::refused`]) stops the run.
+//! * Pace: the shared [`crate::sec_facts::Throttle`]; a refusal ([`crate::sec_facts::refused`]) stops the run,
+//!   and the run says what SEC answered: one stderr line `SEC_RATE_REFUSED <path> status=… body="…"`
+//!   (the first [`crate::sec_facts::EXCERPT_BYTES`] bytes, [`crate::sec_facts::answer_excerpt`]) and
+//!   the same in the summary's `refusal`.
+//! * The daily form index ([`index_answer`]) is read as the other index readers read it
+//!   (`sec_facts::recent_reports`, `sec_filings`): a 403 or a 404 is a day not published, never a
+//!   refusal — only a 429 stops there. The run at 19:30 New York asks today's index, which is not
+//!   published yet, and SEC answered it with a 403 that is not the archive's `AccessDenied`: every
+//!   weekday run 2026-10-19..23 and 10-26..29 stopped at its first request (`SEC_RATE_REFUSED`,
+//!   `calls` 1), while the weekend runs, which skip today, made 1,924 and 2,135 requests. Such a
+//!   403 is logged once a run (`SEC_INDEX_403 <path> status=… body="…"`) — its body was never seen.
+//!   A refusal on the index proper now surfaces at the first submissions request.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -60,7 +71,7 @@ use stock_analysis::provider_cache::{CacheRow, entry, put};
 use stock_analysis::risk_factors::{TENK_DAYS, item_1a};
 use stock_analysis::segments_us::{PARSER_REVISION as SEGMENT_FACTS_PARSER, ixbrl_facts};
 
-use crate::sec_facts::{Throttle, get, index_url, parse_index, refused};
+use crate::sec_facts::{Throttle, answer_excerpt, get, index_url, parse_index, refused};
 use crate::sec_form4::{ARCHIVE_URL, Listed, SUBMISSIONS_URL, listed_forms, older_pages};
 
 /// The forms read.
@@ -72,7 +83,7 @@ pub const FLUSH: usize = 20;
 /// The provider-cache writer.
 pub const WRITER: &str = "stock_filings_sec_10k";
 /// The daily form index days read each market-wide run (New York dates, today included — a
-/// day not yet published is a 404).
+/// day not yet published is a 403 or a 404, [`index_answer`]).
 pub const INDEX_DAYS: i64 = crate::sec_facts::INDEX_DAYS;
 /// A filer last asked this many days ago is asked again (a 10-K is yearly; the index catches a
 /// new one sooner).
@@ -277,7 +288,7 @@ pub struct Run {
     pub calls: usize,
     /// Bytes received.
     pub bytes: u64,
-    /// Index days read (a day not published is a 404, not counted).
+    /// Index days read (a day not published — a 403 or a 404 — is not counted).
     pub index_days: usize,
     /// Filers with no 10-K in the window.
     pub none: usize,
@@ -295,10 +306,69 @@ pub struct Run {
     pub failed: BTreeMap<&'static str, usize>,
     /// Why the run stopped early.
     pub stopped: Option<&'static str>,
+    /// The refusal that stopped it: the path asked and SEC's answer
+    /// ([`crate::sec_facts::answer_excerpt`]).
+    pub refusal: Option<String>,
     /// Filers not reached.
     pub left: usize,
     /// Cache entries written.
     pub written: usize,
+}
+
+impl Run {
+    /// The cap a next request would pass, if any.
+    fn capped(&self, max_calls: usize, max_bytes: u64) -> Option<&'static str> {
+        if self.calls >= max_calls {
+            Some("MAX_CALLS")
+        } else if self.bytes >= max_bytes {
+            Some("MAX_BYTES")
+        } else {
+            None
+        }
+    }
+
+    /// Stops on SEC's refusal of `url`: the stop, its line on stderr, its excerpt kept.
+    fn refuse(&mut self, url: &str, excerpt: &str) {
+        let path = sec_path(url);
+        eprintln!("SEC_RATE_REFUSED {path} {excerpt}");
+        self.stopped = Some("SEC_RATE_REFUSED");
+        self.refusal = Some(format!("{path} {excerpt}"));
+    }
+}
+
+/// `url` without SEC's host, for a log line.
+fn sec_path(url: &str) -> &str {
+    url.strip_prefix("https://www.sec.gov")
+        .or_else(|| url.strip_prefix("https://data.sec.gov"))
+        .unwrap_or(url)
+}
+
+/// What an answer for a daily form index is (module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexAnswer {
+    /// A 200: the day's index.
+    Published,
+    /// A 404, or a 403 with the archive's `AccessDenied`: the day is not published.
+    Unpublished,
+    /// A 403 without it — the 19:30 New York answer for today's index: not published either, its
+    /// body logged once a run.
+    Forbidden,
+    /// A 429: SEC refuses the pace; the run stops.
+    Refused,
+    /// Another status: a failure (`index_status`).
+    Failed,
+}
+
+/// [`IndexAnswer`] of an answer of `status` with `body` (module doc).
+pub fn index_answer(status: u16, body: &[u8]) -> IndexAnswer {
+    match status {
+        200 => IndexAnswer::Published,
+        404 => IndexAnswer::Unpublished,
+        403 if crate::sec_facts::missing_object(body) => IndexAnswer::Unpublished,
+        403 => IndexAnswer::Forbidden,
+        429 => IndexAnswer::Refused,
+        _ => IndexAnswer::Failed,
+    }
 }
 
 /// One response, counted.
@@ -345,12 +415,8 @@ pub async fn run(
         max_bytes: u64,
         failed: &'static str,
     ) -> Fetched {
-        if run.calls >= max_calls {
-            run.stopped = Some("MAX_CALLS");
-            return Fetched::Stop;
-        }
-        if run.bytes >= max_bytes {
-            run.stopped = Some("MAX_BYTES");
+        if let Some(cap) = run.capped(max_calls, max_bytes) {
+            run.stopped = Some(cap);
             return Fetched::Stop;
         }
         run.calls += 1;
@@ -360,7 +426,7 @@ pub async fn run(
                 Fetched::Body(body)
             }
             Ok((status, ref body)) if refused(status, body) => {
-                run.stopped = Some("SEC_RATE_REFUSED");
+                run.refuse(url, &answer_excerpt(status, body, user_agent));
                 Fetched::Stop
             }
             Ok(_) => {
@@ -378,33 +444,47 @@ pub async fn run(
         ciks.iter().map(|cik| (*cik, Why::Scope)).collect()
     } else {
         let mut filings = Vec::new();
+        let mut forbidden_logged = false;
         for back in 0..INDEX_DAYS {
             let day = today - chrono::Duration::days(back);
             if matches!(day.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
                 continue;
             }
-            match fetch(
-                &mut run,
-                client,
-                &index_url(day),
-                user_agent,
-                throttle,
-                max_calls,
-                max_bytes,
-                "index_unpublished",
-            )
-            .await
-            {
-                Fetched::Body(body) => {
-                    run.index_days += 1;
-                    filings.extend(parse_index(&String::from_utf8_lossy(&body)));
-                }
-                Fetched::Failed => {}
-                Fetched::Stop => return Ok(run),
+            if let Some(cap) = run.capped(max_calls, max_bytes) {
+                run.stopped = Some(cap);
+                return Ok(run);
+            }
+            run.calls += 1;
+            let url = index_url(day);
+            match get(client, &url, user_agent, throttle).await {
+                Ok((status, body)) => match index_answer(status, &body) {
+                    IndexAnswer::Published => {
+                        run.bytes += body.len() as u64;
+                        run.index_days += 1;
+                        filings.extend(parse_index(&String::from_utf8_lossy(&body)));
+                    }
+                    IndexAnswer::Unpublished => {}
+                    IndexAnswer::Forbidden => {
+                        if !forbidden_logged {
+                            forbidden_logged = true;
+                            eprintln!(
+                                "SEC_INDEX_403 {} {}",
+                                sec_path(&url),
+                                answer_excerpt(status, &body, user_agent)
+                            );
+                        }
+                    }
+                    IndexAnswer::Refused => {
+                        run.refuse(&url, &answer_excerpt(status, &body, user_agent));
+                        return Ok(run);
+                    }
+                    IndexAnswer::Failed => {
+                        *run.failed.entry("index_status").or_default() += 1;
+                    }
+                },
+                Err(why) => *run.failed.entry(why).or_default() += 1,
             }
         }
-        // A day not yet published (or a weekend) is a 404: not a failure.
-        run.failed.remove("index_unpublished");
         plan(ciks, &held.asked, &filings, today)
     };
     for (_, why) in &asks {
@@ -663,7 +743,9 @@ mod tests {
     use chrono::NaiveDate;
     use serde_json::json;
 
-    use super::{Why, exhibits, latest_first, plan, statements_elsewhere};
+    use super::{
+        IndexAnswer, Why, exhibits, index_answer, latest_first, plan, statements_elsewhere,
+    };
 
     fn day(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("a date")
@@ -741,5 +823,24 @@ mod tests {
         assert!(!statements_elsewhere("<html>no inline XBRL</html>"));
         let many = "<ix:nonFraction name=\"a\">1</ix:nonFraction>".repeat(60);
         assert!(!statements_elsewhere(&format!("{header}{many}")));
+    }
+
+    /// A daily form index answer, as the other index readers read it: a 403 or a 404 is a day
+    /// not published — the archive's `AccessDenied` or not (the 19:30 New York answer for today's
+    /// index stopped every weekday run at its first request, 2026-10-19..29) — and only a 429
+    /// stops the run.
+    #[test]
+    fn an_unpublished_index_is_no_refusal() {
+        let missing = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>"#;
+        let page =
+            b"<!DOCTYPE html><html><head><title>SEC.gov | Access Denied</title></head></html>";
+        assert_eq!(index_answer(200, b"Form Type"), IndexAnswer::Published);
+        assert_eq!(index_answer(404, b""), IndexAnswer::Unpublished);
+        assert_eq!(index_answer(403, missing), IndexAnswer::Unpublished);
+        assert_eq!(index_answer(403, page), IndexAnswer::Forbidden);
+        assert_eq!(index_answer(403, b""), IndexAnswer::Forbidden);
+        assert_eq!(index_answer(429, missing), IndexAnswer::Refused);
+        assert_eq!(index_answer(500, b""), IndexAnswer::Failed);
     }
 }

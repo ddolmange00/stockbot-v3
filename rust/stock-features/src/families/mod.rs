@@ -18,7 +18,10 @@ mod session;
 mod setup;
 mod starter;
 mod states;
-pub use states::{TRUTH_AHEAD_NS, TRUTH_MAX_AGE_NS, truth_admits_new_risk};
+pub use states::{
+    TRUTH_AHEAD_NS, TRUTH_MAX_AGE_NS, VI_MAX_AGE_NS, VI_MEASURED_WINDOW_KST_S, VI_RESUME_NS,
+    VI_RUN_GAP_MEASURED_NS, VI_RUN_GAP_NS, truth_admits_new_risk, vi_run_continues,
+};
 mod trend;
 mod volatility;
 pub mod volume;

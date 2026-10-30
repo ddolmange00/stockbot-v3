@@ -8,8 +8,8 @@
 //!                                 │ watch
 //!                                 ▼
 //!  vi::run ── every VI_POLL_PERIOD ── FHKST01010100 inquire-price ─▶ ViRow
-//!     │  (the tape's KisRest, shared: one pacer for both)            │ TapeEvent::Vi
-//!     ▼                                                              ▼
+//!     │  (a shared KisRest: one pacer; the head in priority turns)    │ TapeEvent::Vi
+//!     ▼                                                              ▼  (after the head)
 //!  lake/canonical/vi_state/market=KR/tf=S1/date=…/bucket=NN ◀── ViWriter (collector)
 //!                                                                    │
 //!  runner: stock_host composition `vi.rs` LakeVi ── §5-1 X-3 hold on entries and adds
@@ -96,16 +96,24 @@
 //! tail target is refreshed every `ceil(tail / 8)` sweeps and joins the head
 //! as its price nears its line.
 //!
-//! The calls go through the REST tape's own client ([`crate::rest::SharedRest`]):
-//! one pacer at the tape's [`crate::rest::RestConfig::rate_per_sec`]
-//! (`DEFAULT_REST_RATE_PER_SEC` = 8/s in the deployment, which passes no
-//! `--rest-rate`), its rate-refusal back-off included, bounds the tape and the
-//! VI poll together — no new budget is opened. Against the one quote app key
-//! (20 calls/s in production, summed over every process):
+//! The calls go through a REST tape's client ([`crate::rest::SharedRest`]; with
+//! a second key, the second key's — beside the second tape and the ranking,
+//! index and investor polls): one pacer at
+//! [`crate::rest::RestConfig::rate_per_sec`] (`DEFAULT_REST_RATE_PER_SEC` =
+//! 8/s in the deployment, which passes no `--rest-rate`), its rate-refusal
+//! back-off included, bounds them together — no new budget is opened. The
+//! head's calls take the client's priority turns
+//! ([`QuoteApi::get_priority`]): while both classes wait the turns alternate
+//! one to one, so the head is answered at up to half the pacer however many
+//! tasks share the rest, and the tail's calls queue with those tasks. (One
+//! fair queue gave the poll `1/k` of the turns: 2026-10-30 it was answered
+//! 0.6–1.2 times a second, its head names 40 s apart, `VI_STALE` 88–95 % of the
+//! session.) Against the one quote app key (20 calls/s in production, summed
+//! over every process):
 //!
 //! | spender | rate |
 //! |---|---|
-//! | this process's tape + VI poll (one pacer) | ≤ 8/s — the VI share ≤ 4/s (40 targets at 10 s), the tape ≈ targets/60 + the `M15` books + first-contact paging |
+//! | one key's client: a tape, its polls, the VI poll (one pacer) | ≤ 8/s — the VI share ≤ 4/s (40 calls a 10 s period), half the turns while others wait; the tape ≈ targets/60 + the `M15` books + first-contact paging |
 //! | the desk's live view (its own pacer, `DEFAULT_LIVE_RATE_PER_SEC`) | ≤ 3/s |
 //! | the Python data jobs, when they run (`stockbot_io/providers/kis.py`) | ≈ 14/s each |
 //!
@@ -117,6 +125,22 @@
 //! When the pacer is saturated the sweeps slow down, a row's age grows, and
 //! past [`VI_MAX_AGE_NS`] the reader says unknown — the runner then holds new
 //! risk on the instrument (`VI_UNKNOWN`); protective exits never read VI.
+//!
+//! # Hand-over
+//!
+//! A row is read once it is committed, so a row's age at the reader is the
+//! sweep spacing plus the wait before its commit. The rows used to be handed
+//! over when the whole sweep had answered: a head row waited out the rest of
+//! the head and the tail (2026-10-30: 33 of 85 `VI_STALE` holds had a row
+//! received within 30 s that was not committed yet). Now a sweep hands over
+//! when its **head** has answered ([`ViPoll::sweep_head`]) — the head's rows
+//! and the previous sweep's tail rows — and holds its tail's rows for the next
+//! hand-over ([`ViPoll::sweep_tail`]); the window's end and a stop hand over
+//! whatever is held ([`ViPoll::take_held`]). One hand-over a sweep: the
+//! commits stay at one per bucket a sweep (`crate::commit_lane`: the VI lane
+//! has no window). A tail row committed a period later never makes the gate
+//! less safe: unseen, the instrument reads its older row — stale, a hold.
+//! `ViView::head_ms` shows how long the head took.
 //!
 //! # Layout
 //!
@@ -1009,8 +1033,21 @@ pub struct ViView {
     pub active: usize,
     /// Duration of the last sweep, ms.
     pub last_sweep_ms: u64,
+    /// Of it, the head's: from the sweep's start to the head's last answer,
+    /// when its rows are handed over (module doc, "Hand-over"), ms.
+    pub head_ms: u64,
     /// Up to five instruments whose last call failed, with the error.
     pub errors: Vec<String>,
+}
+
+/// The part of a sweep still to poll once its head is handed over.
+#[derive(Debug)]
+struct SweepTail {
+    started: i64,
+    targets: Vec<String>,
+    chosen: Vec<String>,
+    head: usize,
+    tail: usize,
 }
 
 /// One market session's VI poll (module doc).
@@ -1023,6 +1060,10 @@ pub struct ViPoll {
     last: BTreeMap<String, Result<ViObserved, String>>,
     /// Per instrument, when its last sweep started (the tail's order).
     polled_at: BTreeMap<String, i64>,
+    /// Rows answered and not yet handed over (module doc, "Hand-over").
+    held: Vec<ViRow>,
+    /// The sweep whose head was polled and whose tail was not.
+    pending: Option<SweepTail>,
 }
 
 impl ViPoll {
@@ -1034,6 +1075,8 @@ impl ViPoll {
             view: ViView::default(),
             last: BTreeMap::new(),
             polled_at: BTreeMap::new(),
+            held: Vec::new(),
+            pending: None,
         }
     }
 
@@ -1047,9 +1090,9 @@ impl ViPoll {
         &self.view
     }
 
-    /// One sweep: the targets [`vi_sweep_targets`] chooses, each polled once,
-    /// in order. A failed call is the instrument's — counted, no row — and the
-    /// sweep goes on.
+    /// One whole sweep: [`ViPoll::sweep_head`], [`ViPoll::sweep_tail`], and
+    /// every row held after it ([`ViPoll::take_held`]) — the head's, the
+    /// tail's, and a tail an earlier split sweep left held.
     ///
     /// # Errors
     ///
@@ -1059,40 +1102,136 @@ impl ViPoll {
         api: &mut A,
         targets: &[String],
     ) -> Result<Vec<ViCommitUnit>, StreamError> {
-        let started = api.now_ns()?;
-        let (chosen, head, tail) = vi_sweep_targets(targets, &self.polled_at);
-        let mut rows = Vec::with_capacity(chosen.len());
-        for instrument in &chosen {
-            self.polled_at.insert(instrument.clone(), started);
-            let answer = api
-                .get(
-                    KR_PRICE_PATH,
-                    KR_PRICE_TR,
-                    &[
-                        ("FID_COND_MRKT_DIV_CODE", "J"),
-                        ("FID_INPUT_ISCD", instrument.as_str()),
-                    ],
-                )
-                .await;
-            match answer {
-                Ok(body) => {
-                    let received = api.now_ns()?;
-                    let phase = vi_session_phase(&self.session, received);
-                    let row = parse_kr_vi_in(&body, instrument, received, phase)?;
-                    self.view.polls += 1;
-                    if row.state == ViObserved::Unreadable {
-                        self.view.unreadable += 1;
-                    }
-                    self.last.insert(instrument.clone(), Ok(row.state));
-                    rows.push(row);
-                }
-                Err(error) => {
-                    self.view.failed += 1;
-                    self.last.insert(instrument.clone(), Err(error.to_string()));
-                }
-            }
+        self.poll_head(api, targets).await?;
+        self.sweep_tail(api).await?;
+        self.take_held()
+    }
+
+    /// A sweep's head (module doc, "Hand-over"): the targets
+    /// [`vi_sweep_targets`] chooses are fixed, the head's polled once each in
+    /// order in the shared client's priority turns
+    /// ([`QuoteApi::get_priority`]), and every row held is returned for the
+    /// hand-over — the head's and the previous sweep's tail. A failed call is
+    /// the instrument's — counted, no row — and the sweep goes on.
+    ///
+    /// # Errors
+    ///
+    /// A clock that cannot be read or a row that cannot be placed.
+    pub async fn sweep_head<A: QuoteApi>(
+        &mut self,
+        api: &mut A,
+        targets: &[String],
+    ) -> Result<Vec<ViCommitUnit>, StreamError> {
+        self.poll_head(api, targets).await?;
+        self.take_held()
+    }
+
+    /// The tail of the sweep [`ViPoll::sweep_head`] began, polled in normal
+    /// turns; its rows are held for the next hand-over. Ends the sweep's
+    /// health. Nothing when no sweep is begun.
+    ///
+    /// # Errors
+    ///
+    /// A clock that cannot be read or a row that cannot be placed.
+    pub async fn sweep_tail<A: QuoteApi>(&mut self, api: &mut A) -> Result<(), StreamError> {
+        let Some(sweep) = self.pending.take() else {
+            return Ok(());
+        };
+        for instrument in sweep.chosen.iter().skip(sweep.head) {
+            self.poll_one(api, instrument, sweep.started, false).await?;
         }
         let ended = api.now_ns()?;
+        self.finish(&sweep, ended);
+        Ok(())
+    }
+
+    /// Every row held, grouped for the commit — the flush at the window's end
+    /// or a stop (module doc, "Hand-over").
+    ///
+    /// # Errors
+    ///
+    /// A row that cannot be placed.
+    pub fn take_held(&mut self) -> Result<Vec<ViCommitUnit>, StreamError> {
+        let rows = std::mem::take(&mut self.held);
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        vi_commit_units(rows, &self.session, self.buckets)
+    }
+
+    async fn poll_head<A: QuoteApi>(
+        &mut self,
+        api: &mut A,
+        targets: &[String],
+    ) -> Result<(), StreamError> {
+        let started = api.now_ns()?;
+        let (chosen, head, tail) = vi_sweep_targets(targets, &self.polled_at);
+        let head_count = head.min(chosen.len());
+        for instrument in chosen.iter().take(head_count) {
+            self.poll_one(api, instrument, started, true).await?;
+        }
+        let head_done = api.now_ns()?;
+        self.view.head_ms =
+            u64::try_from(head_done.saturating_sub(started) / 1_000_000).unwrap_or(u64::MAX);
+        self.pending = Some(SweepTail {
+            started,
+            targets: targets.to_vec(),
+            chosen,
+            head: head_count,
+            tail,
+        });
+        Ok(())
+    }
+
+    /// One call: the answer's row held, or the failure counted.
+    async fn poll_one<A: QuoteApi>(
+        &mut self,
+        api: &mut A,
+        instrument: &str,
+        started: i64,
+        priority: bool,
+    ) -> Result<(), StreamError> {
+        self.polled_at.insert(instrument.to_string(), started);
+        let params = [
+            ("FID_COND_MRKT_DIV_CODE", "J"),
+            ("FID_INPUT_ISCD", instrument),
+        ];
+        let answer = if priority {
+            api.get_priority(KR_PRICE_PATH, KR_PRICE_TR, &params).await
+        } else {
+            api.get(KR_PRICE_PATH, KR_PRICE_TR, &params).await
+        };
+        match answer {
+            Ok(body) => {
+                let received = api.now_ns()?;
+                let phase = vi_session_phase(&self.session, received);
+                let row = parse_kr_vi_in(&body, instrument, received, phase)?;
+                self.view.polls += 1;
+                if row.state == ViObserved::Unreadable {
+                    self.view.unreadable += 1;
+                }
+                self.last.insert(instrument.to_string(), Ok(row.state));
+                self.held.push(row);
+            }
+            Err(error) => {
+                self.view.failed += 1;
+                self.last
+                    .insert(instrument.to_string(), Err(error.to_string()));
+            }
+        }
+        Ok(())
+    }
+
+    /// The sweep's health once its tail is polled.
+    fn finish(&mut self, sweep: &SweepTail, ended: i64) {
+        let SweepTail {
+            started,
+            targets,
+            chosen,
+            head,
+            tail,
+        } = sweep;
+        let (started, head, tail) = (*started, *head, *tail);
         let wanted: BTreeSet<&str> = targets.iter().map(String::as_str).collect();
         self.last
             .retain(|instrument, _| wanted.contains(instrument.as_str()));
@@ -1122,13 +1261,29 @@ impl ViPoll {
             })
             .take(5)
             .collect();
-        vi_commit_units(rows, &self.session, self.buckets)
     }
+}
+
+/// Sends `units` on `events` as one [`TapeEvent::Vi`]; nothing when empty.
+async fn hand_over(
+    events: &mpsc::Sender<TapeEvent>,
+    units: Vec<ViCommitUnit>,
+) -> Result<(), StreamError> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    events
+        .send(TapeEvent::Vi(units))
+        .await
+        .map_err(|_| StreamError::EventChannelClosed)
 }
 
 /// Runs the VI poll of `poll`'s session until `shutdown` turns true or the
 /// regular session is over: a sweep over the targets `plan` holds every
-/// [`vi_period`] from the open on, its rows and its health sent on `events`.
+/// [`vi_period`] from the open on — its rows handed over on `events` when its
+/// head has answered, its tail's with the next head (module doc,
+/// "Hand-over"), its health after the tail — and every row still held handed
+/// over when it ends.
 ///
 /// # Errors
 ///
@@ -1145,29 +1300,51 @@ pub async fn run<A: QuoteApi + Send>(
     loop {
         let now = api.now_ns()?;
         if now >= close_ns {
-            return Ok(());
+            return hand_over(&events, poll.take_held()?).await;
         }
         let targets = plan.borrow().clone();
         let started = tokio::time::Instant::now();
         if now >= open_ns && !targets.is_empty() {
-            let units = {
-                let sweep = poll.sweep(&mut api, &targets);
+            // Each half under the stop: a stop mid-call drops that call, and
+            // every row answered before it is still held and handed over.
+            let head = {
+                let sweep = poll.sweep_head(&mut api, &targets);
                 tokio::pin!(sweep);
                 tokio::select! {
-                    units = &mut sweep => units?,
+                    units = &mut sweep => Some(units?),
                     changed = shutdown.changed() => {
                         if changed.is_err() || *shutdown.borrow() {
-                            return Ok(());
+                            None
+                        } else {
+                            Some(sweep.await?)
                         }
-                        sweep.await?
                     }
                 }
             };
-            if !units.is_empty() {
-                events
-                    .send(TapeEvent::Vi(units))
-                    .await
-                    .map_err(|_| StreamError::EventChannelClosed)?;
+            let Some(head) = head else {
+                return hand_over(&events, poll.take_held()?).await;
+            };
+            hand_over(&events, head).await?;
+            let stopped = {
+                let sweep = poll.sweep_tail(&mut api);
+                tokio::pin!(sweep);
+                tokio::select! {
+                    done = &mut sweep => {
+                        done?;
+                        false
+                    }
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() {
+                            true
+                        } else {
+                            sweep.await?;
+                            false
+                        }
+                    }
+                }
+            };
+            if stopped {
+                return hand_over(&events, poll.take_held()?).await;
             }
             events
                 .send(TapeEvent::ViView(poll.view().clone()))
@@ -1183,7 +1360,7 @@ pub async fn run<A: QuoteApi + Send>(
             () = tokio::time::sleep(wait) => {}
             changed = shutdown.changed() => {
                 if changed.is_err() || *shutdown.borrow() {
-                    return Ok(());
+                    return hand_over(&events, poll.take_held()?).await;
                 }
             }
         }

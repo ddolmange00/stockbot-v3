@@ -22,6 +22,12 @@
 //!   (the poll's — what a reader keyed by ticker matches), `parser`, `decoded`, `document_sha256`;
 //!   unread → the same filing keys and `unread` (why), quality `DEGRADED`.
 //! * **Partition** — the receipt's KST year. Committed rows are never rewritten.
+//! * **Revision** — `0`, superseding nothing: each row is the first statement of its filing (a
+//!   correction is its own filing and row), and `events.v1` refuses a later revision without
+//!   the row it replaces (`stock_domain::canonical` `validate_revision`). The id ends in the
+//!   revision, as every events producer's (`…:IR_SCHEDULED:0`). Until 2026-10-30 the rows said
+//!   revision 1 and every commit was refused (`ir-notices` exit 3 from 10-26 on): nothing was
+//!   ever written under `source=dart_ir`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read as _};
@@ -46,6 +52,8 @@ use crate::dart_ir::{IR_PARSER_VERSION, IrNotice, is_ir_notice, parse};
 pub const SOURCE_ID: &str = "dart_ir";
 /// The rows' kind.
 pub const EVENT_KIND: &str = "IR_SCHEDULED";
+/// Every row's revision (module doc, "Revision").
+pub const REVISION: u32 = 0;
 /// The poll the notices are found in.
 pub const POLL_SOURCE: &str = "dart_list_poll";
 /// The writer recorded on the commit.
@@ -74,7 +82,7 @@ pub struct Polled {
 /// One row to write.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IrEvent {
-    /// `dart_ir:<rcept_no>:IR_SCHEDULED:1`.
+    /// `dart_ir:<rcept_no>:IR_SCHEDULED:0` (module doc, "Revision").
     pub event_id: String,
     /// The symbol-master id.
     pub instrument_id: String,
@@ -382,7 +390,7 @@ pub fn event(polled: &Polled, read: &Read, document_sha256: &str, received_ns: i
         }
     };
     IrEvent {
-        event_id: format!("{SOURCE_ID}:{}:{EVENT_KIND}:1", polled.rcept_no),
+        event_id: format!("{SOURCE_ID}:{}:{EVENT_KIND}:{REVISION}", polled.rcept_no),
         instrument_id: polled.instrument_id.clone(),
         rcept_no: polled.rcept_no.clone(),
         report_nm: polled.report_nm.clone(),
@@ -455,7 +463,7 @@ pub fn commit(root: &Path, events: &[IrEvent], dry_run: bool) -> Result<Vec<IrWr
                 available_date: None,
                 availability_policy: "EXACT",
                 ingested_at_ns: event.received_ns,
-                revision: 1,
+                revision: REVISION,
                 supersedes: None,
                 payload_json: &event.payload_json,
                 payload_sha256: digest,
@@ -494,7 +502,8 @@ pub fn commit(root: &Path, events: &[IrEvent], dry_run: bool) -> Result<Vec<IrWr
 #[cfg(test)]
 mod tests {
     use super::{
-        ArchiveFile, Decoded, Polled, Read, decode, document_sha256, event, notice_of, read_archive,
+        ArchiveFile, Decoded, Polled, Read, commit, decode, document_sha256, event, held,
+        notice_of, read_archive,
     };
 
     fn polled() -> Polled {
@@ -531,7 +540,7 @@ mod tests {
             "the lead's manifest of the fetch (2026-10-14)"
         );
         let row = event(&polled(), &read, "ab", 7);
-        assert_eq!(row.event_id, "dart_ir:20261013800231:IR_SCHEDULED:1");
+        assert_eq!(row.event_id, "dart_ir:20261013800231:IR_SCHEDULED:0");
         assert_eq!(row.quality, "HEALTHY");
         assert_eq!(
             row.payload_json,
@@ -590,5 +599,63 @@ mod tests {
             row.payload_json
                 .contains("\"decode_cause\":\"DISCLOSURE_DOCUMENT_DECODED_LOSSY\"")
         );
+    }
+
+    /// The rows commit: revision 0 superseding nothing passes the `events.v1` contract the lake
+    /// checks (a revision 1 without the row it replaces was refused, 2026-10-26..30), the filing
+    /// is held after it, and the same filing again adds nothing.
+    #[test]
+    fn a_notice_commits_as_revision_zero_and_is_held_after() {
+        use arrow::array::{Array, StringArray, UInt32Array};
+        use stock_analysis::ingest::read_committed;
+
+        let root = std::env::temp_dir().join(format!(
+            "sf-ir-notices-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&root).expect("scratch lake");
+        let bytes = answer("20261013800231");
+        let read = notice_of(&read_archive(&bytes).expect("a zip"));
+        // 2026-10-24 09:00 KST.
+        let received = 1_792_800_000 * 1_000_000_000;
+        let row = event(&polled(), &read, &document_sha256(&bytes), received);
+
+        let first = commit(&root, std::slice::from_ref(&row), false).expect("committed");
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            (first[0].partition.as_str(), first[0].added, first[0].held),
+            ("market=KR/source=dart_ir/period=2026", 1, 0)
+        );
+        assert!(first[0].generation > 0);
+        let (_, batches) = read_committed(&root, super::EVENTS_DATASET, &first[0].partition)
+            .expect("read")
+            .expect("a generation");
+        let batch = &batches[0];
+        let column = |name: &str| batch.column_by_name(name).expect(name);
+        let revision = column("revision");
+        let revision = revision
+            .as_any()
+            .downcast_ref::<UInt32Array>()
+            .expect("u32 revision");
+        let ids = column("event_id");
+        let ids = ids.as_any().downcast_ref::<StringArray>().expect("ids");
+        assert_eq!(revision.value(0), 0);
+        assert!(column("supersedes").is_null(0));
+        assert_eq!(ids.value(0), "dart_ir:20261013800231:IR_SCHEDULED:0");
+        assert!(
+            held(&root, &[2026])
+                .expect("held")
+                .contains("20261013800231")
+        );
+
+        let again = commit(&root, std::slice::from_ref(&row), false).expect("again");
+        assert_eq!(
+            (again[0].added, again[0].held, again[0].generation),
+            (0, 1, 0)
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
