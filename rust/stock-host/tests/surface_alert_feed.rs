@@ -1305,7 +1305,7 @@ fn us_feed_at_production_scale() {
         state_dirs: vec![world.dir.0.clone()],
         shadow_configs: vec![path],
     };
-    for pass in 1..=2 {
+    let pass = |pass: &str| {
         let started = std::time::Instant::now();
         let (data, _) =
             alert_feed::feed(&config, &NameIndex::default(), &root, Some("US"), NOW_US).unwrap();
@@ -1314,7 +1314,72 @@ fn us_feed_at_production_scale() {
             started.elapsed().as_millis(),
             data["counts"]["CANDIDATE"]
         );
+    };
+    pass("1 (nothing kept)");
+    pass("2 (the stores as kept)");
+    // A runner minute: 40 more arms, a candidate closed, the heartbeat.
+    {
+        use stock_domain::sqlite::day_records::{AlertEvent, write_alert_event};
+        let mut conn = world.db(stock_runtime::lifecycle::ServiceKind::Runtime);
+        let tx = conn.transaction().unwrap();
+        for n in 0..40_i64 {
+            let id = &open[usize::try_from(n).unwrap()];
+            write_alert_event(
+                &tx,
+                &AlertEvent {
+                    market: "US".into(),
+                    kind: "CANDIDATE_ARMED".into(),
+                    subject: id.as_str().into(),
+                    symbol: Some(id.instrument_id().to_string()),
+                    session: "2023-11-14".into(),
+                    at_ns: BASE_NS - HOUR + n * 1_000_000_000,
+                    code: "W01".into(),
+                    detail_json: json!({"strategy": "W01@1.0.0"}).to_string(),
+                },
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
     }
+    registry
+        .close(
+            &open[0],
+            CandidateTerminalReason::StructureLost,
+            BASE_NS - HOUR / 2,
+        )
+        .unwrap();
+    let seq = world.runtime().runner_state().unwrap().issued_seq;
+    let now = world.tick();
+    let tick = TickCommit {
+        tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
+        issued_seq: seq,
+        day: Default::default(),
+        execution_cursor: None,
+        candidates: vec![CandidateCommit {
+            record: record_of(&registry, &open[0]),
+            expected_row_version: Some(1),
+        }],
+        families: Vec::new(),
+        allocations: Vec::new(),
+        positions: Vec::new(),
+        plans: Vec::new(),
+        cancels: Vec::new(),
+        holds: Vec::new(),
+        human: Vec::new(),
+        human_waits: Vec::new(),
+        judge_view: Vec::new(),
+    };
+    world
+        .runtime()
+        .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+        .unwrap();
+    let now = world.tick();
+    world
+        .runtime()
+        .write_runtime_heartbeat(4101, 7, ExecutionMode::Shadow, now)
+        .unwrap();
+    pass("3 (a runner minute later)");
+    pass("4 (the stores as kept)");
     for entry in std::fs::read_dir(&logs).into_iter().flatten().flatten() {
         eprintln!(
             "{}",
@@ -1383,14 +1448,8 @@ fn refused_exits_are_one_exit_rejected_row_per_exit_and_day() {
         state_dirs: vec![world.dir.0.clone()],
         shadow_configs: vec![shadow_config(&world.dir.0)],
     };
-    let (data, _) = alert_feed::feed(
-        &config,
-        &NameIndex::default(),
-        &root,
-        Some("KR"),
-        NOW_US,
-    )
-    .unwrap();
+    let (data, _) =
+        alert_feed::feed(&config, &NameIndex::default(), &root, Some("KR"), NOW_US).unwrap();
     let paths = blank::reasonless_nulls(&data);
     assert!(paths.is_empty(), "null without a reason at {paths:?}");
     let rows: Vec<&Value> = data["groups"]
@@ -1437,5 +1496,205 @@ fn refused_exits_are_one_exit_rejected_row_per_exit_and_day() {
              해당업무가 제공되지 않습니다. · 30주 · 시장가"
         ),
         "{text}"
+    );
+}
+
+/// Commits `candidates` in one runner tick of `world`.
+fn commit_candidates(world: &mut World, candidates: Vec<CandidateCommit>) {
+    let seq = world.runtime().runner_state().unwrap().issued_seq;
+    let now = world.tick();
+    let tick = TickCommit {
+        tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
+        issued_seq: seq,
+        day: Default::default(),
+        execution_cursor: None,
+        candidates,
+        families: Vec::new(),
+        allocations: Vec::new(),
+        positions: Vec::new(),
+        plans: Vec::new(),
+        cancels: Vec::new(),
+        holds: Vec::new(),
+        human: Vec::new(),
+        human_waits: Vec::new(),
+        judge_view: Vec::new(),
+    };
+    world
+        .runtime()
+        .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+        .unwrap();
+}
+
+/// The feed reads the runner's stores through what it keeps of them between reads
+/// (`alert_feed::forget_kept` drops it): after each move of the stores — ③ arms written past the
+/// tier's cap (some at one instant), a revision, the census written again at a later instant, new
+/// candidates (one ready, one closed), the ready one closing, and the window moving on past the
+/// oldest rows — each market's feed read on what was kept is the feed read from nothing kept.
+#[test]
+fn a_feed_read_on_what_was_kept_is_a_read_from_nothing_kept() {
+    let mut fx = fixture();
+    let read = |fx: &Fixture, now_us: i64, market: &str| -> Value {
+        alert_feed::feed(
+            &fx.config,
+            &NameIndex::default(),
+            &fx.root,
+            Some(market),
+            now_us,
+        )
+        .unwrap()
+        .0
+    };
+    let same = |fx: &Fixture, now_us: i64, step: &str| -> [Value; 2] {
+        ["KR", "US"].map(|market| {
+            let kept = read(fx, now_us, market);
+            alert_feed::forget_kept();
+            let cold = read(fx, now_us, market);
+            assert_eq!(kept, cold, "{step}: {market}");
+            kept
+        })
+    };
+    same(&fx, NOW_US, "the fixture");
+
+    // ③ arms past the cap, pairs of them at one instant; a revision; KR's census again.
+    {
+        use stock_domain::sqlite::day_records::{AlertEvent, write_alert_event};
+        let conn = &mut fx.world.db(stock_runtime::lifecycle::ServiceKind::Runtime);
+        let tx = conn.transaction().unwrap();
+        let event = |market: &str, kind: &str, subject: &str, symbol: Option<&str>, at_ns: i64| {
+            AlertEvent {
+                market: market.into(),
+                kind: kind.into(),
+                subject: subject.into(),
+                symbol: symbol.map(str::to_string),
+                session: "2023-11-14".into(),
+                at_ns,
+                code: "W01".into(),
+                detail_json: json!({"strategy": "W01@1.0.0"}).to_string(),
+            }
+        };
+        for n in 0..130_i64 {
+            for (market, instrument) in [("KR", "KR:000660"), ("US", "US:MSFT")] {
+                write_alert_event(
+                    &tx,
+                    &event(
+                        market,
+                        "CANDIDATE_ARMED",
+                        &format!("{instrument}:W01@1.0.0:arm:{n}"),
+                        Some(instrument),
+                        BASE_NS - 5 * HOUR + (n / 2) * 30_000_000_000,
+                    ),
+                )
+                .unwrap();
+            }
+        }
+        write_alert_event(
+            &tx,
+            &AlertEvent {
+                code: "PULLBACK".into(),
+                detail_json: json!({"revision": "4", "words": "E 210 X 199 revision=4"})
+                    .to_string(),
+                ..event(
+                    "US",
+                    "SCENARIO_REVISED",
+                    "US:MSFT:W01@1.0.0:arm:3",
+                    Some("US:MSFT"),
+                    BASE_NS - 3 * HOUR,
+                )
+            },
+        )
+        .unwrap();
+        write_alert_event(
+            &tx,
+            &AlertEvent {
+                code: "OK".into(),
+                detail_json: json!({"judged": 40, "junk": 2, "pass": 35, "pass_partial": 3,
+                    "unjudged": 0, "unjudged_ppm": 0, "causes": {}})
+                .to_string(),
+                ..event(
+                    "KR",
+                    "JUNK_HEALTH",
+                    "KR:2023-11-14",
+                    None,
+                    BASE_NS - HOUR / 2,
+                )
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let [kr, us] = same(&fx, NOW_US, "arms past the cap");
+    for feed in [&kr, &us] {
+        assert!(
+            feed["counts"]["CANDIDATE"]["cut"].as_u64() > Some(0),
+            "{}",
+            feed["counts"]
+        );
+    }
+    assert_eq!(
+        kr["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|line| line["name"] == "junk_filter")
+            .map(|line| line["status"].clone()),
+        Some(json!("OK")),
+        "the census written again"
+    );
+
+    // New candidates: one ready (armed), one closed; then the ready one closes.
+    let t1 = BASE_NS - 2 * HOUR;
+    let mut registry = CandidateRegistry::new();
+    let ready = discover(&mut registry, "KR:005930", t1);
+    ready_and_armed(
+        &mut registry,
+        &ready,
+        "kr-2",
+        (t1 + HOUR / 4, t1 + HOUR / 2),
+    );
+    let gone = discover(&mut registry, "US:AAPL", t1 + 10);
+    ready_and_armed(&mut registry, &gone, "us-2", (t1 + HOUR / 4, t1 + HOUR / 2));
+    registry
+        .close(&gone, CandidateTerminalReason::StructureLost, t1 + HOUR)
+        .unwrap();
+    commit_candidates(
+        &mut fx.world,
+        [&ready, &gone]
+            .into_iter()
+            .map(|id| CandidateCommit {
+                record: record_of(&registry, id),
+                expected_row_version: None,
+            })
+            .collect(),
+    );
+    same(&fx, NOW_US, "new candidates");
+    registry
+        .close(
+            &ready,
+            CandidateTerminalReason::ThesisInvalidated,
+            t1 + HOUR + 10,
+        )
+        .unwrap();
+    commit_candidates(
+        &mut fx.world,
+        vec![CandidateCommit {
+            record: record_of(&registry, &ready),
+            expected_row_version: Some(1),
+        }],
+    );
+    same(&fx, NOW_US, "the ready one closed");
+
+    // The window moves on: the oldest rows leave it.
+    same(&fx, NOW_US + 3 * 24 * 3_600_000_000, "three days on");
+    let [kr, us] = same(
+        &fx,
+        NOW_US + 7 * 24 * 3_600_000_000 - 4 * 3_600_000_000,
+        "the arms leaving",
+    );
+    assert!(
+        kr["counts"]["CANDIDATE"]["rows"].as_u64() < Some(100)
+            || us["counts"]["CANDIDATE"]["rows"].as_u64() < Some(100),
+        "{} {}",
+        kr["counts"],
+        us["counts"]
     );
 }

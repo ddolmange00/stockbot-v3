@@ -43,6 +43,7 @@ pub mod research_history;
 pub mod selection;
 pub mod sell_slot;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -351,9 +352,10 @@ pub fn spawn_warm_shared(store: Arc<Store>) {
             // No instrument warm loop (FIX-1025 E16): the plan, outlook and scenario of a name the
             // runner does not hold are the premarket batch's (`prepared`), read from one file.
             let canonical = chart::lake_root(store.instrument().root());
-            let mut seen = WARM_NAMES.map(|(market, _)| newest_daily_month(&canonical, market));
+            let seen =
+                WARM_NAMES.map(|(market, _)| DailyWatch::new(daily_stamp(&canonical, market)));
             warm_market_books(&store);
-            watch_daily_months(&store, &canonical, &mut seen);
+            watch_daily_months(&store, &canonical, seen);
         });
     if let Err(why) = spawned {
         eprintln!("stock-surface: shared readers not warmed — no thread: {why}");
@@ -427,66 +429,201 @@ fn warm_market_book(store: &Store, market: &str, symbol: &str) {
     );
 }
 
-/// How often the warm thread looks for a moved newest `D1` month ([`watch_daily_months`]).
+/// How often the warm thread looks for a moved `D1` month or ledger ([`watch_daily_months`]).
 const DAILY_WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The newest `period=YYYY-MM` of `market`'s `D1` months under the canonical lake `lake`, and the
-/// generation its `CURRENT` names (`None` = none committed, or not readable now).
-fn newest_daily_month(lake: &Path, market: &str) -> Option<(String, u64)> {
+/// A move seen within this long of a market's last re-warm is part of a burst
+/// ([`watch_daily_months`]): its re-warm waits for a look that sees nothing move.
+const DAILY_BURST_GAP: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The longest a burst's re-warm waits for a quiet look.
+const DAILY_BURST_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What a market's daily books are read from, as the watcher looks at it ([`daily_stamp`]):
+/// each `period=YYYY-MM` `D1` month with the generation its `CURRENT` names, and the ledger's
+/// committed key (`stock_analysis::price_basis::ledger_key`: the corporate actions, the break
+/// verdicts and the symbol master). `None` = not readable on that look.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DailyStamp {
+    months: Option<Vec<(String, u64)>>,
+    ledger: Option<stock_analysis::price_basis::LedgerKey>,
+}
+
+/// The [`DailyStamp`] of `market` under the canonical lake `lake` now: one listing of its `D1`
+/// months, one `CURRENT` read per month, and the ledger's partition listings.
+fn daily_stamp(lake: &Path, market: &str) -> DailyStamp {
     let dir = lake
         .join(stock_stream::pipeline::BARS_DATASET)
         .join(format!("market={market}"))
         .join("tf=D1");
-    let newest = std::fs::read_dir(&dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.starts_with("period="))
-        .max()?;
-    let generation = stock_lake::layout::read_current(&dir.join(&newest)).ok()??;
-    Some((newest, generation))
+    let months = std::fs::read_dir(&dir).ok().and_then(|entries| {
+        let mut names: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.starts_with("period="))
+            .collect();
+        names.sort_unstable();
+        names
+            .into_iter()
+            .filter_map(
+                |name| match stock_lake::layout::read_current(&dir.join(&name)) {
+                    Ok(Some(generation)) => Some(Ok((name, generation))),
+                    Ok(None) => None,
+                    Err(_) => Some(Err(())),
+                },
+            )
+            .collect::<Result<Vec<_>, ()>>()
+            .ok()
+    });
+    let id = if market == "US" {
+        stock_domain::market::MarketId::Us
+    } else {
+        stock_domain::market::MarketId::Kr
+    };
+    DailyStamp {
+        months,
+        ledger: stock_analysis::price_basis::ledger_key(lake, id).ok(),
+    }
+}
+
+/// What moved from `was` to `now`, in a log's words.
+fn daily_moves(was: &DailyStamp, now: &DailyStamp) -> String {
+    let mut moved = Vec::new();
+    if let (Some(was), Some(now)) = (&was.months, &now.months) {
+        let held: BTreeMap<&str, u64> = was.iter().map(|(m, g)| (m.as_str(), *g)).collect();
+        for (month, generation) in now {
+            match held.get(month.as_str()) {
+                Some(at) if at == generation => {}
+                Some(at) => moved.push(format!("D1 {month} gen {at} -> {generation}")),
+                None => moved.push(format!("D1 {month} new at gen {generation}")),
+            }
+        }
+        let listed: BTreeSet<&str> = now.iter().map(|(m, _)| m.as_str()).collect();
+        moved.extend(
+            was.iter()
+                .filter(|(month, _)| !listed.contains(month.as_str()))
+                .map(|(month, _)| format!("D1 {month} gone")),
+        );
+    }
+    if was.ledger != now.ledger {
+        moved.push("ledger (corporate actions · break verdicts · symbol master)".to_owned());
+    }
+    if moved.len() > 3 {
+        let more = moved.len() - 3;
+        moved.truncate(3);
+        moved.push(format!("{more} more"));
+    }
+    moved.join(", ")
+}
+
+/// One market as the watcher follows it ([`watch_daily_months`]).
+struct DailyWatch {
+    /// What it last saw.
+    seen: DailyStamp,
+    /// When its books were last re-warmed.
+    warmed: Option<std::time::Instant>,
+    /// Moves seen in a burst and not re-warmed yet: since when, and what.
+    waiting: Option<(std::time::Instant, Vec<String>)>,
+}
+
+impl DailyWatch {
+    fn new(seen: DailyStamp) -> DailyWatch {
+        DailyWatch {
+            seen,
+            warmed: None,
+            waiting: None,
+        }
+    }
+
+    /// One look at `now`: what to re-warm for (`None` = nothing) — a move right away unless it
+    /// is part of a burst (within [`DAILY_BURST_GAP`] of the last re-warm), whose moves are
+    /// re-warmed together on the first look that sees nothing move or after
+    /// [`DAILY_BURST_MAX_WAIT`].
+    fn look(&mut self, now: DailyStamp) -> Option<String> {
+        // A part that does not read on this look is no move: it is looked at again.
+        let readable = now.months.is_some() && now.ledger.is_some();
+        if readable && now != self.seen {
+            let moved = daily_moves(&self.seen, &now);
+            self.seen = now;
+            let burst = self.warmed.is_some_and(|at| at.elapsed() < DAILY_BURST_GAP);
+            if let Some((_, held)) = &mut self.waiting {
+                held.push(moved);
+            } else if burst {
+                self.waiting = Some((std::time::Instant::now(), vec![moved]));
+            } else {
+                return Some(moved);
+            }
+            if self
+                .waiting
+                .as_ref()
+                .is_some_and(|(since, _)| since.elapsed() < DAILY_BURST_MAX_WAIT)
+            {
+                return None;
+            }
+        }
+        self.waiting.take().map(|(_, moved)| moved.join("; "))
+    }
 }
 
 /// After the start's warm-up, the warm thread looks every [`DAILY_WATCH_EVERY`] at each market's
-/// newest `D1` month (one listing and one `CURRENT` read): when its generation moved (`seen` = what
-/// it last saw, read before the start's warm-up so a commit during it counts), the market's month
-/// index is warmed (the moved month decoded again, the basis ledger and the lineage — its walk
-/// continued) and its page books are built again on its warm name ([`warm_market_book`]: the plan's
-/// history and price-basis book, the head, the charts) — so the first page after a `D1` commit does
-/// not build them (2026-10-30 13:53 KST: the first KR page after the 08:15 commit took 14.9 s,
-/// `chart_basis` 12.6 s and `on_basis` 9.1 s of one shared rebuild). One market at a time on this one
-/// thread, each rebuild logged with its time (a panic in one is caught and logged; the watcher
-/// stays); a commit during a rebuild is seen on the next look.
-fn watch_daily_months(store: &Store, lake: &Path, seen: &mut [Option<(String, u64)>; 2]) -> ! {
+/// `D1` months and ledger ([`daily_stamp`]: one listing and one `CURRENT` read per month, the
+/// ledger's partition listings; `seen` = what it last saw, read before the start's warm-up so a
+/// commit during it counts). When one moved, what the move invalidated is warmed again, and only
+/// that: the month index (`chart::D1Index::warm` — the months that moved decoded again, the
+/// ledger read again when it moved, each moved month's lineage walk continued) and the plan's
+/// price-basis book (`scenario::warm_basis` — the moved months' sources taken from the index, the
+/// tickers a new ledger reaches read into the months that stood). Nothing else a page builds is
+/// keyed by a `D1` month or the ledger — the head, the minute chart and the name's own answers are
+/// not, and are no longer built here (2026-10-30: 13 US `D1` commits in two hours each rebuilt
+/// AAPL's whole page, 2.5–7.9 s, the plan's `on_basis` 1.6 s of it; and the 20:40 KR
+/// corporate-actions commit, which nothing watched, cost the next new name's plan 4.3 s). So the
+/// first page after a commit finds its market's books current (2026-10-30 13:53 KST: the first KR
+/// page after the 08:15 commit took 14.9 s, `chart_basis` 12.6 s and `on_basis` 9.1 s of one shared
+/// rebuild). A move is re-warmed on the look that sees it; moves within [`DAILY_BURST_GAP`] of the
+/// last re-warm are a burst, re-warmed together once a look sees nothing move
+/// ([`DailyWatch::look`]). One market at a time on this one thread, each re-warm logged with its
+/// times (a panic in one is caught and logged; the watcher stays); a commit during a re-warm is
+/// seen on the next look.
+fn watch_daily_months(store: &Store, lake: &Path, mut watched: [DailyWatch; 2]) -> ! {
     loop {
         std::thread::sleep(DAILY_WATCH_EVERY);
-        for ((market, symbol), seen) in WARM_NAMES.iter().zip(seen.iter_mut()) {
-            let Some((month, generation)) = newest_daily_month(lake, market) else {
+        for ((market, _), watch) in WARM_NAMES.iter().zip(watched.iter_mut()) {
+            let Some(moved) = watch.look(daily_stamp(lake, market)) else {
                 continue;
             };
-            let was = match seen.as_ref() {
-                Some((held, at)) if *held == month && *at == generation => continue,
-                Some((held, at)) => format!("{held} gen {at}"),
-                None => "none".to_owned(),
-            };
             let started = std::time::Instant::now();
-            // A rebuild that panics is logged and looked at again on the next commit; the
+            // A re-warm that panics is logged and looked at again on the next commit; the
             // watcher stays.
-            let rebuilt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let rewarmed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 store.instrument().index().warm(lake, market);
+                let index_ms = started.elapsed().as_millis();
+                let at = std::time::Instant::now();
+                let basis = match super::outlook::shadow(store.runtime_config()) {
+                    Ok((shadow, _)) => super::scenario::warm_basis(
+                        shadow.lake_root(),
+                        if *market == "US" {
+                            stock_domain::market::MarketId::Us
+                        } else {
+                            stock_domain::market::MarketId::Kr
+                        },
+                        now_us().saturating_mul(1_000),
+                    )
+                    .map(|reads| format!("{reads} D1 partitions read"))
+                    .unwrap_or_else(|why| format!("not read — {why}")),
+                    Err(why) => format!("not read — {why}"),
+                };
                 eprintln!(
-                    "stock-surface: {market} D1 {month} moved ({was} -> gen {generation}): month index and basis warmed in {} ms",
-                    started.elapsed().as_millis()
+                    "stock-surface: {market} {moved}: month index warmed in {index_ms} ms, plan price basis in {} ms ({basis})",
+                    at.elapsed().as_millis()
                 );
-                warm_market_book(store, market, symbol);
             }));
-            if rebuilt.is_err() {
+            if rewarmed.is_err() {
                 eprintln!(
-                    "stock-surface: {market} D1 {month} moved ({was} -> gen {generation}): the rebuild panicked after {} ms — the next request builds what it needs",
+                    "stock-surface: {market} {moved}: the re-warm panicked after {} ms — the next request builds what it needs",
                     started.elapsed().as_millis()
                 );
             }
-            *seen = Some((month, generation));
+            watch.warmed = Some(std::time::Instant::now());
         }
     }
 }
@@ -802,7 +939,13 @@ async fn bot_route(
         RUNTIME_INSTRUMENT,
         |store, pairs, now| {
             let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
-            bot::read_with(store.runtime_config(), &store.names(), &inst, now, Some(store.instrument()))
+            bot::read_with(
+                store.runtime_config(),
+                &store.names(),
+                &inst,
+                now,
+                Some(store.instrument()),
+            )
         },
     )
     .await
@@ -984,5 +1127,47 @@ mod tests {
         }
         assert!(instrument(Some("JP"), Some("7203")).is_err());
         assert!(instrument(None, Some("7203")).is_err());
+    }
+
+    /// The daily watcher re-warms a move on the look that sees it; moves soon after a re-warm are
+    /// a burst, re-warmed together on the first look that sees nothing move; a part that does not
+    /// read is no move.
+    #[test]
+    fn the_daily_watcher_rewarms_a_move_at_once_and_a_burst_once() {
+        let stamp = |generation: u64, ledger: u64| DailyStamp {
+            months: Some(vec![
+                ("period=2026-09".to_owned(), 7),
+                ("period=2026-10".to_owned(), generation),
+            ]),
+            ledger: Some((
+                vec![("market=KR/period=2026".to_owned(), ledger)],
+                vec![],
+                vec![],
+            )),
+        };
+        let mut watch = DailyWatch::new(stamp(746, 22));
+        assert_eq!(watch.look(stamp(746, 22)), None, "nothing moved");
+        assert_eq!(
+            watch.look(stamp(747, 22)).as_deref(),
+            Some("D1 period=2026-10 gen 746 -> 747"),
+            "a move, re-warmed at once"
+        );
+        watch.warmed = Some(std::time::Instant::now());
+        assert_eq!(watch.look(stamp(748, 22)), None, "a burst waits");
+        assert_eq!(watch.look(stamp(749, 23)), None, "the burst goes on");
+        assert_eq!(
+            watch.look(stamp(749, 23)).as_deref(),
+            Some(
+                "D1 period=2026-10 gen 747 -> 748; D1 period=2026-10 gen 748 -> 749, ledger (corporate actions · break verdicts · symbol master)"
+            ),
+            "a quiet look re-warms the burst once"
+        );
+        assert_eq!(watch.look(stamp(749, 23)), None);
+        let unreadable = DailyStamp {
+            months: None,
+            ..stamp(749, 23)
+        };
+        assert_eq!(watch.look(unreadable), None, "not read is no move");
+        assert_eq!(watch.look(stamp(749, 23)), None);
     }
 }

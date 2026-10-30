@@ -424,12 +424,27 @@ impl Ledger {
 /// and, when there are any of either, the symbol master's venue-ticker windows
 /// of the ids they name. Neither = no master read.
 pub fn load_ledger(root: &Path, market: MarketId) -> Result<Ledger> {
+    load_ledger_with(root, market, |root, market| {
+        stock_symbol::arrow_io::load_committed(root, market).map(Arc::new)
+    })
+}
+
+/// [`load_ledger`] with the symbol master `master` gives (the committed one either way: the
+/// process's held copy, `stock_symbol::arrow_io::load_committed_cached`, for [`BasisCache`]).
+fn load_ledger_with(
+    root: &Path,
+    market: MarketId,
+    master: impl FnOnce(
+        &Path,
+        MarketId,
+    ) -> std::result::Result<Arc<SymbolMaster>, stock_symbol::SymbolError>,
+) -> Result<Ledger> {
     let rows = read_corporate_actions(root, market)?;
     let checked = read_break_verdict_rows(root, market)?;
     if rows.is_empty() && checked.is_empty() {
         return Ok(Ledger::default());
     }
-    let master = stock_symbol::arrow_io::load_committed(root, market)
+    let master = master(root, market)
         .map_err(|error| invalid(format!("symbol master {}: {error}", market.code())))?;
     let ids: BTreeSet<&str> = rows
         .iter()
@@ -785,6 +800,15 @@ impl BasisCache {
     /// The ledger of `market` in the canonical lake `root` ([`load_ledger`])
     /// as committed now.
     pub fn ledger(&self, root: &Path, market: MarketId) -> Result<Arc<Ledger>> {
+        self.ledger_keyed(root, market).map(|(_, ledger)| ledger)
+    }
+
+    /// [`BasisCache::ledger`] with the [`LedgerKey`] it was read at — what a reader that keeps the
+    /// ledger records it read (the desk's price-basis book, `stock-host`
+    /// `composition/derive_basis.rs`). The symbol master is the process's held copy
+    /// (`stock_symbol::arrow_io::load_committed_cached`, read once per committed generation —
+    /// 2026-10-30: the US master took 2.3 s on each ledger read).
+    pub fn ledger_keyed(&self, root: &Path, market: MarketId) -> Result<(LedgerKey, Arc<Ledger>)> {
         let slot = (root.to_path_buf(), market.code());
         let held = |key: &LedgerKey| {
             self.ledgers
@@ -794,25 +818,26 @@ impl BasisCache {
                 .filter(|(held, _)| held == key)
                 .map(|(_, ledger)| Arc::clone(ledger))
         };
-        if let Some(ledger) = held(&ledger_key(root, market)?) {
-            return Ok(ledger);
+        let key = ledger_key(root, market)?;
+        if let Some(ledger) = held(&key) {
+            return Ok((key, ledger));
         }
         self.one_read(root, format!("ledger:{}", market.code()), || {
             // The key again: a read this one waited for may have read it.
             let key = ledger_key(root, market)?;
             if let Some(ledger) = held(&key) {
-                return Ok(ledger);
+                return Ok((key, ledger));
             }
             let ledger = Arc::new(if key.0.is_empty() && key.1.is_empty() {
                 Ledger::default()
             } else {
-                load_ledger(root, market)?
+                load_ledger_with(root, market, stock_symbol::arrow_io::load_committed_cached)?
             });
             self.ledgers
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(slot.clone(), (key, Arc::clone(&ledger)));
-            Ok(ledger)
+                .insert(slot.clone(), (key.clone(), Arc::clone(&ledger)));
+            Ok((key, ledger))
         })
     }
 

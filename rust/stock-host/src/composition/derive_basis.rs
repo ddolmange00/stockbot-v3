@@ -30,8 +30,10 @@
 //! partition (or, with either, the symbol master its ticker windows come from)
 //! moved, and of the
 //! factor window's `D1` partitions only the ones whose generation moved (or
-//! that entered the window; one that left it is dropped) — and a market where
-//! nothing moved is not read at all. [`PriceBasisBook::stamp`] changes with
+//! that entered the window; one that left it is dropped), a partition that
+//! stood only for the tickers the ledger reaches that it was not read for —
+//! and a market where nothing moved is not read at all. Each partition is kept
+//! as read, never merged with the others. [`PriceBasisBook::stamp`] changes with
 //! every read that changed something and whenever a row or a verdict becomes
 //! knowable, so
 //! the grade's caches recompute and a replay of earlier instants reads what was
@@ -45,6 +47,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chrono::{Datelike, Duration, NaiveDate};
 use stock_analysis::price_basis::{self, BasisLineage, Ledger, LedgerKey};
@@ -56,9 +59,12 @@ use stock_data::edge::segments::{DEFAULT_GAP_DAYS, Segment};
 use stock_domain::canonical::CORPORATE_ACTIONS_DATASET;
 use stock_domain::market::MarketId;
 use stock_lake::layout;
-use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
+use stock_stream::pipeline::{
+    BARS_DATASET, BarRow, CommittedBars, read_committed_bars, read_committed_bars_of,
+};
 
 use super::derive_grade::factor_history_days;
+use super::lake_daily::CommittedMonths;
 
 /// Calendar days past a lane's last bar the sessions reach (a KR record date
 /// can trail its ex-date; `ResolveConfig::match_window_days` is 20).
@@ -133,18 +139,36 @@ impl BasisSeries {
     }
 }
 
-/// One `bars` `D1` partition as read for a market's basis: its generation,
-/// the bar sources of the tickers the ledger reached then, the market date
-/// each of those bar rows was received on, and its migration lineage.
+/// One ticker's bars in one `D1` partition as read for the basis, by `Date32`: the `source_id`
+/// of its bar, and the market date its bar row was received on (read from the lake; a book
+/// stated by parts has none and falls back to the bar date) — a migrated provider history is
+/// adjusted through the day it was fetched (`stock_data::adjust::assign_basis_received`).
+#[derive(Debug, Default)]
+struct TickerDays {
+    sources: BTreeMap<i32, String>,
+    received: BTreeMap<i32, i32>,
+}
+
+/// Ticker → its [`TickerDays`], each shared by every read that keeps it.
+type Days = HashMap<String, Arc<TickerDays>>;
+
+/// One `bars` `D1` partition as read for a market's basis: its generation, the days of the
+/// tickers it was read for ([`MarketBasis::read_for`]) and its migration lineage.
 #[derive(Clone, Debug, Default)]
 struct PartitionRead {
     generation: u64,
-    sources: Sources,
-    received: Received,
+    days: Days,
     lineage: BasisLineage,
 }
 
 /// What one market's basis was read from, and what it says.
+///
+/// The partitions are kept as read, never merged into one map (2026-10-30: the desk's plan
+/// spent `on_basis` 1.6 s on each US `D1` commit, most of it merging every partition's sources
+/// again, and the first KR plan after the 20:40 corporate-actions commit 4.3 s — five new
+/// tickers made every factor-window month read again whole): a lane's bar looks its date up in
+/// the partitions, newest first ([`MarketBasis::days_of`]), and a refresh replaces only the
+/// partitions that moved and tops the kept ones up with the tickers the ledger reaches since.
 #[derive(Clone, Debug, Default)]
 struct MarketBasis {
     /// The `corporate_actions` (and, with rows, `symbol_master`) generations
@@ -152,84 +176,53 @@ struct MarketBasis {
     actions_read: LedgerKey,
     /// `bars` `D1` partitions read for the sources, by partition (empty while
     /// the ledger is).
-    bars_read: BTreeMap<String, PartitionRead>,
-    /// The tickers `bars_read` was read for (the ledger's, then).
-    read_for: BTreeSet<String>,
-    ledger: Ledger,
+    bars_read: BTreeMap<String, Arc<PartitionRead>>,
+    /// The tickers every partition of `bars_read` was read for: the ledger's when it was read,
+    /// and every ticker the ledger has reached since while the partition stood. A ticker the
+    /// ledger no longer reaches is never looked up ([`PriceBasisBook::series`] reads sources
+    /// only for a lane a row reaches), so a partition read for more answers what a partition
+    /// read for the ledger's tickers alone answers.
+    read_for: Arc<BTreeSet<String>>,
+    ledger: Arc<Ledger>,
     lineage: BasisLineage,
-    /// Ticker → `Date32` → the `source_id` of its bar (the tickers a row reaches).
-    sources: Sources,
-    /// Ticker → `Date32` → the market date its bar row was received on (read
-    /// from the lake; a book stated by parts has none and falls back to the
-    /// bar date) — a migrated provider history is adjusted through the day it
-    /// was fetched (`stock_data::adjust::assign_basis_received`).
-    received: Received,
+    /// The sources a book stated by parts was given ([`PriceBasisBook::from_parts`]); empty for
+    /// a book read from the lake.
+    stated: Days,
     /// The instants the rows (`price_basis::knowable_from`) and the break
     /// verdicts (`BreakVerdict::knowable_from`) become knowable, ascending.
-    instants: Vec<i64>,
+    instants: Arc<Vec<i64>>,
+}
+
+/// The instants `ledger`'s rows and verdicts become knowable in `market`, ascending.
+fn knowable_instants(market: MarketId, ledger: &Ledger) -> Arc<Vec<i64>> {
+    let mut instants: Vec<i64> = ledger
+        .rows()
+        .map(|row| price_basis::knowable_from(row, market))
+        .chain(ledger.verdicts().map(|verdict| verdict.knowable_from()))
+        .collect();
+    instants.sort_unstable();
+    Arc::new(instants)
 }
 
 impl MarketBasis {
-    fn new(
-        market: MarketId,
-        ledger: Ledger,
-        lineage: BasisLineage,
-        sources: Sources,
-    ) -> MarketBasis {
-        let mut instants: Vec<i64> = ledger
-            .rows()
-            .map(|row| price_basis::knowable_from(row, market))
-            .chain(ledger.verdicts().map(|verdict| verdict.knowable_from()))
-            .collect();
-        instants.sort_unstable();
-        MarketBasis {
-            ledger,
-            lineage,
-            sources,
-            instants,
-            ..MarketBasis::default()
-        }
-    }
-
-    /// The basis of `parts` (by partition): their sources, receipt days and
-    /// lineage merged (a bar date lies in one partition only).
-    fn of_parts(
-        market: MarketId,
-        ledger: Ledger,
-        actions_read: LedgerKey,
-        read_for: BTreeSet<String>,
-        parts: BTreeMap<String, PartitionRead>,
-    ) -> MarketBasis {
-        let mut sources: Sources = HashMap::new();
-        let mut received: Received = HashMap::new();
-        for part in parts.values() {
-            for (ticker, days) in &part.sources {
-                sources
-                    .entry(ticker.clone())
-                    .or_default()
-                    .extend(days.iter().map(|(day, source)| (*day, source.clone())));
-            }
-            for (ticker, days) in &part.received {
-                received
-                    .entry(ticker.clone())
-                    .or_default()
-                    .extend(days.iter().map(|(day, on)| (*day, *on)));
-            }
-        }
-        let lineage = BasisLineage::union(parts.values().map(|part| &part.lineage));
-        let mut basis = MarketBasis::new(market, ledger, lineage, sources);
-        basis.received = received;
-        basis.actions_read = actions_read;
-        basis.bars_read = parts;
-        basis.read_for = read_for;
-        basis
-    }
-
     /// `(partition, generation)` of every `D1` partition read.
     fn bars_generations(&self) -> Vec<(String, u64)> {
         self.bars_read
             .iter()
             .map(|(partition, part)| (partition.clone(), part.generation))
+            .collect()
+    }
+
+    /// `ticker`'s days in each partition that holds it, the last partition (by name) first,
+    /// then the stated ones: the first that holds a date says it — what one map of every
+    /// partition merged in name order would say (a bar date lies in one partition only).
+    fn days_of(&self, ticker: &str) -> Vec<&TickerDays> {
+        self.bars_read
+            .values()
+            .rev()
+            .filter_map(|part| part.days.get(ticker))
+            .chain(self.stated.get(ticker))
+            .map(Arc::as_ref)
             .collect()
     }
 }
@@ -249,6 +242,19 @@ pub struct PriceBasisBook {
     /// Read each `D1` partition's migration lineage through the process's
     /// `price_basis::BasisCache` ([`PriceBasisBook::sharing_lineage`]).
     shared_lineage: bool,
+    /// Where a `D1` partition's rows are taken from first
+    /// ([`PriceBasisBook::reading_months_from`]); `None` = the lake.
+    months: Option<Months>,
+}
+
+/// The desk's month index as a source of a partition's rows ([`CommittedMonths`]).
+#[derive(Clone)]
+struct Months(Arc<dyn CommittedMonths>);
+
+impl std::fmt::Debug for Months {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Months")
+    }
 }
 
 /// The local date of `at_ns` in `market`.
@@ -315,9 +321,23 @@ impl PriceBasisBook {
     /// again ([`BasisLineage::read`]). The desk's book (2026-10-30: `on_basis`
     /// 9.1 s on the first KR page after a `D1` commit — the current month's 508
     /// manifests walked again). The same lineage either way.
+    /// Its ledger is the shared cache's too (`BasisCache::ledger_keyed`, the chart's — read once
+    /// per committed key, on the process's held symbol master).
     #[must_use]
     pub fn sharing_lineage(mut self) -> PriceBasisBook {
         self.shared_lineage = true;
+        self
+    }
+
+    /// This book taking a `D1` partition's rows from `months` where it answers — the desk's
+    /// month index, which holds every month decoded once per committed generation and answers
+    /// only with exactly what `stock_stream::pipeline::read_committed_bars_of` gives
+    /// ([`CommittedMonths`]) — and from the lake for the tickers it does not answer for
+    /// (`rows_of`). The desk's book (2026-10-30: each US `D1` commit cost the plan's
+    /// `on_basis` 1.6 s, the month read again whole). The same sources either way.
+    #[must_use]
+    pub fn reading_months_from(mut self, months: Arc<dyn CommittedMonths>) -> PriceBasisBook {
+        self.months = Some(Months(months));
         self
     }
 
@@ -330,15 +350,32 @@ impl PriceBasisBook {
         lineage: BasisLineage,
         sources: HashMap<String, BTreeMap<i32, String>>,
     ) -> PriceBasisBook {
+        let stated = sources
+            .into_iter()
+            .map(|(ticker, sources)| {
+                let days = TickerDays {
+                    sources,
+                    received: BTreeMap::new(),
+                };
+                (ticker, Arc::new(days))
+            })
+            .collect();
         PriceBasisBook {
             root: None,
             markets: BTreeMap::from([(
                 market.code(),
-                MarketBasis::new(market, ledger, lineage, sources),
+                MarketBasis {
+                    instants: knowable_instants(market, &ledger),
+                    ledger: Arc::new(ledger),
+                    lineage,
+                    stated,
+                    ..MarketBasis::default()
+                },
             )]),
             generation: 1,
             partition_reads: 0,
             shared_lineage: false,
+            months: None,
         }
     }
 
@@ -361,8 +398,9 @@ impl PriceBasisBook {
     /// Reads again what moved of every market (module doc): the ledger when
     /// a `corporate_actions` partition's generation moved, and — while the
     /// ledger has rows — each factor-window `D1` partition whose generation
-    /// moved or that entered the window (all of them when the tickers the
-    /// ledger reaches changed). Whether anything changed; `Err` names what
+    /// moved or that entered the window; a partition that stood is read again
+    /// only for the tickers the ledger reaches that it was not read for.
+    /// Whether anything changed; `Err` names what
     /// could not be read — the basis already held stays.
     pub fn refresh(&mut self, markets: &[MarketId], now_ns: i64) -> Result<bool, String> {
         let Some(root) = self.root.clone() else {
@@ -370,15 +408,8 @@ impl PriceBasisBook {
         };
         let mut changed = false;
         for &market in markets {
-            let actions_read = price_basis::ledger_key(&root, market).map_err(|error| {
-                format!("{CORPORATE_ACTIONS_DATASET} {}: {error}", market.code())
-            })?;
             let held = self.markets.get(market.code());
-            let ledger = match held {
-                Some(basis) if basis.actions_read == actions_read => basis.ledger.clone(),
-                _ => price_basis::load_ledger(&root, market)
-                    .map_err(|error| format!("ledger {}: {error}", market.code()))?,
-            };
+            let (actions_read, ledger) = ledger_of(&root, market, held, self.shared_lineage)?;
             let window = if ledger.is_empty() {
                 Vec::new()
             } else {
@@ -388,39 +419,64 @@ impl PriceBasisBook {
                     &window_partitions(market, local_date(market, now_ns)),
                 )?
             };
-            let read_for: BTreeSet<String> =
+            let wanted: BTreeSet<String> =
                 ledger.tickers().into_iter().map(str::to_owned).collect();
             if held.is_some_and(|basis| {
                 basis.actions_read == actions_read
                     && basis.bars_generations() == window
-                    && basis.read_for == read_for
+                    && basis.read_for.is_superset(&wanted)
             }) {
                 continue;
             }
-            // Only the partitions that moved are read again.
-            let reusable = held.filter(|basis| basis.read_for == read_for);
-            let mut parts: BTreeMap<String, PartitionRead> = BTreeMap::new();
+            // The partitions that stood are kept, read for the tickers they were and topped
+            // up with the ones the ledger reaches since; the ones that moved are read again.
+            let (read_for, added) = match held.filter(|basis| !basis.bars_read.is_empty()) {
+                Some(basis) => {
+                    let added: BTreeSet<String> =
+                        wanted.difference(&basis.read_for).cloned().collect();
+                    let mut read_for = (*basis.read_for).clone();
+                    read_for.extend(added.iter().cloned());
+                    (read_for, added)
+                }
+                None => (wanted, BTreeSet::new()),
+            };
+            let reading = Reading {
+                root: &root,
+                market,
+                months: self.months.as_ref().map(|months| months.0.as_ref()),
+                shared_lineage: self.shared_lineage,
+            };
+            let mut parts: BTreeMap<String, Arc<PartitionRead>> = BTreeMap::new();
             for (partition, generation) in &window {
-                let kept = reusable
+                let kept = held
                     .and_then(|basis| basis.bars_read.get(partition))
                     .filter(|part| part.generation == *generation);
                 let part = match kept {
-                    Some(part) => part.clone(),
+                    Some(part) if added.is_empty() => Arc::clone(part),
+                    Some(part) => {
+                        self.partition_reads += 1;
+                        reading.topped_up(part, &added, &read_for, partition)?
+                    }
                     None => {
                         self.partition_reads += 1;
-                        read_partition(
-                            &root,
-                            market,
-                            &read_for,
-                            partition,
-                            *generation,
-                            self.shared_lineage,
-                        )?
+                        Arc::new(reading.read(&read_for, partition, *generation)?)
                     }
                 };
                 parts.insert(partition.clone(), part);
             }
-            let basis = MarketBasis::of_parts(market, ledger, actions_read, read_for, parts);
+            let instants = match held {
+                Some(basis) if Arc::ptr_eq(&basis.ledger, &ledger) => Arc::clone(&basis.instants),
+                _ => knowable_instants(market, &ledger),
+            };
+            let basis = MarketBasis {
+                actions_read,
+                lineage: BasisLineage::union(parts.values().map(|part| &part.lineage)),
+                bars_read: parts,
+                read_for: Arc::new(read_for),
+                ledger,
+                stated: Days::new(),
+                instants,
+            };
             self.markets.insert(market.code(), basis);
             self.generation += 1;
             changed = true;
@@ -430,7 +486,7 @@ impl PriceBasisBook {
 
     /// Whether [`PriceBasisBook::refresh`] of `market` at `now_ns` would read
     /// nothing — its own comparison (the ledger key, the factor window's
-    /// committed generations, the tickers the ledger reaches) made on the
+    /// committed generations, the tickers the ledger reaches all read) made on the
     /// committed generations alone: no ledger, no partition and no copy of
     /// the ledger is read, and `self` is not changed, so a reader sharing a
     /// book checks it with no lock held. `Ok(false)`: a refresh would read
@@ -460,10 +516,10 @@ impl PriceBasisBook {
         };
         Ok(held.bars_generations() == window
             && held
-                .read_for
-                .iter()
-                .map(String::as_str)
-                .eq(held.ledger.tickers()))
+                .ledger
+                .tickers()
+                .into_iter()
+                .all(|ticker| held.read_for.contains(ticker)))
     }
 
     /// `D1` partitions of `market` read for the bar sources, with their
@@ -511,25 +567,7 @@ impl PriceBasisBook {
             .map(|(_, rows)| rows);
         let reached = rows.is_some();
         let (bar_basis, sessions): (Option<Vec<BarBasis>>, Vec<i32>) = if reached {
-            let known = basis.sources.get(ticker);
-            let names: Vec<&str> = dates
-                .iter()
-                .map(|date| {
-                    known
-                        .and_then(|by_date| by_date.get(date))
-                        .map_or("", String::as_str)
-                })
-                .collect();
-            let receipts = basis.received.get(ticker);
-            let received: Vec<i32> = dates
-                .iter()
-                .map(|date| {
-                    receipts
-                        .and_then(|by_date| by_date.get(date))
-                        .copied()
-                        .unwrap_or(*date)
-                })
-                .collect();
+            let (names, received) = bar_sources(basis, ticker, &dates);
             (
                 Some(basis.lineage.basis_received(&dates, &names, &received)),
                 sessions_of(calendar, lane, market),
@@ -584,6 +622,23 @@ impl PriceBasisBook {
             }
             Err(_) => BasisSeries::cut_everywhere(lane),
         }
+    }
+
+    /// The `source_id` of `ticker`'s bar on each of `dates` (`""` = none read) and the market
+    /// date each bar row was received on (the bar's own date where none was read) — what
+    /// [`PriceBasisBook::series`] reads a reached lane's bar basis from (diagnostics and tests:
+    /// two books over one lake answer the same).
+    pub fn bar_sources(
+        &self,
+        market: MarketId,
+        ticker: &str,
+        dates: &[i32],
+    ) -> (Vec<String>, Vec<i32>) {
+        let Some(basis) = self.markets.get(market.code()) else {
+            return (vec![String::new(); dates.len()], dates.to_vec());
+        };
+        let (names, received) = bar_sources(basis, ticker, dates);
+        (names.into_iter().map(str::to_owned).collect(), received)
     }
 
     /// Whether a ledger row or a break verdict of `market` reaches `ticker`'s
@@ -703,59 +758,232 @@ fn sessions_of(calendar: Option<&dyn MarketCalendar>, lane: &[Bar], market: Mark
     out
 }
 
-/// Ticker → `Date32` → the `source_id` of its bar.
-type Sources = HashMap<String, BTreeMap<i32, String>>;
-/// Ticker → `Date32` → the market date its bar row was received on.
-type Received = HashMap<String, BTreeMap<i32, i32>>;
+/// `ticker`'s bar sources on `dates` in `basis` and the market date each bar row was received
+/// on ([`PriceBasisBook::bar_sources`]).
+fn bar_sources<'a>(
+    basis: &'a MarketBasis,
+    ticker: &str,
+    dates: &[i32],
+) -> (Vec<&'a str>, Vec<i32>) {
+    let known = basis.days_of(ticker);
+    let names = dates
+        .iter()
+        .map(|date| {
+            known
+                .iter()
+                .find_map(|days| days.sources.get(date))
+                .map_or("", String::as_str)
+        })
+        .collect();
+    let received = dates
+        .iter()
+        .map(|date| {
+            known
+                .iter()
+                .find_map(|days| days.received.get(date))
+                .copied()
+                .unwrap_or(*date)
+        })
+        .collect();
+    (names, received)
+}
 
-/// One `D1` partition (committed at `generation` when its `CURRENT` was
-/// read): the bar sources of `tickers`, the market date each of their rows
-/// was received on, and its migration lineage. A generation committed since
-/// is read as it is, under its own number — the next refresh sees the
-/// partition as current. `shared` = the lineage through the shared cache
-/// ([`PriceBasisBook::sharing_lineage`]).
-fn read_partition(
+/// The ledger of `market` under `root` and the key it was read at: the one `held` holds while
+/// the key has not moved, else read — through the process's `BasisCache` when `shared`
+/// ([`PriceBasisBook::sharing_lineage`]: the chart's, read once per key), else from the lake.
+fn ledger_of(
     root: &Path,
     market: MarketId,
-    tickers: &BTreeSet<String>,
-    partition: &str,
-    generation: u64,
+    held: Option<&MarketBasis>,
     shared: bool,
-) -> Result<PartitionRead, String> {
-    let mut part = PartitionRead {
-        generation,
-        ..PartitionRead::default()
-    };
-    if let Some(committed) = read_committed_bars(root, partition)
-        .map_err(|error| format!("{BARS_DATASET}/{partition}: {error}"))?
-    {
-        if !committed.quarantined.is_empty() {
-            return Err(format!(
-                "{BARS_DATASET}/{partition} generation {} has files that did not verify",
-                committed.generation
-            ));
-        }
-        part.generation = committed.generation;
-        for row in &committed.rows {
-            if !tickers.contains(row.instrument_id.as_str()) {
-                continue;
-            }
-            let day = price_basis::bar_date(market, row.ts_ns);
-            part.sources
-                .entry(row.instrument_id.clone())
-                .or_default()
-                .insert(day, row.source_id.clone());
-            part.received
-                .entry(row.instrument_id.clone())
-                .or_default()
-                .insert(day, price_basis::bar_date(market, row.pit_available_at_ns));
-        }
+) -> Result<(LedgerKey, Arc<Ledger>), String> {
+    let key = price_basis::ledger_key(root, market)
+        .map_err(|error| format!("{CORPORATE_ACTIONS_DATASET} {}: {error}", market.code()))?;
+    if let Some(basis) = held.filter(|basis| basis.actions_read == key) {
+        return Ok((key, Arc::clone(&basis.ledger)));
     }
-    part.lineage = if shared {
-        price_basis::BasisCache::global().lineage(root, &[(partition.to_owned(), part.generation)])
+    let read = if shared {
+        price_basis::BasisCache::global().ledger_keyed(root, market)
     } else {
-        BasisLineage::read(root, &[partition.to_owned()])
+        price_basis::load_ledger(root, market).map(|ledger| (key, Arc::new(ledger)))
+    };
+    read.map_err(|error| format!("ledger {}: {error}", market.code()))
+}
+
+/// How many sets a refresh asks the month index for in one partition ([`rows_of`]) before it
+/// reads the partition from the lake instead: the halving that isolates the tickers the index
+/// does not answer for asks about twice their number times the halvings, so this many isolates
+/// a few dozen of thousands; more (or a partition that moved while it was asked) is one lake
+/// read.
+const MONTHS_ASK_LIMIT: usize = 512;
+
+/// How a refresh reads the `D1` partitions of one market ([`Reading::read`],
+/// [`Reading::topped_up`]).
+struct Reading<'a> {
+    root: &'a Path,
+    market: MarketId,
+    /// [`PriceBasisBook::reading_months_from`].
+    months: Option<&'a dyn CommittedMonths>,
+    /// [`PriceBasisBook::sharing_lineage`].
+    shared_lineage: bool,
+}
+
+impl Reading<'_> {
+    /// One `D1` partition (committed at `generation` when its `CURRENT` was read) read for
+    /// `tickers`: their days and its migration lineage. A generation committed since is read
+    /// as it is, under its own number — the next refresh sees the partition as current.
+    fn read(
+        &self,
+        tickers: &BTreeSet<String>,
+        partition: &str,
+        generation: u64,
+    ) -> Result<PartitionRead, String> {
+        let mut part = PartitionRead {
+            generation,
+            ..PartitionRead::default()
+        };
+        let committed = match self.months {
+            Some(months) => rows_of(self.root, partition, tickers, months)?,
+            None => read_committed_bars(self.root, partition)
+                .map_err(|error| format!("{BARS_DATASET}/{partition}: {error}"))?,
+        };
+        if let Some(committed) = committed {
+            verified(&committed, partition)?;
+            part.generation = committed.generation;
+            part.days = days_of_rows(self.market, tickers, &committed.rows);
+        }
+        part.lineage = if self.shared_lineage {
+            price_basis::BasisCache::global()
+                .lineage(self.root, &[(partition.to_owned(), part.generation)])
+        } else {
+            BasisLineage::read(self.root, &[partition.to_owned()])
+        }
+        .map_err(|error| format!("migration lineage {partition}: {error}"))?;
+        Ok(part)
     }
-    .map_err(|error| format!("migration lineage {partition}: {error}"))?;
-    Ok(part)
+
+    /// `part` — a partition that stood, read for `read_for` less `added` — with the days of
+    /// the tickers `added` read at its generation; read again for all of `read_for` when its
+    /// `CURRENT` moved since it was listed.
+    fn topped_up(
+        &self,
+        part: &Arc<PartitionRead>,
+        added: &BTreeSet<String>,
+        read_for: &BTreeSet<String>,
+        partition: &str,
+    ) -> Result<Arc<PartitionRead>, String> {
+        let committed = match self.months {
+            Some(months) => rows_of(self.root, partition, added, months)?,
+            None => read_committed_bars_of(self.root, partition, added)
+                .map_err(|error| format!("{BARS_DATASET}/{partition}: {error}"))?,
+        };
+        match committed {
+            Some(committed) if committed.generation == part.generation => {
+                verified(&committed, partition)?;
+                let mut days = part.days.clone();
+                days.extend(days_of_rows(self.market, added, &committed.rows));
+                Ok(Arc::new(PartitionRead {
+                    generation: part.generation,
+                    days,
+                    lineage: part.lineage.clone(),
+                }))
+            }
+            _ => Ok(Arc::new(self.read(read_for, partition, part.generation)?)),
+        }
+    }
+}
+
+/// `committed` when every file of it verified.
+fn verified(committed: &CommittedBars, partition: &str) -> Result<(), String> {
+    if committed.quarantined.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{BARS_DATASET}/{partition} generation {} has files that did not verify",
+            committed.generation
+        ))
+    }
+}
+
+/// The days of `tickers` in `rows`, in the read's order (a later row of a date stands — a
+/// label's revisions come in ascending order).
+fn days_of_rows(market: MarketId, tickers: &BTreeSet<String>, rows: &[BarRow]) -> Days {
+    let mut out: HashMap<String, TickerDays> = HashMap::new();
+    for row in rows {
+        if !tickers.contains(row.instrument_id.as_str()) {
+            continue;
+        }
+        let day = price_basis::bar_date(market, row.ts_ns);
+        if !out.contains_key(row.instrument_id.as_str()) {
+            out.insert(row.instrument_id.clone(), TickerDays::default());
+        }
+        let Some(days) = out.get_mut(row.instrument_id.as_str()) else {
+            continue;
+        };
+        days.sources.insert(day, row.source_id.clone());
+        days.received
+            .insert(day, price_basis::bar_date(market, row.pit_available_at_ns));
+    }
+    out.into_iter()
+        .map(|(ticker, days)| (ticker, Arc::new(days)))
+        .collect()
+}
+
+/// What `read_committed_bars_of(root, partition, tickers)` gives now (the rows of `tickers`,
+/// each ticker's in the read's order), taken from `months` for the tickers it answers for and
+/// from the lake for the rest. The month index answers a set only when it answers for every
+/// ticker of it ([`CommittedMonths`]: a ticker with a no-trade or gap session in the month, or
+/// a row the index cannot give back exactly, is read), so a set it refuses is halved until
+/// those tickers stand alone, and they are read from the lake in one read. Every answer is of
+/// the one generation the index holds; when the index holds none of the partition now, a
+/// commit lands while it is asked, or the halving asks more than [`MONTHS_ASK_LIMIT`] sets, the
+/// partition is read from the lake for all of `tickers`. `None` = no committed generation.
+fn rows_of(
+    root: &Path,
+    partition: &str,
+    tickers: &BTreeSet<String>,
+    months: &dyn CommittedMonths,
+) -> Result<Option<CommittedBars>, String> {
+    let from_lake = |tickers: &BTreeSet<String>| {
+        read_committed_bars_of(root, partition, tickers)
+            .map_err(|error| format!("{BARS_DATASET}/{partition}: {error}"))
+    };
+    // The generation the index holds the month at, if it answers for it at all now.
+    let Some(mut answered) = months.committed_of(root, partition, &BTreeSet::new()) else {
+        return from_lake(tickers);
+    };
+    let mut unanswered: BTreeSet<String> = BTreeSet::new();
+    let mut pending: Vec<Vec<&String>> = vec![tickers.iter().collect()];
+    let mut asked = 0usize;
+    while let Some(set) = pending.pop() {
+        if set.is_empty() {
+            continue;
+        }
+        asked += 1;
+        if asked > MONTHS_ASK_LIMIT {
+            return from_lake(tickers);
+        }
+        let ask: BTreeSet<String> = set.iter().map(|ticker| (*ticker).clone()).collect();
+        match months.committed_of(root, partition, &ask) {
+            Some(bars) if bars.generation == answered.generation => answered.rows.extend(bars.rows),
+            Some(_) => return from_lake(tickers),
+            None if set.len() == 1 => unanswered.extend(ask),
+            None => {
+                let (first, second) = set.split_at(set.len() / 2);
+                pending.push(second.to_vec());
+                pending.push(first.to_vec());
+            }
+        }
+    }
+    if unanswered.is_empty() {
+        return Ok(Some(answered));
+    }
+    match from_lake(&unanswered)? {
+        Some(read) if read.generation == answered.generation => {
+            answered.rows.extend(read.rows);
+            answered.quarantined.extend(read.quarantined);
+            Ok(Some(answered))
+        }
+        _ => from_lake(tickers),
+    }
 }
