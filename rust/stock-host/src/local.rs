@@ -86,19 +86,44 @@ type Telemetry = (
     std::collections::VecDeque<stock_runtime::soak::SoakSample>,
 );
 
+/// How far back the OS wall clock may step and still be held at the newest reading this process
+/// gave ([`held_wall`]): the deployment's clock skew budget (`clock_sync::DEFAULT_SKEW_BUDGET_NS`,
+/// 1 s). A longer step back is passed through and refused downstream as before (a clock that went
+/// backwards is an incident: `RuntimeError::ClockRegression`).
+const WALL_HOLD_NS: i64 = crate::clock_sync::DEFAULT_SKEW_BUDGET_NS;
+
+/// The newest wall-clock reading any [`OsClock`] of this process gave, ns since the epoch.
+static WALL_HIGH_NS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
+
+/// `raw` (the OS wall clock now) as the host stamps it: never before the newest reading given
+/// (`high`) when the OS stepped back by at most [`WALL_HOLD_NS`] — the instant is held there until
+/// the clock passes it — and `raw` itself otherwise (2026-10-30 07:12–08:35, after a reboot: the
+/// time service stepped the wall clock back by 1–2 µs and 63 ms; each step stamped a condition
+/// statement before the one it replaced, `ConditionStatement.observed_at_ns` refused it as a
+/// regression and the runtime or execd exited, five restarts in 83 minutes).
+fn held_wall(high: &std::sync::atomic::AtomicI64, raw: i64) -> i64 {
+    let before = high.fetch_max(raw, std::sync::atomic::Ordering::AcqRel);
+    if raw < before && before - raw <= WALL_HOLD_NS {
+        before
+    } else {
+        raw
+    }
+}
+
 struct OsClock(Instant);
 impl Clock for OsClock {
     fn sample(&mut self) -> Result<Time> {
+        let raw = i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| HostError::Contract("system clock before epoch"))?
+                .as_nanos(),
+        )
+        .map_err(|_| HostError::Contract("system clock overflow"))?;
         Ok(Time {
             monotonic_ns: i64::try_from(self.0.elapsed().as_nanos())
                 .map_err(|_| HostError::Contract("monotonic clock overflow"))?,
-            unix_ns: i64::try_from(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(|_| HostError::Contract("system clock before epoch"))?
-                    .as_nanos(),
-            )
-            .map_err(|_| HostError::Contract("system clock overflow"))?,
+            unix_ns: held_wall(&WALL_HIGH_NS, raw),
         })
     }
 }
@@ -3526,6 +3551,26 @@ mod tests {
 
     const RUNTIME_SID: &str = "S-1-5-21-1-2-3-1001";
     const EXECD_SID: &str = "S-1-5-21-1-2-3-1002";
+
+    /// 2026-10-30: a wall clock the time service steps back by up to the skew budget is held at
+    /// the newest reading (no condition statement before the one it replaces); a longer step back
+    /// passes through, to be refused as the incident it is; a clock moving forward is read as is.
+    #[test]
+    fn a_small_step_back_of_the_wall_clock_is_held_and_a_long_one_is_not() {
+        use super::{WALL_HOLD_NS, held_wall};
+        use std::sync::atomic::AtomicI64;
+        let high = AtomicI64::new(i64::MIN);
+        assert_eq!(held_wall(&high, 1_000_000_000_000), 1_000_000_000_000);
+        // 63 ms and 2 µs back (07:12–08:35 2026-10-30): held at the newest reading.
+        assert_eq!(held_wall(&high, 1_000_000_000_000 - 63_000_000), 1_000_000_000_000);
+        assert_eq!(held_wall(&high, 1_000_000_000_000 - 2_000), 1_000_000_000_000);
+        // Forward again: read as is, and it is the new high.
+        assert_eq!(held_wall(&high, 1_000_000_000_500), 1_000_000_000_500);
+        // Exactly the budget back: held; past it: passed through (refused downstream).
+        assert_eq!(held_wall(&high, 1_000_000_000_500 - WALL_HOLD_NS), 1_000_000_000_500);
+        let far = 1_000_000_000_500 - WALL_HOLD_NS - 1;
+        assert_eq!(held_wall(&high, far), far);
+    }
 
     /// Safety audit 4 LOW-5: where execd runs as its own account, its execution
     /// pipe admits the runtime's principal alone — the live execd's (HIGH-1)
