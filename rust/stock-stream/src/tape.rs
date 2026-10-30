@@ -266,6 +266,17 @@ pub trait QuoteApi {
         tr_id: &str,
         params: &[(&str, &str)],
     ) -> impl std::future::Future<Output = Result<Value, StreamError>> + Send;
+    /// [`QuoteApi::get`] in the priority class of a shared client
+    /// ([`crate::rest::SharedRest::get_priority`]: the VI head's turns). A
+    /// client of one task has one class: the default is [`QuoteApi::get`].
+    fn get_priority(
+        &mut self,
+        path: &str,
+        tr_id: &str,
+        params: &[(&str, &str)],
+    ) -> impl std::future::Future<Output = Result<Value, StreamError>> + Send {
+        self.get(path, tr_id, params)
+    }
     /// The instant an answer is received at.
     fn now_ns(&self) -> Result<i64, StreamError>;
     /// Client counters, for health.
@@ -299,6 +310,15 @@ impl QuoteApi for crate::rest::SharedRest {
         params: &[(&str, &str)],
     ) -> impl std::future::Future<Output = Result<Value, StreamError>> + Send {
         crate::rest::SharedRest::get(self, path, tr_id, params)
+    }
+
+    fn get_priority(
+        &mut self,
+        path: &str,
+        tr_id: &str,
+        params: &[(&str, &str)],
+    ) -> impl std::future::Future<Output = Result<Value, StreamError>> + Send {
+        crate::rest::SharedRest::get_priority(self, path, tr_id, params)
     }
 
     fn now_ns(&self) -> Result<i64, StreamError> {
