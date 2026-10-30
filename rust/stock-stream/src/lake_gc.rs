@@ -80,7 +80,7 @@
 //! (`DeferredSweep::finish_removing_tombstones`): a collected generation
 //! leaves no file. Until 2026-10-30 the tombstone stayed a day, one standing
 //! file per commit — 5,490 in one US `quotes` bucket of the 10-29 session,
-//! ≈ 270,000 for the KR day of 10-30 — and the post-session pass that was to purge an
+//! ≈ 280,000 for the KR day of 10-30 — and the post-session pass that was to purge an
 //! earlier date's never ran after a restart (it is queued in memory, between
 //! windows): `bars_rest` KR 10-27 still held 1,368 of its 1,371 on 10-30.
 //!
