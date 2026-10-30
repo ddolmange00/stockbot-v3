@@ -2102,3 +2102,114 @@ fn a_scoped_stage1_read_lays_documents_and_peers_as_the_full_snapshot() {
         whole().lay("AAA", text)
     );
 }
+
+/// The revisions of `doc`'s financial periods its `fundamentals` section does not pin (its
+/// revision and members), as the score contract reads them (`contract.rs` `Pins`).
+fn unpinned_periods(doc: &serde_json::Map<String, Value>) -> Vec<String> {
+    let section = doc["evidence"]["sections"]
+        .as_array()
+        .expect("sections")
+        .iter()
+        .find(|s| s["section"] == "fundamentals")
+        .expect("fundamentals");
+    assert!(
+        matches!(section["health"].as_str(), Some("LIVE" | "STALE")),
+        "a usable section: {section}"
+    );
+    let mut pins: Vec<&str> = section["member_revisions"]
+        .as_array()
+        .map(|members| members.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    pins.extend(section["revision"].as_str());
+    doc["financial_periods"]
+        .as_array()
+        .expect("periods")
+        .iter()
+        .filter_map(|p| p["source_revision"].as_str())
+        .filter(|revision| !pins.contains(revision))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A stage-1 document's fundamentals section pins every period it states, so a deep analysis
+/// laid over a stage 1 holding a newer period — which takes stage 1's periods and that section
+/// together (`merge_deep`) — still has each period pinned. 2026-10-29/30: 6 KR and 12 US laid
+/// documents were refused "financial period revision is not pinned by usable evidence", the
+/// section naming only Piotroski's annual pair and the valuation input, not a quarter or a third
+/// year.
+#[test]
+fn a_newer_stage1_brings_its_periods_pinned() {
+    let tmp = TempDir::new("stage1-pins");
+    let canonical = tmp.0.join("canonical");
+    let lake = tmp.0.join("analysis");
+    let days = sessions(500);
+    write_bars(&canonical, &[("PINS", vec![10_000; days.len()])], &days);
+    let last = *days.last().expect("last");
+    let prior = annual("PINS", 2024, 10.0, 100.0);
+    let current = annual("PINS", 2025, 20.0, 100.0);
+    let mut quarter = annual("PINS", 2026, 6.0, 120.0);
+    quarter.period = "2026Q1".into();
+    quarter.period_type = "QUARTERLY".into();
+    quarter.fiscal_quarter = Some(1);
+    quarter.source_revision = "dart-full:PINS:2026Q1".into();
+    quarter.available_date = Some(date32(NaiveDate::from_ymd_opt(2026, 5, 15).expect("date")));
+    ingest_periods(&lake, "KR", &[prior, current, quarter]).expect("periods");
+    let shares = reference(
+        "PINS",
+        "krx_openapi_daily",
+        last,
+        &[],
+        &[("listed_shares", 1000.0)],
+    );
+    ingest_reference(&lake, "KR", &[shares]).expect("reference");
+    let bars = load_d1(&canonical, "KR", 26).expect("bars");
+    let inputs = Inputs {
+        market: "KR",
+        bars: &bars,
+        references: read_references(
+            &lake,
+            "KR",
+            &compute::reference_months(date32(last), date32(last) + 1),
+        )
+        .expect("refs"),
+        periods: read_periods(&lake, "KR").expect("periods"),
+        benchmark: BTreeMap::new(),
+        benchmark_kosdaq: BTreeMap::new(),
+        computed_at_ns: (i64::from(date32(last)) + 1) * DAY_NS,
+        statements: Default::default(),
+    };
+    let output = compute::compute(&inputs).expect("compute");
+    commit_outputs(&lake, "KR", output, &[]).expect("commit");
+    let stage1 = Snapshot::load(&lake, "KR")
+        .expect("load")
+        .expect("snapshot")
+        .document("PINS")
+        .expect("valid")
+        .expect("PINS");
+    let revisions: Vec<&str> = stage1["financial_periods"]
+        .as_array()
+        .expect("periods")
+        .iter()
+        .filter_map(|p| p["source_revision"].as_str())
+        .collect();
+    assert_eq!(revisions.len(), 3, "two years and a quarter: {revisions:?}");
+    assert!(revisions.contains(&"dart-full:PINS:2026Q1"));
+    assert_eq!(unpinned_periods(&stage1), Vec::<String>::new());
+
+    // A deep analysis whose statements end at 2023 takes stage 1's newer periods and section.
+    let deep = json!({
+        "analysis_id": "analysis_deep",
+        "revision": "company_analysis:stock_analyze_once.v1",
+        "pit_cutoff": "2026-01-10T00:00:00+00:00",
+        "evidence": {"pit_cutoff": "2026-01-10T00:00:00+00:00", "sections": [
+            {"section": "fundamentals", "health": "LIVE", "source": "opendart_full_financial",
+             "revision": "deep-fundamentals", "member_revisions": ["deep:2023FY"]}]},
+        "identity": {"symbol": "PINS", "market": "KR", "name": "핀"},
+        "financial_periods": [{"period": "2023FY", "period_type": "ANNUAL", "fiscal_year": 2023,
+                               "source_revision": "deep:2023FY"}],
+    });
+    let (merged, report) = merge_deep(deep.as_object().expect("object"), &stage1);
+    assert!(report.financials_from_stage1);
+    assert_eq!(merged["financial_periods"], stage1["financial_periods"]);
+    assert_eq!(unpinned_periods(&merged), Vec::<String>::new());
+}
