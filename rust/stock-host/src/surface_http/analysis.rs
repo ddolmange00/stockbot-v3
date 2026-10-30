@@ -455,7 +455,8 @@ fn newest_daily_month(lake: &Path, market: &str) -> Option<(String, u64)> {
 /// history and price-basis book, the head, the charts) — so the first page after a `D1` commit does
 /// not build them (2026-10-30 13:53 KST: the first KR page after the 08:15 commit took 14.9 s,
 /// `chart_basis` 12.6 s and `on_basis` 9.1 s of one shared rebuild). One market at a time on this one
-/// thread, each rebuild logged with its time; a commit during a rebuild is seen on the next look.
+/// thread, each rebuild logged with its time (a panic in one is caught and logged; the watcher
+/// stays); a commit during a rebuild is seen on the next look.
 fn watch_daily_months(store: &Store, lake: &Path, seen: &mut [Option<(String, u64)>; 2]) -> ! {
     loop {
         std::thread::sleep(DAILY_WATCH_EVERY);
@@ -469,12 +470,22 @@ fn watch_daily_months(store: &Store, lake: &Path, seen: &mut [Option<(String, u6
                 None => "none".to_owned(),
             };
             let started = std::time::Instant::now();
-            store.instrument().index().warm(lake, market);
-            eprintln!(
-                "stock-surface: {market} D1 {month} moved ({was} -> gen {generation}): month index and basis warmed in {} ms",
-                started.elapsed().as_millis()
-            );
-            warm_market_book(store, market, symbol);
+            // A rebuild that panics is logged and looked at again on the next commit; the
+            // watcher stays.
+            let rebuilt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store.instrument().index().warm(lake, market);
+                eprintln!(
+                    "stock-surface: {market} D1 {month} moved ({was} -> gen {generation}): month index and basis warmed in {} ms",
+                    started.elapsed().as_millis()
+                );
+                warm_market_book(store, market, symbol);
+            }));
+            if rebuilt.is_err() {
+                eprintln!(
+                    "stock-surface: {market} D1 {month} moved ({was} -> gen {generation}): the rebuild panicked after {} ms — the next request builds what it needs",
+                    started.elapsed().as_millis()
+                );
+            }
             *seen = Some((month, generation));
         }
     }
