@@ -10,7 +10,9 @@
 //!   _lock                                single-writer lock: writer_id, pid, acquired_at_ns
 //!   _manifests/gen-0000000042.json       sealed manifest, zero padded so lexical = numeric
 //!   _manifests/gen-0000000042.json.tmp   generation reservation, then the staged manifest
-//!   _manifests/gen-0000000041.json.tombstone   gc'd generation, kept as evidence
+//!   _manifests/gen-0000000041.json.tombstone   gc'd generation: renamed before its data goes
+//!                                        (recover reads it); removed after the data by
+//!                                        `DeferredSweep::finish_removing_tombstones`, else kept
 //!   _tmp/<writer_id>-<pid>-<ns>-<seq>/   in-flight write, invisible to readers
 //!   _quarantine/<writer_id>-<pid>-<ns>-<seq>/  refused writer's output, never deleted by the loser
 //!   gen-42/part-0000.parquet             data files of generation 42

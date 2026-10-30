@@ -18,6 +18,7 @@ use common::{
 use stock_lake::commit::commit_partition;
 use stock_lake::compaction::{
     GcRequest, MaintenanceFailPoint, TieBreak, compact, compact_with, gc_deferred, gc_with,
+    plan_tombstone_purge, purge_tombstones,
 };
 use stock_lake::error::LakeError;
 use stock_lake::layout;
@@ -492,6 +493,89 @@ fn deferred_gc_tombstones_first_and_deletes_only_at_finish() {
     let recovered = recover_partition(crashed.path()).expect("recover");
     assert_eq!(recovered.removed_tombstoned_generations, vec![2]);
     assert_eq!(generation_dirs(crashed.path()), vec!["gen-1", "gen-3"]);
+}
+
+/// 2026-10-30: a streaming writer's partition took a generation every few
+/// seconds and gc left a tombstone per collected one. A sweep finished with
+/// `finish_removing_tombstones` leaves none — the manifest is a tombstone only
+/// between its rename and the data deletion — with the collection, the
+/// committed generation and the numbering exactly as before. A crash after
+/// the data deletion and before the tombstone's removal leaves a tombstone
+/// with no data: nothing for recovery, all for the age purge.
+#[test]
+fn a_sweep_removing_tombstones_leaves_none_and_a_crash_in_between_is_purged() {
+    let root = TempRoot::new("gc-no-tombstones");
+    seed_three_generations(root.path());
+    let now = read_manifest_at(root.path(), DATASET, PARTITION, 3)
+        .expect("manifest 3")
+        .committed_at_ns()
+        + 3_600_000_000_000;
+    let gc_req = gc_request(root.path(), common::MIN_GRACE_NS, now);
+
+    let sweep = gc_deferred(&gc_req).expect("decide and tombstone");
+    assert_eq!(sweep.tombstoned(), [1, 2]);
+    let report = sweep.finish_removing_tombstones().expect("sweep");
+    assert_eq!(report.collected, vec![1, 2]);
+    assert_eq!(generation_dirs(root.path()), vec!["gen-3"]);
+    assert_eq!(manifest_entries(root.path()), vec!["gen-0000000003.json"]);
+    let outcome = read_partition(root.path(), DATASET, PARTITION, Verify::Sha256).expect("read");
+    assert_eq!((outcome.generation, outcome.num_rows()), (3, 4));
+    assert!(outcome.quarantined.is_empty());
+    let recovered = recover_partition(root.path()).expect("recover");
+    assert!(recovered.is_clean(), "{recovered:?}");
+    let next = [bars_batch(&[bar("KRX:005930", 2, 70_400, 0)])];
+    let manifest = commit_partition(&request(root.path(), &next, 3, "ingest-kr", &revisions()))
+        .expect("the next commit");
+    assert_eq!(manifest.generation(), 4, "numbering goes on from CURRENT");
+
+    // The one-phase gc on a twin collects the same and keeps its tombstones.
+    let twin = TempRoot::new("gc-no-tombstones-twin");
+    seed_three_generations(twin.path());
+    let one_phase = run_gc(&GcRequest {
+        root: twin.path(),
+        ..gc_req
+    })
+    .expect("gc");
+    assert_eq!(one_phase.collected, report.collected);
+    assert_eq!(
+        manifest_entries(twin.path()),
+        vec![
+            "gen-0000000001.json.tombstone",
+            "gen-0000000002.json.tombstone",
+            "gen-0000000003.json",
+        ]
+    );
+
+    // Crash after the data went, before the tombstones did.
+    let crashed = TempRoot::new("gc-no-tombstones-crash");
+    seed_three_generations(crashed.path());
+    let abandoned = gc_deferred(&GcRequest {
+        root: crashed.path(),
+        ..gc_req
+    })
+    .expect("tombstone");
+    for generation in abandoned.tombstoned() {
+        std::fs::remove_dir_all(layout::generation_dir(
+            &partition_dir(crashed.path()),
+            *generation,
+        ))
+        .expect("the data goes");
+    }
+    drop(abandoned);
+    let recovered = recover_partition(crashed.path()).expect("recover");
+    assert!(
+        recovered.is_clean(),
+        "a tombstone without data is nothing to recover: {recovered:?}"
+    );
+    let plan = plan_tombstone_purge(crashed.path(), DATASET, PARTITION, 0, now).expect("plan");
+    assert_eq!(plan.purgeable, vec![1, 2]);
+    assert!(plan.kept_with_data.is_empty() && plan.kept_young.is_empty());
+    assert!(plan.bytes > 0);
+    assert_eq!(
+        purge_tombstones(crashed.path(), DATASET, PARTITION, &plan.purgeable).expect("purge"),
+        vec![1, 2]
+    );
+    assert_eq!(manifest_entries(crashed.path()), vec!["gen-0000000003.json"]);
 }
 
 /// A pinned generation survives its grace window, because a replay is still

@@ -11,7 +11,7 @@
 //! ([`TieBreak`]) rather than implied by row order, and the output row order is
 //! fixed: **a key keeps the position of its first row.**
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -85,7 +85,9 @@ pub struct CompactionReport {
 pub struct GcReport {
     /// Generation `CURRENT` points at; never collected.
     pub current: Option<u64>,
-    /// Generations whose data was deleted and whose manifest was tombstoned.
+    /// Generations whose data was deleted and whose manifest was tombstoned
+    /// (and the tombstone removed after the data, by
+    /// [`DeferredSweep::finish_removing_tombstones`]).
     pub collected: Vec<u64>,
     /// Generations still inside the grace window.
     pub retained_in_grace: Vec<u64>,
@@ -399,7 +401,7 @@ pub fn gc_with(
     let lock = crate::recover::acquire_or_break(&partition_dir, "gc")?;
     let (mut report, tombstoned) =
         tombstone_unreachable(request, &partition_dir, &lock, fail_point)?;
-    remove_tombstoned(&partition_dir, &lock, &tombstoned, &mut report)?;
+    remove_tombstoned(&partition_dir, &lock, &tombstoned, false, &mut report)?;
     collect_quarantine(
         &partition_dir,
         request.quarantine_grace_ns,
@@ -463,6 +465,33 @@ impl DeferredSweep {
     /// # Errors
     /// Lock acquisition and filesystem failures.
     pub fn finish(self) -> Result<GcReport, LakeError> {
+        self.finish_with(false)
+    }
+
+    /// [`DeferredSweep::finish`], and each collected generation's tombstone
+    /// removed right after its data, under the same lock hold — so a
+    /// tombstone exists only between the rename and the data deletion, the
+    /// one stretch [`crate::recover`] reads it for.
+    ///
+    /// Nothing reads a tombstone whose `gen-<n>/` is gone
+    /// ([`plan_tombstone_purge`]): readers follow `CURRENT`, commit numbers
+    /// from `CURRENT + 1`, the price-basis lineage reads live manifests only,
+    /// and recover deletes a `gen-<n>/` with no live manifest whether or not a
+    /// tombstone names it (an orphan). A crash between the data deletion and
+    /// the tombstone's removal leaves a tombstone with no data, which
+    /// [`purge_tombstones`] removes.
+    ///
+    /// For a writer whose partitions take a commit every few seconds: a
+    /// tombstone kept per collected generation is one standing file per
+    /// commit (2026-10-30: 5,490 in one `quotes` bucket of one US session).
+    ///
+    /// # Errors
+    /// As [`DeferredSweep::finish`].
+    pub fn finish_removing_tombstones(self) -> Result<GcReport, LakeError> {
+        self.finish_with(true)
+    }
+
+    fn finish_with(self, remove_tombstones: bool) -> Result<GcReport, LakeError> {
         let DeferredSweep {
             partition_dir,
             tombstoned,
@@ -485,7 +514,13 @@ impl DeferredSweep {
                     && layout::tombstone_path(&partition_dir, *generation).exists()
             })
             .collect();
-        remove_tombstoned(&partition_dir, &lock, &still_tombstoned, &mut report)?;
+        remove_tombstoned(
+            &partition_dir,
+            &lock,
+            &still_tombstoned,
+            remove_tombstones,
+            &mut report,
+        )?;
         if let Some(retired) = retired
             && current == Some(retired)
             && no_generation_left(&partition_dir)?
@@ -928,7 +963,15 @@ pub struct TombstonePlan {
 /// `min_age_ns` keeps that record for a while: a tombstone is purgeable only
 /// when its file's modification time (the manifest's write, i.e. the
 /// generation's commit — a rename keeps it) is at least that far behind
-/// `now_ns`. An age that cannot be read keeps the tombstone.
+/// `now_ns`. An age that cannot be read keeps the tombstone. `0` purges every
+/// tombstone whose data is gone.
+///
+/// The plan is two directory listings, `_manifests/` and the partition, and
+/// no lookup per tombstone: a streaming partition's day is thousands of
+/// tombstones, and a lookup opens each one — on Windows a file object, an
+/// NTFS FCB and a filter stream context per file, the kernel pool a purge
+/// exists to relieve (2026-10-30). A listing carries each entry's size and
+/// write time without opening it.
 ///
 /// # Errors
 /// Layout and filesystem failures.
@@ -948,36 +991,35 @@ pub fn plan_tombstone_purge(
     let partition_dir = layout::partition_dir(root, dataset, partition)?;
     let current = layout::read_current(&partition_dir)?;
     let mut plan = TombstonePlan::default();
-    let manifest_dir = partition_dir.join(layout::MANIFEST_DIR);
-    for (name, is_dir) in layout::list_dir(&manifest_dir)? {
-        if is_dir {
-            continue;
-        }
-        let Some(generation) = name
+    let mut live: BTreeSet<u64> = BTreeSet::new();
+    let mut tombstones: Vec<(u64, Option<i64>, u64)> = Vec::new();
+    for entry in list_files(&partition_dir.join(layout::MANIFEST_DIR))? {
+        if let Some(generation) = entry
+            .name
             .strip_suffix(layout::TOMBSTONE_SUFFIX)
             .and_then(layout::parse_manifest_file)
-        else {
-            continue;
-        };
-        if current.is_none_or(|current| generation >= current)
-            || layout::manifest_path(&partition_dir, generation).exists()
         {
+            tombstones.push((generation, entry.written_ns, entry.bytes));
+        } else if let Some(generation) = layout::parse_manifest_file(&entry.name) {
+            live.insert(generation);
+        }
+    }
+    let with_data: BTreeSet<u64> = layout::list_dir(&partition_dir)?
+        .into_iter()
+        .filter(|(_, is_dir)| *is_dir)
+        .filter_map(|(name, _)| layout::parse_generation_dir(&name))
+        .collect();
+    for (generation, written_ns, bytes) in tombstones {
+        if current.is_none_or(|current| generation >= current) || live.contains(&generation) {
             continue;
         }
-        if layout::generation_dir(&partition_dir, generation).exists() {
+        if with_data.contains(&generation) {
             plan.kept_with_data.push(generation);
             continue;
         }
-        let path = manifest_dir.join(&name);
-        let meta = std::fs::metadata(&path).ok();
-        let written_ns = meta
-            .as_ref()
-            .and_then(|meta| meta.modified().ok())
-            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-            .and_then(|since| i64::try_from(since.as_nanos()).ok());
         match written_ns {
             Some(at) if at.saturating_add(min_age_ns) <= now_ns => {
-                plan.bytes += meta.map_or(0, |meta| meta.len());
+                plan.bytes += bytes;
                 plan.purgeable.push(generation);
             }
             _ => plan.kept_young.push(generation),
@@ -987,6 +1029,56 @@ pub fn plan_tombstone_purge(
     plan.kept_with_data.sort_unstable();
     plan.kept_young.sort_unstable();
     Ok(plan)
+}
+
+/// One file of a directory listing, with what the listing itself says of it.
+struct ListedFile {
+    name: String,
+    /// Last write, Unix ns; `None` when the listing cannot say.
+    written_ns: Option<i64>,
+    bytes: u64,
+}
+
+/// The files (not directories) of `dir` with their size and write time, from
+/// the listing alone (`DirEntry::metadata`: on Windows the directory's own
+/// record, no open), or nothing when `dir` does not exist. A non-UTF-8 name
+/// is an error, as in [`layout::list_dir`]; metadata that cannot be read
+/// (an entry removed since the listing) is no age and no size.
+fn list_files(dir: &Path) -> Result<Vec<ListedFile>, LakeError> {
+    let iter = match std::fs::read_dir(dir) {
+        Ok(iter) => iter,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(LakeError::io(dir, err)),
+    };
+    let mut out = Vec::new();
+    for entry in iter {
+        let entry = entry.map_err(|err| LakeError::io(dir, err))?;
+        let is_dir = entry
+            .file_type()
+            .map_err(|err| LakeError::io(&entry.path(), err))?
+            .is_dir();
+        if is_dir {
+            continue;
+        }
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| LakeError::NonUtf8Name {
+                path: dir.display().to_string(),
+            })?;
+        let meta = entry.metadata().ok();
+        let written_ns = meta
+            .as_ref()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|since| i64::try_from(since.as_nanos()).ok());
+        out.push(ListedFile {
+            name,
+            written_ns,
+            bytes: meta.map_or(0, |meta| meta.len()),
+        });
+    }
+    Ok(out)
 }
 
 /// Removes the tombstones of `planned` (from [`plan_tombstone_purge`]) under
@@ -1204,11 +1296,14 @@ fn select_unreachable(
 /// generations would otherwise run minutes on one stamp.
 const REMOVALS_PER_BEAT: usize = 64;
 
-/// Deletes the data of generations whose manifests are already tombstoned.
+/// Deletes the data of generations whose manifests are already tombstoned,
+/// and with `remove_tombstones` each tombstone right after its data
+/// ([`DeferredSweep::finish_removing_tombstones`]).
 fn remove_tombstoned(
     partition_dir: &Path,
     lock: &PartitionLock,
     tombstoned: &[u64],
+    remove_tombstones: bool,
     report: &mut GcReport,
 ) -> Result<(), LakeError> {
     for (index, &generation) in tombstoned.iter().enumerate() {
@@ -1218,6 +1313,13 @@ fn remove_tombstoned(
         lock.verify()?;
         layout::remove_dir_all(&layout::generation_dir(partition_dir, generation))?;
         report.collected.push(generation);
+        if remove_tombstones {
+            // Under the fence just verified: a holder that broke the lock in
+            // between (recover) reads this generation the same with or without
+            // the tombstone — no live manifest, so any `gen-<n>/` left is
+            // deleted either way.
+            layout::remove_file(&layout::tombstone_path(partition_dir, generation))?;
+        }
     }
     Ok(())
 }
