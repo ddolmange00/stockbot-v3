@@ -200,9 +200,7 @@ impl PlanCheck {
             ingested: self.any_ingested.then(|| ingested.into_boxed_slice()),
             lower_index,
             lower: rows.into_boxed_slice(),
-            lower_ingested: self
-                .any_ingested
-                .then(|| lower_ingested.into_boxed_slice()),
+            lower_ingested: self.any_ingested.then(|| lower_ingested.into_boxed_slice()),
         }
     }
 }
@@ -444,11 +442,31 @@ mod tests {
     /// exactly.
     #[test]
     fn a_month_answers_only_in_its_writers_order() {
-        assert!(check(&[row("A", 1, 0), row("A", 1, 1), row("A", 2, 0), row("B", 0, 0)]).answers());
-        assert!(!check(&[row("A", 2, 0), row("A", 1, 0)]).answers(), "time back");
-        assert!(!check(&[row("A", 1, 1), row("A", 1, 0)]).answers(), "revision back");
-        assert!(!check(&[row("A", 1, 0), row("A", 1, 0)]).answers(), "a key twice");
-        assert!(!check(&[row("B", 1, 0), row("A", 2, 0)]).answers(), "instrument back");
+        assert!(
+            check(&[
+                row("A", 1, 0),
+                row("A", 1, 1),
+                row("A", 2, 0),
+                row("B", 0, 0)
+            ])
+            .answers()
+        );
+        assert!(
+            !check(&[row("A", 2, 0), row("A", 1, 0)]).answers(),
+            "time back"
+        );
+        assert!(
+            !check(&[row("A", 1, 1), row("A", 1, 0)]).answers(),
+            "revision back"
+        );
+        assert!(
+            !check(&[row("A", 1, 0), row("A", 1, 0)]).answers(),
+            "a key twice"
+        );
+        assert!(
+            !check(&[row("B", 1, 0), row("A", 2, 0)]).answers(),
+            "instrument back"
+        );
 
         let mut other_market = row("B", 1, 0);
         other_market.market = "US".to_string();
@@ -463,6 +481,9 @@ mod tests {
             split_sessions: 1,
             ..SessionReport::default()
         };
-        assert!(!PlanCheck::new("KR", 1, &split).answers(), "a split session");
+        assert!(
+            !PlanCheck::new("KR", 1, &split).answers(),
+            "a split session"
+        );
     }
 }

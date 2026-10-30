@@ -908,6 +908,9 @@ type Key = (&'static str, String);
 /// A month that could not be read: `(generation, when, why)`.
 type Failure = (Option<u64>, Instant, String);
 
+/// A month's manifest `source_revisions` at one generation (`daily_rows`).
+type Manifests = HashMap<Key, (u64, Arc<Vec<String>>)>;
+
 /// The shared month index (see the module notes).
 #[derive(Debug, Default)]
 pub struct D1Index {
@@ -918,7 +921,7 @@ pub struct D1Index {
     loading: Mutex<HashSet<Key>>,
     /// The `source_revisions` of a month's manifest at one generation, read for the per-symbol
     /// history (`daily_rows`) — only the months it asked for.
-    manifests: Mutex<HashMap<Key, (u64, Arc<Vec<String>>)>>,
+    manifests: Mutex<Manifests>,
     /// A warmer thread is running, per market.
     warming: [AtomicBool; 2],
 }
