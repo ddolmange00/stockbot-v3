@@ -519,7 +519,12 @@ mod tests {
             ((9, 0, 30), (9, 1, 30), false, "60 s from before 09:01"),
             ((8, 59, 0), (9, 1, 30), false, "08:59 to 09:01:30"),
             ((8, 59, 0), (8, 59, 30), true, "30 s before the window"),
-            ((15, 14, 0), (15, 15, 0), true, "to the window's last second"),
+            (
+                (15, 14, 0),
+                (15, 15, 0),
+                true,
+                "to the window's last second",
+            ),
             ((15, 14, 30), (15, 15, 30), false, "60 s past 15:15"),
             ((15, 14, 50), (15, 15, 20), true, "30 s across 15:15"),
         ];
@@ -553,12 +558,7 @@ mod tests {
         sources.set_vi(
             MarketId::Kr,
             "W",
-            clear_at(&[
-                kst(10, 0, 0),
-                kst(10, 0, 40),
-                kst(10, 1, 20),
-                kst(10, 2, 0),
-            ]),
+            clear_at(&[kst(10, 0, 0), kst(10, 0, 40), kst(10, 1, 20), kst(10, 2, 0)]),
         );
         sources.set_vi(
             MarketId::Kr,
@@ -571,7 +571,10 @@ mod tests {
                 kst(15, 15, 40),
             ]),
         );
-        assert_eq!(codes(&sources, "vi_state", &["W"], kst(10, 2, 0)), ["CLEAR"]);
+        assert_eq!(
+            codes(&sources, "vi_state", &["W"], kst(10, 2, 0)),
+            ["CLEAR"]
+        );
         assert_eq!(
             codes(&sources, "vi_state", &["L"], kst(15, 15, 0)),
             ["CLEAR"],
