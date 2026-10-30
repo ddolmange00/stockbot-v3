@@ -438,9 +438,20 @@ pub(super) fn history_with(
     now_ns: i64,
 ) -> Result<History, String> {
     let today = local_datetime(now_ns, market_tz(market)).date_naive();
+    // The months this process's month index holds decoded answer for the read when they give
+    // exactly its rows (`analysis::chart::months_of`); the rest are read.
+    let months = super::analysis::chart::months_of(shadow.lake_root());
     let reader = |to| {
         shadow
             .daily_history_reader(market, instruments.clone(), to)
+            .map(|reader| {
+                reader.map(|mut reader| {
+                    if let Some(months) = &months {
+                        reader.backfill = reader.backfill.reading_months_from(Arc::clone(months));
+                    }
+                    reader
+                })
+            })
             .map_err(|error| error.to_string())
     };
     let Some(first) = reader(today)? else {
@@ -604,7 +615,10 @@ impl BasisSlot {
             .take();
         let had = taken.is_some();
         let (mut book, shared) = match taken {
-            None => (PriceBasisBook::from_lake(root.to_path_buf()), None),
+            None => (
+                PriceBasisBook::from_lake(root.to_path_buf()).sharing_lineage(),
+                None,
+            ),
             Some(held) => match Arc::try_unwrap(held) {
                 Ok(book) => (book, None),
                 Err(shared) => ((*shared).clone(), Some(shared)),

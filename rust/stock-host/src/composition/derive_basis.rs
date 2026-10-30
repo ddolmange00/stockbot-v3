@@ -246,6 +246,9 @@ pub struct PriceBasisBook {
     generation: u64,
     /// `D1` partitions read since the book was built.
     partition_reads: u64,
+    /// Read each `D1` partition's migration lineage through the process's
+    /// `price_basis::BasisCache` ([`PriceBasisBook::sharing_lineage`]).
+    shared_lineage: bool,
 }
 
 /// The local date of `at_ns` in `market`.
@@ -302,6 +305,20 @@ impl PriceBasisBook {
             root: Some(root),
             ..PriceBasisBook::default()
         }
+    }
+
+    /// This book reading each `D1` partition's migration lineage through the
+    /// process's shared `stock_analysis::price_basis::BasisCache` — a walk kept
+    /// per partition and continued from the generation it reached when the
+    /// partition moves (`stock_lake::price_basis::LineageWalk`, which reads what
+    /// a walk from generation 1 reads) — instead of walking every generation
+    /// again ([`BasisLineage::read`]). The desk's book (2026-10-30: `on_basis`
+    /// 9.1 s on the first KR page after a `D1` commit — the current month's 508
+    /// manifests walked again). The same lineage either way.
+    #[must_use]
+    pub fn sharing_lineage(mut self) -> PriceBasisBook {
+        self.shared_lineage = true;
+        self
     }
 
     /// A book stating `market`'s ledger, the lineage of its bars' sources and
@@ -390,7 +407,14 @@ impl PriceBasisBook {
                     Some(part) => part.clone(),
                     None => {
                         self.partition_reads += 1;
-                        read_partition(&root, market, &read_for, partition, *generation)?
+                        read_partition(
+                            &root,
+                            market,
+                            &read_for,
+                            partition,
+                            *generation,
+                            self.shared_lineage,
+                        )?
                     }
                 };
                 parts.insert(partition.clone(), part);
@@ -687,13 +711,15 @@ type Received = HashMap<String, BTreeMap<i32, i32>>;
 /// read): the bar sources of `tickers`, the market date each of their rows
 /// was received on, and its migration lineage. A generation committed since
 /// is read as it is, under its own number — the next refresh sees the
-/// partition as current.
+/// partition as current. `shared` = the lineage through the shared cache
+/// ([`PriceBasisBook::sharing_lineage`]).
 fn read_partition(
     root: &Path,
     market: MarketId,
     tickers: &BTreeSet<String>,
     partition: &str,
     generation: u64,
+    shared: bool,
 ) -> Result<PartitionRead, String> {
     let mut part = PartitionRead {
         generation,
@@ -724,7 +750,11 @@ fn read_partition(
                 .insert(day, price_basis::bar_date(market, row.pit_available_at_ns));
         }
     }
-    part.lineage = BasisLineage::read(root, &[partition.to_owned()])
-        .map_err(|error| format!("migration lineage {partition}: {error}"))?;
+    part.lineage = if shared {
+        price_basis::BasisCache::global().lineage(root, &[(partition.to_owned(), part.generation)])
+    } else {
+        BasisLineage::read(root, &[partition.to_owned()])
+    }
+    .map_err(|error| format!("migration lineage {partition}: {error}"))?;
     Ok(part)
 }
