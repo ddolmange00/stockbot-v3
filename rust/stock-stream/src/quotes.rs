@@ -110,7 +110,9 @@ use stock_feed::IdScheme;
 use stock_lake::commit::{CommitRequest, commit_partition_recovering};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
-use stock_lake::reader::{Verify, read_manifest_at, read_partition};
+use stock_lake::reader::{
+    GenerationFiles, StringEq, Verify, read_files_where, read_manifest_at, read_partition,
+};
 use stock_lake::schema::quotes_schema_v3;
 // Re-exported: a consumer of a committed generation has to be able to name the
 // version it read without depending on the lake crate itself.
@@ -982,6 +984,61 @@ pub fn read_committed_quotes(
     }
     Ok(Some(CommittedQuotes {
         generation: outcome.generation,
+        committed_at_ns: manifest.committed_at_ns(),
+        schema_version: manifest.schema_version().to_string(),
+        source_revisions: manifest.source_revisions().to_vec(),
+        rows,
+        quarantined: outcome
+            .quarantined
+            .iter()
+            .map(|file| format!("{}: {}", file.path, file.reason))
+            .collect(),
+    }))
+}
+
+/// [`read_committed_quotes`] of **one** instrument: the generation `CURRENT` names, its manifest
+/// read once, its files verified as the whole read verifies them (`read_files_where`) and only the
+/// instrument's rows decoded into [`QuoteRow`]s — the rows of `instrument` the whole read holds,
+/// in the same order (2026-10-30: the desk's flow panel decoded every row of the instrument's
+/// bucket, ~56 k rows with their ten-level ladders, to keep one name's).
+///
+/// # Errors
+///
+/// As [`read_committed_quotes`].
+pub fn read_committed_quotes_of(
+    root: &Path,
+    partition: &str,
+    instrument: &str,
+) -> Result<Option<CommittedQuotes>, StreamError> {
+    let partition_dir = layout::partition_dir(root, QUOTES_DATASET, partition)?;
+    let Some(generation) = layout::read_current(&partition_dir)? else {
+        return Ok(None);
+    };
+    let manifest = read_manifest_at(root, QUOTES_DATASET, partition, generation)?;
+    if ![QUOTES_V1, QUOTES_V2, QUOTES_V3].contains(&manifest.schema_version()) {
+        return Err(StreamError::QuoteRow {
+            reason: format!(
+                "partition {partition} generation {generation} is {}; this decoder reads \
+                 {QUOTES_V1}, {QUOTES_V2} and {QUOTES_V3}",
+                manifest.schema_version()
+            ),
+        });
+    }
+    let outcome = read_files_where(
+        root,
+        &GenerationFiles::of(&manifest),
+        Verify::Sha256,
+        StringEq {
+            column: "instrument_id",
+            value: instrument,
+        },
+    )?;
+    let mut rows = Vec::new();
+    for batch in &outcome.batches {
+        rows.append(&mut batch_to_rows(batch)?);
+    }
+    Ok(Some(CommittedQuotes {
+        generation,
         committed_at_ns: manifest.committed_at_ns(),
         schema_version: manifest.schema_version().to_string(),
         source_revisions: manifest.source_revisions().to_vec(),

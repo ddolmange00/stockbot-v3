@@ -275,11 +275,14 @@ use stock_domain::lake::BARS_EXT_DATASET;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
+use stock_lake::d1_session::SessionReport;
 use stock_lake::layout;
 use stock_lake::schema::{BARS_REST_DATASET, BARS_REST_EXT_DATASET};
 use stock_stream::live::DisplaySession;
 use stock_stream::live::session::{kr_division, session_at};
-use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_in, read_committed_bars_in_one};
+use stock_stream::pipeline::{
+    BARS_DATASET, BarRow, GenerationFiles, read_committed_bars_in, read_committed_bars_one,
+};
 
 use super::flow_intraday::FlowLake;
 use super::{Instrument, InstrumentReads};
@@ -682,13 +685,14 @@ impl Month {
 }
 
 fn decode(market: &str, month: &str, lake: &Path) -> Result<Option<Month>, String> {
-    decode_partition(
+    Ok(decode_partition(
         lake,
         BARS_DATASET,
         &format!("market={market}/tf=D1/{month}"),
         u64::MAX,
         None,
-    )
+    )?
+    .map(|(month, _)| month))
 }
 
 /// Verifies and decodes one committed partition (`partition` below the
@@ -696,23 +700,59 @@ fn decode(market: &str, month: &str, lake: &Path) -> Result<Option<Month>, Strin
 /// `bars_ext`), refusing a generation of more than `max_rows` rows. Of several
 /// revisions of one instrument's bar label the highest is kept (what every
 /// answer takes of them), so the month holds one row per bar. `only` = one instrument's rows
-/// (an intraday partition — `read_committed_bars_in_one`: every file verified whole, only the row
-/// groups that can hold it decoded); `None` = every row.
+/// (an intraday partition — `read_committed_bars_one`: every file verified whole, only the row
+/// groups and pages that can hold it decoded), with the [`GenerationFiles`] of the generation
+/// `CURRENT` names when the caller read them before (its manifest is not read again); `None` =
+/// every row. With `only`, the generation's files come back beside the month (to read another
+/// instrument of the generation by); an intraday month carries no id schemes (the minute chart
+/// answers `id_schemes: []`, its months are never read for them).
 fn decode_partition(
     lake: &Path,
     dataset: &str,
     partition: &str,
     max_rows: u64,
-    only: Option<&str>,
-) -> Result<Option<Month>, String> {
-    let read = match only {
-        Some(instrument) => {
-            read_committed_bars_in_one(lake, dataset, partition, max_rows, instrument)
+    only: Option<(&str, Option<&GenerationFiles>)>,
+) -> Result<Option<(Month, Option<GenerationFiles>)>, String> {
+    let (committed, id_schemes, files) = match only {
+        Some((instrument, known)) => {
+            let Some(one) =
+                read_committed_bars_one(lake, dataset, partition, max_rows, instrument, known)
+                    .map_err(|e| e.to_string())?
+            else {
+                return Ok(None);
+            };
+            let read = Committed {
+                generation: one.files.generation(),
+                committed_at_ns: one.files.committed_at_ns(),
+                schema_version: one.files.schema_version().to_string(),
+                rows: one.rows,
+                quarantined: one.quarantined,
+                sessions: SessionReport::default(),
+            };
+            (read, Vec::new(), Some(one.files))
         }
-        None => read_committed_bars_in(lake, dataset, partition, max_rows),
-    };
-    let Some(committed) = read.map_err(|e| e.to_string())? else {
-        return Ok(None);
+        None => {
+            let Some(whole) = read_committed_bars_in(lake, dataset, partition, max_rows)
+                .map_err(|e| e.to_string())?
+            else {
+                return Ok(None);
+            };
+            let id_schemes = whole
+                .source_revisions
+                .iter()
+                .filter_map(|r| r.strip_prefix("id-scheme:"))
+                .map(str::to_string)
+                .collect();
+            let read = Committed {
+                generation: whole.generation,
+                committed_at_ns: whole.committed_at_ns,
+                schema_version: whole.schema_version,
+                rows: whole.rows,
+                quarantined: whole.quarantined,
+                sessions: whole.sessions,
+            };
+            (read, id_schemes, None)
+        }
     };
     let mut qualities: Vec<String> = Vec::new();
     let mut sources: Vec<String> = Vec::new();
@@ -841,13 +881,7 @@ fn decode_partition(
     } else {
         Stored::Plain(rows.into_boxed_slice())
     };
-    let id_schemes = committed
-        .source_revisions
-        .iter()
-        .filter_map(|r| r.strip_prefix("id-scheme:"))
-        .map(str::to_string)
-        .collect();
-    Ok(Some(Month {
+    let month = Month {
         generation: committed.generation,
         schema: committed.schema_version,
         id_schemes,
@@ -858,7 +892,19 @@ fn decode_partition(
         index,
         rows,
         plan,
-    }))
+    };
+    Ok(Some((month, files)))
+}
+
+/// What [`decode_partition`] decodes of a committed generation (a whole one —
+/// `read_committed_bars_in` — or one instrument's rows — `read_committed_bars_one`).
+struct Committed {
+    generation: u64,
+    committed_at_ns: i64,
+    schema_version: String,
+    rows: Vec<BarRow>,
+    quarantined: Vec<String>,
+    sessions: SessionReport,
 }
 
 /// `rows` packed ([`Packed`]); a row that does not fit is kept whole.
@@ -1323,10 +1369,14 @@ const INTRADAY_CACHE_PARTS: usize = 192;
 const INTRADAY_MAX_PARTITION_ROWS: u64 = 5_000_000;
 
 /// One cached intraday partition at one generation: each asked instrument's rows, read on their
-/// own (an instrument held without rows has none in the partition).
+/// own (an instrument held without rows has none in the partition), and the generation's files as
+/// its manifest lists them — another instrument of the generation is read from its files without
+/// reading `CURRENT` or the manifest again (a `bars` minute day's manifest is 1.1–1.6 MB of JSON,
+/// 2026-10-30).
 #[derive(Debug)]
 struct Thin {
     generation: u64,
+    files: Option<Arc<GenerationFiles>>,
     by_symbol: HashMap<Box<str>, Arc<Month>>,
     /// When an instrument was last added (eviction order).
     stamp: u64,
@@ -1367,11 +1417,12 @@ impl IntradayCache {
         symbol: &str,
     ) -> Result<Option<Arc<Month>>, String> {
         let key = format!("{dataset}/{partition}");
+        let mut known: Option<Arc<GenerationFiles>> = None;
         {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(at) = held.recent.iter().position(|s| &**s == symbol) {
-                let known = held.recent.remove(at);
-                held.recent.extend(known);
+                let asked = held.recent.remove(at);
+                held.recent.extend(asked);
             } else {
                 held.recent.push_back(symbol.into());
                 while held.recent.len() > INTRADAY_SYMBOLS {
@@ -1380,17 +1431,21 @@ impl IntradayCache {
             }
             if let Some(thin) = held.parts.get(&key)
                 && thin.generation == generation
-                && let Some(month) = thin.by_symbol.get(symbol)
             {
-                return Ok(Some(Arc::clone(month)));
+                if let Some(month) = thin.by_symbol.get(symbol) {
+                    return Ok(Some(Arc::clone(month)));
+                }
+                known = thin.files.clone();
             }
         }
-        let Some(month) = decode_partition(
+        // `generation` is what `CURRENT` named moments ago (the caller's listing): files read for
+        // it before are its files.
+        let Some((month, files)) = decode_partition(
             lake,
             dataset,
             partition,
             INTRADAY_MAX_PARTITION_ROWS,
-            Some(symbol),
+            Some((symbol, known.as_deref())),
         )?
         else {
             return Ok(None);
@@ -1402,12 +1457,17 @@ impl IntradayCache {
         let recent: HashSet<Box<str>> = held.recent.iter().cloned().collect();
         let thin = held.parts.entry(key).or_insert_with(|| Thin {
             generation: month.generation,
+            files: None,
             by_symbol: HashMap::new(),
             stamp,
         });
         if thin.generation != month.generation {
             thin.generation = month.generation;
+            thin.files = None;
             thin.by_symbol.clear();
+        }
+        if thin.files.is_none() {
+            thin.files = files.map(Arc::new);
         }
         // Only the instruments still asked lately stay (memory bounded as before).
         thin.by_symbol.retain(|name, _| recent.contains(name));
@@ -1458,6 +1518,9 @@ impl IntradayCache {
     }
 }
 
+/// A trading day's committed partitions: `(day directory, [(partition, generation)])`.
+type DayPartitions = (String, Vec<(String, u64)>);
+
 /// The committed partitions of `market` / `tf`, newest first: each
 /// `date=YYYY-MM-DD` directory (`stock_domain::lake::bars_partition` places
 /// an intraday bar by its trading day) — or `period=YYYY-MM` should a writer
@@ -1465,44 +1528,28 @@ impl IntradayCache {
 /// `bucket=NN` sub-partitions that do (`bars_partition_bucketed`; which
 /// bucket holds an instrument depends on the writer's bucket count, so every
 /// bucket of a day is read).
-/// A trading day's committed partitions: `(day directory, [(partition, generation)])`.
-type DayPartitions = (String, Vec<(String, u64)>);
-
 fn intraday_listing(
     lake: &Path,
     dataset: &str,
     market: &str,
     tf: Tf,
 ) -> std::io::Result<Vec<DayPartitions>> {
-    let base = format!("{dataset}/market={market}/tf={}", tf.code());
-    let dir = lake.join(&base);
-    let mut days: Vec<String> = std::fs::read_dir(&dir)?
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|name| name.starts_with("date=") || name.starts_with("period="))
-        .collect();
-    days.sort_unstable_by(|a, b| label_of(b).cmp(label_of(a)));
+    intraday_listing_where(lake, dataset, market, tf, &|_| true)
+}
+
+/// [`intraday_listing`] of the day directories `keep` keeps (by name): the `CURRENT`s of the
+/// others are not read.
+fn intraday_listing_where(
+    lake: &Path,
+    dataset: &str,
+    market: &str,
+    tf: Tf,
+    keep: &dyn Fn(&str) -> bool,
+) -> std::io::Result<Vec<DayPartitions>> {
+    let dir = lake.join(format!("{dataset}/market={market}/tf={}", tf.code()));
     let mut out = Vec::new();
-    for day in days {
-        let day_dir = dir.join(&day);
-        let rel = format!("market={market}/tf={}/{day}", tf.code());
-        let mut parts = Vec::new();
-        if let Ok(Some(generation)) = layout::read_current(&day_dir) {
-            parts.push((rel.clone(), generation));
-        } else if let Ok(entries) = std::fs::read_dir(&day_dir) {
-            let mut buckets: Vec<String> = entries
-                .filter_map(Result::ok)
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| n.starts_with("bucket="))
-                .collect();
-            buckets.sort_unstable();
-            for bucket in buckets {
-                if let Ok(Some(generation)) = layout::read_current(&day_dir.join(&bucket)) {
-                    parts.push((format!("{rel}/{bucket}"), generation));
-                }
-            }
-        }
+    for day in intraday_days(&dir, keep)? {
+        let parts = day_partitions(&dir, market, tf, &day);
         if !parts.is_empty() {
             out.push((day, parts));
         }
@@ -1510,13 +1557,55 @@ fn intraday_listing(
     Ok(out)
 }
 
+/// The day directories (`date=…` / `period=…`) of a `tf` folder `keep` keeps, newest first.
+fn intraday_days(dir: &Path, keep: &dyn Fn(&str) -> bool) -> std::io::Result<Vec<String>> {
+    let mut days: Vec<String> = std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.starts_with("date=") || name.starts_with("period="))
+        .filter(|name| keep(name))
+        .collect();
+    days.sort_unstable_by(|a, b| label_of(b).cmp(label_of(a)));
+    Ok(days)
+}
+
+/// The committed partitions of one day directory of a `tf` folder `dir`: the day itself, or its
+/// buckets (each with `CURRENT`).
+fn day_partitions(dir: &Path, market: &str, tf: Tf, day: &str) -> Vec<(String, u64)> {
+    let day_dir = dir.join(day);
+    let rel = format!("market={market}/tf={}/{day}", tf.code());
+    let mut parts = Vec::new();
+    if let Ok(Some(generation)) = layout::read_current(&day_dir) {
+        parts.push((rel, generation));
+    } else if let Ok(entries) = std::fs::read_dir(&day_dir) {
+        let mut buckets: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.starts_with("bucket="))
+            .collect();
+        buckets.sort_unstable();
+        for bucket in buckets {
+            if let Ok(Some(generation)) = layout::read_current(&day_dir.join(&bucket)) {
+                parts.push((format!("{rel}/{bucket}"), generation));
+            }
+        }
+    }
+    parts
+}
+
 fn label_of(name: &str) -> &str {
     name.split_once('=').map_or(name, |(_, label)| label)
 }
 
-/// Whether `market` has any committed `tf` partition (the timeframe list).
+/// Whether `market` has any committed `tf` partition (the timeframe list) — the newest day with
+/// one ends the look.
 fn intraday_available(lake: &Path, market: &str, tf: Tf) -> bool {
-    intraday_listing(lake, BARS_DATASET, market, tf).is_ok_and(|listing| !listing.is_empty())
+    let dir = lake.join(format!("{BARS_DATASET}/market={market}/tf={}", tf.code()));
+    intraday_days(&dir, &|_| true).is_ok_and(|days| {
+        days.iter()
+            .any(|day| !day_partitions(&dir, market, tf, day).is_empty())
+    })
 }
 
 fn intraday_blank(market: &str, tf: Tf) -> String {
@@ -3588,21 +3677,15 @@ fn read_intraday(
     } else {
         &[BARS_REST_DATASET]
     };
-    let ext_reads: Vec<ExtendedRead> = datasets
-        .iter()
-        .copied()
-        .map(|dataset| {
-            read_extended(
-                reads,
-                &lake,
-                inst,
-                (dataset, market, read_tf),
-                (oldest, newest_day.as_deref(), before_ns),
-                &mut by_ts,
-                &mut schemas,
-            )
-        })
-        .collect();
+    let ext_reads = read_extended(
+        reads,
+        &lake,
+        inst,
+        (datasets, market, read_tf),
+        (oldest, newest_day.as_deref(), before_ns),
+        &mut by_ts,
+        &mut schemas,
+    );
     timing.mark("extended");
     let ext_rows = |dataset: &str| {
         ext_reads
@@ -3994,7 +4077,7 @@ struct ExtendedRead {
     file: SourceFile,
 }
 
-/// Adds the minutes of `inst` from `dataset` — the provider backfill's
+/// Adds the minutes of `inst` from each of `datasets`, in that order — the provider backfill's
 /// `bars_ext` (`stock_domain::lake::bars_ext_partition`), the REST tape's
 /// `bars_rest_ext` (`stock_stream::tape`, "Extended sessions") or its regular
 /// session's `bars_rest` (⑩, rows labelled [`Source::LakeRest`]) —
@@ -4005,17 +4088,166 @@ struct ExtendedRead {
 /// its start's (`stock_data::volume_basis::extended_session_of`), its quality
 /// and volume basis its source's, as a regular lake row's; a minute `by_ts`
 /// already holds stays (the regular dataset's, or the dataset read before).
+///
+/// The datasets' day listings, then every partition of every dataset and day, are read on up to
+/// [`INTRADAY_READERS`] threads ([`load_parallel`]) and merged in the order a single reader would
+/// read them (dataset, then day newest first, then partition), so the answer is a sequential
+/// read's (2026-10-30: one thread read ~100 partitions one after another — the REST tapes' 16
+/// hash buckets a day of each — 0.4–1.6 s of a cold first page).
 fn read_extended(
     reads: &InstrumentReads,
     lake: &Path,
     inst: &Instrument,
-    (dataset, market, tf): (&'static str, &str, Tf),
+    (datasets, market, tf): (&[&'static str], &str, Tf),
     (oldest, newest, before_ns): (Option<&str>, Option<&str>, Option<i64>),
     by_ts: &mut BTreeMap<i64, Minute>,
     schemas: &mut Vec<String>,
-) -> ExtendedRead {
+) -> Vec<ExtendedRead> {
+    // The days a page reads (none without a regular day to align to): the other days'
+    // `CURRENT`s are not read.
+    let in_page = |day: &str| {
+        oldest.is_some_and(|oldest| {
+            label_of(day) >= oldest && newest.is_none_or(|n| label_of(day) <= n)
+        })
+    };
+    let listings = load_parallel(datasets, |dataset| {
+        intraday_listing_where(lake, dataset, market, tf, &in_page)
+    });
+    let mut planned: Vec<(ExtendedRead, Vec<DayPartitions>)> = Vec::with_capacity(datasets.len());
+    for (dataset, listing) in datasets.iter().copied().zip(listings) {
+        let mut read = extended_read(dataset, market, tf);
+        let listing = match listing {
+            Ok(listing) => listing,
+            Err(error) => {
+                read.file.status = if error.kind() == std::io::ErrorKind::NotFound {
+                    SourceStatus::Missing
+                } else {
+                    SourceStatus::Unreadable
+                };
+                read.file.blank_reason = Some(format!(
+                    "lake 분봉({dataset}) 폴더 없음·읽기 실패 ({error})"
+                ));
+                planned.push((read, Vec::new()));
+                continue;
+            }
+        };
+        if oldest.is_none() {
+            read.file.status = SourceStatus::Missing;
+            read.file.blank_reason = Some(format!(
+                "읽은 정규장 분봉 거래일이 없어 {dataset} 분봉을 맞출 날이 없음"
+            ));
+            planned.push((read, Vec::new()));
+            continue;
+        }
+        planned.push((read, listing));
+    }
+    let loaded = {
+        let jobs: Vec<(&'static str, &str, u64)> = planned
+            .iter()
+            .flat_map(|(read, days)| {
+                days.iter().flat_map(move |(_, parts)| {
+                    parts.iter().map(move |(partition, generation)| {
+                        (read.dataset, partition.as_str(), *generation)
+                    })
+                })
+            })
+            .collect();
+        load_parallel(&jobs, |job| {
+            let (dataset, partition, generation) = *job;
+            reads
+                .intraday()
+                .get_or_load(lake, dataset, partition, generation, &inst.symbol)
+        })
+    };
+    let mut loaded = loaded.into_iter();
     let market_id = market_id(market);
     let tz = market_tz(market_id);
+    let mut out = Vec::with_capacity(planned.len());
+    for (mut read, days) in planned {
+        let dataset = read.dataset;
+        let source = if dataset == BARS_REST_DATASET {
+            Source::LakeRest
+        } else {
+            Source::Lake
+        };
+        for (day, parts) in &days {
+            for _ in parts {
+                // One result per job, the jobs being these partitions in this order.
+                let result = loaded
+                    .next()
+                    .unwrap_or_else(|| Err("읽기 결과 없음".to_string()));
+                match result {
+                    Ok(Some(month)) => {
+                        if !schemas.contains(&month.schema) {
+                            schemas.push(month.schema.clone());
+                        }
+                        read.unread.extend(
+                            month
+                                .quarantined
+                                .iter()
+                                .map(|q| format!("{dataset}/{day}: {q}")),
+                        );
+                        for row in month.of(&inst.symbol) {
+                            if by_ts.contains_key(&row.ts_ns)
+                                || before_ns.is_some_and(|b| row.ts_ns >= b)
+                            {
+                                continue;
+                            }
+                            let start_s =
+                                u32::from(local_minute(row.ts_ns, tz).minutes_since_midnight())
+                                    * 60;
+                            let session = match extended_session_of(market_id, start_s) {
+                                MinuteSession::Pre => DisplaySession::Pre,
+                                MinuteSession::Regular => DisplaySession::Regular,
+                                MinuteSession::After => DisplaySession::After,
+                            };
+                            let source_id = month
+                                .sources
+                                .get(usize::from(row.source))
+                                .filter(|_| row.source != NO_SOURCE)
+                                .map(String::as_str);
+                            let label = month
+                                .qualities
+                                .get(usize::from(row.quality))
+                                .cloned()
+                                .unwrap_or_default();
+                            by_ts.insert(
+                                row.ts_ns,
+                                Minute {
+                                    row,
+                                    trade_date: local_datetime(row.ts_ns, tz)
+                                        .format("%Y-%m-%d")
+                                        .to_string(),
+                                    quality: lake_minute_quality(market_id, source_id, label, &row),
+                                    session: Some(session.code()),
+                                    source,
+                                    basis: RowBasis::of(market_id, source_id),
+                                    complete: true,
+                                },
+                            );
+                            read.rows += 1;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(why) => read.unread.push(format!("{dataset}/{day}: {why}")),
+                }
+            }
+            read.days.push(format!("{dataset}/{day}"));
+        }
+        if !read.unread.is_empty() {
+            read.file.status = SourceStatus::Unreadable;
+            read.file.blank_reason = Some(format!(
+                "읽지 못한 장외 분봉 파티션·파일 {}건 — 그 봉은 빠져 있음",
+                read.unread.len()
+            ));
+        }
+        out.push(read);
+    }
+    out
+}
+
+/// The empty [`ExtendedRead`] of `dataset` (its source entry, status `OK`).
+fn extended_read(dataset: &'static str, market: &str, tf: Tf) -> ExtendedRead {
     let name = match (dataset, tf) {
         (BARS_REST_EXT_DATASET, Tf::M5) => "lake_bars_rest_ext_m5",
         (BARS_REST_EXT_DATASET, _) => "lake_bars_rest_ext_m1",
@@ -4024,117 +4256,68 @@ fn read_extended(
         (_, Tf::M5) => "lake_bars_ext_m5",
         _ => "lake_bars_ext_m1",
     };
-    let source = if dataset == BARS_REST_DATASET {
-        Source::LakeRest
-    } else {
-        Source::Lake
-    };
-    let path = format!("{LAKE_ROOT}/{dataset}/market={market}/tf={}", tf.code());
-    let mut read = ExtendedRead {
+    ExtendedRead {
         dataset,
         rows: 0,
         days: Vec::new(),
         unread: Vec::new(),
         file: SourceFile {
             name,
-            path,
+            path: format!("{LAKE_ROOT}/{dataset}/market={market}/tf={}", tf.code()),
             mtime: None,
             status: SourceStatus::Ok,
             blank_reason: None,
         },
-    };
-    let listing = match intraday_listing(lake, dataset, market, tf) {
-        Ok(listing) => listing,
-        Err(error) => {
-            read.file.status = if error.kind() == std::io::ErrorKind::NotFound {
-                SourceStatus::Missing
-            } else {
-                SourceStatus::Unreadable
-            };
-            read.file.blank_reason = Some(format!(
-                "lake 분봉({dataset}) 폴더 없음·읽기 실패 ({error})"
-            ));
-            return read;
-        }
-    };
-    let Some(oldest) = oldest else {
-        read.file.status = SourceStatus::Missing;
-        read.file.blank_reason = Some(format!(
-            "읽은 정규장 분봉 거래일이 없어 {dataset} 분봉을 맞출 날이 없음"
-        ));
-        return read;
-    };
-    let in_page = |day: &str| label_of(day) >= oldest && newest.is_none_or(|n| label_of(day) <= n);
-    for (day, parts) in listing.iter().filter(|(day, _)| in_page(day)) {
-        for (partition, generation) in parts {
-            match reads
-                .intraday()
-                .get_or_load(lake, dataset, partition, *generation, &inst.symbol)
-            {
-                Ok(Some(month)) => {
-                    if !schemas.contains(&month.schema) {
-                        schemas.push(month.schema.clone());
-                    }
-                    read.unread.extend(
-                        month
-                            .quarantined
-                            .iter()
-                            .map(|q| format!("{dataset}/{day}: {q}")),
-                    );
-                    for row in month.of(&inst.symbol) {
-                        if by_ts.contains_key(&row.ts_ns)
-                            || before_ns.is_some_and(|b| row.ts_ns >= b)
-                        {
-                            continue;
-                        }
-                        let start_s =
-                            u32::from(local_minute(row.ts_ns, tz).minutes_since_midnight()) * 60;
-                        let session = match extended_session_of(market_id, start_s) {
-                            MinuteSession::Pre => DisplaySession::Pre,
-                            MinuteSession::Regular => DisplaySession::Regular,
-                            MinuteSession::After => DisplaySession::After,
+    }
+}
+
+/// Threads one page's intraday partition reads share at most ([`load_parallel`]): each read is a
+/// few small file opens and one instrument's pages of one file, so the threads wait on the disk
+/// as much as they compute; a cold page with the extended sessions reads ~100 partitions
+/// (2026-10-30).
+const INTRADAY_READERS: usize = 8;
+
+/// `load` of each of `jobs`, on up to [`INTRADAY_READERS`] scoped threads, the results in the
+/// jobs' order. A panic in a load is a panic of the caller, as a sequential read's would be.
+fn load_parallel<J: Sync, R: Send>(jobs: &[J], load: impl Fn(&J) -> R + Sync) -> Vec<R> {
+    let workers = jobs.len().min(INTRADAY_READERS);
+    if workers <= 1 {
+        return jobs.iter().map(load).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(job) = jobs.get(at) else {
+                            break;
                         };
-                        let source_id = month
-                            .sources
-                            .get(usize::from(row.source))
-                            .filter(|_| row.source != NO_SOURCE)
-                            .map(String::as_str);
-                        let label = month
-                            .qualities
-                            .get(usize::from(row.quality))
-                            .cloned()
-                            .unwrap_or_default();
-                        by_ts.insert(
-                            row.ts_ns,
-                            Minute {
-                                row,
-                                trade_date: local_datetime(row.ts_ns, tz)
-                                    .format("%Y-%m-%d")
-                                    .to_string(),
-                                quality: lake_minute_quality(market_id, source_id, label, &row),
-                                session: Some(session.code()),
-                                source,
-                                basis: RowBasis::of(market_id, source_id),
-                                complete: true,
-                            },
-                        );
-                        read.rows += 1;
+                        mine.push((at, load(job)));
                     }
-                }
-                Ok(None) => {}
-                Err(why) => read.unread.push(format!("{dataset}/{day}: {why}")),
-            }
-        }
-        read.days.push(format!("{dataset}/{day}"));
+                    mine
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    let mut slots: Vec<Option<R>> = std::iter::repeat_with(|| None).take(jobs.len()).collect();
+    for (at, result) in done {
+        slots[at] = Some(result);
     }
-    if !read.unread.is_empty() {
-        read.file.status = SourceStatus::Unreadable;
-        read.file.blank_reason = Some(format!(
-            "읽지 못한 장외 분봉 파티션·파일 {}건 — 그 봉은 빠져 있음",
-            read.unread.len()
-        ));
-    }
-    read
+    slots
+        .into_iter()
+        .map(|slot| slot.expect("every job is loaded once"))
+        .collect()
 }
 
 /// The last completed daily bar of each of `symbols` in `market`, from the

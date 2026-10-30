@@ -18,7 +18,8 @@ use stock_stream::error::StreamError;
 use stock_stream::investor_intraday::{
     ESTIMATE_ENDPOINT, FOREIGN_MEMBER_ENDPOINT, INVESTOR_INTRADAY_DATASET, InvestorIntradayPoll,
     InvestorIntradayWriter, InvestorSource, MAX_TARGETS, PROGRAM_ENDPOINT, investor_commit_units,
-    investor_partition, parse_answer, read_committed_investor_intraday, rows_as_of,
+    investor_partition, parse_answer, read_committed_investor_intraday,
+    read_committed_investor_intraday_of, rows_as_of,
 };
 use stock_stream::rest::RestStats;
 use stock_stream::tape::QuoteApi;
@@ -232,4 +233,67 @@ fn rows_commit_as_snapshots_a_changed_slot_is_the_next_revision_and_a_restart_co
     let program_rows =
         parse_answer(InvestorSource::Program, &program(), "005930", &session, at).expect("parsed");
     assert_eq!(program_rows[0].net_amount.as_deref(), Some("2136"));
+}
+
+/// 2026-10-30 (the desk's flow panel): one instrument's rows of the session are exactly the rows
+/// the whole read holds of it, in the same order, and as of any instant they are the whole
+/// session's rows as of that instant cut to the instrument (`rows_as_of` keys hold the
+/// instrument) — the panel reads only the instrument's.
+#[test]
+fn one_instruments_rows_are_the_whole_reads_and_read_as_of_the_same() {
+    let root = common::TempRoot::new("investor_intraday_of");
+    let session = kr_session();
+    let at = t0(&session);
+    let mut writer = InvestorIntradayWriter::new(root.path(), "investor-of");
+    for (instrument, net, received) in [
+        ("005930", "12000", at),
+        ("000660", "-500", at),
+        ("005930", "15000", at + 600 * SECOND),
+        ("000660", "-700", at + 900 * SECOND),
+        ("005930", "18000", at + 1_200 * SECOND),
+    ] {
+        let rows = parse_answer(
+            InvestorSource::ForeignMember,
+            &foreign(net),
+            instrument,
+            &session,
+            received,
+        )
+        .expect("parsed");
+        for unit in investor_commit_units(rows, &session).expect("units") {
+            writer.commit(&unit).expect("commit");
+        }
+    }
+    let partition = investor_partition(MarketId::Kr, "2026-10-19").expect("partition");
+    let whole = read_committed_investor_intraday(root.path(), &partition)
+        .expect("read")
+        .expect("committed");
+    for instrument in ["005930", "000660", "035420"] {
+        let one = read_committed_investor_intraday_of(root.path(), &partition, instrument)
+            .expect("read")
+            .expect("committed");
+        assert_eq!(one.generation, whole.generation);
+        assert_eq!(one.source_revisions, whole.source_revisions);
+        assert_eq!(one.quarantined, whole.quarantined);
+        let expected: Vec<_> = whole
+            .rows
+            .iter()
+            .filter(|row| row.instrument_id == instrument)
+            .cloned()
+            .collect();
+        assert_eq!(one.rows, expected, "{instrument}");
+        for as_of in [
+            at,
+            at + 600 * SECOND,
+            at + 899 * SECOND,
+            at + 900 * SECOND,
+            at + 1_200 * SECOND,
+        ] {
+            let cut: Vec<_> = rows_as_of(&whole.rows, as_of)
+                .into_iter()
+                .filter(|row| row.instrument_id == instrument)
+                .collect();
+            assert_eq!(rows_as_of(&one.rows, as_of), cut, "{instrument} {as_of}");
+        }
+    }
 }

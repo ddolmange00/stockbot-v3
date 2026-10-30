@@ -2726,6 +2726,263 @@ fn intraday_reads_the_rest_tape_where_the_lake_has_no_minute() {
     }
 }
 
+/// 2026-10-30 (a cold instrument's first minute chart): read through a reader that already read
+/// another instrument of the same generations — their files kept, so no `CURRENT` or manifest is
+/// read again, the partitions read on several threads, one instrument's pages decoded — the answer
+/// is the one a fresh reader gives: every row and revision, session, source, quality, the
+/// `extended` and `rest_rows` counts, `months_read`, `unread`, the source files. A new generation
+/// of a partition (a revised and an added minute) is read again, for the instrument held and for
+/// the other.
+#[test]
+fn a_cold_minute_chart_is_the_answer_a_fresh_reader_gives() {
+    use stock_domain::arrow_schema::Timeframe;
+    use stock_domain::lake::BARS_EXT_DATASET;
+    use stock_lake::schema::{BARS_REST_DATASET, BARS_REST_EXT_DATASET};
+
+    let repo = legacy_repo::LegacyRepo::empty("analysis-cold-minutes");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let minute = |symbol: &str, day: &str, (h, m): (u32, u32), volume: i64, source: &str| {
+        let ts = local(day, h, m, -4);
+        BarRow {
+            instrument_id: symbol.to_string(),
+            market: "US".to_string(),
+            ts_ns: ts,
+            open: 1_800_000,
+            high: 1_810_000,
+            low: 1_790_000,
+            close: 1_800_000 + i64::from(m) * 100,
+            price_scale: 4,
+            volume,
+            turnover: Some(1_800_000 * volume),
+            pit_available_at_ns: ts + 61 * NS,
+            quality: "HEALTHY".to_string(),
+            source_id: source.to_string(),
+            revision: 0,
+            ingested_at_ns: Some(ts + 62 * NS),
+        }
+    };
+    let write = |dataset: &'static str, partition: String, mut rows: Vec<BarRow>| {
+        rows.sort_by_key(BarRow::key);
+        LakeWriter::for_dataset(&lake, "fixture-analysis", dataset, Timeframe::M1)
+            .commit(&CommitUnit {
+                partition,
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .unwrap();
+    };
+    const BACKFILL: &str = "kis_overseas_minute";
+    const TAPE: &str = "kis-rest";
+    let days = ["2026-10-01", "2026-10-02"];
+    for day in days {
+        let partition = format!("market=US/tf=M1/date={day}");
+        let mut regular = Vec::new();
+        for m in 30..35 {
+            regular.push(minute("NVDA", day, (9, m), 1_000 + i64::from(m), BACKFILL));
+        }
+        for m in 30..33 {
+            regular.push(minute("AMD", day, (9, m), 2_000 + i64::from(m), BACKFILL));
+        }
+        regular.push(minute("MSFT", day, (9, 30), 3_000, BACKFILL));
+        commit(&lake, &partition, regular);
+        write(
+            BARS_EXT_DATASET,
+            partition.clone(),
+            vec![
+                minute("NVDA", day, (8, 0), 11, BACKFILL),
+                minute("NVDA", day, (16, 5), 12, BACKFILL),
+                minute("AMD", day, (8, 1), 21, BACKFILL),
+                minute("AMD", day, (16, 6), 22, BACKFILL),
+            ],
+        );
+        // The tape's buckets: 09:34 of NVDA is the backfill's too (the backfill's stays).
+        write(
+            BARS_REST_DATASET,
+            format!("{partition}/bucket=00"),
+            vec![minute("MSFT", day, (9, 35), 3_100, TAPE)],
+        );
+        write(
+            BARS_REST_DATASET,
+            format!("{partition}/bucket=03"),
+            vec![
+                minute("NVDA", day, (9, 34), 9_999, TAPE),
+                minute("NVDA", day, (9, 35), 1_035, TAPE),
+            ],
+        );
+        write(
+            BARS_REST_DATASET,
+            format!("{partition}/bucket=07"),
+            vec![
+                minute("AMD", day, (9, 33), 2_033, TAPE),
+                minute("AMD", day, (9, 34), 2_034, TAPE),
+            ],
+        );
+        // 16:05 of NVDA is the backfill's too (the backfill's stays).
+        write(
+            BARS_REST_EXT_DATASET,
+            format!("{partition}/bucket=03"),
+            vec![
+                minute("NVDA", day, (16, 5), 99, TAPE),
+                minute("NVDA", day, (16, 7), 13, TAPE),
+            ],
+        );
+        write(
+            BARS_REST_EXT_DATASET,
+            format!("{partition}/bucket=07"),
+            vec![minute("AMD", day, (16, 8), 23, TAPE)],
+        );
+    }
+    let nvda = us_nvda();
+    let amd = analysis::instrument(Some("US"), Some("AMD")).unwrap();
+    let shared = analysis::InstrumentReads::new(root);
+    let same_as_fresh = |inst: &Instrument, ext: bool| -> Value {
+        let (data, files) = chart::read_tf(&shared, inst, chart::Tf::M1, 100, ext).unwrap();
+        let fresh = analysis::InstrumentReads::new(root);
+        let (expected, expected_files) =
+            chart::read_tf(&fresh, inst, chart::Tf::M1, 100, ext).unwrap();
+        assert_eq!(data, expected, "{} ext={ext}", inst.symbol);
+        assert_eq!(files, expected_files, "{} ext={ext}", inst.symbol);
+        data
+    };
+    let minutes = |data: &Value| -> Vec<(String, String, i64, String)> {
+        data["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(data["row_sources"].as_array().unwrap())
+            .map(|(row, source)| {
+                (
+                    row[0].as_str().unwrap().to_string(),
+                    row[1].as_str().unwrap().to_string(),
+                    row[6].as_i64().unwrap(),
+                    source.as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    let day_of = |day: &str, rows: &[(&str, i64, &str)]| -> Vec<(String, String, i64, String)> {
+        rows.iter()
+            .map(|(hm, volume, source)| {
+                (
+                    day.to_string(),
+                    (*hm).to_string(),
+                    *volume,
+                    (*source).to_string(),
+                )
+            })
+            .collect()
+    };
+
+    let nvda_ext = same_as_fresh(&nvda, true);
+    let amd_ext = same_as_fresh(&amd, true);
+    let amd_day = |day: &str| {
+        day_of(
+            day,
+            &[
+                ("08:01", 21, "LAKE"),
+                ("09:30", 2_030, "LAKE"),
+                ("09:31", 2_031, "LAKE"),
+                ("09:32", 2_032, "LAKE"),
+                ("09:33", 2_033, "LAKE_REST"),
+                ("09:34", 2_034, "LAKE_REST"),
+                ("16:06", 22, "LAKE"),
+                ("16:08", 23, "LAKE"),
+            ],
+        )
+    };
+    assert_eq!(
+        minutes(&amd_ext),
+        [amd_day(days[0]), amd_day(days[1])].concat()
+    );
+    assert_eq!(amd_ext["extended"]["lake_rows"], 4);
+    assert_eq!(amd_ext["extended"]["rest_rows"], 2);
+    assert_eq!(amd_ext["rest_rows"], 4);
+    assert_eq!(amd_ext["unread"], json!([]));
+    let read_days: Vec<&str> = amd_ext["months_read"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        read_days,
+        [
+            "date=2026-10-02",
+            "date=2026-10-01",
+            "bars_rest/date=2026-10-02",
+            "bars_rest/date=2026-10-01",
+            "bars_ext/date=2026-10-02",
+            "bars_ext/date=2026-10-01",
+            "bars_rest_ext/date=2026-10-02",
+            "bars_rest_ext/date=2026-10-01",
+        ]
+    );
+    let nvda_day = |day: &str| {
+        day_of(
+            day,
+            &[
+                ("08:00", 11, "LAKE"),
+                ("09:30", 1_030, "LAKE"),
+                ("09:31", 1_031, "LAKE"),
+                ("09:32", 1_032, "LAKE"),
+                ("09:33", 1_033, "LAKE"),
+                ("09:34", 1_034, "LAKE"),
+                ("09:35", 1_035, "LAKE_REST"),
+                ("16:05", 12, "LAKE"),
+                ("16:07", 13, "LAKE"),
+            ],
+        )
+    };
+    assert_eq!(
+        minutes(&nvda_ext),
+        [nvda_day(days[0]), nvda_day(days[1])].concat()
+    );
+    same_as_fresh(&nvda, false);
+    let amd_regular = same_as_fresh(&amd, false);
+    assert_eq!(amd_regular["rows"].as_array().unwrap().len(), 10);
+    assert_eq!(amd_regular["extended"]["lake_rows"], 0);
+    assert_eq!(amd_regular["rest_rows"], 4);
+
+    // New generations: the tape revises AMD's 09:34 and adds 09:35; the backfill revises its
+    // 09:32 (a new revision of the label wins).
+    let partition = format!("market=US/tf=M1/date={}", days[1]);
+    write(
+        BARS_REST_DATASET,
+        format!("{partition}/bucket=07"),
+        vec![
+            minute("AMD", days[1], (9, 34), 7_034, TAPE),
+            minute("AMD", days[1], (9, 35), 2_035, TAPE),
+        ],
+    );
+    commit(
+        &lake,
+        &partition,
+        vec![minute("AMD", days[1], (9, 32), 7_032, BACKFILL)],
+    );
+    let amd_after = same_as_fresh(&amd, true);
+    let mut expected = amd_day(days[0]);
+    expected.extend(day_of(
+        days[1],
+        &[
+            ("08:01", 21, "LAKE"),
+            ("09:30", 2_030, "LAKE"),
+            ("09:31", 2_031, "LAKE"),
+            ("09:32", 7_032, "LAKE"),
+            ("09:33", 2_033, "LAKE_REST"),
+            ("09:34", 7_034, "LAKE_REST"),
+            ("09:35", 2_035, "LAKE_REST"),
+            ("16:06", 22, "LAKE"),
+            ("16:08", 23, "LAKE"),
+        ],
+    ));
+    assert_eq!(minutes(&amd_after), expected);
+    assert_eq!(amd_after["rest_rows"], 5);
+    let nvda_after = same_as_fresh(&nvda, true);
+    assert_eq!(minutes(&nvda_after), minutes(&nvda_ext));
+}
+
 // ── the routes ──────────────────────────────────────────────────────────────
 
 async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {
