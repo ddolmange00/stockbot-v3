@@ -411,9 +411,44 @@ pub async fn get(
 pub fn refused(status: u16, body: &[u8]) -> bool {
     match status {
         429 => true,
-        403 => !String::from_utf8_lossy(body).contains("<Code>AccessDenied</Code>"),
+        403 => !missing_object(body),
         _ => false,
     }
+}
+
+/// Whether a 403's `body` is the archive storage's answer for an object that is not there
+/// (`<Code>AccessDenied</Code>`, [`refused`]).
+pub fn missing_object(body: &[u8]) -> bool {
+    String::from_utf8_lossy(body).contains("<Code>AccessDenied</Code>")
+}
+
+/// Bytes of an answer's body a log line keeps ([`answer_excerpt`]).
+pub const EXCERPT_BYTES: usize = 300;
+
+/// An answer for a log line: its status and the first [`EXCERPT_BYTES`] bytes of its body (lossy
+/// UTF-8), white space and control characters as one space, and `user_agent` — the contact the
+/// requests name, never printed — as `<user-agent>` should the page echo it. What SEC's refusal
+/// page says is otherwise never seen: a run used to stop on it with `SEC_RATE_REFUSED` alone.
+pub fn answer_excerpt(status: u16, body: &[u8], user_agent: &str) -> String {
+    let head = String::from_utf8_lossy(&body[..body.len().min(EXCERPT_BYTES)]);
+    let mut text = String::with_capacity(head.len());
+    let mut gap = false;
+    for ch in head.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            gap = true;
+            continue;
+        }
+        if gap && !text.is_empty() {
+            text.push(' ');
+        }
+        gap = false;
+        text.push(ch);
+    }
+    let user_agent = user_agent.trim();
+    if !user_agent.is_empty() {
+        text = text.replace(user_agent, "<user-agent>");
+    }
+    format!("status={status} bytes={} body={text:?}", body.len())
 }
 
 /// One filer's `companyfacts`.
@@ -632,7 +667,10 @@ mod tests {
 
     use chrono::NaiveDate;
 
-    use super::{Ask, Read, Throttle, Why, filers, index_url, parse_index, plan, refused};
+    use super::{
+        Ask, EXCERPT_BYTES, Read, Throttle, Why, answer_excerpt, filers, index_url, missing_object,
+        parse_index, plan, refused,
+    };
 
     fn day(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("a date")
@@ -678,6 +716,28 @@ SC 13G      SOME HOLDER                                                   765432
         assert!(refused(429, missing));
         assert!(!refused(404, b""));
         assert!(!refused(200, page));
+        assert!(missing_object(missing));
+        assert!(!missing_object(page));
+    }
+
+    /// A refusal's log line: the status, the body's size and its first bytes on one line, the
+    /// contact the requests name never printed.
+    #[test]
+    fn an_answer_excerpt_is_one_bounded_line_without_the_contact() {
+        let page = b"<html>\n  <title>SEC.gov | Request Rate Threshold Exceeded</title>\r\n\t            <p>ops@example.com Mozilla</p></html>";
+        assert_eq!(
+            answer_excerpt(403, page, "ops@example.com Mozilla"),
+            "status=403 bytes=105 body=\"<html> <title>SEC.gov | Request Rate Threshold \
+             Exceeded</title> <p><user-agent></p></html>\""
+        );
+        let long = vec![b'x'; EXCERPT_BYTES * 3];
+        let line = answer_excerpt(429, &long, "");
+        assert!(line.starts_with("status=429 bytes=900 body=\"xxx"));
+        assert_eq!(line.matches('x').count(), EXCERPT_BYTES);
+        assert_eq!(
+            answer_excerpt(403, b"", "ua"),
+            "status=403 bytes=0 body=\"\""
+        );
     }
 
     /// New reports first, then the never read, the stale and the no-data retries; a read on the

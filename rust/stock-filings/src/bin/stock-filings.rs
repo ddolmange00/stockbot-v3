@@ -1961,7 +1961,7 @@ fn sec_10k(mut args: impl Iterator<Item = String>) -> ExitCode {
                     "kept": done.kept, "exhibits": done.exhibits,
                     "no_content": done.no_content, "no_item_1a": done.no_item_1a,
                     "failed": done.failed, "stopped": done.stopped, "left": done.left,
-                    "written": done.written,
+                    "written": done.written, "refusal": done.refusal,
                 })
             );
             let capped = matches!(done.stopped, Some("MAX_CALLS" | "MAX_BYTES"));
