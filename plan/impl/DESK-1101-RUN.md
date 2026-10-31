@@ -143,6 +143,14 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
   4. UI `atlas.ts`: 간선 파서를 `parseGraphEdge` 로 빼서 지도 문서 `edges` 와 관계 응답 `supply_edges`(필수) 가 같이 쓴다. `focusModel.ts` 공급사·고객 구역은 `rel.supply_edges` 에서.
   5. 시험: `tests/surface_atlas.rs` 공급 간선 시험을 "지도 문서엔 공급·고객 없음 + NVDA 관계 응답 `supply_edges` 2개"로, `focus.test.ts` 고정 자료를 `rel.supply_edges` 로.
   **수락**: 설치 뒤 KR·US 지도 응답 `*_truncated` 0 · `counts.fields == fields.length` · 1707×950·390×844 지도 렌더 캡처.
+  **검증(작업 트리, 설치 전)**: 맥 `desk1101-p01` — 골든 재생성(관계 응답 7건 `"supply_edges": []` 한 줄씩), `surface_atlas` 17 통과, `--lib envelope` 13 통과, rustfmt·clippy 내 파일 0건. Windows 화면 시험 156 파일 1,355 통과, svelte-check 0 오류. 섹터 절 "섹터 상대강도·섹터 안 자리 — 형식 불일치"(정민님 "섹터 표시할 때 응답 없음")도 같은 지도 응답을 읽는다 → 같은 수정으로 해소 예정(설치 뒤 확인).
+
+  #### 변종 전수 (variant-analysis)
+  | 패턴 | 단계 | 일치 | 변종 | 아님 |
+  |---|---|---|---|---|
+  | 파서가 다른 목록을 번호로 가리키는 검사(`fail(…번호…)`, `>= x.length`) — `ui/desk/src/lib/data/*.ts` | 0→1 | 5(`atlas.ts` 293·301·1927·1935·2060) | 지도 문서 3(→ `fields`·`reasons` 보호), 시장 지도 `ui.market_map.v1` 2(`rows` → 최상위 `sectors` — 이번 보호에 포함) | 0 |
+  | 가동 중 데스크 응답 36개 전부 GET, `*_truncated:true` 찾기(11-01 08:4x) | 런타임 | 6 응답 | **`runtime/auto` KR·US: `pnl.holdings` 8/13·3/17, `risk_budget.by_position` 8/13·3/17, `valuation.holding_rows` 8/13·3/17** — 10-23 보호가 최상위만 막아 하위 보유 행이 잘림 → `KEPT_WHOLE` 를 모든 깊이 + `holding_rows`·`by_position` 추가(같은 브랜치) | `events.items` 428/965 · `runtime/auto` `waiting` 275/446·275/2,057 · `observing` · `timeline` = 번호 참조 없는 목록이 잘림 표지와 함께 줄어든 것(크기 문제는 P0-9·P1-2 에서 쪽 나눔), `discover` `runner.rows` 200/572 = 서버 상한(봉투 아님) |
+  **검색하지 않은 범위**: Python 데이터 작업 산출물(데스크 봉투를 거치지 않음), 웹소켓 증분(봉투와 같은 `Published` 를 쓰는지 미확인), 장중에만 커지는 응답(장 닫힌 일요일에 잼 — 장중 1회 다시 잰다).
 - [ ] **P0-2 관계망 지연** — Traces: E2. 데스크 serve 로그 SLOW_PARTS 로 원인 부분 측정 → 장전 산출물 읽기 또는 종목 단위 읽기로. 수락: 처음 열기 < 2 s, 다시 열기 < 300 ms(serve 로그 실측).
 - [ ] **P0-3 러너 후보 종목당 한 줄** — Traces: P6. 서버 쪽 묶음(종목 키, 셋업 여러 개는 `setups[]`), `FocusZone` 은 한 줄 + 셋업 수. 수락: 같은 종목 두 줄 0(시험 + 캡처).
 - [ ] **P0-4 체결 종목의 종목 등급 대조(읽기 전용)** — Traces: P4. 10-21 이후 자동 전략 체결 종목 × 그 세션 등급 증거 태그. 수락: 표(종목·날짜·패키지·등급·관문 결과) 를 이 파일에 기록. S/A 밖 체결이 있으면 원인 → 고침 태스크 추가.

@@ -317,7 +317,9 @@ fn measure(
                             items: sizes,
                         };
                         let bytes = cut.prefix_bytes(cut.items.len());
-                        if !(mark == 0 && KEPT_WHOLE.contains(&key.as_str())) {
+                        // At any depth: the account's lots live under `pnl` · `risk_budget` ·
+                        // `valuation` too (2026-11-01 KR `runtime/auto` served 8 of 13 there).
+                        if !KEPT_WHOLE.contains(&key.as_str()) {
                             lists.push(cut);
                         }
                         bytes
@@ -332,20 +334,24 @@ fn measure(
     }
 }
 
-/// Top-level lists [`fit`] never cuts.
+/// Lists [`fit`] never cuts, at any depth of a model.
 ///
 /// - The account's open lots. On 2026-10-23 the KR `runtime/auto` model (848 waiting rows) was
 ///   cut in proportion and served `positions` 7 → 3 — the desk's 진행 단계 said 보유 3 while six
-///   were held.
+///   were held. The guard then held only at the top: on 2026-11-01 the same model still served
+///   `pnl.holdings` · `risk_budget.by_position` · `valuation.holding_rows` 8 of 13 (KR) and
+///   3 of 17 (US).
 /// - Dictionaries other parts of a model point into by index (`rows[i][field]`,
 ///   `clusters[i].fields`, `sectors[i].cluster`, `why` → `reasons`, column and window orders).
 ///   On 2026-11-01 the KR sector graph (`ui.sector_graph.v1`) was cut to 19 of 26 `fields` while
 ///   its clusters still named field 19 — the desk refused the whole map as "형식 불일치" — and
 ///   the US graph served 43 of 202 fields and 3 of 12 sectors. Cutting a dictionary breaks
 ///   every reference into it; only the lists that point into it may shrink.
-const KEPT_WHOLE: [&str; 10] = [
+const KEPT_WHOLE: [&str; 12] = [
     "positions",
     "holdings",
+    "holding_rows",
+    "by_position",
     "fields",
     "clusters",
     "sectors",
@@ -864,10 +870,23 @@ mod tests {
             "positions": (0..7).map(|n| row(n, 13_000)).collect::<Vec<_>>(),
             "waiting": (0..848).map(|n| row(n, 2_600)).collect::<Vec<_>>(),
             "nested": {"positions": (0..7).map(|n| row(n, 13_000)).collect::<Vec<_>>()},
+            // 2026-11-01: the lots under `pnl` · `risk_budget` · `valuation` were cut 13 → 8.
+            "pnl": {"holdings": (0..13).map(|n| row(n, 400)).collect::<Vec<_>>()},
+            "risk_budget": {"by_position": (0..13).map(|n| row(n, 200)).collect::<Vec<_>>()},
+            "valuation": {"holding_rows": (0..13).map(|n| row(n, 150)).collect::<Vec<_>>()},
         });
         assert!(fit(&mut data, 1_000_000));
         assert_eq!(data["positions"].as_array().unwrap().len(), 7);
         assert!(data.get("positions_truncated").is_none());
+        assert_eq!(data["nested"]["positions"].as_array().unwrap().len(), 7);
+        for (outer, key) in [
+            ("pnl", "holdings"),
+            ("risk_budget", "by_position"),
+            ("valuation", "holding_rows"),
+        ] {
+            assert_eq!(data[outer][key].as_array().unwrap().len(), 13, "{outer}.{key}");
+            assert!(data[outer].get(format!("{key}_truncated")).is_none());
+        }
         assert_eq!(data["waiting_truncated"], true);
         assert!(data["waiting"].as_array().unwrap().len() < 848);
     }
