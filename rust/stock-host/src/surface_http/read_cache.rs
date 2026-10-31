@@ -34,7 +34,11 @@
 //! its refresh had worked.
 //!
 //! The version is read before the computation starts and kept with its answer, so a write that
-//! lands during a computation moves the version again. A key the desk has not asked for longest
+//! lands during a computation moves the version again. [`ReadCache::get_lazy`] reads the runner's
+//! markers only when the answer depends on them: an answer younger than `min_age` stands whatever
+//! they say, so a request inside it reads the owner's stamps alone (2026-10-31: the markers cost
+//! 50–150 ms a request over the runtime database, and the desk asks about twenty keys a poll, all
+//! answered kept). A key the desk has not asked for longest
 //! goes when the cache is full. Nothing here judges or merges: an answer is served whole, as
 //! computed.
 
@@ -192,6 +196,79 @@ where
         let Ok(version) = tokio::task::spawn_blocking(probe).await else {
             return (Err(Denied::Panicked), Served::Computed);
         };
+        self.answer(pool, route, key, freshness, version, refused, work)
+            .await
+    }
+
+    /// [`get`](Self::get) with the version read in two parts: `owner` (the owner's ledgers'
+    /// stamps) on every request, `runner` (the runner's change markers) only when the answer
+    /// depends on it — not for a kept answer younger than `min_age` over the same ledgers, which
+    /// [`get`](Self::get) serves as current whatever the markers say. Same answers, same
+    /// [`Served`], one marker read fewer per request inside `min_age`.
+    ///
+    /// # Errors
+    ///
+    /// [`get`](Self::get)'s.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn get_lazy<O, R, F>(
+        self: &Arc<Self>,
+        pool: &'static Pool,
+        route: &'static str,
+        key: K,
+        freshness: Freshness,
+        owner: O,
+        runner: R,
+        refused: Refusal<V>,
+        work: F,
+    ) -> (Result<Arc<V>, Denied>, Served)
+    where
+        O: FnOnce() -> Vec<i64> + Send + 'static,
+        R: FnOnce() -> Vec<i64> + Send + 'static,
+        F: FnOnce() -> V + Send + 'static,
+    {
+        let Ok(owner) = tokio::task::spawn_blocking(owner).await else {
+            return (Err(Denied::Panicked), Served::Computed);
+        };
+        if let Some(value) = self.standing(&key, &owner, freshness) {
+            return (Ok(value), Served::Fresh);
+        }
+        let Ok(runner) = tokio::task::spawn_blocking(runner).await else {
+            return (Err(Denied::Panicked), Served::Computed);
+        };
+        let version = Version { runner, owner };
+        self.answer(pool, route, key, freshness, version, refused, work)
+            .await
+    }
+
+    /// The kept answer of `key` when it is current whatever the runner's markers say: over the
+    /// same ledgers and younger than both `min_age` and `max_age` ([`step`](Self::step)'s rule).
+    fn standing(&self, key: &K, owner: &[i64], freshness: Freshness) -> Option<Arc<V>> {
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = slots.get_mut(key)?;
+        let kept = slot.kept.as_ref()?;
+        let age = kept.at.elapsed();
+        if kept.version.owner != owner || age >= freshness.min_age || age >= freshness.max_age {
+            return None;
+        }
+        let value = Arc::clone(&kept.value);
+        slot.asked = Instant::now();
+        Some(value)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn answer<F>(
+        self: &Arc<Self>,
+        pool: &'static Pool,
+        route: &'static str,
+        key: K,
+        freshness: Freshness,
+        version: Version,
+        refused: Refusal<V>,
+        work: F,
+    ) -> (Result<Arc<V>, Denied>, Served)
+    where
+        F: FnOnce() -> V + Send + 'static,
+    {
         let mut work = Some(work);
         loop {
             let step = self.step(pool, route, &key, &version, freshness, refused, &mut work);
@@ -611,7 +688,11 @@ mod tests {
                 },
             )
             .await;
-        assert!(started.elapsed() < Duration::from_millis(200), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            started.elapsed()
+        );
         assert_eq!(*slow.0.ok().unwrap(), 1);
         match slow.1 {
             Served::Stale(staleness) => {
@@ -706,6 +787,89 @@ mod tests {
                 .failure
                 .is_none()
         );
+    }
+
+    /// `get_lazy` reads the runner's markers only once the answer depends on them: inside
+    /// `min_age` not at all (served current, as `get` would whatever they said); past it a moved
+    /// marker serves the kept answer stale and recomputes, an unmoved one serves it current; an
+    /// owner write inside `min_age` is still waited for — with the markers read for its version.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_runner_markers_are_read_only_when_the_answer_depends_on_them() {
+        static PROBES: AtomicUsize = AtomicUsize::new(0);
+        let cache: Arc<ReadCache<&'static str, u32>> = Arc::new(ReadCache::new(8));
+        let ask = |freshness: Freshness, runner: i64, owner: i64, value: u32| {
+            let cache = Arc::clone(&cache);
+            async move {
+                cache
+                    .get_lazy(
+                        pool(),
+                        "t",
+                        "k",
+                        freshness,
+                        move || vec![owner],
+                        move || {
+                            PROBES.fetch_add(1, Ordering::SeqCst);
+                            vec![runner]
+                        },
+                        |_| None,
+                        move || value,
+                    )
+                    .await
+            }
+        };
+        let settle = |cache: Arc<ReadCache<&'static str, u32>>| async move {
+            while cache
+                .slots
+                .lock()
+                .unwrap()
+                .get("k")
+                .is_some_and(|s| s.flight.is_some())
+            {
+                tokio::task::yield_now().await;
+            }
+        };
+        let calm = Freshness {
+            min_age: Duration::from_secs(600),
+            max_age: Duration::from_secs(900),
+        };
+        // nothing kept: the markers are read (the computation's version)
+        let first = ask(calm, 1, 0, 1).await;
+        assert_eq!((*first.0.ok().unwrap(), first.1), (1, Served::Computed));
+        assert_eq!(PROBES.load(Ordering::SeqCst), 1);
+        // inside min_age: current without a marker read, though they moved
+        for _ in 0..20 {
+            let kept = ask(calm, 9, 0, 2).await;
+            assert_eq!((*kept.0.ok().unwrap(), kept.1), (1, Served::Fresh));
+        }
+        assert_eq!(PROBES.load(Ordering::SeqCst), 1);
+        // past min_age with unmoved markers: read, and current
+        let unmoved = ask(FRESH, 1, 0, 3).await;
+        assert_eq!((*unmoved.0.ok().unwrap(), unmoved.1), (1, Served::Fresh));
+        assert_eq!(PROBES.load(Ordering::SeqCst), 2);
+        // past min_age with moved markers: the kept answer stale, one recomputation
+        let moved = ask(FRESH, 2, 0, 4).await;
+        assert_eq!(*moved.0.ok().unwrap(), 1);
+        assert!(matches!(moved.1, Served::Stale(_)), "{:?}", moved.1);
+        settle(Arc::clone(&cache)).await;
+        assert_eq!(cache.peek(&"k").map(|v| *v), Some(4));
+        let now_current = ask(FRESH, 2, 0, 5).await;
+        assert_eq!(
+            (*now_current.0.ok().unwrap(), now_current.1),
+            (4, Served::Fresh)
+        );
+        // an owner write inside min_age is waited for, its version read whole
+        let before = PROBES.load(Ordering::SeqCst);
+        let owned = ask(calm, 2, 1, 6).await;
+        assert_eq!((*owned.0.ok().unwrap(), owned.1), (6, Served::Computed));
+        assert_eq!(PROBES.load(Ordering::SeqCst), before + 1);
+        // past max_age even inside min_age: stale and recomputed (never served as current)
+        let expired = Freshness {
+            min_age: Duration::from_secs(600),
+            max_age: Duration::ZERO,
+        };
+        let old = ask(expired, 2, 1, 7).await;
+        assert_eq!(*old.0.ok().unwrap(), 6);
+        assert!(matches!(old.1, Served::Stale(_)), "{:?}", old.1);
     }
 
     /// The owner's ledgers moved: the request waits for the recomputation and gets the new answer.

@@ -1411,14 +1411,16 @@ where
             None,
         ),
         Some(freshness) => {
-            let probe = Arc::clone(&state.store);
+            let owner = Arc::clone(&state.store);
+            let runner = Arc::clone(&state.store);
             let (answer, served) = Arc::clone(state.store.runtime_answers())
-                .get(
+                .get_lazy(
                     super::blocking::reads(),
                     schema,
                     key,
                     freshness,
-                    move || runtime_version(&probe),
+                    move || runtime_owner_stamps(&owner),
+                    move || runtime_runner_marks(&runner),
                     |answer| match answer {
                         Err(Refused::Unavailable(message)) => Some(message.clone()),
                         _ => None,
@@ -1552,20 +1554,72 @@ fn runtime_key(pairs: &[(String, String)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// What a kept runner answer was computed over: the deployments' change markers
-/// ([`runtime::read::change_marks`]) and the owner's own ledgers — the alert mutes and the
-/// interest list (with their `-wal`), whose write is waited for, never answered stale.
-fn runtime_version(store: &Store) -> super::read_cache::Version {
+/// What a kept runner answer was computed over, the owner's part: the owner's own ledgers — the
+/// alert mutes and the interest list (with their `-wal`), whose write is waited for, never
+/// answered stale. Four file stamps: read on every request.
+fn runtime_owner_stamps(store: &Store) -> Vec<i64> {
     let root = store.repo_root();
     let mut owner = Vec::new();
     for db in [super::alert_mute::DB_FILE, super::interest_list::DB_FILE] {
         owner.extend(runtime::read::file_stamp(&root.join(db)));
         owner.extend(runtime::read::file_stamp(&root.join(format!("{db}-wal"))));
     }
-    super::read_cache::Version {
-        runner: runtime::read::change_marks(&store.runtime_config().state_dirs),
-        owner,
+    owner
+}
+
+/// How long one read of the runner's change markers answers every key that asks
+/// ([`runtime_runner_marks`]).
+const RUNNER_MARKS_REUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The runner's part: the deployments' change markers ([`runtime::read::change_marks`], 50–150 ms
+/// over the runtime database, 2026-10-31), read only when a kept answer is past its `min_age`
+/// ([`super::read_cache::ReadCache::get_lazy`]) and then once for every key that asks within
+/// [`RUNNER_MARKS_REUSE`] — the desk polls about twenty keys at once, and each read them alone.
+/// A reused read is at most that old: as a computation's version it is from before the
+/// computation (a write since moves the markers again, the rule `read_cache` keeps); as a
+/// comparison it sees a write at most that late. A read that is running is waited for, not
+/// repeated.
+fn runtime_runner_marks(store: &Store) -> Vec<i64> {
+    static LAST: Mutex<Option<MarksRead>> = Mutex::new(None);
+    reuse_marks(
+        &LAST,
+        &store.runtime_config().state_dirs,
+        std::time::Instant::now(),
+        RUNNER_MARKS_REUSE,
+        runtime::read::change_marks,
+    )
+}
+
+/// One read of the runner's change markers: when, over which state directories, what.
+struct MarksRead {
+    at: std::time::Instant,
+    dirs: Vec<PathBuf>,
+    marks: Vec<i64>,
+}
+
+/// The markers `last` holds when they are of `dirs` and younger than `reuse` at `now`, else
+/// `read`'s (kept in `last`); the lock is held through the read, so concurrent askers share it.
+fn reuse_marks(
+    last: &Mutex<Option<MarksRead>>,
+    dirs: &[PathBuf],
+    now: std::time::Instant,
+    reuse: std::time::Duration,
+    read: impl FnOnce(&[PathBuf]) -> Vec<i64>,
+) -> Vec<i64> {
+    let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(held) = last.as_ref()
+        && held.dirs == dirs
+        && now.saturating_duration_since(held.at) < reuse
+    {
+        return held.marks.clone();
     }
+    let marks = read(dirs);
+    *last = Some(MarksRead {
+        at: now,
+        dirs: dirs.to_vec(),
+        marks: marks.clone(),
+    });
+    marks
 }
 
 async fn runtime_lane(
@@ -2667,6 +2721,33 @@ impl Assets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One read of the runner's markers answers every asker within the reuse window, over the
+    /// same state directories; past it, or for other directories, they are read again and a move
+    /// is seen — a reused read is never older than the window.
+    #[test]
+    fn the_runner_markers_are_reused_within_the_window_only() {
+        use std::time::{Duration, Instant};
+        let last: Mutex<Option<MarksRead>> = Mutex::new(None);
+        let dirs = vec![PathBuf::from("a")];
+        let window = Duration::from_secs(1);
+        let start = Instant::now();
+        let reads = std::cell::Cell::new(0);
+        let ask = |dirs: &[PathBuf], at: Instant, marks: i64| {
+            reuse_marks(&last, dirs, at, window, |_| {
+                reads.set(reads.get() + 1);
+                vec![marks]
+            })
+        };
+        assert_eq!(ask(&dirs, start, 1), vec![1]);
+        // the store moved, inside the window: the held read (at most a window late)
+        assert_eq!(ask(&dirs, start + Duration::from_millis(999), 2), vec![1]);
+        // past the window: read again, the move seen
+        assert_eq!(ask(&dirs, start + window, 2), vec![2]);
+        // other state directories: never another's read
+        assert_eq!(ask(&[PathBuf::from("b")], start + window, 3), vec![3]);
+        assert_eq!(reads.get(), 3);
+    }
 
     /// The slow lists and alert feed stand 30 s; the other runner reads 5 s; the live reads are
     /// not kept.
