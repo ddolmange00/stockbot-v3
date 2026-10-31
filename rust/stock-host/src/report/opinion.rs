@@ -327,7 +327,10 @@ mod tests {
         assert_eq!(out_of_scope_key(&plan_only), None);
         for (bad, key) in [
             (json!({"holding": {"qty": 3}}), "holding"),
-            (json!({"plan": {"basis": {"account": {"code": "REFERENCE_ACCOUNT"}}}}), "account"),
+            (
+                json!({"plan": {"basis": {"account": {"code": "REFERENCE_ACCOUNT"}}}}),
+                "account",
+            ),
             (json!({"plan": [{"avg_price": "51000"}]}), "avg_price"),
             (json!({"outlook": {"EVAL_AMOUNT": 1}}), "EVAL_AMOUNT"),
             (json!({"x": {"today_pnl": 1}}), "today_pnl"),
