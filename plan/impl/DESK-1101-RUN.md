@@ -123,6 +123,8 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 
 ## P0 — 버그·연결·등록 (결정과 무관, 먼저)
 
+- [ ] **P0-0 데스크 캡처 도구** — 세션 임시 폴더의 CDP 캡처 스크립트를 `scripts/ops/desk_shot.mjs` 로 옮긴다(모바일 에뮬레이션·`scrollWidth` 측정·`maxH`). P0-1·P0-9 수락 검증이 이걸 쓴다. 수락: 1707×950·390×844 두 캡처 + `sw == cw` 출력.
+
 - [ ] **P0-1 시장 지도 '형식 불일치'** — Traces: DESK-1101 E1. Files 시작점: `ui/desk/src/lib/pages/atlas/`, `ui/desk/src/lib/data/protocol.ts`, `rust/stock-host/src/surface_http/` atlas 경로. 절차: root-cause-trace(서버 응답 스키마 vs 화면 파서, 판본 문자열) → 고침 → 계약 골든 시험. 수락: `/brief/map` 국장·미장 지도·흐름이 렌더(1707×950·390×844 캡처), 파서 시험 통과.
 - [ ] **P0-2 관계망 지연** — Traces: E2. 데스크 serve 로그 SLOW_PARTS 로 원인 부분 측정 → 장전 산출물 읽기 또는 종목 단위 읽기로. 수락: 처음 열기 < 2 s, 다시 열기 < 300 ms(serve 로그 실측).
 - [ ] **P0-3 러너 후보 종목당 한 줄** — Traces: P6. 서버 쪽 묶음(종목 키, 셋업 여러 개는 `setups[]`), `FocusZone` 은 한 줄 + 셋업 수. 수락: 같은 종목 두 줄 0(시험 + 캡처).
@@ -142,15 +144,15 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - [ ] **P1-3 레벨 메뉴 + 검증기** — Traces: §4-4. I-2 생성(존·level map·스윙·이평·ATR 배수·셋업 기본값). 검증기: 손절 < 무효 ≤ 진입 < 목표, 변동성 기반 최소 손절 거리(기존 정책 함수), 사다리 불변식(수량 비증가·가격 엄격 하강·rung 당 주문 하나), 손익비 하한 = 패키지 정책값, 기존 주문 검사. 시험: 칸마다 위반 사례 → 원래 수치 유지.
 - [ ] **P1-4 AI 요청 종류·묶음·프롬프트·검사기** — Traces: §4-1–4-6. 리포트 워커에 `MARKET_READ`·`CANDIDATE_REVIEW`·`PM_PASS`·`INSIGHT`·`TRADE_REVIEW` 추가, 묶음 생성(근거 id, 범위 a 금지 키 검사), 시스템 프롬프트 파일(`config/ai_selection/` 판본 관리 — 트레이더 체크리스트·확신도 정의·숫자 금지 규칙·반대 논거 필수), 스키마 강제(I-3), 검사기 확장(메뉴 id·FINAL 만 rank·PM 승격 금지). 모델 `claude-opus-5-5`, effort high, 스트리밍, `fallbacks:"default"`. 시험: 고정 묶음 + 녹화 응답(네트워크 없음)으로 파서·검사기, 금지 키 0.
 - [ ] **P1-5 러너 입력 `ai_selection.v1` + 관문 + AI 시나리오 판본 + fallback** — Traces: I-4·I-5, 결정 1·5. 워커가 배치 끝에 원자 쓰기, 러너 계획 단계가 읽어 `GATE_AI_NOT_FINAL` / `AI_FALLBACK_RULE`. 계약 개정 같은 커밋: AGENTS.md:25 · ARCHITECTURE.md:25·275·278 · PLAN.md:24 BP-8 · plan/UI.md A3 · STRATEGY.md 후보 선정 절 · COMPANY-REPORT.md:10 · FIX-1025 E15/O12 문구. 시험: FINAL/WATCH/REJECT/행 없음/파일 없음/마감 초과 6사례.
-- [ ] **P1-6 일정 앞당김** — Traces: 결정 6, §3-2. (a) 국장 일봉 일치 검증: KIS KRX 단독 일봉(장 마감 뒤 18:30) vs 다음 날 KRX 공식 일봉 5세션 → 통과하면 국장 본 선정을 전날 저녁(목표 19:30 완료), 실패하면 지금 08:15 유지 + 병렬화로 08:25 전 완료. (b) 미장 체인을 KST 저녁 이른 시간(목표 20:00 완료). (c) 장전 갱신: 밤사이 중대 변화 종목만 재검수, 마감 국장 08:25 · 미장 08:20 ET. 예약 작업은 등록 스크립트로(P0-5 묶음). 수락: 5세션 일치 표, 사흘 연속 마감 전 COMPLETE.
-- [ ] **P1-7 캐시·무효화** — Traces: §4-7. 키 (시장, 종목, 셋업 id, 시나리오 판본). 다시 부름 = 새 셋업·무효화(정민님) + 중대 공시·실적(💡, 기본 켬 — 끄려면 설정). 데스크는 저장본 + 분석 일시. 수락: 같은 키 두 번째 배치에서 호출 0(usage 행 수 시험).
+- [ ] **P1-6 일정 앞당김** — Traces: 결정 6, §3-2. (a) 국장 일봉 일치 검증: KIS KRX 단독 일봉(장 마감 뒤 18:30) vs 다음 날 KRX 공식 일봉 5세션 → 통과하면 국장 본 선정을 전날 저녁(목표 19:30 완료), 실패하면 지금 08:15 유지 + 병렬화로 08:25 전 완료. (b) 미장 체인을 KST 저녁 이른 시간(목표 20:00 완료). (c) 장전 갱신: 밤사이 중대 변화 종목만 재검수, 마감 국장 08:25 · 미장 08:20 ET. 예약 작업은 등록 스크립트로(P0-5 묶음). 수락: 5세션 일치 표, 사흘 연속 마감 전 COMPLETE. 국장 일치 검증은 영업일 5일이 필요해 빨라야 11-07 장 마감 뒤 판정 — 그 전까지 국장은 08:15 체인 + 병렬화로 08:25 전 완료가 임시 경로, 미장 앞당김은 바로.
+- [ ] **P1-7 캐시·무효화** — Traces: §4-7. 키 (시장, 종목, 셋업 id, 시나리오 판본). 다시 부름 = 새 셋업·무효화(정민님 지시, 이 둘만 기본). 중대 공시·실적 때 다시 부르기는 💡 제안 — **기본 끔**, 정민님이 켜라고 할 때만 설정으로 켠다. 데스크는 저장본 + 분석 일시. 수락: 같은 키 두 번째 배치에서 호출 0(usage 행 수 시험).
 - [ ] **P1-8 비용 상한·표시** — Traces: 결정 4. `config/company_report.v1.json` 예산에 일 상한 $10(국장+미장) 추가, 월 $200 유지, 상한 도달 → `AI_BUDGET_EXHAUSTED` → fallback. 시스템 › 상태에 일·월 사용액. 수락: 상한 시험.
 - [ ] **P1-9 측정** — Traces: §4-9. 날마다 AI FINAL vs WATCH·REJECT(S/A) 3·5·10세션 초과수익·손절률·MFE, AI 시나리오 vs 원래 시나리오 반사실. 수락: 표 생성 시험 + 데스크 수익 탭 연결(P2-6).
 - [ ] **P1-10 설치 전 실제 규모 시험** — 10-20 지시. shadow_replay 1회 + AI 배치 실제 규모 1회(실제 API, 비용 기록). 수락: 마감 시각 안 완료, 메모리 기록. 그다음 설치.
 
 ## P2 — 데스크 화면 (시안 → 선택 → 구현)
 
-- [ ] **P2-0 검수 도구·레퍼런스** — `scripts/ops/desk_shot.mjs`(CDP 모바일 에뮬레이션 캡처, 가로 넘침 측정) 저장소로. 페이지마다 같은 상황 레퍼런스 2–4곳 캡처 표(`.design/refs/`).
+- [ ] **P2-0 레퍼런스** — 페이지마다 같은 상황 레퍼런스 2–4곳 캡처 표(`.design/refs/`). 캡처 도구는 P0-0.
 - [ ] **P2-1 시안** — 후보(목록·팝업) → 종목분석(AI 인사이트) → 오늘 → 포트폴리오 → 수익, PC 1707×950 + 폰 390×844, 2–3안씩 아티팩트 → 정민님 선택 기록(`design-feedback.md`). **선택 전 해당 페이지 코드 수정 없음**(백엔드는 계속).
 - [ ] **P2-2 자동매매 › 후보**(셋업 개명) — DESK-1101 §5-4. 기본 열 종목·AI 최종 등급·셋업·상태·진입가·현재가, 팝업(시나리오 AI 전/후·근거·점수 카드·AI 해석·세 등급·[관심에 담기]), 묶음·페이지, 진행 단계 맨 위, 섹터-보유 제거(→ 포트폴리오).
 - [ ] **P2-3 종목 › 종목분석** — §5-8. 탭 순서, AI 인사이트(진행 단계·흐르는 글·저장본 일시·[다시 분석]), 분석 리포트/AI 인사이트 경계, 방법론 문구 → 근거 접힘, 사업 부문 차트(+ P2-3a 부문 표 LLM 추출 `EXTRACT` + 합계 = 총매출 검사기), 표↔차트 짝, E3·E4·E5 제거.
@@ -177,8 +179,8 @@ P0(전부 독립, 병렬 가능하나 cargo 는 맥 1개씩) → P1-1 → P1-2 �
 |---|---|---|
 | Rust 시험·clippy | `bash /c/t/mac-slots/macrun.sh desk1101-<task> <worktree> <branch> "cargo test -p stock-host <filter>" "cargo clippy -p stock-host --all-targets -- -D warnings"` | `EXIT 0` 두 줄, 실패 시험 0 |
 | UI 시험 | `bash /c/t/mac-slots/macrun.sh desk1101-ui <worktree> <branch> "UI:pnpm vitest run"` | `EXIT 0` |
-| 범위 (a) | `cargo test -p stock-host report_bundle_forbidden_keys` | 금지 키 0 |
-| AI 관문 | `cargo test -p stock-host ai_selection_gate` | 6사례 통과 |
+| 범위 (a) | `cargo test -p stock-host report_bundle_forbidden_keys` (시험 이름은 P0-6 에서 만듦) | 금지 키 0 |
+| AI 관문 | `cargo test -p stock-host ai_selection_gate` (시험 이름은 P1-5 에서 만듦) | 6사례 통과 |
 | 데스크 실화면 | `MSYS_NO_PATHCONV=1 node scripts/ops/desk_shot.mjs 9333 <out> <name> 1707 950 0 30000 /auto` 외 4폭 | `sw == cw`(가로 넘침 0), 금지 문구 0 |
 | 데스크 응답 | `data/state/logs/desk/serve-<date>.log` SLOW 집계 | P0-9 수락 수치 |
 | 설치 | `C:\stock\logs\deploy-<stamp>.log` 끝 | `ok = true`, `done exit 0` |
@@ -198,7 +200,7 @@ P0(전부 독립, 병렬 가능하나 cargo 는 맥 1개씩) → P1-1 → P1-2 �
 | §3 파이프라인 | P1-1 – P1-6 |
 | §4 AI | P1-3 – P1-9 |
 | §5 화면 | P2-0 – P2-7 |
-| §6 0단계 | P0-1 – P0-11 |
+| §6 0단계 | P0-0 – P0-11 |
 | §7 최적화 | P3 |
 빈칸 0.
 **플레이스홀더**: `TBD`·`TODO`·`나중에` 0건(`grep -nE "TBD|TODO|나중에" plan/impl/DESK-1101-RUN.md` 0). 코드 수준 세부는 착수 시 태스크 아래 `#### 세부` 로 추가한다는 규칙이 이 계획의 구조다.
