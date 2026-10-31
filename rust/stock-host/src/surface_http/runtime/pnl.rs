@@ -1132,7 +1132,7 @@ pub fn date_fills(
                 .entry(day)
                 .or_default()
                 .entry(fill.instrument_id.clone())
-                .or_insert_with(Sales::default);
+                .or_default();
             match (sale.realized.add(fill.realized), sale.basis.add(fill.basis)) {
                 (Some(realized), Some(basis)) => {
                     sale.realized = realized;
