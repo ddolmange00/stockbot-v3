@@ -27,10 +27,21 @@
   let { market, env, error }: { market: BriefMarket; env: ListsEnvelope | null; error: string | null } = $props();
 
   const block = $derived(env?.data.candidate ?? null);
-  const rows = $derived.by((): ListRow[] => {
-    const items = block?.items ?? [];
-    return [...items].sort((a, b) => (a.arm_distance_atr_ppm ?? Infinity) - (b.arm_distance_atr_ppm ?? Infinity)).slice(0, 12);
+  /** 종목 하나 = 한 줄(2026-11-01 정민님 "SK가스 4줄" — 패키지마다 시나리오가 따로라 같은 종목이 여러 줄로 섰다).
+   *  진입선이 가장 가까운 시나리오가 그 줄, 나머지 수는 `more`. 정렬·묶음만 — 값은 서버 행 그대로. */
+  const grouped = $derived.by((): { row: ListRow; more: number }[] => {
+    const items = [...(block?.items ?? [])].sort((a, b) => (a.arm_distance_atr_ppm ?? Infinity) - (b.arm_distance_atr_ppm ?? Infinity));
+    const byKey = new Map<string, { row: ListRow; more: number }>();
+    for (const r of items) {
+      const key = r.symbol ?? r.instrument_id;
+      const seen = byKey.get(key);
+      if (seen) seen.more += 1;
+      else byKey.set(key, { row: r, more: 0 });
+    }
+    return [...byKey.values()];
   });
+  const rows = $derived(grouped.slice(0, 12).map((g) => g.row));
+  const moreOf = $derived(new Map(grouped.map((g) => [g.row.candidate_id, g.more])));
   /** 러너 열린 후보 수 — 후보 모델 러너 레인 합(서버 값). 레인이 없으면 null. */
   const openCount = $derived.by(() => {
     const lanes = desk.candidates.env?.data.markets[market]?.runner?.lanes ?? null;
@@ -78,16 +89,8 @@
     return `${sign}${(Math.abs(bp) / 100).toFixed(2)}%`;
   }
   const waitName = (r: CandidateRow) => r.name ?? r.symbol ?? r.instrument_id;
-  /** 폰 요약 행 — 같은 종목의 후보가 여럿이면(셋업마다 한 후보) 가장 가까운 하나만. */
-  const briefRows = $derived.by(() => {
-    const seen = new Set<string>();
-    return rows.filter((r) => {
-      const key = r.symbol ?? r.instrument_id;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    }).slice(0, 6);
-  });
+  /** 폰 요약 행 — `rows` 가 이미 종목당 한 줄. */
+  const briefRows = $derived(rows.slice(0, 6));
   const atr = (ppm: number | null) => (ppm === null ? null : ppm / 1_000_000);
   /** 눈금 0 · 0.5 · 1.0 · 1.5 ATR 위 점 위치(배치 기하만). */
   const dotX = (d: number) => `${(Math.max(0, Math.min(1.5, d)) / 1.5) * 100}%`;
@@ -163,7 +166,7 @@
           </span>
           <span class="gr r" use:tip={r.grade === null ? null : '등급(서버)'}>{r.grade ?? ''}</span>
           <span class="sub">
-            {#if r.playbook}<span>{say('playbook', r.playbook, r.playbook)}</span> · {/if}<span class="tv-tag {stateTone(r.entry_state)}">{say('entryState', r.entry_state, r.entry_state)}</span>
+            {#if r.playbook}<span>{say('playbook', r.playbook, r.playbook)}</span>{#if (moreOf.get(r.candidate_id) ?? 0) > 0}<span> 외 셋업 {moreOf.get(r.candidate_id)}</span>{/if} · {/if}<span class="tv-tag {stateTone(r.entry_state)}">{say('entryState', r.entry_state, r.entry_state)}</span>
             {#if r.entry !== null} · <span class="tnum">진입 {priceText(r.entry)}</span>{/if}
             {#if r.stop !== null} · <span class="tnum">손절 {priceText(r.stop)}</span>{/if}
             {#if r.structure_floor !== null} · <span class="tnum">무효 {priceText(r.structure_floor)}</span>{/if}
@@ -171,7 +174,7 @@
         </li>
       {/each}
     </ul>
-    <p class="tv-mut foot">눈금 0 · 0.5 · 1.0 · 1.5 ATR · 목록 {block.count ?? rows.length}종목 중 {rows.length}</p>
+    {#if grouped.length > rows.length}<p class="tv-mut foot">{grouped.length}종목 중 {rows.length}</p>{/if}
   {/if}
   {/snippet}
 </Zone>
