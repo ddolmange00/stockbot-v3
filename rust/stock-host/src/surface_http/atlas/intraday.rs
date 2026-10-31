@@ -47,7 +47,8 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::{Value, json};
 use stock_domain::market::MarketId;
@@ -297,14 +298,84 @@ pub fn read_for(state_dir: &Path, market: MarketId, since_ns: i64) -> SweepSnaps
     read_store(state_dir, &[market], since_ns)
 }
 
-fn read_store(state_dir: &Path, markets: &[MarketId], since_ns: i64) -> SweepSnapshot {
-    let path = state_dir.join(SWEEP_STORE_FILE);
-    let mtime = std::fs::metadata(&path)
+/// One market's read [`read_for_kept`] keeps between answers.
+struct KeptSweep {
+    /// The store's newest cycle id when it was read.
+    generation: i64,
+    /// The store file's stamp `source.files` carries.
+    mtime: Option<String>,
+    /// The index-minute floor it was read with.
+    since_ns: i64,
+    snapshot: Arc<SweepSnapshot>,
+}
+
+fn kept_sweeps() -> &'static Mutex<HashMap<(PathBuf, &'static str), KeptSweep>> {
+    static KEPT: OnceLock<Mutex<HashMap<(PathBuf, &'static str), KeptSweep>>> = OnceLock::new();
+    KEPT.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// [`read_for`], kept between answers: the portfolio panel and the lists read every
+/// position's sweep mark through it, and before this every answer re-read the market's whole
+/// `stock_latest` (KR ≈ 2,700 rows) and its index minutes for a dozen marks.
+///
+/// What it answers is what [`read_for`] would: the store changes only through a cycle's
+/// write, which adds a `cycle` row in the same transaction, so while the newest cycle id and
+/// the file's stamp stand, `stock_latest` and the newest cycles are what was read. The index
+/// minutes are the one part that depends on `since_ns`; a kept read is reused only when its
+/// floor is no later and it found no minute — a later floor over the same rows finds none
+/// either (the panel's floor is the answer's own clock, so a minute is rarely after it). Pruning
+/// drops only old minutes and old cycle rows, never the newest. A blank read is never kept.
+pub fn read_for_kept(state_dir: &Path, market: MarketId, since_ns: i64) -> Arc<SweepSnapshot> {
+    let key = (state_dir.to_path_buf(), market.code());
+    let mtime = store_mtime(&state_dir.join(SWEEP_STORE_FILE));
+    let generation = SweepReader::open(state_dir)
+        .ok()
+        .flatten()
+        .and_then(|reader| reader.generation().ok());
+    if let Some(generation) = generation {
+        let kept = kept_sweeps().lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(held) = kept.get(&key) {
+            let rows = held.snapshot.rows(market.code());
+            if held.generation == generation
+                && held.mtime == mtime
+                && held.since_ns <= since_ns
+                && rows.index_latest.is_empty()
+                && rows.index_series.is_empty()
+            {
+                return Arc::clone(&held.snapshot);
+            }
+        }
+    }
+    let snapshot = Arc::new(read_for(state_dir, market, since_ns));
+    let mut kept = kept_sweeps().lock().unwrap_or_else(|p| p.into_inner());
+    if snapshot.blank.is_none() && Some(snapshot.generation) == generation {
+        kept.insert(
+            key,
+            KeptSweep {
+                generation: snapshot.generation,
+                mtime,
+                since_ns,
+                snapshot: Arc::clone(&snapshot),
+            },
+        );
+    } else {
+        kept.remove(&key);
+    }
+    snapshot
+}
+
+fn store_mtime(path: &Path) -> Option<String> {
+    std::fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .and_then(|d| i64::try_from(d.as_micros()).ok())
-        .and_then(rfc3339_micros);
+        .and_then(rfc3339_micros)
+}
+
+fn read_store(state_dir: &Path, markets: &[MarketId], since_ns: i64) -> SweepSnapshot {
+    let path = state_dir.join(SWEEP_STORE_FILE);
+    let mtime = store_mtime(&path);
     let file = |status: SourceStatus, blank: Option<String>| SourceFile {
         name: "live_sweep",
         path: path.display().to_string(),
@@ -1226,6 +1297,115 @@ mod tests {
         assert!(in_session(Some("CLOSE_AUCTION")));
         assert!(!in_session(Some("AFTER_HOURS")));
         assert_eq!(cycle_ns("US"), 90_000_000_000);
+    }
+
+    fn same_rows(a: &MarketRows, b: &MarketRows) {
+        assert_eq!(a.stocks, b.stocks);
+        assert_eq!(a.index_latest, b.index_latest);
+        assert_eq!(a.index_series, b.index_series);
+        assert_eq!(a.stock_cycle, b.stock_cycle);
+        assert_eq!(a.index_cycle, b.index_cycle);
+    }
+
+    fn same_snapshot(a: &SweepSnapshot, b: &SweepSnapshot) {
+        assert_eq!(a.generation, b.generation);
+        same_rows(&a.kr, &b.kr);
+        same_rows(&a.us, &b.us);
+        assert_eq!(a.file, b.file);
+        assert_eq!(a.blank, b.blank);
+    }
+
+    #[test]
+    fn a_kept_sweep_read_is_the_fresh_read_until_a_cycle_lands() {
+        use stock_stream::live::sweep::{IndexQuote, StockQuote, SweepStore};
+        let dir = std::env::temp_dir().join(format!("sweep-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        // No store: blank, never kept.
+        let none = read_for_kept(&dir, MarketId::Kr, 0);
+        same_snapshot(&none, &read_for(&dir, MarketId::Kr, 0));
+        assert!(none.blank.is_some());
+        let mut store = SweepStore::open(&dir).expect("open");
+        let cycle = |at: i64, tier: SweepTier| CycleRecord {
+            id: 0,
+            market: MarketId::Kr,
+            tier,
+            started_ns: at,
+            finished_ns: at + 1,
+            asked: 1,
+            answered: 1,
+            failed: 0,
+            rate_limited: 0,
+            quiet: false,
+            basis: "b".into(),
+            note: None,
+        };
+        let quote = |price: i64| StockQuote {
+            code: "005930".into(),
+            price: Some(price),
+            price_scale: 0,
+            prev_close: Some(100),
+            change_bp: Some(10),
+            volume: None,
+            turnover: None,
+            missing: vec![],
+        };
+        store
+            .write(
+                &cycle(10, SweepTier::Stock),
+                &[(quote(101), 61_000_000_000)],
+                &[],
+            )
+            .expect("w1");
+        let index = IndexQuote {
+            code: "0001".into(),
+            value: Some(1),
+            change_bp: Some(5),
+            adv: None,
+            dec: None,
+            unch: None,
+            limit_up: None,
+            limit_down: None,
+            missing: vec![],
+        };
+        store
+            .write(
+                &cycle(20, SweepTier::Index),
+                &[],
+                &[(index, 120_000_000_000)],
+            )
+            .expect("w2");
+        // A floor after every minute: kept, and the same answer for a later floor.
+        let late = 200_000_000_000;
+        let first = read_for_kept(&dir, MarketId::Kr, late);
+        let again = read_for_kept(&dir, MarketId::Kr, late + 1);
+        assert!(
+            Arc::ptr_eq(&first, &again),
+            "an unmoved store is not re-read"
+        );
+        same_snapshot(&again, &read_for(&dir, MarketId::Kr, late + 1));
+        // An earlier floor (minutes the kept read never saw): read again, and equal to fresh.
+        let early = read_for_kept(&dir, MarketId::Kr, 0);
+        assert!(!Arc::ptr_eq(&first, &early));
+        assert_eq!(early.kr.index_latest.len(), 1);
+        same_snapshot(&early, &read_for(&dir, MarketId::Kr, 0));
+        // A read that found minutes is not reused even for the same floor.
+        assert!(!Arc::ptr_eq(&early, &read_for_kept(&dir, MarketId::Kr, 0)));
+        // A cycle lands: the next read sees it.
+        let kept = read_for_kept(&dir, MarketId::Kr, late);
+        store
+            .write(
+                &cycle(30, SweepTier::Stock),
+                &[(quote(105), 300_000_000_000)],
+                &[],
+            )
+            .expect("w3");
+        let moved = read_for_kept(&dir, MarketId::Kr, late);
+        assert!(!Arc::ptr_eq(&kept, &moved));
+        assert_eq!(moved.kr.stocks["005930"].quote.price, Some(105));
+        same_snapshot(&moved, &read_for(&dir, MarketId::Kr, late));
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

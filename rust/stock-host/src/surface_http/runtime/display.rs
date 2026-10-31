@@ -892,16 +892,16 @@ impl<'a> Book<'a> {
             } else {
                 MarketId::Kr
             };
-            Arc::new(match self.config.state_dirs.first() {
-                Some(dir) => intraday::read_for(dir, id, self.now_ns),
-                None => SweepSnapshot {
+            match self.config.state_dirs.first() {
+                Some(dir) => intraday::read_for_kept(dir, id, self.now_ns),
+                None => Arc::new(SweepSnapshot {
                     blank: Some(
                         "러너 상태 폴더(--runtime-state) 미지정 — 시세 스윕 저장소를 찾을 곳 없음"
                             .into(),
                     ),
                     ..SweepSnapshot::default()
-                },
-            })
+                }),
+            }
         }))
     }
 
