@@ -586,6 +586,7 @@
         "window": 60
       }
     ],
+    "supply_edges": [],
     "themes": [],
     "verdicts": {
       "blank_reason": "1단 전 종목 분석이 KR 에 아직 없음(data/lake/analysis/analysis_universe)",
