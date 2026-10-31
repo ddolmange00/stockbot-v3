@@ -10,7 +10,11 @@
 //! |---|---|
 //! | `plan` | `ui.symbol_plan.v1` — the runner's candidate (coordinates, states, grade) when it holds one, else the premarket batch's plan of the instrument's own daily pattern; the wait, stop, ladder, what the runner refuses on (the page's own reader, `surface_http::symbol_plan::prepared_plan`) — its static rule table and chart coordinates left out |
 //! | `outlook` | `ui.instrument_outlook.v1` `facts[]` — the chart pattern, scenario and score facts as sentences (`surface_http::outlook::prepared_outlook`) |
-//! | `holding` | the broker's holding row of the instrument in the market's paper account (`surface_http::runtime::broker_book::holding_of`) |
+//!
+//! No account state goes out (정민님 2026-11-01 "외부로 보내는 범위는 a" — public data and the
+//! bot's setup and scenario numbers only; the 2026-10-13 decision "계좌·보유·주문·키는 보내지
+//! 않는다"): the broker's holding row was in the facts until 2026-11-01 and is gone, and
+//! [`out_of_scope_key`] refuses facts that name a holding, an account or its money before any call.
 //!
 //! `facts_digest` = sha256 of the facts without their as-of: an opinion on the same facts by the
 //! same model and prompt is answered from the stored one, without a call.
@@ -33,11 +37,48 @@ use super::queue::{self, Outcome, Request, State};
 use super::worker::{budget_allows, failed, ledger, now_us, rfc3339};
 use crate::surface_http::analysis::{self, InstrumentReads};
 use crate::surface_http::briefing::NameIndex;
-use crate::surface_http::runtime::{RuntimeConfig, RuntimeRead, broker_book};
+use crate::surface_http::runtime::RuntimeConfig;
 use crate::surface_http::{outlook, symbol_plan};
 
 /// The facts' schema.
 pub const FACTS_SCHEMA: &str = "entry_opinion_facts.v1";
+/// Object keys the facts may never carry (scope (a), module doc): a holding, the account and its
+/// money. Matched whole and as `_`-separated parts, case-insensitive (`avg_price`, `eval_amount`).
+pub const OUT_OF_SCOPE_KEYS: [&str; 13] = [
+    "holding",
+    "holdings",
+    "account",
+    "account_no",
+    "avg_price",
+    "average_price",
+    "eval_amount",
+    "pnl",
+    "nav",
+    "cash",
+    "orderable",
+    "deposit",
+    "balance",
+];
+
+/// The first object key of `value` (any depth) that names account state ([`OUT_OF_SCOPE_KEYS`]).
+pub fn out_of_scope_key(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => map.iter().find_map(|(key, inner)| {
+            let lowered = key.to_ascii_lowercase();
+            let hit = OUT_OF_SCOPE_KEYS.contains(&lowered.as_str())
+                || lowered
+                    .split('_')
+                    .any(|part| OUT_OF_SCOPE_KEYS.contains(&part));
+            if hit {
+                Some(key.clone())
+            } else {
+                out_of_scope_key(inner)
+            }
+        }),
+        Value::Array(items) => items.iter().find_map(out_of_scope_key),
+        _ => None,
+    }
+}
 /// Sentences per list at most.
 pub const LINES_MAX: usize = 3;
 /// Characters per sentence at most.
@@ -71,6 +112,12 @@ pub fn facts(
                 for key in PLAN_DROPPED {
                     map.remove(key);
                 }
+                // `basis.account` says whose account the plan's quantities assume (the reference
+                // account) — a note for the page, not a fact the opinion reads, and an account
+                // name outside scope (a).
+                if let Some(Value::Object(basis)) = map.get_mut("basis") {
+                    basis.remove("account");
+                }
             }
             data
         }
@@ -83,8 +130,6 @@ pub fn facts(
         .get("facts")
         .cloned()
         .unwrap_or_else(|| json!([]));
-    let read = RuntimeRead::poll(runtime, now_us);
-    let holding = broker_book::holding_of(&read, inst.market, &inst.symbol, &names);
     let mut body = Map::new();
     body.insert("schema".into(), json!(FACTS_SCHEMA));
     body.insert("market".into(), json!(inst.market));
@@ -95,9 +140,14 @@ pub fn facts(
     );
     body.insert("plan".into(), plan);
     body.insert("outlook".into(), json!({"facts": outlook_facts}));
-    body.insert("holding".into(), holding);
+    let body_value = Value::Object(body.clone());
+    if let Some(key) = out_of_scope_key(&body_value) {
+        return Err(format!(
+            "사실 묶음에 계좌·보유 칸({key})이 있어 보내지 않음 — 외부 범위 (a)"
+        ));
+    }
     let digest = hex(&Sha256::digest(
-        serde_json::to_vec(&Value::Object(body.clone())).unwrap_or_default(),
+        serde_json::to_vec(&body_value).unwrap_or_default(),
     ));
     body.insert("as_of".into(), json!(rfc3339(now_us)));
     Ok((Value::Object(body), digest))
@@ -261,6 +311,28 @@ mod tests {
             "not json",
         ] {
             assert!(check_answer(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// 정민님 2026-11-01 "외부로 보내는 범위는 a": a holding, the account or its money anywhere
+    /// in the facts is refused before a call; the plan's own scenario numbers pass.
+    #[test]
+    fn facts_naming_account_state_are_refused() {
+        let plan_only = json!({
+            "schema": FACTS_SCHEMA,
+            "plan": {"wait": {"entry": "52400"}, "stop": "48249", "ladder": [{"rung": 1, "price": "51000"}],
+                     "basis": {"bars": "LAKE_COMPLETED_D1", "last_close": "52700"}},
+            "outlook": {"facts": ["눌림 뒤 반등"]},
+        });
+        assert_eq!(out_of_scope_key(&plan_only), None);
+        for (bad, key) in [
+            (json!({"holding": {"qty": 3}}), "holding"),
+            (json!({"plan": {"basis": {"account": {"code": "REFERENCE_ACCOUNT"}}}}), "account"),
+            (json!({"plan": [{"avg_price": "51000"}]}), "avg_price"),
+            (json!({"outlook": {"EVAL_AMOUNT": 1}}), "EVAL_AMOUNT"),
+            (json!({"x": {"today_pnl": 1}}), "today_pnl"),
+        ] {
+            assert_eq!(out_of_scope_key(&bad).as_deref(), Some(key), "{bad}");
         }
     }
 }

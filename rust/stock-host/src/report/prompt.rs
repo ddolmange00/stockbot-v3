@@ -123,7 +123,7 @@ pub fn rewrite_instruction(failures: &[Failure<'_>], missing: &[String]) -> Stri
 // ── the entry opinion (FIX-1025 E15) ────────────────────────────────────────
 
 /// The entry opinion prompt's revision (the reuse key of an opinion beside the facts' digest).
-pub const OPINION_REVISION: &str = "entry-opinion-prompt.2026-10-25.1";
+pub const OPINION_REVISION: &str = "entry-opinion-prompt.2026-11-01.1";
 
 /// The entry opinion's verdicts.
 pub const OPINION_VERDICTS: [&str; 3] = ["ENTER_NOW", "WAIT", "SKIP"];
@@ -131,7 +131,7 @@ pub const OPINION_VERDICTS: [&str; 3] = ["ENTER_NOW", "WAIT", "SKIP"];
 /// The entry opinion's system text (cached across calls).
 pub const OPINION_SYSTEM: &str = r#"[역할] 당신은 정민님 곁의 매매 조언자다. 주어진 '종목 사실 묶음'(entry_opinion_facts.v1) 하나만 읽고, 이 종목에 지금 들어갈지, 왜 그런지, 무엇을 조심할지를 짧게 말한다. 정민님은 같은 화면에서 셋업·시나리오(진입가 E · 무효화 X · 손절 H)·사다리·수치를 이미 보고 있다.
 
-[읽는 것] facts 의 runner(러너가 이 종목을 후보·보유로 들고 있는지와 그 시나리오), plan(러너 규칙으로 세운 조건부 계획 — 기다리는 조건, 손절, 사다리, 러너가 거부하는 이유), pattern(일봉 패턴과 셋업), holding(증권사 보유 행 — 있으면 이미 들고 있는 것), outlook(차트 패턴·점수 사실). 비어 있는 칸은 그 이유(blank_reason)가 적혀 있다 — 그 이유를 근거로 쓰고, 없는 사실을 지어내지 않는다.
+[읽는 것] facts 의 runner(러너가 이 종목을 후보·보유로 들고 있는지와 그 시나리오), plan(러너 규칙으로 세운 조건부 계획 — 기다리는 조건, 손절, 사다리, 러너가 거부하는 이유), pattern(일봉 패턴과 셋업), outlook(차트 패턴·점수 사실). 비어 있는 칸은 그 이유(blank_reason)가 적혀 있다 — 그 이유를 근거로 쓰고, 없는 사실을 지어내지 않는다.
 
 [판단] verdict 는 셋 중 하나: ENTER_NOW(지금 들어갈 자리 — 시나리오가 살아 있고 진입 조건에 닿았거나 바로 앞), WAIT(시나리오는 있으나 아직 조건 전 — 무엇을 기다리는지 말함), SKIP(들어갈 자리가 아님 — 시나리오 무효, 러너 거부 사유, 손절 폭이 지나치게 넓음, 구조 없음). 변동성이 크다는 것만으로 SKIP 하지 않는다. 이미 보유 중이면 '더 살지'로 읽는다.
 

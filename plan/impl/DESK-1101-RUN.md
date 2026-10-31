@@ -155,7 +155,18 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 - [ ] **P0-3 러너 후보 종목당 한 줄** — Traces: P6. 서버 쪽 묶음(종목 키, 셋업 여러 개는 `setups[]`), `FocusZone` 은 한 줄 + 셋업 수. 수락: 같은 종목 두 줄 0(시험 + 캡처).
 - [ ] **P0-4 체결 종목의 종목 등급 대조(읽기 전용)** — Traces: P4. 10-21 이후 자동 전략 체결 종목 × 그 세션 등급 증거 태그. 수락: 표(종목·날짜·패키지·등급·관문 결과) 를 이 파일에 기록. S/A 밖 체결이 있으면 원인 → 고침 태스크 추가.
 - [ ] **P0-5 리포트 작성기 등록** — Traces: C2. `scripts/ops/deploy/register-g4-tasks.ps1 -Apply -Only report_worker`, 그리고 등록 스크립트를 설치 단계(deploy `-Step` 목록)에 묶어 새 작업이 다시 빠지지 않게. 수락: `\STOCK\STOCK Desk report-worker` Ready, `report_requests.sqlite` worker 행 갱신, 데스크 "작성기 응답 없음" 0.
+
+  #### 세부 (11-01)
+  - 시험 실행(적용 없음) 결과: 유일한 거부 사유 = `C:\stock\bin\report-worker.cmd` 없음(런북 8-4 복사 목록 — 설치 단계가 복사하지 않음). 실행 파일 조건(`ENTRY_OPINION`)·설정 조건은 통과. 관리자 권한 불필요(RunLevel Limited).
+  - **순서**: P0-6 이 들어간 설치 직후에 ① `scripts/ops/bin/report-worker.cmd` → `C:\stock\bin\` 복사 ② `-Apply -Only report_worker`. 지금 등록하면 고치기 전 진입 조언이 보유 행을 Claude 로 보낸다(범위 a 위반)라 설치 전엔 등록하지 않는다.
+  - 재발 방지: 설치 스크립트가 `register-g4-tasks.ps1` 의 복사 목록 래퍼를 `C:\stock\bin` 에 함께 복사하도록(P0-5b — 설치 스크립트 수정은 이 태스크 안에서).
 - [ ] **P0-6 진입 조언 범위 (a) + 검사기** — Traces: C5. `rust/stock-host/src/report/opinion.rs` `facts()` 에서 증권사 보유 행(평단·수량·손익·평가액) 제거, 근거 id 검사 적용. 시험: 묶음 직렬화에 금지 키(`avg_price`·`qty`·`pnl`·`eval_amount`·`account`) 0 — `bundle/mod.rs` 금지 키 검사 재사용. 수락: 시험 통과.
+
+  #### 세부 (11-01)
+  - `facts()` 의 `holding`(증권사 보유 행) 블록 삭제, `plan.basis.account`(참조 계좌 설명) 삭제, 보내기 전 `out_of_scope_key` 검사(보유·계좌·평단·평가액·손익·현금 키가 어느 깊이에든 있으면 호출 없이 거부). 프롬프트에서 holding 설명 삭제, 판본 `entry-opinion-prompt.2026-11-01.1`(같은 묶음의 옛 답 재사용 차단).
+  - 실응답 대조: 종목 계획 4건(KR 005930·000660·018670, US NVDA)을 키 검사 — 걸린 것은 `basis.account` 하나뿐 → 삭제 대상에 넣음.
+  - `bundle::FORBIDDEN_KEYS` 는 `plan`·`candidate` 까지 막아 진입 조언(E15 승인 = 셋업·시나리오 수치)에 그대로 쓸 수 없어 계좌 전용 목록을 따로 둠.
+  - 근거 id 검사는 진입 조언을 대신하는 AI 인사이트(P1-4 `INSIGHT`, 문장마다 근거 id)에서 — 지금 조언 스키마엔 근거 id 칸이 없다.
 - [ ] **P0-7 데이터 작업 실패** — Traces: S9. `analysis_scores`(US 중복 component record id: KMX·AZZ·CMC·SCHL·IDT) · sec-10k `SEC_RATE_REFUSED` · sec-facts `cik_mismatch` 11 · DART 014 를 '문서 없음'으로 셈(`dart_business.rs`·`dart_risk.rs`·`dart_dilution.rs`) · `us_nport` 마이그레이션 · `ir_notices` 설치 뒤 결과 확인. 수락: `data-job-exits.log` 해당 작업 exit 0 이틀 연속, 결손은 사유 코드로.
 - [ ] **P0-8 캘린더 표기** — Traces: E6. 경제지표 이름에 나라("미국 GDP"), 미장 실적 = 보유·후보·관심·대형주만 + 장전/장후 시각, 원천 없는 열(예상·모델 예측)은 원천 확인 전까지 제거. 수락: 캡처.
 - [ ] **P0-9 데스크 응답·명령 지연·"응답 없음"** — Traces: 결정 7, S2–S5. 측정 기준선(설치 직후 + 장중 1회: serve 로그 p50/p95 by endpoint, 명령 쓰기 지연) → 상위 원인부터(명령 쓰기 13–66 s, quick.read f4_feed, alert_feed filings, symbol_plan on_basis, 셋업 표 첫 적재). 수락: 명령 쓰기 p95 < 1 s, 목록 p95 < 500 ms, 차트 cold < 2 s, "응답 없음" 0(1707×950 캡처 10종목).
