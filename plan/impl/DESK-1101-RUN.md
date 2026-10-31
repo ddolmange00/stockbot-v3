@@ -123,9 +123,26 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
 
 ## P0 — 버그·연결·등록 (결정과 무관, 먼저)
 
-- [ ] **P0-0 데스크 캡처 도구** — 세션 임시 폴더의 CDP 캡처 스크립트를 `scripts/ops/desk_shot.mjs` 로 옮긴다(모바일 에뮬레이션·`scrollWidth` 측정·`maxH`). P0-1·P0-9 수락 검증이 이걸 쓴다. 수락: 1707×950·390×844 두 캡처 + `sw == cw` 출력.
+- [x] **P0-0 데스크 캡처 도구** — 세션 임시 폴더의 CDP 캡처 스크립트를 `scripts/ops/desk_shot.mjs` 로 옮긴다(모바일 에뮬레이션·`scrollWidth` 측정·`maxH`). P0-1·P0-9 수락 검증이 이걸 쓴다. 수락: 1707×950·390×844 두 캡처 + `sw == cw` 출력. — 982cf1b77, 11-01 08:14 pc-brief·m-map·pc-map 3장 `overflow:false`, Edge·임시 프로필 정리 확인.
 
 - [ ] **P0-1 시장 지도 '형식 불일치'** — Traces: DESK-1101 E1. Files 시작점: `ui/desk/src/lib/pages/atlas/`, `ui/desk/src/lib/data/protocol.ts`, `rust/stock-host/src/surface_http/` atlas 경로. 절차: root-cause-trace(서버 응답 스키마 vs 화면 파서, 판본 문자열) → 고침 → 계약 골든 시험. 수락: `/brief/map` 국장·미장 지도·흐름이 렌더(1707×950·390×844 캡처), 파서 시험 통과.
+
+  #### 세부 (11-01 원인 확정)
+  | 단계 | file:line | 확인 | 결과 |
+  |---|---|---|---|
+  | 증상 | `ui/desk/src/lib/data/progress.ts:48-49` | `desk_shot` pc-map | 지도 칸 "형식 불일치"(파서 실패를 이 말로 보임) |
+  | 소비자 | `ui/desk/src/lib/data/atlas.ts:2035` | 실응답을 `parseSectorGraph` 에 넣은 임시 시험 | KR `$.data.clusters[7].fields[2]: 분야 번호 기대, 숫자 19 받음` · US 통과 |
+  | 응답 | `GET /api/v1/atlas/graph?market=KR` | `counts` vs 실제 길이 | 생산 = 분야 26 · 행 2,470 / 응답 = 분야 19(`fields_truncated`) · 행 1,849 · 섹터 9/12. US = 분야 43/202 · 행 1,156/5,384 · 섹터 3/12(파서는 통과하지만 지도 대부분 빠짐) |
+  | 자르는 곳 | `rust/stock-host/src/surface_http/envelope.rs:355-416` `fit()` | 응답 1,045,855 B ≈ `MAX_BODY_BYTES` | 1 MB 넘는 문서의 모든 목록을 같은 비율로 자름 — 번호로 참조되는 사전(`fields`·`sectors`)도 잘라 참조가 깨짐 |
+  | 넘친 까닭 | `rust/stock-host/src/surface_http/atlas/graph.rs:973,1028` | 키별 크기 | 지도 문서에 시장 전체 종목 간선 `edges` 가 실림(KR 724개 974 KB·US 3,425개 3.8 MB, 그중 절반이 간선마다 같은 빈 값 사유). 지도는 간선을 안 쓰고(`MapTab`·`TreemapView`), 관계망 전체 그림은 같은 발행사·연계 선만(`constellation.ts:204-215`), 공급·고객 선은 관계 포커스의 가운데 종목에 닿는 것만(`focusModel.ts:62-69`) 쓴다 |
+  **근본**: 1 MB 맞춤이 참조 무결성을 모르고, 지도 문서가 지도에 안 쓰는 시장 전체 공급·고객 간선을 싣는다.
+  **고침**
+  1. `envelope.rs` `KEPT_WHOLE` 에 번호로 참조되는 사전 `fields` · `clusters` · `sectors` · `columns` · `reasons` · `row_windows` · `windows` · `edge_kinds` 를 더한다 — 어느 모델이든 이 이름의 최상위 목록은 자르지 않는다(넘치면 행 목록만 줄고 `*_truncated` 표지). 시험: 예산을 넘는 문서에서 `fields` 는 그대로, `rows` 만 잘림.
+  2. `graph.rs` 지도 문서 `edges` = `instrument_edges` 중 `SAME_ISSUER` · `LINKED` 만(관계망 전체 그림용, 수십 개).
+  3. `atlas.rs` `relations()`(종목 하나, `ui.relationship_graph.v1`) 에 `supply_edges` = 그 종목에 닿는 `SUPPLY_CHAIN` · `CUSTOMER` 간선(지도 문서 간선과 같은 모양). `instrument_edges` 는 한 번만 계산해 `issuers` 와 함께 쓴다.
+  4. UI `atlas.ts`: 간선 파서를 `parseGraphEdge` 로 빼서 지도 문서 `edges` 와 관계 응답 `supply_edges`(필수) 가 같이 쓴다. `focusModel.ts` 공급사·고객 구역은 `rel.supply_edges` 에서.
+  5. 시험: `tests/surface_atlas.rs` 공급 간선 시험을 "지도 문서엔 공급·고객 없음 + NVDA 관계 응답 `supply_edges` 2개"로, `focus.test.ts` 고정 자료를 `rel.supply_edges` 로.
+  **수락**: 설치 뒤 KR·US 지도 응답 `*_truncated` 0 · `counts.fields == fields.length` · 1707×950·390×844 지도 렌더 캡처.
 - [ ] **P0-2 관계망 지연** — Traces: E2. 데스크 serve 로그 SLOW_PARTS 로 원인 부분 측정 → 장전 산출물 읽기 또는 종목 단위 읽기로. 수락: 처음 열기 < 2 s, 다시 열기 < 300 ms(serve 로그 실측).
 - [ ] **P0-3 러너 후보 종목당 한 줄** — Traces: P6. 서버 쪽 묶음(종목 키, 셋업 여러 개는 `setups[]`), `FocusZone` 은 한 줄 + 셋업 수. 수락: 같은 종목 두 줄 0(시험 + 캡처).
 - [ ] **P0-4 체결 종목의 종목 등급 대조(읽기 전용)** — Traces: P4. 10-21 이후 자동 전략 체결 종목 × 그 세션 등급 증거 태그. 수락: 표(종목·날짜·패키지·등급·관문 결과) 를 이 파일에 기록. S/A 밖 체결이 있으면 원인 → 고침 태스크 추가.

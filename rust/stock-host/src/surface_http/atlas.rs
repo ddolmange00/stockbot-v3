@@ -2773,7 +2773,21 @@ fn relation_extras(
         _ => missing_value(key, "1단 판정"),
     });
     out.insert("verdicts".into(), verdicts_cell);
-    let issuers: Vec<Value> = graph::instrument_edges(index, market)
+    let touching = |e: &Value| {
+        let mine = |end: &Value| end["market"] == market && end["code"] == node.code.as_str();
+        mine(&e["a"]) || mine(&e["b"])
+    };
+    let edges = graph::instrument_edges(index, market);
+    // Supply · customer lines touching this instrument (a = the seller, b = the buyer), the map
+    // document's edge shape — the relation focus draws them; the map document no longer carries
+    // the market's every supply line (2026-11-01, `graph::build`).
+    let supply_edges: Vec<Value> = edges
+        .iter()
+        .filter(|e| e["kind"] == "SUPPLY_CHAIN" || e["kind"] == "CUSTOMER")
+        .filter(|e| touching(e))
+        .cloned()
+        .collect();
+    let issuers: Vec<Value> = edges
         .into_iter()
         .filter(|e| e["kind"] == "SAME_ISSUER")
         .filter_map(|e| {
@@ -2803,6 +2817,7 @@ fn relation_extras(
         })
         .collect();
     out.insert("issuers".into(), Value::Array(issuers));
+    out.insert("supply_edges".into(), Value::Array(supply_edges));
     out.insert(
         "logo".into(),
         json!(

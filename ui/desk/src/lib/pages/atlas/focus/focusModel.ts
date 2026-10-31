@@ -1,7 +1,7 @@
 /**
  * 관계 포커스(DESK-1018 §3.2, 정민님 2026-10-18 결정 9 "관련 없는 원 제거 · 관계 종류별 배치") — 한 종목과 관계가 있는 종목만 모은다.
- * 순수 함수: 서버가 준 관계(`ui.sector_graph.v1` edges — 공급·고객·같은 발행사·연계 자산, `ui.relationship_graph.v1` 의
- * 같은 분야 동료 · 국장↔미장 대응 · 테마 동료)를 종류별 구역으로 나눌 뿐, 관계를 새로 만들거나 세기를 매기지 않는다.
+ * 순수 함수: 서버가 준 관계(`ui.sector_graph.v1` edges — 같은 발행사·연계 자산, `ui.relationship_graph.v1` 의
+ * 공급·고객 선(`supply_edges`) · 같은 분야 동료 · 국장↔미장 대응 · 테마 동료)를 종류별 구역으로 나눌 뿐, 관계를 새로 만들거나 세기를 매기지 않는다.
  * 구역 = 공급사(왼쪽) · 고객(오른쪽) · 같은 분야(위) · 테마(아래) · 같은 발행사·연계 자산(가운데 가까이) · 대응 시장 분야(오른쪽 위).
  */
 import type { AtlasMarket, RelationshipGraphData, SectorGraphData } from '../../../data/atlas';
@@ -59,7 +59,8 @@ export function focusModel(doc: SectorGraphData, rel: RelationshipGraphData, per
   const mcapOf = (m: AtlasMarket, c: string) => (m === doc.market ? (rowOf.get(c)?.mcap ?? null) : null);
 
   // 공급·고객 — a 가 파는 쪽, b 가 사는 쪽(서버 규칙). 중심이 사는 쪽이면 상대는 공급사, 파는 쪽이면 고객.
-  for (const e of doc.edges) {
+  // 이 종목에 닿는 선만 관계 응답(`supply_edges`)이 싣는다 — 지도 문서는 2026-11-01 부터 공급·고객 선이 없다.
+  for (const e of rel.supply_edges) {
     if (e.kind !== 'SUPPLY_CHAIN' && e.kind !== 'CUSTOMER') continue;
     const strength = e.weight_pct === null ? null : Number(e.weight_pct);
     if (e.b.code === code && e.b.market === market) {

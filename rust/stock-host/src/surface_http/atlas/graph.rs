@@ -970,7 +970,15 @@ pub fn model(
             edge
         })
         .collect();
-    let edges = instrument_edges(index, market);
+    // The map document carries only the lines the whole-market picture draws (same issuer,
+    // linked asset — a few dozen). Supply · customer lines are per instrument: the relationship
+    // graph of the instrument in focus (`relations` → `supply_edges`). On 2026-11-01 the
+    // market's every supply line (KR 724 · US 3,425, ~1 KB each) pushed this document over the
+    // 1 MB envelope and the cut broke the map.
+    let edges: Vec<Value> = instrument_edges(index, market)
+        .into_iter()
+        .filter(|e| e["kind"] == "SAME_ISSUER" || e["kind"] == "LINKED")
+        .collect();
 
     let windows: Vec<Value> = mt
         .map(|m| {

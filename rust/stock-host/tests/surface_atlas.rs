@@ -1113,12 +1113,28 @@ fn lake_supply_claims_are_projected_as_third_party_edges_of_their_market_only() 
     let first = tick(&mut atlas, repo.root(), &names, NOW_US);
     let us = &first.graph_us.as_ref().unwrap().data;
     let kr = &first.graph_kr.as_ref().unwrap().data;
-    let supply: Vec<&Value> = us["edges"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| e["kind"] == "CUSTOMER" || e["kind"] == "SUPPLY_CHAIN")
-        .collect();
+    // The map documents carry no supply line (2026-11-01: the market's every supply line pushed
+    // the graph over the 1 MB envelope and the cut broke the map); the relationship graph of
+    // the instrument in focus carries the lines touching it.
+    for (market, doc) in [("US", us), ("KR", kr)] {
+        assert!(
+            doc["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["kind"] != "CUSTOMER" && e["kind"] != "SUPPLY_CHAIN"),
+            "{market} map document carries a supply line"
+        );
+    }
+    let index = atlas.index();
+    let (nvda, _) = atlas::relations(&index, Some("US"), Some("NVDA"), Some("1")).unwrap();
+    let supply: Vec<&Value> = nvda["supply_edges"].as_array().unwrap().iter().collect();
+    let (msft, _) = atlas::relations(&index, Some("US"), Some("MSFT"), Some("1")).unwrap();
+    assert_eq!(
+        msft["supply_edges"].as_array().unwrap().len(),
+        1,
+        "MSFT touches only NVDA's customer line"
+    );
     assert_eq!(
         supply.len(),
         2,
@@ -1167,14 +1183,6 @@ fn lake_supply_claims_are_projected_as_third_party_edges_of_their_market_only() 
             .as_str()
             .unwrap()
             .starts_with("NVIDIA CORP 10-K(2026-02-25)")
-    );
-    // No supply line crosses into the KR graph.
-    assert!(
-        kr["edges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|e| e["kind"] != "CUSTOMER" && e["kind"] != "SUPPLY_CHAIN")
     );
     // The kinds: US is OK now; KR has its producer (fc3e63653) but no dart_business_table rows in
     // this lake: NOT_READY, naming that source — not NO_PRODUCER (tri2 2026-10-18).

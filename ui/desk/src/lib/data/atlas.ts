@@ -1143,6 +1143,8 @@ export interface RelationshipGraphData {
   position52: Position52 | null;
   verdicts: { source: string; date: string | null; metrics: MetricVerdict[]; blank_reason: string | null } | null;
   issuers: IssuerLink[];
+  /** 이 종목에 닿는 공급·고객 선(지도 문서 `edges` 와 같은 모양, a = 파는 쪽). 2026-11-01 부터 지도 문서는 공급·고객 선을 싣지 않는다. */
+  supply_edges: GraphEdge[];
   logo: boolean;
 }
 
@@ -1421,7 +1423,7 @@ function sub<T>(v: unknown, p: string, parse: (o: ReturnType<typeof obj>, p: str
 }
 
 /** §21.2 카드 필드 — 예전 응답(필드 없음)은 빈 값으로 받는다(카드가 사유를 적는다). */
-function parseCardExtras(o: ReturnType<typeof obj>, p: string): Pick<RelationshipGraphData, 'standing' | 'weights' | 'position52' | 'verdicts' | 'issuers' | 'logo'> {
+function parseCardExtras(o: ReturnType<typeof obj>, p: string): Pick<RelationshipGraphData, 'standing' | 'weights' | 'position52' | 'verdicts' | 'issuers' | 'supply_edges' | 'logo'> {
   return {
     standing: list(opt(o, 'standing') ?? [], `${p}.standing`, (v, q): StandingWindow => {
       const s = obj(v, q);
@@ -1483,11 +1485,12 @@ function parseCardExtras(o: ReturnType<typeof obj>, p: string): Pick<Relationshi
         review_state: strOrNull(has(x, 'review_state', q), `${q}.review_state`),
       };
     }),
+    supply_edges: list(has(o, 'supply_edges', p), `${p}.supply_edges`, parseGraphEdge),
     logo: opt(o, 'logo') === true,
   };
 }
 
-function parseRelationExtras(o: ReturnType<typeof obj>, p: string): Pick<RelationshipGraphData, 'path' | 'memberships' | 'sectors_spanned' | 'rs' | 'field_peers' | 'counterparts' | 'edge_kinds' | 'standing' | 'weights' | 'position52' | 'verdicts' | 'issuers' | 'logo'> {
+function parseRelationExtras(o: ReturnType<typeof obj>, p: string): Pick<RelationshipGraphData, 'path' | 'memberships' | 'sectors_spanned' | 'rs' | 'field_peers' | 'counterparts' | 'edge_kinds' | 'standing' | 'weights' | 'position52' | 'verdicts' | 'issuers' | 'supply_edges' | 'logo'> {
   const path = obj(has(o, 'path', p), `${p}.path`);
   const pp = `${p}.path`;
   const field = has(path, 'field', pp);
@@ -1650,6 +1653,36 @@ export interface GraphField {
 
 /** 종목 ↔ 종목 선 종류 — 공급·고객은 레이크 relations(미장 Sampoq, 제3자 언어모델 추출)의 투영(§21.1, 2026-10-08). */
 export const GRAPH_EDGE_KINDS = ['SAME_ISSUER', 'LINKED', 'SUPPLY_CHAIN', 'CUSTOMER'] as const;
+
+/** 종목 간 선 한 줄 — 지도 문서 `edges` 와 관계 응답 `supply_edges` 가 같은 모양. */
+function parseGraphEdge(v: unknown, q: string): GraphEdge {
+  const e = obj(v, q);
+  const end = (x: unknown, r: string) => {
+    const o = obj(x, r);
+    return {
+      market: oneOf(has(o, 'market', r), `${r}.market`, ATLAS_MARKETS),
+      code: str(has(o, 'code', r), `${r}.code`),
+      name: strOrNull(has(o, 'name', r), `${r}.name`),
+    };
+  };
+  return {
+    kind: oneOf(has(e, 'kind', q), `${q}.kind`, GRAPH_EDGE_KINDS),
+    a: end(has(e, 'a', q), `${q}.a`),
+    b: end(has(e, 'b', q), `${q}.b`),
+    basis: strOrNull(has(e, 'basis', q), `${q}.basis`),
+    evidence_url: httpsOrNull(has(e, 'evidence_url', q), `${q}.evidence_url`),
+    review_state: strOrNull(has(e, 'review_state', q), `${q}.review_state`),
+    disclosed_by: opt(e, 'disclosed_by') == null ? null : oneOf(opt(e, 'disclosed_by'), `${q}.disclosed_by`, ['a', 'b'] as const),
+    provenance: strOrNull(opt(e, 'provenance'), `${q}.provenance`),
+    quality: strOrNull(opt(e, 'quality'), `${q}.quality`),
+    source_id: strOrNull(opt(e, 'source_id'), `${q}.source_id`),
+    period: strOrNull(opt(e, 'period'), `${q}.period`),
+    filing_id: strOrNull(opt(e, 'filing_id'), `${q}.filing_id`),
+    available_at: strOrNull(opt(e, 'available_at'), `${q}.available_at`),
+    available_date: strOrNull(opt(e, 'available_date'), `${q}.available_date`),
+    weight_pct: strOrNull(opt(e, 'weight_pct'), `${q}.weight_pct`),
+  };
+}
 export type GraphEdgeKind = (typeof GRAPH_EDGE_KINDS)[number];
 
 export interface GraphEdge {
@@ -1951,14 +1984,6 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
   const lg = obj(has(o, 'logos', p), `${p}.logos`);
   const ct = obj(has(o, 'counts', p), `${p}.counts`);
   const rules = obj(has(o, 'rules', p), `${p}.rules`);
-  const end = (x: unknown, q: string) => {
-    const e = obj(x, q);
-    return {
-      market: oneOf(has(e, 'market', q), `${q}.market`, ATLAS_MARKETS),
-      code: str(has(e, 'code', q), `${q}.code`),
-      name: strOrNull(has(e, 'name', q), `${q}.name`),
-    };
-  };
   return {
     market: oneOf(has(o, 'market', p), `${p}.market`, ATLAS_MARKETS),
     status: oneOf(has(o, 'status', p), `${p}.status`, ['READY', 'NOT_READY'] as const),
@@ -2052,26 +2077,8 @@ function parseSectorGraphData(raw: unknown, p: string): SectorGraphData {
         review_state: strOrNull(has(e, 'review_state', q), `${q}.review_state`),
       };
     }),
-    edges: list(has(o, 'edges', p), `${p}.edges`, (v, q): GraphEdge => {
-      const e = obj(v, q);
-      return {
-        kind: oneOf(has(e, 'kind', q), `${q}.kind`, GRAPH_EDGE_KINDS),
-        a: end(has(e, 'a', q), `${q}.a`),
-        b: end(has(e, 'b', q), `${q}.b`),
-        basis: strOrNull(has(e, 'basis', q), `${q}.basis`),
-        evidence_url: httpsOrNull(has(e, 'evidence_url', q), `${q}.evidence_url`),
-        review_state: strOrNull(has(e, 'review_state', q), `${q}.review_state`),
-        disclosed_by: opt(e, 'disclosed_by') == null ? null : oneOf(opt(e, 'disclosed_by'), `${q}.disclosed_by`, ['a', 'b'] as const),
-        provenance: strOrNull(opt(e, 'provenance'), `${q}.provenance`),
-        quality: strOrNull(opt(e, 'quality'), `${q}.quality`),
-        source_id: strOrNull(opt(e, 'source_id'), `${q}.source_id`),
-        period: strOrNull(opt(e, 'period'), `${q}.period`),
-        filing_id: strOrNull(opt(e, 'filing_id'), `${q}.filing_id`),
-        available_at: strOrNull(opt(e, 'available_at'), `${q}.available_at`),
-        available_date: strOrNull(opt(e, 'available_date'), `${q}.available_date`),
-        weight_pct: strOrNull(opt(e, 'weight_pct'), `${q}.weight_pct`),
-      };
-    }),
+    // 지도 문서는 같은 발행사 · 연계 자산 선만 싣는다(관계망 전체 그림). 공급·고객 선은 관계 응답 `supply_edges`(2026-11-01).
+    edges: list(has(o, 'edges', p), `${p}.edges`, parseGraphEdge),
     edge_kinds: list(has(o, 'edge_kinds', p), `${p}.edge_kinds`, parseEdgeKind),
     themes: parseGraphThemes(opt(o, 'themes'), `${p}.themes`),
     theme_receipts: parseThemeReceipts(opt(o, 'theme_receipts'), `${p}.theme_receipts`),

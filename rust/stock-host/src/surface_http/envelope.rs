@@ -332,10 +332,29 @@ fn measure(
     }
 }
 
-/// Top-level lists [`fit`] never cuts: the account's open lots. On 2026-10-23 the KR
-/// `runtime/auto` model (848 waiting rows) was cut in proportion and served
-/// `positions` 7 → 3 — the desk's 진행 단계 said 보유 3 while six were held.
-const KEPT_WHOLE: [&str; 2] = ["positions", "holdings"];
+/// Top-level lists [`fit`] never cuts.
+///
+/// - The account's open lots. On 2026-10-23 the KR `runtime/auto` model (848 waiting rows) was
+///   cut in proportion and served `positions` 7 → 3 — the desk's 진행 단계 said 보유 3 while six
+///   were held.
+/// - Dictionaries other parts of a model point into by index (`rows[i][field]`,
+///   `clusters[i].fields`, `sectors[i].cluster`, `why` → `reasons`, column and window orders).
+///   On 2026-11-01 the KR sector graph (`ui.sector_graph.v1`) was cut to 19 of 26 `fields` while
+///   its clusters still named field 19 — the desk refused the whole map as "형식 불일치" — and
+///   the US graph served 43 of 202 fields and 3 of 12 sectors. Cutting a dictionary breaks
+///   every reference into it; only the lists that point into it may shrink.
+const KEPT_WHOLE: [&str; 10] = [
+    "positions",
+    "holdings",
+    "fields",
+    "clusters",
+    "sectors",
+    "columns",
+    "reasons",
+    "row_windows",
+    "windows",
+    "edge_kinds",
+];
 
 /// Lists smaller than this are left whole by [`fit`] while larger ones can still be cut.
 const FIT_MIN_LIST_BYTES: usize = 1024;
@@ -851,6 +870,38 @@ mod tests {
         assert!(data.get("positions_truncated").is_none());
         assert_eq!(data["waiting_truncated"], true);
         assert!(data["waiting"].as_array().unwrap().len() < 848);
+    }
+
+    /// 2026-11-01: the KR sector graph over 1 MB was cut to 19 of 26 `fields` while its
+    /// `clusters` named field 19 — the desk refused the map. The dictionaries rows and clusters
+    /// point into stay whole; only the rows shrink.
+    #[test]
+    fn fit_keeps_index_dictionaries_whole_and_cuts_the_rows_pointing_into_them() {
+        let field = |n: usize| json!({"id": format!("F{n}"), "text": "x".repeat(600)});
+        let row = |n: usize| json!([format!("C{n}"), n % 26, "y".repeat(500)]);
+        let mut data = json!({
+            "fields": (0..26).map(field).collect::<Vec<_>>(),
+            "clusters": (0..11).map(|c| json!({"fields": [c * 2, c * 2 + 1], "text": "z".repeat(400)})).collect::<Vec<_>>(),
+            "sectors": (0..12).map(|s| json!({"cluster": s % 11, "text": "s".repeat(400)})).collect::<Vec<_>>(),
+            "columns": ["code", "field", "pad"],
+            "reasons": (0..40).map(|r| "r".repeat(40 + r)).collect::<Vec<_>>(),
+            "rows": (0..2470).map(row).collect::<Vec<_>>(),
+            "edges": (0..700).map(|e| json!({"n": e, "text": "e".repeat(900)})).collect::<Vec<_>>(),
+        });
+        assert!(fit(&mut data, 1_000_000));
+        for key in ["fields", "clusters", "sectors", "columns", "reasons"] {
+            assert!(
+                data.get(format!("{key}_truncated")).is_none(),
+                "{key} was cut"
+            );
+        }
+        assert_eq!(data["fields"].as_array().unwrap().len(), 26);
+        assert_eq!(data["clusters"].as_array().unwrap().len(), 11);
+        assert_eq!(data["sectors"].as_array().unwrap().len(), 12);
+        assert_eq!(data["reasons"].as_array().unwrap().len(), 40);
+        assert_eq!(data["rows_truncated"], true);
+        assert_eq!(data["edges_truncated"], true);
+        assert!(canonical_json(&data).len() <= 1_000_000);
     }
 
     /// 2026-10-22: one list far larger than the excess's share no longer takes the whole cut —

@@ -10,17 +10,18 @@ function doc(): SectorGraphData {
   return {
     market: 'KR',
     rows: [row('005930', 4000, 1), row('000660', 1500, -1), row('009150', 120, 2), row('066570', 140, null), row('999990', 10, 0)],
-    edges: [
-      // 000660 이 005930 에 판다(사는 쪽 005930 = 중심 → 000660 은 공급사).
-      { kind: 'SUPPLY_CHAIN', a: end('000660'), b: end('005930'), basis: '사업보고서 매입처 표', weight_pct: '12.50' },
-      // 005930 이 066570 에 판다(중심이 파는 쪽 → 고객).
-      { kind: 'CUSTOMER', a: end('005930'), b: end('066570'), basis: '사업보고서 매출처 표', weight_pct: null },
-      // 중심과 상관없는 간선은 들어오지 않는다.
-      { kind: 'CUSTOMER', a: end('009150'), b: end('999990'), basis: 'x', weight_pct: null },
-      { kind: 'SAME_ISSUER', a: end('005930'), b: end('005935'), basis: '같은 발행사', weight_pct: null },
-    ],
+    // 지도 문서는 같은 발행사 · 연계 자산 선만(2026-11-01 — 공급·고객 선은 관계 응답 `supply_edges`).
+    edges: [{ kind: 'SAME_ISSUER', a: end('005930'), b: end('005935'), basis: '같은 발행사', weight_pct: null }],
   } as unknown as SectorGraphData;
 }
+const SUPPLY_EDGES = [
+  // 000660 이 005930 에 판다(사는 쪽 005930 = 중심 → 000660 은 공급사).
+  { kind: 'SUPPLY_CHAIN', a: end('000660'), b: end('005930'), basis: '사업보고서 매입처 표', weight_pct: '12.50' },
+  // 005930 이 066570 에 판다(중심이 파는 쪽 → 고객).
+  { kind: 'CUSTOMER', a: end('005930'), b: end('066570'), basis: '사업보고서 매출처 표', weight_pct: null },
+  // 중심과 상관없는 간선은(서버가 걸러 주지만) 들어와도 구역에 오르지 않는다.
+  { kind: 'CUSTOMER', a: end('009150'), b: end('999990'), basis: 'x', weight_pct: null },
+];
 function rel(peers = 3): RelationshipGraphData {
   return {
     market: 'KR',
@@ -28,6 +29,7 @@ function rel(peers = 3): RelationshipGraphData {
     center: { code: '005930', name: '삼성전자' },
     path: { field: { id: 'semi', name: '반도체', market: 'KR' } },
     issuers: [],
+    supply_edges: SUPPLY_EDGES,
     field_peers: { leaders: [{ code: '005930', name: '삼성전자', mcap: 4000, is_center: true, rs: [] }, ...Array.from({ length: peers }, (_, i) => ({ code: `10000${i}`, name: `동료${i}`, mcap: 100 - i, is_center: false, rs: [] }))], below: [] },
     counterparts: [{ field: { id: 'us_semi', market: 'US', name: 'Semiconductors' }, basis: '선언 대응', leaders: [{ code: 'NVDA', name: 'NVIDIA', mcap: null, is_center: null, rs: [] }] }],
     themes: [{ id: 'SEMICONDUCTOR', ko: '반도체', weight_bp: 2500, etfs: 4, funds_read: 4, as_of: '2026-10-19', peers: [{ code: '000660', name: 'SK하이닉스', weight_bp: 2100, etfs: 4 }, { code: '009150', name: '삼성전기', weight_bp: 300, etfs: 2 }], members_total: 30 }],
