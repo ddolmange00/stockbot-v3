@@ -69,8 +69,12 @@
   const topic = $derived(desk.calendar);
 
   // ── 목록 거르개(서버 인자 lists=) ──
-  type ListPick = 'ALL' | CalendarList;
+  // 기본 = 내 종목(보유 · 후보 · 관심) — 2026-11-01 정민님: 목록 밖 소형주 실적이 '날짜만 · —' 줄로 달력을 채웠다(미장 실적 40행 중 39행이 목록 밖).
+  // 시장 전체 일정(지표 · 통화정책)은 서버 규칙대로 어느 거르개에서도 남는다.
+  type ListPick = 'ALL' | 'MINE' | CalendarList;
+  const MINE: readonly CalendarList[] = ['HELD', 'CANDIDATE', 'INTEREST'];
   const LIST_OPTIONS: { id: ListPick; label: string }[] = [
+    { id: 'MINE', label: '내 종목' },
     { id: 'ALL', label: '전체' },
     { id: 'HELD', label: '보유' },
     { id: 'CANDIDATE', label: '후보' },
@@ -78,7 +82,9 @@
     { id: 'INTEREST', label: '관심' },
   ];
   const LIST_WORD: Record<CalendarList, string> = { HELD: '보유', CANDIDATE: '후보', WATCH: '워치', INTEREST: '관심' };
-  let listPick = $state<ListPick>('ALL');
+  let listPick = $state<ListPick>('MINE');
+  /** 고른 거르개가 서버에 묻는 목록. */
+  const listsOf = (pick: ListPick): readonly CalendarList[] => (pick === 'ALL' ? [] : pick === 'MINE' ? MINE : [pick]);
   let listed = $state.raw<ListedCalendar | null>(null);
   let listError = $state<string | null>(null);
   let listSeq = 0;
@@ -89,7 +95,7 @@
     if (pick === 'ALL') return;
     const mine = ++listSeq;
     untrack(() => (listError = null));
-    void fetchListedCalendar([pick]).then((got) => {
+    void fetchListedCalendar(listsOf(pick)).then((got) => {
       if (mine !== listSeq) return;
       if (got.ok) {
         listed = got.value;
@@ -100,9 +106,11 @@
     });
   });
   /** 지금 고른 목록의 서버 답(다른 목록의 지난 답은 쓰지 않음). */
-  const listedNow = $derived(listPick !== 'ALL' && listed?.lists?.filter?.asked.includes(listPick) ? listed : null);
+  const listedNow = $derived(
+    listPick !== 'ALL' && listsOf(listPick).every((l) => listed?.lists?.filter?.asked.includes(l)) ? listed : null,
+  );
   /** 고른 목록이 서버에서 준비되지 않았으면 그 문장(후보 · 워치 = T1.3b 전, 관심 = 원장 읽기 실패). */
-  const listGap = $derived(listedNow?.lists?.filter?.unavailable.find((u) => u.list === listPick) ?? null);
+  const listGap = $derived(listedNow?.lists?.filter?.unavailable.find((u) => listsOf(listPick).includes(u.list)) ?? null);
   /** 목록 소속을 아직 싣지 않은 서버(이전 판) — 거를 수 없다고 말한다. */
   const listUnsupported = $derived(listPick !== 'ALL' && listed !== null && listed.lists === null);
 
@@ -197,6 +205,15 @@
     return r.previous.revised !== null && r.previous.revised !== undefined ? `${base} (수정 ${v(r.previous.revised, r.unit)})` : base;
   }
 
+  /** 실적 행 한 줄 — 예정일 근거(서버 `earnings`: 공시된 날짜 · 과거 발표 패턴 추정)와 보고 마감일. 값을 만들지 않고 옮긴다. */
+  function earningsLine(r: CalendarRow): string {
+    const e = r.earnings ?? {};
+    const estimated = e.estimated === true;
+    const basis = estimated ? '예정일 = 과거 발표 패턴으로 추정' : '공시된 발표일';
+    const deadline = typeof e.deadline === 'string' ? ` · 보고 마감 ${dayLabel(e.deadline)}` : '';
+    return `실적 발표 · ${r.at ? kstHm(r.at) : '시각 미정'} · ${basis}${deadline}`;
+  }
+
   function open(r: CalendarRow) {
     overlays.open('modal', { type: 'event', source: 'calendar', id: r.id });
   }
@@ -278,7 +295,7 @@
         <p class="lgap" use:tip={listGap.blank_reason ?? null}>{LIST_WORD[listGap.list]} 목록을 받지 못함<span class="dim"> · 시장 전체 일정만</span></p>
       {:else if listedNow?.lists?.filter}
         {@const f = listedNow.lists.filter}
-        <p class="lcount tnum">{LIST_WORD[listPick]} 종목 일정 {f.kept}건 · 시장 전체 일정 {f.market_wide}건<span class="dim"> · 목록 밖 종목 일정 {f.left_out}건 뺌</span></p>
+        <p class="lcount tnum">{listPick === 'MINE' ? '내 종목' : LIST_WORD[listPick]} 종목 일정 {f.kept}건 · 시장 전체 일정 {f.market_wide}건<span class="dim"> · 목록 밖 종목 일정 {f.left_out}건 뺌</span></p>
       {:else if listError}
         <p class="lgap" use:tip={listError}>목록을 받지 못함</p>
       {/if}
@@ -366,12 +383,17 @@
                       </td>
                       <td class="mkt">{r.market ? say('calendarRegion', r.market, r.market) : ''}</td>
                       <td class="title"><button type="button" class="link" onclick={() => open(r)}>{calendarTitle(r)}</button>{#if r.importance}<span class="imp">{say('importance', r.importance, r.importance)}</span>{/if}</td>
+                      {#if r.kind === 'EARNINGS' && actual === '—'}
+                        <!-- 실적 행은 지표용 칸(예상 · 모델 · 발표 · 이전 · 해석 · 반응)이 아니라 예정일의 근거 한 줄(2026-11-01 정민님 "— 로만 채워짐"). -->
+                        <td class="earn" colspan="6">{earningsLine(r)}</td>
+                      {:else}
                       <td class="end tnum val" class:blank={survey === '—'} data-label="예상">{survey}</td>
                       <td class="end tnum val" class:blank={model === '—'} data-label="모델">{model}</td>
                       <td class="end tnum val" class:blank={actual === '—'} data-label="발표">{actual}</td>
                       <td class="end tnum val" class:blank={prev === '—'} data-label="이전">{prev}</td>
                       <td class="interp" class:blank={interp === null} use:tip={interp}>{interp ?? '—'}</td>
                       <td class="end val" class:blank={!r.reaction} data-label="반응">{r.reaction ? '관측' : '—'}</td>
+                      {/if}
                     </tr>
                   {/each}
                 </tbody>
@@ -735,6 +757,10 @@
   .mkt {
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .earn {
+    color: var(--ink2);
   }
 
   .interp {

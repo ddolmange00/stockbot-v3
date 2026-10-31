@@ -32,6 +32,17 @@ export function calendarTitle(row: CalendarRow): string {
   return row.id;
 }
 
+/**
+ * 팝업 제목 — 해외 지표는 나라를 이름 앞에(2026-11-01 정민님: "국내총생산 · 미국"이 한국 지표처럼 읽혔다 → "미국 GDP(국내총생산)").
+ * 목록 줄은 나라를 따로 적으므로 `calendarTitle` 그대로 쓴다.
+ */
+export function calendarTitleWithRegion(row: CalendarRow): string {
+  const base = calendarTitle(row);
+  if (row.kind !== 'MACRO' || row.market === 'KR') return base;
+  const region = term('calendarRegion', row.market);
+  return region?.known && !base.startsWith(region.text) ? `${region.text} ${base}` : base;
+}
+
 /** 값 + 단위(값·단위 모두 원문). 값이 없으면 null. */
 export function withUnit(value: unknown, unit: unknown): string | null {
   if (value === null || value === undefined) return null;

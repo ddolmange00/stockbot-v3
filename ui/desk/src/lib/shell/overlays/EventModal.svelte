@@ -22,7 +22,7 @@
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { EVENT_TYPE_LABEL } from '../../pages/brief/EventLine.svelte';
-  import { CAL_INTERP, calendarTitle, earningsEntries, interpValue, kstHm, reactionCell, reactionTable, releaseReactionTable, withUnit } from '../../pages/brief/calendar';
+  import { CAL_INTERP, calendarTitleWithRegion, earningsEntries, interpValue, kstHm, reactionCell, reactionTable, releaseReactionTable, withUnit } from '../../pages/brief/calendar';
   import { STEP_LABELS, directionLines } from '../../pages/brief/event';
   import EventDetail from '../../pages/brief/EventDetail.svelte';
   import EconomicReading from '../../pages/brief/EconomicReading.svelte';
@@ -46,7 +46,7 @@
   const error = $derived(currentError(topic));
   const ev = $derived<EventRow | null>(source === 'events' ? (desk.eventRadar.env?.data.items.find((e) => e.id === id) ?? null) : null);
   const cal = $derived<CalendarRow | null>(source === 'calendar' ? (desk.calendar.env?.data.rows.find((r) => r.id === id) ?? null) : null);
-  const title = $derived(ev ? (ev.title ?? ev.id) : cal ? calendarTitle(cal) : '이벤트');
+  const title = $derived(ev ? (ev.title ?? ev.id) : cal ? calendarTitleWithRegion(cal) : '이벤트');
 
   /**
    * 발표 해석 — 게시 목록은 행에서 빼고 `has_release_reading` 만 싣는다(FIX-1021 B8): 모달이 열린 행만 `GET /api/v1/calendar/reading?id=`
