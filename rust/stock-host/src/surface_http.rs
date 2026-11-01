@@ -228,6 +228,11 @@ impl ServeConfig {
 /// Whether a command line (the arguments after the program name) selects
 /// `stock-surface serve`: first argument `serve` and a `--repo-root` flag.
 /// Anything else is the supervised service.
+/// The desk's `OPEN_CENSUS` `held` (DESK-1101-RUN P3-3): what its D1 month indexes keep.
+fn desk_held() -> serde_json::Value {
+    serde_json::json!({ "d1_index": analysis::chart::held_census() })
+}
+
 pub fn is_serve_invocation(args: &[String]) -> bool {
     args.first().is_some_and(|first| first == "serve")
         && args.iter().skip(1).any(|arg| arg == "--repo-root")
@@ -466,7 +471,7 @@ pub fn serve_main(args: impl IntoIterator<Item = String>) -> ExitCode {
             let running = start_with_commands(config, commands).await?;
             // The router set the log directory: the desk's lake / SQLite opens and the kernel
             // pool, once a minute, into the same serve log (DESK-1101-RUN P3-6).
-            crate::open_census::start("stock-surface", blocking::write_log);
+            crate::open_census::start_with("stock-surface", blocking::write_log, desk_held);
             println!(
                 "{}",
                 serde_json::json!({

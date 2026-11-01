@@ -323,7 +323,7 @@ use super::{Instrument, InstrumentReads};
 
 pub(crate) mod cvd;
 mod daily_rows;
-pub use daily_rows::{months_of, share as share_months};
+pub use daily_rows::{held_census, months_of, share as share_months};
 pub(crate) mod edge;
 pub(crate) mod ema;
 mod intraday_basis;

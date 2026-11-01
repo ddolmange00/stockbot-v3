@@ -37,6 +37,12 @@ const LISTED: usize = 12;
 /// that hands one [`EVENT`] line to `sink` every [`PERIOD`]. A second call does nothing; a thread
 /// that cannot be spawned leaves the process uncounted, never refused.
 pub fn start(service: &'static str, sink: fn(Value)) {
+    start_with(service, sink, nothing_held);
+}
+
+/// [`start`] with what the process holds in memory beside its opens (`held`, called once a line —
+/// the desk: its D1 month index, DESK-1101-RUN P3-3), as the line's `held`.
+pub fn start_with(service: &'static str, sink: fn(Value), held: fn() -> Value) {
     static STARTED: OnceLock<()> = OnceLock::new();
     if STARTED.set(()).is_err() {
         return;
@@ -45,12 +51,16 @@ pub fn start(service: &'static str, sink: fn(Value)) {
     let _ = std::thread::Builder::new()
         .name("open-census".to_string())
         .spawn(move || {
-            let mut census = Census::new(service);
+            let mut census = Census::new(service, held);
             loop {
                 std::thread::sleep(PERIOD);
                 sink(census.line());
             }
         });
+}
+
+fn nothing_held() -> Value {
+    Value::Null
 }
 
 /// A sink for a process whose log is its standard error (the runner: `stockctl`'s rotated log).
@@ -65,12 +75,14 @@ struct Census {
     sqlite: HashMap<String, u64>,
     io: Option<Io>,
     at: Instant,
+    held: fn() -> Value,
 }
 
 impl Census {
-    fn new(service: &'static str) -> Census {
+    fn new(service: &'static str, held: fn() -> Value) -> Census {
         Census {
             service,
+            held,
             lake: stock_lake::opens::OpenWindow::new(),
             sqlite: sqlite_totals(),
             io: probe::io().ok(),
@@ -151,6 +163,15 @@ impl Census {
             }),
             Err(why) => json!({ "unavailable": why }),
         };
+        // The process's own memory (DESK-1101-RUN P3-3: the desk's private bytes, the runner's
+        // budget) and what it says it holds.
+        let memory = match probe::memory() {
+            Ok(memory) => json!({
+                "private_bytes": memory.private_bytes, "working_set_bytes": memory.working_set_bytes,
+                "peak_working_set_bytes": memory.peak_working_set_bytes,
+            }),
+            Err(why) => json!({ "unavailable": why }),
+        };
 
         json!({
             "event": EVENT,
@@ -165,6 +186,8 @@ impl Census {
             "sqlite_other_opens": sqlite_other,
             "io": io,
             "kernel": kernel,
+            "memory": memory,
+            "held": (self.held)(),
         })
     }
 }
@@ -259,11 +282,20 @@ struct Kernel {
     threads: u64,
 }
 
+/// The process's memory (`K32GetProcessMemoryInfo`).
+#[derive(Clone, Copy, Debug)]
+struct Memory {
+    private_bytes: u64,
+    working_set_bytes: u64,
+    peak_working_set_bytes: u64,
+}
+
 #[cfg(windows)]
 mod probe {
-    use super::{Io, Kernel};
+    use super::{Io, Kernel, Memory};
     use windows_sys::Win32::System::ProcessStatus::{
-        K32GetPerformanceInfo, PERFORMANCE_INFORMATION,
+        K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
+        PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetProcessHandleCount, GetProcessIoCounters, IO_COUNTERS,
@@ -307,13 +339,41 @@ mod probe {
             threads: u64::from(info.ThreadCount),
         })
     }
+
+    pub(super) fn memory() -> Result<Memory, &'static str> {
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+            cb: u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS_EX>()).unwrap_or(0),
+            ..Default::default()
+        };
+        // SAFETY: a pseudo-handle to this process and a pointer to a live local whose size `cb`
+        // names; the _EX form starts with the plain one's fields, as the API documents.
+        if unsafe {
+            K32GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+                counters.cb,
+            )
+        } == 0
+        {
+            return Err("K32GetProcessMemoryInfo failed");
+        }
+        Ok(Memory {
+            private_bytes: counters.PrivateUsage as u64,
+            working_set_bytes: counters.WorkingSetSize as u64,
+            peak_working_set_bytes: counters.PeakWorkingSetSize as u64,
+        })
+    }
 }
 
 #[cfg(not(windows))]
 mod probe {
-    use super::{Io, Kernel};
+    use super::{Io, Kernel, Memory};
 
     pub(super) fn io() -> Result<Io, &'static str> {
+        Err("not measured off Windows")
+    }
+
+    pub(super) fn memory() -> Result<Memory, &'static str> {
         Err("not measured off Windows")
     }
 

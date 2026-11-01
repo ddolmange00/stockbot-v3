@@ -366,6 +366,32 @@ pub fn share(lake: &Path, index: &Arc<D1Index>) {
     shared.push((lake, Arc::downgrade(index)));
 }
 
+/// What the month indexes this process holds keep (DESK-1101-RUN P3-3, the desk's `OPEN_CENSUS`
+/// `held`): per lake, the months, rows and bytes of the chart's rows and of the per-symbol history
+/// beside them (map and key overhead aside).
+pub fn held_census() -> serde_json::Value {
+    let shared: Vec<(PathBuf, Arc<D1Index>)> = SHARED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter_map(|(lake, held)| held.upgrade().map(|index| (lake.clone(), index)))
+        .collect();
+    serde_json::Value::Array(
+        shared
+            .iter()
+            .map(|(lake, index)| {
+                serde_json::json!({
+                    "lake": lake.display().to_string(),
+                    "months": index.len(),
+                    "rows": index.rows(),
+                    "row_bytes": index.row_bytes(),
+                    "plan_bytes": index.plan_bytes(),
+                })
+            })
+            .collect(),
+    )
+}
+
 /// The month indexes over `lake` as a month source of the per-symbol history
 /// (`LakeDailyBackfill::reading_months_from`); `None` = this process holds none.
 pub fn months_of(lake: &Path) -> Option<Arc<dyn CommittedMonths>> {
@@ -435,6 +461,33 @@ mod tests {
             check.row(bar, 0, 0);
         }
         check
+    }
+
+    /// The census line's `held` names each shared index by its lake with what it keeps — an
+    /// empty index keeps nothing, and a dropped one leaves the line.
+    #[test]
+    fn the_held_census_names_each_shared_index_by_its_lake() {
+        let lake = std::env::temp_dir().join(format!("held-census-{}", std::process::id()));
+        let index = Arc::new(D1Index::default());
+        share(&lake, &index);
+        let named = canonical(&lake).display().to_string();
+        let mine = |census: &serde_json::Value| {
+            census
+                .as_array()
+                .expect("an array")
+                .iter()
+                .filter(|entry| entry["lake"] == named.as_str())
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let held = mine(&held_census());
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0]["months"], 0);
+        assert_eq!(held[0]["rows"], 0);
+        assert_eq!(held[0]["row_bytes"], 0);
+        assert_eq!(held[0]["plan_bytes"], 0);
+        drop(index);
+        assert!(mine(&held_census()).is_empty());
     }
 
     /// The month answers only for rows read in the writer's order — `(instrument_id, ts_ns,
