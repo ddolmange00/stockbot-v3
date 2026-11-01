@@ -1,6 +1,7 @@
-//! The report's configuration (`config/company_report.v1.json`): engine, budget, the entry
-//! opinion's call, prices, worker limits and the valuation assumptions (grade D in the report,
-//! `[U]` until the owner confirms).
+//! The report's configuration (`config/company_report.v1.json`): engine, budget, prices, worker
+//! limits and the valuation assumptions (grade D in the report, `[U]` until the owner confirms).
+//! The desk insight's model, effort and prompt are the selection's (`config/ai_selection.v1.json`);
+//! its calls count in this file's budget.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -26,8 +27,6 @@ pub struct ReportConfig {
     pub engine: EngineSettings,
     /// The budget (per request, per month).
     pub budget: BudgetSettings,
-    /// The entry opinion's call (FIX-1025 E15).
-    pub opinion: OpinionSettings,
     /// The price table.
     pub prices: PriceTable,
     /// The worker's limits.
@@ -63,8 +62,8 @@ pub struct EngineSettings {
     pub key_name: String,
 }
 
-/// The budget (정민님 2026-10-25, FIX-1025 E15): one request — a company report or an entry
-/// opinion, all its calls — costs at most `request_cap_usd`, and the KST month's calls together
+/// The budget (정민님 2026-10-25, FIX-1025 E15): one request — a company report or a desk
+/// insight, all its calls — costs at most `request_cap_usd`, and the KST month's calls together
 /// at most `monthly_cap_usd` (the month's API top-up). A call whose worst case would pass either
 /// is not made.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,18 +77,6 @@ pub struct BudgetSettings {
     /// Whose decision, when.
     #[serde(default)]
     pub decision: Option<String>,
-}
-
-/// The entry opinion's call: the engine's model and key, its own effort and output bound.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OpinionSettings {
-    /// `output_config.effort` ([`EFFORTS`]).
-    pub effort: String,
-    /// Output tokens at most (thinking included).
-    pub max_tokens: u32,
-    /// What it is.
-    #[serde(default)]
-    pub note: Option<String>,
 }
 
 /// One model's prices, USD per million tokens.
@@ -282,18 +269,6 @@ impl ReportConfig {
         if self.budget.month != "KST" {
             return Err("예산의 달은 KST 만".to_owned());
         }
-        if !EFFORTS.contains(&self.opinion.effort.as_str()) {
-            return Err(format!(
-                "진입 조언 effort {:?} 가 {EFFORTS:?} 중 하나가 아님",
-                self.opinion.effort
-            ));
-        }
-        if self.opinion.max_tokens == 0 || self.opinion.max_tokens > MAX_TOKENS_CEILING {
-            return Err(format!(
-                "진입 조언 max_tokens {} 가 1..={MAX_TOKENS_CEILING} 밖",
-                self.opinion.max_tokens
-            ));
-        }
         self.model_prices().map(|_| ())
     }
 }
@@ -338,7 +313,6 @@ mod tests {
         assert!((config.budget.request_cap_usd - 10.0).abs() < 1e-9);
         assert!((config.budget.monthly_cap_usd - 200.0).abs() < 1e-9);
         assert_eq!(config.budget.month, "KST");
-        assert_eq!(config.opinion.effort, "high");
         let prices = config.model_prices().unwrap();
         // 1M input + 1M output on Sonnet 5.5 = $2 + $10.
         assert!((cost_usd(&prices, 1_000_000, 0, 0, 1_000_000) - 12.0).abs() < 1e-9);

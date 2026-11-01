@@ -12,6 +12,10 @@
 //!
 //! One review per `(symbol, setup)`: the strategies sharing a setup on a name are one review (the
 //! highest-scored row stands for them), a name's other setups are reviews of their own.
+//!
+//! The desk's insight reads one name the same way ([`of_symbol`], [`record_grade`] for a name
+//! without a row), and the desk checks a stored insight against the name's current rows with
+//! [`keys_of_symbol`] (no grades read).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -307,6 +311,115 @@ pub fn read(
     Ok(out)
 }
 
+/// One name's rows as the desk's insight reads them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OfSymbol {
+    /// The market's next session with candidate rows and the name's rows in it (the reviewed
+    /// first — [`read`]'s order); empty = not a candidate that session.
+    Session(NaiveDate, Vec<Candidate>),
+    /// No session from today on has candidate rows for the market.
+    NoSession,
+    /// The rows could not be read (no runtime state given, or a database that does not open).
+    Unread(String),
+}
+
+/// `market:symbol`'s rows of the session the batch would ask about at `now_us`
+/// ([`session_floor`] → [`next_session`]), graded as [`read`] grades them.
+#[must_use]
+pub fn of_symbol(
+    runtime: &RuntimeConfig,
+    data_state: &Path,
+    market: MarketId,
+    symbol: &str,
+    now_us: i64,
+) -> OfSymbol {
+    if databases(runtime).is_empty() {
+        return OfSymbol::Unread(
+            "러너 상태 폴더(--runtime-state)가 주어지지 않았거나 runtime.sqlite 가 없음".to_owned(),
+        );
+    }
+    let session = match next_session(runtime, market, session_floor(market, now_us)) {
+        Ok(session) => session,
+        Err(why) if why.starts_with("AI_NO_SESSION") => return OfSymbol::NoSession,
+        Err(why) => return OfSymbol::Unread(why),
+    };
+    match read(runtime, data_state, market, session) {
+        Ok(rows) => OfSymbol::Session(
+            session,
+            rows.into_iter().filter(|c| c.symbol == symbol).collect(),
+        ),
+        Err(why) => OfSymbol::Unread(why),
+    }
+}
+
+/// `symbol`'s newest grade-fill record of the session's last [`RECORD_DAYS`] days: its grade
+/// (`UNGRADED` when the record grades none) and the day it was read from.
+#[must_use]
+pub fn record_grade(
+    data_state: &Path,
+    market: MarketId,
+    session: NaiveDate,
+    symbol: &str,
+) -> Option<(String, String)> {
+    grade_records(data_state, market, session)
+        .remove(symbol)
+        .map(|(day, record)| (record.grade.unwrap_or_else(|| "UNGRADED".to_owned()), day))
+}
+
+/// A session and the `(setup, scenario id)` of one name's rows in it ([`keys_of_symbol`]).
+pub type SymbolKeys = (NaiveDate, Vec<(String, String)>);
+
+/// The `(setup, scenario id)` of `market:symbol`'s rows in the market's next session from `floor`
+/// (the rows [`read`] reads, without their grades — the desk's cheap check that a stored insight
+/// still stands), `None` when no session ahead has rows.
+///
+/// # Errors
+///
+/// A runtime database that does not open or read.
+pub fn keys_of_symbol(
+    runtime: &RuntimeConfig,
+    market: MarketId,
+    floor: NaiveDate,
+    symbol: &str,
+) -> Result<Option<SymbolKeys>, String> {
+    let session = match next_session(runtime, market, floor) {
+        Ok(session) => session,
+        Err(why) if why.starts_with("AI_NO_SESSION") => return Ok(None),
+        Err(why) => return Err(why),
+    };
+    let mut keys: Vec<(String, String)> = Vec::new();
+    for path in databases(runtime) {
+        let conn = open(&path)?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT setup, scenario_json FROM candidate_day WHERE market = ?1 AND session = ?2 \
+                 AND symbol = ?3 AND last_grade IS NULL AND scenario_json IS NOT NULL",
+            )
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let rows = stmt
+            .query_map(
+                params![
+                    market.code(),
+                    session.format("%Y-%m-%d").to_string(),
+                    symbol
+                ],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        for row in rows {
+            let (setup, scenario) = row.map_err(|e| format!("{}: {e}", path.display()))?;
+            let id = serde_json::from_str::<Value>(&scenario)
+                .ok()
+                .and_then(|s| s["scenario_id"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            if !keys.contains(&(setup.clone(), id.clone())) {
+                keys.push((setup, id));
+            }
+        }
+    }
+    Ok(Some((session, keys)))
+}
+
 fn order_key(c: &Candidate) -> (u8, u8, i64, String, String) {
     let reviewed = u8::from(!c.reviewed());
     let grade = match c.stock_grade.as_str() {
@@ -564,6 +677,66 @@ mod tests {
         assert_eq!(rows[0].stock_grade, "S");
         assert_eq!(rows[0].stock_grade_basis["newer_than_row"], true);
         assert!(rows[0].reviewed());
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(&data_state);
+    }
+
+    #[test]
+    fn one_names_rows_its_keys_and_a_name_without_rows() {
+        let state = temp("one");
+        let data_state = temp("one-data");
+        let conn = Connection::open(state.join("runtime.sqlite")).expect("db");
+        conn.execute_batch(DDL_31).expect("ddl");
+        insert(&conn, "005930", "S06@1.6.0", "PB_PULL", 600_000);
+        insert(&conn, "005930", "S04@1.14.0", "PB_BRK", 650_000);
+        insert(&conn, "000660", "S06@1.6.0", "PB_PULL", 800_000);
+        drop(conn);
+        let runtime = RuntimeConfig {
+            state_dirs: vec![state.clone()],
+            ..RuntimeConfig::default()
+        };
+        // 2026-11-01 12:00 KST: the next session with rows is 11-02.
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-01T12:00:00+09:00")
+            .expect("t")
+            .timestamp_micros();
+        let session = NaiveDate::from_ymd_opt(2026, 11, 2).expect("d");
+        match of_symbol(&runtime, &data_state, MarketId::Kr, "005930", now) {
+            OfSymbol::Session(day, rows) => {
+                assert_eq!(day, session);
+                assert_eq!(rows.len(), 2, "{rows:?}");
+                assert!(rows.iter().all(|c| c.symbol == "005930"));
+            }
+            other => panic!("{other:?}"),
+        }
+        match of_symbol(&runtime, &data_state, MarketId::Kr, "035720", now) {
+            OfSymbol::Session(day, rows) => {
+                assert_eq!(day, session);
+                assert!(rows.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            of_symbol(
+                &RuntimeConfig::default(),
+                &data_state,
+                MarketId::Kr,
+                "005930",
+                now
+            ),
+            OfSymbol::Unread(_)
+        ));
+        let floor = NaiveDate::from_ymd_opt(2026, 11, 1).expect("d");
+        let (day, keys) = keys_of_symbol(&runtime, MarketId::Kr, floor, "005930")
+            .expect("read")
+            .expect("a session");
+        assert_eq!(day, session);
+        assert_eq!(keys.len(), 2);
+        assert!(keys.iter().all(|(_, id)| id == "SCN:x"));
+        let later = NaiveDate::from_ymd_opt(2026, 11, 3).expect("d");
+        assert_eq!(
+            keys_of_symbol(&runtime, MarketId::Kr, later, "005930").expect("read"),
+            None
+        );
         let _ = std::fs::remove_dir_all(&state);
         let _ = std::fs::remove_dir_all(&data_state);
     }

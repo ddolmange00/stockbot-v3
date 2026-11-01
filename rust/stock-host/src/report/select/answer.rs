@@ -1,6 +1,7 @@
-//! The selection answers (`ai_candidate_review.v1`, `ai_market_read.v1`, `ai_pm_pass.v1`): their
-//! structured-output schemas, their parse, and the checker every answer passes before anything of
-//! it is stored or read (`plan/impl/DESK-1101-RUN.md` I-3).
+//! The selection answers (`ai_candidate_review.v1`, `ai_market_read.v1`, `ai_pm_pass.v1`) and the
+//! desk's insight (`ai_insight.v1`, P1-4 `INSIGHT`): their structured-output schemas, their parse,
+//! and the checker every answer passes before anything of it is stored or read
+//! (`plan/impl/DESK-1101-RUN.md` I-3).
 //!
 //! # The checker
 //!
@@ -855,6 +856,618 @@ pub fn settle_pm(mut checked: Checked<PmPass>) -> Checked<PmPass> {
     checked
 }
 
+// ── the desk's insight (`ai_insight.v1`) ──────────────────────────────────────
+
+/// The desk's manual insight's schema name (`report::insight`, `config/ai_selection/insight.md`).
+pub const INSIGHT_SCHEMA: &str = "ai_insight.v1";
+/// `verdict_now`: buy now, wait for the place, avoid.
+pub const INSIGHT_VERDICTS: [&str; 3] = ["BUY_NOW", "WAIT", "AVOID"];
+/// A view's stance (`SPLIT_BUY` = buy in parts).
+pub const INSIGHT_STANCES: [&str; 4] = ["BUY_NOW", "WAIT", "SPLIT_BUY", "AVOID"];
+/// The three views, in the order the desk shows them (단타 · 스윙 · 중장기).
+pub const INSIGHT_HORIZONS: [&str; 3] = ["INTRADAY", "SWING", "POSITION"];
+/// A level slot left empty.
+pub const NO_LEVEL: &str = "NONE";
+/// Headline sentences at most.
+pub const HEADLINE_MAX: usize = 2;
+/// The agreements.
+pub const AGREEMENTS: [&str; 3] = ["AGREE", "PARTIAL", "DISAGREE"];
+
+/// `ai_insight.v1` (the prompt's 판단 1–7).
+#[must_use]
+pub fn insight_schema() -> Value {
+    let pick = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["level", "reason"],
+        "properties": {"level": {"type": "string"}, "reason": sentence_schema()}
+    });
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["verdict_now", "confidence", "headline", "views", "scenario_proposal",
+                     "bear_case", "event_risk", "watch_conditions", "bot_view", "agreement",
+                     "agreement_note"],
+        "properties": {
+            "verdict_now": {"type": "string", "enum": INSIGHT_VERDICTS},
+            "confidence": {"type": "string", "enum": ["HIGH", "MEDIUM", "LOW"]},
+            "headline": sentences(),
+            "views": {"type": "array", "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["horizon", "stance", "sentences", "entry", "stop", "target"],
+                "properties": {
+                    "horizon": {"type": "string", "enum": INSIGHT_HORIZONS},
+                    "stance": {"type": "string", "enum": INSIGHT_STANCES},
+                    "sentences": sentences(),
+                    "entry": {"type": "string"},
+                    "stop": {"type": "string"},
+                    "target": {"type": "string"}
+                }
+            }},
+            "scenario_proposal": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["horizon", "entry", "invalidation", "stop", "target1", "target2"],
+                "properties": {
+                    "horizon": {"type": "string", "enum": INSIGHT_HORIZONS},
+                    "entry": pick.clone(),
+                    "invalidation": pick.clone(),
+                    "stop": pick.clone(),
+                    "target1": pick.clone(),
+                    "target2": pick
+                }
+            },
+            "bear_case": sentences(),
+            "event_risk": sentences(),
+            "watch_conditions": sentences(),
+            "bot_view": sentences(),
+            "agreement": {"type": "string", "enum": AGREEMENTS},
+            "agreement_note": sentence_schema()
+        }
+    })
+}
+
+/// One view (단타 · 스윙 · 중장기): its stance, why, and its levels as menu ids (`NONE` = none).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InsightView {
+    /// [`INSIGHT_HORIZONS`].
+    pub horizon: String,
+    /// [`INSIGHT_STANCES`].
+    pub stance: String,
+    /// The core reason (1–2 sentences).
+    pub sentences: Vec<Sentence>,
+    /// Entry level (menu id or [`NO_LEVEL`]).
+    pub entry: String,
+    /// Stop level.
+    pub stop: String,
+    /// Target level.
+    pub target: String,
+}
+
+/// One level of the scenario proposal with why it was picked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LevelPick {
+    /// A menu id or [`NO_LEVEL`].
+    pub level: String,
+    /// Why (empty for [`NO_LEVEL`]).
+    pub reason: Sentence,
+}
+
+/// The scenario the insight proposes for its most favourable view.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InsightProposal {
+    /// The view it is for.
+    pub horizon: String,
+    /// `E`.
+    pub entry: LevelPick,
+    /// `X` (may be [`NO_LEVEL`]).
+    pub invalidation: LevelPick,
+    /// `H`.
+    pub stop: LevelPick,
+    /// The first target.
+    pub target1: LevelPick,
+    /// The second target (may be [`NO_LEVEL`]).
+    pub target2: LevelPick,
+}
+
+/// The proposal's slots, in price order from the top of the scenario (names as the checker
+/// reports them).
+pub const PROPOSAL_SLOTS: [&str; 5] = ["entry", "invalidation", "stop", "target1", "target2"];
+
+impl InsightProposal {
+    /// The pick of `slot` ([`PROPOSAL_SLOTS`]).
+    #[must_use]
+    pub fn pick(&self, slot: &str) -> Option<&LevelPick> {
+        match slot {
+            "entry" => Some(&self.entry),
+            "invalidation" => Some(&self.invalidation),
+            "stop" => Some(&self.stop),
+            "target1" => Some(&self.target1),
+            "target2" => Some(&self.target2),
+            _ => None,
+        }
+    }
+
+    fn pick_mut(&mut self, slot: &str) -> Option<&mut LevelPick> {
+        match slot {
+            "entry" => Some(&mut self.entry),
+            "invalidation" => Some(&mut self.invalidation),
+            "stop" => Some(&mut self.stop),
+            "target1" => Some(&mut self.target1),
+            "target2" => Some(&mut self.target2),
+            _ => None,
+        }
+    }
+
+    /// Every slot [`NO_LEVEL`] (an insight that avoids every view proposes none).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        PROPOSAL_SLOTS
+            .iter()
+            .filter_map(|s| self.pick(s))
+            .all(|p| p.level == NO_LEVEL)
+    }
+
+    fn clear(&mut self) {
+        for slot in PROPOSAL_SLOTS {
+            if let Some(p) = self.pick_mut(slot) {
+                p.level = NO_LEVEL.to_owned();
+                p.reason.text.clear();
+                p.reason.evidence.clear();
+            }
+        }
+    }
+
+    /// The proposal as a scenario adjustment for [`super::adjust::check`]: an empty slot keeps the
+    /// scenario's own coordinate (`KEEP`).
+    #[must_use]
+    pub fn to_adjust(&self) -> ScenarioAdjust {
+        let id = |p: &LevelPick| {
+            if p.level == NO_LEVEL {
+                "KEEP".to_owned()
+            } else {
+                p.level.clone()
+            }
+        };
+        let targets: Vec<String> = [&self.target1, &self.target2]
+            .iter()
+            .filter(|p| p.level != NO_LEVEL)
+            .map(|p| p.level.clone())
+            .collect();
+        ScenarioAdjust {
+            entry: id(&self.entry),
+            invalidation: id(&self.invalidation),
+            stop: id(&self.stop),
+            targets: if targets.is_empty() {
+                vec!["KEEP".to_owned()]
+            } else {
+                targets
+            },
+            reason: self.entry.reason.clone(),
+        }
+    }
+}
+
+/// `ai_insight.v1` as answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Insight {
+    /// [`INSIGHT_VERDICTS`].
+    pub verdict_now: String,
+    /// `HIGH` · `MEDIUM` · `LOW`.
+    pub confidence: String,
+    /// Why, 1–2 sentences.
+    pub headline: Vec<Sentence>,
+    /// One per horizon, in [`INSIGHT_HORIZONS`] order after the checker.
+    pub views: Vec<InsightView>,
+    /// The proposed scenario.
+    pub scenario_proposal: InsightProposal,
+    /// What makes it wrong (required).
+    pub bear_case: Vec<Sentence>,
+    /// Coming events that meet the holding period.
+    pub event_risk: Vec<Sentence>,
+    /// What to check before buying (required).
+    pub watch_conditions: Vec<Sentence>,
+    /// How the bot sees the name (required).
+    pub bot_view: Vec<Sentence>,
+    /// [`AGREEMENTS`].
+    pub agreement: String,
+    /// Where it agrees and differs.
+    pub agreement_note: Sentence,
+}
+
+fn structural(at: &str, code: &str, detail: String) -> Failure {
+    Failure {
+        at: at.to_owned(),
+        code: code.to_owned(),
+        detail,
+    }
+}
+
+/// `stop < invalidation ≤ entry < target1 < target2` over the prices present, or the first break
+/// in words.
+fn order_break(levels: &[(&str, Option<f64>)]) -> Option<String> {
+    let at = |name: &str| {
+        levels
+            .iter()
+            .find(|(n, _)| *n == name)
+            .and_then(|(_, p)| *p)
+    };
+    let (e, x, h, t1, t2) = (
+        at("entry"),
+        at("invalidation"),
+        at("stop"),
+        at("target1").or_else(|| at("target")),
+        at("target2"),
+    );
+    let pairs = [
+        (h, e, "손절", "진입", true),
+        (h, x, "손절", "무효선", true),
+        (x, e, "무효선", "진입", false),
+        (e, t1, "진입", "목표", true),
+        (t1, t2, "목표 1", "목표 2", true),
+    ];
+    pairs.iter().find_map(|(lo, hi, lo_name, hi_name, strict)| {
+        let (Some(lo), Some(hi)) = (lo, hi) else {
+            return None;
+        };
+        let broken = if *strict { lo >= hi } else { lo > hi };
+        broken.then(|| format!("{lo_name} {lo} 이 {hi_name} {hi} 보다 아래가 아님"))
+    })
+}
+
+/// Parses and checks an insight against its facts (module doc, "The checker" + the insight's
+/// contract: one view per horizon, menu ids or `NONE`, levels in order, a complete proposal).
+/// An `AVOID` view's levels are cleared here (a note, not a failure).
+///
+/// # Errors
+///
+/// The text is not the schema's JSON.
+pub fn check_insight(text: &str, facts: &Facts) -> Result<Checked<Insight>, String> {
+    let mut answer: Insight =
+        serde_json::from_str(text).map_err(|e| format!("{INSIGHT_SCHEMA}: {e}"))?;
+    let registry = facts.registry();
+    let mut failures = Vec::new();
+    let mut notes = Vec::new();
+    for (at, value, allowed) in [
+        ("verdict_now", &answer.verdict_now, &INSIGHT_VERDICTS[..]),
+        (
+            "confidence",
+            &answer.confidence,
+            &["HIGH", "MEDIUM", "LOW"][..],
+        ),
+        ("agreement", &answer.agreement, &AGREEMENTS[..]),
+    ] {
+        if !allowed.contains(&value.as_str()) {
+            failures.push(structural(at, "CODE_UNKNOWN", format!("{value:?}")));
+        }
+    }
+    check_list("headline", &answer.headline, &registry, true, &mut failures);
+    if answer.headline.len() > HEADLINE_MAX {
+        failures.push(structural(
+            "headline",
+            "LIST_LONG",
+            format!(
+                "headline 은 {HEADLINE_MAX}문장까지 — {}문장",
+                answer.headline.len()
+            ),
+        ));
+    }
+    // One view per horizon, in the desk's order; a repeat is dropped.
+    let mut views = Vec::new();
+    for horizon in INSIGHT_HORIZONS {
+        let of: Vec<InsightView> = answer
+            .views
+            .iter()
+            .filter(|v| v.horizon == horizon)
+            .cloned()
+            .collect();
+        if of.len() > 1 {
+            notes.push(format!(
+                "VIEW_REPEAT_DROPPED: {horizon} {}개 중 첫째",
+                of.len()
+            ));
+        }
+        match of.into_iter().next() {
+            Some(view) => views.push(view),
+            None => failures.push(structural(
+                &format!("views.{horizon}"),
+                "VIEW_MISSING",
+                format!("{horizon} 관점이 없음 — 단타·스윙·중장기 셋 모두"),
+            )),
+        }
+    }
+    answer.views = views;
+    let price = |id: &str| facts.menu_item(id).map(|m| m.price);
+    for view in &mut answer.views {
+        let at = format!("views.{}", view.horizon);
+        if !INSIGHT_STANCES.contains(&view.stance.as_str()) {
+            failures.push(structural(
+                &format!("{at}.stance"),
+                "CODE_UNKNOWN",
+                format!("{:?}", view.stance),
+            ));
+        }
+        check_list(&at, &view.sentences, &registry, true, &mut failures);
+        if view.stance == "AVOID"
+            && [&view.entry, &view.stop, &view.target]
+                .iter()
+                .any(|l| l.as_str() != NO_LEVEL)
+        {
+            view.entry = NO_LEVEL.to_owned();
+            view.stop = NO_LEVEL.to_owned();
+            view.target = NO_LEVEL.to_owned();
+            notes.push(format!("AVOID_LEVELS_CLEARED: {at}"));
+        }
+        let mut known = true;
+        for (slot, id) in [
+            ("entry", &view.entry),
+            ("stop", &view.stop),
+            ("target", &view.target),
+        ] {
+            if id != NO_LEVEL && price(id).is_none() {
+                known = false;
+                failures.push(structural(
+                    &format!("{at}.{slot}"),
+                    "MENU_ID_UNKNOWN",
+                    format!("레벨 메뉴에 없는 id {id:?} (메뉴 id 또는 NONE)"),
+                ));
+            }
+        }
+        if known
+            && let Some(why) = order_break(&[
+                ("entry", price(&view.entry)),
+                ("stop", price(&view.stop)),
+                ("target", price(&view.target)),
+            ])
+        {
+            failures.push(structural(&format!("{at}.levels"), "LEVEL_ORDER", why));
+        }
+    }
+    let proposal = &mut answer.scenario_proposal;
+    let mut known = true;
+    for slot in PROPOSAL_SLOTS {
+        let Some(pick) = proposal.pick_mut(slot) else {
+            continue;
+        };
+        let at = format!("scenario_proposal.{slot}");
+        if pick.level == NO_LEVEL {
+            pick.reason.text.clear();
+            pick.reason.evidence.clear();
+            continue;
+        }
+        if price(&pick.level).is_none() {
+            known = false;
+            failures.push(structural(
+                &at,
+                "MENU_ID_UNKNOWN",
+                format!("레벨 메뉴에 없는 id {:?} (메뉴 id 또는 NONE)", pick.level),
+            ));
+        }
+        failures.extend(check_sentence(
+            &format!("{at}.reason"),
+            &pick.reason,
+            &registry,
+        ));
+    }
+    if !proposal.is_empty() {
+        let missing: Vec<&str> = ["entry", "stop", "target1"]
+            .into_iter()
+            .filter(|s| proposal.pick(s).is_some_and(|p| p.level == NO_LEVEL))
+            .collect();
+        if !missing.is_empty() {
+            failures.push(structural(
+                "scenario_proposal",
+                "PROPOSAL_INCOMPLETE",
+                format!("진입·손절·목표 1 은 메뉴 id — 비어 있는 칸 {missing:?}"),
+            ));
+        } else if known {
+            let levels: Vec<(&str, Option<f64>)> = PROPOSAL_SLOTS
+                .iter()
+                .map(|s| {
+                    (
+                        *s,
+                        proposal
+                            .pick(s)
+                            .filter(|p| p.level != NO_LEVEL)
+                            .and_then(|p| price(&p.level)),
+                    )
+                })
+                .collect();
+            if let Some(why) = order_break(&levels) {
+                failures.push(structural("scenario_proposal.levels", "LEVEL_ORDER", why));
+            }
+        }
+    }
+    check_list(
+        "bear_case",
+        &answer.bear_case,
+        &registry,
+        true,
+        &mut failures,
+    );
+    check_list(
+        "event_risk",
+        &answer.event_risk,
+        &registry,
+        false,
+        &mut failures,
+    );
+    check_list(
+        "watch_conditions",
+        &answer.watch_conditions,
+        &registry,
+        true,
+        &mut failures,
+    );
+    check_list("bot_view", &answer.bot_view, &registry, true, &mut failures);
+    if !answer.agreement_note.text.trim().is_empty() {
+        failures.extend(check_sentence(
+            "agreement_note",
+            &answer.agreement_note,
+            &registry,
+        ));
+    }
+    Ok(Checked {
+        answer,
+        failures,
+        notes,
+    })
+}
+
+/// The lists of an insight a failing sentence is dropped from (`name` as the checker names them).
+fn insight_lists(a: &mut Insight) -> Vec<(String, &mut Vec<Sentence>)> {
+    let mut out: Vec<(String, &mut Vec<Sentence>)> = vec![
+        ("headline".to_owned(), &mut a.headline),
+        ("bear_case".to_owned(), &mut a.bear_case),
+        ("event_risk".to_owned(), &mut a.event_risk),
+        ("watch_conditions".to_owned(), &mut a.watch_conditions),
+        ("bot_view".to_owned(), &mut a.bot_view),
+    ];
+    for view in &mut a.views {
+        out.push((format!("views.{}", view.horizon), &mut view.sentences));
+    }
+    out
+}
+
+/// An insight settled (as [`settle_candidate`]): a failing sentence dropped (a list's) or cleared
+/// (a single one's) and named, a level outside the menu emptied, a view whose levels break their
+/// order left without levels, an incomplete or disordered proposal emptied; `Err` when a
+/// structural failure stands (a code outside its set, a missing view) or a required list — the
+/// headline, every view, the bear case, the checks before entry, the bot's view — is left empty.
+///
+/// # Errors
+///
+/// `AI_CHECK_FAILED` with the failures.
+pub fn settle_insight(mut checked: Checked<Insight>) -> Result<Checked<Insight>, String> {
+    let mut dropped: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut fatal: Vec<Failure> = Vec::new();
+    for f in std::mem::take(&mut checked.failures) {
+        let sentence = SENTENCE_CODES.contains(&f.code.as_str())
+            && (f.at.contains('[') || f.at.ends_with(".reason") || f.at == "agreement_note");
+        let a = &mut checked.answer;
+        match f.code.as_str() {
+            _ if sentence => {
+                dropped.insert(f.at.clone());
+            }
+            "MENU_ID_UNKNOWN" | "LEVEL_ORDER" => {
+                let (head, slot) = f.at.rsplit_once('.').unwrap_or((f.at.as_str(), ""));
+                if head == "scenario_proposal" {
+                    if slot == "levels" {
+                        a.scenario_proposal.clear();
+                    } else if let Some(p) = a.scenario_proposal.pick_mut(slot) {
+                        p.level = NO_LEVEL.to_owned();
+                        p.reason.text.clear();
+                        p.reason.evidence.clear();
+                    }
+                } else if let Some(view) = a
+                    .views
+                    .iter_mut()
+                    .find(|v| head == format!("views.{}", v.horizon))
+                {
+                    match slot {
+                        "entry" => view.entry = NO_LEVEL.to_owned(),
+                        "stop" => view.stop = NO_LEVEL.to_owned(),
+                        "target" => view.target = NO_LEVEL.to_owned(),
+                        _ => {
+                            view.entry = NO_LEVEL.to_owned();
+                            view.stop = NO_LEVEL.to_owned();
+                            view.target = NO_LEVEL.to_owned();
+                        }
+                    }
+                }
+                checked
+                    .notes
+                    .push(format!("LEVEL_CLEARED: {} {} {}", f.at, f.code, f.detail));
+            }
+            "PROPOSAL_INCOMPLETE" => {
+                a.scenario_proposal.clear();
+                checked
+                    .notes
+                    .push(format!("PROPOSAL_DROPPED: {}", f.detail));
+            }
+            "LIST_LONG" => checked.notes.push(format!("LIST_CUT: {}", f.at)),
+            _ => fatal.push(f),
+        }
+    }
+    if !fatal.is_empty() {
+        return Err(format!(
+            "AI_CHECK_FAILED: {}",
+            words(&fatal.iter().collect::<Vec<_>>())
+        ));
+    }
+    let a = &mut checked.answer;
+    // A proposal left without its entry, stop or first target after the drops is no proposal.
+    if !a.scenario_proposal.is_empty()
+        && ["entry", "stop", "target1"].iter().any(|s| {
+            a.scenario_proposal
+                .pick(s)
+                .is_some_and(|p| p.level == NO_LEVEL)
+        })
+    {
+        a.scenario_proposal.clear();
+        checked
+            .notes
+            .push("PROPOSAL_DROPPED: 진입·손절·목표 1 중 빈 칸".to_owned());
+    }
+    for (name, list) in insight_lists(a) {
+        let mut i = 0usize;
+        list.retain(|_| {
+            let keep = !dropped.contains(&format!("{name}[{i}]"));
+            i += 1;
+            keep
+        });
+        list.truncate(if name == "headline" {
+            HEADLINE_MAX
+        } else {
+            LIST_MAX
+        });
+    }
+    for slot in PROPOSAL_SLOTS {
+        if dropped.contains(&format!("scenario_proposal.{slot}.reason"))
+            && let Some(p) = a.scenario_proposal.pick_mut(slot)
+        {
+            p.reason.text.clear();
+            p.reason.evidence.clear();
+        }
+    }
+    if dropped.contains("agreement_note") {
+        a.agreement_note.text.clear();
+        a.agreement_note.evidence.clear();
+    }
+    if !dropped.is_empty() {
+        checked.notes.push(format!(
+            "SENTENCES_DROPPED: {}",
+            dropped.iter().cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    let empty: Vec<String> = insight_lists(a)
+        .into_iter()
+        .filter(|(name, list)| name != "event_risk" && list.is_empty())
+        .map(|(name, _)| name)
+        .collect();
+    if !empty.is_empty() {
+        return Err(format!(
+            "AI_CHECK_FAILED: 검사 뒤 빈 칸 {}",
+            empty.join(", ")
+        ));
+    }
+    Ok(checked)
+}
+
+/// The instruction of the insight's second ask.
+#[must_use]
+pub fn insight_rewrite_instruction(failures: &[Failure]) -> String {
+    let list: Vec<&Failure> = failures.iter().collect();
+    format!(
+        "검사기가 아래 칸을 거부했다. 같은 스키마로 답 전체를 다시 쓴다. 근거 id 는 묶음에 있는 것만 \
+         evidence 칸에, 본문에는 쓰지 않는다. 원·달러·%·%p·배·주 숫자는 인용한 근거의 값 그대로만 쓴다. \
+         레벨은 레벨 메뉴 id 나 NONE 만, 손절 < 무효 ≤ 진입 < 목표 순서로. 단타·스윙·중장기 관점을 하나씩 \
+         모두 쓴다.\n{}",
+        words(&list)
+    )
+}
+
 /// The failures in words, one a line (the rewrite instruction and the logs).
 #[must_use]
 pub fn words(failures: &[&Failure]) -> String {
@@ -919,6 +1532,7 @@ mod tests {
             atr: None,
             text: String::new(),
             hash: String::new(),
+            closes: Vec::new(),
         }
     }
 
@@ -1069,8 +1683,164 @@ mod tests {
                 _ => true,
             }
         }
-        for schema in [candidate_schema(), market_schema(), pm_schema()] {
+        for schema in [
+            candidate_schema(),
+            market_schema(),
+            pm_schema(),
+            insight_schema(),
+        ] {
             assert!(closed(&schema), "{schema}");
         }
+    }
+
+    /// The menu of a recorded insight: L01 120 (target) · L02 110 (resistance) · L03 100 (entry)
+    /// · L04 96 (invalidation) · L05 92 (stop).
+    fn insight_facts() -> Facts {
+        let mut f = facts_of(
+            vec![
+                evidence("TRD-E", 100.0, Unit::Krw),
+                evidence("Q-FROM-HIGH", -40.0, Unit::Pct),
+                evidence("FLOW-FOREIGN-D5", -213_400_000_000.0, Unit::Krw),
+            ],
+            &[],
+        );
+        f.menu = [
+            ("L01", 120.0),
+            ("L02", 110.0),
+            ("L03", 100.0),
+            ("L04", 96.0),
+            ("L05", 92.0),
+        ]
+        .iter()
+        .map(|(id, price)| facts::MenuItem {
+            id: (*id).to_owned(),
+            kind: "SUPPORT_BAND",
+            label: "지지".into(),
+            price: *price,
+            band: None,
+        })
+        .collect();
+        f
+    }
+
+    /// A recorded answer as the model returns it (structured output, no network).
+    fn recorded_insight() -> Value {
+        let line = |text: &str, ids: &[&str]| json!({"text": text, "evidence": ids});
+        let pick =
+            |level: &str, why: &str| json!({"level": level, "reason": line(why, &["TRD-E"])});
+        json!({
+            "verdict_now": "WAIT",
+            "confidence": "MEDIUM",
+            "headline": [line("고점 대비 40% 눌렸지만 외국인이 5거래일 동안 2,134억원을 팔았다.", &["Q-FROM-HIGH", "FLOW-FOREIGN-D5"])],
+            "views": [
+                {"horizon": "POSITION", "stance": "SPLIT_BUY", "sentences": [line("고점 대비 40% 눌린 자리라 나눠 산다.", &["Q-FROM-HIGH"])],
+                 "entry": "L03", "stop": "L05", "target": "L01"},
+                {"horizon": "INTRADAY", "stance": "AVOID", "sentences": [line("오늘 매도가 이어진다.", &["FLOW-FOREIGN-D5"])],
+                 "entry": "L03", "stop": "NONE", "target": "NONE"},
+                {"horizon": "SWING", "stance": "WAIT", "sentences": [line("진입가는 100원이다.", &["TRD-E"])],
+                 "entry": "L03", "stop": "L05", "target": "L02"}
+            ],
+            "scenario_proposal": {"horizon": "SWING", "entry": pick("L03", "진입가는 100원이다."),
+                "invalidation": pick("L04", "지지 아래가 무효다."), "stop": pick("L05", "구조 아래에 여유를 둔다."),
+                "target1": pick("L02", "첫 저항까지 간다."), "target2": {"level": "NONE", "reason": line("", &[])}},
+            "bear_case": [line("외국인 매도가 이어지면 지지가 깨진다.", &["FLOW-FOREIGN-D5"])],
+            "event_risk": [],
+            "watch_conditions": [line("지지에서 거래량이 줄며 버티는지 본다.", &["TRD-E"])],
+            "bot_view": [line("봇은 이 종목을 눌림 매수 후보로 본다.", &["TRD-E"])],
+            "agreement": "PARTIAL",
+            "agreement_note": line("봇은 지금 자리를 보지만 매도 압력을 더 기다린다.", &["FLOW-FOREIGN-D5"])
+        })
+    }
+
+    #[test]
+    fn a_recorded_insight_parses_checks_and_settles() {
+        let f = insight_facts();
+        let checked = check_insight(&recorded_insight().to_string(), &f).expect("parse");
+        assert!(checked.failures.is_empty(), "{:?}", checked.failures);
+        // The views come back in the desk's order; an AVOID view loses its levels.
+        let horizons: Vec<&str> = checked
+            .answer
+            .views
+            .iter()
+            .map(|v| v.horizon.as_str())
+            .collect();
+        assert_eq!(horizons, INSIGHT_HORIZONS);
+        assert_eq!(checked.answer.views[0].entry, NO_LEVEL);
+        assert!(
+            checked
+                .notes
+                .iter()
+                .any(|n| n.starts_with("AVOID_LEVELS_CLEARED"))
+        );
+        let settled = settle_insight(checked).expect("settles");
+        assert!(!settled.answer.scenario_proposal.is_empty());
+        // The proposal as an adjustment: an empty slot keeps the scenario's own.
+        let adjust = settled.answer.scenario_proposal.to_adjust();
+        assert_eq!(adjust.targets, vec!["L02"]);
+        assert_eq!(adjust.invalidation, "L04");
+    }
+
+    #[test]
+    fn the_insight_contract_is_held() {
+        let f = insight_facts();
+        let codes = |answer: &Value| -> Vec<(String, String)> {
+            check_insight(&answer.to_string(), &f)
+                .expect("parse")
+                .failures
+                .into_iter()
+                .map(|x| (x.at, x.code))
+                .collect()
+        };
+        // A missing view fails the answer, also after settle.
+        let mut missing = recorded_insight();
+        missing["views"].as_array_mut().expect("views").remove(1);
+        assert!(codes(&missing).contains(&("views.INTRADAY".into(), "VIEW_MISSING".into())));
+        assert!(settle_insight(check_insight(&missing.to_string(), &f).expect("p")).is_err());
+        // A level outside the menu is emptied on settle; the view stays.
+        let mut unknown = recorded_insight();
+        unknown["views"][2]["target"] = json!("L99");
+        assert!(codes(&unknown).contains(&("views.SWING.target".into(), "MENU_ID_UNKNOWN".into())));
+        let settled =
+            settle_insight(check_insight(&unknown.to_string(), &f).expect("p")).expect("s");
+        let swing = settled
+            .answer
+            .views
+            .iter()
+            .find(|v| v.horizon == "SWING")
+            .expect("swing");
+        assert_eq!(
+            (swing.entry.as_str(), swing.target.as_str()),
+            ("L03", NO_LEVEL)
+        );
+        // A stop above the entry breaks the order: the view loses its levels.
+        let mut order = recorded_insight();
+        order["views"][2]["stop"] = json!("L02");
+        assert!(codes(&order).contains(&("views.SWING.levels".into(), "LEVEL_ORDER".into())));
+        // A proposal without a stop is dropped, not the answer.
+        let mut open = recorded_insight();
+        open["scenario_proposal"]["stop"] =
+            json!({"level": "NONE", "reason": {"text": "", "evidence": []}});
+        assert!(codes(&open).contains(&("scenario_proposal".into(), "PROPOSAL_INCOMPLETE".into())));
+        let settled = settle_insight(check_insight(&open.to_string(), &f).expect("p")).expect("s");
+        assert!(settled.answer.scenario_proposal.is_empty());
+        // A sentence with a number no cited fact holds is dropped; the list it empties fails it.
+        let mut number = recorded_insight();
+        number["bear_case"] =
+            json!([{"text": "외국인이 9,999억원을 팔았다.", "evidence": ["FLOW-FOREIGN-D5"]}]);
+        assert!(codes(&number).contains(&("bear_case[0]".into(), "NUMBER_MISMATCH".into())));
+        assert!(settle_insight(check_insight(&number.to_string(), &f).expect("p")).is_err());
+        // An id in the prose and an unregistered id are sentence failures.
+        let mut ids = recorded_insight();
+        ids["watch_conditions"] = json!([
+            {"text": "L03 에서 산다.", "evidence": ["TRD-E"]},
+            {"text": "거래량을 본다.", "evidence": ["NOPE"]},
+            {"text": "수급을 본다.", "evidence": ["FLOW-FOREIGN-D5"]}
+        ]);
+        let found = codes(&ids);
+        assert!(found.contains(&("watch_conditions[0]".into(), "ID_IN_TEXT".into())));
+        assert!(found.contains(&("watch_conditions[1]".into(), "EVIDENCE_UNREGISTERED".into())));
+        let settled = settle_insight(check_insight(&ids.to_string(), &f).expect("p")).expect("s");
+        assert_eq!(settled.answer.watch_conditions.len(), 1);
+        assert!(check_insight("{}", &f).is_err());
     }
 }

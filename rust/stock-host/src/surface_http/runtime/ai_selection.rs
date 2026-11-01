@@ -645,7 +645,7 @@ fn source_words(text: &str) -> String {
 /// One cited fact as the desk shows it: its name, value, source and as-of — never its id. A card
 /// measure is named by [`facts::measure_name`] (a story item by the desk's own table — `item`), a
 /// code-valued fact carries its code beside the value for the desk's term table.
-fn desk_fact(e: &Value) -> Value {
+pub(crate) fn desk_fact(e: &Value) -> Value {
     let id = e["id"].as_str().unwrap_or("");
     let mut fact = json!({
         "label": e["label"],
@@ -708,7 +708,7 @@ fn desk_fact(e: &Value) -> Value {
 }
 
 /// The cited items of a stored answer by id.
-fn cited_by_id(cited: &Value) -> BTreeMap<String, Value> {
+pub(crate) fn cited_by_id(cited: &Value) -> BTreeMap<String, Value> {
     cited
         .as_array()
         .into_iter()
@@ -719,7 +719,7 @@ fn cited_by_id(cited: &Value) -> BTreeMap<String, Value> {
 
 /// A stored sentence (`{text, evidence[]}`) with its facts resolved (`facts`), `None` for one with
 /// no words.
-fn sentence(s: &Value, cited: &BTreeMap<String, Value>) -> Option<Value> {
+pub(crate) fn sentence(s: &Value, cited: &BTreeMap<String, Value>) -> Option<Value> {
     let text = s["text"].as_str().filter(|t| !t.trim().is_empty())?;
     let ids: Vec<&str> = s["evidence"]
         .as_array()
@@ -740,7 +740,7 @@ fn sentence(s: &Value, cited: &BTreeMap<String, Value>) -> Option<Value> {
     Some(out)
 }
 
-fn sentences(list: &Value, cited: &BTreeMap<String, Value>) -> Vec<Value> {
+pub(crate) fn sentences(list: &Value, cited: &BTreeMap<String, Value>) -> Vec<Value> {
     list.as_array()
         .into_iter()
         .flatten()
@@ -1037,7 +1037,7 @@ fn price_text(price: &Value, market: &str) -> Option<String> {
 }
 
 /// One failure of the adjustment check (`CODE: words`) as `{code, text}` — the words as stored.
-fn failure_json(failure: &str) -> Value {
+pub(crate) fn failure_json(failure: &str) -> Value {
     match failure.split_once(": ") {
         Some((code, words)) if code.chars().all(|c| c.is_ascii_uppercase() || c == '_') => {
             json!({"code": code, "text": words})

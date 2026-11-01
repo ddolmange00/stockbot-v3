@@ -1,13 +1,15 @@
-//! AGENTS §3 for the company report (`plan/impl/COMPANY-REPORT.md` §0): the report is the
-//! owner's LLM opinion and never an input of the runner. No source of the runner's composition
-//! (`stock-host/src/composition/`), of `stock-runtime`, of `stock-execution` or of
-//! `stock-strategy` names the report's module, dataset, queue or store.
+//! AGENTS §3 for the company report (`plan/impl/COMPANY-REPORT.md` §0) and the desk's AI insight
+//! (`report::insight`): both are the owner's LLM opinion and never an input of the runner. No
+//! source of the runner's composition (`stock-host/src/composition/`), of `stock-runtime`, of
+//! `stock-execution` or of `stock-strategy` names the report's module, dataset, queue or store, or
+//! the insight's.
 
 use std::path::{Path, PathBuf};
 
-const FORBIDDEN: [&str; 6] = [
+const FORBIDDEN: [&str; 7] = [
     "company_report",
     "entry_opinion",
+    "ai_insight",
     "crate::report",
     "stock_host::report",
     "report_requests",

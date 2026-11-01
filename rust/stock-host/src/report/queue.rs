@@ -1,19 +1,24 @@
 //! The report queue (`report_requests.v2`, `plan/impl/COMPANY-REPORT.md` §5, FIX-1025 E15): one
 //! SQLite file (WAL) between the keyless desk and the report worker.
 //!
-//! Two kinds of request ([`Kind`]): a company report (`COMPANY_REPORT`) and an entry opinion
-//! (`ENTRY_OPINION` — "지금 들어갈지·왜·조심할 점", pressed on the desk only). The desk inserts
-//! `QUEUED` rows ([`enqueue`]) and reads ([`latest`]); the worker moves a row through
-//! `BUNDLING → WRITING → CHECKING → REWRITING → DONE | FAILED` ([`next`], [`advance`],
-//! [`finish`]), records every engine call ([`record_usage`] — the budget is their sum per request,
-//! [`spent_by_request`], and per KST month, [`spent_in_month`]), keeps the opinions it wrote
-//! ([`put_opinion`], [`latest_opinion`]) and its one `worker` row ([`heartbeat`]: last check,
-//! engine status, the request in progress, its RSS, the caps and price revision it runs with). One
-//! active request per instrument and kind (a partial unique index); a request not finished within
-//! [`WINDOW_HOURS`] is `EXPIRED`. Times are UTC microseconds.
+//! Two kinds of request ([`Kind`]): a company report (`COMPANY_REPORT`) and the desk's AI insight
+//! ([`Kind::Insight`] — pressed on the desk only, `report::insight`). The insight replaced the
+//! entry opinion on 2026-11-01 under the same wire code `ENTRY_OPINION` (the `requests.kind`
+//! CHECK is not rebuilt); the opinions' `entry_opinions` table may still stand in a v2 file with
+//! its rows, read by nothing. The desk inserts `QUEUED` rows ([`enqueue`], [`enqueue_insight`] —
+//! with whether [다시 분석] asked a fresh call, `insight_asks`) and reads ([`latest`]); the worker
+//! moves a row through `BUNDLING → WRITING → CHECKING → REWRITING → DONE | FAILED` ([`next`],
+//! [`advance`], [`finish`]), records every engine call ([`record_usage`] — the budget is their sum
+//! per request, [`spent_by_request`], and per KST month, [`spent_in_month`]), keeps the insights it
+//! wrote ([`put_insight`], [`latest_insight`], [`insight_of_key`]) and its one `worker` row
+//! ([`heartbeat`]: last check, engine status, the request in progress, its RSS, the caps and price
+//! revision it runs with). One active request per instrument and kind (a partial unique index); a
+//! request not finished within [`WINDOW_HOURS`] is `EXPIRED`. Times are UTC microseconds.
 //!
 //! A `report_requests.v1` file (no kind, a daily cap) is moved to v2 in place the first time it
-//! is opened ([`open_path`]): its rows are company reports.
+//! is opened ([`open_path`]): its rows are company reports. The insight's two tables are created
+//! with the schema text (`CREATE TABLE IF NOT EXISTS`) by the first opener that may create — the
+//! desk's read of a file no writer has opened since is "no insight yet", never an error.
 
 use std::path::Path;
 use std::time::Duration;
@@ -83,25 +88,35 @@ CREATE TABLE IF NOT EXISTS worker (
   price_revision TEXT,
   monthly_cap_usd REAL
 ) STRICT;
-CREATE TABLE IF NOT EXISTS entry_opinions (
+CREATE TABLE IF NOT EXISTS insights (
   request_id TEXT PRIMARY KEY,
   market TEXT NOT NULL CHECK (market IN ('KR', 'US')),
   symbol TEXT NOT NULL,
-  facts_digest TEXT NOT NULL,
-  facts_as_of TEXT,
+  setup TEXT NOT NULL,
+  scenario_id TEXT NOT NULL,
+  scenario_rev INTEGER NOT NULL,
+  session TEXT,
+  facts_hash TEXT NOT NULL,
   model TEXT NOT NULL,
   prompt_revision TEXT NOT NULL,
   created_at_us INTEGER NOT NULL,
-  answer TEXT NOT NULL,
+  answer_json TEXT NOT NULL CHECK (json_valid(answer_json)),
+  check_json TEXT NOT NULL CHECK (json_valid(check_json)),
+  cited_json TEXT NOT NULL CHECK (json_valid(cited_json)),
   cost_usd REAL NOT NULL DEFAULT 0
 ) STRICT;
-CREATE INDEX IF NOT EXISTS entry_opinions_by_instrument ON entry_opinions (market, symbol, created_at_us);
+CREATE INDEX IF NOT EXISTS insights_by_instrument ON insights (market, symbol, created_at_us);
+CREATE TABLE IF NOT EXISTS insight_asks (
+  request_id TEXT PRIMARY KEY,
+  again INTEGER NOT NULL DEFAULT 0 CHECK (again IN (0, 1)),
+  facts_count INTEGER
+) STRICT;
 INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', 'report_requests.v2');
 ";
 
 /// `report_requests.v1` → v2: the kind column (every old row a company report), the one-active
 /// index per kind, the usage index per request, the worker's caps (the daily cap's column is the
-/// request cap's now, re-written at the next beat), the opinions table.
+/// request cap's now, re-written at the next beat), the tables of the schema text.
 const V1_TO_V2: &str = "\
 ALTER TABLE requests ADD COLUMN kind TEXT NOT NULL DEFAULT 'COMPANY_REPORT' CHECK (kind IN ('COMPANY_REPORT', 'ENTRY_OPINION'));
 DROP INDEX IF EXISTS requests_one_active;
@@ -117,16 +132,17 @@ const HOUR_US: i64 = 3_600_000_000;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 /// A company report's request id prefix.
 pub const ID_PREFIX: &str = "desk-report-";
-/// An entry opinion's request id prefix.
-pub const OPINION_ID_PREFIX: &str = "desk-opinion-";
+/// An insight's request id prefix.
+pub const INSIGHT_ID_PREFIX: &str = "desk-insight-";
 
 /// What a request asks the worker for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// The company report (`company_report.v1`, stored in the analysis lake).
     CompanyReport,
-    /// The entry opinion ("지금 들어갈지·왜·조심할 점", stored in [`DB_FILE`]'s `entry_opinions`).
-    EntryOpinion,
+    /// The desk's AI insight (`ai_insight.v1`, stored in [`DB_FILE`]'s `insights`) — the wire code
+    /// of the entry opinion it replaced, `ENTRY_OPINION`.
+    Insight,
 }
 
 impl Kind {
@@ -134,7 +150,7 @@ impl Kind {
     pub const fn code(self) -> &'static str {
         match self {
             Kind::CompanyReport => "COMPANY_REPORT",
-            Kind::EntryOpinion => "ENTRY_OPINION",
+            Kind::Insight => "ENTRY_OPINION",
         }
     }
 
@@ -142,7 +158,7 @@ impl Kind {
     pub fn of(code: &str) -> Option<Kind> {
         match code {
             "COMPANY_REPORT" => Some(Kind::CompanyReport),
-            "ENTRY_OPINION" => Some(Kind::EntryOpinion),
+            "ENTRY_OPINION" => Some(Kind::Insight),
             _ => None,
         }
     }
@@ -150,7 +166,7 @@ impl Kind {
     const fn prefix(self) -> &'static str {
         match self {
             Kind::CompanyReport => ID_PREFIX,
-            Kind::EntryOpinion => OPINION_ID_PREFIX,
+            Kind::Insight => INSIGHT_ID_PREFIX,
         }
     }
 }
@@ -309,7 +325,7 @@ fn migrate_v1(conn: &Connection) -> rusqlite::Result<()> {
     }
 }
 
-/// `desk-report-<kr|us>-<symbol>-<UTC stamp>` (an opinion's `desk-opinion-…`).
+/// `desk-report-<kr|us>-<symbol>-<UTC stamp>` (an insight's `desk-insight-…`).
 pub fn request_id(kind: Kind, market: &str, symbol: &str, at_us: i64) -> Option<String> {
     let moment = chrono::DateTime::<chrono::Utc>::from_timestamp_micros(at_us)?;
     let safe: String = symbol
@@ -350,6 +366,29 @@ pub fn enqueue(
     symbol: &str,
     now_us: i64,
 ) -> Result<Enqueued, String> {
+    enqueue_with(conn, kind, market, symbol, now_us, false)
+}
+
+/// Queues an insight request; `again` = [다시 분석] (a fresh call even when an insight of the same
+/// key is stored). Merged into an active one, `again` makes it a fresh call too.
+pub fn enqueue_insight(
+    conn: &mut Connection,
+    market: &str,
+    symbol: &str,
+    now_us: i64,
+    again: bool,
+) -> Result<Enqueued, String> {
+    enqueue_with(conn, Kind::Insight, market, symbol, now_us, again)
+}
+
+fn enqueue_with(
+    conn: &mut Connection,
+    kind: Kind,
+    market: &str,
+    symbol: &str,
+    now_us: i64,
+    again: bool,
+) -> Result<Enqueued, String> {
     let fail = |error: rusqlite::Error| format!("리포트 요청을 쓰지 못함 — {error}");
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -367,6 +406,14 @@ pub fn enqueue(
         .optional()
         .map_err(fail)?;
     if let Some(id) = active {
+        if kind == Kind::Insight && again {
+            tx.execute(
+                "INSERT INTO insight_asks (request_id, again) VALUES (?1, 1) \
+                 ON CONFLICT (request_id) DO UPDATE SET again = 1",
+                params![id],
+            )
+            .map_err(fail)?;
+        }
         tx.commit().map_err(fail)?;
         return Ok(Enqueued::Merged(id));
     }
@@ -397,6 +444,13 @@ pub fn enqueue(
         params![id, kind.code(), market, symbol, at],
     )
     .map_err(fail)?;
+    if kind == Kind::Insight {
+        tx.execute(
+            "INSERT INTO insight_asks (request_id, again) VALUES (?1, ?2)",
+            params![id, i64::from(again)],
+        )
+        .map_err(fail)?;
+    }
     tx.commit().map_err(fail)?;
     Ok(Enqueued::Created(id))
 }
@@ -782,111 +836,246 @@ pub fn latest(
     Ok((latest, position))
 }
 
-/// One stored entry opinion.
+fn has_table(conn: &Connection, name: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        params![name],
+        |row| row.get(0),
+    )
+    .map_err(|e| format!("대기열을 읽지 못함 — {e}"))
+}
+
+/// What the desk asked of an insight request, and how far the worker read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InsightAsk {
+    /// [다시 분석]: a fresh call even when an insight of the same key is stored.
+    pub again: bool,
+    /// The facts the call reads, once bundled.
+    pub facts_count: Option<i64>,
+}
+
+/// The ask of `request_id` (a request queued before the table, or by another kind: the default).
+pub fn insight_ask(conn: &Connection, request_id: &str) -> Result<InsightAsk, String> {
+    if !has_table(conn, "insight_asks")? {
+        return Ok(InsightAsk::default());
+    }
+    conn.query_row(
+        "SELECT again, facts_count FROM insight_asks WHERE request_id = ?1",
+        params![request_id],
+        |row| {
+            Ok(InsightAsk {
+                again: row.get::<_, i64>(0)? == 1,
+                facts_count: row.get(1)?,
+            })
+        },
+    )
+    .optional()
+    .map(Option::unwrap_or_default)
+    .map_err(|e| format!("요청을 읽지 못함 — {e}"))
+}
+
+/// Records how many facts the request's call reads (the desk's "자료 n개").
+pub fn set_facts_count(conn: &Connection, request_id: &str, count: usize) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO insight_asks (request_id, facts_count) VALUES (?1, ?2) \
+         ON CONFLICT (request_id) DO UPDATE SET facts_count = excluded.facts_count",
+        params![request_id, i64::try_from(count).unwrap_or(i64::MAX)],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("요청을 쓰지 못함 — {e}"))
+}
+
+/// One stored insight (`ai_insight.v1` settled, with what the desk needs beside it).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Opinion {
+pub struct InsightRow {
     /// The request that wrote it.
     pub request_id: String,
     /// `KR` | `US`.
     pub market: String,
     /// The ticker.
     pub symbol: String,
-    /// sha256 of the facts it read.
-    pub facts_digest: String,
-    /// The facts' as-of (RFC 3339), when they state one.
-    pub facts_as_of: Option<String>,
+    /// The candidate's setup (`""` when the name was not a candidate).
+    pub setup: String,
+    /// The candidate's scenario id (`""` likewise).
+    pub scenario_id: String,
+    /// Its revision (`0` likewise).
+    pub scenario_rev: i64,
+    /// The runner session whose rows were read, when one.
+    pub session: Option<String>,
+    /// sha256 of the facts read.
+    pub facts_hash: String,
     /// The model that wrote it.
     pub model: String,
-    /// The prompt's revision.
+    /// The insight prompt's revision.
     pub prompt_revision: String,
     /// When it was stored.
     pub created_at_us: i64,
-    /// The answer (the opinion schema's JSON, checked).
-    pub answer: String,
-    /// What it cost, USD.
+    /// `{insight, menu, adjust_check, path, basis, …}` (`report::insight`).
+    pub answer: serde_json::Value,
+    /// The checker's failures and notes.
+    pub check: serde_json::Value,
+    /// The cited facts (the desk's "근거 n").
+    pub cited: serde_json::Value,
+    /// What its calls cost, USD.
     pub cost_usd: f64,
 }
 
-/// Stores an opinion (one per request).
-pub fn put_opinion(conn: &Connection, opinion: &Opinion) -> Result<(), String> {
+/// Stores an insight (one per request).
+pub fn put_insight(conn: &Connection, row: &InsightRow) -> Result<(), String> {
     conn.execute(
-        "INSERT OR REPLACE INTO entry_opinions (request_id, market, symbol, facts_digest, \
-         facts_as_of, model, prompt_revision, created_at_us, answer, cost_usd) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT OR REPLACE INTO insights (request_id, market, symbol, setup, scenario_id, \
+         scenario_rev, session, facts_hash, model, prompt_revision, created_at_us, answer_json, \
+         check_json, cited_json, cost_usd) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
-            opinion.request_id,
-            opinion.market,
-            opinion.symbol,
-            opinion.facts_digest,
-            opinion.facts_as_of,
-            opinion.model,
-            opinion.prompt_revision,
-            opinion.created_at_us,
-            opinion.answer,
-            opinion.cost_usd,
+            row.request_id,
+            row.market,
+            row.symbol,
+            row.setup,
+            row.scenario_id,
+            row.scenario_rev,
+            row.session,
+            row.facts_hash,
+            row.model,
+            row.prompt_revision,
+            row.created_at_us,
+            row.answer.to_string(),
+            row.check.to_string(),
+            row.cited.to_string(),
+            row.cost_usd,
         ],
     )
     .map(|_| ())
-    .map_err(|e| format!("진입 조언을 쓰지 못함 — {e}"))
+    .map_err(|e| format!("AI 인사이트를 쓰지 못함 — {e}"))
 }
 
-const OPINION_COLUMNS: &str = "request_id, market, symbol, facts_digest, facts_as_of, model, \
-    prompt_revision, created_at_us, answer, cost_usd";
+const INSIGHT_COLUMNS: &str = "request_id, market, symbol, setup, scenario_id, scenario_rev, \
+    session, facts_hash, model, prompt_revision, created_at_us, answer_json, check_json, \
+    cited_json, cost_usd";
 
-fn opinion_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Opinion> {
-    Ok(Opinion {
+fn insight_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<InsightRow> {
+    let json = |i: usize| -> rusqlite::Result<serde_json::Value> {
+        let text: String = row.get(i)?;
+        Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::Null))
+    };
+    Ok(InsightRow {
         request_id: row.get(0)?,
         market: row.get(1)?,
         symbol: row.get(2)?,
-        facts_digest: row.get(3)?,
-        facts_as_of: row.get(4)?,
-        model: row.get(5)?,
-        prompt_revision: row.get(6)?,
-        created_at_us: row.get(7)?,
-        answer: row.get(8)?,
-        cost_usd: row.get(9)?,
+        setup: row.get(3)?,
+        scenario_id: row.get(4)?,
+        scenario_rev: row.get(5)?,
+        session: row.get(6)?,
+        facts_hash: row.get(7)?,
+        model: row.get(8)?,
+        prompt_revision: row.get(9)?,
+        created_at_us: row.get(10)?,
+        answer: json(11)?,
+        check: json(12)?,
+        cited: json(13)?,
+        cost_usd: row.get(14)?,
     })
 }
 
-/// The instrument's newest opinion.
-pub fn latest_opinion(
+/// The instrument's newest insight (`None` before any, or in a file no writer has opened since
+/// the insight's table was added).
+pub fn latest_insight(
     conn: &Connection,
     market: &str,
     symbol: &str,
-) -> Result<Option<Opinion>, String> {
+) -> Result<Option<InsightRow>, String> {
+    if !has_table(conn, "insights")? {
+        return Ok(None);
+    }
     conn.query_row(
         &format!(
-            "SELECT {OPINION_COLUMNS} FROM entry_opinions WHERE market = ?1 AND symbol = ?2 \
+            "SELECT {INSIGHT_COLUMNS} FROM insights WHERE market = ?1 AND symbol = ?2 \
              ORDER BY created_at_us DESC, request_id DESC LIMIT 1"
         ),
         params![market, symbol],
-        opinion_of,
+        insight_of,
     )
     .optional()
-    .map_err(|e| format!("진입 조언을 읽지 못함 — {e}"))
+    .map_err(|e| format!("AI 인사이트를 읽지 못함 — {e}"))
 }
 
-/// An opinion already written on the same facts by the same model and prompt (asked again, it is
-/// answered without a call).
-pub fn opinion_of_facts(
+/// The insight the desk shows for the instrument: the one the latest finished request answered
+/// with (a reused one included — it may be older than another stored), else the newest stored.
+pub fn shown_insight(
     conn: &Connection,
     market: &str,
     symbol: &str,
-    facts_digest: &str,
+) -> Result<Option<InsightRow>, String> {
+    if !has_table(conn, "insights")? {
+        return Ok(None);
+    }
+    let fail = |e: rusqlite::Error| format!("AI 인사이트를 읽지 못함 — {e}");
+    let answered: Option<String> = conn
+        .query_row(
+            "SELECT report_id FROM requests WHERE market = ?1 AND symbol = ?2 AND kind = ?3 \
+             AND state = 'DONE' AND report_id IS NOT NULL \
+             ORDER BY completed_at_us DESC, request_id DESC LIMIT 1",
+            params![market, symbol, Kind::Insight.code()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(fail)?;
+    if let Some(id) = answered {
+        let row = conn
+            .query_row(
+                &format!("SELECT {INSIGHT_COLUMNS} FROM insights WHERE request_id = ?1"),
+                params![id],
+                insight_of,
+            )
+            .optional()
+            .map_err(fail)?;
+        if row.is_some() {
+            return Ok(row);
+        }
+    }
+    latest_insight(conn, market, symbol)
+}
+
+/// The newest insight of the same key by the same model and prompt — reused without a call
+/// (정민님 2026-11-01 "무효화되지 않는 이상 ai해석 계속 남아도됨"): a candidate's key is its setup
+/// and scenario id (a revision of the scenario keeps it, a new setup or an invalidated scenario's
+/// successor does not); a name that is not a candidate (`setup` and `scenario_id` empty) is keyed
+/// by its facts' hash.
+#[allow(clippy::too_many_arguments)]
+pub fn insight_of_key(
+    conn: &Connection,
+    market: &str,
+    symbol: &str,
+    setup: &str,
+    scenario_id: &str,
+    facts_hash: &str,
     model: &str,
     prompt_revision: &str,
-) -> Result<Option<Opinion>, String> {
+) -> Result<Option<InsightRow>, String> {
+    if !has_table(conn, "insights")? {
+        return Ok(None);
+    }
+    let candidate = !setup.is_empty() && !scenario_id.is_empty();
     conn.query_row(
         &format!(
-            "SELECT {OPINION_COLUMNS} FROM entry_opinions WHERE market = ?1 AND symbol = ?2 \
-             AND facts_digest = ?3 AND model = ?4 AND prompt_revision = ?5 \
-             ORDER BY created_at_us DESC LIMIT 1"
+            "SELECT {INSIGHT_COLUMNS} FROM insights WHERE market = ?1 AND symbol = ?2 \
+             AND setup = ?3 AND scenario_id = ?4 AND (?5 OR facts_hash = ?6) \
+             AND model = ?7 AND prompt_revision = ?8 ORDER BY created_at_us DESC LIMIT 1"
         ),
-        params![market, symbol, facts_digest, model, prompt_revision],
-        opinion_of,
+        params![
+            market,
+            symbol,
+            setup,
+            scenario_id,
+            candidate,
+            facts_hash,
+            model,
+            prompt_revision
+        ],
+        insight_of,
     )
     .optional()
-    .map_err(|e| format!("진입 조언을 읽지 못함 — {e}"))
+    .map_err(|e| format!("AI 인사이트를 읽지 못함 — {e}"))
 }
 
 /// The KST calendar month (`YYYY-MM`) of `at_us`.
@@ -932,23 +1121,23 @@ mod tests {
             enqueue(&mut conn, report, "KR", "005930", T0 + 1).unwrap(),
             Enqueued::Merged(id.clone())
         );
-        // An opinion on the same instrument is its own request beside the active report.
-        let Enqueued::Created(opinion) =
-            enqueue(&mut conn, Kind::EntryOpinion, "KR", "005930", T0 + 1).unwrap()
+        // An insight on the same instrument is its own request beside the active report.
+        let Enqueued::Created(insight) =
+            enqueue_insight(&mut conn, "KR", "005930", T0 + 1, false).unwrap()
         else {
-            panic!("an opinion beside the report");
+            panic!("an insight beside the report");
         };
-        assert!(opinion.starts_with(OPINION_ID_PREFIX));
+        assert!(insight.starts_with(INSIGHT_ID_PREFIX));
         let other = enqueue(&mut conn, report, "US", "NVDA", T0 + 2).unwrap();
         assert!(matches!(other, Enqueued::Created(_)));
         assert_eq!(latest(&conn, report, "US", "NVDA").unwrap().1, Some(3));
         assert_eq!(
-            latest(&conn, Kind::EntryOpinion, "KR", "005930")
+            latest(&conn, Kind::Insight, "KR", "005930")
                 .unwrap()
                 .0
                 .unwrap()
                 .kind,
-            Kind::EntryOpinion
+            Kind::Insight
         );
 
         let next_one = next(&conn).unwrap().unwrap();
@@ -1068,7 +1257,7 @@ mod tests {
         assert_eq!(old.unwrap().kind, Kind::CompanyReport);
         assert_eq!(worker(&conn).unwrap().unwrap().request_cap_usd, Some(10.0));
         assert!(matches!(
-            enqueue(&mut conn, Kind::EntryOpinion, "KR", "005930", T0).unwrap(),
+            enqueue(&mut conn, Kind::Insight, "KR", "005930", T0).unwrap(),
             Enqueued::Created(_)
         ));
         drop(conn);
@@ -1077,43 +1266,110 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
-    #[test]
-    fn opinions_are_kept_by_instrument_and_facts() {
-        let path = temp_db("opinion");
-        let conn = open_path(&path, true).unwrap().unwrap();
-        let opinion = |id: &str, digest: &str, at: i64| Opinion {
+    fn insight_row(id: &str, setup: &str, scenario: &str, hash: &str, at: i64) -> InsightRow {
+        InsightRow {
             request_id: id.into(),
             market: "US".into(),
             symbol: "NVDA".into(),
-            facts_digest: digest.into(),
-            facts_as_of: None,
+            setup: setup.into(),
+            scenario_id: scenario.into(),
+            scenario_rev: 1,
+            session: Some("2026-11-02".into()),
+            facts_hash: hash.into(),
             model: "m".into(),
             prompt_revision: "p".into(),
             created_at_us: at,
-            answer: "{}".into(),
+            answer: serde_json::json!({"insight": {"verdict_now": "WAIT"}}),
+            check: serde_json::json!({}),
+            cited: serde_json::json!([]),
             cost_usd: 0.1,
-        };
-        put_opinion(&conn, &opinion("a", "d1", T0)).unwrap();
-        put_opinion(&conn, &opinion("b", "d2", T0 + 1)).unwrap();
+        }
+    }
+
+    #[test]
+    fn insights_are_kept_by_instrument_and_reused_by_key() {
+        let path = temp_db("insight");
+        let conn = open_path(&path, true).unwrap().unwrap();
+        put_insight(&conn, &insight_row("a", "PB_PULL", "SCN:1", "h1", T0)).unwrap();
+        put_insight(&conn, &insight_row("b", "", "", "h2", T0 + 1)).unwrap();
         assert_eq!(
-            latest_opinion(&conn, "US", "NVDA")
+            latest_insight(&conn, "US", "NVDA")
                 .unwrap()
                 .unwrap()
                 .request_id,
             "b"
         );
+        let key = |setup: &str, scenario: &str, hash: &str, model: &str| {
+            insight_of_key(&conn, "US", "NVDA", setup, scenario, hash, model, "p")
+                .unwrap()
+                .map(|r| r.request_id)
+        };
+        // A candidate's key is its setup and scenario: other facts of the same scenario reuse it.
+        assert_eq!(key("PB_PULL", "SCN:1", "other", "m").as_deref(), Some("a"));
+        assert_eq!(key("PB_PULL", "SCN:2", "h1", "m"), None);
+        assert_eq!(key("PB_PULL", "SCN:1", "h1", "other-model"), None);
+        // A name that is not a candidate is keyed by its facts.
+        assert_eq!(key("", "", "h2", "m").as_deref(), Some("b"));
+        assert_eq!(key("", "", "h3", "m"), None);
+        // The desk shows the insight the latest finished request answered with — a reused older
+        // one over a newer stored one.
+        let shown = |conn: &Connection| {
+            shown_insight(conn, "US", "NVDA")
+                .unwrap()
+                .map(|r| r.request_id)
+        };
+        assert_eq!(shown(&conn).as_deref(), Some("b"));
+        conn.execute(
+            "INSERT INTO requests (request_id, kind, market, symbol, state, requested_at_us, \
+             completed_at_us, report_id, reused) VALUES ('r', 'ENTRY_OPINION', 'US', 'NVDA', \
+             'DONE', 10, 11, 'a', 1)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(shown(&conn).as_deref(), Some("a"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_insight_ask_says_again_and_a_merge_can_make_it_again() {
+        let path = temp_db("ask");
+        let mut conn = open_path(&path, true).unwrap().unwrap();
+        let Enqueued::Created(id) = enqueue_insight(&mut conn, "KR", "005930", T0, false).unwrap()
+        else {
+            panic!("created");
+        };
+        assert_eq!(insight_ask(&conn, &id).unwrap(), InsightAsk::default());
+        // [다시 분석] while it waits: the waiting request becomes a fresh call.
         assert_eq!(
-            opinion_of_facts(&conn, "US", "NVDA", "d1", "m", "p")
-                .unwrap()
-                .unwrap()
-                .request_id,
-            "a"
+            enqueue_insight(&mut conn, "KR", "005930", T0 + 1, true).unwrap(),
+            Enqueued::Merged(id.clone())
         );
-        assert!(
-            opinion_of_facts(&conn, "US", "NVDA", "d1", "other", "p")
-                .unwrap()
-                .is_none()
+        set_facts_count(&conn, &id, 152).unwrap();
+        assert_eq!(
+            insight_ask(&conn, &id).unwrap(),
+            InsightAsk {
+                again: true,
+                facts_count: Some(152)
+            }
         );
+        // A request of no ask row reads the default.
+        assert_eq!(insight_ask(&conn, "nope").unwrap(), InsightAsk::default());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_file_without_the_insight_tables_reads_no_insight() {
+        let path = temp_db("no-insight");
+        drop(open_path(&path, true).unwrap().unwrap());
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("DROP TABLE insights; DROP TABLE insight_asks;")
+                .unwrap();
+        }
+        // The desk's open (no create) of a file the worker has not opened since the tables came.
+        let conn = open_path(&path, false).unwrap().unwrap();
+        assert_eq!(latest_insight(&conn, "KR", "005930").unwrap(), None);
+        assert_eq!(insight_ask(&conn, "x").unwrap(), InsightAsk::default());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

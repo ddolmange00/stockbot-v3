@@ -1,0 +1,130 @@
+{
+  "schema": "ui.ai_insight.v1",
+  "snapshot_id": "7f1c2e90b4d35a61",
+  "generated_at": "2026-11-01T23:41:00.000000Z",
+  "source": {
+    "kind": "LEGACY_IMPORT",
+    "files": [
+      { "name": "report_requests", "path": "data/state/report_requests.sqlite", "mtime": null, "status": "OK", "blank_reason": null }
+    ]
+  },
+  "data": {
+    "market": "KR",
+    "symbol": "000660",
+    "requestable": true,
+    "blank_reason": null,
+    "csrf_token": "desk-token-fixture",
+    "engine": { "status": "CONFIGURED", "model": "claude-opus-5-5", "checked_at": "2026-11-01T23:40:30.000000Z", "cause": null },
+    "budget": {
+      "month_kst": "2026-11",
+      "monthly_cap_usd": 200.0,
+      "request_cap_usd": 10.0,
+      "spent_usd": 1.84,
+      "remaining_usd": 198.16,
+      "calls_month": 7,
+      "status": "OK",
+      "price_revision": "2026-10-14 https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    "request": {
+      "request_id": "desk-insight-kr-000660-20261101T233900000000Z",
+      "state": "DONE",
+      "stage_started_at": "2026-11-01T23:40:02.000000Z",
+      "requested_at": "2026-11-01T23:39:00.000000Z",
+      "started_at": "2026-11-01T23:39:02.000000Z",
+      "completed_at": "2026-11-01T23:40:02.000000Z",
+      "queue_position": null,
+      "reused": false,
+      "failure": null,
+      "kind": "ENTRY_OPINION",
+      "again": false,
+      "facts_count": 168
+    },
+    "worker": { "checked_at": "2026-11-01T23:40:30.000000Z", "silent": false, "rss_mb": 112.0, "blank_reason": null },
+    "insight": {
+      "request_id": "desk-insight-kr-000660-20261101T233900000000Z",
+      "created_at": "2026-11-01T23:40:02.000000Z",
+      "cost_usd": 0.27,
+      "verdict_now": "WAIT",
+      "confidence": "MEDIUM",
+      "headline": [
+        {
+          "text": "고점 대비 40% 눌렸지만 20일선 아래로 내려온 지 사흘째이고 외국인이 5거래일 연속 판다.",
+          "facts": [
+            { "label": "52주 고점 대비", "value": "-40.0%", "source": "데스크 D1 차트", "as_of": "2026-10-31T00:00:00Z" },
+            { "label": "KOSPI 외국인 5거래일 순매수", "value": "-2,134억원", "source": "KIS 투자자별 매매", "as_of": "2026-10-31T00:00:00Z" }
+          ]
+        },
+        {
+          "text": "1,300,000 지지 구간에서 거래량이 줄며 버티는 것을 본 뒤가 손익비가 좋다.",
+          "facts": [{ "label": "지지 구간 1,290,000–1,310,000", "value": "1,310,000원", "source": "레벨 메뉴", "as_of": "2026-11-01T23:39:30Z" }]
+        }
+      ],
+      "views": [
+        {
+          "horizon": "INTRADAY",
+          "stance": "AVOID",
+          "sentences": [{ "text": "장 초반 투매가 이어질 수 있어 하루 반등에 걸 근거가 약하다.", "facts": [{ "label": "마지막 완료 일봉의 등락률", "value": "-8.85%", "source": "데스크 D1 차트", "as_of": "2026-10-31T00:00:00Z" }] }],
+          "entry": null,
+          "stop": null,
+          "target": null,
+          "reward_risk": null
+        },
+        {
+          "horizon": "SWING",
+          "stance": "WAIT",
+          "sentences": [{ "text": "지지 구간 재확인 뒤 20일선 회복 시도까지 2–3주 본다.", "facts": [{ "label": "20일 이동평균", "value": "1,452,000원", "source": "데스크 D1 차트", "as_of": "2026-10-31T00:00:00Z" }] }],
+          "entry": { "kind": "SUPPORT_BAND", "words": "지지 구간", "price": "1310000", "band": ["1290000", "1310000"] },
+          "stop": { "kind": "ATR_MULTIPLE", "words": "진입가 − 1.5 ATR", "price": "1236000", "band": null },
+          "target": { "kind": "RESISTANCE_BAND", "words": "저항 구간", "price": "1520000", "band": ["1520000", "1560000"] },
+          "reward_risk": 2.84
+        },
+        {
+          "horizon": "POSITION",
+          "stance": "SPLIT_BUY",
+          "sentences": [{ "text": "영업이익률 48.6%로 업종 안 시총 2위다.", "facts": [{ "label": "2025A 영업이익률", "value": "48.6%", "source": "DART", "as_of": "2026-03-15T00:00:00Z" }] }],
+          "entry": { "kind": "SUPPORT_BAND", "words": "지지 구간", "price": "1310000", "band": ["1290000", "1310000"] },
+          "stop": { "kind": "SWING_LOW", "words": "스윙 저점", "price": "1120000", "band": null },
+          "target": { "kind": "ATR_MULTIPLE", "words": "종가 + 5 ATR", "price": "1900000", "band": null },
+          "reward_risk": 3.11
+        }
+      ],
+      "scenario": {
+        "horizon": "SWING",
+        "levels": [
+          { "slot": "entry", "level": { "kind": "SUPPORT_BAND", "words": "지지 구간", "price": "1310000", "band": ["1290000", "1310000"] }, "reason": { "text": "지지 구간 위끝에서 추격 없이 산다.", "facts": [] } },
+          { "slot": "stop", "level": { "kind": "ATR_MULTIPLE", "words": "진입가 − 1.5 ATR", "price": "1236000", "band": null }, "reason": { "text": "지지 구간 아래에 변동성 여유를 둔다.", "facts": [] } },
+          { "slot": "target1", "level": { "kind": "RESISTANCE_BAND", "words": "저항 구간", "price": "1520000", "band": ["1520000", "1560000"] }, "reason": null }
+        ],
+        "reward_risk": 2.84,
+        "risk_pct": 5.65,
+        "check": null,
+        "check_blank_reason": "봇 시나리오가 없는 종목 — 공장 규칙 검사 없이 메뉴 가격만 옮김"
+      },
+      "scenario_blank_reason": null,
+      "bear_case": [{ "text": "반도체 업종 전체가 20일 상대강도 하위로 밀렸다.", "facts": [{ "label": "업종 20일 상대강도", "value": "-6.2%p", "source": "데스크 섹터", "as_of": "2026-10-31T00:00:00Z" }] }],
+      "event_risk": [{ "text": "실적 발표가 11-12, 열하루 뒤라 스윙 보유 기간과 겹친다.", "facts": [{ "label": "다음 실적 발표", "value": "2026-11-12", "source": "DART 일정", "as_of": "2026-10-30T00:00:00Z" }] }],
+      "watch_conditions": [
+        { "text": "1,300,000 지지 구간에서 거래량이 줄며 버티는지", "facts": [] },
+        { "text": "외국인 순매도가 5일 평균보다 줄어드는지", "facts": [], "facts_unresolved": 1 }
+      ],
+      "bot_view": [{ "text": "봇 후보는 아니다 — 이번 세션 러너 후보 행이 없다.", "facts": [{ "label": "봇 후보 여부", "value": "후보 아님", "source": "러너 후보 행", "as_of": "2026-11-01T23:39:30Z" }] }],
+      "agreement": "PARTIAL",
+      "agreement_note": null,
+      "path": { "closes": [["2026-10-27", 1630000], ["2026-10-28", 1560000], ["2026-10-29", 1590000], ["2026-10-30", 1526000], ["2026-10-31", 1391000]] },
+      "basis": {
+        "candidate": false,
+        "session": "2026-11-02",
+        "setup": null,
+        "setup_name": null,
+        "stock_grade": "S",
+        "card_grade": null,
+        "current": true,
+        "current_reason": null
+      },
+      "facts_count": 168,
+      "missing_inputs": 2
+    },
+    "insight_blank_reason": null,
+    "answer": null
+  }
+}

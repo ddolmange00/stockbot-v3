@@ -313,9 +313,9 @@ $Specs = @(
     (NewTask 'report_worker' 'STOCK Desk report-worker' (Join-Path $Bin 'report-worker.cmd') $EveryDay `
         @('00:00', '01:00', '02:00', '03:00', '04:00', '05:00', '06:00', '07:00', '08:00', '09:00', '10:00', '11:00',
           '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00', '22:00', '23:00') 'PT23H50M' `
-        'the desk''s AI requests (company report, entry opinion) - resident worker holding the one LLM key; hourly triggers restart it after an RSS-cap exit (IgnoreNew keeps one)' `
+        'the desk''s AI requests (company report, AI insight) - resident worker holding the one LLM key; hourly triggers restart it after an RSS-cap exit (IgnoreNew keeps one)' `
         @((WrapperNeed 'report-worker.cmd'),
-          (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (report-worker, entry opinion)" 'ENTRY_OPINION'),
+          (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (report-worker, AI insight - DESK-1101 P2-3)" 'ai_insight.v1'),
           (Need (Join-Path $Repo 'config\company_report.v1.json') 'the report configuration ($10 a request, $200 a month)' 'monthly_cap_usd')) `
         'FIX-1025 E15, owner approval 2026-10-25 05h (cloud model on desk request only). env\llm.env must hold ANTHROPIC_API_KEY (the owner sets it; nothing here reads it)'),
     (NewTask 'ai_select_kr' 'STOCK AI select KR' "$(Join-Path $Bin 'ai-select.cmd') KR" $EveryDay @('21:30') 'PT1H' `

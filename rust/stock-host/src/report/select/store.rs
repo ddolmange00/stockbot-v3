@@ -271,6 +271,25 @@ pub fn market_read(
     .map_err(|e| format!("시장 판독을 읽지 못함 — {e}"))
 }
 
+/// The market's newest market read, whatever its session (the desk's insight states the session
+/// it read).
+///
+/// # Errors
+///
+/// The read fails.
+pub fn newest_market_read(conn: &Connection, market: &str) -> Result<Option<ReviewRow>, String> {
+    conn.query_row(
+        &format!(
+            "SELECT {COLUMNS} FROM reviews WHERE kind = 'MARKET_READ' AND market = ?1 \
+             ORDER BY decided_at_us DESC LIMIT 1"
+        ),
+        params![market],
+        row_of,
+    )
+    .optional()
+    .map_err(|e| format!("시장 판독을 읽지 못함 — {e}"))
+}
+
 /// Records a run's start.
 ///
 /// # Errors
