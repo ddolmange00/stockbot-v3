@@ -344,7 +344,7 @@ mod tests {
             "run-a",
             "KR",
             "2026-11-02",
-            NOW_US - 7_200_000_000,
+            NOW_US - 6 * 3_600_000_000,
             "m",
             "p",
         )
@@ -352,12 +352,12 @@ mod tests {
         store::finish_run(
             &sel,
             "run-a",
-            NOW_US - 7_000_000_000,
+            NOW_US - 5 * 3_600_000_000,
             "PARTIAL",
             &json!({"eligible": 40, "reviewed": 38, "reused": 0, "missing": 2}),
         )
         .expect("finish");
-        // A newer run that died 4 h ago without its end: stalled.
+        // A newer run, started 4 h ago with no end since: stalled.
         store::start_run(
             &sel,
             "run-b",
