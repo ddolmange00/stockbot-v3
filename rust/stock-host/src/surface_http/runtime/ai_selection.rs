@@ -567,17 +567,27 @@ fn grade_from(c: &Candidate) -> (&'static str, Option<String>) {
     }
 }
 
+/// How long before today's open an arm still counts as today's: the resting pass arms before the
+/// open (KR from 08:30, US 08:25 ET — 30 and 65 minutes ahead), the previous session's last arm is
+/// at least ~17 h older (DESK-1101 11-01: an entry armed before the open read "the session passed").
+const ARMED_BEFORE_OPEN_NS: i64 = 6 * 3_600 * 1_000_000_000;
+
 /// The ledger's view of a record ([`ledger::Runner`]).
 fn runner_of<'r>(rec: &'r Rec, ctx: &Ctx<'_>) -> Runner<'r> {
-    let armed_today = ctx.today.is_some_and(|(open, close)| {
-        ctx.now_ns < close && rec.last_step_ns.is_some_and(|step| step >= open)
-    });
     Runner {
         state: &rec.state,
         entry: rec.entry.as_deref(),
         terminal: rec.terminal.as_deref(),
-        armed_today,
+        armed_today: armed_for_today(ctx.today, ctx.now_ns, rec.last_step_ns),
     }
+}
+
+/// Whether an arm judged at `step` is today's session's: before today's close and no earlier than
+/// [`ARMED_BEFORE_OPEN_NS`] ahead of its open. `today = None` (no calendar) = not known as today's.
+fn armed_for_today(today: Option<(i64, i64)>, now_ns: i64, step: Option<i64>) -> bool {
+    today.is_some_and(|(open, close)| {
+        now_ns < close && step.is_some_and(|step| step >= open.saturating_sub(ARMED_BEFORE_OPEN_NS))
+    })
 }
 
 /// Why a setup with no card row has no AI verdict.
@@ -1741,7 +1751,7 @@ fn paged(
     now_us: i64,
     compute: impl FnOnce() -> Answer,
 ) -> Answer {
-    use crate::surface_http::envelope::{PAGE_BUDGET, page_block, page_span};
+    use crate::surface_http::envelope::{MAX_BODY_BYTES, PAGE_BUDGET, page_block, page_span};
     let kept = {
         let guard = KEPT
             .lock()
@@ -1783,7 +1793,21 @@ fn paged(
     };
     let empty = Vec::new();
     let rows = data.get("rows").and_then(Value::as_array).unwrap_or(&empty);
-    let (start, end) = page_span(rows, offset, PAGE_BUDGET);
+    // Every page carries the whole head (market read, counts, scan, the reason dictionary): the
+    // rows get the cap less that head and the envelope's room, so `fit` never cuts a page whose
+    // `next_offset` already counted the cut rows (DESK-1101 11-01 review — a US ledger with many
+    // scan rows can carry a head past PAGE_BUDGET's 256 KB allowance).
+    const ENVELOPE_ROOM: usize = 64 * 1024;
+    let head: usize = data.as_object().map_or(0, |map| {
+        map.iter()
+            .filter(|(k, _)| k.as_str() != "rows")
+            .map(|(k, v)| k.len() + v.to_string().len() + 4)
+            .sum()
+    });
+    let budget = MAX_BODY_BYTES
+        .saturating_sub(head + ENVELOPE_ROOM)
+        .clamp(16 * 1024, PAGE_BUDGET);
+    let (start, end) = page_span(rows, offset, budget);
     let mut out = serde_json::Map::new();
     if let Some(map) = data.as_object() {
         for (k, v) in map {
@@ -2310,6 +2334,27 @@ pub fn detail(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_arm_before_the_open_is_todays_and_yesterdays_is_not() {
+        const H: i64 = 3_600 * 1_000_000_000;
+        // KR: open 09:00, close 15:30 (as ns from the day's midnight, for the arithmetic only).
+        let (open, close) = (9 * H, 15 * H + H / 2);
+        let today = Some((open, close));
+        // The resting pass arms at 08:30, read at 08:40: today's.
+        assert!(armed_for_today(
+            today,
+            8 * H + 2 * H / 3,
+            Some(8 * H + H / 2)
+        ));
+        // Armed in the session, read in it: today's.
+        assert!(armed_for_today(today, 10 * H, Some(9 * H + H / 4)));
+        // Yesterday's last arm (14:00, 19 h before today's open): not today's.
+        assert!(!armed_for_today(today, 8 * H + H / 2, Some(open - 19 * H)));
+        // After the close, or with no calendar: not today's.
+        assert!(!armed_for_today(today, close, Some(10 * H)));
+        assert!(!armed_for_today(None, 10 * H, Some(10 * H)));
+    }
+
     use super::*;
     use stock_strategy::playbook::ai_selection::{
         AiConfidence, AiMissingCause, AiMissingRow, AiRunStatus, AiSelectionRow, SCHEMA,

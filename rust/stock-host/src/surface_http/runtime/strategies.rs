@@ -159,8 +159,9 @@ pub fn read(
                 },
                 files,
             ),
-            Err(Refused::Unavailable(why)) => return Err(Refused::Unavailable(why)),
-            Err(Refused::Invalid(_, why) | Refused::NotFound(why)) => (
+            // A portfolio that cannot be read now (the runner's store busy, not deployed) blanks
+            // the lots only — the package set and its rules need no portfolio (DESK-1101 11-01).
+            Err(Refused::Unavailable(why) | Refused::Invalid(_, why) | Refused::NotFound(why)) => (
                 Err(blank::unjudgeable(
                     format!("포트폴리오 답을 읽지 못함 — {why}"),
                     LOTS,
