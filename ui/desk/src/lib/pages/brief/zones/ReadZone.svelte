@@ -45,7 +45,7 @@
     if (read && mine) {
       const at = read.decided_at ? `${kstHm(read.decided_at, now.minute)} 판독` : '판독 시각 없음';
       const session = mine.session ? `${tradeDay(mine.session)} 세션` : null;
-      return { tone: 'ok' as const, text: [session, at].filter(Boolean).join(' · '), tip: 'AI 최종 선정의 장전 시장 판독 — 문장마다 근거 n 을 누르면 인용한 사실' };
+      return { tone: 'ok' as const, text: [session, at].filter(Boolean).join(' · '), tip: 'AI 최종 선정의 장전 시장 판독 — 선정 저장소의 저장본' };
     }
     return { tone: 'muted' as const, text: '판독 없음 — 시장 방향 판정', tip: why };
   });
