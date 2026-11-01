@@ -840,8 +840,9 @@ fn session_cell(
 
 /// `overlays.cvd` of a daily-grain answer: `lane` = the served grain's bars (warm-up and page,
 /// oldest first), `d1_days` = the daily sessions [`daily_sessions`] was made for (the lane itself
-/// on a `D1` answer; the rolled bars' sessions otherwise), `from` = the first served bar,
-/// `basis_from` = the first bar after the view's last cut.
+/// on a `D1` answer; the rolled bars' sessions otherwise — the committed ones), `from` = the first
+/// served bar, `basis_from` = the first bar after the view's last cut. A forming bar (or a period
+/// that holds one) has no value (`FORMING`).
 pub(super) fn daily_overlay(
     sessions: &DailySessions,
     d1_days: &[String],
@@ -877,6 +878,23 @@ pub(super) fn daily_overlay(
         if k < basis_from {
             bars.push(BarCvd {
                 note: Some(before_cut()),
+                ..BarCvd::default()
+            });
+            continue;
+        }
+        // The forming daily bar (or the period that holds it) enters no overlay
+        // (`chart` module doc, "The forming daily bar").
+        if bar.forming {
+            bars.push(BarCvd {
+                note: Some(Note::new(
+                    "FORMING",
+                    blank::not_ready(
+                        "진행 중 일봉(그날 일봉 커밋 전) — 커밋 뒤 계산",
+                        None,
+                        None,
+                        "",
+                    ),
+                )),
                 ..BarCvd::default()
             });
             continue;

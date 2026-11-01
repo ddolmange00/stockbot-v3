@@ -133,6 +133,51 @@ pub(super) fn session_multiples(
         .collect()
 }
 
+/// Whether the minutes of `session` (`Date32`) — a session after the daily view's last bar
+/// (its daily bar not committed yet) — are on the view's basis, by the minutes' rule
+/// ([`MinuteBasis::fill`] on `basis`, the view the daily answer built — never a second one): `Ok`
+/// = they are the prints the view adjusts onto (a `RAW_NO_ACTION` lane; a `BACK_ADJUSTED` one no
+/// action re-bases from its last bar through `session` — the multiple of a session past the
+/// last bar is one, so no `UNKNOWN_BASIS` arises there); `Err((code, why))` =
+/// [`BASIS_UNREADABLE`] with the basis's own cause, or [`EX_DATE_AFTER_DAILY_VIEW`] with the
+/// `cuts[]` entry (an ex-date — else record date — after the view's last bar, on or before
+/// `session`: the forming day's prints are on the new basis).
+pub(super) fn forming_session(
+    basis: &ChartBasis,
+    session: i32,
+) -> Result<(), (&'static str, Value)> {
+    if basis.code == BASIS_UNREADABLE {
+        // Its cause as a closed-code reason (a sentence alone when the basis kept only that).
+        let cause = basis.unread_cause();
+        let cause = match cause.as_str() {
+            Some(text) => blank::unjudgeable(text, "price_basis", "기준 미확인"),
+            None => cause,
+        };
+        return Err((BASIS_UNREADABLE, cause));
+    }
+    if basis.code != BACK_ADJUSTED {
+        return Ok(());
+    }
+    let last = basis.days.last().copied();
+    let mut out = MinuteBasis {
+        basis: None,
+        multiples: HashMap::new(),
+        cuts: BTreeMap::new(),
+        unknown: BTreeMap::new(),
+        marks: BTreeMap::new(),
+    };
+    out.fill(basis, &BTreeSet::from([session]));
+    match out
+        .cuts
+        .range(..=session)
+        .next_back()
+        .filter(|(day, _)| last.is_some_and(|last| **day > last))
+    {
+        Some((_, cut)) => Err((EX_DATE_AFTER_DAILY_VIEW, cut.clone())),
+        None => Ok(()),
+    }
+}
+
 impl MinuteBasis {
     /// The basis of `symbol`'s minutes of the sessions `trade_dates` name.
     pub(super) fn of<'a>(

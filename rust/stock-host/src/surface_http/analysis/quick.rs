@@ -338,6 +338,10 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
         "last_trade_date": chart_data["last_trade_date"],
         "completeness": chart_data["completeness"],
         "completeness_blank_reason": chart_data["completeness_blank_reason"],
+        // The last row may be the forming daily bar (`chart` module doc "The forming daily bar").
+        "row_sources": chart_data["row_sources"],
+        "forming_last": chart_data["forming_last"],
+        "forming_daily": chart_data["forming_daily"],
         // The rows' price basis and the view's cuts (`chart` module doc "Price basis").
         "price_basis": chart_data["price_basis"],
         "cuts": chart_data["cuts"],

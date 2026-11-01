@@ -109,13 +109,18 @@ pub(crate) enum EdgeBasis {
 impl EdgeBasis {
     /// The basis of the bars `complete` keeps (`chart.rs` `completed_overlays_on`): the view
     /// is of every assembled daily bar, which a daily chart always keeps (a `D1` row is a
-    /// completed session) — a mask that drops one cannot reuse it.
+    /// completed session) — a mask that drops one cannot reuse it; the forming daily bar after
+    /// them is no view bar.
     pub(crate) fn kept(&self, complete: &[bool]) -> EdgeBasis {
+        // The view's bars are the first `days.len()` of the mask: a forming daily bar past the
+        // view's last (`chart.rs` "The forming daily bar") is no view bar, and dropping it drops
+        // none of the view's.
+        let drops = |days: usize| complete.iter().take(days).any(|done| !done);
         match self {
-            EdgeBasis::Viewed { .. } if complete.iter().any(|done| !done) => {
+            EdgeBasis::Viewed { days, .. } if drops(days.len()) => {
                 EdgeBasis::Unreadable("가격 기준 뷰와 완료 봉 목록이 맞지 않음".to_string())
             }
-            EdgeBasis::Unreached(Some(_)) if complete.iter().any(|done| !done) => {
+            EdgeBasis::Unreached(Some((_, days))) if drops(days.len()) => {
                 EdgeBasis::Unreached(None)
             }
             other => other.clone(),

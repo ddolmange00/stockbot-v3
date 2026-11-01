@@ -13,10 +13,13 @@
 //! completed — `stock-migrate` `INCOMPLETE_SESSION`), labelled at the
 //! session's regular open; its day is the market-local date of that label.
 //! Of several revisions of one day the highest is taken (a correction is a
-//! new revision). Prices and turnover are decimal strings. Weekly (`W1`) and
-//! monthly (`MN1`) bars are the served completed daily bars rolled up per ISO
+//! new revision). Prices and turnover are decimal strings. After the
+//! committed bars the first page may end with the forming daily bar of the
+//! session not committed yet ("The forming daily bar", below). Weekly (`W1`) and
+//! monthly (`MN1`) bars are the served daily bars rolled up per ISO
 //! week / month ([`ROLLUP_RULE`]; each bar says how many sessions it holds and
-//! its last trade date, and a period that has not ended is `forming_last`).
+//! its last trade date, and a period that has not ended — or holds the forming
+//! daily bar — is `forming_last`).
 //!
 //! # Price basis (`price_basis`, `factor_revision`, `applied_actions`, `cuts`)
 //!
@@ -211,6 +214,37 @@
 //! Forming candles remain visible but do not enter the overlays. The daily
 //! bars stay the regular session's (`ext` is ignored there).
 //!
+//! # The forming daily bar (`forming_daily`, [`FORMING_RULE`])
+//!
+//! A session's daily bar is committed after it ends (the next morning for KR),
+//! so the first page of a daily-grain answer (`D1`, `W1`, `MN1`, the drawer's
+//! mini chart) ends with the session the lane does not hold yet: the newest
+//! minute day after the last committed bar, through today (market-local; at
+//! most [`FORMING_LOOKBACK_DAYS`] such days are looked at), that holds the
+//! instrument's regular-session minutes — read as an intraday answer reads them
+//! (`bars`, then `bars_rest`, then the live cache's `REGULAR` minutes; a minute
+//! held stays) and summed into one bar: first open, extremes, last close,
+//! volume and turnover summed (none when a minute has none), first non-`HEALTHY`
+//! quality, labelled at the session's regular open, at the lane's scale when it
+//! fits exactly. It shows during the session and after the close until that
+//! day's daily bar is committed — then the committed bar alone, never both. It
+//! is the prints, which are the basis the view adjusts onto ("Price basis of the
+//! minutes"), so it is appended only on that basis: not with the view
+//! `UNREADABLE`, nor on or after an ex-date (else record date) past the view's
+//! last bar (`EX_DATE_AFTER_DAILY_VIEW`, the cut in `forming_daily.cut`) — past
+//! that bar the multiple is one, so `UNKNOWN_BASIS` does not arise there. A
+//! month still decoding, a minute folder or partition of the day that did not
+//! read, or no minute leaves it out too; `forming_daily` always says which
+//! (`state`, `reason`, `text`) and what it holds (minutes, first and last
+//! minute, whether the first is the regular open, minutes per source, older
+//! uncommitted minute days left out). The bar is `forming_last`,
+//! `row_complete: false` and in `row_sources[]` its minutes' sources by the
+//! five-minute rule (`LIVE` / `LAKE_REST` / `LAKE`; a committed row is `LAKE`);
+//! a weekly / monthly bar that holds it is `forming_last` too. Like every
+//! forming candle it enters no overlay, statistic or gate: the view, the setup
+//! kernels' volume, the lake's gates and the CVD sessions read the committed
+//! bars, and the CVD pane marks it `FORMING`.
+//!
 //! # Overlays (`overlays`, [`OVERLAY_RULE`])
 //!
 //! The chart route adds drawn values computed from the very bars it serves
@@ -392,10 +426,10 @@ pub fn check_tf(tf: Option<&str>) -> Result<Tf, Refused> {
 }
 
 /// How weekly and monthly bars are made (`rollup_rule` of a `W1`/`MN1` answer).
-pub const ROLLUP_RULE: &str = "완료 일봉을 묶음 — 주봉 = 같은 ISO 주(월요일 시작, 시장 현지 거래일), 월봉 = 같은 달. \
+pub const ROLLUP_RULE: &str = "완료 일봉(과 그 뒤 진행 중 일봉 — forming_daily)을 묶음 — 주봉 = 같은 ISO 주(월요일 시작, 시장 현지 거래일), 월봉 = 같은 달. \
 시가 = 첫 세션 시가, 고가 = 최고, 저가 = 최저, 종가 = 마지막 세션 종가, 거래량·거래대금 = 합(거래대금 없는 세션이 있으면 없음), \
 품질 = 첫 비정상 세션 품질. 봉 날짜 = 그 기간의 첫 거래일, bar_last_trade_date = 마지막 거래일, bar_sessions = 묶인 세션 수. \
-기간이 아직 끝나지 않은 마지막 봉은 forming_last";
+기간이 아직 끝나지 않았거나 진행 중 일봉을 담은 마지막 봉은 forming_last";
 
 /// `limit` of a request: 1..=[`MAX_BARS`], default [`DEFAULT_BARS`].
 pub fn parse_limit(limit: Option<&str>) -> Result<usize, Refused> {
@@ -3491,6 +3525,92 @@ fn five_minute(bars: impl Iterator<Item = Minute>) -> Vec<Minute> {
     out
 }
 
+/// Adds `symbol`'s rows of one committed `bars` partition (`month`, the regular session) that
+/// `wanted` keeps (by start) to `by_ts` — the highest revision of each minute, labelled `LAKE`
+/// with its source's quality and volume basis. The intraday answer's read and the forming daily
+/// bar's ([`forming_daily`]).
+fn add_lake_minutes(
+    month: &Month,
+    symbol: &str,
+    market_id: MarketId,
+    wanted: &dyn Fn(i64) -> bool,
+    by_ts: &mut BTreeMap<i64, Minute>,
+) {
+    let tz = market_tz(market_id);
+    for row in month.of(symbol) {
+        if !wanted(row.ts_ns) {
+            continue;
+        }
+        match by_ts.get(&row.ts_ns) {
+            Some(kept) if kept.row.revision >= row.revision => {}
+            _ => {
+                let source_id = month
+                    .sources
+                    .get(usize::from(row.source))
+                    .filter(|_| row.source != NO_SOURCE)
+                    .map(String::as_str);
+                let label = month
+                    .qualities
+                    .get(usize::from(row.quality))
+                    .cloned()
+                    .unwrap_or_default();
+                by_ts.insert(
+                    row.ts_ns,
+                    Minute {
+                        row,
+                        trade_date: local_datetime(row.ts_ns, tz).format("%Y-%m-%d").to_string(),
+                        quality: lake_minute_quality(market_id, source_id, label, &row),
+                        // TODO(early-close): the chart reader holds no dated calendar, so a
+                        // lake minute is sessioned on the standard hours — the US closing
+                        // cross (16:00) is regular, an early-close day's 13:00 cross too, but
+                        // a 13:01–15:59 row of that day would read as regular (the minute
+                        // writer's dated close keeps such rows out).
+                        session: session_at(market_id, row.ts_ns, false).map(DisplaySession::code),
+                        source: Source::Lake,
+                        basis: RowBasis::of(market_id, source_id),
+                        complete: true,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// One minute of the collector's live cache as served — its session's volume basis, `LIVE`,
+/// forming while the collector says so. The intraday answer's merge and the forming daily bar's.
+fn live_minute(b: &stock_stream::live::fetch::LiveBar, market_id: MarketId) -> Minute {
+    Minute {
+        row: Row {
+            ts_ns: b.ts_ns,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+            volume: b.volume,
+            turnover_raw: NO_TURNOVER,
+            available_ns: b.received_ns,
+            revision: 0,
+            scale: b.price_scale,
+            quality: 0,
+            source: NO_SOURCE,
+        },
+        trade_date: b.trade_date.clone(),
+        // The one KIS US minute quality rule: a cache minute carries no turnover, so it is
+        // DEGRADED by it; what its volume counts is stated in `basis`.
+        quality: if market_id == MarketId::Us {
+            kis_minute_quality(b.low, b.high, b.volume, None)
+                .code()
+                .to_string()
+        } else {
+            "HEALTHY".to_string()
+        },
+        session: Some(b.session.code()),
+        source: Source::Live,
+        basis: live_minute_basis(market_id, b.session),
+        complete: b.complete,
+    }
+}
+
 fn market_id(market: &str) -> MarketId {
     if market == "US" {
         MarketId::Us
@@ -3607,49 +3727,7 @@ fn read_intraday(
                         schemas.push(month.schema.clone());
                     }
                     unread.extend(month.quarantined.iter().map(|q| format!("{day}: {q}")));
-                    for row in month.of(&inst.symbol) {
-                        if !wanted(row.ts_ns) {
-                            continue;
-                        }
-                        match by_ts.get(&row.ts_ns) {
-                            Some(kept) if kept.row.revision >= row.revision => {}
-                            _ => {
-                                let local = local_datetime(row.ts_ns, tz);
-                                let source_id = month
-                                    .sources
-                                    .get(usize::from(row.source))
-                                    .filter(|_| row.source != NO_SOURCE)
-                                    .map(String::as_str);
-                                let label = month
-                                    .qualities
-                                    .get(usize::from(row.quality))
-                                    .cloned()
-                                    .unwrap_or_default();
-                                by_ts.insert(
-                                    row.ts_ns,
-                                    Minute {
-                                        row,
-                                        trade_date: local.format("%Y-%m-%d").to_string(),
-                                        quality: lake_minute_quality(
-                                            market_id, source_id, label, &row,
-                                        ),
-                                        // TODO(early-close): the chart reader holds no
-                                        // dated calendar, so a lake minute is sessioned on
-                                        // the standard hours — the US closing cross (16:00)
-                                        // is regular, an early-close day's 13:00 cross too,
-                                        // but a 13:01–15:59 row of that day would read as
-                                        // regular (the minute writer's dated close keeps
-                                        // such rows out).
-                                        session: session_at(market_id, row.ts_ns, false)
-                                            .map(DisplaySession::code),
-                                        source: Source::Lake,
-                                        basis: RowBasis::of(market_id, source_id),
-                                        complete: true,
-                                    },
-                                );
-                            }
-                        }
-                    }
+                    add_lake_minutes(&month, &inst.symbol, market_id, &wanted, &mut by_ts);
                 }
                 Ok(None) => {}
                 Err(why) => unread.push(format!("{day}: {why}")),
@@ -3710,42 +3788,8 @@ fn read_intraday(
         if by_ts.contains_key(&bar.bar.ts_ns) || !wanted(bar.bar.ts_ns) {
             continue;
         }
-        let b = &bar.bar;
         live_rows += 1;
-        by_ts.insert(
-            b.ts_ns,
-            Minute {
-                row: Row {
-                    ts_ns: b.ts_ns,
-                    open: b.open,
-                    high: b.high,
-                    low: b.low,
-                    close: b.close,
-                    volume: b.volume,
-                    turnover_raw: NO_TURNOVER,
-                    available_ns: b.received_ns,
-                    revision: 0,
-                    scale: b.price_scale,
-                    quality: 0,
-                    source: NO_SOURCE,
-                },
-                trade_date: b.trade_date.clone(),
-                // The one KIS US minute quality rule: a cache minute carries
-                // no turnover, so it is DEGRADED by it; what its volume
-                // counts is stated in `basis`.
-                quality: if market_id == MarketId::Us {
-                    kis_minute_quality(b.low, b.high, b.volume, None)
-                        .code()
-                        .to_string()
-                } else {
-                    "HEALTHY".to_string()
-                },
-                session: Some(session.code()),
-                source: Source::Live,
-                basis: live_minute_basis(market_id, session),
-                complete: b.complete,
-            },
-        );
+        by_ts.insert(bar.bar.ts_ns, live_minute(&bar.bar, market_id));
     }
     let total_seen = by_ts.len();
     timing.mark("live_merge");
@@ -4545,6 +4589,9 @@ struct DayBar {
     quality: String,
     sessions: u32,
     last_day: String,
+    /// The bar is (or a roll-up holds) the forming daily bar of a session whose daily bar is
+    /// not committed yet ([`forming_daily`]) — served, never an overlay input.
+    forming: bool,
 }
 
 /// The period a trade date belongs to: the ISO week (`W1`) or the month (`MN1`).
@@ -4600,6 +4647,7 @@ fn roll_up(days: Vec<DayBar>, tf: Tf) -> Vec<DayBar> {
                 }
                 acc.sessions += 1;
                 acc.last_day = bar.day;
+                acc.forming |= bar.forming;
             }
             _ => {
                 current = key;
@@ -4693,6 +4741,7 @@ fn assemble_daily(
                         .cloned()
                         .unwrap_or_default(),
                     sessions: 1,
+                    forming: false,
                 });
             }
             None => unread.push(format!("거래일을 정할 수 없는 봉 {}", row.ts_ns)),
@@ -4741,6 +4790,526 @@ fn day_start_s(market: MarketId, day: &str) -> Option<i64> {
         .map(|at| at.timestamp())
 }
 
+// ── the forming daily bar (module notes, "The forming daily bar") ──────────
+
+/// `forming_daily.rule` of a daily-grain answer.
+pub const FORMING_RULE: &str = "진행 중 일봉 — 마지막 완료 일봉 뒤 가장 새 거래일의 정규장 분봉(lake 분봉 bars → 수집기 REST 테이프 bars_rest → \
+수집기 캐시의 정규장 분, 같은 분은 앞의 것)을 묶음: 시가 = 첫 분 시가, 고가 = 최고, 저가 = 최저, 종가 = 마지막 분 종가, \
+거래량·거래대금 = 합(거래대금 없는 분이 있으면 없음 · 정규장 분봉의 합이라 완료 일봉의 거래량 기준과 다를 수 있음), 품질 = 첫 비정상 분 품질, \
+봉 날짜 = 그 거래일(정규장 시작 시각). 그날 일봉이 커밋되면 커밋 봉만. 일봉 색인 준비 중 · 분봉 파티션을 못 읽음 · 가격 기준 미확인(UNREADABLE) · \
+일봉 뷰 뒤 기업행위 효력일이 그날까지 옴(EX_DATE_AFTER_DAILY_VIEW)이면 붙이지 않고 reason 에 적음. 겹침·통계에 넣지 않음(forming_last)";
+
+/// Minute days after the last committed daily bar the forming bar is looked for on, newest
+/// first — a lane whose daily writer stopped is not read back through every minute day.
+const FORMING_LOOKBACK_DAYS: usize = 3;
+
+/// `forming_daily.reason`: an older page (the forming bar is the newest bar).
+const FORMING_OLDER_PAGE: &str = "OLDER_PAGE";
+/// `forming_daily.reason`: daily months still being decoded (the lane's last bar is not known).
+const FORMING_INDEX_WARMING: &str = "INDEX_WARMING";
+/// `forming_daily.reason`: no regular-session minute of the instrument after the last
+/// committed daily bar.
+const FORMING_NO_MINUTES: &str = "NO_MINUTES";
+/// `forming_daily.reason`: a minute folder or partition of the day could not be read.
+const FORMING_MINUTES_UNREADABLE: &str = "MINUTES_UNREADABLE";
+/// `forming_daily.reason`: the minutes could not be summed into one bar, or the day's label
+/// could not be made.
+const FORMING_AGGREGATE_FAILED: &str = "AGGREGATE_FAILED";
+/// `forming_daily.reason`: the wall clock could not be read (no "today").
+const FORMING_NO_CLOCK: &str = "NO_CLOCK";
+
+/// The forming daily bar of a daily-grain answer ([`forming_daily`]), or why there is none.
+struct Forming {
+    /// The bar, `None` = not appended.
+    bar: Option<DayBar>,
+    /// Its `row_sources[]` code — the minutes' sources by the five-minute rule (`LIVE` when a
+    /// cache minute is in it, else `LAKE_REST` when a tape minute is, else `LAKE`).
+    source: &'static str,
+    /// `forming_daily` of the answer.
+    value: Value,
+    /// The minute sources read (none when no minute day was looked at).
+    files: Vec<SourceFile>,
+}
+
+impl Forming {
+    /// No bar: `code` and its closed-code reason `why`, the trade date the bar would have, the
+    /// last committed one and the files read.
+    fn none(
+        code: &'static str,
+        why: Value,
+        day: Option<&str>,
+        last: Option<&str>,
+        files: Vec<SourceFile>,
+    ) -> Forming {
+        let text = why["text"].as_str().unwrap_or_default().to_string();
+        let mut value = json!({
+            "rule": FORMING_RULE,
+            "state": "NOT_APPENDED",
+            "reason": code,
+            "text": text,
+            "trade_date": day,
+            "last_committed_trade_date": last,
+            "minutes": null,
+            "first_minute": null,
+            "last_minute": null,
+            "opens_at_regular_open": null,
+            "minute_sources": null,
+            "skipped_days": [],
+            "cut": null,
+        });
+        blank::reason_nulls(&mut value, |key: &str| match key {
+            "last_committed_trade_date" => {
+                blank::not_applicable("이 종목의 완료 일봉 없음 — 진행 중 일봉만")
+            }
+            "cut" => blank::not_applicable("가격 기준 단절로 뺀 것이 아님"),
+            _ => why.clone(),
+        });
+        Forming {
+            bar: None,
+            source: "LAKE",
+            value,
+            files,
+        }
+    }
+}
+
+/// The start of the regular session of `day` (`YYYY-MM-DD`, market-local) as Unix ns — the
+/// label a daily bar of that session carries (KR 09:00, US 09:30).
+fn regular_open_ns(market: MarketId, day: &str) -> Option<i64> {
+    use chrono::TimeZone;
+    let open = match market {
+        MarketId::Kr => stock_data::calendar::session::KR_CONTINUOUS_OPEN,
+        MarketId::Us => stock_data::calendar::session::US_REGULAR_OPEN,
+    }
+    .minutes_since_midnight();
+    let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+    market_tz(market)
+        .from_local_datetime(&date.and_hms_opt(u32::from(open / 60), u32::from(open % 60), 0)?)
+        .earliest()
+        .and_then(|at| at.timestamp_nanos_opt())
+}
+
+/// `raw` at `from` decimals put at `to` decimals — exactly, or `None` (it does not fit, or a
+/// lower scale would round).
+fn rescale(raw: i64, from: u8, to: u8) -> Option<i64> {
+    if to >= from {
+        10i64
+            .checked_pow(u32::from(to - from))
+            .and_then(|m| raw.checked_mul(m))
+    } else {
+        let d = 10i64.checked_pow(u32::from(from - to))?;
+        (raw % d == 0).then(|| raw / d)
+    }
+}
+
+/// The regular-session minutes of one day (time order) as one daily bar ([`FORMING_RULE`]): at
+/// the minutes' largest scale, then at `lane_scale` (the lane's last bar's) when every value
+/// fits it exactly — a weekly or monthly roll-up then holds it with that week's bars.
+fn sum_minutes(minutes: &[&Minute], ts_ns: i64, lane_scale: Option<u8>) -> Result<Row, String> {
+    let first = minutes.first().ok_or("분봉 없음")?;
+    let last = minutes.last().ok_or("분봉 없음")?;
+    let scale = minutes.iter().map(|m| m.row.scale).max().unwrap_or(0);
+    let lift = |raw: i64, from: u8| {
+        rescale(raw, from, scale)
+            .ok_or_else(|| format!("값 {raw} 을 소수 {scale}자리로 옮길 수 없음"))
+    };
+    let mut high = i64::MIN;
+    let mut low = i64::MAX;
+    let mut volume: i64 = 0;
+    let mut turnover: Option<i64> = Some(0);
+    for m in minutes {
+        let r = &m.row;
+        high = high.max(lift(r.high, r.scale)?);
+        low = low.min(lift(r.low, r.scale)?);
+        volume = volume
+            .checked_add(r.volume)
+            .ok_or("거래량 합이 범위를 넘음")?;
+        turnover = match (turnover, r.turnover()) {
+            (Some(sum), Some(t)) => Some(
+                sum.checked_add(lift(t, r.scale)?)
+                    .ok_or("거래대금 합이 범위를 넘음")?,
+            ),
+            _ => None,
+        };
+    }
+    let mut row = Row {
+        ts_ns,
+        open: lift(first.row.open, first.row.scale)?,
+        high,
+        low,
+        close: lift(last.row.close, last.row.scale)?,
+        volume,
+        turnover_raw: turnover.unwrap_or(NO_TURNOVER),
+        available_ns: minutes
+            .iter()
+            .map(|m| m.row.available_ns)
+            .max()
+            .unwrap_or(0),
+        revision: 0,
+        scale,
+        quality: 0,
+        source: NO_SOURCE,
+    };
+    if let Some(to) = lane_scale.filter(|to| *to != scale) {
+        let at = |raw: i64| rescale(raw, scale, to);
+        let moved = (
+            at(row.open),
+            at(row.high),
+            at(row.low),
+            at(row.close),
+            turnover.map_or(Some(NO_TURNOVER), at),
+        );
+        if let (Some(open), Some(high), Some(low), Some(close), Some(turnover_raw)) = moved {
+            row = Row {
+                open,
+                high,
+                low,
+                close,
+                turnover_raw,
+                scale: to,
+                ..row
+            };
+        }
+    }
+    Ok(row)
+}
+
+/// The forming daily bar of `inst` (module notes, "The forming daily bar"): the newest of the
+/// [`FORMING_LOOKBACK_DAYS`] minute days after `lane`'s last committed bar, through `today`
+/// (market-local), that holds regular-session minutes of it — read as the intraday answer reads
+/// them: the lake's `bars` ([`add_lake_minutes`]), then the REST tape's `bars_rest`
+/// ([`read_extended`]), then the live cache's regular minutes (`cached`, [`live_minute`]); a
+/// minute already held stays. Appended only when the day's minutes are on `basis` (the view the
+/// answer built — [`intraday_basis::forming_session`]) and every partition of the day was read.
+fn forming_daily(
+    reads: &InstrumentReads,
+    lake: &Path,
+    inst: &Instrument,
+    lane: &[DayBar],
+    basis: &ChartBasis,
+    cached: &[stock_stream::live::store::StoredBar],
+    today: &str,
+) -> Forming {
+    let market = market_key(inst.market);
+    let market_id = market_id(market);
+    let last = lane.last().map(|bar| bar.day.clone());
+    let last = last.as_deref();
+    let after = |day: &str| last.is_none_or(|l| day > l) && day <= today;
+    // The minute days after the last committed bar, from each dataset's day folders (names only)
+    // and the cache's regular minutes.
+    let dir = |dataset: &str| lake.join(format!("{dataset}/market={market}/tf=M1"));
+    // A folder that cannot be listed is unread (`date=` names no day: it touches every day).
+    let listed =
+        |dataset: &str, unread: &mut Vec<String>| match intraday_days(&dir(dataset), &|name| {
+            after(label_of(name))
+        }) {
+            Ok(days) => days,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => {
+                unread.push(format!("{dataset} 분봉 폴더를 읽을 수 없음 — {error}"));
+                Vec::new()
+            }
+        };
+    let mut bars_unread: Vec<String> = Vec::new();
+    let mut rest_unread: Vec<String> = Vec::new();
+    let bars_days = listed(BARS_DATASET, &mut bars_unread);
+    let rest_days = listed(BARS_REST_DATASET, &mut rest_unread);
+    let live: Vec<&stock_stream::live::fetch::LiveBar> = cached
+        .iter()
+        .map(|stored| &stored.bar)
+        .filter(|bar| bar.session == DisplaySession::Regular && after(&bar.trade_date))
+        .collect();
+    let mut days: Vec<String> = bars_days
+        .iter()
+        .chain(&rest_days)
+        .map(|name| label_of(name).to_string())
+        .chain(live.iter().map(|bar| bar.trade_date.clone()))
+        .collect();
+    days.sort_unstable_by(|a, b| b.cmp(a));
+    days.dedup();
+    days.truncate(FORMING_LOOKBACK_DAYS);
+    let (Some(newest), Some(oldest)) = (days.first().cloned(), days.last().cloned()) else {
+        if !bars_unread.is_empty() || !rest_unread.is_empty() {
+            return Forming::none(
+                FORMING_MINUTES_UNREADABLE,
+                blank::error(
+                    "분봉 폴더를 읽지 못해 진행 중 일봉을 만들 수 없음",
+                    "lake bars·bars_rest M1",
+                    &[bars_unread, rest_unread].concat().join("; "),
+                    None,
+                ),
+                None,
+                last,
+                Vec::new(),
+            );
+        }
+        return Forming::none(
+            FORMING_NO_MINUTES,
+            blank::not_ready(
+                match last {
+                    Some(last) => format!(
+                        "마지막 완료 일봉({last}) 뒤 이 종목 정규장 분봉 없음 — 장 시작 전이거나 수집기가 아직 받지 않음"
+                    ),
+                    None => "이 종목 정규장 분봉 없음 — 장 시작 전이거나 수집기가 아직 받지 않음"
+                        .to_string(),
+                },
+                None,
+                None,
+                "",
+            ),
+            None,
+            last,
+            Vec::new(),
+        );
+    };
+    // The lake's regular minutes of those days, every partition on up to `INTRADAY_READERS`
+    // threads (as `read_extended` reads its own), merged in listing order.
+    let mut by_ts: BTreeMap<i64, Minute> = BTreeMap::new();
+    let mut schemas: Vec<String> = Vec::new();
+    let jobs: Vec<(String, String, u64)> = bars_days
+        .iter()
+        .filter(|name| days.iter().any(|day| day == label_of(name)))
+        .flat_map(|name| {
+            day_partitions(&dir(BARS_DATASET), market, Tf::M1, name)
+                .into_iter()
+                .map(move |(partition, generation)| (name.clone(), partition, generation))
+        })
+        .collect();
+    let loaded = load_parallel(&jobs, |(_, partition, generation)| {
+        reads
+            .intraday()
+            .get_or_load(lake, BARS_DATASET, partition, *generation, &inst.symbol)
+    });
+    for ((name, _, _), result) in jobs.iter().zip(loaded) {
+        match result {
+            Ok(Some(month)) => {
+                bars_unread.extend(month.quarantined.iter().map(|q| format!("{name}: {q}")));
+                add_lake_minutes(&month, &inst.symbol, market_id, &|_| true, &mut by_ts);
+            }
+            Ok(None) => {}
+            Err(why) => bars_unread.push(format!("{name}: {why}")),
+        }
+    }
+    let bars_file = SourceFile {
+        name: "lake_bars_m1",
+        path: format!("{LAKE_ROOT}/{}", prefix(market, Tf::M1.code())),
+        mtime: None,
+        status: if !bars_unread.is_empty() {
+            SourceStatus::Unreadable
+        } else if bars_days.is_empty() {
+            SourceStatus::Missing
+        } else {
+            SourceStatus::Ok
+        },
+        blank_reason: if !bars_unread.is_empty() {
+            Some(format!(
+                "읽지 못한 분봉 폴더·파티션·파일 {}건",
+                bars_unread.len()
+            ))
+        } else {
+            bars_days
+                .is_empty()
+                .then(|| "마지막 완료 일봉 뒤 lake 정규장 분봉 날 없음".to_string())
+        },
+    };
+    // The REST tape's regular minutes of the same days; a minute the lake holds stays.
+    let datasets: &[&'static str] = &[BARS_REST_DATASET];
+    let rest = read_extended(
+        reads,
+        lake,
+        inst,
+        (datasets, market, Tf::M1),
+        (Some(oldest.as_str()), Some(newest.as_str()), None),
+        &mut by_ts,
+        &mut schemas,
+    );
+    // The live cache's regular minutes of those days; a minute the lake holds stays.
+    for bar in &live {
+        if days.contains(&bar.trade_date) && !by_ts.contains_key(&bar.ts_ns) {
+            by_ts.insert(bar.ts_ns, live_minute(bar, market_id));
+        }
+    }
+    let unread: Vec<String> = bars_unread
+        .into_iter()
+        .chain(rest_unread)
+        .chain(rest.iter().flat_map(|read| read.unread.iter().cloned()))
+        .collect();
+    let mut files = vec![bars_file];
+    files.extend(rest.into_iter().map(|read| read.file));
+    // The newest day holding a minute; the older ones are left (stated).
+    let held = |day: &str| by_ts.values().any(|m| m.trade_date == day);
+    let Some(day) = days.iter().find(|day| held(day)).cloned() else {
+        return Forming::none(
+            FORMING_NO_MINUTES,
+            blank::not_ready(
+                format!(
+                    "{} 의 분봉 파티션에 이 종목 정규장 분봉 없음 — 수집기가 아직 받지 않음",
+                    days.join(", ")
+                ),
+                None,
+                None,
+                "",
+            ),
+            None,
+            last,
+            files,
+        );
+    };
+    let skipped: Vec<&String> = days.iter().filter(|d| **d < day && held(d)).collect();
+    let on_day: Vec<String> = unread
+        .iter()
+        .filter(|entry| entry.contains(&format!("date={day}")) || !entry.contains("date="))
+        .cloned()
+        .collect();
+    if !on_day.is_empty() {
+        return Forming::none(
+            FORMING_MINUTES_UNREADABLE,
+            blank::error(
+                format!(
+                    "{day} 분봉 파티션·파일을 읽지 못함 — 진행 중 일봉에 빠진 분이 있을 수 있어 붙이지 않음"
+                ),
+                "lake bars·bars_rest M1",
+                &on_day.join("; "),
+                None,
+            ),
+            Some(day.as_str()),
+            last,
+            files,
+        );
+    }
+    let minutes: Vec<&Minute> = by_ts.values().filter(|m| m.trade_date == day).collect();
+    let tz = market_tz(market_id);
+    let at = |m: &Minute| local_datetime(m.row.ts_ns, tz).format("%H:%M").to_string();
+    let count = |source: Source| minutes.iter().filter(|m| m.source == source).count();
+    let source = [Source::Live, Source::LakeRest, Source::Lake]
+        .into_iter()
+        .find(|source| count(*source) > 0)
+        .unwrap_or(Source::Lake);
+    let open_ns = regular_open_ns(market_id, &day);
+    let mut value = json!({
+        "rule": FORMING_RULE,
+        "state": "APPENDED",
+        "reason": null,
+        "text": "",
+        "trade_date": day,
+        "last_committed_trade_date": last,
+        "minutes": minutes.len(),
+        "first_minute": minutes.first().map(|m| at(m)),
+        "last_minute": minutes.last().map(|m| at(m)),
+        "opens_at_regular_open": open_ns.zip(minutes.first()).map(|(open, m)| m.row.ts_ns == open),
+        "minute_sources": [Source::Lake, Source::LakeRest, Source::Live]
+            .into_iter()
+            .filter(|source| count(*source) > 0)
+            .map(|source| json!({"source": source.code(), "minutes": count(source)}))
+            .collect::<Vec<_>>(),
+        "skipped_days": skipped,
+        "cut": null,
+    });
+    let not_appended = |value: &mut Value, code: &'static str, why: &Value| {
+        value["state"] = json!("NOT_APPENDED");
+        value["reason"] = json!(code);
+        value["text"] = why["text"].clone();
+    };
+    let session = stock_analysis::time::parse_date(&day).ok();
+    let summed = open_ns
+        .ok_or_else(|| format!("{day} 정규장 시작 시각을 정할 수 없음"))
+        .and_then(|open| sum_minutes(&minutes, open, lane.last().map(|bar| bar.row.scale)));
+    let outcome: Result<Row, (&'static str, Value)> = match (session, summed) {
+        (None, _) => Err((
+            FORMING_AGGREGATE_FAILED,
+            blank::unjudgeable(
+                format!("거래일 {day} 을 날짜로 읽지 못함"),
+                "분봉 거래일",
+                "형식",
+            ),
+        )),
+        (_, Err(why)) => Err((
+            FORMING_AGGREGATE_FAILED,
+            blank::error(
+                format!("{day} 분봉을 일봉으로 묶지 못함 — {why}"),
+                "chart forming_daily",
+                &why,
+                None,
+            ),
+        )),
+        (Some(session), Ok(row)) => match intraday_basis::forming_session(basis, session) {
+            Ok(()) => Ok(row),
+            Err((code, why)) => {
+                if code == intraday_basis::EX_DATE_AFTER_DAILY_VIEW {
+                    value["cut"] = why.clone();
+                }
+                Err((code, why))
+            }
+        },
+    };
+    match outcome {
+        Ok(row) => {
+            value["text"] = json!(format!(
+                "진행 중 일봉 {day} — 정규장 분봉 {}개({}–{})를 묶음 · 그날 일봉 커밋 전",
+                minutes.len(),
+                value["first_minute"].as_str().unwrap_or_default(),
+                value["last_minute"].as_str().unwrap_or_default(),
+            ));
+            let quality = minutes
+                .iter()
+                .map(|m| m.quality.as_str())
+                .find(|q| *q != "HEALTHY")
+                .unwrap_or("HEALTHY")
+                .to_string();
+            blank::reason_nulls(&mut value, |key: &str| match key {
+                "reason" => blank::not_applicable("붙임 — 붙이지 않은 사유 없음"),
+                "last_committed_trade_date" => {
+                    blank::not_applicable("이 종목의 완료 일봉 없음 — 진행 중 일봉만")
+                }
+                "cut" => {
+                    blank::not_applicable("가격 기준 단절 없음 — 그날 분봉은 일봉 뷰의 기준(원가)")
+                }
+                _ => unstated("forming_daily", key),
+            });
+            Forming {
+                bar: Some(DayBar {
+                    day: day.clone(),
+                    row,
+                    quality,
+                    sessions: 1,
+                    last_day: day,
+                    forming: true,
+                }),
+                source: source.code(),
+                value,
+                files,
+            }
+        }
+        Err((code, why)) => {
+            not_appended(&mut value, code, &why);
+            // A cut's entry is `cuts[]`-shaped, not a closed-code reason: the cells it leaves
+            // blank say it in one.
+            let blank_why = if code == intraday_basis::EX_DATE_AFTER_DAILY_VIEW {
+                blank::unjudgeable(
+                    why["text"].as_str().unwrap_or_default(),
+                    "price_basis",
+                    "일봉 뷰 뒤 기업행위 효력일 — 그날 원가는 다른 기준",
+                )
+            } else {
+                why.clone()
+            };
+            blank::reason_nulls(&mut value, |key: &str| match key {
+                "last_committed_trade_date" => {
+                    blank::not_applicable("이 종목의 완료 일봉 없음 — 진행 중 일봉만")
+                }
+                "cut" => blank::not_applicable("가격 기준 단절로 뺀 것이 아님"),
+                _ => blank_why.clone(),
+            });
+            Forming {
+                bar: None,
+                source: "LAKE",
+                value,
+                files,
+            }
+        }
+    }
+}
+
 /// `D1` (completed daily bars) or their `W1`/`MN1` roll-up: the `limit` bars
 /// that start before `before` (Unix seconds; `None` = the newest), sliced from
 /// the one view of the whole stored lane (module notes, "Paging").
@@ -4776,7 +5345,10 @@ fn read_daily(
     let lake = lake_root(reads.root());
     let market = market_key(inst.market);
     let path = format!("{LAKE_ROOT}/{}", prefix(market, "D1"));
-    let (cached, _) = reads.live_minutes(market_id(market), &inst.symbol);
+    // "Today" (market-local) — the forming daily bar's last day and the current period of a
+    // weekly / monthly roll-up; an unknown clock is no today.
+    let today = setups::wall_ns().and_then(|ns| local_date(market, ns));
+    let (cached, cache_file) = reads.live_minutes(market_id(market), &inst.symbol);
     parts.mark("live_minutes");
     let timeframes = timeframes(&lake, market, !cached.is_empty());
     parts.mark("timeframes");
@@ -4799,12 +5371,12 @@ fn read_daily(
                 "price_basis": null, "factor_revision": null, "applied_actions": [],
                 "cuts": null, "cuts_blank_reason": "봉 없음", "break_marks": null,
                 "row_ts": [], "before": before, "has_older": false, "older_cursor": null,
+                "row_sources": [], "forming_last": false, "forming_daily": null,
             });
             if rolled {
                 data["rollup_rule"] = json!(ROLLUP_RULE);
                 data["bar_sessions"] = json!([]);
                 data["bar_last_trade_date"] = json!([]);
-                data["forming_last"] = json!(false);
             }
             if with_overlays {
                 data["overlays"] = Value::Null;
@@ -4816,9 +5388,8 @@ fn read_daily(
                     blank::not_applicable("첫 쪽 — 요청에 before 커서 없음(가장 새 봉부터)")
                 }
                 "total_count" | "last_trade_date" | "received_at" | "price_basis"
-                | "factor_revision" | "break_marks" | "older_cursor" | "overlays" => {
-                    none_yet.clone()
-                }
+                | "factor_revision" | "break_marks" | "older_cursor" | "overlays"
+                | "forming_daily" => none_yet.clone(),
                 _ => unstated("ui.instrument_chart.v1", key),
             });
             return Ok((
@@ -4881,6 +5452,51 @@ fn read_daily(
         (days, sessions)
     });
     parts.mark("cvd_sessions");
+    // The forming daily bar (module notes, "The forming daily bar"): after the committed lane,
+    // on the first page only, never before the view is built nor through it.
+    let mut forming = if before.is_some() {
+        Forming::none(
+            FORMING_OLDER_PAGE,
+            blank::not_applicable("지난 쪽 — 진행 중 일봉은 가장 새 봉까지 받는 첫 쪽에만"),
+            None,
+            all.last().map(|bar| bar.day.as_str()),
+            Vec::new(),
+        )
+    } else if !pending.is_empty() {
+        Forming::none(
+            FORMING_INDEX_WARMING,
+            blank::not_ready(
+                format!(
+                    "일봉 색인 준비 중 — {}개월 검증·해독 전이라 마지막 완료 일봉을 아직 모름(곧 다시 요청)",
+                    pending.len()
+                ),
+                u64::try_from(months.len()).ok(),
+                u64::try_from(months.len() + pending.len()).ok(),
+                "개월",
+            ),
+            None,
+            all.last().map(|bar| bar.day.as_str()),
+            Vec::new(),
+        )
+    } else if let Some(today) = today.as_deref() {
+        forming_daily(reads, &lake, inst, &all, &price_basis, &cached, today)
+    } else {
+        Forming::none(
+            FORMING_NO_CLOCK,
+            blank::unjudgeable("시계를 읽지 못해 오늘을 정할 수 없음", "wall clock", "없음"),
+            None,
+            all.last().map(|bar| bar.day.as_str()),
+            Vec::new(),
+        )
+    };
+    parts.mark("forming_daily");
+    if !forming.files.is_empty() {
+        // Minutes were read for it: the live cache was one of their sources.
+        forming.files.push(cache_file);
+    }
+    if let Some(bar) = forming.bar.take() {
+        all.push(bar);
+    }
     if rolled {
         all = roll_up(all, tf);
         parts.mark("roll_up");
@@ -4896,19 +5512,17 @@ fn read_daily(
     // weekly/monthly input. This is conservative at the last session close;
     // proving that close requires the pinned exchange calendar (not owned by
     // this independent chart reader). Unknown clock/period is not completed.
-    let today = if rolled {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_nanos()).ok())
-            .and_then(|ns| local_date(market, ns))
-    } else {
-        None
-    };
-    let current_period = today.as_deref().and_then(|day| period_key(day, tf));
+    // The forming daily bar — and a period that holds it — is never completed.
+    let current_period = today
+        .as_deref()
+        .filter(|_| rolled)
+        .and_then(|day| period_key(day, tf));
     let complete: Vec<bool> = all
         .iter()
-        .map(|bar| !rolled || period_is_completed(&bar.day, tf, current_period.as_deref()))
+        .map(|bar| {
+            !bar.forming
+                && (!rolled || period_is_completed(&bar.day, tf, current_period.as_deref()))
+        })
         .collect();
     let total_seen = all.len();
     // The page: the `limit` bars that start before `before` (a bar's start =
@@ -5076,6 +5690,15 @@ fn read_daily(
         "before": before,
         "has_older": older_cursor.is_some(),
         "older_cursor": older_cursor,
+        // A committed daily bar (or a roll-up of them) is the lake's; the forming daily bar —
+        // and a period that holds it — its minutes' sources' (the five-minute rule).
+        "row_sources": days
+            .iter()
+            .map(|bar| if bar.forming { forming.source } else { Source::Lake.code() })
+            .collect::<Vec<_>>(),
+        // The newest bar is the forming daily bar, or a period not ended yet (or holding it).
+        "forming_last": complete[..end].last().is_some_and(|done| !done),
+        "forming_daily": forming.value,
     });
     price_basis.insert_page(&mut data, page_sessions);
     parts.mark("page");
@@ -5087,7 +5710,6 @@ fn read_daily(
                 .map(|bar| bar.last_day.as_str())
                 .collect::<Vec<_>>()
         );
-        data["forming_last"] = json!(complete[..end].last().is_some_and(|done| !done));
     }
     if with_overlays {
         data["row_complete"] = json!(&complete[from..end]);
@@ -5100,6 +5722,11 @@ fn read_daily(
             // warm-up, read but not returned.
             let lane = &all[..end];
             let complete = &complete[..end];
+            // The committed bars of the lane (the forming daily bar, or the period holding
+            // it, is the last): what the view, the setup kernels' volume and the lake's
+            // gates are aligned with.
+            let settled =
+                &lane[..lane.len() - usize::from(lane.last().is_some_and(|bar| bar.forming))];
             let plain: Vec<Row> = lane.iter().map(|bar| bar.row).collect();
             let labels: Vec<String> = days.iter().map(|bar| bar.day.clone()).collect();
             // Daily bars carry their ISO week (the market-local trade date's)
@@ -5124,18 +5751,20 @@ fn read_daily(
                     .map(|days| {
                         // The setup kernels' volume (owner decision 2026-10-12): the KR regular
                         // session from 2026-09-14; unreadable = every bar unknown, no setup judged.
-                        // The three inputs in the order the struct took them, each timed.
-                        let kernel_volume = Some(
-                            setups::kernel_volume(
-                                &lake,
-                                market,
-                                &inst.symbol,
-                                &days,
-                                &lane.iter().map(|bar| bar.row.volume).collect::<Vec<_>>(),
-                                &price_basis,
-                            )
-                            .unwrap_or_else(|_| vec![None; days.len()]),
-                        );
+                        // The three inputs in the order the struct took them, each timed. The
+                        // committed bars' (the view's); the forming bar's is unknown (it enters
+                        // no overlay).
+                        let mut volumes = setups::kernel_volume(
+                            &lake,
+                            market,
+                            &inst.symbol,
+                            &days[..settled.len()],
+                            &settled.iter().map(|bar| bar.row.volume).collect::<Vec<_>>(),
+                            &price_basis,
+                        )
+                        .unwrap_or_else(|_| vec![None; settled.len()]);
+                        volumes.resize(days.len(), None);
+                        let kernel_volume = Some(volumes);
                         parts.mark("kernel_volume");
                         let market_stats = stock_analysis::edge::MarketEdgeCache::global()
                             .get(
@@ -5188,11 +5817,18 @@ fn read_daily(
                 edge_input.as_ref(),
                 edge_basis,
                 basis_from.min(end),
-                single_set_from(lane, from, rolled),
+                single_set_from(settled, from, rolled),
                 avwap_anchor,
             );
             parts.mark("completed_overlays_on");
-            setups::mark_eligibility(&mut value, &price_basis, lane, market, &lake, &inst.symbol);
+            setups::mark_eligibility(
+                &mut value,
+                &price_basis,
+                settled,
+                market,
+                &lake,
+                &inst.symbol,
+            );
             parts.mark("mark_eligibility");
             if let Some((days, sessions)) = &cvd_sessions
                 && value.is_object()
@@ -5230,13 +5866,15 @@ fn read_daily(
     });
     Ok((
         data,
-        vec![SourceFile {
+        std::iter::once(SourceFile {
             name: "lake_bars_d1",
             path,
             mtime: None,
             status,
             blank_reason: reason,
-        }],
+        })
+        .chain(forming.files)
+        .collect(),
     ))
 }
 
@@ -6335,6 +6973,127 @@ mod completion_tests {
             assert!(!period_is_completed(previous, tf, None));
             assert!(!period_is_completed("invalid-date", tf, Some(&period)));
         }
+    }
+
+    fn forming_minute(
+        ts_ns: i64,
+        (open, high, low, close): (i64, i64, i64, i64),
+        volume: i64,
+        scale: u8,
+        turnover: Option<i64>,
+    ) -> Minute {
+        Minute {
+            row: Row {
+                ts_ns,
+                open,
+                high,
+                low,
+                close,
+                volume,
+                turnover_raw: turnover.unwrap_or(NO_TURNOVER),
+                available_ns: ts_ns + 1,
+                revision: 0,
+                scale,
+                quality: 0,
+                source: NO_SOURCE,
+            },
+            trade_date: "2026-09-29".into(),
+            quality: "HEALTHY".into(),
+            session: Some("REGULAR"),
+            source: Source::Lake,
+            basis: RowBasis::Unstated,
+            complete: true,
+        }
+    }
+
+    /// The forming daily bar's sum (module notes, "The forming daily bar"): every minute at
+    /// the minutes' largest scale (exactly), then at the lane's when every value fits it — else
+    /// kept; a minute without turnover leaves the bar without one.
+    #[test]
+    fn forming_minutes_sum_on_one_exact_scale() {
+        // 100.0 … at one decimal, 100.50 … at two.
+        let a = forming_minute(0, (1_000, 1_010, 990, 1_005), 3, 1, Some(3_015));
+        let b = forming_minute(60, (10_050, 10_200, 10_000, 10_100), 4, 2, Some(40_400));
+        let row = sum_minutes(&[&a, &b], 7, None).unwrap();
+        assert_eq!(
+            (
+                row.ts_ns, row.open, row.high, row.low, row.close, row.volume, row.scale
+            ),
+            (7, 10_000, 10_200, 9_900, 10_100, 7, 2)
+        );
+        assert_eq!(row.turnover(), Some(30_150 + 40_400));
+        assert_eq!(row.available_ns, 61);
+        // Onto a lane at four decimals: exact.
+        let lane = sum_minutes(&[&a, &b], 7, Some(4)).unwrap();
+        assert_eq!(
+            (lane.open, lane.close, lane.scale),
+            (1_000_000, 1_010_000, 4)
+        );
+        assert_eq!(lane.turnover(), Some(7_055_000));
+        // Onto a lane at none: the turnover 705.50 does not fit — the bar keeps two decimals.
+        assert_eq!(sum_minutes(&[&a, &b], 7, Some(0)).unwrap().scale, 2);
+        let c = forming_minute(120, (10_100, 10_100, 10_100, 10_100), 1, 2, None);
+        assert_eq!(
+            sum_minutes(&[&a, &b, &c], 7, None).unwrap().turnover(),
+            None
+        );
+        assert!(sum_minutes(&[], 7, None).is_err());
+        assert_eq!(rescale(-15, 1, 0), None);
+        assert_eq!(rescale(-150, 2, 1), Some(-15));
+        assert_eq!(rescale(i64::MAX, 0, 1), None);
+    }
+
+    /// A weekly / monthly bar that holds the forming daily bar is forming too.
+    #[test]
+    fn a_roll_up_holding_the_forming_bar_is_forming() {
+        let bar = |day: &str, forming: bool| DayBar {
+            day: day.to_string(),
+            row: row(0),
+            quality: "HEALTHY".to_string(),
+            sessions: 1,
+            last_day: day.to_string(),
+            forming,
+        };
+        let rolled = roll_up(
+            vec![
+                bar("2026-09-25", false),
+                bar("2026-09-28", false),
+                bar("2026-09-29", true),
+            ],
+            Tf::W1,
+        );
+        assert_eq!(rolled.len(), 2);
+        assert!(!rolled[0].forming);
+        assert!(rolled[1].forming);
+        assert_eq!(
+            (rolled[1].sessions, rolled[1].last_day.as_str()),
+            (2, "2026-09-29")
+        );
+    }
+
+    /// The forming bar is on the daily view's basis only when the view could be read: an
+    /// `UNREADABLE` basis refuses it with its cause as a closed-code reason; the stored rows
+    /// (`RAW_NO_ACTION`) take it.
+    #[test]
+    fn forming_session_refuses_an_unreadable_basis() {
+        let basis = |code: &'static str| ChartBasis {
+            code,
+            blank_reason: Some("기업행위 원장을 읽을 수 없음".to_string()),
+            cause: None,
+            as_of_ns: 0,
+            view: None,
+            days: Vec::new(),
+            cuts_blank_reason: None,
+            marks: Vec::new(),
+            bar_basis: Vec::new(),
+            raw_multipliers: None,
+        };
+        let (code, why) =
+            intraday_basis::forming_session(&basis(BASIS_UNREADABLE), 20_000).unwrap_err();
+        assert_eq!(code, "UNREADABLE");
+        assert_eq!(why["code"], "UNJUDGEABLE");
+        assert_eq!(why["text"], "기업행위 원장을 읽을 수 없음");
+        assert!(intraday_basis::forming_session(&basis(RAW_NO_ACTION), 20_000).is_ok());
     }
 }
 
