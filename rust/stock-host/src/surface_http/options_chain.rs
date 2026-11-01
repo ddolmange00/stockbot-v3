@@ -254,7 +254,12 @@ impl K200Options {
     /// — [`expiry_days`]).
     pub fn block(&self, lake: &LakeFeatures, now_ns: i64, calendar: ExpiryCalendar<'_>) -> Value {
         let mut out = summarize(&self.observations);
-        expiry_days(&mut out, calendar, kst_today(now_ns), kst_before_close(now_ns));
+        expiry_days(
+            &mut out,
+            calendar,
+            kst_today(now_ns),
+            kst_before_close(now_ns),
+        );
         out["source"] = json!("KRX_OPENAPI");
         out["attribution"] = json!(KRX_ATTRIBUTION);
         let session = self.observations.iter().map(|o| o.session).max();
@@ -339,7 +344,12 @@ fn kst_today(now_ns: i64) -> NaiveDate {
 /// desk count (lead 2026-11-01 on 정민님's leave): 1 on the last day before its close, 0 after it.
 /// Both read on `calendar`. A month the calendar cannot answer for is `null` with why — never a date
 /// from the weekday rule alone, never a partial count.
-fn expiry_days(out: &mut Value, calendar: ExpiryCalendar<'_>, today: NaiveDate, before_close: bool) {
+fn expiry_days(
+    out: &mut Value,
+    calendar: ExpiryCalendar<'_>,
+    today: NaiveDate,
+    before_close: bool,
+) {
     let Some(expiries) = out.get_mut("expiries").and_then(Value::as_array_mut) else {
         return;
     };
@@ -1669,7 +1679,12 @@ mod tests {
         let cal = calendar();
         let at = |today: &str, before_close: bool| {
             let mut block = summarize(&fixture());
-            expiry_days(&mut block, Ok(&cal as &dyn TradingDayVerdict), day(today), before_close);
+            expiry_days(
+                &mut block,
+                Ok(&cal as &dyn TradingDayVerdict),
+                day(today),
+                before_close,
+            );
             block
         };
         let on = |today: &str| at(today, false);
@@ -1685,12 +1700,24 @@ mod tests {
         assert_eq!(dec["expiry_date_blank_reason"]["code"], "UNJUDGEABLE");
         assert!(dec["sessions_to_expiry"].is_null());
         // An open day before its close counts itself: 11-02 in session = 11-02 … 11-06, 11-09 … 11-11.
-        assert_eq!(at("2026-11-02", true)["expiries"][0]["sessions_to_expiry"], 8);
-        assert_eq!(at("2026-11-02", false)["expiries"][0]["sessions_to_expiry"], 7);
+        assert_eq!(
+            at("2026-11-02", true)["expiries"][0]["sessions_to_expiry"],
+            8
+        );
+        assert_eq!(
+            at("2026-11-02", false)["expiries"][0]["sessions_to_expiry"],
+            7
+        );
         // A closed day never counts itself, before 15:30 or not (11-01 is a Sunday).
-        assert_eq!(at("2026-11-01", true)["expiries"][0]["sessions_to_expiry"], 8);
+        assert_eq!(
+            at("2026-11-01", true)["expiries"][0]["sessions_to_expiry"],
+            8
+        );
         // The last day: 1 before its close, 0 after it; a day after it is a month gone by.
-        assert_eq!(at("2026-11-11", true)["expiries"][0]["sessions_to_expiry"], 1);
+        assert_eq!(
+            at("2026-11-11", true)["expiries"][0]["sessions_to_expiry"],
+            1
+        );
         assert_eq!(on("2026-11-11")["expiries"][0]["sessions_to_expiry"], 0);
         let after = on("2026-11-13");
         assert!(after["expiries"][0]["sessions_to_expiry"].is_null());
@@ -1700,7 +1727,12 @@ mod tests {
         );
         // No calendar: both blank, and why.
         let mut block = summarize(&fixture());
-        expiry_days(&mut block, Err("배포 설정 미지정"), day("2026-11-01"), false);
+        expiry_days(
+            &mut block,
+            Err("배포 설정 미지정"),
+            day("2026-11-01"),
+            false,
+        );
         let nov = &block["expiries"][0];
         assert!(nov["expiry_date"].is_null());
         assert_eq!(nov["expiry_date_blank_reason"]["code"], "NOT_READY");

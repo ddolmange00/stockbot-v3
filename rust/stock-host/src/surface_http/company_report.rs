@@ -1488,7 +1488,11 @@ mod tests {
         );
         let stale = name_insight_standing(kr, written, session_floor(kr, next));
         assert_eq!(stale["current"], false);
-        assert!(stale["reason"].as_str().is_some_and(|r| r.contains("장이 한 번 지남")));
+        assert!(
+            stale["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("장이 한 번 지남"))
+        );
     }
 
     #[test]
