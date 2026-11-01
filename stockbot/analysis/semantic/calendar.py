@@ -21,6 +21,11 @@ Per calendar row (keyed by the id the desk uses: the producer's ``event_id``, or
   reaction-observation layer's +5/+30-minute timeline per axis) and an AI explanation over exactly
   those facts (``semantic.digest``, ``RELEASE``). An outcome is only read after its release instant.
 
+Release scope: a ledger row that is not a release event (``shared.contracts.macro_release_scope`` —
+a US row scheduled by the retired FairEconomy export, a BLS row of another release than its kind) is
+no item, whether it reaches here through the ledger read or the brief's calendar; each left-out row
+is counted with its reason under ``inputs.macro_releases.excluded`` / ``inputs.us_market_brief.econ_excluded``.
+
 Output: ``<observe>/semantic/calendar_semantic.json`` (``calendar_semantic.v1``).
 """
 from __future__ import annotations
@@ -53,6 +58,11 @@ from stockbot.analysis.semantic.importance import (
 )
 from stockbot.analysis.semantic.llm import ChatFn, LlmAvailability
 from stockbot.market_data.macro_release_store import MACRO_RELEASE_STORE_FILENAME, MacroReleaseStore
+from stockbot.shared.contracts.macro_release_scope import (
+    add_exclusion,
+    empty_exclusions,
+    release_scope_exclusion,
+)
 from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 
 SCHEMA = "calendar_semantic.v1"
@@ -253,13 +263,48 @@ def run(
         item.update(extra)
         return item
 
+    # The ledger is read first so the brief's calendar (written by the Rust brief collector from the
+    # same ledger, unwindowed) is held to the same release scope: a row the ledger read leaves out
+    # (``macro_release_scope``) is no calendar item either.
+    store_path = state_dir / MACRO_RELEASE_STORE_FILENAME
+    events: list[dict[str, Any]] = []
+    macro_input: dict[str, Any]
+    if store_path.exists():
+        try:
+            events, excluded = MacroReleaseStore(store_path, read_only=True).latest_with_exclusions(
+                (now_utc - timedelta(days=LOOKBACK_DAYS)).isoformat(),
+                (now_utc + timedelta(days=LOOKAHEAD_DAYS)).isoformat(),
+                as_of_utc=now_iso,
+            )
+            macro_input = {"status": "READ", "events": len(events), "excluded": excluded}
+        except (sqlite3.Error, ValueError, TypeError) as exc:
+            events, excluded = [], empty_exclusions()
+            macro_input = {"status": "UNREADABLE", "error": type(exc).__name__}
+    else:
+        excluded = empty_exclusions()
+        macro_input = {"status": "MISSING"}
+    ledger_kept = {str(event.get("event_id") or "") for event in events}
+    ledger_reasons = {event_id: reason for reason, ids in excluded["event_ids"].items() for event_id in ids}
+
     brief = read_json_or_none(state_dir / "us_market_brief.json")
     if isinstance(brief, dict):
         econ = [e for e in brief.get("econ_calendar") or [] if isinstance(e, Mapping)]
         earnings = [e for e in brief.get("earnings") or [] if isinstance(e, Mapping)]
-        inputs["us_market_brief"] = {"status": "READ", "econ": len(econ), "earnings": len(earnings),
-                                     "as_of": brief.get("fetched_at_utc")}
+        brief_excluded = empty_exclusions()
+        kept_econ: list[Mapping[str, Any]] = []
         for row in econ:
+            # The ledger's decision when this read folded the row (it holds the BLS title); a brief
+            # row outside the read window is judged on itself (id · name · scheduled time).
+            event_id = str(row.get("event_id") or "")
+            reason = (None if event_id in ledger_kept else ledger_reasons.get(event_id)
+                      or release_scope_exclusion(row))
+            if reason is None:
+                kept_econ.append(row)
+            else:
+                add_exclusion(brief_excluded, reason, event_id)
+        inputs["us_market_brief"] = {"status": "READ", "econ": len(econ), "earnings": len(earnings),
+                                     "as_of": brief.get("fetched_at_utc"), "econ_excluded": brief_excluded}
+        for row in kept_econ:
             name = str(row.get("name") or "")
             row_id = str(row.get("event_id") or "") or f"US:ECON:{name}:{_date(row.get('date')) or ''}"
             put(row_id, "US", "MACRO", name or None)
@@ -309,20 +354,7 @@ def run(
     else:
         inputs["kr_earnings_calendar"] = {"status": "MISSING" if not (state_dir / "kr_earnings_calendar.json").exists() else "UNREADABLE"}
 
-    store_path = state_dir / MACRO_RELEASE_STORE_FILENAME
-    events: list[dict[str, Any]] = []
-    if store_path.exists():
-        try:
-            events = MacroReleaseStore(store_path, read_only=True).latest(
-                (now_utc - timedelta(days=LOOKBACK_DAYS)).isoformat(),
-                (now_utc + timedelta(days=LOOKAHEAD_DAYS)).isoformat(),
-                as_of_utc=now_iso,
-            )
-            inputs["macro_releases"] = {"status": "READ", "events": len(events)}
-        except (sqlite3.Error, ValueError, TypeError) as exc:
-            inputs["macro_releases"] = {"status": "UNREADABLE", "error": type(exc).__name__}
-    else:
-        inputs["macro_releases"] = {"status": "MISSING"}
+    inputs["macro_releases"] = macro_input
 
     llm_left = max(0, max_llm)
     counts = {"rows": 0, "direction_decided": 0, "direction_undecided": 0, "direction_unavailable": 0, "readings_produced": 0, "readings_cached": 0,
