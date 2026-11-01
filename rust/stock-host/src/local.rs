@@ -2216,10 +2216,12 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                             || live.iter().any(|status| status.order_capability),
                     );
                     if let Some(file) = live_file.as_mut() {
-                        let changed = match live_log.step(&live, now) {
-                            Ok(lines) => {
+                        // The file is restated on its own change test (it keeps the rate), the
+                        // line written on what the status says (DESK-1101 P3-5).
+                        let changed = match live_log.step_with_file(&live, now) {
+                            Ok((lines, changed)) => {
                                 lines.iter().for_each(|line| eprintln!("{line}"));
-                                !lines.is_empty()
+                                changed
                             }
                             Err(_) => {
                                 eprintln!("live venue status log line refused");

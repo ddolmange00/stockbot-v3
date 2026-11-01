@@ -1541,27 +1541,38 @@ struct LiveStatusDocument<'a> {
 }
 
 /// The fields of a status that move with every broker answer — left out of
-/// what makes a status "changed" ([`LiveVenueLog`]), kept in the file.
+/// what makes a status "changed" for the file ([`LiveVenueLog::step_with_file`]),
+/// kept in it.
 fn steady(status: &LiveVenueStatus) -> LiveVenueStatus {
     let mut steady = status.clone();
     steady.account_answered_at_ns = None;
     steady.orders_listed_at_ns = None;
     steady.broker_cash = None;
     // The caps' figures move with every account answer; their form and a refusal's code
-    // are what a change is. The USD/KRW rate and its instant are such figures: the rate's
-    // instant alone made ~5,770 of 5,789 lines in 4.3 h with every market closed
-    // (DESK-1101 P3-5, 2026-11-01 `stack.log`).
+    // are what a change is.
     if let Some(caps) = steady.caps.as_mut() {
         caps.basis_raw = None;
         caps.basis_as_of_ns = None;
         caps.per_order_raw = None;
         caps.daily_raw = None;
         caps.daily_sent_raw = None;
-        caps.usd_krw = None;
-        caps.usd_krw_at_ns = None;
         caps.refused_detail = None;
     }
     steady
+}
+
+/// What a `LIVE_VENUE_STATUS` line is written again for ([`LiveVenueLog`]): the
+/// [`steady`] status with the caps' USD/KRW rate and its instant cleared too —
+/// figures that move with every answer like the caps' others: the rate's instant
+/// alone made ~5,770 of 5,789 lines in 4.3 h with every market closed (DESK-1101
+/// P3-5, 2026-11-01 `stack.log`). The file is still restated on them, as before.
+fn logged(status: &LiveVenueStatus) -> LiveVenueStatus {
+    let mut logged = steady(status);
+    if let Some(caps) = logged.caps.as_mut() {
+        caps.usd_krw = None;
+        caps.usd_krw_at_ns = None;
+    }
+    logged
 }
 
 /// The live execd's [`LIVE_STATUS_FILE`]: `{schema, produced_at_ns,
@@ -1662,10 +1673,12 @@ struct LiveVenueLine<'a> {
 }
 
 /// Each live venue's status as `LIVE_VENUE_STATUS` lines: one per account
-/// when it first is and whenever its steady part changes ([`steady`]).
+/// when it first is and whenever what it says changes ([`logged`]).
 #[derive(Debug, Default)]
 pub struct LiveVenueLog {
     last: BTreeMap<String, LiveVenueStatus>,
+    /// Each account's status as the file last judged it ([`steady`]).
+    filed: BTreeMap<String, LiveVenueStatus>,
 }
 
 impl LiveVenueLog {
@@ -1684,10 +1697,32 @@ impl LiveVenueLog {
         statuses: &[LiveVenueStatus],
         now: Time,
     ) -> serde_json::Result<Vec<String>> {
+        Ok(self.step_with_file(statuses, now)?.0)
+    }
+
+    /// [`LiveVenueLog::step`], and whether a status changed for the status file
+    /// ([`LiveStatusFile::step`]'s `changed`): its [`steady`] part, which keeps the
+    /// caps' rate — the file is restated on what it was restated on before the
+    /// lines left the rate out.
+    ///
+    /// # Errors
+    ///
+    /// A line that does not serialize.
+    pub fn step_with_file(
+        &mut self,
+        statuses: &[LiveVenueStatus],
+        now: Time,
+    ) -> serde_json::Result<(Vec<String>, bool)> {
         let mut lines = Vec::new();
+        let mut changed = false;
         for status in statuses {
             let steady = steady(status);
-            if self.last.get(&status.account_id) == Some(&steady) {
+            if self.filed.get(&status.account_id) != Some(&steady) {
+                changed = true;
+                self.filed.insert(status.account_id.clone(), steady);
+            }
+            let logged = logged(status);
+            if self.last.get(&status.account_id) == Some(&logged) {
                 continue;
             }
             lines.push(serde_json::to_string(&LiveVenueLine {
@@ -1695,9 +1730,9 @@ impl LiveVenueLog {
                 at_ns: now.unix_ns,
                 status,
             })?);
-            self.last.insert(status.account_id.clone(), steady);
+            self.last.insert(status.account_id.clone(), logged);
         }
-        Ok(lines)
+        Ok((lines, changed))
     }
 }
 
@@ -3091,7 +3126,8 @@ mod tests {
 
     /// DESK-1101 P3-5: the caps' figures and instants moving with an account answer — the
     /// basis, its instant, the USD/KRW rate and its instant — are no change (no line); the
-    /// caps' form, a refusal's code, and the account truth are.
+    /// caps' form, a refusal's code, and the account truth are. The file is restated on what
+    /// it was before: the rate and its instant are a change for it, the basis is not.
     #[test]
     fn the_caps_figures_and_the_rate_alone_write_no_status_line() {
         let caps = |at: i64, rate: &str| crate::execution::toss_venue::LiveCapsStatus {
@@ -3142,6 +3178,21 @@ mod tests {
             caps.per_order_ppm = Some(200_000);
         }
         assert_eq!(log.step(&[form], at(6)).unwrap().len(), 1, "the form");
+
+        // The file's own change test keeps the rate.
+        let mut filed = LiveVenueLog::new();
+        let first = filed.step_with_file(&[with(1, "1338.4")], at(1)).unwrap();
+        assert_eq!((first.0.len(), first.1), (1, true));
+        let mut basis = with(1, "1338.4");
+        basis.account_answered_at_ns = Some(9);
+        if let Some(caps) = basis.caps.as_mut() {
+            caps.basis_raw = Some(1);
+            caps.basis_as_of_ns = Some(9);
+        }
+        let quiet = filed.step_with_file(&[basis], at(2)).unwrap();
+        assert_eq!((quiet.0.len(), quiet.1), (0, false), "the basis alone");
+        let rate = filed.step_with_file(&[with(3, "1339.1")], at(3)).unwrap();
+        assert_eq!((rate.0.len(), rate.1), (0, true), "the rate: a file");
     }
 
     /// Re-audit 4: a forced stop records the BUYs the status file states — or
