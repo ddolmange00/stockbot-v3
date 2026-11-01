@@ -3810,8 +3810,7 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                     active_revision = Value::from(revision);
                 }
                 if facts.packages.active_revision.is_none() {
-                    packages_reason =
-                        Some("활성 배포 세트 없음 — stockctl packages activate 전".to_string());
+                    packages_reason = Some("활성 배포 세트 없음 — 배포 세트를 켜기 전".to_string());
                 }
                 for (strategy, package, version, state) in &facts.packages.members {
                     members.push(json!({"state_dir": dir, "strategy_id": strategy, "package_id": package, "version": version, "runtime_state": state, "held": false}));

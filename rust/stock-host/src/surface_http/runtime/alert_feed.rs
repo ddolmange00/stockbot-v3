@@ -1666,7 +1666,7 @@ fn alert_event_rows(
             "runner_alerts",
             "UNREADABLE",
             Some(format!(
-                "러너 알림 기록(alert_event)을 읽지 못함 — 진입 대기 · 시나리오 개정 알림과 거르개 판정 건강 없음: {error}"
+                "러너 알림 기록을 읽지 못함 — 진입 대기 · 시나리오 개정 알림과 거르개 판정 건강 없음: {error}"
             )),
         ));
         return;
@@ -2251,7 +2251,7 @@ fn census_missing(read_any: bool) -> &'static str {
     if read_any {
         "잡주 판정 실행 기록 없음(최근 7일) — 러너가 이 기간에 이 시장의 판정을 세지 않았음"
     } else {
-        "러너 기록(runtime.sqlite)이 아직 없거나 열리지 않아 잡주 거르개 판정 건강을 읽지 못함 — 사유는 runner_alerts 원천 줄"
+        "러너 기록이 아직 없거나 열리지 않아 잡주 거르개 판정 건강을 읽지 못함 — 사유는 러너 알림 기록 줄"
     }
 }
 
@@ -2344,9 +2344,9 @@ pub(crate) fn junk_health_block(config: &RuntimeConfig, now_ns: i64) -> Value {
             Some(format!(
                 "{} — {}",
                 if only_missing && !read_any {
-                    "러너 알림 기록(alert_event)이 아직 없음"
+                    "러너 알림 기록이 아직 없음"
                 } else {
-                    "러너 알림 기록(alert_event)을 읽지 못함"
+                    "러너 알림 기록을 읽지 못함"
                 },
                 broken.join("; ")
             )),

@@ -943,7 +943,7 @@ fn lake_block(reader: &SystemReader) -> Value {
             }) => json!({"partition": partition, "status": "UNREADABLE", "blank_reason": problem}),
             _ => json!({
                 "partition": null, "status": "MISSING",
-                "blank_reason": "이번 달·지난달 D1 파티션에 커밋된 세대가 없음",
+                "blank_reason": "이번 달·지난달 일봉 저장 기록이 없음",
             }),
         };
         markets.insert(market.to_string(), value);

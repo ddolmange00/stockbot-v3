@@ -73,7 +73,7 @@
     ],
     "packages": {
       "active_revision": null,
-      "blank_reason": "활성 배포 세트 없음 — stockctl packages activate 전",
+      "blank_reason": "활성 배포 세트 없음 — 배포 세트를 켜기 전",
       "members": []
     },
     "runtime_source": {

@@ -361,16 +361,16 @@
         "KR": null,
         "KR_blank_reason": {
           "code": "NOT_READY",
-          "text": "러너 기록(runtime.sqlite)이 아직 없거나 열리지 않아 잡주 거르개 판정 건강을 읽지 못함 — 사유는 runner_alerts 원천 줄"
+          "text": "러너 기록이 아직 없거나 열리지 않아 잡주 거르개 판정 건강을 읽지 못함 — 사유는 러너 알림 기록 줄"
         },
         "US": null,
         "US_blank_reason": {
           "code": "NOT_READY",
-          "text": "러너 기록(runtime.sqlite)이 아직 없거나 열리지 않아 잡주 거르개 판정 건강을 읽지 못함 — 사유는 runner_alerts 원천 줄"
+          "text": "러너 기록이 아직 없거나 열리지 않아 잡주 거르개 판정 건강을 읽지 못함 — 사유는 러너 알림 기록 줄"
         }
       },
       "source": {
-        "blank_reason": "러너 알림 기록(alert_event)이 아직 없음 — <state>/runtime.sqlite — 러너 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전)",
+        "blank_reason": "러너 알림 기록이 아직 없음 — <state>/runtime.sqlite — 러너 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전)",
         "name": "runner_alerts",
         "status": "MISSING"
       }
@@ -431,7 +431,7 @@
           "status": "OK"
         },
         "US": {
-          "blank_reason": "이번 달·지난달 D1 파티션에 커밋된 세대가 없음",
+          "blank_reason": "이번 달·지난달 일봉 저장 기록이 없음",
           "partition": null,
           "status": "MISSING"
         }
