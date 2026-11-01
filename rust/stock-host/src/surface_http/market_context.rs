@@ -708,15 +708,19 @@ impl LakeFeatures {
     pub fn market_blank(&self, market: MarketId) -> Option<String> {
         let empty = MarketRead::default();
         let read = self.markets.get(market.code()).unwrap_or(&empty);
+        // Screen words: the market, not the store's partition or the job's name.
+        let word = match market {
+            MarketId::Kr => "국장",
+            MarketId::Us => "미장",
+        };
         if !read.problems.is_empty() {
             Some(format!(
-                "lake 구획을 읽지 못함 — {}",
+                "{word} 시장 지표 기록을 읽지 못함 — {}",
                 read.problems.join(" · ")
             ))
         } else if read.partitions == 0 {
             Some(format!(
-                "lake 에 {} 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음",
-                market.code()
+                "{word} 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음"
             ))
         } else {
             None
@@ -807,8 +811,7 @@ pub fn market_context(lake: &LakeFeatures, now_us: i64) -> ModelOutput {
         files.push(source_file(market, read));
     }
     let blank_reason = (!any_rows).then(|| {
-        "시장 맥락 수집 기록 없음 — 수집 job(`stockbot_io.jobs.ingest_market_context`)이 아직 쓰지 않았다"
-            .to_string()
+        "시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음".to_string()
     });
     ModelOutput {
         data: json!({ "markets": Value::Object(markets), "blank_reason": blank_reason }),
@@ -865,7 +868,7 @@ fn market_block(market: MarketId, read: &MarketRead, now_ns: i64) -> Value {
     }
     let (status, health, blank_reason) = if read.latest.is_empty() {
         let reason = read.problems.first().cloned().unwrap_or_else(|| {
-            "이 시장의 수집 기록 없음 — 수집 job 이 아직 쓰지 않았다".to_string()
+            "이 시장의 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음".to_string()
         });
         (
             "MISSING",
@@ -1040,13 +1043,13 @@ fn reason_state(state: &mut Value, market: MarketId, read: &MarketRead) {
             "시장 맥락의 시각은 적재 시각(as_of)으로 실림 — 날짜만 쓰는 칸 아님",
         ),
         "as_of" | "as_of_basis" | "health" if empty && !problems.is_empty() => blank::error(
-            "이 시장의 lake 구획을 읽지 못함 — 값·적재 시각 없음",
+            "이 시장의 지표 기록을 읽지 못함 — 값·적재 시각 없음",
             &source,
             &problems,
             None,
         ),
         "as_of" | "as_of_basis" | "health" if empty => blank::not_ready(
-            "이 시장의 수집 기록 없음 — 수집 job 이 아직 쓰지 않음",
+            "이 시장의 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음",
             None,
             None,
             "",
@@ -1072,7 +1075,10 @@ fn source_file(market: MarketId, read: &MarketRead) -> SourceFile {
     } else if read.partitions == 0 {
         (
             SourceStatus::Missing,
-            Some("수집 job 이 아직 이 시장의 feature 를 쓰지 않았다".to_string()),
+            Some(
+                "이 시장의 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음"
+                    .to_string(),
+            ),
         )
     } else {
         (SourceStatus::Ok, None)

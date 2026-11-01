@@ -1472,7 +1472,7 @@ fn refused_exits_are_one_exit_rejected_row_per_exit_and_day() {
     assert!(text.starts_with("청산 매도 거부 2회 · "), "{text}");
     assert!(
         text.ends_with(
-            " · 마지막 거부: 주문 전 점검(execd) QUOTE_STALE — quote 90s old, tolerance 60s · \
+            " · 마지막 거부: 주문 전 점검(집행기) QUOTE_STALE — quote 90s old, tolerance 60s · \
              30주 · 시장가"
         ),
         "{text}"

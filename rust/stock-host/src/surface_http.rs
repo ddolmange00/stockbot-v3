@@ -265,6 +265,16 @@ pub async fn start_with_commands(
     config: ServeConfig,
     commands: command::Gate,
 ) -> Result<Running, ServeError> {
+    start_with_logs(config, commands, system_ext::StackLogs::NotConfigured).await
+}
+
+/// [`start_with_commands`] with the stack's log locations the logs page tails
+/// (`serve_main` reads them from `--stockctl-config`, [`system_ext::StackLogs`]).
+pub async fn start_with_logs(
+    config: ServeConfig,
+    commands: command::Gate,
+    logs: system_ext::StackLogs,
+) -> Result<Running, ServeError> {
     let bind = parse_bind(&config.bind.to_string())?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
@@ -279,6 +289,7 @@ pub async fn start_with_commands(
         runtime: config.runtime.clone(),
     };
     let mut materializer = Materializer::new(&config.repo_root, Arc::clone(&hub), facts);
+    materializer.set_stack_logs(logs);
     // plan/UI.md §19: the daily-bar month index warms on its own threads —
     // the first import, the socket and every other route do not wait for it.
     materializer.store().instrument().spawn_warm();
@@ -431,6 +442,11 @@ pub fn serve_main(args: impl IntoIterator<Item = String>) -> ExitCode {
         .map_err(|error| ServeError::Usage(format!("{error}; {USAGE}")))
         .and_then(|(stockctl, tailnet, rest)| {
             let config = ServeConfig::from_args(rest)?;
+            // The stack's log locations for the logs page (read-only, stated when unread).
+            let logs = stockctl.as_deref().map_or(
+                system_ext::StackLogs::NotConfigured,
+                system_ext::StackLogs::from_stockctl,
+            );
             let commands = match stockctl {
                 None if tailnet.is_some() => {
                     return Err(ServeError::Usage(format!(
@@ -453,9 +469,9 @@ pub fn serve_main(args: impl IntoIterator<Item = String>) -> ExitCode {
                         .with_tailnet(tailnet)
                 }
             };
-            Ok((config, commands))
+            Ok((config, commands, logs))
         });
-    let result = parsed.and_then(|(config, commands)| {
+    let result = parsed.and_then(|(config, commands, logs)| {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -468,7 +484,7 @@ pub fn serve_main(args: impl IntoIterator<Item = String>) -> ExitCode {
                 .iter()
                 .map(|dir| dir.display().to_string())
                 .collect();
-            let running = start_with_commands(config, commands).await?;
+            let running = start_with_logs(config, commands, logs).await?;
             // The router set the log directory: the desk's lake / SQLite opens and the kernel
             // pool, once a minute, into the same serve log (DESK-1101-RUN P3-6).
             crate::open_census::start_with("stock-surface", blocking::write_log, desk_held);

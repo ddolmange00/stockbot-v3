@@ -275,7 +275,7 @@
           "code": "NOT_READY",
           "have": 0,
           "need": 2,
-          "text": "USD/KRW 일봉 없음(lake 에 KR 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:KR kr_fx_fx_krw_ovrs_nmix_prpr",
+          "text": "USD/KRW 일봉 없음(국장 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음) · lake features MKT:KR kr_fx_fx_krw_ovrs_nmix_prpr",
           "unit": "일봉"
         },
         "status": "LIVE",
@@ -436,34 +436,34 @@
           "code": "UNJUDGEABLE",
           "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
           "quality": "값 없음",
-          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+          "text": "VIX 일봉 없음(미장 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         },
         "blank_label": null,
         "blank_label_blank_reason": {
           "code": "NOT_APPLICABLE",
           "text": "의심 행으로 보류한 값이 아님(원천에 값 없음) — 보류 이름표 없음"
         },
-        "blank_reason": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr",
+        "blank_reason": "VIX 일봉 없음(미장 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr",
         "change": null,
         "change_basis": null,
         "change_basis_blank_reason": {
           "code": "UNJUDGEABLE",
           "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
           "quality": "값 없음",
-          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+          "text": "VIX 일봉 없음(미장 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         },
         "change_blank_reason": {
           "code": "UNJUDGEABLE",
           "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
           "quality": "값 없음",
-          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+          "text": "VIX 일봉 없음(미장 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         },
         "change_pct": null,
         "change_pct_blank_reason": {
           "code": "UNJUDGEABLE",
           "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
           "quality": "값 없음",
-          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+          "text": "VIX 일봉 없음(미장 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         },
         "key": "VIX",
         "kind": "VOLATILITY",
@@ -474,7 +474,7 @@
           "code": "UNJUDGEABLE",
           "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
           "quality": "값 없음",
-          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+          "text": "VIX 일봉 없음(미장 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         },
         "source": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
         "spark": null,
@@ -482,7 +482,7 @@
           "code": "NOT_READY",
           "have": 0,
           "need": 2,
-          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr",
+          "text": "VIX 일봉 없음(미장 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr",
           "unit": "일봉"
         },
         "status": "MISSING",
@@ -491,14 +491,14 @@
           "code": "UNJUDGEABLE",
           "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
           "quality": "값 없음",
-          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+          "text": "VIX 일봉 없음(미장 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         },
         "value": null,
         "value_blank_reason": {
           "code": "UNJUDGEABLE",
           "input": "lake features.v1 MKT:US us_idx_vix_ovrs_nmix_prpr (KIS FHKST03030100 N/VIX 일봉)",
           "quality": "값 없음",
-          "text": "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+          "text": "VIX 일봉 없음(미장 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
         }
       },
       {
@@ -569,13 +569,13 @@
       "status": "OK"
     },
     {
-      "blank_reason": "수집 job 이 아직 이 시장의 feature 를 쓰지 않았다",
+      "blank_reason": "이 시장의 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음",
       "name": "lake_features_us",
       "path": "data/lake/features/features/market=US/scope=MARKET",
       "status": "MISSING"
     },
     {
-      "blank_reason": "수집 job 이 아직 이 시장의 feature 를 쓰지 않았다",
+      "blank_reason": "이 시장의 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음",
       "name": "lake_features_kr",
       "path": "data/lake/features/features/market=KR/scope=MARKET",
       "status": "MISSING"

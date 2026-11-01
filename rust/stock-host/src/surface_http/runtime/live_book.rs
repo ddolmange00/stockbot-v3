@@ -1025,13 +1025,13 @@ pub fn live_book_for(
     };
     let outcomes = backup_outcomes(entry);
     let outcomes_why = match &status.read {
-        StatusFile::Missing => "실거래 집행 상태 파일 없음 — 실거래 집행 미기동".to_string(),
-        StatusFile::Unreadable(why) => format!("실거래 집행 상태 파일 {why}"),
+        StatusFile::Missing => "실거래 집행 상태 기록 없음 — 실거래 집행 미기동".to_string(),
+        StatusFile::Unreadable(why) => format!("실거래 집행 상태 기록 {why}"),
         StatusFile::Loaded { .. } if entry.is_none() => {
-            "실거래 집행 상태 파일에 이 계좌 없음".to_string()
+            "실거래 집행 상태 기록에 이 계좌 없음".to_string()
         }
         StatusFile::Loaded { .. } => {
-            "상태 파일에 예비 손절 결과 칸이 없음 — 그 칸을 싣기 전 실거래 집행 빌드".to_string()
+            "상태 기록에 예비 손절 결과 칸이 없음 — 그 칸을 싣기 전 실거래 집행기 판본".to_string()
         }
     };
     files.extend(status_source(&status, None));
@@ -1563,9 +1563,9 @@ mod tests {
         let (state, why) = account_check(None, true, "", Some("ab12"), None);
         assert_eq!(state, "NOT_COMPARED");
         assert!(why.unwrap().contains("확인하지 않음"));
-        let (state, why) = account_check(None, false, "상태 파일 없음", Some("ab12"), None);
+        let (state, why) = account_check(None, false, "상태 기록 없음", Some("ab12"), None);
         assert_eq!(state, "NOT_COMPARED");
-        assert!(why.unwrap().contains("상태 파일 없음"));
+        assert!(why.unwrap().contains("상태 기록 없음"));
         let (state, why) = account_check(Some("ab12"), true, "", None, Some("저장소 없음"));
         assert_eq!(state, "NOT_COMPARED");
         assert!(why.unwrap().contains("저장소 없음"));

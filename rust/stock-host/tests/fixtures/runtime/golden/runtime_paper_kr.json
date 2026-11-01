@@ -54,7 +54,7 @@
             "blank_reason": null,
             "quality": "HEALTHY",
             "source": "EXECD_BROKER_CASH",
-            "source_note": "참고 — execd 가 러너에 마지막으로 게시한 브로커 현금의 예수금(KIS 잔고 dnca_tot_amt, 결제 전 매수 대금 포함), 수익률 계산에 쓰지 않음",
+            "source_note": "참고 — 집행기가 러너에 마지막으로 게시한 브로커 현금의 예수금(KIS 잔고 dnca_tot_amt, 결제 전 매수 대금 포함), 수익률 계산에 쓰지 않음",
             "source_tr": "VTTC8908R",
             "value": "96000000"
           },
@@ -75,7 +75,7 @@
             "as_of": "2023-11-14T22:13:16.000000Z",
             "blank_reason": null,
             "source": "EXECD_BROKER_BALANCE",
-            "source_note": "execd 가 러너에 마지막으로 게시한 브로커 잔고 응답의 총평가금액(KIS 잔고 tot_evlu_amt — 결제 전 매수 대금을 뺀 예수금 + 유가 평가)",
+            "source_note": "집행기가 러너에 마지막으로 게시한 브로커 잔고 응답의 총평가금액(KIS 잔고 tot_evlu_amt — 결제 전 매수 대금을 뺀 예수금 + 유가 평가)",
             "source_tr": "VTTC8434R",
             "value": "99990000"
           }
@@ -138,7 +138,7 @@
     "gaps": [
       {
         "field": "broker_holdings",
-        "reason": "브로커 잔고의 종목별 보유는 execd 상태 파일에 없음 — 보유는 러너 장부(모의 체결 반영)"
+        "reason": "브로커 잔고의 종목별 보유는 집행기 상태 기록에 없음 — 보유는 러너 장부(모의 체결 반영)"
       }
     ],
     "market": "KR",
@@ -253,16 +253,16 @@
           "code": "UNJUDGEABLE",
           "input": "paper_venue_status.json manual_intervention",
           "quality": "의도 id 만",
-          "text": "execd 상태 파일의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
+          "text": "집행기 상태 기록의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
         },
         "broker_order_id": null,
         "broker_order_id_blank_reason": {
           "code": "UNJUDGEABLE",
           "input": "paper_venue_status.json manual_intervention",
           "quality": "의도 id 만",
-          "text": "execd 상태 파일의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
+          "text": "집행기 상태 기록의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
         },
-        "detail": "모의 venue 가 브로커 증거와 맞추지 못해 운영자에게 넘긴 주문",
+        "detail": "모의 계좌가 브로커 증거와 맞추지 못해 운영자에게 넘긴 주문",
         "instrument_id": null,
         "instrument_id_blank_reason": {
           "code": "UNJUDGEABLE",
@@ -276,7 +276,7 @@
           "code": "UNJUDGEABLE",
           "input": "paper_venue_status.json manual_intervention",
           "quality": "의도 id 만",
-          "text": "execd 상태 파일의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
+          "text": "집행기 상태 기록의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
         },
         "name": null,
         "name_blank_reason": {
@@ -297,7 +297,7 @@
           "code": "UNJUDGEABLE",
           "input": "paper_venue_status.json manual_intervention",
           "quality": "의도 id 만",
-          "text": "execd 상태 파일의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
+          "text": "집행기 상태 기록의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
         },
         "side": null,
         "side_blank_reason": {
@@ -312,7 +312,7 @@
           "code": "UNJUDGEABLE",
           "input": "paper_venue_status.json manual_intervention",
           "quality": "의도 id 만",
-          "text": "execd 상태 파일의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
+          "text": "집행기 상태 기록의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
         },
         "symbol": null,
         "symbol_blank_reason": {
@@ -386,7 +386,7 @@
       "reason_code": null,
       "reason_code_blank_reason": {
         "code": "NOT_APPLICABLE",
-        "text": "모의 venue 가 열려 있음(ENABLED) — 닫힌 사유 코드 없음"
+        "text": "모의 계좌가 열려 있음(ENABLED) — 닫힌 사유 코드 없음"
       },
       "state": "ENABLED",
       "status": "REPORTED",
@@ -395,7 +395,7 @@
         "code": "UNJUDGEABLE",
         "input": "paper_venue_status.json",
         "quality": "판본 없음",
-        "text": "execd 가 대회 종목 목록 판본을 싣지 않았고 degraded 에도 사유 없음"
+        "text": "집행기가 대회 종목 목록 판본을 싣지 않았고 degraded 에도 사유 없음"
       }
     },
     "venue_kind": "KIS_PAPER",

@@ -209,7 +209,7 @@ pub(super) fn plan_read(
         } => (producer, items),
         StatusFile::Missing => {
             return Err(not_ready(
-                "러너 모의 계좌 상태 파일 없음 — 러너가 기동하면 씀",
+                "러너 모의 계좌 상태 기록 없음 — 러너가 기동하면 씀",
                 None,
                 None,
                 "",
@@ -217,7 +217,7 @@ pub(super) fn plan_read(
         }
         StatusFile::Unreadable(why) => {
             return Err(unjudgeable(
-                format!("러너 모의 계좌 상태 파일 {why}"),
+                format!("러너 모의 계좌 상태 기록 {why}"),
                 source,
                 "읽지 못함",
             ));
@@ -228,14 +228,14 @@ pub(super) fn plan_read(
         .find(|item| item["account_id"].as_str() == Some(account_id))
     else {
         return Err(unjudgeable(
-            "러너 모의 계좌 상태 파일에 이 계좌 없음",
+            "러너 모의 계좌 상태 기록에 이 계좌 없음",
             source,
             "계좌 없음",
         ));
     };
     let Some(reserve) = entry.get("plan_reserve") else {
         return Err(unjudgeable(
-            "러너가 계획 예약을 싣지 않음 — 이 칸을 싣기 전 러너 빌드",
+            "러너가 계획 예약을 싣지 않음 — 이 칸을 싣기 전 러너 판본",
             source,
             "칸 없음",
         ));
@@ -268,7 +268,7 @@ pub(super) fn plan_read(
         (None, Some(_)) => {
             return Err(unjudgeable(
                 format!(
-                    "상태 파일의 기록자 {} 가 stock-runtime:<pid> 형식이 아님",
+                    "상태 기록의 기록자 {} 가 stock-runtime:<pid> 형식이 아님",
                     producer.as_deref().unwrap_or("없음")
                 ),
                 "paper_account_status.json producer",

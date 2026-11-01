@@ -172,7 +172,7 @@ pub fn insert_last_raise(map: &mut Map<String, Value>, notes: Result<Vec<LotNote
                 return;
             }
             blank::not_applicable(
-                "로트 기록에 이 로트의 손절 상향 행이 없음 — 손절을 올린 적이 없거나, 이 러너 빌드가 관리 단계에서 로트 기록을 아직 쓰지 않음",
+                "로트 기록에 이 로트의 손절 상향 행이 없음 — 손절을 올린 적이 없거나, 이 러너 판본이 관리 단계에서 로트 기록을 아직 쓰지 않음",
             )
         }
         Err(error) => blank::error(

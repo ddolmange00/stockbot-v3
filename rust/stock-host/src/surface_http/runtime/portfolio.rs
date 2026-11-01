@@ -1038,7 +1038,7 @@ fn broker_holdings_json(config: &super::RuntimeConfig, account_id: &str) -> (Val
         else {
             return blank(
                 "NOT_FRESH",
-                "증권사 잔고 응답이 허용 시간 안에 없음 — execd 가 최근 잔고를 받지 못함"
+                "증권사 잔고 응답이 허용 시간 안에 없음 — 집행기가 최근 잔고를 받지 못함"
                     .to_string(),
             );
         };
@@ -1063,7 +1063,7 @@ fn broker_holdings_json(config: &super::RuntimeConfig, account_id: &str) -> (Val
                     "NOT_REPORTED",
                     format!(
                         "증권사 응답({source})은 이 계좌 시장의 보유 {count}종목을 세었으나 \
-                         execd 가 종목별 잔고 행을 보내지 않음"
+                         집행기가 종목별 잔고 행을 보내지 않음"
                     ),
                 ),
                 None => blank(
@@ -1090,12 +1090,12 @@ fn broker_holdings_json(config: &super::RuntimeConfig, account_id: &str) -> (Val
     if unread.is_empty() {
         blank(
             "NOT_DECLARED",
-            "execd 상태 파일에 이 계좌 없음 — 모의 계좌가 아니거나 execd 미기동".to_string(),
+            "집행기 상태 기록에 이 계좌 없음 — 모의 계좌가 아니거나 집행기 미기동".to_string(),
         )
     } else {
         blank(
             "UNREADABLE",
-            format!("execd 상태 파일을 읽지 못함 — {}", unread.join("; ")),
+            format!("집행기 상태 기록을 읽지 못함 — {}", unread.join("; ")),
         )
     }
 }
@@ -1239,13 +1239,13 @@ mod tests {
         attach_broker_rows(&mut whole, &broker);
         assert!(whole[0]["broker"]["external_qty"].is_null());
 
-        let unread = json!({"rows": [], "blank_reason": "execd 가 종목별 잔고 행을 보내지 않음"});
+        let unread = json!({"rows": [], "blank_reason": "집행기가 종목별 잔고 행을 보내지 않음"});
         let mut lots = vec![json!({"symbol": "MPC"})];
         attach_broker_rows(&mut lots, &unread);
         assert!(lots[0]["broker"].is_null());
         assert_eq!(
             lots[0]["broker_blank_reason"],
-            "execd 가 종목별 잔고 행을 보내지 않음"
+            "집행기가 종목별 잔고 행을 보내지 않음"
         );
     }
 }

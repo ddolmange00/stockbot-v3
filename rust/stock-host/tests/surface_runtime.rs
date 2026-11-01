@@ -1961,7 +1961,7 @@ fn the_paper_model_reads_execds_status_and_the_fills() {
         data["contest_blank_reason"]
             .as_str()
             .unwrap()
-            .contains("paper 선언")
+            .contains("모의 계좌 선언")
     );
     assert_eq!(data["unknown_orders"], json!([]));
     assert_eq!(data["reconcile_divergence"], json!([]));
@@ -2367,7 +2367,7 @@ fn the_paper_accounts_model_reads_the_runners_status_file() {
         data["blank_reason"]
             .as_str()
             .unwrap()
-            .contains("러너 상태 파일(paper_account_status.json)도 없음"),
+            .contains("러너 상태 기록도 없음"),
         "{data}"
     );
     assert_eq!(data["accounts"], json!([]));
@@ -2554,7 +2554,7 @@ fn the_paper_accounts_model_reads_the_runners_status_file() {
         row["blank_reason"]
             .as_str()
             .unwrap()
-            .contains("러너 상태 파일 없음")
+            .contains("러너 상태 기록 없음")
     );
 
     // An unreadable file: the declared account cannot be said absent, and
@@ -2652,7 +2652,7 @@ fn a_declared_paper_account_in_the_shadow_deployment_is_the_paper_venue() {
         listed["blank_reason"]
             .as_str()
             .unwrap()
-            .contains("모의 venue 로 선언"),
+            .contains("모의 계좌로 선언"),
         "{listed}"
     );
 }
@@ -2876,6 +2876,26 @@ fn an_operator_stopped_runner_is_stopped_not_unknown() {
         "a stopped supervisor writes no more"
     );
     assert_eq!(runner["supervisor_age_sec"], 7.0 * 24.0 * 3600.0);
+}
+
+/// 11-02 후보 page: the runner alive and the executor's health document gone — 주문 권한 is not
+/// known, and the block says why beside the blank (the desk showed "서버가 값도 사유도 보내지
+/// 않음": the runner's own `blank_reason` is empty while it is alive). A stated flag carries no
+/// such key (the `safety_runner_*` goldens).
+#[test]
+fn an_unknown_order_capability_states_its_cause() {
+    let fx = fixture();
+    let dir = fx.world.dir.0.clone();
+    std::fs::remove_file(dir.join("health").join("stock-execd.json")).unwrap();
+    let runner = runtime::runner_block(&RuntimeRead::poll(&fx.config, NOW_US));
+    assert_eq!(runner["alive"], true, "{runner}");
+    assert!(runner["blank_reason"].is_null(), "{runner}");
+    assert!(runner["broker_write_capable"].is_null(), "{runner}");
+    let why = runner["broker_write_capable_blank_reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(why.starts_with("집행기 건강 기록 없음"), "{runner}");
+    reasoned("safety_runner_no_execd", &runner);
 }
 
 /// T2.5 `ui.sell_slot.v1` (lead decision 4): per account and instrument the one sell slot, from

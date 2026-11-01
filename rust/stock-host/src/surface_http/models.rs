@@ -1692,7 +1692,7 @@ impl Strip<'_> {
                 MarketId::Kr,
                 FX_DAILY_FEATURE,
                 "USD/KRW 일봉",
-                "kis_obs_kr(평일 19:20 KST)가 아직 쓰지 않음",
+                "국장 관측 수집(평일 19:20 KST)이 아직 기록하지 않음",
             ));
             return self.finish(item, Class::Close);
         };
@@ -1709,7 +1709,7 @@ impl Strip<'_> {
             item.cell(
                 "change_basis",
                 blank::not_ready(
-                    "lake 에 직전 일봉이 없음 — 등락 기준 없음",
+                    "직전 일봉이 아직 수집되지 않음 — 등락 기준 없음",
                     Some(1),
                     Some(2),
                     "일봉",
@@ -1735,7 +1735,7 @@ impl Strip<'_> {
                 MarketId::Us,
                 VIX_FEATURE,
                 "VIX 일봉",
-                "kis_obs_us(08:10 KST 화–토)가 아직 쓰지 않음(설치 뒤 첫 실행부터 적재)",
+                "미장 관측 수집(08:10 KST 화–토)이 아직 기록하지 않음(설치 뒤 첫 실행부터 적재)",
             ));
             return self.finish(item, Class::Close);
         };
@@ -1795,7 +1795,7 @@ impl Strip<'_> {
             blank::unjudgeable("등락률 없음 — 직전 일봉 종가가 0", &source, "직전 종가 0")
         } else {
             blank::not_ready(
-                "등락률 없음 — lake 에 직전 일봉이 없음",
+                "등락률 없음 — 직전 일봉이 아직 수집되지 않음",
                 Some(1),
                 Some(2),
                 "일봉",
@@ -1803,7 +1803,7 @@ impl Strip<'_> {
         };
         item.note_missing_moves(
             blank::not_ready(
-                "전일대비 없음 — lake 에 직전 일봉이 없음",
+                "전일대비 없음 — 직전 일봉이 아직 수집되지 않음",
                 Some(1),
                 Some(2),
                 "일봉",
@@ -1866,13 +1866,13 @@ impl Strip<'_> {
                 MarketId::Kr,
                 FX_DAILY_FEATURE,
                 "USD/KRW 일봉",
-                "kis_obs_kr(평일 19:20 KST)가 아직 쓰지 않음",
+                "국장 관측 수집(평일 19:20 KST)이 아직 기록하지 않음",
             ),
             "VIX" => lake_points(
                 MarketId::Us,
                 VIX_FEATURE,
                 "VIX 일봉",
-                "kis_obs_us(08:10 KST 화–토)가 아직 쓰지 않음",
+                "미장 관측 수집(08:10 KST 화–토)이 아직 기록하지 않음",
             ),
             "US_SPY" | "US_QQQ" | "US_DIA" => {
                 let symbol = key.trim_start_matches("US_");

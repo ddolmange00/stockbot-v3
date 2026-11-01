@@ -1223,12 +1223,12 @@ fn broker_cash_balance(
                 .find(|v| v.get("account_id").and_then(Value::as_str) == Some(account));
             let (cash, why) = broker_cash_of(
                 entry,
-                "집행 상태 파일에 이 계좌 없음",
+                "집행 상태 기록에 이 계좌 없음",
                 false,
                 if lane == "LIVE" {
                     "실거래 거래처가"
                 } else {
-                    "모의 venue 가"
+                    "모의 계좌가"
                 },
                 name,
                 currency,
@@ -1243,7 +1243,7 @@ fn broker_cash_balance(
             (cash, why, Some(file(SourceStatus::Ok, None)), balance)
         }
         StatusFile::Missing => {
-            let why = "집행 상태 파일 없음 — 집행 미기동".to_string();
+            let why = "집행 상태 기록 없음 — 집행 미기동".to_string();
             (
                 Value::Null,
                 blank::unjudgeable(why.clone(), name, "파일 없음"),
@@ -1253,7 +1253,7 @@ fn broker_cash_balance(
         }
         StatusFile::Unreadable(why) => (
             Value::Null,
-            blank::error("집행 상태 파일을 읽지 못함", name, &why, None),
+            blank::error("집행 상태 기록을 읽지 못함", name, &why, None),
             Some(file(SourceStatus::Unreadable, Some(why))),
             None,
         ),
@@ -1439,7 +1439,7 @@ fn broker_limits(
         Ok(Some(row)) => row,
         Ok(None) => {
             let why =
-                "브로커 뷰가 아직 주문 한도를 읽지 않음 — 이 칸을 쓰기 전 빌드이거나 첫 동기화 전"
+                "브로커 뷰가 아직 주문 한도를 읽지 않음 — 이 칸을 쓰기 전 판본이거나 첫 동기화 전"
                     .to_string();
             return (
                 Value::Null,
@@ -1524,7 +1524,7 @@ fn broker_nav(
         reason["text"]
             .as_str()
             .or_else(|| reason.as_str())
-            .unwrap_or("집행 상태 파일에 브로커 잔고 없음")
+            .unwrap_or("집행 상태 기록에 브로커 잔고 없음")
             .to_string()
     };
     if !cell.is_object() {
@@ -1555,7 +1555,7 @@ fn broker_nav(
     let stale_why = (cell["usable_now"].as_bool() != Some(true)).then(|| {
         cell["blank_reason"]
             .as_str()
-            .unwrap_or("execd 의 사용 규칙(품질 · 사용 기한)을 통과하지 못함")
+            .unwrap_or("집행기의 사용 규칙(품질 · 사용 기한)을 통과하지 못함")
             .to_string()
     });
     Ok(AccountNav {
@@ -2040,7 +2040,7 @@ fn nav_stale(nav: &AccountNav) -> Refusal {
             "증권사 총평가금액을 지금 쓸 수 없음 — {}: 지난 NAV 로 R 수량을 정하지 않음",
             nav.stale_why
                 .as_deref()
-                .unwrap_or("execd 의 사용 규칙(품질 · 사용 기한)을 통과하지 못함")
+                .unwrap_or("집행기의 사용 규칙(품질 · 사용 기한)을 통과하지 못함")
         ),
     )
 }
@@ -2152,12 +2152,12 @@ fn unit_cells(unit: &RiskUnit) -> (Value, Value) {
     });
     blank::reason_nulls(&mut nav, |key| match key {
         "source_tr" => blank::unjudgeable(
-            "execd 가 잔고 응답의 TR 을 싣지 않음",
+            "집행기가 잔고 응답의 TR 을 싣지 않음",
             "broker_cash.balance source_tr",
             "칸 없음",
         ),
         _ => blank::unjudgeable(
-            "execd 가 잔고 응답 시각을 싣지 않았거나 RFC 3339 로 읽지 못함",
+            "집행기가 잔고 응답 시각을 싣지 않았거나 RFC 3339 로 읽지 못함",
             "broker_cash.balance as_of_ns",
             "시각 없음",
         ),
@@ -3615,7 +3615,7 @@ mod tests {
 
         let stale: Result<Capacity, Refusal> = Err((
             sizing::CASH_STALE,
-            "execd 가 정한 사용 기한이 지남".to_string(),
+            "집행기가 정한 사용 기한이 지남".to_string(),
         ));
         let mut input = buy_input(Some(Basis::CashPct(5_000)), &stale, Some(fee));
         input.quote = Err(cause_blank(QUOTE_UNUSABLE, "매도 1호가가 40초 전 값"));
@@ -3746,7 +3746,7 @@ mod tests {
         AccountNav {
             age_ns: Some(31_000_000_000),
             stale: true,
-            stale_why: Some("execd 가 정한 사용 기한이 지남".to_string()),
+            stale_why: Some("집행기가 정한 사용 기한이 지남".to_string()),
             ..nav()
         }
     }
@@ -3958,7 +3958,7 @@ mod tests {
         let no_nav = RiskRIn {
             unit: Err((
                 sizing::NAV_UNKNOWN,
-                "증권사 총평가금액 없음 — execd 가 신선한 잔고 응답을 싣지 않음".into(),
+                "증권사 총평가금액 없음 — 집행기가 신선한 잔고 응답을 싣지 않음".into(),
             )),
             ..sell.clone()
         };

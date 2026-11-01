@@ -210,7 +210,7 @@ describe('러너 모의 계좌(ui.runtime_paper_accounts.v1)', () => {
     const d = parsePaperAccountsModel(runnerEnv(runnerNoneGolden)).data;
     expect(d.status).toBe('NOT_DECLARED');
     expect(d.blank_reason).toMatch(/^모의 계좌 미선언 — /);
-    expect(d.blank_reason).toMatch(/paper_account_status\.json\)도 없음/);
+    expect(d.blank_reason).toMatch(/러너 상태 기록도 없음/);
     expect(d.accounts).toEqual([]);
     expect(d.files.map((f) => f.status)).toEqual(['MISSING']);
     expect(d.files[0].produced_at).toBeNull();

@@ -375,9 +375,14 @@ pub fn compact(data: &mut Value, budget: usize) -> Readings {
             .collect();
         for row in rows.iter_mut() {
             let indicator = indicator_of(row);
-            let versus = indicator
+            let list = indicator
                 .as_ref()
-                .map(|key| versus(row, releases.get(key).map_or(&[][..], Vec::as_slice)));
+                .map(|key| releases.get(key).map_or(&[][..], Vec::as_slice));
+            // `versus` reads the source's own previous value first — taken before the fill.
+            let versus = list.map(|list| versus(row, list));
+            if let Some(list) = list {
+                fill_previous(row, list);
+            }
             let Value::Object(map) = row else { continue };
             let id = map
                 .get("id")
@@ -516,15 +521,12 @@ fn round6(value: f64) -> f64 {
     (value * 1_000_000.0).round() / 1_000_000.0
 }
 
-/// A row's comparison with the previous value (`versus`): `actual`, `previous` and the basis it was
-/// taken on (`SOURCE_PREVIOUS` = the producer's previous value of this release, else
-/// `PRIOR_RELEASE` = the actual of the indicator's release before it in `releases`), that release
-/// (`prior_release {id, date, actual}`) and `change` = actual − previous. A value the row cannot
-/// give is `null` with why — the desk never subtracts.
-fn versus(row: &Value, releases: &[Value]) -> Value {
-    let actual = row["actual"].as_f64();
+/// The release of `row`'s indicator before it in `releases` ([`releases_by_indicator`]): for a
+/// released row the one before it in the list, for a row not released yet the newest release
+/// dated on or before it.
+fn prior_release<'a>(row: &Value, releases: &'a [Value]) -> Option<&'a Value> {
     let id = row["id"].as_str();
-    let prior = match releases.iter().position(|r| r["id"].as_str() == id) {
+    match releases.iter().position(|r| r["id"].as_str() == id) {
         Some(i) => i.checked_sub(1).map(|j| &releases[j]),
         // Not released yet: the newest release dated on or before it.
         None => row["date"].as_str().and_then(|date| {
@@ -533,7 +535,54 @@ fn versus(row: &Value, releases: &[Value]) -> Value {
                 .rev()
                 .find(|r| r["date"].as_str().is_some_and(|d| d <= date))
         }),
+    }
+}
+
+/// A row whose source states no previous value takes the actual of its indicator's release
+/// before it in this calendar ([`prior_release`] — the release `versus` compares with):
+/// `previous.value` = that actual, `previous.basis` = `PRIOR_RELEASE`, `previous.date` and
+/// `previous.release_id` = that release's, and the producer's reason for the blank value goes
+/// (11-02: NFP 11-06 showed no previous while the same list held 10-02's actual 29.0). A row
+/// with its source's previous value, or with no release before it, is left as it is.
+fn fill_previous(row: &mut Value, releases: &[Value]) {
+    if !row["previous"]["value"].is_null() {
+        return;
+    }
+    let Some(prior) = prior_release(row, releases) else {
+        return;
     };
+    let Some(actual) = prior.get("actual").filter(|v| v.is_number()).cloned() else {
+        return;
+    };
+    let Value::Object(map) = row else {
+        return;
+    };
+    // A row with no previous block at all says why at the row level; the block replaces it.
+    if !map.get("previous").is_some_and(Value::is_object) {
+        map.insert("previous".into(), json!({}));
+        map.remove("previous_blank_reason");
+    }
+    let Some(Value::Object(cell)) = map.get_mut("previous") else {
+        return;
+    };
+    cell.insert("value".into(), actual);
+    cell.remove("value_blank_reason");
+    cell.insert("basis".into(), json!("PRIOR_RELEASE"));
+    for (from, to) in [("date", "date"), ("id", "release_id")] {
+        if let Some(value) = prior.get(from) {
+            cell.insert(to.into(), value.clone());
+        }
+    }
+}
+
+/// A row's comparison with the previous value (`versus`): `actual`, `previous` and the basis it was
+/// taken on (`SOURCE_PREVIOUS` = the producer's previous value of this release, else
+/// `PRIOR_RELEASE` = the actual of the indicator's release before it in `releases`), that release
+/// (`prior_release {id, date, actual}`) and `change` = actual − previous. A value the row cannot
+/// give is `null` with why — the desk never subtracts.
+fn versus(row: &Value, releases: &[Value]) -> Value {
+    let actual = row["actual"].as_f64();
+    let prior = prior_release(row, releases);
     let (previous, basis) = match (row["previous"]["value"].as_f64(), prior) {
         (Some(value), _) => (Some(value), Some("SOURCE_PREVIOUS")),
         (None, Some(p)) => (p["actual"].as_f64(), Some("PRIOR_RELEASE")),
@@ -1171,6 +1220,25 @@ mod tests {
             "NOT_READY"
         );
         assert_eq!(november["history"]["rows"].as_array().unwrap().len(), 3);
+        // The list rows say the same previous value, with its date (11-02: NFP 11-06 showed none).
+        let rows = data["rows"].as_array().unwrap();
+        let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+        let previous = &row("US:BLS:NFP:2026-11-06")["previous"];
+        assert_eq!(previous["value"], 29.0);
+        assert_eq!(previous["basis"], "PRIOR_RELEASE");
+        assert_eq!(previous["date"], "2026-10-02");
+        assert_eq!(previous["release_id"], "US:BLS:NFP:2026-10-02");
+        assert!(previous.get("value_blank_reason").is_none());
+        let previous = &row("US:BLS:NFP:2026-10-02")["previous"];
+        assert_eq!(previous["value"], 133.0);
+        assert_eq!(previous["date"], "2026-09-04");
+        // The source's own previous value stays, without a basis; the first release keeps null.
+        assert_eq!(
+            row("US:BLS:NFP:2026-09-04")["previous"],
+            json!({"value": -23.0})
+        );
+        assert!(row("US:BLS:NFP:2026-08-07")["previous"]["value"].is_null());
+        assert!(row("KR:MACRO:CPI:2026-11-03")["previous"].is_null());
         // An indicator with no release in the window says so.
         let kr = readings.get("KR:MACRO:CPI:2026-11-03").unwrap();
         assert_eq!(kr["history"]["rows"], json!([]));

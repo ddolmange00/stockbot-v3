@@ -72,7 +72,7 @@
             "observed_at": null,
             "observed_at_blank_reason": {
               "code": "NOT_APPLICABLE",
-              "text": "execd 가 제출 시각을 기록한 행 — 따로 저장된 관측 시각 없음"
+              "text": "집행기가 제출 시각을 기록한 행 — 따로 저장된 관측 시각 없음"
             },
             "source": {
               "id": "pm:lot-kr-1:PROTECTIVE_STOP:1699996400000000000",

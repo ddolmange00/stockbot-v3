@@ -127,13 +127,13 @@ pub(super) fn source(file: &LiveFile, stale: Option<String>) -> Option<SourceFil
         StatusFile::Missing => (
             SourceStatus::Missing,
             Some(
-                "실거래 집행 상태 파일 없음 — 실거래 집행 미기동 또는 실거래 선언 전 배포"
+                "실거래 집행 상태 기록 없음 — 실거래 집행 미기동 또는 실거래 선언 전 배포"
                     .to_string(),
             ),
         ),
         StatusFile::Unreadable(why) => (
             SourceStatus::Unreadable,
-            Some(format!("실거래 집행 상태 파일 {why}")),
+            Some(format!("실거래 집행 상태 기록 {why}")),
         ),
         StatusFile::Loaded { .. } if stale.is_some() => (SourceStatus::Stale, stale),
         StatusFile::Loaded { .. } => (SourceStatus::Ok, None),
@@ -163,7 +163,7 @@ fn freshness(
     match (entry.is_some(), enabled, limit, produced_at_ns) {
         (false, _, _, _) => (
             Freshness::NotJudged,
-            Some("실거래 집행 상태 파일에 이 계좌 없음".to_string()),
+            Some("실거래 집행 상태 기록에 이 계좌 없음".to_string()),
         ),
         (true, false, _, _) => (
             Freshness::NotJudged,
@@ -178,7 +178,7 @@ fn freshness(
         ),
         (true, true, Some(_), None) => (
             Freshness::NotJudged,
-            Some("상태 파일에 기록 시각 없음".to_string()),
+            Some("상태 기록에 기록 시각 없음".to_string()),
         ),
         (true, true, Some(limit), Some(at)) if now_ns.saturating_sub(at) > limit => (
             Freshness::Stale,
@@ -291,7 +291,7 @@ fn on_prerequisites(entry: Option<&Value>, missing: &str) -> Vec<Value> {
                 None => row(
                     code,
                     "NOT_JUDGED",
-                    Some("상태 파일에 on_blockers 없음 — 켜기 차단 목록을 싣기 전 실거래 집행 빌드".to_string()),
+                    Some("상태 기록에 켜기 차단 목록 없음 — 그 목록을 싣기 전 판본의 실거래 집행기".to_string()),
                 ),
             }
         })
@@ -307,7 +307,7 @@ fn field_blank(entry: Option<&Value>, missing: &str, key: &str) -> Value {
         // An older execd's file has no such key (module doc): named, not guessed.
         return match entry.get(key) {
             None => unjudgeable(
-                "실거래 집행 상태 파일에 켜기가 풀린 사유 칸이 없음 — 실거래 집행이 그 칸을 싣기 전 빌드",
+                "실거래 집행 상태 기록에 켜기가 풀린 사유 칸이 없음 — 그 칸을 싣기 전 판본의 실거래 집행기",
                 "live_venue_status.json",
                 "키 없음",
             ),
@@ -316,7 +316,7 @@ fn field_blank(entry: Option<&Value>, missing: &str, key: &str) -> Value {
     }
     if entry.get(key).is_none() {
         return unjudgeable(
-            format!("실거래 집행 상태 파일에 {key} 없음 — 이 칸을 싣기 전 실거래 집행 빌드"),
+            format!("실거래 집행 상태 기록에 {key} 없음 — 이 칸을 싣기 전 실거래 집행기 판본"),
             "live_venue_status.json",
             "키 없음",
         );
@@ -405,11 +405,11 @@ fn account_row(decl: &LiveVenueDecl, file: &LiveFile, now_ns: i64) -> Value {
     };
     let missing = match &file.read {
         StatusFile::Missing => {
-            "실거래 집행 상태 파일 없음 — 실거래 집행 미기동 또는 실거래 선언 전 배포".to_string()
+            "실거래 집행 상태 기록 없음 — 실거래 집행 미기동 또는 실거래 선언 전 배포".to_string()
         }
-        StatusFile::Unreadable(why) => format!("실거래 집행 상태 파일 {why}"),
+        StatusFile::Unreadable(why) => format!("실거래 집행 상태 기록 {why}"),
         StatusFile::Loaded { .. } => format!(
-            "실거래 집행 상태 파일에 이 계좌 없음(기록된 계좌: {}) — 이 선언 전에 기동한 실거래 집행의 기록일 수 있음",
+            "실거래 집행 상태 기록에 이 계좌 없음(기록된 계좌: {}) — 이 선언 전에 기동한 실거래 집행의 기록일 수 있음",
             if listed.is_empty() {
                 "없음"
             } else {
@@ -548,7 +548,7 @@ fn caps_now_blank(entry: Option<&Value>, missing: &str) -> Value {
             not_applicable("실거래 거래처가 열리지 않음 — 상한은 열린 거래처가 증권사 조회로 셈")
         }
         Some(_) => unjudgeable(
-            "실거래 집행 상태 파일에 지금 상한 칸이 없음 — 상한을 싣기 전 실거래 집행 빌드",
+            "실거래 집행 상태 기록에 지금 상한 칸이 없음 — 상한을 싣기 전 실거래 집행기 판본",
             "live_venue_status.json",
             "키 없음",
         ),

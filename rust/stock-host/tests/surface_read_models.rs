@@ -573,7 +573,7 @@ fn index_strip_items_follow_the_documented_rules() {
     assert_eq!(vix["status"], "MISSING");
     assert_eq!(
         reason(vix),
-        "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+        "VIX 일봉 없음(미장 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
     );
     assert_eq!(item(&strip, "KR_FEAR_GREED")["value"], 55.5);
     // Two days later every live value is STALE; a close stays a close (CLOSE before STALE).

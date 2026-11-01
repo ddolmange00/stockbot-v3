@@ -644,7 +644,7 @@ fn the_index_strip_reads_vix_and_the_usdkrw_fallback_from_the_lake() {
     assert_eq!(vix["status"], "MISSING");
     assert_eq!(
         vix["blank_reason"],
-        "VIX 일봉 없음(lake 에 US 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+        "VIX 일봉 없음(미장 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
     );
     assert_eq!(vix["spark"], serde_json::Value::Null);
     assert_eq!(vix["spark_blank_reason"]["code"], "NOT_READY");
@@ -654,7 +654,7 @@ fn the_index_strip_reads_vix_and_the_usdkrw_fallback_from_the_lake() {
     assert!(fx_reason.starts_with("화면 데이터 "), "{fx_reason}");
     assert!(
         fx_reason.ends_with(
-            " · USD/KRW 일봉 없음(lake 에 KR 시장 구획이 없음 — 수집 job 이 아직 쓰지 않음) · lake features MKT:KR kr_fx_fx_krw_ovrs_nmix_prpr"
+            " · USD/KRW 일봉 없음(국장 시장 지표가 아직 수집되지 않음 — 수집 작업이 아직 기록을 남기지 않음) · lake features MKT:KR kr_fx_fx_krw_ovrs_nmix_prpr"
         ),
         "{fx_reason}"
     );
@@ -675,7 +675,7 @@ fn the_index_strip_reads_vix_and_the_usdkrw_fallback_from_the_lake() {
     let vix_reason = strip_item(&strip_at(&repo, NOW_NS), "VIX")["blank_reason"].clone();
     assert_eq!(
         vix_reason,
-        "VIX 일봉 미적재 — kis_obs_us(08:10 KST 화–토)가 아직 쓰지 않음(설치 뒤 첫 실행부터 적재) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
+        "VIX 일봉 미적재 — 미장 관측 수집(08:10 KST 화–토)이 아직 기록하지 않음(설치 뒤 첫 실행부터 적재) · lake features MKT:US us_idx_vix_ovrs_nmix_prpr"
     );
     commit(
         &repo,

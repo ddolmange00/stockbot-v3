@@ -124,7 +124,7 @@ describe('자금 — 서버 capital 그대로', () => {
     for (const cap of [acc.capital, pf.capital]) {
       expect(cap).not.toBeNull();
       expect(cap!.free_cash.amount).toBeNull();
-      expect(cap!.free_cash.blank_reason).toContain('러너 모의 계좌 상태 파일 없음');
+      expect(cap!.free_cash.blank_reason).toContain('러너 모의 계좌 상태 기록 없음');
       expect(cap!.basis).toContain('신규 진입 가능 + 추매 예약');
       // 대조 칸의 주문가능현금(포트폴리오 띠의 '현금') — 골든은 증권사 응답이 없어 빈칸 + 사유(0 이 아님).
       expect(cap!.orderable_cash).toBeNull();

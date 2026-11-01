@@ -90,7 +90,7 @@ pub fn read(root: &Path, market: Option<&str>, _now_us: i64) -> Answer {
         Ok(Some(run)) => Ok((model(market, &run), source(market, SourceStatus::Ok, None))),
         Ok(None) => {
             let why = format!(
-                "{market} AI 선정 측정이 아직 돌지 않음 — 예약 작업 STOCK Data ai_measure {market}(stock-analysis ai-measure) 기록 없음"
+                "{market} AI 선정 측정이 아직 돌지 않음 — 예약된 측정 작업의 실행 기록 없음"
             );
             Ok((
                 empty(
