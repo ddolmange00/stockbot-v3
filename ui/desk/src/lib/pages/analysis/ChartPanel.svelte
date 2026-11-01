@@ -13,7 +13,7 @@
    * `readingLevels`(계획 자리·패턴 시나리오·참고 레벨)가 더해진다 — 고른 상태는 이 뷰어에 남는다.
    */
   import { NO_REASON, reasonText } from '../../blank';
-  import { CHART_TFS, isIntradayTf, type ChartData, type ChartEnvelope, type ChartTf } from '../../data/instrument';
+  import { CHART_TFS, FORMING_DAILY_STATED, isIntradayTf, type ChartData, type ChartEnvelope, type ChartTf } from '../../data/instrument';
   import { desk, requestInstrument } from '../../data/client.svelte';
   import { appendOlder, sliceOlder } from './chartPages';
   import type { FetchError } from '../../data/protocol';
@@ -294,13 +294,19 @@
     if (mine && key === mine && heldKey !== null && heldKey !== mine) refetchSoon(300);
     heldKey = key;
   });
+  // 일·주·월봉: 진행 중 일봉은 서버가 그날 정규장 분봉을 묶은 봉 — 새 분이 시작될 때(마지막 분의 시각이 바뀔 때)만 서버를 다시 묻는다
+  // (진행 중인 분의 값 변화마다 일봉 전체를 다시 읽지 않는다).
+  let dailyMinuteTs: number | null = null;
   $effect(() => {
     const n = desk.liveBars.length;
     const last = desk.liveBars.at(-1)?.ts ?? 0;
     if (!live || !data || n === 0) return;
-    void last;
     if (data.tf === 'M5') refetchSoon(3_000);
     else if (data.tf === 'M1' && (view?.appended ?? 0) >= 30) refetchSoon(1_000);
+    else if (!isIntradayTf(data.tf)) {
+      if (dailyMinuteTs !== null && last > dailyMinuteTs) refetchSoon(1_000);
+      dailyMinuteTs = last;
+    }
   });
   $effect(() => () => {
     if (refetchTimer) clearTimeout(refetchTimer);
@@ -314,6 +320,8 @@
       .sort((a, b) => CHART_TFS.indexOf(a.tf as ChartTf) - CHART_TFS.indexOf(b.tf as ChartTf)),
   );
   const intraday = $derived(data ? isIntradayTf(data.tf) : false);
+  /** 마지막 봉이 서버가 붙인 진행 중 일봉인가(일·주·월봉 — 그날 일봉 커밋 전). */
+  const formingDaily = $derived(!!data && data.forming_last && data.forming_daily?.state === 'APPENDED');
   /** 이동평균 창의 단위(범례) — 봉 한 개가 무엇인지. */
   const MA_UNIT: Record<string, string> = { D1: '일', W1: '주', MN1: '개월', M5: '봉', M1: '봉' };
   /** TradingView 위젯 간격. */
@@ -547,10 +555,16 @@
           show.zones && ov?.zones?.runner ? `${lean ? '가장 가까운 지지·저항 띠' : '지지·저항 존'} — ${ov.zones.runner}` : null,
           runnerZone && runnerZone.status !== 'READY' ? `러너 지지 존 없음 — ${reasonText(runnerZone.blank_reason, runnerZone.status)}` : null,
           data.tf === 'D1'
-            ? `lake 완료 일봉 ${data.bar_count}봉`
+            ? `lake 완료 일봉 ${data.bar_count - (formingDaily ? 1 : 0)}봉${formingDaily ? ' + 진행 중 일봉 1봉' : ''}`
             : data.rollup_rule
               ? `lake 완료 일봉을 묶은 ${TF_LABEL[data.tf] ?? data.tf} ${data.bar_count}개`
               : `lake·수집기 캐시 ${TF_LABEL[data.tf] ?? data.tf} ${data.bar_count}개`,
+          // 진행 중 일봉(서버 forming_daily) — 붙였으면 그 내용, 가격 기준 단절·읽기 실패로 못 붙였으면 그 사유(분봉 없음은 조용히).
+          formingDaily
+            ? (data.forming_daily?.text ?? null)
+            : data.forming_daily && (FORMING_DAILY_STATED as readonly string[]).includes(data.forming_daily.reason ?? '')
+              ? `진행 중 일봉 없음 — ${data.forming_daily.text}`
+              : null,
           data.rollup_rule,
           // 가격 기준(서버 DAT-13 뷰) — 옛 서버면 줄 없음.
           priceBasisLine(data.price_basis),
@@ -561,7 +575,9 @@
             ? `가격 단절 ${data.cuts.length}곳(봉 위 '단절' 표식)${data.cuts.length > 5 ? ' · 최근 5곳' : ''} — ${data.cuts.slice(-5).map((c) => `${c.trade_date} ${c.text ?? c.reason}`).join(' · ')}`
             : data.cuts_blank_reason,
           data.price_basis?.overlay_from ? `겹침 값은 마지막 단절 뒤(${data.price_basis.overlay_from}부터)만 계산` : null,
-          data.forming_last && data.rollup_rule ? `마지막 봉은 기간이 끝나지 않음(${data.bar_sessions?.at(-1) ?? '—'}세션까지)` : null,
+          data.forming_last && data.rollup_rule
+            ? `마지막 봉은 ${formingDaily ? '진행 중 일봉을 담음' : '기간이 끝나지 않음'}(${data.bar_sessions?.at(-1) ?? '—'}세션까지)`
+            : null,
           view && view.appended ? `실시간 덧붙임 ${view.appended}봉(수집기 캐시)` : null,
           // 쪽 넘기기(서버 has_older) — 옛 서버면 줄 없음.
           older && older.key === resetKey ? `지난 ${pageUnit(data.tf)} 이어 받음 — ${data.bars?.[0]?.date ?? '—'}부터` : null,

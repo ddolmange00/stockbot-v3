@@ -1557,14 +1557,16 @@ export interface ChartData {
    * 일·주·월봉은 쪽 넘기기 자리(기간 봉은 첫 세션의 시작)일 뿐 축은 거래일. 옛 서버의 일봉이면 null.
    */
   row_ts: number[] | null;
-  /** 분봉 행마다 원천(LAKE · LIVE). */
+  /** 행마다 원천(LAKE · LAKE_REST · LIVE) — 일봉은 완료 봉 LAKE, 진행 중 일봉은 그 분봉들의 원천. */
   row_sources: string[] | null;
   /** 분봉 행마다 거래량 기준 코드(`volume_bases` 의 code) — 일봉·옛 서버면 null. */
   row_volume_basis: string[] | null;
   /** 이 응답의 분봉 거래량 기준들(서버 글자) — 일봉·옛 서버면 null. */
   volume_bases: VolumeBasis[] | null;
-  /** 마지막 봉이 아직 형성 중인가(분봉 · 기간이 끝나지 않은 주봉·월봉). */
+  /** 마지막 봉이 아직 형성 중인가(분봉 · 진행 중 일봉 · 기간이 끝나지 않았거나 진행 중 일봉을 담은 주봉·월봉). */
   forming_last: boolean;
+  /** 일·주·월봉의 진행 중 일봉(서버가 그날 정규장 분봉을 묶은 봉)을 붙였는지와 그 사유 — 분봉·옛 서버면 null. */
+  forming_daily: FormingDaily | null;
   /** 주봉·월봉의 묶기 규칙(서버 문장) — 일봉·분봉은 null. */
   rollup_rule: string | null;
   /** 주봉·월봉 행마다 묶인 세션 수 — 일봉·분봉은 null. */
@@ -1595,6 +1597,36 @@ export interface ChartData {
 }
 
 export type ChartEnvelope = Envelope<typeof INSTRUMENT_SCHEMA.chart, ChartData>;
+
+/** 서버 `forming_daily`(chart.rs "The forming daily bar") — 화면은 옮기기만 한다. */
+export interface FormingDaily {
+  state: 'APPENDED' | 'NOT_APPENDED';
+  /** 붙이지 않은 사유 코드(EX_DATE_AFTER_DAILY_VIEW · UNREADABLE · INDEX_WARMING · MINUTES_UNREADABLE · NO_MINUTES · OLDER_PAGE …) — 붙였으면 null. */
+  reason: string | null;
+  /** 서버 문장(붙인 봉의 내용 또는 붙이지 않은 사유). */
+  text: string;
+  trade_date: string | null;
+  minutes: number | null;
+  first_minute: string | null;
+  last_minute: string | null;
+}
+
+/** 진행 중 일봉 사유 중 화면이 줄로 밝히는 것(가격 기준 단절·읽기 실패) — 분봉 없음·지난 쪽은 조용히(정민님 주의 문구 최소화). */
+export const FORMING_DAILY_STATED = ['EX_DATE_AFTER_DAILY_VIEW', 'UNREADABLE', 'MINUTES_UNREADABLE', 'AGGREGATE_FAILED'] as const;
+
+function parseFormingDaily(value: unknown, path: string): FormingDaily | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    state: oneOf(has(o, 'state', path), `${path}.state`, ['APPENDED', 'NOT_APPENDED'] as const),
+    reason: strOrNull(has(o, 'reason', path), `${path}.reason`),
+    text: str(has(o, 'text', path), `${path}.text`),
+    trade_date: dateOrNull(has(o, 'trade_date', path), `${path}.trade_date`),
+    minutes: numOrNull(has(o, 'minutes', path), `${path}.minutes`),
+    first_minute: strOrNull(has(o, 'first_minute', path), `${path}.first_minute`),
+    last_minute: strOrNull(has(o, 'last_minute', path), `${path}.last_minute`),
+  };
+}
 
 function parseBars(columns: unknown, rows: unknown, path: string): Bar[] | null {
   const cols = list(columns, `${path}.columns`, (v, p) => str(v, p));
@@ -1675,6 +1707,7 @@ function parseChartBase(o: Obj, path: string): ChartData {
       row_volume_basis: opt(o, 'row_volume_basis') === null ? null : list(opt(o, 'row_volume_basis'), `${path}.row_volume_basis`, (v, p) => str(v, p)),
       volume_bases: parseVolumeBases(opt(o, 'volume_bases'), `${path}.volume_bases`),
       forming_last: opt(o, 'forming_last') === true,
+      forming_daily: parseFormingDaily(opt(o, 'forming_daily'), `${path}.forming_daily`),
       rollup_rule: strOrNull(opt(o, 'rollup_rule'), `${path}.rollup_rule`),
       bar_sessions: opt(o, 'bar_sessions') === null ? null : list(opt(o, 'bar_sessions'), `${path}.bar_sessions`, (v, p) => num(v, p)),
       bar_last_trade_date: opt(o, 'bar_last_trade_date') === null ? null : list(opt(o, 'bar_last_trade_date'), `${path}.bar_last_trade_date`, (v, p) => date(v, p)),
@@ -1885,6 +1918,8 @@ export interface QuickData {
     last_trade_date: string | null;
     completeness: Completeness;
     completeness_blank_reason: string | null;
+    /** 마지막 봉이 진행 중 일봉(그날 일봉 커밋 전 — 서버 `forming_daily`)인가 — 옛 서버면 false. */
+    forming_last: boolean;
     /** 미니 차트의 셋업(STR-31 §6 `mini.overlays.setups` — 같은 item, 마지막 봉 기준 준비) — 옛 서버면 null. */
     setups: SetupOverlay | null;
   };
@@ -1997,6 +2032,7 @@ export function parseQuick(raw: unknown): QuickEnvelope {
         last_trade_date: dateOrNull(has(m, 'last_trade_date', path), `${path}.mini_chart.last_trade_date`),
         completeness: oneOf(has(m, 'completeness', path), `${path}.mini_chart.completeness`, COMPLETENESS),
         completeness_blank_reason: strOrNull(has(m, 'completeness_blank_reason', path), `${path}.mini_chart.completeness_blank_reason`),
+        forming_last: opt(m, 'forming_last') === true,
         setups: (() => {
           const mo = opt(m, 'overlays');
           return mo === null || mo === undefined ? null : parseSetupOverlay(opt(obj(mo, `${path}.mini_chart.overlays`), 'setups'), `${path}.mini_chart.overlays.setups`);

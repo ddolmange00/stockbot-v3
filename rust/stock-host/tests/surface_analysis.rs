@@ -4831,6 +4831,628 @@ fn daily_first_page_is_unchanged_by_paging() {
     reasoned("chart_daily_first_page", &shape);
 }
 
+// ── the forming daily bar ───────────────────────────────────────────────────
+
+/// The session after the forming-bar lane's last committed bar ([`forming_lane`] ends on
+/// Monday 2026-09-28): its minutes, no daily bar of it yet.
+const FORMING_DAY: &str = "2026-09-29";
+
+/// A KR minute of `symbol` on `day` at `h:m` KST from `source`: `ohlc` as given, the turnover
+/// close × volume (inside the bar's range).
+fn kr_minute(
+    symbol: &str,
+    day: &str,
+    (h, m): (u32, u32),
+    (open, high, low, close): (i64, i64, i64, i64),
+    volume: i64,
+    source: &str,
+) -> BarRow {
+    let ts = local(day, h, m, 9);
+    BarRow {
+        instrument_id: symbol.to_string(),
+        market: "KR".to_string(),
+        ts_ns: ts,
+        open,
+        high,
+        low,
+        close,
+        price_scale: 0,
+        volume,
+        turnover: Some(close * volume),
+        pit_available_at_ns: ts + 61 * NS,
+        quality: "HEALTHY".to_string(),
+        source_id: source.to_string(),
+        revision: 0,
+        ingested_at_ns: Some(ts + 62 * NS),
+    }
+}
+
+/// Commits `rows` as the REST tape's regular minutes (`bars_rest`) of `day`.
+fn commit_rest(lake: &Path, day: &str, mut rows: Vec<BarRow>) {
+    use stock_domain::arrow_schema::Timeframe;
+    rows.sort_by_key(BarRow::key);
+    LakeWriter::for_dataset(
+        lake,
+        "fixture-analysis",
+        stock_lake::schema::BARS_REST_DATASET,
+        Timeframe::M1,
+    )
+    .commit(&CommitUnit {
+        partition: format!("market=KR/tf=M1/date={day}/bucket=03"),
+        rows,
+        source_revisions: Vec::new(),
+    })
+    .unwrap();
+}
+
+/// 151 KR sessions of 005930 from 2026-03-02 to Monday 2026-09-28 below a fresh repository:
+/// the repository (kept alive), its lake and the series.
+fn forming_lane(tag: &str) -> (legacy_repo::LegacyRepo, PathBuf, Vec<(String, BarRow)>) {
+    let repo = legacy_repo::LegacyRepo::empty(tag);
+    let lake = chart::lake_root(repo.root());
+    std::fs::create_dir_all(&lake).unwrap();
+    let series = kr_series("005930", 151, usize::MAX);
+    assert_eq!(series.last().unwrap().0, "2026-09-28");
+    install_series(&lake, series.clone());
+    (repo, lake, series)
+}
+
+/// The `tf` answer of 005930 on `reads` once the month index is warm (the setups' `prepared`
+/// note left out).
+fn warm_chart(reads: &analysis::InstrumentReads, lake: &Path, tf: chart::Tf) -> Value {
+    for _ in 0..200 {
+        reads.index().warm(lake, "KR");
+        let (data, _) = chart::read_tf(reads, &kr_samsung(), tf, 731, false).unwrap();
+        if data["completeness"] == "COMPLETE" {
+            return without_prepared_note(data);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("month index did not warm");
+}
+
+/// `value` without any `as_of` (the request's instant) at any depth.
+fn without_as_of(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(key, _)| !key.starts_with("as_of"))
+                .map(|(key, item)| (key.clone(), without_as_of(item)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(without_as_of).collect()),
+        other => other.clone(),
+    }
+}
+
+/// 정민님 2026-11-01 ("당일봉도 실시간으로 — 토스처럼"): a daily-grain answer ends with the
+/// session whose daily bar is not committed yet, summed from its regular-session minutes — the
+/// lake's `bars` (09:00–09:02), the REST tape's `bars_rest` (09:03 and the 15:30 close; its
+/// 09:02 is the lake's), never another instrument's — exactly: first open, extremes, last
+/// close, volume and turnover summed. It is `forming_last`, `row_complete: false`, its sources'
+/// row source (`LAKE_REST`), and enters no overlay: every drawn value, the single-set overlays,
+/// the instrument's own statistics, the CVD sessions and the receipt's completed input are the
+/// answer's without it. The weekly and monthly bars that hold it are `forming_last`; the
+/// drawer's mini chart carries it. Once the day's daily bar is committed it is that bar alone.
+#[test]
+fn daily_answers_end_with_the_forming_bar_until_its_day_is_committed() {
+    let (repo, lake, series) = forming_lane("chart-forming-daily");
+    let root = repo.root();
+    let reads = analysis::InstrumentReads::new(root);
+    prepare(root, "KR", "005930");
+    let before = warm_chart(&reads, &lake, chart::Tf::D1);
+    assert_eq!(before["bar_count"], 151);
+    assert_eq!(before["forming_last"], false);
+    assert_eq!(before["forming_daily"]["state"], "NOT_APPENDED");
+    assert_eq!(before["forming_daily"]["reason"], "NO_MINUTES");
+    assert!(
+        before["row_sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s == "LAKE")
+    );
+
+    commit(
+        &lake,
+        &format!("market=KR/tf=M1/date={FORMING_DAY}"),
+        vec![
+            kr_minute(
+                "005930",
+                FORMING_DAY,
+                (9, 0),
+                (110_000, 110_500, 109_800, 110_200),
+                10,
+                "kis_domestic_minute_history",
+            ),
+            kr_minute(
+                "005930",
+                FORMING_DAY,
+                (9, 1),
+                (110_200, 111_000, 110_100, 110_900),
+                20,
+                "kis_domestic_minute_history",
+            ),
+            kr_minute(
+                "005930",
+                FORMING_DAY,
+                (9, 2),
+                (110_900, 110_950, 110_300, 110_400),
+                30,
+                "kis_domestic_minute_history",
+            ),
+            kr_minute(
+                "000660",
+                FORMING_DAY,
+                (9, 0),
+                (1, 900_000, 1, 500_000),
+                99_999,
+                "kis_domestic_minute_history",
+            ),
+        ],
+    );
+    commit_rest(
+        &lake,
+        FORMING_DAY,
+        vec![
+            // The lake holds 09:02: the tape's stays out.
+            kr_minute(
+                "005930",
+                FORMING_DAY,
+                (9, 2),
+                (1, 900_000, 1, 500_000),
+                7_777,
+                "kis-rest",
+            ),
+            kr_minute(
+                "005930",
+                FORMING_DAY,
+                (9, 3),
+                (110_400, 110_600, 109_500, 110_000),
+                40,
+                "kis-rest",
+            ),
+            kr_minute(
+                "005930",
+                FORMING_DAY,
+                (15, 30),
+                (110_000, 110_100, 110_000, 110_050),
+                50,
+                "kis-rest",
+            ),
+        ],
+    );
+    let after = warm_chart(&reads, &lake, chart::Tf::D1);
+    reasoned("chart_forming_daily", &after);
+    let n = 151;
+    assert_eq!(after["bar_count"], n + 1);
+    let rows = after["rows"].as_array().unwrap();
+    eprintln!(
+        "forming D1 excerpt: {}",
+        json!({
+            "rows_tail": &rows[n - 1..],
+            "row_sources_tail": &after["row_sources"].as_array().unwrap()[n - 1..],
+            "row_complete_tail": &after["row_complete"].as_array().unwrap()[n - 1..],
+            "forming_last": after["forming_last"],
+            "forming_daily": after["forming_daily"],
+        })
+    );
+    assert_eq!(
+        rows[n],
+        json!([
+            FORMING_DAY,
+            "110000",
+            "111000",
+            "109500",
+            "110050",
+            150,
+            "16534500",
+            "HEALTHY"
+        ])
+    );
+    assert_eq!(&rows[..n], before["rows"].as_array().unwrap().as_slice());
+    assert_eq!(after["row_ts"][n], json!(local(FORMING_DAY, 9, 0, 9) / NS));
+    assert_eq!(after["last_trade_date"], FORMING_DAY);
+    assert_eq!(after["forming_last"], true);
+    assert_eq!(after["row_complete"][n], false);
+    assert_eq!(after["row_sources"][n], "LAKE_REST");
+    assert_eq!(after["row_sources"][n - 1], "LAKE");
+    let forming = &after["forming_daily"];
+    assert_eq!(forming["state"], "APPENDED", "{forming}");
+    assert_eq!(forming["trade_date"], FORMING_DAY);
+    assert_eq!(forming["last_committed_trade_date"], "2026-09-28");
+    assert_eq!(forming["minutes"], 5);
+    assert_eq!(forming["first_minute"], "09:00");
+    assert_eq!(forming["last_minute"], "15:30");
+    assert_eq!(forming["opens_at_regular_open"], true);
+    assert_eq!(
+        forming["minute_sources"],
+        json!([{"source": "LAKE", "minutes": 3}, {"source": "LAKE_REST", "minutes": 2}])
+    );
+    assert!(forming["reason"].is_null() && forming["reason_blank_reason"].is_object());
+
+    // No overlay reads it: the per-row values are the answer's without it, null at it; the
+    // single-set overlays, the instrument's own statistics and the receipt's completed input
+    // are unchanged.
+    let (with, without) = (row_overlays(&after), row_overlays(&before));
+    assert_eq!(
+        with.keys().collect::<Vec<_>>(),
+        without.keys().collect::<Vec<_>>()
+    );
+    for (name, values) in &with {
+        assert_eq!(&values[..n], without[name].as_slice(), "{name}");
+        assert!(values[n].is_null(), "{name} at the forming bar");
+    }
+    for key in [
+        "volume_profile",
+        "swings",
+        "zones",
+        "structure",
+        "patterns",
+        "range_52w",
+        "period_returns",
+        "edge_stats",
+        "setups",
+    ] {
+        assert_eq!(
+            without_as_of(&after["overlays"][key]),
+            without_as_of(&before["overlays"][key]),
+            "{key}"
+        );
+    }
+    let receipt = &after["overlays"]["input_basis"];
+    assert_eq!(
+        receipt["completed_sha256"],
+        before["overlays"]["input_basis"]["completed_sha256"]
+    );
+    assert_eq!(receipt["completed_count"], n);
+    assert_eq!(receipt["excluded"][0]["input_index"], n);
+    assert_eq!(receipt["excluded"][0]["reason"], "INCOMPLETE_BAR_OR_PERIOD");
+    let cvd = &after["overlays"]["cvd"];
+    assert_eq!(cvd["delta"].as_array().unwrap().len(), n + 1);
+    assert_eq!(
+        &cvd["delta"].as_array().unwrap()[..n],
+        before["overlays"]["cvd"]["delta"]
+            .as_array()
+            .unwrap()
+            .as_slice()
+    );
+    assert_eq!(
+        cvd["spans"].as_array().unwrap().last().unwrap()["cause"],
+        "FORMING"
+    );
+
+    // The week and the month that hold it are forming; the drawer's mini chart carries it.
+    let w1 = warm_chart(&reads, &lake, chart::Tf::W1);
+    reasoned("chart_forming_weekly", &w1);
+    assert_eq!(w1["forming_last"], true);
+    assert_eq!(
+        *w1["row_sources"].as_array().unwrap().last().unwrap(),
+        "LAKE_REST"
+    );
+    assert_eq!(w1["bar_sessions"].as_array().unwrap().last().unwrap(), 2);
+    assert_eq!(
+        *w1["bar_last_trade_date"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        FORMING_DAY
+    );
+    // 09-28 (committed: open 114 500, high 116 000, low 113 500) and the forming 09-29.
+    assert_eq!(
+        w1["rows"].as_array().unwrap().last().unwrap(),
+        &json!([
+            "2026-09-28",
+            "114500",
+            "116000",
+            "109500",
+            "110050",
+            1_150,
+            "131534500",
+            "HEALTHY"
+        ])
+    );
+    assert_eq!(
+        w1["row_complete"].as_array().unwrap().last().unwrap(),
+        false
+    );
+    let mn1 = warm_chart(&reads, &lake, chart::Tf::MN1);
+    assert_eq!(mn1["forming_last"], true);
+    assert_eq!(
+        *mn1["bar_last_trade_date"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap(),
+        FORMING_DAY
+    );
+    assert_eq!(mn1["rows"].as_array().unwrap().last().unwrap()[4], "110050");
+    let (mini, _) = chart::read(&reads, &kr_samsung(), 60).unwrap();
+    assert_eq!(mini["bar_count"], 60);
+    assert_eq!(mini["forming_last"], true);
+    assert_eq!(mini["rows"][59], rows[n]);
+
+    // The day's daily bar committed: that bar alone.
+    let mut september: Vec<BarRow> = series
+        .iter()
+        .filter(|(day, _)| day.starts_with("2026-09"))
+        .map(|(_, row)| row.clone())
+        .collect();
+    september.push(kr_row("005930", FORMING_DAY, 120_000, 5_000));
+    commit(&lake, "market=KR/tf=D1/period=2026-09", september);
+    let committed = warm_chart(&reads, &lake, chart::Tf::D1);
+    reasoned("chart_forming_committed", &committed);
+    assert_eq!(committed["bar_count"], n + 1);
+    assert_eq!(
+        committed["rows"][n],
+        json!([
+            FORMING_DAY,
+            "119500",
+            "121000",
+            "118500",
+            "120000",
+            5_000,
+            "600000000",
+            "HEALTHY"
+        ])
+    );
+    assert_eq!(committed["forming_last"], false);
+    assert_eq!(committed["row_complete"][n], true);
+    assert!(
+        committed["row_sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s == "LAKE")
+    );
+    assert_eq!(committed["forming_daily"]["state"], "NOT_APPENDED");
+    assert_eq!(committed["forming_daily"]["reason"], "NO_MINUTES");
+    assert_eq!(
+        warm_chart(&reads, &lake, chart::Tf::W1)["forming_last"],
+        false
+    );
+}
+
+/// The collector's live cache fills the forming daily bar's minutes the lake does not hold —
+/// its regular session only (the NXT pre-market and after-market minutes stay out) and the
+/// minute still forming too; a cache minute carries no turnover, so the bar has none. The bar's
+/// row source is `LIVE`. (The cache keeps six days: today's minutes, KST.)
+#[test]
+fn the_forming_daily_bar_takes_the_live_caches_regular_minutes() {
+    use stock_domain::market::MarketId;
+    use stock_stream::live::DisplaySession;
+    use stock_stream::live::fetch::LiveBar;
+    use stock_stream::live::store::LiveStore;
+
+    let (repo, lake, _) = forming_lane("chart-forming-live");
+    let root = repo.root();
+    let today = (chrono::Utc::now() + chrono::Duration::hours(9))
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string();
+    commit(
+        &lake,
+        &format!("market=KR/tf=M1/date={today}"),
+        vec![kr_minute(
+            "005930",
+            &today,
+            (9, 0),
+            (200_000, 201_000, 199_000, 200_500),
+            10,
+            "kis_domestic_minute_history",
+        )],
+    );
+    let state = root.join("runtime-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let cached = |(h, m): (u32, u32),
+                  session: DisplaySession,
+                  venue: &str,
+                  (open, high, low, close): (i64, i64, i64, i64),
+                  complete: bool| LiveBar {
+        market: MarketId::Kr,
+        symbol: "005930".into(),
+        trade_date: today.clone(),
+        ts_ns: local(&today, h, m, 9),
+        session,
+        venue: venue.into(),
+        open,
+        high,
+        low,
+        close,
+        price_scale: 0,
+        volume: 5,
+        complete,
+        received_ns: local(&today, h, m, 9) + 61 * NS,
+    };
+    let mut store = LiveStore::open(&state).unwrap();
+    store
+        .write(
+            None,
+            None,
+            &[
+                cached(
+                    (8, 30),
+                    DisplaySession::Pre,
+                    "UN",
+                    (300_000, 300_000, 300_000, 300_000),
+                    true,
+                ),
+                // The lake holds 09:00: the cache's stays out.
+                cached((9, 0), DisplaySession::Regular, "J", (1, 1, 1, 1), true),
+                cached(
+                    (9, 1),
+                    DisplaySession::Regular,
+                    "J",
+                    (200_500, 202_000, 200_100, 201_500),
+                    false,
+                ),
+                cached(
+                    (16, 0),
+                    DisplaySession::After,
+                    "UN",
+                    (100, 100, 100, 100),
+                    true,
+                ),
+            ],
+        )
+        .unwrap();
+    let reads = analysis::InstrumentReads::new(root).with_live_state(Some(state.clone()));
+    let data = warm_chart(&reads, &lake, chart::Tf::D1);
+    reasoned("chart_forming_live", &data);
+    let n = 151;
+    assert_eq!(data["bar_count"], n + 1, "{}", data["forming_daily"]);
+    assert_eq!(
+        data["rows"][n],
+        json!([
+            today, "200000", "202000", "199000", "201500", 15, null, "HEALTHY"
+        ])
+    );
+    assert!(data["rows"][n].as_array().unwrap()[6].is_null());
+    assert_eq!(data["row_sources"][n], "LIVE");
+    assert_eq!(data["forming_last"], true);
+    let forming = &data["forming_daily"];
+    assert_eq!(forming["state"], "APPENDED", "{forming}");
+    assert_eq!(forming["last_minute"], "09:01");
+    assert_eq!(
+        forming["minute_sources"],
+        json!([{"source": "LAKE", "minutes": 1}, {"source": "LIVE", "minutes": 1}])
+    );
+    drop(store);
+}
+
+/// The forming day's prints are on another basis when a corporate action's ex-date past the
+/// daily view's last bar reaches it (the minutes' `EX_DATE_AFTER_DAILY_VIEW` cut): no bar is
+/// appended, and `forming_daily` says so with the cut — never a cliff drawn as a candle.
+#[test]
+fn no_forming_daily_bar_across_an_ex_date_past_the_daily_view() {
+    let (repo, lake, _) = forming_lane("chart-forming-cut");
+    let root = repo.root();
+    commit(
+        &lake,
+        &format!("market=KR/tf=M1/date={FORMING_DAY}"),
+        vec![
+            kr_minute(
+                "005930",
+                FORMING_DAY,
+                (9, 0),
+                (57_000, 57_500, 56_800, 57_200),
+                10,
+                "kis_domestic_minute_history",
+            ),
+            kr_minute(
+                "005930",
+                FORMING_DAY,
+                (9, 1),
+                (57_200, 57_900, 57_100, 57_800),
+                20,
+                "kis_domestic_minute_history",
+            ),
+        ],
+    );
+    commit_split_ledger(&lake, "005930", FORMING_DAY, false);
+    let reads = analysis::InstrumentReads::new(root);
+    let data = warm_chart(&reads, &lake, chart::Tf::D1);
+    reasoned("chart_forming_cut", &data);
+    assert_eq!(
+        data["price_basis"]["code"], "BACK_ADJUSTED",
+        "{}",
+        data["price_basis"]
+    );
+    assert_eq!(data["bar_count"], 151);
+    assert_eq!(data["last_trade_date"], "2026-09-28");
+    assert_eq!(data["forming_last"], false);
+    let forming = &data["forming_daily"];
+    assert_eq!(forming["state"], "NOT_APPENDED", "{forming}");
+    assert_eq!(forming["reason"], "EX_DATE_AFTER_DAILY_VIEW");
+    assert_eq!(forming["trade_date"], FORMING_DAY);
+    assert_eq!(forming["minutes"], 2);
+    assert_eq!(forming["cut"]["reason"], "EX_DATE_AFTER_DAILY_VIEW");
+    assert_eq!(forming["cut"]["trade_date"], FORMING_DAY);
+    assert!(forming["text"].as_str().unwrap().contains("효력일"));
+    // The weekly bar of that week is the committed Monday alone, not forming.
+    let w1 = warm_chart(&reads, &lake, chart::Tf::W1);
+    assert_eq!(w1["forming_last"], false);
+    assert_eq!(w1["bar_sessions"].as_array().unwrap().last().unwrap(), 1);
+}
+
+/// On a back-adjusted lane (a split inside it, its factor known) the forming daily bar is the
+/// prints — the basis the view adjusts onto — and the view, the instrument's own statistics and
+/// the drawn values are the answer's without it.
+#[test]
+fn the_forming_daily_bar_joins_a_back_adjusted_lane_as_printed() {
+    let repo = legacy_repo::LegacyRepo::empty("chart-forming-adjusted");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let rows = split_series("005930");
+    let ex_day = rows[SPLIT_AT].0.clone();
+    let last = rows.last().unwrap().0.clone();
+    assert_eq!(last, "2026-08-28");
+    install_series(&lake, rows);
+    commit_split_ledger(&lake, "005930", &ex_day, false);
+    let reads = analysis::InstrumentReads::new(root);
+    let before = warm_chart(&reads, &lake, chart::Tf::D1);
+    assert_eq!(before["price_basis"]["code"], "BACK_ADJUSTED");
+    let day = "2026-08-31";
+    commit(
+        &lake,
+        &format!("market=KR/tf=M1/date={day}"),
+        vec![
+            kr_minute(
+                "005930",
+                day,
+                (9, 0),
+                (56_500, 56_900, 56_300, 56_800),
+                100,
+                "kis_domestic_minute_history",
+            ),
+            kr_minute(
+                "005930",
+                day,
+                (9, 1),
+                (56_800, 57_000, 56_700, 56_950),
+                50,
+                "kis_domestic_minute_history",
+            ),
+        ],
+    );
+    let after = warm_chart(&reads, &lake, chart::Tf::D1);
+    reasoned("chart_forming_adjusted", &after);
+    assert_eq!(after["price_basis"]["code"], "BACK_ADJUSTED");
+    assert_eq!(after["factor_revision"], before["factor_revision"]);
+    assert_eq!(
+        after["forming_daily"]["state"], "APPENDED",
+        "{}",
+        after["forming_daily"]
+    );
+    let n = 130;
+    assert_eq!(
+        after["rows"][n],
+        json!([
+            day, "56500", "57000", "56300", "56950", 150, "8527500", "HEALTHY"
+        ])
+    );
+    assert_eq!(
+        &after["rows"].as_array().unwrap()[..n],
+        before["rows"].as_array().unwrap().as_slice()
+    );
+    let edge = &after["overlays"]["edge_stats"];
+    assert_eq!(
+        without_as_of(edge),
+        without_as_of(&before["overlays"]["edge_stats"])
+    );
+    assert!(
+        !edge.to_string().contains("완료 봉 목록이 맞지 않음"),
+        "the view is kept with the forming bar past it: {edge}"
+    );
+    let without = row_overlays(&before);
+    for (name, values) in row_overlays(&after) {
+        assert_eq!(values[..n], without[&name][..], "{name}");
+        assert!(values[n].is_null(), "{name}");
+    }
+}
+
 /// The per-row overlay values of a chart answer by name (`ma:5`, `bb:lower`, `rsi`, …), each as
 /// long as its rows; an answer whose overlays drew nothing (every bar before the view's last
 /// cut) gives nulls — what the desk joins in their place.
