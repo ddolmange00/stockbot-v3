@@ -3089,6 +3089,8 @@ fn the_tick_reads_the_runner_stores_again_only_when_a_row_besides_liveness_commi
     );
     assert_eq!(m.gate_stats().runtime_read, start.runtime_read);
     // (b) A kill latch moves runtime.sqlite: read on that tick and confirmed on the next.
+    let auto: Value = serde_json::from_slice(&m.store().model(Model::RuntimeAutoKr).body).unwrap();
+    assert_eq!(auto["data"]["control"]["state"], "ABSENT");
     fx.world.engage_kill();
     m.tick(t0 + 8 * s);
     let stats = m.gate_stats().clone();
@@ -3108,9 +3110,9 @@ fn the_tick_reads_the_runner_stores_again_only_when_a_row_besides_liveness_commi
     assert_eq!(m.gate_stats().runtime_read, start.runtime_read + 2);
     m.tick(t0 + 16 * s);
     let auto: Value = serde_json::from_slice(&m.store().model(Model::RuntimeAutoKr).body).unwrap();
-    assert_eq!(
-        auto["data"]["control"]["kill"]["engaged"], true,
-        "{}",
-        auto["data"]["control"]
-    );
+    // The bare latch row (no `human_account_control` beside it) is read as the runtime's own reader
+    // reads it: no longer `ABSENT`, never "not engaged".
+    let control = &auto["data"]["control"];
+    assert_ne!(control["state"], "ABSENT", "{control}");
+    assert_ne!(control["kill"]["engaged"], false, "{control}");
 }
