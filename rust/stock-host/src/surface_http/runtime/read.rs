@@ -1546,6 +1546,34 @@ pub(crate) fn tick_mark(conn: &Connection) -> Sql<Option<i64>> {
         .flatten())
 }
 
+/// Each open order's reading again ([`RuntimeFacts::order_readings`]), by its intent
+/// (`control::order_of`, what `control::human_orders` reads each order by): whether a cancel of
+/// it is in flight counts its cancel attempts' `idempotency_keys` rows, which the change gate
+/// restates rather than reading the store whole on (`change_gate::RUNTIME_RESTATED`). An order
+/// whose record or events changed moved another table, which reads the store whole; a reading
+/// the last read could not make stands.
+pub(crate) fn restate_order_readings(conn: &Connection, facts: &mut RuntimeFacts) {
+    for (intent_id, reading) in &mut facts.order_readings {
+        if reading.is_err() {
+            continue;
+        }
+        match crate::service::durable::control::order_of(conn, intent_id) {
+            Ok(Some(row)) => {
+                *reading = Ok(OrderReading {
+                    human: row.order.human,
+                    working: row.order.working,
+                    cancelling: row.cancelling,
+                    position_id: row.order.position_id.clone(),
+                    filled: fixed(row.order.filled),
+                    take_profit: row.order.take_profit,
+                });
+            }
+            Ok(None) => {}
+            Err(error) => *reading = Err(error.to_string()),
+        }
+    }
+}
+
 /// The newest 200 `alerts` rows (`change_gate::RUNTIME_ALERTS`: read again alone when they are
 /// the only rows besides the restated ones that moved).
 pub(crate) fn alerts(conn: &Connection) -> Sql<Vec<Alert>> {

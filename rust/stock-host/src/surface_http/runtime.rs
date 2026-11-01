@@ -262,6 +262,7 @@ fn read_deployment(
                     facts.lease = lease;
                     facts.tick_at_ns = read::tick_mark(conn)?;
                     facts.alerts = read::alerts(conn)?;
+                    read::restate_order_readings(conn, &mut facts);
                     Ok(facts)
                 })
             }
@@ -395,7 +396,10 @@ fn restate(kept: &mut Deployment, alerts: bool) -> bool {
     if kept.facts.is_some() {
         let (db, conn) =
             read::open_checked(&kept.state_dir, read::RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
-        let Some(Ok(rows)) = conn.map(|conn| {
+        let Some(conn) = conn else {
+            return false;
+        };
+        let restated = || -> rusqlite::Result<_> {
             let (heartbeat, lease) = read::liveness(&conn, read::RUNTIME_DB)?;
             let tick_at_ns = read::tick_mark(&conn)?;
             let alerts = if alerts {
@@ -403,11 +407,12 @@ fn restate(kept: &mut Deployment, alerts: bool) -> bool {
             } else {
                 None
             };
-            Ok::<_, rusqlite::Error>((heartbeat, lease, tick_at_ns, alerts))
-        }) else {
+            Ok((heartbeat, lease, tick_at_ns, alerts))
+        };
+        let Ok(rows) = restated() else {
             return false;
         };
-        runtime = Some((db, rows));
+        runtime = Some((db, rows, conn));
     }
     let mut execution = None;
     if kept.exec.is_some() {
@@ -422,7 +427,7 @@ fn restate(kept: &mut Deployment, alerts: bool) -> bool {
         };
         execution = Some((db, lease));
     }
-    if let (Some((db, (heartbeat, lease, tick_at_ns, alerts))), Some(facts)) =
+    if let (Some((db, (heartbeat, lease, tick_at_ns, alerts), conn)), Some(facts)) =
         (runtime, kept.facts.as_mut())
     {
         kept.runtime = db;
@@ -432,6 +437,7 @@ fn restate(kept: &mut Deployment, alerts: bool) -> bool {
         if let Some(alerts) = alerts {
             facts.alerts = alerts;
         }
+        read::restate_order_readings(&conn, facts);
     }
     if let (Some((db, lease)), Some(exec)) = (execution, kept.exec.as_mut()) {
         kept.execution = db;
