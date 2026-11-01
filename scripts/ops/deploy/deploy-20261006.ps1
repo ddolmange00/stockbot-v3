@@ -547,6 +547,9 @@ $TaskDeskSections = @{ Path = '\STOCK\'; Name = 'STOCK Data desk_sections' }
 # The desk's network axes and fast market-data axes in Rust (stock-surface desk-collect, lead 6e 2026-10-14): every
 # minute through desk-collect.cmd; desk_sections keeps the slower Python axes every 15 minutes.
 $TaskDeskCollect = @{ Path = '\STOCK\'; Name = 'STOCK Data desk_collect' }
+# DESK-1101 P0-5: the resident report worker (register-g4-tasks.ps1 report_worker, hourly trigger, PT23H50M) runs
+# bin\stock-surface.exe under stock-launch, which c / f / o count as a data job: off from b to j like desk_collect.
+$TaskReportWorker = @{ Path = '\STOCK\'; Name = 'STOCK Desk report-worker' }
 $TaskSurfaceRefresh = @{ Path = '\STOCK\'; Name = 'STOCK Data surface_refresh' }
 # STRATEGY 2's US universe, built monthly (owner 2026-10-05): the 1st at 08:00 KST, us-universe-monthly.cmd (step f) =
 # us-universe-refresh.ps1 -SkipWait: us-universe.cmd builds, deploy.toml names the version, deploy init. The task ran
@@ -2040,6 +2043,20 @@ function Step-B-Quiet {
         }
         Log "desk_collect disabled (was $($dc.State))"
     }
+    # The report worker holds no state between requests (worker.rs): disabled here, ended in c if it runs.
+    $rw = Get-TaskOrNull $TaskReportWorker.Path $TaskReportWorker.Name
+    if ($rw) {
+        $rwBefore = (Get-DeployState).report_worker_state
+        if (-not $rwBefore) { $rwBefore = [string]$rw.State; Set-DeployState 'report_worker_state' $rwBefore }
+        $script:QuietBefore['report_worker_state'] = [string]$rwBefore
+        Invoke-Change "disable $($TaskReportWorker.Name)" {
+            Disable-ScheduledTask -TaskPath $TaskReportWorker.Path -TaskName $TaskReportWorker.Name | Out-Null
+        }
+        if (-not $WhatIfPreference) {
+            Assert ((Get-TaskOrNull $TaskReportWorker.Path $TaskReportWorker.Name).State -eq 'Disabled') 'report-worker task is not Disabled'
+        }
+        Log "report-worker disabled (was $($rw.State))"
+    }
 }
 
 # What step b turned off, as it was before (deploy-state.json keeps the same across -Step runs of one stamp; a -WhatIf
@@ -2054,7 +2071,7 @@ $script:QuietBefore = @{}
 # (step f turns them on itself once its copy is done, so after f they are found on and left alone).
 function Restore-Quieted([string]$AbortedIn) {
     $tasks = @(@{ Task = $TaskWatchdog; Key = 'watchdog_state' }, @{ Task = $TaskDeskSections; Key = 'desk_sections_state' },
-               @{ Task = $TaskDeskCollect; Key = 'desk_collect_state' })
+               @{ Task = $TaskDeskCollect; Key = 'desk_collect_state' }, @{ Task = $TaskReportWorker; Key = 'report_worker_state' })
     $st = Get-DeployState
     foreach ($d in $tasks) {
         $before = if ($script:QuietBefore.ContainsKey($d.Key)) { [string]$script:QuietBefore[$d.Key] } else { [string]$st.($d.Key) }
@@ -2123,6 +2140,16 @@ function Step-C-NoProcesses {
         if (-not $down) { $down = Stop-StrandedDrain }
         Assert $down 'the audited stop did not take the stack down'
         $left = @(Get-StackProcesses)
+    }
+    $rw = Get-TaskOrNull $TaskReportWorker.Path $TaskReportWorker.Name
+    if ($rw -and [string]$rw.State -eq 'Running') {
+        Invoke-Change "end $($TaskReportWorker.Name) (resident, no state between requests)" {
+            Stop-ScheduledTask -TaskPath $TaskReportWorker.Path -TaskName $TaskReportWorker.Name
+        }
+        if (-not $WhatIfPreference) {
+            Assert (Wait-TaskIdle $TaskReportWorker.Path $TaskReportWorker.Name 60) 'report-worker still running 60 s after Stop-ScheduledTask'
+            Start-Sleep -Seconds 2
+        }
     }
     Wait-DataJobs
     $left = @(Get-StackProcesses)
@@ -2700,26 +2727,6 @@ function Step-F-Install {
         Invoke-Change "refresh the ops buttons' pinned copies ($opsRegister -CopyOnly)" {
             $out = & $opsRegister -CopyOnly 2>&1 | Out-String
             Log ("ops copies: " + $out.Trim())
-        }
-    }
-    # DESK-1101 P0-5 (owner 2026-11-01): the desk's AI tasks (register-g4-tasks.ps1 owns them) are registered by the
-    # install, elevated as this run is, so a new task no longer waits for a hand run - after the binaries (1) and the
-    # wrappers (2c) its readiness checks read. Only these keys; the others keep their runbook. A refusal or an error
-    # is logged and recorded (deploy-state g4_tasks, step l prints it) and does not undo the install.
-    $g4Register = Join-Path $Repo 'scripts\ops\deploy\register-g4-tasks.ps1'
-    if (Test-Path -LiteralPath $g4Register) {
-        Invoke-Change "register the desk AI tasks ($g4Register -Apply -Only $($G4InstallKeys -join ','))" {
-            $g4State = 'ok'
-            try {
-                $global:LASTEXITCODE = 0
-                $out = & $g4Register -Apply -Only $G4InstallKeys -Repo $Repo -Bin $Bin 2>&1 | Out-String
-                Log ("g4 tasks: " + $out.Trim())
-                if ($LASTEXITCODE -ne 0) { $g4State = "refused (exit $LASTEXITCODE) - see the g4 tasks lines above" }
-            } catch {
-                $g4State = "failed: $($_.Exception.Message)"
-            }
-            if ($g4State -ne 'ok') { Log "WARN G4 TASKS NOT REGISTERED: $g4State" }
-            Set-DeployState 'g4_tasks' $g4State
         }
     }
     Set-DeployState 'bundle' $bundleFwd
@@ -4202,7 +4209,8 @@ function Step-J-Desk {
     }
     # desk_sections and desk_collect back on as they were before b: the install phase runs no i (in the Shadow phase
     # i turned them on).
-    foreach ($d in @(@{ Task = $TaskDeskSections; Key = 'desk_sections_state' }, @{ Task = $TaskDeskCollect; Key = 'desk_collect_state' })) {
+    foreach ($d in @(@{ Task = $TaskDeskSections; Key = 'desk_sections_state' }, @{ Task = $TaskDeskCollect; Key = 'desk_collect_state' },
+                     @{ Task = $TaskReportWorker; Key = 'report_worker_state' })) {
         $before = [string](Get-DeployState).($d.Key)
         $task = Get-TaskOrNull $d.Task.Path $d.Task.Name
         if ($task -and [string]$task.State -eq 'Disabled' -and $before -and $before -ne 'Disabled') {
@@ -4281,7 +4289,33 @@ function Step-N-LogonRunner {
     Log "stack-boot.cmd: runner line restored (the held file kept as $keep)"
 }
 
+function Register-G4Tasks {
+    # DESK-1101 P0-5 (owner 2026-11-01): the desk's AI tasks (register-g4-tasks.ps1 owns them) are registered by the
+    # install, elevated as this run is, so a new task no longer waits for a hand run - in step l, after the stack is up
+    # (audit 11-01: registered in f, the hourly report worker started under stock-launch before o, which then refused
+    # 'a runner/desk process is up'), reading the binaries and wrappers f installed. Only these keys; the others keep
+    # their runbook. All its output streams are logged (Write-Host is stream 6, which 2>&1 missed). A refusal or an error
+    # is logged and recorded (deploy-state g4_tasks, step l prints it) and does not undo the install.
+    $g4Register = Join-Path $Repo 'scripts\ops\deploy\register-g4-tasks.ps1'
+    if (Test-Path -LiteralPath $g4Register) {
+        Invoke-Change "register the desk AI tasks ($g4Register -Apply -Only $($G4InstallKeys -join ','))" {
+            $g4State = 'ok'
+            try {
+                $global:LASTEXITCODE = 0
+                $out = & $g4Register -Apply -Only $G4InstallKeys -Repo $Repo -Bin $Bin *>&1 | Out-String
+                Log ("g4 tasks: " + $out.Trim())
+                if ($LASTEXITCODE -ne 0) { $g4State = "refused (exit $LASTEXITCODE) - see the g4 tasks lines above" }
+            } catch {
+                $g4State = "failed: $($_.Exception.Message)"
+            }
+            if ($g4State -ne 'ok') { Log "WARN G4 TASKS NOT REGISTERED: $g4State" }
+            Set-DeployState 'g4_tasks' $g4State
+        }
+    }
+}
+
 function Step-L-Summary {
+    Register-G4Tasks
     $st = Get-DeployState
     Log '==== summary'
     Log "commit   $($st.commit)"
