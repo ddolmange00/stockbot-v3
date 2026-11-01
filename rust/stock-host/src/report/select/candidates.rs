@@ -140,7 +140,7 @@ pub fn read(
             .is_ok();
         let sql = format!(
             "SELECT symbol, strategy, setup, grade, score_ppm, s_ppm, p_ppm, w_ppm, \
-             indicators_json, scenario_json, gate_verdict, gate_codes, {} \
+             indicators_json, scenario_json, gate_verdict, gate_codes, {}, updated_ns \
              FROM candidate_day WHERE market = ?1 AND session = ?2 \
              AND last_grade IS NULL AND scenario_json IS NOT NULL",
             if has_grade {
@@ -171,6 +171,7 @@ pub fn read(
                         row.get::<_, Option<String>>(11)?,
                         row.get::<_, Option<String>>(12)?,
                         row.get::<_, Option<String>>(13)?,
+                        row.get::<_, i64>(14)?,
                     ))
                 },
             )
@@ -191,7 +192,15 @@ pub fn read(
                 gate_codes,
                 stock_grade,
                 stock_grade_json,
+                updated_ns,
             ) = row.map_err(|e| format!("{}: {e}", path.display()))?;
+            // A grade-fill record judged after the row was written decides (the planner prefers
+            // the record too — `plan.rs` `deciding_record`): the morning fill lands after the
+            // evening rows, and a waiting row is not rewritten for it.
+            let newer = records
+                .get(&symbol)
+                .is_some_and(|(_, record)| record.as_of_ns > updated_ns);
+            let stock_grade = if newer { None } else { stock_grade };
             let (stock_grade, basis) = match stock_grade {
                 Some(grade) => (
                     grade,
@@ -210,6 +219,7 @@ pub fn read(
                             .unwrap_or_else(|| "UNGRADED".to_owned()),
                         serde_json::json!({
                             "from": format!("RECORD {day}"),
+                            "newer_than_row": newer,
                             "story_ppm": record.story_ppm,
                             "coverage_ppm": record.coverage_ppm,
                             "ungraded": record.ungraded,
@@ -436,6 +446,63 @@ mod tests {
             )
             .is_err()
         );
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(&data_state);
+    }
+
+    #[test]
+    fn the_rows_grade_stands_unless_a_record_is_newer_than_the_row() {
+        let state = temp("state32");
+        let data_state = temp("data32");
+        let conn = Connection::open(state.join("runtime.sqlite")).expect("db");
+        conn.execute_batch(DDL_31).expect("ddl");
+        conn.execute_batch(
+            "ALTER TABLE candidate_day ADD COLUMN stock_grade TEXT; \
+             ALTER TABLE candidate_day ADD COLUMN stock_grade_json TEXT;",
+        )
+        .expect("generation 32");
+        insert(&conn, "005930", "S06@1.6.0", "PB_PULL", 600_000);
+        conn.execute(
+            "UPDATE candidate_day SET stock_grade = 'B', stock_grade_json = '{}', updated_ns = 10",
+            [],
+        )
+        .expect("grade");
+        drop(conn);
+        let write_record = |as_of: i64| {
+            let dir = data_state.join("grade_inputs");
+            std::fs::create_dir_all(&dir).expect("dir");
+            std::fs::write(
+                dir.join("KR-2026-11-02.records.json"),
+                serde_json::json!({
+                    "schema": stock_analysis::grade_inputs::RECORD_SCHEMA,
+                    "market": "KR", "day": "2026-11-02",
+                    "records": {"005930": {
+                        "market": "KR", "symbol": "005930", "as_of_ns": as_of,
+                        "rule": "r", "grade_table": "t", "sources": [], "trigger": "batch",
+                        "grade": "S", "items": []
+                    }}
+                })
+                .to_string(),
+            )
+            .expect("records");
+        };
+        let runtime = RuntimeConfig {
+            state_dirs: vec![state.clone()],
+            ..RuntimeConfig::default()
+        };
+        let session = NaiveDate::from_ymd_opt(2026, 11, 2).expect("d");
+        // A record older than the row: the row's B stands, not reviewed.
+        write_record(5);
+        let rows = read(&runtime, &data_state, MarketId::Kr, session).expect("read");
+        assert_eq!(rows[0].stock_grade, "B");
+        assert_eq!(rows[0].stock_grade_basis["from"], "ROW");
+        assert!(!rows[0].reviewed());
+        // A record judged after the row: its S decides.
+        write_record(20);
+        let rows = read(&runtime, &data_state, MarketId::Kr, session).expect("read");
+        assert_eq!(rows[0].stock_grade, "S");
+        assert_eq!(rows[0].stock_grade_basis["newer_than_row"], true);
+        assert!(rows[0].reviewed());
         let _ = std::fs::remove_dir_all(&state);
         let _ = std::fs::remove_dir_all(&data_state);
     }
