@@ -803,6 +803,13 @@ pub fn portfolio_reading(
     .with_broker_rows(broker_read.marks.clone().or(broker_rows));
     let shown = marks.display();
     parts.mark("book");
+    // T1.7: the lots' capital-action notes, read once for the answer — the rows past the kept
+    // reach (DESK-1101-RUN P0-9: a query per lot walked every hold row of the lot).
+    let rebases = super::evidence::RebaseNotes::read(&tx).map_err(|error| error.to_string());
+    parts.mark("rebase");
+    if let Ok(read) = &rebases {
+        parts.note("rebase_read", read.trace());
+    }
     let holdings: Vec<Value> = positions
         .iter()
         .map(|p| {
@@ -829,7 +836,7 @@ pub fn portfolio_reading(
                 );
                 parts.mark("thesis");
                 // T1.7: a capital action moved the person's take-profit line or dropped a memory.
-                super::evidence::insert_rebase_notes(map, &tx, &p.position_id);
+                super::evidence::insert_rebase_notes(map, &rebases, &p.position_id);
                 // §15 / E11: why the stop went where it is — the lot's newest raise note.
                 let notes = stock_domain::sqlite::day_records::lot_notes(&tx, &p.lot_id)
                     .map_err(|error| error.to_string());

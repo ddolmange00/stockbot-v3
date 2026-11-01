@@ -4087,7 +4087,8 @@ pub fn position(
             };
             evidence::insert_day_card(map, found);
             // T1.7: a capital action moved the person's take-profit line or dropped a memory.
-            evidence::insert_rebase_notes(map, conn, &position.position_id);
+            let rebases = evidence::RebaseNotes::read(conn).map_err(|error| error.to_string());
+            evidence::insert_rebase_notes(map, &rebases, &position.position_id);
             // Owner ticket design 2026-10-19: the lot's lines with their money — the sell slot's
             // own builder (`analysis::order_preview::lines`). The positions list carries none (the
             // held entry fee is a lot-journal replay per lot, too heavy for every poll).
