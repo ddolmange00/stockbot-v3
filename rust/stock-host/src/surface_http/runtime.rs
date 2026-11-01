@@ -240,24 +240,36 @@ impl Deployment {
 }
 
 /// Reads one directory's databases (a failed read is the file's status); `sessions` = each
-/// market's session today ([`account_pnl::session_today`]).
+/// market's session today ([`account_pnl::session_today`]). `kept` = the `runtime.sqlite` facts
+/// of the last read, standing because that store committed nothing but its liveness rows since
+/// ([`Reread::Execution`]): only its heartbeat and lease are read again; everything else is read
+/// as always.
 fn read_deployment(
     state_dir: &std::path::Path,
     now_ns: i64,
     sessions: &BTreeMap<&str, Result<chrono::NaiveDate, String>>,
+    kept: Option<read::RuntimeFacts>,
 ) -> Deployment {
     let (mut runtime, runtime_conn) =
         read::open_checked(state_dir, read::RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
-    let facts = runtime_conn
-        .as_ref()
-        .and_then(|conn| match read::runtime_facts(conn, now_ns) {
+    let facts = runtime_conn.as_ref().and_then(|conn| {
+        let read = match kept {
+            Some(mut facts) => read::liveness(conn, read::RUNTIME_DB).map(|(heartbeat, lease)| {
+                facts.heartbeat = heartbeat;
+                facts.lease = lease;
+                facts
+            }),
+            None => read::runtime_facts(conn, now_ns),
+        };
+        match read {
             Ok(facts) => Some(facts),
             Err(error) => {
                 runtime.status = SourceStatus::Unreadable;
                 runtime.reason = Some(format!("{} 읽기 실패 — {error}", read::RUNTIME_DB));
                 None
             }
-        });
+        }
+    });
     let (mut execution, execution_conn) =
         read::open_checked(state_dir, read::EXECUTION_DB, EXECUTION_SCHEMA_VERSION);
     let exec = execution_conn
@@ -340,6 +352,67 @@ fn read_deployment(
         realized,
         health: HealthDocs::read(state_dir),
     }
+}
+
+/// How much of one deployment a tick reads again, by what its change gate saw commit to its
+/// stores since the last read (`materializer` "# Change gate", `change_gate::WalWatch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reread {
+    /// Both stores committed only their liveness rows (the runtime's heartbeat, the writer
+    /// leases): the last read's facts stand; the heartbeat, the leases and the health documents
+    /// are read again.
+    Liveness,
+    /// `execution.sqlite` committed other rows, `runtime.sqlite` only its liveness rows: the
+    /// `runtime.sqlite` facts stand (its heartbeat and lease read again), everything else is read.
+    Execution,
+    /// Read whole, as [`RuntimeRead::poll`].
+    Whole,
+}
+
+/// [`Reread::Liveness`] of `kept`: its heartbeat, leases and health documents read again, the
+/// rest standing. `false` when a store that was read no longer opens at its generation or a row
+/// read fails, or when a store's last read was refused for another reason than a missing file —
+/// the caller reads the deployment whole, which states why.
+fn restate(kept: &mut Deployment) -> bool {
+    let missing = |db: &read::DbFile| db.status == SourceStatus::Missing;
+    if (kept.facts.is_none() && !missing(&kept.runtime))
+        || (kept.exec.is_none() && !missing(&kept.execution))
+    {
+        return false;
+    }
+    let mut runtime = None;
+    if kept.facts.is_some() {
+        let (db, conn) =
+            read::open_checked(&kept.state_dir, read::RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
+        let Some(Ok(rows)) = conn.map(|conn| read::liveness(&conn, read::RUNTIME_DB)) else {
+            return false;
+        };
+        runtime = Some((db, rows));
+    }
+    let mut execution = None;
+    if kept.exec.is_some() {
+        let (db, conn) = read::open_checked(
+            &kept.state_dir,
+            read::EXECUTION_DB,
+            EXECUTION_SCHEMA_VERSION,
+        );
+        let Some(Ok((_, lease))) = conn.map(|conn| read::liveness(&conn, read::EXECUTION_DB))
+        else {
+            return false;
+        };
+        execution = Some((db, lease));
+    }
+    if let (Some((db, (heartbeat, lease))), Some(facts)) = (runtime, kept.facts.as_mut()) {
+        kept.runtime = db;
+        facts.heartbeat = heartbeat;
+        facts.lease = lease;
+    }
+    if let (Some((db, lease)), Some(exec)) = (execution, kept.exec.as_mut()) {
+        kept.execution = db;
+        exec.lease = lease;
+    }
+    kept.health = HealthDocs::read(&kept.state_dir);
+    true
 }
 
 /// `venue_kind` of a stored `execution_mode`: `SHADOW` the runner's virtual
@@ -495,10 +568,70 @@ impl RuntimeRead {
             deployments: config
                 .state_dirs
                 .iter()
-                .map(|dir| read_deployment(dir, now_ns, &sessions))
+                .map(|dir| read_deployment(dir, now_ns, &sessions, None))
                 .collect(),
             now_us,
         }
+    }
+
+    /// [`RuntimeRead::poll`] that keeps of `kept` (the last read) what `plan` says stands, one
+    /// [`Reread`] per state directory in order: the importer tick's change gate
+    /// (`materializer` "# Change gate"). A `kept` of other directories, or a `plan` of another
+    /// length, is read whole. Returns the read and, per directory, what was read — a
+    /// [`Reread::Liveness`] whose restatement could not be made is an [`Reread::Execution`].
+    pub fn poll_reusing(
+        config: &RuntimeConfig,
+        now_us: i64,
+        kept: Option<RuntimeRead>,
+        plan: &[Reread],
+    ) -> (RuntimeRead, Vec<Reread>) {
+        let Some(kept) = kept.filter(|kept| {
+            plan.len() == config.state_dirs.len()
+                && kept.deployments.len() == config.state_dirs.len()
+                && kept
+                    .deployments
+                    .iter()
+                    .zip(&config.state_dirs)
+                    .all(|(deployment, dir)| deployment.state_dir == *dir)
+        }) else {
+            let whole = vec![Reread::Whole; config.state_dirs.len()];
+            return (RuntimeRead::poll(config, now_us), whole);
+        };
+        let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
+        let sessions: BTreeMap<&str, Result<chrono::NaiveDate, String>> = MARKETS
+            .iter()
+            .map(|market| (*market, account_pnl::session_today(config, market, now_ns)))
+            .collect();
+        let mut done = Vec::with_capacity(plan.len());
+        let deployments = kept
+            .deployments
+            .into_iter()
+            .zip(plan)
+            .map(|(mut deployment, reread)| match reread {
+                Reread::Liveness if restate(&mut deployment) => {
+                    done.push(Reread::Liveness);
+                    deployment
+                }
+                // A restatement that could not be made reads the rest as an `execution.sqlite`
+                // move would (the runtime store committed only its liveness rows).
+                Reread::Execution | Reread::Liveness => {
+                    done.push(Reread::Execution);
+                    let facts = deployment.facts.take();
+                    read_deployment(&deployment.state_dir, now_ns, &sessions, facts)
+                }
+                Reread::Whole => {
+                    done.push(Reread::Whole);
+                    read_deployment(&deployment.state_dir, now_ns, &sessions, None)
+                }
+            })
+            .collect();
+        let read = RuntimeRead {
+            config: config.clone(),
+            instruments: InstrumentMap::load_cached(&config.shadow_configs),
+            deployments,
+            now_us,
+        };
+        (read, done)
     }
 
     pub(crate) fn now_ns(&self) -> i64 {

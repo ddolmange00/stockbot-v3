@@ -51,6 +51,7 @@ pub mod blocking;
 pub mod brief_filings;
 pub mod briefing;
 pub mod calendar_lists;
+pub mod change_gate;
 pub mod command;
 pub mod command_handoff;
 pub mod company_report;
