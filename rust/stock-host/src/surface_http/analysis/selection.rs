@@ -32,8 +32,12 @@
 //! The rows are keyed by symbol-master id: the symbol resolves through the
 //! committed KR master (provider `kis`, any venue, valid now), as the runner
 //! and the producer resolve it. The master is reloaded when a period's
-//! committed generation moves; a `scrin_select` partition is read again when
-//! its generation moves (the last [`MONTHS`] months on disk).
+//! committed generation moves. Of a `scrin_select` partition (the last
+//! [`MONTHS`] months on disk) only the asked instrument's rows are read, once
+//! per committed generation and instrument ([`Held::newest`]) — 2026-11-01,
+//! DESK-1101-RUN P0-9: the whole partition, every KR name's rows of the month
+//! (2.17 M rows in 2,107 files), was decoded to show one, 6.7–12.7 s on the
+//! first 재무 tab after each generation move or desk restart.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -48,6 +52,9 @@ use stock_domain::lake::{
     FEATURES_DATASET, LAKE_CANONICAL, LAKE_FEATURES, instrument_features_segment,
 };
 use stock_domain::market::MarketId;
+use stock_lake::reader::{
+    GenerationFiles, QuarantineReason, StringEq, Verify, read_files_where, read_manifest_at,
+};
 use stock_symbol::{ResolveQuery, Resolver, SymbolMaster};
 
 use super::Instrument;
@@ -150,11 +157,22 @@ impl Newest {
     }
 }
 
+/// Reads of one partition's generation before it is refused as moving ([`Held::newest`]).
+const READ_ATTEMPTS: usize = 3;
+
+/// What is held of one `scrin_select` partition's committed generation: the files its manifest
+/// lists (the manifest read once per generation) and, per master id asked, its two newest runs
+/// there (`None` = no row of the id) — each read from the id's own rows ([`Held::newest`]).
+struct Part {
+    files: GenerationFiles,
+    runs: HashMap<String, Option<Newest>>,
+}
+
 /// What one repository root has read.
 #[derive(Default)]
 struct Held {
-    /// Partition → (generation, master id → its two newest runs there).
-    parts: HashMap<String, (u64, HashMap<String, Newest>)>,
+    /// Partition → what is held of its committed generation.
+    parts: HashMap<String, Part>,
     /// The master and the stamp it was loaded at.
     master: Option<(MasterStamp, SymbolMaster)>,
 }
@@ -278,14 +296,100 @@ impl Held {
         Ok(self.master.as_ref().map(|(_, master)| master))
     }
 
+    /// `id`'s two newest runs in `partition`'s committed generation (`None` = nothing committed
+    /// or no row of `id`) and whether its rows were read now (`false` = held). Only `id`'s rows
+    /// are decoded — a file's row group and page only when its `instrument_id` statistics can
+    /// hold `id` (`read_files_where`), every file of the generation verified as a whole read
+    /// verifies it — once per generation and id; the manifest is read once per generation. A
+    /// generation with a quarantined file is refused whole, as the whole read refused it (never a
+    /// short partition taken for the complete one); one collected while it was being read
+    /// (`CURRENT` moved on) is read again at the new `CURRENT`, up to [`READ_ATTEMPTS`] times.
+    fn newest(
+        &mut self,
+        features: &Path,
+        partition: &str,
+        id: &str,
+    ) -> Result<(Option<Newest>, bool), String> {
+        let dir = stock_lake::layout::partition_dir(features, FEATURES_DATASET, partition)
+            .map_err(|e| e.to_string())?;
+        let mut moved: Vec<u64> = Vec::with_capacity(READ_ATTEMPTS);
+        for _ in 0..READ_ATTEMPTS {
+            let Some(current) = stock_lake::layout::read_current(&dir).map_err(|e| e.to_string())?
+            else {
+                self.parts.remove(partition);
+                return Ok((None, false));
+            };
+            if self
+                .parts
+                .get(partition)
+                .is_none_or(|part| part.files.generation() != current)
+            {
+                let manifest = read_manifest_at(features, FEATURES_DATASET, partition, current)
+                    .map_err(|e| e.to_string())?;
+                self.parts.insert(
+                    partition.to_owned(),
+                    Part {
+                        files: GenerationFiles::of(&manifest),
+                        runs: HashMap::new(),
+                    },
+                );
+            }
+            let Some(part) = self.parts.get_mut(partition) else {
+                return Err(format!("generation {current} not held after reading it"));
+            };
+            if let Some(held) = part.runs.get(id) {
+                return Ok((held.clone(), false));
+            }
+            let outcome = read_files_where(
+                features,
+                &part.files,
+                Verify::Sha256,
+                StringEq {
+                    column: "instrument_id",
+                    value: id,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            if !outcome.quarantined.is_empty() {
+                if outcome
+                    .quarantined
+                    .iter()
+                    .any(|file| file.reason == QuarantineReason::Missing)
+                    && stock_lake::layout::read_current(&dir).map_err(|e| e.to_string())?
+                        != Some(current)
+                {
+                    moved.push(current);
+                    continue;
+                }
+                return Err(format!(
+                    "generation {current} has quarantined files ({})",
+                    outcome
+                        .quarantined
+                        .iter()
+                        .map(|file| format!("{}: {}", file.path, file.reason))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            let newest = latest_runs(&outcome.batches)?.remove(id);
+            part.runs.insert(id.to_owned(), newest.clone());
+            return Ok((newest, true));
+        }
+        Err(format!(
+            "CURRENT moved during each of {READ_ATTEMPTS} reads (generations {moved:?} collected)"
+        ))
+    }
+
     /// The latest run of `id` knowable at `now_ns` over the newest [`MONTHS`] partitions and the
     /// partition it is in — or, when none is knowable yet, `Err` of the earliest instant one is
-    /// (`Err(None)` = no run at all).
+    /// (`Err(None)` = no run at all). `read` counts the partitions whose rows of `id` were read
+    /// now ([`Held::newest`]).
     fn run(
         &mut self,
         features: &Path,
         id: &str,
         now_ns: i64,
+        read: &mut usize,
     ) -> Result<Result<(String, Run), Option<i64>>, String> {
         let mut best: Option<(String, Run)> = None;
         let mut pending: Option<i64> = None;
@@ -297,32 +401,11 @@ impl Held {
         self.parts
             .retain(|partition, _| partitions.contains(partition));
         for partition in partitions {
-            let dir = stock_lake::layout::partition_dir(features, FEATURES_DATASET, &partition)
+            let (newest, fresh) = self
+                .newest(features, &partition, id)
                 .map_err(|e| format!("{partition}: {e}"))?;
-            let Some(current) =
-                stock_lake::layout::read_current(&dir).map_err(|e| format!("{partition}: {e}"))?
-            else {
-                continue;
-            };
-            if self
-                .parts
-                .get(&partition)
-                .is_none_or(|(g, _)| *g != current)
-            {
-                let Some((generation, batches)) =
-                    stock_analysis::ingest::read_committed(features, FEATURES_DATASET, &partition)
-                        .map_err(|e| format!("{partition}: {e}"))?
-                else {
-                    continue;
-                };
-                let runs = latest_runs(&batches).map_err(|e| format!("{partition}: {e}"))?;
-                self.parts.insert(partition.clone(), (generation, runs));
-            }
-            let Some(newest) = self
-                .parts
-                .get(&partition)
-                .and_then(|(_, runs)| runs.get(id))
-            else {
+            *read += usize::from(fresh);
+            let Some(newest) = newest else {
                 continue;
             };
             if newest.latest.knowable_ns() > now_ns {
@@ -358,11 +441,19 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, SourceFile) 
             file(set_path, SourceStatus::Missing, Some(why)),
         );
     }
+    // Each step's share of a slow block (`blocking::Parts`).
+    let mut parts = crate::surface_http::blocking::Parts::new(
+        "selection.read",
+        format!("{}:{}", inst.market, inst.symbol),
+    );
     let mut cache = CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    parts.mark("lock");
     let held = cache.entry(root.to_path_buf()).or_default();
-    let id = match held.master(&canonical) {
+    let resolved = held.master(&canonical);
+    parts.mark("master");
+    let id = match resolved {
         Ok(Some(master)) => master
             .resolve(&ResolveQuery::any_venue(PROVIDER, &inst.symbol, now_ns))
             .instrument()
@@ -392,7 +483,11 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, SourceFile) 
             file(set_path, SourceStatus::Missing, Some(why)),
         );
     };
-    match held.run(&features, &id, now_ns) {
+    let mut read = 0;
+    let found = held.run(&features, &id, now_ns, &mut read);
+    parts.mark("rows");
+    parts.note("partitions_read", json!(read));
+    match found {
         Err(error) => {
             let why = format!("선정 품질 lake 를 읽을 수 없음 — {error}");
             (

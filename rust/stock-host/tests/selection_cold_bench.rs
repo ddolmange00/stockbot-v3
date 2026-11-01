@@ -101,7 +101,9 @@ fn value(n: usize, k: usize, field: &str) -> Option<f64> {
         "ineligible_bits" => Some(if outside { 10.0 } else { 0.0 }),
         "fund_fiscal_year" => (!outside).then_some(2025.0),
         "fund_scope" => (!outside).then_some(if n % 2 == 0 { 1.0 } else { 2.0 }),
-        "rule_a_trend_cash" => (!outside && !no_cash).then_some(if spread < 0.2 { 1.0 } else { 0.0 }),
+        "rule_a_trend_cash" => {
+            (!outside && !no_cash).then_some(if spread < 0.2 { 1.0 } else { 0.0 })
+        }
         "rule_b_high_value" => (!outside).then_some(if spread > 0.7 { 1.0 } else { 0.0 }),
         "rule_a_reason" => (outside || no_cash).then_some(if outside { 1.0 } else { 3.0 }),
         "rule_b_reason" => outside.then_some(1.0),
@@ -121,7 +123,11 @@ fn run_rows(ids: &[String], k: usize) -> Vec<(String, String, Option<f64>)> {
             if field.ends_with("_reason") && value(n, k, field).is_none() {
                 continue;
             }
-            out.push((id.clone(), format!("scrin_select__{field}"), value(n, k, field)));
+            out.push((
+                id.clone(),
+                format!("scrin_select__{field}"),
+                value(n, k, field),
+            ));
         }
     }
     out
@@ -213,7 +219,11 @@ fn publish(features: &Path, ids: &[String], k: usize) {
 fn statistics_hold(features: &Path, period: &str, id: &str) -> (usize, usize) {
     let dir = features
         .join(FEATURES_DATASET)
-        .join(instrument_features_segment(MarketId::Kr, "scrin_select", period));
+        .join(instrument_features_segment(
+            MarketId::Kr,
+            "scrin_select",
+            period,
+        ));
     let current = stock_lake::layout::read_current(&dir)
         .expect("CURRENT")
         .expect("committed");
@@ -227,9 +237,8 @@ fn statistics_hold(features: &Path, period: &str, id: &str) -> (usize, usize) {
         }
         total += 1;
         let file = std::fs::File::open(&path).expect("file");
-        let builder =
-            parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
-                .expect("footer");
+        let builder = parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder::try_new(file)
+            .expect("footer");
         let may = builder.metadata().row_groups().iter().any(|group| {
             group.column(0).statistics().is_none_or(|stats| {
                 match (stats.min_bytes_opt(), stats.max_bytes_opt()) {
@@ -312,13 +321,30 @@ fn synthetic_select_lake_cold_and_warm_reads() {
             ids[n], tickers[n]
         );
     }
-    let now = cutoff(RUNS - 1) + 2 * HOUR;
+    // `(label, name)` read in order at one instant; a "cold" label is a read of a name not yet
+    // read in the generation(s) it reads.
     let mut cold = Vec::new();
-    cold.push(timed(root, "cold: first read after start", &tickers[mid], now));
-    timed(root, "warm: same name again", &tickers[mid], now);
-    cold.push(timed(root, "cold: second name, same generation", &tickers[high], now));
-    timed(root, "warm: second name again", &tickers[high], now);
-    cold.push(timed(root, "cold: late-listed name", &tickers[listed_late], now));
+    let mut warm = Vec::new();
+    let mut ask = |steps: &[(&str, usize)], now: i64| {
+        for &(label, n) in steps {
+            let ms = timed(root, label, &tickers[n], now);
+            if label.starts_with("cold") {
+                cold.push(ms);
+            } else {
+                warm.push(ms);
+            }
+        }
+    };
+    ask(
+        &[
+            ("cold: first read after start", mid),
+            ("warm: same name again", mid),
+            ("cold: second name, same generation", high),
+            ("warm: second name again", high),
+            ("cold: late-listed name", listed_late),
+        ],
+        cutoff(RUNS - 1) + 2 * HOUR,
+    );
 
     // The October generation moves (the desk's 23:18 UTC commit), read again at once.
     let moved = Instant::now();
@@ -328,23 +354,33 @@ fn synthetic_select_lake_cold_and_warm_reads() {
         RUNS + 1,
         moved.elapsed().as_secs_f64()
     );
-    let now = cutoff(RUNS) + 2 * HOUR;
-    cold.push(timed(root, "cold: first read after the move", &tickers[mid], now));
-    timed(root, "warm: same name again", &tickers[mid], now);
-    cold.push(timed(root, "cold: second name after the move", &tickers[high], now));
+    ask(
+        &[
+            ("cold: first read after the move", mid),
+            ("warm: same name again", mid),
+            ("cold: second name after the move", high),
+        ],
+        cutoff(RUNS) + 2 * HOUR,
+    );
 
     // A November run: two partitions read (`selection::MONTHS`).
     publish(&features, &ids, RUNS + 3);
-    let now = cutoff(RUNS + 3) + 2 * HOUR;
-    cold.push(timed(root, "cold: November opened (two partitions)", &tickers[mid], now));
-    timed(root, "warm: same name again", &tickers[mid], now);
-    cold.push(timed(root, "cold: late-listed name, two partitions", &tickers[listed_late], now));
-
-    cold.sort_by(f64::total_cmp);
-    println!(
-        "cold reads: n={} median {:.1} ms max {:.1} ms",
-        cold.len(),
-        cold[cold.len() / 2],
-        cold[cold.len() - 1]
+    ask(
+        &[
+            ("cold: November opened (two partitions)", mid),
+            ("warm: same name again", mid),
+            ("cold: late-listed name, two partitions", listed_late),
+        ],
+        cutoff(RUNS + 3) + 2 * HOUR,
     );
+
+    for (what, mut times) in [("cold", cold), ("warm", warm)] {
+        times.sort_by(f64::total_cmp);
+        println!(
+            "{what} reads: n={} median {:.1} ms max {:.1} ms",
+            times.len(),
+            times[times.len() / 2],
+            times[times.len() - 1]
+        );
+    }
 }

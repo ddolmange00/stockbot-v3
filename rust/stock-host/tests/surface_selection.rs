@@ -282,3 +282,89 @@ fn the_selection_block_is_the_producers_latest_run_or_says_why() {
     assert_eq!(rerun["factors"]["near_high"], Value::Null);
     assert_eq!(rerun["fund_scope"], Value::Null);
 }
+
+/// The instrument's rows alone are read (DESK-1101-RUN P0-9), with the whole read's answers: over
+/// two months the newest run knowable is shown — the older month's until the newer one's is
+/// admitted, whichever instant asked first — and a generation holding a file that no longer
+/// verifies is refused whole (`UNREADABLE`, the lake's reason), never served from its other files.
+#[test]
+fn one_instruments_rows_across_two_months_and_a_corrupt_generation_refused() {
+    let temp = Temp::new();
+    let root = temp.0.as_path();
+    let ids = kr_status::list_tickers(
+        &root.join("data/lake/canonical"),
+        &["005930", "000660"],
+        CUTOFF - 400 * 86_400 * NS,
+    );
+    let (sam, hynix) = (ids["005930"].as_str(), ids["000660"].as_str());
+    // 2026-09-29 21:00 UTC: the September partition.
+    let september = CUTOFF - 7 * 86_400 * NS;
+    publish(
+        root,
+        september,
+        september + 40 * 60 * NS,
+        &[
+            (sam, "session", Some(20_260_929.0)),
+            (sam, "rule_a_trend_cash", Some(1.0)),
+        ],
+    );
+    let october = CUTOFF + 40 * 60 * NS;
+    publish(
+        root,
+        CUTOFF,
+        october,
+        &[
+            (sam, "session", Some(20_261_006.0)),
+            (sam, "rule_a_trend_cash", Some(0.0)),
+            (hynix, "session", Some(20_261_006.0)),
+        ],
+    );
+    // Asked first after October's admission, then at an instant before it: the held runs are
+    // the same, the instant picks among them.
+    let (after, status, _) = read_at(root, "KR", "005930", october + FEATURE_ADMISSION_DELAY_NS);
+    assert_eq!(status, "OK");
+    assert_eq!(after["session"], "2026-10-06");
+    assert_eq!(after["rules"][0]["verdict"], false);
+    let (before, status, _) = read_at(
+        root,
+        "KR",
+        "005930",
+        october + FEATURE_ADMISSION_DELAY_NS - NS,
+    );
+    assert_eq!(status, "OK");
+    assert_eq!(before["session"], "2026-09-29");
+    assert_eq!(before["rules"][0]["verdict"], true);
+
+    // A later October run of another name: the generation moves, its second file is damaged.
+    publish(
+        root,
+        CUTOFF + 3_600 * NS,
+        october + 3_600 * NS,
+        &[(hynix, "session", Some(20_261_006.0))],
+    );
+    let dir = stock_lake::layout::partition_dir(
+        &root.join("data/lake/features"),
+        "features",
+        &instrument_features_segment(MarketId::Kr, "scrin_select", "2026-10"),
+    )
+    .expect("partition");
+    let current = stock_lake::layout::read_current(&dir)
+        .expect("CURRENT")
+        .expect("committed");
+    let generation = stock_lake::layout::generation_dir(&dir, current);
+    let mut files: Vec<PathBuf> = fs::read_dir(&generation)
+        .expect("generation")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("parquet"))
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 2, "{files:?}");
+    fs::write(&files[1], b"not the committed bytes").expect("damage");
+    // Samsung's rows are all in the first file; the generation is refused all the same.
+    let (refused, status, reason) = read_at(root, "KR", "005930", october + 2 * 3_600 * NS);
+    assert_eq!(status, "UNREADABLE");
+    let reason = reason.expect("reason");
+    assert!(reason.contains("선정 품질 lake 를 읽을 수 없음"), "{reason}");
+    assert!(reason.contains("quarantined"), "{reason}");
+    assert_eq!(refused["blank_reason"], reason.as_str());
+}
