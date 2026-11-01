@@ -1051,7 +1051,10 @@ mod tests {
         // past min_age, markers unmoved: at once, stale; ten more while the read runs start none
         let ((kept, served), took) = ask(1, 2).await;
         assert_eq!(*kept.ok().unwrap(), 1);
-        assert!(matches!(&served, Served::Stale(s) if s.failure.is_none()), "{served:?}");
+        assert!(
+            matches!(&served, Served::Stale(s) if s.failure.is_none()),
+            "{served:?}"
+        );
         assert!(took < Duration::from_millis(100), "{took:?}");
         for _ in 0..10 {
             let ((again, served), took) = ask(1, 3).await;
