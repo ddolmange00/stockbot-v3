@@ -484,7 +484,9 @@ impl CandidateRecord {
         Ok(())
     }
 
-    fn to_wire(&self) -> CandidateRecordWire {
+    /// The record's wire form: what [`CandidateRegistry::records`] snapshots of it, one record
+    /// at a time (a reader that compares a few records with their committed rows).
+    pub fn to_wire(&self) -> CandidateRecordWire {
         CandidateRecordWire {
             id: self.id.clone(),
             state: self.state,

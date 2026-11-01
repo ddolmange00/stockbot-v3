@@ -283,7 +283,7 @@
 //! book ([`QuoteSource`]: `quotes.rs` `LakeQuotes`, the collector's `quotes`
 //! dataset), execd's driver and the process loop (`local.rs`).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Days, Months, NaiveDate};
@@ -2536,6 +2536,11 @@ pub struct Runner {
     /// The candidate records as last committed (or read at boot), and their
     /// row versions.
     committed: BTreeMap<String, CandidateRecordWire>,
+    /// The closed candidates whose record a tick found equal to its committed row
+    /// ([`changed_candidates`]): a closed record never changes again, so a tick neither
+    /// restates nor compares it. Emptied whenever the scan or [`Runner::committed`] is read
+    /// again ([`Runner::resync`]).
+    settled_candidates: HashSet<String>,
     candidate_versions: BTreeMap<String, u64>,
     position_versions: BTreeMap<String, u64>,
     /// Each held lot's `judge_view` rows as last committed (or read at boot), by position id
@@ -4299,6 +4304,7 @@ impl Runner {
             inputs: config.inputs,
             quotes: config.quotes,
             committed: committed_records(&state),
+            settled_candidates: HashSet::new(),
             candidate_versions: candidate_versions(&state),
             position_versions: position_versions(&state),
             judge_views: judge_views_of(&state),
@@ -15788,18 +15794,13 @@ impl Runner {
     // ── the commit ───────────────────────────────────────────────────────────
 
     /// The candidate and position rows this tick changed.
-    fn rows(&self, gathered: &Gathered) -> Result<(Vec<CandidateCommit>, Vec<PositionCommit>)> {
-        let candidates = self
-            .scan
-            .candidates()
-            .records()
-            .into_iter()
-            .filter(|record| self.committed.get(record.id.as_str()) != Some(record))
-            .map(|record| CandidateCommit {
-                expected_row_version: self.candidate_versions.get(record.id.as_str()).copied(),
-                record,
-            })
-            .collect();
+    fn rows(&mut self, gathered: &Gathered) -> Result<(Vec<CandidateCommit>, Vec<PositionCommit>)> {
+        let candidates = changed_candidates(
+            self.scan.candidates(),
+            &self.committed,
+            &self.candidate_versions,
+            &mut self.settled_candidates,
+        );
         let mut positions = Vec::with_capacity(gathered.positions.len());
         for position_id in &gathered.positions {
             let lot = self.manage.lot(position_id).ok_or_else(|| {
@@ -16088,6 +16089,7 @@ impl Runner {
         self.tick_seq = state.last_tick_seq;
         self.families = families_of(&state);
         self.committed = committed_records(&state);
+        self.settled_candidates.clear();
         self.candidate_versions = candidate_versions(&state);
         self.position_versions = position_versions(&state);
         self.judge_views = judge_views_of(&state);
@@ -16428,6 +16430,44 @@ fn committed_records(state: &RunnerState) -> BTreeMap<String, CandidateRecordWir
         .iter()
         .map(|stored| (stored.record.id.as_str().to_owned(), stored.record.clone()))
         .collect()
+}
+
+/// The records of `registry` that differ from their `committed` row, in id order, each with its
+/// row version (`Runner::rows`): `registry.records()` filtered on `committed` — without the wire
+/// form of a closed record already found equal to its row (`settled`).
+///
+/// A closed record never changes: every move of the registry goes through an open record
+/// (`open_record` refuses a closed one) and a discovery adds a record under a new id, so a
+/// closed record equal to its committed row stays equal until the registry or `committed` is
+/// read again, which empties `settled` (`Runner::resync`). A record the commit then writes was
+/// not settled (it differed), so the commit never moves a settled row either. 2026-11-01:
+/// 42,480 of 45,683 records closed, and restating every one each tick was `tick.commit.rows`
+/// ~130 ms of a ~570 ms tick with every market closed (DESK-1101 P3-4).
+fn changed_candidates(
+    registry: &CandidateRegistry,
+    committed: &BTreeMap<String, CandidateRecordWire>,
+    versions: &BTreeMap<String, u64>,
+    settled: &mut HashSet<String>,
+) -> Vec<CandidateCommit> {
+    let mut changed = Vec::new();
+    for record in registry.iter() {
+        let id = record.id().as_str();
+        if settled.contains(id) {
+            continue;
+        }
+        let wire = record.to_wire();
+        if committed.get(id) == Some(&wire) {
+            if !record.is_open() {
+                settled.insert(id.to_owned());
+            }
+            continue;
+        }
+        changed.push(CandidateCommit {
+            expected_row_version: versions.get(id).copied(),
+            record: wire,
+        });
+    }
+    changed
 }
 
 /// The candidate rows' versions, by id.
@@ -17487,5 +17527,129 @@ mod daily_loss_value {
         let marks = BTreeMap::from([("A".to_owned(), odd)]);
         let runner = BTreeMap::from([("A".to_owned(), 40_000_000_i128)]);
         assert_eq!(loss_base(&view, &marks, &runner), None);
+    }
+}
+
+#[cfg(test)]
+mod changed_candidate_rows {
+    //! `changed_candidates` (DESK-1101 P3-4) against the formula it replaced —
+    //! `registry.records()` filtered on `committed` — over a registry that discovers, moves,
+    //! closes and commits, and after the committed rows are read again.
+    use std::collections::{BTreeMap, HashSet};
+
+    use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
+    use stock_domain::discovery::DiscoveryAxis;
+    use stock_domain::instrument::InstrumentId;
+    use stock_domain::scenario::Horizon;
+    use stock_domain::time::Pit4;
+    use stock_strategy::ir::RawIdentity;
+    use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DiscoverySignal};
+
+    use super::changed_candidates;
+    use crate::execution::CandidateCommit;
+
+    /// What the runner keeps of the committed rows (`Runner::committed`, its versions and
+    /// `settled_candidates`).
+    #[derive(Default)]
+    struct Book {
+        committed: BTreeMap<String, CandidateRecordWire>,
+        versions: BTreeMap<String, u64>,
+        settled: HashSet<String>,
+    }
+
+    impl Book {
+        /// The rows the old `Runner::rows` restated.
+        fn before(&self, registry: &CandidateRegistry) -> Vec<CandidateCommit> {
+            registry
+                .records()
+                .into_iter()
+                .filter(|record| self.committed.get(record.id.as_str()) != Some(record))
+                .map(|record| CandidateCommit {
+                    expected_row_version: self.versions.get(record.id.as_str()).copied(),
+                    record,
+                })
+                .collect()
+        }
+
+        /// One tick's rows by both formulas, which must agree, then committed as
+        /// `Runner::committed` takes them; how many there were.
+        fn tick(&mut self, registry: &CandidateRegistry) -> usize {
+            let old = self.before(registry);
+            let new =
+                changed_candidates(registry, &self.committed, &self.versions, &mut self.settled);
+            assert_eq!(new, old);
+            for row in &new {
+                let id = row.record.id.as_str().to_owned();
+                *self.versions.entry(id.clone()).or_insert(0) += 1;
+                self.committed.insert(id, row.record.clone());
+            }
+            new.len()
+        }
+    }
+
+    fn discover(registry: &mut CandidateRegistry, instrument: &str, at: i64) -> CandidateId {
+        let signal = DiscoverySignal::new(
+            InstrumentId::new(instrument).expect("instrument"),
+            "base-1",
+            Horizon::Days,
+            Pit4::new(at, at, at, at).expect("pit"),
+        )
+        .expect("signal");
+        let identity = RawIdentity {
+            strategy_id: "W01".into(),
+            version: "1.0.0".into(),
+        };
+        registry
+            .discover(&signal, &identity, DiscoveryAxis::Structural)
+            .expect("discovered")
+            .candidate_id
+    }
+
+    #[test]
+    fn the_settled_rows_are_the_rows_the_full_restatement_gave() {
+        let mut registry = CandidateRegistry::new();
+        let mut book = Book::default();
+
+        let ids: Vec<CandidateId> = (1..=6)
+            .map(|n| discover(&mut registry, &format!("KRX:00000{n}"), 100))
+            .collect();
+        assert_eq!(book.tick(&registry), 6);
+        assert_eq!(book.tick(&registry), 0);
+        assert!(book.settled.is_empty(), "nothing closed");
+
+        // Moves and closes: the moved and the closed rows, then nothing.
+        registry
+            .advance(&ids[0], CandidateState::Observing, 200)
+            .expect("observing");
+        for id in &ids[1..4] {
+            registry
+                .close(id, CandidateTerminalReason::ThesisInvalidated, 300)
+                .expect("closed");
+        }
+        assert_eq!(book.tick(&registry), 4);
+        assert!(
+            book.settled.is_empty(),
+            "a written row settles a tick later"
+        );
+        assert_eq!(book.tick(&registry), 0);
+        assert_eq!(book.settled.len(), 3, "the three closed rows");
+
+        // A new epoch of a closed identity is a new record; a settled row stays out.
+        let reopened = discover(&mut registry, "KRX:000002", 400);
+        assert_ne!(reopened, ids[1]);
+        registry
+            .close(&ids[0], CandidateTerminalReason::ThesisInvalidated, 500)
+            .expect("closed");
+        assert_eq!(book.tick(&registry), 2);
+        assert_eq!(book.tick(&registry), 0);
+        assert_eq!(book.settled.len(), 4);
+
+        // The committed rows read again (a resync): `settled` is emptied with them, and a closed
+        // record whose row the read does not hold is restated.
+        book.committed.remove(ids[2].as_str());
+        book.settled.clear();
+        assert_eq!(book.tick(&registry), 1);
+        assert_eq!(book.tick(&registry), 0);
+        assert_eq!(book.settled.len(), 4);
     }
 }
