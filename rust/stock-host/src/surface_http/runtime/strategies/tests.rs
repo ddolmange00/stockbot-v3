@@ -170,7 +170,11 @@ fn the_words_follow_the_code_not_the_package_comments() {
     assert!(s03["MANAGE"].contains("1/3"), "{}", s03["MANAGE"]);
     assert!(s03["MANAGE"].contains("최대 3번"), "{}", s03["MANAGE"]);
     assert!(s03["ADMIT"].contains("종목 등급 S·A"), "{}", s03["ADMIT"]);
-    assert!(s03["ADMIT"].contains("AI 최종 후보만"), "{}", s03["ADMIT"]);
+    assert!(
+        s03["ADMIT"].contains("AI 최종 후보(AI 판정이 없으면 규칙대로)만 받는다"),
+        "{}",
+        s03["ADMIT"]
+    );
 
     // A breakout rests inside its base (2026-10-28), not a print at the pivot.
     let brk = ir("S04_SWING_BREAKOUT", "1.14.0");

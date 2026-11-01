@@ -608,21 +608,25 @@ fn ratio(ppm: u32) -> String {
 /// `SETUP_SCENARIO_FACTORY_V1`) passes the stock grades only (`cardless_stock_grade_refusal`).
 fn admit(ir: &NormalizedStrategyIr, grades: &EntryGrades) -> Said {
     if human(ir) {
-        return Ok("사람이 낸 주문만 — 러너의 등급 · AI 관문을 지나지 않는다.".to_owned());
+        return Ok("사람이 낸 주문만 받는다 — 러너의 등급 · AI 관문을 지나지 않는다.".to_owned());
     }
     let mut parts: Vec<String> = Vec::new();
-    match &ir.entry.stock_grades {
-        Some(codes) if !codes.is_empty() => parts.push(format!("종목 등급 {}", codes.join("·"))),
-        Some(_) | None => parts.push("종목 등급 관문 없음(이 판이 선언하지 않음)".to_owned()),
+    if let Some(codes) = ir.entry.stock_grades.as_ref().filter(|c| !c.is_empty()) {
+        parts.push(format!("종목 등급 {}", codes.join("·")));
     }
     if ScenarioFactory::of(ir) == Ok(ScenarioFactory::SetupV2) {
         parts.push(format!("셋업 카드 등급 {}(배포 설정)", grades.spelled()));
-        parts.push("AI 최종 후보만(AI 판정이 없으면 규칙대로)".to_owned());
-        Ok(format!("{}.", parts.join(" · ")))
-    } else {
-        Ok(format!(
-            "{} — 셋업 카드를 매기지 않는 판이라 카드 등급 · AI 관문은 지나지 않는다.",
-            parts.join(" · ")
-        ))
+        parts.push("AI 최종 후보(AI 판정이 없으면 규칙대로)".to_owned());
+        return Ok(format!("새 진입은 {}만 받는다.", parts.join(" · ")));
     }
+    if parts.is_empty() {
+        return Ok(
+            "새 진입에 등급 관문이 없다 — 이 판은 종목 등급도 셋업 카드도 매기지 않는다."
+                .to_owned(),
+        );
+    }
+    Ok(format!(
+        "새 진입은 {} 만 받는다 — 셋업 카드를 매기지 않는 판이라 카드 등급 · AI 관문은 지나지 않는다.",
+        parts.join(" · ")
+    ))
 }
