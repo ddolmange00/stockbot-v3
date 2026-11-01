@@ -163,7 +163,10 @@ const IDLE_HEAVY_INTERVAL_NS: i64 = 1_000_000_000;
 /// ([`IdlePacer::due`]).
 #[derive(Clone, Copy, Debug, Default)]
 struct IdleFacts {
-    /// The service is `READY` or `DEGRADED`, unfenced: not booting, recovering or draining.
+    /// The service is `READY`, `DEGRADED` or `RECOVERING`, unfenced: not starting, draining or
+    /// stopped. `RECOVERING` counts: a runtime booted while every market is closed may not see
+    /// its truth healthy before the next open, and the sweep it is waiting on still runs once a
+    /// second.
     steady: bool,
     /// Every market the service's accounts trade is `CLOSED` by its calendar — no regular,
     /// pre-, after-market or NXT session in which an order works or a fill comes. A calendar
@@ -222,8 +225,9 @@ fn host_idle_facts(snapshot: &crate::service::Snapshot) -> (bool, bool) {
     )
 }
 
-/// [`host_idle_facts`] of the snapshot's fields: steady = `READY` or `DEGRADED` and unfenced; in
-/// flight = an order working or awaiting its broker, a frame unacknowledged, a reconcile asked.
+/// [`host_idle_facts`] of the snapshot's fields: steady = `READY`, `DEGRADED` or `RECOVERING` and
+/// unfenced; in flight = an order working or awaiting its broker, a frame unacknowledged, a
+/// reconcile asked.
 const fn host_facts(
     state: ServiceState,
     fenced: bool,
@@ -231,7 +235,11 @@ const fn host_facts(
     unacked_frames: u64,
     reconcile_requests: u64,
 ) -> (bool, bool) {
-    let steady = !fenced && matches!(state, ServiceState::Ready | ServiceState::Degraded);
+    let steady = !fenced
+        && matches!(
+            state,
+            ServiceState::Ready | ServiceState::Degraded | ServiceState::Recovering
+        );
     let in_flight = pending.pending_orders > 0 || unacked_frames > 0 || reconcile_requests > 0;
     (steady, in_flight)
 }
@@ -3933,10 +3941,11 @@ mod tests {
     }
 
     /// DESK-1101 P3-1: the host's own facts — a working or unanswered order, an unacknowledged
-    /// frame, a reconcile asked — are in flight; a booting, draining or fenced service is not
-    /// steady.
+    /// frame, a reconcile asked — are in flight; a starting, draining, stopped or fenced service
+    /// is not steady.
     #[test]
-    fn the_hosts_pending_work_is_in_flight_and_only_ready_or_degraded_is_steady() {
+    fn the_hosts_pending_work_is_in_flight_and_a_starting_draining_or_fenced_service_is_not_steady()
+    {
         use super::host_facts;
         use stock_runtime::lifecycle::{PendingWork, ServiceState};
         let clear = PendingWork::NONE;
@@ -3948,9 +3957,12 @@ mod tests {
             host_facts(ServiceState::Degraded, false, clear, 0, 0),
             (true, false)
         );
+        assert_eq!(
+            host_facts(ServiceState::Recovering, false, clear, 0, 0),
+            (true, false)
+        );
         for state in [
             ServiceState::Starting,
-            ServiceState::Recovering,
             ServiceState::Draining,
             ServiceState::Stopped,
         ] {
