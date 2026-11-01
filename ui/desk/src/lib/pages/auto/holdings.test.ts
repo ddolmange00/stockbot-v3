@@ -8,7 +8,7 @@ import { parseRuntimeDetail, type HoldingRow, type RuntimePortfolioData } from '
 import type { PortfolioRiskData } from '../../data/portfolioRisk';
 import type { BoardLot, ScenarioBoardData } from '../../data/scenarioBoard';
 import type { LotValuation } from '../../data/valuation';
-import { agoText, holdingFacts, holdingLines, holdingRow, holdingsHead } from './holdings';
+import { agoText, axisLevels, holdingLines, holdingRow, holdingsHead, labelSlots, recordFacts, riskFacts } from './holdings';
 
 const NOW = Date.parse('2026-10-16T05:12:30.000Z');
 
@@ -322,18 +322,100 @@ describe('폰 — 보유 한 행 + 시트(정민님 10-26 "모바일은 … 조�
     expect(holdingRow(s)).toMatchObject({ value: s.pnl.text, valueTone: 'up', note: s.pnlPct.text, noteTone: null });
   });
 
-  it('시트 = 데스크 표 칸 전부(폰 표에서 숨기던 상태 · 현재가 · 오늘 · 지수 대비 · 섹터 대비 · 베타 · 손절 · 다음 주문 · 비중 포함), 값 없는 칸은 사유가 있을 때만', () => {
-    const [s, , w] = holdingLines([SAMSUNG, HYNIX, WAITING], risk(), null, NO_WHY, NOW);
-    const labels = holdingFacts(s).map((f) => f.label);
-    for (const [label, cell] of [['상태', s.status], ['현재가', s.mark], ['오늘', s.today], ['지수 대비', s.vsIndex], ['섹터 대비', s.vsSector], ['베타', s.beta], ['손절', s.stop], ['비중', s.weight]] as const) {
-      if (cell.text || cell.tip) expect(labels).toContain(label);
-    }
-    expect(labels).toEqual(expect.arrayContaining(['평가손익', '수익률', '평단 · 손익 출처']));
-    expect(holdingFacts(s).find((f) => f.label === '평가손익')).toMatchObject({ value: s.pnl.text, tone: 'up' });
-    // 체결 전 로트 — 손익 줄 없이 진입 지정가 · 진입까지
-    const wl = holdingFacts(w).map((f) => f.label);
-    expect(wl).toContain('진입 지정가');
-    expect(wl).not.toContain('평가손익');
-    expect(holdingFacts(s).every((f) => f.value !== null || (f.why ?? '') !== '')).toBe(true);
+  it('목록 줄 = 이름 밑 전략 한국어 이름표(용어집), 상세가 읽을 로트 행 · 보드 로트를 함께 든다', () => {
+    const board = boardOf([{ id: SAMSUNG.position_id }]);
+    const [s] = holdingLines([{ ...SAMSUNG, strategy: 'S12_STRUCTURE_PULLBACK' }], risk(), board, NO_WHY, NOW);
+    expect(s.strategy).toBe('구조 눌림');
+    expect(s.row.position_id).toBe(SAMSUNG.position_id);
+    expect(s.lot?.id).toBe(SAMSUNG.position_id);
+    expect(s.lotWhy).toBeNull();
+    const [w] = holdingLines([WAITING], null, null, { risk: null, board: '시나리오 보드를 읽지 못함 — 503' }, NOW);
+    expect(w.lot).toBeNull();
+    expect(w.lotWhy).toBe('시나리오 보드를 읽지 못함 — 503');
+  });
+});
+
+describe('오른쪽 상세 · 폰 시트 — 가격 축 하나 + 위험 · 보유 기록(DESK-1101 §5-5 시안 B)', () => {
+  const boardFor = (over: Partial<BoardLot> = {}) =>
+    boardOf([
+      {
+        id: SAMSUNG.position_id,
+        levels: { e: '70000', x: '66000', h: '64000', target: '78000', h_initial: '64000', why: {} },
+        legs: [
+          { kind: 'LADDER', price: '68500', qty: '10', status: 'PLANNED', generation: 0 },
+          { kind: 'LADDER', price: '67500', qty: '10', status: 'WORKING', generation: 0 },
+          { kind: 'LADDER', price: '69500', qty: '10', status: 'FILLED', generation: 0 },
+        ],
+        r_multiple_bp: 5400,
+        ...over,
+      },
+    ]);
+  const TP = { state: 'Set', tp1: '76000', tp2: '80000', tp1_basis: 'BAND', tp2_basis: 'ATR_CAP', covers_lot: false, why: {} } as HoldingRow['tp_lines'];
+
+  it('높은 가격부터 익절 · 현재가 · 평단 · 진입 · 남은 다리 · 무효 X · 손절 H — 체결 · 취소 다리는 빼고, 위치는 최소 · 최대 비율', () => {
+    const [s] = holdingLines([{ ...SAMSUNG, tp_lines: TP, x: '66000', stop: '65000', initial_stop: '64000' }], risk(), boardFor(), NO_WHY, NOW);
+    const { levels, gaps } = axisLevels(s);
+    expect(levels.map((l) => [l.label, l.price])).toEqual([
+      ['익절 2', '80000'],
+      ['익절 1', '76000'],
+      ['현재가', '72400'],
+      ['평단', '70100'],
+      ['진입', '70000'],
+      ['사다리 다리 1', '68500'],
+      ['사다리 다리 2', '67500'],
+      ['무효 X', '66000'],
+      ['손절 H', '65000'],
+    ]);
+    expect(levels[0].pos).toBe(1);
+    expect(levels.at(-1)?.pos).toBe(0);
+    expect(levels.find((l) => l.key === 'h')?.hint).toContain('최초 64,000 → 지금 65,000');
+    expect(gaps).toEqual([]);
+  });
+
+  it('같은 가격은 한 칸(이름을 합침) · 익절선이 없으면 셋업 목표 · 둘 다 없으면 축 아래 까닭', () => {
+    const [s] = holdingLines([{ ...SAMSUNG, tp_lines: null, x: null, stop: '64000', avg_price: '70000', pnl_row: null }], risk(), boardFor(), NO_WHY, NOW);
+    const { levels } = axisLevels(s);
+    expect(levels.map((l) => l.label)).toContain('평단 · 진입');
+    expect(levels[0]).toMatchObject({ label: '목표', price: '78000', tone: 'tp' });
+    // X 는 로트 값이 없으면 보드 값
+    expect(levels.find((l) => l.tone === 'x')?.price).toBe('66000');
+    const [n] = holdingLines([{ ...SAMSUNG, tp_lines: null, tp_lines_blank_reason: '체결 뒤 첫 판정 봉 전 — 익절선을 아직 얼리지 않음' }], risk(), null, { risk: null, board: '시나리오 보드를 읽지 못함 — 503' }, NOW);
+    const g = axisLevels(n).gaps;
+    expect(g.map((x) => x.label)).toEqual(['익절', '진입 · 사다리 다리']);
+    expect(g[0].why).toBe('체결 뒤 첫 판정 봉 전');
+    expect(g[1].why).toBe('시나리오 보드를 읽지 못함');
+  });
+
+  it('글자 자리 — 가까운 칸은 아래로 밀고, 축 밖으로 나가면 위로 되민다(겹침 없음)', () => {
+    expect(labelSlots([1, 0.98, 0.5, 0], 200, 20)).toEqual([0, 20, 100, 200]);
+    const tight = labelSlots([0.02, 0.01, 0], 100, 20);
+    expect(tight).toEqual([60, 80, 100]);
+    for (let i = 1; i < tight.length; i++) expect(tight[i] - tight[i - 1]).toBeGreaterThanOrEqual(20);
+  });
+
+  it('위험 = 위험 예산의 로트 몫(손절 시 손실은 음수 · 하락 색) · R 배수 · 강약 칸 — 로트 몫이 없으면 사유 머리말', () => {
+    const [s] = holdingLines([SAMSUNG], risk(), boardFor(), NO_WHY, NOW);
+    const pos = { position_id: SAMSUNG.position_id, instrument_id: 'KR_005930', frozen_1r: '60000', committed_risk: '90000', at_stop_risk: '54000', blank_reason: null };
+    const f = riskFacts(s, pos, null);
+    expect(f.slice(0, 4).map((x) => [x.label, x.value, x.tone ?? null])).toEqual([
+      ['손절 시 손실', '−54,000', 'down'],
+      ['동결 1R', '60,000', null],
+      ['걸린 주문 포함 위험', '90,000', null],
+      ['R 배수', '+0.54R', 'up'],
+    ]);
+    expect(f.map((x) => x.label)).toEqual(expect.arrayContaining(['비중', '베타', '오늘', '지수 대비', '섹터 대비']));
+    const none = riskFacts(s, null, '위험 예산을 읽지 못함 — 러너 원천 없음');
+    expect(none[0]).toMatchObject({ label: '손절 시 손실', value: null, why: '위험 예산을 읽지 못함' });
+    expect(none.every((x) => x.value !== null || (x.why ?? '') !== '')).toBe(true);
+  });
+
+  it('보유 기록 = 상태 · 다음 주문 · 섹터 · 슬리브 · 출처, 체결 전 로트는 진입까지(손실 · 1R 줄 없음)', () => {
+    const [s, w] = holdingLines([SAMSUNG, WAITING], risk(), boardFor(), NO_WHY, NOW);
+    const labels = recordFacts(s).map((f) => f.label);
+    expect(labels[0]).toBe('상태');
+    expect(labels).toEqual(expect.arrayContaining(['다음 주문', '섹터 · 슬리브', '평단 · 손익 출처']));
+    expect(recordFacts(w).map((f) => f.label)).toContain('진입까지');
+    expect(riskFacts(w, null, null).map((f) => f.label)).not.toContain('손절 시 손실');
+    expect(recordFacts(s).every((f) => f.value !== null || (f.why ?? '') !== '')).toBe(true);
   });
 });

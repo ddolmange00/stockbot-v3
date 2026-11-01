@@ -1,12 +1,13 @@
 <script lang="ts">
   /**
-   * 자동매매 › 포트폴리오 · 섹터 · 보유(TERDIEN v2 시안 V2AutoSetups, 2026-10-21 — DESK-1101 §5-10 으로 후보에서 옮김) — 섹터별 보유 종목 수 · 평가 비중은 `ui.portfolio_risk.v1`
-   * `sectors[]`(러너 장부 — 시장 기본(모의) 계좌, 요청 때 읽음) 그대로. 상한 값 · 주문 대기 · 열린 후보의 섹터는 서버가 싣지 않는다 — 러너 계획기는
-   * 상한을 미진입 조건 `SECTOR_HOLD_CAP{sector,held}` 로만 내보냈고, 러너 기록 세대 29부터 미진입 기록을 저장하지 않아 보류된 후보 이름도
-   * 옮길 원천이 없다. 그래서 칸(빈 자리 · n/5 · 보류 이름)을 그리지 않는다. 화면이 상한을 세거나 판정하지 않는다.
+   * 자동매매 › 포트폴리오 · 섹터 · 보유(TERDIEN v2 시안 V2AutoSetups, 2026-10-21 — DESK-1101 §5-10 으로 후보에서 옮김) — 섹터별 보유 종목 수 · 평가 비중 ·
+   * 평가액과 비중 도넛은 `ui.portfolio_risk.v1` `sectors[]`(러너 장부 — 시장 기본(모의) 계좌) 그대로. 답은 PortfolioTab 이 한 번 읽어 넘긴다(보유
+   * 목록 · 포트 위험과 같은 답 — 두 번 읽지 않는다). 섹터 노출은 이 구획 한 곳(포트 위험의 섹터 도넛을 합침 — 같은 사실 두 정본 금지).
+   * 상한 값 · 주문 대기 · 열린 후보의 섹터는 서버가 싣지 않는다 — 러너 계획기는 상한을 미진입 조건 `SECTOR_HOLD_CAP{sector,held}` 로만 내보냈고,
+   * 러너 기록 세대 29부터 미진입 기록을 저장하지 않아 보류된 후보 이름도 옮길 원천이 없다. 그래서 칸(빈 자리 · n/5 · 보류 이름)을 그리지 않는다.
+   * 화면이 상한을 세거나 판정하지 않는다.
    */
-  import { requestRuntime } from '../../data/client.svelte';
-  import type { PortfolioRiskEnvelope } from '../../data/portfolioRisk';
+  import type { PortfolioRiskData } from '../../data/portfolioRisk';
   import type { FetchError } from '../../data/protocol';
   import type { RuntimeMarket } from '../../data/runtime';
   import PhoneAlloc from '../../widgets/PhoneAlloc.svelte';
@@ -14,39 +15,34 @@
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import { viewport } from '../../shell/viewport.svelte';
   import Section from './Section.svelte';
+  import { donutArcs } from './view';
 
-  let { market, trigger }: { market: RuntimeMarket; trigger: string } = $props();
+  let {
+    market,
+    d,
+    error = null,
+    onretry,
+  }: {
+    market: RuntimeMarket;
+    /** 그 시장의 포트 위험 답(부모가 읽음) — 받는 중이면 null. */
+    d: PortfolioRiskData | null;
+    error?: FetchError | null;
+    onretry: () => void;
+  } = $props();
 
-  let env = $state.raw<PortfolioRiskEnvelope | null>(null);
-  let error = $state<FetchError | null>(null);
-  let seq = 0;
-
-  function load() {
-    const mine = ++seq;
-    void requestRuntime({ kind: 'portfolioRisk', market }).then((outcome) => {
-      if (mine !== seq) return;
-      if (outcome.kind === 'error') {
-        error = outcome.error;
-        return;
-      }
-      error = null;
-      if (outcome.env.schema === 'ui.portfolio_risk.v1') env = outcome.env;
-    });
-  }
-
-  $effect(() => {
-    void trigger;
-    load();
-  });
-
-  const d = $derived(env !== null && env.data.market === market ? env.data : null);
   const max = $derived(Math.max(1, ...(d?.sectors ?? []).map((s) => s.holdings)));
   const pctText = (bp: number | null) => (bp === null ? '—' : `${(bp / 100).toFixed(1)}%`);
+  const digits = $derived(market === 'KR' ? 0 : 2);
+  const money = (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v).toLocaleString('ko-KR', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+  /** 섹터 조각 — 무채색 단계(색은 등락에만 쓴다). */
+  const arcs = $derived(d ? donutArcs(d.sectors.map((s) => ({ key: s.id, share_bp: s.weight_bp }))) : []);
+  const order = $derived(new Map((d?.sectors ?? []).map((s, i) => [s.id, i])));
+  const shade = (i: number) => `color-mix(in srgb, var(--ink) ${Math.max(18, 92 - i * 14)}%, transparent)`;
 </script>
 
-<Section dense id="{market}-sectors" title="섹터 · 보유" meta={d ? { tone: 'muted', text: `보유 ${d.summary.holdings}종목` } : null}>
+<Section dense id="{market}-sectors" title="섹터 · 보유" meta={d ? { tone: 'muted', text: `보유 ${d.summary.holdings}종목`, tip: d.rules.sector } : null}>
   {#if error && !d}
-    <ErrorState {error} onretry={load} compact />
+    <ErrorState {error} {onretry} compact />
   {:else if !d}
     <SkLines lines={4} />
   {:else}
@@ -59,23 +55,78 @@
         items={d.sectors.map((s) => ({ key: s.id, label: s.name, pct: s.weight_bp === null ? 0 : s.weight_bp / 100, aside: `${s.holdings}종목`, value: pctText(s.weight_bp) }))}
       />
     {:else}
-      <div class="sx head" aria-hidden="true"><span>섹터</span><span>보유</span><span class="r">평가 비중</span></div>
-      {#each d.sectors as s (s.id)}
-        <div class="sx">
-          <span>{s.name}</span>
-          <span class="cnt"><span class="meter" aria-hidden="true"><i style:width="{(s.holdings / max) * 100}%"></i></span><span class="tnum r">{s.holdings}</span></span>
-          <span class="tnum r">{pctText(s.weight_bp)}</span>
+      <div class="board">
+        <svg class="donut" viewBox="0 0 100 100" role="img" aria-label="섹터별 평가 비중">
+          <circle cx="50" cy="50" r="42" class="track" />
+          {#each arcs as a (a.key)}<path d={a.d} class="arc" style:stroke={shade(order.get(a.key) ?? 0)} />{/each}
+          <text x="50" y="48" class="c1">평가액</text>
+          <text x="50" y="58" class="c2 tnum">{money(d.summary.market_value_total)}</text>
+        </svg>
+        <div class="rows">
+          <div class="sx head" aria-hidden="true"><span>섹터</span><span>보유</span><span class="r">비중</span><span class="r">평가액</span></div>
+          {#each d.sectors as s, i (s.id)}
+            <div class="sx">
+              <span class="nm"><i class="sw" style:background={shade(i)} aria-hidden="true"></i>{s.name}</span>
+              <span class="cnt"><span class="meter" aria-hidden="true"><i style:width="{(s.holdings / max) * 100}%"></i></span><span class="tnum r">{s.holdings}</span></span>
+              <span class="tnum r">{pctText(s.weight_bp)}</span>
+              <span class="tnum r">{money(s.market_value)}</span>
+            </div>
+          {/each}
         </div>
-      {/each}
+      </div>
     {/if}
   {/if}
 </Section>
 
 <style>
+  .board {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 20px;
+    align-items: flex-start;
+  }
+
+  .rows {
+    flex: 1 1 260px;
+    min-width: 0;
+  }
+
+  .donut {
+    width: 112px;
+    height: 112px;
+    flex: none;
+  }
+
+  .donut .track {
+    fill: none;
+    stroke: var(--line);
+    stroke-width: 1;
+  }
+
+  .donut .arc {
+    fill: none;
+    stroke-width: 9;
+    stroke-linecap: butt;
+  }
+
+  .donut text {
+    text-anchor: middle;
+    fill: var(--ink);
+  }
+
+  .donut .c1 {
+    font-size: 7px;
+    fill: var(--ink3);
+  }
+
+  .donut .c2 {
+    font-size: 8px;
+  }
+
   .sx {
     display: grid;
-    grid-template-columns: minmax(90px, 1fr) minmax(120px, 1.4fr) 72px;
-    gap: 14px;
+    grid-template-columns: minmax(80px, 1.2fr) minmax(80px, 1fr) 56px minmax(84px, auto);
+    gap: 12px;
     align-items: center;
     padding: 7px 0;
     border-bottom: 1px solid var(--line);
@@ -88,24 +139,37 @@
     color: var(--ink3);
   }
 
+  .nm {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .sw {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 6px;
+    border-radius: 50%;
+  }
+
   .cnt {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 28px;
-    gap: 10px;
+    grid-template-columns: minmax(0, 1fr) 24px;
+    gap: 8px;
     align-items: center;
   }
 
   .meter {
     position: relative;
     height: 6px;
-    border-radius: 3px;
+    border-radius: 4px;
     background: var(--s3);
   }
 
   .meter i {
     position: absolute;
     inset: 0 auto 0 0;
-    border-radius: 3px;
+    border-radius: 4px;
     background: var(--ink2);
   }
 

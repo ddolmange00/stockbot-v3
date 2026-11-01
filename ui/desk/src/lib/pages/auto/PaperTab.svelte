@@ -2,8 +2,8 @@
   /**
    * 자동매매 · 모의투자 — 2026-10-04 대표님 "자동매매 페이지 안에 탭 하나 신설해서 모의투자 현황 볼 수 있게".
    * 1단계: 계좌 선택형 조회(§16 `ui.runtime_account.v1` `accounts[]` 에서 서버가 KIS 모의투자로 정한 계좌, 장부는 `?account=`).
-   * 2단계(DESK2): 맨 위 = 대회 수익률 · 수상 조건 4개(`ui.runtime_paper.v1` `contest`), 그 아래 모의 venue 상태 · 브로커 현금,
-   * 주문 · 체결 기록(LedgerBook — 보유 로트는 위 보유 · 주문 표 한 곳에만), 확인 필요 주문 · 대사 불일치. (Shadow 대비 비교는 Shadow 계좌 퇴역으로 없앴다 — 정민님 2026-10-21.)
+   * 2단계(DESK2): 대회 수익률 · 수상 조건 4개(`ui.runtime_paper.v1` `contest`) | 확인 필요 주문 · 대사 불일치 — 포트폴리오 맨 아래 한 줄.
+   * 주문 · 체결 기록(LedgerBook)은 자동매매 › 수익으로 옮겼다(DESK-1101 §5-10). (Shadow 대비 비교는 Shadow 계좌 퇴역으로 없앴다 — 정민님 2026-10-21.)
    * 러너 쪽(LIVE-13 후속): 러너 상태 파일 `paper_account_status.json` 투영(`ui.runtime_paper_accounts.v1`) — 계좌가 없을 때의
    * "모의 계좌 미선언"과 그 사유, 계좌마다 러너 편입 · 제외와 사유, 장부 개설 기록. 계좌 목록이 KIS 모의투자로 싣지 않은 러너 · 선언
    * 계좌도 숨기지 않는다(데스크와 자동매매가 어긋나는 자리).
@@ -31,19 +31,16 @@
     paperPath,
     parseAccountList,
     parsePaperAccountsModel,
-    parsePaperBook,
     parsePaperModel,
     signedText,
     groupDivergence,
     type AccountSelection,
     type Condition,
     type PaperAccountsEnvelope,
-    type PaperBook,
     type PaperEnvelope,
     type VenueAccount,
   } from './paper';
   import Section from './Section.svelte';
-  import LedgerBook from './LedgerBook.svelte';
   import { MARKET_WORD, decimalDirection, decimalText, moneyText } from './view';
   import Segmented from '../../widgets/Segmented.svelte';
   import Sheet from '../../shell/Sheet.svelte';
@@ -66,8 +63,6 @@
   let listSeq = 0;
 
   let chosen = $state<string | null>(null);
-  let book = $state.raw<PaperBook | null>(null);
-  let bookError = $state.raw<RequestError | null>(null);
   let paperModel = $state.raw<PaperEnvelope | null>(null);
   let paperError = $state.raw<RequestError | null>(null);
   let bookSeq = 0;
@@ -113,18 +108,9 @@
   /** 러너 상태 파일 투영(서버 판정 그대로) · 고른 계좌의 러너 줄 · 계좌 목록에 모의투자로 없는 러너 · 선언 계좌. */
   const rm = $derived(runnerModel?.data ?? null);
 
-  /** 고른 계좌의 두 응답(장부 · 모의 모델)을 함께 다시 읽는다 — 늦게 온 이전 계좌 응답은 버린다. */
+  /** 고른 계좌의 모의 모델을 다시 읽는다 — 늦게 온 이전 계좌 응답은 버린다. */
   function loadAccount(account: VenueAccount) {
     const mine = ++bookSeq;
-    void requestJson(accountPath(account.market, account.account_id), { method: 'GET' }, parsePaperBook).then((got) => {
-      if (mine !== bookSeq) return;
-      if (got.ok) {
-        book = got.value;
-        bookError = null;
-      } else {
-        bookError = got.error;
-      }
-    });
     void requestJson(paperPath(account.market, account.account_id), { method: 'GET' }, parsePaperModel).then((got) => {
       if (mine !== bookSeq) return;
       if (got.ok) {
@@ -142,7 +128,6 @@
   $effect(() => {
     void snapshots;
     if (selectedKey === null) {
-      book = null;
       paperModel = null;
       return;
     }
@@ -153,7 +138,6 @@
   const mineOf = <T extends { data: { account_id: string | null; market: RuntimeMarket } }>(x: T | null): T | null =>
     x !== null && selected !== null && x.data.account_id === selected.account_id && x.data.market === selected.market ? x : null;
 
-  const shown = $derived(book !== null && selected !== null && book.selection.account_id === selected.account_id && book.env.data.market === selected.market ? book : null);
   const pm = $derived(mineOf(paperModel)?.data ?? null);
 
   function errorText(e: RequestError): string {
@@ -215,8 +199,14 @@
   {#if !loaded}
     <SkLines lines={6} />
   {:else}
-    <!-- 요약(맨 위): 대회 수익률 · 수상 조건 4개 -->
-    <div class="summary">
+    {#if paper.length > 1}
+      <!-- 계좌 고르기 = 데스크 공용 세그먼트(선택 표시는 하나 — 정민님 10-25). -->
+      <Segmented label="모의투자 계좌" options={paper.map((a) => ({ id: accountKey(a), label: `${MARKET_WORD[a.market]} ${a.account_id}` }))} value={selected ? accountKey(selected) : ''} onchange={(k) => (chosen = k)} />
+    {/if}
+
+    <!-- 한 줄: 대회 수익률 · 수상 조건 4개 | 확인 필요 주문 · 대사 불일치 -->
+    <div class="pgrid">
+    <div class="summary g7">
       {#if paper.length === 0}
         {#if paperAll.length > 0}
           <!-- 다른 시장에는 모의 계좌가 있다 — 이 시장이 비는 까닭은 서버 계좌 목록 그대로(계좌 등록은 운영 승인 사항). -->
@@ -293,26 +283,9 @@
       {/if}
     </div>
 
-    {#if paper.length > 1}
-      <!-- 계좌 고르기 = 데스크 공용 세그먼트(선택 표시는 하나 — 정민님 10-25). -->
-      <Segmented label="모의투자 계좌" options={paper.map((a) => ({ id: accountKey(a), label: `${MARKET_WORD[a.market]} ${a.account_id}` }))} value={selected ? accountKey(selected) : ''} onchange={(k) => (chosen = k)} />
-    {/if}
-
     {#if selected}
-      {#if bookError && !shown}
-        <p class="dim"><span use:tip={errorText(bookError)}>주문 · 체결 기록을 받지 못함</span> <button type="button" class="link" onclick={() => selected && loadAccount(selected)}>다시</button></p>
-      {:else if !shown}
-        <SkLines lines={6} />
-      {:else}
-        {@const d = shown.env.data}
-        <!-- 정민님 10-23 "아예 지워 필요없으니까" — 모의 venue · 브로커 현금 · 러너 편입/장부 개설 구획 삭제. 계좌 상태는 커맨더센터 · 맨 위 운용 배지가 말한다. -->
-        <div class="pgrid">
-        <div class="g7"><Section dense id="paper-book" title="주문 · 체결 기록">
-          <LedgerBook {d} />
-        </Section></div>
-
         {#if paperError && !pm}
-          <p class="dim g5" use:tip={errorText(paperError)}>확인 필요 주문 · 불일치를 받지 못함</p>
+          <p class="dim g5" use:tip={errorText(paperError)}>확인 필요 주문 · 불일치를 받지 못함 <button type="button" class="link" onclick={() => selected && loadAccount(selected)}>다시</button></p>
         {/if}
         {#if pm}
           <div class="g5"><Section dense id="paper-unknown" title="확인 필요 주문 · 대사 불일치">
@@ -366,12 +339,11 @@
               </ul>
             {/if}
           </Section></div>
+        {:else if !paperError}
+          <div class="g5"><SkLines lines={4} /></div>
         {/if}
-
-        </div>
-
-      {/if}
     {/if}
+    </div>
   {/if}
   {#if viewport.narrow}
     <Sheet open={sheetOpen && sheet !== null} onclose={() => (sheetOpen = false)} label="{sheet?.title ?? '모의투자'} 자세히">
@@ -543,7 +515,7 @@
     gap: 18px 28px;
   }
 
-  .pgrid > div {
+  .pgrid > * {
     min-width: 0;
   }
 
@@ -559,13 +531,13 @@
     grid-column: span 7;
   }
 
-  /* 확인 필요 구획이 없으면(모의 계좌 모델 없음) 장부가 전폭. */
+  /* 확인 필요 구획이 없으면(모의 계좌 없음) 대회 줄이 전폭. */
   .g7:last-child {
     grid-column: 1 / -1;
   }
 
   @media (max-width: 1100px) {
-    .pgrid > div {
+    .pgrid > * {
       grid-column: 1 / -1;
     }
   }
