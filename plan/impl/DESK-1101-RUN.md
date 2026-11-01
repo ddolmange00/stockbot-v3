@@ -165,7 +165,7 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
   - 시험(맥): 10-28 이전 로트의 B 종목 다리 = 보류 → 손절 이탈 때 111주 전량 매도 · 세션 중 A→B = 다음 다리 보류, 청산 222주 · B 주 진입 보류 · S/A 그대로 · 불타기 보류 중 손절 올림(1,502)과 이탈 매도(100) 그대로 · 매도·올림은 g19c6a 에 걸리지 않음. starter_ladder 54 · manage 229 · tables_gate 19 · stock-features 99 · composition 125.
   - 위험: 등급 없음도 보류(진입과 같음) — 스토리·등급 원천이 멈추면 시스템 추가 매수 전부 멈춤. 이미 증권사에 걸린 다리는 등급이 떨어져도 취소하지 않음(보낼 때 판단).
 
-- [ ] **P0-5 리포트 작성기 등록** — Traces: C2. `scripts/ops/deploy/register-g4-tasks.ps1 -Apply -Only report_worker`, 그리고 등록 스크립트를 설치 단계(deploy `-Step` 목록)에 묶어 새 작업이 다시 빠지지 않게. 수락: `\STOCK\STOCK Desk report-worker` Ready, `report_requests.sqlite` worker 행 갱신, 데스크 "작성기 응답 없음" 0.
+- [x] **P0-5 리포트 작성기 등록** — Traces: C2. — **수락 11-02**: 설치 20261102d 단계 l 등록 · 작업 Ready → 07:00 첫 실행(결과 코드 = 실행 중) · `report_requests.sqlite` worker 행 07:03 갱신(pid 35548, 엔진 UNKNOWN_YET = 아직 요청 없음, 모델 claude-sonnet-5-5). `scripts/ops/deploy/register-g4-tasks.ps1 -Apply -Only report_worker`, 그리고 등록 스크립트를 설치 단계(deploy `-Step` 목록)에 묶어 새 작업이 다시 빠지지 않게. 수락: `\STOCK\STOCK Desk report-worker` Ready, `report_requests.sqlite` worker 행 갱신, 데스크 "작성기 응답 없음" 0.
 
   #### 세부 (11-01)
   - 시험 실행(적용 없음) 결과: 유일한 거부 사유 = `C:\stock\bin\report-worker.cmd` 없음(런북 8-4 복사 목록 — 설치 단계가 복사하지 않음). 실행 파일 조건(`ENTRY_OPINION`)·설정 조건은 통과. 관리자 권한 불필요(RunLevel Limited).
@@ -368,11 +368,14 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
   - 10 s = 리드 결정: 1 s 는 틱 ~300 ms + sweep ~39 ms 로 코어 ~34 %(추산), 10 s 는 ~3.4 %. 걸리는 간격 중 가장 짧은 것 = TP lease 30 s · 데스크 stale 30 s(데스크 러너 생존 = 매 루프 health 문서 15 s, 영향 없음).
   - **한계**: 평일은 국장 08–20 KST 와 미장 04–20 ET(겨울 18:00–10:00 KST)가 24시간을 덮어 조절이 주말(토 10:00–월 08:00 KST)·휴장일에만 걸림. 평일 밤 러너 CPU 는 틱 비용 자체(~300–570 ms 연속)를 줄여야 함 — 남은 일.
   - 시험: `--lib local::` 7 · `--test runner` 65 · `runner_seam` 36 · `process_service` 12 · clippy 0. 수락 측정 = 다음 주말 장 닫힘 30분.
+  - 11-02 설치 뒤 실측(두 시장 닫힘, 60 s CPU): 06:56 execd 3.6 % · execd-live 3.8 % · 러너 36 %(SHADOW_SLOW_STEP runner_tick 1.3–5.4 s, 부팅 직후) · 데스크 76 % / 07:02 execd 4.6 % · execd-live 3.8 % · 러너 13.7 % · 데스크 46 %.
+  - **데스크 읽기 미해결**: `OPEN_CENSUS` io read_bytes 분당 5.3–5.7 GB(~90 MB/s, 설치 전 03:1x 는 6.6–7.3 GB). `IMPORTER_GATE` runtime 분당 read 12–15 · kept 13–17, 사유 `pages` — 러너가 10 s 마다 runtime.sqlite 페이지를 커밋하면 데스크가 244 MB 저장소를 다시 읽음. 고칠 곳 = 데스크가 바뀐 표만 읽기(또는 러너가 유휴 틱에 바뀐 것 없으면 쓰지 않기). 데스크 importer 틱 p50 0.8–0.9 s · 첫 틱 369 s.
 - [ ] **P3-2 데스크 첫 적재(O4)** — 첫 화면 저장본 즉시, 첫 틱 < 20 s.
 - [ ] **P3-3 메모리(O5)** — 데스크 private < 2 GB(분해 → 큰 것부터), 러너 예산 근거 재검토.
   #### 세부 (11-02 04:5x, 코드 변경 없음)
   - D1 월 색인 = 데스크 6.7 GB 중 ~1 GB(현재 세대 D1 20.7 M 행 × `Packed` 48 B; 최근 24개월 208 MB · 그 이전 787 MB). 월 LRU 는 `assemble_daily`·`warm`·`d1_whole` 이 매번 모든 월을 요구해(일봉 차트·분봉 가격기준·setups·symbol_plan) 적중 0 · 절감 ≤ ~0.2 GB → 하지 않음.
-  - 나머지 ~5.7 GB 의 분해가 먼저: 이번 설치에 들어가는 `OPEN_CENSUS`(held rows·row_bytes·plan_bytes)로 설치 뒤 측정 → 큰 것부터. D1 색인 자체를 줄이려면 설계 변경(종목별 읽기+LRU · 옛 월 압축 · mmap) 중 택일.
+  - 나머지 ~5.7 GB 의 분해가 먼저: 이번 설치에 들어가는 `OPEN_CENSUS`(held rows·row_bytes·plan_bytes)로 설치 뒤 측정 → 큰 것부터.
+  - 11-02 07:0x 실측: 데스크 private 6.15–6.21 GB · census held = d1_index 하나(404개월 20,313,096행 row_bytes 982 MB · plan 14.5 MB). 나머지 ~5.2 GB 는 census 에 항목이 없음 → census 에 다른 보관물(관측 파일·alert_feed·GateBook·runtime 읽기 사본 등)을 더해야 분해 가능. D1 색인 자체를 줄이려면 설계 변경(종목별 읽기+LRU · 옛 월 압축 · mmap) 중 택일.
 - [ ] **P3-4 러너(O6)** — 부팅 < 120 s(intraday_seed·daily_backfill), HOST_STEP 예산 안(holds_clone).
 
   #### 세부 (wk/desk1101-boot, 11-01 측정)
