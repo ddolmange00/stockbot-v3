@@ -205,7 +205,10 @@
 //!
 //! One JSON line on stdout per run: the dates read, the rows added, re-observed and in conflict
 //! per partition. Exit 0 = done · 2 = the source refused or did not read (a part of it, for the
-//! IR notices: what was read is committed) · 3 = the lake refused · 1 = usage.
+//! IR notices: what was read is committed) · 3 = the lake refused · 1 = usage. DART's "no
+//! document" answer to a listed filing's document.xml (013 · 014) is an answer, not a refusal:
+//! dart-business, dart-risk and dart-dilution count it (no_document, and no_document_held for a
+//! receipt marked within the week, stock_filings::dart_no_document) and exit 0 for it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -1168,11 +1171,13 @@ fn dart_dilution(args: impl Iterator<Item = String>) -> ExitCode {
                     "producer": "dart-dilution", "symbols": flags.symbols.len(),
                     "symbols_without_corp": without_corp, "companies": done.companies,
                     "calls": done.calls, "decisions": done.decisions, "live": done.live,
-                    "listed": done.listed, "documents": done.documents, "failed": done.failed,
-                    "stopped": done.stopped, "left": done.left, "written": done.written,
+                    "listed": done.listed, "documents": done.documents,
+                    "no_document": done.no_document, "no_document_held": done.no_document_held,
+                    "failed": done.failed, "stopped": done.stopped, "left": done.left,
+                    "written": done.written,
                 })
             );
-            if done.failed.is_empty() && done.stopped.is_none() {
+            if done.succeeded() {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(2)
@@ -1562,13 +1567,14 @@ fn dart_business(mut args: impl Iterator<Item = String>) -> ExitCode {
                     "calls": done.calls, "bytes": done.bytes, "registry": done.registry,
                     "pages": done.pages, "listed": done.listed, "held": done.held,
                     "kept": done.kept, "no_business": done.no_business, "tagged": done.tagged,
+                    "no_document": done.no_document, "no_document_held": done.no_document_held,
                     "failed": done.failed, "stopped": done.stopped, "left": done.left,
                     "written": done.written,
                 })
             );
-            // A cap reached is a planned stop (the next run continues), not a failure.
-            let capped = matches!(done.stopped.as_deref(), Some("MAX_CALLS" | "MAX_BYTES"));
-            if done.failed.is_empty() && (done.stopped.is_none() || capped) {
+            // A cap reached is a planned stop, DART's "no document" a counted answer — neither
+            // fails the run (`Run::succeeded`).
+            if done.succeeded() {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(2)
@@ -1745,7 +1751,8 @@ fn dart_risk(args: impl Iterator<Item = String>) -> ExitCode {
             serde_json::json!({
                 "producer": "dart-risk", "symbols": flags.symbols.len(),
                 "symbols_without_corp": without_corp, "companies": corps.len(),
-                "held": held.len(), "dry_run": flags.dry_run,
+                "held": held.sections.len(), "no_document_marked": held.no_document.len(),
+                "dry_run": flags.dry_run,
             })
         );
         return ExitCode::SUCCESS;
@@ -1799,11 +1806,13 @@ fn dart_risk(args: impl Iterator<Item = String>) -> ExitCode {
                     "producer": "dart-risk", "symbols": flags.symbols.len(),
                     "symbols_without_corp": without_corp, "companies": done.companies,
                     "calls": done.calls, "held": done.held, "kept": done.kept,
-                    "no_section": done.no_section, "none": done.none, "failed": done.failed,
-                    "stopped": done.stopped, "left": done.left, "written": done.written,
+                    "no_section": done.no_section, "no_document": done.no_document,
+                    "no_document_held": done.no_document_held, "none": done.none,
+                    "failed": done.failed, "stopped": done.stopped, "left": done.left,
+                    "written": done.written,
                 })
             );
-            if done.failed.is_empty() && done.stopped.is_none() {
+            if done.succeeded() {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(2)

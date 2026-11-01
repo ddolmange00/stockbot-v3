@@ -15,10 +15,15 @@
 //!   `region`, `decoded`, `document_sha256` (of the bytes received). A filing never changes.
 //! * The lists are asked every run (a filing can come any day); a held filing is not fetched
 //!   again.
+//! * A chosen filing whose `document.xml` DART answers "no document" (`013` · `014`,
+//!   [`crate::dart_no_document`]) has no section to read, as one without the section: counted
+//!   `no_document` (not a failure, not a non-zero exit), marked `nodoc_<rcept_no>` (not asked
+//!   again for a week — `no_document_held`), and the next place is read (a 증권신고서 without a
+//!   file falls to the 사업보고서).
 //! * The client is dart-statements' (timeout, retries, spacing; status `020` and `800` stop the
 //!   run; the key's daily limit shared).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use chrono::NaiveDate;
@@ -30,8 +35,9 @@ use stock_analysis::risk_factors::{
     SECTION_INVESTMENT_RISKS, SECTION_RISK_MANAGEMENT, kr_section,
 };
 
+use crate::dart_no_document::{self as no_document, Document};
 use crate::dart_statements::{Answer, DAILY_LIMIT, SPACING, ask};
-use crate::ir_notices::{document_sha256, fetch_document, read_archive};
+use crate::ir_notices::{document_sha256, fetch_document};
 
 /// The filings' list.
 pub const LIST_URL: &str = "https://opendart.fss.or.kr/api/list.json";
@@ -50,19 +56,31 @@ pub fn key(receipt: &str) -> String {
     format!("riskdoc_{receipt}")
 }
 
-/// The receipts the cache holds.
+/// What the cache holds.
+#[derive(Clone, Debug, Default)]
+pub struct Held {
+    /// The kept sections' keys.
+    pub sections: HashSet<String>,
+    /// The receipts DART answered "no document" for: receipt → when marked
+    /// ([`crate::dart_no_document::held`]).
+    pub no_document: HashMap<String, i64>,
+}
+
+/// What the cache holds.
 ///
 /// # Errors
 ///
 /// A partition that cannot be read.
-pub fn held(lake: &Path) -> Result<HashSet<String>, String> {
-    let mut out = HashSet::new();
+pub fn held(lake: &Path) -> Result<Held, String> {
+    let mut out = Held::default();
     for bucket in 0..buckets_of("riskdoc") {
         let partition = format!("source=dart/kind=riskdoc/bucket={bucket:04}");
         let (_, rows) = docstore::read::<CacheRow>(lake, &CACHE_SPEC, &partition)
             .map_err(|e| format!("provider_cache {partition}: {e}"))?;
-        out.extend(rows.into_iter().map(|row| row.cache_key));
+        out.sections
+            .extend(rows.into_iter().map(|row| row.cache_key));
     }
+    out.no_document = no_document::held(lake)?;
     Ok(out)
 }
 
@@ -170,6 +188,10 @@ pub struct Run {
     pub kept: usize,
     /// Documents without the section looked for.
     pub no_section: usize,
+    /// Filings DART answered "no document" for this run (marked; not failures).
+    pub no_document: usize,
+    /// Filings not asked: DART answered "no document" within the week.
+    pub no_document_held: usize,
     /// Companies with neither filing in its window.
     pub none: usize,
     /// Failures, by why.
@@ -180,6 +202,14 @@ pub struct Run {
     pub left: usize,
     /// Cache entries written.
     pub written: usize,
+}
+
+impl Run {
+    /// Whether the run exits 0: no failure and no stop. DART's "no document" answers are
+    /// counted, not failures.
+    pub fn succeeded(&self) -> bool {
+        self.failed.is_empty() && self.stopped.is_none()
+    }
 }
 
 /// Reads `corps` with `key` on `today` (Seoul), at most `max_calls` requests (module doc); `now_ns`
@@ -194,7 +224,7 @@ pub async fn run(
     client: &reqwest::Client,
     key: &str,
     corps: &[String],
-    held: &HashSet<String>,
+    held: &Held,
     max_calls: usize,
     today: NaiveDate,
     now_ns: impl Fn() -> i64,
@@ -269,9 +299,13 @@ pub async fn run(
                 continue 'steps;
             };
             found_any = true;
-            if held.contains(&self::key(&filing.receipt)) {
+            if held.sections.contains(&self::key(&filing.receipt)) {
                 run.held += 1;
                 break 'steps;
+            }
+            if no_document::fresh(&held.no_document, &filing.receipt, now_ns()) {
+                run.no_document_held += 1;
+                continue 'steps;
             }
             // 2. Its document, the section cut.
             if run.calls >= max_calls {
@@ -286,9 +320,22 @@ pub async fn run(
                     continue 'corps;
                 }
             };
-            let files = match read_archive(&bytes) {
-                Ok(files) => files,
-                Err(why) => {
+            let files = match no_document::read(&bytes) {
+                Document::Files(files) => files,
+                Document::Missing(status) => {
+                    run.no_document += 1;
+                    pending.push(no_document::marker(
+                        &filing.receipt,
+                        corp,
+                        &filing.name,
+                        &filing.day,
+                        status,
+                        WRITER,
+                        now_ns(),
+                    )?);
+                    continue 'steps;
+                }
+                Document::Failed(why) => {
                     *run.failed.entry(why).or_default() += 1;
                     continue 'corps;
                 }
@@ -335,7 +382,31 @@ pub async fn run(
 mod tests {
     use serde_json::json;
 
-    use super::{Listed, bare_name, is_annual, is_registration, latest};
+    use super::{Listed, Run, bare_name, is_annual, is_registration, latest};
+
+    /// The exit (11-01: 4 filings DART has no file of made the run exit 2): "no document"
+    /// answers are counted and the run succeeds; a failure or a stop is not.
+    #[test]
+    fn no_document_answers_are_counted_and_the_run_succeeds() {
+        let only_missing = Run {
+            companies: 40,
+            held: 30,
+            kept: 6,
+            no_document: 4,
+            ..Run::default()
+        };
+        assert!(only_missing.succeeded());
+        let mut failed = only_missing.clone();
+        failed
+            .failed
+            .insert("DISCLOSURE_DART_DOCUMENT_TRANSPORT".to_owned(), 1);
+        assert!(!failed.succeeded());
+        let limited = Run {
+            stopped: Some("DISCLOSURE_DART_LIMIT".to_owned()),
+            ..Run::default()
+        };
+        assert!(!limited.succeeded());
+    }
 
     /// A filing's name: bracketed tags removed; a registration is equity or debt, not a
     /// derivative-linked one or a notice; an annual report is a 사업보고서 only.

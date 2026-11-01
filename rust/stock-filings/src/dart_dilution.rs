@@ -15,7 +15,10 @@
 //!   its `document.xml` (the IR notices' fetch, archive and decoding), kept as
 //!   `dilutiondoc_<rcept_no>` — `rcept_no`, `report_nm`, `rcept_dt`, `corp_code`, `document` (the
 //!   form's file, as decoded), `decoded`, `document_sha256` (of the bytes received). A filing never
-//!   changes (a correction is its own receipt).
+//!   changes (a correction is its own receipt). A filing whose `document.xml` DART answers "no
+//!   document" (`013` · `014`, [`crate::dart_no_document`]) is counted `no_document` (not a
+//!   failure, not a non-zero exit) and marked `nodoc_<rcept_no>`: not asked again for a week
+//!   (`no_document_held`); nothing is kept under `dilutiondoc_` for it.
 //! * The client is dart-statements' (timeout, retries, spacing; status `020` and `800` stop the
 //!   run; the key's daily limit shared).
 
@@ -28,8 +31,9 @@ use stock_analysis::dilution::{decisions, documents};
 use stock_analysis::docstore;
 use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of, entry, put};
 
+use crate::dart_no_document::{self as no_document, Document};
 use crate::dart_statements::{Answer, DAILY_LIMIT, SPACING, ask};
-use crate::ir_notices::{document_sha256, fetch_document, read_archive};
+use crate::ir_notices::{document_sha256, fetch_document};
 
 /// DS005's endpoints' base (`<endpoint>.json` appended).
 pub const DS005_URL: &str = "https://opendart.fss.or.kr/api/";
@@ -63,6 +67,9 @@ pub struct Held {
     pub decisions: HashMap<String, (i64, String)>,
     /// The kept filings' keys.
     pub documents: HashSet<String>,
+    /// The receipts DART answered "no document" for: receipt → when marked
+    /// ([`crate::dart_no_document::held`]).
+    pub no_document: HashMap<String, i64>,
 }
 
 /// Every row of a cache kind.
@@ -103,6 +110,7 @@ pub fn held(lake: &Path, corps: &[String]) -> Result<Held, String> {
             .into_iter()
             .map(|row| row.cache_key),
     );
+    held.no_document = no_document::held(lake)?;
     Ok(held)
 }
 
@@ -169,6 +177,10 @@ pub struct Run {
     pub listed: usize,
     /// Filings kept.
     pub documents: usize,
+    /// Filings DART answered "no document" for this run (marked; not failures).
+    pub no_document: usize,
+    /// Filings not asked: DART answered "no document" within the week.
+    pub no_document_held: usize,
     /// Failures, by why.
     pub failed: BTreeMap<String, usize>,
     /// Why the run stopped early.
@@ -177,6 +189,14 @@ pub struct Run {
     pub left: usize,
     /// Cache entries written.
     pub written: usize,
+}
+
+impl Run {
+    /// Whether the run exits 0: no failure and no stop. DART's "no document" answers are
+    /// counted, not failures.
+    pub fn succeeded(&self) -> bool {
+        self.failed.is_empty() && self.stopped.is_none()
+    }
 }
 
 /// Reads `corps` with `key` on `today` (Seoul), at most `max_calls` requests (module doc); `now_ns`
@@ -320,6 +340,9 @@ pub async fn run(
                 }
             }
         }
+        let before = filings.len();
+        filings.retain(|(receipt, _, _)| !no_document::fresh(&held.no_document, receipt, now_ns()));
+        run.no_document_held += before - filings.len();
         run.listed += filings.len();
         // 4. Their documents.
         for (receipt, name, day) in filings {
@@ -335,9 +358,22 @@ pub async fn run(
                     continue;
                 }
             };
-            let files = match read_archive(&bytes) {
-                Ok(files) => files,
-                Err(why) => {
+            let files = match no_document::read(&bytes) {
+                Document::Files(files) => files,
+                Document::Missing(status) => {
+                    run.no_document += 1;
+                    pending.push(no_document::marker(
+                        &receipt,
+                        corp,
+                        &name,
+                        &day,
+                        status,
+                        WRITER,
+                        now_ns(),
+                    )?);
+                    continue;
+                }
+                Document::Failed(why) => {
                     *run.failed.entry(why).or_default() += 1;
                     continue;
                 }
@@ -375,7 +411,33 @@ mod tests {
     use chrono::NaiveDate;
     use serde_json::json;
 
-    use super::{document_key, live_from, wanted};
+    use super::{Run, document_key, live_from, wanted};
+
+    /// The exit (11-01: 1 filing DART has no file of made the run exit 2): "no document"
+    /// answers are counted and the run succeeds; a failure or a stop is not.
+    #[test]
+    fn no_document_answers_are_counted_and_the_run_succeeds() {
+        let only_missing = Run {
+            companies: 40,
+            decisions: 120,
+            live: 3,
+            listed: 5,
+            documents: 4,
+            no_document: 1,
+            ..Run::default()
+        };
+        assert!(only_missing.succeeded());
+        let mut failed = only_missing.clone();
+        failed
+            .failed
+            .insert("DISCLOSURE_DOCUMENT_EMPTY".to_owned(), 1);
+        assert!(!failed.succeeded());
+        let limited = Run {
+            stopped: Some("DISCLOSURE_DART_MAINTENANCE".to_owned()),
+            ..Run::default()
+        };
+        assert!(!limited.succeeded());
+    }
 
     fn day(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("a date")

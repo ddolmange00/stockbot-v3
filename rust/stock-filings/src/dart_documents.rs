@@ -29,7 +29,7 @@ use std::path::Path;
 use chrono::NaiveDate;
 use serde_json::{Value, json};
 use stock_analysis::company_kr::dart_metrics::{
-    MAX_FILES, MAX_UNCOMPRESSED_BYTES, NO_DATA_STATUSES, PARSER_REVISION, primary_document,
+    MAX_FILES, MAX_UNCOMPRESSED_BYTES, PARSER_REVISION, primary_document,
 };
 use stock_analysis::company_kr::disclosures::{
     AUDIT_ENDPOINT, LOOKBACK_DAYS, Lists, Record, audit_cache_key, audit_report, document_receipts,
@@ -140,11 +140,10 @@ pub fn original(files: &[ArchiveFile], receipt: &str) -> Result<String, String> 
         .to_owned())
 }
 
-/// Whether a `read_archive` refusal is DART's "no document" (module doc).
+/// Whether a `read_archive` refusal is DART's "no document" (module doc; the one rule,
+/// [`crate::dart_no_document::status`]).
 pub fn no_document(why: &str) -> bool {
-    NO_DATA_STATUSES
-        .iter()
-        .any(|status| why.contains(&format!("status={status}")))
+    crate::dart_no_document::status(why).is_some()
 }
 
 /// What one run did.
