@@ -206,7 +206,19 @@ pub struct LevelMenu { pub market: Market, pub symbol: String, pub setup_id: Str
   - 시험: `note_of` 가 S/A/B/C/UNGRADED 와 근거 JSON 을 싣는다 · 같은 행 다시 쓰기 = Unchanged · 세대 31 파일 → 32 체인.
 - [ ] **P1-2 후보 장부 하나 + 이유 한 줄** — Traces: §3-1 FR-1·FR-2, P1·P3·P5. 시장·세션·종목 한 행, 단계 `OBSERVE → CANDIDATE → AI_SELECTED → ENTRY_WAIT → SIGNAL → ORDER → HELD`(+ `AI_WATCH`·`AI_REJECT`·`GATE_REFUSED`), 셋업 여러 개는 행 안 목록. 이유 한 줄 = 셋업 + 점수 카드 기여 상위 1–2 + 기다리는 조건(백엔드 문장, 레지스트리 경유). 브리핑·후보 표·종목 화면이 같은 행을 읽는다. 수락: 세 화면 숫자 일치 시험, 삼성전자류 P3 불일치 0.
 - [ ] **P1-3 레벨 메뉴 + 검증기** — Traces: §4-4. I-2 생성(존·level map·스윙·이평·ATR 배수·셋업 기본값). 검증기: 손절 < 무효 ≤ 진입 < 목표, 변동성 기반 최소 손절 거리(기존 정책 함수), 사다리 불변식(수량 비증가·가격 엄격 하강·rung 당 주문 하나), 손익비 하한 = 패키지 정책값, 기존 주문 검사. 시험: 칸마다 위반 사례 → 원래 수치 유지.
+  #### 세부·진행 (11-01)
+  - 레벨 메뉴(`report/select/facts.rs` `level_menu`, `L01`… 가격 높은 순): 데스크 D1 차트 답의 지지·저항 구간(지지 = 위 끝, 저항 = 아래 끝, 상태·강도·닿은 횟수) · 스윙 저점·고점 · 20·60·120일선 · 종가 −1/1.5/2/3 ATR · 종가 +2/3/5 ATR · 진입가 −1/1.5/2 ATR · 셋업 기본 E·X·H·목표. 메뉴 항목도 근거로 등록돼 문장 숫자 검사를 받음.
+  - 검증기(`report/select/adjust.rs`, 903633ad9): 고른 id → 가격, `ORDER`(H < X ≤ E < 목표) · `X_ROOM`(E − X ≥ 1 ATR, `X_MIN_ROOM_ATR_PPM`) · `STOP_DISTANCE`(E − H ≥ 1 ATR) · `STOP_WIDTH`(≤ 12 %, 패키지 중 가장 넓은 상한 — 패키지 자체 상한은 계획 단계 몫). 메뉴에 없는 id 는 정산 때 `KEEP`. 결과는 검수 기록 `adjust_check`(전·후·바뀐 칸·실패·손익비·위험 %). 맥 16 통과.
+  - 1단계 = 저장·표시만(러너는 원래 수치). 남은 것(2단계, 적용 시): 사다리 불변식·패키지 손익비 하한·패키지 폭 상한을 공장 v2 를 다시 지나게 해서 검사, 시나리오 판본 출처(I-5).
 - [ ] **P1-4 AI 요청 종류·묶음·프롬프트·검사기** — Traces: §4-1–4-6. 리포트 워커에 `MARKET_READ`·`CANDIDATE_REVIEW`·`PM_PASS`·`INSIGHT`·`TRADE_REVIEW` 추가, 묶음 생성(근거 id, 범위 a 금지 키 검사), 시스템 프롬프트 파일(`config/ai_selection/` 판본 관리 — 트레이더 체크리스트·확신도 정의·숫자 금지 규칙·반대 논거 필수), 스키마 강제(I-3), 검사기 확장(메뉴 id·FINAL 만 rank·PM 승격 금지). 모델 `claude-opus-5-5`, effort high, 스트리밍, `fallbacks:"default"`. 시험: 고정 묶음 + 녹화 응답(네트워크 없음)으로 파서·검사기, 금지 키 0.
+  #### 세부·진행 (11-01)
+  - 큐 종류를 늘리지 않고 시장·세션 일괄 처리로 따로 둠(`stock-surface ai-select`, `report/select/`) — 데스크 요청 큐는 종목 하나씩, 선정은 수십 종목을 마감 안에. 엔진(`report/engine.rs` `Ask`)·사용량 장부(`usage`, 요청 id `aisel-…`)·키는 워커와 같은 것.
+  - 묶음: 회사 리포트 빌더 근거(약 850개)를 후보용 약 150개로 줄임(`facts::public_evidence`) + 봇 셋업·카드·종목 등급·시나리오와 파생 수치(손절 %·손익비·종가→진입 %) + 데스크 D1 오버레이 + 레벨 메뉴 + 시장 판독 요지. 한 줄 형식(`id | 이름 | 값 | 등급 | 출처 | 시점`). 보내기 전 `out_of_scope_key`(계좌·보유·평단·손익 키 0).
+  - 시장 판독 묶음: 데스크 모델 GET(`market-direction` · `sector-flow`) — 데스크가 답하지 않으면 그 입력을 '읽지 못함'으로 적음.
+  - 검사기(`answer.rs`): 근거 id 등록·본문에 id 금지·원/달러/%/%p/bp/배/주 숫자는 인용 값과 일치(리포트의 숫자 읽기 재사용, 단위 없는 숫자 = 말로 봄) · FINAL+LOW → WATCH · 순위 정리 · 메뉴 id · 한 번 다시 쓰기 → 실패 문장 삭제 · 필수 목록 빔 = `AI_CHECK_FAILED`. PM 패스 = 강등·순위만(승격 불가).
+  - 스키마 3종(구조화 출력, 모든 객체 닫힘 시험), 예산(하루 선정 $10 = 실사용 + 진행 중 예약, 월 $200 = 최악값), 마감(국장 08:25 · 미장 08:24 ET), 과부하·속도 제한 1회 재시도, 실패 원인 → `AI_*` 코드.
+  - `INSIGHT`(종목분석 수동)·`TRADE_REVIEW`(장후)는 아직 — `INSIGHT` 는 진입 조언(ENTRY_OPINION)을 대신하므로 데스크 화면(P2-3)과 같은 설치에서 바꾼다(답 모양이 바뀌어 지금 화면이 깨지므로).
+  - 맥: 선정 모듈 16 · 격리 시험 통과 · 제 파일 clippy 0.
 - [ ] **P1-5 러너 입력 `ai_selection.v1` + 관문 + AI 시나리오 판본 + fallback** — Traces: I-4·I-5, 결정 1·5. 워커가 배치 끝에 원자 쓰기, 러너 계획 단계가 읽어 `GATE_AI_NOT_FINAL` / `AI_FALLBACK_RULE`. 계약 개정 같은 커밋: AGENTS.md:25 · ARCHITECTURE.md:25·275·278 · PLAN.md:24 BP-8 · plan/UI.md A3 · STRATEGY.md 후보 선정 절 · COMPANY-REPORT.md:10 · FIX-1025 E15/O12 문구. 시험: FINAL/WATCH/REJECT/행 없음/파일 없음/마감 초과 6사례.
   #### 세부·진행 (11-01)
   - 공유 형식·판정 `stock_strategy::playbook::ai_selection`(a375bbf05, `file_path` = 쓰는 쪽·읽는 쪽 한 경로).
