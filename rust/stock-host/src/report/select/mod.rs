@@ -84,8 +84,8 @@ const CANDIDATE_INSTRUCTION: &str = "위 묶음의 후보 하나를 판정한다
 const MARKET_INSTRUCTION: &str =
     "위 묶음으로 이번 세션의 시장을 판독한다. 스키마의 JSON 하나만 답한다.";
 const PM_INSTRUCTION: &str = "위 최종 후보들을 같은 장부의 포트폴리오로 보고 기대 우위 순서로 순위를 매긴다. \
-     같은 업종·같은 이야기로 겹치거나 상대적으로 약한 것은 keep=false 로 관심으로 내린다. 새 후보를 넣지 \
-     않는다. 스키마의 JSON 하나만 답한다.";
+     같은 재료·같은 이야기로 사실상 한 베팅인 것이 묶음 문장으로 분명할 때만 그 안의 약한 쪽을 keep=false 로 \
+     관심으로 내리고, 그 밖에는 모두 keep=true 다. 새 후보를 넣지 않는다. 스키마의 JSON 하나만 답한다.";
 
 /// The batch's arguments.
 #[derive(Clone, Debug)]
