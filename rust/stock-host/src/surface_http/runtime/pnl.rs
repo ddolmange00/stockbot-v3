@@ -4522,7 +4522,10 @@ mod tests {
         let stats = s.trade_stats(&Err(why), false);
         let all = &stats["periods"]["since_opening"];
         assert!(all["win_rate"].is_null() && all["by_setup"].is_null());
-        assert!(all["drawdown"]["amount"].is_string(), "the curve still reads");
+        assert!(
+            all["drawdown"]["amount"].is_string(),
+            "the curve still reads"
+        );
         assert!(blank::reasonless_nulls(&stats).is_empty());
     }
 
@@ -4553,25 +4556,52 @@ mod tests {
             (&all["peak"], &all["peak_session"], &all["peak_is_start"]),
             (&json!("1100"), &json!("2026-10-20"), &json!(false))
         );
-        assert_eq!((&all["trough"], &all["trough_session"]), (&json!("880"), &json!("2026-10-23")));
-        assert_eq!((&all["sessions"], &all["sessions_unvalued"]), (&json!(6), &json!(1)));
+        assert_eq!(
+            (&all["trough"], &all["trough_session"]),
+            (&json!("880"), &json!("2026-10-23"))
+        );
+        assert_eq!(
+            (&all["sessions"], &all["sessions_unvalued"]),
+            (&json!(6), &json!(1))
+        );
         assert_eq!(all["provisional"], true);
         // The week (from 10-26) starts at 10-23's 880: 1,200 → 1,150 is −50, 4.17 % of 1,200.
         let week = &stats["periods"]["week"]["drawdown"];
-        assert_eq!((&week["start"], &week["start_session"]), (&json!("CLOSE"), &json!("2026-10-23")));
-        assert_eq!((&week["amount"], &week["pct"]), (&json!("-50"), &json!("-4.17")));
+        assert_eq!(
+            (&week["start"], &week["start_session"]),
+            (&json!("CLOSE"), &json!("2026-10-23"))
+        );
+        assert_eq!(
+            (&week["amount"], &week["pct"]),
+            (&json!("-50"), &json!("-4.17"))
+        );
         // Today's change starts at 10-26's close — the peak is that starting value.
         let today = &stats["periods"]["today"]["drawdown"];
-        assert_eq!((&today["amount"], &today["peak_is_start"]), (&json!("-50"), &json!(true)));
+        assert_eq!(
+            (&today["amount"], &today["peak_is_start"]),
+            (&json!("-50"), &json!(true))
+        );
         // No sale: the counts are 0 and the rates blank with their code.
         let none = &stats["periods"]["since_opening"];
-        assert_eq!((&none["sales"], &none["realized"]), (&json!(0), &json!("0")));
-        assert_eq!(none["win_rate_blank_reason"]["reason_code"], "DESK_PNL_STATS_NO_SALES");
+        assert_eq!(
+            (&none["sales"], &none["realized"]),
+            (&json!(0), &json!("0"))
+        );
+        assert_eq!(
+            none["win_rate_blank_reason"]["reason_code"],
+            "DESK_PNL_STATS_NO_SALES"
+        );
         // Only rising: a drawdown of 0, no trough.
-        let up = series(vec![close(d(10, 20), 1_100), close(d(10, 21), 1_200)], d(10, 21));
+        let up = series(
+            vec![close(d(10, 20), 1_100), close(d(10, 21), 1_200)],
+            d(10, 21),
+        );
         let rising = up.trade_stats(&Ok(Vec::new()), false);
         let flat = &rising["periods"]["since_opening"]["drawdown"];
-        assert_eq!((&flat["amount"], &flat["pct"]), (&json!("0"), &json!("0.00")));
+        assert_eq!(
+            (&flat["amount"], &flat["pct"]),
+            (&json!("0"), &json!("0.00"))
+        );
         assert!(flat["trough"].is_null() && flat["trough_blank_reason"].is_object());
         // A curve with deposits and withdrawals in it states none.
         let mixed = up.trade_stats(&Ok(Vec::new()), true);
