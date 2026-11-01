@@ -86,7 +86,12 @@
         {/if}
       </div>
       {#if market === 'KR'}
-        <a class="deriv" href={router.href(DERIV_TAB)}>옵션 체인 · 행사가 분포 · IV 곡선은 파생 탭 →</a>
+        <!-- 옵션 해석 한 줄(서버 k200_options.reading 첫 문장 — 나머지 문장은 툴팁) + 파생 탭 이동. 체인 정본은 파생 탭. -->
+        {@const said = (desk.macroPanel.env?.data.k200_options?.reading?.lines ?? []).map((l) => l.text).filter((t): t is string => !!t)}
+        <p class="deriv">
+          {#if said.length}<span class="oi" use:tip={said.length > 1 ? said.slice(1).join(' · ') : null}>{said[0]}</span>{/if}
+          <a href={router.href(DERIV_TAB)}>옵션 체인 · 행사가 분포 · IV 곡선은 파생 탭 →</a>
+        </p>
       {/if}
     {/if}
   {/snippet}
@@ -189,19 +194,30 @@
   }
 
   .deriv {
-    display: inline-block;
-    margin-top: 10px;
+    display: grid;
+    gap: 4px;
+    margin: 10px 0 0;
+  }
+
+  .oi {
+    font-size: var(--fs-13);
+    line-height: 1.5;
+    color: var(--ink2);
+    word-break: keep-all;
+  }
+
+  .deriv a {
     font-size: var(--fs-12);
     color: var(--ink2);
     transition: color var(--dur-hover) var(--ease);
   }
 
-  .deriv:hover {
+  .deriv a:hover {
     color: var(--pt);
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .deriv {
+    .deriv a {
       transition: none;
     }
   }
