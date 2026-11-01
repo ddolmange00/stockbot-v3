@@ -2153,7 +2153,7 @@ mod tests {
             }
         }
         let text = candidate_schema().to_string();
-        assert_eq!(text.matches("\"evidence\"").count(), 1, "{text}");
+        assert_eq!(text.matches("\"evidence\":{").count(), 1, "{text}");
     }
 
     #[test]
