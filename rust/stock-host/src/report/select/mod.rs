@@ -15,10 +15,16 @@
 //!    때문"); else the facts ([`facts::candidate`]) → the answer → the checker ([`answer`]) → one
 //!    rewrite with the failures → settled and stored;
 //! 4. the PM pass (`PM_PASS`, two or more final candidates): demotes overlaps to `WATCH` and ranks,
-//!    never promotes ([`answer::check_pm`]);
+//!    never promotes ([`answer::check_pm`]); its verdict on each final candidate is stored per
+//!    `(symbol, setup, scenario id)` of the session ([`store::put_pm_verdicts`]). A run whose PM
+//!    pass gives none (fewer than two finals, no engine, a failed call or check) carries the
+//!    stored demotions ([`carry_pm_demotions`]): a reused review's `FINAL` never undoes a demotion
+//!    an earlier pass of the session made (11-02 audit);
 //! 5. the runner's file of the session ([`store::write_day`], `ai_selection.v1`): a row for each
 //!    verdict that is new or moved, a missing row for each candidate without one, all at the run's
-//!    end instant — the instant the runner can first read them.
+//!    end instant — the instant the runner can first read them. One run of a market-session at a
+//!    time ([`store::lock_day`]); an existing file that does not read is never written over — the
+//!    run stops before any call (`AI_DAY_FILE_UNREADABLE`), the file kept.
 //!
 //! The AI narrows, never widens (AGENTS §2 · §3, 정민님 11-01): it reads only names the stock-grade
 //! gate admits; its scenario adjustment is stored and shown, the runner keeps the scenario's own
@@ -34,7 +40,8 @@
 //! (`deadline.<M>` of the session) stops new calls the same way (`AI_TIMEOUT`).
 //!
 //! Exit: 0 every candidate has a verdict (`COMPLETE`), 3 some are missing (`PARTIAL`), 2 the run
-//! failed before writing the file.
+//! failed before writing the file (another run holds the session's lock — `AI_SELECT_LOCKED`; the
+//! existing file does not read — `AI_DAY_FILE_UNREADABLE`).
 
 pub mod adjust;
 pub mod answer;
@@ -44,7 +51,7 @@ pub mod facts;
 pub mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -944,6 +951,8 @@ async fn pm_pass(ctx: &Ctx, verdicts: &mut [Verdict]) -> Value {
         )
     });
     let mut notes = json!({"finals": finals.len()});
+    // Whether this run's pass gave a verdict on its finals (else the stored ones carry).
+    let mut judged = false;
     if finals.len() >= 2 && ctx.engine.is_some() {
         let rows: Vec<facts::Final> = finals
             .iter()
@@ -1011,6 +1020,32 @@ async fn pm_pass(ctx: &Ctx, verdicts: &mut [Verdict]) -> Value {
                                 }
                             }
                             finals = order;
+                            judged = true;
+                            let decided_at_us = now_us();
+                            let pm_rows: Vec<store::PmVerdict> = finals
+                                .iter()
+                                .map(|&i| {
+                                    let v = &verdicts[i];
+                                    store::PmVerdict {
+                                        market: ctx.market.code().into(),
+                                        session: ctx.session.to_string(),
+                                        symbol: v.cand.symbol.clone(),
+                                        setup: v.cand.setup.clone(),
+                                        scenario_id: v.cand.scenario_key().0,
+                                        keep: v.grade == AiFinalGrade::Final,
+                                        review_id: v.review_id.clone(),
+                                        pm_review_id: review_id.clone(),
+                                        run_id: ctx.run_id.clone(),
+                                        decided_at_us,
+                                    }
+                                })
+                                .collect();
+                            if let Err(why) = store::put_pm_verdicts(&lock(&ctx.store), &pm_rows) {
+                                log(
+                                    json!({"event": "AI_PM_VERDICTS_NOT_STORED", "pm": review_id,
+                                           "detail": why}),
+                                );
+                            }
                             let answer_json =
                                 serde_json::to_value(&checked.answer).unwrap_or(Value::Null);
                             let _ = store::insert_review(
@@ -1051,6 +1086,22 @@ async fn pm_pass(ctx: &Ctx, verdicts: &mut [Verdict]) -> Value {
             Err(why) => notes = json!({"finals": finals.len(), "pm_failed": why}),
         }
     }
+    if !judged {
+        let (carried, unread) = carry_pm_demotions(
+            &lock(&ctx.store),
+            ctx.market.code(),
+            &ctx.session.to_string(),
+            verdicts,
+        );
+        if !carried.is_empty() {
+            log(json!({"event": "AI_PM_CARRIED", "carried": carried}));
+            notes["pm_carried"] = json!(carried);
+        }
+        if !unread.is_empty() {
+            log(json!({"event": "AI_PM_CARRY_UNREAD", "detail": unread}));
+            notes["pm_carry_unread"] = json!(unread);
+        }
+    }
     let mut rank = 0u32;
     for i in finals {
         if verdicts[i].grade == AiFinalGrade::Final {
@@ -1061,6 +1112,58 @@ async fn pm_pass(ctx: &Ctx, verdicts: &mut [Verdict]) -> Value {
         }
     }
     notes
+}
+
+/// The stored PM verdicts carried onto `verdicts` when this run's PM pass gave none (module doc,
+/// step 4; 11-02 audit): each final candidate whose `(symbol, setup, scenario id)` the latest PM
+/// pass of `market`'s `session` demoted is `WATCH` again. Never promotes. Returns the keys carried
+/// (`symbol setup (pm pass)`) and the reads that failed — such a candidate keeps its verdict.
+fn carry_pm_demotions(
+    conn: &rusqlite::Connection,
+    market: &str,
+    session: &str,
+    verdicts: &mut [Verdict],
+) -> (Vec<String>, Vec<String>) {
+    let mut carried = Vec::new();
+    let mut unread = Vec::new();
+    for v in verdicts
+        .iter_mut()
+        .filter(|v| v.grade == AiFinalGrade::Final)
+    {
+        let (scenario_id, _) = v.cand.scenario_key();
+        match store::pm_verdict(
+            conn,
+            market,
+            session,
+            &v.cand.symbol,
+            &v.cand.setup,
+            &scenario_id,
+        ) {
+            Ok(Some(held)) if !held.keep => {
+                v.grade = AiFinalGrade::Watch;
+                carried.push(format!(
+                    "{} {} ({})",
+                    v.cand.symbol, v.cand.setup, held.pm_review_id
+                ));
+            }
+            Ok(_) => {}
+            Err(why) => unread.push(format!("{} {}: {why}", v.cand.symbol, v.cand.setup)),
+        }
+    }
+    (carried, unread)
+}
+
+/// An existing runner file at `path` that does not read (`why`; 11-02 audit): said, and kept — the
+/// run writes nothing over it. The refusal's words (`AI_DAY_FILE_UNREADABLE`, exit 2).
+fn day_file_unreadable(path: &Path, why: &str) -> String {
+    log(
+        json!({"event": "AI_DAY_FILE_UNREADABLE", "file": path.display().to_string(),
+               "detail": why, "kept": true}),
+    );
+    format!(
+        "AI_DAY_FILE_UNREADABLE: {} 를 읽지 못해 덮어쓰지 않음(그대로 둠) — {why}",
+        path.display()
+    )
 }
 
 /// The runner file after this run (module doc, step 5).
@@ -1196,6 +1299,22 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
         Err(e) => (None, format!("{}: {}", e.code, e.detail)),
     };
     let run_id = format!("aisel-run-{}-{session}-{started}", args.market.code());
+    let path = store::day_path(&root, args.market.code(), &session.to_string());
+    // One run of a market-session at a time (11-02 audit): two runs merging into the same file
+    // would each drop the other's rows. Held to the run's end (the guard removes it).
+    let (_day_lock, stale) =
+        store::lock_day(&path, &format!("{run_id} pid={}", std::process::id()))?;
+    if let Some(stale) = stale {
+        log(
+            json!({"event": "AI_SELECT_LOCK_STALE", "lock": store::lock_path(&path).display().to_string(),
+                   "held": stale.held, "age_s": stale.age_s}),
+        );
+    }
+    // An existing runner file that does not read is never written over (11-02 audit: its rows
+    // were dropped): refused before any call, the file kept as it is.
+    if let Err(why) = store::read_day(&path) {
+        return Err(day_file_unreadable(&path, &why));
+    }
     let store_conn = store::open(&root)?;
     store::start_run(
         &store_conn,
@@ -1292,11 +1411,20 @@ async fn run(args: Args) -> Result<Option<AiRunStatus>, String> {
     verdicts.sort_by(|a, b| (&a.cand.symbol, &a.cand.setup).cmp(&(&b.cand.symbol, &b.cand.setup)));
     let pm = pm_pass(&ctx, &mut verdicts).await;
     let at_ns = now_us().saturating_mul(1_000);
-    let path = store::day_path(&root, args.market.code(), &session.to_string());
-    let held = store::read_day(&path).unwrap_or_else(|why| {
-        log(json!({"event": "AI_DAY_FILE_UNREADABLE", "detail": why}));
-        None
-    });
+    let held = match store::read_day(&path) {
+        Ok(held) => held,
+        Err(why) => {
+            let why = day_file_unreadable(&path, &why);
+            let _ = store::finish_run(
+                &lock(&ctx.store),
+                &run_id,
+                now_us(),
+                "FAILED",
+                &json!({"event": "AI_SELECT_FAILED", "detail": why}),
+            );
+            return Err(why);
+        }
+    };
     let file = merged_file(held, &ctx, &verdicts, &missing, at_ns);
     store::write_day(&path, &file)?;
     let mut by_cause: BTreeMap<&str, usize> = BTreeMap::new();
@@ -1552,6 +1680,103 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn verdict(symbol: &str, scenario: &str, grade: AiFinalGrade) -> Verdict {
+        Verdict {
+            cand: Candidate {
+                market: MarketId::Kr,
+                session: NaiveDate::from_ymd_opt(2026, 11, 3).expect("day"),
+                symbol: symbol.into(),
+                setup: "PB_PULL".into(),
+                strategies: vec!["S06@1.6.0".into()],
+                card_grade: "A".into(),
+                score_ppm: 700_000,
+                s_ppm: None,
+                p_ppm: None,
+                w_ppm: None,
+                indicators: json!([]),
+                scenario: json!({"scenario_id": scenario, "revision": 1}),
+                stock_grade: "A".into(),
+                stock_grade_basis: Value::Null,
+                gate_verdict: None,
+                gate_codes: None,
+            },
+            review_id: format!("rv-{symbol}"),
+            facts_hash: "h".into(),
+            grade,
+            rank: None,
+            confidence: AiConfidence::High,
+            review: json!({}),
+        }
+    }
+
+    /// 11-02 audit: a 21:30 PM demotion to WATCH came back FINAL at 08:14 when the morning run
+    /// reused the review and its PM pass gave no verdict. The stored demotion of the same session
+    /// and `(symbol, setup, scenario id)` carries; a kept verdict, another scenario, another
+    /// session or a later pass that kept it carries nothing; nothing is promoted.
+    #[test]
+    fn a_stored_pm_demotion_carries_when_the_pass_gives_none() {
+        let dir = std::env::temp_dir().join(format!(
+            "aisel-pm-carry-{}-{}",
+            std::process::id(),
+            now_us()
+        ));
+        let conn = store::open_path(&dir.join("s.sqlite")).expect("open");
+        let pm = |symbol: &str, scenario: &str, session: &str, keep: bool| store::PmVerdict {
+            market: "KR".into(),
+            session: session.into(),
+            symbol: symbol.into(),
+            setup: "PB_PULL".into(),
+            scenario_id: scenario.into(),
+            keep,
+            review_id: format!("rv-{symbol}"),
+            pm_review_id: "aisel-pm-2130".into(),
+            run_id: "run-2130".into(),
+            decided_at_us: 1,
+        };
+        store::put_pm_verdicts(
+            &conn,
+            &[
+                pm("A", "SCN:a", "2026-11-03", false),
+                pm("B", "SCN:b", "2026-11-03", true),
+                pm("C", "SCN:old", "2026-11-03", false),
+                pm("D", "SCN:d", "2026-11-02", false),
+                pm("E", "SCN:e", "2026-11-03", false),
+            ],
+        )
+        .expect("put");
+        let mut verdicts = vec![
+            verdict("A", "SCN:a", AiFinalGrade::Final),
+            verdict("B", "SCN:b", AiFinalGrade::Final),
+            verdict("C", "SCN:new", AiFinalGrade::Final),
+            verdict("D", "SCN:d", AiFinalGrade::Final),
+            verdict("E", "SCN:e", AiFinalGrade::Reject),
+            verdict("F", "SCN:f", AiFinalGrade::Final),
+        ];
+        let (carried, unread) = carry_pm_demotions(&conn, "KR", "2026-11-03", &mut verdicts);
+        assert_eq!(carried, vec!["A PB_PULL (aisel-pm-2130)"]);
+        assert!(unread.is_empty(), "{unread:?}");
+        let grades: Vec<AiFinalGrade> = verdicts.iter().map(|v| v.grade).collect();
+        assert_eq!(
+            grades,
+            [
+                AiFinalGrade::Watch,
+                AiFinalGrade::Final,
+                AiFinalGrade::Final,
+                AiFinalGrade::Final,
+                AiFinalGrade::Reject,
+                AiFinalGrade::Final,
+            ]
+        );
+        // A later pass of the session that kept it: carried no more.
+        store::put_pm_verdicts(&conn, &[pm("A", "SCN:a", "2026-11-03", true)]).expect("put");
+        let mut again = vec![verdict("A", "SCN:a", AiFinalGrade::Final)];
+        let (carried, _) = carry_pm_demotions(&conn, "KR", "2026-11-03", &mut again);
+        assert!(carried.is_empty(), "{carried:?}");
+        assert_eq!(again[0].grade, AiFinalGrade::Final);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

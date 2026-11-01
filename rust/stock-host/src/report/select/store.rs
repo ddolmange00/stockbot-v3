@@ -3,8 +3,19 @@
 //! with their reasons and "근거 n") — and the runner's file of a market-session
 //! (`data/state/ai_selection/<M>-<YYYY-MM-DD>.json`, `stock_strategy::playbook::ai_selection`),
 //! written whole through a temporary file and a rename.
+//!
+//! The PM pass's verdict on each final candidate is kept per `(market, session, symbol, setup,
+//! scenario id)` (`pm_verdicts`, [`put_pm_verdicts`]): a later run of the same session whose PM
+//! pass gives no verdict (skipped or failed) carries a stored demotion instead of letting the
+//! reused review's `FINAL` come back (11-02 audit). The table is added by the store's own `CREATE
+//! … IF NOT EXISTS` on open; the schema stays `ai_selection_store.v1` (no reader of v1 reads it).
+//!
+//! One run of a market-session writes its runner file at a time: [`lock_day`] holds
+//! `<M>-<YYYY-MM-DD>.lock` beside it, created exclusively and removed when the run ends; a lock
+//! older than [`LOCK_STALE_S`] is a dead run's and is taken over.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -58,6 +69,19 @@ CREATE TABLE IF NOT EXISTS reviews (
 CREATE INDEX IF NOT EXISTS reviews_key ON reviews
   (kind, market, symbol, setup, scenario_id, scenario_rev, prompt_revision, decided_at_us);
 CREATE INDEX IF NOT EXISTS reviews_session ON reviews (market, session, kind, decided_at_us);
+CREATE TABLE IF NOT EXISTS pm_verdicts (
+  market TEXT NOT NULL CHECK (market IN ('KR', 'US')),
+  session TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  setup TEXT NOT NULL,
+  scenario_id TEXT NOT NULL,
+  keep INTEGER NOT NULL CHECK (keep IN (0, 1)),
+  review_id TEXT NOT NULL,
+  pm_review_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  decided_at_us INTEGER NOT NULL,
+  PRIMARY KEY (market, session, symbol, setup, scenario_id)
+) STRICT;
 INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', 'ai_selection_store.v1');
 ";
 
@@ -521,6 +545,217 @@ pub fn pm_pass_before(
     .map_err(|e| format!("PM 검토를 읽지 못함 — {e}"))
 }
 
+/// The PM pass's verdict on one final candidate (module doc).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmVerdict {
+    /// `KR` · `US`.
+    pub market: String,
+    /// `YYYY-MM-DD`.
+    pub session: String,
+    /// The symbol.
+    pub symbol: String,
+    /// The setup.
+    pub setup: String,
+    /// The scenario of the review judged.
+    pub scenario_id: String,
+    /// Kept a final candidate (`false` = demoted to `WATCH`).
+    pub keep: bool,
+    /// The candidate review the pass judged.
+    pub review_id: String,
+    /// The PM pass (`PM_PASS` review).
+    pub pm_review_id: String,
+    /// Its run.
+    pub run_id: String,
+    /// When the pass decided (UTC µs).
+    pub decided_at_us: i64,
+}
+
+/// Stores `rows`, each replacing the verdict held of its key (the latest pass decides).
+///
+/// # Errors
+///
+/// The write fails (nothing of `rows` is kept).
+pub fn put_pm_verdicts(conn: &Connection, rows: &[PmVerdict]) -> Result<(), String> {
+    let fail = |e: rusqlite::Error| format!("PM 판정을 쓰지 못함 — {e}");
+    let tx = conn.unchecked_transaction().map_err(fail)?;
+    for row in rows {
+        tx.execute(
+            "INSERT OR REPLACE INTO pm_verdicts (market, session, symbol, setup, scenario_id, \
+             keep, review_id, pm_review_id, run_id, decided_at_us) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                row.market,
+                row.session,
+                row.symbol,
+                row.setup,
+                row.scenario_id,
+                i64::from(row.keep),
+                row.review_id,
+                row.pm_review_id,
+                row.run_id,
+                row.decided_at_us,
+            ],
+        )
+        .map_err(fail)?;
+    }
+    tx.commit().map_err(fail)
+}
+
+/// The verdict held of `(market, session, symbol, setup, scenario_id)`, `None` when no PM pass
+/// judged it.
+///
+/// # Errors
+///
+/// The read fails.
+pub fn pm_verdict(
+    conn: &Connection,
+    market: &str,
+    session: &str,
+    symbol: &str,
+    setup: &str,
+    scenario_id: &str,
+) -> Result<Option<PmVerdict>, String> {
+    conn.query_row(
+        "SELECT market, session, symbol, setup, scenario_id, keep, review_id, pm_review_id, \
+         run_id, decided_at_us FROM pm_verdicts WHERE market = ?1 AND session = ?2 \
+         AND symbol = ?3 AND setup = ?4 AND scenario_id = ?5",
+        params![market, session, symbol, setup, scenario_id],
+        |r| {
+            Ok(PmVerdict {
+                market: r.get(0)?,
+                session: r.get(1)?,
+                symbol: r.get(2)?,
+                setup: r.get(3)?,
+                scenario_id: r.get(4)?,
+                keep: r.get::<_, i64>(5)? != 0,
+                review_id: r.get(6)?,
+                pm_review_id: r.get(7)?,
+                run_id: r.get(8)?,
+                decided_at_us: r.get(9)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(|e| format!("PM 판정을 읽지 못함 — {e}"))
+}
+
+/// A run's lock older than this is a dead run's ([`lock_day`]) [U]: a run ends by its session's
+/// deadline, and the evening and morning runs take minutes.
+pub const LOCK_STALE_S: u64 = 2 * 60 * 60;
+
+/// The lock beside the runner file `day` (`<M>-<YYYY-MM-DD>.lock`; the runner and the measurement
+/// read only `<M>-<YYYY-MM-DD>.json`).
+#[must_use]
+pub fn lock_path(day: &Path) -> PathBuf {
+    day.with_extension("lock")
+}
+
+/// One run's hold on a market-session's runner file ([`lock_day`]): removed when dropped — only
+/// while it still holds this run's words (a lock taken over as stale is another run's).
+#[derive(Debug)]
+pub struct DayLock {
+    path: PathBuf,
+    owner: String,
+}
+
+impl DayLock {
+    /// The lock file.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for DayLock {
+    fn drop(&mut self) {
+        if std::fs::read_to_string(&self.path).is_ok_and(|text| text == self.owner) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// A stale lock [`lock_day`] took over: what it held and how old it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaleLock {
+    /// The dead run's words (`<run id> pid=<n>`).
+    pub held: String,
+    /// Its age, seconds.
+    pub age_s: u64,
+}
+
+fn create_lock(path: &Path, owner: &str) -> std::io::Result<DayLock> {
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let written = file
+        .write_all(owner.as_bytes())
+        .and_then(|()| file.sync_all());
+    // Closed before it is held: Windows removes no file a handle keeps open.
+    drop(file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(DayLock {
+        path: path.to_owned(),
+        owner: owner.to_owned(),
+    })
+}
+
+/// Takes the lock of the runner file `day` for the run `owner` (module doc): created exclusively;
+/// held by a run younger than [`LOCK_STALE_S`] = refused (`AI_SELECT_LOCKED`); older = taken over,
+/// the [`StaleLock`] returned for the caller to say.
+///
+/// # Errors
+///
+/// `AI_SELECT_LOCKED: …` while another run holds it, or the lock file cannot be made.
+pub fn lock_day(day: &Path, owner: &str) -> Result<(DayLock, Option<StaleLock>), String> {
+    let path = lock_path(day);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let refused = |e: std::io::Error| format!("{}: 잠금을 만들지 못함 — {e}", path.display());
+    match create_lock(&path, owner) {
+        Ok(lock) => return Ok((lock, None)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(refused(e)),
+    }
+    let held = std::fs::read_to_string(&path).unwrap_or_default();
+    let age = std::fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .map(|at| at.elapsed().unwrap_or(Duration::ZERO));
+    let Some(age) = age.filter(|age| age.as_secs() >= LOCK_STALE_S) else {
+        return Err(format!(
+            "AI_SELECT_LOCKED: {} — 같은 시장·세션의 다른 실행이 잡고 있음 ({}; {})",
+            path.display(),
+            held.trim(),
+            age.map_or_else(
+                || "잠금 시각을 읽지 못함".to_owned(),
+                |age| format!("{}초 전", age.as_secs())
+            )
+        ));
+    };
+    std::fs::remove_file(&path)
+        .map_err(|e| format!("{}: 낡은 잠금을 지우지 못함 — {e}", path.display()))?;
+    match create_lock(&path, owner) {
+        Ok(lock) => Ok((
+            lock,
+            Some(StaleLock {
+                held: held.trim().to_owned(),
+                age_s: age.as_secs(),
+            }),
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
+            "AI_SELECT_LOCKED: {} — 낡은 잠금을 다른 실행이 먼저 이어받음",
+            path.display()
+        )),
+        Err(e) => Err(refused(e)),
+    }
+}
+
 /// The runner file of `market`'s `session` below `root` — the one path the runner reads
 /// (`stock_strategy::playbook::ai_selection::file_path` under `<root>/data/state`).
 #[must_use]
@@ -689,6 +924,103 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
             .collect();
         assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn pm(symbol: &str, scenario: &str, keep: bool, at: i64) -> PmVerdict {
+        PmVerdict {
+            market: "KR".into(),
+            session: "2026-11-03".into(),
+            symbol: symbol.into(),
+            setup: "PB_PULL".into(),
+            scenario_id: scenario.into(),
+            keep,
+            review_id: format!("rv-{symbol}"),
+            pm_review_id: format!("pm-{at}"),
+            run_id: format!("run-{at}"),
+            decided_at_us: at,
+        }
+    }
+
+    /// 11-02 audit: the PM pass's verdict is kept per (market, session, symbol, setup, scenario);
+    /// the latest pass replaces it; another scenario or session holds none.
+    #[test]
+    fn the_pm_verdict_is_kept_per_key_and_the_latest_pass_decides() {
+        let dir = temp("pm");
+        let conn = open_path(&dir.join("s.sqlite")).expect("open");
+        put_pm_verdicts(
+            &conn,
+            &[
+                pm("005930", "SCN:a", false, 10),
+                pm("000660", "SCN:b", true, 10),
+            ],
+        )
+        .expect("put");
+        let read = |symbol: &str, scenario: &str, session: &str| {
+            pm_verdict(&conn, "KR", session, symbol, "PB_PULL", scenario).expect("read")
+        };
+        assert_eq!(
+            read("005930", "SCN:a", "2026-11-03"),
+            Some(pm("005930", "SCN:a", false, 10))
+        );
+        assert_eq!(read("005930", "SCN:z", "2026-11-03"), None);
+        assert_eq!(read("005930", "SCN:a", "2026-11-04"), None);
+        put_pm_verdicts(&conn, &[pm("005930", "SCN:a", true, 20)]).expect("put");
+        assert!(read("005930", "SCN:a", "2026-11-03").expect("held").keep);
+        drop(conn);
+        // An existing store gains the table on open; its schema stays.
+        let conn = open_path(&dir.join("s.sqlite")).expect("reopen");
+        assert!(
+            pm_verdict(&conn, "KR", "2026-11-03", "000660", "PB_PULL", "SCN:b")
+                .expect("read")
+                .is_some()
+        );
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 11-02 audit: one run of a market-session at a time — a second is refused while the first
+    /// holds the lock, the lock goes when the run ends, a lock older than two hours is taken over
+    /// (and said), and the run whose stale lock was taken over leaves the new holder's alone.
+    #[test]
+    fn one_run_of_a_session_holds_its_lock_and_a_stale_one_is_taken_over() {
+        use std::time::SystemTime;
+        let dir = temp("lock");
+        let day = day_path(&dir, "KR", "2026-11-02");
+        let lock = lock_path(&day);
+        assert_eq!(lock, dir.join(DAY_DIR).join("KR-2026-11-02.lock"));
+        let (first, stale) = lock_day(&day, "run-a pid=1").expect("first");
+        assert!(stale.is_none());
+        assert_eq!(first.path(), lock.as_path());
+        let held = lock_day(&day, "run-b pid=2").expect_err("held");
+        assert!(held.starts_with("AI_SELECT_LOCKED"), "{held}");
+        drop(first);
+        assert!(!lock.exists(), "removed at the run's end");
+
+        let (second, stale) = lock_day(&day, "run-b pid=2").expect("free again");
+        assert!(stale.is_none());
+        std::fs::File::options()
+            .write(true)
+            .open(&lock)
+            .expect("open")
+            .set_modified(SystemTime::now() - Duration::from_secs(3 * 60 * 60))
+            .expect("modified time");
+        let (third, stale) = lock_day(&day, "run-c pid=3").expect("taken over");
+        let stale = stale.expect("stale");
+        assert_eq!(stale.held, "run-b pid=2");
+        assert!(stale.age_s >= LOCK_STALE_S, "{stale:?}");
+        drop(second);
+        assert_eq!(
+            std::fs::read_to_string(&lock).expect("still held"),
+            "run-c pid=3"
+        );
+        drop(third);
+        assert!(!lock.exists());
+        // The runner file is not the lock: a garbage runner file reads as an error (the batch
+        // refuses to write over it) and is left as it is.
+        std::fs::write(&day, "{not json").expect("garbage");
+        assert!(read_day(&day).is_err());
+        assert_eq!(std::fs::read_to_string(&day).expect("kept"), "{not json");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
