@@ -409,7 +409,7 @@ mod tests {
         let db = dir.join("census-test.sqlite");
         let label = sqlite_label(db.to_str());
         drop(rusqlite::Connection::open(&db).expect("create"));
-        let mut census = Census::new("test");
+        let mut census = Census::new("test", nothing_held);
         let before = sqlite_totals().get(&label).copied().unwrap_or(0);
         for _ in 0..3 {
             let conn = rusqlite::Connection::open_with_flags(
